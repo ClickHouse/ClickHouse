@@ -304,6 +304,10 @@ StatelessTaskExecutor::StartResult StatelessTaskExecutor::startTasks(const Strin
             auto task_state = std::make_shared<TaskState>();
             task_state->completion_future = task_promise->get_future();
             task_state->collectors = collectors;
+            /// The scans record skippable marks here; the finished status sends them to the coordinator.
+            /// Only when the coordinator asked for them, so a query without the cache collects nothing.
+            if (collectors.query_condition_cache)
+                task_state->query_condition_cache_delta = std::make_shared<QueryConditionCacheDelta>();
             prepared.push_back({std::move(unique_task_id), std::move(task_state), std::move(task_promise), std::move(task_description)});
         }
     }
@@ -383,7 +387,7 @@ void StatelessTaskExecutor::scheduleTask(const String & unique_task_id, TaskStat
 
         auto task_function = [unique_task_id, task_description = std::move(task_description_), distributed_query_id = unique_query_id,
             collectors = task_state->collectors, trace_context = std::move(trace_context_), logs_queue_slot = task_state->logs_queue,
-            query_wakeup = task_state->query_wakeup, task_promise, is_task_cancelled, update_progress, report_failure] mutable
+            query_condition_cache_delta = task_state->query_condition_cache_delta, query_wakeup = task_state->query_wakeup, task_promise, is_task_cancelled, update_progress, report_failure] mutable
         {
             /// The promise must be fulfilled strictly after the last log line of this task:
             /// `getStatuses` treats a ready future as a terminal state
@@ -394,6 +398,8 @@ void StatelessTaskExecutor::scheduleTask(const String & unique_task_id, TaskStat
                 auto [query_context, object_storage, object_storage_path, logs_queue, client_logs_level]
                     = setupTask(unique_task_id, task_description, distributed_query_id, collectors, trace_context);
                 logs_queue_slot->set(logs_queue);
+                if (query_condition_cache_delta)
+                    query_context->setQueryConditionCacheSink(query_condition_cache_delta);
 
                 /// Let `ProcessList::insert` notice `cancelTask` while the task waits in the admission queue
                 /// (or in the `replace_running_query` wait); otherwise a cancelled task keeps its worker thread
@@ -586,7 +592,7 @@ StatelessTaskExecutor::QueryStatuses StatelessTaskExecutor::getStatuses(const St
         const bool ended = hasEnded(completion_future);
         auto logs = drainLogs(task_state->logs_queue->get(), *task_state->forwarded_logs);
         Progress progress_delta = task_state->progress->fetchAndResetPiecewiseAtomically();
-        TaskStatus status{Result::TaskRunnig, "", std::move(progress_delta), 0, std::move(logs)};
+        TaskStatus status{Result::TaskRunnig, "", std::move(progress_delta), 0, std::move(logs), {}};
         if (ended)
         {
             if (const auto & failure = completion_future.get())
@@ -596,7 +602,12 @@ StatelessTaskExecutor::QueryStatuses StatelessTaskExecutor::getStatuses(const St
                 status.error_code = failure->code;
             }
             else
+            {
                 status.result = Result::TaskFinished;
+                /// Shared, not moved out: the status of an ended task is sent until the coordinator acknowledges it.
+                if (task_state->query_condition_cache_delta)
+                    status.query_condition_cache_entries = task_state->query_condition_cache_delta->getEntries();
+            }
             result.tasks.push_back({std::move(task_id), std::move(status)});
             continue;
         }

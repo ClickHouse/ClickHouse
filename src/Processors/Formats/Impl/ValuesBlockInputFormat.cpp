@@ -667,7 +667,7 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
             const char * delimiter = (column_idx + 1 == num_columns) ? ")" : ",";
             auto structure = templates_cache.getFromCacheOrConstruct(
                 result_type,
-                !result_type->isNullable() && format_settings.null_as_default,
+                format_settings.null_as_default,
                 *ti_start,
                 *token_iterator,
                 ast,

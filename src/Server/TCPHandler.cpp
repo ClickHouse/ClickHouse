@@ -88,6 +88,7 @@
 #    include <Poco/Net/SecureStreamSocket.h>
 #    include <Poco/Net/SecureStreamSocketImpl.h>
 #    include <Common/Crypto/X509Certificate.h>
+#    include <openssl/rand.h>
 #endif
 
 #include <Core/Protocol.h>
@@ -192,6 +193,7 @@ namespace DB::ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int NETWORK_ERROR;
     extern const int NOT_IMPLEMENTED;
+    extern const int OPENSSL_ERROR;
     extern const int SOCKET_TIMEOUT;
     extern const int SUPPORT_IS_DISABLED;
     extern const int TIMEOUT_EXCEEDED;
@@ -2631,9 +2633,10 @@ void TCPHandler::receiveHello()
 
         auto create_challenge = []()
         {
-            pcg64_fast rng(randomSeed());
-            UInt64 rand = rng();
-            return encodeSHA256(&rand, sizeof(rand));
+            String challenge(32, '\0');
+            if (RAND_bytes(reinterpret_cast<unsigned char *>(challenge.data()), static_cast<int>(challenge.size())) != 1)
+                throw Exception(ErrorCodes::OPENSSL_ERROR, "Cannot generate the challenge for SSH key authentication: {}", getOpenSSLErrors());
+            return challenge;
         };
 
         String challenge = create_challenge();
@@ -2675,7 +2678,12 @@ void TCPHandler::receiveAddendum()
         session->setQuotaClientKey(quota_key);
 
     NativeProtocolHandshake::readClientAddendumAfterQuotaKey(
-        *in, client_tcp_protocol_version, proto_send_chunked_cl, proto_recv_chunked_cl, client_parallel_replicas_protocol_version);
+        *in,
+        client_tcp_protocol_version,
+        proto_send_chunked_cl,
+        proto_recv_chunked_cl,
+        client_parallel_replicas_protocol_version,
+        client_query_plan_serialization_capabilities);
 }
 
 
@@ -2773,6 +2781,14 @@ void TCPHandler::sendHello()
     if (client_tcp_protocol_version >= DBMS_MIN_REVISION_WITH_VERSIONED_CLUSTER_FUNCTION_PROTOCOL)
     {
         writeVarUInt(DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION, *out);
+    }
+
+    /// The maximum version is already sent above.
+    if (client_tcp_protocol_version >= DBMS_MIN_REVISION_WITH_QUERY_PLAN_SERIALIZATION_RANGE)
+    {
+        const QueryPlanSerializationCapabilities own;
+        writeVarUInt(own.min_version, *out);
+        writeVarUInt(own.formats, *out);
     }
 
     out->sync();
@@ -3245,7 +3261,7 @@ bool TCPHandler::receiveQueryPlan(QueryState & state)
     /// Query plans can be sent by a client here, so guard type decoding with the effective input limit.
     auto plan_and_sets = QueryPlan::deserialize(*in, context, getBinaryTypeDecodingComplexityLimit(context));
     state.at_packet_boundary = true;
-    LOG_TRACE(log, "Received query plan");
+    LOG_TRACE(log, "Received query plan from a client that supports {}", client_query_plan_serialization_capabilities.toString());
 
     state.plan_and_sets = std::make_shared<QueryPlanAndSets>(std::move(plan_and_sets));
     return true;
