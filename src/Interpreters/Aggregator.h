@@ -2245,10 +2245,9 @@ private:
       */
     bool checkLimits(size_t result_size, bool & no_more_keys) const;
 
-    /// Holds a throw-mode `max_rows_to_group_by` against the keys of an adaptive producer, which the size of
-    /// its table stops counting once the table freezes: throws `TOO_MANY_ROWS` when `counter`, the distinct
-    /// key counter of the producer, puts its keys over the limit by more than the error margin of the
-    /// estimate.
+    /// A frozen table stops counting new keys, so an adaptive producer estimates its distinct keys.
+    /// In throw mode it reports the configured row limit error when the estimate exceeds the limit by
+    /// more than its error margin.
     void checkEstimatedGroupLimit(const AdaptiveDistinctKeyCounter & counter) const;
 
     /// Arbitration between an external-aggregation spill and the kept-keys cutoff

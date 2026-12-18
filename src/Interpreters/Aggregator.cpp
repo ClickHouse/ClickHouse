@@ -4725,7 +4725,8 @@ void Aggregator::checkEstimatedGroupLimit(const AdaptiveDistinctKeyCounter & cou
         return;
 
     ProfileEvents::increment(ProfileEvents::OverflowThrow);
-    throw Exception(ErrorCodes::TOO_MANY_ROWS, "Limit for rows to GROUP BY exceeded: has about {} rows, maximum: {}", keys, limit);
+    throw Exception(params.limit_errors.rows, "Limit for rows to {} exceeded: has about {} rows, maximum: {}",
+        params.limit_errors.description, keys, limit);
 }
 
 void Aggregator::checkMergedGroupLimit(std::atomic<size_t> & merged_groups, size_t bucket_groups) const
