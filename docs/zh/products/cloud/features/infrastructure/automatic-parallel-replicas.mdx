@@ -166,9 +166,9 @@ flowchart TD
     M -- yes --> P[Run on all replicas]
 ```
 
-1. **大小检查。** ClickHouse 会估算该查询将读取的数据量。如果每个副本的读取量低于 N MiB
-   (`automatic_parallel_replicas_min_bytes_per_replica`，默认为 1 MiB)，并行
-   副本无法带来收益，查询将直接在单个副本上运行，不再进行后续处理。
+1. **大小检查。** ClickHouse 会估算该查询将读取的数据量。如果每个副本的读取量低于阈值
+   (`automatic_parallel_replicas_min_bytes_per_replica`，默认按副本的 `max_threads` 个线程计算，
+   每个线程 16 MiB)，查询将直接在单个副本上运行，不再进行后续处理。
 2. **统计信息。** 如果该查询尚无统计信息，则会在单个副本上运行，同时 ClickHouse
    会记录两个数值：读取的压缩后字节数，以及各副本需要回传的
    压缩后字节数。
@@ -193,13 +193,13 @@ flowchart TD
 
 默认值适用于大多数工作负载。
 
-| 设置                                                                                                                                                                       | 默认值   | 作用                                                         |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----- | ---------------------------------------------------------- |
-| [`automatic_parallel_replicas_mode`](/zh/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_mode)                                           | `0`   | 开启自动决策 (`1`) 、关闭自动决策 (`0`) ，或仅收集统计信息 (`2`) 。               |
-| [`automatic_parallel_replicas_min_bytes_per_replica`](/zh/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_min_bytes_per_replica)         | 1 MiB | 每个副本读取量低于该值的查询始终在单个副本上运行。调高该值可让更多小查询留在单个副本上；设为 `0` 则取消此限制。 |
-| [`automatic_parallel_replicas_max_duplicated_read_ratio`](/zh/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_max_duplicated_read_ratio) | `0.5` | 查询的读取量中，允许在每个副本上重复读取部分的最大占比。设为 `1` 表示不限比例。                 |
-| [`automatic_parallel_replicas_statistics_drift_ratio`](/zh/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_statistics_drift_ratio)       | `1.5` | 查询读取的数据量变化超过多大幅度时，重新收集该查询的统计信息。                            |
-| [`automatic_parallel_replicas_remember_boundary`](/zh/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_remember_boundary)                 | `1`   | 记住已判定留在单个副本上执行的查询，避免重复产生决策开销。                              |
+| 设置                                                                                                                                                                       | 默认值    | 作用                                                                                                                                                                                       |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`automatic_parallel_replicas_mode`](/zh/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_mode)                                           | `0`    | 开启自动决策 (`1`) 、关闭自动决策 (`0`) ，或仅收集统计信息 (`2`) 。                                                                                                                                             |
+| [`automatic_parallel_replicas_min_bytes_per_replica`](/zh/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_min_bytes_per_replica)         | `auto` | 每个副本读取量低于该值的查询始终在单个副本上运行。`auto` 会自动确定阈值：按 `max_threads` 个线程计算，每个线程计入 `automatic_parallel_replicas_min_bytes_per_replica_thread` (默认 16 MiB) ，因此规模更大的副本阈值也更高。设置具体值可覆盖该自动阈值；设为 `0` 则取消此限制。 |
+| [`automatic_parallel_replicas_max_duplicated_read_ratio`](/zh/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_max_duplicated_read_ratio) | `0.5`  | 查询的读取量中，允许在每个副本上重复读取部分的最大占比。设为 `1` 表示不限比例。                                                                                                                                               |
+| [`automatic_parallel_replicas_statistics_drift_ratio`](/zh/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_statistics_drift_ratio)       | `1.5`  | 查询读取的数据量变化超过多大幅度时，重新收集该查询的统计信息。                                                                                                                                                          |
+| [`automatic_parallel_replicas_remember_boundary`](/zh/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_remember_boundary)                 | `1`    | 记住已判定留在单个副本上执行的查询，避免重复产生决策开销。                                                                                                                                                            |
 
 常规的并行副本设置同样适用：
 [`max_parallel_replicas`](/zh/reference/settings/session-settings/max#max_parallel_replicas)、

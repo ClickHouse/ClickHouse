@@ -19,9 +19,19 @@ import { VersionHistory } from "/snippets/ja/components/VersionHistory/VersionHi
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "新しい設定: テスト用に、自動並列レプリカのコストモデルにおける読み取りスレッド数の上限を無視します。これにより、小さな読み取りは上限によって short-circuit されず、比較によって判定されるようになります。"}]}]} />
 
-自動並列レプリカのコストモデルをテストするための設定です。1 回の読み取りが有効に使用できるスレッド数の上限 (`merge_tree_min_bytes_per_task_for_remote_reading` から導出) を無視します。通常この上限は、`max_threads` を使い切れないほど小さな読み取りに対して、比較の両辺を同じ値に制限します。その結果、比較は `0 > output_bytes / replicas` に帰着し、コストモデルが参照される前にクエリの判定が確定してしまいます。
+自動並列レプリカのコストモデルをテストするための設定です。2 つの実行計画を比較する前に、小さな読み取りの判定を確定させてしまう 2 つのしきい値を無視します。1 つ目は、1 回の読み取りが有効に使用できるスレッド数の上限 (`merge_tree_min_bytes_per_task_for_remote_reading` から導出) です。この上限は、`max_threads` を使い切れないほど小さな読み取りに対して、比較の両辺を同じ値に制限します。2 つ目は、`automatic_parallel_replicas_min_bytes_per_replica` の自動値です。ただし、明示的に設定された値は引き続き適用されます。この設定を有効にしない場合、小さなテーブルに対するクエリは、2 つの実行計画の比較結果にかかわらず分散されません。
 
-この設定は、意図的に `automatic_parallel_replicas_min_bytes_per_replica` には影響しません。このゲートを無効化したい場合は、まさにそのための設定である `automatic_parallel_replicas_min_bytes_per_replica` を 0 に設定してください。また、読み取りタスクのサイジングを変更することも、ドリフトしたSTATISTICSの再収集を抑止することもありません。古くなったSTATISTICSに基づく判定は、コストモデルによる判定とは言えないためです。
+この設定は、読み取りタスクのサイジングを変更することも、ドリフトしたSTATISTICSの再収集を抑止することもありません。
+
+## automatic_parallel_replicas_max_counted_ranges {#automatic_parallel_replicas_max_counted_ranges}
+
+<SettingsInfoBlock type="UInt64" default_value="1000000" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1000000"},{"label": "新しい設定"}]}]} />
+
+自動並列レプリカが統計情報を収集する際、クエリが読み取るバイト数を測定するために保持する圧縮ブロックの範囲の数です。
+この値を超えると、保持中の範囲のバイト数を集計したうえで範囲を解放し、集計を最初からやり直します。そのため、
+解放の前後どちらでも読み取られたブロックは二重に集計されます。0 は無制限を意味します。
 
 ## automatic_parallel_replicas_max_duplicated_read_ratio {#automatic_parallel_replicas_max_duplicated_read_ratio}
 
@@ -37,12 +47,20 @@ import { VersionHistory } from "/snippets/ja/components/VersionHistory/VersionHi
 
 ## automatic_parallel_replicas_min_bytes_per_replica {#automatic_parallel_replicas_min_bytes_per_replica}
 
-<SettingsInfoBlock type="UInt64" default_value="1048576" />
+<SettingsInfoBlock type="UInt64Auto" default_value="auto" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.1"},{"label": "1048576"},{"label": "テスト結果に基づく、より適切なデフォルト値"}]}, {"id": "row-2","items": [{"label": "25.12"},{"label": "0"},{"label": "新しい設定"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "auto"},{"label": "デフォルトでは、しきい値は `max_threads` に比例して自動的に決定されます"}]}, {"id": "row-2","items": [{"label": "26.1"},{"label": "1048576"},{"label": "テスト結果に基づきデフォルト値を改善"}]}, {"id": "row-3","items": [{"label": "25.12"},{"label": "0"},{"label": "新しい設定"}]}]} />
 
-並列レプリカを自動的に有効化するための、レプリカごとの読み取りバイト数のしきい値です (`automatic_parallel_replicas_mode`=1 の場合にのみ適用されます) 。0 はしきい値なしを意味します。
-読み取る合計バイト数は、収集された統計情報に基づいて推定されます。
+自動並列レプリカの最適化を適用するための、レプリカあたりの読み取りバイト数のしきい値です (`automatic_parallel_replicas_mode`=1 の場合にのみ適用されます) 。`auto` の場合、しきい値は `max_threads` 個のスレッドそれぞれにつき `automatic_parallel_replicas_min_bytes_per_replica_thread` (デフォルトは 16 MiB) となり、レプリカのサイズに応じて大きくなります。0 の場合、しきい値は設定されません。
+読み取る総バイト数は、STATISTICSに基づいて推定されます。
+
+## automatic_parallel_replicas_min_bytes_per_replica_thread {#automatic_parallel_replicas_min_bytes_per_replica_thread}
+
+<SettingsInfoBlock type="UInt64" default_value="16777216" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "16777216"},{"label": "新しい設定"}]}]} />
+
+レプリカごとに読み取るバイト数の自動しきい値 (`automatic_parallel_replicas_min_bytes_per_replica` = `auto` の場合) は、`max_threads` 個のスレッドそれぞれについてこのバイト数を割り当てた値になります。レプリカのスレッド 1 つあたりの読み取り量がおおよそこの値を下回ると、読み取りを分散することで得られる効果よりも、分散にかかるコストの方が大きくなる可能性があります。0 を指定すると、自動しきい値は使用されません。`automatic_parallel_replicas_min_bytes_per_replica` に数値が設定されている場合、この設定は効果を持ちません。
 
 ## automatic_parallel_replicas_mode {#automatic_parallel_replicas_mode}
 
