@@ -11095,6 +11095,27 @@ Possible values:
 - 1 - A later definition of a CTE name shadows the earlier ones.
 )", 0, \
         {"26.10", false, false, "New compatibility setting. When enabled, the analyzer accepts a CTE name defined more than once in a single `WITH` clause and lets a later definition shadow the earlier ones, as the query analysis before v24.3 did."}) \
+    DECLARE(Bool, enable_case_insensitive_identifiers, false, R"(
+Make the query analyzer treat identifiers case-insensitively. Only the analyzer is affected, so the setting has no effect when the old query analysis is used.
+
+When enabled, the analyzer lower-cases (ASCII) every identifier and alias of the query while building the query tree, and then resolves databases, tables and columns case-insensitively: it first looks the name up exactly as written (already lower-cased), and only if that misses does it scan the available names ignoring case. A single case-insensitive match is used and resolves to its real, stored name, so access checks, `system.query_log` and the queries sent to shards all use the real name. If several names differ only in case, resolution fails with `AMBIGUOUS_IDENTIFIER` listing the candidates; a name is never chosen silently.
+
+Stored definitions and table function arguments are read as written: the body of a view or materialized view, `DEFAULT` / `ALIAS` / `MATERIALIZED` column expressions, row policies, mutations and `SQL SECURITY DEFINER` bodies keep their original case regardless of this setting, and identifiers that are arguments of a table function (such as the database and table of `remote`) are not lower-cased (a subquery inside such an argument is analyzed under its own settings).
+
+Limitations:
+
+- The result columns of unaliased identifiers and all aliases are returned lower-cased, so `SELECT Id, x AS Foo` returns the columns `id` and `foo`. A `*` or `COLUMNS('re')` matcher still returns the real column names.
+- Quoted identifiers are lower-cased too: there is no way to keep an identifier case-sensitive while the setting is on.
+- `JSON` paths and `Map` keys written as identifiers are lower-cased and are then looked up as lower-case, with no fallback, because any path is valid: `j.Key` and `j.KEY` both read the path `key`.
+- DDL and the `INSERT` target stay case-sensitive: object names are created and written exactly as given.
+- Enable it on a cluster only after every replica and shard knows the setting.
+
+Possible values:
+
+- 0 - Identifiers are case-sensitive.
+- 1 - Identifiers are case-insensitive.
+)", EXPERIMENTAL, \
+        {"27.1", false, false, "New setting to make the query analyzer treat identifiers case-insensitively."}) \
     DECLARE(Bool, enable_identifier_resolve_cache, true, R"(
 Enable the identifier resolution cache in the query analyzer. The cache shares resolved alias nodes to prevent AST explosion when the same alias is referenced multiple times. Set to false to disable caching if incorrect results are suspected.
 )", 0, \

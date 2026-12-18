@@ -5,6 +5,8 @@
 
 #include <fmt/format.h>
 
+#include <Common/StringUtils.h>
+
 namespace DB
 {
 
@@ -163,6 +165,17 @@ inline bool operator==(const Identifier & lhs, const Identifier & rhs)
 inline bool operator!=(const Identifier & lhs, const Identifier & rhs)
 {
     return !(lhs == rhs);
+}
+
+/// Copy of `identifier` with every part ASCII-lower-cased.
+/// Built from a lowered vector of parts so a quoted part containing a dot is not re-split.
+inline Identifier lowerCaseIdentifierParts(const Identifier & identifier)
+{
+    std::vector<std::string> lowered_parts;
+    lowered_parts.reserve(identifier.getPartsSize());
+    for (const auto & part : identifier.getParts())
+        lowered_parts.push_back(toLowerCopyASCII(part));
+    return Identifier(std::move(lowered_parts));
 }
 
 inline std::ostream & operator<<(std::ostream & stream, const Identifier & identifier)

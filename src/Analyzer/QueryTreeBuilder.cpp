@@ -65,6 +65,7 @@ namespace Setting
     extern const SettingsBool any_join_distinct_right_table_keys;
     extern const SettingsJoinStrictness join_default_strictness;
     extern const SettingsBool enable_order_by_all;
+    extern const SettingsBool enable_case_insensitive_identifiers;
     extern const SettingsBool use_variant_as_common_type;
     extern const SettingsString implicit_table_at_top_level;
     extern const SettingsUInt64 max_query_size;
@@ -96,27 +97,6 @@ void throwIfQueryParameter(const ASTIdentifier & identifier)
 
     const auto & parameter = static_cast<const IAST &>(identifier).children.front()->as<ASTQueryParameter &>();
     throw Exception(ErrorCodes::UNKNOWN_QUERY_PARAMETER, "Query parameter {} was not set", backQuote(parameter.name));
-}
-
-/// Column names from the `name (col1, col2, ...)` alias list of a CTE/table expression
-/// Duplicates are rejected, they would collapse columns during identifier resolution
-Names getColumnAliasNames(const ASTPtr & column_aliases)
-{
-    const auto & column_aliases_list = column_aliases->as<const ASTExpressionList &>();
-
-    Names result;
-    result.reserve(column_aliases_list.children.size());
-
-    NameSet unique_aliases;
-    for (const auto & column_alias : column_aliases_list.children)
-    {
-        const auto & alias_name = column_alias->as<const ASTIdentifier &>().name();
-        if (!unique_aliases.insert(alias_name).second)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Duplicate column alias '{}' in column alias list", alias_name);
-        result.push_back(alias_name);
-    }
-
-    return result;
 }
 
 class QueryTreeBuilder
@@ -179,7 +159,76 @@ private:
     [[nodiscard]] QueryTreeNodePtr buildJoinTree(bool is_subquery, const ASTSelectQuery & select_query, const ContextPtr & context) const;
 
     [[nodiscard]] ColumnTransformersNodes buildColumnTransformers(const ASTPtr & matcher_expression, const ContextPtr & context) const;
+
+    /// Column names from the `name (col1, col2, ...)` alias list of a CTE/table expression.
+    /// Duplicates are rejected, they would collapse columns during identifier resolution.
+    [[nodiscard]] Names getColumnAliasNames(const ASTPtr & column_aliases, const ContextPtr & context) const;
+
+    /// The case-insensitive feature lower-cases (ASCII) identifiers and aliases while the query tree is built.
+    /// It is active only when `enable_case_insensitive_identifiers` is on, the query is not stored SQL
+    /// (`isCompoundTableIdentifierQualificationAllowed`), and the current position is not a table-function
+    /// argument. The gate reads `context`, so a per-subquery `SETTINGS` clause takes effect for that subquery.
+    [[nodiscard]] bool isCaseInsensitiveIdentifiersEnabled(const ContextPtr & context) const;
+
+    /// Lower-case every part of `identifier` when the feature is active, otherwise return it unchanged.
+    [[nodiscard]] Identifier lowerIdentifier(Identifier identifier, const ContextPtr & context) const;
+
+    /// Lower-case `name` (an alias / CTE / window / column name) when the feature is active.
+    [[nodiscard]] String lowerName(const String & name, const ContextPtr & context) const;
+
+    /// True while building the arguments of a table function: their identifiers are read as written.
+    /// Saved and restored around each table-function argument and around each nested query scope.
+    mutable bool building_table_function_arguments = false;
+
+    /// RAII: set `building_table_function_arguments` to `value`, restore the previous value on scope exit.
+    struct TableFunctionArgumentsScope
+    {
+        bool & flag;
+        bool previous;
+        TableFunctionArgumentsScope(bool & flag_, bool value) : flag(flag_), previous(flag_) { flag = value; }
+        ~TableFunctionArgumentsScope() { flag = previous; }
+    };
 };
+
+bool QueryTreeBuilder::isCaseInsensitiveIdentifiersEnabled(const ContextPtr & context) const
+{
+    return context->getSettingsRef()[Setting::enable_case_insensitive_identifiers]
+        && !building_table_function_arguments
+        && context->isCompoundTableIdentifierQualificationAllowed();
+}
+
+Identifier QueryTreeBuilder::lowerIdentifier(Identifier identifier, const ContextPtr & context) const
+{
+    if (!isCaseInsensitiveIdentifiersEnabled(context))
+        return identifier;
+    return lowerCaseIdentifierParts(identifier);
+}
+
+String QueryTreeBuilder::lowerName(const String & name, const ContextPtr & context) const
+{
+    if (name.empty() || !isCaseInsensitiveIdentifiersEnabled(context))
+        return name;
+    return toLowerCopyASCII(name);
+}
+
+Names QueryTreeBuilder::getColumnAliasNames(const ASTPtr & column_aliases, const ContextPtr & context) const
+{
+    const auto & column_aliases_list = column_aliases->as<const ASTExpressionList &>();
+
+    Names result;
+    result.reserve(column_aliases_list.children.size());
+
+    NameSet unique_aliases;
+    for (const auto & column_alias : column_aliases_list.children)
+    {
+        auto alias_name = lowerName(column_alias->as<const ASTIdentifier &>().name(), context);
+        if (!unique_aliases.insert(alias_name).second)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Duplicate column alias '{}' in column alias list", alias_name);
+        result.push_back(std::move(alias_name));
+    }
+
+    return result;
+}
 
 QueryTreeNodePtr QueryTreeBuilder::buildQueryTreeNode(ASTPtr query_, ContextPtr context_)
 {
@@ -342,7 +391,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectWithUnionExpression(
         std::move(query_parameters));
     union_node->setIsSubquery(is_subquery);
     union_node->setIsCTE(!cte_data.cte_name.empty());
-    union_node->setCTEName(std::string(cte_data.cte_name));
+    union_node->setCTEName(lowerName(std::string(cte_data.cte_name), context));
     union_node->setIsMaterialized(cte_data.is_materialized);
     union_node->setRecursiveCTEKeyColumns(cte_data.key_columns);
     union_node->setOriginalAST(select_with_union_query);
@@ -410,7 +459,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectIntersectExceptQuery(
         std::move(query_parameters));
     union_node->setIsSubquery(is_subquery);
     union_node->setIsCTE(!cte_data.cte_name.empty());
-    union_node->setCTEName(std::string(cte_data.cte_name));
+    union_node->setCTEName(lowerName(std::string(cte_data.cte_name), context));
     union_node->setIsMaterialized(cte_data.is_materialized);
     union_node->setRecursiveCTEKeyColumns(cte_data.key_columns);
     union_node->setOriginalAST(select_intersect_except_query);
@@ -437,6 +486,10 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectExpression(
 {
     const auto & select_query_typed = select_query->as<ASTSelectQuery &>();
 
+    /// A (sub)query is its own scope with its own settings, so even inside a table-function argument its
+    /// identifiers are lower-cased on their own; the "read as written" state of the argument stops here.
+    TableFunctionArgumentsScope select_scope(building_table_function_arguments, false);
+
     auto updated_context = Context::createCopy(context);
     if (select_query_typed.is_view_inner_query)
         updated_context->setIsViewInnerQuery(true);
@@ -457,7 +510,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectExpression(
 
     current_query_tree->setIsSubquery(is_subquery);
     current_query_tree->setIsCTE(!cte_data.cte_name.empty());
-    current_query_tree->setCTEName(std::string(cte_data.cte_name));
+    current_query_tree->setCTEName(lowerName(std::string(cte_data.cte_name), context));
     current_query_tree->setIsMaterialized(cte_data.is_materialized);
     current_query_tree->setIsRecursiveWith(select_query_typed.recursive_with);
     current_query_tree->setIsDistinct(select_query_typed.distinct);
@@ -509,7 +562,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectExpression(
 
     // Apply the override aliases to the projection nodes
     if (aliases)
-        current_query_tree->setProjectionAliasesToOverride(getColumnAliasNames(aliases));
+        current_query_tree->setProjectionAliasesToOverride(getColumnAliasNames(aliases, context));
 
     auto prewhere_expression = select_query_typed.prewhere();
     if (prewhere_expression)
@@ -688,7 +741,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildInterpolateList(const ASTPtr & interpola
     {
         const auto & interpolate_element = expression->as<const ASTInterpolateElement &>();
         /// The target is a single identifier, which may contain dots when quoted (`a.b`), so it is not split into parts.
-        auto expression_to_interpolate = std::make_shared<IdentifierNode>(Identifier(std::vector<std::string>{interpolate_element.column}));
+        auto expression_to_interpolate = std::make_shared<IdentifierNode>(lowerIdentifier(Identifier(std::vector<std::string>{interpolate_element.column}), context));
         auto interpolate_expression = buildExpression(interpolate_element.expr, context);
         auto interpolate_node = std::make_shared<InterpolateNode>(std::move(expression_to_interpolate), std::move(interpolate_expression));
 
@@ -710,7 +763,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildWindowList(const ASTPtr & window_definit
         const auto & window_list_element_typed = window_list_element->as<const ASTWindowListElement &>();
 
         auto window_node = buildWindow(window_list_element_typed.definition, context);
-        window_node->setAlias(window_list_element_typed.name);
+        window_node->setAlias(lowerName(window_list_element_typed.name, context));
 
         list_node->getNodes().push_back(std::move(window_node));
     }
@@ -741,13 +794,13 @@ QueryTreeNodePtr QueryTreeBuilder::buildExpression(const ASTPtr & expression, co
     if (const auto * ast_identifier = expression->as<ASTIdentifier>())
     {
         throwIfQueryParameter(*ast_identifier);
-        auto identifier = Identifier(ast_identifier->name_parts);
+        auto identifier = lowerIdentifier(Identifier(ast_identifier->name_parts), context);
         result = std::make_shared<IdentifierNode>(std::move(identifier));
     }
     else if (const auto * table_identifier = expression->as<ASTTableIdentifier>())
     {
         throwIfQueryParameter(*table_identifier);
-        auto identifier = Identifier(table_identifier->name_parts);
+        auto identifier = lowerIdentifier(Identifier(table_identifier->name_parts), context);
         result = std::make_shared<IdentifierNode>(std::move(identifier));
     }
     else if (const auto * asterisk = expression->as<ASTAsterisk>())
@@ -760,7 +813,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildExpression(const ASTPtr & expression, co
         auto & qualified_identifier = qualified_asterisk->qualifier->as<ASTIdentifier &>();
         throwIfQueryParameter(qualified_identifier);
         auto column_transformers = buildColumnTransformers(qualified_asterisk->transformers, context);
-        result = std::make_shared<MatcherNode>(Identifier(qualified_identifier.name_parts), std::move(column_transformers));
+        result = std::make_shared<MatcherNode>(lowerIdentifier(Identifier(qualified_identifier.name_parts), context), std::move(column_transformers));
     }
     else if (const auto * ast_literal = expression->as<ASTLiteral>())
     {
@@ -799,7 +852,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildExpression(const ASTPtr & expression, co
                             function->formatForErrorMessage(),
                             lambda_argument_identifier->full_name);
 
-                    const auto & argument_name = lambda_argument_identifier->name_parts[0];
+                    auto argument_name = lowerName(lambda_argument_identifier->name_parts[0], context);
                     auto [_, inserted] = lambda_arguments_set.insert(argument_name);
                     if (!inserted)
                         throw Exception(ErrorCodes::BAD_ARGUMENTS,
@@ -807,7 +860,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildExpression(const ASTPtr & expression, co
                             function->formatForErrorMessage(),
                             argument_name);
 
-                    lambda_arguments.push_back(argument_name);
+                    lambda_arguments.push_back(std::move(argument_name));
                 }
             }
 
@@ -843,7 +896,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildExpression(const ASTPtr & expression, co
                 if (function->window_definition)
                     function_node->getWindowNode() = buildWindow(function->window_definition, context);
                 else
-                    function_node->getWindowNode() = std::make_shared<IdentifierNode>(Identifier(function->window_name));
+                    function_node->getWindowNode() = std::make_shared<IdentifierNode>(Identifier(lowerName(function->window_name, context)));
             }
 
             result = std::move(function_node);
@@ -878,7 +931,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildExpression(const ASTPtr & expression, co
                     "Set enable_keyed_recursive_cte = 1 to enable them");
 
             for (const auto & key_column : with_element->key_columns->children)
-                cte_data.key_columns.push_back(key_column->as<ASTIdentifier &>().name());
+                cte_data.key_columns.push_back(lowerName(key_column->as<ASTIdentifier &>().name(), context));
         }
 
         auto query_node = buildSelectWithUnionExpression(with_element_subquery, true /*is_subquery*/, cte_data /*cte_data*/, with_element->aliases /*aliases*/, context);
@@ -903,7 +956,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildExpression(const ASTPtr & expression, co
         {
             auto & column_list_identifier = column_list_child->as<ASTIdentifier &>();
             throwIfQueryParameter(column_list_identifier);
-            column_list_identifiers.emplace_back(Identifier{column_list_identifier.name_parts});
+            column_list_identifiers.emplace_back(lowerIdentifier(Identifier{column_list_identifier.name_parts}, context));
         }
 
         auto column_transformers = buildColumnTransformers(columns_list_matcher->transformers, context);
@@ -914,7 +967,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildExpression(const ASTPtr & expression, co
         auto & qualified_identifier = qualified_columns_regexp_matcher->qualifier->as<ASTIdentifier &>();
         throwIfQueryParameter(qualified_identifier);
         auto column_transformers = buildColumnTransformers(qualified_columns_regexp_matcher->transformers, context);
-        result = std::make_shared<MatcherNode>(Identifier(qualified_identifier.name_parts), qualified_columns_regexp_matcher->getPattern(), std::move(column_transformers));
+        result = std::make_shared<MatcherNode>(lowerIdentifier(Identifier(qualified_identifier.name_parts), context), qualified_columns_regexp_matcher->getPattern(), std::move(column_transformers));
     }
     else if (const auto * qualified_columns_list_matcher = expression->as<ASTQualifiedColumnsListMatcher>())
     {
@@ -928,11 +981,11 @@ QueryTreeNodePtr QueryTreeBuilder::buildExpression(const ASTPtr & expression, co
         {
             auto & column_list_identifier = column_list_child->as<ASTIdentifier &>();
             throwIfQueryParameter(column_list_identifier);
-            column_list_identifiers.emplace_back(Identifier{column_list_identifier.name_parts});
+            column_list_identifiers.emplace_back(lowerIdentifier(Identifier{column_list_identifier.name_parts}, context));
         }
 
         auto column_transformers = buildColumnTransformers(qualified_columns_list_matcher->transformers, context);
-        result = std::make_shared<MatcherNode>(Identifier(qualified_identifier.name_parts), std::move(column_list_identifiers), std::move(column_transformers));
+        result = std::make_shared<MatcherNode>(lowerIdentifier(Identifier(qualified_identifier.name_parts), context), std::move(column_list_identifiers), std::move(column_transformers));
     }
     else if (const auto * query_parameter = expression->as<ASTQueryParameter>())
     {
@@ -947,7 +1000,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildExpression(const ASTPtr & expression, co
             expression->formatForErrorMessage());
     }
 
-    result->setAlias(expression->tryGetAlias());
+    result->setAlias(lowerName(expression->tryGetAlias(), context));
     result->setOriginalAST(expression);
     result->setParenthesized(expression->isParenthesized());
 
@@ -970,7 +1023,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildWindow(const ASTPtr & window_definition,
     }
 
     auto window_node = std::make_shared<WindowNode>(window_frame);
-    window_node->setParentWindowName(window_definition_typed.parent_window_name);
+    window_node->setParentWindowName(lowerName(window_definition_typed.parent_window_name, context));
 
     if (window_definition_typed.partition_by)
         window_node->getPartitionByNode() = buildExpressionList(window_definition_typed.partition_by, context);
@@ -1010,7 +1063,12 @@ std::shared_ptr<TableFunctionNode> QueryTreeBuilder::buildTableFunction(const AS
             else if (const auto * ast_set = argument->as<ASTSetQuery>())
                 node->setSettingsChanges(ast_set->changes);
             else
+            {
+                /// Identifier arguments of a table function are read as written (a nested subquery, built
+                /// above, resets this and is lower-cased under its own context).
+                TableFunctionArgumentsScope scope(building_table_function_arguments, true);
                 node->getArguments().getNodes().push_back(buildExpression(argument, context));
+            }
         }
     }
 
@@ -1042,7 +1100,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildJoinTree(bool is_subquery, const ASTSele
                     parser, implicit_table.data(), implicit_table.data() + implicit_table.size(),
                     "implicit_table_at_top_level setting",
                     settings[Setting::max_query_size], settings[Setting::max_parser_depth], settings[Setting::max_parser_backtracks]);
-                return std::make_shared<IdentifierNode>(Identifier(identifier_ast->as<ASTIdentifier &>().name_parts));
+                return std::make_shared<IdentifierNode>(lowerIdentifier(Identifier(identifier_ast->as<ASTIdentifier &>().name_parts), context));
             }
         }
 
@@ -1100,7 +1158,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildJoinTree(bool is_subquery, const ASTSele
             {
                 auto & table_identifier_typed = table_expression.database_and_table_name->as<ASTTableIdentifier &>();
                 throwIfQueryParameter(table_identifier_typed);
-                auto storage_identifier = Identifier(table_identifier_typed.name_parts);
+                auto storage_identifier = lowerIdentifier(Identifier(table_identifier_typed.name_parts), context);
                 QueryTreeNodePtr table_identifier_node;
 
                 if (table_expression_modifiers)
@@ -1108,7 +1166,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildJoinTree(bool is_subquery, const ASTSele
                 else
                     table_identifier_node = std::make_shared<IdentifierNode>(storage_identifier);
 
-                table_identifier_node->setAlias(table_identifier_typed.tryGetAlias());
+                table_identifier_node->setAlias(lowerName(table_identifier_typed.tryGetAlias(), context));
                 table_identifier_node->setOriginalAST(table_element.table_expression);
 
                 table_expressions.push_back(std::move(table_identifier_node));
@@ -1127,13 +1185,13 @@ QueryTreeNodePtr QueryTreeBuilder::buildJoinTree(bool is_subquery, const ASTSele
                     CommonTableExpressionData{.cte_name = subquery_expression.cte_name},
                     select_query.aliases(),
                     context);
-                node->setAlias(subquery_expression.tryGetAlias());
+                node->setAlias(lowerName(subquery_expression.tryGetAlias(), context));
                 node->setOriginalAST(select_with_union_query);
 
                 /// Apply column aliases from AS alias(col1, col2, ...) syntax
                 if (table_expression.column_aliases)
                 {
-                    Names column_alias_names = getColumnAliasNames(table_expression.column_aliases);
+                    Names column_alias_names = getColumnAliasNames(table_expression.column_aliases, context);
 
                     if (auto * query_node = node->as<QueryNode>())
                     {
@@ -1181,7 +1239,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildJoinTree(bool is_subquery, const ASTSele
 
                 if (table_expression_modifiers)
                     node->setTableExpressionModifiers(*table_expression_modifiers);
-                node->setAlias(table_expression.table_function->tryGetAlias());
+                node->setAlias(lowerName(table_expression.table_function->tryGetAlias(), context));
                 node->setOriginalAST(table_expression.table_function);
 
                 table_expressions.push_back(std::move(node));
@@ -1369,7 +1427,7 @@ ColumnTransformersNodes QueryTreeBuilder::buildColumnTransformers(const ASTPtr &
                 {
                     const auto & except_identifier = except_transformer_child->as<ASTIdentifier &>();
                     throwIfQueryParameter(except_identifier);
-                    except_column_names.push_back(except_identifier.full_name);
+                    except_column_names.push_back(lowerName(except_identifier.full_name, context));
                 }
 
                 column_transformers.emplace_back(std::make_shared<ExceptColumnTransformerNode>(std::move(except_column_names), except_transformer->is_strict));
@@ -1383,7 +1441,7 @@ ColumnTransformersNodes QueryTreeBuilder::buildColumnTransformers(const ASTPtr &
             for (const auto & replace_transformer_child : replace_transformer->children)
             {
                 auto & replacement = replace_transformer_child->as<ASTColumnsReplaceTransformer::Replacement &>();
-                replacements.emplace_back(ReplaceColumnTransformerNode::Replacement{replacement.name, buildExpression(replacement.children[0], context)});
+                replacements.emplace_back(ReplaceColumnTransformerNode::Replacement{lowerName(replacement.name, context), buildExpression(replacement.children[0], context)});
             }
 
             column_transformers.emplace_back(std::make_shared<ReplaceColumnTransformerNode>(replacements, replace_transformer->is_strict));
