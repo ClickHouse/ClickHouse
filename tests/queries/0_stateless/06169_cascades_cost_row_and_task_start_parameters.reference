@@ -1,0 +1,25 @@
+no fixed cost: the read is divided between two nodes
+Expression ((Project names + Projection))
+  MergingAggregated
+    GatherExchange
+      Aggregating
+        Expression ((Before GROUP BY + Change column names to column identifiers))
+          ReadFromMergeTree (ParallelRead default.t_cost_parameters)
+a large cost for the start of each task: one task
+Expression ((Project names + Projection))
+  Aggregating
+    Expression ((Before GROUP BY + Change column names to column identifiers))
+      ReadFromMergeTree (default.t_cost_parameters)
+row_cost 1: the bytes of the read are larger than the fixed cost of the exchange
+Expression ((Project names + Projection))
+  MergingAggregated
+    GatherExchange
+      Aggregating
+        Expression ((Before GROUP BY + Change column names to column identifiers))
+          ReadFromMergeTree (ParallelRead default.t_cost_parameters)
+row_cost 1000: the fixed cost of the exchange is larger than the bytes of the read
+Expression ((Project names + Projection))
+  Aggregating
+    Expression ((Before GROUP BY + Change column names to column identifiers))
+      ReadFromMergeTree (default.t_cost_parameters)
+negative values are not accepted

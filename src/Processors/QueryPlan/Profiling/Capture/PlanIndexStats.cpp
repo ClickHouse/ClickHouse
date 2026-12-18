@@ -1,4 +1,5 @@
 #include <Processors/QueryPlan/Profiling/Capture/PlanIndexStats.h>
+#include <Processors/QueryPlan/Profiling/Render/PlanJSONKeys.h>
 
 #include <memory>
 
@@ -61,13 +62,13 @@ JSONBuilder::ItemPtr indexStatsToJSON(const PlanIndexStats & index_stats, bool w
 
         auto index_map = std::make_unique<JSONBuilder::JSONMap>();
 
-        index_map->add("Type", toString(stat.type));
+        index_map->add(PlanJSONKeys::type, toString(stat.type));
 
         if (!stat.name.empty())
-            index_map->add("Name", stat.name);
+            index_map->add(PlanJSONKeys::name, stat.name);
 
         if (!stat.description.empty())
-            index_map->add("Description", stat.description);
+            index_map->add(PlanJSONKeys::description, stat.description);
 
         if (!stat.used_keys.empty())
         {
@@ -76,24 +77,24 @@ JSONBuilder::ItemPtr indexStatsToJSON(const PlanIndexStats & index_stats, bool w
             for (const auto & used_key : stat.used_keys)
                 keys_array->add(used_key);
 
-            index_map->add("Keys", std::move(keys_array));
+            index_map->add(PlanJSONKeys::keys, std::move(keys_array));
         }
 
         if (!stat.condition.empty())
-            index_map->add("Condition", stat.condition);
+            index_map->add(PlanJSONKeys::condition, stat.condition);
 
         auto search_algorithm = toString(stat.search_algorithm);
         if (!search_algorithm.empty())
-            index_map->add("Search Algorithm", search_algorithm);
+            index_map->add(PlanJSONKeys::search_algorithm, search_algorithm);
 
         /// What the index started from is what the one before it left, so the first has no "initial".
         if (i)
-            index_map->add("Initial Parts", index_stats[i - 1].num_parts_after);
-        index_map->add("Selected Parts", stat.num_parts_after);
+            index_map->add(PlanJSONKeys::initial_parts, index_stats[i - 1].num_parts_after);
+        index_map->add(PlanJSONKeys::selected_parts, stat.num_parts_after);
 
         if (i)
-            index_map->add("Initial Granules", index_stats[i - 1].num_granules_after);
-        index_map->add("Selected Granules", stat.num_granules_after);
+            index_map->add(PlanJSONKeys::initial_granules, index_stats[i - 1].num_granules_after);
+        index_map->add(PlanJSONKeys::selected_granules, stat.num_granules_after);
 
         if (!stat.distributed.empty())
         {
@@ -103,15 +104,15 @@ JSONBuilder::ItemPtr indexStatsToJSON(const PlanIndexStats & index_stats, bool w
             {
                 auto node_stat_map = std::make_unique<JSONBuilder::JSONMap>();
                 if (with_addresses)
-                    node_stat_map->add("Address", node_stat.address);
-                node_stat_map->add("Parts send", node_stat.num_parts_send);
-                node_stat_map->add("Parts received", node_stat.num_parts_received);
-                node_stat_map->add("Granules send", node_stat.num_granules_send);
-                node_stat_map->add("Granules received", node_stat.num_granules_received);
+                    node_stat_map->add(PlanJSONKeys::address, node_stat.address);
+                node_stat_map->add(PlanJSONKeys::parts_send, node_stat.num_parts_send);
+                node_stat_map->add(PlanJSONKeys::parts_received, node_stat.num_parts_received);
+                node_stat_map->add(PlanJSONKeys::granules_send, node_stat.num_granules_send);
+                node_stat_map->add(PlanJSONKeys::granules_received, node_stat.num_granules_received);
                 distributed_index_array->add(std::move(node_stat_map));
             }
 
-            index_map->add("Distributed", std::move(distributed_index_array));
+            index_map->add(PlanJSONKeys::distributed, std::move(distributed_index_array));
         }
 
         indexes_array->add(std::move(index_map));
@@ -129,23 +130,23 @@ JSONBuilder::ItemPtr projectionStatsToJSON(const PlanProjectionStats & projectio
     for (const auto & stat : projection_stats)
     {
         auto projection_map = std::make_unique<JSONBuilder::JSONMap>();
-        projection_map->add("Name", stat.name);
+        projection_map->add(PlanJSONKeys::name, stat.name);
 
         if (!stat.description.empty())
-            projection_map->add("Description", stat.description);
+            projection_map->add(PlanJSONKeys::description, stat.description);
 
         if (!stat.condition.empty())
-            projection_map->add("Condition", stat.condition);
+            projection_map->add(PlanJSONKeys::condition, stat.condition);
 
         auto search_algorithm = toString(stat.search_algorithm);
         if (!search_algorithm.empty())
-            projection_map->add("Search Algorithm", search_algorithm);
+            projection_map->add(PlanJSONKeys::search_algorithm, search_algorithm);
 
-        projection_map->add("Selected Parts", stat.selected_parts);
-        projection_map->add("Selected Marks", stat.selected_marks);
-        projection_map->add("Selected Ranges", stat.selected_ranges);
-        projection_map->add("Selected Rows", stat.selected_rows);
-        projection_map->add("Filtered Parts", stat.filtered_parts);
+        projection_map->add(PlanJSONKeys::selected_parts, stat.selected_parts);
+        projection_map->add(PlanJSONKeys::selected_marks, stat.selected_marks);
+        projection_map->add(PlanJSONKeys::selected_ranges, stat.selected_ranges);
+        projection_map->add(PlanJSONKeys::selected_rows, stat.selected_rows);
+        projection_map->add(PlanJSONKeys::filtered_parts, stat.filtered_parts);
 
         projections_array->add(std::move(projection_map));
     }

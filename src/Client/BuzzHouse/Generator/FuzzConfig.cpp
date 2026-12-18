@@ -2,10 +2,12 @@
 #include <Client/BuzzHouse/Generator/RandomGenerator.h>
 
 #include <ranges>
+#include <Core/Settings.h>
 #include <IO/copyData.h>
 #include <fmt/ranges.h>
 #include <Common/Base64.h>
 #include <Common/Exception.h>
+#include <Common/FieldVisitorToString.h>
 #include <Common/formatReadable.h>
 #include <Common/quoteString.h>
 
@@ -31,6 +33,8 @@ const DB::Strings codecs
        "ZSTD",
        "ZXC",
        "GDeflate",
+       "MinLZ",
+       "MISA77",
        "Delta",
        "DoubleDelta",
        "Gorilla",
@@ -39,6 +43,7 @@ const DB::Strings codecs
        "GCD",
        "ALP",
        "PCO",
+       "Wallaby",
        "AES_128_GCM_SIV",
        "AES_256_GCM_SIV",
        "NONE"};
@@ -648,13 +653,57 @@ bool FuzzConfig::processServerQuery(const bool outlog, const String & query)
     return res;
 }
 
+/// Session settings that make the helper query fail, e.g. `make_distributed_plan` with `extremes`, or change its rows,
+/// e.g. a stale query cache entry, a timeout that stops quietly, or no row for `count` over an empty set.
+/// `ast_fuzzer_runs` keeps the server-side AST fuzzer from learning the health check markers and planting them in fuzzed queries
+const std::vector<std::pair<String, String>> FuzzConfig::helper_query_settings
+    = {{"ast_fuzzer_runs", "0"},
+       {"extremes", "0"},
+       {"limit", "0"},
+       {"make_distributed_plan", "0"},
+       {"enable_parallel_replicas", "0"},
+       {"use_query_cache", "0"},
+       {"empty_result_for_aggregation_by_empty_set", "0"},
+       {"timeout_overflow_mode", "'throw'"},
+       {"timeout_overflow_mode_leaf", "'throw'"},
+       {"max_estimated_execution_time", "0"},
+       {"force_optimize_skip_unused_shards", "0"},
+       {"format_tsv_null_representation", "'\\\\N'"},
+       {"output_format_tsv_crlf_end_of_line", "0"}};
+
+String FuzzConfig::helperQuery(const String & query, const String & format, const String & settings) const
+{
+    String res = fmt::format("{} INTO OUTFILE '{}' TRUNCATE FORMAT {} SETTINGS ", query, fuzzer_out_file.generic_string(), format);
+
+    for (size_t i = 0; i < helper_query_settings.size(); i++)
+    {
+        res += fmt::format("{}{} = {}", i == 0 ? "" : ", ", helper_query_settings[i].first, helper_query_settings[i].second);
+    }
+    res += fmt::format("{}{};", settings.empty() ? "" : ", ", settings);
+    return res;
+}
+
+std::vector<std::pair<String, String>> FuzzConfig::changedHelperQuerySettings() const
+{
+    std::vector<std::pair<String, String>> res;
+    const auto & session_settings = cb->getClientSettings();
+
+    for (const auto & [nname, _] : helper_query_settings)
+    {
+        if (session_settings.isChanged(nname))
+        {
+            res.emplace_back(nname, DB::convertFieldToString(session_settings.get(nname)));
+        }
+    }
+    return res;
+}
+
 std::optional<DB::Strings> FuzzConfig::queryLines(const String & query, const bool outlog, const String & format)
 {
     String buf;
     DB::Strings res;
 
-    if (!processServerQuery(
-            outlog, fmt::format("{} INTO OUTFILE '{}' TRUNCATE FORMAT {};", query, fuzzer_out_file.generic_string(), format)))
+    if (!processServerQuery(outlog, helperQuery(query, format)))
     {
         return std::nullopt;
     }
@@ -1023,7 +1072,7 @@ ORDER BY f.name)sql";
         simple_det_aggrs.emplace_back("any", 0, 0, 1, 1, false);
 }
 
-void FuzzConfig::loadServerConfigurations()
+void FuzzConfig::loadServerConfigurations(RandomGenerator & rg)
 {
     loadServerSettings<String>(this->collations, "collations", R"(SELECT "name" FROM "system"."collations")");
     loadServerSettings<String>(this->in_formats, "input formats", R"(SELECT "name" FROM "system"."formats" WHERE "is_input" = 1)");
@@ -1071,11 +1120,73 @@ void FuzzConfig::loadServerConfigurations()
     loadServerSettings<String>(this->caches, "caches", "SHOW FILESYSTEM CACHES");
     if (enable_failpoints)
     {
-        loadServerSettings<String>(
-            this->failpoints,
-            "failpoints",
-            "SELECT \"name\" FROM \"system\".\"fail_points\""
-            " WHERE \"type\" NOT IN ('pauseable', 'pauseable_once') ORDER BY rand() LIMIT 10");
+        /// Only fail points that throw an exception, or fail a Keeper operation once, in background work and writes.
+        /// Others sleep, pause, abort, wedge a queue entry, change results, or fail every merge with an ordinary code.
+        static const DB::Strings allowed_failpoints
+            = {"azure_inject_auth_failure_on_request_once",
+               "azure_inject_poco_network_error_once",
+               "azure_inject_poco_timeout_once",
+               "backup_fail_before_writing_metadata",
+               "backup_fail_lock_file_check_after_creation",
+               "backup_fail_lock_file_write_after_commit",
+               "backup_fail_lock_file_write_after_open",
+               "backup_fail_reading_archive_size",
+               "check_table_inject_retryable_zk_error",
+               "compact_part_writer_fail_in_add_streams",
+               "deduplication_log_fail_durable_drop_sync",
+               "delta_lake_commit_fail_before_log_write",
+               "disk_object_storage_fail_commit_metadata_transaction",
+               "disk_object_storage_fail_precommit_metadata_transaction",
+               "file_cache_slru_downgrade_fail_before_finalize",
+               "iceberg_writes_cleanup",
+               "keepermap_fail_drop_data",
+               "local_directory_sync_fail",
+               "local_object_storage_network_error_during_remove",
+               "merge_task_throw_while_preparing_next_column",
+               "merge_tree_load_part_io_error",
+               "merge_tree_refresh_parts_throw_once",
+               "merge_tree_sequential_source_throw_in_constructor",
+               "mt_alter_readonly_throw_in_start_background_workers",
+               "mt_alter_settings_throw_before_metadata_commit",
+               "mt_alter_throw_after_mutation_registered",
+               "mt_alter_throw_in_durable_rollback",
+               "mt_alter_throw_in_start_mutation",
+               "mt_background_jobs_assignee_throw_after_task_created",
+               "mt_drop_selected_ttl_merge_once",
+               "mt_fail_selected_merge_before_start_once",
+               "mt_skip_scheduling_merge_once",
+               "mt_throw_after_mutation_commit",
+               "mt_throw_after_renaming_empty_parts",
+               "object_storage_queue_fail_commit_after_success",
+               "object_storage_queue_fail_commit_once",
+               "object_storage_queue_fail_delete",
+               "object_storage_queue_fail_in_the_middle_of_file",
+               "object_storage_queue_fail_tags_fetch",
+               "plain_object_storage_copy_fail_on_file_move",
+               "plain_object_storage_copy_temp_source_file_fail_on_file_move",
+               "plain_object_storage_copy_temp_target_file_fail_on_file_move",
+               "plain_object_storage_fail_after_copy_on_file_move",
+               "plain_object_storage_fail_on_finalize",
+               "plain_object_storage_write_fail_on_directory_create",
+               "plain_object_storage_write_fail_on_directory_move",
+               "refresh_mv_fail_znodes_read",
+               "replicated_merge_tree_commit_zk_fail_after_op",
+               "replicated_merge_tree_commit_zk_fail_when_recovering_from_hw_fault",
+               "replicated_merge_tree_insert_quorum_fail_0",
+               "restore_part_inject_no_space_error",
+               "rocksdb_rename_throw_filesystem_error",
+               "s3_read_buffer_throw_expired_token",
+               "s3_send_request_throw_expired_token",
+               "smt_insert_fake_hardware_error",
+               "stripe_log_sink_write_fallpoint",
+               "wide_part_writer_fail_in_add_streams",
+               "write_through_cache_fail"};
+        /// A build without one of them rejects its `SYSTEM ENABLE FAILPOINT`, which is harmless
+        DB::Strings shuffled = allowed_failpoints;
+
+        std::shuffle(shuffled.begin(), shuffled.end(), rg.generator);
+        shuffled.resize(rg.randomInt<size_t>(1, 6));
+        this->failpoints = std::move(shuffled);
     }
     loadServerSettings<String>(this->tokenizers, "tokenizers", R"(SELECT "name" FROM "system"."tokenizers")");
     loadFunctions();
@@ -1184,8 +1295,11 @@ String FuzzConfig::getRandomIcebergHistoryValue(const String & property)
 
 String FuzzConfig::getRandomFileSystemCacheValue()
 {
-    /// Can't use sampling here either
-    return queryFirstLine(R"(SELECT "cache_name" FROM "system"."filesystem_cache_settings" ORDER BY rand() LIMIT 1)", false);
+    /// Can't use sampling here either. Only the distributed cache servers' caches, which require an overcommit policy:
+    /// a disk cache keeps no owners across restarts (FILECACHE_ACCESS_DENIED), and may be too small for temporary data
+    return queryFirstLine(
+        R"(SELECT "cache_name" FROM "system"."filesystem_cache_settings" WHERE "cache_policy" ILIKE '%OVERCOMMIT%' ORDER BY rand() LIMIT 1)",
+        false);
 }
 
 String FuzzConfig::getRandomFuzzedPartName(const uint64_t rand_val)
@@ -1364,20 +1478,74 @@ String FuzzConfig::getRandomDistributedCacheServer(const uint64_t rand_val)
 
 void FuzzConfig::validateClickHouseHealth()
 {
+    /// A replica with `always_fetch_merged_part` never merges and fails each assigned merge with `NO_REPLICA_HAS_PART` until another
+    /// replica has the merged part, forever when it is the only one. Only the last clause, `SETTINGS`, sets it; the last assignment wins.
+    /// Quoted strings and names are removed first, since their text can look like that clause or an assignment
+    static const String always_fetch_merged_part_on
+        = R"(arrayElement(extractAll(extract(replaceRegexpAll("engine_full", '\'(?:[^\'\\\\]|\\\\.)*\'|`(?:[^`\\\\]|\\\\.)*`', ''), )"
+          R"('.* SETTINGS (.*)'), '(?:^|, )(always_fetch_merged_part = [^ ,]+)'), -1) )"
+          R"(IN ('always_fetch_merged_part = 1', 'always_fetch_merged_part = true'))";
+    static const String always_fetch_merged_part_table
+        = R"(("database", "table") IN (SELECT "database", "name" FROM "system"."tables" WHERE )" + always_fetch_merged_part_on + ")";
+    /// `part_log` keeps the name a table had at the time of the event, so a table with a UUID is matched by it, which `RENAME` and
+    /// `EXCHANGE` keep
+    static const String always_fetch_merged_part_logged_table = R"(if(empty("table_uuid"), )" + always_fetch_merged_part_table
+        + R"(, "table_uuid" IN (SELECT "uuid" FROM "system"."tables" WHERE )" + always_fetch_merged_part_on + "))";
     /// Errors caused by the data, not the server, e.g. a mutation stuck on `MODIFY COLUMN` to a non-Nullable type
-    /// over NULLs retries forever. `CANNOT_PARSE_*`, `CANNOT_CONVERT_TYPE`, out of range, `CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN`
-    static const String data_conversion_errors = "(6, 25, 26, 27, 38, 41, 70, 72, 321, 349, 376, 407, 441, 467, 675, 676)";
-    /// The same errors in a replicated mutation, which records them in its queue entry too. The code is only in the text.
-    static const String unexpected_queue_error = "\"last_exception\" != '' AND NOT (\"type\" = 'MUTATE_PART' AND "
+    /// over NULLs retries forever. `CANNOT_PARSE_*`, `CANNOT_CONVERT_TYPE`, out of range, `CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN`,
+    /// `CANNOT_READ_ARRAY_FROM_TEXT` (`MODIFY COLUMN` from `String` to `Array`), `NO_COMMON_TYPE`,
+    /// which a comparison of a number with a non-constant `String` throws only when it runs, and `ILLEGAL_DIVISION`:
+    /// an index not built on insert (`materialize_skip_indexes_on_insert`, `exclude_materialize_skip_indexes_on_insert`)
+    /// is built by the merges, which fail on every retry when its expression divides by a value of the part,
+    /// e.g. `modulo(365, c1)` over a row with `c1 = 0`, and `TABLE_SIZE_LIMIT_EXCEEDED`: while a table is over a
+    /// `max_table_size_*` limit, it refuses every merge or mutation whose new part is larger than the parts it replaces.
+    /// A function in such an expression fails the same way on a value of the part: `CANNOT_COMPILE_REGEXP` (a non-constant pattern),
+    /// `UNKNOWN_ELEMENT_OF_ENUM` (`MODIFY COLUMN` to an `Enum` without the value) and `throwIf`
+    static const String data_conversion_errors
+        = "(6, 25, 26, 27, 38, 41, 70, 72, 130, 153, 321, 349, 376, 386, 395, 407, 427, 441, 467, 675, 676, 691, 1016)";
+    /// Data errors only when a function throws them, because reading a truncated or corrupted part throws them too:
+    /// `ATTEMPT_TO_READ_AFTER_EOF` (`MODIFY COLUMN` from `String` to a number over ''), `ARGUMENT_OUT_OF_BOUND` (`range`, a seek),
+    /// `INCORRECT_DATA` (to `JSON`, `base64Decode`), `TOO_LARGE_ARRAY_SIZE` (`arrayResize`, array offsets),
+    /// `TOO_LARGE_STRING_SIZE` (`repeat`, `MODIFY COLUMN` to a shorter `FixedString`, string sizes)
+    /// and `SIZES_OF_ARRAYS_DONT_MATCH` (`arrayMap`, `arrayZip`, `Nested` offsets)
+    static const String data_function_errors = "(32, 69, 117, 128, 131, 190)";
+    /// The same errors in a replicated mutation or merge, which records them in its queue entry too. The code is only in the text.
+    /// `FAULT_INJECTED` comes from the fail points BuzzHouse enables, and `MEMORY_LIMIT_EXCEEDED` with `fault injected`
+    /// from `memory_tracker_fault_probability`, which the task retries
+    static const String unexpected_queue_error = "\"last_exception\" != '' AND NOT startsWith(\"last_exception\", 'Code: 710.') AND "
+                                                 "NOT (startsWith(\"last_exception\", 'Code: 241.') AND \"last_exception\" LIKE '%fault injected%') AND "
+                                                 "NOT (\"type\" IN ('MUTATE_PART', 'MERGE_PARTS') AND "
                                                  "toUInt32OrZero(extract(\"last_exception\", '^Code: ([0-9]+)[.]')) IN "
-        + data_conversion_errors + ")";
-    /// Temporary data only in the distributed cache fails merges while no cache server is registered, e.g. after a restart
-    static const String unexpected_part_error = "exception != '' AND error NOT IN " + data_conversion_errors
-        + " AND NOT (error = 900 AND exception LIKE '%no server is available%')";
+        + data_conversion_errors + ") "
+        + R"(AND NOT ("type" IN ('MUTATE_PART', 'MERGE_PARTS') AND toUInt32OrZero(extract("last_exception", '^Code: ([0-9]+)[.]')) IN )"
+        + data_function_errors + " AND \"last_exception\" LIKE '%while executing%FUNCTION%') "
+        /// A replicated CLEANUP merge assigned while `allow_experimental_replacing_merge_with_cleanup` was on
+        /// fails on every retry once the setting is turned off, which BuzzHouse does with `ALTER ... MODIFY SETTING`
+        + R"(AND NOT (startsWith("last_exception", 'Code: 344.') AND "last_exception" LIKE '%merges with CLEANUP are not allowed%'))"
+        /// A Keeper interruption fails the tasks until the session is back, and a replica that never reconnects fails check 6
+        + R"( AND NOT (startsWith("last_exception", 'Code: 999.') AND )"
+          R"(match("last_exception", 'Coordination error: (Connection loss|Session expired|Operation timeout)')))"
+        + R"( AND NOT ("type" = 'MERGE_PARTS' AND startsWith("last_exception", 'Code: 234.') AND )" + always_fetch_merged_part_table + ")";
+    /// Temporary data only in the distributed cache fails merges while no cache server is registered, e.g. after a restart.
+    /// A merge or mutation cancelled by `SYSTEM STOP MERGES`, `KILL MUTATION`, `TRUNCATE` or a partition operation is retried, not failed
+    static const String unexpected_part_error = "exception != '' AND error NOT IN (236, 710) AND error NOT IN " + data_conversion_errors
+        + " AND NOT (error IN " + data_function_errors + " AND exception LIKE '%while executing%FUNCTION%')"
+        + " AND NOT (error = 241 AND exception LIKE '%fault injected%')"
+        + " AND NOT (error = 900 AND exception LIKE '%no server is available%')"
+        + " AND NOT (error = 234 AND event_type = 'MergeParts' AND " + always_fetch_merged_part_logged_table + ")"
+        + " AND NOT (error = 344 AND exception LIKE '%merges with CLEANUP are not allowed%')";
+    /// `SYSTEM RESTORE DATABASE REPLICA` on a healthy database with tables fails on its replica's `digest` node, which is expected.
+    /// So does the refresh of a view without APPEND into a replicated table whose Keeper path has no `{uuid}`: it creates a copy
+    /// of the target at the same path. `SYSTEM WAIT VIEW` repeats that error as `REFRESH_FAILED`
+    static const String expected_replica_already_exists
+        = "msg NOT ILIKE '%/digest%already exists and contains unexpected value%'"
+          " AND NOT (msg ILIKE '%Replica /%/replicas/% already exists.%' AND ("
+          "(msg ILIKE '%(comment: refresh of %' AND message ILIKE '%(in query: (create target table))%')"
+          " OR (msg ILIKE '%Refresh failed%' AND msg ILIKE '%(REFRESH_FAILED)%')))";
 
     if (processServerQuery(
             false,
-            fmt::format(
+            helperQuery(fmt::format(
                 "SELECT x FROM ("
                 "(SELECT count() x, 1 y FROM \"system\".\"detached_parts\" WHERE startsWith(\"name\", 'broken'))"
                 " UNION ALL "
@@ -1388,14 +1556,14 @@ void FuzzConfig::validateClickHouseHealth()
                 "(SELECT t.1 x, t.2 y FROM ("
                 "SELECT arrayJoin(arrayZip("
                 "[countIf(msg ILIKE concat('%','POTENTIALLY','_BROKEN','_DATA','_PART','%')),"
-                " countIf(msg ILIKE concat('%','REPLICA','_ALREADY','_EXISTS','%')),"
+                " countIf(msg ILIKE concat('%','REPLICA','_ALREADY','_EXISTS','%') AND {}),"
                 " countIf(msg ILIKE concat('%','LOGICAL','_ERROR','%')),"
                 " countIf(msg ILIKE concat('%','CORRUPTED','_DATA','%')),"
                 " countIf(msg ILIKE concat('%','CHECKSUM','_DOESNT','_MATCH','%')),"
                 " countIf(msg ILIKE concat('%','DATA','_AFTER','_MERGE','_DIFF','_FROM','_EXPECTED','%'))],"
                 "[toUInt64(3),toUInt64(8),toUInt64(10),toUInt64(11),toUInt64(12),toUInt64(13)])) AS t"
                 /// Match the server's own words: it echoes the statement at Debug/Trace and quotes it after `(in query:`.
-                " FROM (SELECT splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] AS msg"
+                " FROM (SELECT splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] AS msg, message"
                 " FROM \"system\".\"text_log\""
                 " WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information')) tlog)"
                 " UNION ALL "
@@ -1406,7 +1574,10 @@ void FuzzConfig::validateClickHouseHealth()
                 "(SELECT greatest(sum(\"value\"), 0)::UInt64 x, 5 y FROM clusterAllReplicas(default, \"system\".\"metrics\") WHERE \"name\" = "
                 "'SharedCatalogDropDetachLocalTablesErrors')"
                 " UNION ALL "
-                "(SELECT count() x, 6 y FROM clusterAllReplicas(default, \"system\".\"replicas\") WHERE readonly_start_time IS NOT NULL)"
+                /// A Keeper outage or `SYSTEM RECONNECT ZOOKEEPER` makes replicas readonly until they reconnect, which they
+                /// retry at least every 10 seconds, so only a replica readonly for minutes is stuck
+                "(SELECT count() x, 6 y FROM clusterAllReplicas(default, \"system\".\"replicas\")"
+                " WHERE readonly_start_time < now() - toIntervalSecond(180))"
                 " UNION ALL "
                 "(SELECT count() x, 7 y FROM (SELECT part_name FROM clusterAllReplicas(default, \"system\".\"part_log\")"
                 " WHERE {} AND event_time > (now() - toIntervalSecond(60))"
@@ -1416,12 +1587,11 @@ void FuzzConfig::validateClickHouseHealth()
                 " UNION ALL "
                 "(SELECT count() x, 14 y FROM \"system\".\"replication_queue\""
                 " WHERE {} AND \"num_tries\" > 5)"
-                ") tx ORDER BY y SETTINGS use_query_cache = 0, use_query_condition_cache = 0 INTO OUTFILE '{}' TRUNCATE FORMAT "
-                "TabSeparated;",
-                unexpected_part_error,
-                unexpected_queue_error,
-                unexpected_queue_error,
-                fuzzer_out_file.generic_string())))
+                ") tx ORDER BY y SETTINGS use_query_cache = 0, use_query_condition_cache = 0",
+                    expected_replica_already_exists,
+                    unexpected_part_error,
+                    unexpected_queue_error,
+                    unexpected_queue_error))))
     {
         String buf;
         size_t i = 0;
@@ -1432,7 +1602,7 @@ void FuzzConfig::validateClickHouseHealth()
                "broken data part(s)",
                "shared catalog replica(s) needing recovery",
                "shared catalog drop/detach error(s)",
-               "readonly replica(s)",
+               "replica(s) readonly for over 3 minutes",
                "part(s) with excessive errors",
                "replica(s) with REPLICA_ALREADY_EXISTS errors",
                "replication queue exception(s)",
@@ -1447,9 +1617,11 @@ void FuzzConfig::validateClickHouseHealth()
             R"(SELECT "message" FROM "system"."text_log" WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] ILIKE concat('%', 'POTENTIALLY', '_BROKEN', '_DATA', '_PART', '%') ORDER BY event_time DESC LIMIT 3)",
             "",
             "",
-            R"(SELECT "database", "table", "last_exception" FROM "system"."replicas" WHERE readonly_start_time IS NOT NULL LIMIT 3)",
+            /// A table stuck shutting down is readonly without any error recorded
+            R"(SELECT "database", "table", "readonly_duration", multiIf("is_session_expired", 'Keeper session expired', "zookeeper_exception" != '', "zookeeper_exception", "last_queue_update_exception" != '', "last_queue_update_exception", 'no error recorded, the table may be stuck shutting down') FROM "system"."replicas" WHERE readonly_start_time < now() - toIntervalSecond(180) LIMIT 3)",
             R"(SELECT "database", "table", "part_name", "exception" FROM "system"."part_log" WHERE )" + unexpected_part_error + " AND event_time > (now() - toIntervalSecond(60)) ORDER BY event_time DESC LIMIT 3",
-            R"(SELECT "message" FROM "system"."text_log" WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] ILIKE concat('%', 'REPLICA', '_ALREADY', '_EXISTS', '%') ORDER BY event_time DESC LIMIT 3)",
+            R"(SELECT "message" FROM (SELECT splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] AS msg, message, event_time FROM "system"."text_log" WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information') WHERE msg ILIKE concat('%', 'REPLICA', '_ALREADY', '_EXISTS', '%') AND )"
+                + expected_replica_already_exists + " ORDER BY event_time DESC LIMIT 3",
             R"(SELECT "database", "table", "last_exception" FROM "system"."replication_queue" WHERE )" + unexpected_queue_error + " LIMIT 3",
             R"(SELECT "message" FROM "system"."text_log" WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] ILIKE concat('%', 'LOGICAL', '_ERROR', '%') ORDER BY event_time DESC LIMIT 3)",
             R"(SELECT "message" FROM "system"."text_log" WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] ILIKE concat('%', 'CORRUPTED', '_DATA', '%') ORDER BY event_time DESC LIMIT 3)",
@@ -1466,10 +1638,7 @@ void FuzzConfig::validateClickHouseHealth()
             {
                 String details;
                 if (i < detail_queries.size() && !detail_queries[i].empty()
-                    && processServerQuery(
-                        false,
-                        fmt::format(
-                            "{} INTO OUTFILE '{}' TRUNCATE FORMAT TabSeparated;", detail_queries[i], fuzzer_out_file.generic_string())))
+                    && processServerQuery(false, helperQuery(detail_queries[i])))
                 {
                     String dbuf;
                     std::ifstream detail_file(fuzzer_out_file, std::ios::in);
@@ -1490,6 +1659,61 @@ void FuzzConfig::validateClickHouseHealth()
             }
             i++;
             buf.resize(0);
+        }
+    }
+
+    checkTablesIntegrity("ALL TABLES");
+}
+
+void FuzzConfig::checkTablesIntegrity(const String & target)
+{
+    /// Verify the parts on disk, e.g. after a merge hit by `memory_tracker_fault_probability`. The server rethrows memory
+    /// and network errors, a timeout stops quietly, and other failures can be remote disk outages, so only these are damage.
+    /// `ReplicatedMergeTree` reports only `looks broken`, and detaches the part as `broken` too. A truncated file reports
+    /// `CANNOT_READ_ALL_DATA`, `ATTEMPT_TO_READ_AFTER_EOF` or, for `columns.txt`, `CANNOT_PARSE_INPUT_ASSERTION_FAILED`.
+    /// The CI profile caps `max_execution_time` at 10 seconds.
+    static const DB::Strings corruption_errors
+        = {"CHECKSUM_DOESNT_MATCH",
+           "CANNOT_READ_ALL_DATA",
+           "ATTEMPT_TO_READ_AFTER_EOF",
+           "CANNOT_PARSE_INPUT_ASSERTION_FAILED",
+           "CORRUPTED_DATA",
+           "BAD_SIZE_OF_FILE_IN_DATA_PART",
+           "NO_FILE_IN_DATA_PART",
+           "UNEXPECTED_FILE_IN_DATA_PART",
+           "UNKNOWN_PART_TYPE",
+           "BROKEN_PROJECTION",
+           "CANNOT_DECOMPRESS",
+           "TOO_LARGE_SIZE_COMPRESSED",
+           "UNKNOWN_CODEC",
+           "UNKNOWN_FORMAT",
+           "looks broken"};
+    if (processServerQuery(
+            false,
+            helperQuery(
+                "CHECK " + target,
+                "TabSeparated",
+                "check_query_single_value_result = 0, max_execution_time = 10, timeout_overflow_mode = 'break'")))
+    {
+        String buf;
+        std::ifstream infile(fuzzer_out_file, std::ios::in);
+        while (std::getline(infile, buf))
+        {
+            /// The last two columns are `is_passed` and `message`, `CHECK ALL TABLES` adds the database and table first
+            const size_t message_pos = buf.rfind('\t');
+            const size_t passed_pos = (message_pos == String::npos || message_pos == 0) ? String::npos : buf.rfind('\t', message_pos - 1);
+
+            if (passed_pos != String::npos && buf.compare(passed_pos + 1, 2, "0\t") == 0
+                && std::ranges::any_of(corruption_errors, [&](const String & code) { return buf.find(code, message_pos) != String::npos; }))
+            {
+                throw DB::Exception(
+                    DB::ErrorCodes::BUZZHOUSE_ORACLE,
+                    "ClickHouse health check on {}:{}: CHECK {} found a broken part: {}",
+                    host,
+                    port,
+                    target,
+                    buf);
+            }
         }
     }
 }

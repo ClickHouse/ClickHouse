@@ -20,7 +20,9 @@
 #include <Poco/Logger.h>
 
 #include <csignal>
+#if !defined(OS_WINDOWS)
 #include <sys/mman.h>
+#endif
 #include <unordered_map>
 
 
@@ -278,6 +280,11 @@ ContextPtr ThreadStatus::tryGetQueryContext() const
     return query_context.lock();
 }
 
+bool ThreadStatus::isQueryContext(const ContextWeakPtr & context) const
+{
+    return !query_context.owner_before(context) && !context.owner_before(query_context);
+}
+
 ContextPtr ThreadStatus::getGlobalContext() const
 {
     return global_context.lock();
@@ -329,7 +336,7 @@ void ThreadStatus::flushUntrackedMemory()
     if (current_untracked_memory == 0)
         return;
 
-    MemoryTrackerBlockerInThread blocker(untracked_memory_blocker_level);
+    MemoryTrackerBlockerInThread blocker(untracked_memory_blocker_level, MemoryTrackerBlockerInThread::ExactLevel{});
     untracked_memory.store(0);
     untracked_memory_flushed_unchecked = std::max<Int64>(0, untracked_memory_flushed_unchecked + current_untracked_memory);
     memory_tracker.adjustWithUntrackedMemory(current_untracked_memory);

@@ -28,7 +28,7 @@ namespace DB
 StorageSystemDataSkippingIndices::StorageSystemDataSkippingIndices(const StorageID & table_id_)
     : StorageWithCommonVirtualColumns(table_id_)
 {
-    auto creation_datatype = std::make_shared<DataTypeEnum8>(
+    auto creation_datatype = make_intrusive<DataTypeEnum8>(
         DataTypeEnum8::Values
         {
             {"Explicit", static_cast<Int8>(0)},
@@ -38,17 +38,17 @@ StorageSystemDataSkippingIndices::StorageSystemDataSkippingIndices(const Storage
     StorageInMemoryMetadata storage_metadata;
     storage_metadata.setColumns(ColumnsDescription(
         {
-            { "database", std::make_shared<DataTypeString>(), "Database name."},
-            { "table", std::make_shared<DataTypeString>(), "Table name."},
-            { "name", std::make_shared<DataTypeString>(), "Index name."},
-            { "type", std::make_shared<DataTypeString>(), "Index type."},
-            { "type_full", std::make_shared<DataTypeString>(), "Index type expression from create statement."},
-            { "expr", std::make_shared<DataTypeString>(), "Expression for the index calculation."},
+            { "database", make_intrusive<DataTypeString>(), "Database name."},
+            { "table", make_intrusive<DataTypeString>(), "Table name."},
+            { "name", make_intrusive<DataTypeString>(), "Index name."},
+            { "type", make_intrusive<DataTypeString>(), "Index type."},
+            { "type_full", make_intrusive<DataTypeString>(), "Index type expression from create statement."},
+            { "expr", make_intrusive<DataTypeString>(), "Expression for the index calculation."},
             { "creation", creation_datatype, "Whether the index was created implicitly (via add_minmax_index_for_numeric_columns or similar)"},
-            { "granularity", std::make_shared<DataTypeUInt64>(), "The number of granules in the block."},
-            { "data_compressed_bytes", std::make_shared<DataTypeUInt64>(), "The size of compressed data, in bytes."},
-            { "data_uncompressed_bytes", std::make_shared<DataTypeUInt64>(), "The size of decompressed data, in bytes."},
-            { "marks_bytes", std::make_shared<DataTypeUInt64>(), "The size of marks, in bytes."},
+            { "granularity", make_intrusive<DataTypeUInt64>(), "The number of granules in the block."},
+            { "data_compressed_bytes", make_intrusive<DataTypeUInt64>(), "The size of compressed data, in bytes."},
+            { "data_uncompressed_bytes", make_intrusive<DataTypeUInt64>(), "The size of decompressed data, in bytes."},
+            { "marks_bytes", make_intrusive<DataTypeUInt64>(), "The size of marks, in bytes."},
         }));
     storage_metadata.setVirtuals(createVirtuals());
     setInMemoryMetadata(storage_metadata);
@@ -57,8 +57,8 @@ StorageSystemDataSkippingIndices::StorageSystemDataSkippingIndices(const Storage
 VirtualColumnsDescription StorageSystemDataSkippingIndices::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
@@ -262,7 +262,7 @@ void ReadFromSystemDataSkippingIndices::applyFilters(ActionDAGNodes added_filter
     {
         Block block_to_filter
         {
-            { ColumnString::create(), std::make_shared<DataTypeString>(), "database" },
+            { ColumnString::create(), make_intrusive<DataTypeString>(), "database" },
         };
 
         /// A condition on `table` prunes the enumeration the same way the one on `database` does.
@@ -321,7 +321,7 @@ void ReadFromSystemDataSkippingIndices::initializePipeline(QueryPipelineBuilder 
     }
 
     /// Condition on "database" in a query acts like an index.
-    Block block { ColumnWithTypeAndName(std::move(column), std::make_shared<DataTypeString>(), "database") };
+    Block block { ColumnWithTypeAndName(std::move(column), make_intrusive<DataTypeString>(), "database") };
     if (virtual_columns_filter)
         VirtualColumnUtils::filterBlockWithExpression(virtual_columns_filter, block);
 
