@@ -79,6 +79,15 @@ promql_client -q $'# comment\rup{instance="host2"}' | cut -f1,3
 echo "-- a PromQL #comment between statements"
 promql_client -m -q $'up{instance="host1"};\n#between; ignored\nup{instance="host2"}' | cut -f1,3
 
+echo "-- a CR-terminated PromQL # comment between statements"
+promql_client -m -q $'up{instance="host1"};# comment\rup{instance="host2"}' | cut -f1,3
+
+echo "-- a CR-terminated PromQL #! comment between statements"
+promql_client -m -q $'up{instance="host1"};#!comment\rup{instance="host2"}' | cut -f1,3
+
+echo "-- a CR-terminated PromQL comment between statements in clickhouse-local"
+$CLICKHOUSE_LOCAL --allow_experimental_time_series_table 1 -m -q $'CREATE TABLE ts ENGINE = TimeSeries; SET dialect = \'promql\'; SET promql_table = \'ts\'; SET promql_evaluation_time = 1700000000;\nvector(1);# comment\rvector(2)' | cut -f1,3
+
 echo "-- a trailing PromQL #comment at EOF"
 promql_client -m -q $'up{instance="host1"};\n#last' | cut -f1,3
 

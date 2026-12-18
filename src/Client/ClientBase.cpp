@@ -972,7 +972,10 @@ void ClientBase::adjustQueryEnd(
     // newline is some trailing whitespace or comment, and we should
     // add it to our query. There are also several special cases
     // that are described below.
-    const auto * newline = find_first_symbols<'\n'>(this_query_end, all_queries_end);
+    /// PromQL line comments end at either CR or LF. Keep SQL's newline handling unchanged.
+    const auto * newline = client_context->getSettingsRef()[Setting::dialect] == Dialect::promql
+        ? find_first_symbols<'\r', '\n'>(this_query_end, all_queries_end)
+        : find_first_symbols<'\n'>(this_query_end, all_queries_end);
     const char * next_query_begin = after_query_iterator->begin;
 
     // We include the entire line if the next query starts after
@@ -4058,6 +4061,10 @@ MultiQueryProcessingStage ClientBase::analyzeMultiQueryText(
             /// The SQL lexer can consume the query after a CR-terminated '#!' or '# ' comment.
             /// Rely on the PromQL scan, which recognizes both CR and LF as comment terminators.
             only_comments_left = pos == all_queries_end;
+            /// Start parsing after leading PromQL comments. Otherwise tryParseQuery still sees the
+            /// SQL lexer's EndOfStream token when a comment ends at CR instead of LF.
+            if (!only_comments_left)
+                this_query_begin = pos;
         }
         if (only_comments_left)
             return MultiQueryProcessingStage::QUERIES_END;

@@ -34,6 +34,15 @@ done
 -- a PromQL #comment between statements
 {'__name__':'up','instance':'host1'}	30
 {'__name__':'up','instance':'host2'}	10
+-- a CR-terminated PromQL # comment between statements
+{'__name__':'up','instance':'host1'}	30
+{'__name__':'up','instance':'host2'}	10
+-- a CR-terminated PromQL #! comment between statements
+{'__name__':'up','instance':'host1'}	30
+{'__name__':'up','instance':'host2'}	10
+-- a CR-terminated PromQL comment between statements in clickhouse-local
+{}	1
+{}	2
 -- a trailing PromQL #comment at EOF
 {'__name__':'up','instance':'host1'}	30
 -- only PromQL #comments at EOF
