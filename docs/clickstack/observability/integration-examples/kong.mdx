@@ -11,6 +11,8 @@ import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
 
 import { ClickStackIntegrates } from '/snippets/components/ClickStackIntegrates/ClickStackIntegrates.jsx'
 
+import ManagedTelemetryCredentials from '/snippets/clickstack/_managed_telemetry_credentials.mdx';
+
 <ClickStackIntegrates signals={['logs', 'traces', 'metrics']} />
 
 Kong Gateway bundles an OpenTelemetry plugin that exports traces, logs, and metrics over OTLP/HTTP with protobuf payloads. You turn on tracing in Kong's configuration and enable the plugin once for all services, so ClickHouse Observability receives Kong's telemetry without a collector.
@@ -28,7 +30,7 @@ Kong Gateway bundles an OpenTelemetry plugin that exports traces, logs, and metr
 
 <BetaBadge label="Beta offering" />
 
-Open ClickHouse Observability and go to **Team Settings → Data → Managed Telemetry**. Copy your OTLP HTTP endpoint and API key.
+<ManagedTelemetryCredentials />
 
 </Tab>
 <Tab title="Self-managed" id="self-managed">
