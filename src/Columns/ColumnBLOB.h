@@ -147,6 +147,8 @@ public:
     {
         ReadBufferFromMemory rbuf(blob.data(), blob.size());
         CompressedReadBuffer decompressed_buffer(rbuf);
+        /// The blob is received from another server, which compresses it with a network codec, see `toBLOB`.
+        decompressed_buffer.refuseGatedCodecs();
         chassert(nested->empty());
         NativeReader::readData(*nested_serialization, *nested, decompressed_buffer, format_settings, rows, nullptr, nullptr);
         return nested;

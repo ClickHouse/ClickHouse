@@ -39,6 +39,8 @@ StoragePtr TableFunctionObjectStorageCluster<Definition, Configuration, is_data_
     const std::string & table_name, ColumnsDescription cached_columns, bool is_insert_query) const
 {
     auto configuration = Base::getConfiguration(context);
+    if (!Base::isTableDefinition(cached_columns))
+        Base::checkPathsIfSourceGrantFiltered(context, is_insert_query);
 
     ColumnsDescription columns;
     if (configuration->structure != "auto")
@@ -179,7 +181,7 @@ SELECT * FROM s3Cluster(
     'cluster_simple',
     'http://minio1:9001/root/data/{clickhouse,database}/*',
     'minio',
-    'ClickHouse_Minio_P@ssw0rd',
+    'minio_secret_key',
     'CSV',
     'name String, value UInt32, polygon Array(Array(Tuple(Float64, Float64)))'
 ) ORDER BY (name, value, polygon);
@@ -196,7 +198,7 @@ For production use cases, it is recommended to use [named collections](/concepts
 
 CREATE NAMED COLLECTION creds AS
         access_key_id = 'minio',
-        secret_access_key = 'ClickHouse_Minio_P@ssw0rd';
+        secret_access_key = 'minio_secret_key';
 SELECT count(*) FROM s3Cluster(
     'cluster_simple', creds, url='https://s3-object-url.csv',
     format='CSV', structure='name String, value UInt32, polygon Array(Array(Tuple(Float64, Float64)))'
@@ -366,7 +368,7 @@ If your listing of files contains number ranges with leading zeros, use the cons
 - [HDFS engine](/reference/engines/table-engines/integrations/hdfs)
 - [HDFS table function](/reference/functions/table-functions/hdfs)
 )DOCS_MD", .category = FunctionDocumentation::Category::TableFunction},
-        SecretArgumentsSpec{},
+        hdfsSecretArguments(),
         {.allow_readonly = false, .named_collection_argument = 1}
     );
 #endif
@@ -474,7 +476,7 @@ SELECT * FROM icebergS3Cluster('cluster_simple', 'http://test.s3.amazonaws.com/c
             .syntax = "icebergHDFSCluster(cluster, uri, [format], [structure], [compression_method])",
             .category = FunctionDocumentation::Category::TableFunction
         },
-        DataLake::withSecretSettings(SecretArgumentsSpec{}),
+        DataLake::withSecretSettings(hdfsSecretArguments()),
         {.allow_readonly = false, .named_collection_argument = 1}
     );
 #endif
@@ -560,7 +562,7 @@ A table with the specified structure for reading data from cluster in the specif
             .syntax = "paimonHDFSCluster(cluster, uri, [format], [structure], [compression_method])",
             .category = FunctionDocumentation::Category::TableFunction
         },
-        DataLake::withSecretSettings(SecretArgumentsSpec{}),
+        DataLake::withSecretSettings(hdfsSecretArguments()),
         {.allow_readonly = false, .named_collection_argument = 1}
     );
 #endif
