@@ -1,0 +1,14 @@
+-- a state cannot be in a table
+-- a state cannot be a column of a view
+-- a projection and a TTL keep states
+-- a view with a final result is correct
+0	4.5
+1	4
+2	5
+-- a state cannot leave the query
+-- the state stays inside the query
+0	4.5
+1	4
+2	5
+4.5
+4.5

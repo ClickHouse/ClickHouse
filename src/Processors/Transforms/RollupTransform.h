@@ -14,6 +14,7 @@ struct GroupByModifierTransform : public IAccumulatingTransform
 
 protected:
     void consume(Chunk chunk) override;
+    void onCancel() noexcept override { params->cancelExecution(); }
 
     void mergeConsumed();
 

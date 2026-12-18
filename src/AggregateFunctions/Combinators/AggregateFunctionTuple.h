@@ -69,6 +69,17 @@ public:
 
     String getName() const override { return nested_func_name + "Tuple"; }
 
+    bool isStateStorable() const override
+    {
+        return std::ranges::all_of(nested_functions, [](const auto & nested) { return nested->isStateStorable(); });
+    }
+
+    void cancelExecution() const override
+    {
+        for (const auto & nested : nested_functions)
+            nested->cancelExecution();
+    }
+
     void checkAllowedBySettings(const Settings & settings) const override
     {
         for (const auto & nested : nested_functions)

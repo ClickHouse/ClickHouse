@@ -1,0 +1,16 @@
+-- definitions that are not correct
+-- calls that are not correct
+-- guest errors
+-- the function is correct after the errors of other functions
+45
+-- cancellation
+no key: stopped
+key: stopped
+window: stopped
+arrayReduce: stopped
+finalize: stopped
+finalizeAggregation of CAST: stopped
+runningAccumulate of CAST: stopped
+addition of states: stopped
+-- drop
+0

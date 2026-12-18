@@ -18,6 +18,11 @@ public:
         Strings argument_names;
         DataTypes argument_types;
         DataTypePtr result_type;
+        /// Only for aggregate functions. The result type is equal to it when the statement has no `RETURNS` clause.
+        DataTypePtr state_type;
+        bool is_aggregate = false;
+        /// Whether the aggregate function has a `finalize` step (the statement has a `RETURNS` clause).
+        bool has_finalize = false;
         String module_name;
         String module_hash;
         String source_function_name;
@@ -30,6 +35,7 @@ public:
     bool or_replace = false;
     bool if_not_exists = false;
     bool is_deterministic = false;
+    bool is_aggregate = false;
 
     String getID(char delim) const override;
 
@@ -54,6 +60,7 @@ public:
     void setName(ASTPtr ast) { function_name_ast = children.emplace_back(std::move(ast)); }
     void setArguments(ASTPtr ast) { arguments_ast = children.emplace_back(std::move(ast)); }
     void setReturnType(ASTPtr ast) { result_type_ast = children.emplace_back(std::move(ast)); }
+    void setStateType(ASTPtr ast) { state_type_ast = children.emplace_back(std::move(ast)); }
     void setModuleName(ASTPtr ast) { module_name_ast = children.emplace_back(std::move(ast)); }
     void setModuleHash(ASTPtr ast) { module_hash_ast = children.emplace_back(std::move(ast)); }
     void setModuleHash(String hash_str);
@@ -68,6 +75,7 @@ public:
         children.clear();
         if (function_name_ast) children.push_back(function_name_ast);
         if (arguments_ast) children.push_back(arguments_ast);
+        if (state_type_ast) children.push_back(state_type_ast);
         if (result_type_ast) children.push_back(result_type_ast);
         if (module_name_ast) children.push_back(module_name_ast);
         if (source_function_name_ast) children.push_back(source_function_name_ast);
@@ -78,7 +86,9 @@ public:
 private:
     ASTPtr function_name_ast;
     ASTPtr arguments_ast;
+    /// Empty for an aggregate function that returns its state value.
     ASTPtr result_type_ast;
+    ASTPtr state_type_ast = nullptr;
     ASTPtr module_name_ast;
     ASTPtr module_hash_ast = nullptr;
     ASTPtr source_function_name_ast = nullptr;

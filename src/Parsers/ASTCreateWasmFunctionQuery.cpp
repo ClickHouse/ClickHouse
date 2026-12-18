@@ -10,7 +10,12 @@
 #include <Parsers/ASTNameTypePair.h>
 
 #include <Common/quoteString.h>
+#include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/DataTypeMap.h>
+#include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeString.h>
+#include <DataTypes/DataTypeTuple.h>
 #include <Functions/UserDefined/UserDefinedWebAssembly.h>
 #include <IO/Operators.h>
 #include <Parsers/ASTSetQuery.h>
@@ -36,7 +41,10 @@ ASTPtr ASTCreateWasmFunctionQuery::clone() const
 
     res->setName(function_name_ast->clone());
     res->setArguments(arguments_ast->clone());
-    res->setReturnType(result_type_ast->clone());
+    if (state_type_ast)
+        res->setStateType(state_type_ast->clone());
+    if (result_type_ast)
+        res->setReturnType(result_type_ast->clone());
     res->setModuleName(module_name_ast->clone());
     if (source_function_name_ast)
         res->setSourceFunctionName(source_function_name_ast->clone());
@@ -56,6 +64,9 @@ void ASTCreateWasmFunctionQuery::formatImpl(WriteBuffer & ostr, const FormatSett
     if (or_replace)
         ostr << "OR REPLACE ";
 
+    if (is_aggregate)
+        ostr << "AGGREGATE ";
+
     ostr << "FUNCTION ";
 
     if (if_not_exists)
@@ -74,6 +85,12 @@ void ASTCreateWasmFunctionQuery::formatImpl(WriteBuffer & ostr, const FormatSett
         ostr << " ARGUMENTS " << "(";
         arguments_ast->format(ostr, settings, state, frame);
         ostr << ")";
+    }
+
+    if (state_type_ast)
+    {
+        ostr << " STATE ";
+        state_type_ast->format(ostr, settings, state, frame);
     }
 
     if (result_type_ast)
@@ -144,12 +161,14 @@ void ASTCreateWasmFunctionQuery::writeJSON(WriteBuffer & out) const
     w.writeBool("or_replace", or_replace);
     w.writeBool("if_not_exists", if_not_exists);
     w.writeBool("is_deterministic", is_deterministic);
+    w.writeBool("is_aggregate", is_aggregate);
 
     if (!cluster.empty())
         w.writeString("cluster", cluster);
 
     w.writeChild("function_name", function_name_ast);
     w.writeChild("arguments", arguments_ast);
+    w.writeChild("state_type", state_type_ast);
     w.writeChild("result_type", result_type_ast);
     w.writeChild("module_name", module_name_ast);
     w.writeChild("source_function_name", source_function_name_ast);
@@ -181,11 +200,13 @@ void ASTCreateWasmFunctionQuery::readJSON(const Poco::JSON::Object & json)
     or_replace = r.getBool("or_replace");
     if_not_exists = r.getBool("if_not_exists");
     is_deterministic = r.getBool("is_deterministic");
+    is_aggregate = r.getBool("is_aggregate");
     cluster = r.getString("cluster");
 
     children.clear();
     function_name_ast = nullptr;
     arguments_ast = nullptr;
+    state_type_ast = nullptr;
     result_type_ast = nullptr;
     module_name_ast = nullptr;
     module_hash_ast = nullptr;
@@ -242,6 +263,14 @@ void ASTCreateWasmFunctionQuery::readJSON(const Poco::JSON::Object & json)
     }
     else
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Missing 'arguments' for `CreateWasmFunctionQuery` during AST JSON deserialization");
+    if (auto ast = r.readChild("state_type"))
+    {
+        /// The parser accepts a `STATE` clause only in `CREATE AGGREGATE FUNCTION`.
+        if (!is_aggregate || !dynamic_cast<const ASTDataType *>(ast.get()))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "'state_type' must be a data type of an aggregate function for `CreateWasmFunctionQuery` during AST JSON deserialization");
+        setStateType(std::move(ast));
+    }
     if (auto ast = r.readChild("result_type"))
     {
         if (!dynamic_cast<const ASTDataType *>(ast.get()))
@@ -249,7 +278,7 @@ void ASTCreateWasmFunctionQuery::readJSON(const Poco::JSON::Object & json)
                 "'result_type' must be a data type for `CreateWasmFunctionQuery` during AST JSON deserialization");
         setReturnType(std::move(ast));
     }
-    else
+    else if (!state_type_ast)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Missing 'result_type' for `CreateWasmFunctionQuery` during AST JSON deserialization");
     if (auto ast = read_string_literal("module_name"))
         setModuleName(std::move(ast));
@@ -286,6 +315,72 @@ void ASTCreateWasmFunctionQuery::readJSON(const Poco::JSON::Object & json)
     }
 }
 
+namespace
+{
+
+/// A state value is copied between ClickHouse and the guest in each call, and later versions store it.
+/// So only plain value types are allowed.
+bool isAllowedAggregateStateType(const IDataType & type)
+{
+    const WhichDataType which(type);
+
+    if (which.isNativeNumber() || which.isInt128() || which.isUInt128() || which.isInt256() || which.isUInt256()
+        || which.isDecimal() || which.isStringOrFixedString() || which.isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64()
+        || which.isUUID() || which.isIPv4() || which.isIPv6() || which.isEnum())
+        return true;
+
+    if (const auto * nullable = typeid_cast<const DataTypeNullable *>(&type))
+    {
+        const auto & nested = *nullable->getNestedType();
+        return !isArray(nested) && !isTuple(nested) && !isMap(nested) && isAllowedAggregateStateType(nested);
+    }
+
+    if (const auto * array = typeid_cast<const DataTypeArray *>(&type))
+        return isAllowedAggregateStateType(*array->getNestedType());
+
+    if (const auto * map = typeid_cast<const DataTypeMap *>(&type))
+        return isAllowedAggregateStateType(*map->getKeyType()) && isAllowedAggregateStateType(*map->getValueType());
+
+    if (const auto * tuple = typeid_cast<const DataTypeTuple *>(&type))
+        return !tuple->getElements().empty() && std::ranges::all_of(tuple->getElements(), [](const auto & element) { return isAllowedAggregateStateType(*element); });
+
+    return false;
+}
+
+void validateAggregateDefinition(const ASTCreateWasmFunctionQuery::Definition & info, bool has_abi_clause)
+{
+    if (has_abi_clause && info.abi_version != WasmAbiVersion::BufferedV1)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "WebAssembly aggregate function '{}' supports only ABI BUFFERED_V1, got {}", info.function_name, toString(info.abi_version));
+
+    if (!isAllowedAggregateStateType(*info.state_type))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Type {} cannot be the state of WebAssembly aggregate function '{}'. Allowed types: numbers, Bool, String, FixedString, "
+            "date and time types, Decimal, UUID, IPv4, IPv6, Enum, and Array, Tuple, Map and Nullable of them",
+            info.state_type->getName(), info.function_name);
+
+    /// The guest gets the number of rows of a group from the argument arrays.
+    if (info.argument_types.empty())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "WebAssembly aggregate function '{}' must have at least one argument", info.function_name);
+
+    for (size_t i = 0; i < info.argument_types.size(); ++i)
+    {
+        /// The aggregate function factory removes `Nullable` and `LowCardinality` from the arguments.
+        if (info.argument_types[i]->isNullable() || info.argument_types[i]->lowCardinality())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Argument {} of WebAssembly aggregate function '{}' has type {}. Nullable and LowCardinality arguments are not allowed, "
+                "declare the nested type: rows with NULL are skipped",
+                i + 1, info.function_name, info.argument_types[i]->getName());
+
+        if (info.argument_names[i] == "state")
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Argument of WebAssembly aggregate function '{}' cannot have the name `state`: it is the name of the state column",
+                info.function_name);
+    }
+}
+
+}
+
 ASTCreateWasmFunctionQuery::Definition ASTCreateWasmFunctionQuery::validateAndGetDefinition() const
 {
     ASTCreateWasmFunctionQuery::Definition info;
@@ -308,7 +403,19 @@ ASTCreateWasmFunctionQuery::Definition ASTCreateWasmFunctionQuery::validateAndGe
         }
     }
 
-    info.result_type = data_type_factory.get(result_type_ast);
+    info.is_aggregate = is_aggregate;
+    if (is_aggregate)
+    {
+        /// The default state is opaque bytes. The guest owns their format.
+        info.state_type = state_type_ast ? data_type_factory.get(state_type_ast) : std::make_shared<DataTypeString>();
+        info.has_finalize = result_type_ast != nullptr;
+        info.result_type = result_type_ast ? data_type_factory.get(result_type_ast) : info.state_type;
+        info.abi_version = WasmAbiVersion::BufferedV1;
+    }
+    else
+    {
+        info.result_type = data_type_factory.get(result_type_ast);
+    }
 
     info.module_name = getAstAsStringLiteral(module_name_ast);
     if (module_hash_ast)
@@ -327,6 +434,9 @@ ASTCreateWasmFunctionQuery::Definition ASTCreateWasmFunctionQuery::validateAndGe
 
     for (const auto & setting : function_settings)
         info.settings.trySet(setting.name, setting.value);
+
+    if (is_aggregate)
+        validateAggregateDefinition(info, abi_ast != nullptr);
 
     return info;
 }
