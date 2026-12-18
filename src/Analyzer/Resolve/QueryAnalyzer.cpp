@@ -6518,21 +6518,25 @@ struct TableFunctionColumnsReadCheck
 
     using AliasReads = UnorderedMapWithMemoryTracking<const IQueryTreeNode *, bool>;
     mutable AliasReads alias_reads{};
+    mutable UnorderedSetWithMemoryTracking<const IQueryTreeNode *> active_aliases{};
 
-    /// A subquery or lambda introduces its own aliases. Keep the cache with the definitions cloned by the visitor.
+    /// An outer alias can resolve to different columns in each subquery. Cache reads in the referencing scope.
     struct NestedScope
     {
         const NestedScope * parent;
         ScopeAliases aliases;
-        mutable AliasReads alias_reads;
+        mutable UnorderedMapWithMemoryTracking<const NestedScope *, AliasReads> reads_by_argument_scope;
+        mutable size_t hidden_arguments = 0;
         mutable const IQueryTreeNode * active_alias = nullptr;
         const LambdaNode * lambda;
         const FunctionNode * caller;
+        const bool inherit_aliases;
 
         NestedScope(const NestedScope * parent_, const QueryTreeNodePtr & node, const ContextPtr & context, const FunctionNode * caller_)
             : parent(parent_)
             , lambda(node->as<LambdaNode>())
             , caller(caller_)
+            , inherit_aliases(lambda || context->getSettingsRef()[Setting::enable_global_with_statement])
         {
             QueryExpressionsAliasVisitor visitor(aliases, context);
             for (auto & child : node->getChildren())
@@ -6542,7 +6546,7 @@ struct TableFunctionColumnsReadCheck
 
         [[nodiscard]] bool hasArgument(const String & name) const
         {
-            return lambda && std::ranges::contains(lambda->getArguments().getNames(), name);
+            return lambda && !hidden_arguments && std::ranges::contains(lambda->getArguments().getNames(), name);
         }
 
         /// Inside `k + 1 AS k`, look up `k` in the enclosing scope.
@@ -6555,19 +6559,51 @@ struct TableFunctionColumnsReadCheck
         }
     };
 
-    /// Alias definitions are shared within a scope. Count a cycle as a read until the analyzer can diagnose it.
-    [[nodiscard]] bool mayReadAlias(const QueryTreeNodePtr & alias, const NestedScope * local = nullptr, bool expand_calls = true) const
+    /// An outer alias can pick up aliases of the referencing query. A lambda alone does not introduce
+    /// a query scope, and a subquery without aliases can reuse the result from its parent.
+    [[nodiscard]] static const NestedScope * scopeForAlias(const NestedScope * local, const NestedScope * owner)
     {
-        auto & cache = local ? local->alias_reads : alias_reads;
+        for (auto * current = local; current != owner; current = current->parent)
+        {
+            const auto & aliases = current->aliases;
+            if (!current->lambda && (!aliases.alias_name_to_expression_node.empty() || !aliases.alias_name_to_lambda_node.empty()))
+                return current;
+        }
+        return owner;
+    }
+
+    /// As in `tryResolveIdentifierFromAliases`, resolve the expression where the alias is used.
+    [[nodiscard]] bool mayReadAlias(
+        const QueryTreeNodePtr & alias,
+        const NestedScope * local = nullptr,
+        const NestedScope * owner = nullptr,
+        bool expand_calls = true) const
+    {
+        local = scopeForAlias(local, owner);
+        /// The same name can denote a lambda argument directly and a file column through an outer alias.
+        auto * arguments = local;
+        while (arguments && (!arguments->lambda || arguments->hidden_arguments))
+            arguments = arguments->parent;
+        auto & cache = local ? local->reads_by_argument_scope[arguments] : alias_reads;
         auto [it, inserted] = cache.try_emplace(alias.get(), true);
         bool & reads = it->second;
         if (inserted)
         {
             checkStackSize();
-            const auto * previous = local ? std::exchange(local->active_alias, alias.get()) : nullptr;
+            /// A recursive alias can enter another subquery with a fresh cache.
+            if (!active_aliases.insert(alias.get()).second)
+                return true;
+
+            /// A lambda between the query and the alias definition must not hide a file column.
+            const auto * previous = owner ? std::exchange(owner->active_alias, alias.get()) : nullptr;
+            for (auto * current = local; current != owner; current = current->parent)
+                ++current->hidden_arguments;
             reads = mayRead(alias, local, expand_calls);
-            if (local)
-                local->active_alias = previous;
+            for (auto * current = local; current != owner; current = current->parent)
+                --current->hidden_arguments;
+            if (owner)
+                owner->active_alias = previous;
+            active_aliases.erase(alias.get());
         }
         return reads;
     }
@@ -6682,14 +6718,18 @@ struct TableFunctionColumnsReadCheck
             /// A compound identifier bound to a lambda argument resolves its subcolumn or fails there.
             /// Unlike a matcher, it never falls back to the table alias.
             const auto & identifier = identifier_node->getIdentifier();
+            bool allow_aliases = true;
             for (auto * current = local; current; current = current->parent)
             {
                 if (current->hasArgument(identifier.front()))
                     return false;
 
-                const auto * alias = current->findExpression(identifier.front());
+                const auto * alias = allow_aliases ? current->findExpression(identifier.front()) : nullptr;
                 if (!alias)
+                {
+                    allow_aliases = allow_aliases && current->inherit_aliases;
                     continue;
+                }
 
                 /// A missing subcolumn of an alias can fall through to the table.
                 if (identifier.isCompound())
@@ -6700,7 +6740,7 @@ struct TableFunctionColumnsReadCheck
                     if (!type || !type->hasSubcolumn(path.getFullName()))
                         return true;
                 }
-                return mayReadAlias(*alias, current, expand_calls);
+                return mayReadAlias(*alias, local, current, expand_calls);
             }
             if (identifier.isCompound() && identifier.front() == table_function_alias)
                 return !covered_columns.contains(identifier[1]);
@@ -6709,7 +6749,8 @@ struct TableFunctionColumnsReadCheck
 
             const auto & aliases = scope.aliases.alias_name_to_expression_node;
             auto it = aliases.find(identifier.front());
-            return it == aliases.end() || scope.context->getSettingsRef()[Setting::prefer_column_name_to_alias] || mayReadAlias(it->second);
+            return !allow_aliases || it == aliases.end() || scope.context->getSettingsRef()[Setting::prefer_column_name_to_alias]
+                || mayReadAlias(it->second, local, nullptr, expand_calls);
         }
 
         /// A matcher on a scalar lambda argument can fall back to a table with the same name.
@@ -6725,10 +6766,12 @@ struct TableFunctionColumnsReadCheck
                 /// A local alias can hide an outer lambda argument and read a different column.
                 if (const auto * alias = binding->findExpression(qualifier))
                 {
-                    if (qualifier == table_function_alias || mayReadAlias(*alias, binding, expand_calls))
+                    if (qualifier == table_function_alias || mayReadAlias(*alias, local, binding, expand_calls))
                         return true;
                     break;
                 }
+                if (!binding->inherit_aliases)
+                    return true;
                 binding = binding->parent;
             }
 
@@ -6787,28 +6830,31 @@ struct TableFunctionColumnsReadCheck
         QueryTreeNodePtr lambda;
         auto * current = local;
         const auto * name = &function_name;
+        UnorderedSetWithMemoryTracking<const IQueryTreeNode *> visited;
         while (true)
         {
             const auto & aliases = (current ? current->aliases : scope.aliases).alias_name_to_lambda_node;
             auto it = aliases.find(*name);
-            for (size_t depth = 0; it != aliases.end(); ++depth)
+            if (it == aliases.end())
             {
-                if (depth == aliases.size())
-                    return true; /// Cyclic lambda aliases.
-                lambda = it->second;
-                const auto * identifier = lambda->as<IdentifierNode>();
-                if (!identifier)
+                if (!current || !current->inherit_aliases)
                     break;
-                name = &identifier->getIdentifier().front();
-                it = aliases.find(*name);
+                current = current->parent;
+                continue;
             }
-            if (it != aliases.end() || !current)
+
+            lambda = it->second;
+            const auto * identifier = lambda->as<IdentifierNode>();
+            if (!identifier)
                 break;
-            current = current->parent;
+            if (!visited.insert(lambda.get()).second)
+                return true; /// Cyclic lambda aliases.
+            name = &identifier->getIdentifier().front();
+            current = scopeForAlias(local, current);
         }
         if (lambda)
         {
-            if (!lambda->as<LambdaNode>() || mayReadAlias(lambda, current, expand_calls))
+            if (!lambda->as<LambdaNode>() || mayReadAlias(lambda, local, current, expand_calls))
                 return true;
         }
         else if (auto function_ast = UserDefinedSQLFunctionFactory::instance().tryGet(function_name))
