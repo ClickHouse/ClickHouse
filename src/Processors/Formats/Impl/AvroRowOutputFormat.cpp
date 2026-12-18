@@ -112,7 +112,8 @@ AvroSerializer::SchemaWithSerializeFn createBigIntegerSchemaWithSerializeFn(cons
 }
 
 }
-AvroSerializer::SchemaWithSerializeFn AvroSerializer::createSchemaWithSerializeFn(const DataTypePtr & data_type, size_t & type_name_increment, const String & column_name, const String & column_path)
+AvroSerializer::SchemaWithSerializeFn AvroSerializer::createSchemaWithSerializeFn(
+    const DataTypePtr & data_type, size_t & type_name_increment, const String & column_name, const String & column_path, const String & uuid2_path)
 {
     ++type_name_increment;
 
@@ -343,7 +344,7 @@ AvroSerializer::SchemaWithSerializeFn AvroSerializer::createSchemaWithSerializeF
         }
         case TypeIndex::UUID2:
         {
-            uuid2_paths.push_back(column_path);
+            uuid2_paths.push_back(uuid2_path);
             auto schema = avro::StringSchema();
             schema.root()->setLogicalType(avro::LogicalType(avro::LogicalType::UUID));
             return {schema, [](const IColumn & column, size_t row_num, avro::Encoder & encoder)
@@ -358,7 +359,8 @@ AvroSerializer::SchemaWithSerializeFn AvroSerializer::createSchemaWithSerializeF
         case TypeIndex::Array:
         {
             const auto & array_type = assert_cast<const DataTypeArray &>(*data_type);
-            auto nested_mapping = createFieldSchemaWithSerializeFn(array_type.getNestedType(), type_name_increment, column_name, Nested::concatenateName(column_path, "element"));
+            auto nested_mapping = createFieldSchemaWithSerializeFn(
+                array_type.getNestedType(), type_name_increment, column_name, Nested::concatenateName(column_path, "element"), appendAvroUUID2Path(uuid2_path, "element"));
             auto schema = avro::ArraySchema(nested_mapping.schema);
             return {
                 schema,
@@ -386,7 +388,7 @@ AvroSerializer::SchemaWithSerializeFn AvroSerializer::createSchemaWithSerializeF
         case TypeIndex::Nullable:
         {
             auto nested_type = removeNullable(data_type);
-            auto nested_mapping = createSchemaWithSerializeFn(nested_type, type_name_increment, column_name, column_path);
+            auto nested_mapping = createSchemaWithSerializeFn(nested_type, type_name_increment, column_name, column_path, uuid2_path);
             if (nested_type->getTypeId() == TypeIndex::Nothing)
             {
                 return nested_mapping;
@@ -412,7 +414,7 @@ AvroSerializer::SchemaWithSerializeFn AvroSerializer::createSchemaWithSerializeF
         case TypeIndex::LowCardinality:
         {
             const auto & nested_type = removeLowCardinality(data_type);
-            auto nested_mapping = createSchemaWithSerializeFn(nested_type, type_name_increment, column_name, column_path);
+            auto nested_mapping = createSchemaWithSerializeFn(nested_type, type_name_increment, column_name, column_path, uuid2_path);
             return {nested_mapping.schema, [nested_mapping](const IColumn & column, size_t row_num, avro::Encoder & encoder)
             {
                 const auto & col = assert_cast<const ColumnLowCardinality &>(column);
@@ -433,10 +435,10 @@ AvroSerializer::SchemaWithSerializeFn AvroSerializer::createSchemaWithSerializeF
 
             for (size_t i = 0; i < nested_types.size(); ++i)
             {
-                /// Each alternative gets its own path (see `getAvroVariantAlternativePath`), so that the `UUID2`
+                /// Each alternative gets its own `UUID2` path (see `getAvroVariantAlternativePath`), so that the `UUID2`
                 /// discriminator tells `Variant(Tuple(x UUID), Tuple(x UUID2))` alternatives apart.
                 const auto [schema, serialize] = createSchemaWithSerializeFn(
-                    nested_types[i], type_name_increment, column_name, getAvroVariantAlternativePath(column_path, nested_types.size(), i));
+                    nested_types[i], type_name_increment, column_name, column_path, getAvroVariantAlternativePath(uuid2_path, nested_types.size(), i));
                 union_schema.addType(schema);
                 nested_serializers.push_back(serialize);
             }
@@ -479,7 +481,12 @@ AvroSerializer::SchemaWithSerializeFn AvroSerializer::createSchemaWithSerializeF
             auto schema = avro::RecordSchema(column_name + "_" + std::to_string(type_name_increment));
             for (size_t i = 0; i != nested_types.size(); ++i)
             {
-                auto nested_mapping = createFieldSchemaWithSerializeFn(nested_types[i], type_name_increment, nested_names[i], Nested::concatenateName(column_path, nested_names[i]));
+                auto nested_mapping = createFieldSchemaWithSerializeFn(
+                    nested_types[i],
+                    type_name_increment,
+                    nested_names[i],
+                    Nested::concatenateName(column_path, nested_names[i]),
+                    appendAvroUUID2Path(uuid2_path, nested_names[i]));
                 schema.addField(nested_names[i], nested_mapping.schema);
                 nested_serializers.push_back(nested_mapping.serialize);
             }
@@ -506,7 +513,8 @@ AvroSerializer::SchemaWithSerializeFn AvroSerializer::createSchemaWithSerializeF
             };
 
             const auto & values_type = map_type.getValueType();
-            auto values_mapping = createFieldSchemaWithSerializeFn(values_type, type_name_increment, column_name + ".value", Nested::concatenateName(column_path, "value"));
+            auto values_mapping = createFieldSchemaWithSerializeFn(
+                values_type, type_name_increment, column_name + ".value", Nested::concatenateName(column_path, "value"), appendAvroUUID2Path(uuid2_path, "value"));
             auto schema = avro::MapSchema(values_mapping.schema);
 
             return {schema, [keys_serializer, values_mapping](const IColumn & column, size_t row_num, avro::Encoder & encoder)
@@ -539,9 +547,10 @@ AvroSerializer::SchemaWithSerializeFn AvroSerializer::createSchemaWithSerializeF
     throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Type {} is not supported for Avro output", data_type->getName());
 }
 
-AvroSerializer::SchemaWithSerializeFn AvroSerializer::createFieldSchemaWithSerializeFn(const DataTypePtr & data_type, size_t & type_name_increment, const String & column_name, const String & column_path)
+AvroSerializer::SchemaWithSerializeFn AvroSerializer::createFieldSchemaWithSerializeFn(
+    const DataTypePtr & data_type, size_t & type_name_increment, const String & column_name, const String & column_path, const String & uuid2_path)
 {
-    auto mapping = createSchemaWithSerializeFn(data_type, type_name_increment, column_name, column_path);
+    auto mapping = createSchemaWithSerializeFn(data_type, type_name_increment, column_name, column_path, uuid2_path);
 
     if (!column_mapper || !column_mapper->hasIcebergRequiredInfo() || !column_mapper->isIcebergOptionalPath(column_path))
         return mapping;
@@ -575,7 +584,8 @@ AvroSerializer::AvroSerializer(const ColumnsWithTypeAndName & columns, std::uniq
     {
         try
         {
-            auto field_mapping = createFieldSchemaWithSerializeFn(column.type, type_name_increment, column.name, /*column_path=*/column.name);
+            auto field_mapping = createFieldSchemaWithSerializeFn(
+                column.type, type_name_increment, column.name, /*column_path=*/column.name, appendAvroUUID2Path(/*path=*/"", column.name));
             serialize_fns.push_back(field_mapping.serialize);
             //TODO: verify name starts with A-Za-z_
             record_schema.addField(column.name, field_mapping.schema);

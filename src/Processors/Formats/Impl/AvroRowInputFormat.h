@@ -52,7 +52,7 @@ public:
     /// `absent_columns` are known to be missing from the file and get defaults even if `allow_missing_fields` is false:
     /// their `initial-default` from `column_mapper` if any (not for `absent_columns_without_default`), else the type default.
     /// No field of the file is read into them.
-    /// `uuid2_paths_` are the dotted paths of the values written from `UUID2` (see `AVRO_UUID2_PATHS_METADATA_KEY`).
+    /// `uuid2_paths_` are the paths of the values written from `UUID2` (see `AVRO_UUID2_PATHS_METADATA_KEY`).
     AvroDeserializer(
         const Block & header,
         avro::ValidSchema schema,
@@ -78,7 +78,7 @@ public:
 
 private:
     using SkipFn = std::function<void(avro::Decoder & decoder)>;
-    /// `path` is the dotted path of the value in the schema, as in `AvroSchemaReader`.
+    /// `path` is the path of the value in the schema, as in `AvroSchemaReader` (see `appendAvroUUID2Path`).
     DeserializeFn createDeserializeFn(const avro::NodePtr & root_node, const DataTypePtr & target_type, const String & path);
     DeserializeFn tryCreateVariantDeserializeFn(const avro::NodePtr & node, const DataTypePtr & target_type);
     SkipFn createSkipFn(const avro::NodePtr & root_node);
@@ -156,8 +156,10 @@ private:
         void deserializeNested(MutableColumns & columns, avro::Decoder & decoder, RowReadExtension & ext) const;
     };
 
-    /// Populate actions by recursively traversing root schema
-    AvroDeserializer::Action createAction(const Block & header, const avro::NodePtr & node, const std::string & current_path = "");
+    /// Populate actions by recursively traversing root schema. `uuid2_path` is the path of `node` as in `AvroSchemaReader`
+    /// (with escaped names, see `appendAvroUUID2Path`).
+    AvroDeserializer::Action
+    createAction(const Block & header, const avro::NodePtr & node, const std::string & current_path = "", const std::string & uuid2_path = "");
 
     /// Bitmap of columns found in Avro schema
     VectorWithMemoryTracking<bool> column_found;
@@ -253,7 +255,7 @@ public:
     /// that CREATE TABLE rejects.
     static DataTypePtr avroNodeToDataType(avro::NodePtr node, bool allow_nullable_tuple_type = true);
 
-    /// `uuid2_paths` are the dotted paths of the values written from `UUID2` (see `AVRO_UUID2_PATHS_METADATA_KEY`);
+    /// `uuid2_paths` are the paths of the values written from `UUID2` (see `AVRO_UUID2_PATHS_METADATA_KEY`);
     /// a `uuid` logical type at such a path is inferred as `UUID2` instead of `UUID`. `path` is the path of `node`.
     static DataTypePtr avroNodeToDataType(
         const avro::NodePtr & node, bool allow_nullable_tuple_type, const UnorderedSetWithMemoryTracking<String> & uuid2_paths, const String & path);

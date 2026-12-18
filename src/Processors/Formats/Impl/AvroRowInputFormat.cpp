@@ -552,7 +552,7 @@ AvroDeserializer::DeserializeFn AvroDeserializer::createDeserializeFn(const avro
             {
                 auto nested_source_type = root_node->leafAt(0);
                 auto nested_target_type = assert_cast<const DataTypeArray &>(*target_type).getNestedType();
-                auto nested_deserialize = createDeserializeFn(nested_source_type, nested_target_type, Nested::concatenateName(path, "element"));
+                auto nested_deserialize = createDeserializeFn(nested_source_type, nested_target_type, appendAvroUUID2Path(path, "element"));
                 return [nested_deserialize](IColumn & column, avro::Decoder & decoder)
                 {
                     ColumnArray & column_array = assert_cast<ColumnArray &>(column);
@@ -610,7 +610,7 @@ AvroDeserializer::DeserializeFn AvroDeserializer::createDeserializeFn(const avro
                             createDeserializeFn(
                                 items_node->leafAt(i),
                                 is_key ? keys_type : values_type,
-                                Nested::concatenateName(Nested::concatenateName(path, "element"), items_node->nameAt(i))),
+                                appendAvroUUID2Path(appendAvroUUID2Path(path, "element"), items_node->nameAt(i))),
                             is_key);
                     }
 
@@ -988,7 +988,7 @@ AvroDeserializer::DeserializeFn AvroDeserializer::createDeserializeFn(const avro
                 {
                     const auto & name = root_node->nameAt(i);
                     size_t pos = tuple_type.getPositionByName(name);
-                    auto nested_deserializer = createDeserializeFn(root_node->leafAt(i), nested_types[pos], Nested::concatenateName(path, name));
+                    auto nested_deserializer = createDeserializeFn(root_node->leafAt(i), nested_types[pos], appendAvroUUID2Path(path, name));
                     nested_deserializers.emplace_back(nested_deserializer, pos);
                 }
 
@@ -1029,7 +1029,7 @@ AvroDeserializer::DeserializeFn AvroDeserializer::createDeserializeFn(const avro
                     return true;
                 };
 
-                auto values_deserializer = createDeserializeFn(values_source_type, values_type, Nested::concatenateName(path, "value"));
+                auto values_deserializer = createDeserializeFn(values_source_type, values_type, appendAvroUUID2Path(path, "value"));
                 return [keys_deserializer, values_deserializer](IColumn & column, avro::Decoder & decoder)
                 {
                     ColumnMap & column_map = assert_cast<ColumnMap &>(column);
@@ -1228,7 +1228,8 @@ static inline std::string concatPath(const std::string & a, const std::string & 
     return a.empty() ? b : a + "." + b;
 }
 
-AvroDeserializer::Action AvroDeserializer::createAction(const Block & header, const avro::NodePtr & node, const std::string & current_path)
+AvroDeserializer::Action AvroDeserializer::createAction(
+    const Block & header, const avro::NodePtr & node, const std::string & current_path, const std::string & uuid2_path)
 {
     checkStackSize();
 
@@ -1257,7 +1258,7 @@ AvroDeserializer::Action AvroDeserializer::createAction(const Block & header, co
         if (!symbolic_deserialize_guard.insert(sym_name).second)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "Recursive Avro schema is not supported: type '{}' references itself", sym_name);
-        Action result = createAction(header, resolved_node, current_path);
+        Action result = createAction(header, resolved_node, current_path, uuid2_path);
         symbolic_deserialize_guard.erase(sym_name);
         return result;
     }
@@ -1269,7 +1270,7 @@ AvroDeserializer::Action AvroDeserializer::createAction(const Block & header, co
         try
         {
             current_column_name = column.name;
-            AvroDeserializer::Action action(static_cast<int>(target_column_idx), createDeserializeFn(node, column.type, current_path));
+            AvroDeserializer::Action action(static_cast<int>(target_column_idx), createDeserializeFn(node, column.type, uuid2_path));
             column_found[target_column_idx] = true;
             return action;
         }
@@ -1286,7 +1287,7 @@ AvroDeserializer::Action AvroDeserializer::createAction(const Block & header, co
         {
             const auto & field_node = node->leafAt(i);
             const auto & field_name = node->nameAt(i);
-            field_actions[i] = createAction(header, field_node, concatPath(current_path, field_name));
+            field_actions[i] = createAction(header, field_node, concatPath(current_path, field_name), appendAvroUUID2Path(uuid2_path, field_name));
         }
         return AvroDeserializer::Action::recordAction(field_actions);
     }
@@ -1297,7 +1298,7 @@ AvroDeserializer::Action AvroDeserializer::createAction(const Block & header, co
         {
             const auto & branch_node = node->leafAt(i);
             const auto & branch_name = nodeName(branch_node);
-            branch_actions[i] = createAction(header, branch_node, concatPath(current_path, branch_name));
+            branch_actions[i] = createAction(header, branch_node, concatPath(current_path, branch_name), appendAvroUUID2Path(uuid2_path, branch_name));
         }
         return AvroDeserializer::Action::unionAction(branch_actions);
     }
@@ -1333,7 +1334,7 @@ AvroDeserializer::Action AvroDeserializer::createAction(const Block & header, co
             column_found[nested_column_index] = true;
             current_column_name = Nested::concatenateName(current_path, name);
             auto nested_deserializer = createDeserializeFn(
-                nested_avro_node->leafAt(i), nested_types[name], Nested::concatenateName(Nested::concatenateName(current_path, "element"), name));
+                nested_avro_node->leafAt(i), nested_types[name], appendAvroUUID2Path(appendAvroUUID2Path(uuid2_path, "element"), name));
             nested_deserializers.emplace_back(nested_deserializer);
             nested_indexes.push_back(nested_column_index);
         }
@@ -1358,7 +1359,7 @@ AvroDeserializer::AvroDeserializer(DataTypePtr data_type, const std::string & co
 
     column_types = header.getDataTypes();
     column_found.resize(header.columns());
-    row_action = createAction(header, schema_root, column_name);
+    row_action = createAction(header, schema_root, column_name, appendAvroUUID2Path(/*path=*/"", column_name));
     // fail on missing fields when allow_missing_fields = false
     if (!allow_missing_fields)
     {
@@ -1803,7 +1804,7 @@ NamesAndTypesList AvroSchemaReader::readSchema()
         names_and_types.emplace_back(
             root_node->nameAt(i),
             avroNodeToDataTypeImpl(
-                root_node->leafAt(i), seen_names, format_settings.schema_inference_allow_nullable_tuple_type, uuid2_paths, root_node->nameAt(i)));
+                root_node->leafAt(i), seen_names, format_settings.schema_inference_allow_nullable_tuple_type, uuid2_paths, appendAvroUUID2Path(/*path=*/"", root_node->nameAt(i))));
     }
 
     return names_and_types;
@@ -1935,7 +1936,7 @@ DataTypePtr AvroSchemaReader::avroNodeToDataTypeImpl(
             return make_intrusive<DataTypeFixedString>(node->fixedSize());
         }
         case avro::Type::AVRO_ARRAY:
-            return make_intrusive<DataTypeArray>(infer(node->leafAt(0), Nested::concatenateName(path, "element")));
+            return make_intrusive<DataTypeArray>(infer(node->leafAt(0), appendAvroUUID2Path(path, "element")));
         case avro::Type::AVRO_NULL:
             return make_intrusive<DataTypeNothing>();
         case avro::Type::AVRO_UNION:
@@ -1997,7 +1998,7 @@ DataTypePtr AvroSchemaReader::avroNodeToDataTypeImpl(
             nested_names.reserve(node->leaves());
             for (int i = 0; i != static_cast<int>(node->leaves()); ++i)
             {
-                nested_types.push_back(infer(node->leafAt(i), Nested::concatenateName(path, node->nameAt(i))));
+                nested_types.push_back(infer(node->leafAt(i), appendAvroUUID2Path(path, node->nameAt(i))));
                 nested_names.push_back(node->nameAt(i));
             }
 
@@ -2005,7 +2006,7 @@ DataTypePtr AvroSchemaReader::avroNodeToDataTypeImpl(
             return make_intrusive<DataTypeTuple>(nested_types, nested_names);
         }
         case avro::Type::AVRO_MAP:
-            return make_intrusive<DataTypeMap>(infer(node->leafAt(0), Nested::concatenateName(path, "key")), infer(node->leafAt(1), Nested::concatenateName(path, "value")));
+            return make_intrusive<DataTypeMap>(infer(node->leafAt(0), appendAvroUUID2Path(path, "key")), infer(node->leafAt(1), appendAvroUUID2Path(path, "value")));
         default:
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Avro column {} is not supported for inserting.", nodeName(node));
     }
