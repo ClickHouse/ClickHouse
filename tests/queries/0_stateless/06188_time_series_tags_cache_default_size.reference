@@ -30,15 +30,15 @@ shared_attach=107374182
 shared_attach=107374182
 shared_attach=107374182
 --- warmed shared SLRU invalidation reclaims protected capacity ---
-warmed_initial	220000
+warmed_initial	30000
 warmed_entries_after_clear	0
-warmed_after_clear	440000
+warmed_after_clear	60000
 warmed_entries_after_truncate	0
-warmed_after_truncate	220000
+warmed_after_truncate	30000
 warmed_entries_after_alter	0
-warmed_after_alter	440000
+warmed_after_alter	60000
 warmed_entries_after_drop	0
-warmed_after_drop_recreate	220000
+warmed_after_drop_recreate	30000
 --- behavioral deduplication, disable, eviction, explicit 5 GiB, and reset ---
 default_dedup	1
 disabled_dedup	2

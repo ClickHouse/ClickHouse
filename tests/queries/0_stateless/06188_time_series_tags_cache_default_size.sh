@@ -24,6 +24,7 @@ function run_local()
         --max_server_memory_usage_to_ram_ratio=1000 \
         --memory_worker_use_cgroup=0 \
         --memory_worker_dynamic_hard_limit=0 \
+        --memory_worker_period_ms=3600000 \
         2> "$err" || { cat "$err" >&2; return 1; }
 
     grep -oE '(Created shared TimeSeries tags deduplication cache|Attached table .* to shared tags deduplication cache|Created per-table tags deduplication cache for table .*) with max_size_bytes = [0-9]+' "$err" \
@@ -112,36 +113,36 @@ ${CLICKHOUSE_LOCAL} --path "${WORK_DIR}/warmed_invalidation" --multiquery "
         TAGS INNER ENGINE = MergeTree ORDER BY (bucket, metric_name, id);
 
     INSERT INTO ts (metric_name, tags, samples)
-        SELECT 'm', map('i', toString(number)), [(toDateTime64('2026-01-01 12:00:00', 3, 'UTC'), 1.)] FROM numbers(220000);
+        SELECT 'm', map('i', toString(number)), [(toDateTime64('2026-01-01 12:00:00', 3, 'UTC'), 1.)] FROM numbers(30000);
     INSERT INTO ts (metric_name, tags, samples)
-        SELECT 'm', map('i', toString(number)), [(toDateTime64('2026-01-01 12:00:01', 3, 'UTC'), 2.)] FROM numbers(220000);
+        SELECT 'm', map('i', toString(number)), [(toDateTime64('2026-01-01 12:00:01', 3, 'UTC'), 2.)] FROM numbers(30000);
     SELECT 'warmed_initial', count() FROM timeSeriesTags(ts);
 
     SYSTEM CLEAR TIME SERIES CACHES ts;
     SELECT 'warmed_entries_after_clear', value FROM system.metrics
         WHERE metric = 'TimeSeriesTagsDeduplicationCacheEntries';
     INSERT INTO ts (metric_name, tags, samples)
-        SELECT 'm', map('i', toString(number)), [(toDateTime64('2026-01-01 12:00:02', 3, 'UTC'), 3.)] FROM numbers(220000);
+        SELECT 'm', map('i', toString(number)), [(toDateTime64('2026-01-01 12:00:02', 3, 'UTC'), 3.)] FROM numbers(30000);
     INSERT INTO ts (metric_name, tags, samples)
-        SELECT 'm', map('i', toString(number)), [(toDateTime64('2026-01-01 12:00:03', 3, 'UTC'), 4.)] FROM numbers(220000);
+        SELECT 'm', map('i', toString(number)), [(toDateTime64('2026-01-01 12:00:03', 3, 'UTC'), 4.)] FROM numbers(30000);
     SELECT 'warmed_after_clear', count() FROM timeSeriesTags(ts);
 
     TRUNCATE TABLE ts;
     SELECT 'warmed_entries_after_truncate', value FROM system.metrics
         WHERE metric = 'TimeSeriesTagsDeduplicationCacheEntries';
     INSERT INTO ts (metric_name, tags, samples)
-        SELECT 'm', map('i', toString(number)), [(toDateTime64('2026-01-01 12:00:04', 3, 'UTC'), 5.)] FROM numbers(220000);
+        SELECT 'm', map('i', toString(number)), [(toDateTime64('2026-01-01 12:00:04', 3, 'UTC'), 5.)] FROM numbers(30000);
     INSERT INTO ts (metric_name, tags, samples)
-        SELECT 'm', map('i', toString(number)), [(toDateTime64('2026-01-01 12:00:05', 3, 'UTC'), 6.)] FROM numbers(220000);
+        SELECT 'm', map('i', toString(number)), [(toDateTime64('2026-01-01 12:00:05', 3, 'UTC'), 6.)] FROM numbers(30000);
     SELECT 'warmed_after_truncate', count() FROM timeSeriesTags(ts);
 
     ALTER TABLE ts MODIFY SETTING tags_deduplication_cache_expiration_seconds = 7200;
     SELECT 'warmed_entries_after_alter', value FROM system.metrics
         WHERE metric = 'TimeSeriesTagsDeduplicationCacheEntries';
     INSERT INTO ts (metric_name, tags, samples)
-        SELECT 'm', map('i', toString(number)), [(toDateTime64('2026-01-01 12:00:06', 3, 'UTC'), 7.)] FROM numbers(220000);
+        SELECT 'm', map('i', toString(number)), [(toDateTime64('2026-01-01 12:00:06', 3, 'UTC'), 7.)] FROM numbers(30000);
     INSERT INTO ts (metric_name, tags, samples)
-        SELECT 'm', map('i', toString(number)), [(toDateTime64('2026-01-01 12:00:07', 3, 'UTC'), 8.)] FROM numbers(220000);
+        SELECT 'm', map('i', toString(number)), [(toDateTime64('2026-01-01 12:00:07', 3, 'UTC'), 8.)] FROM numbers(30000);
     SELECT 'warmed_after_alter', count() FROM timeSeriesTags(ts);
 
     DROP TABLE ts;
@@ -153,15 +154,16 @@ ${CLICKHOUSE_LOCAL} --path "${WORK_DIR}/warmed_invalidation" --multiquery "
         TAGS INNER ENGINE = MergeTree ORDER BY (bucket, metric_name, id);
 
     INSERT INTO ts2 (metric_name, tags, samples)
-        SELECT 'm', map('i', toString(number)), [(toDateTime64('2026-01-01 12:00:08', 3, 'UTC'), 9.)] FROM numbers(220000);
+        SELECT 'm', map('i', toString(number)), [(toDateTime64('2026-01-01 12:00:08', 3, 'UTC'), 9.)] FROM numbers(30000);
     INSERT INTO ts2 (metric_name, tags, samples)
-        SELECT 'm', map('i', toString(number)), [(toDateTime64('2026-01-01 12:00:09', 3, 'UTC'), 10.)] FROM numbers(220000);
+        SELECT 'm', map('i', toString(number)), [(toDateTime64('2026-01-01 12:00:09', 3, 'UTC'), 10.)] FROM numbers(30000);
     SELECT 'warmed_after_drop_recreate', count() FROM timeSeriesTags(ts2);
 " -- \
-    --max_server_memory_usage=536870912 \
+    --max_server_memory_usage=67108864 \
     --max_server_memory_usage_to_ram_ratio=1000 \
     --memory_worker_use_cgroup=0 \
-    --memory_worker_dynamic_hard_limit=0
+    --memory_worker_dynamic_hard_limit=0 \
+    --memory_worker_period_ms=3600000
 
 echo "--- behavioral deduplication, disable, eviction, explicit 5 GiB, and reset ---"
 ${CLICKHOUSE_LOCAL} --path "${WORK_DIR}/behavior" --multiquery "
@@ -208,4 +210,5 @@ ${CLICKHOUSE_LOCAL} --path "${WORK_DIR}/behavior" --multiquery "
     --max_server_memory_usage=1073741824 \
     --max_server_memory_usage_to_ram_ratio=1000 \
     --memory_worker_use_cgroup=0 \
-    --memory_worker_dynamic_hard_limit=0
+    --memory_worker_dynamic_hard_limit=0 \
+    --memory_worker_period_ms=3600000
