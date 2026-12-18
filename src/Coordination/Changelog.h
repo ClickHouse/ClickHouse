@@ -4,6 +4,7 @@
 #include <Common/ThreadPool_fwd.h>
 #include <Common/ConcurrentBoundedQueue.h>
 #include <Common/SharedMutex.h>
+#include <base/defines.h>
 
 #include <algorithm>
 #include <atomic>
@@ -218,34 +219,44 @@ struct LogLocation
     size_t size_in_file;
 };
 
+/// Like `LogLocation`, but does not own the file reference, so a lookup copies no `shared_ptr`.
+/// Valid until the next change of the `LogLocationIndex` it came from.
+struct LogLocationView
+{
+    const ChangelogFileDescriptionPtr & file_description;
+    size_t position;
+    size_t size_in_file;
+};
+
 /// Locations of the log entries [firstIndex(), lastIndex()], with no gaps.
 /// One 16-byte slot per entry, and one file reference per run of entries in the same file.
 /// Not thread-safe: the caller holds changelog_lock.
 class LogLocationIndex
 {
 public:
-    /// Valid until the next mutation of the index.
-    struct View
-    {
-        const ChangelogFileDescriptionPtr & file_description;
-        size_t position;
-        size_t size_in_file;
-    };
-
     [[nodiscard]] bool empty() const { return slots.empty(); }
     [[nodiscard]] size_t size() const { return slots.size(); }
-    /// Precondition: !empty().
-    [[nodiscard]] uint64_t firstIndex() const { return first_index; }
-    [[nodiscard]] uint64_t lastIndex() const { return first_index + slots.size() - 1; }
+    /// Precondition for firstIndex and lastIndex: !empty().
+    [[nodiscard]] uint64_t firstIndex() const
+    {
+        chassert(!slots.empty());
+        return first_index;
+    }
+
+    [[nodiscard]] uint64_t lastIndex() const
+    {
+        chassert(!slots.empty());
+        return first_index + slots.size() - 1;
+    }
 
     [[nodiscard]] bool contains(uint64_t index) const { return !slots.empty() && index >= first_index && index - first_index < slots.size(); }
 
     /// `index` must be lastIndex() + 1, or any index when the index is empty. Anything else throws LOGICAL_ERROR.
     void add(uint64_t index, const LogLocation & location);
 
-    [[nodiscard]] std::optional<View> find(uint64_t index) const;
+    [[nodiscard]] std::optional<LogLocationView> find(uint64_t index) const;
     /// Throws LOGICAL_ERROR if `index` is not located.
-    [[nodiscard]] View at(uint64_t index) const;
+    [[nodiscard]] LogLocationView at(uint64_t index) const;
 
     /// Drops [firstIndex(), index). Everything if index > lastIndex().
     void eraseBefore(uint64_t index);
@@ -263,7 +274,7 @@ public:
             f(runs[r].file);
     }
 
-    /// Calls f(index, View) for every located entry, in index order.
+    /// Calls f(index, LogLocationView) for every located entry, in index order.
     template <typename F>
     void forEach(F && f) const
     {
@@ -273,7 +284,7 @@ public:
             const uint64_t index = first_index + i;
             while (r + 1 < runs.size() && runs[r + 1].first_index <= index)
                 ++r;
-            f(index, View{runs[r].file, slots[i].position, slots[i].size_in_file});
+            f(index, LogLocationView{runs[r].file, slots[i].position, slots[i].size_in_file});
         }
     }
 
@@ -296,7 +307,7 @@ private:
 
     uint64_t first_index = 0;
     std::deque<Slot> slots;
-    std::deque<FileRun> runs;
+    std::vector<FileRun> runs;
 };
 
 /// Read plan built under changelog_lock and executed without it.

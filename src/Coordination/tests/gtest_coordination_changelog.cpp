@@ -232,7 +232,7 @@ void assertSameAsReference(const DB::LogLocationIndex & index, const std::map<ui
 
     size_t visited = 0;
     index.forEach(
-        [&](uint64_t i, const DB::LogLocationIndex::View & view)
+        [&](uint64_t i, const DB::LogLocationView & view)
         {
             ++visited;
             const auto & loc = reference.at(i);

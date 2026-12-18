@@ -1291,15 +1291,15 @@ size_t LogLocationIndex::runOf(uint64_t index) const
     return static_cast<size_t>(it - runs.begin()) - 1;
 }
 
-std::optional<LogLocationIndex::View> LogLocationIndex::find(uint64_t index) const
+std::optional<LogLocationView> LogLocationIndex::find(uint64_t index) const
 {
     if (!contains(index))
         return std::nullopt;
     const auto & slot = slots[index - first_index];
-    return View{runs[runOf(index)].file, slot.position, slot.size_in_file};
+    return LogLocationView{runs[runOf(index)].file, slot.position, slot.size_in_file};
 }
 
-LogLocationIndex::View LogLocationIndex::at(uint64_t index) const
+LogLocationView LogLocationIndex::at(uint64_t index) const
 {
     if (auto view = find(index))
         return *view;
@@ -1318,8 +1318,10 @@ void LogLocationIndex::eraseBefore(uint64_t index)
     /// Slot is trivially destructible: erasing the head only frees whole deque blocks.
     slots.erase(slots.begin(), slots.begin() + static_cast<std::ptrdiff_t>(index - first_index));
     first_index = index;
-    while (runs.size() > 1 && runs[1].first_index <= index)
-        runs.pop_front();
+    size_t runs_to_drop = 0;
+    while (runs_to_drop + 1 < runs.size() && runs[runs_to_drop + 1].first_index <= index)
+        ++runs_to_drop;
+    runs.erase(runs.begin(), runs.begin() + static_cast<std::ptrdiff_t>(runs_to_drop));
 }
 
 void LogLocationIndex::eraseAfter(uint64_t index)
@@ -1651,7 +1653,7 @@ void LogEntryStorage::cleanAfter(uint64_t index)
         }
         else
         {
-            /// Use `boundary_loc` before `eraseAfter`, because a `View` is valid only until the next change of the index.
+            /// Use `boundary_loc` before `eraseAfter`, because a `LogLocationView` is valid only until the next change of the index.
             const auto boundary_loc = logs_location.at(index);
             const ChangelogFileDescriptionPtr boundary_file = boundary_loc.file_description;
             boundary_file->valid_runs.truncateAt(index + 1, boundary_loc.position + boundary_loc.size_in_file);
@@ -1908,7 +1910,7 @@ LogReadPlan LogEntryStorage::getReadPlan(uint64_t start, uint64_t end, int64_t m
     std::optional<LogReadPlan::FileSpan> run;
     size_t next_position = 0;
 
-    const auto set_new_file = [&](uint64_t idx, const LogLocationIndex::View & loc)
+    const auto set_new_file = [&](uint64_t idx, const LogLocationView & loc)
     {
         run.emplace(LogReadPlan::FileSpan{
             .file_description = loc.file_description,
@@ -3533,7 +3535,7 @@ size_t LogEntryStorage::getFirstIndex() const
 void LogEntryStorage::checkValidRunsConsistency() const
 {
     logs_location.forEach(
-        [](uint64_t index, const LogLocationIndex::View & loc)
+        [](uint64_t index, const LogLocationView & loc)
         {
             const auto & vr = loc.file_description->valid_runs;
             chassert(index < vr.end_index);
