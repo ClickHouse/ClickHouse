@@ -35,7 +35,7 @@ def test_part_finally_removed(started_cluster, request):
     node1.query(
         f"""
         CREATE TABLE drop_outdated_part (Key UInt64) ENGINE = ReplicatedMergeTree('/table/d{retry}', '1') ORDER BY tuple()
-        SETTINGS old_parts_lifetime=10, cleanup_delay_period=10, cleanup_delay_period_random_add=1, cleanup_thread_preferred_points_per_iteration=0
+        SETTINGS old_parts_lifetime=3600, cleanup_delay_period=10, cleanup_delay_period_random_add=1, cleanup_thread_preferred_points_per_iteration=0
         """
     )
     node1.query("INSERT INTO drop_outdated_part VALUES (1)")
