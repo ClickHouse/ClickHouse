@@ -9,6 +9,7 @@
 #include <initializer_list>
 #include <utility>
 #include <vector>
+#include <Common/PaddedSpan.h>
 #include <Common/StringHashForHeterogeneousLookup.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 
@@ -195,6 +196,10 @@ public:
     [[nodiscard]] Block cloneWithoutColumns() const;
     [[nodiscard]] Block cloneWithCutColumns(size_t start, size_t length) const;
 
+    void cut(size_t start, size_t length);
+    void compactReplicatedColumns();
+    void permute(PaddedSpan<const size_t> permutation, size_t limit);
+
     /** Get empty columns with the same types as in block. */
     [[nodiscard]] MutableColumns cloneEmptyColumns() const;
 
@@ -270,6 +275,11 @@ void removeSpecialColumnRepresentations(Block & block);
 /// Converts columns-constants and special representations (like sparse or replicated) to full columns ("materializes" them).
 Block materializeBlock(const Block & block, bool remove_special_column_representations = true);
 void materializeBlockInplace(Block & block, bool remove_special_column_representations = true);
+
+/// Prepare a block for a consumer such as a join that can follow replicated indexes.
+/// Expand constants and sparse columns, including sparse values inside a
+/// `ColumnReplicated`, while preserving the row mapping.
+void materializeBlockKeepingReplicatedInplace(Block & block);
 
 Block concatenateBlocks(const Blocks & blocks);
 

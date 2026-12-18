@@ -3,7 +3,8 @@
 #include <IO/Operators.h>
 #include <Columns/ColumnSparse.h>
 #include <Columns/ColumnConst.h>
-#include <Columns/ColumnReplicated.h>
+#include <Columns/ColumnBatch.h>
+#include <Columns/ColumnsCommon.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 
 namespace DB
@@ -166,6 +167,54 @@ std::string Chunk::dumpStructure() const
     return out.str();
 }
 
+void Chunk::cut(size_t start, size_t length)
+{
+    chassert(start <= num_rows && length <= num_rows - start);
+    if (length == num_rows)
+        return;
+
+    auto result = detachColumns();
+    ColumnBatch(result).cut(start, length);
+    setColumns(std::move(result), length);
+}
+
+void Chunk::filter(IColumn::FilterView filter, size_t result_size)
+{
+    chassert(filter.size() == num_rows && countBytesInFilter(filter) == result_size);
+    if (result_size == num_rows)
+        return;
+
+    auto result = detachColumns();
+    ColumnBatch(result).filter(filter, result_size);
+    setColumns(std::move(result), result_size);
+}
+
+Chunks Chunk::scatter(size_t num_parts, IColumn::SelectorView selector) const
+{
+    chassert(selector.size() == num_rows);
+    Chunks result;
+    result.reserve(num_parts);
+    if (columns.empty())
+    {
+        for (size_t count : countColumnsSizeInSelector(num_parts, selector))
+            result.emplace_back(Columns{}, count);
+    }
+    else
+    {
+        for (auto & part : ColumnBatch::scatter(columns, num_parts, selector))
+        {
+            const size_t rows = part.front()->size();
+            result.emplace_back(std::move(part), rows);
+        }
+    }
+    return result;
+}
+
+void Chunk::compactReplicatedColumns()
+{
+    ColumnBatch(columns).compactReplicatedColumns();
+}
+
 void Chunk::append(const Chunk & chunk)
 {
     append(chunk, 0, chunk.getNumRows());
@@ -227,14 +276,6 @@ void materializeChunk(Chunk & chunk, const ColumnNumbers & column_positions)
     auto columns = chunk.detachColumns();
     for (const auto pos : column_positions)
         columns[pos] = removeSpecialRepresentations(columns[pos]->convertToFullColumnIfConst());
-    chunk.setColumns(std::move(columns), num_rows);
-}
-
-void compactReplicatedColumns(Chunk & chunk)
-{
-    size_t num_rows = chunk.getNumRows();
-    auto columns = chunk.detachColumns();
-    compactReplicatedColumns(columns);
     chunk.setColumns(std::move(columns), num_rows);
 }
 

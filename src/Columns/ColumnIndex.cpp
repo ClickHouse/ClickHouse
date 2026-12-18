@@ -4,10 +4,8 @@
 #include <DataTypes/NumberTraits.h>
 #include <base/demangle.h>
 #include <Common/HashTable/Hash.h>
-#include <Common/HashTable/HashMap.h>
 
-#include <algorithm>
-#include <array>
+#include <type_traits>
 
 namespace DB
 {
@@ -32,6 +30,45 @@ ColumnIndex::ColumnIndex(MutableColumnPtr && indexes_) : indexes(std::move(index
 ColumnIndex::ColumnIndex(ColumnPtr indexes_) : indexes(std::move(indexes_))
 {
     updateSizeOfType();
+}
+
+ColumnPtr ColumnIndex::createFromOffsets(IColumn::OffsetsView offsets)
+{
+    auto expand = [&]<typename T>() -> ColumnPtr
+    {
+        auto result = ColumnVector<T>::create();
+        auto & data = result->getData();
+        if (!offsets.empty())
+            data.reserve_exact(offsets.back());
+        for (size_t i = 0; i < offsets.size(); ++i)
+            data.resize_fill(offsets[i], static_cast<T>(i));
+        return result;
+    };
+
+    if (offsets.size() <= std::numeric_limits<UInt8>::max())
+        return expand.template operator()<UInt8>();
+    if (offsets.size() <= std::numeric_limits<UInt16>::max())
+        return expand.template operator()<UInt16>();
+    if (offsets.size() <= std::numeric_limits<UInt32>::max())
+        return expand.template operator()<UInt32>();
+    return expand.template operator()<UInt64>();
+}
+
+bool ColumnIndex::equals(const ColumnIndex & other) const
+{
+    return indexes.get() == other.indexes.get()
+        || (size_of_type == other.size_of_type && indexes->getRawData() == other.indexes->getRawData());
+}
+
+bool ColumnIndex::isIdentity() const
+{
+    return visitIndexes([](const auto & data)
+    {
+        for (size_t row = 0; row < data.size(); ++row)
+            if (data[row] != row)
+                return false;
+        return true;
+    });
 }
 
 namespace
@@ -343,19 +380,6 @@ void ColumnIndex::insertIndexesRangeWithShift(const IColumn & column, size_t off
     checkSizeOfType();
 }
 
-void ColumnIndex::callForIndexes(std::function<void(size_t, size_t)> && callback, size_t start, size_t end) const
-{
-    auto callback_for_type = [&](auto cur_type)
-    {
-        using CurIndexType = decltype(cur_type);
-        const auto & data = getIndexesData<CurIndexType>();
-        for (size_t i = start; i != end; ++i)
-            callback(i, data[i]);
-    };
-
-    callForType(std::move(callback_for_type), size_of_type);
-}
-
 std::optional<IColumn::Filter> ColumnIndex::buildUsedRowsFilter(size_t indexed_data_size) const
 {
     size_t used_rows = 0;
@@ -420,48 +444,49 @@ ColumnPtr ColumnIndex::removeUnusedRowsInIndexedData(const ColumnPtr & indexed_d
     return indexed_data->filter(filter, result_size_hint);
 }
 
-void ColumnIndex::removeUnusedRowsInIndexedData(MutableColumnPtr & indexed_data)
+ColumnIndex::Compaction ColumnIndex::buildCompaction(size_t indexed_data_size) const
 {
-    /// First, create a filter for indexed data to filter out all unused rows.
-    size_t indexed_data_size = indexed_data->size();
-    auto filter_opt = buildUsedRowsFilter(indexed_data_size);
-    if (!filter_opt.has_value())
-        return;
+    /// For a small slice, even a one-byte filter per dictionary entry can cost more than
+    /// a permutation of the rows. Sort row numbers by position to collect the used positions
+    /// in dictionary order, then write each new index back at its original row number.
+    if (indexed_data_size / sizeof(size_t) > size())
+    {
+        IColumn::Permutation order;
+        indexes->getPermutation(IColumn::PermutationSortDirection::Ascending, IColumn::PermutationSortStability::Unstable, 0, 1, order);
+        return visitIndexes([&](const auto & data) -> Compaction
+        {
+            using Index = std::remove_cvref_t<decltype(data[0])>;
+            auto positions = ColumnVector<Index>::create();
+            auto remapped = ColumnVector<Index>::create(data.size());
+            auto & selected = positions->getData();
+            selected.reserve(data.size());
+            for (size_t row : order)
+            {
+                chassert(data[row] < indexed_data_size);
+                if (selected.empty() || selected.back() != data[row])
+                    selected.push_back(data[row]);
+                remapped->getData()[row] = static_cast<Index>(selected.size() - 1);
+            }
+            return {.compact_indexes = std::move(remapped), .compact_size = selected.size(), .selection = ColumnPtr(std::move(positions))};
+        });
+    }
 
-    IColumn::Filter & filter = filter_opt.value();
+    auto filter = buildUsedRowsFilter(indexed_data_size);
+    if (!filter)
+        return {.compact_indexes = getIndexes(), .compact_size = indexed_data_size, .selection = std::monostate{}};
 
-    /// Second, adjust indexes.
-    compactIndexes(filter, indexed_data_size);
-
-    indexed_data->filter(filter);
+    ColumnIndex compact_column_index(IColumn::mutate(getIndexes()));
+    const size_t compact_size = compact_column_index.compactIndexes(*filter, indexed_data_size);
+    return {.compact_indexes = compact_column_index.getIndexes(), .compact_size = compact_size, .selection = std::move(*filter)};
 }
 
-ColumnIndex::CompactIndexedColumnsResult ColumnIndex::buildCompactIndexedColumns(const Columns & indexed_columns) const
+ColumnPtr ColumnIndex::Compaction::apply(const ColumnPtr & indexed_data) const
 {
-    if (indexed_columns.empty())
-        return {getIndexes(), indexed_columns};
-
-    size_t indexed_data_size = indexed_columns[0]->size();
-    for (size_t i = 1; i < indexed_columns.size(); ++i)
-        chassert(indexed_columns[i]->size() == indexed_data_size);
-
-    /// First, create a filter for indexed data to filter out all unused rows.
-    auto filter_opt = buildUsedRowsFilter(indexed_data_size);
-    if (!filter_opt.has_value())
-        return {getIndexes(), indexed_columns};
-
-    IColumn::Filter & filter = filter_opt.value();
-
-    /// Second, adjust indexes.
-    ColumnIndex compact_column_index(IColumn::mutate(getIndexes()));
-    size_t result_size_hint = compact_column_index.compactIndexes(filter, indexed_data_size);
-
-    Columns filtered_columns;
-    filtered_columns.reserve(indexed_columns.size());
-    for (const auto & column : indexed_columns)
-        filtered_columns.push_back(column->filter(filter, result_size_hint));
-
-    return {compact_column_index.getIndexes(), filtered_columns};
+    if (const auto * filter = std::get_if<IColumn::Filter>(&selection))
+        return indexed_data->filter(*filter, compact_size);
+    if (const auto * positions = std::get_if<ColumnPtr>(&selection))
+        return indexed_data->index(**positions, 0);
+    return indexed_data;
 }
 
 void ColumnIndex::getIndexesByMask(IColumn::Offsets & result_indexes, PaddedSpan<const UInt8> mask, size_t start, size_t end) const
@@ -531,112 +556,6 @@ void ColumnIndex::countRowsInIndexedData(ColumnUInt64::Container & counts) const
             ++counts[pos];
     };
     callForType(std::move(counter), size_of_type);
-}
-
-ColumnIndex::UsedRows ColumnIndex::getUsedRows(size_t start, size_t end, size_t indexed_data_size, PaddedPODArray<UInt32> * positions) const
-{
-    static constexpr UInt32 not_used = std::numeric_limits<UInt32>::max();
-
-    const size_t num_rows = end - start;
-    if (num_rows >= not_used)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Too many rows ({}) to find the used rows of the indexed data", num_rows);
-
-    auto rows_column = ColumnUInt64::create();
-    auto & rows = rows_column->getData();
-
-    PaddedPODArray<UInt32> own_positions;
-    if (!positions)
-        positions = &own_positions;
-    positions->resize(num_rows);
-    UInt32 * positions_data = positions->data();
-
-    auto find = [&]<typename CurIndexType>(CurIndexType /*type_value*/)
-    {
-        const auto & data = getIndexesData<CurIndexType>();
-
-        /// A table of positions by the row of the indexed data. But the indexed data may be much larger than the range
-        /// (the right table of a join, which all blocks share): then the table would take its memory and time for every range.
-        if (indexed_data_size <= 4 * num_rows + 1024)
-        {
-            PaddedPODArray<UInt32> position_by_row(indexed_data_size, not_used);
-            for (size_t i = 0; i < num_rows; ++i)
-            {
-                const size_t row = data[start + i];
-                chassert(row < indexed_data_size);
-                UInt32 & position = position_by_row[row];
-                if (position == not_used)
-                {
-                    position = static_cast<UInt32>(rows.size());
-                    rows.push_back(row);
-                }
-                positions_data[i] = position;
-            }
-        }
-        else
-        {
-            HashMap<UInt64, UInt32> position_by_row;
-            for (size_t i = 0; i < num_rows; ++i)
-            {
-                const UInt64 row = data[start + i];
-                typename HashMap<UInt64, UInt32>::LookupResult it = nullptr;
-                bool inserted = false;
-                position_by_row.emplace(row, it, inserted);
-                if (inserted)
-                {
-                    it->getMapped() = static_cast<UInt32>(rows.size());
-                    rows.push_back(row);
-                }
-                positions_data[i] = it->getMapped();
-            }
-        }
-    };
-    callForType(std::move(find), size_of_type);
-
-    bool is_identity = rows.size() == indexed_data_size;
-    for (size_t i = 0; is_identity && i < rows.size(); ++i)
-        is_identity = rows[i] == i;
-
-    return {.rows = std::move(rows_column), .is_identity = is_identity};
-}
-
-bool ColumnIndex::hasManyRepeatedRows(size_t start, size_t end, size_t indexed_data_size) const
-{
-    const size_t num_rows = end - start;
-    if (num_rows < 2)
-        return false;
-
-    /// The rows refer to at most `indexed_data_size` rows of the indexed data, so the rest of them repeat.
-    if (indexed_data_size < num_rows && (num_rows - indexed_data_size) * 3 >= num_rows)
-        return true;
-
-    /// Otherwise look at a few windows of adjacent rows, spread over the range. The rows that a join or an array join
-    /// repeats are adjacent, and the rows of a small dictionary repeat within a window as well.
-    static constexpr size_t window_size = 64;
-    static constexpr size_t max_windows = 8;
-
-    const size_t rows_in_window = std::min(num_rows, window_size);
-    const size_t num_windows = std::min(num_rows / rows_in_window, max_windows);
-
-    size_t repeated = 0;
-    auto count = [&]<typename CurIndexType>(CurIndexType /*type_value*/)
-    {
-        const auto & data = getIndexesData<CurIndexType>();
-        std::array<CurIndexType, window_size> window{};
-        for (size_t i = 0; i < num_windows; ++i)
-        {
-            /// The first window is at the beginning of the range and the last one is at its end.
-            const size_t offset = num_windows == 1 ? 0 : i * (num_rows - rows_in_window) / (num_windows - 1);
-            std::copy_n(data.data() + start + offset, rows_in_window, window.begin());
-            std::sort(window.begin(), window.begin() + rows_in_window);
-            const auto different_end = std::unique(window.begin(), window.begin() + rows_in_window);
-            repeated += rows_in_window - static_cast<size_t>(different_end - window.begin());
-        }
-    };
-    callForType(std::move(count), size_of_type);
-
-    /// A third, not a half. Skipping the rows starts to pay off when every row is repeated twice,
-    /// and a window that starts between the two copies of a row has one repeated row less than a half of its rows.
-    return repeated * 3 >= rows_in_window * num_windows;
 }
 
 bool ColumnIndex::containsDefault() const

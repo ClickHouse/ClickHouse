@@ -2,6 +2,7 @@
 #include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnCompressed.h>
 #include <Columns/ColumnConst.h>
+#include <Columns/copyPaddedRange.h>
 #include <Columns/findEqualRangeEndAssumeSorted.h>
 #include <Columns/findEqualRangeEndOfValuesAssumeSorted.h>
 
@@ -362,11 +363,9 @@ void ColumnFixedString::insertRangesFrom(std::span<const SourceRange> ranges)
         chassert(src.n == n && range.start + range.length <= src.size());
 
         const UInt8 * src_data = src.chars.data() + range.start * n;
-        if (range.length == 1)
-            memcpySmallAllowReadWriteOverflow15(dst, src_data, n);
-        else
-            memcpy(dst, src_data, range.length * n);
-        dst += range.length * n;
+        const size_t num_bytes = range.length * n;
+        copyPaddedRange(dst, src_data, num_bytes);
+        dst += num_bytes;
     }
 }
 

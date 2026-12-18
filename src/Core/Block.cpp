@@ -1,4 +1,6 @@
 #include <AggregateFunctions/IAggregateFunction.h>
+#include <Columns/ColumnsCommon.h>
+#include <Columns/ColumnBatch.h>
 #include <Columns/ColumnAggregateFunction.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
@@ -879,13 +881,41 @@ Block Block::cloneWithCutColumns(size_t start, size_t length) const
 {
     Block copy = *this;
 
-    for (auto & column_to_cut : copy.data)
-        column_to_cut.column = column_to_cut.column->cut(start, length);
-
-    /// The rows of a block with no columns carry no values, so only their number is cut.
-    copy.rows_without_columns = start < rows_without_columns ? std::min(length, rows_without_columns - start) : 0;
-
+    ColumnBatch(copy.data).cut(start, length);
+    if (data.empty())
+        copy.rows_without_columns = start < rows_without_columns ? std::min(length, rows_without_columns - start) : 0;
     return copy;
+}
+
+void Block::compactReplicatedColumns()
+{
+    ColumnBatch(data).compactReplicatedColumns();
+}
+
+void Block::cut(size_t start, size_t length)
+{
+    if (data.empty())
+    {
+        rows_without_columns = start < rows_without_columns ? std::min(length, rows_without_columns - start) : 0;
+        return;
+    }
+
+    auto result = getColumns();
+    ColumnBatch(result).cut(start, length);
+    setColumns(result);
+}
+
+void Block::permute(IColumn::PermutationView permutation, size_t limit)
+{
+    if (data.empty())
+    {
+        rows_without_columns = getLimitForPermutation(rows_without_columns, permutation.size(), limit);
+        return;
+    }
+
+    auto result = getColumns();
+    ColumnBatch(result).permute(permutation, limit);
+    setColumns(result);
 }
 
 Block Block::sortColumns() const
@@ -1245,6 +1275,12 @@ void materializeBlockInplace(Block & block, bool remove_special_column_represent
         if (remove_special_column_representations)
             element.column = removeSpecialRepresentations(element.column);
     }
+}
+
+void materializeBlockKeepingReplicatedInplace(Block & block)
+{
+    for (auto & element : block)
+        element.column = recursiveRemoveSparse(element.column->convertToFullColumnIfConst());
 }
 
 Block concatenateBlocks(const Blocks & blocks)

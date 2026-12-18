@@ -14,7 +14,7 @@ SET max_block_size = 65505;
 -- Each arm runs twice, with enable_lazy_columns_replication = 1 and = 0. The compressed
 -- representation is the only difference, so the two must agree, and agree on the materialized value.
 -- The argument types are wide or variable-width because the ARRAY JOIN producer consults
--- isLazyReplicationUseful(), which declines to replicate a fixed-width column of at most 8 bytes, so
+-- `ColumnReplicated::isUsefulFor`, which declines to replicate a fixed-width column of at most 8 bytes, so
 -- a narrow argument is vacuous here. That heuristic belongs to this producer alone: the join section
 -- below replicates a narrow column regardless.
 

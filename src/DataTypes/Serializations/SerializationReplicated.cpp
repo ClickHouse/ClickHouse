@@ -296,9 +296,10 @@ void SerializationReplicated::deserializeBinaryBulkWithMultipleStreams(
             num_elements, DEFAULT_NATIVE_BINARY_MAX_NUM_ROWS);
 
     checkDeserializedIndexes(*indexes, size_of_indexes_type, num_elements);
-    column_replicated.getIndexes().attachIndexes(std::move(indexes));
-
-    nested->deserializeBinaryBulkWithMultipleStreams(*column_replicated.getNestedColumn(), num_elements, settings, state, cache);
+    column_replicated.deserializeIntoEmpty(std::move(indexes), [&](IColumn & nested_column)
+    {
+        nested->deserializeBinaryBulkWithMultipleStreams(nested_column, num_elements, settings, state, cache);
+    });
 
     /// Bulk readers of primitive types (e.g. `SerializationNumber::deserializeBinaryBulk`) short-read on EOF
     /// instead of throwing, so a truncated elements stream would otherwise leave the nested column smaller
@@ -325,9 +326,7 @@ void SerializationReplicated::deserializeBinary(Field & field, ReadBuffer & istr
 template <typename Reader>
 void SerializationReplicated::deserialize(IColumn & column, Reader && reader) const
 {
-    auto & column_replicated = assert_cast<ColumnReplicated &>(column);
-    reader(*column_replicated.getNestedColumn());
-    column_replicated.getIndexes().insertIndex(column_replicated.getNestedColumn()->size() - 1);
+    assert_cast<ColumnReplicated &>(column).insertDeserializedValue(reader);
 }
 
 void SerializationReplicated::serializeBinary(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const

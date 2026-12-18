@@ -2,6 +2,7 @@
 
 #include <Columns/IColumn_fwd.h>
 #include <Common/CollectionOfDerived.h>
+#include <Common/PaddedSpan.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/ColumnNumbers.h>
 #include <Core/Types_fwd.h>
@@ -131,6 +132,18 @@ public:
 
     [[nodiscard]] std::string dumpStructure() const;
 
+    /// Select a range of rows, preserving the chunk metadata.
+    void cut(size_t start, size_t length);
+
+    /// Filter the columns together so they keep sharing indexes. `result_size` must
+    /// equal the number of selected rows, even for a chunk without columns.
+    void filter(PaddedSpan<const UInt8> filter, size_t result_size);
+
+    /// Scatter rows into new chunks. The caller decides which metadata applies to each part.
+    [[nodiscard]] VectorWithMemoryTracking<Chunk> scatter(size_t num_parts, PaddedSpan<const UInt64> selector) const;
+
+    void compactReplicatedColumns();
+
     void append(const Chunk & chunk);
     void append(const Chunk & chunk, size_t from, size_t length); // append rows [from, from+length) of chunk
 
@@ -176,9 +189,6 @@ void materializeChunk(Chunk & chunk);
 
 /// Materializes only the specified columns, preserving the representations of the remaining columns.
 void materializeChunk(Chunk & chunk, const ColumnNumbers & column_positions);
-
-/// Optimize ColumnReplicated columns memory layout.
-void compactReplicatedColumns(Chunk & chunk);
 
 /// Creates a chunk with the same columns but makes them constants with a default value and a specified number of rows.
 Chunk cloneConstWithDefault(const Chunk & chunk, size_t num_rows);
