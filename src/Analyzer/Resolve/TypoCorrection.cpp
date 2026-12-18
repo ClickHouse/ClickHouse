@@ -6,6 +6,8 @@
 #include <Analyzer/Resolve/TableExpressionData.h>
 #include <Analyzer/Resolve/TypoCorrection.h>
 
+#include <Common/NamePrompter.h>
+
 #include <DataTypes/IDataType.h>
 
 namespace DB
