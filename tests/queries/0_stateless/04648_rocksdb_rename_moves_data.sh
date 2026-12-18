@@ -159,7 +159,7 @@ local_query -q --multiline "
 # is at the table's own directory and the source directory is empty.
 echo "9 attach from reloaded $(local_query -q "DETACH TABLE t9 SYNC; ATTACH TABLE t9; SELECT count() FROM t9")"
 echo "9 source dir gone $(ls -d "${LOCAL_DATA}/attach_src" >/dev/null 2>&1 && echo 0 || echo 1)"
-rm -rf "$LOCAL_DATA"
+local_query -q "DROP TABLE t9 SYNC"
 
 # An existing destination directory, and the two double-failure states that need a directory
 # planted at the old location, are covered by tests/integration/test_rocksdb_rename_data_loss:

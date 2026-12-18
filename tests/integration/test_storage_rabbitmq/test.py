@@ -15,6 +15,7 @@ import requests
 
 from helpers.client import QueryRuntimeException
 from helpers.cluster import ClickHouseCluster
+from helpers.database_disk import get_database_disk_name, write_metadata
 from helpers.test_tools import TSV
 from . import poll_direct_select_result
 from . import rabbitmq_pb2
@@ -3727,13 +3728,28 @@ def test_rabbitmq_handle_error_mode_stream_enum_type_default(rabbitmq_cluster, d
     assert instance.query(f"SELECT key, e, failed FROM {db}.data ORDER BY key") == "0\ta\t1\n1\tb\t0\n"
 
 
+def attach_with_definition(node, table, table_uuid, definition):
+    # A query cannot state a table definition: give a detached stand-in with this UUID the stored definition.
+    node.query(f"CREATE TABLE {table} UUID '{table_uuid}' (x UInt8) ENGINE = Memory")
+    node.query(f"DETACH TABLE {table}")
+    metadata_path = node.query(
+        f"SELECT metadata_path FROM system.detached_tables WHERE database = currentDatabase() AND table = '{table}'"
+    ).strip()
+    write_metadata(node, metadata_path, f"ATTACH TABLE _ UUID '{table_uuid}' {definition}")
+    db_disk_name = get_database_disk_name(node)
+    if db_disk_name != "default":
+        node.query(f"SYSTEM CLEAR DISK METADATA CACHE {db_disk_name}")
+    node.query(f"ATTACH TABLE {table}")
+
+
 def test_attach_broken_table(rabbitmq_cluster, db, unique):
     table_name = f"rabbit_queue_{uuid.uuid4().hex}"
-    instance.query(
-        f"""
-        DROP TABLE IF EXISTS {table_name};
-        ATTACH TABLE {table_name} UUID '{uuid.uuid4()}' (`payload` String) ENGINE = RabbitMQ SETTINGS rabbitmq_host_port = 'nonexisting:5671', rabbitmq_format = 'JSONEachRow', rabbitmq_username = 'test', rabbitmq_password = 'test'
-        """
+    instance.query(f"DROP TABLE IF EXISTS {table_name}")
+    attach_with_definition(
+        instance,
+        table_name,
+        uuid.uuid4(),
+        "(`payload` String) ENGINE = RabbitMQ SETTINGS rabbitmq_host_port = 'nonexisting:5671', rabbitmq_format = 'JSONEachRow', rabbitmq_username = 'test', rabbitmq_password = 'test'",
     )
 
     error = instance.query_and_get_error(f"SELECT * FROM {table_name}")

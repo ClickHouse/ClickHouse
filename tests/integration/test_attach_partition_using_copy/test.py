@@ -1,6 +1,7 @@
 import pytest
 
 from helpers.cluster import ClickHouseCluster
+from helpers.database_disk import get_database_disk_name, write_metadata
 from helpers.test_tools import assert_eq_with_retry
 
 cluster = ClickHouseCluster(__file__)
@@ -47,6 +48,20 @@ def cleanup(nodes):
         )
 
 
+def attach_with_definition(node, table, table_uuid, definition):
+    # A query cannot state a table definition: give a detached stand-in with this UUID the stored definition.
+    node.query(f"CREATE TABLE {table} UUID '{table_uuid}' (x UInt8) ENGINE = Memory")
+    node.query(f"DETACH TABLE {table}")
+    metadata_path = node.query(
+        f"SELECT metadata_path FROM system.detached_tables WHERE database = currentDatabase() AND table = '{table}'"
+    ).strip()
+    write_metadata(node, metadata_path, f"ATTACH TABLE _ UUID '{table_uuid}' {definition}")
+    db_disk_name = get_database_disk_name(node)
+    if db_disk_name != "default":
+        node.query(f"SYSTEM CLEAR DISK METADATA CACHE {db_disk_name}")
+    node.query_with_retry(f"ATTACH TABLE {table}")
+
+
 def create_source_table(node, table_name, replicated):
     replica = node.name
     engine = (
@@ -54,11 +69,8 @@ def create_source_table(node, table_name, replicated):
         if replicated
         else "MergeTree()"
     )
-    # A ReplicatedMergeTree refuses a CREATE over parts that already exist
-    statement = "ATTACH" if replicated else "CREATE"
-    node.query_with_retry(
-        """
-        {statement} TABLE {table_name} UUID 'cf712b4f-2ca8-435c-ac23-c4393efe52f7'
+    uuid = "cf712b4f-2ca8-435c-ac23-c4393efe52f7"
+    definition = """
         (
         price UInt32,
         date Date,
@@ -78,10 +90,12 @@ def create_source_table(node, table_name, replicated):
         ENGINE = {engine}
         ORDER BY (postcode1, postcode2, addr1, addr2)
         SETTINGS disk = disk(type = web, endpoint = 'https://raw.githubusercontent.com/ClickHouse/web-tables-demo/main/web/')
-        """.format(
-            statement=statement, table_name=table_name, engine=engine
-        )
-    )
+        """.format(engine=engine)
+    if replicated:
+        # A ReplicatedMergeTree refuses a CREATE over parts that already exist.
+        attach_with_definition(node, table_name, uuid, definition)
+    else:
+        node.query_with_retry(f"CREATE TABLE {table_name} UUID '{uuid}' {definition}")
 
 
 def create_destination_table(node, table_name, replicated):
