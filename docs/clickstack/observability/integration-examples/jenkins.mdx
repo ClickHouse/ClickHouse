@@ -11,6 +11,8 @@ import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
 
 import { ClickStackIntegrates } from '/snippets/components/ClickStackIntegrates/ClickStackIntegrates.jsx'
 
+import ManagedTelemetryCredentials from '/snippets/clickstack/_managed_telemetry_credentials.mdx';
+
 <ClickStackIntegrates signals={['logs', 'traces', 'metrics']} />
 
 The Jenkins OpenTelemetry plugin turns every job and pipeline run into a trace, with a span per phase, stage, and step, reports Jenkins health metrics such as queue size and executor usage, and sends the controller's own log messages. You install the plugin from Jenkins' plugin manager and point it at ClickHouse Observability; there's no agent or collector to run.
@@ -29,7 +31,7 @@ The Jenkins OpenTelemetry plugin turns every job and pipeline run into a trace, 
 
 <BetaBadge label="Beta offering" />
 
-Open ClickHouse Observability and go to **Team Settings → Data → Managed Telemetry**. Copy your OTLP HTTP endpoint and API key.
+<ManagedTelemetryCredentials />
 
 </Tab>
 <Tab title="Self-managed" id="self-managed">
