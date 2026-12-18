@@ -383,7 +383,10 @@ void BlobKillerThread::run()
         }
     }
 
-    if (removed_blobs < static_cast<int64_t>(0.9 * static_cast<double>(round_request_batch)))
+    /// A round that removed nothing never asks for the next one right away, even if the request size is so small that 90% of it
+    /// rounds down to zero: with `metadata_request_size = 1` the threshold is `0`, `removed_blobs < 0` is never true and an empty queue
+    /// would make the task run back to back for ever.
+    if (removed_blobs == 0 || removed_blobs < static_cast<int64_t>(0.9 * static_cast<double>(round_request_batch)))
     {
         const int64_t interval = reschedule_interval_sec.load();
         const int64_t schedule_after_ms = DelayWithJitter(interval * 1000).getDelayWithJitter(-500, 500);
