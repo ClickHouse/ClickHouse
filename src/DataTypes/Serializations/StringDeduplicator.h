@@ -45,7 +45,9 @@ enum class StringDeduplicationUse : uint8_t
 class StringDeduplicationStats
 {
 public:
-    explicit StringDeduplicationStats(StringDeduplicationUse use);
+    explicit StringDeduplicationStats(StringDeduplicationUse use_);
+
+    [[nodiscard]] StringDeduplicationUse getUse() const { return use; }
 
     /// Returns false when the values turned out to repeat too rarely for the deduplication to pay off.
     [[nodiscard]] bool isEnabled() const { return !disabled.load(std::memory_order_relaxed); }
@@ -74,6 +76,7 @@ private:
     /// After this many values went through the match finder, it is disabled if more than
     /// `max_stored_values_percent` of them had to be stored.
     static constexpr size_t MIN_VALUES_TO_EVALUATE = 16384;
+    const StringDeduplicationUse use;
     const size_t max_stored_values_percent;
 
     mutable std::atomic<size_t> values_read{0};
@@ -136,7 +139,7 @@ public:
     explicit StringDeduplicator(StringDeduplicationStatsPtr stats_);
 
     /// Whether the next block of the column should be read with deduplication.
-    [[nodiscard]] bool isEnabled() const { return stats->isEnabled(); }
+    [[nodiscard]] bool isEnabled() const;
 
     /** Which of the rows that the column is going to get are needed by the caller.
       *
@@ -151,6 +154,8 @@ public:
         /// The rows past `size` are needed. No filter if nullptr.
         const UInt8 * data = nullptr;
         size_t size = 0;
+        /// How many of the `size` rows are needed.
+        size_t num_needed = 0;
         /// No value is needed at all: the rows are read only to be skipped.
         bool skip_all = false;
     };
@@ -181,6 +186,10 @@ private:
     static constexpr size_t MAX_BATCH_SIZE = 65536;
     /// The same while it is not known yet if the column deduplicates well, see `StringDeduplicationStats::isEvaluated`.
     static constexpr size_t MAX_BATCH_SIZE_BEFORE_EVALUATION = 4096;
+
+    /// A column that is used only for skipping its repeated values is read as usual when less than
+    /// one in this many rows of the block are needed, see `isEnabled`.
+    static constexpr size_t MIN_NEEDED_ROWS_DIVISOR = 4;
 
     /// `sizes_are_inline` tells that `read_size` reads the size of a value from the stream, where it is
     /// in front of the value: then the values cannot be skipped several at once.

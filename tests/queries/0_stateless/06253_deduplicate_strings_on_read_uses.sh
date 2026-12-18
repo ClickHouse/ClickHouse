@@ -9,14 +9,16 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # or has it as the only key of GROUP BY, DISTINCT or LIMIT BY.
 # A regular expression is costly if it has to run on every value: a pattern that is anchored to the beginning
 # of the value, or that has no literal to search the values for first. The profile event `StringDeduplicationValuesRead` tells how many values were looked up.
-# It also tells that the values of the rows that an earlier step of PREWHERE has filtered out are not looked up.
+# It also tells that the values of the rows that an earlier step of PREWHERE has filtered out are not looked up,
+# and that a key is read as usual when PREWHERE has left only a few rows.
 
 # What the events depend on besides the query: the columns cache keeps the columns ordinary, a search of a substring
 # may be done during the scan instead, every replica reads its own share of the table, and several streams
 # try a column that does not deduplicate at the same time.
 # The conditions stay where the queries have them, so that it is known which step reads the column.
 # Every query runs twice, and the second run must not skip the granules where the first one found no rows.
-SETTINGS="deduplicate_strings_on_read_min_compression_ratio = 0, use_columns_cache = 0, apply_string_filters_during_scan = 0, enable_parallel_replicas = 0, max_threads = 1, optimize_aggregation_in_order = 0, optimize_move_to_prewhere = 0, use_query_condition_cache = 0"
+# A filter by the threshold of ORDER BY ... LIMIT would make the key a column of PREWHERE, which is read first.
+SETTINGS="deduplicate_strings_on_read_min_compression_ratio = 0, use_columns_cache = 0, apply_string_filters_during_scan = 0, enable_parallel_replicas = 0, max_threads = 1, optimize_aggregation_in_order = 0, optimize_move_to_prewhere = 0, use_query_condition_cache = 0, use_top_k_dynamic_filtering = 0, use_top_k_dynamic_filtering_for_variable_length_types = 0"
 
 $CLICKHOUSE_CLIENT --query "
     DROP TABLE IF EXISTS t;
@@ -61,6 +63,8 @@ run function_of_two_columns 0 "SELECT count() FROM t WHERE match(concat(repeated
 run no_use 0 "SELECT repeated FROM t FORMAT Null"
 run no_use_unconditionally 1 "SELECT repeated FROM t FORMAT Null"
 run costly_function_after_prewhere 0 "SELECT count() FROM t PREWHERE id % 100 = 3 WHERE match(repeated, '^value_3\\\\d?\$')"
+run only_key_after_prewhere 0 "SELECT count(), sum(c) FROM (SELECT repeated, count() AS c FROM t PREWHERE id % 100 = 3 GROUP BY repeated)"
+run only_key_after_half_prewhere 0 "SELECT count(), sum(c) FROM (SELECT repeated, count() AS c FROM t PREWHERE id % 2 = 1 GROUP BY repeated)"
 
 $CLICKHOUSE_CLIENT --query "$QUERIES"
 
@@ -74,6 +78,7 @@ $CLICKHOUSE_CLIENT --query "
             looked_up = 0, 'no values are looked up',
             looked_up = 100000, 'all values are looked up',
             looked_up = 1000, 'the values of the rows that passed PREWHERE are looked up',
+            looked_up = 50000, 'the values of the half of the rows that passed PREWHERE are looked up',
             looked_up < 50000, 'the lookup is given up',
             toString(looked_up)) AS with_setting,
         sumIf(ProfileEvents['StringDeduplicationValuesRead'], log_comment LIKE '% 0') AS without_setting

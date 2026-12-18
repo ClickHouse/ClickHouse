@@ -1674,7 +1674,7 @@ Columns MergeTreeRangeReader::continueReadingChain(ReadResult & result, size_t &
     if (rows_are_filtered)
     {
         const auto filter = result.final_filter.getData();
-        merge_tree_reader->setRowsFilter({.data = filter.data(), .size = filter.size()});
+        merge_tree_reader->setRowsFilter({.data = filter.data(), .size = filter.size(), .num_needed = result.num_rows});
     }
 
     SCOPE_EXIT({

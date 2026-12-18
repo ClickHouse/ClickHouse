@@ -54,8 +54,8 @@ size_t getMaxStoredValuesPercent(StringDeduplicationUse use)
 
 }
 
-StringDeduplicationStats::StringDeduplicationStats(StringDeduplicationUse use)
-    : max_stored_values_percent(getMaxStoredValuesPercent(use))
+StringDeduplicationStats::StringDeduplicationStats(StringDeduplicationUse use_)
+    : use(use_), max_stored_values_percent(getMaxStoredValuesPercent(use_))
 {
 }
 
@@ -111,6 +111,21 @@ StringDeduplicationStatsPtr StringDeduplicationController::getStats(const String
 
 StringDeduplicator::StringDeduplicator(StringDeduplicationStatsPtr stats_) : stats(std::move(stats_))
 {
+}
+
+bool StringDeduplicator::isEnabled() const
+{
+    if (!stats->isEnabled())
+        return false;
+
+    /// What skips the repeated values saves on a row about as much as finding its value has cost, and skipping
+    /// a value that is not needed costs about as much as copying it. So when only a few rows of the block are
+    /// needed, there is too little to win. A costly function is still worth it: it runs on the needed rows only.
+    if (stats->getUse() == StringDeduplicationUse::RepeatedValuesAreSkipped
+        && rows_filter.data && rows_filter.num_needed * MIN_NEEDED_ROWS_DIVISOR < rows_filter.size)
+        return false;
+
+    return true;
 }
 
 namespace
