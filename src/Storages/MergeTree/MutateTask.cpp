@@ -2108,17 +2108,65 @@ static std::unordered_map<String, size_t> getStreamCounts(
     return stream_counts;
 }
 
-/// Files, that we don't need to remove and don't need to hardlink, for example columns.txt and checksums.txt.
-/// Because we will generate new versions of them after we perform mutation.
-static NameSet collectFilesToSkip(
+/// Files of the columns that a mutation rewrites: they are not hardlinked from the source part.
+static NameSet collectFilesOfRewrittenColumns(
     const MergeTreeDataPartPtr & source_part,
     const MergeTreeDataPartPtr & new_part,
     const Block & updated_header,
+    const NameSet & updated_columns_in_patches,
+    const String & mrk_extension)
+{
+    NameSet files;
+    if (!isWidePart(source_part))
+        return files;
+
+    auto new_stream_counts = getStreamCounts(new_part, source_part->checksums, new_part->getColumns().getNames());
+    auto source_updated_stream_counts = getStreamCounts(source_part, source_part->checksums, updated_header.getNames());
+    auto new_updated_stream_counts = getStreamCounts(new_part, source_part->checksums, updated_header.getNames());
+
+    /// Columns updated in patches should be rewritten by mutation.
+    for (const auto & stream_name : updated_columns_in_patches)
+    {
+        files.insert(stream_name + ".bin");
+        files.insert(stream_name + mrk_extension);
+    }
+
+    /// Skip all modified files in new part.
+    for (const auto & [stream_name, _] : new_updated_stream_counts)
+    {
+        files.insert(stream_name + ".bin");
+        files.insert(stream_name + mrk_extension);
+    }
+
+    /// Skip files that we read from source part and do not write in new part.
+    /// E.g. ALTER MODIFY from LowCardinality(String) to String.
+    for (const auto & [stream_name, _] : source_updated_stream_counts)
+    {
+        /// If we read shared stream and do not write it
+        /// (e.g. while ALTER MODIFY COLUMN from array of Nested type to String),
+        /// we need to hardlink its files, because they will be lost otherwise.
+        bool need_hardlink = new_updated_stream_counts[stream_name] == 0 && new_stream_counts[stream_name] != 0;
+
+        if (!need_hardlink)
+        {
+            files.insert(stream_name + ".bin");
+            files.insert(stream_name + mrk_extension);
+        }
+    }
+
+    return files;
+}
+
+/// Files, that we don't need to remove and don't need to hardlink, for example columns.txt and checksums.txt.
+/// Because we will generate new versions of them after we perform mutation.
+/// The files of the rewritten columns are collected separately by `collectFilesOfRewrittenColumns`.
+static NameSet collectFilesToSkip(
+    const MergeTreeDataPartPtr & source_part,
+    const MergeTreeDataPartPtr & new_part,
     const std::set<MergeTreeIndexPtr> & indices_to_recalc,
     const std::set<MergeTreeIndexPtr> & indices_to_drop,
     const String & mrk_extension,
     const std::vector<ProjectionDescriptionRawPtr> & projections_to_skip,
-    const NameSet & updated_columns_in_patches,
     bool packed_skip_index_archive_dirty)
 {
     NameSet files_to_skip = source_part->getFileNamesWithoutChecksums();
@@ -2177,43 +2225,6 @@ static NameSet collectFilesToSkip(
 
     for (const auto & projection : projections_to_skip)
         files_to_skip.insert(projection->getDirectoryName());
-
-    if (isWidePart(source_part))
-    {
-        auto new_stream_counts = getStreamCounts(new_part, source_part->checksums, new_part->getColumns().getNames());
-        auto source_updated_stream_counts = getStreamCounts(source_part, source_part->checksums, updated_header.getNames());
-        auto new_updated_stream_counts = getStreamCounts(new_part, source_part->checksums, updated_header.getNames());
-
-        /// Columns updated in patches should be rewritten by mutation.
-        for (const auto & stream_name : updated_columns_in_patches)
-        {
-            files_to_skip.insert(stream_name + ".bin");
-            files_to_skip.insert(stream_name + mrk_extension);
-        }
-
-        /// Skip all modified files in new part.
-        for (const auto & [stream_name, _] : new_updated_stream_counts)
-        {
-            files_to_skip.insert(stream_name + ".bin");
-            files_to_skip.insert(stream_name + mrk_extension);
-        }
-
-        /// Skip files that we read from source part and do not write in new part.
-        /// E.g. ALTER MODIFY from LowCardinality(String) to String.
-        for (const auto & [stream_name, _] : source_updated_stream_counts)
-        {
-            /// If we read shared stream and do not write it
-            /// (e.g. while ALTER MODIFY COLUMN from array of Nested type to String),
-            /// we need to hardlink its files, because they will be lost otherwise.
-            bool need_hardlink = new_updated_stream_counts[stream_name] == 0 && new_stream_counts[stream_name] != 0;
-
-            if (!need_hardlink)
-            {
-                files_to_skip.insert(stream_name + ".bin");
-                files_to_skip.insert(stream_name + mrk_extension);
-            }
-        }
-    }
 
     return files_to_skip;
 }
@@ -3186,6 +3197,8 @@ struct MutationContext
     ColumnsStatistics statistics_to_build;
     std::set<ProjectionDescriptionRawPtr> projections_to_recalc;
     NameSet files_to_skip;
+    /// The subset of `files_to_skip` that belongs to the columns the mutation rewrites.
+    NameSet files_of_rewritten_columns;
     NameToNameVector files_to_rename;
 
     bool need_sync{};
@@ -4460,6 +4473,11 @@ private:
 
         ctx->new_data_part->checksums = ctx->source_part->checksums;
         ctx->new_data_part->invalidated_system_columns = ctx->source_part->invalidated_system_columns;
+
+        /// The inherited checksums describe only the hardlinked files: the writer adds the files of the
+        /// rewritten columns, whose streams may differ from the source part's (e.g. a `JSON` column).
+        for (const auto & file_name : ctx->files_of_rewritten_columns)
+            ctx->new_data_part->checksums.remove(file_name);
 
         /// `finalizeMutatedPart` writes them again with the ranges of the values the new part reads.
         if (ctx->clears_block_columns)
@@ -5962,13 +5980,19 @@ bool MutateTask::prepare()
         ctx->files_to_skip = MutationHelpers::collectFilesToSkip(
             ctx->source_part,
             ctx->new_data_part,
-            ctx->updated_header,
             all_indices_to_recalc,
             ctx->indices_to_drop,
             ctx->mrk_extension,
             projections_to_skip,
-            updated_columns_in_patches,
             ctx->packed_skip_index_archive_dirty);
+
+        ctx->files_of_rewritten_columns = MutationHelpers::collectFilesOfRewrittenColumns(
+            ctx->source_part,
+            ctx->new_data_part,
+            ctx->updated_header,
+            updated_columns_in_patches,
+            ctx->mrk_extension);
+        ctx->files_to_skip.insert(ctx->files_of_rewritten_columns.begin(), ctx->files_of_rewritten_columns.end());
 
         /// Skip the corrupted-part orphan files (see `MutationContext::orphan_skip_index_files`);
         /// `collectFilesToSkip` cannot reach them since they are absent from `checksums.txt`.
