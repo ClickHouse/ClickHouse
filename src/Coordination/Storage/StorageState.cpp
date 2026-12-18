@@ -456,8 +456,19 @@ void StorageState::listCommittedChildrenNames(
 namespace
 {
 
+struct RunChildCursor;
+
 struct ListDirectChildrenPageCtx
 {
+    ListDirectChildrenPageCtx(const StorageState & state, const NodePathWithHash & path, std::string_view start_after);
+    ListDirectChildrenPageCtx(const ListDirectChildrenPageCtx &) = delete;
+    ListDirectChildrenPageCtx & operator=(const ListDirectChildrenPageCtx &) = delete;
+    ~ListDirectChildrenPageCtx();
+
+    /// The cursors and `range_end` borrow their bounds from these strings.
+    std::string range_start_str;
+    std::string range_end_str;
+    DB::VectorWithMemoryTracking<RunChildCursor> runs;
     NodePath range_end;
     UInt128 parent_hash{};
     BlockCache * block_cache = nullptr;
@@ -560,6 +571,53 @@ struct RunChildCursor
     }
 };
 
+ListDirectChildrenPageCtx::ListDirectChildrenPageCtx(
+    const StorageState & state, const NodePathWithHash & path, std::string_view start_after)
+    : parent_hash(path.hash), block_cache(state.block_cache.get())
+{
+    if (state.sorted_runs.empty())
+        return;
+
+    range_end_str = path.path.str();
+    if (!range_end_str.ends_with('/'))
+        range_end_str += '/';
+    range_start_str = range_end_str;
+    range_start_str.append(start_after);
+    ++range_end_str.back();
+    const NodePath range_start(range_start_str, path.path.depth + 1);
+    range_end = NodePath(range_end_str, path.path.depth + 1);
+
+    for (auto it = state.sorted_runs.rbegin(); it != state.sorted_runs.rend(); ++it)
+    {
+        const SortedRun & run = **it;
+        RunChildCursor cursor;
+        cursor.run = &run;
+        cursor.range_start = range_start;
+        if (run.min_path_cutoff && run.min_path_cutoff->compare(cursor.range_start) > 0)
+            cursor.range_start = *run.min_path_cutoff;
+        if (cursor.range_start.compare(range_end) >= 0)
+            continue;
+
+        cursor.file_idx = static_cast<uint32_t>(std::partition_point(
+            run.files.begin(), run.files.end(),
+            [&](const SortedFilePtr & file) { return file->blocks.back().max_path.compare(cursor.range_start) <= 0; })
+            - run.files.begin());
+        cursor.advance(*this);
+        if (cursor.has_value)
+        {
+            if (runs.empty())
+                runs.reserve(state.sorted_runs.size());
+            runs.push_back(std::move(cursor));
+        }
+    }
+}
+
+ListDirectChildrenPageCtx::~ListDirectChildrenPageCtx()
+{
+    if (scanned_blocks)
+        ProfileEvents::increment(ProfileEvents::KeeperLSMTListScannedBlocks, scanned_blocks);
+    if (scanned_entries)
+        ProfileEvents::increment(ProfileEvents::KeeperLSMTListScannedEntries, scanned_entries);
 }
 
 template <typename OnLiveName>
@@ -567,6 +625,7 @@ void visitDirectChildrenAfterImpl(
     const StorageState & state,
     const NodePathWithHash & path,
     std::string_view start_after,
+    ListDirectChildrenPageCtx & ctx,
     OnLiveName && on_live_name)
 {
     /// Newest memtable wins. Children sets are unordered, so this parent’s memtable names are read in full.
@@ -586,49 +645,7 @@ void visitDirectChildrenAfterImpl(
     }
     std::ranges::sort(mem_names, [](const auto & lhs, const auto & rhs) { return lhs.first < rhs.first; });
 
-    std::string range_prefix(path.path.str());
-    if (!range_prefix.ends_with('/'))
-        range_prefix += '/';
-    std::string range_start_str = range_prefix;
-    range_start_str.append(start_after);
-    std::string range_end_str = range_prefix;
-    ++range_end_str.back();
-    NodePath range_start(range_start_str, path.path.depth + 1);
-    const NodePath range_end(range_end_str, path.path.depth + 1);
-
-    ListDirectChildrenPageCtx ctx;
-    ctx.range_end = range_end;
-    ctx.parent_hash = path.hash;
-    ctx.block_cache = state.block_cache.get();
-    SCOPE_EXIT({
-        if (ctx.scanned_blocks)
-            ProfileEvents::increment(ProfileEvents::KeeperLSMTListScannedBlocks, ctx.scanned_blocks);
-        if (ctx.scanned_entries)
-            ProfileEvents::increment(ProfileEvents::KeeperLSMTListScannedEntries, ctx.scanned_entries);
-    });
-
-    std::vector<RunChildCursor> runs;
-    runs.reserve(state.sorted_runs.size());
-    for (auto it = state.sorted_runs.rbegin(); it != state.sorted_runs.rend(); ++it)
-    {
-        const SortedRun & run = **it;
-        RunChildCursor cursor;
-        cursor.run = &run;
-        cursor.range_start = range_start;
-        if (run.min_path_cutoff && run.min_path_cutoff->compare(cursor.range_start) > 0)
-            cursor.range_start = *run.min_path_cutoff;
-        if (cursor.range_start.compare(range_end) >= 0)
-            continue;
-
-        cursor.file_idx = static_cast<uint32_t>(std::partition_point(
-            run.files.begin(), run.files.end(),
-            [&](const SortedFilePtr & file) { return file->blocks.back().max_path.compare(cursor.range_start) <= 0; })
-            - run.files.begin());
-        cursor.advance(ctx);
-        if (cursor.has_value)
-            runs.push_back(std::move(cursor));
-    }
-
+    auto & runs = ctx.runs;
     /// Source 0 is the memtable vector. Sources 1.. are sorted runs, newest first.
     /// Advance the winning source last so its view remains valid while discarding duplicates.
     size_t mem_idx = 0;
@@ -693,6 +710,8 @@ void visitDirectChildrenAfterImpl(
     }
 }
 
+}
+
 void StorageState::listDirectChildrenPage(
     const NodePathWithHash & path,
     std::string_view start_after,
@@ -703,10 +722,11 @@ void StorageState::listDirectChildrenPage(
     out.clear();
     truncated = false;
 
-    /// With a single memtable there are no older versions to merge. For small pages keep only
-    /// the smallest matching names in a max-heap instead of copying and sorting every child.
-    constexpr uint32_t max_heap_size = 1024;
-    if (max_results != 0 && max_results <= max_heap_size && mutable_memtable && immutable_memtables.empty() && sorted_runs.empty())
+    /// Only runs with a child or tombstone after the cursor need to participate in the merge.
+    /// Otherwise a single memtable can serve small pages with a bounded max-heap.
+    ListDirectChildrenPageCtx ctx(*this, path, start_after);
+    constexpr uint32_t max_heap_size = 4096;
+    if (max_results != 0 && max_results <= max_heap_size && mutable_memtable && immutable_memtables.empty() && ctx.runs.empty())
     {
         const auto * lookup = mutable_memtable->children.find(path.hash);
         if (!lookup)
@@ -738,7 +758,7 @@ void StorageState::listDirectChildrenPage(
         return;
     }
 
-    visitDirectChildrenAfterImpl(*this, path, start_after, [&](std::string_view name)
+    visitDirectChildrenAfterImpl(*this, path, start_after, ctx, [&](std::string_view name)
     {
         if (max_results != 0 && out.size() == max_results)
         {
@@ -755,7 +775,8 @@ void StorageState::visitDirectChildrenAfter(
     std::string_view start_after,
     absl::FunctionRef<bool(std::string_view name)> on_name) const
 {
-    visitDirectChildrenAfterImpl(*this, path, start_after, on_name);
+    ListDirectChildrenPageCtx ctx(*this, path, start_after);
+    visitDirectChildrenAfterImpl(*this, path, start_after, ctx, on_name);
 }
 
 void StorageState::getNodeCountAndDataSize(uint64_t & out_node_count, uint64_t & out_data_size) const
