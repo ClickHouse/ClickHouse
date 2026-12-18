@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Core/Types_fwd.h>
 #include <Access/Common/AccessRightsElement.h>
 #include <Parsers/IAST.h>
 #include <Parsers/Access/ASTUserNameWithHost.h>
@@ -8,7 +9,6 @@
 namespace DB
 {
 
-using Strings = std::vector<String>;
 using ASTUserNamesWithHostPtr = boost::intrusive_ptr<ASTUserNamesWithHost>;
 
 /// Represents a set of users/roles like

@@ -431,10 +431,12 @@ CREATE MATERIALIZED VIEW consumer TO stats
 
 ## Colonnes virtuelles {#virtual-columns}
 
-* `_path` — Chemin du fichier.
-* `_file` — Nom du fichier.
-* `_size` — Taille du fichier.
-* `_time` — Date de création du fichier.
+* `_path` (`LowCardinality(String)`) — Chemin du fichier.
+* `_file` (`LowCardinality(String)`) — Nom du fichier.
+* `_size` (`Nullable(UInt64)`) — Taille du fichier.
+* `_time` (`Nullable(DateTime)`) — Date de dernière modification du fichier.
+* `_etag` (`LowCardinality(String)`) — ETag du fichier, s’il est disponible dans le stockage d’objet.
+* `_tags` (`Map(String, String)`) — Balises du fichier. Les balises ne sont récupérées depuis le stockage d’objet que lorsque cette colonne est sélectionnée.
 
 Pour en savoir plus sur les colonnes virtuelles, consultez [cette page](/fr/reference/engines/table-engines/index#table_engines-virtual_columns).
 

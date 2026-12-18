@@ -312,6 +312,8 @@ void LazyReadFromObjectStorageSource::updatePipeline(PipelineUpdate & update)
         configuration->getColumnMapperForCurrentSchema(storage_snapshot->metadata, context),
         /*row_level_filter_=*/ nullptr,
         /*prewhere_info_=*/ nullptr);
+    format_filter_info->current_schema_column_mapper
+        = configuration->getCurrentSchemaColumnMapperForFilters(storage_snapshot->metadata, context);
 
     auto & sources = update.to_add;
     for (auto & group_files : groups)

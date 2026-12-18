@@ -23,6 +23,7 @@ namespace DB
     M(ASYNC_METRICS, "AsyncMetrics") \
     M(ASYNC_TABLE_LOADER, "AsyncTblLoader") \
     M(ASYNC_TEXT_LOG, "AsyncTextLog") \
+    M(AUTOCOMPLETE, "Autocomplete") \
     M(AZURE_BACKUP_READER, "BackupRDAzure") \
     M(AZURE_BACKUP_WRITER, "BackupWRAzure") \
     M(AZURE_COPY_POOL, "AzureObjCopy") \
@@ -43,6 +44,7 @@ namespace DB
     M(CGROUP_MEMORY_OBSERVER, "CgrpMemUsgObsr") \
     M(CLICKHOUSE_WATCH, "ClickHouseWatch") \
     M(CLUSTER_DISCOVERY, "ClusterDiscover") \
+    M(CODE_READAHEAD, "CodeReadahead") \
     M(COMPLETED_PIPELINE_EXECUTOR, "QueryCompPipeEx") \
     M(CONFIG_RELOADER, "ConfigReloader") \
     M(CREATE_TABLES, "CreateTables") \
@@ -65,6 +67,7 @@ namespace DB
     M(DISTRIBUTED_SINK, "DistrOutStrProc") \
     M(DISTRIBUTED_INDEX_ANALYSIS, "DistIdxAnalysis") \
     M(DISTRIBUTED_QUERY_TASK, "DistQueryTask") \
+    M(DISTRIBUTED_TEMPORARY_FILES_REMOVER, "DistTmpRemover") \
     M(DROP_TABLES, "DropTables") \
     M(SHUTDOWN_TABLES, "ShutdownTables") \
     M(DWARF_DECODER, "DWARFDecoder") \
@@ -72,6 +75,7 @@ namespace DB
     M(EXTERNAL_LOADER, "ExternalLoader") \
     M(FILE_LOG_WATCH, "FileLogWatch") \
     M(FILESYSTEM_CACHE_DROP, "FSCacheDropKeys") \
+    M(FORMAT_ENCODER, "FormatEncoder") \
     M(GRPC_SERVER_CALL, "gRPCServerCall") \
     M(GRPC_SERVER_QUEUE, "gRPCServerQueue") \
     M(HASHED_DICT_DTOR, "HashedDictDtor") \
@@ -90,15 +94,14 @@ namespace DB
     M(KEEPER_RESPONSE, "KeeperResponse") \
     M(KEEPER_SNAPSHOT, "KeeperSnapshot") \
     M(KEEPER_SNAPSHOT_S3, "KeeperSnapS3") \
+    M(KEEPER_SNAPSHOT_LOAD, "KeeperSnapLoad") \
     M(KEEPER_COMMIT, "KeeperCommit") \
     M(KEEPER_APPEND, "KeeperAppend") \
+    M(KEEPER_ZERO_FILL, "KeeperZeroFill") \
     M(KEEPER_READ, "KeeperRead") \
     M(KEEPER_TTL_GARBAGE_COLLECTOR, "KeeperTTLGC") \
     M(KEEPER_CONTAINER_GARBAGE_COLLECTOR, "KeeperCntrGC") \
-    M(KAFKA_BACKGROUND, "KafkaBackgrd") \
-    M(KAFKA_BROKER, "KafkaBroker") \
     M(KAFKA_CLEANUP, "KafkaClnup") \
-    M(KAFKA_MAIN, "KafkaMain") \
     M(LOAD_MARKS, "LoadMarksThread") \
     M(LOCAL_SERVER_PTY, "LocalServerPty") \
     M(MEMORY_WORKER, "MemoryWorker") \
@@ -132,7 +135,6 @@ namespace DB
     M(PARALLEL_READ, "ParallelRead") \
     M(PARALLEL_WITH_QUERY, "ParallelWithQry") \
     M(PARQUET_DECODER, "ParquetDecoder") \
-    M(PARQUET_ENCODER, "ParquetEncoder") \
     M(PARQUET_PREFETCH, "ParquetPrefetch") \
     M(PLAIN_REWRITABLE_META_LOAD, "PlainRWMetaLoad") \
     M(POLYGON_DICT_LOAD, "PolygonDict") \
@@ -150,6 +152,7 @@ namespace DB
     M(READER_POOL, "Reader") \
     M(READ_TASK_ITERATOR, "ReadTaskIteratr") \
     M(READ_THREAD_POOL, "ThreadPoolRead") \
+    M(REATTACH_TABLES, "ReattachTables") \
     M(REMOTE_FS_READ_THREAD_POOL, "VFSRead") \
     M(REMOTE_FS_WRITE_THREAD_POOL, "VFSWrite") \
     M(RESTORE_COORDINATION, "RestoreCoord") \
@@ -168,6 +171,7 @@ namespace DB
     M(SIGNAL_LISTENER, "SignalListnr") \
     M(SNAPSHOT_ASYNC, "SnapshotAsync") \
     M(SSH_HANDLER, "SSHHandler") \
+    M(STATELESS_WORKER_QUERY_EXPIRY, "SWQueryExpiry") \
     M(SUGGEST, "Suggest") \
     M(SYSTEM_LOG_FLUSH, "SystemLogFlush") \
     M(SYSTEM_REPLICAS, "SysReplicas") \
