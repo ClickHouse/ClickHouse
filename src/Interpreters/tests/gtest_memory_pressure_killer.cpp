@@ -1,19 +1,34 @@
 #include <gtest/gtest.h>
 
+#include <Common/CurrentThread.h>
 #include <Common/Exception.h>
+#include <Common/MemoryTracker.h>
 #include <Common/MemoryWorker.h>
+#include <Common/QueryScope.h>
+#include <Common/ThreadStatus.h>
+#include <Common/tests/gtest_global_context.h>
+#include <Interpreters/Context.h>
 #include <Interpreters/MemoryPressureKiller.h>
 #include <Interpreters/ProcessList.h>
+#include <Interpreters/StorageID.h>
+#include <Parsers/ASTInsertQuery.h>
+#include <Parsers/ASTKillQueryQuery.h>
+#include <Parsers/ASTSelectQuery.h>
+#include <Parsers/ASTSystemQuery.h>
+#include <Storages/MergeTree/FutureMergedMutatedPart.h>
 #include <Storages/MergeTree/MergeList.h>
+#include <base/scope_guard.h>
 #include <base/unit.h>
 
 #include <limits>
+#include <memory>
 
 using namespace DB;
 
 namespace DB::ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+    extern const int MEMORY_LIMIT_EXCEEDED;
 }
 
 TEST(MemoryPressureKiller, ValidateThresholdRatio)
@@ -161,8 +176,136 @@ TEST(MemoryPressureKiller, LifecycleHotReloadAndIdempotentStop)
     EXPECT_DOUBLE_EQ(killer.getThresholdRatio(), 0.0);
 }
 
-TEST(MemoryPressureKiller, MergeListCancelLargestOnEmptyList)
+TEST(MemoryPressureKiller, ProcessListCancelTopMemoryQueriesOrderingAndSparing)
 {
+    ThreadStatus thread_status;
+    ProcessList process_list;
+
+    auto make_entry = [&](const String & query_id, const IAST * ast, UInt64 priority, Int64 charged_bytes)
+    {
+        auto query_context = Context::createCopy(getContext().context);
+        query_context->setCurrentQueryId(query_id);
+        query_context->setSetting("priority", priority);
+        auto query_scope = QueryScope::create(query_context);
+        auto entry = process_list.insert(query_id, 0, ast, query_context, 0, /*is_internal=*/ false);
+        auto * tracker = entry->getQueryStatus()->getMemoryTracker();
+        EXPECT_NE(tracker, nullptr);
+        if (tracker)
+            tracker->adjustWithUntrackedMemory(charged_bytes);
+        return entry;
+    };
+
+    ASTSelectQuery select_ast;
+    ASTInsertQuery insert_ast;
+    ASTKillQueryQuery kill_ast;
+    ASTSystemQuery system_ast;
+
+    auto q_small_select = make_entry("q_small_select", &select_ast, 0, 8 * MiB);
+    auto q_kill = make_entry("q_kill", &kill_ast, 0, 500 * MiB);
+    auto q_system = make_entry("q_system", &system_ast, 0, 500 * MiB);
+    auto q_low_prio_insert = make_entry("q_low_prio_insert", &insert_ast, 10, 100 * MiB);
+    auto q_select_large = make_entry("q_select_large", &select_ast, 0, 300 * MiB);
+    auto q_select_medium = make_entry("q_select_medium", &select_ast, 0, 150 * MiB);
+    auto q_insert_huge = make_entry("q_insert_huge", &insert_ast, 0, 400 * MiB);
+
+    SCOPE_EXIT({
+        q_small_select->getQueryStatus()->getMemoryTracker()->adjustWithUntrackedMemory(-8 * MiB);
+        q_kill->getQueryStatus()->getMemoryTracker()->adjustWithUntrackedMemory(-500 * MiB);
+        q_system->getQueryStatus()->getMemoryTracker()->adjustWithUntrackedMemory(-500 * MiB);
+        q_low_prio_insert->getQueryStatus()->getMemoryTracker()->adjustWithUntrackedMemory(-100 * MiB);
+        q_select_large->getQueryStatus()->getMemoryTracker()->adjustWithUntrackedMemory(-300 * MiB);
+        q_select_medium->getQueryStatus()->getMemoryTracker()->adjustWithUntrackedMemory(-150 * MiB);
+        q_insert_huge->getQueryStatus()->getMemoryTracker()->adjustWithUntrackedMemory(-400 * MiB);
+    });
+
+    /// Round 1: shed 350 MiB -> must cancel `q_low_prio_insert` (priority 10, 100 MiB) first,
+    /// then `q_select_large` (priority 0 SELECT, 300 MiB), reaching 400 MiB >= 350 MiB and stopping.
+    auto r1 = process_list.cancelTopMemoryQueries(350 * MiB, 16 * MiB, 7 * GiB, 8 * GiB);
+    EXPECT_EQ(r1.cancelled_queries, 2u);
+    EXPECT_GE(r1.estimated_freed_bytes, 400 * MiB);
+    EXPECT_LT(r1.estimated_freed_bytes, 401 * MiB);
+    EXPECT_EQ(r1.already_cancelling_bytes, 0);
+
+    EXPECT_TRUE(q_low_prio_insert->getQueryStatus()->isKilled());
+    EXPECT_EQ(q_low_prio_insert->getQueryStatus()->getMemoryTracker()->getCancelErrorCode(), ErrorCodes::MEMORY_LIMIT_EXCEEDED);
+    EXPECT_TRUE(q_select_large->getQueryStatus()->isKilled());
+    EXPECT_EQ(q_select_large->getQueryStatus()->getMemoryTracker()->getCancelErrorCode(), ErrorCodes::MEMORY_LIMIT_EXCEEDED);
+
+    EXPECT_FALSE(q_select_medium->getQueryStatus()->isKilled());
+    EXPECT_FALSE(q_insert_huge->getQueryStatus()->isKilled());
+    EXPECT_FALSE(q_small_select->getQueryStatus()->isKilled());
+    EXPECT_FALSE(q_kill->getQueryStatus()->isKilled());
+    EXPECT_FALSE(q_system->getQueryStatus()->isKilled());
+
+    /// Round 2: another tick while the 400 MiB of killed queries are still unwinding ->
+    /// `already_cancelling_bytes` satisfies 350 MiB, so 0 additional queries are cancelled.
+    auto r2 = process_list.cancelTopMemoryQueries(350 * MiB, 16 * MiB, 7 * GiB, 8 * GiB);
+    EXPECT_EQ(r2.cancelled_queries, 0u);
+    EXPECT_GE(r2.already_cancelling_bytes, 400 * MiB);
+    EXPECT_LT(r2.already_cancelling_bytes, 401 * MiB);
+    EXPECT_FALSE(q_select_medium->getQueryStatus()->isKilled());
+    EXPECT_FALSE(q_insert_huge->getQueryStatus()->isKilled());
+
+    /// Round 3: request 600 MiB total (remaining 200 MiB) -> cancels `q_select_medium` (150 MiB)
+    /// before `q_insert_huge` (400 MiB), sparing `< 16 MiB`, `KILL`, and `SYSTEM` queries.
+    auto r3 = process_list.cancelTopMemoryQueries(600 * MiB, 16 * MiB, 7 * GiB, 8 * GiB);
+    EXPECT_EQ(r3.cancelled_queries, 2u);
+    EXPECT_GE(r3.already_cancelling_bytes, 400 * MiB);
+    EXPECT_LT(r3.already_cancelling_bytes, 401 * MiB);
+    EXPECT_TRUE(q_select_medium->getQueryStatus()->isKilled());
+    EXPECT_TRUE(q_insert_huge->getQueryStatus()->isKilled());
+
+    EXPECT_FALSE(q_small_select->getQueryStatus()->isKilled());
+    EXPECT_FALSE(q_kill->getQueryStatus()->isKilled());
+    EXPECT_FALSE(q_system->getQueryStatus()->isKilled());
+}
+
+TEST(MemoryPressureKiller, MergeListCancelLargestPicksSingleLargestAboveThreshold)
+{
+    ThreadStatus thread_status;
     MergeList merge_list;
     EXPECT_FALSE(merge_list.cancelLargest(16 * MiB).has_value());
+
+    auto make_merge = [&](const String & part_name, Int64 min_block, Int64 max_block, Int64 charged_bytes)
+    {
+        auto future_part = std::make_shared<FutureMergedMutatedPart>();
+        future_part->name = part_name;
+        future_part->part_info = MergeTreePartInfo{"all", min_block, max_block, 1};
+        auto tg = ThreadGroup::createForMergeMutate(getContext().context);
+        tg->memory_tracker.adjustWithUntrackedMemory(charged_bytes);
+        auto entry = merge_list.insert(StorageID{"default", "test_tbl"}, future_part, getContext().context, tg);
+        return std::pair{std::move(entry), std::move(tg)};
+    };
+
+    auto [m_small, tg_small] = make_merge("all_1_2_1", 1, 2, 10 * MiB);
+    auto [m_medium, tg_medium] = make_merge("all_3_4_1", 3, 4, 80 * MiB);
+    auto [m_large, tg_large] = make_merge("all_5_6_1", 5, 6, 250 * MiB);
+
+    SCOPE_EXIT({
+        tg_small->memory_tracker.adjustWithUntrackedMemory(-10 * MiB);
+        tg_medium->memory_tracker.adjustWithUntrackedMemory(-80 * MiB);
+        tg_large->memory_tracker.adjustWithUntrackedMemory(-250 * MiB);
+    });
+
+    /// First call cancels ONLY the single largest merge (`250 MiB`).
+    auto c1 = merge_list.cancelLargest(16 * MiB);
+    ASSERT_TRUE(c1.has_value());
+    EXPECT_EQ(c1->result_part_name, "all_5_6_1");
+    EXPECT_EQ(c1->memory_usage, 250 * MiB);
+    EXPECT_TRUE((*m_large)->is_cancelled);
+    EXPECT_FALSE((*m_medium)->is_cancelled);
+    EXPECT_FALSE((*m_small)->is_cancelled);
+
+    /// Second call skips the already-cancelled largest merge and cancels `80 MiB`.
+    auto c2 = merge_list.cancelLargest(16 * MiB);
+    ASSERT_TRUE(c2.has_value());
+    EXPECT_EQ(c2->result_part_name, "all_3_4_1");
+    EXPECT_EQ(c2->memory_usage, 80 * MiB);
+    EXPECT_TRUE((*m_medium)->is_cancelled);
+    EXPECT_FALSE((*m_small)->is_cancelled);
+
+    /// Third call spares the remaining `10 MiB` merge below the `16 MiB` floor.
+    auto c3 = merge_list.cancelLargest(16 * MiB);
+    EXPECT_FALSE(c3.has_value());
+    EXPECT_FALSE((*m_small)->is_cancelled);
 }
