@@ -78,7 +78,7 @@ catch (...)
 TransactionManager::TransactionManager()
     : global_context(Context::getGlobalContextInstance())
     , log(getLogger("TransactionManager"))
-    , zookeeper_path(global_context->getConfigRef().getString("transaction_log.zookeeper_path", "/clickhouse/txn"))
+    , zookeeper_path(global_context->getConfigRefSlow().getString("transaction_log.zookeeper_path", "/clickhouse/txn"))
     , zookeeper_path_replicas(zookeeper_path + "/replicas")
     , zookeeper_path_invalid_tids(zookeeper_path + "/invalid_tids")
     , my_replica_id(ServerUUID::get())
@@ -86,11 +86,11 @@ TransactionManager::TransactionManager()
           zookeeper_path_replicas,
           zookeeper_path_invalid_tids,
           my_replica_id,
-          global_context->getConfigRef().getInt64("transaction_log.dead_replica_threshold_ms", 30'000),
+          global_context->getConfigRefSlow().getInt64("transaction_log.dead_replica_threshold_ms", 30'000),
           log)
     , txn_log(zookeeper_path, session, stop_flag, log)
-    , fault_probability_before_commit(global_context->getConfigRef().getDouble("transaction_log.fault_probability_before_commit", 0))
-    , fault_probability_after_commit(global_context->getConfigRef().getDouble("transaction_log.fault_probability_after_commit", 0))
+    , fault_probability_before_commit(global_context->getConfigRefSlow().getDouble("transaction_log.fault_probability_before_commit", 0))
+    , fault_probability_after_commit(global_context->getConfigRefSlow().getDouble("transaction_log.fault_probability_after_commit", 0))
 {
     auto component_guard = Coordination::setCurrentComponent("TransactionManager::TransactionManager");
 

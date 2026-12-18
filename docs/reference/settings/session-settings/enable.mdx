@@ -395,7 +395,7 @@ materialized during inserts and background merges instead of rewriting the histo
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "New setting gating the experimental `USING KEY` modifier of a recursive CTE."}]}]}/>
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "The setting was backported to 26.12."}]}, {"id": "row-2","items": [{"label": "26.12"},{"label": "0"},{"label": "New setting gating the experimental `USING KEY` modifier of a recursive CTE."}]}]}/>
 
 Enables the experimental `USING KEY` modifier of a recursive common table expression (`WITH RECURSIVE name USING KEY (columns) AS (...)`), which switches the recursion to keyed (semi-naive) evaluation.
 
