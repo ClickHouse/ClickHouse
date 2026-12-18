@@ -35,6 +35,19 @@ SELECT arraySort(groupArray(number)) FROM numbers(200) WHERE number IN r;
 WITH RECURSIVE r AS (SELECT 1 AS n UNION ALL SELECT n + 10 FROM r WHERE n < 10 UNION ALL SELECT n + 100 FROM r WHERE n < 100)
 SELECT arraySort(groupArray(n)) FROM r;
 
+-- The working table has priority over a CTE that the recursive member declares, for IN as for FROM.
+WITH RECURSIVE p AS (
+    SELECT 1 AS n
+    UNION ALL
+    WITH p AS (SELECT 2 AS n)
+    SELECT n FROM p WHERE n = 2
+)
+SELECT 2 IN p;
+WITH RECURSIVE p AS (SELECT 1 AS n UNION ALL WITH p AS (SELECT 2 AS n) SELECT n + 10 FROM p WHERE n < 10)
+SELECT 11 IN p, 12 IN p;
+WITH RECURSIVE p AS (SELECT 1 AS n UNION ALL WITH p AS (SELECT 2 AS n) SELECT n + 10 FROM p WHERE n < 10)
+SELECT arraySort(groupArray(n)) FROM p;
+
 -- No self-reference.
 WITH RECURSIVE r AS (SELECT 1 AS n UNION ALL SELECT 2)
 SELECT 2 IN r, 3 IN r;
