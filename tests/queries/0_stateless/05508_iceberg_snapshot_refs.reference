@@ -7,6 +7,8 @@ ref_main_count
 3
 unknown_ref
 BAD_ARGUMENTS
+snapshot_id_only
+1
 ref_and_snapshot_id
 BAD_ARGUMENTS
 ref_and_timestamp

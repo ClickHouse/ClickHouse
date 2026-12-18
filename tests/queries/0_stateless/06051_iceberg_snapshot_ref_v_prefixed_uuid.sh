@@ -17,6 +17,7 @@ SOURCE_PATH="06051_iceberg_snapshot_ref_v_prefixed_uuid/${CLICKHOUSE_TEST_UNIQUE
 TABLE_PATH="06051_iceberg_snapshot_ref_v_prefixed_uuid/${CLICKHOUSE_TEST_UNIQUE_NAME}/target"
 SOURCE_TABLE="t_iceberg_ref_v_prefix_source_${CLICKHOUSE_DATABASE}"
 TABLE="t_iceberg_ref_v_prefix_target_${CLICKHOUSE_DATABASE}"
+PINNED_TABLE="t_iceberg_ref_v_prefix_pinned_${CLICKHOUSE_DATABASE}"
 
 copy_object()
 {
@@ -35,6 +36,7 @@ copy_files()
 }
 
 $CH --query "
+    DROP TABLE IF EXISTS ${PINNED_TABLE};
     DROP TABLE IF EXISTS ${TABLE};
     DROP TABLE IF EXISTS ${SOURCE_TABLE};
     CREATE TABLE ${SOURCE_TABLE} (x Int32) ENGINE = IcebergS3(s3_conn, filename = '${SOURCE_PATH}');
@@ -50,13 +52,25 @@ copy_object "${SOURCE_PATH}/metadata/v3.metadata.json" "${TABLE_PATH}/metadata/v
 $CH --query "
     CREATE TABLE ${TABLE} ENGINE = IcebergS3(s3_conn, filename = '${TABLE_PATH}')
     SETTINGS iceberg_metadata_file_path = 'metadata/v3-${UUID_B}.metadata.json'"
-echo "pinned"
+echo "pinned_create"
 expect_iceberg_error BAD_ARGUMENTS "without iceberg_metadata_file_path" \
     "ALTER TABLE ${TABLE} EXECUTE create_snapshot_ref(name = 'release')"
 $CH --query "DROP TABLE ${TABLE}"
 
 $CH --query "CREATE TABLE ${TABLE} ENGINE = IcebergS3(s3_conn, filename = '${TABLE_PATH}')"
 $CH --query "ALTER TABLE ${TABLE} EXECUTE create_snapshot_ref(name = 'release')" > /dev/null
+
+# Pin the file that actually contains release, while it is still the latest version.
+# Without the explicit pin guard, DROP could otherwise fail for an unrelated reason.
+$CH --query "
+    CREATE TABLE ${PINNED_TABLE} ENGINE = IcebergS3(s3_conn, filename = '${TABLE_PATH}')
+    SETTINGS iceberg_metadata_file_path = 'metadata/v00004-${UUID_B}.metadata.json'"
+echo "pinned_ref_count"
+$CH --query "SELECT count() FROM ${PINNED_TABLE} SETTINGS iceberg_ref = 'release'"
+echo "pinned_drop"
+expect_iceberg_error BAD_ARGUMENTS "without iceberg_metadata_file_path" \
+    "ALTER TABLE ${PINNED_TABLE} EXECUTE drop_snapshot_ref(name = 'release')"
+
 $CH --query "INSERT INTO ${TABLE} VALUES (3)"
 
 echo "ref_count"
@@ -65,9 +79,12 @@ $CH --query "ALTER TABLE ${TABLE} EXECUTE drop_snapshot_ref(name = 'release')" >
 echo "read_dropped"
 expect_iceberg_error BAD_ARGUMENTS "Iceberg snapshot reference 'release' does not exist" \
     "SELECT count() FROM ${TABLE} SETTINGS iceberg_ref = 'release'"
+# Dropping the ref on the live table must not modify historical metadata.
+echo "pinned_ref_after_drop"
+$CH --query "SELECT count() FROM ${PINNED_TABLE} SETTINGS iceberg_ref = 'release'"
 echo "main_count"
 $CH --query "SELECT count() FROM ${TABLE}"
 echo "metadata_files"
 $CH --query "SELECT _file FROM s3(s3_conn, filename = '${TABLE_PATH}/metadata/*.metadata.json', format = 'One') ORDER BY _file"
 
-$CH --query "DROP TABLE ${TABLE}; DROP TABLE ${SOURCE_TABLE}"
+$CH --query "DROP TABLE ${PINNED_TABLE}; DROP TABLE ${TABLE}; DROP TABLE ${SOURCE_TABLE}"

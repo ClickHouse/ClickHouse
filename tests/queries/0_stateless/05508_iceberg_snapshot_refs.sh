@@ -53,6 +53,10 @@ echo "unknown_ref"
 expect_iceberg_error BAD_ARGUMENTS "Iceberg snapshot reference 'missing' does not exist" \
     "SELECT count() FROM ${TABLE} SETTINGS iceberg_ref = 'missing'"
 
+# Positive control: the snapshot ID must work on its own.
+echo "snapshot_id_only"
+$CH --query "SELECT count() FROM ${TABLE} SETTINGS iceberg_snapshot_id = ${branch_id}"
+
 echo "ref_and_snapshot_id"
 expect_iceberg_error BAD_ARGUMENTS "Time travel with timestamp, snapshot id and snapshot reference" \
     "SELECT count() FROM ${TABLE} SETTINGS iceberg_ref = 'feature/x', iceberg_snapshot_id = ${branch_id}"

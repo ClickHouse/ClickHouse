@@ -1,9 +1,15 @@
-pinned
+pinned_create
+BAD_ARGUMENTS
+pinned_ref_count
+2
+pinned_drop
 BAD_ARGUMENTS
 ref_count
 2
 read_dropped
 BAD_ARGUMENTS
+pinned_ref_after_drop
+2
 main_count
 3
 metadata_files
