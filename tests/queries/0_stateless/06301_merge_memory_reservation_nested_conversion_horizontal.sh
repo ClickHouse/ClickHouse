@@ -23,7 +23,7 @@ function measure()
 {
     local vertical=$1
     local data_dir
-    data_dir=$(mktemp -d "${CLICKHOUSE_TMP}/06298_merge_memory_reservation_XXXXXX")
+    data_dir=$(mktemp -d "${CLICKHOUSE_TMP}/06301_merge_memory_reservation_XXXXXX")
 
     timeout 300 ${CLICKHOUSE_LOCAL} --path "$data_dir" -q "
         CREATE TABLE t (id UInt64, \`n.x\` String, \`n.a\` Array(UInt64) ${COLUMNS}) ENGINE = MergeTree ORDER BY id
@@ -61,13 +61,13 @@ function measure_with_retries()
     echo "${reserved:-0}"
 }
 
-measure_with_retries 0 > "${CLICKHOUSE_TMP}/06298_horizontal" &
-measure_with_retries 1 > "${CLICKHOUSE_TMP}/06298_vertical" &
+measure_with_retries 0 > "${CLICKHOUSE_TMP}/06301_horizontal" &
+measure_with_retries 1 > "${CLICKHOUSE_TMP}/06301_vertical" &
 wait
 
-horizontal=$(cat "${CLICKHOUSE_TMP}/06298_horizontal")
-vertical=$(cat "${CLICKHOUSE_TMP}/06298_vertical")
-rm -f "${CLICKHOUSE_TMP}/06298_horizontal" "${CLICKHOUSE_TMP}/06298_vertical"
+horizontal=$(cat "${CLICKHOUSE_TMP}/06301_horizontal")
+vertical=$(cat "${CLICKHOUSE_TMP}/06301_vertical")
+rm -f "${CLICKHOUSE_TMP}/06301_horizontal" "${CLICKHOUSE_TMP}/06301_vertical"
 
 echo "horizontal reserved: $([ "${horizontal:-0}" -gt 0 ] && echo 1 || echo 0)"
 echo "vertical setting reserved: $([ "${vertical:-0}" -gt 0 ] && echo 1 || echo 0)"

@@ -18,7 +18,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 function measure()
 {
     local data_dir
-    data_dir=$(mktemp -d "${CLICKHOUSE_TMP}/06297_merge_memory_reservation_XXXXXX")
+    data_dir=$(mktemp -d "${CLICKHOUSE_TMP}/06300_merge_memory_reservation_XXXXXX")
 
     timeout 300 ${CLICKHOUSE_LOCAL} --path "$data_dir" -q "
         CREATE TABLE t (k UInt64, ts DateTime, d Dynamic) ENGINE = MergeTree ORDER BY k
