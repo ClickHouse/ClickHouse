@@ -3,6 +3,7 @@
 # The database must retain its Atomic settings and the table must use a non-replicated engine and a local disk.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+CLICKHOUSE_CLIENT_SERVER_LOGS_LEVEL=error
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 set -e
