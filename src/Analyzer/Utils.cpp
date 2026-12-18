@@ -631,10 +631,13 @@ static ASTPtr convertIntoTableExpressionAST(
             auto ast_stream_settings = make_intrusive<ASTStreamSettings>();
             ast_stream_settings->setSubscribeForUpdates(stream_settings->subscribe_for_updates);
             ast_stream_settings->setUnordered(stream_settings->unordered);
+            ast_stream_settings->setTail(stream_settings->tail);
             if (stream_settings->cursor)
                 ast_stream_settings->setCursor(stream_settings->cursor->clone());
             if (stream_settings->watermark)
                 ast_stream_settings->setWatermark(stream_settings->watermark->clone());
+            if (stream_settings->window)
+                ast_stream_settings->setWindow(stream_settings->window->clone());
 
             result_table_expression->stream_settings = std::move(ast_stream_settings);
             result_table_expression->children.push_back(result_table_expression->stream_settings);

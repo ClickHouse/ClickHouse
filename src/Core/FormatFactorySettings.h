@@ -456,7 +456,8 @@ Skip columns with unsupported types while schema inference for format Arrow
 The list of column names to use in schema inference for formats without column names. The format: 'column1,column2,column3,...'
 )", 0) \
     DECLARE(String, schema_inference_hints, "", R"(
-The list of column names and types to use as hints in schema inference for formats without schema.
+The list of column names and types to use as hints in schema inference.
+For `Parquet`, `ORC`, `Arrow`, `ArrowStream`, `Avro` and `Native`, the types from the hints replace the types stored in the data.
 
 Example:
 
@@ -850,6 +851,10 @@ Write data of [JSON](/reference/data-types/newjson) column as [String](/referenc
 Write data of [JSON](/reference/data-types/newjson) and [Dynamic](/reference/data-types/dynamic) columns in a flattened format (all types/paths as separate subcolumns).
 )", 0, \
         {"25.6", false, false, "Add flattened Dynamic/JSON serializations to Native format"}) \
+    DECLARE(Bool, output_format_native_write_header_for_empty_result, true, R"(
+When a result has no rows, write one block with the names and types of its columns and no rows in the `Native` output format, so the reader still learns the structure of the result, as with the native protocol. If disabled, the output for such a result is empty.
+)", 0, \
+        {"27.1", false, true, "Write a block with the column names and types for a result without rows in the `Native` output format"}) \
     \
     DECLARE(DateTimeInputFormat, date_time_input_format, FormatSettings::DateTimeInputFormat::BestEffort, R"(
 Allows choosing a parser of the text representation of date and time.
@@ -1541,6 +1546,11 @@ If both `input_format_allow_errors_num` and `input_format_allow_errors_ratio` ar
 )", 0) \
     DECLARE(String, input_format_record_errors_file_path, "", R"(
 Path of the file used to record errors while reading text formats (CSV, TSV).
+
+On the server, the file must be inside the `user_files` directory, and a relative path is resolved against it.
+
+Since version 26.12, a query that writes the file requires the `WRITE ON FILE` grant and is refused in readonly mode
+(`readonly` above 0, which every HTTP GET request implies), as for `rename_files_after_processing`.
 )", 0) \
     DECLARE(GeoJSONUnsupportedGeometryHandling, input_format_geojson_unsupported_geometry_handling, FormatSettings::UnsupportedGeometryHandling::Throw, R"(
 Controls what happens when a valid `GeoJSON` geometry type that cannot be represented in ClickHouse's `Geometry` type (such as `GeometryCollection`) must be stored in the `geometry` column while reading `GeoJSON` input.
@@ -1581,7 +1591,7 @@ When `format_schema_source` is set to 'query', the following conditions apply:
 - In addition to local cache files, Protobuf messages are also cached in memory. Even after clearing the local cache files, the in-memory cache must be cleared using `SYSTEM DROP FORMAT SCHEMA CACHE [FOR Protobuf]` to fully refresh the schema.
 - Run the query `SYSTEM DROP FORMAT SCHEMA CACHE` to clear the cache for both cache files and Protobuf messages schemas at once.
 - The query is executed on behalf of the user running it, so it is subject to that user's access rights, and its cached result is reused only for the same user. It cannot be executed where there is no user: in a background task, such as a streaming engine consumer, or when `INSERT` data is parsed on the client side. Use `format_schema_source` set to `file` or `string` there.
-- A `Kafka` table can name the user its background consumer runs the query as, with [`DEFINER = user SQL SECURITY DEFINER`](/reference/engines/table-engines/integrations/kafka#sql-security).
+- A table of a streaming engine, such as `Kafka` or `S3Queue`, can name the user its background consumer runs the query as, with [`DEFINER = user SQL SECURITY DEFINER`](/reference/engines/table-engines/integrations/kafka#sql-security).
 )", 0, \
         {"25.6", "file", "file", "New setting"}) \
     DECLARE(String, format_schema, "", R"(
@@ -1848,7 +1858,7 @@ Overrides the `Vortex` compression preset for individual top-level output column
 )", 0, \
         {"26.12", "{}", "{}", "New setting to select the preset of the `Vortex` compressor for single columns."}) \
     DECLARE(Bool, output_format_vortex_parallel_encoding, true, R"(
-Compress the data of a `Vortex` file in up to [max_threads](#max_threads) threads, the thread that writes the file included. The file is the same, byte for byte, as with the setting disabled, which compresses everything on the thread that writes the file.
+Compress the data of a `Vortex` file in up to [max_threads](/reference/settings/session-settings/max-threads#max_threads) threads, the thread that writes the file included. The file is the same, byte for byte, as with the setting disabled, which compresses everything on the thread that writes the file.
 )", 0, \
         {"26.12", false, true, "New setting to compress `Vortex` files in multiple threads. Before, the thread that writes the file compressed everything."}) \
     \
