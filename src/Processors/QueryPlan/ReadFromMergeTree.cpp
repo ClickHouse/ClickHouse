@@ -110,7 +110,6 @@
 #include <Common/getNumberOfCPUCoresToUse.h>
 #include <Common/logger_useful.h>
 #include <Common/thread_local_rng.h>
-#include <Common/DateLUTImpl.h>
 
 #include <algorithm>
 #include <iterator>
@@ -2051,7 +2050,6 @@ static std::optional<size_t> estimateReadBytes(
 
     const bool use_subcolumn_sizes = settings[Setting::allow_calculating_subcolumns_sizes_for_merge_tree_reading];
     const auto & virtuals = storage_snapshot->metadata->virtuals;
-    const auto & table_columns = storage_snapshot->metadata->getColumns();
 
     /// A metadata-only `ALTER TABLE ... RENAME COLUMN` does not rewrite the part: until the mutation
     /// is applied the part still holds the old name, and the reader resolves the new name through
@@ -2086,7 +2084,7 @@ static std::optional<size_t> estimateReadBytes(
         /// The name of a requested column as it is stored in this particular part.
         auto try_get_column_in_part = [&](const String & col_name) -> std::optional<NameAndTypePair>
         {
-            auto col = data_part.tryGetColumnForTable(col_name, table_columns);
+            auto col = data_part.tryGetColumn(col_name);
 
             if (!alter_conversions)
                 return col;
@@ -2099,9 +2097,9 @@ static std::optional<size_t> estimateReadBytes(
             if (!col && alter_conversions->isColumnRenamed(name_in_part))
             {
                 name_in_part = alter_conversions->getColumnOldName(name_in_part);
-                col = col_in_storage->isSubcolumn()
-                    ? data_part.tryGetColumn(Nested::concatenateName(name_in_part, col_in_storage->getSubcolumnName()))
-                    : data_part.getColumnsDescription().tryGetPhysical(name_in_part);
+                col = data_part.tryGetColumn(col_in_storage->isSubcolumn()
+                    ? Nested::concatenateName(name_in_part, col_in_storage->getSubcolumnName())
+                    : name_in_part);
             }
 
             /// A pending `DROP COLUMN` leaves the data in the part, but it is stale: the reader treats
@@ -5841,17 +5839,12 @@ static bool isFilledFromDefaultInSomePart(
 #endif
             );
 
-        const bool is_renamed = alter_conversions && alter_conversions->isColumnRenamed(column_name);
-        const auto name_in_part = is_renamed ? alter_conversions->getColumnOldName(column_name) : column_name;
+        const auto name_in_part = alter_conversions && alter_conversions->isColumnRenamed(column_name)
+            ? alter_conversions->getColumnOldName(column_name)
+            : column_name;
 
         const bool share_nested = (*data_part.storage.getSettings())[MergeTreeSetting::share_nested_offsets];
-        /// A column of the table that has the name of a subcolumn of another column (`a.size0` next to an `Array`
-        /// column `a`) is filled from its default in a part that does not hold it, see `tryGetColumnForTable`.
-        /// The old name of a pending `RENAME COLUMN` was the name of a column, but the current metadata does not
-        /// declare it any more, so it is looked up only among the columns of the part, not among their subcolumns.
-        const auto column_in_part = is_renamed
-            ? data_part.getColumnsDescription().tryGetPhysical(name_in_part)
-            : data_part.tryGetColumnForTable(name_in_part, metadata->getColumns());
+        const auto column_in_part = data_part.tryGetColumn(name_in_part);
         if (!column_in_part || (alter_conversions && alter_conversions->isColumnDropped(name_in_part, share_nested)))
             return true;
 
@@ -6501,44 +6494,6 @@ bool ReadFromMergeTree::workerIndexAnalysisCanPruneReceivedMarks() const
         || (query_info.row_level_filter && has_set_from_tuple(query_info.row_level_filter->actions));
 }
 
-bool ReadFromMergeTree::canRecordInQueryConditionCache(const RangesInDataParts & parts, bool use_sampling) const
-{
-    /// If we have neither a WHERE nor a PREWHERE condition, the query condition cache doesn't save anything --> disable it.
-    bool has_where_or_prewhere = query_info.prewhere_info || query_info.filter_actions_dag;
-    if (!allow_query_condition_cache || !has_where_or_prewhere)
-        return false;
-
-    /// TODO(unique-key): unique-key multi-versioned bitmap is conflicted with the single-versioned query-condition cache
-    if (storage_snapshot->metadata->hasUniqueKey())
-        return false;
-
-    /// SAMPLE-ing narrows the marks too, but the query condition cache cache key encodes only the WHERE predicate.
-    /// Avoid that SAMPLE-narrowed entries poison the cache (later non-SAMPLE-ing queries would return wrong results).
-    if (use_sampling)
-        return false;
-
-    if (filterDependsOnNonDeterministicVirtuals(storage_snapshot->metadata->virtuals, query_info))
-        return false;
-
-    /// See the same gate in `selectRangesToRead`.
-    if (MergeTreeDataSelectExecutor::hasPendingAlterOrMetadataMutations(parts, mutations_snapshot))
-        return false;
-
-    /// The granules a TopK read drops depend on the running threshold, i.e. on the rows of every part
-    /// in the read, not only on the part being read. The per-part `appliesMutationsBeforePrewhere` guard
-    /// of the write paths is therefore not enough: a part without mutations of its own may record its
-    /// granules as empty under a threshold tightened by rows that an on-fly mutation or a patch part
-    /// rewrote in another part. The part names stay the same until the mutation is materialized, so a
-    /// later read that does not apply it (`apply_mutations_on_fly = 0`, `apply_patch_parts = 0`, or any
-    /// read after `KILL MUTATION`) would skip rows. A read with such a snapshot never consults the cache
-    /// (see `filterPartsByQueryConditionCache`), so don't write from it either. See issue #122564.
-    if (top_k_filter_info && mutations_snapshot
-        && (mutations_snapshot->hasDataMutations() || mutations_snapshot->hasPatchParts()))
-        return false;
-
-    return true;
-}
-
 void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[maybe_unused]] const BuildQueryPipelineSettings & settings)
 {
     /// A distributed worker reads its per-read bucket task parameter: the coordinator's marks, whether it
@@ -6753,7 +6708,37 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
 
     auto query_id_holder = result.checkLimits(*context, data, *data_settings);
 
-    if (!canRecordInQueryConditionCache(result.parts_with_ranges, result.sampling.use_sampling))
+    /// If we have neither a WHERE nor a PREWHERE condition, the query condition cache doesn't save anything --> disable it.
+    bool has_where_or_prewhere = query_info.prewhere_info || query_info.filter_actions_dag;
+    if (!allow_query_condition_cache || !has_where_or_prewhere)
+        reader_settings.use_query_condition_cache = false;
+
+    /// TODO(unique-key): unique-key multi-versioned bitmap is conflicted with the single-versioned query-condition cache
+    if (storage_snapshot->metadata->hasUniqueKey())
+        reader_settings.use_query_condition_cache = false;
+
+    /// SAMPLE-ing narrows the marks too, but the query condition cache cache key encodes only the WHERE predicate.
+    /// Avoid that SAMPLE-narrowed entries poison the cache (later non-SAMPLE-ing queries would return wrong results).
+    if (result.sampling.use_sampling)
+        reader_settings.use_query_condition_cache = false;
+
+    if (filterDependsOnNonDeterministicVirtuals(storage_snapshot->metadata->virtuals, query_info))
+        reader_settings.use_query_condition_cache = false;
+
+    /// See the same gate in `selectRangesToRead`.
+    if (MergeTreeDataSelectExecutor::hasPendingAlterOrMetadataMutations(result.parts_with_ranges, mutations_snapshot))
+        reader_settings.use_query_condition_cache = false;
+
+    /// The granules a TopK read drops depend on the running threshold, i.e. on the rows of every part
+    /// in the read, not only on the part being read. The per-part `appliesMutationsBeforePrewhere` guard
+    /// of the write paths is therefore not enough: a part without mutations of its own may record its
+    /// granules as empty under a threshold tightened by rows that an on-fly mutation or a patch part
+    /// rewrote in another part. The part names stay the same until the mutation is materialized, so a
+    /// later read that does not apply it (`apply_mutations_on_fly = 0`, `apply_patch_parts = 0`, or any
+    /// read after `KILL MUTATION`) would skip rows. A read with such a snapshot never consults the cache
+    /// (see `filterPartsByQueryConditionCache`), so don't write from it either. See issue #122564.
+    if (top_k_filter_info && mutations_snapshot
+        && (mutations_snapshot->hasDataMutations() || mutations_snapshot->hasPatchParts()))
         reader_settings.use_query_condition_cache = false;
 
     /// For a TopK read, granules fully filtered by the dynamic `__topKFilter` PREWHERE may be
@@ -8000,7 +7985,6 @@ IStorage::ColumnSizeByName ReadFromMergeTree::getColumnSizesForPrewhere(
     if (parts.size() == parts_before_pruning)
         return data.getColumnSizes(columns, calculate_subcolumn_sizes);
 
-    const auto & table_columns = getStorageMetadata()->getColumns();
     IStorage::ColumnSizeByName result;
     if (calculate_subcolumn_sizes)
     {
@@ -8009,7 +7993,7 @@ IStorage::ColumnSizeByName ReadFromMergeTree::getColumnSizesForPrewhere(
         for (const auto & part : parts)
             data_parts.push_back(part.data_part);
         MergeTreeData::addColumnSizesOfParts(
-            data_parts, columns, table_columns, /* with_columns = */ true, getContext()->getSettingsRef()[Setting::max_threads], result);
+            data_parts, columns, /* with_columns = */ true, getContext()->getSettingsRef()[Setting::max_threads], result);
     }
     else
     {
@@ -8017,7 +8001,7 @@ IStorage::ColumnSizeByName ReadFromMergeTree::getColumnSizesForPrewhere(
         {
             for (const auto & column_name : columns)
             {
-                if (const auto column = part.data_part->tryGetColumnForTable(column_name, table_columns))
+                if (const auto column = part.data_part->tryGetColumn(column_name))
                     result[column_name].add(part.data_part->getColumnSize(column->getNameInStorage()));
             }
         }
@@ -8033,21 +8017,10 @@ IStorage::ColumnSizeByName ReadFromMergeTree::getColumnSizesForPrewhere(
     return result;
 }
 
-bool ReadFromMergeTree::canEstimateFromStatistics() const
-{
-    /// Reading statistics files can increase query latencies, so check the in-memory metadata first.
-    if (!getStorageMetadata()->hasStatistics() || !getContext()->getSettingsRef()[Setting::use_statistics])
-        return false;
-
-    /// The statistics also describe the rows a row policy hides, so estimates made from them would reveal their values,
-    /// see `filterPartsByStatistics`.
-    return !query_info.row_level_filter && !getEffectiveRowPolicyFilter(data, getContext());
-}
-
 ConditionSelectivityEstimatorPtr ReadFromMergeTree::getConditionSelectivityEstimator(
     const Names & required_columns, const RangesInDataParts & parts) const
 {
-    if (!canEstimateFromStatistics())
+    if (!getStorageMetadata()->hasStatistics() || !getContext()->getSettingsRef()[Setting::use_statistics])
         return nullptr;
     return data.getConditionSelectivityEstimator(parts, required_columns, getContext());
 }
@@ -8058,10 +8031,9 @@ ConditionSelectivityEstimatorPtr ReadFromMergeTree::getConditionSelectivityEstim
     if (analyzed_result_ptr || indexes)
         return getConditionSelectivityEstimator(required_columns);
 
-    if (!canEstimateFromStatistics())
-        return nullptr;
-
     const auto & settings = getContext()->getSettingsRef();
+    if (!getStorageMetadata()->hasStatistics() || !settings[Setting::use_statistics])
+        return nullptr;
 
     /// Statistics-only plans have not built indexes yet. Analyze the scalar predicate
     /// without executing `IN` subqueries, which belong to the actual execution plan.
@@ -8091,7 +8063,9 @@ ConditionSelectivityEstimatorPtr ReadFromMergeTree::getConditionSelectivityEstim
 
 ConditionSelectivityEstimatorPtr ReadFromMergeTree::getConditionSelectivityEstimator(const Names & required_columns, const AnalysisResultPtr & analyzed_result) const
 {
-    if (!canEstimateFromStatistics())
+    /// Just attempting to read statistics files on disk can increase query latencies
+    /// First check the in-memory metadata if statistics are present at all
+    if (!getStorageMetadata()->hasStatistics() || !getContext()->getSettingsRef()[Setting::use_statistics])
         return nullptr;
 
     const RangesInDataParts & parts = analyzed_result ? analyzed_result->parts_with_ranges : getParts();

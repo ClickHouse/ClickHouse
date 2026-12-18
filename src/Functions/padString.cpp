@@ -2,7 +2,6 @@
 #include <Columns/ColumnFixedString.h>
 #include <Common/StringUtils.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <Common/memcpySmall.h>
 #include <Columns/ColumnString.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/IDataType.h>
@@ -89,39 +88,25 @@ namespace
                 return count;
         }
 
-        ALWAYS_INLINE void appendTo(StringSink & res_sink, size_t num_chars) const
+        void appendTo(StringSink & res_sink, size_t num_chars) const
         {
             if (num_chars == 0)
                 return;
 
-            if (num_chars <= numCharsInPadString())
+            const size_t step = numCharsInPadString();
+            while (true)
             {
-                writeSlice(StringSource::Slice{pad_string.data(), numCharsToNumBytes(num_chars)}, res_sink);
-                return;
+                if (num_chars <= step)
+                {
+                    writeSlice(StringSource::Slice{pad_string.data(), numCharsToNumBytes(num_chars)}, res_sink);
+                    break;
+                }
+                writeSlice(StringSource::Slice{pad_string.data(), numCharsToNumBytes(step)}, res_sink);
+                num_chars -= step;
             }
-
-            res_sink.current_offset = appendRepeatedTo(res_sink.elements, res_sink.current_offset, num_chars);
         }
 
     private:
-        [[nodiscard]] NO_INLINE ColumnString::Offset appendRepeatedTo(ColumnString::Chars & chars, ColumnString::Offset offset, size_t num_chars) const
-        {
-            const size_t step = numCharsInPadString();
-            const size_t step_bytes = numCharsToNumBytes(step);
-            while (num_chars > step)
-            {
-                chars.resize(offset + step_bytes);
-                memcpySmallAllowReadWriteOverflow15(&chars[offset], pad_string.data(), step_bytes);
-                offset += step_bytes;
-                num_chars -= step;
-            }
-
-            const size_t tail_bytes = numCharsToNumBytes(num_chars);
-            chars.resize(offset + tail_bytes);
-            memcpySmallAllowReadWriteOverflow15(&chars[offset], pad_string.data(), tail_bytes);
-            return offset + tail_bytes;
-        }
-
         /// Padded copy of the pad string (pun intended).
         PaddedPODArray<UInt8> pad_string;
 

@@ -471,11 +471,6 @@ void FilterStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQ
 {
     VectorWithMemoryTracking<ActionsAndName> and_atoms;
 
-    /// A key from a serialized plan could name another query's condition, so without a per-query sink, which the
-    /// initiator requested and merges itself, the filter records nothing rather than write it to the shared cache.
-    const std::optional<std::pair<UInt64, String>> no_condition;
-    const auto & cache_condition = condition_from_plan && !settings.query_condition_cache_sink ? no_condition : condition;
-
     /// Splitting AND filter condition to steps under the setting, which is enabled with merge_filters optimization.
     /// This is needed to support short-circuit properly.
     /// The atoms are reordered only with short-circuit evaluation, like the arguments of `and`.
@@ -499,12 +494,9 @@ void FilterStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQ
             bool on_totals = stream_type == QueryPipelineBuilder::StreamType::Totals;
 
             /// Each split atom gets the same query condition cache key.
-            auto transform = std::make_shared<FilterTransform>(
-                header, transformed_header, expression, and_atom.name, true, on_totals, nullptr, cache_condition,
+            return std::make_shared<FilterTransform>(
+                header, transformed_header, expression, and_atom.name, true, on_totals, nullptr, condition,
                 /*update_row_numbers_info_=*/ false, optimize_constant_columns_after_filter);
-            if (settings.query_condition_cache_sink)
-                transform->setQueryConditionCacheSink(settings.query_condition_cache_sink);
-            return transform;
         });
     }
 
@@ -514,12 +506,9 @@ void FilterStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQ
     pipeline.addSimpleTransform([&](const SharedHeader & header, QueryPipelineBuilder::StreamType stream_type)
     {
         bool on_totals = stream_type == QueryPipelineBuilder::StreamType::Totals;
-        auto transform = std::make_shared<FilterTransform>(
-            header, transformed_header, expression, filter_column_name, remove_filter_column, on_totals, nullptr, cache_condition,
+        return std::make_shared<FilterTransform>(
+            header, transformed_header, expression, filter_column_name, remove_filter_column, on_totals, nullptr, condition,
             /*update_row_numbers_info_=*/ false, optimize_constant_columns_after_filter);
-        if (settings.query_condition_cache_sink)
-            transform->setQueryConditionCacheSink(settings.query_condition_cache_sink);
-        return transform;
     });
 
     if (!blocksHaveEqualStructure(pipeline.getHeader(), *output_header))
@@ -637,7 +626,6 @@ void FilterStep::updateOutputHeader()
 void FilterStep::setConditionForQueryConditionCache(UInt64 condition_hash_, const String & condition_)
 {
     condition = {condition_hash_, condition_};
-    condition_from_plan = false;
 }
 
 void FilterStep::saltConditionForQueryConditionCache(UInt64 salt)
@@ -670,12 +658,6 @@ void FilterStep::serialize(Serialization & ctx) const
         if (*optimize_constant_columns_after_filter)
             flags |= 4;
     }
-    /// Version 1: bit 4 is set if the query condition cache key follows the actions, so a stateless worker records
-    /// the marks without matches under the coordinator's key. Not part of a cache key: `updateQueryConditionCache`
-    /// sets it on one of the two plans whose hashes automatic parallel replicas compare.
-    const bool serialize_condition = condition.has_value() && ctx.step_version >= 1 && !ctx.for_cache_key;
-    if (serialize_condition)
-        flags |= 8;
     writeIntBinary(flags, ctx.out);
 
     /// A cache key must not depend on the name this plan build composed for the filter column
@@ -691,12 +673,6 @@ void FilterStep::serialize(Serialization & ctx) const
         writeStringBinary(filter_column_name, ctx.out);
 
     actions_dag.serialize(ctx.out, ctx.actions_dag_version, ctx.registry, ctx.input_header);
-
-    if (serialize_condition)
-    {
-        writeVarUInt(condition->first, ctx.out);
-        writeStringBinary(condition->second, ctx.out);
-    }
 }
 
 QueryPlanStepPtr FilterStep::deserialize(Deserialization & ctx)
@@ -717,15 +693,6 @@ QueryPlanStepPtr FilterStep::deserialize(Deserialization & ctx)
     auto step = std::make_unique<FilterStep>(ctx.input_headers.front(), std::move(actions_dag), std::move(filter_column_name), remove_filter_column);
     if (flags & 2)
         step->setOptimizeConstantColumnsAfterFilter(bool(flags & 4));
-    if (flags & 8)
-    {
-        UInt64 condition_hash = 0;
-        readVarUInt(condition_hash, ctx.in);
-        String condition;
-        readStringBinary(condition, ctx.in);
-        step->setConditionForQueryConditionCache(condition_hash, condition);
-        step->condition_from_plan = true;
-    }
     return step;
 }
 
@@ -832,9 +799,7 @@ QueryPlanStepPtr FilterStep::clone() const
 void registerFilterStep(QueryPlanStepRegistry & registry);
 void registerFilterStep(QueryPlanStepRegistry & registry)
 {
-    /// Version 1 may carry the query condition cache key. It is tied to plan version 23, the release after 26.12:
-    /// 26.12 is at 22 and knows only version 0.
-    registry.registerStep("Filter", FilterStep::deserialize, QueryPlanStepRegistry::StepVersions{{0, 0}, {1, 23}});
+    registry.registerStep("Filter", FilterStep::deserialize);
 }
 
 }

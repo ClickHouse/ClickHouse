@@ -240,12 +240,6 @@ String StatelessWorkersProviderRegistry::getClusterDisplayName(const Poco::Util:
     return config.getString("stateless_worker_client.default_cluster_name", "");
 }
 
-String StatelessWorkersProviderRegistry::getClusterLogName(const Poco::Util::AbstractConfiguration & config, const String & cluster_name)
-{
-    const String alias = tryReadAlias(config, clusterConfigPrefix(cluster_name) + ".alias", cluster_name, nullptr);
-    return alias.empty() ? getClusterDisplayName(config, cluster_name) : alias;
-}
-
 String StatelessWorkersProviderRegistry::getClusterAlias(const Poco::Util::AbstractConfiguration & config, const String & cluster_name)
 {
     for (const auto & [alias, key] : buildClusterAliases(config, nullptr))

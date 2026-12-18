@@ -1079,34 +1079,4 @@ TEST(KeeperStorage, SetWatchesHoldsStorageMutexWhileReadingNodes)
     EXPECT_EQ(storage.getTotalWatchesCount(), 1);
 }
 
-TEST(KeeperStorage, ChildrenSet2ManyShortNames)
-{
-    /// Decimal ids of 1 to 6 bytes, the names whose hash `ChildNameHash` fills.
-    std::vector<std::string> names;
-    names.reserve(200000);
-    for (size_t id = 0; id < 200000; ++id)
-        names.push_back(std::to_string(id));
-
-    DB::Arena arena;
-    ChildrenSet2 children;
-    for (size_t i = 0; i < 100000; ++i)
-        ASSERT_TRUE(children.insert(names[i], NodeAction::Create, arena).second) << names[i];
-    EXPECT_EQ(children.set.size(), 100000);
-
-    for (const auto & entry : children.set)
-        ASSERT_EQ(ChildrenSet2::Entry::StrHash{}(entry), DB::ChildNameHash{}(entry.str())) << entry.str();
-
-    for (size_t i = 0; i < 100000; ++i)
-        ASSERT_TRUE(children.set.contains(std::string_view(names[i]))) << names[i];
-    for (size_t i = 100000; i < 200000; ++i)
-        ASSERT_FALSE(children.set.contains(std::string_view(names[i]))) << names[i];
-
-    /// Create + Remove cancel out.
-    for (size_t i = 0; i < 100000; i += 2)
-        children.insertCombine(names[i], NodeAction::Remove, arena, /*strict=*/ true);
-    EXPECT_EQ(children.set.size(), 50000);
-    for (size_t i = 0; i < 100000; ++i)
-        ASSERT_EQ(children.set.contains(std::string_view(names[i])), i % 2 == 1) << names[i];
-}
-
 #endif

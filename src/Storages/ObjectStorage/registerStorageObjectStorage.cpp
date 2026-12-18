@@ -266,34 +266,6 @@ Currently there are 3 ways to authenticate:
 - `SAS Token` - Can be used by providing an `endpoint`, `connection_string` or `storage_account_url`. It is identified by presence of '?' in the url. See [azureBlobStorage](/reference/functions/table-functions/azureBlobStorage#using-shared-access-signatures-sas-sas-tokens) for examples.
 - `Workload Identity` - Can be used by providing an `endpoint` or `storage_account_url`. If `use_workload_identity` parameter is set in config, ([workload identity](https://github.com/Azure/azure-sdk-for-cpp/tree/main/sdk/identity/azure-identity#authenticate-azure-hosted-applications)) is used for authentication.
 
-## Blob metadata {#blob-metadata}
-
-Since version 26.12, a [named collection](/concepts/features/configuration/server-config/named-collections) can carry user-defined metadata, which is attached to every blob that the `AzureBlobStorage` table engine and the `azureBlobStorage` table function write through it. Backups to Azure do not use it. Each key nested under `metadata` becomes a metadata entry on the blob:
-
-```xml
-<clickhouse>
-    <named_collections>
-        <azure_with_metadata>
-            <storage_account_url>https://{account}.blob.core.windows.net</storage_account_url>
-            <container>mycontainer</container>
-            <blob_path>data.csv</blob_path>
-            <metadata>
-                <cluster_name>my_cluster</cluster_name>
-                <shard_id>1</shard_id>
-            </metadata>
-        </azure_with_metadata>
-    </named_collections>
-</clickhouse>
-```
-
-Entries can also be added or overridden in the engine or table function arguments. If the collection already defines `metadata`, any `metadata.*` argument changes a stored key and requires the `SHOW NAMED COLLECTIONS SECRETS` privilege, as overrides of other stored keys do:
-
-```sql
-INSERT INTO TABLE FUNCTION azureBlobStorage(azure_with_metadata, `metadata.shard_id` = '2', structure = 'x UInt64') VALUES (1)
-```
-
-Metadata names must be valid C# identifiers: they start with a letter or an underscore and contain only letters, digits and underscores. Names are case-insensitive and are sent in lowercase, so two names that differ only by case are rejected. Values must be non-empty and contain only printable ASCII characters.
-
 ### Data cache {#data-cache}
 
 `Azure` table engine supports data caching on local disk.
@@ -333,7 +305,7 @@ With the `hive` partition strategy, the default set by `file_like_engine_default
 
 `wildcard`: Replaces the `{_partition_id}` wildcard in the file path with the actual partition key. Reading is not supported. It is selected by default when the path contains `{_partition_id}`.
 
-When no `partition_strategy` is set, a path with another glob uses no partition strategy and ignores `PARTITION BY`. A path without a glob uses `hive` when `file_like_engine_default_partition_strategy` is `hive`; otherwise it uses no partition strategy. On load, a stored definition without `partition_strategy` and with a path without a glob uses no partition strategy, as tables created before version 26.6 did, when only such a version could have created it, for example when its partition key is a `Nullable` column. Otherwise it uses `hive`.
+When no `partition_strategy` is set, a path with another glob uses no partition strategy and ignores `PARTITION BY`. A path without a glob uses `hive` when `file_like_engine_default_partition_strategy` is `hive`; otherwise it uses no partition strategy.
 
 `hive` implements hive style partitioning for reads & writes. Reading is implemented using a recursive glob pattern that skips hidden paths (segments starting with `_` or `.`, e.g. `_temporary/`, `.spark-staging-<id>/`, `_SUCCESS`), following the Hive ecosystem convention. Writing generates files using the following format: `<prefix>/<key1=val1/key2=val2...>/<snowflakeid>.<toLower(file_format)>`.
 
@@ -463,7 +435,7 @@ With the `hive` partition strategy, the default set by `file_like_engine_default
 
 `wildcard`: Replaces the `{_partition_id}` wildcard in the file path with the actual partition key. Reading is not supported. It is selected by default when the path contains `{_partition_id}`.
 
-When no `partition_strategy` is set, a path with another glob uses no partition strategy and ignores `PARTITION BY`. A path without a glob uses `hive` when `file_like_engine_default_partition_strategy` is `hive`; otherwise it uses no partition strategy. On load, a stored definition without `partition_strategy` and with a path without a glob uses no partition strategy, as tables created before version 26.6 did, when only such a version could have created it, for example when its partition key is a `Nullable` column. Otherwise it uses `hive`.
+When no `partition_strategy` is set, a path with another glob uses no partition strategy and ignores `PARTITION BY`. A path without a glob uses `hive` when `file_like_engine_default_partition_strategy` is `hive`; otherwise it uses no partition strategy.
 
 `hive` implements hive style partitioning for reads & writes. Reading is implemented using a recursive glob pattern, it is equivalent to `SELECT * FROM s3('table_root/**.parquet')`, except that hidden paths (segments below the table root starting with `_` or `.`, e.g. `_temporary/`, `.spark-staging-<id>/`, `_SUCCESS`) are skipped, following the Hive ecosystem convention. For plain glob paths without a partition strategy, the same filtering is available via the `s3_skip_hidden_files` / `azure_skip_hidden_files` / `hdfs_skip_hidden_files` settings.
 Writing generates files using the following format: `<prefix>/<key1=val1/key2=val2...>/<snowflakeid>.<toLower(file_format)>`.

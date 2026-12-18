@@ -11,7 +11,7 @@ namespace DB
 
 class StorageView final : public StorageWithCommonVirtualColumns
 {
-    static VirtualColumnsDescription createVirtuals(VirtualsMaterializationPlace place);
+    static VirtualColumnsDescription createVirtuals();
 
 public:
     StorageView(
@@ -20,8 +20,7 @@ public:
         const ColumnsDescription & columns_,
         const String & comment,
         bool is_parameterized_view_ = false,
-        bool query_is_table_function_argument_ = false,
-        bool converts_query_result_to_columns_ = false);
+        bool query_is_table_function_argument_ = false);
 
     std::string getName() const override { return "View"; }
     bool isView() const override { return true; }
@@ -61,10 +60,6 @@ public:
     /// with the definer's default roles), so such a query reads it transparently.
     bool isReadByDefiner(const StorageInMemoryMetadata & metadata, const ContextPtr & context) const;
 
-    /// `EXPLAIN` shows the plan of the query, so there a view that runs with other privileges and is transparent otherwise
-    /// is sealed as well if the user may not see its plan.
-    bool isSealedOnlyForExplain(const StorageInMemoryMetadata & metadata, const ContextPtr & context) const;
-
     /// If this is a trivial view over a Distributed table, returns the underlying StorageDistributed.
     /// Returns nullptr otherwise.
     StoragePtr tryGetUnderlyingDistributed(const StorageSnapshotPtr & snapshot, ContextPtr context) const;
@@ -97,12 +92,6 @@ public:
 protected:
     bool is_parameterized_view;
     const bool query_is_table_function_argument;
-    /** The columns are not the ones of the query but chosen for it, e.g. by a table created from the `view` table function,
-      * and the result of the query is converted to them. So a `Nullable` column of a join is converted rather than refused.
-      * The virtual columns `_table` and `_database` are then the columns of the query of these names if it has them, as for a
-      * view whose columns are the ones of the query, so `read` adds them.
-      */
-    const bool converts_query_result_to_columns;
 };
 
 }

@@ -3,8 +3,7 @@
 
 The sources are listed in `sources.json` next to this script: test data of this repository,
 upstream repositories at a fixed revision, public corpora of other fuzzing projects, and
-generated inputs (DEFLATE and LZMA streams, blocks of the ClickHouse compression codecs,
-Vortex files).
+generated inputs (DEFLATE and LZMA streams, blocks of the ClickHouse compression codecs).
 Every rule of a source maps files to a fuzz target through an adapter that writes the input
 layout the target expects (for example, the structure line in front of the data for a
 `format_fuzzer` instance pinned to one format).
@@ -23,7 +22,7 @@ into the live corpus `fuzzer/corpus/<target>.zip` with `-merge=1`, so a seed ent
 corpus exactly when it adds coverage; the seed sets themselves are never modified.
 
 Usage (from the repository root; `--clickhouse` is a release binary, needed for the
-structure lines of the format targets, for the codec blocks and for the Vortex files):
+structure lines of the format targets and for the codec blocks):
 
     python3 tests/fuzz/seeds/make_seeds.py --out tmp/seeds --cache tmp/seeds-cache \\
         --clickhouse ./clickhouse [--source <name> ...]
@@ -498,71 +497,6 @@ def generate_codecs(seeds: Seeds, clickhouse, cache: Path) -> None:
                 seeds.add("compressed_buffer_fuzzer", b"".join(block for _, _, block in blocks[:COMPRESSED_BUFFER_BLOCKS]))
 
 
-# Vortex files: (structure, query, settings of the writer...). Vortex chooses its encodings from the data, so the
-# shapes of the data matter as much as the types. The structure has the column names of the file: with other names
-# the reader returns default values and decodes nothing.
-VORTEX_TABLES = [
-    ("i8 Int8, i16 Int16, i32 Int32, i64 Int64",
-     "SELECT toInt8(number % 100 - 50), toInt16(number * 7 - 300), toInt32(cityHash64(number) % 65536 - 32768), toInt64(number * number) FROM numbers(200)"),
-    ("u8 UInt8, u16 UInt16, u32 UInt32, u64 UInt64",
-     "SELECT toUInt8(number % 256), toUInt16(number * 13 % 65536), toUInt32(cityHash64(number) % 4294967296), cityHash64(number) FROM numbers(200)"),
-    ("f32 Float32, f64 Float64", "SELECT toFloat32(number / 10), if(number % 17 = 0, nan, number * 1.25) FROM numbers(200)"),
-    ("f Float64", "SELECT arrayJoin([0., -0., inf, -inf, nan, 1e308, -1e-308, 3.14159])"),
-    ("d32 Decimal32(2), d64 Decimal64(4), d128 Decimal128(10), d256 Decimal256(20)",
-     "SELECT toDecimal32(number / 7, 2), toDecimal64(number / 3, 4), toDecimal128(number / 11, 10), toDecimal256(number / 13, 20) FROM numbers(100)"),
-    ("b Bool", "SELECT number % 3 = 0 FROM numbers(100)"),
-    ("ip4 IPv4", "SELECT toIPv4(number * 16777259) FROM numbers(50)"),
-    ("e Enum8('a' = 1, 'b' = 2)", "SELECT CAST(number % 2 + 1 AS Enum8('a' = 1, 'b' = 2)) FROM numbers(50)"),
-    ("s String", "SELECT repeat('x', number % 20) || toString(number) FROM numbers(200)"),
-    ("s String", "SELECT repeat('y', number % 7) || toString(number) FROM numbers(200)", "output_format_vortex_string_as_string = 0"),
-    ("s String", "SELECT ['alpha', 'beta', 'gamma', 'delta'][number % 4 + 1] FROM numbers(1000)"),
-    ("fs FixedString(4)", "SELECT toFixedString(toString(number % 10000), 4) FROM numbers(100)"),
-    ("lc LowCardinality(String)", "SELECT toLowCardinality(['x', 'y', 'z'][number % 3 + 1]) FROM numbers(300)"),
-    ("lc LowCardinality(Nullable(String))",
-     "SELECT toLowCardinality(if(number % 4 = 0, NULL, ['x', 'y'][number % 2 + 1])) FROM numbers(300)"),
-    ("n Nullable(Int32), ns Nullable(String)",
-     "SELECT if(number % 3 = 0, NULL, toInt32(number)), if(number % 5 = 0, NULL, toString(number)) FROM numbers(200)"),
-    ("n Nullable(Int64)", "SELECT CAST(NULL AS Nullable(Int64)) FROM numbers(50)"),
-    ("n Nullable(Nothing)", "SELECT NULL FROM numbers(50)"),
-    ("d Date, d32 Date32, dt DateTime('UTC'), dt64 DateTime64(3, 'UTC'), dt64_6 DateTime64(6, 'UTC')",
-     "SELECT toDate('2020-01-01') + number, toDate32('1900-01-01') + number * 100, toDateTime('2020-01-01 00:00:00', 'UTC') + number * 3600, "
-     "toDateTime64('2020-01-01 00:00:00.123', 3, 'UTC') + number, toDateTime64('1960-01-01 00:00:00.123456', 6, 'UTC') + number FROM numbers(100)"),
-    ("t Time64(3)", "SELECT toTime64(number * 600, 3) FROM numbers(100)"),
-    ("a Array(Int32), sa Array(String), an Array(Nullable(Int64)), aa Array(Array(UInt8))",
-     "SELECT CAST(range(number % 5) AS Array(Int32)), arrayMap(x -> toString(x), range(number % 3)), "
-     "arrayMap(x -> if(x % 2 = 0, NULL, toInt64(x)), range(number % 4)), [CAST(range(number % 3) AS Array(UInt8)), []] FROM numbers(100)"),
-    ("t Tuple(a Int32, b String)", "SELECT CAST((number, toString(number)) AS Tuple(a Int32, b String)) FROM numbers(100)"),
-    ("m Map(String, Int64)", "SELECT map('k' || toString(number % 3), toInt64(number), 'z', -toInt64(number)) FROM numbers(100)"),
-    ("m Map(String, Array(Int32))",
-     "SELECT CAST(map('k' || toString(number % 3), range(number % 4)) AS Map(String, Array(Int32))) FROM numbers(50)"),
-    ("x Array(Tuple(a Nullable(String), b Array(Int32)))",
-     "SELECT CAST([(if(number % 2 = 0, NULL, toString(number)), range(number % 3))] AS Array(Tuple(a Nullable(String), b Array(Int32)))) FROM numbers(50)"),
-    ("x Int64", "SELECT toInt64(number) FROM numbers(5000)"),
-    ("x Int64, s String", "SELECT 7, 'const' FROM numbers(5000)"),
-    ("x Int32", "SELECT toInt32(intDiv(number, 100)) FROM numbers(5000)"),
-    ("x UInt64", "SELECT cityHash64(number) % 1000 FROM numbers(5000)"),
-    ("x Nullable(Int64)", "SELECT if(number % 100 = 0, toInt64(number), NULL) FROM numbers(5000)"),
-    ("x Float64", "SELECT round(number * 0.01, 2) FROM numbers(5000)"),
-    ("x Int32", "SELECT toInt32(number) FROM numbers(0)"),
-    ("x UInt64, s String", "SELECT 42, 'hello'"),
-    ("c0 Int32, c1 String, c2 Float64, c3 Nullable(Int64), c4 Array(Int32), c5 Date",
-     "SELECT toInt32(number), toString(number % 37), number / 3, if(number % 2 = 0, NULL, toInt64(number)), "
-     "CAST(range(number % 4) AS Array(Int32)), toDate('2024-01-01') + number % 30 FROM numbers(500)"),
-]
-
-
-def generate_vortex(seeds: Seeds, target: str, clickhouse, cache: Path) -> None:
-    if clickhouse is None:
-        raise RuntimeError("--clickhouse is required for the vortex generator")
-    with tempfile.TemporaryDirectory(dir=cache) as path:
-        for index, (structure, query, *settings) in enumerate(VORTEX_TABLES):
-            file = Path(path) / f"{index}.vortex"
-            queries = [f"SET {setting}" for setting in settings]
-            queries.append(f"INSERT INTO FUNCTION file({quote_string(str(file))}, 'Vortex', {quote_string(structure)}) {query}")
-            clickhouse.query(";\n".join(queries))
-            seeds.add(target, f"{structure}\n".encode() + file.read_bytes())
-
-
 # ---------------------------------------------------------------------------
 # Output
 # ---------------------------------------------------------------------------
@@ -610,8 +544,6 @@ def build_source(source: dict, cache: Path, clickhouse, repository: Path) -> tup
             generate_lzma(seeds, source["rules"][0]["target"])
         elif generator == "codecs":
             generate_codecs(seeds, clickhouse, cache)
-        elif generator == "vortex":
-            generate_vortex(seeds, source["rules"][0]["target"], clickhouse, cache)
         else:
             raise RuntimeError(f"Unknown generator {generator}")
     else:

@@ -9,7 +9,6 @@
 #include <Interpreters/InDepthNodeVisitor.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/getClusterName.h>
-#include <Storages/Distributed/parseRemoteFunctionArguments.h>
 #include <Storages/StorageMaterializedView.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
@@ -389,14 +388,10 @@ namespace
 
             if (has_local_replicas && !table_function)
             {
-                /// Read the argument as the engine does: an identifier is its full name, parsed like a string. A name
-                /// without a dot is a database, not a table of the current database: the table is the next argument.
-                auto argument = tryGetStringFromArgument(function, 1);
-                if (!argument)
-                    return;
-                const auto * literal = args[1]->as<ASTLiteral>();
-                const bool is_string_literal = literal && literal->value.getType() == Field::Types::String && !argument->empty();
-                auto maybe_qualified_name = tryParseRemoteDatabaseArgument(*argument, is_string_literal);
+                /// We set `apply_current_database=false` here because if this argument is an identifier without dot,
+                /// then it's not the name of a table within the current database, it's the name of a database, and
+                /// the name of a table will be in the following argument.
+                auto maybe_qualified_name = tryGetQualifiedNameFromArgument(function, 1, /* evaluate= */ true, /* apply_current_database= */ false);
                 if (!maybe_qualified_name)
                     return;
                 auto & qualified_name = *maybe_qualified_name;

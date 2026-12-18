@@ -28,8 +28,4 @@ bool isSelectShapedStatement(const IAST & statement);
 
 bool isInsertIntoTableStatement(const IAST & statement);
 
-/// Whether the HTTP request body is the data of `query`: a plain `INSERT`, or an `INSERT ... SELECT` reading from
-/// the `input` table function.
-bool queryConsumesRequestBody(const IAST & query);
-
 }

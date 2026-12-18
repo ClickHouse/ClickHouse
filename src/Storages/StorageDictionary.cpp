@@ -229,8 +229,9 @@ StorageDictionary::~StorageDictionary()
 
 void StorageDictionary::drop()
 {
-    const auto metadata_handle = getInMemoryMetadataPtr(CurrentThread::tryGetQueryContext(), false);
-    metadata_handle->removeDefinerDependency(getStorageID());
+    auto metadata_snapshot = getInMemoryMetadataPtr(CurrentThread::tryGetQueryContext(), false);
+    if (metadata_snapshot->sql_security_type == SQLSecurityType::DEFINER)
+        DefinerDependencies::instance().removeDependencies(getStorageID());
 }
 
 void StorageDictionary::checkTableCanBeDropped([[ maybe_unused ]] ContextPtr query_context) const

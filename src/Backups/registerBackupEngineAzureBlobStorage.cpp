@@ -16,7 +16,6 @@
 #include <IO/Archives/hasRegisteredArchiveFileExtension.h>
 #include <Interpreters/Context.h>
 #include <Storages/ObjectStorage/Azure/Configuration.h>
-#include <TableFunctions/ITableFunction.h>
 
 #include <Poco/URI.h>
 
@@ -184,10 +183,9 @@ namespace
 
         /// The key that is accessed: an archive is opened under the split-off `blob_path`.
         const auto location = resolveAzureBackupLocation(backup_info, context);
-        target.uri = ITableFunction::getAzureURIForAccessCheck(
-            location.connection_params.getContainerURLWithoutSAS(),
-            location.archive_name.empty() ? location.blob_path
-                                          : String(std::filesystem::path(location.blob_path) / location.archive_name));
+        target.uri = location.archive_name.empty()
+            ? location.blob_path
+            : String(std::filesystem::path(location.blob_path) / location.archive_name);
         return target;
     }
 

@@ -132,7 +132,7 @@ namespace DB
         if (!storage)
             throw Exception(ErrorCodes::UNKNOWN_TABLE, "Table '{}' not found in database '{}'", loop_table_name, database_name);
 
-        StorageAlias::checkTargetGrantedIfAlias(storage, context, AccessType::SHOW_COLUMNS, StorageID{database_name, loop_table_name});
+        checkSourceStorageAccess(context, storage, StorageID{database_name, loop_table_name}, AccessType::SHOW_COLUMNS);
 
         refreshExternalMetadata(storage, context);
         auto metadata_snapshot = storage->getInMemoryMetadataPtr(context, false);

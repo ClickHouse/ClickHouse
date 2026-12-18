@@ -115,38 +115,5 @@
                 <query>SELECT currentUser()</query>
             </handler>
         </rule>
-        <rule>
-            <methods>POST</methods>
-            <url>/test_predefined_handler_body_select</url>
-            <handler>
-                <type>predefined_query_handler</type>
-                <user>without_password</user>
-                <query>SELECT currentUser()</query>
-            </handler>
-        </rule>
-        <rule>
-            <methods>POST</methods>
-            <url>/test_predefined_handler_body_insert</url>
-            <handler>
-                <type>predefined_query_handler</type>
-                <query>INSERT INTO test_table_body FORMAT TSV</query>
-            </handler>
-        </rule>
-        <rule>
-            <methods>POST</methods>
-            <url>/test_predefined_handler_body_input</url>
-            <handler>
-                <type>predefined_query_handler</type>
-                <query>INSERT INTO test_table_input SELECT x FROM input('x UInt64')</query>
-            </handler>
-        </rule>
-        <rule>
-            <methods>POST</methods>
-            <url>/test_predefined_handler_body_input_format</url>
-            <handler>
-                <type>predefined_query_handler</type>
-                <query>INSERT INTO test_table_input SELECT x FROM input('x UInt64') FORMAT TSV</query>
-            </handler>
-        </rule>
     </http_handlers>
 </clickhouse>

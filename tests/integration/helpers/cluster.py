@@ -3745,11 +3745,8 @@ class ClickHouseCluster:
     def wait_zookeeper_nodes_to_start(
         self,
         nodes: List[str],
-        timeout: float = 180,
+        timeout: float = 60,
     ) -> None:
-        # The timeout covers the leader election too: a Keeper node does not listen for clients before it,
-        # and after a restart of a part of the ensemble it can take many rounds, each one as long as
-        # the election timeout.
         start = time.time()
         err = Exception("")
         while time.time() - start < timeout:

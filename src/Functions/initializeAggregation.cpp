@@ -76,16 +76,9 @@ public:
         IColumn & res_col = *result_holder;
 
         PODArray<AggregateDataPtr> places(input_rows_count);
-        size_t size_of_data = 0;
-        size_t align_of_data = 0;
-        if (input_rows_count != 0)
-        {
-            size_of_data = agg_func.sizeOfData();
-            align_of_data = agg_func.alignOfData();
-        }
         for (size_t i = 0; i < input_rows_count; ++i)
         {
-            places[i] = arena->alignedAlloc(size_of_data, align_of_data);
+            places[i] = arena->alignedAlloc(agg_func.sizeOfData(), agg_func.alignOfData());
             try
             {
                 agg_func.create(places[i]);
@@ -98,13 +91,9 @@ public:
             }
         }
 
-        const bool has_trivial_destructor = agg_func.hasTrivialDestructor();
         SCOPE_EXIT_MEMORY_SAFE({
-            if (!has_trivial_destructor)
-            {
-                for (size_t i = 0; i < input_rows_count; ++i)
-                    agg_func.destroy(places[i]);
-            }
+            for (size_t i = 0; i < input_rows_count; ++i)
+                agg_func.destroy(places[i]);
         });
 
         {

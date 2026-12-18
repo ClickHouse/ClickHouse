@@ -7,6 +7,7 @@ import random
 import threading
 import time
 
+from kafka import KafkaProducer
 import kafka.errors
 import pytest
 
@@ -310,9 +311,9 @@ def test_kafka_json_as_string(kafka_cluster):
     )
 
     # 'tombstone' record (null value) = marker of deleted record
-    producer = k.get_kafka_producer(
-        cluster.kafka_port,
-        k.producer_serializer,
+    producer = KafkaProducer(
+        bootstrap_servers="localhost:{}".format(cluster.kafka_port),
+        value_serializer=k.producer_serializer,
         key_serializer=k.producer_serializer,
     )
     producer.send(topic="kafka_json_as_string", key="xxx")
@@ -1729,9 +1730,9 @@ def test_kafka_virtual_columns2(kafka_cluster, create_query_generator, log_line)
                 """
             )
 
-            producer = k.get_kafka_producer(
-                cluster.kafka_port,
-                k.producer_serializer,
+            producer = KafkaProducer(
+                bootstrap_servers="localhost:{}".format(cluster.kafka_port),
+                value_serializer=k.producer_serializer,
                 key_serializer=k.producer_serializer,
             )
 
@@ -3220,7 +3221,10 @@ def test_issue26643(kafka_cluster, create_query_generator):
     suffix = k.random_string(6)
     kafka_table = f"kafka_{suffix}"
 
-    producer = k.get_kafka_producer(kafka_cluster.kafka_port, k.producer_serializer)
+    producer = KafkaProducer(
+        bootstrap_servers="localhost:{}".format(kafka_cluster.kafka_port),
+        value_serializer=k.producer_serializer,
+    )
     topic_name = "test_issue26643" + k.get_topic_postfix(create_query_generator)
     thread_per_consumer = k.must_use_thread_per_consumer(create_query_generator)
 
@@ -3626,9 +3630,9 @@ def test_system_kafka_consumers_rebalance(kafka_cluster, max_retries=15):
     # based on test_kafka_consumer_hang2
     admin_client = k.get_admin_client(kafka_cluster)
 
-    producer = k.get_kafka_producer(
-        cluster.kafka_port,
-        k.producer_serializer,
+    producer = KafkaProducer(
+        bootstrap_servers="localhost:{}".format(cluster.kafka_port),
+        value_serializer=k.producer_serializer,
         key_serializer=k.producer_serializer,
     )
 
@@ -3745,9 +3749,9 @@ def test_system_kafka_consumers_rebalance_mv(kafka_cluster, max_retries=15):
 
     admin_client = k.get_admin_client(kafka_cluster)
 
-    producer = k.get_kafka_producer(
-        cluster.kafka_port,
-        k.producer_serializer,
+    producer = KafkaProducer(
+        bootstrap_servers="localhost:{}".format(cluster.kafka_port),
+        value_serializer=k.producer_serializer,
         key_serializer=k.producer_serializer,
     )
 

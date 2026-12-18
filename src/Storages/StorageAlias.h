@@ -57,11 +57,6 @@ public:
     /// definition and resolve nothing through it.
     bool isDeclaredTargetGranted(ContextPtr query_context, AccessType access_type, const String & column_name) const;
 
-    /// Throws `ACCESS_DENIED` if `storage` is an `Alias` and `access_type` is not granted on every table it resolves through,
-    /// since its metadata is its target's. Does nothing for any other storage.
-    static void checkTargetGrantedIfAlias(
-        const StoragePtr & storage, const ContextPtr & query_context, AccessType access_type, const StorageID & table_id);
-
     /// Returns the subset of `column_names` the current user has this access to on every table this
     /// alias resolves through. Resolves the chain once, whatever the grants look like.
     NameSet filterColumnsGrantedThroughChain(ContextPtr query_context, AccessType access_type, const Names & column_names) const;

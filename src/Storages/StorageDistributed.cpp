@@ -2553,12 +2553,16 @@ bool tryGetDatabaseNameOrQualifiedTableName(
     res_qualified_table_name.reset();
 
     String str;
-    const bool is_string_literal = finder.tryGetStringFromArgument(arg_idx, &str, /* allow_identifier= */ false);
-    if (!is_string_literal && !finder.tryGetStringFromArgument(arg_idx, &str, /* allow_identifier= */ true))
+    if (!finder.tryGetStringFromArgument(arg_idx, &str, /* allow_identifier= */ true))
         return false;
 
-    /// An empty string stands for the current database, whose name can have a dot: it fails here, so the layout is unknown.
-    auto qualified_table_name = tryParseRemoteDatabaseArgument(str, is_string_literal);
+    if (str.empty())
+    {
+        res_database = "";
+        return true;
+    }
+
+    auto qualified_table_name = QualifiedTableName::tryParseFromString(str);
     if (!qualified_table_name)
         return false;
 
@@ -2597,15 +2601,31 @@ void findRemoteFunctionSecretArguments(FunctionSecretArgumentsFinder & finder)
     }
     else
     {
-        /// An unknown layout is read as `db.table`, the shorter one: every string from its password slot on is hidden
-        /// below, which covers the `'db', 'table'` layout too.
         std::optional<String> database;
         std::optional<QualifiedTableName> qualified_table_name;
-        bool is_known_layout = tryGetDatabaseNameOrQualifiedTableName(finder, arg_num, database, qualified_table_name);
+        if (!tryGetDatabaseNameOrQualifiedTableName(finder, arg_num, database, qualified_table_name))
+        {
+            /// We couldn't evaluate the argument so we don't know whether it is 'db.table' or just 'db'.
+            /// Hence we can't figure out whether we should skip one argument 'user' or two arguments 'table', 'user'
+            /// before the argument 'password'. So it's safer to wipe two arguments just in case.
+            /// The last argument can be also a `sharding_key`, so we need to check that argument is a literal string
+            /// before wiping it (because the `password` argument is always a literal string).
+            if (finder.tryGetStringFromArgument(arg_num + 2, nullptr, /* allow_identifier= */ false))
+            {
+                /// Wipe either `password` or `user`.
+                finder.markSecretArgument(arg_num + 2);
+            }
+            if (finder.tryGetStringFromArgument(arg_num + 3, nullptr, /* allow_identifier= */ false))
+            {
+                /// Wipe either `password` or `sharding_key`.
+                finder.markSecretArgument(arg_num + 3);
+            }
+            return;
+        }
 
         /// Skip the current argument (which is either a database name or a qualified table name).
         ++arg_num;
-        if (is_known_layout && database)
+        if (database)
         {
             /// Skip the 'table' argument if the previous argument was a database name.
             ++arg_num;
@@ -2617,13 +2637,11 @@ void findRemoteFunctionSecretArguments(FunctionSecretArgumentsFinder & finder)
 
     /// Do our replacement:
     /// remote('addresses_expr', db.table, 'user', 'password', ...) -> remote('addresses_expr', db.table, 'user', '[HIDDEN]', ...)
-    /// A string after the user is the password or invalid (a sharding key is never a string). The intended password can
-    /// be further on, e.g. remote('addresses_expr', `my.db`, 'table', 'user', 'password') reads `my.db` as `db.table`.
-    for (size_t i = arg_num; i < finder.function->arguments->size(); ++i)
-    {
-        if (finder.tryGetStringFromArgument(i, nullptr, /* allow_identifier= */ false))
-            finder.markSecretArgument(i);
-    }
+    /// The last argument can be also a `sharding_key`, so we need to check that argument is a literal string
+    /// before wiping it (because the `password` argument is always a literal string).
+    bool can_be_password = finder.tryGetStringFromArgument(arg_num, nullptr, /* allow_identifier= */ false);
+    if (can_be_password)
+        finder.markSecretArgument(arg_num);
 }
 
 }
