@@ -76,6 +76,12 @@ SET format_schema = 'syntax = "proto3"; package google.protobuf; message Int32Va
 SELECT w, k FROM format(Protobuf, 'w Nullable(Tuple(Int32)), k Int32', '\x06\x0a\x02\x08\x01\x10\x01\x08\x0a\x00\x0a\x02\x08\x02\x10\x02') ORDER BY k SETTINGS input_format_protobuf_flatten_google_wrappers = 1;
 (1)	1
 (2)	2
+-- An empty wrapper followed by a value that fits the tuple even though the scalar default does not.
+SELECT w FROM format(ProtobufSingle, 'w Nullable(Tuple(Enum8(\'ok\' = 2)))', unhex('0A000A020802')) SETTINGS input_format_protobuf_flatten_google_wrappers = 1;
+('ok')
+SET format_schema = 'syntax = "proto3"; package google.protobuf; message StringValue { string value = 1; } message R { StringValue w = 1; }', format_schema_message_name = 'R';
+SELECT w FROM format(ProtobufSingle, 'w Nullable(Tuple(UInt64))', unhex('0A000A030A0132')) SETTINGS input_format_protobuf_flatten_google_wrappers = 1;
+(2)
 -- A row that fails in a later occurrence of its parent message is skipped whole: nothing of it reaches the next row.
 SET format_schema = 'syntax = "proto3"; message P { string u = 1; int32 k = 2; } message R { P p = 1; }', format_schema_message_name = 'R';
 -- p { u: "61f0c404-..." k: 1 }, p { u: "bad" } / p { u: "a7da8f6e-..." }

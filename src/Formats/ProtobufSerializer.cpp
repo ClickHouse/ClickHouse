@@ -2809,7 +2809,10 @@ namespace
                     tuple_data_type->getName());
             }
 
-            insertDefaults(row_num);
+            /// A singular field supplies the only tuple element. Converting its default first can fail
+            /// even when the value on the wire fits the column (e.g. an empty string versus `"2"` for `UInt64`).
+            if (field_descriptor.is_repeated() || tuple_size != 1)
+                insertDefaults(row_num);
 
             try
             {
