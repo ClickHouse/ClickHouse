@@ -6,6 +6,7 @@ SELECT CAST(if(number = 0, NULL, nan) AS Nullable(Int32)) FROM numbers(2); -- { 
 
 SELECT '-- to a date and a time';
 SELECT toDate(if(number = 0, NULL, nan)), toDateTime(if(number = 0, NULL, nan)), CAST(if(number = 0, NULL, nan) AS Nullable(DateTime64(3))) FROM numbers(1);
+SELECT toDateTime(if(number = 0, NULL, nan)) FROM numbers(2); -- { serverError CANNOT_CONVERT_TYPE }
 SELECT CAST(if(number = 0, NULL, 1e100) AS Nullable(Date)), toDateTime(if(number = 0, NULL, toInt64(9223372036854775807))) FROM numbers(1) SETTINGS date_time_overflow_behavior = 'throw';
 SELECT CAST(if(number = 0, NULL, 1e100) AS Nullable(Date)) FROM numbers(2) SETTINGS date_time_overflow_behavior = 'throw'; -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
 
@@ -18,6 +19,7 @@ SELECT CAST(if(number = 0, NULL, 1e100) AS Nullable(Decimal32(2))) FROM numbers(
 
 SELECT '-- from a decimal and a DateTime64';
 SELECT CAST(if(number = 0, NULL, toDecimal128('99999999999999999999', 2)) AS Nullable(Int32)), toInt8(if(number = 0, NULL, toDateTime64('2200-01-01 00:00:00', 3, 'UTC'))) FROM numbers(1);
+SELECT CAST(if(number = 0, NULL, toDecimal128('99999999999999999999', 2)) AS Nullable(Int32)) FROM numbers(2); -- { serverError DECIMAL_OVERFLOW }
 
 SELECT '-- from a date and a time';
 SELECT CAST(if(number = 0, NULL, toDateTime64('2299-12-31 23:59:59', 3, 'UTC')) AS Nullable(Date)), toDateTime(if(number = 0, NULL, toDate32('2299-12-31')), 'UTC') FROM numbers(1) SETTINGS date_time_overflow_behavior = 'throw';

@@ -497,26 +497,26 @@ FOR_EACH_ARITHMETIC_TYPE(INVOKE);
 #undef DISPATCH
 
 
-template <bool has_source_null_map, typename FromDataType, typename ToDataType>
+/// With `ReturnType` bool, returns whether every value converts, and does not throw.
+template <typename ReturnType, typename FromDataType, typename ToDataType>
 requires (IsDataTypeDecimal<FromDataType> && is_arithmetic_v<typename ToDataType::FieldType>)
-static void convertFromDecimalBatchImpl(
+static ReturnType convertFromDecimalBatchImpl(
     const typename FromDataType::FieldType * __restrict from,
     typename ToDataType::FieldType * __restrict to,
     size_t size,
-    UInt32 scale,
-    [[maybe_unused]] const UInt8 * __restrict source_null_map)
+    UInt32 scale)
 {
     using FromFieldType = typename FromDataType::FieldType;
     using NativeType = typename FromFieldType::NativeType;
     using ToFieldType = typename ToDataType::FieldType;
 
-    /// The value under a NULL of the source is any value, and its conversion may throw.
-    auto value = [&] [[gnu::always_inline]] (size_t i) -> FromFieldType
+    [[maybe_unused]] bool all_converted = true;
+    auto convert = [&] <typename DecimalType> [[gnu::always_inline]] (const DecimalType & value, ToFieldType & result)
     {
-        if constexpr (has_source_null_map)
-            return source_null_map[i] ? FromFieldType{} : from[i];
+        if constexpr (std::is_void_v<ReturnType>)
+            [[clang::always_inline]] DecimalUtils::convertToImpl<ToFieldType, DecimalType, void>(value, scale, result);
         else
-            return from[i];
+            [[clang::always_inline]] all_converted &= DecimalUtils::convertToImpl<ToFieldType, DecimalType, bool>(value, scale, result);
     };
 
     /// `convertToImpl`'s formula with the multiplier converted once.
@@ -525,7 +525,7 @@ static void convertFromDecimalBatchImpl(
         const Float64 divisor = static_cast<Float64>(DecimalUtils::scaleMultiplier<NativeType>(scale));
         for (size_t i = 0; i < size; ++i)
             to[i] = static_cast<ToFieldType>(static_cast<Float64>(from[i].value) / divisor);
-        return;
+        return ReturnType(true);
     }
 
     /// A wide value that fits into Int64 has the same whole part in 64 bits.
@@ -535,35 +535,19 @@ static void convertFromDecimalBatchImpl(
         {
             for (size_t i = 0; i < size; ++i)
             {
-                if constexpr (has_source_null_map)
-                {
-                    const FromFieldType from_value = value(i);
-                    const auto value64 = static_cast<Int64>(from_value.value);
-                    if (NativeType(value64) == from_value.value)
-                        [[clang::always_inline]] DecimalUtils::convertToImpl<ToFieldType, Decimal64, void>(Decimal64(value64), scale, to[i]);
-                    else
-                        [[clang::always_inline]] DecimalUtils::convertToImpl<ToFieldType, FromFieldType, void>(from_value, scale, to[i]);
-                }
+                const auto value64 = static_cast<Int64>(from[i].value);
+                if (NativeType(value64) == from[i].value)
+                    convert(Decimal64(value64), to[i]);
                 else
-                {
-                    const auto value64 = static_cast<Int64>(from[i].value);
-                    if (NativeType(value64) == from[i].value)
-                        [[clang::always_inline]] DecimalUtils::convertToImpl<ToFieldType, Decimal64, void>(Decimal64(value64), scale, to[i]);
-                    else
-                        [[clang::always_inline]] DecimalUtils::convertToImpl<ToFieldType, FromFieldType, void>(from[i], scale, to[i]);
-                }
+                    convert(from[i], to[i]);
             }
-            return;
+            return ReturnType(all_converted);
         }
     }
 
     for (size_t i = 0; i < size; ++i)
-    {
-        if constexpr (has_source_null_map)
-            [[clang::always_inline]] DecimalUtils::convertToImpl<ToFieldType, FromFieldType, void>(value(i), scale, to[i]);
-        else
-            [[clang::always_inline]] DecimalUtils::convertToImpl<ToFieldType, FromFieldType, void>(from[i], scale, to[i]);
-    }
+        convert(from[i], to[i]);
+    return ReturnType(all_converted);
 }
 
 template <typename FromDataType, typename ToDataType>
@@ -575,10 +559,25 @@ void convertFromDecimalBatch(
     UInt32 scale,
     const UInt8 * __restrict source_null_map)
 {
-    if (source_null_map)
-        convertFromDecimalBatchImpl<true, FromDataType, ToDataType>(from, to, size, scale, source_null_map);
-    else
-        convertFromDecimalBatchImpl<false, FromDataType, ToDataType>(from, to, size, scale, nullptr);
+    if (!source_null_map)
+    {
+        convertFromDecimalBatchImpl<void, FromDataType, ToDataType>(from, to, size, scale);
+        return;
+    }
+
+    /// The value under a NULL of the source is any value, and its conversion may fail. The null map is read only
+    /// after a failure, which saves memory bandwidth.
+    if (convertFromDecimalBatchImpl<bool, FromDataType, ToDataType>(from, to, size, scale))
+        return;
+
+    using ToFieldType = typename ToDataType::FieldType;
+    for (size_t i = 0; i < size; ++i)
+    {
+        if (source_null_map[i])
+            to[i] = ToFieldType{};
+        else
+            DecimalUtils::convertToImpl<ToFieldType, typename FromDataType::FieldType, void>(from[i], scale, to[i]);
+    }
 }
 
 #define DISPATCH(FROM_DATA_TYPE, TO_DATA_TYPE) \

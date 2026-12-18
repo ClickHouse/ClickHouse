@@ -3311,11 +3311,21 @@ struct AccurateOrNullConvertStrategyAdditions
     UInt32 scale { 0 };
 };
 
+/// Which values under the NULLs of the source of a conversion its transform must not see.
+enum class SourceNullsCheck : uint8_t
+{
+    None,
+    /// Every value: the transform of any value may throw, even of zero in a time zone west of UTC.
+    All,
+    /// A non-finite float: outside the `throw` overflow mode, it is the only value a transform rejects.
+    NonFinite,
+};
+
 template <typename FromType, typename ToType, typename Transform, bool is_extended_result = false, typename Additions = void *>
 struct Transformer
 {
-    /// `has_source_null_map`: the transform does not see the values under the NULLs of `source_null_map`.
-    template <bool has_source_null_map = false, typename FromTypeVector, typename ToTypeVector>
+    /// `source_nulls_check`: which values under the NULLs of `source_null_map` the transform does not see.
+    template <SourceNullsCheck source_nulls_check = SourceNullsCheck::None, typename FromTypeVector, typename ToTypeVector>
     static void vector(const FromTypeVector & vec_from, ToTypeVector & vec_to, const DateLUTImpl & time_zone, const Transform & transform,
         [[maybe_unused]] ColumnUInt8::Container * vec_null_map_to, size_t input_rows_count, [[maybe_unused]] const UInt8 * source_null_map = nullptr)
     {
@@ -3386,14 +3396,24 @@ struct Transformer
 
         for (size_t i = 0; i < input_rows_count; ++i)
         {
-            if constexpr (has_source_null_map)
+            if constexpr (source_nulls_check == SourceNullsCheck::All)
             {
-                /// The value under a NULL of the source is any value, and the transform of any value may throw,
-                /// even of zero in a time zone west of UTC.
                 if (source_null_map[i])
                 {
                     vec_to[i] = ValueType{};
                     continue;
+                }
+            }
+            else if constexpr (source_nulls_check == SourceNullsCheck::NonFinite && is_floating_point<FromValueType>)
+            {
+                /// Not reading the null map for the other values saves memory bandwidth.
+                if (!isFinite(vec_from[i])) [[unlikely]]
+                {
+                    if (source_null_map[i])
+                    {
+                        vec_to[i] = ValueType{};
+                        continue;
+                    }
                 }
             }
 
@@ -3587,12 +3607,12 @@ struct Transformer
 template <typename FromDataType, typename ToDataType, typename Transform, bool is_extended_result = false>
 struct DateTimeTransformImpl
 {
-    template <typename Additions = void *, bool skips_source_nulls = false>
+    template <typename Additions = void *, SourceNullsCheck source_nulls_check = SourceNullsCheck::None>
     static ColumnPtr execute(
         const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count, const Transform & transform = {},
         const UInt8 * source_null_map = nullptr)
     {
-        /// With `skips_source_nulls`, a conversion can pass the null map of its source, and the transform does not see the values under the NULLs.
+        /// With `source_nulls_check`, a conversion can pass the null map of its source, and the transform does not see those values under the NULLs.
         using Op = Transformer<FromDataType, ToDataType, Transform, is_extended_result, Additions>;
 
 
@@ -3614,8 +3634,8 @@ struct DateTimeTransformImpl
             if (result_data_type.isDateTime() || result_data_type.isDateTime64())
             {
                 const auto & time_zone = dynamic_cast<const TimezoneMixin &>(*result_type).getTimeZone();
-                if (skips_source_nulls && source_null_map)
-                    Op::template vector<skips_source_nulls>(sources->getData(), col_to->getData(), time_zone, transform, vec_null_map_to, input_rows_count, source_null_map);
+                if (source_nulls_check != SourceNullsCheck::None && source_null_map)
+                    Op::template vector<source_nulls_check>(sources->getData(), col_to->getData(), time_zone, transform, vec_null_map_to, input_rows_count, source_null_map);
                 else
                     Op::vector(sources->getData(), col_to->getData(), time_zone, transform, vec_null_map_to, input_rows_count);
             }
@@ -3631,8 +3651,8 @@ struct DateTimeTransformImpl
                         tz_ptr = &tz_mixin.getTimeZone();
                 }
                 const DateLUTImpl & tz = *tz_ptr;
-                if (skips_source_nulls && source_null_map)
-                    Op::template vector<skips_source_nulls>(sources->getData(), col_to->getData(), tz, transform, vec_null_map_to, input_rows_count, source_null_map);
+                if (source_nulls_check != SourceNullsCheck::None && source_null_map)
+                    Op::template vector<source_nulls_check>(sources->getData(), col_to->getData(), tz, transform, vec_null_map_to, input_rows_count, source_null_map);
                 else
                     Op::vector(sources->getData(), col_to->getData(), tz, transform, vec_null_map_to, input_rows_count);
             }
@@ -3643,8 +3663,8 @@ struct DateTimeTransformImpl
                     time_zone_argument_position = 2;
 
                 const DateLUTImpl & time_zone = extractTimeZoneFromFunctionArguments(arguments, time_zone_argument_position, 0);
-                if (skips_source_nulls && source_null_map)
-                    Op::template vector<skips_source_nulls>(sources->getData(), col_to->getData(), time_zone, transform, vec_null_map_to, input_rows_count, source_null_map);
+                if (source_nulls_check != SourceNullsCheck::None && source_null_map)
+                    Op::template vector<source_nulls_check>(sources->getData(), col_to->getData(), time_zone, transform, vec_null_map_to, input_rows_count, source_null_map);
                 else
                     Op::vector(sources->getData(), col_to->getData(), time_zone, transform, vec_null_map_to, input_rows_count);
             }

@@ -101,6 +101,11 @@ bool conversionCanRejectValue(const IDataType & from, const IDataType & to, Form
     if (!from.isValueRepresentedByNumber() || which_to.isFloat())
         return false;
 
+    /// Outside the `throw` overflow mode, only a non-finite float is rejected by these types.
+    if (date_time_overflow_behavior != FormatSettings::DateTimeOverflowBehavior::Throw
+        && (which_to.isDate() || which_to.isDate32() || which_to.isDateTime() || which_to.isTime()))
+        return which_from.isFloat();
+
     return which_from.isFloat() || which_from.isDecimal() || which_from.isDateTime64() || which_from.isTime64() || which_to.isDecimal()
         || (date_time_overflow_behavior == FormatSettings::DateTimeOverflowBehavior::Throw
             && which_to.isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64());

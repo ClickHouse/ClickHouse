@@ -2594,6 +2594,11 @@ struct ConvertTypesImpl
             return additions;
     }
 
+    static constexpr auto source_nulls_check
+        = date_time_overflow_behavior != FormatSettings::DateTimeOverflowBehavior::Throw && is_any_of<FromDataType, DataTypeBFloat16, DataTypeFloat32, DataTypeFloat64>
+        ? SourceNullsCheck::NonFinite
+        : SourceNullsCheck::All;
+
     template <typename Additions = void *>
     static ColumnPtr NO_SANITIZE_UNDEFINED execute(
         const char * function_name [[maybe_unused]],
@@ -2616,25 +2621,25 @@ struct ConvertTypesImpl
         {
             /// Conversion of DateTime to Date: throw off time component.
             /// Conversion of Date32 to Date.
-            return DateTimeTransformImpl<FromDataType, ToDataType, ToDateImpl<date_time_overflow_behavior>, false>::template execute<Additions, true>(
+            return DateTimeTransformImpl<FromDataType, ToDataType, ToDateImpl<date_time_overflow_behavior>, false>::template execute<Additions, source_nulls_check>(
                 arguments, result_type, input_rows_count, {}, source_null_map);
         }
         else if constexpr (std::is_same_v<FromDataType, DataTypeDateTime> && std::is_same_v<ToDataType, DataTypeDate32>)
         {
             /// Conversion of DateTime to Date: throw off time component.
-            return DateTimeTransformImpl<FromDataType, ToDataType, ToDate32Impl, false>::template execute<Additions, true>(
+            return DateTimeTransformImpl<FromDataType, ToDataType, ToDate32Impl, false>::template execute<Additions, source_nulls_check>(
                 arguments, result_type, input_rows_count, {}, source_null_map);
         }
         else if constexpr ((std::is_same_v<FromDataType, DataTypeDate> || std::is_same_v<FromDataType, DataTypeDate32>)
             && std::is_same_v<ToDataType, DataTypeDateTime>)
         {
             /// Conversion from Date/Date32 to DateTime.
-            return DateTimeTransformImpl<FromDataType, ToDataType, ToDateTimeImpl<date_time_overflow_behavior>, false>::template execute<Additions, true>(
+            return DateTimeTransformImpl<FromDataType, ToDataType, ToDateTimeImpl<date_time_overflow_behavior>, false>::template execute<Additions, source_nulls_check>(
                 arguments, result_type, input_rows_count, {}, source_null_map);
         }
         else if constexpr (std::is_same_v<FromDataType, DataTypeDateTime64> && std::is_same_v<ToDataType, DataTypeDate32>)
         {
-            return DateTimeTransformImpl<DataTypeDateTime64, DataTypeDate32, TransformDateTime64<ToDate32Impl>, false>::template execute<Additions, true>(
+            return DateTimeTransformImpl<DataTypeDateTime64, DataTypeDate32, TransformDateTime64<ToDate32Impl>, false>::template execute<Additions, source_nulls_check>(
                 arguments, result_type, input_rows_count, additions, source_null_map);
         }
         /** Special case of converting Int8, Int16, (U)Int32, (U)Int64, (U)Int128 or (U)Int256 (and also, for convenience,
@@ -2670,7 +2675,7 @@ struct ConvertTypesImpl
             || std::is_same_v<FromDataType, DataTypeEnum16>
             ) && std::is_same_v<ToDataType, DataTypeDate>)
         {
-            return DateTimeTransformImpl<FromDataType, ToDataType, ToDateTransformFromSecondsOrDays<typename FromDataType::FieldType, date_time_overflow_behavior>, false>::template execute<Additions, true>(
+            return DateTimeTransformImpl<FromDataType, ToDataType, ToDateTransformFromSecondsOrDays<typename FromDataType::FieldType, date_time_overflow_behavior>, false>::template execute<Additions, source_nulls_check>(
                 arguments, result_type, input_rows_count, {}, source_null_map);
         }
         else if constexpr ((
@@ -2691,12 +2696,12 @@ struct ConvertTypesImpl
             || std::is_same_v<FromDataType, DataTypeBFloat16>
             ) && std::is_same_v<ToDataType, DataTypeDate32>)
         {
-            return DateTimeTransformImpl<FromDataType, ToDataType, ToDate32TransformFromSecondsOrDays<typename FromDataType::FieldType, date_time_overflow_behavior>, false>::template execute<Additions, true>(
+            return DateTimeTransformImpl<FromDataType, ToDataType, ToDate32TransformFromSecondsOrDays<typename FromDataType::FieldType, date_time_overflow_behavior>, false>::template execute<Additions, source_nulls_check>(
                 arguments, result_type, input_rows_count, {}, source_null_map);
         }
         else if constexpr (std::is_same_v<FromDataType, DataTypeDateTime> && std::is_same_v<ToDataType, DataTypeTime>)
         {
-            return DateTimeTransformImpl<FromDataType, ToDataType, ToTimeTransformFromDateTime<typename FromDataType::FieldType, Int32, date_time_overflow_behavior>, false>::template execute<Additions, true>(
+            return DateTimeTransformImpl<FromDataType, ToDataType, ToTimeTransformFromDateTime<typename FromDataType::FieldType, Int32, date_time_overflow_behavior>, false>::template execute<Additions, source_nulls_check>(
                     arguments, result_type, input_rows_count, {}, source_null_map);
         }
         /// Conversion of any number to Time. `Time` is a signed count of seconds of a clock reading, capped to
@@ -2706,10 +2711,10 @@ struct ConvertTypesImpl
         else if constexpr (IsDataTypeNumber<FromDataType> && std::is_same_v<ToDataType, DataTypeTime>)
         {
             if constexpr (is_signed_v<typename FromDataType::FieldType> || is_floating_point<typename FromDataType::FieldType>)
-                return DateTimeTransformImpl<FromDataType, ToDataType, ToTimeTransform64Signed<typename FromDataType::FieldType, Int32, date_time_overflow_behavior>, false>::template execute<Additions, true>(
+                return DateTimeTransformImpl<FromDataType, ToDataType, ToTimeTransform64Signed<typename FromDataType::FieldType, Int32, date_time_overflow_behavior>, false>::template execute<Additions, source_nulls_check>(
                     arguments, result_type, input_rows_count, {}, source_null_map);
             else
-                return DateTimeTransformImpl<FromDataType, ToDataType, ToTimeTransform64<typename FromDataType::FieldType, Int32, date_time_overflow_behavior>, false>::template execute<Additions, true>(
+                return DateTimeTransformImpl<FromDataType, ToDataType, ToTimeTransform64<typename FromDataType::FieldType, Int32, date_time_overflow_behavior>, false>::template execute<Additions, source_nulls_check>(
                     arguments, result_type, input_rows_count, {}, source_null_map);
         }
         /// Special case of converting Int8, Int16, Int32, (U)Int64, (U)Int128 or (U)Int256 (and also, for
@@ -2725,7 +2730,7 @@ struct ConvertTypesImpl
                 || std::is_same_v<FromDataType, DataTypeEnum16>)
             && std::is_same_v<ToDataType, DataTypeDateTime>)
         {
-            return DateTimeTransformImpl<FromDataType, ToDataType, ToDateTimeTransformSigned<typename FromDataType::FieldType, UInt32, date_time_overflow_behavior>, false>::template execute<Additions, true>(
+            return DateTimeTransformImpl<FromDataType, ToDataType, ToDateTimeTransformSigned<typename FromDataType::FieldType, UInt32, date_time_overflow_behavior>, false>::template execute<Additions, source_nulls_check>(
                 arguments, result_type, input_rows_count, {}, source_null_map);
         }
         else if constexpr ((
@@ -2735,7 +2740,7 @@ struct ConvertTypesImpl
                 || std::is_same_v<FromDataType, DataTypeUInt512>)
             && std::is_same_v<ToDataType, DataTypeDateTime>)
         {
-            return DateTimeTransformImpl<FromDataType, ToDataType, ToDateTimeTransform64<typename FromDataType::FieldType, UInt32, date_time_overflow_behavior>, false>::template execute<Additions, true>(
+            return DateTimeTransformImpl<FromDataType, ToDataType, ToDateTimeTransform64<typename FromDataType::FieldType, UInt32, date_time_overflow_behavior>, false>::template execute<Additions, source_nulls_check>(
                 arguments, result_type, input_rows_count, {}, source_null_map);
         }
         else if constexpr ((
@@ -2748,7 +2753,7 @@ struct ConvertTypesImpl
                 || std::is_same_v<FromDataType, DataTypeBFloat16>)
             && std::is_same_v<ToDataType, DataTypeDateTime>)
         {
-            return DateTimeTransformImpl<FromDataType, ToDataType, ToDateTimeTransform64Signed<typename FromDataType::FieldType, UInt32, date_time_overflow_behavior>, false>::template execute<Additions, true>(
+            return DateTimeTransformImpl<FromDataType, ToDataType, ToDateTimeTransform64Signed<typename FromDataType::FieldType, UInt32, date_time_overflow_behavior>, false>::template execute<Additions, source_nulls_check>(
                 arguments, result_type, input_rows_count, {}, source_null_map);
         }
         else if constexpr ((
@@ -2762,10 +2767,10 @@ struct ConvertTypesImpl
             && (std::is_same_v<ToDataType, DataTypeDateTime64> || std::is_same_v<ToDataType, DataTypeTime64>))
         {
             if constexpr (std::is_same_v<ToDataType, DataTypeDateTime64>)
-                return DateTimeTransformImpl<FromDataType, ToDataType, ToDateTime64TransformSigned<typename FromDataType::FieldType, date_time_overflow_behavior>, false>::template execute<Additions, true>(
+                return DateTimeTransformImpl<FromDataType, ToDataType, ToDateTime64TransformSigned<typename FromDataType::FieldType, date_time_overflow_behavior>, false>::template execute<Additions, source_nulls_check>(
                     arguments, result_type, input_rows_count, targetScale(additions), source_null_map);
             else
-                return DateTimeTransformImpl<FromDataType, ToDataType, ToTime64TransformSigned<typename FromDataType::FieldType, date_time_overflow_behavior>, false>::template execute<Additions, true>(
+                return DateTimeTransformImpl<FromDataType, ToDataType, ToTime64TransformSigned<typename FromDataType::FieldType, date_time_overflow_behavior>, false>::template execute<Additions, source_nulls_check>(
                     arguments, result_type, input_rows_count, targetScale(additions), source_null_map);
         }
         /// Every unsigned carrier goes through the saturating transforms, not only the wide ones: without this
@@ -2782,10 +2787,10 @@ struct ConvertTypesImpl
             && (std::is_same_v<ToDataType, DataTypeDateTime64> || std::is_same_v<ToDataType, DataTypeTime64>))
         {
             if constexpr (std::is_same_v<ToDataType, DataTypeDateTime64>)
-                return DateTimeTransformImpl<FromDataType, ToDataType, ToDateTime64TransformUnsigned<typename FromDataType::FieldType, date_time_overflow_behavior>, false>::template execute<Additions, true>(
+                return DateTimeTransformImpl<FromDataType, ToDataType, ToDateTime64TransformUnsigned<typename FromDataType::FieldType, date_time_overflow_behavior>, false>::template execute<Additions, source_nulls_check>(
                     arguments, result_type, input_rows_count, targetScale(additions), source_null_map);
             else
-                return DateTimeTransformImpl<FromDataType, ToDataType, ToTime64TransformUnsigned<typename FromDataType::FieldType, date_time_overflow_behavior>, false>::template execute<Additions, true>(
+                return DateTimeTransformImpl<FromDataType, ToDataType, ToTime64TransformUnsigned<typename FromDataType::FieldType, date_time_overflow_behavior>, false>::template execute<Additions, source_nulls_check>(
                     arguments, result_type, input_rows_count, targetScale(additions), source_null_map);
         }
         else if constexpr ((
@@ -2800,10 +2805,10 @@ struct ConvertTypesImpl
             using FloatCarrierDataType = std::conditional_t<std::is_same_v<FromDataType, DataTypeBFloat16>, DataTypeFloat32, FromDataType>;
             using FloatCarrierType = typename FloatCarrierDataType::FieldType;
             if constexpr (std::is_same_v<ToDataType, DataTypeDateTime64>)
-                return DateTimeTransformImpl<FromDataType, ToDataType, ToDateTime64TransformFloat<FloatCarrierDataType, FloatCarrierType, date_time_overflow_behavior>, false>::template execute<Additions, true>(
+                return DateTimeTransformImpl<FromDataType, ToDataType, ToDateTime64TransformFloat<FloatCarrierDataType, FloatCarrierType, date_time_overflow_behavior>, false>::template execute<Additions, source_nulls_check>(
                     arguments, result_type, input_rows_count, targetScale(additions), source_null_map);
             else
-                return DateTimeTransformImpl<FromDataType, ToDataType, ToTime64TransformFloat<FloatCarrierDataType, FloatCarrierType, date_time_overflow_behavior>, false>::template execute<Additions, true>(
+                return DateTimeTransformImpl<FromDataType, ToDataType, ToTime64TransformFloat<FloatCarrierDataType, FloatCarrierType, date_time_overflow_behavior>, false>::template execute<Additions, source_nulls_check>(
                     arguments, result_type, input_rows_count, targetScale(additions), source_null_map);
         }
         /// Conversion of DateTime64 to Date or DateTime: discards fractional part.
@@ -2812,7 +2817,7 @@ struct ConvertTypesImpl
         {
             using DateTransform = TransformDateTime64<ToDateImpl<date_time_overflow_behavior>>;
             const UInt32 from_scale = assert_cast<const DataTypeDateTime64 &>(*arguments[0].type).getScale();
-            return DateTimeTransformImpl<FromDataType, ToDataType, DateTransform, false>::template execute<Additions, true>(
+            return DateTimeTransformImpl<FromDataType, ToDataType, DateTransform, false>::template execute<Additions, source_nulls_check>(
                 arguments, result_type, input_rows_count, DateTransform(from_scale), source_null_map);
         }
         else if constexpr (std::is_same_v<FromDataType, DataTypeDateTime64>
@@ -2820,13 +2825,13 @@ struct ConvertTypesImpl
         {
             using DateTimeTransform = TransformDateTime64<ToDateTimeImpl<date_time_overflow_behavior>>;
             const UInt32 from_scale = assert_cast<const DataTypeDateTime64 &>(*arguments[0].type).getScale();
-            return DateTimeTransformImpl<FromDataType, ToDataType, DateTimeTransform, false>::template execute<Additions, true>(
+            return DateTimeTransformImpl<FromDataType, ToDataType, DateTimeTransform, false>::template execute<Additions, source_nulls_check>(
                 arguments, result_type, input_rows_count, DateTimeTransform(from_scale), source_null_map);
         }
         else if constexpr (std::is_same_v<FromDataType, DataTypeDateTime64>
             && std::is_same_v<ToDataType, DataTypeTime>)
         {
-            return DateTimeTransformImpl<FromDataType, ToDataType, TransformDateTime64<ToTimeImpl<date_time_overflow_behavior>>, false>::template execute<Additions, true>(
+            return DateTimeTransformImpl<FromDataType, ToDataType, TransformDateTime64<ToTimeImpl<date_time_overflow_behavior>>, false>::template execute<Additions, source_nulls_check>(
                 arguments, result_type, input_rows_count, additions, source_null_map);
         }
         else if constexpr (std::is_same_v<FromDataType, DataTypeTime64>
@@ -2838,7 +2843,7 @@ struct ConvertTypesImpl
             /// `ToTimeTransform64Signed` clamps to the `Time` range honoring `date_time_overflow_behavior`.
             using TimeTransform = TransformTime64<ToTimeTransform64Signed<Int64, Int32, date_time_overflow_behavior>>;
             const UInt32 from_scale = assert_cast<const DataTypeTime64 &>(*arguments[0].type).getScale();
-            return DateTimeTransformImpl<FromDataType, ToDataType, TimeTransform, false>::template execute<Additions, true>(
+            return DateTimeTransformImpl<FromDataType, ToDataType, TimeTransform, false>::template execute<Additions, source_nulls_check>(
                 arguments, result_type, input_rows_count, TimeTransform(from_scale), source_null_map);
         }
         else if constexpr (std::is_same_v<FromDataType, DataTypeTime64>
@@ -2850,7 +2855,7 @@ struct ConvertTypesImpl
             /// `DateTime` range handling honoring `date_time_overflow_behavior`.
             using DateTimeTransform = TransformTime64<ToDateTimeImpl<date_time_overflow_behavior>>;
             const UInt32 from_scale = assert_cast<const DataTypeTime64 &>(*arguments[0].type).getScale();
-            return DateTimeTransformImpl<FromDataType, ToDataType, DateTimeTransform, false>::template execute<Additions, true>(
+            return DateTimeTransformImpl<FromDataType, ToDataType, DateTimeTransform, false>::template execute<Additions, source_nulls_check>(
                 arguments, result_type, input_rows_count, DateTimeTransform(from_scale), source_null_map);
         }
         else if constexpr (std::is_same_v<FromDataType, DataTypeTime>
@@ -2858,7 +2863,7 @@ struct ConvertTypesImpl
         {
             /// Keep `Time` consistent with the scale-zero `Time64` path: the whole-second value is
             /// reinterpreted as seconds since the epoch, honoring `date_time_overflow_behavior`.
-            return DateTimeTransformImpl<FromDataType, ToDataType, ToDateTimeTransformFromTime<date_time_overflow_behavior>, false>::template execute<Additions, true>(
+            return DateTimeTransformImpl<FromDataType, ToDataType, ToDateTimeTransformFromTime<date_time_overflow_behavior>, false>::template execute<Additions, source_nulls_check>(
                 arguments, result_type, input_rows_count, {}, source_null_map);
         }
         else if constexpr (std::is_same_v<FromDataType, DataTypeTime>
@@ -2866,13 +2871,13 @@ struct ConvertTypesImpl
         {
             /// Keep `Time` consistent with the scale-zero `Time64` path: both represent
             /// timezone-unaware seconds since the epoch for this conversion.
-            return DateTimeTransformImpl<FromDataType, ToDataType, ToDateTransformFromTime64<date_time_overflow_behavior>, false>::template execute<Additions, true>(
+            return DateTimeTransformImpl<FromDataType, ToDataType, ToDateTransformFromTime64<date_time_overflow_behavior>, false>::template execute<Additions, source_nulls_check>(
                 arguments, result_type, input_rows_count, {}, source_null_map);
         }
         else if constexpr (std::is_same_v<FromDataType, DataTypeTime>
             && std::is_same_v<ToDataType, DataTypeDate32>)
         {
-            return DateTimeTransformImpl<FromDataType, ToDataType, ToDate32TransformFromTime64, false>::template execute<Additions, true>(
+            return DateTimeTransformImpl<FromDataType, ToDataType, ToDate32TransformFromTime64, false>::template execute<Additions, source_nulls_check>(
                 arguments, result_type, input_rows_count, {}, source_null_map);
         }
         else if constexpr (std::is_same_v<FromDataType, DataTypeTime64>
@@ -2880,7 +2885,7 @@ struct ConvertTypesImpl
         {
             using DateTransform = TransformTime64<ToDateTransformFromTime64<date_time_overflow_behavior>>;
             const UInt32 from_scale = assert_cast<const DataTypeTime64 &>(*arguments[0].type).getScale();
-            return DateTimeTransformImpl<FromDataType, ToDataType, DateTransform, false>::template execute<Additions, true>(
+            return DateTimeTransformImpl<FromDataType, ToDataType, DateTransform, false>::template execute<Additions, source_nulls_check>(
                 arguments, result_type, input_rows_count, DateTransform(from_scale), source_null_map);
         }
         else if constexpr (std::is_same_v<FromDataType, DataTypeTime64>
@@ -2888,7 +2893,7 @@ struct ConvertTypesImpl
         {
             using DateTransform = TransformTime64<ToDate32TransformFromTime64>;
             const UInt32 from_scale = assert_cast<const DataTypeTime64 &>(*arguments[0].type).getScale();
-            return DateTimeTransformImpl<FromDataType, ToDataType, DateTransform, false>::template execute<Additions, true>(
+            return DateTimeTransformImpl<FromDataType, ToDataType, DateTransform, false>::template execute<Additions, source_nulls_check>(
                 arguments, result_type, input_rows_count, DateTransform(from_scale), source_null_map);
         }
         else if constexpr (std::is_same_v<FromDataType, DataTypeTime64>
@@ -3004,20 +3009,20 @@ struct ConvertTypesImpl
                 || std::is_same_v<FromDataType, DataTypeDateTime>)
             && std::is_same_v<ToDataType, DataTypeDateTime64>)
         {
-            return DateTimeTransformImpl<FromDataType, ToDataType, ToDateTime64Transform<date_time_overflow_behavior>, false>::template execute<Additions, true>(
+            return DateTimeTransformImpl<FromDataType, ToDataType, ToDateTime64Transform<date_time_overflow_behavior>, false>::template execute<Additions, source_nulls_check>(
                 arguments, result_type, input_rows_count, targetScale(additions), source_null_map);
         }
         /// Conversion of Time to DateTime64: treat seconds since midnight as seconds since 1970-01-01
         else if constexpr (std::is_same_v<FromDataType, DataTypeTime>
             && std::is_same_v<ToDataType, DataTypeDateTime64>)
         {
-            return DateTimeTransformImpl<FromDataType, ToDataType, ToDateTime64TransformFromTime, false>::template execute<Additions, true>(
+            return DateTimeTransformImpl<FromDataType, ToDataType, ToDateTime64TransformFromTime, false>::template execute<Additions, source_nulls_check>(
                 arguments, result_type, input_rows_count, additions, source_null_map);
         }
         else if constexpr ((std::is_same_v<FromDataType, DataTypeDateTime> || std::is_same_v<FromDataType, DataTypeTime>)
                             && std::is_same_v<ToDataType, DataTypeTime64>)
         {
-            return DateTimeTransformImpl<FromDataType, ToDataType, ToTime64Transform, false>::template execute<Additions, true>(
+            return DateTimeTransformImpl<FromDataType, ToDataType, ToTime64Transform, false>::template execute<Additions, source_nulls_check>(
                 arguments, result_type, input_rows_count, additions, source_null_map);
         }
         else if constexpr (std::is_same_v<FromDataType, DataTypeDateTime64>
