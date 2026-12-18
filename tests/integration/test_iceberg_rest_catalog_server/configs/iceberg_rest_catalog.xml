@@ -3,5 +3,8 @@
     <iceberg_rest_catalog>
         <port>8182</port>
         <secure_port>8183</secure_port>
+        <server_credentials_allowed_locations>
+            <location>s3://warehouse/server_wh/</location>
+        </server_credentials_allowed_locations>
     </iceberg_rest_catalog>
 </clickhouse>

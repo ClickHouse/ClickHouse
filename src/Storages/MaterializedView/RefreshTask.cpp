@@ -1782,6 +1782,8 @@ std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_versi
                 /* async_isnert */ false);
             BlockIO block_io = interpreter.execute();
             QueryPipeline & pipeline = block_io.pipeline;
+            /// The read progress, the read limits and the read quota are accounted through the process-list element.
+            pipeline.setProcessListElement(process_list_entry->getQueryStatus());
 
             /// We log the refresh as one INSERT SELECT query, but the timespan and exceptions also
             /// cover the surrounding CREATE, EXCHANGE, and DROP queries.
