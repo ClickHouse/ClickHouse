@@ -3066,6 +3066,7 @@ namespace
                 {
                     last_field_index = 0;
                     last_field_tag = field_infos[0].field_tag;
+                    const bool row_exists = row_num < old_size;
 
                     int field_tag = 0;
                     while (reader->readFieldNumber(field_tag))
@@ -3074,14 +3075,8 @@ namespace
                         if (field_index == static_cast<size_t>(-1))
                             continue;
                         auto & info = field_infos[field_index];
-                        if (!info.keeps_last_occurrence)
-                        {
-                            info.field_serializer->readRow(row_num);
-                            info.field_read = true;
-                            continue;
-                        }
                         /// A singular field keeps its last occurrence, also over an earlier occurrence of the parent message.
-                        if (info.field_read || row_num < old_size)
+                        if ((info.field_read || row_exists) && info.keeps_last_occurrence)
                         {
                             popFieldRows(info, row_num);
                             info.pending_error = nullptr;
@@ -3129,7 +3124,7 @@ namespace
                 addDefaultsToMissingColumns(row_num);
 
                 /// A later occurrence of a singular parent message can still replace the values.
-                if ((!parent_field_descriptor || parent_field_descriptor->is_repeated()) && (has_pending_errors || has_singular_message_fields))
+                if ((has_pending_errors || has_singular_message_fields) && (!parent_field_descriptor || parent_field_descriptor->is_repeated()))
                     throwPendingErrors();
             }
             catch (...)
@@ -3330,8 +3325,8 @@ namespace
             }
         }
 
-        /// A value that does not fit fails the row only if no later occurrence of the field replaces it.
-        /// Until then the row holds the column's default, which is never seen.
+        /// For a field that keeps its last occurrence, a value that does not fit fails the row only if no later
+        /// occurrence of the field replaces it. Until then the row holds the column's default, which is never seen.
         template <typename Func>
         void keepConversionError(FieldInfo & info, Func && func)
         {
@@ -3341,7 +3336,7 @@ namespace
             }
             catch (...)
             {
-                if (getCurrentExceptionCode() != ErrorCodes::PROTOBUF_BAD_CAST)
+                if (!info.keeps_last_occurrence || getCurrentExceptionCode() != ErrorCodes::PROTOBUF_BAD_CAST)
                     throw;
                 info.pending_error = std::current_exception();
                 has_pending_errors = true;
