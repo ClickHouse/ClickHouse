@@ -286,6 +286,7 @@ namespace FailPoints
     extern const char rmt_mutate_pause_before_wait[];
     extern const char check_table_inject_retryable_zk_error[];
     extern const char check_table_inject_shutdown_abort[];
+    extern const char check_table_inject_no_keeper[];
 }
 
 namespace ErrorCodes
@@ -11539,6 +11540,16 @@ std::optional<CheckResult> StorageReplicatedMergeTree::checkDataNext(DataValidat
         fiu_do_on(FailPoints::check_table_inject_shutdown_abort, { aborted_by_shutdown = true; });
         if (aborted_by_shutdown)
             throw Exception(ErrorCodes::ABORTED, "Table shutdown was called");
+
+        /// A replica that started while Keeper was unavailable has no Keeper session. Without this
+        /// guard, part validation would fail with a non-retryable error that gets recorded as a
+        /// per-part check failure, causing `CHECK TABLE` to return 0 (false corruption alarm)
+        /// instead of failing the query. Throw `ABORTED` so the query fails and can be retried
+        /// once Keeper is back.
+        bool no_keeper = !tryGetZooKeeper();
+        fiu_do_on(FailPoints::check_table_inject_no_keeper, { no_keeper = true; });
+        if (no_keeper)
+            throw Exception(ErrorCodes::ABORTED, "Cannot check table without Keeper session");
 
         try
         {
