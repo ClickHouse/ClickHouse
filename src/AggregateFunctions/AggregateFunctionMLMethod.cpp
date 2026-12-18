@@ -2,14 +2,11 @@
 #include <AggregateFunctions/AggregateFunctionMLMethod.h>
 #include <AggregateFunctions/FactoryHelpers.h>
 #include <Columns/ColumnArray.h>
-#include <Columns/ColumnConst.h>
-#include <Columns/ColumnVector.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <Common/FieldVisitorConvertToNumber.h>
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
-#include <base/arithmeticOverflow.h>
 
 
 namespace DB
@@ -18,7 +15,6 @@ struct Settings;
 
 namespace ErrorCodes
 {
-    extern const int ARGUMENT_OUT_OF_BOUND;
     extern const int BAD_ARGUMENTS;
     extern const int INCORRECT_DATA;
     extern const int LOGICAL_ERROR;
@@ -104,56 +100,11 @@ namespace
             argument_types,
             parameters);
     }
-
-    /// Adds `weight * column[offset + row_num]` to `results[row_num]` for each row of `results`. Dispatches on the type of
-    /// the column once per block: the virtual `getFloat64` would be an indirect call for each value.
-    template <typename T, typename... Ts>
-    void addWeightedColumn(VectorWithMemoryTracking<Float64> & results, const IColumn & column, Float64 weight, size_t offset)
-    {
-        if (const auto * typed_column = typeid_cast<const ColumnVector<T> *>(&column))
-        {
-            const auto & data = typed_column->getData();
-            for (size_t row_num = 0; row_num < results.size(); ++row_num)
-                results[row_num] += weight * static_cast<Float64>(data[offset + row_num]);
-        }
-        else if constexpr (sizeof...(Ts) > 0)
-        {
-            addWeightedColumn<Ts...>(results, column, weight, offset);
-        }
-        else if (const auto * const_column = typeid_cast<const ColumnConst *>(&column))
-        {
-            const Float64 value = const_column->getFloat64(0);
-            for (Float64 & result : results)
-                result += weight * value;
-        }
-        else
-        {
-            for (size_t row_num = 0; row_num < results.size(); ++row_num)
-                results[row_num] += weight * column.getFloat64(offset + row_num);
-        }
-    }
-
-    void addWeightedColumnOfAnyType(VectorWithMemoryTracking<Float64> & results, const IColumn & column, Float64 weight, size_t offset)
-    {
-        addWeightedColumn<UInt8, UInt16, UInt32, UInt64, Int8, Int16, Int32, Int64, Float32, Float64>(results, column, weight, offset);
-    }
-
-    ALWAYS_INLINE void addWeightedColumn(VectorWithMemoryTracking<Float64> & results, const IColumn & column, Float64 weight, size_t offset)
-    {
-        /// With a nonconstant model column, `ColumnAggregateFunction::predictValues` predicts row by row, and one value
-        /// is cheaper to read with `getFloat64` (inline, without a call) than to dispatch on the type for.
-        if (results.size() == 1)
-            results[0] += weight * column.getFloat64(offset);
-        else
-            addWeightedColumnOfAnyType(results, column, weight, offset);
-    }
 }
 
 void registerAggregateFunctionMLMethod(AggregateFunctionFactory & factory);
 void registerAggregateFunctionMLMethod(AggregateFunctionFactory & factory)
 {
-    AggregateFunctionProperties properties = {.is_order_dependent = true};
-
     // stochasticLinearRegression documentation
     FunctionDocumentation::Description description_linear = R"(
 This function implements stochastic linear regression.
@@ -185,8 +136,6 @@ CREATE TABLE IF NOT EXISTS train_data
 ) ENGINE = Memory;
 
 INSERT INTO train_data VALUES (1, 1, 0), (2, 2, 0), (3, 3, 0), (4, 4, 0), (5, 5, 0), (6, 6, 0);
-
-DROP TABLE IF EXISTS your_model;
 
 CREATE TABLE your_model ENGINE = Memory AS SELECT
 stochasticLinearRegressionState(0.1, 0.0, 5, 'SGD')(target, x1, x2)
@@ -255,12 +204,8 @@ So in the example above the query will return a column with 3 values.
     {
         "Training a model",
         R"(
-DROP TABLE IF EXISTS train_data;
-
 CREATE TABLE train_data (target Float64, x1 Float64, x2 Float64) ENGINE = Memory;
 INSERT INTO train_data VALUES (1, 1, 0), (2, 2, 0), (3, 3, 0), (4, 4, 0), (5, 5, 0), (6, 6, 0);
-
-DROP TABLE IF EXISTS your_model;
 
 CREATE TABLE your_model
 ENGINE = Memory
@@ -275,20 +220,14 @@ SELECT count() FROM your_model
     {
         "Making predictions",
          R"(
-DROP TABLE IF EXISTS train_data;
-
 CREATE TABLE train_data (target Float64, x1 Float64, x2 Float64) ENGINE = Memory;
 INSERT INTO train_data VALUES (1, 1, 0), (2, 2, 0), (3, 3, 0), (4, 4, 0), (5, 5, 0), (6, 6, 0);
-
-DROP TABLE IF EXISTS your_model;
 
 CREATE TABLE your_model
 ENGINE = Memory
 AS SELECT
 stochasticLinearRegressionState(0.1, 0.0, 5, 'SGD')(target, x1, x2)
 AS state FROM train_data;
-
-DROP TABLE IF EXISTS test_data;
 
 CREATE TABLE test_data (x1 Float64, x2 Float64) ENGINE = Memory;
 INSERT INTO test_data VALUES (10, 0), (20, 0);
@@ -304,8 +243,6 @@ evalMLMethod(model, x1, x2) > 0 FROM test_data
     {
         "Getting model weights",
         R"(
-DROP TABLE IF EXISTS train_data;
-
 CREATE TABLE train_data (target Float64, x1 Float64, x2 Float64) ENGINE = Memory;
 INSERT INTO train_data VALUES (1, 1, 0), (2, 2, 0), (3, 3, 0), (4, 4, 0), (5, 5, 0), (6, 6, 0);
 
@@ -318,7 +255,7 @@ SELECT length(stochasticLinearRegression(0.01)(target, x1, x2)) FROM train_data
     FunctionDocumentation::Category category_linear = FunctionDocumentation::Category::MachineLearning;
     FunctionDocumentation documentation_linear = {description_linear, syntax_linear, arguments_linear, {}, returned_value_linear, examples_linear, introduced_in_linear, category_linear};
 
-    factory.registerFunction("stochasticLinearRegression", {createAggregateFunctionMLMethod<FuncLinearRegression>, documentation_linear, properties});
+    factory.registerFunction("stochasticLinearRegression", {createAggregateFunctionMLMethod<FuncLinearRegression>, documentation_linear, {}});
 
     // stochasticLogisticRegression documentation
     FunctionDocumentation::Description description_logistic = R"(
@@ -342,8 +279,6 @@ CREATE TABLE IF NOT EXISTS train_data
 ) ENGINE = Memory;
 
 INSERT INTO train_data VALUES (-1, 1, 1), (-1, 2, 1), (-1, 3, 2), (1, 8, 9), (1, 9, 8), (1, 10, 10);
-
-DROP TABLE IF EXISTS your_model;
 
 CREATE TABLE your_model ENGINE = Memory AS SELECT
 stochasticLogisticRegressionState(1.0, 1.0, 10, 'SGD')(target, x1, x2)
@@ -403,12 +338,8 @@ Then the result will be labels.
     {
         "Training a model",
         R"(
-DROP TABLE IF EXISTS train_data;
-
 CREATE TABLE train_data (target Float64, x1 Float64, x2 Float64) ENGINE = Memory;
 INSERT INTO train_data VALUES (-1, 1, 1), (-1, 2, 1), (-1, 3, 2), (1, 8, 9), (1, 9, 8), (1, 10, 10);
-
-DROP TABLE IF EXISTS your_model;
 
 CREATE TABLE your_model
 ENGINE = MergeTree
@@ -424,12 +355,8 @@ SELECT count() FROM your_model
     {
         "Making predictions",
         R"(
-DROP TABLE IF EXISTS train_data;
-
 CREATE TABLE train_data (target Float64, x1 Float64, x2 Float64) ENGINE = Memory;
 INSERT INTO train_data VALUES (-1, 1, 1), (-1, 2, 1), (-1, 3, 2), (1, 8, 9), (1, 9, 8), (1, 10, 10);
-
-DROP TABLE IF EXISTS your_model;
 
 CREATE TABLE your_model
 ENGINE = MergeTree
@@ -437,8 +364,6 @@ ORDER BY tuple()
 AS SELECT
 stochasticLogisticRegressionState(1.0, 1.0, 10, 'SGD')(target, x1, x2)
 AS state FROM train_data;
-
-DROP TABLE IF EXISTS test_data;
 
 CREATE TABLE test_data (x1 Float64, x2 Float64) ENGINE = Memory;
 INSERT INTO test_data VALUES (1, 1), (9, 9);
@@ -456,12 +381,8 @@ FROM test_data
     {
         "Classification with threshold",
         R"(
-DROP TABLE IF EXISTS train_data;
-
 CREATE TABLE train_data (target Float64, x1 Float64, x2 Float64) ENGINE = Memory;
 INSERT INTO train_data VALUES (-1, 1, 1), (-1, 2, 1), (-1, 3, 2), (1, 8, 9), (1, 9, 8), (1, 10, 10);
-
-DROP TABLE IF EXISTS your_model;
 
 CREATE TABLE your_model
 ENGINE = MergeTree
@@ -469,8 +390,6 @@ ORDER BY tuple()
 AS SELECT
 stochasticLogisticRegressionState(1.0, 1.0, 10, 'SGD')(target, x1, x2)
 AS state FROM train_data;
-
-DROP TABLE IF EXISTS test_data;
 
 CREATE TABLE test_data (x1 Float64, x2 Float64) ENGINE = Memory;
 INSERT INTO test_data VALUES (1, 1), (9, 9);
@@ -490,7 +409,7 @@ evalMLMethod(model, x1, x2) AS result FROM test_data)
     FunctionDocumentation::Category category_logistic = FunctionDocumentation::Category::MachineLearning;
     FunctionDocumentation documentation_logistic = {description_logistic, syntax_logistic, arguments_logistic, {}, returned_value_logistic, examples_logistic, introduced_in_logistic, category_logistic};
 
-    factory.registerFunction("stochasticLogisticRegression", {createAggregateFunctionMLMethod<FuncLogisticRegression>, documentation_logistic, properties});
+    factory.registerFunction("stochasticLogisticRegression", {createAggregateFunctionMLMethod<FuncLogisticRegression>, documentation_logistic, {}});
 }
 
 LinearModelData::LinearModelData(
@@ -555,9 +474,9 @@ void LinearModelData::returnWeights(IColumn & to) const
 void LinearModelData::read(ReadBuffer & buf, UInt64 expected_param_num)
 {
     readBinary(bias, buf);
-    readVectorBinary(weights, buf, expected_param_num);
+    readBinary(weights, buf);
     readBinary(iter_num, buf);
-    readVectorBinary(gradient_batch, buf, expected_param_num + 1);
+    readBinary(gradient_batch, buf);
     readBinary(batch_size, buf);
 
     if (weights.size() != expected_param_num)
@@ -598,14 +517,6 @@ void LinearModelData::merge(const DB::LinearModelData & rhs)
     updateState();
     /// can't update rhs state because it's constant
 
-    UInt64 merged_iter_num = 0;
-    if (common::addOverflow(iter_num, rhs.iter_num, merged_iter_num))
-        throw Exception(
-            ErrorCodes::ARGUMENT_OUT_OF_BOUND,
-            "Cannot merge states of a machine learning aggregate function: the number of iterations ({} + {}) does not fit into UInt64",
-            iter_num,
-            rhs.iter_num);
-
     /// squared mean is more stable (in sense of quality of prediction) when two states with quietly different number of learning steps are merged
     Float64 iter_num_double = static_cast<Float64>(iter_num);
     Float64 rhs_iter_num_double = static_cast<Float64>(rhs.iter_num);
@@ -617,7 +528,7 @@ void LinearModelData::merge(const DB::LinearModelData & rhs)
     }
     bias = bias * frac + rhs.bias * (1 - frac);
 
-    iter_num = merged_iter_num;
+    iter_num += rhs.iter_num;
     weights_updater->merge(*rhs.weights_updater, frac, 1 - frac);
 }
 
@@ -663,8 +574,8 @@ void Adam::write(WriteBuffer & buf) const
 
 void Adam::read(ReadBuffer & buf, UInt64 expected_size)
 {
-    readVectorBinary(average_gradient, buf, expected_size);
-    readVectorBinary(average_squared_gradient, buf, expected_size);
+    readBinary(average_gradient, buf);
+    readBinary(average_squared_gradient, buf);
     checkUpdaterVectorSize(average_gradient.size(), expected_size);
     checkUpdaterVectorSize(average_squared_gradient.size(), expected_size);
 
@@ -742,7 +653,7 @@ void Adam::addToBatch(
 
 void Nesterov::read(ReadBuffer & buf, UInt64 expected_size)
 {
-    readVectorBinary(accumulated_gradient, buf, expected_size);
+    readBinary(accumulated_gradient, buf);
     checkUpdaterVectorSize(accumulated_gradient.size(), expected_size);
 }
 
@@ -809,7 +720,7 @@ void Nesterov::addToBatch(
 
 void Momentum::read(ReadBuffer & buf, UInt64 expected_size)
 {
-    readVectorBinary(accumulated_gradient, buf, expected_size);
+    readBinary(accumulated_gradient, buf);
     checkUpdaterVectorSize(accumulated_gradient.size(), expected_size);
 }
 
@@ -903,7 +814,10 @@ void LogisticRegression::predict(
         if (!isNativeNumber(cur_col.type))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Prediction arguments must have numeric type");
 
-        addWeightedColumn(results, *cur_col.column, weights[i - 1], offset);
+        const auto & features_column = cur_col.column;
+
+        for (size_t row_num = 0; row_num < limit; ++row_num)
+            results[row_num] += weights[i - 1] * features_column->getFloat64(offset + row_num);
     }
 
     container.reserve(container.size() + limit);
@@ -978,7 +892,8 @@ void LinearRegression::predict(
         if (!features_column)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpectedly cannot dynamically cast features column {}", i);
 
-        addWeightedColumn(results, *features_column, weights[i - 1], offset);
+        for (size_t row_num = 0; row_num < limit; ++row_num)
+            results[row_num] += weights[i - 1] * features_column->getFloat64(row_num + offset);
     }
 
     container.reserve(container.size() + limit);

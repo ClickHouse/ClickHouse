@@ -26,7 +26,6 @@
 #include <queue>
 #include <cmath>
 #include <cstddef>
-#include <base/sanitizer_defs.h>
 
 
 namespace DB
@@ -104,10 +103,10 @@ private:
 
         void pop_back() { --size; } /// NOLINT
         T * begin() { return data_ptr; }
-        [[nodiscard]] T * end() const { return data_ptr + size; }
-        [[nodiscard]] bool empty() const { return size == 0; }
+        T * end() const { return data_ptr + size; }
+        bool empty() const { return size == 0; }
         T & front() { return *data_ptr; }
-        [[nodiscard]] const T & front() const { return *data_ptr; }
+        const T & front() const { return *data_ptr; }
 
         using value_type = T;
         using reference = T&;
@@ -118,7 +117,6 @@ private:
     /**
      * Repeatedly fuse most close values until max_bins bins left
      */
-    NO_SANITIZE_UNSIGNED_OVERFLOW
     void compress(UInt32 max_bins)
     {
         auto cmp = [](const WeightedValue & a, const WeightedValue & b){ return a.mean < b.mean; };
@@ -342,15 +340,15 @@ public:
     {
     }
 
-    [[nodiscard]] size_t sizeOfData() const override
+    size_t sizeOfData() const override
     {
         return Data::structSize(max_bins);
     }
     static DataTypePtr createResultType()
     {
         DataTypes types;
-        auto mean = make_intrusive<DataTypeNumber<Data::Mean>>();
-        auto weight = make_intrusive<DataTypeNumber<Data::Weight>>();
+        auto mean = std::make_shared<DataTypeNumber<Data::Mean>>();
+        auto weight = std::make_shared<DataTypeNumber<Data::Weight>>();
 
         // lower bound
         types.emplace_back(mean);
@@ -359,11 +357,11 @@ public:
         // weight
         types.emplace_back(weight);
 
-        auto tuple = make_intrusive<DataTypeTuple>(types);
-        return make_intrusive<DataTypeArray>(tuple);
+        auto tuple = std::make_shared<DataTypeTuple>(types);
+        return std::make_shared<DataTypeArray>(tuple);
     }
 
-    [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
+    bool allocatesMemoryInArena() const override { return false; }
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena *) const override
     {
@@ -402,7 +400,7 @@ public:
         offsets_to.push_back(to_tuple.size());
     }
 
-    [[nodiscard]] String getName() const override { return "histogram"; }
+    String getName() const override { return "histogram"; }
 };
 
 
@@ -438,7 +436,7 @@ AggregateFunctionPtr createAggregateFunctionHistogram(const std::string & name, 
 void registerAggregateFunctionHistogram(AggregateFunctionFactory & factory);
 void registerAggregateFunctionHistogram(AggregateFunctionFactory & factory)
 {
-    factory.registerFunction("histogram", {createAggregateFunctionHistogram, {.description = R"DOC(Calculates an adaptive histogram with up to the specified number of bins over the input values, returning an array of (lower, upper, height) tuples.)DOC", .category = FunctionDocumentation::Category::AggregateFunction}, {.variant_arguments_conversion = VariantArgumentsConversion::All}});
+    factory.registerFunction("histogram", {createAggregateFunctionHistogram, {.description = R"DOC(Calculates an adaptive histogram with up to the specified number of bins over the input values, returning an array of (lower, upper, height) tuples.)DOC", .category = FunctionDocumentation::Category::AggregateFunction}});
 }
 
 }

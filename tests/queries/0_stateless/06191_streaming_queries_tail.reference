@@ -1,4 +1,0 @@
-0
-new
-SELECT * FROM t STREAM UNORDERED TAIL
-Syntax error

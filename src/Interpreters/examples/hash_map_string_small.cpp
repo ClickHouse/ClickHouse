@@ -13,7 +13,6 @@
 //#define DBMS_HASH_MAP_COUNT_COLLISIONS
 #define DBMS_HASH_MAP_DEBUG_RESIZES
 
-#include <base/simd.h>
 #include <base/types.h>
 #include <IO/ReadBufferFromFile.h>
 #include <IO/ReadHelpers.h>
@@ -35,9 +34,9 @@ struct SmallStringView
         char data_small[12];
     };
 
-    [[nodiscard]] bool isSmall() const { return size <= 12; }
+    bool isSmall() const { return size <= 12; }
 
-    [[nodiscard]] const char * data() const
+    const char * data() const
     {
         return isSmall() ? data_small : data_big;
     }
@@ -56,7 +55,7 @@ struct SmallStringView
     [[maybe_unused]] explicit SmallStringView(const std::string & s) : SmallStringView(s.data(), s.size()) {}
     SmallStringView() = default; // NOLINT(hicpp-member-init)
 
-    [[nodiscard]] [[maybe_unused]] std::string toString() const { return std::string(data(), size); }
+    [[maybe_unused]] std::string toString() const { return std::string(data(), size); }
 };
 
 
@@ -68,7 +67,7 @@ inline bool operator==(SmallStringView lhs, SmallStringView rhs)
     if (lhs.size == 0)
         return true;
 
-#if defined(__SSE2__) || CH_SIMD_ARM
+#if defined(__SSE2__) || (defined(__aarch64__) && defined(__ARM_NEON))
     return memequalWide(lhs.data(), rhs.data(), lhs.size);
 #else
     return 0 == memcmp(lhs.data(), rhs.data(), lhs.size);

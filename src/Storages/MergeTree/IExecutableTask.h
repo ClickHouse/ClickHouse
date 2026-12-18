@@ -34,20 +34,13 @@ public:
     /// ReplicatedMergeMutateTaskBase::executeStep()), but the exception should
     /// be throw, since there are some sanity assertions based on the
     /// std::uncaught_exceptions() (i.e. WriteBuffer::~WriteBuffer())
-    [[nodiscard]] virtual bool printExecutionException() const { return true; }
-
-    /// The executor of a background pool has more tasks than threads, so a task waits in the queue of the pool for a
-    /// free thread: after it is scheduled, and after every step but the last one. The executor calls this method
-    /// with `true` when it puts the task into the queue and with `false` when a thread takes the task from there to
-    /// execute its next step. A merge or a mutation passes it on to its element of `system.merges`, where the wait
-    /// is shown. It is called under the mutex of the executor, where memory allocations are denied.
-    virtual void setWaitingForPoolSlot(bool /*waiting*/) noexcept {}
+    virtual bool printExecutionException() const { return true; }
 
     virtual void onCompleted() = 0;
     virtual void cancel() noexcept = 0;
-    [[nodiscard]] virtual StorageID getStorageID() const = 0;
-    [[nodiscard]] virtual String getQueryId() const = 0;
-    [[nodiscard]] virtual Priority getPriority() const = 0;
+    virtual StorageID getStorageID() const = 0;
+    virtual String getQueryId() const = 0;
+    virtual Priority getPriority() const = 0;
     virtual ~IExecutableTask() = default;
 };
 
