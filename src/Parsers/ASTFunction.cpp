@@ -1315,6 +1315,14 @@ void ASTFunction::formatImplWithoutAlias(WriteBuffer & ostr, const FormatSetting
                         /// All other arguments should also be hidden.
                         for (size_t j = i + 1; j < size; ++j)
                             record_hidden(*arguments->children[j]);
+                        /// A message can show the hidden arguments together, like `'a', 'b'`.
+                        if (settings.hidden_secrets && i + 1 < size)
+                        {
+                            String hidden_arguments = argument->formatWithSecretsOneLine();
+                            for (size_t j = i + 1; j < size; ++j)
+                                hidden_arguments += ", " + arguments->children[j]->formatWithSecretsOneLine();
+                            settings.hidden_secrets->addText(hidden_arguments);
+                        }
                         break;
                     }
                     continue;

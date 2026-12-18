@@ -24,6 +24,8 @@ public:
     void add(std::string_view original, std::string_view masked);
     /// A part of the query that is shown as `masked`, which can hide it whole.
     void add(const IAST & original, std::string_view masked);
+    /// A text of the query that is hidden whole, as it is written.
+    void addText(std::string_view text) { addValue(text); }
 
     Strings extractValues() &&;
 

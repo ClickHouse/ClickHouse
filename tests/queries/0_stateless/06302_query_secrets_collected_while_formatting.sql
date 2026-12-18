@@ -34,6 +34,10 @@ SELECT encrypt('aes-128-ecb', (SELECT 'data' SETTINGS max_threads = 'K06302_SETT
 SELECT encrypt('aes-128-ecb', (SELECT COLUMNS('K06302_REGEX_13[') FROM numbers(1)), '0123456789abcdef'); -- { serverError CANNOT_COMPILE_REGEXP }
 SELECT encrypt('aes-128-ecb', (SELECT 'x' SETTINGS max_threads = -12345678), '0123456789abcdef'); -- { serverError CANNOT_CONVERT_TYPE }
 SELECT encrypt('aes-128-ecb', (SELECT 1 FROM K06302_DATABASE_14.K06302_TABLE_14), '0123456789abcdef'); -- { serverError UNKNOWN_DATABASE }
+-- A hidden value that the message shows escaped, after a word.
+SELECT encrypt('aes-128-ecb', '\tK06302_LEADING_TAB_15', '0123456789abcdef'), throwIf(1, concat('echo x', char(92), 'tK06302_LEADING_', 'TAB_15')); -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
+-- Hidden arguments that the message shows together, with a short one.
+SELECT encrypt('aes-128-ecb', 'AA16', '0123456789abcdef'), throwIf(1, concat('echo ', char(39), 'AA', '16', char(39), ', ', char(39), '01234567', '89abcdef', char(39))); -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
 
 SYSTEM FLUSH LOGS query_log;
 
