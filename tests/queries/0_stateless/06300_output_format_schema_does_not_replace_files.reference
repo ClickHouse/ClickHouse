@@ -1,0 +1,31 @@
+-- the first export creates the file, a re-run with the same schema uses it
+050807108407
+050807108407
+-- the other user has no access to the table and no FILE grant
+ACCESS_DENIED
+ACCESS_DENIED
+-- another schema under the same name is refused, the file is not changed
+FILE_ALREADY_EXISTS
+unchanged
+-- the first user's export with the file as a named schema
+050807108407
+-- a new name is created
+0408161021
+1
+-- the schema cache directory is refused
+BAD_ARGUMENTS
+BAD_ARGUMENTS
+not created
+-- one query that builds the schema for each file
+5
+-- concurrent creations of one name: one wins, the file is complete
+1
+winner
+-- CapnProto
+000000000500000000000000000002000800000001000000000000000100000007000000000000008403000000000000
+000000000500000000000000000002000800000001000000000000000100000007000000000000008403000000000000
+unchanged
+FILE_ALREADY_EXISTS
+unchanged
+-- clickhouse-local writes its own file and replaces it
+1
