@@ -37,7 +37,7 @@ BuildRuntimeFilterTransform::BuildRuntimeFilterTransform(
     /// Convert the key as the join does, see `predicateOperandsToCommonType`.
     if (!filter_column_target_type->equals(*filter_column_original_type))
         cast_to_target_type = createInternalCast(
-            filter_column, filter_column_target_type, CastType::nonAccurate, {}, nullptr, /* fixed_string_to_string_strip_trailing_zeros_override= */ true);
+            filter_column, filter_column_target_type, CastType::nonAccurate, {}, nullptr, InternalCastSettings{.fixed_string_to_string_strip_trailing_zeros = true});
 
     const auto & geometry = build_options_.geometry;
     const RuntimeFilterConfig runtime_filter_config{geometry.pass_ratio_threshold_for_disabling, geometry.blocks_to_skip_before_reenabling};

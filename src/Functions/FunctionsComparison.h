@@ -1230,7 +1230,7 @@ inline ColumnPtr castToCompareAtType(const ColumnWithTypeAndName & argument, con
         argument,
         {DataTypeString().createColumnConst(argument.column->size(), common_type->getName()), make_intrusive<DataTypeString>(), ""}};
     auto cast = createInternalCast(argument, common_type, CastType::nonAccurate, {}, nullptr,
-        /*fixed_string_to_string_strip_trailing_zeros_override=*/ false);
+        InternalCastSettings{.fixed_string_to_string_strip_trailing_zeros = false});
     return cast->execute(arguments, common_type, argument.column->size(), /*dry_run=*/ false);
 }
 

@@ -392,7 +392,8 @@ public:
         converted_columns_holder.reserve(instructions.capacity());
 
         const DataTypePtr & return_type = result_type;
-        CastColumnToType cast_to_return_type(return_type, cast_fixed_string_to_string_strip_trailing_zeros);
+        CastColumnToType cast_to_return_type(
+            return_type, InternalCastSettings{.fixed_string_to_string_strip_trailing_zeros = cast_fixed_string_to_string_strip_trailing_zeros});
 
         for (size_t i = 0; i < arguments.size(); i += 2)
         {

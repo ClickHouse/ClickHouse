@@ -114,8 +114,7 @@ using FunctionConvertSettingsPtr = std::shared_ptr<const FunctionConvertSettings
 FunctionConvertSettingsPtr createFunctionConvertSettings(
     const ContextPtr & context,
     FormatSettings::DateTimeOverflowBehavior date_time_overflow_behavior,
-    std::optional<bool> fixed_string_to_string_strip_trailing_zeros_override,
-    TupleElementsMatching tuple_elements_matching = TupleElementsMatching::Default);
+    const InternalCastSettings & internal_settings = {});
 
 FunctionBasePtr createFunctionBaseCast(
     const FunctionConvertSettingsPtr & settings,
@@ -267,8 +266,7 @@ public:
         CastType cast_type,
         std::optional<CastDiagnostic> diagnostic,
         ContextPtr context_,
-        std::optional<bool> fixed_string_to_string_strip_trailing_zeros_override,
-        TupleElementsMatching tuple_elements_matching,
+        const InternalCastSettings & internal_settings,
         bool nulls_from_source_only)
     {
         if (cast_type == CastType::accurateOrNull && !canContainNull(*to))
@@ -282,11 +280,7 @@ public:
         arguments.emplace_back().type = make_intrusive<DataTypeString>();
 
         return createFunctionBaseCast(
-            createFunctionConvertSettings(
-                context_,
-                FormatSettings::DateTimeOverflowBehavior::Saturate,
-                fixed_string_to_string_strip_trailing_zeros_override,
-                tuple_elements_matching),
+            createFunctionConvertSettings(context_, FormatSettings::DateTimeOverflowBehavior::Saturate, internal_settings),
             getNameImpl(cast_type, true), arguments, to, diagnostic, cast_type, nulls_from_source_only);
     }
 
@@ -376,19 +370,11 @@ FunctionBasePtr createInternalCast(
     CastType cast_type,
     std::optional<CastDiagnostic> diagnostic,
     ContextPtr context,
-    std::optional<bool> fixed_string_to_string_strip_trailing_zeros_override,
-    TupleElementsMatching tuple_elements_matching,
+    const InternalCastSettings & internal_settings,
     bool nulls_from_source_only)
 {
     return CastOverloadResolverImpl::createInternalCast(
-        std::move(from),
-        std::move(to),
-        cast_type,
-        std::move(diagnostic),
-        context,
-        fixed_string_to_string_strip_trailing_zeros_override,
-        tuple_elements_matching,
-        nulls_from_source_only);
+        std::move(from), std::move(to), cast_type, std::move(diagnostic), context, internal_settings, nulls_from_source_only);
 }
 
 REGISTER_FUNCTION(CastOverloadResolvers)

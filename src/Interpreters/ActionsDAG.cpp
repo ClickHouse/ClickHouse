@@ -983,7 +983,7 @@ static const ActionsDAG::Node & addCastImpl(
         cast_kind,
         {},
         context,
-        fixed_string_to_string_strip_trailing_zeros);
+        InternalCastSettings{.fixed_string_to_string_strip_trailing_zeros = fixed_string_to_string_strip_trailing_zeros});
 
     return dag.addFunction(func_base_cast, std::move(children), result_name);
 }
@@ -3119,8 +3119,7 @@ ActionsDAG ActionsDAG::makeConvertingActions(
                 CastType::nonAccurate,
                 std::move(diagnostic),
                 context,
-                fixed_string_to_string_strip_trailing_zeros,
-                TupleElementsMatching::Default,
+                InternalCastSettings{.fixed_string_to_string_strip_trailing_zeros = fixed_string_to_string_strip_trailing_zeros},
                 nulls_from_source_only && (*nulls_from_source_only)[result_col_num]);
 
             NodeRawConstPtrs children = { left_arg, right_arg };
