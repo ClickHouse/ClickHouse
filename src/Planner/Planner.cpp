@@ -553,7 +553,9 @@ static bool tryAddReadFromQueryResultCacheStep(
     const Settings & settings,
     const Settings & settings_for_key,
     const QueryResultCachePtr & query_result_cache,
-    const QueryResultCacheOnDiskPtr & query_result_cache_on_disk)
+    const QueryResultCacheOnDiskPtr & query_result_cache_on_disk,
+    const SelectQueryOptions & options,
+    std::shared_ptr<QueryResultCache::InsertToken> & insert_token)
 {
     const bool reads_from_memory = settings[Setting::enable_reads_from_query_cache];
     const bool reads_from_disk = query_result_cache_on_disk && query_result_cache_on_disk->readsEnabled();
@@ -562,25 +564,40 @@ static bool tryAddReadFromQueryResultCacheStep(
 
     QueryResultCache::Key key(ast, query_context->getCurrentDatabase(), settings_for_key, query_context->getCurrentQueryId(), query_context->getUserID(), query_context->getCurrentRoles(), /* is_subquery = */ true);
 
+    /// Reuse the same key and account for just the final outcome, including a hit after waiting.
     std::optional<QueryResultCacheReader> reader;
-    if (reads_from_memory)
+    auto probe = [&]
     {
-        reader.emplace(query_result_cache->createReader(key));
-        if (!reader->hasCacheEntryForKey())
-            reader.reset();
-    }
-    if (!reader && reads_from_disk)
-    {
-        reader.emplace(query_result_cache_on_disk->createReader(key));
-        if (!reader->hasCacheEntryForKey())
-            reader.reset();
-    }
-
-    QueryResultCacheReader::recordProbeResult(reader.has_value());
-
-    if (!reader)
+        if (reads_from_memory)
+        {
+            reader.emplace(query_result_cache->createReader(key));
+            if (reader->hasCacheEntryForKey(/* update_profile_events = */ false))
+                return true;
+        }
+        if (reads_from_disk)
+        {
+            reader.emplace(query_result_cache_on_disk->createReader(key));
+            if (reader->hasCacheEntryForKey(/* update_profile_events = */ false))
+                return true;
+        }
         return false;
+    };
 
+    if (!probe())
+    {
+        if (options.only_analyze || options.is_explain
+            || !query_result_cache->waitForInsert(key, ast, query_context, query_result_cache_on_disk, insert_token)
+            || !probe())
+        {
+            QueryResultCacheReader::recordMiss(reads_from_disk);
+            return false;
+        }
+        if (insert_token)
+            insert_token->finish(true);
+    }
+
+    (void)reader->hasCacheEntryForKey();
+    QueryResultCacheReader::recordProbeResult(true);
     addReadFromQueryResultCacheStep(query_plan, reader->getSource(), reader->getSourceTotals(), reader->getSourceExtremes());
     return true;
 }
@@ -598,7 +615,8 @@ static void addStreamInQueryResultCacheStepIfNeeded(
     const Settings & settings_for_key,
     const QueryResultCachePtr & query_result_cache,
     const QueryResultCacheOnDiskPtr & query_result_cache_on_disk,
-    bool skip_context_check)
+    bool skip_context_check,
+    std::shared_ptr<QueryResultCache::InsertToken> insert_token)
 {
     if (!checkCanWriteQueryResultCache(ast, query_context, query_result_cache_on_disk, skip_context_check))
         return;
@@ -639,6 +657,7 @@ static void addStreamInQueryResultCacheStepIfNeeded(
                         settings[Setting::query_cache_max_entries],
                         write_to_memory_cache,
                         write_to_on_disk_cache));
+    query_result_cache_writer->setInsertToken(std::move(insert_token));
 
     auto stream_into_query_result_cache_step = std::make_unique<StreamInQueryResultCacheStep>(query_plan.getRootNode()->step->getOutputHeader(), query_result_cache_writer);
     query_plan.addStep(std::move(stream_into_query_result_cache_step));
@@ -816,6 +835,7 @@ void Planner::buildPlanForUnionNode()
     ASTPtr ast;
     std::optional<Settings> settings_copy;
     QueryResultCacheOnDiskPtr query_result_cache_on_disk;
+    std::shared_ptr<QueryResultCache::InsertToken> insert_token;
     if (should_cache)
     {
         ast = query_tree->toAST({.qualify_indentifiers_with_database = false});
@@ -825,7 +845,9 @@ void Planner::buildPlanForUnionNode()
         query_result_cache_on_disk = QueryResultCacheOnDisk::getFromSettings(settings);
 
         if (shouldReadFromQueryCacheForSubquery(settings, select_query_options, query_context)
-            && tryAddReadFromQueryResultCacheStep(query_plan, ast, query_context, settings, *settings_copy, query_result_cache, query_result_cache_on_disk))
+            && tryAddReadFromQueryResultCacheStep(
+                query_plan, ast, query_context, settings, *settings_copy, query_result_cache, query_result_cache_on_disk,
+                select_query_options, insert_token))
             return;
     }
 
@@ -983,7 +1005,7 @@ void Planner::buildPlanForUnionNode()
     if (should_cache)
         addStreamInQueryResultCacheStepIfNeeded(
             query_plan, ast, query_context, settings, *settings_copy, query_result_cache, query_result_cache_on_disk,
-            /* skip_context_check = */ !can_use_query_result_cache);
+            /* skip_context_check = */ !can_use_query_result_cache, std::move(insert_token));
 }
 
 void Planner::buildPlanForQueryNode()
@@ -1035,12 +1057,15 @@ void Planner::buildPlanForQueryNode()
 
     /// The query result cache on disk (backed by a preconfigured filesystem cache), see setting `query_cache_on_disk_cache_name`.
     QueryResultCacheOnDiskPtr query_result_cache_on_disk;
+    std::shared_ptr<QueryResultCache::InsertToken> insert_token;
     if (should_cache)
         query_result_cache_on_disk = QueryResultCacheOnDisk::getFromSettings(settings);
 
     /// If it is a non-internal SELECT, and passive (read) use of the query cache is enabled, and the cache knows the query, then add a ReadFromQueryResultCacheStep instead of building the rest of the plan.
     if (should_cache && shouldReadFromQueryCacheForSubquery(settings, select_query_options, query_context)
-        && tryAddReadFromQueryResultCacheStep(query_plan, ast, query_context, settings, *settings_copy, query_result_cache, query_result_cache_on_disk))
+        && tryAddReadFromQueryResultCacheStep(
+            query_plan, ast, query_context, settings, *settings_copy, query_result_cache, query_result_cache_on_disk,
+            select_query_options, insert_token))
         return;
 
     StorageLimitsList current_storage_limits = storage_limits;
@@ -1721,7 +1746,7 @@ void Planner::buildPlanForQueryNode()
     if (should_cache)
         addStreamInQueryResultCacheStepIfNeeded(
             query_plan, ast, query_context, settings, *settings_copy, query_result_cache, query_result_cache_on_disk,
-            /* skip_context_check = */ !can_use_query_result_cache);
+            /* skip_context_check = */ !can_use_query_result_cache, std::move(insert_token));
 
     query_node_to_plan_step_mapping[&query_node] = query_plan.getRootNode();
 }

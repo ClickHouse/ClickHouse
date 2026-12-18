@@ -7755,7 +7755,8 @@ Possible values:
 - Positive integer >= 0.
 )", 0) \
     DECLARE(Seconds, query_cache_herd_wait_timeout, 300, R"(
-Maximum time in seconds to wait for another execution of the same top-level `SELECT` to populate the [query cache](/concepts/features/performance/caches/query-cache).
+Maximum time in seconds to wait for another execution of the same `SELECT` or cacheable subquery to populate the [query cache](/concepts/features/performance/caches/query-cache).
+Different outer queries can share a cached subquery. To avoid circular waits, a query already computing a cached subquery does not wait for another one.
 A query that reaches this timeout executes independently. The timeout includes retries after failed executions and is capped at one year.
 Set to `0` to disable waiting. Queries with a minimum run count or duration for caching do not wait.
 )", 0, \

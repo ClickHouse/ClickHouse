@@ -272,6 +272,11 @@ public:
         return client_info;
     }
 
+    IAST::QueryKind getQueryKind() const
+    {
+        return query_kind;
+    }
+
     ProgressValues getProgressIn() const
     {
         return progress_in.getValues();
