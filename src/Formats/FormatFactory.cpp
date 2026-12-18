@@ -29,9 +29,12 @@
 #include <Core/Defines.h>
 #include <Core/FormatFactorySettings.h>
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeNullable.h>
 
 #include <boost/algorithm/string/case_conv.hpp>
+#include <algorithm>
 #include <set>
+#include <unordered_set>
 
 namespace DB
 {
@@ -70,6 +73,40 @@ namespace ErrorCodes
     extern const int FORMAT_IS_NOT_SUITABLE_FOR_INPUT;
     extern const int FORMAT_IS_NOT_SUITABLE_FOR_OUTPUT;
     extern const int BAD_ARGUMENTS;
+    extern const int NOT_IMPLEMENTED;
+}
+
+namespace
+{
+
+/// The formats that support the experimental type `Nullable(Array)` so far: those that read and write it through the
+/// serialization of the type. Any other format throws on a column of a type that holds one, rather than guess what its
+/// own conversion makes of a `NULL` array.
+bool formatSupportsNullableArray(const String & name)
+{
+    static const std::unordered_set<std::string_view> supported_formats{
+        "native", "rowbinary", "rowbinarywithnames", "rowbinarywithnamesandtypes", "rowbinarywithdefaults",
+        "values", "vertical", "null", "ndjson",
+    };
+    static constexpr std::string_view supported_families[]{"tabseparated", "tsv", "csv", "json", "pretty"};
+
+    const String lower_case_name = boost::to_lower_copy(name);
+    if (supported_formats.contains(lower_case_name))
+        return true;
+    return std::ranges::any_of(supported_families, [&](std::string_view family) { return lower_case_name.starts_with(family); });
+}
+
+void checkFormatSupportsNullableArray(const String & name, const Block & header)
+{
+    for (const auto & column : header)
+    {
+        if (column.type && hasNullableArray(*column.type) && !formatSupportsNullableArray(name))
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Format {} doesn't support the experimental type Nullable(Array) yet, but column {} has type {}",
+                name, column.name, column.type->getName());
+    }
+}
+
 }
 
 bool FormatFactory::exists(const String & name) const
@@ -626,6 +663,8 @@ InputFormatPtr FormatFactory::getInputImpl(
     if (!creators.input_creator && !creators.random_access_input_creator && !creators.random_access_input_creator_with_metadata)
         throw Exception(ErrorCodes::FORMAT_IS_NOT_SUITABLE_FOR_INPUT, "Format {} is not suitable for input", name);
 
+    checkFormatSupportsNullableArray(name, sample);
+
     /// Some formats use this thread pool. Lazily initialize it.
     /// This doesn't affect server and clickhouse-local, they initialize threads pools on startup.
     getFormatParsingThreadPool().initializeWithDefaultSettingsIfNotInitialized();
@@ -924,6 +963,8 @@ OutputFormatPtr FormatFactory::getOutputFormatParallelIfPossible(
     if (!output_getter)
         throw Exception(ErrorCodes::FORMAT_IS_NOT_SUITABLE_FOR_OUTPUT, "Format {} is not suitable for output", name);
 
+    checkFormatSupportsNullableArray(name, sample);
+
     auto format_settings = _format_settings ? *_format_settings : getFormatSettings(context);
     const Settings & settings = context->getSettingsRef();
 
@@ -960,6 +1001,8 @@ OutputFormatPtr FormatFactory::getOutputFormat(
     const auto & output_getter = getCreators(name).output_creator;
     if (!output_getter)
         throw Exception(ErrorCodes::FORMAT_IS_NOT_SUITABLE_FOR_OUTPUT, "Format {} is not suitable for output", name);
+
+    checkFormatSupportsNullableArray(name, sample);
 
     if (context->hasQueryContext() && context->getSettingsRef()[Setting::log_queries])
         context->getQueryContext()->addQueryFactoriesInfo(Context::QueryLogFactories::Format, name);

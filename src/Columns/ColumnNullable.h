@@ -44,6 +44,10 @@ class ColumnNullable final : public COWHelper<IColumnHelper<ColumnNullable>, Col
 private:
     friend class COWHelper<IColumnHelper<ColumnNullable>, ColumnNullable>;
 
+    /// Admits a nested `ColumnArray`; reachable only through `createAllowingArray`.
+    struct AllowArrayTag {};
+    ColumnNullable(MutableColumnPtr && nested_column_, MutableColumnPtr && null_map_, AllowArrayTag);
+
     /// `null_map_` can be nullptr, which means the column has no NULLs.
     ColumnNullable(MutableColumnPtr && nested_column_, MutableColumnPtr && null_map_);
     /// Creates a column without NULLs and without a null map.
@@ -88,6 +92,25 @@ public:
     template <typename ... Args>
     requires (IsMutableColumns<Args ...>::value)
     static MutablePtr create(Args &&... args) { return Base::create(std::forward<Args>(args)...); }
+
+    /// The column-side counterpart of `makeNullableAllowingArray`, and the only way to put a `ColumnArray`
+    /// inside a `ColumnNullable`: `create` keeps rejecting one, so that no code path can produce a
+    /// `Nullable(Array(...))` column for a declared `Array(...)` type by accident. Use it where the type of
+    /// the result is a `Nullable(Array)` built through `makeNullableAllowingArray`, or to rebuild an
+    /// existing `Nullable(Array)` column from its parts. `null_map_` can be nullptr, as for `create`.
+    static MutablePtr createAllowingArray(MutableColumnPtr && nested_column_, MutableColumnPtr && null_map_ = nullptr)
+    {
+        return Base::create(std::move(nested_column_), std::move(null_map_), AllowArrayTag{});
+    }
+
+    /// The nested column and the null map may be shared, as for the corresponding `create`.
+    static Ptr createAllowingArray(const ColumnPtr & nested_column_, const ColumnPtr & null_map_ = nullptr)
+    {
+        MutableColumnPtr null_map;
+        if (null_map_)
+            null_map = const_cast<IColumn *>(null_map_.get())->getPtr();
+        return createAllowingArray(const_cast<IColumn *>(nested_column_.get())->getPtr(), std::move(null_map));
+    }
 
     const char * getFamilyName() const override { return "Nullable"; }
     std::string getName() const override { return "Nullable(" + nested_column->getName() + ")"; }
@@ -397,6 +420,8 @@ private:
 };
 
 ColumnPtr makeNullable(const ColumnPtr & column);
+/// Same as `makeNullable`, but also wraps a `ColumnArray`, through `ColumnNullable::createAllowingArray`.
+ColumnPtr makeNullableAllowingArray(const ColumnPtr & column);
 ColumnPtr makeNullableSafe(const ColumnPtr & column);
 ColumnConstPtr makeNullableSafe(const ColumnConstPtr & column);
 ColumnPtr makeNullableOrLowCardinalityNullable(const ColumnPtr & column);

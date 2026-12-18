@@ -40,6 +40,7 @@
 #include <Common/JSONParsers/SimdJSONParser.h>
 #include <Common/JSONParsers/RapidJSONParser.h>
 #include <Functions/FunctionHelpers.h>
+#include <Functions/checkNullableArraySupport.h>
 #include <Common/FunctionDocumentation.h>
 
 #include <Interpreters/Context.h>
@@ -924,6 +925,8 @@ public:
             = Impl<DummyJSONParser>::getReturnType(Name::name, createBlockWithNestedColumns(arguments_without_low_cardinality));
         NullPresence null_presence = getNullPresense(arguments_without_low_cardinality);
         DataTypePtr return_type = wrapReturnType(arguments_without_low_cardinality, json_return_type, null_presence);
+        /// This resolver overrides `build`, so it runs the check that `IFunctionOverloadResolver::build` runs for others.
+        checkNullableArraySupport(getName(), arguments, return_type);
 
         DataTypes argument_types;
         argument_types.reserve(arguments.size());

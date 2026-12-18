@@ -1,0 +1,9 @@
+-- Engines other than Memory
+-- Functions
+-- JOIN on the column compares it
+-- ARRAY JOIN needs an array
+-- Aggregate functions
+-- Functions that take a type by name
+-- Formats other than Native, RowBinary and the text formats
+-- Query parameters
+-- Schema inference

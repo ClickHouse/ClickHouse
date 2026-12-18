@@ -13,6 +13,7 @@
 
 #include <Core/Settings.h>
 #include <Interpreters/InterpreterAlterQuery.h>
+#include <Parsers/ASTDictionaryAttributeDeclaration.h>
 #include <Parsers/ASTOrderByElement.h>
 #include <Interpreters/MergeTreeTransaction/VersionMetadata.h>
 #include <Parsers/ASTPartition.h>
@@ -150,6 +151,7 @@ namespace Setting
 {
     extern const SettingsUInt64 max_expanded_ast_elements;
     extern const SettingsBool enable_xgboost;
+    extern const SettingsBool allow_experimental_nullable_array_type;
     extern const SettingsBool enable_database_materialized_postgresql;
     extern const SettingsBool enable_full_text_index;
     extern const SettingsBool enable_subcolumn_codecs;
@@ -213,6 +215,7 @@ namespace FailPoints
 
 namespace ErrorCodes
 {
+    extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int TABLE_ALREADY_EXISTS;
     extern const int UNKNOWN_TABLE;
     extern const int DICTIONARY_ALREADY_EXISTS;
@@ -1829,6 +1832,27 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
         NormalizeAndEvaluateConstantsVisitor visitor(visitor_data);
         visitor.visit(create.dictionary->source->ptr());
 
+        /// The attributes of a dictionary are not validated like the columns of a table, but a query may not introduce
+        /// the experimental `Nullable(Array)` without its setting there either: the error is the one the type name got
+        /// before the type existed. With the setting, the dictionary rejects the type itself.
+        if (isFreshDefinition(mode) && create.dictionary_attributes_list
+            && !getContext()->getSettingsRef()[Setting::allow_experimental_nullable_array_type])
+        {
+            for (const auto & child : create.dictionary_attributes_list->children)
+            {
+                const auto * attribute = child->as<ASTDictionaryAttributeDeclaration>();
+                if (!attribute || !attribute->type)
+                    continue;
+                const auto type = DataTypeFactory::instance().get(attribute->type);
+                if (hasNullableArray(*type))
+                    throw Exception(
+                        ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+                        "Cannot create dictionary attribute with type '{}' because Nullable(Array) type is experimental. "
+                        "Set setting allow_experimental_nullable_array_type = 1 in order to allow it",
+                        type->getName());
+            }
+        }
+
         return {};
     }
     else if (!create.storage || !create.storage->engine)
@@ -3401,6 +3425,19 @@ void checkForUnsupportedColumns(
             if (hasQuantizedCodec(*column.type) && !storage.supportsQuantizedCodec())
                 throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Engine {} doesn't support the Quantized codec of column {}",
                     storage.getName(), backQuote(column.name));
+        }
+    }
+
+    /// Unlike the checks above, this one is not skipped for temporary tables, views and dictionaries: their engine
+    /// decides too. A replayed definition can only hold such a column if its engine accepted it.
+    if (!isReplayedTableDefinition(mode, create, context) && !storage.supportsNullableArray())
+    {
+        for (const auto & column : metadata_snapshot->getColumns().getAll())
+        {
+            if (hasNullableArray(*column.type))
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                    "Engine {} doesn't support the experimental type Nullable(Array) yet, but column {} has type {}",
+                    storage.getName(), backQuote(column.name), column.type->getName());
         }
     }
 }

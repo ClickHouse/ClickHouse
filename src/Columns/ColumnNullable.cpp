@@ -7,6 +7,7 @@
 #include <Common/HashTable/StringHashSet.h>
 #include <Common/SipHash.h>
 #include <Common/assert_cast.h>
+#include <Columns/ColumnArray.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/IColumnImpl.h>
 #include <Columns/ColumnConst.h>
@@ -54,7 +55,7 @@ namespace ErrorCodes
 }
 
 
-ColumnNullable::ColumnNullable(MutableColumnPtr && nested_column_, MutableColumnPtr && null_map_)
+ColumnNullable::ColumnNullable(MutableColumnPtr && nested_column_, MutableColumnPtr && null_map_, AllowArrayTag)
     : nested_column(std::move(nested_column_)), null_map(std::move(null_map_))
 {
     /// ColumnNullable cannot have constant nested column. But constant argument could be passed. Materialize it.
@@ -65,11 +66,20 @@ ColumnNullable::ColumnNullable(MutableColumnPtr && nested_column_, MutableColumn
     /// reference to the underlying column, so `use_count()` is at least 2 and the assertion would fire.
     nested_column = std::as_const(nested_column)->convertToFullColumnIfConst();
 
-    if (!std::as_const(nested_column)->canBeInsideNullable())
+    /// `ColumnArray` reports `canBeInsideNullable() == false`, like `DataTypeArray`, and only this constructor,
+    /// reached through `createAllowingArray`, admits it anyway.
+    if (!std::as_const(nested_column)->canBeInsideNullable() && !checkColumn<ColumnArray>(*std::as_const(nested_column)))
         throw Exception(ErrorCodes::ILLEGAL_COLUMN, "{} cannot be inside Nullable column", std::as_const(nested_column)->getName());
 
     if (null_map && isColumnConst(*std::as_const(null_map)))
         throw Exception(ErrorCodes::ILLEGAL_COLUMN, "ColumnNullable cannot have constant null map");
+}
+
+ColumnNullable::ColumnNullable(MutableColumnPtr && nested_column_, MutableColumnPtr && null_map_)
+    : ColumnNullable(std::move(nested_column_), std::move(null_map_), AllowArrayTag{})
+{
+    if (checkColumn<ColumnArray>(*std::as_const(nested_column)))
+        throw Exception(ErrorCodes::ILLEGAL_COLUMN, "{} cannot be inside Nullable column", std::as_const(nested_column)->getName());
 }
 
 ColumnNullable::ColumnNullable(MutableColumnPtr && nested_column_)
@@ -190,7 +200,7 @@ ColumnPtr ColumnNullable::convertToFullIfWrapped() const
     if (new_nested.get() == nested_column.get() && new_map.get() == map.get())
         return getPtr();
 
-    return ColumnNullable::create(new_nested, new_map);
+    return ColumnNullable::createAllowingArray(new_nested, new_map);
 }
 
 bool ColumnNullable::dropNullMapIfNoNulls()
@@ -286,7 +296,7 @@ MutableColumnPtr ColumnNullable::cloneResized(size_t new_size) const
     const auto map = tryGetNullMapData();
     /// No NULLs are added if the column is not extended.
     if (new_size == 0 || (!map && new_size <= size()))
-        return ColumnNullable::create(std::move(new_nested_col));
+        return ColumnNullable::createAllowingArray(std::move(new_nested_col));
 
     auto new_null_map = ColumnUInt8::create(new_size);
 
@@ -305,7 +315,7 @@ MutableColumnPtr ColumnNullable::cloneResized(size_t new_size) const
             memset(&new_null_map->getData()[count], 1, new_size - count);
     }
 
-    return ColumnNullable::create(std::move(new_nested_col), std::move(new_null_map));
+    return ColumnNullable::createAllowingArray(std::move(new_nested_col), std::move(new_null_map));
 }
 
 
@@ -641,9 +651,9 @@ ColumnPtr ColumnNullable::filter(FilterView filt, ssize_t result_size_hint) cons
     ColumnPtr filtered_data = nested_column->filter(filt, result_size_hint);
     const auto * map = tryGetNullMapColumn();
     if (!map)
-        return ColumnNullable::create(filtered_data);
+        return ColumnNullable::createAllowingArray(filtered_data);
     ColumnPtr filtered_null_map = map->filter(filt, result_size_hint);
-    return ColumnNullable::create(filtered_data, filtered_null_map);
+    return ColumnNullable::createAllowingArray(filtered_data, filtered_null_map);
 }
 
 void ColumnNullable::filter(FilterView filt)
@@ -666,9 +676,9 @@ ColumnPtr ColumnNullable::permute(PermutationView perm, size_t limit) const
     ColumnPtr permuted_data = nested_column->permute(perm, limit);
     const auto * map = tryGetNullMapColumn();
     if (!map)
-        return ColumnNullable::create(permuted_data);
+        return ColumnNullable::createAllowingArray(permuted_data);
     ColumnPtr permuted_null_map = map->permute(perm, limit);
-    return ColumnNullable::create(permuted_data, permuted_null_map);
+    return ColumnNullable::createAllowingArray(permuted_data, permuted_null_map);
 }
 
 ColumnPtr ColumnNullable::index(const IColumn & indexes, size_t limit) const
@@ -676,9 +686,9 @@ ColumnPtr ColumnNullable::index(const IColumn & indexes, size_t limit) const
     ColumnPtr indexed_data = nested_column->index(indexes, limit);
     const auto * map = tryGetNullMapColumn();
     if (!map)
-        return ColumnNullable::create(indexed_data);
+        return ColumnNullable::createAllowingArray(indexed_data);
     ColumnPtr indexed_null_map = map->index(indexes, limit);
-    return ColumnNullable::create(indexed_data, indexed_null_map);
+    return ColumnNullable::createAllowingArray(indexed_data, indexed_null_map);
 }
 
 #if USE_EMBEDDED_COMPILER
@@ -1266,7 +1276,7 @@ ColumnPtr ColumnNullable::compress(bool force_compression) const
     return ColumnCompressed::create(size(), byte_size,
         [my_nested_column = std::move(nested_compressed), my_null_map = std::move(null_map_compressed)]
         {
-            return ColumnNullable::create(my_nested_column->decompress(), my_null_map ? my_null_map->decompress() : nullptr);
+            return ColumnNullable::createAllowingArray(my_nested_column->decompress(), my_null_map ? my_null_map->decompress() : nullptr);
         },
         std::move(parts));
 }
@@ -1339,9 +1349,9 @@ ColumnPtr ColumnNullable::replicate(OffsetsView offsets) const
     ColumnPtr replicated_data = nested_column->replicate(offsets);
     const auto * map = tryGetNullMapColumn();
     if (!map)
-        return ColumnNullable::create(replicated_data);
+        return ColumnNullable::createAllowingArray(replicated_data);
     ColumnPtr replicated_null_map = map->replicate(offsets);
-    return ColumnNullable::create(replicated_data, replicated_null_map);
+    return ColumnNullable::createAllowingArray(replicated_data, replicated_null_map);
 }
 
 
@@ -1446,7 +1456,7 @@ ColumnPtr ColumnNullable::createWithOffsets(IColumn::OffsetsView offsets, const 
             new_null_map = null_map->createWithOffsets(offsets, *createColumnConst(null_map, Field(0u)), total_rows, shift);
     }
 
-    return ColumnNullable::create(new_values, new_null_map);
+    return ColumnNullable::createAllowingArray(new_values, new_null_map);
 }
 
 void ColumnNullable::updateAt(const IColumn & src, size_t dst_pos, size_t src_pos)
@@ -1628,6 +1638,17 @@ ColumnPtr makeNullable(const ColumnPtr & column)
         return ColumnConst::create(makeNullable(assert_cast<const ColumnConst &>(*column).getDataColumnPtr()), column->size());
 
     return ColumnNullable::create(column);
+}
+
+ColumnPtr makeNullableAllowingArray(const ColumnPtr & column)
+{
+    if (isColumnNullable(*column))
+        return column;
+
+    if (isColumnConst(*column))
+        return ColumnConst::create(makeNullableAllowingArray(assert_cast<const ColumnConst &>(*column).getDataColumnPtr()), column->size());
+
+    return ColumnNullable::createAllowingArray(column);
 }
 
 ColumnPtr makeNullableOrLowCardinalityNullable(const ColumnPtr & column)

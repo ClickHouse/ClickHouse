@@ -259,6 +259,10 @@ public:
     /// Returns true if a column with the `Quantized` codec is allowed: the storage stores its codes, or no data of its own.
     virtual bool supportsQuantizedCodec() const { return false; }
 
+    /// Returns true if a column may have the experimental type `Nullable(Array(T))`, or a type that holds one.
+    /// So far only the storages that keep values in memory, or store no data of their own, support it.
+    virtual bool supportsNullableArray() const { return false; }
+
     /// Returns true if a storage snapshot captured now can be read later and is guaranteed to return
     /// exactly the data that existed at capture time, even if the table is concurrently written or merged.
     /// Used for atomic `CREATE MATERIALIZED VIEW ... POPULATE`, which pins such a snapshot and populates

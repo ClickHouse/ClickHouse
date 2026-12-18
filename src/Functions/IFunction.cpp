@@ -17,6 +17,7 @@
 #include <DataTypes/FunctionSignature.h>
 #include <DataTypes/Native.h>
 #include <Functions/FunctionHelpers.h>
+#include <Functions/checkNullableArraySupport.h>
 #include <Functions/FunctionsMiscellaneous.h>
 #include <Interpreters/Context.h>
 #include <Common/CurrentThread.h>
@@ -30,6 +31,7 @@
 #include <cstdlib>
 #include <memory>
 #include <algorithm>
+#include <unordered_set>
 
 #if USE_EMBEDDED_COMPILER
 #    include <llvm/IR/IRBuilder.h>
@@ -908,6 +910,48 @@ int IFunction::getWrongNumberOfArgumentsErrorCode(size_t /*number_of_arguments*/
     return ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
 }
 
+namespace
+{
+
+/// The functions that support the experimental type `Nullable(Array)` so far. Any other function throws on an argument
+/// or a result of a type that holds one, instead of treating a `NULL` array as an empty one through the default
+/// implementation for nulls. The function framework for `Nullable(Array)` is to replace this list.
+bool functionSupportsNullableArray(std::string_view function_name)
+{
+    static const std::unordered_set<std::string_view> supported_functions{
+        "CAST", "_CAST", "toNullable",
+        "isNull", "isNotNull", "isNullable", "assumeNotNull", "ifNull",
+        "toTypeName", "toColumnTypeName", "dumpColumnStructure",
+        "materialize", "identity", "ignore",
+    };
+    return supported_functions.contains(function_name);
+}
+
+/// The types are checked first: the list is only consulted when a type holds the experimental type.
+void checkNullableArrayType(const String & function_name, const DataTypePtr & type, std::string_view what)
+{
+    if (type && hasNullableArray(*type) && !functionSupportsNullableArray(function_name))
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "Function {} doesn't support the experimental type Nullable(Array) yet, but its {} has type {}",
+            function_name, what, type->getName());
+}
+
+}
+
+/// For a higher-order function, which checks the types of its arguments while resolving the lambdas, before `build`.
+void checkNullableArraySupport(const String & function_name, const DataTypes & argument_types)
+{
+    for (const auto & type : argument_types)
+        checkNullableArrayType(function_name, type, "argument");
+}
+
+void checkNullableArraySupport(const String & function_name, const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type)
+{
+    for (const auto & argument : arguments)
+        checkNullableArrayType(function_name, argument.type, "argument");
+    checkNullableArrayType(function_name, result_type, "result");
+}
+
 DataTypePtr IFunctionOverloadResolver::getReturnType(const ColumnsWithTypeAndName & arguments) const
 {
     if (useDefaultImplementationForLowCardinalityColumns())
@@ -957,6 +1001,7 @@ FunctionBasePtr IFunctionOverloadResolver::build(const ColumnsWithTypeAndName & 
 {
     checkAccessOnBuild();
     checkArgumentsAccessOnBuild(arguments);
+    checkNullableArraySupport(getName(), arguments, nullptr);
 
     FunctionBasePtr base;
 
@@ -1005,6 +1050,8 @@ FunctionBasePtr IFunctionOverloadResolver::build(const ColumnsWithTypeAndName & 
     if (!base)
     {
         auto return_type = getReturnType(arguments);
+        /// The arguments were checked above.
+        checkNullableArraySupport(getName(), {}, return_type);
         base = buildImpl(arguments, return_type);
     }
 
@@ -1017,6 +1064,7 @@ FunctionBasePtr IFunctionOverloadResolver::build(const ColumnsWithTypeAndName & 
 void IFunctionOverloadResolver::getLambdaArgumentTypes(DataTypes & arguments [[maybe_unused]]) const
 {
     checkNumberOfArguments(arguments.size());
+    checkNullableArraySupport(getName(), arguments);
     getLambdaArgumentTypesImpl(arguments);
 }
 

@@ -2369,6 +2369,14 @@ void validateSubcolumnCodecCommand(
         command.codec, subcolumn.type, CodecValidationSettings(context->getSettingsRef()));
 }
 
+void checkNullableArrayIsSupported(const AlterCommand & command, const StoragePtr & table)
+{
+    if (command.data_type && hasNullableArray(*command.data_type) && !table->supportsNullableArray())
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "Engine {} doesn't support the experimental type Nullable(Array) yet, but column {} would have type {}",
+            table->getName(), backQuote(command.column_name), command.data_type->getName());
+}
+
 void checkQuantizedCodecIsSupported(const AlterCommand & command, const StoragePtr & table, const ContextPtr & context)
 {
     if (tryExtractQuantizedCodecParams(command.codec) && !table->supportsQuantizedCodec() && !isSecondaryDDLReplay(context))
@@ -2478,6 +2486,7 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
             validateDataType(command.data_type, DataTypeValidationSettings(context->getSettingsRef()));
             validateAggregateFunctionTypes(command.data_type, context->getSettingsRef());
             checkAllTypesAreAllowedInTable(NamesAndTypesList{{command.column_name, command.data_type}});
+            checkNullableArrayIsSupported(command, table);
 
             if (virtuals.tryGet(column_name, VirtualsKind::Persistent, VirtualsMaterializationPlace::All))
                 throw Exception(ErrorCodes::ILLEGAL_COLUMN,
@@ -2596,6 +2605,7 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                 validateDataType(command.data_type, DataTypeValidationSettings(context->getSettingsRef()));
                 validateAggregateFunctionTypes(command.data_type, context->getSettingsRef());
                 checkAllTypesAreAllowedInTable(NamesAndTypesList{{command.column_name, command.data_type}});
+                checkNullableArrayIsSupported(command, table);
 
                 /// Later commands of the same ALTER, such as a codec for a subcolumn of the new type, see the new type.
                 all_columns.modify(column_name, [&](ColumnDescription & column) { column.type = command.data_type; });

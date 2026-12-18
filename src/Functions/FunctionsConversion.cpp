@@ -1002,6 +1002,11 @@ DimensionsRange getNumberOfDimensionsForCast(const IDataType & type)
         const DimensionsRange nested = getNumberOfDimensionsForCast(*type_array->getNestedType());
         return {nested.min + 1, nested.max + 1};
     }
+    /// The experimental `Nullable(Array(T))` has at most the dimensions of its array, and at least none: like a
+    /// scalar, it can be made from a type with no dimensions of its own, such as a `Variant` of arrays.
+    /// Any other `Nullable` has none.
+    if (isNullableArray(type))
+        return {0, getNumberOfDimensionsForCast(*assert_cast<const DataTypeNullable &>(type).getNestedType()).max};
     if (typeid_cast<const DataTypeMap *>(&type))
         return {0, 1};
     return {0, 0};
@@ -5181,9 +5186,12 @@ FunctionCast::WrapperType FunctionCast::prepareRemoveNullable(
                     return result_type->createColumnConstWithDefaultValue(input_rows_count)->convertToFullColumnIfConst();
 
                 if (rows_with_nulls != 0)
-                    return wrapInNullable(
-                        convertNotNullRows(wrapper, tmp_args, null_map, nested_type, input_rows_count),
-                        nullable_column.tryGetNullMapColumnPtr());
+                {
+                    auto converted = convertNotNullRows(wrapper, tmp_args, null_map, nested_type, input_rows_count);
+                    if (isArray(nested_type))
+                        return wrapArrayInNullable(converted, nullable_column.tryGetNullMapColumnPtr());
+                    return wrapInNullable(converted, nullable_column.tryGetNullMapColumnPtr());
+                }
             }
 
             /// Perform the requested conversion.
@@ -5194,6 +5202,9 @@ FunctionCast::WrapperType FunctionCast::prepareRemoveNullable(
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Couldn't convert {} to {} in prepareRemoveNullable wrapper.",
                                 arguments[0].type->getName(), nested_type->getName());
 
+            /// The result type `Nullable(Array(T))` was admitted by `allow_experimental_nullable_array_type`, so its column may be built.
+            if (isArray(nested_type))
+                return wrapArrayInNullable(tmp_res, arguments, nested_type, input_rows_count);
             return wrapInNullable(tmp_res, arguments, nested_type, input_rows_count);
         };
     }

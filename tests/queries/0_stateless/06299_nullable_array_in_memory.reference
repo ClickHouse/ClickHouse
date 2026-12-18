@@ -1,0 +1,156 @@
+-- Construction
+\N	Nullable(Array(UInt8))	1
+[1,2]	Nullable(Array(UInt8))	0
+[]	0	1
+[1,2]	Nullable(Array(UInt8))
+['x']	Nullable(Array(String))
+\N	Nullable(Array(UInt8))
+[1,2]	Nullable(Array(UInt8))
+1	0
+[[1],NULL,[]]	Array(Nullable(Array(UInt8)))
+([1],2)	Tuple(\n    x Nullable(Array(UInt8)),\n    y UInt8)
+-- CAST between element types keeps NULLs
+\N	Nullable(Array(UInt16))
+[1,2]	Nullable(Array(UInt16))
+[]	Nullable(Array(UInt16))
+['1','2']	Nullable(Array(String))
+\N	Nullable(Array(String))
+-- CAST to a non-Nullable array: NULL is an error, as for any Nullable type
+[1]	Array(UInt8)
+-- assumeNotNull, ifNull
+[1]	Array(UInt8)
+[42]	Array(UInt8)
+[1]	Array(UInt8)
+-- Memory engine
+1	[1,2]	0	[['x'],NULL]	Nullable(Array(UInt8))	Array(Nullable(Array(String)))
+2	\N	1	[]	Nullable(Array(UInt8))	Array(Nullable(Array(String)))
+3	[]	0	[NULL]	Nullable(Array(UInt8))	Array(Nullable(Array(String)))
+4	\N	1	[[]]	Nullable(Array(UInt8))	Array(Nullable(Array(String)))
+5	\N	1	[]	Nullable(Array(UInt8))	Array(Nullable(Array(String)))
+6	[3]	0	[['y','z']]	Nullable(Array(UInt8))	Array(Nullable(Array(String)))
+2
+4
+5
+1	[1,2]
+2	[42]
+3	[]
+4	[42]
+5	[42]
+6	[3]
+1	[1,2]
+3	[]
+6	[3]
+6
+-- Sorting, grouping, deduplication: NULL is a value of its own, distinct from []
+[]
+[1,2]
+[3]
+\N
+\N
+\N
+\N
+\N
+\N
+[3]
+[1,2]
+[]
+[]	1
+[1,2]	1
+[3]	1
+\N	3
+[]
+[1,2]
+[3]
+\N
+1	[1,2]
+2	\N
+3	[]
+6	[3]
+-- UNION ALL finds a nullable common type
+[1,2]	Nullable(Array(UInt8))
+\N	Nullable(Array(UInt8))
+[1,2]	Nullable(Array(UInt16))
+[300]	Nullable(Array(UInt16))
+-- JOIN carries the column; an unmatched row of a Nullable column is NULL
+1	[1,2]	0	\N
+2	\N	1	[1,2]
+3	[]	2	\N
+4	\N	3	[]
+5	\N	4	\N
+6	[3]	5	\N
+1	\N	\N	Nullable(Array(UInt8))
+2	1	[1,2]	Nullable(Array(UInt8))
+3	2	\N	Nullable(Array(UInt8))
+4	3	[]	Nullable(Array(UInt8))
+5	4	\N	Nullable(Array(UInt8))
+6	5	\N	Nullable(Array(UInt8))
+-- Subqueries and views
+1	[1,2]
+2	\N
+3	[]
+2	\N
+4	\N
+5	\N
+-- Output formats
+[1,2]	[['x'],NULL]
+\N	[]
+[]	[NULL]
+\N	[[]]
+\N	[]
+[3]	[['y','z']]
+"[1,2]","[['x'],NULL]"
+\N,"[]"
+"[]","[NULL]"
+\N,"[[]]"
+\N,"[]"
+"[3]","[['y','z']]"
+{"a":[1,2],"b":[["x"],null]}
+{"a":null,"b":[]}
+{"a":[],"b":[null]}
+{"a":null,"b":[[]]}
+{"a":null,"b":[]}
+{"a":[3],"b":[["y","z"]]}
+[[1,2], [["x"],null]]
+[null, []]
+[[], [null]]
+[null, [[]]]
+[null, []]
+[[3], [["y","z"]]]
+([1,2],[['x'],NULL]),(NULL,[]),([],[NULL]),(NULL,[[]]),(NULL,[]),([3],[['y','z']])
+   ┌─a─────┐
+1. │ [1,2] │
+2. │ ᴺᵁᴸᴸ  │
+3. │ []    │
+4. │ ᴺᵁᴸᴸ  │
+5. │ ᴺᵁᴸᴸ  │
+6. │ [3]   │
+   └───────┘
+-- Input formats
+10	\N	[NULL,['y']]
+11	[7]	[]
+12	[]	[[]]
+13	\N	[NULL]
+14	[8,9]	[NULL]
+-- Native, through a file
+1	[1,2]	[['x'],NULL]
+2	\N	[]
+3	[]	[NULL]
+4	\N	[[]]
+5	\N	[]
+6	[3]	[['y','z']]
+10	\N	[NULL,['y']]
+11	[7]	[]
+12	[]	[[]]
+13	\N	[NULL]
+14	[8,9]	[NULL]
+-- Distributed queries go through the native protocol
+1	[1,2]
+1	[1,2]
+2	\N
+2	\N
+-- Temporary tables are in memory
+[1]
+\N
+-- ALTER of a Memory table
+1	\N
+2	\N

@@ -1,6 +1,7 @@
 #include <Columns/IColumn.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/IDataType.h>
@@ -37,6 +38,18 @@ namespace ErrorCodes
 {
     extern const int UNKNOWN_QUERY_PARAMETER;
     extern const int BAD_QUERY_PARAMETER;
+    extern const int NOT_IMPLEMENTED;
+}
+
+/// The type of a query parameter is parsed without the settings of the query, so it cannot be held to
+/// `allow_experimental_nullable_array_type`; the experimental `Nullable(Array)` is not supported here yet.
+static DataTypePtr getQueryParameterType(const String & type_name)
+{
+    auto data_type = DataTypeFactory::instance().get(type_name);
+    if (hasNullableArray(*data_type))
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "Query parameters of the experimental type Nullable(Array) are not supported yet, but the type is {}", type_name);
+    return data_type;
 }
 
 /// It is important to keep in mind that in the case of ASTIdentifier, we are changing the shared object itself,
@@ -227,7 +240,7 @@ ASTPtr makeASTForQueryParameter(const Field & literal, const String & type_name,
 
 Field ReplaceQueryParameterVisitor::resolveParameterValueAsField(const String & name, const String & type_name)
 {
-    const auto data_type = DataTypeFactory::instance().get(type_name);
+    const auto data_type = getQueryParameterType(type_name);
 
     auto it = query_parameters.find(name);
     if (it == query_parameters.end())
@@ -292,7 +305,7 @@ void ReplaceQueryParameterVisitor::visitQueryParameter(ASTPtr & ast)
     const String & type_name = ast_param.type;
     String alias = ast_param.alias;
 
-    const auto data_type = DataTypeFactory::instance().get(type_name);
+    const auto data_type = getQueryParameterType(type_name);
     Field literal = resolveParameterValueAsField(ast_param.name, type_name);
 
     ast = makeASTForQueryParameter(literal, type_name, data_type);

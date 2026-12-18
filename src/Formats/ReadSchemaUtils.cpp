@@ -1,6 +1,7 @@
 #include <Core/Block.h>
 #include <Core/Defines.h>
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/ReadSchemaUtils.h>
 #include <IO/EmptyReadBuffer.h>
@@ -43,6 +44,7 @@ namespace ErrorCodes
     extern const int CANNOT_DETECT_FORMAT;
     extern const int TYPE_MISMATCH;
     extern const int LOGICAL_ERROR;
+    extern const int NOT_IMPLEMENTED;
 }
 
 static std::optional<NamesAndTypesList> getOrderedColumnsList(const NamesAndTypesList & columns_list, const Names & columns_order_hint)
@@ -659,13 +661,29 @@ catch (Exception & e)
     throw;
 }
 
+/// Inferring the experimental type `Nullable(Array)` is to come with a setting of its own. Until then a schema read from
+/// the data, such as the type names that `Native` and the `...WithNamesAndTypes` formats carry, must not introduce it.
+static void checkInferredSchemaHasNoNullableArray(const ColumnsDescription & columns)
+{
+    for (const auto & column : columns)
+    {
+        if (hasNullableArray(*column.type))
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Schema inference doesn't support the experimental type Nullable(Array) yet, but column {} has type {}. "
+                "Specify the structure explicitly",
+                column.name, column.type->getName());
+    }
+}
+
 ColumnsDescription readSchemaFromFormat(
     const String & format_name,
     const std::optional<FormatSettings> & format_settings,
     IReadBufferIterator & read_buffer_iterator,
     const ContextPtr & context)
 {
-    return readSchemaFromFormatImpl(format_name, format_settings, read_buffer_iterator, context).first;
+    auto columns = readSchemaFromFormatImpl(format_name, format_settings, read_buffer_iterator, context).first;
+    checkInferredSchemaHasNoNullableArray(columns);
+    return columns;
 }
 
 std::pair<ColumnsDescription, String> detectFormatAndReadSchema(
@@ -673,7 +691,9 @@ std::pair<ColumnsDescription, String> detectFormatAndReadSchema(
     IReadBufferIterator & read_buffer_iterator,
     const ContextPtr & context)
 {
-    return readSchemaFromFormatImpl(std::nullopt, format_settings, read_buffer_iterator, context);
+    auto result = readSchemaFromFormatImpl(std::nullopt, format_settings, read_buffer_iterator, context);
+    checkInferredSchemaHasNoNullableArray(result.first);
+    return result;
 }
 
 SchemaCache::Key getKeyForSchemaCache(

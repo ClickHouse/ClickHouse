@@ -31,6 +31,7 @@ namespace Setting
 {
     extern const SettingsBool enable_time_time64_type;
     extern const SettingsBool enable_nullable_tuple_type;
+    extern const SettingsBool allow_experimental_nullable_array_type;
     extern const SettingsBool allow_suspicious_fixed_string_types;
     extern const SettingsBool allow_suspicious_low_cardinality_types;
     extern const SettingsBool allow_suspicious_variant_types;
@@ -47,6 +48,7 @@ extern const int BAD_ARGUMENTS;
 extern const int LOGICAL_ERROR;
 extern const int SUSPICIOUS_TYPE_FOR_LOW_CARDINALITY;
 extern const int ILLEGAL_COLUMN;
+extern const int ILLEGAL_TYPE_OF_ARGUMENT;
 
 }
 
@@ -58,6 +60,7 @@ DataTypeValidationSettings::DataTypeValidationSettings(const DB::Settings & sett
     , validate_nested_types(settings[Setting::validate_experimental_and_suspicious_types_inside_nested_types])
     , enable_time_time64_type(settings[Setting::enable_time_time64_type])
     , enable_nullable_tuple_type(settings[Setting::enable_nullable_tuple_type])
+    , allow_experimental_nullable_array_type(settings[Setting::allow_experimental_nullable_array_type])
 {
 }
 
@@ -222,6 +225,16 @@ void validateDataType(const DataTypePtr & type_to_check, const DataTypeValidatio
         forEachInTypeTree(*type_to_check, validate_callback);
     else
         validate_callback(*type_to_check);
+
+    /// Checked at every nesting level regardless of `validate_experimental_and_suspicious_types_inside_nested_types`:
+    /// the setting gates every path that can produce the type, and a nested `Nullable(Array)` is one.
+    /// `ILLEGAL_TYPE_OF_ARGUMENT` is what the type name got before the type existed, when `Nullable` rejected an `Array`.
+    if (!settings.allow_experimental_nullable_array_type && hasNullableArray(*type_to_check))
+        throw Exception(
+            ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+            "Cannot create column with type '{}' because Nullable(Array) type is experimental. "
+            "Set setting allow_experimental_nullable_array_type = 1 in order to allow it",
+            type_to_check->getName());
 }
 
 void validateAggregateFunctionTypes(const DataTypePtr & type, const Settings & settings)

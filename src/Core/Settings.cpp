@@ -11660,6 +11660,12 @@ Use `allow_nullable_tuple_in_extracted_subcolumns` to control whether extracted 
         {"26.9", false, true, "`Nullable(Tuple)` is now GA. This also applies to the alias `allow_experimental_nullable_tuple_type`."}, \
         {"26.6", false, false, "Nullable Tuple is now Beta. Added as an alias for 'allow_experimental_nullable_tuple_type'."}, \
         {"26.1", false, false, "New experimental setting. At the time the setting was named `allow_experimental_nullable_tuple_type`, which is now an alias of it."}) \
+    DECLARE(Bool, allow_experimental_nullable_array_type, false, R"(
+Allows the [Nullable](/reference/data-types/nullable) [Array](/reference/data-types/array) type, `Nullable(Array(T))`: an array value that can itself be `NULL`, distinct from an empty array.
+
+The support is limited for now to values in memory: the type can be used in queries, in `CAST` and `toNullable`, and in tables with the `Memory` engine. Tables with other engines reject it, and functions that do not support it yet throw `NOT_IMPLEMENTED`.
+)", EXPERIMENTAL, \
+        {"27.1", false, false, "New experimental setting."}) \
     DECLARE(Bool, enable_subcolumn_codecs, false, R"(
 Allows declaring compression codecs for subcolumns of a column, such as elements of a `Tuple` or the keys and values of a `Map`,
 with `CODEC name (...)` entries in `CREATE TABLE` and with `ALTER TABLE ... MODIFY COLUMN name CODEC(...)`.
