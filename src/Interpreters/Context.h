@@ -331,6 +331,9 @@ using PreparedSetsCachePtr = std::shared_ptr<PreparedSetsCache>;
 class ReverseLookupCache;
 using ReverseLookupCachePtr = std::shared_ptr<ReverseLookupCache>;
 
+class FormatEncodingRunner;
+using FormatEncodingRunnerPtr = std::shared_ptr<FormatEncodingRunner>;
+
 class AIQuotaTracker;
 using AIQuotaTrackerPtr = std::shared_ptr<AIQuotaTracker>;
 
@@ -794,6 +797,9 @@ protected:
     /// Cache for reverse lookups of serialized dictionary keys used in `dictGetKeys` function.
     /// This is a per query cache and not shared across queries.
     mutable ResetOnCopy<ReverseLookupCachePtr> reverse_lookup_cache;
+    /// The encoding threads of the output formats of the query. The formats own them.
+    /// The context keeps no ownership, because a thread of the runner can be the last owner of the context.
+    mutable ResetOnCopy<std::weak_ptr<FormatEncodingRunner>> format_encoding_runner;
 
     /// AI-function quota usage for the current query, shared by every AI function call in it.
     mutable ResetOnCopy<AIQuotaTrackerPtr> ai_quota_tracker;
@@ -2469,6 +2475,9 @@ public:
     PreparedSetsCachePtr getPreparedSetsCache() const;
 
     ReverseLookupCache & getReverseLookupCache() const;
+
+    /// One for all the output formats of the query, so that they share the threads.
+    FormatEncodingRunnerPtr getFormatEncodingRunner() const;
 
     AIQuotaTrackerPtr getAIQuotaTracker() const;
 
