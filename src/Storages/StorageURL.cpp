@@ -74,7 +74,6 @@
 
 #include <algorithm>
 #include <boost/algorithm/string/case_conv.hpp>
-#include <boost/algorithm/string/predicate.hpp>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeString.h>
@@ -1098,10 +1097,14 @@ Chunk StorageURLSource::generate()
             UInt64 num_rows = chunk.getNumRows();
             total_rows_in_file += num_rows;
             size_t chunk_size = 0;
+            size_t rows_read = 0;
             if (input_format)
+            {
                 chunk_size = input_format->getApproxBytesReadForChunk();
+                rows_read = input_format->getApproxRowsReadForChunk();
+            }
 
-            progress(num_rows, chunk_size ? chunk_size : chunk.bytes());
+            progress(rows_read ? rows_read : num_rows, chunk_size ? chunk_size : chunk.bytes());
 
             /// The order is important, hive partition columns must be added before virtual columns
             /// because they are part of the schema
@@ -1141,6 +1144,15 @@ Chunk StorageURLSource::generate()
                 format_settings);
 
             return chunk;
+        }
+
+        /// The rows that the format read after its last chunk, but returned in no chunk, e.g. the last row groups of
+        /// a Parquet file, if `PREWHERE` filtered out all their rows.
+        if (input_format)
+        {
+            auto [rows_read, bytes_read] = input_format->getApproxRowsAndBytesReadAfterLastChunk();
+            if (rows_read || bytes_read)
+                progress(rows_read, bytes_read);
         }
 
         /// `pull` returns `false` both at the real end of the file and when the read was cancelled -
@@ -1475,7 +1487,8 @@ void StorageURLSource::addNumRowsToCache(const String & uri, size_t num_rows)
         return;
 
     auto cache_key = getKeyForSchemaCache(uri, format, format_settings, getContext());
-    StorageURL::getSchemaCache(getContext()).addNumRows(cache_key, num_rows);
+    StorageURL::getSchemaCache(getContext()).addNumRows(
+        cache_key, num_rows, getColumnNamesHashForNumRowsCache(format, format_settings, block_for_format, getContext()));
 }
 
 std::optional<size_t> StorageURLSource::tryGetNumRowsFromCache(const String & uri, std::optional<time_t> last_mod_time)
@@ -1498,7 +1511,8 @@ std::optional<size_t> StorageURLSource::tryGetNumRowsFromCache(const String & ur
         return last_mod_time;
     };
 
-    return StorageURL::getSchemaCache(getContext()).tryGetNumRows(cache_key, get_last_mod_time);
+    return StorageURL::getSchemaCache(getContext()).tryGetNumRows(
+        cache_key, get_last_mod_time, getColumnNamesHashForNumRowsCache(format, format_settings, block_for_format, getContext()));
 }
 
 StorageURLSink::StorageURLSink(
@@ -2128,8 +2142,7 @@ public:
     void updatePrewhereInfo(const PrewhereInfoPtr & prewhere_info_value) override;
     bool canUpdatePrewhereInfoMultipleTimes() const override { return false; }
 
-    /// TopN dynamic filtering: only the Parquet reader consumes `FormatFilterInfo::top_k_filter`,
-    /// and only for a sort column it physically reads from the file.
+    /// The format reader can apply `FormatFilterInfo::top_k_filter` only to a column it reads from the file.
     bool supportsTopKDynamicFilter(const ColumnWithTypeAndName & sort_column) const override;
     void setTopKFilter(std::shared_ptr<const FormatTopKFilterInfo> info_) override { top_k_filter = std::move(info_); }
 
@@ -2185,7 +2198,8 @@ private:
 
 bool ReadFromURL::supportsTopKDynamicFilter(const ColumnWithTypeAndName & sort_column) const
 {
-    if (!boost::iequals(storage->format_name, "Parquet"))
+    if (!formatSupportsTopKDynamicFilter(
+            storage->format_name, sort_column.type, storage->format_settings ? *storage->format_settings : getFormatSettings(getContext())))
         return false;
 
     /// With a structure of only Hive partition columns the format reads them from the file, while the

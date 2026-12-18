@@ -4,6 +4,7 @@
 #include <chrono>
 #include <optional>
 #include <Common/Macros.h>
+#include <Common/SettingsChanges.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <Common/logger_useful.h>
@@ -39,6 +40,7 @@ public:
         ContextPtr context_,
         bool allow_server_credentials_in_user_queries_,
         std::optional<FormatSettings> format_settings_,
+        SettingsChanges format_settings_changes_,
         ASTStorage * engine_args,
         LoadingStrictnessLevel mode,
         ObjectStorageQueueTableMetadata::Source source,
@@ -181,6 +183,8 @@ private:
     ObjectStoragePtr object_storage;
 
     const std::optional<FormatSettings> format_settings;
+    /// The settings `format_settings` is built from, where they differ from the defaults.
+    const SettingsChanges format_settings_changes;
 
 
     std::atomic<bool> startup_finished = false;
@@ -232,8 +236,10 @@ private:
         std::shared_ptr<ObjectStorageQueueMetadata> metadata,
         size_t max_block_size,
         ContextPtr local_context,
+        const std::optional<FormatSettings> & source_format_settings,
         bool commit_once_processed,
         bool is_direct_select,
+        bool is_deduplication_v2,
         size_t max_processed_files_override = 0);
 
     /// Get number of dependent materialized views.
