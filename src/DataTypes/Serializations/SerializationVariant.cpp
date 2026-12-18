@@ -932,7 +932,13 @@ void SerializationVariant::serializeForHashCalculation(const IColumn & column, s
 }
 
 size_t SerializationVariant::serializeRangeForHashCalculation(
-    const IColumn & column, size_t begin, size_t end, WriteBuffer & ostr, size_t max_bytes, PaddedPODArray<UInt64> & row_ends) const
+    const IColumn & column,
+    size_t begin,
+    size_t end,
+    WriteBuffer & ostr,
+    size_t max_bytes,
+    size_t row_alignment,
+    PaddedPODArray<UInt64> & row_ends) const
 {
     const ColumnVariant & col = assert_cast<const ColumnVariant &>(column);
     const auto local_discriminators = col.getLocalDiscriminators();
@@ -940,6 +946,8 @@ size_t SerializationVariant::serializeRangeForHashCalculation(
     size_t row = begin;
     for (; row < end && ostr.count() < max_bytes; ++row)
     {
+        if (row_alignment != 1)
+            alignRowForHashCalculation(ostr, row_alignment);
         auto global_discr = col.globalDiscriminatorByLocal(local_discriminators[row]);
         writeBinaryLittleEndian(global_discr, ostr);
         if (global_discr != ColumnVariant::NULL_DISCRIMINATOR)

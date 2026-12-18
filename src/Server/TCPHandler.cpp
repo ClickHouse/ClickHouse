@@ -83,6 +83,7 @@
 #    include <Poco/Net/SecureStreamSocket.h>
 #    include <Poco/Net/SecureStreamSocketImpl.h>
 #    include <Common/Crypto/X509Certificate.h>
+#    include <openssl/rand.h>
 #endif
 
 #include <Core/Protocol.h>
@@ -187,6 +188,7 @@ namespace DB::ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int NETWORK_ERROR;
     extern const int NOT_IMPLEMENTED;
+    extern const int OPENSSL_ERROR;
     extern const int SOCKET_TIMEOUT;
     extern const int SUPPORT_IS_DISABLED;
     extern const int TIMEOUT_EXCEEDED;
@@ -459,8 +461,9 @@ void TCPHandler::runImpl()
                 return chunked_srv;
             };
 
-            bool out_chunked = is_chunked(server.config().getString("proto_caps.send", "notchunked"), proto_recv_chunked_cl, "send");
-            bool in_chunked = is_chunked(server.config().getString("proto_caps.recv", "notchunked"), proto_send_chunked_cl, "recv");
+            const auto connection_config = server.context()->getServerConnectionConfig();
+            bool out_chunked = is_chunked(connection_config->proto_caps_send, proto_recv_chunked_cl, "send");
+            bool in_chunked = is_chunked(connection_config->proto_caps_recv, proto_send_chunked_cl, "recv");
 
             if (out_chunked)
                 out->enableChunked();
@@ -2277,7 +2280,10 @@ std::unique_ptr<Session> TCPHandler::makeSession()
 #if USE_SSL
     /// A session is made after the first packet of the connection is read, so the TLS handshake has been done.
     if (const auto * secure_socket = dynamic_cast<const Poco::Net::SecureStreamSocketImpl *>(socket().impl()))
+    {
         res->setTLSServerNameIndication(secure_socket->getServerNameIndication());
+        res->setTLSConnectionParameters(getTLSConnectionParameters(secure_socket->ssl()));
+    }
 #endif
 
     return res;
@@ -2477,9 +2483,10 @@ void TCPHandler::receiveHello()
 
         auto create_challenge = []()
         {
-            pcg64_fast rng(randomSeed());
-            UInt64 rand = rng();
-            return encodeSHA256(&rand, sizeof(rand));
+            String challenge(32, '\0');
+            if (RAND_bytes(reinterpret_cast<unsigned char *>(challenge.data()), static_cast<int>(challenge.size())) != 1)
+                throw Exception(ErrorCodes::OPENSSL_ERROR, "Cannot generate the challenge for SSH key authentication: {}", getOpenSSLErrors());
+            return challenge;
         };
 
         String challenge = create_challenge();
@@ -2562,8 +2569,9 @@ void TCPHandler::sendHello()
         writeVarUInt(VERSION_PATCH, *out);
     if (client_tcp_protocol_version >= DBMS_MIN_PROTOCOL_VERSION_WITH_CHUNKED_PACKETS)
     {
-        const auto proto_send = server.config().getString("proto_caps.send", "notchunked");
-        const auto proto_recv = server.config().getString("proto_caps.recv", "notchunked");
+        const auto connection_config = server.context()->getServerConnectionConfig();
+        const auto & proto_send = connection_config->proto_caps_send;
+        const auto & proto_recv = connection_config->proto_caps_recv;
         check_hello_field_size(proto_send, "proto_caps.send");
         check_hello_field_size(proto_recv, "proto_caps.recv");
         writeStringBinary(proto_send, *out);
@@ -3772,7 +3780,7 @@ bool TCPHandler::connectionLimitReached()
 
 Poco::Net::SocketAddress TCPHandler::getClientAddress(const ClientInfo & client_info)
 {
-    const bool use_forwarded_address = server.config().getBool("auth_use_forwarded_address", false);
+    const bool use_forwarded_address = server.context()->getAuthUseForwardedAddress();
     if (!use_forwarded_address || client_info.forwarded_for.empty())
         return socket().peerAddress();
 
@@ -3791,7 +3799,7 @@ Poco::Net::SocketAddress TCPHandler::getClientAddress(const ClientInfo & client_
 
 Poco::Net::SocketAddress TCPHandler::getClientAddressNoThrow()
 {
-    if (server.config().getBool("auth_use_forwarded_address", false))
+    if (server.context()->getAuthUseForwardedAddress())
     {
         if (auto forwarded_address = session->getClientInfo().getLastForwardedFor())
             return *forwarded_address;
