@@ -2499,6 +2499,23 @@ static UInt64 estimateNeededMemoryForMergeImpl(
     }
     for (const auto & name : patch_renamed_dynamic_targets)
         default_filled_dynamic_columns.insert(part_source_name(name));
+    /// A due `TTL ... GROUP BY ... SET` assignment synthesizes the values of its target column from an
+    /// arbitrary expression, so a dynamic-structure (JSON / Dynamic) target can get variants or paths - and
+    /// physical substreams - that no source part stores, even though every source part stores the column
+    /// with the merged type. The recorded source-substream union is then not an upper bound, so price such
+    /// a column at its type's write-time capacity, like a default-filled dynamic column.
+    if (need_remove_expired_values)
+    {
+        for (const auto & group_by_ttl : metadata_snapshot->getGroupByTTLs())
+        {
+            for (const auto & set_part : group_by_ttl.set_parts)
+            {
+                const auto target = output_columns.tryGetByName(set_part.column_name);
+                if (target && target->type->hasDynamicStructure())
+                    default_filled_dynamic_columns.insert(part_source_name(set_part.column_name));
+            }
+        }
+    }
 
     /// A compact output part writes every column into one shared file, and its writer does not take the wide
     /// writer's per-stream adaptive decision; it is counted as a single stream here (for the marks and the
@@ -3194,6 +3211,29 @@ static UInt64 estimateNeededMemoryForMergeImpl(
         && std::ranges::none_of(metadata_snapshot->getRowsWhereTTLs(), ttl_reads_expired_column)
         && !(future_part.merge_type == MergeType::TTLDrop && metadata_snapshot->hasRowsTTL());
 
+    /// With share_nested_offsets, chooseMergeAlgorithm forces Horizontal when a source part or a patch
+    /// stores a `Nested` array member as another type (storesNestedMemberAsNonArray in MergeTask.cpp): the
+    /// array sizes of a member converted on read are validated against its siblings in one block. Mirror it
+    /// conservatively: the column is probed under both its output name and its source-part name, and a
+    /// member the merge's alter conversions drop is not skipped - both can only keep the horizontal pricing.
+    const bool stores_nested_member_as_non_array = settings[MergeTreeSetting::share_nested_offsets]
+        && std::ranges::any_of(output_columns, [&](const NameAndTypePair & column)
+        {
+            if (!isArray(column.type) || Nested::splitName(column.name).second.empty())
+                return false;
+            return std::ranges::any_of(source_and_patch_parts, [&](const auto & part)
+            {
+                auto & part_index = parts_index.get(*part);
+                for (const auto * name : {&column.name, &part_source_name(column.name)})
+                {
+                    const auto * part_column = part_index.tryGetColumn(*name);
+                    if (part_column && !isArray(part_column->type))
+                        return true;
+                }
+                return false;
+            });
+        });
+
     if (!future_part.parts.empty()
         && future_part.part_format.part_type == MergeTreeDataPartType::Wide
         && future_part.part_format.storage_type == MergeTreeDataPartStorageType::Full
@@ -3201,6 +3241,7 @@ static UInt64 estimateNeededMemoryForMergeImpl(
         && !deduplicate
         && !cleanup
         && (!need_remove_expired_values || can_vertical_ttl_delete)
+        && !stores_nested_member_as_non_array
         && future_part.parts.size() <= RowSourcePart::MAX_PARTS)
     {
         const auto & merging_params = merge_merging_params;
