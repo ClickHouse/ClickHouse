@@ -18,10 +18,9 @@
 #include "Poco/Ascii.h"
 #include "Poco/TextConverter.h"
 #include "Poco/StringTokenizer.h"
-#include "Poco/Base64.h"
+#include "Poco/Base64Decoder.h"
 #include "Poco/UTF8Encoding.h"
-#include <string_view>
-#include <utility>
+#include <sstream>
 
 
 namespace Poco {
@@ -57,15 +56,12 @@ MessageHeader& MessageHeader::operator = (const MessageHeader& messageHeader)
 }
 
 
-void MessageHeader::write(std::string& out) const
+void MessageHeader::write(std::ostream& ostr) const
 {
 	NameValueCollection::ConstIterator it = begin();
 	while (it != end())
 	{
-		out.append(it->first);
-		out.append(": ", 2);
-		out.append(it->second);
-		out.append("\r\n", 2);
+		ostr << it->first << ": " << it->second << "\r\n";
 		++it;
 	}
 }
@@ -85,18 +81,15 @@ void MessageHeader::read(std::istream& istr)
 	while (ch != eof && ch != '\r' && ch != '\n')
 	{
 		if (_fieldLimit > 0 && fields == _fieldLimit)
-			throw HTTPHeaderLimitException("Too many header fields");
+			throw MessageException("Too many header fields");
 		name.clear();
 		value.clear();
 		while (ch != eof && ch != ':' && ch != '\n' && name.length() < _nameLengthLimit) { name += ch; ch = buf.sbumpc(); }
 		if (ch == '\n') { ch = buf.sbumpc(); continue; } // ignore invalid header lines
-		// Any other character stops the name only at the limit.
-		if (ch != ':' && ch != eof) throw HTTPHeaderLimitException("Field name too long");
 		if (ch != ':') throw MessageException("Field name too long/no colon found");
 		if (ch != eof) ch = buf.sbumpc(); // ':'
 		while (ch != eof && Poco::Ascii::isSpace(ch) && ch != '\r' && ch != '\n') ch = buf.sbumpc();
 		while (ch != eof && ch != '\r' && ch != '\n' && value.length() < _valueLengthLimit) { value += ch; ch = buf.sbumpc(); }
-		if (ch != eof && ch != '\r' && ch != '\n') throw HTTPHeaderLimitException("Field value too long");
 		if (ch == '\r') ch = buf.sbumpc();
 		if (ch == '\n')
 			ch = buf.sbumpc();
@@ -105,7 +98,6 @@ void MessageHeader::read(std::istream& istr)
 		while (ch == ' ' || ch == '\t') // folding
 		{
 			while (ch != eof && ch != '\r' && ch != '\n' && value.length() < _valueLengthLimit) { value += ch; ch = buf.sbumpc(); }
-			if (ch != eof && ch != '\r' && ch != '\n') throw HTTPHeaderLimitException("Folded field value too long");
 			if (ch == '\r') ch = buf.sbumpc();
 			if (ch == '\n')
 				ch = buf.sbumpc();
@@ -295,10 +287,7 @@ void MessageHeader::quote(const std::string& value, std::string& result, bool al
 }
 
 
-namespace
-{
-
-bool tryDecodeRFC2047(const std::string & ins, std::string & outs, const std::string & charset_to)
+void MessageHeader::decodeRFC2047(const std::string& ins, std::string& outs, const std::string& charset_to) 
 {
 	std::string tempout;
 	StringTokenizer tokens(ins, "?");
@@ -307,28 +296,18 @@ bool tryDecodeRFC2047(const std::string & ins, std::string & outs, const std::st
 	std::string encoding = toUpper(tokens[1]);
 	std::string text = tokens[2];
 
+	std::istringstream istr(text);
+
 	if (encoding == "B") 
 	{
 		// Base64 encoding.
-		auto decoded = Poco::tryBase64Decode(text);
-		if (!decoded)
-			return false;
-		tempout = std::move(*decoded);
+		Base64Decoder decoder(istr);
+		for (char c; decoder.get(c); tempout += c) {}
 	}
 	else if (encoding == "Q") 
 	{
-		// Quoted encoding.
-		// Takes the next character of the text, if there is one, and otherwise leaves `c` as it is.
-		std::string::size_type pos = 0;
-		auto get = [&](char & c) -> bool
-		{
-			if (pos == text.size())
-				return false;
-			c = text[pos++];
-			return true;
-		};
-
-		for (char c; get(c);) 
+		// Quoted encoding.				
+		for (char c; istr.get(c);) 
 		{
 			if (c == '_') 
 			{
@@ -344,7 +323,7 @@ bool tryDecodeRFC2047(const std::string & ins, std::string & outs, const std::st
 				std::string hex;
 				for (int i = 0; i < 2; i++) 
 				{
-					get(c);
+					istr.get(c);
 					hex += c;
 				}
 				hex = toUpper(hex);
@@ -358,63 +337,86 @@ bool tryDecodeRFC2047(const std::string & ins, std::string & outs, const std::st
 	{
 		// Wrong encoding
 		outs = ins;
-		return true;
+		return;
 	}
 
-	if (charset != charset_to)
+	// convert to the right charset.
+	if (charset != charset_to) 
 	{
-		auto enc = TextEncoding::find(charset);
-		auto dec = TextEncoding::find(charset_to);
-		if (enc && dec)
+		try 
 		{
-			TextConverter converter(*enc, *dec);
+			TextEncoding& enc = TextEncoding::byName(charset);
+			TextEncoding& dec = TextEncoding::byName(charset_to);
+			TextConverter converter(enc, dec);
 			converter.convert(tempout, outs);
-			return true;
+		}
+		catch (...) 
+		{
+			// FIXME: Unsupported encoding...
+			outs = tempout;
 		}
 	}
-	outs = std::move(tempout);
-	return true;
-}
-
-}
-
-
-void MessageHeader::decodeRFC2047(const std::string & ins, std::string & outs, const std::string & charset_to)
-{
-	if (!tryDecodeRFC2047(ins, outs, charset_to))
-		throw DataFormatException();
+	else 
+	{
+		// Not conversion necessary.
+		outs = tempout;
+	}
 }
 
 
 std::string MessageHeader::decodeWord(const std::string& text, const std::string& charset)
 {
-	std::string outs;
-	std::string_view remaining(text);
-	while (!remaining.empty())
-	{
-		const auto start = remaining.find("=?");
-		if (start == std::string_view::npos)
+	std::string outs, tmp = text;
+	do {
+		std::string tmp2;
+		// find the beginning of the next rfc2047 chunk 
+		size_t pos = tmp.find("=?");
+		if (pos == std::string::npos) {
+			// No more found, return
+			outs += tmp;
 			break;
-		const auto charset_end = remaining.find('?', start + 2);
-		if (charset_end == std::string_view::npos)
+		}
+
+		// check if there are standard text before the rfc2047 chunk, and if so, copy it.
+		if (pos > 0) {
+			outs += tmp.substr(0, pos);
+		}
+
+		// remove text already copied.
+		tmp = tmp.substr(pos + 2);
+
+		// find the first separator
+		size_t pos1 = tmp.find("?");
+		if (pos1 == std::string::npos) {
+			// not found.
+			outs += tmp;
 			break;
-		const auto encoding_end = remaining.find('?', charset_end + 1);
-		if (encoding_end == std::string_view::npos)
+		}
+
+		// find the second separator
+		size_t pos2 = tmp.find("?", pos1 + 1);
+		if (pos2 == std::string::npos) {
+			// not found
+			outs += tmp;
 			break;
-		const auto word_end = remaining.find("?=", encoding_end + 1);
-		if (word_end == std::string_view::npos)
+		}
+
+		// find the end of the actual rfc2047 chunk
+		size_t pos3 = tmp.find("?=", pos2 + 1);
+		if (pos3 == std::string::npos) {
+			// not found.
+			outs += tmp;
 			break;
 
-		outs.append(remaining.substr(0, start));
-		const auto word = remaining.substr(start + 2, word_end - start - 2);
-		std::string decoded;
-		if (tryDecodeRFC2047(std::string(word), decoded, charset))
-			outs += decoded;
-		else
-			outs.append(remaining.substr(start, word_end + 2 - start));
-		remaining.remove_prefix(word_end + 2);
-	}
-	outs.append(remaining);
+		}
+		// At this place, there are a valid rfc2047 chunk, so decode and copy the result.
+		decodeRFC2047(tmp.substr(0, pos3), tmp2, charset);
+		outs += tmp2;
+
+		// Jump at the rest of the string and repeat the whole process.
+		tmp = tmp.substr(pos3 + 2);
+	} while (true);
+
 	return outs;
 }
 

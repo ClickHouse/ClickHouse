@@ -238,7 +238,6 @@ def _coord_settings_xml(lsmt_backend, overrides_xml=None):
 
     settings = (
         "<async_replication>1</async_replication>"
-        "<changelog_prefill_next_file>1</changelog_prefill_next_file>"
         "<compress_logs>false</compress_logs>"
         "<max_log_file_size>209715200</max_log_file_size>"
         "<max_requests_append_size>300</max_requests_append_size>"
@@ -516,11 +515,11 @@ class ClusterBuilder:
             return self._build_zookeeper_cluster(topology, opts)
         if backend_norm == "raftkeeper":
             return self._build_raftkeeper_cluster(topology, opts)
-        if backend_norm not in ("default", "lsmt"):
+        if backend_norm != "default":
             # Fail close: an unknown backend previously fell through to the default Keeper
             # build, so removed backends (e.g. `rocks` after Keeper RocksDB storage was
             # dropped in #108000) silently produced duplicate `default` runs for months.
-            raise ValueError(f"unknown Keeper stress backend {backend!r}; supported: default, lsmt, zookeeper, raftkeeper")
+            raise ValueError(f"unknown Keeper stress backend {backend!r}; supported: default, zookeeper, raftkeeper")
 
         self.cluster = ClickHouseCluster(self.file_anchor, name=self.cname)
         self.base_dir = pathlib.Path(self.cluster.base_dir)

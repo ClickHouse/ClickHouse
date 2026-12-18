@@ -24,7 +24,7 @@ public:
 
 protected:
     void runInteractive();
-    void runInteractiveLineReader();
+    void runInteractiveReplxx();
     void runInteractiveInputStream();
 
     void connectToKeeper();

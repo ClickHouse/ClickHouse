@@ -36,11 +36,7 @@ ClientEmbedded::ClientEmbedded(
     std::ostream & error_stream_)
     : ClientBase(in_fd_, out_fd_, err_fd_, input_stream_, output_stream_, error_stream_), session(std::move(session_))
 {
-    /// The caller may have already created the session context, e.g. to check the session limits
-    /// and to read the user's settings before starting the client.
-    global_context = session->sessionContext();
-    if (!global_context)
-        global_context = session->makeSessionContext();
+    global_context = session->makeSessionContext();
     configuration = ConfigHelper::createEmpty();
     layered_configuration = new Poco::Util::LayeredConfiguration();
     layered_configuration->addWriteable(configuration, 0);
@@ -63,11 +59,12 @@ void ClientEmbedded::printHelpMessage(const OptionsDescription & options_descrip
 }
 
 
-void ClientEmbedded::processError(std::string_view query) const
+void ClientEmbedded::processError(std::string_view) const
 {
-    /// `--ignore-error` asks to carry on with the next statement, not to hide what went wrong, so
-    /// the exception is reported here rather than rethrown - rethrowing it would end the run.
-    if (is_interactive || ignore_error)
+    if (ignore_error)
+        return;
+
+    if (is_interactive)
     {
         String message;
         if (server_exception)
@@ -79,10 +76,7 @@ void ClientEmbedded::processError(std::string_view query) const
             message = client_exception->message();
         }
 
-        if (is_interactive)
-            error_stream << fmt::format("Received exception\n{}\n\n", message);
-        else
-            error_stream << fmt::format("Received exception\n{}\n(query: {})\n", message, query);
+        error_stream << fmt::format("Received exception\n{}\n\n", message);
     }
     else
     {
@@ -132,25 +126,6 @@ Poco::Util::LayeredConfiguration & ClientEmbedded::getClientConfiguration()
 bool ClientEmbedded::isEmbeeddedClient() const
 {
     return true;
-}
-
-
-void ClientEmbedded::resetClientContextAfterQuery(const Settings & settings_before_query)
-{
-    /// The query may have changed the session (`SET`, `SET profile`, `SET ROLE`, `USE`, `EXECUTE AS`), so take its state from there:
-    /// the client context also evaluates the expressions in the data of an `INSERT`.
-    if (const auto user_id = global_context->getUserID(); user_id && user_id != client_context->getUserID())
-        client_context->setUser(*user_id, /* external_roles_= */ {}, global_context->getAuthenticationGrants(), global_context->getAuthenticationValidUntil());
-    client_context->setCurrentUserName(global_context->getClientInfo().current_user);
-    client_context->setInitialUserName(global_context->getClientInfo().initial_user);
-    client_context->setCurrentRoles(global_context->getCurrentRoles(), /* check_grants= */ false);
-    client_context->setSettingsConstraintsAndCurrentProfiles(global_context->getSettingsConstraintsAndCurrentProfiles());
-    client_context->setSettings(global_context->getSettingsRef());
-    /// The session does not have the settings that the AI agent pins for all statements of its query.
-    for (const auto & name : settings_pinned_for_running_query)
-        client_context->setSetting(name, settings_before_query.get(name));
-    if (const String database = global_context->getCurrentDatabase(); database != client_context->getCurrentDatabase())
-        client_context->setCurrentDatabase(database);
 }
 
 
@@ -228,8 +203,8 @@ try
 
     load_suggestions = true;
     wait_for_suggestions_to_load = true;
-    server_display_name = global_context->getConfigRef().getString("display_name", getFQDNOrHostName());
-    prompt = "{display_name}";
+    server_display_name = getFQDNOrHostName();
+    prompt = format("{} :) ", global_context->getConfigRef().getString("display_name", server_display_name));
     query_processing_stage = QueryProcessingStage::Enum::Complete;
     pager = getClientConfiguration().getString("pager", "");
     enable_highlight = ConfigHelper::getBool(getClientConfiguration(), "highlight", true);
@@ -243,8 +218,7 @@ try
         toProgressOption(getClientConfiguration().getString("progress-table", "default")));
     initKeystrokeInterceptor();
 
-    /// A copy, so that the settings the client applies for a single query do not reach the session.
-    initClientContext(Context::createCopy(global_context));
+    initClientContext(session->sessionContext());
     /// Note, QueryScope will be initialized in the LocalConnection
 
     if (is_interactive)
