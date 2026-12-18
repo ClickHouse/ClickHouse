@@ -1,0 +1,10 @@
+<!-- Converting a constant `String` to a full column writes the same value once per row: a short value and a
+     100-byte value. `materialize` keeps the value out of constant folding. -->
+<test>
+    <settings>
+        <max_threads>1</max_threads>
+    </settings>
+
+    <query>SELECT materialize('hello world') FROM numbers(200000000) FORMAT Null</query>
+    <query>SELECT materialize(repeat('a', 100)) FROM numbers(60000000) FORMAT Null</query>
+</test>
