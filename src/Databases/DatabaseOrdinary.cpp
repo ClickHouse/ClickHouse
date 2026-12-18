@@ -186,6 +186,7 @@ const MergeTreeSettings & getDefaultMergeTreeSettings(const ASTCreateQuery & cre
 
 /// The disk that a `MergeTree` table uses without naming it, because it comes from the server's configuration: the default
 /// `disk`, or the disk whose implicit storage policy (`__<disk>`) is the default `storage_policy` (`by_implicit_storage_policy`).
+/// The default `disk` takes precedence over an explicit `storage_policy` of the table, as in `MergeTreeData::getStoragePolicy`.
 /// See `MergeTreeSettings::getRegistrationOfDefaultDisk`.
 struct DefaultDisk
 {
@@ -198,17 +199,17 @@ std::optional<DefaultDisk> tryGetDefaultDisk(const ASTCreateQuery & create_query
     if (!create_query.storage || !create_query.storage->engine || !create_query.storage->engine->name.ends_with("MergeTree"))
         return {};
 
-    if (create_query.storage->settings)
-    {
-        const auto & changes = create_query.storage->settings->changes;
-        if (changes.tryGet("disk") || changes.tryGet("storage_policy"))
-            return {};
-    }
+    const SettingsChanges * changes = create_query.storage->settings ? &create_query.storage->settings->changes : nullptr;
+    if (changes && changes->tryGet("disk"))
+        return {};
 
     const auto & default_settings = getDefaultMergeTreeSettings(create_query, context);
-    /// A `disk` takes precedence over `storage_policy`, as in `MergeTreeData::getStoragePolicy`.
+    /// A `disk` takes precedence over `storage_policy`, even an explicit one, as in `MergeTreeData::getStoragePolicy`.
     if (default_settings[MergeTreeSetting::disk].changed)
         return DefaultDisk{default_settings[MergeTreeSetting::disk].value, false};
+
+    if (changes && changes->tryGet("storage_policy"))
+        return {};
 
     String policy_name = default_settings[MergeTreeSetting::storage_policy];
     if (!policy_name.starts_with(StoragePolicySelector::TMP_STORAGE_POLICY_PREFIX))
@@ -580,7 +581,9 @@ StoragePolicyPtr DatabaseOrdinary::getStoragePolicyFromCreateQuery(
                 return getContext()->getStoragePolicyFromDisk(disk_name);
             }
 
-            if (const Field * policy_setting = query_settings->changes.tryGet("storage_policy"))
+            /// An explicit `storage_policy` is ignored if the server's `merge_tree` defaults set `disk`, see below.
+            const Field * policy_setting = query_settings->changes.tryGet("storage_policy");
+            if (policy_setting && !tryGetDefaultDisk(create_query, getContext()))
             {
                 const auto & policy_name = policy_setting->safeGet<String>();
                 if (!create_custom_disk && policy_name.starts_with(StoragePolicySelector::TMP_STORAGE_POLICY_PREFIX)

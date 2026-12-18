@@ -3382,10 +3382,11 @@ CustomDiskRegistrationPtr MergeTreeSettingsImpl::loadFromQuery(
 
     /// The server's `merge_tree` defaults can name a custom disk (`disk`) or its implicit storage policy (`storage_policy`)
     /// as well. The table uses the disk without naming it, so keep it registered for this table as if it was in its definition.
-    if (!custom_disk_registration)
-        custom_disk_registration = MergeTreeSettings::getRegistrationOfDefaultDisk(
+    /// The default `disk` is used even with an explicit `storage_policy`, whose registration is not needed then.
+    if (auto default_disk_registration = MergeTreeSettings::getRegistrationOfDefaultDisk(
             (*this)[MergeTreeSetting::disk].changed ? (*this)[MergeTreeSetting::disk].value : String{},
-            (*this)[MergeTreeSetting::storage_policy].value, changes, context);
+            (*this)[MergeTreeSetting::storage_policy].value, changes, context))
+        custom_disk_registration = std::move(default_disk_registration);
 
     return custom_disk_registration;
 }

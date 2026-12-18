@@ -150,10 +150,11 @@ struct MergeTreeSettings
     static CustomDiskRegistrationPtr resolveDiskSetting(
         SettingChange & change, ContextPtr context, bool is_loading_from_existing_metadata, bool for_system_database = false,
         bool stored_definition = false);
-    /// The registration of the custom disk that a table uses while `changes` (the settings of the table's definition) name
-    /// neither `disk` nor `storage_policy`, i.e. the disk comes from the server's `merge_tree` defaults: the custom disk
-    /// `effective_disk` (the effective `disk` of the table if it is set, empty otherwise), or the custom disk whose implicit
-    /// storage policy (`__<disk>`) is `effective_storage_policy`, the effective `storage_policy` of the table. nullptr otherwise.
+    /// The registration of the custom disk that a table uses while `changes` (the settings of the table's definition) do not
+    /// name `disk`, i.e. the disk comes from the server's `merge_tree` defaults: the custom disk `effective_disk` (the effective
+    /// `disk` of the table if it is set, empty otherwise; it takes precedence even over an explicit `storage_policy`), or, if
+    /// `changes` do not name `storage_policy` either, the custom disk whose implicit storage policy (`__<disk>`) is
+    /// `effective_storage_policy`, the effective `storage_policy` of the table. nullptr otherwise.
     static CustomDiskRegistrationPtr getRegistrationOfDefaultDisk(
         const String & effective_disk, const String & effective_storage_policy, const SettingsChanges & changes, ContextPtr context);
     /// Whether the tables of the database are server-internal, see `s3_allow_server_credentials_for_system_table_disks`.

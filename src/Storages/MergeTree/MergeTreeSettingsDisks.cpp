@@ -88,12 +88,12 @@ CustomDiskRegistrationPtr MergeTreeSettings::resolveDiskSetting(
 CustomDiskRegistrationPtr MergeTreeSettings::getRegistrationOfDefaultDisk(
     const String & effective_disk, const String & effective_storage_policy, const SettingsChanges & changes, ContextPtr context)
 {
-    if (changes.tryGet("disk") || changes.tryGet("storage_policy"))
+    if (changes.tryGet("disk"))
         return nullptr;
-    /// A `disk` takes precedence over `storage_policy`, as in `MergeTreeData::getStoragePolicy`.
+    /// A `disk` takes precedence over `storage_policy`, even an explicit one, as in `MergeTreeData::getStoragePolicy`.
     if (!effective_disk.empty())
         return context->tryGetCustomDiskRegistration(effective_disk);
-    if (!effective_storage_policy.starts_with(StoragePolicySelector::TMP_STORAGE_POLICY_PREFIX))
+    if (changes.tryGet("storage_policy") || !effective_storage_policy.starts_with(StoragePolicySelector::TMP_STORAGE_POLICY_PREFIX))
         return nullptr;
     return context->getCustomDiskRegistrationOfStoragePolicy(effective_storage_policy);
 }

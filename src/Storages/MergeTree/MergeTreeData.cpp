@@ -8930,10 +8930,11 @@ void MergeTreeData::changeSettings(
         /// Without `disk` and `storage_policy` in the new settings (e.g. after `RESET SETTING storage_policy`), the effective
         /// disk comes from the server's `merge_tree` defaults, which can name a custom disk or its implicit storage policy.
         /// The table keeps that disk registered as `loadFromQuery` does. The disk is still registered by the old settings here.
-        if (!disk_registration)
-            disk_registration = MergeTreeSettings::getRegistrationOfDefaultDisk(
+        /// The default `disk` is used even with an explicit `storage_policy`, whose registration is not needed then.
+        if (auto default_disk_registration = MergeTreeSettings::getRegistrationOfDefaultDisk(
                 (*copy)[MergeTreeSetting::disk].changed ? (*copy)[MergeTreeSetting::disk].value : String{},
-                (*copy)[MergeTreeSetting::storage_policy].value, new_changes, getContext());
+                (*copy)[MergeTreeSetting::storage_policy].value, new_changes, getContext()))
+            disk_registration = std::move(default_disk_registration);
         if (run_sanity_checks)
         {
             copy->sanityCheck(
