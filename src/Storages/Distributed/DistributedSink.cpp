@@ -224,7 +224,8 @@ DistributedSink::DistributedSink(
 
 void DistributedSink::consume(Chunk & chunk)
 {
-    if (is_first_chunk)
+    /// Synchronous inserts send blocks directly and cannot add bytes to the background queue.
+    if (!insert_sync && is_first_chunk)
     {
         /// A write to a local shard runs this sink in a nested pipeline that a `KILL` of the query does not cancel.
         auto query_status = context->getProcessListElementSafe();

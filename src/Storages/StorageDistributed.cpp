@@ -2809,6 +2809,9 @@ The `Remote` and `RemoteSecure` table engines are the persistent, configuration-
 - May significantly decrease `INSERT` performance
 - Affect writing the data stored inside the distributed table folder into the **node which accepted your insert**. If you need to have guarantees of writing data to the underlying MergeTree tables, see durability settings (`...fsync...`) in `system.merge_tree_settings`
 
+The `bytes_to_throw_insert` and `bytes_to_delay_insert` limits apply only to background inserts.
+Inserts with `distributed_foreground_insert = 1` or a nonzero `insert_shard_id` write directly to shards even when the queue exceeds either limit.
+
 For **Insert limit settings** (`..._insert`) see also:
 
 - [`distributed_foreground_insert`](/reference/settings/session-settings/distributed#distributed_foreground_insert) setting
