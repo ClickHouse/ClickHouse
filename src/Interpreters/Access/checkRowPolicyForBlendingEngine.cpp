@@ -72,7 +72,8 @@ void collectTableIds(const IAST & ast, const ContextPtr & context, Names & with_
             }
     }
 
-    if (const auto * identifier = getTableIdentifier(ast))
+    /// a parameterized name is known only when the view is called, so it is not followed, like a table function
+    if (const auto * identifier = getTableIdentifier(ast); identifier && !identifier->isParam())
     {
         auto id = identifier->getTableId();
         if (!id.database_name.empty())
@@ -140,7 +141,8 @@ std::vector<StoragePtr> getReadTargets(const IStorage & storage, const ContextPt
     }
 
     /// A policy on a view filters the rows of its query, which can be the rows of a blending table as they are.
-    /// ponytail: a table function in the query of a view is not followed, it would have to create its storage
+    /// ponytail: a table function or a parameterized table name in the query of a view is not followed, it would have
+    /// to create its storage or to know the parameters
     if (typeid_cast<const StorageView *>(&storage))
     {
         auto metadata = storage.getInMemoryMetadataPtr(context, false);
