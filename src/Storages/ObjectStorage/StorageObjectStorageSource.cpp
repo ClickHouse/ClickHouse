@@ -99,6 +99,10 @@
 #include <Storages/MergeTree/MarkRange.h>
 #include <Interpreters/Cache/QueryConditionCache.h>
 
+#if USE_PARQUET
+#include <Processors/Formats/Impl/ParquetV3BlockInputFormat.h>
+#endif
+
 
 namespace ProfileEvents
 {
@@ -108,6 +112,7 @@ namespace ProfileEvents
     extern const Event ObjectStorageHiddenFilteredObjects;
     extern const Event ObjectStoragePredicateFilteredObjects;
     extern const Event ObjectStorageReadObjects;
+    extern const Event ObjectStorageFinishedObjectsBytes;
     extern const Event QueryConditionCacheHits;
     extern const Event QueryConditionCacheMisses;
     extern const Event ObjectStorageMetadataFetchedForRead;
@@ -151,7 +156,7 @@ namespace
 {
     DataTypePtr rowLineageColumnType()
     {
-        return makeNullable(std::make_shared<DataTypeInt64>());
+        return makeNullable(make_intrusive<DataTypeInt64>());
     }
 
     Names getMaterializedRowLineageColumns(
@@ -256,6 +261,34 @@ namespace
     {
         auto pos = glob_path.find_first_of("*?{");
         return pos == String::npos ? glob_path.size() : pos;
+    }
+
+    /// Whether the key has a segment `.`, `..` or an empty one, starting with the segment where the first
+    /// wildcard of the glob path is. A wildcard matches them as text, but a storage that is a file system
+    /// (`HDFS`, `SFTP`) resolves them instead of taking them for names: `/data/../file` is `/file` there.
+    /// So the listings of such a storage never have such a key, while it can name any file.
+    bool keyHasDotOrEmptySegmentUnderGlob(std::string_view key, std::string_view glob_path)
+    {
+        const size_t first_glob_pos = glob_path.find_first_of("*?{");
+        if (first_glob_pos == std::string_view::npos)
+            return false;
+
+        /// The segments before it are literal: the same in the glob path and in every key that it matches.
+        const size_t last_literal_separator = glob_path.rfind('/', first_glob_pos);
+        size_t pos = last_literal_separator == std::string_view::npos ? 0 : last_literal_separator + 1;
+        if (!key.starts_with(glob_path.substr(0, pos)))
+            return true;
+
+        while (true)
+        {
+            const size_t end = std::min(key.find('/', pos), key.size());
+            const std::string_view segment = key.substr(pos, end - pos);
+            if (segment.empty() || segment == "." || segment == "..")
+                return true;
+            if (end == key.size())
+                return false;
+            pos = end + 1;
+        }
     }
 
     /// Hidden paths are skipped under the per-engine `*_skip_hidden_files` setting, and unconditionally
@@ -459,6 +492,8 @@ namespace Setting
     extern const SettingsUInt64 s3_path_filter_limit;
     extern const SettingsBool use_parquet_metadata_cache;
     extern const SettingsBool use_columns_cache;
+    extern const SettingsBool enable_reads_from_columns_cache;
+    extern const SettingsBool log_queries;
     extern const SettingsBool s3_validate_etag_on_read;
     extern const SettingsBool azure_validate_etag_on_read;
 }
@@ -590,11 +625,21 @@ static void addRequestedSubcolumns(
         }
 
         const String subcolumn_name = name.substr(source->result_name.size() + 1);
-        auto string_type = std::make_shared<DataTypeString>();
+        auto string_type = make_intrusive<DataTypeString>();
         const auto & subcolumn_name_node = dag.addColumn(string_type->createColumnConst(1, subcolumn_name), string_type, subcolumn_name);
         dag.getOutputs().push_back(&dag.addFunction(
             FunctionFactory::instance().get("getSubcolumn", context), {source, &subcolumn_name_node}, name));
     }
+}
+
+/// The name mapping belongs to the table state the query reads, not to the schema a file was written with.
+static void setNameMappingOfQuery(ColumnMapper & mapper, const FormatFilterInfo & query_filter_info)
+{
+    const auto & query_mapper = query_filter_info.current_schema_column_mapper
+        ? query_filter_info.current_schema_column_mapper
+        : query_filter_info.column_mapper;
+    if (query_mapper)
+        mapper.setIcebergNameMapping(query_mapper->getIcebergNameMapping());
 }
 
 static bool readsIdentityPartitionColumn(
@@ -706,7 +751,7 @@ static std::shared_ptr<const ActionsDAG> getFilterOverFileColumns(const ActionsD
             if (const auto * index_hint = FunctionIndexHint::tryGet(node.function_base); index_hint && reads_changed_column(index_hint->getActions()))
                 hints_over_changed_columns.emplace(
                     &node,
-                    ColumnWithTypeAndName{DataTypeUInt8().createColumnConst(1, 1u), std::make_shared<DataTypeUInt8>(), node.result_name});
+                    ColumnWithTypeAndName{DataTypeUInt8().createColumnConst(1, 1u), make_intrusive<DataTypeUInt8>(), node.result_name});
     filter_copy.substitute(hints_over_changed_columns);
 
     auto file_to_current = ActionsDAG::cloneSubDAG(needed, /*remove_aliases=*/ false);
@@ -796,6 +841,7 @@ StorageObjectStorageSource::StorageObjectStorageSource(
     FormatParserSharedResourcesPtr parser_shared_resources_,
     FormatFilterInfoPtr format_filter_info_,
     bool need_only_count_,
+    bool count_in_one_chunk_,
     LazyObjectStorageFileRegistryPtr lazy_row_index_registry_,
     ObjectStorageTopKQueryConditionCacheKeyPtr top_k_query_condition_cache_key_,
     std::shared_ptr<ThreadPool> shared_create_reader_pool_)
@@ -809,6 +855,7 @@ StorageObjectStorageSource::StorageObjectStorageSource(
     , format_settings(format_settings_)
     , max_block_size(max_block_size_)
     , need_only_count(need_only_count_)
+    , count_in_one_chunk(count_in_one_chunk_)
     , parser_shared_resources(std::move(parser_shared_resources_))
     , format_filter_info(std::move(format_filter_info_))
     , top_k_query_condition_cache_key(std::move(top_k_query_condition_cache_key_))
@@ -1259,6 +1306,17 @@ std::shared_ptr<IObjectIterator> StorageObjectStorageSource::createFileIterator(
                     if (!RE2::FullMatch(path_for_matching, matcher))
                         continue;
 
+                    /// The match is a match of text: `/data/*/file` matches `/data/../file`. A storage that is
+                    /// a file system would read `/file` for this key, which is outside of the glob, and which
+                    /// no listing gives, so it must not be read. In an object storage it can be the name of
+                    /// an object, which a listing finds. The listing is right in both cases, so it decides.
+                    if (keyHasDotOrEmptySegmentUnderGlob(path_for_matching, reading_path.path))
+                    {
+                        matched_key.reset();
+                        validated_paths.reset();
+                        break;
+                    }
+
                     if (matched_key)
                     {
                         matched_key.reset();
@@ -1458,24 +1516,30 @@ Chunk StorageObjectStorageSource::generate()
 
     while (true)
     {
+        addScanTotalsFromIterator();
+
         if (isCancelled() || !reader)
         {
             if (reader)
-                reader->cancel();
+                reader.cancel();
             break;
         }
 
         Chunk chunk;
-        if (reader->pull(chunk))
+        if (reader.pull(chunk))
         {
             UInt64 num_rows = chunk.getNumRows();
             total_rows_in_file += num_rows;
 
             size_t chunk_size = 0;
+            size_t rows_read = 0;
             if (const auto * input_format = reader.getInputFormat())
+            {
                 chunk_size = input_format->getApproxBytesReadForChunk();
+                rows_read = input_format->getApproxRowsReadForChunk();
+            }
 
-            progress(num_rows, chunk_size ? chunk_size : chunk.bytes());
+            progress(rows_read ? rows_read : num_rows, chunk_size ? chunk_size : chunk.bytes());
 
             const auto & object_info = reader.getObjectInfo();
             const auto & filename = object_info->getFileName();
@@ -1627,7 +1691,8 @@ Chunk StorageObjectStorageSource::generate()
             /// from different files in DeltaLake) are squashed together during INSERT, the squashing code
             /// doesn't properly handle merging Const columns with different constant values.
             /// By converting to full columns here, we ensure the values are preserved correctly.
-            if (chunk.hasColumns())
+            /// Not for the one chunk of a cached row count (no input format): nothing reads its columns.
+            if (chunk.hasColumns() && !(count_in_one_chunk && !reader.getInputFormat()))
             {
                 size_t chunk_num_rows = chunk.getNumRows();
                 auto columns = chunk.detachColumns();
@@ -1717,6 +1782,15 @@ Chunk StorageObjectStorageSource::generate()
             }
         }
 
+        /// The rows that the format read after its last chunk, but returned in no chunk, e.g. the last row groups of
+        /// a Parquet file, if `PREWHERE` filtered out all their rows.
+        if (const auto * input_format = reader.getInputFormat())
+        {
+            auto [rows_read, bytes_read] = input_format->getApproxRowsAndBytesReadAfterLastChunk();
+            if (rows_read || bytes_read)
+                progress(rows_read, bytes_read);
+        }
+
         /// TopN dynamic filtering: such an entry must never land under the plain predicate key (see
         /// above), but it is sound under the TopK key (`ObjectStorageTopKQueryConditionCacheKey`), which
         /// only the same TopN over the same set of files consults: the threshold only ever tightens
@@ -1750,6 +1824,7 @@ Chunk StorageObjectStorageSource::generate()
             addNumRowsToCache(*reader.getObjectInfo(), total_rows_in_file);
 
         total_rows_in_file = 0;
+        addFinishedObjectBytes(*reader.getObjectInfo());
 
         chassert(reader_future.valid());
         {
@@ -1772,7 +1847,39 @@ Chunk StorageObjectStorageSource::generate()
         reader_future = createReaderAsync();
     }
 
+    /// The iterator knows the totals at the latest when it has returned its last object.
+    addScanTotalsFromIterator();
     return {};
+}
+
+void StorageObjectStorageSource::addScanTotalsFromIterator()
+{
+    auto totals = file_iterator->takeScanTotals();
+    if (!totals)
+        return;
+
+    if (totals->rows)
+        addTotalRowsApprox(*totals->rows);
+    addTotalBytes(totals->bytes);
+}
+
+void StorageObjectStorageSource::addFinishedObjectBytes(const ObjectInfo & object_info)
+{
+    /// As in `addTotalRowsApproxFromMetadata`: an object split between several readers, or read once more
+    /// for lazy materialization, would be counted more than once.
+    if (object_info.file_bucket_info && !object_info.file_bucket_info_from_query_condition_cache)
+        return;
+    if (object_info.rows_to_read)
+        return;
+    /// The size in the metadata of an archive member is the size of the whole archive.
+    if (object_info.isArchive())
+        return;
+
+    /// The size in the table metadata first: it is what the totals of a scan are made of.
+    if (auto size = object_info.getFileSizeHint())
+        ProfileEvents::increment(ProfileEvents::ObjectStorageFinishedObjectsBytes, *size);
+    else if (auto metadata = object_info.getObjectMetadata(); metadata && metadata->is_size_known)
+        ProfileEvents::increment(ProfileEvents::ObjectStorageFinishedObjectsBytes, metadata->size_bytes);
 }
 
 void StorageObjectStorageSource::addTotalRowsApproxFromMetadata(const ObjectInfo & object_info)
@@ -1806,7 +1913,14 @@ void StorageObjectStorageSource::addNumRowsToCache(const ObjectInfo & object_inf
         object_info.getFileFormat().value_or(configuration->format),
         format_settings,
         read_context);
-    schema_cache.addNumRows(cache_key, num_rows);
+    schema_cache.addNumRows(
+        cache_key,
+        num_rows,
+        getColumnNamesHashForNumRowsCache(
+            object_info.getFileFormat().value_or(configuration->format),
+            format_settings,
+            read_from_format_info.format_header,
+            read_context));
 }
 
 StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReader(bool prefetch_input_format)
@@ -1827,6 +1941,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
         parser_shared_resources,
         format_filter_info,
         need_only_count,
+        count_in_one_chunk,
         top_k_query_condition_cache_key,
         prefetch_input_format);
 }
@@ -1847,6 +1962,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
     FormatParserSharedResourcesPtr parser_shared_resources,
     FormatFilterInfoPtr format_filter_info,
     bool need_only_count,
+    bool count_in_one_chunk,
     ObjectStorageTopKQueryConditionCacheKeyPtr top_k_query_condition_cache_key,
     bool prefetch_input_format)
 {
@@ -1869,10 +1985,11 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
     {
         if (!format_filter_info || !format_filter_info->top_k_filter)
             return false;
-        /// Only the Parquet reader consumes the filter, and a data lake table configured as `Parquet`
-        /// can also contain files of other formats (e.g. ORC in Iceberg). Such a file is read as
-        /// without TopN, so it keeps using the query condition cache.
-        if (!boost::iequals(object->getFileFormat().value_or(configuration->format), "Parquet"))
+        /// Only the Parquet and Vortex readers consume the filter, and a data lake table can also contain
+        /// files of other formats (e.g. ORC in Iceberg). Such a file is read as without TopN, so it keeps
+        /// using the query condition cache.
+        const auto file_format = object->getFileFormat().value_or(configuration->format);
+        if (!boost::iequals(file_format, "Parquet") && !boost::iequals(file_format, "Vortex"))
             return false;
         if (object->data_lake_metadata && object->data_lake_metadata->schema_transform)
             return false;
@@ -1910,6 +2027,11 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
 
     while (true)
     {
+        /// The previous object was skipped without reading (it is empty, it does not exist,
+        /// or the query condition cache tells that none of its rows match).
+        if (object_info)
+            addFinishedObjectBytes(*object_info);
+
         object_info = file_iterator->next(processor);
 
         if (!object_info || object_info->getPath().empty())
@@ -2104,7 +2226,14 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                 return std::nullopt;
             return std::optional<time_t>(metadata->last_modified.epochTime());
         };
-        return schema_cache->tryGetNumRows(cache_key, get_last_mod_time);
+        return schema_cache->tryGetNumRows(
+            cache_key,
+            get_last_mod_time,
+            getColumnNamesHashForNumRowsCache(
+                object_info->getFileFormat().value_or(configuration->format),
+                format_settings,
+                read_from_format_info.format_header,
+                context_));
     };
 
     /// Row-level delete transformers need real row values: an equality-delete FilterTransform
@@ -2136,13 +2265,14 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
         /// (it can cause memory problems even with default values in columns or when virtual columns are requested).
         /// Instead, we use special ConstChunkGenerator that will generate chunks
         /// with max_block_size rows until total number of rows is reached.
+        /// One chunk is fine when nothing reads the columns, see `readsOnlyRowCount`.
 
         auto names_and_types = read_from_format_info.columns_description.getAllPhysical();
         ColumnsWithTypeAndName columns;
         for (const auto & [name, type] : names_and_types)
             columns.emplace_back(type->createColumn(), type, name);
         builder.init(Pipe(std::make_shared<ConstChunkGenerator>(
-                              std::make_shared<const Block>(columns), *num_rows_from_cache, max_block_size)));
+            std::make_shared<const Block>(columns), *num_rows_from_cache, count_in_one_chunk ? *num_rows_from_cache : max_block_size)));
     }
     else
     {
@@ -2152,31 +2282,51 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
         row_lineage_columns = getMaterializedRowLineageColumns(*object_info, read_from_format_info, format_name);
 
         CompressionMethod compression_method = {};
-        if (input_format_does_not_read_file)
+        auto open_object = [&]
         {
-            /// `One` produces a single row per object without consuming the underlying `ReadBuffer`.
-            read_buf = std::make_unique<EmptyReadBuffer>();
-            compression_method = CompressionMethod::None;
-        }
-        else if (const auto * object_info_in_archive = dynamic_cast<const ArchiveIterator::ObjectInfoInArchive *>(object_info.get()))
-        {
-            ProfileEvents::increment(ProfileEvents::ObjectStorageReadObjects);
-            compression_method = chooseCompressionMethod(configuration->getPathInArchive(), configuration->compression_method);
-            read_buf = object_info_in_archive->readFile();
-        }
-        else
-        {
-            ProfileEvents::increment(ProfileEvents::ObjectStorageReadObjects);
-            compression_method = chooseCompressionMethod(object_info->getFileName(), configuration->compression_method);
-            ReadSettings read_settings = context_->getReadSettings();
-            /// A from-start read-ahead is wasted on a reader that seeks straight to a footer at the
-            /// tail, but it is exactly what a reader that cannot seek consumes.
-            read_settings.remote_fs_settings.random_access
-                = FormatFactory::instance().checkIfFormatIsRandomAccessInput(format_name, context_, format_settings);
-            read_buf = createReadBuffer(
-                object_info->relative_path_with_metadata, object_storage, context_, log,
-                read_settings, !headers_requested, object_read_authorized);
-        }
+            if (input_format_does_not_read_file)
+            {
+                /// `One` produces a single row per object without consuming the underlying `ReadBuffer`.
+                read_buf = std::make_unique<EmptyReadBuffer>();
+                compression_method = CompressionMethod::None;
+            }
+            else if (const auto * object_info_in_archive = dynamic_cast<const ArchiveIterator::ObjectInfoInArchive *>(object_info.get()))
+            {
+                ProfileEvents::increment(ProfileEvents::ObjectStorageReadObjects);
+                compression_method = chooseCompressionMethod(configuration->getPathInArchive(), configuration->compression_method);
+                read_buf = object_info_in_archive->readFile();
+            }
+            else
+            {
+                ProfileEvents::increment(ProfileEvents::ObjectStorageReadObjects);
+                compression_method = chooseCompressionMethod(object_info->getFileName(), configuration->compression_method);
+                ReadSettings read_settings = context_->getReadSettings();
+                /// A from-start read-ahead is wasted on a reader that seeks straight to a footer at the
+                /// tail, but it is exactly what a reader that cannot seek consumes.
+                read_settings.remote_fs_settings.random_access
+                    = FormatFactory::instance().checkIfFormatIsRandomAccessInput(format_name, context_, format_settings);
+                read_buf = createReadBuffer(
+                    object_info->relative_path_with_metadata, object_storage, context_, log,
+                    read_settings, !headers_requested, object_read_authorized);
+            }
+        };
+
+        /// A file that may be read from the caches only is opened after it turns out that it can not.
+        const auto & settings = context_->getSettingsRef();
+        const auto & object_metadata = object_info->relative_path_with_metadata.metadata;
+        const bool may_read_from_caches_only = Poco::toLower(format_name) == "parquet" && !object_info->isArchive()
+            && chooseCompressionMethod(object_info->getFileName(), configuration->compression_method) == CompressionMethod::None
+            && settings[Setting::use_parquet_metadata_cache] && settings[Setting::use_columns_cache]
+            && settings[Setting::enable_reads_from_columns_cache] && object_metadata && object_metadata->getContentCacheToken()
+            && !need_only_count && !headers_requested && !initial_schema && !hasAttachedDeletes(*object_info)
+            && row_lineage_columns.empty() && !object_info->rows_to_read
+            && !(format_filter_info
+                 && (format_filter_info->prewhere_info || format_filter_info->row_level_filter || format_filter_info->top_k_filter
+                     || format_filter_info->need_row_numbers))
+            /// The caches do not know the credentials, so a read that `createReadBuffer` may authorize by a `HEAD` opens the object.
+            && getCredentialsIdentityForPageCache(*object_storage).has_value();
+        if (!may_read_from_caches_only)
+            open_object();
 
         Block initial_header = read_from_format_info.format_header;
         bool schema_changed = false;
@@ -2282,6 +2432,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
             {
                 if (auto mapper = configuration->getColumnMapperForObject(object_info))
                 {
+                    setNameMappingOfQuery(*mapper, *format_filter_info);
                     /// `schema_changed` is true for real schema evolution (a schema-id
                     /// mismatch: renamed / type-changed columns) AND for current-schema
                     /// files that merely carry equality deletes. Strip the reader-side
@@ -2335,14 +2486,21 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
             /// Parquet data files still have to be resolved by field id.
             ColumnMapperPtr column_mapper = format_filter_info->column_mapper;
             if (!column_mapper)
+            {
                 column_mapper = configuration->getColumnMapperForObject(object_info);
+                if (column_mapper)
+                    setNameMappingOfQuery(*column_mapper, *format_filter_info);
+            }
             else if (std::any_of(
                          identity_partition_columns.begin(),
                          identity_partition_columns.end(),
                          [&](const auto & column) { return column_mapper->getIcebergInitialDefault(column.first) != nullptr; }))
             {
                 if (auto per_file_mapper = configuration->getColumnMapperForObject(object_info))
+                {
+                    setNameMappingOfQuery(*per_file_mapper, *format_filter_info);
                     column_mapper = per_file_mapper;
+                }
             }
 
             if (!format_supports_prewhere)
@@ -2354,6 +2512,8 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                     nullptr, nullptr);
                 result->current_schema_column_mapper
                     = filter_over_file_columns ? nullptr : format_filter_info->current_schema_column_mapper;
+                if (top_k_filter_allowed)
+                    result->top_k_filter = format_filter_info->top_k_filter;
                 return result;
             }
 
@@ -2548,13 +2708,14 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
 #endif
         const auto & object_format_settings = ordered_format_settings ? ordered_format_settings : format_settings;
 
-        InputFormatPtr input_format;
         /// The metadata of the object identifies its version for the Parquet metadata cache and
         /// for the columns cache.
-        if ((context_->getSettingsRef()[Setting::use_parquet_metadata_cache] || context_->getSettingsRef()[Setting::use_columns_cache])
-            && (Poco::toLower(format_name) == "parquet")
-            && object_info->getObjectMetadata()->getContentCacheToken().has_value())
+        auto make_object_with_metadata = [&]() -> std::optional<RelativePathWithMetadata>
         {
+            if (!((context_->getSettingsRef()[Setting::use_parquet_metadata_cache] || context_->getSettingsRef()[Setting::use_columns_cache])
+                && (Poco::toLower(format_name) == "parquet")
+                && object_info->getObjectMetadata()->getContentCacheToken().has_value()))
+                return std::nullopt;
             std::optional<RelativePathWithMetadata> object_with_metadata = object_info->relative_path_with_metadata;
             if (object_info->isArchive())
                 object_with_metadata->relative_path = getArchiveEntryKey(object_info->getPath(), object_info->archive_entry_index);
@@ -2566,6 +2727,41 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                 object_with_metadata->storage_type_for_content_cache = configuration->getType();
                 object_with_metadata->table_uuid_for_content_cache = *table_uuid;
             }
+            return object_with_metadata;
+        };
+
+#if USE_PARQUET
+        if (may_read_from_caches_only && filter_info == format_filter_info && !(filter_info && filter_info->need_row_numbers)
+            && !schema_changed && !(object_info->data_lake_metadata && object_info->data_lake_metadata->schema_transform)
+            && !configuration->getSchemaTransformer(context_, object_info) && identity_partition_columns.empty()
+            && !read_from_format_info.columns_description.hasDefaults())
+        {
+            if (auto input_format_from_caches = ParquetFullyCachedInputFormat::tryCreate(
+                    std::make_shared<const Block>(initial_header),
+                    object_format_settings ? *object_format_settings : getFormatSettings(context_),
+                    filter_info,
+                    make_object_with_metadata(),
+                    object_info->file_bucket_info,
+                    read_from_format_info.map_columns_read_by_keys,
+                    read_from_format_info.map_columns_read_by_values,
+                    context_))
+            {
+                if (context_->hasQueryContext() && settings[Setting::log_queries])
+                    context_->getQueryContext()->addQueryFactoriesInfo(Context::QueryLogFactories::Format, format_name);
+                ProfileEvents::increment(ProfileEvents::EngineFileLikeReadFiles);
+                ReaderHolder result(object_info, std::move(input_format_from_caches), read_from_format_info.requested_columns);
+                result.use_top_k_query_condition_cache_key = use_top_k_query_condition_cache_key;
+                result.skipped_row_groups_by_top_k_entry = skipped_row_groups_by_top_k_entry;
+                return result;
+            }
+        }
+#endif
+        if (may_read_from_caches_only)
+            open_object();
+
+        InputFormatPtr input_format;
+        if (auto object_with_metadata = make_object_with_metadata())
+        {
             input_format = FormatFactory::instance().getInputWithMetadata(
                 format_name,
                 *read_buf,
@@ -3796,6 +3992,14 @@ StorageObjectStorageSource::ReaderHolder::ReaderHolder(
 {
 }
 
+StorageObjectStorageSource::ReaderHolder::ReaderHolder(
+    ObjectInfoPtr object_info_, InputFormatPtr input_format_, NamesAndTypesList columns_to_extract_)
+    : object_info(std::move(object_info_))
+    , source(std::move(input_format_))
+    , columns_to_extract(std::move(columns_to_extract_))
+{
+}
+
 StorageObjectStorageSource::ReaderHolder &
 StorageObjectStorageSource::ReaderHolder::operator=(ReaderHolder && other) noexcept
 {
@@ -3806,9 +4010,28 @@ StorageObjectStorageSource::ReaderHolder::operator=(ReaderHolder && other) noexc
     source = std::move(other.source);
     read_buf = std::move(other.read_buf);
     object_info = std::move(other.object_info);
+    columns_to_extract = std::move(other.columns_to_extract);
     use_top_k_query_condition_cache_key = other.use_top_k_query_condition_cache_key;
     skipped_row_groups_by_top_k_entry = other.skipped_row_groups_by_top_k_entry;
     return *this;
+}
+
+bool StorageObjectStorageSource::ReaderHolder::pull(Chunk & chunk)
+{
+    if (reader)
+        return reader->pull(chunk);
+    auto & input_format = static_cast<IInputFormat &>(*source);
+    chunk = input_format.read();
+    if (!chunk)
+        return false;
+    ExtractColumnsTransform::transformChunk(input_format.getPort().getHeader(), columns_to_extract, chunk);
+    return true;
+}
+
+void StorageObjectStorageSource::ReaderHolder::cancel()
+{
+    if (reader)
+        reader->cancel();
 }
 
 StorageObjectStorageSource::ReadTaskIterator::ReadTaskIterator(
@@ -3848,6 +4071,15 @@ StorageObjectStorageSource::ReadTaskIterator::ReadTaskIterator(
         if (object)
             buffer.push_back(object);
     }
+}
+
+/// Whether the metadata of an archive must be fetched before opening it: it is absent, or it is the placeholder that
+/// `KeysIterator` returns with `skip_object_metadata` (e.g. for `s3Cluster` with `{a,b}`), whose size of 0 is not the
+/// real size of the archive.
+static bool needsArchiveMetadata(const ObjectInfoPtr & object_info)
+{
+    const auto & metadata = object_info->getObjectMetadata();
+    return !metadata || !metadata->is_fetched;
 }
 
 static size_t getKnownArchiveSize(const ObjectInfoPtr & object_info)
@@ -4045,7 +4277,7 @@ ObjectInfoPtr StorageObjectStorageSource::ArchiveIterator::next(size_t processor
                     return {};
                 }
 
-                if (!archive_object->getObjectMetadata())
+                if (needsArchiveMetadata(archive_object))
                     archive_object->setObjectMetadata(getObjectMetadataForRead(*object_storage, archive_object->relative_path_with_metadata, /*with_tags=*/ false));
 
                 archive_reader = createArchiveReader(archive_object);
@@ -4073,7 +4305,7 @@ ObjectInfoPtr StorageObjectStorageSource::ArchiveIterator::next(size_t processor
             if (!archive_object)
                 return {};
 
-            if (!archive_object->getObjectMetadata())
+            if (needsArchiveMetadata(archive_object))
                 archive_object->setObjectMetadata(getObjectMetadataForRead(*object_storage, archive_object->relative_path_with_metadata, /*with_tags=*/ false));
 
             archive_reader = createArchiveReader(archive_object);

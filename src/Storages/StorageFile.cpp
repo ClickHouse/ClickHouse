@@ -1019,32 +1019,6 @@ std::string getTablePath(const std::string & table_dir_path, const std::string &
     return table_dir_path + "/data." + escapeForFileName(format_name);
 }
 
-/// Splits `path` at its last `..`, resolves the head (up to and including that `..`) physically and
-/// appends the tail as written: a `..` resolves against the target of a preceding symlink, while a
-/// symlink in the tail must stay unresolved to stay reachable. `ec` is set only if resolving fails.
-fs::path resolveDotDotForContainmentCheck(const fs::path & path, std::error_code & ec)
-{
-    fs::path head;
-    fs::path tail;
-    for (const auto & component : path)
-    {
-        tail /= component;
-        if (component == "..")
-        {
-            head /= tail;
-            tail.clear();
-        }
-    }
-
-    if (head.empty())
-        return path;
-
-    head = fs::weakly_canonical(head, ec);
-    if (ec)
-        return {};
-    return tail.empty() ? head : head / tail;
-}
-
 /// Both db_dir_path and table_path must be converted to absolute paths (in particular, path cannot contain '..').
 void checkCreationIsAllowed(
     ContextPtr context_global,
@@ -2403,6 +2377,7 @@ StorageFileSource::StorageFileSource(
     FilesIteratorPtr files_iterator_,
     std::unique_ptr<ReadBuffer> read_buf_,
     bool need_only_count_,
+    bool count_in_one_chunk_,
     FormatParserSharedResourcesPtr parser_shared_resources_,
     FormatFilterInfoPtr format_filter_info_,
     LazyFileRegistryPtr lazy_row_index_registry_,
@@ -2430,6 +2405,7 @@ StorageFileSource::StorageFileSource(
     , hive_partition_columns_read_by_defaults(info.hive_partition_columns_read_by_defaults)
     , max_block_size(max_block_size_)
     , need_only_count(need_only_count_)
+    , count_in_one_chunk(count_in_one_chunk_)
     , lazy_row_index_registry(std::move(lazy_row_index_registry_))
 {
     if (!storage->use_table_fd)
@@ -2594,7 +2570,9 @@ bool StorageFileSource::tryGetCountFromCache(const struct stat & file_stat)
     /// (it can cause memory problems even with default values in columns or when virtual columns are requested).
     /// Instead, we use special ConstChunkGenerator that will generate chunks
     /// with max_block_size rows until total number of rows is reached.
-    auto const_chunk_generator = std::make_shared<ConstChunkGenerator>(std::make_shared<const Block>(block_for_format), *num_rows_from_cache, max_block_size);
+    /// One chunk is fine when nothing reads the columns, see `readsOnlyRowCount`.
+    auto const_chunk_generator = std::make_shared<ConstChunkGenerator>(
+        std::make_shared<const Block>(block_for_format), *num_rows_from_cache, count_in_one_chunk ? *num_rows_from_cache : max_block_size);
     QueryPipelineBuilder builder;
     builder.init(Pipe(const_chunk_generator));
     builder.addSimpleTransform([&](const SharedHeader & header)
@@ -2936,8 +2914,8 @@ Chunk StorageFileSource::generate()
             /// (`current_file_cache_version`, part of `object_with_metadata`) is folded into the cache
             /// key so an in-place rewrite yields a cache miss rather than stale results; the cache is
             /// bypassed entirely while the token has not settled and cannot prove a rewrite. Only
-            /// formats that expose bucket splitting (Parquet) ever populate the cache, so other
-            /// formats miss.
+            /// formats that report buckets (Parquet row groups, Vortex row ranges) ever populate the
+            /// cache, so other formats miss.
             /// A TopN read consults the cache only while `use_query_condition_cache_for_top_k` is on:
             /// the setting is documented to make TopK reads neither consult nor populate the query
             /// condition cache. With it on, a TopN read consults two keys: the plain predicate key, whose
@@ -3126,9 +3104,13 @@ Chunk StorageFileSource::generate()
             UInt64 num_rows = chunk.getNumRows();
             total_rows_in_file += num_rows;
             size_t chunk_size = 0;
+            size_t rows_read = 0;
             if (input_format && storage->format_name != "Distributed")
+            {
                 chunk_size = input_format->getApproxBytesReadForChunk();
-            progress(num_rows, chunk_size ? chunk_size : chunk.bytes());
+                rows_read = input_format->getApproxRowsReadForChunk();
+            }
+            progress(rows_read ? rows_read : num_rows, chunk_size ? chunk_size : chunk.bytes());
 
             /// The order is important, hive partition columns must be added before virtual columns
             /// because they are part of the schema
@@ -3219,6 +3201,15 @@ Chunk StorageFileSource::generate()
             return chunk;
         }
 
+        /// The rows that the format read after its last chunk, but returned in no chunk, e.g. the last row groups of
+        /// a Parquet file, if `PREWHERE` filtered out all their rows.
+        if (input_format)
+        {
+            auto [rows_read, bytes_read] = input_format->getApproxRowsAndBytesReadAfterLastChunk();
+            if (rows_read || bytes_read)
+                progress(rows_read, bytes_read);
+        }
+
         /// Read only once for file descriptor.
         if (storage->use_table_fd)
             finished_generate = true;
@@ -3235,7 +3226,7 @@ Chunk StorageFileSource::generate()
         /// so subsequent queries with the same predicate can skip them. Mirrors the write path in
         /// `StorageObjectStorageSource`. Gated on a real local file with a settled version token
         /// (an unsettled token cannot prove a later rewrite, so caching would risk stale results)
-        /// and a deterministic single-output predicate (`condition_hash`). Only Parquet reports
+        /// and a deterministic single-output predicate (`condition_hash`). Only Parquet and Vortex report
         /// matched buckets; other formats return `nullopt` here and are silently skipped. The
         /// re-stat bracket closes the window opened right after `createReadBuffer`: a rewrite that
         /// happens while this file was being read would otherwise let a version token, still valid
@@ -3438,7 +3429,8 @@ void StorageFileSource::addNumRowsToCache(const String & path, size_t num_rows) 
         return;
 
     auto key = getKeyForSchemaCache(path, storage->format_name, storage->format_settings, getContext());
-    StorageFile::getSchemaCache(getContext()).addNumRows(key, num_rows);
+    StorageFile::getSchemaCache(getContext()).addNumRows(
+        key, num_rows, getColumnNamesHashForNumRowsCache(storage->format_name, storage->format_settings, block_for_format, getContext()));
 }
 
 std::optional<size_t> StorageFileSource::tryGetNumRowsFromCache(const String & path, time_t last_mod_time) const
@@ -3453,12 +3445,14 @@ std::optional<size_t> StorageFileSource::tryGetNumRowsFromCache(const String & p
         return last_mod_time;
     };
 
-    return schema_cache.tryGetNumRows(key, get_last_mod_time);
+    return schema_cache.tryGetNumRows(
+        key, get_last_mod_time, getColumnNamesHashForNumRowsCache(storage->format_name, storage->format_settings, block_for_format, getContext()));
 }
 
 bool ReadFromFile::supportsTopKDynamicFilter(const ColumnWithTypeAndName & sort_column) const
 {
-    if (!boost::iequals(storage->format_name, "Parquet"))
+    if (!formatSupportsTopKDynamicFilter(
+            storage->format_name, sort_column.type, storage->format_settings ? *storage->format_settings : getFormatSettings(getContext())))
         return false;
 
     if (info.formatReadsHivePartitionColumns())
@@ -3494,7 +3488,8 @@ bool ReadFromFile::canSkipDataByFilterOn(const ColumnWithTypeAndName & column) c
 
 bool ReadFromFile::supportsMinMaxFromStatistics() const
 {
-    if (!boost::iequals(storage->format_name, "Parquet") || storage->archive_info || need_only_count)
+    if (!(boost::iequals(storage->format_name, "Parquet") || boost::iequals(storage->format_name, "Vortex")) || storage->archive_info
+        || need_only_count)
         return false;
 
     if (info.formatReadsHivePartitionColumns() || filter_actions_dag || query_info.prewhere_info || query_info.row_level_filter)
@@ -3621,7 +3616,7 @@ std::unique_ptr<LazilyReadFromFile> ReadFromFile::keepOnlyRequiredColumnsAndCrea
     return lazy_step;
 }
 
-void StorageFile::checkAccessForRenamingFiles(const ContextPtr & context)
+void StorageFile::checkAccessForWritingFiles(const ContextPtr & context)
 {
     const auto access = context->getAccess();
     access->checkAccessWithFilter(AccessType::WRITE, toStringSource(AccessTypeObjects::Source::FILE), /* filter */ "");
@@ -3652,7 +3647,7 @@ void StorageFile::read(
     /// (`StorageFileSource::beforeDestroy`), so reading it needs `WRITE` on the source besides `READ`.
     /// This context is the reading query's, not that of the query which built the storage.
     if (!file_renamer.isEmpty())
-        checkAccessForRenamingFiles(context);
+        checkAccessForWritingFiles(context);
 
     if (distributed_processing && context->getSettingsRef()[Setting::max_streams_for_files_processing_in_cluster_functions])
         num_streams = clampClusterFunctionNumStreams(
@@ -3983,6 +3978,8 @@ void ReadFromFile::initializePipeline(QueryPipelineBuilder & pipeline, const Bui
             format_filter_info->column_mapper.get(),
             storage->format_settings ? &*storage->format_settings : nullptr);
 
+    const bool count_in_one_chunk = need_only_count && readsOnlyRowCount(query_info, info);
+
     /// Held until the sources are constructed, see `trySplitSingleFile`.
     RWLockImpl::LockHolder split_file_read_lock;
     auto split_file = trySplitSingleFile(format_filter_info, query_condition_cache_table_id, split_file_read_lock);
@@ -4017,6 +4014,7 @@ void ReadFromFile::initializePipeline(QueryPipelineBuilder & pipeline, const Bui
             files_iterator,
             std::move(read_buffer),
             need_only_count,
+            count_in_one_chunk,
             parser_shared_resources,
             format_filter_info,
             lazy_row_index_registry,
@@ -4031,7 +4029,10 @@ void ReadFromFile::initializePipeline(QueryPipelineBuilder & pipeline, const Bui
     size_t output_ports = pipe.numOutputPorts();
     const bool parallelize_output = ctx->getSettingsRef()[Setting::parallelize_output_from_storages];
     /// `max_num_streams` is a read-parallelism request, not a thread budget.
-    const size_t resize_to = std::min(max_num_streams, build_settings.max_threads);
+    size_t resize_to = std::min(max_num_streams, build_settings.max_threads);
+    /// A read that only counts rows passes on chunks without values (see `readsOnlyRowCount`): more streams would only start threads.
+    if (count_in_one_chunk)
+        resize_to = std::min(resize_to, output_ports);
     if (parallelize_output && storage->parallelizeOutputAfterReading(ctx) && output_ports > 0 && output_ports < resize_to)
         pipe.resize(resize_to);
     /// The sources of a split file read whole buckets, and the rows passing a filter may all be in one of them.

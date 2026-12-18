@@ -1,0 +1,126 @@
+---
+title: 'Cómo resolver "Part number exceeded 10000 while writing to S3" durante fusiones u OPTIMIZE FINAL'
+sidebarTitle: 'Número de parte de S3 excedido durante una fusión'
+slug: /resources/support-center/knowledge-base/troubleshooting/s3-part-number-exceeded-during-merge
+description: 'Por qué una fusión u OPTIMIZE FINAL en un disco S3 falla con INVALID_CONFIG_PARAMETER "Part number exceeded", cuál es el límite de tamaño de un único archivo y cómo quedar por debajo de él.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Errors and Exceptions', 'Troubleshooting', 'Managing Data']
+keywords: ['Part number exceeded', 'INVALID_CONFIG_PARAMETER', 'S3 multipart upload', 's3_max_part_number', 'max_bytes_to_merge_at_max_space_in_pool', 'OPTIMIZE FINAL']
+---
+
+Este error indica que un único archivo de una parte de datos ha alcanzado un tamaño demasiado grande para cargarse en S3 con los ajustes de carga multiparte configurados. La palabra &quot;part&quot; del mensaje hace referencia a una parte de una carga multiparte de S3, no a una parte de datos de ClickHouse. Para solucionarlo, mantenga las partes de datos más pequeñas (no ejecute `OPTIMIZE ... FINAL` sobre particiones muy grandes y deje `max_bytes_to_merge_at_max_space_in_pool` en su valor predeterminado) o cambie los ajustes de carga del disco para que las partes de la carga puedan ser más grandes.
+
+## El error {#the-error}
+
+El mensaje tiene el siguiente formato (código 318, `INVALID_CONFIG_PARAMETER`). Los marcadores de posición representan el número de bytes escritos hasta el momento y los ajustes vigentes:
+
+```text
+Part number exceeded 10000 while writing <bytes> bytes to S3. Check min_upload_part_size = <...>, max_upload_part_size = <...>, upload_part_size_multiply_factor = <...>, upload_part_size_multiply_parts_count_threshold = <...>, max_single_part_upload_size = <...>
+```
+
+Aparece cuando una fusión en segundo plano o un `OPTIMIZE` escribe su resultado en un disco con S3 como almacenamiento subyacente. Una fusión en segundo plano que falla se reintenta y vuelve a fallar, de modo que las partes que debía fusionar siguen sin fusionarse. En [Cómo encontrar fusiones y mutaciones fallidas](/es/resources/support-center/knowledge-base/troubleshooting/find-failed-merges-and-mutations) se explica dónde buscar este tipo de fallos.
+
+## Por qué ocurre {#why-it-happens}
+
+En un disco S3, cada archivo de una parte de datos se almacena como un objeto independiente. En una parte `Wide`, cada columna tiene su propio archivo de datos, por lo que los objetos más grandes son los archivos de datos de las columnas más grandes. Un archivo mayor que `max_single_part_upload_size` se envía mediante una carga multiparte, y una carga multiparte puede tener como máximo `max_part_number` partes. El valor predeterminado de 10000 es el límite del propio AWS S3.
+
+El tamaño de las partes de la carga se determina de la siguiente manera:
+
+* La primera parte tiene un tamaño de `max_single_part_upload_size` (32 MiB de forma predeterminada).
+* Las partes siguientes empiezan con `min_upload_part_size` (16 MiB de forma predeterminada). Cada `upload_part_size_multiply_parts_count_threshold` partes (500 de forma predeterminada), el tamaño se multiplica por `upload_part_size_multiply_factor` (2 de forma predeterminada), hasta un máximo de `max_upload_part_size` (5 GiB de forma predeterminada).
+* Si se establece `strict_upload_part_size`, todas las partes tienen exactamente ese tamaño y ninguna crece.
+
+El archivo más grande admitido es la suma de estos tamaños de parte. Puede calcularlo según sus ajustes. Los valores siguientes son los predeterminados:
+
+```sql
+WITH
+    10000 AS max_part_number,
+    16777216 AS min_upload_part_size,
+    5368709120 AS max_upload_part_size,
+    2 AS upload_part_size_multiply_factor,
+    500 AS upload_part_size_multiply_parts_count_threshold,
+    33554432 AS max_single_part_upload_size
+SELECT formatReadableSize(sum(
+    if(part_number = 1,
+        greatest(min_upload_part_size, least(max_single_part_upload_size, max_upload_part_size)),
+        least(
+            min_upload_part_size * toUInt64(pow(upload_part_size_multiply_factor, intDiv(part_number - 1, upload_part_size_multiply_parts_count_threshold))),
+            max_upload_part_size)))) AS max_object_size
+FROM
+(
+    SELECT number + 1 AS part_number
+    FROM numbers(max_part_number)
+);
+```
+
+```text
+   ┌─max_object_size─┐
+1. │ 30.75 TiB       │
+   └─────────────────┘
+```
+
+Con los valores predeterminados, el límite está muy por encima del tamaño de cualquier parte de datos razonable. Solo llega a alcanzarse cuando las partes de carga no aumentan de tamaño. Con `upload_part_size_multiply_factor = 1`, la misma consulta devuelve 156.27 GiB, y con `strict_upload_part_size` el límite es `max_part_number` multiplicado por ese tamaño, es decir, 156.25 GiB para 16 MiB.
+
+Por lo tanto, el error requiere que se den dos condiciones a la vez: ajustes de carga que mantengan pequeñas las partes de carga y una parte de datos con un archivo de columna muy grande. Las fusiones en segundo plano limitan el tamaño total de las partes que fusionan mediante [`max_bytes_to_merge_at_max_space_in_pool`](/es/reference/settings/merge-tree-settings/max-bytes#max_bytes_to_merge_at_max_space_in_pool) (150 GiB de forma predeterminada), que equivale aproximadamente a la parte más grande que pueden generar. Los archivos muy grandes se producen al aumentar ese parámetro de configuración o al usar `OPTIMIZE ... FINAL`, que lo ignora y fusiona una partición completa en una sola parte.
+
+## Localizar las partes y columnas de mayor tamaño {#find-the-large-parts-and-columns}
+
+Compare los ajustes que aparecen en el mensaje de error con el tamaño de los archivos de columna más grandes de la tabla. La siguiente consulta los enumera; sustituya `db` y `events` por el nombre de su base de datos y de su tabla:
+
+```sql
+SELECT
+    partition,
+    name AS part,
+    column,
+    formatReadableSize(column_data_compressed_bytes) AS column_size
+FROM system.parts_columns
+WHERE database = 'db' AND table = 'events' AND active
+ORDER BY column_data_compressed_bytes DESC
+LIMIT 10;
+```
+
+Una fusión falla cuando el archivo de columna de su resultado superaría el límite, es decir, aproximadamente cuando la suma de los tamaños de esa columna en las partes de origen excede dicho límite.
+
+## Mantener las partes de datos más pequeñas {#keep-the-data-parts-smaller}
+
+* No ejecute `OPTIMIZE TABLE ... FINAL` en particiones de este tamaño. Consulte [Evitar `OPTIMIZE FINAL`](/es/concepts/best-practices/avoid-optimize-final).
+
+* Si se aumentó el valor de `max_bytes_to_merge_at_max_space_in_pool` para la tabla, restablézcalo a su valor predeterminado o redúzcalo aún más para que la fusión fallida deje de seleccionarse:
+
+  ```sql
+  ALTER TABLE db.events RESET SETTING max_bytes_to_merge_at_max_space_in_pool;
+
+  ALTER TABLE db.events MODIFY SETTING max_bytes_to_merge_at_max_space_in_pool = 53687091200;
+  ```
+
+* Si realmente necesita una sola parte por partición, elija una clave de particionamiento que mantenga las particiones por debajo del límite.
+
+## O permitir objetos más grandes {#or-allow-larger-objects}
+
+En un servidor autogestionado, modifique los ajustes de carga. Para los datos escritos por las fusiones, estos ajustes se toman de la configuración del disco S3, donde cada parámetro de configuración lleva el prefijo `s3_`:
+
+```xml
+<clickhouse>
+    <storage_configuration>
+        <disks>
+            <s3_disk>
+                <type>s3</type>
+                <endpoint>https://example-bucket.s3.amazonaws.com/data/</endpoint>
+                <!-- credentials and the other parameters of your disk -->
+                <s3_upload_part_size_multiply_factor>2</s3_upload_part_size_multiply_factor>
+                <s3_upload_part_size_multiply_parts_count_threshold>500</s3_upload_part_size_multiply_parts_count_threshold>
+                <s3_max_upload_part_size>5368709120</s3_max_upload_part_size>
+            </s3_disk>
+        </disks>
+    </storage_configuration>
+</clickhouse>
+```
+
+Los valores mostrados son los predeterminados. Consulte su configuración de disco para ver otros valores de estos ajustes y de `s3_strict_upload_part_size`. Si el almacenamiento requiere partes del mismo tamaño y usa `s3_strict_upload_part_size`, auméntelo hasta que `s3_max_part_number` multiplicado por este valor supere el tamaño de su archivo de columna más grande. Las partes de carga más grandes requieren más memoria por cada archivo que se esté escribiendo; consulte [`s3_max_inflight_parts_for_one_file`](/es/reference/settings/session-settings/s3-max#s3_max_inflight_parts_for_one_file).
+
+El mismo error puede producirse con una consulta que escriba un único archivo muy grande en S3, por ejemplo `INSERT INTO FUNCTION s3(...)`. En ese caso se aplican los ajustes de consulta: aumente [`s3_max_upload_part_size`](/es/reference/settings/session-settings/s3-max#s3_max_upload_part_size) o [`s3_upload_part_size_multiply_factor`](/es/reference/settings/session-settings/s3-upload#s3_upload_part_size_multiply_factor), tal como se describe para [`s3_max_part_number`](/es/reference/settings/session-settings/s3-max#s3_max_part_number).
+
+## ClickHouse Cloud {#clickhouse-cloud}
+
+En ClickHouse Cloud, la configuración del servidor se gestiona automáticamente y los [ajustes del sistema](/es/products/cloud/guides/cloud-compatibility#system-settings) no se pueden modificar, por lo que debe mantener las partes de datos más pequeñas, tal como se describe anteriormente. Si las fusiones en segundo plano siguen fallando con este error, póngase en contacto con el soporte de ClickHouse.

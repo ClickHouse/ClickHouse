@@ -1,0 +1,142 @@
+-- minutes over midnight: the label of midnight has no place, and its date is under the next tick
+y
+5 ┤⠀⠀⠀⣀⡠⠤⢄⠀⠀⠀⢀⡠⠤⢄⠀⠀⠀⢀⡠⠤⠤⡀⠀⠀⢀⣀⠤⠤⡀⠀⠀⠀⣀⠤⠤⢄⠀⠀⠀⣀⡠⠤⢄⠀⠀⠀⢀⡠⠤⢄⠀⠀⠀⢀⡠⠤⠤⡀⠀⠀⢀⣀⠤⠤⡀⠀⠀⠀⣀⠤⠤⠄
+0 ┤⠔⠒⠉⠀⠀⠀⠈⠦⠒⠉⠁⠀⠀⠀⠣⠒⠊⠁⠀⠀⠀⠱⠔⠊⠁⠀⠀⠀⠘⠔⠊⠉⠀⠀⠀⠈⠖⠒⠉⠀⠀⠀⠈⠦⠒⠉⠁⠀⠀⠀⠣⠒⠊⠁⠀⠀⠀⠱⠔⠊⠁⠀⠀⠀⠘⠔⠊⠉
+  └┬───────────────────────┬───────────┬───────────┬───────────┬───────────
+ 23:50                   00:10       00:20       00:30       00:40
+2024-12-31            2025-01-01
+-- the same in an image: the date of midnight is under 00:10
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="122" viewBox="0 0 880 122" role="img">
+<style>text{font:12px system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}.title{font-size:14px;font-weight:600}.grid,.axis{fill:none;shape-rendering:crispEdges}.line{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}.dot{stroke-width:2}.hit{fill:transparent}.bar:hover,.dot:hover{opacity:.75}.bg{fill:#ffffff}text{fill:#666666}.title,.value{fill:#191919}.grid{stroke:#e7e7e7}.axis{stroke:#c2c2c2}.dot{stroke:#ffffff}.s0{fill:#257de0}.l0{stroke:#257de0}@media (prefers-color-scheme:dark){.bg{fill:#191919}text{fill:#9c9c9c}.title,.value{fill:#efefef}.grid{stroke:#303030}.axis{stroke:#474747}.dot{stroke:#191919}.s0{fill:#338ced}.l0{stroke:#338ced}}</style>
+<rect class="bg" width="100%" height="100%"/>
+<path class="grid" d="M25 72H868M25 40H868"/>
+<path class="axis" d="M25 72H868M25 72v4M212.33 72v4M306 72v4M399.67 72v4M493.33 72v4M587 72v4M680.67 72v4M774.33 72v4M868 72v4"/>
+<circle class="dot s0" cx="25" cy="72" r="5"><title>2024-12-31 23:50:00: 0</title></circle>
+<circle class="dot s0" cx="118.67" cy="65.6" r="5"><title>2025-01-01 00:00:00: 1</title></circle>
+<circle class="dot s0" cx="212.33" cy="59.2" r="5"><title>2025-01-01 00:10:00: 2</title></circle>
+<circle class="dot s0" cx="306" cy="52.8" r="5"><title>2025-01-01 00:20:00: 3</title></circle>
+<circle class="dot s0" cx="399.67" cy="46.4" r="5"><title>2025-01-01 00:30:00: 4</title></circle>
+<circle class="dot s0" cx="493.33" cy="40" r="5"><title>2025-01-01 00:40:00: 5</title></circle>
+<circle class="dot s0" cx="587" cy="72" r="5"><title>2025-01-01 00:50:00: 0</title></circle>
+<circle class="dot s0" cx="680.67" cy="65.6" r="5"><title>2025-01-01 01:00:00: 1</title></circle>
+<circle class="dot s0" cx="774.33" cy="59.2" r="5"><title>2025-01-01 01:10:00: 2</title></circle>
+<circle class="dot s0" cx="868" cy="52.8" r="5"><title>2025-01-01 01:20:00: 3</title></circle>
+<text x="12" y="23.6">y</text>
+<text x="19" y="75.6" text-anchor="end">0</text>
+<text x="19" y="43.6" text-anchor="end">5</text>
+<text x="12" y="89.6">23:50</text>
+<text x="12" y="105.6">2024-12-31</text>
+<text x="212.33" y="89.6" text-anchor="middle">00:10</text>
+<text x="212.33" y="105.6" text-anchor="middle">2025-01-01</text>
+<text x="306" y="89.6" text-anchor="middle">00:20</text>
+<text x="399.67" y="89.6" text-anchor="middle">00:30</text>
+<text x="493.33" y="89.6" text-anchor="middle">00:40</text>
+<text x="587" y="89.6" text-anchor="middle">00:50</text>
+<text x="680.67" y="89.6" text-anchor="middle">01:00</text>
+<text x="774.33" y="89.6" text-anchor="middle">01:10</text>
+<text x="868" y="89.6" text-anchor="end">01:20</text>
+</svg>
+-- microseconds around a whole second
+y
+20 ┤⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⡠⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠄
+ 0 ┤⠤⠔⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠊⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠁
+   └┬───────────────────────────────┬───────────────┬────────────────
+22:13:19.999990              22:13:20.000000 22:13:20.000005
+2023-11-14
+-- microseconds from midnight
+y
+10 ┤⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠄
+ 0 ┤⠤⠤⠤⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉
+   └┬───────────────────────────────┬───────────────────────────────┬
+00:00:00.000000              00:00:00.000005           00:00:00.000010
+2024-03-30
+-- milliseconds over midnight: the date changes at the tick of midnight
+y
+20 ┤⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⡠⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠄
+ 0 ┤⠤⠔⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠊⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠁
+   └┬───────────────┬───────────────┬───────────────┬───────────────┬
+23:59:59.90    23:59:59.95     00:00:00.00     00:00:00.05 00:00:00.10
+2024-03-29                     2024-03-30
+-- tenths of a second over a whole second before 1970
+y
+10 ┤⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠄
+ 0 ┤⠤⠤⠤⠔⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠊⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉
+   └──────┬────────────┬────────────┬────────────┬────────────┬───────
+      23:59:59.6   23:59:59.8   00:00:00.0   00:00:00.2   00:00:00.4
+      1969-12-31                1970-01-01
+-- nanoseconds of the first second of 1970: the ticks are not closer to each other than a nanosecond
+y
+2 ┤⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⠤⠤⠤⠤⠤⠤⠤⠤⠄
+0 ┤⠤⠤⠤⠤⠤⠤⠤⠤⠔⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠁
+  └┬────────────────────────────────┬────────────────────────────────┬
+00:00:00.000000001         00:00:00.000000002       00:00:00.000000003
+1970-01-01
+-- 13 days: the ticks of weeks would be a single one
+y
+5 ┤⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⣀⡀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣀⣀
+  │⠀⠀⠀⠀⠀⠀⠀⠀⣀⣀⣀⠤⠤⠤⠤⠤⠒⠒⠒⠒⠊⠉⠉⠁⠀⠈⠑⠢⢄⡀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⣀⣀⡠⠤⠤⠤⠤⠒⠒⠒⠒⠒⠉⠉⠉⠀⠀⠉⠒⢄⡀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⣀⣀⡠⠤⠄
+0 ┤⠤⠤⠒⠒⠒⠉⠉⠉⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠈⠑⠢⠤⠒⠒⠒⠉⠉⠉⠁⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠈⠑⠢⠤⠔⠒⠒⠊⠉⠉⠁
+  └┬────────────────────────┬────────────────────────┬────────────────────────┬
+2024-01-02             2024-01-06               2024-01-10            2024-01-14
+-- 23 hours in 50 characters: the ticks of days would be a single one
+y
+5 ┤⠀⠀⢀⡠⢄⠀⠀⢀⡠⢄⠀⠀⢀⡠⢄⠀⠀⢀⡠⢄⠀⠀⢀⡠⢄⠀⠀⢀⡠⢄⠀⠀⢀⡠⢄⠀⠀⢀⡠⢄⠀⠀⢀⡠⢄
+0 ┤⠔⠊⠁⠀⠈⠖⠊⠁⠀⠈⠖⠊⠁⠀⠈⠖⠊⠁⠀⠈⠖⠊⠁⠀⠈⠖⠊⠁⠀⠈⠖⠊⠁⠀⠈⠖⠊⠁⠀⠈⠖⠊⠁⠀⠈⠆
+  └───────────┬───────────┬───────────┬──────────
+            18:00       00:00       06:00
+         2024-03-30  2024-03-31
+-- 13 days as bars and as a heatmap
+y
+5 ┤                     ▃▃▃▃                     ▃▃▃▃
+  │           ▂▂▂▂ ▆▆▆▆ ████           ▂▂▂▂ ▆▆▆▆ ████           ▂▂▂▂
+  │      ▅▅▅▅ ████ ████ ████      ▅▅▅▅ ████ ████ ████      ▅▅▅▅ ████
+0 └──┬───────────────────┬───────────────────┬───────────────────┬──
+ 2024-01-02          2024-01-06          2024-01-10          2024-01-14
+count 0 ░▒▓█ 1
+██████████████████████████████████████████████████████████████████████████████
+██████████████████████████████████████████████████████████████████████████████
+██████████████████████████████████████████████████████████████████████████████
+───┬───────────────────────┬───────────────────────┬───────────────────────┬──
+2024-01-02            2024-01-06              2024-01-10              2024-01-14
+-- 100 seconds in 40 characters
+y
+100 ┤⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣀⣀⣀⣀⣀⣀⣀⣀⡠⠤⠤⠤⠤⠤⠤⠤⠄
+  0 ┤⠔⠒⠒⠒⠒⠒⠒⠒⠚⠉⠉⠉⠉⠉⠉⠉⠉
+    └────────┬───────────────────┬─────
+          12:00:30            12:01:30
+         2024-03-30
+-- one time
+y
+1 ┤                         ████████
+  │                         ████████
+0 └────────────────────────────┬────────────────────────────
+                            12:00:00
+                           2024-03-30
+-- one time with a fraction of a second
+y
+1 ┤                         ████████
+  │                         ████████
+0 └────────────────────────────┬────────────────────────────
+                          12:00:00.125
+                           2024-03-30
+-- two adjacent seconds
+y
+1 ┤⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⣀⣀⣀⣀⣀⣀⠤⠤⠤⠄
+0 ┤⠤⠤⠤⠔⠒⠒⠒⠒⠒⠒⠉⠉⠉⠉⠉⠉⠁
+  └┬─────────────────────────┬
+12:00:00              12:00:01
+2024-03-30
+-- two microseconds in an image of 100 pixels: the label is wider than the image, and the image gets wider
+<svg xmlns="http://www.w3.org/2000/svg" width="122" height="122" viewBox="0 0 122 122" role="img">
+<style>text{font:12px system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}.title{font-size:14px;font-weight:600}.grid,.axis{fill:none;shape-rendering:crispEdges}.line{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}.dot{stroke-width:2}.hit{fill:transparent}.bar:hover,.dot:hover{opacity:.75}.bg{fill:#ffffff}text{fill:#666666}.title,.value{fill:#191919}.grid{stroke:#e7e7e7}.axis{stroke:#c2c2c2}.dot{stroke:#ffffff}.s0{fill:#257de0}.l0{stroke:#257de0}@media (prefers-color-scheme:dark){.bg{fill:#191919}text{fill:#9c9c9c}.title,.value{fill:#efefef}.grid{stroke:#303030}.axis{stroke:#474747}.dot{stroke:#191919}.s0{fill:#338ced}.l0{stroke:#338ced}}</style>
+<rect class="bg" width="100%" height="100%"/>
+<path class="grid" d="M25 72H88M25 40H88"/>
+<path class="axis" d="M25 72H88M25 72v4"/>
+<circle class="dot s0" cx="25" cy="72" r="5"><title>2023-11-14 22:13:20.000000: 0</title></circle>
+<circle class="dot s0" cx="88" cy="40" r="5"><title>2023-11-14 22:13:20.000010: 1</title></circle>
+<text x="12" y="23.6">y</text>
+<text x="19" y="75.6" text-anchor="end">0</text>
+<text x="19" y="43.6" text-anchor="end">1</text>
+<text x="12" y="89.6">22:13:20.00000</text>
+<text x="12" y="105.6">2023-11-14</text>
+</svg>

@@ -1,40 +1,50 @@
 # Startup symbol order
 
-`programs/startup_symbol_order.txt` lists the functions that ClickHouse executes at startup and in a few common
-queries, in the order of their first execution. The `clickhouse` binary is linked with `--symbol-ordering-file`
-of this list (see `ENABLE_STARTUP_SYMBOL_ORDERING` in `programs/CMakeLists.txt`), so that these functions are
-placed next to each other at the beginning of the code.
+The link of the `clickhouse` binary places the functions that it executes at startup and in a few common queries next
+to each other, in the order of their first execution (see `ENABLE_STARTUP_SYMBOL_ORDER_TRACING` in
+`programs/CMakeLists.txt`). It is off by default; the release builds of CI enable it. The build has to run on the
+platform that it is for, because it runs the binary.
 
 Why: a cold start of the binary (the executable not in the page cache, e.g. after a reboot, on a new machine,
 or with a network disk) reads it from disk by page faults. Without the ordering, the functions that run at
 startup are spread over the whole 400+ MiB of code, and every one of them faults in a page and its readahead
 window. For `clickhouse local --query 'SELECT 1'`, the executed functions take 14 MiB, but the startup read
 200 MiB of the executable in about 1450 major page faults. With the ordering, it reads 88 MiB in about 420
-faults; the server reads 190 MiB instead of 290 MiB before it accepts connections.
+faults; the server reads 190 MiB instead of 290 MiB before it accepts connections. The common functions of the
+query pipeline end up next to each other as well, which is fewer misses of the instruction cache and of the
+instruction TLB on small blocks.
 
-## Regenerating
+## How the link works
 
-The nightly `NightlyStartupSymbolOrder` workflow (`ci/jobs/startup_symbol_order_nightly.py`) builds the release
-configuration (ARM, ThinLTO) of master, regenerates the list from it, and keeps a pull request from the
-`robot/startup-symbol-order` branch open while the functions of the list differ from the committed ones.
+`link.py` is the link launcher of the `clickhouse` target. It links the binary, runs `generate.py` on it, and runs
+the same link command again: the command reads the list of the functions with `--symbol-ordering-file` from a file in
+the build directory, which `generate.py` has rewritten in between; for the build system, the list is a byproduct of the
+link. The second link takes the native objects of ThinLTO from the cache of the first one, so in a build with ThinLTO it
+takes about a minute and a half, and the trace about ten seconds. If a link or the trace fails, `link.py` removes the
+binary of the first link and the list, so that the next build links again.
 
-The list goes out of date slowly: functions that are renamed or removed are ignored by the linker, and new
-functions are placed with the rest of the code. The list has to come from a build with ThinLTO, like the
-binaries we ship: ThinLTO inlines and removes other functions than a build without it, and a list from a build
-without it covers only about 70% of the functions that a release binary executes at startup.
+The list comes from the binary that it orders, because `--symbol-ordering-file` needs the exact names of the
+functions, and other builds name and inline functions differently:
 
-To regenerate it by hand, use a build of the current source that has a symbol table (not stripped):
+- ThinLTO renames the local functions that it promotes to `<name>.llvm.<hash of the module>`. The hash changes with
+  every change of the module and with the build configuration (e.g. with the debug info).
+- Clang CFI renames the body of a function whose address is taken to `<name>.cfi` (or `<name>.<hash>.cfi` for a
+  local function), and `<name>` becomes its entry in a jump table. The checks also change what is inlined.
+- A pull request that renames many functions (e.g. a type in many signatures) changes their names.
 
-```
-python3 utils/startup-symbol-order/generate.py build/programs/clickhouse
-```
+## Tracing
 
-It traces two runs of the binary and merges them: `clickhouse local --query 'SELECT 1'`, and
+`generate.py` traces two runs of the binary and merges them: `clickhouse local --query 'SELECT 1'`, and
 `clickhouse server` with the packaged configuration from `programs/server` up to accepting connections, one
 query over HTTP, a few common queries over a small MergeTree table (`TRAINING_QUERIES`, over HTTP and the
 native protocol), and the shutdown. The functions of these queries follow the startup functions in the list,
-so that the first queries after a cold start do not read their code from all over the executable. It takes
-less than a minute.
+so that the first queries after a cold start do not read their code from all over the executable.
+
+To see the list of a binary by hand, use a build of the current source that has a symbol table (not stripped):
+
+```
+python3 utils/startup-symbol-order/generate.py build/programs/clickhouse order.txt
+```
 
 `first_execution.py` is the tracer: it writes a breakpoint instruction at the entry of every function of the
 symbol table under `ptrace`, and records each function when its breakpoint is hit for the first time. This
@@ -43,21 +53,6 @@ linker folded into one (`--icf`) share an address; at most four of their names a
 thunks of the linker (`__AArch64ADRPThunk_<function>`) are not listed: the linker creates them after it has
 ordered the code.
 
-## How the linker matches the names
-
-The linker gets the list in two forms:
-
-- `--symbol-ordering-file` places the functions of the list next to each other, in the order of the list. It
-  needs the exact name of a function.
-- ThinLTO renames the local functions that it promotes to `<name>.llvm.<hash of the module>`. The hash changes
-  with every change of the module and with the build configuration (a pull request build has no debug info, an
-  official build has it), so such a name of the list exists only in the build that the list was traced from.
-  For these functions, the build converts the list to a temporal profile in the text format of LLVM
-  (`make_profile.cmake`), and `lld` reads it with `--irpgo-profile` and `--bp-startup-sort=function`. Its
-  startup sort matches the functions by the name without the suffix, and places them right after the functions
-  of the symbol ordering file. So the list does not have to come from the same build configuration, and a
-  change of a module does not move its functions out of the startup code. They are placed after all functions
-  of the symbol ordering file, i.e. also after the functions of the common queries.
-
-The startup sort of `lld` replaces its sort of the functions by the call graph of a PGO profile, so a build with
-`CLICKHOUSE_PGO_PROFILE_PATH` uses only the symbol ordering file.
+The threads of the server interleave, so the order differs slightly between two runs, and so does the layout of the
+code between two builds of the same source.
+The nightly check of reproducible builds (`ci/jobs/reproducible_build.py`) builds without the tracing for this reason.
