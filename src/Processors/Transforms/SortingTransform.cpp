@@ -357,11 +357,14 @@ Chunk MergeSorter::mergeBatchImpl(TSortingQueue & queue)
                     rows_to_insert = batch_size = rows;
                 }
             }
-            else if (limit && rows_to_insert >= limit - total_merged_rows)
+            else
             {
-                rows_to_insert = limit - total_merged_rows;
-                batch_size = rows_to_insert + skipped_rows;
-                limit_reached = true;
+                if (limit && rows_to_insert >= limit - total_merged_rows)
+                {
+                    rows_to_insert = limit - total_merged_rows;
+                    batch_size = rows_to_insert + skipped_rows;
+                    limit_reached = true;
+                }
             }
 
             if (rows_to_insert)
