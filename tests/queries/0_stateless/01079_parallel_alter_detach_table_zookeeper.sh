@@ -77,7 +77,7 @@ function detach_attach_thread()
 
 echo "Starting alters"
 
-TIMEOUT=15
+TIMEOUT=8
 
 # Sometimes we detach and attach tables
 detach_attach_thread 2> /dev/null &

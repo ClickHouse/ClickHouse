@@ -100,9 +100,6 @@ if (OS_WASM)
     # bottom of the top-level `CMakeLists.txt` would be handed `emcc` as its host compiler.
     # Arrow and Parquet hard-depend on it, so they go with it.
     set (ENABLE_PROTOBUF OFF CACHE INTERNAL "")
-    # Its `kj` library uses `fallocate` and friends unconditionally in its POSIX branch,
-    # which the Emscripten libc does not provide.
-    set (ENABLE_CAPNP OFF CACHE INTERNAL "")
     set (ENABLE_PARQUET OFF CACHE INTERNAL "")
     set (ENABLE_ARROW_FLIGHT OFF CACHE INTERNAL "")
     set (ENABLE_HDFS OFF CACHE INTERNAL "")
@@ -254,8 +251,6 @@ if (CMAKE_CROSSCOMPILING)
         # allocator for a client.
         set (ENABLE_JEMALLOC OFF CACHE INTERNAL "")
         set (ENABLE_TCMALLOC OFF CACHE INTERNAL "")
-        # No Rust `x86_64-pc-windows-gnu` target in the CI image.
-        set (ENABLE_RUST OFF CACHE INTERNAL "")
         # `Keeper` is server-side and pulls in `NuRaft`, which needs `epoll`.
         set (ENABLE_NURAFT OFF CACHE INTERNAL "")
         # The JIT and the DWARF parser both need a lot more of LLVM than we build here, and

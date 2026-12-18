@@ -984,6 +984,56 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeObject::resolveSubcolumn(
     return res;
 }
 
+namespace
+{
+
+/// The same type read from the same substreams. Two names of one subcolumn resolve to the same substreams path.
+bool isSameSubcolumn(const IDataType::SubcolumnInfo & lhs, const IDataType::SubcolumnInfo & rhs)
+{
+    auto is_same_substream = [](const ISerialization::Substream & lhs_substream, const ISerialization::Substream & rhs_substream)
+    {
+        return lhs_substream.type == rhs_substream.type && lhs_substream.name_of_substream == rhs_substream.name_of_substream
+            && lhs_substream.variant_element_name == rhs_substream.variant_element_name
+            && lhs_substream.object_path_name == rhs_substream.object_path_name && lhs_substream.bucket == rhs_substream.bucket;
+    };
+
+    return lhs.data.type->equals(*rhs.data.type) && std::ranges::equal(lhs.substreams_path, rhs.substreams_path, is_same_substream);
+}
+
+}
+
+String DataTypeObject::removeRedundantTypeHints(const IDataType & type, std::string_view subcolumn_name)
+{
+    String result(subcolumn_name);
+    std::optional<SubcolumnInfo> subcolumn_info;
+    for (size_t pos = result.find(".:`"); pos != String::npos; pos = result.find(".:`", pos))
+    {
+        ReadBufferFromMemory buf(std::string_view(result).substr(pos + 2));
+        String type_hint;
+        if (!tryReadBackQuotedString(type_hint, buf))
+            break;
+
+        /// The dot before the remaining subcolumn, if any, follows the hint and is kept.
+        size_t hint_end = pos + 2 + buf.count();
+        String candidate = result.substr(0, pos) + result.substr(hint_end);
+
+        if (!subcolumn_info)
+            subcolumn_info = type.tryGetSubcolumnInfo(result);
+        if (!subcolumn_info)
+            break;
+
+        /// Without the hint the name can resolve to another path: with typed paths `a Array(JSON)` and `a.b`,
+        /// ``a.:`Array(JSON)`.b`` reads `b` inside `a`, while `a.b` reads the typed path `a.b`.
+        auto candidate_info = type.tryGetSubcolumnInfo(candidate);
+        if (candidate_info && isSameSubcolumn(*subcolumn_info, *candidate_info))
+            result = std::move(candidate);
+        else
+            pos = hint_end;
+    }
+
+    return result;
+}
+
 static DataTypePtr createObject(const ASTPtr & arguments, const DataTypeObject::SchemaFormat & schema_format)
 {
     if (!arguments || arguments->children.empty())
@@ -2088,7 +2138,9 @@ ALTER TABLE test MODIFY COLUMN json JSON(SHARED a UInt32, SHARED b.c Array(Strin
 
 With [Lazy Type Hints](#lazy-type-hints) enabled this is a metadata-only change, and existing parts keep their layout until they are merged; otherwise the parts are rewritten. Parts of both layouts are read together.
 
-The on-disk format of the typed shared data is versioned by the MergeTree setting `object_typed_shared_data_serialization_version`; `v1` is the only version so far.
+A Compact part has a single data file, so there the file count does not matter. A Compact part whose column has at most `max_shared_typed_paths_to_store_separately_in_compact_parts` (256 by default) `SHARED` paths stores each of them like a typed path of its own, and a read of one path decompresses only its data. Every path then adds marks and an entry to the part's list of substreams, which is why the number of paths is limited. With the setting at `0` the paths are stored together in Compact parts too, the layout versions before 26.12 read.
+
+The on-disk format of the typed shared data in other parts is versioned by the MergeTree setting `object_typed_shared_data_serialization_version`; `v1` is the only version so far.
 
 ## Controlling the number of dynamic paths inside JSON in MergeTree parts {#controlling-the-number-of-dynamic-paths}
 
