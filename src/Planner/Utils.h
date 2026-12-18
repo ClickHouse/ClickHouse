@@ -65,7 +65,7 @@ std::pair<ActionsDAG, CorrelatedSubtrees> buildActionsDAGFromExpressionNode(
     const QueryTreeNodePtr & expression_node,
     const ColumnsWithTypeAndName & input_columns,
     const PlannerContextPtr & planner_context,
-    const ColumnNodePtrWithHashSet & correlated_columns_set,
+    const ColumnNodePtrWithLocalHashSet & correlated_columns_set,
     bool use_column_identifier_as_action_node_name = true);
 
 /// Returns true if prefix sort description is prefix of full sort descriptor, false otherwise
@@ -152,6 +152,15 @@ ASTPtr parseAdditionalTableFilter(const IStorage & storage, const String & table
 
 /// Returns true if the row policy or the `additional_table_filters` entry of a read of `storage` may read a table.
 bool hiddenFilterMayReadTable(const IStorage & storage, const String & table_expression_alias, const ContextPtr & context);
+
+/// Make the outputs of a filter DAG over `header` the columns of `header` in their order, followed by
+/// `filter_node` unless it is itself one of them, so that `FilterStep` keeps the header as it is. A filter
+/// DAG has inputs only for the columns its expression references, in first-use order, and `FilterStep`
+/// puts the DAG outputs first and the untouched columns after them: `c > a` over [a, b, c] would give
+/// [c, a, b]. A computed filter is renamed if a column of `header` has the same name. Sets
+/// `filter_column_name` to the name of the filter column to pass to `FilterStep`.
+/// Returns whether the filter column has to be removed after filtering.
+bool makeFilterKeepHeader(ActionsDAG & dag, const Block & header, const ActionsDAG::Node * filter_node, String & filter_column_name);
 
 using UsefulSets = std::unordered_set<FutureSetPtr>;
 void appendSetsFromActionsDAG(const ActionsDAG & dag, UsefulSets & useful_sets);

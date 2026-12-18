@@ -13,6 +13,12 @@ from pathlib import Path
 
 from ci.jobs.ast_fuzzer_job import JOB_ARTIFACTS, WORKSPACE_PATH, analyze_job_logs
 from ci.jobs.buzzhouse_job import generate_buzz_config
+from ci.jobs.integration_test_job import (
+    _COMPOSE_DIR,
+    get_images_from_compose_files,
+    prefetch_failure_result,
+    prefetch_images,
+)
 from ci.jobs.scripts.clickhouse_service import ClickHouseService
 from ci.jobs.scripts.integration_tests_configs import IMAGES_ENV
 from ci.jobs.scripts.log_parser import FuzzerLogParser
@@ -34,6 +40,22 @@ DOLOR_RUN_MINUTES = 15
 # Wall-clock ceiling on `dolor.py`, far above its internal --timeout plus
 # restarts/setup/shutdown overhead. A run that reaches it is hung, whatever the logs say.
 DOLOR_WATCHDOG_SEC = 4 * 3600
+
+# The compose files `ClickHouseCluster` adds for the services `dolor.py` always starts, and for
+# each optional service the job enables, with the odds of enabling it.
+DOLOR_COMPOSE_FILES = ("docker_compose_keeper.yml", "docker_compose_seaweedfs.yml")
+OPTIONAL_SERVICES = (
+    ("--with-azurite", 5, ("docker_compose_azurite.yml",)),
+    ("--with-postgresql", 5, ("docker_compose_postgres.yml",)),
+    ("--with-mysql", 5, ("docker_compose_mysql_8_0.yml",)),
+    ("--with-sqlite", 5, ()),
+    ("--with-mongodb", 5, ("docker_compose_mongo.yml",)),
+    ("--with-redis", 5, ("docker_compose_redis.yml",)),
+    ("--with-kafka", 5, ("docker_compose_kafka.yml",)),
+    ("--with-nats", 5, ("docker_compose_nats.yml",)),
+    ("--with-rabbitmq", 5, ("docker_compose_rabbitmq.yml",)),
+    ("--with-nginx", 6, ("docker_compose_nginx.yml",)),
+)
 
 # The reasons `dolor.py` logs when it fails a run, and the result name each is reported
 # under. Only the stable part of each message is matched, as the rest has been reworded.
@@ -493,7 +515,12 @@ def main():
     ]
 
     # Generate BuzzHouse config, with the budget `dolor.py` gets as its `--timeout`
-    generate_buzz_config(workspace_path, str(buzz_out), time_to_run=DOLOR_RUN_MINUTES)
+    generate_buzz_config(
+        workspace_path,
+        str(buzz_out),
+        time_to_run=DOLOR_RUN_MINUTES,
+        allow_health_check=True,
+    )
 
     ctree = ET.parse(f"{repo_dir}/ci/jobs/scripts/server_fuzzer/config.xml")
     croot = ctree.getroot()
@@ -581,6 +608,7 @@ def main():
         restart_args = "--time-between-shutdowns=240,240"
         kill_server_prob = 50
         restart_clickhouse_prob = 75
+    enabled = [s for s in OPTIONAL_SERVICES if random.randint(1, s[1]) == 1]
     base_command = f"""
 python3 {repo_dir}/tests/casa_del_dolor/dolor.py --seed={session_seed} --generator=buzzhouse
 --tmp-files-dir={workspace_path}
@@ -600,16 +628,7 @@ python3 {repo_dir}/tests/casa_del_dolor/dolor.py --seed={session_seed} --generat
 --compare-table-dump-prob=0 --set-locales-prob=80 --set-timezones-prob=80
 --keeper-settings-prob=0 --mem-limit=32g
 {'--set-shared-mergetree-disk' if set_smt_disk else ''}
-{'--with-azurite' if random.randint(1, 5) == 1 else ''}
-{'--with-postgresql' if random.randint(1, 5) == 1 else ''}
-{'--with-mysql' if random.randint(1, 5) == 1 else ''}
-{'--with-sqlite' if random.randint(1, 5) == 1 else ''}
-{'--with-mongodb' if random.randint(1, 5) == 1 else ''}
-{'--with-redis' if random.randint(1, 5) == 1 else ''}
-{'--with-kafka' if random.randint(1, 5) == 1 else ''}
-{'--with-nats' if random.randint(1, 5) == 1 else ''}
-{'--with-rabbitmq' if random.randint(1, 5) == 1 else ''}
-{'--with-nginx' if random.randint(1, 6) == 1 else ''}
+{' '.join(flag for flag, _, _ in enabled)}
 2>&1 | tee {fuzzer_log}
 """
 
@@ -621,6 +640,21 @@ python3 {repo_dir}/tests/casa_del_dolor/dolor.py --seed={session_seed} --generat
         outfile.write("#!/bin/bash\n")
         outfile.write(base_command)
         outfile.write("\n")
+
+    from tests.integration.helpers.cluster import KAFKA_ARM_IMAGE_TAGS, is_arm
+
+    if is_arm():
+        # The tags `ClickHouseCluster` runs Kafka from on ARM.
+        for name, tag in KAFKA_ARM_IMAGE_TAGS.items():
+            os.environ.setdefault(name, tag)
+    compose_files = [_COMPOSE_DIR / f for f in DOLOR_COMPOSE_FILES]
+    compose_files += [_COMPOSE_DIR / f for _, _, files in enabled for f in files]
+    node_image = f"clickhouse/integration-test:{os.environ['DOCKER_BASE_TAG']}"
+    images = sorted({*get_images_from_compose_files(compose_files), node_image})
+    prefetched = set()
+    if not prefetch_images(images, fetched_out=prefetched):
+        prefetch_failure_result().complete_job()
+    os.environ["CLICKHOUSE_TESTS_PREFETCHED_IMAGES"] = " ".join(sorted(prefetched))
 
     # Bounded so a wedged dolor.py doesn't block the runner until the job-level timeout.
     # `Shell.check` only says the command failed; only the elapsed time shows that the
