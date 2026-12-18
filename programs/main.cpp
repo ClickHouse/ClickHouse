@@ -269,6 +269,7 @@ void printHelp(std::ostream & out)
 std::pair<std::string_view, std::string_view> clickhouse_short_names[] =
 {
     {"chl", "local"},
+    {"chdb", "local"},
     {"chc", "client"},
 #if USE_CHDIG
     {"chdig", "chdig"},
