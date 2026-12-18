@@ -12,7 +12,7 @@ udf="f_${CLICKHOUSE_DATABASE}"
 
 cleanup()
 {
-    ${CLICKHOUSE_CLIENT} --query "DROP ROW POLICY IF EXISTS p_token, p_conv, p_alias, p_qualified, p_alias_column, p_materialized, p_cluster,
+    ${CLICKHOUSE_CLIENT} --query "DROP ROW POLICY IF EXISTS p_token, p_conv, p_alias, p_qualified, p_alias_column, p_materialized, p_cluster, p_cluster_ok,
         ok, sub, adm, adm2, pf, p_last, p_last2, p_folded, p_folded_ok, p_from, p_correlated, p_dead, p_null_in,
         p_udf_later, p_udf_ho, p_udf_compose, p_lambda_ok, p_table_function, p_lambda_call, p_lambda_param, p_virtual,
         p_future, p_future_alias ON ${CLICKHOUSE_DATABASE}.customers"
@@ -95,6 +95,14 @@ run "${user}" "SELECT id, name FROM customers ORDER BY id"
 run "${user}" "ALTER ROW POLICY ok ON customers USING startsWith(api_token, 'tok-A')"
 ${CLICKHOUSE_CLIENT} --query "SELECT select_filter FROM system.row_policies WHERE database = currentDatabase() AND short_name = 'ok'"
 run "${user}" "DROP ROW POLICY ok ON customers"
+
+echo "-- ON CLUSTER: the other servers apply the statement without checking the user"
+run "${user}" "CREATE ROW POLICY p_cluster_ok ON customers ON CLUSTER test_shard_localhost USING name = 'alice' TO ${user}"
+stored p_cluster_ok
+run "${user}" "CREATE ROW POLICY p_cluster_ok ON customers ON CLUSTER test_shard_localhost USING 1 TO ${user}"
+run "${user}" "ALTER ROW POLICY p_cluster_ok ON customers ON CLUSTER test_shard_localhost USING id = 1"
+${CLICKHOUSE_CLIENT} --query "SELECT select_filter FROM system.row_policies WHERE database = currentDatabase() AND short_name = 'p_cluster_ok'"
+run "${user}" "DROP ROW POLICY p_cluster_ok ON customers"
 
 echo "-- a subquery is checked when the policy is applied"
 run "${user}" "CREATE ROW POLICY sub ON customers USING id IN (SELECT id FROM secrets WHERE startsWith(value, 'tok-A')) TO ${user}"

@@ -278,6 +278,20 @@ namespace
     {
         for (const auto & name : query.names->full_names)
         {
+            /// The hosts apply the query to their own copies of the table and the policy without checking the user.
+            auto check_access_for_hosts = [&]
+            {
+                try
+                {
+                    checkAccessToAllColumnsOfPolicyTarget(name, context);
+                }
+                catch (Exception & e)
+                {
+                    e.addMessage("while checking access to the columns that the filter of row policy {} reads", name.toString());
+                    throw;
+                }
+            };
+
             if (!query.filters.empty())
             {
                 /// Of several filters of one type, the policy keeps the last.
@@ -285,22 +299,18 @@ namespace
                 for (const auto & [filter_type, filter] : query.filters)
                     effective_filters[filter_type] = filter;
                 for (const auto & [filter_type, filter] : effective_filters)
-                    checkAccessToFilterColumns(filter, name, context);
+                {
+                    if (throw_if_unresolved && filter && !filter->as<ASTLiteral>())
+                        check_access_for_hosts();
+                    else
+                        checkAccessToFilterColumns(filter, name, context);
+                }
             }
             else if (query.alter && query.roles)
             {
-                /// The hosts apply the query to their own copies of the policy without checking the user.
                 if (throw_if_unresolved)
                 {
-                    try
-                    {
-                        checkAccessToAllColumnsOfPolicyTarget(name, context);
-                    }
-                    catch (Exception & e)
-                    {
-                        e.addMessage("while checking access to the columns that the filter of row policy {} reads", name.toString());
-                        throw;
-                    }
+                    check_access_for_hosts();
                     continue;
                 }
                 auto policy = context->getAccessControl().tryRead<RowPolicy>(name.toString());

@@ -33,6 +33,13 @@ OK
 (ACCESS_DENIED)
 id = 2
 OK
+-- ON CLUSTER: the other servers apply the statement without checking the user
+(ACCESS_DENIED)
+0
+OK
+(ACCESS_DENIED)
+1
+OK
 -- a subquery is checked when the policy is applied
 OK
 (ACCESS_DENIED)
