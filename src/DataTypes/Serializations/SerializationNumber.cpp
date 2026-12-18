@@ -358,6 +358,20 @@ void SerializationNumber<T>::serializeBinary(const IColumn & column, size_t row_
 }
 
 template <typename T>
+void SerializationNumber<T>::serializeBinaryRange(const IColumn & column, size_t begin, size_t end, WriteBuffer & ostr, const FormatSettings &) const
+{
+    if (begin == end)
+        return;
+    serializeBinaryBulk(assert_cast<const ColumnVector<T> &>(column).getData(), ostr, begin, end - begin);
+}
+
+template <typename T>
+bool SerializationNumber<T>::hasFastSerializeBinaryRange() const
+{
+    return true;
+}
+
+template <typename T>
 void SerializationNumber<T>::deserializeBinary(T & value, std::string_view & input, const FormatSettings &) const
 {
     if (input.size() < sizeof(T))

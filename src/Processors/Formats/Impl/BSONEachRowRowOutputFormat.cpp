@@ -5,6 +5,7 @@
 
 #include <Common/StringUtils.h>
 #include <Common/checkStackSize.h>
+#include <Common/isValidUTF8.h>
 
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnNullable.h>
@@ -23,6 +24,7 @@
 
 #include <IO/WriteHelpers.h>
 #include <IO/WriteBufferValidUTF8.h>
+#include <DataTypes/Serializations/ISerialization.h>
 
 #include <Processors/Port.h>
 
@@ -63,6 +65,30 @@ static String toValidUTF8String(const String & name)
         validating_buf.finalize();
     }
     return buf.str();
+}
+
+/// The text of a `Map` key, which becomes a BSON element name. A `FixedString` key is written without its zero
+/// padding, which the input format restores, only if the rest is a name that `toValidUTF8String` keeps as is and
+/// never makes from other bytes: valid UTF-8 without `\u0000` and U+FFFD. Any other key is written in full.
+static void serializeMapKeyText(
+    const IColumn & key_column, const DataTypePtr & key_type, size_t row_num, WriteBuffer & buf, const FormatSettings & settings)
+{
+    if (isFixedString(removeLowCardinality(*key_type)))
+    {
+        std::string_view key = key_column.getDataAt(row_num);
+        size_t first_zero = key.find('\0');
+        if (first_zero != std::string_view::npos && key.find_first_not_of('\0', first_zero) == std::string_view::npos)
+        {
+            std::string_view name = key.substr(0, first_zero);
+            if (UTF8::isValidUTF8(reinterpret_cast<const UInt8 *>(name.data()), name.size()) && !name.contains("\\u0000")
+                && !name.contains("\xEF\xBF\xBD"))
+            {
+                writeString(name, buf);
+                return;
+            }
+        }
+    }
+    key_type->getDefaultSerialization()->serializeText(key_column, row_num, buf, settings);
 }
 
 BSONEachRowRowOutputFormat::BSONEachRowRowOutputFormat(
@@ -290,7 +316,7 @@ size_t BSONEachRowRowOutputFormat::countBSONFieldSize(const IColumn & column, co
             nested_document_sizes.push_back(0);
             for (size_t i = 0; i < map_size; ++i)
             {
-                key_type->getDefaultSerialization()->serializeText(*key_column, offset + i, buf, settings);
+                serializeMapKeyText(*key_column, key_type, offset + i, buf, settings);
                 auto s = countBSONFieldSize(*value_column, value_type, offset + i, toValidUTF8String(buf.str()));
                 document_size += s;
                 buf.restart();
@@ -534,7 +560,7 @@ void BSONEachRowRowOutputFormat::serializeField(const IColumn & column, const Da
             WriteBufferFromOwnString buf;
             for (size_t i = 0; i < map_size; ++i)
             {
-                key_type->getDefaultSerialization()->serializeText(*key_column, offset + i, buf, settings);
+                serializeMapKeyText(*key_column, key_type, offset + i, buf, settings);
                 serializeField(*value_column, value_type, offset + i, toValidUTF8String(buf.str()));
                 buf.restart();
             }
