@@ -301,7 +301,7 @@ public:
     }
 
     /// A failed write cancels the output buffer. After that no message can be sent to the client.
-    bool isOutputCanceled() const
+    [[nodiscard]] bool isOutputCanceled() const
     {
         return out->isCanceled();
     }
