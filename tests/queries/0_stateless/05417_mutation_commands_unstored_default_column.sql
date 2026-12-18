@@ -279,6 +279,44 @@ ALTER TABLE t_lambda UPDATE d = -1 WHERE id = 1, UPDATE v = 100 WHERE id = 2, MA
 SELECT 'lambda_argument', id, v, d FROM t_lambda ORDER BY id;
 DROP TABLE t_lambda;
 
+-- An alias in the body of a lambda does not hide the column `z` outside of the lambda.
+DROP TABLE IF EXISTS t_alias_in_lambda;
+CREATE TABLE t_alias_in_lambda (id Int64, z Int64, arr Array(Int64)) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_alias_in_lambda SELECT number, number, [number] FROM numbers(3);
+ALTER TABLE t_alias_in_lambda ADD COLUMN a Int64 DEFAULT arrayMap(v -> (v + 1 AS z), arr)[1] + z;
+ALTER TABLE t_alias_in_lambda UPDATE z = 100 WHERE id IN (1, 2), DELETE WHERE a IN (3, 103);
+SELECT 'alias_in_lambda', id, z, a FROM t_alias_in_lambda ORDER BY id;
+DROP TABLE t_alias_in_lambda;
+
+-- An alias outside of the lambdas hides the column `z` everywhere, also before it, in a lambda
+-- and in the expression of an alias `z` in a lambda.
+DROP TABLE IF EXISTS t_alias_outside_lambda;
+CREATE TABLE t_alias_outside_lambda (id Int64, x Int64, z Int64, arr Array(Int64)) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_alias_outside_lambda SELECT number, number, number, [number] FROM numbers(3);
+ALTER TABLE t_alias_outside_lambda ADD COLUMN b Int64
+    DEFAULT z + arrayMap(v -> v + z, arr)[1] + arrayMap(v -> (z + v AS z), arr)[1] + (x + 1 AS z);
+ALTER TABLE t_alias_outside_lambda UPDATE b = -1 WHERE id = 1, UPDATE z = 100 WHERE 1, MATERIALIZE COLUMN b;
+SELECT 'alias_outside_lambda', id, z, b FROM t_alias_outside_lambda ORDER BY id;
+DROP TABLE t_alias_outside_lambda;
+
+-- Inside the expression of the aliases `x` and `w`, `x` and `w` are the columns.
+DROP TABLE IF EXISTS t_alias_self;
+CREATE TABLE t_alias_self (id Int64, x Int64, w Int64, y Int64) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_alias_self SELECT number, number, number, 0 FROM numbers(3);
+ALTER TABLE t_alias_self ADD COLUMN c Int64 DEFAULT (x AS x) * 10 + (w + 1 AS w);
+ALTER TABLE t_alias_self UPDATE x = 100 WHERE id = 1, UPDATE w = 100 WHERE id = 2, UPDATE y = c WHERE 1;
+SELECT 'alias_self', id, x, w, y FROM t_alias_self ORDER BY id;
+DROP TABLE t_alias_self;
+
+-- An alias `t` does not hide the column `t.p`.
+DROP TABLE IF EXISTS t_alias_prefix;
+CREATE TABLE t_alias_prefix (id Int64, x Int64, `t.p` Int64, y Int64) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_alias_prefix SELECT number, number, number, 0 FROM numbers(3);
+ALTER TABLE t_alias_prefix ADD COLUMN b Int64 DEFAULT (x + 1 AS t) + t.p;
+ALTER TABLE t_alias_prefix UPDATE `t.p` = 100 WHERE id = 1, UPDATE y = b WHERE 1;
+SELECT 'alias_prefix', id, `t.p`, y FROM t_alias_prefix ORDER BY id;
+DROP TABLE t_alias_prefix;
+
 -- MATERIALIZE COLUMN after an UPDATE of the column that matches no row and an UPDATE of an input recomputes the column.
 DROP TABLE IF EXISTS t_no_match;
 CREATE TABLE t_no_match (id Int64, x Int64) ENGINE = MergeTree ORDER BY id;

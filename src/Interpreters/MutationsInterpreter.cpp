@@ -47,6 +47,7 @@
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTSubquery.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <IO/WriteHelpers.h>
@@ -80,6 +81,7 @@
 #include <Parsers/makeASTForLogicalFunction.h>
 #include <Common/logger_useful.h>
 #include <Common/SetWithMemoryTracking.h>
+#include <Common/checkStackSize.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/quoteString.h>
@@ -1065,31 +1067,90 @@ static std::optional<std::vector<ASTPtr>> getExpressionsOfUpdatedNestedSubcolumn
     return res;
 }
 
-/// In `v -> v.a`, `v.a` is a field of the lambda argument, not a column: replace it by `v`, which RequiredSourceColumnsVisitor skips.
-static void replaceFieldsOfLambdaArguments(ASTPtr & ast, const NameSet & lambda_arguments)
+namespace
 {
+
+/// The names an expression binds: the parameters of a lambda and the aliases in its body, or the aliases outside of all lambdas.
+struct NameScope
+{
+    NameSet parameters;
+    NameSet aliases;
+    /// The aliases of the expressions that contain the current node: there their names do not refer to them.
+    VectorWithMemoryTracking<String> aliases_in_resolve;
+};
+
+bool isLambda(const IAST & ast)
+{
+    const auto * function = ast.as<ASTFunction>();
+    return function && function->name == "lambda";
+}
+
+/// The aliases in `ast` that are not in the body of a lambda or in a subquery.
+void collectAliasesOutsideOfLambdas(const ASTPtr & ast, NameSet & aliases)
+{
+    if (auto alias = ast->tryGetAlias(); !alias.empty())
+        aliases.insert(alias);
+
+    if (isLambda(*ast) || ast->as<ASTSubquery>())
+        return;
+
+    for (const auto & child : ast->children)
+        collectAliasesOutsideOfLambdas(child, aliases);
+}
+
+/// Replaces by NULL the identifiers that refer to a lambda parameter or to an alias, and removes the aliases, so that
+/// RequiredSourceColumnsVisitor returns the columns. As in the analyzer, a name is looked up in the lambdas around it,
+/// then in the aliases outside of the lambdas, and then in the columns. A compound name `v.a` is also found by `v`,
+/// but a column `v.a` is not hidden by an alias `v`. Inside the expression of an alias, its name does not refer to it.
+void removeIdentifiersOfNonColumns(ASTPtr & ast, const ColumnsDescription & columns, VectorWithMemoryTracking<NameScope> & scopes)
+{
+    checkStackSize();
+
+    String alias = ast->tryGetAlias();
+    if (!alias.empty())
+    {
+        ast->setAlias("");
+        scopes.back().aliases_in_resolve.push_back(alias);
+    }
+
     if (const auto * identifier = ast->as<ASTIdentifier>())
     {
-        if (identifier->compound() && lambda_arguments.contains(identifier->name_parts.front()))
+        bool is_compound_column = identifier->compound() && columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, identifier->name());
+        auto refers_to = [&](const NameScope & scope, const String & name, bool by_first_part)
         {
-            auto argument = make_intrusive<ASTIdentifier>(identifier->name_parts.front());
-            argument->setAlias(identifier->tryGetAlias());
-            ast = std::move(argument);
-        }
-        return;
+            return scope.parameters.contains(name)
+                || (scope.aliases.contains(name) && !(by_first_part && is_compound_column)
+                    && std::ranges::find(scope.aliases_in_resolve, name) == scope.aliases_in_resolve.end());
+        };
+        if (std::ranges::any_of(scopes, [&](const NameScope & scope)
+            {
+                return refers_to(scope, identifier->name(), false)
+                    || (identifier->compound() && refers_to(scope, identifier->name_parts.front(), true));
+            }))
+            ast = make_intrusive<ASTLiteral>(Field());
     }
-
-    if (const auto * function = ast->as<ASTFunction>(); function && function->name == "lambda")
+    else if (isLambda(*ast))
     {
-        NameSet body_lambda_arguments = lambda_arguments;
-        for (auto & name : RequiredSourceColumnsMatcher::extractNamesFromLambda(*function))
-            body_lambda_arguments.insert(std::move(name));
-        replaceFieldsOfLambdaArguments(function->arguments->children[1], body_lambda_arguments);
-        return;
+        auto & function = ast->as<ASTFunction &>();
+        NameScope scope;
+        for (auto & name : RequiredSourceColumnsMatcher::extractNamesFromLambda(function))
+            scope.parameters.insert(std::move(name));
+        auto & body = function.arguments->children[1];
+        collectAliasesOutsideOfLambdas(body, scope.aliases);
+        scopes.push_back(std::move(scope));
+        removeIdentifiersOfNonColumns(body, columns, scopes);
+        scopes.pop_back();
+    }
+    else if (!ast->as<ASTSubquery>())
+    {
+        for (auto & child : ast->children)
+            removeIdentifiersOfNonColumns(child, columns, scopes);
     }
 
-    for (auto & child : ast->children)
-        replaceFieldsOfLambdaArguments(child, lambda_arguments);
+    if (!alias.empty())
+        scopes.back().aliases_in_resolve.pop_back();
+}
+
 }
 
 /// The columns the default expression of `column_name` reads directly, named as by getColumnsReadByDefault.
@@ -1105,7 +1166,9 @@ static Names getColumnsReadByDefaultExpression(const ColumnsDescription & column
     Aliases aliases;
     MarkTableIdentifiersVisitor::Data identifiers_data{aliases};
     MarkTableIdentifiersVisitor(identifiers_data).visit(expression);
-    replaceFieldsOfLambdaArguments(expression, {});
+    VectorWithMemoryTracking<NameScope> scopes(1);
+    collectAliasesOutsideOfLambdas(expression, scopes.front().aliases);
+    removeIdentifiersOfNonColumns(expression, columns, scopes);
     RequiredSourceColumnsVisitor(required_columns).visit(expression);
 
     Names reads;

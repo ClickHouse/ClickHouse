@@ -95,6 +95,17 @@ dotted	2	100	12	120
 lambda_argument	0	0	10
 lambda_argument	1	1	-1
 lambda_argument	2	100	12
+alias_in_lambda	0	0	1
+alias_in_lambda	1	100	102
+alias_outside_lambda	0	100	4
+alias_outside_lambda	1	100	-1
+alias_outside_lambda	2	100	16
+alias_self	0	0	0	1
+alias_self	1	100	1	1002
+alias_self	2	2	100	121
+alias_prefix	0	0	1
+alias_prefix	1	100	102
+alias_prefix	2	2	5
 no_match	0	0	0
 no_match	1	1	10
 no_match	2	2	20
