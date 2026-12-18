@@ -154,7 +154,7 @@ namespace HistogramMetrics
 
     MetricFamily & KeeperReadWaitForWriteTimeMetricFamily = Factory::instance().registerMetric(
         "keeper_read_wait_for_write_time_milliseconds",
-        "Time read request spends queued behind an in-flight request batch before it is executed",
+        "Time read request waits for the write request it depends on to complete",
         {10, 100, 250, 500},
         {}
     );
@@ -162,7 +162,7 @@ namespace HistogramMetrics
 
     MetricFamily & KeeperReadProcessTimeMetricFamily = Factory::instance().registerMetric(
         "keeper_read_process_time_milliseconds",
-        "Time to process read request, from the start of its batch to the end of the batch processing. One sample per client request (a MultiRead counts once)",
+        "Time to process read request",
         {10, 100, 250, 500},
         {}
     );

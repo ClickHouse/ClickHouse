@@ -162,6 +162,7 @@ PoolWithFailover::PoolWithFailover(
             rw_timeout_,
             default_connections_,
             max_connections_,
+            MYSQLXX_DEFAULT_ENABLE_LOCAL_INFILE,
             MYSQLXX_DEFAULT_MYSQL_OPT_RECONNECT,
             enable_compression_));
         if (bg_reconnect)
@@ -177,7 +178,6 @@ PoolWithFailover::PoolWithFailover(const PoolWithFailover & other)
     , wait_timeout(other.wait_timeout)
     , bg_reconnect(other.bg_reconnect)
 {
-    std::lock_guard lock(other.replicas_order_mutex);
     if (shareable)
     {
         replicas_by_priority = other.replicas_by_priority;
@@ -240,10 +240,7 @@ PoolWithFailover::Entry PoolWithFailover::get()
                     {
                         /// Move all traversed replicas to the end of queue.
                         /// (No need to move replicas with another priority)
-                        {
-                            std::lock_guard order_lock(replicas_order_mutex);
-                            std::rotate(replicas.begin(), replicas.begin() + i + 1, replicas.end());
-                        }
+                        std::rotate(replicas.begin(), replicas.begin() + i + 1, replicas.end());
 
                         return entry;
                     }

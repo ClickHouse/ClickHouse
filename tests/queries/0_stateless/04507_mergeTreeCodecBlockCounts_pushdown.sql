@@ -2,10 +2,6 @@
 -- no-random-merge-tree-settings: the output enumerates the physical representation, which many randomised settings change
 -- no-object-storage: the FileOpen profile event fires only for local-disk reads.
 
--- The test compares FileOpen counts. A read through the mmap path skips FileOpen on a
--- cache hit, so keep mmap reads disabled when randomized settings are applied.
-SET min_bytes_to_use_mmap_io = 0;
-
 DROP TABLE IF EXISTS t_pushdown;
 
 CREATE TABLE t_pushdown (a UInt64 CODEC(LZ4), b UInt64 CODEC(ZSTD))
@@ -37,10 +33,10 @@ SELECT 'where column and map, no match';
 SELECT count() FROM mergeTreeCodecBlockCounts(currentDatabase(), t_pushdown) WHERE column = 'a' AND mapContains(codec_block_counts, 'ZSTD');
 
 SELECT 'where map only, nothing is pushed down';
-SELECT part_name, column FROM mergeTreeCodecBlockCounts(currentDatabase(), t_pushdown) WHERE mapContains(codec_block_counts, 'ZSTD') ORDER BY part_name;
+SELECT part_name, column FROM mergeTreeCodecBlockCounts(currentDatabase(), t_pushdown) WHERE mapContains(codec_block_counts, 'ZSTD(1)') ORDER BY part_name;
 
 SELECT 'where column or map, nothing is pushed down';
-SELECT part_name, column FROM mergeTreeCodecBlockCounts(currentDatabase(), t_pushdown) WHERE column = 'a' OR mapContains(codec_block_counts, 'ZSTD') ORDER BY part_name, column;
+SELECT part_name, column FROM mergeTreeCodecBlockCounts(currentDatabase(), t_pushdown) WHERE column = 'a' OR mapContains(codec_block_counts, 'ZSTD(1)') ORDER BY part_name, column;
 
 SELECT 'where column or substream, whole or is pushed down';
 SELECT part_name, column FROM mergeTreeCodecBlockCounts(currentDatabase(), t_pushdown) WHERE column = 'b' OR substream = 'b' ORDER BY part_name;
@@ -60,7 +56,7 @@ SELECT sum(length(codec_block_counts)) FROM mergeTreeCodecBlockCounts(currentDat
 SELECT sum(length(codec_block_counts)) FROM mergeTreeCodecBlockCounts(currentDatabase(), t_pushdown) WHERE part_name IN ('all_1_1_0', 'no_such_part') SETTINGS max_threads = 1, log_comment = '04507_codec_counts_in';
 SELECT sum(length(codec_block_counts)) FROM mergeTreeCodecBlockCounts(currentDatabase(), t_pushdown) WHERE substream = 'b' SETTINGS max_threads = 1, log_comment = '04507_codec_counts_substream';
 SELECT sum(length(codec_block_counts)) FROM mergeTreeCodecBlockCounts(currentDatabase(), t_pushdown) WHERE column = 'b' OR substream = 'b' SETTINGS max_threads = 1, log_comment = '04507_codec_counts_or';
-SELECT sum(length(codec_block_counts)) FROM mergeTreeCodecBlockCounts(currentDatabase(), t_pushdown) WHERE column = 'a' OR mapContains(codec_block_counts, 'ZSTD') SETTINGS max_threads = 1, log_comment = '04507_codec_counts_or_unpushed';
+SELECT sum(length(codec_block_counts)) FROM mergeTreeCodecBlockCounts(currentDatabase(), t_pushdown) WHERE column = 'a' OR mapContains(codec_block_counts, 'ZSTD(1)') SETTINGS max_threads = 1, log_comment = '04507_codec_counts_or_unpushed';
 
 SYSTEM FLUSH LOGS query_log;
 
