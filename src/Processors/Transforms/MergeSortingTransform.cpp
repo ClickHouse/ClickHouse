@@ -32,6 +32,7 @@ MergeSortingTransform::MergeSortingTransform(
     double remerge_lowered_memory_bytes_ratio_,
     size_t max_bytes_in_block_before_external_sort_,
     size_t max_bytes_in_query_before_external_sort_,
+    size_t min_bytes_in_block_before_external_sort_,
     TemporaryDataOnDiskScopePtr tmp_data_,
     size_t min_free_disk_space_,
     size_t max_external_merge_fan_in_,
@@ -43,6 +44,7 @@ MergeSortingTransform::MergeSortingTransform(
     , remerge_lowered_memory_bytes_ratio(remerge_lowered_memory_bytes_ratio_)
     , max_bytes_in_block_before_external_sort(max_bytes_in_block_before_external_sort_)
     , max_bytes_in_query_before_external_sort(max_bytes_in_query_before_external_sort_)
+    , min_bytes_in_block_before_external_sort(min_bytes_in_block_before_external_sort_)
     , tmp_data(std::move(tmp_data_))
     , min_free_disk_space(min_free_disk_space_)
     , max_block_bytes(max_block_bytes_)
@@ -158,9 +160,13 @@ void MergeSortingTransform::consume(Chunk chunk)
 
 bool MergeSortingTransform::isSpillDue() const
 {
+    if (min_bytes_in_block_before_external_sort)
+        return sum_bytes_in_blocks > min_bytes_in_block_before_external_sort
+            && ((max_bytes_in_block_before_external_sort && sum_bytes_in_blocks > max_bytes_in_block_before_external_sort)
+                || (max_bytes_in_query_before_external_sort && getCurrentQueryMemoryUsage() > static_cast<Int64>(max_bytes_in_query_before_external_sort)));
+
     return max_bytes_in_block_before_external_sort && sum_bytes_in_blocks > max_bytes_in_block_before_external_sort
-        && (!max_bytes_in_query_before_external_sort
-            || getCurrentQueryMemoryUsage() > static_cast<Int64>(max_bytes_in_query_before_external_sort));
+        && (!max_bytes_in_query_before_external_sort || getCurrentQueryMemoryUsage() > static_cast<Int64>(max_bytes_in_query_before_external_sort));
 }
 
 ProcessorMemoryStats MergeSortingTransform::getMemoryStats() const

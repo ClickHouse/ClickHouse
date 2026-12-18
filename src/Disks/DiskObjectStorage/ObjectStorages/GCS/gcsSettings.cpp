@@ -846,7 +846,7 @@ std::unique_ptr<gcs::Client> getGCSClient(const GCSObjectStorageSettings & setti
                 ? settings.token_proxy_resolver
                 : settings.other_scheme_token_proxy_resolver;
             if (!token_proxy_resolver)
-                token_proxy_resolver = ProxyConfigurationResolverProvider::get(token_proxy_protocol, context->getConfigRef());
+                token_proxy_resolver = ProxyConfigurationResolverProvider::get(token_proxy_protocol, context->getConfigRefSlow());
             token_request_options.set<::ClickHouse::PocoRestProxyConfigProviderOption>(makeGCSProxyConfigProvider(token_proxy_resolver));
             token_request_options.set<::ClickHouse::PocoRestProxyErrorReportOption>(makeGCSProxyErrorReporter(token_proxy_resolver));
         }
@@ -865,9 +865,9 @@ std::unique_ptr<gcs::Client> getGCSClient(const GCSObjectStorageSettings & setti
         auto https_resolver = token_scheme_is_https ? settings.token_proxy_resolver : settings.other_scheme_token_proxy_resolver;
         auto http_resolver = token_scheme_is_https ? settings.other_scheme_token_proxy_resolver : settings.token_proxy_resolver;
         if (!https_resolver)
-            https_resolver = ProxyConfigurationResolverProvider::get(ProxyConfiguration::Protocol::HTTPS, context->getConfigRef());
+            https_resolver = ProxyConfigurationResolverProvider::get(ProxyConfiguration::Protocol::HTTPS, context->getConfigRefSlow());
         if (!http_resolver)
-            http_resolver = ProxyConfigurationResolverProvider::get(ProxyConfiguration::Protocol::HTTP, context->getConfigRef());
+            http_resolver = ProxyConfigurationResolverProvider::get(ProxyConfiguration::Protocol::HTTP, context->getConfigRefSlow());
         token_request_options.set<::ClickHouse::PocoRestProxyConfigProviderOption>(
             makeGCSApplicationDefaultProxyConfigProvider(https_resolver, http_resolver, gc::internal::GceMetadataHostname()));
         /// A failure is reported to both resolvers: each one invalidates only a cached proxy it handed out itself.
@@ -909,7 +909,7 @@ std::unique_ptr<gcs::Client> getGCSClient(const GCSObjectStorageSettings & setti
         auto token_proxy_resolver = settings.token_proxy_resolver;
         if (!token_proxy_resolver)
             token_proxy_resolver = ProxyConfigurationResolverProvider::get(
-                gcsProxyProtocol(settings.google_adc_token_uri), context->getConfigRef());
+                gcsProxyProtocol(settings.google_adc_token_uri), context->getConfigRefSlow());
         options.set<::ClickHouse::PocoRestTokenProxyConfigProviderOption>(makeGCSProxyConfigProvider(token_proxy_resolver));
         options.set<::ClickHouse::PocoRestTokenProxyErrorReportOption>(makeGCSProxyErrorReporter(token_proxy_resolver));
     }
@@ -1004,7 +1004,7 @@ std::unique_ptr<gcs::Client> getGCSClient(const GCSObjectStorageSettings & setti
     auto proxy_resolver = settings.proxy_resolver;
     if (!proxy_resolver)
         proxy_resolver = ProxyConfigurationResolverProvider::get(
-            gcsProxyProtocol(resolved_endpoint), context->getConfigRef());
+            gcsProxyProtocol(resolved_endpoint), context->getConfigRefSlow());
     options.set<::ClickHouse::PocoRestProxyConfigProviderOption>(makeGCSProxyConfigProvider(proxy_resolver));
     options.set<::ClickHouse::PocoRestProxyErrorReportOption>(makeGCSProxyErrorReporter(proxy_resolver));
 
