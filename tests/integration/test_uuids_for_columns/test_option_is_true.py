@@ -915,6 +915,57 @@ def test_materialized_view_modify_query_keeps_uuid(started_cluster):
 
 
 
+def test_materialized_view_replicated_inner_keeps_view_uuid(started_cluster):
+    """
+    Altering a materialized view with a replicated inner table must not replace the view's own
+    column identities with the inner table's shared Keeper identities.
+    """
+    keeper_path = "/clickhouse/tables/uuid_mv_replicated_inner"
+    first_uuid = "11111111-1111-4111-8111-111111111111"
+    second_uuid = "22222222-2222-4222-8222-222222222222"
+    node_1.query("DROP TABLE IF EXISTS uuid_mv_replicated_a SYNC")
+    node_2.query("DROP TABLE IF EXISTS uuid_mv_replicated_b SYNC")
+
+    try:
+        node_1.query(
+            f"CREATE MATERIALIZED VIEW uuid_mv_replicated_a "
+            f"(x UInt8 COLUMN_UUID '{first_uuid}') "
+            f"ENGINE = ReplicatedMergeTree('{keeper_path}', 'r1') ORDER BY tuple() "
+            f"AS SELECT toUInt8(1) AS x"
+        )
+        node_2.query(
+            f"CREATE MATERIALIZED VIEW uuid_mv_replicated_b "
+            f"(x UInt8 COLUMN_UUID '{second_uuid}') "
+            f"ENGINE = ReplicatedMergeTree('{keeper_path}', 'r2') ORDER BY tuple() "
+            f"AS SELECT toUInt8(1) AS x"
+        )
+        assert column_uuid(node_1, "uuid_mv_replicated_a", "x") == first_uuid
+        assert column_uuid(node_2, "uuid_mv_replicated_b", "x") == second_uuid
+
+        target_uuid = node_2.query(
+            "SELECT uuid FROM system.tables WHERE database = 'default' AND table = 'uuid_mv_replicated_b'"
+        ).strip()
+        inner_name = f".inner_id.{target_uuid}"
+        assert column_uuid(node_2, inner_name, "x") == first_uuid
+
+        node_2.query(
+            "ALTER TABLE uuid_mv_replicated_b MODIFY QUERY SELECT toUInt8(2) AS x"
+        )
+        assert column_uuid(node_2, "uuid_mv_replicated_b", "x") == second_uuid
+
+        node_2.query(
+            "ALTER TABLE uuid_mv_replicated_b MODIFY COMMENT 'replicated inner view'"
+        )
+        assert column_uuid(node_2, "uuid_mv_replicated_b", "x") == second_uuid
+
+        node_2.restart_clickhouse()
+        assert column_uuid(node_2, "uuid_mv_replicated_b", "x") == second_uuid
+        assert column_uuid(node_2, inner_name, "x") == first_uuid
+    finally:
+        node_1.query("DROP TABLE IF EXISTS uuid_mv_replicated_a SYNC")
+        node_2.query("DROP TABLE IF EXISTS uuid_mv_replicated_b SYNC")
+
+
 def test_on_cluster_create_with_local_database_of_another_engine(started_cluster):
     """
     `CREATE TABLE ... ON CLUSTER` submitted from a host whose same-named database cannot keep UUIDs
