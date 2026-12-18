@@ -2,10 +2,12 @@
 
 #include "config.h"
 
+#include <Client/MessageWriteBuffer.h>
 #include <Client/ProgressTable.h>
 #include <Client/QueryResultPreviewDisplay.h>
 #include <Client/Suggest.h>
 #include <IO/CompressionMethod.h>
+#include <IO/Operators.h>
 #include <IO/WriteBuffer.h>
 #include <Common/DNSResolver.h>
 #include <Common/InterruptListener.h>
@@ -87,7 +89,8 @@ enum ProgressOption
     ERR,
 };
 ProgressOption toProgressOption(std::string progress);
-std::istream& operator>> (std::istream & in, ProgressOption & progress);
+/// Lets `boost::program_options` parse the value of an option of this type without a `std::istream`.
+void validate(boost::any & value, const std::vector<std::string> & values, ProgressOption * target_type, int);
 
 class Autocomplete;
 class InternalTextLogs;
@@ -103,10 +106,38 @@ struct MergeTreeSettings;
  * or be embedded into server.
  * Always keep in mind that there can be several instances of this class within
  * a process. Thus, it cannot keep its state in global shared variables or even use them.
- * The best example - std::cin, std::cout and std::cerr.
+ * The best example - the standard streams: the client reads and writes the descriptors it is given.
  */
 class ClientBase
 {
+protected:
+    /// The messages of the client, as opposed to the results of queries, are written to these two buffers:
+    /// `output_stream` writes to the standard output and `error_stream` to the standard error stream
+    /// (to the descriptors that stand for them in the embedded client).
+    ///
+    /// The rule of flushing: a message is flushed by the statement that completes it.
+    /// Every statement that writes to one of these buffers ends with `<< flush`, with two exceptions.
+    /// A statement that leaves a line unfinished does not flush: the one that writes the end of the line does,
+    /// whatever is done in between, as it was with `std::cout` on a terminal, where it was line-buffered.
+    /// And the statements that write the lines of one message one after another, such as the help,
+    /// with nothing else done between them, flush once: the last of them does.
+    /// So the output is what `std::cout` gave on a terminal and `std::cerr` gave everywhere.
+    ///
+    /// So a complete message is never left in these buffers: not when something is written to the same descriptor
+    /// or to the same terminal through another buffer (`std_out` for the results, `tty_buf` for the progress,
+    /// `out_logs_buf` for the server logs), not when the client waits for input, and not when the process exits
+    /// in a way that does not destroy the client (`exit`, `_exit`, a signal). The output appears in the order
+    /// in which it was written, whether the descriptors are a terminal, a pipe or a file.
+    /// The buffers of the results are flushed by the code that writes the results.
+    ///
+    /// The buffers are not synchronized: only the thread that runs the client writes to them.
+    /// A thread that has something to say makes its own `MessageWriteBuffer` for the descriptor.
+    ///
+    /// They are the first members, so that they are destroyed last: destructors of other members write to them.
+    /// Mutable: writing a message does not change the state of the client, and `const` methods report errors too.
+    mutable MessageWriteBuffer output_stream;
+    mutable MessageWriteBuffer error_stream;
+
 public:
     using Arguments = std::vector<String>;
 
@@ -114,10 +145,7 @@ public:
     (
         int in_fd_ = STDIN_FILENO,
         int out_fd_ = STDOUT_FILENO,
-        int err_fd_ = STDERR_FILENO,
-        std::istream & input_stream_ = std::cin,
-        std::ostream & output_stream_ = std::cout,
-        std::ostream & error_stream_ = std::cerr
+        int err_fd_ = STDERR_FILENO
     );
     virtual ~ClientBase();
 
@@ -723,7 +751,7 @@ protected:
     String server_logs_file;
     std::unique_ptr<InternalTextLogs> logs_out_stream;
 
-    /// /dev/tty if accessible or std::cerr - for progress bar.
+    /// /dev/tty if accessible or the standard error stream - for progress bar.
     /// But running embedded into server, we write the progress to given tty file dexcriptor.
     /// We prefer to output progress bar directly to tty to allow user to redirect stdout and stderr and still get the progress indication.
     std::unique_ptr<WriteBufferFromFileDescriptor> tty_buf;
@@ -998,12 +1026,6 @@ protected:
     bool local_format_error_happened = false;
 
     std::function<void(bool)> on_waiting_for_query_input;
-
-    /// Unpacked descriptors and streams for the ease of use.
-    std::istream & input_stream;
-    std::ostream & output_stream;
-    std::ostream & error_stream;
-
 };
 
 }
