@@ -3,7 +3,9 @@
 
 #include <Columns/ColumnConst.h>
 #include <Common/typeid_cast.h>
+#include <DataTypes/hasNullable.h>
 #include <Interpreters/IJoin.h>
+#include <Interpreters/SetVariants.h>
 #include <Interpreters/TableJoin.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
@@ -158,18 +160,31 @@ bool canAggregateDistinct(const Stack & stack, const DistinctStep & distinct, co
     if (header->getNameSet().size() != header->columns() && !hasIdenticalDuplicateColumns(*stack.back().node->children.front()))
         return false;
 
-    bool has_key = false;
+    ColumnRawPtrs key_columns;
+    key_columns.reserve(header->columns());
     for (const auto & column : *header)
     {
         if (isColumnConst(*column.column))
             continue;
         if (!distinct_columns.empty() && !distinct_keys.contains(column.name))
             return false;
-        has_key = true;
+
+        /// `DISTINCT` returns an input row. Aggregation reconstructs the key after normalizing
+        /// negative zeros, so it can return `+0.0` even when the input contains only `-0.0`.
+        if (hasTypeThatCanContainFloat(column.type))
+            return false;
+
+        key_columns.push_back(column.column.get());
     }
 
     /// With only constant keys, `DISTINCT` stops reading after the first nonempty chunk.
-    return has_key;
+    if (key_columns.empty())
+        return false;
+
+    /// For keys such as arrays, `DISTINCT` stores only a 128-bit hash. Aggregation would
+    /// have to keep the entire key for each group to reconstruct the output.
+    Sizes key_sizes;
+    return SetVariants::chooseMethod(key_columns, key_sizes) != SetVariants::Type::hashed;
 }
 
 static QueryPlanStepPtr makeDistinctAggregationStep(

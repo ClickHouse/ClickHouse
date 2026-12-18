@@ -8825,6 +8825,8 @@ Use aggregation without aggregate functions for an unordered final `DISTINCT` wh
 
 Aggregation reads its entire input before returning rows. By default, the optimization requires a downstream operator that already waits for this input to finish, such as a hash `GROUP BY`, a full sort, or the build side of a hash `JOIN`. See [force_distinct_to_aggregation](#force_distinct_to_aggregation).
 
+ClickHouse keeps `DISTINCT` for keys that can contain floating-point values to preserve the sign of zero. It also skips the optimization for keys such as arrays, where `DISTINCT` stores only a 128-bit hash and aggregation would store the entire key.
+
 The aggregation can spill to disk using `max_bytes_before_external_distinct` and `max_bytes_ratio_before_external_distinct`. The `GROUP BY` spill thresholds do not apply. Fixed-size hash tables, such as those for `UInt8` and `UInt16` keys, stay in memory. External aggregation merges by hash bucket, so `max_external_merge_fan_in` does not limit this merge.
 
 The optimization preserves `max_rows_in_distinct`, `max_bytes_in_distinct`, and the `SET_SIZE_LIMIT_EXCEEDED` exception. The byte limit applies to the memory used by the aggregation state, which can differ from the memory used by the ordinary `DISTINCT` implementation.

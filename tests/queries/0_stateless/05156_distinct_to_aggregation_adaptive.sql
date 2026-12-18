@@ -21,45 +21,28 @@ SELECT count(), sum(length(k))
 FROM (SELECT DISTINCT concat(repeat('x', 60), toString(number)) AS k FROM numbers_mt(100000));
 SELECT count(), sum(a), sum(b)
 FROM (SELECT DISTINCT number % 1000 AS a, number % 13 AS b FROM numbers_mt(100000));
-SELECT count() FROM (SELECT DISTINCT [number, number + 1] FROM numbers_mt(100000));
 
--- Both string hash-table representations and serialized keys retain their bytes through merging.
+-- The string hash table also retains its keys when packing is disabled.
 SELECT count() FROM (SELECT DISTINCT toString(number) FROM numbers_mt(100000))
 SETTINGS enable_packed_string_keys_in_aggregation = 0;
-SELECT count() FROM (SELECT DISTINCT tuple(number, toString(number)) FROM numbers_mt(100000));
 
--- Adaptive-enabled aggregation preserves fixed-width, serialized, and nullable key representations.
+-- Adaptive aggregation preserves fixed-width, string, and nullable keys.
 SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT toUInt8(number % 3) FROM numbers_mt(10000));
 SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT toUInt16(number % 3) FROM numbers_mt(10000));
 SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT toUInt32(number % 3) FROM numbers_mt(10000));
 SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT number % 3 FROM numbers_mt(10000));
 SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT toUInt128(number % 3) FROM numbers_mt(10000));
 SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT toUInt256(number % 3) FROM numbers_mt(10000));
-SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT toFloat64(number % 3) FROM numbers_mt(10000));
 SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT toString(number % 3) FROM numbers_mt(10000));
 SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT toString(number % 3) FROM numbers_mt(10000))
 SETTINGS enable_packed_string_keys_in_aggregation = 0;
 SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT toFixedString(toString(number % 3), 8) FROM numbers_mt(10000));
-SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT CAST(toString(number % 3), 'LowCardinality(String)') FROM numbers_mt(10000));
 SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT if(number % 3 = 0, NULL, toUInt32(number % 3)) FROM numbers_mt(10000));
-SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT CAST(if(number % 3 = 0, NULL, toString(number % 3)), 'LowCardinality(Nullable(String))') FROM numbers_mt(10000));
 SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT toUInt16(number % 3), toUInt16(number % 2) FROM numbers_mt(10000));
 SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT toUInt32(number % 3), toUInt32(number % 2) FROM numbers_mt(10000));
 SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT number % 3, number % 2 FROM numbers_mt(10000));
 SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT toUInt128(number % 3), toUInt128(number % 2) FROM numbers_mt(10000));
 SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT if(number % 3 = 0, NULL, number % 3), number % 2 FROM numbers_mt(10000));
-SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT toString(number % 3), toString(number % 2) FROM numbers_mt(10000));
-SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT if(number % 3 = 0, NULL, toString(number % 3)), toString(number % 2) FROM numbers_mt(10000));
-SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT [number % 3, number % 2] FROM numbers_mt(10000));
-SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT map('k', number % 3) FROM numbers_mt(10000));
-SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT tuple(number % 3, toString(number % 2)) FROM numbers_mt(10000));
--- Staged floating-point keys keep the hash equality of `DISTINCT`: NaN payloads stay apart, and `-0.0` is `0.0`.
-SELECT arraySort(groupArray(reinterpretAsUInt64(k))) FROM
-(
-    SELECT DISTINCT reinterpretAsFloat64(arrayElement(
-        [toUInt64(0), 9223372036854775808, 9221120237041090561, 9221120237041090562], number % 4 + 1)) AS k
-    FROM numbers_mt(10000)
-);
 
 -- Large blocks publish staged chunks without coalescing, while wider keys also split at publication.
 SELECT count() FROM (SELECT DISTINCT number FROM numbers_mt(1000000)) SETTINGS max_block_size = 1000000;
