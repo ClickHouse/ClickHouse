@@ -10,6 +10,9 @@
 \N	\N
 -- from a decimal and a DateTime64
 \N	\N
+-- from a date and a time
+\N	\N
+\N	\N
 -- the rows that are not NULL
 \N	\N
 1	1.5

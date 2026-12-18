@@ -19,6 +19,11 @@ SELECT CAST(if(number = 0, NULL, 1e100) AS Nullable(Decimal32(2))) FROM numbers(
 SELECT '-- from a decimal and a DateTime64';
 SELECT CAST(if(number = 0, NULL, toDecimal128('99999999999999999999', 2)) AS Nullable(Int32)), toInt8(if(number = 0, NULL, toDateTime64('2200-01-01 00:00:00', 3, 'UTC'))) FROM numbers(1);
 
+SELECT '-- from a date and a time';
+SELECT CAST(if(number = 0, NULL, toDateTime64('2299-12-31 23:59:59', 3, 'UTC')) AS Nullable(Date)), toDateTime(if(number = 0, NULL, toDate32('2299-12-31')), 'UTC') FROM numbers(1) SETTINGS date_time_overflow_behavior = 'throw';
+SELECT CAST(if(number = 0, NULL, toDecimal256(1e70, 2)) AS Nullable(DateTime64(3, 'UTC'))), CAST(if(number = 0, NULL, toDecimal128('99999999999999999999999999999999999', 2)) AS Nullable(Time64(3))) FROM numbers(1) SETTINGS date_time_overflow_behavior = 'throw', enable_time_time64_type = 1;
+SELECT CAST(if(number = 0, NULL, toDecimal256(1e70, 2)) AS Nullable(DateTime64(3, 'UTC'))) FROM numbers(2) SETTINGS date_time_overflow_behavior = 'throw'; -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+
 SELECT '-- the rows that are not NULL';
 SELECT CAST(if(number % 2 = 0, NULL, number + 0.5) AS Nullable(Int32)), toDecimal32(if(number % 2 = 0, NULL, number * 1.5), 1) FROM numbers(4);
 

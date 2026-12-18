@@ -231,15 +231,16 @@ ReturnType convertDecimalsImpl(const typename FromDataType::FieldType & value, U
     return ReturnType(true);
 }
 
-template <typename FromDataType, typename ToDataType, typename ReturnType>
+template <bool has_source_null_map, typename FromDataType, typename ToDataType, typename ReturnType>
 requires (IsDataTypeDecimal<FromDataType> && IsDataTypeDecimal<ToDataType>)
-NO_SANITIZE_UNDEFINED void convertDecimalsBatch(
+static NO_SANITIZE_UNDEFINED void convertDecimalsBatchImpl(
     const typename FromDataType::FieldType * __restrict from,
     typename ToDataType::FieldType * __restrict to,
     size_t size,
     UInt32 scale_from,
     UInt32 scale_to,
-    ReturnType * __restrict nullmap)
+    ReturnType * __restrict nullmap,
+    [[maybe_unused]] const UInt8 * __restrict source_null_map)
 {
     using FromFieldType = typename FromDataType::FieldType;
     using ToFieldType = typename ToDataType::FieldType;
@@ -273,6 +274,12 @@ NO_SANITIZE_UNDEFINED void convertDecimalsBatch(
             }
             else
             {
+                /// The value under a NULL of the source is any value.
+                if (has_source_null_map && overflow && source_null_map[i])
+                {
+                    to[i] = static_cast<ToNativeType>(0);
+                    continue;
+                }
                 if (mul_overflow)
                     throw Exception(ErrorCodes::DECIMAL_OVERFLOW, "{} convert overflow while multiplying {} by scale {}",
                                     std::string(ToDataType::family_name), toString(from[i].value), toString(multiplier));
@@ -304,10 +311,18 @@ NO_SANITIZE_UNDEFINED void convertDecimalsBatch(
                 else
                 {
                     if (overflow)
+                    {
+                        /// The value under a NULL of the source is any value.
+                        if (has_source_null_map && source_null_map[i])
+                        {
+                            to[i] = static_cast<ToNativeType>(0);
+                            continue;
+                        }
                         throw Exception(ErrorCodes::DECIMAL_OVERFLOW, "{} convert overflow: {} is not in range ({}, {})",
                                         std::string(ToDataType::family_name), toString(converted_value),
                                         toString(std::numeric_limits<ToNativeType>::min()),
                                         toString(std::numeric_limits<ToNativeType>::max()));
+                    }
                     to[i] = static_cast<ToNativeType>(converted_value);
                 }
             }
@@ -339,10 +354,18 @@ NO_SANITIZE_UNDEFINED void convertDecimalsBatch(
                 else
                 {
                     if (overflow)
+                    {
+                        /// The value under a NULL of the source is any value.
+                        if (has_source_null_map && source_null_map[i])
+                        {
+                            to[i] = static_cast<ToNativeType>(0);
+                            continue;
+                        }
                         throw Exception(ErrorCodes::DECIMAL_OVERFLOW, "{} convert overflow: {} is not in range ({}, {})",
                                         std::string(ToDataType::family_name), toString(converted_value),
                                         toString(std::numeric_limits<ToNativeType>::min()),
                                         toString(std::numeric_limits<ToNativeType>::max()));
+                    }
                     to[i] = static_cast<ToNativeType>(converted_value);
                 }
             }
@@ -356,6 +379,23 @@ NO_SANITIZE_UNDEFINED void convertDecimalsBatch(
     }
 }
 
+template <typename FromDataType, typename ToDataType, typename ReturnType>
+requires (IsDataTypeDecimal<FromDataType> && IsDataTypeDecimal<ToDataType>)
+NO_SANITIZE_UNDEFINED void convertDecimalsBatch(
+    const typename FromDataType::FieldType * __restrict from,
+    typename ToDataType::FieldType * __restrict to,
+    size_t size,
+    UInt32 scale_from,
+    UInt32 scale_to,
+    ReturnType * __restrict nullmap,
+    const UInt8 * __restrict source_null_map)
+{
+    if (source_null_map)
+        convertDecimalsBatchImpl<true, FromDataType, ToDataType, ReturnType>(from, to, size, scale_from, scale_to, nullmap, source_null_map);
+    else
+        convertDecimalsBatchImpl<false, FromDataType, ToDataType, ReturnType>(from, to, size, scale_from, scale_to, nullmap, nullptr);
+}
+
 #define DISPATCH(FROM_DATA_TYPE, TO_DATA_TYPE) \
     template void convertDecimalsImpl<FROM_DATA_TYPE, TO_DATA_TYPE, void>(const typename FROM_DATA_TYPE::FieldType & value, UInt32 scale_from, UInt32 scale_to, typename TO_DATA_TYPE::FieldType & result); \
     template bool convertDecimalsImpl<FROM_DATA_TYPE, TO_DATA_TYPE, bool>(const typename FROM_DATA_TYPE::FieldType & value, UInt32 scale_from, UInt32 scale_to, typename TO_DATA_TYPE::FieldType & result);
@@ -365,8 +405,8 @@ FOR_EACH_DECIMAL_TYPE(INVOKE);
 #undef DISPATCH
 
 #define DISPATCH(FROM_DATA_TYPE, TO_DATA_TYPE) \
-    template void convertDecimalsBatch<FROM_DATA_TYPE, TO_DATA_TYPE, void>(const typename FROM_DATA_TYPE::FieldType * __restrict, typename TO_DATA_TYPE::FieldType * __restrict, size_t, UInt32, UInt32, void *); \
-    template void convertDecimalsBatch<FROM_DATA_TYPE, TO_DATA_TYPE, UInt8>(const typename FROM_DATA_TYPE::FieldType * __restrict, typename TO_DATA_TYPE::FieldType * __restrict, size_t, UInt32, UInt32, UInt8 *);
+    template void convertDecimalsBatch<FROM_DATA_TYPE, TO_DATA_TYPE, void>(const typename FROM_DATA_TYPE::FieldType * __restrict, typename TO_DATA_TYPE::FieldType * __restrict, size_t, UInt32, UInt32, void *, const UInt8 * __restrict); \
+    template void convertDecimalsBatch<FROM_DATA_TYPE, TO_DATA_TYPE, UInt8>(const typename FROM_DATA_TYPE::FieldType * __restrict, typename TO_DATA_TYPE::FieldType * __restrict, size_t, UInt32, UInt32, UInt8 *, const UInt8 * __restrict);
 #define INVOKE(X) FOR_EACH_DECIMAL_TYPE_PASS(DISPATCH, X)
 FOR_EACH_DECIMAL_TYPE(INVOKE);
 #undef INVOKE
@@ -457,17 +497,27 @@ FOR_EACH_ARITHMETIC_TYPE(INVOKE);
 #undef DISPATCH
 
 
-template <typename FromDataType, typename ToDataType>
+template <bool has_source_null_map, typename FromDataType, typename ToDataType>
 requires (IsDataTypeDecimal<FromDataType> && is_arithmetic_v<typename ToDataType::FieldType>)
-void convertFromDecimalBatch(
+static void convertFromDecimalBatchImpl(
     const typename FromDataType::FieldType * __restrict from,
     typename ToDataType::FieldType * __restrict to,
     size_t size,
-    UInt32 scale)
+    UInt32 scale,
+    [[maybe_unused]] const UInt8 * __restrict source_null_map)
 {
     using FromFieldType = typename FromDataType::FieldType;
     using NativeType = typename FromFieldType::NativeType;
     using ToFieldType = typename ToDataType::FieldType;
+
+    /// The value under a NULL of the source is any value, and its conversion may throw.
+    auto value = [&] [[gnu::always_inline]] (size_t i) -> FromFieldType
+    {
+        if constexpr (has_source_null_map)
+            return source_null_map[i] ? FromFieldType{} : from[i];
+        else
+            return from[i];
+    };
 
     /// `convertToImpl`'s formula with the multiplier converted once.
     if constexpr (std::is_same_v<NativeType, Int256> && is_floating_point<ToFieldType>)
@@ -485,22 +535,54 @@ void convertFromDecimalBatch(
         {
             for (size_t i = 0; i < size; ++i)
             {
-                const auto value64 = static_cast<Int64>(from[i].value);
-                if (NativeType(value64) == from[i].value)
-                    [[clang::always_inline]] DecimalUtils::convertToImpl<ToFieldType, Decimal64, void>(Decimal64(value64), scale, to[i]);
+                if constexpr (has_source_null_map)
+                {
+                    const FromFieldType from_value = value(i);
+                    const auto value64 = static_cast<Int64>(from_value.value);
+                    if (NativeType(value64) == from_value.value)
+                        [[clang::always_inline]] DecimalUtils::convertToImpl<ToFieldType, Decimal64, void>(Decimal64(value64), scale, to[i]);
+                    else
+                        [[clang::always_inline]] DecimalUtils::convertToImpl<ToFieldType, FromFieldType, void>(from_value, scale, to[i]);
+                }
                 else
-                    [[clang::always_inline]] DecimalUtils::convertToImpl<ToFieldType, FromFieldType, void>(from[i], scale, to[i]);
+                {
+                    const auto value64 = static_cast<Int64>(from[i].value);
+                    if (NativeType(value64) == from[i].value)
+                        [[clang::always_inline]] DecimalUtils::convertToImpl<ToFieldType, Decimal64, void>(Decimal64(value64), scale, to[i]);
+                    else
+                        [[clang::always_inline]] DecimalUtils::convertToImpl<ToFieldType, FromFieldType, void>(from[i], scale, to[i]);
+                }
             }
             return;
         }
     }
 
     for (size_t i = 0; i < size; ++i)
-        [[clang::always_inline]] DecimalUtils::convertToImpl<ToFieldType, FromFieldType, void>(from[i], scale, to[i]);
+    {
+        if constexpr (has_source_null_map)
+            [[clang::always_inline]] DecimalUtils::convertToImpl<ToFieldType, FromFieldType, void>(value(i), scale, to[i]);
+        else
+            [[clang::always_inline]] DecimalUtils::convertToImpl<ToFieldType, FromFieldType, void>(from[i], scale, to[i]);
+    }
+}
+
+template <typename FromDataType, typename ToDataType>
+requires (IsDataTypeDecimal<FromDataType> && is_arithmetic_v<typename ToDataType::FieldType>)
+void convertFromDecimalBatch(
+    const typename FromDataType::FieldType * __restrict from,
+    typename ToDataType::FieldType * __restrict to,
+    size_t size,
+    UInt32 scale,
+    const UInt8 * __restrict source_null_map)
+{
+    if (source_null_map)
+        convertFromDecimalBatchImpl<true, FromDataType, ToDataType>(from, to, size, scale, source_null_map);
+    else
+        convertFromDecimalBatchImpl<false, FromDataType, ToDataType>(from, to, size, scale, nullptr);
 }
 
 #define DISPATCH(FROM_DATA_TYPE, TO_DATA_TYPE) \
-    template void convertFromDecimalBatch<FROM_DATA_TYPE, TO_DATA_TYPE>(const typename FROM_DATA_TYPE::FieldType * __restrict, typename TO_DATA_TYPE::FieldType * __restrict, size_t, UInt32);
+    template void convertFromDecimalBatch<FROM_DATA_TYPE, TO_DATA_TYPE>(const typename FROM_DATA_TYPE::FieldType * __restrict, typename TO_DATA_TYPE::FieldType * __restrict, size_t, UInt32, const UInt8 * __restrict);
 #define INVOKE(X) FOR_EACH_DECIMAL_TYPE_PASS(DISPATCH, X)
 FOR_EACH_ARITHMETIC_TYPE(INVOKE);
 #undef INVOKE

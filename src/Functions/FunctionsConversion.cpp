@@ -88,7 +88,7 @@ ColumnPtr createNullableResult(IColumn::MutablePtr col_to, ColumnUInt8::MutableP
 
 bool conversionCanRejectValue(const IDataType & from, const IDataType & to, FormatSettings::DateTimeOverflowBehavior date_time_overflow_behavior)
 {
-    /// `copyWithZeroInNullRows` installs the default of these types.
+    /// The kernels of these types read the null map of the source, and a NULL row converts the zero default of the type.
     if (!from.isValueRepresentedByNumber() || !from.isDefaultInsertTrivial() || from.equals(to))
         return false;
 
@@ -100,41 +100,6 @@ bool conversionCanRejectValue(const IDataType & from, const IDataType & to, Form
     return which_from.isFloat() || which_from.isDecimal() || which_from.isDateTime64() || which_from.isTime64() || which_to.isDecimal()
         || (date_time_overflow_behavior == FormatSettings::DateTimeOverflowBehavior::Throw
             && which_to.isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64());
-}
-
-template <typename Word, size_t words_per_value>
-static ColumnPtr copyWithZeroInNullRowsImpl(const IColumn & column, const UInt8 * __restrict null_map)
-{
-    constexpr size_t value_size = sizeof(Word) * words_per_value;
-    const size_t rows = column.size();
-    auto res = column.cloneEmpty();
-    const auto * __restrict from
-        = reinterpret_cast<const Word *>(static_cast<const ColumnFixedSizeHelper &>(column).getRawDataBegin<value_size>());
-    auto * __restrict to = reinterpret_cast<Word *>(static_cast<ColumnFixedSizeHelper &>(*res).resizeRawData<value_size>(rows));
-
-    for (size_t row = 0; row < rows; ++row)
-    {
-        const Word mask = null_map[row] ? 0 : ~Word(0);
-        for (size_t word = 0; word < words_per_value; ++word)
-            to[row * words_per_value + word] = from[row * words_per_value + word] & mask;
-    }
-    return res;
-}
-
-ColumnPtr copyWithZeroInNullRows(const IColumn & column, const UInt8 * null_map)
-{
-    switch (column.sizeOfValueIfFixed())
-    {
-        case 1: return copyWithZeroInNullRowsImpl<UInt8, 1>(column, null_map);
-        case 2: return copyWithZeroInNullRowsImpl<UInt16, 1>(column, null_map);
-        case 4: return copyWithZeroInNullRowsImpl<UInt32, 1>(column, null_map);
-        case 8: return copyWithZeroInNullRowsImpl<UInt64, 1>(column, null_map);
-        case 16: return copyWithZeroInNullRowsImpl<UInt64, 2>(column, null_map);
-        case 32: return copyWithZeroInNullRowsImpl<UInt64, 4>(column, null_map);
-        case 64: return copyWithZeroInNullRowsImpl<UInt64, 8>(column, null_map);
-        default:
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected column {} of a number", column.getName());
-    }
 }
 
 }
