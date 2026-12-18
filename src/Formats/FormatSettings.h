@@ -316,7 +316,7 @@ struct FormatSettings : FormatSettingsEnums
     /// Float32 and BFloat16 refuse a finite number that overflows to infinity. Set by `Variant` while it tries an alternative,
     /// so the value can go to a wider one.
     bool reject_narrow_float_overflow = false;
-    /// If not null, a typed `JSON` sets it to true when it rejects such a number, and skips no invalid typed path after it is set.
+    /// If not null, it is set to true when such a number is rejected, and a typed `JSON` skips no invalid typed path after that.
     bool * narrow_float_overflow = nullptr;
     /// If not null, the non-throwing readers of an integer into `Time` and `Time64` set it to true when they saturate an out-of-range value.
     bool * time_overflow_saturated = nullptr;

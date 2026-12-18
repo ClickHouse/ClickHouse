@@ -87,3 +87,4 @@ SELECT v FROM format(CSV, 'v Variant(Float32)', '1e400'); -- { serverError INCOR
 SELECT JSONExtract('"1e400"', 'Variant(Float32)');
 SELECT j.v, variantType(j.v) FROM format(JSONEachRow, 'j JSON(v Variant(JSON(a Float32, b Int64, c UInt8), JSON(a Float64, b Int16, c UInt8), JSON(a Float64, b Int64, c Bool)))', '{"j":{"v":{"a":1e100,"b":-40000,"c":1}}}') SETTINGS type_json_skip_invalid_typed_paths = 1;
 SELECT v, variantType(v) FROM format(JSONEachRow, 'v Variant(JSON(a Float32, b Int64), JSON(a Float64, b Int16), JSON(a Float64, b Int64))', '{"v":{"a":1e100,"b":-40000}}') SETTINGS type_json_skip_invalid_typed_paths = 1;
+SELECT v, variantType(v) FROM format(JSONEachRow, 'v Variant(Tuple(Float32, JSON(b Int64)), Tuple(Float64, JSON(b Int16)), Tuple(Float64, JSON(b Int64)))', '{"v":[1e100,{"b":-40000}]}') SETTINGS type_json_skip_invalid_typed_paths = 1;
