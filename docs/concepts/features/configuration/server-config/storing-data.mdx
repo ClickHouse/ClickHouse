@@ -725,9 +725,11 @@ These are the parameters of a disk defined in the server configuration. A dynami
 | `readonly`                  | Only allow reading from the disk.                                                                                                                    | `false`       |
 | `proxy`                     | Proxy configuration in the same format as for the `s3` disk type; the server-wide `<proxy>` section and proxy environment variables also apply. The proxy is chosen by the scheme of each destination, so the requests to `google_adc_token_uri` use the proxy for its scheme. | -             |
 
-If none of the explicit credential parameters is set, and `use_environment_credentials` is not `0`, the client falls back to [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials) (a key file referenced by the `GOOGLE_APPLICATION_CREDENTIALS` environment variable, or the metadata server on GCE/GKE).
+If none of the explicit credential parameters is set, and `use_environment_credentials` is not `0`, the client falls back to [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials). It uses the first of these sources:
 
-Before it asks the metadata server, the client looks for the `gcloud` credentials file under `$HOME/.config/gcloud/`. If that directory exists but cannot be read by the server process, for example because `HOME` is `/root` while the server runs as the `clickhouse` user, the client reports `Cannot open credentials file` instead of falling back to the metadata server. In that case, point `HOME` at a directory the server can read (such as `/var/lib/clickhouse`), or set `GOOGLE_APPLICATION_CREDENTIALS` explicitly.
+1. The credentials file that the `GOOGLE_APPLICATION_CREDENTIALS` environment variable names. If the variable is set and the file cannot be read, the requests fail with `Cannot open credentials file`.
+2. The credentials file of `gcloud`, `$HOME/.config/gcloud/application_default_credentials.json`, if the server process can see that it exists. A `HOME` that the server process may not search has no such file for the server: for example, `/root` while the server runs as the `clickhouse` user, as in the official Docker image by default.
+3. The metadata server on GCE/GKE: the service account of the instance, or the one bound to the pod by Workload Identity.
 
 #### Apache Iceberg on a native GCS disk {#native-gcs-storage-iceberg}
 
