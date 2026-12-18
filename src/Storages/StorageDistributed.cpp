@@ -116,6 +116,7 @@
 #include <Processors/Executors/CompletedPipelineExecutor.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadFromPreparedSource.h>
+#include <Processors/QueryPlan/ReadFromRemote.h>
 #include <Processors/QueryPlan/ReadNothingStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
@@ -193,6 +194,7 @@ namespace Setting
     extern const SettingsNonZeroUInt64 max_parallel_replicas;
     extern const SettingsUInt64 max_replica_delay_for_distributed_queries;
     extern const SettingsBool optimize_distributed_group_by_sharding_key;
+    extern const SettingsBool optimize_intersect_by_sharding_key;
     extern const SettingsBool optimize_skip_unused_shards;
     extern const SettingsUInt64 optimize_skip_unused_shards_limit;
     extern const SettingsUInt64 parallel_distributed_insert_select;
@@ -848,15 +850,14 @@ QueryProcessingStage::Enum StorageDistributed::chooseQueryProcessingStage(
     return QueryProcessingStage::WithMergeableState;
 }
 
-std::optional<StorageDistributed::IncompatibleColumnConversion>
-StorageDistributed::findNonOrderPreservingLocalColumnConversion(
-    const ContextPtr & local_context,
+void StorageDistributed::checkRemoteTableConversionPreservesOrder(
+    ContextPtr local_context,
     const StorageSnapshotPtr & storage_snapshot,
     const ClusterPtr & cluster,
     const std::optional<NameSet> & key_columns) const
 {
     if (remote_table_function_ptr)
-        return std::nullopt;
+        return;
 
     /// A replica on this server reads `remote_table` here, whatever `prefer_localhost_replica` says; nothing is known about the
     /// tables of other replicas, even one that shares the name here. An empty remote database is the replica's `default_database`,
@@ -891,52 +892,23 @@ StorageDistributed::findNonOrderPreservingLocalColumnConversion(
 
             auto declared_column = declared_columns.tryGetColumn(order_relevant_columns, remote_column.name);
             if (declared_column && !conversionPreservesOrder(*remote_column.type, *declared_column->type))
-                return IncompatibleColumnConversion{
-                    .column_name = remote_column.name,
-                    .remote_type = remote_column.type,
-                    .declared_type = declared_column->type,
-                    .remote_table_id = std::move(remote_table_id),
-                };
+                throw Exception(
+                    ErrorCodes::INCOMPATIBLE_COLUMNS,
+                    "Column {} has type {} in the shard table {} and type {} in the Distributed table {}, and converting "
+                    "between them does not preserve the order or the distinctness of values: the shards would sort, group or "
+                    "deduplicate by {} and the initiator would treat their result as if it were done by {}, so the query "
+                    "cannot be processed. Declare the column with "
+                    "the shard table's type, or with a type it converts to without reordering, such as a wider integer or "
+                    "a Nullable of it",
+                    backQuoteIfNeed(remote_column.name),
+                    remote_column.type->getName(),
+                    remote_table_id.getNameForLogs(),
+                    declared_column->type->getName(),
+                    getStorageID().getNameForLogs(),
+                    remote_column.type->getName(),
+                    declared_column->type->getName());
         }
     }
-
-    return std::nullopt;
-}
-
-void StorageDistributed::checkRemoteTableConversionPreservesOrder(
-    ContextPtr local_context,
-    const StorageSnapshotPtr & storage_snapshot,
-    const ClusterPtr & cluster,
-    const std::optional<NameSet> & key_columns) const
-{
-    if (auto incompatible = findNonOrderPreservingLocalColumnConversion(local_context, storage_snapshot, cluster, key_columns))
-        throw Exception(
-            ErrorCodes::INCOMPATIBLE_COLUMNS,
-            "Column {} has type {} in the shard table {} and type {} in the Distributed table {}, and converting "
-            "between them does not preserve the order or the distinctness of values: the shards would sort, group or "
-            "deduplicate by {} and the initiator would treat their result as if it were done by {}, so the query "
-            "cannot be processed. Declare the column with "
-            "the shard table's type, or with a type it converts to without reordering, such as a wider integer or "
-            "a Nullable of it",
-            backQuoteIfNeed(incompatible->column_name),
-            incompatible->remote_type->getName(),
-            incompatible->remote_table_id.getNameForLogs(),
-            incompatible->declared_type->getName(),
-            getStorageID().getNameForLogs(),
-            incompatible->remote_type->getName(),
-            incompatible->declared_type->getName());
-}
-
-bool StorageDistributed::hasNonOrderPreservingLocalColumnConversion(
-    const ContextPtr & local_context,
-    const StorageSnapshotPtr & storage_snapshot,
-    const ClusterPtr & cluster,
-    const NameSet & key_columns) const
-{
-    if (key_columns.empty())
-        return false;
-
-    return findNonOrderPreservingLocalColumnConversion(local_context, storage_snapshot, cluster, key_columns).has_value();
 }
 
 /// Reuses the logic of isPartitionKeySuitsGroupByKey in useDataParallelAggregation.cpp
@@ -1340,6 +1312,24 @@ void StorageDistributed::read(
     /// (e.g., every shard had a missing table with no remote replicas).
     if (!query_plan.isInitialized())
         throw Exception(ErrorCodes::ALL_CONNECTION_TRIES_FAILED, "No available shards to query");
+
+    /// A combined read cannot reproduce filters supplied separately from the query tree.
+    if (local_context->getSettingsRef()[Setting::optimize_intersect_by_sharding_key]
+        && !query_info.row_level_filter && !query_info.prewhere_info && !query_info.additional_filter_ast)
+    {
+        auto * read_from_remote = typeid_cast<ReadFromRemote *>(query_plan.getRootNode()->step.get());
+        if (!read_from_remote)
+            return;
+
+        read_from_remote->setDistributedReadMetadata(DistributedReadMetadata{
+            .storage = std::static_pointer_cast<const StorageDistributed>(shared_from_this()),
+            .storage_snapshot = storage_snapshot,
+            .cluster = query_info.cluster,
+            .query_tree = query_info.query_tree,
+            .planner_context = query_info.planner_context,
+            .query_context = local_context,
+        });
+    }
 }
 
 
@@ -2457,57 +2447,6 @@ ClusterPtr StorageDistributed::skipUnusedShardsWithAnalyzer(
     }
 
     return cluster->getClusterWithMultipleShards({shards.begin(), shards.end()});
-}
-
-std::optional<std::set<size_t>> StorageDistributed::tryGetMatchingShardIndicesForColocatedRead(
-    const ClusterPtr & cluster,
-    const QueryTreeNodePtr & filter_expr,
-    const PlannerContextPtr & planner_context,
-    const ContextPtr & local_context) const
-{
-    if (!cluster || !filter_expr || !sharding_key_expr || !hasShardingKeyForReads()
-        || !sharding_key_is_deterministic || sharding_key_has_unbuilt_set)
-        return std::nullopt;
-
-    const size_t limit = local_context->getSettingsRef()[Setting::optimize_skip_unused_shards_limit];
-    if (!limit || limit > SSIZE_MAX)
-        throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "optimize_skip_unused_shards_limit out of range (0, {}]", SSIZE_MAX);
-
-    const ActionsDAG & sharding_key_dag = sharding_key_expr->getActionsDAG();
-    const ActionsDAG::Node * expr_node = tryFindShardingKeyOutput(sharding_key_dag, sharding_key_column_name);
-    if (expr_node == nullptr)
-        return std::nullopt;
-
-    auto local_planner_context = std::make_shared<PlannerContext>(
-        Context::createCopy(local_context),
-        planner_context->getGlobalPlannerContext(),
-        SelectQueryOptions{});
-    collectSets(filter_expr, *local_planner_context);
-
-    ColumnsWithTypeAndName empty_input_columns;
-    ColumnNodePtrWithLocalHashSet empty_correlated_columns_set;
-    auto [filter_dag, correlated_subtrees] = buildActionsDAGFromExpressionNode(
-        filter_expr,
-        empty_input_columns,
-        local_planner_context,
-        empty_correlated_columns_set,
-        /*use_column_identifier_as_action_node_name=*/ false);
-
-    if (correlated_subtrees.notEmpty() || filter_dag.getOutputs().size() != 1)
-        return std::nullopt;
-
-    const auto * predicate = filter_dag.getOutputs().at(0);
-    const auto variants = evaluateExpressionOverConstantCondition(predicate, {expr_node}, local_context, limit);
-    if (!variants)
-        return std::nullopt;
-
-    std::set<size_t> shards;
-    for (const auto & variant : *variants)
-    {
-        const auto selector = createSelector(cluster, variant.at(0));
-        shards.insert(selector.begin(), selector.end());
-    }
-    return shards;
 }
 
 /// Returns a new cluster with fewer shards if constant folding for `sharding_key_expr` is possible

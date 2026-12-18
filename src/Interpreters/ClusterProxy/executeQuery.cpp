@@ -318,7 +318,7 @@ void stripInitiatorOnlySettings(Settings & settings)
         settings[Setting::parallel_replicas_for_object_storage_tables].changed = false;
     }
 
-    /// `optimize_intersect_by_sharding_key` is an initiator-only planner decision for localized shard
+    /// `optimize_intersect_by_sharding_key` is an initiator-only query-plan optimization for localized shard
     /// `INTERSECT` queries; strip it so older shards do not fail with `UNKNOWN_SETTING` on rolling upgrades.
     if (settings[Setting::optimize_intersect_by_sharding_key].changed
         || settings[Setting::optimize_intersect_by_sharding_key])

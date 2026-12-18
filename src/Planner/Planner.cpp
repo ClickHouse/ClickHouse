@@ -1,8 +1,6 @@
 #include <Analyzer/IQueryTreeNode.h>
 #include <Planner/Planner.h>
 #include <Columns/IColumn.h>
-#include <DataTypes/DataTypeNullable.h>
-#include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
 
 #include <Core/Names.h>
@@ -19,8 +17,6 @@
 #include <base/scope_guard.h>
 
 #include <Access/AccessControl.h>
-#include <Access/Common/AccessType.h>
-#include <Access/ContextAccess.h>
 #include <Access/SettingsProfile.h>
 #include <Access/SettingsProfilesInfo.h>
 
@@ -58,15 +54,12 @@
 #include <Processors/QueryPlan/WindowStep.h>
 #include <Processors/QueryPlan/ReadFromRecursiveCTEStep.h>
 #include <Processors/QueryPlan/ReadFromQueryResultCacheStep.h>
-#include <Processors/QueryPlan/ReadNothingStep.h>
 #include <Processors/QueryPlan/Streaming/hasUnboundedStream.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 
-#include <Interpreters/ClusterProxy/SelectStreamFactory.h>
 #include <Interpreters/ClusterProxy/executeQuery.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/HashTablesStatistics.h>
-#include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/StorageID.h>
 #include <Interpreters/Cache/QueryResultCache.h>
@@ -74,20 +67,15 @@
 #include <Interpreters/getEffectiveMaxThreads.h>
 
 #include <Storages/ColumnsDescription.h>
-#include <Storages/Distributed/DistributedSettings.h>
 #include <Storages/IStorage.h>
 #include <Storages/IStorageCluster.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/StorageDistributed.h>
 #include <Storages/StorageDummy.h>
-#include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/StorageMerge.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageView.h>
-#include <Storages/buildQueryTreeForShard.h>
-#include <Storages/getEffectiveRowPolicyFilter.h>
-#include <Storages/removeGroupingFunctionSpecializations.h>
 
 #include <AggregateFunctions/IAggregateFunction.h>
 
@@ -142,13 +130,7 @@ namespace Setting
 {
     extern const SettingsMap additional_table_filters;
     extern const SettingsUInt64 allow_experimental_parallel_reading_from_replicas;
-    extern const SettingsUInt64 distributed_group_by_no_merge;
     extern const SettingsBool enable_reads_from_query_cache;
-    extern const SettingsBool extremes;
-    extern const SettingsUInt64 force_optimize_skip_unused_shards;
-    extern const SettingsBool optimize_distributed_group_by_sharding_key;
-    extern const SettingsBool optimize_intersect_by_sharding_key;
-    extern const SettingsBool optimize_skip_unused_shards;
     extern const SettingsBool query_cache_for_subqueries;
     extern const SettingsBool use_query_cache;
     extern const SettingsBool enable_group_by_top_k_optimization;
@@ -181,7 +163,6 @@ namespace ServerSetting
 
 namespace ErrorCodes
 {
-    extern const int ALL_CONNECTION_TRIES_FAILED;
     extern const int UNSUPPORTED_METHOD;
     extern const int BAD_ARGUMENTS;
     extern const int TOO_DEEP_SUBQUERIES;
@@ -851,15 +832,6 @@ void Planner::buildPlanForUnionNode()
     /// Each arm is checked only against its own context, so compare the arms with the union here.
     checkParallelReplicasImplementationOfSubqueries(query_tree, query_context);
 
-    if (tryBuildColocatedIntersectPlan())
-    {
-        if (should_cache)
-            addStreamInQueryResultCacheStepIfNeeded(
-                query_plan, ast, query_context, settings, *settings_copy, query_result_cache, query_result_cache_on_disk,
-                /* skip_context_check = */ !can_use_query_result_cache);
-        return;
-    }
-
     const auto & union_queries_nodes = union_node.getQueries().getNodes();
     size_t queries_size = union_queries_nodes.size();
 
@@ -1012,543 +984,6 @@ void Planner::buildPlanForUnionNode()
         addStreamInQueryResultCacheStepIfNeeded(
             query_plan, ast, query_context, settings, *settings_copy, query_result_cache, query_result_cache_on_disk,
             /* skip_context_check = */ !can_use_query_result_cache);
-}
-
-bool Planner::tryBuildColocatedIntersectPlan()
-{
-    const auto & root_union = query_tree->as<const UnionNode &>();
-    const auto root_mode = root_union.getUnionMode();
-    if (root_mode != SelectUnionMode::INTERSECT_DISTINCT && root_mode != SelectUnionMode::INTERSECT_ALL)
-        return false;
-
-    if (root_union.hasRecursiveCTETable() || root_union.isCorrelated())
-        return false;
-
-    if (select_query_options.only_analyze || select_query_options.build_logical_plan)
-        return false;
-
-    if (select_query_options.to_stage != QueryProcessingStage::Complete)
-        return false;
-
-    const auto & query_context = planner_context->getQueryContext();
-    const auto & settings = query_context->getSettingsRef();
-    if (!settings[Setting::optimize_intersect_by_sharding_key]
-        || settings[Setting::extremes]
-        || !settings[Setting::additional_table_filters].value.empty()
-        || settings[Setting::force_optimize_skip_unused_shards] != 0
-        || (settings[Setting::serialize_query_plan] && !settings[Setting::distributed_group_by_no_merge]))
-        return false;
-
-    if (query_context->getCurrentTransaction() && settings[Setting::throw_on_unsupported_query_inside_transaction])
-        return false;
-
-    struct ColocatedIntersectBranch
-    {
-        const QueryNode * query_node = nullptr;
-        const TableNode * table_node = nullptr;
-        const StorageDistributed * storage = nullptr;
-        NameSet referenced_columns;
-    };
-
-    std::vector<ColocatedIntersectBranch> branches;
-    size_t expected_columns_size = 0;
-
-    auto validate_branch_expressions = [](
-        const QueryTreeNodePtr & root_expr,
-        const TableNode * table_node,
-        const ColumnsDescription & declared_columns,
-        NameSet & referenced_columns) -> bool
-    {
-        bool valid = true;
-        traverseQueryTree(
-            root_expr,
-            [&](const QueryTreeNodePtr &, const QueryTreeNodePtr &) { return valid; },
-            [&](const QueryTreeNodePtr & current)
-            {
-                if (!valid || !current)
-                    return;
-
-                const auto node_type = current->getNodeType();
-                if (node_type == QueryTreeNodeType::QUERY
-                    || node_type == QueryTreeNodeType::UNION
-                    || node_type == QueryTreeNodeType::TABLE
-                    || node_type == QueryTreeNodeType::TABLE_FUNCTION
-                    || node_type == QueryTreeNodeType::JOIN
-                    || node_type == QueryTreeNodeType::CROSS_JOIN
-                    || node_type == QueryTreeNodeType::ARRAY_JOIN
-                    || node_type == QueryTreeNodeType::LAMBDA)
-                {
-                    valid = false;
-                    return;
-                }
-
-                if (const auto * function_node = current->as<FunctionNode>())
-                {
-                    if (!function_node->isOrdinaryCall())
-                    {
-                        valid = false;
-                        return;
-                    }
-
-                    const auto & func = function_node->getFunction();
-                    if (!func || func->isStateful() || !func->isDeterministicInScopeOfQuery() || func->isServerConstant())
-                        valid = false;
-                    return;
-                }
-
-                if (const auto * column_node = current->as<ColumnNode>())
-                {
-                    if (column_node->hasExpression() || column_node->getColumnSourceOrNull().get() != table_node)
-                    {
-                        valid = false;
-                        return;
-                    }
-
-                    const auto & col_name = column_node->getColumnName();
-                    if (!declared_columns.tryGet(col_name) || !declared_columns.hasPhysical(col_name))
-                    {
-                        valid = false;
-                        return;
-                    }
-
-                    referenced_columns.insert(col_name);
-                }
-            });
-        return valid;
-    };
-
-    auto collect_branches = [&](auto && self, const QueryTreeNodePtr & node, bool is_rightmost_arm) -> bool
-    {
-        if (const auto * union_node = node->as<UnionNode>())
-        {
-            const auto mode = union_node->getUnionMode();
-            if (mode != SelectUnionMode::INTERSECT_DISTINCT && mode != SelectUnionMode::INTERSECT_ALL)
-                return false;
-
-            if (union_node->hasRecursiveCTETable() || union_node->isCorrelated()
-                || union_node->isMaterialized())
-                return false;
-
-            if (union_node != &root_union && union_node->hasSettingsChanges())
-                return false;
-
-            const auto & children = union_node->getQueries().getNodes();
-            if (children.size() < 2)
-                return false;
-
-            for (size_t i = 0; i < children.size(); ++i)
-            {
-                if (!self(self, children[i], is_rightmost_arm && (i + 1 == children.size())))
-                    return false;
-            }
-            return true;
-        }
-
-        const auto * branch = node->as<QueryNode>();
-        if (!branch)
-            return false;
-
-        /// Allow only simple `SELECT [DISTINCT] <cols> FROM <dist> [WHERE <simple_cond>]` branches
-        /// without modifiers, aggregations, window functions, ordering, limits, CTEs, or `PREWHERE`.
-        if (branch->isCTE() || branch->isMaterialized() || branch->isRecursiveWith()
-            || branch->isCorrelated() || branch->hasWith() || branch->hasPrewhere()
-            || branch->hasGroupBy() || branch->isGroupByAll() || branch->hasHaving()
-            || branch->hasWindow() || branch->hasQualify()
-            || branch->hasOrderBy() || branch->isOrderByAll() || branch->hasInterpolate()
-            || branch->hasLimitBy() || branch->isLimitByAll()
-            || branch->hasLimitByLimit() || branch->hasLimitByOffset()
-            || branch->hasLimit() || branch->hasLimitAfter() || branch->isLimitAfterAll()
-            || branch->hasLimitUntil() || branch->hasOffset() || branch->isShuffle()
-            || branch->isLimitWithTies() || branch->isGroupByWithTotals()
-            || branch->isGroupByWithRollup() || branch->isGroupByWithCube()
-            || branch->isGroupByWithGroupingSets())
-            return false;
-
-        /// A trailing `SETTINGS` clause on the whole `INTERSECT` is attached by the parser to the
-        /// rightmost leaf arm as well as `root_union`; reject any branch-specific `SETTINGS` clause.
-        if (branch->hasSettingsChanges())
-        {
-            const bool is_root_trailing_settings = is_rightmost_arm
-                && root_union.hasSettingsChanges()
-                && branch->getSettingsChanges() == root_union.getSettingsChanges()
-                && branch->getDefaultSettings() == root_union.getDefaultSettings()
-                && branch->getQueryParameters() == root_union.getQueryParameters();
-            if (!is_root_trailing_settings)
-                return false;
-        }
-
-        const auto * table_node = branch->getJoinTreeNode()->as<TableNode>();
-        if (!table_node || table_node->hasTableExpressionModifiers() || table_node->isMaterializedCTE())
-            return false;
-
-        const auto * storage = typeid_cast<const StorageDistributed *>(table_node->getStorage().get());
-        if (!storage)
-            return false;
-
-        const auto & proj_nodes = branch->getProjection().getNodes();
-        const auto & proj_cols = branch->getProjectionColumns();
-        if (proj_nodes.empty() || proj_nodes.size() != proj_cols.size())
-            return false;
-
-        if (expected_columns_size == 0)
-            expected_columns_size = proj_nodes.size();
-        else if (proj_nodes.size() != expected_columns_size)
-            return false;
-
-        for (const auto & proj_col : proj_cols)
-        {
-            if (isNothing(removeNullable(proj_col.type)))
-                return false;
-        }
-
-        const auto & declared_columns = table_node->getStorageSnapshot()->metadata->getColumns();
-        NameSet referenced_columns;
-        if (!validate_branch_expressions(branch->getProjectionNode(), table_node, declared_columns, referenced_columns))
-            return false;
-
-        if (branch->hasWhere()
-            && !validate_branch_expressions(branch->getWhere(), table_node, declared_columns, referenced_columns))
-            return false;
-
-        /// Preserve initiator-side `SELECT` access checks and row policies on every branch's `Distributed` table.
-        const auto & storage_id = table_node->getStorageID();
-        const auto & branch_context = branch->getContext();
-        if (!storage_id.hasDatabase()
-            || getEffectiveRowPolicyFilter(*storage, branch_context)
-            || getEffectiveRowPolicyFilter(*storage, query_context))
-            return false;
-
-        Names cols_for_access = table_node->getStorageSnapshot()->getColumnNamesForSelectAccessCheck(
-            Names(referenced_columns.begin(), referenced_columns.end()), branch_context, storage_id);
-        if (cols_for_access.empty())
-            return false;
-
-        if (!branch_context->getAccess()->isGranted(AccessType::SELECT, storage_id.database_name, storage_id.table_name, cols_for_access)
-            || !query_context->getAccess()->isGranted(AccessType::SELECT, storage_id.database_name, storage_id.table_name, cols_for_access))
-            return false;
-
-        branches.push_back(ColocatedIntersectBranch{
-            .query_node = branch,
-            .table_node = table_node,
-            .storage = storage,
-            .referenced_columns = std::move(referenced_columns),
-        });
-        return true;
-    };
-
-    if (!collect_branches(collect_branches, query_tree, /*is_rightmost_arm=*/ true) || branches.size() < 2)
-        return false;
-
-    const auto * first_storage = branches.front().storage;
-    const auto cluster = first_storage->tryGetCluster();
-    if (!cluster)
-        return false;
-
-    /// Find at least one projection position where every branch directly projects an ordinary physical
-    /// column without a `DEFAULT` expression that shares the exact same co-located sharding key on `cluster`.
-    bool found_colocated_key_position = false;
-    for (size_t pos = 0; pos < expected_columns_size; ++pos)
-    {
-        bool pos_matches_all = true;
-        NameAndTypePair first_key;
-
-        for (size_t b = 0; b < branches.size(); ++b)
-        {
-            const auto & br = branches[b];
-            const auto * key_node = br.query_node->getProjection().getNodes()[pos]->as<ColumnNode>();
-            if (!key_node || key_node->hasExpression() || key_node->getColumnSourceOrNull().get() != br.table_node)
-            {
-                pos_matches_all = false;
-                break;
-            }
-
-            const auto & declared_columns = br.table_node->getStorageSnapshot()->metadata->getColumns();
-            const auto * key_desc = declared_columns.tryGet(key_node->getColumnName());
-            if (!key_desc || key_desc->default_desc.expression || !declared_columns.hasPhysical(key_node->getColumnName()))
-            {
-                pos_matches_all = false;
-                break;
-            }
-
-            NameAndTypePair branch_key{key_node->getColumnName(), key_node->getColumnType()};
-            if (b == 0)
-            {
-                first_key = std::move(branch_key);
-                if (!first_storage->hasSameShardingKeyForColocatedRead(*first_storage, cluster, settings, first_key, first_key))
-                {
-                    pos_matches_all = false;
-                    break;
-                }
-            }
-            else if (!first_storage->hasSameShardingKeyForColocatedRead(*br.storage, cluster, settings, first_key, branch_key))
-            {
-                pos_matches_all = false;
-                break;
-            }
-        }
-
-        if (pos_matches_all)
-        {
-            found_colocated_key_position = true;
-            break;
-        }
-    }
-
-    if (!found_colocated_key_position)
-        return false;
-
-    /// When `optimize_skip_unused_shards = 1`, evaluate each branch's `WHERE` predicate against its
-    /// sharding key and intersect the surviving shard sets across all branches. This avoids turning a
-    /// point-filtered query into an all-shard fan-out and lets us detect single-shard branches for
-    /// `INCOMPATIBLE_COLUMNS` agreement on `DISTINCT`.
-    std::optional<std::set<size_t>> intersected_shards;
-    std::vector<bool> branch_pruned_to_single_shard(branches.size(), false);
-    std::vector<ClusterPtr> branch_effective_clusters(branches.size(), cluster);
-    if (settings[Setting::optimize_skip_unused_shards])
-    {
-        for (size_t b = 0; b < branches.size(); ++b)
-        {
-            const auto & br = branches[b];
-            if (!br.query_node->hasWhere())
-                continue;
-
-            auto branch_shards = br.storage->tryGetMatchingShardIndicesForColocatedRead(
-                cluster, br.query_node->getWhere(), planner_context, query_context);
-            if (!branch_shards)
-                continue;
-
-            if (branch_shards->size() == 1)
-            {
-                branch_pruned_to_single_shard[b] = true;
-                branch_effective_clusters[b] = cluster->getClusterWithMultipleShards(
-                    std::vector<size_t>(branch_shards->begin(), branch_shards->end()));
-            }
-            else if (branch_shards->size() < cluster->getShardCount() && !branch_shards->empty())
-            {
-                branch_effective_clusters[b] = cluster->getClusterWithMultipleShards(
-                    std::vector<size_t>(branch_shards->begin(), branch_shards->end()));
-            }
-
-            if (!intersected_shards)
-            {
-                intersected_shards = std::move(branch_shards);
-            }
-            else
-            {
-                std::set<size_t> next_shards;
-                for (size_t shard_idx : *intersected_shards)
-                {
-                    if (branch_shards->contains(shard_idx))
-                        next_shards.insert(shard_idx);
-                }
-                intersected_shards = std::move(next_shards);
-            }
-        }
-    }
-
-    /// If any branch has `DISTINCT` and the original path would execute that branch at `Complete` stage
-    /// (via `distributed_group_by_no_merge`, `optimize_distributed_group_by_sharding_key`, or pruning
-    /// to a single shard), skip localization when a local shard replica in that branch's effective cluster
-    /// has a non-order-preserving conversion on a referenced column, so `optimize_intersect_by_sharding_key = 0`
-    /// and `1` agree on `INCOMPATIBLE_COLUMNS`.
-    const bool distinct_stage_is_complete = settings[Setting::distributed_group_by_no_merge] != 0
-        || (settings[Setting::optimize_skip_unused_shards] && settings[Setting::optimize_distributed_group_by_sharding_key]);
-    for (size_t b = 0; b < branches.size(); ++b)
-    {
-        const auto & br = branches[b];
-        if (br.query_node->isDistinct()
-            && (distinct_stage_is_complete || branch_pruned_to_single_shard[b])
-            && br.storage->hasNonOrderPreservingLocalColumnConversion(
-                query_context, br.table_node->getStorageSnapshot(), branch_effective_clusters[b], br.referenced_columns))
-            return false;
-    }
-
-    Block expected_header;
-    const auto expected_cols = root_union.computeProjectionColumns();
-    for (const auto & col : expected_cols)
-        expected_header.insert(ColumnWithTypeAndName(col.type->createColumn(), col.type, col.name));
-
-    /// If shard pruning across branches leaves no common shards, no rows can match.
-    if (intersected_shards && intersected_shards->empty())
-    {
-        auto read_nothing = std::make_unique<ReadNothingStep>(std::make_shared<const Block>(std::move(expected_header)));
-        read_nothing->setStepDescription("Read from NullSource (Distributed INTERSECT)");
-        query_plan.addStep(std::move(read_nothing));
-        for (const auto & br : branches)
-        {
-            query_plan.addStorageHolder(br.table_node->getStorage());
-            query_plan.addTableLock(br.table_node->getStorageLock());
-        }
-        return true;
-    }
-
-    /// Choose internal projection aliases that cannot collide with any column name in any branch table.
-    String alias_prefix = "__intersect_col_";
-    auto prefix_collides = [&](const String & prefix)
-    {
-        for (const auto & br : branches)
-        {
-            const auto & cols = br.table_node->getStorageSnapshot()->metadata->getColumns();
-            for (size_t i = 0; i < expected_columns_size; ++i)
-            {
-                if (cols.has(prefix + std::to_string(i)))
-                    return true;
-            }
-        }
-        return false;
-    };
-    while (prefix_collides(alias_prefix))
-        alias_prefix += '_';
-
-    Strings col_aliases;
-    col_aliases.reserve(expected_columns_size);
-    for (size_t i = 0; i < expected_columns_size; ++i)
-        col_aliases.push_back(alias_prefix + std::to_string(i));
-
-    /// Rewrite the `INTERSECT` tree so each branch reads its raw local remote `StorageID` and converts
-    /// each projected expression to its declared `Distributed` type via context-independent `__castColumn`
-    /// (matching `castColumn` in `RemoteQueryExecutor::adaptBlockStructure`).
-    auto rewrite_tree = [&](auto && self, const QueryTreeNodePtr & node, bool is_root) -> QueryTreeNodePtr
-    {
-        if (const auto * union_node = node->as<UnionNode>())
-        {
-            auto rewritten_union = std::make_shared<UnionNode>(
-                Context::createCopy(union_node->getContext()),
-                union_node->getUnionMode());
-            rewritten_union->setIsSubquery(is_root);
-            for (const auto & child : union_node->getQueries().getNodes())
-                rewritten_union->getQueries().getNodes().push_back(self(self, child, /*is_root=*/ false));
-            return rewritten_union;
-        }
-
-        const auto * orig_branch = node->as<QueryNode>();
-        const auto & orig_table_ptr = orig_branch->getJoinTreeNode();
-        const auto * orig_table = orig_table_ptr->as<TableNode>();
-        const auto * storage = typeid_cast<const StorageDistributed *>(orig_table->getStorage().get());
-
-        auto column_options = GetColumnsOptions(GetColumnsOptions::All)
-            .withVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::All);
-        auto all_columns = orig_table->getStorageSnapshot()->getColumns(column_options);
-        StorageID remote_id{storage->getRemoteDatabaseName(), storage->getRemoteTableName()};
-        auto dummy_storage = std::make_shared<StorageDummy>(remote_id, ColumnsDescription{all_columns});
-        auto local_table = std::make_shared<TableNode>(std::move(dummy_storage), orig_branch->getContext());
-        local_table->setAlias(orig_table->getAlias());
-
-        auto rewritten_branch_node = orig_branch->cloneAndReplace(
-            std::static_pointer_cast<ITableExpressionNode>(orig_table_ptr), std::move(local_table));
-        auto & rewritten_branch = rewritten_branch_node->as<QueryNode &>();
-        rewritten_branch.clearSettingsChanges();
-        rewritten_branch.setProjectionAliasesToOverride({});
-
-        const auto & orig_proj_cols = orig_branch->getProjectionColumns();
-        auto & proj_nodes = rewritten_branch.getProjection().getNodes();
-        NamesAndTypes rewritten_proj_cols;
-        rewritten_proj_cols.reserve(proj_nodes.size());
-        for (size_t i = 0; i < proj_nodes.size(); ++i)
-        {
-            auto expr = proj_nodes[i]->clone();
-            expr->setAlias("");
-            const auto & declared_type = orig_proj_cols[i].type;
-            auto type_name_node = std::make_shared<ConstantNode>(declared_type->getName(), make_intrusive<DataTypeString>());
-            auto cast_node = createResolvedFunction(query_context, "__castColumn", {std::move(expr), std::move(type_name_node)});
-            cast_node->setAlias(col_aliases[i]);
-            proj_nodes[i] = std::move(cast_node);
-            rewritten_proj_cols.emplace_back(col_aliases[i], declared_type);
-        }
-        rewritten_branch.resolveProjectionColumns(std::move(rewritten_proj_cols));
-        return rewritten_branch_node;
-    };
-
-    auto rewritten_union_node = rewrite_tree(rewrite_tree, query_tree, /*is_root=*/ true);
-    auto rewritten_union_table = std::static_pointer_cast<ITableExpressionNode>(rewritten_union_node);
-    const auto & rewritten_union = rewritten_union_node->as<UnionNode &>();
-    const auto union_proj_cols = rewritten_union.computeProjectionColumns();
-
-    /// Wrap the shard-local `INTERSECT` in a single `SELECT` so `queryNodeToDistributedSelectQuery`,
-    /// `SelectStreamFactory`, and `ReadFromRemote` see a standard `QueryNode`.
-    auto outer_query = std::make_shared<QueryNode>(Context::createCopy(query_context));
-    outer_query->getJoinTreeNode() = rewritten_union_node;
-    NamesAndTypes outer_proj_cols;
-    outer_proj_cols.reserve(union_proj_cols.size());
-    for (const auto & col : union_proj_cols)
-    {
-        auto col_node = std::make_shared<ColumnNode>(col, rewritten_union_table);
-        col_node->setAlias(col.name);
-        outer_query->getProjection().getNodes().push_back(std::move(col_node));
-        outer_proj_cols.emplace_back(col.name, col.type);
-    }
-    outer_query->resolveProjectionColumns(std::move(outer_proj_cols));
-
-    auto shard_query_tree = buildQueryTreeForShard(planner_context, std::move(outer_query), /*allow_global_join_for_right_table=*/ false);
-
-    Block shard_block = *InterpreterSelectQueryAnalyzer::getSampleBlock(
-        shard_query_tree, query_context, SelectQueryOptions(QueryProcessingStage::Complete).analyze());
-    for (auto & column : shard_block)
-        column.column = column.column->convertToFullColumnIfConst();
-    auto shard_header = std::make_shared<const Block>(std::move(shard_block));
-
-    auto query_tree_for_ast = shard_query_tree->clone();
-    removeGroupingFunctionSpecializations(query_tree_for_ast);
-
-    SelectQueryInfo shard_query_info;
-    shard_query_info.cluster = cluster;
-    if (intersected_shards && intersected_shards->size() < cluster->getShardCount())
-        shard_query_info.optimized_cluster = cluster->getClusterWithMultipleShards(
-            std::vector<size_t>(intersected_shards->begin(), intersected_shards->end()));
-    shard_query_info.query_tree = std::move(shard_query_tree);
-    shard_query_info.query = queryNodeToDistributedSelectQuery(query_tree_for_ast);
-    shard_query_info.planner_context = planner_context;
-
-    StorageLimitsList current_storage_limits = storage_limits;
-    shard_query_info.local_storage_limits = buildStorageLimits(*query_context, select_query_options);
-    current_storage_limits.push_back(shard_query_info.local_storage_limits);
-    shard_query_info.storage_limits = std::make_shared<StorageLimitsList>(std::move(current_storage_limits));
-
-    StorageID main_remote_storage{first_storage->getRemoteDatabaseName(), first_storage->getRemoteTableName()};
-    ClusterProxy::SelectStreamFactory select_stream_factory(
-        shard_header,
-        branches.front().table_node->getStorageSnapshot(),
-        QueryProcessingStage::Complete);
-
-    ClusterProxy::executeQuery(
-        query_plan,
-        shard_header,
-        QueryProcessingStage::Complete,
-        main_remote_storage,
-        /* table_func_ptr= */ nullptr,
-        select_stream_factory,
-        log,
-        query_context,
-        shard_query_info,
-        /* sharding_key_expr= */ nullptr,
-        /* sharding_key_column_name= */ "",
-        first_storage->getDistributedSettingsRef(),
-        /* shard_filter_generator= */ {},
-        /* is_remote_function= */ false);
-
-    if (!query_plan.isInitialized())
-        throw Exception(ErrorCodes::ALL_CONNECTION_TRIES_FAILED, "No available shards to query");
-
-    for (const auto & br : branches)
-    {
-        query_plan.addStorageHolder(br.table_node->getStorage());
-        query_plan.addTableLock(br.table_node->getStorageLock());
-    }
-
-    /// Rename internal shard columns back to the expected `UnionNode` output header.
-    if (!blocksHaveEqualStructure(*query_plan.getCurrentHeader(), expected_header))
-    {
-        auto converting_dag = ActionsDAG::makeConvertingActions(
-            query_plan.getCurrentHeader()->getColumnsWithTypeAndName(),
-            expected_header.getColumnsWithTypeAndName(),
-            ActionsDAG::MatchColumnsMode::Position,
-            query_context);
-        auto converting_step = std::make_unique<ExpressionStep>(query_plan.getCurrentHeader(), std::move(converting_dag));
-        converting_step->setStepDescription("Conversion after distributed INTERSECT");
-        query_plan.addStep(std::move(converting_step));
-    }
-
-    return true;
 }
 
 void Planner::buildPlanForQueryNode()

@@ -37,6 +37,7 @@ GRANT SELECT ON ${CLICKHOUSE_DATABASE}.l_dist_06188 TO ${user};
 EOF
 
 USER_SETTINGS="--user ${user} --prefer_localhost_replica=0 --serialize_query_plan=0 --optimize_intersect_by_sharding_key=1"
+USER_SETTINGS+=" --max_rows_in_join=0 --max_bytes_in_join=0 --max_rows_in_distinct=0 --max_bytes_in_distinct=0"
 
 echo "-- denied without SELECT on right table"
 ${CLICKHOUSE_CLIENT} ${USER_SETTINGS} --query "

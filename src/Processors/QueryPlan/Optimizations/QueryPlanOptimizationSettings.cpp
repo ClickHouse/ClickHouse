@@ -59,6 +59,7 @@ namespace Setting
     extern const SettingsBool optimize_aggregation_in_order;
     extern const SettingsBool allow_experimental_gpu_aggregation;
     extern const SettingsBool optimize_distinct_in_order;
+    extern const SettingsBool optimize_intersect_by_sharding_key;
     extern const SettingsBool optimize_limit_by_in_order;
     extern const SettingsBool optimize_read_in_order;
     extern const SettingsBool optimize_sorting_by_input_stream_properties;
@@ -265,6 +266,7 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(
     max_optimizations_to_apply = from[Setting::query_plan_max_optimizations_to_apply];
 
     remove_redundant_sorting = from[Setting::query_plan_enable_optimizations] && from[Setting::query_plan_remove_redundant_sorting];
+    optimize_intersect_by_sharding_key = from[Setting::query_plan_enable_optimizations] && from[Setting::optimize_intersect_by_sharding_key];
     use_shuffle_for_order_by_rand = from[Setting::query_plan_enable_optimizations] && from[Setting::query_plan_use_shuffle_for_order_by_rand];
 
     lift_up_array_join = from[Setting::query_plan_enable_optimizations] && from[Setting::query_plan_lift_up_array_join];

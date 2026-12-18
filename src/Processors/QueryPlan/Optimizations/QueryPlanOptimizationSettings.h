@@ -90,6 +90,7 @@ struct QueryPlanOptimizationSettings
 
     /// --- Zero-pass optimizations (Processors/QueryPlan/QueryPlan.cpp)
     bool remove_redundant_sorting;
+    bool optimize_intersect_by_sharding_key = false;
 
     /// Execute `ORDER BY rand()` by `ShuffleStep` instead of `SortingStep` (at the end of the second pass).
     bool use_shuffle_for_order_by_rand;

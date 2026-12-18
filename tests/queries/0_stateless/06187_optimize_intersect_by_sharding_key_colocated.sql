@@ -17,6 +17,7 @@
 SET distributed_foreground_insert = 1;
 SET prefer_localhost_replica = 0;
 SET serialize_query_plan = 0;
+SET max_rows_in_join = 0, max_bytes_in_join = 0, max_rows_in_distinct = 0, max_bytes_in_distinct = 0;
 
 CREATE DATABASE IF NOT EXISTS shard_0;
 CREATE DATABASE IF NOT EXISTS shard_1;

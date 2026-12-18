@@ -1074,6 +1074,10 @@ void QueryPlan::optimize(const QueryPlanOptimizationSettings & optimization_sett
     if (effective_settings.make_distributed_plan)
         disableProjectionsForDistributedPlan(effective_settings);
 
+    /// Match the original set operation before expressions are merged and filters pushed down.
+    if (effective_settings.optimize_intersect_by_sharding_key && !effective_settings.make_distributed_plan)
+        QueryPlanOptimizations::optimizeColocatedIntersect(*this);
+
     /// optimization need to be applied before "mergeExpressions" optimization
     /// it removes redundant sorting steps, but keep underlying expressions,
     /// so "mergeExpressions" optimization handles them afterwards

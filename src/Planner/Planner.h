@@ -85,8 +85,6 @@ private:
 
     void buildPlanForUnionNode();
 
-    bool tryBuildColocatedIntersectPlan();
-
     void buildPlanForQueryNode();
 
     LoggerPtr log = getLogger("Planner");

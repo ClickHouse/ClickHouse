@@ -17,6 +17,8 @@
 SET distributed_foreground_insert = 1;
 SET prefer_localhost_replica = 0;
 SET serialize_query_plan = 0;
+-- Global join and distinct limits would prevent the pushdown, even at the large values in the test profile.
+SET max_rows_in_join = 0, max_bytes_in_join = 0, max_rows_in_distinct = 0, max_bytes_in_distinct = 0;
 
 DROP TABLE IF EXISTS l_local_06186;
 DROP TABLE IF EXISTS r_local_06186;
@@ -150,16 +152,27 @@ FROM (
 );
 
 SELECT 'positive_localized_plans';
--- Direct sharding key INTERSECT DISTINCT
+-- Localize `INTERSECT DISTINCT` with and without the join rewrite.
 SELECT
     countIf(explain LIKE '%ReadFromRemote%'),
     countIf(explain LIKE '%IntersectOrExcept%' OR explain LIKE '%Join%')
 FROM (
     EXPLAIN
     SELECT k FROM l_dist_direct_06186
-    INTERSECT
+    INTERSECT DISTINCT
     SELECT rk FROM r_dist_direct_06186
-    SETTINGS optimize_intersect_by_sharding_key = 1
+    SETTINGS optimize_intersect_by_sharding_key = 1, rewrite_intersect_except_distinct_to_join = 0
+);
+
+SELECT
+    countIf(explain LIKE '%ReadFromRemote%'),
+    countIf(explain LIKE '%IntersectOrExcept%' OR explain LIKE '%Join%')
+FROM (
+    EXPLAIN
+    SELECT k FROM l_dist_direct_06186
+    INTERSECT DISTINCT
+    SELECT rk FROM r_dist_direct_06186
+    SETTINGS optimize_intersect_by_sharding_key = 1, rewrite_intersect_except_distinct_to_join = 1
 );
 
 -- Direct sharding key INTERSECT ALL with WHERE filters
@@ -258,7 +271,7 @@ FROM (
     SELECT DISTINCT k FROM l_dist_direct_06186
     INTERSECT
     SELECT DISTINCT rk FROM r_dist_direct_06186
-    SETTINGS optimize_intersect_by_sharding_key = 1
+    SETTINGS optimize_intersect_by_sharding_key = 1, optimize_distributed_group_by_sharding_key = 0
 );
 
 -- Subquery and CTE with explicit column alias list (`projection_aliases_to_override`)
@@ -290,6 +303,30 @@ FROM (
 );
 
 SELECT 'negative_guards_keep_initiator_set_op';
+-- Disabling query plan optimizations also disables localization.
+SELECT
+    countIf(explain LIKE '%ReadFromRemote%'),
+    countIf(explain LIKE '%IntersectOrExcept%' OR explain LIKE '%Join%')
+FROM (
+    EXPLAIN
+    SELECT k FROM l_dist_direct_06186
+    INTERSECT DISTINCT
+    SELECT rk FROM r_dist_direct_06186
+    SETTINGS optimize_intersect_by_sharding_key = 1, rewrite_intersect_except_distinct_to_join = 0, query_plan_enable_optimizations = 0
+);
+
+-- A global `DISTINCT` limit cannot be enforced independently on each shard.
+SELECT
+    countIf(explain LIKE '%ReadFromRemote%'),
+    countIf(explain LIKE '%IntersectOrExcept%' OR explain LIKE '%Join%')
+FROM (
+    EXPLAIN
+    SELECT k FROM l_dist_direct_06186
+    INTERSECT DISTINCT
+    SELECT rk FROM r_dist_direct_06186
+    SETTINGS optimize_intersect_by_sharding_key = 1, max_rows_in_distinct = 1
+);
+
 -- EXCEPT is not localized
 SELECT
     countIf(explain LIKE '%ReadFromRemote%'),
