@@ -150,15 +150,23 @@ public:
         fs::create_directories(pathFromString(root_path));
 
         auto tmp_path = getPath(file_name + ".tmp");
-        WriteBufferFromFile out(tmp_path, data.size(), O_WRONLY | O_CREAT | O_EXCL);
-        writeString(data, out);
+        try
+        {
+            WriteBufferFromFile out(tmp_path, data.size(), O_WRONLY | O_CREAT | O_EXCL);
+            writeString(data, out);
 
-        out.next();
-        if (getContext()->getSettingsRef()[Setting::fsync_metadata])
-            out.sync();
-        out.close();
+            out.next();
+            if (getContext()->getSettingsRef()[Setting::fsync_metadata])
+                out.sync();
+            out.close();
 
-        fs::rename(pathFromString(tmp_path), pathFromString(getPath(file_name)));
+            fs::rename(pathFromString(tmp_path), pathFromString(getPath(file_name)));
+        }
+        catch (...)
+        {
+            fs::remove(pathFromString(tmp_path));
+            throw;
+        }
         return true;
     }
 
