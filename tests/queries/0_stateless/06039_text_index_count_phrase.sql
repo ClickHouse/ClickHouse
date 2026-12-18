@@ -34,7 +34,11 @@ CREATE TABLE tab
 )
 ENGINE = MergeTree
 ORDER BY id
-SETTINGS allow_experimental_text_index_phrase_search = 1, index_granularity = 1000;
+-- CI may inject a tiny `text_index_max_processed_tokens_before_flush` or `text_index_max_memory_usage_before_flush`: the
+-- lightweight delete below then rebuilds the text indexes from hundreds of temporary segments, which takes minutes with a
+-- sanitizer and object storage.
+SETTINGS allow_experimental_text_index_phrase_search = 1, index_granularity = 1000, text_index_max_processed_tokens_before_flush = 100000000,
+    text_index_max_memory_usage_before_flush = 1073741824;
 
 -- 160000 rows span three 65536-row chunks of phrase results, which 1000-row granules do not align with.
 -- Rows 65535 and 131071 end a chunk with 'alpha beta', rows 65536 and 131072 start one with 'go go go'.

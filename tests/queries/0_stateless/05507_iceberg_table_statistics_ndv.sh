@@ -48,7 +48,7 @@ ndv()
 {
     local table="$1" columns="$2" filter="$3"
     shift 3
-    ${CLICKHOUSE_CLIENT_TRACE} ${PINS} "$@" --query "
+    ${CLICKHOUSE_CLIENT_TRACE} ${PINS} "$@" --query "${NDV_PREFIX:-}
         EXPLAIN SELECT ${columns} FROM ${table} JOIN dim ON ${table}.k = dim.k ${filter}" 2>&1 >/dev/null \
         | grep -oE "Estimated statistics for [A-Za-z]+ ${table}: .*" | head -n 1 \
         | grep -oE '__table1\.[a-z]+: [0-9]+( \[[^]]*\])?' | sed 's/__table1\.//' | sort
@@ -97,7 +97,10 @@ ndv t "${T_COLUMNS}" "" ${OFF}
 
 echo '--- T1 at the default settings'
 echo 'Expect T1: use_datalake_metadata_statistics and use_iceberg_table_statistics_ndv are on by default.'
-PINS=${PINS/--use_datalake_metadata_statistics=1/} ndv t "${T_COLUMNS}" ""
+# The randomized values are explicit, so reset both settings to their defaults.
+PINS=${PINS/--use_datalake_metadata_statistics=1/} \
+    NDV_PREFIX="SET use_datalake_metadata_statistics = DEFAULT, use_iceberg_table_statistics_ndv = DEFAULT;" \
+    ndv t "${T_COLUMNS}" ""
 
 echo '--- T5: dec = -5'
 echo 'Expect ~500: dec has 6 values, so 3000 / 6; off ~30, the default 1% (true 500).'

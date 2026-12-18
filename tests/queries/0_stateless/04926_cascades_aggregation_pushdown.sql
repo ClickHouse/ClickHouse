@@ -45,6 +45,12 @@ SET optimize_move_to_prewhere = 1;
 SET query_plan_join_swap_table = 'auto';
 SET join_runtime_filter_min_probe_rows = 1000;
 SET query_plan_optimize_join_order_limit = 10;
+-- Case 26 is the only three-join query, so the join-order search has freedom: an algorithm list
+-- that leads with `dpsub` reaches a different but equally valid order and reshapes its plan.
+SET query_plan_optimize_join_order_algorithm = 'dpsub,greedy';
+-- `compatibility` only lowers settings the user has not set, and the harness passes
+-- `cascades_aggregation_pushdown` explicitly, which would make case 1b measure nothing.
+SET cascades_aggregation_pushdown = DEFAULT;
 SET param__internal_cascades_cluster_node_count = 4;
 -- The expected plans depend on the cost model, so the test sets its values.
 SET param__internal_cascades_cost_config = '{"row_cost":1,"network_weight":1,"hash_table_build_factor":2,"filter_column_read_weight":0,"exchange_fixed_overhead":3000,"task_start_overhead":0}';

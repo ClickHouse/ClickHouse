@@ -8,6 +8,7 @@ SET optimize_min_equality_disjunction_chain_length = 3;
 SET optimize_min_inequality_conjunction_chain_length = 3;
 SET optimize_redundant_comparisons = 1;
 SET optimize_and_compare_chain = 1;
+SET optimize_and_compare_chain_max_hash_work = 5000000;
 SET optimize_extract_common_expressions = 1;
 
 SELECT '-- A chain of equalities in OR';

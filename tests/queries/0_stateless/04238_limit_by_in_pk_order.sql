@@ -2,6 +2,8 @@
 -- no-random-settings, no-random-merge-tree-settings, no-parallel-replicas: Explain output may differ
 
 SET max_threads = 16;
+-- CI may inject `query_plan_push_down_limit_below_limit_by = 0`, which takes the per-stream `LIMIT BY` with an outer limit out of the plans below.
+SET query_plan_push_down_limit_below_limit_by = 1;
 
 -- { echo }
 
