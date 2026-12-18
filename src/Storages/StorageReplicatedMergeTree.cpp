@@ -10676,7 +10676,7 @@ void StorageReplicatedMergeTree::releaseTTLToTableExecutor()
 bool StorageReplicatedMergeTree::isPartitionReadyForTTLToTable(const DataPartsVector & parts) const
 {
     /// No queue entry is going to add, replace or drop parts of the partition.
-    return !queue.hasPartProducingEntriesInPartition(parts.front()->info.getPartitionId());
+    return !queue.hasEntriesForPartition(parts.front()->info.getPartitionId());
 }
 
 void StorageReplicatedMergeTree::movePartitionToTable(const StoragePtr & dest_table, const ASTPtr & partition, ContextPtr query_context)
@@ -10778,7 +10778,7 @@ void StorageReplicatedMergeTree::movePartitionToTableImpl(
         if (ttl_move)
         {
             queue.pullLogsToQueue(zookeeper, {}, ReplicatedMergeTreeQueue::SYNC);
-            if (queue.hasPartProducingEntriesInPartition(partition_id))
+            if (queue.hasEntriesForPartition(partition_id))
                 return;
         }
 

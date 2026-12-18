@@ -230,4 +230,7 @@ void qualifyTTLToTableDestinations(IAST & ttl_list, const String & database);
 /// `ALTER TABLE ... MOVE PARTITION ... TO TABLE`. An empty database is the current one.
 AccessRightsElements getTTLToTableAccess(const IAST & ttl_list, const String & database, const String & table);
 
+/// Throws if a `SELECT` row policy applies to the table for the user of `context`.
+void checkNoRowPolicyForTTLToTable(const String & database, const String & table, const ContextPtr & context);
+
 }

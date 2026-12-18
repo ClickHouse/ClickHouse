@@ -3,6 +3,7 @@ src	[1]
 dst	[1,2]
 src after DROP PARTITION	[]
 ReplicatedMergeTree
+the replica that did not run the move	[1]
 dst_r1	[1,2]
 dst_r2	[1,2]
 src_r1 after DROP PARTITION	[]

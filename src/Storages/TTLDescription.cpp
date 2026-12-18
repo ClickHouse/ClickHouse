@@ -26,6 +26,7 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTTTLElement.h>
 #include <Access/Common/AccessRightsElement.h>
+#include <Access/EnabledRowPolicies.h>
 #include <Storages/extractKeyExpressionList.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTAssignment.h>
@@ -55,6 +56,7 @@
 #include <Parsers/parseQuery.h>
 #include <Common/SipHash.h>
 #include <Common/DateLUTImpl.h>
+#include <Common/quoteString.h>
 
 #include <optional>
 #include <unordered_set>
@@ -64,6 +66,7 @@ namespace DB
 {
 namespace ErrorCodes
 {
+extern const int ACCESS_DENIED;
 extern const int BAD_ARGUMENTS;
 extern const int BAD_TTL_EXPRESSION;
 extern const int ILLEGAL_TYPE_OF_ARGUMENT;
@@ -1920,6 +1923,17 @@ AccessRightsElements getTTLToTableAccess(const IAST & ttl_list, const String & d
         access.emplace_back(AccessType::INSERT, element.destination_database, element.destination_name);
     });
     return access;
+}
+
+void checkNoRowPolicyForTTLToTable(const String & database, const String & table, const ContextPtr & context)
+{
+    auto filter = context->getRowPolicyFilter(database, table, RowPolicyFilterType::SELECT_FILTER);
+    if (filter && !filter->isAlwaysTrue())
+        throw Exception(
+            ErrorCodes::ACCESS_DENIED,
+            "Cannot set a TTL TO TABLE rule on table {}.{} because a row policy applies to it. "
+            "The rule moves the data as it is stored, so its rows cannot be filtered",
+            backQuoteIfNeed(database), backQuoteIfNeed(table));
 }
 
 }

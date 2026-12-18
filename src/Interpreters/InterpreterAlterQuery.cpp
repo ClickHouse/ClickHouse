@@ -724,24 +724,20 @@ void checkNoRowPolicyForExport(const ASTAlterQuery & alter, const String & datab
     for (const auto & child : alter.command_list->children)
     {
         const auto & command = child->as<const ASTAlterCommand &>();
-        const bool moves_to_table = command.type == ASTAlterCommand::MODIFY_TTL && command.ttl && hasTTLToTable(*command.ttl);
-        if (!moves_to_table)
+        if (command.type == ASTAlterCommand::MODIFY_TTL && command.ttl && hasTTLToTable(*command.ttl))
         {
-            if (command.type != ASTAlterCommand::MODIFY_SETTING || !command.settings_changes)
-                continue;
-
-            const auto & changes = command.settings_changes->as<ASTSetQuery &>().changes;
-            if (StorageFactory::instance().getExportAccessOfAnyEngine(changes).empty())
-                continue;
+            checkNoRowPolicyForTTLToTable(database, alter.getTable(), context);
+            continue;
         }
 
+        if (command.type != ASTAlterCommand::MODIFY_SETTING || !command.settings_changes)
+            continue;
+
+        const auto & changes = command.settings_changes->as<ASTSetQuery &>().changes;
+        if (StorageFactory::instance().getExportAccessOfAnyEngine(changes).empty())
+            continue;
+
         auto row_policy_filter = context->getRowPolicyFilter(database, alter.getTable(), RowPolicyFilterType::SELECT_FILTER);
-        if (moves_to_table && row_policy_filter && !row_policy_filter->isAlwaysTrue())
-            throw Exception(
-                ErrorCodes::ACCESS_DENIED,
-                "Cannot set a TTL TO TABLE rule on table {}.{} because a row policy applies to it. "
-                "The rule moves the data as it is stored, so its rows cannot be filtered",
-                backQuoteIfNeed(database), backQuoteIfNeed(alter.getTable()));
         if (row_policy_filter && !row_policy_filter->isAlwaysTrue())
             throw Exception(
                 ErrorCodes::ACCESS_DENIED,

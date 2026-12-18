@@ -77,6 +77,12 @@ $CLICKHOUSE_CLIENT -q "
     SYSTEM START MOVES src_r2;
 "
 wait_for "SELECT count() FROM dst_r1" 2
+wait_for "SELECT count() FROM src_r1 WHERE x = 2" 0
+wait_for "SELECT count() FROM src_r2 WHERE x = 2" 0
+executor=$($CLICKHOUSE_CLIENT -q "SELECT value FROM system.zookeeper WHERE path = '/clickhouse/tables/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/ttl_src' AND name = 'ttl_to_table_executor'")
+other=r1
+[ "$executor" == "r1" ] && other=r2
+$CLICKHOUSE_CLIENT -q "SYSTEM SYNC REPLICA src_$other; SELECT 'the replica that did not run the move', groupArraySorted(10)(x) FROM src_$other"
 $CLICKHOUSE_CLIENT -q "
     SYSTEM SYNC REPLICA dst_r1;
     SYSTEM SYNC REPLICA dst_r2;

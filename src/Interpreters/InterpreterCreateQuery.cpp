@@ -4807,13 +4807,21 @@ BlockIO InterpreterCreateQuery::executeQueryOnCluster(ASTCreateQuery & create)
     prepareOnClusterQuery(create, getContext(), create.cluster);
     DDLQueryOnClusterParams params;
     params.access_to_check = getRequiredAccess();
-    params.additional_access_check = [captured_query_ptr = query_ptr](const String &, bool throw_if_unresolved)
+    params.additional_access_check = [captured_query_ptr = query_ptr, context = getContext()](const String & cluster_default_database, bool throw_if_unresolved)
     {
+        const auto & captured_create = captured_query_ptr->as<const ASTCreateQuery &>();
+
+        /// The hosts run the entry without the user, so the row policy is checked here before the entry is enqueued.
+        if (captured_create.storage && captured_create.storage->ttl_table && hasTTLToTable(*captured_create.storage->ttl_table))
+            checkNoRowPolicyForTTLToTable(
+                captured_create.getDatabase().empty() ? cluster_default_database : captured_create.getDatabase(),
+                captured_create.getTable(),
+                context);
+
         /// `throw_if_unresolved` means the hosts do not run the query as this user.
         if (!throw_if_unresolved)
             return;
 
-        const auto & captured_create = captured_query_ptr->as<const ASTCreateQuery &>();
         if (!captured_create.columns_list || !captured_create.columns_list->indices)
             return;
 
@@ -5003,7 +5011,11 @@ void InterpreterCreateQuery::checkEngineSettingsAccess(const ASTCreateQuery & cr
     getContext()->checkAccess(StorageFactory::instance().getExportAccess(create));
     getContext()->checkAccess(StorageFactory::instance().getCreateAccess(create));
     if (create.storage && create.storage->ttl_table)
+    {
         getContext()->checkAccess(getTTLToTableAccess(*create.storage->ttl_table, create.getDatabase(), create.getTable()));
+        if (hasTTLToTable(*create.storage->ttl_table))
+            checkNoRowPolicyForTTLToTable(create.getDatabase(), create.getTable(), getContext());
+    }
 }
 
 void InterpreterCreateQuery::checkDictionaryEngineAccess(ASTCreateQuery & create) const

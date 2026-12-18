@@ -57,6 +57,7 @@ $CLIENT -q "
 echo "each expired partition is in the destination once"
 wait_for "SELECT count() FROM dst_r1" 3
 wait_for "SELECT count() FROM src_r1" 1
+wait_for "SELECT count() FROM src_r2" 1
 sync_all
 contents
 
@@ -73,6 +74,8 @@ wait_for "SELECT count() FROM dst_r1" 4
 wait_for "SELECT count() FROM src_$other" 1
 $CLICKHOUSE_CLIENT -q "SELECT value = '$other' FROM system.zookeeper WHERE path = '$ZK_SRC' AND name = 'ttl_to_table_executor'"
 $CLICKHOUSE_CLIENT -q "ATTACH TABLE src_$executor"
+$CLICKHOUSE_CLIENT -q "SYSTEM SYNC REPLICA src_$executor"
+wait_for "SELECT count() FROM src_$executor" 1
 sync_all
 contents
 
@@ -93,6 +96,41 @@ wait_for "SELECT has(groupArray(x), 8) FROM dst_r1" 1
 $CLICKHOUSE_CLIENT -q "SELECT has(groupArray(x), 6), has(groupArray(x), 7) FROM dst_r1"
 $CLICKHOUSE_CLIENT -q "SYSTEM START FETCHES src_$other"
 wait_for "SELECT count() FROM dst_r1 WHERE x IN (6, 7, 8)" 3
-wait_for "SELECT count() FROM src_$other" 1
+wait_for "SELECT count() FROM src_$executor" 1
 sync_all
 contents
+
+echo "a partition is not moved while the executor still has to drop a part of it"
+$CLICKHOUSE_CLIENT -q "
+    SYSTEM STOP MOVES src_r1;
+    SYSTEM STOP MOVES src_r2;
+    INSERT INTO src_$other VALUES ('2020-07-01', 12), ('2020-07-02', 13);
+    SYSTEM SYNC REPLICA src_$other;
+    SYSTEM SYNC REPLICA src_$executor;
+    SYSTEM STOP REPLICATION QUEUES src_$other;
+"
+part=$($CLICKHOUSE_CLIENT -q "SELECT name FROM system.parts WHERE database = currentDatabase() AND table = 'src_$executor' AND active AND partition_id = '20200701'")
+$CLICKHOUSE_CLIENT -q "
+    ALTER TABLE src_$executor DROP PART '$part' SETTINGS alter_sync = 1;
+    SYSTEM SYNC REPLICA src_$other PULL;
+    SYSTEM START MOVES src_$other;
+"
+wait_for "SELECT has(groupArray(x), 13) FROM dst_r1" 1
+$CLICKHOUSE_CLIENT -q "SELECT has(groupArray(x), 12) FROM dst_r1"
+$CLICKHOUSE_CLIENT -q "SYSTEM START REPLICATION QUEUES src_$other"
+wait_for "SELECT count() FROM src_$executor" 1
+sync_all
+contents
+
+echo "a rule added by ALTER runs on ReplicatedMergeTree"
+$CLIENT -q "
+    CREATE TABLE alt_r1 (d Date, x UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/tables/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/ttl_alt', 'r1') PARTITION BY d ORDER BY x;
+    CREATE TABLE alt_r2 (d Date, x UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/tables/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/ttl_alt', 'r2') PARTITION BY d ORDER BY x;
+    INSERT INTO alt_r1 VALUES ('2020-08-01', 14);
+    SYSTEM SYNC REPLICA alt_r2;
+    ALTER TABLE alt_r1 MODIFY TTL d + INTERVAL 1 DAY TO TABLE dst_r1 SETTINGS alter_sync = 2;
+"
+wait_for "SELECT count() FROM dst_r1 WHERE x = 14" 1
+wait_for "SELECT count() FROM alt_r1" 0
+wait_for "SELECT count() FROM alt_r2" 0
+$CLICKHOUSE_CLIENT -q "SYSTEM SYNC REPLICA dst_r1; SYSTEM SYNC REPLICA dst_r2; SELECT count() FROM dst_r1 WHERE x = 14; SELECT count() FROM dst_r2 WHERE x = 14"

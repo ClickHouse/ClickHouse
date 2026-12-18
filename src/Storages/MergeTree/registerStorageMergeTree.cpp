@@ -2348,7 +2348,7 @@ An existing table keeps moving its partitions when the setting is disabled.
 The rule acts like a scheduled [ALTER TABLE ... MOVE PARTITION ... TO TABLE](/reference/statements/alter/partition#move-partition-to-table):
 
 - It moves whole partitions. A partition is moved when all rows of all its parts have expired for the rule.
-- The destination must meet the requirements of `MOVE PARTITION ... TO TABLE`. It has the same structure and a compatible storage policy, and its partition key is the same or coarser. Each partition of the table must go into one partition of the destination. The rule moves the partitions in order, so a partition that cannot be moved holds back the next ones. A `MergeTree` table moves to a `MergeTree` table, a `ReplicatedMergeTree` table to a `ReplicatedMergeTree` table.
+- The destination must meet the requirements of `MOVE PARTITION ... TO TABLE`. It has the same structure and a compatible storage policy, and its partition key is the same or coarser. Each partition of the table must go into one partition of the destination. The rule moves the partitions in order, so a partition whose move fails holds back the next ones. A `MergeTree` table moves to a `MergeTree` table, a `ReplicatedMergeTree` table to a `ReplicatedMergeTree` table.
 - The background moves run the rule, so `SYSTEM STOP MOVES` pauses it.
 - A move that fails before the destination got the rows, for example because the destination does not exist, leaves the rows in the source. The move is retried later.
 - The move is not atomic for a query that reads both tables. While a partition is moved, such a query can see its rows twice or not at all.
@@ -2373,6 +2373,7 @@ After a crash in the middle of a move, the rule moves the partition again when t
 For `ReplicatedMergeTree`, one replica at a time runs the rule: the replica that holds the `ttl_to_table_executor` node in Keeper.
 `SYSTEM STOP MOVES` on that replica pauses the rule for the table.
 Only the replica that runs the rule knows which partitions it does not move.
+If a move fails after the destination got the rows, the replica that ran it no longer has them, and the other replicas still do.
 If its table is detached or restarted, or if it loses its Keeper session in the middle of a move, another replica runs the rule and can move such a partition again.
 All replicas must run a version that supports the rule before it is defined.
 A row inserted into a partition while the partition is moved can be lost, as for `MOVE PARTITION`, see [#135880](https://github.com/ClickHouse/ClickHouse/issues/135880).

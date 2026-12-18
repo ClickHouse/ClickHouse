@@ -17,3 +17,12 @@ dst_r1	[1,2,3,5,6,7,8]
 dst_r2	[1,2,3,5,6,7,8]
 src_r1	[4]
 src_r2	[4]
+a partition is not moved while the executor still has to drop a part of it
+0
+dst_r1	[1,2,3,5,6,7,8,13]
+dst_r2	[1,2,3,5,6,7,8,13]
+src_r1	[4]
+src_r2	[4]
+a rule added by ALTER runs on ReplicatedMergeTree
+1
+1
