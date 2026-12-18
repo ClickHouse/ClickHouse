@@ -48,8 +48,8 @@
 /** This dictionary stores all content in a hash table in memory
   * (a separate Key -> Value map for each attribute)
   * Two variants are supported: HASHED, and SPARSE_HASHED, which uses less memory: its hash tables are more full
-  * (a default `max_load_factor` of 0.9 instead of 0.5, in the Robin Hood mode) and their cells have no padding,
-  * see `HashedDictionaryMapType`.
+  * (a default `max_load_factor` of 0.9 instead of 0.5, in the Robin Hood mode). In both of them the cells with
+  * a simple key and a small value have no padding, see `HashedDictionaryMapType`.
   */
 
 namespace CurrentMetrics

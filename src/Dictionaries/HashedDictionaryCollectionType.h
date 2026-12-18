@@ -131,13 +131,21 @@ HashTableGrowerWithPrecalculationAndMaxLoadFactor() -> HashTableGrowerWithPrecal
 template <DictionaryKeyType dictionary_key_type, bool sparse, typename Key, typename Value, typename Stored = Value>
 struct HashedDictionaryMapType;
 
-/// Default implementation using builtin HashMap (for HASHED layout).
+/// Implementation for HASHED layout: linear probing without the Robin Hood mode.
+///
+/// A cell with a simple key and a value of less than 8 bytes has no padding (`PackedHashMap`): 9, 10 and 12 bytes
+/// instead of 16, as in SPARSE_HASHED. So a dictionary with a `UInt64` key and a small value takes less memory
+/// without the cost of the inserts in the Robin Hood mode, and with `MAX_LOAD_FACTOR` 0.9 it is the same in memory
+/// as SPARSE_HASHED, but with slower lookups of the missing keys.
 template <DictionaryKeyType dictionary_key_type, typename Key, typename Value, typename Stored>
 struct HashedDictionaryMapType<dictionary_key_type, /* sparse= */ false, Key, Value, Stored>
 {
     using Type = std::conditional_t<
         dictionary_key_type == DictionaryKeyType::Simple,
-        HashMap<UInt64, Stored, DefaultHash<UInt64>, HashTableGrowerWithPrecalculationAndMaxLoadFactor<>>,
+        std::conditional_t<
+            sizeof(Stored) < 8,
+            PackedHashMap<UInt64, Stored, DefaultHash<UInt64>, HashTableGrowerWithPrecalculationAndMaxLoadFactor<>>,
+            HashMap<UInt64, Stored, DefaultHash<UInt64>, HashTableGrowerWithPrecalculationAndMaxLoadFactor<>>>,
         HashMapWithSavedHash<std::string_view, Stored, DefaultHash<std::string_view>, HashTableGrowerWithPrecalculationAndMaxLoadFactor<>>>;
 };
 
