@@ -192,13 +192,14 @@ TEST(SchedulerCPULeaseAllocation, GrantResumesPreemptedThreadWhileOtherIsParked)
     auto master_thread = std::async(std::launch::async, [&]
     {
         master->startConsumption();
-        while (!other_freed)
+        bool renewed = true;
+        while (renewed && !other_freed)
         {
             burnCPU(settings.report_ns);
-            if (!master->renew()) // Blocks once the master is preempted
-                return false;
+            renewed = master->renew(); // Blocks once the master is preempted
         }
-        return true;
+        master_slot.reset(); // The last report reads the CPU clock of the thread that releases the lease
+        return renewed;
     });
 
     // The master consumes its last quantum, waits for the next one and is preempted
@@ -216,7 +217,6 @@ TEST(SchedulerCPULeaseAllocation, GrantResumesPreemptedThreadWhileOtherIsParked)
     EXPECT_EQ(master_thread.get(), resumed);
 
     worker->unpark();
-    master_slot.reset();
     worker_slot.reset();
     allocation->free();
     scheduler.stop();
