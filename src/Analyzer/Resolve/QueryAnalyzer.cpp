@@ -5497,11 +5497,25 @@ struct TableFunctionColumnsReadCheck
     /// The only name that qualifies the columns of the table function. Empty if the table function has no alias.
     const String & table_function_alias;
 
-    /// The columns of the hint that no alias hides. Only `APPLY` and `REPLACE` of an asterisk can read them.
+    /// The columns of the hint that no alias hides.
     NameSet covered_columns;
 
-    /// `expand_calls` limits the expansion of lambda aliases and SQL user defined functions to one level,
-    /// so that a recursive lambda alias cannot loop. A call of one of them inside an expanded body counts as a read.
+    /// Alias definitions are shared within the scope. Count a cycle as a read until the analyzer can diagnose it.
+    mutable std::unordered_map<const IQueryTreeNode *, bool> alias_reads{};
+
+    [[nodiscard]] bool mayReadAlias(const QueryTreeNodePtr & alias) const
+    {
+        auto [it, inserted] = alias_reads.try_emplace(alias.get(), true);
+        bool & reads = it->second;
+        if (inserted)
+        {
+            checkStackSize();
+            reads = mayRead(alias);
+        }
+        return reads;
+    }
+
+    /// SQL user defined functions are parsed afresh for each call. Only expand them one level.
     [[nodiscard]] bool mayRead(const QueryTreeNodePtr & node, const NameSet & lambda_arguments = {}, bool expand_calls = true) const
     {
         if (!node)
@@ -5515,7 +5529,12 @@ struct TableFunctionColumnsReadCheck
             if (identifier.isCompound() && identifier.front() == table_function_alias)
                 return !covered_columns.contains(identifier[1]);
 
-            return !lambda_arguments.contains(identifier.front()) && !covered_columns.contains(identifier.front());
+            if (lambda_arguments.contains(identifier.front()) || covered_columns.contains(identifier.front()))
+                return false;
+
+            const auto & aliases = scope.aliases.alias_name_to_expression_node;
+            auto it = aliases.find(identifier.front());
+            return it == aliases.end() || scope.context->getSettingsRef()[Setting::prefer_column_name_to_alias] || mayReadAlias(it->second);
         }
 
         /// Only a matcher qualified by a lambda argument or a column, as in `a -> a.COLUMNS('y')`, does not read the table function.
@@ -5577,15 +5596,17 @@ struct TableFunctionColumnsReadCheck
         if (auto it = scope.aliases.alias_name_to_lambda_node.find(function_name); it != scope.aliases.alias_name_to_lambda_node.end())
         {
             lambda = it->second;
+            if (mayReadAlias(lambda))
+                return true;
         }
         else if (auto function_ast = UserDefinedSQLFunctionFactory::instance().tryGet(function_name))
         {
             if (const auto * create_function_query = typeid_cast<const ASTCreateSQLFunctionQuery *>(function_ast.get()))
                 lambda = buildQueryTree(create_function_query->function_core, scope.context);
-        }
 
-        if (lambda && (!expand_calls || mayRead(lambda, {}, false)))
-            return true;
+            if (lambda && (!expand_calls || mayRead(lambda, {}, false)))
+                return true;
+        }
 
         /// The analyzer removes unqualified matchers from the arguments of `count` and its variants, so `count(*)` reads no columns.
         bool skip_unqualified_matchers = !lambda && isCountFunctionIgnoringUnqualifiedMatchers(function_name);
@@ -5878,8 +5899,8 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
         auto insert_column_names_end = insert_column_names.end();  /// end iterator of the range covered by possible asterisk
         auto virtual_column_names = table_function_ptr->getVirtualsToCheckBeforeUsingStructureHint();
         bool asterisk = false;
-        QueryTreeNodePtr asterisk_transformers;
-        TableFunctionColumnsReadCheck read_check{scope, table_function_node_typed.getAlias(), {}};
+        QueryTreeNodes expressions_to_check;
+        const auto & aliases = scope.aliases.alias_name_to_expression_node;
         const auto & expression_list = scope.scope_node->as<QueryNode &>().getProjection();
         auto expression = expression_list.begin();
 
@@ -5889,21 +5910,14 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
         {
             if (auto * identifier_node = (*expression)->as<IdentifierNode>())
             {
-                /// An alias, as in `WITH coalesce(COLUMNS('y'), 0) AS yy SELECT yy`, can hide any expression.
-                /// An alias of the identifier itself, as in `SELECT x AS x`, hides nothing.
                 if (use_structure_from_insertion_table_in_table_functions == 2)
                 {
                     const auto & identifier = identifier_node->getIdentifier();
-                    const auto & aliases = scope.aliases.alias_name_to_expression_node;
-                    if (auto alias_it = aliases.find(identifier.front()); alias_it != aliases.end())
+                    if (auto it = aliases.find(identifier.front()); it != aliases.end())
                     {
-                        const auto * aliased_identifier = alias_it->second->as<IdentifierNode>();
-                        if (aliased_identifier ? aliased_identifier->getIdentifier().getFullName() != identifier.getFullName()
-                                               : read_check.mayRead(alias_it->second))
-                        {
-                            use_columns_from_insert_query = false;
-                            break;
-                        }
+                        const auto * target = it->second->as<IdentifierNode>();
+                        if (!target || target->getIdentifier() != identifier)
+                            expressions_to_check.push_back(it->second);
                     }
                 }
 
@@ -5973,16 +5987,14 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
                     break;
                 }
 
-                asterisk_transformers = matcher_node->getColumnTransformersNode();
+                if (use_structure_from_insertion_table_in_table_functions == 2 && matcher_node->getColumnTransformersNode())
+                    expressions_to_check.push_back(matcher_node->getColumnTransformersNode());
                 asterisk = true;
             }
             else
             {
-                if (use_structure_from_insertion_table_in_table_functions == 2 && read_check.mayRead(*expression))
-                {
-                    use_columns_from_insert_query = false;
-                    break;
-                }
+                if (use_structure_from_insertion_table_in_table_functions == 2)
+                    expressions_to_check.push_back(*expression);
 
                 /// Once we hit asterisk we want to find end of the range covered by asterisk
                 /// contributing every further SELECT expression to the tail of insert structure
@@ -6002,24 +6014,6 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
                 use_columns_from_insert_query = table_function_ptr->supportsReadingSubsetOfColumns(scope.context);
         }
 
-        /// `APPLY` and `REPLACE` of the asterisk can read columns that `EXCEPT` removed or that the insertion table lacks.
-        /// The columns that the asterisk covers are the tail of the hint.
-        if (use_structure_from_insertion_table_in_table_functions == 2 && use_columns_from_insert_query && asterisk_transformers)
-        {
-            const auto & aliases = scope.aliases.alias_name_to_expression_node;
-            for (auto it = insert_column_name_it; it != insert_column_names_end; ++it)
-            {
-                /// An alias of the column itself, as in `WITH s AS s`, hides nothing.
-                auto alias_it = aliases.find(*it);
-                const auto * aliased_identifier = alias_it != aliases.end() ? alias_it->second->as<IdentifierNode>() : nullptr;
-                if (alias_it == aliases.end() || (aliased_identifier && aliased_identifier->getIdentifier().getFullName() == *it))
-                    read_check.covered_columns.insert(*it);
-            }
-
-            if (read_check.mayRead(asterisk_transformers))
-                use_columns_from_insert_query = false;
-        }
-
         if (use_columns_from_insert_query)
         {
             if (expression == expression_list.end())
@@ -6037,7 +6031,24 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
                     }
                 }
 
-                if (!structure_hint.empty())
+                /// Check dependencies after building the whole hint. An alias can refer to a column projected
+                /// before or after it, as in `WITH s AS ss SELECT ss, s`. A column hidden by an alias cannot
+                /// justify skipping the check of that alias's definition.
+                if (!expressions_to_check.empty())
+                {
+                    TableFunctionColumnsReadCheck read_check{scope, table_function_node_typed.getAlias(), {}};
+                    for (const auto & column : structure_hint)
+                    {
+                        auto it = aliases.find(column.name);
+                        const auto * target = it == aliases.end() ? nullptr : it->second->as<IdentifierNode>();
+                        if (it == aliases.end() || (target && target->getIdentifier().getFullName() == column.name))
+                            read_check.covered_columns.insert(column.name);
+                    }
+                    use_columns_from_insert_query = !std::ranges::any_of(
+                        expressions_to_check, [&](const auto & node) { return read_check.mayRead(node); });
+                }
+
+                if (use_columns_from_insert_query && !structure_hint.empty())
                 {
                     removeMisboundDefaultsFromStructureHint(structure_hint, insertion_columns_by_hint_column, insert_columns);
                     table_function_ptr->setStructureHint(structure_hint);

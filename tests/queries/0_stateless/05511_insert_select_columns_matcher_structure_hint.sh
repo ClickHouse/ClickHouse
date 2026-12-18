@@ -164,6 +164,25 @@ SELECT * FROM t_05511_tag3;
 TRUNCATE TABLE t_05511_tag;
 TRUNCATE TABLE t_05511_tag3;
 
+SELECT 'alias chains and constant aliases inside expressions keep the structure of the insertion table';
+INSERT INTO t_05511_tag WITH 'tag' AS k, k AS kk SELECT s, kk FROM file('$STRING_FILE', CSVWithNames) SETTINGS prefer_column_name_to_alias = 0;
+INSERT INTO t_05511_tag WITH s AS ss SELECT s, ss FROM file('$STRING_FILE', CSVWithNames);
+INSERT INTO t_05511_tag WITH s AS ss SELECT ss, s FROM file('$STRING_FILE', CSVWithNames);
+INSERT INTO t_05511_tag WITH s AS n SELECT s, n FROM file('$STRING_FILE', CSVWithNames) SETTINGS prefer_column_name_to_alias = 1;
+INSERT INTO t_05511_tag WITH 'subquery' AS k SELECT s, (SELECT k) FROM file('$STRING_FILE', CSVWithNames) SETTINGS prefer_column_name_to_alias = 0;
+SELECT * FROM t_05511_tag ORDER BY c;
+TRUNCATE TABLE t_05511_tag;
+TRUNCATE TABLE t_05511_count;
+INSERT INTO t_05511_count WITH 1 AS k SELECT s, row_number() OVER (ORDER BY k) FROM file('$STRING_FILE', CSVWithNames) SETTINGS prefer_column_name_to_alias = 0;
+INSERT INTO t_05511_count WITH a -> a * 2 AS f, a -> f(a) AS g SELECT s, g(1) FROM file('$STRING_FILE', CSVWithNames);
+SELECT * FROM t_05511_count ORDER BY c;
+
+SELECT 'alias chain that reads another column';
+INSERT INTO t_05511 WITH coalesce(COLUMNS('y'), 0) AS k, k AS kk SELECT x, kk FROM file('$CSV_FILE', CSVWithNames);
+INSERT INTO t_05511 WITH y AS yy SELECT x, yy FROM file('$CSV_FILE', CSVWithNames);
+SELECT * FROM t_05511;
+TRUNCATE TABLE t_05511;
+
 SELECT 'scalar subquery keeps the structure of the insertion table';
 INSERT INTO t_05511_tag SELECT s, (SELECT 'tag') FROM file('$STRING_FILE', CSVWithNames);
 INSERT INTO t_05511_tag SELECT s, (SELECT toString(max(number)) FROM numbers(3)) FROM file('$STRING_FILE', CSVWithNames);
