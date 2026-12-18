@@ -1263,6 +1263,9 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
                 Block projection_input;
                 for (const auto & name : projection.required_columns)
                     ProjectionDescription::insertRequiredColumn(projection_input, block, name, metadata_snapshot->getColumns());
+                /// Preserve the row count so `calculateByQuery` checks missing inputs even when none of them are in the block.
+                if (projection_input.columns() == 0)
+                    projection_input.setRowsWithoutColumns(block.rows());
                 projection_block = projection.calculate(projection_input, 0, *metadata_snapshot, context, perm_ptr);
                 LOG_DEBUG(
                     log, "Spent {} ms calculating projection {} for the part {}", watch.elapsed() / 1000, projection.name, new_data_part->name);
