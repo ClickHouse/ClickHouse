@@ -38,6 +38,7 @@
 #include <Parsers/parseQuery.h>
 #include <Storages/IStorage.h>
 #include <Storages/StorageFactory.h>
+#include <Storages/TTLDescription.h>
 #include <Storages/StreamingSQLSecurity.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Common/FailPoint.h>
@@ -644,7 +645,11 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
             /// nothing, so settings that send the data elsewhere are authorized here, as for `CREATE`.
             /// An external engine replaced by `Null` sends nothing.
             if (restore_settings.create_table != RestoreTableCreationMode::kMustExist && !engine_replaced_to_null)
+            {
                 required_access.append_range(StorageFactory::instance().getExportAccess(create));
+                if (create.storage && create.storage->ttl_table)
+                    required_access.append_range(getTTLToTableAccess(*create.storage->ttl_table, create.getDatabase(), create.getTable()));
+            }
 
             /// Engines with creation grants are never replaced by `Null`.
             if (restore_settings.create_table != RestoreTableCreationMode::kMustExist)

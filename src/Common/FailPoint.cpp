@@ -467,6 +467,7 @@ namespace DB
     ONCE(parallel_replicas_insert_select_drop_active_replica) \
     ONCE(database_iceberg_gcs) \
     REGULAR(rmt_delay_execute_drop_range) \
+    ONCE(rmt_move_partition_to_table_throw_before_drop_range) \
     REGULAR(rmt_delay_commit_part) \
     ONCE(local_object_storage_network_error_during_remove) \
     REGULAR(local_object_storage_network_error_during_every_remove) \

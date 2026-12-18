@@ -38,6 +38,7 @@
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSubquery.h>
 #include <Parsers/ASTTTLElement.h>
+#include <Parsers/parseDatabaseAndTableName.h>
 #include <Parsers/ASTWindowDefinition.h>
 #include <Parsers/ASTColumnsMatcher.h>
 #include <Parsers/ASTExplainQuery.h>
@@ -3203,6 +3204,7 @@ bool ParserTTLElement::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 {
     ParserKeyword s_to_disk(Keyword::TO_DISK);
     ParserKeyword s_to_volume(Keyword::TO_VOLUME);
+    ParserKeyword s_to_table(Keyword::TO_TABLE);
     ParserKeyword s_if_exists(Keyword::IF_EXISTS);
     ParserKeyword s_delete(Keyword::DELETE);
     ParserKeyword s_where(Keyword::WHERE);
@@ -3249,6 +3251,11 @@ bool ParserTTLElement::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
         mode = TTLMode::MOVE;
         destination_type = DataDestinationType::VOLUME;
     }
+    else if (s_to_table.ignore(pos, expected))
+    {
+        mode = TTLMode::MOVE;
+        destination_type = DataDestinationType::TABLE;
+    }
     else if (s_group_by.ignore(pos, expected))
     {
         mode = TTLMode::GROUP_BY;
@@ -3269,8 +3276,14 @@ bool ParserTTLElement::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     ASTPtr recompression_codec;
     ASTPtr group_by_assignments;
     bool if_exists = false;
+    String destination_database;
 
-    if (mode == TTLMode::MOVE)
+    if (destination_type == DataDestinationType::TABLE)
+    {
+        if (!parseDatabaseAndTableName(pos, expected, destination_database, destination_name))
+            return false;
+    }
+    else if (mode == TTLMode::MOVE)
     {
         if (s_if_exists.ignore(pos, expected))
             if_exists = true;
@@ -3310,6 +3323,7 @@ bool ParserTTLElement::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     }
 
     auto ttl_element = make_intrusive<ASTTTLElement>(mode, destination_type, destination_name, if_exists);
+    ttl_element->destination_database = std::move(destination_database);
     ttl_element->setTTL(std::move(ttl_expr));
     if (where_expr)
         ttl_element->setWhere(std::move(where_expr));

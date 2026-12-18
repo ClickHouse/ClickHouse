@@ -451,6 +451,13 @@ private:
       */
     std::atomic<bool> is_leader {false};
 
+    /// <zookeeper_path>/ttl_to_table_executor: one replica at a time runs the `TTL ... TO TABLE` rule,
+    /// see `canMovePartitionsToTableByTTL`. The holder refers to the ZooKeeper session, which is kept with it.
+    std::mutex ttl_to_table_executor_mutex;
+    zkutil::ZooKeeperPtr ttl_to_table_executor_zookeeper TSA_GUARDED_BY(ttl_to_table_executor_mutex);
+    zkutil::EphemeralNodeHolderPtr ttl_to_table_executor_node TSA_GUARDED_BY(ttl_to_table_executor_mutex);
+    void releaseTTLToTableExecutor();
+
     InterserverIOEndpointPtr data_parts_exchange_endpoint;
 
     MergeTreeDataWriter writer;
@@ -927,6 +934,11 @@ private:
         bool deduplicate_part);
     void replacePartitionFrom(const StoragePtr & source_table, const ASTPtr & partition, bool replace, ContextPtr query_context) override;
     void movePartitionToTable(const StoragePtr & dest_table, const ASTPtr & partition, ContextPtr query_context) override;
+    bool supportsTTLToTable() const override { return true; }
+    bool canMovePartitionsToTableByTTL(const TTLDescription & rule) override;
+    bool isPartitionReadyForTTLToTable(const DataPartsVector & parts) const override;
+    void movePartitionToTableByTTL(const StoragePtr & dest_table, const ASTPtr & partition, ContextPtr query_context, TTLMoveToTable & ttl_move) override;
+    void movePartitionToTableImpl(const StoragePtr & dest_table, const ASTPtr & partition, ContextPtr query_context, TTLMoveToTable * ttl_move);
     void movePartitionToShard(const ASTPtr & partition, bool move_part, const String & to, ContextPtr query_context) override;
     CancellationCode killPartMoveToShard(const UUID & task_uuid) override;
     void fetchPartition(

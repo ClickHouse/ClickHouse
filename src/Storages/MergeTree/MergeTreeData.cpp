@@ -302,6 +302,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool allow_drop_detached;
+    extern const SettingsBool enable_ttl_to_table;
     extern const SettingsBool enable_full_text_index;
     extern const SettingsBool allow_non_metadata_alters;
     extern const SettingsBool allow_suspicious_indexes;
@@ -2467,6 +2468,9 @@ void MergeTreeData::checkTTLExpressions(const StorageInMemoryMetadata & new_meta
     {
         for (const auto & move_ttl : new_table_ttl.move_ttl)
         {
+            if (move_ttl.destination_type == DataDestinationType::TABLE)
+                continue;
+
             if (!move_ttl.if_exists && !getDestinationForMoveTTL(move_ttl))
             {
                 if (move_ttl.destination_type == DataDestinationType::DISK)
@@ -8354,6 +8358,13 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
 
     /// The TTL is analyzed while the table is loaded, when the table itself cannot be read yet.
     const bool modifies_ttl = std::ranges::any_of(commands, [](const AlterCommand & command) { return command.type == AlterCommand::MODIFY_TTL; });
+    if (!is_secondary_replay && modifies_ttl)
+    {
+        if (new_metadata.table_ttl.getTTLToTable() && !supportsTTLToTable())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "TTL TO TABLE is not supported by storage {}", getName());
+        checkTTLToTableDefinition(new_metadata.table_ttl, getStorageID(), new_metadata.hasUniqueKey(), local_context);
+    }
+
     if (!is_secondary_replay && modifies_ttl && new_metadata.table_ttl.definition_ast)
     {
         const auto global_context = local_context->getGlobalContext();
@@ -14138,7 +14149,9 @@ ReservationPtr MergeTreeData::tryReserveSpacePreferringTTLRules(
     expected_size = std::max(RESERVATION_MIN_ESTIMATION_SIZE, expected_size);
     ReservationPtr reservation;
 
-    auto move_ttl_entry = selectTTLDescriptionForTTLInfos(metadata_snapshot->getMoveTTLs(), ttl_infos.moves_ttl, time_of_move, true);
+    auto move_ttl_entry = selectTTLDescriptionForTTLInfos(
+        metadata_snapshot->getMoveTTLs(), ttl_infos.moves_ttl, time_of_move, true,
+        [](const TTLDescription & ttl) { return ttl.destination_type != DataDestinationType::TABLE; });
 
     if (move_ttl_entry)
     {
@@ -16054,7 +16067,7 @@ bool MergeTreeData::scheduleDataMovingJob(BackgroundJobsAssignee & assignee)
 
     auto moving_tagger = selectPartsForMove();
     if (moving_tagger->parts_to_move.empty())
-        return false;
+        return scheduleMovePartitionToTableByTTL(assignee);
 
     assignee.scheduleMoveTask(std::make_shared<ExecutableLambdaAdapter>(
         [this, moving_tagger] () mutable
@@ -16066,8 +16079,183 @@ bool MergeTreeData::scheduleDataMovingJob(BackgroundJobsAssignee & assignee)
     return true;
 }
 
+bool MergeTreeData::scheduleMovePartitionToTableByTTL(BackgroundJobsAssignee & assignee)
+{
+    if (!supportsTTLToTable() || ttl_move_to_table_scheduled.load())
+        return false;
+
+    auto metadata_snapshot = getInMemoryMetadataPtr(getContext(), false);
+    const auto * rule = metadata_snapshot->table_ttl.getTTLToTable();
+
+    /// A partition is moved as a whole, so all its parts must be loaded, as for `MOVE PARTITION`.
+    if (!rule || !outdated_data_parts_loading_finished.load())
+        return false;
+
+    try
+    {
+        if (!canMovePartitionsToTableByTTL(*rule))
+            return false;
+    }
+    catch (...)
+    {
+        tryLogCurrentException(log, "Cannot check whether partitions can be moved by TTL TO TABLE");
+        return false;
+    }
+
+    {
+        std::lock_guard lock(ttl_move_to_table_mutex);
+        if (std::chrono::steady_clock::now() < ttl_move_to_table_retry_after)
+            return false;
+    }
+
+    const time_t now = time(nullptr);
+    const auto parts = getDataPartsVectorForInternalUsage();
+    String due_partition_id;
+
+    /// The parts are sorted by partition.
+    for (auto begin = parts.begin(); begin != parts.end() && due_partition_id.empty();)
+    {
+        const String partition_id = (*begin)->info.getPartitionId();
+        auto end = std::find_if(begin, parts.end(), [&](const auto & part) { return part->info.getPartitionId() != partition_id; });
+        const DataPartsVector partition_parts(begin, end);
+        begin = end;
+
+        if (!areAllRowsExpiredForTTLToTable(partition_parts, *metadata_snapshot, now))
+            continue;
+
+        {
+            std::lock_guard lock(ttl_move_to_table_mutex);
+            if (ttl_move_to_table_blocked_partitions.contains(partition_id))
+                continue;
+        }
+
+        /// `MOVE PARTITION` refuses a partition with patch parts.
+        if (isPartitionReadyForTTLToTable(partition_parts) && getPatchPartsVectorForPartition(partition_id).empty())
+            due_partition_id = partition_id;
+    }
+
+    if (due_partition_id.empty())
+        return false;
+
+    ttl_move_to_table_scheduled = true;
+    /// Owned by the task, so that it is reset when the task has run or is dropped.
+    auto scheduled_guard = std::make_shared<scope_guard>([this] { ttl_move_to_table_scheduled = false; });
+
+    return assignee.scheduleMoveTask(std::make_shared<ExecutableLambdaAdapter>(
+        [this, partition_id = due_partition_id, destination = StorageID(rule->destination_database, rule->destination_name),
+         reset_scheduled = std::move(scheduled_guard)]
+        {
+            return moveExpiredPartitionToTable(partition_id, destination);
+        }, moves_assignee_trigger, getStorageID()));
+}
+
+bool MergeTreeData::moveExpiredPartitionToTable(const String & partition_id, const StorageID & destination)
+{
+    TTLMoveToTable ttl_move;
+    try
+    {
+        if (destination.database_name.empty())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The destination table {} of the TTL TO TABLE rule has no database", destination.getNameForLogs());
+
+        auto context = Context::createCopy(getContext());
+        auto dest_table = resolveStorageProxyLoading(DatabaseCatalog::instance().getTable(destination, context));
+        if (dest_table->getStorageID() == getStorageID())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The destination of the TTL TO TABLE rule is the table {} itself", getStorageID().getNameForLogs());
+
+        if (auto dest_data = castStorage<MergeTreeData>(dest_table, DeferredTable::Load))
+            dest_data->waitForOutdatedPartsToBeLoaded();
+        waitForOutdatedPartsToBeLoaded();
+
+        auto partition = make_intrusive<ASTPartition>();
+        partition->setPartitionID(make_intrusive<ASTLiteral>(partition_id));
+        movePartitionToTableByTTL(dest_table, partition, context, ttl_move);
+
+        if (ttl_move.moved)
+        {
+            {
+                std::lock_guard lock(ttl_move_to_table_mutex);
+                ttl_move_to_table_failures = 0;
+            }
+            LOG_INFO(log, "Moved partition {} to table {} by TTL", partition_id, destination.getNameForLogs());
+        }
+        return ttl_move.moved;
+    }
+    catch (...)
+    {
+        {
+            /// 1, 2, 4, ... seconds, at most 10 minutes.
+            std::lock_guard lock(ttl_move_to_table_mutex);
+            const auto backoff = std::chrono::seconds(std::min<size_t>(600, size_t{1} << std::min<size_t>(ttl_move_to_table_failures, 10)));
+            ++ttl_move_to_table_failures;
+            ttl_move_to_table_retry_after = std::chrono::steady_clock::now() + backoff;
+            if (ttl_move.destination_touched)
+                ttl_move_to_table_blocked_partitions.insert(partition_id);
+        }
+
+        if (ttl_move.destination_touched)
+        {
+            const auto table_name = getStorageID().getFullTableName();
+            LOG_ERROR(log,
+                "The move of partition {} to table {} by TTL failed after the destination got its rows, so the rows can be in both tables. "
+                "The rule does not move this partition again until the table is loaded again. If {} has the rows, drop them here with "
+                "`ALTER TABLE {} DROP PARTITION ID '{}'`, else move them with `ALTER TABLE {} MOVE PARTITION ID '{}' TO TABLE {}`",
+                partition_id, destination.getNameForLogs(), destination.getNameForLogs(),
+                table_name, partition_id, table_name, partition_id, destination.getFullTableName());
+        }
+
+        tryLogCurrentException(log, fmt::format("Cannot move partition {} to table {} by TTL", partition_id, destination.getNameForLogs()));
+        return false;
+    }
+}
+
+bool MergeTreeData::isTTLToTableDestination(const StorageInMemoryMetadata & metadata, const StorageID & dest_table)
+{
+    const auto * rule = metadata.table_ttl.getTTLToTable();
+    return rule && rule->destination_database == dest_table.database_name && rule->destination_name == dest_table.table_name;
+}
+
+bool MergeTreeData::areAllRowsExpiredForTTLToTable(const DataPartsVector & parts, const StorageInMemoryMetadata & metadata, time_t now)
+{
+    const auto is_table = [](const TTLDescription & ttl) { return ttl.destination_type == DataDestinationType::TABLE; };
+    bool has_rows = false;
+    for (const auto & part : parts)
+    {
+        if (part->isEmpty())
+            continue;
+        if (!selectTTLDescriptionForTTLInfos(metadata.getMoveTTLs(), part->ttl_infos.moves_ttl, now, /*use_max=*/ true, is_table))
+            return false;
+        has_rows = true;
+    }
+    return has_rows;
+}
+
+void MergeTreeData::checkTTLToTableDefinition(
+    const TTLTableDescription & table_ttl, const StorageID & table_id, bool has_unique_key, const ContextPtr & query_context)
+{
+    const auto * rule = table_ttl.getTTLToTable();
+    if (!rule)
+        return;
+
+    if (!query_context->getSettingsRef()[Setting::enable_ttl_to_table])
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+            "TTL TO TABLE is an experimental feature. Set the setting `enable_ttl_to_table = 1` to enable it");
+
+    if (has_unique_key)
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "TTL TO TABLE is not supported for a table with UNIQUE KEY");
+
+    const String & database = rule->destination_database.empty() ? table_id.database_name : rule->destination_database;
+    if (database == table_id.database_name && rule->destination_name == table_id.table_name)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "The destination of the TTL TO TABLE rule of table {} is the table itself", table_id.getNameForLogs());
+}
+
 bool MergeTreeData::areBackgroundMovesNeeded() const
 {
+    /// The moves job runs the `TTL ... TO TABLE` rule too.
+    auto metadata_snapshot = getInMemoryMetadataPtr(getContext(), false);
+    if (metadata_snapshot->table_ttl.getTTLToTable())
+        return true;
+
     auto policy = getStoragePolicy();
 
     if (policy->getVolumes().size() > 1)

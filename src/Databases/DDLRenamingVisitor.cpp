@@ -13,6 +13,7 @@
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTRefreshStrategy.h>
+#include <Parsers/ASTTTLElement.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Poco/Net/NetException.h>
@@ -102,6 +103,21 @@ namespace
                     if (new_target_name != target_name)
                         table_id = StorageID{new_target_name.database, new_target_name.table};
                 }
+            }
+        }
+
+        /// The destinations of `TTL ... TO TABLE`.
+        if (create.storage && create.storage->ttl_table)
+        {
+            for (const auto & child : create.storage->ttl_table->children)
+            {
+                auto * element = child->as<ASTTTLElement>();
+                if (!element || element->destination_type != DataDestinationType::TABLE || element->destination_database.empty())
+                    continue;
+
+                auto new_name = data.renaming_map.getNewTableName(QualifiedTableName{element->destination_database, element->destination_name});
+                element->destination_database = new_name.database;
+                element->destination_name = new_name.table;
             }
         }
     }

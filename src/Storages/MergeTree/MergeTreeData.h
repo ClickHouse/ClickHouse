@@ -1280,6 +1280,10 @@ public:
     /// Only for a definition written now: an existing table with such a column must still load and replicate.
     static void checkLossyCodecOnLowCardinality(const ColumnsDescription & columns);
 
+    /// Throws if the `TO TABLE` rule of a TTL defined now for `table_id` is not allowed.
+    static void checkTTLToTableDefinition(
+        const TTLTableDescription & table_ttl, const StorageID & table_id, bool has_unique_key, const ContextPtr & query_context);
+
     static void checkVectorSimilarityIndexIsAllowed(const MergingParams & merging_params, const MergeTreeSettings & settings);
 
     /// Throw exception if command is some kind of DROP command (drop column, drop index, etc) or rename command
@@ -1785,6 +1789,21 @@ public:
     /// Schedules job to move parts between disks/volumes and so on.
     bool scheduleDataMovingJob(BackgroundJobsAssignee & assignee) override;
     bool areBackgroundMovesNeeded() const;
+
+private:
+    /// Schedules the move of one partition whose rows have all expired for the `TTL ... TO TABLE` rule.
+    bool scheduleMovePartitionToTableByTTL(BackgroundJobsAssignee & assignee);
+    bool moveExpiredPartitionToTable(const String & partition_id, const StorageID & destination);
+
+    std::atomic<bool> ttl_move_to_table_scheduled = false;
+    std::mutex ttl_move_to_table_mutex;
+    /// The partitions that the rule does not move again, because a move of them failed after the destination got their rows.
+    std::unordered_set<String> ttl_move_to_table_blocked_partitions TSA_GUARDED_BY(ttl_move_to_table_mutex);
+    /// The moves assignee retries a scheduled task at once, so failed moves are retried with a backoff of their own.
+    size_t ttl_move_to_table_failures TSA_GUARDED_BY(ttl_move_to_table_mutex) = 0;
+    std::chrono::steady_clock::time_point ttl_move_to_table_retry_after TSA_GUARDED_BY(ttl_move_to_table_mutex);
+
+public:
 
     /// Schedules continuation jobs for in-fly streaming queries.
     bool scheduleStreamingJob(BackgroundJobsAssignee & assignee) override;
@@ -2615,6 +2634,33 @@ private:
     /// mutation, `TRUNCATE` or partition command that slipped through would have written to a table
     /// that is durably read-only.
     virtual bool isReadonlyCommitInFlight() const { return false; }
+
+protected:
+    /// A partition move of the `TTL ... TO TABLE` rule, see `scheduleMovePartitionToTableByTTL`.
+    struct TTLMoveToTable
+    {
+        /// Set while the destination may have the rows of the partition that the source still has.
+        bool destination_touched = false;
+        bool moved = false;
+    };
+
+    /// The engines that run the `TTL ... TO TABLE` rule override these.
+    virtual bool supportsTTLToTable() const { return false; }
+    /// Whether the rule may move partitions of this table now.
+    virtual bool canMovePartitionsToTableByTTL(const TTLDescription & /*rule*/) { return true; }
+    /// Whether no pending operation is going to change these active parts of a partition.
+    virtual bool isPartitionReadyForTTLToTable(const DataPartsVector & /*parts*/) const { return true; }
+    /// `movePartitionToTable`, which does nothing if the rule no longer moves into `dest_table`
+    /// or not all rows of the partition have expired.
+    virtual void movePartitionToTableByTTL(
+        const StoragePtr & /*dest_table*/, const ASTPtr & /*partition*/, ContextPtr /*context*/, TTLMoveToTable & /*ttl_move*/) {}
+
+    /// Whether `metadata` has a `TO TABLE` rule that moves into `dest_table`.
+    static bool isTTLToTableDestination(const StorageInMemoryMetadata & metadata, const StorageID & dest_table);
+    /// Whether the non-empty parts of `parts` have rows and all of them have expired for the `TO TABLE` rule of `metadata`.
+    static bool areAllRowsExpiredForTTLToTable(const DataPartsVector & parts, const StorageInMemoryMetadata & metadata, time_t now);
+
+private:
 
     /// Re-arm period of an asynchronous part loader that woke up while the workers are disabled.
     static constexpr size_t DISABLED_PARTS_LOADING_RETRY_MS = 1000;

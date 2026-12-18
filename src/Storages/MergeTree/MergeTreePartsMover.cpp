@@ -143,7 +143,10 @@ bool MergeTreePartsMover::selectPartsForMove(
 
     auto metadata_snapshot = data->getInMemoryMetadataPtr(data->getContext(), false);
 
-    if (need_to_move.empty() && !metadata_snapshot->hasAnyMoveTTL())
+    /// A `TO TABLE` rule moves whole partitions to another table, see `MergeTreeData::scheduleMovePartitionToTableByTTL`.
+    const auto is_disk_or_volume = [](const TTLDescription & ttl) { return ttl.destination_type != DataDestinationType::TABLE; };
+
+    if (need_to_move.empty() && std::ranges::none_of(metadata_snapshot->getMoveTTLs(), is_disk_or_volume))
         return false;
 
     for (const auto & part : data_parts)
@@ -153,7 +156,7 @@ bool MergeTreePartsMover::selectPartsForMove(
         if (!can_move(part, &reason))
             continue;
 
-        auto ttl_entry = selectTTLDescriptionForTTLInfos(metadata_snapshot->getMoveTTLs(), part->ttl_infos.moves_ttl, time_of_move, true);
+        auto ttl_entry = selectTTLDescriptionForTTLInfos(metadata_snapshot->getMoveTTLs(), part->ttl_infos.moves_ttl, time_of_move, true, is_disk_or_volume);
 
         auto to_insert = need_to_move.end();
         auto part_disk_name = part->getDataPartStorage().getDiskName();

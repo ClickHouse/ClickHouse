@@ -25,6 +25,7 @@
 #include <Interpreters/addTypeConversionToAST.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTTTLElement.h>
+#include <Access/Common/AccessRightsElement.h>
 #include <Storages/extractKeyExpressionList.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTAssignment.h>
@@ -1264,6 +1265,7 @@ TTLDescription::TTLDescription(const TTLDescription & other)
     , columns_named_like_expressions(other.columns_named_like_expressions)
     , destination_type(other.destination_type)
     , destination_name(other.destination_name)
+    , destination_database(other.destination_database)
     , if_exists(other.if_exists)
     , recompression_codec(other.recompression_codec)
 {
@@ -1298,6 +1300,7 @@ TTLDescription & TTLDescription::operator=(const TTLDescription & other)
     columns_named_like_expressions = other.columns_named_like_expressions;
     destination_type = other.destination_type;
     destination_name = other.destination_name;
+    destination_database = other.destination_database;
     if_exists = other.if_exists;
 
     if (other.recompression_codec)
@@ -1599,6 +1602,7 @@ TTLDescription TTLDescription::getTTLFromAST(
         result.mode = ttl_element->mode;
         result.destination_type = ttl_element->destination_type;
         result.destination_name = ttl_element->destination_name;
+        result.destination_database = ttl_element->destination_database;
         result.if_exists = ttl_element->if_exists;
 
         if (ttl_element->mode == TTLMode::DELETE)
@@ -1840,6 +1844,9 @@ TTLTableDescription TTLTableDescription::getTTLForTableFromAST(
         }
         else
         {
+            if (ttl.destination_type == DataDestinationType::TABLE && result.getTTLToTable())
+                throw Exception(ErrorCodes::BAD_TTL_EXPRESSION, "More than one TTL TO TABLE rule is not allowed");
+
             result.move_ttl.emplace_back(std::move(ttl));
         }
     }
@@ -1865,6 +1872,54 @@ TTLTableDescription TTLTableDescription::parse(
     FunctionNameNormalizer::visit(ast.get());
 
     return getTTLForTableFromAST(ast, columns, context, primary_key, validation_mode);
+}
+
+const TTLDescription * TTLTableDescription::getTTLToTable() const
+{
+    for (const auto & ttl : move_ttl)
+        if (ttl.destination_type == DataDestinationType::TABLE)
+            return &ttl;
+    return nullptr;
+}
+
+namespace
+{
+
+template <typename Element, typename Func>
+void forEachTTLToTable(Element & ttl_list, Func && func)
+{
+    for (const auto & child : ttl_list.children)
+        if (auto * element = child->template as<ASTTTLElement>(); element && element->destination_type == DataDestinationType::TABLE)
+            func(*element);
+}
+
+}
+
+bool hasTTLToTable(const IAST & ttl_list)
+{
+    bool found = false;
+    forEachTTLToTable(ttl_list, [&](const ASTTTLElement &) { found = true; });
+    return found;
+}
+
+void qualifyTTLToTableDestinations(IAST & ttl_list, const String & database)
+{
+    forEachTTLToTable(ttl_list, [&](ASTTTLElement & element)
+    {
+        if (element.destination_database.empty())
+            element.destination_database = database;
+    });
+}
+
+AccessRightsElements getTTLToTableAccess(const IAST & ttl_list, const String & database, const String & table)
+{
+    AccessRightsElements access;
+    forEachTTLToTable(ttl_list, [&](const ASTTTLElement & element)
+    {
+        access.emplace_back(AccessType::ALTER_MOVE_PARTITION, database, table);
+        access.emplace_back(AccessType::INSERT, element.destination_database, element.destination_name);
+    });
+    return access;
 }
 
 }

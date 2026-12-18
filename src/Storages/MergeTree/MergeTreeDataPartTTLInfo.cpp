@@ -448,12 +448,20 @@ namespace
     }
 }
 
-std::optional<TTLDescription> selectTTLDescriptionForTTLInfos(const TTLDescriptions & descriptions, const TTLInfoMap & ttl_info_map, time_t current_time, bool use_max)
+std::optional<TTLDescription> selectTTLDescriptionForTTLInfos(
+    const TTLDescriptions & descriptions,
+    const TTLInfoMap & ttl_info_map,
+    time_t current_time,
+    bool use_max,
+    const std::function<bool(const TTLDescription &)> & filter)
 {
     time_t best_ttl_time = 0;
     TTLDescriptions::const_iterator best_entry_it;
     for (auto ttl_entry_it = descriptions.begin(); ttl_entry_it != descriptions.end(); ++ttl_entry_it)
     {
+        if (filter && !filter(*ttl_entry_it))
+            continue;
+
         auto ttl_info_it = ttl_info_map.find(ttl_entry_it->result_column);
 
         if (ttl_info_it == ttl_info_map.end())

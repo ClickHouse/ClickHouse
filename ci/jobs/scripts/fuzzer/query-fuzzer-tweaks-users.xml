@@ -124,6 +124,7 @@
             <enable_time_series_table>1</enable_time_series_table>
             <enable_time_time64_type>1</enable_time_time64_type>
             <enable_trino_dialect>1</enable_trino_dialect>
+            <enable_ttl_to_table>1</enable_ttl_to_table>
             <enable_unique_key>1</enable_unique_key>
             <enable_wallaby_codec>1</enable_wallaby_codec>
             <enable_xgboost>1</enable_xgboost>

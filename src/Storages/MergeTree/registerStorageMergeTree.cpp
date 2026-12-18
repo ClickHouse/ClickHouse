@@ -149,7 +149,7 @@ ORDER BY expr
 [PARTITION BY expr]
 [PRIMARY KEY expr]
 [SAMPLE BY expr]
-[TTL expr [DELETE|TO DISK 'xxx'|TO VOLUME 'xxx'], ...]
+[TTL expr [DELETE|TO DISK 'xxx'|TO VOLUME 'xxx'|TO TABLE [db.]table], ...]
 [SETTINGS name=value, ...]
 [COMMENT 'comment']
 
@@ -1069,6 +1069,10 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         {
             metadata.table_ttl = TTLTableDescription::getTTLForTableFromAST(
                 args.storage_def->ttl_table->ptr(), metadata.columns, args.getLocalContext(), metadata.primary_key, ttl_validation_mode);
+
+            if (is_fresh_definition && !is_ddl_replay && !is_stored_definition)
+                MergeTreeData::checkTTLToTableDefinition(
+                    metadata.table_ttl, args.table_id, metadata.hasUniqueKey(), args.getLocalContext());
         }
 
         /// We use the local (query) context here so that user-level settings profiles can control
@@ -1519,7 +1523,7 @@ ORDER BY expr
 [PRIMARY KEY expr]
 [SAMPLE BY expr]
 [TTL expr
-    [DELETE|TO DISK 'xxx'|TO VOLUME 'xxx' [, ...] ]
+    [DELETE|TO DISK 'xxx'|TO VOLUME 'xxx'|TO TABLE [db.]table [, ...] ]
     [WHERE conditions]
     [GROUP BY key_expr [SET v1 = aggr_func(v1) [, v2 = aggr_func(v2) ...]] ] ]
 [SETTINGS name = value, ...]
@@ -2242,7 +2246,7 @@ Table can have an expression for removal of expired rows, and multiple expressio
 
 ```sql
 TTL expr
-    [DELETE|RECOMPRESS codec_name1|TO DISK 'xxx'|TO VOLUME 'xxx'][, DELETE|RECOMPRESS codec_name2|TO DISK 'aaa'|TO VOLUME 'bbb'] ...
+    [DELETE|RECOMPRESS codec_name1|TO DISK 'xxx'|TO VOLUME 'xxx'|TO TABLE [db.]table][, DELETE|RECOMPRESS codec_name2|TO DISK 'aaa'|TO VOLUME 'bbb'] ...
     [WHERE conditions]
     [GROUP BY key_expr [SET v1 = aggr_func(v1) [, v2 = aggr_func(v2) ...]] ]
 ```
@@ -2253,6 +2257,7 @@ Type of TTL rule may follow each TTL expression. It affects an action which is t
 - `RECOMPRESS codec_name` - recompress data part with the `codec_name`;
 - `TO DISK 'aaa'` - move part to the disk `aaa`;
 - `TO VOLUME 'bbb'` - move part to the disk `bbb`;
+- `TO TABLE [db.]table` - move the partitions whose rows have all expired to another table, see [Moving expired partitions to another table](#mergetree-ttl-to-table);
 - `GROUP BY` - aggregate expired rows.
 
 `DELETE` action can be used together with `WHERE` clause to delete only some of the expired rows based on a filtering condition:
@@ -2333,6 +2338,62 @@ ENGINE = MergeTree
 ORDER BY (k1, k2)
 TTL d + INTERVAL 1 MONTH GROUP BY k1, k2 SET x = max(x), y = min(y);
 ```
+
+### Moving expired partitions to another table {#mergetree-ttl-to-table}
+
+Since version 27.1, the `TO TABLE [db.]table` rule moves old partitions to another table, for example to an archive table that ordinary queries do not read.
+It is an experimental feature: enable the setting [enable_ttl_to_table](/reference/settings/session-settings/enable#enable_ttl_to_table) to define the rule.
+An existing table keeps moving its partitions when the setting is disabled.
+
+The rule acts like a scheduled [ALTER TABLE ... MOVE PARTITION ... TO TABLE](/reference/statements/alter/partition#move-partition-to-table):
+
+- It moves whole partitions. A partition is moved when all rows of all its parts have expired for the rule.
+- The destination must meet the requirements of `MOVE PARTITION ... TO TABLE`. It has the same structure and a compatible storage policy, and its partition key is the same or coarser. A `MergeTree` table moves to a `MergeTree` table, a `ReplicatedMergeTree` table to a `ReplicatedMergeTree` table.
+- The background moves run the rule, so `SYSTEM STOP MOVES` pauses it.
+- A move that fails before the destination got the rows, for example because the destination does not exist, leaves the rows in the source. The move is retried later.
+- The move is not atomic for a query that reads both tables. While a partition is moved, such a query can see its rows twice or not at all.
+
+Other things to know:
+
+- A table can have one `TO TABLE` rule. Chain tables with a rule of the destination. Do not create cycles.
+- An unqualified table name is bound to the current database when the rule is defined.
+- Defining the rule needs the grants of `MOVE PARTITION ... TO TABLE`: `ALTER MOVE PARTITION` on the table and `INSERT` on the destination.
+- The rule does not wait for the other TTL rules of the table. A part whose expired rows are not deleted or aggregated yet is moved as it is. Give such rules time before the `TO TABLE` rule, or define them on the destination.
+- The moved parts keep the TTL information computed in the source. The TTL rules of the destination apply to them after a merge in the destination, or after `ALTER TABLE ... MATERIALIZE TTL`.
+- Rows inserted later into a moved partition are moved when they expire.
+
+If a move fails after the destination got the rows, the rows can be in both tables.
+The rule then logs an error and does not move that partition again until the table is loaded again, for example after a server restart.
+Check the destination. If it has the rows, drop the partition from the source with `ALTER TABLE ... DROP PARTITION ID '...'`.
+Otherwise, move it with `ALTER TABLE ... MOVE PARTITION ID '...' TO TABLE ...`.
+A crash in the middle of a move can also leave the rows in both tables.
+
+For `ReplicatedMergeTree`, one replica at a time runs the rule: the replica that holds the `ttl_to_table_executor` node in Keeper.
+`SYSTEM STOP MOVES` on that replica pauses the rule for the table.
+All replicas must run a version that supports the rule before it is defined.
+A row inserted into a partition while the partition is moved can be lost, as for `MOVE PARTITION`, see [#135880](https://github.com/ClickHouse/ClickHouse/issues/135880).
+
+**Example**
+
+```sql
+SET enable_ttl_to_table = 1;
+
+CREATE TABLE events_archive (d Date, x UInt64)
+ENGINE = MergeTree
+PARTITION BY toYYYYMM(d)
+ORDER BY x;
+
+CREATE TABLE events (d Date, x UInt64)
+ENGINE = MergeTree
+PARTITION BY d
+ORDER BY x
+TTL d + INTERVAL 15 DAY TO TABLE events_archive;
+
+-- Reads both tables.
+CREATE TABLE events_all (d Date, x UInt64) ENGINE = Merge(currentDatabase(), '^events(_archive)?$');
+```
+
+The partitions of `events` older than 15 days are moved to `events_archive`, one month of `events_archive` for many days of `events`.
 
 ### Removing expired data {#mergetree-removing-expired-data}
 

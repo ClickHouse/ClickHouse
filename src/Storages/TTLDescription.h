@@ -13,6 +13,7 @@ namespace DB
 
 class ExpressionActions;
 using ExpressionActionsPtr = std::shared_ptr<ExpressionActions>;
+class AccessRightsElements;
 
 /// Assignment expression in TTL with GROUP BY
 struct TTLAggregateDescription
@@ -139,8 +140,11 @@ struct TTLDescription
     /// For example DISK or VOLUME
     DataDestinationType destination_type{};
 
-    /// Name of destination disk or volume
+    /// Name of destination disk, volume or table
     String destination_name;
+
+    /// Database of the destination table of `TO TABLE`
+    String destination_database;
 
     /// If true, do nothing if DISK or VOLUME doesn't exist .
     /// Only valid for table MOVE TTLs.
@@ -210,6 +214,20 @@ struct TTLTableDescription
         ContextPtr context,
         const KeyDescription & primary_key,
         TTLValidationMode validation_mode);
+
+    /// The `TO TABLE` rule, nullptr if there is none. A table has at most one.
+    const TTLDescription * getTTLToTable() const;
 };
+
+/// Whether a list of TTL elements has a `TO TABLE` rule.
+bool hasTTLToTable(const IAST & ttl_list);
+
+/// Qualifies the destination of each `TO TABLE` rule of a list of TTL elements that has no database, so that
+/// the definition writes into the table it named when it was defined, whatever the current database is later.
+void qualifyTTLToTableDestinations(IAST & ttl_list, const String & database);
+
+/// The grants to define the `TO TABLE` rules of a list of TTL elements on `database.table`: those of
+/// `ALTER TABLE ... MOVE PARTITION ... TO TABLE`. An empty database is the current one.
+AccessRightsElements getTTLToTableAccess(const IAST & ttl_list, const String & database, const String & table);
 
 }

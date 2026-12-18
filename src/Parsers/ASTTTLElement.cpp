@@ -101,11 +101,13 @@ void ASTTTLElement::forEachPointerToChild(std::function<void(IAST **, boost::int
 
 void ASTTTLElement::updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const
 {
-    static_assert(sizeof(void *) != 8 || sizeof(*this) == 120, "If members were added to ASTTTLElement, hash them here unless they are purely cosmetic.");
+    static_assert(sizeof(void *) != 8 || sizeof(*this) == 144, "If members were added to ASTTTLElement, hash them here unless they are purely cosmetic.");
     hash_state.update(mode);
     hash_state.update(destination_type);
     hash_state.update(destination_name.size());
     hash_state.update(destination_name);
+    hash_state.update(destination_database.size());
+    hash_state.update(destination_database);
     hash_state.update(if_exists);
 
     /// The keys and the assignments of `GROUP BY` and the codec of `RECOMPRESS` are children and
@@ -125,6 +127,9 @@ void ASTTTLElement::writeJSON(WriteBuffer & out) const
 
     if (!destination_name.empty())
         w.writeString("destination_name", destination_name);
+
+    if (!destination_database.empty())
+        w.writeString("destination_database", destination_database);
 
     w.writeBool("if_exists", if_exists);
     w.writeChild("ttl_expr", ttl());
@@ -162,6 +167,7 @@ void ASTTTLElement::readJSON(const Poco::JSON::Object & json)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown 'destination_type' value in JSON AST for TTLElement: '{}'", dest_type_str);
 
     destination_name = r.getString("destination_name");
+    destination_database = r.getString("destination_database");
     if_exists = r.getBool("if_exists");
 
     auto ttl_child = r.readExpressionChild("ttl_expr");
@@ -222,22 +228,30 @@ void ASTTTLElement::readJSON(const Poco::JSON::Object & json)
     if (mode != TTLMode::RECOMPRESS && recompression_codec)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "'recompression_codec' is only valid for TTL RECOMPRESS during AST JSON deserialization");
 
-    /// Only `TTL ... TO DISK/VOLUME '<name>'` (mode `MOVE`) carries a destination. `ParserTTLElement`
-    /// produces exactly `DISK` or `VOLUME` with a non-empty name there; every other mode leaves the
+    /// Only `TTL ... TO DISK/VOLUME '<name>'` and `TTL ... TO TABLE [db.]table` (mode `MOVE`) carry a
+    /// destination. `ParserTTLElement` produces exactly `DISK`, `VOLUME` or `TABLE` with a non-empty name
+    /// there, a database only for `TABLE` and `IF EXISTS` never for it; every other mode leaves the
     /// destination at its default (`DELETE`, no name). Reject the parser-impossible shapes a malformed
-    /// `clickhouse_json` could carry: a non-`DISK`/`VOLUME` destination for `MOVE` (which would reach the
+    /// `clickhouse_json` could carry: another destination for `MOVE` (which would reach the
     /// `LOGICAL_ERROR` branch in `formatImpl`), an empty `MOVE` destination name (mirrors the sibling
     /// `MOVE_PARTITION` check in `ASTAlterCommand`), or any destination state on a non-`MOVE` mode.
     if (mode == TTLMode::MOVE)
     {
-        if (destination_type != DataDestinationType::DISK && destination_type != DataDestinationType::VOLUME)
+        if (destination_type != DataDestinationType::DISK && destination_type != DataDestinationType::VOLUME
+            && destination_type != DataDestinationType::TABLE)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "TTL MOVE requires a DISK or VOLUME 'destination_type' during AST JSON deserialization");
+                "TTL MOVE requires a DISK, VOLUME or TABLE 'destination_type' during AST JSON deserialization");
         if (destination_name.empty())
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "TTL MOVE requires a non-empty 'destination_name' during AST JSON deserialization");
+        if (destination_type == DataDestinationType::TABLE && if_exists)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "'if_exists' is not valid for TTL MOVE TO TABLE during AST JSON deserialization");
+        if (destination_type != DataDestinationType::TABLE && !destination_database.empty())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "'destination_database' is only valid for TTL MOVE TO TABLE during AST JSON deserialization");
     }
-    else if (destination_type != DataDestinationType::DELETE || !destination_name.empty())
+    else if (destination_type != DataDestinationType::DELETE || !destination_name.empty() || !destination_database.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "'destination_type'/'destination_name' are only valid for TTL MOVE during AST JSON deserialization");
 
@@ -262,7 +276,14 @@ void ASTTTLElement::formatImpl(WriteBuffer & ostr, const FormatSettings & settin
     if (auto * ast_alias = dynamic_cast<ASTWithAlias *>(ttl_expr.get()); ast_alias && !ast_alias->tryGetAlias().empty())
         nested_frame.need_parens = true;
     ttl_expr->format(ostr, settings, state, nested_frame);
-    if (mode == TTLMode::MOVE)
+    if (mode == TTLMode::MOVE && destination_type == DataDestinationType::TABLE)
+    {
+        ostr << " TO TABLE ";
+        if (!destination_database.empty())
+            ostr << backQuoteIfNeed(destination_database) << ".";
+        ostr << backQuoteIfNeed(destination_name);
+    }
+    else if (mode == TTLMode::MOVE)
     {
         if (destination_type == DataDestinationType::DISK)
             ostr << " TO DISK ";

@@ -1,0 +1,29 @@
+the setting is required
+SUPPORT_IS_DISABLED
+expired partitions are moved, to a coarser partition of the destination
+202001	1
+202001	2
+3
+rows inserted later into a moved partition are moved too
+1
+2
+4
+3
+the destination is bound to the database when the rule is defined
+TO TABLE db.dst
+CREATE TABLE t (`d` Date) ENGINE = MergeTree ORDER BY d TTL d TO TABLE db1.t1, d + 1
+CREATE TABLE t (`d` Date) ENGINE = MergeTree ORDER BY d TTL d TO TABLE `my db`.`t-1`
+ALTER of a table on one disk
+1
+2
+TO TABLE db.dst2
+refused definitions
+BAD_TTL_EXPRESSION
+BAD_ARGUMENTS
+BAD_ARGUMENTS
+the grants of MOVE PARTITION TO TABLE are required
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+RENAME of the source keeps the destination
+TO TABLE db.dst

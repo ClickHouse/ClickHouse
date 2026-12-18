@@ -1,0 +1,13 @@
+each expired partition is in the destination once
+dst_r1	[1,2,3]
+dst_r2	[1,2,3]
+src_r1	[4]
+src_r2	[4]
+one replica runs the rule
+1
+the other replica runs it when that one is detached
+1
+dst_r1	[1,2,3,5]
+dst_r2	[1,2,3,5]
+src_r1	[4]
+src_r2	[4]
