@@ -59,9 +59,8 @@ ${CLICKHOUSE_CLIENT} <<EOF
 DROP USER IF EXISTS $user1, $user2;
 EOF
 
-# arrowFlight is matched against `host:port` as written, 8815 when the port is omitted; a host with other characters
-# is rejected before the grants are checked. The ports are closed: a query the grant allows fails to connect instead of
-# with ACCESS_DENIED.
+# arrowFlight is matched against `host:port` as written, 8815 when the port is omitted; a target with other characters
+# matches no filter. The ports are closed: a query the grant allows fails to connect instead of with ACCESS_DENIED.
 reader="user03595_reader_${CLICKHOUSE_DATABASE}_$RANDOM"
 default_port="user03595_default_port_${CLICKHOUSE_DATABASE}_$RANDOM"
 writer="user03595_writer_${CLICKHOUSE_DATABASE}_$RANDOM"
@@ -75,7 +74,6 @@ function is_denied()
     out=$(${CLICKHOUSE_CLIENT} --user "$1" --query "$2" 2>&1)
     if grep -q "ACCESS_DENIED" <<< "$out"; then echo "denied"
     elif grep -q "ARROWFLIGHT_FETCH_SCHEMA_ERROR" <<< "$out"; then echo "not denied"
-    elif grep -q "BAD_ARGUMENTS" <<< "$out"; then echo "rejected"
     else echo "unexpected: $out"; fi
 }
 
