@@ -21,6 +21,8 @@ public:
 
     String getName() const override { return "JSONRowInputFormat"; }
 
+    static bool prepareParallelParsing(ReadBuffer & input, std::unique_ptr<ReadBuffer> & owned_input, const FormatSettings & settings);
+
     void setReadBuffer(ReadBuffer & in_) override;
     void resetReadBuffer() override;
 

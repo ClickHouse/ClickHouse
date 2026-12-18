@@ -34,8 +34,9 @@ namespace ErrorCodes
 namespace JSONUtils
 {
     template <const char opening_bracket, const char closing_bracket>
-    static std::pair<bool, size_t>
-    fileSegmentationEngineJSONEachRowImpl(ReadBuffer & in, DB::Memory<> & memory, size_t min_bytes, size_t min_rows, size_t max_rows, size_t max_row_size)
+    static std::optional<std::pair<bool, size_t>> fileSegmentationEngineJSONEachRowImpl(
+        ReadBuffer & in, DB::Memory<> & memory, size_t min_bytes, size_t min_rows, size_t max_rows, size_t max_row_size,
+        bool allow_fallback = false)
     {
         skipWhitespaceIfAny(in);
 
@@ -59,10 +60,16 @@ namespace JSONUtils
             {
                 const auto current_object_size = memory.size() + static_cast<size_t>(pos - in.position()) - object_start_bytes;
                 if (current_object_size > max_row_size)
+                {
+                    /// Only previous buffers were copied. The current buffer is still available from `in.position()`.
+                    if (allow_fallback)
+                        return std::nullopt;
+
                     throw Exception(ErrorCodes::INCORRECT_DATA,
                         "Size of JSON object at position {} is extremely large. Expected not greater than {} bytes, but current is {} bytes per object. "
                         "Increase the value of setting 'input_format_json_max_object_size' or check your data manually, "
                         "most likely JSON is malformed", in.count(), max_row_size, current_object_size);
+                }
             }
 
             if (quotes)
@@ -123,19 +130,27 @@ namespace JSONUtils
         }
 
         saveUpToPosition(in, memory, pos);
-        return {loadAtPosition(in, memory, pos), number_of_rows};
+        return std::pair{loadAtPosition(in, memory, pos), number_of_rows};
+    }
+
+    std::optional<std::pair<bool, size_t>> trySegmentJSONEachRow(
+        ReadBuffer & in, DB::Memory<> & memory, size_t min_bytes, size_t max_rows, size_t max_row_size)
+    {
+        /// A single row larger than the target segment cannot be split between workers.
+        const size_t budget = max_row_size ? std::min(min_bytes, max_row_size) : min_bytes;
+        return fileSegmentationEngineJSONEachRowImpl<'{', '}'>(in, memory, min_bytes, 1, max_rows, budget, true);
     }
 
     std::pair<bool, size_t> fileSegmentationEngineJSONEachRow(
         ReadBuffer & in, DB::Memory<> & memory, size_t min_bytes, size_t max_rows, size_t max_row_size)
     {
-        return fileSegmentationEngineJSONEachRowImpl<'{', '}'>(in, memory, min_bytes, 1, max_rows, max_row_size);
+        return fileSegmentationEngineJSONEachRowImpl<'{', '}'>(in, memory, min_bytes, 1, max_rows, max_row_size).value();
     }
 
     std::pair<bool, size_t> fileSegmentationEngineJSONCompactEachRow(
         ReadBuffer & in, DB::Memory<> & memory, size_t min_bytes, size_t min_rows, size_t max_rows, size_t max_row_size)
     {
-        return fileSegmentationEngineJSONEachRowImpl<'[', ']'>(in, memory, min_bytes, min_rows, max_rows, max_row_size);
+        return fileSegmentationEngineJSONEachRowImpl<'[', ']'>(in, memory, min_bytes, min_rows, max_rows, max_row_size).value();
     }
 
     template <const char opening_bracket, const char closing_bracket>

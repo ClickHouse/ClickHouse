@@ -23,6 +23,10 @@ struct JSONInferenceInfo;
 
 namespace JSONUtils
 {
+    /// On overflow, return nullopt and leave the consumed prefix in memory for sequential parsing.
+    std::optional<std::pair<bool, size_t>> trySegmentJSONEachRow(
+        ReadBuffer & in, DB::Memory<> & memory, size_t min_bytes, size_t max_rows, size_t max_row_size);
+
     std::pair<bool, size_t> fileSegmentationEngineJSONEachRow(ReadBuffer & in, DB::Memory<> & memory, size_t min_bytes, size_t max_rows, size_t max_row_size = 0);
     std::pair<bool, size_t> fileSegmentationEngineJSONCompactEachRow(ReadBuffer & in, DB::Memory<> & memory, size_t min_bytes, size_t min_rows, size_t max_rows, size_t max_row_size = 0);
 

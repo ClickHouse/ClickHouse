@@ -1,0 +1,47 @@
+<test>
+    <settings>
+        <max_threads>8</max_threads>
+        <max_parsing_threads>8</max_parsing_threads>
+        <input_format_parallel_parsing>1</input_format_parallel_parsing>
+    </settings>
+
+    <substitutions>
+        <substitution>
+            <name>document</name>
+            <values>
+                <value>wrapped</value>
+                <value>array</value>
+                <value>object</value>
+            </values>
+        </substitution>
+    </substitutions>
+
+    <!-- Wrapped JSON and top-level arrays should stay on the sequential reader. -->
+    <fill_query>
+        INSERT INTO FUNCTION file('perf_json_wrapped.json', JSON, 'a UInt64, b String, c Array(UInt64), d String')
+        SELECT number, toString(number), [number, number], randomPrintableASCII(50) FROM numbers(3000000)
+        SETTINGS engine_file_truncate_on_insert = 1
+    </fill_query>
+    <fill_query>
+        INSERT INTO FUNCTION file('perf_json_array.json', JSONEachRow, 'a UInt64, b String, c Array(UInt64), d String')
+        SELECT number, toString(number), [number, number], randomPrintableASCII(50) FROM numbers(3000000)
+        SETTINGS engine_file_truncate_on_insert = 1, output_format_json_array_of_rows = 1
+    </fill_query>
+
+    <!-- A single object below the default size limit has no row boundaries to split on. -->
+    <fill_query>
+        INSERT INTO FUNCTION file('perf_json_object.json', JSONEachRow, 'rows Array(Tuple(a UInt64, b String, c Array(UInt64), d String))')
+        SELECT groupArray((number, toString(number), [number, number], randomPrintableASCII(50))) FROM numbers(3000000)
+        SETTINGS engine_file_truncate_on_insert = 1
+    </fill_query>
+
+    <query>SELECT count(), sum(length(d)) FROM file('perf_json_wrapped.json', JSON, 'a UInt64, b String, c Array(UInt64), d String')</query>
+    <query>SELECT count(), sum(length(d)) FROM file('perf_json_array.json', JSON, 'a UInt64, b String, c Array(UInt64), d String')</query>
+    <query>SELECT length(rows) FROM file('perf_json_object.json', JSON, 'rows Array(Tuple(a UInt64, b String, c Array(UInt64), d String))')</query>
+
+    <drop_query>
+        INSERT INTO FUNCTION file('perf_json_{document}.json', JSONEachRow, 'a UInt64')
+        SELECT number FROM numbers(0)
+        SETTINGS engine_file_truncate_on_insert = 1
+    </drop_query>
+</test>
