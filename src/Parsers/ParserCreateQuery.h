@@ -103,10 +103,12 @@ protected:
 class ParserStorageOrderByClause : public IParserBase
 {
 public:
-    explicit ParserStorageOrderByClause(bool allow_order_) : allow_order(allow_order_) {}
+    explicit ParserStorageOrderByClause(bool allow_order_, bool stop_at_and_insert_ = false)
+        : allow_order(allow_order_), stop_at_and_insert(stop_at_and_insert_) {}
 
 protected:
     bool allow_order;
+    bool stop_at_and_insert;
 
     [[nodiscard]] const char * getName() const override { return "storage order by clause"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
@@ -620,12 +622,14 @@ public:
         DATABASE_ENGINE,
     };
 
-    explicit ParserStorage(EngineKind engine_kind_) : engine_kind(engine_kind_) {}
+    explicit ParserStorage(EngineKind engine_kind_, bool stop_at_and_insert_ = false)
+        : engine_kind(engine_kind_), stop_at_and_insert(stop_at_and_insert_) {}
 
 protected:
     [[nodiscard]] const char * getName() const override { return "storage definition"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
     EngineKind engine_kind;
+    bool stop_at_and_insert;
 };
 
 /** Query like this:
@@ -650,6 +654,13 @@ protected:
   */
 class ParserCreateTableQuery : public IParserBase
 {
+public:
+    ParserCreateTableQuery() = default;
+    explicit ParserCreateTableQuery(const char * end_) : end(end_) {}
+
+private:
+    const char * end = nullptr;
+
 protected:
     [[nodiscard]] const char * getName() const override { return "CREATE TABLE or ATTACH TABLE query"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
@@ -735,6 +746,11 @@ class ParserCreateQuery : public IParserBase
 {
 public:
     [[nodiscard]] MapWithMemoryTracking<String, Documentation> getDocumentation() const override;
+    ParserCreateQuery() = default;
+    explicit ParserCreateQuery(const char * end_) : end(end_) {}
+
+private:
+    const char * end = nullptr;
 
 protected:
     [[nodiscard]] const char * getName() const override { return "CREATE TABLE or ATTACH TABLE query"; }

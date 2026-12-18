@@ -19,6 +19,7 @@
 #include <Parsers/ParserCreateQuery.h>
 #include <Parsers/ParserDictionary.h>
 #include <Parsers/ParserDictionaryAttributeDeclaration.h>
+#include <Parsers/ParserInsertQuery.h>
 #include <Parsers/ParserProjectionSelectQuery.h>
 #include <Parsers/ParserSelectWithUnionQuery.h>
 #include <Parsers/ParserSetQuery.h>
@@ -603,7 +604,7 @@ bool ParserTablePropertiesDeclarationList::parseImpl(Pos & pos, ASTPtr & node, E
 bool ParserStorageOrderByClause::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 {
     ParserStorageOrderByExpressionList order_list_p(allow_order);
-    ParserStorageOrderByElement order_elem_p(allow_order);
+    ParserStorageOrderByElement order_elem_p(allow_order, stop_at_and_insert);
     ParserToken s_lparen(TokenType::OpeningRoundBracket);
     ParserToken s_rparen(TokenType::ClosingRoundBracket);
 
@@ -677,10 +678,10 @@ bool ParserStorage::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     ParserKeyword s_unique_key(Keyword::UNIQUE_KEY);
 
     ParserIdentifierWithOptionalParameters ident_with_optional_params_p;
-    ParserExpression expression_p;
-    ParserStorageOrderByClause order_by_p(/*allow_order_*/ true);
+    ParserExpression expression_p(false, stop_at_and_insert);
+    ParserStorageOrderByClause order_by_p(/*allow_order_*/ true, stop_at_and_insert);
     ParserSetQuery settings_p(/* parse_only_internals_ = */ true);
-    ParserTTLExpressionList parser_ttl_list;
+    ParserTTLExpressionList parser_ttl_list(stop_at_and_insert);
     ParserStringLiteral string_literal_parser;
 
     ASTPtr engine;
@@ -818,6 +819,89 @@ bool ParserStorage::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 }
 
 
+static bool parseInsertPayload(
+    IParser::Pos & pos,
+    Expected & expected,
+    ASTPtr & insert_select,
+    String & insert_format,
+    const char *& insert_data,
+    const char *& insert_data_end,
+    const char * end)
+{
+    ParserSelectWithUnionQuery select_p;
+    auto capture_inline_data = [&]
+    {
+        const char * data = nullptr;
+        IParser::Pos last_token = pos;
+        --last_token;
+        data = last_token->end;
+
+        if (data < end && *data == ';')
+            throw Exception(ErrorCodes::SYNTAX_ERROR,
+                "You have excessive ';' symbol before data for CREATE ... AS/AND INSERT.\n"
+                "Note that there is no ';' just after format name, "
+                "you need to put at least one whitespace symbol before the data.");
+
+        while (data < end && (*data == ' ' || *data == '\t' || *data == '\f'))
+            ++data;
+        if (data < end && *data == '\r')
+            ++data;
+        if (data < end && *data == '\n')
+            ++data;
+
+        insert_data = data != end ? data : nullptr;
+        insert_data_end = data ? end : nullptr;
+    };
+
+    if (select_p.parse(pos, insert_select, expected))
+    {
+        /// Mirrors `ParserInsertQuery`: a SELECT may be followed by `FORMAT <name>`.
+        if (ParserKeyword{Keyword::FORMAT}.ignore(pos, expected))
+        {
+            ParserIdentifier format_name_p;
+            ASTPtr format_name_ast;
+            if (!format_name_p.parse(pos, format_name_ast, expected))
+                return false;
+            insert_format = getIdentifierName(format_name_ast);
+
+            if (selectReadsInlineDataViaInputFunction(insert_select))
+                capture_inline_data();
+        }
+        else if (selectReadsInlineDataViaInputFunction(insert_select))
+        {
+            capture_inline_data();
+        }
+        return true;
+    }
+
+    if (ParserKeyword{Keyword::VALUES}.ignore(pos, expected))
+    {
+        insert_format = "Values";
+        if (pos->type != TokenType::Semicolon && pos->type != TokenType::EndOfStream)
+        {
+            insert_data = pos->begin;
+            insert_data_end = insert_data ? end : nullptr;
+        }
+        return true;
+    }
+
+    if (ParserKeyword{Keyword::FORMAT}.ignore(pos, expected))
+    {
+        ParserIdentifier format_name_p;
+        ASTPtr format_name_ast;
+        if (!format_name_p.parse(pos, format_name_ast, expected))
+            return false;
+        insert_format = getIdentifierName(format_name_ast);
+
+        capture_inline_data();
+
+        return true;
+    }
+
+    return false;
+}
+
+
 bool ParserCreateTableQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 {
     ParserKeyword s_create(Keyword::CREATE);
@@ -837,7 +921,6 @@ bool ParserCreateTableQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expe
     ParserToken s_comma(TokenType::Comma);
     ParserToken s_lparen(TokenType::OpeningRoundBracket);
     ParserToken s_rparen(TokenType::ClosingRoundBracket);
-    ParserStorage storage_p{ParserStorage::TABLE_ENGINE};
     ParserIdentifier name_p;
     ParserTablePropertiesDeclarationList table_properties_p;
     ParserSelectWithUnionQuery select_p;
@@ -858,6 +941,12 @@ bool ParserCreateTableQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expe
     ASTPtr as_table_function;
     ASTPtr select;
     ASTPtr from_path;
+    ASTPtr insert_select;
+    String insert_format;
+    const char * insert_data = nullptr;
+    const char * insert_data_end = nullptr;
+    bool is_and_insert = false;
+    bool is_as_insert = false;
     ASTPtr sql_security;
 
     String cluster_str;
@@ -868,6 +957,27 @@ bool ParserCreateTableQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expe
     bool is_temporary = false;
     bool is_create_empty = false;
     bool is_clone_as = false;
+
+    auto try_parse_as_insert = [&]
+    {
+        auto lookahead = pos;
+        if (!ParserKeyword{Keyword::AS_INSERT}.ignore(lookahead, expected))
+            return false;
+
+        ASTPtr parsed_select;
+        String parsed_format;
+        const char * parsed_data = nullptr;
+        const char * parsed_data_end = nullptr;
+        if (!parseInsertPayload(lookahead, expected, parsed_select, parsed_format, parsed_data, parsed_data_end, end))
+            return false;
+
+        pos = lookahead;
+        insert_select = std::move(parsed_select);
+        insert_format = std::move(parsed_format);
+        insert_data = parsed_data;
+        insert_data_end = parsed_data_end;
+        return true;
+    };
 
     if (s_create.ignore(pos, expected))
     {
@@ -969,6 +1079,7 @@ bool ParserCreateTableQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expe
     auto parse_storage = [&]
     {
         chassert(!storage);
+        ParserStorage storage_p{ParserStorage::TABLE_ENGINE, if_not_exists};
         ASTPtr ast;
         if (!storage_p.parse(pos, ast, expected))
             return false;
@@ -1019,27 +1130,40 @@ bool ParserCreateTableQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expe
         comment = parseComment(pos, expected);
         try_parse_empty_or_clone();
 
-        /// When EMPTY or CLONE was parsed, AS is required; otherwise AS is optional.
-        bool has_as = false;
-        if (is_create_empty || is_clone_as)
+        if (!is_create_empty && !is_clone_as && if_not_exists && ParserKeyword{Keyword::AND_INSERT}.ignore(pos, expected))
         {
-            if (!ParserKeyword{Keyword::AS}.ignore(pos, expected))
+            is_and_insert = true;
+            if (!parseInsertPayload(pos, expected, insert_select, insert_format, insert_data, insert_data_end, end))
                 return false;
-            has_as = true;
+        }
+        else if (!is_create_empty && !is_clone_as && try_parse_as_insert())
+        {
+            is_as_insert = true;
         }
         else
-            has_as = ParserKeyword{Keyword::AS}.ignore(pos, expected);
-
-        if ((storage_parse_result || is_temporary) && has_as)
         {
-            if (!select_p.parse(pos, select, expected))
-                return false;
-        }
+            /// When EMPTY or CLONE was parsed, AS is required; otherwise AS is optional.
+            bool has_as = false;
+            if (is_create_empty || is_clone_as)
+            {
+                if (!ParserKeyword{Keyword::AS}.ignore(pos, expected))
+                    return false;
+                has_as = true;
+            }
+            else
+                has_as = ParserKeyword{Keyword::AS}.ignore(pos, expected);
 
-        if (!storage_parse_result && !is_temporary && has_as)
-        {
-            if (!table_function_p.parse(pos, as_table_function, expected))
-                return false;
+            if ((storage_parse_result || is_temporary) && has_as)
+            {
+                if (!select_p.parse(pos, select, expected))
+                    return false;
+            }
+
+            if (!storage_parse_result && !is_temporary && has_as)
+            {
+                if (!table_function_p.parse(pos, as_table_function, expected))
+                    return false;
+            }
         }
 
         /// Will set default table engine if Storage clause was not parsed
@@ -1058,45 +1182,55 @@ bool ParserCreateTableQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expe
             comment = parseComment(pos, expected);
         try_parse_empty_or_clone();
 
-        /// When EMPTY or CLONE was parsed, AS is required; otherwise AS is optional.
-        bool has_as = false;
-        if (is_create_empty || is_clone_as)
+        if (!is_create_empty && !is_clone_as && if_not_exists && ParserKeyword{Keyword::AND_INSERT}.ignore(pos, expected))
         {
-            if (!ParserKeyword{Keyword::AS}.ignore(pos, expected))
+            is_and_insert = true;
+            if (!parseInsertPayload(pos, expected, insert_select, insert_format, insert_data, insert_data_end, end))
                 return false;
-            has_as = true;
+        }
+        else if (!is_create_empty && !is_clone_as && try_parse_as_insert())
+        {
+            is_as_insert = true;
         }
         else
-            has_as = ParserKeyword{Keyword::AS}.ignore(pos, expected);
-
-        /// CREATE|ATTACH TABLE ... AS ...
-        if (has_as)
         {
-            if (!select_p.parse(pos, select, expected)) /// AS SELECT ...
+            /// When EMPTY or CLONE was parsed, AS is required; otherwise AS is optional.
+            bool has_as = false;
+            if (is_create_empty || is_clone_as)
             {
                 /// ENGINE can not be specified for table functions.
-                if (storage || !table_function_p.parse(pos, as_table_function, expected))
-                {
-                    /// AS [db.]table
-                    if (!name_p.parse(pos, as_table, expected))
-                        return false;
+                if (!ParserKeyword{Keyword::AS}.ignore(pos, expected))
+                    return false;
+                has_as = true;
+            }
+            else
+                has_as = ParserKeyword{Keyword::AS}.ignore(pos, expected);
 
-                    if (s_dot.ignore(pos, expected))
+            if (has_as)
+            {
+                if (!select_p.parse(pos, select, expected))
+                {
+                    if (storage || !table_function_p.parse(pos, as_table_function, expected))
                     {
-                        as_database = as_table;
                         if (!name_p.parse(pos, as_table, expected))
                             return false;
-                    }
 
-                    /// Optional - ENGINE can be specified.
-                    if (!storage)
-                        parse_storage();
+                        if (s_dot.ignore(pos, expected))
+                        {
+                            as_database = as_table;
+                            if (!name_p.parse(pos, as_table, expected))
+                                return false;
+                        }
+                        /// Optional - ENGINE can be specified.
+                        if (!storage)
+                            parse_storage();
+                    }
                 }
             }
         }
     }
 
-    if (select || as_table || as_table_function)
+    if (!insert_data && (select || as_table || as_table_function))
     {
         auto select_comment = parseComment(pos, expected);
         if (comment && select_comment)
@@ -1106,7 +1240,7 @@ bool ParserCreateTableQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expe
         if (!comment)
             comment = select_comment;
     }
-    else if (!comment)
+    else if (!comment && !insert_data)
         comment = parseComment(pos, expected);
 
     /// `AS table` and `AS table_function` are formatted before the SQL SECURITY clause position,
@@ -1145,16 +1279,16 @@ bool ParserCreateTableQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expe
     /// A table created from a table function has no storage definition of its own, the same rule
     /// that rejects an explicit `ENGINE` above, so the one synthesized below is formatted after the
     /// table function, where the grammar has no production for it and metadata cannot be read back.
-    if (query->as_table_function && query->columns_list
-        && (query->columns_list->primary_key || query->columns_list->primary_key_from_columns))
-        throw Exception(
-            ErrorCodes::SYNTAX_ERROR, "PRIMARY KEY is not allowed in the column list of a table created from a table function");
+    if (query->as_table_function && query->columns_list &&
+        (query->columns_list->primary_key || query->columns_list->primary_key_from_columns))
+        throw Exception(ErrorCodes::SYNTAX_ERROR, "PRIMARY KEY is not allowed in the column list of a table created from a table function");
 
-    /// Normalize a PRIMARY KEY declared inside the column list into the storage definition
-    /// before the comment child is appended: when there is no explicit ENGINE clause, the
-    /// storage node is synthesized here, and it must land in `children` where a fresh parse
-    /// of the formatted query would put it - before the comment - or the tree hash would
-    /// not survive a format+parse round trip.
+    query->has_and_insert = is_and_insert;
+    query->has_as_insert = is_as_insert;
+    query->insert_format = insert_format;
+    query->insert_data = insert_data;
+    query->insert_data_end = insert_data_end;
+
     if (query->columns_list && query->columns_list->primary_key)
     {
         /// If engine is not set will use default one
@@ -1217,6 +1351,7 @@ bool ParserCreateTableQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expe
     }
 
     query->set(query->targets, targets);
+    query->set(query->insert_select, insert_select);
     query->is_create_empty = is_create_empty;
     query->is_clone_as = is_clone_as;
 
@@ -1991,7 +2126,7 @@ bool ParserCreateDictionaryQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, E
 
 bool ParserCreateQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 {
-    ParserCreateTableQuery table_p;
+    ParserCreateTableQuery table_p(end);
     ParserCreateDatabaseQuery database_p;
     ParserCreateViewQuery view_p;
     ParserCreateDictionaryQuery dictionary_p;
@@ -2237,6 +2372,68 @@ SELECT x, toTypeName(x) FROM t1;
 ┌─x─┬─toTypeName(x)─┐
 │ 1 │ String        │
 └───┴───────────────┘
+```
+
+### Create a table with AS INSERT {#as-insert}
+
+The `CREATE TABLE ... AS INSERT` syntax creates a table and immediately inserts data into it in a single query.
+
+The data can be provided using `SELECT`, `VALUES`, or `FORMAT`.
+
+```sql
+CREATE TABLE [IF NOT EXISTS] [db.]table_name[(name1 [type1], name2 [type2], ...)]
+ENGINE = engine
+AS INSERT SELECT ...
+
+CREATE TABLE [IF NOT EXISTS] [db.]table_name(name1 [type1], name2 [type2], ...)
+ENGINE = engine
+AS INSERT VALUES ...
+
+CREATE TABLE [IF NOT EXISTS] [db.]table_name(name1 [type1], name2 [type2], ...)
+ENGINE = engine
+AS INSERT FORMAT format ...
+```
+
+When creating a table, `SELECT` can provide the column structure if the column list is omitted.
+`VALUES` and `FORMAT` require an explicit column list because they do not supply the table structure.
+When `IF NOT EXISTS` is specified and the table already exists, the query does not insert the data
+and does not require a column list or an engine:
+
+```sql
+CREATE TABLE IF NOT EXISTS [db.]table_name AS INSERT ...
+```
+
+When the native client reads insert data, a storage `SETTINGS` clause requires an explicit `ENGINE` so that
+the client can distinguish engine settings from query settings. This also applies to `AND INSERT`.
+
+### Create a table with AND INSERT {#and-insert}
+
+The `CREATE TABLE ... AND INSERT` syntax creates the table if it does not exist and executes the `INSERT` even if the table already exists.
+
+The `AND INSERT` clause supports `SELECT`, `VALUES`, and `FORMAT` input.
+
+The `AND INSERT` syntax is useful when a single query should initialize a table on its first execution and insert data into the existing table on subsequent executions.
+
+```sql
+CREATE TABLE IF NOT EXISTS [db.]table_name[(name1 [type1], name2 [type2], ...)]
+ENGINE = engine
+AND INSERT SELECT ...
+
+CREATE TABLE IF NOT EXISTS [db.]table_name(name1 [type1], name2 [type2], ...)
+ENGINE = engine
+AND INSERT VALUES ...
+
+CREATE TABLE IF NOT EXISTS [db.]table_name(name1 [type1], name2 [type2], ...)
+ENGINE = engine
+AND INSERT FORMAT format ...
+```
+
+For a new table, `SELECT` can provide the column structure if the column list is omitted;
+`VALUES` and `FORMAT` require an explicit column list. If the table already exists, the column
+list and engine can be omitted for all three forms, and the insert uses the existing table's structure:
+
+```sql
+CREATE TABLE IF NOT EXISTS [db.]table_name AND INSERT ...
 ```
 
 ## Specify column default values {#default_values}
