@@ -131,14 +131,14 @@ BackupEntriesCollector::BackupEntriesCollector(
     , read_settings(read_settings_)
     , context(context_)
     , process_list_element(context->getProcessListElement())
-    , collect_metadata_timeout(context->getConfigRef().getUInt64(
-          "backups.collect_metadata_timeout", context->getConfigRef().getUInt64("backups.consistent_metadata_snapshot_timeout", 600000)))
-    , attempts_to_collect_metadata_before_sleep(context->getConfigRef().getUInt("backups.attempts_to_collect_metadata_before_sleep", 2))
+    , collect_metadata_timeout(context->getConfigRefSlow().getUInt64(
+          "backups.collect_metadata_timeout", context->getConfigRefSlow().getUInt64("backups.consistent_metadata_snapshot_timeout", 600000)))
+    , attempts_to_collect_metadata_before_sleep(context->getConfigRefSlow().getUInt("backups.attempts_to_collect_metadata_before_sleep", 2))
     , min_sleep_before_next_attempt_to_collect_metadata(
-          context->getConfigRef().getUInt64("backups.min_sleep_before_next_attempt_to_collect_metadata", 100))
+          context->getConfigRefSlow().getUInt64("backups.min_sleep_before_next_attempt_to_collect_metadata", 100))
     , max_sleep_before_next_attempt_to_collect_metadata(
-          context->getConfigRef().getUInt64("backups.max_sleep_before_next_attempt_to_collect_metadata", 5000))
-    , compare_collected_metadata(context->getConfigRef().getBool(
+          context->getConfigRefSlow().getUInt64("backups.max_sleep_before_next_attempt_to_collect_metadata", 5000))
+    , compare_collected_metadata(context->getConfigRefSlow().getBool(
           "backups.compare_collected_metadata",
           !context->getSettingsRef()[Setting::cloud_mode])) /// Collected metadata shouldn't be compared by default in our Cloud
     /// (because in the Cloud only Replicated databases are used)
@@ -1143,12 +1143,14 @@ void BackupEntriesCollector::addBackupEntry(const std::pair<String, BackupEntryP
     addBackupEntryUnlocked(backup_entry.first, backup_entry.second);
 }
 
+/// `addBackupEntries` is called per part of a table, so the entries are appended with `insert`, which grows the vector
+/// geometrically. `insertAtEnd` reserves the exact size, which reallocates the whole vector on every call.
 void BackupEntriesCollector::addBackupEntries(const BackupEntries & backup_entries_)
 {
     std::lock_guard lock(mutex);
     if (current_stage == Stage::WRITING_BACKUP)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Adding of backup entries is not allowed");
-    insertAtEnd(backup_entries, backup_entries_);
+    backup_entries.insert(backup_entries.end(), backup_entries_.begin(), backup_entries_.end());
 }
 
 void BackupEntriesCollector::addBackupEntries(BackupEntries && backup_entries_)
@@ -1156,7 +1158,8 @@ void BackupEntriesCollector::addBackupEntries(BackupEntries && backup_entries_)
     std::lock_guard lock(mutex);
     if (current_stage == Stage::WRITING_BACKUP)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Adding of backup entries is not allowed");
-    insertAtEnd(backup_entries, std::move(backup_entries_));
+    backup_entries.insert(
+        backup_entries.end(), std::make_move_iterator(backup_entries_.begin()), std::make_move_iterator(backup_entries_.end()));
 }
 
 void BackupEntriesCollector::addPostTask(std::function<void()> task)

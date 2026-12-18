@@ -56,6 +56,14 @@ void checkExternalDictionaryLoadQueryIsSelect(const String & load_all_query, con
 /// `checkExternalDictionaryLoadQueryIsSelect`, which rejects comments and heredocs, where `{condition}` would be quoted too.
 void checkExternalDictionaryQueryConditionPlaceholder(const String & query, const String & source_name);
 
+/// For an ODBC source, whose database and its dialect are unknown, rejects what SQL Server can read as several statements while
+/// ClickHouse reads one `SELECT`: square brackets (`[']` is an identifier in brackets for SQL Server, an array of a string for
+/// ClickHouse), an alias written without `AS` (`SELECT 1 SHUTDOWN` is `SELECT 1` and `SHUTDOWN` for SQL Server), and a word after
+/// an expression that SQL Server does not reserve (`FROM t QUALIFY EXEC('...')` is a table with the alias `QUALIFY` and `EXEC` for SQL Server).
+/// Curly braces are rejected too, because the ODBC driver can read them as an escape sequence, and so is whitespace other than
+/// ASCII. It is called together with `checkExternalDictionaryQueryIsSelect` or `checkExternalDictionaryLoadQueryIsSelect`, after them.
+void checkExternalDictionaryODBCQueryIsUnambiguous(const String & query, const String & source_description);
+
 /// Throws `PATH_ACCESS_DENIED` unless `path` is inside `user_files_path`. A symlink inside `user_files_path`
 /// that leaves it is followed, but a `..` after such a symlink cannot be used to step out.
 void checkDictionarySourcePathIsInsideUserFiles(const String & path, const String & user_files_path);
