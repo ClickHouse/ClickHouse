@@ -37,6 +37,8 @@ import { ExperimentalBadge } from "/snippets/ru/components/ExperimentalBadge/Exp
 
 Переписывает выражения вида &#39;x IN subquery&#39; в JOIN. Это может быть полезно для оптимизации всего запроса за счёт переупорядочивания JOIN.
 
+В этом случае подзапрос становится частью плана запроса, как присоединённая таблица: `IN` не участвует ни в анализе первичного ключа, ни в чтении по порядку, а порядок строк не сохраняется.
+
 ## rewrite_intersect_except_distinct_to_join {#rewrite_intersect_except_distinct_to_join}
 
 <SettingsInfoBlock type="Bool" default_value="1" />

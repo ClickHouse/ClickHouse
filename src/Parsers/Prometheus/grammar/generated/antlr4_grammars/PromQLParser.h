@@ -15,13 +15,13 @@ public:
   enum {
     NUMBER = 1, STRING = 2, ADD = 3, SUB = 4, MULT = 5, DIV = 6, MOD = 7, 
     POW = 8, AND = 9, OR = 10, UNLESS = 11, ATAN2 = 12, EQ = 13, DEQ = 14, 
-    NE = 15, GT = 16, LT = 17, GE = 18, LE = 19, RE = 20, NRE = 21, BY = 22, 
-    WITHOUT = 23, ON = 24, IGNORING = 25, GROUP_LEFT = 26, GROUP_RIGHT = 27, 
-    GROUP_LEFT_PAREN = 28, GROUP_RIGHT_PAREN = 29, OFFSET = 30, BOOL = 31, 
-    START = 32, END = 33, AGGREGATION_OPERATOR = 34, FUNCTION = 35, LEFT_BRACE = 36, 
-    RIGHT_BRACE = 37, LEFT_PAREN = 38, RIGHT_PAREN = 39, LEFT_BRACKET = 40, 
-    RIGHT_BRACKET = 41, COMMA = 42, AT = 43, SUBQUERY_RANGE = 44, SELECTOR_RANGE = 45, 
-    METRIC_NAME = 46, LABEL_NAME = 47, WS = 48, SL_COMMENT = 49
+    NE = 15, GT = 16, LT = 17, GE = 18, LE = 19, RE = 20, NRE = 21, TRIM_LOWER = 22, 
+    TRIM_UPPER = 23, BY = 24, WITHOUT = 25, ON = 26, IGNORING = 27, GROUP_LEFT = 28, 
+    GROUP_RIGHT = 29, GROUP_LEFT_PAREN = 30, GROUP_RIGHT_PAREN = 31, OFFSET = 32, 
+    BOOL = 33, START = 34, END = 35, AGGREGATION_OPERATOR = 36, FUNCTION = 37, 
+    LEFT_BRACE = 38, RIGHT_BRACE = 39, LEFT_PAREN = 40, RIGHT_PAREN = 41, 
+    LEFT_BRACKET = 42, RIGHT_BRACKET = 43, COMMA = 44, AT = 45, SUBQUERY_RANGE = 46, 
+    SELECTOR_RANGE = 47, METRIC_NAME = 48, LABEL_NAME = 49, WS = 50, SL_COMMENT = 51
   };
 
   enum {
@@ -213,6 +213,8 @@ public:
     antlr4::tree::TerminalNode *LT();
     antlr4::tree::TerminalNode *GE();
     antlr4::tree::TerminalNode *LE();
+    antlr4::tree::TerminalNode *TRIM_LOWER();
+    antlr4::tree::TerminalNode *TRIM_UPPER();
     antlr4::tree::TerminalNode *BOOL();
     GroupingContext *grouping();
 

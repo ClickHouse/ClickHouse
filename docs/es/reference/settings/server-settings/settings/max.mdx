@@ -42,6 +42,16 @@ El número máximo de hilos que se usarán para crear índices vectoriales.
   Un valor de `0` significa usar todos los núcleos.
 </Note>
 
+## max_cache_dictionary_update_thread_pool_size {#max_cache_dictionary_update_thread_pool_size}
+
+<SettingsInfoBlock type="NonZeroUInt64" default_value="1000" changeable_without_restart="No" />
+
+Número total máximo de threads que actualizan los diccionarios con disposiciones de tipo `cache` (`cache`, `complex_key_cache`, `ssd_cache`, `complex_key_ssd_cache`). Todos estos diccionarios comparten estos threads. Un diccionario solo utiliza un thread mientras solicita claves a su fuente, y su límite propio lo define el parámetro `max_threads_for_updates` de la disposición.
+
+Cuando todos los threads están ocupados, un diccionario que ya tiene una actualización en curso le delega la nueva solicitud. Un diccionario sin ninguna actualización en curso espera a que haya un thread libre durante, como máximo, el valor de `update_queue_push_timeout_milliseconds` de la disposición. Transcurrido ese tiempo, la búsqueda y las demás solicitudes en cola de ese diccionario fallan con `CANNOT_SCHEDULE_TASK`. Esto incluye las búsquedas que leen claves expiradas con `allow_read_expired_keys`.
+
+Para que un cambio en este parámetro de configuración surta efecto, es necesario reiniciar el servidor.
+
 ## max_connections {#max_connections}
 
 <SettingsInfoBlock type="Int32" default_value="4096" changeable_without_restart="No" />Máximo número de conexiones del servidor.
