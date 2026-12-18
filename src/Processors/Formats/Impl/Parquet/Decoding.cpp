@@ -949,9 +949,7 @@ struct PlainStringDecoder : public PageDecoder
                 return;
             }
             offsets.reserve(num_values);
-            /// We have extra 4 bytes *before* each string, but StringConverter expects
-            /// separator_bytes *after* each string (for a historical reason).
-            const char * chars_start = data + 4;
+            const char * values_start = data;
             size_t offset = 0;
             for (size_t i = 0; i < num_values; ++i)
             {
@@ -965,7 +963,13 @@ struct PlainStringDecoder : public PageDecoder
                 data += len;
             }
 
-            converter->convertColumn(std::span(chars_start, offset), offsets.data(), /*separator_bytes*/ 4, num_values, col);
+            /// We have extra 4 bytes *before* each string, but StringConverter expects
+            /// separator_bytes *after* each string (for a historical reason).
+            /// So the chars start after the first length and end with the last string, without a separator after it.
+            std::span<const char> chars;
+            if (num_values)
+                chars = std::span(values_start + 4, offset - 4);
+            converter->convertColumn(chars, offsets.data(), /*separator_bytes*/ 4, num_values, col);
         }
     }
 };
@@ -2544,7 +2548,7 @@ void TrivialStringConverter::convertColumn(std::span<const char> chars, const UI
 {
     auto & col_str = assert_cast<ColumnString &>(col);
     col_str.reserve(col_str.size() + num_values);
-    chassert(chars.size() >= offsets[static_cast<ssize_t>(num_values) - 1]);
+    chassert(chars.size() + separator_bytes >= offsets[static_cast<ssize_t>(num_values) - 1]);
     if (separator_bytes == 0)
     {
         /// Can memcpy all strings in bulk.
@@ -2893,9 +2897,7 @@ void BigEndianDecimalStringConverter<T>::convertColumn(std::span<const char> cha
     chassert(to_bytes.size() == num_values * sizeof(T));
     T * to = reinterpret_cast<T *>(to_bytes.data());
 
-    /// The last `separator_bytes` of `chars` are not necessarily readable: `PlainStringDecoder` passes the lengths
-    /// before the values as the separators after them, so its `chars` end 4 bytes after the end of the page.
-    const char * readable_end = chars.data() + chars.size() - std::min(chars.size(), separator_bytes);
+    const char * chars_end = chars.data() + chars.size();
     for (size_t i = 0; i < num_values; ++i)
     {
         const char * data = chars.data() + offsets[ssize_t(i) - 1];
@@ -2906,7 +2908,7 @@ void BigEndianDecimalStringConverter<T>::convertColumn(std::span<const char> cha
         /// `convertPaddedValue` reads `sizeof(T)` bytes, and `chars` is not always followed by padding,
         /// see `BigEndianDecimalFixedSizeConverter::convertColumn`.
         BigEndianHelper<T> helper(size);
-        if (data <= readable_end && static_cast<size_t>(readable_end - data) >= sizeof(T))
+        if (data <= chars_end && static_cast<size_t>(chars_end - data) >= sizeof(T))
             to[i] = helper.convertPaddedValue(data);
         else
             to[i] = helper.convertUnpaddedValue(std::span(data, size));
@@ -2993,7 +2995,7 @@ void GeoConverter::convertColumn(std::span<const char> chars, const UInt64 * off
     if (num_values == 0)
         return;
     col.reserve(col.size() + num_values);
-    chassert(chars.size() >= offsets[static_cast<ssize_t>(num_values) - 1]);
+    chassert(chars.size() + separator_bytes >= offsets[static_cast<ssize_t>(num_values) - 1]);
     for (ssize_t i = 0; i < ssize_t(num_values); ++i)
     {
         char * ptr = const_cast<char*>(chars.data() + offsets[i - 1]);
