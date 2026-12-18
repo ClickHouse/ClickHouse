@@ -117,6 +117,8 @@ Type: `UInt8`.
 
 - `(?N)` — Matches the condition argument at position `N`. Conditions are numbered in the `[1, 32]` range. For example, `(?1)` matches the argument passed to the `cond1` parameter.
 
+- `(!?N)` — Matches zero or more events for which condition `N` is false. Place it between two numbered conditions or after the last numbered condition. For example, `(?1)(!?2)(?3)` matches if no event strictly between the two endpoints satisfies condition `2`. At the end of a pattern, `(?1)(!?2)` requires that no later event satisfies condition `2`. This consumes the rest of the sequence, so `sequenceCount` returns at most one match for such a pattern.
+
 - `.*` — Matches any number of events. You do not need conditional arguments to match this element of the pattern.
 
 - `(?t operator value)` — Sets the time that should separate two events. For example, pattern `(?1)(?t>1800)(?2)` matches events that occur more than 1800 seconds from each other. An arbitrary number of any events can lay between these events. You can use the `>=`, `>`, `<`, `<=`, `==` operators. For a `DateTime` or `DateTime64` timestamp the value is in seconds, whatever the precision of `DateTime64`, so the same pattern keeps its meaning when the column changes between `DateTime` and `DateTime64` of any scale. For a `Date` timestamp the value is in days, and for an unsigned integer timestamp it is in the units of the integer.

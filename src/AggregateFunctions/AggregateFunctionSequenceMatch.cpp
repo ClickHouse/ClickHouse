@@ -219,6 +219,7 @@ private:
         SpecificEvent,
         AnyEvent,
         KleeneStar,
+        ExcludeEvent,
         TimeLessOrEqual,
         TimeLess,
         TimeGreaterOrEqual,
@@ -252,6 +253,7 @@ private:
         dfa_states.emplace_back(true);
 
         pattern_has_time = false;
+        pattern_has_exclusion = false;
 
         const char * pos = pattern.data();
         const char * begin = pos;
@@ -265,7 +267,7 @@ private:
         auto match = [&pos, end](const char * str) mutable
         {
             size_t length = strlen(str);
-            if (pos + length <= end && 0 == memcmp(pos, str, length))
+            if (static_cast<size_t>(end - pos) >= length && 0 == memcmp(pos, str, length))
             {
                 pos += length;
                 return true;
@@ -275,9 +277,10 @@ private:
 
         while (pos < end)
         {
-            if (match("(?"))
+            const bool exclude = match("(!?");
+            if (exclude || match("(?"))
             {
-                if (match("t"))
+                if (!exclude && match("t"))
                 {
                     PatternActionType type = {};
 
@@ -323,17 +326,30 @@ private:
                     if (event_number == 0 || event_number > arg_count - 1)
                         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Event number {} is out of range", event_number);
 
-                    actions.emplace_back(PatternActionType::SpecificEvent, event_number - 1);
-                    dfa_states.back().transition = DFATransition::SpecificEvent;
-                    dfa_states.back().event = static_cast<uint32_t>(event_number - 1);
-                    dfa_states.emplace_back();
-                    conditions_in_pattern.set(event_number - 1);
+                    if (exclude)
+                    {
+                        if (actions.back().type != PatternActionType::SpecificEvent)
+                            throw_exception("Expected a specific event before exclusion");
+                        actions.emplace_back(PatternActionType::ExcludeEvent, event_number - 1);
+                        dfa_states.back().excluded_event = static_cast<uint32_t>(event_number - 1);
+                        pattern_has_exclusion = true;
+                    }
+                    else
+                    {
+                        actions.emplace_back(PatternActionType::SpecificEvent, event_number - 1);
+                        dfa_states.back().transition = DFATransition::SpecificEvent;
+                        dfa_states.back().event = static_cast<uint32_t>(event_number - 1);
+                        dfa_states.emplace_back();
+                        conditions_in_pattern.set(event_number - 1);
+                    }
                 }
 
                 if (!match(")"))
                     throw_exception("Expected closing parenthesis, found");
 
             }
+            else if (actions.back().type == PatternActionType::ExcludeEvent)
+                throw_exception("Expected a specific event after exclusion");
             else if (match(".*"))
             {
                 actions.emplace_back(PatternActionType::KleeneStar);
@@ -374,7 +390,9 @@ protected:
         /// the match failed.
         size_t n_active = 1;
 
-        for (/* empty */; events_it != events_end && n_active > 0 && !active_states.back(); ++events_it)
+        /// A trailing exclusion can still invalidate an otherwise complete match.
+        const bool check_suffix = dfa_states.back().excluded_event != max_events;
+        for (; events_it != events_end && n_active > 0 && (check_suffix || !active_states.back()); ++events_it)
         {
             n_active = 0;
             next_active_states.assign(dfa_states.size(), false);
@@ -403,7 +421,8 @@ protected:
                         break;
                 }
 
-                if (dfa_states[state].has_kleene)
+                const auto excluded = dfa_states[state].excluded_event;
+                if (dfa_states[state].has_kleene || (excluded != max_events && !events_it->second.test(excluded)))
                 {
                     next_active_states[state] = true;
                     ++n_active;
@@ -532,6 +551,21 @@ protected:
             return false;
         };
 
+        /// Once a gap has been explored, a different prefix reaching the same row
+        /// cannot change the result. The next numbered event resets the time base.
+        VectorWithMemoryTracking<std::pair<EventEntry, EventEntry>> explored_gaps;
+        if (pattern_has_exclusion)
+            explored_gaps.resize(actions.size(), {events_begin, events_begin});
+
+        /// A trailing exclusion must cover the entire suffix. Find its boundary once
+        /// so that retrying a later start does not repeatedly scan the same suffix.
+        auto suffix_begin = events_end;
+        if (actions.back().type == PatternActionType::ExcludeEvent)
+        {
+            while (suffix_begin != events_begin && !std::prev(suffix_begin)->second.test(actions.back().extra))
+                --suffix_begin;
+        }
+
         size_t i = 0;
         while (action_it != action_end && events_it != events_end)
         {
@@ -554,6 +588,37 @@ protected:
             {
                 base_it = events_it;
                 ++action_it, ++events_it;
+            }
+            else if (action_it->type == PatternActionType::ExcludeEvent)
+            {
+                if (std::next(action_it) == action_end)
+                {
+                    if (events_it >= suffix_begin)
+                    {
+                        events_it = events_end;
+                        ++action_it;
+                    }
+                    else if (!do_backtrack())
+                        break;
+                }
+                else
+                {
+                    auto & [first, past_last] = explored_gaps[action_it - action_begin];
+                    if (events_it >= first && events_it < past_last)
+                    {
+                        if (!do_backtrack())
+                            break;
+                        continue;
+                    }
+                    if (events_it != past_last)
+                        first = events_it;
+                    past_last = std::next(events_it);
+
+                    /// Try the right endpoint here. Only skip the row if it is allowed in the gap.
+                    if (!events_it->second.test(action_it->extra))
+                        back_stack.emplace(action_it, events_it, base_it);
+                    ++action_it;
+                }
             }
             else if (action_it->type == PatternActionType::KleeneStar)
             {
@@ -627,10 +692,9 @@ protected:
 
         /// match multiple empty strings at end
         while (action_it != action_end
-            && (action_it->type == PatternActionType::KleeneStar
-                || action_it->type == PatternActionType::TimeLessOrEqual
-                || action_it->type == PatternActionType::TimeLess
-                || (action_it->type == PatternActionType::TimeGreaterOrEqual && action_it->extra == 0)))
+               && (action_it->type == PatternActionType::KleeneStar || action_it->type == PatternActionType::ExcludeEvent
+                   || action_it->type == PatternActionType::TimeLessOrEqual || action_it->type == PatternActionType::TimeLess
+                   || (action_it->type == PatternActionType::TimeGreaterOrEqual && action_it->extra == 0)))
             ++action_it;
 
         if (events_it == events_begin)
@@ -745,6 +809,8 @@ private:
         ///   `-------'
         ///     |_^
         bool has_kleene;
+        /// An exclusion loops on every row except the forbidden event.
+        uint32_t excluded_event = max_events;
         /// In the case of a state transitions with a `SpecificEvent`,
         /// `event` contains the value of the event.
         uint32_t event;
@@ -755,7 +821,7 @@ private:
     using DFAStates = VectorWithMemoryTracking<DFAState>;
 
 protected:
-    /// `True` if the parsed pattern contains time assertions (?t...), `false` otherwise.
+    bool pattern_has_exclusion{};
     bool pattern_has_time{};
     /// sequenceMatch conditions met at least once in the pattern
     std::bitset<max_events> conditions_in_pattern;
@@ -893,6 +959,13 @@ private:
         auto events_it = events_begin;
 
         size_t count = 0;
+        if (this->pattern_has_exclusion && !this->pattern_has_time)
+        {
+            while (events_it != events_end && this->dfaMatch(events_it, events_end))
+                ++count;
+            return count;
+        }
+
         // check if there is a chance of matching the sequence at least once
         if (this->couldMatchDeterministicParts(events_begin, events_end))
         {
