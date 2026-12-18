@@ -2548,11 +2548,11 @@ Possible values:
 - 0 — Disabled.
 - 1 — Enabled.
 )", 0, \
-        {"26.12", false, true, "New setting to answer `count` grouped by primary key columns from the primary index for the granules in which these columns do not change, reading only the other granules. previous_value=false so `compatibility` with versions before 26.12 keeps the optimization disabled."}) \
+        {"27.1", false, true, "New setting to answer `count` grouped by primary key columns from the primary index for the granules in which these columns do not change, reading only the other granules. previous_value=false so `compatibility` with versions before 27.1 keeps the optimization disabled."}) \
     DECLARE(UInt64, min_rows_to_count_from_primary_key, 32768, R"(
 The minimum number of rows in a run of adjacent granules that `use_primary_key_for_group_by_count` counts from the primary index. A shorter run is read, because splitting the read around it costs more than reading it.
 )", 0, \
-        {"26.12", 0, 32768, "New setting for the minimum number of rows in a run of granules that `use_primary_key_for_group_by_count` counts from the primary index."}) \
+        {"27.1", 0, 32768, "New setting for the minimum number of rows in a run of granules that `use_primary_key_for_group_by_count` counts from the primary index."}) \
     DECLARE(Bool, use_top_k_dynamic_filtering, true, R"(
 Enable dynamic filtering optimization when executing a `ORDER BY <column> LIMIT n` query.
 
