@@ -22,3 +22,17 @@ SELECT
     AND abs(tupleElement(pooled_y, 2) - (0.0011768659106247378)) < 1e-10
     AND abs(tupleElement(pooled_y, 3) - (0.04120108046379838)) < 1e-10
     AND abs(tupleElement(pooled_y, 4) - (0.15879891953620162)) < 1e-10;
+
+-- A 100% confidence level must return NaNs instead of reaching quantile(0).
+WITH
+    proportionsZTest(0, 10, 100, 100, 1.0, 'unpooled') AS unpooled,
+    proportionsZTest(0, 10, 100, 100, 1.0, 'pooled') AS pooled
+SELECT
+    isNaN(tupleElement(unpooled, 1))
+    AND isNaN(tupleElement(unpooled, 2))
+    AND isNaN(tupleElement(unpooled, 3))
+    AND isNaN(tupleElement(unpooled, 4))
+    AND isNaN(tupleElement(pooled, 1))
+    AND isNaN(tupleElement(pooled, 2))
+    AND isNaN(tupleElement(pooled, 3))
+    AND isNaN(tupleElement(pooled, 4));
