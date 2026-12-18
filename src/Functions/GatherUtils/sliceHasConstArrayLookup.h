@@ -680,7 +680,7 @@ template <typename T>
 Elements<T> getElements(const NumericArraySource<T> & source, bool is_nullable)
 {
     const UInt8 * null_map
-        = is_nullable ? static_cast<const NullableArraySource<NumericArraySource<T>> &>(source).null_map.data() : nullptr;
+        = is_nullable ? static_cast<const NullableArraySource<NumericArraySource<T>> &>(source).null_map : nullptr;
     return {source.elements.data(), null_map, source.elements.size()};
 }
 
@@ -704,7 +704,7 @@ bool tryExecute(
         return false;
 
     const Elements<T> elements = is_first_const ? getElements(second, is_second_nullable) : getElements(first, is_first_nullable);
-    const ColumnArray::Offsets & offsets = is_first_const ? second.offsets : first.offsets;
+    ColumnArray::OffsetsView offsets = is_first_const ? second.offsets : first.offsets;
 
     auto execute = [&]<bool has_null_map>()
     {

@@ -178,3 +178,16 @@ SELECT Title, round(1000 * distance) FROM test_entry_distance ORDER BY ngramSear
 SELECT Title, round(1000 * distance) FROM test_entry_distance ORDER BY ngramSearchCaseInsensitive(Title, 'BigMIR') as distance, Title;
 
 drop table if exists test_entry_distance;
+
+-- The case-insensitive ASCII variant must see exactly lower() of its input at every position and tail length; `c` holds every 4-gram of `s`, in upper case.
+WITH (SELECT upper(arrayStringConcat(arrayMap(i -> char(i * 101 % 256), range(256))))) AS c
+SELECT count() FROM
+(
+    SELECT
+        arrayStringConcat(arrayMap(i -> char((number * 37 + i * 101) % 256), range(number % 64))) AS s,
+        if(number % 2, upper(s), replaceAll(s, '@', '`')) AS t
+    FROM numbers(4096)
+)
+WHERE ngramSearchCaseInsensitive(s, t) != ngramSearch(lower(s), lower(t))
+   OR ngramSearchCaseInsensitive(s, c) != ngramSearch(lower(s), lower(c))
+   OR ngramSearchCaseInsensitive(c, t) != ngramSearch(lower(c), lower(t));

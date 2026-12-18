@@ -466,6 +466,8 @@ LAYOUT(SSD_CACHE(BLOCK_SIZE 4096 FILE_SIZE 16777216 READ_BUFFER_SIZE 1048576
 </Tabs>
 <br/>
 
+When the dictionary is created by a query, `PATH` must be inside the `user_files` directory. Since version 26.12, the user also needs the `WRITE ON FILE` grant: the dictionary creates the directories of `PATH` and replaces the file `PATH.bin`.
+
 ## complex_key_ssd_cache {#complex_key_ssd_cache}
 
 This type of storage is for use with composite [keys](/reference/statements/create/dictionary/attributes#composite-key). Similar to `ssd_cache`.
