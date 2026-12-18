@@ -73,7 +73,9 @@ private:
 
     /// `user_context` is null for an internal request.
     [[nodiscard]] IcebergRESTResponse handleRequest(const IcebergRESTRequest & request, const Context * user_context) const;
-    [[nodiscard]] IcebergRESTResponse handleRequestImpl(const IcebergRESTRequest & request, const Context * user_context) const;
+    /// Sets `operation` when the request matches a route.
+    [[nodiscard]] IcebergRESTResponse handleRequestImpl(
+        const IcebergRESTRequest & request, const Context * user_context, std::optional<IcebergRESTOperation> & operation) const;
 
     /// Config.
     [[nodiscard]] IcebergRESTResponse handleGetConfig(const Poco::URI & uri) const;
