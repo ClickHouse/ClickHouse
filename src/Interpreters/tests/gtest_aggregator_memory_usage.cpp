@@ -19,12 +19,12 @@ namespace
 class AggregatorMemoryUsage : public ::testing::TestWithParam<String>
 {
 protected:
-    ThreadStatus thread_status;
     DiskPtr disk;
     Block header{{make_intrusive<DataTypeUInt64>(), "k"}};
 
     void SetUp() override
     {
+        MainThreadStatus::getInstance();
         getContext();
         tryRegisterAggregateFunctions();
         disk = createDisk("aggregator_memory_usage");
