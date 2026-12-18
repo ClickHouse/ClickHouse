@@ -330,7 +330,7 @@ public:
         {
             DataTypePtr low_cardinality_type;
             if (string_branches_count == num_branches)
-                low_cardinality_type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
+                low_cardinality_type = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
             /// A mix of (possibly nullable) string branches and only-NULL branches.
             /// Require at least one constant branch whose value is a non-NULL string: a mix of only-NULL
             /// branches without any string (e.g. `CASE WHEN ... THEN NULL ... END`) must keep its
@@ -340,7 +340,7 @@ public:
             else if (
                 non_null_string_value_branches_count > 0
                 && (only_null_branches_count + string_branches_count + nullable_string_branches_count) == num_branches)
-                low_cardinality_type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()));
+                low_cardinality_type = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()));
 
             if (low_cardinality_type && !are_all_branches_identical_constants())
                 return low_cardinality_type;
@@ -521,6 +521,7 @@ public:
     M(Int16, Int16, INDEX) \
     M(Int32, Int32, INDEX) \
     M(Int64, Int64, INDEX) \
+    M(BFloat16, BFloat16, INDEX) \
     M(Float32, Float32, INDEX) \
     M(Float64, Float64, INDEX) \
     M(UInt128, UInt128, INDEX) \
@@ -619,7 +620,7 @@ private:
                 {
                     const ColumnNullable & condition_nullable = assert_cast<const ColumnNullable &>(*instruction.condition);
                     const ColumnUInt8 & condition_nested = assert_cast<const ColumnUInt8 &>(condition_nullable.getNestedColumn());
-                    NullMapView condition_null_map = condition_nullable.getNullMapData();
+                    const UInt8 * condition_null_map = condition_nullable.getNullMapRawDataOrZeros();
 
                     insert = !condition_null_map[i] && condition_nested.getData()[i];
                 }
@@ -666,7 +667,7 @@ private:
                 const ColumnNullable & condition_nullable = assert_cast<const ColumnNullable &>(*instruction.condition);
                 const ColumnUInt8 & condition_nested = assert_cast<const ColumnUInt8 &>(condition_nullable.getNestedColumn());
                 const auto & condition_nested_data = condition_nested.getData();
-                NullMapView condition_null_map = condition_nullable.getNullMapData();
+                const UInt8 * condition_null_map = condition_nullable.getNullMapRawDataOrZeros();
 
                 for (size_t row_i = 0; row_i < rows; ++row_i)
                 {
@@ -710,7 +711,9 @@ private:
             const ColumnNullable * nullable_col = checkAndGetColumn<ColumnNullable>(non_const_col);
             data_cols[i] = nullable_col ? assert_cast<const ColumnVectorOrDecimal<T> &>(nullable_col->getNestedColumn()).getData().data()
                                         : assert_cast<const ColumnVectorOrDecimal<T> &>(*non_const_col).getData().data();
-            null_map_cols[i] = nullable_col ? assert_cast<const ColumnUInt8 &>(nullable_col->getNullMapColumn()).getData().data() : nullptr;
+            /// Empty if the source has no NULLs.
+            std::optional<NullMapView> source_null_map = nullable_col ? nullable_col->tryGetNullMapData() : std::nullopt;
+            null_map_cols[i] = source_null_map ? source_null_map->data() : nullptr;
         }
 
         std::unique_ptr<PaddedPODArray<UInt8>> shared_null_map;

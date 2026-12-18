@@ -1285,6 +1285,25 @@ SQLite 输出中使用的表名
 
 如果为 true，则将 &#39; 转义为 &#39;&#39;；否则使用 \&#39; 进行转义
 
+## output_format_vortex_compression {#output_format_vortex_compression}
+
+<SettingsInfoBlock type="VortexCompression" default_value="default" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "default"},{"label": "新增设置：使用压缩器的紧凑（compact）预设写入 `Vortex` 文件，该预设还会对字符串使用 Zstd、对数字使用 Pco。"}]}]} />
+
+用于写入 `Vortex` 文件的压缩器预设。可选值：
+
+* `default` — Vortex 的默认预设：仅使用轻量级编码，写入和解码速度都很快。
+* `compact` — 还会对字符串和二进制数据尝试使用 Zstd，对整数和浮点数尝试使用 Pco。生成的文件更小，但写入和解码速度更慢。对此类列应用过滤器或执行点读取时，需要先解压缩整个块，因此该预设适合需要长期存储或通过网络读取的文件。
+
+## output_format_vortex_compression_by_column {#output_format_vortex_compression_by_column}
+
+<SettingsInfoBlock type="Map" default_value="{}" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "{}"},{"label": "新增设置，用于为单个列选择 `Vortex` 压缩器的预设。"}]}]} />
+
+按列覆盖顶层输出列的 `Vortex` 压缩预设。键为与输出列名完全一致的名称 (包括别名) ，值为 `default` 或 `compact`。未在该 Map 中列出的列将使用 [output&#95;format&#95;vortex&#95;compression](/zh/reference/settings/formats/output-format#output_format_vortex_compression) 的设置。
+
 ## output_format_vortex_string_as_string {#output_format_vortex_string_as_string}
 
 <SettingsInfoBlock type="Bool" default_value="1" />

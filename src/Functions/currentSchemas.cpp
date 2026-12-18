@@ -50,7 +50,7 @@ public:
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName &, const DataTypePtr &, size_t input_rows_count) const override
     {
-        return DataTypeArray(std::make_shared<DataTypeString>())
+        return DataTypeArray(make_intrusive<DataTypeString>())
                                .createColumnConst(input_rows_count, Array { db_name });
     }
 };
