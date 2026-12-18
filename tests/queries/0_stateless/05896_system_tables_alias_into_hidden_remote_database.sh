@@ -14,7 +14,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 REMOTE_DATABASE="${CLICKHOUSE_DATABASE}_remote"
 
 # The address `127.0.0.2` is not a local shard, so the `Remote` database asks this server over the
-# network, and what it asks is seen in `system.query_log`.
+# network, and the query that made it do so has the connection in its profile events.
 ${CLICKHOUSE_CLIENT} --query "
     CREATE TABLE target (id UInt64, name String) ENGINE = MergeTree ORDER BY id;
     INSERT INTO target VALUES (1, 'a'), (2, 'b'), (3, 'c');
@@ -24,29 +24,28 @@ ${CLICKHOUSE_CLIENT} --query "
     CREATE TABLE alias_into_local ENGINE = Alias('${CLICKHOUSE_DATABASE}', 'target');
 "
 
-# The queries that the `Remote` database has sent to this server so far. They are not initial queries
-# and they name the database of this test, which no other test does.
-function remote_queries()
+# Whether the query with the given identifier has asked the remote server anything. The connections that a
+# query makes are counted in its own profile events, so what another test reads at the same time through
+# the objects of this one is not counted.
+function contacted_the_remote_server()
 {
     ${CLICKHOUSE_CLIENT} --query "
         SYSTEM FLUSH LOGS query_log;
-        SELECT count() FROM system.query_log
-        WHERE event_date >= yesterday() AND type = 'QueryFinish' AND NOT is_initial_query
-            AND position(query, '${CLICKHOUSE_DATABASE}') > 0"
+        SELECT ProfileEvents['DistributedConnectionTries'] > 0 FROM system.query_log
+        WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish' AND query_id = '$1'"
 }
 
-# Runs a query and prints its result and whether the remote server was asked anything meanwhile.
-REMOTE_QUERIES_BEFORE=$(remote_queries)
+# Runs a query and prints its result and whether the remote server was asked anything for it.
+PROBE_NUMBER=0
 function probe()
 {
     local show_remote_databases=$1
     local query=$2
+    PROBE_NUMBER=$((PROBE_NUMBER + 1))
+    local query_id="05896_${CLICKHOUSE_DATABASE}_${PROBE_NUMBER}"
     local result
-    result=$(${CLICKHOUSE_CLIENT} --show_remote_databases_in_system_tables "${show_remote_databases}" --query "${query}" | tr '\n\t' '  ')
-    local remote_queries_after
-    remote_queries_after=$(remote_queries)
-    echo "${query} -> ${result}| contacted the remote server: $((remote_queries_after > REMOTE_QUERIES_BEFORE))"
-    REMOTE_QUERIES_BEFORE=${remote_queries_after}
+    result=$(${CLICKHOUSE_CLIENT} --query_id "${query_id}" --show_remote_databases_in_system_tables "${show_remote_databases}" --query "${query}" | tr '\n\t' '  ')
+    echo "${query} -> ${result}| contacted the remote server: $(contacted_the_remote_server "${query_id}")"
 }
 
 ALIASES="database = currentDatabase() AND table IN ('alias_into_remote', 'alias_into_local')"

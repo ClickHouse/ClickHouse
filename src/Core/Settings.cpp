@@ -10480,14 +10480,14 @@ Allow parsing Iceberg `geometry` and `geography` field types as ClickHouse `Geom
     DECLARE(Bool, show_data_lake_catalogs_in_system_tables, false, R"(
 Enables showing data lake catalogs in system tables.
 
-When disabled, the system tables also do not resolve a table with the `Alias` engine whose target is in a data lake catalog: its row is shown without the information that comes from the target, and its columns are not listed.
+When disabled, the system tables also do not resolve a table with the `Alias` engine whose target is in a data lake catalog. `system.tables` shows the row of such a table without the information that comes from the target. The system tables that describe a table through its target have no rows for it: `system.columns`, `system.constraints`, `system.data_skipping_indices`, `system.projections` and `system.documentation`. `system.completions` lists its name without its columns.
 )", 0, \
         {"25.10", true, false, "Disable catalogs in system tables by default"}, \
         {"25.8", true, true, "New setting"}) \
     DECLARE(Bool, show_remote_databases_in_system_tables, true, R"(
 Enables showing `MySQL` and `PostgreSQL` databases in system tables.
 
-When disabled, the system tables also do not resolve a table with the `Alias` engine whose target is in such a database: its row is shown without the information that comes from the target, and its columns are not listed.
+When disabled, the system tables also do not resolve a table with the `Alias` engine whose target is in such a database. `system.tables` shows the row of such a table without the information that comes from the target. The system tables that describe a table through its target have no rows for it: `system.columns`, `system.constraints`, `system.data_skipping_indices`, `system.projections` and `system.documentation`. `system.completions` lists its name without its columns.
 )", 0, \
         {"26.7", true, true, "New setting to control whether `MySQL` and `PostgreSQL` databases are shown in `system.tables`, `system.columns` and `system.completions`."}, \
         {"26.2", true, true, "New setting to control whether `MySQL` and `PostgreSQL` databases are shown in `system.tables`, `system.columns` and `system.completions`."}) \
