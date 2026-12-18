@@ -103,7 +103,9 @@ SETTINGS make_distributed_plan = 1, enable_cascades_optimizer = 1, distributed_p
 SELECT 'Fragments';
 -- Pinned (randomized in CI): these settings change the plan shape. The hash table sizes of the earlier queries of this
 -- test and the column statistics of the randomized table settings would change the join order. In ClickHouse Cloud a
--- scan on shared storage becomes `ReadFromMergeTreeAtWorker` unless replicas are preferred over workers.
+-- scan on shared storage becomes `ReadFromMergeTreeAtWorker` unless replicas are preferred over workers. The cost
+-- values are pinned, so that a new calibration of the default costs does not change the plan.
+SET param__internal_cascades_cost_config = '{"work_weight":1,"exchange_fixed_overhead":3000,"network_weight":1,"sequential_weight":32,"row_cost":1,"hash_table_build_factor":2,"filter_column_read_weight":0,"task_start_overhead":0}';
 EXPLAIN fragments = 1, description = 0
 SELECT count(), sum(v) FROM t_outer o
 WHERE EXISTS (SELECT 1 FROM t_inner i WHERE i.k = o.k AND i.g <> o.g)
