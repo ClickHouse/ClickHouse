@@ -7,12 +7,10 @@
 #include <Analyzer/SortNode.h>
 #include <Analyzer/Utils.h>
 
-#include <Core/callOnTypeIndex.h>
-
 #include <DataTypes/DataTypeInterval.h>
 #include <DataTypes/DataTypeNullable.h>
-#include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/TimezoneMixin.h>
+#include <DataTypes/Utils.h>
 
 #include <Functions/FunctionFactory.h>
 
@@ -132,20 +130,6 @@ void assertNoWindowFunctionNodes(const QueryTreeNodePtr & node, const String & a
 
 namespace
 {
-
-DataTypePtr tryGetNumberTypeOfColumn(const IDataType & type)
-{
-    DataTypePtr number_type;
-    callOnBasicType<void, /*_int=*/true, /*_float=*/true, /*_decimal=*/false, /*_datetime=*/false>(
-        type.createColumn()->getDataType(),
-        [&](const auto & types)
-        {
-            number_type = make_intrusive<DataTypeNumber<typename std::decay_t<decltype(types)>::RightType>>();
-            return true;
-        });
-
-    return number_type;
-}
 
 void checkNumberOffsetOfRangeFrame(const ConstantNode & offset, const DataTypePtr & key_type)
 {

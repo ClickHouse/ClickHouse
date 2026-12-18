@@ -40,4 +40,19 @@ bool canBeSafelyCast(const DataTypePtr & from_type, const DataTypePtr & to_type)
   */
 bool conversionPreservesOrder(const IDataType & from, const IDataType & to);
 
+/** Returns the number type of the column that stores values of `type`,
+  * or nullptr if that column is not a column of integers or floats.
+  *
+  * Examples:
+  * For type Int32 returns Int32.
+  * For type Date returns UInt16.
+  * For type Date32 returns Int32.
+  * For type DateTime returns UInt32.
+  * For type Enum8 returns Int8.
+  * For type DateTime64(3) returns nullptr (it is stored as a decimal).
+  * For type Decimal(9, 2) returns nullptr.
+  * For type String returns nullptr.
+  */
+DataTypePtr tryGetNumberTypeOfColumn(const IDataType & type);
+
 }
