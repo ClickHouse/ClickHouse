@@ -53,7 +53,6 @@
 #    include <boost/algorithm/string.hpp>
 #    include <boost/container/flat_map.hpp>
 #    include <boost/container/flat_set.hpp>
-#    include <boost/numeric/conversion/cast.hpp>
 #    include <boost/range/algorithm.hpp>
 #    include <memory>
 #    include <google/protobuf/descriptor.h>
@@ -488,46 +487,48 @@ namespace
         {
             if constexpr (std::is_same_v<DestType, SrcType>)
                 return value;
-            if constexpr (is_floating_point<SrcType> && !is_floating_point<DestType>)
+            else
             {
-                /// NaN and infinity fit no non-floating-point type, and not every check below rejects them.
-                if (!isFinite(value))
-                    cannotConvertValue(toString(value), TypeName<SrcType>, TypeName<DestType>);
-            }
-            DestType result{};
-            if constexpr (is_big_int_v<SrcType> || is_big_int_v<DestType>)
-            {
-                /// `boost::numeric_cast` does not check wide integers. Like it, accept a float whose integer part fits.
-                SrcType integer_part = value;
-                if constexpr (is_floating_point<SrcType>)
-                    integer_part = std::trunc(value);
-                if (!accurate::convertNumeric<SrcType, DestType, /* strict= */ false>(integer_part, result))
+                DestType result{};
+                if (!tryCastNumber(value, result))
                     cannotConvertValue(toString(value), TypeName<SrcType>, TypeName<DestType>);
                 return result;
             }
-            try
+        }
+
+        /// Like `accurate::convertNumeric`, but a float is accepted when its integer part fits, as a cast truncates it.
+        template <typename DestType, typename SrcType>
+        static bool tryCastNumber(SrcType value, DestType & result)
+        {
+            if constexpr (std::is_same_v<SrcType, IPv4>)
+                return tryCastNumber(value.toUnderType(), result);
+            else if constexpr (std::is_same_v<DestType, IPv4>)
             {
-                /// TODO: use accurate::convertNumeric() maybe?
-                if constexpr (std::is_same_v<SrcType, IPv4>)
-                    result = boost::numeric_cast<DestType>(value.toUnderType());
-                else if constexpr (std::is_same_v<DestType, IPv4> && std::is_integral_v<SrcType> && std::is_signed_v<SrcType>)
+                if constexpr (std::is_integral_v<SrcType> && std::is_signed_v<SrcType>)
                 {
                     /// Signed 32-bit fields hold the addresses from `128.0.0.0` up as negative numbers.
                     if (value < 0)
-                        result = IPv4(static_cast<IPv4::UnderlyingType>(boost::numeric_cast<Int32>(value)));
-                    else
-                        result = IPv4(boost::numeric_cast<IPv4::UnderlyingType>(value));
+                    {
+                        Int32 address{};
+                        if (!accurate::convertNumeric<SrcType, Int32, /* strict= */ false>(value, address))
+                            return false;
+                        result = IPv4(static_cast<IPv4::UnderlyingType>(address));
+                        return true;
+                    }
                 }
-                else if constexpr (std::is_same_v<DestType, IPv4>)
-                    result = IPv4(boost::numeric_cast<IPv4::UnderlyingType>(value));
-                else
-                    result = boost::numeric_cast<DestType>(value);
+                IPv4::UnderlyingType address{};
+                if (!tryCastNumber(value, address))
+                    return false;
+                result = IPv4(address);
+                return true;
             }
-            catch (boost::numeric::bad_numeric_cast &)
+            else if constexpr (is_floating_point<SrcType> && !is_floating_point<DestType>)
             {
-                cannotConvertValue(toString(value), TypeName<SrcType>, TypeName<DestType>);
+                /// Not `convertNumeric` alone: it orders a `Float32` infinity below the largest 256- and 512-bit integers.
+                return isFinite(value) && accurate::convertNumeric<SrcType, DestType, /* strict= */ false>(std::trunc(value), result);
             }
-            return result;
+            else
+                return accurate::convertNumeric<SrcType, DestType, /* strict= */ false>(value, result);
         }
 
         [[noreturn]] void incompatibleColumnType(std::string_view column_type) const

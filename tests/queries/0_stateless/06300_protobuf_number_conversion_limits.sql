@@ -1,0 +1,31 @@
+-- Tags: no-fasttest
+-- Tag no-fasttest: the Protobuf format is not in the fasttest build.
+
+SET format_schema_source = 'string';
+SET format_schema_message_name = 'M';
+
+-- The smallest value of the column type is accepted from a float, like the other values in range.
+SET format_schema = 'syntax = "proto3"; message M { sfixed32 x = 1; }';
+SELECT hex(formatRow('Protobuf', toInt32(-2147483648) AS x));
+SELECT hex(formatRow('Protobuf', toFloat32(-2147483648) AS x));
+SELECT hex(formatRow('Protobuf', toFloat64(-2147483648) AS x));
+SELECT hex(formatRow('Protobuf', toFloat32(2147483648) AS x)); -- { serverError PROTOBUF_BAD_CAST }
+SELECT hex(formatRow('Protobuf', toFloat64(-2147483649) AS x)); -- { serverError PROTOBUF_BAD_CAST }
+SET format_schema = 'syntax = "proto3"; message M { sfixed64 x = 1; }';
+SELECT hex(formatRow('Protobuf', toFloat32(-9223372036854775808) AS x));
+SELECT hex(formatRow('Protobuf', toFloat64(9223372036854775808) AS x)); -- { serverError PROTOBUF_BAD_CAST }
+SET format_schema = 'syntax = "proto3"; message M { int64 x = 1; }';
+SELECT hex(formatRow('Protobuf', toFloat64(-9223372036854775808) AS x));
+SET format_schema = 'syntax = "proto3"; message M { float x = 1; }';
+SELECT * FROM format(ProtobufSingle, 'x Int32', '\x0d\x00\x00\x00\xcf');
+SELECT * FROM format(ProtobufSingle, 'x Int64', '\x0d\x00\x00\x00\xdf');
+SET format_schema = 'syntax = "proto3"; message M { double x = 1; }';
+SELECT * FROM format(ProtobufSingle, 'x Int64', '\x09\x00\x00\x00\x00\x00\x00\xe0\xc3');
+-- A float is still truncated toward zero.
+SELECT * FROM format(ProtobufSingle, 'x Int8', '\x09\x00\x00\x00\x00\x00\xe0\x5f\x40');
+
+-- Narrowing an infinite `Float64` to `float` keeps the infinity.
+SET format_schema = 'syntax = "proto3"; message M { float x = 1; }';
+SELECT hex(formatRow('Protobuf', toFloat64(inf) AS x));
+SELECT hex(formatRow('Protobuf', toFloat64(-inf) AS x));
+SELECT hex(formatRow('Protobuf', toFloat64(1e39) AS x)); -- { serverError PROTOBUF_BAD_CAST }
