@@ -46,7 +46,14 @@ struct CompareHelperEqual
 template <typename T>
 struct CompareHelperLess
 {
-    bool operator()(const T & a, const T & b) const { return CompareHelper<T>::less(a, b, 1); }
+    bool operator()(const T & a, const T & b) const
+    {
+        /// Only floating point keys need `CompareHelper` (to order `NaN`), and it takes the arguments by value.
+        if constexpr (is_floating_point<T>)
+            return CompareHelper<T>::less(a, b, 1);
+        else
+            return a < b;
+    }
 };
 
 /// The hash has to agree with `CompareHelperEqual`, which is used as the equality predicate of `merged_maps`:
@@ -154,39 +161,39 @@ private:
     using Base = IAggregateFunctionDataHelper<Data, AggregateFunctionMap<KeyType, Plain>>;
 
 public:
-    bool isState() const override
+    [[nodiscard]] bool isState() const override
     {
         return nested_func->isState();
     }
 
-    bool isVersioned() const override
+    [[nodiscard]] bool isVersioned() const override
     {
         return nested_func->isVersioned();
     }
 
-    size_t getVersionFromRevision(size_t revision) const override
+    [[nodiscard]] size_t getVersionFromRevision(size_t revision) const override
     {
         return nested_func->getVersionFromRevision(revision);
     }
 
-    size_t getDefaultVersion() const override
+    [[nodiscard]] size_t getDefaultVersion() const override
     {
         return nested_func->getDefaultVersion();
     }
 
-    DataTypePtr getStateType() const override
+    [[nodiscard]] DataTypePtr getStateType() const override
     {
         return this->getStateTypeWithVersionOf(*nested_func);
     }
 
     AggregateFunctionMap(AggregateFunctionPtr nested, const DataTypes & types)
-        : Base(types, nested->getParameters(), std::make_shared<DataTypeMap>(DataTypes{getKeyType(types, nested), nested->getResultType()}))
+        : Base(types, nested->getParameters(), make_intrusive<DataTypeMap>(DataTypes{getKeyType(types, nested), nested->getResultType()}))
         , nested_func(nested), arguments_num(types.size())
     {
         key_type = getKeyType(types, nested_func);
     }
 
-    String getName() const override { return nested_func->getName() + "Map"; }
+    [[nodiscard]] String getName() const override { return nested_func->getName() + "Map"; }
 
     static DataTypePtr getKeyType(const DataTypes & types, const AggregateFunctionPtr & nested)
     {
@@ -205,7 +212,7 @@ public:
         return types.back();
     }
 
-    void addSingleKey(AggregateDataPtr __restrict place, const IColumn & key_column, const IColumn ** value_column, size_t position, Arena * arena) const
+    ALWAYS_INLINE void addSingleKey(AggregateDataPtr __restrict place, const IColumn & key_column, const IColumn ** value_column, size_t position, Arena * arena) const
     {
         const typename Data::SearchType key = keyAt(key_column, position);
 
@@ -237,7 +244,7 @@ public:
     }
 
     /// Reads one key out of a key column in the representation `merged_maps` is keyed by.
-    typename Data::SearchType keyAt(const IColumn & key_column, size_t row) const
+    ALWAYS_INLINE typename Data::SearchType keyAt(const IColumn & key_column, size_t row) const
     {
         if constexpr (std::is_same_v<KeyType, String>)
         {
@@ -271,7 +278,7 @@ public:
         {
             const auto & map_column = assert_cast<const ColumnMap &>(*columns[0]);
             const auto & map_nested_tuple = map_column.getNestedData();
-            const IColumn::Offsets & map_array_offsets = map_column.getNestedColumn().getOffsets();
+            IColumn::OffsetsView map_array_offsets = map_column.getNestedColumn().getOffsets();
             const size_t offset = row_num == 0 ? 0 : map_array_offsets[row_num - 1];
             const size_t size = map_array_offsets[row_num] - offset;
 
@@ -288,40 +295,44 @@ public:
         }
     }
 
+    void addBatchSinglePlace( /// NOLINT
+        size_t row_begin,
+        size_t row_end,
+        AggregateDataPtr __restrict place,
+        const IColumn ** columns,
+        Arena * arena,
+        ssize_t if_argument_pos = -1) const override
+    {
+        if constexpr (Plain)
+        {
+            Base::addBatchSinglePlace(row_begin, row_end, place, columns, arena, if_argument_pos);
+        }
+        else
+        {
+            const auto & map_column = assert_cast<const ColumnMap &>(*columns[0]);
+            const auto & map_nested_tuple = map_column.getNestedData();
+            IColumn::OffsetsView map_array_offsets = map_column.getNestedColumn().getOffsets();
+
+            const auto & key_column = map_nested_tuple.getColumn(0);
+            const IColumn * nested_columns[1] = {&map_nested_tuple.getColumn(1)};
+
+            const UInt8 * flags = nullptr;
+            if (if_argument_pos >= 0)
+                flags = assert_cast<const ColumnUInt8 &>(*columns[if_argument_pos]).getData().data();
+
+            for (size_t row = row_begin; row < row_end; ++row)
+            {
+                if (flags && !flags[row])
+                    continue;
+
+                const size_t end = map_array_offsets[row];
+                for (size_t i = row == 0 ? 0 : map_array_offsets[row - 1]; i < end; ++i)
+                    addSingleKey(place, key_column, nested_columns, i, arena);
+            }
+        }
+    }
+
     void mergeImpl(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const override
-    {
-        mergeNestedStates(place, rhs, arena, [&](AggregateDataPtr nested_place, ConstAggregateDataPtr rhs_nested_place)
-        {
-            nested_func->merge(nested_place, rhs_nested_place, arena);
-        });
-    }
-
-    bool canMergeStateFromDifferentVariant(const IAggregateFunction & rhs) const override
-    {
-        if (!this->haveSameDefinition(rhs))
-            return false;
-
-        chassert(rhs.getNestedFunction() != nullptr);
-
-        return nested_func->canMergeStateFromDifferentVariant(*rhs.getNestedFunction());
-    }
-
-    void mergeStateFromDifferentVariant(
-        AggregateDataPtr __restrict place, const IAggregateFunction & rhs, ConstAggregateDataPtr rhs_place, Arena * arena) const override
-    {
-        chassert(canMergeStateFromDifferentVariant(rhs));
-        auto rhs_nested = rhs.getNestedFunction();
-        chassert(rhs_nested != nullptr);
-
-        mergeNestedStates(place, rhs_place, arena, [&](AggregateDataPtr nested_place, ConstAggregateDataPtr rhs_nested_place)
-        {
-            nested_func->mergeStateFromDifferentVariant(nested_place, *rhs_nested, rhs_nested_place, arena);
-        });
-    }
-
-private:
-    template <typename MergeNested>
-    void mergeNestedStates(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena, MergeNested && merge_nested) const
     {
         auto & merged_maps = this->data(place).merged_maps;
         const auto & rhs_maps = this->data(rhs).merged_maps;
@@ -357,11 +368,10 @@ private:
             }
 
             if (!zero_size_nested)
-                merge_nested(it->second, elem.second);
+                nested_func->merge(it->second, elem.second, arena);
         }
     }
 
-public:
     template <bool up_to_state>
     void destroyImpl(AggregateDataPtr __restrict place) const noexcept
     {
@@ -383,7 +393,7 @@ public:
         destroyImpl<false>(place);
     }
 
-    bool hasTrivialDestructor() const override
+    [[nodiscard]] bool hasTrivialDestructor() const override
     {
         return std::is_trivially_destructible_v<Data> && nested_func->hasTrivialDestructor();
     }
@@ -565,8 +575,8 @@ public:
                 catch (...)
                 {
                     res_offsets.resize_assume_reserved(offsets_before);
-                    for (size_t i = transferred; i-- > 0;)
-                        nested_func->rollbackInsertResult(merged_maps[keys[i]], val_column);
+                    for (size_t i = transferred; i > 0; --i)
+                        nested_func->rollbackInsertResult(merged_maps[keys[i - 1]], val_column);
                     key_column.rollback(*keys_checkpoint);
                     throw;
                 }
@@ -604,9 +614,10 @@ public:
         /// The values were appended in sorted key order while `merged_maps` is unordered, and a row's
         /// undo depends on which place produced it, so recover that order from the keys themselves.
         const size_t appended_end = key_column.size();
-        for (size_t pos = appended_end; pos-- > appended_end - appended;)
+        const size_t appended_begin = appended_end - appended;
+        for (size_t pos = appended_end; pos > appended_begin; --pos)
         {
-            auto it = merged_maps.find(keyAt(key_column, pos));
+            auto it = merged_maps.find(keyAt(key_column, pos - 1));
             if (it == merged_maps.end())
                 abortOnFailedAssertion("AggregateFunctionMap::rollbackInsertResult: appended key is missing from merged_maps");
             nested_func->rollbackInsertResult(it->second, val_column);
@@ -615,9 +626,9 @@ public:
         key_column.popBack(appended);
     }
 
-    bool allocatesMemoryInArena() const override { return true; }
+    [[nodiscard]] bool allocatesMemoryInArena() const override { return true; }
 
-    AggregateFunctionPtr getNestedFunction() const override { return nested_func; }
+    [[nodiscard]] AggregateFunctionPtr getNestedFunction() const override { return nested_func; }
 };
 
 
@@ -643,17 +654,17 @@ class AggregateFunctionCombinatorMap final : public IAggregateFunctionCombinator
     }
 
 public:
-    String getName() const override { return "Map"; }
+    [[nodiscard]] String getName() const override { return "Map"; }
 
-    bool transformsArgumentTypes() const override { return true; }
+    [[nodiscard]] bool transformsArgumentTypes() const override { return true; }
 
     /// The values of the maps are passed to the nested function one by one, so the maps are converted around.
-    VariantArgumentsOfNestedFunction getVariantArgumentsOfNestedFunction() const override { return VariantArgumentsOfNestedFunction::ConvertedAround; }
+    [[nodiscard]] VariantArgumentsOfNestedFunction getVariantArgumentsOfNestedFunction() const override { return VariantArgumentsOfNestedFunction::ConvertedAround; }
 
     /// The legacy form `sumMap(keys, values1, values2, ...)` (or a tuple of these arrays) passes every value array
     /// to `sumMappedArrays`, while `transformArguments` returns only the type of the first values.
     /// So every value array is probed and converted independently.
-    DataTypes transformArgumentsForVariantConversion(const DataTypes & arguments) const override
+    [[nodiscard]] DataTypes transformArgumentsForVariantConversion(const DataTypes & arguments) const override
     {
         if (const auto * value_arrays = getLegacyValueArrays(arguments))
         {
@@ -673,7 +684,7 @@ public:
         const auto * map_type = arguments.size() == 1 ? checkAndGetDataType<DataTypeMap>(arguments[0].get()) : nullptr;
         if (map_type)
         {
-            arguments[0] = std::make_shared<DataTypeMap>(map_type->getKeyType(), converted_nested_arguments[0]);
+            arguments[0] = make_intrusive<DataTypeMap>(map_type->getKeyType(), converted_nested_arguments[0]);
             return;
         }
 
@@ -683,12 +694,12 @@ public:
             DataTypes arrays = *value_arrays;
             chassert(arrays.size() == converted_nested_arguments.size() + 1);
             for (size_t i = 0; i < converted_nested_arguments.size(); ++i)
-                arrays[i + 1] = std::make_shared<DataTypeArray>(converted_nested_arguments[i]);
+                arrays[i + 1] = make_intrusive<DataTypeArray>(converted_nested_arguments[i]);
 
             if (const auto * tuple_type = checkAndGetDataType<DataTypeTuple>(arguments[0].get()))
                 arguments[0] = tuple_type->hasExplicitNames()
-                    ? std::make_shared<DataTypeTuple>(arrays, tuple_type->getElementNames())
-                    : std::make_shared<DataTypeTuple>(arrays);
+                    ? make_intrusive<DataTypeTuple>(arrays, tuple_type->getElementNames())
+                    : make_intrusive<DataTypeTuple>(arrays);
             else
                 arguments = std::move(arrays);
             return;
@@ -697,7 +708,7 @@ public:
         IAggregateFunctionCombinator::convertVariantArgumentsAround(arguments, nested_arguments, converted_nested_arguments);
     }
 
-    DataTypes transformArguments(const DataTypes & arguments) const override
+    [[nodiscard]] DataTypes transformArguments(const DataTypes & arguments) const override
     {
         if (arguments.empty())
             throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
@@ -738,7 +749,7 @@ public:
         return DataTypes(arguments.begin(), arguments.end() - 1);
     }
 
-    AggregateFunctionPtr transformAggregateFunction(
+    [[nodiscard]] AggregateFunctionPtr transformAggregateFunction(
         const AggregateFunctionPtr & nested_function,
         const AggregateFunctionProperties &,
         const DataTypes & arguments,
