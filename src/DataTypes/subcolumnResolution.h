@@ -16,8 +16,7 @@ namespace DB
   * names, resolving them from the data as dynamic subcolumns, which collide with generated ones too.
   *
   * These functions decide what a name means, and which names a type offers at all. They follow the
-  * same rules, so a listing cannot contradict a read. The same rules decide between the columns of a
-  * table that claim one name.
+  * same rules, so a listing cannot contradict a read.
   */
 namespace SubcolumnResolution
 {
@@ -37,9 +36,8 @@ std::unique_ptr<IDataType::SubcolumnInfo> findSubcolumn(
     bool throw_if_null,
     bool allow_dynamic_subcolumns = true);
 
-/// Columns claim the names that continue their own: `a.b.c` is claimed by `a` (as `b.c`) and by `a.b` (as `c`).
-/// `columns` are such claimants in declaration order. Returns the position of the one the name belongs to, by the
-/// rules between the elements of a Tuple, or nothing if none of them resolves the name.
+/// `columns` are the columns whose names prefix `subcolumn_name` (`a` and `a.b` for `a.b.c`), in declaration order.
+/// Returns the position of the one the name belongs to by the rules between Tuple elements, or nothing.
 std::optional<size_t> findColumnOfSubcolumn(
     std::string_view subcolumn_name, const NamesAndTypes & columns, bool allow_dynamic_subcolumns = true);
 

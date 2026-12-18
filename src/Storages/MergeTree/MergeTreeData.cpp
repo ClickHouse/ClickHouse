@@ -7333,8 +7333,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                                 && (!resolves_deeper_names(other_column->type, subcolumn)
                                     || get_own_subcolumns(old_column->type) == get_own_subcolumns(column.type)))
                             {
-                                /// Of two claims of a name with the same priority the column declared first owns it,
-                                /// so a reorder (`MODIFY COLUMN ... FIRST`) may move it to the other column.
+                                /// A reorder (`MODIFY COLUMN ... FIRST`) may move a tied name to the other column.
                                 String name_prefix = column.name + ".";
                                 for (const auto * columns_description : {&old_metadata.columns, &new_columns})
                                 {

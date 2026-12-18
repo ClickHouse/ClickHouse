@@ -372,8 +372,7 @@ std::optional<size_t> findColumnOfSubcolumn(std::string_view subcolumn_name, con
     if (columns.empty() || first_component_size == std::string_view::npos)
         return {};
 
-    /// The columns become the elements of one Tuple. Every claimant starts with the first component of the name,
-    /// which is replaced by a valid element name, since a column may be named `null`.
+    /// The claimants become elements of one Tuple; their shared first component is renamed, as a column may be named `null`.
     static constexpr std::string_view element_prefix = "c";
     DataTypes types;
     Strings names;

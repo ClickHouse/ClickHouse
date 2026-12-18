@@ -73,8 +73,8 @@ struct AnalysisTableExpressionData
     /// Install a populator that materialises the map on first `getColumnNodeMap()`, and a resolver
     /// of the expression of an ALIAS column, called on the first `tryGetColumnNode` of this column.
     /// The populator receives the (initially empty) map by reference and inserts every column into it,
-    /// ALIAS columns with not yet resolved expressions; it returns the names of the ALIAS columns,
-    /// and inserts the names of the EPHEMERAL columns into the set it receives.
+    /// ALIAS columns with not yet resolved expressions; it returns the names of the ALIAS columns.
+    /// It also inserts the names of the EPHEMERAL columns into the set it receives.
     using ColumnNameSet = std::unordered_set<std::string, StringTransparentHash, std::equal_to<>>;
     using ColumnNodeMapPopulator = std::function<std::vector<std::string>(ColumnNameToColumnNodeMap &, ColumnNameSet &)>;
     using AliasColumnResolver = std::function<void(const ColumnNodePtr &)>;
@@ -142,8 +142,7 @@ struct AnalysisTableExpressionData
         DataTypePtr subcolumn_type;
     };
 
-    /// The columns with data decide between them by the rules between columns, then the EPHEMERAL ones. An ALIAS
-    /// column is used only for a name that none of them resolves, the shortest prefix first.
+    /// Stored claimants decide first, then EPHEMERAL ones; ALIAS columns get only a name none of them resolves.
     std::optional<SubcolumnInfo> tryGetSubcolumnInfo(std::string_view full_identifier_name) const;
 
 private:

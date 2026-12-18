@@ -1184,8 +1184,7 @@ bool TreeRewriterResult::collectUsedColumns(const ASTPtr & query, bool is_select
     /// Check for subcolumns in unknown required columns.
     if (!unknown_required_source_columns.empty() && (!storage || storage->supportsSubcolumns()))
     {
-        /// The columns with data decide between them by the rules between columns, then the EPHEMERAL ones. The others
-        /// (ALIAS) are used in the order of the list only for a name that none of them resolves.
+        /// Stored claimants decide first, then EPHEMERAL ones; ALIAS columns get only a name none of them resolves.
         const ColumnsDescription * columns_description = storage_snapshot ? &storage_snapshot->metadata->getColumns() : nullptr;
         auto has_kind = [&](const NameAndTypePair & column, bool ephemeral)
         {

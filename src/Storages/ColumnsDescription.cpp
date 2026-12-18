@@ -926,10 +926,10 @@ Names ColumnsDescription::getColumnNamesForSelectAccessCheck(
         ///
         /// We must NOT fall back to the longest *existing* dotted prefix here: it is not type-aware
         /// and can disagree with identifier resolution. When a shorter dynamic column and a longer
-        /// dotted real column coexist (e.g. `json JSON` and `\`json.a\` Tuple(c UInt64)`), `json.a.b`
-        /// resolves through `json`, so authorizing `json.a` instead would let a grant on `json.a`
-        /// alone read `json`. Names that resolve to nothing (virtual or unknown columns) are left
-        /// unchanged, which fails closed for the access check.
+        /// dotted real column coexist (e.g. `json JSON` and `\`json.a\` Tuple(c UInt64)`), `json.a.b` resolves
+        /// through `json`, so authorizing `json.a` instead would let a grant on `json.a` alone read
+        /// `json`. Names that resolve to nothing (virtual or unknown columns) are left unchanged,
+        /// which fails closed for the access check.
         String name_to_check = name;
         if (auto column = tryGetColumnOrSubcolumn(GetColumnsOptions::All, name); column && column->isSubcolumn())
         {
@@ -1304,7 +1304,6 @@ ColumnsDescription ColumnsDescription::parse(const String & str)
 }
 
 /// Whether the claim of `column_name` takes the subcolumn name from `owner_name`, which claimed it before.
-/// A column without data (EPHEMERAL) never takes a name from a stored one.
 static bool takesSubcolumnFrom(
     const ColumnsDescription::ColumnsContainer & columns, const String & column_name, const String & owner_name, const String & subcolumn_name)
 {
@@ -1341,8 +1340,7 @@ void ColumnsDescription::addSubcolumns(const String & name_in_storage, const Dat
         ///
         /// Here, `attribute.values` is the column, **but**, `attribute` will have a `values` subcolumn.
         ///
-        /// Several columns may claim one subcolumn name (`a.b.c` of the columns `a` and `a.b`), the index keeps the
-        /// claim of the column that the name belongs to.
+        /// Of several columns that claim one name (`a.b.c` of `a` and `a.b`), the index keeps the claim of its owner.
         auto [it, inserted] = subcolumns.get<0>().insert(subcolumn);
         if (!inserted && it->getNameInStorage() != name_in_storage
             && takesSubcolumnFrom(columns, name_in_storage, it->getNameInStorage(), subcolumn.name))
@@ -1438,8 +1436,7 @@ std::optional<NameAndTypePair> ColumnsDescription::tryGetDynamicSubcolumn(const 
         return std::nullopt;
     };
 
-    /// The stored columns decide between them by the rules between columns, then the EPHEMERAL ones. An ALIAS
-    /// column is used only for a name that none of them resolves.
+    /// Stored claimants decide first, then EPHEMERAL ones; ALIAS columns get only a name none of them resolves.
     if (auto subcolumn = find_among(is_stored))
         return subcolumn;
     if (auto subcolumn = find_among(is_ephemeral))
