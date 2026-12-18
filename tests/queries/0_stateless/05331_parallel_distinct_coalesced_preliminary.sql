@@ -2,6 +2,7 @@
 -- `DISTINCT` scatters it. The delay is bounded by the consumed input rows, so an unbounded input that adds
 -- no new keys still lets a downstream limit stop the query.
 
+SET query_plan_convert_distinct_to_aggregation = 0;
 SET allow_parallel_distinct = 1, max_threads = 4, max_block_size = 128;
 SET max_bytes_before_external_distinct = 0, max_bytes_ratio_before_external_distinct = 0;
 SET optimize_distinct_in_order = 0, query_plan_remove_redundant_distinct = 0;

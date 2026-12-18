@@ -1,4 +1,5 @@
 -- Retain the in-memory sets so combined byte limits do not depend on when individual streams finish.
+SET query_plan_convert_distinct_to_aggregation = 0;
 SET max_bytes_before_external_distinct = 0, max_bytes_ratio_before_external_distinct = 0;
 SET max_threads = 4;
 SET max_block_size = 16;

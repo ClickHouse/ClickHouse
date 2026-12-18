@@ -1,6 +1,7 @@
 -- Final `DISTINCT` partitions input streams by the hash of its key columns and deduplicates each
 -- partition independently.
 
+SET query_plan_convert_distinct_to_aggregation = 0;
 SET max_threads = 4;
 
 SELECT '-- the pipeline scatters by hash and deduplicates every stream';

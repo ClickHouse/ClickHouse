@@ -1,4 +1,5 @@
 -- Constant columns do not contribute to the hash partition key, including constant NULL columns.
+SET query_plan_convert_distinct_to_aggregation = 0;
 SET max_threads = 4;
 SET max_rows_in_distinct = 0;
 SET max_bytes_in_distinct = 0;

@@ -1,4 +1,5 @@
 -- Final hash partitions share size limits and stop all inputs when a `BREAK` limit is reached.
+SET query_plan_convert_distinct_to_aggregation = 0;
 SET max_threads = 4;
 SET max_block_size = 1000;
 SET allow_parallel_distinct = 1;

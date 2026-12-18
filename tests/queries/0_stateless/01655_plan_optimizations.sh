@@ -101,7 +101,7 @@ $CLICKHOUSE_CLIENT -q "
 #     ) where y != 0 and s != 4 order by s, x, y"
 
 echo "> (analyzer) filter is pushed down before Distinct"
-$CLICKHOUSE_CLIENT -q "
+$CLICKHOUSE_CLIENT --query_plan_convert_distinct_to_aggregation=0 -q "
     explain actions = 1 select x, y from (
         select distinct x, y from (select number % 2 as x, number % 3 as y from numbers(10))
     ) where y != 2" |

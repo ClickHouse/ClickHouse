@@ -1,3 +1,5 @@
+SET query_plan_convert_distinct_to_aggregation = 0;
+
 -- A generated `WITH FILL` row writes a default value into every `ORDER BY` key that is neither filled nor
 -- part of the filling sorting prefix, so the stream stops being ordered by that key and `DISTINCT` in order
 -- must not group by it. The keys ahead of it stay ordered and must keep driving the optimization.

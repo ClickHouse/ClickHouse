@@ -1,5 +1,6 @@
 -- Limits over unordered input can consume any distinct values. Global sorting is preserved
 -- independently of whether the sorted `DISTINCT` algorithm is enabled.
+SET query_plan_convert_distinct_to_aggregation = 0;
 SET max_threads = 4;
 SET max_block_size = 1000;
 SET allow_parallel_distinct = 1;
