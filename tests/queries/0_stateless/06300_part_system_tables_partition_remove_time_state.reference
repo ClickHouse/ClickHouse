@@ -2,3 +2,4 @@ projection_parts_columns partition	202601
 parts_columns remove_time	1
 parts_columns state	0	Outdated
 parts_columns state	1	Active
+projection_parts_columns remove_time	1

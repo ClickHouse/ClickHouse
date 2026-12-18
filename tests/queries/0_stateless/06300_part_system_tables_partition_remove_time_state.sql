@@ -10,5 +10,6 @@ OPTIMIZE TABLE t_parts_cols FINAL;
 SELECT 'projection_parts_columns partition', partition FROM system.projection_parts_columns WHERE database = currentDatabase() AND table = 't_parts_cols' AND column = 'k' GROUP BY partition;
 SELECT 'parts_columns remove_time', remove_time = 0 FROM system.parts_columns WHERE database = currentDatabase() AND table = 't_parts_cols' AND column = 'k' AND active;
 SELECT 'parts_columns state', active, _state FROM system.parts_columns WHERE database = currentDatabase() AND table = 't_parts_cols' AND column = 'k' GROUP BY active, _state ORDER BY active, _state;
+SELECT 'projection_parts_columns remove_time', remove_time = 0 FROM system.projection_parts_columns WHERE database = currentDatabase() AND table = 't_parts_cols' AND column = 'k' AND active;
 
 DROP TABLE t_parts_cols;
