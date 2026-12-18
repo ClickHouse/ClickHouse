@@ -4,6 +4,7 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/NestedUtils.h>
 #include <Common/ElapsedTimeProfileEventIncrement.h>
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
 
 #include <algorithm>
 
