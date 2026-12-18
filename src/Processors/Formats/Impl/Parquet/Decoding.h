@@ -352,6 +352,8 @@ struct Float16Converter : public FixedSizeConverter
 /// FIXED_LEN_BYTE_ARRAY -> any fixed-size type
 struct FixedStringConverter : public FixedSizeConverter
 {
+    bool trim_trailing_zeros_in_stats = false;
+
     [[nodiscard]] bool isTrivial() const override { return true; }
 
     [[nodiscard]] std::optional<Field> convertField(std::span<const char> data, bool /*is_max*/) const override;

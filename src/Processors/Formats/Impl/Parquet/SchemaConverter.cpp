@@ -2853,10 +2853,13 @@ void SchemaConverter::processPrimitiveColumn(
 
             auto converter = std::make_shared<FixedStringConverter>();
             converter->input_size = size_t(element.type_length);
+
+            /// Casting `FixedString` to `String` preserves lexicographic order but strips trailing
+            /// zero bytes. Apply the same conversion to the bounds or a minimum of `ab\0\0` excludes `ab`.
+            out_decoder.allow_stats = is_output_type_string();
+            converter->trim_trailing_zeros_in_stats = out_decoder.allow_stats;
             out_decoder.fixed_size_converter = std::move(converter);
 
-            /// Stats are only allowed for FixedString if the output is actually a string.
-            out_decoder.allow_stats = WhichDataType(get_output_type_index()).isString();
             /// An `IPv6` holds the same 16 bytes as the `FixedString(16)` the array decodes to.
             out_decoder.allow_hash_filters = WhichDataType(get_output_type_index()).isIPv6()
                 && size_t(element.type_length) == sizeof(IPv6);

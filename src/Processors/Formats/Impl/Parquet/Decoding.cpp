@@ -10,6 +10,7 @@
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsCommon.h>
 #include <Common/FloatUtils.h>
+#include <Common/StringUtils.h>
 #include <Common/StringValueFilter.h>
 #include <Interpreters/convertFieldToType.h>
 #include <Functions/DateTimeTransforms.h>
@@ -2537,7 +2538,10 @@ std::optional<Field> FixedStringConverter::convertField(std::span<const char> da
     if (data.size() != input_size)
         throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected size of fixed string in statistics: {} != {}", data.size(), input_size);
 
-    return Field(String(data.data(), data.size()));
+    std::string_view value(data.data(), data.size());
+    if (trim_trailing_zeros_in_stats)
+        trimRight(value, '\0');
+    return Field(String(value));
 }
 
 void TrivialStringConverter::convertColumn(std::span<const char> chars, const UInt64 * offsets, size_t separator_bytes, size_t num_values, IColumn & col) const
