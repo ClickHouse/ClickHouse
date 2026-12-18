@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstring>
 #include <limits>
 #include <IO/Operators_pcg_random.h>
@@ -283,35 +284,27 @@ public:
         }
         else
         {
-            /// Replace every element in our reservoir to the b's reservoir
-            /// with the probability of b.total_values / (a.total_values + b.total_values)
-            /// Do it more roughly than true random sampling to save performance.
-
-            /// `total_values` can overflow when an aggregate state is multiplied by a huge
-            /// constant: `executeAggregateMultiply` self-merges the reservoir with
-            /// exponentiation by squaring, doubling `total_values` each step. On overflow the
-            /// wrapped sum would make `frequency` drop below 1, turning the loop below into a
-            /// near-infinite one. Saturate the sum so `frequency` stays >= 1.
+            /// `total_values` can overflow when an aggregate state is multiplied by a huge constant
+            /// (`executeAggregateMultiply` self-merges the reservoir). Saturate the sum so `p` stays at most 1.
             if (__builtin_add_overflow(total_values, b.total_values, &total_values))
                 total_values = std::numeric_limits<size_t>::max();
 
-            /// Will replace every frequency'th element in a to element from b.
-            double frequency = static_cast<double>(total_values) / static_cast<double>(b.total_values);
-
-            /// When frequency is too low, replace just one random element with the corresponding probability.
-            if (frequency * 2 >= static_cast<double>(sample_count))
+            /// Each sample is replaced by `b`'s sample in the same slot with probability `p`, independently;
+            /// geometric skips visit only the replaced slots.
+            const double p = static_cast<double>(b.total_values) / static_cast<double>(total_values);
+            double u = 1.0 - genUniform();
+            /// (1 - p)^sample_count >= 1 - p * sample_count, so no slot is replaced.
+            if (u <= 1.0 - p * static_cast<double>(sample_count))
+                return;
+            const double log_keep = std::log1p(-p);
+            for (size_t i = 0;; ++i)
             {
-                UInt64 rnd = genRandom(static_cast<UInt64>(frequency));
-                if (rnd < sample_count)
-                    samples[rnd] = b.samples[rnd];
-            }
-            else
-            {
-                for (double i = 0; i < static_cast<double>(sample_count); i += frequency) /// NOLINT
-                {
-                    size_t idx = static_cast<size_t>(i);
-                    samples[idx] = b.samples[idx];
-                }
+                const double skip = std::log(u) / log_keep;
+                if (skip >= static_cast<double>(sample_count - i))
+                    break;
+                i += static_cast<size_t>(skip);
+                samples[i] = b.samples[i];
+                u = 1.0 - genUniform();
             }
         }
     }
@@ -370,6 +363,13 @@ private:
         if (limit <= static_cast<UInt64>(pcg32_fast::max()))
             return rng() % limit; /// NOLINT(clang-analyzer-core.DivideZero)
         return (static_cast<UInt64>(rng()) * (static_cast<UInt64>(pcg32_fast::max()) + 1ULL) + static_cast<UInt64>(rng())) % limit;
+    }
+
+    double genUniform()
+    {
+        const UInt64 high = rng();
+        const UInt64 low = rng();
+        return static_cast<double>((high << 21) | (low >> 11)) * 0x1p-53;
     }
 
     void sortIfNeeded()
