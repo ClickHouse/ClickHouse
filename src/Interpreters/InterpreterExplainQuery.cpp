@@ -89,6 +89,12 @@
 #include <Analyzer/FunctionSecretArgumentsFinderTreeNode.h>
 #include <Analyzer/TableFunctionNode.h>
 
+#include "config.h"
+
+#if USE_SUBSTRAIT
+#include <Processors/QueryPlan/Substrait/SubstraitSerializer.h>
+#endif
+
 
 namespace ProfileEvents
 {
@@ -101,6 +107,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool enable_substrait;
     extern const SettingsBool explain_syntax_single_record;
     extern const SettingsBool use_skip_indexes_on_data_read;
     extern const SettingsUInt64 query_plan_max_step_description_length;
@@ -111,12 +118,14 @@ namespace Setting
 
 namespace ErrorCodes
 {
+    extern const int ACCESS_DENIED;
     extern const int INCORRECT_QUERY;
     extern const int INVALID_SETTING_VALUE;
     extern const int UNKNOWN_SETTING;
     extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
     extern const int BAD_ARGUMENTS;
+    extern const int SUPPORT_IS_DISABLED;
 }
 
 namespace
@@ -581,6 +590,22 @@ static void fillColumn(IColumn & column, const std::string & str)
         column.insertData(str.data() + start, end - start);
 }
 
+/// Nothing when there is nothing to hide.
+static std::optional<String> hideSecretsInExplainOutput(const String & text, const ContextPtr & context)
+{
+    if (canDisplaySecrets(context))
+        return {};
+
+    if (auto masker = SensitiveDataMasker::getInstance(); masker && masker->hasSensitiveData(text))
+    {
+        String masked = text;
+        masker->wipeSensitiveData(masked);
+        maskCredentialsInText(masked);
+        return masked;
+    }
+    return maskCredentialsInText(std::string_view(text));
+}
+
 namespace
 {
 
@@ -1033,6 +1058,7 @@ InterpreterExplainQuery::AnalyzedInnerQuery & InterpreterExplainQuery::getAnalyz
     inner_options.setExplain();
 
     auto planning_context = Context::createCopy(getContext());
+    planning_context->setIsExplain(true);
     inner_options.max_step_description_length = planning_context->getSettingsRef()[Setting::query_plan_max_step_description_length];
     InterpreterSetQuery::applySettingsFromQuery(query, planning_context);
 
@@ -1095,7 +1121,10 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
     bool single_record = false;
     bool insert_buf = true;
 
-    ContextPtr query_context = getContext();
+    /// The queries planned here are only described, which `StorageView::readImpl` needs to know.
+    auto explain_context = Context::createCopy(getContext());
+    explain_context->setIsExplain(true);
+    ContextPtr query_context = explain_context;
 
     options.setExplain();
     options.max_step_description_length = query_context->getSettingsRef()[Setting::query_plan_max_step_description_length];
@@ -1365,7 +1394,7 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
             }
             else if (dynamic_cast<const ASTInsertQuery *>(ast.getExplainedQuery().get()))
             {
-                auto insert_context = Context::createCopy(getContext());
+                auto insert_context = Context::createCopy(query_context);
                 /// Mirror the factory's provenance so EXPLAIN PIPELINE plans the same route the
                 /// real query would take (async INSERT ... SELECT is gated on is_initial_insert).
                 const bool is_initial_insert
@@ -1458,6 +1487,50 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
             auto whatif_result = estimateHypotheticalObjects(query_ast, query_context, ast.getSettings());
             whatif_result.format(buf);
             break;
+        }
+        case ASTExplainQuery::Substrait:
+        {
+            #if USE_SUBSTRAIT
+            if (!query_context->getSettingsRef()[Setting::enable_substrait])
+                throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "EXPLAIN SUBSTRAIT is experimental. Set `enable_substrait` to enable it");
+
+            /// Substrait could express writes, perhaps we should support it in the future.
+            if (!dynamic_cast<const ASTSelectWithUnionQuery *>(ast.getExplainedQuery().get()))
+                throw Exception(ErrorCodes::INCORRECT_QUERY, "Only SELECT is supported for EXPLAIN SUBSTRAIT query");
+
+            if (ast.getSettings())
+                throw Exception(ErrorCodes::UNKNOWN_SETTING, "Settings are not supported for EXPLAIN SUBSTRAIT query");
+
+            QueryPlan plan;
+            ContextPtr context;
+
+            {
+                auto planning_context = Context::createCopy(query_context);
+                disableSubstraitIncompatiblePlanning(planning_context);
+                InterpreterSelectQueryAnalyzer interpreter(ast.getExplainedQuery(), planning_context, options);
+                interpreter.applyDistributedPlanFallbackIfNeeded();
+                context = interpreter.getContext();
+                plan = std::move(interpreter).extractQueryPlan();
+            }
+
+            auto optimization_settings = makeSubstraitCompatibleOptimizationSettings(context);
+            optimization_settings.is_explain = true;
+            optimization_settings.max_step_description_length = query_context->getSettingsRef()[Setting::query_plan_max_step_description_length];
+            plan.optimize(optimization_settings);
+
+            const auto json = serializeQueryPlanToSubstraitJSON(plan, context);
+            if (const auto masked = hideSecretsInExplainOutput(json, query_context); masked && *masked != json)
+                throw Exception(
+                    ErrorCodes::ACCESS_DENIED,
+                    "EXPLAIN SUBSTRAIT cannot return this plan because it holds a value that the server hides, "
+                    "like credentials in a URL. Enable `format_display_secrets_in_show_and_select` to get it");
+            buf.write(json.data(), json.size());
+            single_record = true;
+            break;
+#else
+            throw Exception(
+                ErrorCodes::SUPPORT_IS_DISABLED, "EXPLAIN SUBSTRAIT requires a build with Substrait support (ENABLE_SUBSTRAIT)");
+#endif
         }
         case DB::ASTExplainQuery::Analyze:
         {
@@ -1604,18 +1677,7 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
         /// The visitors above hide declared secrets. Credentials anywhere else, like in a URL
         /// that a plan step prints, and the text that `query_masking_rules` match are hidden
         /// like in an exception message: the configured rules first, then the built-in masking.
-        std::optional<String> masked;
-        if (!canDisplaySecrets(query_context))
-        {
-            if (auto masker = SensitiveDataMasker::getInstance(); masker && masker->hasSensitiveData(buf.str()))
-            {
-                masked = buf.str();
-                masker->wipeSensitiveData(*masked);
-                maskCredentialsInText(*masked);
-            }
-            else
-                masked = maskCredentialsInText(std::string_view(buf.str()));
-        }
+        const auto masked = hideSecretsInExplainOutput(buf.str(), query_context);
         const String & text = masked ? *masked : buf.str();
         if (single_record)
             res_columns[0]->insertData(text.data(), text.size());

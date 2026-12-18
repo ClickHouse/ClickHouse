@@ -6,6 +6,7 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Databases/DataLake/DatabaseDataLakeSettings.h>
+#include <Databases/DataLake/StaticStorageCredentials.h>
 #include <Storages/ObjectStorage/DataLakes/DataLakeStorageSettings.h>
 #include <Common/Exception.h>
 
@@ -147,7 +148,8 @@ void DatabaseDataLakeSettings::checkCanBeSetForDatabase(std::string_view name)
 {
     /// An unknown name is reported by `applyChanges`.
     const std::string_view resolved_name = DatabaseDataLakeSettingsTraits::resolveName(name);
-    if (std::ranges::find(table_engine_settings, resolved_name) == table_engine_settings.end() || isDatabaseAndTableSetting(name))
+    if (!std::ranges::contains(table_engine_settings, resolved_name)
+        || DataLake::isOldStaticCredentialsSetting(resolved_name) || isDatabaseAndTableSetting(name))
         return;
 
     const auto & accessor = DatabaseDataLakeSettingsTraits::Accessor::instance();
@@ -163,6 +165,19 @@ void DatabaseDataLakeSettings::checkCanBeSetForDatabase(std::string_view name)
         "The table settings that the database applies to all its tables are: {}",
         name,
         fmt::join(table_settings, ", "));
+}
+
+SettingsChanges DatabaseDataLakeSettings::getTableSettingsChanges() const
+{
+    auto changes = allChanged();
+    std::erase_if(
+        changes,
+        [](const SettingChange & change)
+        {
+            return DataLake::isOldStaticCredentialsSetting(change.name)
+                || DataLakeStorageSettings::isDeprecatedCatalogSetting(change.name);
+        });
+    return changes;
 }
 
 static const String & getSettingNameByOffset(size_t offset)
