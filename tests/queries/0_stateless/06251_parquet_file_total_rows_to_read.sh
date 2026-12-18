@@ -100,15 +100,17 @@ rows "SELECT sum(x) FROM file('${PATH_IN_USER_FILES}/ranges/*.parquet') WHERE x 
 echo "an empty file"
 rows "SELECT sum(x) FROM file('${PATH_IN_USER_FILES}/with_empty/*.parquet')" ", engine_file_skip_empty_files = 1"
 # `url()` reads Parquet that the server writes for a query. `{0,10000,20000}` makes three URLs, with `x` from 0, 10000 and
-# 20000, so that a filter on `x` can prune any of them.
+# 20000, so that a filter on `x` can prune any of them. With parallel replicas, `url()` would be read as `urlCluster`, whose
+# replicas don't know how many URLs there are, so they report no total.
 QUERY_URL="http://127.0.0.1:${CLICKHOUSE_PORT_HTTP}/?query=SELECT+number+AS+x+FROM+numbers(10000)+FORMAT+Parquet"
 QUERY_URLS="http://127.0.0.1:${CLICKHOUSE_PORT_HTTP}/?query=SELECT+number+%2B+{0,10000,20000}+AS+x+FROM+numbers(10000)+FORMAT+Parquet"
+URL_SETTINGS=", parallel_replicas_for_cluster_engines = 0"
 echo "url(): one URL, row groups pruned by statistics"
 rows "SELECT sum(x) FROM url('${QUERY_URL}&output_format_parquet_row_group_size=1000&max_block_size=1000', Parquet, 'x UInt64')
-    WHERE x < 3000" ", max_threads = 1"
+    WHERE x < 3000" ", max_threads = 1${URL_SETTINGS}"
 echo "url(): several URLs"
-rows "SELECT sum(x) FROM url('${QUERY_URLS}', Parquet, 'x UInt64')"
-rows "SELECT sum(x) FROM url('${QUERY_URLS}', Parquet, 'x UInt64') WHERE x < 10000"
-rows "SELECT sum(x) FROM url('${QUERY_URLS}', Parquet, 'x UInt64') WHERE x >= 10000" ", max_threads = 1"
+rows "SELECT sum(x) FROM url('${QUERY_URLS}', Parquet, 'x UInt64')" "${URL_SETTINGS}"
+rows "SELECT sum(x) FROM url('${QUERY_URLS}', Parquet, 'x UInt64') WHERE x < 10000" "${URL_SETTINGS}"
+rows "SELECT sum(x) FROM url('${QUERY_URLS}', Parquet, 'x UInt64') WHERE x >= 10000" ", max_threads = 1${URL_SETTINGS}"
 echo "a format that doesn't know its rows: no total"
 rows "SELECT sum(x) FROM file('${PATH_IN_USER_FILES}/csv/*.csv', CSV, 'x UInt64')"
