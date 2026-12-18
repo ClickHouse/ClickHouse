@@ -61,6 +61,7 @@ unsigned createArena()
     return arena_index;
 }
 
+#if defined(MADV_HUGEPAGE)
 /// The size of a transparent huge page (a PMD) with 4 KiB pages.
 constexpr size_t huge_page_size = 2 * 1024 * 1024;
 
@@ -77,12 +78,11 @@ void * allocHugePageExtent(
     if (huge && alignment < huge_page_size)
         alignment = huge_page_size;
     void * addr = default_extent_hooks->alloc(default_extent_hooks, new_addr, size, alignment, zero, commit, arena_ind);
-#if defined(MADV_HUGEPAGE)
     if (addr && huge)
         ::madvise(addr, size, MADV_HUGEPAGE);
-#endif
     return addr;
 }
+#endif
 
 unsigned createHugePageArena()
 {
