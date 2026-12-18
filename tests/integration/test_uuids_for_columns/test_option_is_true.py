@@ -719,6 +719,31 @@ def test_replicated_inferred_schema_keeps_nil_shared_uuid(started_cluster):
             node.query("DROP TABLE IF EXISTS uuid_replicated_inferred_nil SYNC")
 
 
+def test_table_function_duplicate_column_uuid_rejected(started_cluster):
+    """
+    A static table function can rebuild columns after the explicit declarations were validated;
+    duplicate identities it produces must still be rejected before the table is persisted.
+    """
+    duplicate_uuid = "33333333-3333-4333-8333-333333333333"
+    node_1.query("DROP TABLE IF EXISTS uuid_tf_duplicate_uuids")
+    with pytest.raises(QueryRuntimeException) as exc:
+        node_1.query(
+            "CREATE TABLE uuid_tf_duplicate_uuids "
+            "(x UInt8 COLUMN_UUID '11111111-1111-4111-8111-111111111111', "
+            "y UInt8 COLUMN_UUID '22222222-2222-4222-8222-222222222222') "
+            f"AS generateRandom('x UInt8 COLUMN_UUID ''{duplicate_uuid}'', "
+            f"y UInt8 COLUMN_UUID ''{duplicate_uuid}''')"
+        )
+    assert "Column UUID" in str(exc.value)
+    assert (
+        node_1.query(
+            "SELECT count() FROM system.tables WHERE database = currentDatabase() "
+            "AND name = 'uuid_tf_duplicate_uuids'"
+        ).strip()
+        == "0"
+    )
+
+
 def test_on_cluster_alter_from_host_without_database(started_cluster):
     """
     `ALTER ... ON CLUSTER ADD COLUMN` is generated on the submitting host, which may not have the
