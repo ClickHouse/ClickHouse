@@ -311,7 +311,7 @@ ColumnsDescription StorageMerge::getColumnsDescriptionFromSourceTables(
 {
     DatabaseNameOrRegexp database_name_or_regexp(source_database_name_or_regexp, database_is_regexp, source_database_name_or_regexp, source_table_regexp, {});
     auto res = getColumnsDescriptionFromSourceTablesImpl(query_context, database_name_or_regexp, max_tables_to_look, nullptr, nullptr);
-    /// Merge does not support TTL.
+    /// Merge does not support TTL or subcolumn codecs.
     res.clearColumnTTLs();
     res.clearSubcolumnCodecs();
     return res;

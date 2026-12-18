@@ -2558,8 +2558,7 @@ void InterpreterCreateQuery::setEngine(ASTCreateQuery & create) const
 
 void InterpreterCreateQuery::rewriteTableFunctionToTableEngine(ASTCreateQuery & create, TableProperties & properties, LoadingStrictnessLevel mode) const
 {
-    /// Only the server that receives a new definition rewrites it: an internal query, a replay and a host of
-    /// `ON CLUSTER` store the definition they are given.
+    /// Only the server that receives a new definition rewrites it; `ON CLUSTER` hosts and replays store it as given.
     if (!create.as_table_function || create.storage || mode != LoadingStrictnessLevel::CREATE
         || isReplayedTableDefinition(mode, create, getContext()) || internal || getContext()->isDDLOrOnClusterInternal()
         || create.isTemporary() || create.is_clone_as

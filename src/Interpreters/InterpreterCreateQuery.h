@@ -170,7 +170,6 @@ private:
     [[nodiscard]] SharedHeader getMaterializedViewSampleBlock(const ASTCreateQuery & create) const;
     void validateMaterializedViewColumnsAndEngine(const ASTCreateQuery & create, const TableProperties & properties);
     void setEngine(ASTCreateQuery & create) const;
-    /// Replaces `AS f(...)` of a new table definition with the `ENGINE` that `ITableFunction::getTableEngineDefinition` gives, if any.
     void rewriteTableFunctionToTableEngine(ASTCreateQuery & create, TableProperties & properties, LoadingStrictnessLevel mode) const;
     [[nodiscard]] AccessRightsElements getRequiredAccess() const;
 
