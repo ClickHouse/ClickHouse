@@ -39,6 +39,12 @@ SELECT '-- the text under a NULL is not parsed';
 SELECT CAST(nullIf(toFixedString(x, 3), toFixedString('bad', 3)) AS Nullable(Int32)), CAST(nullIf(x, 'bad') AS Nullable(IntervalSecond)) FROM (SELECT arrayJoin(['123', 'bad']) AS x) ORDER BY x;
 SELECT CAST(nullIf(toFixedString(x, 3), toFixedString('bad', 3)) AS Nullable(Int32)) FROM (SELECT arrayJoin(['123', 'xyz']) AS x); -- { serverError CANNOT_PARSE_TEXT }
 
+SELECT '-- a JSON under a NULL';
+SELECT CAST(nullIf(CAST(x AS JSON(a String)), CAST('{"a":"bad"}' AS JSON(a String))) AS Nullable(JSON(a Date))) FROM (SELECT arrayJoin(['{"a":"2024-01-01"}', '{"a":"bad"}']) AS x) ORDER BY x SETTINGS json_use_optimized_type_conversion = 1;
+SELECT CAST(nullIf(CAST(x AS JSON), CAST('{"a":"bad"}' AS JSON)) AS Nullable(JSON(a Date))) FROM (SELECT arrayJoin(['{"a":"2024-01-01"}', '{"a":"bad"}']) AS x) ORDER BY x SETTINGS json_use_optimized_type_conversion = 1;
+SELECT CAST(nullIf(CAST(x AS JSON(max_dynamic_paths = 0)), CAST('{"a":"bad"}' AS JSON(max_dynamic_paths = 0))) AS Nullable(JSON(max_dynamic_paths = 0, a Date))) FROM (SELECT arrayJoin(['{"a":"2024-01-01"}', '{"a":"bad"}']) AS x) ORDER BY x SETTINGS json_use_optimized_type_conversion = 1;
+SELECT CAST(nullIf(CAST(x AS JSON(a String)), CAST('{"a":"bad"}' AS JSON(a String))) AS Nullable(JSON(a Date))) FROM (SELECT arrayJoin(['{"a":"2024-01-01"}', '{"a":"xyz"}']) AS x) SETTINGS json_use_optimized_type_conversion = 1; -- { serverError CANNOT_PARSE_DATE }
+
 SELECT '-- the rows that are not NULL';
 SELECT CAST(if(number % 2 = 0, NULL, number + 0.5) AS Nullable(Int32)), toDecimal32(if(number % 2 = 0, NULL, number * 1.5), 1) FROM numbers(4);
 

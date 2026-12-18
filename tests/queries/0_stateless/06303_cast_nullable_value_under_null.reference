@@ -24,6 +24,13 @@
 -- the text under a NULL is not parsed
 123	123
 \N	\N
+-- a JSON under a NULL
+{"a":"2024-01-01"}
+\N
+{"a":"2024-01-01"}
+\N
+{"a":"2024-01-01"}
+\N
 -- the rows that are not NULL
 \N	\N
 1	1.5

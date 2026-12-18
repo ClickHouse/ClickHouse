@@ -3376,7 +3376,8 @@ ColumnPtr convertObjectColumns(
     const ObjectConversionPlan & plan,
     size_t rows,
     const FormatSettings & format_settings,
-    const FunctionConvertSettingsPtr & convert_settings)
+    const FunctionConvertSettingsPtr & convert_settings,
+    std::optional<NullMapView> source_null_map)
 {
     const auto & src = assert_cast<const ColumnObject &>(*src_col_ptr);
     const auto & src_typed_paths = src.getTypedPaths();
@@ -3431,6 +3432,27 @@ ColumnPtr convertObjectColumns(
     };
 
     const bool skip_invalid = format_settings.json.type_json_skip_invalid_typed_paths;
+
+    /// The paths of a NULL row of a Nullable source hold placeholders, which a conversion could reject.
+    IColumn::Filter not_null;
+    size_t not_null_rows = rows;
+    if (source_null_map && !memoryIsZero(source_null_map->data(), 0, rows))
+    {
+        not_null.resize(rows);
+        for (size_t row = 0; row < rows; ++row)
+            not_null[row] = !(*source_null_map)[row];
+        not_null_rows = countBytesInFilter(not_null);
+    }
+    const bool has_source_nulls = not_null_rows != rows;
+    auto filterNotNull = [&](const ColumnPtr & column) { return has_source_nulls ? column->filter(not_null, not_null_rows) : column; };
+    auto expandNotNull = [&](ColumnPtr column) -> ColumnPtr
+    {
+        if (!has_source_nulls)
+            return column;
+        auto expanded = IColumn::mutate(std::move(column));
+        expanded->expand(not_null, /*inverted=*/ false);
+        return expanded;
+    };
 
     /// A new leaf typed path with source data below it (an object in that row) is left to format+parse:
     /// the optimized path cannot build the leaf from the reused sub-columns, and what the parser does
@@ -3492,7 +3514,7 @@ ColumnPtr convertObjectColumns(
         }
         else
         {
-            auto it = src_typed_paths.find(path);
+            const ColumnPtr path_col = filterNotNull(src_typed_paths.find(path)->second);
 
             /// Stripping Nullable and casting reproduces the parser only when a source NULL maps to the
             /// destination default: nothing but the Nullable wrapper may differ (else the converted source
@@ -3517,12 +3539,12 @@ ColumnPtr convertObjectColumns(
                         || parsesDateTimeNumbersUnlikeCast(to_tp, format_settings)))
                 || (nullable_mismatch && !can_strip_nullable))
             {
-                dst_typed_columns[path]
-                    = convertTypedColumnToTyped(it->second, from_tp, to_tp, rows, format_settings, /*skip_on_failure=*/skip_invalid);
+                dst_typed_columns[path] = expandNotNull(
+                    convertTypedColumnToTyped(path_col, from_tp, to_tp, not_null_rows, format_settings, /*skip_on_failure=*/skip_invalid));
             }
             else
             {
-                auto src_col = it->second;
+                auto src_col = path_col;
                 auto src_type = from_tp;
 
                 /// Strip Nullable where destination is non-Nullable to avoid
@@ -3541,9 +3563,9 @@ ColumnPtr convertObjectColumns(
                 if (castMatchesParse(src_col, src_type, to_tp))
                     cast_result = castColumnRejectingInvalid(src_col, src_type, to_tp, convert_settings);
 
-                dst_typed_columns[path] = cast_result
+                dst_typed_columns[path] = expandNotNull(cast_result
                     ? cast_result
-                    : convertTypedColumnToTyped(it->second, from_tp, to_tp, rows, format_settings, /*skip_on_failure=*/skip_invalid);
+                    : convertTypedColumnToTyped(path_col, from_tp, to_tp, not_null_rows, format_settings, /*skip_on_failure=*/skip_invalid));
             }
         }
     }
@@ -3552,15 +3574,24 @@ ColumnPtr convertObjectColumns(
     for (const auto & path : src_dynamic_paths_to_typed)
     {
         auto it_type = plan.new_typed_paths.find(path);
-        auto it_col = src_dynamic_paths.find(path);
-        const auto & dynamic_col = assert_cast<const ColumnDynamic &>(*it_col->second);
+        const ColumnPtr & src_path_col = src_dynamic_paths.find(path)->second;
+        const auto & dynamic_col = assert_cast<const ColumnDynamic &>(*src_path_col);
 
+        /// Any value converts to String, so a NULL row needs no filtering there.
+        if (!skip_invalid && isString(it_type->second) && canCastDynamicToTyped(dynamic_col, it_type->second))
+        {
+            dst_typed_columns[path] = castColumnWithSettings(
+                {src_path_col, make_intrusive<DataTypeDynamic>(dst_max_dynamic_types), ""}, it_type->second, convert_settings, CastType::accurate);
+            continue;
+        }
+
+        const ColumnPtr path_col = filterNotNull(src_path_col);
         if (skip_invalid)
         {
             /// When type_json_skip_invalid_typed_paths is enabled, always use format+parse
             /// with per-row failure handling to match the JSON parser contract.
-            dst_typed_columns[path] = convertDynamicColumnToTyped(
-                it_col->second, it_type->second, rows, format_settings, /*skip_on_failure=*/true);
+            dst_typed_columns[path] = expandNotNull(convertDynamicColumnToTyped(
+                path_col, it_type->second, not_null_rows, format_settings, /*skip_on_failure=*/true));
         }
         else if (it_type->second->isDefaultInsertTrivial()
             && canCastDynamicToTyped(dynamic_col, it_type->second))
@@ -3568,13 +3599,13 @@ ColumnPtr convertObjectColumns(
             /// CAST fills an absent (NULL) row with the plain zero, so it is only correct for a destination
             /// whose default is that zero; an Enum and the like need the parser's insertDefaultInto.
             auto dynamic_type = make_intrusive<DataTypeDynamic>(dst_max_dynamic_types);
-            dst_typed_columns[path] = castColumnWithSettings(
-                {it_col->second, dynamic_type, ""}, it_type->second, convert_settings, CastType::accurate);
+            dst_typed_columns[path] = expandNotNull(castColumnWithSettings(
+                {path_col, dynamic_type, ""}, it_type->second, convert_settings, CastType::accurate));
         }
         else
         {
-            dst_typed_columns[path] = convertDynamicColumnToTyped(
-                it_col->second, it_type->second, rows, format_settings);
+            dst_typed_columns[path] = expandNotNull(convertDynamicColumnToTyped(
+                path_col, it_type->second, not_null_rows, format_settings));
         }
     }
 
@@ -3763,6 +3794,9 @@ ColumnPtr convertObjectColumns(
                 auto it = new_typed_path_mutable_columns.find(String(path));
                 if (it != new_typed_path_mutable_columns.end())
                 {
+                    if (has_source_nulls && !not_null[row])
+                        return;
+
                     /// Deserialize from shared data into reusable Dynamic, serialize to JSON text,
                     /// then parse with JSON parser + typed node to match Object deserialization behavior.
                     ColumnObject::deserializeValueFromSharedData(src_values_col, idx, *reusable_dynamic_col);
@@ -3987,7 +4021,8 @@ FunctionCast::WrapperType FunctionCast::createObjectWrapper(const DataTypePtr & 
             {
                 const auto & dst_type_obj = assert_cast<const DataTypeObject &>(*result_type);
                 if (auto result = convertObjectColumns(
-                        arguments[0].column, dst_type_obj, captured_plan, input_rows_count, captured_format_settings, captured_convert_settings))
+                        arguments[0].column, dst_type_obj, captured_plan, input_rows_count, captured_format_settings, captured_convert_settings,
+                        nullable_source ? nullable_source->tryGetNullMapData() : std::nullopt))
                     return result;
 
                 /// The block needs semantics the optimized path cannot reproduce.
