@@ -691,6 +691,9 @@ namespace
             if (!access_management)
             {
                 user->access.revoke(AccessType::ACCESS_MANAGEMENT);
+                /// `IMPERSONATE` is not a part of `ACCESS MANAGEMENT`, but a user who must not manage the access
+                /// must not get around that by acting as a user who may.
+                user->access.revoke(AccessType::IMPERSONATE);
                 user->access.revokeGrantOption(AccessType::ALL);
             }
 

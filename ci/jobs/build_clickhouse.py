@@ -7,7 +7,7 @@ import shutil
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 
-from ci.defs.defs import BuildTypes, ToolSet
+from ci.defs.defs import ArtifactNames, BuildTypes, ToolSet
 from ci.jobs.scripts import clang_tidy_changed_files
 from ci.jobs.scripts.clickhouse_version import CHVersion
 from ci.jobs.scripts import qemu_smoke
@@ -46,7 +46,7 @@ BUILD_TYPE_TO_CMAKE = {
     BuildTypes.ARM_TIDY: f"     cmake --debug-trycompile -DCMAKE_VERBOSE_MAKEFILE=1 -LA -DCMAKE_BUILD_TYPE=Debug -DENABLE_THINLTO=0 -DSANITIZE=          -DENABLE_CHECK_HEAVY_BUILDS=1 -DBUILD_STRIPPED_BINARY=1 -DENABLE_CLICKHOUSE_SELF_EXTRACTING=1 -DCMAKE_C_COMPILER={ToolSet.COMPILER_C} -DCMAKE_CXX_COMPILER={ToolSet.COMPILER_CPP} -DCOMPILER_CACHE={ToolSet.COMPILER_CACHE_LEGACY} -DCMAKE_TOOLCHAIN_FILE={repo_path_normalized}/cmake/linux/toolchain-aarch64.cmake -DENABLE_BUILD_PROFILING=0 -DENABLE_TESTS=1 -DENABLE_LEXER_TEST=1 -DENABLE_UTILS=1 -DCMAKE_FIND_PACKAGE_NO_PACKAGE_REGISTRY=ON -DENABLE_CLANG_TIDY=1 -DENABLE_EXAMPLES=1 -DENABLE_BUZZHOUSE=1",
     BuildTypes.AMD_DARWIN: f"   cmake --debug-trycompile -DCMAKE_VERBOSE_MAKEFILE=1 -LA -DCMAKE_BUILD_TYPE=None  -DENABLE_THINLTO=0 -DSANITIZE=          -DENABLE_CHECK_HEAVY_BUILDS=1 -DBUILD_STRIPPED_BINARY=1 -DENABLE_CLICKHOUSE_SELF_EXTRACTING=1 -DCMAKE_C_COMPILER={ToolSet.COMPILER_C} -DCMAKE_CXX_COMPILER={ToolSet.COMPILER_CPP} -DCOMPILER_CACHE={ToolSet.COMPILER_CACHE_LEGACY} -DCMAKE_TOOLCHAIN_FILE={repo_path_normalized}/cmake/darwin/toolchain-x86_64.cmake -DENABLE_BUILD_PROFILING=0 -DENABLE_TESTS=0 -DENABLE_LEXER_TEST=0 -DENABLE_UTILS=0 -DCMAKE_FIND_PACKAGE_NO_PACKAGE_REGISTRY=ON -DCMAKE_AR:FILEPATH=/cctools/bin/x86_64-apple-darwin-ar -DCMAKE_INSTALL_NAME_TOOL=/cctools/bin/x86_64-apple-darwin-install_name_tool -DCMAKE_RANLIB:FILEPATH=/cctools/bin/x86_64-apple-darwin-ranlib -DLINKER_NAME=/cctools/bin/x86_64-apple-darwin-ld",
     BuildTypes.ARM_DARWIN: f"   cmake --debug-trycompile -DCMAKE_VERBOSE_MAKEFILE=1 -LA -DCMAKE_BUILD_TYPE=None  -DENABLE_THINLTO=0 -DSANITIZE=          -DENABLE_CHECK_HEAVY_BUILDS=1 -DBUILD_STRIPPED_BINARY=1 -DENABLE_CLICKHOUSE_SELF_EXTRACTING=1 -DCMAKE_C_COMPILER={ToolSet.COMPILER_C} -DCMAKE_CXX_COMPILER={ToolSet.COMPILER_CPP} -DCOMPILER_CACHE={ToolSet.COMPILER_CACHE_LEGACY} -DCMAKE_TOOLCHAIN_FILE={repo_path_normalized}/cmake/darwin/toolchain-aarch64.cmake -DENABLE_BUILD_PROFILING=0 -DENABLE_TESTS=1 -DENABLE_LEXER_TEST=0 -DENABLE_UTILS=0 -DCMAKE_FIND_PACKAGE_NO_PACKAGE_REGISTRY=ON -DCMAKE_AR:FILEPATH=/cctools/bin/aarch64-apple-darwin-ar -DCMAKE_INSTALL_NAME_TOOL=/cctools/bin/aarch64-apple-darwin-install_name_tool -DCMAKE_RANLIB:FILEPATH=/cctools/bin/aarch64-apple-darwin-ranlib -DLINKER_NAME=/cctools/bin/aarch64-apple-darwin-ld",
-    BuildTypes.AMD_WINDOWS: f"  cmake --debug-trycompile -DCMAKE_VERBOSE_MAKEFILE=1 -LA -DCMAKE_BUILD_TYPE=None  -DENABLE_THINLTO=0 -DSANITIZE=          -DENABLE_CHECK_HEAVY_BUILDS=1 -DBUILD_STRIPPED_BINARY=1 -DENABLE_CLICKHOUSE_SELF_EXTRACTING=1 -DCMAKE_C_COMPILER={ToolSet.COMPILER_C} -DCMAKE_CXX_COMPILER={ToolSet.COMPILER_CPP} -DCOMPILER_CACHE={ToolSet.COMPILER_CACHE_LEGACY} -DCMAKE_TOOLCHAIN_FILE={repo_path_normalized}/cmake/windows/toolchain-x86_64.cmake -DENABLE_BUILD_PROFILING=0 -DENABLE_LIBRARIES=OFF -DENABLE_TESTS=0 -DENABLE_LEXER_TEST=0 -DENABLE_UTILS=0 -DENABLE_CLICKHOUSE_ALL=0 -DCMAKE_FIND_PACKAGE_NO_PACKAGE_REGISTRY=ON",
+    BuildTypes.AMD_WINDOWS: f"  cmake --debug-trycompile -DCMAKE_VERBOSE_MAKEFILE=1 -LA -DCMAKE_BUILD_TYPE=None  -DENABLE_THINLTO=0 -DSANITIZE=          -DENABLE_CHECK_HEAVY_BUILDS=1 -DBUILD_STRIPPED_BINARY=1 -DENABLE_CLICKHOUSE_SELF_EXTRACTING=1 -DCMAKE_C_COMPILER={ToolSet.COMPILER_C} -DCMAKE_CXX_COMPILER={ToolSet.COMPILER_CPP} -DCOMPILER_CACHE={ToolSet.COMPILER_CACHE_LEGACY} -DCMAKE_TOOLCHAIN_FILE={repo_path_normalized}/cmake/windows/toolchain-x86_64.cmake -DENABLE_BUILD_PROFILING=0 -DENABLE_LIBRARIES=OFF -DENABLE_PARQUET=ON -DENABLE_AVRO=ON -DENABLE_BROTLI=ON -DENABLE_BZIP2=ON -DENABLE_RUST=ON -DENABLE_VORTEX=ON -DENABLE_TESTS=0 -DENABLE_LEXER_TEST=0 -DENABLE_UTILS=0 -DENABLE_CLICKHOUSE_ALL=0 -DCMAKE_FIND_PACKAGE_NO_PACKAGE_REGISTRY=ON",
     BuildTypes.ARM_V80COMPAT: f"cmake --debug-trycompile -DCMAKE_VERBOSE_MAKEFILE=1 -LA -DCMAKE_BUILD_TYPE=None  -DENABLE_THINLTO=0 -DSANITIZE=          -DENABLE_CHECK_HEAVY_BUILDS=1 -DBUILD_STRIPPED_BINARY=1 -DENABLE_CLICKHOUSE_SELF_EXTRACTING=1 -DCMAKE_C_COMPILER={ToolSet.COMPILER_C} -DCMAKE_CXX_COMPILER={ToolSet.COMPILER_CPP} -DCOMPILER_CACHE={ToolSet.COMPILER_CACHE}        -DCMAKE_TOOLCHAIN_FILE={repo_path_normalized}/cmake/linux/toolchain-aarch64.cmake -DNO_ARMV81_OR_HIGHER=1 -DENABLE_BUILD_PROFILING=0 -DENABLE_TESTS=0 -DENABLE_LEXER_TEST=0 -DENABLE_UTILS=0 -DCMAKE_FIND_PACKAGE_NO_PACKAGE_REGISTRY=ON",
     BuildTypes.AMD_FREEBSD: f"  cmake --debug-trycompile -DCMAKE_VERBOSE_MAKEFILE=1 -LA -DCMAKE_BUILD_TYPE=None  -DENABLE_THINLTO=0 -DSANITIZE=          -DENABLE_CHECK_HEAVY_BUILDS=1 -DBUILD_STRIPPED_BINARY=1 -DENABLE_CLICKHOUSE_SELF_EXTRACTING=1 -DCMAKE_C_COMPILER={ToolSet.COMPILER_C} -DCMAKE_CXX_COMPILER={ToolSet.COMPILER_CPP} -DCOMPILER_CACHE={ToolSet.COMPILER_CACHE_LEGACY} -DCMAKE_TOOLCHAIN_FILE={repo_path_normalized}/cmake/freebsd/toolchain-x86_64.cmake -DENABLE_BUILD_PROFILING=0 -DENABLE_TESTS=0 -DENABLE_LEXER_TEST=0 -DENABLE_UTILS=0 -DCMAKE_FIND_PACKAGE_NO_PACKAGE_REGISTRY=ON",
     BuildTypes.AMD_ILLUMOS: f"  cmake --debug-trycompile -DCMAKE_VERBOSE_MAKEFILE=1 -LA -DCMAKE_BUILD_TYPE=None  -DENABLE_THINLTO=0 -DSANITIZE=          -DENABLE_CHECK_HEAVY_BUILDS=1 -DBUILD_STRIPPED_BINARY=1 -DSPLIT_DEBUG_SYMBOLS=ON -DENABLE_CLICKHOUSE_SELF_EXTRACTING=1 -DCMAKE_C_COMPILER={ToolSet.COMPILER_C} -DCMAKE_CXX_COMPILER={ToolSet.COMPILER_CPP} -DCOMPILER_CACHE={ToolSet.COMPILER_CACHE_LEGACY} -DCMAKE_TOOLCHAIN_FILE={repo_path_normalized}/cmake/sunos/toolchain-x86_64.cmake -DENABLE_BUILD_PROFILING=0 -DENABLE_TESTS=0 -DENABLE_LEXER_TEST=0 -DENABLE_UTILS=0 -DCMAKE_FIND_PACKAGE_NO_PACKAGE_REGISTRY=ON",
@@ -384,24 +384,33 @@ THINLTO_CACHE_ANCESTORS = 10
 
 
 def thinlto_cache_name(release_type, official):
-    """The S3 name of a ThinLTO cache. Official builds keep debug info, so their entries never match a PR build's."""
+    """The S3 name of a ThinLTO cache: one per build type and flavor, because entries are keyed on the compile flags.
+    Official builds keep debug info, so their entries never match those of a build without it."""
     return f"{release_type}_official" if official else release_type
 
 
-def uses_thinlto_cache(info, cmake_cmd, release_type, official):
+def uses_thinlto_cache(info, cmake_cmd, release_type, official, is_private):
     """Whether this build links with the ThinLTO cache shared through S3.
 
-    PR builds into master and the performance reference builds, which build master with the PR flags, share one cache per release type.
-    Official master `amd_release` builds keep a cache of their own. Official `arm_release` builds link without one: the
-    "Build profile diff" check (`CHECK_NAME` in build_profile_diff_job.py) needs every function of their link in the trace.
+    Every ThinLTO build of master, of the merge queue into it and of the PRs into it does, with the cache of its own build
+    type and flavor (`thinlto_cache_name`). Only master and merge queue builds publish. PR builds without debug info read
+    the cache of the performance reference builds, which build master with the PR flags. Private PR builds are official
+    builds and read the cache of the master builds.
     """
     if info.is_local_run or "-DENABLE_THINLTO=1" not in cmake_cmd:
         return False
-    if official and release_type != BuildTypes.AMD_RELEASE:
+    # The "Build profile diff" check (`CHECK_NAME` in build_profile_diff_job.py) compares with the link trace of this
+    # build, which has no events for the functions taken from a cache. Private CI does not run the check.
+    is_profile_diff_baseline = official and not is_private and release_type == BuildTypes.ARM_RELEASE
+    if is_profile_diff_baseline:
         return False
-    if release_type not in PERFORMANCE_REFERENCE_TO_RELEASE.values():
-        return False
-    branch = info.base_branch if info.pr_number > 0 else info.git_branch
+    if info.pr_number > 0:
+        branch = info.base_branch
+    elif info.is_merge_queue_event:
+        # The merge queue builds `gh-readonly-queue/<base branch>/pr-<number>-<sha>`, which becomes the next master commit.
+        branch = info.git_branch.removeprefix("gh-readonly-queue/").split("/pr-")[0]
+    else:
+        branch = info.git_branch
     return branch == Settings.MAIN_BRANCH
 
 
@@ -542,12 +551,20 @@ def main():
     is_private = (
         "PRIVATE_BUILDS_TO_CMAKE" in vars() or "PRIVATE_BUILDS_TO_CMAKE" in globals()
     )
-    official = info.pr_number == 0 and not reference_build
+    # Private PR builds are built like the master ones: they are deployed to staging and share the ThinLTO cache of master.
+    official = (info.pr_number == 0 or is_private) and not reference_build
     cmake_cmd += flavor_cmake_options(
         cmake_cmd,
         official=official,
         is_private=is_private,
     )
+
+    # Only the jobs that publish the fuzzers keep their debug sections. Passed either
+    # way: a reused build directory would keep the cached value.
+    if build_type == BuildTypes.ARM_FUZZERS:
+        provides = (info.job_config or {}).get("provides")
+        strip = isinstance(provides, list) and ArtifactNames.ARM_FUZZERS not in provides
+        cmake_cmd += f" -DSTRIP_DEBUG_SYMBOLS_AT_LINK={int(strip)}"
 
     # PGO/BOLT profile integration for release builds.
     pgo_profile = PGO_PROFILE
@@ -556,7 +573,7 @@ def main():
     use_pgo = release_type in (BuildTypes.AMD_RELEASE, BuildTypes.ARM_RELEASE) and os.path.isfile(pgo_profile)
     use_bolt = release_type in (BuildTypes.AMD_RELEASE, BuildTypes.ARM_RELEASE) and os.path.isfile(bolt_profile) and os.path.getsize(bolt_profile) > 0
 
-    thinlto_cache = uses_thinlto_cache(info, cmake_cmd, release_type, official)
+    thinlto_cache = uses_thinlto_cache(info, cmake_cmd, release_type, official, is_private)
     thinlto_cache_download = thinlto_cache_unpack = None
     if thinlto_cache:
         # Only the links read the cache: it is downloaded during the checkout and unpacked during cmake.
@@ -897,6 +914,21 @@ def main():
                 )
             wine_prefix = f"{Utils.cwd()}/ci/tmp/wineprefix"
             wine_env = "WINEDEBUG=-all WINEPREFIX=" + wine_prefix
+            formats_dir = f"{Utils.cwd()}/ci/tmp/windows-formats"
+            # The rows that the checks of the file formats write and read back, their structure, and a checksum of them.
+            # The files are read with the structure given, because a format may return a wider type than was written:
+            # `Date32` for `Date`, for example.
+            format_rows = (
+                "SELECT number AS n, toString(number) AS s, [number, number + 1] AS a,"
+                " toDate('2020-01-01') + number % 1000 AS d, if(number % 3 = 0, NULL, number % 7) AS x FROM numbers(100000)"
+            )
+            format_structure = "n UInt64, s String, a Array(UInt64), d Date, x Nullable(UInt64)"
+            format_checksum = "count(), sum(cityHash64(n, s, a, d, ifNull(x, 100)))"
+            # `alltypes_plain` of the test data: the same eight rows in Parquet and in Avro, written by other implementations.
+            alltypes_structure = (
+                "id Int32, bool_col Bool, tinyint_col Int32, smallint_col Int32, int_col Int32,"
+                " bigint_col Int64, date_string_col String, string_col String"
+            )
             backup_dir = f"{Utils.cwd()}/ci/tmp/windows-backup-non-ascii"
             template_dir = f"{Utils.cwd()}/ci/tmp/windows-template"
             disks_dir = f"{Utils.cwd()}/ci/tmp/windows-disks"
@@ -1071,6 +1103,57 @@ def main():
                     f" INSERT INTO t SELECT number FROM numbers(1000);"
                     f" INSERT INTO t SELECT number FROM numbers(1000);"
                     f" SELECT count() FROM t\")\" && test \"$out\" = 2000",
+                ),
+                # The file formats that come from third-party code: the definitions of Parquet and Arrow
+                # (Thrift and FlatBuffers), the library of Avro, and the Rust crates of Vortex, which are
+                # the only Rust code in this build. ORC needs none, and is here because nothing else reads
+                # or writes it. Every format writes the rows to a file and reads them back; the comparison
+                # of the checksums prints 1.
+                (
+                    "Parquet, ORC, Arrow, ArrowStream, Avro and Vortex: write and read back",
+                    f"rm -rf {formats_dir} && mkdir -p {formats_dir}"
+                    f" && for format in Parquet ORC Arrow ArrowStream Avro Vortex; do"
+                    f" out=\"$({wine_env} wine {build_dir}/programs/clickhouse.exe local --query \""
+                    f"INSERT INTO FUNCTION file('Z:{formats_dir}/data.$format', $format) {format_rows};"
+                    f" SELECT (SELECT {format_checksum} FROM file('Z:{formats_dir}/data.$format', $format, '{format_structure}'))"
+                    f" = (SELECT {format_checksum} FROM ({format_rows}))\")\""
+                    f" && echo \"$format: $out\" && test \"$out\" = 1 || exit 1; done",
+                ),
+                # The same with every compression method of Parquet and every codec of Avro: Snappy, Brotli,
+                # bzip2 and the others are separate libraries, and `ENABLE_LIBRARIES` is off in this build.
+                (
+                    "Parquet and Avro: every compression method",
+                    f"mkdir -p {formats_dir}"
+                    f" && for case in"
+                    f" Parquet:output_format_parquet_compression_method:none"
+                    f" Parquet:output_format_parquet_compression_method:snappy"
+                    f" Parquet:output_format_parquet_compression_method:lz4"
+                    f" Parquet:output_format_parquet_compression_method:brotli"
+                    f" Parquet:output_format_parquet_compression_method:zstd"
+                    f" Parquet:output_format_parquet_compression_method:gzip"
+                    f" Avro:output_format_avro_codec:null"
+                    f" Avro:output_format_avro_codec:deflate"
+                    f" Avro:output_format_avro_codec:snappy"
+                    f" Avro:output_format_avro_codec:zstd"
+                    f" Avro:output_format_avro_codec:bzip2"
+                    f" Avro:output_format_avro_codec:xz;"
+                    f" do IFS=: read -r format setting method <<< \"$case\";"
+                    f" out=\"$({wine_env} wine {build_dir}/programs/clickhouse.exe local --query \""
+                    f"INSERT INTO FUNCTION file('Z:{formats_dir}/$method.$format', $format) {format_rows}"
+                    f" SETTINGS $setting = '$method';"
+                    f" SELECT (SELECT {format_checksum} FROM file('Z:{formats_dir}/$method.$format', $format, '{format_structure}'))"
+                    f" = (SELECT {format_checksum} FROM ({format_rows}))\")\""
+                    f" && echo \"$format, $method: $out\" && test \"$out\" = 1 || exit 1; done",
+                ),
+                # Files that other implementations wrote, from the data of the functional tests.
+                (
+                    "Parquet and Avro: files written by other implementations",
+                    f"for file in data_parquet/alltypes_plain.parquet data_avro/alltypes_plain.avro"
+                    f" data_avro/alltypes_plain.bzip2.avro data_avro/alltypes_plain.xz.avro; do"
+                    f" out=\"$({wine_env} wine {build_dir}/programs/clickhouse.exe local --query \""
+                    f"SELECT (count(), sum(cityHash64(*))) = (8, 13076586113287089442)"
+                    f" FROM file('Z:{Utils.cwd()}/tests/queries/0_stateless/$file', auto, '{alltypes_structure}')\")\""
+                    f" && echo \"$file: $out\" && test \"$out\" = 1 || exit 1; done",
                 ),
                 # `FREEZE` makes the source files read-only before hard-linking them. On
                 # Windows that attribute forbids deletion and is shared by the hard links, so
