@@ -31,3 +31,14 @@ SELECT
         OVER (ORDER BY number ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 6) AS max
 FROM numbers(3)
 ORDER BY number;
+
+-- The differences stay exact when the partition starts long before the frame.
+SELECT
+    id,
+    round(exponentialTimeDecayedCount(0.000000001)(t)
+        OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW), 6) AS count
+FROM values('id UInt8, t DateTime64(9, \'UTC\')',
+    (0, '1969-01-01 00:00:00'),
+    (1, '1970-01-01 00:00:00.000000001'),
+    (2, '1970-01-01 00:00:00.000000002'))
+ORDER BY id;

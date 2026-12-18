@@ -12,7 +12,6 @@
 
 #include <cmath>
 #include <limits>
-#include <optional>
 
 namespace DB
 {
@@ -34,8 +33,6 @@ struct DecayedSumState
     Int64 covered_start = 0;
     Int64 covered_end = 0;
     Float64 previous_sum = 0;
-    Float64 previous_time = 0;
-    std::optional<Int64> time_origin;
 };
 
 struct DecayedAvgState
@@ -44,8 +41,6 @@ struct DecayedAvgState
     Int64 covered_end = 0;
     Float64 previous_sum = 0;
     Float64 previous_count = 0;
-    Float64 previous_time = 0;
-    std::optional<Int64> time_origin;
 };
 
 Float64 getDecayLength(const Array & parameters, const String & name)
@@ -78,36 +73,35 @@ Float64 argumentAt(const WindowArguments & arguments, size_t argument, Int64 row
     return arguments.at(argument, row).getFloat64();
 }
 
-/// Reads the time in seconds. Float64 seconds since the epoch cannot hold sub-microsecond differences, and the decay depends
-/// only on the differences of times, so a `DateTime64` is read as ticks relative to `origin`, the first time read.
+/// Float64 seconds since the epoch cannot hold sub-microsecond differences, so two `DateTime64` values are subtracted as ticks.
 class TimeArgument
 {
 public:
     TimeArgument(const DataTypes & argument_types, size_t argument_)
         : argument(argument_)
     {
+        /// The arguments are checked after this.
         if (argument < argument_types.size() && isDateTime64(argument_types[argument]))
         {
             const auto scale = assert_cast<const DataTypeDateTime64 &>(*argument_types[argument]).getScale();
-            ticks_per_second = static_cast<Float64>(intExp10(static_cast<int>(scale)));
+            ticks_per_second = intExp10(static_cast<int>(scale));
         }
     }
 
-    Float64 at(const WindowArguments & arguments, Int64 row, std::optional<Int64> & origin) const
+    /// The time of `row` minus the time of `back_row`, in seconds.
+    Float64 difference(const WindowArguments & arguments, Int64 row, Int64 back_row) const
     {
-        if (!ticks_per_second)
-            return argumentAt(arguments, argument, row);
+        if (ticks_per_second == 0)
+            return argumentAt(arguments, argument, row) - argumentAt(arguments, argument, back_row);
 
-        const Int64 ticks = arguments.at(argument, row).getInt();
-        if (!origin)
-            origin = ticks;
         /// The difference of two `DateTime64(9)` values can overflow Int64.
-        return static_cast<Float64>(static_cast<Int128>(ticks) - *origin) / ticks_per_second;
+        const Int128 ticks = static_cast<Int128>(arguments.at(argument, row).getInt()) - arguments.at(argument, back_row).getInt();
+        return static_cast<Float64>(ticks) / static_cast<Float64>(ticks_per_second);
     }
 
 private:
     const size_t argument;
-    Float64 ticks_per_second = 0;
+    UInt64 ticks_per_second = 0;
 };
 
 bool framesOverlap(Int64 covered_start, Int64 covered_end, Int64 start, Int64 end)
@@ -147,22 +141,20 @@ public:
             Float64 sum = 0;
             if (start < end)
             {
-                const Float64 back_time = time_argument.at(arguments, end - 1, state.time_origin);
                 if (framesOverlap(state.covered_start, state.covered_end, start, end))
                 {
                     for (Int64 row = state.covered_start; row < start; ++row)
-                        sum -= std::exp((time_argument.at(arguments, row, state.time_origin) - back_time) / decay_length) * argumentAt(arguments, ARGUMENT_VALUE, row);
-                    sum += std::exp((state.previous_time - back_time) / decay_length) * state.previous_sum;
+                        sum -= std::exp(time_argument.difference(arguments, row, end - 1) / decay_length) * argumentAt(arguments, ARGUMENT_VALUE, row);
+                    sum += std::exp(time_argument.difference(arguments, state.covered_end - 1, end - 1) / decay_length) * state.previous_sum;
                     for (Int64 row = state.covered_end; row < end; ++row)
-                        sum += std::exp((time_argument.at(arguments, row, state.time_origin) - back_time) / decay_length) * argumentAt(arguments, ARGUMENT_VALUE, row);
+                        sum += std::exp(time_argument.difference(arguments, row, end - 1) / decay_length) * argumentAt(arguments, ARGUMENT_VALUE, row);
                 }
                 else
                 {
                     for (Int64 row = start; row < end; ++row)
-                        sum += std::exp((time_argument.at(arguments, row, state.time_origin) - back_time) / decay_length) * argumentAt(arguments, ARGUMENT_VALUE, row);
+                        sum += std::exp(time_argument.difference(arguments, row, end - 1) / decay_length) * argumentAt(arguments, ARGUMENT_VALUE, row);
                 }
                 state.previous_sum = sum;
-                state.previous_time = back_time;
             }
             state.covered_start = start;
             state.covered_end = end;
@@ -203,15 +195,12 @@ public:
             if (start < end)
             {
                 max = -std::numeric_limits<Float64>::infinity();
-                /// Max keeps no state between frames, so the origin is per frame.
-                std::optional<Int64> origin;
-                const Float64 back_time = time_argument.at(arguments, end - 1, origin);
                 for (Int64 row = start; row < end; ++row)
                 {
                     const Float64 value = argumentAt(arguments, ARGUMENT_VALUE, row);
-                    const Float64 time = time_argument.at(arguments, row, origin);
-                    if (value > max || time > back_time || max < 0)
-                        max = std::max(std::exp((time - back_time) / decay_length) * value, max);
+                    const Float64 time = time_argument.difference(arguments, row, end - 1);
+                    if (value > max || time > 0 || max < 0)
+                        max = std::max(std::exp(time / decay_length) * value, max);
                 }
             }
             data.push_back(max);
@@ -259,22 +248,20 @@ public:
             Float64 count = 0;
             if (start < end)
             {
-                const Float64 back_time = time_argument.at(arguments, end - 1, state.time_origin);
                 if (framesOverlap(state.covered_start, state.covered_end, start, end))
                 {
                     for (Int64 row = state.covered_start; row < start; ++row)
-                        count -= std::exp((time_argument.at(arguments, row, state.time_origin) - back_time) / decay_length);
-                    count += std::exp((state.previous_time - back_time) / decay_length) * state.previous_sum;
+                        count -= std::exp(time_argument.difference(arguments, row, end - 1) / decay_length);
+                    count += std::exp(time_argument.difference(arguments, state.covered_end - 1, end - 1) / decay_length) * state.previous_sum;
                     for (Int64 row = state.covered_end; row < end; ++row)
-                        count += std::exp((time_argument.at(arguments, row, state.time_origin) - back_time) / decay_length);
+                        count += std::exp(time_argument.difference(arguments, row, end - 1) / decay_length);
                 }
                 else
                 {
                     for (Int64 row = start; row < end; ++row)
-                        count += std::exp((time_argument.at(arguments, row, state.time_origin) - back_time) / decay_length);
+                        count += std::exp(time_argument.difference(arguments, row, end - 1) / decay_length);
                 }
                 state.previous_sum = count;
-                state.previous_time = back_time;
             }
             state.covered_start = start;
             state.covered_end = end;
@@ -322,21 +309,20 @@ public:
             {
                 Float64 sum = 0;
                 Float64 count = 0;
-                const Float64 back_time = time_argument.at(arguments, end - 1, state.time_origin);
                 if (framesOverlap(state.covered_start, state.covered_end, start, end))
                 {
                     for (Int64 row = state.covered_start; row < start; ++row)
                     {
-                        const Float64 decay = std::exp((time_argument.at(arguments, row, state.time_origin) - back_time) / decay_length);
+                        const Float64 decay = std::exp(time_argument.difference(arguments, row, end - 1) / decay_length);
                         sum -= decay * argumentAt(arguments, ARGUMENT_VALUE, row);
                         count -= decay;
                     }
-                    const Float64 decay = std::exp((state.previous_time - back_time) / decay_length);
+                    const Float64 decay = std::exp(time_argument.difference(arguments, state.covered_end - 1, end - 1) / decay_length);
                     sum += decay * state.previous_sum;
                     count += decay * state.previous_count;
                     for (Int64 row = state.covered_end; row < end; ++row)
                     {
-                        const Float64 row_decay = std::exp((time_argument.at(arguments, row, state.time_origin) - back_time) / decay_length);
+                        const Float64 row_decay = std::exp(time_argument.difference(arguments, row, end - 1) / decay_length);
                         sum += row_decay * argumentAt(arguments, ARGUMENT_VALUE, row);
                         count += row_decay;
                     }
@@ -345,14 +331,13 @@ public:
                 {
                     for (Int64 row = start; row < end; ++row)
                     {
-                        const Float64 decay = std::exp((time_argument.at(arguments, row, state.time_origin) - back_time) / decay_length);
+                        const Float64 decay = std::exp(time_argument.difference(arguments, row, end - 1) / decay_length);
                         sum += decay * argumentAt(arguments, ARGUMENT_VALUE, row);
                         count += decay;
                     }
                 }
                 state.previous_sum = sum;
                 state.previous_count = count;
-                state.previous_time = back_time;
                 avg = sum / count;
             }
             state.covered_start = start;
