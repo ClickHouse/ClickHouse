@@ -2997,7 +2997,7 @@ std::optional<String> tryGetTupleElementName(const DataTypePtr & type, const Fie
     if (name_or_index.getType() == Field::Types::String)
         return name_or_index.safeGet<String>();
 
-    if (name_or_index.getType() != Field::Types::UInt64)
+    if (name_or_index.getType() != Field::Types::UInt64 && name_or_index.getType() != Field::Types::Int64)
         return {};
 
     const IDataType * tuple_type_in_arrays = type.get();
@@ -3008,12 +3008,36 @@ std::optional<String> tryGetTupleElementName(const DataTypePtr & type, const Fie
     if (!tuple_type)
         return {};
 
-    UInt64 index = name_or_index.safeGet<UInt64>();
     const auto & element_names = tuple_type->getElementNames();
-    if (index == 0 || index > element_names.size())
+    UInt64 elements_size = element_names.size();
+
+    /// The position of the element, from 1, as `tupleElement` counts it: a negative index is counted from the end.
+    UInt64 position = 0;
+    if (name_or_index.getType() == Field::Types::UInt64)
+    {
+        position = name_or_index.safeGet<UInt64>();
+    }
+    else
+    {
+        Int64 index = name_or_index.safeGet<Int64>();
+        if (index >= 0)
+        {
+            position = static_cast<UInt64>(index);
+        }
+        else
+        {
+            UInt64 position_from_end = 0 - static_cast<UInt64>(index);
+            if (position_from_end > elements_size)
+                return {};
+
+            position = elements_size - position_from_end + 1;
+        }
+    }
+
+    if (position == 0 || position > elements_size)
         return {};
 
-    return element_names[index - 1];
+    return element_names[position - 1];
 }
 
 /// A column of a table expression and the path of a subcolumn in it. The path is empty for the column itself.
@@ -3029,7 +3053,7 @@ struct ColumnWithSubcolumnPath
   * - a column of the table expression with the name of the subcolumn, `a.keys`, when the storage reads subcolumns;
   * - `getSubcolumn(a, 'keys')` otherwise, and `getSubcolumn(getSubcolumn(a, 'x'), 'y')` for a path;
   * - `mapKeys(a)` and `mapValues(a)`, which are the subcolumns `keys` and `values` of a `Map`;
-  * - `tupleElement(a, 'x')` and `tupleElement(a, 1)` (`a.1`), which is the subcolumn with the name of the element;
+  * - `tupleElement(a, 'x')` and `tupleElement(a, 1)` (`a.1`, `a.-1`), which is the subcolumn with the name of the element;
   * - an `ALIAS` column of the table expression that stands for any of these, if the conversion to its declared type
   *   (`_CAST`) does not change the values. It is checked for every `ALIAS` column on the way, because a conversion
   *   of an `ALIAS` column in the middle changes the values of the columns that refer to it.

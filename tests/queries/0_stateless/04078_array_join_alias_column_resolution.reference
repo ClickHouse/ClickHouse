@@ -67,9 +67,9 @@ aliases of aliases
 key	key
 key	value
 tuple elements
-1	one	1	one	1
-2	two	2	two	2
-7	seven	7	seven
+1	one	1	one	1	one
+2	two	2	two	2	two
+7	seven	7	seven	7	seven
 above the array join
 [1,2]	[1,2]
 1	1

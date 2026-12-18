@@ -283,14 +283,17 @@ CREATE TABLE t_array_join_alias_tuple
     `a.by_index` Array(String) ALIAS a.2,
     `a.by_subcolumn` Array(UInt64) ALIAS getSubcolumn(a, 'x'),
     `b.first` Array(UInt64) ALIAS b.1,
-    `b.second` Array(String) ALIAS tupleElement(b, 2)
+    `b.second` Array(String) ALIAS tupleElement(b, 2),
+    `a.last` Array(String) ALIAS tupleElement(a, -1),
+    `b.signed` Array(UInt64) ALIAS tupleElement(b, 1::Int64),
+    `b.last` Array(String) ALIAS b.-1
 ) ENGINE = Memory;
 
 INSERT INTO t_array_join_alias_tuple VALUES ([(1, 'one'), (2, 'two')], [(7, 'seven')]);
 
--- An element of a tuple is a subcolumn as well, by its name or by its index.
-SELECT aa.x, aa.y, aa.by_name, aa.by_index, aa.by_subcolumn FROM t_array_join_alias_tuple ARRAY JOIN a AS aa ORDER BY ALL;
-SELECT bb.1, bb.2, bb.first, bb.second FROM t_array_join_alias_tuple ARRAY JOIN b AS bb;
+-- An element of a tuple is a subcolumn as well, by its name or by its index. The index can be signed and counted from the end.
+SELECT aa.x, aa.y, aa.by_name, aa.by_index, aa.by_subcolumn, aa.last FROM t_array_join_alias_tuple ARRAY JOIN a AS aa ORDER BY ALL;
+SELECT bb.1, bb.2, bb.first, bb.second, bb.signed, bb.last FROM t_array_join_alias_tuple ARRAY JOIN b AS bb;
 
 DROP TABLE t_array_join_alias_tuple;
 
