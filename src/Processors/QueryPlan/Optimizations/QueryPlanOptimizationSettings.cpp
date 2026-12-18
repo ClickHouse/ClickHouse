@@ -186,6 +186,8 @@ namespace Setting
     extern const SettingsUInt64 join_runtime_filter_exact_values_limit;
     extern const SettingsUInt64 join_runtime_filter_min_probe_rows;
     extern const SettingsBool join_runtime_filter_size_from_hash_table_stats;
+    extern const SettingsUInt64 max_bytes_before_external_distinct;
+    extern const SettingsDouble max_bytes_ratio_before_external_distinct;
     extern const SettingsUInt64 max_bytes_to_transfer;
     extern const SettingsUInt64 max_limit_for_vector_search_queries;
     extern const SettingsUInt64 max_rows_to_transfer;
@@ -365,8 +367,15 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(
     optimize_prewhere_after_pushdown = optimize_prewhere && from[Setting::optimize_prewhere_after_pushdown];
     read_in_order = from[Setting::query_plan_enable_optimizations] && from[Setting::optimize_read_in_order];
     distinct_in_order = from[Setting::query_plan_enable_optimizations] && from[Setting::optimize_distinct_in_order];
+
+    /// The aggregation runs in memory, so an explicit spill threshold requires the external `DISTINCT` path.
+    /// The ratio has a nonzero default even when no threshold was requested.
+    const auto & spill_ratio = from[Setting::max_bytes_ratio_before_external_distinct];
     convert_distinct_to_aggregation = from[Setting::query_plan_enable_optimizations]
-        && from[Setting::query_plan_convert_distinct_to_aggregation];
+        && from[Setting::query_plan_convert_distinct_to_aggregation]
+        && from[Setting::max_bytes_before_external_distinct] == 0
+        && (!spill_ratio.changed || spill_ratio.value == 0);
+
     limit_by_in_order = from[Setting::query_plan_enable_optimizations] && from[Setting::optimize_limit_by_in_order];
     limit_by_partitions_independently = from[Setting::query_plan_enable_optimizations] && from[Setting::allow_limit_by_partitions_independently];
     distinct_partitions_independently = from[Setting::query_plan_enable_optimizations] && from[Setting::allow_distinct_partitions_independently];
