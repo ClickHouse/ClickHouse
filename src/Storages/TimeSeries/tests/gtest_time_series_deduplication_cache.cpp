@@ -261,7 +261,7 @@ TEST(TimeSeriesDeduplicationCache, SharedCacheEnforcesCombinedCapacityAcrossHand
 {
     TimeSeriesDeduplicationCache::TimePoint now{std::chrono::steady_clock::time_point{} + std::chrono::hours(1000)};
     auto clock = [&] { return now; };
-    constexpr size_t entry_size = TimeSeriesDeduplicationWrittenRowWeight::APPROXIMATE_ENTRY_SIZE;
+    constexpr size_t entry_size = TimeSeriesTagsDeduplicationCache::APPROXIMATE_ENTRY_SIZE;
     auto shared = makeSharedTagsCache(3 * entry_size);
 
     auto handle_1 = makeSharedHandle(shared, 3600, clock);
@@ -282,7 +282,7 @@ TEST(TimeSeriesDeduplicationCache, SharedCacheTrimPendingRowsRemovesOnlyCallingS
 {
     TimeSeriesDeduplicationCache::TimePoint now{std::chrono::steady_clock::time_point{} + std::chrono::hours(1000)};
     auto clock = [&] { return now; };
-    constexpr size_t entry_size = TimeSeriesDeduplicationWrittenRowWeight::APPROXIMATE_ENTRY_SIZE;
+    constexpr size_t entry_size = TimeSeriesTagsDeduplicationCache::APPROXIMATE_ENTRY_SIZE;
     auto shared = makeSharedTagsCache(2 * entry_size);
 
     auto handle_1 = makeSharedHandle(shared, 3600, clock);
@@ -311,4 +311,75 @@ TEST(TimeSeriesDeduplicationCache, SharedCacheTrimPendingRowsRemovesOnlyCallingS
     /// `handle_1`'s cached `"x"` was removed by `trimPendingRows`, while `handle_2`'s `"x"` stays cached.
     EXPECT_EQ(toWriteFor(handle_1, {"x"}), std::vector<String>{"x"});
     EXPECT_EQ(toWriteFor(handle_2, {"x"}), std::vector<String>{});
+}
+
+TEST(TimeSeriesDeduplicationCache, SharedCacheInvalidationReclaimsProtectedQueueCapacity)
+{
+    TimeSeriesDeduplicationCache::TimePoint now{std::chrono::steady_clock::time_point{} + std::chrono::hours(1000)};
+    auto clock = [&] { return now; };
+    constexpr size_t entry_size = TimeSeriesTagsDeduplicationCache::APPROXIMATE_ENTRY_SIZE;
+    auto shared = makeSharedTagsCache(10 * entry_size);
+
+    auto handle_1 = makeSharedHandle(shared, 3600, clock);
+    auto handle_2 = makeSharedHandle(shared, 3600, clock);
+
+    const auto old_keys = makeKeys(8);
+    writeTo(handle_1, old_keys);
+    /// Second lookup promotes entries into the SLRU protected queue (5 of 10 slots).
+    EXPECT_EQ(toWriteFor(handle_1, old_keys), std::vector<String>{});
+
+    writeTo(handle_2, {"sibling"});
+    EXPECT_EQ(shared->count(), 9uz);
+
+    handle_1.invalidate();
+    EXPECT_EQ(shared->count(), 1uz);
+    EXPECT_EQ(shared->sizeInBytes(), entry_size);
+    EXPECT_EQ(toWriteFor(handle_2, {"sibling"}), std::vector<String>{});
+
+    auto handle_1_recreated = makeSharedHandle(shared, 3600, clock);
+    writeTo(handle_1_recreated, old_keys);
+    EXPECT_EQ(toWriteFor(handle_1_recreated, old_keys), std::vector<String>{});
+    EXPECT_EQ(shared->count(), 9uz);
+}
+
+TEST(TimeSeriesDeduplicationCache, SharedCacheDestructorReclaimsScopeEntries)
+{
+    TimeSeriesDeduplicationCache::TimePoint now{std::chrono::steady_clock::time_point{} + std::chrono::hours(1000)};
+    auto clock = [&] { return now; };
+    constexpr size_t entry_size = TimeSeriesTagsDeduplicationCache::APPROXIMATE_ENTRY_SIZE;
+    auto shared = makeSharedTagsCache(10 * entry_size);
+
+    const auto keys = makeKeys(8);
+    {
+        auto handle = makeSharedHandle(shared, 3600, clock);
+        writeTo(handle, keys);
+        EXPECT_EQ(toWriteFor(handle, keys), std::vector<String>{});
+        EXPECT_EQ(shared->count(), 8uz);
+    }
+
+    EXPECT_EQ(shared->count(), 0uz);
+    EXPECT_EQ(shared->sizeInBytes(), 0uz);
+
+    auto replacement = makeSharedHandle(shared, 3600, clock);
+    writeTo(replacement, keys);
+    EXPECT_EQ(toWriteFor(replacement, keys), std::vector<String>{});
+    EXPECT_EQ(shared->count(), 8uz);
+}
+
+TEST(TimeSeriesDeduplicationCache, SharedCacheInvalidatedHandleIgnoresLateMarkRowsAsWritten)
+{
+    TimeSeriesDeduplicationCache::TimePoint now{std::chrono::steady_clock::time_point{} + std::chrono::hours(1000)};
+    auto clock = [&] { return now; };
+    constexpr size_t entry_size = TimeSeriesTagsDeduplicationCache::APPROXIMATE_ENTRY_SIZE;
+    auto shared = makeSharedTagsCache(10 * entry_size);
+
+    auto handle = makeSharedHandle(shared, 3600, clock);
+    TimeSeriesDeduplicationCache::PendingRows pending_rows;
+    auto filtered = handle.filterOutWrittenRows(makeBlock({"a", "b"}), 0, pending_rows);
+    ASSERT_EQ(filtered.rows(), 2uz);
+
+    handle.invalidate();
+    handle.markRowsAsWritten(std::move(pending_rows));
+    EXPECT_EQ(shared->count(), 0uz);
+    EXPECT_EQ(shared->sizeInBytes(), 0uz);
 }

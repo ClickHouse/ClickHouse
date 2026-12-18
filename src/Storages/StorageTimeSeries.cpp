@@ -41,6 +41,7 @@
 #include <Storages/TimeSeries/normalizeTimeSeriesDefinition.h>
 #include <base/insertAtEnd.h>
 #include <mutex>
+#include <utility>
 #include <boost/algorithm/string.hpp>
 #include <base/EnumReflection.h>
 #include <fmt/ranges.h>
@@ -433,60 +434,66 @@ bool StorageTimeSeries::hasInnerRequiredTables() const
 
 void StorageTimeSeries::createOrDropTagsDeduplicationCache()
 {
-    std::lock_guard lock{caches_mutex};
-
-    /// The settings are read under the mutex, so that the cache updated last follows the settings published last.
-    auto settings_ptr = storage_settings.get();
-    const auto & settings = *settings_ptr;
-
-    const auto & size_setting = settings[TimeSeriesSetting::tags_deduplication_cache_size_bytes];
-    const bool use_shared_cache = !size_setting.isChanged();
-    UInt64 expiration_seconds = settings[TimeSeriesSetting::tags_deduplication_cache_expiration_seconds];
-
-    /// The cache is used only by supported versions. Every insert changes `min_time` and `max_time`, so the rows of the tags table
-    /// can be deduplicated only if it doesn't store these columns (tables of earlier versions with `store_min_time_and_max_time` enabled store them).
-    UInt64 version = settings[TimeSeriesSetting::version];
-    bool enabled = isTimeSeriesVersionSupported(version) && (version >= TimeSeriesVersion::MIN_WITH_DEDUPLICATION_CACHES)
-        && !settings.hasMinTimeAndMaxTimeInTagsTable() && (use_shared_cache || size_setting.value) && expiration_seconds;
-    if (!enabled)
+    TimeSeriesDeduplicationCachePtr old_cache;
     {
-        tags_deduplication_cache = nullptr;
-        return;
+        std::lock_guard lock{caches_mutex};
+
+        /// The settings are read under the mutex, so that the cache updated last follows the settings published last.
+        auto settings_ptr = storage_settings.get();
+        const auto & settings = *settings_ptr;
+
+        const auto & size_setting = settings[TimeSeriesSetting::tags_deduplication_cache_size_bytes];
+        const bool use_shared_cache = !size_setting.isChanged();
+        UInt64 expiration_seconds = settings[TimeSeriesSetting::tags_deduplication_cache_expiration_seconds];
+
+        /// The cache is used only by supported versions. Every insert changes `min_time` and `max_time`, so the rows of the tags table
+        /// can be deduplicated only if it doesn't store these columns (tables of earlier versions with `store_min_time_and_max_time` enabled store them).
+        UInt64 version = settings[TimeSeriesSetting::version];
+        bool enabled = isTimeSeriesVersionSupported(version) && (version >= TimeSeriesVersion::MIN_WITH_DEDUPLICATION_CACHES)
+            && !settings.hasMinTimeAndMaxTimeInTagsTable() && (use_shared_cache || size_setting.value) && expiration_seconds;
+        if (!enabled)
+        {
+            old_cache = std::exchange(tags_deduplication_cache, nullptr);
+        }
+        else if (use_shared_cache)
+        {
+            auto shared_cache = getContext()->getOrCreateTimeSeriesTagsDeduplicationCache();
+            LOG_DEBUG(
+                getLogger("StorageTimeSeries"),
+                "Attached table {} to shared tags deduplication cache with max_size_bytes = {}",
+                getStorageID().getNameForLogs(),
+                shared_cache->maxSizeInBytes());
+
+            old_cache = std::exchange(
+                tags_deduplication_cache,
+                std::make_shared<TimeSeriesDeduplicationCache>(
+                    std::move(shared_cache),
+                    expiration_seconds,
+                    ProfileEvents::TimeSeriesTagsDeduplicationCacheHits,
+                    ProfileEvents::TimeSeriesTagsDeduplicationCacheMisses));
+        }
+        else
+        {
+            LOG_DEBUG(
+                getLogger("StorageTimeSeries"),
+                "Created per-table tags deduplication cache for table {} with max_size_bytes = {}",
+                getStorageID().getNameForLogs(),
+                size_setting.value);
+
+            old_cache = std::exchange(
+                tags_deduplication_cache,
+                std::make_shared<TimeSeriesDeduplicationCache>(
+                    size_setting.value,
+                    expiration_seconds,
+                    CurrentMetrics::TimeSeriesTagsDeduplicationCacheEntries,
+                    CurrentMetrics::TimeSeriesTagsDeduplicationCacheBytes,
+                    ProfileEvents::TimeSeriesTagsDeduplicationCacheHits,
+                    ProfileEvents::TimeSeriesTagsDeduplicationCacheMisses));
+        }
     }
 
-    if (use_shared_cache)
-    {
-        auto shared_cache = getContext()->getOrCreateTimeSeriesTagsDeduplicationCache();
-        LOG_DEBUG(
-            getLogger("StorageTimeSeries"),
-            "Attached table {} to shared tags deduplication cache with max_size_bytes = {}",
-            getStorageID().getNameForLogs(),
-            shared_cache->maxSizeInBytes());
-
-        /// A new handle gets a fresh scope id, so clearing, truncating, or altering one table invalidates only its entries
-        /// while running inserts continue with the old handle.
-        tags_deduplication_cache = std::make_shared<TimeSeriesDeduplicationCache>(
-            std::move(shared_cache),
-            expiration_seconds,
-            ProfileEvents::TimeSeriesTagsDeduplicationCacheHits,
-            ProfileEvents::TimeSeriesTagsDeduplicationCacheMisses);
-        return;
-    }
-
-    LOG_DEBUG(
-        getLogger("StorageTimeSeries"),
-        "Created per-table tags deduplication cache for table {} with max_size_bytes = {}",
-        getStorageID().getNameForLogs(),
-        size_setting.value);
-
-    /// A new cache replaces the old one, the running inserts continue with the old one.
-    tags_deduplication_cache = std::make_shared<TimeSeriesDeduplicationCache>(
-        size_setting.value,
-        expiration_seconds,
-        CurrentMetrics::TimeSeriesTagsDeduplicationCacheEntries,
-        CurrentMetrics::TimeSeriesTagsDeduplicationCacheBytes,
-        ProfileEvents::TimeSeriesTagsDeduplicationCacheHits,
-        ProfileEvents::TimeSeriesTagsDeduplicationCacheMisses);
+    if (old_cache)
+        old_cache->invalidate();
 }
 
 void StorageTimeSeries::createOrDropMetricFamiliesDeduplicationCache()
@@ -537,6 +544,21 @@ void StorageTimeSeries::clearCaches()
     checkTimeSeriesVersionIsSupported(*this);
     createOrDropTagsDeduplicationCache();
     createOrDropMetricFamiliesDeduplicationCache();
+}
+
+
+void StorageTimeSeries::shutdown(bool /* is_drop */)
+{
+    TimeSeriesDeduplicationCachePtr old_tags_cache;
+    TimeSeriesDeduplicationCachePtr old_metric_families_cache;
+    {
+        std::lock_guard lock{caches_mutex};
+        old_tags_cache = std::exchange(tags_deduplication_cache, nullptr);
+        old_metric_families_cache = std::exchange(metric_families_deduplication_cache, nullptr);
+    }
+
+    if (old_tags_cache)
+        old_tags_cache->invalidate();
 }
 
 
@@ -806,15 +828,18 @@ void StorageTimeSeries::alter(const AlterCommands & params, ContextPtr local_con
     {
         /// The caches are updated after the new settings are published, so they read the published values.
         auto old_settings = storage_settings.get();
-        auto setting_changed = [&](const auto & setting)
-        {
-            return ((*old_settings)[setting] != (*new_settings)[setting])
-                || ((*old_settings)[setting].isChanged() != (*new_settings)[setting].isChanged());
-        };
-        bool tags_cache_changed = setting_changed(TimeSeriesSetting::tags_deduplication_cache_size_bytes)
-            || setting_changed(TimeSeriesSetting::tags_deduplication_cache_expiration_seconds);
-        bool metric_families_cache_changed = setting_changed(TimeSeriesSetting::metric_families_deduplication_cache_size_bytes)
-            || setting_changed(TimeSeriesSetting::metric_families_deduplication_cache_expiration_seconds);
+        bool tags_cache_changed
+            = ((*old_settings)[TimeSeriesSetting::tags_deduplication_cache_size_bytes]
+                  != (*new_settings)[TimeSeriesSetting::tags_deduplication_cache_size_bytes])
+            || ((*old_settings)[TimeSeriesSetting::tags_deduplication_cache_size_bytes].isChanged()
+                  != (*new_settings)[TimeSeriesSetting::tags_deduplication_cache_size_bytes].isChanged())
+            || ((*old_settings)[TimeSeriesSetting::tags_deduplication_cache_expiration_seconds]
+                  != (*new_settings)[TimeSeriesSetting::tags_deduplication_cache_expiration_seconds]);
+        bool metric_families_cache_changed
+            = ((*old_settings)[TimeSeriesSetting::metric_families_deduplication_cache_size_bytes]
+                  != (*new_settings)[TimeSeriesSetting::metric_families_deduplication_cache_size_bytes])
+            || ((*old_settings)[TimeSeriesSetting::metric_families_deduplication_cache_expiration_seconds]
+                  != (*new_settings)[TimeSeriesSetting::metric_families_deduplication_cache_expiration_seconds]);
 
         storage_settings.set(std::move(new_settings));
 

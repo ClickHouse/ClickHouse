@@ -12,6 +12,7 @@
 #include <chrono>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <unordered_map>
 #include <utility>
@@ -29,24 +30,53 @@ struct TimeSeriesDeduplicationWrittenRow
     std::chrono::steady_clock::time_point expiration_time{};
 };
 
+/// Composite key for the shared tags deduplication cache, tagging each row key with its handle's scope id
+/// so one table's entries can be purged without touching other tables.
+struct TimeSeriesTagsCacheKey
+{
+    UInt64 scope_id = 0;
+    UInt128 key_hash{};
+
+    bool operator==(const TimeSeriesTagsCacheKey & other) const = default;
+};
+
+struct TimeSeriesTagsCacheKeyHash
+{
+    size_t operator()(const TimeSeriesTagsCacheKey & key) const
+    {
+        return UInt128TrivialHash{}(key.key_hash) ^ intHash64(key.scope_id);
+    }
+};
+
+template <typename Key>
 struct TimeSeriesDeduplicationWrittenRowWeight
 {
     /// The approximate heap footprint of one entry: the node of the hash map with the key and the cell of the cache policy,
     /// the node of the recency list with the key, and the shared value with its control block.
     static constexpr size_t APPROXIMATE_ENTRY_SIZE
-        = (sizeof(UInt128) + 6 * sizeof(void *))
-        + (sizeof(UInt128) + 2 * sizeof(void *))
+        = (sizeof(Key) + 6 * sizeof(void *))
+        + (sizeof(Key) + 2 * sizeof(void *))
         + (sizeof(TimeSeriesDeduplicationWrittenRow) + 3 * sizeof(void *));
 
     size_t operator()(const TimeSeriesDeduplicationWrittenRow &) const { return APPROXIMATE_ENTRY_SIZE; }
 };
 
-/// Server-owned SLRU backing cache shared by `TimeSeriesDeduplicationCache` handles (or owned privately for explicit per-table limits).
+/// Server-owned SLRU backing cache shared by `TimeSeriesDeduplicationCache` handles whose tables use the default size.
 class TimeSeriesTagsDeduplicationCache
-    : public CacheBase<UInt128, TimeSeriesDeduplicationWrittenRow, UInt128TrivialHash, TimeSeriesDeduplicationWrittenRowWeight>
+    : public CacheBase<
+          TimeSeriesTagsCacheKey,
+          TimeSeriesDeduplicationWrittenRow,
+          TimeSeriesTagsCacheKeyHash,
+          TimeSeriesDeduplicationWrittenRowWeight<TimeSeriesTagsCacheKey>>
 {
 public:
-    using Base = CacheBase<UInt128, TimeSeriesDeduplicationWrittenRow, UInt128TrivialHash, TimeSeriesDeduplicationWrittenRowWeight>;
+    using Base = CacheBase<
+        TimeSeriesTagsCacheKey,
+        TimeSeriesDeduplicationWrittenRow,
+        TimeSeriesTagsCacheKeyHash,
+        TimeSeriesDeduplicationWrittenRowWeight<TimeSeriesTagsCacheKey>>;
+
+    static constexpr size_t APPROXIMATE_ENTRY_SIZE = TimeSeriesDeduplicationWrittenRowWeight<TimeSeriesTagsCacheKey>::APPROXIMATE_ENTRY_SIZE;
 
     TimeSeriesTagsDeduplicationCache(
         CurrentMetrics::Metric bytes_metric,
@@ -55,6 +85,11 @@ public:
         : Base(bytes_metric, entries_metric, max_size_bytes)
     {
         markServerOwned();
+    }
+
+    void removeScope(UInt64 scope_id)
+    {
+        remove([scope_id](const Key & key, const MappedPtr &) { return key.scope_id == scope_id; });
     }
 };
 
@@ -109,6 +144,16 @@ public:
         ProfileEvents::Event misses_event_,
         Clock clock_ = {});
 
+    TimeSeriesDeduplicationCache(const TimeSeriesDeduplicationCache &) = delete;
+    TimeSeriesDeduplicationCache & operator=(const TimeSeriesDeduplicationCache &) = delete;
+    TimeSeriesDeduplicationCache(TimeSeriesDeduplicationCache &&) = delete;
+    TimeSeriesDeduplicationCache & operator=(TimeSeriesDeduplicationCache &&) = delete;
+
+    ~TimeSeriesDeduplicationCache();
+
+    /// Prevents future `markRowsAsWritten` calls from populating the shared cache and removes this handle's entries from it.
+    void invalidate();
+
     /// Returns `block` without the rows already written by earlier inserts (found in the cache) and without the rows pending
     /// in the same insert (found in `pending_rows`). A row is identified by the column `key_column_index` and counts as the same
     /// only if all its values are equal. The other rows are added to `pending_rows`, pass them to `markRowsAsWritten`
@@ -126,8 +171,8 @@ public:
 
 private:
     using WrittenRow = TimeSeriesDeduplicationWrittenRow;
-    using Cache = TimeSeriesTagsDeduplicationCache;
-    static constexpr size_t APPROXIMATE_ENTRY_SIZE = TimeSeriesDeduplicationWrittenRowWeight::APPROXIMATE_ENTRY_SIZE;
+    using WrittenRowPtr = std::shared_ptr<WrittenRow>;
+    using PrivateCache = CacheBase<KeyHash, WrittenRow, UInt128TrivialHash, TimeSeriesDeduplicationWrittenRowWeight<KeyHash>>;
 
     /// A row of a block passing the filter, with the hash of its key and the hash of all its values.
     struct HashedRow
@@ -139,7 +184,7 @@ private:
     using HashedRows = std::vector<HashedRow>;
 
     /// The entries of the cache for the keys of `HashedRows`, in the same order. An entry is null if the key isn't in the cache.
-    using WrittenRows = std::vector<Cache::MappedPtr>;
+    using WrittenRows = std::vector<WrittenRowPtr>;
 
     /// Implements `filterOutWrittenRows` for rows identified by the columns `key_column_indices` together.
     Block filterOutWrittenRowsImpl(
@@ -151,7 +196,7 @@ private:
         const Block & block, std::span<const size_t> key_column_indices, PaddedPODArray<UInt8> & filter, PendingRows & pending_rows);
 
     /// Calculates the hashes of the rows of `block` passing `filter`.
-    HashedRows hashRows(const Block & block, std::span<const size_t> key_column_indices, PaddedSpan<const UInt8> filter) const;
+    static HashedRows hashRows(const Block & block, std::span<const size_t> key_column_indices, PaddedSpan<const UInt8> filter);
 
     /// Resets `filter` for the duplicate rows and returns the number of such duplicate rows.
     /// A row is considered a duplicate in one of the following cases:
@@ -181,8 +226,11 @@ private:
 
     TimePoint currentTime() const;
 
-    TimeSeriesTagsDeduplicationCachePtr cache;
+    std::optional<PrivateCache> private_cache;
+    TimeSeriesTagsDeduplicationCachePtr shared_cache;
     const UInt64 scope_id;
+    std::atomic<bool> invalidated{false};
+    std::atomic<bool> has_written{false};
     const UInt64 expiration_seconds;
     const size_t max_pending_rows;
     const ProfileEvents::Event hits_event;
