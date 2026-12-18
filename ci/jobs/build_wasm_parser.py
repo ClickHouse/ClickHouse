@@ -58,7 +58,6 @@ SUBMODULES = (
     "contrib/magic_enum",
     "contrib/re2",
     "contrib/sparsehash-c11",
-    "contrib/wyhash",
     "contrib/xxHash",
     "contrib/zmij",
 )
