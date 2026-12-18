@@ -48,7 +48,7 @@ struct IcebergColumnSketches::ColumnSketch
 };
 
 IcebergColumnSketches::IcebergColumnSketches(const Block & header, const Poco::JSON::Array::Ptr & schema_fields)
-    : runner((getParquetEncoderThreadPool().initializeWithDefaultSettingsIfNotInitialized(), getParquetEncoderThreadPool().get()), ThreadName::PARQUET_ENCODER)
+    : runner((getFormatEncodingThreadPool().initializeWithDefaultSettingsIfNotInitialized(), getFormatEncodingThreadPool().get()), ThreadName::FORMAT_ENCODER)
 {
     std::unordered_map<String, Int32> field_name_to_id;
     for (unsigned i = 0; i < schema_fields->size(); ++i)
