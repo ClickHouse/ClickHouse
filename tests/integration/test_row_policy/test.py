@@ -645,6 +645,7 @@ def test_grant_create_row_policy():
     copy_policy_xml("no_filters.xml")
     assert node.query("SHOW POLICIES") == ""
     node.query("CREATE USER X")
+    node.query("GRANT SELECT(a, b) ON mydb.filtered_table1 TO X")
 
     expected_error = (
         "necessary to have the grant CREATE ROW POLICY ON mydb.filtered_table1"
@@ -696,6 +697,7 @@ def test_grant_create_row_policy():
     )
 
     node.query("REVOKE ALL ON *.* FROM X")
+    node.query("GRANT SELECT(a, b) ON mydb.filtered_table1 TO X")
 
     expected_error = (
         "necessary to have the grant CREATE ROW POLICY ON mydb.filtered_table1"
@@ -729,6 +731,21 @@ def test_grant_create_row_policy():
     node.query("DROP POLICY pA ON mydb.filtered_table1", user="X")
 
     node.query("DROP USER X")
+
+
+def test_policy_over_column_reader_cannot_select_survives_restart():
+    copy_policy_xml("no_filters.xml")
+    node.query("CREATE USER R")
+    node.query("GRANT SELECT(a) ON mydb.filtered_table1 TO R")
+    node.query("CREATE ROW POLICY pR ON mydb.filtered_table1 USING b = 1 TO R")
+
+    query = "SELECT a FROM mydb.filtered_table1 ORDER BY a"
+    assert node.query(query, user="R") == TSV([[0], [1]])
+    node.restart_clickhouse()
+    assert node.query(query, user="R") == TSV([[0], [1]])
+
+    node.query("DROP ROW POLICY pR ON mydb.filtered_table1")
+    node.query("DROP USER R")
 
 
 def test_users_xml_is_readonly():

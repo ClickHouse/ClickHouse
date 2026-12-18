@@ -4,14 +4,32 @@
 #include <Access/AccessControl.h>
 #include <Access/Common/AccessFlags.h>
 #include <Access/Common/AccessRightsElement.h>
+#include <Access/ContextAccess.h>
 #include <Access/RowPolicy.h>
+#include <AggregateFunctions/AggregateFunctionFactory.h>
+#include <Analyzer/Resolve/IdentifierResolver.h>
+#include <Core/Names.h>
+#include <Functions/FunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/DatabaseCatalog.h>
+#include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
 #include <Interpreters/removeOnClusterClauseIfNeeded.h>
 #include <Parsers/Access/ASTCreateRowPolicyQuery.h>
 #include <Parsers/Access/ASTRolesOrUsersSet.h>
 #include <Parsers/Access/ASTRowPolicyName.h>
+#include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTTablesInSelectQuery.h>
+#include <Planner/Utils.h>
+#include <Storages/IStorage.h>
+#include <Storages/StorageSnapshot.h>
+#include <WindowFunctions/WindowFunctionFactory.h>
 #include <boost/range/algorithm/sort.hpp>
+
+#include <map>
 
 
 namespace DB
@@ -47,6 +65,208 @@ namespace
         else if (query.roles)
             policy.to_roles = *query.roles;
     }
+
+    bool isBuiltinFunctionName(const String & name)
+    {
+        return FunctionFactory::instance().hasNameOrAlias(name) || AggregateFunctionFactory::instance().hasNameOrAlias(name)
+            || WindowFunctionFactory::instance().hasNameOrAlias(name);
+    }
+
+    struct FilterNames
+    {
+        std::vector<Strings> names;
+        bool calls_non_builtin_function = false;
+        Strings function_name_identifiers;
+    };
+
+    void collectFilterNames(const ASTPtr & ast, const ContextPtr & context, FilterNames & data, NameSet parameters = {})
+    {
+        const auto * function = ast->as<ASTFunction>();
+        if (function && (function->isLambdaFunction() || isASTLambdaFunction(*function)))
+        {
+            parameters.insert_range(RequiredSourceColumnsMatcher::extractNamesFromLambda(*function));
+            collectFilterNames(function->arguments->children[1], context, data, parameters);
+            return;
+        }
+
+        if (ast->as<ASTTableIdentifier>())
+            return;
+
+        if (const auto * identifier = ast->as<ASTIdentifier>())
+        {
+            if (parameters.contains(identifier->name_parts.front()))
+                return;
+            data.names.push_back(identifier->name_parts);
+            if (identifier->isShort() && UserDefinedSQLFunctionFactory::instance().has(identifier->name()))
+                data.function_name_identifiers.push_back(identifier->name());
+            return;
+        }
+
+        if (const auto * table_expression = ast->as<ASTTableExpression>())
+        {
+            for (const auto & child : table_expression->children)
+            {
+                if (child != table_expression->table_function)
+                    collectFilterNames(child, context, data, parameters);
+                else if (const auto & arguments = child->as<ASTFunction &>().arguments)
+                    collectFilterNames(arguments, context, data, parameters);
+            }
+            return;
+        }
+
+        if (function)
+        {
+            auto as_function_name = [&](const ASTPtr & argument) -> const ASTIdentifier *
+            {
+                const auto * identifier = argument->as<ASTIdentifier>();
+                if (identifier && identifier->isShort() && !parameters.contains(identifier->name())
+                    && !isBuiltinFunctionName(identifier->name()))
+                    return identifier;
+                return nullptr;
+            };
+
+            ASTs arguments;
+            if (function->arguments)
+                arguments = function->arguments->children;
+
+            if (function->isOperator() && function->name == "__compose")
+            {
+                for (const auto & argument : arguments)
+                    if (const auto * identifier = as_function_name(argument))
+                        data.function_name_identifiers.push_back(identifier->name());
+            }
+            else if (function->name != "exists" && !isBuiltinFunctionName(function->name))
+            {
+                data.calls_non_builtin_function = true;
+            }
+            else if (!arguments.empty())
+            {
+                if (const auto * identifier = as_function_name(arguments.front()))
+                {
+                    auto resolver = FunctionFactory::instance().tryGet(function->name, context);
+                    if (resolver && resolver->isHigherOrderFunction())
+                        data.function_name_identifiers.push_back(identifier->name());
+                }
+            }
+        }
+
+        for (const auto & child : ast->children)
+            collectFilterNames(child, context, data, parameters);
+    }
+
+    /// The names an identifier can read in a reader's query, whatever its settings: the column or subcolumn it names, or the
+    /// columns of a Nested group, also after any leading parts, which a query can use to name the table.
+    void addNamesToCheck(const Strings & name_parts, const StorageInMemoryMetadata & metadata, NameSet & names_to_check)
+    {
+        const auto & columns = metadata.columns;
+        const auto all_columns = columns.getAll();
+        String name;
+        for (size_t start = name_parts.size(); start-- > 0;)
+        {
+            name = name.empty() ? name_parts[start] : name_parts[start] + "." + name;
+
+            if (metadata.virtuals.has(name) || columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name))
+                names_to_check.insert(name);
+            else
+            {
+                for (const auto & column : all_columns)
+                    if (name.starts_with(column.name + "."))
+                        names_to_check.insert(column.name);
+            }
+
+            for (const auto & column : all_columns)
+                if (column.name.starts_with(name + "."))
+                    names_to_check.insert(column.name);
+        }
+    }
+
+    /// A policy that applies to its author shows them which rows the filter accepts, so the author needs `SELECT`
+    /// on what the filter reads from the table in any reader's query, so the check is made on the names in its text.
+    void checkAccessToFilterColumns(const ASTPtr & filter, const RowPolicyName & name, const ContextPtr & context)
+    {
+        if (!filter || filter->as<ASTLiteral>())
+            return;
+
+        try
+        {
+            if (name.table_name == RowPolicyName::ANY_TABLE_MARK)
+            {
+                context->checkAccess(AccessType::SELECT, name.database);
+                return;
+            }
+
+            if (context->getAccess()->isGranted(AccessType::SELECT, name.database, name.table_name))
+                return;
+
+            FilterNames names;
+            collectFilterNames(filter, context, names);
+
+            /// A read expands a SQL UDF as it is then, and any name that is no built-in function can be one later.
+            StoragePtr storage;
+            if (!names.calls_non_builtin_function)
+                storage = DatabaseCatalog::instance().tryGetTable(StorageID(name.database, name.table_name), context);
+            if (!storage)
+            {
+                context->checkAccess(AccessType::SELECT, name.database, name.table_name);
+                return;
+            }
+
+            auto metadata = storage->getInMemoryMetadataPtr(context, false);
+            auto snapshot = storage->getStorageSnapshot(metadata, context);
+            IdentifierResolver::checkAccessToTableMetadata(storage, storage->getStorageID(), snapshot, context);
+
+            for (const auto & function_name : names.function_name_identifiers)
+            {
+                NameSet column_names;
+                addNamesToCheck({function_name}, *metadata, column_names);
+                if (column_names.empty())
+                {
+                    context->checkAccess(AccessType::SELECT, name.database, name.table_name);
+                    return;
+                }
+            }
+
+            NameSet names_to_check;
+            for (const auto & name_parts : names.names)
+                addNamesToCheck(name_parts, *metadata, names_to_check);
+            if (!names_to_check.empty())
+                checkAccessRights(
+                    storage, storage->getStorageID(), snapshot, Names(names_to_check.begin(), names_to_check.end()), context);
+        }
+        catch (Exception & e)
+        {
+            e.addMessage("while checking access to the columns that the filter of row policy {} reads", name.toString());
+            throw;
+        }
+    }
+
+    /// Checks the filters that the query applies to the users of the policy: its own `USING`, or the stored filter
+    /// of a policy whose `TO` an `ALTER` changes.
+    void checkAccessToFilterColumns(const ASTCreateRowPolicyQuery & query, const ContextPtr & context)
+    {
+        for (const auto & name : query.names->full_names)
+        {
+            if (!query.filters.empty())
+            {
+                /// Of several filters of one type, the policy keeps the last.
+                std::map<RowPolicyFilterType, ASTPtr> effective_filters;
+                for (const auto & [filter_type, filter] : query.filters)
+                    effective_filters[filter_type] = filter;
+                for (const auto & [filter_type, filter] : effective_filters)
+                    checkAccessToFilterColumns(filter, name, context);
+            }
+            else if (query.alter && query.roles)
+            {
+                auto policy = context->getAccessControl().tryRead<RowPolicy>(name.toString());
+                if (!policy)
+                    continue;
+                constexpr auto filter_type = RowPolicyFilterType::SELECT_FILTER;
+                const auto & stored_filter = policy->filters[static_cast<size_t>(filter_type)];
+                if (!stored_filter.empty())
+                    checkAccessToFilterColumns(parseRowPolicyFilter(name.toString(), filter_type, stored_filter), name, context);
+            }
+        }
+    }
 }
 
 
@@ -71,12 +291,17 @@ BlockIO InterpreterCreateRowPolicyQuery::execute()
         required_access.replaceEmptyDatabase(getContext()->getCurrentDatabase());
         DDLQueryOnClusterParams params;
         params.access_to_check = std::move(required_access);
+        params.additional_access_check = [captured_query_ptr = updated_query_ptr, context = getContext()](const String &, bool)
+        {
+            checkAccessToFilterColumns(captured_query_ptr->as<const ASTCreateRowPolicyQuery &>(), context);
+        };
         return executeDDLQueryOnCluster(updated_query_ptr, getContext(), params);
     }
 
     chassert(query.names->cluster.empty());
     auto & access_control = getContext()->getAccessControl();
     getContext()->checkAccess(required_access);
+    checkAccessToFilterColumns(query, getContext());
 
     std::optional<RolesOrUsersSet> roles_from_query;
     if (query.roles)

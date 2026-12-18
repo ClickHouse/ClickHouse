@@ -1,0 +1,125 @@
+-- controls
+(ACCESS_DENIED)
+(ACCESS_DENIED)
+-- a filter over a column the author cannot select
+(ACCESS_DENIED)
+0
+(ACCESS_DENIED)
+0
+(ACCESS_DENIED)
+0
+(ACCESS_DENIED)
+0
+(ACCESS_DENIED)
+0
+(ACCESS_DENIED)
+0
+(ACCESS_DENIED)
+0
+-- a database or a table whose columns cannot be resolved
+(ACCESS_DENIED)
+0
+OK
+OK
+(ACCESS_DENIED)
+0
+-- a filter over granted columns
+OK
+1	alice
+OK
+OK
+2	bob
+OK
+(ACCESS_DENIED)
+id = 2
+OK
+-- a subquery is checked when the policy is applied
+OK
+(ACCESS_DENIED)
+OK
+OK
+OK
+-- a name in a subquery can refer to the table of the policy
+(ACCESS_DENIED)
+0
+-- an administrator's policy
+1	alice
+OK
+(ACCESS_DENIED)
+1
+OK
+1
+-- a SQL user-defined function
+(ACCESS_DENIED)
+0
+(ACCESS_DENIED)
+0
+(ACCESS_DENIED)
+0
+(ACCESS_DENIED)
+0
+OK
+1	alice
+OK
+OK
+OK
+OK
+(ACCESS_DENIED)
+0
+OK
+1	alice
+OK
+OK
+-- a table whose columns the author cannot see
+(ACCESS_DENIED)
+0
+-- repeated USING clauses: the policy keeps the last
+OK
+1	alice
+OK
+OK
+(ACCESS_DENIED)
+0
+-- a part of the condition that is constant for the author
+(ACCESS_DENIED)
+0
+(ACCESS_DENIED)
+0
+(ACCESS_DENIED)
+0
+OK
+2	bob
+OK
+OK
+-- a compound name that a reader's settings bind to another column
+(ACCESS_DENIED)
+0
+(ACCESS_DENIED)
+0
+OK
+1
+OK
+OK
+(ACCESS_DENIED)
+0
+(ACCESS_DENIED)
+0
+-- a Nested prefix with compound members
+(ACCESS_DENIED)
+0
+-- a virtual column
+(ACCESS_DENIED)
+(ACCESS_DENIED)
+0
+-- a grant on a subcolumn
+OK
+1
+OK
+OK
+(ACCESS_DENIED)
+0
+(ACCESS_DENIED)
+0
+-- a quoted column name with a dot
+OK
+OK

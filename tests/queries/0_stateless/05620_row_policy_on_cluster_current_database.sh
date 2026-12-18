@@ -15,6 +15,7 @@ ${CLICKHOUSE_CLIENT} --query "CREATE TABLE t_05620 (x Int32) ENGINE = MergeTree 
 ${CLICKHOUSE_CLIENT} --query "CREATE USER ${user}, ${user2} IDENTIFIED WITH no_password"
 ${CLICKHOUSE_CLIENT} --query "GRANT CLUSTER ON *.* TO ${user}, ${user2}"
 ${CLICKHOUSE_CLIENT} --query "GRANT CREATE ROW POLICY, ALTER ROW POLICY, DROP ROW POLICY ON ${CLICKHOUSE_DATABASE}.* TO ${user}"
+${CLICKHOUSE_CLIENT} --query "GRANT SELECT(x) ON ${CLICKHOUSE_DATABASE}.t_05620 TO ${user}"
 
 # A bare table name refers to the current database, as it does without ON CLUSTER.
 on_cluster() { ${CLICKHOUSE_CLIENT} --user "${user}" --distributed_ddl_output_mode none --query "$1"; }

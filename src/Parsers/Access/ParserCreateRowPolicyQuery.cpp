@@ -374,6 +374,17 @@ Optional `ON CLUSTER` applies to the whole statement (one cluster name). ClickHo
 
 `CREATE ROW POLICY` requires the [CREATE ROW POLICY](/reference/statements/grant#access-management) privilege on the table the policy is created on. `OR REPLACE` throws away an existing policy of the same name, including which roles it applies to, so it additionally requires the [DROP ROW POLICY](/reference/statements/grant#access-management) privilege on that table. The `DROP ROW POLICY` privilege is required whether or not the policy already exists, so the statement cannot be used to find out which policies exist.
 
+Since version 27.1, the user who runs the statement must also be allowed to read what the `USING` condition can read:
+
+- `SELECT` on the whole table is enough.
+- Otherwise, the user needs `SELECT` on each column that a name in the condition can refer to in any user's query. The names are taken from the text of the condition, including subqueries and branches that are not taken. An alias named like a column counts as that column; a lambda parameter does not.
+- A name refers to the column of that name, to the subcolumn it names (for example `t.a`, which needs `SELECT` on `t` or on `t.a` itself, as in a query), and to all columns of a `Nested` group of that name.
+- In a compound name such as `x.c`, `c` alone is checked as well, also when `x` is a column: a query can name the table by another name, such as the name of an `Alias` table.
+- For `database.*`, for a table that does not exist yet, or for a condition that calls a function that is not built in (such as a SQL user-defined function, which can be created or replaced later): `SELECT` on the whole database or table.
+- What a subquery reads from other tables is checked for each user the policy applies to, when the policy is applied.
+
+A literal condition, such as `USING 1` or `USING 0`, needs no `SELECT`.
+
 ## Multiple names and tables {#multiple-names-and-tables}
 
 Valid:
@@ -586,6 +597,8 @@ ALTER [ROW] POLICY [IF EXISTS]
 `RENAME TO` is only accepted when the statement names **exactly one** policy on **one** table target. Packed multi-name or multi-table lists cannot include `RENAME TO` — rename those policies in separate statements. On that single-policy form, `RENAME TO` can still be combined with other alterations such as `AS`, `USING`, and `TO` in the same statement.
 
 Without `RENAME TO`, packing matches `ParserRowPolicyNames`: multiple names on **one** target, one name on **multiple** targets, or mixed `name ON target` pairs. Multi-name × multi-table (`p1, p2 ON t1, t2`) is **not** accepted. Optional `ON CLUSTER` applies once to the whole statement; run separate `ALTER ROW POLICY` statements when different clusters are required.
+
+Since version 27.1, `USING` requires the same `SELECT` privileges as in `CREATE ROW POLICY`, and `TO` without `USING` requires them for the current condition of the policy.
 
 Examples:
 
