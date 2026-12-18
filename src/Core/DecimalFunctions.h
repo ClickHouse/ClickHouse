@@ -400,31 +400,14 @@ inline typename DecimalType::NativeType getFractionalPartWithScaleMultiplier(
  *
  * Result is always positive.
  * If scale is to big, result is undefined.
- * `may_have_wide_scale`: see `getWholePart`.
  */
-template <typename DecimalType, bool may_have_wide_scale = false>
+template <typename DecimalType>
 inline typename DecimalType::NativeType getFractionalPart(const DecimalType & decimal, UInt32 scale)
 {
     if (scale == 0)
         return 0;
 
-    using T = typename DecimalType::NativeType;
-    if constexpr (may_have_wide_scale)
-    {
-        static_assert(std::is_same_v<T, Int128>);
-        if (hasWideMultiplier128(scale))
-        {
-            /// The remainder, without the slow division by the multiplier: see `getWholePart`.
-            /// As below, the sign is kept when the whole part is zero.
-            const T multiplier = scaleMultiplier<T>(scale);
-            if (decimal.value < multiplier && decimal.value > -multiplier)
-                return decimal.value;
-            const T result = decimal.value - divideByWideMultiplier128(decimal.value, scale) * multiplier;
-            return result < T(0) ? -result : result;
-        }
-    }
-
-    return getFractionalPartWithScaleMultiplier(decimal, scaleMultiplier<T>(scale));
+    return getFractionalPartWithScaleMultiplier(decimal, scaleMultiplier<typename DecimalType::NativeType>(scale));
 }
 
 /// Decimal to integer/float conversion

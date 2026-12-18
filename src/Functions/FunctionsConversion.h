@@ -3461,10 +3461,7 @@ struct ConvertTypesImpl
                 {
                     for (size_t i = 0; i < size; ++i)
                     {
-                        if constexpr (may_have_wide_scale)
-                            writeText<Int128, true>(vec_from[i], type.getScale(), write_buffer, false);
-                        else
-                            FormatImpl<FromDataType>::template execute<void>(vec_from[i], write_buffer, &type, nullptr);
+                        FormatImpl<FromDataType>::template execute<void>(vec_from[i], write_buffer, &type, nullptr);
                         offsets_to[i] = write_buffer.count();
                     }
                 }
@@ -3756,10 +3753,10 @@ struct ConvertImpl
         const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count,
         BehaviourOnErrorFromString from_string_tag, const FunctionConvertSettings & settings, Additions additions = Additions())
     {
-        /// A `Decimal128` scale with a multiplier wider than 64 bits (see `DecimalUtils::getWholePart`) has a conversion of
-        /// its own, chosen once for the column, so that the conversion of the other scales keeps its code.
+        /// A `Decimal128` scale with a multiplier wider than 64 bits (see `DecimalUtils::getWholePart`) has a conversion to
+        /// integers of its own, chosen once for the column, so that the conversion of the other scales keeps its code.
         if constexpr (std::is_same_v<FromDataType, DataTypeDecimal<Decimal128>> && std::is_same_v<Additions, void *>
-            && (std::is_same_v<ToDataType, DataTypeString> || (IsDataTypeNumber<ToDataType> && !is_floating_point<typename ToDataType::FieldType>)))
+            && IsDataTypeNumber<ToDataType> && !is_floating_point<typename ToDataType::FieldType>)
         {
             const auto * column = checkAndGetColumn<ColumnDecimal<Decimal128>>(arguments[0].column.get());
             if (column && DecimalUtils::hasWideMultiplier128(column->getScale()))
