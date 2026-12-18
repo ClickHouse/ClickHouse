@@ -1063,8 +1063,8 @@ DataTypePtr getLeastSupertypeOrVariant(const DataTypes & types, bool allow_lossy
     if (per_tuple_element)
         if (auto tuple_type = getLeastSuperTypeForTuple<LeastSupertypeOnError::Null>(
                 types,
-                [&](const DataTypes & element_types)
-                { return getLeastSupertypeOrVariant(element_types, allow_lossy_numeric, /*per_tuple_element=*/ true); }))
+                [](const DataTypes & element_types)
+                { return getLeastSupertypeOrVariant(element_types, /*allow_lossy_numeric=*/ false, /*per_tuple_element=*/ true); }))
             return tuple_type;
     return makeVariantOfTypes(types);
 }

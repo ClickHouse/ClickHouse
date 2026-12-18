@@ -24,6 +24,12 @@ Array(Nullable(Tuple(UInt8, Variant(String, UInt8))))	[(1,2),NULL,(3,'4')]
 Array(Variant(Tuple(UInt8, String, UInt8), Tuple(UInt8, UInt8)))
 Array(Variant(String, Tuple(UInt8, UInt8)))
 Array(Tuple(UInt16, UInt8))
+-- allow_lossy_numeric_supertype applies to the top-level types only
+Map(String, Tuple(Variant(Float64, UInt64)))
+{'k':(9007199254740992),'f':(0)}	1
+{'k':(9007199254740993),'f':(0)}	2
+{'k':(9007199254740992),'f':(0)}	1
+{'k':(9007199254740993),'f':(0)}	2
 -- UNION ALL
 Tuple(UInt8, Variant(String, UInt8))	(1,2)
 Tuple(UInt8, Variant(String, UInt8))	(3,'x')

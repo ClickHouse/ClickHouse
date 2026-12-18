@@ -30,6 +30,11 @@ SELECT toTypeName([(1, 2), (3, '4', 5)]);
 SELECT toTypeName([(1, 2), 'x']);
 SELECT toTypeName([(1, 2), (300, 4)]);
 
+SELECT '-- allow_lossy_numeric_supertype applies to the top-level types only';
+SELECT toTypeName(map('k', tuple(toUInt64(1)), 'f', tuple(0.0))) SETTINGS allow_lossy_numeric_supertype = 1;
+SELECT map('k', tuple(k), 'f', tuple(0.0)) AS m, count() AS c FROM values('k UInt64', 9007199254740992, 9007199254740993, 9007199254740993) GROUP BY m ORDER BY c SETTINGS allow_lossy_numeric_supertype = 1, optimize_injective_functions_in_group_by = 1, allow_suspicious_types_in_group_by = 1;
+SELECT map('k', tuple(k), 'f', tuple(0.0)) AS m, count() AS c FROM values('k UInt64', 9007199254740992, 9007199254740993, 9007199254740993) GROUP BY m ORDER BY c SETTINGS allow_lossy_numeric_supertype = 1, optimize_injective_functions_in_group_by = 0, allow_suspicious_types_in_group_by = 1;
+
 SELECT '-- UNION ALL';
 SELECT toTypeName(x), x FROM (SELECT (1, 2) AS x UNION ALL SELECT (3, 'x')) ORDER BY tupleElement(x, 1);
 
