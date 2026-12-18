@@ -38,7 +38,7 @@ public:
     using Lazy = std::function<ColumnPtr()>;
 
     ColumnCompressed(size_t rows_, size_t bytes_, Lazy lazy_, Columns parts_ = {})
-        : rows(rows_), bytes(bytes_), lazy(lazy_), parts(std::move(parts_))
+        : rows(rows_), bytes(bytes_), lazy(std::move(lazy_)), parts(std::move(parts_))
     {
     }
 

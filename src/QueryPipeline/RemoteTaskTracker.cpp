@@ -306,7 +306,7 @@ void RemoteTaskTracker::recordTaskFailureOnce(const RunningTaskInfo & task, cons
     tasks_with_recorded_failure.insert(task.task_id);
 }
 
-void RemoteTaskTracker::recordFailure(std::exception_ptr exception)
+void RemoteTaskTracker::recordFailure(const std::exception_ptr & exception)
 {
     /// A consequence is expected while the query stops; only a root cause is worth an error entry.
     const bool is_consequence = DistributedQueryCancellation::isConsequence(getExceptionErrorCode(exception));

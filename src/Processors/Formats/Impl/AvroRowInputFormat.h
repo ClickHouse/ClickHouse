@@ -54,14 +54,14 @@ public:
     /// No field of the file is read into them.
     AvroDeserializer(
         const Block & header,
-        avro::ValidSchema schema,
+        const avro::ValidSchema & schema,
         bool allow_missing_fields,
         bool null_as_default_,
         const FormatSettings & settings_,
         const NameSet & absent_columns_ = {},
         const NameSet & absent_columns_without_default = {},
         const ColumnMapper * column_mapper = nullptr);
-    AvroDeserializer(DataTypePtr data_type, const std::string & column_name, avro::ValidSchema schema, bool allow_missing_fields, bool null_as_default_, const FormatSettings & settings_);
+    AvroDeserializer(DataTypePtr data_type, const std::string & column_name, const avro::ValidSchema & schema, bool allow_missing_fields, bool null_as_default_, const FormatSettings & settings_);
 
     /// Not movable: stored closures capture `this` and references into `symbolic_skip_fn_map`.
     AvroDeserializer(const AvroDeserializer &) = delete;
@@ -102,12 +102,12 @@ private:
         Action(int target_column_idx_, DeserializeFn deserialize_fn_)
             : type(Deserialize)
             , target_column_idx(target_column_idx_)
-            , deserialize_fn(deserialize_fn_) {}
+            , deserialize_fn(std::move(deserialize_fn_)) {}
 
         explicit Action(SkipFn skip_fn_)
             : type(Skip)
             , target_column_idx(0)
-            , skip_fn(skip_fn_) {}
+            , skip_fn(std::move(skip_fn_)) {}
 
         Action(const VectorWithMemoryTracking<size_t> & nested_column_indexes_, const VectorWithMemoryTracking<DeserializeFn> & nested_deserializers_)
             : type(Nested)
@@ -148,7 +148,7 @@ private:
         Action(Type type_, VectorWithMemoryTracking<Action> actions_)
             : type(type_)
             , target_column_idx(0)
-            , actions(actions_) {}
+            , actions(std::move(actions_)) {}
 
         void deserializeNested(MutableColumns & columns, avro::Decoder & decoder, RowReadExtension & ext) const;
     };

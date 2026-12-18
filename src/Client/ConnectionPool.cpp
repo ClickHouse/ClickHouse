@@ -13,7 +13,7 @@ namespace Setting
 }
 
 IConnectionPool::IConnectionPool(String host_, UInt16 port_, String default_database_, Priority config_priority_)
-    : host(host_), port(port_), address(host + ":" + toString(port_)), default_database(std::move(default_database_)), config_priority(config_priority_)
+    : host(std::move(host_)), port(port_), address(host + ":" + toString(port_)), default_database(std::move(default_database_)), config_priority(config_priority_)
 {
 }
 
@@ -29,20 +29,20 @@ Poco::Timespan::TimeDiff connectionPoolMaxWaitMilliseconds(const Settings & sett
 
 ConnectionPoolPtr ConnectionPoolFactory::get(
     unsigned max_connections,
-    String host,
+    const String & host,
     UInt16 port,
-    String default_database,
-    String user,
+    const String & default_database,
+    const String & user,
     std::string_view password,
-    String proto_send_chunked,
-    String proto_recv_chunked,
-    String quota_key,
-    String cluster,
+    const String & proto_send_chunked,
+    const String & proto_recv_chunked,
+    const String & quota_key,
+    const String & cluster,
     std::string_view cluster_secret,
-    String client_name,
+    const String & client_name,
     Protocol::Compression compression,
     Protocol::Secure secure,
-    String bind_host,
+    const String & bind_host,
     Priority priority)
 {
     Key key{

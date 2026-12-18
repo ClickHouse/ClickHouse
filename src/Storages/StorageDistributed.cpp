@@ -2262,7 +2262,7 @@ void StorageDistributed::checkShardingKeySetsAreBuilt() const
             "Sharding expression cannot contain IN with a subquery or a non-Set table, because its set is never built");
 }
 
-IColumn::Selector StorageDistributed::createSelector(const ClusterPtr cluster, const ColumnWithTypeAndName & result)
+IColumn::Selector StorageDistributed::createSelector(const ClusterPtr & cluster, const ColumnWithTypeAndName & result)
 {
     const auto & slot_to_shard = cluster->getSlotToShard();
     const IColumn * column = result.column.get();

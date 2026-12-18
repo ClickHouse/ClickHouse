@@ -551,7 +551,7 @@ ColumnPtr ExecutableFunctionDynamicAdaptor::executeDryRunImpl(const ColumnsWithT
 
 FunctionBaseDynamicAdaptor::FunctionBaseDynamicAdaptor(
     std::shared_ptr<const IFunctionOverloadResolver> function_overload_resolver_, DataTypes arguments_, size_t dynamic_argument_index_)
-    : function_overload_resolver(function_overload_resolver_), arguments(arguments_), dynamic_argument_index(dynamic_argument_index_)
+    : function_overload_resolver(function_overload_resolver_), arguments(std::move(arguments_)), dynamic_argument_index(dynamic_argument_index_)
 {
     /// For resulting Dynamic type use the maximum max_dynamic_types from all Dynamic arguments.
     size_t result_max_dynamic_type = 0;

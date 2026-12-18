@@ -34,7 +34,7 @@ public:
     MergeTreeReaderTextIndex(
         const IMergeTreeReader * main_reader_,
         IndexReadTask index_read_task_,
-        NamesAndTypesList columns_,
+        const NamesAndTypesList & columns_,
         MergeTreeIndexGranulePtr index_granule_);
 
     size_t readRows(

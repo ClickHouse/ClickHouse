@@ -367,7 +367,7 @@ public:
     AssumeRoleResult() = default;
 
     /// `result_node_name` is the request name plus `Result`.
-    AssumeRoleResult(Aws::AmazonWebServiceResult<Aws::Utils::Xml::XmlDocument> result, const std::string & result_node_name);
+    AssumeRoleResult(const Aws::AmazonWebServiceResult<Aws::Utils::Xml::XmlDocument> & result, const std::string & result_node_name);
 
     [[nodiscard]] const Aws::String & getAccessKeyID() const { return access_key_id; }
 

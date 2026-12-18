@@ -331,7 +331,7 @@ public:
     std::optional<Int64> getEarliestSnapshotId();
     PaimonSnapshot getSnapshot(const std::pair<Int64, String> & snapshot_meta_info);
     PaimonManifest getDataManifest(String manifest_path, const PaimonTableSchema & table_schema, const String & partition_default_name, bool disable_filesystem_cache = false);
-    std::pair<std::vector<PaimonManifestFileMeta>, size_t> getManifestMeta(String manifest_list_path, bool disable_filesystem_cache = false);
+    std::pair<std::vector<PaimonManifestFileMeta>, size_t> getManifestMeta(const String & manifest_list_path, bool disable_filesystem_cache = false);
     PaimonIndexManifest getIndexManifest(const String & index_manifest_path, bool disable_filesystem_cache = false);
 private:
     /// Build ReadSettings for metadata reads.  When the caller knows that the

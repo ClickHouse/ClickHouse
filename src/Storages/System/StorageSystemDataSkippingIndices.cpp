@@ -72,7 +72,7 @@ public:
         ColumnPtr databases_,
         ContextPtr context_,
         IDatabase::FilterByNameFunction table_name_filter_)
-        : ISource(header)
+        : ISource(std::move(header))
         , column_mask(std::move(columns_mask_))
         , max_block_size(max_block_size_)
         , databases_cursor(std::move(databases_))

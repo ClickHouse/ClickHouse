@@ -954,7 +954,7 @@ static Result<SchemaAndTables> executeSQLtoTables(
     ArrowFlight::BlockModifier block_modifier = nullptr
 )
 {
-    return executeSQLtoTables_impl(session, sql, false, skip_query_cache, schema_modifier, block_modifier);
+    return executeSQLtoTables_impl(session, sql, false, skip_query_cache, std::move(schema_modifier), std::move(block_modifier));
 }
 
 /// Runs a query and returns its result as blocks.

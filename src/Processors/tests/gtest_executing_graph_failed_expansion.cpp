@@ -45,7 +45,7 @@ class Expander final : public IProcessor
 {
 public:
     explicit Expander(SharedHeader header, bool throw_after_connect_ = false)
-        : IProcessor({}, OutputPorts(1, header)), throw_after_connect(throw_after_connect_)
+        : IProcessor({}, OutputPorts(1, std::move(header))), throw_after_connect(throw_after_connect_)
     {
     }
 

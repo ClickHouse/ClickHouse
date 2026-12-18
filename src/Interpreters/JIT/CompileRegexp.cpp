@@ -100,7 +100,7 @@ class CompiledRegexpHolder : public CompiledExpressionCacheEntry
 {
 public:
     CompiledRegexpHolder(
-        CHJIT::CompiledModule module_, std::shared_ptr<CHJIT> jit_, JITRegexpMatcherFunc func_, JITRegexpMatcherFunc code_points_func_,
+        const CHJIT::CompiledModule & module_, std::shared_ptr<CHJIT> jit_, JITRegexpMatcherFunc func_, JITRegexpMatcherFunc code_points_func_,
         int num_captures_)
         : CompiledExpressionCacheEntry(module_.size)
         , module(module_)

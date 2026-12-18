@@ -172,7 +172,7 @@ ReadBufferPtr YTsaurusClient::lookupRows(const String & cypress_path, const Bloc
     return executeQuery(lookup_rows_query, std::move(out_callback), lookup_throttler);
 }
 
-ReadBufferPtr YTsaurusClient::executeQuery(const YTsaurusQueryPtr query, const ReadWriteBufferFromHTTP::OutStreamCallback&& out_callback, const ThrottlerPtr & request_throttler)
+ReadBufferPtr YTsaurusClient::executeQuery(const YTsaurusQueryPtr & query, const ReadWriteBufferFromHTTP::OutStreamCallback&& out_callback, const ThrottlerPtr & request_throttler)
 {
     String last_error = "No HTTP proxies";
     for (size_t num_try = 0; num_try < connection_info.http_proxy_urls.size(); ++num_try)

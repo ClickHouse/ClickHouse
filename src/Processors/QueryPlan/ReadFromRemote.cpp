@@ -1228,8 +1228,8 @@ ReadFromParallelRemoteReplicasStep::ReadFromParallelRemoteReplicasStep(
     , context(context_)
     , filter_rewrite_context(std::move(filter_rewrite_context_))
     , throttler(throttler_)
-    , scalars(scalars_)
-    , external_tables{external_tables_}
+    , scalars(std::move(scalars_))
+    , external_tables{std::move(external_tables_)}
     , storage_limits(std::move(storage_limits_))
     , log(log_)
     , pools_to_use(std::move(pools_to_use_))

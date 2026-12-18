@@ -716,7 +716,7 @@ public:
         bool synchronous_,
         ContextPtr job_context_,
         QueryStatusPtr query_status_)
-        : SinkToStorage(header)
+        : SinkToStorage(std::move(header))
         , dispatcher(dispatcher_)
         , synchronous(synchronous_)
         , job_context(std::move(job_context_))

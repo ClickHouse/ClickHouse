@@ -51,7 +51,7 @@ void waitDurableLogs(DB::KeeperLogStore & log_store)
     log_store.waitAllLogsDurable();
 }
 
-void assertFileDeleted(std::string path)
+void assertFileDeleted(const std::string & path)
 {
     for (size_t i = 0; i < 100; ++i)
     {

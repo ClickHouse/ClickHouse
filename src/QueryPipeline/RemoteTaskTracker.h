@@ -79,7 +79,7 @@ private:
     void recordTaskFailureOnce(const RunningTaskInfo & task, const DistributedQueryTaskStatus & task_status);
 
     /// Logs the exception, records it as the query's failure and requests cancellation, so `checkCancelled` throws it.
-    void recordFailure(std::exception_ptr exception);
+    void recordFailure(const std::exception_ptr & exception);
 
     void checkCancelled();
 

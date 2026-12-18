@@ -2804,7 +2804,7 @@ private:
                   QueryTreeNodePtr current,
                   const ConstantNode * constant,
                   CompareType type,
-                  ComparisonOrderDomain domain)
+                  const ComparisonOrderDomain & domain)
         {
             if (auto it = pairs.find(key_of(current)); it != pairs.end())
             {

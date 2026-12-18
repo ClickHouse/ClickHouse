@@ -1410,7 +1410,7 @@ Aws::String AssumeRoleRequest::SerializePayload() const
     return ss.str();
 }
 
-AssumeRoleResult::AssumeRoleResult(Aws::AmazonWebServiceResult<Aws::Utils::Xml::XmlDocument> result, const std::string & result_node_name)
+AssumeRoleResult::AssumeRoleResult(const Aws::AmazonWebServiceResult<Aws::Utils::Xml::XmlDocument> & result, const std::string & result_node_name)
 {
     using namespace Aws::Utils::Xml;
     const auto & xml_document = result.GetPayload();
