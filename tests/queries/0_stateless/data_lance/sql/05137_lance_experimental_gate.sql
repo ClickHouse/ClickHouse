@@ -16,3 +16,11 @@ DETACH TABLE lance_gate_enabled;
 ATTACH TABLE lance_gate_enabled;
 SELECT count() FROM lance_gate_enabled;
 DROP TABLE lance_gate_enabled;
+
+SET enable_lance = 1;
+CREATE TABLE lance_gate_table_function AS lanceLocal('tests/queries/0_stateless/data_lance/basic.lance');
+SET enable_lance = 0;
+DETACH TABLE lance_gate_table_function;
+ATTACH TABLE lance_gate_table_function;
+SELECT count() FROM lance_gate_table_function;
+DROP TABLE lance_gate_table_function;

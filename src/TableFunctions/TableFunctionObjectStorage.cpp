@@ -337,7 +337,9 @@ void TableFunctionObjectStorage<Definition, Configuration, is_data_lake>::parseA
         || std::is_same_v<Definition, LanceS3Definition>
         || std::is_same_v<Definition, LanceS3ClusterDefinition>)
     {
-        if (!context->getSettingsRef()[Setting::enable_lance])
+        /// A stored `CREATE TABLE ... AS lanceLocal(...)` definition is replayed on `ATTACH` and at startup:
+        /// do not refuse it, as the table engine registration does not refuse replayed definitions either.
+        if (!arguments_from_stored_definition && !context->getSettingsRef()[Setting::enable_lance])
             throw Exception(
                 ErrorCodes::SUPPORT_IS_DISABLED,
                 "`Lance` table functions are experimental. Set `enable_lance` to enable them");
