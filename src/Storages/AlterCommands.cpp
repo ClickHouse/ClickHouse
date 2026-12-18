@@ -958,24 +958,16 @@ void AlterCommand::apply(
                 if (ttl)
                     column.ttl = ttl;
 
-                if (add_enum_values && !isSecondaryDDLReplay(context))
-                {
-                    const auto * nullable = typeid_cast<const DataTypeNullable *>(column.type.get());
-                    if (nullable && dynamic_cast<const DataTypeCustomSimpleAggregateFunction *>(nullable->getNestedType()->getCustomName()))
-                        throw Exception(ErrorCodes::CANNOT_CONVERT_TYPE,
-                            "Cannot add enum values to column {} of type {}: the new type would be a plain Nullable(Enum) without the "
-                            "SimpleAggregateFunction. Use MODIFY COLUMN with the full type instead",
-                            backQuote(target_column), column.type->getName());
-                }
-
                 if (data_type)
                 {
                     if (!isSecondaryDDLReplay(context))
                     {
-                        if (add_enum_values && dynamic_cast<const DataTypeCustomSimpleAggregateFunction *>(column.type->getCustomName()))
+                        /// The enum is found also inside `Nullable`, and the new type is built without the custom name.
+                        if (add_enum_values
+                            && dynamic_cast<const DataTypeCustomSimpleAggregateFunction *>(removeNullable(column.type)->getCustomName()))
                             throw Exception(ErrorCodes::CANNOT_CONVERT_TYPE,
                                 "Cannot add enum values to column {} of type {}: the new type would be a plain Enum without the "
-                                "SimpleAggregateFunction. Use MODIFY COLUMN with the full SimpleAggregateFunction type instead",
+                                "SimpleAggregateFunction. Use MODIFY COLUMN with the full type instead",
                                 backQuote(target_column), column.type->getName());
                         if (!haveSameSimpleAggregateFunctions(column.type, data_type))
                             throw Exception(ErrorCodes::CANNOT_CONVERT_TYPE,
