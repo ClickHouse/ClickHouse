@@ -112,6 +112,14 @@ struct QueryState
     /// Streams of blocks, that are processing the query.
     BlockIO io;
 
+    /// End-to-end stage timings for vector queries (set in runImpl, filled while sending).
+    // bool e2e_log = false;
+    // size_t e2e_pull_us = 0;
+    // size_t e2e_send_data_us = 0;
+    // size_t e2e_sync_us = 0;
+    // size_t e2e_blocks = 0;
+    // size_t e2e_rows = 0;
+
     /// Is request cancelled
     bool allow_partial_result_on_first_cancel = false;
     bool stop_read_return_partial_result = false;

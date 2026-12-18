@@ -5,6 +5,8 @@
 #include <optional>
 #include <typeinfo>
 #include <unordered_map>
+#include <map>
+#include <functional>
 
 #include <Common/CurrentThread.h>
 #include <Common/PODArray.h>
@@ -669,6 +671,79 @@ QueryTreeNodePtr IQueryTreeNode::cloneAndReplace(const ReplacementMap & replacem
     result_cloned_node_place->original_ast = original_ast;
 
     return result_cloned_node_place;
+}
+
+namespace
+{
+
+/// Child-index trie of the recorded restore positions. Kept local to the clone: a hit has one
+/// constant slot and one table node in the common vector-query shape.
+struct PathChangeTrie
+{
+    std::map<UInt32, std::unique_ptr<PathChangeTrie>> children;
+    QueryTreeNodePtr replacement;   ///< Node that takes the place of the node at this path.
+    QueryTreeNodePtr source;        ///< New column source for the node at this path.
+};
+
+}
+
+QueryTreeNodePtr IQueryTreeNode::cloneWithPathChanges(
+    const QueryTreeNodePtr & root,
+    std::vector<PathReplacement> replacements)
+{
+    if (!root || replacements.empty())
+        return root;
+
+    PathChangeTrie trie;
+    for (auto & replacement : replacements)
+    {
+        PathChangeTrie * node = &trie;
+        for (UInt32 index : replacement.path)
+        {
+            auto & next = node->children[index];
+            if (!next)
+                next = std::make_unique<PathChangeTrie>();
+            node = next.get();
+        }
+        if (replacement.is_source)
+            node->source = std::move(replacement.node);
+        else
+            node->replacement = std::move(replacement.node);
+    }
+
+    std::function<QueryTreeNodePtr(const QueryTreeNodePtr &, const PathChangeTrie &)> rebuild =
+        [&](const QueryTreeNodePtr & node, const PathChangeTrie & change) -> QueryTreeNodePtr
+    {
+        /// A replaced subtree is not traversed: replacements are leaves (a constant or a table
+        /// node) and no recorded position sits below one.
+        if (change.replacement)
+            return change.replacement;
+
+        auto clone = node->cloneImpl();
+        clone->original_ast = node->original_ast;
+        clone->setAlias(node->alias);
+        clone->parenthesized = node->parenthesized;
+        clone->children = node->children;
+
+        if (change.source)
+        {
+            if (auto * column_node = clone->as<ColumnNode>())
+            {
+                column_node->setColumnSource(static_pointer_cast<ITableExpressionNode>(change.source));
+                return clone;
+            }
+        }
+
+        for (const auto & [index, child_change] : change.children)
+        {
+            if (index < clone->children.size() && clone->children[index])
+                clone->children[index] = rebuild(clone->children[index], *child_change);
+        }
+
+        return clone;
+    };
+
+    return rebuild(root, trie);
 }
 
 QueryTreeNodePtr IQueryTreeNode::cloneAndReplace(const TableExpressionNodePtr & node_to_replace, TableExpressionNodePtr replacement_node) const

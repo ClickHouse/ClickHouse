@@ -1,0 +1,54 @@
+10	0
+9	1.7320508
+11	1.7320508
+8	3.4641016
+12	3.4641016
+insert: entries after INSERT	1
+10	0
+1000	0
+9	1.7320508
+11	1.7320508
+8	3.4641016
+insert: entries at end	1
+insert uncached after mutation	10	0
+insert uncached after mutation	1000	0
+insert uncached after mutation	9	1.7320508
+insert uncached after mutation	11	1.7320508
+insert uncached after mutation	8	3.4641016
+insert: hits, misses, result cache hits	0	2	0
+10	0
+9	1.7320508
+11	1.7320508
+8	3.4641016
+12	3.4641016
+delete: entries after DELETE	1
+9	1.7320508
+11	1.7320508
+8	3.4641016
+12	3.4641016
+7	5.196152
+delete: entries at end	1
+delete uncached after mutation	9	1.7320508
+delete uncached after mutation	11	1.7320508
+delete uncached after mutation	8	3.4641016
+delete uncached after mutation	12	3.4641016
+delete uncached after mutation	7	5.196152
+delete: hits, misses, result cache hits	0	2	0
+10	0
+9	1.7320508
+11	1.7320508
+8	3.4641016
+12	3.4641016
+update: entries after UPDATE	1
+9	1.7320508
+11	1.7320508
+8	3.4641016
+12	3.4641016
+7	5.196152
+update: entries at end	1
+update uncached after mutation	9	1.7320508
+update uncached after mutation	11	1.7320508
+update uncached after mutation	8	3.4641016
+update uncached after mutation	12	3.4641016
+update uncached after mutation	7	5.196152
+update: hits, misses, result cache hits	0	2	0

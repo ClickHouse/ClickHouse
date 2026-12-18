@@ -370,6 +370,11 @@ void registerSystemCommandsCaches(SystemCommandFactory & factory)
         context.getContext()->clearQueryResultCache(query.query_result_cache_tag);
     });
 
+    factory.registerSimpleCommand(Type::CLEAR_VECTOR_QUERY_PLAN_CACHE, AccessType::SYSTEM_DROP_VECTOR_QUERY_PLAN_CACHE, [](ASTSystemQuery & query, SystemCommandContext & context)
+    {
+        context.getContext()->clearVectorQueryPlanCache(query.vector_query_plan_cache_tag);
+    });
+
 #if USE_EMBEDDED_COMPILER
     factory.registerSimpleCommand(Type::CLEAR_COMPILED_EXPRESSION_CACHE, AccessType::SYSTEM_DROP_COMPILED_EXPRESSION_CACHE, [](ASTSystemQuery &, SystemCommandContext &)
     {

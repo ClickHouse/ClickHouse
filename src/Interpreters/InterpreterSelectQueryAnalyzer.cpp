@@ -567,11 +567,23 @@ InterpreterSelectQueryAnalyzer::InterpreterSelectQueryAnalyzer(
 
 InterpreterSelectQueryAnalyzer::InterpreterSelectQueryAnalyzer(
     const QueryTreeNodePtr & query_tree_, const ContextPtr & context_, const SelectQueryOptions & select_query_options_)
-    : query(query_tree_->toAST())
+    /// `query` is never read by this class. Converting the restored tree back to an AST here used
+    /// to cost a full tree walk (and formatting) on every cache hit, so the member stays empty.
+    : query()
     , context(buildContext(context_, select_query_options_))
     , select_query_options(select_query_options_)
     , query_tree(query_tree_)
     , planner(query_tree_, select_query_options)
+    , query_plan_with_parallel_replicas_builder(
+          // Copy over the original `context_`, not the one adjusted by `buildContext`: the builder applies its own adjustments.
+          // The clone used to be captured eagerly, paying a full tree copy on every hit even
+          // though the builder runs only for automatic parallel replicas; it is made when the
+          // builder is actually invoked. `single_node_tree` must stay the very tree the
+          // single-node plan was built from.
+          [ctx = Context::createCopy(context_),
+           select_options = SelectQueryOptions(select_query_options_).positionalArgumentsAlreadyResolved(),
+           single_node_tree = query_tree](const BuiltSetsByHashPtr & built_sets, const FindSingleNodeReadByOccurrence & find_single_node_read_by_occurrence, const LoggerPtr & logger)
+          { return buildQueryPlanForAutomaticParallelReplicas(single_node_tree->clone()->toAST(), ctx, select_options, single_node_tree, built_sets, find_single_node_read_by_occurrence, logger); })
 {
     if (needsQueryPlanWithParallelReplicasBuilder(*context))
         // Copy over the original `context_`, not the one adjusted by `buildContext`: the builder applies its own adjustments.

@@ -83,7 +83,10 @@ TableNode::TableNode(
     , storage(std::move(storage_))
     , storage_id(std::move(storage_id_))
     , storage_lock(std::move(storage_lock_))
-    , storage_metadata(storage_snapshot_->metadata)
+    /// A detached node (a cached query-tree template, see `detachStorage`) has no snapshot, so its
+    /// metadata is empty. Cloning it is a plain copy of the identity; a hit re-resolves the storage
+    /// and takes a fresh snapshot.
+    , storage_metadata(storage_snapshot_ ? storage_snapshot_->metadata : StorageMetadataHandle{})
     , storage_snapshot(std::move(storage_snapshot_))
     , parameterized_view_query_hash(std::move(parameterized_view_query_hash_))
 {}
@@ -155,6 +158,14 @@ void TableNode::updateStorage(StoragePtr storage_value, const ContextPtr & conte
     storage_snapshot = storage->getStorageSnapshot(metadata_snapshot, context);
 
     parameterized_view_query_hash = getParameterizedViewQueryHash(storage, storage_snapshot);
+}
+
+void TableNode::detachStorage()
+{
+    storage = nullptr;
+    storage_lock = nullptr;
+    storage_metadata = {};
+    storage_snapshot = nullptr;
 }
 
 void TableNode::replaceStorage(StoragePtr storage_value, StorageSnapshotPtr storage_snapshot_value)

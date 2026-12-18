@@ -26,6 +26,12 @@
 #include <Interpreters/AsynchronousInsertQueue.h>
 #include <Interpreters/Cache/QueryResultCache.h>
 #include <Interpreters/Cache/QueryResultCacheOnDisk.h>
+#include <Interpreters/Cache/VectorQueryPlanCache.h>
+#include <Interpreters/VectorQueryParameters.h>
+#include <Interpreters/VectorQueryRewrite.h>
+#include <Analyzer/Utils.h>
+#include <Analyzer/TableNode.h>
+#include <Analyzer/TableFunctionNode.h>
 #include <IO/BufferWithOwnMemory.h>
 #include <IO/WriteBufferFromVector.h>
 #include <IO/LimitReadBuffer.h>
@@ -172,6 +178,21 @@ namespace ProfileEvents
     extern const Event ASTFuzzerSkippedCollaborativeWorker;
     extern const Event ASTFuzzerSkippedSecondaryQuery;
     extern const Event QueryParseMicroseconds;
+    extern const Event VectorQueryPlanCacheHits;
+    extern const Event VectorQueryPlanCacheMisses;
+    extern const Event VectorQueryPlanCacheWrites;
+    extern const Event VectorQueryPlanCacheCloneFailures;
+    extern const Event VectorQueryPlanCacheCollectFailures;
+    extern const Event VectorQueryPlanCacheReplaceFailures;
+    extern const Event VectorQueryPlanCacheTreeFallbacks;
+    extern const Event VectorQueryTreeCacheHits;
+    extern const Event VectorQueryTreeCacheMisses;
+    extern const Event VectorQueryTreeCacheWrites;
+    extern const Event VectorQueryTreeCacheBindFailures;
+    extern const Event VectorQueryTreeCacheRestoreFailures;
+    extern const Event VectorQueryTreeCacheRefreshFailures;
+    extern const Event QueryPlanCacheDataRefresh;
+    extern const Event QueryPlanCacheDataRefreshFailures;
 }
 
 namespace CurrentMetrics
@@ -213,6 +234,16 @@ namespace Setting
     extern const SettingsUInt64 log_queries_cut_to_length;
     extern const SettingsUInt64 log_query_plans_max_size;
     extern const SettingsBool log_queries;
+    extern const SettingsBool enable_vector_rewrite;
+    extern const SettingsBool vector_query_plan_cache;
+    extern const SettingsBool vector_query_plan_cache_only_vector;
+    extern const SettingsBool vector_only_cache_query_plan;
+    extern const SettingsSeconds vector_query_plan_cache_ttl;
+    extern const SettingsUInt64 vector_query_plan_cache_max_size_in_bytes;
+    extern const SettingsUInt64 vector_query_plan_cache_max_entries;
+    extern const SettingsMilliseconds vector_query_plan_cache_min_query_duration;
+    extern const SettingsBool vector_query_plan_cache_data_version_check;
+    extern const SettingsBool use_concurrency_control;
     extern const SettingsMilliseconds log_queries_min_query_duration_ms;
     extern const SettingsLogQueriesType log_queries_min_type;
     extern const SettingsFloat log_queries_probability;
@@ -2822,7 +2853,6 @@ static BlockIO executeQueryImpl(
     /// * Setting the watch in QueryStatus (controls timeouts and progress) and the output formats
     /// * Logging query duration (system.query_log)
     Stopwatch start_watch{CLOCK_MONOTONIC};
-
     const auto & client_info = context->getClientInfo();
 
     if (client_info.initial_query_start_time == 0)
@@ -2848,6 +2878,29 @@ static BlockIO executeQueryImpl(
 
     const Settings & settings = context->getSettingsRef();
 
+    /// Accumulates per-stage timings, printed once per query so the logging cost itself stays out
+    /// of the measured intervals.
+    // Stopwatch stage_watch{CLOCK_MONOTONIC};
+    // String stage_report;
+    // struct StageNote
+    // {
+    //     Stopwatch & watch;
+    //     String & report;
+    //     void operator()(const char * name) const
+    //     {
+    //         fmt::format_to(std::back_inserter(report), "{}:{}us;", std::string_view(name), watch.elapsedMicroseconds());
+    //         watch.restart();
+    //     }
+    // } note_stage{stage_watch, stage_report};
+    // auto log_stages = [&]()
+    // {
+    //     if (!stage_report.empty())
+    //     {
+    //         LOG_DEBUG(getLogger("executeQuery"), "{}", stage_report);
+    //         stage_report.clear();
+    //     }
+    // };
+    // fmt::format_to(std::back_inserter(stage_report), "SQL={};", std::string_view(begin, 30));
     /// Remember the query id in the session history exposed through `system.session_query_ids`.
     /// Recorded at query start deliberately, so that queries that later fail are captured too.
     /// Secondary queries of distributed queries are excluded: they arrive over pooled
@@ -2888,6 +2941,8 @@ static BlockIO executeQueryImpl(
     UInt64 normalized_query_hash = 0;
     size_t log_queries_cut_to_length = settings[Setting::log_queries_cut_to_length];
 
+    /// The rewritten text must outlive parsing: `begin`/`end` below point into it.
+    String rewritten_query;
     /// Whether the text of the query is ClickHouse SQL, read by `ParserQuery`, rather than a text in another dialect.
     bool is_clickhouse_sql = false;
 
@@ -2895,6 +2950,22 @@ static BlockIO executeQueryImpl(
     try
     {
         ProfileEventTimeIncrement<Microseconds> parse_time_watch(ProfileEvents::QueryParseMicroseconds);
+
+        /// One canonical shape per reference vector is the basis of the cache key.
+        if (!internal && settings[Setting::enable_vector_rewrite])
+        {
+            rewritten_query = VectorQueryRewrite::rewriteVectorLiteralsToCasts(begin, end);
+            if (!rewritten_query.empty())
+            {
+                begin = rewritten_query.data();
+                end = rewritten_query.data() + rewritten_query.size();
+                if (max_query_size < rewritten_query.size())
+                    max_query_size = rewritten_query.size();
+                if (max_query_size_for_query_text > 0 && max_query_size_for_query_text < rewritten_query.size())
+                    max_query_size_for_query_text = rewritten_query.size();
+            }
+            // note_stage("rewrite sql");
+        }
 
         if (stage == QueryProcessingStage::QueryPlan)
         {
@@ -3276,6 +3347,7 @@ static BlockIO executeQueryImpl(
         logExceptionBeforeStart(query_for_logging, normalized_query_hash, context, out_ast, query_span, start_watch.elapsedMilliseconds(), internal, log_as_internal);
         throw;
     }
+    // note_stage("build ast");
 
     /// Avoid early destruction of process_list_entry if it was not saved to `res` yet (in case of exception)
     ProcessList::EntryPtr process_list_entry;
@@ -3324,6 +3396,17 @@ static BlockIO executeQueryImpl(
         }
 
         logQuery(query_for_logging, context, internal, stage);
+
+        /// Write-time invalidation for the vector query plan cache. It runs for every query and
+        /// handles INSERT/DELETE/UPDATE/ALTER/DROP/RENAME/TRUNCATE: a cached plan keeps its source
+        /// tables alive, so a dropped table must be evicted before `DROP ... SYNC` starts waiting
+        /// for it to be finally destroyed.
+        if (!internal && settings[Setting::vector_query_plan_cache])
+        {
+            if (auto vector_plan_cache = context->getVectorQueryPlanCache())
+                vector_plan_cache->invalidateByQuery(out_ast, context);
+            // note_stage("invalidateByQuery");
+        }
 
         if (out_ast)
         {
@@ -3574,7 +3657,6 @@ static BlockIO executeQueryImpl(
                     async_insert_enabled |= insert_table->areAsynchronousInsertsEnabled();
             }
         }
-
         if (insert_query && insert_query->select)
         {
             /// Prepare Input storage before executing interpreter if we already got a buffer with data.
@@ -3747,6 +3829,10 @@ static BlockIO executeQueryImpl(
         if (can_use_query_result_cache)
             settings_copy = settings;
 
+        /// The vector query plan cache entry built by this query, published from the finish
+        /// callback once the pipeline has completed successfully.
+        std::shared_ptr<VectorQueryPlanCache::Writer> query_plan_cache_writer;
+
         if (!async_insert)
         {
             /// If it is a non-internal SELECT, and passive (read) use of the query result cache is enabled, and the cache knows the query,
@@ -3868,6 +3954,281 @@ static BlockIO executeQueryImpl(
                     }
                 }
 
+                /// ---- Vector query plan cache: two levels ----
+                /// Level 1 (plan): a cloned pre-optimization QueryPlan. A hit rebinds the literals
+                ///   onto a clone and builds the pipeline directly, skipping analysis + planning.
+                /// Level 2 (tree): a cloned analyzed QueryTree, used when the plan cannot be reused
+                ///   (shape mismatch / failed rebind). A hit skips parsing and most analysis passes
+                ///   but still re-plans against the current table snapshot.
+                /// A miss falls through to the normal path and (re)writes whichever levels are
+                /// enabled. `vector_only_cache_query_plan` selects the analyzed-tree-only mode.
+                const bool query_plan_cache_only_vector = settings[Setting::vector_query_plan_cache_only_vector];
+                const bool only_cache_query_tree = settings[Setting::vector_only_cache_query_plan];
+
+                /// Whether this query executed from a restored plan.
+                bool plan_restored = false;
+                bool used_query_plan_cache = false;
+                VectorQueryParameters shared_parameterizer;
+                VectorQueryParameters::NormalizedQueryResult shared_normalized;
+                VectorQueryPlanCachePtr vector_query_plan_cache;
+                std::optional<VectorQueryPlanCache::Key> query_plan_cache_key;
+
+                /// Eligible only for plain, non-internal SELECTs whose sources are real tables: a
+                /// reused plan/tree must be reproducible on every run. The check reads the AST
+                /// text only - resolving every table through DatabaseCatalog would cost more than
+                /// the whole hit path; the resolved names are collected lazily on a write.
+                const auto table_analysis = VectorQueryPlanCache::analyzeQueryTables(out_ast, context->getCurrentDatabase());
+                const bool ast_has_table_source = table_analysis.has_table_source;
+                const bool ast_touches_system_table = table_analysis.has_system_table;
+                // note_stage("pass system");
+
+                /// Resolved canonical table names, needed only when an entry is written.
+                std::optional<std::vector<String>> resolved_table_names;
+                auto get_resolved_table_names = [&]() -> const std::vector<String> &
+                {
+                    if (!resolved_table_names)
+                        resolved_table_names = VectorQueryPlanCache::collectTableNames(out_ast, context);
+                    return *resolved_table_names;
+                };
+
+                const bool query_plan_cache_mode =
+                    settings[Setting::vector_query_plan_cache]
+                    && !internal
+                    && out_ast
+                    && (out_ast->as<ASTSelectQuery>() || out_ast->as<ASTSelectWithUnionQuery>())
+                    && !VectorQueryPlanCache::containsSubquery(out_ast)
+                    && !VectorQueryPlanCache::containsJoin(out_ast)
+                    && ast_has_table_source
+                    && !ast_touches_system_table;
+
+                enum class RestoreResult { Miss, TreeRestored, PlanRestored };
+
+                /// The plan and the tree of one query live in the same entry; snapshot it once.
+                std::optional<VectorQueryPlanCache::Reader> shared_reader;
+                auto get_cache_reader = [&]() -> VectorQueryPlanCache::Reader &
+                {
+                    if (!shared_reader)
+                    {
+                        shared_reader.emplace(vector_query_plan_cache->createReader(*query_plan_cache_key));
+                        // note_stage("createReader");
+                    }
+                    return *shared_reader;
+                };
+
+                /// Attempt to satisfy the query from the cache: plan level first (unless
+                /// disabled), then the analyzed-tree fallback. ANY hit avoids InterpreterFactory::get().
+                auto restore_from_query_plan_cache = [&](bool try_plan, bool try_tree) -> RestoreResult
+                {
+                    /// Materialize the reference-vector literals (String -> Array) only once and
+                    /// share them between plan restore and the tree fallback.
+                    std::optional<std::vector<Field>> shared_converted_params;
+                    bool shared_converted_ready = false;
+                    auto get_converted_params = [&]() -> std::vector<Field> *
+                    {
+                        if (!shared_converted_ready)
+                        {
+                            shared_converted_params = VectorQueryParameters::buildConvertedParams(
+                                shared_normalized.parsed_params, shared_normalized.ast_literal_position_list);
+                            shared_converted_ready = true;
+                            // note_stage("buildConvertedParams");
+                        }
+                        return shared_converted_params ? &*shared_converted_params : nullptr;
+                    };
+
+                    /// Level 1: reuse the cached QueryPlan when enabled and the normalized key is
+                    /// usable. Clone it, rebind the literals, then build the pipeline right here.
+                    if (try_plan && !shared_normalized.normalized_sql.empty() && !shared_normalized.ast_literal_position_list.empty())
+                    {
+                        VectorQueryPlanCache::Reader & reader = get_cache_reader();
+                        /// Account for the outcome here instead of on lookup: an entry whose source
+                        /// tables changed is not a hit - the query is re-planned.
+                        if (!reader.hasCacheEntryForKey(/* update_profile_events = */ false))
+                        {
+                            ProfileEvents::increment(ProfileEvents::VectorQueryPlanCacheMisses);
+                        }
+                        else
+                        {
+                            const bool data_version_valid = reader.isDataVersionValid(settings, context);
+                            // note_stage("isDataVersionValid");
+                            if (!data_version_valid)
+                                ProfileEvents::increment(ProfileEvents::VectorQueryPlanCacheMisses);
+                            else
+                                ProfileEvents::increment(ProfileEvents::VectorQueryPlanCacheHits);
+
+                            QueryPlanPtr restored_plan = data_version_valid ? reader.getPlan() : nullptr;
+                            const auto & plan_bindings = reader.getPlanConstantBindings();
+                            if (restored_plan && !plan_bindings.empty())
+                            {
+                                if (shared_parameterizer.replaceConstantsInQueryPlan(
+                                        *restored_plan, shared_normalized, plan_bindings, get_converted_params()))
+                                {
+                                    // note_stage("reuse query plan");
+                                    QueryPlanOptimizationSettings optimization_settings(context);
+                                    BuildQueryPipelineSettings build_pipeline_settings(context);
+                                    restored_plan->setConcurrencyControl(settings[Setting::use_concurrency_control]);
+                                    auto restored_pipeline = restored_plan->buildQueryPipeline(
+                                        optimization_settings, build_pipeline_settings, /*do_optimize=*/true);
+                                    res.pipeline = QueryPipelineBuilder::getPipeline(std::move(*restored_pipeline));
+                                    // note_stage("execute");
+                                    return RestoreResult::PlanRestored;
+                                }
+                                ProfileEvents::increment(ProfileEvents::VectorQueryPlanCacheReplaceFailures);
+                            }
+                        }
+                    }
+
+                    /// Level 2: reuse the cached analyzed QueryTree. Clone the template, rebind the
+                    /// constants, refresh each referenced table to the current storage snapshot.
+                    if (!try_tree)
+                        return RestoreResult::Miss;
+                    VectorQueryPlanCache::Reader & reader = get_cache_reader();
+                    if (!reader.hasTreeCacheEntryForKey())
+                    {
+                        ProfileEvents::increment(ProfileEvents::VectorQueryTreeCacheMisses);
+                    }
+                    else
+                    {
+                        QueryTreeNodePtr restored_tree;
+                        const auto restore_status = VectorQueryParameters::restoreTree(
+                            reader.getTree(),
+                            reader.getConstantSlots(),
+                            reader.getTreeTablePaths(),
+                            reader.getTreeColumnReferences(),
+                            shared_normalized.parsed_params,
+                            shared_normalized.ast_literal_position_list.empty() ? nullptr : get_converted_params(),
+                            context,
+                            restored_tree);
+                        // note_stage("restoreTree");
+                        if (restore_status == VectorQueryParameters::TreeRestoreStatus::StorageRefreshFailed)
+                            ProfileEvents::increment(ProfileEvents::VectorQueryTreeCacheRefreshFailures);
+                        const bool restored_ok = restore_status == VectorQueryParameters::TreeRestoreStatus::Ok;
+                        if (restored_ok)
+                        {
+                            interpreter = std::make_unique<InterpreterSelectQueryAnalyzer>(
+                                restored_tree, context, SelectQueryOptions(stage).setInternal(internal));
+                            // note_stage("init interpreter");
+                            ProfileEvents::increment(ProfileEvents::VectorQueryTreeCacheHits);
+                            if (try_plan)
+                                ProfileEvents::increment(ProfileEvents::VectorQueryPlanCacheTreeFallbacks);
+                            // note_stage("reuse query tree");
+                            return RestoreResult::TreeRestored;
+                        }
+                        ProfileEvents::increment(ProfileEvents::VectorQueryTreeCacheRestoreFailures);
+                        vector_query_plan_cache->remove(*query_plan_cache_key);
+                    }
+                    return RestoreResult::Miss;
+                };
+
+                /// Write the analyzed QueryTree for the fallback level. All heavy preparation
+                /// (clone, storage detach, table-name scrape, constant-slot binding) is done here;
+                /// the cache Writer only stores the result.
+                auto write_tree_to_query_plan_cache = [&](IInterpreter * interp)
+                {
+                    auto * analyzer = dynamic_cast<InterpreterSelectQueryAnalyzer *>(interp);
+                    if (!analyzer)
+                        return;
+                    QueryTreeNodePtr final_tree = analyzer->getQueryTree();
+                    if (!final_tree)
+                        return;
+                    QueryTreeNodePtr clone = final_tree->clone();
+                    std::vector<VectorQueryParameters::ConstantSlot> slots;
+                    if (!VectorQueryParameters::collectConstantSlots(clone, shared_normalized.ast_literal_position_list, slots) || slots.empty())
+                    {
+                        ProfileEvents::increment(ProfileEvents::VectorQueryTreeCacheBindFailures);
+                        return;
+                    }
+
+                    /// Record everything a hit needs to restore without walking the tree:
+                    /// constant-slot paths, table-node paths (storage detached here) and the
+                    /// column nodes that reference those tables.
+                    std::vector<std::vector<UInt32>> table_paths;
+                    std::vector<VectorQueryPlanCache::TreeColumnReference> column_references;
+                    VectorQueryParameters::collectTreeRestoreMetadata(clone, slots, table_paths, column_references);
+
+                    auto query_tree_write = vector_query_plan_cache->createWriter(
+                        *query_plan_cache_key,
+                        std::chrono::milliseconds(settings[Setting::vector_query_plan_cache_min_query_duration].totalMilliseconds()),
+                        static_cast<size_t>(settings[Setting::vector_query_plan_cache_max_size_in_bytes]),
+                        static_cast<size_t>(settings[Setting::vector_query_plan_cache_max_entries]),
+                        settings[Setting::vector_query_plan_cache_data_version_check]);
+                    query_tree_write.setTree(std::move(clone));
+                    query_tree_write.setConstantSlots(std::move(slots));
+                    query_tree_write.setTreeTablePaths(std::move(table_paths));
+                    query_tree_write.setTreeColumnReferences(std::move(column_references));
+                    query_tree_write.setTableNames(get_resolved_table_names());
+                    query_plan_cache_writer = std::make_shared<VectorQueryPlanCache::Writer>(query_tree_write);
+                    ProfileEvents::increment(ProfileEvents::VectorQueryTreeCacheWrites);
+                };
+
+                /// Write the pre-optimization QueryPlan and the map that rebinds its constants on
+                /// restore. Only used when the plan level is enabled.
+                auto write_plan_to_query_plan_cache = [&](QueryPlan & plan)
+                {
+                    /// A tree-level hit skips the tree-write branch below, so the plan-side
+                    /// match metadata may not have been collected yet.
+                    if (!shared_normalized.plan_metadata_ready)
+                        VectorQueryParameters::collectPlanMatchInfo(out_ast, shared_normalized, query_plan_cache_only_vector);
+                    std::optional<QueryPlan> pre_opt_copy;
+                    try { pre_opt_copy.emplace(plan.clone()); }
+                    catch (...)
+                    {
+                        ProfileEvents::increment(ProfileEvents::VectorQueryPlanCacheCloneFailures);
+                        return;
+                    }
+                    auto bindings = shared_parameterizer.CollectQueryPlanConstants(*pre_opt_copy, shared_normalized, query_plan_cache_only_vector);
+                    if (bindings.empty())
+                    {
+                        ProfileEvents::increment(ProfileEvents::VectorQueryPlanCacheCollectFailures);
+                        return;
+                    }
+                    if (!query_plan_cache_writer)
+                        query_plan_cache_writer = std::make_shared<VectorQueryPlanCache::Writer>(vector_query_plan_cache->createWriter(
+                            *query_plan_cache_key,
+                            std::chrono::milliseconds(settings[Setting::vector_query_plan_cache_min_query_duration].totalMilliseconds()),
+                            static_cast<size_t>(settings[Setting::vector_query_plan_cache_max_size_in_bytes]),
+                            static_cast<size_t>(settings[Setting::vector_query_plan_cache_max_entries]),
+                            settings[Setting::vector_query_plan_cache_data_version_check]));
+                    if (!query_plan_cache_writer->setPlan(*pre_opt_copy))
+                        return;
+                    query_plan_cache_writer->setAstLiteralPositions(shared_normalized.ast_literal_position_list);
+                    query_plan_cache_writer->setPlanConstantBindings(std::move(bindings));
+                    query_plan_cache_writer->setTableNames(get_resolved_table_names());
+                    ProfileEvents::increment(ProfileEvents::VectorQueryPlanCacheWrites);
+                };
+
+                /// Normalize the query exactly once to obtain the cache key plus the literal
+                /// positions shared by restore and write. Probe BEFORE creating an interpreter,
+                /// so a hit skips InterpreterFactory::get().
+                // note_stage("before build query tree");
+                if (query_plan_cache_mode)
+                {
+                    shared_normalized = shared_parameterizer.normalizedAST(out_ast, query_plan_cache_only_vector);
+                    // note_stage("normalizedAST");
+                    if (!shared_normalized.ast_literal_position_list.empty())
+                    {
+                        vector_query_plan_cache = context->getVectorQueryPlanCache();
+                        if (vector_query_plan_cache)
+                        {
+                            const auto expires_at = std::chrono::system_clock::now()
+                                + std::chrono::seconds(settings[Setting::vector_query_plan_cache_ttl].totalSeconds());
+                            query_plan_cache_key.emplace(
+                                shared_normalized.normalized_sql,
+                                context->getCurrentDatabase(),
+                                settings,
+                                Block{},
+                                context->getUserID(),
+                                context->getCurrentRoles(),
+                                false,
+                                expires_at,
+                                false);
+                            // note_stage("create key");
+                            auto restore_result = restore_from_query_plan_cache(/*try_plan=*/!only_cache_query_tree, /*try_tree=*/true);
+                            used_query_plan_cache = (restore_result == RestoreResult::TreeRestored);
+                            plan_restored = (restore_result == RestoreResult::PlanRestored);
+                        }
+                    }
+                }
+
                 if (settings[Setting::enable_shared_storage_snapshot_in_query])
                 {
                     query_metadata_cache = std::make_shared<QueryMetadataCache>();
@@ -3877,7 +4238,9 @@ static BlockIO executeQueryImpl(
                 if (QueryPlanLogCapture::canCapturePlan(context, out_ast, query, internal))
                     context->enablePlanLogCapture(QueryPlanLogCapture::collectedStatisticsFromSettings(settings));
 
-                if (out_ast)
+                if (out_ast && !interpreter && !plan_restored)
+                {
+                    Stopwatch query_plan_cache_build_watch{CLOCK_MONOTONIC};
                     interpreter = InterpreterFactory::instance().get(
                         out_ast,
                         context,
@@ -3885,6 +4248,18 @@ static BlockIO executeQueryImpl(
                             .setInternal(internal)
                             .positionalArgumentsAlreadyResolved(!internal && is_secondary_query)
                             .secondaryQueryRoot(!internal && is_secondary_query));
+                    const size_t build_us = query_plan_cache_build_watch.elapsedMicroseconds();
+                    // note_stage("build query tree");
+                    /// Persist the analyzed QueryTree only for queries whose tree build was
+                    /// expensive enough and that didn't just hit the cache.
+                    if (vector_query_plan_cache && query_plan_cache_key && !used_query_plan_cache
+                        && build_us >= static_cast<size_t>(settings[Setting::vector_query_plan_cache_min_query_duration].totalMicroseconds()))
+                    {
+                        VectorQueryParameters::collectPlanMatchInfo(out_ast, shared_normalized, query_plan_cache_only_vector);
+                        write_tree_to_query_plan_cache(interpreter.get());
+                        // note_stage("write query tree");
+                    }
+                }
 
                 /// This assignment is done here instead of using the `context` that is available inside the Interpreters
                 /// to avoid situations where Interpreters are created inside the other interpreter and end up overwriting
@@ -3906,7 +4281,15 @@ static BlockIO executeQueryImpl(
                 // We need to force to build it here to check if we need to ignore quota.
                 if (auto * interpreter_with_analyzer = dynamic_cast<InterpreterSelectQueryAnalyzer *>(interpreter.get()))
                 {
-                    interpreter_with_analyzer->getQueryPlan();
+                    // note_stage("before build query plan");
+                    QueryPlan & pre_opt_plan = interpreter_with_analyzer->getQueryPlan();
+                    // note_stage("build query plan");
+                    /// Persist the pre-optimization QueryPlan unless only the tree is cached.
+                    if (!only_cache_query_tree && vector_query_plan_cache && query_plan_cache_key)
+                    {
+                        write_plan_to_query_plan_cache(pre_opt_plan);
+                        // note_stage("write query plan");
+                    }
 
                     result_column_origins = interpreter_with_analyzer->getResultColumnOrigins();
                     if (flags.collect_result_column_origins)
@@ -3974,7 +4357,9 @@ static BlockIO executeQueryImpl(
                         span = std::make_unique<OpenTelemetry::SpanHolder>(class_name + "::execute()");
                     }
 
+                    // note_stage("before execute");
                     res = interpreter->execute();
+                    // note_stage("execute");
                     /// If it is a non-internal SELECT query, and active (write) use of the query cache is enabled, then add a processor on
                     /// top of the pipeline which stores the result in the query cache.
                     if (checkCanWriteQueryResultCache(out_ast, context, query_result_cache_on_disk))
@@ -4145,8 +4530,12 @@ static BlockIO executeQueryImpl(
                                     normalized_query_hash,
                                     // Need to be cached, since will be changed after complete()
                                     pulling_pipeline = pipeline.pulling(),
-                                    query_span](const QueryPipelineFinalizedInfo & query_pipeline_finalized_info, std::chrono::system_clock::time_point finish_time) mutable
+                                    query_span,
+                                    query_plan_cache_writer](const QueryPipelineFinalizedInfo & query_pipeline_finalized_info, std::chrono::system_clock::time_point finish_time) mutable
             {
+                /// Publish the combined (tree + plan) vector query plan cache entry on success.
+                if (query_plan_cache_writer)
+                    query_plan_cache_writer->finalizeWrite();
                 logQueryFinishImpl(elem, context, out_ast, query_pipeline_finalized_info, pulling_pipeline, query_span, query_result_cache_usage, internal, log_as_internal, finish_time);
 
                 if (implicit_tcl_executor->transactionRunning())
@@ -4218,7 +4607,8 @@ static BlockIO executeQueryImpl(
 
         throw;
     }
-
+    // note_stage("after execute write log");
+    // log_stages();
     return res;
 }
 

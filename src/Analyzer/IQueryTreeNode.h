@@ -301,6 +301,99 @@ public:
       */
     [[nodiscard]] QueryTreeNodePtr cloneAndReplace(const TableExpressionNodePtr & node_to_replace, TableExpressionNodePtr replacement_node) const;
 
+    /** Get a deep copy of the query tree, substituting nodes of any type.
+      *
+      * `cloneAndReplace` is restricted to table expressions because that is all its callers swap.
+      * Rebinding a constant in a cached query-tree template needs the same machinery for
+      * `ConstantNode`, and must go through a clone rather than mutating the stored template: a
+      * replacement node built from scratch carries no alias or original AST unless the clone step
+      * carries them over, and a cloned subtree's column sources must be re-pointed at the clone.
+      */
+    /** Path-addressed clone used to restore a cached analyzed query tree.
+      *
+      * Only the branches that lead to a changed node are copied; every other subtree is shared
+      * with the template. A `ColumnNode` whose source table is replaced is cloned and re-pointed
+      * in the same pass, so a table refresh and the constant rebinding cost one walk over the
+      * recorded positions instead of a full deep clone plus a separate refresh walk.
+      *
+      * `path` is a child-index path from the root. A replacement with `is_source = true` does not
+      * replace the node itself: the node (a `ColumnNode`) is cloned and gets `node` as its new
+      * column source.
+      */
+    struct PathReplacement
+    {
+        std::vector<UInt32> path;
+        QueryTreeNodePtr node;
+        bool is_source = false;
+    };
+    static QueryTreeNodePtr cloneWithPathChanges(
+        const QueryTreeNodePtr & root,
+        std::vector<PathReplacement> replacements);
+
+    /// Returns true if node has alias, false otherwise
+    [[nodiscard]] bool hasAlias() const
+    {
+        return !alias.empty();
+    }
+
+    /// Get node alias
+    [[nodiscard]] const String & getAlias() const
+    {
+        return alias;
+    }
+
+    [[nodiscard]] const String & getOriginalAlias() const
+    {
+        return original_alias.empty() ? alias : original_alias;
+    }
+
+    /// Set node alias
+    void setAlias(String alias_value)
+    {
+        if (original_alias.empty())
+            original_alias = std::move(alias);
+
+        alias = std::move(alias_value);
+    }
+
+    /// Remove node alias
+    void removeAlias()
+    {
+        alias = {};
+    }
+
+    /// Returns true if the expression was parenthesized in the original query
+    [[nodiscard]] bool isParenthesized() const
+    {
+        return parenthesized;
+    }
+
+    /// Set parenthesized flag
+    void setParenthesized(bool value)
+    {
+        parenthesized = value;
+    }
+
+    /// Returns true if query tree node has original AST, false otherwise
+    [[nodiscard]] bool hasOriginalAST() const
+    {
+        return original_ast != nullptr;
+    }
+
+    /// Get query tree node original AST
+    [[nodiscard]] const ASTPtr & getOriginalAST() const
+    {
+        return original_ast;
+    }
+
+    /** Set query tree node original AST.
+      * This AST will not be modified later.
+      */
+    void setOriginalAST(ASTPtr original_ast_value)
+    {
+        original_ast = std::move(original_ast_value);
+    }
+
     /** If query tree has original AST format it for error message.
       * Otherwise exception is thrown.
       */

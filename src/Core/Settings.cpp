@@ -7870,6 +7870,44 @@ Possible values:
 - Any string
 )", 0, \
         {"24.8", "", "", "New setting for labeling query cache settings."}) \
+    DECLARE(Bool, enable_vector_rewrite, false, R"(Rewrite vector literals inside vector distance functions into the canonical cast('[..]', 'Array(Float32)') form before parsing, so that every spelling of the same reference vector parses to one shape.)", 0, \
+        {"26.10", false, false, "New setting to enable/disable the pre-parse vector literal rewrite."}) \
+    DECLARE(UInt64, vector_query_plan_cache_max_size_in_bytes, 0, R"(The maximum amount of memory (in bytes) the current user may allocate in the vector query plan cache (plans and their query-tree fallbacks). 0 means unlimited.)", 0, \
+        {"26.10", 0, 0, "Introduced the vector query plan cache. The maximum amount of memory (in bytes) the current user may allocate in it. 0 means unlimited."}) \
+    DECLARE(UInt64, vector_query_plan_cache_max_entries, 0, R"(The maximum number of entries the current user may store in the vector query plan cache. 0 means unlimited.)", 0, \
+        {"26.10", 0, 0, "Introduced the vector query plan cache. The maximum number of entries the current user may store in it. 0 means unlimited."}) \
+    DECLARE(Bool, vector_query_plan_cache, false, R"(Enable the vector query plan cache, together with its query-tree fallback level. The level switch is `vector_only_cache_query_plan`.)", 0, \
+        {"26.10", false, false, "New setting to enable/disable the vector query plan cache."}) \
+    DECLARE(Bool, vector_query_plan_cache_only_vector, false, R"("Only parameterize the reference vectors of vector distance functions. When disabled, every cacheable Array or scalar literal is collected, which widens reuse but requires rebinding scalars on a hit.)", 0, \
+        {"26.10", false, false, "New setting to restrict the vector query plan cache to reference vectors."}) \
+    DECLARE(Bool, vector_only_cache_query_plan, false, R"(
+Cache only the analyzed query tree, skipping the physical plan level.
+
+- `0` (default) - Two-level cache: a hit first tries to reuse the cached `QueryPlan` and falls back to the analyzed query tree when the plan cannot be reused (a data version mismatch, a failed constant rebinding).
+- `1` - Query tree only: the plan is rebuilt against the current table snapshot on every hit, so the cache cannot freeze a data-dependent shape.
+)", 0, \
+        {"26.10", false, false, "New setting to cache only the analyzed query tree."}) \
+    DECLARE(Seconds, vector_query_plan_cache_ttl, 60, R"(After this time in seconds entries in the vector query plan cache become stale.)", 0, \
+        {"26.10", 60, 60, "Introduced the vector query plan cache. After this time in seconds entries in it become stale."}) \
+    DECLARE(String, vector_query_plan_cache_tag, "", R"(A string which acts as a label for vector query plan cache entries.)", 0, \
+        {"26.10", "", "", "New setting for labeling vector query plan cache entries."}) \
+    DECLARE(Milliseconds, vector_query_plan_cache_min_query_duration, 0, R"(
+Minimum query duration, in milliseconds, for its query plan or analyzed query tree to be stored in the vector query plan cache. Fast queries are not stored because the write is not worth its cost.
+
+Possible values:
+
+- 0 - Store every eligible query.
+- Any positive number of milliseconds.
+)", 0, \
+        {"26.10", 0, 0, "Introduced the vector query plan cache admission threshold."}) \
+    DECLARE(Bool, vector_query_plan_cache_data_version_check, true, R"(
+Controls whether a cached query plan is validated against the current table data version.
+The check sits in the cache reader/writer, so it applies to every cached plan, not only vector queries.
+
+- `1` (default) - Validate cached plans against the table data version; on a change, refresh the plan's data snapshot while keeping its structure, and replan when the refresh is not possible. Entries stored without data versions are reused without a check.
+- `0` - Disabled: reuse cached plans without a data version check (the legacy behavior).
+)", 0, \
+        {"26.10", false, true, "New setting to avoid stale query plans after data changes; previously cached plans were reused without a data version check."}) \
     DECLARE(Bool, enable_sharing_sets_for_mutations, true, R"(
 Allow sharing set objects build for IN subqueries between different tasks of the same mutation. This reduces memory usage and CPU consumption
 )", 0) \

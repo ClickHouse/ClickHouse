@@ -237,6 +237,22 @@
     M(QueryCacheReadBytes, "The number of (uncompressed) bytes read from the query cache.", ValueType::Bytes) \
     M(QueryCacheWrittenRows, "The number of rows saved into the query cache.", ValueType::Number) \
     M(QueryCacheWrittenBytes, "The number of (uncompressed) bytes saved into the query cache", ValueType::Bytes) \
+    /* Query plan cache metrics (the plan level and its query-tree fallback level). */\
+    M(VectorQueryPlanCacheHits, "Number of times a query plan has been found in the query plan cache (and query computation was avoided). Only updated for SELECT queries with SETTING vector_query_plan_cache = 1.", ValueType::Number) \
+    M(VectorQueryPlanCacheMisses, "Number of times a query plan has not been found in the query plan cache (and required query computation). Only updated for SELECT queries with SETTING vector_query_plan_cache = 1.", ValueType::Number) \
+    M(VectorQueryPlanCacheReplaceFailures, "Number of times restoring the constants of a cached query plan failed, so execution fell back to the query-tree level.", ValueType::Number) \
+    M(VectorQueryPlanCacheWrites, "Number of query plan cache entries published with a stored plan.", ValueType::Number) \
+    M(VectorQueryPlanCacheCloneFailures, "Number of times a query plan could not be cloned for the query plan cache.", ValueType::Number) \
+    M(VectorQueryPlanCacheCollectFailures, "Number of times plan constants could not be collected for the query plan cache.", ValueType::Number) \
+    M(VectorQueryPlanCacheTreeFallbacks, "Number of times a query plan cache restore fell back to the query-tree level.", ValueType::Number) \
+    M(VectorQueryTreeCacheHits, "Number of times an analyzed query tree was reused from the query plan cache.", ValueType::Number) \
+    M(VectorQueryTreeCacheMisses, "Number of times a query-tree cache lookup found no tree to reuse.", ValueType::Number) \
+    M(VectorQueryTreeCacheWrites, "Number of query-tree entries stored as a fully analyzed tree (mode B2: no query-tree pass re-runs on a hit).", ValueType::Number) \
+    M(VectorQueryTreeCacheBindFailures, "Number of times literal positions could not be bound to surviving ConstantNodes, so the query was not tree-cacheable.", ValueType::Number) \
+    M(VectorQueryTreeCacheRestoreFailures, "Number of times a cached query tree could not be restored and its entry was dropped.", ValueType::Number) \
+    M(VectorQueryTreeCacheRefreshFailures, "Number of times re-resolving the table snapshots of a cached query tree failed.", ValueType::Number) \
+    M(VectorQueryPlanCacheDataRefresh, "Number of times a cached query plan was kept and only its data snapshot was refreshed after the table data changed (vector_query_plan_cache_data_version_check = 1).", ValueType::Number) \
+    M(VectorQueryPlanCacheDataRefreshFailures, "Number of times a cached query plan could not be refreshed after the table data changed and had to be rebuilt (vector_query_plan_cache_data_version_check = 1).", ValueType::Number) \
     M(CreatedReadBufferOrdinary, "Number of times ordinary read buffer was created for reading data (while choosing among other read methods).", ValueType::Number) \
     M(CreatedReadBufferDirectIO, "Number of times a read buffer with O_DIRECT was created for reading data (while choosing among other read methods).", ValueType::Number) \
     M(CreatedReadBufferDirectIOFailed, "Number of times a read buffer with O_DIRECT was attempted to be created for reading data (while choosing among other read methods), but the OS did not allow it (due to lack of filesystem support or other reasons) and we fallen back to the ordinary reading method.", ValueType::Number) \

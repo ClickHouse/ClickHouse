@@ -13,6 +13,7 @@
 #include <Storages/StorageProxy.h>
 #include <Storages/SubcolumnCodecs.h>
 #include <Storages/MergeTree/MergeTreeData.h>
+#include <Storages/MergeTree/DataVersionCalculator.h>
 #include <Storages/PartitionCommands.h>
 #include <Common/CurrentThread.h>
 #include <Common/ThreadGroupSwitcher.h>
@@ -327,6 +328,8 @@ namespace Setting
     extern const SettingsUInt64 min_insert_block_size_rows;
     extern const SettingsUInt64 min_insert_block_size_bytes;
     extern const SettingsBool apply_patch_parts;
+    extern const SettingsBool vector_query_plan_cache_data_version_check;
+    extern const SettingsBool vector_query_plan_cache;
     extern const SettingsUInt64 max_table_size_to_drop;
     extern const SettingsUInt64 max_temporary_table_size_bytes_compressed;
     extern const SettingsUInt64 max_temporary_table_size_bytes_uncompressed;
@@ -17290,6 +17293,19 @@ MergeTreeData::createStorageSnapshot(const StorageMetadataPtr & metadata_snapsho
     };
 
     snapshot_data->mutations_snapshot = getMutationsSnapshot(params);
+
+    /// Computed only when the plan cache can actually use them; otherwise hashing every part on
+    /// every snapshot would be pure overhead.
+    if (query_context->getSettingsRef()[Setting::vector_query_plan_cache_data_version_check]
+        && query_context->getSettingsRef()[Setting::vector_query_plan_cache])
+    {
+        snapshot_data->data_version = computeDataVersion(
+            *query_parts,
+            *snapshot_data->mutations_snapshot,
+            snapshot_data->uk_read_snapshot,
+            static_cast<UInt64>(metadata_snapshot->getMetadataVersion()));
+    }
+
     return std::make_shared<StorageSnapshot>(*this, metadata_snapshot, std::move(snapshot_data));
 }
 
