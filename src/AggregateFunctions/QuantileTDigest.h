@@ -555,6 +555,12 @@ private:
     template <typename ResultType>
     static ResultType checkOverflow(Value val)
     {
+        if constexpr (!is_floating_point<ResultType>)
+        {
+            /// `Float32` rounds the maximum of `DateTime` (4294967295) up to 2^32, which is out of range.
+            if (val == static_cast<Value>(std::numeric_limits<ResultType>::max()))
+                return std::numeric_limits<ResultType>::max();
+        }
         ResultType result;
         /// strict=false: range check only. A fractional quantile is truncated to an
         /// integer ResultType, not rejected for being non-integer.

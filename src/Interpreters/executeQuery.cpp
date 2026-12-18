@@ -552,12 +552,12 @@ addStatusInfoToQueryLogElement(QueryLogElement & element, const QueryStatusInfo 
     addPrivilegesInfoToQueryLogElement(element, context_ptr);
 }
 
-static UInt64 getQueryMetricLogInterval(ContextPtr context)
+static UInt64 getQueryMetricLogInterval(const ContextPtr & context, const QueryMetricLog & query_metric_log)
 {
     const auto & settings = context->getSettingsRef();
     auto interval_milliseconds = settings[Setting::query_metric_log_interval];
     if (interval_milliseconds < 0)
-        interval_milliseconds = context->getConfigRef().getUInt64("query_metric_log.collect_interval_milliseconds", 1000);
+        return query_metric_log.getCollectIntervalMilliseconds();
 
     return interval_milliseconds;
 }
@@ -752,7 +752,7 @@ QueryLogElement logQueryStart(
 
     if (auto query_metric_log = context->getQueryMetricLog(); query_metric_log && !internal)
     {
-        auto interval_milliseconds = getQueryMetricLogInterval(context);
+        auto interval_milliseconds = getQueryMetricLogInterval(context, *query_metric_log);
         if (interval_milliseconds > 0)
             query_metric_log->startQuery(elem.client_info.current_query_id, query_start_time, interval_milliseconds);
     }
@@ -764,7 +764,7 @@ static void logQueryMetricLogFinish(ContextPtr context, bool internal, String qu
 {
     if (auto query_metric_log = context->getQueryMetricLog(); query_metric_log && !internal)
     {
-        auto interval_milliseconds = getQueryMetricLogInterval(context);
+        auto interval_milliseconds = getQueryMetricLogInterval(context, *query_metric_log);
         if (info && interval_milliseconds > 0)
         {
             /// Only collect data on query finish if the elapsed time exceeds the interval to collect.
@@ -3372,7 +3372,7 @@ static BlockIO executeQueryImpl(
                 /// A `SET` may repair an invalid value of the session: `InterpreterSetQuery` checks the new value.
                 const auto * set_query = out_ast->as<ASTSetQuery>();
                 const bool may_repair_session_value = set_query && InterpreterSetQuery::changesHTTPResponseHeaders(*set_query)
-                    && context->hasSessionContext()
+                    && !flags.http_response_headers_from_request && context->hasSessionContext()
                     && headers == context->getSessionContext()->getSettingsRef()[Setting::http_response_headers].value;
                 fillHTTPResponseHeaders(headers, result_details, /* throw_if_invalid= */ !may_repair_session_value);
             }

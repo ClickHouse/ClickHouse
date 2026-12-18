@@ -851,6 +851,10 @@ Write data of [JSON](/reference/data-types/newjson) column as [String](/referenc
 Write data of [JSON](/reference/data-types/newjson) and [Dynamic](/reference/data-types/dynamic) columns in a flattened format (all types/paths as separate subcolumns).
 )", 0, \
         {"25.6", false, false, "Add flattened Dynamic/JSON serializations to Native format"}) \
+    DECLARE(Bool, output_format_native_write_header_for_empty_result, true, R"(
+When a result has no rows, write one block with the names and types of its columns and no rows in the `Native` output format, so the reader still learns the structure of the result, as with the native protocol. If disabled, the output for such a result is empty.
+)", 0, \
+        {"27.1", false, true, "Write a block with the column names and types for a result without rows in the `Native` output format"}) \
     \
     DECLARE(DateTimeInputFormat, date_time_input_format, FormatSettings::DateTimeInputFormat::BestEffort, R"(
 Allows choosing a parser of the text representation of date and time.
