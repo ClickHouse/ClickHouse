@@ -67,6 +67,7 @@
 #include <DataTypes/TypeTree.h>
 #include <DataTypes/hasNullable.h>
 #include <Databases/DDLDependencyVisitor.h>
+#include <Databases/DatabaseBackup.h>
 #include <Databases/LoadingStrictnessLevel.h>
 #include <Disks/SingleDiskVolume.h>
 #include <Disks/TemporaryFileOnDisk.h>
@@ -1198,6 +1199,8 @@ MergeTreeData::MergeTreeData(
         }
         LOG_WARNING(log, "Table settings did not pass the sanity check: {}. Since this is a stored definition (e.g. ATTACH or RESTORE), the table is loaded anyway. Fix the settings with ALTER TABLE ... MODIFY SETTING.", getCurrentExceptionMessage(false));
     }
+
+    DatabaseBackup::checkStoragePolicyOwner(*getStoragePolicy(), table_id_);
 
     if (!date_column_name.empty())
     {
@@ -2667,6 +2670,8 @@ void checkSpecialColumnWithDataType(const std::string_view column_meta_name, con
 
 void MergeTreeData::checkStoragePolicy(const StoragePolicyPtr & new_storage_policy) const
 {
+    DatabaseBackup::checkStoragePolicyOwner(*new_storage_policy, getStorageID());
+
     const auto old_storage_policy = getStoragePolicy();
     old_storage_policy->checkCompatibleWith(new_storage_policy);
 
