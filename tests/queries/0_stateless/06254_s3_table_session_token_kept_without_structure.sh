@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Tags: no-fasttest
+# Tag no-fasttest: S3
 
 # An `S3` table with six arguments takes the fourth one as the session token. Creating the table and copying it with
 # `CREATE TABLE ... AS` must keep it when it is `auto`.
