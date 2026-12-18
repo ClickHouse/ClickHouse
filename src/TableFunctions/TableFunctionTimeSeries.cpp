@@ -14,6 +14,7 @@
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/makeASTForLogicalFunction.h>
 #include <Parsers/parseQuery.h>
+#include <Storages/StorageAlias.h>
 #include <Storages/StorageTimeSeries.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <TableFunctions/TableFunctionFactory.h>
@@ -193,7 +194,7 @@ ColumnsDescription TableFunctionTimeSeriesTarget<target_kind>::getActualTableStr
     if (!time_series_storage->isInnerTable(target_kind))
     {
         context->checkAccess(AccessType::SHOW_COLUMNS, target_table->getStorageID());
-        checkSourceStorageAccess(context, target_table, target_table->getStorageID(), AccessType::SHOW_COLUMNS);
+        StorageAlias::checkTargetGrantedIfAlias(target_table, context, AccessType::SHOW_COLUMNS, target_table->getStorageID());
     }
     auto metadata_snapshot = target_table->getInMemoryMetadataPtr(context, false);
     return metadata_snapshot->columns;
