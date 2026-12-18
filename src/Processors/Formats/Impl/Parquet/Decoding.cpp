@@ -2649,7 +2649,7 @@ T shiftRightBytes(T x, size_t bytes)
     }
     else if constexpr (sizeof(T) == 16)
     {
-        __int128 y;
+        __int128 y = 0;
         memcpy(&y, &x, sizeof(T));
         y >>= 8 * bytes;
         memcpy(&x, &y, sizeof(T));
@@ -2685,7 +2685,7 @@ T BigEndianHelper<T>::convertPaddedValue(const char * data) const
     /// We take advantage of input padding and do fixed-size memcpy of size sizeof(T) instead
     /// of variable-size memcpy of size input_size. Variable-size memcpy is slow.
     /// The extra bytes are read after the value, from the right padding: the left padding is only for the element -1.
-    T x;
+    T x{};
     memcpy(&x, data, sizeof(T));
     x = byteswap(x);
     /// The value is in the high bytes now: shift out the extra bytes, which also sign-extends it.
