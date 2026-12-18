@@ -3698,7 +3698,7 @@ namespace
 
 
         /// Checks if the column's name starts with the name of `field_descriptor` only case-insensitively,
-        /// while another field of the message has a name with which the column's name starts in the same case.
+        /// while another field of the message with the same name in another case starts it in the same case.
         static bool otherFieldMatchesWithSameCase(
             std::string_view column_name, const FieldDescriptor & field_descriptor, const MessageDescriptor & message_descriptor)
         {
@@ -3709,7 +3709,8 @@ namespace
             {
                 const auto & other_field_descriptor = *message_descriptor.field(i);
                 std::string_view suffix;
-                if (&other_field_descriptor != &field_descriptor && column_name.starts_with(std::string_view{other_field_descriptor.name()})
+                if (&other_field_descriptor != &field_descriptor && other_field_descriptor.name().length() == field_descriptor.name().length()
+                    && column_name.starts_with(std::string_view{other_field_descriptor.name()})
                     && columnNameStartsWithFieldName(column_name, other_field_descriptor, suffix))
                     return true;
             }

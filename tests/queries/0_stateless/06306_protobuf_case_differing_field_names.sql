@@ -20,3 +20,7 @@ SET format_schema = 'syntax = "proto3"; message T { int32 value = 1; } message M
 SELECT * FROM format(ProtobufSingle, x'0a02080512020807');
 SELECT * FROM format(ProtobufSingle, 'nested_value Int32', x'0a02080512020807');
 SELECT * FROM format(ProtobufSingle, 'Nested_value Int32', x'0a02080512020807');
+
+-- A shorter field name in the same case is another field, not the same one in another case.
+SET format_schema = 'syntax = "proto3"; message T { int32 value = 1; } message U { int32 other = 1; } message M { T Outer_inner = 1; U outer = 2; int32 id = 3; }';
+SELECT * FROM format(ProtobufSingle, 'outer_inner_value Int32, id Int32', x'0a0208051809');
