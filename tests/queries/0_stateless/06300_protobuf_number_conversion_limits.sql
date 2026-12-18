@@ -23,9 +23,18 @@ SET format_schema = 'syntax = "proto3"; message M { double x = 1; }';
 SELECT * FROM format(ProtobufSingle, 'x Int64', '\x09\x00\x00\x00\x00\x00\x00\xe0\xc3');
 -- A float is still truncated toward zero.
 SELECT * FROM format(ProtobufSingle, 'x Int8', '\x09\x00\x00\x00\x00\x00\xe0\x5f\x40');
+SELECT * FROM format(ProtobufSingle, 'x UInt32', '\x09\x00\x00\x00\x00\x00\x00\xe0\xbf');
 
 -- Narrowing an infinite `Float64` to `float` keeps the infinity.
 SET format_schema = 'syntax = "proto3"; message M { float x = 1; }';
 SELECT hex(formatRow('Protobuf', toFloat64(inf) AS x));
 SELECT hex(formatRow('Protobuf', toFloat64(-inf) AS x));
 SELECT hex(formatRow('Protobuf', toFloat64(1e39) AS x)); -- { serverError PROTOBUF_BAD_CAST }
+
+-- An out-of-range value is rejected for `Int8` and `Enum8` too, instead of wrapping around.
+SET format_schema = 'syntax = "proto3"; message M { int64 x = 1; }';
+SELECT * FROM format(ProtobufSingle, 'x Int8', '\x08\x7f');
+SELECT * FROM format(ProtobufSingle, 'x Int8', '\x08\x80\x01'); -- { serverError PROTOBUF_BAD_CAST }
+SELECT * FROM format(ProtobufSingle, 'x Enum8(\'a\' = 1, \'b\' = 2)', '\x08\x81\x02'); -- { serverError PROTOBUF_BAD_CAST }
+SET format_schema = 'syntax = "proto3"; message M { uint32 x = 1; }';
+SELECT hex(formatRow('Protobuf', toInt8(-1) AS x)); -- { serverError PROTOBUF_BAD_CAST }
