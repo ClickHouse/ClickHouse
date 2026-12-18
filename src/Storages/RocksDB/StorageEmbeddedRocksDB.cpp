@@ -1069,7 +1069,7 @@ void StorageEmbeddedRocksDB::initDB()
     rocksdb::Options merged = base;
     rocksdb::BlockBasedTableOptions table_options;
 
-    const auto & config = getContext()->getConfigRef();
+    const auto & config = getContext()->getConfigRefSlow();
     if (config.has("rocksdb.options"))
     {
         auto config_options = getOptionsFromConfig(config, "rocksdb.options");

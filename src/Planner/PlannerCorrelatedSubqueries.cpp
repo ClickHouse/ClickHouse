@@ -416,7 +416,7 @@ CommonSubplanResult referencedInputResult(const DecorrelationContext & context)
 {
     auto result_for = [](const ContextPtr & context_to_check)
     {
-        return QueryPlanOptimizationSettings::correlatedSubqueriesResult(context_to_check->getSettingsRef(), context_to_check->getConfigRef());
+        return QueryPlanOptimizationSettings::correlatedSubqueriesResult(context_to_check->getSettingsRef(), context_to_check->getConfigRefSlow());
     };
     const auto top_level_context = context.planner_context->getQueryContext();
     auto result = result_for(top_level_context);
