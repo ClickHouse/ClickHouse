@@ -3,6 +3,8 @@
 #include <Analyzer/IdentifierNode.h>
 #include <Analyzer/TableFunctionNode.h>
 #include <TableFunctions/ITableFunction.h>
+#include <Parsers/ASTCreateQuery.h>
+#include <Parsers/ASTFunction.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageTableFunction.h>
 #include <Access/Common/AccessFlags.h>
@@ -395,6 +397,18 @@ void ITableFunction::appendNamedArgumentIndexes(
             break;
         result.push_back(i);
     }
+}
+
+boost::intrusive_ptr<ASTStorage> ITableFunction::makeTableEngineDefinition(const String & engine_name, ASTs arguments)
+{
+    auto engine = makeASTFunction(engine_name);
+    engine->arguments->children = std::move(arguments);
+    engine->setNoEmptyArgs(true);
+    engine->setKind(ASTFunction::Kind::TABLE_ENGINE);
+
+    auto storage = make_intrusive<ASTStorage>();
+    storage->set(storage->engine, engine);
+    return storage;
 }
 
 }

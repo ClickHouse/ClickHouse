@@ -35,6 +35,16 @@ LAYOUT(regexp_tree);
 
 select * from dictionary(regexp_dict1);
 
+-- A table created from the function is a `Dictionary` table with the columns that the dictionary is read with.
+create table regexp_dict1_table as dictionary(regexp_dict1);
+select engine_full from system.tables where database = currentDatabase() and name = 'regexp_dict1_table';
+select * from regexp_dict1_table order by id;
+drop table regexp_dict1_table;
+create table regexp_dict1_attr (name String) engine = Dictionary(regexp_dict1); -- { serverError THERE_IS_NO_COLUMN }
+create table regexp_dict1_engine (id UInt64, parent_id UInt64, regexp String, keys Array(String), values Array(String)) engine = Dictionary(regexp_dict1);
+select count() from regexp_dict1_engine;
+drop table regexp_dict1_engine;
+
 select dictGet('regexp_dict1', ('name', 'version', 'comment'), 'Linux/101.tlinux');
 select dictGet('regexp_dict1', ('name', 'version', 'comment'), '33/tclwebkit11.10x');
 select dictGet('regexp_dict1', ('name', 'version', 'comment'), '30/tclwebkit');

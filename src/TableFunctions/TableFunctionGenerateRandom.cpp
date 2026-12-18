@@ -4,6 +4,7 @@
 #include <Storages/StorageGenerateRandom.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 
+#include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
@@ -55,6 +56,8 @@ public:
     bool needStructureHint() const override { return structure == "auto"; }
     void setStructureHint(const ColumnsDescription & structure_hint_) override { structure_hint = structure_hint_; }
 
+    ASTPtr getTableEngineDefinition(bool columns_inferred_from_this_call) const override;
+
 private:
     StoragePtr executeImpl(const ASTPtr & ast_function, ContextPtr context, const std::string & table_name, ColumnsDescription cached_columns, bool is_insert_query) const override;
     const char * getStorageEngineName() const override { return "GenerateRandom"; }
@@ -66,6 +69,8 @@ private:
     GenerateRandomOptions options;
     std::optional<UInt64> random_seed;
     ColumnsDescription structure_hint;
+    /// The `SETTINGS` argument of the call, if any.
+    ASTPtr settings_query;
 };
 
 void TableFunctionGenerateRandom::parseArguments(const ASTPtr & ast_function, ContextPtr context)
@@ -98,6 +103,7 @@ void TableFunctionGenerateRandom::parseArguments(const ASTPtr & ast_function, Co
             options.max_json_keys_per_object = settings[GenerateRandomSetting::max_json_keys_per_object];
 
             settings_arg = *it;
+            settings_query = settings_arg;
             settings_arg_position = it - args.begin();
             args.erase(it);
             break;
@@ -175,6 +181,34 @@ void TableFunctionGenerateRandom::parseArguments(const ASTPtr & ast_function, Co
         options.max_array_length = checkAndGetLiteralArgument<UInt64>(args[arg_index], "max_array_length");
         ++arg_index;
     }
+}
+
+ASTPtr TableFunctionGenerateRandom::getTableEngineDefinition(bool columns_inferred_from_this_call) const
+{
+    if (!columns_inferred_from_this_call)
+        return nullptr;
+
+    const GenerateRandomOptions default_options{};
+    const bool has_lengths = options.max_string_length != default_options.max_string_length
+        || options.max_array_length != default_options.max_array_length;
+
+    ASTs arguments;
+    if (random_seed || has_lengths)
+        arguments.push_back(make_intrusive<ASTLiteral>(random_seed ? Field(*random_seed) : Field()));
+    if (has_lengths)
+    {
+        arguments.push_back(make_intrusive<ASTLiteral>(options.max_string_length));
+        arguments.push_back(make_intrusive<ASTLiteral>(options.max_array_length));
+    }
+
+    auto storage = makeTableEngineDefinition("GenerateRandom", std::move(arguments));
+    if (settings_query)
+    {
+        auto settings = boost::static_pointer_cast<ASTSetQuery>(settings_query->clone());
+        settings->is_standalone = false;
+        storage->set(storage->settings, settings);
+    }
+    return storage;
 }
 
 ColumnsDescription TableFunctionGenerateRandom::getActualTableStructure(ContextPtr context, bool /*is_insert_query*/) const

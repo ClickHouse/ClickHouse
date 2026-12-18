@@ -1,12 +1,9 @@
 #include <TableFunctions/TableFunctionDictionary.h>
 
+#include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTLiteral.h>
 
 #include <Access/Common/AccessFlags.h>
-
-#include <DataTypes/DataTypeArray.h>
-#include <DataTypes/DataTypeString.h>
-#include <DataTypes/DataTypesNumber.h>
 
 #include <Interpreters/ExternalDictionariesLoader.h>
 #include <Interpreters/evaluateConstantExpression.h>
@@ -66,20 +63,19 @@ ColumnsDescription TableFunctionDictionary::getActualTableStructure(ContextPtr c
         /// - values. the values of each attribution
         const auto dictionary = std::static_pointer_cast<const IDictionary>(load_result);
         if (dictionary->getTypeName() == "RegExpTree")
-        {
-            return ColumnsDescription(NamesAndTypesList({
-                {"id", make_intrusive<DataTypeUInt64>()},
-                {"parent_id", make_intrusive<DataTypeUInt64>()},
-                {"regexp", make_intrusive<DataTypeString>()},
-                {"keys", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>())},
-                {"values", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>())}
-            }));
-        }
+            return ColumnsDescription(dictionary->getReadHeader({}).getNamesAndTypesList());
     }
 
     /// otherwise, we get table structure by dictionary structure.
     auto dictionary_structure = external_loader.getDictionaryStructure(resolved_dictionary);
     return ColumnsDescription(StorageDictionary::getNamesAndTypes(dictionary_structure, false));
+}
+
+ASTPtr TableFunctionDictionary::getTableEngineDefinition(bool columns_inferred_from_this_call) const
+{
+    if (!columns_inferred_from_this_call)
+        return nullptr;
+    return makeTableEngineDefinition("Dictionary", {make_intrusive<ASTLiteral>(dictionary_name)});
 }
 
 StoragePtr TableFunctionDictionary::executeImpl(

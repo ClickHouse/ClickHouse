@@ -20,6 +20,8 @@ public:
 
     ColumnsDescription getActualTableStructure(ContextPtr context, bool is_insert_query) const override;
 
+    ASTPtr getTableEngineDefinition(bool columns_inferred_from_this_call) const override;
+
     StoragePtr executeImpl(const ASTPtr & ast_function, ContextPtr context, const std::string & table_name, ColumnsDescription, bool is_insert_query) const override;
 
     const char * getStorageEngineName() const override { return "Dictionary"; }

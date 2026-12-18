@@ -59,7 +59,8 @@ after=$(sample)
 
 # A table defined with a table function is recreated by executing the function on `ATTACH`, which has its own access checks,
 # so it is not reattached even for the default user. `generateRandom` without a seed also chooses a new seed when it is attached.
-$CLICKHOUSE_CLIENT -q "CREATE TABLE gen_func AS generateRandom('x UInt64')"
+# With a column list, the table keeps the table function.
+$CLICKHOUSE_CLIENT -q "CREATE TABLE gen_func (x UInt64) AS generateRandom('x UInt64')"
 
 function sample_func()
 {

@@ -153,6 +153,7 @@ private:
         ConstraintsDescription constraints;
         ProjectionsDescription projections;
         bool columns_inferred_from_select_query = false;
+        bool columns_inferred_from_table_function = false;
         bool columns_copied_from_as_table = false;
     };
 

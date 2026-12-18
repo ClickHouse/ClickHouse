@@ -1820,6 +1820,7 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
             throwUnreplicatedTableDataNotAllowed();
 
         properties.columns = table_function->getActualTableStructureWithAccess(getContext(), /*is_insert_query*/ true);
+        properties.columns_inferred_from_table_function = true;
     }
     else if (create.is_dictionary)
     {
@@ -2569,12 +2570,12 @@ void InterpreterCreateQuery::rewriteTableFunctionToTableEngine(ASTCreateQuery & 
     auto table_function = TableFunctionFactory::instance().get(
         create.as_table_function->clone(), getContext(), /*is_replayed_definition=*/ false, /*creates_table=*/ true);
 
-    ASTPtr storage = table_function->getTableEngineDefinition();
+    ASTPtr storage = table_function->getTableEngineDefinition(properties.columns_inferred_from_table_function);
     if (!storage)
         return;
 
-    /// The engine refuses a column `TTL` and subcolumn codecs, which columns copied `AS` another table may have.
-    if (properties.columns_copied_from_as_table)
+    /// The engine refuses a column `TTL` and subcolumn codecs; a copy `AS` a table or a structure argument may have them.
+    if (properties.columns_copied_from_as_table || properties.columns_inferred_from_table_function)
     {
         properties.columns.clearColumnTTLs();
         properties.columns.clearSubcolumnCodecs();

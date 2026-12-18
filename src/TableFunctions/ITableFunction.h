@@ -18,6 +18,7 @@ namespace DB
 {
 
 class AccessFlags;
+class ASTStorage;
 class Context;
 struct StorageID;
 
@@ -144,7 +145,8 @@ public:
 
     /// The `ASTStorage` (`ENGINE = E(...)`) that creates the same table as `CREATE TABLE ... AS` this call, built from
     /// the values `parseArguments` resolved; nullptr if there is none.
-    virtual ASTPtr getTableEngineDefinition() const { return nullptr; }
+    /// `columns_inferred_from_this_call`: the query has no column list, so the table's columns are the structure of this call.
+    virtual ASTPtr getTableEngineDefinition(bool /*columns_inferred_from_this_call*/) const { return nullptr; }
 
     /// The function sets the expression of `INSERT INTO FUNCTION ... PARTITION BY`.
     /// Only the interpreter of `INSERT INTO FUNCTION` calls it.
@@ -221,6 +223,9 @@ protected:
     /// a positional argument is an ordinary comparison and is still analyzed.
     static void appendNamedArgumentIndexes(
         const QueryTreeNodePtr & query_node_table_function, VectorWithMemoryTracking<size_t> & result, const Strings & wrapper_names = {});
+
+    /// `ENGINE = engine_name(arguments)` for `getTableEngineDefinition`.
+    static boost::intrusive_ptr<ASTStorage> makeTableEngineDefinition(const String & engine_name, ASTs arguments);
 
     /// Set only for `INSERT INTO FUNCTION ... PARTITION BY`. Each partition's destination then comes from the data,
     /// so it needs its own write access check.

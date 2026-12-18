@@ -2009,7 +2009,9 @@ void registerStorageGenerateRandom(StorageFactory & factory)
         if (!engine_args.empty())
         {
             engine_args[0] = evaluateConstantExpressionAsLiteral(engine_args[0], args.getLocalContext());
-            random_seed = checkAndGetLiteralArgument<UInt64>(engine_args[0], "random_seed");
+            /// `NULL` means no seed, as for the `generateRandom` table function.
+            if (!engine_args[0]->as<ASTLiteral &>().value.isNull())
+                random_seed = checkAndGetLiteralArgument<UInt64>(engine_args[0], "random_seed");
         }
 
         if (engine_args.size() >= 2)
@@ -2057,6 +2059,8 @@ ENGINE = GenerateRandom([random_seed [,max_string_length [,max_array_length]]])
 
 The `max_array_length` and `max_string_length` parameters specify maximum length of all
 array or map columns and strings correspondingly in generated data.
+
+Since version 27.1, `random_seed` can be `NULL`, which means a random seed.
 
 The `SETTINGS` clause controls how `Nullable`, `Variant`, `Dynamic` and `JSON` values are generated:
 `null_ratio` (default `0.0625`) is the probability that a value is `NULL` and the base probability
