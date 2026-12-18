@@ -4104,7 +4104,7 @@ ChangeableSettingsMap collectChangeableServerSettings(ContextPtr context)
 
             /// Re-read from the live configuration on every update of the asynchronous metrics.
             {"asynchronous_metrics_key_values_mode",
-             {SettingFieldAsynchronousMetricsKeyValuesMode(getAsynchronousMetricsKeyValuesMode(context->getConfigRef())).toString(),
+             {SettingFieldAsynchronousMetricsKeyValuesMode(getAsynchronousMetricsKeyValuesMode(context->getConfigRefSlow())).toString(),
               ChangeableWithoutRestart::Yes}},
 
             {"collect_connection_metrics", {ConnectionRegistry::instance().isEnabled() ? "1" : "0", ChangeableWithoutRestart::Yes}},
@@ -4186,10 +4186,10 @@ ChangeableSettingsMap collectChangeableServerSettings(ContextPtr context)
             {"mutation_workload", {context->getMutationWorkload(), ChangeableWithoutRestart::Yes}},
             {"show_license_expiration_warnings", {std::to_string(context->getShowLicenseExpirationWarnings()), ChangeableWithoutRestart::Yes}},
             {"throw_on_unknown_workload", {std::to_string(context->getThrowOnUnknownWorkload()), ChangeableWithoutRestart::Yes}},
-            {"workloads_respect_server_cpu_limit", {std::to_string(context->getConfigRef().getBool("workloads_respect_server_cpu_limit", false)), ChangeableWithoutRestart::Yes}},
-            {"workloads_respect_server_memory_limit", {std::to_string(context->getConfigRef().getBool("workloads_respect_server_memory_limit", false)), ChangeableWithoutRestart::Yes}},
+            {"workloads_respect_server_cpu_limit", {std::to_string(context->getConfigRefSlow().getBool("workloads_respect_server_cpu_limit", false)), ChangeableWithoutRestart::Yes}},
+            {"workloads_respect_server_memory_limit", {std::to_string(context->getConfigRefSlow().getBool("workloads_respect_server_memory_limit", false)), ChangeableWithoutRestart::Yes}},
             {"workloads_server_memory_to_spill_ratio", {fmt::format("{}", context->getWorkloadEntityStoragePtr()->getImplicitEntitiesConfig().memory_to_spill_ratio), ChangeableWithoutRestart::Yes}},
-            {"implicit_default_workload", {std::to_string(context->getConfigRef().getBool("implicit_default_workload", false)), ChangeableWithoutRestart::Yes}},
+            {"implicit_default_workload", {std::to_string(context->getConfigRefSlow().getBool("implicit_default_workload", false)), ChangeableWithoutRestart::Yes}},
             {"cpu_slot_quantum_ns", {std::to_string(context->getCPUSlotQuantum()), ChangeableWithoutRestart::Yes}},
             {"cpu_slot_preemption_timeout_ms", {std::to_string(context->getCPUSlotPreemptionTimeout()), ChangeableWithoutRestart::Yes}},
             {"cpu_slot_parking", {std::to_string(context->getCPUSlotParking()), ChangeableWithoutRestart::Yes}},
@@ -4395,7 +4395,7 @@ ChangeableSettingsMap collectChangeableServerSettings(ContextPtr context)
 
     /// `keeper_hosts` is not a regular config setting; it is derived from the `<zookeeper>` config and follows
     /// it on config reload, so the live value diverges from the empty default stored in `ServerSettings`.
-    const auto & config = context->getConfigRef();
+    const auto & config = context->getConfigRefSlow();
 
     changeable_settings.insert(
         {"public_macros", {fmt::format("{}", fmt::join(context->getMacros()->getPublicMacros(), ",")), ChangeableWithoutRestart::Yes}});

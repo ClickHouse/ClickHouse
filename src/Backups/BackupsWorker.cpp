@@ -454,12 +454,12 @@ private:
 
 BackupsWorker::BackupsWorker(ContextMutablePtr global_context, size_t num_backup_threads, size_t num_restore_threads)
     : thread_pools(std::make_unique<ThreadPools>(num_backup_threads, num_restore_threads))
-    , allow_concurrent_backups(global_context->getConfigRef().getBool("backups.allow_concurrent_backups", false))
-    , allow_concurrent_restores(global_context->getConfigRef().getBool("backups.allow_concurrent_restores", false))
+    , allow_concurrent_backups(global_context->getConfigRefSlow().getBool("backups.allow_concurrent_backups", false))
+    , allow_concurrent_restores(global_context->getConfigRefSlow().getBool("backups.allow_concurrent_restores", false))
     , shutdown_wait_backups_and_restores(global_context->getServerSettings()[ServerSetting::shutdown_wait_backups_and_restores])
-    , remove_backup_files_after_failure(global_context->getConfigRef().getBool("backups.remove_backup_files_after_failure", true))
-    , test_randomize_order(global_context->getConfigRef().getBool("backups.test_randomize_order", false))
-    , test_inject_sleep(global_context->getConfigRef().getBool("backups.test_inject_sleep", false))
+    , remove_backup_files_after_failure(global_context->getConfigRefSlow().getBool("backups.remove_backup_files_after_failure", true))
+    , test_randomize_order(global_context->getConfigRefSlow().getBool("backups.test_randomize_order", false))
+    , test_inject_sleep(global_context->getConfigRefSlow().getBool("backups.test_inject_sleep", false))
     , log(getLogger("BackupsWorker"))
     , backup_log(global_context->getBackupLog())
     , process_list(global_context->getProcessList())
@@ -589,11 +589,11 @@ struct BackupsWorker::BackupStarter
         /// An internal backup must name data files like the initiator, which sends its generator unless it is the default.
         if (!is_internal_backup && backup_settings.data_file_name_generator == BackupDataFileNameGeneratorType::FirstFileName)
             backup_settings.data_file_name_generator = SettingFieldBackupDataFileNameGeneratorTypeTraits::fromString(
-                backup_context->getConfigRef().getString("backups.data_file_name_generator", ""));
+                backup_context->getConfigRefSlow().getString("backups.data_file_name_generator", ""));
 
         if (!backup_settings.data_file_name_prefix_length)
             backup_settings.data_file_name_prefix_length
-                = backup_context->getConfigRef().getUInt64("backups.data_file_name_prefix_length", 3);
+                = backup_context->getConfigRefSlow().getUInt64("backups.data_file_name_prefix_length", 3);
 
         /// process_list_element_holder is used to make an element in ProcessList live while BACKUP is working asynchronously.
         auto process_list_element = backup_context->getProcessListElement();
@@ -1559,7 +1559,7 @@ BackupsWorker::makeBackupCoordination(bool on_cluster, const BackupSettings & ba
 
     bool is_internal_backup = backup_settings.internal;
 
-    String root_zk_path = context->getConfigRef().getString("backups.zookeeper_path", "/clickhouse/backups");
+    String root_zk_path = context->getConfigRefSlow().getString("backups.zookeeper_path", "/clickhouse/backups");
     auto get_zookeeper = [global_context = context->getGlobalContext()] { return global_context->getZooKeeper(); };
     auto keeper_settings = BackupKeeperSettings(context);
 
@@ -1597,7 +1597,7 @@ BackupsWorker::makeRestoreCoordination(bool on_cluster, const RestoreSettings & 
 
     bool is_internal_restore = restore_settings.internal;
 
-    String root_zk_path = context->getConfigRef().getString("backups.zookeeper_path", "/clickhouse/backups");
+    String root_zk_path = context->getConfigRefSlow().getString("backups.zookeeper_path", "/clickhouse/backups");
     auto get_zookeeper = [global_context = context->getGlobalContext()] { return global_context->getZooKeeper(); };
     auto keeper_settings = BackupKeeperSettings(context);
 
