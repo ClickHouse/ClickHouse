@@ -43,6 +43,7 @@ INSERT INTO t_distinct_source_properties SELECT number % 100 FROM numbers(10000)
 
 -- Per-partition `DISTINCT` would skip the merge that the distributed plan replaces with aggregation.
 SET allow_distinct_partitions_independently = 0;
+SET distributed_plan_fallback_to_local_execution = 0;
 
 -- Distributed fragments execute aggregation chosen with the full consumer tree available.
 SELECT countIf(explain LIKE '%Aggregating%') > 0
@@ -53,10 +54,10 @@ SETTINGS make_distributed_plan = 1, distributed_plan_execute_locally = 1;
 SELECT count(), sum(k), min(c), max(c) FROM (SELECT DISTINCT k, 7 AS c FROM t_distinct_source_properties)
 SETTINGS make_distributed_plan = 1, distributed_plan_execute_locally = 1;
 
--- With one thread there is no preliminary `DISTINCT`; the serialized aggregation enforces both limits.
-SELECT DISTINCT k FROM t_distinct_source_properties
+-- At one thread `UNION DISTINCT` leaves both limits to the serialized aggregation.
+SELECT k FROM t_distinct_source_properties UNION DISTINCT SELECT toUInt64(0) AS k
 SETTINGS make_distributed_plan = 1, distributed_plan_execute_locally = 1, max_threads = 1, max_rows_in_distinct = 50 FORMAT Null; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
-SELECT DISTINCT k FROM t_distinct_source_properties
+SELECT k FROM t_distinct_source_properties UNION DISTINCT SELECT toUInt64(0) AS k
 SETTINGS make_distributed_plan = 1, distributed_plan_execute_locally = 1, max_threads = 1, max_bytes_in_distinct = 1 FORMAT Null; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
 
 -- A consumer limit keeps `DISTINCT` streaming before the plan is split into fragments.
