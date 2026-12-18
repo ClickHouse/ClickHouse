@@ -158,8 +158,6 @@ void ASTFunction::writeJSON(WriteBuffer & out) const
         w.writeBool("is_operator", true);
     if (isWindowFunction())
         w.writeBool("is_window_function", true);
-    if (computeAfterWindowFunctions())
-        w.writeBool("compute_after_window_functions", true);
     if (isLambdaFunction())
         w.writeBool("is_lambda_function", true);
     if (preferSubqueryToFunctionFormatting())
@@ -222,7 +220,6 @@ void ASTFunction::readJSON(const Poco::JSON::Object & json)
 
     setIsOperator(r.getBool("is_operator"));
     setIsWindowFunction(r.getBool("is_window_function"));
-    setComputeAfterWindowFunctions(r.getBool("compute_after_window_functions"));
     setIsLambdaFunction(r.getBool("is_lambda_function"));
     setPreferSubqueryToFunctionFormatting(r.getBool("prefer_subquery_to_function_formatting"));
     setNoEmptyArgs(r.getBool("no_empty_args"));
@@ -990,7 +987,7 @@ void ASTFunction::formatImplWithoutAlias(WriteBuffer & ostr, const FormatSetting
                         /// would cause inconsistent formatting when re-parsed, because the parser's fast path
                         /// creates ASTLiteral (size=1, no parens) while ASTFunction has size>1.
                         const auto * left_func = arguments->children[0]->as<ASTFunction>();
-                        bool left_needs_parens = arguments->children[0]->size() > 1
+                        bool left_needs_parens = !arguments->children[0]->children.empty()
                             && !(left_func && (left_func->name == "array" || left_func->name == "tuple"));
 
                         if (left_needs_parens)

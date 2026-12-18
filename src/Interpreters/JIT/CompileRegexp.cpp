@@ -4,19 +4,27 @@
 
 #if USE_EMBEDDED_COMPILER
 
+#include <bit>
+#include <cstring>
 #include <limits>
 #include <mutex>
 #include <unordered_map>
 #include <vector>
 
 #include <Common/Exception.h>
+#include <Common/OptimizedRegularExpression.h>
+#include <Common/PODArray.h>
 #include <Common/ProfileEvents.h>
+#include <Common/RegexpJIT/BitstreamProgram.h>
 #include <Common/RegexpJIT/RegexpProgram.h>
 #include <Common/SipHash.h>
+#include <Common/StringUtils.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 #include <base/types.h>
 
 #include <Interpreters/JIT/CHJIT.h>
+#include <Interpreters/JIT/CompileRegexpBitstream.h>
 #include <Interpreters/JIT/CompiledExpressionCache.h>
 
 #include <llvm/IR/BasicBlock.h>
@@ -31,6 +39,7 @@
 namespace ProfileEvents
 {
     extern const Event CompileRegexpFunction;
+    extern const Event RegexpBitstreamRows;
 }
 
 namespace DB
@@ -56,6 +65,10 @@ namespace
     std::mutex regexp_seen_counter_mutex;
     [[clang::no_destroy]] std::unordered_map<UInt128, UInt64, UInt128Hash> regexp_seen_counter;
     constexpr size_t MAX_SEEN_COUNTER_ENTRIES = 10000;
+    /// Keys of the patterns rejected for bit streams, so they are not parsed for every block; bounded and reset like the counter.
+    [[clang::no_destroy]] UnorderedSetWithMemoryTracking<UInt128, UInt128Hash> regexp_bitstream_rejected;
+    /// Above it, RE2 is faster even if every row has the required substring: on x86, 563 block ops took 7% less time, 952 12% more.
+    constexpr size_t MAX_BITSTREAM_BLOCK_OPS = 640;
 
     /// Members of a set listed individually are only used when the set (or its complement) is small.
     constexpr size_t SIMD_MEMBERS_MAX = 8;
@@ -81,6 +94,7 @@ void resetRegexpJITInstance()
     {
         std::lock_guard lock(regexp_seen_counter_mutex);
         regexp_seen_counter.clear();
+        regexp_bitstream_rejected.clear();
     }
 }
 
@@ -120,6 +134,56 @@ public:
     JITRegexpMatcherFunc func = nullptr;
     JITRegexpMatcherFunc code_points_func = nullptr;
     int num_captures = 1;
+};
+
+/// See `RegexpBitstreamMatcher::block_ops`.
+size_t blockOps(const BitstreamProgram & program)
+{
+    size_t ops = program.prologue.size() + program.top.size();
+    for (const auto & loop : program.loops)
+        ops += loop.body.size();
+    return ops;
+}
+
+/// Holds a compiled bit stream matcher, see `CompiledRegexpHolder`.
+class CompiledRegexpBitstreamHolder : public CompiledExpressionCacheEntry
+{
+public:
+    CompiledRegexpBitstreamHolder(
+        CHJIT::CompiledModule module_, std::shared_ptr<CHJIT> jit_, JITRegexpBitstreamFunc func_, const BitstreamProgram & program,
+        std::string program_required_substring)
+        : CompiledExpressionCacheEntry(module_.size)
+        , module(module_)
+        , jit(std::move(jit_))
+        , func(func_)
+        , initial_carries(program.initial_carries)
+        , matches_empty(program.matches_empty)
+        , anchored_start(program.anchored_start)
+        , block_ops(blockOps(program))
+        , required_substring(program_required_substring)
+    {
+    }
+
+    ~CompiledRegexpBitstreamHolder() override
+    {
+        try
+        {
+            jit->deleteCompiledModule(module);
+        }
+        catch (...)
+        {
+            tryLogCurrentException(__PRETTY_FUNCTION__);
+        }
+    }
+
+    CHJIT::CompiledModule module;
+    std::shared_ptr<CHJIT> jit;
+    JITRegexpBitstreamFunc func = nullptr;
+    VectorWithMemoryTracking<uint64_t> initial_carries;
+    bool matches_empty = false;
+    bool anchored_start = false;
+    size_t block_ops = 0;
+    std::string required_substring;
 };
 
 /// True if `op` can never advance the cursor, so it is transparent when locating the first
@@ -1173,13 +1237,65 @@ private:
     }
 };
 
-UInt128 computeKey(const std::string & pattern, bool case_insensitive, bool dot_all)
+UInt128 computeKey(const std::string & pattern, bool case_insensitive, bool dot_all, bool bitstream = false)
 {
     SipHash hash;
     hash.update(pattern.data(), pattern.size());
     hash.update(case_insensitive);
     hash.update(dot_all);
+    /// The two engines share the compiled expression cache.
+    if (bitstream)
+        hash.update(std::string_view("bitstream"));
     return hash.get128();
+}
+
+/// Whether `key` has been seen at least `min_count_to_compile` times, counting this one.
+bool isSeenEnough(const UInt128 & key, size_t min_count_to_compile)
+{
+    std::lock_guard lock(regexp_seen_counter_mutex);
+    /// Keep the map bounded: if it is full and this is a new key, drop everything and start over.
+    /// Resetting the counts only delays compilation of the patterns in flight, which is harmless.
+    if (regexp_seen_counter.size() >= MAX_SEEN_COUNTER_ENTRIES && !regexp_seen_counter.contains(key))
+        regexp_seen_counter.clear();
+    return regexp_seen_counter[key]++ >= min_count_to_compile;
+}
+
+bool isBitstreamRejected(const UInt128 & key)
+{
+    std::lock_guard lock(regexp_seen_counter_mutex);
+    return regexp_bitstream_rejected.contains(key);
+}
+
+void rejectBitstream(const UInt128 & key)
+{
+    std::lock_guard lock(regexp_seen_counter_mutex);
+    if (regexp_bitstream_rejected.size() >= MAX_SEEN_COUNTER_ENTRIES)
+        regexp_bitstream_rejected.clear();
+    regexp_bitstream_rejected.insert(key);
+}
+
+std::shared_ptr<CompiledRegexpBitstreamHolder> compileBitstreamMatcher(const BitstreamProgram & program, std::string required_substring)
+{
+    auto jit = getRegexpJITInstancePtr();
+    /// The emitter writes its vectors itself: SLP gains nothing there, but takes most of the compile time of a large pattern.
+    auto compiled_module = jit->compileModule(
+        [&](llvm::Module & module) { emitRegexpBitstreamFunction(module, program); }, /* slp_vectorization */ false);
+
+    /// Until the holder owns the module, delete it on an exception. `jit` is copied, not moved: the instance can be reset meanwhile.
+    try
+    {
+        auto it = compiled_module.function_name_to_symbol.find("regexp_bitstream");
+        if (it == compiled_module.function_name_to_symbol.end())
+            throw Exception(ErrorCodes::CANNOT_COMPILE_CODE, "Compiled regexp module has no `regexp_bitstream` symbol");
+
+        auto func = reinterpret_cast<JITRegexpBitstreamFunc>(it->second);
+        return std::make_shared<CompiledRegexpBitstreamHolder>(compiled_module, jit, func, program, std::move(required_substring));
+    }
+    catch (...)
+    {
+        jit->deleteCompiledModule(compiled_module);
+        throw;
+    }
 }
 
 std::shared_ptr<CompiledRegexpHolder> compileMatcher(const RegexpProgram & program)
@@ -1232,6 +1348,8 @@ RegexpJITMatcher getRegexpJITMatcher(
     /// map - some callers (`extractAll`, `replaceRegexp*`) invoke this unconditionally.
     if (min_count_to_compile == std::numeric_limits<size_t>::max())
         return {};
+    if (pattern.size() > OptimizedRegularExpression::max_pattern_size)
+        return {};
 
     /// Without a compiled-expression cache nothing outlives the call that compiled the matcher, so a hot
     /// pattern pays a full LLVM compile on every call, serialised on one process-wide lock. Stay on RE2.
@@ -1249,15 +1367,8 @@ RegexpJITMatcher getRegexpJITMatcher(
 
     const UInt128 key = computeKey(pattern, case_insensitive, dot_all);
 
-    {
-        std::lock_guard lock(regexp_seen_counter_mutex);
-        /// Keep the map bounded: if it is full and this is a new key, drop everything and start over.
-        /// Resetting the counts only delays compilation of the patterns in flight, which is harmless.
-        if (regexp_seen_counter.size() >= MAX_SEEN_COUNTER_ENTRIES && !regexp_seen_counter.contains(key))
-            regexp_seen_counter.clear();
-        if (regexp_seen_counter[key]++ < min_count_to_compile)
-            return {};
-    }
+    if (!isSeenEnough(key, min_count_to_compile))
+        return {};
 
     /// Set inside the loader, so it stays false on a cache hit, where nothing is compiled.
     bool compiled_here = false;
@@ -1291,6 +1402,199 @@ RegexpJITMatcher getRegexpJITMatcher(
     return result;
 }
 
+RegexpBitstreamMatcher getRegexpBitstreamMatcher(
+    const std::string & pattern, bool case_insensitive, bool dot_all, size_t min_count_to_compile)
+{
+    /// See `getRegexpJITMatcher`.
+    if (min_count_to_compile == std::numeric_limits<size_t>::max())
+        return {};
+    if (pattern.size() > OptimizedRegularExpression::max_pattern_size)
+        return {};
+    auto * compiled_expression_cache = CompiledExpressionCacheFactory::instance().tryGetCache();
+    if (!compiled_expression_cache)
+        return {};
+
+    const UInt128 key = computeKey(pattern, case_insensitive, dot_all, /* bitstream */ true);
+    auto make_result = [](std::shared_ptr<CompiledRegexpBitstreamHolder> holder)
+    {
+        RegexpBitstreamMatcher result;
+        result.func = holder->func;
+        result.initial_carries = &holder->initial_carries;
+        result.matches_empty = holder->matches_empty;
+        result.anchored_start = holder->anchored_start;
+        result.block_ops = holder->block_ops;
+        result.required_substring = holder->required_substring;
+        result.keep_alive = std::move(holder);
+        return result;
+    };
+
+    /// The matcher is called for every block, so a compiled or rejected pattern is not parsed again.
+    if (auto entry = compiled_expression_cache->get(key))
+        return make_result(std::static_pointer_cast<CompiledRegexpBitstreamHolder>(entry));
+    if (isBitstreamRejected(key))
+        return {};
+
+    /// `match` finds the required substring of a case-insensitive pattern folding fewer code points than RE2 and bit streams, e.g. `k` to U+212A.
+    if (case_insensitive)
+    {
+        const std::string required_substring = OptimizedRegularExpression::analyze(pattern).required_substring;
+        if (std::ranges::any_of(required_substring, [](char c) { return !isASCII(c) || c == 'k' || c == 'K' || c == 's' || c == 'S'; }))
+            return {};
+    }
+
+    auto program = tryCompileToBitstreamProgram(pattern, case_insensitive, dot_all);
+    if (!program || blockOps(*program) > MAX_BITSTREAM_BLOCK_OPS)
+    {
+        rejectBitstream(key);
+        return {};
+    }
+    if (!isSeenEnough(key, min_count_to_compile))
+        return {};
+
+    bool compiled_here = false;
+    auto [entry, _] = compiled_expression_cache->getOrSet(key, [&]() -> std::shared_ptr<CompiledExpressionCacheEntry>
+    {
+        /// Only for the choice of the engine (see `MatchImpl`), so a case-insensitive pattern has none.
+        std::string required_substring;
+        if (!case_insensitive)
+            required_substring = OptimizedRegularExpression::analyze(pattern).required_substring;
+        auto compiled = compileBitstreamMatcher(*program, std::move(required_substring));
+        compiled_here = true;
+        return compiled;
+    });
+
+    if (compiled_here)
+        ProfileEvents::increment(ProfileEvents::CompileRegexpFunction);
+    return make_result(std::static_pointer_cast<CompiledRegexpBitstreamHolder>(entry));
+}
+
+namespace
+{
+
+void runRegexpBitstream(const RegexpBitstreamMatcher & matcher, const UInt8 * chars, size_t chars_size, const UInt64 * last_bytes, UInt64 * matches)
+{
+    PODArray<UInt64> carries;
+    carries.resize(matcher.initial_carries->size());
+    for (size_t i = 0; i < carries.size(); ++i)
+        carries[i] = (*matcher.initial_carries)[i];
+
+    /// The matcher reads whole blocks and 63 bytes before each: the first and last are copied with those.
+    const auto * data = reinterpret_cast<const uint8_t *>(chars);
+    const size_t full_blocks = chars_size / 64;
+    alignas(64) uint8_t buffer[128] = {};
+    if (full_blocks)
+    {
+        memcpy(buffer + 64, data, 64);
+        callJITFunction(matcher.func, buffer + 64, 1, last_bytes, matches, carries.data());
+        if (full_blocks > 1)
+            callJITFunction(matcher.func, data + 64, full_blocks - 1, last_bytes + 1, matches + 1, carries.data());
+    }
+    if (const size_t tail = chars_size % 64)
+    {
+        memset(buffer, 0, sizeof(buffer));
+        if (full_blocks)
+            memcpy(buffer, data + (full_blocks - 1) * 64, 64);
+        memcpy(buffer + 64, data + full_blocks * 64, tail);
+        callJITFunction(matcher.func, buffer + 64, 1, last_bytes + full_blocks, matches + full_blocks, carries.data());
+    }
+}
+
+template <typename OnMatch>
+void forEachFirstMatch(const UInt64 * matches, const UInt64 * offsets, size_t chars_size, OnMatch && on_match)
+{
+    const size_t num_words = (chars_size + 63) / 64;
+    size_t row = 0;
+    size_t pos = 0;
+    while (pos < chars_size)
+    {
+        size_t word = pos / 64;
+        uint64_t bits = matches[word] & (~0ULL << (pos % 64));
+        while (!bits)
+        {
+            ++word;
+            if (word == num_words)
+                return;
+            bits = matches[word];
+        }
+        pos = word * 64 + static_cast<size_t>(std::countr_zero(bits));
+        if (pos >= chars_size)
+            return;
+        while (offsets[row] <= pos)
+            ++row;
+        on_match(row, pos);
+        pos = offsets[row];
+        ++row;
+    }
+}
+
+}
+
+void matchRegexpBitstream(
+    const RegexpBitstreamMatcher & matcher, const UInt8 * chars, const UInt64 * offsets, size_t num_rows, UInt8 * res, bool negate)
+{
+    ProfileEvents::increment(ProfileEvents::RegexpBitstreamRows, num_rows);
+    if (num_rows == 0)
+        return;
+
+    const size_t chars_size = offsets[num_rows - 1];
+    const size_t num_words = (chars_size + 63) / 64;
+    const UInt8 no_match = negate;
+    const UInt8 empty_result = negate != matcher.matches_empty;
+
+    PODArray<UInt64> last_bytes;
+    last_bytes.resize_fill(num_words, 0);
+    uint64_t prev_offset = 0;
+    for (size_t i = 0; i < num_rows; ++i)
+    {
+        const uint64_t offset = offsets[i];
+        if (offset == prev_offset)
+        {
+            res[i] = empty_result;
+        }
+        else
+        {
+            last_bytes[(offset - 1) / 64] |= 1ULL << ((offset - 1) % 64);
+            res[i] = no_match;
+        }
+        prev_offset = offset;
+    }
+    if (chars_size == 0)
+        return;
+
+    PODArray<UInt64> matches;
+    matches.resize(num_words);
+    runRegexpBitstream(matcher, chars, chars_size, last_bytes.data(), matches.data());
+    forEachFirstMatch(matches.data(), offsets, chars_size, [&](size_t row, size_t) { res[row] = !negate; });
+}
+
+void findFirstRegexpBitstreamMatchEnds(
+    const RegexpBitstreamMatcher & matcher, const UInt8 * chars, const UInt64 * offsets, size_t num_rows, UInt64 * ends)
+{
+    if (num_rows == 0)
+        return;
+
+    const size_t chars_size = offsets[num_rows - 1];
+    const size_t num_words = (chars_size + 63) / 64;
+    PODArray<UInt64> last_bytes;
+    last_bytes.resize_fill(num_words, 0);
+    uint64_t prev_offset = 0;
+    for (size_t i = 0; i < num_rows; ++i)
+    {
+        const uint64_t offset = offsets[i];
+        if (offset != prev_offset)
+            last_bytes[(offset - 1) / 64] |= 1ULL << ((offset - 1) % 64);
+        ends[i] = 0;
+        prev_offset = offset;
+    }
+    if (chars_size == 0)
+        return;
+
+    PODArray<UInt64> matches;
+    matches.resize(num_words);
+    runRegexpBitstream(matcher, chars, chars_size, last_bytes.data(), matches.data());
+    forEachFirstMatch(matches.data(), offsets, chars_size, [&](size_t row, size_t pos) { ends[row] = pos + 1 - (row ? offsets[row - 1] : 0); });
+}
+
 }
 
 #else
@@ -1301,6 +1605,19 @@ namespace DB
 RegexpJITMatcher getRegexpJITMatcher(const std::string &, bool, bool, size_t)
 {
     return {};
+}
+
+RegexpBitstreamMatcher getRegexpBitstreamMatcher(const std::string &, bool, bool, size_t)
+{
+    return {};
+}
+
+void matchRegexpBitstream(const RegexpBitstreamMatcher &, const UInt8 *, const UInt64 *, size_t, UInt8 *, bool)
+{
+}
+
+void findFirstRegexpBitstreamMatchEnds(const RegexpBitstreamMatcher &, const UInt8 *, const UInt64 *, size_t, UInt64 *)
+{
 }
 
 void resetRegexpJITInstance()

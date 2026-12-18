@@ -157,7 +157,7 @@ ExecutionStatus DistributedQueryStatusSource::getExecutionStatus(const String & 
 
 ZooKeeperRetriesInfo DistributedQueryStatusSource::getRetriesInfo() const
 {
-    const auto & config_ref = Context::getGlobalContextInstance()->getConfigRef();
+    const auto & config_ref = Context::getGlobalContextInstance()->getConfigRefSlow();
     return ZooKeeperRetriesInfo(
         config_ref.getInt("distributed_ddl_keeper_max_retries", 5),
         config_ref.getInt("distributed_ddl_keeper_initial_backoff_ms", 100),
@@ -175,9 +175,9 @@ std::pair<String, UInt16> DistributedQueryStatusSource::parseHostAndPort(const S
     return {host, port};
 }
 
-std::shared_ptr<DataTypeEnum8> DistributedQueryStatusSource::getStatusEnum()
+boost::intrusive_ptr<DataTypeEnum8> DistributedQueryStatusSource::getStatusEnum()
 {
-    return std::make_shared<DataTypeEnum8>(DataTypeEnum8::Values{
+    return make_intrusive<DataTypeEnum8>(DataTypeEnum8::Values{
         {"OK", static_cast<Int8>(QueryStatus::OK)},
         {"IN_PROGRESS", static_cast<Int8>(QueryStatus::IN_PROGRESS)},
         {"QUEUED", static_cast<Int8>(QueryStatus::QUEUED)},
