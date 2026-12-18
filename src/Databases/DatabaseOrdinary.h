@@ -37,7 +37,7 @@ public:
 
     bool supportsLoadingInTopologicalOrder() const override { return true; }
 
-    void loadTablesMetadata(ContextPtr context, ParsedTablesMetadata & metadata, bool is_startup) override;
+    void loadTablesMetadata(ContextPtr context, ParsedTablesMetadata & metadata, LoadingStrictnessLevel mode) override;
 
     void loadTableFromMetadata(
         ContextMutablePtr local_context,
@@ -171,12 +171,13 @@ protected:
     DatabaseMetadataDiskSettings database_metadata_disk_settings;
     DiskPtr metadata_disk_ptr;
 
-    /// The CREATE queries of the `Replicated*MergeTree` tables of a database with `lazy_load_tables`, found by the
-    /// metadata scan and consumed by `restoreMetadataAfterConvertingToReplicated` at table startup.
+    /// The definitions of potentially deferred `Replicated*MergeTree` tables, used by
+    /// `restoreMetadataAfterConvertingToReplicated` at table startup.
     std::unordered_map<String, ASTPtr> lazy_replicated_create_queries TSA_GUARDED_BY(mutex);
 
 private:
-    void convertMergeTreeToReplicatedIfNeeded(ASTPtr ast, const QualifiedTableName & qualified_name, const String & file_name);
+    void convertMergeTreeToReplicatedIfNeeded(
+        ASTPtr ast, const QualifiedTableName & qualified_name, const String & file_name, LoadingStrictnessLevel mode);
     void restoreMetadataAfterConvertingToReplicated(StoragePtr table, const QualifiedTableName & name);
     /// The flag lives in the table's data directory. Take the create query for a table that is not
     /// attached yet: the data path then comes from the UUID in the query, whereas the name overload

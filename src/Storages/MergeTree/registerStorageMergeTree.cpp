@@ -1132,7 +1132,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         /// anyone enabling that codec (at startup the check runs against the default
         /// profile, which is where such a config default can be legitimately allowed). `FORCE_RESTORE` is
         /// documented to skip all sanity checks and is left alone.
-        if (args.mode != LoadingStrictnessLevel::FORCE_RESTORE)
+        if (!isForceRestore(args.mode))
         {
             const auto is_stored_in_definition = [&](std::string_view name)
             {

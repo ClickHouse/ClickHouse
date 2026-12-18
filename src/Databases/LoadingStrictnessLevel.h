@@ -24,6 +24,8 @@ enum class LoadingStrictnessLevel : uint8_t
     FORCE_ATTACH = 5,
     /// Skip all sanity checks (if force_restore_data flag exists)
     FORCE_RESTORE = 6,
+    /// Normal system startup with lazy loading enabled still tolerates damaged parts.
+    FORCE_RESTORE_SYSTEM = 7,
 };
 
 bool operator<(LoadingStrictnessLevel, LoadingStrictnessLevel) = delete;
@@ -37,6 +39,8 @@ LoadingStrictnessLevel getLoadingStrictnessLevel(bool attach, bool force_attach,
 /// instead of comparing levels, so a new or split level is handled by filling its row here.
 struct LoadingTraits
 {
+    enum class LazyLoading : uint8_t { FromSettings, EnabledByServer, Disabled };
+
     /// The definition is user input now, so it gets every check `CREATE` runs.
     bool fresh_definition;
     /// Data, paths and ZooKeeper nodes of the object are expected to exist already.
@@ -48,6 +52,8 @@ struct LoadingTraits
     bool loading_from_existing_metadata;
     /// External services are contacted on first use, so an unreachable one cannot block loading.
     bool defers_external_connections;
+    bool force_restore = false;
+    LazyLoading lazy_loading = LazyLoading::FromSettings;
 };
 
 constexpr LoadingTraits getLoadingTraits(LoadingStrictnessLevel level)
@@ -70,9 +76,14 @@ constexpr LoadingTraits getLoadingTraits(LoadingStrictnessLevel level)
             return {.fresh_definition = false, .expects_existing_state = true, .attach_query = true,
                     .loading_from_existing_metadata = false, .defers_external_connections = true};
         case LoadingStrictnessLevel::FORCE_ATTACH:
-        case LoadingStrictnessLevel::FORCE_RESTORE:
             return {.fresh_definition = false, .expects_existing_state = true, .attach_query = false,
                     .loading_from_existing_metadata = true, .defers_external_connections = true};
+        case LoadingStrictnessLevel::FORCE_RESTORE:
+        case LoadingStrictnessLevel::FORCE_RESTORE_SYSTEM:
+            return {.fresh_definition = false, .expects_existing_state = true, .attach_query = false,
+                    .loading_from_existing_metadata = true, .defers_external_connections = true, .force_restore = true,
+                    .lazy_loading = level == LoadingStrictnessLevel::FORCE_RESTORE_SYSTEM
+                        ? LoadingTraits::LazyLoading::EnabledByServer : LoadingTraits::LazyLoading::Disabled};
     }
 }
 
@@ -83,5 +94,6 @@ inline bool isAttachQuery(LoadingStrictnessLevel level) { return getLoadingTrait
 /// marker is honored), because the disk configuration was already validated when the object was originally created.
 inline bool isLoadingFromExistingMetadata(LoadingStrictnessLevel level) { return getLoadingTraits(level).loading_from_existing_metadata; }
 inline bool defersExternalConnections(LoadingStrictnessLevel level) { return getLoadingTraits(level).defers_external_connections; }
+inline bool isForceRestore(LoadingStrictnessLevel level) { return getLoadingTraits(level).force_restore; }
 
 }

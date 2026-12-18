@@ -81,7 +81,7 @@ public:
 
     void beforeLoadingMetadata(ContextMutablePtr local_context, LoadingStrictnessLevel mode) override;
 
-    void loadTablesMetadata(ContextPtr local_context, ParsedTablesMetadata & metadata, bool is_startup) override;
+    void loadTablesMetadata(ContextPtr local_context, ParsedTablesMetadata & metadata, LoadingStrictnessLevel mode) override;
 
     ASTPtr getCreateQueryFromMetadata(const String & table_name, bool throw_on_error) const override;
 

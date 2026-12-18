@@ -575,7 +575,7 @@ void DatabaseAtomic::beforeLoadingMetadata(ContextMutablePtr /*context*/, Loadin
 {
     auto db_disk = getDisk();
 
-    if (mode != LoadingStrictnessLevel::FORCE_RESTORE)
+    if (!isForceRestore(mode))
         return;
 
     if (!db_disk->isSymlinkSupported())
@@ -598,7 +598,9 @@ void DatabaseAtomic::beforeLoadingMetadata(ContextMutablePtr /*context*/, Loadin
                 ErrorCodes::ABORTED, "'{}' is not a symlink. Atomic database should contains only symlinks.", pathToGenericString(table_path));
         }
 
-        db_disk->removeFileIfExists(pathToGenericString(table_path));
+        /// Normal system startup may leave a table unopened. Keep its existing link until its path is known.
+        if (getLoadingTraits(mode).lazy_loading == LoadingTraits::LazyLoading::Disabled)
+            db_disk->removeFileIfExists(pathToGenericString(table_path));
     }
 }
 
@@ -613,7 +615,7 @@ LoadTaskPtr DatabaseAtomic::startupDatabaseAsync(AsyncLoader & async_loader, Loa
         fmt::format("startup Atomic database {}", getDatabaseName()),
         [this, mode, db_disk](AsyncLoader &, const LoadJobPtr &)
         {
-            if (mode != LoadingStrictnessLevel::FORCE_RESTORE)
+            if (!isForceRestore(mode))
                 return;
             NameToPathMap table_names;
             {
@@ -717,8 +719,13 @@ void DatabaseAtomic::tryCreateSymlink(const StoragePtr & table, bool if_data_pat
         if (db_disk->equivalentNoThrow(pathToGenericString(table_data_path), link))
             return;
 
-        if (if_data_path_exist && !db_disk->existsFileOrDirectory(data_path))
-            return;
+        if (if_data_path_exist)
+        {
+            if (!db_disk->existsFileOrDirectory(data_path))
+                return;
+            if (db_disk->isSymlinkNoThrow(link))
+                db_disk->removeFileIfExists(link);
+        }
 
         db_disk->createDirectorySymlink(pathToGenericString(table_data_path), link);
     }

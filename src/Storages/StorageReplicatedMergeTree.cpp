@@ -576,7 +576,7 @@ StorageReplicatedMergeTree::StorageReplicatedMergeTree(
                     "Skipping the limits on severity of changes to data parts and columns (flag {}/flags/force_restore_data).",
                     replica_path);
             }
-            else if (mode == LoadingStrictnessLevel::FORCE_RESTORE)
+            else if (isForceRestore(mode))
             {
                 skip_sanity_checks = true;
 

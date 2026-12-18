@@ -250,3 +250,58 @@ def test_materialized_view_over_rotated_system_log():
         node.query("SYSTEM FLUSH LOGS")
         for name in node.query(rotated).split():
             node.query(f"DROP TABLE IF EXISTS system.{name} SYNC")
+
+
+def test_lazy_load_rotated_system_log():
+    rotation_config = "/etc/clickhouse-server/config.d/zzz-rotate-query-log.xml"
+    lazy_config = "/etc/clickhouse-server/config.d/zzz-lazy-system-database.xml"
+    flag = "/var/lib/clickhouse/flags/force_restore_data"
+    archive = None
+
+    def write_config(path, contents):
+        node.exec_in_container(["bash", "-ec", f"printf '%s\\n' '{contents}' > {path}"])
+
+    try:
+        node.query("SELECT 1", settings={"log_comment": "before_lazy_log_rotation"})
+        node.query("SYSTEM FLUSH LOGS")
+        uuid = node.query(
+            "SELECT uuid FROM system.tables WHERE database = 'system' AND name = 'query_log'"
+        ).strip()
+        original_table = f"FROM system.tables WHERE database = 'system' AND uuid = '{uuid}'"
+
+        write_config(
+            rotation_config,
+            "<clickhouse><query_log><ttl>event_date + INTERVAL 30 DAY DELETE</ttl></query_log></clickhouse>",
+        )
+        node.restart_clickhouse()
+        node.query("SYSTEM FLUSH LOGS")
+        archive = node.query(f"SELECT name {original_table}").strip()
+        assert archive.startswith("query_log_")
+        assert node.query(f"SELECT engine {original_table}") == "MergeTree\n"
+        link = f"/var/lib/clickhouse/data/system/{archive}"
+        target = node.exec_in_container(["readlink", link])
+
+        write_config(
+            lazy_config,
+            "<clickhouse><lazy_load_system_database>true</lazy_load_system_database></clickhouse>",
+        )
+        node.restart_clickhouse()
+        assert node.query(f"SELECT engine {original_table}") == "TableProxy\n"
+        assert node.exec_in_container(["readlink", link]) == target
+        assert node.query(
+            f"SELECT count() FROM system.{archive} WHERE type = 'QueryFinish' "
+            "AND log_comment = 'before_lazy_log_rotation'"
+        ) == "1\n"
+        assert node.query(f"SELECT engine {original_table}") == "MergeTree\n"
+
+        node.exec_in_container(["touch", flag], privileged=True)
+        node.restart_clickhouse()
+        assert node.query(f"SELECT engine {original_table}") == "MergeTree\n"
+        assert node.exec_in_container(["readlink", link]) == target
+    finally:
+        node.exec_in_container(
+            ["rm", "-f", flag, lazy_config, rotation_config], privileged=True
+        )
+        node.restart_clickhouse()
+        if archive and archive.startswith("query_log_"):
+            node.query(f"DROP TABLE IF EXISTS system.{archive} SYNC")
