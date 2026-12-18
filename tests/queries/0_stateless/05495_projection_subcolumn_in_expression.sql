@@ -17,6 +17,7 @@ DROP TABLE IF EXISTS t_update_materialize;
 DROP TABLE IF EXISTS t_update_materialize_tuple;
 DROP TABLE IF EXISTS t_prefix;
 DROP TABLE IF EXISTS t_merge_rebuild;
+DROP TABLE IF EXISTS t_merge_dotted;
 DROP TABLE IF EXISTS t_merge_json;
 
 SELECT 'JSON typed path';
@@ -133,6 +134,26 @@ OPTIMIZE TABLE t_merge_rebuild FINAL;
 SELECT j.a + 1 AS k, sum(x) FROM t_merge_rebuild GROUP BY k ORDER BY k SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
 SELECT j.a + 1 AS k, sum(x) FROM t_merge_rebuild GROUP BY k ORDER BY k SETTINGS optimize_use_projections = 0;
 DROP TABLE t_merge_rebuild;
+
+SELECT 'Vertical merge with a dotted parent column';
+CREATE TABLE t_merge_dotted
+(
+    id UInt64,
+    a JSON,
+    `a.b` Tuple(x UInt64),
+    v UInt64,
+    PROJECTION p (SELECT `a.b.x` + 1 AS k, sum(v) GROUP BY k)
+)
+ENGINE = ReplacingMergeTree ORDER BY id
+SETTINGS deduplicate_merge_projection_mode = 'rebuild', min_rows_for_wide_part = 0, min_bytes_for_wide_part = 0,
+    enable_vertical_merge_algorithm = 1, vertical_merge_algorithm_min_rows_to_activate = 0,
+    vertical_merge_algorithm_min_bytes_to_activate = 0, vertical_merge_algorithm_min_columns_to_activate = 0;
+INSERT INTO t_merge_dotted VALUES (1, '{"b":{"x":100}}', tuple(2), 10);
+INSERT INTO t_merge_dotted VALUES (1, '{"b":{"x":200}}', tuple(3), 20);
+OPTIMIZE TABLE t_merge_dotted FINAL;
+SELECT `a.b.x` + 1 AS k, sum(v) FROM t_merge_dotted GROUP BY k ORDER BY k SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+SELECT `a.b.x` + 1 AS k, sum(v) FROM t_merge_dotted GROUP BY k ORDER BY k SETTINGS optimize_use_projections = 0;
+DROP TABLE t_merge_dotted;
 
 SELECT 'Merge that materializes the projection (JSON)';
 CREATE TABLE t_merge_json (id UInt64, j JSON, x UInt64, PROJECTION p (SELECT j.a::UInt64 + 1 AS k, sum(x) GROUP BY k)) ENGINE = MergeTree ORDER BY id SETTINGS materialize_projections_on_insert = 0, materialize_projections_on_merge = 1;

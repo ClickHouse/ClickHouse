@@ -95,6 +95,9 @@ JSON column and a dotted column with the same prefix
 Merge that rebuilds the projection
 3	20
 3	20
+Vertical merge with a dotted parent column
+4	20
+4	20
 Merge that materializes the projection (JSON)
 2	10
 3	20

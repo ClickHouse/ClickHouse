@@ -441,8 +441,17 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::extractMergingAndGatheringColu
     }
 
     for (const auto * projection : global_ctx->projections_to_rebuild)
-        for (const auto & column : projection->getRequiredColumns())
-            key_columns.insert(getColumnNameInStorage(column, storage_columns, virtual_columns));
+    {
+        for (const auto & name : projection->getRequiredColumns())
+        {
+            /// Match the parent used by `insertRequiredColumn`. The path `a.b.x` can belong to `a.b` even when `a` also exists.
+            auto column = global_ctx->metadata_snapshot->getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name);
+            if (column && column->isSubcolumn() && storage_columns.contains(column->getNameInStorage()))
+                key_columns.insert(column->getNameInStorage());
+            else
+                key_columns.insert(getColumnNameInStorage(name, storage_columns, virtual_columns));
+        }
+    }
 
     /// The TTL step runs over the merged stream, so every TTL expression it evaluates must read
     /// from a merged column - a gathered one is missing from the block and the expression throws.
