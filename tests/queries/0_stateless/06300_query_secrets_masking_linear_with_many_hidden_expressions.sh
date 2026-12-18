@@ -20,4 +20,8 @@ ${CLICKHOUSE_CLIENT} --max_query_size 10000000 --max_ast_elements 1000 < "$state
 ${CLICKHOUSE_LOCAL} -q "SELECT 'SELECT [' || arrayStringConcat(arrayMap(x -> 'encrypt(''a'', ''hidden_value_' || toString(x) || ''', c)', range(30000)), ', ') || ']' FORMAT TSVRaw" > "$statement_file"
 ${CLICKHOUSE_CLIENT} --max_query_size 10000000 --max_ast_elements 1000 < "$statement_file" 2>&1 | grep -o -m1 'TOO_BIG_AST'
 
+# Many hidden values with the same beginning, which the message repeats.
+${CLICKHOUSE_LOCAL} -q "SELECT 'SELECT throwIf(1, repeat(''hidden_ '', 100000)), [' || arrayStringConcat(arrayMap(x -> 'encrypt(''aes-128-ecb'', ''x'', ''hidden_' || leftPad(toString(x), 9, '0') || ''')', range(4000)), ', ') || ']' FORMAT TSVRaw" > "$statement_file"
+${CLICKHOUSE_CLIENT} --max_query_size 10000000 < "$statement_file" 2>&1 | grep -o -m1 'FUNCTION_THROW_IF_VALUE_IS_NON_ZERO'
+
 rm -f "$statement_file"

@@ -1,9 +1,8 @@
 #pragma once
 
 #include <Core/Types.h>
-#include <Common/VectorWithMemoryTracking.h>
 
-#include <bitset>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -101,22 +100,20 @@ class QuerySecrets
 {
 public:
     explicit QuerySecrets(Strings values_);
+    ~QuerySecrets();
 
     const Strings & getValues() const { return values; }
 
-    /// Adds the ranges of `text` where a value is, not as part of a longer word. Does not allocate but in `ranges`.
+    /// Adds ranges of `text` that cover every place where a value is, not as part of a longer word. Does not allocate but
+    /// in `ranges`.
     void find(std::string_view text, std::vector<std::pair<size_t, size_t>> & ranges) const;
 
 private:
-    static constexpr size_t PREFIX_SIZE = sizeof(UInt64);
-
     /// Sorted, without duplicates.
     Strings values;
-    /// The values of at least `PREFIX_SIZE` bytes, sorted by their first bytes, and the others.
-    VectorWithMemoryTracking<std::pair<UInt64, std::string_view>> values_by_prefix;
-    VectorWithMemoryTracking<std::string_view> short_values;
-    /// The first two bytes of `values_by_prefix`, to skip most positions of a message.
-    std::bitset<1 << 16> first_two_bytes;
+    /// The Aho-Corasick automaton of `values`.
+    struct Automaton;
+    std::unique_ptr<const Automaton> automaton;
 };
 
 /// The values that `masked` hides with `[HIDDEN]` in `unmasked`, two formats of the same query that differ only there.

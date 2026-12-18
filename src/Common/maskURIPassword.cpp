@@ -5,10 +5,12 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/maskURIPassword.h>
 #include <Common/StringUtils.h>
-#include <base/unaligned.h>
+#include <Common/HashTable/HashMap.h>
+#include <Common/iota.h>
 
 #include <algorithm>
 #include <array>
+#include <bitset>
 
 namespace DB
 {
@@ -539,11 +541,6 @@ std::optional<String> maskAzureSecretsInText(std::string_view text)
 
 using SecretRange = std::pair<size_t, size_t>;
 
-bool isWholeWord(std::string_view text, size_t begin, size_t end)
-{
-    return (begin == 0 || !isWordCharASCII(text[begin - 1])) && (end == text.size() || !isWordCharASCII(text[end]));
-}
-
 /// `text` with `ranges` replaced by `[HIDDEN]` and cut to `limit`, or nothing when there are no ranges.
 template <typename Ranges>
 std::optional<String> maskRanges(std::string_view text, Ranges & ranges, size_t limit)
@@ -589,49 +586,115 @@ std::optional<String> maskQuerySecretsInText(std::string_view text)
 
 }
 
+/// A node is a prefix of some values: the root is the empty one.
+struct QuerySecrets::Automaton
+{
+    /// The child of a node by the next byte, under `node << 8 | byte`.
+    HashMap<UInt64, UInt32> children;
+    /// The node of the longest proper suffix that is a node too.
+    VectorWithMemoryTracking<UInt32> fail;
+    /// The size of the value the node is, or 0.
+    VectorWithMemoryTracking<UInt32> value_size;
+    /// The node of the longest proper suffix that is a value, or 0.
+    VectorWithMemoryTracking<UInt32> suffix_value;
+    /// The bytes that start a value, to skip the others at the root.
+    std::bitset<256> first_bytes;
+
+    UInt32 child(UInt32 node, UInt8 byte) const
+    {
+        const auto * it = children.find(UInt64(node) << 8 | byte);
+        return it ? it->getMapped() : 0;
+    }
+
+    explicit Automaton(const Strings & sorted_values)
+    {
+        VectorWithMemoryTracking<UInt32> parent{0};
+        VectorWithMemoryTracking<UInt8> last_byte{0};
+        VectorWithMemoryTracking<UInt32> depth{0};
+        value_size.push_back(0);
+        for (const auto & value : sorted_values)
+        {
+            if (value.empty())
+                continue;
+            first_bytes.set(static_cast<UInt8>(value[0]));
+            UInt32 node = 0;
+            for (const char c : value)
+            {
+                const auto byte = static_cast<UInt8>(c);
+                HashMap<UInt64, UInt32>::LookupResult it = nullptr;
+                bool inserted = false;
+                children.emplace(UInt64(node) << 8 | byte, it, inserted);
+                if (inserted)
+                {
+                    it->getMapped() = static_cast<UInt32>(parent.size());
+                    parent.push_back(node);
+                    last_byte.push_back(byte);
+                    depth.push_back(depth[node] + 1);
+                    value_size.push_back(0);
+                }
+                node = it->getMapped();
+            }
+            value_size[node] = static_cast<UInt32>(value.size());
+        }
+
+        /// The links of a node come from the links of shorter nodes.
+        VectorWithMemoryTracking<UInt32> by_depth(parent.size());
+        iota(by_depth.data(), by_depth.size(), UInt32(0));
+        std::ranges::stable_sort(by_depth, {}, [&](UInt32 node) { return depth[node]; });
+        fail.assign(parent.size(), 0);
+        suffix_value.assign(parent.size(), 0);
+        for (const UInt32 node : by_depth)
+        {
+            if (depth[node] <= 1)
+                continue;
+            UInt32 link = fail[parent[node]];
+            while (link != 0 && !child(link, last_byte[node]))
+                link = fail[link];
+            fail[node] = child(link, last_byte[node]);
+            suffix_value[node] = value_size[fail[node]] ? fail[node] : suffix_value[fail[node]];
+        }
+    }
+};
+
 QuerySecrets::QuerySecrets(Strings values_)
     : values(std::move(values_))
 {
     std::ranges::sort(values);
     values.erase(std::unique(values.begin(), values.end()), values.end());
-    for (const auto & value : values)
-    {
-        if (value.size() < PREFIX_SIZE)
-        {
-            if (!value.empty())
-                short_values.emplace_back(value);
-            continue;
-        }
-        values_by_prefix.emplace_back(unalignedLoad<UInt64>(value.data()), value);
-        first_two_bytes.set(unalignedLoad<UInt16>(value.data()));
-    }
-    std::ranges::sort(values_by_prefix, {}, &std::pair<UInt64, std::string_view>::first);
+    automaton = std::make_unique<const Automaton>(values);
 }
+
+QuerySecrets::~QuerySecrets() = default;
 
 void QuerySecrets::find(std::string_view text, std::vector<std::pair<size_t, size_t>> & ranges) const
 {
-    for (std::string_view value : short_values)
+    const Automaton & a = *automaton;
+    UInt32 node = 0;
+    for (size_t i = 0; i < text.size(); ++i)
     {
-        for (size_t position = text.find(value); position != std::string_view::npos; position = text.find(value, position + 1))
-        {
-            if (isWholeWord(text, position, position + value.size()))
-                ranges.emplace_back(position, position + value.size());
-        }
-    }
-
-    if (values_by_prefix.empty())
-        return;
-    for (size_t position = 0; position + PREFIX_SIZE <= text.size(); ++position)
-    {
-        if (!first_two_bytes.test(unalignedLoad<UInt16>(text.data() + position)))
+        const auto byte = static_cast<UInt8>(text[i]);
+        if (node == 0 && !a.first_bytes.test(byte))
             continue;
-        const auto candidates = std::ranges::equal_range(
-            values_by_prefix, unalignedLoad<UInt64>(text.data() + position), {}, &std::pair<UInt64, std::string_view>::first);
-        for (const auto & [_, value] : candidates)
+        UInt32 next = a.child(node, byte);
+        while (!next && node != 0)
         {
-            const size_t end = position + value.size();
-            if (text.substr(position).starts_with(value) && isWholeWord(text, position, end))
-                ranges.emplace_back(position, end);
+            node = a.fail[node];
+            next = a.child(node, byte);
+        }
+        node = next;
+
+        /// The longest value that ends here and starts a word covers the shorter ones.
+        const size_t end = i + 1;
+        if (node == 0 || (end < text.size() && isWordCharASCII(text[end])))
+            continue;
+        for (UInt32 value = a.value_size[node] ? node : a.suffix_value[node]; value != 0; value = a.suffix_value[value])
+        {
+            const size_t begin = end - a.value_size[value];
+            if (begin == 0 || !isWordCharASCII(text[begin - 1]))
+            {
+                ranges.emplace_back(begin, end);
+                break;
+            }
         }
     }
 }
