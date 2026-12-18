@@ -609,7 +609,11 @@ private:
                 return Null();
             const auto * low_cardinality_type = typeid_cast<const DataTypeLowCardinality *>(type);
             const DataTypePtr dictionary_type = low_cardinality_type ? removeNullable(low_cardinality_type->getDictionaryType()) : nullptr;
-            return getSortKey(*column_low_cardinality->getDictionary().getNestedColumn(), column_low_cardinality->getIndexAt(row), dictionary_type.get());
+            /// The row is not `NULL`, so its value is in the not nullable column, which matches the type without `Nullable`.
+            return getSortKey(
+                *column_low_cardinality->getDictionary().getNestedNotNullableColumn(),
+                column_low_cardinality->getIndexAt(row),
+                dictionary_type.get());
         }
 
         if (const auto * column_tuple = typeid_cast<const ColumnTuple *>(&column))
