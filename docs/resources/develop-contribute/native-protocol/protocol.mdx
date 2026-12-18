@@ -561,7 +561,7 @@ Client → Server, gated by `ADDENDUM` (v54458). Sent immediately after the hand
 | 3 | proto_recv_chunked | String | universal   | CHUNKED_PROTOCOL (v54470)  | Client's negotiated inbound chunking. Computed against `proto_send_chunked_srv`. |
 | 4 | parallel_replicas_protocol_version | VarUInt | universal | VERSIONED_PARALLEL_REPLICAS_PROTOCOL (v54471) | Client's supported parallel-replicas coordination protocol version. External clients not participating in distributed queries SHOULD still send a valid version (current `8`) so the server's compatibility check succeeds. |
 | 5 | query_plan_serialization_min_version | VarUInt | universal | QUERY_PLAN_SERIALIZATION_RANGE (v54502) | The oldest query-plan serialization version that the client can read and write. Current: `21`. |
-| 6 | query_plan_serialization_max_version | VarUInt | universal | QUERY_PLAN_SERIALIZATION_RANGE (v54502) | The newest query-plan serialization version that the client can read and write. Current: `23`. |
+| 6 | query_plan_serialization_max_version | VarUInt | universal | QUERY_PLAN_SERIALIZATION_RANGE (v54502) | The newest query-plan serialization version that the client can read and write. Current: `24`. |
 | 7 | query_plan_serialization_formats | VarUInt | universal | QUERY_PLAN_SERIALIZATION_RANGE (v54502) | Bitmap of the plan formats that the client can read and write, as field 16 of ServerHello. A client that never sends a `QueryPlan` packet can send `0` for fields 5 to 7. |
 
 The chunked-framing flip applies *after* this Addendum is flushed — the Addendum itself is unframed.

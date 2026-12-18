@@ -327,7 +327,7 @@ void S3StorageParsedArguments::fromNamedCollection(const NamedCollection & colle
     else
         url = parseURI(collection_url, settings, endpoint_settings_url);
 
-    const auto & config = context->getConfigRef();
+    const auto & config = context->getConfigRefSlow();
 
     s3_settings = std::make_unique<S3Settings>();
     s3_settings->loadFromConfigForObjectStorage(
@@ -623,7 +623,7 @@ void S3StorageParsedArguments::fromAST(ASTs & args, ContextPtr context, bool wit
     if (key_value_args.contains("structure"))
         with_structure = false;
 
-    const auto & config = context->getConfigRef();
+    const auto & config = context->getConfigRefSlow();
     s3_capabilities = std::make_unique<S3Capabilities>(getCapabilitiesFromConfig(config, "s3"));
 
     std::unordered_map<std::string_view, size_t> engine_args_to_idx;
