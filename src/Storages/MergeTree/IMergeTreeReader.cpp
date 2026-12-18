@@ -442,16 +442,18 @@ void IMergeTreeReader::fillMissingColumns(
             /// A `Nested` member with a pending conversion between an array and a scalar lends the sizes it has after the
             /// conversion, as it will once the mutation is done: an array that becomes a scalar lends none, and a scalar that
             /// becomes an array lends its converted sizes. The columns read from the part are put back afterwards.
+            /// Without shared offsets the members lend nothing to each other.
+            const bool share_nested = (*storage_settings)[MergeTreeSetting::share_nested_offsets];
             std::vector<std::pair<size_t, ColumnPtr>> columns_in_part;
             std::unordered_map<String, ColumnPtr> converted_offsets;
-            if (alter_conversions)
+            if (alter_conversions && share_nested)
             {
                 auto available_column = available_columns.begin();
                 for (size_t i = 0; i < num_columns_to_read; ++i, ++available_column)
                 {
                     const auto & column = columns_to_read[i];
                     const auto [group, member] = Nested::splitName(column.name);
-                    if (!res_columns[i] || missing_before[i] || column.isSubcolumn() || member.empty())
+                    if (!res_columns[i] || missing_before[i] || member.empty())
                         continue;
 
                     const auto current_name = alter_conversions->columnHasNewName(column.name)
@@ -475,7 +477,6 @@ void IMergeTreeReader::fillMissingColumns(
                 }
             }
 
-            const bool share_nested = (*storage_settings)[MergeTreeSetting::share_nested_offsets];
             DB::fillMissingColumns(
                 res_columns,
                 num_rows,

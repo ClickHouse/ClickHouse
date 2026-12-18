@@ -37,3 +37,5 @@ to an array, pending, size	['a','b']	2
 to an array, materialized	['a','b']	['','']
 to an array, materialized, length	['a','b']	2
 to an array, materialized, size	['a','b']	2
+not shared, pending	['a','b']	[]
+not shared, pending, size	['a','b']	0

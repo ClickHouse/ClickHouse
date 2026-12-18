@@ -223,3 +223,20 @@ SELECT 'to an array, materialized, length', `n.a`, length(`n.d`) FROM t_readd_ne
 SELECT 'to an array, materialized, size', `n.a`, length(`n.d`) FROM t_readd_nested_to_nonempty_array SETTINGS optimize_functions_to_subcolumns = 1;
 
 DROP TABLE t_readd_nested_to_nonempty_array;
+
+-- Without shared offsets a sibling converted to an array lends nothing.
+DROP TABLE IF EXISTS t_readd_nested_not_shared;
+CREATE TABLE t_readd_nested_not_shared (id UInt64, `n.a` String, `n.d` Array(String))
+ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, share_nested_offsets = 0;
+
+INSERT INTO t_readd_nested_not_shared SELECT 1, toString(['a', 'b']), ['old1', 'old2'];
+
+SYSTEM STOP MERGES t_readd_nested_not_shared;
+ALTER TABLE t_readd_nested_not_shared MODIFY COLUMN `n.a` Array(String) SETTINGS mutations_sync = 0, alter_sync = 0;
+ALTER TABLE t_readd_nested_not_shared DROP COLUMN `n.d` SETTINGS mutations_sync = 0, alter_sync = 0;
+ALTER TABLE t_readd_nested_not_shared ADD COLUMN `n.d` Array(String);
+
+SELECT 'not shared, pending', `n.a`, `n.d` FROM t_readd_nested_not_shared;
+SELECT 'not shared, pending, size', `n.a`, length(`n.d`) FROM t_readd_nested_not_shared SETTINGS optimize_functions_to_subcolumns = 1;
+
+DROP TABLE t_readd_nested_not_shared;
