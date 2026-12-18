@@ -161,8 +161,8 @@ public:
     [[nodiscard]] virtual std::string getPathInArchive() const;
 
     virtual void check(ContextPtr context);
-    /// Throws if `http_forbid_headers` forbids a header of the definition.
-    virtual void checkHeaders(ContextPtr /* context */) const {}
+    /// Throws if `http_forbid_headers` forbids a header of the definition or of its client.
+    virtual void checkHeaders(ContextPtr /* context */, IObjectStorage & /* object_storage */) const {}
     virtual void validateNamespace(const String & /* name */) const {}
 
     virtual ObjectStoragePtr createObjectStorage(ContextPtr context, bool is_readonly, CredentialsConfigurationCallback refresh_credentials_callback) = 0;
@@ -453,8 +453,8 @@ public:
     bool is_replayed_definition = false;
 
     /// Set by the table function when its arguments come from a stored definition: unknown S3 key-value arguments
-    /// and unknown HDFS and Local named collection overrides are then accepted. Unlike `is_replayed_definition`, it
-    /// exempts no other check.
+    /// and unknown HDFS and Local named collection overrides are then accepted, and a forbidden S3 header does not stop
+    /// the load. Unlike `is_replayed_definition`, it exempts no other check.
     bool arguments_from_stored_definition = false;
 
     /// Set by `initialize` when the arguments come from a named collection.

@@ -1391,31 +1391,47 @@ def test_stored_s3_disk_headers_with_forbidden_header():
 
 
 @pytest.mark.parametrize(
-    "table_name, engine",
+    "table_name, definition, remove_format",
     [
         pytest.param(
             "s3_headers_restart_format",
-            "S3('http://resolver:8087/data/2025/part1.tsv', NOSIGN, 'TSV', headers('Authorization'='Bearer probe'))",
+            "(x UInt64) ENGINE = S3("
+            "'http://resolver:8087/data/2025/part1.tsv', NOSIGN, 'TSV', headers('Authorization'='Bearer probe'))",
+            False,
             id="format",
         ),
         # A definition without a format, for a key without an extension: every load detects the format from the data.
         pytest.param(
             "s3_headers_restart_auto",
-            "S3('http://resolver:8087/data/noext/part1', NOSIGN, headers('Authorization'='Bearer probe'))",
+            "(x UInt64) ENGINE = S3('http://resolver:8087/data/noext/part1', NOSIGN, headers('Authorization'='Bearer probe'))",
+            True,
             id="auto",
+        ),
+        # With a structure argument the table builds its storage at load.
+        pytest.param(
+            "s3_headers_restart_function",
+            "AS s3('http://resolver:8087/data/2025/part1.tsv', NOSIGN, 'TSV', 'x UInt64', headers('Authorization'='Bearer probe'))",
+            False,
+            id="table_function",
+        ),
+        pytest.param(
+            "s3_headers_restart_function_auto",
+            "AS s3('http://resolver:8087/data/noext/part1', NOSIGN, 'auto', 'x UInt64', headers('Authorization'='Bearer probe'))",
+            False,
+            id="table_function_auto",
         ),
     ],
 )
-def test_stored_s3_table_headers_forbidden_on_restart(table_name, engine):
+def test_stored_s3_table_headers_forbidden_on_restart(table_name, definition, remove_format):
     # A stored table loads after a ban of its header, and its reads and writes are refused.
     def assert_forbidden(error):
         assert 'http header "authorization" is forbidden' in error.lower(), error
         assert "Bearer probe" not in server_part_of_error(error), error
 
     node1.query(f"DROP TABLE IF EXISTS {table_name}")
-    node1.query(f"CREATE TABLE {table_name} (x UInt64) ENGINE = {engine}")
+    node1.query(f"CREATE TABLE {table_name} {definition}")
     try:
-        if "auto" in table_name:
+        if remove_format:
             # The detected format is stored since 24.12: remove it, as older versions wrote the definition.
             assert "'CSV')" in node1.query(f"SHOW CREATE TABLE {table_name} FORMAT TSVRaw")
             metadata_path = node1.query(f"SELECT metadata_path FROM system.tables WHERE name = '{table_name}'").strip()

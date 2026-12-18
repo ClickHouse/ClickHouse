@@ -242,11 +242,12 @@ StorageObjectStorage::StorageObjectStorage(
 
     /// Detecting the format needs a request, so a stored definition with a header forbidden now loads with the format
     /// unresolved, and its reads and writes fail with the header error.
-    if (configuration->is_replayed_definition && configuration->format == "auto" && !columns_in_table_or_function_definition.empty())
+    if ((configuration->is_replayed_definition || configuration->arguments_from_stored_definition) && configuration->format == "auto"
+        && !columns_in_table_or_function_definition.empty())
     {
         try
         {
-            configuration->checkHeaders(context);
+            configuration->checkHeaders(context, *object_storage);
         }
         catch (const Exception &)
         {
@@ -691,7 +692,7 @@ void StorageObjectStorage::resolveHivePartitioningSamplePathIfDeferred(const Con
 
 void StorageObjectStorage::checkHeadersAndFormat(const ContextPtr & context) const
 {
-    configuration->checkHeaders(context);
+    configuration->checkHeaders(context, *object_storage);
 
     if (format_unresolved)
         throw Exception(

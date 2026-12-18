@@ -173,3 +173,48 @@ def test_gcp_auth_stored_table_with_forbidden_authorization(started_cluster):
         assert node.query("SELECT * FROM s3_table_forbidden_authorization") == "OK\n"
     finally:
         node.query("DROP TABLE IF EXISTS s3_table_forbidden_authorization")
+
+
+def test_gcp_auth_stored_table_with_forbidden_authorization_and_format_auto(started_cluster):
+    # Detecting the format would send the `Authorization` of `gcp_oauth`, so the table loads with the format unresolved.
+    node = started_cluster.instances["node"]
+    resolver_id = started_cluster.get_container_id("resolver")
+    forbid_config = "/etc/clickhouse-server/config.d/forbid_authorization.xml"
+
+    def reset_num_requests():
+        for port in [80, 22234]:
+            started_cluster.exec_in_container(resolver_id, ["curl", "-s", f"http://localhost:{port}/reset"], nothrow=True)
+
+    def get_num_requests():
+        return int(started_cluster.exec_in_container(resolver_id, ["curl", "-s", "http://localhost/counter"], nothrow=True))
+
+    node.query("DROP TABLE IF EXISTS s3_table_format_auto")
+    node.query("DROP NAMED COLLECTION IF EXISTS gcs_conn_format_auto")
+    node.query(
+        "CREATE NAMED COLLECTION gcs_conn_format_auto AS url = 'http://resolver:22234/test/', http_client = 'gcp_oauth', "
+        "service_account = 'my-account', metadata_service = 'resolver', format = 'LineAsString'"
+    )
+    try:
+        node.query("CREATE TABLE s3_table_format_auto (line String) ENGINE = S3(gcs_conn_format_auto, filename = 'test.txt')")
+        node.query("ALTER NAMED COLLECTION gcs_conn_format_auto SET format = 'auto'")
+        node.query("DETACH TABLE s3_table_format_auto")
+
+        node.replace_config(
+            forbid_config,
+            "<clickhouse><http_forbid_headers><header>Authorization</header></http_forbid_headers></clickhouse>",
+        )
+        node.query("SYSTEM RELOAD CONFIG")
+        try:
+            node.query("SYSTEM DROP SCHEMA CACHE FOR S3")
+            reset_num_requests()
+            node.query("ATTACH TABLE s3_table_format_auto")
+            for query in ["SELECT * FROM s3_table_format_auto", "INSERT INTO s3_table_format_auto VALUES ('x')"]:
+                error = node.query_and_get_error(query)
+                assert 'HTTP header "Authorization" is forbidden' in error, error
+            assert get_num_requests() == 0
+        finally:
+            node.exec_in_container(["rm", "-f", forbid_config])
+            node.query("SYSTEM RELOAD CONFIG")
+    finally:
+        node.query("DROP TABLE IF EXISTS s3_table_format_auto")
+        node.query("DROP NAMED COLLECTION IF EXISTS gcs_conn_format_auto")
