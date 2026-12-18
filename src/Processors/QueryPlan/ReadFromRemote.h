@@ -64,6 +64,10 @@ public:
 
     const ClusterProxy::SelectStreamFactory::Shards & getShards() const { return shards; }
 
+    /// The shards read an unbounded STREAM (subscribed for updates): the stream of this step may never end.
+    void setUnboundedStream() { unbounded_stream = true; }
+    bool isUnboundedStream() const { return unbounded_stream; }
+
 private:
     ClusterProxy::SelectStreamFactory::Shards shards;
     QueryProcessingStage::Enum stage;
@@ -83,6 +87,7 @@ private:
     UnavailableShardTrackerPtr unavailable_shard_tracker;
     std::optional<GetPriorityForLoadBalancing> priority_func_factory;
     bool allow_reading_shard_from_several_replicas = false;
+    bool unbounded_stream = false;
 
     /// An EXPLAIN runs extra executors of its own, whose skips are not the query's: it passes no tracker.
     Pipes addPipes(

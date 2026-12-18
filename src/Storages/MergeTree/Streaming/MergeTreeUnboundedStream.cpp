@@ -3,6 +3,7 @@
 #include <Storages/MergeTree/Streaming/ReadRound/Plan/ReadRoundContext.h>
 #include <Storages/MergeTree/Streaming/ReadRound/Plan/StampPartitionCursors.h>
 #include <Storages/MergeTree/Streaming/ReadRound/Plan/AlignStreams.h>
+#include <Storages/MergeTree/Streaming/Cursors/CursorUtils.h>
 
 #include <Storages/MergeTree/MergeTreeData.h>
 
@@ -83,6 +84,9 @@ MergeTreeUnboundedStream::MergeTreeUnboundedStream(
     , read_budget(reading_context.context, query_info_.storage_limits)
     , read_manager(reading_context, read_budget)
 {
+    /// The cursor reported by a bounded read for an incremental refresh records the table it belongs to.
+    if (stream_settings.cursor && stream_settings.cursor->hasValue(STREAMING_CURSOR_TABLE_ID_KEY))
+        checkStreamingCursorTableID(stream_settings.cursor, getStreamingCursorTableID(storage_), storage_.getStorageID());
 }
 
 IProcessor::Status MergeTreeUnboundedStream::handleRunningPipeline()

@@ -3,6 +3,7 @@
 
 #include <Planner/PlannerContext.h>
 #include <Planner/PlannerExpressionAnalysis.h>
+#include <Planner/PlannerQueryProcessingInfo.h>
 #include <Planner/QueryAnalysisResult.h>
 
 #include <Analyzer/QueryNode.h>
@@ -11,8 +12,21 @@
 
 #include <Interpreters/SelectQueryOptions.h>
 
+#include <Common/Exception.h>
+
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int LOGICAL_ERROR;
+}
+
+bool isStreamingPlanStage(const PlannerQueryProcessingInfo & query_processing_info)
+{
+    return query_processing_info.getFromStage() == QueryProcessingStage::FetchColumns
+        && query_processing_info.getToStage() == QueryProcessingStage::Complete;
+}
 
 void buildStreamingPlan(
     QueryPlan & query_plan,
@@ -25,7 +39,11 @@ void buildStreamingPlan(
     const QueryAnalysisResult & query_analysis_result,
     const OrderedMaterializedCTEs & materialized_ctes)
 {
-    validateStreamingQueryNode(query_tree, query_processing_info);
+    validateStreamingQueryNode(query_tree);
+    if (!isStreamingPlanStage(query_processing_info))
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "A streaming plan is built only from FetchColumns to Complete, got from {} to {}",
+            QueryProcessingStage::toString(query_processing_info.getFromStage()),
+            QueryProcessingStage::toString(query_processing_info.getToStage()));
 
     const auto & query_node = query_tree->as<QueryNode &>();
     auto & projection = expression_analysis_result.getProjection();

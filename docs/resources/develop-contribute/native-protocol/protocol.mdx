@@ -193,6 +193,7 @@ When a feature is active, its fields **must** be present on the wire. The protoc
 | GROUP_CONCAT_EMPTY_STRING | 54501 | Block (Column) | Unlimited `groupConcat` with a non-empty delimiter uses state version `1`. The length prefix distinguishes no rows (`00`) from one empty string (`80 00`), without a trailing field. |
 | QUERY_PLAN_SERIALIZATION_RANGE | 54502 | ServerHello, Addendum | Both sides send the whole range of the query-plan serialization versions that they can write and read, and the set of the plan formats. ServerHello appends `VarUInt query_plan_serialization_min_version` and `VarUInt query_plan_serialization_formats` at its tail, after `cluster_function_protocol_version` (the maximum version is field 13). Addendum appends `VarUInt query_plan_serialization_min_version`, `VarUInt query_plan_serialization_max_version` and `VarUInt query_plan_serialization_formats` after `parallel_replicas_protocol_version`. The formats are a bitmap: bit N is the plan format with the identifier N, and only bit `0` (`Binary`) is defined. The writer of a plan chooses the highest version in both ranges and a format in both sets, or fails with `NOT_IMPLEMENTED` (code `48`) if there is none. Below this revision a peer sends only its maximum version (the server) or nothing (the client): its minimum version counts as the minimum of the writer, and its formats as `Binary` only. External clients send their range and formats too; a client that never sends a `QueryPlan` packet can send `0`, `0`, `0`. |
 | INTERSERVER_SECRET_V3 | 54503 | ClientHello, Query | Since version 27.1. Each field of the inter-server `auth_hash` is prefixed with its size in decimal and `:`, and `current_roles` is always a field (empty when the list is absent). The `salt` of the initiator starts with `hash_v3:`. A server rejects that salt from a client that declares a lower version, so the versions cannot be lowered on the way to fall back to the previous digest. Below this version both sides compute the previous digest. See [Inter-server authentication](#inter-server-authentication). |
+| STREAMING_CURSOR | 54504 | StreamingCursor | For a secondary query with the setting `report_streaming_cursor = 1` (set by the initiator of an incremental refresh of a refreshable materialized view from a `Distributed` table), the server sends one [`StreamingCursor`](#streamingcursor) packet (type 19) before `EndOfStream`. The server refuses such a query from a client below this version. External clients send initial queries and see no change. |
 
 ## Packet envelope {#packet-envelope}
 
@@ -874,6 +875,14 @@ Server → Client, gated by `TIMEZONE_UPDATES` (v54464). Sent in exactly one pla
 
 The packet arrives once, immediately after the input-schema block and before the client starts sending row blocks. A decoder that ignores `TimezoneUpdate` MUST still consume the trailing `String` to keep the wire aligned.
 
+### StreamingCursor (packet type 19) {#streamingcursor}
+
+Server → Client (inter-server), gated by `STREAMING_CURSOR` (v54504). Sent once, right before `EndOfStream`, for a secondary query with the setting `report_streaming_cursor = 1`: the cursor that the bounded streaming read (`SELECT ... STREAM BOUNDED`) of the shard advanced to. The initiator keeps it under the shard number for the next incremental refresh. If the initiator asked for it and gets `EndOfStream` without it, the query fails.
+
+| # | Field  | Type  | Role         | Description |
+|---|--------|-------|--------------|-------------|
+| 1 | cursor | Field | inter-server | A `Map` from the dotted path of a leaf of the cursor tree (`String`) to its value (`Int64`), in the binary encoding of `Field` (`writeFieldBinary`), the same form in which a refreshable materialized view stores the cursor in Keeper. An empty map when the read reported nothing. |
+
 ### SSH challenge-response authentication (packet types 11, 12, 18) {#ssh-authentication}
 
 Gated by `SSH_AUTHENTICATION` (v54466), and opt-in only. A connection enters the SSH flow when ClientHello sends `user = " SSH KEY AUTHENTICATION " + <real_user>` (with the leading and trailing spaces) and `password = ""`. The server reads the prefix, strips it to recover the real user, and switches to challenge-response.
@@ -1029,6 +1038,7 @@ Below version `8` the announcement is fire-and-forget regardless of mode, and th
 | 16   | MergeTreeReadTaskRequest       | not specified       | Parallel read task assignment |
 | 17   | TimezoneUpdate                 | [TimezoneUpdate](#timezoneupdate) | Server timezone update |
 | 18   | SSHChallenge                   | [SSH auth](#ssh-authentication) | SSH auth challenge |
+| 19   | StreamingCursor                | [StreamingCursor](#streamingcursor) | The cursor of a bounded streaming read of a secondary query |
 
 ### QueryPlan {#queryplan}
 

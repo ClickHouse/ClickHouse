@@ -157,6 +157,33 @@ TEST(ParserStreamSettings, FormatRoundTripPreservesCursor)
     ASSERT_EQ(cursorTreeToMap(stream_ast->cursor).size(), 1u);
 }
 
+TEST(ParserStreamSettings, CursorWithNegativeValueRoundTrips)
+{
+    /// A cursor of a `MergeTree` table has e.g. `block_offset` -1 for a block with no row read yet, and the query for a
+    /// shard of a `Distributed` table formats the cursor of the shard into its text, so it must be parsed back.
+    auto ast = parse("SELECT * FROM t STREAM CURSOR {'all': {'block_number': 10, 'block_offset': -1}}");
+    auto ast2 = parse(format(ast));
+    const auto * table_expr = extractTableExpression(ast2);
+    ASSERT_NE(table_expr, nullptr);
+    ASSERT_NE(table_expr->stream_settings, nullptr);
+
+    const auto * stream_ast = table_expr->stream_settings->as<ASTStreamSettings>();
+    ASSERT_TRUE(stream_ast->cursor);
+    const auto map = cursorTreeToMap(stream_ast->cursor);
+    ASSERT_EQ(map.size(), 2u);
+    bool found_negative = false;
+    for (const auto & entry : map)
+    {
+        const auto & tuple = entry.safeGet<Tuple>();
+        if (tuple.at(0).safeGet<String>() == "all.block_offset")
+        {
+            EXPECT_EQ(tuple.at(1).safeGet<Int64>(), -1);
+            found_negative = true;
+        }
+    }
+    EXPECT_TRUE(found_negative);
+}
+
 TEST(ParserStreamSettings, StreamAfterSampleIsAccepted)
 {
     /// STREAM must parse after the other table-expression modifiers.
@@ -186,7 +213,8 @@ TEST(ParserStreamSettings, CursorRejectsMalformedInput)
         "SELECT * FROM t STREAM CURSOR {'a': 1,}",                  /// trailing comma
         "SELECT * FROM t STREAM CURSOR {'a': 'b'}",                 /// non-integer leaf
         "SELECT * FROM t STREAM CURSOR {'a': 1.5}",                 /// float leaf
-        "SELECT * FROM t STREAM CURSOR {'a': -1}",                  /// signed integer
+        "SELECT * FROM t STREAM CURSOR {'a': -'b'}",                /// minus before a non-integer
+        "SELECT * FROM t STREAM CURSOR {'a': -9223372036854775809}", /// negative value out of the range of Int64
         "SELECT * FROM t STREAM CURSOR {123: 1}",                   /// non-string key
         "SELECT * FROM t STREAM CURSOR {'a': {'b' 1}}",             /// malformed nested object
     };

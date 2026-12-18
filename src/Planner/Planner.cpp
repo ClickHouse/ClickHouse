@@ -112,6 +112,7 @@
 #include <Planner/PlannerWindowFunctions.h>
 #include <Planner/QueryAnalysisResult.h>
 #include <Planner/Streaming/PlannerStreamingQuery.h>
+#include <Planner/Streaming/validateStreamingQueryNode.h>
 #include <Planner/Utils.h>
 #include <base/types.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -1254,7 +1255,11 @@ void Planner::buildPlanForQueryNode()
         query_processing_info,
         join_tree_query_plan.source_constants);
 
-    if (hasUnboundedStream(query_plan))
+    const bool has_unbounded_stream = hasUnboundedStream(query_plan);
+    if (has_unbounded_stream)
+        validateStreamingQueryNode(query_tree);
+
+    if (has_unbounded_stream && isStreamingPlanStage(query_processing_info))
     {
         buildStreamingPlan(
             query_plan,

@@ -5,9 +5,7 @@
 namespace DB
 {
 
-class PlannerQueryProcessingInfo;
-
-/// Throws if the query cannot run over an unbounded stream.
-void validateStreamingQueryNode(const QueryTreeNodePtr & query_tree, const PlannerQueryProcessingInfo & query_processing_info);
+/// Rejects the constructs that are not supported over an unbounded STREAM (they would wait for its end).
+void validateStreamingQueryNode(const QueryTreeNodePtr & query_tree);
 
 }

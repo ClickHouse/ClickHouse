@@ -1,0 +1,60 @@
+--- prefer_localhost_replica = 0
+one shard, LIMIT
+1
+2
+one shard, no LIMIT, WHERE
+2
+two shards, LIMIT
+1
+1
+2
+2
+two shards, DISTINCT
+1
+2
+two shards, LIMIT BY
+1
+2
+UNION ALL is not narrowed
+1
+1
+2
+2
+DISTINCT does not spill
+1
+2
+LIMIT BY does not spill
+1
+2
+ORDER BY is rejected
+ILLEGAL_STREAM
+--- prefer_localhost_replica = 1
+one shard, LIMIT
+1
+2
+one shard, no LIMIT, WHERE
+2
+two shards, LIMIT
+1
+1
+2
+2
+two shards, DISTINCT
+1
+2
+two shards, LIMIT BY
+1
+2
+UNION ALL is not narrowed
+1
+1
+2
+2
+DISTINCT does not spill
+1
+2
+LIMIT BY does not spill
+1
+2
+ORDER BY is rejected
+ILLEGAL_STREAM

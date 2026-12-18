@@ -42,6 +42,9 @@
 #include <Interpreters/Context.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTInsertQuery.h>
+#include <Parsers/ASTStreamSettings.h>
+#include <Interpreters/StreamingCursor.h>
+#include <Storages/StorageMaterializedView.h>
 #include <Server/TCPServer.h>
 #include <Storages/ObjectStorage/StorageObjectStorageCluster.h>
 #include <Storages/StorageReplicatedMergeTree.h>
@@ -91,6 +94,7 @@
 #include <Interpreters/ClientInfo.h>
 
 #include <Server/TCPHandler.h>
+#include <Core/Streaming/CursorTree.h>
 #include <Server/ConnectionRegistry.h>
 
 #include <Common/config_version.h>
@@ -108,6 +112,8 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool report_streaming_cursor;
+    extern const SettingsBool streaming_cursor_requires_replica_independent_table;
     extern const SettingsBool allow_experimental_codecs_in_received_data;
     extern const SettingsBool async_insert;
     extern const SettingsUInt64 async_insert_max_data_size;
@@ -278,6 +284,27 @@ Block convertColumnsToBLOBs(
         res.insert(std::move(column));
     }
     return res;
+}
+
+void collectStreamSettings(const IAST & ast, std::vector<const ASTStreamSettings *> & result)
+{
+    if (const auto * stream_settings = ast.as<ASTStreamSettings>())
+        result.push_back(stream_settings);
+    for (const auto & child : ast.children)
+        collectStreamSettings(*child, result);
+}
+
+void seedStreamingCursorFromQuery(const ASTPtr & query, StreamingCursor & cursor)
+{
+    /// The query of an incremental refresh has exactly one streaming read.
+    std::vector<const ASTStreamSettings *> stream_settings;
+    if (query)
+        collectStreamSettings(*query, stream_settings);
+    if (stream_settings.size() != 1)
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "The query that reports the cursor of a streaming read must have exactly one STREAM read, but it has {}",
+            stream_settings.size());
+    cursor.seed(stream_settings.front()->cursor);
 }
 
 /// For a query that fails with the exception being handled, `cancel` rethrows the exception of the cancelled execution.
@@ -994,8 +1021,49 @@ void TCPHandler::runImpl()
             connection_handle.setActive(query_state->query_context->getCurrentQueryId());
             SCOPE_EXIT(connection_handle.setIdle());
 
+            /// The initiator of an incremental refresh from a `Distributed` table needs the cursor that the bounded streaming
+            /// read of this shard advances to, see `report_streaming_cursor`.
+            query_state->report_streaming_cursor = query_kind == ClientInfo::QueryKind::SECONDARY_QUERY
+                && query_state->query_context->getSettingsRef()[Setting::report_streaming_cursor];
+            if (query_state->report_streaming_cursor)
+            {
+                if (client_tcp_protocol_version < DBMS_MIN_PROTOCOL_VERSION_WITH_STREAMING_CURSOR)
+                    throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                        "The initiator of the query does not support receiving the cursor of a streaming read (protocol version {})",
+                        client_tcp_protocol_version);
+                /// The settings of the user of this shard (e.g. of its profile) apply here, and the initiator does not see them.
+                checkSettingsOfIncrementalRefresh(query_state->query_context->getSettingsRef());
+                auto cursor = std::make_shared<StreamingCursor>();
+                cursor->tree = std::make_shared<CursorTreeNode>();
+                query_state->query_context->setStreamingCursor(std::move(cursor));
+            }
+
+            /// The initiator requires the cursor not to depend on the replica when the shard has several replicas.
+            const bool requires_replica_independent_table = query_state->report_streaming_cursor
+                && query_state->query_context->getSettingsRef()[Setting::streaming_cursor_requires_replica_independent_table];
+
             /// Processing Query
             std::tie(query_state->parsed_query, query_state->io) = executeQuery(query_state->query, query_state->query_context, QueryFlags{}, query_state->stage);
+
+            /// The `SETTINGS` of the query itself are applied by `executeQuery`. The reporting of the cursor needs its
+            /// holder and the checks above, so it can be neither enabled nor disabled by them.
+            if (query_kind == ClientInfo::QueryKind::SECONDARY_QUERY
+                && query_state->query_context->getSettingsRef()[Setting::report_streaming_cursor] != query_state->report_streaming_cursor)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "The setting `report_streaming_cursor` is internal and cannot be changed by the `SETTINGS` of a query");
+
+            /// Neither can they lift the requirement of the initiator that the cursor of this shard does not depend on
+            /// the replica: the next refresh could apply it to the table on another replica, skipping or duplicating rows.
+            if (requires_replica_independent_table
+                && !query_state->query_context->getSettingsRef()[Setting::streaming_cursor_requires_replica_independent_table])
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "The setting `streaming_cursor_requires_replica_independent_table` is internal and cannot be disabled by "
+                    "the `SETTINGS` of a query");
+
+            /// The holder of the cursor starts from the cursor that the read of this shard resumes from, as the holder of
+            /// the refresh does on the initiator (see `StreamingCursor::seed`). The query is not executed yet.
+            if (query_state->report_streaming_cursor)
+                seedStreamingCursorFromQuery(query_state->parsed_query, *query_state->query_context->getStreamingCursor());
 
             after_check_cancelled.restart();
             after_send_progress.restart();
@@ -1073,6 +1141,7 @@ void TCPHandler::runImpl()
             {
                 std::lock_guard lock(*callback_mutex);
                 sendLogs(*query_state);
+                sendStreamingCursor(*query_state);
                 sendEndOfStream(*query_state);
 
                 /// A detached query or an early-finished `input` (for example at `LIMIT`) leaves client `Data` packets unread.
@@ -2129,6 +2198,24 @@ void TCPHandler::sendInsertProfileEvents(QueryState & state, bool final_report)
 }
 
 
+void TCPHandler::sendStreamingCursor(QueryState & state)
+{
+    if (!state.report_streaming_cursor)
+        return;
+
+    auto cursor = state.query_context->getStreamingCursor();
+    chassert(cursor);
+    CursorTreeNodePtr tree;
+    {
+        std::lock_guard lock(cursor->mutex);
+        tree = cursor->tree;
+    }
+
+    writeVarUInt(Protocol::Server::StreamingCursor, *out);
+    writeFieldBinary(Field(cursorTreeToMap(tree)), *out);
+    out->finishChunk();
+}
+
 void TCPHandler::sendTimezone(QueryState & state)
 {
     if (client_tcp_protocol_version < DBMS_MIN_PROTOCOL_VERSION_WITH_TIMEZONE_UPDATES)
@@ -3049,6 +3136,18 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
     if (query_kind == ClientInfo::QueryKind::SECONDARY_QUERY
         && explicitGroupByOverflowModeIsLost(passed_settings, state->query_context->getSettingsRef()))
         state->query_context->setSetting("group_by_overflow_mode", passed_settings.get("group_by_overflow_mode"));
+
+    /// The clamp above may also disable the requirement of the initiator of an incremental refresh that the cursor of
+    /// this shard does not depend on the replica (e.g. a constraint of the user of this shard fixes it to false). The
+    /// check in `runImpl` compares with the value after the clamp, so it would not notice this, and the next refresh
+    /// could apply the cursor to the table on another replica, skipping or duplicating rows. Reject the query instead.
+    if (query_kind == ClientInfo::QueryKind::SECONDARY_QUERY
+        && passed_settings[Setting::report_streaming_cursor]
+        && passed_settings[Setting::streaming_cursor_requires_replica_independent_table]
+        && !state->query_context->getSettingsRef()[Setting::streaming_cursor_requires_replica_independent_table])
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "The setting `streaming_cursor_requires_replica_independent_table` that the initiator of the query requires "
+            "is disabled by the settings constraints of the user on this server");
 
     /// Sets the default database if it wasn't set earlier for the session context. This runs after
     /// the passed settings are applied, so the database explicitly carried by the query packet wins

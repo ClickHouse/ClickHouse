@@ -45,6 +45,7 @@
 #include <Parsers/stripQuerySettings.h>
 #include <Planner/findQueryForParallelReplicas.h>
 #include <Processors/Sinks/EmptySink.h>
+#include <Processors/Transforms/WaitForStreamingCursorTransform.h>
 #include <Processors/Transforms/CountingTransform.h>
 #include <Processors/Transforms/ExpressionTransform.h>
 #include <Processors/Transforms/DeduplicationTokenTransforms.h>
@@ -730,6 +731,18 @@ QueryPipeline InterpreterInsertQuery::addInsertToSelectPipeline(
 
     /// Reached only when the async route was never eligible: build the ordinary synchronous
     /// `INSERT ... SELECT` tail directly on the `SELECT` pipeline.
+
+    /// An incremental refresh: the target gets its input finished only after every read of the query reported its cursor.
+    /// Added on every platform: where the executor cannot wait asynchronously, the transform throws instead of letting the
+    /// target commit a cursor that misses late reports.
+    if (auto streaming_cursor = context->getStreamingCursor())
+    {
+        pipeline.addSimpleTransform([&](const SharedHeader & in_header) -> ProcessorPtr
+        {
+            return std::make_shared<WaitForStreamingCursorTransform>(in_header, streaming_cursor);
+        });
+    }
+
     pipeline.addSimpleTransform([&](const SharedHeader & in_header) -> ProcessorPtr
     {
         auto counting = std::make_shared<CountingTransform>(in_header, context->getQuota(), context->getNormalizedQueryHash());
