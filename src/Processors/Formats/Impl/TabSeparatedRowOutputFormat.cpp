@@ -37,6 +37,9 @@ void TabSeparatedRowOutputFormat::writeLine(std::span<const String> values)
 
 void TabSeparatedRowOutputFormat::writePrefix()
 {
+    if (!with_names && !with_types)
+        return;
+
     const auto & header = getPort(PortKind::Main).getHeader();
 
     if (with_names)
