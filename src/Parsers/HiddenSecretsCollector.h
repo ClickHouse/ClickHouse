@@ -28,7 +28,8 @@ public:
 
 private:
     void addValue(std::string_view value);
-    void addString(const String & value);
+    void addEscaped(const String & value, String (*quote)(std::string_view));
+    void addScalar(const Field & scalar);
     void addMembers(const Field & composite);
 
     Strings values;

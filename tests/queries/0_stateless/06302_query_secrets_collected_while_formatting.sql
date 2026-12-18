@@ -18,6 +18,11 @@ SELECT encrypt('aes-128-ecb', 'abc\'def', '0123456789abcdef'), throwIf(1, concat
 CREATE DICTIONARY dictionary_password_06302 (id UInt64, value UInt64) PRIMARY KEY id
 SOURCE(CLICKHOUSE(HOST 'localhost' PORT 'K06302\tDICT_05' DB 'default' TABLE 'test' PASSWORD 'K06302\tDICT_05'))
 LAYOUT(FLAT()) LIFETIME(0); -- { serverError POCO_EXCEPTION }
+-- A hidden value of a type that the query text writes quoted.
+SET param_key_06302 = '123456789012345678906';
+SELECT encrypt('aes-128-ecb', toString({key_06302:UInt128}), '0123456789abcdef'), throwIf(1, concat('echo 1234567890', '12345678906')); -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
+-- A hidden identifier with a tab, which the message shows quoted.
+SELECT encrypt('aes-128-ecb', `K06302\tIDENT_07`, '0123456789abcdef'); -- { serverError UNKNOWN_IDENTIFIER }
 
 SYSTEM FLUSH LOGS query_log;
 
@@ -31,3 +36,8 @@ SELECT 'dictionary', extract(exception, 'Not a valid unsigned integer: \'([^\']*
 FROM system.query_log
 WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type != 'QueryStart' AND exception != ''
     AND query_id = initial_query_id AND startsWith(query, 'CREATE DICTIONARY');
+
+SELECT 'identifier', position(exception, 'IDENT_07') = 0, position(exception, '[HIDDEN]') > 0
+FROM system.query_log
+WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type != 'QueryStart' AND exception != ''
+    AND query_id = initial_query_id AND exception_code = 47;
