@@ -2,6 +2,9 @@
 -- EXPLAIN output may differ
 SET explain_query_plan_default = 'legacy';
 
+-- Keep the first occurrence of each line in the order printed by `EXPLAIN`.
+SET query_plan_convert_distinct_to_aggregation = 0;
+
 -- { echo }
 
 DROP TABLE IF EXISTS test;

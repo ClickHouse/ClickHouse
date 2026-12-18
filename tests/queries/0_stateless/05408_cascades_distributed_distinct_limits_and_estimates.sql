@@ -5,6 +5,7 @@ SET enable_analyzer = 1;
 SET enable_parallel_replicas = 0;
 SET make_distributed_plan = 1;
 SET enable_cascades_optimizer = 1;
+SET query_plan_convert_distinct_to_aggregation = 0;
 SET distributed_plan_execute_locally = 1;
 SET param__internal_cascades_cluster_node_count = 8;
 SET param__internal_cascades_cost_config = '{"sequential_weight":32,"network_weight":1,"exchange_fixed_overhead":1000,"work_weight":1,"row_cost":1,"hash_table_build_factor":2,"filter_column_read_weight":0,"task_start_overhead":0}';

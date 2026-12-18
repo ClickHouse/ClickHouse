@@ -17,6 +17,7 @@ INSERT INTO t_filter_dim SELECT number FROM numbers(1000);
 SET explain_query_plan_default = 'legacy';
 SET make_distributed_plan = 1;
 SET enable_cascades_optimizer = 1;
+SET query_plan_convert_distinct_to_aggregation = 0;
 SET distributed_plan_execute_locally = 1;
 SET enable_parallel_replicas = 0;
 SET max_rows_to_group_by = 0;

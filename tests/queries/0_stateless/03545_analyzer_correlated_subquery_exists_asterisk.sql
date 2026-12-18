@@ -1,4 +1,5 @@
 SET explain_query_plan_default = 'legacy';
+SET query_plan_convert_distinct_to_aggregation = 0;
 SET query_plan_optimize_join_order_randomize = 0; -- Pinned because the test asserts on join plan/order
 SET allow_correlated_subqueries = 1;
 SET enable_parallel_replicas = 0;
