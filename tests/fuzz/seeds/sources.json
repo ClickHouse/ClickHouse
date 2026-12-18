@@ -20,6 +20,7 @@
             "name": "repository-iceberg",
             "type": "repository",
             "license": "Apache-2.0 (ClickHouse test data)",
+            "notices": ["tests/queries/0_stateless/data_iceberg/doris/NOTICE.txt", "tests/queries/0_stateless/data_iceberg/dremio/NOTICE", "tests/queries/0_stateless/data_iceberg/impala/NOTICE.txt", "tests/queries/0_stateless/data_iceberg/tileverse/NOTICE"],
             "rules": [
                 {"glob": ["tests/queries/**/metadata/*.metadata.json"], "exclude": ["*.gz.metadata.json", "tests/queries/0_stateless/data_iceberg/duckdb/*"], "target": "iceberg_metadata_fuzzer", "adapter": "raw", "max_size": 131072},
                 {"glob": ["tests/queries/**/metadata/*.avro"], "exclude": ["tests/queries/0_stateless/data_iceberg/duckdb/*"], "target": "iceberg_manifest_fuzzer", "adapter": "iceberg_manifest", "max_input": 65536}

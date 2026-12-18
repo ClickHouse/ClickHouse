@@ -10,8 +10,9 @@ layout the target expects (for example, the structure line in front of the data 
 
 The output is one zip per target and source, `<out>/<target>/<source>-<YYYY-MM-DD>.zip`,
 with the inputs named by their SHA-1 (as libFuzzer names corpus units) and a `SOURCE.txt`
-with the provenance: URL, revision or SHA-256, license, rules, and the ClickHouse version
-that was used. The zips are reproducible: the same sources and binary give the same bytes.
+with the provenance: URL, revision or SHA-256, license, the text of the `NOTICE` files named
+by `notices`, rules, and the ClickHouse version that was used. The zips are reproducible:
+the same sources and binary give the same bytes.
 
 The seed sets are kept in S3 next to the live corpus, immutable, one zip per source:
 
@@ -643,6 +644,10 @@ def build_source(source: dict, cache: Path, clickhouse, repository: Path) -> tup
         provenance.append(f"generator: {source['generator']} in tests/fuzz/seeds/make_seeds.py")
     else:
         raise RuntimeError(f"Unknown source type {kind}")
+    for notice in source.get("notices", []):
+        text = (repository / notice).read_text()
+        provenance.append(f"notice: {notice}")
+        provenance += [f"    {line}".rstrip() for line in text.rstrip().splitlines()]
 
     if kind == "generated":
         generator = source["generator"]

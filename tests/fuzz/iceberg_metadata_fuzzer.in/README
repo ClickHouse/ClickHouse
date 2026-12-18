@@ -30,5 +30,49 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-The other tables written by other projects are under the Apache License 2.0; the README and NOTICE files of their
-directories under `tests/queries/0_stateless/` apply to the copies here.
+The other tables written by other projects are under the Apache License 2.0 (see the README of their directory under
+`tests/queries/0_stateless/`). `nation`, `iceberg_v3_spark_variant` and `v3_geometry` come from directories with a
+`NOTICE` file, reproduced here.
+
+`data_iceberg/dremio/NOTICE` (`nation`):
+
+```
+Dremio
+Copyright 2015-2017 Dremio Corporation
+
+This product includes software developed at
+The Apache Software Foundation (http://www.apache.org/)
+```
+
+`data_iceberg/impala/NOTICE.txt` (`iceberg_v3_spark_variant`):
+
+```
+Apache Impala
+Copyright 2024 The Apache Software Foundation
+
+This product includes software developed at
+The Apache Software Foundation (http://www.apache.org/).
+
+Portions of this software were developed at
+Cloudera, Inc (http://www.cloudera.com/).
+
+This product includes software developed by the OpenSSL
+Project for use in the OpenSSL Toolkit (http://www.openssl.org/)
+
+This product includes cryptographic software written by Eric Young
+(eay@cryptsoft.com).  This product includes software written by Tim
+Hudson (tjh@cryptsoft.com).
+
+This product includes software developed by the University of Chicago,
+as Operator of Argonne National Laboratory.
+Copyright (C) 1999 University of Chicago. All rights reserved.
+```
+
+`data_iceberg/tileverse/NOTICE` (`v3_geometry`):
+
+```
+Parquetry
+Copyright 2026 Multiversio LLC.
+
+This project is licensed under the Apache License, Version 2.0.
+```
