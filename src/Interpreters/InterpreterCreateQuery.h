@@ -153,6 +153,7 @@ private:
         ConstraintsDescription constraints;
         ProjectionsDescription projections;
         bool columns_inferred_from_select_query = false;
+        bool columns_copied_from_as_table = false;
     };
 
     BlockIO createDatabase(ASTCreateQuery & create);
@@ -170,7 +171,7 @@ private:
     void validateMaterializedViewColumnsAndEngine(const ASTCreateQuery & create, const TableProperties & properties);
     void setEngine(ASTCreateQuery & create) const;
     /// Replaces `AS f(...)` of a new table definition with the `ENGINE` that `ITableFunction::getTableEngineDefinition` gives, if any.
-    void rewriteTableFunctionToTableEngine(ASTCreateQuery & create, LoadingStrictnessLevel mode) const;
+    void rewriteTableFunctionToTableEngine(ASTCreateQuery & create, TableProperties & properties, LoadingStrictnessLevel mode) const;
     [[nodiscard]] AccessRightsElements getRequiredAccess() const;
 
     /// The part of `getRequiredAccess` for engine settings (`getExportAccess`, `getCreateAccess`), checked again once

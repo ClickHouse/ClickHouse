@@ -5,6 +5,8 @@ t_codec	Merge	CREATE TABLE db.t_codec (`p` Tuple(a UInt8)) ENGINE = Merge(\'db\'
 t_cols	Merge	CREATE TABLE db.t_cols (`x` UInt8, `y` String) ENGINE = Merge(\'db\', \'^src_\')	
 t_comment	Merge	CREATE TABLE db.t_comment (`x` UInt8) ENGINE = Merge(\'db\', \'^src_\') COMMENT \'c\'	c
 t_copy	Merge	CREATE TABLE db.t_copy (`x` UInt8) ENGINE = Merge(\'db\', \'^src_\')	
+t_copy_codec	Merge	CREATE TABLE db.t_copy_codec (`p` Tuple(a UInt8)) ENGINE = Merge(\'db\', \'^codec_src$\')	
+t_copy_ttl	Merge	CREATE TABLE db.t_copy_ttl (`d` Date, `x` UInt8) ENGINE = Merge(\'db\', \'^ttl_src$\')	
 t_empty	Merge	CREATE TABLE db.t_empty (`x` UInt8) ENGINE = Merge(\'db\', \'^src_\')	
 t_one	Merge	CREATE TABLE db.t_one (`x` UInt8) ENGINE = Merge(\'db\', \'^src_\')	
 t_re	Merge	CREATE TABLE db.t_re (`x` UInt8) ENGINE = Merge(REGEXP(\'db\'), \'^src_\')	
@@ -22,6 +24,7 @@ t_cluster	2
 t_ttl	0
 t_codec	0
 t_old	2
+m	['m_nonempty']
 t_two	1
 t_one	2
 t_re	2

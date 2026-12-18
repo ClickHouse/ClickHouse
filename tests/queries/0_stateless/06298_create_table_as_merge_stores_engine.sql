@@ -40,6 +40,14 @@ SET enable_subcolumn_codecs = 1;
 CREATE TABLE codec_src (p Tuple(a UInt8), CODEC p.a (ZSTD)) ENGINE = MergeTree ORDER BY tuple();
 CREATE TABLE t_codec AS merge(currentDatabase(), '^codec_src$');
 
+-- A copy `AS` an old `AS merge(...)` table drops the column `TTL` and subcolumn codecs it copies.
+ATTACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t_old_ttl (d Date, x UInt8 TTL d + INTERVAL 1 DAY) AS merge(currentDatabase(), '^ttl_src$');
+ATTACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t_old_codec (p Tuple(a UInt8), CODEC p.a (ZSTD)) AS merge(currentDatabase(), '^codec_src$');
+USE {CLICKHOUSE_DATABASE_1:Identifier};
+CREATE TABLE {CLICKHOUSE_DATABASE:Identifier}.t_copy_ttl AS t_old_ttl;
+CREATE TABLE {CLICKHOUSE_DATABASE:Identifier}.t_copy_codec AS t_old_codec;
+USE {CLICKHOUSE_DATABASE:Identifier};
+
 SELECT name, engine, replaceAll(create_table_query, currentDatabase(), 'db'), comment
 FROM system.tables WHERE database = currentDatabase() AND name LIKE 't\_%' ORDER BY name;
 
@@ -57,6 +65,14 @@ SELECT 't_cluster', count() FROM t_cluster;
 SELECT 't_ttl', count() FROM t_ttl;
 SELECT 't_codec', count() FROM t_codec;
 SELECT 't_old', count() FROM {CLICKHOUSE_DATABASE_1:Identifier}.t_old;
+
+-- A `Merge` table reports the rows of its source tables, so `DROP TABLE ... IF EMPTY` refuses it.
+CREATE TABLE m_nonempty AS merge(currentDatabase(), '^src_');
+DROP TABLE IF EMPTY m_nonempty SETTINGS ignore_drop_queries_probability = 0; -- { serverError TABLE_NOT_EMPTY }
+CREATE TABLE empty_src (x UInt8) ENGINE = Memory;
+CREATE TABLE m_empty AS merge(currentDatabase(), '^empty_src$');
+DROP TABLE IF EMPTY m_empty SETTINGS ignore_drop_queries_probability = 0;
+SELECT 'm', groupArray(name) FROM system.tables WHERE database = currentDatabase() AND name LIKE 'm\_%';
 
 DETACH TABLE t_two;
 ATTACH TABLE t_two;
