@@ -53,3 +53,8 @@ map	1
 map	1
 owned	0
 owned pruned	1
+-- a column named like a typed path of another column is a claimant: the Map key, not a dynamic path
+select	value	String	value
+select	value	String
+subquery	value	String
+where	1

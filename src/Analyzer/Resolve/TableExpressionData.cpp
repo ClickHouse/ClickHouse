@@ -101,7 +101,7 @@ std::optional<AnalysisTableExpressionData::SubcolumnInfo> AnalysisTableExpressio
         for (auto [column_name, _] : pairs)
         {
             auto it = node_map.find(column_name);
-            if (it != node_map.end() && !subcolumn_names.contains(String(column_name)) && !unresolved_alias_columns.contains(column_name)
+            if (it != node_map.end() && !it->second->getColumn().isSubcolumn() && !unresolved_alias_columns.contains(column_name)
                 && !it->second->hasExpression() && ephemeral_columns.contains(column_name) == ephemeral)
                 claimant_names.push_back(column_name);
         }

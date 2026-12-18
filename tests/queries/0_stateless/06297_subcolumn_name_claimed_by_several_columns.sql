@@ -206,3 +206,17 @@ SELECT 'owned pruned', count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM
 WHERE explain ILIKE '%Granules: 0/1%';
 DROP TABLE t_index_json;
 DROP TABLE t_index_map;
+
+SELECT '-- a column named like a typed path of another column is a claimant: the Map key, not a dynamic path';
+DROP TABLE IF EXISTS t_typed_path_column;
+DROP TABLE IF EXISTS t_typed_path_column_map_first;
+CREATE TABLE t_typed_path_column (a JSON(b UInt64), `a.b` Map(String, String)) ENGINE = MergeTree ORDER BY tuple();
+CREATE TABLE t_typed_path_column_map_first (`a.b` Map(String, String), a JSON(b UInt64)) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_typed_path_column VALUES ('{"b":11}', map('x', 'value'));
+INSERT INTO t_typed_path_column_map_first VALUES (map('x', 'value'), '{"b":11}');
+SELECT 'select', a.b.key_x, toTypeName(a.b.key_x), t.a.b.key_x FROM t_typed_path_column AS t;
+SELECT 'select', a.b.key_x, toTypeName(a.b.key_x) FROM t_typed_path_column_map_first;
+SELECT 'subquery', a.b.key_x, toTypeName(a.b.key_x) FROM (SELECT * FROM t_typed_path_column);
+SELECT 'where', count() FROM t_typed_path_column WHERE a.b.key_x = 'value';
+DROP TABLE t_typed_path_column;
+DROP TABLE t_typed_path_column_map_first;
