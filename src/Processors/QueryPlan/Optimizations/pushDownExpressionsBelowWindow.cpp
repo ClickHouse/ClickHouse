@@ -184,9 +184,9 @@ bool hasArrayJoinInExpressionsBelow(const QueryPlan::Node * node)
 
 }
 
-void tryPushDownExpressionsBelowWindow(const Stack & stack, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings & settings)
+void tryPushDownExpressionsBelowWindow(QueryPlan::Node & parent, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings & settings)
 {
-    auto * parent_node = stack.back().node;
+    auto * parent_node = &parent;
     if (parent_node->children.size() != 1)
         return;
 

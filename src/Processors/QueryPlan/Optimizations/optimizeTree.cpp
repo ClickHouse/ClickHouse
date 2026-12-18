@@ -742,20 +742,15 @@ void optimizeTreeSecondPass(
         stack.pop_back();
     }
 
-    /// Before `optimizeReadInOrder` and `optimizeWindowPerPartition`, which look at the steps below the window
-    /// sorting: the expressions are computed above it, so the shape of the plan below it stays the same.
-    if (optimization_settings.push_down_expressions_below_window && !make_distributed_plan)
-    {
-        traverseQueryPlan(stack, root,
-            [&](auto &)
-            {
-                tryPushDownExpressionsBelowWindow(stack, nodes, extra_settings);
-            });
-    }
-
     traverseQueryPlan(stack, root,
         [&](auto & frame_node)
         {
+            /// The steps below are visited after it, and the optimizations of the steps above do not look through `Window`.
+            /// The expressions are computed above the window sorting, which `optimizeReadInOrder` and
+            /// `optimizeWindowPerPartition` start from, so the shape of the plan they see stays the same.
+            if (optimization_settings.push_down_expressions_below_window && !make_distributed_plan)
+                tryPushDownExpressionsBelowWindow(frame_node, nodes, extra_settings);
+
             /// After the normal projections are chosen, except for parallel replicas (see `optimizeAggregationInOrder`).
             if (optimization_settings.aggregation_in_order && !optimization_settings.make_distributed_plan)
                 optimizeAggregationInOrder(frame_node, nodes, optimization_settings, /*before_projections=*/false);

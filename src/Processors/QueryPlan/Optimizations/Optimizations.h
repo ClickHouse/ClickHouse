@@ -359,8 +359,9 @@ void optimizePrimaryKeyConditionAndLimit(const Stack & stack);
 /// Moves the expressions of an `Expression` step above `Window` steps that read a `String` / `FixedString` column
 /// and have a small fixed-size result below the `Window` steps (above the lowest `Sorting` step for them, like with
 /// the old query analysis), so that they buffer the result instead of the column. It is a second pass optimization,
-/// so that it sees the plan after the first pass moved and merged the expressions.
-void tryPushDownExpressionsBelowWindow(const Stack & stack, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings & settings);
+/// so that it sees the plan after the first pass moved and merged the expressions: the first pass optimizes a step
+/// before the steps above it, which can merge a `Filter` with an `and` condition into it after the expressions moved.
+void tryPushDownExpressionsBelowWindow(QueryPlan::Node & parent, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings & settings);
 /// Register the applied `__applyFilter` conjuncts on the reading step at the top of the stack.
 void collectAppliedJoinRuntimeFilters(const Stack & stack);
 void collectDeliveredJoinRuntimeFilters(QueryPlan::Node & root, const NameSet & delivered_filter_ids);
