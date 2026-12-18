@@ -97,7 +97,7 @@ INSERT INTO ev_snap SELECT 's5', sumIf(value, event = 'RowMaskReadySubquerySetUn
 SELECT 'named_tuple_parity',
     (SELECT groupArray((a, b)) FROM (SELECT a, b FROM t_named_cnt1_1 WHERE a < 100 ORDER BY a, b)) = [(1, 2), (20, 10)],
     (SELECT count() FROM t_named_cnt1_0) = (SELECT count() FROM t_named_cnt1_1),
-    (SELECT groupArray(affected_rows) FROM system.mutations WHERE table = 't_named_cnt1_1') = [1, 1, 1],
+    (SELECT groupArray(affected_rows) FROM system.mutations WHERE database = currentDatabase() AND table = 't_named_cnt1_1') = [1, 1, 1],
     (SELECT groupArray((a, b)) FROM (SELECT a, b FROM t_named_cnt0_1 WHERE a < 100 ORDER BY a, b)) = [(1, 2), (20, 10)],
     (SELECT count() FROM t_named_cnt0_0) = (SELECT count() FROM t_named_cnt0_1),
     (SELECT groupArray((a, b)) FROM (SELECT a, b FROM t_named_same_1 WHERE a < 100 ORDER BY a, b)) = [(1, 2), (10, 20)],
@@ -128,7 +128,7 @@ ALTER TABLE t_slide
     SETTINGS mutations_sync = 2;
 SELECT 'sliding_window',
     (SELECT groupArray(id) FROM (SELECT id FROM t_slide ORDER BY id)),
-    (SELECT groupArray(affected_rows) FROM system.mutations WHERE table = 't_slide'),
+    (SELECT groupArray(affected_rows) FROM system.mutations WHERE database = currentDatabase() AND table = 't_slide'),
     sumIf(value, event = 'RowMaskReadySubquerySetUnionBatches') - (SELECT batches FROM ev_snap WHERE step = 's5')
 FROM system.events;
 SQL
