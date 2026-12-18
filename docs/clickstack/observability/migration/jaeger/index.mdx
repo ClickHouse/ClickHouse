@@ -11,6 +11,8 @@ import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
 
 import { ClickStackIntegrates } from '/snippets/components/ClickStackIntegrates/ClickStackIntegrates.jsx'
 
+import ManagedTelemetryCredentials from '/snippets/clickstack/_managed_telemetry_credentials.mdx';
+
 <ClickStackIntegrates signals={['traces']} />
 
 Jaeger v2 runs on the OpenTelemetry Collector, and the Jaeger client libraries are retired in favor of the OpenTelemetry SDKs. Most Jaeger setups already speak OTLP, so moving traces to ClickHouse Observability is a configuration change. Pick the path that matches your setup:
@@ -28,7 +30,7 @@ Jaeger v2 runs on the OpenTelemetry Collector, and the Jaeger client libraries a
 
 <BetaBadge label="Beta offering" />
 
-Open ClickHouse Observability and go to **Team Settings → Data → Managed Telemetry**. Copy your OTLP HTTP endpoint and API key; the examples below use both.
+<ManagedTelemetryCredentials />
 
 </Tab>
 <Tab title="Self-managed" id="self-managed">
