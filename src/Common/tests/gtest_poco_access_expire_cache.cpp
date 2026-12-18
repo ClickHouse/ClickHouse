@@ -172,6 +172,30 @@ TEST(PocoAccessExpireCache, GetPostponesExpiration)
     EXPECT_TRUE(cache.isConsistent());
 }
 
+TEST(PocoAccessExpireCache, UpdatePostponesExpiration)
+{
+    Cache cache;
+    cache.add(Key(1), 1);
+    cache.add(Key(2), 2);
+    EXPECT_EQ(cache.keysByExpiration(), "1 2 ");
+
+    cache.update(Key(1), Poco::SharedPtr<int>(new int(10)));
+    EXPECT_EQ(cache.keysByExpiration(), "2 1 ");
+    EXPECT_TRUE(cache.isConsistent());
+
+    cache.update(Key(2), 20);
+    EXPECT_EQ(cache.keysByExpiration(), "1 2 ");
+    EXPECT_TRUE(cache.isConsistent());
+
+    auto value_1 = cache.get(Key(1));
+    ASSERT_FALSE(value_1.isNull());
+    EXPECT_EQ(*value_1, 10);
+
+    auto value_2 = cache.get(Key(2));
+    ASSERT_FALSE(value_2.isNull());
+    EXPECT_EQ(*value_2, 20);
+}
+
 TEST(PocoAccessExpireCache, FailureInGet)
 {
     checkEveryFailingCopy(
@@ -205,6 +229,13 @@ TEST(PocoAccessExpireCache, FailureInUpdate)
     checkEveryFailingCopy(
         [](Cache &, const Key &) {},
         [](Cache & cache, const Key & key) { cache.update(key, 1); });
+}
+
+TEST(PocoAccessExpireCache, FailureInUpdateOfSharedPtr)
+{
+    checkEveryFailingCopy(
+        [](Cache &, const Key &) {},
+        [](Cache & cache, const Key & key) { cache.update(key, Poco::SharedPtr<int>(new int(1))); });
 }
 
 TEST(PocoAccessExpireCache, FailureInUpdateOfExistingKey)
