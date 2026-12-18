@@ -21,9 +21,9 @@ $CLIENT -q "CREATE TABLE t (k UInt32) ENGINE = MergeTree ORDER BY k UNIQUE KEY (
     SETTINGS storage_policy = 'policy_move_factor_1', merge_selector_algorithm = 'Manual'"
 $CLIENT -q "SYSTEM STOP MOVES t"
 $CLIENT -q "INSERT INTO t SELECT number FROM numbers(10)"
-$CLIENT -q "INSERT INTO t SELECT number FROM numbers(10, 10)"
+$CLIENT -q "INSERT INTO t SELECT number FROM numbers(10, 1000)"
 
-# The mover copies all_1_1_0 and stops before the swap; the merge of both parts stops before its commit
+# The mover copies the smaller all_1_1_0 first and stops before the swap; the merge of both parts stops before its commit
 $CLIENT -q "SYSTEM ENABLE FAILPOINT $MOVE_PAUSE"
 $CLIENT -q "SYSTEM START MOVES t"
 $CLIENT -q "SYSTEM WAIT FAILPOINT $MOVE_PAUSE PAUSE"
@@ -33,7 +33,7 @@ $CLIENT -q "SYSTEM WAIT FAILPOINT $MERGE_PAUSE PAUSE"
 
 # An INSERT holds the partition guard, so the merge registers the removal of its sources and waits
 $CLIENT -q "SYSTEM ENABLE FAILPOINT $INSERT_PAUSE"
-$CLIENT -q "INSERT INTO t SELECT number FROM numbers(20, 5)" & insert_pid=$!
+$CLIENT -q "INSERT INTO t SELECT number FROM numbers(1010, 5)" & insert_pid=$!
 $CLIENT -q "SYSTEM WAIT FAILPOINT $INSERT_PAUSE PAUSE"
 $CLIENT -q "SYSTEM ENABLE FAILPOINT $MERGE_THROW"
 $CLIENT -q "SYSTEM DISABLE FAILPOINT $MERGE_PAUSE"
