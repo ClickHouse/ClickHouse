@@ -16,7 +16,6 @@
 #include <base/range.h>
 #include <base/scope_guard.h>
 #include <base/simd.h>
-#include <base/simd_intrinsics.h>
 #include <boost/algorithm/string/replace.hpp>
 #include <boost/qvm/vec_traits.hpp>
 #include <fmt/ranges.h>
@@ -1689,89 +1688,6 @@ static void checkCombinedFiltersSize(size_t bytes_in_first_filter, size_t second
             "does not match second filter size ({})", bytes_in_first_filter, second_filter_size);
 }
 
-DECLARE_X86_ICELAKE_SPECIFIC_CODE(
-inline void combineFiltersImpl(UInt8 * first_begin, const UInt8 * first_end, const UInt8 * second_begin)
-{
-    constexpr size_t AVX512_VEC_SIZE_IN_BYTES = 64;
-
-    while (first_begin + AVX512_VEC_SIZE_IN_BYTES <= first_end)
-    {
-        UInt64 mask = bytes64MaskToBits64Mask(first_begin);
-        __m512i src = _mm512_loadu_si512(reinterpret_cast<void *>(first_begin));
-        __m512i dst = _mm512_mask_expandloadu_epi8(src, static_cast<__mmask64>(mask), reinterpret_cast<const void *>(second_begin));
-        _mm512_storeu_si512(reinterpret_cast<void *>(first_begin), dst);
-
-        first_begin += AVX512_VEC_SIZE_IN_BYTES;
-        second_begin += std::popcount(mask);
-    }
-
-    for (/* empty */; first_begin < first_end; ++first_begin)
-    {
-        if (*first_begin)
-        {
-            *first_begin = *second_begin++;
-        }
-    }
-}
-)
-
-/* For each 8-bit mask of non-zero bytes of the first filter, `combine_filters_expand_table` holds a byte shuffle control
- * that moves the next bytes of the second filter to the set positions. The control byte 0x80 yields zero for both
- * `pshufb` (high bit set) and `tbl` (index out of range), also after adding up to 8 to it.
- *
- * Do not replace this with `_pdep_u64`: it is microcoded on AMD Zen 1 and Zen 2, where it is slower than the scalar loop.
- *
- * The shuffle is `SIMD::shuffleBytes` (`pshufb` or `tbl`). Other targets keep the scalar loop: a per-lane
- * `source[control[i]]` loop in place of the shuffle is ~2x slower (the table layout also assumes little-endian).
- *
- * Both filters are `PaddedPODArray`, so loading 16 bytes at `second_begin` is safe near the end.
- */
-#if defined(__SSSE3__) || CH_SIMD_ARM
-static constexpr auto combine_filters_expand_table = []
-{
-    std::array<UInt64, 256> table{};
-    for (size_t mask = 0; mask < 256; ++mask)
-    {
-        UInt64 source_index = 0;
-        for (size_t i = 0; i < 8; ++i)
-            table[mask] |= ((mask >> i) & 1 ? source_index++ : 0x80) << (8 * i);
-    }
-    return table;
-}();
-
-inline void combineFiltersImpl(UInt8 * first_begin, const UInt8 * first_end, const UInt8 * second_begin)
-{
-    while (first_begin + 64 <= first_end)
-    {
-        UInt64 mask = bytes64MaskToBits64Mask(first_begin);
-        for (size_t i = 0; i < 4; ++i, mask >>= 16)
-        {
-            UInt64 low = mask & 0xFF;
-            UInt64 high = (mask >> 8) & 0xFF;
-            /// The second half takes its bytes after the ones taken by the first half.
-            UInt64x2 control = {
-                combine_filters_expand_table[low],
-                combine_filters_expand_table[high] + static_cast<UInt64>(std::popcount(low)) * 0x0101010101010101ULL};
-
-            UInt8x16 source;
-            SIMD::load(source, second_begin);
-            SIMD::store(first_begin, SIMD::shuffleBytes(source, __builtin_bit_cast(UInt8x16, control)));
-
-            first_begin += 16;
-            second_begin += std::popcount(mask & 0xFFFF);
-        }
-    }
-
-    for (/* empty */; first_begin < first_end; ++first_begin)
-    {
-        if (*first_begin)
-        {
-            *first_begin = *second_begin++;
-        }
-    }
-}
-#endif
-
 /// Second filter size must be equal to number of 1s in the first filter.
 /// The result has size equal to first filter size and contains 1s only where both filters contain 1s.
 static ColumnPtr combineFilters(ColumnPtr first, ColumnPtr second)
@@ -1812,29 +1728,7 @@ static ColumnPtr combineFilters(ColumnPtr first, ColumnPtr second)
         mut_first = IColumn::mutate(std::move(first));
 
     auto & first_data = typeid_cast<ColumnUInt8 *>(mut_first.get())->getData();
-    const auto * second_data = second_descr.data->data();
-
-#if USE_X86_64_MULTITARGET_CODE
-    if (isArchSupported(TargetArch::x86_64_icelake))
-    {
-        TargetSpecific::x86_64_icelake::combineFiltersImpl(first_data.begin(), first_data.end(), second_data);
-    }
-    else
-#endif
-    {
-#if defined(__SSSE3__) || CH_SIMD_ARM
-        combineFiltersImpl(first_data.begin(), first_data.end(), second_data);
-#else
-        for (auto & val : first_data)
-        {
-            if (val)
-            {
-                val = *second_data;
-                ++second_data;
-            }
-        }
-#endif
-    }
+    combineFiltersInPlace(first_data, *second_descr.data);
 
     return mut_first;
 }

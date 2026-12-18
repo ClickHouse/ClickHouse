@@ -90,6 +90,10 @@ size_t countBytesInFilter(const UInt8 * filt, size_t start, size_t end);
 size_t countBytesInFilter(IColumn::FilterView filt);
 size_t countBytesInFilterWithNull(IColumn::FilterView filt, const UInt8 * null_map, size_t start, size_t end);
 
+/// Replaces the non-zero bytes of `first`, in order, by the bytes of `second`,
+/// which has one byte per non-zero byte of `first`.
+void combineFiltersInPlace(IColumn::Filter & first, IColumn::FilterView second);
+
 /// Returns vector with num_columns elements. vector[i] is the count of i values in selector.
 /// Selector must contain values from 0 to num_columns - 1. NOTE: this is not checked.
 VectorWithMemoryTracking<size_t> countColumnsSizeInSelector(size_t num_columns, IColumn::SelectorView selector);
