@@ -393,6 +393,16 @@ SELECT toTypeName([(1, 2), (3, '4')]);
 └─────────────────────────────────────────────┘
 ```
 
+Since version 27.1, named `Tuple`s without a common type are matched by name.
+The common type has the union of their elements, and a row without an element gets the default value of its type:
+
+```sql
+SET use_variant_as_common_type = 1;
+SELECT toTypeName([CAST(tuple(1), 'Tuple(x UInt64)'), CAST((1, 2), 'Tuple(x UInt64, y UInt64)')]);
+```
+
+The result is `Array(Tuple(x UInt64, y UInt64))`.
+
 With the setting `use_variant_as_common_type_for_tuple_elements = 0`, the common type is a `Variant` of the whole tuples, as before:
 `Array(Variant(Tuple(UInt8, String), Tuple(UInt8, UInt8)))`.
 

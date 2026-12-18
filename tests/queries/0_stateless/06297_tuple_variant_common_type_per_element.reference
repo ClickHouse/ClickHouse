@@ -48,6 +48,65 @@ Tuple(a Variant(String, UInt16, UInt64))
 1	(1)	UInt16
 2	(2)	UInt64
 3	('three')	String
+-- named tuples by name
+Array(Tuple(x UInt64, y String))	[(1,''),(1,'a')]
+Array(Tuple(x UInt64, y UInt64))	[(1,0),(1,2)]
+Array(Tuple(x Map(UInt64, UInt64), y Map(String, String)))	[({1:2},{}),({1:2},{'a':'b'})]
+Array(Tuple(x UInt64, y Variant(String, UInt64), z UInt8))	[(1,'a',0),(2,3,4)]
+Array(Tuple(x UInt64, y Nullable(UInt64)))	[(1,NULL),(2,3)]
+Array(Tuple(a UInt64, b String))	[(1,'a'),(2,'b')]
+Array(Tuple(UInt64, UInt64))	[(1,2),(3,4)]
+-- tuples inside tuples
+Array(Tuple(a UInt64, b Tuple(x UInt64, y UInt64)))	[(1,(1,0)),(2,(3,4))]
+Array(Tuple(a Tuple(b UInt64, c Variant(String, UInt64))))	[((1,'a')),((0,2))]
+Array(Tuple(a Tuple(b Tuple(x UInt64, y String))))	[(((1,''))),(((2,'z')))]
+Array(Tuple(a Tuple(UInt64, Variant(String, UInt64)), c UInt8))	[((1,2),0),((3,'x'),5)]
+Array(Tuple(UInt8, Tuple(x UInt64, y UInt64)))	[(1,(1,0)),(2,(1,2))]
+Array(Tuple(a Variant(Array(Tuple(x UInt64)), Array(Tuple(x UInt64, y UInt64)))))
+Array(Nullable(Tuple(x UInt64, y UInt64)))	[(1,0),(1,2),NULL]
+Tuple(a UInt64, b Tuple(x UInt64, y UInt64))	(0,(0,0))
+Tuple(a UInt64, b Tuple(x UInt64, y UInt64))	(1,(1,1))
+Tuple(UInt64, Tuple(x UInt64, y UInt64))	(0,(0,0))
+Tuple(UInt64, Tuple(x UInt64, y UInt64))	(1,(1,1))
+-- unchanged shapes
+Array(Variant(Tuple(UInt8, String), Tuple(x UInt64)))
+Array(Variant(Tuple(), Tuple(x UInt64)))
+Array(Tuple(UInt64, Variant(String, UInt64)))
+-- every caller
+Tuple(a UInt64, b String)	(0,'a')
+Tuple(a UInt64, b String)	(1,'b')
+Tuple(b String, a UInt64)	('b',0)
+Tuple(b String, a UInt64)	('a',1)
+Tuple(UInt64, Tuple(a UInt64, b String))	(0,(0,'a'))
+Tuple(UInt64, Tuple(a UInt64, b String))	(1,(1,'b'))
+Tuple(x UInt64, y UInt64)	(0,0)
+Tuple(x UInt64, y UInt64)	(1,1)
+Tuple(x UInt64, y String, z UInt64)	(0,'',0)
+Tuple(x UInt64, y String, z UInt64)	(1,'b',0)
+Tuple(x UInt64, y String, z UInt64)	(0,'c',2)
+Tuple(x UInt64, y String, z UInt64)	(0,'',0)
+Tuple(x UInt64, y String, z UInt64)	(1,'b',0)
+Tuple(x UInt64, y String, z UInt64)	(0,'c',2)
+Array(Tuple(x UInt64, y String))	[(0,''),(0,'b')]
+Array(Tuple(x UInt64, y String))	[(1,''),(1,'b')]
+Map(String, Tuple(x UInt64, y String))	{'a':(0,''),'b':(0,'b')}
+Map(String, Tuple(x UInt64, y String))	{'a':(1,''),'b':(1,'b')}
+Tuple(x UInt64, y String)	(0,'b')
+Tuple(x UInt64, y String)	(1,'')
+Tuple(x UInt64, y String)	(0,'b')
+Tuple(x UInt64, y String)	(1,'')
+Tuple(x UInt64, y String)	(1,'')
+Tuple(x UInt64, y String)	(2,'b')
+-- named tuples by name: Merge
+Tuple(x UInt64, y UInt64)
+1	(10,0)	10	0
+2	(20,21)	20	21
+Tuple(x UInt64, y UInt64)
+1	(10,0)	10	0
+2	(20,21)	20	21
+Tuple(a Tuple(x UInt64, y String))
+1	((10,''))	10	
+2	((20,'twenty'))	20	twenty
 -- use_variant_as_common_type_for_tuple_elements = 0
 Array(Variant(Tuple(UInt8, String), Tuple(UInt8, UInt8)))
 Variant(Tuple(UInt8, String), Tuple(UInt8, UInt8))
@@ -61,4 +120,10 @@ Variant(Tuple(UInt8, String), Tuple(UInt8, UInt8))
 Variant(Tuple(UInt8, String), Tuple(UInt8, UInt8))
 Variant(Tuple(a UInt64, b Tuple(c String, d String)), Tuple(a UInt64, b Tuple(c UInt64, d String)))
 Array(Variant(Tuple(UInt8, String), Tuple(UInt8, UInt8)))
+Array(Variant(Tuple(x UInt64), Tuple(x UInt64, y String)))
+Array(Variant(Tuple(x Map(UInt64, UInt64)), Tuple(x Map(UInt64, UInt64), y Map(String, String))))
+Variant(Tuple(x UInt64), Tuple(x UInt64, y UInt64))
+Array(Variant(Tuple(x UInt64), Tuple(x UInt64, y String)))
+Array(Variant(Tuple(x Map(UInt64, UInt64)), Tuple(x Map(UInt64, UInt64), y Map(String, String))))
+Variant(Tuple(x UInt64), Tuple(x UInt64, y UInt64))
 -- use_variant_as_common_type = 0

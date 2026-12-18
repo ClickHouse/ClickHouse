@@ -809,6 +809,12 @@ private:
             || col2_contents.size() != tuple_size)
             return nullptr;
 
+        /// Elements are paired by position here, so a branch named differently from the result is cast by name in executeGeneric.
+        auto names_differ = [&](const DataTypeTuple & type)
+        { return type.hasExplicitNames() && type.getElementNames() != tuple_result.getElementNames(); };
+        if (tuple_result.hasExplicitNames() && (names_differ(type1) || names_differ(type2)))
+            return nullptr;
+
         if (tuple_size == 0)
             return ColumnTuple::create(input_rows_count);
 

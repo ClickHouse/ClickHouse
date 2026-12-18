@@ -10209,7 +10209,7 @@ When enabled, `if`/`multiIf`/`coalesce`/`ifNull`/`array`/`map` over a set of num
 )", 0, \
         {"26.8", false, false, "New setting that lets if/multiIf/coalesce/ifNull/array/map resolve all-numeric branches with no lossless common type (e.g. Decimal + Float64) to a numeric supertype (Float64, with possible precision loss), so the result can be aggregated. Independent of use_variant_as_common_type: with it off such branches previously raised NO_COMMON_TYPE, with it on they became a Variant; either way they now resolve to Float64."}) \
     DECLARE(Bool, use_variant_as_common_type_for_tuple_elements, true, R"(
-When `use_variant_as_common_type` is enabled and `Tuple`s of the same size have no common type, the common type is a `Tuple` of the common types of their elements (recursively for nested tuples), so only the elements without a common type become a `Variant`. When disabled, the common type is a `Variant` of the whole tuples (the behavior before 27.1).
+When `use_variant_as_common_type` is enabled and `Tuple`s of the same size have no common type, the common type is a `Tuple` of the common types of their elements (recursively for nested tuples), so only the elements without a common type become a `Variant`. Named `Tuple`s are matched by name, and the common type has the union of their elements: `Tuple(x UInt64)` and `Tuple(x UInt64, y UInt64)` give `Tuple(x UInt64, y UInt64)`, and a row without `y` gets the default value of its type. When disabled, the common type is a `Variant` of the whole tuples (the behavior before 27.1).
 
 Example:
 
@@ -10219,7 +10219,7 @@ SELECT toTypeName([(1, 2), (3, '4')]);
 
 Enabled: `Array(Tuple(UInt8, Variant(String, UInt8)))`. Disabled: `Array(Variant(Tuple(UInt8, String), Tuple(UInt8, UInt8)))`.
 )", 0, \
-        {"27.1", false, true, "The common type of `Tuple`s without a common type is computed per element: only the elements without a common type become a `Variant`."}) \
+        {"27.1", false, true, "The common type of `Tuple`s without a common type is computed per element: only the elements without a common type become a `Variant`. Named `Tuple`s are matched by name, with the union of their elements."}) \
     DECLARE(Bool, enable_order_by_all, true, R"(
 Enables or disables sorting with `ORDER BY ALL` syntax, see [ORDER BY](/reference/statements/select/order-by).
 

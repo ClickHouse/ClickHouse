@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <set>
+#include <unordered_map>
 #include <unordered_set>
 
 #include <IO/WriteBufferFromString.h>
@@ -978,6 +979,64 @@ DataTypePtr makeVariantOfTypes(const DataTypes & types)
 
     return make_intrusive<DataTypeVariant>(variants);
 }
+
+/// Matches the elements of named Tuples by name. The result has the union of their elements, in the order of first
+/// appearance. Returns nullptr unless every argument is a non-empty named Tuple, Nullable(Tuple) or NULL.
+template <typename GetElementSupertype>
+DataTypePtr getLeastSuperTypeForNamedTuples(const DataTypes & types, GetElementSupertype && get_element_supertype)
+{
+    Strings element_names;
+    std::unordered_map<String, size_t> element_positions;
+    std::vector<DataTypes> element_types;
+    bool have_nullable = false;
+
+    for (const auto & type : types)
+    {
+        const IDataType * unwrapped_type = type.get();
+        if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(unwrapped_type))
+        {
+            have_nullable = true;
+            unwrapped_type = nullable_type->getNestedType().get();
+        }
+
+        if (typeid_cast<const DataTypeNothing *>(unwrapped_type))
+            continue;
+
+        const auto * type_tuple = typeid_cast<const DataTypeTuple *>(unwrapped_type);
+        if (!type_tuple || !type_tuple->hasExplicitNames() || type_tuple->getElements().empty())
+            return nullptr;
+
+        const auto & current_elements = type_tuple->getElements();
+        const auto & current_names = type_tuple->getElementNames();
+        for (size_t i = 0; i < current_elements.size(); ++i)
+        {
+            auto [it, inserted] = element_positions.emplace(current_names[i], element_names.size());
+            if (inserted)
+            {
+                element_names.push_back(current_names[i]);
+                element_types.emplace_back();
+            }
+            element_types[it->second].push_back(current_elements[i]);
+        }
+    }
+
+    if (element_names.empty())
+        return nullptr;
+
+    DataTypes common_element_types(element_names.size());
+    for (size_t i = 0; i < element_names.size(); ++i)
+    {
+        common_element_types[i] = get_element_supertype(element_types[i]);
+        if (!common_element_types[i])
+            return nullptr;
+    }
+
+    DataTypePtr result_type = make_intrusive<DataTypeTuple>(common_element_types, element_names);
+    if (have_nullable && result_type->canBeInsideNullable())
+        result_type = make_intrusive<DataTypeNullable>(result_type);
+
+    return result_type;
+}
 }
 
 template<>
@@ -1060,11 +1119,14 @@ DataTypePtr getLeastSupertypeOrVariant(const DataTypes & types, bool allow_lossy
         if (auto lossy_type = tryGetLossyNumericSupertype(types))
             return lossy_type;
     if (per_tuple_element)
-        if (auto tuple_type = getLeastSuperTypeForTuple<LeastSupertypeOnError::Null>(
-                types,
-                [](const DataTypes & element_types)
-                { return getLeastSupertypeOrVariant(element_types, /*allow_lossy_numeric=*/ false, /*per_tuple_element=*/ true); }))
+    {
+        auto get_element_supertype = [](const DataTypes & element_types)
+        { return getLeastSupertypeOrVariant(element_types, /*allow_lossy_numeric=*/ false, /*per_tuple_element=*/ true); };
+        if (auto tuple_type = getLeastSuperTypeForNamedTuples(types, get_element_supertype))
             return tuple_type;
+        if (auto tuple_type = getLeastSuperTypeForTuple<LeastSupertypeOnError::Null>(types, get_element_supertype))
+            return tuple_type;
+    }
     return makeVariantOfTypes(types);
 }
 
