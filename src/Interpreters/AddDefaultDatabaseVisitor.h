@@ -184,7 +184,7 @@ private:
         bool isolated = false;
         bool copy_with_aliases = false;
 
-        bool contains(const String & name) const
+        [[nodiscard]] bool contains(const String & name) const
         {
             bool visible = true;
             bool use_copies = false;
