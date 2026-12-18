@@ -6,6 +6,9 @@
 #include <Common/assert_cast.h>
 #include <Core/Field.h>
 #include <DataTypes/getLeastSupertype.h>
+#include <Interpreters/castColumn.h>
+
+#include <algorithm>
 
 
 namespace DB
@@ -127,8 +130,30 @@ ColumnWithTypeAndName getLeastSuperColumn(
         }
     }
 
+    /// A Field has no element names, so constants of other types are compared and kept in the result type.
+    Field value;
     if (save_constness)
-        result.column = result.type->createColumnConst(0, assert_cast<const ColumnConst &>(*columns[0]->column).getField());
+    {
+        value = assert_cast<const ColumnConst &>(*columns[0]->column).getField();
+        if (std::ranges::any_of(types, [&](const DataTypePtr & type) { return !type->equals(*result.type); }))
+        {
+            for (size_t i = 0; i < columns.size(); ++i)
+            {
+                const auto & data = assert_cast<const ColumnConst &>(*columns[i]->column).getDataColumnPtr();
+                Field converted = (*castColumn({data, types[i], ""}, result.type))[0];
+                if (i == 0)
+                    value = std::move(converted);
+                else if (converted != value)
+                {
+                    save_constness = false;
+                    break;
+                }
+            }
+        }
+    }
+
+    if (save_constness)
+        result.column = result.type->createColumnConst(0, value);
     else
         result.column = result.type->createColumn();
 

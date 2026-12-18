@@ -10,6 +10,7 @@ DROP TABLE IF EXISTS mmt_m_nt;
 DROP TABLE IF EXISTS mmt_m_arr;
 DROP TABLE IF EXISTS mmt_m_def;
 DROP TABLE IF EXISTS mmt_m_dis;
+DROP TABLE IF EXISTS mmt_m_alias;
 DROP TABLE IF EXISTS mmt_src_old;
 DROP TABLE IF EXISTS mmt_src_new;
 DROP TABLE IF EXISTS mmt_src_nested;
@@ -17,6 +18,7 @@ DROP TABLE IF EXISTS mmt_src_nt;
 DROP TABLE IF EXISTS mmt_src_arr;
 DROP TABLE IF EXISTS mmt_src_def;
 DROP TABLE IF EXISTS mmt_src_dis;
+DROP TABLE IF EXISTS mmt_src_alias;
 
 CREATE TABLE mmt_src_old (k UInt8, t Tuple(x UInt64)) ENGINE = MergeTree ORDER BY k;
 INSERT INTO mmt_src_old SELECT number % 10, tuple(number) FROM numbers(1000);
@@ -72,6 +74,17 @@ INSERT INTO mmt_src_dis VALUES (1, tuple(10)), (2, tuple(20));
 CREATE TABLE mmt_m_dis (k UInt8, t Tuple(a UInt64)) ENGINE = Merge(currentDatabase(), '^mmt_src_dis$');
 SELECT k, t.a FROM mmt_m_dis ORDER BY k;
 
+SELECT '-- a child with an ALIAS column';
+CREATE TABLE mmt_src_alias (k UInt8, t Tuple(x UInt64), a UInt64 ALIAS t.x) ENGINE = MergeTree ORDER BY k;
+INSERT INTO mmt_src_alias SELECT number % 10, tuple(number) FROM numbers(1000);
+CREATE TABLE mmt_m_alias (k UInt8, t Tuple(x UInt64, y UInt64)) ENGINE = Merge(currentDatabase(), '^mmt_src_alias$');
+SELECT t.y FROM mmt_m_alias FORMAT Null SETTINGS log_comment = '06298_merge_missing_tuple_element_default_alias';
+SYSTEM FLUSH LOGS query_log;
+SELECT read_bytes < 8 * 1000 FROM system.query_log
+WHERE current_database = currentDatabase() AND event_date >= yesterday() AND type = 'QueryFinish'
+    AND log_comment = '06298_merge_missing_tuple_element_default_alias';
+SELECT k, t.x, t.y FROM mmt_m_alias ORDER BY t.x LIMIT 2;
+
 SELECT '-- merge() over both versions';
 CREATE TABLE mmt_src_new (k UInt8, t Tuple(x UInt64, y UInt64)) ENGINE = MergeTree ORDER BY k;
 INSERT INTO mmt_src_new VALUES (100, (5000, 21)), (101, (5001, 22));
@@ -86,6 +99,7 @@ DROP TABLE mmt_m_nt;
 DROP TABLE mmt_m_arr;
 DROP TABLE mmt_m_def;
 DROP TABLE mmt_m_dis;
+DROP TABLE mmt_m_alias;
 DROP TABLE mmt_src_old;
 DROP TABLE mmt_src_new;
 DROP TABLE mmt_src_nested;
@@ -93,3 +107,4 @@ DROP TABLE mmt_src_nt;
 DROP TABLE mmt_src_arr;
 DROP TABLE mmt_src_def;
 DROP TABLE mmt_src_dis;
+DROP TABLE mmt_src_alias;

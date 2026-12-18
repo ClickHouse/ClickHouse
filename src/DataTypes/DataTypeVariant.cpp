@@ -403,6 +403,8 @@ SELECT toTypeName([CAST(tuple(1), 'Tuple(x UInt64)'), CAST((1, 2), 'Tuple(x UInt
 
 The result is `Array(Tuple(x UInt64, y UInt64))`.
 
+`Merge` tables and the `merge` table function derive their column types with these rules also when `use_variant_as_common_type` is disabled.
+
 With the setting `use_variant_as_common_type_for_tuple_elements = 0`, the common type is a `Variant` of the whole tuples, as before:
 `Array(Variant(Tuple(UInt8, String), Tuple(UInt8, UInt8)))`.
 

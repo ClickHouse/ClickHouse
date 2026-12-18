@@ -141,6 +141,8 @@ SELECT toTypeName(coalesce(if(number = 0, NULL, CAST(tuple(number), 'Tuple(x UIn
 SELECT toTypeName(ifNull(if(number = 0, NULL, CAST(tuple(number), 'Tuple(x UInt64)')), CAST((number, 'b'), 'Tuple(x UInt64, y String)'))),
     ifNull(if(number = 0, NULL, CAST(tuple(number), 'Tuple(x UInt64)')), CAST((number, 'b'), 'Tuple(x UInt64, y String)')) FROM numbers(2);
 SELECT toTypeName(t), t FROM (SELECT CAST(tuple(1), 'Tuple(x UInt64)') AS t UNION ALL SELECT CAST((2, 'b'), 'Tuple(x UInt64, y String)')) ORDER BY t.x;
+SELECT toTypeName(t), t FROM (SELECT CAST(tuple(toDate('1970-01-02')), 'Tuple(a Date)') AS t UNION ALL SELECT CAST(tuple(toUInt64(1)), 'Tuple(b UInt64)') AS t) ORDER BY t.b;
+SELECT t, t.a, t.b FROM (SELECT CAST((toDate('1970-01-06'), toUInt16(1)), 'Tuple(a Date, b UInt16)') AS t UNION ALL SELECT CAST((toUInt16(5), toDate('1970-01-02')), 'Tuple(b UInt16, a Date)') AS t) ORDER BY t.b;
 
 SELECT '-- named tuples by name: Merge';
 DROP TABLE IF EXISTS tvc_bmerge;
@@ -175,6 +177,7 @@ SELECT toTypeName(map('a', (1, 2), 'b', (3, '4'))) SETTINGS use_variant_as_commo
 SELECT toTypeName(coalesce(if(number = 0, NULL, (1, 2)), (3, '4'))) FROM numbers(1) SETTINGS use_variant_as_common_type_for_tuple_elements = 0;
 SELECT toTypeName(ifNull(if(number = 0, NULL, (1, 2)), (3, '4'))) FROM numbers(1) SETTINGS use_variant_as_common_type_for_tuple_elements = 0;
 SELECT toTypeName(x) FROM (SELECT (1, 2) AS x UNION ALL SELECT (3, 'x')) LIMIT 1 SETTINGS use_variant_as_common_type_for_tuple_elements = 0;
+SELECT toTypeName(t) FROM (SELECT CAST(tuple(toDate('1970-01-02')), 'Tuple(a Date)') AS t UNION ALL SELECT CAST(tuple(toUInt64(1)), 'Tuple(b UInt64)') AS t) LIMIT 1 SETTINGS use_variant_as_common_type_for_tuple_elements = 0;
 SELECT toTypeName(x) FROM merge(currentDatabase(), '^tvc_m[12]$') LIMIT 1 SETTINGS use_variant_as_common_type_for_tuple_elements = 0;
 SELECT toTypeName([(1, 2), (3, '4')]) SETTINGS compatibility = '26.12';
 SELECT toTypeName([CAST(tuple(1), 'Tuple(x UInt64)'), CAST((1, 'a'), 'Tuple(x UInt64, y String)')]) SETTINGS use_variant_as_common_type_for_tuple_elements = 0;
@@ -187,6 +190,7 @@ SELECT toTypeName(t) FROM merge(currentDatabase(), '^tvc_b[12]$') LIMIT 1 SETTIN
 SELECT '-- use_variant_as_common_type = 0';
 SELECT [(1, 2), (3, '4')] SETTINGS use_variant_as_common_type = 0; -- { serverError NO_COMMON_TYPE }
 SELECT [CAST(tuple(1), 'Tuple(x UInt64)'), CAST((1, 'a'), 'Tuple(x UInt64, y String)')] SETTINGS use_variant_as_common_type = 0; -- { serverError NO_COMMON_TYPE }
+SELECT toTypeName(t) FROM merge(currentDatabase(), '^tvc_b[12]$') LIMIT 1 SETTINGS use_variant_as_common_type = 0;
 
 DROP TABLE tvc_merge;
 DROP TABLE tvc_m1;

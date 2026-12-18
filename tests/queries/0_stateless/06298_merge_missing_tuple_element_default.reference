@@ -33,6 +33,10 @@
 2	2	0
 1	10
 2	20
+-- a child with an ALIAS column
+1
+0	0	0
+1	1	0
 -- merge() over both versions
 Tuple(x UInt64, y UInt64)
 0	0	0
