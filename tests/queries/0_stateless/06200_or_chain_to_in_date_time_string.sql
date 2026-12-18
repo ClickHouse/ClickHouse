@@ -16,3 +16,17 @@ SELECT count() FROM t_06200 WHERE d != '20260102' AND d != '20260103' AND d != '
 SELECT count() FROM t_06200 WHERE d != '20260102' AND d != '20260103' AND d != '20260104' SETTINGS optimize_min_inequality_conjunction_chain_length = 4;
 
 DROP TABLE t_06200;
+
+-- `'20260102'` is the timestamp of `1970-08-23 11:48:22` for the basic parser, so the two `!=` must not be merged.
+CREATE TABLE t_06200_ts (d DateTime('UTC')) ENGINE = Memory;
+INSERT INTO t_06200_ts VALUES ('1970-08-23 11:48:22');
+SELECT count() FROM t_06200_ts WHERE d != '20260102' AND d != '1970-08-23 11:48:22' AND d != '20260103' AND d != '20260104' SETTINGS optimize_redundant_comparisons = 0, optimize_min_inequality_conjunction_chain_length = 3;
+SELECT count() FROM t_06200_ts WHERE d != '20260102' AND d != '1970-08-23 11:48:22' AND d != '20260103' AND d != '20260104' SETTINGS optimize_redundant_comparisons = 1, optimize_min_inequality_conjunction_chain_length = 3;
+DROP TABLE t_06200_ts;
+
+-- The same inside a tuple.
+CREATE TABLE t_06200_tuple (x Tuple(DateTime('UTC'), UInt8)) ENGINE = Memory;
+INSERT INTO t_06200_tuple VALUES (('2026-01-02 00:00:00', 1));
+SELECT count() FROM t_06200_tuple WHERE x = ('20260102', 1) OR x = ('20260103', 1) OR x = ('20260104', 1) SETTINGS optimize_min_equality_disjunction_chain_length = 4;
+SELECT count() FROM t_06200_tuple WHERE x = ('20260102', 1) OR x = ('20260103', 1) OR x = ('20260104', 1) SETTINGS optimize_min_equality_disjunction_chain_length = 3;
+DROP TABLE t_06200_tuple;
