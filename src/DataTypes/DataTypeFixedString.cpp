@@ -48,7 +48,7 @@ Field DataTypeFixedString::getDefault() const
 
 bool DataTypeFixedString::equals(const IDataType & rhs) const
 {
-    return typeid(rhs) == typeid(*this) && n == static_cast<const DataTypeFixedString &>(rhs).n;
+    return typeidEquals(typeid(rhs), typeid(*this)) && n == static_cast<const DataTypeFixedString &>(rhs).n;
 }
 
 void DataTypeFixedString::updateHashImpl(SipHash & hash) const
@@ -73,7 +73,7 @@ static DataTypePtr create(const ASTPtr & arguments)
         throw Exception(ErrorCodes::UNEXPECTED_AST_STRUCTURE,
                         "FixedString data type family must have a number (positive integer) as its argument");
 
-    return std::make_shared<DataTypeFixedString>(argument->value.safeGet<UInt64>());
+    return make_intrusive<DataTypeFixedString>(argument->value.safeGet<UInt64>());
 }
 
 
