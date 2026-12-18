@@ -360,21 +360,14 @@ void CSVFormatReader::setDataTypes(const DataTypes & types)
 {
     skip_whitespaces_before_field.resize(types.size());
     keep_empty_value_for_field.resize(types.size());
-    null_as_default_for_field.resize(types.size());
-    default_insert_trivial_for_field.resize(types.size());
     for (size_t i = 0; i != types.size(); ++i)
     {
-        default_insert_trivial_for_field[i] = types[i]->isDefaultInsertTrivial();
-
         skip_whitespaces_before_field[i]
             = format_settings.csv.trim_whitespaces || !isStringOrFixedString(removeNullable(types[i]));
 
         /// Same condition as the one `readField` used to compute for every empty field.
         keep_empty_value_for_field[i] = format_settings.csv.missing_nullable_as_empty_string
             && isNullableOrLowCardinalityNullable(types[i]) && isString(removeLowCardinalityAndNullable(types[i]));
-
-        null_as_default_for_field[i] = format_settings.null_as_default && !isNullableOrLowCardinalityNullable(types[i])
-            && !isCSVSeparateColumnsTuple(types[i], format_settings);
     }
 }
 
@@ -417,26 +410,20 @@ bool CSVFormatReader::readField(
 
         if (!keep_empty_value)
         {
-            chassert(column_index < default_insert_trivial_for_field.size());
-            if (default_insert_trivial_for_field[column_index])
-                column.insertDefault();
-            else
-                type->insertDefaultInto(column);
+            type->insertDefaultInto(column);
             return false;
         }
     }
 
-    chassert(column_index < null_as_default_for_field.size());
-    const bool null_as_default = null_as_default_for_field[column_index];
     if (format_settings.csv.use_default_on_bad_values)
-        return readFieldOrDefault(column, type, serialization, null_as_default);
-    return readFieldImpl(*buf, column, type, serialization, null_as_default);
+        return readFieldOrDefault(column, type, serialization);
+    return readFieldImpl(*buf, column, type, serialization);
 }
 
-bool CSVFormatReader::readFieldImpl(
-    ReadBuffer & istr, DB::IColumn & column, const DB::DataTypePtr & type, const DB::SerializationPtr & serialization, bool null_as_default)
+bool CSVFormatReader::readFieldImpl(ReadBuffer & istr, DB::IColumn & column, const DB::DataTypePtr & type, const DB::SerializationPtr & serialization)
 {
-    if (null_as_default)
+    if (format_settings.null_as_default && !isNullableOrLowCardinalityNullable(type)
+        && !isCSVSeparateColumnsTuple(type, format_settings))
     {
         /// If value is null but type is not nullable then use default value instead.
         return SerializationNullable::deserializeNullAsDefaultOrNestedTextCSV(column, istr, format_settings, serialization, type.get());
@@ -447,8 +434,7 @@ bool CSVFormatReader::readFieldImpl(
     return true;
 }
 
-bool CSVFormatReader::readFieldOrDefault(
-    DB::IColumn & column, const DB::DataTypePtr & type, const DB::SerializationPtr & serialization, bool null_as_default)
+bool CSVFormatReader::readFieldOrDefault(DB::IColumn & column, const DB::DataTypePtr & type, const DB::SerializationPtr & serialization)
 {
     String field;
     readCSVField(field, *buf, format_settings.csv);
@@ -459,7 +445,7 @@ bool CSVFormatReader::readFieldOrDefault(
     size_t col_size = column.size();
     try
     {
-        res = readFieldImpl(tmp_buf, column, type, serialization, null_as_default);
+        res = readFieldImpl(tmp_buf, column, type, serialization);
         /// Check if we parsed the whole field successfully.
         if (!field.empty() && !tmp_buf.eof())
             is_bad_value = true;
@@ -952,19 +938,10 @@ void registerCSVSchemaReader(FormatFactory & factory)
         {
             String result = getAdditionalFormatInfoByEscapingRule(settings, FormatSettings::EscapingRule::CSV);
             result += fmt::format(", skip_first_lines={}", settings.csv.skip_first_lines);
-            /// These decide how the CSV text is split into rows and values, so they change the schema, the row count, or whether the file can be read at all.
-            /// The ones that every CSV field reader depends on are in getAdditionalFormatInfoByEscapingRule.
-            result += fmt::format(
-                ", allow_variable_number_of_columns={}, skip_trailing_empty_lines={}, allow_whitespace_or_tab_as_delimiter={}",
-                settings.csv.allow_variable_number_of_columns,
-                settings.csv.skip_trailing_empty_lines,
-                settings.csv.allow_whitespace_or_tab_as_delimiter);
             if (!with_names)
                 result += fmt::format(", column_names_for_schema_inference={}, try_detect_header={}", settings.column_names_for_schema_inference, settings.csv.try_detect_header);
             return result;
         });
-        if (!with_names && !with_types)
-            factory.registerNumRowsDependOnColumnNamesChecker(format_name, [](const FormatSettings & settings) { return settings.csv.try_detect_header; });
     };
 
     registerWithNamesAndTypes("CSV", register_func);

@@ -43,7 +43,7 @@ SELECT
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish'
     AND log_comment IN ('05255_final', '05255_no_final')
-    AND event_date >= yesterday() AND event_time > now() - INTERVAL 10 MINUTE
+    AND event_date >= yesterday() AND event_time > now() - INTERVAL 1 HOUR
 ORDER BY log_comment;
 
 DROP TABLE final_fact;

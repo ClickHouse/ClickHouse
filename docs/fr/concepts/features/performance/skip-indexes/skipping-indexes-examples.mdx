@@ -234,12 +234,8 @@ Désactivez des index spécifiques par leur nom pour des requêtes individuelles
 -- Ignore an index by name
 SELECT * FROM logs
 WHERE hasToken(lower(msg), 'exception')
-SETTINGS ignore_data_skipping_indexes = 'msg_token';
+SETTINGS ignore_data_skipping_indices = 'msg_token';
 ```
-
-<Note>
-  Dans les versions 23.5 à 26.9, le paramètre s’appelle `ignore_data_skipping_indices`.
-</Note>
 
 ## Notes et limites {#notes-and-caveats}
 

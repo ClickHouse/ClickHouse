@@ -34,7 +34,10 @@ namespace ErrorCodes
 /// Guards a size stream against requesting an unbounded String data allocation.
 static constexpr UInt64 MAX_TOTAL_STRING_SIZE = 1ULL << 48;
 
-void SerializationString::checkStringSize(UInt64 size, const FormatSettings & settings)
+/// The size of a string comes from the data, so it has to be validated before it is used to resize anything.
+/// `format_binary_max_string_size` is a user-facing limit that can be disabled by setting it to `0`,
+/// while `MAX_STRING_SIZE` is a hard limit that is always enforced.
+static void checkStringSize(UInt64 size, const FormatSettings & settings)
 {
     if (settings.binary.max_binary_string_size && size > settings.binary.max_binary_string_size)
         throw Exception(
@@ -165,8 +168,8 @@ void SerializationString::deserializeBinary(IColumn & column, ReadBuffer & istr,
 void SerializationString::serializeBinaryBulk(const IColumn & column, WriteBuffer & ostr, size_t offset, size_t limit) const
 {
     const ColumnString & column_string = typeid_cast<const ColumnString &>(column);
-    ColumnString::CharsView data = column_string.getChars();
-    ColumnString::OffsetsView offsets = column_string.getOffsets();
+    const ColumnString::Chars & data = column_string.getChars();
+    const ColumnString::Offsets & offsets = column_string.getOffsets();
 
     size_t size = column_string.size();
     if (!size)
@@ -176,24 +179,14 @@ void SerializationString::serializeBinaryBulk(const IColumn & column, WriteBuffe
         ? offset + limit
         : size;
 
-    if (offset >= end)
-        return;
-
-    /// The offsets are walked with a pointer, and the offset of the previous string is read from the array for every
-    /// string instead of being carried over from the previous iteration. `writeVarUInt` and `WriteBuffer::write` can
-    /// call `WriteBuffer::next`, so whatever the loop keeps has to survive a call, and x86-64 has six registers
-    /// for that. A carried offset does not fit into them: the loop stores it into a stack slot and loads it back
-    /// for every string.
-    const UInt8 * data_begin = data.data();
-    const UInt64 * offsets_pos = offsets.data() + offset;
-    const UInt64 * const offsets_end = offsets.data() + end;
-    for (; offsets_pos != offsets_end; ++offsets_pos)
+    ColumnString::Offset prev_string_offset = offsets[offset - 1];
+    for (size_t i = offset; i < end; ++i)
     {
-        /// For the first string of the column it is the element before the array of the offsets, which is zero.
-        const UInt64 prev_string_offset = offsets_pos[-1];
-        const UInt64 str_size = *offsets_pos - prev_string_offset;
+        ColumnString::Offset next_string_offset = offsets[i];
+        UInt64 str_size = next_string_offset - prev_string_offset;
         writeVarUInt(str_size, ostr);
-        ostr.write(reinterpret_cast<const char *>(data_begin + prev_string_offset), str_size);
+        ostr.write(reinterpret_cast<const char *>(&data[prev_string_offset]), str_size);
+        prev_string_offset = next_string_offset;
     }
 }
 
@@ -594,7 +587,7 @@ void SerializationString::enumerateStreamsWithoutSize(
         settings.path.push_back(Substream::InlinedStringSizes);
 
         auto substream_data = SubstreamData(sizes_serialization)
-                                  .withType(type_string ? make_intrusive<DataTypeUInt64>() : nullptr)
+                                  .withType(type_string ? std::make_shared<DataTypeUInt64>() : nullptr)
                                   .withColumn(nullptr)
                                   .withSerializationInfo(data.serialization_info);
 
@@ -910,7 +903,7 @@ void serializeStringSizes(const IColumn & column, WriteBuffer & ostr, UInt64 off
         return;
 
     size_t end = limit && (offset + limit < size) ? offset + limit : size;
-    UInt64 prev_offset = offset_values[static_cast<ssize_t>(offset) - 1];
+    UInt64 prev_offset = offset_values[offset - 1];
     if constexpr (std::endian::native == std::endian::big)
     {
         for (size_t i = offset; i < end; ++i)
@@ -937,9 +930,9 @@ void serializeStringSizes(const IColumn & column, WriteBuffer & ostr, UInt64 off
     }
 }
 
-void serializeStringOffsets(ColumnString::OffsetsView offsets, WriteBuffer & ostr, size_t offset, size_t limit)
+void serializeStringOffsets(const ColumnString::Offsets & offsets, WriteBuffer & ostr, size_t offset, size_t limit)
 {
-    const ColumnString::Offset base = offsets[static_cast<ssize_t>(offset) - 1];
+    const ColumnString::Offset base = offsets[offset - 1];
     if (base == 0)
     {
         SerializationNumber<ColumnString::Offset>::serializeBinaryBulk(offsets, ostr, offset, limit);
@@ -1009,7 +1002,7 @@ void SerializationString::enumerateStreamsWithSize(
     settings.path.push_back(Substream::StringSizes);
 
     auto substream_data = SubstreamData(sizes_serialization)
-                              .withType(type_string ? make_intrusive<DataTypeUInt64>() : nullptr)
+                              .withType(type_string ? std::make_shared<DataTypeUInt64>() : nullptr)
                               .withColumn(nullptr)
                               .withSerializationInfo(data.serialization_info);
 
@@ -1065,8 +1058,8 @@ void SerializationString::serializeBinaryBulkWithSizeStream(
         throw Exception(ErrorCodes::INCORRECT_DATA, "String stream is missing when try to serialize string with separate size stream");
 
     /// Serialize string data
-    size_t begin = (offset == 0) ? 0 : offsets[static_cast<ssize_t>(offset) - 1];
-    size_t end = offsets[static_cast<ssize_t>(offset + limit) - 1];
+    size_t begin = (offset == 0) ? 0 : offsets[offset - 1];
+    size_t end = offsets[offset + limit - 1];
     size_t bytes = end - begin;
     stream->write(reinterpret_cast<const char *>(&column_string.getChars()[begin]), bytes);
     settings.path.pop_back();

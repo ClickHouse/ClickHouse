@@ -24,7 +24,7 @@ BFloat16	101	101	1
 Tuple with a float	6	6	0
 Array of floats	2	2	0
 float array join	2
-float low cardinality	3	3
+float low cardinality	2	2
 layers	20011	20011
 layers used	1
 layers function	2859	0

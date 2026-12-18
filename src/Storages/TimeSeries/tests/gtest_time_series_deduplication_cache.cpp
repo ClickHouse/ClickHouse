@@ -34,7 +34,7 @@ namespace
         auto column = ColumnString::create();
         for (const auto & key : keys)
             column->insert(key);
-        return Block{ColumnWithTypeAndName{std::move(column), DB::make_intrusive<DataTypeString>(), "key"}};
+        return Block{ColumnWithTypeAndName{std::move(column), std::make_shared<DataTypeString>(), "key"}};
     }
 
     std::vector<String> keysOf(const Block & block)

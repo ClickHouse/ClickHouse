@@ -15,7 +15,6 @@
 #include <Common/Exception.h>
 #include <Common/ErrorCodes.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <Common/iota.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDate.h>
 #include <DataTypes/DataTypeDate32.h>
@@ -961,7 +960,7 @@ TEST(UniqueKeyEncoding, CompoundKeyShuffleSort)
     Columns cols{std::move(col_u), std::move(col_s), std::move(col_i)};
 
     std::vector<size_t> rows(N);
-    iota(rows.data(), rows.size(), size_t{0});
+    std::iota(rows.begin(), rows.end(), 0);
 
     auto order_by_encoding = rows;
     std::sort(order_by_encoding.begin(), order_by_encoding.end(),
@@ -1209,7 +1208,7 @@ namespace
 
 TEST(UniqueKeyEncoding, ArrayThrowsNotImplemented)
 {
-    auto type_arr = make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>());
+    auto type_arr = std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>());
     auto col = type_arr->createColumn();
     col->insertDefault();
 
@@ -1220,8 +1219,8 @@ TEST(UniqueKeyEncoding, ArrayThrowsNotImplemented)
 
 TEST(UniqueKeyEncoding, TupleThrowsNotImplemented)
 {
-    DataTypes inner{make_intrusive<DataTypeUInt64>(), make_intrusive<DataTypeUInt64>()};
-    auto type_tup = make_intrusive<DataTypeTuple>(inner);
+    DataTypes inner{std::make_shared<DataTypeUInt64>(), std::make_shared<DataTypeUInt64>()};
+    auto type_tup = std::make_shared<DataTypeTuple>(inner);
     auto col = type_tup->createColumn();
     col->insertDefault();
 
@@ -1232,7 +1231,7 @@ TEST(UniqueKeyEncoding, TupleThrowsNotImplemented)
 
 TEST(UniqueKeyEncoding, LowCardinalityMatchesFullColumn)
 {
-    auto type_lc = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
+    auto type_lc = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
     auto col = type_lc->createColumn();
     col->insert(Field(String("banana")));
     col->insert(Field(String("apple")));
@@ -1257,8 +1256,8 @@ TEST(UniqueKeyEncoding, LowCardinalityMatchesFullColumn)
 
 TEST(UniqueKeyEncoding, LowCardinalityNullableMatchesFullColumn)
 {
-    auto type_lc = make_intrusive<DataTypeLowCardinality>(
-        make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()));
+    auto type_lc = std::make_shared<DataTypeLowCardinality>(
+        std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()));
     auto col = type_lc->createColumn();
     col->insert(Field(String("x")));
     col->insert(Field(String("y")));
@@ -1302,8 +1301,8 @@ TEST(UniqueKeyEncoding, LowCardinalityNullableMatchesFullColumn)
 /// ---------------------------------------------------------------------------
 TEST(UniqueKeyEncoding, NullableTupleAllNullThrowsNotImplemented)
 {
-    DataTypes inner{make_intrusive<DataTypeUInt64>(), make_intrusive<DataTypeUInt64>()};
-    auto type_tup = make_intrusive<DataTypeTuple>(inner);
+    DataTypes inner{std::make_shared<DataTypeUInt64>(), std::make_shared<DataTypeUInt64>()};
+    auto type_tup = std::make_shared<DataTypeTuple>(inner);
     auto nested = type_tup->createColumn();
     nested->insertDefault();
     auto null_map = ColumnUInt8::create();
@@ -1323,8 +1322,8 @@ TEST(UniqueKeyEncoding, NullableTupleAllNullThrowsNotImplemented)
 /// ---------------------------------------------------------------------------
 TEST(UniqueKeyEncoding, NullableUnsupportedNullRowDirectSerializeThrowsNotImplemented)
 {
-    DataTypes inner{make_intrusive<DataTypeUInt64>(), make_intrusive<DataTypeUInt64>()};
-    auto type_tup = make_intrusive<DataTypeTuple>(inner);
+    DataTypes inner{std::make_shared<DataTypeUInt64>(), std::make_shared<DataTypeUInt64>()};
+    auto type_tup = std::make_shared<DataTypeTuple>(inner);
     auto nested = type_tup->createColumn();
     nested->insertDefault();
     auto null_map = ColumnUInt8::create();

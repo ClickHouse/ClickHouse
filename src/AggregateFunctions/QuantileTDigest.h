@@ -101,9 +101,7 @@ class QuantileTDigest
     size_t unmerged = 0;
 
     /// Linear interpolation at the point x on the line (x1, y1)..(x2, y2)
-    /// `X` is `Float64` for ranks, which `Float32` cannot tell apart past 2^24.
-    template <typename X>
-    static Value interpolate(X x, X x1, Value y1, X x2, Value y2)
+    static Value interpolate(Value x, Value x1, Value y1, Value x2, Value y2)
     {
         /// Symmetric interpolation for better results with infinities.
         double k = static_cast<double>(x - x1) / static_cast<double>(x2 - x1);
@@ -421,20 +419,16 @@ public:
 
         Float64 x = level * count;
         Float64 prev_x = 0;
-        BetterFloat sum = 0;
+        Count sum = 0;
         Value prev_mean = centroids.front().mean;
         Count prev_count = centroids.front().count;
 
         for (const auto & c : centroids)
         {
-            Float64 current_x = sum + static_cast<Float64>(c.count) * 0.5;
+            Float64 current_x = static_cast<Float64>(sum) + static_cast<Float64>(c.count) * 0.5;
 
             if (current_x >= x)
             {
-                /// Level 1 is the last centroid: past 2^53 the rank of an earlier one can round up to `count`.
-                if (x >= count)
-                    return checkOverflow<ResultType>(centroids.back().mean);
-
                 /// Special handling of singletons.
                 Float64 left = prev_x + 0.5 * (prev_count == 1);
                 Float64 right = current_x - 0.5 * (c.count == 1);
@@ -443,10 +437,11 @@ public:
                     return checkOverflow<ResultType>(prev_mean);
                 if (x >= right)
                     return checkOverflow<ResultType>(c.mean);
-                return checkOverflow<ResultType>(interpolate(x, left, prev_mean, right, c.mean));
+                return checkOverflow<ResultType>(
+                    interpolate(static_cast<Value>(x), static_cast<Value>(left), prev_mean, static_cast<Value>(right), c.mean));
             }
 
-            sum += static_cast<BetterFloat>(c.count);
+            sum += c.count;
             prev_mean = c.mean;
             prev_count = c.count;
             prev_x = current_x;
@@ -480,20 +475,20 @@ public:
         if (centroids.size() == 1)
         {
             for (size_t result_num = 0; result_num < size; ++result_num)
-                result[result_num] = checkOverflow<ResultType>(centroids.front().mean);
+                result[result_num] = static_cast<ResultType>(centroids.front().mean);
             return;
         }
 
         Float64 x = levels[levels_permutation[0]] * count;
         Float64 prev_x = 0;
-        BetterFloat sum = 0;
+        Count sum = 0;
         Value prev_mean = centroids.front().mean;
         Count prev_count = centroids.front().count;
 
         size_t result_num = 0;
         for (const auto & c : centroids)
         {
-            Float64 current_x = sum + static_cast<Float64>(c.count) * 0.5;
+            Float64 current_x = static_cast<Float64>(sum) + static_cast<Float64>(c.count) * 0.5;
 
             if (current_x >= x)
             {
@@ -503,14 +498,13 @@ public:
 
                 while (current_x >= x)
                 {
-                    if (x >= count)
-                        result[levels_permutation[result_num]] = checkOverflow<ResultType>(centroids.back().mean);
-                    else if (x <= left)
-                        result[levels_permutation[result_num]] = checkOverflow<ResultType>(prev_mean);
+                    if (x <= left)
+                        result[levels_permutation[result_num]] = static_cast<ResultType>(prev_mean);
                     else if (x >= right)
-                        result[levels_permutation[result_num]] = checkOverflow<ResultType>(c.mean);
+                        result[levels_permutation[result_num]] = static_cast<ResultType>(c.mean);
                     else
-                        result[levels_permutation[result_num]] = checkOverflow<ResultType>(interpolate(x, left, prev_mean, right, c.mean));
+                        result[levels_permutation[result_num]] = static_cast<ResultType>(interpolate(
+                            static_cast<Value>(x), static_cast<Value>(left), prev_mean, static_cast<Value>(right), c.mean));
 
                     ++result_num;
                     if (result_num >= size)
@@ -520,7 +514,7 @@ public:
                 }
             }
 
-            sum += static_cast<BetterFloat>(c.count);
+            sum += c.count;
             prev_mean = c.mean;
             prev_count = c.count;
             prev_x = current_x;
@@ -528,7 +522,7 @@ public:
 
         auto rest_of_results = centroids.back().mean;
         for (; result_num < size; ++result_num)
-            result[levels_permutation[result_num]] = checkOverflow<ResultType>(rest_of_results);
+            result[levels_permutation[result_num]] = static_cast<ResultType>(rest_of_results);
     }
 
     T get(Float64 level)
@@ -557,7 +551,7 @@ private:
     {
         ResultType result;
         /// strict=false: range check only. A fractional quantile is truncated to an
-        /// integer ResultType, not rejected for being non-integer.
+        /// integer ResultType (as getManyImpl does), not rejected for being non-integer.
         if (accurate::convertNumeric<Value, ResultType, false>(val, result))
             return result;
         throw DB::Exception(ErrorCodes::DECIMAL_OVERFLOW, "Numeric overflow");

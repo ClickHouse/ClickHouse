@@ -22,7 +22,7 @@ SELECT formatQuery(formatQuery(q)) = formatQuery(q) FROM
 );
 
 -- Nested boundaries that need the parentheses: each is formatted once, the time is not exponential in the nesting.
-SELECT formatQuery(formatQuery(q)) = formatQuery(q), formatQuerySingleLine(q) LIKE '%UNTIL (settings + (SELECT 1 LIMIT UNTIL (settings + (%'
+SELECT formatQuery(formatQuery(q)) = formatQuery(q), formatQuerySingleLine(q) LIKE '%UNTIL (settings + (SELECT 1 LIMIT  UNTIL (settings + (%'
 FROM (SELECT concat(repeat('SELECT 1 LIMIT UNTIL `settings` + (', 25), 'SELECT 1', repeat(')', 25)) AS q);
 
 -- Executed queries: debug builds verify that the formatted query parses back.

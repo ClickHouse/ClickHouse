@@ -110,12 +110,12 @@ public:
         normalized_argument_types.reserve(this->argument_types.size());
         for (const auto & arg : this->argument_types)
             normalized_argument_types.emplace_back(arg->getNormalizedType());
-        return make_intrusive<DataTypeAggregateFunction>(this->shared_from_this(), normalized_argument_types, Array{});
+        return std::make_shared<DataTypeAggregateFunction>(this->shared_from_this(), normalized_argument_types, Array{});
     }
 
     static DataTypePtr createResultType(const DataTypePtr & argument)
     {
-        return make_intrusive<DataTypeArray>(getReturnTypeElement(argument));
+        return std::make_shared<DataTypeArray>(getReturnTypeElement(argument));
     }
 
     void NO_SANITIZE_UNDEFINED add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena * arena) const override
@@ -205,11 +205,11 @@ private:
     static auto getReturnTypeElement(const DataTypePtr & argument)
     {
         if constexpr (!is_decimal<ResultT>)
-            return make_intrusive<DataTypeNumber<ResultT>>();
+            return std::make_shared<DataTypeNumber<ResultT>>();
         else
         {
             using Res = DataTypeDecimal<ResultT>;
-            return make_intrusive<Res>(static_cast<UInt32>(Res::maxPrecision()), getDecimalScale(*argument));
+            return std::make_shared<Res>(Res::maxPrecision(), getDecimalScale(*argument));
         }
     }
 };
@@ -222,8 +222,7 @@ template <typename T, typename LimitNumberOfElements>
 struct MovingSum
 {
     using Data = MovingSumData<std::conditional_t<is_decimal<T>,
-        std::conditional_t<sizeof(T) <= sizeof(Decimal128), Decimal128,
-            std::conditional_t<sizeof(T) <= sizeof(Decimal256), Decimal256, Decimal512>>, \
+        std::conditional_t<sizeof(T) <= sizeof(Decimal128), Decimal128, Decimal256>,
         NearestFieldType<T>>>;
     using Function = MovingImpl<T, LimitNumberOfElements, Data>;
 };
@@ -232,8 +231,7 @@ template <typename T, typename LimitNumberOfElements>
 struct MovingAvg
 {
     using Data = MovingAvgData<std::conditional_t<is_decimal<T>,
-        std::conditional_t<sizeof(T) <= sizeof(Decimal128), Decimal128,
-            std::conditional_t<sizeof(T) <= sizeof(Decimal256), Decimal256, Decimal512>>, \
+        std::conditional_t<sizeof(T) <= sizeof(Decimal128), Decimal128, Decimal256>,
         Float64>>;
     using Function = MovingImpl<T, LimitNumberOfElements, Data>;
 };
