@@ -1795,15 +1795,15 @@ void QueryFuzzer::fuzzTableStorage(ASTStorage & storage, ASTColumns * columns_li
     fuzzStorageArguments(*storage.engine, storage.settings);
     fuzzExistingEngineParameters(storage);
 
-    /// The `KeeperMap` tables of the fuzzer take their roots from a small pool, so tables sometimes share one
+    /// A small pool of root paths, so tables sometimes share one
     auto random_keeper_map_root = [this] { return "/fuzz_keeper_map_" + std::to_string(fuzz_rand() % 1000); };
 
-    /// A copy keeping the original's root would share its rows
+    /// A `KeeperMap` root holds the rows, so a copy needs its own
     if (engine_name == "KeeperMap" && storage.engine->arguments && !storage.engine->arguments->children.empty())
         storage.engine->arguments->children.front() = make_intrusive<ASTLiteral>(random_keeper_map_root());
 
-    /// A named collection can give a `Kafka` table the original's Keeper path and replica, which the copy cannot replace: an empty
-    /// path makes the engine refuse such a copy, and the copy of a table that keeps no offsets in Keeper stays as it is
+    /// A named collection can give a `Kafka` copy the original's Keeper path and replica. An empty path
+    /// makes the engine refuse a Keeper-backed copy and leaves a copy without Keeper offsets as it is
     if (engine_name == "Kafka" && storage.engine->arguments && !storage.engine->arguments->children.empty()
         && storage.engine->arguments->children.front()->as<ASTIdentifier>()
         && !(storage.settings && storage.settings->changes.tryGet("kafka_keeper_path")))
