@@ -57,7 +57,7 @@ FROM system.query_log
 WHERE type = 'QueryFinish' AND current_database = currentDatabase() AND log_comment = '05238_budget_partitioned'
     AND event_date >= yesterday() AND event_time >= now() - 600"
 $CLICKHOUSE_CLIENT -q "
-SELECT ProfileEvents['TextIndexPatternScanSkippedByCost']
+SELECT ProfileEvents['TextIndexPatternScanSkippedByCost'], ProfileEvents['TextIndexReadDictionaryBlocks'] > 0
 FROM system.query_log
 WHERE type = 'QueryFinish' AND current_database = currentDatabase() AND log_comment = '05238_budget_index'
     AND event_date >= yesterday() AND event_time >= now() - 600"
