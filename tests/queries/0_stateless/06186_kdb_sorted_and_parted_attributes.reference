@@ -99,7 +99,7 @@ old/sym: attribute 0, 120032 bytes
 15001	-1	44999
 6	-1	59999
 9001	-1	30000
---- An INSERT keeps s# on the columns whose new values are after the last one
+--- An INSERT keeps s# on the columns whose new values are greater than the last one and than the ones before them
 sorted/sym: attribute 1, 484096 bytes
 sorted/k: attribute 1, 480016 bytes
 sorted/f: attribute 1, 480016 bytes

@@ -4,6 +4,7 @@
 #include <Columns/ColumnsNumber.h>
 #include <Columns/IColumn.h>
 #include <Common/PODArray.h>
+#include <Core/ColumnWithTypeAndName.h>
 #include <Core/Types.h>
 #include <DataTypes/IDataType.h>
 
@@ -129,8 +130,13 @@ bool keepsOrder(const DataTypePtr & natural, const DataTypePtr & declared);
 /// Compares two values of a fixed-width type with a known order, in the form of the file.
 int compareValues(UInt8 type, const char * left, const char * right);
 
-/// True if `count` values of such a type at `data` do not decrease.
-bool areValuesSorted(UInt8 type, const char * data, size_t count);
+/// True if `count` values of such a type at `data` do not decrease. With `strictly`, every value is greater than the one before it.
+bool areValuesSorted(UInt8 type, const char * data, size_t count, bool strictly = false);
+
+/// A column of numbers with `count` values of such a type at `data`, as the file has them, without a conversion
+/// to what they are read as: the order of the numbers of this column, with the NaN before the other numbers,
+/// is the order of `compareValues`. The name of the column is empty.
+ColumnWithTypeAndName getValuesAsNumbers(UInt8 type, const char * data, size_t count);
 
 /// The partition kinds of a partitioned database: the name of the virtual column tells the kind.
 enum class PartitionKind : uint8_t

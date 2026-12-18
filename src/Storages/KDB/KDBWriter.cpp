@@ -134,6 +134,41 @@ const UInt8 * getNullMapOrNothing(const ColumnNullable & column)
     return null_map ? null_map->data() : nullptr;
 }
 
+/// A column of a key with the values that the file of the column gets, in a type whose order is the order of kdb+.
+/// The rows of a table are in the order of its key if these values are, and two values of a column can be written
+/// as one: a number that is the null of its type in kdb+ is written as the number next to it, a NaN is the null
+/// of a float, and a symbol without a name is the null of a symbol. So the rows are sorted by what is written:
+/// the rows of such values are then in the order of the next column of the key.
+ColumnWithTypeAndName getKeyColumnAsWritten(const ColumnWithTypeAndName & column, const ColumnKind & kind)
+{
+    ColumnPtr values = castForWrite(column, kind);
+    size_t rows = values->size();
+
+    if (kind.type == TypeCode::Symbol)
+    {
+        ColumnPtr full = values->convertToFullColumnIfLowCardinality();
+        const auto & nullable = assert_cast<const ColumnNullable &>(*full);
+        const IColumn & names = nullable.getNestedColumn();
+        auto res = ColumnString::create();
+        res->reserve(rows);
+        for (size_t i = 0; i < rows; ++i)
+        {
+            if (nullable.isNullAt(i))
+                res->insertDefault();
+            else
+                res->insertFrom(names, i);
+        }
+        return {std::move(res), make_intrusive<DataTypeString>(), column.name};
+    }
+
+    const auto & nullable = assert_cast<const ColumnNullable &>(*values);
+    PODArray<char> data;
+    serializeValues(kind.type, nullable.getNestedColumn(), getNullMapOrNothing(nullable), 0, rows, data);
+    ColumnWithTypeAndName res = getValuesAsNumbers(kind.type, data.data(), rows);
+    res.name = column.name;
+    return res;
+}
+
 String serializeUInt64(UInt64 value)
 {
     String res(8, '\0');
@@ -143,7 +178,7 @@ String serializeUInt64(UInt64 value)
 
 /// Before rows are appended to a file: removes the attribute, which the new rows can break,
 /// and sets the number of rows in the header, if the header has it.
-/// `keeps_order` tells that the values do not decrease after the new rows either, so the attribute `s#` stays, as it does in kdb+.
+/// `keeps_order` tells that the attribute `s#` stays with the new rows: see `keepsAttributeOnlyWithIncreasingValues`.
 void prepareHeaderForAppend(FileWriter & writer, const ColumnFileInfo & info, UInt64 new_rows, bool keeps_order = false)
 {
     UInt64 end_of_rows = info.data_offset + info.rows * info.item_size;
@@ -405,7 +440,8 @@ std::optional<std::string_view> getSymbolOfIndex(const char * index, size_t inde
 }
 
 /// True if the symbols that the indices refer to do not decrease: kdb+ orders the symbols by their names, and the null is the first.
-bool areSymbolsSorted(const PODArray<char> & data, size_t index_size, const SymbolsFileWriter & symbols)
+/// With `strictly`, every symbol is greater than the one before it.
+bool areSymbolsSorted(const PODArray<char> & data, size_t index_size, const SymbolsFileWriter & symbols, bool strictly = false)
 {
     size_t rows = data.size() / index_size;
     if (!rows)
@@ -418,13 +454,28 @@ bool areSymbolsSorted(const PODArray<char> & data, size_t index_size, const Symb
     {
         const char * index = data.data() + i * index_size;
         if (0 == memcmp(index, index - index_size, index_size))
+        {
+            if (strictly)
+                return false;
             continue;
+        }
         auto name = getSymbolOfIndex(index, index_size, symbols);
-        if (!name || *name < *previous)
+        if (!name || *name < *previous || (strictly && *name == *previous))
             return false;
         previous = name;
     }
     return true;
+}
+
+/// The attribute `s#` of a column tells that its values do not decrease, and to a table that declares a key of several
+/// columns which begins with this column it tells more: that the rows are in the order of that key (see `RowSelector`).
+/// A writer whose key begins with the column put the new rows in the order of its whole key. Any other writer, such as
+/// the table function or a table without a key, knows only about this column: rows with equal values of it, among
+/// the new rows or with the last row of the file, can be out of the order of the next columns of a key. So with such
+/// a writer the attribute stays only if every new row has a value that is greater than the value of the row before it.
+bool keepsAttributeOnlyWithIncreasingValues(std::optional<size_t> key_position)
+{
+    return key_position != 0uz;
 }
 
 /// The directory of a table without what follows its name in the path: a slash at the end is not a part of the name.
@@ -1203,8 +1254,7 @@ void TableWriter::throwRowsAreBeforeLastRow(const String & table_path, const Str
 Block TableWriter::sortRowsByKey(const Block & block, const String & table_path, bool is_new_table)
 {
     /// The rows are compared as kdb+ compares the values that the files get: after the conversion to what a file holds,
-    /// with the nulls before the other values. The values of every type of ClickHouse that a column of a key is converted to
-    /// are in the order of kdb+.
+    /// with the nulls before the other values. See `getKeyColumnAsWritten`.
     Block key;
     SortDescription description;
     for (const auto & name : sorting_key)
@@ -1236,7 +1286,7 @@ Block TableWriter::sortRowsByKey(const Block & block, const String & table_path,
                 "and the columns of a key are symbols, numbers, dates or times",
                 name, table_path, kind->depth == 0 ? typeName(kind->type) : "lists");
 
-        key.insert({castForWrite(column, *kind), getWriteDataType(*kind), name});
+        key.insert(getKeyColumnAsWritten(column, *kind));
         description.emplace_back(name, 1, -1);
     }
 
@@ -1472,7 +1522,7 @@ void TableWriter::appendValuesColumn(
     PODArray<char> data;
     serializeValues(info.type, nullable.getNestedColumn(), getNullMapOrNothing(nullable), 0, rows, data);
 
-    /// The attribute `s#` stays if the values do not decrease with the new rows either.
+    /// The attribute `s#` stays if the values are in the order with the new rows as well.
     bool keeps_order = false;
     if (hasKnownOrder(info.type) && (key_position || info.attribute == Attribute::Sorted))
     {
@@ -1485,9 +1535,10 @@ void TableWriter::appendValuesColumn(
             if (key_position == 0uz && *files.last_row_vs_new_rows > 0)
                 throwRowsAreBeforeLastRow(pathToString(pathFromString(column_path).parent_path()), column.name);
         }
+        bool strictly = keepsAttributeOnlyWithIncreasingValues(key_position);
         keeps_order = info.attribute == Attribute::Sorted
-            && (!files.last_row_vs_new_rows || *files.last_row_vs_new_rows <= 0)
-            && areValuesSorted(info.type, data.data(), rows);
+            && (!files.last_row_vs_new_rows || *files.last_row_vs_new_rows < (strictly ? 0 : 1))
+            && areValuesSorted(info.type, data.data(), rows, strictly);
     }
 
     auto & file = files.files.emplace_back(std::make_unique<FileWriter>(column_path));
@@ -1574,7 +1625,7 @@ void TableWriter::appendEnumColumn(
     PODArray<char> data;
     const SymbolsFileWriter & symbols = serializeEnum(column, info.enum_domain, info.item_size, info.rows != 0, data);
 
-    /// The attribute `s#` stays if the symbols do not decrease with the new rows either.
+    /// The attribute `s#` stays if the symbols are in the order with the new rows as well.
     bool keeps_order = false;
     if (key_position || info.attribute == Attribute::Sorted)
     {
@@ -1593,9 +1644,10 @@ void TableWriter::appendEnumColumn(
             if (key_position == 0uz && *files.last_row_vs_new_rows > 0)
                 throwRowsAreBeforeLastRow(pathToString(pathFromString(column_path).parent_path()), column.name);
         }
+        bool strictly = keepsAttributeOnlyWithIncreasingValues(key_position);
         keeps_order = info.attribute == Attribute::Sorted
-            && (!files.last_row_vs_new_rows || *files.last_row_vs_new_rows <= 0)
-            && areSymbolsSorted(data, info.item_size, symbols);
+            && (!files.last_row_vs_new_rows || *files.last_row_vs_new_rows < (strictly ? 0 : 1))
+            && areSymbolsSorted(data, info.item_size, symbols, strictly);
     }
 
     auto & file = files.files.emplace_back(std::make_unique<FileWriter>(column_path));
