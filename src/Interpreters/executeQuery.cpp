@@ -4187,6 +4187,10 @@ static VectorWithMemoryTracking<UUID> assignUUIDsToFuzzedCreates(const ASTPtr & 
                 || (create->storage && (create->storage->engine || (!create->table && create->storage->settings)));
             if (!create->attach || has_definition)
             {
+                /// A generated name can already belong to the seed or another table or view.
+                create->replace_table = false;
+                create->create_or_replace = false;
+                create->replace_view = false;
                 create->uuid = UUIDHelpers::generateV4();
                 uuids.push_back(create->uuid);
             }
