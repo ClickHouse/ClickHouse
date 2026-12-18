@@ -300,18 +300,18 @@ The `HDFS` database engine exposes files in HDFS as read-only tables. A table na
 
 ```sql
 CREATE DATABASE hdfs_data
-ENGINE = HDFS([hdfs_host_and_root_path]);
+ENGINE = HDFS([hdfs_host]);
 ```
 
-`hdfs_host_and_root_path` optionally sets a base HDFS URL. When it is present, table names are paths relative to that URL, and a full `hdfs://` URL must be on the same host. Without it, table names must be full `hdfs://` URLs.
+`hdfs_host` optionally sets the HDFS host as `hdfs://<host_name>:<port>`, without a path. When it is present, table names are paths on that host, and a full `hdfs://` URL must be on the same host. Without it, table names must be full `hdfs://` URLs.
 
 ## Usage {#usage}
 
 ```sql
 CREATE DATABASE hdfs_data
-ENGINE = HDFS('hdfs://namenode:9000/data');
+ENGINE = HDFS('hdfs://namenode:9000');
 
-SELECT * FROM hdfs_data.`events.parquet`;
+SELECT * FROM hdfs_data.`data/events.parquet`;
 ```
 
 The schema and format are inferred in the same way as for the `hdfs` table function. The database owns no table definitions and does not support table DDL or writes.
@@ -332,7 +332,7 @@ See the [`SOURCES` privileges](/reference/statements/grant#sources) for version 
 - [Filesystem database engine](/reference/engines/database-engines/filesystem)
 - [S3 database engine](/reference/engines/database-engines/s3)
 )DOCS_MD",
-        .syntax = "ENGINE = HDFS([hdfs_host_and_root_path])",
+        .syntax = "ENGINE = HDFS([hdfs_host])",
         .related = {"S3", "Filesystem"}});
 }
 } // DB

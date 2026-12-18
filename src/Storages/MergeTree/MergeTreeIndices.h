@@ -105,7 +105,7 @@ struct IMergeTreeIndexGranule
 
     /// Serialize with multiple streams.
     /// By analogy with ISerialization::serializeBinaryBulkWithMultipleStreams.
-    virtual void serializeBinaryWithMultipleStreams(MergeTreeIndexOutputStreams & streams) const;
+    virtual void serializeBinaryWithMultipleStreams(MergeTreeIndexOutputStreams & streams, const MergeTreeIndexSerializationState & state) const;
 
     /// Version of the index to deserialize:
     ///
@@ -175,7 +175,7 @@ public:
     [[nodiscard]] virtual bool alwaysUnknownOrTrue() const = 0;
 
     using UpdatePartialDisjunctionResultFn = KeyCondition::UpdatePartialDisjunctionResultFn;
-    [[nodiscard]] virtual bool mayBeTrueOnGranule(MergeTreeIndexGranulePtr granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const = 0;
+    [[nodiscard]] virtual bool mayBeTrueOnGranule(const MergeTreeIndexGranulePtr & granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const = 0;
 
     using FilteredGranules = std::vector<size_t>;
     [[nodiscard]] virtual FilteredGranules getPossibleGranules(const MergeTreeIndexBulkGranulesPtr &) const
@@ -476,6 +476,10 @@ void ginIndexValidator(const IndexDescription & index, bool is_stored_definition
 MergeTreeIndexPtr textIndexCreator(StorageMetadataPtr metadata_snapshot, const IndexDescription & index, const MergeTreeSettings & settings);
 void textIndexValidator(const IndexDescription & index, bool is_stored_definition, const MergeTreeSettings & settings);
 MergeTreeIndexSubstreams textIndexPotentialSubstreams();
+/// A text index with scoring requires `allow_experimental_text_index_scoring` in `settings`, the settings the table has after
+/// the statement. The check is done only for indexes being declared, not on `ATTACH` and not for scoring indexes inherited from
+/// `old_index`, so that a table keeps loading and can be altered after the setting is turned off. Does nothing for other indexes.
+void textIndexCheckScoringAllowed(const IndexDescription & index, const IndexDescription * old_index, const MergeTreeSettings & settings);
 
 String getIndexFileName(const String & index_name, bool escape_filename);
 
