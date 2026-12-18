@@ -2,6 +2,7 @@
 
 #include <Server/HTTP/HTTPServerRequest.h>
 #include <Server/HTTP/HTTPServerResponse.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Common/Logger.h>
 #include <Common/logger_useful.h>
 
@@ -10,6 +11,7 @@ namespace DB
 {
 
 void drainRequestIfNeeded(HTTPServerRequest & request, HTTPServerResponse & response) noexcept
+try
 {
     auto input_stream = request.getStream();
     if (input_stream->isCanceled())
@@ -35,23 +37,19 @@ void drainRequestIfNeeded(HTTPServerRequest & request, HTTPServerResponse & resp
         {
             response.setKeepAlive(false);
         }
-        else
+        else if (!input_stream->eof())
         {
-            try
-            {
-                if (!input_stream->eof())
-                {
-                    size_t ignored_bytes = input_stream->ignoreAll();
-                    LOG_DEBUG(getLogger("sendExceptionToHTTPClient"), "Drained {} bytes", ignored_bytes);
-                }
-            }
-            catch (...)
-            {
-                tryLogCurrentException("sendExceptionToHTTPClient", "Cannot read remaining request body during exception handling. Set keep alive to false on the response.");
-                response.setKeepAlive(false);
-            }
+            size_t ignored_bytes = input_stream->ignoreAll();
+            LOG_DEBUG(getLogger("sendExceptionToHTTPClient"), "Drained {} bytes", ignored_bytes);
         }
     }
+}
+catch (...)
+{
+    /// The handler allocates only a bounded amount, so a memory limit must not refuse it.
+    LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
+    tryLogCurrentException("sendExceptionToHTTPClient", "Cannot read remaining request body during exception handling. Set keep alive to false on the response.");
+    response.setKeepAlive(false);
 }
 
 }

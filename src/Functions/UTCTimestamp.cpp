@@ -23,9 +23,9 @@ class ExecutableFunctionUTCTimestamp final : public IExecutableFunction
 public:
     explicit ExecutableFunctionUTCTimestamp(time_t time_) : time_value(time_) {}
 
-    String getName() const override { return "UTCTimestamp"; }
+    [[nodiscard]] String getName() const override { return "UTCTimestamp"; }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName &, const DataTypePtr &, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName &, const DataTypePtr &, size_t input_rows_count) const override
     {
         return DataTypeDateTime().createColumnConst(
                 input_rows_count,
@@ -94,7 +94,7 @@ public:
             throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Arguments size of function {} should be 0", getName());
         }
 
-        return std::make_unique<FunctionBaseUTCTimestamp>(time(nullptr), DataTypes(), std::make_shared<DataTypeDateTime>("UTC"));
+        return std::make_unique<FunctionBaseUTCTimestamp>(time(nullptr), DataTypes(), make_intrusive<DataTypeDateTime>("UTC"));
     }
 };
 
