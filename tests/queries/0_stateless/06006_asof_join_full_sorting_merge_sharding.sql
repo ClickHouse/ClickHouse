@@ -1,6 +1,5 @@
--- An `ASOF` merge join is sharded by its equality keys only, by primary-key ranges (`full_sorting_merge`) or by
--- their hash (`parallel_full_sorting_merge`), never by the trailing `ASOF` key. The closest match of a row is
--- among the rows with the same equality keys, so every result must equal the one of `hash`.
+-- An `ASOF` merge join is sharded by primary-key ranges of its equality keys only, never by the trailing `ASOF` key.
+-- The closest match of a row is among the rows with the same equality keys, so every result must equal the one of `hash`.
 
 DROP TABLE IF EXISTS asof_shard_l;
 DROP TABLE IF EXISTS asof_shard_r;
@@ -48,31 +47,15 @@ FROM (EXPLAIN actions = 1 SELECT count() FROM asof_shard_l AS l ASOF LEFT JOIN a
     SETTINGS join_algorithm = 'full_sorting_merge', max_threads = 4, query_plan_join_shard_by_pk_ranges = 1, optimize_read_in_order = 1, optimize_sorting_by_input_stream_properties = 1, enable_parallel_replicas = 0)
 WHERE explain ILIKE '%Sharding:%';
 
-SELECT 'scatter sharding', groupArray(replaceRegexpAll(extract(explain, 'Sharding:.*'), '__table[0-9]+\\.', ''))
+-- `parallel_full_sorting_merge` does not shard an `ASOF` join by hash: all rows of one key value would be sorted in one shard.
+SELECT 'no hash sharding', countIf(explain ILIKE '%Sharding:%')
 FROM (EXPLAIN actions = 1 SELECT count() FROM asof_shard_lu AS l ASOF JOIN asof_shard_ru AS r ON l.k = r.k AND l.t >= r.t
-    SETTINGS join_algorithm = 'parallel_full_sorting_merge', max_threads = 4, enable_parallel_replicas = 0)
-WHERE explain ILIKE '%Sharding:%';
-
-SELECT 'scatter sharding left', groupArray(replaceRegexpAll(extract(explain, 'Sharding:.*'), '__table[0-9]+\\.', ''))
-FROM (EXPLAIN actions = 1 SELECT count() FROM asof_shard_lu AS l ASOF LEFT JOIN asof_shard_ru AS r ON l.k = r.k AND l.t >= r.t
-    SETTINGS join_algorithm = 'parallel_full_sorting_merge', max_threads = 4, enable_parallel_replicas = 0)
-WHERE explain ILIKE '%Sharding:%';
-
--- The `ASOF` key is not hashed, so a floating-point one does not prevent the sharding.
-SELECT 'scatter sharding float asof key', groupArray(replaceRegexpAll(extract(explain, 'Sharding:.*'), '__table[0-9]+\\.', ''))
-FROM (EXPLAIN actions = 1 SELECT count()
-    FROM (SELECT k, toFloat64(t) AS t FROM asof_shard_lu) AS l ASOF JOIN (SELECT k, toFloat64(t) AS t FROM asof_shard_ru) AS r ON l.k = r.k AND l.t >= r.t
-    SETTINGS join_algorithm = 'parallel_full_sorting_merge', max_threads = 4, enable_parallel_replicas = 0)
-WHERE explain ILIKE '%Sharding:%';
-
-SELECT 'scatter shards', countIf(explain ILIKE '%MergeJoinTransform ×%')
-FROM (EXPLAIN PIPELINE SELECT count() FROM asof_shard_lu AS l ASOF JOIN asof_shard_ru AS r ON l.k = r.k AND l.t >= r.t
     SETTINGS join_algorithm = 'parallel_full_sorting_merge', max_threads = 4, enable_parallel_replicas = 0);
 
--- Without an equality key there is nothing to shard by.
-SELECT 'no equality key sharding', countIf(explain ILIKE '%Sharding:%')
-FROM (EXPLAIN actions = 1 SELECT count() FROM asof_shard_lu AS l ASOF JOIN asof_shard_ru AS r ON l.t >= r.t
-    SETTINGS join_algorithm = 'parallel_full_sorting_merge', max_threads = 4, enable_parallel_replicas = 0);
+-- Without an equality key there is nothing to split by.
+SELECT 'pk no equality key sharding', countIf(explain ILIKE '%Sharding:%')
+FROM (EXPLAIN actions = 1 SELECT count() FROM asof_shard_l AS l ASOF JOIN asof_shard_r AS r ON l.t >= r.t
+    SETTINGS join_algorithm = 'full_sorting_merge', max_threads = 4, query_plan_join_shard_by_pk_ranges = 1, optimize_read_in_order = 1, optimize_sorting_by_input_stream_properties = 1, enable_parallel_replicas = 0);
 
 -- Results, primary-key ranges.
 SELECT 'pk inner >=',
@@ -122,70 +105,12 @@ SELECT 'pk chain',
         SETTINGS join_algorithm = 'full_sorting_merge', max_threads = 4, query_plan_join_shard_by_pk_ranges = 1, optimize_read_in_order = 1, optimize_sorting_by_input_stream_properties = 1)
   = (SELECT (count(), sum(cityHash64(l.k, l.t, r.t, c.w))) FROM asof_shard_l AS l ASOF LEFT JOIN asof_shard_r AS r ON l.k = r.k AND l.t >= r.t INNER JOIN asof_shard_c AS c ON l.k = c.k SETTINGS join_algorithm = 'hash');
 
--- Results, hash scatter.
-SELECT 'scatter inner >=',
-    (SELECT (count(), sum(cityHash64(l.k, l.t, r.t))) FROM asof_shard_lu AS l ASOF JOIN asof_shard_ru AS r ON l.k = r.k AND l.t >= r.t
-        SETTINGS join_algorithm = 'parallel_full_sorting_merge', max_threads = 4)
-  = (SELECT (count(), sum(cityHash64(l.k, l.t, r.t))) FROM asof_shard_lu AS l ASOF JOIN asof_shard_ru AS r ON l.k = r.k AND l.t >= r.t SETTINGS join_algorithm = 'hash');
-SELECT 'scatter inner <',
-    (SELECT (count(), sum(cityHash64(l.k, l.t, r.t))) FROM asof_shard_lu AS l ASOF JOIN asof_shard_ru AS r ON l.k = r.k AND l.t < r.t
-        SETTINGS join_algorithm = 'parallel_full_sorting_merge', max_threads = 4)
-  = (SELECT (count(), sum(cityHash64(l.k, l.t, r.t))) FROM asof_shard_lu AS l ASOF JOIN asof_shard_ru AS r ON l.k = r.k AND l.t < r.t SETTINGS join_algorithm = 'hash');
-SELECT 'scatter left >=',
-    (SELECT (count(), sum(cityHash64(l.k, l.t, r.t))) FROM asof_shard_lu AS l ASOF LEFT JOIN asof_shard_ru AS r ON l.k = r.k AND l.t >= r.t
-        SETTINGS join_algorithm = 'parallel_full_sorting_merge', max_threads = 4)
-  = (SELECT (count(), sum(cityHash64(l.k, l.t, r.t))) FROM asof_shard_lu AS l ASOF LEFT JOIN asof_shard_ru AS r ON l.k = r.k AND l.t >= r.t SETTINGS join_algorithm = 'hash');
-SELECT 'scatter left <',
-    (SELECT (count(), sum(cityHash64(l.k, l.t, r.t))) FROM asof_shard_lu AS l ASOF LEFT JOIN asof_shard_ru AS r ON l.k = r.k AND l.t < r.t
-        SETTINGS join_algorithm = 'parallel_full_sorting_merge', max_threads = 4)
-  = (SELECT (count(), sum(cityHash64(l.k, l.t, r.t))) FROM asof_shard_lu AS l ASOF LEFT JOIN asof_shard_ru AS r ON l.k = r.k AND l.t < r.t SETTINGS join_algorithm = 'hash');
-
-SELECT 'scatter two equality keys',
-    (SELECT (count(), sum(cityHash64(l.k1, l.k2, l.t, r.t)))
-        FROM (SELECT intDiv(k, 10) AS k1, k % 10 AS k2, t FROM asof_shard_lu) AS l
-        ASOF LEFT JOIN (SELECT intDiv(k, 10) AS k1, k % 10 AS k2, t FROM asof_shard_ru) AS r ON l.k1 = r.k1 AND l.k2 = r.k2 AND l.t >= r.t
-        SETTINGS join_algorithm = 'parallel_full_sorting_merge', max_threads = 4)
-  = (SELECT (count(), sum(cityHash64(l.k1, l.k2, l.t, r.t)))
-        FROM (SELECT intDiv(k, 10) AS k1, k % 10 AS k2, t FROM asof_shard_lu) AS l
-        ASOF LEFT JOIN (SELECT intDiv(k, 10) AS k1, k % 10 AS k2, t FROM asof_shard_ru) AS r ON l.k1 = r.k1 AND l.k2 = r.k2 AND l.t >= r.t
-        SETTINGS join_algorithm = 'hash');
-
-SELECT 'scatter nullable equality key',
-    (SELECT (count(), sum(cityHash64(ifNull(l.k, 1000000), l.t, r.t)))
-        FROM (SELECT if(k % 7 = 0, NULL, k) AS k, t FROM asof_shard_lu) AS l
-        ASOF LEFT JOIN (SELECT if(k % 7 = 0, NULL, k) AS k, t FROM asof_shard_ru) AS r ON l.k = r.k AND l.t >= r.t
-        SETTINGS join_algorithm = 'parallel_full_sorting_merge', max_threads = 4)
-  = (SELECT (count(), sum(cityHash64(ifNull(l.k, 1000000), l.t, r.t)))
-        FROM (SELECT if(k % 7 = 0, NULL, k) AS k, t FROM asof_shard_lu) AS l
-        ASOF LEFT JOIN (SELECT if(k % 7 = 0, NULL, k) AS k, t FROM asof_shard_ru) AS r ON l.k = r.k AND l.t >= r.t
-        SETTINGS join_algorithm = 'hash');
-
-SELECT 'scatter low cardinality equality key',
-    (SELECT (count(), sum(cityHash64(l.k, l.t, r.t)))
-        FROM (SELECT toLowCardinality(toString(k)) AS k, t FROM asof_shard_lu) AS l
-        ASOF JOIN (SELECT toLowCardinality(toString(k)) AS k, t FROM asof_shard_ru) AS r ON l.k = r.k AND l.t >= r.t
-        SETTINGS join_algorithm = 'parallel_full_sorting_merge', max_threads = 4)
-  = (SELECT (count(), sum(cityHash64(l.k, l.t, r.t)))
-        FROM (SELECT toLowCardinality(toString(k)) AS k, t FROM asof_shard_lu) AS l
-        ASOF JOIN (SELECT toLowCardinality(toString(k)) AS k, t FROM asof_shard_ru) AS r ON l.k = r.k AND l.t >= r.t
-        SETTINGS join_algorithm = 'hash');
-
-SELECT 'scatter float asof key',
-    (SELECT (count(), sum(cityHash64(l.k, l.t, r.t)))
-        FROM (SELECT k, toFloat64(t) AS t FROM asof_shard_lu) AS l
-        ASOF JOIN (SELECT k, toFloat64(t) AS t FROM asof_shard_ru) AS r ON l.k = r.k AND l.t >= r.t
-        SETTINGS join_algorithm = 'parallel_full_sorting_merge', max_threads = 4)
-  = (SELECT (count(), sum(cityHash64(l.k, l.t, r.t)))
-        FROM (SELECT k, toFloat64(t) AS t FROM asof_shard_lu) AS l
-        ASOF JOIN (SELECT k, toFloat64(t) AS t FROM asof_shard_ru) AS r ON l.k = r.k AND l.t >= r.t
-        SETTINGS join_algorithm = 'hash');
-
 -- `hash` needs an equality key for `ASOF`, so a single merge join is the reference here.
-SELECT 'scatter no equality key',
-    (SELECT (count(), sum(cityHash64(l.t, r.t))) FROM asof_shard_lu AS l ASOF JOIN asof_shard_ru AS r ON l.t >= r.t
-        SETTINGS join_algorithm = 'parallel_full_sorting_merge', max_threads = 4)
-  = (SELECT (count(), sum(cityHash64(l.t, r.t))) FROM asof_shard_lu AS l ASOF JOIN asof_shard_ru AS r ON l.t >= r.t
-        SETTINGS join_algorithm = 'full_sorting_merge', max_threads = 1);
+SELECT 'pk no equality key',
+    (SELECT (count(), sum(cityHash64(l.t, r.t))) FROM asof_shard_l AS l ASOF JOIN asof_shard_r AS r ON l.t >= r.t
+        SETTINGS join_algorithm = 'full_sorting_merge', max_threads = 4, query_plan_join_shard_by_pk_ranges = 1, optimize_read_in_order = 1, optimize_sorting_by_input_stream_properties = 1)
+  = (SELECT (count(), sum(cityHash64(l.t, r.t))) FROM asof_shard_l AS l ASOF JOIN asof_shard_r AS r ON l.t >= r.t
+        SETTINGS join_algorithm = 'full_sorting_merge', max_threads = 1, query_plan_join_shard_by_pk_ranges = 0);
 
 -- With one value of the equality key, the primary-key split has one layer: sharding would read each side by one
 -- stream and still run one merge join, so the join is not sharded.
