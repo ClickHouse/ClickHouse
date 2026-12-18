@@ -53,7 +53,9 @@ DataTypePtr getLeastSupertype(const DataTypes & types, bool allow_lossy_numeric)
 
 /// Same as above but falls back to a Variant of the types when there is no lossless or
 /// lossy numeric common type, instead of throwing.
-DataTypePtr getLeastSupertypeOrVariant(const DataTypes & types, bool allow_lossy_numeric);
+/// With per_tuple_element, Tuples of one size get the common type of each element, so only
+/// the elements without a common type become a Variant: (Tuple(UInt8, UInt8), Tuple(UInt8, String)) -> Tuple(UInt8, Variant(String, UInt8)).
+DataTypePtr getLeastSupertypeOrVariant(const DataTypes & types, bool allow_lossy_numeric, bool per_tuple_element);
 
 /// Same as above but return nullptr instead of throwing exception.
 DataTypePtr tryGetLeastSupertype(const DataTypes & types);

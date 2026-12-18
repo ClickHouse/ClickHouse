@@ -50,6 +50,7 @@ namespace Setting
     extern const SettingsBool optimize_if_transform_const_strings_to_lowcardinality;
     extern const SettingsBool optimize_if_transform_strings_to_enum;
     extern const SettingsBool allow_lossy_numeric_supertype;
+    extern const SettingsBool use_variant_as_common_type_for_tuple_elements;
 }
 
 namespace ErrorCodes
@@ -291,13 +292,22 @@ public:
         auto const & settings = context->getSettingsRef();
         auto const use_variant_as_common_type = settings[Setting::use_variant_as_common_type];
         auto const use_low_cardinality_optimisation = settings[Setting::optimize_if_transform_const_strings_to_lowcardinality] && !settings[Setting::optimize_if_transform_strings_to_enum];
-        return std::make_shared<FunctionIf>(use_variant_as_common_type, settings[Setting::allow_lossy_numeric_supertype], use_low_cardinality_optimisation);
+        return std::make_shared<FunctionIf>(
+            use_variant_as_common_type,
+            settings[Setting::allow_lossy_numeric_supertype],
+            settings[Setting::use_variant_as_common_type_for_tuple_elements],
+            use_low_cardinality_optimisation);
     }
 
-    explicit FunctionIf(bool use_variant_when_no_common_type_ = false, bool allow_lossy_numeric_supertype_ = false, bool use_low_cardinality_optimisation_ = false)
+    explicit FunctionIf(
+        bool use_variant_when_no_common_type_ = false,
+        bool allow_lossy_numeric_supertype_ = false,
+        bool use_variant_as_common_type_for_tuple_elements_ = true,
+        bool use_low_cardinality_optimisation_ = false)
         : FunctionIfBase()
         , use_variant_when_no_common_type(use_variant_when_no_common_type_)
         , allow_lossy_numeric_supertype(allow_lossy_numeric_supertype_)
+        , use_variant_as_common_type_for_tuple_elements(use_variant_as_common_type_for_tuple_elements_)
         , use_low_cardinality_optimisation(use_low_cardinality_optimisation_)
     {
     }
@@ -305,6 +315,7 @@ public:
 private:
     bool use_variant_when_no_common_type = false;
     bool allow_lossy_numeric_supertype = false;
+    bool use_variant_as_common_type_for_tuple_elements = true;
     bool use_low_cardinality_optimisation = false;
 
     template <typename T0, typename T1>
@@ -1491,15 +1502,16 @@ public:
     }
 
     /// The declarative signature cannot express `allow_lossy_numeric_supertype` (the `leastSupertype`
-    /// type-function always uses the strict mode), so when that setting is enabled, compute the common
-    /// type explicitly, mirroring the legacy implementation. Otherwise the signature stays authoritative.
+    /// type-function always uses the strict mode) or a disabled `use_variant_as_common_type_for_tuple_elements`,
+    /// so in those modes compute the common type explicitly, mirroring the legacy implementation.
+    /// Otherwise the signature stays authoritative.
     /// It also cannot express the `LowCardinality` result for constant string branches, which depends on
     /// the constness of the arguments.
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         /// Validate the arguments in the same way regardless of the `LowCardinality` optimization.
         DataTypePtr common_type;
-        if (!allow_lossy_numeric_supertype)
+        if (!allow_lossy_numeric_supertype && (!use_variant_when_no_common_type || use_variant_as_common_type_for_tuple_elements))
         {
             common_type = FunctionIfBase::getReturnTypeImpl(arguments);
         }
@@ -1524,7 +1536,8 @@ public:
         checkConditionArgType(arguments[0]);
 
         if (use_variant_when_no_common_type)
-            return getLeastSupertypeOrVariant(DataTypes{arguments[1], arguments[2]}, allow_lossy_numeric_supertype);
+            return getLeastSupertypeOrVariant(
+                DataTypes{arguments[1], arguments[2]}, allow_lossy_numeric_supertype, use_variant_as_common_type_for_tuple_elements);
 
         return getLeastSupertype(DataTypes{arguments[1], arguments[2]}, allow_lossy_numeric_supertype);
     }
@@ -1834,9 +1847,14 @@ SELECT if(1, 2 + 2, 2 + 6) AS res;
     factory.registerFunction<FunctionIf>(documentation, FunctionFactory::Case::Insensitive);
 }
 
-FunctionOverloadResolverPtr createInternalFunctionIfOverloadResolver(bool use_variant_as_common_type, bool allow_lossy_numeric_supertype, bool use_low_cardinality_optimisation)
+FunctionOverloadResolverPtr createInternalFunctionIfOverloadResolver(
+    bool use_variant_as_common_type,
+    bool allow_lossy_numeric_supertype,
+    bool use_variant_as_common_type_for_tuple_elements,
+    bool use_low_cardinality_optimisation)
 {
-    return std::make_unique<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionIf>(use_variant_as_common_type, allow_lossy_numeric_supertype, use_low_cardinality_optimisation));
+    return std::make_unique<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionIf>(
+        use_variant_as_common_type, allow_lossy_numeric_supertype, use_variant_as_common_type_for_tuple_elements, use_low_cardinality_optimisation));
 }
 
 }

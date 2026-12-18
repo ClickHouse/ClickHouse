@@ -16,6 +16,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool use_variant_as_common_type;
+    extern const SettingsBool use_variant_as_common_type_for_tuple_elements;
 }
 
 namespace ErrorCodes
@@ -48,6 +49,7 @@ public:
         , fun_transform(FunctionFactory::instance().get("transform", context_))
         , fun_multi_if(FunctionFactory::instance().get("multiIf", context_))
         , use_variant_as_common_type(context_->getSettingsRef()[Setting::use_variant_as_common_type])
+        , use_variant_as_common_type_for_tuple_elements(context_->getSettingsRef()[Setting::use_variant_as_common_type_for_tuple_elements])
     {
     }
     [[nodiscard]] bool isVariadic() const override { return true; }
@@ -86,6 +88,40 @@ public:
     [[nodiscard]] int getWrongNumberOfArgumentsErrorCode(size_t number_of_arguments) const override
     {
         return number_of_arguments == 0 ? ErrorCodes::TOO_FEW_ARGUMENTS_FOR_FUNCTION : ErrorCodes::BAD_ARGUMENTS;
+    }
+
+    /// The declarative signature cannot express a disabled `use_variant_as_common_type_for_tuple_elements`,
+    /// so in that mode the common type of the THEN and ELSE values is computed explicitly, without evaluating
+    /// the signature. The WHEN positions are `Any` in the signature, so only the arity is checked.
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    {
+        if (!use_variant_as_common_type || use_variant_as_common_type_for_tuple_elements)
+            return IFunction::getReturnTypeImpl(arguments);
+
+        const size_t number_of_arguments = arguments.size();
+        if (number_of_arguments < 4 || number_of_arguments % 2 != 0)
+            throw Exception(
+                getWrongNumberOfArgumentsErrorCode(number_of_arguments),
+                "Function {} expects an even number of at least 4 arguments, got {}",
+                getName(),
+                number_of_arguments);
+
+        DataTypes value_types;
+        value_types.reserve(number_of_arguments / 2);
+        for (size_t i = 2; i + 1 < number_of_arguments; i += 2)
+            value_types.push_back(arguments[i].type);
+        value_types.push_back(arguments.back().type);
+        return getLeastSupertypeOrVariant(value_types, /*allow_lossy_numeric=*/ false, /*per_tuple_element=*/ false);
+    }
+
+    /// Same as the `ColumnsWithTypeAndName` overload, without information about constant arguments.
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    {
+        ColumnsWithTypeAndName columns;
+        columns.reserve(arguments.size());
+        for (const auto & type : arguments)
+            columns.emplace_back(nullptr, type, String{});
+        return getReturnTypeImpl(columns);
     }
 
     /// Helper function to implement CASE WHEN equality semantics where NULL = NULL is true
@@ -316,6 +352,7 @@ private:
     FunctionOverloadResolverPtr fun_transform;
     FunctionOverloadResolverPtr fun_multi_if;
     bool use_variant_as_common_type;
+    bool use_variant_as_common_type_for_tuple_elements;
 };
 
 }

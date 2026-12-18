@@ -91,6 +91,7 @@ extern const SettingsBool correlated_subqueries_use_in_memory_buffer;
 extern const SettingsBool join_use_nulls;
 extern const SettingsBool make_distributed_plan;
 extern const SettingsBool use_variant_as_common_type;
+extern const SettingsBool use_variant_as_common_type_for_tuple_elements;
 extern const SettingsDecorrelationJoinKind correlated_subqueries_default_join_kind;
 extern const SettingsMaxThreads max_threads;
 extern const SettingsNonZeroUInt64 max_block_size;
@@ -1183,7 +1184,8 @@ QueryPlan decorrelateQueryPlan(
         Block union_common_header = buildCommonHeaderForUnion(
             query_plans_headers,
             SelectUnionMode::UNION_ALL,
-            settings[Setting::use_variant_as_common_type]); // Union mode doesn't matter here
+            settings[Setting::use_variant_as_common_type], // Union mode doesn't matter here
+            settings[Setting::use_variant_as_common_type_for_tuple_elements]);
         addConvertingToCommonHeaderActionsIfNeeded(child_plans, union_common_header, query_plans_headers, context.planner_context->getQueryContext());
 
         union_step->updateInputHeaders(std::move(query_plans_headers));

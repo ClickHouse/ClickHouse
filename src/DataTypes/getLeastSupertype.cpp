@@ -289,8 +289,8 @@ DataTypePtr findSmallestIntervalSuperType(const DataTypes &types, TypeIndexSet &
 }
 }
 
-template <LeastSupertypeOnError on_error>
-DataTypePtr getLeastSuperTypeForTuple(const DataTypes & types)
+template <LeastSupertypeOnError on_error, typename GetElementSupertype>
+DataTypePtr getLeastSuperTypeForTuple(const DataTypes & types, GetElementSupertype && get_element_supertype)
 {
     Strings element_names;
     size_t element_size = 0;
@@ -355,7 +355,7 @@ DataTypePtr getLeastSuperTypeForTuple(const DataTypes & types)
     DataTypes commont_element_types(element_size);
     for (size_t i = 0; i < element_size; ++i)
     {
-        auto common_type = getLeastSupertype<on_error>(element_types[i]);
+        auto common_type = get_element_supertype(element_types[i]);
         /// When on_error == LeastSupertypeOnError::Null and we cannot get least supertype,
         /// common_type will be nullptr, we should return nullptr in this case.
         if (!common_type)
@@ -490,7 +490,8 @@ DataTypePtr getLeastSupertype(const DataTypes & types)
         }
 
         if (have_tuple)
-            return getLeastSuperTypeForTuple<on_error>(types);
+            return getLeastSuperTypeForTuple<on_error>(
+                types, [](const DataTypes & element_types) { return getLeastSupertype<on_error>(element_types); });
     }
 
     /// For maps
@@ -955,14 +956,11 @@ DataTypePtr getLeastSupertypeOrString(const DataTypes & types)
     return getLeastSupertype<LeastSupertypeOnError::String>(types);
 }
 
-template<>
-DataTypePtr getLeastSupertype<LeastSupertypeOnError::Variant>(const DataTypes & types)
+namespace
 {
-    auto common_type = getLeastSupertype<LeastSupertypeOnError::Null>(types);
-    if (common_type)
-        return common_type;
-
-    /// Create Variant with provided arguments as variants.
+/// Create Variant with provided arguments as variants.
+DataTypePtr makeVariantOfTypes(const DataTypes & types)
+{
     DataTypes variants;
     for (const auto & type : types)
     {
@@ -981,10 +979,17 @@ DataTypePtr getLeastSupertype<LeastSupertypeOnError::Variant>(const DataTypes & 
 
     return make_intrusive<DataTypeVariant>(variants);
 }
+}
+
+template<>
+DataTypePtr getLeastSupertype<LeastSupertypeOnError::Variant>(const DataTypes & types)
+{
+    return getLeastSupertypeOrVariant(types, /*allow_lossy_numeric=*/ false, /*per_tuple_element=*/ true);
+}
 
 DataTypePtr getLeastSupertypeOrVariant(const DataTypes & types)
 {
-    return getLeastSupertype<LeastSupertypeOnError::Variant>(types);
+    return getLeastSupertypeOrVariant(types, /*allow_lossy_numeric=*/ false, /*per_tuple_element=*/ true);
 }
 
 namespace
@@ -1048,14 +1053,20 @@ DataTypePtr getLeastSupertype(const DataTypes & types, bool allow_lossy_numeric)
     return getLeastSupertype<LeastSupertypeOnError::Throw>(types);
 }
 
-DataTypePtr getLeastSupertypeOrVariant(const DataTypes & types, bool allow_lossy_numeric)
+DataTypePtr getLeastSupertypeOrVariant(const DataTypes & types, bool allow_lossy_numeric, bool per_tuple_element)
 {
     if (auto common_type = getLeastSupertype<LeastSupertypeOnError::Null>(types))
         return common_type;
     if (allow_lossy_numeric)
         if (auto lossy_type = tryGetLossyNumericSupertype(types))
             return lossy_type;
-    return getLeastSupertype<LeastSupertypeOnError::Variant>(types);
+    if (per_tuple_element)
+        if (auto tuple_type = getLeastSuperTypeForTuple<LeastSupertypeOnError::Null>(
+                types,
+                [&](const DataTypes & element_types)
+                { return getLeastSupertypeOrVariant(element_types, allow_lossy_numeric, /*per_tuple_element=*/ true); }))
+            return tuple_type;
+    return makeVariantOfTypes(types);
 }
 
 bool usesLossyNumericSupertype(const DataTypes & types)

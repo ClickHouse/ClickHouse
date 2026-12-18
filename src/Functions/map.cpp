@@ -30,6 +30,7 @@ namespace Setting
 {
     extern const SettingsBool use_variant_as_common_type;
     extern const SettingsBool allow_lossy_numeric_supertype;
+    extern const SettingsBool use_variant_as_common_type_for_tuple_elements;
 }
 
 namespace ErrorCodes
@@ -53,6 +54,7 @@ public:
     explicit FunctionMap(ContextPtr context)
         : use_variant_as_common_type(context->getSettingsRef()[Setting::use_variant_as_common_type])
         , allow_lossy_numeric_supertype(context->getSettingsRef()[Setting::allow_lossy_numeric_supertype])
+        , use_variant_as_common_type_for_tuple_elements(context->getSettingsRef()[Setting::use_variant_as_common_type_for_tuple_elements])
         , function_array(FunctionFactory::instance().get("array", context))
         , function_map_from_arrays(FunctionFactory::instance().get("mapFromArrays", context))
     {
@@ -117,11 +119,12 @@ public:
     }
 
     /// The declarative signature cannot express `allow_lossy_numeric_supertype` (the `leastSupertype`
-    /// type-function always uses the strict mode), so when that setting is enabled, compute the common
-    /// type explicitly, mirroring the legacy implementation. Otherwise the signature stays authoritative.
+    /// type-function always uses the strict mode) or a disabled `use_variant_as_common_type_for_tuple_elements`,
+    /// so in those modes compute the common type explicitly, mirroring the legacy implementation.
+    /// Otherwise the signature stays authoritative.
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
-        if (!allow_lossy_numeric_supertype)
+        if (!allow_lossy_numeric_supertype && (!use_variant_as_common_type || use_variant_as_common_type_for_tuple_elements))
             return IFunction::getReturnTypeImpl(arguments);
 
         DataTypes types;
@@ -148,8 +151,8 @@ public:
         DataTypes tmp;
         if (use_variant_as_common_type)
         {
-            tmp.emplace_back(getLeastSupertypeOrVariant(keys, allow_lossy_numeric_supertype));
-            tmp.emplace_back(getLeastSupertypeOrVariant(values, allow_lossy_numeric_supertype));
+            tmp.emplace_back(getLeastSupertypeOrVariant(keys, allow_lossy_numeric_supertype, use_variant_as_common_type_for_tuple_elements));
+            tmp.emplace_back(getLeastSupertypeOrVariant(values, allow_lossy_numeric_supertype, use_variant_as_common_type_for_tuple_elements));
         }
         else
         {
@@ -192,6 +195,7 @@ public:
 private:
     bool use_variant_as_common_type = false;
     bool allow_lossy_numeric_supertype = false;
+    bool use_variant_as_common_type_for_tuple_elements = true;
     FunctionOverloadResolverPtr function_array;
     FunctionOverloadResolverPtr function_map_from_arrays;
 };

@@ -30,6 +30,7 @@ namespace Setting
 {
     extern const SettingsBool use_variant_as_common_type;
     extern const SettingsBool allow_lossy_numeric_supertype;
+    extern const SettingsBool use_variant_as_common_type_for_tuple_elements;
 }
 
 /// array(c1, c2, ...) - create an array.
@@ -38,16 +39,22 @@ class FunctionArray final : public IFunction
 public:
     static constexpr auto name = "array";
 
-    explicit FunctionArray(bool use_variant_as_common_type_ = false, bool allow_lossy_numeric_supertype_ = false)
+    explicit FunctionArray(
+        bool use_variant_as_common_type_ = false,
+        bool allow_lossy_numeric_supertype_ = false,
+        bool use_variant_as_common_type_for_tuple_elements_ = true)
         : use_variant_as_common_type(use_variant_as_common_type_)
         , allow_lossy_numeric_supertype(allow_lossy_numeric_supertype_)
+        , use_variant_as_common_type_for_tuple_elements(use_variant_as_common_type_for_tuple_elements_)
     {}
 
     static FunctionPtr create(ContextPtr context)
     {
         const auto & settings = context->getSettingsRef();
         return std::make_shared<FunctionArray>(
-            settings[Setting::use_variant_as_common_type], settings[Setting::allow_lossy_numeric_supertype]);
+            settings[Setting::use_variant_as_common_type],
+            settings[Setting::allow_lossy_numeric_supertype],
+            settings[Setting::use_variant_as_common_type_for_tuple_elements]);
     }
 
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
@@ -76,11 +83,12 @@ public:
     }
 
     /// The declarative signature cannot express `allow_lossy_numeric_supertype` (the `leastSupertype`
-    /// type-function always uses the strict mode), so when that setting is enabled, compute the common
-    /// type explicitly, mirroring the legacy implementation. Otherwise the signature stays authoritative.
+    /// type-function always uses the strict mode) or a disabled `use_variant_as_common_type_for_tuple_elements`,
+    /// so in those modes compute the common type explicitly, mirroring the legacy implementation.
+    /// Otherwise the signature stays authoritative.
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
-        if (!allow_lossy_numeric_supertype)
+        if (!allow_lossy_numeric_supertype && (!use_variant_as_common_type || use_variant_as_common_type_for_tuple_elements))
             return IFunction::getReturnTypeImpl(arguments);
 
         DataTypes types;
@@ -93,7 +101,8 @@ public:
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
         if (use_variant_as_common_type)
-            return make_intrusive<DataTypeArray>(getLeastSupertypeOrVariant(arguments, allow_lossy_numeric_supertype));
+            return make_intrusive<DataTypeArray>(
+                getLeastSupertypeOrVariant(arguments, allow_lossy_numeric_supertype, use_variant_as_common_type_for_tuple_elements));
 
         return make_intrusive<DataTypeArray>(getLeastSupertype(arguments, allow_lossy_numeric_supertype));
     }
@@ -532,6 +541,7 @@ private:
 
     bool use_variant_as_common_type = false;
     bool allow_lossy_numeric_supertype = false;
+    bool use_variant_as_common_type_for_tuple_elements = true;
 };
 
 

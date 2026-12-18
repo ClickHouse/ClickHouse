@@ -66,6 +66,7 @@ namespace Setting
     extern const SettingsJoinStrictness join_default_strictness;
     extern const SettingsBool enable_order_by_all;
     extern const SettingsBool use_variant_as_common_type;
+    extern const SettingsBool use_variant_as_common_type_for_tuple_elements;
     extern const SettingsString implicit_table_at_top_level;
     extern const SettingsUInt64 max_query_size;
     extern const SettingsUInt64 max_parser_depth;
@@ -764,8 +765,13 @@ QueryTreeNodePtr QueryTreeBuilder::buildExpression(const ASTPtr & expression, co
     }
     else if (const auto * ast_literal = expression->as<ASTLiteral>())
     {
-        if (context->getSettingsRef()[Setting::use_variant_as_common_type])
-            result = std::make_shared<ConstantNode>(ast_literal->value, applyVisitor(FieldToDataType<LeastSupertypeOnError::Variant>(), ast_literal->value));
+        const auto & settings = context->getSettingsRef();
+        if (settings[Setting::use_variant_as_common_type])
+            result = std::make_shared<ConstantNode>(
+                ast_literal->value,
+                applyVisitor(
+                    FieldToDataType<LeastSupertypeOnError::Variant>(settings[Setting::use_variant_as_common_type_for_tuple_elements]),
+                    ast_literal->value));
         else
             result = std::make_shared<ConstantNode>(ast_literal->value);
     }

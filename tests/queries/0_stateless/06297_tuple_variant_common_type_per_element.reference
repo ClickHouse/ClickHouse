@@ -1,0 +1,52 @@
+-- literal and array
+Array(Tuple(UInt8, Variant(String, UInt8)))	[(1,2),(3,'4')]
+Array(Tuple(UInt8, Variant(String, UInt8)))	[(1,2),(3,'0')]
+Array(Tuple(UInt8, Variant(String, UInt8)))	[(1,2),(3,'1')]
+-- functions
+Tuple(UInt8, Variant(String, UInt8))	(1,2)
+Tuple(UInt8, Variant(String, UInt8))	(3,'1')
+Tuple(Variant(Date, String, UInt8), UInt8)	(1,2)
+Tuple(Variant(Date, String, UInt8), UInt8)	('a',3)
+Tuple(Variant(Date, String, UInt8), UInt8)	('2020-01-01',4)
+Tuple(UInt8, Variant(String, UInt8))	(1,2)
+Tuple(UInt8, Variant(String, UInt8))	(3,'4')
+Tuple(UInt8, Variant(String, UInt8))	(5,6)
+Map(String, Tuple(UInt8, Variant(String, UInt8)))	{'a':(1,2),'b':(3,'4')}
+Tuple(UInt8, Variant(String, UInt8))	(3,'4')
+Tuple(UInt8, Variant(String, UInt8))	(1,2)
+Tuple(UInt8, Variant(String, UInt8))	(3,'4')
+Tuple(UInt8, Variant(String, UInt8))	(1,2)
+-- nested, named, NULL
+Array(Tuple(Tuple(UInt8, Variant(String, UInt8)), String))	[((1,2),'a'),((3,'4'),'b')]
+Array(Tuple(a UInt8, b Variant(String, UInt8)))	[(1,2),(3,'4')]
+Array(Nullable(Tuple(UInt8, Variant(String, UInt8))))	[(1,2),NULL,(3,'4')]
+-- unchanged
+Array(Variant(Tuple(UInt8, String, UInt8), Tuple(UInt8, UInt8)))
+Array(Variant(String, Tuple(UInt8, UInt8)))
+Array(Tuple(UInt16, UInt8))
+-- UNION ALL
+Tuple(UInt8, Variant(String, UInt8))	(1,2)
+Tuple(UInt8, Variant(String, UInt8))	(3,'x')
+-- Merge
+Tuple(a UInt64, b Tuple(c Variant(String, UInt64), d String))
+(1,(10,'d1'))	10
+(2,('twenty','d2'))	twenty
+Tuple(a UInt64, b Tuple(c Variant(String, UInt64), d String))
+10	d1
+twenty	d2
+Variant(Tuple(UInt8, String), Tuple(UInt8, UInt8), Tuple(UInt8, UInt8, UInt8))
+1	(1,2)
+2	(3,'4')
+3	(5,6,7)
+Tuple(a Variant(String, UInt16, UInt64))
+1	(1)	UInt16
+2	(2)	UInt64
+3	('three')	String
+-- use_variant_as_common_type_for_tuple_elements = 0
+Array(Variant(Tuple(UInt8, String), Tuple(UInt8, UInt8)))
+Variant(Tuple(UInt8, String), Tuple(UInt8, UInt8))
+Array(Variant(Tuple(Tuple(UInt8, String), String), Tuple(Tuple(UInt8, UInt8), String)))
+Variant(Tuple(UInt8, String), Tuple(UInt8, UInt8))
+Variant(Tuple(a UInt64, b Tuple(c String, d String)), Tuple(a UInt64, b Tuple(c UInt64, d String)))
+Array(Variant(Tuple(UInt8, String), Tuple(UInt8, UInt8)))
+-- use_variant_as_common_type = 0

@@ -1,0 +1,96 @@
+-- https://github.com/ClickHouse/ClickHouse/issues/143357
+-- Tuples of the same size without a common type get the common type of each element,
+-- so only the elements without a common type become a Variant.
+
+SET use_variant_as_common_type = 1;
+SET print_pretty_type_names = 0;
+
+SELECT '-- literal and array';
+SELECT toTypeName([(1, 2), (3, '4')]), [(1, 2), (3, '4')];
+SELECT toTypeName(array((1, 2), (3, toString(number)))), array((1, 2), (3, toString(number))) FROM numbers(2);
+
+SELECT '-- functions';
+SELECT toTypeName(if(number = 0, (1, 2), (3, toString(number)))), if(number = 0, (1, 2), (3, toString(number))) FROM numbers(2);
+SELECT toTypeName(multiIf(number = 0, (1, 2), number = 1, ('a', 3), (toDate('2020-01-01'), 4))),
+    multiIf(number = 0, (1, 2), number = 1, ('a', 3), (toDate('2020-01-01'), 4)) FROM numbers(3);
+SELECT toTypeName(CASE number WHEN 0 THEN (1, 2) WHEN 1 THEN (3, '4') ELSE (5, 6) END),
+    CASE number WHEN 0 THEN (1, 2) WHEN 1 THEN (3, '4') ELSE (5, 6) END FROM numbers(3);
+SELECT toTypeName(map('a', (1, 2), 'b', (3, '4'))), map('a', (1, 2), 'b', (3, '4'));
+SELECT toTypeName(coalesce(if(number = 0, NULL, (1, 2)), (3, '4'))), coalesce(if(number = 0, NULL, (1, 2)), (3, '4')) FROM numbers(2);
+SELECT toTypeName(ifNull(if(number = 0, NULL, (1, 2)), (3, '4'))), ifNull(if(number = 0, NULL, (1, 2)), (3, '4')) FROM numbers(2);
+
+SELECT '-- nested, named, NULL';
+SELECT toTypeName([((1, 2), 'a'), ((3, '4'), 'b')]), [((1, 2), 'a'), ((3, '4'), 'b')];
+SELECT toTypeName([CAST((1, 2), 'Tuple(a UInt8, b UInt8)'), CAST((3, '4'), 'Tuple(a UInt8, b String)')]),
+    [CAST((1, 2), 'Tuple(a UInt8, b UInt8)'), CAST((3, '4'), 'Tuple(a UInt8, b String)')];
+SELECT toTypeName([(1, 2), NULL, (3, '4')]), [(1, 2), NULL, (3, '4')];
+
+SELECT '-- unchanged';
+SELECT toTypeName([(1, 2), (3, '4', 5)]);
+SELECT toTypeName([(1, 2), 'x']);
+SELECT toTypeName([(1, 2), (300, 4)]);
+
+SELECT '-- UNION ALL';
+SELECT toTypeName(x), x FROM (SELECT (1, 2) AS x UNION ALL SELECT (3, 'x')) ORDER BY tupleElement(x, 1);
+
+SELECT '-- Merge';
+DROP TABLE IF EXISTS tvc_merge;
+DROP TABLE IF EXISTS tvc_m1;
+DROP TABLE IF EXISTS tvc_m2;
+DROP TABLE IF EXISTS tvc_s1;
+DROP TABLE IF EXISTS tvc_s2;
+DROP TABLE IF EXISTS tvc_s3;
+DROP TABLE IF EXISTS tvc_n1;
+DROP TABLE IF EXISTS tvc_n2;
+DROP TABLE IF EXISTS tvc_n3;
+
+CREATE TABLE tvc_m1 (x Tuple(a UInt64, b Tuple(c UInt64, d String))) ENGINE = MergeTree ORDER BY tuple();
+CREATE TABLE tvc_m2 (x Tuple(a UInt64, b Tuple(c String, d String))) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO tvc_m1 VALUES ((1, (10, 'd1')));
+INSERT INTO tvc_m2 VALUES ((2, ('twenty', 'd2')));
+
+SELECT toTypeName(x) FROM merge(currentDatabase(), '^tvc_m[12]$') LIMIT 1;
+SELECT x, x.b.c FROM merge(currentDatabase(), '^tvc_m[12]$') ORDER BY x.a;
+CREATE TABLE tvc_merge ENGINE = Merge(currentDatabase(), '^tvc_m[12]$');
+SELECT toTypeName(x) FROM tvc_merge LIMIT 1;
+SELECT x.b.c, x.b.d FROM tvc_merge ORDER BY x.a;
+
+-- Every table can be cast to the common type of all of them.
+CREATE TABLE tvc_s1 (id UInt8, x Tuple(UInt8, UInt8)) ENGINE = MergeTree ORDER BY id;
+CREATE TABLE tvc_s2 (id UInt8, x Tuple(UInt8, String)) ENGINE = MergeTree ORDER BY id;
+CREATE TABLE tvc_s3 (id UInt8, x Tuple(UInt8, UInt8, UInt8)) ENGINE = MergeTree ORDER BY id;
+INSERT INTO tvc_s1 VALUES (1, (1, 2));
+INSERT INTO tvc_s2 VALUES (2, (3, '4'));
+INSERT INTO tvc_s3 VALUES (3, (5, 6, 7));
+SELECT toTypeName(x) FROM merge(currentDatabase(), '^tvc_s[123]$') LIMIT 1;
+SELECT id, x FROM merge(currentDatabase(), '^tvc_s[123]$') ORDER BY id;
+
+CREATE TABLE tvc_n1 (id UInt8, x Tuple(a UInt16)) ENGINE = MergeTree ORDER BY id;
+CREATE TABLE tvc_n2 (id UInt8, x Tuple(a UInt64)) ENGINE = MergeTree ORDER BY id;
+CREATE TABLE tvc_n3 (id UInt8, x Tuple(a String)) ENGINE = MergeTree ORDER BY id;
+INSERT INTO tvc_n1 VALUES (1, tuple(1));
+INSERT INTO tvc_n2 VALUES (2, tuple(2));
+INSERT INTO tvc_n3 VALUES (3, tuple('three'));
+SELECT toTypeName(x) FROM merge(currentDatabase(), '^tvc_n[123]$') LIMIT 1;
+SELECT id, x, variantType(x.a) FROM merge(currentDatabase(), '^tvc_n[123]$') ORDER BY id;
+
+SELECT '-- use_variant_as_common_type_for_tuple_elements = 0';
+SELECT toTypeName([(1, 2), (3, '4')]) SETTINGS use_variant_as_common_type_for_tuple_elements = 0;
+SELECT toTypeName(if(number = 0, (1, 2), (3, toString(number)))) FROM numbers(1) SETTINGS use_variant_as_common_type_for_tuple_elements = 0;
+SELECT toTypeName([((1, 2), 'a'), ((3, '4'), 'b')]) SETTINGS use_variant_as_common_type_for_tuple_elements = 0;
+SELECT toTypeName(CASE number WHEN 0 THEN (1, 2) ELSE (3, '4') END) FROM numbers(1) SETTINGS use_variant_as_common_type_for_tuple_elements = 0;
+SELECT toTypeName(x) FROM merge(currentDatabase(), '^tvc_m[12]$') LIMIT 1 SETTINGS use_variant_as_common_type_for_tuple_elements = 0;
+SELECT toTypeName([(1, 2), (3, '4')]) SETTINGS compatibility = '26.12';
+
+SELECT '-- use_variant_as_common_type = 0';
+SELECT [(1, 2), (3, '4')] SETTINGS use_variant_as_common_type = 0; -- { serverError NO_COMMON_TYPE }
+
+DROP TABLE tvc_merge;
+DROP TABLE tvc_m1;
+DROP TABLE tvc_m2;
+DROP TABLE tvc_s1;
+DROP TABLE tvc_s2;
+DROP TABLE tvc_s3;
+DROP TABLE tvc_n1;
+DROP TABLE tvc_n2;
+DROP TABLE tvc_n3;

@@ -86,6 +86,7 @@ namespace Setting
     extern const SettingsBool transform_null_in;
     extern const SettingsBool validate_enum_literals_in_operators;
     extern const SettingsBool use_variant_as_common_type;
+    extern const SettingsBool use_variant_as_common_type_for_tuple_elements;
 }
 
 namespace ErrorCodes
@@ -1694,8 +1695,11 @@ void ActionsMatcher::visit(const ASTLiteral & literal, const ASTPtr & /* ast */,
     Data & data)
 {
     DataTypePtr type;
-    if (data.getContext()->getSettingsRef()[Setting::use_variant_as_common_type])
-        type = applyVisitor(FieldToDataType<LeastSupertypeOnError::Variant>(), literal.value);
+    const auto & settings = data.getContext()->getSettingsRef();
+    if (settings[Setting::use_variant_as_common_type])
+        type = applyVisitor(
+            FieldToDataType<LeastSupertypeOnError::Variant>(settings[Setting::use_variant_as_common_type_for_tuple_elements]),
+            literal.value);
     else
         type = applyVisitor(FieldToDataType(), literal.value);
 

@@ -126,6 +126,7 @@ namespace Setting
     extern const SettingsUInt64 merge_table_max_tables_to_look_for_schema_inference;
     extern const SettingsBool parallel_replicas_allow_merge_tables;
     extern const SettingsBool parallel_replicas_plan_based;
+    extern const SettingsBool use_variant_as_common_type_for_tuple_elements;
 }
 
 namespace MergeTreeSetting
@@ -387,10 +388,14 @@ ColumnsDescription StorageMerge::getColumnsDescriptionFromSourceTablesImpl(
         return table_num >= max_tables_to_look;
     });
 
+    const bool per_tuple_element = query_context->getSettingsRef()[Setting::use_variant_as_common_type_for_tuple_elements];
     for (const auto & [name, types] : source_column_types)
     {
         if (types.size() > 1)
-            res.modify(name, [&types](ColumnDescription & what) { what.type = getLeastSupertypeOrVariant(types); });
+            res.modify(
+                name,
+                [&types, per_tuple_element](ColumnDescription & what)
+                { what.type = getLeastSupertypeOrVariant(types, /*allow_lossy_numeric=*/ false, per_tuple_element); });
     }
 
     return res;

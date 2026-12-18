@@ -83,7 +83,10 @@ ColumnsWithTypeAndName reconcileConstness(
     return common;
 }
 
-ColumnWithTypeAndName getLeastSuperColumn(const VectorWithMemoryTracking<const ColumnWithTypeAndName *> & columns, bool use_variant_as_common_type)
+ColumnWithTypeAndName getLeastSuperColumn(
+    const VectorWithMemoryTracking<const ColumnWithTypeAndName *> & columns,
+    bool use_variant_as_common_type,
+    bool use_variant_as_common_type_for_tuple_elements)
 {
     if (columns.empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "No src columns for supercolumn");
@@ -101,7 +104,9 @@ ColumnWithTypeAndName getLeastSuperColumn(const VectorWithMemoryTracking<const C
             ++num_const;
     }
 
-    result.type = use_variant_as_common_type ? getLeastSupertypeOrVariant(types) : getLeastSupertype(types);
+    result.type = use_variant_as_common_type
+        ? getLeastSupertypeOrVariant(types, /*allow_lossy_numeric=*/ false, use_variant_as_common_type_for_tuple_elements)
+        : getLeastSupertype(types);
 
     /// Create supertype column saving constness if possible.
 

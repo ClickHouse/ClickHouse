@@ -152,6 +152,7 @@ namespace Setting
     extern const SettingsUInt64 max_rows_to_group_by;
     extern const SettingsOverflowModeGroupBy group_by_overflow_mode;
     extern const SettingsBool use_variant_as_common_type;
+    extern const SettingsBool use_variant_as_common_type_for_tuple_elements;
     extern const SettingsBool rewrite_intersect_except_distinct_to_join;
     extern const SettingsBool make_distributed_plan;
     extern const SettingsUInt64 query_plan_max_limit_for_top_k_optimization;
@@ -877,8 +878,12 @@ void Planner::buildPlanForUnionNode()
     if (has_unbounded_arm && settings[Setting::use_query_cache])
         throw Exception(ErrorCodes::ILLEGAL_STREAM, "The setting use_query_cache is not supported over an unbounded STREAM");
 
+    const auto & union_settings = union_node.getContext()->getSettingsRef();
     Block union_common_header = buildCommonHeaderForUnion(
-        query_plans_headers, union_mode, union_node.getContext()->getSettingsRef()[Setting::use_variant_as_common_type]);
+        query_plans_headers,
+        union_mode,
+        union_settings[Setting::use_variant_as_common_type],
+        union_settings[Setting::use_variant_as_common_type_for_tuple_elements]);
     addConvertingToCommonHeaderActionsIfNeeded(query_plans, union_common_header, query_plans_headers, query_context);
     auto max_threads = getEffectiveMaxThreads(*query_context);
 
