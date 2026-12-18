@@ -299,14 +299,13 @@ void SerializationJSON<Parser>::deserializeObject(IColumn & column, std::string_
     bool narrow_float_overflow = false;
     if (settings.reject_narrow_float_overflow)
         insert_settings.narrow_float_overflow = &narrow_float_overflow;
-    if (!json_extract_tree->insertResultToColumn(column, document, insert_settings, settings, error))
+    const bool inserted = json_extract_tree->insertResultToColumn(column, document, insert_settings, settings, error);
+    if (narrow_float_overflow && settings.narrow_float_overflow)
+        *settings.narrow_float_overflow = true;
+    if (!inserted)
         throw Exception(ErrorCodes::INCORRECT_DATA, "Cannot insert data into JSON column: {}", error);
     if (narrow_float_overflow)
-    {
-        if (settings.narrow_float_overflow)
-            *settings.narrow_float_overflow = true;
         throw Exception(ErrorCodes::INCORRECT_DATA, "Cannot insert data into JSON column: a finite number overflows Float32 or BFloat16");
-    }
 }
 
 template <typename Parser>
