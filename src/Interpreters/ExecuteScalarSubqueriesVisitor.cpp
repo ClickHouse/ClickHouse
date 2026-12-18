@@ -319,6 +319,16 @@ void ExecuteScalarSubqueriesMatcher::visit(const ASTSubquery & subquery, ASTPtr 
             if (tmp_block.rows() != 0)
                 throw Exception(ErrorCodes::INCORRECT_RESULT_OF_SCALAR_SUBQUERY, "Scalar subquery returned more than one row");
 
+            /// A soft-cancelled scalar subquery yields a partial value. The outer query may still finish
+            /// successfully with it, but its result must not be stored in the query result cache.
+            if (executor.isReadingCancelled())
+                if (auto process_list_elem = data.getContext()->getProcessListElement())
+                    process_list_elem->markScalarSubqueryReturnedPartialResult();
+
+            /// Bind the query status so that finalizeWriteInQueryResultCache() can see the flag above
+            /// (the new analyzer does the same in evaluateScalarSubqueryIfNeeded).
+            io.pipeline.setProcessListElement(data.getContext()->getProcessListElement());
+
             /// Finalize write in query cache to save scalar subquery result (no-op if no cache writers exist in the pipeline)
             io.pipeline.finalizeWriteInQueryResultCache();
         }

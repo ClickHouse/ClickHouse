@@ -246,6 +246,8 @@ void PullingAsyncPipelineExecutor::cancelReading()
     if (!data)
         return;
 
+    reading_cancelled.store(true, std::memory_order_relaxed);
+
     /// Stop reading from source if pipeline wasn't finished.
     cancelWithExceptionHandling([&]()
     {

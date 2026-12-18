@@ -418,6 +418,12 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
                     scalar_block = std::move(block);
                 }
             }
+
+            /// A soft-cancelled scalar subquery yields a partial value. The outer query may still finish
+            /// successfully with it, but its result must not be stored in the query result cache.
+            if (executor && executor->isReadingCancelled())
+                if (auto process_list_elem = context->getProcessListElement())
+                    process_list_elem->markScalarSubqueryReturnedPartialResult();
         }
 
         scalars_cache.emplace(node_with_hash, scalar_block);

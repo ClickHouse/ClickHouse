@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <functional>
 #include <memory>
 
@@ -47,6 +48,9 @@ public:
     /// Stop processors which only read data from source.
     void cancelReading();
 
+    /// Whether reading was cancelled (see `cancelReading`), in which case the pulled result may be partial.
+    bool isReadingCancelled() const { return reading_cancelled.load(std::memory_order_relaxed); }
+
     /// Get totals and extremes. Returns empty chunk if doesn't have any.
     Chunk getTotals();
     Chunk getExtremes();
@@ -70,6 +74,7 @@ private:
     std::shared_ptr<LazyOutputFormat> lazy_format;
     std::unique_ptr<Data> data;
 
+    std::atomic_bool reading_cancelled = false;
     std::function<bool()> cancel_callback;
     uint64_t interactive_timeout_ms = 0;
 
