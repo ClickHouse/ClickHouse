@@ -405,7 +405,7 @@ size_t countTrailingZeroDigits(const char * digits, size_t size)
     size_t rest = size;
     while (rest >= 8)
     {
-        UInt64 word;
+        UInt64 word = 0;
         memcpy(&word, digits + rest - 8, 8);
         word ^= 0x3030303030303030ULL;
         if (word)
@@ -496,9 +496,9 @@ char * writeWideDecimalTextImpl(const T & value, UInt32 scale, bool negative, ch
     const size_t length = static_cast<size_t>(itoa(magnitude, digits) - digits);
 
     /// The fractional field is `fraction_digits` digits from `fraction`, after the leading zeros of a value that has
-    /// fewer digits than the scale.
-    const char * fraction;
-    size_t fraction_digits;
+    /// fewer digits than the scale: all its digits, and a whole part of zero.
+    const char * fraction = digits;
+    size_t fraction_digits = length;
     if (length > scale)
     {
         memcpy(p, digits, chunk);
@@ -510,8 +510,6 @@ char * writeWideDecimalTextImpl(const T & value, UInt32 scale, bool negative, ch
     {
         *p = '0';
         ++p;
-        fraction = digits;
-        fraction_digits = length;
     }
 
     const size_t trailing = countTrailingZeroDigits(fraction, fraction_digits);
