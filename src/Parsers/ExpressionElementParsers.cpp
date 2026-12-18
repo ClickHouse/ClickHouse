@@ -1682,6 +1682,11 @@ bool ParserCastOperator::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
 }
 
 
+const char * ParserNull::getName() const
+{
+    return toStringView(Keyword::NULL_KEYWORD).data();
+}
+
 bool ParserNull::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 {
     ParserKeyword nested_parser(Keyword::NULL_KEYWORD);
@@ -1786,7 +1791,7 @@ bool ParserNumber::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
             return true;
         }
 
-        expected.add(pos, "number");
+        expected.add(pos, name);
         return false;
     };
 
@@ -1798,7 +1803,7 @@ bool ParserNumber::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 
     if (pos->type != TokenType::Number)
     {
-        expected.add(pos, "number");
+        expected.add(pos, name);
         return false;
     }
 
@@ -1819,7 +1824,7 @@ bool ParserNumber::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
         }
         if (unlikely(buf_size > MAX_LENGTH_OF_NUMBER))
         {
-            expected.add(pos, "number");
+            expected.add(pos, name);
             return false;
         }
     }
@@ -2289,7 +2294,23 @@ bool ParserLiteral::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     ParserBool bool_p;
     ParserStringLiteral str_p;
 
-    if (null_p.parse(pos, node, expected))
+    /// A string or a number is not `NULL` nor a `Bool`: the parsers of those would only add what they expect, which
+    /// is added here in the same order, for the message of a syntax error.
+    const bool is_string = pos->type == TokenType::StringLiteral || pos->type == TokenType::HereDoc;
+    if (is_string || pos->type == TokenType::Number)
+    {
+        expected.add(pos, ParserKeyword(Keyword::NULL_KEYWORD).getName());
+    }
+    if (is_string)
+    {
+        expected.add(pos, ParserNumber::name);
+        expected.add(pos, ParserBool::name);
+        expected.add(pos, ParserKeyword(Keyword::TRUE_KEYWORD).getName());
+        expected.add(pos, ParserKeyword(Keyword::FALSE_KEYWORD).getName());
+        return str_p.parse(pos, node, expected);
+    }
+
+    if (pos->type != TokenType::Number && null_p.parse(pos, node, expected))
         return true;
 
     if (num_p.parse(pos, node, expected))
