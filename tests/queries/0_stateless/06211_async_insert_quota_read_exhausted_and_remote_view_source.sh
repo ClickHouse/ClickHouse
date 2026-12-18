@@ -56,10 +56,11 @@ ${CLICKHOUSE_CLIENT} -q "CREATE TABLE lookup (x UInt64) ENGINE = MergeTree ORDER
 ${CLICKHOUSE_CLIENT} -q "INSERT INTO lookup VALUES (10)"
 ${CLICKHOUSE_CLIENT} -q "CREATE USER ${RU}"
 ${CLICKHOUSE_CLIENT} -q "GRANT SELECT ON ${CLICKHOUSE_DATABASE}.lookup TO ${RU}"
-# Strictly keyed by the client key: a query without one is rejected with `QUOTA_REQUIRES_CLIENT_KEY`.
-${CLICKHOUSE_CLIENT} -q "CREATE QUOTA ${RQ} KEYED BY client_key FOR INTERVAL 100 YEAR MAX read_rows = 1000 TO ${RU}"
-# Creating the view evaluates its scalar subquery, so it needs a client key too.
-${CLICKHOUSE_CLIENT} --quota_key create -q "CREATE MATERIALIZED VIEW remote_mv TO remote_dst AS
+# A query without a client key is charged to the bucket of the user name, so the buckets `a` and `b` are charged only
+# if the flush sends the client keys to the remote server. Creating the view evaluates its scalar subquery, which in a
+# `Replicated` database runs without the client key of the query, so the quota must not require one.
+${CLICKHOUSE_CLIENT} -q "CREATE QUOTA ${RQ} KEYED BY client_key, user_name FOR INTERVAL 100 YEAR MAX read_rows = 1000 TO ${RU}"
+${CLICKHOUSE_CLIENT} -q "CREATE MATERIALIZED VIEW remote_mv TO remote_dst AS
     SELECT x + (SELECT sum(x) FROM remote('127.0.0.2:${CLICKHOUSE_PORT_TCP}', '${CLICKHOUSE_DATABASE}', 'lookup', '${RU}', '')) AS x
     FROM remote_src"
 
