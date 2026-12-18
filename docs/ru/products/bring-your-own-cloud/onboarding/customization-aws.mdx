@@ -71,24 +71,25 @@ doc_type: 'reference'
 
 #### Модуль Terraform {#terraform-module-aws}
 
-    Если вы предпочитаете использовать Terraform вместо CloudFormation, используйте модуль [terraform-byoc-onboarding](https://github.com/ClickHouse/terraform-byoc-onboarding):
+    Если вы предпочитаете использовать Terraform вместо CloudFormation, используйте модуль [`ClickHouse/byoc-onboarding/aws`](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/aws):
 
     ```hcl
     module "clickhouse_onboarding" {
-      source                        = "github.com/ClickHouse/terraform-byoc-onboarding.git//modules/aws?ref=<version>"
+      source                        = "ClickHouse/byoc-onboarding/aws"
+      version                       = "<version>"
       external_id                   = "<external-id-provided-by-clickhouse>"
       include_vpc_write_permissions = false
     }
     ```
 
-    Замените `<version>` на последний тег со [страницы релизов](https://github.com/ClickHouse/terraform-byoc-onboarding/releases) модуля — всегда используйте последний релиз.
+    Замените `<version>` на последнюю версию из [Terraform Registry](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/aws) или со [страницы релизов](https://github.com/ClickHouse/terraform-aws-byoc-onboarding/releases) модуля — всегда используйте последний релиз.
 
     Модуль выводит `clickhouse_management_role_arn`. В стандартном сценарии с ним не нужно выполнять никаких действий — онбординг продолжается в консоли ClickHouse Cloud, — но держите его под рукой: ClickHouse запросит его, если ваша конфигурация отличается от значений по умолчанию (например, при согласованном пользовательском имени роли).
 
     Значение `external_id` генерируется консолью ClickHouse Cloud и используется всеми инфраструктурами BYOC в одном аккаунте AWS. Подробнее, включая устаревший заполнитель `emptyid`, см. в разделе [Внешний ID AWS](/ru/products/bring-your-own-cloud/onboarding/standard#aws-external-id).
 
     <Note>
-      Ранее модуль распространялся в виде tarball по адресу `https://s3.us-east-2.amazonaws.com/clickhouse-public-resources.clickhouse.cloud/tf/byoc.tar.gz`. Этот URL по-прежнему доступен, но устарел — используйте указанный выше модуль GitHub.
+      Ранее модуль распространялся в виде tarball по адресу `https://s3.us-east-2.amazonaws.com/clickhouse-public-resources.clickhouse.cloud/tf/byoc.tar.gz`. Этот URL по-прежнему доступен, но устарел — используйте указанный выше модуль из Terraform Registry.
     </Note>
   </Step>
 
@@ -136,7 +137,7 @@ doc_type: 'reference'
 
 С управляемыми клиентом ролями IAM вы:
 
-* Заранее создаете IAM-роли для каждой инфраструктуры, которые иначе создал бы ClickHouse Cloud
+* Заранее создаете роли IAM для каждой инфраструктуры, которые иначе создал бы ClickHouse Cloud
 * Убираете разрешения на запись в IAM у `ClickHouseManagementRole`, используемой для межаккаунтного доступа
 * Сохраняете полный контроль над разрешениями ролей и отношениями доверия
 
@@ -148,21 +149,23 @@ doc_type: 'reference'
 
     ```hcl
     module "clickhouse_onboarding" {
-      source                        = "github.com/ClickHouse/terraform-byoc-onboarding.git//modules/aws?ref=<version>"
+      source                        = "ClickHouse/byoc-onboarding/aws"
+      version                       = "<version>"
       external_id                   = "<external-id-provided-by-clickhouse>"
       include_iam_write_permissions = false
     }
     ```
 
-    Замените `<version>` на последний тег со [страницы релизов](https://github.com/ClickHouse/terraform-byoc-onboarding/releases) модуля — всегда используйте последний релиз.
+    Замените `<version>` на последнюю версию из [Terraform Registry](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/aws) или со [страницы релизов](https://github.com/ClickHouse/terraform-aws-byoc-onboarding/releases) модуля — всегда используйте последний релиз.
   </Step>
 
-  <Step title="Создайте IAM-роли для каждой инфраструктуры" id="byo-iam-per-infra-roles">
-    Перед подготовкой каждой инфраструктуры BYOC создайте необходимые для нее IAM-роли (роли EKS Pod Identity, роль доступа ClickHouse к S3 и роль управления плоскостью данных) с помощью per-infra-модуля [terraform-byoc-onboarding](https://github.com/ClickHouse/terraform-byoc-onboarding):
+  <Step title="Создайте роли IAM для каждой инфраструктуры" id="byo-iam-per-infra-roles">
+    Перед подготовкой каждой инфраструктуры BYOC создайте необходимые для нее роли IAM (роли EKS Pod Identity, роль доступа ClickHouse к S3 и роль управления плоскостью данных) с помощью подмодуля `per-infra-iam` модуля [`ClickHouse/byoc-onboarding/aws`](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/aws):
 
     ```hcl
     module "clickhouse_per_infra_iam" {
-      source = "github.com/ClickHouse/terraform-byoc-onboarding.git//modules/aws-per-infra-iam?ref=<version>"
+      source  = "ClickHouse/byoc-onboarding/aws//modules/per-infra-iam"
+      version = "<version>"
 
       spoken_name = "<spoken-name-provided-by-clickhouse>"
       region      = "<aws-region-of-the-infrastructure>"
@@ -170,7 +173,7 @@ doc_type: 'reference'
     }
     ```
 
-    Замените `<version>` на последний тег со [страницы релизов](https://github.com/ClickHouse/terraform-byoc-onboarding/releases) модуля — всегда используйте последний релиз.
+    Замените `<version>` на последнюю версию из [Terraform Registry](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/aws) или со [страницы релизов](https://github.com/ClickHouse/terraform-aws-byoc-onboarding/releases) модуля — всегда используйте последний релиз, причем ту же версию, что и для модуля роли управления выше. До `v3.0.0` этот подмодуль публиковался как `modules/aws-per-infra-iam` в репозитории [terraform-byoc-onboarding](https://github.com/ClickHouse/terraform-byoc-onboarding).
   </Step>
 
   <Step title="Поддерживайте роли для каждой инфраструктуры в актуальном состоянии" id="byo-iam-keep-up-to-date">
@@ -180,4 +183,4 @@ doc_type: 'reference'
   </Step>
 </Steps>
 
-Сведения о ролях IAM, которые ClickHouse Cloud создает по умолчанию, см. в [справочнике по привилегиям BYOC](/ru/products/bring-your-own-cloud/reference/privilege).
+Сведения о ролях IAM, которые ClickHouse Cloud создает по умолчанию, см. в разделе [Привилегии BYOC в AWS](/ru/products/bring-your-own-cloud/reference/privilege-aws#additional-iam-roles-created-by-the-controller).
