@@ -68,7 +68,7 @@ SELECT log_comment,
     ProfileEvents['AutoParallelReplicasSkippedEarly'] > 0 AS skipped_early,
     ProfileEvents['ParallelReplicasUsedCount'] > 0 AS pr_used
 FROM system.query_log
-WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE AND current_database = currentDatabase()
+WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 15 MINUTE AND current_database = currentDatabase()
     AND log_comment LIKE '06036_threshold_%' AND type = 'QueryFinish'
 ORDER BY log_comment
 FORMAT TSVWithNames;

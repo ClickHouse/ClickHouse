@@ -23,11 +23,10 @@ ${CLICKHOUSE_CLIENT} -q "CREATE QUOTA ${QUOTA} FOR INTERVAL 5 SECOND MAX queries
 ${CLICKHOUSE_CLIENT} --user ${USER} -q "SELECT 1 FROM numbers(1) FORMAT Null"
 
 # Wait for the interval to end without querying the quota, because a query of `system.quotas_usage`
-# after the end would start the new interval by itself. The time is taken from the server (by the default user, which is not
-# limited by the quota), because the quota intervals follow the clock of the server, which may differ from the clock of the shell.
+# after the end would start the new interval by itself.
 function wait_until()
 {
-    while [ "$(${CLICKHOUSE_CLIENT} -q "SELECT toUnixTimestamp(now())")" -lt "$1" ]; do
+    while [ "$(date +%s)" -lt "$1" ]; do
         sleep 0.1
     done
 }

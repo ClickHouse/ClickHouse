@@ -15,13 +15,6 @@ extern template class NonblockingBoundedQueue<DB::KeeperResponseForSession>;
 namespace DB
 {
 
-enum class PutRequestResult : uint8_t
-{
-    Queued,
-    QueueFull,
-    ShuttingDown,
-};
-
 /// KeeperRequestDispatcher takes client requests from KeeperTCPHandler (or whoever else calls
 /// putRequest), passes them to nuraft leader, detects when they're committed (or failed), and
 /// passes responses back to KeeperTCPHandler (or whoever registers their response callback by
@@ -115,10 +108,6 @@ public:
 
     /// May block for up to operation_timeout_ms if queue is full.
     bool putRequest(const Coordination::ZooKeeperRequestPtr & request, int64_t session_id, bool use_xid_64);
-
-    /// Tries to push the request once, without waiting. Pass `is_retry` when the same request is tried again, because
-    /// its `DispatcherRequestsQueue` span starts at the first try.
-    PutRequestResult tryPutRequest(const Coordination::ZooKeeperRequestPtr & request, int64_t session_id, bool use_xid_64, bool is_retry);
 
     void registerSession(int64_t session_id, ZooKeeperResponseCallback callback);
     void finishSession(int64_t session_id);
@@ -333,8 +322,6 @@ private:
     /// retries when the leader not ready to process requests.
     /// Set to false when any request succeeds.
     std::atomic<bool> current_stream_is_suspect {false};
-    /// Raft term read just after `stream` was opened.
-    uint64_t stream_term = 0;
 
     NonblockingBoundedQueue<KeeperRequestForSession> requests_queue;
     std::atomic<int64_t> requests_queue_bytes {};
