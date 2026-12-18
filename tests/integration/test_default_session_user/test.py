@@ -1,6 +1,7 @@
 import base64
 import json
 import os
+import re
 import secrets
 import socket
 import struct
@@ -956,66 +957,44 @@ def test_config_reload_http_handlers_reference_switch():
 
 
 def users_without_password(node, query=None):
-    """Returns the listed user names and the total number of reported users (at most 10 are listed)."""
-    # TSVRaw: the default TabSeparated output would escape the quotes around the user names.
+    """Returns the number of users that the warning reports, 0 without the warning."""
     warning = (query or node.query)(
         "SELECT message FROM system.warnings WHERE message LIKE 'The server listens on %' FORMAT TSVRaw"
     ).strip()
     if not warning:
-        return [], 0
-    marker = "these users can connect without a password: "
-    assert marker in warning, warning
-    listed = warning.split(marker)[1].split(". ")[0]
-    more = 0
-    if listed.endswith(" more"):
-        listed, more = listed.removesuffix(" more").rsplit(" and ", 1)
-        more = int(more)
-    names = [name.strip("'") for name in listed.split(", ")]
-    return names, len(names) + more
+        return 0
+    match = re.search(r", and (\d+) users? can connect without a password\. ", warning)
+    assert match, warning
+    # The names are not reported.
+    assert "'default'" not in warning, warning
+    return int(match.group(1))
 
 
-def listed_users_without_password(node, query=None):
-    return users_without_password(node, query)[0]
-
-
-def count_users_without_password(node, query=None):
-    return users_without_password(node, query)[1]
-
-
-def wait_for_users_without_password(node, predicate, timeout=30):
+def wait_for_users_without_password(node, expected, timeout=30):
     for _ in range(timeout):
-        if predicate(*users_without_password(node)):
+        if users_without_password(node) == expected:
             return
         time.sleep(1)
-    assert predicate(*users_without_password(node)), users_without_password(node)
+    assert users_without_password(node) == expected
 
 
 def test_users_without_password_warning():
-    # Every node listens on a non-loopback address and has passwordless users: the shipped `default` and most users of
-    # `configs/users.xml`. `default` is listed first, also on node_reject, where it can still be named explicitly.
+    # Every node listens on a non-loopback address. All users of `configs/users.xml` and the shipped `default` accept
+    # connections from any host, so the reported ones are exactly those with `no_password`, not those with a password.
     for node in [node1, node2, node_reject]:
-        users, count = users_without_password(node)
-        assert users[0] == "default", users
-        # 10 names are listed, the rest are counted.
-        assert len(users) == 10 and count > 10, (users, count)
-    assert node1.contains_in_log("these users can connect without a password")
-
-    # node2's default session user does not exist, so the others follow `default` by name.
-    users, count = users_without_password(node2)
-    assert users[1:] == sorted(users[1:]), users
-
-    # On node1, the default session users (global and of the `protocols` endpoints) follow `default` and fill the list,
-    # so `explicit_user`, the first of the others by name, is not listed.
-    users, count = users_without_password(node1)
-    assert "global_default_user" in users and "proto_tcp_user" in users, users
-    assert "explicit_user" not in users, users
-    # Default session users with a password are not reported.
-    for user in ["proto_tcp_password_user", "proto_pg_password_user"]:
-        assert user not in users, users
+        expected = int(
+            node.query(
+                "SELECT count() FROM system.users WHERE arrayExists(t -> toString(t) = 'no_password', auth_type)"
+            )
+        )
+        assert expected > 1
+        assert users_without_password(node) == expected
+    assert node1.contains_in_log("users can connect without a password")
 
     # The warning follows the users: the default session user drops out once it gets a password
     # (here through a users.d override picked up by the users config reload) and comes back when
     # the password is removed again.
+    count = users_without_password(node1)
     override_path = "/etc/clickhouse-server/users.d/z_global_default_user_password.xml"
     try:
         node1.replace_config(
@@ -1024,9 +1003,7 @@ def test_users_without_password_warning():
             "</global_default_user></users></clickhouse>",
         )
         node1.query("SYSTEM RELOAD CONFIG")
-        users_with_password, count_with_password = users_without_password(node1)
-        assert count_with_password == count - 1
-        assert "global_default_user" not in users_with_password, users_with_password
+        assert users_without_password(node1) == count - 1
 
         # The empty user name is only an alias for the user: the password is now required.
         with pytest.raises(urllib.error.HTTPError) as exc_info:
@@ -1042,95 +1019,50 @@ def test_users_without_password_warning():
         node1.exec_in_container(["rm", "-f", override_path])
         node1.query("SYSTEM RELOAD CONFIG")
 
-    assert users_without_password(node1) == (users, count)
+    assert users_without_password(node1) == count
     assert execute_query_http(8123, "SELECT currentUser()") == "global_default_user\n"
 
 
-def test_users_without_password_warning_listeners():
-    # An endpoint added by a config reload moves its default session user to the front of the list, unless it listens
-    # on a loopback address only.
-    config_path = "/etc/clickhouse-server/config.d/z_users_without_password_warning.xml"
-    users, count = users_without_password(node2)
-    assert users[0] == "default"
-    assert "proto_mysql_user" not in users[:2] and "proto_tcp_user" not in users[:2], users
-    try:
-        node2.replace_config(
-            config_path,
-            """<clickhouse>
-    <protocols>
-        <warning_loopback>
-            <type>tcp</type>
-            <host>127.0.0.1</host>
-            <port>9201</port>
-            <default_session_user>proto_tcp_user</default_session_user>
-        </warning_loopback>
-        <warning_public>
-            <type>tcp</type>
-            <host>0.0.0.0</host>
-            <port>9202</port>
-            <default_session_user>proto_mysql_user</default_session_user>
-        </warning_public>
-    </protocols>
-</clickhouse>
-""",
-        )
-        node2.query("SYSTEM RELOAD CONFIG")
-        wait_for_users_without_password(
-            node2, lambda names, total: names[:2] == ["default", "proto_mysql_user"] and total == count
-        )
-        assert "proto_tcp_user" not in listed_users_without_password(node2)[:2]
-    finally:
-        node2.exec_in_container(["rm", "-f", config_path])
-        node2.query("SYSTEM RELOAD CONFIG")
-
-    wait_for_users_without_password(node2, lambda names, total: (names, total) == (users, count))
-
-
 def test_users_without_password_warning_sql_users():
-    # node2's global default session user `undeclared_user` is not declared in users.xml, so it can be created with SQL.
-    count = count_users_without_password(node2)
+    count = users_without_password(node2)
     try:
         # After `TRUNCATE TABLE system.warnings` the warning stays hidden while the situation does not change ...
         node2.query("TRUNCATE TABLE system.warnings")
         node2.query("CREATE USER unrelated_user IDENTIFIED BY 'Secret_password_1'")
-        assert users_without_password(node2) == ([], 0)
+        assert users_without_password(node2) == 0
 
         # ... and comes back when the reported users change.
         node2.query("ALTER USER unrelated_user IDENTIFIED WITH no_password")
-        assert count_users_without_password(node2) == count + 1
+        assert users_without_password(node2) == count + 1
 
-        # The default session user is listed right after `default`.
         node2.query("CREATE USER undeclared_user IDENTIFIED WITH no_password")
-        users, new_count = users_without_password(node2)
-        assert users[:2] == ["default", "undeclared_user"], users
-        assert new_count == count + 2
+        assert users_without_password(node2) == count + 2
 
         # A password removes the user from the warning.
         node2.query("ALTER USER undeclared_user IDENTIFIED BY 'Secret_password_1'")
-        assert count_users_without_password(node2) == count + 1
-        assert "undeclared_user" not in listed_users_without_password(node2)
+        assert users_without_password(node2) == count + 1
 
         # A host restriction does not: `remote` can connect as this user from the server's own address.
         node2.query("ALTER USER undeclared_user IDENTIFIED WITH no_password HOST LOCAL")
-        assert listed_users_without_password(node2)[:2] == ["default", "undeclared_user"]
+        assert users_without_password(node2) == count + 2
         node2.query("ALTER USER undeclared_user HOST IP '10.0.0.0/8'")
-        assert listed_users_without_password(node2)[:2] == ["default", "undeclared_user"]
+        assert users_without_password(node2) == count + 2
 
         # `HOST NONE` removes the user from the warning.
         node2.query("ALTER USER undeclared_user HOST NONE")
-        assert count_users_without_password(node2) == count + 1
+        assert users_without_password(node2) == count + 1
 
         # A login without a password that expires is reported until it expires.
         valid_until = node2.query("SELECT formatDateTime(now() + 10, '%F %T')").strip()
         node2.query(
             f"ALTER USER undeclared_user IDENTIFIED WITH no_password VALID UNTIL '{valid_until}' HOST ANY"
         )
-        assert count_users_without_password(node2) == count + 2
-        wait_for_users_without_password(node2, lambda names, total: total == count + 1)
+        assert users_without_password(node2) == count + 2
+        wait_for_users_without_password(node2, count + 1)
     finally:
         node2.query("DROP USER IF EXISTS undeclared_user, unrelated_user")
 
-    assert count_users_without_password(node2) == count
+    assert users_without_password(node2) == count
 
 
 def test_introspection_default_session_user_reload():
@@ -1175,19 +1107,19 @@ def test_users_without_password_warning_metrics_only_listener():
     def users_after_stopping_other_listeners():
         # A configuration reload starts the stopped listeners again.
         loopback_query(stop_listen)
-        return listed_users_without_password(node_metrics, loopback_query)
+        return users_without_password(node_metrics, loopback_query)
 
-    users = listed_users_without_password(node_metrics)
-    assert users[0] == "default", users
+    count = users_without_password(node_metrics)
+    assert count > 0
     try:
         node_metrics.query(stop_listen)
-        assert listed_users_without_password(node_metrics, loopback_query) == []
+        assert users_without_password(node_metrics, loopback_query) == 0
 
         # A time-series handler without a fixed user lets a client log in as a user it names. The reload re-creates the
         # endpoint with it, because the `prometheus.handlers` section changes.
         node_metrics.replace_config(override_path, f"<clickhouse><prometheus>{write_handlers}</prometheus></clickhouse>")
         loopback_query("SYSTEM RELOAD CONFIG")
-        assert users_after_stopping_other_listeners() == users
+        assert users_after_stopping_other_listeners() == count
 
         # ... unless the handler has a fixed user.
         node_metrics.replace_config(
@@ -1197,7 +1129,7 @@ def test_users_without_password_warning_metrics_only_listener():
             + "</prometheus></clickhouse>",
         )
         loopback_query("SYSTEM RELOAD CONFIG")
-        assert users_after_stopping_other_listeners() == []
+        assert users_after_stopping_other_listeners() == 0
 
         # The keeper-metrics-only mode serves nothing but metrics, whatever the handlers.
         node_metrics.replace_config(
@@ -1206,12 +1138,12 @@ def test_users_without_password_warning_metrics_only_listener():
             "</clickhouse>",
         )
         loopback_query("SYSTEM RELOAD CONFIG")
-        assert users_after_stopping_other_listeners() == []
+        assert users_after_stopping_other_listeners() == 0
     finally:
         node_metrics.exec_in_container(["rm", "-f", override_path])
         loopback_query("SYSTEM RELOAD CONFIG")
 
-    assert listed_users_without_password(node_metrics) == users
+    assert users_without_password(node_metrics) == count
 
 
 def test_config_reload_prometheus_keeper_metrics_only_switch():

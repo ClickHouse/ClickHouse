@@ -10,17 +10,17 @@
 #include <Common/StringUtils.h>
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
+#include <IO/WriteHelpers.h>
 
 #include <Poco/Net/IPAddress.h>
 
-#include <fmt/ranges.h>
+#include <fmt/format.h>
 
 #include <algorithm>
 #include <chrono>
 #include <mutex>
 #include <optional>
 #include <unordered_map>
-#include <unordered_set>
 
 
 namespace DB
@@ -32,9 +32,6 @@ namespace
 /// The longest delay of the re-check at the expiry of a reported login. A later expiry is re-scheduled from there,
 /// which also copes with a changed system clock.
 constexpr time_t max_expiry_recheck_delay_seconds = 24 * 60 * 60;
-
-/// At most this many user names are listed in the warning, the rest are counted.
-constexpr size_t max_reported_users = 10;
 
 }
 
@@ -63,7 +60,7 @@ struct UsersWithoutPasswordWarning::State : public std::enable_shared_from_this<
     /// The warning is only touched when this text changes, so a `TRUNCATE TABLE system.warnings` lasts until then.
     std::optional<String> published_text TSA_GUARDED_BY(mutex);
 
-    /// Whether the previous check failed.
+    /// Whether the previous check failed, as a whole or for some users.
     bool pending TSA_GUARDED_BY(mutex) = false;
 
     /// The results of the previous check by user name. User entities are immutable, so the result for the same entity
@@ -98,6 +95,7 @@ void UsersWithoutPasswordWarning::State::recheck(bool changed)
         const time_t now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
         std::optional<PreformattedMessage> warning;
         std::unordered_map<String, CheckedUser> new_checked_users;
+        bool user_check_failed = false;
         time_t next_expiry = 0;
 
         if (!listeners.empty())
@@ -106,74 +104,73 @@ void UsersWithoutPasswordWarning::State::recheck(bool changed)
             const bool allow_no_password = access_control.isNoPasswordAllowed();
             const bool allow_plaintext_password = access_control.isPlaintextPasswordAllowed();
 
-            /// `default` and the default session users go first, so that a truncated list still shows them.
-            std::vector<UserPtr> users;
-            std::unordered_set<std::string_view> user_names;
-            auto add_user = [&](UserPtr user)
-            {
-                if (user && user_names.insert(user->getName()).second)
-                    users.push_back(std::move(user));
-            };
-
-            add_user(access_control.tryRead<User>("default"));
-            for (const auto & listener : listeners)
-            {
-                if (!listener.default_session_user.empty())
-                    add_user(access_control.tryRead<User>(listener.default_session_user));
-            }
-            const size_t num_well_known_users = users.size();
+            size_t num_reported_users = 0;
             for (const auto & id : access_control.findAll<User>())
-                add_user(access_control.tryRead<User>(id));
-            std::ranges::sort(users.begin() + num_well_known_users, users.end(), {}, &User::getName);
-
-            Strings reported_users;
-            for (const auto & user : users)
             {
-                /// A host restriction does not protect the user (see the header), only `HOST NONE` does.
-                if (user->allowed_client_hosts.empty())
-                    continue;
-
-                const String & user_name = user->getName();
-                CheckedUser checked;
-                auto it = checked_users.find(user_name);
-                if (it != checked_users.end() && it->second.user == user && it->second.allow_no_password == allow_no_password
-                    && it->second.allow_plaintext_password == allow_plaintext_password)
+                /// A user that cannot be checked is logged and not counted, so that it does not stop the check of the others.
+                UserPtr user;
+                try
                 {
-                    checked = it->second;
+                    user = access_control.tryRead<User>(id);
+                    /// A host restriction does not protect the user (see the header), only `HOST NONE` does.
+                    if (!user || user->allowed_client_hosts.empty())
+                        continue;
+
+                    /// A user name in several access storages is counted once.
+                    const String & user_name = user->getName();
+                    if (new_checked_users.contains(user_name))
+                        continue;
+
+                    CheckedUser checked;
+                    auto it = checked_users.find(user_name);
+                    if (it != checked_users.end() && it->second.user == user && it->second.allow_no_password == allow_no_password
+                        && it->second.allow_plaintext_password == allow_plaintext_password)
+                    {
+                        checked = it->second;
+                    }
+                    else
+                    {
+                        checked.user = user;
+                        checked.allow_no_password = allow_no_password;
+                        checked.allow_plaintext_password = allow_plaintext_password;
+                        checked.accepts_empty_password = IAccessStorage::acceptsEmptyPassword(
+                            *user, allow_no_password, allow_plaintext_password, now, &checked.valid_until);
+                    }
+                    new_checked_users.emplace(user_name, checked);
+
+                    /// Time only makes authentication methods expire: a login that has failed keeps failing for the same entity.
+                    if (!checked.accepts_empty_password || (checked.valid_until && now > checked.valid_until))
+                        continue;
+
+                    ++num_reported_users;
+                    if (checked.valid_until && (!next_expiry || checked.valid_until < next_expiry))
+                        next_expiry = checked.valid_until;
                 }
-                else
+                catch (...)
                 {
-                    checked.user = user;
-                    checked.allow_no_password = allow_no_password;
-                    checked.allow_plaintext_password = allow_plaintext_password;
-                    checked.accepts_empty_password = IAccessStorage::acceptsEmptyPassword(
-                        *user, allow_no_password, allow_plaintext_password, now, &checked.valid_until);
+                    /// Logged once per series of failures, like a failure of the whole check.
+                    if (!pending && !user_check_failed)
+                        tryLogCurrentException(
+                            log,
+                            fmt::format(
+                                "Cannot check whether user {} can connect without a password, will retry on the next change of access entities",
+                                user ? backQuote(user->getName()) : toString(id)));
+                    user_check_failed = true;
                 }
-                new_checked_users.emplace(user_name, checked);
-
-                /// Time only makes authentication methods expire: a login that has failed keeps failing for the same entity.
-                if (!checked.accepts_empty_password || (checked.valid_until && now > checked.valid_until))
-                    continue;
-
-                reported_users.push_back(quoteString(user_name));
-                if (checked.valid_until && (!next_expiry || checked.valid_until < next_expiry))
-                    next_expiry = checked.valid_until;
             }
 
-            if (!reported_users.empty())
+            /// Only the number of users: the warning is visible to those who can read `system.warnings` without the privilege
+            /// to see the users, and the name of a user without a password is enough to log in.
+            if (num_reported_users)
             {
-                String list = fmt::format(
-                    "{}", fmt::join(reported_users.begin(), reported_users.begin() + std::min(reported_users.size(), max_reported_users), ", "));
-                if (reported_users.size() > max_reported_users)
-                    list += fmt::format(" and {} more", reported_users.size() - max_reported_users);
-
                 warning = PreformattedMessage::create(
-                    "The server listens on {}, and these users can connect without a password: {}. "
+                    "The server listens on {}, and {} {} can connect without a password. "
                     "Set a password for them. Restricting the hosts they can connect from (`<networks>` in users.xml, `HOST` in SQL) "
                     "is not enough: a query can make the server connect to itself or to the other servers of its clusters as any user, "
                     "for example with the `remote` table function.",
                     quoteString(listeners.front().host),
-                    list);
+                    num_reported_users,
+                    num_reported_users == 1 ? "user" : "users");
             }
         }
 
@@ -189,7 +186,7 @@ void UsersWithoutPasswordWarning::State::recheck(bool changed)
         checked_users = std::move(new_checked_users);
         if (next_expiry)
             scheduleRecheck(*context, next_expiry, now);
-        pending = false;
+        pending = user_check_failed;
     }
     catch (...)
     {
