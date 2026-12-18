@@ -18,6 +18,7 @@ def make_zip_file(entries):
 DATA_PARTS = {
     "/data/2025/part1.tsv": "1\n2\n",
     "/data/2025/part2.tsv": "4\n5\n",
+    "/data/noext/part1": "1\n2\n",
     "/data/head_fallback/part1.tsv": "3\n",
     "/data/head_fallback/part2.tsv": "4\n",
     "/data/invalid_href_fallback/part1.tsv": "1\n2\n",

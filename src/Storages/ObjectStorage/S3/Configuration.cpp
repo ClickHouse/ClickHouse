@@ -161,8 +161,15 @@ void StorageS3Configuration::check(ContextPtr context)
 {
     validateNamespace(url.bucket);
     url.checkRemoteHostFilter(context->getGlobalContext()->getRemoteHostFilter());
-    context->getGlobalContext()->getHTTPHeaderFilter().checkHeaders(headers_from_ast);
+    /// A stored definition still loads after `http_forbid_headers` bans one of its headers: its reads and writes are refused.
+    if (!is_replayed_definition)
+        checkHeaders(context);
     StorageObjectStorageConfiguration::check(context);
+}
+
+void StorageS3Configuration::checkHeaders(ContextPtr context) const
+{
+    context->getGlobalContext()->getHTTPHeaderFilter().checkHeaders(headers_from_ast);
 }
 
 void StorageS3Configuration::validateNamespace(const String & name) const
@@ -196,7 +203,7 @@ ObjectStoragePtr StorageS3Configuration::createObjectStorage(ContextPtr context,
 
     auto client = getClient(
         url, *s3_settings, context, /* for_disk_s3 */ false, /*opt_disk_name*/ {}, /*refresh_credentials_callback*/ std::nullopt,
-        is_loading_from_existing_metadata, force_anonymous_load_fallback);
+        is_loading_from_existing_metadata, force_anonymous_load_fallback, is_replayed_definition);
 
     S3ObjectStorage::S3CredentialsRefreshCallback client_refresher;
     if (refresh_credentials_callback)
@@ -205,7 +212,7 @@ ObjectStoragePtr StorageS3Configuration::createObjectStorage(ContextPtr context,
         {
             return getClient(
                 url, *s3_settings, context_, /* for_disk_s3 */ false, /*opt_disk_name*/ {}, refresh_credentials_callback,
-                is_loading_from_existing_metadata, force_anonymous_load_fallback);
+                is_loading_from_existing_metadata, force_anonymous_load_fallback, is_replayed_definition);
         };
     }
     return std::make_shared<S3ObjectStorage>(

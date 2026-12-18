@@ -161,6 +161,8 @@ public:
     [[nodiscard]] virtual std::string getPathInArchive() const;
 
     virtual void check(ContextPtr context);
+    /// Throws if `http_forbid_headers` forbids a header of the definition.
+    virtual void checkHeaders(ContextPtr /* context */) const {}
     virtual void validateNamespace(const String & /* name */) const {}
 
     virtual ObjectStoragePtr createObjectStorage(ContextPtr context, bool is_readonly, CredentialsConfigurationCallback refresh_credentials_callback) = 0;

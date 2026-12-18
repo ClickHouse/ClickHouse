@@ -16,6 +16,7 @@ node1 = cluster.add_instance(
     user_configs=["configs/users.xml"],
     with_nginx=True,
     with_minio=True,
+    stay_alive=True,
 )
 # The worker of `test_cluster_node2`; `forbidden_authorization` changes only node1's configuration.
 node2 = cluster.add_instance("node2", main_configs=["configs/conf.xml"])
@@ -1331,7 +1332,7 @@ def test_avro_schema_registry_output_userinfo_with_forbidden_authorization():
 def test_stored_s3_table_headers_with_forbidden_authorization(table_name, create):
     # A stored table keeps its headers in its S3 client, which checks them against the current configuration per request.
     def assert_forbidden(error):
-        assert 'HTTP header "authorization" is forbidden' in error, error
+        assert 'http header "authorization" is forbidden' in error.lower(), error
         assert "Bearer probe" not in server_part_of_error(error), error
 
     node1.query(f"DROP TABLE IF EXISTS {table_name}")
@@ -1387,3 +1388,60 @@ def test_stored_s3_disk_headers_with_forbidden_header():
         assert node1.query("SELECT x FROM s3_headers_disk ORDER BY x") == "1\n3\n"
     finally:
         node1.query("DROP TABLE IF EXISTS s3_headers_disk SYNC")
+
+
+@pytest.mark.parametrize(
+    "table_name, engine",
+    [
+        pytest.param(
+            "s3_headers_restart_format",
+            "S3('http://resolver:8087/data/2025/part1.tsv', NOSIGN, 'TSV', headers('Authorization'='Bearer probe'))",
+            id="format",
+        ),
+        # A definition without a format, for a key without an extension: every load detects the format from the data.
+        pytest.param(
+            "s3_headers_restart_auto",
+            "S3('http://resolver:8087/data/noext/part1', NOSIGN, headers('Authorization'='Bearer probe'))",
+            id="auto",
+        ),
+    ],
+)
+def test_stored_s3_table_headers_forbidden_on_restart(table_name, engine):
+    # A stored table loads after a ban of its header, and its reads and writes are refused.
+    def assert_forbidden(error):
+        assert 'http header "authorization" is forbidden' in error.lower(), error
+        assert "Bearer probe" not in server_part_of_error(error), error
+
+    node1.query(f"DROP TABLE IF EXISTS {table_name}")
+    node1.query(f"CREATE TABLE {table_name} (x UInt64) ENGINE = {engine}")
+    try:
+        if "auto" in table_name:
+            # The detected format is stored since 24.12: remove it, as older versions wrote the definition.
+            assert "'CSV')" in node1.query(f"SHOW CREATE TABLE {table_name} FORMAT TSVRaw")
+            metadata_path = node1.query(f"SELECT metadata_path FROM system.tables WHERE name = '{table_name}'").strip()
+            node1.query(f"DETACH TABLE {table_name}")
+            node1.replace_in_config(f"/var/lib/clickhouse/{metadata_path}", ", 'CSV')", ")")
+            node1.query(f"ATTACH TABLE {table_name}")
+            assert "'CSV'" not in node1.query(f"SHOW CREATE TABLE {table_name} FORMAT TSVRaw")
+        assert node1.query(f"SELECT * FROM {table_name} ORDER BY ALL") == "1\n2\n"
+
+        with forbidden_authorization():
+            reset_index_page_server_stats()
+            node1.restart_clickhouse()
+            for attach_again in [False, True]:
+                if attach_again:
+                    node1.query(f"DETACH TABLE {table_name}")
+                    # Else the format is taken from the cache, without a request.
+                    node1.query("SYSTEM DROP SCHEMA CACHE FOR S3")
+                    node1.query(f"ATTACH TABLE {table_name}")
+                assert node1.query(f"SELECT name FROM system.tables WHERE database = 'default' AND name = '{table_name}'") == f"{table_name}\n"
+                assert_forbidden(node1.query_and_get_error(f"SELECT * FROM {table_name}"))
+                assert_forbidden(node1.query_and_get_error(f"INSERT INTO {table_name} VALUES (1)"))
+            assert authorization_requests() == 0
+
+        # After the ban is lifted, the format of the `auto` table is detected when it is attached again.
+        node1.query(f"DETACH TABLE {table_name}")
+        node1.query(f"ATTACH TABLE {table_name}")
+        assert node1.query(f"SELECT * FROM {table_name} ORDER BY ALL") == "1\n2\n"
+    finally:
+        node1.query(f"DROP TABLE IF EXISTS {table_name}")

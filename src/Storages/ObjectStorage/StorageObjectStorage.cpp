@@ -85,6 +85,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int ACCESS_DENIED;
     extern const int CANNOT_COMPILE_REGEXP;
+    extern const int CANNOT_DETECT_FORMAT;
 }
 
 namespace FailPoints
@@ -239,7 +240,23 @@ StorageObjectStorage::StorageObjectStorage(
     const bool creating_new_storage = !is_table_function && !is_datalake_query && mode == LoadingStrictnessLevel::CREATE
         && (!columns_in_table_or_function_definition.empty() || columnless_catalog_create);
 
-    const bool need_resolve_columns_or_format = columns_in_table_or_function_definition.empty() || (configuration->format == "auto");
+    /// Detecting the format needs a request, so a stored definition with a header forbidden now loads with the format
+    /// unresolved, and its reads and writes fail with the header error.
+    if (configuration->is_replayed_definition && configuration->format == "auto" && !columns_in_table_or_function_definition.empty())
+    {
+        try
+        {
+            configuration->checkHeaders(context);
+        }
+        catch (const Exception &)
+        {
+            tryLogCurrentException(log, "The format is not detected", LogsLevel::warning);
+            format_unresolved = true;
+        }
+    }
+
+    const bool need_resolve_columns_or_format
+        = !format_unresolved && (columns_in_table_or_function_definition.empty() || (configuration->format == "auto"));
     const bool need_resolve_sample_path = context->getSettingsRef()[Setting::use_hive_partitioning]
         && !configuration->partition_strategy
         && !configuration->isDataLakeConfiguration();
@@ -369,7 +386,8 @@ StorageObjectStorage::StorageObjectStorage(
     hive_partitioning_columns.set(std::make_unique<const HivePartitioningColumns>(
         HivePartitioningColumns{std::move(hive_partition_columns), std::move(file_columns)}));
 
-    bool format_supports_prewhere = FormatFactory::instance().checkIfFormatSupportsPrewhere(configuration->format, context, format_settings);
+    bool format_supports_prewhere
+        = !format_unresolved && FormatFactory::instance().checkIfFormatSupportsPrewhere(configuration->format, context, format_settings);
 
     /// TODO: Known problems with datalake prewhere:
     ///  * If the iceberg table went through schema evolution, columns read from file may need to
@@ -464,6 +482,8 @@ String StorageObjectStorage::getName() const
 
 bool StorageObjectStorage::prefersLargeBlocks() const
 {
+    if (format_unresolved)
+        return false;
     return FormatFactory::instance().checkIfOutputFormatPrefersLargeBlocks(configuration->format);
 }
 
@@ -489,6 +509,8 @@ size_t StorageObjectStorage::getMaxReadStreams(size_t num_streams, ContextPtr)
 
 bool StorageObjectStorage::supportsSubsetOfColumns(const ContextPtr & context) const
 {
+    if (format_unresolved)
+        return false;
     return FormatFactory::instance().checkIfFormatSupportsSubsetOfColumns(configuration->format, context, format_settings);
 }
 
@@ -665,6 +687,17 @@ void StorageObjectStorage::resolveHivePartitioningSamplePathIfDeferred(const Con
     setInMemoryMetadata(new_metadata);
 
     hive_partitioning_sample_path_resolved = true;
+}
+
+void StorageObjectStorage::checkHeadersAndFormat(const ContextPtr & context) const
+{
+    configuration->checkHeaders(context);
+
+    if (format_unresolved)
+        throw Exception(
+            ErrorCodes::CANNOT_DETECT_FORMAT,
+            "The format of table {} was not detected when it was loaded, because a header was forbidden. Attach the table again",
+            storage_id.getNameForLogs());
 }
 
 void StorageObjectStorage::updateExternalDynamicMetadataIfExists(ContextPtr query_context)
@@ -861,6 +894,8 @@ void StorageObjectStorage::read(
     size_t max_block_size,
     size_t num_streams)
 {
+    checkHeadersAndFormat(local_context);
+
     /// Some paths bypass updateExternalDynamicMetadataIfExists and reach read with the resolution pending.
     resolveHivePartitioningSamplePathIfDeferred(local_context);
 
@@ -1052,6 +1087,8 @@ SinkToStoragePtr StorageObjectStorage::write(
     ContextPtr local_context,
     bool /* async_insert */)
 {
+    checkHeadersAndFormat(local_context);
+
     /// For data lake we did update in getExternalDynamicMetadata.
     if (!is_table_function && !configuration->isDataLakeConfiguration())
     {

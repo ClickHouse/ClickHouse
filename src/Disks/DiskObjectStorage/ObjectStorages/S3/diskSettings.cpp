@@ -103,17 +103,18 @@ std::unique_ptr<S3::Client> getClient(
     std::optional<std::string> opt_disk_name,
     std::optional<std::function<std::shared_ptr<DataLake::IStorageCredentials>()>> refresh_credentials_callback,
     bool is_loading_from_existing_metadata,
-    bool force_anonymous_load_fallback)
+    bool force_anonymous_load_fallback,
+    bool is_replayed_definition)
 
 {
     auto url = S3::URI(endpoint, false, true, settings.auth_settings[S3AuthSetting::uri_style]);
     if (!url.key.ends_with('/'))
         url.key.push_back('/');
-    return getClient(url, settings, context, for_disk_s3, opt_disk_name, refresh_credentials_callback, is_loading_from_existing_metadata, force_anonymous_load_fallback);
+    return getClient(url, settings, context, for_disk_s3, opt_disk_name, refresh_credentials_callback, is_loading_from_existing_metadata, force_anonymous_load_fallback, is_replayed_definition);
 }
 
 std::unique_ptr<S3::Client>
-getClient(const S3::URI & url, const S3Settings & settings, ContextPtr context, bool for_disk_s3, std::optional<std::string> opt_disk_name, std::optional<std::function<std::shared_ptr<DataLake::IStorageCredentials>()>> refresh_credentials_callback, bool is_loading_from_existing_metadata, bool force_anonymous_load_fallback)
+getClient(const S3::URI & url, const S3Settings & settings, ContextPtr context, bool for_disk_s3, std::optional<std::string> opt_disk_name, std::optional<std::function<std::shared_ptr<DataLake::IStorageCredentials>()>> refresh_credentials_callback, bool is_loading_from_existing_metadata, bool force_anonymous_load_fallback, bool is_replayed_definition)
 {
     const auto & auth_settings = settings.auth_settings;
     const auto & server_settings = context->getGlobalContext()->getServerSettings();
@@ -304,14 +305,17 @@ getClient(const S3::URI & url, const S3Settings & settings, ContextPtr context, 
         }
     }
 
-    context->getHTTPHeaderFilter().checkHeaders(headers);
+    /// A stored definition still loads after `http_forbid_headers` bans one of its headers: the client refuses its requests.
+    if (!is_replayed_definition)
+        context->getHTTPHeaderFilter().checkHeaders(headers);
     client_configuration.headers_to_check.assign(headers.begin(), headers.end());
 
     /// `gcp_oauth` adds an `Authorization` header to every request, so it must obey the same filter.
     if (boost::iequals(client_configuration.http_client, "gcp_oauth"))
     {
         HTTPHeaderEntries gcp_oauth_headers{{"Authorization", "Bearer"}};
-        context->getHTTPHeaderFilter().checkHeaders(gcp_oauth_headers);
+        if (!is_replayed_definition)
+            context->getHTTPHeaderFilter().checkHeaders(gcp_oauth_headers);
         client_configuration.headers_to_check.push_back(gcp_oauth_headers.front());
     }
 
