@@ -1,9 +1,9 @@
 -- Tags: no-random-settings, no-random-merge-tree-settings
--- The `prefer_multiple_streams` opt-out must reach the child reads underneath an `ENGINE = Merge`
--- table. `ReadFromMerge` hides the real `ReadFromMergeTree` steps in child plans, so without
--- forwarding the opt-out the child would still let `PrefetchingConcatProcessor` collapse a
--- single-part filtered read into one stream and serialize exactly the per-stream
--- `LIMIT BY` / `DISTINCT` / aggregation work that the flag is meant to keep parallel.
+-- `ReadFromMerge` hides the real `ReadFromMergeTree` steps in child plans, so an `ENGINE = Merge`
+-- table concatenates the streams of a single-part filtered read by itself
+-- (`PrefetchingConcatProcessor`), and the sorting above gets one stream of that table.
+-- It must not do that below the per-stream `LIMIT BY` / `DISTINCT` / aggregation work,
+-- which must stay parallel.
 --
 -- As in `04054_read_in_order_prefetching_concat`, the pipeline shape depends on many interacting
 -- `MergeTree` and query-plan settings, so randomization is disabled to keep the test deterministic.
@@ -33,7 +33,7 @@ CREATE TABLE merge_prefetching_concat (path String, value UInt64)
 ENGINE = Merge(currentDatabase(), '^t_merge_prefetching_concat$');
 
 -- Baseline: without any per-stream work above the read, the child read of the `Merge` table does
--- use PrefetchingConcat - the opt-out must not be applied unconditionally.
+-- use PrefetchingConcat.
 SELECT 'baseline_prefetching_used';
 SELECT count() > 0 FROM (
     EXPLAIN PIPELINE graph = 1 SELECT path FROM merge_prefetching_concat
@@ -76,14 +76,15 @@ SELECT count() > 0 FROM (
     SETTINGS optimize_aggregation_in_order = 1
 ) WHERE explain LIKE '%PrefetchingConcat%';
 
--- A residual `WHERE` above the read is per-row CPU work that must stay parallel.
-SELECT 'no_prefetching_residual_filter';
-SELECT count() > 0 FROM (
+-- A residual `WHERE` is per-row CPU work that must stay parallel. It goes into the child plan,
+-- below the concatenation, so PrefetchingConcat is used and the filter still runs on every stream.
+SELECT 'prefetching_above_residual_filter';
+SELECT countIf(explain LIKE '%PrefetchingConcat%') > 0, countIf(explain LIKE '%FilterTransform × 4%') > 0 FROM (
     EXPLAIN PIPELINE graph = 1 SELECT path FROM merge_prefetching_concat
     PREWHERE path LIKE '%file.log'
     WHERE value % 3 = 0
     ORDER BY path
-) WHERE explain LIKE '%PrefetchingConcat%';
+);
 
 -- Correctness of the results is unaffected either way.
 SELECT 'correctness';
@@ -96,6 +97,13 @@ SELECT
         SELECT path FROM t_merge_prefetching_concat PREWHERE path LIKE '%file.log' ORDER BY path LIMIT 1 BY path
         SETTINGS max_threads = 1
     ));
+
+-- The concatenation keeps the order of the part.
+SELECT arr = arraySort(arr), length(arr) FROM (
+    SELECT groupArray(path) AS arr FROM (
+        SELECT path FROM merge_prefetching_concat PREWHERE value % 10 = 0 ORDER BY path
+    )
+);
 
 DROP TABLE merge_prefetching_concat;
 DROP TABLE t_merge_prefetching_concat;
