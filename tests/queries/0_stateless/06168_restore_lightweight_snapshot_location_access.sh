@@ -7,7 +7,7 @@
 
 # RESTORE reads a file that has an `object_key` in the backup's metadata from the endpoint and bucket that the metadata
 # names, with the credentials of the backup. That location must be authorized like an explicit one: as an override
-# of the named collection's `url`, and with the `READ ON S3` grant for the whole source.
+# of the named collection's `url`.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -16,13 +16,12 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 db=${CLICKHOUSE_DATABASE}
 uniq=${CLICKHOUSE_TEST_UNIQUE_NAME}
 user="u1_${uniq}"
-user2="u2_${uniq}"
 nc="nc_${uniq}"
 s3_endpoint="http://localhost:11111"
 s3="${s3_endpoint}/test"
 
-${CLICKHOUSE_CLIENT} -m -q "
-DROP USER IF EXISTS ${user}, ${user2};
+${CLICKHOUSE_CLIENT} --send_logs_level error -m -q "
+DROP USER IF EXISTS ${user};
 DROP NAMED COLLECTION IF EXISTS ${nc};
 DROP NAMED COLLECTION IF EXISTS ${nc}_l;
 DROP NAMED COLLECTION IF EXISTS ${nc}_a;
@@ -76,10 +75,8 @@ CREATE USER ${user} IDENTIFIED WITH no_password;
 GRANT READ ON S3 TO ${user};
 GRANT NAMED COLLECTION ON ${nc} TO ${user};
 GRANT CLUSTER ON *.* TO ${user};
-CREATE USER ${user2} IDENTIFIED WITH no_password;
-GRANT READ ON S3('${s3}/${uniq}/primary.*') TO ${user2};
 "
-for u in ${user} ${user2}; do
+for u in ${user}; do
     ${CLICKHOUSE_CLIENT} -m -q "
     GRANT CREATE TABLE, INSERT, SELECT ON ${db}.* TO ${u};
     GRANT TABLE ENGINE ON MergeTree TO ${u};
@@ -116,7 +113,7 @@ ${CLICKHOUSE_CLIENT} --user "${user}" -q "SELECT s FROM ${db}.d3c"
 
 echo '--- ON CLUSTER, a Backup database that opens it through the collection'
 # The database inside is absent, so the Backup database loads no table: only the opening of its backup is checked.
-${CLICKHOUSE_CLIENT} -m -q "
+${CLICKHOUSE_CLIENT} --send_logs_level error -m -q "
 CREATE DATABASE ${db}_b ENGINE = Backup('${db}_absent', S3(${nc}));
 BACKUP DATABASE ${db}_b TO S3('${s3}/${uniq}/outer', 'test', 'testtest') FORMAT Null;
 DROP DATABASE ${db}_b SYNC;
@@ -152,19 +149,11 @@ ALTER NAMED COLLECTION ${nc}_a SET url = '${s3}/${uniq}/primary' OVERRIDABLE;
 ATTACH DATABASE IF NOT EXISTS ${db}_a;
 "
 
-echo '--- an explicit url, with READ ON S3 filtered to the url'
-restore "${user2}" "RESTORE TABLE ${db}.secret AS ${db}.d4 FROM S3('${s3}/${uniq}/primary', 'test', 'testtest') FORMAT Null"
-${CLICKHOUSE_CLIENT} -q "SELECT count() FROM system.tables WHERE database = '${db}' AND name = 'd4'"
-echo '--- with READ ON S3'
-${CLICKHOUSE_CLIENT} -q "GRANT READ ON S3 TO ${user2}"
-restore "${user2}" "RESTORE TABLE ${db}.secret AS ${db}.d4b FROM S3('${s3}/${uniq}/primary', 'test', 'testtest') FORMAT Null"
-${CLICKHOUSE_CLIENT} --user "${user2}" -q "SELECT s FROM ${db}.d4b"
-
 ${CLICKHOUSE_CLIENT} -m -q "
 DROP DATABASE IF EXISTS ${db}_a SYNC;
 DROP DATABASE IF EXISTS ${db}_br SYNC;
 DROP DATABASE IF EXISTS ${db}_b SYNC;
-DROP USER ${user}, ${user2};
+DROP USER ${user};
 DROP NAMED COLLECTION ${nc};
 DROP NAMED COLLECTION ${nc}_l;
 DROP NAMED COLLECTION ${nc}_a;

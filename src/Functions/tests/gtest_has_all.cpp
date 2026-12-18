@@ -5,7 +5,7 @@
 using namespace DB::GatherUtils;
 
 
-static auto uni_int_dist(int min, int max)
+auto uni_int_dist(int min, int max)
 {
     std::random_device rd;
     std::mt19937 mt(rd());
@@ -32,7 +32,7 @@ void arrayInit(T* elements_to_have, size_t nb_elements_to_have, T* array_element
     }
 }
 
-static void nullMapInit(UInt8 * null_map, size_t null_map_size, size_t nb_null_elements)
+void nullMapInit(UInt8 * null_map, size_t null_map_size, size_t nb_null_elements)
 {
     /// -2 to keep the last element of the array non-null
     auto [dist, gen] = uni_int_dist(0, static_cast<int>(null_map_size - 2));
@@ -69,7 +69,7 @@ bool testHasAll(size_t nb_elements_to_have, size_t array_size, bool with_null_ma
     NumericArraySlice<T> second = {elements_to_have.get(), nb_elements_to_have};
 
     /// check whether all elements of the second array are also elements of the first array, overloaded for various combinations of types.
-    return sliceHasImplAnyAll<ArraySearchType::All, NumericArraySlice<T>, NumericArraySlice<T>, SliceEqualElements>(
+    return sliceHasImplAnyAll<ArraySearchType::All, NumericArraySlice<T>, NumericArraySlice<T>, sliceEqualElements<T,T> >(
         first, second, first_nm.get(), second_nm.get());
 }
 

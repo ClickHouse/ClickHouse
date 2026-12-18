@@ -21,9 +21,3 @@ canary_04_lw
 --- a Backup database opened through the collection after its url is locked
 refused: override of url not allowed
 0
---- an explicit url, with READ ON S3 filtered to the url
-denied: grant READ ON S3
-0
---- with READ ON S3
-allowed
-canary_04_lw

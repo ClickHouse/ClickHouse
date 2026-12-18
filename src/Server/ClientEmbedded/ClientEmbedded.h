@@ -1,5 +1,7 @@
 #pragma once
 
+#if defined(OS_LINUX)
+
 #include <Client/ClientBase.h>
 #include <Client/LocalConnection.h>
 
@@ -51,7 +53,6 @@ protected:
                         const std::vector<Arguments> &) override {}
     void processConfig() override {}
     bool isEmbeeddedClient() const override;
-    void resetClientContextAfterQuery(const Settings & settings_before_query) override;
 
 private:
     void cleanup();
@@ -63,3 +64,5 @@ private:
 };
 
 }
+
+#endif

@@ -2,7 +2,7 @@
 #include <Processors/QueryPlan/IQueryPlanStep.h>
 #include <Processors/Port.h>
 
-#include <Common/MapWithMemoryTracking.h>
+#include <map>
 
 namespace DB
 {
@@ -15,10 +15,10 @@ void printPipelineCompact(const Processors & processors, WriteBuffer & out, bool
     struct Key
     {
         size_t group;
-        const IQueryPlanStep * step;
+        IQueryPlanStep * step;
         std::string name;
 
-        [[nodiscard]] auto getTuple() const { return std::forward_as_tuple(group, step, name); }
+        auto getTuple() const { return std::forward_as_tuple(group, step, name); }
 
         bool operator<(const Key & other) const
         {
@@ -33,16 +33,16 @@ void printPipelineCompact(const Processors & processors, WriteBuffer & out, bool
         size_t count;
     };
 
-    using Edge = VectorWithMemoryTracking<EdgeData>;
+    using Edge = std::vector<EdgeData>;
 
     struct Node
     {
         size_t id = 0;
-        MapWithMemoryTracking<Node *, Edge> edges = {};
-        VectorWithMemoryTracking<const IProcessor *> agents = {};
+        std::map<Node *, Edge> edges = {};
+        std::vector<const IProcessor *> agents = {};
     };
 
-    MapWithMemoryTracking<Key, Node> graph;
+    std::map<Key, Node> graph;
 
     auto get_key = [](const IProcessor & processor)
     {
@@ -97,7 +97,7 @@ void printPipelineCompact(const Processors & processors, WriteBuffer & out, bool
     }
 
     /// Group processors by it's QueryPlanStep.
-    MapWithMemoryTracking<const IQueryPlanStep *, VectorWithMemoryTracking<const Node *>> steps_map;
+    std::map<IQueryPlanStep *, std::vector<const Node *>> steps_map;
 
     for (const auto & item : graph)
         steps_map[item.first.step].emplace_back(&item.second);
@@ -106,7 +106,7 @@ void printPipelineCompact(const Processors & processors, WriteBuffer & out, bool
     out << "  rankdir=\"LR\";\n";
     out << "  { node [shape = rect]\n";
 
-    /// Nodes
+    /// Nodes // TODO quoting and escaping
     size_t next_step = 0;
     for (const auto & item : steps_map)
     {
@@ -114,9 +114,7 @@ void printPipelineCompact(const Processors & processors, WriteBuffer & out, bool
         if (item.first != nullptr)
         {
             out << "    subgraph cluster_" << next_step << " {\n";
-            out << "      label =\"";
-            writeGraphvizEscapedString(item.first->getName(), out);
-            out << "\";\n";
+            out << "      label =\"" << item.first->getName() << "\";\n";
             out << "      style=filled;\n";
             out << "      color=lightgrey;\n";
             out << "      node [style=filled,color=white];\n";
@@ -128,18 +126,14 @@ void printPipelineCompact(const Processors & processors, WriteBuffer & out, bool
         for (const auto & node : item.second)
         {
             const auto & processor = node->agents.front();
-            out << "        n" << node->id << " [label=\"";
-            writeGraphvizEscapedString(processor->getName(), out);
+            out << "        n" << node->id << " [label=\"" << processor->getName();
 
             if (node->agents.size() > 1)
                 out << " × " << node->agents.size();
 
             const auto & description = processor->getDescription();
             if (!description.empty())
-            {
-                out << ' ';
-                writeGraphvizEscapedString(description, out);
-            }
+                out << ' ' << description;
 
             out << "\"];\n";
         }
@@ -170,7 +164,7 @@ void printPipelineCompact(const Processors & processors, WriteBuffer & out, bool
                     for (const auto & elem : data.header)
                     {
                         out << "\n";
-                        writeGraphvizEscapedString(elem.dumpStructure(), out);
+                        elem.dumpStructure(out);
                     }
                 }
 
