@@ -1107,7 +1107,20 @@ void StorageMaterializedView::alter(
         }
 
         /// We need to copy the target table's columns (after checkTargetTableHasQueryOutputColumns() they can be still different - e.g. the data types of those columns can differ).
-        new_metadata.columns = target_table_metadata->columns;
+        /// The inner table may carry different identities, for example a ReplicatedMergeTree replica aligns
+        /// them with its shared schema in Keeper. The view's own column identities must survive the copy:
+        /// preserve the previous view identities (including nil) and the identities `MODIFY QUERY` just
+        /// derived for new output columns.
+        ColumnsDescription target_columns = target_table_metadata->columns;
+        for (const auto & column : target_columns)
+        {
+            if (view_metadata->columns.has(column.name))
+                target_columns.setUUID(column.name, view_metadata->columns.getUUID(column.name));
+            else if (new_metadata.columns.has(column.name))
+                target_columns.setUUID(column.name, new_metadata.columns.getUUID(column.name));
+        }
+        target_columns.validateColumnUUIDsUnique();
+        new_metadata.columns = std::move(target_columns);
     }
     else
     {
