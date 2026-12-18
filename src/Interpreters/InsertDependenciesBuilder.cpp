@@ -2030,25 +2030,37 @@ Chain InsertDependenciesBuilder::createPreSink(StorageIDMaybeEmpty view_id) cons
     /// The input of an insert into a materialized view has the types of the view query. EPHEMERAL columns are not in
     /// the output header, but the defaults read them, so convert them to their declared types, as a direct insert does.
     /// A `Nullable` input stays `Nullable`: `insert_null_as_default` lets the defaults see the NULL.
+    /// The type is set even if it equals the input type, e.g. for another time zone, because the defaults take it from here.
+    /// A NULL added by `Nullable` must come only from the source, so a value that fails to convert is still an error.
     const auto & inner_columns = inner_metadata->getColumns();
-    for (auto & column : to_convert)
+    std::vector<bool> nulls_from_source_only(to_convert.size(), false);
+    for (size_t i = 0; i < to_convert.size(); ++i)
     {
+        auto & column = to_convert[i];
         const auto * description = inner_columns.tryGet(column.name);
         if (!description || description->default_desc.kind != ColumnDefaultKind::Ephemeral)
             continue;
 
         auto type = description->type;
-        if (isNullableOrLowCardinalityNullable(column.type))
+        if (isNullableOrLowCardinalityNullable(column.type) && !isNullableOrLowCardinalityNullable(type))
+        {
             type = makeNullableOrLowCardinalityNullableSafe(type);
-        if (!type->equals(*column.type))
-            column = ColumnWithTypeAndName(type, column.name);
+            nulls_from_source_only[i] = true;
+        }
+        column = ColumnWithTypeAndName(type, column.name);
     }
 
     auto converting_types_dag = ActionsDAG::makeConvertingActions(
         input_headers.at(view_id)->getColumnsWithTypeAndName(),
         to_convert,
         ActionsDAG::MatchColumnsMode::Name,
-        insert_context);
+        insert_context,
+        /*ignore_constant_values=*/ false,
+        /*add_cast_columns=*/ false,
+        /*new_names=*/ nullptr,
+        /*columns_contain_compiled_function=*/ nullptr,
+        /*materialize_constants=*/ true,
+        &nulls_from_source_only);
 
     auto adding_missing_defaults_dag = addMissingDefaults(
         Block(to_convert),
