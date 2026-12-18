@@ -28,6 +28,7 @@
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/TreeRewriter.h>
+#include <Parsers/ASTIdentifier.h>
 #include <Common/CurrentMetrics.h>
 #include <boost/algorithm/string/predicate.hpp>
 #include <Common/CurrentThread.h>
@@ -138,7 +139,8 @@ void ReadFromObjectStorageStep::applyFilters(ActionDAGNodes added_filter_nodes)
 
 bool ReadFromObjectStorageStep::supportsTopKDynamicFilter(const ColumnWithTypeAndName & sort_column) const
 {
-    if (!boost::iequals(configuration->format, "Parquet"))
+    if (!formatSupportsTopKDynamicFilter(
+            configuration->format, sort_column.type, format_settings ? *format_settings : getFormatSettings(getContext())))
         return false;
 
     return info.formatReturnsColumnUnchanged(sort_column.name, sort_column.type) && !info.defaultsDependOnTheirBlock(getContext());
@@ -219,6 +221,7 @@ Pipe ReadFromObjectStorageStep::buildInOrderPipe(
             parser_shared_resources,
             format_filter_info,
             need_only_count,
+            /*count_in_one_chunk_=*/ false,
             /*lazy_row_index_registry_=*/ nullptr,
             top_k_query_condition_cache_key,
             shared_reader_pool));
@@ -296,6 +299,8 @@ Pipe ReadFromObjectStorageStep::buildInOrderPipe(
 void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & build_settings)
 {
     createIterator();
+    if (top_k_filter && !read_in_order)
+        iterator_wrapper->setTopKFilter(top_k_filter);
     if (read_in_order && read_in_order_files.empty())
         while (auto object_info = iterator_wrapper->next(0))
             read_in_order_files.push_back(object_info);
@@ -333,6 +338,11 @@ void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeli
             query_info.prewhere_info);
         result->current_schema_column_mapper
             = configuration->getCurrentSchemaColumnMapperForFilters(storage_snapshot->metadata, context);
+        if (result->condition_hash && result->current_schema_column_mapper)
+        {
+            if (const auto & name_mapping = result->current_schema_column_mapper->getIcebergNameMapping())
+                result->condition_hash = queryConditionCacheHash(*result->condition_hash, name_mapping->hash);
+        }
         /// The delete transforms of a data lake need row numbers only for files with attached deletes;
         /// `StorageObjectStorageSource::createReader` asks for them per file in that case.
         result->need_row_numbers = lazy_row_index_registry != nullptr
@@ -387,6 +397,8 @@ void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeli
         return;
     }
 
+    const bool count_in_one_chunk = need_only_count && readsOnlyRowCount(query_info, info);
+
     for (size_t i = 0; i < num_streams; ++i)
     {
         auto source = std::make_shared<StorageObjectStorageSource>(
@@ -403,6 +415,7 @@ void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeli
             parser_shared_resources,
             format_filter_info,
             need_only_count,
+            count_in_one_chunk,
             lazy_row_index_registry,
             top_k_query_condition_cache_key);
 
@@ -414,7 +427,10 @@ void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeli
 
     const bool parallelize_output = context->getSettingsRef()[Setting::parallelize_output_from_storages];
     /// `max_num_streams` is a read-parallelism request, not a thread budget.
-    const size_t resize_to = std::min(max_num_streams, build_settings.max_threads);
+    size_t resize_to = std::min(max_num_streams, build_settings.max_threads);
+    /// A read that only counts rows passes on chunks without values (see `readsOnlyRowCount`): more streams would only start threads.
+    if (count_in_one_chunk)
+        resize_to = std::min(resize_to, pipe.numOutputPorts());
     /// The format of a data lake configuration is only the format new files are written in, while
     /// the files of the snapshot that is read can have any format, and resizing after a reader
     /// that keeps the file order would scramble it again.
@@ -460,6 +476,11 @@ void ReadFromObjectStorageStep::createIterator()
         context, predicate, filter_actions_dag.get(), virtual_columns, info.hive_partition_columns_to_read_from_file_path, nullptr, context->getFileProgressCallback(),
         /*ignore_archive_globs=*/ false, /*skip_object_metadata=*/ false, /*with_tags=*/ info.requested_virtual_columns.contains("_tags"),
         format_settings);
+
+    /// The sources of this step report the totals of the scan once the iterator knows them (see
+    /// `StorageObjectStorageSource::addScanTotalsFromIterator`). An iterator that cannot tell them ahead
+    /// of the read refuses, and the totals grow as the objects are opened.
+    iterator_wrapper->requestScanTotals();
 
     /// The build side registers a join runtime filter in the lookup of the thread's query context, which is not always this step's context.
     if (!join_runtime_filters_for_file_pruning.empty())
@@ -903,6 +924,12 @@ bool ReadFromObjectStorageStep::sortingKeyIsComputableFromSourceHeader() const
     const auto & metadata = storage_snapshot->metadata;
     if (!metadata->hasSortingKey())
         return false;
+
+    /// A computed key element named like a column or subcolumn is taken for it: by the analysis of the key when it also
+    /// reads it, and by the merge of the files, which finds the key columns by name.
+    for (const auto & key : metadata->getSortingKey().expression_list_ast->children)
+        if (!key->as<ASTIdentifier>() && metadata->getColumns().hasColumnOrSubcolumn(GetColumnsOptions::All, key->getColumnName()))
+            return false;
 
     /// The key expression is analyzed once against every storage column, and this header is a
     /// projection of those same columns, so the expression is computable here exactly when the
