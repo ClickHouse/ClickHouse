@@ -1,3 +1,4 @@
+SET query_plan_convert_distinct_to_aggregation = 0;
 SET max_bytes_ratio_before_external_distinct = 0;
 
 SELECT count() FROM (SELECT DISTINCT number % 1000000 AS k FROM numbers(2000000))

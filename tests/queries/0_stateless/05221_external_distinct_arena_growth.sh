@@ -13,7 +13,7 @@ trap 'rm -rf "${LOCAL_DIR}"' EXIT
 # The spill threshold matches the user limit, so hashing must account for projected key-storage
 # growth before allocating. Each local query has an isolated user memory budget.
 for key_type in String 'FixedString(1048592)'; do
-    ${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}" --query "
+    ${CLICKHOUSE_LOCAL} --query_plan_convert_distinct_to_aggregation=0 --path "${LOCAL_DIR}" --query "
         SELECT count(), sum(length(k))
         FROM
         (

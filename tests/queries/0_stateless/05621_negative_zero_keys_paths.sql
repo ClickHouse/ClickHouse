@@ -62,13 +62,13 @@ SELECT count() FROM
     SELECT DISTINCT if(number % 2 = 0, [0.], [-0.]) AS k FROM numbers(10)
 )
 SETTINGS max_threads = 1, max_block_size = 2, optimize_distinct_in_order = 0, allow_preliminary_distinct_abandoning = 0,
-    max_bytes_ratio_before_external_distinct = 0, max_bytes_before_external_distinct = 1;
+    query_plan_convert_distinct_to_aggregation = 0, max_bytes_ratio_before_external_distinct = 0, max_bytes_before_external_distinct = 1;
 SELECT count() FROM
 (
     SELECT DISTINCT if(number % 2 = 0, [0.], [-0.]) AS k FROM numbers(10)
 )
 SETTINGS max_threads = 1, max_block_size = 2, optimize_distinct_in_order = 0, allow_preliminary_distinct_abandoning = 0,
-    max_bytes_ratio_before_external_distinct = 0, max_bytes_before_external_distinct = 0;
+    query_plan_convert_distinct_to_aggregation = 0, max_bytes_ratio_before_external_distinct = 0, max_bytes_before_external_distinct = 0;
 
 SELECT '-- Replicated columns';
 SELECT count() FROM

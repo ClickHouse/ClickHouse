@@ -11,7 +11,7 @@ trap 'rm -rf "${LOCAL_DIR}"' EXIT
 
 # The table fits below the spill threshold, but replacing its buffer would exceed the user limit.
 # Preliminary hashing can release its optional set, and final hashing spills before that allocation.
-${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}" --query "
+${CLICKHOUSE_LOCAL} --query_plan_convert_distinct_to_aggregation=0 --path "${LOCAL_DIR}" --query "
     SELECT count()
     FROM (SELECT DISTINCT toUInt64(number) AS k FROM numbers(8388608))
     SETTINGS max_threads = 1, max_block_size = 65536,
@@ -22,7 +22,7 @@ ${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}" --query "
 
 # A one-byte threshold starts spilling before the first chunk is inserted, so the empty set is
 # released and that chunk becomes an input spill run. All of its rows must reach the output.
-${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}" --query "
+${CLICKHOUSE_LOCAL} --query_plan_convert_distinct_to_aggregation=0 --path "${LOCAL_DIR}" --query "
     SELECT count()
     FROM (SELECT DISTINCT toUInt64(number) AS k FROM numbers(262144))
     SETTINGS max_threads = 1, max_block_size = 262144,
@@ -33,7 +33,7 @@ ${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}" --query "
 
 # Fixed tables need no growth allocation. Their small retained state fits without spill workspace.
 for key_type in UInt8 UInt16; do
-    ${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}" --query "
+    ${CLICKHOUSE_LOCAL} --query_plan_convert_distinct_to_aggregation=0 --path "${LOCAL_DIR}" --query "
         SELECT count()
         FROM (SELECT DISTINCT to${key_type}(number) AS k FROM numbers(1048576))
         SETTINGS max_threads = 1, max_block_size = 65536,

@@ -1,3 +1,4 @@
+SET query_plan_convert_distinct_to_aggregation = 0;
 SET max_threads = 1;
 SET max_block_size = 1024;
 SET max_bytes_before_external_distinct = 33554432;

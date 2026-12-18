@@ -13,7 +13,7 @@ trap 'rm -rf "${LOCAL_DIR}"' EXIT
 # exceeding the user limit. The matching spill threshold must account for the materialized columns.
 # A second input block exercises deduplication across the transition to external processing.
 for rows in 16384 32768; do
-    ${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}" --query "
+    ${CLICKHOUSE_LOCAL} --query_plan_convert_distinct_to_aggregation=0 --path "${LOCAL_DIR}" --query "
         SELECT count(), sum(k), min(length(s)), max(length(s))
         FROM
         (

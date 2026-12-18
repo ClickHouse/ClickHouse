@@ -1,3 +1,5 @@
+SET query_plan_convert_distinct_to_aggregation = 0;
+
 -- The `DISTINCT` of `UNION DISTINCT` / `INTERSECT DISTINCT` / `EXCEPT DISTINCT` goes through the same
 -- `DistinctStep` and must be able to spill.
 SET max_bytes_ratio_before_external_distinct = 0;

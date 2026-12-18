@@ -1,3 +1,4 @@
+SET query_plan_convert_distinct_to_aggregation = 0;
 SET max_threads = 4, max_block_size = 32;
 SET allow_parallel_distinct = 1, allow_distinct_partitions_independently = 0;
 SET optimize_distinct_in_order = 0, enable_parallel_replicas = 0;

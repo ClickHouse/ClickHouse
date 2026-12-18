@@ -14,7 +14,7 @@ run_case()
     local name=$1
     local threshold=$2
     local query=$3
-    ${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}/${name}" --query "
+    ${CLICKHOUSE_LOCAL} --query_plan_convert_distinct_to_aggregation=0 --path "${LOCAL_DIR}/${name}" --query "
         ${query}
         SETTINGS max_threads = 1, max_block_size = 4096,
             max_memory_usage = 2147483648, max_untracked_memory = 0,

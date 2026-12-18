@@ -2,6 +2,7 @@
 -- When external `DISTINCT` or `LIMIT 1 BY` spills a non-empty hash table, the integer keys of each seen run are sorted
 -- together, as offsets from the smallest key when they fit 16 or 32 bits. Each query spills and must return the
 -- result of the same query in memory.
+SET query_plan_convert_distinct_to_aggregation = 0;
 SET max_bytes_ratio_before_external_distinct = 0, max_bytes_ratio_before_external_limit_by = 0;
 SET optimize_distinct_in_order = 0;
 SET max_untracked_memory = 0;

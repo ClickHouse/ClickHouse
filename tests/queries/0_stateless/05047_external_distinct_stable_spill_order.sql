@@ -1,3 +1,5 @@
+SET query_plan_convert_distinct_to_aggregation = 0;
+
 -- Equal zero values must collapse to one row after intermediate merges. Without an input-order
 -- requirement, either binary representation is valid. Small blocks and a fan-in of two force several
 -- merge levels, independently of the test runner's randomized block size. Assertions aggregate over
