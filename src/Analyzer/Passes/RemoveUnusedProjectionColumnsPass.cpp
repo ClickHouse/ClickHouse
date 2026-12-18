@@ -43,16 +43,12 @@ void updateUsedProjectionIndexes(const QueryTreeNodePtr & query_or_union_node, s
 {
     if (auto * union_node = query_or_union_node->as<UnionNode>())
     {
-        /// Only a `UNION ALL` can lose a column. In the other unions a column that is not read still decides
-        /// which rows the union returns, and a recursive CTE reads its own columns,
-        /// see `UnionNode::removeUnusedProjectionColumns`.
-        ///
-        /// Such a union can be one of the queries of a `UNION ALL`, and then the other queries of this `UNION ALL`
-        /// have to keep all the columns as well, because all the queries of a union have the same number of columns.
-        /// So all the columns are marked as used, instead of only skipping the union.
-        bool keeps_all_columns = union_node->getUnionMode() != SelectUnionMode::UNION_ALL || union_node->hasRecursiveCTETable();
+        auto union_node_mode = union_node->getUnionMode();
+        bool is_distinct = union_node_mode == SelectUnionMode::UNION_DISTINCT ||
+            union_node_mode == SelectUnionMode::INTERSECT_DISTINCT ||
+            union_node_mode == SelectUnionMode::EXCEPT_DISTINCT;
 
-        if (keeps_all_columns)
+        if (is_distinct)
         {
             auto union_projection_columns = union_node->computeProjectionColumns();
             size_t union_projection_columns_size = union_projection_columns.size();
@@ -71,20 +67,6 @@ void updateUsedProjectionIndexes(const QueryTreeNodePtr & query_or_union_node, s
     const auto & query_node = query_or_union_node->as<const QueryNode &>();
     const auto & projection_nodes = query_node.getProjection().getNodes();
     size_t projection_nodes_size = projection_nodes.size();
-
-    /// If the query uses DISTINCT, all of its projection columns are
-    /// significant — `DISTINCT` deduplicates over the full row of selected
-    /// columns, so removing any of them changes the result.
-    /// The pass-level guard in `run` skips DISTINCT queries that are direct
-    /// FROM-children, but a DISTINCT query reached through a `UNION ALL`
-    /// is processed here (via the recursion above) and would otherwise
-    /// have its columns silently pruned.
-    if (query_node.isDistinct())
-    {
-        for (size_t i = 0; i < projection_nodes_size; ++i)
-            used_projection_columns_indexes.insert(i);
-        return;
-    }
 
     for (size_t i = 0; i < projection_nodes_size; ++i)
     {
@@ -111,7 +93,7 @@ void RemoveUnusedProjectionColumnsPass::run(QueryTreeNodePtr & query_tree_node, 
         /// Initialize map with query and union nodes in the FROM clause
         if (auto * query_node = node_to_visit->as<QueryNode>())
         {
-            for (const auto & table_expression : extractTableExpressions(query_node->getJoinTreeNodeTyped()))
+            for (const auto & table_expression : extractTableExpressions(query_node->getJoinTree()))
                 if (isQueryOrUnionNode(table_expression))
                     node_to_used_columns.emplace(table_expression, std::unordered_set<std::string>());
         }

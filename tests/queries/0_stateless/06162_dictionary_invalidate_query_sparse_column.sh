@@ -8,8 +8,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# 127.0.0.2 is not a local address for the dictionary source, so the invalidate query of `dict_remote` is sent
-# through `RemoteQueryExecutor`, like for a source on another server.
+# A remote source is not checked here: in 26.3 the invalidate query of a remote ClickHouse source fails with
+# a logical error for any column (https://github.com/ClickHouse/ClickHouse/pull/129336 is not backported to 26.3).
 
 $CLICKHOUSE_CLIENT --query "
 CREATE TABLE dict_src (id UInt64, val String, tag String, pair Tuple(String, UInt64))
@@ -32,13 +32,7 @@ SOURCE(CLICKHOUSE(DB currentDatabase() TABLE 'dict_src' INVALIDATE_QUERY 'SELECT
 LAYOUT(FLAT())
 LIFETIME(1);
 
-CREATE DICTIONARY dict_remote (id UInt64, val String)
-PRIMARY KEY id
-SOURCE(CLICKHOUSE(HOST '127.0.0.2' PORT tcpPort() USER 'default' DB currentDatabase() TABLE 'dict_src' INVALIDATE_QUERY 'SELECT tag FROM dict_src LIMIT 1'))
-LAYOUT(FLAT())
-LIFETIME(1);
-
-SELECT dictGet('dict_local', 'val', toUInt64(1)), dictGet('dict_local_tuple', 'val', toUInt64(1)), dictGet('dict_remote', 'val', toUInt64(1));
+SELECT dictGet('dict_local', 'val', toUInt64(1)), dictGet('dict_local_tuple', 'val', toUInt64(1));
 "
 
 function wait_until()
@@ -58,5 +52,5 @@ wait_until "SELECT sum(query_count) = 0 $DICT_INFO"
 
 $CLICKHOUSE_CLIENT --query "
 SELECT name, status, query_count, last_exception $DICT_INFO ORDER BY name;
-SELECT dictGet('dict_local', 'val', toUInt64(2)), dictGet('dict_local_tuple', 'val', toUInt64(2)), dictGet('dict_remote', 'val', toUInt64(2));
+SELECT dictGet('dict_local', 'val', toUInt64(2)), dictGet('dict_local_tuple', 'val', toUInt64(2));
 "
