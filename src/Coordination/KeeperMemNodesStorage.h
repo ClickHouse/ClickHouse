@@ -10,6 +10,8 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include <absl/container/flat_hash_set.h>
+
 namespace DB
 {
 
@@ -117,6 +119,32 @@ struct KeeperMemNodesStorage final : public KeeperNodesStorage
     NodeHolder getCommittedNode(std::string_view path);
     UncommittedNodeRef getUncommittedNode(std::string_view path);
 
+    /// Per-request prefetch for preprocessing. Before a write request is preprocessed, KeeperStorageImpl fills
+    /// `prefetch_paths` with the paths its `preprocess` will look up and calls prefetchCommittedNodes(). That looks up,
+    /// in one go, those that are not in `uncommitted_nodes`: a node it finds is cached in `uncommitted_nodes` (zxid 0),
+    /// exactly as getUncommittedNode() would cache it; a path it does not find goes to `prefetched_absent`, which
+    /// getUncommittedNode() and getUncommittedNodeSimple() then answer without looking at the committed nodes.
+    /// clearPrefetched() must run after every request.
+    ///
+    /// The point is to take the lock of the committed nodes once per request instead of once per lookup, so that a
+    /// commit that starts in the middle of a request's preprocessing delays it at most once.
+    ///
+    /// Why `prefetched_absent` stays valid for the whole request: the committed state of a path that is not in
+    /// `uncommitted_nodes` changes only by the commit of a request preprocessed before this one, and such a request
+    /// keeps every path it writes in `uncommitted_nodes` until cleanupUncommittedState(). That runs on the preprocessing
+    /// thread after a whole batch, never inside a request. A path this request creates itself is in `uncommitted_nodes`
+    /// from then on, and `uncommitted_nodes` is always checked first.
+    void prefetchCommittedNodes();
+
+    void clearPrefetched() noexcept
+    {
+        prefetch_paths.clear();
+        prefetched_absent.clear();
+    }
+
+    /// Input of prefetchCommittedNodes(): views into the request being preprocessed; may hold duplicates.
+    std::vector<std::string_view> prefetch_paths;
+
     std::vector<std::string> listCommittedChildrenNames(std::string_view path, const Node * node) const;
 
     /// Traverses subtree in pre-order (parent before children). Stops early and returns false
@@ -196,6 +224,10 @@ struct KeeperMemNodesStorage final : public KeeperNodesStorage
     };
 
     UncommittedNodesMap uncommitted_nodes;
+
+    /// Paths that prefetchCommittedNodes() did not find among the committed nodes. Views into the request being
+    /// preprocessed; valid until clearPrefetched().
+    absl::flat_hash_set<std::string_view> prefetched_absent;
 
     /// Uncommitted nodes grouped by parent path. Lets RemoveRecursive find the uncommitted
     /// children of a node without scanning all uncommitted nodes. Kept in sync with

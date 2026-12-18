@@ -1907,6 +1907,56 @@ static std::pair<KeeperResponsesForSessions, Int64> processWatches(
 
 /// ========== End of request implementations ==========
 
+/// Appends the paths whose nodes the `preprocess` of `request` looks up, in the same order, so that
+/// KeeperMemNodesStorage::prefetchCommittedNodes() can look them up in one go. Paths that `preprocess` computes
+/// (the name of a sequential node) and requests that look up many nodes (RemoveRecursive) are left out; they are
+/// looked up one by one as before.
+static void collectPrefetchPaths(const Coordination::ZooKeeperRequest & request, std::vector<std::string_view> & out)
+{
+    switch (request.getOpNum())
+    {
+        case Coordination::OpNum::Create:
+        case Coordination::OpNum::Create2:
+        case Coordination::OpNum::CreateContainer:
+        case Coordination::OpNum::CreateIfNotExists:
+        case Coordination::OpNum::CreateTTL:
+        {
+            const auto & create_request = static_cast<const Coordination::ZooKeeperCreateRequest &>(request);
+            out.push_back(Coordination::parentNodePath(create_request.path));
+            if (!create_request.is_sequential)
+                out.push_back(create_request.path);
+            break;
+        }
+        case Coordination::OpNum::Remove:
+        case Coordination::OpNum::TryRemove:
+        {
+            const auto & remove_request = static_cast<const Coordination::ZooKeeperRemoveRequest &>(request);
+            out.push_back(Coordination::parentNodePath(remove_request.path));
+            out.push_back(remove_request.path);
+            break;
+        }
+        case Coordination::OpNum::Set:
+        {
+            const auto & set_request = static_cast<const Coordination::ZooKeeperSetRequest &>(request);
+            out.push_back(set_request.path);
+            if (set_request.path != "/")
+                out.push_back(Coordination::parentNodePath(set_request.path));
+            break;
+        }
+        case Coordination::OpNum::Check:
+        case Coordination::OpNum::CheckNotExists:
+        case Coordination::OpNum::CheckStat:
+            out.push_back(static_cast<const Coordination::ZooKeeperCheckRequest &>(request).path);
+            break;
+        case Coordination::OpNum::Multi:
+            for (const auto & subrequest : static_cast<const Coordination::ZooKeeperMultiRequest &>(request).requests)
+                collectPrefetchPaths(*subrequest, out);
+            break;
+        default:
+            break;
+    }
+}
+
 template <typename NS>
 std::optional<KeeperDigest> KeeperStorageImpl<NS>::preprocessBatch(const KeeperRequestBatch & batch, bool check_acl)
 {
@@ -2090,6 +2140,17 @@ bool KeeperStorageImpl<NS>::preprocessOneRequest(
         uncommitted_state.closed_sessions_to_zxids[session_id].insert(staging.zxid);
 
         return true;
+    }
+
+    /// Look up the committed nodes of the request in one go: see KeeperMemNodesStorage::prefetchCommittedNodes.
+    SCOPE_EXIT({
+        if constexpr (std::is_same_v<NS, KeeperMemNodesStorage>)
+            nodes.clearPrefetched();
+    });
+    if constexpr (std::is_same_v<NS, KeeperMemNodesStorage>)
+    {
+        collectPrefetchPaths(*zk_request, nodes.prefetch_paths);
+        nodes.prefetchCommittedNodes();
     }
 
     Coordination::Error error = Coordination::Error::ZOK;

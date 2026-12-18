@@ -18,6 +18,7 @@
 
 #include <fmt/ranges.h>
 
+#include <algorithm>
 #include <atomic>
 #include <filesystem>
 #include <optional>
@@ -35,6 +36,8 @@ namespace CurrentMetrics
 namespace ProfileEvents
 {
     extern const Event KeeperNodesStoragePreprocessLockWaitMicroseconds;
+    extern const Event KeeperPreprocessPrefetchLookups;
+    extern const Event KeeperPreprocessPrefetchAbsent;
 }
 
 namespace DB
@@ -269,6 +272,9 @@ KeeperMemNodesStorage::UncommittedNodeRef KeeperMemNodesStorage::getUncommittedN
     if (auto node_it = uncommitted_nodes.find(path); node_it != uncommitted_nodes.end())
         return {node_it};
 
+    if (!prefetched_absent.empty() && prefetched_absent.contains(path))
+        return {};
+
     std::shared_ptr<Node> node;
     {
         ProfiledSharedLock lock(*storage_mutex, ProfileEvents::KeeperNodesStoragePreprocessLockWaitMicroseconds);
@@ -314,8 +320,53 @@ bool KeeperMemNodesStorage::getUncommittedNodeSimple(std::string_view path, Keep
         return true;
     }
 
+    if (!prefetched_absent.empty() && prefetched_absent.contains(path))
+        return false;
+
     ProfiledSharedLock lock(*storage_mutex, ProfileEvents::KeeperNodesStoragePreprocessLockWaitMicroseconds);
     return getCommittedNodeSimple(path, out_stats, out_data);
+}
+
+void KeeperMemNodesStorage::prefetchCommittedNodes()
+{
+    /// `uncommitted_nodes` is used only by the preprocessing thread, this one, so it is read without a lock.
+    /// Duplicates are dropped first, so that each path is copied at most once.
+    std::sort(prefetch_paths.begin(), prefetch_paths.end());
+    prefetch_paths.erase(std::unique(prefetch_paths.begin(), prefetch_paths.end()), prefetch_paths.end());
+    std::erase_if(prefetch_paths, [&](std::string_view path) { return uncommitted_nodes.contains(path); });
+    const size_t todo = prefetch_paths.size();
+    if (todo == 0)
+        return;
+
+    std::vector<std::shared_ptr<Node>> found(todo);
+    {
+        ProfiledSharedLock lock(*storage_mutex, ProfileEvents::KeeperNodesStoragePreprocessLockWaitMicroseconds);
+        for (size_t i = 0; i < todo; ++i)
+        {
+            if (auto node_it = container.find(prefetch_paths[i]); node_it != container.end())
+            {
+                found[i] = std::make_shared<Node>();
+                found[i]->shallowCopy(node_it->value);
+            }
+        }
+    }
+
+    size_t absent = 0;
+    for (size_t i = 0; i < todo; ++i)
+    {
+        if (!found[i])
+        {
+            prefetched_absent.insert(prefetch_paths[i]);
+            ++absent;
+            continue;
+        }
+        auto [node_it, added] = addUncommittedNode(std::string{prefetch_paths[i]}, UncommittedNode{.node = std::move(found[i])});
+        if (added)
+            uncommitted_zxid_to_nodes[0].insert(node_it);
+    }
+
+    ProfileEvents::increment(ProfileEvents::KeeperPreprocessPrefetchLookups, todo);
+    ProfileEvents::increment(ProfileEvents::KeeperPreprocessPrefetchAbsent, absent);
 }
 
 std::vector<std::string> KeeperMemNodesStorage::listCommittedChildrenNames(std::string_view path) const
