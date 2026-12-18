@@ -133,7 +133,13 @@ using FutureSetFromStoragePtr = std::shared_ptr<FutureSetFromStorage>;
 class FutureSetFromTuple final : public FutureSet
 {
 public:
+    /// The hash of the set is `hash_` with the names of the element types mixed in.
     FutureSetFromTuple(Hash hash_, ASTPtr ast_, ColumnsWithTypeAndName block, bool transform_null_in, SizeLimits size_limits);
+
+    /// The hash of the set is `hash_` as it is: the hash of a set read from a serialized query plan, which has the types
+    /// mixed in already. So a plan that is read and written again keeps the hashes of its sets.
+    struct KeepHash {};
+    FutureSetFromTuple(KeepHash, Hash hash_, ColumnsWithTypeAndName block, bool transform_null_in, SizeLimits size_limits);
 
     SetPtr get() const override { return set; }
     SetPtr buildOrderedSetInplace(const ContextPtr & context) override;

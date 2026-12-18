@@ -189,11 +189,25 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 /// uses it.
 ///
 /// Rules for this version:
-/// - Bump it once in every release, on master right after the previous release is cut: 27.1 is 24, the next release 25.
-///   Every change of the release cycle uses that value. Whoever bumps it also updates the "Last bumped for release" line
-///   below. A release branch never changes it, so the formats of a released version never change. The only exception
-///   is a backport that brings a release branch to a version which master already has, with the same bytes (26.12 at
-///   version 23). Then master bumps the version at once, so the version of the release branch does not change on master.
+/// - The release robot bumps it on master when it cuts a release branch, in the commit that bumps the version of
+///   ClickHouse (`bump_plan_version` in `ci/jobs/scripts/query_plan_golden.py`): the new branch keeps the version, and
+///   master gets the next one. It also updates the "Last bumped for release" line below. Every change of the release
+///   cycle uses that value. A new version writes the same bytes as the version before it until a change uses it.
+/// - The bytes of a released version never change. `gtest_query_plan_serialization_golden.cpp` stores plans of every
+///   supported version in `src/Processors/QueryPlan/tests/query_plan_golden/` and checks that they are written again
+///   with the same bytes. The style check (`ci/jobs/scripts/query_plan_golden.py`) refuses a change to the stored plans of
+///   a released version. A version is released when the newest release branch has a stable or LTS tag at it, or when an
+///   older release branch has it. The stored plans of a version that is not released can change: regenerate them.
+/// - Gate each change by its own named constant (`DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_...`), and never by a
+///   literal number or by this constant, so a backport can move it to another version by one edit. A plan setting
+///   that is not `IMPORTANT` needs no gate: a reader skips a name that it does not know.
+/// - A backport of changes to the newest release branch: master is at `N` and the branch at `N - 1`, the changes of the
+///   cycle on master are not ordered, and the set S is to be backported. Bump master to `N + 1`, keep the gates of S at
+///   `N`, and move the gates of every other change of the cycle that a reader cannot skip (the bytes of a step with its
+///   `since_plan_version`, a new step, an `IMPORTANT` plan setting, the layout) to `N + 1`. Then backport S in one batch,
+///   and bump the branch to `N`. This is correct only while no release or deployment (a GitHub release, ClickHouse Cloud,
+///   a private build) writes `N`. It is possible only for the newest release branch, and only before the next release:
+///   then every version between the branch and master is taken.
 /// - It is the version of everything an initiator and its stateless workers exchange: the plan, the task and the data of
 ///   the tasks. The initiator writes at this constant. A worker reads every version from
 ///   `DBMS_MIN_SUPPORTED_QUERY_PLAN_SERIALIZATION_VERSION` up to its own, and writes the data that others read in the

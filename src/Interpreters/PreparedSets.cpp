@@ -168,6 +168,13 @@ FutureSetFromTuple::FutureSetFromTuple(
     }
 }
 
+FutureSetFromTuple::FutureSetFromTuple(
+    KeepHash, Hash hash_, ColumnsWithTypeAndName block, bool transform_null_in, SizeLimits size_limits)
+    : FutureSetFromTuple(hash_, nullptr, std::move(block), transform_null_in, size_limits)
+{
+    hash = hash_;
+}
+
 DataTypes FutureSetFromTuple::getTypes() const { return set->getElementsTypes(); }
 FutureSet::Hash FutureSetFromTuple::getHash() const { return hash; }
 

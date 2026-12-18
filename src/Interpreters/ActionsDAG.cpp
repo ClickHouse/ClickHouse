@@ -5935,6 +5935,24 @@ ActionsDAG ActionsDAG::deserializeNodes(
             /// so a serialized plan without the value is malformed.
             if (!node.column)
                 throw Exception(ErrorCodes::INCORRECT_DATA, "Deserialized column {} has no value", node.result_name);
+
+            /// A lambda without captured columns is folded into a constant that keeps its `FunctionCapture`, and
+            /// `serialize` marks it with the flag 4. The lambda is the constant itself, so restore the function from
+            /// it: then the node is the same, and it is written again with the same flags.
+            if (column_flags & 4)
+            {
+                const IColumn * value = node.column.get();
+                if (const auto * column_const = typeid_cast<const ColumnConst *>(value))
+                    value = &column_const->getDataColumn();
+                const auto * column_function = typeid_cast<const ColumnFunction *>(value);
+                const auto * function_expression
+                    = column_function ? typeid_cast<const FunctionExpression *>(column_function->getFunction().get()) : nullptr;
+                if (!function_expression)
+                    throw Exception(ErrorCodes::INCORRECT_DATA,
+                        "Deserialized column {} is marked as a lambda, but its value is not a lambda", node.result_name);
+                node.function_base = std::make_shared<FunctionCapture>(
+                    function_expression->getExpressionActions(), function_expression->getCapturePtr(), node.result_type);
+            }
         }
         else if (node.type == ActionType::ALIAS)
         {
