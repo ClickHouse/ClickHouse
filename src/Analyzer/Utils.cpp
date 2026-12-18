@@ -723,7 +723,7 @@ bool hasBoundedInput(const QueryTreeNodePtr & tree)
                 is_bounded &= !union_node->isRecursiveCTE();
         }
 
-        bool needChildVisit(const QueryTreeNodePtr & parent, const QueryTreeNodePtr &) const
+        [[nodiscard]] bool needChildVisit(const QueryTreeNodePtr & parent, const QueryTreeNodePtr &) const
         {
             /// A table function's resolved storage defines its read; arguments can remain unresolved.
             return is_bounded && parent->getNodeType() != QueryTreeNodeType::TABLE_FUNCTION;

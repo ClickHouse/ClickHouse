@@ -35,7 +35,7 @@ protected:
         destroyDisk(disk);
     }
 
-    Aggregator::Params makeParams() const
+    [[nodiscard]] Aggregator::Params makeParams() const
     {
         AggregateDescriptions aggregates;
         const auto & function_name = GetParam();
