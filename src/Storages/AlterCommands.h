@@ -238,6 +238,9 @@ struct AlterCommand
     /// Checks that command will drop something or rename column.
     [[nodiscard]] bool isDropOrRename() const;
 
+    /// MODIFY COLUMN that sets an ALIAS expression, and no later command of the same ALTER changes the column.
+    [[nodiscard]] bool isModifyToAlias() const;
+
     /// `CLEAR COLUMN` of the virtual column `_block_number` or `_block_offset` stored in parts, see `DB::isClearOfBlockColumns`.
     [[nodiscard]] bool isClearOfBlockColumns(const StorageInMemoryMetadata & metadata) const;
 

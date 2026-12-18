@@ -30,3 +30,12 @@ b	Int64	ALIAS	x
 c	Int64	ALIAS	y
 0
 1	101	201
+Int32	
+1	42
+1	101	Int64
+1	42	42
+1	42
+a	Int32	
+n.b	Array(Int64)	
+n.c	Array(Int32)	
+Array(Int64)

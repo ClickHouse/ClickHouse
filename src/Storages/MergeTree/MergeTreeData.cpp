@@ -16294,7 +16294,7 @@ bool MergeTreeData::canUsePolymorphicParts() const
 void MergeTreeData::checkDropOrRenameCommandDoesntAffectInProgressMutations(
     const AlterCommand & command, const std::map<std::string, MutationCommands> & unfinished_mutations, ContextPtr local_context) const
 {
-    if (!command.isDropOrRename() || unfinished_mutations.empty())
+    if (!(command.isDropOrRename() || command.isModifyToAlias()) || unfinished_mutations.empty())
         return;
 
     auto throw_exception = [] (
@@ -16315,6 +16315,41 @@ void MergeTreeData::checkDropOrRenameCommandDoesntAffectInProgressMutations(
             mutation_name);
     };
 
+    /// A mutation reads a column with the metadata of the time it runs, so a new ALIAS expression changes what it reads,
+    /// also through its subcolumns and the ALIAS and default expressions that use the column.
+    const bool modify_to_alias = command.isModifyToAlias();
+    NameSet read_names{command.column_name};
+    auto reads = [&](const String & identifier)
+    {
+        return std::ranges::any_of(read_names, [&](const String & name)
+        {
+            return identifier == name || (modify_to_alias && identifier.starts_with(name + "."));
+        });
+    };
+    auto reads_any = [&](const auto & identifiers) { return std::ranges::any_of(identifiers, reads); };
+
+    if (modify_to_alias)
+    {
+        const auto metadata_snapshot = getInMemoryMetadataPtr(local_context, false);
+        for (bool added = true; added;)
+        {
+            added = false;
+            for (const auto & column : metadata_snapshot->getColumns())
+            {
+                if (!column.default_desc.expression || read_names.contains(column.name))
+                    continue;
+
+                IdentifierNameSet identifiers;
+                column.default_desc.expression->collectIdentifierNames(identifiers);
+                if (reads_any(identifiers))
+                {
+                    read_names.insert(column.name);
+                    added = true;
+                }
+            }
+        }
+    }
+
     for (const auto & [mutation_name, commands] : unfinished_mutations)
     {
         for (const MutationCommand & mutation_command : commands)
@@ -16328,11 +16363,12 @@ void MergeTreeData::checkDropOrRenameCommandDoesntAffectInProgressMutations(
             {
                 throw_exception(mutation_name, "drop", "projection", command.projection_name);
             }
-            else if (command.type == AlterCommand::DROP_COLUMN || command.type == AlterCommand::RENAME_COLUMN)
+            else if (command.type == AlterCommand::DROP_COLUMN || command.type == AlterCommand::RENAME_COLUMN || command.isModifyToAlias())
             {
-                const std::string action = (command.type == AlterCommand::DROP_COLUMN) ? "drop" : "rename";
+                const std::string action = command.type == AlterCommand::DROP_COLUMN ? "drop"
+                    : (command.type == AlterCommand::RENAME_COLUMN ? "rename" : "modify");
 
-                if (mutation_command.column_name == command.column_name)
+                if (reads(mutation_command.column_name))
                     throw_exception(mutation_name, action, "column", command.column_name);
 
                 auto alter = mutation_command.ast();
@@ -16346,9 +16382,7 @@ void MergeTreeData::checkDropOrRenameCommandDoesntAffectInProgressMutations(
                     normalizeSetOperations(predicate, local_context);
 
                     auto query_tree = buildQueryTree(predicate, local_context);
-                    auto identifiers = collectIdentifiersFullNames(query_tree);
-
-                    if (identifiers.contains(command.column_name))
+                    if (reads_any(collectIdentifiersFullNames(query_tree)))
                         throw_exception(mutation_name, action, "column", command.column_name);
                 }
 
@@ -16357,15 +16391,14 @@ void MergeTreeData::checkDropOrRenameCommandDoesntAffectInProgressMutations(
                     for (const auto & child : alter->update_assignments->children)
                     {
                         const auto & assignment = child->as<ASTAssignment &>();
-                        if (assignment.column_name == command.column_name)
+                        if (reads(assignment.column_name))
                             throw_exception(mutation_name, action, "column", command.column_name);
 
                         ASTPtr assignment_expression = assignment.expression();
                         normalizeSetOperations(assignment_expression, local_context);
 
                         auto query_tree = buildQueryTree(assignment_expression, local_context);
-                        auto identifiers = collectIdentifiersFullNames(query_tree);
-                        if (identifiers.contains(command.column_name))
+                        if (reads_any(collectIdentifiersFullNames(query_tree)))
                             throw_exception(mutation_name, action, "column", command.column_name);
                     }
                 }

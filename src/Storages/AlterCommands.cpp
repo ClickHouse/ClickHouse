@@ -1844,6 +1844,11 @@ bool AlterCommand::isDropOrRename() const
         || type == Type::RENAME_COLUMN;
 }
 
+bool AlterCommand::isModifyToAlias() const
+{
+    return type == MODIFY_COLUMN && default_expression && default_kind == ColumnDefaultKind::Alias && !column_changed_later;
+}
+
 std::optional<MutationCommand> AlterCommand::tryConvertToMutationCommand(StorageInMemoryMetadata & metadata, ContextPtr context, bool share_nested_offsets) const
 {
     if (!getMutationStageDecision(metadata, context).requires_mutation)
@@ -2324,7 +2329,9 @@ void AlterCommands::prepare(const StorageInMemoryMetadata & metadata, bool share
 
         it->column_changed_later = std::any_of(std::next(it), end(), [&](const AlterCommand & later)
         {
-            return !later.ignore && later.column_name == it->column_name && !later.isCommentAlter();
+            /// A command on a whole Nested group `n` also changes its member `n.b`.
+            return !later.ignore && !later.column_name.empty() && !later.isCommentAlter()
+                && (later.column_name == it->column_name || it->column_name.starts_with(later.column_name + "."));
         });
     }
 

@@ -1,6 +1,7 @@
 -- MODIFY COLUMN that turns a stored column into ALIAS of another type changes metadata only.
 -- It is refused when the old data would still be read: the column becomes EPHEMERAL, or a skip index or projection reads it.
 -- When a later command of the same ALTER changes the column again (not only its comment), the data is converted as before.
+-- A MODIFY COLUMN to ALIAS is refused while an unfinished mutation reads the column, also through a subcolumn or another ALIAS.
 
 SET mutations_sync = 2;
 
@@ -15,6 +16,10 @@ DROP TABLE IF EXISTS t_alias_then_default;
 DROP TABLE IF EXISTS t_alias_then_ephemeral;
 DROP TABLE IF EXISTS t_alias_then_stored;
 DROP TABLE IF EXISTS t_alias_then_comment;
+DROP TABLE IF EXISTS t_alias_pending_mutation;
+DROP TABLE IF EXISTS t_alias_pending_indirect;
+DROP TABLE IF EXISTS t_alias_pending_subcolumn;
+DROP TABLE IF EXISTS t_alias_then_nested_group;
 
 CREATE TABLE t_alias_type (a Int32, b Int32) ENGINE = MergeTree ORDER BY a;
 INSERT INTO t_alias_type VALUES (1, 10);
@@ -93,6 +98,45 @@ SELECT name, type, default_kind, comment FROM system.columns WHERE database = cu
 SELECT count() FROM system.mutations WHERE database = currentDatabase() AND table = 't_alias_then_comment';
 SELECT a, b, c FROM t_alias_then_comment;
 
+CREATE TABLE t_alias_pending_mutation (a Int32, b Int32) ENGINE = MergeTree ORDER BY a;
+INSERT INTO t_alias_pending_mutation VALUES (1, 42), (2, 101);
+SYSTEM STOP MERGES t_alias_pending_mutation;
+ALTER TABLE t_alias_pending_mutation DELETE WHERE b = 101 SETTINGS mutations_sync = 0;
+ALTER TABLE t_alias_pending_mutation MODIFY COLUMN b Int64 ALIAS a + 100; -- { serverError BAD_ARGUMENTS }
+ALTER TABLE t_alias_pending_mutation MODIFY COLUMN b Int32 ALIAS a + 100; -- { serverError BAD_ARGUMENTS }
+SELECT type, default_kind FROM system.columns WHERE database = currentDatabase() AND table = 't_alias_pending_mutation' AND name = 'b';
+SYSTEM START MERGES t_alias_pending_mutation;
+-- Waits for the pending DELETE as well.
+ALTER TABLE t_alias_pending_mutation DELETE WHERE a = -1;
+SELECT a, b FROM t_alias_pending_mutation;
+ALTER TABLE t_alias_pending_mutation MODIFY COLUMN b Int64 ALIAS a + 100;
+SELECT a, b, toTypeName(b) FROM t_alias_pending_mutation;
+
+CREATE TABLE t_alias_pending_indirect (a Int32, b Int32, c Int32 ALIAS b) ENGINE = MergeTree ORDER BY a;
+INSERT INTO t_alias_pending_indirect VALUES (1, 42), (2, 101);
+SYSTEM STOP MERGES t_alias_pending_indirect;
+ALTER TABLE t_alias_pending_indirect DELETE WHERE c = 101 SETTINGS mutations_sync = 0;
+ALTER TABLE t_alias_pending_indirect MODIFY COLUMN b Int64 ALIAS a + 100; -- { serverError BAD_ARGUMENTS }
+SYSTEM START MERGES t_alias_pending_indirect;
+ALTER TABLE t_alias_pending_indirect DELETE WHERE a = -1;
+SELECT a, b, c FROM t_alias_pending_indirect;
+
+CREATE TABLE t_alias_pending_subcolumn (a Int32, b Tuple(x Int32)) ENGINE = MergeTree ORDER BY a;
+INSERT INTO t_alias_pending_subcolumn VALUES (1, tuple(42)), (2, tuple(101));
+SYSTEM STOP MERGES t_alias_pending_subcolumn;
+ALTER TABLE t_alias_pending_subcolumn DELETE WHERE b.x = 101 SETTINGS mutations_sync = 0;
+ALTER TABLE t_alias_pending_subcolumn MODIFY COLUMN b Tuple(x Int64) ALIAS CAST(tuple(a + 100), 'Tuple(x Int64)'); -- { serverError BAD_ARGUMENTS }
+SYSTEM START MERGES t_alias_pending_subcolumn;
+ALTER TABLE t_alias_pending_subcolumn DELETE WHERE a = -1;
+SELECT a, b.x FROM t_alias_pending_subcolumn;
+
+SET flatten_nested = 1;
+CREATE TABLE t_alias_then_nested_group (a Int32, n Nested(b Int32)) ENGINE = MergeTree ORDER BY a;
+INSERT INTO t_alias_then_nested_group VALUES (1, [10]);
+ALTER TABLE t_alias_then_nested_group MODIFY COLUMN `n.b` Array(Int64) ALIAS [a + 100], DROP COLUMN n, ADD COLUMN n Nested(b Int64, c Int32);
+SELECT name, type, default_kind FROM system.columns WHERE database = currentDatabase() AND table = 't_alias_then_nested_group' ORDER BY position;
+SELECT type FROM system.parts_columns WHERE database = currentDatabase() AND table = 't_alias_then_nested_group' AND column = 'n.b' AND active;
+
 DROP TABLE t_alias_type;
 DROP TABLE t_ephemeral_type;
 DROP TABLE t_lc_alias_type;
@@ -104,3 +148,7 @@ DROP TABLE t_alias_then_default;
 DROP TABLE t_alias_then_ephemeral;
 DROP TABLE t_alias_then_stored;
 DROP TABLE t_alias_then_comment;
+DROP TABLE t_alias_pending_mutation;
+DROP TABLE t_alias_pending_indirect;
+DROP TABLE t_alias_pending_subcolumn;
+DROP TABLE t_alias_then_nested_group;
