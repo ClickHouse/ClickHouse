@@ -665,6 +665,8 @@ QueryPipeline InterpreterInsertQuery::addInsertToSelectPipeline(
         async_insert, /*skip_destination_table*/ no_destination, max_insert_threads,
         context, /*preserve_input_order=*/ pipeline.getNumStreams() == 1, query_snapshot_store);
     returning_insert_views_serial = query.returning && insert_dependencies->getViewProcessingNumThreads() == 1;
+    if (query.returning)
+        returning_metadata = insert_dependencies->getDestinationMetadata();
 
     const auto & settings = context->getSettingsRef();
 
@@ -1294,6 +1296,8 @@ QueryPipeline InterpreterInsertQuery::buildInsertPipeline(ASTInsertQuery & query
         insert_threads,
         context);
     returning_insert_views_serial = query.returning && insert_dependencies->getViewProcessingNumThreads() == 1;
+    if (query.returning)
+        returning_metadata = insert_dependencies->getDestinationMetadata();
 
     QueryPipeline pipeline
         = buildPushPipelineFromDependencies(
@@ -1914,8 +1918,8 @@ BlockIO InterpreterInsertQuery::execute()
 
 void InterpreterInsertQuery::addReturning(ASTInsertQuery & query, const StoragePtr & table, BlockIO & res)
 {
-    if (!returning_output)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "The pipeline of INSERT ... RETURNING has no output for the inserted data");
+    if (!returning_output || !returning_metadata)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "The pipeline of INSERT ... RETURNING has no output or metadata for the inserted data");
 
     if (!res.pipeline.completed())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "The pipeline of INSERT ... RETURNING is not completed");
@@ -1929,7 +1933,7 @@ void InterpreterInsertQuery::addReturning(ASTInsertQuery & query, const StorageP
 
     /// The RETURNING query reads the inserted data instead of the table,
     /// the same way as a materialized view reads the inserted blocks instead of its source table.
-    auto metadata_snapshot = table->getInMemoryMetadataPtr(context, false);
+    /// The table may have been altered since the data was built, so its structure is described by `returning_metadata`.
     std::shared_ptr<StorageValues> inserted_data_storage;
 
     /// `EXPLAIN PIPELINE` only prints the pipeline, which is not executed. Building the RETURNING query must not run the insert
@@ -1939,11 +1943,11 @@ void InterpreterInsertQuery::addReturning(ASTInsertQuery & query, const StorageP
     {
         auto empty_block = inserted_data.getHeader().cloneEmpty();
         insert_for_explain = std::move(inserted_data);
-        inserted_data_storage = std::make_shared<StorageValues>(table->getStorageID(), metadata_snapshot->getColumns(), std::move(empty_block));
+        inserted_data_storage = std::make_shared<StorageValues>(table->getStorageID(), returning_metadata->getColumns(), std::move(empty_block));
     }
     else
     {
-        inserted_data_storage = std::make_shared<StorageValues>(table->getStorageID(), metadata_snapshot->getColumns(), std::move(inserted_data));
+        inserted_data_storage = std::make_shared<StorageValues>(table->getStorageID(), returning_metadata->getColumns(), std::move(inserted_data));
     }
 
     auto select_context = Context::createCopy(context);
