@@ -115,8 +115,6 @@ namespace ProfileEvents
     extern const Event LoadedStatisticsMicroseconds;
     extern const Event LoadedPartStatistics;
     extern const Event LoadedPartStatisticsMicroseconds;
-    extern const Event UniqueKeySSTReaderCacheHits;
-    extern const Event UniqueKeySSTReaderCacheMisses;
 }
 
 namespace DimensionalMetrics
