@@ -3026,7 +3026,8 @@ std::optional<String> tryGetTupleElementName(const DataTypePtr & type, const Fie
         }
         else
         {
-            UInt64 position_from_end = 0 - static_cast<UInt64>(index);
+            /// `-(index + 1)` does not overflow for any negative index.
+            UInt64 position_from_end = static_cast<UInt64>(-(index + 1)) + 1;
             if (position_from_end > elements_size)
                 return {};
 
