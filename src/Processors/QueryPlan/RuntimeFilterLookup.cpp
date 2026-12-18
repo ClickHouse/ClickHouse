@@ -484,7 +484,7 @@ struct detail::UInt32RangeBitmap
     static constexpr size_t keys_per_block = sizeof(Block) * 8;
 
     ColumnPtr column;
-    size_t first_block;
+    size_t first_block = 0;
     VectorWithMemoryTracking<UInt16> indices;
     VectorWithMemoryTracking<Block> blocks;
 
@@ -543,7 +543,7 @@ struct detail::UInt32RangeBitmap
         return result;
     }
 
-    size_t bytes() const { return indices.capacity() * sizeof(UInt16) + blocks.capacity() * sizeof(Block); }
+    [[nodiscard]] size_t bytes() const { return indices.capacity() * sizeof(UInt16) + blocks.capacity() * sizeof(Block); }
 };
 
 static size_t countPassedStats(ColumnPtr values);
