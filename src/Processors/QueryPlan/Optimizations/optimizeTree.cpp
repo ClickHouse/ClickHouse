@@ -539,15 +539,22 @@ void optimizeTreeSecondPass(
     /// text index rewrite, which changes the filters. A shipped read gets its PREWHERE on the replicas.
     if (optimization_settings.optimize_prewhere)
     {
+        VectorWithMemoryTracking<QueryPlan::Node *> filters_above_final;
         traverseQueryPlan(stack, root,
             [&](auto & frame_node)
             {
-                optimizePrewhere(
-                    frame_node,
-                    optimization_settings.remove_unused_columns,
-                    /*suppress_for_vector_search=*/true,
-                    &optimization_settings.find_single_node_read);
+                if (optimizePrewhere(
+                        frame_node,
+                        optimization_settings.remove_unused_columns,
+                        /*suppress_for_vector_search=*/true,
+                        &optimization_settings.find_single_node_read))
+                    filters_above_final.push_back(&frame_node);
             });
+
+        /// such a filter still computes what only the moved conditions needed
+        if (optimization_settings.split_filter)
+            for (auto * node : filters_above_final)
+                trySplitFilter(node, nodes, extra_settings);
     }
 
     /// Lazy materialization for plans with joins works on the join expressions, so it runs while the joins
