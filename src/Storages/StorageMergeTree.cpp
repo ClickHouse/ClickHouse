@@ -171,6 +171,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsSeconds temporary_directories_lifetime;
     extern const MergeTreeSettingsString auto_statistics_types;
     extern const MergeTreeSettingsBool table_readonly;
+    extern const MergeTreeSettingsBool table_disk;
     extern const MergeTreeSettingsBool share_nested_offsets;
 }
 
@@ -267,7 +268,9 @@ StorageMergeTree::StorageMergeTree(
             getStorageID().getNameForLogs());
 
     initializeDataPath(relative_data_path_);
-    if (defer_data_load)
+    /// A `table_disk` can own its entire writable disk root. Keep it eager so that a failed
+    /// deferred open cannot release the root while the table is still attached.
+    if (defer_data_load && !(*getSettings())[MergeTreeSetting::table_disk])
     {
         chassert(mode == LoadingStrictnessLevel::ATTACH_FULL_DEFINITION);
         deferred_date_column = date_column_name;
