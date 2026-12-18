@@ -1070,6 +1070,11 @@ bool QueryAnalyzer::copyNamedWindowSnapshots(const QueryTreeNodePtr & original_n
         named_window_snapshots[cloned_node] = snapshot_it->second->clone();
         copied = true;
     }
+    if (auto snapshots_it = lambda_call_window_snapshots.find(original_node); snapshots_it != lambda_call_window_snapshots.end())
+    {
+        lambda_call_window_snapshots[cloned_node] = snapshots_it->second;
+        copied = true;
+    }
 
     const auto & original_children = original_node->getChildren();
     const auto & cloned_children = cloned_node->getChildren();
@@ -1082,6 +1087,52 @@ bool QueryAnalyzer::copyNamedWindowSnapshots(const QueryTreeNodePtr & original_n
     }
 
     return copied;
+}
+
+/** Give the window functions in the copy of the body of a called lambda the snapshots of the named windows
+  * taken for the call, see `lambda_call_window_snapshots`. The calls in the body may call lambdas as well,
+  * as `g()` in `WITH (() -> count() OVER w) AS g, (() -> g()) AS f`, and they take the same snapshots.
+  */
+void QueryAnalyzer::takeLambdaCallWindowSnapshots(const QueryTreeNodePtr & lambda_body, const std::shared_ptr<const NamedWindowSnapshotsByName> & snapshots)
+{
+    std::vector<const QueryTreeNodePtr *> nodes_to_visit{&lambda_body};
+    while (!nodes_to_visit.empty())
+    {
+        const auto & node = *nodes_to_visit.back();
+        nodes_to_visit.pop_back();
+
+        /// The named windows of a subquery are its own.
+        auto node_type = node->getNodeType();
+        if (node_type == QueryTreeNodeType::QUERY || node_type == QueryTreeNodeType::UNION)
+            continue;
+
+        if (const auto * function_node = node->as<FunctionNode>())
+        {
+            if (function_node->hasWindow())
+            {
+                const auto & window_node = function_node->getWindowNode();
+                String window_name;
+                if (const auto * identifier_node = window_node->as<IdentifierNode>())
+                    window_name = identifier_node->getIdentifier().getFullName();
+                else if (const auto * window_node_typed = window_node->as<WindowNode>())
+                    window_name = window_node_typed->getParentWindowName();
+
+                auto snapshot_it = window_name.empty() ? snapshots->end() : snapshots->find(window_name);
+                if (snapshot_it != snapshots->end() && !named_window_snapshots.contains(window_node))
+                    named_window_snapshots[window_node] = snapshot_it->second->clone();
+            }
+            else if (!lambda_call_window_snapshots.contains(node))
+            {
+                lambda_call_window_snapshots[node] = snapshots;
+            }
+        }
+
+        for (const auto & child : node->getChildren())
+        {
+            if (child)
+                nodes_to_visit.push_back(&child);
+        }
+    }
 }
 
 /** Replace nodes in node list with positional arguments.
@@ -1157,7 +1208,7 @@ void QueryAnalyzer::replaceNodesWithPositionalArguments(QueryTreeNodePtr & node_
         }
 
         /// The clone must resolve its named windows from the same definitions as the projection item it is made from.
-        if (!named_window_snapshots.empty())
+        if (hasNamedWindowSnapshots())
             copyNamedWindowSnapshots(projection_nodes[pos], *node_to_replace);
     }
 }
@@ -1511,7 +1562,7 @@ void QueryAnalyzer::expandLimitByAll(QueryNode & query_tree_node_typed, const Qu
         limit_by_nodes.push_back(projection_node->clone());
 
         /// The clone must resolve its named windows from the same definitions as the projection item it is made from.
-        if (!named_window_snapshots.empty())
+        if (hasNamedWindowSnapshots())
             copyNamedWindowSnapshots(projection_node, limit_by_nodes.back());
     }
 
@@ -1772,7 +1823,7 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierFromAliases(const Ide
         scope_to_resolve_alias_expression->aliases.node_to_remove_aliases.push_back(alias_node);
 
         /// The clone must resolve its named windows from the same definitions as the aliased expression, see `resolveQuery`.
-        if (!named_window_snapshots.empty())
+        if (hasNamedWindowSnapshots())
             copyNamedWindowSnapshots(*it, alias_node);
     }
 
@@ -5124,9 +5175,25 @@ bool QueryAnalyzer::lambdaBodyMayDependOnArgument(
             if (isSelfContainedConstantExpression(alias_expression_copy, try_get_called_lambda, {})
                 && !calls_function_bound_by_frames(alias_expression_copy, 0))
             {
+                /** The alias may be used only in an unreachable branch, as `a` in `if(1, 1, a)` with `WITH toUInt8('bad') AS a`.
+                  * `resolveFunction` accepts an invalid expression there, see `expandMatchersInsideProjectionExpression`,
+                  * so an expression that fails to resolve by itself is not folded. Its copy is kept, and the resolution
+                  * of the whole condition either drops it or reports the same error.
+                  */
+                const size_t saved_expressions_stack_size = scope.expressions_in_resolve_process_stack.size();
                 auto resolved_copy = alias_expression_copy->clone();
-                resolveExpressionNode(resolved_copy, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
-                if (const auto * constant_node = resolved_copy->as<ConstantNode>())
+                bool resolved = true;
+                try
+                {
+                    resolveExpressionNode(resolved_copy, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
+                }
+                catch (const Exception &)
+                {
+                    while (scope.expressions_in_resolve_process_stack.size() > saved_expressions_stack_size)
+                        scope.popExpressionNode();
+                    resolved = false;
+                }
+                if (const auto * constant_node = resolved ? resolved_copy->as<ConstantNode>() : nullptr)
                     alias_expression_copy = std::make_shared<ConstantNode>(constant_node->getValue(), constant_node->getResultType());
             }
 
@@ -5723,6 +5790,22 @@ bool QueryAnalyzer::expandMatchersInsideProjectionExpression(QueryTreeNodePtr & 
 
     expand_matchers_in_list(parameters, false /*drops_unqualified*/, parameters_order, std::vector<bool>(parameters.size(), false));
     expand_matchers_in_list(function_node->getArguments().getNodes(), drops_unqualified_matchers, arguments_order, arguments_may_be_unreachable);
+
+    /** A call of a lambda, as `f()` with `WITH (() -> count() OVER w) AS f`, resolves the window functions of its body
+      * when it is resolved, which happens later here. As for a window function written in place, see below,
+      * they get the definitions of the named windows as of now.
+      */
+    if (is_lambda_call && !lambda_call_window_snapshots.contains(node))
+    {
+        auto * query_scope = scope.getNearestQueryScope();
+        if (query_scope && !query_scope->window_name_to_window_node.empty())
+        {
+            auto snapshots = std::make_shared<NamedWindowSnapshotsByName>();
+            for (const auto & [window_name, named_window_node] : query_scope->window_name_to_window_node)
+                snapshots->emplace(window_name, named_window_node->clone());
+            lambda_call_window_snapshots[node] = std::move(snapshots);
+        }
+    }
 
     if (!function_node->hasWindow())
         return expanded;
@@ -7840,7 +7923,13 @@ void QueryAnalyzer::restoreNullableGroupByKeysInAggregateFunctionArgument(QueryT
 /** The number of columns of an unresolved `untuple(tuple(...))` that is known without resolving it: each argument of `tuple`
   * is one column if it is a constant or a call of a known function other than `untuple`. Otherwise, as for a matcher,
   * an identifier that may name an alias of a list, or a call of a lambda or of a user-defined function, which may expand
-  * to `untuple`, the number is not known.
+  * to `untuple`, the number is not known. The argument of `untuple` may be wrapped into `materialize` or `identity`,
+  * which keep its type, as in `untuple(materialize(tuple(...)))`.
+  *
+  * A call of a known function is one column even if its arguments are lists, because they are spliced into its arguments.
+  * The exceptions are `if` and `multiIf` with constant conditions: `resolveFunction` replaces them with the live branch,
+  * which may be a list, as `untuple(tuple(c, c + 1))` in `if(1, untuple(tuple(c, c + 1)), no_such)`. So their branches
+  * have to be one column as well.
   */
 std::optional<size_t> QueryAnalyzer::tryGetUntupleColumnsCountWithoutResolution(const FunctionNode & untuple_node, IdentifierResolveScope & scope)
 {
@@ -7848,29 +7937,62 @@ std::optional<size_t> QueryAnalyzer::tryGetUntupleColumnsCountWithoutResolution(
     if (untuple_arguments.size() != 1 || !untuple_node.getParameters().getNodes().empty())
         return {};
 
+    auto is_plain_call = [&](const FunctionNode & function_node)
+    {
+        return !function_node.isResolved() && function_node.getParameters().getNodes().empty() && !function_node.hasWindow()
+            && !isLambdaCall(function_node, scope);
+    };
+
     const auto * tuple_node = untuple_arguments.front()->as<FunctionNode>();
-    if (!tuple_node || tuple_node->isResolved() || tuple_node->getFunctionName() != "tuple" || !tuple_node->getParameters().getNodes().empty()
-        || isLambdaCall(*tuple_node, scope))
+    while (tuple_node && (tuple_node->getFunctionName() == "materialize" || tuple_node->getFunctionName() == "identity")
+        && tuple_node->getArguments().getNodes().size() == 1 && is_plain_call(*tuple_node))
+        tuple_node = tuple_node->getArguments().getNodes().front()->as<FunctionNode>();
+
+    if (!tuple_node || tuple_node->getFunctionName() != "tuple" || !is_plain_call(*tuple_node))
         return {};
 
     const auto & tuple_arguments = tuple_node->getArguments().getNodes();
     if (tuple_arguments.empty())
         return {};
 
-    for (const auto & tuple_argument : tuple_arguments)
+    /// Whether the argument is one column.
+    auto is_single_column = [&](this auto && self, const QueryTreeNodePtr & argument, size_t depth) -> bool
     {
-        if (tuple_argument->as<ConstantNode>())
-            continue;
+        static constexpr size_t max_depth = 100;
+        if (depth > max_depth)
+            return false;
 
-        const auto * argument_function = tuple_argument->as<FunctionNode>();
+        if (argument->as<ConstantNode>())
+            return true;
+
+        const auto * argument_function = argument->as<FunctionNode>();
         if (!argument_function || argument_function->isResolved())
-            return {};
+            return false;
 
         const auto & function_name = argument_function->getFunctionName();
         if (function_name == "untuple"
             || isLambdaCall(*argument_function, scope)
             || (!FunctionFactory::instance().hasNameOrAlias(function_name)
                 && !AggregateFunctionFactory::instance().isAggregateFunctionName(function_name)))
+            return false;
+
+        if (argument_function->hasWindow() || (function_name != "if" && function_name != "multiIf"))
+            return true;
+
+        /// Any branch may be the live one: the conditions are not known here.
+        const auto & branches = argument_function->getArguments().getNodes();
+        for (size_t i = 1; i < branches.size(); ++i)
+        {
+            const bool is_condition = function_name == "multiIf" && i % 2 == 0 && i + 1 < branches.size();
+            if (!is_condition && !self(branches[i], depth + 1))
+                return false;
+        }
+        return true;
+    };
+
+    for (const auto & tuple_argument : tuple_arguments)
+    {
+        if (!is_single_column(tuple_argument, 0))
             return {};
     }
 
@@ -7930,7 +8052,7 @@ QueryTreeNodes QueryAnalyzer::getProjectionNodesForPositionalArguments(
         }
 
         auto node_copy = projection_node->clone();
-        if (!named_window_snapshots.empty())
+        if (hasNamedWindowSnapshots())
             copyNamedWindowSnapshots(projection_node, node_copy);
 
         resolveExpressionNode(node_copy, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
@@ -11921,7 +12043,7 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
         }
     };
 
-    if (scope.group_by_use_nulls && !named_window_snapshots.empty())
+    if (scope.group_by_use_nulls && hasNamedWindowSnapshots())
     {
         const auto & nodes_with_duplicated_aliases = scope.aliases.nodes_with_duplicated_aliases;
         replaced_duplicated_aliases.assign(nodes_with_duplicated_aliases.size(), false);
@@ -11940,7 +12062,7 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
             std::function<bool(const QueryTreeNodePtr &, bool)> find_projection_nodes_with_snapshots
                 = [&](const QueryTreeNodePtr & node, bool look_up_aliased_nodes)
             {
-                bool has_snapshots = named_window_snapshots.contains(node);
+                bool has_snapshots = named_window_snapshots.contains(node) || lambda_call_window_snapshots.contains(node);
 
                 /// As `for_each_aliased_projection_node`, the aliased nodes inside lambdas and subqueries are not looked up,
                 /// but their snapshots are copied by `copyNamedWindowSnapshots` as well.
@@ -11991,8 +12113,6 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
             if (!replaced_duplicated_aliases[i])
                 unreplaced_duplicated_aliases_by_name[node_with_duplicated_alias->getAlias()].push_back(i);
         }
-
-        using NamedWindowSnapshotsByName = std::unordered_map<std::string, QueryTreeNodePtr>;
 
         /// Calls `callback` with the window node and the name of the named window for every window function referring to one.
         std::function<void(const QueryTreeNodePtr &, const std::function<void(const QueryTreeNodePtr &, const String &)> &)> for_each_named_window_reference

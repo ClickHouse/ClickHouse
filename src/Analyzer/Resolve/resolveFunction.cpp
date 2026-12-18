@@ -3064,6 +3064,9 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             }
 
             auto lambda_expression_clone = lambda_expression_untyped->clone();
+            /// See `expandMatchersInsideProjectionExpression`.
+            if (auto snapshots_it = lambda_call_window_snapshots.find(node); snapshots_it != lambda_call_window_snapshots.end())
+                takeLambdaCallWindowSnapshots(lambda_expression_clone, snapshots_it->second);
 
             IdentifierResolveScope & lambda_scope = createIdentifierResolveScope(lambda_expression_clone, &scope /*parent_scope*/);
             /// The body of a SQL function is stored SQL: read table names in it as written.

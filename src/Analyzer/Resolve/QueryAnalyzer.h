@@ -212,6 +212,12 @@ private:
 
     bool copyNamedWindowSnapshots(const QueryTreeNodePtr & original_node, const QueryTreeNodePtr & cloned_node);
 
+    bool hasNamedWindowSnapshots() const { return !named_window_snapshots.empty() || !lambda_call_window_snapshots.empty(); }
+
+    using NamedWindowSnapshotsByName = std::unordered_map<std::string, QueryTreeNodePtr>;
+
+    void takeLambdaCallWindowSnapshots(const QueryTreeNodePtr & lambda_body, const std::shared_ptr<const NamedWindowSnapshotsByName> & snapshots);
+
     NO_SANITIZE_UNSIGNED_OVERFLOW
     void replaceNodesWithPositionalArguments(QueryTreeNodePtr & node_list, const QueryTreeNodes & projection_nodes, IdentifierResolveScope & scope);
 
@@ -476,6 +482,12 @@ private:
       * The key is the window node of the function, see `expandMatchersInsideProjectionExpression` and `resolveWindow`.
       */
     std::unordered_map<QueryTreeNodePtr, QueryTreeNodePtr> named_window_snapshots;
+
+    /** The definitions of all named windows, by name, as of the time a call of a lambda, as `f()` with `WITH (() -> count() OVER w) AS f`,
+      * is passed by `expandProjectionMatchers`. The key is the function node of the call. The window functions in the body
+      * of the lambda take these definitions when the call is resolved, see `takeLambdaCallWindowSnapshots`.
+      */
+    std::unordered_map<QueryTreeNodePtr, std::shared_ptr<const NamedWindowSnapshotsByName>> lambda_call_window_snapshots;
 
     /** The results of the `APPLY` and `REPLACE` transformers of a matcher, resolved as the arguments of an aggregate function,
       * where the GROUP BY keys keep their types under `group_by_use_nulls`. The key is the result resolved in the usual way,
