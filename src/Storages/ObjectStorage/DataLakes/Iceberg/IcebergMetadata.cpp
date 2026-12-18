@@ -1124,6 +1124,10 @@ void IcebergMetadata::checkAlterIsPossible(const AlterCommands & commands)
             "iceberg_data_file_size_lower_threshold_compaction",
             "iceberg_compaction_max_bytes_to_merge",
             "iceberg_compaction_max_rows_to_merge",
+            "iceberg_compaction_max_parsing_threads",
+            "iceberg_compaction_max_download_threads",
+            "iceberg_compaction_parquet_memory_high_watermark",
+            "iceberg_compaction_parquet_row_group_size_bytes",
         });
 
         auto check_setting = [](std::string_view setting_name)
@@ -1216,6 +1220,7 @@ Pipe IcebergMetadata::alterPartition(
             case DatabaseDataLakeCatalogType::ICEBERG_BIGLAKE:
             case DatabaseDataLakeCatalogType::ICEBERG_DELTA_SHARING:
             case DatabaseDataLakeCatalogType::ICEBERG_HORIZON:
+            case DatabaseDataLakeCatalogType::ICEBERG_CLICKHOUSE:
             case DatabaseDataLakeCatalogType::S3_TABLES:
             case DatabaseDataLakeCatalogType::UNITY:
                 break;
@@ -2637,6 +2642,9 @@ void IcebergMetadata::addDeleteTransformers(
     LOG_DEBUG(log, "Constructing filter transform for equality delete, there are {} delete files", delete_files.size());
     for (const EqualityDeleteObject & delete_file : delete_files)
     {
+        if (auto query_status = local_context->getProcessListElementSafe())
+            query_status->checkTimeLimit();
+
         auto simple_transform_adder = [&](const SharedHeader & header)
         {
             /// get header of delete file
@@ -2707,6 +2715,9 @@ void IcebergMetadata::addDeleteTransformers(
             /// only get the delete columns and construct a set by 'block_for_set'
             while (true)
             {
+                if (auto query_status = local_context->getProcessListElementSafe())
+                    query_status->checkTimeLimit();
+
                 Chunk delete_chunk = delete_format->read();
                 if (!delete_chunk)
                     break;

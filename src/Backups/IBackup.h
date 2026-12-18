@@ -57,6 +57,10 @@ public:
     /// Empty for backups written before this field existed.
     virtual const String & getBackupId() const = 0;
 
+    /// The SHA-256 of the metadata (`.backup`) of a backup opened for reading, in lowercase hex. The metadata holds
+    /// the UUIDs, the base backup and every file, so a backup with other contents has another digest even with the same UUID.
+    virtual const String & getMetadataSHA256() const = 0;
+
     /// Returns the base backup or null if there is no base backup.
     virtual std::shared_ptr<const IBackup> getBaseBackup() const = 0;
 
