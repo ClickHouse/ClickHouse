@@ -64,12 +64,17 @@ public:
       */
     virtual VectorWithMemoryTracking<size_t> skipAnalysisForArguments(const QueryTreeNodePtr & /*query_node_table_function*/, ContextPtr /*context*/) const { return {}; }
 
+    /// Evaluates the arguments, with the context of the query that names the function. `executeImpl` may get the
+    /// global context instead, which has no user (`CREATE TABLE ... AS f(...)`, see `execute`).
     virtual void parseArguments(const ASTPtr & /*ast_function*/, ContextPtr /*context*/) {}
 
     /// Set before `parseArguments` when the arguments come from a table definition the server stored
     /// itself (`CREATE TABLE ... AS f(...)` loaded back from metadata), see `isReplayedTableDefinition`.
     /// Such a definition has to load even if a newer version validates the arguments more strictly.
     void setReplayedDefinition(bool value) { arguments_from_stored_definition = value; }
+
+    /// Set when the call builds a table (`CREATE TABLE ... AS f(...)`, also loaded back): its query argument is a stored definition.
+    void setCreatesTable(bool value) { creates_table = value; }
 
     /** The identity of the source this call reads, if a parallel-replicas read can be coordinated over it.
       * Each replica resolves the call itself, so the call must denote the same logical source on every
@@ -110,6 +115,10 @@ public:
     virtual bool supportsReadingSubsetOfColumns(const ContextPtr &) { return true; }
 
     virtual bool canBeUsedToCreateTable() const { return true; }
+
+    /// Like `canBeUsedToCreateTable`, for a table function that may be used to create a table only under some settings of
+    /// the query. Throws if it may not. Called with the arguments parsed, see `setReplayedDefinition`.
+    virtual void checkCanBeUsedToCreateTable(const ContextPtr & /* context */) const {}
 
     /// Whether the storage this table function returns is chosen by the current user's grants
     /// (e.g. `viewIfPermitted`). Such a function cannot appear anywhere in a persisted table
@@ -160,6 +169,9 @@ public:
     /// Check that the user has the required source access (e.g. READ ON MYSQL, WRITE ON S3).
     void checkSourceAccess(ContextPtr context, bool is_insert_query) const;
 
+    /// Whether `checkSourceAccess` passes, without throwing.
+    bool isSourceAccessGranted(ContextPtr context, bool is_insert_query) const;
+
     /// Check the access needed to read the metadata of the objects this function derives from, as
     /// opposed to its source kind, which `checkSourceAccess` covers. Called from both base-class
     /// seams: resolving a structure is a `DESCRIBE` and needs `SHOW COLUMNS`, naming needs `SHOW TABLES`.
@@ -171,7 +183,7 @@ public:
 
     /// The URI of the function for permission checking. Can be an empty string if not applicable.
     /// For example, for url('https://foo.bar') the URI would be 'https://foo.bar'.
-    virtual std::string_view getFunctionURI() const { return {}; }
+    virtual String getFunctionURI() const { return {}; }
 
     /// Check the `TABLE ENGINE` grant, for engines that opt in via `requiresTableEngineGrant`.
     void checkEngineAccess(ContextPtr context) const;
@@ -182,6 +194,10 @@ public:
 
     /// `uri` normalized by Poco; an unparsable URI becomes empty.
     static String normalizeURIForAccessCheck(const String & uri);
+
+    /// The subject of an `AZURE` filter: `container_url`, from which the caller removed the query, and the blob path.
+    /// Empty when it may not be the accessed location, e.g. when `container_url` still has a query.
+    static String getAzureURIForAccessCheck(const String & container_url, const String & blob_path);
 
     /// Checks the source grant for `uri`; a location that no filter would see as accessed needs the whole-source grant.
     static void checkSourceAccessForURI(
@@ -209,12 +225,6 @@ protected:
     /// Check `access_type` on the name the function was given, before that name is resolved.
     void checkSourceTableAccess(const ContextPtr & context, const StorageID & table_id, AccessType access_type) const;
 
-    /// Metadata of an `Alias` is its target's, so reading it also needs `access_type` on the target,
-    /// the way `DESCRIBE` of that name does. Takes the resolved storage so the check binds to the
-    /// object whose metadata is consumed.
-    void checkSourceStorageAccess(
-        const ContextPtr & context, const StoragePtr & storage, const StorageID & table_id, AccessType access_type) const;
-
 private:
     virtual StoragePtr executeImpl(
         const ASTPtr & ast_function, ContextPtr context, const std::string & table_name, ColumnsDescription cached_columns, bool is_insert_query) const = 0;
@@ -235,6 +245,7 @@ private:
 
 protected:
     bool arguments_from_stored_definition = false;
+    bool creates_table = false;
 };
 
 /// Properties of table function that are independent of argument types and parameters.
@@ -250,6 +261,9 @@ struct TableFunctionProperties
       * In those cases, the table function should not be allowed in readonly mode.
       */
     bool allow_readonly = false;
+    /// The position among the arguments of the name of a named collection, if the function takes one as an identifier.
+    /// The hosts of a replay may use the collection named this way, see `getNamedCollectionsOfQuery`.
+    std::optional<size_t> named_collection_argument = std::nullopt;
 };
 
 

@@ -690,9 +690,13 @@ SELECT sumMapFiltered([1, 4, 8])(statusMap.status, statusMap.requests) as summap
 
 يعيد قيمة الحدث التالي الذي طابق سلسلة الأحداث.
 
-*دالة تجريبية، فعِّلها باستخدام `SET allow_experimental_funnel_functions = 1`.*
+*دالة تجريبية، فعِّلها باستخدام `SET enable_funnel_functions = 1`.*
 
-**الصياغة**
+<Note>
+  في الإصدارات من 21.7 إلى 26.8، فعِّل `sequenceNextNode` باستخدام `SET allow_experimental_funnel_functions = 1;`.
+</Note>
+
+**الصيغة**
 
 ```sql
 sequenceNextNode(direction, base)(timestamp, event_column, base_condition, event1, event2, event3, ...)

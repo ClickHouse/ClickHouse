@@ -1,0 +1,14 @@
+default algorithm
+0
+forced direct
+0
+forced direct, small probe
+0
+forced direct, string attribute
+0
+forced direct, filtered probe
+0
+forced direct matches hash join
+1
+direct join is the algorithm under test
+1

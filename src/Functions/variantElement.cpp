@@ -61,12 +61,12 @@ public:
             const IDataType * current_type = &type;
             while (const DataTypeArray * array = checkAndGetDataType<DataTypeArray>(current_type))
                 current_type = array->getNestedType().get();
-            return isVariant(current_type);
+            return isVariant(*current_type);
         };
 
         FunctionArgumentDescriptors mandatory_args{
             {"variant", is_variant_or_array_of_variant, nullptr, "Variant or Array of Variant"},
-            {"name", &isString, &isColumnConst, "const String"}
+            {"name", &isString, &isConstArgumentColumn, "const String"}
         };
 
         FunctionArgumentDescriptors optional_args{
@@ -91,7 +91,7 @@ public:
             DataTypePtr return_type = makeExtractedSubcolumnsNullableOrLowCardinalityNullableSafe(variant_type->getVariant(variant_global_discr.value()));
 
             for (; count_arrays; --count_arrays)
-                return_type = std::make_shared<DataTypeArray>(return_type);
+                return_type = make_intrusive<DataTypeArray>(return_type);
 
             return return_type;
         }

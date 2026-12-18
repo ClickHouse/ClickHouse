@@ -4,6 +4,7 @@
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnString.h>
+#include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsNumber.h>
 #include <Core/Field.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -260,6 +261,20 @@ TEST(ColumnArray, InsertManyFromRejectsRowCountOverflowForSelfAlias)
     EXPECT_EQ(column->getData().getUInt(0), 42);
 }
 
+TEST(ColumnArray, IndexRejectsElementCountOverflow)
+{
+    /// An empty tuple holds no values, so a single row can claim half of the offset range.
+    const size_t half = std::numeric_limits<size_t>::max() / 2 + 1;
+    auto offsets = ColumnArray::ColumnOffsets::create();
+    offsets->getData().push_back(half);
+    auto column = ColumnArray::create(ColumnTuple::create(half), std::move(offsets));
+
+    auto indexes = ColumnUInt64::create();
+    indexes->getData().push_back(0);
+    indexes->getData().push_back(0);
+    EXPECT_THROW(column->index(*indexes, 0), Exception);
+}
+
 TEST(ColumnArray, InsertManyFromSelfString)
 {
     auto data = ColumnString::create();
@@ -329,18 +344,22 @@ TEST(ColumnArray, InsertManyFromPartiallyAliasedNullableString)
     const auto & destination_nullable = assert_cast<const ColumnNullable &>(destination_array.getData());
     const auto & destination_string = assert_cast<const ColumnString &>(destination_nullable.getNestedColumn());
     ASSERT_EQ(destination_string.size(), 3);
-    ASSERT_EQ(destination_nullable.getNullMapData().size(), 3);
+    auto destination_null_map_data = destination_nullable.tryGetNullMapData();
+    ASSERT_TRUE(destination_null_map_data.has_value());
+    ASSERT_EQ(destination_null_map_data->size(), 3);
     for (size_t i = 0; i < destination_array.size(); ++i)
     {
         EXPECT_EQ(destination_string.getDataAt(i), std::string_view(value));
-        EXPECT_EQ(destination_nullable.getNullMapData()[i], 0);
+        EXPECT_EQ((*destination_null_map_data)[i], 0);
     }
 
     ASSERT_EQ(source_array.size(), 1);
     ASSERT_EQ(source_string.size(), 1);
-    ASSERT_EQ(source_nullable.getNullMapData().size(), 1);
+    auto source_null_map_data = source_nullable.tryGetNullMapData();
+    ASSERT_TRUE(source_null_map_data.has_value());
+    ASSERT_EQ(source_null_map_data->size(), 1);
     EXPECT_EQ(source_string.getDataAt(0), std::string_view(value));
-    EXPECT_EQ(source_nullable.getNullMapData()[0], 0);
+    EXPECT_EQ((*source_null_map_data)[0], 0);
 }
 
 TEST(ColumnArray, InsertManyFromNonAliasedString)

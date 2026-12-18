@@ -16,10 +16,6 @@
 #include <Storages/StorageReplicatedMergeTree.h>
 #include <Common/typeid_cast.h>
 
-#include <Poco/Net/HTTPRequestHandlerFactory.h>
-#include <Poco/Net/HTTPServerRequest.h>
-#include <Poco/Net/HTTPServerResponse.h>
-
 
 namespace DB
 {
@@ -53,13 +49,11 @@ void ReplicasStatusHandler::handleRequest(HTTPServerRequest & request, HTTPServe
 
         HTMLForm params(getContext()->getSettingsRef(), request);
 
-        const auto & config = getContext()->getConfigRef();
-
         const MergeTreeSettings & settings = getContext()->getReplicatedMergeTreeSettings();
 
         /// Even if lag is small, output detailed information about the lag.
         bool verbose = false;
-        bool enable_verbose = config.getBool("enable_verbose_replicas_status", true);
+        bool enable_verbose = getContext()->getServerConnectionConfig()->enable_verbose_replicas_status;
 
         if (params.get("verbose", "") == "1" && enable_verbose)
             verbose = true;
