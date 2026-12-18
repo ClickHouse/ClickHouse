@@ -3,9 +3,14 @@
 #include <Storages/MergeTree/checkDataPart.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/NestedUtils.h>
-#include <Common/ZooKeeper/ZooKeeperCommon.h>
+#include <Common/ElapsedTimeProfileEventIncrement.h>
 
 #include <algorithm>
+
+namespace ProfileEvents
+{
+    extern const Event RuntimeDataflowStatisticsInputNanoseconds;
+}
 
 namespace DB
 {
@@ -67,10 +72,43 @@ void MergeTreeReaderCompactMultiBuffer::addStreams()
     }
     catch (...)
     {
-        if (!isRetryableException(std::current_exception()) && !isQueryCancellation(std::current_exception()))
+        if (!isRetryableException(std::current_exception()))
             data_part_info_for_read->reportBroken();
         throw;
     }
+}
+
+void MergeTreeReaderCompactMultiBuffer::setReadRangesRegistry(ReadRangesRegistryPtr registry)
+{
+    IMergeTreeReader::setReadRangesRegistry(std::move(registry));
+    if (!read_ranges_registry)
+        return;
+
+    const UInt64 file = ReadRangesRegistry::getFileKey(getReadRangesPartHash(), MergeTreeDataPartCompact::DATA_FILE_NAME_WITH_EXTENSION);
+    for (auto * file_streams : {&streams, &subcolumns_streams})
+    {
+        for (auto & [_, stream] : *file_streams)
+        {
+            auto [it, inserted] = ranges_read.try_emplace(stream.get());
+            if (inserted)
+            {
+                it->second.file = file;
+                ranges_read_list.push_back(&it->second);
+            }
+            stream->setRangesReadSink(&it->second.ranges);
+        }
+    }
+}
+
+void MergeTreeReaderCompactMultiBuffer::registerReadRanges()
+{
+    if (!read_ranges_registry || ranges_read_list.empty())
+        return;
+
+    ProfileEventTimeIncrement<Time::Nanoseconds> watch(ProfileEvents::RuntimeDataflowStatisticsInputNanoseconds);
+    /// The streams read the same file. A compressed block may hold several columns and may be loaded by several streams:
+    /// the registry counts it once.
+    read_ranges_registry->registerRanges(ranges_read_list);
 }
 
 MergeTreeReaderStream & MergeTreeReaderCompactMultiBuffer::getStream(const DB::NameAndTypePair & column)
@@ -91,8 +129,8 @@ void MergeTreeReaderCompactMultiBuffer::seekToMarkAndDeserializePrefix(size_t fr
     /// Bound the ranged read requests by the end of the current stripe (`last_right_mark`),
     /// not by the task-wide `last_mark_to_read`: each column is read from its own buffer
     /// and its data beyond the current stripe is interleaved with the other columns' data.
-    /// Without a selected subcolumn the prefixes are not read, not to read the streams of the columns
-    /// served from the columns cache.
+    /// The prefixes of the subcolumns are not read when none of them is selected, not to read the
+    /// streams of the columns served from the columns cache.
     bool any_subcolumn_selected = !columns_mask;
     for (size_t i = 0; !any_subcolumn_selected && i < columns_to_read.size(); ++i)
         any_subcolumn_selected = is_selected(i) && columns_to_read[i].isSubcolumn();
@@ -117,7 +155,7 @@ void MergeTreeReaderCompactMultiBuffer::seekToMarkAndDeserializePrefix(size_t fr
         readPrefix(i, from_mark, stream, &deserialize_states_caches[columns_to_read[i].getNameInStorage()]);
     }
 
-    /// The order is determined from the prefixes of the subcolumns, so not before they are read.
+    /// The order is determined once, from the prefixes of the subcolumns: not before they are read.
     if (any_subcolumn_selected)
         initSubcolumnsDeserializationOrder();
 }
@@ -133,13 +171,13 @@ try
     if (continue_reading)
         from_mark = next_mark;
 
-    /// The stripe is found again when the ranges to read end before the current stripe,
-    /// as the prefetched data is not valid anymore, and when the read does not continue
-    /// from the previous call, as the position is then set anew by `from_mark`.
+    /// If we read ranges backward to the current last_right_mark,
+    /// then prefeteched data is invalid and we need to reset last_right_mark.
+    /// Without `continue_reading` the position is set anew by `from_mark`, so the stripe is found again.
     if ((last_right_mark && last_mark_to_read < *last_right_mark) || !continue_reading)
         last_right_mark.reset();
 
-    /// With the columns cache the granules are read one by one by `readGranule`, for the columns not served from the cache.
+    /// With the columns cache, the granules are read one by one by `readGranule`, for the columns not served from the cache.
     if (columns_cache_reads_possible || columns_cache_writes_possible)
         return readGranules(from_mark, current_range_last_mark, continue_reading, max_rows_to_read, res_columns, shared_columns);
 
@@ -162,7 +200,7 @@ try
 }
 catch (...)
 {
-    if (!isRetryableException(std::current_exception()) && !isQueryCancellation(std::current_exception()))
+    if (!isRetryableException(std::current_exception()))
         data_part_info_for_read->reportBroken();
 
     /// Better diagnostics.
@@ -208,10 +246,10 @@ void MergeTreeReaderCompactMultiBuffer::readGranuleImpl(
     /// Use cache to avoid reading the column with the same name twice.
     /// It may happen if there are empty array Nested in the part.
     std::unordered_map<String, ColumnPtr> columns_cache;
-    /// If we don't have substream marks and we need to read multiple subcolumns from a single column in storage,
-    /// we will read the whole column only once and then reuse to extract all subcolumns.
+    /// In old Compact parts if we need to read multiple subcolumns from a single column in storage,
+    /// we will read it this column only once and then reuse to extract all subcolumns.
     /// We cannot use SubstreamsCache for it, because we may also read the full column itself
-    /// and it might be not empty inside res_columns (and SubstreamsCache contains the whole columns).
+    /// and it might me not empty inside res_columns (and SubstreamsCache contains the whole columns).
     std::unordered_map<String, ColumnPtr> columns_cache_for_subcolumns;
 
     for (size_t pos = 0; pos < num_columns; ++pos)
@@ -233,8 +271,8 @@ void MergeTreeReaderCompactMultiBuffer::readGranuleImpl(
         /// Deserialize all subcolumns according to subcolumns_deserialization_order.
         for (const auto & [storage_column_name, subcolumns_order] : subcolumns_deserialization_order)
         {
-            /// The selected subcolumns of a column hold the same number of rows, as each earlier granule
-            /// was read or served for all of them.
+            /// The selected subcolumns of the column hold the same number of rows: the granules
+            /// before this one were read or served for all of them.
             auto first_selected = std::find_if(subcolumns_order.begin(), subcolumns_order.end(), is_selected);
             if (first_selected == subcolumns_order.end())
                 continue;
@@ -279,7 +317,7 @@ try
 }
 catch (...)
 {
-    if (!isRetryableException(std::current_exception()) && !isQueryCancellation(std::current_exception()))
+    if (!isRetryableException(std::current_exception()))
         data_part_info_for_read->reportBroken();
     throw;
 }
@@ -304,7 +342,6 @@ void MergeTreeReaderCompactMultiBuffer::adjustLastRightMark(size_t current_mark)
     if (!marks_getter)
         marks_getter = marks_loader->loadMarks();
 
-    /// The stripe ends at the first granule whose first column is written after the second column of `current_mark`.
     const auto & next_mark_in_file = marks_getter->getMark(current_mark, has_substream_marks ? columns_substreams.getFirstSubstreamPosition(1) : 1);
     for (; current_mark < last_mark_to_read; ++current_mark)
     {

@@ -33,6 +33,8 @@ enum class CompactPartsReadMethod : uint8_t
     MultiBuffer,
 };
 
+struct SelectQueryInfo;
+
 struct MergeTreeReaderSettings
 {
     /// Common read settings.
@@ -190,7 +192,6 @@ struct MergeTreeWriterSettings
     bool rewrite_primary_key{};
     bool save_marks_in_cache{};
     bool save_primary_index_in_memory{};
-    /// Limits of a stripe of a Compact part, see `MergeTreeDataPartCompact.h`.
     size_t compact_parts_max_bytes_to_buffer{};
     size_t compact_parts_max_granules_to_buffer{};
     bool blocks_are_granules_size{};
@@ -212,7 +213,6 @@ struct MergeTreeWriterSettings
     MergeTreeMapBucketsStrategy map_buckets_strategy = MergeTreeMapBucketsStrategy::SQRT;
     double map_buckets_coefficient = 1.0;
     size_t map_buckets_min_avg_size = 0;
-
     /// When non-null, the writer borrows this `PackedFilesWriter` from an outer writer instead
     /// of creating its own. The borrower contributes its packed substreams to the shared
     /// archive but never writes `skp_idx.packed` to disk; that is the owner's responsibility

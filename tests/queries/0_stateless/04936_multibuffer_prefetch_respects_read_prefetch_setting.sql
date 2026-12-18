@@ -21,7 +21,7 @@ ORDER BY ()
 SETTINGS
     disk='s3_cache',
     min_bytes_for_wide_part = 10e9,
-    min_bytes_for_full_part_storage = 0,
+    min_bytes_for_full_part_storage = 1e9,
     serialization_info_version = 'basic',
     string_serialization_version = 'single_stream';
 
@@ -42,8 +42,7 @@ SELECT
     Settings['remote_filesystem_read_prefetch'],
     ProfileEvents['RemoteFSPrefetches']
 FROM system.query_log
-WHERE event_date >= yesterday() AND event_time >= now() - 600
-    AND current_database = currentDatabase() AND type != 'QueryStart' AND query_kind = 'Select'
+WHERE current_database = currentDatabase() AND type != 'QueryStart' AND query_kind = 'Select'
 ORDER BY event_time_microseconds;
 
 DROP TABLE data_remote;
@@ -64,7 +63,7 @@ ORDER BY ()
 SETTINGS
     disk='default',
     min_bytes_for_wide_part = 10e9,
-    min_bytes_for_full_part_storage = 0,
+    min_bytes_for_full_part_storage = 1e9,
     serialization_info_version = 'basic',
     string_serialization_version = 'single_stream';
 
@@ -73,15 +72,15 @@ SYSTEM STOP MERGES data_local;
 INSERT INTO data_local SELECT * FROM generateRandom() LIMIT 50;
 INSERT INTO data_local SELECT * FROM generateRandom() LIMIT 50;
 
-SELECT * FROM data_local FORMAT Null SETTINGS allow_prefetched_read_pool_for_local_filesystem = 1, local_filesystem_read_method = 'pread_threadpool', local_filesystem_read_prefetch = 0, enable_filesystem_read_prefetches_log = 1, log_comment = '05876_local_off';
-SELECT * FROM data_local FORMAT Null SETTINGS allow_prefetched_read_pool_for_local_filesystem = 1, local_filesystem_read_method = 'pread_threadpool', local_filesystem_read_prefetch = 1, enable_filesystem_read_prefetches_log = 1, log_comment = '05876_local_on';
+SELECT * FROM data_local FORMAT Null SETTINGS allow_prefetched_read_pool_for_local_filesystem = 1, local_filesystem_read_method = 'pread_threadpool', local_filesystem_read_prefetch = 0, enable_filesystem_read_prefetches_log = 1, log_comment = '04936_local_off';
+SELECT * FROM data_local FORMAT Null SETTINGS allow_prefetched_read_pool_for_local_filesystem = 1, local_filesystem_read_method = 'pread_threadpool', local_filesystem_read_prefetch = 1, enable_filesystem_read_prefetches_log = 1, log_comment = '04936_local_on';
 
 SYSTEM FLUSH LOGS filesystem_read_prefetches_log, query_log;
-SELECT '05876_local_off', count() > 0 FROM system.filesystem_read_prefetches_log
+SELECT '04936_local_off', count() > 0 FROM system.filesystem_read_prefetches_log
 WHERE query_id IN (SELECT query_id FROM system.query_log
-    WHERE event_date >= yesterday() AND current_database = currentDatabase() AND log_comment = '05876_local_off' AND type != 'QueryStart');
-SELECT '05876_local_on', count() > 0 FROM system.filesystem_read_prefetches_log
+    WHERE current_database = currentDatabase() AND log_comment = '04936_local_off' AND type != 'QueryStart');
+SELECT '04936_local_on', count() > 0 FROM system.filesystem_read_prefetches_log
 WHERE query_id IN (SELECT query_id FROM system.query_log
-    WHERE event_date >= yesterday() AND current_database = currentDatabase() AND log_comment = '05876_local_on' AND type != 'QueryStart');
+    WHERE current_database = currentDatabase() AND log_comment = '04936_local_on' AND type != 'QueryStart');
 
 DROP TABLE data_local;

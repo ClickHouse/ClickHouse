@@ -1,5 +1,6 @@
--- Tags: no-fasttest
+-- Tags: no-fasttest, no-distributed-cache
 -- - no-fasttest -- S3 is required
+-- - no-distributed-cache -- it applies its own limit to read buffer sizes
 
 -- A merge of wide Compact parts on object storage reads each column with its own buffer, sized by the column's data
 -- in a stripe. The null map and the values of a `Nullable` column share a compressed block, which must not stretch

@@ -226,22 +226,24 @@ MergeTreeSequentialSource::MergeTreeSequentialSource(
 
     auto compact_parts_read_method = CompactPartsReadMethod::MultiBuffer;
     bool adjust_read_buffer_size = true;
+    const size_t initial_local_buffer_size = read_settings.local_fs_settings.buffer_size;
 
-    /// A small Compact part read as a whole is read into one buffer of its size at once,
-    /// instead of a buffer per column with a read request per stripe.
     if (isCompactPart(data_part) && columns_to_read.size() >= data_part->getColumns().size())
     {
         size_t compressed_size = data_part->getTotalColumnsSize().data_compressed;
         size_t bytes_to_prefetch = (*storage.getSettings())[MergeTreeSetting::compact_parts_merge_max_bytes_to_prefetch_part];
 
-        /// A bigger part is also read with one buffer if it fits into the worst-case memory of the per-column buffers:
-        /// one request instead of one per column per stripe.
         if (bytes_to_prefetch)
             bytes_to_prefetch = std::max(bytes_to_prefetch, estimateCompactMultiBufferMemory(*data_part, read_settings));
 
         if (compressed_size <= bytes_to_prefetch)
         {
-            read_settings.remote_fs_settings.buffer_size = compressed_size;
+            /// Local disk reads ignore `remote_fs_settings`, so `SingleBuffer` previously kept the default buffer size.
+            /// Remote disk reads also use `local_fs_settings.buffer_size` on hits in the filesystem cache.
+            /// In both cases, a part-sized buffer avoids read amplification from buffer refills on column-to-column jumps and reduces the syscall count.
+            const size_t buffer_size = std::max<size_t>(1, compressed_size);
+            read_settings.local_fs_settings.buffer_size = buffer_size;
+            read_settings.remote_fs_settings.buffer_size = buffer_size;
             read_settings.remote_fs_settings.min_bytes_for_seek = compressed_size;
             read_settings.remote_fs_settings.large_buffer_size = compressed_size;
             compact_parts_read_method = CompactPartsReadMethod::SingleBuffer;
@@ -253,12 +255,21 @@ MergeTreeSequentialSource::MergeTreeSequentialSource(
     reader_settings.compact_parts_read_method = compact_parts_read_method;
     reader_settings.adjust_read_buffer_size = adjust_read_buffer_size;
 
+    /// Preserve the behavior of patch readers before `SingleBuffer` reads of a `Compact` base part updated `local_fs_settings.buffer_size`.
+    std::optional<MergeTreeReaderSettings> patch_reader_settings;
+    if (compact_parts_read_method == CompactPartsReadMethod::SingleBuffer && !read_task_info->patch_parts.empty())
+    {
+        patch_reader_settings = reader_settings;
+        patch_reader_settings->read_settings.local_fs_settings.buffer_size = initial_local_buffer_size;
+    }
+
     MergeTreeReadTask::Extras extras =
     {
         .mark_cache = mark_cache.get(),
         .patch_join_cache = patch_join_cache.get(),
         .reader_settings = reader_settings,
         .storage_snapshot = storage_snapshot,
+        .patch_reader_settings = std::move(patch_reader_settings),
     };
 
     readers = MergeTreeReadTask::createReaders(read_task_info, extras, mark_ranges, patch_ranges, read_request_map, patch_read_request_maps);

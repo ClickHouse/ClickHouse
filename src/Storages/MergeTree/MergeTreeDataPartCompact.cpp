@@ -99,7 +99,9 @@ MergeTreeReaderPtr createMergeTreeReaderCompact(
 {
     bool is_part_on_remote_disk = read_info->getDataPartStorage()->isStoredOnRemoteDisk();
 
-    /// With the `read` method every buffer opens its own file descriptor, so a local part is read with a single buffer.
+    /// Use single buffer if it was chosen explicitly or if we read from local fs with
+    /// read method 'read', because multibuffer reader will open one file descriptor
+    /// for each column in that case, which is inefficient in that case.
     bool use_single_buffer =
         reader_settings.compact_parts_read_method == CompactPartsReadMethod::SingleBuffer
         || (!is_part_on_remote_disk && reader_settings.read_settings.local_fs_settings.method == LocalFSReadMethod::read);
@@ -110,12 +112,12 @@ MergeTreeReaderPtr createMergeTreeReaderCompact(
             storage_snapshot, storage_settings, uncompressed_cache, columns_cache,
             mark_cache, deserialization_prefixes_cache, mark_ranges, reader_settings,
             avg_value_size_hints, profile_callback, CLOCK_MONOTONIC_COARSE);
-
-    return std::make_unique<MergeTreeReaderCompactMultiBuffer>(
-        read_info, columns_to_read, virtual_fields,
-        storage_snapshot, storage_settings, uncompressed_cache, columns_cache,
-        mark_cache, deserialization_prefixes_cache, mark_ranges, reader_settings,
-        avg_value_size_hints, profile_callback, CLOCK_MONOTONIC_COARSE);
+    else
+        return std::make_unique<MergeTreeReaderCompactMultiBuffer>(
+            read_info, columns_to_read, virtual_fields,
+            storage_snapshot, storage_settings, uncompressed_cache, columns_cache,
+            mark_cache, deserialization_prefixes_cache, mark_ranges, reader_settings,
+            avg_value_size_hints, profile_callback, CLOCK_MONOTONIC_COARSE);
 }
 
 MergeTreeDataPartWriterPtr createMergeTreeDataPartCompactWriter(
@@ -285,6 +287,7 @@ std::optional<time_t> MergeTreeDataPartCompact::getColumnModificationTime(const 
 {
     return getDataPartStorage().getFileLastModified(DATA_FILE_NAME_WITH_EXTENSION).epochTime();
 }
+
 
 void MergeTreeDataPartCompact::doCheckConsistency(bool require_part_metadata) const
 {

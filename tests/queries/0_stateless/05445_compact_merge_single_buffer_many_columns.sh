@@ -52,8 +52,7 @@ $CLICKHOUSE_CLIENT -q "
         countIf(part_type != 'Compact' OR NOT ProfileEvents['RemoteFSBuffers'] BETWEEN length(merged_from) AND 5 * length(merged_from)),
         countIf(peak_memory_usage > if(table = 't_dense', 128, 300) * 1048576 * 2 * length(merged_from) + 64 * 1048576)
     FROM system.part_log
-    WHERE event_date >= yesterday() AND event_time >= now() - 600
-        AND database = currentDatabase() AND table IN ('t_sparse', 't_dense') AND event_type = 'MergeParts'
+    WHERE database = currentDatabase() AND table IN ('t_sparse', 't_dense') AND event_type = 'MergeParts'
     GROUP BY table
     ORDER BY table;
 

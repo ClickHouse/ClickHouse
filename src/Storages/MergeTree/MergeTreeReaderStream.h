@@ -323,8 +323,8 @@ public:
     void seekToMark(size_t row_index) override { seekToMarkAndColumn(row_index, 0); }
 };
 
-/// Class for reading a range of adjacent positions from file that contains multiple columns
-/// (for reading all substreams of one column from compact parts with large stripes and marks for substreams).
+/// Class for reading range of columns from file that contains multiple columns
+/// (for reading from compact parts with large stripes and marks for substreams).
 class MergeTreeReaderStreamRangeOfMultipleColumns : public MergeTreeReaderStreamMultipleColumns
 {
 public:
@@ -340,11 +340,11 @@ public:
     std::optional<size_t> getLeftOffset(size_t mark) override { return getLeftOffsetOneColumn(mark, first_column_position); }
     std::pair<size_t, size_t> estimateMarkRangeBytes(const MarkRanges & mark_ranges) override;
     void seekToMark(size_t row_index) override { seekToMarkAndColumn(row_index, first_column_position); }
+    void adjustRange(size_t first_column_position_, size_t last_column_position_);
 
 private:
-    /// Both positions are included.
-    const size_t first_column_position;
-    const size_t last_column_position;
+    size_t first_column_position;
+    size_t last_column_position;
 };
 
 }

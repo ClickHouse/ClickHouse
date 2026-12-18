@@ -553,6 +553,14 @@ void MergeTreeReaderCompact::readPrefix(size_t column_idx, size_t from_mark, Mer
     }
     else
     {
+        if (column.isSubcolumn() && cached_subcolumn_prefixes.contains(column.name))
+        {
+            const auto & state = cached_subcolumn_prefixes[column.name];
+            ISerialization::DeserializeBinaryBulkStateCloneContext clone_context;
+            deserialize_binary_bulk_state_map[column.name] = state ? state->clone(clone_context) : nullptr;
+            return;
+        }
+
         const auto & serialization = serializations[column_idx];
         auto & state = deserialize_binary_bulk_state_map[column.name];
         readPrefix(column, serialization, state, buffer_getter, seek_to_substream_mark ? cache : nullptr, check_stream_exists_callback);

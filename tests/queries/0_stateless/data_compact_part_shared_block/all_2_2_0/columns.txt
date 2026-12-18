@@ -1,0 +1,6 @@
+columns format version: 1
+4 columns:
+`key` UInt64
+`n` Nullable(UInt64)
+`a` Array(UInt32)
+`u` UInt64

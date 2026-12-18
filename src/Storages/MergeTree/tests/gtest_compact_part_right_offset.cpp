@@ -16,13 +16,14 @@ using namespace DB;
 namespace
 {
 
-/// Writes one piece of data per granule and mark position into compressed blocks, like the Compact part writer,
+/// Writes one piece of data per granule and mark position into compressed blocks, like a Compact part writer,
 /// and remembers the marks and where each piece ends.
 class CompactFileSimulator
 {
 public:
-    /// `first_position_of_column` maps a position to the first position of its column.
-    CompactFileSimulator(size_t num_granules_, size_t num_positions_, size_t max_block_size_, std::vector<size_t> first_position_of_column_)
+    /// `first_position_of_column` maps a position to the first position of its column, by default its own.
+    CompactFileSimulator(
+        size_t num_granules_, size_t num_positions_, size_t max_block_size_, std::vector<size_t> first_position_of_column_ = {})
         : num_granules(num_granules_)
         , num_positions(num_positions_)
         , max_block_size(max_block_size_)
@@ -30,6 +31,11 @@ public:
     {
         marks.resize_fill((num_granules + 1) * num_positions);
         piece_ends.resize(num_granules * num_positions);
+        if (first_position_of_column.empty())
+        {
+            for (size_t position = 0; position < num_positions; ++position)
+                first_position_of_column.push_back(position);
+        }
     }
 
     void writePiece(size_t granule, size_t position, size_t size)
@@ -85,21 +91,32 @@ public:
         if (right_mark_non_included == 0)
             return marks[position].offset_in_compressed_file;
 
-        auto first_greater = [&](const MarkInCompressedFile & value)
+        size_t last_granule = right_mark_non_included - 1;
+        const auto value = marks[last_granule * num_positions + position];
+        size_t first_position = first_position_of_column[position];
+
+        /// When the run of the column's substreams in the granule starts before `value`, an equal mark outside
+        /// the run up to (`last_granule`, `position`) also counts.
+        bool equal_counts = first_position < position && marks[last_granule * num_positions + first_position] < value;
+
+        auto first_after = [&](const MarkInCompressedFile & bound, bool or_equal)
         {
             std::optional<MarkInCompressedFile> result;
-            for (const auto & mark : marks)
+            for (size_t i = 0; i < marks.size(); ++i)
             {
-                if (mark > value && (!result || mark < *result))
+                const auto & mark = marks[i];
+                bool in_run = i / num_positions == last_granule && i % num_positions >= first_position && i % num_positions <= position;
+                bool after = mark > bound || (or_equal && mark == bound && !in_run);
+                if (after && (!result || mark < *result))
                     result = mark;
             }
             return result;
         };
 
-        size_t last_granule = right_mark_non_included - 1;
-        auto next = first_greater(marks[last_granule * num_positions + position]);
+        auto next = first_after(value, equal_counts);
 
-        /// The cells that always follow (`last_granule`, `position`) in the file, whose marks count even when they are equal.
+        /// The cells that always follow (`last_granule`, `position`) in the file, whose marks count even when
+        /// they are equal.
         auto take = [&](size_t granule, size_t next_position)
         {
             const auto & mark = marks[granule * num_positions + next_position];
@@ -110,7 +127,7 @@ public:
         if (position + 1 < num_positions)
             take(last_granule, position + 1);
         if (last_granule + 1 < getMarksCount())
-            take(last_granule + 1, first_position_of_column[position]);
+            take(last_granule + 1, first_position);
 
         if (!next)
             return getFileSize();
@@ -118,7 +135,9 @@ public:
         if (next->offset_in_decompressed_block == 0)
             return next->offset_in_compressed_file;
 
-        auto after_block = first_greater({.offset_in_compressed_file = next->offset_in_compressed_file, .offset_in_decompressed_block = std::numeric_limits<size_t>::max()});
+        auto after_block = first_after(
+            {.offset_in_compressed_file = next->offset_in_compressed_file, .offset_in_decompressed_block = std::numeric_limits<size_t>::max()},
+            /*or_equal=*/ false);
         return after_block ? after_block->offset_in_compressed_file : getFileSize();
     }
 
@@ -126,7 +145,7 @@ private:
     const size_t num_granules;
     const size_t num_positions;
     const size_t max_block_size;
-    const std::vector<size_t> first_position_of_column;
+    std::vector<size_t> first_position_of_column;
 
     MarksInCompressedFile::PlainArray marks;
     std::vector<MarkInCompressedFile> piece_ends;
@@ -136,29 +155,37 @@ private:
     size_t block_size = 0;
 };
 
-/// Where the writer cuts compressed blocks, besides the maximum block size.
+enum class Layout
+{
+    /// Cloud writer: in each stripe, each column for all granules of the stripe.
+    Stripes,
+    /// Public writer: in each granule, all columns.
+    GranuleMajor,
+};
+
 enum class Cut
 {
-    /// A new block for each column in each granule (`compress_per_column_in_compact_parts = 1`).
+    /// A new block for each column in each granule.
     PerColumnInGranule,
     /// A new block for each substream too, as when the substreams of a column use different codecs.
     PerSubstreamInGranule,
-    /// A new block for each stripe (`compress_per_column_in_compact_parts = 0`).
-    PerStripe,
-    /// A new block for each column of a stripe. No writer does it, but the bound must still be safe.
-    PerColumnInStripe,
+    /// A new block for each granule in `GranuleMajor` (`compress_per_column_in_compact_parts = 0`),
+    /// for each column of a stripe in `Stripes`.
+    Coarse,
     /// Blocks are cut only when they reach the maximum size.
     BySizeOnly,
 };
 
 struct LayoutParams
 {
+    Layout layout;
     Cut cut;
-    /// In each stripe, each column for all granules of the stripe. With 1 all columns of a granule follow each other.
     size_t granules_in_stripe;
     size_t max_block_size;
-    /// The searches find the real next mark. Otherwise they may find a later one, which is still a safe bound.
-    bool exact;
+    /// Where the searches may find a later mark than the scan of all marks, which is still a safe bound: the number
+    /// of such right offsets and their total excess. Zero means the searches find the real next mark.
+    size_t max_looser_offsets;
+    size_t max_looser_bytes;
 };
 
 /// Substreams of one column share a block, like the null map and the values of a `Nullable` column.
@@ -198,7 +225,7 @@ CompactFileSimulator writeFile(const LayoutParams & params, std::mt19937 & rng)
     for (size_t column = 0; column < substreams_in_columns.size(); ++column)
         first_position_of_column.insert(first_position_of_column.end(), substreams_in_columns[column], first_positions[column]);
 
-    CompactFileSimulator file(num_granules, num_positions, params.max_block_size, std::move(first_position_of_column));
+    CompactFileSimulator file(num_granules, num_positions, params.max_block_size, first_position_of_column);
 
     auto write_column = [&](size_t granule, size_t column)
     {
@@ -213,18 +240,29 @@ CompactFileSimulator writeFile(const LayoutParams & params, std::mt19937 & rng)
             file.cutBlock();
     };
 
-    for (size_t stripe_begin = 0; stripe_begin < num_granules; stripe_begin += params.granules_in_stripe)
+    if (params.layout == Layout::Stripes)
     {
-        size_t stripe_end = std::min(num_granules, stripe_begin + params.granules_in_stripe);
-        for (size_t column = 0; column < substreams_in_columns.size(); ++column)
+        for (size_t stripe_begin = 0; stripe_begin < num_granules; stripe_begin += params.granules_in_stripe)
         {
-            for (size_t granule = stripe_begin; granule < stripe_end; ++granule)
+            size_t stripe_end = std::min(num_granules, stripe_begin + params.granules_in_stripe);
+            for (size_t column = 0; column < substreams_in_columns.size(); ++column)
+            {
+                for (size_t granule = stripe_begin; granule < stripe_end; ++granule)
+                    write_column(granule, column);
+                if (params.cut == Cut::Coarse)
+                    file.cutBlock();
+            }
+        }
+    }
+    else
+    {
+        for (size_t granule = 0; granule < num_granules; ++granule)
+        {
+            for (size_t column = 0; column < substreams_in_columns.size(); ++column)
                 write_column(granule, column);
-            if (params.cut == Cut::PerColumnInStripe)
+            if (params.cut == Cut::Coarse)
                 file.cutBlock();
         }
-        if (params.cut == Cut::PerStripe)
-            file.cutBlock();
     }
 
     file.finish();
@@ -235,33 +273,39 @@ CompactFileSimulator writeFile(const LayoutParams & params, std::mt19937 & rng)
 
 TEST(CompactPartRightOffset, MatchesScanOfAllMarks)
 {
-    /// For stripes with blocks that hold several granules of a column only the bound's safety is checked.
+    /// No writer makes stripes with blocks holding several granules of a column, and only for them the searches
+    /// can miss the real next mark. Their budgets are what the searches give for these seeds, so that a change
+    /// making the bound looser fails the test.
     const std::vector<LayoutParams> layouts = {
-        {Cut::PerColumnInGranule, 1, 1 << 20, true},
-        {Cut::PerColumnInGranule, 1, 4096, true},
-        {Cut::PerColumnInGranule, 3, 1 << 20, true},
-        {Cut::PerColumnInGranule, 4, 4096, true},
-        {Cut::PerSubstreamInGranule, 1, 1 << 20, true},
-        {Cut::PerSubstreamInGranule, 1, 4096, true},
-        {Cut::PerSubstreamInGranule, 4, 1 << 20, false},
-        {Cut::PerSubstreamInGranule, 4, 4096, false},
-        {Cut::PerStripe, 1, 1 << 20, true},
-        {Cut::PerStripe, 1, 4096, true},
-        {Cut::PerStripe, 4, 1 << 20, false},
-        {Cut::PerStripe, 4, 4096, false},
-        {Cut::PerColumnInStripe, 4, 1 << 20, false},
-        {Cut::BySizeOnly, 1, 4096, true},
-        {Cut::BySizeOnly, 4, 4096, false},
+        {Layout::Stripes, Cut::PerColumnInGranule, 1, 1 << 20, 0, 0},
+        {Layout::Stripes, Cut::PerColumnInGranule, 3, 1 << 20, 0, 0},
+        {Layout::Stripes, Cut::PerColumnInGranule, 4, 4096, 0, 0},
+        {Layout::Stripes, Cut::PerSubstreamInGranule, 1, 1 << 20, 0, 0},
+        {Layout::Stripes, Cut::PerSubstreamInGranule, 4, 1 << 20, 0, 0},
+        {Layout::Stripes, Cut::PerSubstreamInGranule, 4, 4096, 0, 0},
+        {Layout::Stripes, Cut::Coarse, 4, 1 << 20, 9, 1092904},
+        {Layout::Stripes, Cut::BySizeOnly, 4, 4096, 56, 196935},
+        {Layout::GranuleMajor, Cut::PerColumnInGranule, 1, 1 << 20, 0, 0},
+        {Layout::GranuleMajor, Cut::PerColumnInGranule, 1, 4096, 0, 0},
+        {Layout::GranuleMajor, Cut::PerSubstreamInGranule, 1, 1 << 20, 0, 0},
+        {Layout::GranuleMajor, Cut::PerSubstreamInGranule, 1, 4096, 0, 0},
+        {Layout::GranuleMajor, Cut::Coarse, 1, 1 << 20, 0, 0},
+        {Layout::GranuleMajor, Cut::Coarse, 1, 4096, 0, 0},
+        {Layout::GranuleMajor, Cut::BySizeOnly, 1, 4096, 0, 0},
     };
 
     for (size_t layout_index = 0; layout_index < layouts.size(); ++layout_index)
     {
+        const auto & layout = layouts[layout_index];
+        size_t looser_offsets = 0;
+        size_t looser_bytes = 0;
+
         for (size_t seed = 0; seed < 20; ++seed)
         {
             SCOPED_TRACE(fmt::format("layout {}, seed {}", layout_index, seed));
             std::mt19937 rng(static_cast<unsigned>(seed)); /// NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp) reproducible failures
 
-            auto file = writeFile(layouts[layout_index], rng);
+            auto file = writeFile(layout, rng);
             auto marks = file.getMarksGetter();
 
             for (size_t right_mark = 0; right_mark <= file.getMarksCount(); ++right_mark)
@@ -274,15 +318,25 @@ TEST(CompactPartRightOffset, MatchesScanOfAllMarks)
                         marks, file.getMarksCount(), file.getFileSize(), right_mark, position, file.getFirstPositionOfColumn(position));
 
                     size_t by_all_marks = file.getRightOffsetByAllMarks(right_mark, position);
-                    if (layouts[layout_index].exact)
+                    if (layout.max_looser_offsets == 0)
                         EXPECT_EQ(offset, by_all_marks);
-                    else
-                        EXPECT_GE(offset, by_all_marks);
+
+                    EXPECT_GE(offset, by_all_marks);
+                    if (offset > by_all_marks)
+                    {
+                        ++looser_offsets;
+                        looser_bytes += offset - by_all_marks;
+                    }
+
                     if (right_mark > 0 && right_mark <= num_granules)
                         EXPECT_GE(offset, file.getNeededEnd(right_mark - 1, position));
                 }
             }
         }
+
+        SCOPED_TRACE(fmt::format("layout {}", layout_index));
+        EXPECT_LE(looser_offsets, layout.max_looser_offsets);
+        EXPECT_LE(looser_bytes, layout.max_looser_bytes);
     }
 }
 
@@ -306,9 +360,9 @@ TEST(CompactPartRightOffset, ColumnsShareBlockOfGranule)
     }
 }
 
-/// A stripe of two granules of `a Array(UInt64) CODEC(...)`, whose sizes and elements are in separate blocks,
-/// and then a 4 MiB String column. The elements of both granules are empty, so their marks equal the mark of
-/// the data that follows them.
+/// A stripe of two granules of `a Array(UInt64) CODEC(Delta, ZSTD)`, whose sizes and elements are in separate blocks
+/// (structural substreams get only the generic codecs), and then a 4 MiB String column. The elements of both granules
+/// are empty, so their marks equal the mark of the data that follows them.
 TEST(CompactPartRightOffset, EmptyLastSubstreamOfColumn)
 {
     const std::vector<std::vector<MarkInCompressedFile>> rows = {
@@ -328,9 +382,9 @@ TEST(CompactPartRightOffset, EmptyLastSubstreamOfColumn)
 
     /// Inside the stripe the next granule of the column gives the exact end of the empty elements.
     EXPECT_EQ(right_offset(1, 1, 0), 100);
-    /// At the end of the stripe the next data is the String column at the start of the stripe, which the marks
-    /// cannot tell from data written before the column. The bound stays safe but reads the String column too.
-    EXPECT_GE(right_offset(2, 1, 0), 200);
+    /// At the end of the stripe the next data is the String column at the start of the stripe. The sizes of the
+    /// granule are before the elements, so the String column's equal mark is after them in the file.
+    EXPECT_EQ(right_offset(2, 1, 0), 200);
 
     /// The sizes are never empty, so their bound is the start of the elements.
     EXPECT_EQ(right_offset(1, 0, 0), 100);

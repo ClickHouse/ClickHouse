@@ -53,9 +53,6 @@ namespace DB
   * | c3     | 3        | 3      |
   * |--------+----------+--------|
   *
-  * With 'compress_per_column_in_compact_parts' every column in every granule starts a new compressed block,
-  * otherwise the columns of a stripe share compressed blocks, which are cut only at the end of the stripe.
-  *
   * data.mrk3 file is not split to stripes
   * and is written as there is always one granule in stripe:
   *
@@ -65,6 +62,7 @@ namespace DB
   */
 class MergeTreeDataPartCompact : public IMergeTreeDataPart
 {
+
 public:
     static constexpr auto DATA_FILE_NAME = "data";
     static constexpr auto DATA_FILE_NAME_WITH_EXTENSION = "data.bin";

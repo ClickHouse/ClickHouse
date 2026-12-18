@@ -43,9 +43,9 @@ namespace Setting
     extern const SettingsUInt64 merge_tree_coarse_index_granularity;
     extern const SettingsUInt64 merge_tree_generic_exclusion_search_max_steps;
     extern const SettingsUInt64 predicate_statistics_sample_rate;
-    extern const SettingsUInt64 merge_tree_compact_parts_min_granules_to_multibuffer_read;
     extern const SettingsBool use_page_cache_lookahead_for_text_index;
     extern const SettingsShortCircuitFunctionEvaluation short_circuit_function_evaluation;
+    extern const SettingsUInt64 merge_tree_compact_parts_min_granules_to_multibuffer_read;
 }
 
 namespace MergeTreeSetting
@@ -76,9 +76,9 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsBool compress_per_column_in_compact_parts;
     extern const MergeTreeSettingsBool compress_per_substream_in_compact_parts;
     extern const MergeTreeSettingsBool enable_adaptive_codec_selection;
+    extern const MergeTreeSettingsNonZeroUInt64 adaptive_codec_selection_period;
     extern const MergeTreeSettingsUInt64 compact_parts_max_bytes_to_buffer;
     extern const MergeTreeSettingsNonZeroUInt64 compact_parts_max_granules_to_buffer;
-    extern const MergeTreeSettingsNonZeroUInt64 adaptive_codec_selection_period;
 }
 
 namespace ErrorCodes
@@ -199,7 +199,6 @@ MergeTreeReaderSettings MergeTreeReaderSettings::createForQuery(const ContextPtr
     auto result = createFromContext(context);
     const auto & settings = context->getSettingsRef();
     result.read_in_order = query_info.input_order_info != nullptr;
-    /// A buffer per column pays off only when a stripe holds enough granules of the column, see `MergeTreeDataPartCompact.h`.
     result.compact_parts_read_method = storage_settings[MergeTreeSetting::compact_parts_max_granules_to_buffer] >= settings[Setting::merge_tree_compact_parts_min_granules_to_multibuffer_read]
         ? CompactPartsReadMethod::MultiBuffer
         : CompactPartsReadMethod::SingleBuffer;

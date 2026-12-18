@@ -1,6 +1,5 @@
 #pragma once
 
-#include <list>
 #include <map>
 
 #include <Storages/MergeTree/MergeTreeDataPartWriterOnDisk.h>
@@ -51,10 +50,10 @@ private:
     using BlockAndGranules = std::pair<Block, Granules>;
     using BlocksAndGranules = std::vector<BlockAndGranules>;
 
-    /// Write blocks of rows into .bin file in stripes and marks in .mrk files
+    /// Write blocks of rows into .bin file and marks in .mrk files
     void writeDataBlock(const BlocksAndGranules & blocks_and_granules);
 
-    /// Write blocks of rows into .bin file and marks in .mrk files, primary index in .idx file
+    /// Write block of rows into .bin file and marks in .mrk files, primary index in .idx file
     /// and skip indices in their corresponding files.
     void writeDataBlockPrimaryIndexAndSkipIndices(const BlocksAndGranules & blocks_and_granules);
 
@@ -66,39 +65,31 @@ private:
 
     Block header;
 
-    /// Accumulates the columns to write with the granules they form,
-    /// so that the data is written by whole granules and whole stripes.
+    /// A buffer that accumualtes columns needed
+    /// to write and the corresponding to them granules.
+    /// Allows to flush data by complete granules.
     class ColumnsBuffer
     {
     public:
-        using ColumnsAndGranules = std::vector<std::pair<Columns, Granules>>;
-
-        /// `granules` are the complete granules of `columns`, the rows after them form the incomplete granule.
         void add(Columns && columns, Granules && granules);
-        /// Releases the first `num_granules` complete granules, grouped by the columns they belong to.
-        ColumnsAndGranules flush(size_t num_granules);
-        /// Releases all complete granules and the incomplete one, if any.
-        ColumnsAndGranules flushAll();
+        std::vector<std::pair<Columns, Granules>> flush(size_t num_granules);
+        std::vector<std::pair<Columns, Granules>> flushAll();
 
         [[nodiscard]] size_t getNumBytes() const;
         [[nodiscard]] size_t getNumCompleteGranules() const { return complete_granules.size(); }
         [[nodiscard]] size_t getNumRowsInLastIncompleteGranule() const;
-        [[nodiscard]] bool empty() const { return complete_granules.empty() && getNumRowsInLastIncompleteGranule() == 0; }
+
+        [[nodiscard]] size_t getNumRows() const;
+        [[nodiscard]] bool empty() const { return getNumRows() == 0; }
 
     private:
-        /// Columns of the added blocks that hold complete granules.
         std::list<Columns> complete_granules_columns;
-        /// Rows of the last granule that is not complete yet.
         MutableColumns incomplete_granule_columns;
-        /// Complete granules with the columns they refer to.
         std::vector<std::pair<Granule, std::list<Columns>::iterator>> complete_granules;
         ssize_t last_complete_granule_mark_number = -1;
     };
 
     ColumnsBuffer columns_buffer;
-
-    /// Blocks with the header of the part from the columns released by `columns_buffer`.
-    [[nodiscard]] BlocksAndGranules makeBlocksAndGranules(ColumnsBuffer::ColumnsAndGranules && columns_and_granules) const;
 
     /// hashing_buf -> compressed_buf -> plain_hashing -> plain_file
     std::unique_ptr<WriteBufferFromFileBase> plain_file;

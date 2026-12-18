@@ -23,10 +23,13 @@ public:
         addStreams();
     }
 
-    /// Prefetch begin of mark_ranges.
+    /// Prefetch begin begin of mark_ranges.
     void prefetchBeginOfRange(Priority priority) override;
 
     void updateReadRequestMap(MarkRangesPtr request_map) override;
+
+    void registerReadRanges() override;
+    void setReadRangesRegistry(ReadRangesRegistryPtr registry) override;
 
     /// Returns the number of rows has been read or zero if there is no columns to read.
     /// If continue_reading is true, continue reading from last state, otherwise seek to from_mark
@@ -47,8 +50,8 @@ private:
     MergeTreeReaderStream & getStream(const NameAndTypePair & column) override;
 
     /// Read the granule `mark` of the columns `columns_mask` selects, see `MergeTreeReaderCompact::readGranules`.
-    /// The columns cache serves some granules of some columns, so the other streams are not where the previous
-    /// granule left them, and every selected stream is sought to the mark.
+    /// It is called by the columns cache, which serves some granules of some columns from the cache: the streams
+    /// of the other columns are not where the previous granule left them, so every stream is sought to the mark.
     void readGranule(size_t mark, size_t rows_to_read, MutableColumns & res_columns, const std::vector<bool> * columns_mask) override;
 
     /// Read the granule `mark`. The streams continue from where the previous granule left them, unless
@@ -58,6 +61,15 @@ private:
     const bool use_prefetch;
     FileStreams streams;
     FileStreams subcolumns_streams;
+
+    /// The ranges in the file of the compressed blocks read by each stream since the last `registerReadRanges`, see
+    /// `CompressedReadBufferBase::setRangesReadSink`. Only after `setReadRangesRegistry`. The buffer of each stream
+    /// appends to the ranges of its own stream. All the streams read the same file, so all of them have its key, and the
+    /// registry counts a compressed block loaded by several streams once. All the streams are created in the constructor,
+    /// so the map does not change while they read.
+    std::unordered_map<const MergeTreeReaderStream *, ReadRangesRegistry::FileRanges> ranges_read;
+    /// The elements of `ranges_read`, whose addresses don't change, in a vector to be registered as is.
+    std::vector<ReadRangesRegistry::FileRanges *> ranges_read_list;
 
     /// For asynchronous reading from remote fs.
     /// Last right mark of stripe that we are

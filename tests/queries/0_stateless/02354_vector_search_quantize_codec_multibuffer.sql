@@ -8,6 +8,7 @@
 -- The failure needs a compact part, the multi-buffer reader, more than one granule read per stripe, and a full-column
 -- (not subcolumn) read: `optimize_functions_to_subcolumns` must stay off so `vec` is not rewritten to `vec.size0`, and
 -- the blocks must be small enough that a second reader call happens inside one stripe.
+-- Closes https://github.com/ClickHouse/clickhouse-private/issues/67517
 
 SET enable_quantized_codec = 1;
 SET optimize_functions_to_subcolumns = 0;
@@ -27,7 +28,6 @@ SETTINGS min_bytes_for_wide_part = 1000000000, min_rows_for_wide_part = 10000000
          write_marks_for_substreams_in_compact_parts = 1,
          compact_parts_merge_max_bytes_to_prefetch_part = 0,
          compact_parts_max_granules_to_buffer = 128,
-         compact_parts_max_bytes_to_buffer = '128M',
          index_granularity = 128, index_granularity_bytes = 10485760;
 
 INSERT INTO quantize_multibuffer SELECT number, arrayMap(i -> toFloat32(number + i), range(64)) FROM numbers(20000);
@@ -49,7 +49,6 @@ SETTINGS min_bytes_for_wide_part = 1000000000, min_rows_for_wide_part = 10000000
          write_marks_for_substreams_in_compact_parts = 0,
          compact_parts_merge_max_bytes_to_prefetch_part = 0,
          compact_parts_max_granules_to_buffer = 128,
-         compact_parts_max_bytes_to_buffer = '128M',
          index_granularity = 128, index_granularity_bytes = 10485760;
 
 INSERT INTO quantize_multibuffer_nomarks SELECT number, arrayMap(i -> toFloat32(number + i), range(64)) FROM numbers(20000);
@@ -69,7 +68,6 @@ ENGINE = MergeTree ORDER BY id
 SETTINGS min_bytes_for_wide_part = 1000000000, min_rows_for_wide_part = 1000000000,
          compact_parts_merge_max_bytes_to_prefetch_part = 0,
          compact_parts_max_granules_to_buffer = 128,
-         compact_parts_max_bytes_to_buffer = '128M',
          index_granularity = 128, index_granularity_bytes = 10485760,
          vertical_merge_algorithm_min_rows_to_activate = 1,
          vertical_merge_algorithm_min_columns_to_activate = 1;

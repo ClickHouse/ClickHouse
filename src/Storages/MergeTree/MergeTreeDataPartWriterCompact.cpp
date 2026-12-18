@@ -147,7 +147,7 @@ void MergeTreeDataPartWriterCompact::addStreams(const NameAndTypePair & name_and
 namespace
 {
 
-/// Get granules for block using index_granularity. The last granule may be incomplete.
+/// Get granules for block using index_granularity
 Granules getGranulesToWrite(const MergeTreeIndexGranularity & index_granularity, size_t block_rows, size_t current_mark)
 {
     size_t marks_count = index_granularity.getMarksCount();
@@ -163,6 +163,11 @@ Granules getGranulesToWrite(const MergeTreeIndexGranularity & index_granularity,
         size_t expected_rows_in_mark = index_granularity.getMarkRows(current_mark);
         size_t rows_left_in_block = block_rows - current_row;
 
+        /// We should always have equal amount of rows
+        /// (rows_left_in_block == expected_rows_in_mark) for block in compact parts.
+        /// The only exclusion is the last block, when we cannot accumulate more rows.
+        /// However, here we can add incomplete granule, which will be adjusted later.
+
         result.emplace_back(Granule{
             .start_row = current_row,
             .rows_to_write = std::min(rows_left_in_block, expected_rows_in_mark),
@@ -170,6 +175,7 @@ Granules getGranulesToWrite(const MergeTreeIndexGranularity & index_granularity,
             .mark_on_start = true,
             .is_complete = (rows_left_in_block >= expected_rows_in_mark)
         });
+
         current_row += result.back().rows_to_write;
         ++current_mark;
     }
@@ -286,8 +292,9 @@ void MergeTreeDataPartWriterCompact::write(const Block & block, const IColumnPer
     size_t num_rows_in_current_block = result_block.rows() + columns_buffer.getNumRowsInLastIncompleteGranule();
     auto granules_to_write = getGranulesToWrite(*index_granularity, num_rows_in_current_block, getCurrentMark());
 
-    /// Only complete granules are written. An incomplete last granule stays in the buffer
-    /// until the next block completes it or the part is finalized.
+    /// In compact parts we can write only complete granule.
+    /// If last granule is incomplete, we remove it and will
+    /// write at next flush.
     if (!granules_to_write.empty() && !granules_to_write.back().is_complete)
         granules_to_write.pop_back();
 
@@ -309,24 +316,22 @@ void MergeTreeDataPartWriterCompact::write(const Block & block, const IColumnPer
     }
 
     if (num_granules_to_flush)
-        writeDataBlockPrimaryIndexAndSkipIndices(makeBlocksAndGranules(columns_buffer.flush(num_granules_to_flush)));
-}
+    {
+        auto columns_and_granules_to_flush = columns_buffer.flush(num_granules_to_flush);
+        BlocksAndGranules blocks_and_granules_to_flush;
+        blocks_and_granules_to_flush.reserve(columns_and_granules_to_flush.size());
+        for (auto & [columns, granules_to_flush] : columns_and_granules_to_flush)
+            blocks_and_granules_to_flush.emplace_back(header.cloneWithColumns(columns), std::move(granules_to_flush));
 
-MergeTreeDataPartWriterCompact::BlocksAndGranules
-MergeTreeDataPartWriterCompact::makeBlocksAndGranules(ColumnsBuffer::ColumnsAndGranules && columns_and_granules) const
-{
-    BlocksAndGranules blocks_and_granules;
-    blocks_and_granules.reserve(columns_and_granules.size());
-    for (auto & [columns, granules] : columns_and_granules)
-        blocks_and_granules.emplace_back(header.cloneWithColumns(columns), std::move(granules));
-    return blocks_and_granules;
+        writeDataBlockPrimaryIndexAndSkipIndices(blocks_and_granules_to_flush);
+    }
 }
 
 void MergeTreeDataPartWriterCompact::writeDataBlockPrimaryIndexAndSkipIndices(const BlocksAndGranules & blocks_and_granules)
 {
     writeDataBlock(blocks_and_granules);
 
-    /// The blocks here are already fully permuted by `permuteBlockIfNeeded` in `write`,
+    /// `block` here is already fully permuted by `permuteBlockIfNeeded` in `write`,
     /// so we pass `permutation = nullptr` and no cache — only Wide writer benefits
     /// from the permuted columns cache (see comment in `MergeTreeDataPartWriterCompact::write`).
     if (settings.rewrite_primary_key)
@@ -358,14 +363,25 @@ void MergeTreeDataPartWriterCompact::writeDataBlock(const BlocksAndGranules & bl
         }
     }
 
-    /// The marks file is granule-major while the data of a stripe is column-major, so the marks
-    /// of the granules are collected while writing the stripes and are written after them.
-    size_t num_marks_per_granule = index_granularity_info.mark_type.with_substreams ? columns_substreams.getTotalSubstreams() : columns_list.size();
-    std::vector<std::vector<MarkInCompressedFile>> marks_to_write(granules.size(), std::vector<MarkInCompressedFile>(num_marks_per_granule));
+    WriteBuffer & marks_out = marks_source_hashing ? *marks_source_hashing : *marks_file_hashing;
 
-    for (size_t stripe_begin = 0; stripe_begin < granules.size(); stripe_begin += settings.compact_parts_max_granules_to_buffer)
+    std::vector<std::vector<MarkInCompressedFile>> marks_to_write;
+    std::vector<size_t> rows_in_granules;
+
+    marks_to_write.resize(granules.size());
+    rows_in_granules.resize(granules.size());
+
+    for (size_t granules_start = 0; granules_start < granules.size(); granules_start += settings.compact_parts_max_granules_to_buffer)
     {
-        size_t stripe_end = std::min(granules.size(), stripe_begin + settings.compact_parts_max_granules_to_buffer);
+        CurrentThread::checkIfNotCancelled();
+
+        size_t granules_end = std::min(granules.size(), granules_start + settings.compact_parts_max_granules_to_buffer);
+
+        for (size_t granule_idx = granules_start; granule_idx < granules_end; ++granule_idx)
+        {
+            marks_to_write[granule_idx].resize(index_granularity_info.mark_type.with_substreams ? columns_substreams.getTotalSubstreams() : columns_list.size());
+            rows_in_granules[granule_idx] = granules[granule_idx].rows_to_write;
+        }
 
         /// Tricky part, because we share compressed streams between different columns substreams.
         /// Compressed streams write data to the single file, but with different compression codecs.
@@ -376,10 +392,8 @@ void MergeTreeDataPartWriterCompact::writeDataBlock(const BlocksAndGranules & bl
         for (size_t column_idx = 0; column_idx < columns_list.size(); ++column_idx, ++name_and_type)
         {
             const UInt64 min_compress_block_size = getEffectiveMinCompressBlockSize(*name_and_type);
-            for (size_t granule_idx = stripe_begin; granule_idx < stripe_end; ++granule_idx)
+            for (size_t granule_idx = granules_start; granule_idx < granules_end; ++granule_idx)
             {
-                CurrentThread::checkIfNotCancelled();
-
                 bool is_first_substream = true;
                 auto stream_getter = [&, this](const ISerialization::SubstreamPath & substream_path) -> WriteBuffer *
                 {
@@ -391,19 +405,24 @@ void MergeTreeDataPartWriterCompact::writeDataBlock(const BlocksAndGranules & bl
 
                     auto & result_stream = stream_it->second;
 
-                    /// Codecs that need the vector dimension upfront (e.g. SZ3) take it from the whole column once per flush,
-                    /// before the first granule of the column is compressed: `setAndCheckVectorDimension` accumulates it
-                    /// monotonically, and rescanning the column on every granule would cost O(rows * granules).
+                    /// Some vector codecs (e.g., SZ3) used for compressing arrays like Array<Float>
+                    /// require specifying the array dimensions before compression starts.
+                    /// For 1D arrays, it's simply the length. The dimension is a property of the whole column
+                    /// and `setAndCheckVectorDimension` accumulates it monotonically, so it only needs to be
+                    /// computed once per flush: rescanning the full columns on every granule would make SZ3
+                    /// writes O(rows * granules) in the insert/merge hot path. Do it while writing the first
+                    /// granule of each column, before any of the buffered blocks' data is compressed.
                     if (granule_idx == 0)
                     {
                         auto compression_codec = result_stream->compressed_buf.getCodec();
-                        for (const auto & [block, _] : blocks_and_granules)
-                            setVectorDimensionsIfNeeded(compression_codec, block.getColumnOrSubcolumnByName(name_and_type->name).column.get());
+                        for (const auto & block_and_granules : blocks_and_granules)
+                            setVectorDimensionsIfNeeded(compression_codec, block_and_granules.first.getColumnOrSubcolumnByName(name_and_type->name).column.get());
                     }
 
+                    /// Write one compressed block per column in granule for more optimal reading.
                     if (prev_stream && prev_stream != result_stream)
                     {
-                        /// Every stream but the current one is flushed, so its offset should be 0.
+                        /// Offset should be 0, because compressed block is written for every granule.
                         chassert(result_stream->hashing_buf.offset() == 0);
                         prev_stream->hashing_buf.next();
                     }
@@ -423,7 +442,9 @@ void MergeTreeDataPartWriterCompact::writeDataBlock(const BlocksAndGranules & bl
                     if (is_first_substream || index_granularity_info.mark_type.with_substreams)
                     {
                         size_t mark_position = index_granularity_info.mark_type.with_substreams ? columns_substreams.getSubstreamPosition(column_idx, stream_name) : column_idx;
-                        marks_to_write[granule_idx][mark_position] = MarkInCompressedFile{plain_hashing.count(), result_stream->hashing_buf.offset()};
+                        auto & current_mark = marks_to_write[granule_idx][mark_position];
+                        current_mark.offset_in_compressed_file = plain_hashing.count();
+                        current_mark.offset_in_decompressed_block = result_stream->hashing_buf.offset();
                         is_first_substream = false;
                     }
 
@@ -438,19 +459,15 @@ void MergeTreeDataPartWriterCompact::writeDataBlock(const BlocksAndGranules & bl
                     return {plain_hashing.count(), compressed_streams[stream_name]->hashing_buf.offset()};
                 };
 
-                const auto & block = blocks_and_granules[block_indexes[granule_idx]].first;
-                const auto & granule = granules[granule_idx];
-
                 auto serialize_settings = getSerializationSettings();
                 serialize_settings.min_compress_block_size = min_compress_block_size;
                 writeColumnSingleGranule(
-                    block.getByName(name_and_type->name), block_sample.getByName(name_and_type->name),
+                    blocks_and_granules[block_indexes[granule_idx]].first.getByName(name_and_type->name),
+                    block_sample.getByName(name_and_type->name),
                     getSerialization(name_and_type->name),
-                    stream_getter, stream_mark_getter, granule.start_row, granule.rows_to_write,
-                    /*is_first_granule=*/ !data_written && granule_idx == 0, std::move(serialize_settings));
+                    stream_getter, stream_mark_getter, granules[granule_idx].start_row, granules[granule_idx].rows_to_write, !data_written && granule_idx == 0, std::move(serialize_settings));
 
-                /// Write one compressed block per column in granule for more optimal reading.
-                /// Every type has at least one substream, so the stream of the column is set here.
+                /// Each type always have at least one substream
                 if (settings.compress_per_column_in_compact_parts)
                 {
                     prev_stream->hashing_buf.next();
@@ -464,11 +481,9 @@ void MergeTreeDataPartWriterCompact::writeDataBlock(const BlocksAndGranules & bl
             prev_stream->hashing_buf.next();
     }
 
-    WriteBuffer & marks_out = marks_source_hashing ? *marks_source_hashing : *marks_file_hashing;
-
-    for (size_t granule_idx = 0; granule_idx < granules.size(); ++granule_idx)
+    for (size_t i = 0; i < granules.size(); ++i)
     {
-        for (const auto & mark : marks_to_write[granule_idx])
+        for (const auto & mark : marks_to_write[i])
         {
             writeBinaryLittleEndian(mark.offset_in_compressed_file, marks_out);
             writeBinaryLittleEndian(mark.offset_in_decompressed_block, marks_out);
@@ -477,7 +492,7 @@ void MergeTreeDataPartWriterCompact::writeDataBlock(const BlocksAndGranules & bl
                 cached_marks.begin()->second->push_back(mark);
         }
 
-        writeBinaryLittleEndian(granules[granule_idx].rows_to_write, marks_out);
+        writeBinaryLittleEndian(rows_in_granules[i], marks_out);
     }
 
     data_written = true;
@@ -491,19 +506,23 @@ void MergeTreeDataPartWriterCompact::finalizeIndexGranularity()
 
     if (!columns_buffer.empty())
     {
-        auto blocks_and_granules_to_flush = makeBlocksAndGranules(columns_buffer.flushAll());
-        const auto & last_granule = blocks_and_granules_to_flush.back().second.back();
-        if (!last_granule.is_complete)
+        auto columns_and_granules_to_flush = columns_buffer.flushAll();
+        BlocksAndGranules blocks_and_granules_to_flush;
+        blocks_and_granules_to_flush.reserve(columns_and_granules_to_flush.size());
+        for (auto & [columns, granules_to_flush] : columns_and_granules_to_flush)
+            blocks_and_granules_to_flush.emplace_back(header.cloneWithColumns(columns), std::move(granules_to_flush));
+
+        if (!blocks_and_granules_to_flush.back().second.back().is_complete)
         {
             /// Correct last mark as it should contain exact amount of rows.
-            index_granularity->adjustLastMark(last_granule.rows_to_write);
+            index_granularity->adjustLastMark(blocks_and_granules_to_flush.back().second.back().rows_to_write);
         }
 
         writeDataBlockPrimaryIndexAndSkipIndices(blocks_and_granules_to_flush);
     }
 
 #ifndef NDEBUG
-    /// Offsets should be 0, because compressed blocks are cut at the end of every stripe.
+    /// Offsets should be 0, because compressed block is written for every granule.
     for (const auto & [_, stream] : streams_by_codec)
         chassert(stream->hashing_buf.offset() == 0);
 #endif
@@ -587,7 +606,7 @@ void MergeTreeDataPartWriterCompact::fillIndexGranularity(size_t index_granulari
 void MergeTreeDataPartWriterCompact::addToChecksums(MergeTreeDataPartChecksums & checksums)
 {
     String data_file_name = MergeTreeDataPartCompact::DATA_FILE_NAME_WITH_EXTENSION;
-    String marks_file_name = MergeTreeDataPartCompact::DATA_FILE_NAME +  marks_file_extension;
+    String marks_file_name = MergeTreeDataPartCompact::DATA_FILE_NAME + marks_file_extension;
 
     size_t uncompressed_size = 0;
     CityHash_v1_0_2::uint128 uncompressed_hash{0, 0};
@@ -676,8 +695,10 @@ void MergeTreeDataPartWriterCompact::ColumnsBuffer::add(Columns && columns, Gran
     }
     else
     {
-        /// The rows of the incomplete granule stay at the end of these columns too: cutting them
-        /// would copy the data, and the granules bound the rows to write anyway.
+        /// Some rows at the end of columns could have been inserted into incomplete_granule_columns.
+        /// But let's not remove them from new_complete_granules_columns to avoid mutating columns as it
+        /// could lead to extra copy of the data.
+        /// Granules contain information about corresponding rows range, so these rows will be unused.
         new_complete_granules_columns = std::move(columns);
     }
 
@@ -693,7 +714,7 @@ void MergeTreeDataPartWriterCompact::ColumnsBuffer::add(Columns && columns, Gran
         last_complete_granule_mark_number = complete_granules.back().first.mark_number;
 }
 
-MergeTreeDataPartWriterCompact::ColumnsBuffer::ColumnsAndGranules
+std::vector<std::pair<Columns, Granules>>
 MergeTreeDataPartWriterCompact::ColumnsBuffer::flush(size_t num_granules)
 {
     if (num_granules > complete_granules.size())
@@ -701,7 +722,7 @@ MergeTreeDataPartWriterCompact::ColumnsBuffer::flush(size_t num_granules)
             "Requested to flush {} granules, have only {} granules",
             num_granules, complete_granules.size());
 
-    ColumnsAndGranules result;
+    std::vector<std::pair<Columns, Granules>> result;
     auto prev_columns_it = complete_granules_columns.end();
     for (size_t i = 0; i != num_granules; ++i)
     {
@@ -724,10 +745,10 @@ MergeTreeDataPartWriterCompact::ColumnsBuffer::flush(size_t num_granules)
     return result;
 }
 
-MergeTreeDataPartWriterCompact::ColumnsBuffer::ColumnsAndGranules
+std::vector<std::pair<Columns, Granules>>
 MergeTreeDataPartWriterCompact::ColumnsBuffer::flushAll()
 {
-    ColumnsAndGranules result = flush(complete_granules.size());
+    std::vector<std::pair<Columns, Granules>> result = flush(complete_granules.size());
 
     auto num_rows_in_incomplete_granule = getNumRowsInLastIncompleteGranule();
     if (num_rows_in_incomplete_granule != 0)
@@ -763,6 +784,16 @@ size_t MergeTreeDataPartWriterCompact::ColumnsBuffer::getNumBytes() const
         num_bytes += column->byteSize();
 
     return num_bytes;
+}
+
+size_t MergeTreeDataPartWriterCompact::ColumnsBuffer::getNumRows() const
+{
+    size_t rows = 0;
+    for (const auto & columns : complete_granules_columns)
+        rows += columns.at(0)->size();
+
+    rows += incomplete_granule_columns.empty() ? 0 : incomplete_granule_columns.at(0)->size();
+    return rows;
 }
 
 size_t MergeTreeDataPartWriterCompact::ColumnsBuffer::getNumRowsInLastIncompleteGranule() const

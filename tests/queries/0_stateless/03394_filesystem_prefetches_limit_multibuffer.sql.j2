@@ -3,8 +3,6 @@
 -- - no-random-settings -- more deterministic prefetch
 -- - no-parallel-replicas -- other replicas may do prefetch
 
--- `filesystem_prefetches_limit` with Compact parts read with a buffer per column, which prefetches each column.
-SET merge_tree_compact_parts_min_granules_to_multibuffer_read = 1;
 SET use_columns_cache = 0;
 
 {% for min_bytes_for_wide_part in [0, 10e9] %}
@@ -29,7 +27,7 @@ ORDER BY ()
 SETTINGS
     disk='s3_cache',
     min_bytes_for_wide_part = {{ min_bytes_for_wide_part }},
-    min_bytes_for_full_part_storage = 0,
+    min_bytes_for_full_part_storage=1e9,
     serialization_info_version = 'basic',
     string_serialization_version = 'single_stream';
 
@@ -44,5 +42,5 @@ SELECT * FROM {{ table }} FORMAT Null SETTINGS allow_prefetched_read_pool_for_re
 
 SYSTEM FLUSH LOGS query_log;
 SELECT normalizeQuery(query), Settings['allow_prefetched_read_pool_for_remote_filesystem'], Settings['filesystem_prefetches_limit'], ProfileEvents['RemoteFSPrefetches'] FROM system.query_log
-WHERE event_date >= yesterday() AND event_time >= now() - 600 AND current_database = currentDatabase() AND type != 'QueryStart' AND query_kind = 'Select'
+WHERE current_database = currentDatabase() AND type != 'QueryStart' AND query_kind = 'Select'
 ORDER BY event_time_microseconds;
