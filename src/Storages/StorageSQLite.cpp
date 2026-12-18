@@ -318,8 +318,8 @@ void StorageSQLite::updateExternalDynamicMetadataIfExists(ContextPtr query_conte
 VirtualColumnsDescription StorageSQLite::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
@@ -463,6 +463,8 @@ Pipe StorageSQLite::read(
             local_only_columns,
             /* require_dialect_neutral_literals = */ false,
             /* allow_limit_push_down = */ true,
+            /* limit_for_caller = */ nullptr,
+            /* literal_converter = */ {},
             /// A `String` column is pushdown-eligible only with the byte-wise BINARY collation (see
             /// `isPushdownSafeColumn`), so a filter over it selects the same rows on both sides.
             /* string_comparisons_are_byte_wise = */ true);
@@ -751,7 +753,7 @@ void registerStorageSQLite(StorageFactory & factory)
         /// `user_files` after the rejected DDL. A query-backed source must not create it even with an explicit
         /// column list: it is read-only, so the fabricated empty database could never be written through, and
         /// the first read would only fail against it later.
-        const bool is_create = args.mode <= LoadingStrictnessLevel::CREATE;
+        const bool is_create = args.mode == LoadingStrictnessLevel::CREATE;
         const bool allow_create = is_create && !args.columns.empty() && !table_or_query.isQuery();
         /// Otherwise the connection only infers the schema and reclassifies generated columns, so it is read-only.
         auto sqlite_db = openSQLiteDB(database_path, args.getContext(), /* throw_on_error */ is_create,
@@ -899,11 +901,11 @@ DataTypePtr typeFromStorageClass(int storage_class)
     switch (storage_class)
     {
         case SQLITE_INTEGER:
-            return std::make_shared<DataTypeInt64>();
+            return make_intrusive<DataTypeInt64>();
         case SQLITE_FLOAT:
-            return std::make_shared<DataTypeFloat64>();
+            return make_intrusive<DataTypeFloat64>();
         default:
-            return std::make_shared<DataTypeString>();
+            return make_intrusive<DataTypeString>();
     }
 }
 
@@ -949,7 +951,7 @@ ColumnsDescription doQueryResultStructure(sqlite3 * sqlite_db, const String & qu
     /// are no evidence against the declared type, so both keep it. This only ever widens the inferred type
     /// (to `Float64`, or to `String`), never narrows it. Later rows are covered by the read path, which is
     /// fail-closed for every column of a query-backed read.
-    const auto wrapped = "SELECT * FROM (" + query + ") AS __subquery";
+    const auto wrapped = buildQueryForExternalDatabaseSubquery(query, {}, IdentifierQuotingStyle::BackticksSQLite);
 
     /// Preparing loads the database schema and needs a shared lock; retry instead of failing while a
     /// concurrent writer holds an exclusive lock, like the scan paths do.
@@ -1001,9 +1003,9 @@ ColumnsDescription doQueryResultStructure(sqlite3 * sqlite_db, const String & qu
         else if (has_first_row)
             type = typeFromStorageClass(sqlite3_column_type(compiled_stmt, i));
         else
-            type = std::make_shared<DataTypeString>();
+            type = make_intrusive<DataTypeString>();
 
-        columns.emplace_back(String(name), std::make_shared<DataTypeNullable>(type));
+        columns.emplace_back(String(name), make_intrusive<DataTypeNullable>(type));
     }
 
     return ColumnsDescription{columns};

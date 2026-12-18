@@ -31,7 +31,7 @@ zkutil::ZooKeeperPtr IcebergRESTCatalogKeeperConfig::getZooKeeper(const Context 
 IcebergRESTCatalogKeeperConfig getIcebergRESTCatalogKeeperConfig(const Context & context)
 {
     const auto zookeeper_path_with_name
-        = context.getConfigRef().getString("iceberg_rest_catalog.zookeeper_path", "/clickhouse/iceberg_rest_catalog");
+        = context.getConfigRefSlow().getString("iceberg_rest_catalog.zookeeper_path", "/clickhouse/iceberg_rest_catalog");
 
     /// A value like `name:/path` stores the catalog in the auxiliary Keeper `name` instead of the default one.
     IcebergRESTCatalogKeeperConfig result;

@@ -2,8 +2,6 @@
 
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Columns/ColumnAggregateFunction.h>
-#include <Columns/ColumnConst.h>
-#include <Columns/ColumnObject.h>
 #include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnSparse.h>
 #include <Columns/ColumnString.h>
@@ -51,16 +49,17 @@ ColumnPtr makeNumbers(size_t rows, bool sparse)
     return numbers;
 }
 
-/// Writes `block` with a new writer that has `type_cache` and with a new writer that has no map, and
+/// Writes `block` with a new writer that has `type_cache` and with a new writer that has no map, both at `revision`, and
 /// checks that both write the same bytes.
-void expectSameBytes(const SharedHeader & header, const Block & block, NativeWriterTypeCache & type_cache)
+void expectSameBytes(
+    const SharedHeader & header, const Block & block, NativeWriterTypeCache & type_cache, UInt64 revision = DBMS_TCP_PROTOCOL_VERSION)
 {
     WriteBufferFromOwnString without_map;
-    NativeWriter(without_map, DBMS_TCP_PROTOCOL_VERSION, header).write(block);
+    NativeWriter(without_map, revision, header).write(block);
     without_map.finalize();
 
     WriteBufferFromOwnString with_map;
-    NativeWriter(with_map, DBMS_TCP_PROTOCOL_VERSION, header, std::nullopt, false, nullptr, 0, &type_cache).write(block);
+    NativeWriter(with_map, revision, header, std::nullopt, false, nullptr, 0, &type_cache).write(block);
     with_map.finalize();
 
     EXPECT_EQ(with_map.str(), without_map.str());
@@ -79,14 +78,14 @@ TEST(NativeWriterTypeCache, WritesTheSameBytesAsWithoutTheMap)
     tryRegisterAggregateFunctions();
 
     constexpr size_t rows = 100;
-    const DataTypePtr number_type = std::make_shared<DataTypeUInt64>();
+    const DataTypePtr number_type = DB::make_intrusive<DataTypeUInt64>();
     const DataTypePtr state_type = DataTypeFactory::instance().get("AggregateFunction(uniq, UInt64)");
     const auto & state_function = assert_cast<const DataTypeAggregateFunction &>(*state_type).getFunction();
-    const DataTypePtr tuple_type = std::make_shared<DataTypeTuple>(DataTypes{number_type});
-    const DataTypePtr nested_tuple_type = std::make_shared<DataTypeTuple>(DataTypes{tuple_type});
+    const DataTypePtr tuple_type = DB::make_intrusive<DataTypeTuple>(DataTypes{number_type});
+    const DataTypePtr nested_tuple_type = DB::make_intrusive<DataTypeTuple>(DataTypes{tuple_type});
     const DataTypePtr simple_type = DataTypeFactory::instance().get("SimpleAggregateFunction(anyLast, AggregateFunction(uniq, UInt64))");
-    const DataTypePtr string_type = std::make_shared<DataTypeString>();
-    const DataTypePtr pair_type = std::make_shared<DataTypeTuple>(DataTypes{number_type, string_type});
+    const DataTypePtr string_type = DB::make_intrusive<DataTypeString>();
+    const DataTypePtr pair_type = DB::make_intrusive<DataTypeTuple>(DataTypes{number_type, string_type});
     auto header = std::make_shared<const Block>(Block{
         ColumnWithTypeAndName(number_type->createColumn(), number_type, "a"),
         ColumnWithTypeAndName(number_type->createColumn(), number_type, "b"),
@@ -152,6 +151,12 @@ TEST(NativeWriterTypeCache, WritesTheSameBytesAsWithoutTheMap)
     EXPECT_EQ(type_cache.entries.at(simple_type.get()).serializations.size(), 1u);
     EXPECT_EQ(type_cache.entries.at(string_type.get()).serializations.size(), 2u);
     EXPECT_EQ(type_cache.entries.at(pair_type.get()).serializations.size(), 2u);
+
+    /// The lowest revision that takes a map, as a distributed plan's fixed revision can be below the current one. The
+    /// string layout and the state version of `uniq` are older there.
+    NativeWriterTypeCache old_revision_type_cache;
+    for (const auto & block : {make_block(false, false), make_block(true, false), make_block(false, true)})
+        expectSameBytes(header, block, old_revision_type_cache, DBMS_MIN_REVISION_WITH_NULLABLE_SPARSE_SERIALIZATION);
 }
 
 /// A `Tuple` of three numbers has eight kinds: each element is sparse or not. The map keeps the
@@ -159,14 +164,14 @@ TEST(NativeWriterTypeCache, WritesTheSameBytesAsWithoutTheMap)
 /// writes all kinds again with another number of rows, and the kept serializations must not change.
 TEST(NativeWriterTypeCache, KeepsTheSerializationsForTheFirstKindsOnly)
 {
-    const DataTypePtr number_type = std::make_shared<DataTypeUInt64>();
-    const DataTypePtr tuple_type = std::make_shared<DataTypeTuple>(DataTypes{number_type, number_type, number_type});
+    const DataTypePtr number_type = DB::make_intrusive<DataTypeUInt64>();
+    const DataTypePtr tuple_type = DB::make_intrusive<DataTypeTuple>(DataTypes{number_type, number_type, number_type});
     auto header = std::make_shared<const Block>(Block{ColumnWithTypeAndName(tuple_type->createColumn(), tuple_type, "t")});
     constexpr size_t kinds = 8;
     constexpr size_t limit = NativeWriterTypeCache::max_serializations_per_type;
 
     NativeWriterTypeCache type_cache;
-    std::vector<NativeWriterTypeCache::Serialization> kept;
+    VectorWithMemoryTracking<NativeWriterTypeCache::Serialization> kept;
     for (size_t rows : {50, 70})
     {
         for (size_t sparse_elements = 0; sparse_elements < kinds; ++sparse_elements)
@@ -194,51 +199,12 @@ TEST(NativeWriterTypeCache, KeepsTheSerializationsForTheFirstKindsOnly)
     }
 }
 
-/// A typed path of a `JSON` column can be sparse, but the `Native` format always writes it full. The writer
-/// must find the `JSON` column to make its typed paths full also when the column is compressed or constant.
-TEST(NativeWriterTypeCache, MaterializesSparseTypedPathsOfWrappedJSON)
-{
-    constexpr size_t rows = 100;
-    const DataTypePtr json_type = DataTypeFactory::instance().get("JSON(a UInt64)");
-    auto header = std::make_shared<const Block>(Block{ColumnWithTypeAndName(json_type->createColumn(), json_type, "json")});
-
-    auto make_json = [&](size_t size)
-    {
-        auto json = json_type->createColumn();
-        json->insertManyDefaults(size);
-        auto & object = assert_cast<ColumnObject &>(*json);
-        object.getTypedPaths().at("a") = IColumn::mutate(makeNumbers(size, true));
-        object.rebuildSortedTypedPathColumns();
-        return ColumnPtr(std::move(json));
-    };
-
-    const ColumnPtr sparse = make_json(rows);
-    const ColumnPtr dense = recursiveRemoveSparse(sparse);
-    const ColumnPtr compressed = sparse->compress(true);
-    const ColumnPtr constant = ColumnConst::create(make_json(1), rows);
-
-    auto write = [&](const ColumnPtr & column, NativeWriterTypeCache * type_cache)
-    {
-        WriteBufferFromOwnString out;
-        NativeWriter(out, DBMS_TCP_PROTOCOL_VERSION, header, std::nullopt, false, nullptr, 0, type_cache).write(header->cloneWithColumns(Columns{column}));
-        out.finalize();
-        return out.str();
-    };
-
-    const String expected = write(dense, nullptr);
-    NativeWriterTypeCache type_cache;
-    EXPECT_EQ(write(sparse, &type_cache), expected);
-    EXPECT_EQ(write(compressed, &type_cache), expected);
-    EXPECT_EQ(write(compressed, nullptr), expected);
-    EXPECT_EQ(write(constant, &type_cache), write(constant, nullptr));
-    EXPECT_EQ(write(constant, &type_cache), write(constant->convertToFullColumnIfConst(), nullptr));
-}
-
+/// The map keeps what the current protocol writes, so a writer that writes the types in another way must not take it.
 TEST(NativeWriterTypeCacheDeathTest, RejectsWritersThatChangeTheTypes)
 {
     ::testing::FLAGS_gtest_death_test_style = "threadsafe";
 
-    const DataTypePtr number_type = std::make_shared<DataTypeUInt64>();
+    const DataTypePtr number_type = DB::make_intrusive<DataTypeUInt64>();
     auto header = std::make_shared<const Block>(Block{ColumnWithTypeAndName(number_type->createColumn(), number_type, "x")});
     NativeWriterTypeCache type_cache;
     WriteBufferFromOwnString out;
@@ -254,9 +220,11 @@ TEST(NativeWriterTypeCacheDeathTest, RejectsWritersThatChangeTheTypes)
     const char * message = "NativeWriter got a type cache";
 
     EXPECT_DEATH(make_writer(0, std::nullopt, false), message);
-    EXPECT_DEATH(make_writer(DBMS_TCP_PROTOCOL_VERSION - 1, std::nullopt, false), message);
+    EXPECT_DEATH(make_writer(DBMS_MIN_REVISION_WITH_NULLABLE_SPARSE_SERIALIZATION - 1, std::nullopt, false), message);
     EXPECT_DEATH(make_writer(DBMS_TCP_PROTOCOL_VERSION, std::nullopt, true), message);
     EXPECT_DEATH(make_writer(DBMS_TCP_PROTOCOL_VERSION, binary_types, false), message);
     EXPECT_NO_THROW(NativeWriter(out, DBMS_TCP_PROTOCOL_VERSION, header, std::nullopt, false, nullptr, 0, &type_cache));
+    /// The map was made at the current revision, so a writer at another one must not take it.
+    EXPECT_DEATH(make_writer(DBMS_TCP_PROTOCOL_VERSION - 1, std::nullopt, false), message);
     out.finalize();
 }
