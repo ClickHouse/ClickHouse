@@ -11,6 +11,8 @@ import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
 
 import { ClickStackIntegrates } from '/snippets/components/ClickStackIntegrates/ClickStackIntegrates.jsx'
 
+import ManagedTelemetryCredentials from '/snippets/clickstack/_managed_telemetry_credentials.mdx';
+
 <ClickStackIntegrates signals={['traces']} />
 
 Keycloak exports traces over OTLP through its built-in OpenTelemetry support, so ClickHouse Observability receives a span for each request Keycloak handles without a collector. Keycloak can also export logs and metrics, which are still a preview and an experimental feature; they're covered in [Logs and metrics](#logs-metrics).
@@ -30,7 +32,7 @@ Keycloak exports traces over OTLP through its built-in OpenTelemetry support, so
 
 <BetaBadge label="Beta offering" />
 
-Open ClickHouse Observability and go to **Team Settings → Data → Managed Telemetry**. Copy your OTLP HTTP endpoint and API key.
+<ManagedTelemetryCredentials />
 
 </Tab>
 <Tab title="Self-managed" id="self-managed">
