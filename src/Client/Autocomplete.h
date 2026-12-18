@@ -58,14 +58,14 @@ public:
     void startWithoutHistory();
 
     /// Seed the model from the query history through an already established connection,
-    /// synchronously. Errors are reported to `error_stream` (inside the embedded client, `std::cerr`
+    /// synchronously. Errors are reported to `error_stream` (inside the embedded client, the standard error stream
     /// belongs to the server process, not to the user's terminal).
     void load(
         IServerConnection & connection,
         const ConnectionTimeouts & timeouts,
         const ClientInfo & client_info,
         const Settings & settings,
-        std::ostream & error_stream);
+        WriteBuffer & error_stream);
 
     int getLastError() const { return last_error.load(); }
 
