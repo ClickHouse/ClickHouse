@@ -831,7 +831,7 @@ struct HashMethodKeysFixed
 
         using Array = PaddedPODArray<Key>;
         return roundUpToPowerOfTwoOrZero(PODArrayDetails::minimum_memory_for_elements(
-            num_rows, sizeof(Key), Array::pad_left, Array::pad_right));
+            num_rows, sizeof(Key), Array::pad_left, Array::pad_right + Array::right_guard_size));
     }
 
     HashMethodKeysFixed(const ColumnRawPtrs & key_columns, const Sizes & key_sizes_, const HashMethodContextPtr &, RowRange rows = {})

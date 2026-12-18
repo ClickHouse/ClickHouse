@@ -375,7 +375,7 @@ size_t estimateSortingWorkspace(size_t rows)
     /// power-of-two capacity rounding, rather than counting only the indices themselves.
     using Permutation = IColumn::Permutation;
     const size_t permutation_bytes = roundUpToPowerOfTwoOrZero(PODArrayDetails::minimum_memory_for_elements(
-        rows, sizeof(Permutation::value_type), Permutation::pad_left, Permutation::pad_right));
+        rows, sizeof(Permutation::value_type), Permutation::pad_left, Permutation::pad_right + Permutation::right_guard_size));
 
     /// Numeric radix sorting holds two value-index arrays alongside the permutation. Each pair can
     /// occupy twice an index's size, and the histograms need up to 8 KiB. This allowance also covers

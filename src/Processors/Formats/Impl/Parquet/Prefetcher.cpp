@@ -300,7 +300,7 @@ std::optional<size_t> Prefetcher::startPrefetchWithinLimit(
             {
                 const RangeState & range = range_sets.at(req->range_set_idx).ranges.at(req->range_idx);
                 ranges_to_read.emplace_back(range.start, range.end);
-                bound += PaddedPODArray<char>::pad_left + PaddedPODArray<char>::pad_right;
+                bound += PaddedPODArray<char>::pad_left + PaddedPODArray<char>::pad_right + PaddedPODArray<char>::right_guard_size;
             }
         }
         std::sort(ranges_to_read.begin(), ranges_to_read.end());

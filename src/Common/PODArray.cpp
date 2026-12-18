@@ -28,6 +28,15 @@ void throw_alloc_error()
     throw Exception(ErrorCodes::CANNOT_ALLOCATE_MEMORY, "Amount of memory requested to allocate is more than allowed");
 }
 
+void guardFailed(bool is_left, const char * allocated, size_t bytes, size_t element_size)
+{
+    abortOnFailedAssertion(fmt::format(
+        "Memory corruption: the guard {} of a PODArray is damaged, something wrote outside of the array. "
+        "It is found when the memory is reallocated or freed, so the stack trace is not of the code that wrote there. "
+        "Allocation at {:#x} of {} bytes, element size {}",
+        is_left ? "before the beginning" : "after the end", reinterpret_cast<uintptr_t>(allocated), bytes, element_size));
+}
+
 }
 
 

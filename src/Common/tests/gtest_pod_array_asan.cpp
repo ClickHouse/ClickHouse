@@ -13,7 +13,7 @@ using namespace DB;
 namespace
 {
 
-/// Check that exactly `[data - element, end + pad_right)` of the storage is accessible.
+/// Check that exactly `[data - element, end + pad_right)` of the storage is accessible. The rest includes the right guard.
 template <typename Array>
 void checkAnnotations(const Array & arr)
 {
@@ -23,7 +23,7 @@ void checkAnnotations(const Array & arr)
     using T = typename Array::value_type;
     const char * begin = reinterpret_cast<const char *>(arr.data());
     const char * mid = begin + arr.size() * sizeof(T) + Array::pad_right;
-    const char * end = begin + arr.capacity() * sizeof(T) + Array::pad_right;
+    const char * end = begin + arr.capacity() * sizeof(T) + Array::pad_right + Array::right_guard_size;
     EXPECT_EQ(__sanitizer_contiguous_container_find_bad_address(begin, mid, end), nullptr)
         << "size " << arr.size() << ", capacity " << arr.capacity();
 
