@@ -11,8 +11,9 @@ layout the target expects (for example, the structure line in front of the data 
 
 The output is one zip per target and source, `<out>/<target>/<source>-<YYYY-MM-DD>.zip`,
 with the inputs named by their SHA-1 (as libFuzzer names corpus units) and a `SOURCE.txt`
-with the provenance: URL, revision or SHA-256, license, rules, and the ClickHouse version
-that was used. The zips are reproducible: the same sources and binary give the same bytes.
+with the provenance: URL, revision or SHA-256, license, the text of the `NOTICE` files named
+by `notices`, rules, and the ClickHouse version that was used. The zips are reproducible:
+the same sources and binary give the same bytes.
 
 The seed sets are kept in S3 next to the live corpus, immutable, one zip per source:
 
@@ -45,11 +46,13 @@ source imports `execute_query_fuzzer` into `clickhouse_fuzzer`):
 import argparse
 import datetime
 import fnmatch
+import functools
 import hashlib
 import io
 import json
 import lzma
 import random
+import re
 import shutil
 import struct
 import subprocess
@@ -266,6 +269,108 @@ def lzma_inputs(stream: bytes, container=None) -> list:
     return [bytes([kind, piece, piece, 0]) + stream for kind in kinds for piece in (0, 7)]
 
 
+def varuint(value: int) -> bytes:
+    """`writeVarUInt`: LEB128."""
+    out = bytearray()
+    while True:
+        byte, value = value & 0x7F, value >> 7
+        out.append(byte | (0x80 if value else 0))
+        if not value:
+            return bytes(out)
+
+
+def avro_long(data: bytes, pos: int) -> tuple:
+    """A zigzag varint of Avro at `pos`, and the position after it."""
+    result, shift = 0, 0
+    while True:
+        byte = data[pos]
+        pos += 1
+        result |= (byte & 0x7F) << shift
+        shift += 7
+        if not byte & 0x80:
+            return (result >> 1) ^ -(result & 1), pos
+
+
+def avro_blocks(data: bytes):
+    """The data blocks of an Avro object container file, decompressed and concatenated, or None."""
+    try:
+        if data[:4] != b"Obj\x01":
+            return None
+        pos, header = 4, {}
+        while True:
+            count, pos = avro_long(data, pos)
+            if count == 0:
+                break
+            if count < 0:
+                count = -count
+                _, pos = avro_long(data, pos)
+            for _ in range(count):
+                size, pos = avro_long(data, pos)
+                key = data[pos : pos + size]
+                size, pos = avro_long(data, pos + size)
+                header[key] = data[pos : pos + size]
+                pos += size
+        pos += 16
+        codec = header.get(b"avro.codec", b"null")
+        blocks = []
+        while pos < len(data):
+            _, pos = avro_long(data, pos)
+            size, pos = avro_long(data, pos)
+            block = data[pos : pos + size]
+            pos += size + 16
+            if codec == b"null":
+                blocks.append(block)
+            elif codec == b"deflate":
+                blocks.append(zlib.decompress(block, -15))
+            else:
+                return None
+        return b"".join(blocks)
+    except (IndexError, zlib.error):
+        return None
+
+
+@functools.lru_cache(maxsize=None)
+def iceberg_current_snapshot(directory: Path):
+    """The newest metadata.json of an Iceberg metadata directory and its current snapshot, or None.
+    The newest has the highest number in front of the name: `v12.metadata.json`, `00012-<uuid>.metadata.json`."""
+    versions = []
+    for path in directory.glob("*.metadata.json"):
+        version = re.match(r"v?(\d+)", path.name)
+        if version and not path.name.endswith(".gz.metadata.json"):
+            versions.append((int(version.group(1)), path))
+    if not versions:
+        return None
+    metadata = max(versions)[1].read_bytes()
+    try:
+        document = json.loads(metadata)
+    except ValueError:
+        return None
+    current = document.get("current-snapshot-id")
+    snapshot = next((s for s in document.get("snapshots") or [] if s.get("snapshot-id") == current), None)
+    return None if snapshot is None else (metadata, snapshot)
+
+
+def iceberg_manifest_input(path: Path, manifest: bytes, max_input: int):
+    """`iceberg_manifest_fuzzer`: the metadata.json, manifest list and manifest of the current snapshot, or None
+    for a manifest list and for a manifest that the current snapshot does not name."""
+    current = iceberg_current_snapshot(path.parent)
+    if b'"manifest_path"' in manifest or current is None:
+        return None
+    metadata, snapshot = current
+    name = path.name.encode()
+    if "manifest-list" in snapshot:
+        list_path = path.parent / Path(snapshot["manifest-list"]).name
+        manifest_list = list_path.read_bytes() if list_path.is_file() else b""
+        if name not in (avro_blocks(manifest_list) or b""):
+            return None
+    elif any(entry == path.name or entry.endswith("/" + path.name) for entry in snapshot.get("manifests") or []):
+        manifest_list = b""
+    else:
+        return None
+    result = varuint(len(metadata)) + metadata + varuint(len(manifest_list)) + manifest_list + varuint(len(name)) + name + manifest
+    return result if len(result) <= max_input else None
+
+
 def apply_file_rule(rule: dict, files: list, seeds: Seeds, clickhouse) -> None:
     adapter = rule["adapter"]
     target = rule["target"]
@@ -291,6 +396,10 @@ def apply_file_rule(rule: dict, files: list, seeds: Seeds, clickhouse) -> None:
                 seeds.add(target, item)
         elif adapter == "lzma":
             for item in lzma_inputs(data, rule.get("container")):
+                seeds.add(target, item)
+        elif adapter == "iceberg_manifest":
+            item = iceberg_manifest_input(path, data, rule["max_input"])
+            if item is not None:
                 seeds.add(target, item)
         else:
             raise RuntimeError(f"Unknown adapter {adapter}")
@@ -601,6 +710,10 @@ def build_source(source: dict, cache: Path, clickhouse, repository: Path) -> tup
         provenance.append(f"generator: {source['generator']} in tests/fuzz/seeds/make_seeds.py")
     else:
         raise RuntimeError(f"Unknown source type {kind}")
+    for notice in source.get("notices", []):
+        text = (repository / notice).read_text()
+        provenance.append(f"notice: {notice}")
+        provenance += [f"    {line}".rstrip() for line in text.rstrip().splitlines()]
 
     if kind == "generated":
         generator = source["generator"]
