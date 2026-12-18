@@ -11,6 +11,8 @@ S3_REPORT_BUCKET_HTTP_ENDPOINT = "s3.amazonaws.com/clickhouse-test-reports"
 class RunnerLabels:
     AMD_TINY = ["self-hosted", "amd-tiny"]
     ARM_TINY = ["self-hosted", "arm-tiny"]
+    AMD_SMALL_CI_SERVICE = ["self-hosted", "amd-small-ci-service"]
+    ARM_SMALL_CI_SERVICE = ["self-hosted", "arm-small-ci-service"]
 
 
 MAIN_BRANCH = "master"
@@ -19,9 +21,9 @@ S3_REPORT_BUCKET = S3_REPORT_BUCKET_NAME
 CI_CONFIG_RUNS_ON = RunnerLabels.ARM_TINY
 
 ENABLE_MULTIPLATFORM_DOCKER_IN_ONE_JOB = False
-DOCKER_MERGE_RUNS_ON = RunnerLabels.AMD_TINY
-DOCKER_BUILD_ARM_RUNS_ON = RunnerLabels.ARM_TINY
-DOCKER_BUILD_AMD_RUNS_ON = RunnerLabels.AMD_TINY
+DOCKER_MERGE_RUNS_ON = RunnerLabels.AMD_SMALL_CI_SERVICE
+DOCKER_BUILD_ARM_RUNS_ON = RunnerLabels.ARM_SMALL_CI_SERVICE
+DOCKER_BUILD_AMD_RUNS_ON = RunnerLabels.AMD_SMALL_CI_SERVICE
 
 CACHE_S3_PATH = f"{S3_BUCKET_NAME}/ci_ch_cache"
 ENABLE_SUBMODULE_CACHE = True
@@ -53,9 +55,7 @@ CI_DB_TABLE_NAME = "checks"
 # {"url": ..., "user": ..., "password": ...}
 SECRET_CI_DB_CONNECTION = "clickhouse-test-stat-connection"
 
-# Use the project's native token minter (deployed via github_token_minters);
-# its "{slug}-gh-token" name matches the orchestrator role's InvokeFunction grant.
-GH_AUTH_LAMBDA_NAME = f"{PROJECT_SLUG}-gh-token"
+GH_AUTH_LAMBDA_NAME = f"{PROJECT_SLUG}-gh-token-min"
 GH_AUTH_LAMBDA_REGION: str = "us-east-1"
 
 INSTALL_PYTHON_REQS_FOR_NATIVE_JOBS = ""

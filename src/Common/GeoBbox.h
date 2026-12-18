@@ -9,6 +9,8 @@
 #include <type_traits>
 #include <vector>
 
+#include <Common/Geometry/Measures.h>
+#include <Common/Geometry/Validity.h>
 #include <Common/WKB.h>
 #include <Core/Field.h>
 #include <Common/logger_useful.h>
@@ -45,9 +47,9 @@ struct BboxAccumulator
         found = true;
     }
 
-    /// Iterate over a container whose elements have .x() and .y() methods (e.g. CartesianPoint).
+    /// Iterate over a container whose elements have .x and .y methods (e.g. Geo::Point).
     template <typename Container>
-    void addAll(const Container & pts) { for (const auto & p : pts) add(p.x(), p.y()); }
+    void addAll(const Container & pts) { for (const auto & p : pts) add(p.x, p.y); }
 };
 
 /// Recursively collect spatial filters from `node` only when they are in a
@@ -130,7 +132,7 @@ inline bool isMultiPolygonArray(const Array & array)
 
 /// Append the points of `array` (a ring, per `isRingArray`) to `out_ring`. Returns false if any
 /// element is not a well-formed 2D point.
-inline bool appendRing(const Array & array, Polygon<CartesianPoint>::ring_type & out_ring)
+inline bool appendRing(const Array & array, Geo::Ring & out_ring)
 {
     for (const auto & elem : array)
     {
@@ -148,14 +150,14 @@ inline bool appendRing(const Array & array, Polygon<CartesianPoint>::ring_type &
 
 /// Build a full Polygon (shell + holes) from `array` (per `isPolygonArray`). Returns false if any
 /// ring is malformed.
-inline bool buildPolygon(const Array & array, Polygon<CartesianPoint> & out_polygon)
+inline bool buildPolygon(const Array & array, Geo::Polygon & out_polygon)
 {
-    if (!appendRing(array[0].safeGet<Array>(), out_polygon.outer()))
+    if (!appendRing(array[0].safeGet<Array>(), out_polygon.outer))
         return false;
     for (size_t i = 1; i < array.size(); ++i)
     {
-        out_polygon.inners().emplace_back();
-        if (!appendRing(array[i].safeGet<Array>(), out_polygon.inners().back()))
+        out_polygon.inners.emplace_back();
+        if (!appendRing(array[i].safeGet<Array>(), out_polygon.inners.back()))
             return false;
     }
     return true;
@@ -194,49 +196,47 @@ static bool extractBboxFromFieldValue(const Field & field, BboxAccumulator & acc
 
         /// Ring / polygon (with holes) / multipolygon literals must be validated the same way
         /// `parseConstPolygon`/`parseConstMultiPolygon` validate them at execute time (assembled
-        /// shell + holes, `bg::correct` + `bg::is_valid`), not ring-by-ring in isolation — a hole
+        /// shell + holes, `Geo::correct` + `Geo::isValid`), not ring-by-ring in isolation — a hole
         /// entirely outside its shell is invalid even though each ring is individually simple.
         if (isRingArray(array))
         {
-            Polygon<CartesianPoint> polygon;
-            if (!appendRing(array, polygon.outer()))
+            Geo::Polygon polygon;
+            if (!appendRing(array, polygon.outer))
             {
                 acc.valid = false;
                 return false;
             }
-            boost::geometry::correct(polygon);
-            std::string failure_message;
-            if (!boost::geometry::is_valid(polygon, failure_message))
+            Geo::correct<Geo::Cartesian>(polygon);
+            if (!Geo::isValid(Geo::GeometryParts(polygon), Geo::RingOrder::Clockwise))
             {
                 acc.valid = false;
                 return false;
             }
-            acc.addAll(polygon.outer());
+            acc.addAll(polygon.outer);
             return acc.found;
         }
 
         if (isPolygonArray(array))
         {
-            Polygon<CartesianPoint> polygon;
+            Geo::Polygon polygon;
             if (!buildPolygon(array, polygon))
             {
                 acc.valid = false;
                 return false;
             }
-            boost::geometry::correct(polygon);
-            std::string failure_message;
-            if (!boost::geometry::is_valid(polygon, failure_message))
+            Geo::correct<Geo::Cartesian>(polygon);
+            if (!Geo::isValid(Geo::GeometryParts(polygon), Geo::RingOrder::Clockwise))
             {
                 acc.valid = false;
                 return false;
             }
-            acc.addAll(polygon.outer());
+            acc.addAll(polygon.outer);
             return acc.found;
         }
 
         if (isMultiPolygonArray(array))
         {
-            MultiPolygon<CartesianPoint> multi_polygon;
+            Geo::MultiPolygon multi_polygon;
             for (const auto & poly_elem : array)
             {
                 multi_polygon.emplace_back();
@@ -246,15 +246,14 @@ static bool extractBboxFromFieldValue(const Field & field, BboxAccumulator & acc
                     return false;
                 }
             }
-            boost::geometry::correct(multi_polygon);
-            std::string failure_message;
-            if (!boost::geometry::is_valid(multi_polygon, failure_message))
+            Geo::correct<Geo::Cartesian>(multi_polygon);
+            if (!Geo::isValid(Geo::GeometryParts(multi_polygon), Geo::RingOrder::Clockwise))
             {
                 acc.valid = false;
                 return false;
             }
             for (const auto & poly : multi_polygon)
-                acc.addAll(poly.outer());
+                acc.addAll(poly.outer);
             return acc.found;
         }
 
@@ -273,20 +272,20 @@ static bool extractBboxFromFieldValue(const Field & field, BboxAccumulator & acc
             auto geo = parseWKBFormat(buf);
             std::visit([&]<typename T>(const T & g)
             {
-                if constexpr (std::is_same_v<T, CartesianPoint>)
-                    acc.add(g.x(), g.y());
-                else if constexpr (std::is_same_v<T, LineString<CartesianPoint>>)
+                if constexpr (std::is_same_v<T, Geo::Point>)
+                    acc.add(g.x, g.y);
+                else if constexpr (std::is_same_v<T, Geo::LineString>)
                     acc.addAll(g);
-                else if constexpr (std::is_same_v<T, Polygon<CartesianPoint>>)
-                    acc.addAll(g.outer());
-                else if constexpr (std::is_same_v<T, MultiPoint<CartesianPoint>>)
+                else if constexpr (std::is_same_v<T, Geo::Polygon>)
+                    acc.addAll(g.outer);
+                else if constexpr (std::is_same_v<T, Geo::MultiPoint>)
                     acc.addAll(g);
-                else if constexpr (std::is_same_v<T, MultiLineString<CartesianPoint>>)
+                else if constexpr (std::is_same_v<T, Geo::MultiLineString>)
                     for (const auto & ls : g)
                         acc.addAll(ls);
-                else if constexpr (std::is_same_v<T, MultiPolygon<CartesianPoint>>)
+                else if constexpr (std::is_same_v<T, Geo::MultiPolygon>)
                     for (const auto & poly : g)
-                        acc.addAll(poly.outer());
+                        acc.addAll(poly.outer);
                 else
                     static_assert(!sizeof(T), "Unhandled geometry type — add a case here");
             }, geo);

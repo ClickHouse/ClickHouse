@@ -1,4 +1,3 @@
-import datetime
 import json
 import uuid
 
@@ -410,18 +409,17 @@ def test_data_stream():
 
 
 def test_index_date_math():
-    # Elasticsearch resolves `<name-{now/d}>` to today's date in the format yyyy.MM.dd on its own clock.
-    today = datetime.datetime.now(datetime.timezone.utc).strftime("%Y.%m.%d")
-    create_index_with_documents(f"idxform-{today}", [{"id": 1}, {"id": 2}, {"id": 3}])
+    # Elasticsearch resolves `<name-{2001.01.01||/d-1d}>` to the computed date in the format yyyy.MM.dd; unlike `now`, a fixed anchor does not depend on the clock.
+    create_index_with_documents("idxform-2001.01.01", [{"id": 1}, {"id": 2}, {"id": 3}])
 
     def count_documents(index_expression):
         return node.query(f"SELECT count() FROM {elasticsearch_table_function(index_expression)}")
 
-    assert count_documents("<idxform-{now}>") == "3\n"
+    assert count_documents("<idxform-{2001.01.01}>") == "3\n"
 
-    assert count_documents("<idxform-{now/d}>") == "3\n"
+    assert count_documents("<idxform-{2001.01.01||/d}>") == "3\n"
     error = node.query_and_get_error(
-        f"SELECT count() FROM {elasticsearch_table_function('<idxform-{now/d-1d}>')}"
+        f"SELECT count() FROM {elasticsearch_table_function('<idxform-{2001.01.01||/d-1d}>')}"
     )
     assert "index_not_found_exception" in error
 
@@ -454,6 +452,22 @@ def test_paging():
         f"SELECT _id FROM {table_function_with_page_size(10001)}"
     )
     assert "max_result_window" in error
+
+    for number_of_shards in (1, 3):
+        create_index_with_documents(
+            "paging_many",
+            [{"id": i} for i in range(1000)],
+            number_of_shards=number_of_shards,
+        )
+        table_function = elasticsearch_table_function(
+            "paging_many", extra_arguments="SETTINGS page_size = 7"
+        )
+        assert (
+            node.query(
+                f"SELECT count(), uniqExact(_id), sum(document.id::Int64) FROM {table_function}"
+            )
+            == "1000\t1000\t499500\n"
+        )
 
 
 def test_settings():
