@@ -9,7 +9,6 @@
 #include <base/unaligned.h>
 #include <Parsers/IAST_fwd.h>
 #include <Parsers/ASTLiteral.h>
-#include <IO/BitHelpers.h>
 
 #include <algorithm>
 #include <bit>
@@ -33,7 +32,7 @@ namespace DB
  * Then write first item as is (sizeof(a[0])*8 bits):                  a[0]
  * Loop over remaining items and calculate xor_diff:
  *   xor_diff = a[i] ^ a[i - 1] (e.g. 00000011'10110100)
- *   Write it in compact binary form with `BitWriter`
+ *   Write it most significant bit first
  *   if xor_diff == 0:
  *       write 1 bit:                                                  0
  *   else:
@@ -100,7 +99,6 @@ namespace DB
  * 01101010 01011010 11011000 10110110 00111100 11001101 01110101 10110001 01101100 01110111 00000000 00000000 00000000
  *
  * Please also see unit tests for:
- *   * Examples on what output `BitWriter` produces on predefined input.
  *   * Compatibility tests solidifying encoded binary output on set of predefined sequences.
  */
 class CompressionCodecGorilla : public ICompressionCodec
@@ -166,45 +164,31 @@ UInt32 getCompressedHeaderSize(UInt8 data_bytes_size)
     return items_count_size + data_bytes_size;
 }
 
+using BitBuffer = unsigned __int128;
+constexpr unsigned buffer_bits = sizeof(BitBuffer) * 8;
+
+constexpr unsigned getWindowHeaderBits(UInt8 data_bytes_size)
+{
+    /// Two control bits, the number of leading zeros and the XOR width.
+    /// The leading zero count needs one fewer bit because the XOR is nonzero.
+    const unsigned length_bits = getBitLengthOfLength(data_bytes_size);
+    return 2 + (length_bits - 1) + length_bits;
+}
+
 UInt64 getCompressedDataSize(UInt8 data_bytes_size, UInt32 uncompressed_size)
 {
     const UInt64 items_count = uncompressed_size / data_bytes_size;
-
-    /// Not static: data_bytes_size is an argument, so a static keeps the first caller's width.
-    const auto DATA_BIT_LENGTH = getBitLengthOfLength(data_bytes_size);
-    // -1 since there must be at least 1 non-zero bit.
-    const auto LEADING_ZEROES_BIT_LENGTH = DATA_BIT_LENGTH - 1;
-
-    // worst case (for 32-bit value):
-    // 11 + 5 bits of leading zeroes bit-size + 5 bits of data bit-size + non-zero data bits.
-    const UInt64 max_item_size_bits = 2 + LEADING_ZEROES_BIT_LENGTH + DATA_BIT_LENGTH + data_bytes_size * 8;
-
-    // + 8 is to round up to next byte.
+    const UInt64 max_item_size_bits = getWindowHeaderBits(data_bytes_size) + data_bytes_size * 8;
     return (items_count * max_item_size_bits + 8) / 8;
-}
-
-struct BinaryValueInfo
-{
-    UInt8 leading_zero_bits;
-    UInt8 data_bits;
-    UInt8 trailing_zero_bits;
-};
-
-template <typename T>
-BinaryValueInfo getBinaryValueInfo(const T & value)
-{
-    constexpr UInt8 bit_size = sizeof(T) * 8;
-
-    const UInt8 lz = static_cast<UInt8>(getLeadingZeroBits(value));
-    const UInt8 tz = static_cast<UInt8>(getTrailingZeroBits(value));
-    const UInt8 data_size = value == 0 ? 0 : static_cast<UInt8>(bit_size - lz - tz);
-
-    return {lz, data_size, tz};
 }
 
 template <typename T>
 UInt32 compressDataForType(const char * source, UInt32 source_size, char * dest, UInt32 dest_size)
 {
+    constexpr unsigned value_bits = sizeof(T) * 8;
+    constexpr unsigned length_bits = getBitLengthOfLength(sizeof(T));
+    constexpr unsigned header_bits = getWindowHeaderBits(sizeof(T));
+
     if (source_size % sizeof(T) != 0)
         throw Exception(ErrorCodes::CANNOT_COMPRESS, "Cannot compress with Gorilla codec, data size {} is not aligned to {}", source_size, sizeof(T));
 
@@ -213,74 +197,79 @@ UInt32 compressDataForType(const char * source, UInt32 source_size, char * dest,
     const char * const dest_end = dest + dest_size;
 
     const UInt32 items_count = source_size / sizeof(T);
-
     unalignedStoreLittleEndian<UInt32>(dest, items_count);
-    dest += sizeof(items_count);
+    if (items_count == 0)
+        return sizeof(items_count);
 
-    T prev_value = 0;
-    // That would cause first XORed value to be written in-full.
-    BinaryValueInfo prev_xored_info{0, 0, 0};
+    T prev_value = unalignedLoadLittleEndian<T>(source);
+    unalignedStoreLittleEndian<T>(dest + sizeof(items_count), prev_value);
+    source += sizeof(T);
+    dest += sizeof(items_count) + sizeof(T);
 
-    if (source < source_end)
+    /// Keep fewer than 64 pending bits in the low end of the accumulator.
+    /// Each append adds at most 64 bits, so at most one full word needs flushing.
+    BitBuffer bits = 0;
+    unsigned pending = 0;
+    auto append = [&](unsigned count, UInt64 value)
     {
-        prev_value = unalignedLoadLittleEndian<T>(source);
-        unalignedStoreLittleEndian<T>(dest, prev_value);
+        bits = (bits << count) | value;
+        pending += count;
+        if (pending >= 64)
+        {
+            pending -= 64;
+            if (dest_end - dest < 8) [[unlikely]]
+                throw Exception(ErrorCodes::CANNOT_COMPRESS, "Not enough space to compress Gorilla data");
+            unalignedStoreBigEndian<UInt64>(dest, static_cast<UInt64>(bits >> pending));
+            dest += sizeof(UInt64);
+        }
+    };
 
-        source += sizeof(prev_value);
-        dest += sizeof(prev_value);
-    }
-
-    BitWriter writer(dest, dest_end - dest);
-
-    static const auto DATA_BIT_LENGTH = getBitLengthOfLength(sizeof(T));
-    // -1 since there must be at least 1 non-zero bit.
-    static const auto LEADING_ZEROES_BIT_LENGTH = DATA_BIT_LENGTH - 1;
-
+    unsigned data_bits = 0;
+    unsigned trailing_zero_bits = 0;
     while (source < source_end)
     {
         const T curr_value = unalignedLoadLittleEndian<T>(source);
-        source += sizeof(curr_value);
-
-        const auto xored_data = curr_value ^ prev_value;
-        const BinaryValueInfo curr_xored_info = getBinaryValueInfo(xored_data);
+        source += sizeof(T);
+        const UInt64 xored_data = curr_value ^ prev_value;
+        prev_value = curr_value;
 
         if (xored_data == 0)
         {
-            writer.writeBits(1, 0);
+            append(1, 0);
+            continue;
         }
-        else if (prev_xored_info.data_bits != 0
-                && prev_xored_info.leading_zero_bits <= curr_xored_info.leading_zero_bits
-                && prev_xored_info.trailing_zero_bits <= curr_xored_info.trailing_zero_bits)
-        {
-            writer.writeBits(2, 0b10);
-            writer.writeBits(prev_xored_info.data_bits, xored_data >> prev_xored_info.trailing_zero_bits);
-        }
+
+        const unsigned significant_bits = std::bit_width(xored_data);
+        const unsigned trailing = std::countr_zero(xored_data);
+        if (trailing >= trailing_zero_bits && significant_bits <= trailing_zero_bits + data_bits)
+            append(2, 0b10);
         else
         {
-            writer.writeBits(2, 0b11);
-            writer.writeBits(LEADING_ZEROES_BIT_LENGTH, curr_xored_info.leading_zero_bits);
-            writer.writeBits(DATA_BIT_LENGTH, curr_xored_info.data_bits);
-            writer.writeBits(curr_xored_info.data_bits, xored_data >> curr_xored_info.trailing_zero_bits);
-            prev_xored_info = curr_xored_info;
+            /// Emit the control bits and the new XOR window in a single append.
+            trailing_zero_bits = trailing;
+            data_bits = significant_bits - trailing;
+            const unsigned leading = value_bits - significant_bits;
+            append(header_bits, (0b11U << (header_bits - 2)) | (leading << length_bits) | data_bits);
         }
-
-        prev_value = curr_value;
+        append(data_bits, xored_data >> trailing_zero_bits);
     }
 
-    writer.flush();
-
-    return static_cast<UInt32>((dest - dest_start) + (writer.count() + 7) / 8);
+    /// Pad the last byte with zeros and copy only the bytes still pending.
+    const unsigned tail_size = (pending + 7) / 8;
+    if (dest_end - dest < tail_size) [[unlikely]]
+        throw Exception(ErrorCodes::CANNOT_COMPRESS, "Not enough space to compress Gorilla data");
+    char tail[sizeof(UInt64)];
+    unalignedStoreBigEndian<UInt64>(tail, static_cast<UInt64>(bits << (64 - pending)));
+    memcpy(dest, tail, tail_size);
+    return static_cast<UInt32>(dest - dest_start + tail_size);
 }
-
-using BitBuffer = unsigned __int128;
-constexpr unsigned buffer_bits = sizeof(BitBuffer) * 8;
 
 template <typename T>
 UInt32 decompressDataForType(const char * source, UInt32 source_size, char * dest, UInt32 dest_size)
 {
     constexpr unsigned value_bits = sizeof(T) * 8;
     constexpr unsigned length_bits = getBitLengthOfLength(sizeof(T));
-    constexpr unsigned header_bits = 2 + (length_bits - 1) + length_bits;
+    constexpr unsigned header_bits = getWindowHeaderBits(sizeof(T));
 
     if (source_size < sizeof(UInt32) + sizeof(T))
         return 0;
@@ -437,10 +426,10 @@ UInt32 CompressionCodecGorilla::doCompressData(const char * source, UInt32 sourc
     dest[0] = data_bytes_size;
     dest[1] = bytes_to_skip; /// unused (backward compatibility)
     memcpy(&dest[2], source, bytes_to_skip);
-    size_t start_pos = 2 + bytes_to_skip;
+    const UInt32 start_pos = 2 + bytes_to_skip;
     UInt32 result_size = 0;
 
-    const UInt32 compressed_size = getMaxCompressedDataSize(source_size);
+    const UInt32 compressed_size = getMaxCompressedDataSize(source_size) - start_pos;
     switch (data_bytes_size)
     {
     case 1:
