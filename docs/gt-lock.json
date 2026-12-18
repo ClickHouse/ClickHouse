@@ -7,42 +7,42 @@
       "versionId": "2451d786d09d5a3e9c72dfd0ad749662dacf8618c750eeed3c4c6bdea1347e23",
       "translations": {
         "zh": {
-          "updatedAt": "2026-12-18T07:29:19.873Z",
+          "updatedAt": "2026-12-18T07:31:52.964Z",
           "fileName": "docs.json",
           "postProcessHash": "cfe6badd40a35eab695d6034916245ae57edbe8765d2b343e104f4dc05b595d8"
         },
         "fr": {
-          "updatedAt": "2026-12-18T07:29:20.034Z",
+          "updatedAt": "2026-12-18T07:31:53.129Z",
           "fileName": "docs.json",
           "postProcessHash": "cfe6badd40a35eab695d6034916245ae57edbe8765d2b343e104f4dc05b595d8"
         },
         "es": {
-          "updatedAt": "2026-12-18T07:29:19.461Z",
+          "updatedAt": "2026-12-18T07:31:52.543Z",
           "fileName": "docs.json",
           "postProcessHash": "cfe6badd40a35eab695d6034916245ae57edbe8765d2b343e104f4dc05b595d8"
         },
         "ja": {
-          "updatedAt": "2026-12-18T07:29:19.553Z",
+          "updatedAt": "2026-12-18T07:31:52.642Z",
           "fileName": "docs.json",
           "postProcessHash": "cfe6badd40a35eab695d6034916245ae57edbe8765d2b343e104f4dc05b595d8"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-18T07:29:19.716Z",
+          "updatedAt": "2026-12-18T07:31:52.807Z",
           "fileName": "docs.json",
           "postProcessHash": "cfe6badd40a35eab695d6034916245ae57edbe8765d2b343e104f4dc05b595d8"
         },
         "ru": {
-          "updatedAt": "2026-12-18T07:29:19.794Z",
+          "updatedAt": "2026-12-18T07:31:52.885Z",
           "fileName": "docs.json",
           "postProcessHash": "cfe6badd40a35eab695d6034916245ae57edbe8765d2b343e104f4dc05b595d8"
         },
         "ko": {
-          "updatedAt": "2026-12-18T07:29:19.631Z",
+          "updatedAt": "2026-12-18T07:31:52.722Z",
           "fileName": "docs.json",
           "postProcessHash": "cfe6badd40a35eab695d6034916245ae57edbe8765d2b343e104f4dc05b595d8"
         },
         "ar": {
-          "updatedAt": "2026-12-18T07:29:19.956Z",
+          "updatedAt": "2026-12-18T07:31:53.045Z",
           "fileName": "docs.json",
           "postProcessHash": "cfe6badd40a35eab695d6034916245ae57edbe8765d2b343e104f4dc05b595d8"
         }
@@ -75570,47 +75570,47 @@
     },
     {
       "fileId": "26ae50b88e6d3ab5f0fb62bb8181ef25c6580338c26d83abe3c95a86938df061",
-      "versionId": "bece9f7a5b3d16c4591628aab10f25f035a18a9cebbdc0dce28e1cb75c5ca7ab",
+      "versionId": "c3e2dd6edfa64b811e9b63a6a005cdecc19a55ac95eaaf0654efdf8f2c6679ca",
       "translations": {
         "zh": {
-          "updatedAt": "2026-12-17T20:36:15.071Z",
+          "updatedAt": "2026-12-18T07:31:55.860Z",
           "fileName": "zh/guides/oss/deployment-and-scaling/keeper/index.mdx",
-          "postProcessHash": "751e41d4952c6ac042a810a1d7c637035e2ffbf6d0e91ea606ce7da28538d223"
-        },
-        "ru": {
-          "updatedAt": "2026-12-17T20:36:15.072Z",
-          "fileName": "ru/guides/oss/deployment-and-scaling/keeper/index.mdx",
-          "postProcessHash": "f00a18680d51e96abde26e96df5af14a437ebeee27de746beb93203e9d333bb7"
+          "postProcessHash": "e82fbb66f5eee95690a6f58fe743213189f25420b1edeb749d8bf853d4c4e839"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-17T20:36:15.073Z",
+          "updatedAt": "2026-12-18T07:31:55.861Z",
           "fileName": "pt-BR/guides/oss/deployment-and-scaling/keeper/index.mdx",
-          "postProcessHash": "1fa6d5735ba07ebdec3408aeb4902829da127e8276072de3bdad55b397a98e42"
-        },
-        "ja": {
-          "updatedAt": "2026-12-17T20:36:15.073Z",
-          "fileName": "ja/guides/oss/deployment-and-scaling/keeper/index.mdx",
-          "postProcessHash": "ed1c4e0217ae930e02a7fed4caa07be05f329df886c32217b9853c36f8265396"
-        },
-        "ko": {
-          "updatedAt": "2026-12-17T20:36:15.074Z",
-          "fileName": "ko/guides/oss/deployment-and-scaling/keeper/index.mdx",
-          "postProcessHash": "0b33b42644d1611471d13753f6ab1e3fffbc42566219b8c38d9c1f52c181b4ca"
-        },
-        "fr": {
-          "updatedAt": "2026-12-17T20:36:15.075Z",
-          "fileName": "fr/guides/oss/deployment-and-scaling/keeper/index.mdx",
-          "postProcessHash": "add6ccd640a26c9f4af79650fad104e5e65edd4288feb27451bdaed3b41c70fc"
+          "postProcessHash": "6b5e45246ea369e16d7ca4c8f94afe639b63a6c2bb636f092373f075decb1b76"
         },
         "es": {
-          "updatedAt": "2026-12-17T20:36:15.075Z",
+          "updatedAt": "2026-12-18T07:31:55.862Z",
           "fileName": "es/guides/oss/deployment-and-scaling/keeper/index.mdx",
-          "postProcessHash": "f70d41a0ea48b15ed54ce803e8d8ff58f12644ed01fd5dd9bd0cb311c5bb8087"
+          "postProcessHash": "6b9661ca1310fd2f8b40f3531b28fce5544eb56cc81649187e80d73ccfe3a86b"
+        },
+        "ja": {
+          "updatedAt": "2026-12-18T07:31:55.862Z",
+          "fileName": "ja/guides/oss/deployment-and-scaling/keeper/index.mdx",
+          "postProcessHash": "fc79f4366219d6b204f981cdf3fdfdce4e3da7e2ec917c07dac3bf915a72ddef"
+        },
+        "ru": {
+          "updatedAt": "2026-12-18T07:31:55.863Z",
+          "fileName": "ru/guides/oss/deployment-and-scaling/keeper/index.mdx",
+          "postProcessHash": "a553f2992ef49b709cf06a98ad18941d12f25e413db226167e404b8195c24702"
         },
         "ar": {
-          "updatedAt": "2026-12-17T20:36:15.076Z",
+          "updatedAt": "2026-12-18T07:31:55.863Z",
           "fileName": "ar/guides/oss/deployment-and-scaling/keeper/index.mdx",
-          "postProcessHash": "efbe8b7a69ed684827d27bf7a02443a3a4a2053cce354a0a91b1a98570a47724"
+          "postProcessHash": "6519837cfa7dda8ff08f3153b61159344181745acb43e93d235c3111b403ca56"
+        },
+        "fr": {
+          "updatedAt": "2026-12-18T07:31:55.864Z",
+          "fileName": "fr/guides/oss/deployment-and-scaling/keeper/index.mdx",
+          "postProcessHash": "a9c52f9c43323b62ac55c9464c0b8f21cc98d63d1b15f1214bdf6d92d500c653"
+        },
+        "ko": {
+          "updatedAt": "2026-12-18T07:31:55.864Z",
+          "fileName": "ko/guides/oss/deployment-and-scaling/keeper/index.mdx",
+          "postProcessHash": "d40bc10fdd70f920e3b70ac586dbeeb12762d178832bac5e04dd3906a85889aa"
         }
       },
       "fileName": "guides/oss/deployment-and-scaling/keeper/index.mdx"
