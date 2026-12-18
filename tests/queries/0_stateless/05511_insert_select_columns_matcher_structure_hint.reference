@@ -32,6 +32,9 @@ asterisk inside a function
 1	(1,2)
 matcher over a lambda argument keeps the structure of the insertion table
 0123	[(2)]
+tuple lambda argument shadows the table alias
+0123	[(2)]
+0123	[2]
 SQL user defined function
 1	2
 window
@@ -68,6 +71,7 @@ asterisk with REPLACE of a covered column keeps the structure of the insertion t
 asterisk with REPLACE of a removed column
 3
 matcher qualified by a lambda argument that also names the table function
+1	2
 1	2
 lambda alias, SQL user defined function and named window without columns keep the structure of the insertion table
 0123	1

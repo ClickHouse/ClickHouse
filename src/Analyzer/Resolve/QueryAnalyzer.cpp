@@ -51,6 +51,7 @@
 #include <Parsers/ASTSubquery.h>
 
 #include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeFunction.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeArray.h>
@@ -5515,21 +5516,99 @@ struct TableFunctionColumnsReadCheck
         return reads;
     }
 
+    /// Read the declared type of a literal, a `CAST`, or an array of equally typed values.
+    /// Resolving or executing arbitrary expressions here could read the very table function we are analyzing.
+    [[nodiscard]] DataTypePtr getDeclaredType(const QueryTreeNodePtr & node) const
+    {
+        if (auto type = getExpressionNodeResultTypeOrNull(node))
+            return type;
+
+        const auto * function = node->as<FunctionNode>();
+        if (!function || scope.aliases.alias_name_to_lambda_node.contains(function->getFunctionName()))
+            return {};
+
+        const auto & arguments = function->getArguments().getNodes();
+        if (function->getFunctionName() == "CAST" && arguments.size() == 2)
+        {
+            const auto * name = arguments[1]->as<ConstantNode>();
+            if (name && name->getResultType()->getTypeId() == TypeIndex::String)
+                return DataTypeFactory::instance().tryGet(String(name->getDataAt()));
+        }
+
+        if (function->getFunctionName() != "array" || arguments.empty())
+            return {};
+
+        checkStackSize();
+        DataTypePtr element_type;
+        for (const auto & argument : arguments)
+        {
+            auto type = getDeclaredType(argument);
+            if (!type || (element_type && !type->equals(*element_type)))
+                return {};
+            element_type = std::move(type);
+        }
+        return std::make_shared<DataTypeArray>(element_type);
+    }
+
+    struct LambdaArguments
+    {
+        NameSet names;
+        const FunctionNode * table_alias_binding;
+        size_t table_alias_index;
+    };
+
+    /// `resolveQualifiedMatcher` tries a tuple argument before a same-named table alias. Ask the higher-order
+    /// function which type it binds to this argument, only when all its array types are already known.
+    [[nodiscard]] bool tupleShadowsTableAlias(const LambdaArguments & arguments) const
+    {
+        const auto * function = arguments.table_alias_binding;
+        if (!function || scope.context->getSettingsRef()[Setting::analyzer_compatibility_prefer_alias_over_subcolumn])
+            return false;
+
+        const auto & inputs = function->getArguments().getNodes();
+        if (inputs.size() < 2)
+            return false;
+        const auto & names = inputs.front()->as<LambdaNode &>().getArguments().getNames();
+        DataTypes types{std::make_shared<DataTypeFunction>(DataTypes(names.size(), nullptr), nullptr)};
+        for (size_t i = 1; i < inputs.size(); ++i)
+        {
+            auto type = getDeclaredType(inputs[i]);
+            if (!type || type->getTypeId() != TypeIndex::Array)
+                return false;
+            types.push_back(std::move(type));
+        }
+
+        auto resolver = FunctionFactory::instance().tryGet(function->getFunctionName(), scope.context);
+        if (!resolver)
+            return false;
+        resolver->getLambdaArgumentTypes(types);
+        const auto * lambda_type = typeid_cast<const DataTypeFunction *>(types.front().get());
+        if (!lambda_type || lambda_type->getArgumentTypes().size() != names.size())
+            return false;
+        const auto & type = lambda_type->getArgumentTypes()[arguments.table_alias_index];
+        return type && type->getTypeId() == TypeIndex::Tuple;
+    }
+
     /// SQL user defined functions are parsed afresh for each call. Only expand them one level.
-    [[nodiscard]] bool mayRead(const QueryTreeNodePtr & node, const NameSet & lambda_arguments = {}, bool expand_calls = true) const
+    [[nodiscard]] bool mayRead(
+        const QueryTreeNodePtr & node,
+        const LambdaArguments & lambda_arguments = {},
+        bool expand_calls = true,
+        const FunctionNode * caller = nullptr) const
     {
         if (!node)
             return false;
 
         if (const auto * identifier_node = node->as<IdentifierNode>())
         {
-            /// `f.s` reads the column `s` of the table function `f` also if `f` names a lambda argument or a column,
-            /// when that argument or column has no subcolumn `s`.
+            /// A compound identifier bound to a lambda argument resolves its subcolumn or fails there.
+            /// Unlike a matcher, it never falls back to the table alias.
             const auto & identifier = identifier_node->getIdentifier();
+            if (lambda_arguments.names.contains(identifier.front()))
+                return false;
             if (identifier.isCompound() && identifier.front() == table_function_alias)
                 return !covered_columns.contains(identifier[1]);
-
-            if (lambda_arguments.contains(identifier.front()) || covered_columns.contains(identifier.front()))
+            if (covered_columns.contains(identifier.front()))
                 return false;
 
             const auto & aliases = scope.aliases.alias_name_to_expression_node;
@@ -5537,15 +5616,19 @@ struct TableFunctionColumnsReadCheck
             return it == aliases.end() || scope.context->getSettingsRef()[Setting::prefer_column_name_to_alias] || mayReadAlias(it->second);
         }
 
-        /// Only a matcher qualified by a lambda argument or a column, as in `a -> a.COLUMNS('y')`, does not read the table function.
-        /// If the qualifier also names the table function, the matcher reads it when the argument or column is not a tuple.
+        /// A matcher on a scalar lambda argument can fall back to a table with the same name.
         if (const auto * matcher = node->as<MatcherNode>())
         {
             if (matcher->isUnqualified())
                 return true;
 
             const auto & qualifier = matcher->getQualifiedIdentifier().front();
-            if (qualifier == table_function_alias || (!lambda_arguments.contains(qualifier) && !covered_columns.contains(qualifier)))
+            if (qualifier == table_function_alias)
+            {
+                if (matcher->getQualifiedIdentifier().isCompound() || !tupleShadowsTableAlias(lambda_arguments))
+                    return true;
+            }
+            else if (!lambda_arguments.names.contains(qualifier) && !covered_columns.contains(qualifier))
                 return true;
         }
 
@@ -5567,9 +5650,17 @@ struct TableFunctionColumnsReadCheck
 
         if (const auto * lambda = node->as<LambdaNode>())
         {
-            NameSet arguments = lambda_arguments;
-            for (const auto & name : lambda->getArguments().getNames())
-                arguments.insert(name);
+            auto arguments = lambda_arguments;
+            const auto & names = lambda->getArguments().getNames();
+            for (size_t i = 0; i < names.size(); ++i)
+            {
+                arguments.names.insert(names[i]);
+                if (names[i] == table_function_alias)
+                {
+                    arguments.table_alias_binding = caller;
+                    arguments.table_alias_index = i;
+                }
+            }
             return mayRead(lambda->getExpression(), arguments, expand_calls);
         }
 
@@ -5587,7 +5678,7 @@ struct TableFunctionColumnsReadCheck
         return false;
     }
 
-    [[nodiscard]] bool mayReadFunction(const FunctionNode & function, const NameSet & lambda_arguments, bool expand_calls) const
+    [[nodiscard]] bool mayReadFunction(const FunctionNode & function, const LambdaArguments & lambda_arguments, bool expand_calls) const
     {
         const auto & function_name = function.getFunctionName();
 
@@ -5613,7 +5704,10 @@ struct TableFunctionColumnsReadCheck
         for (const auto & argument : function.getArguments())
         {
             const auto * matcher = argument->as<MatcherNode>();
-            if (!(skip_unqualified_matchers && matcher && matcher->isUnqualified()) && mayRead(argument, lambda_arguments, expand_calls))
+            if (skip_unqualified_matchers && matcher && matcher->isUnqualified())
+                continue;
+            const auto * caller = !lambda && argument == function.getArguments().getNodes().front() ? &function : nullptr;
+            if (mayRead(argument, lambda_arguments, expand_calls, caller))
                 return true;
         }
 

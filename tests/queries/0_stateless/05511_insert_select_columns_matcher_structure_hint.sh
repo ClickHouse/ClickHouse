@@ -136,6 +136,15 @@ SELECT 'matcher over a lambda argument keeps the structure of the insertion tabl
 INSERT INTO t_05511_tuple_arg SELECT s, arrayMap(a -> tuple(a.COLUMNS('y')), [CAST(tuple(2) AS Tuple(y UInt8))]) FROM file('$STRING_FILE', CSVWithNames);
 SELECT * FROM t_05511_tuple_arg;
 
+SELECT 'tuple lambda argument shadows the table alias';
+TRUNCATE TABLE t_05511_tuple_arg;
+TRUNCATE TABLE t_05511_string;
+INSERT INTO t_05511_tuple_arg SELECT s, arrayMap(f -> tuple(f.COLUMNS('y')), [CAST(tuple(2) AS Tuple(y UInt8))])
+    FROM file('$STRING_FILE', CSVWithNames) AS f SETTINGS analyzer_compatibility_prefer_alias_over_subcolumn = 0;
+INSERT INTO t_05511_string SELECT s, arrayMap(f -> f.y, [CAST(tuple(2) AS Tuple(y UInt8))]) FROM file('$STRING_FILE', CSVWithNames) AS f;
+SELECT * FROM t_05511_tuple_arg;
+SELECT * FROM t_05511_string;
+
 SELECT 'SQL user defined function';
 INSERT INTO t_05511 SELECT x, $UDF(0) FROM file('$CSV_FILE', CSVWithNames);
 SELECT * FROM t_05511;
@@ -205,6 +214,8 @@ SELECT * FROM t_05511_x;
 
 SELECT 'matcher qualified by a lambda argument that also names the table function';
 INSERT INTO t_05511 SELECT x, arrayMap(f -> coalesce(f.COLUMNS('y'), 0), [1])[1] FROM file('$CSV_FILE', CSVWithNames) AS f;
+INSERT INTO t_05511 SELECT x, arrayMap(f -> coalesce(f.COLUMNS('y'), 0), [CAST(tuple(9) AS Tuple(y UInt8))])[1]
+    FROM file('$CSV_FILE', CSVWithNames) AS f SETTINGS analyzer_compatibility_prefer_alias_over_subcolumn = 1;
 SELECT * FROM t_05511;
 TRUNCATE TABLE t_05511;
 
