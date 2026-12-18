@@ -1,3 +1,4 @@
+#include <Columns/ColumnBatch.h>
 #include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnSparse.h>
 #include <Core/SortCursor.h>
@@ -242,7 +243,7 @@ void PartialSortingTransform::transform(Chunk & chunk)
     for (const auto & col_desc : description)
     {
         auto & column_entry = block.getByName(col_desc.column_name);
-        column_entry.column = convertToFullColumnIfReplicationNotUseful(column_entry.column);
+        column_entry.column = ColumnReplicated::materializeIfNotUseful(column_entry.column);
     }
 
     /** If we've saved columns from previously blocks we could filter all rows from current block
@@ -264,8 +265,9 @@ void PartialSortingTransform::transform(Chunk & chunk)
 
         if (result_size_hint < rows_num)
         {
-            for (auto & column : block)
-                column.column = column.column->filter(filter, result_size_hint);
+            auto columns = block.getColumns();
+            ColumnBatch(columns).filter(filter, result_size_hint);
+            block.setColumns(columns);
         }
     }
 
@@ -296,14 +298,10 @@ void PartialSortingTransform::transform(Chunk & chunk)
             size_t raw_block_columns_size = raw_block_columns.size();
             Columns sort_description_threshold_columns_updated(raw_block_columns_size);
 
+            /// Unwrap the threshold row. Otherwise `assertTypeEquality` may fail when comparing
+            /// a `ColumnNullable` against a `ColumnReplicated` from a `JOIN`.
             for (size_t i = 0; i < raw_block_columns_size; ++i)
-            {
-                MutableColumnPtr sort_description_threshold_column_updated = raw_block_columns[i]->cloneEmpty();
-                sort_description_threshold_column_updated->insertFrom(*raw_block_columns[i], min_row_to_compare);
-                /// Without this, `assertTypeEquality` may fail when comparing a ColumnNullable against a ColumnReplicated (received from JOIN).
-                sort_description_threshold_columns_updated[i]
-                    = removeSpecialRepresentations(sort_description_threshold_column_updated->getPtr());
-            }
+                sort_description_threshold_columns_updated[i] = raw_block_columns[i]->getFullRow(min_row_to_compare);
 
             sort_description_threshold_columns = std::move(sort_description_threshold_columns_updated);
             if (threshold_tracker)

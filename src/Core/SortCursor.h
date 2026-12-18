@@ -1000,10 +1000,12 @@ class SortQueueVariants
 public:
     SortQueueVariants() = default;
 
-    SortQueueVariants(const DataTypes & sort_description_types, const SortDescription & sort_description);
+    /// A specialized single-key cursor requires a concrete column type. A replicated
+    /// key must use virtual comparisons, and compiled comparisons need full keys.
+    SortQueueVariants(const DataTypes & sort_description_types, const SortDescription & sort_description, bool has_replicated_keys = false);
 
-    SortQueueVariants(const Block & header, const SortDescription & sort_description)
-        : SortQueueVariants(extractSortDescriptionTypesFromHeader(header, sort_description), sort_description)
+    SortQueueVariants(const Block & header, const SortDescription & sort_description, bool has_replicated_keys = false)
+        : SortQueueVariants(extractSortDescriptionTypesFromHeader(header, sort_description), sort_description, has_replicated_keys)
     {
     }
 

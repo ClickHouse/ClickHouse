@@ -1,6 +1,7 @@
+#include <limits>
 #include <utility>
 #include <Processors/Transforms/SquashingTransform.h>
-#include <Columns/IColumn.h>
+#include <base/arithmeticOverflow.h>
 #include <Interpreters/Squashing.h>
 #include <Processors/Chunk.h>
 #include <Processors/Transforms/AggregatingTransform.h>
@@ -66,20 +67,6 @@ void SquashingTransform::work()
     }
 }
 
-namespace
-{
-
-/// `Chunk::bytes` with constant columns at their materialized size, as `Squashing::squash` materializes them.
-size_t squashedBytes(const Chunk & chunk)
-{
-    size_t bytes = 0;
-    for (const auto & column : chunk.getColumns())
-        bytes += isColumnConst(*column) ? column->byteSizeAt(0) * column->size() : column->byteSize();
-    return bytes;
-}
-
-}
-
 SimpleSquashingChunksTransform::SimpleSquashingChunksTransform(
     SharedHeader header, size_t min_block_size_rows, size_t min_block_size_bytes,
     size_t max_block_size_rows_, size_t max_block_size_bytes_)
@@ -92,20 +79,22 @@ SimpleSquashingChunksTransform::SimpleSquashingChunksTransform(
 
 void SimpleSquashingChunksTransform::consume(Chunk chunk)
 {
-    const size_t chunk_bytes = max_block_size_bytes && chunk.getNumRows() ? squashedBytes(chunk) : 0;
+    Squashing::Input input(std::move(chunk));
     const size_t buffered_rows = squashing.getRows();
+
     /// A generation round always empties `squashing`, so the buffered bytes are those added since it was last empty.
     if (!buffered_rows)
         buffered_bytes = 0;
-    else if ((max_block_size_rows && buffered_rows + chunk.getNumRows() > max_block_size_rows)
-             || (max_block_size_bytes && buffered_bytes + chunk_bytes > max_block_size_bytes))
+    else if ((max_block_size_rows && buffered_rows + input.chunk.getNumRows() > max_block_size_rows)
+             || (max_block_size_bytes && (buffered_bytes > max_block_size_bytes || input.output_bytes > max_block_size_bytes - buffered_bytes)))
     {
         flushed_chunk = Squashing::squash(squashing.flush(), getOutputPort().getSharedHeader());
         buffered_bytes = 0;
     }
 
-    buffered_bytes += chunk_bytes;
-    squashing.add(std::move(chunk));
+    if (max_block_size_bytes)
+        buffered_bytes += input.output_bytes;
+    squashing.add(std::move(input));
 }
 
 Chunk SimpleSquashingChunksTransform::generate()
@@ -168,8 +157,10 @@ void ProgressiveSquashingChunksTransform::consume(Chunk chunk)
         return;
     }
 
-    held_bytes += squashedBytes(chunk);
-    squashing.add(std::move(chunk));
+    Squashing::Input input(std::move(chunk));
+    if (common::addOverflow(held_bytes, input.output_bytes, held_bytes))
+        held_bytes = std::numeric_limits<size_t>::max();
+    squashing.add(std::move(input));
     takeSquashedChunks(/*all_rows=*/ false);
 
     /// Keep at most as many rows as the stream already sent: the first chunk leaves at once and the

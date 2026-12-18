@@ -114,8 +114,9 @@ void SortCursorImpl::reset(const Columns & columns, const Block & block, UInt64 
     permutation = perm;
 }
 
-SortQueueVariants::SortQueueVariants(const DataTypes & sort_description_types, const SortDescription & sort_description)
+SortQueueVariants::SortQueueVariants(const DataTypes & sort_description_types, const SortDescription & sort_description, bool has_replicated_keys)
 {
+    chassert(!has_replicated_keys || !sort_description.compiled_sort_description);
     bool has_collation = false;
     for (const auto & column_description : sort_description)
     {
@@ -133,6 +134,12 @@ SortQueueVariants::SortQueueVariants(const DataTypes & sort_description_types, c
     }
     if (sort_description.size() == 1)
     {
+        if (has_replicated_keys)
+        {
+            initializeQueues<SimpleSortCursor>();
+            return;
+        }
+
         bool result = false;
         if (!sort_description_types[0]->isNullable())
         {

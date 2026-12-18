@@ -6,6 +6,7 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnSparse.h>
+#include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/assert_cast.h>
 #include <Core/Block.h>
@@ -15,7 +16,7 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeUUID.h>
 #include <DataTypes/DataTypesNumber.h>
-#include <Processors/Transforms/SortingTransform.h>
+#include <Processors/Transforms/MergeSorter.h>
 
 using namespace DB;
 
@@ -236,6 +237,78 @@ TEST(MergeSorter, PreserveRowsKeepsDuplicates)
     }
 }
 
+TEST(MergeSorter, SharedStringValues)
+{
+    const auto type = DB::make_intrusive<DataTypeString>();
+    const auto header = makeHeader(type);
+    auto strings = type->createColumn();
+    strings->insert("c");
+    strings->insert("a");
+    strings->insert("b");
+    ColumnPtr dictionary = std::move(strings);
+    auto numbers = ColumnUInt64::create();
+    for (UInt64 value : {3u, 1u, 2u})
+        numbers->insertValue(value);
+    const ColumnPtr payload = std::move(numbers);
+
+    Chunks chunks;
+    for (UInt8 first : {UInt8{1}, UInt8{2}})
+    {
+        auto indexes = ColumnUInt8::create();
+        indexes->insertValue(first);
+        indexes->insertValue(0);
+        ColumnPtr mapping = std::move(indexes);
+        chunks.emplace_back(Columns{ColumnReplicated::create(dictionary, mapping), ColumnReplicated::create(payload, mapping)}, 2);
+    }
+    MergeSorter sorter(header, std::move(chunks), ascending(), 2, 0);
+    String merged;
+    while (auto chunk = sorter.read())
+    {
+        const auto & key = chunk.getColumns().front();
+        ASSERT_TRUE(key->isReplicated());
+        const auto & keys = assert_cast<const ColumnReplicated &>(*key);
+        const auto & values = assert_cast<const ColumnReplicated &>(*chunk.getColumns().back());
+        EXPECT_EQ(keys.getNestedColumn(), dictionary);
+        EXPECT_EQ(values.getNestedColumn(), payload);
+        EXPECT_EQ(keys.getIndexesColumn(), values.getIndexesColumn());
+        for (size_t i = 0; i < chunk.getNumRows(); ++i)
+            merged += key->getDataAt(i);
+    }
+    EXPECT_EQ(merged, "abcc");
+}
+
+TEST(MergeSorter, MixedPayloadAcrossOutputBlocks)
+{
+    const auto header = std::make_shared<const Block>(Block{
+        ColumnWithTypeAndName(DB::make_intrusive<DataTypeUInt64>(), "key"),
+        ColumnWithTypeAndName(DB::make_intrusive<DataTypeString>(), "payload")});
+
+    /// The first range spans multiple batches of deferred copies. The second output
+    /// block contains both replicated rows and ordinary strings, truncated by the limit.
+    auto strings = ColumnString::create();
+    strings->insert("a");
+    strings->insert("b");
+    auto indexes = ColumnUInt8::create();
+    for (size_t i = 0; i < 600; ++i)
+        indexes->insertValue(i % 2);
+    Chunks chunks;
+    chunks.emplace_back(Columns{ColumnUInt64::create(600, 1), ColumnReplicated::create(MutableColumnPtr(std::move(strings)), std::move(indexes))}, 600);
+    auto tail = ColumnString::create();
+    tail->insert("c");
+    tail->insert("d");
+    chunks.emplace_back(Columns{ColumnUInt64::create(2, 2), std::move(tail)}, 2);
+
+    MergeSorter sorter(header, std::move(chunks), ascending(), 500, 601);
+    size_t row = 0;
+    while (auto chunk = sorter.read())
+    {
+        const auto & payload = chunk.getColumns().back();
+        for (size_t i = 0; i < chunk.getNumRows(); ++i, ++row)
+            EXPECT_EQ(payload->getDataAt(i), row == 600 ? "c" : (row % 2 ? "b" : "a"));
+    }
+    EXPECT_EQ(row, 601);
+}
+
 TEST(MergeSorter, ConstantSparseAndReplicatedColumns)
 {
     const auto header = makeHeader(DB::make_intrusive<DataTypeUInt64>());
@@ -261,6 +334,30 @@ TEST(MergeSorter, ConstantSparseAndReplicatedColumns)
             ? std::vector<UInt64>{100, 300, 200, 201, 301} : std::vector<UInt64>{100, 200, 201, 301};
         EXPECT_EQ(readPayloads(sorter, 2), expected);
     }
+}
+
+TEST(MergeSorter, PreferredBytesAccountForExpandedPayload)
+{
+    const auto header = std::make_shared<const Block>(Block{
+        ColumnWithTypeAndName(DB::make_intrusive<DataTypeUInt64>(), "key"),
+        ColumnWithTypeAndName(DB::make_intrusive<DataTypeString>(), "payload")});
+
+    /// Each input stores one 512-byte value. The merged payload stores a copy per
+    /// row, so a 64 KiB target should produce a block of about 128 rows.
+    Chunks chunks;
+    for (char value : {'a', 'b'})
+    {
+        auto strings = ColumnString::create();
+        strings->insert(String(512, value));
+        auto payload = ColumnReplicated::create(MutableColumnPtr(std::move(strings)), ColumnUInt8::create(1024, UInt8{0}));
+        chunks.emplace_back(Columns{ColumnUInt64::create(1024, 1), std::move(payload)}, 1024);
+    }
+
+    MergeSorter sorter(header, std::move(chunks), ascending(), 1024, 0, MergeSorter::Mode::PreserveRows, 64 * 1024);
+    EXPECT_EQ(sorter.getMaxMergedBlockSize(), MergeSorter::MIN_BYTE_SIZED_BLOCK_ROWS);
+    const auto first = sorter.read();
+    ASSERT_EQ(first.getNumRows(), MergeSorter::MIN_BYTE_SIZED_BLOCK_ROWS);
+    EXPECT_EQ(first.getColumns().back()->getDataAt(0), String(512, 'a'));
 }
 
 TEST(MergeSorter, PreferredBytesRespectTheRowLimit)

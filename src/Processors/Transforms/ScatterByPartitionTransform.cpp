@@ -162,10 +162,10 @@ void ScatterByPartitionTransform::generateOutputChunks()
     auto num_rows = chunk.getNumRows();
     const auto & columns = chunk.getColumns();
 
-    output_chunks.resize(output_size);
-
     if (round_robin_bucket)
     {
+        output_chunks.resize(output_size);
+
         /// The chunk is moved whole so its ChunkInfo (e.g. aggregation metadata) survives.
         output_chunks[*round_robin_bucket] = std::move(chunk);
         *round_robin_bucket = (*round_robin_bucket + 1) % output_size;
@@ -176,6 +176,7 @@ void ScatterByPartitionTransform::generateOutputChunks()
     /// which applies to every partition. The scatter below would lose it, so it is sent to all outputs.
     if (num_rows == 0 && !chunk.getChunkInfos().empty())
     {
+        output_chunks.resize(output_size);
         for (auto & output_chunk : output_chunks)
             output_chunk = chunk.clone();
         return;
@@ -188,28 +189,15 @@ void ScatterByPartitionTransform::generateOutputChunks()
         for (auto & output_index : selector)
             output_index = static_cast<UInt64>((static_cast<unsigned __int128>((*random_generator)()) * output_size) >> 64);
 
-        for (const auto & column : columns)
-        {
-            auto filtered_columns = column->scatter(output_size, selector);
-            for (size_t i = 0; i < output_size; ++i)
-                output_chunks[i].addColumn(std::move(filtered_columns[i]));
-        }
-
-        /// A chunk without columns: only the number of rows matters.
-        if (columns.empty())
-        {
-            VectorWithMemoryTracking<size_t> counts(output_size);
-            for (auto output_index : selector)
-                ++counts[output_index];
-            for (size_t i = 0; i < output_size; ++i)
-                output_chunks[i] = Chunk(Columns{}, counts[i]);
-        }
+        output_chunks = chunk.scatter(output_size, selector);
         return;
     }
 
     /// Special case for 0 key columns. It is an unlikely but still valid case.
     if (key_columns.empty())
     {
+        output_chunks.resize(output_size);
+
         /// Put all rows into the first bucket
         if (output_size > 0)
             output_chunks[0] = Chunk(columns, num_rows);
@@ -247,12 +235,7 @@ void ScatterByPartitionTransform::generateOutputChunks()
     selector.resize(num_rows);
     mapToRange(hash.data(), num_rows, static_cast<UInt32>(output_size), selector.data());
 
-    for (const auto & column : columns)
-    {
-        auto filtered_columns = column->scatter(output_size, selector);
-        for (size_t i = 0; i < output_size; ++i)
-            output_chunks[i].addColumn(std::move(filtered_columns[i]));
-    }
+    output_chunks = chunk.scatter(output_size, selector);
 
     /// A shuffle of partial aggregation states splits a chunk by the keys, and the merge on the other
     /// side needs the bucket number of each part. A two-level bucket is a function of the key, so the

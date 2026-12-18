@@ -125,7 +125,7 @@ void MergeSortingTransform::consume(Chunk chunk)
     }
 
     removeConstColumns(chunk);
-    compactReplicatedColumns(chunk);
+    chunk.compactReplicatedColumns();
 
     sum_rows_in_blocks += chunk.getNumRows();
     sum_bytes_in_blocks += chunk.allocatedBytes();

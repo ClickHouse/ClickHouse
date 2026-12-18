@@ -3,10 +3,12 @@
 #include <Interpreters/Squashing.h>
 #include <Interpreters/InsertDeduplication.h>
 #include <Core/Block.h>
-#include <Columns/ColumnSparse.h>
+#include <Columns/ColumnBatch.h>
 #include <Common/CurrentThread.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/Logger.h>
 #include <Common/logger_useful.h>
+#include <base/arithmeticOverflow.h>
 #include <base/defines.h>
 
 namespace DB
@@ -27,6 +29,24 @@ Squashing::Squashing(SharedHeader header_, size_t min_block_size_rows_, size_t m
     , max_block_size_bytes(max_block_size_bytes_)
     , squash_with_strict_limits(squash_with_strict_limits_)
 {
+}
+
+Squashing::Input::Input(Chunk && chunk_) : chunk(std::move(chunk_))
+{
+    if (!chunk.hasRows())
+        return;
+
+    for (const auto & column : chunk.getColumns())
+    {
+        const auto size = column->estimateByteSizeOfFull();
+        if (common::addOverflow(bytes, size, bytes))
+            bytes = std::numeric_limits<size_t>::max();
+
+        size_t output_size = size;
+        if ((column->isConst() && common::mulOverflow(column->byteSizeAt(0), column->size(), output_size))
+            || common::addOverflow(output_bytes, output_size, output_bytes))
+            output_bytes = std::numeric_limits<size_t>::max();
+    }
 }
 
 Chunk Squashing::flush()
@@ -51,8 +71,8 @@ Chunk Squashing::flush()
             continue;
         }
 
-        auto result = pending.pullFront();
-        accumulated.append(std::move(result));
+        auto input = pending.pullFront();
+        accumulated.append(std::move(input.chunk), input.bytes);
     }
 
     if (!accumulated)
@@ -116,11 +136,10 @@ Chunk Squashing::squash(ChunksWithOffsetsAndLengths && input_data, Chunk::ChunkI
     return result;
 }
 
-void Squashing::add(Chunk && input_chunk)
+void Squashing::add(Input && input)
 {
-    if (!input_chunk || input_chunk.getNumRows() == 0)
-        return;
-    pending.pushBack(std::move(input_chunk));
+    if (input.chunk.hasRows())
+        pending.pushBack(std::move(input));
 }
 
 bool Squashing::canGenerate()
@@ -208,24 +227,24 @@ Chunk Squashing::generateUsingOneMinBound(bool flush_if_enough_size)
 {
     while (!pending.empty())
     {
-        auto input_chunk = pending.pullFront();
+        auto input = pending.pullFront();
 
-        if (!input_chunk)
+        if (!input.chunk)
             continue;
 
         /// Just read block is already enough.
-        if (oneMinReached(input_chunk))
+        if (oneMinReached(input.chunk.getNumRows(), input.bytes))
         {
             /// If no accumulated data, return just read block.
             if (!accumulated || flush_if_enough_size)
             {
-                accumulated.append(std::move(input_chunk));
+                accumulated.append(std::move(input.chunk), input.bytes);
                 return convertToChunk();
             }
 
             /// Return accumulated data (maybe it has small size) and place new block to accumulated data.
             Chunk res_chunk = convertToChunk();
-            accumulated.append(std::move(input_chunk));
+            accumulated.append(std::move(input.chunk), input.bytes);
             return res_chunk;
         }
 
@@ -234,12 +253,12 @@ Chunk Squashing::generateUsingOneMinBound(bool flush_if_enough_size)
         {
             /// Return accumulated data and place new block to accumulated data.
             Chunk res_chunk = convertToChunk();
-            accumulated.append(std::move(input_chunk));
+            accumulated.append(std::move(input.chunk), input.bytes);
             return res_chunk;
         }
 
         /// Pushing data into accumulating vector
-        accumulated.append(std::move(input_chunk));
+        accumulated.append(std::move(input.chunk), input.bytes);
 
         /// If accumulated data is big enough, we send it
         if (oneMinReached())
@@ -274,28 +293,6 @@ Chunk Squashing::convertToChunk()
     return aggr_chunk;
 }
 
-static Chunk sliceChunk(const Chunk & chunk, size_t offset, size_t length)
-{
-    if (!chunk.getChunkInfos().empty())
-    {
-        /// If there is information in chunk, like in DeduplicationInfo,
-        /// this might brake the logic of algorithm, leading to erroneous behavior of the program
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Chunks for slicing in Squashing must have no additional information.");
-    }
-
-    Columns sliced_columns;
-    sliced_columns.reserve(chunk.getNumColumns());
-    for (const auto & col : chunk.getColumns())
-    {
-        auto sliced_col = col->cut(offset, length);
-        sliced_columns.push_back(std::move(sliced_col));
-    }
-
-    Chunk result(std::move(sliced_columns), length);
-
-    return result;
-}
-
 Chunk Squashing::squashWithoutChunkInfo(Chunks && input_chunks)
 {
     ChunksWithOffsetsAndLengths data;
@@ -313,83 +310,25 @@ Chunk Squashing::squash(ChunksWithOffsetsAndLengths && input_data)
     if (input_data.empty())
         return {};
 
-    MutableColumns mutable_columns;
     size_t rows = 0;
     for (const auto & data : input_data)
         rows += data.length;
 
-    {
-        auto & front_data = input_data[0];
-        auto & first_chunk = front_data.chunk;
-        auto exhausted = (front_data.offset + front_data.length == first_chunk.getNumRows());
-        mutable_columns.reserve(first_chunk.getNumColumns());
-        Columns columns;
-        if (exhausted && front_data.offset == 0)
-        {
-            columns = first_chunk.detachColumns();
-        }
-        else
-        {
-            Chunk sliced_chunk = sliceChunk(first_chunk, front_data.offset, front_data.length);
-            columns = sliced_chunk.detachColumns();
-        }
+    const auto & front_data = input_data.front();
+    const bool front_is_whole = front_data.offset == 0 && front_data.length == front_data.chunk.getNumRows();
 
-        for (auto & column : columns)
-            mutable_columns.push_back(IColumn::mutate(std::move(column)));
-    }
+    /// Information in a chunk, like `DeduplicationInfo`, might break the logic of the algorithm if the chunk is cut.
+    if (!front_is_whole && !front_data.chunk.getChunkInfos().empty())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Chunks for slicing in Squashing must have no additional information.");
 
-    size_t num_columns = mutable_columns.size();
-    /// Collect the list of source columns for each column.
-    std::vector<VectorWithMemoryTracking<ColumnPtr>> source_columns_list(num_columns);
-    std::vector<UInt8> have_same_serialization(num_columns, true);
+    VectorWithMemoryTracking<ColumnBatch::Slice> slices;
+    slices.reserve(input_data.size());
+    for (auto & data : input_data)
+        slices.push_back({data.chunk.detachColumns(), data.offset, data.length});
 
-    for (size_t i = 0; i != num_columns; ++i)
-        source_columns_list[i].reserve(input_data.size() - 1);
-
-    for (size_t chunk_ind = 1; chunk_ind < input_data.size(); ++chunk_ind) // We've already processed the first chunk above
-    {
-        auto & chunk = input_data[chunk_ind].chunk;
-        Columns columns = chunk.detachColumns();
-        for (size_t col_ind = 0; col_ind != num_columns; ++col_ind)
-        {
-            /// Need to check if there are any sparse columns in subcolumns,
-            /// since `IColumn::isSparse` is not recursive but sparse column can be inside a tuple, for example.
-            have_same_serialization[col_ind] &= columns[col_ind]->structureEquals(*mutable_columns[col_ind]);
-            source_columns_list[col_ind].emplace_back(std::move(columns[col_ind]));
-        }
-    }
-
-    for (size_t col_ind = 0; col_ind != num_columns; ++col_ind)
-    {
-        /// Materialize ColumnConst before concatenation, because ColumnConst::insertRangeFrom
-        /// ignores the source value and just increments the row count
-        if (isColumnConst(*mutable_columns[col_ind]))
-        {
-            mutable_columns[col_ind] = IColumn::mutate(mutable_columns[col_ind]->convertToFullColumnIfConst());
-            for (auto & column : source_columns_list[col_ind])
-                column = column->convertToFullColumnIfConst();
-        }
-        if (!have_same_serialization[col_ind])
-        {
-            mutable_columns[col_ind] = IColumn::mutate(removeSpecialRepresentations(mutable_columns[col_ind]->convertToFullColumnIfConst()));
-            for (auto & column : source_columns_list[col_ind])
-                column = removeSpecialRepresentations(column->convertToFullColumnIfConst());
-        }
-
-        /// We know all the data we will insert in advance and can make all necessary pre-allocations.
-        mutable_columns[col_ind]->prepareForSquashing(source_columns_list[col_ind], /* factor */ 1);
-        for (size_t chunk_ind = 1; chunk_ind < input_data.size(); ++chunk_ind)
-        {
-            auto column = std::move(source_columns_list[col_ind][chunk_ind - 1]);
-            mutable_columns[col_ind]->insertRangeFrom(*column, input_data[chunk_ind].offset, input_data[chunk_ind].length);
-        }
-    }
-
-    Chunk result;
-    result.setColumns(std::move(mutable_columns), rows);
-
-    chassert(result);
-    return result;
+    Chunk result_chunk(ColumnBatch::concatenate(std::move(slices)), rows);
+    chassert(result_chunk);
+    return result_chunk;
 }
 
 bool Squashing::oneMinReached(size_t rows, size_t bytes) const
@@ -403,11 +342,6 @@ bool Squashing::oneMinReached() const
 {
     return oneMinReached(accumulated.getRows(), accumulated.getBytes());
 };
-
-bool Squashing::oneMinReached(const Chunk & chunk) const
-{
-    return oneMinReached(chunk.getNumRows(), chunk.bytes());
-}
 
 bool Squashing::allMinReached() const
 {
@@ -430,10 +364,9 @@ bool Squashing::oneMaxReached() const
     return oneMaxReached(accumulated.getRows(), accumulated.getBytes());
 }
 
-void Squashing::AccumulatedChunks::append(Chunk && chunk)
+void Squashing::AccumulatedChunks::append(Chunk && chunk, size_t bytes_to_add)
 {
     size_t rows_to_add = chunk.getNumRows();
-    size_t bytes_to_add = chunk.bytes();
     append(std::move(chunk), rows_to_add, bytes_to_add, 0);
 }
 
@@ -451,13 +384,11 @@ ChunksWithOffsetsAndLengths Squashing::AccumulatedChunks::extract()
     return std::move(data);
 }
 
-void Squashing::PendingQueue::pushBack(Chunk && chunk)
+void Squashing::PendingQueue::pushBack(Input && input)
 {
-    size_t rows = chunk.getNumRows();
-    size_t bytes = chunk.bytes();
-    chunks.push_back(std::move(chunk));
-    total_rows += rows;
-    total_bytes += bytes;
+    chunks.push_back(std::move(input));
+    total_rows += chunks.back().chunk.getNumRows();
+    total_bytes += chunks.back().bytes;
 }
 
 size_t Squashing::PendingQueue::getBytes() const
@@ -466,10 +397,10 @@ size_t Squashing::PendingQueue::getBytes() const
         return total_bytes;
 
     size_t result = total_bytes;
-    result -= chunks.front().bytes();
-    size_t total_rows_in_front = chunks.front().getNumRows();
+    result -= chunks.front().bytes;
+    size_t total_rows_in_front = chunks.front().chunk.getNumRows();
     size_t rows_in_front = total_rows_in_front - offset_first;
-    double bytes_per_row = static_cast<double>(chunks.front().bytes()) / static_cast<double>(total_rows_in_front);
+    double bytes_per_row = static_cast<double>(chunks.front().bytes) / static_cast<double>(total_rows_in_front);
 
     result += static_cast<size_t>(bytes_per_row * static_cast<double>(rows_in_front));
     return result;
@@ -478,27 +409,25 @@ size_t Squashing::PendingQueue::getBytes() const
 void Squashing::PendingQueue::dropFront()
 {
     auto & front = chunks.front();
-    size_t rows = front.getNumRows();
-    size_t bytes = front.bytes();
-    total_rows -= rows;
-    total_bytes -= bytes;
+    total_rows -= front.chunk.getNumRows();
+    total_bytes -= front.bytes;
     offset_first = 0;
     chunks.pop_front();
 }
 
-Chunk Squashing::PendingQueue::pullFront()
+Squashing::Input Squashing::PendingQueue::pullFront()
 {
     auto result = std::move(chunks.front());
-    total_rows -= result.getNumRows();
-    total_bytes -= result.bytes();
+    total_rows -= result.chunk.getNumRows();
+    total_bytes -= result.bytes;
     chunks.pop_front();
     return result;
 }
 
-Squashing::PendingQueue::ConsumptionPlan Squashing::PendingQueue::calculateConsumable(const Chunk & chunk, size_t offset, size_t max_rows, size_t max_bytes)
+Squashing::PendingQueue::ConsumptionPlan Squashing::PendingQueue::calculateConsumable(const Input & chunk, size_t offset, size_t max_rows, size_t max_bytes)
 {
-    size_t total_rows_in_chunk = chunk.getNumRows();
-    size_t total_bytes_in_chunk = chunk.bytes();
+    size_t total_rows_in_chunk = chunk.chunk.getNumRows();
+    size_t total_bytes_in_chunk = chunk.bytes;
 
     if (offset == 0 &&
         (!max_rows || total_rows_in_chunk <= max_rows) &&
@@ -545,8 +474,8 @@ Squashing::PendingQueue::ConsumptionPlan Squashing::PendingQueue::planConsumptio
 
     for (size_t i = 0; i < chunks.size();)
     {
-        const Chunk & chunk = chunks[i];
-        if (!chunk)
+        const Input & chunk = chunks[i];
+        if (!chunk.chunk)
         {
             ++i;
             continue;
@@ -563,7 +492,7 @@ Squashing::PendingQueue::ConsumptionPlan Squashing::PendingQueue::planConsumptio
         simulated_rows += rows_to_take;
         simulated_bytes += bytes_to_take;
 
-        size_t available = chunk.getNumRows() - simulated_offset;
+        size_t available = chunk.chunk.getNumRows() - simulated_offset;
         if (rows_to_take == available)
         {
             simulated_offset = 0;
@@ -585,8 +514,8 @@ Squashing::PendingQueue::ConsumptionPlan Squashing::PendingQueue::planConsumptio
 
 Squashing::PendingQueue::ConsumeResult Squashing::PendingQueue::consumeUpTo(size_t rows_budget)
 {
-    Chunk & front = chunks.front();
-    size_t rows_in_front = front.getNumRows();
+    Input & front = chunks.front();
+    size_t rows_in_front = front.chunk.getNumRows();
     chassert(rows_in_front);
     size_t available_rows = rows_in_front - offset_first;
 
@@ -595,10 +524,10 @@ Squashing::PendingQueue::ConsumeResult Squashing::PendingQueue::consumeUpTo(size
 
     size_t bytes_to_take = 0;
     if (exhaust_chunk && offset_first == 0)
-        bytes_to_take = front.bytes();
+        bytes_to_take = front.bytes;
     else
     {
-        double bytes_per_row = static_cast<double>(front.bytes()) / static_cast<double>(rows_in_front);
+        double bytes_per_row = static_cast<double>(front.bytes) / static_cast<double>(rows_in_front);
         bytes_to_take = static_cast<size_t>(static_cast<double>(rows_to_take) * bytes_per_row);
     }
 
@@ -606,9 +535,9 @@ Squashing::PendingQueue::ConsumeResult Squashing::PendingQueue::consumeUpTo(size
     size_t offset_old = offset_first;
 
     if (exhaust_chunk)
-        result_chunk = pullFront();
+        result_chunk = pullFront().chunk;
     else
-        result_chunk = front.clone();
+        result_chunk = front.chunk.clone();
 
     offset_first = (offset_first + rows_to_take) % rows_in_front;
 

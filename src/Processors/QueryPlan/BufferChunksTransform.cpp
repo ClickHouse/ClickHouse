@@ -6,6 +6,8 @@
 #include <Processors/Merges/Algorithms/MergeTreeReadInfo.h>
 #include <Processors/Port.h>
 
+#include <algorithm>
+
 namespace DB
 {
 
@@ -28,7 +30,7 @@ Columns ReadInOrderReadAheadTracker::cutRow(const Chunk & chunk, size_t row) con
     res.reserve(sort_column_positions.size());
     /// Without `LowCardinality`, so that one row does not keep the whole dictionary alive.
     for (size_t position : sort_column_positions)
-        res.push_back(recursiveRemoveLowCardinality(columns[position]->cut(row, 1)->convertToFullIfWrapped()));
+        res.push_back(recursiveRemoveLowCardinality(columns[position]->getFullRow(row)));
     return res;
 }
 
@@ -226,10 +228,15 @@ IProcessor::Status BufferChunksTransform::prepare()
             input.setNotNeeded();
             return Status::PortFull;
         }
-        compactReplicatedColumns(chunk);
         num_buffered_rows += chunk.getNumRows();
-        num_buffered_bytes += chunk.bytes();
         chunks.push(std::move(chunk));
+
+        /// Compaction scans the indexes. Let `work` compact the buffered chunk and count the
+        /// bytes it retains before the next call to `prepare`.
+        const auto & buffered = chunks.back();
+        if (std::ranges::any_of(buffered.getColumns(), [](const auto & column) { return column->isReplicated(); }))
+            return Status::Ready;
+        num_buffered_bytes += buffered.bytes();
     }
 
     if (num_buffered_rows >= max_rows_to_buffer && num_buffered_bytes >= max_bytes_to_buffer)
@@ -240,6 +247,13 @@ IProcessor::Status BufferChunksTransform::prepare()
 
     input.setNeeded();
     return Status::NeedData;
+}
+
+void BufferChunksTransform::work()
+{
+    auto & buffered = chunks.back();
+    buffered.compactReplicatedColumns();
+    num_buffered_bytes += buffered.bytes();
 }
 
 Chunk BufferChunksTransform::pullChunk(bool & virtual_row)

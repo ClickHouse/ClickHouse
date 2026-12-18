@@ -60,12 +60,10 @@ Chunk LimitTransform::makeChunkWithPreviousRow(const Chunk & chunk, UInt64 row) 
 {
     chassert(row < chunk.getNumRows());
     ColumnRawPtrs current_columns = extractSortColumns(chunk.getColumns());
-    MutableColumns last_row_sort_columns;
-    for (size_t i = 0; i < current_columns.size(); ++i)
-    {
-        last_row_sort_columns.emplace_back(current_columns[i]->cloneEmpty());
-        last_row_sort_columns[i]->insertFrom(*current_columns[i], row);
-    }
+    Columns last_row_sort_columns;
+    last_row_sort_columns.reserve(current_columns.size());
+    for (const auto * column : current_columns)
+        last_row_sort_columns.push_back(column->getFullRow(row));
     return Chunk(std::move(last_row_sort_columns), 1);
 }
 
@@ -271,7 +269,6 @@ void LimitTransform::splitChunk(PortsData & data)
 {
     auto current_chunk_sort_columns = extractSortColumns(data.current_chunk.getColumns());
     UInt64 num_rows = data.current_chunk.getNumRows();
-    UInt64 num_columns = data.current_chunk.getNumColumns();
 
     bool limit_is_unreachable = (limit > std::numeric_limits<UInt64>::max() - offset);
 
@@ -285,16 +282,11 @@ void LimitTransform::splitChunk(PortsData & data)
                 break;
         }
 
-        auto columns = data.current_chunk.detachColumns();
-
         if (current_row_num < num_rows)
         {
             previous_row_chunk = {};
-            for (UInt64 i = 0; i < num_columns; ++i)
-                columns[i] = columns[i]->cut(0, current_row_num);
+            data.current_chunk.cut(0, current_row_num);
         }
-
-        data.current_chunk.setColumns(std::move(columns), current_row_num);
         return;
     }
 
@@ -362,12 +354,7 @@ void LimitTransform::splitChunk(PortsData & data)
     if (length == num_rows)
         return;
 
-    auto columns = data.current_chunk.detachColumns();
-
-    for (UInt64 i = 0; i < num_columns; ++i)
-        columns[i] = columns[i]->cut(start, length);
-
-    data.current_chunk.setColumns(std::move(columns), length);
+    data.current_chunk.cut(start, length);
 }
 
 ColumnRawPtrs LimitTransform::extractSortColumns(const Columns & columns) const
@@ -393,13 +380,7 @@ bool LimitTransform::sortColumnsEqualAt(const ColumnRawPtrs & current_chunk_sort
         /// Compare ties using the same collation as ORDER BY, otherwise rows that are equal
         /// according to the collation (for example '1' and '01' under numeric collation) would
         /// be treated as distinct and wrongly dropped from the result.
-        int res = 0;
-        if (description[i].collator && column.isCollationSupported())
-            res = column.compareAtWithCollation(current_chunk_row_num, 0, previous_column, 1, *description[i].collator);
-        else
-            res = column.compareAt(current_chunk_row_num, 0, previous_column, 1);
-
-        if (res != 0)
+        if (column.compareAtWithDifferentRepresentations(current_chunk_row_num, 0, previous_column, 1, description[i].collator.get()) != 0)
             return false;
     }
     return true;
