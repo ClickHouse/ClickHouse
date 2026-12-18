@@ -1,0 +1,12 @@
+truncated items_count: CANNOT_DECOMPRESS
+zero items: CANNOT_DECOMPRESS
+first value past the end: CANNOT_DECOMPRESS
+first value fits: 1
+one item: CANNOT_DECOMPRESS
+second value past the end: CANNOT_DECOMPRESS
+second value fits: 1
+word loop past the end: CANNOT_DECOMPRESS
+word loop fits: 1
+bit reader past the end: CANNOT_DECOMPRESS
+bit reader fits: 1
+1

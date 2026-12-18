@@ -1,0 +1,11 @@
+-- a nullable string column keeps its nulls and reads the other rows --
+1	60000000000
+2	\N
+3	-86400000000000
+-- a FixedString is read without the zero bytes it pads with --
+60000000000
+-86400000000000
+-- a timespan past the nanosecond carrier casts to null, as an unreadable one does --
+9223286400000000000
+\N
+-- but a number of days that does not fit is an error, not a null --

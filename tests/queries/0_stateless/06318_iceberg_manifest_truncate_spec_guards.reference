@@ -1,0 +1,7 @@
+--- v of p <= -2147483641 with pruning on and off, then v of p = -2147483648
+spec_as_written	[1,2]	[1,2]	[1]
+width_wraps_around	[1,2]	[1,2]	[1]
+width_zero	[1,2]	[1,2]	[1]
+width_above_int32	[1,2]	[1,2]	[1]
+transform_unparseable	[1,2]	[1,2]	[1]
+source_outside_file_schema	[1,2]	[1,2]	[1]

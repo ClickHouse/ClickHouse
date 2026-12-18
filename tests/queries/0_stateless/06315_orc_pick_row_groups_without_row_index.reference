@@ -1,0 +1,11 @@
+row index streams of column y: 1
+declarations of rowIndexStride = 1000: 1
+control written	30000	449985000	89995
+control no_index	30000	449985000	89995
+control half_stride	30000	449985000	89995
+only predicate column written	4285
+only predicate column no_index	4285
+one predicate column written	4286	12858
+one predicate column no_index	4286	12858
+short indexes written	999	6
+short indexes half_stride	999	6

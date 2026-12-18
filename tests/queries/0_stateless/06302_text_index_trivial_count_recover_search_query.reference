@@ -1,0 +1,14 @@
+-- recovered: one exact token, the count comes from the index
+└──ReadFromTextIndexCount (Trivial count from text index (idx, token = "delta"))
+500
+500
+-- not recovered: the predicate column belongs to no index read task
+0
+500
+500
+-- not recovered: an empty needle list is contained in nothing
+0
+0
+0
+0
+0
