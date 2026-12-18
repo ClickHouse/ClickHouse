@@ -82,6 +82,10 @@ public:
     /// Reported by the table function itself, so that the check does not execute it.
     bool hasUnreplicatedTableDataOnDisk() const override { return has_unreplicated_table_data_on_disk; }
     bool supportsReplication() const override { return false; }
+    /// No table function yields a shared storage. Answered without resolving: `CREATE` asks this right after the
+    /// proxy is built, and executing the table function there (e.g. inferring the structure from a remote source)
+    /// would fail the query with an error of the source instead of a check that follows.
+    bool isSharedStorage() const override { return false; }
 
     /// `RENAME` calls this with the database mutex held, and resolving a table function there can look up
     /// a table in the same database (`view` analyzes its query) and deadlock. No storage a table function
