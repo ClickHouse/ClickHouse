@@ -44,6 +44,7 @@
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/UnionStep.h>
 #include <Storages/KeyDescription.h>
+#include <Storages/Statistics/ConditionSelectivityEstimator.h>
 #include <Storages/StorageMerge.h>
 #include <Common/typeid_cast.h>
 
@@ -63,13 +64,6 @@ ISourceStep * checkSupportedReadingStep(IQueryPlanStep * step, bool allow_existi
 {
     if (auto * reading = typeid_cast<ReadFromMergeTree *>(step))
     {
-        /// A STREAM read returns parts in commit order, not sorting-key order, so its output is not
-        /// sorted by the sorting key even though the key is non-empty. Requesting read-in-order would
-        /// make it advertise that order and feed unsorted data to order-dependent transforms (DISTINCT,
-        /// aggregation and LIMIT BY in order), which then return wrong results or hit a sort assertion.
-        if (reading->getQueryInfo().isStream())
-            return nullptr;
-
         /// Already read-in-order, skip.
         if (!allow_existing_order && reading->getQueryInfo().input_order_info)
             return nullptr;
@@ -146,17 +140,11 @@ struct FindReadingStepContext
     /// Every join the traversal descended through, filled or not. The join-specific guards (the
     /// parallel-replica bailouts and the no-virtual-row INNER check) must see all of them: a
     /// filled INNER join filters rows exactly like a plain one, so judging "went through a join"
-    /// by `joins_to_keep_in_order` alone would let filled joins bypass the guards. A non-empty list
-    /// also makes callers keep the per-stream reading pipeline parallel: each join runs one
-    /// `JoiningTransform` per probe-side stream (see `passed_residual_cpu_step`).
+    /// by `joins_to_keep_in_order` alone would let filled joins bypass the guards.
     VectorWithMemoryTracking<const IJoin *> traversed_joins = {};
 
-    /// Set to true when the traversal descends through an order-preserving step that performs
-    /// per-row CPU work above the reading step (a residual `FilterStep`, i.e. a `WHERE` not pushed
-    /// into `PREWHERE`, an `ArrayJoinStep`, a non-trivial `ExpressionStep`, or a preliminary
-    /// `DistinctStep`). Callers use this
-    /// to keep the per-stream reading pipeline parallel so that `PrefetchingConcatProcessor` does
-    /// not collapse it into a single stream and serialize that residual work.
+    /// Set when the traversal descends through a step that does per-row CPU work above the reading step:
+    /// a `FilterStep`, an `ArrayJoinStep`, a non-trivial `ExpressionStep`, or a preliminary `DistinctStep`.
     bool passed_residual_cpu_step = false;
 };
 
@@ -197,17 +185,12 @@ QueryPlan::Node * findReadingStep(QueryPlan::Node & node, FindReadingStepContext
 
     if (const auto * expression = typeid_cast<ExpressionStep *>(step))
     {
-        /// A non-trivial expression (one that computes functions, e.g. materializing a monotonic
-        /// sort key such as `toDate(d)`) performs per-row CPU work above the reading step, just
-        /// like a residual filter. A trivial projection (inputs and aliases only) does not.
+        /// A trivial projection (inputs and aliases only) computes nothing.
         if (!expression->getExpression().trivial())
             data.passed_residual_cpu_step = true;
         return findReadingStep(*node.children.front(), data);
     }
 
-    /// A residual `FilterStep` (a `WHERE` not pushed into `PREWHERE`) or an `ArrayJoinStep`
-    /// performs per-row CPU work above the reading step. Record it so the caller can keep the
-    /// per-stream pipeline parallel (see `passed_residual_cpu_step`).
     if (typeid_cast<FilterStep *>(step) || typeid_cast<ArrayJoinStep *>(step))
     {
         data.passed_residual_cpu_step = true;
@@ -234,10 +217,6 @@ QueryPlan::Node * findReadingStep(QueryPlan::Node & node, FindReadingStepContext
         && checkSupportedReadingStep(node.children.front()->step.get(), data.allow_existing_order) != nullptr)
         return findReadingStep(*node.children.front(), data);
 
-    /// A preliminary `DistinctStep` deduplicates every input stream separately (a hash-based
-    /// `DistinctTransform`, or `DistinctSortedStreamTransform` with distinct-in-order), which is
-    /// per-stream CPU work above the reading step, like a residual filter. Record it regardless of
-    /// `optimize_distinct_in_order`, so the read stays parallel (see `passed_residual_cpu_step`).
     if (auto * distinct = typeid_cast<DistinctStep *>(step); distinct && distinct->isPreliminary())
     {
         data.passed_residual_cpu_step = true;
@@ -1220,11 +1199,6 @@ InputOrder buildInputOrderFromUnorderedKeys(
     if (read_direction == 0 || sort_description.empty())
         return {};
 
-    // SortDescription sort_description_for_merging = group_by_sort_description;
-
-    // for (const auto & key : not_matched_group_by_keys)
-    //     group_by_sort_description.emplace_back(SortColumnDescription(std::string(key)));
-
     auto input_order = std::make_shared<InputOrderInfo>(order_key_prefix_descr, next_sort_key, /*read_direction*/ 1, /* limit */ 0);
     return {.input_order = std::move(input_order), .sort_description = std::move(sort_description), .has_monotonic_match = has_monotonic_match};
 }
@@ -1348,7 +1322,6 @@ SortingInputOrder buildInputOrderFromSortDescription(
         auto storage = std::get<StoragePtr>(table);
         auto metadata = storage->getInMemoryMetadataPtr(merge->getContext(), false);
         const auto & sorting_key = metadata->getSortingKey();
-        // const auto & pk_column_names = metadata->getPrimaryKey().column_names;
 
         if (sorting_key.column_names.empty())
             return {};
@@ -1460,12 +1433,15 @@ InputOrder buildInputOrderFromUnorderedKeys(
     return order_info;
 }
 
+/// With `only_whole_description`, an order that leaves a part of the sort description to the sorting is declined,
+/// and the read is not asked for it.
 InputOrderInfoPtr buildInputOrderInfo(
     SortingStep & sorting,
     bool & apply_virtual_row,
     ReadFromMergeTree *& virtual_row_reader,
     QueryPlan::Node & node,
-    const QueryPlanOptimizationSettings & optimization_settings)
+    const QueryPlanOptimizationSettings & optimization_settings,
+    bool only_whole_description = false)
 {
     FindReadingStepContext find_reading_ctx{
         .allow_existing_order = false,
@@ -1475,6 +1451,12 @@ InputOrderInfoPtr buildInputOrderInfo(
     QueryPlan::Node * reading_node = findReadingStep(node, find_reading_ctx);
     if (!reading_node)
         return nullptr;
+
+    const auto is_declined = [&](const InputOrderInfoPtr & input_order)
+    {
+        return only_whole_description
+            && (!input_order || input_order->sort_description_for_merging.size() < sorting.getSortDescription().size());
+    };
 
     SortDescription description = sorting.getSortDescription();
     size_t limit = sorting.getLimit();
@@ -1529,6 +1511,9 @@ InputOrderInfoPtr buildInputOrderInfo(
             dag, description,
             limit);
 
+        if (is_declined(order_info.input_order))
+            return nullptr;
+
         if (order_info.input_order)
         {
             apply_virtual_row = apply_virtual_row && order_info.virtual_row_conversion != std::nullopt;
@@ -1577,31 +1562,6 @@ InputOrderInfoPtr buildInputOrderInfo(
                 return nullptr;
             }
 
-            /// If there is residual per-row CPU work (a `WHERE` not pushed into `PREWHERE`, or an
-            /// `ArrayJoin`) between the reading step and this sort, keep the per-stream pipeline
-            /// parallel: `PrefetchingConcatProcessor` would otherwise collapse the streams into a
-            /// single output and serialize that work, regressing mixed `PREWHERE` + `WHERE` reads.
-            /// The streams are merged later, in the `SortingStep` itself.
-            if (find_reading_ctx.passed_residual_cpu_step)
-                reading->setPreferMultipleStreams();
-
-            /// An `ORDER BY ... LIMIT BY ...` whose `BY` columns are a prefix of the sorting key
-            /// gets a per-stream `LimitBySortedStreamTransform` pre-filter attached to this sort by
-            /// `pushLimitByIntoSort`, which also opts that read out of `PrefetchingConcatProcessor`.
-            /// It cannot be done here: `pushLimitByIntoSort` runs after this pass, so the hint is
-            /// not set yet.
-
-            /// When the order is preserved through a `JOIN`, the join keeps exactly the
-            /// probe-side streams it receives and runs one `JoiningTransform` per stream: a
-            /// `JoinStep` with `keepLeftPipelineInOrder` skips the resize in
-            /// `QueryPipelineBuilder::joinPipelinesRightLeft`, and a `FilledJoinStep`
-            /// (`StorageJoin` / Dictionary) is a simple per-stream transform to begin with. If
-            /// `PrefetchingConcatProcessor` collapsed a single-part filtered read into one stream,
-            /// all that per-stream join work would be serialized. Keep the streams parallel; they
-            /// are merged later, in the `SortingStep` above the join.
-            if (!find_reading_ctx.traversed_joins.empty())
-                reading->setPreferMultipleStreams();
-
             for (auto * join_step : find_reading_ctx.joins_to_keep_in_order)
                 join_step->keepLeftPipelineInOrder(/* disable_squashing */ true);
         }
@@ -1616,16 +1576,14 @@ InputOrderInfoPtr buildInputOrderInfo(
             dag, description,
             limit);
 
+        if (is_declined(order_info.input_order))
+            return nullptr;
+
         if (order_info.input_order)
         {
             bool can_read = merge->requestReadingInOrder(order_info.input_order, query_limit);
             if (!can_read)
                 return nullptr;
-
-            /// Same as for the direct `ReadFromMergeTree` path above, forwarded to the child reads.
-            /// The `LIMIT BY` opt-out is handled by `pushLimitByIntoSort`, see above.
-            if (find_reading_ctx.passed_residual_cpu_step || !find_reading_ctx.traversed_joins.empty())
-                merge->setPreferMultipleStreams();
 
             for (auto * join_step : find_reading_ctx.joins_to_keep_in_order)
                 join_step->keepLeftPipelineInOrder(/* disable_squashing */ true);
@@ -1640,6 +1598,9 @@ InputOrderInfoPtr buildInputOrderInfo(
             fixed_columns,
             dag, description,
             limit);
+
+        if (is_declined(order_info.input_order))
+            return nullptr;
 
         if (order_info.input_order)
         {
@@ -1711,10 +1672,6 @@ InputOrder buildInputOrderInfo(
             if (!can_read)
                 return {};
 
-            /// Aggregation-in-order needs multiple parallel streams for parallel aggregation.
-            /// Prevent PrefetchingConcatProcessor from collapsing them into one.
-            reading->setPreferMultipleStreams();
-
             for (auto * join_step : find_reading_ctx.joins_to_keep_in_order)
                 join_step->keepLeftPipelineInOrder(/* disable_squashing */ true);
         }
@@ -1738,10 +1695,6 @@ InputOrder buildInputOrderInfo(
             bool can_read = merge->requestReadingInOrder(order_info.input_order);
             if (!can_read)
                 return {};
-
-            /// Aggregation-in-order needs multiple parallel streams, same as the direct
-            /// `ReadFromMergeTree` path above; forward the opt-out to the child reads.
-            merge->setPreferMultipleStreams();
         }
 
         for (auto * join_step : find_reading_ctx.joins_to_keep_in_order)
@@ -1898,11 +1851,6 @@ InputOrder buildInputOrderInfo(
             order_info.input_order->limit))
             return {};
 
-        /// Distinct-in-order runs a parallel pre-distinct transform per stream
-        /// before a final merge. Prevent PrefetchingConcatProcessor from
-        /// collapsing the streams into one and serializing the deduplication.
-        reading->setPreferMultipleStreams();
-
         for (auto * join_step : find_reading_ctx.joins_to_keep_in_order)
             join_step->keepLeftPipelineInOrder(/* disable_squashing */ true);
         return order_info;
@@ -1923,10 +1871,6 @@ InputOrder buildInputOrderInfo(
 
         if (!merge->requestReadingInOrder(order_info.input_order))
             return {};
-
-        /// Distinct-in-order runs a parallel pre-distinct transform per stream, same as the direct
-        /// `ReadFromMergeTree` path above; forward the opt-out to the child reads.
-        merge->setPreferMultipleStreams();
 
         for (auto * join_step : find_reading_ctx.joins_to_keep_in_order)
             join_step->keepLeftPipelineInOrder(/* disable_squashing */ true);
@@ -2007,13 +1951,6 @@ InputOrder buildInputOrderInfo(LimitByStep & limit_by, QueryPlan::Node & node, c
                 order_info.input_order->used_prefix_of_sorting_key_size, order_info.input_order->direction, order_info.input_order->limit))
             return {};
 
-        /// `LimitByStep` runs the optimized per-stream `LimitBySortedStreamTransform` pre-filter on
-        /// each input stream before the final resize/dedup. Keep the per-stream pipeline parallel:
-        /// `PrefetchingConcatProcessor` would otherwise collapse a single-part filtered read into one
-        /// stream and serialize that pre-filter (the same reason aggregation-in-order and
-        /// distinct-in-order opt out above).
-        reading->setPreferMultipleStreams();
-
         for (auto * join_step : find_reading_ctx.joins_to_keep_in_order)
             join_step->keepLeftPipelineInOrder(/* disable_squashing */ true);
         return order_info;
@@ -2033,10 +1970,6 @@ InputOrder buildInputOrderInfo(LimitByStep & limit_by, QueryPlan::Node & node, c
 
         if (!merge->requestReadingInOrder(order_info.input_order))
             return {};
-
-        /// `LimitByStep` runs a per-stream pre-filter, same as the direct `ReadFromMergeTree` path
-        /// above; forward the opt-out to the child reads.
-        merge->setPreferMultipleStreams();
 
         for (auto * join_step : find_reading_ctx.joins_to_keep_in_order)
             join_step->keepLeftPipelineInOrder(/* disable_squashing */ true);
@@ -2255,6 +2188,78 @@ void optimizeReadInOrder(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const
     }
 }
 
+bool tryReadInOrderOfSortDescription(
+    QueryPlan & query_plan,
+    std::optional<ActionsDAG> sorting_expression,
+    const SortDescription & description,
+    const Settings & settings,
+    const QueryPlanOptimizationSettings & optimization_settings)
+{
+    /// The steps of a distributed plan are sent to the workers, which decide on reading in order by themselves.
+    if (!optimization_settings.read_in_order || optimization_settings.make_distributed_plan || description.empty())
+        return false;
+
+    const SharedHeader header = query_plan.getCurrentHeader();
+
+    FindReadingStepContext find_reading_ctx{
+        .allow_existing_order = false,
+        .read_in_order_through_join = optimization_settings.read_in_order_through_join != 0,
+    };
+    const QueryPlan::Node * reading_node = findReadingStep(*query_plan.getRootNode(), find_reading_ctx);
+    if (!reading_node)
+        return false;
+
+    /// The merge of the streams that are read in order often takes the rows of one stream at a time (the streams of one part
+    /// do not overlap, and neither do parts that were written one after another), while the other streams wait with a few
+    /// blocks read ahead. Reading itself is cheap enough for that, but the work of the steps above it (a filter, functions,
+    /// a join) would be done by one thread instead of all of them.
+    if (find_reading_ctx.passed_residual_cpu_step || !find_reading_ctx.traversed_joins.empty())
+        return false;
+
+    /// Replicas that read one table together have to agree on the order, and this request is not known to the other ones.
+    if (const auto * reading = typeid_cast<const ReadFromMergeTree *>(reading_node->step.get());
+        reading && reading->isParallelReadingFromReplicas())
+        return false;
+
+    /// The steps go to the plan only if it can return the rows in this order, so the expression stays outside of it for now.
+    QueryPlan::Node expression_node;
+    QueryPlan::Node * input_node = query_plan.getRootNode();
+    if (sorting_expression)
+    {
+        expression_node.step = std::make_unique<ExpressionStep>(header, std::move(*sorting_expression));
+        expression_node.children.push_back(input_node);
+        input_node = &expression_node;
+    }
+
+    auto sorting = std::make_unique<SortingStep>(
+        input_node->step->getOutputHeader(), description, /*limit_=*/ 0, SortingStep::Settings(settings));
+
+    bool apply_virtual_row = true;
+    ReadFromMergeTree * virtual_row_reader = nullptr;
+    const auto order_info = buildInputOrderInfo(
+        *sorting, apply_virtual_row, virtual_row_reader, *input_node, optimization_settings, /*only_whole_description=*/ true);
+    if (!order_info)
+        return false;
+
+    /// The whole description is read in order, so this sorting only merges the streams.
+    sorting->convertToFinishSorting(order_info->sort_description_for_merging, /*use_buffering_=*/ true, apply_virtual_row);
+
+    if (!expression_node.step)
+    {
+        query_plan.addStep(std::move(sorting));
+        return true;
+    }
+
+    query_plan.addStep(std::move(expression_node.step));
+    query_plan.addStep(std::move(sorting));
+
+    /// The expression has appended the columns of the description to the header; they are not a part of the result.
+    ActionsDAG remove_sorting_columns(query_plan.getCurrentHeader()->getColumnsWithTypeAndName());
+    remove_sorting_columns.getOutputs().resize(header->columns());
+    query_plan.addStep(std::make_unique<ExpressionStep>(query_plan.getCurrentHeader(), std::move(remove_sorting_columns)));
+    return true;
+}
+
 void disableSpreadingSmallReadUnderFullSorting(QueryPlan::Node & node)
 {
     const auto * sorting = typeid_cast<const SortingStep *>(node.step.get());
@@ -2295,12 +2300,52 @@ void disableSpreadingSmallReadUnderFullSorting(QueryPlan::Node & node)
     }
 }
 
-/// Splits the read into layers by the first `prefix` sorting key columns, so that no value of the argument is in two
-/// layers (see `ReadFromMergeTree::readByLayers`). With `apply = false`, only checks that the split succeeds.
-static bool splitUniqExactInOrderIntoLayers(AggregatingStep & aggregating, size_t prefix, ReadFromMergeTree & reading, bool apply)
+/// Whether the statistics of the first `prefix` key columns show more than `min_rows_per_group` rows per group on average.
+static bool hasManyRowsPerGroup(const ReadFromMergeTree & reading, size_t prefix, const RangesInDataParts & parts)
 {
-    if (prefix == 0 || !aggregating.canUseRadixUniqExact() || reading.isQueryWithFinal() || reading.isParallelReadingFromReplicas()
-        || reading.getNumStreams() <= 1)
+    static constexpr UInt64 min_rows_per_group = 1000;
+
+    const auto & key_columns = reading.getStorageMetadata()->getPrimaryKey().column_names;
+    const Names columns(key_columns.begin(), key_columns.begin() + prefix);
+    auto estimator = reading.getConditionSelectivityEstimator(columns, parts);
+    if (!estimator)
+        return false;
+
+    const auto profile = estimator->estimateRelationProfile(reading.getStorageMetadata());
+    UInt64 max_groups = 1;
+    for (const auto & name : columns)
+    {
+        const auto it = profile.column_stats.find(name);
+        const auto distinct = it == profile.column_stats.end() ? std::nullopt : it->second.distinctCount(DistinctCountGuarantee::Exact);
+        if (!distinct || *distinct == 0)
+            return false;
+        max_groups = max_groups > profile.rows / *distinct ? profile.rows : max_groups * *distinct;
+    }
+    return max_groups < profile.rows / min_rows_per_group;
+}
+
+/// Whether the layers read the parts like the streams of a plain read in order: one per stream, balanced, parts not overlapping.
+static bool layersReadLikeStreams(const SplitPartsByRanges & split, const RangesInDataParts & parts_with_ranges, size_t num_streams)
+{
+    if (split.layers.size() < num_streams)
+        return false;
+
+    const size_t max_rows_in_layer = 2 * parts_with_ranges.getRowsCountAllParts() / split.layers.size();
+    size_t ranges_of_parts = 0;
+    for (const auto & layer : split.layers)
+    {
+        if (layer.getRowsCountAllParts() > max_rows_in_layer)
+            return false;
+        ranges_of_parts += layer.size();
+    }
+    return ranges_of_parts <= split.layers.size() + parts_with_ranges.size();
+}
+
+/// Splits the read into layers by the first `prefix` sorting key columns, so that no value of the prefix is in two
+/// layers (see `ReadFromMergeTree::readByLayers`). With `apply = false`, only checks that the split succeeds.
+static bool splitReadInOrderIntoLayers(size_t prefix, ReadFromMergeTree & reading, bool apply, bool like_streams = false)
+{
+    if (prefix == 0 || reading.isQueryWithFinal() || reading.isParallelReadingFromReplicas() || reading.getNumStreams() <= 1)
         return false;
 
     const auto & metadata = reading.getStorageMetadata();
@@ -2324,9 +2369,18 @@ static bool splitUniqExactInOrderIntoLayers(AggregatingStep & aggregating, size_
     if (!analysis->split_parts.layers.empty())
         return false;
 
+    if (like_streams
+        && (analysis->parts_with_ranges.size() > 2 * reading.getNumStreams()
+            || !canSplitIntoLayersLikeStreams(analysis->parts_with_ranges, reading.getNumStreams(), prefix, *in_reverse_order)
+            || hasManyRowsPerGroup(reading, prefix, analysis->parts_with_ranges)))
+        return false;
+
     auto split = splitIntersectingPartsRangesIntoLayers(
-        analysis->parts_with_ranges, reading.getNumStreams(), prefix, *in_reverse_order, getLogger("optimizeUniqExactInOrderLayers"));
+        analysis->parts_with_ranges, reading.getNumStreams(), prefix, *in_reverse_order, getLogger("optimizeAggregationInOrderLayers"));
     if (split.layers.size() <= 1)
+        return false;
+
+    if (like_streams && !layersReadLikeStreams(split, analysis->parts_with_ranges, reading.getNumStreams()))
         return false;
 
     if (apply)
@@ -2335,8 +2389,17 @@ static bool splitUniqExactInOrderIntoLayers(AggregatingStep & aggregating, size_
             reading.setAnalyzedResult(analysis);
         split.in_reverse_order = *in_reverse_order;
         analysis->split_parts = std::move(split);
-        aggregating.setUniqExactInOrderDisjointStreams();
     }
+    return true;
+}
+
+static bool splitUniqExactInOrderIntoLayers(AggregatingStep & aggregating, size_t prefix, ReadFromMergeTree & reading, bool apply)
+{
+    if (!aggregating.canUseRadixUniqExact() || !splitReadInOrderIntoLayers(prefix, reading, apply))
+        return false;
+
+    if (apply)
+        aggregating.setUniqExactInOrderDisjointStreams();
     return true;
 }
 
@@ -2405,7 +2468,7 @@ void optimizeAggregationInOrder(
         if (!matches_argument(order_info))
             return;
 
-        /// The read can be split into layers by the key prefix ending at the argument (see `optimizeUniqExactInOrderLayers`)
+        /// The read can be split into layers by the key prefix ending at the argument (see `optimizeAggregationInOrderLayers`)
         /// only if equal arguments have equal prefixes: no function of the key, and no float, compared by bits.
         const size_t layer_prefix
             = order_info.has_monotonic_match || isFloat(argument_type) ? 0 : order_info.input_order->used_prefix_of_sorting_key_size;
@@ -2443,11 +2506,76 @@ void optimizeAggregationInOrder(
     }
 }
 
-void optimizeUniqExactInOrderLayers(QueryPlan::Node & node)
+/// `FinishAggregatingInOrderTransform` takes the smallest keys of all streams on one thread, so streams of disjoint key ranges
+/// run one after another. Layers by a primary key prefix that the keys determine share no group and need no merge.
+static void splitGroupByInOrderIntoLayers(AggregatingStep & aggregating, QueryPlan::Node & node)
+{
+    const auto & params = aggregating.getParams();
+    /// With a pushed-down limit the merged streams stop after the first keys, while every layer would aggregate its own.
+    const size_t limit_hint = aggregating.getLimitHint();
+    /// `max_rows_to_group_by` limits the groups of the whole query, not of a stream (see `applyStreamDisjointness`).
+    if (!aggregating.inOrder() || aggregating.explicitSortingRequired() || aggregating.isMergingSkipped()
+        || aggregating.isGroupingSets() || aggregating.memoryBoundMergingWillBeUsed() || params.max_rows_to_group_by != 0
+        || (limit_hint != 0 && limit_hint <= params.max_block_size))
+        return;
+
+    std::optional<ActionsDAG> dag;
+    auto * reading = findReading(*node.children.front(), dag);
+    /// Every layer reads its parts in the stored order of the key (see `ReadFromMergeTree::readByLayers`).
+    if (!reading || !reading->getInputOrder() || reading->getInputOrder()->direction != 1)
+        return;
+
+    if (reading->isParallelReadingEnabled() || reading->getDistributedReadBucketCount() > 0
+        || reading->willOutputEachPartitionThroughSeparatePort() || dag->hasStatefulFunctions() || dag->hasNonDeterministic())
+        return;
+
+    /// A masking policy rewrites the key columns inside the reader, so the layers by the stored key would not hold the read values.
+    if (reading->getMergeTreeData().hasEnabledMaskingPolicies(reading->getContext()))
+        return;
+
+    /// Only table columns: a key computed by the query can differ from the stored one, as functions can depend on settings.
+    NameSet table_column_keys;
+    for (const auto & name : params.keys)
+    {
+        const auto * key_node = dag->tryFindInOutputs(name);
+        while (key_node && key_node->type == ActionsDAG::ActionType::ALIAS)
+            key_node = key_node->children.front();
+        if (key_node && key_node->type == ActionsDAG::ActionType::INPUT)
+            table_column_keys.insert(key_node->result_name);
+    }
+
+    const auto & primary_key = reading->getStorageMetadata()->getPrimaryKey();
+    if (!primary_key.expression)
+        return;
+
+    const auto & primary_key_actions = primary_key.expression->getActionsDAG();
+    size_t prefix = 0;
+    for (; prefix < primary_key.column_names.size(); ++prefix)
+    {
+        const auto * key_node = primary_key_actions.tryFindInOutputs(primary_key.column_names[prefix]);
+        while (key_node && key_node->type == ActionsDAG::ActionType::ALIAS)
+            key_node = key_node->children.front();
+        if (!key_node || key_node->type != ActionsDAG::ActionType::INPUT || !table_column_keys.contains(key_node->result_name))
+            break;
+    }
+
+    /// The range filter of a layer needs its merged stream sorted by every column it compares, so only the prefix read in order.
+    prefix = std::min(prefix, reading->getInputOrder()->used_prefix_of_sorting_key_size);
+    if (prefix > 0 && splitReadInOrderIntoLayers(prefix, *reading, /*apply=*/true, /*like_streams=*/true))
+        aggregating.skipMerging();
+}
+
+void optimizeAggregationInOrderLayers(QueryPlan::Node & node)
 {
     auto * aggregating = typeid_cast<AggregatingStep *>(node.step.get());
-    if (!aggregating || !aggregating->hasUniqExactInOrder() || node.children.size() != 1)
+    if (!aggregating || node.children.size() != 1)
         return;
+
+    if (!aggregating->hasUniqExactInOrder())
+    {
+        splitGroupByInOrderIntoLayers(*aggregating, node);
+        return;
+    }
 
     FindReadingStepContext find_reading_ctx{.allow_existing_order = true, .read_in_order_through_join = false};
     QueryPlan::Node * reading_node = findReadingStep(*node.children.front(), find_reading_ctx);
@@ -2503,6 +2631,124 @@ void optimizeLimitByInOrder(QueryPlan::Node & node, QueryPlan::Nodes &, const Qu
         return;
 
     limit_by->applyOrder(sort_prefix);
+}
+
+/// The steps whose `transformPipeline` only adds a transform to every stream, so they keep the number and the order of
+/// the streams. A step that does more than that must not be in this list: the streams would be concatenated in a wrong order.
+static bool keepsEveryStream(const IQueryPlanStep & step)
+{
+    if (typeid_cast<const ExpressionStep *>(&step) || typeid_cast<const FilterStep *>(&step)
+        || typeid_cast<const ArrayJoinStep *>(&step) || typeid_cast<const FilledJoinStep *>(&step))
+        return true;
+
+    const auto * distinct = typeid_cast<const DistinctStep *>(&step);
+    return distinct && distinct->isPreliminary() && !distinct->isDeduplicationSkipped();
+}
+
+/// The first child of a step that builds sets is the main stream, and `DelayedPortsProcessor` keeps its ports as they are.
+static bool keepsEveryStream(const QueryPlan::Node & node)
+{
+    const auto * step = node.step.get();
+    return typeid_cast<const CreatingSetsStep *>(step) || typeid_cast<const DelayedCreatingSetsStep *>(step)
+        || (node.children.size() == 1 && keepsEveryStream(*step));
+}
+
+/// Whether the streams of the read, in their order, are consecutive ranges of one data part.
+/// It repeats the choices of `ReadFromMergeTree::spreadMarkRanges` on the index analysis, which the read keeps for the pipeline.
+static bool readsConsecutiveRangesOfOnePart(const ReadFromMergeTree & reading)
+{
+    const auto & input_order = reading.getInputOrder();
+    if (!input_order || input_order->direction != 1)
+        return false;
+
+    /// These reads do not split one part among the streams, or a coordinator gives them the ranges.
+    if (reading.isQueryWithFinal() || reading.getQueryInfo().isStream() || reading.willOutputEachPartitionThroughSeparatePort()
+        || reading.isParallelReadingFromReplicas() || reading.getDistributedReadBucketCount() > 0)
+        return false;
+
+    /// Only a read with per-chunk work (`PREWHERE` or a row policy) is worth it: for a plain read the merge is as fast,
+    /// see the filter-less query in `tests/performance/read_in_order_single_part.xml`.
+    if (!reading.getPrewhereInfo() && !reading.getRowLevelFilter())
+        return false;
+
+    /// These virtual rows have no bytes, so the concatenation would buffer them without a limit.
+    /// The reader and the sorting can have different settings: the reader can be in a subquery.
+    if (reading.emitsVirtualRowPerBlock())
+        return false;
+
+    /// It does not hold for several parts: the index has only the first row of a granule, which does not bound the rows of another part.
+    const auto analysis = reading.getOrCreateAnalyzedResult();
+    return analysis->split_parts.layers.empty() && analysis->parts_with_ranges.size() == 1;
+}
+
+bool givesConsecutiveRangesOfOnePart(const QueryPlan::Node & node)
+{
+    const auto * source = &node;
+    while (keepsEveryStream(*source))
+        source = source->children.front();
+
+    const auto * reading = typeid_cast<const ReadFromMergeTree *>(source->step.get());
+    return reading && readsConsecutiveRangesOfOnePart(*reading);
+}
+
+void useConcatForReadInOrderOfSinglePart(QueryPlan::Node & node)
+{
+    /// A union has the flags by the position of the input, so it must not keep the flags of an earlier run of this pass.
+    for (auto * input : node.children)
+        if (auto * union_step = typeid_cast<UnionStep *>(input->step.get()))
+            union_step->concatStreamsOfInputs({}, 0, 0);
+
+    auto * sorting = typeid_cast<SortingStep *>(node.step.get());
+    if (!sorting || sorting->getType() == SortingStep::Type::Full || node.children.size() != 1)
+        return;
+
+    const auto * child = node.children.front();
+    sorting->setInputStreamsAreConsecutiveRanges(givesConsecutiveRangesOfOnePart(*child));
+
+    /// Below, the sorting merges the streams of several reads. Each read of one part concatenates its streams where
+    /// they are united, so the sorting gets one stream from it. The conditions on buffering, the budget and the limit
+    /// are those of the concatenation in `SortingStep::mergingSorted`. The pre-filter of `LIMIT BY` needs every stream.
+    const auto & sort_settings = sorting->getSettings();
+    const bool can_concat = sorting->getUseBuffering() && sort_settings.read_in_order_use_buffering
+        && sort_settings.read_in_order_max_bytes_to_prefetch && !sorting->getLimit();
+    if (sorting->getType() != SortingStep::Type::FinishSorting || !can_concat || sorting->hasLimitByHint())
+        return;
+
+    const size_t max_bytes_to_prefetch = sort_settings.read_in_order_max_bytes_to_prefetch;
+    const size_t max_bytes_per_stream = sort_settings.max_block_bytes;
+
+    /// The tables of a `Merge` table are separate plans, so its reading step concatenates their streams itself.
+    /// Only steps that compute nothing can be between it and the sorting: they get one stream of a table.
+    auto concat_in_merge_table = [&](const QueryPlan::Node * input)
+    {
+        while (const auto * expression = typeid_cast<const ExpressionStep *>(input->step.get()))
+        {
+            if (!expression->getExpression().trivial())
+                return;
+            input = input->children.front();
+        }
+
+        if (auto * merge = typeid_cast<ReadFromMerge *>(input->step.get()))
+            merge->concatStreamsOfSinglePartReads(max_bytes_to_prefetch, max_bytes_per_stream);
+    };
+
+    auto * union_step = typeid_cast<UnionStep *>(child->step.get());
+    if (!union_step)
+    {
+        concat_in_merge_table(child);
+        return;
+    }
+
+    VectorWithMemoryTracking<bool> inputs_to_concat;
+    inputs_to_concat.reserve(child->children.size());
+    for (const auto * branch : child->children)
+    {
+        inputs_to_concat.push_back(givesConsecutiveRangesOfOnePart(*branch));
+        if (!inputs_to_concat.back())
+            concat_in_merge_table(branch);
+    }
+
+    union_step->concatStreamsOfInputs(std::move(inputs_to_concat), max_bytes_to_prefetch, max_bytes_per_stream);
 }
 
 }

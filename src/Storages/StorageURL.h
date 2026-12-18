@@ -147,7 +147,7 @@ protected:
     String http_method; /// For insert can choose Put instead of default Post.
     ASTPtr partition_by;
     bool distributed_processing;
-    /// The `url` table function checks `READ ON URL` for the requested URL only, so its reads check every redirect target too.
+    /// Reads through the `url` table function also check `READ ON URL` for expanded URLs and redirect targets.
     bool check_redirect_access = false;
     bool supports_prewhere = false;
     NamesAndTypesList hive_partition_columns_to_read_from_file_path;
@@ -203,6 +203,9 @@ private:
 };
 
 bool urlWithGlobs(const String & uri);
+
+/// Check the caller's filtered `READ ON URL` on every address the glob can produce within the expansion limit.
+void checkReadAccessForURLGlob(const String & uri, const ContextPtr & context, const RemoteDescriptionCaller & caller);
 
 String getSampleURI(String uri, ContextPtr context, const RemoteDescriptionCaller & caller = tableFunctionURLCaller());
 
@@ -280,6 +283,7 @@ public:
         const URIParams & params = {},
         bool glob_url = false,
         bool need_only_count_ = false,
+        bool count_in_one_chunk_ = false,
         StorageID storage_id_ = StorageID::createEmpty(),
         ReadWriteBufferFromHTTP::RedirectCallback redirect_callback_ = nullptr);
 
@@ -328,6 +332,8 @@ private:
     bool need_headers_virtual_column;
     NamesAndTypesList requested_virtual_columns;
     Block block_for_format;
+    /// See `getColumnNamesHashForNumRowsCache`, computed once since the header and the format do not change between URLs.
+    std::optional<UInt128> num_rows_cache_header_hash;
     std::shared_ptr<IteratorWrapper> uri_iterator;
     Poco::URI curr_uri;
     std::optional<size_t> current_file_size;
@@ -345,11 +351,13 @@ private:
     /// see `makeQueryConditionCacheFileKey`. The OpenTelemetry headers added per query are not included.
     UInt128 request_headers_hash;
     bool need_only_count;
+    const bool count_in_one_chunk;
     /// Set when the reads check `READ ON URL` for the redirect targets, see `IStorageURLBase::check_redirect_access`.
     bool check_redirect_access;
     StorageID storage_id;
     size_t total_rows_in_file = 0;
     NamesAndTypesList hive_partition_columns_to_read_from_file_path;
+    NamesAndTypesList hive_partition_columns_read_by_defaults;
 
     /// The query condition cache is used only for a plain `GET`, whose response depends on the URL alone.
     bool allow_query_condition_cache = false;
