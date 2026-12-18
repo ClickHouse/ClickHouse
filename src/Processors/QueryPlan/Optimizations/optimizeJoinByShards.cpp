@@ -527,6 +527,15 @@ void optimizeJoinByShards(QueryPlan::Node & root)
                     frame.results.front()->joins.sources.front(), frame.results.front()->dag,
                     frame.results.back()->joins.sources.front(), frame.results.back()->dag,
                     clause, matched_clause_keys);
+
+                /// An `ASOF` join does not join a group below it that is split by more keys: it would cut that split
+                /// to the `ASOF` equality keys, which often have few values.
+                auto is_split_by_more_keys = [&](const std::optional<Result> & input)
+                {
+                    return !(input->joins.joins.empty() && input->joins.multiway_joins.empty()) && sharding.size() < input->joins.common_prefix;
+                };
+                if (is_asof && (is_split_by_more_keys(frame.results.front()) || is_split_by_more_keys(frame.results.back())))
+                    sharding = {};
             }
 
             // std::cerr << "common_prefix " << common_prefix << std::endl;

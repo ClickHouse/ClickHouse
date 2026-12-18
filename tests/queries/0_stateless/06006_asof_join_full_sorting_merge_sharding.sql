@@ -47,6 +47,12 @@ FROM (EXPLAIN actions = 1 SELECT count() FROM asof_shard_l AS l ASOF LEFT JOIN a
     SETTINGS join_algorithm = 'full_sorting_merge', max_threads = 4, query_plan_join_shard_by_pk_ranges = 1, optimize_read_in_order = 1, optimize_sorting_by_input_stream_properties = 1, enable_parallel_replicas = 0)
 WHERE explain ILIKE '%Sharding:%';
 
+-- An `ASOF` join above a join split by more keys is not sharded, so it does not cut that split to `k`.
+SELECT 'pk asof above longer split', groupArray(extract(explain, 'Sharding:.*'))
+FROM (EXPLAIN actions = 1 SELECT count() FROM asof_shard_l AS l INNER JOIN asof_shard_r AS r2 ON l.k = r2.k AND l.t = r2.t ASOF LEFT JOIN asof_shard_r AS r ON l.k = r.k AND l.t >= r.t
+    SETTINGS join_algorithm = 'full_sorting_merge', max_threads = 4, query_plan_join_shard_by_pk_ranges = 1, optimize_read_in_order = 1, optimize_sorting_by_input_stream_properties = 1, enable_parallel_replicas = 0)
+WHERE explain ILIKE '%Sharding:%';
+
 -- `parallel_full_sorting_merge` does not shard an `ASOF` join by hash: all rows of one key value would be sorted in one shard.
 SELECT 'no hash sharding', countIf(explain ILIKE '%Sharding:%')
 FROM (EXPLAIN actions = 1 SELECT count() FROM asof_shard_lu AS l ASOF JOIN asof_shard_ru AS r ON l.k = r.k AND l.t >= r.t
@@ -104,6 +110,11 @@ SELECT 'pk chain',
     (SELECT (count(), sum(cityHash64(l.k, l.t, r.t, c.w))) FROM asof_shard_l AS l ASOF LEFT JOIN asof_shard_r AS r ON l.k = r.k AND l.t >= r.t INNER JOIN asof_shard_c AS c ON l.k = c.k
         SETTINGS join_algorithm = 'full_sorting_merge', max_threads = 4, query_plan_join_shard_by_pk_ranges = 1, optimize_read_in_order = 1, optimize_sorting_by_input_stream_properties = 1)
   = (SELECT (count(), sum(cityHash64(l.k, l.t, r.t, c.w))) FROM asof_shard_l AS l ASOF LEFT JOIN asof_shard_r AS r ON l.k = r.k AND l.t >= r.t INNER JOIN asof_shard_c AS c ON l.k = c.k SETTINGS join_algorithm = 'hash');
+
+SELECT 'pk asof above longer split',
+    (SELECT (count(), sum(cityHash64(l.k, l.t, r2.v, r.t))) FROM asof_shard_l AS l INNER JOIN asof_shard_r AS r2 ON l.k = r2.k AND l.t = r2.t ASOF LEFT JOIN asof_shard_r AS r ON l.k = r.k AND l.t >= r.t
+        SETTINGS join_algorithm = 'full_sorting_merge', max_threads = 4, query_plan_join_shard_by_pk_ranges = 1, optimize_read_in_order = 1, optimize_sorting_by_input_stream_properties = 1)
+  = (SELECT (count(), sum(cityHash64(l.k, l.t, r2.v, r.t))) FROM asof_shard_l AS l INNER JOIN asof_shard_r AS r2 ON l.k = r2.k AND l.t = r2.t ASOF LEFT JOIN asof_shard_r AS r ON l.k = r.k AND l.t >= r.t SETTINGS join_algorithm = 'hash');
 
 -- `hash` needs an equality key for `ASOF`, so a single merge join is the reference here.
 SELECT 'pk no equality key',
