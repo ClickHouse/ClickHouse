@@ -36,6 +36,8 @@ SELECT sum(number * 0.5), sum(number / 2.), avg(number + 0.5), sum(0.5 * number)
 -- The rewrite is kept where the hoisted operation has a result.
 SELECT avg(toInt64(x) * 2) FROM values('x Int128', 2305843009213693952, 2305843009213693953);
 SELECT avg(x * 2) FROM (SELECT bitShiftLeft(toInt128(1), 125) + number AS x FROM numbers(2));
+WITH bitShiftLeft(toInt128(1), 126) AS c SELECT avg(divideExact(number + c, 2) * 2) FROM numbers(2);
+SELECT avg((number * toUInt128(0) + toUInt64(-1)) * toUInt64(-1)) FROM numbers(2);
 SELECT count() FROM (EXPLAIN SYNTAX run_query_tree_passes = 1 SELECT avg(toInt256(number) * 2) FROM numbers(5)) WHERE explain ILIKE 'SELECT multiply(avg(%';
 SELECT count() FROM (EXPLAIN SYNTAX run_query_tree_passes = 1 SELECT sum(toFloat64(number) / 2) FROM numbers(5)) WHERE explain ILIKE 'SELECT divide(sum(%';
 SELECT count() FROM (EXPLAIN SYNTAX run_query_tree_passes = 1 SELECT avg(toFloat64(number) * 0.5) FROM numbers(5)) WHERE explain ILIKE 'SELECT multiply(avg(%';

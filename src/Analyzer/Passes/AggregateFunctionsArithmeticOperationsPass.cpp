@@ -76,31 +76,96 @@ bool isWideInteger(const DataTypePtr & type)
     return isInteger(stripped_type) && !isNativeInteger(stripped_type);
 }
 
-/// Whether `node`, or an operation that this pass moves out of `avg` after moving `node` out, is `plus`, `minus` or `multiply`
-/// with an integer constant wider than 64 bits.
-bool hasWideIntegerConstantToMoveOutOfAvg(const QueryTreeNodePtr & node)
+/// Whether the pass moves `arithmetic_function_node` out of the aggregate function `lower_aggregate_function_name` applied to it,
+/// before the checks of `enterImpl` for the integer accumulators of `sum` and `avg`.
+bool canMoveOutOfAggregateFunction(std::string_view lower_aggregate_function_name, const FunctionNode & arithmetic_function_node)
 {
-    const auto * function_node = node->as<FunctionNode>();
-    if (!function_node)
+    static const std::unordered_map<std::string_view, std::unordered_set<std::string_view>> supported_aggregate_functions
+        = {{"sum", {"multiply", "divide", "divideExact"}},
+           {"min", {"multiply", "divide", "divideExact", "plus", "minus"}},
+           {"max", {"multiply", "divide", "divideExact", "plus", "minus"}},
+           {"avg", {"multiply", "divide", "divideExact", "plus", "minus"}}};
+
+    const auto & arithmetic_function_arguments_nodes = arithmetic_function_node.getArguments().getNodes();
+    if (arithmetic_function_arguments_nodes.size() != 2)
         return false;
 
-    const auto & function_name = function_node->getFunctionName();
-    const bool is_division = function_name == "divide" || function_name == "divideExact";
-    if (!is_division && function_name != "plus" && function_name != "minus" && function_name != "multiply")
+    auto supported_aggregate_function_it = supported_aggregate_functions.find(lower_aggregate_function_name);
+    if (supported_aggregate_function_it == supported_aggregate_functions.end())
         return false;
 
-    const auto & arguments = function_node->getArguments().getNodes();
-    if (arguments.size() != 2)
+    const auto & arithmetic_function_name = arithmetic_function_node.getFunctionName();
+    if (!supported_aggregate_function_it->second.contains(arithmetic_function_name))
         return false;
 
+    /// Exact integer division must retain per-row truncation and overflow checks.
+    if (arithmetic_function_name == "divideExact"
+        && isInteger(removeNullable(removeLowCardinality(arithmetic_function_node.getResultType()))))
+        return false;
+
+    const auto * left_argument_constant_node = arithmetic_function_arguments_nodes[0]->as<ConstantNode>();
+    const auto * right_argument_constant_node = arithmetic_function_arguments_nodes[1]->as<ConstantNode>();
+
+    if (!left_argument_constant_node && !right_argument_constant_node)
+        return false;
+
+    /// Do not rewrite `sum(1/n)` with `sum(1) * div(1/n)` because of lose accuracy
+    if (!right_argument_constant_node && (arithmetic_function_name == "divide" || arithmetic_function_name == "divideExact"))
+        return false;
+
+    /** Arithmetic with a `Decimal` operand does not distribute over these aggregate functions. It computes
+      * in the native width of the decimal, into which the other operand is truncated, with an overflow
+      * check on every row, and `divide` drops the fractional digits beyond the scale of the decimal on
+      * every row. The hoisted operation runs once, on the aggregate, often in a wider type: for
+      * `a Decimal32(0)`, `sum(a / 2)` over `{1, 1}` is `0`, but `sum(a) / 2` is `1`, and `sum(a * 3)`
+      * throws `DECIMAL_OVERFLOW` for a row `999999999`, but `sum(a) * 3` does not.
+      */
+    /// Nor with an operand that is not an integer or a float, except a date, a time or an interval under `min` or `max`:
+    /// `min` and `max` order an `Array` or a `Tuple` lexicographically, which an element-wise operation does not preserve,
+    /// `sum` and `avg` reject an IP address, and `avg` of a date, a time or an interval is rounded to its unit.
+    const bool is_min_or_max = lower_aggregate_function_name == "min" || lower_aggregate_function_name == "max";
+    bool has_date_time_argument = false;
+    bool has_day_or_longer_interval = false;
+    for (const auto & argument : arithmetic_function_arguments_nodes)
+    {
+        const auto argument_type = removeNullable(removeLowCardinality(argument->getResultType()));
+        const WhichDataType which(argument_type);
+        if (!which.isInteger() && !which.isFloat()
+            && !(is_min_or_max && (which.isInterval() || which.isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64())))
+            return false;
+
+        has_date_time_argument |= which.isDateTimeOrDateTime64() || which.isTime64();
+        if (const auto * interval_type = typeid_cast<const DataTypeInterval *>(argument_type.get()))
+            has_day_or_longer_interval |= interval_type->getKind() >= IntervalKind(IntervalKind::Kind::Day);
+    }
+
+    /// A day or longer is added to a `DateTime` or a `Time64` in the calendar of its time zone, which is not monotone
+    /// across a DST change or a month end: a month before both `12-30 23:55` and `12-31 00:00` is on `11-30`.
+    if (has_date_time_argument && has_day_or_longer_interval)
+        return false;
+
+    const auto * constant_node = right_argument_constant_node ? right_argument_constant_node : left_argument_constant_node;
+    if ((arithmetic_function_name == "multiply" || arithmetic_function_name == "divide" || arithmetic_function_name == "divideExact")
+        && !isFiniteNonZero(constant_node->getValue()))
+        return false;
+
+    return true;
+}
+
+/// Whether `node`, or an operation below it that `canMoveOutOfAggregateFunction` moves out of `avg` after `node`, is `plus`,
+/// `minus` or `multiply` with an integer constant wider than 64 bits.
+bool hasWideIntegerConstantToMoveOutOfAvg(const FunctionNode & node)
+{
+    const auto & function_name = node.getFunctionName();
+    const auto & arguments = node.getArguments().getNodes();
     const auto * right_constant_node = arguments[1]->as<ConstantNode>();
     const auto * constant_node = right_constant_node ? right_constant_node : arguments[0]->as<ConstantNode>();
-    if (!constant_node)
-        return false;
-
-    if (!is_division && isWideInteger(constant_node->getResultType()))
+    if (function_name != "divide" && function_name != "divideExact" && isWideInteger(constant_node->getResultType()))
         return true;
-    return hasWideIntegerConstantToMoveOutOfAvg(arguments[right_constant_node ? 0 : 1]);
+
+    const auto * moved_function_node = arguments[right_constant_node ? 0 : 1]->as<FunctionNode>();
+    return moved_function_node && canMoveOutOfAggregateFunction("avg", *moved_function_node)
+        && hasWideIntegerConstantToMoveOutOfAvg(*moved_function_node);
 }
 
 /** Rewrites:   sum([multiply|divide]) -> [multiply|divide](sum)
@@ -124,12 +189,6 @@ public:
         if (!aggregate_function_node || !aggregate_function_node->isAggregationCall())
             return;
 
-        static std::unordered_map<std::string_view, std::unordered_set<std::string_view>> supported_aggregate_functions
-            = {{"sum", {"multiply", "divide", "divideExact"}},
-               {"min", {"multiply", "divide", "divideExact", "plus", "minus"}},
-               {"max", {"multiply", "divide", "divideExact", "plus", "minus"}},
-               {"avg", {"multiply", "divide", "divideExact", "plus", "minus"}}};
-
         auto & aggregate_function_arguments_nodes = aggregate_function_node->getArguments().getNodes();
         if (aggregate_function_arguments_nodes.size() != 1)
             return;
@@ -139,67 +198,15 @@ public:
         if (!arithmetic_function_node_typed)
             return;
 
-        const auto & arithmetic_function_arguments_nodes = arithmetic_function_node_typed->getArguments().getNodes();
-        if (arithmetic_function_arguments_nodes.size() != 2)
-            return;
-
         /// Aggregate functions[sum|min|max|avg] is case-insensitive, so we use lower cases name
         auto lower_aggregate_function_name = Poco::toLower(aggregate_function_node->getFunctionName());
-
-        auto supported_aggregate_function_it = supported_aggregate_functions.find(lower_aggregate_function_name);
-        if (supported_aggregate_function_it == supported_aggregate_functions.end())
+        if (!canMoveOutOfAggregateFunction(lower_aggregate_function_name, *arithmetic_function_node_typed))
             return;
 
         const auto & arithmetic_function_name = arithmetic_function_node_typed->getFunctionName();
-        if (!supported_aggregate_function_it->second.contains(arithmetic_function_name))
-            return;
-
-        /// Exact integer division must retain per-row truncation and overflow checks.
-        if (arithmetic_function_name == "divideExact"
-            && isInteger(removeNullable(removeLowCardinality(arithmetic_function_node_typed->getResultType()))))
-            return;
-
+        const auto & arithmetic_function_arguments_nodes = arithmetic_function_node_typed->getArguments().getNodes();
         const auto * left_argument_constant_node = arithmetic_function_arguments_nodes[0]->as<ConstantNode>();
         const auto * right_argument_constant_node = arithmetic_function_arguments_nodes[1]->as<ConstantNode>();
-
-        if (!left_argument_constant_node && !right_argument_constant_node)
-            return;
-
-        /** Arithmetic with a `Decimal` operand does not distribute over these aggregate functions. It computes
-          * in the native width of the decimal, into which the other operand is truncated, with an overflow
-          * check on every row, and `divide` drops the fractional digits beyond the scale of the decimal on
-          * every row. The hoisted operation runs once, on the aggregate, often in a wider type: for
-          * `a Decimal32(0)`, `sum(a / 2)` over `{1, 1}` is `0`, but `sum(a) / 2` is `1`, and `sum(a * 3)`
-          * throws `DECIMAL_OVERFLOW` for a row `999999999`, but `sum(a) * 3` does not.
-          */
-        /// Nor with an operand that is not an integer or a float, except a date, a time or an interval under `min` or `max`:
-        /// `min` and `max` order an `Array` or a `Tuple` lexicographically, which an element-wise operation does not preserve,
-        /// `sum` and `avg` reject an IP address, and `avg` of a date, a time or an interval is rounded to its unit.
-        const bool is_min_or_max = lower_aggregate_function_name == "min" || lower_aggregate_function_name == "max";
-        bool has_date_time_argument = false;
-        bool has_day_or_longer_interval = false;
-        for (const auto & argument : arithmetic_function_arguments_nodes)
-        {
-            const auto argument_type = removeNullable(removeLowCardinality(argument->getResultType()));
-            const WhichDataType which(argument_type);
-            if (!which.isInteger() && !which.isFloat()
-                && !(is_min_or_max && (which.isInterval() || which.isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64())))
-                return;
-
-            has_date_time_argument |= which.isDateTimeOrDateTime64() || which.isTime64();
-            if (const auto * interval_type = typeid_cast<const DataTypeInterval *>(argument_type.get()))
-                has_day_or_longer_interval |= interval_type->getKind() >= IntervalKind(IntervalKind::Kind::Day);
-        }
-
-        /// A day or longer is added to a `DateTime` or a `Time64` in the calendar of its time zone, which is not monotone
-        /// across a DST change or a month end: a month before both `12-30 23:55` and `12-31 00:00` is on `11-30`.
-        if (has_date_time_argument && has_day_or_longer_interval)
-            return;
-
-        const auto * constant_node = right_argument_constant_node ? right_argument_constant_node : left_argument_constant_node;
-        if ((arithmetic_function_name == "multiply" || arithmetic_function_name == "divide" || arithmetic_function_name == "divideExact")
-            && !isFiniteNonZero(constant_node->getValue()))
-            return;
 
         /// `sum` and `avg` of a float add up floats, but `sum(x)` and `avg(x)` add up an integer `x` in an integer type,
         /// which can overflow: `sum(x / 1e10)` or `sum(x * 0.5)` for large `UInt64` values.
@@ -211,7 +218,7 @@ public:
 
         /// `avg` returns `Float64`, and only a division has a result for a `Float64` and an integer wider than 64 bits.
         /// The operations that would be moved out before such one stay inside too, so `avg` keeps the whole expression.
-        if (lower_aggregate_function_name == "avg" && hasWideIntegerConstantToMoveOutOfAvg(arithmetic_function_node))
+        if (lower_aggregate_function_name == "avg" && hasWideIntegerConstantToMoveOutOfAvg(*arithmetic_function_node_typed))
             return;
 
         /** Need reverse max <-> min for:
@@ -233,10 +240,6 @@ public:
 
         if (left_argument_constant_node && !right_argument_constant_node)
         {
-            /// Do not rewrite `sum(1/n)` with `sum(1) * div(1/n)` because of lose accuracy
-            if (arithmetic_function_name == "divide" || arithmetic_function_name == "divideExact")
-                return;
-
             /// Rewrite `aggregate_function(inner_function(constant, argument))` into `inner_function(constant, aggregate_function(argument))`
             const auto & left_argument_constant_value_literal = left_argument_constant_node->getValue();
 
