@@ -61,7 +61,9 @@ print(server.server_address[1], flush=True)
 server.serve_forever()
 MOCK
 MOCK_PID=$!
-trap 'kill $MOCK_PID 2>/dev/null; rm -f "$PORT_PIPE"' EXIT
+# `wait` after `kill`: harvests the exit status of the mock, so that bash does not print
+# a `Terminated: 15` job notification to stderr when it reaps it during exit.
+trap 'kill $MOCK_PID 2>/dev/null; wait $MOCK_PID 2>/dev/null; rm -f "$PORT_PIPE"' EXIT
 read -r -t 60 PORT < "$PORT_PIPE"
 ENDPOINT="base_url = 'http://127.0.0.1:${PORT}'"
 
