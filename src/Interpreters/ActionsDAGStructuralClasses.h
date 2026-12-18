@@ -42,7 +42,7 @@ struct LambdaCapture;
   *
   * Except for the inputs, the types are compared by their names (`isSameType`), because `IDataType::equals` ignores the time
   * zone of `DateTime` and the custom names, e.g. `Bool`, and a function can give other values for them, e.g. `toString`. The
-  * constants are compared by their bytes (`isSameValueAt`), not as `Field`.
+  * constants are compared with `isSameValue`, not as `Field`.
   *
   * The functions are compared by their names, which the analyzer makes the same for the aliases and the case variants of a
   * function. The factory handle (`IFunctionBase::getFactoryHandle`) is another way, if a resolver gives one function two names.

@@ -122,6 +122,12 @@ INSERT INTO t_zero VALUES (7);
 SELECT 'negative zero', count() FROM t_zero WHERE cityHash64(x, -toFloat64(0)) = cityHash64(toUInt64(7), -toFloat64(0));
 DROP TABLE t_zero;
 
+DROP TABLE IF EXISTS t_zero_in_array;
+CREATE TABLE t_zero_in_array (x UInt64) ENGINE = MergeTree PARTITION BY cityHash64(x, [toFloat64(0)]) ORDER BY tuple();
+INSERT INTO t_zero_in_array VALUES (7);
+SELECT 'negative zero in an array', count() FROM t_zero_in_array WHERE cityHash64(x, [-toFloat64(0)]) = cityHash64(toUInt64(7), [-toFloat64(0)]);
+DROP TABLE t_zero_in_array;
+
 -- `intDiv` converts the divisor to `Int8` for an `Int8` dividend: `toUInt8(200)` becomes -56, `toUInt16(200)` stays 200.
 DROP TABLE IF EXISTS t_int_division;
 CREATE TABLE t_int_division (x Int8) ENGINE = MergeTree PARTITION BY intDiv(x, toUInt8(200)) ORDER BY tuple();

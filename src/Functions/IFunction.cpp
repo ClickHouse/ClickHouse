@@ -8,7 +8,6 @@
 #include <Columns/ColumnSparse.h>
 #include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnsCommon.h>
-#include <Columns/isSameValueAt.h>
 #include <Core/Block.h>
 #include <Core/Settings.h>
 #include <Core/TypeId.h>
@@ -17,6 +16,7 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/FunctionSignature.h>
 #include <DataTypes/Native.h>
+#include <DataTypes/Utils.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionsMiscellaneous.h>
 #include <Interpreters/Context.h>
@@ -1386,24 +1386,9 @@ bool isConstantArgument(const ColumnWithTypeAndName & argument)
     return argument.column && isColumnConst(*argument.column);
 }
 
-/// The value of a constant without `LowCardinality`, and without `Nullable` if it is not NULL.
-ColumnPtr getConstantValue(const ColumnWithTypeAndName & argument)
-{
-    ColumnPtr value = assert_cast<const ColumnConst &>(*argument.column).getDataColumnPtr()->convertToFullColumnIfLowCardinality();
-    if (const auto * nullable = typeid_cast<const ColumnNullable *>(value.get()); nullable && !nullable->isNullAt(0))
-        value = nullable->getNestedColumnPtr();
-    return value;
-}
-
-/// The constants have the same value. Their types are the same, or the same without `Nullable` and `LowCardinality`.
 bool isSameConstant(const ColumnWithTypeAndName & argument, const ColumnWithTypeAndName & other_argument)
 {
-    const auto value = getConstantValue(argument);
-    const auto other_value = getConstantValue(other_argument);
-    /// A NULL and a value can have the same bytes, e.g. NULL and `1` as `UInt8`.
-    if (value->isNullAt(0) != other_value->isNullAt(0))
-        return false;
-    return isSameValueAt(*value, 0, *other_value, 0);
+    return isSameValue(*argument.column, *argument.type, 0, *other_argument.column, *other_argument.type, 0);
 }
 
 /// The same types and the same constants.

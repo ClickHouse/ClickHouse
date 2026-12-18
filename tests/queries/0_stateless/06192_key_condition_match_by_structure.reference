@@ -36,6 +36,7 @@ nested lambda, by structure	1
 nested lambda, without index	1
 nested lambda, other body, without index	1
 negative zero	1
+negative zero in an array	1
 intDiv, other divisor type	1
 other time zone	1
 Bool and UInt8	1

@@ -40,4 +40,22 @@ bool canBeSafelyCast(const DataTypePtr & from_type, const DataTypePtr & to_type)
   */
 bool conversionPreservesOrder(const IDataType & from, const IDataType & to);
 
+/** Returns true if row `n` of `lhs` (of type `lhs_type`) and row `m` of `rhs` (of type `rhs_type`) are the same value.
+  *
+  * Unlike `Field::operator==` and `IColumn::compareAt`, it is exact: a function of the same value gives the same result.
+  * - `Const`, `Sparse`, `LowCardinality` and `Nullable` do not change a value. A NULL is the same value only as another NULL.
+  * - The integers of all types are compared by their values: `toUInt8(1)` and `toInt32(1)` are the same value.
+  * - The floating point values are compared by their bits: `0.` and `-0.` are other values, and so are NaNs with other
+  *   payloads. Values of other floating point types are the same if the conversion to `Float64` gives the same bits.
+  * - `Array`, `Tuple` and `Map` are compared by their elements. `Variant` needs the same type, and `Dynamic` needs the same
+  *   types of the values: `CAST(toDateTime(0), 'Dynamic')` and `CAST(toUInt32(0), 'Dynamic')` are other values.
+  * - The other types without floating point values (strings, dates, decimals, enums, ...) need equal types (`IDataType::equals`)
+  *   and are compared with `compareAt`.
+  * In all other cases, e.g. for `JSON` or an aggregate function state, the result is false.
+  *
+  * The type is not a part of the value: e.g. `DateTime` with other time zones or `Bool` and `UInt8` can have the same value,
+  * and the caller checks the types if a function depends on them.
+  */
+bool isSameValue(const IColumn & lhs, const IDataType & lhs_type, size_t n, const IColumn & rhs, const IDataType & rhs_type, size_t m);
+
 }

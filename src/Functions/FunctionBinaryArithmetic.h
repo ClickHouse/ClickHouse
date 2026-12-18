@@ -38,6 +38,7 @@
 #include <DataTypes/IDataType.h>
 #include <DataTypes/Native.h>
 #include <DataTypes/NumberTraits.h>
+#include <DataTypes/Utils.h>
 #include <Formats/FormatSettingsEnums.h>
 #include <Functions/DateTimeTransforms.h>
 #include <Functions/DivisionUtils.h>
@@ -2703,11 +2704,9 @@ public:
                 continue;
             }
 
-            /// `Field` of a `Nullable` or a `LowCardinality` constant is the value of its nested type, or NULL.
-            const Field value = (*argument.column)[0];
-            const Field other_value = (*other_argument.column)[0];
-            if (!isInteger(type) || !isInteger(other_type) || type->getCustomName() || other_type->getCustomName() || value.isNull()
-                || other_value.isNull() || !accurateEquals(value, other_value))
+            if (!isInteger(type) || !isInteger(other_type) || type->getCustomName() || other_type->getCustomName()
+                || argument.column->isNullAt(0) || other_argument.column->isNullAt(0)
+                || !isSameValue(*argument.column, *argument.type, 0, *other_argument.column, *other_argument.type, 0))
                 return false;
         }
 

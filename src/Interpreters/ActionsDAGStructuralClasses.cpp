@@ -3,10 +3,10 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnFunction.h>
 #include <Columns/ColumnNullable.h>
-#include <Columns/isSameValueAt.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/IDataType.h>
+#include <DataTypes/Utils.h>
 #include <Functions/FunctionsMiscellaneous.h>
 #include <Functions/IFunction.h>
 #include <Common/SipHash.h>
@@ -243,7 +243,7 @@ ActionsDAGStructuralClasses::ClassId ActionsDAGStructuralClasses::getConstantCla
     /// Not `compareAt`: it finds NaNs with different payloads and the two zeros of a floating point type equal.
     auto & constants = constants_by_hash[hashConstant(*value_type, *value)];
     for (const auto & constant : constants)
-        if (isSameType(*constant.type, *value_type) && isSameValueAt(*constant.column, 0, *value, 0))
+        if (isSameType(*constant.type, *value_type) && isSameValue(*constant.column, *constant.type, 0, *value, *value_type, 0))
             return constant.class_id;
 
     constants.push_back({.type = value_type, .column = value, .class_id = createClass()});
