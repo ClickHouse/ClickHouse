@@ -370,6 +370,9 @@ public:
     /// instead of just copying pointer to this AggregateData. Used in WindowTransform.
     virtual void insertMergeResultInto(AggregateDataPtr __restrict place, IColumn & to, Arena * arena) const;
 
+    /// Calls `insertMergeResultInto` for each of the `size` states of `places`.
+    virtual void insertMergeResultIntoBatch(const AggregateDataPtr * places, size_t size, IColumn & to, Arena * arena) const;
+
     /// Undoes one insertResultInto(place, to): removes from `to` exactly the rows that call appended, in
     /// the reverse of the order it appended them, and leaves every state still owned by `place` alive.
     /// Callers invoke it from a `catch` block while an exception is in flight, so it must not allocate
@@ -1002,6 +1005,22 @@ public:
         for (size_t i = row_begin; i < row_end; ++i, place += place_stride)
             if (!null_map[i])
                 static_cast<const Derived *>(this)->add(place, columns, i, arena);
+    }
+
+    void insertMergeResultIntoBatch(const AggregateDataPtr * places, size_t size, IColumn & to, Arena * arena) const override
+    {
+        if constexpr (std::is_same_v<decltype(&Derived::insertMergeResultInto), decltype(&IAggregateFunction::insertMergeResultInto)>)
+        {
+            if (!this->isState())
+            {
+                for (size_t i = 0; i < size; ++i)
+                    static_cast<const Derived *>(this)->insertResultInto(places[i], to, arena);
+                return;
+            }
+        }
+
+        for (size_t i = 0; i < size; ++i)
+            static_cast<const Derived *>(this)->insertMergeResultInto(places[i], to, arena);
     }
 
     void insertResultIntoBatchWithoutDestroying(
