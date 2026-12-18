@@ -128,6 +128,15 @@ and filters by `hasToken`, `hasAnyTokens` or `hasAllTokens` on the indexed colum
 The query planner replaces the function with an expression over the scores of the text-search predicates of the filter, following its boolean structure:
 every matching predicate adds its score, a conjunction adds the scores of its predicates only when all of them match, a predicate under `NOT` and any non-text predicate add nothing.
 
+Limitations:
+
+- The text-search predicates of a query must use exactly one scoring-enabled text index, and all `bm25` calls of a query must have the same arguments.
+- Every text-search predicate that adds to the score must be evaluated by the direct read from the text index, so `PREWHERE` and `WHERE` cannot both have one.
+- The statistics come from all active parts of the table on the server, regardless of the filter of the query.
+- The function throws a `BAD_ARGUMENTS` exception while any part of the table has rows deleted by a lightweight `DELETE` or has pending lightweight updates, because the statistics stored in the index would be stale. Run `ALTER TABLE ... APPLY DELETED MASK`, `ALTER TABLE ... APPLY PATCHES` or `OPTIMIZE TABLE ... FINAL` first.
+- In a `Distributed` query each shard scores its rows with the statistics of its own parts, so the scores of rows from different shards are computed against different collections.
+- A query that computes `bm25` does not use automatic parallel replicas.
+
 The function is experimental and requires the setting `allow_experimental_bm25_scoring`.
     )";
     FunctionDocumentation::Syntax syntax = "bm25([k1[, b]])";
@@ -156,7 +165,7 @@ SETTINGS allow_experimental_bm25_scoring = 1;
         )"
     }
     };
-    FunctionDocumentation::IntroducedIn introduced_in = {26, 10};
+    FunctionDocumentation::IntroducedIn introduced_in = {27, 1};
     FunctionDocumentation::Category category = FunctionDocumentation::Category::StringSearch;
     FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 
