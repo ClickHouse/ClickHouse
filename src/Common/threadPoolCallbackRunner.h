@@ -503,6 +503,10 @@ public:
 
     void operator()(std::function<void()> f);
 
+    /// Like `operator()`, but a full pool is not an error.
+    /// Returns false, and does not keep `f`, if no thread can run it.
+    bool trySchedule(std::function<void()> f);
+
     void bulkSchedule(VectorWithMemoryTracking<std::function<void()>> fs);
 
     /// Returns true if a task was run, false if queue is empty.
