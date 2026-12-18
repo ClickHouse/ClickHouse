@@ -1,6 +1,9 @@
 #pragma once
 
+#include <Core/NamesAndTypes.h>
 #include <DataTypes/IDataType.h>
+
+#include <optional>
 
 namespace DB
 {
@@ -32,6 +35,11 @@ std::unique_ptr<IDataType::SubcolumnInfo> findSubcolumn(
     size_t initial_array_level,
     bool throw_if_null,
     bool allow_dynamic_subcolumns = true);
+
+/// `columns` are the columns whose names prefix `subcolumn_name` (`a` and `a.b` for `a.b.c`), in declaration order.
+/// Returns the position of the one the name belongs to by the rules between Tuple elements, or nothing.
+std::optional<size_t> findColumnOfSubcolumn(
+    std::string_view subcolumn_name, const NamesAndTypes & columns, bool allow_dynamic_subcolumns = true);
 
 }
 

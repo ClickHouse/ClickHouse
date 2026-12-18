@@ -53,6 +53,7 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/NestedUtils.h>
+#include <DataTypes/subcolumnResolution.h>
 
 #include <IO/WriteHelpers.h>
 #include <Storages/IStorage.h>
@@ -1183,30 +1184,67 @@ bool TreeRewriterResult::collectUsedColumns(const ASTPtr & query, bool is_select
     /// Check for subcolumns in unknown required columns.
     if (!unknown_required_source_columns.empty() && (!storage || storage->supportsSubcolumns()))
     {
-        for (const NameAndTypePair & pair : required_source_columns)
+        /// Stored claimants decide first, then EPHEMERAL ones; ALIAS columns get only a name none of them resolves.
+        const ColumnsDescription * columns_description = storage_snapshot ? &storage_snapshot->metadata->getColumns() : nullptr;
+        auto has_kind = [&](const NameAndTypePair & column, bool ephemeral)
         {
-            for (auto it = unknown_required_source_columns.begin(); it != unknown_required_source_columns.end();)
+            if (!columns_description)
+                return !ephemeral;
+            const auto * column_description = columns_description->tryGet(column.name);
+            if (!column_description || column_description->default_desc.kind == ColumnDefaultKind::Alias)
+                return false;
+            return (column_description->default_desc.kind == ColumnDefaultKind::Ephemeral) == ephemeral;
+        };
+        auto find_among = [&](const String & name, bool ephemeral) -> DataTypePtr
+        {
+            NamesAndTypes claimants;
+            for (const auto & column : required_source_columns)
             {
-                bool found = false;
-                for (auto [column_name, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(*it))
+                if (name.size() <= column.name.size() || name[column.name.size()] != '.' || !name.starts_with(column.name))
+                    continue;
+                if (has_kind(column, ephemeral))
+                    claimants.push_back(column);
+            }
+
+            if (auto position = SubcolumnResolution::findColumnOfSubcolumn(name, claimants))
+            {
+                const auto & column = claimants[*position];
+                if (auto subcolumn_type = column.type->tryGetSubcolumnType(std::string_view(name).substr(column.name.size() + 1)))
+                    return subcolumn_type;
+            }
+            return nullptr;
+        };
+        auto find_subcolumn_type = [&](const String & name) -> DataTypePtr
+        {
+            if (auto subcolumn_type = find_among(name, /*ephemeral=*/ false))
+                return subcolumn_type;
+            if (auto subcolumn_type = find_among(name, /*ephemeral=*/ true))
+                return subcolumn_type;
+
+            for (const auto & column : required_source_columns)
+            {
+                for (auto [column_name, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(name))
                 {
-                    if (column_name == pair.name)
+                    if (column_name == column.name)
                     {
-                        if (auto subcolumn_type = pair.type->tryGetSubcolumnType(subcolumn_name))
-                        {
-                            source_columns.emplace_back(*it, subcolumn_type);
-                            it = unknown_required_source_columns.erase(it);
-                            found = true;
-                            break;
-                        }
+                        if (auto subcolumn_type = column.type->tryGetSubcolumnType(subcolumn_name))
+                            return subcolumn_type;
                     }
                 }
-
-                if (found)
-                    continue;
-                else
-                    ++it;
             }
+
+            return nullptr;
+        };
+
+        for (auto it = unknown_required_source_columns.begin(); it != unknown_required_source_columns.end();)
+        {
+            if (auto subcolumn_type = find_subcolumn_type(*it))
+            {
+                source_columns.emplace_back(*it, subcolumn_type);
+                it = unknown_required_source_columns.erase(it);
+            }
+            else
+                ++it;
         }
     }
 

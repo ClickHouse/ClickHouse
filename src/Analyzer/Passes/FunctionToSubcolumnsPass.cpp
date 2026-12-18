@@ -275,8 +275,8 @@ using SubcolumnPredicate = std::function<bool(const ISerialization::SubstreamPat
 ///    must give 0 for a NULL row, not NULL. Reachable because `Array` and `Map` cannot be inside
 ///    `Nullable`, so `c.a` is exposed as a bare `Array` while its own subcolumns are wrapped.
 ///  * the same flat name can be served by a different column, or by another element of the same one:
-///    a `JSON j` with a path `m` answers `j.m.key_k` while a physical `` `j.m` Map `` answers `j.m`,
-///    because resolution takes the shortest prefix that can answer it.
+///    a typed path ``j JSON(`m.key_k` UInt64)`` answers `j.m.key_k` while a physical `` `j.m` Map ``
+///    answers `j.m`, because a declared path wins over a Map key, whichever column is shorter.
 ///
 /// `expected_type` is the type the rewritten expression is declared to produce: a subcolumn that
 /// storage resolves to some other type is not the one the expression means.

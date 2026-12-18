@@ -7325,14 +7325,38 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                             /// or `String` to `Tuple(y Dynamic)` for `a.x`) would move these names from one column to the
                             /// other, so they must stay the same. The keys of a `Map` cannot be listed, and which names
                             /// are keys depends on the key type: `a.key_1.key_foo` is the key `1.key_foo` of a
-                            /// `Map(String, ...)` column `a`, but no key of a `Map(Float64, ...)` one, so it would be read
-                            /// from a column `a.key_1` after such a change. So the key types must stay the same as well.
+                            /// `Map(String, ...)` column `a`, but no key of a `Map(Float64, ...)` one, so it would no longer
+                            /// be read from `a` after such a change. So the key types must stay the same as well.
                             if (old_shadowing_subcolumns == shadowing_subcolumns
                                 && (!may_resolve_dynamically(other_column->type, subcolumn, false)
                                     || get_map_key_types(old_other_column->type, subcolumn) == get_map_key_types(other_column->type, subcolumn))
                                 && (!resolves_deeper_names(other_column->type, subcolumn)
                                     || get_own_subcolumns(old_column->type) == get_own_subcolumns(column.type)))
+                            {
+                                /// A reorder (`MODIFY COLUMN ... FIRST`) may move a tied name to the other column.
+                                String name_prefix = column.name + ".";
+                                for (const auto * columns_description : {&old_metadata.columns, &new_columns})
+                                {
+                                    for (const auto & name_in_storage : {column.name, other_column->name})
+                                    {
+                                        for (const auto & subcolumn_in_table : columns_description->getSubcolumns(name_in_storage))
+                                        {
+                                            if (!subcolumn_in_table.name.starts_with(name_prefix))
+                                                continue;
+                                            auto old_owner = old_metadata.columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, subcolumn_in_table.name);
+                                            auto new_owner = new_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, subcolumn_in_table.name);
+                                            if (old_owner && new_owner && old_owner->getNameInStorage() != new_owner->getNameInStorage())
+                                                throw Exception(
+                                                    ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
+                                                    "Cannot alter the table: the subcolumn {} would be read from column {} instead of column {}",
+                                                    backQuoteIfNeed(subcolumn_in_table.name),
+                                                    backQuoteIfNeed(new_owner->getNameInStorage()),
+                                                    backQuoteIfNeed(old_owner->getNameInStorage()));
+                                        }
+                                    }
+                                }
                                 continue;
+                            }
 
                             throw Exception(
                                 ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,

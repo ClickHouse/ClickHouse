@@ -1,0 +1,60 @@
+-- a declared name beats a generated one: the JSON path, not the Map size
+select	[1,3,2]
+primary key	1
+no primary key	1
+partition	[(1,'1'),(3,'3'),(2,'2')]
+reorder allowed
+after reorder	[1,3,2]
+-- the version of ReplacingMergeTree, on INSERT, in merges and with FINAL
+insert	1	5
+final	1	5
+merge	1	5
+-- the sign of CollapsingMergeTree, of two declared names the first one
+collapsing	[2]
+-- a longer column declares a name that a shorter one generates
+select	[7,8,9]
+select	[7,8,9]
+primary key	1
+no primary key	1
+-- a generated name beats a dynamic one: the Map size, also in TTL and subqueries
+subquery	2
+subquery	2
+ttl	5	[1]
+ttl	5	[1]
+-- of two dynamic names the most specific: the path of `a.b`
+select	2	2
+select	2
+reorder allowed
+after reorder	2
+after reorder	2
+-- of two declared names the first one, and the order cannot change
+select	[1,2,3]
+primary key	1
+no primary key	1
+ttl	[2,3]
+after reattach	[1,2,3]
+-- an EPHEMERAL column never takes a name from a stored one
+ephemeral	2	2
+ephemeral	2	2
+-- of two EPHEMERAL columns, by the same rules
+two ephemeral	['2','2']
+two ephemeral	['2','2']
+-- a column named null
+null	5
+null	5
+-- a column with the exact name, and ALIAS columns
+exact	2	['alias']	2	3
+-- a row policy of a table read through a Merge table
+policy	2	2
+-- a skip index answers a name only for the column it is read from
+json	1
+json	1
+map	1
+map	1
+owned	0
+owned pruned	1
+-- a column named like a typed path of another column is a claimant: the Map key, not a dynamic path
+select	value	String	value
+select	value	String
+subquery	value	String
+where	1

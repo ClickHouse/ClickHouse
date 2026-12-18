@@ -97,33 +97,31 @@ IsShadowingColumn IMergeTreeIndex::getMapSubcolumnShadowingCheck() const
     /// key subcolumn is generated per key on demand, so it is not a regular subcolumn and stays parseable.
     return [metadata = metadata_snapshot](const String & column_name)
     {
+        const auto & columns = metadata->getColumns();
         auto options = GetColumnsOptions(GetColumnsOptions::All).withRegularSubcolumns();
-        return metadata->getColumns().tryGetColumn(options, column_name).has_value();
+        if (columns.tryGetColumn(options, column_name))
+            return true;
+
+        /// The name is answered by the index column only if the table reads it from that column.
+        auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column_name);
+        if (!column)
+            return false;
+        auto map = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column_name.substr(0, column_name.find(".key_")));
+        return !map || column->getNameInStorage() != map->getNameInStorage();
     };
 }
 
 IsShadowingJSONSubcolumn IMergeTreeIndex::getJSONSubcolumnShadowingCheck() const
 {
-    /// A column or its regular subcolumn wins over a dynamic path, which belongs to the shortest `JSON` column.
+    /// The name is answered by the index column only if the table reads it from that column.
     return [metadata = metadata_snapshot](std::string_view name, std::string_view json_column)
     {
         const auto & columns = metadata->getColumns();
-        auto options = GetColumnsOptions(GetColumnsOptions::All).withRegularSubcolumns();
-
-        if (auto column = columns.tryGetColumn(options, String(name)))
-        {
-            auto json = columns.tryGetColumn(options, String(json_column));
-            if (!json || column->getNameInStorage() != json->getNameInStorage())
-                return true;
-        }
-
-        for (size_t end = json_column.find('.'); end != std::string_view::npos; end = json_column.find('.', end + 1))
-        {
-            auto prefix = columns.tryGetColumn(options, String(json_column.substr(0, end)));
-            if (prefix && isObject(removeNullable(removeLowCardinality(prefix->type))))
-                return true;
-        }
-        return false;
+        auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, String(name));
+        if (!column)
+            return false;
+        auto json = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, String(json_column));
+        return !json || column->getNameInStorage() != json->getNameInStorage();
     };
 }
 

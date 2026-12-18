@@ -4,11 +4,10 @@
 # longer dotted real column coexist (e.g. `json JSON` and `json.a JSON`, where `json.a` is a real
 # column whose name contains a dot).
 #
-# Identifier resolution scans dotted prefixes left to right and stops at the first prefix whose type
-# can provide the subcolumn, so `SELECT json.a.b` reads from `json` (JSON can provide the path
-# `a.b`), never from the `json.a` column. The access check must authorize the same column: it must
-# require `SELECT(json)`, NOT `SELECT(json.a)`. Authorizing the longest existing dotted prefix
-# (`json.a`) instead would let a grant on `json.a` alone read the whole `json` column.
+# Of the dynamic paths, identifier resolution takes the most specific one, so `SELECT json.a.b`
+# reads from `json.a` (the path `b`), never from the `json` column. The access check must authorize
+# the same column: it must require `SELECT(json.a)`, NOT `SELECT(json)`. A grant on a column the query
+# does not read must never authorize it.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -25,12 +24,11 @@ $CLICKHOUSE_CLIENT -q "INSERT INTO ${DB}.t_json_competing (id, json, \`json.a\`)
 
 $CLICKHOUSE_CLIENT -q "CREATE USER ${USER}"
 
-# A grant on the dotted real column `json.a` must NOT authorize `json.a.b`, which resolves through
-# `json`. Assert on access (ACCESS_DENIED) rather than the value.
+# A grant on the dotted real column `json.a` covers `json.a.b`, which resolves through `json.a`.
 $CLICKHOUSE_CLIENT -q "GRANT SELECT(\`json.a\`) ON ${DB}.t_json_competing TO ${USER}"
 
-echo "=== json.a.b with SELECT(\`json.a\`) only (denied) ==="
-$CLICKHOUSE_CLIENT --user "${USER}" -q "SELECT json.a.b FROM ${DB}.t_json_competing FORMAT Null" 2>&1 | grep -o 'ACCESS_DENIED' | head -1
+echo "=== json.a.b with SELECT(\`json.a\`) only (allowed) ==="
+$CLICKHOUSE_CLIENT --user "${USER}" -q "SELECT json.a.b FROM ${DB}.t_json_competing"
 
 echo "=== \`json.a\` column with SELECT(\`json.a\`) (allowed) ==="
 if $CLICKHOUSE_CLIENT --user "${USER}" -q "SELECT \`json.a\` FROM ${DB}.t_json_competing FORMAT Null" 2>/dev/null; then
@@ -39,18 +37,14 @@ else
     echo "UNEXPECTED_DENIED"
 fi
 
-# Swap the grant: `SELECT(json)` must cover the dynamic subcolumn `json.a.b` ...
+# Swap the grant: `SELECT(json)` must NOT cover `json.a.b`. Assert on access (ACCESS_DENIED) rather than the value.
 $CLICKHOUSE_CLIENT -q "REVOKE SELECT(\`json.a\`) ON ${DB}.t_json_competing FROM ${USER}"
 $CLICKHOUSE_CLIENT -q "GRANT SELECT(json) ON ${DB}.t_json_competing TO ${USER}"
 
-echo "=== json.a.b with SELECT(json) (allowed) ==="
-if $CLICKHOUSE_CLIENT --user "${USER}" -q "SELECT json.a.b FROM ${DB}.t_json_competing FORMAT Null" 2>/dev/null; then
-    echo "OK"
-else
-    echo "UNEXPECTED_DENIED"
-fi
+echo "=== json.a.b with SELECT(json) (denied) ==="
+$CLICKHOUSE_CLIENT --user "${USER}" -q "SELECT json.a.b FROM ${DB}.t_json_competing FORMAT Null" 2>&1 | grep -o 'ACCESS_DENIED' | head -1
 
-# ... but must NOT cover the separate `json.a` real column.
+# ... and must NOT cover the separate `json.a` real column.
 echo "=== \`json.a\` column with SELECT(json) only (denied) ==="
 $CLICKHOUSE_CLIENT --user "${USER}" -q "SELECT \`json.a\` FROM ${DB}.t_json_competing FORMAT Null" 2>&1 | grep -o 'ACCESS_DENIED' | head -1
 

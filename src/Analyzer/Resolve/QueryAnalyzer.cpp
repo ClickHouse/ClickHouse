@@ -6423,7 +6423,7 @@ void QueryAnalyzer::initializeTableExpressionData(const TableExpressionNodePtr &
     {
         auto & data = data_it->second;
         auto populator = [&data, table_expression_node, captured_storage_snapshot = storage_snapshot]
-            (ColumnNameToColumnNodeMap & node_map)
+            (ColumnNameToColumnNodeMap & node_map, AnalysisTableExpressionData::ColumnNameSet & ephemeral_columns)
         {
             const auto & columns_description = captured_storage_snapshot->metadata->getColumns();
 
@@ -6441,6 +6441,8 @@ void QueryAnalyzer::initializeTableExpressionData(const TableExpressionNodePtr &
                 const auto & column_default = columns_description.getDefault(column_name_and_type.name);
                 if (column_default && column_default->kind == ColumnDefaultKind::Alias)
                     alias_columns.push_back(column_name_and_type.name);
+                else if (column_default && column_default->kind == ColumnDefaultKind::Ephemeral)
+                    ephemeral_columns.insert(column_name_and_type.name);
 
                 auto column_node = std::make_shared<ColumnNode>(column_name_and_type, table_expression_node);
                 node_map.emplace(column_name_and_type.name, column_node);

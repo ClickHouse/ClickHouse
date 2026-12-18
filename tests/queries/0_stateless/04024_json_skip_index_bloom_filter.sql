@@ -318,8 +318,8 @@ WHERE explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' OR explain LIKE '%Sk
 DROP TABLE t_json_tuple;
 
 -- One index whose columns are JSONAllPaths(a) and JSONAllPaths(`a.b`): the name `a.b.<path>`
--- matches both, so the choice decides which bloom filter is probed. The shorter JSON column wins,
--- so `a.b.y` resolves to column `a` path `b.y`, which is absent from `a` and prunes.
+-- matches both. The name belongs to the most specific column, `a.b`, so the matched entry of `a`
+-- is refused and the index is not used for it: `a.b.x` is absent and `a.b.y` is found.
 DROP TABLE IF EXISTS t_json_ambiguous;
 SET allow_suspicious_indices = 1;
 CREATE TABLE t_json_ambiguous
