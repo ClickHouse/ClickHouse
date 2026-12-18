@@ -37,3 +37,26 @@ SELECT count() FROM (
     INTERSECT DISTINCT
     SELECT '{"dt":"2020-01-01 00:00:00"}' AS v
 );
+
+-- Check the stored instant, not a formatted value that could hide a parsing error.
+-- A `Map` reaches the same parser through an internal text round trip.
+WITH materialize('{"dt":"2020-01-01 09:00:00"}') AS text
+SELECT
+    __castColumn(text, 'JSON', 'UTC').dt::UInt64,
+    __castColumn(text, 'JSON(max_dynamic_paths=0)', 'UTC').dt::UInt64,
+    __castColumn(map('dt', materialize('2020-01-01 09:00:00')), 'JSON', 'UTC').dt::UInt64,
+    __castColumn(text, 'JSON(dt DateTime(\'Asia/Tokyo\'))', 'UTC').dt::UInt64,
+    CAST(text AS JSON).dt::UInt64;
+
+-- 09:00 UTC and 18:00 Tokyo represent the same instant.
+SELECT count() FROM (
+    SELECT __castColumn(materialize('{"dt":"2020-01-01 09:00:00"}'), 'JSON', 'UTC') AS v
+    INTERSECT ALL
+    SELECT materialize('{"dt":"2020-01-01 18:00:00"}')::JSON AS v
+);
+
+SELECT count() FROM (
+    SELECT __castColumn(materialize('{"dt":"2020-01-01 09:00:00.123456789"}'), 'JSON(max_dynamic_paths=0)', 'UTC') AS v
+    INTERSECT DISTINCT
+    SELECT CAST(materialize('{"dt":"2020-01-01 18:00:00.123456789"}') AS JSON(max_dynamic_paths=0)) AS v
+);

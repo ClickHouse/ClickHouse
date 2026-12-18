@@ -3022,8 +3022,9 @@ FormatSettings getJSONRoundTripFormatSettings(const FormatSettings & format_sett
     result.json.write_named_tuples_as_objects = true;
     result.json.skip_null_value_in_named_tuples = false;
     result.json.write_map_as_array_of_tuples = false;
-    /// The text holds stored values, not user input, so a date/time is read back in its type's zone.
-    result.session_time_zone = nullptr;
+    /// Read stored values back in the zone used to write them: the type's own zone, or the
+    /// initiator's zone for implicit timestamps in `__castColumn`. Ignore the local session.
+    result.session_time_zone = result.initiator_time_zone;
     return result;
 }
 
@@ -3849,9 +3850,8 @@ ColumnPtr convertObjectViaFormatParse(
     }
     write_helper.finalize();
 
-    /// The text holds stored values, not user input, so a date/time is read back in its type's zone.
     FunctionConvertSettings parse_settings = cast_settings;
-    parse_settings.format_settings.session_time_zone = nullptr;
+    parse_settings.format_settings.session_time_zone = format_settings.session_time_zone;
 
     ColumnsWithTypeAndName args_with_json_string = {ColumnWithTypeAndName(json_string->getPtr(), make_intrusive<DataTypeString>(), "")};
     if (requested_result_is_nullable && cast_type == CastType::accurateOrNull)
@@ -5471,8 +5471,11 @@ FunctionCast::WrapperType FunctionCast::prepareImpl(const DataTypePtr & from_typ
 ColumnPtr castColumnWithInitiatorTimeZone(ColumnWithTypeAndName source, const DataTypePtr & result_type, std::string_view time_zone)
 {
     auto settings = std::make_shared<FunctionConvertSettings>(nullptr, FormatSettings::DateTimeOverflowBehavior::Saturate);
-    settings->format_settings.initiator_time_zone = &DateLUT::instance(time_zone);
-    source.type = detail::withInitiatorTimeZone(source.type, *settings->format_settings.initiator_time_zone);
+    const auto & initiator_time_zone = DateLUT::instance(time_zone);
+    /// A timestamp inferred while parsing a `String` into `JSON` has no source type to rewrite.
+    settings->format_settings.session_time_zone = &initiator_time_zone;
+    settings->format_settings.initiator_time_zone = &initiator_time_zone;
+    source.type = detail::withInitiatorTimeZone(source.type, initiator_time_zone);
     return detail::castColumnWithSettings(source, result_type, settings, CastType::nonAccurate);
 }
 
