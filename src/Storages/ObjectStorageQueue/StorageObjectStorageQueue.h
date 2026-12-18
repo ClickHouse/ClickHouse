@@ -240,6 +240,8 @@ private:
 
     /// Get number of dependent materialized views.
     size_t getDependencies() const;
+    /// Whether the server settings forbid this table to consume files.
+    bool isStreamingDisabled() const;
     /// A background thread function,
     /// executing the whole process of reading from object storage
     /// and pushing result to dependent tables.
