@@ -80,3 +80,21 @@ ${CLICKHOUSE_CURL} -sS "${rows_session}" -d "SET max_result_rows = 1000"
 ${CLICKHOUSE_CURL} -sS "${rows_session}&${invalid}" -d "SET profile = '${rows_profile}'" | grep -o -F 'BAD_ARGUMENTS'
 ${CLICKHOUSE_CURL} -sS "${rows_session}" -d "SELECT getSetting('max_result_rows')"
 ${CLICKHOUSE_CLIENT} -q "DROP SETTINGS PROFILE ${rows_profile}"
+
+echo "An explicit URL value equal to the session's invalid value fails without taking effect:"
+bad_profile="${CLICKHOUSE_DATABASE}_03277_bad"
+good_profile="${CLICKHOUSE_DATABASE}_03277_good"
+${CLICKHOUSE_CLIENT} -q "CREATE SETTINGS PROFILE ${bad_profile} SETTINGS http_response_headers = \$\${'X Y':'z'}\$\$, max_result_rows = 1000"
+${CLICKHOUSE_CLIENT} -q "CREATE SETTINGS PROFILE ${good_profile} SETTINGS http_response_headers = \$\${'X-Y':'z'}\$\$, max_result_rows = 2000"
+explicit_user="u_${CLICKHOUSE_DATABASE}_03277_explicit"
+${CLICKHOUSE_CLIENT} -q "CREATE USER ${explicit_user} SETTINGS PROFILE ${bad_profile}"
+explicit_session="${CLICKHOUSE_URL}&user=${explicit_user}&session_id=${CLICKHOUSE_DATABASE}_03277_explicit"
+${CLICKHOUSE_CURL} -sS "${explicit_session}&http_response_headers=%7B%27X%20Y%27%3A%27q%27%7D" -d "SET profile = '${good_profile}'" | grep -o -F 'BAD_ARGUMENTS'
+${CLICKHOUSE_CURL} -sS "${explicit_session}&http_response_headers=%7B%7D" -d "SELECT getSetting('max_result_rows')"
+${CLICKHOUSE_CURL} -sS "${explicit_session}&${invalid}" -d "SET profile = '${good_profile}'" | grep -o -F 'BAD_ARGUMENTS'
+${CLICKHOUSE_CURL} -sS "${explicit_session}&http_response_headers=%7B%7D" -d "SELECT getSetting('max_result_rows')"
+${CLICKHOUSE_CURL} -sS "${explicit_session}" -d "SET profile = '${good_profile}'"
+${CLICKHOUSE_CURL} -sS "${explicit_session}" -d "SELECT getSetting('max_result_rows')"
+${CLICKHOUSE_CLIENT} -q "DROP USER ${explicit_user}"
+${CLICKHOUSE_CLIENT} -q "DROP SETTINGS PROFILE ${good_profile}"
+${CLICKHOUSE_CLIENT} -q "DROP SETTINGS PROFILE ${bad_profile}"

@@ -259,7 +259,8 @@ add_headers_and_sources(dbms Core/Streaming)
 add_headers_and_sources(dbms Storages/Streaming)
 add_headers_and_sources(dbms Storages/MergeTree/Streaming)
 add_headers_and_sources(dbms Storages/MergeTree/Streaming/Cursors)
-add_headers_and_sources(dbms Storages/MergeTree/Streaming/ReadingPlan)
+add_headers_and_sources(dbms Storages/MergeTree/Streaming/ReadRound)
+add_headers_and_sources(dbms Storages/MergeTree/Streaming/ReadRound/Plan)
 add_headers_and_sources(dbms Storages/MergeTree/Streaming/Subscription)
 
 if (USE_RABBITMQ)
@@ -339,6 +340,12 @@ if (NOT ENABLE_SSL)
 endif ()
 
 add_library(clickhouse_common_io ${clickhouse_common_io_headers} ${clickhouse_common_io_sources})
+
+# `FiberLocal.h` reaches `FiberLocalStorageThreadStorage` only from inline asm, which the linker does not see, so a binary
+# that links only `clickhouse_common_io` would not take `FiberLocal.cpp` from the archive.
+if (OS_LINUX OR OS_FREEBSD)
+    target_link_options(clickhouse_common_io INTERFACE "LINKER:-u,FiberLocalStorageThreadStorage")
+endif ()
 
 if (ENABLE_CLICKHOUSE_DISTRIBUTED_CACHE)
     target_compile_definitions(clickhouse_common_io PUBLIC ENABLE_DISTRIBUTED_CACHE=1)
@@ -814,16 +821,13 @@ target_link_libraries(
     dbms
     PUBLIC
         boost::circular_buffer
-        boost::heap
-        boost::iostreams)
+        boost::heap)
 
 target_link_libraries(clickhouse_common_io PUBLIC
-    ch_contrib::miniselect
     ch_contrib::pdqsort
     ch_contrib::ipnsort
     ch_contrib::driftsort)
 target_link_libraries(dbms PUBLIC
-    ch_contrib::miniselect
     ch_contrib::pdqsort
     ch_contrib::ipnsort
     ch_contrib::driftsort)
@@ -984,10 +988,6 @@ target_link_libraries(dbms PUBLIC boost::context)
 
 if (TARGET ch_contrib::stemmer)
     target_link_libraries(dbms PUBLIC ch_contrib::stemmer)
-endif()
-
-if (TARGET ch_contrib::ulid)
-    target_link_libraries(dbms PUBLIC ch_contrib::ulid)
 endif()
 
 if (TARGET ch_contrib::bzip2)
