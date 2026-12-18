@@ -1,0 +1,128 @@
+---
+slug: /use-cases/observability/clickstack/demo-days/2026/2026-12-04
+title: 'Demo days - 2026-12-04'
+sidebarTitle: '2026-12-04'
+description: 'ClickStack demo days for 2026-12-04'
+doc_type: 'guide'
+keywords: ['ClickStack', 'Demo days']
+---
+
+## An explore prototype that starts from the data source {#explore-prototype-starting-from-the-data-source}
+
+*Demo by [@elizabetdev](https://github.com/elizabetdev)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/VNja6oHWuKs" title="YouTube video player" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
+
+**This is exploratory work, with no commitment to ship it.**
+
+Today, the chart explorer asks you to pick a visualization before writing a query. This prototype starts with the data. You select a source, such as logs, and narrow it down using a search-style filter, for example `ServiceName` equals a specific service. You can then choose how to view the results: as event patterns, a table, or a bar chart grouped by `SeverityText` by default, with the option to group by another column. The aim is to make it easier to build a useful chart without needing to know how to use the query builder.
+
+For metrics, the prototype provides a browse view listing every metric in the source. In the demo, 24 of just over 3,000 metrics were visible at once. You can filter the list, for example by metric name, and click on a metric to open it as a chart.
+
+Any chart can then be opened in the chart editor and added to a dashboard. There is also a **Charts** mode that works much like the current chart explorer, as well as an advanced mode at the top of the page for writing queries directly.
+
+This is still early exploration, and the metrics experience in particular is unfinished. We'd love to hear your feedback on how it works.
+
+**Related PRs:** none yet, this is a prototype rather than a shipped feature
+
+## Reorganising the chart explorer controls {#reorganising-the-chart-explorer-controls}
+
+*Demo by [@elizabetdev](https://github.com/elizabetdev)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/VNja6oHWuKs?start=176" title="YouTube video player" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
+
+**This is exploratory work, with no commitment to ship it.**
+
+The chart explorer has accumulated several rows of controls. The chart name field sits at the top but is only used when saving to a dashboard, while the chart type tabs take up a row of their own. The run button and time picker sit below the editor, **Display Settings** opens a drawer over the page, and the alert editor opens on the right. A Lucene filter applied to a series also disappears from view when switching to SQL, even though it still applies. This makes it difficult to see what's running and easy to enter the query again.
+
+[#3864](https://github.com/ClickHouse/ClickStack/pull/3864) prototypes a more compact layout. The Builder, SQL and PromQL switch, data source controls, chart type, run button and time picker all move into a single header row. The chart type tabs are replaced with a select, using the same component as the explore prototype. **Display Settings** moves into the same right-hand panel as the alert editor, keeping the preview visible while you make changes. Only one of the two can be open at a time. The AI assistant also opens in a resizable right-hand panel, with the option to undo its last change.
+
+The chart name field is removed, with explorer charts named automatically when saved using the labelled **Save to dashboard** button. Each series sits in a card with a swatch matching the colour of its line in the chart. The colour is read back from the rendered chart, as colours are assigned after sorting by series key. Markdown is no longer available in the explorer, although it remains available for dashboard tiles.
+
+There are some trade-offs. The chart type select is less obvious than tabs, and you may need to hover over the icons initially to learn what each one represents. Undoing an assistant change also overwrites any edits made since, and opening a side panel narrows the editor and leaves less room for the series filter. The PR is marked do not merge: its purpose is to explore where the controls should sit, with the changes that work to be split into separate PRs. We'd love to get your feedback on the layout.
+
+**Related PRs:** [#3864](https://github.com/ClickHouse/ClickStack/pull/3864) Refresh chart explorer UI and clarify AI assistant controls (open)
+
+## Building Observability Apps through MCP {#building-observability-apps-through-mcp}
+
+*Demo by [@pulpdrew](https://github.com/pulpdrew)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/VNja6oHWuKs?start=438" title="YouTube video player" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
+
+Observability Apps are part of ClickHouse Observability. Describe the workflow your team needs and you get an interactive application over live data, with custom visualizations, controls and connected views, all driven by SQL. Apps are now in beta, with support for the ClickStack MCP server: everything you can do with Apps in the UI is also available to an agent through MCP. The [beta announcement](https://clickhouse.com/blog/announcing-observability-apps-in-beta) explains the thinking behind Apps in more detail.
+
+In the demo, Claude was asked to use MCP to create an app for monitoring MCP usage. It built the app and returned a link. A follow-up request asked for a breakdown by user, and Claude edited the app in place.
+
+Inside the app, the chat panel records each change made through MCP. Each change also creates a version, so you can return to an earlier one. The chat history and version list provide context if you continue editing the app through the in-app chat.
+
+The MCP server can list and retrieve apps, so an agent can reference an existing app when building a new one, along with dashboards and other resources it has access to. Apps can also be shared through MCP.
+
+In the demo, the first thing the agent did was call the app authoring guide. Like the dashboard authoring guide, it describes how to build an app, including the SDK and available interfaces. The app guide is exposed as an MCP tool, so the agent can fetch it whenever it builds an app without someone having to invoke a slash command. 
+
+**Related PRs:** none in the open source repo, Observability Apps and their MCP tools are part of ClickHouse Observability in Cloud
+
+## Referencing data source and connection variables in text {#referencing-data-source-and-connection-variables-in-text}
+
+*Demo by [@pulpdrew](https://github.com/pulpdrew)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/VNja6oHWuKs?start=594" title="YouTube video player" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
+
+Previously, dashboard variables of type data source or connection could only be used in a tile's source and connection inputs, whether using the query builder or raw SQL. You couldn't reference them in text. Now, `$src` expands in SQL, builder fields and Markdown tiles, as do its individual fields: `${src.id}`, `${src.name}`, `${src.table}` and `${src.database}`. Metric sources also expose their tables by type, such as `${src.table.gauge}` and `${src.table.histogram}`. Connection variables provide `$conn`, `${conn.name}` and `${conn.id}`.
+
+A new `sqlidentifier` variable format wraps each value in backticks, allowing database and table names containing spaces or other characters that require quoting to be used in SQL. This is the default for a source's table and database fields, so `FROM $src` expands to the quoted database and table names, with the dot between them left unquoted. Names and IDs default to `sqlstring`. You can also apply `sqlidentifier` to ordinary value variables. The format appears in SQL completions and in the MCP prompt's format table.
+
+Alerts are disabled for tiles whose text references one of these variables. Alerts run with all variables unselected, which would leave a query with an empty `FROM`. The chart editor disables the alert button and shows a tooltip explaining why, while the API and MCP save paths reject attempts to create these alerts. Saving a dashboard also removes any existing alerts on affected tiles. This matches the existing behaviour for tiles that select their source using a variable.
+
+These references also work in dependent filters, so a filter's options query can use `${logs.name}` or another field. SQL and PromQL completions show each variable's fields and their current expansion, while tiles that reference an unselected variable wait for a selection.
+
+In MCP, `clickstack_query_tile` and `clickstack_query_tiles` expand the same references using `variableValues` or the dashboard's saved selection. If a variable has no selection, more than one selected value, or a value it doesn't offer, the tools return an error naming the variable. Previously, the resulting malformed SQL would be sent to ClickHouse.
+
+**Related PRs:** [#3889](https://github.com/ClickHouse/ClickStack/pull/3889) Add field references to data source and connection variables, [#3890](https://github.com/ClickHouse/ClickStack/pull/3890) Block alerts on tiles whose text references a data source or connection variable, [#3892](https://github.com/ClickHouse/ClickStack/pull/3892) Expand data source and connection variable references in tile text, [#3893](https://github.com/ClickHouse/ClickStack/pull/3893) Reference data source and connection dashboard variables in text
+
+## SQL query variables with an All option and dependent filters {#sql-query-variables-all-option-and-dependent-filters}
+
+*Demo by [@karl-power](https://github.com/karl-power)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/VNja6oHWuKs?start=733" title="YouTube video player" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
+
+SQL query filters, added a few weeks ago, populate a dashboard dropdown from the first column of a ClickHouse query. The query can use time macros, the connection, `$__sourceTable` and `$__filters` when the filter has a source, as well as other filters' selections through `$__filter(column, $var)`. The filter editor now shows the generated SQL under **Preview values**, with variables and macros filled in. The query is wrapped in a `SELECT DISTINCT` over the first column, so you don't need to add `DISTINCT` yourself and duplicates won't appear in the dropdown.
+
+Static list and SQL query filters can now offer an "All" option, enabled using the **Include "All" option** checkbox on multi-select filters. Selecting All selects every option returned by the filter. In a tile, `$var` and `$__filter(col, $var)` expand to the full list of options, while `$__conditionalAll(cond, $var)` becomes `1=1`, leaving the tile unfiltered. This matches the behaviour of Grafana's ClickHouse plugin.
+
+The distinction matters when one filter narrows the options available in another. In the demo, a service filter's query referenced a severity filter. Selecting a severity reduced the available services from five to three. With All selected for the service filter, a chart using `$__filter` queried those three services. An identical chart using `$__conditionalAll` returned all five, because its generated SQL contained no service condition.
+
+When a referenced filter is set to All, dependent dropdowns now receive its full list of options. Previously, they treated All as no constraint, which could result in options appearing for values outside that list. Dependent dropdowns wait for the options to load and show an error instead of querying if loading fails or the list exceeds 1,000 options. Filters set to All also refetch their options on every dashboard refresh, so new services or regions can reach tiles without a page reload.
+
+Two filters whose options queries reference each other would wait indefinitely. When a loop includes a filter offering All, both filters and the tiles that use them are disabled, with a warning naming the filters, as in Grafana. The filter editors won't save a reference that would create a loop, so this state can only be reached by importing dashboard JSON. Removing a reference clears the warning. MCP's `clickstack_save_dashboard` warns about these loops, while `query_tile` and `query_tiles` fail if a looping filter is passed All.
+
+The options query stops after 30 seconds and returns partial results, with a warning on the filter and affected tiles. All is not available for query expression or PromQL label filters because their option lists are capped and scoped to the time range, meaning All could miss values.
+
+**Related PRs:** [#3672](https://github.com/ClickHouse/ClickStack/pull/3672) Add SQL_QUERY dashboard filter type to the schema, [#3674](https://github.com/ClickHouse/ClickStack/pull/3674) Accept SQL_QUERY dashboard filters in the API, external API, and MCP, [#3678](https://github.com/ClickHouse/ClickStack/pull/3678) Create SQL query dashboard filters and fill their dropdowns, [#3691](https://github.com/ClickHouse/ClickStack/pull/3691) Let SQL query dashboard filters use an optional source, [#3714](https://github.com/ClickHouse/ClickStack/pull/3714) Allow SQL filter to reference source var, [#3719](https://github.com/ClickHouse/ClickStack/pull/3719) SQL query filter follow-ups: table autocomplete, type rename, type-switch fix, E2E tests, [#3823](https://github.com/ClickHouse/ClickStack/pull/3823) Show generated SQL in the SQL query filter preview, [#3830](https://github.com/ClickHouse/ClickStack/pull/3830) Add groundwork for an "All" option on dashboard filters, [#3847](https://github.com/ClickHouse/ClickStack/pull/3847) Add an "All" option to static list dashboard filters, [#3861](https://github.com/ClickHouse/ClickStack/pull/3861) Add an "All" option to SQL query dashboard filters, [#3862](https://github.com/ClickHouse/ClickStack/pull/3862) Refetch SQL query "All" options on every dashboard refresh, [#3896](https://github.com/ClickHouse/ClickStack/pull/3896) Expand SQL query filter "All" in dependent filters, disable loops
+
+## Restricting organization API keys to MCP or the External API {#restricting-organization-api-keys-to-mcp-or-the-external-api}
+
+*Demo by [@brandon-pereira](https://github.com/brandon-pereira)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/VNja6oHWuKs?start=1033" title="YouTube video player" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
+
+Organization API keys, which Jordan added a few weeks ago, are owned by the team rather than an individual. This means Terraform, CI and other automation can keep working when the person who set them up leaves. Previously, these keys worked wherever a personal key did, across both the External API at `/api/v2` and the MCP server. A key given to an MCP client could therefore also call the External API and read connections that the MCP tools deliberately hide.
+
+You can now restrict an organization API key to one surface when creating it, using the **Restrict where this key can be used** checkbox in Team Settings. For example, a Terraform key can be limited to the External API, while an agent's key can be limited to MCP. The restriction can't be changed after creation. Unrestricted keys continue to work on both surfaces, and a new **Access** column in the keys list shows All, MCP or API. The change came from a governance and compliance request.
+
+The key stores `allowedSurfaces: ['mcp']` or `['api']`. The `requireOrgKeySurface` middleware runs after key validation on every `/api/v2` route and on `POST /mcp`. Requests to the wrong surface receive a 403 with a short explanation, such as `This API key is limited to MCP`. This lets clients distinguish a surface restriction from an invalid key, which returns a 401. Personal access keys are not subject to this check.
+
+**Related PRs:** [#3435](https://github.com/ClickHouse/ClickStack/pull/3435) Team-owned API keys, [#3869](https://github.com/ClickHouse/ClickStack/pull/3869) Let org API keys be restricted to MCP or the External API
+
+## API key authentication for the MCP server in ClickHouse Cloud {#api-key-authentication-for-the-mcp-server-in-clickhouse-cloud}
+
+*Demo by [@brandon-pereira](https://github.com/brandon-pereira)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/VNja6oHWuKs?start=1083" title="YouTube video player" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
+
+Previously, the ClickStack MCP server in ClickHouse Cloud only supported OAuth, which requires someone to sign in through a browser. This ruled out headless clients such as CI jobs, agents running on a remote host, or agents triggered by an alert. The server now also accepts ClickHouse Cloud API keys.
+
+To get started, create an API key in the ClickHouse Cloud console or using `clickhousectl cloud key create`, and enable the generic Query API endpoint on the service for that key. Base64-encode the key ID and secret in an HTTP Basic `Authorization` header, as you would for another ClickHouse MCP server, then add the ClickStack MCP server to your client. The [remote MCP documentation](https://clickhouse.com/docs/products/cloud/features/ai-ml/mcp/remote-mcp#headless-mcp-client-authentication) walks through the same steps for the ClickHouse Cloud server.
+
+[Building headless AI SRE agents with ClickStack MCP and API keys](https://clickhouse.com/blog/building-headless-ai-sre-agents-with-clickstack-mcp-api-keys) shows what this makes possible: an alert fires, an agent authenticates with an API key, investigates through the MCP server and builds an app with its findings, without anyone needing to complete an OAuth flow.
+
+**Related PRs:** none in the open source repo, this is authentication on the ClickHouse Cloud MCP endpoint
