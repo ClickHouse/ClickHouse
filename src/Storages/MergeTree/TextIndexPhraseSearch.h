@@ -128,7 +128,8 @@ public:
         const MergeTreeReaderSettings & settings);
 
     /// Opens a stream for the positions of one token, which are read forward: the page cache looks ahead within them.
-    [[nodiscard]] std::unique_ptr<MergeTreeReaderStream> openStream() const;
+    /// Its read buffer is sized by the token's `position_bytes`.
+    [[nodiscard]] std::unique_ptr<MergeTreeReaderStream> openStream(const TokenPostingsInfo & token_info) const;
 
 private:
     TextIndexPositionsFile(
