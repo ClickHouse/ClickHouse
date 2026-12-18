@@ -85,9 +85,8 @@ bool NO_SANITIZE_UNSIGNED_OVERFLOW trySortAsNarrowOffsets(PaddedPODArray<T> & da
     return true;
 }
 
-/// The keys of a seen run are distinct. When they span at most about 8 values per key, a bitmap of the span takes at
-/// most a byte per key: setting the bit of each key and reading the set bits back in order sorts them with less work
-/// than the passes of a radix sort. Repeated keys would leave fewer set bits than keys, and then nothing is changed.
+/// The keys of a seen run are distinct. Sorts them through a bitmap of their span if it takes at most a byte per key;
+/// returns false and leaves `data` unchanged if the keys are sparser or repeat.
 template <typename T>
 bool NO_SANITIZE_UNSIGNED_OVERFLOW trySortDistinctAsBitmap(PaddedPODArray<T> & data, T min_value, T max_value)
 {
