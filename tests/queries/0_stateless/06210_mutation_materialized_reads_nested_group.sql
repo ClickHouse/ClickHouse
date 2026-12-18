@@ -18,3 +18,19 @@ ALTER TABLE t_06210 UPDATE `n.x` = [5] WHERE 1 SETTINGS mutations_sync = 2;
 SELECT v, k FROM t_06210;
 
 DROP TABLE t_06210;
+
+-- A MATERIALIZED member of the group reading the group itself is not supported: the group would be built with its old value.
+CREATE TABLE t_06210_member
+(
+    id UInt64,
+    `n.x` Array(UInt64),
+    `n.y` Array(UInt64) MATERIALIZED arrayMap(x -> x + 1, tupleElement(n, 'x')),
+    `n.z` Array(UInt64) MATERIALIZED arrayMap(x -> x + 2, tupleElement(n, 'x'))
+)
+ENGINE = MergeTree ORDER BY id;
+
+INSERT INTO t_06210_member (id, `n.x`) VALUES (1, [10]);
+ALTER TABLE t_06210_member UPDATE `n.x` = [7, 8] WHERE 1 SETTINGS mutations_sync = 2; -- { serverError UNKNOWN_IDENTIFIER }
+SELECT `n.x`, `n.y`, `n.z` FROM t_06210_member;
+
+DROP TABLE t_06210_member;
