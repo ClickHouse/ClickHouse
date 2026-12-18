@@ -706,7 +706,7 @@ def set_version_proxy_root_reply(reply):
             "POST",
             "-d",
             json.dumps(reply),
-            f"http://localhost:{VERSION_PROXY_PORT}/_mock/root",
+            f"http://127.0.0.1:{VERSION_PROXY_PORT}/_mock/root",
         ]
     )
 
@@ -714,7 +714,7 @@ def set_version_proxy_root_reply(reply):
 def version_proxy_sorts():
     return json.loads(
         node.exec_in_container(
-            ["curl", "-sf", f"http://localhost:{VERSION_PROXY_PORT}/_mock/sorts"]
+            ["curl", "-sf", f"http://127.0.0.1:{VERSION_PROXY_PORT}/_mock/sorts"]
         )
     )
 
@@ -728,7 +728,7 @@ def test_sort_depends_on_version():
     create_index_with_documents("version_proxy", [{"id": i} for i in range(1000)])
 
     table_function = (
-        f"elasticsearch('http://localhost:{VERSION_PROXY_PORT}', 'version_proxy', "
+        f"elasticsearch('http://127.0.0.1:{VERSION_PROXY_PORT}', 'version_proxy', "
         f"{BASIC_AUTH_ARGUMENTS}, SETTINGS page_size = 7)"
     )
     shard_doc = [{"_shard_doc": "asc"}]
