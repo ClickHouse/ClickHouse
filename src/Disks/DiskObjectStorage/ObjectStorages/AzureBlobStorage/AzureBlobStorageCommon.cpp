@@ -1,5 +1,4 @@
 #include <Disks/DiskObjectStorage/ObjectStorages/AzureBlobStorage/AzureBlobStorageCommon.h>
-#include <Disks/IO/WriteBufferFromAzureDataLakeStorage.h>
 
 #if USE_AZURE_BLOB_STORAGE
 
@@ -15,13 +14,10 @@
 #include <IO/AzureBlobStorage/PocoHTTPClient.h>
 #include <Common/Exception.h>
 #include <Common/ProfileEvents.h>
-#include <Common/StringUtils.h>
 #include <Common/formatReadable.h>
 #include <base/arithmeticOverflow.h>
 #include <Common/re2.h>
 #include <Core/Settings.h>
-#include <Poco/Exception.h>
-#include <Poco/String.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Interpreters/Context.h>
 #include <Common/logger_useful.h>
@@ -95,7 +91,7 @@ namespace ServerSetting
 
 namespace ErrorCodes
 {
-    extern const int ACCESS_DENIED;
+    extern const int AZURE_BLOB_STORAGE_ERROR;
     extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
     extern const int INVALID_SETTING_VALUE;
@@ -218,21 +214,13 @@ String ContainerClientWrapper::GetBlobPath(const String & blob_name) const
         "Failed to parse Azure connection string or blob URL: {}", e.what());
 }
 
-/// The connection string the clients are created from. A disk can set it together with an `endpoint`, whose host
-/// the clients then do not use. The default-constructed `auth_method` of a SAS or catalog path is empty.
-static const String & getClientConnectionString(const ConnectionParams & params)
-{
-    const auto & connection_string = std::get<ConnectionString>(params.auth_method).toUnderType();
-    return connection_string.empty() ? params.endpoint.storage_account_url : connection_string;
-}
-
 String ConnectionParams::getConnectionURL() const
 {
     if (std::holds_alternative<ConnectionString>(auth_method))
     {
         try
         {
-            auto parsed_connection_string = Azure::Storage::_internal::ParseConnectionString(getClientConnectionString(*this));
+            auto parsed_connection_string = Azure::Storage::_internal::ParseConnectionString(endpoint.storage_account_url);
             return parsed_connection_string.BlobServiceUrl.GetAbsoluteUrl();
         }
         catch (const std::logic_error & e)
@@ -244,69 +232,6 @@ String ConnectionParams::getConnectionURL() const
     return endpoint.storage_account_url;
 }
 
-static bool isServerManagedCredential(const AuthMethod & auth_method)
-{
-    return std::holds_alternative<std::shared_ptr<Azure::Identity::WorkloadIdentityCredential>>(auth_method)
-        || std::holds_alternative<std::shared_ptr<Azure::Identity::ManagedIdentityCredential>>(auth_method);
-}
-
-[[noreturn]] static void throwServerCredentialsRestricted()
-{
-    throw Exception(
-        ErrorCodes::ACCESS_DENIED,
-        "Azure access from user queries is not allowed to use the server's own identity (AKS workload identity "
-        "or the machine's managed identity). Provide explicit credentials: an `account_name` and `account_key`, "
-        "a connection string, or a SAS token"
-#if !CLICKHOUSE_CLOUD
-        ", or enable the setting `s3_allow_server_credentials_in_user_queries`"
-#endif
-        ".");
-}
-
-bool ConnectionParams::usesServerManagedCredentials() const
-{
-    /// A request authorized by SAS does not use `auth_method`.
-    return endpoint.sas_auth.empty() && endpoint.additional_params.empty() && isServerManagedCredential(auth_method);
-}
-
-bool ConnectionParams::checkOrDropServerManagedCredentials() const
-{
-    if (!forbid_implicit_credentials || !usesServerManagedCredentials())
-        return false;
-
-    if (anonymous_fallback_for_server_credentials)
-        return true;
-
-    throwServerCredentialsRestricted();
-}
-
-void ConnectionParams::checkSessionMayUseServerIdentity(bool restrict_server_credentials) const
-{
-    if (restrict_server_credentials && follows_session_restriction && !forbid_implicit_credentials && usesServerManagedCredentials())
-        throwServerCredentialsRestricted();
-}
-
-void ConnectionParams::checkSessionMayUseServerIdentityIgnoringSharedFlag(bool restrict_server_credentials) const
-{
-    if (restrict_server_credentials && follows_session_restriction && usesServerManagedCredentials())
-        throwServerCredentialsRestricted();
-}
-
-AuthMethod ConnectionParams::getPermittedAuthMethod() const
-{
-    if (checkOrDropServerManagedCredentials())
-        throwServerCredentialsRestricted();
-    return auth_method;
-}
-
-static String getURLWithoutQuery(Azure::Core::Url url)
-{
-    const auto query = url.GetQueryParameters();
-    for (const auto & [key, value] : query)
-        url.RemoveQueryParameter(key);
-    return url.GetAbsoluteUrl();
-}
-
 String ConnectionParams::getConnectionURLWithoutQuery() const
 {
     if (std::holds_alternative<ConnectionString>(auth_method))
@@ -314,7 +239,11 @@ String ConnectionParams::getConnectionURLWithoutQuery() const
         try
         {
             /// `ParseConnectionString` appends the SAS of the connection string to `BlobServiceUrl` as its query.
-            return getURLWithoutQuery(Azure::Storage::_internal::ParseConnectionString(getClientConnectionString(*this)).BlobServiceUrl);
+            auto url = Azure::Storage::_internal::ParseConnectionString(endpoint.storage_account_url).BlobServiceUrl;
+            const auto query = url.GetQueryParameters();
+            for (const auto & [key, value] : query)
+                url.RemoveQueryParameter(key);
+            return url.GetAbsoluteUrl();
         }
         catch (const std::logic_error & e)
         {
@@ -322,59 +251,13 @@ String ConnectionParams::getConnectionURLWithoutQuery() const
         }
     }
 
-    return String(stripQueryAndFragment(endpoint.storage_account_url));
-}
-
-String ConnectionParams::getContainerURLWithoutSAS() const
-{
-    /// Both branches must give the URL that `createForContainer` uses.
-    if (endpoint.sas_auth.empty() && endpoint.additional_params.empty() && std::holds_alternative<ConnectionString>(auth_method))
-    {
-        try
-        {
-            auto parts = Azure::Storage::_internal::ParseConnectionString(std::get<ConnectionString>(auth_method).toUnderType());
-            const String container = Azure::Storage::_internal::UrlEncodePath(endpoint.container_name);
-            parts.BlobServiceUrl.AppendPath(container);
-            const bool is_adls_gen2 = [&]
-            {
-                try
-                {
-                    return isAdlsGen2Endpoint(endpoint);
-                }
-                catch (const Poco::URISyntaxException &)
-                {
-                    /// It parses the whole connection string, which fails e.g. when a port is not followed by `/`.
-                    return false;
-                }
-            }();
-            if (is_adls_gen2)
-            {
-                /// Writes go to the DFS endpoint, which a connection string names apart from the blob endpoint.
-                parts.DataLakeServiceUrl.AppendPath(container);
-                parts.DataLakeServiceUrl.SetHost(Poco::toLower(parts.DataLakeServiceUrl.GetHost()));
-                Azure::Core::Url expected_dfs_url = parts.BlobServiceUrl;
-                expected_dfs_url.SetHost(getAdlsGen2WriteHost(Poco::toLower(expected_dfs_url.GetHost())));
-                if (getURLWithoutQuery(expected_dfs_url) != getURLWithoutQuery(parts.DataLakeServiceUrl))
-                    return {};
-            }
-            return getURLWithoutQuery(std::move(parts.BlobServiceUrl));
-        }
-        catch (const std::logic_error & e)
-        {
-            translateAzureSdkParseError(e);
-        }
-    }
-
-    return endpoint.getContainerEndpointWithoutQuery();
+    return endpoint.storage_account_url.substr(0, endpoint.storage_account_url.find_first_of("?#"));
 }
 
 std::unique_ptr<ServiceClient> ConnectionParams::createForService() const
 {
     try
     {
-        if (checkOrDropServerManagedCredentials())
-            return std::make_unique<ServiceClient>(endpoint.getServiceEndpoint(), client_options);
-
         return std::visit([this]<typename T>(const T & auth)
         {
             if constexpr (std::is_same_v<T, ConnectionString>)
@@ -393,14 +276,7 @@ std::unique_ptr<ContainerClient> ConnectionParams::createForContainer() const
 {
     try
     {
-        /// A SAS token authorizes the request by itself, so `auth_method` is unused on this path.
-        if (!endpoint.sas_auth.empty() || !endpoint.additional_params.empty())
-        {
-            RawContainerClient raw_client{endpoint.getContainerEndpoint(), client_options};
-            return std::make_unique<ContainerClient>(std::move(raw_client), endpoint.prefix);
-        }
-
-        if (checkOrDropServerManagedCredentials())
+        if (!endpoint.sas_auth.empty())
         {
             RawContainerClient raw_client{endpoint.getContainerEndpoint(), client_options};
             return std::make_unique<ContainerClient>(std::move(raw_client), endpoint.prefix);
@@ -461,7 +337,7 @@ static bool containerExists(const ContainerClient & client)
 
     try
     {
-        (void)client.GetProperties();
+        client.GetProperties();
         return true;
     }
     catch (const Azure::Storage::StorageException & e)
@@ -517,8 +393,6 @@ std::unique_ptr<ContainerClient> getContainerClient(const ConnectionParams & par
             ProfileEvents::increment(ProfileEvents::DiskAzureCreateContainer);
 
         auto raw_client = service_client->CreateBlobContainer(params.endpoint.container_name).Value;
-        /// `CreateBlobContainer` returns a client without `ClickhouseOptions`.
-        raw_client.SetClickhouseOptions(params.client_options.ClickhouseOptions);
         return std::make_unique<ContainerClient>(std::move(raw_client), params.endpoint.prefix);
     }
     catch (const Azure::Storage::StorageException & e)
@@ -546,10 +420,8 @@ AuthConfig readAuthConfig(const Poco::Util::AbstractConfiguration & config, cons
 
 String getETag(const Azure::ETag & etag, const String & blob_path)
 {
-    if (!etag.HasValue() || etag.ToString().empty())
-        throw Exception(
-            ErrorCodes::LOGICAL_ERROR,
-            "Azure Blob Storage endpoint did not return a non-empty ETag for blob {}; a conforming endpoint always sends it", blob_path);
+    if (!etag.HasValue())
+        throw Exception(ErrorCodes::AZURE_BLOB_STORAGE_ERROR, "Azure Blob Storage endpoint did not return an ETag for blob {}", blob_path);
     return etag.ToString();
 }
 

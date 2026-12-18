@@ -9,7 +9,6 @@
 #include <Interpreters/InterpreterFactory.h>
 #include <Interpreters/InterpreterSetQuery.h>
 #include <Interpreters/ReplaceQueryParameterVisitor.h>
-#include <Interpreters/executeQuery.h>
 #include <Parsers/ASTBackupQuery.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTExplainQuery.h>
@@ -40,7 +39,6 @@ namespace Setting
     extern const SettingsDefaultTableEngine default_temporary_table_engine;
     extern const SettingsString input_format;
     extern const SettingsString format;
-    extern const SettingsMap http_response_headers;
 }
 
 namespace
@@ -95,26 +93,10 @@ BlockIO InterpreterSetQuery::execute()
     /// Checked before anything is applied, so that a violation leaves the whole statement without effect.
     getContext()->checkSettingsConstraintsForSettingsReset(ast.default_settings, changes, SettingSource::QUERY);
     auto session_context = getContext()->getSessionContext();
-    /// An invalid value would fail every later HTTP query of the session.
-    if (getContext()->getClientInfo().interface == ClientInfo::Interface::HTTP && changesHTTPResponseHeaders(ast))
-    {
-        auto scratch_context = Context::createCopy(getContext());
-        scratch_context->applySettingsChanges(changes);
-        scratch_context->resetSettingsToDefaultValue(ast.default_settings);
-        QueryResultDetails result_details;
-        fillHTTPResponseHeaders(scratch_context->getSettingsRef()[Setting::http_response_headers].value, result_details);
-    }
     session_context->applySettingsChanges(changes);
     session_context->addQueryParameters(NameToNameMap{ast.query_parameters.begin(), ast.query_parameters.end()});
     session_context->resetSettingsToDefaultValue(ast.default_settings);
-    session_context->reportObsoleteSettingsReset(ast.default_settings);
     return {};
-}
-
-bool InterpreterSetQuery::changesHTTPResponseHeaders(const ASTSetQuery & ast)
-{
-    return ast.changes.tryGet("http_response_headers") || ast.changes.tryGet("profile")
-        || std::ranges::contains(ast.default_settings, "http_response_headers");
 }
 
 
@@ -134,7 +116,6 @@ void InterpreterSetQuery::executeForCurrentContext(bool ignore_setting_constrain
     }
     getContext()->applySettingsChanges(changes);
     getContext()->resetSettingsToDefaultValue(ast.default_settings);
-    getContext()->reportObsoleteSettingsReset(ast.default_settings);
 }
 
 static void applySettingsFromSelectWithUnion(const ASTSelectWithUnionQuery & select_with_union, ContextMutablePtr context)
@@ -243,7 +224,7 @@ struct EngineSettingsSupport
         chassert(!supports_settings || has_builtin_setting_fn);
     }
 
-    [[nodiscard]] bool isEngineSetting(std::string_view name) const { return supports_settings && has_builtin_setting_fn(name); }
+    bool isEngineSetting(std::string_view name) const { return supports_settings && has_builtin_setting_fn(name); }
 
 private:
     bool supports_settings;
@@ -334,7 +315,6 @@ void InterpreterSetQuery::applySettingsFromQuery(const ASTPtr & ast, ContextMuta
                         std::vector<String> names{name};
                         context_->checkSettingsConstraintsForSettingsReset(names, SettingSource::QUERY);
                         context_->resetSettingsToDefaultValue(names);
-                        context_->reportObsoleteSettingsReset(names);
                         it = engine_settings->default_settings.erase(it);
                     }
                     else
@@ -420,7 +400,6 @@ void InterpreterSetQuery::applySettingsFromQuery(const ASTPtr & ast, ContextMuta
 
             /// After the overrides, so a name in both carriers ends at its default, as in `SET x = 1, x = DEFAULT`.
             context_->resetSettingsToDefaultValue(core.default_names);
-            context_->reportObsoleteSettingsReset(core.default_names);
         }
     }
 }
