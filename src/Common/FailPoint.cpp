@@ -22,6 +22,7 @@ namespace DB
     ONCE(parquet_read_manager_throw_after_row_group_read) \
     ONCE(reattach_tables_throw_after_detach) \
     REGULAR(replicated_queue_unfail_entries) \
+    ONCE(executable_udf_fail_handback_measurement) \
     REGULAR(ldap_access_storage_fail_role_reconciliation_after_first_user) \
     REGULAR(executing_graph_add_node_fail) \
     ONCE(transaction_metadata_store_fail) \

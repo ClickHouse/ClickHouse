@@ -77,6 +77,16 @@ public:
                                             LogsLevel client_logs_level);
     static std::shared_ptr<InternalTextLogsQueue> getInternalTextLogsQueue();
 
+    /// Keep a synchronous diagnostic in the server logs. Other threads retain their client subscriptions.
+    struct BlockClientLogForwarding : private boost::noncopyable
+    {
+        explicit BlockClientLogForwarding(bool block = true);
+        ~BlockClientLogForwarding();
+
+    private:
+        ThreadStatus * thread = nullptr;
+    };
+
     /// Hides the log records of the current thread from the client while alive: detaches the
     /// internal text logs queue (`send_logs_level`) of the current thread and of its thread group,
     /// and restores it on exit, so a thread attaching to the group within the scope stays detached
