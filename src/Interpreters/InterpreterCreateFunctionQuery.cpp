@@ -433,7 +433,7 @@ static std::optional<BlockIO> tryExecuteWithDriver(const ASTPtr & query_ptr, Con
     /// `allow_experimental_executable_udf_drivers` takes effect on reload, consistently with
     /// `Context::loadUserDefinedExecutableFunctionDrivers` loading the driver registry.
     ServerSettings reloaded_server_settings;
-    reloaded_server_settings.loadSettingsFromConfig(current_context->getConfigRef());
+    reloaded_server_settings.loadSettingsFromConfig(current_context->getConfigRefSlow());
     if (!reloaded_server_settings[ServerSetting::allow_experimental_executable_udf_drivers])
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
             "Drivers for executable user-defined functions are an experimental feature. "
