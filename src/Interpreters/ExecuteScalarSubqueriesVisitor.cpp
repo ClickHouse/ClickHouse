@@ -326,7 +326,7 @@ void ExecuteScalarSubqueriesMatcher::visit(const ASTSubquery & subquery, ASTPtr 
                     process_list_elem->markScalarSubqueryReturnedPartialResult();
 
             /// Bind the query status so that finalizeWriteInQueryResultCache() can see the flag above
-            /// (the new analyzer does the same in evaluateScalarSubqueryIfNeeded).
+            /// (the analyzer does the same in evaluateScalarSubqueryIfNeeded).
             io.pipeline.setProcessListElement(data.getContext()->getProcessListElement());
 
             /// Finalize write in query cache to save scalar subquery result (no-op if no cache writers exist in the pipeline)
