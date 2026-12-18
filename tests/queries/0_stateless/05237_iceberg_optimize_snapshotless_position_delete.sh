@@ -22,7 +22,7 @@ for VARIANT in null negative absent dangling; do
         CREATE TABLE ${TABLE} (a Int32, v Int32)
         ENGINE = IcebergLocal('${TABLE_PATH}', 'Parquet')
         PARTITION BY (a)
-        SETTINGS allow_experimental_iceberg_compaction = 1
+        SETTINGS allow_experimental_iceberg_compaction = 1, iceberg_compaction_delay_bias = 86400
     "
 
     ${CLICKHOUSE_CLIENT} --allow_insert_into_iceberg=1 --use_iceberg_metadata_files_cache=0 \
@@ -59,7 +59,8 @@ PY
             --query "OPTIMIZE TABLE ${TABLE}" 2>&1)
         STATUS=$?
         after=$(${CLICKHOUSE_CLIENT} --use_iceberg_metadata_files_cache=0 --query "SELECT count() FROM ${TABLE}" 2>&1)
-        if [[ "${STATUS}" -ne 0 && "${ERR}" == *"No snapshot found for id"* && "${after}" == *"No snapshot found for id"* ]]; then
+        if [[ "${STATUS}" -ne 0 && "${ERR}" == *"No snapshot found for id"*"(ICEBERG_SPECIFICATION_VIOLATION)"*
+            && "${after}" == *"No snapshot found for id"*"(ICEBERG_SPECIFICATION_VIOLATION)"* ]]; then
             echo "${VARIANT} rejected"
         else
             echo "${VARIANT} FAIL: OPTIMIZE status=${STATUS}: ${ERR}; SELECT after OPTIMIZE: ${after}"
