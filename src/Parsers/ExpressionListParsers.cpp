@@ -165,17 +165,54 @@ enum class SubqueryFunctionType : uint8_t
     ALL
 };
 
-static bool modifyAST(ASTPtr ast, SubqueryFunctionType type)
+static bool modifyAST(ASTPtr & ast, SubqueryFunctionType type)
 {
     /* Rewrite in AST:
      *  = ANY --> IN
      * != ALL --> NOT IN
-     *  = ALL --> IN (SELECT singleValueOrNull(*) FROM subquery)
+     *  = ALL --> compareAll('equal', lhs, (SELECT tuple(min(*), max(*), count(), max(isNull(*))) FROM subquery))
      * != ANY --> NOT IN (SELECT singleValueOrNull(*) FROM subquery)
     **/
 
     auto * function = assert_cast<ASTFunction *>(ast.get());
     String operator_name = function->name;
+
+    if (operator_name == "equals" && type == SubqueryFunctionType::ALL)
+    {
+        auto minimum = makeASTFunction("min", make_intrusive<ASTAsterisk>());
+        auto maximum = makeASTFunction("max", make_intrusive<ASTAsterisk>());
+        auto count = makeASTFunction("count");
+        auto has_null = makeASTFunction("max", makeASTFunction("isNull", make_intrusive<ASTAsterisk>()));
+        auto aggregate_tuple = makeASTFunction("tuple", std::move(minimum), std::move(maximum), std::move(count), std::move(has_null));
+
+        ASTPtr left_expression = function->arguments->children[0];
+        auto table_expression = make_intrusive<ASTTableExpression>();
+        table_expression->subquery = function->children[0]->children[1];
+        table_expression->children.push_back(table_expression->subquery);
+
+        auto tables_in_select_element = make_intrusive<ASTTablesInSelectQueryElement>();
+        tables_in_select_element->table_expression = std::move(table_expression);
+        tables_in_select_element->children.push_back(tables_in_select_element->table_expression);
+
+        auto tables_in_select = make_intrusive<ASTTablesInSelectQuery>();
+        tables_in_select->children.push_back(std::move(tables_in_select_element));
+
+        auto select_exp_list = make_intrusive<ASTExpressionList>();
+        select_exp_list->children.push_back(std::move(aggregate_tuple));
+
+        auto select_query = make_intrusive<ASTSelectQuery>();
+        select_query->setExpression(ASTSelectQuery::Expression::SELECT, select_exp_list);
+        select_query->setExpression(ASTSelectQuery::Expression::TABLES, tables_in_select);
+
+        auto select_with_union_query = make_intrusive<ASTSelectWithUnionQuery>();
+        select_with_union_query->list_of_selects = make_intrusive<ASTExpressionList>();
+        select_with_union_query->list_of_selects->children.push_back(std::move(select_query));
+        select_with_union_query->children.push_back(select_with_union_query->list_of_selects);
+
+        auto summary_subquery = make_intrusive<ASTSubquery>(std::move(select_with_union_query));
+        ast = makeASTFunction("compareAll", make_intrusive<ASTLiteral>(String("equal")), std::move(left_expression), std::move(summary_subquery));
+        return true;
+    }
 
     auto function_equals = operator_name == "equals";
     auto function_not_equals = operator_name == "notEquals";
