@@ -111,7 +111,7 @@
     M(UniqueKeyProbeKeysOutOfRange, "Number of keys the UNIQUE KEY probe skipped in a part because they lie outside the key range of its SST.", ValueType::Number) \
     M(UniqueKeyConflictOverwriteRows, "Number of new-row keys that superseded a live row in an existing part on the UNIQUE KEY INSERT write-path.", ValueType::Number) \
     M(UniqueKeyConflictIgnoredRows, "Number of incoming rows dropped by unique_key_conflict_action = ignore because the key was already live in the partition.", ValueType::Number) \
-    M(UniqueKeyShadowedRowsInBlock, "Number of rows of a UNIQUE KEY INSERT block killed in their own part because another row of the block has the same key.", ValueType::Number) \
+    M(UniqueKeyShadowedRowsInBlock, "Number of rows removed from a UNIQUE KEY INSERT block because another row of the block has the same key.", ValueType::Number) \
     M(UniqueKeyDeleteRows, "Number of rows marked dead by synchronous DELETE on UNIQUE KEY tables.", ValueType::Number) \
     M(PrimaryIndexCacheHits, "Number of times an entry has been found in the primary index cache, so we didn't have to load an index file.", ValueType::Number) \
     M(StatisticsCacheHits, "Number of times the statistics of a column of a data part have been found in the statistics cache.", ValueType::Number) \

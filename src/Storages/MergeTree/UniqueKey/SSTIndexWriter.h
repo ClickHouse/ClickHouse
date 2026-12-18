@@ -81,37 +81,24 @@ public:
         std::vector<UInt32> part_offsets;
     };
 
-    /// `write` in two steps, so that a caller can drop rows of a repeated key in between: `sortKeys` encodes and
-    /// orders the keys, `writeSortedKeys` adds one entry per key and throws CORRUPTED_DATA on a repeated one.
-    static SortedKeys sortKeys(
-        const Block & block,
-        const Names & uk_names,
-        const Names & sort_names,
-        const std::vector<bool> & sort_reverse_flags,
-        const IColumn::Permutation * permutation,
-        UInt64 max_encoded_size);
+    /// INSERT path, before the part's columns are written: encodes and orders the block's unique keys. A key the
+    /// block repeats keeps one row by `action`; the other rows are removed from `block`, which is then left in part
+    /// order with `permutation` null.
+    static SortedKeys sortKeysOnInsert(
+        Block & block,
+        IColumn::Permutation *& permutation,
+        const StorageMetadataPtr & metadata_snapshot,
+        UInt64 max_encoded_size,
+        UniqueKeyConflictAction action);
 
-    static UInt64 writeSortedKeys(
-        IDataPartStorage & part_storage,
+    /// INSERT-path wrapper: validates storage type, then writes `keys` as `write` does.
+    /// The caller (`MergeTreeDataWriter`) must check `hasUniqueKey()` before calling.
+    static UInt64 writeDenseIndexOnInsert(
+        IDataPartStorage & storage,
         const SortedKeys & keys,
         MergeTreeDataPartChecksums & out_checksums,
         bool fsync,
         ContextPtr context);
-
-    /// INSERT-path wrapper: validates storage type, then writes as `write` does.
-    /// The caller (`MergeTreeDataWriter`) must check `hasUniqueKey()` before calling.
-    /// A key the block repeats keeps one row by `action`; the part offsets of the others go to `shadowed_rows`.
-    static UInt64 writeDenseIndexOnInsert(
-        IDataPartStorage & storage,
-        const StorageMetadataPtr & metadata_snapshot,
-        const Block & block,
-        const IColumn::Permutation * permutation,
-        UInt64 max_encoded_size,
-        MergeTreeDataPartChecksums & out_checksums,
-        bool fsync,
-        ContextPtr context,
-        UniqueKeyConflictAction action,
-        std::vector<UInt64> & shadowed_rows);
 
     /// Build an SST from a Block whose UK columns are in encoded-key order
     /// after applying `permutation` (or block order if null). O(N).

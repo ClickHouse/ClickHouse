@@ -987,6 +987,25 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
         expr_after_merge->execute(block);
     }
 
+    /// A key the block repeats keeps one row here, so everything below sees only the rows the part keeps.
+    SSTIndexWriter::SortedKeys unique_keys;
+    if (metadata_snapshot->hasUniqueKey())
+    {
+        const size_t rows = block.rows();
+        unique_keys = SSTIndexWriter::sortKeysOnInsert(
+            block,
+            perm_ptr,
+            metadata_snapshot,
+            global_settings[Setting::unique_key_max_encoded_size],
+            (*data_settings)[MergeTreeSetting::unique_key_conflict_action]);
+        /// As after the merge above, the min/max index may hold values of a removed row.
+        if (block.rows() != rows)
+        {
+            minmax_idx = std::make_shared<IMergeTreeDataPart::MinMaxIndex>();
+            minmax_idx->update(block, minmax_columns, metadata_snapshot->getColumns());
+        }
+    }
+
     ColumnsStatistics statistics;
     if (context->getSettingsRef()[Setting::materialize_statistics_on_insert])
     {
@@ -1238,18 +1257,12 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
     /// so a crash cannot leave the checksum durable while the SST is not.
     if (metadata_snapshot->hasUniqueKey())
     {
-        temp_part->unique_key_conflict_action = (*data_settings)[MergeTreeSetting::unique_key_conflict_action];
         SSTIndexWriter::writeDenseIndexOnInsert(
             *data_part_storage,
-            metadata_snapshot,
-            block,
-            perm_ptr,
-            context->getSettingsRef()[Setting::unique_key_max_encoded_size],
+            unique_keys,
             gathered_data.checksums,
             (*data_settings)[MergeTreeSetting::fsync_after_insert] && !defer_fsync,
-            context,
-            temp_part->unique_key_conflict_action,
-            temp_part->shadowed_rows);
+            context);
     }
 
     if ((*data.getSettings())[MergeTreeSetting::materialize_projections_on_insert])

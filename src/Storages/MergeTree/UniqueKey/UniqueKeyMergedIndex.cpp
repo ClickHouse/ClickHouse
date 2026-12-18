@@ -111,10 +111,8 @@ namespace
     };
 
     /// Each non-empty source positioned at its first entry; its entry count is checked first, so a
-    /// grossly stale index fails before anything is written. A row a repeated key shadowed at INSERT has
-    /// no entry, and is dead at the snapshot. The exact check is the merged entry count against the rows.
-    std::vector<SourceCursor> openSourceCursors(
-        const MergeTreeDataPartsVector & sources, const DeleteBitmapSnapshot & read_snapshot, const ReadSettings & read_settings)
+    /// stale index fails before anything is written.
+    std::vector<SourceCursor> openSourceCursors(const MergeTreeDataPartsVector & sources, const ReadSettings & read_settings)
     {
         std::vector<SourceCursor> cursors;
         for (size_t i = 0; i < sources.size(); ++i)
@@ -129,11 +127,10 @@ namespace
             auto reader = openSSTReaderFromStorage(part.getDataPartStoragePtr(), SSTIndexWriter::FILE_NAME);
             const auto properties = reader->getProperties();
             const UInt64 entries = properties ? properties->num_entries : 0;
-            const UInt64 dead_at_snapshot = read_snapshot.bitmapAt(part.info)->cardinality();
-            if (entries > part.rows_count || entries + dead_at_snapshot < part.rows_count)
+            if (entries != part.rows_count)
                 throw Exception(ErrorCodes::CORRUPTED_DATA,
-                    "Dense index of source part {} has {} entries, but the part has {} rows, {} of them dead",
-                    part.name, entries, part.rows_count, dead_at_snapshot);
+                    "Dense index of source part {} has {} entries, but the part has {} rows",
+                    part.name, entries, part.rows_count);
 
             SourceCursor cursor{
                 .source_index = i, .part = &part, .reader = reader, .iterator = reader->newIterator(read_settings), .seen_rows = VectorWithMemoryTracking<bool>(part.rows_count)};
@@ -157,7 +154,7 @@ void writeDenseIndexOnMerge(
 {
     const UniqueKeyMergeRowMap row_map(sources, read_snapshot, merged_part_offsets);
     const UInt64 merged_rows_count = row_map.mergedRowsCount();
-    std::vector<SourceCursor> cursors = openSourceCursors(sources, read_snapshot, getMergeReadSettings(context, storage_settings));
+    std::vector<SourceCursor> cursors = openSourceCursors(sources, getMergeReadSettings(context, storage_settings));
 
     /// Min-heap on each source's current key: entries leave in ascending order across the sources,
     /// as `SSTIndexWriter::addEncoded` requires.

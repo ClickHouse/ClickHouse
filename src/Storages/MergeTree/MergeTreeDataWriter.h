@@ -20,7 +20,6 @@ namespace DB
 
 class DeduplicationInfo;
 using DeduplicationInfoPtr = std::shared_ptr<DeduplicationInfo>;
-enum class UniqueKeyConflictAction : uint8_t;
 
 void buildScatterSelector(
     const ColumnRawPtrs & columns,
@@ -63,11 +62,6 @@ struct MergeTreeTemporaryPart
     /// UNIQUE KEY tables only: part row `i` was written from block row `sort_permutation[i]`.
     /// Empty when the part keeps the block's row order.
     IColumn::Permutation sort_permutation;
-    /// UNIQUE KEY tables only: the conflict action, read once per temporary part, for a key its block repeats and
-    /// for a key live in another part
-    UniqueKeyConflictAction unique_key_conflict_action{};
-    /// UNIQUE KEY tables only: the part rows shadowed by another row of the block with the same key; the commit kills them
-    std::vector<UInt64> shadowed_rows;
 
     void cancel();
     void finalize();

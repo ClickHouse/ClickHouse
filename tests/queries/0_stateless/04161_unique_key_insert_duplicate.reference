@@ -3,17 +3,10 @@ sorted_overwrite	2	x
 sorted_ignore	1	a
 sorted_ignore	2	x
 sorted_ignore	3	b
-reattached	1	a
-reattached	2	x
-reattached	3	b
-reattached_detached_parts	0
+part_rows	3
 later_insert	1	z
 later_insert	2	x
 later_insert	3	b
-parts_after_merge	1	3
-sorted_merged	1	z
-sorted_merged	2	x
-sorted_merged	3	b
 shadowed_rows_event	overwrite	1
 shadowed_rows_event	ignore	1
 shadowed_rows_event	later	0
