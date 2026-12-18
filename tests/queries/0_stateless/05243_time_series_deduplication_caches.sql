@@ -155,8 +155,8 @@ SELECT '--- an inner tags table with a TTL has no cache, because the TTL removes
 CREATE TABLE ts_ttl_tags ENGINE = TimeSeries
     TAGS INNER COLUMNS (written DateTime DEFAULT now())
     TAGS INNER ENGINE = MergeTree ORDER BY (metric_name, id) TTL written + INTERVAL 10 YEAR;
-INSERT INTO ts_ttl_tags (metric_name, tags, samples) VALUES ('http_requests', {'job': 'api'}, [(toDateTime64('2026-01-01 00:00:00', 3), 1.)]);
-INSERT INTO ts_ttl_tags (metric_name, tags, samples) VALUES ('http_requests', {'job': 'api'}, [(toDateTime64('2026-01-01 00:00:01', 3), 2.)]);
+INSERT INTO ts_ttl_tags (metric_name, tags, samples) VALUES ('http_requests', {'job': 'api'}, [(toDateTime64('2026-01-01 12:00:00', 3, 'UTC'), 1.)]);
+INSERT INTO ts_ttl_tags (metric_name, tags, samples) VALUES ('http_requests', {'job': 'api'}, [(toDateTime64('2026-01-01 12:00:01', 3, 'UTC'), 2.)]);
 SELECT count() FROM timeSeriesTags({CLICKHOUSE_DATABASE:Identifier}.ts_ttl_tags);
 
 SELECT '--- an inner metric families table with a TTL has no cache, because the TTL removes rows the cache cannot see ---';
