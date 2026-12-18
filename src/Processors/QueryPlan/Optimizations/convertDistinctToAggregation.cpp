@@ -23,12 +23,8 @@
 #include <Processors/QueryPlan/OffsetStep.h>
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/Transforms/DistinctSetFilter.h>
+#include <Processors/Transforms/ExternalGroupLimitTransform.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
-
-namespace DB::ErrorCodes
-{
-    extern const int SET_SIZE_LIMIT_EXCEEDED;
-}
 
 namespace DB::QueryPlanOptimizations
 {
@@ -177,8 +173,17 @@ bool canAggregateDistinct(const Stack & stack, const DistinctStep & distinct, co
 }
 
 static QueryPlanStepPtr makeDistinctAggregationStep(
-    const SharedHeader & header, const Names & keys, const SizeLimits & limits, const BuildQueryPipelineSettings & settings)
+    const DistinctStep & distinct, const Names & keys, size_t num_streams, const BuildQueryPipelineSettings & settings)
 {
+    const auto & distinct_settings = distinct.getSettings();
+    const auto & limits = distinct_settings.set_size_limits;
+    const size_t external_threshold = distinct_settings.getExternalThreshold();
+
+    /// Keep the subquery's file settings. The aggregator attaches its own spill metrics.
+    TemporaryDataOnDiskScopePtr tmp_data;
+    if (external_threshold || settings.isSchedulerSpillingEnabled())
+        tmp_data = distinct_settings.createTemporaryDataScope(settings, {});
+
     const auto & aggregation_settings = settings.distinct_aggregation_settings;
     Aggregator::Params params(
         keys,
@@ -188,15 +193,15 @@ static QueryPlanStepPtr makeDistinctAggregationStep(
         limits.overflow_mode,
         aggregation_settings.group_by_two_level_threshold,
         aggregation_settings.group_by_two_level_threshold_bytes,
-        /*max_bytes_before_external_group_by=*/0,
-        /*min_bytes_before_external_group_by=*/0,
+        external_threshold,
+        GroupLimitParams::spillFloor(external_threshold, num_streams),
         /*empty_result_for_aggregation_by_empty_set=*/true,
-        /*tmp_data_scope=*/nullptr,
+        std::move(tmp_data),
         /*max_threads=*/0,
-        /*min_free_disk_space=*/0,
+        distinct_settings.min_free_disk_space,
         /*compile_aggregate_expressions=*/false,
         /*min_count_to_compile_aggregate_expression=*/0,
-        settings.max_block_size,
+        distinct_settings.max_block_size,
         aggregation_settings.enable_prefetch,
         /*only_merge=*/false,
         /*optimize_group_by_constant_keys=*/false,
@@ -214,14 +219,14 @@ static QueryPlanStepPtr makeDistinctAggregationStep(
         /*adaptive_aggregator_combine_arg_min_max=*/false,
         aggregation_settings.use_aggregation_memory_tracker);
     params.max_bytes_to_group_by = limits.max_bytes;
-    params.limit_errors = {"DISTINCT", ErrorCodes::SET_SIZE_LIMIT_EXCEEDED, ErrorCodes::SET_SIZE_LIMIT_EXCEEDED};
+    params.for_distinct = true;
 
     auto aggregation = std::make_unique<AggregatingStep>(
-        header,
+        distinct.getInputHeaders().front(),
         std::move(params),
         GroupingSetsParamsList{},
         /*final=*/true,
-        settings.max_block_size,
+        distinct_settings.max_block_size,
         /*aggregation_in_order_max_block_bytes=*/0,
         /*merge_threads=*/0,
         /*temporary_data_merge_threads=*/0,
@@ -249,14 +254,13 @@ QueryPlan::Node & tryConvertDistinctToAggregation(
         return node;
 
     const auto header = distinct->getInputHeaders().front();
-    const auto & limits = distinct->getSettings().set_size_limits;
     Names keys;
     for (const auto & column : *header)
         if (!isColumnConst(*column.column))
             keys.push_back(column.name);
 
     const bool has_constants = keys.size() != header->columns();
-    node.step = makeDistinctAggregationStep(header, keys, limits, settings);
+    node.step = makeDistinctAggregationStep(*distinct, keys, input.getNumStreams(), settings);
 
     /// Constants do not participate in deduplication. Restore their values and positions after
     /// aggregation to preserve the output header, including its constant column representation.

@@ -39,12 +39,6 @@
 namespace DB
 {
 
-namespace ErrorCodes
-{
-    extern const int TOO_MANY_ROWS;
-    extern const int TOO_MANY_BYTES;
-}
-
 class Arena;
 using ArenaPtr = std::shared_ptr<Arena>;
 using Arenas = std::vector<ArenaPtr>;
@@ -156,14 +150,8 @@ public:
         /// rows staged outside the tables (see `AggregatingStep::adaptiveAggregatorRejectionReason`).
         size_t max_bytes_to_group_by = 0;
 
-        struct LimitErrors
-        {
-            String description = "GROUP BY";
-            int rows = ErrorCodes::TOO_MANY_ROWS;
-            int bytes = ErrorCodes::TOO_MANY_BYTES;
-        };
-
-        LimitErrors limit_errors;
+        /// An unordered final `DISTINCT` uses its own limits and spill policy, including during the external merge.
+        bool for_distinct = false;
 
         /// Two-level aggregation settings (used for a large number of keys).
         /// With how many keys or the size of the aggregation state in bytes,
@@ -824,7 +812,7 @@ public:
     /// Whether `spill` may write out the table: a two-level one, or a convertible one unless `spill_keeps_single_level`.
     bool canSpill(const AggregatedDataVariants & variants) const;
 
-    /// Flushes the table on request of the memory scheduler; returns the released bytes.
+    /// Flushes the table for the memory scheduler or a `DISTINCT` spill and returns the released bytes.
     /// Releases nothing from a table that `canSpill` rejects. Requires temporary data storage.
     size_t spill(AggregatedDataVariants & data_variants, bool no_more_keys) const;
 
@@ -949,7 +937,11 @@ private:
     /// The bytes that `Params::max_bytes_to_group_by` limits, summed over the threads of the aggregation.
     /// Input and output chunks are not part of the aggregation state, so they are not counted.
     mutable std::atomic<Int64> aggregation_state_bytes = 0;
-    void updateAndCheckMemoryUsage(AggregatedDataVariants & variants) const;
+
+    /// A spilled `DISTINCT` counts keys across all buckets of its final merge.
+    std::atomic<size_t> external_merged_groups = 0;
+
+    void updateAndCheckMemoryUsage(AggregatedDataVariants & variants, size_t extra_bytes = 0) const;
     void updateAndCheckMemoryUsage(Int64 delta) const;
     bool checkLimits(AggregatedDataVariants & variants, bool & no_more_keys) const;
 

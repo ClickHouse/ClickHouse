@@ -105,6 +105,9 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int UNKNOWN_AGGREGATED_DATA_VARIANT;
+    extern const int TOO_MANY_ROWS;
+    extern const int TOO_MANY_BYTES;
+    extern const int SET_SIZE_LIMIT_EXCEEDED;
     extern const int EMPTY_DATA_PASSED;
     extern const int CANNOT_MERGE_DIFFERENT_AGGREGATED_DATA_VARIANTS;
     extern const int LOGICAL_ERROR;
@@ -3435,7 +3438,15 @@ bool Aggregator::executeOnBlock(Columns columns,
     if (!checkLimits(result, no_more_keys))
         return false;
 
-    bool reached_spill_floor = reachedSpillFloor(params.min_bytes_before_external_group_by, result);
+    const bool reached_spill_floor = reachedSpillFloor(params.min_bytes_before_external_group_by, result);
+
+    /// Like a scheduler request, a `DISTINCT` spill can convert a single-level table independently of
+    /// the `GROUP BY` thresholds.
+    if (params.for_distinct && over_external_threshold && reached_spill_floor)
+    {
+        spill(result, no_more_keys);
+        return true;
+    }
 
     /** Flush data to disk if too much RAM is consumed.
       * Data can only be flushed to disk if a two-level aggregation structure is used.
@@ -3495,6 +3506,10 @@ void Aggregator::writeToTemporaryFile(AggregatedDataVariants & data_variants, si
 {
     if (!tmp_data)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot write to temporary file because temporary file is not initialized");
+
+    /// A scheduler request or a final flush can convert the table after its last size check.
+    if (params.max_bytes_to_group_by)
+        updateAndCheckMemoryUsage(data_variants);
 
     Stopwatch watch;
     size_t rows = data_variants.size();
@@ -4600,12 +4615,29 @@ void Aggregator::writeToTemporaryFileImpl(
 }
 
 
-void Aggregator::updateAndCheckMemoryUsage(AggregatedDataVariants & variants) const
+void Aggregator::updateAndCheckMemoryUsage(AggregatedDataVariants & variants, size_t extra_bytes) const
 {
-    const size_t bytes = variants.allocatedBytes();
+    const size_t bytes = variants.allocatedBytes() + extra_bytes;
     const Int64 delta = static_cast<Int64>(bytes) - static_cast<Int64>(variants.accounted_bytes);
     variants.accounted_bytes = bytes;
     updateAndCheckMemoryUsage(delta);
+}
+
+namespace
+{
+struct LimitErrors
+{
+    const char * description;
+    int rows;
+    int bytes;
+};
+
+LimitErrors getLimitErrors(const Aggregator::Params & params)
+{
+    if (params.for_distinct)
+        return {"DISTINCT", ErrorCodes::SET_SIZE_LIMIT_EXCEEDED, ErrorCodes::SET_SIZE_LIMIT_EXCEEDED};
+    return {"GROUP BY", ErrorCodes::TOO_MANY_ROWS, ErrorCodes::TOO_MANY_BYTES};
+}
 }
 
 void Aggregator::updateAndCheckMemoryUsage(Int64 delta) const
@@ -4616,8 +4648,11 @@ void Aggregator::updateAndCheckMemoryUsage(Int64 delta) const
     const auto bytes = aggregation_state_bytes.fetch_add(delta, std::memory_order_relaxed) + delta;
     chassert(bytes >= 0);
     if (delta > 0)
+    {
+        const auto errors = getLimitErrors(params);
         SizeLimits(0, params.max_bytes_to_group_by, OverflowMode::THROW).check(
-            0, static_cast<UInt64>(bytes), params.limit_errors.description.c_str(), params.limit_errors.bytes);
+            0, static_cast<UInt64>(bytes), errors.description, errors.bytes);
+    }
 }
 
 bool Aggregator::checkLimits(AggregatedDataVariants & variants, bool & no_more_keys) const
@@ -4690,9 +4725,12 @@ bool Aggregator::checkLimits(size_t result_size, bool & no_more_keys) const
         switch (params.group_by_overflow_mode)
         {
             case OverflowMode::THROW:
+            {
                 ProfileEvents::increment(ProfileEvents::OverflowThrow);
-                throw Exception(params.limit_errors.rows, "Limit for rows to {} exceeded: has {} rows, maximum: {}",
-                    params.limit_errors.description, result_size, params.max_rows_to_group_by);
+                const auto errors = getLimitErrors(params);
+                throw Exception(errors.rows, "Limit for rows to {} exceeded: has {} rows, maximum: {}",
+                    errors.description, result_size, params.max_rows_to_group_by);
+            }
 
             case OverflowMode::BREAK:
                 ProfileEvents::increment(ProfileEvents::OverflowBreak);
@@ -4725,8 +4763,9 @@ void Aggregator::checkEstimatedGroupLimit(const AdaptiveDistinctKeyCounter & cou
         return;
 
     ProfileEvents::increment(ProfileEvents::OverflowThrow);
-    throw Exception(params.limit_errors.rows, "Limit for rows to {} exceeded: has about {} rows, maximum: {}",
-        params.limit_errors.description, keys, limit);
+    const auto errors = getLimitErrors(params);
+    throw Exception(errors.rows, "Limit for rows to {} exceeded: has about {} rows, maximum: {}",
+        errors.description, keys, limit);
 }
 
 void Aggregator::checkMergedGroupLimit(std::atomic<size_t> & merged_groups, size_t bucket_groups) const
@@ -7721,6 +7760,12 @@ Aggregator::AggregatedChunk Aggregator::mergeBlocks(
     /// To avoid this we use a separate arena to allocate memory for aggregation keys. Its memory will be freed at this function return.
     auto arena_for_keys = std::make_shared<Arena>();
 
+    /// Every merge thread holds one bucket. Charge its hash table and both arenas until the bucket is released.
+    SCOPE_EXIT({
+        if (result.accounted_bytes)
+            aggregation_state_bytes.fetch_sub(static_cast<Int64>(result.accounted_bytes), std::memory_order_relaxed);
+    });
+
     /// Large states of all chunks are merged together after the last chunk: a destination gets one source
     /// from each chunk (e.g. one per stream in aggregation in order), and merging them one chunk at a time
     /// would run a separate parallel merge for every source.
@@ -7756,7 +7801,14 @@ Aggregator::AggregatedChunk Aggregator::mergeBlocks(
         /// The deferred source states live in the chunk's aggregate columns.
         if (numDeferredMerges(deferred) != num_deferred_before)
             columns_with_deferred_sources.push_back(std::move(chunk_columns));
+
+        if (params.max_bytes_to_group_by)
+            updateAndCheckMemoryUsage(result, arena_for_keys->allocatedBytes());
     }
+
+    /// A key may occur in several parts, but belongs to just one merged bucket.
+    if (params.for_distinct)
+        checkMergedGroupLimit(external_merged_groups, result.sizeWithoutOverflowRow());
 
     if (deferred_ptr)
         mergeDeferredLargeStates(deferred, result.aggregates_pool, is_cancelled, /*destroy_sources=*/ false);

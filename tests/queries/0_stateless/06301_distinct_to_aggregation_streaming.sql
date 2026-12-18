@@ -91,7 +91,7 @@ SETTINGS max_block_size = 1, max_result_rows = 1, result_overflow_mode = 'break'
 SELECT DISTINCT number % 100 AS k FROM system.numbers
 SETTINGS max_block_size = 1, max_result_rows = 1, result_overflow_mode = 'break', max_rows_in_distinct = 64;
 
--- Forcing preserves explicit spill thresholds.
+-- A spill threshold also permits forced aggregation on a bounded streaming path.
 SELECT countIf(explain LIKE '%AggregatingTransform%')
 FROM (EXPLAIN PIPELINE SELECT DISTINCT number % 10 AS k FROM numbers(100) SETTINGS max_bytes_before_external_distinct = 1);
 

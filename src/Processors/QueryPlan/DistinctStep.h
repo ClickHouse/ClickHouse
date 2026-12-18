@@ -7,6 +7,7 @@ namespace DB
 {
 
 struct Settings;
+struct TemporaryDataMetrics;
 
 /// Whether adding a hashing preliminary DISTINCT can pay off, given the effective number of threads the
 /// caller has already resolved. Such a step deduplicates each stream on its own so that the final,
@@ -52,6 +53,10 @@ public:
         Settings() = default;
         explicit Settings(const DB::Settings & settings_);
         explicit Settings(const QueryPlanSerializationSettings & settings_);
+
+        [[nodiscard]] size_t getExternalThreshold() const;
+        [[nodiscard]] TemporaryDataOnDiskScopePtr createTemporaryDataScope(
+            const BuildQueryPipelineSettings & build_settings, TemporaryDataMetrics metrics) const;
 
         void updatePlanSettings(QueryPlanSerializationSettings & plan_settings, UInt64 version) const;
     };

@@ -8825,7 +8825,9 @@ Use aggregation without aggregate functions for an unordered final `DISTINCT` wh
 
 Aggregation reads its entire input before returning rows. By default, the optimization requires a downstream operator that already waits for this input to finish, such as a hash `GROUP BY`, a full sort, or the build side of a hash `JOIN`. See [force_distinct_to_aggregation](#force_distinct_to_aggregation).
 
-The optimization preserves `max_rows_in_distinct`, `max_bytes_in_distinct`, and the `SET_SIZE_LIMIT_EXCEEDED` exception. Aggregation does not spill to disk. Setting `max_bytes_before_external_distinct` or `max_bytes_ratio_before_external_distinct` explicitly to a nonzero value keeps the original `DISTINCT` step. The byte limit applies to the memory used by the aggregation state, which can differ from the memory used by the ordinary `DISTINCT` implementation.
+The aggregation can spill to disk using `max_bytes_before_external_distinct` and `max_bytes_ratio_before_external_distinct`. The `GROUP BY` spill thresholds do not apply. Fixed-size hash tables, such as those for `UInt8` and `UInt16` keys, stay in memory. External aggregation merges by hash bucket, so `max_external_merge_fan_in` does not limit this merge.
+
+The optimization preserves `max_rows_in_distinct`, `max_bytes_in_distinct`, and the `SET_SIZE_LIMIT_EXCEEDED` exception. The byte limit applies to the memory used by the aggregation state, which can differ from the memory used by the ordinary `DISTINCT` implementation.
 
 The optimization is not applied when the input pipeline is unbounded or carries totals or extremes, a `LIMIT`, `OFFSET`, or `LIMIT BY` depends on the positions of its output rows, or `DISTINCT` already deduplicates partition-disjoint streams independently (see `allow_distinct_partitions_independently`). It only takes effect when `query_plan_enable_optimizations` is enabled.
 )", 0, \

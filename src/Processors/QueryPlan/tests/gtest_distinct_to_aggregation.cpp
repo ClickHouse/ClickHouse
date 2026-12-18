@@ -295,7 +295,7 @@ TEST(DistinctToAggregation, DistributedDecisionAndLimits)
             ASSERT_NE(step, nullptr);
             EXPECT_EQ(step->getParams().max_rows_to_group_by, 100);
             EXPECT_EQ(step->getParams().max_bytes_to_group_by, 1000000);
-            EXPECT_EQ(step->getParams().limit_errors.description, "DISTINCT");
+            EXPECT_TRUE(step->getParams().for_distinct);
         }
         else
             EXPECT_EQ(plan.getRootNode()->step->getName(), "Distinct");

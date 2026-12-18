@@ -86,13 +86,9 @@ DistinctStep::Settings::Settings(const DB::Settings & settings_)
     prefer_external_sort_block_bytes = settings_[Setting::prefer_external_sort_block_bytes];
 
     max_bytes_before_external_distinct = settings_[Setting::max_bytes_before_external_distinct];
-    const auto & spill_ratio = settings_[Setting::max_bytes_ratio_before_external_distinct];
-    max_bytes_ratio_before_external_distinct = spill_ratio;
+    max_bytes_ratio_before_external_distinct = settings_[Setting::max_bytes_ratio_before_external_distinct];
 
-    /// Each subquery can request its own spill threshold. Aggregation stays in memory, so only the
-    /// default ratio or an explicit zero permits the rewrite.
-    if (!settings_[Setting::query_plan_convert_distinct_to_aggregation] || max_bytes_before_external_distinct
-        || (spill_ratio.changed && spill_ratio.value != 0))
+    if (!settings_[Setting::query_plan_convert_distinct_to_aggregation])
         aggregation_mode = AggregationMode::Disabled;
     else if (settings_[Setting::force_distinct_to_aggregation])
         aggregation_mode = AggregationMode::Forced;
@@ -119,6 +115,21 @@ DistinctStep::Settings::Settings(const QueryPlanSerializationSettings & settings
     min_free_disk_space = settings_[QueryPlanSerializationSetting::min_free_disk_space_for_temporary_data];
     temporary_files_codec = settings_[QueryPlanSerializationSetting::temporary_files_codec];
     temporary_files_buffer_size = clampTemporaryFilesBufferSize(settings_[QueryPlanSerializationSetting::temporary_files_buffer_size]);
+}
+
+size_t DistinctStep::Settings::getExternalThreshold() const
+{
+    return getMaxBytesBeforeExternalProcessing(
+        max_bytes_before_external_distinct, max_bytes_ratio_before_external_distinct, "max_bytes_ratio_before_external_distinct");
+}
+
+TemporaryDataOnDiskScopePtr DistinctStep::Settings::createTemporaryDataScope(
+    const BuildQueryPipelineSettings & build_settings, TemporaryDataMetrics metrics) const
+{
+    if (!build_settings.temp_data_on_disk)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Temporary data storage for external DISTINCT is not provided");
+
+    return build_settings.temp_data_on_disk->childScope(metrics, temporary_files_buffer_size, temporary_files_codec);
 }
 
 void DistinctStep::Settings::updatePlanSettings(QueryPlanSerializationSettings & plan_settings, UInt64 version) const
@@ -217,10 +228,8 @@ void DistinctStep::transformPipeline(QueryPipelineBuilder & pipeline, const Buil
         return;
     }
 
-    const size_t external_threshold = getMaxBytesBeforeExternalProcessing(
-        settings.max_bytes_before_external_distinct,
-        settings.max_bytes_ratio_before_external_distinct,
-        "max_bytes_ratio_before_external_distinct");
+    const size_t external_threshold = settings.getExternalThreshold();
+
     /// Constant keys produce at most one row and need no external storage. A step from a release that
     /// predates the input-order flag may need its input order, which that release keeps by in-memory
     /// execution. Such a step stays in memory, since a spill could lose the order. A spilled `DISTINCT`
@@ -276,17 +285,13 @@ void DistinctStep::transformPipeline(QueryPipelineBuilder & pipeline, const Buil
     const auto shared_set_bytes = global_limits ? std::make_shared<std::atomic<UInt64>>(0) : nullptr;
     if (external)
     {
-        if (!build_settings.temp_data_on_disk)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Temporary data storage for external DISTINCT is not provided");
-
-        auto tmp_data_on_disk = build_settings.temp_data_on_disk->childScope(
+        auto tmp_data_on_disk = settings.createTemporaryDataScope(
+            build_settings,
             {.current_metric = CurrentMetrics::TemporaryFilesForDistinct,
              .bytes_compressed = ProfileEvents::ExternalDistinctCompressedBytes,
              .bytes_uncompressed = ProfileEvents::ExternalDistinctUncompressedBytes,
              .num_files = ProfileEvents::ExternalDistinctWritePart,
-             .spilled_to_disk_operator = "distinct"},
-            settings.temporary_files_buffer_size,
-            settings.temporary_files_codec);
+             .spilled_to_disk_operator = "distinct"});
 
         const auto estimated_keys = estimate_rows ? std::make_shared<std::atomic<UInt64>>(0) : nullptr;
         pipeline.addSimpleTransform(

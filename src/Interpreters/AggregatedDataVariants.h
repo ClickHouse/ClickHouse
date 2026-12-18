@@ -541,9 +541,10 @@ struct AggregatedDataVariants : private boost::noncopyable
     };
     Type type = Type::EMPTY;
     bool top_k_heap_ever_rejected = false;
-    /// The byte count used by whole-variant updates during accumulation, spilling, and merge preparation.
-    /// Spilling keeps this checkpoint synchronized with bucket releases. Final merging updates only
-    /// the shared counter, since different buckets can be processed concurrently.
+
+    /// Byte count at the last update of this table, including the key arena during an external merge.
+    /// Spilling keeps it synchronized with bucket releases. Concurrent merges of buckets of the same
+    /// table update only the shared counter.
     size_t accounted_bytes = 0;
 
     /// The table admits no key outside the set `kept_keys_seed` holds, under
