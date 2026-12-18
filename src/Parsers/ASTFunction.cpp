@@ -3,6 +3,7 @@
 #include <string_view>
 
 #include <Parsers/ASTFunction.h>
+#include <Parsers/HiddenSecretsCollector.h>
 #include <Parsers/ASTFormatting.h>
 #include <Parsers/ASTJSONHelpers.h>
 #include <Parsers/ASTJSONReadHelpers.h>
@@ -497,6 +498,8 @@ static bool formatNamedArgWithHiddenValue(IAST * arg, WriteBuffer & ostr, const 
     equal_args[0]->format(ostr, settings, state, frame);
     ostr << " = ";
     ostr << HIDDEN_SECRET_LITERAL;
+    if (settings.hidden_secrets)
+        settings.hidden_secrets->add(*equal_args[1]);
 
     return true;
 }
@@ -1143,6 +1146,16 @@ void ASTFunction::formatImplWithoutAlias(WriteBuffer & ostr, const FormatSetting
     SecretArgumentsResult secret_arguments;
     if (arguments && !settings.show_secrets)
         secret_arguments = findSecretArguments(*this);
+    const auto record_hidden = [&](const IAST & hidden)
+    {
+        if (settings.hidden_secrets)
+            settings.hidden_secrets->add(hidden);
+    };
+    const auto record_masked = [&](const IAST & original, std::string_view masked)
+    {
+        if (settings.hidden_secrets)
+            settings.hidden_secrets->add(original.formatWithSecretsOneLine(), masked);
+    };
 
     const auto write_name_and_parameters = [&](WriteBuffer & out, FormatState & out_state)
     {
@@ -1158,7 +1171,10 @@ void ASTFunction::formatImplWithoutAlias(WriteBuffer & ostr, const FormatSetting
         {
             out << '(';
             for (size_t i = 0; i < parameters->children.size(); ++i)
+            {
                 out << (i == 0 ? "" : ", ") << HIDDEN_SECRET_LITERAL;
+                record_hidden(*parameters->children[i]);
+            }
             out << ')';
         }
         else
@@ -1227,7 +1243,10 @@ void ASTFunction::formatImplWithoutAlias(WriteBuffer & ostr, const FormatSetting
                         if (isNonSecretMapChild(nested_map->second, inner_arg.get()))
                             inner_arg->format(ostr, settings, state, nested_dont_need_parens);
                         else if (!formatNamedArgWithHiddenValue(inner_arg.get(), ostr, settings, state, nested_dont_need_parens))
+                        {
                             ostr << HIDDEN_SECRET_LITERAL;
+                            record_hidden(*inner_arg);
+                        }
                     }
                     ostr << ")";
                     continue;
@@ -1243,7 +1262,10 @@ void ASTFunction::formatImplWithoutAlias(WriteBuffer & ostr, const FormatSetting
                     {
                         func_ast->arguments->children[0]->format(ostr, settings, state, nested_dont_need_parens);
                         ostr << " = ";
+                        record_hidden(*func_ast->arguments->children[1]);
                     }
+                    else
+                        record_hidden(*argument);
                     ostr << HIDDEN_SECRET_LITERAL;
                     continue;
                 }
@@ -1254,11 +1276,13 @@ void ASTFunction::formatImplWithoutAlias(WriteBuffer & ostr, const FormatSetting
                 if (auto replaced = secret_arguments.replaced_arguments.find(i); replaced != secret_arguments.replaced_arguments.end())
                 {
                     ostr << replaced->second;
+                    record_masked(*argument, replaced->second);
                     continue;
                 }
 
                 if (secret_arguments.start <= i && i < secret_arguments.start + secret_arguments.count)
                 {
+                    const IAST * hidden = argument.get();
                     if (secret_arguments.are_named)
                     {
                         /// Print `key = ` only for a well-formed `key = value` argument. Anything else
@@ -1270,25 +1294,29 @@ void ASTFunction::formatImplWithoutAlias(WriteBuffer & ostr, const FormatSetting
                         {
                             func_ast->arguments->children[0]->format(ostr, settings, state, nested_dont_need_parens);
                             ostr << " = ";
+                            hidden = func_ast->arguments->children[1].get();
                         }
                     }
                     if (!secret_arguments.replacement.empty())
                     {
-                        if (secret_arguments.quote_replacement)
-                        {
-                            ostr << quoteString(secret_arguments.replacement);
-                        }
-                        else
-                        {
-                            ostr << secret_arguments.replacement;
-                        }
+                        const String replacement = secret_arguments.quote_replacement
+                            ? quoteString(secret_arguments.replacement)
+                            : secret_arguments.replacement;
+                        ostr << replacement;
+                        record_masked(*hidden, replacement);
                     }
                     else
                     {
                         ostr << HIDDEN_SECRET_LITERAL;
+                        record_hidden(*hidden);
                     }
                     if (size <= secret_arguments.start + secret_arguments.count && !secret_arguments.are_named)
-                        break; /// All other arguments should also be hidden.
+                    {
+                        /// All other arguments should also be hidden.
+                        for (size_t j = i + 1; j < size; ++j)
+                            record_hidden(*arguments->children[j]);
+                        break;
+                    }
                     continue;
                 }
             }

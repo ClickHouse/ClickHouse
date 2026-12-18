@@ -1,0 +1,34 @@
+#pragma once
+
+#include <Core/Types.h>
+
+#include <string_view>
+
+namespace DB
+{
+
+class IAST;
+class Field;
+
+/// The values that formatting a query with its secrets hidden (`IAST::FormatSettings::hidden_secrets`) replaces with
+/// `[HIDDEN]`, which the messages of the query hide too (`CurrentThread::attachQuerySecrets`). Values shorter than 8
+/// bytes are left out: they are unlikely credentials and would hide the same bytes in unrelated text.
+class HiddenSecretsCollector
+{
+public:
+    /// A part of the query that is hidden whole: its text, and the values of the string literals in it.
+    void add(const IAST & hidden);
+    void add(const Field & hidden);
+    /// A text of the query that is shown as `masked`, where parts of it are `[HIDDEN]`.
+    void add(std::string_view original, std::string_view masked);
+
+    Strings extractValues() && { return std::move(values); }
+
+private:
+    void addValue(std::string_view value);
+    void addString(const String & value);
+
+    Strings values;
+};
+
+}

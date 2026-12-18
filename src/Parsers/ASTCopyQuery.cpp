@@ -14,6 +14,7 @@ void ASTCopyQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & setting
         /// `column_names` - except that its secrets are hidden unless `show_secrets` is set.
         FormatSettings subquery_settings(/*one_line_=*/true);
         subquery_settings.show_secrets = settings.show_secrets;
+        subquery_settings.hidden_secrets = settings.hidden_secrets;
         ostr << "COPY (";
         subquery_ast->format(ostr, subquery_settings);
         ostr << ')';

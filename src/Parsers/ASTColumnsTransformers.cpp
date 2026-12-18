@@ -1,4 +1,5 @@
 #include <Parsers/ASTColumnsTransformers.h>
+#include <Parsers/HiddenSecretsCollector.h>
 #include <Parsers/ASTJSONHelpers.h>
 #include <Parsers/ASTJSONReadHelpers.h>
 #include <IO/WriteHelpers.h>
@@ -66,7 +67,11 @@ void ASTColumnsApplyTransformer::formatImpl(WriteBuffer & ostr, const FormatSett
             {
                 /// As in the function call `f(p)(column)`: every parameter is hidden.
                 for (size_t i = 0; i < parameters->children.size(); ++i)
+                {
                     ostr << (i == 0 ? "" : ", ") << HIDDEN_SECRET_LITERAL;
+                    if (settings.hidden_secrets)
+                        settings.hidden_secrets->add(*parameters->children[i]);
+                }
             }
             else
             {

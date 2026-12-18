@@ -37,6 +37,7 @@
 #include <Processors/Transforms/getSourceFromASTInsertQuery.h>
 #include <Processors/Formats/Impl/NullFormat.h>
 
+#include <Parsers/HiddenSecretsCollector.h>
 #include <Parsers/ASTBackupQuery.h>
 #include <Parsers/ASTQueryWithOnCluster.h>
 #include <Parsers/ASTIdentifier.h>
@@ -617,6 +618,14 @@ static String formatASTForQueryLog(const IAST & ast, size_t max_length = 0)
     return wipeSensitiveDataAndCutToLength(std::move(text), max_length, false);
 }
 
+/// `formatASTForQueryLog` of an AST already formatted by `formatHidingSecretsOnly`.
+static String formattedASTForQueryLog(String text, size_t max_length)
+{
+    text = wipeSensitiveDataAndCutToLength(std::move(text), 0, true);
+    maskCredentialsInText(text);
+    return wipeSensitiveDataAndCutToLength(std::move(text), max_length, false);
+}
+
 String formatQueryForLogging(const String & query, const Settings & settings)
 {
     const char * pos = query.data();
@@ -980,12 +989,13 @@ static String maskQueryTextForLogging(const String & query, size_t max_length)
     return wipeSensitiveDataAndCutToLength(std::move(text), max_length, false);
 }
 
-/// The one-line format of `ast` with its secrets hidden, but without `query_masking_rules`.
-static String formatHidingSecretsOnly(const IAST & ast)
+/// The one-line format of `ast` with its secrets hidden, but without `query_masking_rules`, and the values it hides.
+static String formatHidingSecretsOnly(const IAST & ast, HiddenSecretsCollector & hidden_secrets)
 {
     WriteBufferFromOwnString buf;
     IAST::FormatSettings settings(/*one_line=*/ true);
     settings.show_secrets = false;
+    settings.hidden_secrets = &hidden_secrets;
     settings.print_pretty_type_names = false;
     settings.identifier_quoting_rule = IdentifierQuotingRule::WhenNecessary;
     settings.identifier_quoting_style = IdentifierQuotingStyle::Backticks;
@@ -3220,11 +3230,12 @@ static BlockIO executeQueryImpl(
         if (out_ast && out_ast->hasSecretParts())
         {
             /// An error can quote a value the query text hides, like a setting value it rejects: the messages of
-            /// the query hide these values too. Compared without `query_masking_rules`, whose replacements would
-            /// stop the comparison.
-            CurrentThread::attachQuerySecrets(collectHiddenValues(out_ast->formatWithSecretsOneLine(), formatHidingSecretsOnly(*out_ast)));
+            /// the query hide these values too.
+            HiddenSecretsCollector hidden_secrets;
+            String hiding_secrets = formatHidingSecretsOnly(*out_ast, hidden_secrets);
+            CurrentThread::attachQuerySecrets(std::move(hidden_secrets).extractValues());
 
-            query_for_logging = formatASTForQueryLog(*out_ast, log_queries_cut_to_length);
+            query_for_logging = formattedASTForQueryLog(std::move(hiding_secrets), log_queries_cut_to_length);
         }
         else
         {
