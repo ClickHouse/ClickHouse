@@ -342,9 +342,16 @@ void optimizeTreeSecondPass(
 
         updateQueryConditionCache(stack, optimization_settings);
 
-        /// Must be executed after index analysis and before PREWHERE optimization.
+        /// After index analysis. Only the steps above the filters of a read: `applyParallelReplicas` may leave them on the
+        /// initiator, where the pass after it does not reach them. The read and its filters are rewritten after
+        /// `applyParallelReplicas`, by whoever reads the parts.
         processAndOptimizeTextIndexFunctions(
-            stack, nodes, optimization_settings.direct_read_from_text_index, optimization_settings.find_single_node_read, extra_settings);
+            stack,
+            nodes,
+            optimization_settings.direct_read_from_text_index,
+            /*rewrite_read_filters=*/ false,
+            optimization_settings.find_single_node_read,
+            extra_settings);
 
         auto & frame = stack.back();
 
@@ -500,7 +507,36 @@ void optimizeTreeSecondPass(
         }
     }
 
-    /// Do PREWHERE optimization after all possible filters including JOIN runtime filters were pushed down
+    /// Some plans are optimized more than once (e.g. StorageMerge child plans, set subplans). The
+    /// tryMakeDistributed* transforms are not idempotent - a second pass would wrap the same steps
+    /// into exchanges again - so run them only on a plan that has no exchanges yet.
+    const bool make_distributed_plan = optimization_settings.make_distributed_plan
+        && !planContainsLogicalExchange(root);
+
+
+    /// Cascades runs only when both settings are on (see below); `enable_cascades_optimizer`
+    /// alone (with `make_distributed_plan = 0`) keeps the normal single-node optimizer.
+    const bool cascades_active = make_distributed_plan && optimization_settings.enable_cascades_optimizer;
+
+    applyParallelReplicas(query_plan, nodes, optimization_settings, extra_settings);
+
+    /// The text index rewrite of the filters of the reads, which the results depend on, and the direct read, whose index read
+    /// tasks cannot be serialized. A read shipped by `applyParallelReplicas` is not in the plan anymore: each replica rewrites
+    /// its filters when it optimizes the plan fragment.
+    traverseQueryPlan(stack, root,
+        [&](auto &)
+        {
+            processAndOptimizeTextIndexFunctions(
+                stack,
+                nodes,
+                optimization_settings.direct_read_from_text_index,
+                /*rewrite_read_filters=*/ true,
+                optimization_settings.find_single_node_read,
+                extra_settings);
+        });
+
+    /// Do PREWHERE optimization after all possible filters including JOIN runtime filters were pushed down, and after the
+    /// text index rewrite, which changes the filters. A shipped read gets its PREWHERE on the replicas.
     if (optimization_settings.optimize_prewhere)
     {
         VectorWithMemoryTracking<QueryPlan::Node *> filters_above_final;
@@ -520,19 +556,6 @@ void optimizeTreeSecondPass(
             for (auto * node : filters_above_final)
                 trySplitFilter(node, nodes, extra_settings);
     }
-
-    /// Some plans are optimized more than once (e.g. StorageMerge child plans, set subplans). The
-    /// tryMakeDistributed* transforms are not idempotent - a second pass would wrap the same steps
-    /// into exchanges again - so run them only on a plan that has no exchanges yet.
-    const bool make_distributed_plan = optimization_settings.make_distributed_plan
-        && !planContainsLogicalExchange(root);
-
-
-    /// Cascades runs only when both settings are on (see below); `enable_cascades_optimizer`
-    /// alone (with `make_distributed_plan = 0`) keeps the normal single-node optimizer.
-    const bool cascades_active = make_distributed_plan && optimization_settings.enable_cascades_optimizer;
-
-    applyParallelReplicas(query_plan, nodes, optimization_settings, extra_settings);
 
     /// Lazy materialization for plans with joins works on the join expressions, so it runs while the joins
     /// are still logical. That is after PREWHERE optimization, which needs a filter right above the read,

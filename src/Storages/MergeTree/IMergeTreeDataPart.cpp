@@ -117,6 +117,8 @@ namespace CurrentMetrics
 namespace ProfileEvents
 {
     extern const Event LoadedStatisticsMicroseconds;
+    extern const Event LoadedPartStatistics;
+    extern const Event LoadedPartStatisticsMicroseconds;
     extern const Event UniqueKeySSTReaderCacheHits;
     extern const Event UniqueKeySSTReaderCacheMisses;
 }
@@ -1114,12 +1116,12 @@ void IMergeTreeDataPart::removeIndexMarksFromCache(MarkCache * index_mark_cache)
 
     for (const auto & index_description : secondary_indices)
     {
-        auto skip_index = MergeTreeIndexFactory::instance().get(metadata_snapshot, index_description, *storage.getSettings());
-        auto index_name = skip_index->getFileName();
+        /// Do not build the index: it may analyze its expressions, and a part may outlive the global context shutdown.
+        auto index_name = getIndexFileName(index_description.name, index_description.escape_filenames);
 
         /// Not what this part holds: resolving that needs I/O, which must not run during part
         /// destruction. Evicting an absent key is a no-op, so the superset is free.
-        for (const auto & substream : skip_index->getPotentialSubstreams())
+        for (const auto & substream : MergeTreeIndexFactory::instance().getPotentialSubstreams(index_description.type))
         {
             auto full_stream_name = index_name + substream.suffix;
             auto stream_name_opt = getStreamNameOrHash(full_stream_name, substream.extension, checksums);
@@ -1484,6 +1486,8 @@ std::shared_ptr<StatisticsCacheCell> IMergeTreeDataPart::loadStatisticsFile(
     const PackedFilesReader * packed_reader, const String & filename, const ColumnDescription & column_desc, bool server_owned) const
 {
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::LoadedStatisticsMicroseconds);
+    ProfileEventTimeIncrement<Microseconds> part_watch(ProfileEvents::LoadedPartStatisticsMicroseconds);
+    ProfileEvents::increment(ProfileEvents::LoadedPartStatistics);
     auto read_settings = storage.getContext()->getReadSettings();
 
     std::unique_ptr<ReadBufferFromFileBase> file_buf;
