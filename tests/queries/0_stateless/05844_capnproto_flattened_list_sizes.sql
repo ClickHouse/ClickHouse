@@ -1,6 +1,3 @@
--- Tags: no-fasttest
--- Tag no-fasttest: the Cap'n Proto format is not built in the Fast test build.
-
 -- Columns with flattened names (like `l.x` and `l.y`) are written to the same list, so the sizes of their arrays must match.
 -- For top-level columns it is also checked on `INSERT` before the format, so the flattened names are put inside a `Tuple`
 -- to reach the check in the format itself, like `SELECT ... FORMAT CapnProto` does.

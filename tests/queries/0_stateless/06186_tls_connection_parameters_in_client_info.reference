@@ -1,0 +1,30 @@
+HTTP
+		
+HTTPS, TLS 1.2
+TLSv1.2	ECDHE-RSA-AES128-GCM-SHA256	secp256r1
+HTTPS, TLS 1.3
+TLSv1.3	TLS_AES_256_GCM_SHA384	secp384r1
+Native
+	0	0
+Native, secure
+TLSv1.3	1	1
+HTTPS, on a shard reached without TLS
+		
+Native, on a shard reached over TLS
+TLSv1.3	1	1
+Query log
+http	HTTP	0			
+https_shard	HTTP	1	TLSv1.3	TLS_AES_256_GCM_SHA384	secp384r1
+https_tls12	HTTP	1	TLSv1.2	ECDHE-RSA-AES128-GCM-SHA256	secp256r1
+https_tls13	HTTP	1	TLSv1.3	TLS_AES_256_GCM_SHA384	secp384r1
+native	TCP	0		0	0
+native_secure	TCP	1	TLSv1.3	1	1
+native_shard_secure	TCP	0		0	0
+Query log, on a shard
+https_shard	HTTP	0			
+native_shard_secure	TCP	1	TLSv1.3	1	1
+Session log
+native	TCP	TLSv1.3	1	1
+shard	HTTP	TLSv1.3	TLS_AES_256_GCM_SHA384	secp384r1
+tls12	HTTP	TLSv1.2	ECDHE-RSA-AES128-GCM-SHA256	secp256r1
+tls13	HTTP	TLSv1.3	TLS_AES_256_GCM_SHA384	secp384r1

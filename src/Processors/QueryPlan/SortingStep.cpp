@@ -1,3 +1,4 @@
+#include <Core/ProtocolDefines.h>
 #include <Core/Settings.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/SettingsQuirks.h>
@@ -5,6 +6,7 @@
 #include <IO/Operators.h>
 #include <Interpreters/Context.h>
 #include <Processors/Merges/MergingSortedTransform.h>
+#include <Processors/PrefetchingConcatProcessor.h>
 #include <Processors/QueryPlan/BufferChunksTransform.h>
 #include <Processors/QueryPlan/QueryPlanSerializationSettings.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
@@ -28,6 +30,7 @@
 #include <Common/scope_guard_safe.h>
 
 #include <algorithm>
+#include <ranges>
 #include <memory>
 #include <optional>
 
@@ -86,10 +89,12 @@ namespace Setting
     extern const SettingsUInt64 max_bytes_before_remerge_sort;
     extern const SettingsUInt64 max_bytes_to_sort;
     extern const SettingsUInt64 max_rows_to_sort;
+    extern const SettingsUInt64ZeroOrAtLeastTwo max_external_merge_fan_in;
     extern const SettingsUInt64 min_free_disk_space_for_temporary_data;
     extern const SettingsUInt64 prefer_external_sort_block_bytes;
     extern const SettingsBool read_in_order_use_virtual_row;
     extern const SettingsBool read_in_order_use_virtual_row_per_block;
+    extern const SettingsUInt64 read_in_order_max_bytes_to_prefetch;
     extern const SettingsBool read_in_order_use_buffering;
     extern const SettingsFloat remerge_sort_lowered_memory_bytes_ratio;
     extern const SettingsOverflowMode sort_overflow_mode;
@@ -105,6 +110,7 @@ namespace QueryPlanSerializationSetting
     extern const QueryPlanSerializationSettingsUInt64 max_bytes_before_remerge_sort;
     extern const QueryPlanSerializationSettingsUInt64 max_bytes_to_sort;
     extern const QueryPlanSerializationSettingsUInt64 max_rows_to_sort;
+    extern const QueryPlanSerializationSettingsUInt64ZeroOrAtLeastTwo max_external_merge_fan_in;
     extern const QueryPlanSerializationSettingsUInt64 min_free_disk_space_for_temporary_data;
     extern const QueryPlanSerializationSettingsUInt64 prefer_external_sort_block_bytes;
     extern const QueryPlanSerializationSettingsFloat remerge_sort_lowered_memory_bytes_ratio;
@@ -138,10 +144,12 @@ SortingStep::Settings::Settings(const DB::Settings & settings)
     max_bytes_in_block_before_external_sort = settings[Setting::max_bytes_before_external_sort];
     max_bytes_in_query_before_external_sort = getMaxBytesInQueryBeforeExternalSort(settings[Setting::max_bytes_ratio_before_external_sort]);
 
+    max_external_merge_fan_in = settings[Setting::max_external_merge_fan_in];
     min_free_disk_space = settings[Setting::min_free_disk_space_for_temporary_data];
     max_block_bytes = settings[Setting::prefer_external_sort_block_bytes];
     read_in_order_use_virtual_row_per_block = settings[Setting::read_in_order_use_virtual_row] && settings[Setting::read_in_order_use_virtual_row_per_block];
     read_in_order_use_buffering = settings[Setting::read_in_order_use_buffering];
+    read_in_order_max_bytes_to_prefetch = settings[Setting::read_in_order_max_bytes_to_prefetch];
     temporary_files_codec = settings[Setting::temporary_files_codec];
     temporary_files_buffer_size = settings[Setting::temporary_files_buffer_size];
 }
@@ -162,6 +170,7 @@ SortingStep::Settings::Settings(const QueryPlanSerializationSettings & settings)
     max_bytes_in_block_before_external_sort = settings[QueryPlanSerializationSetting::max_bytes_before_external_sort];
     max_bytes_in_query_before_external_sort = getMaxBytesInQueryBeforeExternalSort(settings[QueryPlanSerializationSetting::max_bytes_ratio_before_external_sort]);
 
+    max_external_merge_fan_in = settings[QueryPlanSerializationSetting::max_external_merge_fan_in];
     min_free_disk_space = settings[QueryPlanSerializationSetting::min_free_disk_space_for_temporary_data];
     max_block_bytes = settings[QueryPlanSerializationSetting::prefer_external_sort_block_bytes];
     read_in_order_use_buffering = false; //settings.read_in_order_use_buffering;
@@ -170,7 +179,7 @@ SortingStep::Settings::Settings(const QueryPlanSerializationSettings & settings)
     temporary_files_buffer_size = clampTemporaryFilesBufferSize(settings[QueryPlanSerializationSetting::temporary_files_buffer_size]);
 }
 
-void SortingStep::Settings::updatePlanSettings(QueryPlanSerializationSettings & settings) const
+void SortingStep::Settings::updatePlanSettings(QueryPlanSerializationSettings & settings, UInt64 version) const
 {
     settings[QueryPlanSerializationSetting::max_block_size] = max_block_size;
     settings[QueryPlanSerializationSetting::max_rows_to_sort] = size_limits.max_rows;
@@ -181,6 +190,11 @@ void SortingStep::Settings::updatePlanSettings(QueryPlanSerializationSettings & 
     settings[QueryPlanSerializationSetting::remerge_sort_lowered_memory_bytes_ratio] = remerge_lowered_memory_bytes_ratio;
     settings[QueryPlanSerializationSetting::max_bytes_before_external_sort] = max_bytes_in_block_before_external_sort;
     settings[QueryPlanSerializationSetting::max_bytes_ratio_before_external_sort] = max_bytes_ratio_before_external_sort;
+
+    /// Unlimited merging uses the reader's default without introducing a new setting name.
+    if (version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_EXTERNAL_MERGE_FAN_IN && max_external_merge_fan_in != 0)
+        settings[QueryPlanSerializationSetting::max_external_merge_fan_in] = max_external_merge_fan_in;
+
     settings[QueryPlanSerializationSetting::min_free_disk_space_for_temporary_data] = min_free_disk_space;
     settings[QueryPlanSerializationSetting::prefer_external_sort_block_bytes] = max_block_bytes;
     settings[QueryPlanSerializationSetting::temporary_files_codec] = temporary_files_codec;
@@ -259,10 +273,28 @@ void SortingStep::updateOutputHeader()
     output_header = input_headers.front();
 }
 
-void SortingStep::updateLimitByHint(Names limit_by_columns_, UInt64 limit_by_group_length_, bool limit_by_always_read_till_end_)
+VectorWithMemoryTracking<IQueryPlanStep::ColumnsToSubcolumns> SortingStep::getNeededSubcolumns(const ColumnsToSubcolumns & needed) const
+{
+    NameSet read(std::from_range, limit_by_columns);
+    for (const auto * description : {&prefix_description, &result_description, &partition_by_description})
+        read.insert_range(*description | std::views::transform(&SortColumnDescription::column_name));
+
+    auto needed_of_input = needed;
+    std::erase_if(needed_of_input, [&](const auto & column) { return read.contains(output_header->getByPosition(column.first).name); });
+    return {needed_of_input};
+}
+
+void SortingStep::updateLimitByHint(
+    Names limit_by_columns_,
+    UInt64 limit_by_length_,
+    UInt64 limit_by_offset_,
+    UInt64 limit_by_outer_limit_,
+    bool limit_by_always_read_till_end_)
 {
     limit_by_columns = std::move(limit_by_columns_);
-    limit_by_group_length = limit_by_group_length_;
+    limit_by_group_length = limit_by_length_ + limit_by_offset_;
+    limit_by_group_offset = limit_by_offset_;
+    limit_by_outer_limit = limit_by_outer_limit_;
     limit_by_always_read_till_end = limit_by_always_read_till_end_;
 }
 
@@ -281,7 +313,13 @@ void SortingStep::addPerStreamLimitByIfNeeded(QueryPipelineBuilder & pipeline, c
             if (stream_type != QueryPipelineBuilder::StreamType::Main)
                 return nullptr;
             return std::make_shared<LimitBySortedStreamTransform>(
-                header, limit_by_group_length, 0, sort_prefix, limit_by_always_read_till_end);
+                header,
+                limit_by_group_length,
+                0,
+                sort_prefix,
+                limit_by_always_read_till_end,
+                limit_by_outer_limit,
+                limit_by_group_offset);
         });
 }
 
@@ -425,7 +463,28 @@ void SortingStep::mergingSorted(
         /// virtual rows (and the prefetch window below keeps its meaning). Once the merge
         /// releases a source, buffering works for it as usual.
         bool use_virtual_row_per_block = apply_virtual_row_conversions && sort_settings.read_in_order_use_virtual_row_per_block;
-        if (use_buffering && sort_settings.read_in_order_use_buffering && !use_virtual_row_per_block)
+        bool can_buffer = use_buffering && sort_settings.read_in_order_use_buffering && !use_virtual_row_per_block;
+
+        /// The streams are consecutive ranges of one data part, so their concatenation is sorted: no merge is needed.
+        /// The later streams read ahead within the budget while the earlier ones are consumed. With a limit the query
+        /// usually stops before the later streams are reached, so reading them ahead only competes with the first one.
+        /// 0 is the budget under `compatibility` below 26.12, so it must give the merge of those versions.
+        if (can_buffer && sort_settings.read_in_order_max_bytes_to_prefetch && !read_ahead_limit && input_streams_are_consecutive_ranges)
+        {
+            /// The merge lets every stream buffer `max_block_bytes`. A smaller shared budget would read ahead less than the merge.
+            const size_t num_streams = pipeline.getNumStreams();
+            const size_t max_buffered_bytes
+                = std::max<size_t>(sort_settings.read_in_order_max_bytes_to_prefetch, num_streams * sort_settings.max_block_bytes);
+
+            pipeline.addTransform(std::make_shared<PrefetchingConcatProcessor>(pipeline.getSharedHeader(), num_streams, max_buffered_bytes));
+
+            if (apply_virtual_row_conversions)
+                pipeline.addSimpleTransform(RemoveVirtualRowTransform::create);
+
+            return;
+        }
+
+        if (can_buffer)
         {
             const size_t num_streams = pipeline.getNumStreams();
             std::shared_ptr<ReadInOrderReadAheadTracker> read_ahead_tracker;
@@ -517,7 +576,7 @@ void SortingStep::mergeSorting(
                 sort_settings.max_bytes_in_block_before_external_sort / num_streams,
                 sort_settings.max_bytes_in_query_before_external_sort,
                 tmp_data_on_disk,
-                sort_settings.min_free_disk_space, threshold_tracker);
+                sort_settings.min_free_disk_space, sort_settings.max_external_merge_fan_in, threshold_tracker);
         });
 }
 
@@ -763,6 +822,9 @@ void SortingStep::describeActions(FormatSettings & settings) const
         settings.out << '\n';
 
         settings.out << prefix << "Per-stream LIMIT BY length " << limit_by_group_length << '\n';
+
+        if (limit_by_outer_limit)
+            settings.out << prefix << "Per-stream LIMIT BY outer limit " << limit_by_outer_limit << '\n';
     }
 }
 
@@ -790,12 +852,15 @@ void SortingStep::describeActions(JSONBuilder::JSONMap & map) const
 
         map.add("Per-stream LIMIT BY Columns", std::move(columns_array));
         map.add("Per-stream LIMIT BY Length", limit_by_group_length);
+
+        if (limit_by_outer_limit)
+            map.add("Per-stream LIMIT BY Outer Limit", limit_by_outer_limit);
     }
 }
 
-void SortingStep::serializeSettings(QueryPlanSerializationSettings & settings, UInt64 /*version*/) const
+void SortingStep::serializeSettings(QueryPlanSerializationSettings & settings, UInt64 version) const
 {
-    sort_settings.updatePlanSettings(settings);
+    sort_settings.updatePlanSettings(settings, version);
 }
 
 static constexpr UInt64 DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PARTITIONED_SORTING = 6;
@@ -863,10 +928,10 @@ QueryPlanStepPtr SortingStep::deserialize(Deserialization & ctx)
             "all nodes must run the same version", DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PARTITIONED_SORTING);
 
     SortDescription result_description;
-    deserializeSortDescription(result_description, ctx.in, ctx.version, ctx.max_type_complexity);
+    deserializeSortDescription(result_description, ctx.in, ctx.max_type_complexity);
 
     SortDescription partition_by_description;
-    deserializeSortDescription(partition_by_description, ctx.in, ctx.version, ctx.max_type_complexity);
+    deserializeSortDescription(partition_by_description, ctx.in, ctx.max_type_complexity);
 
     UInt8 flags = 0;
     readIntBinary(flags, ctx.in);
@@ -877,7 +942,7 @@ QueryPlanStepPtr SortingStep::deserialize(Deserialization & ctx)
 
     SortDescription prefix_description;
     if (finish_sorting)
-        deserializeSortDescription(prefix_description, ctx.in, ctx.version, ctx.max_type_complexity);
+        deserializeSortDescription(prefix_description, ctx.in, ctx.max_type_complexity);
 
     /// A stream older than version 7 has no limit field (see serialize).
     UInt64 limit = 0;
@@ -926,6 +991,8 @@ QueryPlanStepPtr SortingStep::clone() const
     cloned->threshold_tracker = threshold_tracker;
     cloned->limit_by_columns = limit_by_columns;
     cloned->limit_by_group_length = limit_by_group_length;
+    cloned->limit_by_group_offset = limit_by_group_offset;
+    cloned->limit_by_outer_limit = limit_by_outer_limit;
     cloned->limit_by_always_read_till_end = limit_by_always_read_till_end;
     return cloned;
 }

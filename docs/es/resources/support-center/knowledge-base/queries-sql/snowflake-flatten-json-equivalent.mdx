@@ -1,0 +1,175 @@
+---
+title: '¿Cuál es el equivalente en ClickHouse de la función FLATTEN de Snowflake para JSON?'
+sidebarTitle: 'Equivalente de FLATTEN de Snowflake para JSON'
+slug: /resources/support-center/knowledge-base/queries-sql/snowflake-flatten-json-equivalent
+description: 'Cómo convertir en filas las claves de un objeto JSON o los elementos de un array JSON en ClickHouse, tal como hace LATERAL FLATTEN en Snowflake, mediante ARRAY JOIN y funciones JSON.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Functions', 'Data Formats']
+keywords: ['Snowflake', 'FLATTEN', 'LATERAL FLATTEN', 'JSON', 'ARRAY JOIN', 'arrayJoin', 'JSONExtractKeysAndValuesRaw', 'migration']
+---
+
+En ClickHouse, para expandir un valor JSON en filas se extrae de él un array con una función JSON y, a continuación, se despliega ese array con la cláusula [`ARRAY JOIN`](/es/reference/statements/select/array-join) o con la función [`arrayJoin`](/es/reference/functions/regular-functions/array-join). El equivalente de `FLATTEN(input => PARSE_JSON(payload))` de Snowflake es `arrayJoin(JSONExtractKeysAndValuesRaw(payload))` cuando `payload` es un objeto JSON, y `arrayJoin(JSONExtractArrayRaw(payload))` cuando es un array JSON.
+
+## Aplanar las claves de un objeto {#flatten-the-keys-of-an-object}
+
+Cree una tabla con documentos JSON almacenados en una columna `String`:
+
+```sql
+CREATE TABLE events
+(
+    id UInt32,
+    payload String
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO events VALUES
+    (1, '{"a":1, "b":[77,88], "c": {"d":"X"}}'),
+    (2, '{"a":2, "e":"text"}');
+```
+
+En Snowflake, una consulta como `SELECT t.id, f.key, f.value FROM events t, LATERAL FLATTEN(input => PARSE_JSON(t.payload)) f` devuelve una fila por cada clave top-level. En ClickHouse, [`JSONExtractKeysAndValuesRaw`](/es/reference/functions/regular-functions/json-functions#JSONExtractKeysAndValuesRaw) devuelve las claves y valores de un objeto como un `Array(Tuple(String, String))`, y `ARRAY JOIN` genera una fila por cada elemento de dicho array:
+
+```sql
+SELECT
+    id,
+    kv.1 AS key,
+    kv.2 AS value
+FROM events
+ARRAY JOIN JSONExtractKeysAndValuesRaw(payload) AS kv
+ORDER BY id, key;
+```
+
+```text
+   ┌─id─┬─key─┬─value─────┐
+1. │  1 │ a   │ 1         │
+2. │  1 │ b   │ [77,88]   │
+3. │  1 │ c   │ {"d":"X"} │
+4. │  2 │ a   │ 2         │
+5. │  2 │ e   │ "text"    │
+   └────┴─────┴───────────┘
+```
+
+Los valores son texto JSON sin analizar, por lo que las cadenas conservan sus comillas dobles. Para convertir un valor, páselo a una función como `JSONExtractString` o `JSONExtractInt`, o use `JSONExtractKeysAndValues(payload, 'String')` para obtener todos los valores convertidos a un mismo tipo.
+
+Puede obtenerse el mismo resultado sin la cláusula `ARRAY JOIN`: `SELECT id, arrayJoin(JSONExtractKeysAndValuesRaw(payload)) AS kv FROM events` devuelve cada par de clave y valor como una tupla.
+
+Para aplanar un objeto anidado en lugar del nivel superior (el argumento `PATH` de `FLATTEN`), añada como argumentos adicionales las claves que conducen hasta él, por ejemplo, `JSONExtractKeysAndValuesRaw(payload, 'c')`.
+
+## Aplanar los elementos de un array {#flatten-the-elements-of-an-array}
+
+Para un array JSON, utilice [`JSONExtractArrayRaw`](/es/reference/functions/regular-functions/json-functions#JSONExtractArrayRaw). Realice una unión con `arrayEnumerate` del mismo array para obtener la posición de cada elemento:
+
+```sql
+WITH JSONExtractArrayRaw(payload, 'b') AS arr
+SELECT
+    id,
+    idx,
+    value
+FROM events
+ARRAY JOIN
+    arr AS value,
+    arrayEnumerate(arr) AS idx
+ORDER BY id, idx;
+```
+
+```text
+   ┌─id─┬─idx─┬─value─┐
+1. │  1 │   1 │ 77    │
+2. │  1 │   2 │ 88    │
+   └────┴─────┴───────┘
+```
+
+Aquí, el array es el valor de la clave `b`. Cuando el propio documento es un array, omita la clave: `JSONExtractArrayRaw('[77,88]')` devuelve `['77','88']`.
+
+`arrayEnumerate` numera los elementos a partir de 1, mientras que la columna `INDEX` de `FLATTEN` empieza en 0.
+
+La fila con `id = 2` no tiene la clave `b`, por lo que su array está vacío y `ARRAY JOIN` no devuelve nada para ella. Para conservar este tipo de filas, como hace `OUTER => TRUE` en Snowflake, escriba `LEFT ARRAY JOIN` en lugar de `ARRAY JOIN`. En ese caso, la fila se devuelve una sola vez, con valores predeterminados (aquí, una cadena vacía y `0`) en las columnas desplegadas.
+
+## Aplanar de forma recursiva objetos y matrices anidados {#flatten-nested-objects-and-arrays-recursively}
+
+Las funciones anteriores expanden un solo nivel. Para recorrer todo el documento, como hace `RECURSIVE => TRUE`, utilice [`JSONExtractLeafPathsAndValues`](/es/reference/functions/regular-functions/json-functions#JSONExtractLeafPathsAndValues), disponible a partir de ClickHouse 26.11:
+
+```sql
+SELECT
+    id,
+    leaf.path AS path,
+    leaf.value AS value
+FROM events
+ARRAY JOIN JSONExtractLeafPathsAndValues(payload) AS leaf
+ORDER BY id, path;
+```
+
+```text
+   ┌─id─┬─path─┬─value─┐
+1. │  1 │ a    │ 1     │
+2. │  1 │ b[0] │ 77    │
+3. │  1 │ b[1] │ 88    │
+4. │  1 │ c.d  │ X     │
+5. │  2 │ a    │ 2     │
+6. │  2 │ e    │ text  │
+   └────┴──────┴───────┘
+```
+
+La función devuelve solo hojas escalares (cadenas, números y booleanos), con las cadenas sin escapar. A diferencia de un `FLATTEN` recursivo, no genera filas para los objetos y matrices intermedios, y omite los valores `null`.
+
+## Aplanar una columna del tipo de datos JSON {#flatten-a-column-of-the-json-data-type}
+
+Si los documentos se almacenan en una columna del tipo de datos [`JSON`](/es/reference/data-types/newjson), las rutas ya están analizadas. [`JSONAllPaths`](/es/reference/functions/regular-functions/json-functions#JSONAllPaths) devuelve las rutas de cada fila y [`JSONAllValues`](/es/reference/functions/regular-functions/json-functions#JSONAllValues) (disponible a partir de ClickHouse 26.4) devuelve los valores como cadenas. Ambas matrices están ordenadas por ruta, así que puede desplegarlas conjuntamente:
+
+```sql
+CREATE TABLE events_json
+(
+    id UInt32,
+    payload JSON
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO events_json SELECT id, payload FROM events;
+
+SELECT
+    id,
+    path,
+    value
+FROM events_json
+ARRAY JOIN
+    JSONAllPaths(payload) AS path,
+    JSONAllValues(payload) AS value
+ORDER BY id, path;
+```
+
+```text
+   ┌─id─┬─path─┬─value───┐
+1. │  1 │ a    │ 1       │
+2. │  1 │ b    │ [77,88] │
+3. │  1 │ c.d  │ X       │
+4. │  2 │ a    │ 2       │
+5. │  2 │ e    │ text    │
+   └────┴──────┴─────────┘
+```
+
+Los objetos anidados se aplanan en rutas con notación de punto, y un array de escalares se conserva como un único valor. Para obtener el tipo de datos de cada ruta en lugar de su valor, utilice [`JSONAllPathsWithTypes`](/es/reference/functions/regular-functions/json-functions#JSONAllPathsWithTypes). Si sabe qué rutas necesita, léalas directamente como subcolumnas (`payload.a`, `payload.c.d`) en lugar de aplanar el documento.
+
+## Diferencias con FLATTEN {#differences-from-flatten}
+
+`FLATTEN` es una función de tabla con un conjunto fijo de columnas de salida (`SEQ`, `KEY`, `PATH`, `INDEX`, `VALUE`, `THIS`). ClickHouse no tiene ninguna función que produzca esa misma salida. En su lugar, usted elige la función JSON que devuelve el array que necesita y selecciona las columnas por su cuenta:
+
+| Funcionalidad de `FLATTEN`    | ClickHouse                                                                                |
+| ----------------------------- | ----------------------------------------------------------------------------------------- |
+| `KEY` y `VALUE` de un objeto  | `JSONExtractKeysAndValuesRaw`                                                             |
+| `INDEX` y `VALUE` de un array | `JSONExtractArrayRaw` con `arrayEnumerate`                                                |
+| `PATH => ...`                 | Argumentos adicionales de clave o índice de la función JSON                               |
+| `OUTER => TRUE`               | `LEFT ARRAY JOIN`                                                                         |
+| `RECURSIVE => TRUE`           | `JSONExtractLeafPathsAndValues` (solo hojas)                                              |
+| `SEQ`, `THIS`                 | Las columnas de la fila de origen, que siguen disponibles junto a los valores desplegados |
+
+`FLATTEN` expande tanto objetos como arrays, según lo que reciba. Las funciones de ClickHouse no: `JSONExtractKeysAndValuesRaw` devuelve un array vacío para un array JSON y `JSONExtractArrayRaw` devuelve un array vacío para un objeto JSON, por lo que un documento con la otra forma no produce filas, pero tampoco genera ningún error. Si una columna contiene ambas formas, distíngalas con [`JSONType`](/es/reference/functions/regular-functions/json-functions#JSONType), que devuelve `Object` o `Array`, y despliegue cada forma con su propia función.
+
+## Páginas relacionadas {#related-pages}
+
+* [Referencia de traducción de SQL de Snowflake](/es/get-started/migrate/snowflake/sql-translation-reference)
+* [Cláusula `ARRAY JOIN`](/es/reference/statements/select/array-join)
+* [Funciones JSON](/es/reference/functions/regular-functions/json-functions)
+* [Tipo de datos `JSON`](/es/reference/data-types/newjson)

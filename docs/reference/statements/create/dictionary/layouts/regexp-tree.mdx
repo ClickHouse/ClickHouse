@@ -173,7 +173,7 @@ The schema of dumped file is:
 - `parent_id UInt64`: the id of the parent of a node.
 - `regexp String`: the regular expression string.
 - `keys Array(String)`: the names of user-defined attributes.
-- `values Array(String)`: the values of user-defined attributes.
+- `values Array(String)`: the values of user-defined attributes, in the same order as `keys`. Both arrays must have the same size.
 
 To create the dictionary in ClickHouse Cloud, first create a table `regexp_dictionary_source_table` with below table structure:
 

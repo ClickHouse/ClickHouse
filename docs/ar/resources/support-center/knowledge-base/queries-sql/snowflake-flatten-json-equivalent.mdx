@@ -1,0 +1,175 @@
+---
+title: 'ما المكافئ في ClickHouse لدالة FLATTEN في Snowflake عند التعامل مع JSON؟'
+sidebarTitle: 'مكافئ FLATTEN في Snowflake لبيانات JSON'
+slug: /resources/support-center/knowledge-base/queries-sql/snowflake-flatten-json-equivalent
+description: 'كيفية تحويل مفاتيح كائن JSON أو عناصر مصفوفة JSON إلى صفوف في ClickHouse، على غرار ما تفعله LATERAL FLATTEN في Snowflake، باستخدام ARRAY JOIN ودوال JSON.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Functions', 'Data Formats']
+keywords: ['Snowflake', 'FLATTEN', 'LATERAL FLATTEN', 'JSON', 'ARRAY JOIN', 'arrayJoin', 'JSONExtractKeysAndValuesRaw', 'migration']
+---
+
+في ClickHouse، يمكنك تحويل قيمة JSON إلى صفوف باستخراج مصفوفة منها بإحدى دوال JSON، ثم فرد هذه المصفوفة باستخدام عبارة [`ARRAY JOIN`](/ar/reference/statements/select/array-join) أو الدالة [`arrayJoin`](/ar/reference/functions/regular-functions/array-join). ويقابل `FLATTEN(input => PARSE_JSON(payload))` في Snowflake التعبيرُ `arrayJoin(JSONExtractKeysAndValuesRaw(payload))` عندما تكون `payload` كائن JSON، و`arrayJoin(JSONExtractArrayRaw(payload))` عندما تكون مصفوفة JSON.
+
+## تسطيح مفاتيح كائن {#flatten-the-keys-of-an-object}
+
+أنشئ جدولًا يحتوي على مستندات JSON مخزَّنة في عمود من النوع `String`:
+
+```sql
+CREATE TABLE events
+(
+    id UInt32,
+    payload String
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO events VALUES
+    (1, '{"a":1, "b":[77,88], "c": {"d":"X"}}'),
+    (2, '{"a":2, "e":"text"}');
+```
+
+في Snowflake، يُعيد استعلام مثل `SELECT t.id, f.key, f.value FROM events t, LATERAL FLATTEN(input => PARSE_JSON(t.payload)) f` صفًا واحدًا لكل مفتاح top-level. أما في ClickHouse، فتُعيد الدالة [`JSONExtractKeysAndValuesRaw`](/ar/reference/functions/regular-functions/json-functions#JSONExtractKeysAndValuesRaw) مفاتيح الكائن وقيمه على هيئة `Array(Tuple(String, String))`، ثم يُنتج `ARRAY JOIN` صفًا واحدًا لكل عنصر في هذه المصفوفة:
+
+```sql
+SELECT
+    id,
+    kv.1 AS key,
+    kv.2 AS value
+FROM events
+ARRAY JOIN JSONExtractKeysAndValuesRaw(payload) AS kv
+ORDER BY id, key;
+```
+
+```text
+   ┌─id─┬─key─┬─value─────┐
+1. │  1 │ a   │ 1         │
+2. │  1 │ b   │ [77,88]   │
+3. │  1 │ c   │ {"d":"X"} │
+4. │  2 │ a   │ 2         │
+5. │  2 │ e   │ "text"    │
+   └────┴─────┴───────────┘
+```
+
+القيم عبارة عن نص JSON غير مُحلَّل، لذا تحتفظ السلاسل النصية بعلامات الاقتباس المزدوجة. لتحويل قيمة ما، مرِّرها إلى دالة مثل `JSONExtractString` أو `JSONExtractInt`، أو استخدم `JSONExtractKeysAndValues(payload, 'String')` لتحويل جميع القيم إلى نوع واحد.
+
+يمكن الحصول على النتيجة نفسها دون استخدام عبارة `ARRAY JOIN`، إذ يُعيد الاستعلام `SELECT id, arrayJoin(JSONExtractKeysAndValuesRaw(payload)) AS kv FROM events` كل مفتاح وقيمته في Tuple واحد.
+
+لتسطيح كائن متداخل بدلًا من المستوى الأعلى (أي ما يقابل الوسيطة `PATH` في `FLATTEN`)، أضف المفاتيح المؤدية إليه كوسائط إضافية، على سبيل المثال: `JSONExtractKeysAndValuesRaw(payload, 'c')`.
+
+## تسطيح عناصر مصفوفة {#flatten-the-elements-of-an-array}
+
+بالنسبة إلى مصفوفة JSON، استخدم [`JSONExtractArrayRaw`](/ar/reference/functions/regular-functions/json-functions#JSONExtractArrayRaw)، ثم نفّذ ربطًا مع ناتج `arrayEnumerate` للمصفوفة نفسها للحصول على موضع كل عنصر:
+
+```sql
+WITH JSONExtractArrayRaw(payload, 'b') AS arr
+SELECT
+    id,
+    idx,
+    value
+FROM events
+ARRAY JOIN
+    arr AS value,
+    arrayEnumerate(arr) AS idx
+ORDER BY id, idx;
+```
+
+```text
+   ┌─id─┬─idx─┬─value─┐
+1. │  1 │   1 │ 77    │
+2. │  1 │   2 │ 88    │
+   └────┴─────┴───────┘
+```
+
+هنا تمثّل المصفوفة قيمة المفتاح `b`. وإذا كان المستند نفسه مصفوفة، فاحذف المفتاح: إذ تُعيد `JSONExtractArrayRaw('[77,88]')` القيمة `['77','88']`.
+
+تُرقّم الدالة `arrayEnumerate` العناصر بدءًا من 1، في حين يبدأ العمود `INDEX` في `FLATTEN` من 0.
+
+لا يحتوي الصف ذو `id = 2` على المفتاح `b`، لذا تكون مصفوفته فارغة ولا يُعيد `ARRAY JOIN` أي نتيجة له. وللإبقاء على مثل هذه الصفوف، كما يفعل `OUTER => TRUE` في Snowflake، اكتب `LEFT ARRAY JOIN` بدلًا من `ARRAY JOIN`. وعندئذٍ يُعاد الصف مرة واحدة، مع القيم الافتراضية (سلسلة فارغة و`0` في هذا المثال) في الأعمدة المُفكَّكة.
+
+## تسطيح الكائنات والمصفوفات المتداخلة بشكل تعاودي {#flatten-nested-objects-and-arrays-recursively}
+
+تقتصر الدوال السابقة على توسيع مستوى واحد فقط. ولاجتياز المستند بأكمله، كما يفعل `RECURSIVE => TRUE`، استخدم الدالة [`JSONExtractLeafPathsAndValues`](/ar/reference/functions/regular-functions/json-functions#JSONExtractLeafPathsAndValues)، المتاحة بدءًا من ClickHouse 26.11:
+
+```sql
+SELECT
+    id,
+    leaf.path AS path,
+    leaf.value AS value
+FROM events
+ARRAY JOIN JSONExtractLeafPathsAndValues(payload) AS leaf
+ORDER BY id, path;
+```
+
+```text
+   ┌─id─┬─path─┬─value─┐
+1. │  1 │ a    │ 1     │
+2. │  1 │ b[0] │ 77    │
+3. │  1 │ b[1] │ 88    │
+4. │  1 │ c.d  │ X     │
+5. │  2 │ a    │ 2     │
+6. │  2 │ e    │ text  │
+   └────┴──────┴───────┘
+```
+
+لا تُعيد الدالة إلا العقد الورقية المفردة (السلاسل النصية والأرقام والقيم المنطقية)، مع إلغاء إفلات السلاسل النصية. وبخلاف `FLATTEN` التعاودي، لا تتضمن نتائجها صفوفًا للكائنات والمصفوفات الوسيطة، كما أنها تتخطى قيم `null`.
+
+## تسطيح column من نوع بيانات JSON {#flatten-a-column-of-the-json-data-type}
+
+إذا كانت المستندات مخزَّنة في column من نوع البيانات [`JSON`](/ar/reference/data-types/newjson)، فإن المسارات تكون مُحلَّلة مسبقًا. تُعيد الدالة [`JSONAllPaths`](/ar/reference/functions/regular-functions/json-functions#JSONAllPaths) مسارات كل صف، بينما تُعيد الدالة [`JSONAllValues`](/ar/reference/functions/regular-functions/json-functions#JSONAllValues) (المتاحة بدءًا من ClickHouse 26.4) القيم في صورة سلاسل نصية. وبما أن المصفوفتين كلتيهما مرتبتان حسب المسار، يمكنك تفكيكهما معًا:
+
+```sql
+CREATE TABLE events_json
+(
+    id UInt32,
+    payload JSON
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO events_json SELECT id, payload FROM events;
+
+SELECT
+    id,
+    path,
+    value
+FROM events_json
+ARRAY JOIN
+    JSONAllPaths(payload) AS path,
+    JSONAllValues(payload) AS value
+ORDER BY id, path;
+```
+
+```text
+   ┌─id─┬─path─┬─value───┐
+1. │  1 │ a    │ 1       │
+2. │  1 │ b    │ [77,88] │
+3. │  1 │ c.d  │ X       │
+4. │  2 │ a    │ 2       │
+5. │  2 │ e    │ text    │
+   └────┴──────┴─────────┘
+```
+
+تُسطَّح الكائنات المتداخلة إلى مسارات مفصولة بنقاط، بينما تبقى مصفوفة القيم المفردة قيمةً واحدة. للحصول على نوع البيانات لكل مسار بدلًا من قيمته، استخدم [`JSONAllPathsWithTypes`](/ar/reference/functions/regular-functions/json-functions#JSONAllPathsWithTypes). وإذا كنت تعرف المسارات التي تحتاجها، فاقرأها مباشرةً بوصفها أعمدة فرعية (`payload.a`، `payload.c.d`) بدلًا من تسطيح المستند.
+
+## الاختلافات عن FLATTEN {#differences-from-flatten}
+
+`FLATTEN` دالة جدول ذات مجموعة ثابتة من أعمدة الإخراج (`SEQ`، `KEY`، `PATH`، `INDEX`، `VALUE`، `THIS`). ولا تتوفر في ClickHouse دالة واحدة تُنتج هذا الإخراج نفسه، بل تختار دالة JSON التي تُعيد المصفوفة التي تحتاجها، ثم تحدد الأعمدة بنفسك:
+
+| ميزة `FLATTEN`           | ClickHouse                                              |
+| ------------------------ | ------------------------------------------------------- |
+| `KEY` و`VALUE` لكائن     | `JSONExtractKeysAndValuesRaw`                           |
+| `INDEX` و`VALUE` لمصفوفة | `JSONExtractArrayRaw` مع `arrayEnumerate`               |
+| `PATH => ...`            | وسيطات إضافية للمفتاح أو الفهرس في دالة JSON            |
+| `OUTER => TRUE`          | `LEFT ARRAY JOIN`                                       |
+| `RECURSIVE => TRUE`      | `JSONExtractLeafPathsAndValues` (العقد الورقية فقط)     |
+| `SEQ`، `THIS`            | أعمدة الصف المصدر، وتظل متاحة إلى جانب القيم المُفكَّكة |
+
+تُفكِّك `FLATTEN` الكائن أو المصفوفة أيًّا كان ما تتلقاه، بخلاف دوال ClickHouse: إذ تُعيد `JSONExtractKeysAndValuesRaw` مصفوفة فارغة عند تمرير مصفوفة JSON، وتُعيد `JSONExtractArrayRaw` مصفوفة فارغة عند تمرير كائن JSON، ولذا فإن المستند ذا الشكل الآخر لا يُنتج أي صفوف ولا يُطلق أي خطأ. وإذا كان العمود يحتوي على الشكلين معًا، فميّز بينهما باستخدام [`JSONType`](/ar/reference/functions/regular-functions/json-functions#JSONType) التي تُعيد `Object` أو `Array`، ثم فكِّك كل شكل بالدالة الخاصة به.
+
+## صفحات ذات صلة {#related-pages}
+
+* [مرجع ترجمة SQL من Snowflake](/ar/get-started/migrate/snowflake/sql-translation-reference)
+* [عبارة `ARRAY JOIN`](/ar/reference/statements/select/array-join)
+* [دوال JSON](/ar/reference/functions/regular-functions/json-functions)
+* [نوع البيانات `JSON`](/ar/reference/data-types/newjson)
