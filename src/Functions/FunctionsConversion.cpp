@@ -4332,8 +4332,8 @@ static DataTypePtr withInitiatorTimeZone(const DataTypePtr & source, const DateL
         {
             if (!isDateTimeOrDateTime64(*type) || !getDateTimeTimezone(*type).empty())
                 return type;
-            /// Keep the type name implicit when the shard session already has that time zone.
-            const std::string_view zone = &time_zone == &DateLUT::instance() ? std::string_view{} : getDateLUTTimeZone(time_zone);
+            /// `Dynamic` and `Variant` use the type name to identify values, so the zone must stay implicit.
+            const TimezoneMixin zone(time_zone);
             if (const auto * dt64 = typeid_cast<const DataTypeDateTime64 *>(type.get()))
                 return make_intrusive<DataTypeDateTime64>(dt64->getScale(), zone);
             return make_intrusive<DataTypeDateTime>(zone);
