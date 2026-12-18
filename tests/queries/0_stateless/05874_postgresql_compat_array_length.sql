@@ -10,3 +10,12 @@ SELECT array_length([1, 2], NULL), array_length([1, 2], toNullable(1)), toTypeNa
 SELECT array_length([[1, 2], [3, 4]], 2); -- { serverError NOT_IMPLEMENTED }
 SELECT array_length('a', 1); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 SELECT array_length([1]); -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
+
+-- A `NULL` of the dimension is not looked at: `nullIf` keeps the value 2 under it, which would be refused.
+SELECT number, array_length([[1]], nullIf(number + 1, 2)) FROM numbers(2) ORDER BY number;
+SELECT number, array_length([[1]], if(number = 0, 1, NULL)), array_length(materialize([[1]]), nullIf(materialize(2), 2)) FROM numbers(2) ORDER BY number;
+
+-- The result is `Int32`. An array of empty tuples can have more elements than that, and its length is not wrapped.
+WITH arrayWithConstant(1000000000, tuple()) AS a SELECT array_length(arrayConcat(a, a, arrayWithConstant(147483647, tuple())), 1);
+WITH arrayWithConstant(1000000000, tuple()) AS a SELECT array_length(arrayConcat(a, a, arrayWithConstant(147483648, tuple())), 1); -- { serverError TOO_LARGE_ARRAY_SIZE }
+WITH arrayWithConstant(1000000000, tuple()) AS a SELECT array_length(arrayConcat(a, a, arrayWithConstant(147483648, tuple())), 2);

@@ -11,12 +11,15 @@
 #include <Common/FunctionDocumentation.h>
 #include <Common/assert_cast.h>
 
+#include <limits>
+
 namespace DB
 {
 
 namespace ErrorCodes
 {
     extern const int NOT_IMPLEMENTED;
+    extern const int TOO_LARGE_ARRAY_SIZE;
 }
 
 namespace
@@ -38,6 +41,9 @@ public:
     [[nodiscard]] size_t getNumberOfArguments() const override { return 2; }
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return true; }
+    /// Under a `NULL` of the dimension there can be any value, also a dimension that is refused, so the rows with
+    /// a `NULL` are not executed at all instead of being executed and masked afterwards.
+    [[nodiscard]] bool canBeExecutedOnDefaultArguments() const override { return false; }
 
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
@@ -84,6 +90,14 @@ public:
                     getName(), dimension);
 
             const bool has_length = dimension == 1 && size != 0;
+            /// The result is `integer`, as in PostgreSQL. An array of a type without data, such as `Array(Tuple())`,
+            /// can have more elements than that without being large in memory.
+            if (has_length && size > static_cast<ColumnArray::Offset>(std::numeric_limits<Int32>::max()))
+                throw Exception(
+                    ErrorCodes::TOO_LARGE_ARRAY_SIZE,
+                    "The length {} of the array does not fit into the result type Int32 of function {}",
+                    size, getName());
+
             result_data[i] = has_length ? static_cast<Int32>(size) : 0;
             null_map_data[i] = has_length ? 0 : 1;
         }
