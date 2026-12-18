@@ -69,6 +69,13 @@ check "Keys of a thawed table, long keys" \
     "SELECT count() FROM (SELECT toString($keys) AS a, concat(repeat('x', 128), toString(($keys) + 1)) AS b FROM numbers(126000) GROUP BY a, b)
     SETTINGS optimize_injective_functions_in_group_by = 0" long
 
+# Two narrow integer keys whose new keys arrive in runs of 64 rows can take the direct-index path of
+# `aggregation_direct_index_max_cells`, which does not feed the counter, so a producer with a counter does not take it.
+runs="multiIf(number < 6000, 1000000 + number, number < 106000, 2000000 + number % 2000, 3000000 + intDiv(number - 106000, 64))"
+check "Keys of a thawed table, two narrow integer keys" \
+    "SELECT count(), sum(c) FROM (SELECT toUInt32(intDiv($runs, 1000)) AS a, toUInt16($runs % 1000) AS b, count() AS c FROM numbers(298000) GROUP BY a, b)
+    SETTINGS aggregation_direct_index_max_cells = 65536" direct_index
+
 # A thawed table that keeps getting the keys of the stream takes back the keys that its producer staged.
 # Once it holds all but a sixteenth of the limit of the counted keys, at about 98000 of the 100000 keys,
 # the producer drops the counter, and the exact count of the table takes over. The two `String` keys
