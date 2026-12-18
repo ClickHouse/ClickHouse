@@ -1,13 +1,13 @@
 local, break
-200000
+40
 remote, rows, break
-400000
+80
 remote, rows, throw
-400000
+80
 remote, bytes, break
-400000
+80
 Distributed, rows, break
-400000
+80
 final result, break
 0
 0

@@ -8,12 +8,13 @@ DROP TABLE IF EXISTS src_05523;
 DROP TABLE IF EXISTS dst_05523;
 DROP TABLE IF EXISTS dist_05523;
 
-CREATE TABLE src_05523 (x UInt64) ENGINE = MergeTree ORDER BY x;
-CREATE TABLE dst_05523 (x UInt64) ENGINE = MergeTree ORDER BY x;
+CREATE TABLE src_05523 (x UInt64) ENGINE = Memory;
+CREATE TABLE dst_05523 AS src_05523;
 CREATE TABLE dist_05523 AS src_05523 ENGINE = Distributed(test_cluster_two_shards, currentDatabase(), src_05523);
 
--- More than one block, so that a shard applying the limit stops after its first block.
-INSERT INTO src_05523 SELECT number FROM numbers(200000);
+-- The `Memory` table keeps the two inserts as separate blocks. Each block exceeds both result limits.
+INSERT INTO src_05523 SELECT number FROM numbers(20);
+INSERT INTO src_05523 SELECT number FROM numbers(20, 20);
 
 SET prefer_localhost_replica = 0;
 
@@ -44,7 +45,7 @@ TRUNCATE TABLE dst_05523;
 
 -- The initiator still applies the limits to the final result.
 SELECT 'final result, break';
-SELECT x FROM remote('127.0.0.{1,2}', currentDatabase(), src_05523) ORDER BY x LIMIT 100 SETTINGS max_result_rows = 10, result_overflow_mode = 'break', max_block_size = 5;
+SELECT x FROM remote('127.0.0.{1,2}', currentDatabase(), src_05523) ORDER BY x SETTINGS max_result_rows = 10, result_overflow_mode = 'break', max_block_size = 5;
 SELECT 'final result, throw';
 SELECT x FROM remote('127.0.0.{1,2}', currentDatabase(), src_05523) GROUP BY x SETTINGS max_result_rows = 10, result_overflow_mode = 'throw' FORMAT Null; -- { serverError TOO_MANY_ROWS_OR_BYTES }
 SELECT x FROM remote('127.0.0.{1,2}', currentDatabase(), src_05523) SETTINGS max_result_rows = 10, result_overflow_mode = 'throw' FORMAT Null; -- { serverError TOO_MANY_ROWS_OR_BYTES }
