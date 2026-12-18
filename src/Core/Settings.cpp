@@ -8823,9 +8823,9 @@ Possible values:
     DECLARE(Bool, query_plan_convert_distinct_to_aggregation, true, R"(
 Use aggregation without aggregate functions for an unordered final `DISTINCT` when all nonconstant output columns are distinct keys. This allows deduplication and merging to run in parallel.
 
-Aggregation reads its entire input before returning rows. By default, the optimization requires a downstream operator that already waits for this input to finish, such as a hash `GROUP BY`, a full sort, or the build side of a hash `JOIN`. See [force_distinct_to_aggregation](#force_distinct_to_aggregation).
+Aggregation reads its entire input before returning rows. By default, the optimization requires a downstream operator that already waits for this input to finish, such as a hash `GROUP BY`, a full sort, or the build side of a hash `JOIN`. It also skips keys such as arrays for which `DISTINCT` stores only a 128-bit hash. [force_distinct_to_aggregation](#force_distinct_to_aggregation) relaxes both restrictions.
 
-ClickHouse keeps `DISTINCT` for keys that can contain floating-point values to preserve the sign of zero. It also skips the optimization for keys such as arrays, where `DISTINCT` stores only a 128-bit hash and aggregation would store the entire key.
+As in `GROUP BY`, aggregation treats `-0.0` and `+0.0` as the same key and can return `+0.0` even when all input values are `-0.0`.
 
 The aggregation can spill to disk using `max_bytes_before_external_distinct` and `max_bytes_ratio_before_external_distinct`. The `GROUP BY` spill thresholds do not apply. Fixed-size hash tables, such as those for `UInt8` and `UInt16` keys, stay in memory. External aggregation merges by hash bucket, so `max_external_merge_fan_in` does not limit this merge.
 
@@ -8837,9 +8837,11 @@ The optimization is not applied when the input pipeline is unbounded or carries 
     DECLARE(Bool, force_distinct_to_aggregation, false, R"(
 Allow [query_plan_convert_distinct_to_aggregation](#query_plan_convert_distinct_to_aggregation) even when a downstream operator could consume rows as they arrive. This can delay the first result until the entire input has been read.
 
+This setting also allows aggregation for keys such as arrays, where `DISTINCT` stores only a 128-bit hash. Aggregation stores the entire key and can use much more memory.
+
 The optimization must be enabled. All other restrictions still apply, including the check for unbounded input such as `system.numbers`.
 )", 0, \
-        {"27.1", false, false, "New setting to allow aggregation for a bounded `DISTINCT` without a blocking downstream operator."}) \
+        {"27.1", false, false, "New setting to allow aggregation for a bounded `DISTINCT` without a blocking downstream operator or when `DISTINCT` stores only key hashes."}) \
     DECLARE(Bool, query_plan_use_shuffle_for_order_by_rand, true, R"(
 Toggles a query-plan-level optimization which executes `ORDER BY rand()` and `ORDER BY rand64()` by shuffling the rows
 (the same way as the `SHUFFLE` clause) instead of sorting them, which takes O(n) time instead of O(n * log(n)).

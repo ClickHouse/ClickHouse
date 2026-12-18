@@ -3,7 +3,6 @@
 
 #include <Columns/ColumnConst.h>
 #include <Common/typeid_cast.h>
-#include <DataTypes/hasNullable.h>
 #include <Interpreters/IJoin.h>
 #include <Interpreters/SetVariants.h>
 #include <Interpreters/TableJoin.h>
@@ -136,7 +135,8 @@ static bool hasIdenticalDuplicateColumns(const QueryPlan::Node & input)
 
 bool canAggregateDistinct(const Stack & stack, const DistinctStep & distinct, const QueryPlanOptimizationSettings & settings)
 {
-    if (!consumersAllowAggregation(stack, distinct.getSettings().aggregation_mode))
+    const auto mode = distinct.getSettings().aggregation_mode;
+    if (!consumersAllowAggregation(stack, mode))
         return false;
 
     /// A distributed `EXCEPT DISTINCT` join can become `RIGHT ANTI` when its fragment is optimized.
@@ -169,11 +169,6 @@ bool canAggregateDistinct(const Stack & stack, const DistinctStep & distinct, co
         if (!distinct_columns.empty() && !distinct_keys.contains(column.name))
             return false;
 
-        /// `DISTINCT` returns an input row. Aggregation reconstructs the key after normalizing
-        /// negative zeros, so it can return `+0.0` even when the input contains only `-0.0`.
-        if (hasTypeThatCanContainFloat(column.type))
-            return false;
-
         key_columns.push_back(column.column.get());
     }
 
@@ -184,7 +179,8 @@ bool canAggregateDistinct(const Stack & stack, const DistinctStep & distinct, co
     /// For keys such as arrays, `DISTINCT` stores only a 128-bit hash. Aggregation would
     /// have to keep the entire key for each group to reconstruct the output.
     Sizes key_sizes;
-    return SetVariants::chooseMethod(key_columns, key_sizes) != SetVariants::Type::hashed;
+    return mode == DistinctStep::Settings::AggregationMode::Forced
+        || SetVariants::chooseMethod(key_columns, key_sizes) != SetVariants::Type::hashed;
 }
 
 static QueryPlanStepPtr makeDistinctAggregationStep(
