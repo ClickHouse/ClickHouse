@@ -4,6 +4,11 @@
 
 DROP TABLE IF EXISTS t_fpc_level;
 
+-- The boundaries just outside the valid range 1..28 are rejected.
+CREATE TABLE t_fpc_level (x Float64 CODEC(FPC(0))) ENGINE = MergeTree ORDER BY tuple(); -- { serverError ILLEGAL_CODEC_PARAMETER }
+CREATE TABLE t_fpc_level (x Float64 CODEC(FPC(29))) ENGINE = MergeTree ORDER BY tuple(); -- { serverError ILLEGAL_CODEC_PARAMETER }
+CREATE TABLE t_fpc_level (x Float64 CODEC(FPC(18446744073709551615))) ENGINE = MergeTree ORDER BY tuple(); -- { serverError ILLEGAL_CODEC_PARAMETER }
+
 -- Levels whose low byte is in 1..28 were wrapped modulo 256 and accepted before the fix.
 CREATE TABLE t_fpc_level (x Float64 CODEC(FPC(257))) ENGINE = MergeTree ORDER BY tuple(); -- { serverError ILLEGAL_CODEC_PARAMETER }
 CREATE TABLE t_fpc_level (x Float64 CODEC(FPC(284))) ENGINE = MergeTree ORDER BY tuple(); -- { serverError ILLEGAL_CODEC_PARAMETER }
