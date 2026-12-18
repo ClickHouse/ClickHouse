@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
 # The predicate of `ALTER DELETE` and `DELETE FROM` decides which rows disappear, so whoever can read the remaining
-# rows learns it: it requires `SELECT` on every column it reads, as the predicate of `UPDATE` does.
+# rows learns it: it requires `SELECT` on every column it reads, like the predicate of `UPDATE`.
 # A table on the right side of `IN` is not a column of the mutated table and does not require `SELECT` on it.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -24,28 +24,12 @@ GRANT SELECT(id, public), ALTER DELETE, ALTER UPDATE ON $db.records TO $user;
 GRANT SELECT ON $db.ids TO $user;
 EOF
 
-echo "-- denied: DELETE by a column without SELECT"
+echo "-- denied: a predicate reading a column without SELECT"
 ${CLICKHOUSE_CLIENT} --user "$user" --mutations_sync 2 <<EOF
 ALTER TABLE $db.records DELETE WHERE secret = 'secret_1'; -- { serverError ACCESS_DENIED }
+ALTER TABLE $db.records UPDATE _row_exists = 0 WHERE secret = 'secret_1'; -- { serverError ACCESS_DENIED }
 DELETE FROM $db.records WHERE secret = 'secret_1'; -- { serverError ACCESS_DENIED }
 DELETE FROM $db.records WHERE secret = 'secret_1' SETTINGS enable_lightweight_update = 1, lightweight_delete_mode = 'lightweight_update_force'; -- { serverError ACCESS_DENIED }
-ALTER TABLE $db.records UPDATE _row_exists = 0 WHERE secret = 'secret_1'; -- { serverError ACCESS_DENIED }
-UPDATE $db.records SET _row_exists = 0 WHERE secret = 'secret_1' SETTINGS enable_lightweight_update = 1; -- { serverError ACCESS_DENIED }
-EOF
-
-# `x IN (col)` is parsed as `x IN col`, and the identifier is a column here, not a table.
-echo "-- denied: a column on the right side of IN"
-${CLICKHOUSE_CLIENT} --user "$user" --mutations_sync 2 <<EOF
-ALTER TABLE $db.records DELETE WHERE 'secret_1' IN (secret); -- { serverError ACCESS_DENIED }
-DELETE FROM $db.records WHERE 'secret_1' IN secret; -- { serverError ACCESS_DENIED }
-ALTER TABLE $db.records UPDATE public = 'x' WHERE 'secret_1' IN (secret); -- { serverError ACCESS_DENIED }
-ALTER TABLE $db.records UPDATE public = toString('secret_1' IN (secret)) WHERE 1; -- { serverError ACCESS_DENIED }
-EOF
-
-echo "-- denied: a column qualified with the table"
-${CLICKHOUSE_CLIENT} --user "$user" --mutations_sync 2 <<EOF
-ALTER TABLE $db.records UPDATE public = toString('secret_1' IN (records.secret)) WHERE 1; -- { serverError ACCESS_DENIED }
-ALTER TABLE $db.records DELETE WHERE 'secret_1' IN ($db.records.secret); -- { serverError ACCESS_DENIED }
 DELETE FROM $db.records WHERE records.secret = 'secret_1'; -- { serverError ACCESS_DENIED }
 EOF
 

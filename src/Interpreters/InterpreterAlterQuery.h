@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Interpreters/IInterpreter.h>
-#include <Core/Names.h>
 #include <Parsers/IAST_fwd.h>
 #include <Storages/IStorage_fwd.h>
 
@@ -48,20 +47,10 @@ public:
     /// Returns unknown when the target storage is not available on the submitting host.
     static RowExistsColumnKind getRowExistsColumnKind(const StoragePtr & storage, const ContextPtr & context_);
 
-    /// Requires `SELECT` on the columns that `expressions` read. `storage` is null if this host doesn't have the table.
-    /// Columns in `columns_added_by_statement` are skipped.
-    static void addRequiredSelectAccessForExpressions(
-        AccessRightsElements & required_access,
-        const ASTs & expressions,
-        const String & database,
-        const String & table,
-        const StoragePtr & storage,
-        const ContextPtr & context_,
-        const NameSet & columns_added_by_statement = {});
-
-    /// The parts of an `UPDATE` that read table data: the assigned values and the `WHERE` condition.
-    static ASTs getUpdateExpressionsReadingTable(
-        const IAST & assignments, IAST * predicate, RowExistsColumnKind row_exists_column_kind);
+    /// The parts of an `UPDATE` that are evaluated over the table: the assigned values, except the
+    /// `_row_exists = 0` delete marker, and the `WHERE` condition.
+    static ASTs getExpressionsEvaluatedByUpdate(
+        const ASTs & assignments, const ASTPtr & predicate, RowExistsColumnKind row_exists_column_kind);
 
     void extendQueryLogElemImpl(QueryLogElement & elem, const ASTPtr & ast, ContextPtr context) const override;
 
@@ -81,14 +70,10 @@ private:
     /// body of a `DEFINER` or `NONE` view takes the same authority as declaring that security in the first place.
     void addRequiredAccessForModifyQuerySQLSecurity(AccessRightsElements & required_access, const StoragePtr & storage) const;
 
-    /// Requires `SELECT` on the columns that `command` reads, e.g. `ADD COLUMN c ALIAS secret`,
-    /// `UPDATE public = secret`, `DELETE WHERE secret = 'x'` or `MODIFY TTL ... SET public = any(secret)`.
-    void addRequiredSelectAccessForCommandExpressions(
-        AccessRightsElements & required_access,
-        const ASTAlterCommand & command,
-        const StoragePtr & storage,
-        RowExistsColumnKind row_exists_column_kind,
-        NameSet & columns_added_by_statement) const;
+    /// The expressions that `command` evaluates over the table: the `DEFAULT` / `ALIAS` / `MATERIALIZED` / `TTL`
+    /// expressions of a column, the assigned values and the condition of `UPDATE`, the condition of `DELETE`,
+    /// and the parts of `MODIFY TTL`. They need `SELECT` on the columns they read.
+    static ASTs getExpressionsEvaluatedByCommand(const ASTAlterCommand & command, RowExistsColumnKind row_exists_column_kind);
 
     BlockIO executeToTable(const ASTAlterQuery & alter);
 

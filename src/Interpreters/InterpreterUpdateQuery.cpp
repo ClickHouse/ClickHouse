@@ -25,6 +25,7 @@
 #include <Core/Settings.h>
 #include <Core/ServerSettings.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
+#include <Interpreters/getColumnsReadByExpressionsOverTable.h>
 
 
 namespace DB
@@ -144,13 +145,13 @@ BlockIO InterpreterUpdateQuery::execute()
         required_access.emplace_back(AccessType::ALTER_UPDATE, update_query.getDatabase(), update_query.getTable());
 
     /// Don't let `UPDATE t SET public = secret` copy a column the user can't read into one they can.
-    InterpreterAlterQuery::addRequiredSelectAccessForExpressions(
-        required_access,
-        InterpreterAlterQuery::getUpdateExpressionsReadingTable(*update_query.assignments, update_query.predicate.get(), row_exists_column_kind),
-        update_query.getDatabase(),
-        update_query.getTable(),
-        table_for_access,
+    const Names columns_read = getColumnsReadByExpressionsOverTable(
+        InterpreterAlterQuery::getExpressionsEvaluatedByUpdate(update_query.assignments->children, update_query.predicate, row_exists_column_kind),
+        StorageID(update_query.getDatabase(), update_query.getTable()),
+        table_for_access ? table_for_access->getInMemoryMetadataPtr(getContext(), /*bypass_metadata_cache=*/ false) : StorageMetadataHandle{},
         getContext());
+    if (!columns_read.empty())
+        required_access.emplace_back(AccessType::SELECT, update_query.getDatabase(), update_query.getTable(), columns_read);
 
     if (!update_query.cluster.empty())
     {

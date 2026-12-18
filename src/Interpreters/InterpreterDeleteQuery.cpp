@@ -5,7 +5,6 @@
 #include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
 
 #include <Access/ContextAccess.h>
-#include <Access/Common/AccessRightsElement.h>
 #include <Core/Settings.h>
 #include <Core/ServerSettings.h>
 #include <Databases/DatabaseReplicated.h>
@@ -18,6 +17,7 @@
 #include <Interpreters/InterpreterUpdateQuery.h>
 #include <Interpreters/MutationsInterpreter.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
+#include <Interpreters/getColumnsReadByExpressionsOverTable.h>
 #include <Parsers/parseQuery.h>
 #include <Parsers/ParserAlterQuery.h>
 #include <Parsers/ParserUpdateQuery.h>
@@ -102,12 +102,10 @@ BlockIO InterpreterDeleteQuery::execute()
     StoragePtr table = DatabaseCatalog::instance().getTable(table_id, getContext());
 
     /// Deleting by a column reveals its values, so it needs `SELECT` on it. Checked here so that every path below is covered.
-    {
-        AccessRightsElements required_access;
-        InterpreterAlterQuery::addRequiredSelectAccessForExpressions(
-            required_access, {delete_query.predicate}, table_id.database_name, table_id.table_name, table, getContext());
-        getContext()->checkAccess(required_access);
-    }
+    const Names columns_read = getColumnsReadByExpressionsOverTable(
+        {delete_query.predicate}, table_id, table->getInMemoryMetadataPtr(getContext(), /*bypass_metadata_cache=*/ false), getContext());
+    if (!columns_read.empty())
+        getContext()->checkAccess(AccessType::SELECT, table_id, columns_read);
 
     checkStorageSupportsTransactionsIfNeeded(table, getContext());
     if (table->isStaticStorage())
