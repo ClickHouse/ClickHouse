@@ -520,16 +520,24 @@ public:
             setEnds(records);
         }
 
-        /// Makes room for `max_records` records after those appended so far.
+        /// Makes room for `max_records` records after those appended so far. The arrays are sized to the room, so
+        /// that the appends write within their sizes (ASan reports writes past the size of a `PODArray`), and
+        /// `commit` shrinks them to the records appended.
         void ALWAYS_INLINE reserve(size_t max_records)
         {
             commit();
             const size_t records = batch.source_rows.size();
-            batch.source_rows.reserve(records + max_records);
-            batch.hashes.reserve(records + max_records);
-            batch.keys.reserve((records + max_records) * sizeof(RecordKey));
+            const size_t room = records + max_records;
+            batch.source_rows.reserve(room);
+            batch.hashes.reserve(room);
+            batch.keys.reserve(room * sizeof(RecordKey));
             if constexpr (with_multiplicities)
-                batch.multiplicities.reserve(records + max_records);
+                batch.multiplicities.reserve(room);
+            batch.source_rows.resize_assume_reserved(room);
+            batch.hashes.resize_assume_reserved(room);
+            batch.keys.resize_assume_reserved(room * sizeof(RecordKey));
+            if constexpr (with_multiplicities)
+                batch.multiplicities.resize_assume_reserved(room);
             setEnds(records);
         }
 

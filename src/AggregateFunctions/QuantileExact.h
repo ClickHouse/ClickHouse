@@ -155,6 +155,8 @@ private:
             reserveForMore(kept);
         }
 
+        /// Every row is written at the next free slot before the check, so the array is sized to cover them all.
+        array.resize_assume_reserved(std::min(array.capacity(), size + count));
         Value * __restrict out = array.data();
         for (size_t i = 0; i < count; ++i)
         {
