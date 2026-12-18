@@ -1,0 +1,26 @@
+-- spilled join is equal to the in-memory hash join
+INNER	1
+LEFT	1
+LEFT ANY	1
+INNER ANY	1
+-- spilled join is equal to the in-memory hash join, max_joined_block_size_rows = 50
+INNER	1
+LEFT	1
+LEFT ANY	1
+INNER ANY	1
+-- spilled join is equal to the in-memory hash join, join_use_nulls = 1
+INNER	1
+LEFT	1
+LEFT ANY	1
+INNER ANY	1
+-- the condition reads a right column that is also in the result, and a key column
+1
+-- the stream keeps the left order
+1
+-- LIMIT over the spilled join reads only a prefix of the left table
+1	0
+2	3
+2	3
+-- the joins did spill through MergeJoin, and the read with LIMIT was short
+2	0	0
+OK

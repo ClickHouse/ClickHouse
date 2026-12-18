@@ -11,6 +11,7 @@
 #include <Common/CacheBase.h>
 #include <Common/PODArray.h>
 #include <Common/SharedMutex.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -77,6 +78,32 @@ public:
         /// that stay block-referenced (past the budget) are emitted through the block cache at
         /// exactly the same output positions.
         Columns gathered_right_columns;
+
+        /// The fields below are used only with a mixed JOIN ON condition. Then the ranges are
+        /// only candidates (the rows are equal by the keys), and `emitInOrderWithMixedCondition`
+        /// evaluates the condition on them. For this, `gathered_right_columns` also holds the
+        /// right columns that the condition reads, after the `right_columns_to_add` columns.
+
+        /// INNER ANY: the claim-once flag (in `inner_any_used_flags`) of the key of each group.
+        struct KeyClaim
+        {
+            UInt32 right_block;
+            size_t right_row;
+        };
+        VectorWithMemoryTracking<KeyClaim> group_claims;
+
+        /// The position of each range in the sorted right blocks, which a gathered range does
+        /// not keep. Filled only when the used right rows are collected (`used_rows_bitmap`).
+        struct RangeOrigin
+        {
+            size_t right_block;
+            size_t right_start;
+            size_t right_block_rows;
+        };
+        VectorWithMemoryTracking<RangeOrigin> range_origins;
+
+        /// Continuation: whether the row `next_row` already has a pair that passes the condition.
+        bool row_matched = false;
 
         /// Continuation position: the next output row is the original left row `next_row` paired
         /// with `ranges[next_range]` at `range_offset`.
@@ -229,8 +256,14 @@ private:
         String name;
         DataTypePtr type;
         bool from_right;
+        /// For a right column: its position in `mixed_condition_right_columns`.
+        size_t right_position = 0;
     };
     std::vector<MixedConditionColumn> mixed_condition_columns;
+
+    /// The right columns that `mixed_join_expression` reads, with the types of the stored right
+    /// blocks. The order-preserving probe gathers them together with `right_columns_to_add`.
+    Block mixed_condition_right_columns;
 
     Blocks min_max_right_blocks;
     std::shared_ptr<SortedBlocksBuffer> left_blocks_buffer;
@@ -329,6 +362,7 @@ private:
     void joinBlockInOrder(Block & block, std::optional<NotProcessed> & not_processed);
     std::shared_ptr<OrderedProbeState> matchInOrder(const Block & block);
     void emitInOrder(Block & block, const std::shared_ptr<OrderedProbeState> & state, std::optional<NotProcessed> & not_processed);
+    void emitInOrderWithMixedCondition(Block & block, const std::shared_ptr<OrderedProbeState> & state, std::optional<NotProcessed> & not_processed);
 
     template <bool is_all> /// ALL or ANY
     bool leftJoin(MergeJoinCursor & left_cursor, const Block & left_block, RightBlockInfo & right_block_info,
@@ -350,6 +384,10 @@ private:
     /// left_length * right_length rows in [right][left] order: NULL results become 0.
     ColumnPtr evaluateMixedJoinExpression(const Block & left_block, size_t left_start, size_t left_length,
                                           const Block & right_block, size_t right_start, size_t right_length) const;
+
+    /// Executes the condition on its input columns, which hold `result_rows` candidate pairs.
+    /// Returns a full UInt8 column: NULL results become 0.
+    ColumnPtr executeMixedJoinExpression(ColumnsWithTypeAndName && inputs, size_t result_rows) const;
 
     /// ALL-strictness analog of joinEquals: emits only candidate pairs that pass the condition.
     /// Marks used right rows per row and sets bits of joined left rows in `left_row_matched`

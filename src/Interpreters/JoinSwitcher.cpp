@@ -62,10 +62,9 @@ void JoinSwitcher::onBuildPhaseFinish()
 bool JoinSwitcher::canPreserveLeftBlockOrder() const
 {
     /// The in-memory join has to keep the order on its own, and the order-preserving `MergeJoin` probe covers these joins.
-    /// That probe does not evaluate a mixed JOIN ON condition.
     const auto strictness = table_join->strictness();
     return join->preservesLeftBlockOrder() && !join->hasDelayedBlocks() && isInnerOrLeft(table_join->kind())
-        && (strictness == JoinStrictness::All || strictness == JoinStrictness::Any) && !table_join->getMixedJoinExpression();
+        && (strictness == JoinStrictness::All || strictness == JoinStrictness::Any);
 }
 
 void JoinSwitcher::keepLeftPipelineInOrder()

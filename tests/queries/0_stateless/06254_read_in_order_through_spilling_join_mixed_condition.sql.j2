@@ -1,0 +1,130 @@
+-- Tags: no-parallel-replicas
+-- Assertions on reading do not hold with parallel replicas.
+
+-- Read-in-order through a spilling hash join with a mixed (cross-side non-equi) JOIN ON
+-- condition. When the query plan needs the row order of the left stream, `SpillingHashJoin`
+-- spills through the order-preserving probe of `MergeJoin`. That probe matches the rows by the
+-- equality keys and then evaluates the mixed condition on the candidate pairs. Every result is
+-- compared with the result of the in-memory hash join.
+
+SET force_primary_key_reverse_order = 0;
+SET enable_analyzer = 1;
+SET enable_parallel_replicas = 0;
+SET optimize_read_in_order = 1, query_plan_read_in_order_through_join = 1;
+SET read_in_order_use_virtual_row = 1;
+SET query_plan_join_swap_table = 0;
+SET min_joined_block_size_rows = 0, min_joined_block_size_bytes = 0;
+-- The checksum aggregation does not depend on the order, so the redundant-sorting removal would
+-- drop the inner ORDER BY, and with it the requirement of the left order.
+SET query_plan_remove_redundant_sorting = 0;
+
+-- Force the switch to the external join during the build phase.
+SET max_bytes_before_external_join = 250000, max_bytes_ratio_before_external_join = 0;
+
+DROP TABLE IF EXISTS events;
+DROP TABLE IF EXISTS payloads;
+
+-- `id` swaps every adjacent pair of numbers, so the probe blocks are not sorted by the join key.
+CREATE TABLE events (t UInt32, id UInt32, v UInt8) ENGINE = MergeTree ORDER BY t
+    SETTINGS index_granularity = 2048;
+INSERT INTO events SELECT number, bitXor(number, 1), number % 5 FROM numbers(100000);
+
+-- Every id of [0, 25000) two times, with different `w`: for a left row the condition `v > w`
+-- passes for both right rows, for one of them, or for none. Left ids of [25000, 100000) have
+-- no right row.
+CREATE TABLE payloads (id UInt32, w UInt8, payload String) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO payloads SELECT number % 25000, number % 3, concat('p', toString(number)) FROM numbers(50000);
+
+CREATE TEMPORARY TABLE start_ts AS ( SELECT now() AS ts );
+
+{# The left keys are unique, so the left columns of the ANY results are deterministic. The right
+   row that ANY takes is not: the checksums of ANY use only `payload != ''`. -#}
+{% set cases = [
+    ('INNER', 't, id, payload'),
+    ('LEFT', 't, id, payload'),
+    ('LEFT ANY', "t, id, payload != ''"),
+    ('INNER ANY', 't, id'),
+] -%}
+
+{# Small chunks: the candidate pairs of one left row are divided between batches and chunks. -#}
+{% for extra_settings in ['', ', max_joined_block_size_rows = 50', ', join_use_nulls = 1'] -%}
+SELECT '-- spilled join is equal to the in-memory hash join{{ extra_settings }}';
+{% for join_type, digest in cases -%}
+SELECT '{{ join_type }}',
+    (SELECT (count() > 0, sum(cityHash64({{ digest }}))) FROM (
+        SELECT events.t AS t, events.id AS id, ifNull(payloads.payload, '') AS payload FROM events
+        {{ join_type }} JOIN payloads ON events.id = payloads.id AND events.v > payloads.w
+        ORDER BY events.t
+        SETTINGS join_algorithm = 'hash'{{ extra_settings }}
+    ))
+    =
+    (SELECT (1, sum(cityHash64({{ digest }}))) FROM (
+        SELECT events.t AS t, events.id AS id, ifNull(payloads.payload, '') AS payload FROM events
+        {{ join_type }} JOIN payloads ON events.id = payloads.id AND events.v > payloads.w
+        ORDER BY events.t
+        SETTINGS join_algorithm = 'hash', max_bytes_before_external_join = 0{{ extra_settings }}
+    ));
+{% endfor -%}
+{% endfor -%}
+
+SELECT '-- the condition reads a right column that is also in the result, and a key column';
+SELECT
+    (SELECT (count() > 0, sum(cityHash64(t, id, w))) FROM (
+        SELECT events.t AS t, events.id AS id, payloads.w AS w FROM events
+        LEFT JOIN payloads ON events.id = payloads.id AND events.v + payloads.id % 2 > payloads.w
+        ORDER BY events.t
+        SETTINGS join_algorithm = 'hash'
+    ))
+    =
+    (SELECT (1, sum(cityHash64(t, id, w))) FROM (
+        SELECT events.t AS t, events.id AS id, payloads.w AS w FROM events
+        LEFT JOIN payloads ON events.id = payloads.id AND events.v + payloads.id % 2 > payloads.w
+        ORDER BY events.t
+        SETTINGS join_algorithm = 'hash', max_bytes_before_external_join = 0
+    ));
+
+SELECT '-- the stream keeps the left order';
+SELECT arraySort(g) = g FROM (
+    SELECT groupArray(materialize(t)) AS g FROM (
+        SELECT events.t AS t FROM events
+        INNER JOIN payloads ON events.id = payloads.id AND events.v > payloads.w
+        ORDER BY events.t
+        SETTINGS join_algorithm = 'hash', max_threads = 1
+    )
+) SETTINGS log_comment = '06254_spilled';
+
+SELECT '-- LIMIT over the spilled join reads only a prefix of the left table';
+SELECT events.t, events.id FROM events
+INNER JOIN payloads ON events.id = payloads.id AND events.v > payloads.w
+ORDER BY events.t LIMIT 3
+SETTINGS join_algorithm = 'hash', log_comment = '06254_spilled_limit', max_block_size = DEFAULT;
+
+SELECT '-- the joins did spill through MergeJoin, and the read with LIMIT was short';
+
+SYSTEM FLUSH LOGS system.query_log;
+
+SELECT
+    count(),
+    countIf(ProfileEvents['JoinSpillingHashJoinSwitchedToMergeJoin'] = 0),
+    countIf(ProfileEvents['JoinSpillingHashJoinSwitchedToGraceJoin'] > 0)
+FROM system.query_log
+WHERE type = 'QueryFinish'
+    AND log_comment IN ('06254_spilled', '06254_spilled_limit')
+    AND current_database = currentDatabase()
+    AND event_time >= (SELECT ts FROM start_ts)
+    AND event_time >= yesterday()
+    AND query_kind = 'Select';
+
+-- The right table (50000 rows) is always read fully for the build. A full left scan would make
+-- the total 150000 rows.
+SELECT if(read_rows < 100_000, 'OK', format('Fail: {} rows read, query_id="{}"', read_rows, query_id))
+FROM system.query_log
+WHERE type = 'QueryFinish'
+    AND log_comment = '06254_spilled_limit'
+    AND current_database = currentDatabase()
+    AND event_time >= (SELECT ts FROM start_ts)
+    AND event_time >= yesterday()
+    AND query_kind = 'Select';
+
+DROP TABLE events;
+DROP TABLE payloads;

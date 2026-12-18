@@ -559,8 +559,7 @@ bool SpillingHashJoin::canPreserveLeftBlockOrder() const
 
     /// The spill fallback must be able to run as an order-preserving MergeJoin. `any_take_last_row`
     /// has no MergeJoin counterpart: it picks the first match in the right sort order instead.
-    /// The order-preserving probe of MergeJoin does not evaluate a mixed JOIN ON condition.
-    bool merge_join_fallback_is_possible = MergeJoin::isSupported(table_join) && !table_join->getMixedJoinExpression()
+    bool merge_join_fallback_is_possible = MergeJoin::isSupported(table_join)
         && (table_join->strictness() == JoinStrictness::Any || table_join->strictness() == JoinStrictness::All)
         && isInnerOrLeft(table_join->kind()) && !(any_take_last_row && table_join->strictness() == JoinStrictness::Any)
         && keys_preserve_hash_equality();

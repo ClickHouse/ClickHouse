@@ -24,6 +24,7 @@
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/Stopwatch.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/assert_cast.h>
 #include <Common/logger_useful.h>
 
@@ -539,10 +540,11 @@ void copyRightRange(const Columns & columns_to_add, MutableColumns & columns, si
 }
 
 /// Contiguous flavor of `copyRightRange`: appends the right rows [start, start + rows_to_add)
-/// as they are instead of repeating one row.
+/// as they are instead of repeating one row. `columns_to_add` can hold more columns than
+/// `columns` (the columns that only a mixed JOIN ON condition reads): they are not copied.
 void copyRightRangeContiguous(const Columns & columns_to_add, MutableColumns & columns, size_t start, size_t rows_to_add)
 {
-    for (size_t i = 0; i < columns_to_add.size(); ++i)
+    for (size_t i = 0; i < columns.size(); ++i)
     {
         const auto & src_column = columns_to_add[i];
         auto & dst_column = columns[i];
@@ -988,9 +990,8 @@ bool MergeJoin::alwaysReturnsEmptySet() const
 bool MergeJoin::canPreserveLeftBlockOrder() const
 {
     /// The order-preserving probe covers what the read-in-order-through-join optimization can
-    /// ask for: INNER and LEFT joins with ALL and ANY strictness. It matches rows on the equality
-    /// keys only, so it cannot run a join with a mixed JOIN ON condition.
-    return (is_all_join || is_any_join) && (is_inner || is_left) && !mixed_join_expression;
+    /// ask for: INNER and LEFT joins with ALL and ANY strictness.
+    return (is_all_join || is_any_join) && (is_inner || is_left);
 }
 
 void MergeJoin::keepLeftPipelineInOrder()
@@ -1123,7 +1124,12 @@ void MergeJoin::joinBlockInOrder(Block & block, std::optional<NotProcessed> & no
     }
 
     if (state)
-        emitInOrder(block, state, not_processed);
+    {
+        if (mixed_join_expression)
+            emitInOrderWithMixedCondition(block, state, not_processed);
+        else
+            emitInOrder(block, state, not_processed);
+    }
 
     if (needConditionJoinColumn())
         block.erase(deriveTempName(mask_column_name_left, JoinTableSide::Left));
@@ -1170,8 +1176,16 @@ std::shared_ptr<MergeJoin::OrderedProbeState> MergeJoin::matchInOrder(const Bloc
         size_t right_block;
         size_t right_start;
         size_t right_length;
+        /// The position in the sorted right blocks: the gathering changes the fields above.
+        size_t origin_block = 0;
+        size_t origin_start = 0;
+        size_t right_block_rows = 0;
     };
     std::vector<MatchRun> runs;
+
+    /// With a mixed JOIN ON condition the runs are only candidates: the condition is evaluated
+    /// by `emitInOrderWithMixedCondition`, on all the right rows of the key.
+    const bool is_mixed = mixed_join_expression != nullptr;
 
     MergeJoinCursor left_cursor(sorted_keys, left_merge_description);
     size_t dummy_skip = 0;
@@ -1190,7 +1204,11 @@ std::shared_ptr<MergeJoin::OrderedProbeState> MergeJoin::matchInOrder(const Bloc
     size_t gathered_rows = 0;
     size_t gathered_bytes = 0;
     if (gather_matched_rows)
+    {
         gathered_columns = makeMutableColumns(right_columns_to_add);
+        for (auto & column : makeMutableColumns(mixed_condition_right_columns))
+            gathered_columns.push_back(std::move(column));
+    }
 
     /// The matched-left-rows statistic of INNER ANY counts every left row whose key has a match,
     /// like the other probes do - the runs cannot provide it, they keep only the claimed keys.
@@ -1219,10 +1237,13 @@ std::shared_ptr<MergeJoin::OrderedProbeState> MergeJoin::matchInOrder(const Bloc
             if (range.empty())
                 break;
 
-            if (is_all_join)
+            if (is_all_join || is_mixed)
             {
-                right_block_info.setUsed(range.right_start, range.right_length);
-                runs.push_back({range.left_start, range.left_length, i, range.right_start, range.right_length});
+                /// With a mixed condition a right row is used only if a pair with it passes.
+                if (!is_mixed)
+                    right_block_info.setUsed(range.right_start, range.right_length);
+                runs.push_back({range.left_start, range.left_length, i, range.right_start, range.right_length,
+                    i, range.right_start, right_block_info.block->rows()});
                 right_cursor.nextN(range.right_length);
                 /// Do not run over the last left keys: the same key may continue in the next
                 /// right block (possible duplicates across right block boundaries).
@@ -1254,6 +1275,8 @@ std::shared_ptr<MergeJoin::OrderedProbeState> MergeJoin::matchInOrder(const Bloc
         if (gather_matched_rows && !gather_budget_exhausted && runs.size() > block_runs_begin)
         {
             auto source_columns = extractColumnsByNames(*right_block_info.block, right_columns_to_add);
+            for (auto & column : extractColumnsByNames(*right_block_info.block, mixed_condition_right_columns))
+                source_columns.push_back(std::move(column));
             for (size_t run_index = block_runs_begin; run_index < runs.size(); ++run_index)
             {
                 auto & run = runs[run_index];
@@ -1314,11 +1337,21 @@ std::shared_ptr<MergeJoin::OrderedProbeState> MergeJoin::matchInOrder(const Bloc
             for (size_t pos = run.left_start; pos < run.left_start + run.left_length; ++pos)
                 state->row_groups[original_row(pos)] = group;
             matched += run.left_length;
+
+            /// The first run of a group starts at the globally first right row of the key.
+            if (is_mixed && inner_any_used_flags)
+                state->group_claims.push_back({static_cast<UInt32>(run.origin_block), run.origin_start});
         }
         state->ranges.push_back({run.right_block, run.right_start, run.right_length});
+        if (is_mixed && used_rows_bitmap)
+            state->range_origins.push_back({run.origin_block, run.origin_start, run.right_block_rows});
     }
     state->group_offsets.push_back(state->ranges.size());
-    matched_left_rows.fetch_add(inner_any_used_flags ? any_inner_matched : matched, std::memory_order_relaxed);
+
+    /// With a mixed condition a left row is matched only if a pair with it passes the condition:
+    /// `emitInOrderWithMixedCondition` counts these rows.
+    if (!is_mixed)
+        matched_left_rows.fetch_add(inner_any_used_flags ? any_inner_matched : matched, std::memory_order_relaxed);
 
     return state;
 }
@@ -1490,6 +1523,332 @@ void MergeJoin::emitInOrder(Block & block, const std::shared_ptr<OrderedProbeSta
     }
 
     changeLeftColumns(block, std::move(left_columns));
+    addRightColumns(block, std::move(right_columns));
+}
+
+/// The emission of the order-preserving probe for a join with a mixed JOIN ON condition.
+/// The ranges of `state` are only candidates: the rows are equal by the keys. The candidate
+/// pairs are taken in the order of the output (the original left rows, and for each row its
+/// right ranges), in batches. The condition is evaluated on one batch at a time, and only the
+/// pairs that pass are emitted.
+void MergeJoin::emitInOrderWithMixedCondition(
+    Block & block, const std::shared_ptr<OrderedProbeState> & state, std::optional<NotProcessed> & not_processed)
+{
+    const size_t rows = block.rows();
+    const size_t num_right_columns = right_columns_to_add.columns();
+
+    /// LEFT ANY gives exactly one output row for each input row, in the input order (the first
+    /// pair that passes, or the default values), so the left columns of the block are the result
+    /// as they are. The output is then one chunk: it is bounded by the input block.
+    const bool reuse_left_columns = is_left && is_any_join;
+
+    MutableColumns left_columns;
+    if (!reuse_left_columns)
+        left_columns = makeMutableColumns(block, rows);
+    MutableColumns right_columns = makeMutableColumns(right_columns_to_add, rows);
+
+    /// The row cap of a chunk of the output, and thus of a batch of candidate pairs: a batch
+    /// gives at most one output row for each of its candidate pairs.
+    const size_t batch_rows = max_joined_block_rows ? max_joined_block_rows : DEFAULT_BLOCK_SIZE;
+    const size_t max_bytes = max_joined_block_bytes;
+
+    /// The candidate pairs of the left row `row` with `length` consecutive right rows, which
+    /// start at `right_start` in the columns `sources[source]`. They are a part of the range
+    /// `range`, from its offset `offset`.
+    struct Segment
+    {
+        size_t row;
+        size_t range;
+        size_t offset;
+        size_t source;
+        size_t right_start;
+        size_t length;
+        /// The last candidates of the row: the match status of the row is known after them.
+        bool row_ends;
+    };
+    VectorWithMemoryTracking<Segment> segments;
+
+    /// The right columns of the segments of one batch: the `right_columns_to_add` columns, then
+    /// the `mixed_condition_right_columns` columns.
+    VectorWithMemoryTracking<Columns> sources;
+    size_t last_source_block = 0;
+
+    size_t cached_block_number = 0;
+    std::shared_ptr<Block> cached_block;
+    Columns cached_columns;
+
+    const auto get_source = [&](size_t right_block) -> const Columns &
+    {
+        if (right_block == OrderedProbeState::gathered_block)
+            return state->gathered_right_columns;
+
+        if (!cached_block || right_block != cached_block_number)
+        {
+            cached_block = getRightBlock(right_block);
+            cached_columns = extractColumnsByNames(*cached_block, right_columns_to_add);
+            for (auto & column : extractColumnsByNames(*cached_block, mixed_condition_right_columns))
+                cached_columns.push_back(std::move(column));
+            cached_block_number = right_block;
+        }
+        return cached_columns;
+    };
+
+    /// The used right rows, for the statistics. They are known only here, where the condition
+    /// is evaluated.
+    UnorderedMapWithMemoryTracking<size_t, std::vector<bool>> used_right_rows;
+
+    size_t row = state->next_row;
+    size_t range_idx = state->next_range;
+    size_t range_offset = state->range_offset;
+    /// Same contract as in `emitInOrder`: (0, 0) is the start of the list of ranges of a row.
+    bool resume_mid_row = range_idx != 0 || range_offset != 0;
+    bool row_matched = state->row_matched;
+
+    size_t emitted = 0;
+    size_t matched = 0;
+
+    while (row < rows)
+    {
+        /// Take the candidate pairs of the next batch: as many as the chunk still has room for.
+        /// `planned` is the upper bound of the output rows of the batch.
+        segments.clear();
+        sources.clear();
+        size_t candidates = 0;
+        size_t planned = 0;
+        const size_t batch_cap = reuse_left_columns ? batch_rows : batch_rows - emitted;
+
+        while (row < rows && planned < batch_cap)
+        {
+            const size_t group = state->row_groups[row];
+            if (group == OrderedProbeState::no_group)
+            {
+                /// A left row without candidates: LEFT joins emit it with default right values.
+                if (is_left)
+                {
+                    segments.push_back({row, 0, 0, 0, 0, 0, /*row_ends=*/true});
+                    ++planned;
+                }
+                ++row;
+                continue;
+            }
+
+            const size_t row_ranges_end = state->group_offsets[group + 1];
+            if (!resume_mid_row)
+            {
+                range_idx = state->group_offsets[group];
+                range_offset = 0;
+            }
+            resume_mid_row = false;
+            chassert(range_idx < row_ranges_end);
+
+            while (range_idx < row_ranges_end && planned < batch_cap)
+            {
+                const auto & range = state->ranges[range_idx];
+                const size_t take = std::min(range.right_length - range_offset, batch_cap - planned);
+
+                if (sources.empty() || range.right_block != last_source_block)
+                {
+                    sources.push_back(get_source(range.right_block));
+                    last_source_block = range.right_block;
+                }
+
+                segments.push_back({row, range_idx, range_offset, sources.size() - 1, range.right_start + range_offset, take, false});
+                candidates += take;
+                planned += take;
+                range_offset += take;
+                if (range_offset == range.right_length)
+                {
+                    ++range_idx;
+                    range_offset = 0;
+                }
+            }
+
+            if (range_idx == row_ranges_end)
+            {
+                segments.back().row_ends = true;
+                ++row;
+            }
+            else
+            {
+                /// The batch is full: the next batch continues this row.
+                resume_mid_row = true;
+            }
+        }
+
+        /// Evaluate the condition on the candidate pairs.
+        ColumnPtr mask_column;
+        const UInt8 * mask = nullptr;
+        if (candidates)
+        {
+            ColumnsWithTypeAndName inputs;
+            inputs.reserve(mixed_condition_columns.size());
+            for (const auto & required : mixed_condition_columns)
+            {
+                if (required.from_right)
+                {
+                    const size_t position = num_right_columns + required.right_position;
+                    MutableColumnPtr column;
+                    for (const auto & segment : segments)
+                    {
+                        if (!segment.length)
+                            continue;
+                        const auto & src = *sources[segment.source][position];
+                        if (!column)
+                        {
+                            column = src.cloneEmpty();
+                            column->reserve(candidates);
+                        }
+                        column->insertRangeFrom(src, segment.right_start, segment.length);
+                    }
+                    inputs.emplace_back(std::move(column), required.type, required.name);
+                }
+                else
+                {
+                    const auto * src = block.findByName(required.name);
+                    if (!src)
+                        throw Exception(ErrorCodes::LOGICAL_ERROR,
+                            "Column {} required by the mixed JOIN ON condition is not found in the left block {}",
+                            required.name, block.dumpNames());
+
+                    auto column = src->column->cloneEmpty();
+                    column->reserve(candidates);
+                    for (const auto & segment : segments)
+                        if (segment.length)
+                            column->insertManyFrom(*src->column, segment.row, segment.length);
+                    inputs.emplace_back(std::move(column), src->type, required.name);
+                }
+            }
+
+            mask_column = executeMixedJoinExpression(std::move(inputs), candidates);
+            mask = assert_cast<const ColumnUInt8 &>(*mask_column).getData().data();
+        }
+
+        /// Emit the pairs that pass the condition.
+        size_t position = 0;
+        for (const auto & segment : segments)
+        {
+            /// ANY: only the first pair of a row that passes.
+            size_t i = (is_any_join && row_matched) ? segment.length : 0;
+            while (i < segment.length)
+            {
+                if (!mask[position + i])
+                {
+                    ++i;
+                    continue;
+                }
+
+                size_t length = 1;
+                if (is_all_join)
+                    while (i + length < segment.length && mask[position + i + length])
+                        ++length;
+
+                if (!row_matched)
+                {
+                    row_matched = true;
+                    ++matched;
+                }
+
+                /// INNER ANY gives one row for each key, like `HashJoin`, which claims the key after
+                /// the condition passes. The left row is matched for the statistics anyway.
+                bool emit = true;
+                if (inner_any_used_flags)
+                {
+                    const auto & claim = state->group_claims[state->row_groups[segment.row]];
+                    emit = inner_any_used_flags->setUsedOnce</*use_flags=*/true>(claim.right_block, claim.right_row);
+                }
+
+                if (emit)
+                {
+                    if (!reuse_left_columns)
+                        for (size_t column = 0; column < block.columns(); ++column)
+                            left_columns[column]->insertManyFrom(*block.getByPosition(column).column, segment.row, length);
+
+                    copyRightRangeContiguous(sources[segment.source], right_columns, segment.right_start + i, length);
+                    emitted += length;
+                }
+
+                if (!state->range_origins.empty())
+                {
+                    const auto & origin = state->range_origins[segment.range];
+                    auto & used = used_right_rows[origin.right_block];
+                    if (used.empty())
+                        used.resize(origin.right_block_rows, false);
+                    const size_t first = origin.right_start + segment.offset + i;
+                    for (size_t used_row = first; used_row < first + length; ++used_row)
+                        used[used_row] = true;
+                }
+
+                if (is_any_join)
+                    break;
+                i += length;
+            }
+            position += segment.length;
+
+            if (segment.row_ends)
+            {
+                /// A left row without a pair that passes: LEFT joins emit it with default right values.
+                if (!row_matched && is_left)
+                {
+                    if (reuse_left_columns)
+                        addNotMatchedLeftRange<false>(block, left_columns, right_columns_to_add, right_columns, segment.row, segment.row + 1);
+                    else
+                        addNotMatchedLeftRange<true>(block, left_columns, right_columns_to_add, right_columns, segment.row, segment.row + 1);
+                    ++emitted;
+                }
+                row_matched = false;
+            }
+        }
+
+        /// ANY: the row that the next batch would continue already has its pair.
+        if (resume_mid_row && is_any_join && row_matched)
+        {
+            ++row;
+            resume_mid_row = false;
+            row_matched = false;
+        }
+
+        if (reuse_left_columns)
+            continue;
+
+        /// Close the chunk when it is at least half full. A lower bound would make the last
+        /// batches of a chunk very small, and each batch is one execution of the condition.
+        /// A chunk is never closed empty.
+        if (emitted * 2 >= batch_rows)
+            break;
+
+        /// The byte cap is checked on the real size of the chunk, after each batch.
+        if (max_bytes && emitted)
+        {
+            size_t bytes = 0;
+            for (const auto & column : left_columns)
+                bytes += column->byteSize();
+            for (const auto & column : right_columns)
+                bytes += column->byteSize();
+            if (bytes >= max_bytes)
+                break;
+        }
+    }
+
+    for (auto & [right_block, used] : used_right_rows)
+        used_rows_bitmap->applyOr(right_block, std::move(used));
+
+    matched_left_rows.fetch_add(matched, std::memory_order_relaxed);
+
+    if (row < rows)
+    {
+        /// Hand the tail of the block to the next continuation chunk.
+        chassert(!reuse_left_columns);
+        state->next_row = row;
+        state->next_range = resume_mid_row ? range_idx : 0;
+        state->range_offset = resume_mid_row ? range_offset : 0;
+        state->row_matched = row_matched;
+
+        not_processed = NotProcessed{block.cloneEmpty(), 0, 0, 0, 0, {}, state};
+        not_processed->block.swap(block);
+    }
+
+    if (!reuse_left_columns)
+        block.setColumns(std::move(left_columns));
     addRightColumns(block, std::move(right_columns));
 }
 
@@ -1920,7 +2279,14 @@ void MergeJoin::validateMixedJoinExpression()
                     input.type->getName(),
                     stored.type->getName());
         }
-        mixed_condition_columns.emplace_back(MixedConditionColumn{input.name, input.type, from_right});
+        size_t right_position = 0;
+        if (from_right)
+        {
+            if (!mixed_condition_right_columns.has(input.name))
+                mixed_condition_right_columns.insert(ColumnWithTypeAndName{input.type->createColumn(), input.type, input.name});
+            right_position = mixed_condition_right_columns.getPositionByName(input.name);
+        }
+        mixed_condition_columns.emplace_back(MixedConditionColumn{input.name, input.type, from_right, right_position});
     }
 }
 
@@ -1931,6 +2297,43 @@ ColumnPtr MergeJoin::evaluateMixedJoinExpression(const Block & left_block, size_
     if (!result_rows)
         return ColumnUInt8::create();
 
+    /// The input columns hold the cross product of the ranges in [right][left] order:
+    /// the left range repeated for every right row, against that right row's value.
+    ColumnsWithTypeAndName inputs;
+    inputs.reserve(mixed_condition_columns.size());
+    for (const auto & required : mixed_condition_columns)
+    {
+        if (required.from_right)
+        {
+            /// Right column exists, ensured in ctor based on right sample blocks
+            const auto & src = right_block.getByName(required.name).column;
+            auto column = src->cloneEmpty();
+            column->reserve(result_rows);
+            for (size_t right_row = 0; right_row < right_length; ++right_row)
+                column->insertManyFrom(*src, right_start + right_row, left_length);
+            inputs.emplace_back(std::move(column), required.type, required.name);
+        }
+        else
+        {
+            const auto * src = left_block.findByName(required.name);
+            if (!src)
+                throw Exception(ErrorCodes::LOGICAL_ERROR,
+                    "Column {} required by the mixed JOIN ON condition is not found in the left block {}",
+                    required.name, left_block.dumpNames());
+
+            auto column = src->column->cloneEmpty();
+            column->reserve(result_rows);
+            for (size_t right_row = 0; right_row < right_length; ++right_row)
+                column->insertRangeFrom(*src->column, left_start, left_length);
+            inputs.emplace_back(std::move(column), src->type, required.name);
+        }
+    }
+
+    return executeMixedJoinExpression(std::move(inputs), result_rows);
+}
+
+ColumnPtr MergeJoin::executeMixedJoinExpression(ColumnsWithTypeAndName && inputs, size_t result_rows) const
+{
     ColumnPtr result_column;
     if (mixed_condition_columns.empty())
     {
@@ -1941,38 +2344,6 @@ ColumnPtr MergeJoin::evaluateMixedJoinExpression(const Block & left_block, size_
     }
     else
     {
-        /// The input columns hold the cross product of the ranges in [right][left] order:
-        /// the left range repeated for every right row, against that right row's value.
-        ColumnsWithTypeAndName inputs;
-        inputs.reserve(mixed_condition_columns.size());
-        for (const auto & required : mixed_condition_columns)
-        {
-            if (required.from_right)
-            {
-                /// Right column exists, ensured in ctor based on right sample blocks
-                const auto & src = right_block.getByName(required.name).column;
-                auto column = src->cloneEmpty();
-                column->reserve(result_rows);
-                for (size_t right_row = 0; right_row < right_length; ++right_row)
-                    column->insertManyFrom(*src, right_start + right_row, left_length);
-                inputs.emplace_back(std::move(column), required.type, required.name);
-            }
-            else
-            {
-                const auto * src = left_block.findByName(required.name);
-                if (!src)
-                    throw Exception(ErrorCodes::LOGICAL_ERROR,
-                        "Column {} required by the mixed JOIN ON condition is not found in the left block {}",
-                        required.name, left_block.dumpNames());
-
-                auto column = src->column->cloneEmpty();
-                column->reserve(result_rows);
-                for (size_t right_row = 0; right_row < right_length; ++right_row)
-                    column->insertRangeFrom(*src->column, left_start, left_length);
-                inputs.emplace_back(std::move(column), src->type, required.name);
-            }
-        }
-
         Block executed_block(std::move(inputs));
         mixed_join_expression->execute(executed_block);
         result_column = executed_block.getByPosition(0).column;

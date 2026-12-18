@@ -39,6 +39,8 @@ SELECT count(),
 FROM right_dup_keys;
 
 {% set kinds = ['ALL LEFT', 'ALL RIGHT', 'ALL FULL', 'ANY LEFT', 'ANY INNER', 'SEMI LEFT'] -%}
+{# The queries read a right column: without it, the plan removes an ANY LEFT join, because the
+   join does not change the number of rows. -#}
 
 {% set cases = [
     ('hash', "join_algorithm = 'hash'"),
@@ -53,7 +55,7 @@ SELECT '{{ algo }}';
 SELECT '{{ kind }}' AS kind,
     maxIf(extract(explain, 'matched (not collected|[0-9]+)'), explain LIKE '%Left: rows%') AS matched_left,
     maxIf(extract(explain, 'matched (not collected|[0-9]+)'), explain LIKE '%Right: rows%') AS matched_right
-FROM (EXPLAIN ANALYZE matches = 1 SELECT count() FROM left_side AS l {{ kind }} JOIN right_dup_keys AS r ON l.k = r.k AND l.v < r.v SETTINGS {{ settings }});
+FROM (EXPLAIN ANALYZE matches = 1 SELECT count(), sum(r.v) FROM left_side AS l {{ kind }} JOIN right_dup_keys AS r ON l.k = r.k AND l.v < r.v SETTINGS {{ settings }});
 {% endfor -%}
 {% endfor -%}
 
