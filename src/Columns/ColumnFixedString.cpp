@@ -3,6 +3,7 @@
 #include <Columns/ColumnCompressed.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/findEqualRangeEndAssumeSorted.h>
+#include <Columns/findEqualRangeEndOfValuesAssumeSorted.h>
 
 #include <IO/WriteHelpers.h>
 #include <IO/WriteBufferFromString.h>
@@ -51,6 +52,11 @@ size_t fixedStringBytes(size_t n, size_t num_elements)
 
 }
 
+
+void ColumnFixedString::resize(size_t size)
+{
+    chars.resize(fixedStringBytes(n, size));
+}
 
 MutableColumnPtr ColumnFixedString::cloneResized(size_t size) const
 {
@@ -247,13 +253,33 @@ void ColumnFixedString::getPermutation(IColumn::PermutationSortDirection directi
 
 size_t ColumnFixedString::getEqualRangeEndAssumeSorted(size_t begin, size_t end, int /*nan_direction_hint*/) const
 {
+    switch (n)
+    {
+        case 1:
+            return findEqualRangeEndOfValuesAssumeSorted<UInt8>(chars.data(), begin, end);
+        case 2:
+            return findEqualRangeEndOfValuesAssumeSorted<UInt16>(chars.data(), begin, end);
+        case 4:
+            return findEqualRangeEndOfValuesAssumeSorted<UInt32>(chars.data(), begin, end);
+        case 8:
+            return findEqualRangeEndOfValuesAssumeSorted<UInt64>(chars.data(), begin, end);
+        case 16:
+            return findEqualRangeEndOfValuesAssumeSorted<UInt128>(chars.data(), begin, end);
+        case 32:
+            return findEqualRangeEndOfValuesAssumeSorted<UInt256>(chars.data(), begin, end);
+        case 64:
+            return findEqualRangeEndOfValuesAssumeSorted<UInt512>(chars.data(), begin, end);
+        default:
+            break;
+    }
+
     if (begin >= end)
         return begin;
 
     const UInt8 * ref = chars.data() + begin * n;
-    auto equals = [&](size_t i) { return 0 == memcmpSmallAllowOverflow15(chars.data() + i * n, ref, n); };
+    auto equals = [&](size_t i) { return memequalSmallAllowOverflow15(chars.data() + i * n, n, ref, n); };
 
-    /// A fixed-size memcmp is cheap, so use a longer linear probe (the default is 8).
+    /// A fixed-size comparison is cheap, so use a longer linear probe (the default is 8).
     static constexpr size_t linear_probe = 16;
     return findEqualRangeEndAssumeSorted(begin, end, linear_probe, equals);
 }
@@ -324,6 +350,29 @@ void ColumnFixedString::doInsertRangeFrom(const IColumn & src, size_t start, siz
     size_t old_size = chars.size();
     chars.resize(old_size + length * n);
     memcpy(chars.data() + old_size, &src_concrete.chars[start * n], length * n);
+}
+
+void ColumnFixedString::insertRangesFrom(std::span<const SourceRange> ranges)
+{
+    size_t num_rows = 0;
+    for (const auto & range : ranges)
+        num_rows += range.length;
+
+    const size_t old_size = chars.size();
+    chars.resize(old_size + num_rows * n);
+    UInt8 * dst = chars.data() + old_size;
+    for (const auto & range : ranges)
+    {
+        const ColumnFixedString & src = assert_cast<const ColumnFixedString &>(*range.column);
+        chassert(src.n == n && range.start + range.length <= src.size());
+
+        const UInt8 * src_data = src.chars.data() + range.start * n;
+        if (range.length == 1)
+            memcpySmallAllowReadWriteOverflow15(dst, src_data, n);
+        else
+            memcpy(dst, src_data, range.length * n);
+        dst += range.length * n;
+    }
 }
 
 void ColumnFixedString::insertFromEither(

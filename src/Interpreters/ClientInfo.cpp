@@ -1,5 +1,6 @@
 #include <base/clickhouseGetEnv.h>
 #include <base/getOSUserName.h>
+#include <Core/InterserverSecretHash.h>
 #include <Core/ProtocolDefines.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <IO/ReadBuffer.h>
@@ -12,7 +13,6 @@
 #include <base/sanitizer_defs.h>
 #include <Common/OpenSSLHelpers.h>
 #include <Common/StringUtils.h>
-#include <Common/StringWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 #include <Poco/Net/HTTPRequest.h>
 #include <Poco/Net/IPAddress.h>
@@ -274,21 +274,8 @@ String ClientInfo::getInterserverQueryHash(const Poco::Net::StreamSocket & socke
         return String(reinterpret_cast<const char *>(mac.data()), mac.size());
     }
 
-    /// Charge the duplicate of the query text to the memory tracker on the receiving server.
-    StringWithMemoryTracking data(salt);
-    data += std::to_string(nonce);
-    data += secret;
-    data += query;
-    data += query_id;
-    data += initial_user;
-    data += external_roles;
-    if (protocol_revision >= DBMS_MIN_PROTOCOL_VERSION_WITH_INTERSERVER_CURRENT_ROLES && current_roles)
-    {
-        WriteBufferFromOwnString roles;
-        writeVectorBinary(*current_roles, roles);
-        data += roles.str();
-    }
-    return encodeSHA256(data);
+    return calculateInterserverQueryHash(
+        protocol_revision, salt, nonce, secret, query, query_id, initial_user, external_roles, current_roles);
 }
 #endif
 
