@@ -896,7 +896,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildExpression(const ASTPtr & expression, co
                 if (function->window_definition)
                     function_node->getWindowNode() = buildWindow(function->window_definition, context);
                 else
-                    function_node->getWindowNode() = std::make_shared<IdentifierNode>(Identifier(lowerName(function->window_name, context)));
+                    function_node->getWindowNode() = std::make_shared<IdentifierNode>(lowerIdentifier(Identifier(function->window_name), context));
             }
 
             result = std::move(function_node);

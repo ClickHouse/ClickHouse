@@ -68,6 +68,7 @@ namespace Setting
 {
     extern const SettingsString additional_result_filter;
     extern const SettingsBool analyzer_compatibility_apply_final_to_all_joined_tables;
+    extern const SettingsBool enable_case_insensitive_identifiers;
     extern const SettingsUInt64 max_bytes_to_read;
     extern const SettingsUInt64 max_bytes_to_read_leaf;
     extern const SettingsSeconds max_estimated_execution_time;
@@ -784,7 +785,8 @@ QueryTreeNodePtr buildFilterQueryTree(ASTPtr filter_expression,
     /// fallback off through the same flag). A user-supplied filter (`additional_table_filters`,
     /// `parallel_replicas_custom_key`) keeps the default and is lower-cased with the fallback, like query text.
     auto build_context = query_context;
-    if (!allow_compound_table_identifier_qualification)
+    if (!allow_compound_table_identifier_qualification
+        && query_context->getSettingsRef()[Setting::enable_case_insensitive_identifiers])
     {
         auto stored_sql_context = Context::createCopy(query_context);
         stored_sql_context->setAllowCompoundTableIdentifierQualification(false);

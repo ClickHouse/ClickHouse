@@ -40,7 +40,5 @@ Id	Flag	FLAG
 1
 -- Distributed / remote over a mixed-case table
 1	alice
-Id	UserName
-1	alice
 id	username
 1	alice

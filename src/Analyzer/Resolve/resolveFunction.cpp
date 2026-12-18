@@ -1934,9 +1934,12 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                         scope.scope_node->formatASTForErrorMessage());
 
                 /// The fallback may have matched a differently-cased identifier; pass the real stored name so
-                /// `joinGet` finds the table at execution, not the lower-cased identifier.
+                /// `joinGet` finds the table at execution, not the lower-cased identifier. A temporary table
+                /// is addressed by its session name, not by `_temporary_and_external_tables.<uuid>`.
                 if (case_insensitive_fallback)
-                    first_argument_name = table_node_typed.getStorageID().getFullTableName();
+                    first_argument_name = table_node_typed.isTemporaryTable()
+                        ? table_node_typed.getTemporaryTableName()
+                        : table_node_typed.getStorageID().getFullTableName();
             }
 
             first_argument = std::make_shared<ConstantNode>(first_argument_name);

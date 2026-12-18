@@ -10,4 +10,7 @@ distributed	3
 joinget_ident	one
 joinget_ident_upper	one
 joinget_string_real	one
+joinget_temp	tmp
+dict_lower	l
+dict_string	d
 off_exact	10

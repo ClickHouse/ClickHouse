@@ -51,9 +51,12 @@ Key	L	R
 key	l	m	r
 1	left	mid	right
 key	l	r
-1	left	right
+1	l1	r1
+2	l2	
+3		r3
 key	l	r
-1	left	right
+1	l1	r1
+3		r3
 -- JOIN USING where the real key names differ in case between the sides is rejected
 -- qualifier binds to a real table name differing only in case
 7

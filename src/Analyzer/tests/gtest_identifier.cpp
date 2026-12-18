@@ -241,3 +241,37 @@ TEST(Identifier, IdentifierViewPopParts)
         ASSERT_TRUE(identifier_view.isEmpty());
     }
 }
+
+TEST(Identifier, LowerCaseIdentifierParts)
+{
+    {
+        /// A compound identifier: every part is ASCII-lower-cased, the number of parts is unchanged.
+        Identifier identifier(std::vector<std::string>{"MyDb", "MixedCase", "Col"});
+        Identifier lowered = lowerCaseIdentifierParts(identifier);
+
+        ASSERT_EQ(lowered.getPartsSize(), 3u);
+        ASSERT_EQ(lowered[0], "mydb");
+        ASSERT_EQ(lowered[1], "mixedcase");
+        ASSERT_EQ(lowered[2], "col");
+        ASSERT_EQ(lowered.getFullName(), "mydb.mixedcase.col");
+    }
+    {
+        /// A part that contains a dot (a quoted identifier) is lower-cased but not re-split.
+        Identifier identifier(std::vector<std::string>{"A.B", "C"});
+        Identifier lowered = lowerCaseIdentifierParts(identifier);
+
+        ASSERT_EQ(lowered.getPartsSize(), 2u);
+        ASSERT_EQ(lowered[0], "a.b");
+        ASSERT_EQ(lowered[1], "c");
+    }
+    {
+        /// Bytes with the high bit set (non-ASCII, e.g. UTF-8 "\xC3\x89\xC3\x80") are not ASCII letters and are
+        /// left untouched; ASCII letters next to them are still lower-cased. The source stays ASCII (hex escapes).
+        Identifier identifier(std::vector<std::string>{"\xC3\x89\xC3\x80", "MiXeD\xC3\x89"});
+        Identifier lowered = lowerCaseIdentifierParts(identifier);
+
+        ASSERT_EQ(lowered.getPartsSize(), 2u);
+        ASSERT_EQ(lowered[0], "\xC3\x89\xC3\x80");
+        ASSERT_EQ(lowered[1], "mixed\xC3\x89");
+    }
+}

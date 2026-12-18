@@ -9,6 +9,8 @@ DROP TABLE IF EXISTS t_ci_right;
 DROP TABLE IF EXISTS t_ci_u1;
 DROP TABLE IF EXISTS t_ci_u2;
 DROP TABLE IF EXISTS t_ci_u3;
+DROP TABLE IF EXISTS t_ci_uf1;
+DROP TABLE IF EXISTS t_ci_uf2;
 DROP TABLE IF EXISTS t_ci_json;
 DROP TABLE IF EXISTS MixedTab;
 DROP TABLE IF EXISTS t_ci_seed;
@@ -47,6 +49,12 @@ CREATE TABLE t_ci_u3 (Key UInt64, M String) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO t_ci_u1 VALUES (1, 'left');
 INSERT INTO t_ci_u2 VALUES (1, 'right');
 INSERT INTO t_ci_u3 VALUES (1, 'mid');
+
+-- Non-matching rows on both sides, so FULL / RIGHT joins fill the merged key from whichever side has the row.
+CREATE TABLE t_ci_uf1 (Key UInt64, L String) ENGINE = MergeTree ORDER BY tuple();
+CREATE TABLE t_ci_uf2 (Key UInt64, R String) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_ci_uf1 VALUES (1, 'l1'), (2, 'l2');
+INSERT INTO t_ci_uf2 VALUES (1, 'r1'), (3, 'r3');
 
 CREATE TABLE t_ci_json (j JSON(Abc UInt32)) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO t_ci_json VALUES ('{"Abc" : 7}');
@@ -132,8 +140,9 @@ SELECT L, R FROM t_ci_u1 LEFT JOIN t_ci_u2 USING (ID); -- { serverError UNKNOWN_
 SELECT L, R FROM t_ci_u1 JOIN t_ci_u2 USING (Missing); -- { serverError UNKNOWN_IDENTIFIER }
 -- The merged key stays usable as a left-side key of the next join, and across FULL / RIGHT joins.
 SELECT KEY, L, M, R FROM t_ci_u1 JOIN t_ci_u3 USING (key) JOIN t_ci_u2 USING (KEY) ORDER BY L FORMAT TSVWithNames;
-SELECT KEY, L, R FROM t_ci_u1 FULL JOIN t_ci_u2 USING (Key) ORDER BY L FORMAT TSVWithNames;
-SELECT KEY, L, R FROM t_ci_u1 RIGHT JOIN t_ci_u2 USING (kEy) ORDER BY L FORMAT TSVWithNames;
+-- FULL / RIGHT joins over non-matching rows: the merged key is default-filled from the side that has the row.
+SELECT KEY, L, R FROM t_ci_uf1 FULL JOIN t_ci_uf2 USING (Key) ORDER BY KEY FORMAT TSVWithNames;
+SELECT KEY, L, R FROM t_ci_uf1 RIGHT JOIN t_ci_uf2 USING (kEy) ORDER BY KEY FORMAT TSVWithNames;
 
 SELECT '-- JOIN USING where the real key names differ in case between the sides is rejected';
 SELECT L, R FROM t_ci_left JOIN t_ci_right USING (id); -- { serverError NOT_IMPLEMENTED }
@@ -188,6 +197,8 @@ DROP TABLE t_ci_right;
 DROP TABLE t_ci_u1;
 DROP TABLE t_ci_u2;
 DROP TABLE t_ci_u3;
+DROP TABLE t_ci_uf1;
+DROP TABLE t_ci_uf2;
 DROP TABLE t_ci_json;
 DROP TABLE MixedTab;
 DROP TABLE t_ci_seed;

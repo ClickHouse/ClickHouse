@@ -12,6 +12,8 @@ DROP TABLE IF EXISTS BAR;
 DROP VIEW IF EXISTS v_mixed;
 DROP TABLE IF EXISTS dist_mixed;
 DROP TABLE IF EXISTS MixedJoin;
+DROP DICTIONARY IF EXISTS MixedDict_06313;
+DROP DICTIONARY IF EXISTS lowdict_06313;
 
 CREATE TABLE MixedCase (id UInt64) ENGINE = Memory;
 INSERT INTO MixedCase VALUES (1), (2), (3);
@@ -63,10 +65,29 @@ SELECT 'joinget_ident_upper', joinGet(MIXEDJOIN, 'v', toUInt64(1));
 SELECT 'joinget_string_real', joinGet('MixedJoin', 'v', toUInt64(1));
 SELECT joinGet('mixedjoin', 'v', toUInt64(1)); -- { serverError UNKNOWN_TABLE }
 
+-- joinGet on a mixed-case TEMPORARY Join table: matched by case, addressed by its session name (not the internal UUID name).
+CREATE TEMPORARY TABLE TempJoin (k UInt64, v String) ENGINE = Join(ANY, LEFT, k);
+INSERT INTO TempJoin VALUES (1, 'tmp');
+SELECT 'joinget_temp', joinGet(tempjoin, 'v', toUInt64(1));
+
+-- A dictionary name in dictGet is lower-cased with no fallback. A dictionary created with a lower-case name
+-- is reachable written in any case; a mixed-case name is unreachable as an identifier, but the string-literal
+-- first argument is read as written and reaches it.
+CREATE DICTIONARY MixedDict_06313 (id UInt64, v String) PRIMARY KEY id
+    SOURCE(CLICKHOUSE(QUERY 'SELECT 1 AS id, \'d\' AS v')) LAYOUT(FLAT()) LIFETIME(0);
+CREATE DICTIONARY lowdict_06313 (id UInt64, v String) PRIMARY KEY id
+    SOURCE(CLICKHOUSE(QUERY 'SELECT 1 AS id, \'l\' AS v')) LAYOUT(FLAT()) LIFETIME(0);
+SELECT 'dict_lower', dictGet(LOWDICT_06313, 'v', toUInt64(1));
+SELECT 'dict_string', dictGet('MixedDict_06313', 'v', toUInt64(1));
+SELECT dictGet(MixedDict_06313, 'v', toUInt64(1)); -- { serverError BAD_ARGUMENTS }
+
 -- The exception code of a genuinely missing database or table is the same as with the setting off.
 SELECT count() FROM no_such_db_06313.t; -- { serverError UNKNOWN_DATABASE }
 SELECT count() FROM MixedCaseNoDb_06313.t; -- { serverError UNKNOWN_DATABASE }
 SELECT count() FROM no_such_table_06313; -- { serverError UNKNOWN_TABLE }
+-- Existing database, missing table: the exact database skips the fallback scan and the code stays UNKNOWN_TABLE.
+CREATE DATABASE IF NOT EXISTS db_exists_06313;
+SELECT count() FROM db_exists_06313.no_such_table; -- { serverError UNKNOWN_TABLE }
 
 -- With the setting off every case mismatch is unknown; only the exact name resolves, with the same codes.
 SET enable_case_insensitive_identifiers = 0;
@@ -75,8 +96,12 @@ SELECT id FROM LOWER; -- { serverError UNKNOWN_TABLE }
 SELECT joinGet(mixedjoin, 'v', toUInt64(1)); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 SELECT count() FROM no_such_db_06313.t; -- { serverError UNKNOWN_DATABASE }
 SELECT count() FROM no_such_table_06313; -- { serverError UNKNOWN_TABLE }
+SELECT count() FROM db_exists_06313.no_such_table; -- { serverError UNKNOWN_TABLE }
 SELECT 'off_exact', id FROM lower;
 
+DROP DATABASE db_exists_06313;
+DROP DICTIONARY MixedDict_06313;
+DROP DICTIONARY lowdict_06313;
 DROP VIEW v_mixed;
 DROP TABLE dist_mixed;
 DROP TABLE MixedJoin;
