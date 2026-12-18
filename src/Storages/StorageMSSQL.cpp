@@ -2,6 +2,7 @@
 
 #include <Columns/ColumnNullable.h>
 #include <Common/DateLUT.h>
+#include <Common/DateLUTImpl.h>
 #include <Common/isValidUTF8.h>
 #include <Common/NamedCollections/NamedCollections.h>
 #include <Common/RemoteHostFilter.h>
