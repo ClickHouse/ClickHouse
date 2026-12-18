@@ -94,6 +94,7 @@ namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
     extern const int INCORRECT_DATA;
+    extern const int SUPPORT_IS_DISABLED;
 }
 
 static bool memoryBoundMergingWillBeUsed(
@@ -1570,9 +1571,18 @@ void AggregatingStep::serialize(Serialization & ctx) const
         }
     }
 
-    /// Step version 2 appends the byte limit of the aggregation state and the errors of the limits.
-    if (ctx.step_version < 2)
+    if (ctx.for_cache_key)
         return;
+
+    /// An older worker would drop the byte limit and report a row overflow as a `GROUP BY` error.
+    if (ctx.step_version < 2)
+    {
+        if (params.max_bytes_to_group_by || (params.max_rows_to_group_by && params.limit_errors != Aggregator::Params::LimitErrors{}))
+            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                "An aggregation with DISTINCT limits requires query plan serialization version >= {}",
+                DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_AGGREGATION_LIMITS);
+        return;
+    }
 
     writeVarUInt(params.max_bytes_to_group_by, ctx.out);
     writeStringBinary(params.limit_errors.description, ctx.out);

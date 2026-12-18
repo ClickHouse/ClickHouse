@@ -117,20 +117,19 @@ QueryPlan makePlanWithDeserializedDistinct(bool preliminary)
 
     WriteBufferFromOwnString out;
     SerializedSetsRegistry serialized_sets;
-    IQueryPlanStep::Serialization serialization{out, serialized_sets};
-    serialization.version = DBMS_QUERY_PLAN_SERIALIZATION_VERSION;
-    serialization.step_version = stepRegistry().versionToWrite(distinct.getSerializationName(), serialization.version);
+    const QueryPlanSerializationVersion version;
+    IQueryPlanStep::Serialization serialization{
+        out, serialized_sets, version, stepRegistry().versionToWrite(distinct.getSerializationName(), version)};
     distinct.serialize(serialization);
     QueryPlanSerializationSettings settings;
-    distinct.serializeSettings(settings, serialization.version);
+    distinct.serializeSettings(settings, version);
 
     ReadBufferFromString in(out.str());
     DeserializedSetsRegistry deserialized_sets;
     ContextPtr context = getContext().context;
     SharedHeaders input_headers{header};
     IQueryPlanStep::Deserialization deserialization{
-        in, deserialized_sets, {}, context, input_headers, header, settings, 0, serialization.version,
-        serialization.step_version, false};
+        in, deserialized_sets, context, input_headers, header, settings, version, serialization.step_version};
 
     QueryPlan plan;
     plan.addStep(std::make_unique<ReadNothingStep>(header));
@@ -138,15 +137,14 @@ QueryPlan makePlanWithDeserializedDistinct(bool preliminary)
     return plan;
 }
 
-QueryPlanStepPtr roundTripAggregation(const AggregatingStep & step, UInt64 step_version)
+QueryPlanStepPtr roundTripAggregation(const AggregatingStep & step, QueryPlanSerializationVersion version = {})
 {
     WriteBufferFromOwnString out;
     SerializedSetsRegistry serialized_sets;
-    IQueryPlanStep::Serialization serialization{out, serialized_sets};
-    serialization.version = DBMS_QUERY_PLAN_SERIALIZATION_VERSION;
-    serialization.step_version = step_version;
+    const UInt64 step_version = stepRegistry().versionToWrite(step.getSerializationName(), version);
+    IQueryPlanStep::Serialization serialization{out, serialized_sets, version, step_version};
     QueryPlanSerializationSettings settings;
-    step.serializeSettings(settings, serialization.version);
+    step.serializeSettings(settings, version);
     settings.write(out);
     step.serialize(serialization);
 
@@ -156,8 +154,7 @@ QueryPlanStepPtr roundTripAggregation(const AggregatingStep & step, UInt64 step_
     DeserializedSetsRegistry deserialized_sets;
     ContextPtr context = getContext().context;
     IQueryPlanStep::Deserialization deserialization{
-        in, deserialized_sets, {}, context, step.getInputHeaders(), step.getOutputHeader(), restored_settings, 0,
-        serialization.version, step_version, false};
+        in, deserialized_sets, context, step.getInputHeaders(), step.getOutputHeader(), restored_settings, version, step_version};
     auto restored = AggregatingStep::deserialize(deserialization);
     EXPECT_TRUE(in.eof());
     return restored;
@@ -460,7 +457,12 @@ TEST(DistinctToAggregation, DistinctLimitsSurviveSerialization)
 
         const auto & step = static_cast<const AggregatingStep &>(*plan.getRootNode()->step);
         EXPECT_TRUE(step.isSerializable());
-        auto restored = roundTripAggregation(step, stepRegistry().versionToWrite("Aggregating", DBMS_QUERY_PLAN_SERIALIZATION_VERSION));
+        if (limits.hasLimits())
+        {
+            EXPECT_THROW(roundTripAggregation(step, QueryPlanSerializationVersion(23)), Exception);
+        }
+
+        auto restored = roundTripAggregation(step);
         const auto & params = static_cast<const AggregatingStep &>(*restored).getParams();
         EXPECT_EQ(params.max_rows_to_group_by, limits.max_rows);
         EXPECT_EQ(params.max_bytes_to_group_by, limits.max_bytes);
@@ -484,11 +486,12 @@ TEST(DistinctToAggregation, DefaultAggregationLimitsSurviveSerialization)
         /*memory_bound_merging_of_aggregation_results_enabled=*/false,
         /*explicit_sorting_required_for_aggregation_in_order=*/false);
 
-    /// Step version 1 omits the limits, version 2 writes them.
-    for (UInt64 step_version : {1, 2})
+    /// Plan version 23 omits the limits. Version 24 adds them to the step.
+    for (UInt64 version : {23, 24})
     {
-        SCOPED_TRACE(step_version);
-        auto restored = roundTripAggregation(step, step_version);
+        SCOPED_TRACE(version);
+        EXPECT_EQ(stepRegistry().versionToWrite("Aggregating", version), version == 23 ? 1u : 2u);
+        auto restored = roundTripAggregation(step, QueryPlanSerializationVersion(version));
         const auto & restored_params = static_cast<const AggregatingStep &>(*restored).getParams();
         EXPECT_EQ(restored_params.max_bytes_to_group_by, 0);
         EXPECT_EQ(restored_params.limit_errors, Aggregator::Params::LimitErrors{});
