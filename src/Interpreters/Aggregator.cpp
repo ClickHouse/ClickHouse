@@ -2543,11 +2543,17 @@ public:
         else if (inst.input == Instruction::Input::Indexed)
         {
             if (!inst.batch_that->ignoresRepeatedValues())
-                return inst.batch_that->addBatchIndexedSinglePlace(begin, end, place, inst.batch_arguments, *inst.value_indexes, arena);
+            {
+                inst.batch_that->addBatchIndexedSinglePlace(begin, end, place, inst.batch_arguments, *inst.value_indexes, arena);
+                return;
+            }
 
             const auto & selection = firstReferences(*inst.value_indexes, inst.batch_arguments[0]->size());
             if (!selection.positions)
-                return inst.batch_that->addBatchSinglePlace(0, selection.size, place, inst.batch_arguments, arena);
+            {
+                inst.batch_that->addBatchSinglePlace(0, selection.size, place, inst.batch_arguments, arena);
+                return;
+            }
 
             arguments.resize(inst.batch_that->getArgumentTypes().size());
             for (size_t i = 0; i < arguments.size(); ++i)

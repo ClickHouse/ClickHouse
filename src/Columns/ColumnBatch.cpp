@@ -303,7 +303,7 @@ void ColumnBatch::optimizeReplicatedColumns(bool drop_unused_values)
     for (const auto & [_, group] : groups)
     {
         const auto & first = assert_cast<const ColumnReplicated &>(**group.front());
-        if (first.size() && !first.referencesAtMost(first.size() - 1))
+        if (!first.empty() && !first.referencesAtMost(first.size() - 1))
         {
             for (auto * column : group)
                 *column = (*column)->convertToFullColumnIfReplicated();

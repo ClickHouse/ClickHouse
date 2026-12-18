@@ -127,7 +127,7 @@ namespace
                 places[row] = emplace_null_key(data);
         }
 
-        AggregateDataPtr * places;
+        AggregateDataPtr * places = nullptr;
         const EmplaceNullKey & emplace_null_key;
         bool repeated_values_add_nothing = false;
     };

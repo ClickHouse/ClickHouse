@@ -78,7 +78,7 @@ private:
 
     /// Amortize virtual calls to `insertRangesFrom` across runs from different sources.
     static constexpr size_t max_runs = 256;
-    std::array<Run, max_runs> runs;
+    std::array<Run, max_runs> runs{};
     size_t num_runs = 0;
 
     static bool canCopyIndexes(const ColumnReplicated & first, const Sources & sources);

@@ -402,7 +402,7 @@ bool AggregatedDataVariants::takesIndexedKeys() const
     {
     #define M(NAME, IS_TWO_LEVEL) \
         case Type::NAME: \
-            return IndexedKeyAggregationMethod<std::decay_t<decltype(*NAME)>>;
+            return IndexedKeyAggregationMethod<decltype(NAME)::element_type>;
 
         APPLY_FOR_AGGREGATED_VARIANTS(M)
     #undef M

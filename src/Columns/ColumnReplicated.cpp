@@ -678,7 +678,7 @@ void ColumnReplicated::compareColumn(
                 return nested_results[data[row]];
             const int res = nested_column->compareAt(data[row], rhs_row, *rhs_column, nan_direction_hint);
             const Int8 sign = static_cast<Int8>((res > 0) - (res < 0));
-            return direction < 0 ? static_cast<Int8>(-sign) : sign;
+            return direction < 0 ? -sign : sign;
         };
 
         if (!row_indexes)
@@ -1301,7 +1301,7 @@ ColumnPtr ColumnReplicated::materializeIfNotUseful(const ColumnPtr & column, boo
         return column;
 
     if (!isUsefulFor(*replicated->nested_column)
-        || (with_size_check && replicated->size() && !replicated->referencesAtMost(replicated->size() - 1)))
+        || (with_size_check && !replicated->empty() && !replicated->referencesAtMost(replicated->size() - 1)))
         return replicated->convertToFullColumnIfReplicated();
 
     return column;
