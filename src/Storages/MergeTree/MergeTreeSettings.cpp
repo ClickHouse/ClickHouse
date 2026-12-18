@@ -3215,10 +3215,11 @@ Overrides the database setting [`lazy_load_tables`](/reference/statements/create
 - `0`: Load the table eagerly, even in a database with lazy loading enabled.
 - `'auto'` (default): Inherit the database setting.
 
-Set this in the table definition. `ALTER TABLE ... MODIFY SETTING lazy_load` changes the next metadata load, not whether the table is loaded now.
+Set this in the table definition; values in the `merge_tree` or `replicated_merge_tree` server config do not affect loading. Omitting or resetting the setting is equivalent to `'auto'`.
+`ALTER TABLE ... MODIFY SETTING lazy_load` and `RESET SETTING` can load an unopened table, but never unload an open one. The new policy applies the next time the table is loaded from metadata.
 A full-definition `ATTACH TABLE` also honors this setting for non-replicated `MergeTree` tables in `Atomic` and `Ordinary` databases, except for `ATTACH TABLE ... FROM` or `table_disk = 1`. `CREATE TABLE`, short `ATTACH TABLE`, and explicit force recovery are not deferred.
 
-For deferred tables, the first access can report errors when opening the table's data. Background work such as merges and TTL processing does not start until the table is loaded.
+For deferred tables, the first access can report errors when opening the table's data. While a table remains unloaded, it does not run merges, process TTL, or fetch parts for replication.
 )", 0) \
     DECLARE(Bool, table_readonly, false, R"(
 If set to true, the table is in read-only mode.
