@@ -5,7 +5,6 @@
 #include <Storages/Distributed/DistributedSettings.h>
 #include <Interpreters/Cluster.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/FunctionSecretArgumentsFinder.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <TableFunctions/registerTableFunctions.h>
 #include <Access/Common/AccessFlags.h>
@@ -28,11 +27,7 @@ void TableFunctionRemote::parseArguments(const ASTPtr & ast_function, ContextPtr
 
     ASTs & args = args_func.at(0)->children;
 
-    /// A stored `CREATE TABLE ... AS remote(...)` keeps loading if it was accepted by the per-stage limit
-    /// of an older version, as the `Remote` table engine does.
-    auto parsed = parseRemoteFunctionArguments(
-        args, context, name, is_cluster_function, secure, help_message, /* dependent_table_id = */ nullptr, glob_caller,
-        /* limit_total_addresses = */ !arguments_from_stored_definition);
+    auto parsed = parseRemoteFunctionArguments(args, context, name, is_cluster_function, secure, help_message);
     cluster = std::move(parsed.cluster);
     remote_table_id = std::move(parsed.remote_table_id);
     sharding_key = std::move(parsed.sharding_key);
@@ -104,13 +99,6 @@ TableFunctionRemote::TableFunctionRemote(const std::string & name_, bool secure_
     : name{name_}, secure{secure_}
 {
     is_cluster_function = (name == "cluster" || name == "clusterAllReplicas");
-    /// `remoteSecure` is registered with the internal name `remote` (the secure flag is the only
-    /// difference), but the error about too many generated addresses has to name the table function
-    /// the user actually called.
-    glob_caller = RemoteDescriptionCaller{
-        fmt::format("Table function '{}'", (secure && name == "remote") ? "remoteSecure" : name),
-        TABLE_FUNCTION_REMOTE_MAX_ADDRESSES_SETTING,
-        /*listing_alternative=*/ {}};
     help_message = PreformattedMessage::create(
         "Table function '{}' requires from {} to {} parameters: "
         "{}",
@@ -119,17 +107,6 @@ TableFunctionRemote::TableFunctionRemote(const std::string & name_, bool secure_
         is_cluster_function ? 4 : 6,
         is_cluster_function ? "[<cluster name or default if not specified>, [<database.table> | [<name of remote database>, <name of remote table>] | <table function>]] [, sharding_key]"
                             : "<addresses pattern> [, <name of remote database>, <name of remote table>] [, username[, password], sharding_key]");
-}
-
-namespace
-{
-
-/// cluster('cluster_name', table_function(...))
-SecretArgumentsSpec clusterSecretArguments()
-{
-    return {.custom = [](FunctionSecretArgumentsFinder & finder) { finder.maskUnknownTableFunction(1); }};
-}
-
 }
 
 void registerTableFunctionRemote(TableFunctionFactory & factory)
@@ -160,7 +137,7 @@ remoteSecure(named_collection[, option=value [,..]][, SETTINGS name = value, ...
 | `user`         | User name. If not specified, `default` is used. Type: [String](/reference/data-types/string).                                                                                                                                                                                                                                                         |
 | `password`     | User password. If not specified, an empty password is used. Type: [String](/reference/data-types/string).                                                                                                                                                                                                                                             |
 | `sharding_key` | Sharding key to support distributing data across nodes. For example: `insert into remote('127.0.0.1:9000,127.0.0.2', db, table, 'default', rand())`. Type: [UInt32](/reference/data-types/int-uint).                                                                                                                                                 |
-| `SETTINGS name = value, ...` | Settings of the Distributed table created by the function, for example `skip_unavailable_shards`. Optional. A setting specified in the query has priority over it. This clause is accepted only inside the table function; the `Remote` and `RemoteSecure` table engines take the same settings after the engine definition, see [Remote and RemoteSecure engines](/reference/engines/table-engines/special/remote). |
+| `SETTINGS name = value, ...` | Settings of the Distributed table created by the function, for example `skip_unavailable_shards`. Optional. A setting specified in the query has priority over it. This clause is accepted only inside the table function; the `Remote` and `RemoteSecure` table engines take the same settings after the engine definition, see [Remote and RemoteSecure engines](/reference/engines/table-engines/special/distributed#distributed-remote-engines). |
 
 Arguments also can be passed using [named collections](/concepts/features/configuration/server-config/named-collections).
 
@@ -170,7 +147,7 @@ A table located on a remote server.
 
 ## Usage {#usage}
 
-The `remote` and `remoteSecure` table functions are intended for ad hoc queries: they re-establish the connection for each request, re-resolve hostnames every time, and do not count errors when working with various replicas. For a permanent, frequently used set of servers on a self-managed deployment, configure a cluster in the server configuration file and use a [`Distributed`](/reference/engines/table-engines/special/distributed) table instead; always create it ahead of time rather than issuing many `remote` queries. For a persistent remote table without a configured cluster — and in ClickHouse Cloud, where the `Distributed` engine is not available — use the [`Remote` and `RemoteSecure`](/reference/engines/table-engines/special/remote) table engines.
+As table functions `remote` and `remoteSecure` re-establish the connection for each request, it is recommended to use a `Distributed` table instead. Also, if hostnames are set, the names are resolved, and errors are not counted when working with various replicas. When processing a large number of queries, always create the `Distributed` table ahead of time, and do not use the `remote` table function.
 
 The `remote` table function can be useful in the following cases:
 
@@ -180,7 +157,7 @@ The `remote` table function can be useful in the following cases:
 - Infrequent distributed requests that are made manually.
 - Distributed requests where the set of servers is re-defined each time.
 
-The same parameters can be used with the `Remote` and `RemoteSecure` table engines to create a persistent table instead of an ad-hoc one, see [Remote and RemoteSecure engines](/reference/engines/table-engines/special/remote). The only difference is the `SETTINGS` clause: the engines take it after the engine definition, `ENGINE = Remote(...) SETTINGS skip_unavailable_shards = 1`, not among the arguments.
+The same parameters can be used with the `Remote` and `RemoteSecure` table engines to create a persistent table instead of an ad-hoc one, see [Remote and RemoteSecure engines](/reference/engines/table-engines/special/distributed#distributed-remote-engines). The only difference is the `SETTINGS` clause: the engines take it after the engine definition, `ENGINE = Remote(...) SETTINGS skip_unavailable_shards = 1`, not among the arguments.
 
 ### Addresses {#addresses}
 
@@ -303,8 +280,8 @@ The following pattern types are supported.
 
 The query will be sent to the first healthy replica. However, for `remote` the replicas are iterated in the order currently set in the [load_balancing](/reference/settings/session-settings/load-balancing#load_balancing) setting.
 The number of generated addresses is limited by [table_function_remote_max_addresses](/reference/settings/session-settings/table#table_function_remote_max_addresses) setting.
-)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, remoteSecretArguments(), {.named_collection_argument = 0}});
-    factory.registerFunction("remoteSecure", {[] () -> TableFunctionPtr { return std::make_shared<TableFunctionRemote>("remote", /* secure = */ true); }, {.description = R"DOC(Like the remote table function, but establishes a TLS-encrypted (secure) connection to the remote server.)DOC", .category = FunctionDocumentation::Category::TableFunction}, remoteSecretArguments(), {.named_collection_argument = 0}});
+)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}});
+    factory.registerFunction("remoteSecure", {[] () -> TableFunctionPtr { return std::make_shared<TableFunctionRemote>("remote", /* secure = */ true); }, {.description = R"DOC(Like the remote table function, but establishes a TLS-encrypted (secure) connection to the remote server.)DOC", .category = FunctionDocumentation::Category::TableFunction}});
     factory.registerFunction("cluster", {[] () -> TableFunctionPtr { return std::make_shared<TableFunctionRemote>("cluster"); }, {.description = R"DOCS_MD(
 Allows accessing all shards (configured in the `remote_servers` section) of a cluster without creating a [Distributed](/reference/engines/table-engines/special/distributed) table. Only one replica of each shard is queried.
 
@@ -361,8 +338,8 @@ Connection settings like `host`, `port`, `user`, `password`, `compression`, `sec
 
 - [skip_unavailable_shards](/reference/settings/session-settings/skip-unavailable-shards#skip_unavailable_shards)
 - [load_balancing](/reference/settings/session-settings/load-balancing#load_balancing)
-)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, clusterSecretArguments(), {.allow_readonly = true}});
-    factory.registerFunction("clusterAllReplicas", {[] () -> TableFunctionPtr { return std::make_shared<TableFunctionRemote>("clusterAllReplicas"); }, {.description = R"DOC(Like the cluster table function, but queries all replicas of every shard in the cluster instead of a single replica per shard.)DOC", .category = FunctionDocumentation::Category::TableFunction}, clusterSecretArguments(), {.allow_readonly = true}});
+)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, {.allow_readonly = true}});
+    factory.registerFunction("clusterAllReplicas", {[] () -> TableFunctionPtr { return std::make_shared<TableFunctionRemote>("clusterAllReplicas"); }, {.description = R"DOC(Like the cluster table function, but queries all replicas of every shard in the cluster instead of a single replica per shard.)DOC", .category = FunctionDocumentation::Category::TableFunction}, {.allow_readonly = true}});
 }
 
 }

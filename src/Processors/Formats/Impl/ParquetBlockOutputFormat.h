@@ -3,40 +3,27 @@
 
 #if USE_PARQUET
 
-#include <Common/VectorWithMemoryTracking.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Common/DequeWithMemoryTracking.h>
 #include <Processors/Formats/IOutputFormat.h>
 #include <Processors/Formats/Impl/Parquet/Write.h>
 #include <Formats/FormatSettings.h>
-#include <Formats/FormatEncodingWorkers.h>
 #include <Formats/FormatFilterInfo.h>
-#include <base/sanitizer_defs.h>
-
-#include <atomic>
-#include <condition_variable>
-#include <mutex>
+#include <Common/ThreadPool.h>
 
 namespace DB
 {
 
-using FormatEncodingRunnerPtr = std::shared_ptr<FormatEncodingRunner>;
+class ThreadGroup;
+using ThreadGroupPtr = std::shared_ptr<ThreadGroup>;
 
 class ParquetBlockOutputFormat final : public IOutputFormat
 {
 public:
-    ParquetBlockOutputFormat(
-        WriteBuffer & out_,
-        SharedHeader header_,
-        const FormatSettings & format_settings_,
-        FormatFilterInfoPtr format_filter_info_,
-        FormatEncodingRunnerPtr encoding_runner_);
+    ParquetBlockOutputFormat(WriteBuffer & out_, SharedHeader header_, const FormatSettings & format_settings_, FormatFilterInfoPtr format_filter_info_);
     ~ParquetBlockOutputFormat() override;
 
     String getName() const override { return "ParquetBlockOutputFormat"; }
 
-    UnorderedMapWithMemoryTracking<String, size_t> getColumnSizesOnDisk() const override { return column_sizes_on_disk; }
-    VectorWithMemoryTracking<UInt64> getRowGroupOffsets() const override { return row_group_offsets; }
+    std::unordered_map<String, size_t> getColumnSizesOnDisk() const override { return column_sizes_on_disk; }
 
 private:
     struct MemoryToken
@@ -64,7 +51,6 @@ private:
             set(0);
         }
 
-        NO_SANITIZE_UNSIGNED_OVERFLOW
         void set(size_t new_size)
         {
             if (new_size == bytes)
@@ -87,7 +73,7 @@ private:
     struct RowGroupState
     {
         size_t tasks_in_flight = 0;
-        VectorWithMemoryTracking<VectorWithMemoryTracking<ColumnChunk>> column_chunks;
+        std::vector<std::vector<ColumnChunk>> column_chunks;
         size_t num_rows = 0;
     };
 
@@ -117,15 +103,13 @@ private:
     void resetFormatterImpl() override;
     void onCancel() noexcept override;
 
-    void writeRowGroup(Chunks chunks);
+    void writeRowGroup(std::vector<Chunk> chunks);
     void writeRowGroupInOneThread(Chunk chunk);
-    void writeRowGroupInParallel(Chunks chunks);
+    void writeRowGroupInParallel(std::vector<Chunk> chunks);
 
+    void threadFunction(ThreadGroupPtr & thread_group);
+    void startMoreThreadsIfNeeded(const std::unique_lock<std::mutex> & lock);
     void stopThreads();
-    void threadFunction() noexcept;
-    void runTask(Task task, std::unique_lock<std::mutex> & lock);
-    /// The thread that writes takes a task instead of waiting. Returns false if there is none.
-    bool runTaskInThisThread(std::unique_lock<std::mutex> & lock);
 
     /// Called in single-threaded fashion. Writes to the file.
     void reapCompletedRowGroups(std::unique_lock<std::mutex> & lock);
@@ -133,7 +117,7 @@ private:
     const FormatSettings format_settings;
 
     /// Chunks to squash together to form a row group.
-    Chunks staging_chunks;
+    std::vector<Chunk> staging_chunks;
     size_t staging_rows = 0;
     size_t staging_bytes = 0;
 
@@ -142,23 +126,24 @@ private:
     Parquet::IcebergOptionality iceberg_optionality;
     Parquet::SchemaElements schema;
     Parquet::FileWriteState file_state;
-    UnorderedMapWithMemoryTracking<String, size_t> column_sizes_on_disk;
-    VectorWithMemoryTracking<UInt64> row_group_offsets;
+    std::unordered_map<String, size_t> column_sizes_on_disk;
     size_t base_offset = 0; // initial out.count(), just for assert
 
     std::mutex mutex;
-    std::condition_variable condvar; // wakes up consume() and finalizeImpl()
-    FormatEncodingRunnerPtr encoding_runner;
-    /// Created with the first row group that several threads encode.
-    std::optional<FormatEncodingWorkers> workers;
+    std::condition_variable condvar; // wakes up consume() and stopThreads()
+    /// Shared by all Parquet writers of the process (`getParquetEncoderThreadPool`).
+    ThreadPool * pool = nullptr;
 
     std::atomic_bool is_stopped{false};
     std::exception_ptr background_exception = nullptr;
 
+    /// Invariant: if there's at least one task then there's at least one thread.
+    /// Counts the jobs scheduled on `pool` until they exit, queued ones included.
+    size_t threads_running = 0;
     std::atomic<size_t> bytes_in_flight{0};
 
-    DequeWithMemoryTracking<Task> task_queue;
-    DequeWithMemoryTracking<RowGroupState> row_groups;
+    std::deque<Task> task_queue;
+    std::deque<RowGroupState> row_groups;
     FormatFilterInfoPtr format_filter_info;
 };
 

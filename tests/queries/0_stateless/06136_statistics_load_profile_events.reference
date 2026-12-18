@@ -1,19 +1,13 @@
 statistics disabled	0
 pruning cold	0
 pruning warm	0
-statistics disabled	0	399
-min max cold	0	399
-min max warm	0	399
 statistics disabled	35
 prewhere	35
 statistics disabled	80
 join	80
 06136_pruning_disabled	1	no parts	0	0
-06136_pruning_cold	1	all parts	1	1
+06136_pruning_cold	1	all parts	1	0
 06136_pruning_warm	1	no parts	0	0
-06136_min_max_disabled	1	no parts	0	0
-06136_min_max_cold	1	all parts	1	1
-06136_min_max_warm	1	no parts	0	0
 06136_prewhere_disabled	1	no parts	0	0
 06136_prewhere	1	all parts	1	1
 06136_join_disabled	1	no parts	0	0
