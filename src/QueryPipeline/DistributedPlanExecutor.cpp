@@ -798,7 +798,7 @@ static String serializeQueryPlan(const QueryPlan & query_plan, const ContextPtr 
         settings[Setting::max_rows_to_transfer], settings[Setting::max_bytes_to_transfer], OverflowMode::THROW);
 
     WriteBufferFromOwnString out;
-    query_plan.serializeForDistributedTask(out, DBMS_QUERY_PLAN_SERIALIZATION_VERSION, sets_transfer_limits);
+    query_plan.serializeForDistributedTask(out, QueryPlanSerializationVersion(), sets_transfer_limits);
     return out.str();
 }
 

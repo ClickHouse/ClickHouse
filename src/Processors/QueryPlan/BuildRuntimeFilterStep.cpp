@@ -45,7 +45,6 @@ namespace ErrorCodes
 {
     extern const int INCORRECT_DATA;
     extern const int LOGICAL_ERROR;
-    extern const int SUPPORT_IS_DISABLED;
 }
 
 static ITransformingStep::Traits getTraits()
@@ -435,7 +434,7 @@ void BuildRuntimeFilterStep::serializeSettings(QueryPlanSerializationSettings & 
 void BuildRuntimeFilterStep::serialize(Serialization & ctx) const
 {
     ctx.writeColumnName(filter_column_name);
-    encodeDataType(filter_column_type, ctx.out);
+    encodeDataType(filter_column_type, ctx.out, ctx.data_type_encoding_version);
     /// `filter_name` is `_runtime_filter_<fingerprint>` and `calculateJoinFingerprint` folds the join
     /// keys' composed names, so the id reads differently in the two plan builds exactly when the keys do
     /// (`__table1.k` here, `__table2.k` there). It is a per-build rendezvous id between the build and the
@@ -449,19 +448,7 @@ void BuildRuntimeFilterStep::serialize(Serialization & ctx) const
     writeStringBinary(ctx.for_cache_key ? String{} : filter_name, ctx.out);
     writeBinary(build_options.polarity == RuntimeFilterPolarity::Contains, ctx.out);
 
-    /// Step version 1 carries the filter exchange topology and the key. The registry picks version 0
-    /// for a peer whose release predates the transport. Such a peer would run the step as a local
-    /// build, and the filter would silently never arrive. So the topology is refused, not dropped.
-    if (ctx.step_version < 1)
-    {
-        if (hasFilterExchanges())
-            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                "make_distributed_plan: cannot serialize a BuildRuntimeFilterStep with filter exchanges "
-                "at step version {}; all nodes must run the same version",
-                ctx.step_version);
-        return;
-    }
-
+    /// Step version 1 carries the filter exchange topology and the key.
     writeBinary(UInt8(tree_exchange ? 1 : 0), ctx.out);
     if (tree_exchange)
     {
@@ -495,26 +482,23 @@ QueryPlanStepPtr BuildRuntimeFilterStep::deserialize(Deserialization & ctx)
     Strings tree_source_buckets;
     size_t tree_fan_in = 0;
     String filter_key;
-    if (ctx.step_version >= 1)
+    readBinary(has_tree_exchange, ctx.in);
+    if (has_tree_exchange > 1)
+        throw Exception(ErrorCodes::INCORRECT_DATA, "BuildRuntimeFilterStep has a malformed tree exchange flag");
+    if (has_tree_exchange)
     {
-        readBinary(has_tree_exchange, ctx.in);
-        if (has_tree_exchange > 1)
-            throw Exception(ErrorCodes::INCORRECT_DATA, "BuildRuntimeFilterStep has a malformed tree exchange flag");
-        if (has_tree_exchange)
-        {
-            readStringBinary(tree_exchange_id, ctx.in);
-            readVectorBinary(tree_source_buckets, ctx.in);
-            readVarUInt(tree_fan_in, ctx.in);
-            if (tree_exchange_id.empty() || tree_source_buckets.empty() || tree_fan_in == 0)
-                throw Exception(ErrorCodes::INCORRECT_DATA, "BuildRuntimeFilterStep has a malformed tree exchange");
-        }
-
-        readStringBinary(filter_key, ctx.in);
-        /// Only a build with filter exchanges carries its key. A local build must stay inert.
-        if (filter_key.empty() == static_cast<bool>(has_tree_exchange))
-            throw Exception(
-                ErrorCodes::INCORRECT_DATA, "BuildRuntimeFilterStep must carry a rendezvous key exactly when it has filter exchanges");
+        readStringBinary(tree_exchange_id, ctx.in);
+        readVectorBinary(tree_source_buckets, ctx.in);
+        readVarUInt(tree_fan_in, ctx.in);
+        if (tree_exchange_id.empty() || tree_source_buckets.empty() || tree_fan_in == 0)
+            throw Exception(ErrorCodes::INCORRECT_DATA, "BuildRuntimeFilterStep has a malformed tree exchange");
     }
+
+    readStringBinary(filter_key, ctx.in);
+    /// Only a build with filter exchanges carries its key. A local build must stay inert.
+    if (filter_key.empty() == static_cast<bool>(has_tree_exchange))
+        throw Exception(
+            ErrorCodes::INCORRECT_DATA, "BuildRuntimeFilterStep must carry a rendezvous key exactly when it has filter exchanges");
 
     auto geometry = RuntimeFilterGeometry::fromSettings(ctx.settings);
     if (has_tree_exchange)
@@ -640,10 +624,7 @@ void registerBuildRuntimeFilterStep(QueryPlanStepRegistry & registry);
 void registerBuildRuntimeFilterStep(QueryPlanStepRegistry & registry)
 {
     /// Version 1 adds the filter exchange topology.
-    registry.registerStep(
-        "BuildRuntimeFilter",
-        BuildRuntimeFilterStep::deserialize,
-        {{0, 0}, {1, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_RUNTIME_FILTER_EXCHANGES}});
+    registry.registerStep("BuildRuntimeFilter", BuildRuntimeFilterStep::deserialize, {{1, 0}});
 }
 
 }
