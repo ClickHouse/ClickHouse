@@ -1035,7 +1035,7 @@ void SerializationObject::serializeBinaryBulkStateSuffix(
 
         /// Second, write shared data paths statistics.
         const auto shared_data_paths_statistics = object_state->shared_data_paths_counter
-            ? object_state->shared_data_paths_counter->getMostFrequentPaths()
+            ? std::move(*object_state->shared_data_paths_counter).getMostFrequentPaths()
             : ColumnObject::Statistics::SharedDataPathsStatistics{};
         writeVarUInt(shared_data_paths_statistics.size(), *stream);
         for (const auto & [path, size] : shared_data_paths_statistics)

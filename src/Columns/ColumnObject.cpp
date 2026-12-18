@@ -2289,7 +2289,7 @@ ColumnObject::StatisticsPtr ColumnObject::getOrCalculateStatistics(std::optional
     const auto [shared_data_paths, _] = getSharedDataPathsAndValues();
     for (size_t i = 0; i != shared_data_paths->size(); ++i)
         counter.add(shared_data_paths->getDataAt(i));
-    calculated_statistics->shared_data_paths_statistics = counter.getMostFrequentPaths();
+    calculated_statistics->shared_data_paths_statistics = std::move(counter).getMostFrequentPaths();
 
     return calculated_statistics;
 }

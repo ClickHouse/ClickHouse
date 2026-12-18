@@ -70,19 +70,20 @@ void ObjectSharedDataPathsCounter::add(std::string_view path)
 
 void ObjectSharedDataPathsCounter::switchToApproximateCounting()
 {
-    approximate_counts = std::make_unique<SpaceSaving<std::string_view, StringViewHash>>(capacity);
+    auto counts = std::make_unique<SpaceSaving<std::string_view, StringViewHash>>(capacity);
     for (const auto & [path, count] : exact_counts)
-        approximate_counts->insert(path, count);
+        counts->insert(path, count);
+    approximate_counts = std::move(counts);
     exact_counts = {};
 }
 
-ColumnObject::Statistics::SharedDataPathsStatistics ObjectSharedDataPathsCounter::getMostFrequentPaths() const
+ColumnObject::Statistics::SharedDataPathsStatistics ObjectSharedDataPathsCounter::getMostFrequentPaths() &&
 {
     VectorWithMemoryTracking<PathCount> paths;
     if (approximate_counts)
     {
         /// The keys point into the arena of `approximate_counts`, which outlives `paths`.
-        auto counters = approximate_counts->topK(approximate_counts->size());
+        const auto & counters = approximate_counts->getCounters();
         paths.reserve(counters.size());
         /// The count of a path that entered the full counter includes the error inherited from the evicted paths,
         /// so only the count without the error is a guaranteed number of values.
@@ -92,7 +93,7 @@ ColumnObject::Statistics::SharedDataPathsStatistics ObjectSharedDataPathsCounter
     else
     {
         if (exact_counts.size() <= max_paths)
-            return exact_counts;
+            return std::move(exact_counts);
 
         paths.reserve(exact_counts.size());
         for (const auto & [path, count] : exact_counts)
