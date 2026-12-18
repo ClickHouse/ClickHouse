@@ -16,6 +16,8 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int INCORRECT_DATA;
+    extern const int NUMBER_OF_COLUMNS_DOESNT_MATCH;
     extern const int TYPE_MISMATCH;
     extern const int UNKNOWN_TYPE;
 }
@@ -164,7 +166,10 @@ Chunk CassandraSource::generate()
     cassandraWaitAndCheck(result_future);
     CassResultPtr result = cass_future_get_result(result_future);
 
-    assert(cass_result_column_count(result) == columns.size());
+    /// The loop below reads a value for each column of the sample block, and a missing value is a null pointer.
+    if (cass_result_column_count(result) != columns.size())
+        throw Exception(ErrorCodes::NUMBER_OF_COLUMNS_DOESNT_MATCH,
+            "The query to Cassandra returned {} columns, expected {}", cass_result_column_count(result), columns.size());
 
     assertTypes(result);
 
@@ -196,7 +201,10 @@ Chunk CassandraSource::generate()
     }
 
     size_t num_rows = columns.front()->size();
-    assert(cass_result_row_count(result) == num_rows);
+    /// The driver stops the iteration without an error when it cannot decode a row.
+    if (cass_result_row_count(result) != num_rows)
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "The result from Cassandra has {} rows, but only {} rows were read", cass_result_row_count(result), num_rows);
 
     return Chunk(std::move(columns), num_rows);
 }
