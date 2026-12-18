@@ -11,7 +11,6 @@
 #include <Processors/Executors/StreamingFormatExecutor.h>
 #include <Storages/Kafka/Clients/Error.h>
 #include <Storages/Kafka/KafkaConsumer.h>
-#include <Storages/Kafka/StorageKafkaUtils.h>
 #include <Common/logger_useful.h>
 #include <Common/saturatedDuration.h>
 
@@ -132,7 +131,7 @@ Chunk KafkaSource::generateImpl()
         /// as a bad message would drop a well-formed one. Rethrowing is only safe while nothing is
         /// committed: `kafka_commit_every_batch` commits the earlier polls of this block already.
         const bool memory_limit_of_the_server = rethrow_memory_limit
-            && StorageKafkaUtils::isMemoryLimitError(e.code()) && !consumer->commitsBetweenPolls();
+            && isMemoryAllocationError(e) && !consumer->commitsBetweenPolls();
 
         if (!memory_limit_of_the_server)
             ProfileEvents::increment(ProfileEvents::KafkaMessagesFailed);

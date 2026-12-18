@@ -98,8 +98,6 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
     extern const int SUPPORT_IS_DISABLED;
-    extern const int MEMORY_LIMIT_EXCEEDED;
-    extern const int CANNOT_ALLOCATE_MEMORY;
 }
 
 
@@ -1179,11 +1177,6 @@ void checkBrokerAddress(const RemoteHostFilter & remote_host_filter, const Strin
 {
     /// The name of a host has no colon, so a host with a colon is an IPv6 address.
     remote_host_filter.checkHostAndPort(host.contains(':') ? "[" + host + "]" : host, toString(port));
-}
-
-bool isMemoryLimitError(int code)
-{
-    return code == ErrorCodes::MEMORY_LIMIT_EXCEEDED || code == ErrorCodes::CANNOT_ALLOCATE_MEMORY;
 }
 
 SettingsChanges createSettingsAdjustments(KafkaSettings & kafka_settings, const String & schema_name)

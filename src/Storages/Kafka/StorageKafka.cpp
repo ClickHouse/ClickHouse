@@ -13,6 +13,7 @@
 #include <Parsers/ASTInsertQuery.h>
 #include <Parsers/ASTLiteral.h>
 #include <Processors/Executors/CompletedPipelineExecutor.h>
+#include <Processors/Executors/StreamingFormatExecutor.h>
 #include <Processors/QueryPlan/ISourceStep.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadFromStreamLikeEngine.h>
@@ -924,7 +925,7 @@ bool StorageKafka::streamToViews(UInt64 cycle_epoch)
             /// With `kafka_commit_every_batch` the offsets of a partially consumed block are already
             /// committed and are not rewound here, so the messages that did not make it into the views
             /// are lost rather than retried and a smaller batch would not help.
-            if (!StorageKafkaUtils::isMemoryLimitError(e.code()) || intermediate_commit || !can_reduce)
+            if (!isMemoryAllocationError(e) || intermediate_commit || !can_reduce)
                 throw;
 
             /// A concurrent cycle (`kafka_thread_per_consumer`) may have already halved the size this

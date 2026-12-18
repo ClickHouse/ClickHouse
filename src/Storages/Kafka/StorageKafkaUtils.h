@@ -79,9 +79,6 @@ String validateBrokerList(const String & broker_list, const ContextPtr & context
 /// `[address]` and `[address]:port`. Throws `UNACCEPTABLE_URL` for an address the filter does not allow.
 void checkBrokerAddress(const RemoteHostFilter & remote_host_filter, const String & host, UInt16 port);
 
-/// A memory limit describes the state of the server, not the message being read.
-bool isMemoryLimitError(int code);
-
 SettingsChanges createSettingsAdjustments(KafkaSettings & kafka_settings, const String & schema_name);
 
 bool checkDependencies(const StorageID & table_id, const ContextPtr& context);

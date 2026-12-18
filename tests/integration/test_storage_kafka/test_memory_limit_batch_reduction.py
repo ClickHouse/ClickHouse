@@ -721,7 +721,7 @@ def test_memory_error_on_select_names_the_message(kafka_cluster):
         # A block is never cut short of a polled batch, so a limit below the size of one batch is
         # reached while the batch is being parsed, which is where the callback runs.
         error = instance.query_and_get_error(
-            "SELECT sum(length(value)) FROM test.kafka"
+            "SELECT sum(cityHash64(value)) FROM test.kafka"
             f" SETTINGS max_memory_usage = {POLL_SIZE * ROW_BYTES // 2}"
         )
         logging.debug("Direct select error: %s", error)
