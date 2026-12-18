@@ -69,7 +69,7 @@ RuntimeFilterConfig makeConfig(const RuntimeFilterGeometry & geometry)
 std::unique_ptr<AdaptiveSetRuntimeFilter> makeFilter()
 {
     auto filter = std::make_unique<AdaptiveSetRuntimeFilter>(
-        make_intrusive<DataTypeUInt64>(),
+        std::make_shared<DataTypeUInt64>(),
         makeGeometry(),
         /*distinct_keys_hint_=*/std::nullopt,
         /*distinct_keys_hint_matches_filter_key_=*/false);
@@ -104,7 +104,7 @@ std::unique_ptr<AdaptiveSetRuntimeFilter> deserializeFromString(const String & d
 {
     ReadBufferFromString in(data);
     return std::make_unique<AdaptiveSetRuntimeFilter>(
-        AdaptiveSetRuntimeFilter::deserialize(in, make_intrusive<DataTypeUInt64>(), makeGeometry(bloom_bytes)));
+        AdaptiveSetRuntimeFilter::deserialize(in, std::make_shared<DataTypeUInt64>(), makeGeometry(bloom_bytes)));
 }
 
 std::vector<bool> maskToVector(const ColumnPtr & mask, size_t rows)
@@ -119,7 +119,7 @@ std::vector<bool> maskToVector(const ColumnPtr & mask, size_t rows)
 std::vector<bool> probe(const AdaptiveSetRuntimeFilter & filter, UInt64 from, UInt64 to)
 {
     std::optional<size_t> rows_passed;
-    return maskToVector(filter.find({makeColumn(from, to), make_intrusive<DataTypeUInt64>(), "probe"}, rows_passed), to - from);
+    return maskToVector(filter.find({makeColumn(from, to), std::make_shared<DataTypeUInt64>(), "probe"}, rows_passed), to - from);
 }
 
 /// The second byte of the state is the phase tag: 0 = exact values, 1 = bloom filter.
@@ -262,7 +262,7 @@ namespace
 
 DataTypePtr stringType()
 {
-    return make_intrusive<DataTypeString>();
+    return std::make_shared<DataTypeString>();
 }
 
 ColumnPtr makeStringColumn(size_t count, size_t value_bytes)
@@ -300,7 +300,7 @@ TEST(RuntimeFilterSerialization, LongTypeNameFitsTheExactStateBound)
     values.reserve(30000);
     for (Int16 i = 0; i < 30000; ++i)
         values.emplace_back("value_padded_to_a_long_name_xxxxxxxxxxxxxxxxxxxx_" + std::to_string(i), i);
-    const auto enum_type = make_intrusive<DataTypeEnum16>(std::move(values));
+    const auto enum_type = std::make_shared<DataTypeEnum16>(std::move(values));
 
     const UInt64 bytes_limit = 1 << 20;
     ASSERT_GT(enum_type->getName().size(), bytes_limit + 64 * 1024);
@@ -360,28 +360,6 @@ TEST(RuntimeFilterSerialization, OversizedExactStateRejected)
     }
 }
 
-TEST(RuntimeFilterSerialization, TransportedPartialOfUInt16KeysSwitchesToBloomFilter)
-{
-    /// A local filter would switch to a dense bitset, which the serialized state cannot carry.
-    const auto type = make_intrusive<DataTypeUInt16>();
-    AdaptiveSetRuntimeFilter filter(type, makeGeometry(), /*distinct_keys_hint_=*/std::nullopt, /*distinct_keys_hint_matches_filter_key_=*/false);
-    filter.boundExactSetByKeyBytes();
-    auto keys = ColumnUInt16::create();
-    for (UInt16 key = 0; key < 2 * EXACT_VALUES_LIMIT; ++key)
-        keys->insertValue(key);
-    filter.insert(std::move(keys));
-
-    const String state = serializeToString(filter);
-    ReadBufferFromString in(state);
-    auto received = AdaptiveSetRuntimeFilter::deserialize(in, type, makeGeometry());
-    finishInsert(received);
-    auto probe = ColumnUInt16::create();
-    probe->insertValue(1);
-    probe->insertValue(static_cast<UInt16>(2 * EXACT_VALUES_LIMIT - 1));
-    std::optional<size_t> rows_passed;
-    EXPECT_EQ(maskToVector(received.find(ColumnWithTypeAndName(std::move(probe), type, "k"), rows_passed), 2), (std::vector<bool>{true, true}));
-}
-
 TEST(RuntimeFilterSerialization, OnlyATransportedPartialBoundsTheKeyBytes)
 {
     /// 2000 `UInt64` keys are 16000 bytes, but their hash table buffer is larger than 20000 bytes.
@@ -391,18 +369,17 @@ TEST(RuntimeFilterSerialization, OnlyATransportedPartialBoundsTheKeyBytes)
     const auto make = [&](bool transported)
     {
         AdaptiveSetRuntimeFilter filter(
-            make_intrusive<DataTypeUInt64>(), geometry,
+            std::make_shared<DataTypeUInt64>(), geometry,
             /*distinct_keys_hint_=*/std::nullopt,
             /*distinct_keys_hint_matches_filter_key_=*/false);
         if (transported)
             filter.boundExactSetByKeyBytes();
         filter.insert(makeColumn(0, 2000));
-        return filter;
+        return serializeToString(filter);
     };
-    /// A local filter keeps the buffer bound, so it changes to a bloom filter. It is never serialized.
-    EXPECT_EQ(make(/*transported=*/false).describe().kind, RuntimeFilterKind::BloomFilter);
-    auto transported_filter = make(/*transported=*/true);
-    EXPECT_FALSE(isBloomState(serializeToString(transported_filter)));
+    /// A local filter keeps the buffer bound, so it changes to a bloom filter.
+    EXPECT_TRUE(isBloomState(make(/*transported=*/false)));
+    EXPECT_FALSE(isBloomState(make(/*transported=*/true)));
 }
 
 TEST(RuntimeFilterSerialization, ShortStringKeysStayExactUpToTheRaisedRowBound)
@@ -478,7 +455,7 @@ TEST(RuntimeFilterSerialization, DegradedBloomIsSizedByGeometryNotTheExactByteBo
     /// the estimate-raised row bound needs room for the keys. The bloom filter that the exact phase
     /// degrades to must not follow it: it stays at `bloom_filter_bytes`, the width every node that
     /// merges a partial of this exchange allocates. Blooms of different widths cannot be merged.
-    const auto type = make_intrusive<DataTypeUInt64>();
+    const auto type = std::make_shared<DataTypeUInt64>();
     auto geometry = makeGeometry();
     geometry.exact_bytes_limit = 64 * BLOOM_BYTES;
     geometry.exact_values_limit = 4;
@@ -511,7 +488,7 @@ namespace
 
 SharedHeader serializationHeader()
 {
-    auto type = make_intrusive<DataTypeUInt64>();
+    auto type = std::make_shared<DataTypeUInt64>();
     return std::make_shared<const Block>(Block{ColumnWithTypeAndName(ColumnUInt64::create(), type, "x")});
 }
 
@@ -522,7 +499,7 @@ makeBuildStep(bool with_topology, const String & filter_key = "rendezvous-key", 
     BuildRuntimeFilterStep step(
         header,
         "x",
-        make_intrusive<DataTypeUInt64>(),
+        std::make_shared<DataTypeUInt64>(),
         "f",
         filter_key,
         RuntimeFilterBuildOptions{
@@ -637,7 +614,7 @@ TEST(RuntimeFilterSerialization, MergeStepRequiresRuntimeFilterExchangesVersion)
 {
     constexpr UInt64 pre_exchanges_version = DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_RUNTIME_FILTER_EXCHANGES - 1;
     const MergeRuntimeFiltersStep step(
-        "f", make_intrusive<DataTypeUInt64>(), makeGeometry(), "exchange_1", {"0", "1"}, 2, {{"exchange_2", {"0"}}});
+        "f", std::make_shared<DataTypeUInt64>(), makeGeometry(), "exchange_1", {"0", "1"}, 2, {{"exchange_2", {"0"}}});
 
     auto serialize_step = [](const IQueryPlanStep & merge_step, UInt64 version, QueryPlanSerializationSettings & settings)
     {

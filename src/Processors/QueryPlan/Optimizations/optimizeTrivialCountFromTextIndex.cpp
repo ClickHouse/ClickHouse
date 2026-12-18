@@ -1,5 +1,4 @@
 #include <IO/Operators.h>
-#include <Common/SetWithMemoryTracking.h>
 #include <IO/WriteBufferFromString.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
@@ -211,7 +210,7 @@ bool guardsHold(const ReadFromMergeTree & reading)
 
         if (max_partitions_to_read > 0)
         {
-            SetWithMemoryTracking<String> partitions;
+            std::set<String> partitions;
             for (const auto & part_with_ranges : reading.getParts())
             {
                 partitions.insert(part_with_ranges.data_part->info.getPartitionId());
@@ -251,11 +250,8 @@ bool guardsHold(const ReadFromMergeTree & reading)
     if (!reading.getStorageID().hasDatabase() || getEffectiveRowPolicyFilter(reading.getMergeTreeData(), context))
         return false;
 
-    /// A pending DROP COLUMN (a metadata mutation) makes the reader return defaults, so the cardinalities are stale.
     if (const auto & mutations = reading.getMutationsSnapshot();
-        mutations
-        && (mutations->hasDataMutations() || mutations->hasMetadataMutations() || mutations->hasPatchParts()
-            || mutations->hasLightweightDeletedMask()))
+        mutations && (mutations->hasDataMutations() || mutations->hasPatchParts() || mutations->hasLightweightDeletedMask()))
         return false;
 
     if (reading.getStorageMetadata()->hasUniqueKey())
@@ -291,8 +287,8 @@ std::optional<ResolvedQuery> recoverSearchQuery(const ReadFromMergeTree & readin
         if (query->getDirectReadMode() != TextIndexDirectReadMode::Exact)
             return {};
 
-        /// Pattern/LIKE needs a posting scan. An exact phrase is matched from the positions in the index.
-        if (!query->getPatterns().empty())
+        /// Phrase needs positions; pattern/LIKE needs a posting scan.
+        if (query->getSearchMode() == TextSearchMode::Phrase || !query->getPatterns().empty())
             return {};
 
         if (query->getTokens().empty())
@@ -304,24 +300,22 @@ std::optional<ResolvedQuery> recoverSearchQuery(const ReadFromMergeTree & readin
     return {};
 }
 
-/// E.g. "Trivial count from text index (idx, token = "alpha")" or "... (idx, tokens = ["alpha", "zeta"])"
-/// or "... (idx, phrase = ["alpha", "zeta"])".
+/// E.g. "Trivial count from text index (idx, token = "alpha")" or "... (idx, tokens = ["alpha", "zeta"])".
 String makeStepDescription(const ResolvedQuery & resolved)
 {
-    const bool is_phrase = resolved.query->getSearchMode() == TextSearchMode::Phrase;
-    const auto & query_tokens = is_phrase ? resolved.query->getPhraseTokens() : resolved.query->getTokens();
+    const auto & query_tokens = resolved.query->getTokens();
     const auto & tokenizer = *resolved.condition->getTokenizer();
 
     WriteBufferFromOwnString description;
     description << "Trivial count from text index (" << resolved.index.index->index.name << ", ";
 
-    if (!is_phrase && query_tokens.size() == 1)
+    if (query_tokens.size() == 1)
     {
         description << "token = " << tokenizer.formatTokenForLogs(query_tokens.front());
     }
     else
     {
-        description << (is_phrase ? "phrase = [" : "tokens = [");
+        description << "tokens = [";
         for (size_t i = 0; i < query_tokens.size(); ++i)
             description << (i == 0 ? "" : ", ") << tokenizer.formatTokenForLogs(query_tokens[i]);
         description << "]";
@@ -429,10 +423,6 @@ bool optimizeTrivialCountFromTextIndex(QueryPlan::Node & node, QueryPlan::Nodes 
     }
 
     String description = makeStepDescription(*search_query);
-
-    if (!matched->reading->getQueryInfo().is_internal && matched->reading->getContext()->hasQueryContext())
-        matched->reading->getContext()->getQueryContext()->addUsedDataSkippingIndex(
-            matched->reading->getMergeTreeData().getStorageID(), search_query->index.index->index.name);
 
     auto & source_node = nodes.emplace_back();
     source_node.step = std::make_unique<ReadFromTextIndexCount>(
