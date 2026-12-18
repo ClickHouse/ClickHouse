@@ -319,7 +319,9 @@ QueryPipeline readPart(
 /// - A function which can return different results for the same arguments, for example `rand`, `now` or `dictGet`.
 ///   A function which is not found is treated as such too, because it is not known what it calculates. A function which takes
 ///   this property from its arguments is not found by its name: for example, `arrayReduce` of a sampling aggregate function
-///   (`groupArraySample`). A normal projection with such a function can fail the check although it is healthy.
+///   (`groupArraySample`). A healthy projection with such a function can fail the check, and can even be marked broken, when
+///   its sampled values happen to match the calculation from all rows (for example, an exact `sum` over sampled input). This
+///   limitation is documented in the description of `check_query_verify_projection_deleted_rows`.
 /// - A subquery or a table on the right side of `IN`, whose contents can change independently of the part.
 std::optional<String> findNonRepeatableExpression(const IAST & ast, const ContextPtr & context)
 {

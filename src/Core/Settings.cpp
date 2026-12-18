@@ -5953,6 +5953,8 @@ A normal projection part which matches neither calculation fails the check too. 
 
 The check reads the columns required by the projections from every checked part with a lightweight delete mask.
 
+Projections whose queries contain functions that are nondeterministic depending on their arguments, such as `arrayReduce` with an unseeded `groupArraySample`, are not reliably verifiable: the check can report false failures for them and mark healthy normal or aggregate projection parts as broken. Functions which are nondeterministic by themselves (for example `rand`, `now`, `dictGet`), subqueries and tables on the right side of `IN` are recognized, and such projections are reported as not verified.
+
 Possible values:
 
 - 0 — the projections are not verified against the rows of the part.
