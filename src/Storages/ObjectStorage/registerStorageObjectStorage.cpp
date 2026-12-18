@@ -333,7 +333,7 @@ With the `hive` partition strategy, the default set by `file_like_engine_default
 
 `wildcard`: Replaces the `{_partition_id}` wildcard in the file path with the actual partition key. Reading is not supported. It is selected by default when the path contains `{_partition_id}`.
 
-When no `partition_strategy` is set, a path with another glob uses no partition strategy and ignores `PARTITION BY`. A path without a glob uses `hive` when `file_like_engine_default_partition_strategy` is `hive`; otherwise it uses no partition strategy.
+When no `partition_strategy` is set, a path with another glob uses no partition strategy and ignores `PARTITION BY`. A path without a glob uses `hive` when `file_like_engine_default_partition_strategy` is `hive`; otherwise it uses no partition strategy. On load, a stored definition without `partition_strategy` and with a path without a glob uses no partition strategy, as tables created before version 26.6 did, when only such a version could have created it, for example when its partition key is a `Nullable` column. Otherwise it uses `hive`.
 
 `hive` implements hive style partitioning for reads & writes. Reading is implemented using a recursive glob pattern that skips hidden paths (segments starting with `_` or `.`, e.g. `_temporary/`, `.spark-staging-<id>/`, `_SUCCESS`), following the Hive ecosystem convention. Writing generates files using the following format: `<prefix>/<key1=val1/key2=val2...>/<snowflakeid>.<toLower(file_format)>`.
 
@@ -463,7 +463,7 @@ With the `hive` partition strategy, the default set by `file_like_engine_default
 
 `wildcard`: Replaces the `{_partition_id}` wildcard in the file path with the actual partition key. Reading is not supported. It is selected by default when the path contains `{_partition_id}`.
 
-When no `partition_strategy` is set, a path with another glob uses no partition strategy and ignores `PARTITION BY`. A path without a glob uses `hive` when `file_like_engine_default_partition_strategy` is `hive`; otherwise it uses no partition strategy.
+When no `partition_strategy` is set, a path with another glob uses no partition strategy and ignores `PARTITION BY`. A path without a glob uses `hive` when `file_like_engine_default_partition_strategy` is `hive`; otherwise it uses no partition strategy. On load, a stored definition without `partition_strategy` and with a path without a glob uses no partition strategy, as tables created before version 26.6 did, when only such a version could have created it, for example when its partition key is a `Nullable` column. Otherwise it uses `hive`.
 
 `hive` implements hive style partitioning for reads & writes. Reading is implemented using a recursive glob pattern, it is equivalent to `SELECT * FROM s3('table_root/**.parquet')`, except that hidden paths (segments below the table root starting with `_` or `.`, e.g. `_temporary/`, `.spark-staging-<id>/`, `_SUCCESS`) are skipped, following the Hive ecosystem convention. For plain glob paths without a partition strategy, the same filtering is available via the `s3_skip_hidden_files` / `azure_skip_hidden_files` / `hdfs_skip_hidden_files` settings.
 Writing generates files using the following format: `<prefix>/<key1=val1/key2=val2...>/<snowflakeid>.<toLower(file_format)>`.
@@ -2516,9 +2516,11 @@ void registerStorageDeltaLake(StorageFactory & factory)
                         configuration = std::make_shared<StorageS3DeltaLakeConfiguration>(storage_settings);
                         break;
                     }
+#if USE_AZURE_BLOB_STORAGE
                     case ObjectStorageType::Azure:
                         configuration = std::make_shared<StorageAzureDeltaLakeConfiguration>(storage_settings);
                         break;
+#endif
                     case ObjectStorageType::Local:
                         configuration = std::make_shared<StorageLocalDeltaLakeConfiguration>(storage_settings);
                         break;
@@ -2705,6 +2707,22 @@ Writes work for S3 and GCS, and for Azure from version 26.9.
 ### Data cache {#data-cache}
 
 The `DeltaLake` table engine and table function support data caching, the same as `S3`, `AzureBlobStorage`, `HDFS` storages. See ["S3 table engine"](/reference/engines/table-engines/integrations/s3#data-cache) for more details.
+
+## Progress and estimated run time of a query {#query-progress}
+
+A query that reads a Delta Lake table finds out how much it has to read from the Delta log, before it reads the data files. The totals are in the `total_rows_approx` and `total_bytes_approx` columns of `system.processes` and in the progress sent to the client, soon after the query starts, so the run time of the query can be estimated as `elapsed * total_rows_approx / read_rows`. The `max_estimated_execution_time` and `max_rows_to_read` settings check the same total number of rows.
+
+The totals are reported once, when all the data files of the query are known, and they cover the data files left after:
+
+- pruning by the values of the partition columns;
+- pruning by the statistics of the data files recorded in the Delta log (`minValues`, `maxValues`, `nullCount`).
+
+What is skipped later, while a data file is read, is still in the totals: row groups and pages skipped by the statistics and Bloom filters of the Parquet file, rows filtered out by `PREWHERE`, row groups skipped by the query condition cache. With a selective filter `read_rows` can therefore stay below `total_rows_approx`, and the estimate of the run time is then an upper bound.
+
+- `total_rows_approx` is the sum of `numRecords` of the data files; the rows removed by deletion vectors are counted. It is reported only if every data file has `numRecords` in the Delta log. Otherwise the number of rows of the query is not known, and it is not reported at all, rather than as a sum over a part of the files.
+- `total_bytes_approx` is the total size of the data files, which the Delta log always has. Use it when `total_rows_approx` is not known. It counts whole files, while `read_bytes` counts only the columns that the query reads, so compare it with `ProfileEvents['ObjectStorageFinishedObjectsBytes']`, the size of the data files that the query has finished reading: `elapsed * total_bytes_approx / ProfileEvents['ObjectStorageFinishedObjectsBytes']`.
+
+If a query reads more data files than one listing batch holds (1000 by default for S3, see `s3_list_object_keys_size`), the totals take one more pass over the Delta log. The `delta_lake_report_scan_totals_upfront` setting turns this behaviour off: `total_rows_approx` then grows as the data files are opened. It also does so if the query has a filter on the `_path` or `_file` virtual columns, and if the read is distributed over a cluster.
 
 ## See also {#see-also}
 
