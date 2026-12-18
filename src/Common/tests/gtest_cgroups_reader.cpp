@@ -342,6 +342,95 @@ TEST(CgroupsBrokenInactiveFile, UsageIsUnaffected)
     }
 }
 
+/// cgroup v1 `memory.stat` is non-hierarchical for `rss`: it only counts processes directly in
+/// that cgroup, while `total_rss` aggregates descendants. On systemd hosts ClickHouse lives in a
+/// child cgroup such as `/system.slice/clickhouse-server.service`, while the root cgroup only has a
+/// few MiB of processes left in it. Resolving the process's own cgroup directory instead of always
+/// reading the mount root is required so that `MemoryWorker` (and `CGroupMemoryUsed`) observe
+/// ClickHouse's real resident memory rather than ~0.
+TEST(CgroupsV1PathResolution, ResolveProcessCgroup)
+{
+    const auto mount_root = fs::absolute("./test_cgroups_v1_path_mount");
+    fs::remove_all(mount_root);
+
+    auto write_stat = [](const fs::path & path, const std::string & content)
+    {
+        fs::create_directories(path.parent_path());
+        WriteBufferFromFile file(path.string());
+        file.write(content.data(), content.size());
+        file.finalize();
+        file.sync();
+    };
+
+    const auto mount = mount_root / "memory";
+    const auto service = mount / "system.slice/clickhouse-server.service";
+    write_stat(mount / "memory.stat", "rss 5058560\ntotal_rss 52698411008\n");
+    write_stat(service / "memory.stat", "rss 47701954560\ntotal_rss 47701954560\n");
+    write_stat(mount / "kubepods/pod1/abc.scope/memory.stat", "rss 12345\n");
+
+    /// Basic v1 line: controller is `memory`, path points at the service child cgroup.
+    {
+        auto resolved = MemoryWorkerHelpers::resolveCgroupsV1Path(
+            "13:memory:/system.slice/clickhouse-server.service\n12:perf_event:/\n", mount_root);
+        ASSERT_TRUE(resolved.has_value());
+        ASSERT_EQ(*resolved, service.lexically_normal().string());
+    }
+
+    /// A reader opened on the resolved path reports the service cgroup's `rss`, not the tiny
+    /// root cgroup value (regression for the dynamic hard-limit undercount).
+    {
+        auto resolved = MemoryWorkerHelpers::resolveCgroupsV1Path(
+            "13:memory:/system.slice/clickhouse-server.service\n", mount_root);
+        ASSERT_TRUE(resolved.has_value());
+        auto reader = ICgroupsReader::createCgroupsReader(ICgroupsReader::CgroupsVersion::V1, *resolved);
+        ASSERT_EQ(reader->readMemoryUsage(), 47701954560ull);
+    }
+
+    /// cgroup v2-looking entries (`0::/`) and unrelated controllers are ignored; `memory` may
+    /// also be listed together with other controllers.
+    {
+        auto resolved = MemoryWorkerHelpers::resolveCgroupsV1Path(
+            "0::/\n1:name=systemd:/system.slice/foo.service\n4:cpu,memory:/kubepods/pod1/abc.scope\n",
+            mount_root);
+        ASSERT_TRUE(resolved.has_value());
+        ASSERT_EQ(*resolved, (mount / "kubepods/pod1/abc.scope").lexically_normal().string());
+    }
+
+    /// The root cgroup is addressed as `/`.
+    {
+        auto resolved = MemoryWorkerHelpers::resolveCgroupsV1Path("12:memory:/\n", mount_root);
+        ASSERT_TRUE(resolved.has_value());
+        ASSERT_EQ(*resolved, mount.lexically_normal().string());
+    }
+
+    /// Container bind mount: the mount root represents the process's cgroup, so the full path
+    /// from `/proc/self/cgroup` does not exist under it; walking up finds the root `memory.stat`.
+    {
+        const auto container_mount_root = fs::absolute("./test_cgroups_v1_path_container");
+        fs::remove_all(container_mount_root);
+        write_stat(container_mount_root / "memory/memory.stat", "rss 7777\n");
+        auto resolved = MemoryWorkerHelpers::resolveCgroupsV1Path(
+            "13:memory:/system.slice/clickhouse-server.service\n", container_mount_root);
+        ASSERT_TRUE(resolved.has_value());
+        ASSERT_EQ(*resolved, (container_mount_root / "memory").lexically_normal().string());
+        fs::remove_all(container_mount_root);
+    }
+
+    /// No memory-controller line (only cgroup v2 / unrelated hierarchies): cannot resolve.
+    ASSERT_FALSE(MemoryWorkerHelpers::resolveCgroupsV1Path("0::/\n1:name=systemd:/foo\n", mount_root).has_value());
+
+    /// `memory.stat` missing in the resolved cgroup and all of its ancestors: cannot resolve.
+    {
+        const auto empty_mount_root = mount_root / "empty_mount";
+        fs::create_directories(empty_mount_root / "memory/system.slice");
+        ASSERT_FALSE(
+            MemoryWorkerHelpers::resolveCgroupsV1Path("13:memory:/system.slice/clickhouse-server.service\n", empty_mount_root)
+                .has_value());
+    }
+
+    fs::remove_all(mount_root);
+}
+
 /// Decision matrix for the cgroup-aware dynamic hard-limit headroom computation
 /// (`MemoryWorker::readAvailableForDynamicLimit`), exercised through the pure
 /// `decideCgroupLevelAvailability` helper so the cases do not require real cgroup files.

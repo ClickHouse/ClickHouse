@@ -277,16 +277,17 @@ private:
 ///   If this is not the case, then other processe's memory consumption may affect the internal
 ///   memory tracker ...
 /// - Cgroups v1 and v2 allow nested cgroup hierarchies. As v1 is deprecated for over half a
-///   decade and will go away at some point, hierarchical detection is only implemented for v2.
+///   decade and will go away at some point, hierarchical memory-limit detection is only implemented
+///   for v2; on v1 the process's own cgroup directory is resolved from `/proc/self/cgroup`.
 /// - I did not test what happens if a host has v1 and v2 simultaneously enabled. I believe such
 ///   systems existed only for a short transition period.
 
 std::optional<std::string> getCgroupsV1Path()
 {
-    auto path = std::filesystem::path(default_cgroups_mount) / "memory/memory.stat";
-    if (!fs::exists(path))
-        return {};
-    return {std::filesystem::path(default_cgroups_mount) / "memory"};
+    ReadBufferFromFile buf(std::string("/proc/self/cgroup"));
+    std::string proc_self_cgroup;
+    readStringUntilEOF(proc_self_cgroup, buf);
+    return MemoryWorkerHelpers::resolveCgroupsV1Path(proc_self_cgroup, std::filesystem::path(default_cgroups_mount));
 }
 
 }
@@ -402,6 +403,91 @@ uint64_t reclaimableFromCgroupV2Stat(ReadBuffer & buf)
     }
 
     return active_file + inactive_file + slab_reclaimable;
+}
+
+std::optional<std::string> resolveCgroupsV1Path(std::string_view proc_self_cgroup, const std::filesystem::path & mount_root)
+{
+    const std::filesystem::path memory_mount = (mount_root / "memory").lexically_normal();
+
+    /// Format of each `/proc/self/cgroup` line is:
+    ///   hierarchy-ID:controller-list:cgroup-path
+    /// For cgroup v1, find the line whose controller list contains `memory`. The v2 entry has an
+    /// empty controller list (`0::/`) and is skipped here.
+    std::optional<std::string_view> cgroup_path;
+    size_t line_begin = 0;
+    while (line_begin < proc_self_cgroup.size())
+    {
+        size_t line_end = proc_self_cgroup.find('\n', line_begin);
+        if (line_end == std::string_view::npos)
+            line_end = proc_self_cgroup.size();
+
+        std::string_view line = proc_self_cgroup.substr(line_begin, line_end - line_begin);
+        if (!line.empty() && line.back() == '\r')
+            line.remove_suffix(1);
+        line_begin = line_end + 1;
+
+        size_t first_colon = line.find(':');
+        if (first_colon == std::string_view::npos)
+            continue;
+        size_t second_colon = line.find(':', first_colon + 1);
+        if (second_colon == std::string_view::npos)
+            continue;
+
+        std::string_view controllers = line.substr(first_colon + 1, second_colon - first_colon - 1);
+        bool has_memory_controller = false;
+        size_t controller_begin = 0;
+        while (controller_begin <= controllers.size())
+        {
+            size_t controller_end = controllers.find(',', controller_begin);
+            if (controller_end == std::string_view::npos)
+                controller_end = controllers.size();
+            if (controllers.substr(controller_begin, controller_end - controller_begin) == "memory")
+            {
+                has_memory_controller = true;
+                break;
+            }
+            if (controller_end == controllers.size())
+                break;
+            controller_begin = controller_end + 1;
+        }
+        if (!has_memory_controller)
+            continue;
+
+        cgroup_path = line.substr(second_colon + 1);
+        break;
+    }
+
+    if (!cgroup_path)
+        return std::nullopt;
+
+    std::filesystem::path relative{std::string(*cgroup_path)};
+    if (relative.is_absolute())
+        relative = relative.relative_path();
+    relative = relative.lexically_normal();
+    if (relative == ".")
+        relative.clear();
+
+    /// Reject paths that escape the memory hierarchy (defensive; the kernel reports normalized paths).
+    for (const auto & component : relative)
+    {
+        if (component == "..")
+            return std::nullopt;
+    }
+
+    std::filesystem::path current = relative.empty() ? memory_mount : (memory_mount / relative).lexically_normal();
+
+    /// Walk up from the process's cgroup to the memory mount root and use the nearest directory
+    /// that has `memory.stat`. Walking up also handles container bind mounts where the mount root
+    /// already represents the process's cgroup while `/proc/self/cgroup` still shows the full path.
+    while (current != current.root_path())
+    {
+        if (std::filesystem::exists(current / "memory.stat"))
+            return current.string();
+        if (current == memory_mount)
+            break;
+        current = current.parent_path();
+    }
+    return std::nullopt;
 }
 
 }
