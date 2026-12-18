@@ -10,7 +10,9 @@
 #include <Analyzer/traverseQueryTree.h>
 #include <Columns/IColumn.h>
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeString.h>
+#include <DataTypes/TypeTree.h>
 #include <Functions/IFunction.h>
 #include <Interpreters/ClusterProxy/SelectStreamFactory.h>
 #include <Interpreters/ClusterProxy/executeQuery.h>
@@ -28,6 +30,7 @@
 #include <Storages/StorageDummy.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/buildQueryTreeForShard.h>
+#include <Common/DateLUT.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/checkStackSize.h>
@@ -182,9 +185,18 @@ bool isSupportedQuery(const QueryNode & query, const DistributedReadMetadata & m
         return false;
 
     const auto & projection = query.getProjectionColumns();
-    if (projection.size() != columns || query.getProjection().getNodes().size() != columns
-        || std::ranges::any_of(projection, [](const auto & column) { return isNothingOrNullableNothing(column.type); }))
+    if (projection.size() != columns || query.getProjection().getNodes().size() != columns)
         return false;
+
+    /// The target type name does not encode the implicit time zone captured by the `Distributed`
+    /// header. It need not match either the current session or the shard's default time zone.
+    const auto has_implicit_time_zone = [](const IDataType & type)
+    {
+        return isDateTimeOrDateTime64(type) && getDateTimeTimezone(type).empty();
+    };
+    for (const auto & column : projection)
+        if (isNothingOrNullableNothing(column.type) || anyInTypeTree(*column.type, has_implicit_time_zone))
+            return false;
 
     return isSupportedExpression(query.getProjectionNode(), *table)
         && (!query.hasWhere() || isSupportedExpression(query.getWhere(), *table));
@@ -350,8 +362,9 @@ QueryTreeNodePtr buildLocalQuery(const Branch & branch, const Names & aliases, c
     query.clearSettingsChanges();
     query.setProjectionAliasesToOverride({});
 
-    /// Each arm used to be converted by `RemoteQueryExecutor::adaptBlockStructure` before the
-    /// set operation. `__castColumn` uses those same context-independent conversion rules.
+    /// Match `RemoteQueryExecutor::adaptBlockStructure` before the set operation, including the
+    /// initiator's effective time zone when `session_timezone` is unset and server defaults differ.
+    const auto & initiator_time_zone = getDateLUTTimeZone(DateLUT::instance());
     auto & expressions = query.getProjection().getNodes();
     NamesAndTypes projection;
     projection.reserve(aliases.size());
@@ -361,7 +374,8 @@ QueryTreeNodePtr buildLocalQuery(const Branch & branch, const Names & aliases, c
         expression->setAlias("");
         const auto & type = branch.query.getProjectionColumns()[i].type;
         auto type_name = std::make_shared<ConstantNode>(type->getName(), make_intrusive<DataTypeString>());
-        auto cast = createResolvedFunction(context, "__castColumn", {std::move(expression), std::move(type_name)});
+        auto time_zone = std::make_shared<ConstantNode>(initiator_time_zone, make_intrusive<DataTypeString>());
+        auto cast = createResolvedFunction(context, "__castColumn", {std::move(expression), std::move(type_name), std::move(time_zone)});
         cast->setAlias(aliases[i]);
         expressions[i] = std::move(cast);
         projection.emplace_back(aliases[i], type);

@@ -418,34 +418,71 @@ SELECT k FROM (
 ) ORDER BY k
 SETTINGS optimize_intersect_by_sharding_key = 1;
 
--- Context-independent `__castColumn` preserves DateTime64(3) -> String formatting ('...0.100', not '...0.1')
--- even when date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands = 1.
-CREATE TABLE shard_0.l_local_dt_06187 (k UInt64, s String) ENGINE = MergeTree ORDER BY k;
-CREATE TABLE shard_1.l_local_dt_06187 (k UInt64, s String) ENGINE = MergeTree ORDER BY k;
-CREATE TABLE shard_0.r_local_dt_06187 (rk UInt64, rs DateTime64(3, 'UTC')) ENGINE = MergeTree ORDER BY rk;
-CREATE TABLE shard_1.r_local_dt_06187 (rk UInt64, rs DateTime64(3, 'UTC')) ENGINE = MergeTree ORDER BY rk;
+-- The implicit time zone must come from the initiator at query time, not from the shard table at creation.
+-- An explicit `UTC` and the default `castColumn` fractional formatting must be preserved.
+SET session_timezone = 'UTC', allow_suspicious_low_cardinality_types = 1;
+CREATE TABLE shard_0.l_local_dt_06187
+(
+    k UInt64, s String, dt String, dt64 String, n String, lc String, arr Array(String)
+) ENGINE = MergeTree ORDER BY k;
+CREATE TABLE shard_1.l_local_dt_06187 AS shard_0.l_local_dt_06187;
+CREATE TABLE shard_0.r_local_dt_06187
+(
+    rk UInt64, rs DateTime64(3, 'UTC'), dt DateTime, dt64 DateTime64(3), n Nullable(DateTime), lc LowCardinality(DateTime), arr Array(DateTime)
+) ENGINE = MergeTree ORDER BY rk;
+CREATE TABLE shard_1.r_local_dt_06187 AS shard_0.r_local_dt_06187;
 
-INSERT INTO shard_0.l_local_dt_06187 VALUES (0, '2020-01-01 00:00:00.100');
-INSERT INTO shard_0.r_local_dt_06187 VALUES (0, toDateTime64('2020-01-01 00:00:00.100', 3, 'UTC'));
+INSERT INTO shard_0.l_local_dt_06187 VALUES
+    (0, '2020-01-01 00:00:00.100', '2020-01-01 09:00:00', '2020-01-01 09:00:00.100',
+        '2020-01-01 09:00:00', '2020-01-01 09:00:00', ['2020-01-01 09:00:00']);
+INSERT INTO shard_0.r_local_dt_06187 VALUES
+    (0, '2020-01-01 00:00:00.100', '2020-01-01 00:00:00', '2020-01-01 00:00:00.100',
+        '2020-01-01 00:00:00', '2020-01-01 00:00:00', ['2020-01-01 00:00:00']);
 
-CREATE TABLE l_dist_dt_06187 (k UInt64, s String)
+CREATE TABLE l_dist_dt_06187 AS shard_0.l_local_dt_06187
 ENGINE = Distributed('test_cluster_two_shards_different_databases', '', 'l_local_dt_06187', k);
-CREATE TABLE r_dist_dt_06187 (rk UInt64, rs String)
+CREATE TABLE r_dist_dt_06187 (rk UInt64, rs String, dt String, dt64 String, n String, lc String, arr Array(String))
 ENGINE = Distributed('test_cluster_two_shards_different_databases', '', 'r_local_dt_06187', rk);
 
-SELECT k, s FROM (
-    SELECT k, s FROM l_dist_dt_06187
-    INTERSECT
-    SELECT rk, rs FROM r_dist_dt_06187
-) ORDER BY k
-SETTINGS optimize_intersect_by_sharding_key = 0, date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands = 1;
+SET session_timezone = 'Asia/Tokyo', date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands = 1;
+SELECT countIf(explain LIKE '%ReadFromRemote%') FROM (
+    EXPLAIN
+    SELECT k, s, dt, dt64, n, lc, arr FROM l_dist_dt_06187
+    INTERSECT ALL
+    SELECT rk, rs, dt, dt64, n, lc, arr FROM r_dist_dt_06187
+    SETTINGS optimize_intersect_by_sharding_key = 1
+);
 
-SELECT k, s FROM (
-    SELECT k, s FROM l_dist_dt_06187
-    INTERSECT
-    SELECT rk, rs FROM r_dist_dt_06187
-) ORDER BY k
-SETTINGS optimize_intersect_by_sharding_key = 1, date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands = 1;
+SELECT k, s, dt, dt64, n, lc, arr FROM l_dist_dt_06187
+INTERSECT ALL
+SELECT rk, rs, dt, dt64, n, lc, arr FROM r_dist_dt_06187
+SETTINGS optimize_intersect_by_sharding_key = 0;
+
+SELECT k, s, dt, dt64, n, lc, arr FROM l_dist_dt_06187
+INTERSECT ALL
+SELECT rk, rs, dt, dt64, n, lc, arr FROM r_dist_dt_06187
+SETTINGS optimize_intersect_by_sharding_key = 1;
+
+SELECT k, s, dt, dt64, n, lc, arr FROM l_dist_dt_06187
+INTERSECT DISTINCT
+SELECT rk, rs, dt, dt64, n, lc, arr FROM r_dist_dt_06187
+SETTINGS optimize_intersect_by_sharding_key = 0;
+
+SELECT k, s, dt, dt64, n, lc, arr FROM l_dist_dt_06187
+INTERSECT DISTINCT
+SELECT rk, rs, dt, dt64, n, lc, arr FROM r_dist_dt_06187
+SETTINGS optimize_intersect_by_sharding_key = 1;
+
+-- The implicit target time zone is not in the declared type name. Keep the two original reads.
+SELECT countIf(explain LIKE '%ReadFromRemote%') FROM (
+    EXPLAIN
+    SELECT k, toDateTime(dt) FROM l_dist_dt_06187
+    INTERSECT ALL
+    SELECT rk, toDateTime(dt) FROM r_dist_dt_06187
+    SETTINGS optimize_intersect_by_sharding_key = 1
+);
+SET session_timezone = DEFAULT, allow_suspicious_low_cardinality_types = DEFAULT;
+SET date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands = DEFAULT;
 
 DROP TABLE l_dist_06187;
 DROP TABLE r_dist_06187;

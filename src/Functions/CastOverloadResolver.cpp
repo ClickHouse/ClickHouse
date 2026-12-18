@@ -9,8 +9,10 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/TypeTree.h>
 #include <Columns/ColumnString.h>
 #include <Core/Settings.h>
+#include <Interpreters/castColumn.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Interpreters/Context.h>
 #include <Common/DateLUTImpl.h>
@@ -191,20 +193,20 @@ static String getExplicitTimeZoneOfDateTimeArgument(const DataTypePtr & source)
 class CastOverloadResolverImpl final : public IFunctionOverloadResolver
 {
 public:
-    static const char * getNameImpl(CastType cast_type, bool internal, bool default_settings = false)
+    static const char * getNameImpl(CastType cast_type, bool internal)
     {
         if (cast_type == CastType::accurate)
             return "accurateCast";
         if (cast_type == CastType::accurateOrNull)
             return "accurateCastOrNull";
         if (internal)
-            return default_settings ? "__castColumn" : "_CAST";
+            return "_CAST";
         return "CAST";
     }
 
     String getName() const override
     {
-        return getNameImpl(cast_type, internal, default_settings);
+        return getNameImpl(cast_type, internal);
     }
 
     size_t getNumberOfArguments() const override { return 2; }
@@ -235,32 +237,20 @@ public:
         return "(Any, const t String) -> typeFromString(t)";
     }
 
-    explicit CastOverloadResolverImpl(
-        ContextPtr context_,
-        CastType cast_type_,
-        bool internal_,
-        std::optional<CastDiagnostic> diagnostic_,
-        bool keep_nullable_,
-        const DataTypeValidationSettings & data_type_validation_settings_,
-        bool default_settings_ = false)
+    explicit CastOverloadResolverImpl(ContextPtr context_, CastType cast_type_, bool internal_, std::optional<CastDiagnostic> diagnostic_, bool keep_nullable_, const DataTypeValidationSettings & data_type_validation_settings_)
         : cast_type(cast_type_)
         , internal(internal_)
-        , default_settings(default_settings_)
         , diagnostic(std::move(diagnostic_))
         , keep_nullable(keep_nullable_)
         , data_type_validation_settings(data_type_validation_settings_)
-        , convert_settings(createFunctionConvertSettings(
-            default_settings_ ? nullptr : context_,
-            default_settings_ ? FormatSettings::DateTimeOverflowBehavior::Saturate : FormatSettings::DateTimeOverflowBehavior::Ignore))
+        , convert_settings(createFunctionConvertSettings(context_, FormatSettings::DateTimeOverflowBehavior::Ignore))
     {
     }
 
-    static FunctionOverloadResolverPtr create(
-        ContextPtr context_, CastType cast_type, bool internal, std::optional<CastDiagnostic> diagnostic, bool default_settings = false)
+    static FunctionOverloadResolverPtr create(ContextPtr context_, CastType cast_type, bool internal, std::optional<CastDiagnostic> diagnostic)
     {
         if (internal)
-            return std::make_unique<CastOverloadResolverImpl>(
-                context_, cast_type, internal, diagnostic, false /*keep_nullable*/, DataTypeValidationSettings{}, default_settings);
+            return std::make_unique<CastOverloadResolverImpl>(context_, cast_type, internal, diagnostic, false /*keep_nullable*/, DataTypeValidationSettings{});
 
         const auto & settings_ref = context_->getSettingsRef();
         return std::make_unique<CastOverloadResolverImpl>(
@@ -296,7 +286,7 @@ protected:
     {
         return createFunctionBaseCast(
             convert_settings,
-            getNameImpl(cast_type, internal, default_settings),
+            getNameImpl(cast_type, internal),
             arguments,
             return_type,
             diagnostic,
@@ -362,7 +352,6 @@ protected:
 private:
     CastType cast_type;
     bool internal;
-    bool default_settings;
     std::optional<CastDiagnostic> diagnostic;
     bool keep_nullable;
     DataTypeValidationSettings data_type_validation_settings;
@@ -385,11 +374,65 @@ FunctionBasePtr createInternalCast(
         std::move(from), std::move(to), cast_type, std::move(diagnostic), context, tuple_elements_matching, nulls_from_source_only);
 }
 
+/// Convert a shard column as `RemoteQueryExecutor::adaptBlockStructure` would on the initiator.
+class FunctionCastColumn final : public IFunction
+{
+public:
+    static constexpr auto name = "__castColumn";
+    static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionCastColumn>(); }
+
+    String getName() const override { return name; }
+    size_t getNumberOfArguments() const override { return 3; }
+    ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1, 2}; }
+    String getSignatureString() const override { return "(Any, const t String, const tz String) -> typeFromString(t)"; }
+    bool useDefaultImplementationForConstants() const override { return true; }
+    bool useDefaultImplementationForNulls() const override { return false; }
+    bool useDefaultImplementationForNothing() const override { return false; }
+    bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
+    bool isNullPropagating(const DataTypePtr & result_type) const override { return isNullableOrLowCardinalityNullable(result_type); }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return true; }
+
+    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    {
+        const auto * type_name = checkAndGetColumnConst<ColumnString>(arguments[1].column.get());
+        if (!type_name || !checkAndGetColumnConst<ColumnString>(arguments[2].column.get()))
+            throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Type name and time zone for {} must be constant strings", name);
+
+        auto type = DataTypeFactory::instance().get(type_name->getValue<String>());
+        validateDataType(type, DataTypeValidationSettings{});
+        return type;
+    }
+
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t) const override
+    {
+        const auto & argument = arguments.front();
+        if (argument.type->equals(*result_type))
+            return castColumn(argument, result_type);
+
+        /// `NativeReader` reconstructs even nested implicit time zones in the initiator's session.
+        /// Keep the type name implicit when the shard session already has that time zone.
+        const auto time_zone = arguments[2].column->getDataAt(0);
+        auto source = argument;
+        source.type = rewriteTypeTree(
+            source.type,
+            [time_zone](const DataTypePtr & type) -> DataTypePtr
+            {
+                if (!isDateTimeOrDateTime64(*type) || !getDateTimeTimezone(*type).empty())
+                    return type;
+                const auto zone = time_zone == getDateLUTTimeZone(DateLUT::instance()) ? std::string_view{} : time_zone;
+                if (const auto * dt64 = typeid_cast<const DataTypeDateTime64 *>(type.get()))
+                    return make_intrusive<DataTypeDateTime64>(dt64->getScale(), zone);
+                return make_intrusive<DataTypeDateTime>(zone);
+            },
+            CustomizationPolicy::Keep);
+        return castColumn(source, result_type);
+    }
+};
+
 REGISTER_FUNCTION(CastOverloadResolvers)
 {
     factory.registerFunction("_CAST", [](ContextPtr context){ return CastOverloadResolverImpl::create(context, CastType::nonAccurate, true, {}); }, FunctionDocumentation::INTERNAL_FUNCTION_DOCS, FunctionFactory::Case::Insensitive);
-    /// Context-independent internal cast matching `castColumn` (used by `RemoteQueryExecutor::adaptBlockStructure`).
-    factory.registerFunction("__castColumn", [](ContextPtr){ return CastOverloadResolverImpl::create(nullptr, CastType::nonAccurate, true, {}, /*default_settings=*/ true); }, FunctionDocumentation::INTERNAL_FUNCTION_DOCS, FunctionFactory::Case::Sensitive);
+    factory.registerFunction<FunctionCastColumn>(FunctionDocumentation::INTERNAL_FUNCTION_DOCS);
     /// Note: "internal" (not affected by null preserving setting) versions of accurate cast functions are unneeded.
 
     /// CAST documentation
