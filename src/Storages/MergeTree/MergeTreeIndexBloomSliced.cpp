@@ -1059,11 +1059,12 @@ void MergeTreeIndexGranuleBloomSliced::serializeBinaryWithMultipleStreams(MergeT
     const UInt64 chunk_groups = groupsPerChunk();
     const UInt64 chunk_count = groups == 0 ? 0 : (groups + chunk_groups - 1) / chunk_groups;
 
-    VectorWithMemoryTracking<BloomSlicedChunkMetadata> serialized_chunks;
-    serialized_chunks.reserve(chunks.size());
-    for (const auto & source_chunk : chunks)
+    /// Only the offsets and sizes of the bitmap entries change during serialization, so copy just
+    /// the per-bitmap metadata; the compressed payloads and tombstones are written from `chunks`.
+    VectorWithMemoryTracking<VectorWithMemoryTracking<BloomSlicedBitmapMetadata>> serialized_bitmap_metadata;
+    serialized_bitmap_metadata.reserve(chunks.size());
+    for (const auto & chunk : chunks)
     {
-        BloomSlicedChunkMetadata chunk = source_chunk;
         if (chunk.bitmap_metadata.size() != params.bits || chunk.raw_bitmaps.size() != params.bits)
             throw Exception(
                 ErrorCodes::LOGICAL_ERROR,
@@ -1072,9 +1073,10 @@ void MergeTreeIndexGranuleBloomSliced::serializeBinaryWithMultipleStreams(MergeT
                 chunk.raw_bitmaps.size(),
                 params.bits);
 
-        for (size_t position = 0; position < chunk.bitmap_metadata.size(); ++position)
+        auto bitmap_metadata = chunk.bitmap_metadata;
+        for (size_t position = 0; position < bitmap_metadata.size(); ++position)
         {
-            auto & entry = chunk.bitmap_metadata[position];
+            auto & entry = bitmap_metadata[position];
             if (entry.codec == BloomSlicedBitmapCodec::RawZstd)
             {
                 const auto & compressed = chunk.raw_bitmaps[position];
@@ -1092,14 +1094,14 @@ void MergeTreeIndexGranuleBloomSliced::serializeBinaryWithMultipleStreams(MergeT
                 entry.compressed_size = 0;
             }
         }
-        serialized_chunks.push_back(std::move(chunk));
+        serialized_bitmap_metadata.push_back(std::move(bitmap_metadata));
     }
 
-    if (serialized_chunks.size() != chunk_count)
+    if (chunks.size() != chunk_count)
         throw Exception(
             ErrorCodes::LOGICAL_ERROR,
             "Unexpected number of prepared bloom_sliced chunks: {}, expected {}",
-            serialized_chunks.size(),
+            chunks.size(),
             chunk_count);
 
     auto & out = metadata_stream->compressed_hashing;
@@ -1110,15 +1112,17 @@ void MergeTreeIndexGranuleBloomSliced::serializeBinaryWithMultipleStreams(MergeT
     writeBinary(static_cast<UInt64>(params.min_hashes), out);
     writeBinary(static_cast<UInt64>(params.rows_per_signature), out);
     writeBinary(chunk_groups, out);
-    writeVarUInt(serialized_chunks.size(), out);
-    for (const auto & chunk : serialized_chunks)
+    writeVarUInt(chunks.size(), out);
+    for (size_t chunk_index = 0; chunk_index < chunks.size(); ++chunk_index)
     {
+        const auto & chunk = chunks[chunk_index];
+        const auto & bitmap_metadata = serialized_bitmap_metadata[chunk_index];
         writeBinary(chunk.first_group, out);
         writeBinary(chunk.group_count, out);
         writeBinary(chunk.first_row, out);
         writeBinary(chunk.row_count, out);
-        writeVarUInt(chunk.bitmap_metadata.size(), out);
-        for (const auto & entry : chunk.bitmap_metadata)
+        writeVarUInt(bitmap_metadata.size(), out);
+        for (const auto & entry : bitmap_metadata)
         {
             writeBitmapCodec(entry.codec, out);
             writeBinary(entry.offset, out);
