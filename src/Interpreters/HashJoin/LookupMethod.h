@@ -77,6 +77,8 @@ concept LookupMethod = requires(const FindKeysArgs & args)
 template <typename KeyGetter, bool is_asof_join>
 NO_INLINE std::shared_ptr<void> makeKeyGetter(const FindKeysArgs & args)
 {
+    /// A key getter reads the keys by row, so the key columns hold the rows, not values (see `ValuesLookup`).
+    chassert(!args.keys().key_value_indexes);
     return std::make_shared<KeyGetter>(
         createJoinKeyGetter<KeyGetter, is_asof_join>(args.keys().key_columns, args.table.keySizes(), args.table.keyRange()));
 }
@@ -126,7 +128,11 @@ ALWAYS_INLINE decltype(auto) keyGetterOf(const FindKeysArgs & args)
         return keptKeyGetter<KeyGetter, is_asof_join>(args);
     /// By value: the stores in the search loop could make the loop reload a getter that it reads through a reference.
     else
+    {
+        /// A key getter reads the keys by row, so the key columns hold the rows, not values (see `ValuesLookup`).
+        chassert(!args.keys().key_value_indexes);
         return createJoinKeyGetter<KeyGetter, is_asof_join>(args.keys().key_columns, args.table.keySizes(), args.table.keyRange());
+    }
 }
 
 /// Returns the `findKeys` of `key_type` that searches with `Lookup`, or null if `Lookup` has none: for a key type that it

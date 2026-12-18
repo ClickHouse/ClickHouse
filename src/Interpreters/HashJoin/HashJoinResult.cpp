@@ -1,5 +1,6 @@
 #include <Interpreters/HashJoin/HashJoinResult.h>
 #include <Interpreters/castColumn.h>
+#include <Columns/ColumnBatch.h>
 #include <Columns/ColumnReplicated.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <Common/memcpySmall.h>
@@ -78,20 +79,6 @@ static ColumnWithTypeAndName copyLeftKeyColumnToRight(
     return right_column;
 }
 
-static void replicateColumnLazily(ColumnPtr & column, IColumn::OffsetsView offsets, ColumnPtr & indexes, bool force_lazy_replication)
-{
-    if ((force_lazy_replication && !column->isConst()) || isLazyReplicationUseful(column))
-    {
-        if (!indexes)
-            indexes = convertOffsetsToIndexes(offsets);
-        column = ColumnReplicated::create(column, indexes);
-    }
-    else
-    {
-        column = column->replicate(offsets);
-    }
-}
-
 static void appendRightColumns(
     Block & block,
     MutableColumns columns,
@@ -110,7 +97,7 @@ static void appendRightColumns(
     {
         auto cols = block.getColumns();
         for (auto & col : cols)
-            col = convertToFullColumnIfReplicationNotUseful(col, /*with_size_check=*/ false);
+            col = ColumnReplicated::materializeIfNotUseful(col, /*with_size_check=*/ false);
         block.setColumns(cols);
     }
 
@@ -191,30 +178,17 @@ static void appendRightColumns(
         chassert(offsets.size() == block.rows());
 
         auto columns_to_replicate = block.getColumns();
-        if (properties.enable_lazy_columns_replication || properties.enable_lazy_columns_indexing)
-        {
-            std::vector<size_t> positions;
-            positions.reserve(existing_columns + right_keys_to_replicate.size());
-            for (size_t i = 0; i < existing_columns; ++i)
-                positions.push_back(i);
-            for (size_t pos : right_keys_to_replicate)
-                positions.push_back(pos);
+        auto mode = ColumnBatch::Replication::Eager;
+        if (properties.enable_lazy_columns_indexing && !is_replication_growing)
+            mode = ColumnBatch::Replication::ForceLazy;
+        else if (properties.enable_lazy_columns_replication || properties.enable_lazy_columns_indexing)
+            mode = ColumnBatch::Replication::Lazy;
 
-            bool force_lazy_replication = properties.enable_lazy_columns_indexing && !is_replication_growing;
-            ColumnPtr indexes;
-            transformColumnsWithSharedIndex(
-                columns_to_replicate,
-                [&](const ColumnPtr & index) { return index->replicate(offsets); },
-                [&](ColumnPtr & col) { replicateColumnLazily(col, offsets, indexes, force_lazy_replication); },
-                positions);
-        }
-        else
-        {
-            for (size_t i = 0; i < existing_columns; ++i)
-                columns_to_replicate[i] = columns_to_replicate[i]->replicate(offsets);
-            for (size_t pos : right_keys_to_replicate)
-                columns_to_replicate[pos] = columns_to_replicate[pos]->replicate(offsets);
-        }
+        ColumnBatch::Replicator replicate(offsets, mode);
+        for (size_t i = 0; i < existing_columns; ++i)
+            columns_to_replicate[i] = replicate.apply(columns_to_replicate[i]);
+        for (size_t pos : right_keys_to_replicate)
+            columns_to_replicate[pos] = replicate.apply(columns_to_replicate[pos]);
 
         block.setColumns(columns_to_replicate);
     }
@@ -325,8 +299,7 @@ Block HashJoinResult::generateBlock(
     if (!properties.enable_lazy_columns_indexing)
     {
         auto cols = block.getColumns();
-        for (auto & col : cols)
-            col = convertToFullColumnIfReplicationNotUseful(col);
+        ColumnBatch(cols).materializeIfNotUseful();
         block.setColumns(cols);
     }
 

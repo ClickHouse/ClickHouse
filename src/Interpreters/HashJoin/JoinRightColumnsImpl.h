@@ -10,6 +10,7 @@
 #include <Interpreters/HashJoin/JoinUsedFlags.h>
 #include <Interpreters/HashJoin/KnownRowsHolder.h>
 #include <Interpreters/HashJoin/MatchedRowsStats.h>
+#include <Interpreters/HashJoin/ValuesLookup.h>
 #include <Common/ProfileEvents.h>
 
 #include <limits>
@@ -823,14 +824,14 @@ NO_INLINE size_t findKeysAndAddMatches(JoinRightColumnsData & data)
     return adder.finish();
 }
 
-template <typename Handling, bool fast_path>
+template <typename Handling, bool fast_path, typename Lookup = PrefetchingLookup>
 AddMatchesFn selectFindKeysAndAddMatches(HashJoin::Type key_type)
 {
     switch (key_type)
     {
 #define M(TYPE) \
     case HashJoin::Type::TYPE: \
-        return &findKeysAndAddMatches<HashJoin::Type::TYPE, fast_path, Handling, PrefetchingLookup>;
+        return &findKeysAndAddMatches<HashJoin::Type::TYPE, fast_path, Handling, Lookup>;
         APPLY_FOR_JOIN_VARIANTS(M)
 #undef M
     }
@@ -897,8 +898,11 @@ AddMatchesFn selectFindKeysAndAddAmacMatches(HashJoin::Type key_type, bool robin
 constexpr size_t max_disjunct_batch_rows = 8192;
 
 /// Picks functions per left block: `fast_path` depends on the block, and the build can change `key_type` and strictness.
+/// If `keys_are_values`, only `ValuesLookup` can map the logical rows back to the stored keys
+/// through `JoinOnKeyColumns::key_value_indexes`.
 template <JoinKind KIND, JoinStrictness STRICTNESS, typename Maps>
-Functions selectFunctions(HashJoin::Type key_type, Tables tables, bool fast_path, const AddedColumns & added, size_t rows)
+Functions selectFunctions(
+    HashJoin::Type key_type, Tables tables, bool fast_path, bool keys_are_values, const AddedColumns & added, size_t rows)
 {
     using Rules = MatchRules<KIND, STRICTNESS, Maps>;
     using Features = typename Rules::Features;
@@ -912,6 +916,10 @@ Functions selectFunctions(HashJoin::Type key_type, Tables tables, bool fast_path
     /// instantiate `selectFindKeys` for `MapsAsof`.
     const auto select_find_keys = [&]<typename SearchMaps = Maps>(FindKeysMode mode)
     { return selectFindKeys<SearchMaps, PrefetchingLookup>(key_type, mode, fast_path); };
+
+    /// Keep these conditions in sync with `HashJoin::probeReadsReplicatedKeys`.
+    /// The other probes use logical row numbers to address the key columns.
+    chassert(!keys_are_values || (!added.additional_filter_expression && num_disjuncts == 1 && !Features::is_asof_join));
 
     if (added.additional_filter_expression)
     {
@@ -958,6 +966,16 @@ Functions selectFunctions(HashJoin::Type key_type, Tables tables, bool fast_path
     }
 
     using Handling = typename Rules::Handling;
+    if constexpr (!Features::is_asof_join)
+    {
+        if (keys_are_values)
+        {
+            functions.add_matches = fast_path ? selectFindKeysAndAddMatches<Handling, true, ValuesLookup>(key_type)
+                                              : selectFindKeysAndAddMatches<Handling, false, ValuesLookup>(key_type);
+            return functions;
+        }
+    }
+
     if (use_amac)
     {
         constexpr bool mark_only = Handling::on_match == OnMatch::NoOutput && !Handling::add_missing && !Handling::keeps_rows_without_match;
@@ -994,8 +1012,9 @@ size_t probeBlock(
     LeftBlockState & left_block_state,
     const ScatteredBlock::Selector & selector)
 {
+    const bool keys_are_values = left_block_state.disjuncts.front().columns.key_value_indexes.has_value();
     const auto functions = selectFunctions<KIND, STRICTNESS, Maps>(
-        key_type, tables, canUseFastPath(left_block_state), added_columns, selector.size());
+        key_type, tables, canUseFastPath(left_block_state), keys_are_values, added_columns, selector.size());
     return runProbe(functions, tables, used_flags, added_columns, left_block_state, selector);
 }
 }
