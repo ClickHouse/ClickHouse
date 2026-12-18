@@ -55,6 +55,16 @@ MarkRanges cutMarks(MarkRanges & from, size_t max_marks, bool from_back)
     return result;
 }
 
+/// The number of marks in the ranges, but not more than the limit. It walks only the ranges it counts:
+/// a lane can have very many short ranges, and this is called for every slice.
+size_t countMarksUpTo(const MarkRanges & ranges, size_t limit)
+{
+    size_t marks = 0;
+    for (auto it = ranges.begin(); it != ranges.end() && marks < limit; ++it)
+        marks += it->end - it->begin;
+    return std::min(marks, limit);
+}
+
 /// Both inputs are in mark order and disjoint; the result is in mark order.
 MarkRanges unionRanges(const MarkRanges & lhs, const MarkRanges & rhs)
 {
@@ -267,7 +277,7 @@ size_t MergeTreeReadPoolInOrderSliced::nextSliceMarks(size_t lane) const
             marks = rest < step + step / 2 ? rest : step;
         }
     }
-    return std::min(marks, lane_state.unread.getNumberOfMarks());
+    return countMarksUpTo(lane_state.unread, marks);
 }
 
 bool MergeTreeReadPoolInOrderSliced::canShare(size_t lane, bool in_flight, bool read_ahead_at_limit) const
@@ -338,7 +348,7 @@ MergeTreeReadPoolInOrderSliced::Cut MergeTreeReadPoolInOrderSliced::cutSlice(siz
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Lane {} has no marks left", lane);
 
     const size_t marks = nextSliceMarks(lane);
-    lane_state.in_ramp = marks < std::min(max_slice_marks_per_lane[lane], lane_state.unread.getNumberOfMarks());
+    lane_state.in_ramp = marks < countMarksUpTo(lane_state.unread, max_slice_marks_per_lane[lane]);
     if (lane_state.in_ramp)
         lane_state.ramp_marks += marks;
 
