@@ -10,9 +10,7 @@ integration:
   - category: 'clickpipes'
 ---
 
-import { PrivatePreviewBadge } from "/snippets/components/PrivatePreviewBadge/PrivatePreviewBadge.jsx";
-
-<PrivatePreviewBadge/>
+import { Image } from "/snippets/components/Image.jsx";
 
 <Note>
 You can sign up for the Private Preview waitlist [here](https://clickhouse.com/cloud/clickpipes#pubsub-private-preview).
@@ -27,51 +25,19 @@ You have familiarized yourself with the [ClickPipes intro](/integrations/clickpi
 
 1. Access the SQL Console for your ClickHouse Cloud Service.
 
-<div className="ch-image-lg">
-
-<Frame>
-
-![ClickPipes service](/images/integrations/data-ingestion/clickpipes/cp_service.webp)
-
-</Frame>
-
-</div>
+<Image img="/images/integrations/data-ingestion/clickpipes/cp_service.webp" alt="ClickPipes service" size="lg" border/>
 
 2. Select the `Data Sources` button on the left-side menu and click on "Set up a ClickPipe"
 
-<div className="ch-image-lg">
-
-<Frame>
-
-![Select imports](/images/integrations/data-ingestion/clickpipes/cp_step0.webp)
-
-</Frame>
-
-</div>
+<Image img="/images/integrations/data-ingestion/clickpipes/cp_step0.webp" alt="Select imports" size="lg" border/>
 
 3. Select **GCP Pub/Sub** as your data source.
 
-<div className="ch-image-lg">
-
-<Frame>
-
-![Select GCP Pub/Sub as the data source](/images/integrations/data-ingestion/clickpipes/cp_step1_pubsub.webp)
-
-</Frame>
-
-</div>
+<Image img="/images/integrations/data-ingestion/clickpipes/cp_step1_pubsub.webp" alt="Select GCP Pub/Sub as the data source" size="lg" border/>
 
 4. Fill out the form by providing your ClickPipe with a name, your **GCP Project ID**, and the **service account JSON file** for the service account that has been granted Pub/Sub access. The Project ID must be 6–30 characters, can contain lowercase letters, digits, and hyphens, must start with a letter, and cannot end with a hyphen.
 
-<div className="ch-image-lg">
-
-<Frame>
-
-![Fill out connection details](/images/integrations/data-ingestion/clickpipes/cp_step2_pubsub.webp)
-
-</Frame>
-
-</div>
+<Image img="/images/integrations/data-ingestion/clickpipes/cp_step2_pubsub.webp" alt="Fill out connection details" size="lg" border/>
 
 5. Select the **Pub/Sub topic** to ingest from. The dropdown is auto-populated from the topics in your GCP project (sorted alphabetically) once your credentials validate.
 
@@ -80,51 +46,19 @@ You have familiarized yourself with the [ClickPipes intro](/integrations/clickpi
    - **Filter expression (optional).** A Pub/Sub [subscription filter](https://cloud.google.com/pubsub/docs/subscription-message-filter) on message attributes — for example, `attributes.type = "telemetry"`. Filters apply to message attributes only, not the payload, and cannot be changed after the pipe is created (changing the filter requires recreating the pipe).
    - The UI will show a sample message from the selected topic, with a **Flatten object** toggle that lets you preview how nested JSON would be flattened on the destination side.
 
-<div className="ch-image-lg">
-
-<Frame>
-
-![Set Pub/Sub topic, format, and starting offset](/images/integrations/data-ingestion/clickpipes/cp_step3_pubsub.webp)
-
-</Frame>
-
-</div>
+<Image img="/images/integrations/data-ingestion/clickpipes/cp_step3_pubsub.webp" alt="Set Pub/Sub topic, format, and starting offset" size="lg" border/>
 
 6. In the next step, you can select whether you want to ingest data into a new ClickHouse table or reuse an existing one. Follow the instructions in the screen to modify your table name, schema, and settings. You can see a real-time preview of your changes in the sample table at the top.
 
-<div className="ch-image-lg">
-
-<Frame>
-
-![Set table, schema, and settings](/images/integrations/data-ingestion/clickpipes/cp_step4a.webp)
-
-</Frame>
-
-</div>
+<Image img="/images/integrations/data-ingestion/clickpipes/cp_step4a.webp" alt="Set table, schema, and settings" size="lg" border/>
 
   You can also customize the advanced settings using the controls provided
 
-<div className="ch-image-lg">
-
-<Frame>
-
-![Set advanced controls](/images/integrations/data-ingestion/clickpipes/cp_step4a3.webp)
-
-</Frame>
-
-</div>
+<Image img="/images/integrations/data-ingestion/clickpipes/cp_step4a3.webp" alt="Set advanced controls" size="lg" border/>
 
 7. Alternatively, you can decide to ingest your data in an existing ClickHouse table. In that case, the UI will allow you to map fields from the source to the ClickHouse fields in the selected destination table.
 
-<div className="ch-image-lg">
-
-<Frame>
-
-![Use an existing table](/images/integrations/data-ingestion/clickpipes/cp_step4b.webp)
-
-</Frame>
-
-</div>
+<Image img="/images/integrations/data-ingestion/clickpipes/cp_step4b.webp" alt="Use an existing table" size="lg" border/>
 
 8. Finally, you can configure permissions for the internal ClickPipes user.
 
@@ -132,63 +66,21 @@ You have familiarized yourself with the [ClickPipes intro](/integrations/clickpi
     - `Full access`: with the full access to the cluster. It might be useful if you use materialized view or Dictionary with the destination table.
     - `Only destination table`: with the `INSERT` permissions to the destination table only.
 
-  **Exactly-once delivery:** If exactly-once delivery is enabled for your organization, this step also shows the **Enable exactly-once delivery** option. It can only be set now, when the ClickPipe is created. See [Exactly-once delivery](#exactly-once-delivery) for what it guarantees and what it costs.
-
-<div className="ch-image-lg">
-
-<Frame>
-
-![Permissions](/images/integrations/data-ingestion/clickpipes/cp_step5.webp)
-
-</Frame>
-
-</div>
+<Image img="/images/integrations/data-ingestion/clickpipes/cp_step5.webp" alt="Permissions" border/>
 
 9. By clicking on "Complete Setup", the system will register your ClickPipe, and you'll be able to see it listed in the summary table.
 
-<div className="ch-image-sm">
+<Image img="/images/integrations/data-ingestion/clickpipes/cp_success.webp" alt="Success notice" size="sm" border/>
 
-<Frame>
-
-![Success notice](/images/integrations/data-ingestion/clickpipes/cp_success.webp)
-
-</Frame>
-
-</div>
-
-<div className="ch-image-lg">
-
-<Frame>
-
-![Remove notice](/images/integrations/data-ingestion/clickpipes/cp_remove.webp)
-
-</Frame>
-
-</div>
+<Image img="/images/integrations/data-ingestion/clickpipes/cp_remove.webp" alt="Remove notice" size="lg" border/>
 
   The summary table provides controls to display sample data from the source or the destination table in ClickHouse
 
-<div className="ch-image-lg">
-
-<Frame>
-
-![View destination](/images/integrations/data-ingestion/clickpipes/cp_destination.webp)
-
-</Frame>
-
-</div>
+<Image img="/images/integrations/data-ingestion/clickpipes/cp_destination.webp" alt="View destination" size="lg" border/>
 
   As well as controls to remove the ClickPipe and display a summary of the ingest job.
 
-<div className="ch-image-lg">
-
-<Frame>
-
-![View overview](/images/integrations/data-ingestion/clickpipes/cp_overview.webp)
-
-</Frame>
-
-</div>
+<Image img="/images/integrations/data-ingestion/clickpipes/cp_overview.webp" alt="View overview" size="lg" border/>
 
 10. **Congratulations!** You have successfully set up your first Pub/Sub ClickPipe. It will be continuously running, ingesting data in real-time from your Pub/Sub topic into your ClickHouse Cloud service.
 
@@ -198,7 +90,6 @@ Pub/Sub messages are consumed through subscriptions, not directly from topics. C
 
 - The managed subscription is named `clickpipes-{pipeID}` and is created on the topic when the pipe starts.
 - It is configured with a 60-second ack deadline, 7-day message retention, and message ordering enabled.
-- For a pipe with [exactly-once delivery](#exactly-once-delivery), the subscription is instead created with Pub/Sub exactly-once delivery enabled and message ordering disabled.
 - Subscription creation is idempotent — pipe restarts and replica reschedules reuse an existing subscription if one already points at the configured topic.
 - During topic discovery and message sampling, ClickPipes also creates short-lived ephemeral subscriptions (`clickpipes-discovery-{uuid}`) that are deleted immediately after sampling completes.
 - When the pipe is deleted, ClickPipes deletes the managed subscription as part of teardown.
@@ -282,7 +173,6 @@ The `_raw_message` field can be used in cases where only the full Pub/Sub messag
 - Individual messages are limited to 16MB (uncompressed) by default when running with the smallest (XS) replica size, and 32MB (uncompressed) with larger replicas.  Messages that exceed this limit will be rejected with an error.  If you have a need for larger messages, please contact support.
 - Pub/Sub subscription filters are immutable — changing the filter expression requires recreating the pipe.
 - Filters apply to message attributes only, not the message payload.
-- [Exactly-once delivery](#exactly-once-delivery) can only be chosen when the pipe is created, can't be combined with message ordering, and is significantly slower than at-least-once delivery.
 
 ## Performance {#performance}
 
@@ -301,7 +191,7 @@ If you have specific low-latency requirements, please [contact us](https://click
 
 ### Ordering keys {#ordering-keys}
 
-Pub/Sub guarantees that messages sharing the same [ordering key](https://cloud.google.com/pubsub/docs/ordering) are delivered in publish order to a single subscriber. ClickPipes enables ordering on its managed subscriptions by default — when messages carry ordering keys, subscribers receive them in order; when messages don't carry ordering keys, behavior is unchanged. Pipes with [exactly-once delivery](#exactly-once-delivery) are the exception: their managed subscription has ordering disabled.
+Pub/Sub guarantees that messages sharing the same [ordering key](https://cloud.google.com/pubsub/docs/ordering) are delivered in publish order to a single subscriber. ClickPipes enables ordering on its managed subscriptions by default — when messages carry ordering keys, subscribers receive them in order; when messages don't carry ordering keys, behavior is unchanged.
 
 If your producer publishes all messages under a small number of ordering keys (or a single key), Pub/Sub will funnel those messages to a small number of subscribers, which can limit horizontal throughput. We recommend either omitting ordering keys when ordering is not required, or using a high-cardinality ordering key.
 
@@ -315,67 +205,12 @@ Regardless of the number of running consumers, fault tolerance is available by d
 
 ### Delivery semantics {#delivery-semantics}
 
-ClickPipes for Pub/Sub provides **at-least-once** delivery by default and optionally supports **exactly-once** delivery. In both modes, a Pub/Sub message is acknowledged only after the corresponding row has been inserted into ClickHouse (or written to the error table for malformed records). All messages are acknowledged once handled — including bad records routed to the error table — to prevent infinite redelivery.
-
-| | At-least-once (default) | Exactly-once |
-|---|---|---|
-| Duplicates | Deduplicated on a best-effort basis; occasional duplicates are possible | Each message is inserted exactly once, within the destination table's [deduplication window](#exactly-once-delivery) |
-| Throughput | Highest | Significantly lower |
-| Message ordering | Supported | Not supported |
-| When it can be set | Default for every ClickPipe | Only when the ClickPipe is created |
-
-#### At-least-once delivery {#at-least-once-delivery}
-
-With at-least-once delivery, Pub/Sub can deliver the same message more than once. For example, if a replica restarts after an insert but before the acknowledgement reaches Pub/Sub, the message is redelivered after the ack deadline.
-
-ClickPipes deduplicates these redeliveries, so you don't need exactly-once delivery to avoid most duplicates:
-
-- **It records the message IDs of each insert block in its internal state store.** A redelivered message that a recent block already holds is acknowledged without being inserted again.
-- **Each block carries a deterministic [deduplication token](/concepts/features/operations/insert/deduplicating-inserts-on-retries)** derived from its message IDs. After a failure, ClickPipes inserts an unconfirmed block again under the same token, so ClickHouse rejects it if the first attempt had succeeded.
-
-This deduplication is best effort. ClickPipes remembers a block's message IDs for a short time after its messages are acknowledged, so a copy that Pub/Sub delivers later than that is inserted again. A ClickPipe that runs several replicas can also insert a message twice when two replicas receive copies of it at the same moment. Messages that your publisher sends twice have different message IDs and are never deduplicated.
-
-If your workload can't tolerate occasional duplicates, deduplicate downstream using the `_message_id` virtual column (each Pub/Sub message ID is unique within a topic), or enable exactly-once delivery.
-
-#### Exactly-once delivery {#exactly-once-delivery}
-
-With exactly-once delivery, each Pub/Sub message is inserted into ClickHouse exactly once, even across restarts and redeliveries, as long as a retried insert falls within the destination table's deduplication window (see the note below). You choose it when you create the ClickPipe: select **Enable exactly-once delivery** in the last step of the ClickPipes UI, or set `exactlyOnce` on the Pub/Sub source in [OpenAPI](/integrations/clickpipes/programmatic-access/openapi).
-
-<Note>
-Exactly-once delivery isn't enabled by default. Contact support to enable it for your organization.
-</Note>
-
-To deliver exactly-once, ClickPipes does two things:
-
-- **It creates the [managed subscription](#managed-subscriptions) with Pub/Sub [exactly-once delivery](https://cloud.google.com/pubsub/docs/exactly-once-delivery)**, so Pub/Sub doesn't redeliver a message once it has accepted the acknowledgement.
-- **It records the message IDs of each insert block in its internal state store** before inserting the block, and acknowledges the messages only after the insert is confirmed. This is the same mechanism that deduplicates [at-least-once](#at-least-once-delivery) ClickPipes. After a failure, ClickPipes inserts an unconfirmed block again under the same deduplication token, so ClickHouse rejects it if the first attempt had succeeded.
-
-<Note>
-**Deduplication window**
-
-The guarantee depends on the destination table's deduplication window. ClickHouse remembers a block's deduplication token only for the most recent inserts ([`replicated_deduplication_window`](/reference/settings/merge-tree-settings/replicated-deduplication-window#replicated_deduplication_window), 10,000 blocks by default) and for a limited time ([`replicated_deduplication_window_seconds`](/reference/settings/merge-tree-settings/replicated-deduplication-window#replicated_deduplication_window_seconds), one hour by default). If ClickPipes retries a block whose first insert had succeeded after its token has left the window, the block is inserted a second time. Increase both settings on the destination table if a retry can take longer than that, for example after a long outage. The [note on the deduplication window](/integrations/clickpipes/kafka/best-practices#delivery-semantics) for Kafka ClickPipes applies here too.
-</Note>
-
-**Throughput**
-
-Exactly-once delivery is significantly slower than at-least-once delivery. On a subscription with exactly-once delivery, Pub/Sub limits how many unacknowledged messages it hands out and paces delivery on how quickly earlier messages are acknowledged. Because ClickPipes acknowledges a message only after its insert is confirmed, the time a batch waits before it's inserted limits how fast Pub/Sub delivers the next messages.
-
-If an exactly-once ClickPipe can't keep up with your topic:
-
-- **Decrease the `Streaming max insert wait time`** in the [advanced settings](/integrations/clickpipes/home#clickpipes-advanced-settings-streaming) (5 seconds by default). A shorter wait means messages are acknowledged sooner, and Pub/Sub delivers faster in return. The trade-off is smaller, more frequent inserts, which create more parts in the destination table.
-- **Check your Pub/Sub quotas.** Pub/Sub applies regional quotas to exactly-once delivery. The project they count against depends on the credentials the ClickPipe uses, and can differ from the project that owns the topic. See [Pub/Sub quotas](https://cloud.google.com/pubsub/quotas) for the limits and for how quota usage is attributed.
-- **Consider at-least-once delivery.** If your workload tolerates occasional duplicates, at-least-once delivery is much faster and still deduplicates redeliveries.
-
-**Limitations**
-
-- It can only be set when the ClickPipe is created. To change it, recreate the ClickPipe.
-- It can't be combined with message ordering. The managed subscription is created with ordering disabled.
-- Pub/Sub provides exactly-once delivery within a single cloud region. See the [Pub/Sub documentation](https://cloud.google.com/pubsub/docs/exactly-once-delivery) for the conditions.
+ClickPipes for Pub/Sub provides **at-least-once** delivery. A Pub/Sub message is acknowledged only after the corresponding row has been inserted into ClickHouse (or written to the error table for malformed records); all messages are acknowledged once handled — including bad records routed to the error table — to prevent infinite redelivery. If a replica crashes after the insert but before the ack reaches Pub/Sub, the message will be redelivered after the ack deadline and inserted again, so downstream consumers must tolerate duplicates. If you need exactly-once semantics, deduplicate downstream using the `_message_id` virtual column (each Pub/Sub message ID is unique within a topic).
 
 ## Authentication {#authentication}
 
 The ClickPipes UI uses a service account JSON key. You upload the key file when creating the pipe; ClickPipes encrypts it at rest and uses it at runtime to consume messages and manage the lifecycle of the managed subscription.
 
-GCP workload identity is also available in Beta. See the [GCP workload identity guide](/integrations/clickpipes/security/gcp-workload-identity) for setup instructions.
+GCP workload identity is also available in Private Preview. See the [GCP workload identity guide](/integrations/clickpipes/security/gcp-workload-identity) for setup instructions.
 
 For the exact list of IAM permissions required and a recommended custom-role definition, see the [Pub/Sub IAM permissions guide](/integrations/clickpipes/pubsub/auth).

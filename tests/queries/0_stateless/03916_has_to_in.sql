@@ -2,6 +2,7 @@
 
 SET parallel_replicas_local_plan = 1;
 SET optimize_rewrite_has_to_in = 1;
+SET enable_analyzer = 1;
 
 DROP TABLE IF EXISTS tab;
 
@@ -15,11 +16,7 @@ CREATE TABLE tab
     a Array(UInt32)
 )
 Engine = MergeTree
-ORDER BY id
--- The granule-pruning assertion below counts `Granules: 0` lines in `EXPLAIN indexes=1`
--- and expects exactly one (the primary key). The default-on minmax index would add a
--- second pruning index, so opt out here to keep the test focused on the primary key.
-SETTINGS add_minmax_index_for_numeric_columns = 0;
+ORDER BY id;
 
 INSERT INTO tab SELECT number, concat('Number', toString(number)), [number, number + 1, number + 2] from numbers(10000);
 
@@ -71,8 +68,9 @@ SELECT COUNT(*) FROM (
 DROP TABLE tab;
 
 SET optimize_rewrite_has_to_in = 1;
--- LowCardinality(Nullable(T)) needle: in() returns NULL for a NULL needle, while has() returns 0
--- regardless of transform_null_in. The pass rewrites to nullIn(), which returns 0 for it as well.
+-- Regression test for LowCardinality(Nullable(T)) needle: rewriting has() to in() would
+-- change semantics on NULL values (and would also depend on transform_null_in for in()),
+-- while has() returns 0 for NULL regardless. The pass must not rewrite in this case.
 
 DROP TABLE IF EXISTS tab_lcn;
 
@@ -88,23 +86,23 @@ INSERT INTO tab_lcn VALUES (1, 'a'), (2, 'b'), (3, NULL), (4, 'c'), (5, NULL);
 
 SET optimize_rewrite_has_to_in = 1;
 
--- NULL rows return 0 after the rewrite.
+-- has() should be preserved for LowCardinality(Nullable). NULL rows return 0.
 SET transform_null_in = 0;
 SELECT id, has(['a', 'b'], v) FROM tab_lcn ORDER BY id;
 
 SET transform_null_in = 1;
 SELECT id, has(['a', 'b'], v) FROM tab_lcn ORDER BY id;
 
--- Confirm that FUNCTION nullIn() appears in the plan for LowCardinality(Nullable) needle.
+-- Confirm that FUNCTION in() does NOT appear in the plan for LowCardinality(Nullable) needle.
 SET transform_null_in = 0;
 SELECT COUNT(*) FROM (
     EXPLAIN actions=1,header=1 SELECT has(['a', 'b'], v) FROM tab_lcn
-    ) t WHERE explain like '%FUNCTION nullIn%';
+    ) t WHERE explain like '%FUNCTION in%';
 
 SET transform_null_in = 1;
 SELECT COUNT(*) FROM (
     EXPLAIN actions=1,header=1 SELECT has(['a', 'b'], v) FROM tab_lcn
-    ) t WHERE explain like '%FUNCTION nullIn%';
+    ) t WHERE explain like '%FUNCTION in%';
 
 DROP TABLE tab_lcn;
 
@@ -131,10 +129,10 @@ SELECT COUNT(*) FROM (
     EXPLAIN actions=1,header=1 SELECT has([toDateTime('2026-01-10 12:34:56')], materialize(toDate('2026-01-10')))
     ) t WHERE explain like '%FUNCTION in%';
 
--- Enum vs String: has() compares the label, so it returns 0 for '1', while in() converts '1' to the code 1 and would return 1.
-SELECT has(['1', '2'], CAST('a' AS Enum8('a' = 1, 'b' = 2)));
+-- Enum vs String: has() returns 0 (Field-level Enum integer vs String), in() would return 1.
+SELECT has(['a', 'b'], CAST('a' AS Enum8('a' = 1, 'b' = 2)));
 SELECT COUNT(*) FROM (
-    EXPLAIN actions=1,header=1 SELECT has(['1', '2'], materialize(CAST('a' AS Enum8('a' = 1, 'b' = 2))))
+    EXPLAIN actions=1,header=1 SELECT has(['a', 'b'], materialize(CAST('a' AS Enum8('a' = 1, 'b' = 2))))
     ) t WHERE explain like '%FUNCTION in%';
 
 -- IPv4 vs UInt32: in() throws on type mismatch, has() works. Rewrite would change behavior.
@@ -174,9 +172,8 @@ SELECT COUNT(*) FROM (
     ) t WHERE explain like '%FUNCTION in%';
 
 -- Regression test for LowCardinality(non-nullable) needle: has() returns UInt8 but
--- `lc_col IN (...)` returns LowCardinality(UInt8). Rewriting to it would leave parent nodes
--- (e.g. NOT, AND, equals) with a stale UInt8 expectation and trip a logical error, so the
--- pass casts the needle to the type without LowCardinality.
+-- `lc_col IN (...)` returns LowCardinality(UInt8). Rewriting would leave parent nodes
+-- (e.g. NOT, AND, equals) with a stale UInt8 expectation and trip a logical error.
 -- Found by fuzzer: `SELECT count() FROM t WHERE NOT has(['abc', 'x9999'], p)` where
 -- p is LowCardinality(String).
 DROP TABLE IF EXISTS tab_lc;
@@ -196,7 +193,7 @@ SET optimize_rewrite_has_to_in = 1;
 SELECT COUNT(*) FROM tab_lc WHERE NOT has(['abc', 'x9999'], p);
 SELECT COUNT(*) FROM tab_lc WHERE has(['abc', 'x9999'], p);
 
--- The rewrite happens for LowCardinality(non-nullable) needles.
+-- The rewrite must not happen for LowCardinality(non-nullable) needles either.
 SELECT COUNT(*) FROM (
     EXPLAIN actions=1,header=1 SELECT COUNT(*) FROM tab_lc WHERE NOT has(['abc', 'x9999'], p)
     ) t WHERE explain like '%FUNCTION in%';
