@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-replicated-database, no-shared-merge-tree, no-ordinary-database
-# Tag no-replicated-database, no-ordinary-database: the full-definition ATTACH below needs the explicit UUID of an Atomic database.
+# Tags: zookeeper, no-replicated-database, no-shared-merge-tree, no-ordinary-database, no-parallel
 # Tag no-shared-merge-tree: the read-only replica state is ReplicatedMergeTree's.
+# Tag no-parallel: SYSTEM DROP REPLICA ... FROM ZKPATH checks every table of the server.
 # Random settings limits: force_primary_key_reverse_order=(0, 0)
-# ^ it rewrites the sorting key on CREATE but not on ATTACH, and the moves below need equal keys.
+# ^ it rewrites the sorting key on CREATE, and the moves below need equal keys.
 
 # Partition commands on a read-only replica must fail before they change anything. A replica attached while
 # Keeper holds no metadata for it stays read-only; its healthy sibling must keep all its rows.

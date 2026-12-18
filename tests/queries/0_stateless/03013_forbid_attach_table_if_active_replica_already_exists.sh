@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: no-shared-merge-tree
+# Tags: no-shared-merge-tree, no-parallel
+# Tag no-parallel: SYSTEM DROP REPLICA ... FROM ZKPATH checks every table of the server.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

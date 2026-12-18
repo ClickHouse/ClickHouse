@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-shared-merge-tree, no-replicated-database, no-ordinary-database
+# Tags: zookeeper, no-shared-merge-tree, no-replicated-database, no-ordinary-database, no-parallel
+# Tag no-parallel: SYSTEM DROP REPLICA ... FROM ZKPATH checks every table of the server.
 # A replicated table attached while its Keeper path holds nothing stays read-only instead of failing
 # to attach. Reading the part moves of such a table must report that it has none, not an error.
 

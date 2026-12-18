@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-shared-merge-tree, no-replicated-database, no-ordinary-database
+# Tags: zookeeper, no-shared-merge-tree, no-replicated-database, no-ordinary-database, no-parallel
 # Tag zookeeper: the page under test reports on replicated tables.
 # Tag no-shared-merge-tree: a replica left read-only by an empty Keeper path is a ReplicatedMergeTree state; the private CI rewrites the engine.
 # Tag no-replicated-database: a Replicated database assigns table UUIDs itself, so the CREATE below cannot name one.
 # Tag no-ordinary-database: CREATE TABLE with an explicit UUID needs an Atomic database.
+# Tag no-parallel: SYSTEM DROP REPLICA ... FROM ZKPATH checks every table of the server.
 
 # `/replicas_status` reports the replication lag of every replicated table of the server, and
 # `verbose=1` asks for the per-table lines rather than a bare "Ok."
