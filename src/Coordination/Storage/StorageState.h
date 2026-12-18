@@ -116,6 +116,10 @@ struct StorageState
     /// and re-points the affected `node_cache` entries at the newly loaded block.
     NodeRef getCommittedNode(const NodePathWithHash & path) const;
 
+    /// Pre-size node_cache for a bulk load of num_nodes nodes (caller holds storage_mutex), so
+    /// appending a whole snapshot doesn't rehash the map repeatedly.
+    void reserveNodeCache(size_t num_nodes) { node_cache.reserve(num_nodes); }
+
     NodeRef appendCommittedNode(FullNode & node);
 
     /// Get children. The caller should ignore set entries with action == Remove.

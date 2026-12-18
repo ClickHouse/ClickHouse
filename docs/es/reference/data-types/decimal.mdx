@@ -12,11 +12,9 @@ doc_type: 'reference'
 
 Números de punto fijo con signo que mantienen la precisión durante las operaciones de suma, resta y multiplicación. En la división, los dígitos menos significativos se descartan (no se redondean).
 
-<div id="parameters">
-  ## Parámetros
-</div>
+## Parámetros {#parameters}
 
-* P - precisión. Rango válido: [ 1 : 76 ]. Determina cuántos dígitos decimales puede tener el número (incluida la parte fraccionaria). De forma predeterminada, la precisión es 10.
+* P - precisión. Rango válido: [ 1 : 153 ]. Determina cuántos dígitos decimales puede tener el número (incluida la parte fraccionaria). De forma predeterminada, la precisión es 10.
 * S - escala. Rango válido: [ 0 : P ]. Determina cuántos dígitos decimales puede tener la parte fraccionaria.
 
 Decimal(P) es equivalente a Decimal(P, 0). Del mismo modo, la sintaxis Decimal es equivalente a Decimal(10, 0).
@@ -27,30 +25,26 @@ Según el valor del parámetro P, Decimal(P, S) es sinónimo de:
 * P de [ 10 : 18 ] - Decimal64(S)
 * P de [ 19 : 38 ] - Decimal128(S)
 * P de [ 39 : 76 ] - Decimal256(S)
+* P de [ 77 : 153 ] - Decimal512(S)
 
-<div id="decimal-value-ranges">
-  ## Rangos de valores de Decimal
-</div>
+## Rangos de valores de Decimal {#decimal-value-ranges}
 
 * Decimal(P, S) - (-1 * 10^(P - S), 1 * 10^(P - S))
 * Decimal32(S) - (-1 * 10^(9 - S), 1 * 10^(9 - S))
 * Decimal64(S) - (-1 * 10^(18 - S), 1 * 10^(18 - S))
 * Decimal128(S) - (-1 * 10^(38 - S), 1 * 10^(38 - S))
 * Decimal256(S) - (-1 * 10^(76 - S), 1 * 10^(76 - S))
+* Decimal512(S) - (-1 * 10^(153 - S), 1 * 10^(153 - S))
 
 Por ejemplo, Decimal32(4) puede contener números entre -99999.9999 y 99999.9999 con un paso de 0.0001.
 
-<div id="internal-representation">
-  ## Representación interna
-</div>
+## Representación interna {#internal-representation}
 
 Internamente, los datos se representan como enteros normales con signo y con el ancho de bits correspondiente. Los rangos de valores reales que pueden almacenarse en memoria son algo mayores que los especificados anteriormente, y solo se comprueban al convertir a partir de una cadena.
 
-Como las CPU modernas no admiten de forma nativa enteros de 128 y 256 bits, las operaciones con Decimal128 y Decimal256 se emulan. Por lo tanto, Decimal128 y Decimal256 son significativamente más lentos que Decimal32/Decimal64.
+Las CPU modernas no disponen de aritmética para enteros de 256 y 512 bits, por lo que las operaciones con `Decimal256` y `Decimal512` se emulan, y estos tipos son significativamente más lentos que `Decimal32` y `Decimal64`. La aritmética de 128 bits suele estar admitida parcialmente (suma con acarreo, multiplicación de números de 64 bits con resultado de 128 bits), por lo que `Decimal128` es más lento que `Decimal64`, aunque no tanto.
 
-<div id="operations-and-result-type">
-  ## Operaciones y tipo de resultado
-</div>
+## Operaciones y tipo de resultado {#operations-and-result-type}
 
 Las operaciones binarias sobre Decimal dan como resultado un tipo de resultado más amplio, independientemente del orden de los argumentos.
 
@@ -58,6 +52,7 @@ Las operaciones binarias sobre Decimal dan como resultado un tipo de resultado m
 * `Decimal128(S1) <op> Decimal32(S2) -> Decimal128(S)`
 * `Decimal128(S1) <op> Decimal64(S2) -> Decimal128(S)`
 * `Decimal256(S1) <op> Decimal<32|64|128>(S2) -> Decimal256(S)`
+* `Decimal512(S1) <op> Decimal<32|64|128|256>(S2) -> Decimal512(S)`
 
 Reglas para la escala:
 
@@ -67,18 +62,16 @@ Reglas para la escala:
 
 Para operaciones similares entre Decimal y enteros, el resultado es un Decimal del mismo tamaño que el argumento.
 
-Las operaciones entre Decimal y Float32/Float64 no están definidas. Si las necesita, puede convertir explícitamente uno de los argumentos usando las funciones integradas toDecimal32, toDecimal64, toDecimal128 o toFloat32, toFloat64. Tenga en cuenta que el resultado perderá precisión y que la conversión de tipos es una operación computacionalmente costosa.
+Las operaciones entre Decimal y Float32/Float64 no están definidas. Si las necesita, puede convertir explícitamente uno de los argumentos usando las funciones integradas toDecimal32, toDecimal64, toDecimal128, toDecimal256, toDecimal512 o toFloat32, toFloat64. Tenga en cuenta que el resultado perderá precisión y que la conversión de tipos es una operación computacionalmente costosa.
 
 Algunas funciones sobre Decimal devuelven el resultado como Float64 (por ejemplo, var o stddev). Los cálculos intermedios pueden seguir realizándose en Decimal, lo que puede dar lugar a resultados distintos entre entradas Float64 y Decimal con los mismos valores.
 
-<div id="overflow-checks">
-  ## Comprobaciones de desbordamiento
-</div>
+## Comprobaciones de desbordamiento {#overflow-checks}
 
 Durante los cálculos con Decimal, pueden producirse desbordamientos de enteros. Los dígitos sobrantes de la parte fraccionaria se descartan (no se redondean). Los dígitos sobrantes de la parte entera provocarán una excepción.
 
 <Warning>
-  La comprobación de desbordamiento no está implementada para Decimal128 y Decimal256. En caso de desbordamiento, se devuelve un resultado incorrecto; no se lanza ninguna excepción.
+  Para Decimal128, Decimal256 y Decimal512, no se comprueba el desbordamiento en la multiplicación y la división, ni en la multiplicación que lleva los operandos de una suma o una resta a una escala común: se devuelve un resultado incorrecto y no se lanza ninguna excepción. La suma y la resta de operandos con la misma escala sí se comprueban.
 </Warning>
 
 ```sql
@@ -120,14 +113,14 @@ SELECT toDecimal32(4.2, 8) AS x, 6 * x
 └────────────┴──────────────────────────────────┘
 ```
 
-Las comprobaciones de desbordamiento se realizan no solo en las operaciones aritméticas, sino también al comparar valores:
+Con `decimal_check_overflow` habilitado (el valor predeterminado), la comparación de valores con escalas diferentes es exacta, incluso cuando un valor no cabe en el tipo a la escala común:
 
 ```sql
 SELECT toDecimal32(1, 8) < 100
 ```
 
 ```text
-DB::Exception: Can't compare.
+1
 ```
 
 **Véase también**

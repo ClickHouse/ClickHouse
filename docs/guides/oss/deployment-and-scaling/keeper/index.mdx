@@ -74,20 +74,23 @@ Internal coordination settings are located in the `<keeper_server>.<coordination
 | `snapshots_to_keep`                | How many snapshots to keep.                                                                                                                                                                                              | `3`                                                                                                          |
 | `compress_snapshots_with_zstd_format` | Write snapshots in the ZSTD format instead of the custom ClickHouse LZ4 block format.                                                                                                                                    | `true`                                                                                                       |
 | `snapshot_zstd_compression_level`  | ZSTD compression level for snapshots. Lower levels use less CPU but produce larger snapshots. Negative values select ZSTD fast levels. Used only when `compress_snapshots_with_zstd_format` is enabled.                  | `3`                                                                                                          |
+| `snapshot_nodes_per_chunk` | Number of nodes in each ZSTD frame of a written snapshot, so that the snapshot can be loaded on several threads. Older versions read such a snapshot as usual. `0` = one frame. Must be `0` or at least `1000`. Used only with `compress_snapshots_with_zstd_format`. | `100000` |
+| `snapshot_load_threads` | Number of threads that load a snapshot. `0` = the number of CPU cores, at most `16`. At most `256`. Not used with `use_lsmt_storage`. The load needs about 16 bytes per node more memory than in older versions, also with `1`. | `0` |
 | `snapshot_transfer_chunk_size` | Bytes per object when sending a snapshot. Keep `0` (whole snapshot at once) until every Keeper server supports chunking. | `0` |
 | `snapshot_transfer_remote_disk_streaming` | Send remote-disk snapshots to followers without caching the whole file in memory. The leader reads remote storage once per follower. Needs nonzero `snapshot_transfer_chunk_size`. | `false` |
 | `stale_log_gap`                    | Threshold when leader considers follower as stale and sends the snapshot to it instead of logs.                                                                                                                          | `10000`                                                                                                      |
 | `fresh_log_gap`                    | When node became fresh.                                                                                                                                                                                                  | `200`                                                                                                        |
 | `max_requests_batch_size`          | Max size of batch in requests count before it will be sent to RAFT.                                                                                                                                                      | `100`                                                                                                        |
 | `force_sync`                       | Call `fsync` on each write to coordination log.                                                                                                                                                                          | `true`                                                                                                       |
+| `changelog_prefill_next_file`      | A background thread writes zeros into the next changelog file before the writer needs it, so a `fsync` of the changelog does not wait for a filesystem journal commit. It helps with `force_sync` where an `fsync` is slow, such as network block storage (EBS). Works on Linux, with a local latest log disk, a non-zero `max_log_file_size` and uncompressed changelogs. See the note below the table for the costs and for the steps before a downgrade. | `false`                                                                                                      |
 | `quorum_reads`                     | Execute read requests as writes through whole RAFT consensus with similar speed.                                                                                                                                         | `false`                                                                                                      |
 | `raft_logs_level`                  | Text logging level about coordination (trace, debug, and so on).                                                                                                                                                         | `system default`                                                                                             |
 | `auto_forwarding`                  | Allow to forward write requests from followers to the leader.                                                                                                                                                            | `true`                                                                                                       |
 | `shutdown_timeout`                 | Wait to finish internal connections and shutdown (ms).                                                                                                                                                                   | `5000`                                                                                                       |
 | `startup_timeout`                  | If the server doesn't connect to other quorum participants in the specified timeout it will terminate (ms).                                                                                                              | `30000`                                                                                                      |
 | `async_replication`                | Enable async replication. All write and read guarantees are preserved while better performance is achieved. Settings is disabled by default to not break backwards compatibility                                         | `false`                                                                                                      |
-| `latest_logs_cache_entry_count_threshold` | Maximum number of entries in the in-memory cache of latest log entries                                                                                                                                                          | `200000`                                                                                                     |
-| `latest_logs_cache_size_threshold` | Maximum memory held by the in-memory cache of latest log entries, counting the per-entry allocation overhead                                                                                                                                                            | `1GiB`                                                                                                       |
+| `latest_logs_cache_entry_count_threshold` | Maximum number of entries in the in-memory cache of latest log entries; ignored for compressed logs (`compress_logs`)                                                                                                                                                          | `200000`                                                                                                     |
+| `latest_logs_cache_size_threshold` | Maximum memory held by the in-memory cache of latest log entries, counting the per-entry allocation overhead; ignored for compressed logs (`compress_logs`)                                                                                                                                                            | `1GiB`                                                                                                       |
 | `commit_logs_cache_size_threshold` | Deprecated. Used for `log_readahead_commit_window_bytes` if that setting is not itself set.                                                                                                              | -                                                                                                            |
 | `commit_logs_cache_entry_count_threshold` | Deprecated, has no effect. Use `log_readahead_commit_window_bytes` instead.                                                                                                                       | -                                                                                                            |
 | `log_readahead_enabled`            | Enable per-peer decoded read-ahead for changelog catch-up reads (follower replication).                                                                                                                  | `false`                                                                                                      |
@@ -106,6 +109,25 @@ Internal coordination settings are located in the `<keeper_server>.<coordination
 | `slow_member_backpressure_no_progress_timeout_ms` | How long the leader keeps waiting for a replica that makes no progress at all, while the backpressure is on with [`bpon`](#four-letter-word-commands), before leaving it behind. Progress means an accepted response - log entries taken, or a snapshot object saved - so a replica that is merely slow keeps resetting this and only one that is stuck stops being waited for. The default is five minutes, and it is meant to be that large: a replica applying a large snapshot can be quiet for minutes and is exactly the one worth waiting for. A replica the leader cannot reach at all is dropped straight away, without waiting for this. `0` means the leader never stops waiting for a replica it can reach. | `300000` |
 | `slow_member_backpressure_max_uncommitted_log_entries` | The value `nuraft_max_uncommitted_log_entries` takes while the slow member backpressure is switched on with [`bpon`](#four-letter-word-commands). Holding the commit index back does not stop the leader appending, so without a tighter limit the log runs further ahead and the replica falls further behind instead of catching up. Tightening it makes the leader refuse new requests with a retriable error until the replica closes the gap. `0` leaves the limit unchanged. | `0` |
 
+<Note>
+`changelog_prefill_next_file` has these costs:
+
+- About twice the bytes are written to the changelog disk: the zeros, and then the records over them.
+- Disk space for one more changelog file (up to `max_log_file_size + log_file_overallocate_size`) is reserved.
+- A start can wait up to 10 seconds for the first prefilled file, and a start begins a new changelog file (the last file is not continued).
+
+A crash leaves zeros after the last record of the last changelog, and the next start of this version truncates them. Zeros before a gap in the log stop the start with `CORRUPTED_DATA`.
+
+Before a downgrade of Keeper to a version without `changelog_prefill_next_file`, do these steps for each Keeper of the cluster, one at a time:
+
+1. Set `changelog_prefill_next_file` to `false`.
+2. Restart Keeper and wait until it has started.
+3. Make sure that its log has no message that starts with `Cannot truncate the zero`. If there is one, restart Keeper again. If the message stays, do not downgrade.
+4. Remove the setting.
+
+An older version reads the zeros after the last record of a changelog as a damaged record. It can then append records to such a file behind the zeros, where its next start does not read them, so these records are lost.
+</Note>
+
 Quorum configuration is located in the `<keeper_server>.<raft_configuration>` section and contain servers description.
 
 The only parameter for the whole quorum is `secure`, which enables encrypted connection for communication between quorum participants. The parameter can be set `true` if SSL connection is required for internal communication between nodes, or left unspecified otherwise.
@@ -116,6 +138,7 @@ The main parameters for each `<server>` are:
 - `hostname` — Hostname where this server is placed.
 - `port` — Port where this server listens for connections.
 - `can_become_leader` — Set to `false` to set up the server as a `learner`. If omitted, the value is `true`.
+  At least one server must keep it `true`, otherwise Keeper refuses to start.
 
 <Note>
 In the case of a change in the topology of your ClickHouse Keeper cluster (e.g., replacing a server), make sure to keep the mapping of `server_id` to `hostname` consistent and avoid shuffling or reusing an existing `server_id` for different servers (e.g., it can happen if your rely on automation scripts to deploy ClickHouse Keeper)
@@ -483,7 +506,7 @@ Example of configuration that enables `/ready` endpoint:
 
 ### Feature flags {#feature-flags}
 
-Keeper is fully compatible with ZooKeeper and its clients, but it also introduces some unique features and request types that can be used by ClickHouse client.
+Keeper is compatible with ZooKeeper and its clients, apart from the [unsupported features](#unsupported-features), but it also introduces some unique features and request types that can be used by ClickHouse client.
 Because those features can introduce backward incompatible change, most of them are disabled by default and can be enabled using `keeper_server.feature_flags` config.
 All features can be disabled explicitly.
 If you want to enable a new feature for your Keeper cluster, we recommend you to first update all the Keeper instances in the cluster to a version that supports the feature and then enable the feature itself.
@@ -503,14 +526,18 @@ Example of feature flag config that disables `multi_read` and enables `check_not
 
 The following features are available:
 
-| Feature                  | Description                                                                                                                                              | Default |
-|--------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------|---------|
-| `multi_read`             | Support for read multi request                                                                                                                           | `1`     |
-| `filtered_list`          | Support for list request which filters results by the type of node (ephemeral or persistent)                                                             | `1`     |
-| `check_not_exists`       | Support for `CheckNotExists` request, which asserts that node doesn't exist                                                                              | `1`     |
-| `create_if_not_exists`   | Support for `CreateIfNotExists` request, which will try to create a node if it doesn't exist. If it exists, no changes are applied and `ZOK` is returned | `1`     |
-| `remove_recursive`       | Support for `RemoveRecursive` request, which removes the node along with its subtree                                                                     | `1`     |
-| `list_with_options_v2`   | Support for lexicographic `ListWithOptions` pagination with `start_after`. Enabled by default. Keep it off until every Keeper replica in the cluster can parse paginated listings; with `quorum_reads`, mixed-version clusters cannot replicate those requests. Leave `start_after` unset until then. | `1`     |
+| Feature                | Description                                                                                                                                              | Default |
+|------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------|---------|
+| `multi_read`           | Support for read multi request                                                                                                                           | `1`     |
+| `filtered_list`        | Support for list request which filters results by the type of node (ephemeral or persistent)                                                             | `1`     |
+| `check_not_exists`     | Support for `CheckNotExists` request, which asserts that node doesn't exist                                                                              | `1`     |
+| `create_if_not_exists` | Support for `CreateIfNotExists` request, which will try to create a node if it doesn't exist. If it exists, no changes are applied and `ZOK` is returned | `1`     |
+| `remove_recursive`     | Support for `RemoveRecursive` request, which removes the node along with its subtree                                                                     | `1`     |
+| `persistent_watches`   | Support for ZooKeeper `addWatch` with `PERSISTENT` watches, and for `removeWatches` and `removeAllWatches`                                                | `1`     |
+| `create_with_stats`    | Support for ZooKeeper `create` that returns the `Stat` of the created node (the `Create2` request)                                                       | `0`     |
+| `create_ttl`           | Support for ZooKeeper `create` with `PERSISTENT_WITH_TTL` nodes. TTL nodes cannot have children.                                                       | `0`     |
+| `pipelined_requests`   | Support for `EnablePipelinedRequests` request, which lets the client send several queued requests with one socket write                                  | `1`     |
+| `list_with_options_v2` | Enables lexicographic pagination of direct children with `ListWithOptions` and `start_after`. With `quorum_reads`, disable this flag until all Keeper replicas support pagination so they can replicate these requests. | `1`     |
 
 <Note>
 Some of the feature flags are enabled by default from version 25.7.
@@ -752,6 +779,10 @@ entry, so the number of entries the cache holds can be much lower than dividing 
 entry size suggests. `KeeperLatestLogsCacheSize` reports the same quantity the threshold bounds.
 
 If the default values are too big, you can reduce the memory usage by reducing these configs.
+
+With `compress_logs = true` both limits are ignored and the cache is unlimited.
+The same holds after turning it off, while Keeper still reads compressed changelog files at startup.
+Entries of compressed changelog files cannot be read back from disk, so they are never evicted.
 
 Log entries needed next for committing are served by a decoded read-ahead reader, sized by
 `log_readahead_commit_window_bytes` (`0` disables commit read-ahead). This setting replaces the
@@ -1439,6 +1470,18 @@ Server host, port, and type must be equal to existing server configuration.
 Servers are added and removed in order of appearance in `joining` and `leaving`.
 All updates from `joining` are processed before updates from `leaving`.
 
+A request is declined if it lists the same server in both `joining` and `leaving`, or if it would remove:
+
+- every current server
+- every current participant
+- the last current participant with a non-zero priority
+
+Servers in `joining` don't count as current, because they may never join.
+To replace the last participant with a non-zero priority, add the new server in one request and remove the old one in the next.
+
+A request that sets the priority of the current leader to 0 is declined too, because NuRaft does not let the leader lower its own priority to 0.
+Make another server the leader first, for example with [`ydld`](#four-letter-word-commands).
+
 There are some caveats in Keeper reconfiguration implementation:
 
 - Only incremental reconfiguration is supported. Requests with non-empty `new_members` are declined.
@@ -1479,10 +1522,6 @@ To get confident with the process, here's a [sandbox repository](https://github.
 
 While ClickHouse Keeper aims to be fully compatible with ZooKeeper, there are some features that aren't yet implemented (although development is ongoing):
 
-- [`create`](https://zookeeper.apache.org/doc/r3.9.1/apidocs/zookeeper-server/org/apache/zookeeper/ZooKeeper.html#create(java.lang.String,byte%5B%5D,java.util.List,org.apache.zookeeper.CreateMode,org.apache.zookeeper.data.Stat)) doesn't support returning `Stat` object
-- [`create`](https://zookeeper.apache.org/doc/r3.9.1/apidocs/zookeeper-server/org/apache/zookeeper/ZooKeeper.html#create(java.lang.String,byte%5B%5D,java.util.List,org.apache.zookeeper.CreateMode,org.apache.zookeeper.data.Stat))  doesn't support [TTL](https://zookeeper.apache.org/doc/r3.9.1/apidocs/zookeeper-server/org/apache/zookeeper/CreateMode.html#PERSISTENT_WITH_TTL)
-- [`addWatch`](https://zookeeper.apache.org/doc/r3.9.1/apidocs/zookeeper-server/org/apache/zookeeper/ZooKeeper.html#addWatch(java.lang.String,org.apache.zookeeper.Watcher,org.apache.zookeeper.AddWatchMode)) doesn't work with [`PERSISTENT`](https://zookeeper.apache.org/doc/r3.9.1/apidocs/zookeeper-server/org/apache/zookeeper/AddWatchMode.html#PERSISTENT) watches
-- [`removeWatch`](https://zookeeper.apache.org/doc/r3.9.1/apidocs/zookeeper-server/org/apache/zookeeper/ZooKeeper.html#removeWatches(java.lang.String,org.apache.zookeeper.Watcher,org.apache.zookeeper.Watcher.WatcherType,boolean)) and [`removeAllWatches`](https://zookeeper.apache.org/doc/r3.9.1/apidocs/zookeeper-server/org/apache/zookeeper/ZooKeeper.html#removeAllWatches(java.lang.String,org.apache.zookeeper.Watcher.WatcherType,boolean)) aren't supported
-- `setWatches` isn't supported
+- Creating children under TTL nodes is not supported, even with `create_ttl` enabled. Unlike ZooKeeper, Keeper returns `ZBADARGUMENTS` for these requests.
 - Creating [`CONTAINER`](https://zookeeper.apache.org/doc/r3.5.1-alpha/api/org/apache/zookeeper/CreateMode.html) type znodes isn't supported
 - [`SASL authentication`](https://cwiki.apache.org/confluence/display/ZOOKEEPER/Zookeeper+and+SASL) isn't supported

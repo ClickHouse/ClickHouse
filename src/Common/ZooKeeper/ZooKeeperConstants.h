@@ -56,7 +56,8 @@ enum class OpNum : int32_t
     FilteredListWithStatsAndData = 506,
     ListRecursive = 507,
     ListWithOptions = 508, /// Unordered `max_results` prefix
-    ListWithOptionsV2 = 509, /// Lexicographic `start_after` pagination
+    EnablePipelinedRequests = 509,
+    ListWithOptionsV2 = 510, /// Lexicographic `start_after` pagination
 
     SessionID = 997, /// Special internal request
 };
