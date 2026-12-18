@@ -147,6 +147,22 @@ fi
 $CLICKHOUSE_CLIENT -m -q "
     alter table t_readd_part update v = 1 where 1 settings mutations_sync = 0;
     alter table t_readd_part modify ttl d + interval 1 day settings alter_sync = 0, materialize_ttl_after_modify = 0;
+"
+
+# Release the assignment only after this replica has loaded the UPDATE, so it is mutated in one go with the MATERIALIZE TTL.
+mutations=0
+for ((i = 0; i < 300; ++i)); do
+    mutations=$($CLICKHOUSE_CLIENT -q "select count() from system.mutations where database = currentDatabase() and table = 't_readd_part'")
+    if [[ $mutations -eq 3 ]]; then
+        break
+    fi
+    sleep 0.1
+done
+if [[ $mutations -ne 3 ]]; then
+    echo "The mutations of t_readd_part were not loaded" >&2 && exit 1
+fi
+
+$CLICKHOUSE_CLIENT -m -q "
     system disable failpoint rmt_merge_selecting_task_no_free_threads;
     system start merges t_readd_part;
 "
