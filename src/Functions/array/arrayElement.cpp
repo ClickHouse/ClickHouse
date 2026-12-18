@@ -2647,10 +2647,11 @@ ColumnPtr FunctionArrayElement<mode>::executeWithArrayIndex(
     bool result_is_nullable = result_element_type->isNullable();
 
     /// An out-of-range index yields the default value of the element type, which is `NULL` only when
-    /// the element type is nullable on its own -- in `arrayElementOrNull` mode or for a nullable
-    /// source element type. A nullable *index* element type must not turn an out-of-range index into
-    /// `NULL`, exactly like the scalar form: `[10, 20, 30][toNullable(5)]` is `0`, not `NULL`.
-    bool out_of_bounds_is_null = result_is_nullable && (is_null_mode || nullable_data != nullptr);
+    /// the element type is nullable on its own -- in `arrayElementOrNull` mode, for a nullable
+    /// source element type, or for `Nullable(Nothing)`, which holds only `NULL`. A nullable *index*
+    /// element type must not turn an out-of-range index into `NULL`, exactly like the scalar form:
+    /// `[10, 20, 30][toNullable(5)]` is `0`, not `NULL`.
+    bool out_of_bounds_is_null = result_is_nullable && (is_null_mode || nullable_data != nullptr || result_element_type->onlyNull());
 
     size_t total_indices = input_rows_count ? index_offsets[static_cast<ssize_t>(input_rows_count) - 1] : 0;
 
@@ -3558,6 +3559,9 @@ ColumnPtr FunctionArrayElement<mode>::executeImpl(
             auto nested_arguments = arguments;
             nested_arguments[1] = columnGetNested(arguments[1]);
             auto result = executeImpl(nested_arguments, removeNullableOrLowCardinalityNullable(result_type), input_rows_count);
+            /// `Nullable(Nothing)` holds only NULL.
+            if (result_type->onlyNull())
+                return result_type->createColumnConstWithDefaultValue(input_rows_count)->convertToFullColumnIfConst();
             /// `Nullable` inside `LowCardinality` lives in the dictionary, so the promotion is a dictionary
             /// rewrite, not an added null map. The only source that declares such a result here is a JSON
             /// path, and its key must be a constant `String`, so no NULL index row needs merging.
