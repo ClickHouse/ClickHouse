@@ -64,7 +64,7 @@ struct UsersWithoutPasswordWarning::State : public std::enable_shared_from_this<
     bool pending TSA_GUARDED_BY(mutex) = false;
 
     /// The results of the previous check by user name. User entities are immutable, so the result for the same entity
-    /// and settings is reused: a `bcrypt_password` is expensive to check, and a check runs on every change of any user.
+    /// and settings is reused: a check runs on every change of any user.
     struct CheckedUser
     {
         UserPtr user;
@@ -133,8 +133,10 @@ void UsersWithoutPasswordWarning::State::recheck(bool changed)
                         checked.user = user;
                         checked.allow_no_password = allow_no_password;
                         checked.allow_plaintext_password = allow_plaintext_password;
+                        /// A `bcrypt_password` is not probed: each one costs a full verification of its hash, and the check runs
+                        /// for all users before the server is ready for connections. An empty one is a deliberate setup anyway.
                         checked.accepts_empty_password = IAccessStorage::acceptsEmptyPassword(
-                            *user, allow_no_password, allow_plaintext_password, now, &checked.valid_until);
+                            *user, allow_no_password, allow_plaintext_password, now, &checked.valid_until, /* skip_bcrypt = */ true);
                     }
                     new_checked_users.emplace(user_name, checked);
 

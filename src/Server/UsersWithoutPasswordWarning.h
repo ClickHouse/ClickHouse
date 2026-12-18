@@ -15,6 +15,7 @@ namespace DB
 /// a non-loopback address. All users are checked except those with `HOST NONE`. A host restriction (`networks` / `HOST`)
 /// does not protect a user: a query can connect to this server or another server of its clusters as any user (e.g. with
 /// `remote`), and the connection comes from a server address.
+/// A `bcrypt_password` is not probed, because verifying its hash is expensive by design.
 /// The warning reports only the number of such users, not their names.
 ///
 /// The warning is re-checked when a user changes (users.xml reload, `ALTER USER`, ...), when the listeners change
