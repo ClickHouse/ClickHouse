@@ -19,6 +19,7 @@ def started_cluster():
             main_configs=["configs/named_collections.xml"],
             user_configs=["configs/users.xml"],
             with_minio=True,
+            stay_alive=True,
         )
 
         logging.info("Starting cluster...")
@@ -197,20 +198,24 @@ def test_gcp_auth_stored_table_with_forbidden_authorization_and_format_auto(star
     try:
         node.query("CREATE TABLE s3_table_format_auto (line String) ENGINE = S3(gcs_conn_format_auto, filename = 'test.txt')")
         node.query("ALTER NAMED COLLECTION gcs_conn_format_auto SET format = 'auto'")
-        node.query("DETACH TABLE s3_table_format_auto")
 
         node.replace_config(
             forbid_config,
             "<clickhouse><http_forbid_headers><header>Authorization</header></http_forbid_headers></clickhouse>",
         )
-        node.query("SYSTEM RELOAD CONFIG")
         try:
-            node.query("SYSTEM DROP SCHEMA CACHE FOR S3")
             reset_num_requests()
-            node.query("ATTACH TABLE s3_table_format_auto")
-            for query in ["SELECT * FROM s3_table_format_auto", "INSERT INTO s3_table_format_auto VALUES ('x')"]:
-                error = node.query_and_get_error(query)
-                assert 'HTTP header "Authorization" is forbidden' in error, error
+            node.restart_clickhouse()
+            for attach_again in [False, True]:
+                if attach_again:
+                    node.query("DETACH TABLE s3_table_format_auto")
+                    # Else the format is taken from the cache, without a request.
+                    node.query("SYSTEM DROP SCHEMA CACHE FOR S3")
+                    node.query("ATTACH TABLE s3_table_format_auto")
+                assert node.query("SELECT name FROM system.tables WHERE name = 's3_table_format_auto'") == "s3_table_format_auto\n"
+                for query in ["SELECT * FROM s3_table_format_auto", "INSERT INTO s3_table_format_auto VALUES ('x')"]:
+                    error = node.query_and_get_error(query)
+                    assert 'HTTP header "Authorization" is forbidden' in error, error
             assert get_num_requests() == 0
         finally:
             node.exec_in_container(["rm", "-f", forbid_config])
