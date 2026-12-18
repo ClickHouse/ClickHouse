@@ -2268,6 +2268,8 @@ void LocalServer::processConfig()
         }
     }
 
+    global_context->setServerConnectionConfig(Context::parseServerConnectionConfig(getClientConfiguration()));
+
     /// Register callbacks for SYSTEM START/STOP LISTEN queries.
     global_context->setStartServersCallback([this](const ServerType & server_type)
     {
