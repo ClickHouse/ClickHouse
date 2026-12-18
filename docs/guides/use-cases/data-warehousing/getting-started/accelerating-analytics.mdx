@@ -97,7 +97,7 @@ Let's run a query that filters logs by thread name and instance type, searches t
 SELECT
     logger_name,
     count() AS c
-FROM icebench.`icebench.single_day_log`
+FROM unity.`icebench.single_day_log`
 WHERE (thread_name = 'TCPHandler')
     AND (instance_type = 'm6i.4xlarge')
     AND hasToken(message, 'error')
@@ -133,8 +133,6 @@ We create a MergeTree table with some effort to optimize the schema. Notice a fe
 - **An `ORDER BY` key** of `(instance_type, thread_name, toStartOfMinute(event_time))` - aligns data on disk with common filter patterns so the [sparse primary index](/guides/clickhouse/data-modelling/sparse-primary-indexes) can skip irrelevant granules.
 
 ```sql
-SET enable_full_text_index = 1;
-
 CREATE TABLE single_day_log
 (
     `pull_request_number` Int64,
@@ -162,12 +160,16 @@ ENGINE = MergeTree
 ORDER BY (instance_type, thread_name, toStartOfMinute(event_time))
 ```
 
+<Note>
+In versions 25.12 to 26.1, enable the text index with `SET enable_full_text_index = 1;` before creating the table.
+</Note>
+
 ### Insert data from the catalog {#insert-data}
 
 Use `INSERT INTO SELECT` to load the ~300m from the data lake table into our ClickHouse table:
 
 ```sql
-INSERT INTO single_day_log SELECT * FROM icebench.`icebench.single_day_log`
+INSERT INTO single_day_log SELECT * FROM unity.`icebench.single_day_log`
 ```
 
 ```response

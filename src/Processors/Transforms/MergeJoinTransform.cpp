@@ -52,8 +52,8 @@ FullMergeJoinCursor createCursor(const Block & block, const Names & columns, Joi
 
 
 template <typename T>
-int nullableCompareAt(const T & left_column, const NullMap * left_null_map,
-                      const T & right_column, const NullMap * right_null_map,
+int nullableCompareAt(const T & left_column, std::optional<NullMapView> left_null_map,
+                      const T & right_column, std::optional<NullMapView> right_null_map,
                       size_t lpos, size_t rpos, int null_direction_hint)
 {
     if (left_null_map && (*left_null_map)[lpos])
@@ -65,18 +65,18 @@ int nullableCompareAt(const T & left_column, const NullMap * left_null_map,
     return left_column.compareAt(lpos, rpos, right_column, null_direction_hint);
 }
 
-ConstNullMapPtr getNullMapData(const ColumnPtr & column)
+std::optional<NullMapView> getNullMapData(const ColumnPtr & column)
 {
     if (!column)
-        return nullptr;
-    return &assert_cast<const ColumnUInt8 &>(*column).getData();
+        return std::nullopt;
+    return assert_cast<const ColumnUInt8 &>(*column).getData();
 }
 
 /// Whether the key at row `key_pos` of `key_columns` equals the key of the current row of `cursor`; a NULL in the latter matches nothing.
 bool keyEqualsCurrentRow(std::span<const ColumnPtr> key_columns, size_t key_pos, const FullMergeJoinCursor & cursor)
 {
     size_t pos = cursor.getRow();
-    if (std::ranges::any_of(cursor.null_maps | std::views::transform(getNullMapData), [pos](const auto * nm) { return nm && (*nm)[pos]; }))
+    if (std::ranges::any_of(cursor.null_maps | std::views::transform(getNullMapData), [pos](const std::optional<NullMapView> & nm) { return nm && (*nm)[pos]; }))
         return false;
 
     chassert(key_columns.size() == cursor.sort_columns.size());
@@ -136,8 +136,8 @@ FirstKeyCompare ALWAYS_INLINE trackCursorsFirstKey(const FullMergeJoinCursor & l
     const size_t rpos = rhs.getRow();
     const IColumn & left_column = *lhs.sort_columns.front();
     const IColumn & right_column = *rhs.sort_columns.front();
-    const auto * left_null_map = getNullMapData(lhs.null_maps.front());
-    const auto * right_null_map = getNullMapData(rhs.null_maps.front());
+    const auto left_null_map = getNullMapData(lhs.null_maps.front());
+    const auto right_null_map = getNullMapData(rhs.null_maps.front());
 
     /// Rows with NULL in the first key column are ordered by the null map, not by the values
     /// of the nested column; their runs are skipped by nextDistinct.
@@ -169,7 +169,7 @@ FirstKeyCompare ALWAYS_INLINE trackCursorsFirstKey(const FullMergeJoinCursor & l
     const size_t pos = cmp < 0 ? lpos : rpos;
     const size_t other_pos = cmp < 0 ? rpos : lpos;
     const size_t rows = cmp < 0 ? lhs.rows : rhs.rows;
-    const auto * null_map = cmp < 0 ? left_null_map : right_null_map;
+    const auto & null_map = cmp < 0 ? left_null_map : right_null_map;
 
     auto is_less = [&](size_t row)
     {
@@ -215,25 +215,76 @@ int ALWAYS_INLINE totallyCompare(FullMergeJoinCursor & lhs, FullMergeJoinCursor 
     return 0;
 }
 
-ColumnPtr indexColumn(const ColumnPtr & column, const DataTypePtr & type, const PaddedPODArray<UInt64> & indices)
+ColumnPtr indexColumn(const ColumnPtr & column, const DataTypePtr & type, PaddedSpan<const UInt64> indices)
 {
+    /// Runs of at least this many rows are inserted with one call, shorter runs row by row.
+    static constexpr size_t min_run = 8;
+
+    /// Repeated and consecutive rows of columns with `LowCardinality` inside are inserted row by row.
+    bool has_low_cardinality = column->lowCardinality();
+    column->forEachSubcolumnRecursively([&](const IColumn & subcolumn) { has_low_cardinality |= subcolumn.lowCardinality(); });
+    const size_t min_run_of_rows = has_low_cardinality ? std::numeric_limits<size_t>::max() : min_run;
+
     auto new_col = column->cloneEmpty();
     new_col->reserve(indices.size());
-    for (size_t idx : indices)
+    const size_t rows = column->size();
+    const size_t count = indices.size();
+    for (size_t i = 0; i < count;)
     {
+        const UInt64 idx = indices[i];
+        size_t j = i + 1;
         /// Rows where a default should be inserted have index == size. Fill them through the
         /// data type: types whose default is not all-zero (e.g. Enum, whose default is the
         /// first member) must not get a raw zero. Every non-joined-row fill in this file goes
         /// through the data type for the same reason.
-        if (idx < column->size())
-            new_col->insertFrom(*column, idx);
+        if (idx >= rows)
+        {
+            while (j < count && indices[j] >= rows)
+                ++j;
+            if (j - i >= min_run)
+            {
+                type->insertManyDefaultsInto(*new_col, j - i);
+            }
+            else
+            {
+                for (size_t k = i; k < j; ++k)
+                    type->insertDefaultInto(*new_col);
+            }
+        }
+        else if (j < count && indices[j] == idx)
+        {
+            while (j < count && indices[j] == idx)
+                ++j;
+            if (j - i >= min_run_of_rows)
+            {
+                new_col->insertManyFrom(*column, idx, j - i);
+            }
+            else
+            {
+                for (size_t k = i; k < j; ++k)
+                    new_col->insertFrom(*column, idx);
+            }
+        }
         else
-            type->insertDefaultInto(*new_col);
+        {
+            while (j < count && indices[j] == indices[j - 1] + 1 && indices[j] < rows)
+                ++j;
+            if (j - i >= min_run_of_rows)
+            {
+                new_col->insertRangeFrom(*column, idx, j - i);
+            }
+            else
+            {
+                for (size_t k = i; k < j; ++k)
+                    new_col->insertFrom(*column, indices[k]);
+            }
+        }
+        i = j;
     }
     return new_col;
 }
 
-Columns indexColumns(const Columns & columns, const DataTypes & types, const PaddedPODArray<UInt64> & indices)
+Columns indexColumns(const Columns & columns, const DataTypes & types, PaddedSpan<const UInt64> indices)
 {
     Columns new_columns;
     new_columns.reserve(columns.size());
@@ -253,7 +304,7 @@ size_t ALWAYS_INLINE nextDistinct(FullMergeJoinCursor & impl)
         impl.rows,
         [&](size_t i, size_t from, size_t bound)
         {
-            const auto * nm = getNullMapData(impl.null_maps[i]);
+            const auto nm = getNullMapData(impl.null_maps[i]);
             const bool ref_is_null = nm && (*nm)[from] != 0;
 
             size_t column_run_end = bound;
@@ -380,7 +431,7 @@ Chunk asofJoinResult(const Columns & left_columns, const ColumnUInt64 & left_row
 
 JoinKeyRow::JoinKeyRow(const FullMergeJoinCursor & cursor, size_t pos)
 {
-    bool is_null = std::ranges::any_of(cursor.null_maps | std::views::transform(getNullMapData), [pos](const auto * nm) { return nm && (*nm)[pos]; });
+    bool is_null = std::ranges::any_of(cursor.null_maps | std::views::transform(getNullMapData), [pos](const std::optional<NullMapView> & nm) { return nm && (*nm)[pos]; });
     if (is_null)
         return;
 
@@ -426,7 +477,7 @@ bool AnyJoinState::empty() const { return keys[0].row.empty() && keys[1].row.emp
 void AsofJoinState::set(const FullMergeJoinCursor & rcursor, size_t rpos)
 {
     /// Only a right row whose key equals a left key gets here, so its key has no NULL.
-    chassert(!std::ranges::any_of(rcursor.null_maps | std::views::transform(getNullMapData), [rpos](const auto * nm) { return nm && (*nm)[rpos]; }));
+    chassert(!std::ranges::any_of(rcursor.null_maps | std::views::transform(getNullMapData), [rpos](const std::optional<NullMapView> & nm) { return nm && (*nm)[rpos]; }));
 
     if (value.empty() || value_chunk_number != rcursor.getChunkNumber())
     {
@@ -500,7 +551,7 @@ void FullMergeJoinCursor::setChunk(Chunk && chunk)
         ColumnPtr null_map = nullptr;
         if (const auto * column_nullable = checkAndGetColumn<ColumnNullable>(column.get()))
         {
-            null_map = column_nullable->getNullMapColumnPtr();
+            null_map = column_nullable->tryGetNullMapColumnPtr();
             column = column_nullable->getNestedColumnPtr();
         }
         null_maps.push_back(std::move(null_map));
@@ -1224,10 +1275,10 @@ MergeJoinAlgorithm::Status MergeJoinAlgorithm::asofJoin()
         auto cmp = compareCursors(left_cursor, right_cursor, null_direction_hint);
         if (cmp == 0)
         {
-            const auto * lhs_null_map = getNullMapData(left_cursor.null_maps.back());
+            const auto lhs_null_map = getNullMapData(left_cursor.null_maps.back());
             if (lhs_null_map && (*lhs_null_map)[lpos])
                 cmp = -1;
-            const auto * rhs_null_map = getNullMapData(right_cursor.null_maps.back());
+            const auto rhs_null_map = getNullMapData(right_cursor.null_maps.back());
             if (rhs_null_map && (*rhs_null_map)[rpos])
                 cmp = 1;
         }
