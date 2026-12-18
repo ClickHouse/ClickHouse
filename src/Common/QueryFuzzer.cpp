@@ -48,11 +48,14 @@
 #include <Parsers/ASTColumnsTransformers.h>
 #include <Parsers/ASTConstraintDeclaration.h>
 #include <Parsers/ASTCopyQuery.h>
+#include <Parsers/ASTCreateFunctionWithDriverQuery.h>
+#include <Parsers/ASTCreateHandlerQuery.h>
 #include <Parsers/ASTCreateIndexQuery.h>
 #include <Parsers/ASTCreateNamedCollectionQuery.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTCreateResourceQuery.h>
 #include <Parsers/ASTCreateSQLFunctionQuery.h>
+#include <Parsers/ASTCreateWasmFunctionQuery.h>
 #include <Parsers/ASTCreateWorkloadQuery.h>
 #include <Parsers/ASTDataType.h>
 #include <Parsers/ASTDeleteQuery.h>
@@ -75,6 +78,7 @@
 #include <Parsers/ASTInterpolateElement.h>
 #include <Parsers/ASTKillQueryQuery.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTNameTypePair.h>
 #include <Parsers/ASTOptimizeQuery.h>
 #include <Parsers/ASTOrderByElement.h>
 #include <Parsers/ASTPartition.h>
@@ -117,6 +121,7 @@
 #include <Parsers/Access/ASTCreateSettingsProfileQuery.h>
 #include <Parsers/Access/ASTCreateUserQuery.h>
 #include <Parsers/Access/ASTDropAccessEntityQuery.h>
+#include <Parsers/Access/ASTExecuteAsQuery.h>
 #include <Parsers/Access/ASTGrantQuery.h>
 #include <Parsers/Access/ASTRolesOrUsersSet.h>
 #include <Parsers/Access/ASTSetRoleQuery.h>
@@ -143,6 +148,7 @@
 #include <Common/SipHash.h>
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
+#include <Common/DateLUTImpl.h>
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 
@@ -2994,7 +3000,11 @@ void QueryFuzzer::fuzzCreateQuery(ASTCreateQuery & create)
         {
             if (child.get() == create.storage->engine)
                 continue;
+            /// fuzz() may replace the node, so keep the raw pointers (order_by, partition_by...) valid
+            const IAST * old_ptr = child.get();
             fuzz(child);
+            if (child.get() != old_ptr)
+                create.storage->updatePointerToChild(old_ptr, child);
         }
     }
     /// Fuzz the AS table_function(...) argument list for CREATE TABLE ... AS <function>.
@@ -3004,8 +3014,12 @@ void QueryFuzzer::fuzzCreateQuery(ASTCreateQuery & create)
         {
             if (child.get() == create.as_table_function)
             {
+                /// fuzz() may replace the node (e.g. the -State wrappers), keep as_table_function on it
+                const IAST * old_ptr = child.get();
                 fuzzTableFunctionName(child);
                 fuzz(child);
+                if (child.get() != old_ptr)
+                    create.updatePointerToChild(old_ptr, child);
                 break;
             }
         }
@@ -4109,7 +4123,7 @@ void QueryFuzzer::fuzzProjectionDeclaration(ASTProjectionDeclaration & projectio
                 /// ASTProjectionSelectQuery stores ORDER BY as either a bare ASTOrderByElement
                 /// (single key) or an ASTFunction("tuple", arguments=ASTExpressionList)
                 /// (multiple keys) — never as a bare ASTExpressionList like ASTSelectQuery.
-                auto * as_func = select->orderBy().get()->as<ASTFunction>();
+                auto * as_func = select->orderBy()->as<ASTFunction>();
                 if (as_func && as_func->name == "tuple" && as_func->arguments)
                 {
                     fuzzOrderByList(as_func->arguments.get(), 0);
@@ -5421,6 +5435,7 @@ void QueryFuzzer::fuzzExplainQuery(ASTExplainQuery & explain)
     explain.setExplainKind(fuzzExplainKind(explain.getKind()));
 
     bool settings_have_fuzzed = false;
+    ASTPtr new_table_function;
     for (auto & child : explain.children)
     {
         if (auto * settings_ast = typeid_cast<ASTSetQuery *>(child.get()))
@@ -5431,8 +5446,21 @@ void QueryFuzzer::fuzzExplainQuery(ASTExplainQuery & explain)
         /// Fuzzing other child like Explain Query
         else
         {
+            /// The explained query can be replaced (e.g. DELETE by ALTER), keep the `query` member on it
+            const bool is_explained_query = child == explain.getExplainedQuery();
+            const bool is_table_function = child == explain.getTableFunction();
             fuzz(child);
+            if (is_explained_query && child != explain.getExplainedQuery())
+                explain.replaceExplainedQuery(child);
+            if (is_table_function && child != explain.getTableFunction())
+                new_table_function = child;
         }
+    }
+    /// The table function of EXPLAIN TABLE OVERRIDE can be replaced too, `setTableFunction` adds it back to `children`
+    if (new_table_function)
+    {
+        explain.children.erase(std::ranges::find(explain.children, new_table_function));
+        explain.setTableFunction(new_table_function);
     }
 
     if (!settings_have_fuzzed)
@@ -5460,7 +5488,8 @@ ASTExplainQuery::ExplainKind QueryFuzzer::fuzzExplainKind(ASTExplainQuery::Expla
            ASTExplainQuery::ExplainKind::QueryEstimates,
            ASTExplainQuery::ExplainKind::TableOverride,
            ASTExplainQuery::ExplainKind::CurrentTransaction,
-           ASTExplainQuery::ExplainKind::WhatIf};
+           ASTExplainQuery::ExplainKind::WhatIf,
+           ASTExplainQuery::ExplainKind::Substrait};
     return explain_kinds[fuzz_rand() % explain_kinds.size()];
 }
 
@@ -5522,7 +5551,8 @@ void QueryFuzzer::fuzzExplainSettings(ASTSetQuery & settings_ast, ASTExplainQuer
           "fragments"}},
         {ASTExplainQuery::ExplainKind::TableOverride, {}},
         {ASTExplainQuery::ExplainKind::CurrentTransaction, {}},
-        {ASTExplainQuery::ExplainKind::WhatIf, {"empirical", "projection_scan_budget_rows", "index_scan_budget_rows"}}};
+        {ASTExplainQuery::ExplainKind::WhatIf, {"empirical", "projection_scan_budget_rows", "index_scan_budget_rows"}},
+        {ASTExplainQuery::ExplainKind::Substrait, {}}};
 
     const auto & settings = settings_by_kind.at(kind);
     if (fuzz_rand() % 50 == 0 && !changes.empty())
@@ -5784,7 +5814,7 @@ ASTPtr QueryFuzzer::fuzzLiteralUnderExpressionList(ASTPtr child)
 /// Note that it removes them even if the child is not a literal
 ASTPtr QueryFuzzer::reverseLiteralFuzzing(ASTPtr child)
 {
-    if (auto * function = child.get()->as<ASTFunction>())
+    if (auto * function = child->as<ASTFunction>())
     {
         static const std::unordered_set<String> can_be_reverted{
             "blockSerializedSize",
@@ -8427,11 +8457,21 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
                 auto & stream = table_expr->stream_settings->as<ASTStreamSettings &>();
                 if (fuzz_rand() % 10 == 0)
                 {
-                    /// Toggle between bare STREAM and STREAM CURSOR, or regenerate the cursor
-                    if (stream.cursor && fuzz_rand() % 2 == 0)
+                    /// Toggle between bare STREAM, STREAM TAIL and STREAM CURSOR, or regenerate the cursor
+                    if (fuzz_rand() % 4 == 0)
+                    {
+                        stream.setTail(!stream.tail);
                         stream.cursor.reset();
+                    }
+                    else if (stream.cursor && fuzz_rand() % 2 == 0)
+                    {
+                        stream.cursor.reset();
+                    }
                     else
+                    {
+                        stream.setTail(false);
                         stream.setCursor(buildCursorTree(make_random_cursor()));
+                    }
                 }
                 /// BOUNDED stops after the first snapshot, so setting it is cheap. Clearing it
                 /// turns the read into a tail that only ends at `max_execution_time`, so it is rare.
@@ -8471,7 +8511,8 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             table_expr->children.push_back(stream_node);
         }
 
-        fuzz(table_expr->children);
+        /// The table function can be replaced (e.g. by the -State wrappers), the other members are not
+        fuzzChildrenWithAlias(*table_expr, table_expr->table_function);
 
         /// Built after the pass above, which would otherwise deform the `param = value` assignments:
         /// `fuzzColumnLikeExpressionList` adds and removes arguments, and an assignment that no longer
@@ -8875,16 +8916,20 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             fn->arguments && !fn->arguments->children.empty() && !fn->parameters && !fn->isWindowFunction()
             && fn->getNullsAction() == NullsAction::EMPTY && fuzz_rand() % 50 == 0 && AggregateUtils::isAggregateFunction(*fn))
         {
+            /// Rewritten in place: a parent can keep a raw pointer to this node, e.g. `ASTCreateQuery::as_table_function`.
             const bool in_ranges = fuzz_rand() % 3 == 0;
-            auto reduce = makeASTFunction(in_ranges ? "arrayReduceInRanges" : "arrayReduce", make_intrusive<ASTLiteral>(fn->name));
+            ASTs args;
+            args.swap(fn->arguments->children);
+            auto & new_args = fn->arguments->children;
+            new_args.push_back(make_intrusive<ASTLiteral>(fn->name));
+            fn->name = in_ranges ? "arrayReduceInRanges" : "arrayReduce";
             if (in_ranges)
             {
                 const UInt64 start = 1 + fuzz_rand() % 3;
-                reduce->arguments->children.push_back(make_intrusive<ASTLiteral>(Array{Tuple{start, UInt64(fuzz_rand() % 5)}}));
+                new_args.push_back(make_intrusive<ASTLiteral>(Array{Tuple{start, UInt64(fuzz_rand() % 5)}}));
             }
-            for (const auto & arg : fn->arguments->children)
-                reduce->arguments->children.push_back(makeASTFunction("groupArray", arg));
-            ast = reduce;
+            for (const auto & arg : args)
+                new_args.push_back(makeASTFunction("groupArray", arg));
         }
     }
     else if (auto * aj = typeid_cast<ASTArrayJoin *>(ast.get()))
@@ -9897,7 +9942,17 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         }
         /// INSERT INTO FUNCTION: swap the table function within its group
         fuzzTableFunctionName(insert_query->table_function);
-        fuzz(insert_query->children);
+        /// The table function and PARTITION BY can be replaced (e.g. by the -State wrappers), the others are names, lists or deep queries
+        for (auto & child : insert_query->children)
+        {
+            const bool is_table_function = child == insert_query->table_function;
+            const bool is_partition_by = child == insert_query->partition_by;
+            fuzz(child);
+            if (is_table_function)
+                insert_query->table_function = child;
+            if (is_partition_by)
+                insert_query->partition_by = child;
+        }
 
         /// Wrap an `INSERT ... SELECT` into a plain table in `EXPLAIN PLAN` / `EXPLAIN PIPELINE`
         /// (the non-executing kinds) to exercise the insert-select pipeline planner.
@@ -9922,7 +9977,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         fuzzTableName(*delete_query);
         fuzzMandatoryPredicate(delete_query->predicate, delete_query->children);
         fuzzInPartition(*delete_query, fuzz_rand);
-        fuzz(delete_query->children);
+        fuzzChildrenAndUpdatePointers(*delete_query);
         /// Occasionally rewrite into the equivalent `ALTER TABLE ... DELETE` mutation
         if (delete_query->table && delete_query->predicate && fuzz_rand() % 10 == 0)
         {
@@ -9944,7 +9999,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         if (update_query->assignments)
             fuzzAssignments(update_query->assignments->children);
         fuzzInPartition(*update_query, fuzz_rand);
-        fuzz(update_query->children);
+        fuzzChildrenAndUpdatePointers(*update_query);
         /// Occasionally rewrite into the equivalent `ALTER TABLE ... UPDATE` mutation
         if (update_query->table && update_query->predicate && update_query->assignments && fuzz_rand() % 10 == 0)
         {
@@ -9990,7 +10045,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
     {
         /// Replace a raw-pointer member expression (order_by/sample_by/ttl/...) that is also owned
         /// in `children`: swap the child slot and repoint the member so the two stay in sync.
-        /// The new node is fuzzed by the recursive fuzz(alter_cmd->children) at the end of this branch.
+        /// The new node is fuzzed by the recursive fuzzChildrenAndUpdatePointers(*alter_cmd) at the end of this branch.
         auto replaceCommandMember = [&](IAST *& member, ASTPtr new_node)
         {
             if (!member || !new_node)
@@ -10185,7 +10240,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             case ASTAlterCommand::MATERIALIZE_PROJECTION:
             case ASTAlterCommand::MATERIALIZE_STATISTICS:
             case ASTAlterCommand::MATERIALIZE_TTL:
-                /// IN PARTITION sub-expressions are exercised via the recursive fuzz(alter_cmd->children) below.
+                /// IN PARTITION sub-expressions are exercised via the recursive fuzzChildrenAndUpdatePointers(*alter_cmd) below.
                 if (fuzz_rand() % 20 == 0)
                     alter_cmd->if_exists = !alter_cmd->if_exists;
                 break;
@@ -10331,14 +10386,14 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
                         fuzzRefreshStrategy(*strategy, false);
                 break;
             /// MODIFY_QUERY: the new SELECT body is an owned child, so the recursive
-            /// fuzz(alter_cmd->children) at the end of this branch mutates it directly.
+            /// fuzzChildrenAndUpdatePointers(*alter_cmd) at the end of this branch mutates it directly.
             /// case ASTAlterCommand::FETCH_PARTITION:
             /// Do not flip `part` here: FETCH PARTITION and FETCH PART parse different payloads
             /// (ASTPartition vs string part name), so toggling the flag breaks reparse.
             /// break;
             default: break;
         }
-        fuzz(alter_cmd->children);
+        fuzzChildrenAndUpdatePointers(*alter_cmd);
     }
     else if (auto * optimize_query = typeid_cast<ASTOptimizeQuery *>(ast.get()))
     {
@@ -10491,7 +10546,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
     else if (auto * wdef = typeid_cast<ASTWindowDefinition *>(ast.get()))
     {
         fuzzWindowDefinition(*wdef);
-        fuzz(wdef->children);
+        fuzzChildrenAndUpdatePointers(*wdef);
     }
     else if (auto * with_elem = typeid_cast<ASTWithElement *>(ast.get()))
     {
@@ -11043,7 +11098,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         if (fuzz_rand() % 20 == 0)
             constraint->type = (constraint->type == ASTConstraintDeclaration::Type::CHECK) ? ASTConstraintDeclaration::Type::ASSUME
                                                                                            : ASTConstraintDeclaration::Type::CHECK;
-        fuzz(constraint->children);
+        fuzzChildrenAndUpdatePointers(*constraint);
     }
     else if (auto * hypo_object = typeid_cast<ASTHypotheticalObjectQuery *>(ast.get()))
     {
@@ -11182,7 +11237,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
                 partition->all = true;
             }
         }
-        fuzz(partition->children);
+        fuzzChildrenAndUpdatePointers(*partition);
     }
     else if (auto * dict = typeid_cast<ASTDictionary *>(ast.get()))
     {
@@ -11555,6 +11610,43 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
     {
         fuzzChildrenWithAlias(*copy_query, copy_query->subquery_ast);
     }
+    else if (auto * execute_as = typeid_cast<ASTExecuteAsQuery *>(ast.get()))
+    {
+        /// The subquery can be replaced, e.g. EXPLAIN by its SELECT, or ALTER by a lightweight DELETE
+        fuzzChildrenWithAlias(*execute_as, execute_as->subquery);
+    }
+    else if (auto * create_handler = typeid_cast<ASTCreateHandlerQuery *>(ast.get()))
+    {
+        /// CREATE / ALTER HANDLER: the handler's query can be replaced the same way
+        fuzzChildrenWithAlias(*create_handler, create_handler->query);
+    }
+    /// The ASTDataType branch replaces the type node, keep the type members on it
+    else if (auto * name_type = typeid_cast<ASTNameTypePair *>(ast.get()))
+    {
+        fuzzChildrenWithAlias(*name_type, name_type->type);
+    }
+    else if (auto * create_driver_function = typeid_cast<ASTCreateFunctionWithDriverQuery *>(ast.get()))
+    {
+        fuzzChildrenWithAlias(*create_driver_function, create_driver_function->return_type_ast);
+    }
+    else if (auto * create_wasm_function = typeid_cast<ASTCreateWasmFunctionQuery *>(ast.get()))
+    {
+        /// `result_type_ast` is private, but the return type is the only data type among the children:
+        /// set a replaced one through `setReturnType`, then rebuild the children from the members
+        ASTPtr new_return_type;
+        for (auto & child : create_wasm_function->children)
+        {
+            const IAST * old_ptr = child.get();
+            fuzz(child);
+            if (child.get() != old_ptr && dynamic_cast<const ASTDataType *>(child.get()))
+                new_return_type = child;
+        }
+        if (new_return_type)
+        {
+            create_wasm_function->setReturnType(new_return_type);
+            create_wasm_function->normalizeChildrenOrder();
+        }
+    }
     else if (auto * drop_function = typeid_cast<ASTDropFunctionQuery *>(ast.get()))
     {
         if (fuzz_rand() % 10 == 0)
@@ -11579,7 +11671,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
     }
     else
     {
-        fuzz(ast->children);
+        fuzzChildrenAndUpdatePointers(*ast);
     }
 
     /// `dynamic_cast`: `ASTQueryWithOutput` is a base class. `INTO OUTFILE` is valid only on the outermost

@@ -202,7 +202,7 @@ public:
             Float64 max = std::numeric_limits<Float64>::quiet_NaN();
             if (start < end)
             {
-                max = std::numeric_limits<Float64>::lowest();
+                max = -std::numeric_limits<Float64>::infinity();
                 /// Max keeps no state between frames, so the origin is per frame.
                 std::optional<Int64> origin;
                 const Float64 back_time = time_argument.at(arguments, end - 1, origin);
