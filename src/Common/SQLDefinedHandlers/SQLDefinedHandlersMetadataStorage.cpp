@@ -596,14 +596,14 @@ bool SQLDefinedHandlersMetadataStorage::waitUpdate()
     if (!storage->isReplicated())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Periodic updates are not supported for non-replicated storage");
 
-    const auto & config = Context::getGlobalContextInstance()->getConfigRef();
+    const auto & config = Context::getGlobalContextInstance()->getConfigRefSlow();
     const size_t timeout = config.getUInt(query_rules_storage_config_path + ".update_timeout_ms", 5000);
     return storage->waitUpdate(timeout);
 }
 
 std::unique_ptr<SQLDefinedHandlersMetadataStorage> SQLDefinedHandlersMetadataStorage::create(const ContextPtr & context_)
 {
-    const auto & config = context_->getConfigRef();
+    const auto & config = context_->getConfigRefSlow();
     const auto storage_type = config.getString(query_rules_storage_config_path + ".type", "local");
 
     if (storage_type == "local")

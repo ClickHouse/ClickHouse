@@ -34,6 +34,7 @@
 
 #include <Access/ContextAccess.h>
 #include <Access/Common/AccessType.h>
+#include <Access/EnabledRowPolicies.h>
 
 #include <Core/Settings.h>
 #include <DataTypes/TypeTree.h>
@@ -56,6 +57,7 @@ extern const SettingsBool validate_enum_literals_in_operators;
 
 namespace ErrorCodes
 {
+extern const int ACCESS_DENIED;
 extern const int LOGICAL_ERROR;
 }
 
@@ -698,7 +700,7 @@ public:
             }
         }
 
-        if (!canBuildDictionarySubquery())
+        if (!canBuildDictionarySubquery(*lookup->dict))
             return;
 
         auto attr_comparison_function_node = std::static_pointer_cast<FunctionNode>(node_function->clone());
@@ -904,7 +906,7 @@ private:
         if (!default_in_list)
             return;
 
-        if (!canBuildDictionarySubquery())
+        if (!canBuildDictionarySubquery(*lookup->dict))
             return;
 
         const String attr_in_function_name = *default_in_list ? "notIn" : "in";
@@ -930,7 +932,7 @@ private:
     }
 
     /// Whether the `IN (SELECT ... FROM dictionary(...))` rewrite is allowed.
-    bool canBuildDictionarySubquery()
+    bool canBuildDictionarySubquery(const IDictionary & dict)
     {
         /// The `IN (SELECT ... FROM dictionary(...))` rewrite conflicts with the Cascades distributed
         /// planner's own IN handling, so skip it in that case. The constant-fold rewrites stay enabled.
@@ -954,7 +956,11 @@ private:
         /// storage, and query analysis must not depend on it for queries that do not reach this path
         /// (in particular internal queries, which otherwise block whenever the replicated access
         /// storage is being refreshed).
-        return isCreateTemporaryTableGranted();
+        if (!isCreateTemporaryTableGranted())
+            return false;
+
+        /// Unlike `dictGet`, the `dictionary()` read is refused if a row policy restricts the user, maybe a remote connection user.
+        return !dictionaryHasRowPolicy(dict);
     }
 
     /// Builds `key [NOT] IN (SELECT key_cols FROM dictionary(dict_name) WHERE <build_where(attr_col)>)`.
@@ -1060,6 +1066,22 @@ private:
         if (!create_temporary_table_granted.has_value())
             create_temporary_table_granted = getContext()->getAccess()->isGranted(AccessType::CREATE_TEMPORARY_TABLE);
         return *create_temporary_table_granted;
+    }
+
+    bool dictionaryHasRowPolicy(const IDictionary & dict)
+    {
+        try
+        {
+            return getContext()->getRowPolicyFilter(
+                dict.getDatabaseOrNoDatabaseTag(), dict.getDictionaryID().getTableName(), RowPolicyFilterType::SELECT_FILTER) != nullptr;
+        }
+        catch (const Exception & e)
+        {
+            /// For example `throw_on_unmatched_row_policies` refuses a user none of the dictionary's row policies is for.
+            if (e.code() == ErrorCodes::ACCESS_DENIED)
+                return true;
+            throw;
+        }
     }
 
     std::optional<bool> create_temporary_table_granted;

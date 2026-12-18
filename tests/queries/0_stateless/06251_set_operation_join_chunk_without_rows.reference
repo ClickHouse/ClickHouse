@@ -1,0 +1,15 @@
+-- a left side without rows
+0
+0
+0
+-- two arms on the left side, both without rows
+0
+-- two arms on the left side, one of them without rows: count and sum of the result
+5	35
+5	10
+-- a left side with rows after the aggregation in order
+5	35
+5	10
+-- the same without the rewrite to a join
+5	35
+5	10
