@@ -2,6 +2,7 @@
 
 #include <Columns/IColumn.h>
 #include <Columns/ColumnNullable.h>
+#include <Columns/ColumnsCommon.h>
 #include <Common/Exception.h>
 #include <Common/assert_cast.h>
 #include <Common/HashTable/HashTableKeyHolder.h>
@@ -24,7 +25,6 @@ namespace ColumnsHashing
 struct HashMethodContextSettings
 {
     size_t max_threads{};
-    bool serialize_string_with_zero_byte = false;
 
     /// Whether software prefetching of hash-table buckets is enabled for this run.
     /// Controls the precomputed-hash prefetch path in `HashMethodSerialized<prealloc=true>`
@@ -57,6 +57,7 @@ struct LastElementCacheStats
 
     void update(size_t num_tries, size_t num_misses)
     {
+        chassert(num_misses <= num_tries);
         hits += num_tries - num_misses;
         misses += num_misses;
     }
@@ -85,6 +86,11 @@ struct SubRangeStateOf
 template <typename State>
 using SubRangeState = typename SubRangeStateOf<State>::Type;
 
+/// A `SubRangeState` packs the keys of its sub-range into an array ahead of the lookups only when the sub-range holds
+/// at least this many rows. It packs the rows of a shorter one one by one: the array would cost more to allocate and
+/// fill than the rows it saves packing.
+constexpr size_t min_rows_to_batch_pack_sub_range = 256;
+
 namespace columns_hashing_impl
 {
 
@@ -101,7 +107,7 @@ struct LastElementCacheBase
         ++misses;
     }
 
-    bool hasOnlyOneValue() const { return found && misses == 1; }
+    [[nodiscard]] bool hasOnlyOneValue() const { return found && misses == 1; }
 };
 
 template <typename Value, bool nullable> struct LastElementCache;
@@ -113,9 +119,9 @@ struct LastElementCache<Value, true> : public LastElementCacheBase
     bool is_null = false;
 
     template <typename Key>
-    bool check(const Key & key) const { return !is_null && value.first == key; }
+    [[nodiscard]] bool check(const Key & key) const { return !is_null && value.first == key; }
 
-    bool check(const Value & rhs) const { return !is_null && value == rhs; }
+    [[nodiscard]] bool check(const Value & rhs) const { return !is_null && value == rhs; }
 };
 
 template <typename Value>
@@ -124,9 +130,9 @@ struct LastElementCache<Value, false> : public LastElementCacheBase
     Value value{};
 
     template <typename Key>
-    bool check(const Key & key) const { return value.first == key; }
+    [[nodiscard]] bool check(const Key & key) const { return value.first == key; }
 
-    bool check(const Value & rhs) const { return value == rhs; }
+    [[nodiscard]] bool check(const Value & rhs) const { return value == rhs; }
 };
 
 template <typename Mapped, typename Value>
@@ -148,9 +154,9 @@ public:
     {
     }
 
-    bool isInserted() const { return inserted; }
-    auto & getMapped() const { return value; }
-    const Key & getKey() const { return key; }
+    [[nodiscard]] bool isInserted() const { return inserted; }
+    [[nodiscard]] auto & getMapped() const { return value; }
+    [[nodiscard]] const Key & getKey() const { return key; }
 
     void setMapped(const Mapped & mapped)
     {
@@ -170,8 +176,8 @@ class EmplaceResultImpl<void, Value>
 
 public:
     explicit EmplaceResultImpl(bool inserted_, Key key_ = {}) : inserted(inserted_), key(std::move(key_)) {}
-    bool isInserted() const { return inserted; }
-    const Key & getKey() const { return key; }
+    [[nodiscard]] bool isInserted() const { return inserted; }
+    [[nodiscard]] const Key & getKey() const { return key; }
 };
 
 /// FindResult optionally may contain pointer to value and offset in hashtable buffer.
@@ -183,7 +189,7 @@ class FindResultImplBase
 
 public:
     explicit FindResultImplBase(bool found_) : found(found_) {}
-    bool isFound() const { return found; }
+    [[nodiscard]] bool isFound() const { return found; }
 };
 
 template <bool need_offset = false>
@@ -202,7 +208,7 @@ public:
     constexpr static bool has_offset = true;
 
     explicit FindResultImplOffsetBase(size_t off) : offset(off) {}
-    ALWAYS_INLINE size_t getOffset() const { return offset; }
+    [[nodiscard]] ALWAYS_INLINE size_t getOffset() const { return offset; }
 };
 
 template <typename Mapped, bool need_offset = false>
@@ -217,7 +223,7 @@ public:
 
     FindResultImpl(Mapped * value_, bool found_, size_t off)
         : FindResultImplBase(found_), FindResultImplOffsetBase<need_offset>(off), value(value_) {}
-    Mapped & getMapped() const { return *value; }  /// NOLINT(clang-analyzer-core.uninitialized.UndefReturn)
+    [[nodiscard]] Mapped & getMapped() const { return *value; }  /// NOLINT(clang-analyzer-core.uninitialized.UndefReturn)
 };
 
 template <bool need_offset>
@@ -244,26 +250,20 @@ public:
 
     /// Whether borrowed key bytes survive later `getKeyHolder` calls and key discards within this block.
     /// Methods that reuse serialization scratch or roll back key allocations override this contract.
-    bool keyViewsAreBlockStable() const { return true; }
+    [[nodiscard]] bool keyViewsAreBlockStable() const { return true; }
 
     template <typename Data>
     ALWAYS_INLINE EmplaceResult emplaceKey(Data & data, size_t row, Arena & pool)
     {
         if constexpr (nullable)
         {
-            /// Per-block fast path: if a one-time `memchr` at construction proved that the block
+            /// Per-block fast path: if a one-time scan of the null map at construction proved that the block
             /// contains no nulls, the compiler can fold this branch away entirely. Otherwise we
             /// load the cached `null_map_data` directly, avoiding the virtual `IColumn::getBool`.
             if (!block_has_no_nulls && null_map_data[row]) [[unlikely]]
             {
                 if constexpr (consecutive_keys_optimization)
-                {
-                    if (!cache.is_null)
-                    {
-                        cache.onNewValue(true);
-                        cache.is_null = true;
-                    }
-                }
+                    cacheNullKey();
 
                 bool has_null_key = data.hasNullKeyData();
                 data.hasNullKeyData() = true;
@@ -293,6 +293,18 @@ public:
                 return emplaceImpl<false>(key_holder, data, derived.getPrecomputedHash(data, row));
             }
         }
+        return emplaceImpl<true>(key_holder, data, 0);
+    }
+
+    /// Inserts the key of `key_holder`, which the caller built with `getKeyHolder`, for example ahead of
+    /// its row to prefetch its cell (see `KeptLookAheadKeys`). It does what this class's `emplaceKey` does
+    /// after building the key. The caller guarantees that the state does not override `emplaceKey`, as
+    /// `HashMethodSingleLowCardinalityColumn`, `HashMethodSerialized` and `HashMethodHashed` do: this method
+    /// would skip the override.
+    template <typename Data, typename KeyHolder>
+    ALWAYS_INLINE EmplaceResult emplaceKeyHolder(Data & data, KeyHolder & key_holder)
+    {
+        static_assert(!nullable && !Derived::has_pre_computed_hashes);
         return emplaceImpl<true>(key_holder, data, 0);
     }
 
@@ -360,8 +372,57 @@ public:
         else
         {
             auto key_holder = static_cast<Derived &>(*this).getKeyHolder(row, pool);
-            return findKeyImpl(keyHolderGetKey(key_holder), data);
+            auto result = findKeyImpl(keyHolderGetKey(key_holder), data);
+            /// A lookup inserts nothing, so a key that the holder serialized into the arena is released at once.
+            keyHolderDiscardKey(key_holder);
+            return result;
         }
+    }
+
+    /// Like `emplaceKey` for a key in the table; a new key is reported as not found and leaves the state unchanged.
+    /// It repeats `emplaceKey` of this class, so it serves only a state without an `emplaceKey` of its own.
+    template <typename Data>
+    ALWAYS_INLINE FindResult findKnownKey(Data & data, size_t row, Arena & pool)
+    {
+        static_assert(!FindResult::has_offset && !Derived::has_pre_computed_hashes);
+        static_assert(std::is_same_v<
+            decltype(&Derived::template emplaceKey<Data>), decltype(&HashMethodBase::template emplaceKey<Data>)>);
+
+        if constexpr (nullable)
+        {
+            if (!block_has_no_nulls && null_map_data[row]) [[unlikely]]
+            {
+                if (!data.hasNullKeyData())
+                    return notFound();
+                if constexpr (consecutive_keys_optimization)
+                    cacheNullKey();
+                if constexpr (has_mapped)
+                    return FindResult(&data.getNullKeyData(), true, 0);
+                else
+                    return FindResult(true, 0);
+            }
+        }
+
+        auto key_holder = static_cast<Derived &>(*this).getKeyHolder(row, pool);
+        if constexpr (consecutive_keys_optimization)
+        {
+            if (cache.found && cache.check(keyHolderGetKey(key_holder)))
+            {
+                keyHolderDiscardKey(key_holder);
+                return getCachedFindResult();
+            }
+        }
+
+        auto it = data.find(keyHolderGetKey(key_holder));
+        keyHolderDiscardKey(key_holder);
+        if (!it)
+            return notFound();
+        if constexpr (consecutive_keys_optimization)
+            cacheFoundCell(it);
+        if constexpr (has_mapped)
+            return FindResult(&it->getMapped(), true, 0);
+        else
+            return FindResult(true, 0);
     }
 
     template <typename Data>
@@ -378,24 +439,26 @@ public:
             cache.empty = true;
             cache.found = false;
             cache.misses = 0;
+            if constexpr (nullable)
+                cache.is_null = false;
         }
     }
 
-    ALWAYS_INLINE bool hasOnlyOneValueSinceLastReset() const
+    [[nodiscard]] ALWAYS_INLINE bool hasOnlyOneValueSinceLastReset() const
     {
         if constexpr (consecutive_keys_optimization)
             return cache.hasOnlyOneValue();
         return false;
     }
 
-    ALWAYS_INLINE UInt64 getCacheMissesSinceLastReset() const
+    [[nodiscard]] ALWAYS_INLINE UInt64 getCacheMissesSinceLastReset() const
     {
         if constexpr (consecutive_keys_optimization)
             return cache.misses;
         return 0;
     }
 
-    ALWAYS_INLINE bool isNullAt(size_t row) const
+    [[nodiscard]] ALWAYS_INLINE bool isNullAt(size_t row) const
     {
         if constexpr (nullable)
         {
@@ -408,12 +471,22 @@ public:
         }
     }
 
+    /// Whether a row of the block may have the NULL key, which `isNullAt` tells row by row. False means that
+    /// no row has it, so a caller can skip the check of every row.
+    [[nodiscard]] ALWAYS_INLINE bool mayHaveNullRows() const
+    {
+        if constexpr (nullable)
+            return !block_has_no_nulls;
+        else
+            return false;
+    }
+
 protected:
     Cache cache;
     /// Cached raw pointer to the null map bytes for the current block. Each element is 0/1.
     /// Bypasses the virtual `IColumn` dispatch on the per-row hot path in `emplaceKey` / `findKey`.
     const UInt8 * null_map_data = nullptr;
-    /// Per-block flag set by a single `memchr` at construction time. When true, every row in the
+    /// Per-block flag set by a single scan of the null map at construction time. When true, every row in the
     /// block has a zero null-map byte, so the per-row null check can be statically skipped.
     bool block_has_no_nulls = true;
     bool has_null_data = false;
@@ -435,17 +508,22 @@ protected:
 
         if constexpr (nullable)
         {
-            const auto & null_map_column = checkAndGetColumn<ColumnNullable>(*column).getNullMapColumn();
-            const auto & null_map_container = null_map_column.getData();
-            null_map_data = null_map_container.data();
-            /// Scan the null map once per block. `PaddedPODArray<UInt8>` stores 0/1 bytes, so
-            /// finding a single 0x01 byte is enough to know the block contains a null. We use
-            /// `memchr` which is typically vectorized in libc and amortizes well for blocks of
-            /// the usual aggregation size (`max_block_size` = 65505). For tiny blocks the cost
-            /// is dominated by the function-call overhead, but the per-row payload saves a
-            /// virtual call and a branch, so the break-even is small.
-            const size_t size = null_map_container.size();
-            block_has_no_nulls = (size == 0) || (std::memchr(null_map_data, 1, size) == nullptr);
+            /// A column without a null map has no NULLs.
+            if (auto null_map_container = checkAndGetColumn<ColumnNullable>(*column).tryGetNullMapData())
+            {
+                null_map_data = null_map_container->data();
+                /// Scan the null map once per block. Any non-zero byte means NULL (some deserializers
+                /// keep the stored byte as is), so check that the whole null map is zero. The scan is
+                /// vectorized and amortizes well for blocks of the usual aggregation size
+                /// (`max_block_size` = 65505). For tiny blocks the cost is dominated by the
+                /// function-call overhead, but the per-row payload saves a virtual call and a branch,
+                /// so the break-even is small.
+                block_has_no_nulls = memoryIsZero(null_map_data, 0, null_map_container->size());
+            }
+            else
+            {
+                block_has_no_nulls = true;
+            }
         }
     }
 
@@ -471,6 +549,40 @@ protected:
             return FindResult(&cache.value.second, cache.found, 0);
         else
             return FindResult(cache.found, 0);
+    }
+
+    ALWAYS_INLINE void cacheNullKey()
+    {
+        if (!cache.is_null)
+        {
+            cache.onNewValue(true);
+            cache.is_null = true;
+        }
+    }
+
+    template <typename LookupResult>
+    ALWAYS_INLINE void cacheFoundCell(LookupResult it)
+    {
+        cache.onNewValue(true);
+        if constexpr (nullable)
+            cache.is_null = false;
+        if constexpr (has_mapped)
+        {
+            /// The cache stores the internal key type; the parameterless `getKey` may return
+            /// a converted external representation (e.g. `std::string_view` for `PackedStringRef`).
+            cache.value.first = it->getKey(it->getValue());
+            cache.value.second = it->getMapped();
+        }
+        else
+            cache.value = it->getValue();
+    }
+
+    static ALWAYS_INLINE FindResult notFound()
+    {
+        if constexpr (has_mapped)
+            return FindResult(nullptr, false, 0);
+        else
+            return FindResult(false, 0);
     }
 
     template <bool compute_hash, typename Data, typename KeyHolder>
@@ -505,23 +617,9 @@ protected:
 
         if constexpr (consecutive_keys_optimization)
         {
-            cache.onNewValue(true);
-
-            if constexpr (nullable)
-                cache.is_null = false;
-
+            cacheFoundCell(it);
             if constexpr (has_mapped)
-            {
-                /// The cache stores the internal key type; the parameterless `getKey` may return
-                /// a converted external representation (e.g. `std::string_view` for `PackedStringRef`).
-                cache.value.first = it->getKey(it->getValue());
-                cache.value.second = it->getMapped();
                 cached = &cache.value.second;
-            }
-            else
-            {
-                cache.value = it->getValue();
-            }
         }
 
         if constexpr (has_mapped)
@@ -602,7 +700,8 @@ protected:
             if (const auto * nullable_col = checkAndGetColumn<ColumnNullable>(col))
             {
                 actual_columns.push_back(&nullable_col->getNestedColumn());
-                null_maps.push_back(&nullable_col->getNullMapColumn());
+                /// nullptr if the column has no null map, which means it has no NULLs.
+                null_maps.push_back(nullable_col->tryGetNullMapColumn());
             }
             else
             {
@@ -615,19 +714,19 @@ protected:
     /// Return the columns which actually contain the values of the keys.
     /// For a given key column, if it is nullable, we return its nested
     /// column. Otherwise we return the key column itself.
-    const ColumnRawPtrs & getActualColumns() const
+    [[nodiscard]] const ColumnRawPtrs & getActualColumns() const
     {
         return actual_columns;
     }
 
-    const ColumnRawPtrs & getNullMaps() const
+    [[nodiscard]] const ColumnRawPtrs & getNullMaps() const
     {
         return null_maps;
     }
 
     /// Create a bitmap that indicates whether, for a particular row,
     /// a key column bears a null value or not.
-    KeysNullMap<Key> createBitmap(size_t row) const
+    [[nodiscard]] KeysNullMap<Key> createBitmap(size_t row) const
     {
         KeysNullMap<Key> bitmap{};
 
@@ -636,7 +735,8 @@ protected:
             if (null_maps[k] != nullptr)
             {
                 const auto & null_map = assert_cast<const ColumnUInt8 &>(*null_maps[k]).getData();
-                if (null_map[row] == 1)
+                /// Any nonzero byte of the null map means NULL.
+                if (null_map[row] != 0)
                 {
                     size_t bucket = k / 8;
                     size_t offset = k % 8;
@@ -660,9 +760,9 @@ class BaseStateKeysFixed<Key, false>
 protected:
     explicit BaseStateKeysFixed(const ColumnRawPtrs & columns) : actual_columns(columns) {}
 
-    const ColumnRawPtrs & getActualColumns() const { return actual_columns; }
+    [[nodiscard]] const ColumnRawPtrs & getActualColumns() const { return actual_columns; }
 
-    KeysNullMap<Key> createBitmap(size_t) const
+    [[nodiscard]] KeysNullMap<Key> createBitmap(size_t) const
     {
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Internal error: calling createBitmap() for non-nullable keys is forbidden");
     }

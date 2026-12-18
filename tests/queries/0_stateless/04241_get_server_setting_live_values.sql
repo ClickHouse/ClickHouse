@@ -27,3 +27,10 @@ SELECT toString(getServerSetting('mark_cache_policy'))
 SELECT toString(getServerSetting('keeper_hosts'))
      = (SELECT value FROM system.server_settings WHERE name = 'keeper_hosts')
      AS keeper_hosts_matches;
+
+-- The client evaluates an INSERT ... VALUES expression itself and has none of the server caches, so it stores 0.
+DROP TABLE IF EXISTS t_04241_client_values;
+CREATE TABLE t_04241_client_values (v UInt64) ENGINE = Memory;
+INSERT INTO t_04241_client_values SETTINGS async_insert = 0, send_table_structure_on_insert_with_inline_data = 1 VALUES (getServerSetting('mark_cache_size'));
+SELECT v FROM t_04241_client_values;
+DROP TABLE t_04241_client_values;

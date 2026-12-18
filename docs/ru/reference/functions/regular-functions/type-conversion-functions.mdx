@@ -19,31 +19,41 @@ ClickHouse в целом использует [те же правила, что 
 
 Пример:
 
-```sql
+```sql title="Query"
 SELECT
     toTypeName(toLowCardinality('') AS val) AS source_type,
     toTypeName(toString(val)) AS to_type_result_type,
     toTypeName(CAST(val, 'String')) AS cast_result_type
+```
 
+```text title="Response"
 ┌─source_type────────────┬─to_type_result_type────┬─cast_result_type─┐
 │ LowCardinality(String) │ LowCardinality(String) │ String           │
 └────────────────────────┴────────────────────────┴──────────────────┘
+```
 
+```sql title="Query"
 SELECT
     toTypeName(toNullable('') AS val) AS source_type,
     toTypeName(toString(val)) AS to_type_result_type,
     toTypeName(CAST(val, 'String')) AS cast_result_type
+```
 
+```text title="Response"
 ┌─source_type──────┬─to_type_result_type─┬─cast_result_type─┐
 │ Nullable(String) │ Nullable(String)    │ String           │
 └──────────────────┴─────────────────────┴──────────────────┘
+```
 
+```sql title="Query"
 SELECT
     toTypeName(toNullable('') AS val) AS source_type,
     toTypeName(toString(val)) AS to_type_result_type,
     toTypeName(CAST(val, 'String')) AS cast_result_type
 SETTINGS cast_keep_nullable = 1
+```
 
+```text title="Response"
 ┌─source_type──────┬─to_type_result_type─┬─cast_result_type─┐
 │ Nullable(String) │ Nullable(String)    │ Nullable(String) │
 └──────────────────┴─────────────────────┴──────────────────┘
@@ -119,6 +129,50 @@ LIMIT 10
 Преобразует значение в указанный тип данных.
 В отличие от функции reinterpret, CAST пытается получить то же значение в целевом типе.
 Если это невозможно, возникает исключение.
+
+`CAST` удаляет обёртку `LowCardinality`. Функции `to<Type>`, напротив, сохраняют её.
+Функции `to<Type>` также сохраняют обёртку `Nullable`. По умолчанию `CAST` удаляет `Nullable`, но
+сохраняет её, если включена настройка [`cast_keep_nullable`](/ru/reference/settings/session-settings/cast#cast_keep_nullable).
+
+```sql title="Query"
+SELECT
+    toTypeName(toLowCardinality('') AS val) AS source_type,
+    toTypeName(toString(val)) AS to_type_result_type,
+    toTypeName(CAST(val, 'String')) AS cast_result_type
+```
+
+```text title="Response"
+┌─source_type────────────┬─to_type_result_type────┬─cast_result_type─┐
+│ LowCardinality(String) │ LowCardinality(String) │ String           │
+└────────────────────────┴────────────────────────┴──────────────────┘
+```
+
+```sql title="Query"
+SELECT
+    toTypeName(toNullable('') AS val) AS source_type,
+    toTypeName(toString(val)) AS to_type_result_type,
+    toTypeName(CAST(val, 'String')) AS cast_result_type
+```
+
+```text title="Response"
+┌─source_type──────┬─to_type_result_type─┬─cast_result_type─┐
+│ Nullable(String) │ Nullable(String)    │ String           │
+└──────────────────┴─────────────────────┴──────────────────┘
+```
+
+```sql title="Query"
+SELECT
+    toTypeName(toNullable('') AS val) AS source_type,
+    toTypeName(toString(val)) AS to_type_result_type,
+    toTypeName(CAST(val, 'String')) AS cast_result_type
+SETTINGS cast_keep_nullable = 1
+```
+
+```text title="Response"
+┌─source_type──────┬─to_type_result_type─┬─cast_result_type─┐
+│ Nullable(String) │ Nullable(String)    │ Nullable(String) │
+└──────────────────┴─────────────────────┴──────────────────┘
+```
 
 Если `x` записан как число, а `T` — это `Decimal` или целочисленный тип шириной более 64 бит, цифры числа
 считываются непосредственно как `T`, поэтому точность не теряется. Без этого
@@ -287,6 +341,11 @@ SELECT accurateCast('123.45', 'Float64')
 Если значение по умолчанию передаётся вторым аргументом, оно должно иметь целевой тип.
 Если значение по умолчанию не указано, используется значение по умолчанию для целевого типа.
 
+Значения внутри `Array` или `Map`, например в целевом типе `Nullable(Tuple(Array(UInt8)))`, преобразуются так же, как в [`accurateCast`](#accurateCast).
+Если такое значение нельзя преобразовать, то вместо возврата значения по умолчанию генерируется исключение.
+Если тип элемента допускает `NULL`, например `Nullable(UInt8)`, `LowCardinality(Nullable(FixedString(2)))` или `Variant(UInt8)`, значение вместо этого преобразуется так же, как в `accurateCastOrNull(value, element_type)`.
+Элемент типа `DateTime` или `DateTime64` без часового пояса, в отличие от целевого типа верхнего уровня, не наследует часовой пояс исходного значения.
+
 **Синтаксис**
 
 ```sql
@@ -349,6 +408,11 @@ SELECT accurateCastOrDefault('abc', 'UInt32')
 Как и [`accurateCast`](#accurateCast), но возвращает `NULL` вместо того, чтобы генерировать исключение, если преобразование нельзя выполнить без потери точности.
 
 Эта функция сочетает безопасность [`accurateCast`](#accurateCast) с удобной обработкой ошибок.
+
+Значения внутри `Array` или `Map`, например в целевом типе `Nullable(Tuple(Array(UInt8)))`, преобразуются так же, как в [`accurateCast`](#accurateCast).
+Если такое значение невозможно преобразовать, генерируется исключение.
+Если тип элемента допускает `NULL`, например `Nullable(UInt8)`, `LowCardinality(Nullable(FixedString(2)))` или `Variant(UInt8)`, значение вместо этого преобразуется так же, как в `accurateCastOrNull(value, element_type)`.
+Элемент типа `DateTime` или `DateTime64` без указанного часового пояса, в отличие от целевого типа верхнего уровня, не наследует часовой пояс исходного значения.
 
 Синтаксис `TRY_CAST(x AS T)`, применяемый в диалектах SQL Trino, Spark, Snowflake и SQL Server, эквивалентен `accurateCastOrNull(x, 'T')`.
 
@@ -2280,6 +2344,45 @@ SELECT
 └─────┴───────────────┴─────┴─────────────────┘
 ```
 
+## reinterpretAsInt512 {#reinterpretAsInt512}
+
+Добавлено в: v26.12.0
+
+Переинтерпретирует входное значение как значение типа Int512.
+В отличие от [`CAST`](#CAST), функция не пытается сохранить исходное значение: если целевой тип не может представить тип входных данных, результат не определён.
+
+**Синтаксис**
+
+```sql
+reinterpretAsInt512(x)
+```
+
+**Аргументы**
+
+* `x` — значение, которое нужно переинтерпретировать как Int512. [`(U)Int*`](/ru/reference/data-types/int-uint) или [`Float*`](/ru/reference/data-types/float) или [`Date`](/ru/reference/data-types/date) или [`DateTime`](/ru/reference/data-types/datetime) или [`UUID`](/ru/reference/data-types/uuid) или [`String`](/ru/reference/data-types/string) или [`FixedString`](/ru/reference/data-types/fixedstring)
+
+**Возвращаемое значение**
+
+Возвращает переинтерпретированное значение `x`. [`Int512`](/ru/reference/data-types/int-uint)
+
+**Примеры**
+
+**Пример использования**
+
+```sql title=Query
+SELECT
+    toInt128(257) AS x,
+    toTypeName(x),
+    reinterpretAsInt512(x) AS res,
+    toTypeName(res)
+```
+
+```response title=Response
+┌───x─┬─toTypeName(x)─┬─res─┬─toTypeName(res)─┐
+│ 257 │ Int128        │ 257 │ Int512          │
+└─────┴───────────────┴─────┴─────────────────┘
+```
+
 ## reinterpretAsInt64 {#reinterpretAsInt64}
 
 Добавленный в: v1.1.0
@@ -2562,6 +2665,45 @@ SELECT
 ```response title=Response
 ┌───x─┬─toTypeName(x)─┬─res─┬─toTypeName(res)─┐
 │ 257 │ UInt16        │ 257 │ UInt32          │
+└─────┴───────────────┴─────┴─────────────────┘
+```
+
+## reinterpretAsUInt512 {#reinterpretAsUInt512}
+
+Добавлено в: v26.12.0
+
+Переинтерпретирует входное значение как значение типа UInt512.
+В отличие от [`CAST`](#CAST), функция не пытается сохранить исходное значение: если целевой тип не может представить тип входных данных, результат не определён.
+
+**Синтаксис**
+
+```sql
+reinterpretAsUInt512(x)
+```
+
+**Аргументы**
+
+* `x` — значение, которое нужно переинтерпретировать как UInt512. [`(U)Int*`](/ru/reference/data-types/int-uint) или [`Float*`](/ru/reference/data-types/float) или [`Date`](/ru/reference/data-types/date) или [`DateTime`](/ru/reference/data-types/datetime) или [`UUID`](/ru/reference/data-types/uuid) или [`String`](/ru/reference/data-types/string) или [`FixedString`](/ru/reference/data-types/fixedstring)
+
+**Возвращаемое значение**
+
+Возвращает переинтерпретированное значение `x`. [`UInt512`](/ru/reference/data-types/int-uint)
+
+**Примеры**
+
+**Пример использования**
+
+```sql title=Query
+SELECT
+    toUInt128(257) AS x,
+    toTypeName(x),
+    reinterpretAsUInt512(x) AS res,
+    toTypeName(res)
+```
+
+```response title=Response
+┌───x─┬─toTypeName(x)─┬─res─┬─toTypeName(res)─┐
+│ 257 │ UInt128       │ 257 │ UInt512         │
 └─────┴───────────────┴─────┴─────────────────┘
 ```
 
@@ -4312,6 +4454,226 @@ SELECT toDecimal32OrZero('42.7', 2), toDecimal32OrZero('invalid', 2)
 └──────────────────────────────┴─────────────────────────────────┘
 ```
 
+## toDecimal512 {#toDecimal512}
+
+Добавлено в: v26.12.0
+
+Преобразует входное значение в значение типа [`Decimal(153, S)`](/ru/reference/data-types/decimal) с масштабом `S`. В случае ошибки генерирует исключение.
+
+Поддерживаемые аргументы:
+
+* Значения или строковые представления типа (U)Int*.
+* Значения или строковые представления типа Float*.
+
+Неподдерживаемые аргументы:
+
+* Значения или строковые представления значений Float* `NaN` и `Inf` (без учёта регистра).
+* Строковые представления двоичных и шестнадцатеричных значений, например `SELECT toDecimal512('0xc0fe', 1);`.
+
+<Note>
+  Если значение `expr` выходит за границы `Decimal512`:`(-1*10^(153 - S), 1*10^(153 - S))`, может возникнуть переполнение.
+  Избыточные цифры в дробной части отбрасываются (без округления).
+  Избыточные цифры в целой части приводят к исключению.
+</Note>
+
+<Warning>
+  При преобразовании лишние цифры отбрасываются, а при работе с входными значениями Float32/Float64 результат может оказаться неожиданным, поскольку операции выполняются с помощью инструкций с плавающей запятой.
+  Например, `toDecimal512(1.15, 2)` равно `1.14`, поскольку 1.15 * 100 в представлении с плавающей запятой равно 114.99.
+  Чтобы операции выполнялись с базовым целочисленным типом, используйте входное значение типа String: `toDecimal512('1.15', 2) = 1.15`
+</Warning>
+
+**Синтаксис**
+
+```sql
+toDecimal512(expr, S)
+```
+
+**Аргументы**
+
+* `expr` — Выражение, возвращающее число или строковое представление числа. [`Expression`](/ru/reference/data-types/special-data-types/expression)
+* `S` — Параметр масштаба от 0 до 153, задающий количество цифр в дробной части числа. [`UInt8`](/ru/reference/data-types/int-uint)
+
+**Возвращаемое значение**
+
+Возвращает значение типа `Decimal(153, S)`. [`Decimal512(S)`](/ru/reference/data-types/decimal)
+
+**Примеры**
+
+**Пример использования**
+
+```sql title=Query
+SELECT
+    toDecimal512(99, 1) AS a, toTypeName(a) AS type_a,
+    toDecimal512(99.67, 2) AS b, toTypeName(b) AS type_b,
+    toDecimal512('99.67', 3) AS c, toTypeName(c) AS type_c
+FORMAT Vertical
+```
+
+```response title=Response
+Row 1:
+──────
+a:      99
+type_a: Decimal(153, 1)
+b:      99.67
+type_b: Decimal(153, 2)
+c:      99.67
+type_c: Decimal(153, 3)
+```
+
+## toDecimal512OrDefault {#toDecimal512OrDefault}
+
+Добавлено в: v26.12.0
+
+Как и [`toDecimal512`](#toDecimal512), эта функция преобразует входное значение в значение типа [Decimal(153, S)](/ru/reference/data-types/decimal), но в случае ошибки возвращает значение по умолчанию.
+Если значение `default` не передано, в случае ошибки возвращается `0`.
+
+**Синтаксис**
+
+```sql
+toDecimal512OrDefault(expr, S[, default])
+```
+
+**Аргументы**
+
+* `expr` — строковое представление числа. [`String`](/ru/reference/data-types/string)
+* `S` — параметр масштаба от 0 до 153, задающий количество цифр в дробной части числа. [`UInt8`](/ru/reference/data-types/int-uint)
+* `default` — Необязательно. Значение по умолчанию, возвращаемое при неудачном разборе в тип Decimal512(S). [`Decimal512(S)`](/ru/reference/data-types/decimal)
+
+**Возвращаемое значение**
+
+Значение типа Decimal(153, S) в случае успеха; в противном случае — значение по умолчанию, если оно передано, или 0, если нет. [`Decimal512(S)`](/ru/reference/data-types/decimal)
+
+**Примеры**
+
+**Успешное преобразование**
+
+```sql title=Query
+SELECT toDecimal512OrDefault(toString(1/42), 153)
+```
+
+```response title=Response
+0.023809523809523808
+```
+
+**Ошибка преобразования**
+
+```sql title=Query
+SELECT toDecimal512OrDefault('Inf', 0, CAST('-1', 'Decimal512(0)'))
+```
+
+```response title=Response
+-1
+```
+
+## toDecimal512OrNull {#toDecimal512OrNull}
+
+Добавлено в: v26.12.0
+
+Преобразует входное значение в значение типа [`Decimal(153, S)`](/ru/reference/data-types/decimal), но в случае ошибки возвращает `NULL`.
+Аналогична [`toDecimal512`](#toDecimal512), но при ошибках преобразования возвращает `NULL` вместо генерации исключения.
+
+Поддерживаемые аргументы:
+
+* Строковые представления типа (U)Int*.
+* Строковые представления типа Float*.
+
+Неподдерживаемые аргументы (возвращается `NULL`):
+
+* Строковые представления значений Float* `NaN` и `Inf` (без учёта регистра).
+* Строковые представления двоичных и шестнадцатеричных значений.
+* Значения, выходящие за границы `Decimal512`: `(-1 * 10^(153 - S), 1 * 10^(153 - S))`.
+
+См. также:
+
+* [`toDecimal512`](#toDecimal512).
+* [`toDecimal512OrZero`](#toDecimal512OrZero).
+* [`toDecimal512OrDefault`](#toDecimal512OrDefault).
+
+**Синтаксис**
+
+```sql
+toDecimal512OrNull(expr, S)
+```
+
+**Аргументы**
+
+* `expr` — строковое представление числа. [`String`](/ru/reference/data-types/string)
+* `S` — параметр масштаба от 0 до 153, задающий максимальное количество цифр в дробной части числа. [`UInt8`](/ru/reference/data-types/int-uint)
+
+**Возвращаемое значение**
+
+Возвращает значение типа Decimal(153, S) в случае успеха, в противном случае — `NULL`. [`Decimal512(S)`](/ru/reference/data-types/decimal) или [`NULL`](/ru/reference/syntax#null)
+
+**Примеры**
+
+**Пример использования**
+
+```sql title=Query
+SELECT toDecimal512OrNull('42.7', 2), toDecimal512OrNull('invalid', 2)
+```
+
+```response title=Response
+┌─toDecimal512OrNull('42.7', 2)─┬─toDecimal512OrNull('invalid', 2)─┐
+│                          42.7 │                             ᴺᵁᴸᴸ │
+└───────────────────────────────┴──────────────────────────────────┘
+```
+
+## toDecimal512OrZero {#toDecimal512OrZero}
+
+Добавлено в: v26.12.0
+
+Преобразует входное значение в значение типа [Decimal(153, S)](/ru/reference/data-types/decimal), а в случае ошибки возвращает `0`.
+Аналогична [`toDecimal512`](#toDecimal512), но при ошибках преобразования возвращает `0` вместо генерации исключения.
+
+Поддерживаемые аргументы:
+
+* Строковые представления типа (U)Int*.
+* Строковые представления типа Float*.
+
+Неподдерживаемые аргументы (возвращается `0`):
+
+* Строковые представления значений Float* `NaN` и `Inf` (без учёта регистра).
+* Строковые представления двоичных и шестнадцатеричных значений.
+
+<Note>
+  Если входное значение выходит за границы `Decimal512`:`(-1*10^(153 - S), 1*10^(153 - S))`, функция возвращает `0`.
+</Note>
+
+См. также:
+
+* [`toDecimal512`](#toDecimal512).
+* [`toDecimal512OrNull`](#toDecimal512OrNull).
+* [`toDecimal512OrDefault`](#toDecimal512OrDefault).
+
+**Синтаксис**
+
+```sql
+toDecimal512OrZero(expr, S)
+```
+
+**Аргументы**
+
+* `expr` — строковое представление числа. [`String`](/ru/reference/data-types/string)
+* `S` — параметр масштаба от 0 до 153, задающий количество цифр в дробной части числа. [`UInt8`](/ru/reference/data-types/int-uint)
+
+**Возвращаемое значение**
+
+Возвращает значение типа Decimal(153, S) в случае успеха, в противном случае — `0`. [`Decimal512(S)`](/ru/reference/data-types/decimal)
+
+**Примеры**
+
+**Пример использования**
+
+```sql title=Query
+SELECT toDecimal512OrZero('42.7', 2), toDecimal512OrZero('invalid', 2)
+```
+
+```response title=Response
+┌─toDecimal512OrZero('42.7', 2)─┬─toDecimal512OrZero('invalid', 2)─┐
+│                          42.7 │                                0 │
+└───────────────────────────────┴──────────────────────────────────┘
+```
+
 ## toDecimal64 {#toDecimal64}
 
 Добавленный в: v18.12.0
@@ -5925,6 +6287,220 @@ Row 1:
 ──────
 toInt32OrZero('32'):  32
 toInt32OrZero('abc'): 0
+```
+
+## toInt512 {#toInt512}
+
+Добавлено в: v26.12.0
+
+Преобразует входное значение в значение типа [Int512](/ru/reference/data-types/int-uint).
+Генерирует исключение в случае ошибки.
+Функция использует округление к нулю, то есть отбрасывает цифры дробной части чисел.
+
+Поддерживаемые аргументы:
+
+* Значения или строковые представления типа (U)Int*.
+* Значения типа Float*.
+
+Неподдерживаемые аргументы:
+
+* Строковые представления значений Float*, включая `NaN` и `Inf`.
+* Строковые представления двоичных и шестнадцатеричных значений, например `SELECT toInt512('0xc0fe');`.
+
+<Note>
+  Если входное значение не может быть представлено в границах Int512, происходит переполнение или антипереполнение результата.
+  Это не считается ошибкой.
+</Note>
+
+См. также:
+
+* [`toInt512OrZero`](#toInt512OrZero).
+* [`toInt512OrNull`](#toInt512OrNull).
+* [`toInt512OrDefault`](#toInt512OrDefault).
+
+**Синтаксис**
+
+```sql
+toInt512(expr)
+```
+
+**Аргументы**
+
+* `expr` — Выражение, возвращающее число или строковое представление числа. [`Expression`](/ru/reference/data-types/special-data-types/expression)
+
+**Возвращаемое значение**
+
+Возвращает 512-битное целочисленное значение. [`Int512`](/ru/reference/data-types/int-uint)
+
+**Примеры**
+
+**Пример использования**
+
+```sql title=Query
+SELECT
+    toInt512(-512),
+    toInt512(-512.512),
+    toInt512('-512')
+FORMAT Vertical
+```
+
+```response title=Response
+Row 1:
+──────
+toInt512(-512):     -512
+toInt512(-512.512): -512
+toInt512('-512'):   -512
+```
+
+## toInt512OrDefault {#toInt512OrDefault}
+
+Добавлено в: v26.12.0
+
+Как и [`toInt512`](#toInt512), эта функция преобразует входное значение в значение типа [Int512](/ru/reference/data-types/int-uint), но в случае ошибки возвращает значение по умолчанию.
+Если значение `default` не передано, в случае ошибки возвращается `0`.
+
+**Синтаксис**
+
+```sql
+toInt512OrDefault(expr[, default])
+```
+
+**Аргументы**
+
+* `expr` — Выражение, возвращающее число или строковое представление числа. [`String`](/ru/reference/data-types/string) или [`(U)Int*`](/ru/reference/data-types/int-uint) или [`Float*`](/ru/reference/data-types/float)
+* `default` — Необязательно. Значение по умолчанию, которое возвращается, если разбор не удался. [`Int512`](/ru/reference/data-types/int-uint)
+
+**Возвращаемое значение**
+
+Возвращает значение типа Int512 в случае успеха; в противном случае — значение по умолчанию, если оно передано, или 0, если нет. [`Int512`](/ru/reference/data-types/int-uint)
+
+**Примеры**
+
+**Успешное преобразование**
+
+```sql title=Query
+SELECT toInt512OrDefault('-512', CAST('-1', 'Int512'))
+```
+
+```response title=Response
+-512
+```
+
+**Ошибка преобразования**
+
+```sql title=Query
+SELECT toInt512OrDefault('abc', CAST('-1', 'Int512'))
+```
+
+```response title=Response
+-1
+```
+
+## toInt512OrNull {#toInt512OrNull}
+
+Добавлено в: v26.12.0
+
+Подобно [`toInt512`](#toInt512), эта функция преобразует входное значение в значение типа [Int512](/ru/reference/data-types/int-uint), но в случае ошибки возвращает `NULL`.
+
+Поддерживаемые аргументы:
+
+* Строковые представления (U)Int*.
+
+Неподдерживаемые аргументы (возвращается `NULL`):
+
+* Строковые представления значений Float*, включая `NaN` и `Inf`.
+* Строковые представления двоичных и шестнадцатеричных значений, например `SELECT toInt512OrNull('0xc0fe');`.
+
+<Note>
+  Если входное значение не может быть представлено в границах [Int512](/ru/reference/data-types/int-uint), результат подвергается переполнению или выходу за нижнюю границу диапазона.
+  Это не считается ошибкой.
+</Note>
+
+См. также:
+
+* [`toInt512`](#toInt512).
+* [`toInt512OrZero`](#toInt512OrZero).
+* [`toInt512OrDefault`](#toInt512OrDefault).
+
+**Синтаксис**
+
+```sql
+toInt512OrNull(x)
+```
+
+**Аргументы**
+
+* `x` — Строковое представление числа. [`String`](/ru/reference/data-types/string)
+
+**Возвращаемое значение**
+
+Возвращает значение типа Int512 или `NULL`, если преобразование не удалось. [`Int512`](/ru/reference/data-types/int-uint) или [`NULL`](/ru/reference/syntax#null)
+
+**Примеры**
+
+**Пример использования**
+
+```sql title=Query
+SELECT
+    toInt512OrNull('-512'),
+    toInt512OrNull('abc')
+FORMAT Vertical
+```
+
+```response title=Response
+Row 1:
+──────
+toInt512OrNull('-512'): -512
+toInt512OrNull('abc'):  ᴺᵁᴸᴸ
+```
+
+## toInt512OrZero {#toInt512OrZero}
+
+Добавлено в: v26.12.0
+
+Преобразует входное значение в тип [Int512](/ru/reference/data-types/int-uint), но в случае ошибки возвращает `0`.
+Аналогична [`toInt512`](#toInt512), но вместо генерации исключения возвращает `0`.
+
+См. также:
+
+* [`toInt512`](#toInt512).
+* [`toInt512OrNull`](#toInt512OrNull).
+* [`toInt512OrDefault`](#toInt512OrDefault).
+
+**Синтаксис**
+
+```sql
+toInt512OrZero(x)
+```
+
+**Аргументы**
+
+* `x` — строковое представление числа. [`String`](/ru/reference/data-types/string)
+
+**Возвращаемое значение**
+
+Возвращает преобразованное входное значение или `0`, если преобразование не удалось. [`Int512`](/ru/reference/data-types/int-uint)
+
+**Примеры**
+
+**Пример использования**
+
+```sql title=Query
+SELECT toInt512OrZero('123')
+```
+
+```response title=Response
+123
+```
+
+**При ошибке преобразования возвращается ноль**
+
+```sql title=Query
+SELECT toInt512OrZero('abc')
+```
+
+```response title=Response
+0
 ```
 
 ## toInt64 {#toInt64}
@@ -8164,6 +8740,229 @@ Row 1:
 ──────
 toUInt32OrZero('32'):  32
 toUInt32OrZero('abc'): 0
+```
+
+## toUInt512 {#toUInt512}
+
+Добавлено в: v26.12.0
+
+Преобразует входное значение в значение типа UInt512.
+Генерирует исключение в случае ошибки.
+Функция использует округление к нулю, то есть отбрасывает цифры дробной части чисел.
+
+Поддерживаемые аргументы:
+
+* Значения или строковые представления типа (U)Int*.
+* Значения типа Float*.
+
+Неподдерживаемые аргументы:
+
+* Строковые представления значений Float*, включая `NaN` и `Inf`.
+* Строковые представления двоичных и шестнадцатеричных значений, например `SELECT toUInt512('0xc0fe');`.
+
+<Note>
+  Если входное значение выходит за границы диапазона UInt512, происходит переполнение или антипереполнение результата.
+  Это не считается ошибкой.
+</Note>
+
+См. также:
+
+* [`toUInt512OrZero`](#toUInt512OrZero).
+* [`toUInt512OrNull`](#toUInt512OrNull).
+* [`toUInt512OrDefault`](#toUInt512OrDefault).
+
+**Синтаксис**
+
+```sql
+toUInt512(expr)
+```
+
+**Аргументы**
+
+* `expr` — Выражение, возвращающее число или строковое представление числа. [`Expression`](/ru/reference/data-types/special-data-types/expression)
+
+**Возвращаемое значение**
+
+Возвращает 512-битное беззнаковое целое число. [`UInt512`](/ru/reference/data-types/int-uint)
+
+**Примеры**
+
+**Пример использования**
+
+```sql title=Query
+SELECT
+    toUInt512(512),
+    toUInt512(512.512),
+    toUInt512('512')
+FORMAT Vertical
+```
+
+```response title=Response
+Row 1:
+──────
+toUInt512(512):     512
+toUInt512(512.512): 512
+toUInt512('512'):   512
+```
+
+## toUInt512OrDefault {#toUInt512OrDefault}
+
+Добавлено в: v26.12.0
+
+Как и [`toUInt512`](#toUInt512), эта функция преобразует входное значение в значение типа [UInt512](/ru/reference/data-types/int-uint), но в случае ошибки возвращает значение по умолчанию.
+Если значение `default` не передано, в случае ошибки возвращается `0`.
+
+**Синтаксис**
+
+```sql
+toUInt512OrDefault(expr[, default])
+```
+
+**Аргументы**
+
+* `expr` — Выражение, возвращающее число или строковое представление числа. [`String`](/ru/reference/data-types/string) или [`(U)Int*`](/ru/reference/data-types/int-uint) или [`Float*`](/ru/reference/data-types/float)
+* `default` — Необязательно. Значение по умолчанию, которое возвращается, если разбор не удался. [`UInt512`](/ru/reference/data-types/int-uint)
+
+**Возвращаемое значение**
+
+Возвращает значение типа UInt512 в случае успеха; в противном случае — значение по умолчанию, если оно передано, или 0, если нет. [`UInt512`](/ru/reference/data-types/int-uint)
+
+**Примеры**
+
+**Успешное преобразование**
+
+```sql title=Query
+SELECT toUInt512OrDefault('512', CAST('0', 'UInt512'))
+```
+
+```response title=Response
+512
+```
+
+**Ошибка преобразования**
+
+```sql title=Query
+SELECT toUInt512OrDefault('abc', CAST('0', 'UInt512'))
+```
+
+```response title=Response
+0
+```
+
+## toUInt512OrNull {#toUInt512OrNull}
+
+Добавлено в: v26.12.0
+
+Как и [`toUInt512`](#toUInt512), эта функция преобразует входное значение в значение типа [`UInt512`](/ru/reference/data-types/int-uint), но в случае ошибки возвращает `NULL`.
+
+Поддерживаемые аргументы:
+
+* Строковые представления (U)Int*.
+
+Неподдерживаемые аргументы (возвращается `NULL`):
+
+* Строковые представления значений Float*, включая `NaN` и `Inf`.
+* Строковые представления двоичных и шестнадцатеричных значений, например `SELECT toUInt512OrNull('0xc0fe');`.
+
+<Note>
+  Если входное значение не может быть представлено в границах [`UInt512`](/ru/reference/data-types/int-uint), результат подвергается переполнению или выходу за нижнюю границу диапазона.
+  Это не считается ошибкой.
+</Note>
+
+См. также:
+
+* [`toUInt512`](#toUInt512).
+* [`toUInt512OrZero`](#toUInt512OrZero).
+* [`toUInt512OrDefault`](#toUInt512OrDefault).
+
+**Синтаксис**
+
+```sql
+toUInt512OrNull(x)
+```
+
+**Аргументы**
+
+* `x` — строковое представление числа. [`String`](/ru/reference/data-types/string)
+
+**Возвращаемое значение**
+
+Возвращает значение типа UInt512 или `NULL`, если преобразование не удалось. [`UInt512`](/ru/reference/data-types/int-uint) или [`NULL`](/ru/reference/syntax#null)
+
+**Примеры**
+
+**Пример использования**
+
+```sql title=Query
+SELECT
+    toUInt512OrNull('512'),
+    toUInt512OrNull('abc')
+FORMAT Vertical
+```
+
+```response title=Response
+Row 1:
+──────
+toUInt512OrNull('512'): 512
+toUInt512OrNull('abc'): ᴺᵁᴸᴸ
+```
+
+## toUInt512OrZero {#toUInt512OrZero}
+
+Добавлено в: v26.12.0
+
+Аналогично [`toUInt512`](#toUInt512), эта функция преобразует входное значение в значение типа [`UInt512`](/ru/reference/data-types/int-uint), но в случае ошибки возвращает `0`.
+
+Поддерживаемые аргументы:
+
+* Строковые представления (U)Int*.
+
+Неподдерживаемые аргументы (возвращается `0`):
+
+* Строковые представления значений Float*, включая `NaN` и `Inf`.
+* Строковые представления двоичных и шестнадцатеричных значений, например `SELECT toUInt512OrZero('0xc0fe');`.
+
+<Note>
+  Если входное значение не может быть представлено в границах [`UInt512`](/ru/reference/data-types/int-uint), результат подвергается переполнению или выходу за нижнюю границу диапазона.
+  Это не считается ошибкой.
+</Note>
+
+См. также:
+
+* [`toUInt512`](#toUInt512).
+* [`toUInt512OrNull`](#toUInt512OrNull).
+* [`toUInt512OrDefault`](#toUInt512OrDefault).
+
+**Синтаксис**
+
+```sql
+toUInt512OrZero(x)
+```
+
+**Аргументы**
+
+* `x` — строковое представление числа. [`String`](/ru/reference/data-types/string)
+
+**Возвращаемое значение**
+
+Возвращает значение типа UInt512 или `0`, если преобразование не удалось. [`UInt512`](/ru/reference/data-types/int-uint)
+
+**Примеры**
+
+**Пример использования**
+
+```sql title=Query
+SELECT
+    toUInt512OrZero('512'),
+    toUInt512OrZero('abc')
+FORMAT Vertical
+```
+
+```response title=Response
+Row 1:
+──────
+toUInt512OrZero('512'): 512
+toUInt512OrZero('abc'): 0
 ```
 
 ## toUInt64 {#toUInt64}

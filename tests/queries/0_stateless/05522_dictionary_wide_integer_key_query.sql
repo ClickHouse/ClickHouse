@@ -8,9 +8,11 @@ DROP DICTIONARY IF EXISTS dict_int128_direct;
 DROP DICTIONARY IF EXISTS dict_int128_cache;
 DROP DICTIONARY IF EXISTS dict_decimal256_direct;
 DROP DICTIONARY IF EXISTS dict_decimal256_cache;
+DROP DICTIONARY IF EXISTS dict_512;
 DROP TABLE IF EXISTS table_uint256;
 DROP TABLE IF EXISTS table_int128;
 DROP TABLE IF EXISTS table_decimal256;
+DROP TABLE IF EXISTS table_512;
 
 CREATE TABLE table_uint256 (k UInt256, v String) ENGINE = Memory;
 INSERT INTO table_uint256 VALUES (1233333300000000000000000000000000000000000, 'lottery'), (42, 'small');
@@ -58,6 +60,20 @@ SELECT
     dictGet('dict_decimal256_direct', 'v', tuple(toDecimal256('4.2', 2))),
     dictGet('dict_decimal256_cache', 'v', tuple(toDecimal256('4.2', 2)));
 
+CREATE TABLE table_512 (k UInt512, i Int512, amount Decimal512(2), v String) ENGINE = Memory;
+INSERT INTO table_512 SELECT
+    bitShiftLeft(toUInt512(1), 400) + 1,
+    -bitShiftLeft(toInt512(1), 400) + 1,
+    toDecimal512('123456789012345678901234567890123456789.01', 2),
+    'wide';
+
+CREATE DICTIONARY dict_512 (k UInt512, i Int512, amount Decimal512(2), v String) PRIMARY KEY k, i, amount
+SOURCE(CLICKHOUSE(TABLE 'table_512')) LAYOUT(COMPLEX_KEY_DIRECT());
+
+SELECT dictGet('dict_512', 'v', (k, i, amount)), dictHas('dict_512', (k + 1, i, amount)) FROM table_512;
+
+DROP DICTIONARY dict_512;
+DROP TABLE table_512;
 DROP DICTIONARY dict_uint256_direct;
 DROP DICTIONARY dict_uint256_cache;
 DROP DICTIONARY dict_int128_direct;
