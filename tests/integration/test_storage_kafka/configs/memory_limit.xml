@@ -9,4 +9,11 @@
     <memory_worker_rss_speculative_reserve_ratio>0</memory_worker_rss_speculative_reserve_ratio>
     <!-- The test still runs its own small queries against the nearly-full server. -->
     <users_to_ignore_early_memory_limit_check>default</users_to_ignore_early_memory_limit_check>
+    <kafka>
+        <consumer>
+            <!-- One fetch of a partition holds a whole poll of the test's 512 KiB messages, so a poll
+                 returns up to `kafka_poll_max_batch_size` of them, and not the two of the default 1 MiB. -->
+            <fetch_message_max_bytes>35651584</fetch_message_max_bytes>
+        </consumer>
+    </kafka>
 </clickhouse>
