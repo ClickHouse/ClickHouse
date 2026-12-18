@@ -22,7 +22,7 @@
 20	String	xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 21	String	ab\0
 22	UUID	00112233-4455-6677-8899-aabbccddeeff
-23	Array(Dynamic)	[1,2,3]
+23	Array(Int64)	[1,2,3]
 24	JSON	{"a":"b","x":1}
 25	Array(Dynamic)	[1,'b']
 26	JSON	{"k1":1,"k2":2}
@@ -30,7 +30,7 @@
 28	Array(JSON)	['{"x":[1]}','{}']
 29	String	one
 30	String	abc
-31	Array(Dynamic)	[NULL,1]
+31	Array(Nullable(Int32))	[NULL,1]
 32	Int64	42
 --- Iceberg schema
 id int True
@@ -38,9 +38,9 @@ d variant False
 v variant False
 --- Iceberg data
 1	Int64	42	String	a
-2	String	str	Array(Dynamic)	[1,2]
+2	String	str	Array(Int64)	[1,2]
 3	None	\N	None	\N
-4	Array(Dynamic)	[1.5,2.5]	Int64	7
+4	Array(Float64)	[1.5,2.5]	Int64	7
 5	JSON	{"k":[1,2]}	None	\N
 1
 --- Null counts
@@ -49,4 +49,4 @@ v variant False
 --- Errors
 the widest variant integer is a signed 64-bit integer
 the keys of a variant object must be unique
-Cannot write a value of type IPv4 into the Parquet variant column 'v'
+Cannot write a value of type IPv4 into a `Parquet` `VARIANT`

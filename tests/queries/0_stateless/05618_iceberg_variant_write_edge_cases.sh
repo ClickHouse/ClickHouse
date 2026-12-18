@@ -37,7 +37,8 @@ for scale in 7 8; do
     ${CLICKHOUSE_CLIENT} --query "
         INSERT INTO FUNCTION file('${PARQUET_FILE}', Parquet, 'v Dynamic') SELECT ('2299-01-01 00:00:00'::DateTime64(${scale}, 'UTC'))::Dynamic
         SETTINGS engine_file_truncate_on_insert = 1
-    " 2>&1 | grep -o -m1 "it is out of the range of a variant timestamp with 9 digits of fractional seconds"
+    " 2>&1 | grep -q -E "out of the range of a variant timestamp with 9 digits of fractional seconds|out of range for Parquet timestamp" \
+        && echo "the value is out of the range of a variant timestamp with 9 digits of fractional seconds"
 done
 
 echo "--- Bytes that are not UTF-8"

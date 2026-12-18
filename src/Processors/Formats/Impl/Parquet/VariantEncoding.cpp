@@ -1756,4 +1756,28 @@ void encodeVariantColumn(
     }
 }
 
+std::optional<size_t> tryGetVariantMemberOfWrittenType(const DataTypeVariant & type, std::string_view written_type_name)
+{
+    const auto & members = type.getVariants();
+    std::optional<size_t> res;
+    size_t num_members_of_written_type = 0;
+    for (size_t i = 0; i < members.size(); ++i)
+    {
+        if (getWrittenTypeName(*members[i]) != written_type_name)
+            continue;
+        if (members[i]->getName() == written_type_name)
+            return i;
+        res = i;
+        ++num_members_of_written_type;
+    }
+    if (num_members_of_written_type != 1)
+        return std::nullopt;
+    return res;
+}
+
+void checkVariantMembersCanBeReadBack(const DataTypeVariant & type, std::string_view column_name)
+{
+    getWrittenTypesOfVariantMembers(type, column_name);
+}
+
 }

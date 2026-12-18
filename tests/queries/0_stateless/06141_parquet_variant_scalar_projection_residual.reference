@@ -1,0 +1,9 @@
+projection	1
+projection	2
+projection	3
+nullable projection	1
+nullable projection	2
+nullable projection	3
+whole object	{"a":1}
+whole object	{"a":2}
+whole object	{"a":3}

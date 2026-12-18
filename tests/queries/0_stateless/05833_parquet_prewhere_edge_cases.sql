@@ -22,9 +22,9 @@ SELECT x + 1 AS y, s FROM file(currentDatabase() || '_05833.parquet') PREWHERE x
 SELECT x % 7 = 0 FROM file(currentDatabase() || '_05833.parquet') PREWHERE x % 7 = 0 ORDER BY x LIMIT 3;
 SELECT (x % 7 = 0) AND (s LIKE '%1%') AS c, x FROM file(currentDatabase() || '_05833.parquet') PREWHERE (x % 7 = 0) AND (s LIKE '%1%') ORDER BY x;
 
--- A Tuple column: file() does not support a subcolumn in PREWHERE, the whole tuple is fine.
-SELECT t.a FROM file(currentDatabase() || '_05833.parquet') PREWHERE t.a = 5; -- { serverError ILLEGAL_PREWHERE }
-SELECT t.a FROM file(currentDatabase() || '_05833.parquet') PREWHERE tupleElement(t, 'b') = '90' SETTINGS optimize_functions_to_subcolumns = 1; -- { serverError ILLEGAL_PREWHERE }
+-- A Tuple column: a subcolumn in PREWHERE and the whole tuple.
+SELECT t.a FROM file(currentDatabase() || '_05833.parquet') PREWHERE t.a = 5;
+SELECT t.a FROM file(currentDatabase() || '_05833.parquet') PREWHERE tupleElement(t, 'b') = '90' SETTINGS optimize_functions_to_subcolumns = 1;
 SELECT t.b FROM file(currentDatabase() || '_05833.parquet') PREWHERE t = tuple(5, '50');
 SELECT t.b, x FROM file(currentDatabase() || '_05833.parquet') WHERE t.a = 5;
 SELECT t.b FROM file(currentDatabase() || '_05833.parquet') PREWHERE x > 90 WHERE t.a % 2 = 0 ORDER BY x;

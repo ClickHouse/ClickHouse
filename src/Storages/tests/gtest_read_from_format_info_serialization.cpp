@@ -18,7 +18,7 @@ namespace
 {
 
 constexpr UInt64 legacy_step_version = ReadFromFormatInfo::SERIALIZATION_VERSION_WITH_COLUMNS_ADDED_AFTER_FORMAT - 1;
-constexpr UInt64 current_step_version = ReadFromFormatInfo::SERIALIZATION_VERSION_WITH_COLUMNS_ADDED_AFTER_FORMAT;
+constexpr UInt64 current_step_version = ReadFromFormatInfo::SERIALIZATION_VERSION_WITH_FORMAT_FILTER_INPUT_HEADER;
 
 ReadFromFormatInfo makeInfo(NameSet columns_added_after_format)
 {
@@ -86,4 +86,26 @@ TEST(ReadFromFormatInfoSerialization, CurrentStepVersionRoundTrips)
     }
 
     EXPECT_NE(serialize(makeInfo({}), legacy_step_version), serialize(makeInfo({}), current_step_version));
+}
+
+/// The header of the columns read only for filters is written since its own step version. Before it, the bytes are those
+/// of the old format, and a non-empty header is refused rather than silently dropped.
+TEST(ReadFromFormatInfoSerialization, FormatFilterInputHeader)
+{
+    constexpr UInt64 version_before_header = ReadFromFormatInfo::SERIALIZATION_VERSION_WITH_FORMAT_FILTER_INPUT_HEADER - 1;
+    static_assert(version_before_header >= ReadFromFormatInfo::SERIALIZATION_VERSION_WITH_COLUMNS_ADDED_AFTER_FORMAT);
+
+    auto info = makeInfo({"_change_type"});
+    const String without_header = serialize(info, version_before_header);
+    EXPECT_TRUE(deserialize(without_header, version_before_header).format_filter_input_header.empty());
+    EXPECT_NE(without_header, serialize(info, current_step_version));
+
+    auto filter_type = DB::make_intrusive<DataTypeInt64>();
+    info.format_filter_input_header.insert({filter_type->createColumn(), filter_type, "filter_input"});
+    EXPECT_ANY_THROW(serialize(info, version_before_header));
+
+    const String bytes = serialize(info, current_step_version);
+    auto restored = deserialize(bytes, current_step_version);
+    EXPECT_EQ(restored.format_filter_input_header.dumpNames(), "filter_input");
+    EXPECT_EQ(bytes, serialize(restored, current_step_version));
 }
