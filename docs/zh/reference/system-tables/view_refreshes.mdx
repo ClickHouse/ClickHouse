@@ -22,9 +22,9 @@ import SystemTableCloud from '/snippets/zh/_system_table_cloud.mdx';
 * `view` ([String](/zh/reference/data-types/string)) — 表名称。
 * `uuid` ([UUID](/zh/reference/data-types/uuid)) — 表的 UUID (Atomic 数据库) 。
 * `status` ([String](/zh/reference/data-types/string)) — 当前刷新状态。
-* `last_success_time` ([Nullable(DateTime)](/zh/reference/data-types/nullable)) — 最近一次成功刷新开始的时间。自 server 启动或表创建以来如果未成功刷新过，则为 NULL。
+* `last_success_time` ([Nullable(DateTime)](/zh/reference/data-types/nullable)) — 最近一次成功刷新开始的时间。如果没有已知的成功刷新记录，则为 NULL：即自表创建以来从未成功刷新过，或该视图在服务器重启后未能恢复其状态。
 * `last_success_duration_ms` ([Nullable(UInt64)](/zh/reference/data-types/nullable)) — 最近一次刷新所耗时间。
-* `last_refresh_time` ([Nullable(DateTime)](/zh/reference/data-types/nullable)) — 最近一次刷新尝试的完成时间 (如果已知) ，或开始时间 (如果未知或仍在运行) 。自 server 启动或表创建以来如果未进行过刷新尝试，则为 NULL。
+* `last_refresh_time` ([Nullable(DateTime)](/zh/reference/data-types/nullable)) — 最近一次刷新尝试的完成时间 (如果已知) ，或开始时间 (如果未知或仍在运行) 。如果没有已知的刷新尝试记录，则为 NULL：即自表创建以来从未进行过刷新尝试，或该视图在服务器重启后未能恢复其状态。
 * `last_refresh_replica` ([String](/zh/reference/data-types/string)) — 如果已启用协调，执行当前刷新尝试 (如果正在运行) 或上一次刷新尝试 (如果未运行) 的副本名称。
 * `next_refresh_time` ([Nullable(DateTime)](/zh/reference/data-types/nullable)) — 计划在此副本上开始下一次刷新的时间 (除非另一个副本先开始刷新) 。如果当前无法确定下一次刷新时间，则为 NULL，例如等待依赖项时 (状态为 `WaitingForDependencies` 或 `MissingDependencies`) 。
 * `exception` ([String](/zh/reference/data-types/string)) — 上一次尝试失败时的错误消息。
