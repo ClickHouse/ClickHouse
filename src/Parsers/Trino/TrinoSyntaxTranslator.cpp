@@ -1,5 +1,6 @@
 #include <Parsers/Trino/TrinoSyntaxTranslator.h>
 
+#include <Common/checkStackSize.h>
 #include <Common/Exception.h>
 #include <Common/StringUtils.h>
 #include <base/defines.h>
@@ -206,6 +207,8 @@ private:
     /// a byte-preserving string function over such an expression.
     [[nodiscard]] bool isBinaryExpressionAt(size_t idx) const
     {
+        checkStackSize();
+
         while (idx < tokens.size() && tokens[idx].type == TokenType::OpeningRoundBracket)
             ++idx;
         if (idx >= tokens.size() || tokens[idx].type != TokenType::BareWord || !isTypeAt(idx + 1, TokenType::OpeningRoundBracket))
@@ -333,6 +336,9 @@ private:
 
     void translateRange(size_t begin_idx, size_t end_idx, bool type_context)
     {
+        /// Every nested construct is translated through a nested range, and nothing else bounds the nesting of the tokens.
+        checkStackSize();
+
         size_t i = begin_idx;
         while (i < end_idx)
             translateOne(i, end_idx, type_context);

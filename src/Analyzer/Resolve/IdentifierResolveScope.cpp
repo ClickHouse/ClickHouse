@@ -387,9 +387,15 @@ void IdentifierResolveScope::tryCacheIdentifier(
             [this](const QueryTreeNodePtr & node) { return findNullableGroupByKey(node) != nullptr; }))
         return;
 
+    const bool needs_clone_on_retrieval = subtreeContainsQueryOrUnion(result.resolved_identifier);
+
+    /// A list is expanded with the projection names registered for that very node, which a copy does not have.
+    if (needs_clone_on_retrieval && result.resolved_identifier->getNodeType() == QueryTreeNodeType::LIST)
+        return;
+
     identifier_resolve_cache[lookup] = IdentifierResolveCacheEntry{
         .result = result,
-        .needs_clone_on_retrieval = subtreeContainsQueryOrUnion(result.resolved_identifier)};
+        .needs_clone_on_retrieval = needs_clone_on_retrieval};
 }
 
 namespace
