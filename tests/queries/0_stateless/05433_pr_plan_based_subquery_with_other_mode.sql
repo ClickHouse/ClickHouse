@@ -43,12 +43,10 @@ SET parallel_replicas_plan_based = DEFAULT;
 
 -- Automatic mode.
 SELECT sum(c) FROM (SELECT y, count() AS c FROM t_05433 GROUP BY y SETTINGS parallel_replicas_plan_based = 0)
-SETTINGS enable_parallel_replicas = 1, automatic_parallel_replicas_mode = 1, parallel_replicas_plan_based = 1; -- { serverError INCORRECT_QUERY }
+SETTINGS enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 1, parallel_replicas_plan_based = 1; -- { serverError INCORRECT_QUERY }
 
--- Parallel replicas disabled for the query. The automatic mode does not use them without `enable_parallel_replicas`.
+-- Parallel replicas disabled for the query.
 SELECT '-- without parallel replicas';
-SELECT sum(c) FROM (SELECT y, count() AS c FROM t_05433 GROUP BY y SETTINGS parallel_replicas_plan_based = 0)
-SETTINGS enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 1, parallel_replicas_plan_based = 1;
 SELECT sum(c) FROM (SELECT y, count() AS c FROM t_05433 GROUP BY y SETTINGS parallel_replicas_plan_based = 1)
 SETTINGS enable_parallel_replicas = 0, parallel_replicas_plan_based = 0;
 SELECT count() FROM t_05433 WHERE x IN (SELECT x FROM t_05433 WHERE y < 5 SETTINGS parallel_replicas_plan_based = 0)

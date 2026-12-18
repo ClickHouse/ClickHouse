@@ -171,7 +171,7 @@ void LazyFinalKeyAnalysisTransform::work()
         ActionsDAG filter_dag = primary_key.expression->getActionsDAG().clone();
         filter_dag.getOutputs() = filter_dag.findInOutputs(primary_key.column_names);
 
-        auto set_type = make_intrusive<DataTypeSet>();
+        auto set_type = std::make_shared<DataTypeSet>();
         ColumnConst::Ptr set_column = ColumnConst::create(ColumnSet::create(1, future_set), 0);
 
         const auto * key_node = filter_dag.getOutputs().at(0);

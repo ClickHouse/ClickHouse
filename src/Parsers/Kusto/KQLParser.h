@@ -6,9 +6,6 @@
 #include <map>
 #include <set>
 #include <vector>
-#include <Common/MapWithMemoryTracking.h>
-#include <Common/SetWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -30,7 +27,7 @@ namespace DB
 class KQLParser
 {
 public:
-    KQLParser(const char * query_begin_, VectorWithMemoryTracking<KQLToken> tokens_, size_t max_depth_);
+    KQLParser(const char * query_begin_, std::vector<KQLToken> tokens_, size_t max_depth_);
 
     /// Parses any number of `let` statements followed by one tabular expression.
     /// Stops after that expression, so a trailing `SET dialect = ...` is left for the caller.
@@ -66,14 +63,14 @@ private:
         bool is_tabular = false;
         /// The columns a tabular parameter declares. Empty for `T: (*)`, which accepts any
         /// schema; otherwise the body sees exactly these columns of the argument.
-        VectorWithMemoryTracking<TabularColumn> tabular_columns;
+        std::vector<TabularColumn> tabular_columns;
         /// Null when the parameter is required.
         ASTPtr default_value;
     };
 
     struct FunctionDefinition
     {
-        VectorWithMemoryTracking<FunctionParameter> parameters;
+        std::vector<FunctionParameter> parameters;
         /// Token indices: the first token of the body, and the closing '}'.
         size_t body_begin = 0;
         size_t body_end = 0;
@@ -84,9 +81,9 @@ private:
 
     struct Scope
     {
-        MapWithMemoryTracking<String, ASTPtr> scalars;
-        MapWithMemoryTracking<String, KQLTabularExpressionPtr> tabulars;
-        MapWithMemoryTracking<String, FunctionDefinition> functions;
+        std::map<String, ASTPtr> scalars;
+        std::map<String, KQLTabularExpressionPtr> tabulars;
+        std::map<String, FunctionDefinition> functions;
     };
 
     /// Raises the recursion depth for its lifetime and rejects input that nests too deep.
@@ -129,18 +126,18 @@ private:
     /// scalar; the range's own `let`s add theirs while scanning. A bare name standing alone
     /// that neither set knows is a physical table when `unknown_name_is_table` says so -
     /// inside `in (...)` such a name is a column reference instead.
-    bool bodyLooksTabular(size_t begin, size_t end, SetWithMemoryTracking<String> tabular_names, SetWithMemoryTracking<String> scalar_names);
+    bool bodyLooksTabular(size_t begin, size_t end, std::set<String> tabular_names, std::set<String> scalar_names);
     [[nodiscard]] bool expressionLooksTabular(
         size_t begin,
         size_t end,
-        const SetWithMemoryTracking<String> & tabular_names,
-        const SetWithMemoryTracking<String> & scalar_names,
+        const std::set<String> & tabular_names,
+        const std::set<String> & scalar_names,
         bool unknown_name_is_table = true) const;
     /// The names the current scope knows to stand for a table: the tabular bindings and the
     /// tabular-bodied functions. Seeds the classifiers above.
-    [[nodiscard]] SetWithMemoryTracking<String> scopeTabularNames() const;
+    [[nodiscard]] std::set<String> scopeTabularNames() const;
     /// Likewise for the scalars: the scalar bindings and the scalar-bodied functions.
-    [[nodiscard]] SetWithMemoryTracking<String> scopeScalarNames() const;
+    [[nodiscard]] std::set<String> scopeScalarNames() const;
     /// The first ';' outside any brackets at or after `position`, or `end`.
     [[nodiscard]] size_t statementEnd(size_t position, size_t end) const;
     /// Where the bracket open just before `position` closes, or `tokens.size()`.
@@ -185,8 +182,8 @@ private:
     KQLOperatorPtr parseAs();
     KQLOperatorPtr parseRender();
 
-    VectorWithMemoryTracking<KQLSortItem> parseSortItems();
-    VectorWithMemoryTracking<KQLNamedExpression> parseNamedExpressionList();
+    std::vector<KQLSortItem> parseSortItems();
+    std::vector<KQLNamedExpression> parseNamedExpressionList();
     KQLNamedExpression parseNamedExpression();
 
     /// Expressions, loosest binding first.
@@ -214,13 +211,13 @@ private:
     KQLTabularExpressionPtr parseParenthesizedTabularExpression();
 
     const char * query_begin;
-    VectorWithMemoryTracking<KQLToken> tokens;
+    std::vector<KQLToken> tokens;
     size_t index = 0;
     size_t depth = 0;
     const size_t max_depth;
     Scope scope;
     /// Guards against a function that calls itself; Kusto has no recursion either.
-    SetWithMemoryTracking<String> functions_in_progress;
+    std::set<String> functions_in_progress;
     /// Whether an aggregation is being parsed - the aggregation list of `summarize`. Only
     /// there may a KQL aggregate function be called.
     bool in_aggregation = false;

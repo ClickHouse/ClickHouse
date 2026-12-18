@@ -85,8 +85,7 @@ public:
         const String & operator*() const & { return resolved_host; }
 
         /// Mark the address as failed in the pool. Also suppresses the destructor's success callback.
-        /// With `refresh`, the host is resolved again right away.
-        void setFail(bool refresh = true);
+        void setFail();
         /// Suppress the destructor's success callback without reporting a failure to the pool.
         /// Use when the address was selected via `resolve` but never actually attempted
         void setUnused();
@@ -130,7 +129,7 @@ protected:
     WeakPtr getWeakFromThis();
 
     void setSuccess(const Poco::Net::IPAddress & address);
-    void setFail(const Poco::Net::IPAddress & address, bool refresh);
+    void setFail(const Poco::Net::IPAddress & address);
 
     struct Record
     {

@@ -46,7 +46,7 @@
   // tab that force-pushes EVERY result into it (`tabs.includes("All") &&
   // bucket.All.push(item)` in the cxkit bundle), which can't be filtered — so
   // changelogs could never be excluded from it.
-  var ROW1_TABS = ['Docs', 'Knowledge Base', 'Changelogs', 'Blogs', 'Website', 'GitHub'];
+  var ROW1_TABS = ['Docs', 'Changelogs', 'Blogs', 'Website', 'GitHub'];
   // Row 2 (docs sub-areas): shown only while a docs-context tab is active. A
   // docs source is tagged with BOTH 'Docs' and its sub-area, so selecting
   // 'Docs' shows everything and selecting a sub-area narrows it.
@@ -206,8 +206,6 @@
           if (isPreview || /clickhouse\.com\/docs(\/|$)/.test(url)) {
             if (/\/resources\/changelogs(\/|$)/.test(url)) {
               tabs.push('Changelogs');
-            } else if (/\/resources\/support-center(\/|$)/.test(url)) {
-              tabs.push('Knowledge Base');
             } else {
               tabs.push('Docs');
               var sub = docsSubAreaTab(url);

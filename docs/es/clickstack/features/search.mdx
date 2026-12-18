@@ -15,10 +15,12 @@ Esta misma sintaxis de búsqueda también se utiliza para filtrar eventos en Das
 .
 
 <div id="search-features">
-  ## Funciones de búsqueda {#search-features}
+  ## Funciones de búsqueda
 </div>
 
-### Sintaxis de búsqueda en lenguaje natural {#natural-language-syntax}
+<div id="natural-language-syntax">
+  ### Sintaxis de búsqueda en lenguaje natural
+</div>
 
 * Las búsquedas no distinguen entre mayúsculas y minúsculas
 * De forma predeterminada, las búsquedas coinciden con palabras completas (p. ej., `Error` coincidirá con `Error here`
@@ -33,13 +35,17 @@ Esta misma sintaxis de búsqueda también se utiliza para filtrar eventos en Das
 * Puedes hacer coincidencias exactas con comillas dobles (p. ej., `"Error tests not found"`)
 
 <div className="ch-image-md">
-  <Frame>
-    ![Búsqueda](/images/use-cases/observability/hyperdx-27.webp)
-  </Frame>
+
+<Frame>
+
+![Búsqueda](/images/use-cases/observability/hyperdx-27.webp)
+
+</Frame>
+
 </div>
 
 <div id="column-search">
-  #### Búsqueda de columnas/propiedades {#column-search}
+  #### Búsqueda de columnas/propiedades
 </div>
 
 * Puede buscar columnas y propiedades de JSON/map mediante `column:value` (p. ej., `level:Error`,
@@ -50,7 +56,7 @@ Esta misma sintaxis de búsqueda también se utiliza para filtrar eventos en Das
   `duration:*`)
 
 <div id="time-input">
-  ### Selector de tiempo {#time-input}
+  ### Selector de tiempo
 </div>
 
 * El selector de tiempo acepta entradas en lenguaje natural (p. ej., `1 hour ago`, `yesterday`,
@@ -60,31 +66,9 @@ Esta misma sintaxis de búsqueda también se utiliza para filtrar eventos en Das
 * Al realizar la búsqueda, el rango de tiempo siempre se convertirá en el rango de tiempo interpretado para
   facilitar la depuración de las consultas de tiempo.
 * También puedes resaltar una barra del histograma para ampliar un rango de tiempo específico.
-* Las horas en la búsqueda y en los dashboards se muestran e introducen en la zona horaria configurada en **User preferences → Zona horaria**.
-* Para usar otra zona horaria solo en una página concreta, selecciónala en **Zona horaria** dentro del selector de tiempo.
-* Con **Live tail ranges** activado en el selector de tiempo, el seguimiento en tiempo real puede comenzar desde cualquier preajuste hasta **Last 6 hours**.
-
-### Histograma {#histogram}
-
-El histograma situado sobre los resultados muestra el volumen de eventos a lo largo del tiempo.
-
-Para desglosar el volumen, utilice el control **Agrupar Por** situado sobre el histograma:
-
-* **Campos**: seleccione uno o varios campos de cadena, incluidas las claves de las columnas `Map`, como `LogAttributes`.
-* **SQL**: introduzca una expresión SQL para un campo que no aparezca en la lista o para un valor calculado.
-
-Haga clic en **Aplicar** para actualizar el histograma. Para quitar la agrupación, haga clic en **Borrar** y, a continuación, en **Aplicar**. **Restablecer valores predeterminados** restaura la agrupación predeterminada de la fuente.
-
-### Barra lateral de filtros {#filter-sidebar}
-
-La barra lateral de filtros muestra los campos y sus valores. Seleccione un valor para filtrar por él.
-
-* De forma predeterminada, la barra lateral sugiere valores sin tener en cuenta la búsqueda ni los filtros actuales, por lo que un valor que seleccione podría no devolver resultados. Para que las sugerencias se basen en ellos, abra **Filter Settings** (el icono de engranaje) y desmarque **Show All Values**.
-* Las columnas `Map`, como `LogAttributes` y `ResourceAttributes`, se agrupan bajo su nombre de columna. Los grupos grandes tienen su propio cuadro **Search keys...**.
-* Cada columna `Map` recupera sus propias claves, de modo que una columna grande no acapara el espacio de las demás. Para ver más claves por columna, aumente **Filter Keys Fetch Limit** en la [configuración del cliente de ClickHouse](/es/clickstack/managing/config#clickhouse-client-settings) (no disponible en Modo local).
 
 <div id="sql-syntax">
-  ### Sintaxis de búsqueda SQL {#sql-syntax}
+  ### Sintaxis de búsqueda SQL
 </div>
 
 Opcionalmente, puedes cambiar las entradas de búsqueda al modo SQL. Este modo acepta cualquier
@@ -92,39 +76,43 @@ cláusula SQL `WHERE` válida para realizar búsquedas. Esto resulta útil para 
 expresarse con la sintaxis de Lucene.
 
 <div id="select-statement">
-  ### Sentencia SELECT {#select-statement}
+  ### Sentencia SELECT
 </div>
 
 Para especificar las columnas que se mostrarán en los resultados de búsqueda, puede usar el campo `SELECT`.
 Se trata de una expresión SQL SELECT para las columnas que se seleccionarán en la página de Búsqueda.
 Por el momento, no se admiten alias (por ejemplo, no puede usar `column as "alias"`).
 
-### Copiar y exportar filas {#copy-export-rows}
-
-Seleccione filas en la tabla de resultados con las casillas de verificación que aparecen al pasar el cursor sobre una fila, y haga clic con `Shift` pulsada en una casilla para seleccionar un rango. A continuación, abra el menú de selección situado encima de la tabla (por ejemplo, **3 selected**) y elija **Download CSV**, **Copy as CSV**, **Copy as JSON** o **Clear selection**.
-
-La exportación incluye únicamente las filas seleccionadas y las columnas visibles en ese momento. Al seleccionar filas, se desactiva el seguimiento en tiempo real. Exporte los datos antes de volver a ejecutar la búsqueda o de cambiar el intervalo de tiempo o el orden, ya que esto puede borrar la selección.
-
-## Búsquedas guardadas {#saved-searches}
+<div id="saved-searches">
+  ## Búsquedas guardadas
+</div>
 
 Puedes guardar tus búsquedas para acceder a ellas rápidamente más adelante. Una vez guardadas, aparecerán en la página `búsquedas guardadas`, lo que te permitirá volver fácilmente a las consultas que uses con frecuencia sin tener que volver a crearlas.
 
 <div className="ch-image-lg">
-  <Frame>
-    ![Página de listado de búsquedas guardadas](/images/use-cases/observability/clickstack-saved-search-listing.webp)
-  </Frame>
+
+<Frame>
+
+![Página de listado de búsquedas guardadas](/images/use-cases/observability/clickstack-saved-search-listing.webp)
+
+</Frame>
+
 </div>
 
 Para guardar una búsqueda, solo tienes que configurar la consulta y hacer clic en el botón de guardar. Puedes asignarle un nombre descriptivo para que te resulte más fácil identificarla después.
 
 <div className="ch-image-md">
-  <Frame>
-    ![Guardar una búsqueda](/images/use-cases/observability/clickstack-saved-search.webp)
-  </Frame>
+
+<Frame>
+
+![Guardar una búsqueda](/images/use-cases/observability/clickstack-saved-search.webp)
+
+</Frame>
+
 </div>
 
 <div id="alerts-on-saved-searches">
-  ### Añadir alertas a búsquedas guardadas {#alerts-on-saved-searches}
+  ### Añadir alertas a búsquedas guardadas
 </div>
 
 Las búsquedas guardadas pueden supervisarse con alertas para notificarte cuando se cumplan determinadas condiciones. Puedes configurar alertas para que se activen cuando el número de eventos que coincidan con tu búsqueda guardada supere o quede por debajo de un umbral especificado.
@@ -132,7 +120,7 @@ Las búsquedas guardadas pueden supervisarse con alertas para notificarte cuando
 Para obtener más información sobre cómo configurar y gestionar alertas, consulta la [documentación sobre alertas](/es/clickstack/features/alerts).
 
 <div id="tagging">
-  ### Etiquetado {#tagging}
+  ### Etiquetado
 </div>
 
 <Tagging />
