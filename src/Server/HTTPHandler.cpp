@@ -1484,7 +1484,7 @@ void HTTPHandler::processQuery(
         }
 
         for (const auto & [name, value] : details.additional_headers)
-            response.set(name, value);
+            setConfiguredHTTPResponseHeader(response, name, value);
     };
 
     auto handle_exception_in_output_format = [&, session_id, close_session](IOutputFormat & current_output_format,
