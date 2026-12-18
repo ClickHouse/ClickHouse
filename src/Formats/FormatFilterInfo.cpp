@@ -12,6 +12,7 @@
 
 #include <ranges>
 
+#include <DataTypes/DataTypeTime64.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeMap.h>
@@ -208,6 +209,12 @@ static Field projectIcebergInitialDefault(const Field & value, const DataTypePtr
 
     const auto from_nested = removeNullable(from);
     const auto to_nested = removeNullable(to);
+
+    /// Iceberg `time` is collected as `Time64(6)`, and read as `Int64` microseconds with setting `iceberg_time_as_int64`.
+    if (const auto * from_time64 = typeid_cast<const DataTypeTime64 *>(from_nested.get());
+        from_time64 && from_time64->getScale() == 6 && WhichDataType(to_nested).isInt64())
+        return Field(value.safeGet<Time64>().getValue().value);
+
     const auto * from_tuple = typeid_cast<const DataTypeTuple *>(from_nested.get());
     const auto * to_tuple = typeid_cast<const DataTypeTuple *>(to_nested.get());
     if (from_tuple && to_tuple && from_tuple->hasExplicitNames() && to_tuple->hasExplicitNames()

@@ -1,0 +1,18 @@
+Parquet own
+1	00:00:01.500000	Nullable(Time64(6))
+1	1500000	Nullable(Int64)
+Parquet bind
+1	00:00:01.500000	Nullable(Time64(6))
+1	1500000	Nullable(Int64)
+ORC own
+1	00:00:01.500000	Nullable(Time64(6))
+1	1500000	Nullable(Int64)
+ORC bind
+1	00:00:01.500000	Nullable(Time64(6))
+1	1500000	Nullable(Int64)
+Avro own
+1	00:00:01.500000	Nullable(Time64(6))
+1	1500000	Nullable(Int64)
+Avro bind
+1	00:00:01.500000	Nullable(Time64(6))
+1	1500000	Nullable(Int64)
