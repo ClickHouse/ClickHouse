@@ -1375,8 +1375,15 @@ void StorageMaterializedView::flushAndPrepareForShutdown()
         refresher->shutdown();
 }
 
-void StorageMaterializedView::shutdown(bool)
+void StorageMaterializedView::shutdown(bool is_drop)
 {
+    /// On DROP TABLE, view dependencies are removed synchronously in DatabaseCatalog::removeDependencies
+    /// before detaching the table (and restored if dropTable throws). Calling removeViewDependency
+    /// again during deferred cleanup in DatabaseCatalog::dropTableFinally would delete the dependency
+    /// of a newly recreated materialized view with the same name.
+    if (is_drop)
+        return;
+
     /// The override also looks up the target table, which may be unreachable.
     auto metadata_snapshot = IStorage::getInMemoryMetadataPtr(getContext(), /*bypass_metadata_cache=*/ false);
     const auto & select_query = metadata_snapshot->getSelectQuery();

@@ -431,14 +431,15 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
             /// its metadata file while deferring `table->drop()` until our `table` handle is released.
             /// Deferring `flushAndShutdown(true)` until after `dropTable` ensures that if the metadata
             /// move fails, the still-attached table (e.g. a `ReplicatedMergeTree` replica) is not left
-            /// shut down and read-only. Refreshable materialized views must still stop their refresh task
-            /// beforehand so it cannot create or drop inner tables during `dropTable`.
+            /// shut down and read-only. Refreshable materialized views (including `APPEND` ones) must
+            /// still stop their refresh task beforehand so an active refresh is cancelled promptly and
+            /// cannot create or drop inner tables during `dropTable`.
             StoragePtr table_to_classify = table;
             if (const auto lazy_proxy = std::dynamic_pointer_cast<StorageTableProxy>(table))
                 table_to_classify = lazy_proxy->tryGetNested();
             const auto * mv_storage = typeid_cast<const StorageMaterializedView *>(table_to_classify.get());
             const bool shutdown_after_drop = dynamic_cast<const DatabaseAtomic *>(database.get()) != nullptr
-                && (!mv_storage || !mv_storage->canCreateOrDropOtherTables());
+                && (!mv_storage || !mv_storage->isRefreshable());
 
             context_->onQueryExecutionStarted();
             if (!shutdown_after_drop)
@@ -449,7 +450,8 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
                 table_lock = table->lockExclusively(context_->getCurrentQueryId(), context_->getSettingsRef()[Setting::lock_acquire_timeout]);
 
             auto [removed_ref_deps, removed_loading_deps, removed_view_deps]
-                = DatabaseCatalog::instance().removeDependencies(table_id, check_ref_deps, check_loading_deps, is_drop_or_detach_database);
+                = DatabaseCatalog::instance().removeDependencies(
+                    table_id, check_ref_deps, check_loading_deps, is_drop_or_detach_database, mv_storage != nullptr);
             try
             {
                 database->dropTable(context_, table_id.table_name, query.sync);
