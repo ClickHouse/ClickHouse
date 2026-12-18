@@ -137,6 +137,8 @@ TEST(TreeHashCompleteness, StreamSettingsAreSignificant)
     EXPECT_NE(hashOf(cursor_ten), hashOf(cursor_eleven));
     EXPECT_EQ(hashOf(cursor_ten), hashOf(cursor_ten));
 
+    EXPECT_NE(hashOf("SELECT * FROM t STREAM"), hashOf("SELECT * FROM t STREAM TAIL"));
+
     const std::string watermark_a = "SELECT * FROM t STREAM WATERMARK FOR a AS a - 1";
     const std::string watermark_b = "SELECT * FROM t STREAM WATERMARK FOR b AS a - 1";
     EXPECT_NE(hashOf(watermark_a), hashOf(watermark_b));
