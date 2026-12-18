@@ -147,7 +147,7 @@ protected:
     String http_method; /// For insert can choose Put instead of default Post.
     ASTPtr partition_by;
     bool distributed_processing;
-    /// The `url` table function checks `READ ON URL` for the requested URL only, so its reads check every redirect target too.
+    /// Reads through the `url` table function also check `READ ON URL` for expanded URLs and redirect targets.
     bool check_redirect_access = false;
     bool supports_prewhere = false;
     NamesAndTypesList hive_partition_columns_to_read_from_file_path;
@@ -203,6 +203,9 @@ private:
 };
 
 bool urlWithGlobs(const String & uri);
+
+/// Check the caller's filtered `READ ON URL` on every address the glob can produce within the expansion limit.
+void checkReadAccessForURLGlob(const String & uri, const ContextPtr & context, const RemoteDescriptionCaller & caller);
 
 String getSampleURI(String uri, ContextPtr context, const RemoteDescriptionCaller & caller = tableFunctionURLCaller());
 
@@ -329,6 +332,8 @@ private:
     bool need_headers_virtual_column;
     NamesAndTypesList requested_virtual_columns;
     Block block_for_format;
+    /// See `getColumnNamesHashForNumRowsCache`, computed once since the header and the format do not change between URLs.
+    std::optional<UInt128> num_rows_cache_header_hash;
     std::shared_ptr<IteratorWrapper> uri_iterator;
     Poco::URI curr_uri;
     std::optional<size_t> current_file_size;

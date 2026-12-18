@@ -98,6 +98,7 @@ struct ColumnContext
     TableExpressionNodePtr column_source;
     ContextPtr context;
     SubcolumnSupportCache & subcolumn_support_cache;
+    bool in_correlated_subquery = false;
 };
 
 /// A column source is either a TableNode (`FROM t`) or a TableFunctionNode (`FROM file(...)`).
@@ -212,6 +213,8 @@ public:
     }
 
     void leave() { stack.pop_back(); }
+
+    [[nodiscard]] bool innermostIsCorrelated() const { return !stack.empty() && !stack.back().empty(); }
 
     [[nodiscard]] bool contains(const ColumnInSource & column_in_source) const
     {
@@ -583,6 +586,47 @@ void optimizeElementToSubcolumn(QueryTreeNodePtr & node, FunctionNode & function
     node = std::make_shared<ColumnNode>(column, ctx.column_source);
 }
 
+/// Replace `tupleElement(arr, 'a')` over `Array(Tuple(...))` with a read of the array of the element `arr.a`.
+void optimizeArrayTupleElementToSubcolumn(QueryTreeNodePtr & node, FunctionNode & function_node, ColumnContext & ctx)
+{
+    auto & function_arguments_nodes = function_node.getArguments().getNodes();
+    if (function_arguments_nodes.size() != 2)
+        return;
+
+    const auto * second_argument_constant_node = function_arguments_nodes[1]->as<ConstantNode>();
+    if (!second_argument_constant_node)
+        return;
+
+    /// `ctx.column` is the column behind a trivial `ALIAS` (`z ALIAS arr`). A grant on `z` is enough to read `z`,
+    /// while `arr.a` needs a grant on `arr`, so `tupleElement(z, 'a')` is left as it is.
+    const auto * first_argument_column_node = function_arguments_nodes[0]->as<ColumnNode>();
+    if (!first_argument_column_node || first_argument_column_node->hasExpression())
+        return;
+
+    const auto * tuple_type = typeid_cast<const DataTypeTuple *>(assert_cast<const DataTypeArray &>(*ctx.column.type).getNestedType().get());
+    if (!tuple_type)
+        return;
+
+    auto element_name = getElementSubcolumnName(second_argument_constant_node->getValue(), *tuple_type);
+    if (!element_name
+        || tupleElementNameIsAmbiguousWhenFlattened(*tuple_type, *element_name)
+        || tupleElementNameIsOrdinalOnly(ctx.column_source, *tuple_type, ctx.subcolumn_support_cache))
+        return;
+
+    NameAndTypePair column{ctx.column.name + "." + *element_name, function_node.getResultType()};
+    if (sourceHasColumn(ctx.column_source, column.name) || sourceHasColumnCaseInsensitive(ctx.column_source, column.name))
+        return;
+
+    auto is_expected_subcolumn = [&](const ISerialization::SubstreamPath & path)
+    {
+        return path.size() == 2 && path[0].type == ISerialization::Substream::ArrayElements && SerializationTuple::isElementSubcolumn(path, *element_name);
+    };
+
+    if (!canOptimizeToExpectedSubcolumn(ctx, column.name, is_expected_subcolumn, column.type))
+        return;
+    node = std::make_shared<ColumnNode>(column, ctx.column_source);
+}
+
 void optimizeDistinctJSONPaths(QueryTreeNodePtr & node, FunctionNode &, ColumnContext & ctx)
 {
     /// Replace distinctJSONPaths(json) to arraySort(groupUniqArrayArray(json.__special_subcolumn_name_for_distinct_paths_calculation))
@@ -820,7 +864,8 @@ void optimizeFunctionMapContainsLike(QueryTreeNodePtr & node, FunctionNode & fun
         {TypeIndex::Nullable, "count"},
         [](QueryTreeNodePtr &, FunctionNode & function_node, ColumnContext & ctx)
         {
-            /// Replace `count(nullable_argument)` with `sum(not(nullable_argument.null))`
+            /// Replace `count(nullable_argument)` with `sum(not(nullable_argument.null))`, or with `countIf` in a correlated
+            /// subquery: the planner restores an empty correlated group of a count to 0, but keeps a sum NULL.
             NameAndTypePair column{ctx.column.name + ".null", make_intrusive<DataTypeUInt8>()};
             if (sourceHasColumn(ctx.column_source, column.name)
                 || !canOptimizeToExpectedSubcolumn(ctx, column.name, SerializationNullable::isNullMapSubcolumn, column.type))
@@ -836,7 +881,7 @@ void optimizeFunctionMapContainsLike(QueryTreeNodePtr & node, FunctionNode & fun
             resolveOrdinaryFunctionNodeByName(*function_node_not, "not", ctx.context);
 
             function_arguments_nodes = {std::move(function_node_not)};
-            resolveAggregateFunctionNodeByName(function_node, "sum");
+            resolveAggregateFunctionNodeByName(function_node, ctx.in_correlated_subquery ? "countIf" : "sum");
         },
     },
     {
@@ -877,6 +922,9 @@ void optimizeFunctionMapContainsLike(QueryTreeNodePtr & node, FunctionNode & fun
     },
     {
         {TypeIndex::Tuple, "tupleElement"}, optimizeElementToSubcolumn<DataTypeTuple>,
+    },
+    {
+        {TypeIndex::Array, "tupleElement"}, optimizeArrayTupleElementToSubcolumn,
     },
     {
         {TypeIndex::Nullable, "tupleElement"}, [](QueryTreeNodePtr & node, FunctionNode & function_node, ColumnContext & ctx)
@@ -1930,7 +1978,7 @@ public:
             if (transformer_it != node_transformers.end()
                 && (transformer_it->first.first != TypeIndex::Nullable || !outer_joined_tables.contains(column_source.get())))
             {
-                ColumnContext ctx{std::move(column), column_source, getContext(), subcolumn_support_cache};
+                ColumnContext ctx{std::move(column), column_source, getContext(), subcolumn_support_cache, correlated_columns.innermostIsCorrelated()};
                 transformer_it->second(node, *function_node, ctx);
 
                 if (!result_type->equals(*node->getResultType()))

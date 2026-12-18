@@ -145,7 +145,7 @@ static std::optional<EvaluateConstantExpressionColumnResult> evaluateConstantExp
         collectSourceColumns(expression, planner_context, false /*keep_alias_columns*/);
         collectSets(expression, *planner_context);
 
-        ColumnNodePtrWithHashSet empty_correlated_columns_set;
+        ColumnNodePtrWithLocalHashSet empty_correlated_columns_set;
         auto [actions, correlated_subtrees] = buildActionsDAGFromExpressionNode(
             expression,
             /*input_columns=*/{},
@@ -273,7 +273,7 @@ ASTPtr evaluateConstantExpressionForDatabaseName(const ASTPtr & node, const Cont
         {
             /// Table was created on older version of ClickHouse and CREATE contains not folded expression.
             /// Current database is not set yet during server startup, so we cannot evaluate it correctly.
-            literal.value = context->getConfigRef().getString("default_database", "default");
+            literal.value = context->getConfigRefSlow().getString("default_database", "default");
         }
         else
             literal.value = current_database;
@@ -707,7 +707,7 @@ namespace
             if (!component.cast_column)
                 return {};
             const auto & col_nullable = assert_cast<const ColumnNullable &>(*component.cast_column);
-            component.null_map = col_nullable.getNullMapData();
+            component.null_map = col_nullable.tryGetNullMapData();
             component.column = col_nullable.getNestedColumnPtr();
         }
 
