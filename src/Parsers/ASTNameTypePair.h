@@ -16,6 +16,9 @@ public:
     String name;
     /// type
     ASTPtr type;
+    /// Not for merge: a demonstration for the job `AST ownership (changed lines)`, which reports this field
+    /// and does not report `type` above, a line the change does not touch.
+    ASTPtr demonstration;
 
     /** Get the text that identifies this element. */
     String getID(char delim) const override { return "NameTypePair" + (delim + name); }
