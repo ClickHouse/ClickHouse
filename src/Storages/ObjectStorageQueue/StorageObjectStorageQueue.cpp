@@ -107,7 +107,6 @@ namespace FailPoints
 
 namespace ServerSetting
 {
-    extern const ServerSettingsBool disable_insertion_and_mutation;
     extern const ServerSettingsUInt64 keeper_multiread_batch_size;
     extern const ServerSettingsBool s3queue_disable_streaming;
 }
@@ -987,10 +986,7 @@ size_t StorageObjectStorageQueue::getDependencies() const
 
 bool StorageObjectStorageQueue::isStreamingDisabled() const
 {
-    auto context = getContext();
-    /// A replica with `disable_insertion_and_mutation` does not consume, as its inserts are refused.
-    return context->getS3QueueDisableStreaming()
-        || context->getServerSettings()[ServerSetting::disable_insertion_and_mutation];
+    return getContext()->getS3QueueDisableStreaming();
 }
 
 void StorageObjectStorageQueue::threadFunc(StreamingTask & task, size_t streaming_tasks_index)
