@@ -89,9 +89,10 @@ public:
         const StoredObject & object,
         const ReadSettings &,
         std::optional<size_t>,
-        bool,
+        bool use_external_buffer,
         bool) const override
     {
+        EXPECT_FALSE(use_external_buffer);
         EXPECT_TRUE(object.remote_path.ends_with("/metadata/v2.metadata.json"));
         return std::make_unique<ReadBufferFromOwnMemoryFile>(object.remote_path, stored_metadata);
     }
@@ -140,12 +141,15 @@ bool commitWithFailingWrite(
         .compression_method = CompressionMethod::None,
     };
 
+    /// `ReadBufferFromOwnMemoryFile` cannot fill an external prefetch buffer.
+    auto context = Context::createCopy(getContext().context);
+    context->setSetting("remote_filesystem_read_prefetch", false);
     return Iceberg::writeMetadataFile(
         resolver,
         metadata_file_info,
         ATTEMPTED_METADATA,
         std::make_shared<ThrowingObjectStorage>(std::move(throw_write_error), std::move(exists_answer), stored_metadata),
-        getContext().context,
+        context,
         verify_write_on_error);
 }
 
