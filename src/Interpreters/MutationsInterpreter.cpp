@@ -2286,7 +2286,8 @@ void MutationsInterpreter::prepare(bool dry_run)
                 name_in_part = alter_conversions->getColumnOldName(name);
             if (part->getSerializationInfos().isMissingColumn(name_in_part))
                 return true;
-            auto column = part->tryGetColumn(name_in_part);
+            /// A part that holds an `Array` column `s` but no column `s.size0` does not store `s.size0`.
+            auto column = part->getColumnsDescription().tryGetPhysical(name_in_part);
             return column && part->hasColumnFiles(*column);
         };
 

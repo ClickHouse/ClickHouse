@@ -971,7 +971,7 @@ static void splitAndModifyMutationCommands(
         const auto name_in_part = nameInPart(name);
         if (part->getSerializationInfos().isMissingColumn(name_in_part))
             return true;
-        if (auto column = part->tryGetColumn(name_in_part); column && part->hasColumnFiles(*column))
+        if (auto column = part->getColumnsDescription().tryGetPhysical(name_in_part); column && part->hasColumnFiles(*column))
             return true;
         return std::ranges::any_of(commands, [&](const auto & command)
         {

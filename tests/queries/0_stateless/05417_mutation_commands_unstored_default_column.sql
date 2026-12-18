@@ -359,6 +359,17 @@ ALTER TABLE t_queued DELETE WHERE 0;
 SELECT 'queued', id, x, d FROM t_queued ORDER BY id;
 DROP TABLE t_queued;
 
+-- A column named like a subcolumn of another column (`s.size0` next to the `Array` column `s`) that the part does not store.
+DROP TABLE IF EXISTS t_shadowed;
+CREATE TABLE t_shadowed (id Int64, x Int64, y Int64, s Array(Int64), `s.size0` UInt64 DEFAULT x * 10, a Int64 DEFAULT `s.size0` + 1)
+ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_shadowed (id, x, y, s) VALUES (1, 2, 0, [7]), (2, 3, 0, [8, 9]);
+ALTER TABLE t_shadowed CLEAR COLUMN `s.size0`;
+ALTER TABLE t_shadowed CLEAR COLUMN a;
+ALTER TABLE t_shadowed UPDATE a = -1 WHERE id = 99, UPDATE x = 100 WHERE id = 1, UPDATE y = `s.size0` WHERE 1, MATERIALIZE COLUMN a;
+SELECT 'shadowed', id, x, y, a FROM t_shadowed ORDER BY id;
+DROP TABLE t_shadowed;
+
 -- A stored column is not recomputed.
 DROP TABLE IF EXISTS t_stored;
 CREATE TABLE t_stored (id Int64, x Int64, y Int64) ENGINE = MergeTree ORDER BY id;
