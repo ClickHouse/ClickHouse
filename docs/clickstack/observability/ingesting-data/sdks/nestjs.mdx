@@ -11,6 +11,8 @@ import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
 
 import { ClickStackIntegrates } from '/snippets/components/ClickStackIntegrates/ClickStackIntegrates.jsx'
 
+import ManagedTelemetryCredentials from '/snippets/clickstack/_managed_telemetry_credentials.mdx';
+
 Use the ClickStack Node.js SDK to collect telemetry from your NestJS application and send it to ClickHouse Observability. It includes NestJS request instrumentation and captures console output.
 
 <ClickStackIntegrates signals={['logs', 'metrics', 'traces']} />
@@ -30,7 +32,9 @@ npm install @clickhouse/clickstack-node
 
 <BetaBadge label="Beta offering" />
 
-Open **Team Settings → Data → Managed Telemetry** in your service and copy the **OTLP HTTP endpoint** and **API key**. Use the complete HTTPS endpoint, including its port:
+<ManagedTelemetryCredentials />
+
+Use the complete HTTPS endpoint, including its port:
 
 ```shell
 export OTEL_EXPORTER_OTLP_ENDPOINT='https://YOUR_OTEL_ENDPOINT:4318'

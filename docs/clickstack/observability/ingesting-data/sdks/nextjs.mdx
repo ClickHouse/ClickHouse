@@ -11,6 +11,8 @@ import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
 
 import { ClickStackIntegrates } from '/snippets/components/ClickStackIntegrates/ClickStackIntegrates.jsx'
 
+import ManagedTelemetryCredentials from '/snippets/clickstack/_managed_telemetry_credentials.mdx';
+
 Choose the server-side instrumentation for your Next.js deployment:
 
 - **Self-hosted, Node.js runtime:** use the ClickStack Node.js SDK.
@@ -73,7 +75,9 @@ export OTEL_SERVICE_NAME='my-nextjs-app'
 
 <BetaBadge label="Beta offering" />
 
-Open **Team Settings → Data → Managed Telemetry** in your service and copy the **OTLP HTTP endpoint** and **API key**. Use the complete HTTPS endpoint, including its port:
+<ManagedTelemetryCredentials />
+
+Use the complete HTTPS endpoint, including its port:
 
 ```shell
 export OTEL_EXPORTER_OTLP_ENDPOINT='https://YOUR_OTEL_ENDPOINT:4318'

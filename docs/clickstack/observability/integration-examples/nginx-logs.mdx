@@ -10,6 +10,8 @@ import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
 
 import { TrackedLink } from "/snippets/components/GalaxyTrackedLink/GalaxyTrackedLink.jsx";
 
+import ManagedTelemetryCredentials from '/snippets/clickstack/_managed_telemetry_credentials.mdx';
+
 Collect JSON access logs from Nginx with an OpenTelemetry collector and send them to ClickHouse Observability. Use the [demo dataset](#demo-dataset) to try the integration without an existing Nginx installation.
 
 ## Prerequisites {#prerequisites}
@@ -27,17 +29,7 @@ To try the integration without setting up Nginx or collecting your own logs, use
 
 <BetaBadge label="Beta offering" />
 
-Open ClickHouse Observability and go to **Team Settings → Data → Managed Telemetry**. Copy your OTLP HTTP endpoint and API key. You can use **Copy connection details** to copy the configuration, or **Reveal key** to view the masked key.
-
-<div className="ch-image-lg">
-
-<Frame>
-
-![Managed Telemetry connection details](/images/clickstack/getting-started/observability-managed-telemetry.png)
-
-</Frame>
-
-</div>
+<ManagedTelemetryCredentials />
 
 For the OTLP exporter examples below, set these variables in the terminal where you will run the collector:
 
@@ -46,7 +38,7 @@ export OTEL_EXPORTER_OTLP_ENDPOINT='https://YOUR_OTEL_ENDPOINT:4318'
 export OTEL_EXPORTER_OTLP_AUTHORIZATION='Bearer YOUR_API_KEY'
 ```
 
-Replace the placeholders with the exact endpoint, including its port, and API key from your service. Use the base HTTP endpoint without a `/v1/logs` suffix; the exporter appends the signal path.
+Use the exact endpoint, including its port, without a `/v1/logs` suffix; the exporter appends the signal path.
 
 </Tab>
 <Tab title="Self-managed">

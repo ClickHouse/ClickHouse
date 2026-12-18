@@ -9,6 +9,8 @@ sidebarTitle: 'Kubernetes'
 
 import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
 
+import ManagedTelemetryCredentials from '/snippets/clickstack/_managed_telemetry_credentials.mdx';
+
 
 Collect container logs, node and cluster metrics, and Kubernetes events with two OpenTelemetry collectors: a DaemonSet on each node and a single deployment for cluster-wide data.
 
@@ -28,17 +30,7 @@ These collectors gather infrastructure data. Instrument your applications separa
 
 <BetaBadge label="Beta offering" />
 
-Open ClickHouse Observability and go to **Team Settings → Data → Managed Telemetry**. Copy the OTLP HTTP endpoint and API key.
-
-<div className="ch-image-lg">
-
-<Frame>
-
-![Managed Telemetry connection details](/images/clickstack/getting-started/observability-managed-telemetry.png)
-
-</Frame>
-
-</div>
+<ManagedTelemetryCredentials />
 
 Set these variables in your terminal:
 
