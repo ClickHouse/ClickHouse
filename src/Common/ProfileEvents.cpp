@@ -676,6 +676,10 @@
     M(LoadedPrimaryIndexFiles, "Number of primary index files loaded.", ValueType::Number) \
     M(LoadedPrimaryIndexRows, "Number of rows of primary key loaded.", ValueType::Number) \
     M(LoadedPrimaryIndexBytes, "Number of rows of primary key loaded.", ValueType::Bytes) \
+    M(LoadedPrimaryIndexMicroseconds, "Time spent reading and decoding primary index files.", ValueType::Microseconds) \
+    M(LoadedSecondaryIndexFiles, "Number of skip index files opened for reading, one per skip index of a part and reader.", ValueType::Number) \
+    M(LoadedSecondaryIndexGranules, "Number of skip index granules read and decoded; granules served by the vector similarity index cache are not counted.", ValueType::Number) \
+    M(LoadedSecondaryIndexMicroseconds, "Time spent opening skip index files and reading and decoding their granules.", ValueType::Microseconds) \
     \
     M(Merge, "Number of launched background merges.", ValueType::Number) \
     M(MergeSourceParts, "Number of source parts scheduled for merges.", ValueType::Number) \

@@ -1,9 +1,18 @@
 #include <Storages/MergeTree/MergeTreeIndexReader.h>
+#include <Common/ElapsedTimeProfileEventIncrement.h>
+#include <Common/ProfileEvents.h>
 #include <Interpreters/Context.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/MergeTreeIndexGranularityInfo.h>
 #include <Storages/MergeTree/MergeTreeIndicesSerialization.h>
 #include <Storages/MergeTree/VectorSimilarityIndexCache.h>
+
+namespace ProfileEvents
+{
+    extern const Event LoadedSecondaryIndexFiles;
+    extern const Event LoadedSecondaryIndexGranules;
+    extern const Event LoadedSecondaryIndexMicroseconds;
+}
 
 namespace DB
 {
@@ -160,6 +169,7 @@ void MergeTreeIndexReader::initStreamIfNeeded()
 
     streams[substream_it->type] = stream.get();
     stream_holders.emplace_back(std::move(stream));
+    ProfileEvents::increment(ProfileEvents::LoadedSecondaryIndexFiles);
 
     version = index_format.version;
 }
@@ -173,6 +183,8 @@ void MergeTreeIndexReader::read(
 {
     auto load_func = [this, mark, condition, readable_ranges, index_read_task](auto & res) ALWAYS_INLINE
     {
+        ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::LoadedSecondaryIndexMicroseconds);
+        ProfileEvents::increment(ProfileEvents::LoadedSecondaryIndexGranules);
         initStreamIfNeeded();
 
         if (stream_mark != mark)
@@ -238,6 +250,8 @@ void MergeTreeIndexReader::read(size_t mark, size_t current_granule_num, MergeTr
     if (granules == nullptr)
         granules = index->createIndexBulkGranules();
 
+    ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::LoadedSecondaryIndexMicroseconds);
+    ProfileEvents::increment(ProfileEvents::LoadedSecondaryIndexGranules);
     initStreamIfNeeded();
     if (streams.size() != 1)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Bulk filtering is not supported for indexes with multiple streams. Have {} streams for index {}", streams.size(), index->getFileName());

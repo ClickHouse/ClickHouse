@@ -3,6 +3,7 @@
 #include <base/pathToString.h>
 
 #include <Columns/IColumn.h>
+#include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/Exception.h>
 #include <Common/ProfileEvents.h>
 #include <DataTypes/IDataType.h>
@@ -22,6 +23,7 @@ namespace ProfileEvents
     extern const Event LoadedPrimaryIndexFiles;
     extern const Event LoadedPrimaryIndexRows;
     extern const Event LoadedPrimaryIndexBytes;
+    extern const Event LoadedPrimaryIndexMicroseconds;
 }
 
 namespace DB
@@ -79,6 +81,7 @@ Columns loadPrimaryIndexFromStorage(
     if (!key_size)
         return {};
 
+    ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::LoadedPrimaryIndexMicroseconds);
     MutableColumns loaded_index;
     loaded_index.resize(key_size);
 
