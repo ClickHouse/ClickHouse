@@ -40,6 +40,7 @@
 #include <Common/ThreadGroupSwitcher.h>
 #include <Common/createHardLink.h>
 #include <Common/logger_useful.h>
+#include <Common/maskSensitiveQueryParameters.h>
 #include <Common/scope_guard_safe.h>
 #include <Core/Settings.h>
 #include <Core/ProtocolDefines.h>
@@ -1131,7 +1132,7 @@ void DistributedSink::writeToShard(const Cluster::ShardInfo & shard_info, const 
             /// query. Kept out of the embedded `ClientInfo` above for the same layout-compatibility reason
             /// as `client_agent`.
             writeStringBinary(context->getClientInfo().http_handler_name, header_buf);
-            writeStringBinary(context->getClientInfo().http_request_url, header_buf);
+            writeStringBinary(maskSensitiveQueryParametersInURI(context->getClientInfo().http_request_url), header_buf);
 
             /// Trailing fields: the `Host` header of the HTTP request and the server name of the TLS SNI
             /// extension of the initiating query. Kept out of the embedded `ClientInfo` above for the same

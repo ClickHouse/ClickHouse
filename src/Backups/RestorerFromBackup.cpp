@@ -536,7 +536,7 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                     const auto & create = database_info.create_database_query->as<const ASTCreateQuery &>();
                     if (create.storage && create.storage->engine && create.storage->engine->name == "Backup"
                         && create.storage->engine->arguments)
-                        DatabaseBackup::parseAndAuthorizeLocator(create.storage->engine->arguments->children, context);
+                        std::ignore = DatabaseBackup::parseAndAuthorizeLocator(*create.storage, context);
                 }
 
                 /// The database is created by an internal query that checks nothing, so its engine is authorized here,
@@ -733,10 +733,13 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                         const bool hosts_replace_table_function_to_null
                             = replaced_to_null(Setting::restore_replace_external_table_functions_to_null, REPLACE_EXTERNAL_TABLE_FUNCTIONS_TO_NULL_SETTING)
                             && !(properties && properties->allow_readonly);
+                        /// The hosts parse the structure with the setting that `createTable` enables.
+                        auto table_function_context = Context::createCopy(context);
+                        table_function_context->setSetting("allow_suspicious_aggregate_function_version_0", 1);
                         if (hosts_replace_table_function_to_null)
                             required_access.emplace_back(AccessType::TABLE_ENGINE, "Null");
                         else if (auto access = InterpreterCreateQuery::getRequiredAccessOfTableFunction(
-                                     create.as_table_function->ptr(), context, /*is_replayed_definition=*/ false))
+                                     create.as_table_function->ptr(), table_function_context, /*is_replayed_definition=*/ false))
                             required_access.push_back(std::move(*access));
                     }
 
@@ -1437,6 +1440,7 @@ void RestorerFromBackup::createTable(const QualifiedTableName & table_name)
         auto create_query_context = Context::createCopy(context);
         create_query_context->setSetting("database_replicated_allow_explicit_uuid", 3);
         create_query_context->setSetting("database_replicated_allow_replicated_engine_arguments", 3);
+        create_query_context->setSetting("allow_suspicious_aggregate_function_version_0", 1);
 
         /// Creating of replicated tables may need retries.
         create_query_context->setSetting("keeper_max_retries", zookeeper_retries_info.max_retries);
