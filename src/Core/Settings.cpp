@@ -8821,13 +8821,21 @@ Possible values:
 )", 0, \
         {"23.1", false, true, "Remove redundant sorting in query plan. For example, sorting steps related to ORDER BY clauses in subqueries"}) \
     DECLARE(Bool, query_plan_convert_distinct_to_aggregation, true, R"(
-Replace the final `DISTINCT` with aggregation without aggregate functions when its input has no global ordering and all its nonconstant output columns are distinct keys. This allows deduplication and merging to run in parallel.
+Use aggregation without aggregate functions for an unordered final `DISTINCT` when all nonconstant output columns are distinct keys. This allows deduplication and merging to run in parallel.
+
+Aggregation reads its entire input before returning rows. By default, the optimization requires a downstream operator that already waits for this input to finish, such as a hash `GROUP BY`, a full sort, or the build side of a hash `JOIN`. See [force_distinct_to_aggregation](#force_distinct_to_aggregation).
 
 The optimization preserves `max_rows_in_distinct`, `max_bytes_in_distinct`, and the `SET_SIZE_LIMIT_EXCEEDED` exception. Aggregation does not spill to disk. Setting `max_bytes_before_external_distinct` or `max_bytes_ratio_before_external_distinct` explicitly to a nonzero value keeps the original `DISTINCT` step. The byte limit applies to the memory used by the aggregation state, which can differ from the memory used by the ordinary `DISTINCT` implementation.
 
-The optimization is not applied when input bounds or downstream limit requirements are unknown, the input is unbounded or carries totals or extremes, `DISTINCT` is below a `LIMIT`, `OFFSET`, or `LIMIT BY`, or `DISTINCT` already deduplicates partition-disjoint streams independently (see `allow_distinct_partitions_independently`). It only takes effect when `query_plan_enable_optimizations` is enabled.
+The optimization is not applied when the input pipeline is unbounded or carries totals or extremes, a `LIMIT`, `OFFSET`, or `LIMIT BY` depends on the positions of its output rows, or `DISTINCT` already deduplicates partition-disjoint streams independently (see `allow_distinct_partitions_independently`). It only takes effect when `query_plan_enable_optimizations` is enabled.
 )", 0, \
         {"27.1", false, true, "New optimization to execute unordered final `DISTINCT` through aggregation without aggregate functions."}) \
+    DECLARE(Bool, force_distinct_to_aggregation, false, R"(
+Allow [query_plan_convert_distinct_to_aggregation](#query_plan_convert_distinct_to_aggregation) even when a downstream operator could consume rows as they arrive. This can delay the first result until the entire input has been read.
+
+The optimization must be enabled. All other restrictions still apply, including the check for unbounded input such as `system.numbers`.
+)", 0, \
+        {"27.1", false, false, "New setting to allow aggregation for a bounded `DISTINCT` without a blocking downstream operator."}) \
     DECLARE(Bool, query_plan_use_shuffle_for_order_by_rand, true, R"(
 Toggles a query-plan-level optimization which executes `ORDER BY rand()` and `ORDER BY rand64()` by shuffling the rows
 (the same way as the `SHUFFLE` clause) instead of sorting them, which takes O(n) time instead of O(n * log(n)).

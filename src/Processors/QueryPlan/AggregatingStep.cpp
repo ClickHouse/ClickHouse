@@ -94,7 +94,6 @@ namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
     extern const int INCORRECT_DATA;
-    extern const int SUPPORT_IS_DISABLED;
 }
 
 static bool memoryBoundMergingWillBeUsed(
@@ -1570,24 +1569,6 @@ void AggregatingStep::serialize(Serialization & ctx) const
             writeIntBinary(static_cast<Int8>(top_k.nulls_directions[i]), ctx.out);
         }
     }
-
-    if (ctx.for_cache_key)
-        return;
-
-    /// An older worker would drop the byte limit and report a row overflow as a `GROUP BY` error.
-    if (ctx.step_version < 2)
-    {
-        if (params.max_bytes_to_group_by || (params.max_rows_to_group_by && params.limit_errors != Aggregator::Params::LimitErrors{}))
-            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                "An aggregation with DISTINCT limits requires query plan serialization version >= {}",
-                DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_AGGREGATION_LIMITS);
-        return;
-    }
-
-    writeVarUInt(params.max_bytes_to_group_by, ctx.out);
-    writeStringBinary(params.limit_errors.description, ctx.out);
-    writeIntBinary(params.limit_errors.rows, ctx.out);
-    writeIntBinary(params.limit_errors.bytes, ctx.out);
 }
 
 QueryPlanStepPtr AggregatingStep::deserialize(Deserialization & ctx)
@@ -1802,14 +1783,6 @@ QueryPlanStepPtr AggregatingStep::deserialize(Deserialization & ctx)
 
     params.top_k = std::move(top_k);
 
-    if (ctx.step_version >= 2)
-    {
-        readVarUInt(params.max_bytes_to_group_by, ctx.in);
-        readStringBinary(params.limit_errors.description, ctx.in);
-        readIntBinary(params.limit_errors.rows, ctx.in);
-        readIntBinary(params.limit_errors.bytes, ctx.in);
-    }
-
     auto aggregating_step = std::make_unique<AggregatingStep>(
         ctx.input_headers.front(),
         std::move(params),
@@ -1888,9 +1861,8 @@ void AggregatingStep::rebaseOntoInput(const SharedHeader & new_input_header, Nam
 void registerAggregatingStep(QueryPlanStepRegistry & registry);
 void registerAggregatingStep(QueryPlanStepRegistry & registry)
 {
-    /// Version 1 carries the `GROUP BY` top-K parameters. Version 2 adds the limits for `DISTINCT`.
-    registry.registerStep(
-        "Aggregating", AggregatingStep::deserialize, {{1, 0}, {2, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_AGGREGATION_LIMITS}});
+    /// Version 1 carries the `GROUP BY` top-K parameters. Every supported plan version writes it.
+    registry.registerStep("Aggregating", AggregatingStep::deserialize, {{1, 0}});
 }
 
 

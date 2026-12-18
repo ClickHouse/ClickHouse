@@ -37,6 +37,12 @@ public:
     /// creation or at pipeline build time (recorded as `external_table_expected` in the latter case).
     [[nodiscard]] bool usesExternalTable() const { return set_and_key->external_table != nullptr || set_and_key->external_table_expected; }
 
+    /// Either destination can stop accepting rows before the input ends.
+    [[nodiscard]] bool stopsOnOverflow() const
+    {
+        return set_settings.size_limits.stopsOnOverflow() || (usesExternalTable() && network_transfer_limits.stopsOnOverflow());
+    }
+
     /// Deduplicate each input stream independently before the single set-filling transform. Correct for
     /// any input (the set deduplicates anyway); enabled when the input streams carry disjoint sets of the
     /// key values, so per-stream deduplication is complete and the filling transform only hashes unique rows.

@@ -2,13 +2,18 @@
 #include <Processors/QueryPlan/Optimizations/Utils.h>
 
 #include <Columns/ColumnConst.h>
-#include <Common/assert_cast.h>
+#include <Common/typeid_cast.h>
+#include <Interpreters/IJoin.h>
+#include <Interpreters/TableJoin.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
+#include <Processors/QueryPlan/CreatingSetsStep.h>
 #include <Processors/QueryPlan/DistinctStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
-#include <Processors/QueryPlan/ExtremesStep.h>
 #include <Processors/QueryPlan/FractionalLimitStep.h>
 #include <Processors/QueryPlan/FractionalOffsetStep.h>
+#include <Processors/QueryPlan/IntersectOrExceptStep.h>
+#include <Processors/QueryPlan/JoinStep.h>
+#include <Processors/QueryPlan/JoinStepLogical.h>
 #include <Processors/QueryPlan/LimitByStep.h>
 #include <Processors/QueryPlan/LimitRangeStep.h>
 #include <Processors/QueryPlan/LimitStep.h>
@@ -16,15 +21,9 @@
 #include <Processors/QueryPlan/NegativeLimitStep.h>
 #include <Processors/QueryPlan/NegativeOffsetStep.h>
 #include <Processors/QueryPlan/OffsetStep.h>
-#include <Processors/QueryPlan/ReadFromPreparedSource.h>
-#include <Processors/QueryPlan/ReadFromRecursiveCTEStep.h>
-#include <Processors/QueryPlan/ReadFromRemote.h>
-#include <Processors/QueryPlan/ReadFromStreamLikeEngine.h>
-#include <Processors/QueryPlan/ReadFromSystemNumbersStep.h>
-#include <Processors/QueryPlan/ReadFromSystemPrimesStep.h>
-#include <Processors/QueryPlan/SourceStepWithFilter.h>
-#include <Processors/QueryPlan/TotalsHavingStep.h>
-#include <Storages/IStorage.h>
+#include <Processors/QueryPlan/SortingStep.h>
+#include <Processors/Transforms/DistinctSetFilter.h>
+#include <QueryPipeline/QueryPipelineBuilder.h>
 
 namespace DB::ErrorCodes
 {
@@ -43,80 +42,88 @@ static bool consumesRowsByPosition(const IQueryPlanStep & step)
         || typeid_cast<const LimitRangeStep *>(&step);
 }
 
-static bool requiresDistinctPreservation(const IQueryPlanStep & step)
+/// Walk from the final `DISTINCT` towards the result. A consumer that needs the first rows rules
+/// out aggregation even in force mode. A consumer that needs the whole input ends the search.
+static bool consumersAllowAggregation(const Stack & stack, DistinctStep::Settings::AggregationMode mode)
 {
-    if (const auto * source = dynamic_cast<const SourceStepWithFilter *>(&step))
+    using Mode = DistinctStep::Settings::AggregationMode;
+    if (mode == Mode::Disabled)
+        return false;
+
+    for (size_t i = stack.size() - 1; i > 0; --i)
     {
-        const auto & storage = source->getStorageSnapshot()->storage;
-        if (source->getQueryInfo().isStream() || storage.isStreamingStorage())
-            return true;
+        const auto & parent = stack[i - 1];
+        const auto & step = *parent.node->step;
 
-        if (const auto * numbers = typeid_cast<const ReadFromSystemNumbersStep *>(&step))
-            return !numbers->hasBoundedRead();
+        /// The traversal advances the parent before descending into the current input.
+        const size_t input = parent.next_child - 1;
+        if (consumesRowsByPosition(step))
+            return false;
 
-        if (const auto * primes = typeid_cast<const ReadFromSystemPrimesStep *>(&step))
-            return !primes->hasBoundedRead();
-
-        return !storage.hasBoundedRead();
-    }
-
-    /// `DISTINCT` forwards totals and extremes, whereas aggregation discards them.
-    if (typeid_cast<const TotalsHavingStep *>(&step) || typeid_cast<const ExtremesStep *>(&step))
-        return true;
-
-    if (const auto * source = dynamic_cast<const ReadFromPreparedSource *>(&step))
-        return !source->hasBoundedRead() || source->hasTotals() || source->hasExtremes();
-
-    if (const auto * source = typeid_cast<const ReadFromRemote *>(&step))
-        return !source->hasBoundedRead() || source->hasTotals() || source->hasExtremes();
-
-    /// Parallel replica reads expose only the main stream.
-    if (const auto * source = typeid_cast<const ReadFromParallelRemoteReplicasStep *>(&step))
-        return !source->hasBoundedRead();
-
-    return typeid_cast<const ReadFromRecursiveCTEStep *>(&step) || dynamic_cast<const ReadFromStreamLikeEngine *>(&step);
-}
-
-UnorderedSetWithMemoryTracking<const QueryPlan::Node *> collectDistinctToAggregationCandidates(const QueryPlan::Node & root)
-{
-    /// Positional limits constrain their inputs even when no limit hint reaches `DISTINCT`.
-    /// Source and auxiliary stream restrictions constrain consumers, so those propagate upwards.
-    struct Frame
-    {
-        const QueryPlan::Node * node = nullptr;
-        size_t next_child = 0;
-        bool has_positional_limit = false;
-        bool requires_distinct_preservation = false;
-    };
-
-    UnorderedSetWithMemoryTracking<const QueryPlan::Node *> candidates;
-    VectorWithMemoryTracking<Frame> stack{{.node = &root}};
-    while (!stack.empty())
-    {
-        auto & frame = stack.back();
-        if (frame.next_child == 0)
+        if (const auto * aggregation = typeid_cast<const AggregatingStep *>(&step))
         {
-            frame.has_positional_limit |= consumesRowsByPosition(*frame.node->step);
-            frame.requires_distinct_preservation = requiresDistinctPreservation(*frame.node->step);
+            const auto & params = aggregation->getParams();
+
+            /// `any` keeps reading rows for the existing groups.
+            if (params.max_rows_to_group_by && params.group_by_overflow_mode == OverflowMode::BREAK)
+                return false;
+            if (!aggregation->inOrder())
+                return true;
         }
 
-        if (frame.next_child < frame.node->children.size())
+        if (const auto * sorting = typeid_cast<const SortingStep *>(&step))
         {
-            const auto * child = frame.node->children[frame.next_child++];
-            stack.push_back({.node = child, .has_positional_limit = frame.has_positional_limit});
-            continue;
+            if (sorting->getSettings().size_limits.stopsOnOverflow())
+                return false;
+
+            /// A full sort on constant keys passes chunks through without buffering them.
+            if (sorting->getType() == SortingStep::Type::Full
+                && !sortDescriptionIsAllConstant(sorting->getSortDescription(), *sorting->getInputHeaders().front()))
+                return true;
         }
 
-        if (!frame.has_positional_limit && !frame.requires_distinct_preservation
-            && typeid_cast<const DistinctStep *>(frame.node->step.get()))
-            candidates.insert(frame.node);
+        /// `PASTE JOIN` pairs rows by position. A distributed plan can still have a logical join.
+        if (const auto * logical = typeid_cast<const JoinStepLogical *>(&step); logical && logical->getJoinOperator().kind == JoinKind::Paste)
+            return false;
 
-        const bool requires_distinct_preservation = frame.requires_distinct_preservation;
-        stack.pop_back();
-        if (!stack.empty())
-            stack.back().requires_distinct_preservation |= requires_distinct_preservation;
+        if (const auto * join = typeid_cast<const JoinStep *>(&step))
+        {
+            const auto & table_join = join->getJoin()->getTableJoin();
+            if (table_join.kind() == JoinKind::Paste)
+                return false;
+
+            /// Only the build input of a `FillRightFirst` join must finish before probing starts.
+            if (input == (join->areInputsSwapped() ? 0u : 1u) && join->getJoin()->pipelineType() == JoinPipelineType::FillRightFirst)
+                return !table_join.sizeLimits().stopsOnOverflow();
+        }
+
+        if (const auto * set = typeid_cast<const CreatingSetStep *>(&step))
+            return !set->stopsOnOverflow();
+
+        if (const auto * distinct = typeid_cast<const DistinctStep *>(&step))
+        {
+            if (distinct->getLimitHint() || distinct->getSettings().set_size_limits.stopsOnOverflow())
+                return false;
+
+            /// With only constant keys, the first nonempty chunk completes the set.
+            if (!distinct->isDeduplicationSkipped()
+                && calculateDistinctKeyColumnsPositions(*distinct->getInputHeaders().front(), distinct->getColumnNames()).empty())
+                return false;
+        }
+
+        if (const auto * operation = typeid_cast<const IntersectOrExceptStep *>(&step))
+        {
+            if (input == 1)
+                return true;
+
+            /// An empty right input stops `INTERSECT` after the first chunk from the left.
+            using Operator = IntersectOrExceptStep::Operator;
+            if (operation->getOperator() == Operator::INTERSECT_ALL || operation->getOperator() == Operator::INTERSECT_DISTINCT)
+                return false;
+        }
     }
-    return candidates;
+
+    return mode == Mode::Forced;
 }
 
 static bool hasIdenticalDuplicateColumns(const QueryPlan::Node & input)
@@ -129,15 +136,9 @@ static bool hasIdenticalDuplicateColumns(const QueryPlan::Node & input)
     return expression && expression->hasIdenticalDuplicateOutputColumns();
 }
 
-bool tryConvertDistinctToAggregation(
-    QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & settings)
+bool canAggregateDistinct(const Stack & stack, const DistinctStep & distinct, const QueryPlanOptimizationSettings & settings)
 {
-    const auto & distinct = assert_cast<const DistinctStep &>(*node.step);
-    chassert(!distinct.isPreliminary() && !distinct.preservesInputOrder() && !distinct.skipsStreamMerging());
-
-    /// A limit hint lets the step stop early. A sorted input lets it deduplicate in order. Rows that are already
-    /// distinct leave it only the limit on rows to enforce.
-    if (distinct.getLimitHint() != 0 || !distinct.getSortDescription().empty() || distinct.isDeduplicationSkipped())
+    if (!consumersAllowAggregation(stack, distinct.getSettings().aggregation_mode))
         return false;
 
     /// A distributed `EXCEPT DISTINCT` join can become `RIGHT ANTI` when its fragment is optimized.
@@ -149,7 +150,7 @@ bool tryConvertDistinctToAggregation(
 
     /// Aggregation's producers decide where to stop in `break` mode, whereas the final `DISTINCT`
     /// stops against a single global set. Retain that behavior when a stopping bound is configured.
-    if (limits.overflow_mode == OverflowMode::BREAK && limits.hasLimits())
+    if (limits.stopsOnOverflow())
         return false;
 
     const auto header = distinct.getInputHeaders().front();
@@ -158,25 +159,26 @@ bool tryConvertDistinctToAggregation(
 
     /// Aggregation resolves keys by name and reconstructs their values. Duplicate names are safe
     /// only when the corresponding input columns are known to contain identical values.
-    if (header->getNameSet().size() != header->columns() && !hasIdenticalDuplicateColumns(*node.children.front()))
+    if (header->getNameSet().size() != header->columns() && !hasIdenticalDuplicateColumns(*stack.back().node->children.front()))
         return false;
 
-    Names keys;
+    bool has_key = false;
     for (const auto & column : *header)
     {
         if (isColumnConst(*column.column))
             continue;
         if (!distinct_columns.empty() && !distinct_keys.contains(column.name))
             return false;
-        keys.push_back(column.name);
+        has_key = true;
     }
 
     /// With only constant keys, `DISTINCT` stops reading after the first nonempty chunk.
-    if (keys.empty())
-        return false;
+    return has_key;
+}
 
-    const bool has_constants = keys.size() != header->columns();
-
+static QueryPlanStepPtr makeDistinctAggregationStep(
+    const SharedHeader & header, const Names & keys, const SizeLimits & limits, const BuildQueryPipelineSettings & settings)
+{
     const auto & aggregation_settings = settings.distinct_aggregation_settings;
     Aggregator::Params params(
         keys,
@@ -231,7 +233,30 @@ bool tryConvertDistinctToAggregation(
         /*memory_bound_merging_of_aggregation_results_enabled=*/false,
         /*explicit_sorting_required_for_aggregation_in_order=*/false);
     aggregation->setStepDescription("DISTINCT");
-    node.step = std::move(aggregation);
+    return aggregation;
+}
+
+QueryPlan::Node & tryConvertDistinctToAggregation(
+    QueryPlan::Node & node, QueryPlan::Nodes & nodes, const BuildQueryPipelineSettings & settings, const QueryPipelineBuilder & input)
+{
+    const auto * distinct = typeid_cast<const DistinctStep *>(node.step.get());
+    if (!distinct || !distinct->isAggregationCandidate())
+        return node;
+
+    /// A source that never ends would make aggregation wait forever. `DISTINCT` also forwards
+    /// totals and extremes, whereas aggregation discards them.
+    if (input.isUnbounded() || input.hasTotals() || input.hasExtremes())
+        return node;
+
+    const auto header = distinct->getInputHeaders().front();
+    const auto & limits = distinct->getSettings().set_size_limits;
+    Names keys;
+    for (const auto & column : *header)
+        if (!isColumnConst(*column.column))
+            keys.push_back(column.name);
+
+    const bool has_constants = keys.size() != header->columns();
+    node.step = makeDistinctAggregationStep(header, keys, limits, settings);
 
     /// Constants do not participate in deduplication. Restore their values and positions after
     /// aggregation to preserve the output header, including its constant column representation.
@@ -247,7 +272,7 @@ bool tryConvertDistinctToAggregation(
     }
 
     chassert(blocksHaveEqualStructure(*node.step->getOutputHeader(), *header));
-    return true;
+    return has_constants ? *node.children.front() : node;
 }
 
 }

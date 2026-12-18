@@ -37,6 +37,8 @@ namespace DB
 
 namespace Setting
 {
+    extern const SettingsBool query_plan_convert_distinct_to_aggregation;
+    extern const SettingsBool force_distinct_to_aggregation;
     extern const SettingsUInt64 max_rows_in_distinct;
     extern const SettingsUInt64 max_bytes_in_distinct;
     extern const SettingsOverflowMode distinct_overflow_mode;
@@ -84,7 +86,16 @@ DistinctStep::Settings::Settings(const DB::Settings & settings_)
     prefer_external_sort_block_bytes = settings_[Setting::prefer_external_sort_block_bytes];
 
     max_bytes_before_external_distinct = settings_[Setting::max_bytes_before_external_distinct];
-    max_bytes_ratio_before_external_distinct = settings_[Setting::max_bytes_ratio_before_external_distinct];
+    const auto & spill_ratio = settings_[Setting::max_bytes_ratio_before_external_distinct];
+    max_bytes_ratio_before_external_distinct = spill_ratio;
+
+    /// Each subquery can request its own spill threshold. Aggregation stays in memory, so only the
+    /// default ratio or an explicit zero permits the rewrite.
+    if (!settings_[Setting::query_plan_convert_distinct_to_aggregation] || max_bytes_before_external_distinct
+        || (spill_ratio.changed && spill_ratio.value != 0))
+        aggregation_mode = AggregationMode::Disabled;
+    else if (settings_[Setting::force_distinct_to_aggregation])
+        aggregation_mode = AggregationMode::Forced;
 
     max_external_merge_fan_in = settings_[Setting::max_external_merge_fan_in];
     min_free_disk_space = settings_[Setting::min_free_disk_space_for_temporary_data];
@@ -361,6 +372,8 @@ void DistinctStep::describeActions(FormatSettings & format_settings) const
         format_settings.out << prefix << "Skip stream merging: 1\n";
     if (preserve_input_order)
         format_settings.out << prefix << "Preserve input order: 1\n";
+    if (isAggregationCandidate())
+        format_settings.out << prefix << "Aggregation candidate: 1\n";
     if (skip_deduplication)
         format_settings.out << prefix << "Skip deduplication: 1\n";
 }
@@ -376,6 +389,8 @@ void DistinctStep::describeActions(JSONBuilder::JSONMap & map) const
         map.add("Skip stream merging", true);
     if (preserve_input_order)
         map.add("Preserve input order", true);
+    if (isAggregationCandidate())
+        map.add("Aggregation candidate", true);
     if (skip_deduplication)
         map.add("Skip deduplication", true);
 }
@@ -408,6 +423,10 @@ void DistinctStep::serialize(Serialization & ctx) const
         writeBinary(skip_deduplication, ctx.out);
         writeBinary(deduplicates_except_join, ctx.out);
     }
+
+    /// An older worker executes the original `DISTINCT` with the same size limits.
+    if (ctx.step_version >= 4 && !ctx.for_cache_key)
+        writeBinary(isAggregationCandidate(), ctx.out);
 }
 
 QueryPlanStepPtr DistinctStep::deserialize(Deserialization & ctx, bool pre_distinct_)
@@ -443,6 +462,8 @@ QueryPlanStepPtr DistinctStep::deserialize(Deserialization & ctx, bool pre_disti
         step->skipDeduplication();
     if (deduplicates_except_join)
         step->markDeduplicatesExceptJoin();
+    if (ctx.step_version >= 4)
+        readBinary(step->aggregation_candidate, ctx.in);
     return step;
 }
 
@@ -466,11 +487,12 @@ void registerDistinctStep(QueryPlanStepRegistry & registry)
     /// Preliminary distinct probably can be a query plan optimization.
     /// It's easier to serialize it using different names, so that pre-distinct can be potentially removed later.
     /// Every supported plan version writes version 2 or above.
-    const QueryPlanStepRegistry::StepVersions versions{
+    QueryPlanStepRegistry::StepVersions versions{
         {2, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_DISTINCT_LIMIT_HINT},
         {3, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_SET_OPERATION_AS_JOIN}};
-    registry.registerStep("Distinct", DistinctStep::deserializeNormal, versions);
     registry.registerStep("PreDistinct", DistinctStep::deserializePre, versions);
+    versions.emplace_back(4, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_DISTINCT_AGGREGATION);
+    registry.registerStep("Distinct", DistinctStep::deserializeNormal, std::move(versions));
 }
 
 }

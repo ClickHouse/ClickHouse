@@ -103,12 +103,9 @@ static void coalescePreliminaryDistinctOutput(QueryPlan::Node & node)
 }
 
 static std::optional<StreamDisjointnessProperty> applyStreamDisjointness(
-    QueryPlan::Node & node,
-    std::optional<StreamDisjointnessProperty> property,
-    const QueryPlanOptimizationSettings & settings,
-    const UnorderedSetWithMemoryTracking<const QueryPlan::Node *> & distinct_to_aggregation_candidates,
-    QueryPlan::Nodes & nodes)
+    const Stack & stack, std::optional<StreamDisjointnessProperty> property, const QueryPlanOptimizationSettings & settings)
 {
+    auto & node = *stack.back().node;
     IQueryPlanStep & step = *node.step;
 
     if (const auto * reading = typeid_cast<const ReadFromMergeTree *>(&step))
@@ -160,15 +157,19 @@ static std::optional<StreamDisjointnessProperty> applyStreamDisjointness(
             return property;
         }
 
-        /// Aggregation deduplicates with more streams than the hash scatter has, and merges its two-level tables
-        /// bucket by bucket in parallel. Its output streams are not known to be disjoint.
-        if (distinct_to_aggregation_candidates.contains(&node) && tryConvertDistinctToAggregation(node, nodes, settings))
-            return {};
+        if (settings.convert_distinct_to_aggregation && canAggregateDistinct(stack, *distinct, settings))
+            distinct->markAggregationCandidate();
 
         if (!can_scatter)
             return {};
 
         distinct->enableParallelDistinct();
+
+        /// Unbounded inputs can still use parallel `DISTINCT`. Aggregation of a bounded input does
+        /// not guarantee disjoint output, so do not promise that property to the consumer.
+        if (distinct->isAggregationCandidate())
+            return {};
+
         coalescePreliminaryDistinctOutput(node);
         /// Hash partitioning keeps equal keys in one stream. A single-stream result without scattering
         /// satisfies the same property.
@@ -300,11 +301,9 @@ static std::optional<StreamDisjointnessProperty> applyStreamDisjointness(
     return {};
 }
 
-void applyStreamDisjointness(const QueryPlanOptimizationSettings & optimization_settings, QueryPlan::Node & root, QueryPlan::Nodes & nodes)
+void applyStreamDisjointness(const QueryPlanOptimizationSettings & optimization_settings, QueryPlan::Node & root)
 {
-    const auto distinct_to_aggregation_candidates = optimization_settings.convert_distinct_to_aggregation
-        ? collectDistinctToAggregationCandidates(root)
-        : UnorderedSetWithMemoryTracking<const QueryPlan::Node *>{};
+    Stack stack;
 
     /// An absent property means that the streams are not known to be disjoint.
     std::optional<StreamDisjointnessProperty> property;
@@ -315,10 +314,9 @@ void applyStreamDisjointness(const QueryPlanOptimizationSettings & optimization_
         if (node.children.size() != 1)
             property.reset();
 
-        property = applyStreamDisjointness(node, std::move(property), optimization_settings, distinct_to_aggregation_candidates, nodes);
+        property = applyStreamDisjointness(stack, std::move(property), optimization_settings);
     };
 
-    Stack stack;
     /// Visit children first so a unary step receives the property computed for its input.
     traverseQueryPlan(stack, root, NoOp{}, propagate);
 }

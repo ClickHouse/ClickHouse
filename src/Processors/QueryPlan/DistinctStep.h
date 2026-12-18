@@ -20,6 +20,15 @@ class DistinctStep : public ITransformingStep
 public:
     struct Settings
     {
+        enum class AggregationMode : uint8_t
+        {
+            Disabled,
+            IfBlocking,
+            Forced,
+        };
+
+        AggregationMode aggregation_mode = AggregationMode::IfBlocking;
+
         /// Restrictions on the maximum size of the `DISTINCT` set.
         SizeLimits set_size_limits;
 
@@ -93,7 +102,15 @@ public:
     /// In that case the final DISTINCT can deduplicate every stream independently and skip merging them
     /// into a single stream.
     void skipStreamMerging() { skip_stream_merging = true; }
-    [[nodiscard]] bool skipsStreamMerging() const { return skip_stream_merging; }
+
+    /// The optimizer can check downstream consumers before the plan is split into fragments.
+    /// Whether the input is bounded is only known when its pipeline is built.
+    void markAggregationCandidate() { aggregation_candidate = true; }
+    [[nodiscard]] bool isAggregationCandidate() const
+    {
+        return aggregation_candidate && !pre_distinct && !skip_stream_merging && !preserve_input_order
+            && !skip_deduplication && !limit_hint && distinct_sort_desc.empty();
+    }
 
     /// The step must return the rows in their input order: it runs above the `ORDER BY` sorting of its
     /// query (set by the planners), or the optimizer propagates a global order through it, which the steps
@@ -137,6 +154,7 @@ private:
     SortDescription distinct_sort_desc;
     bool skip_stream_merging = false;
     bool parallel_distinct = false;
+    bool aggregation_candidate = false;
     bool preserve_input_order = false;
     bool coalesce_output = false;
     bool skip_deduplication = false;

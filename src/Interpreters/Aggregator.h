@@ -161,8 +161,6 @@ public:
             String description = "GROUP BY";
             int rows = ErrorCodes::TOO_MANY_ROWS;
             int bytes = ErrorCodes::TOO_MANY_BYTES;
-
-            bool operator==(const LimitErrors &) const = default;
         };
 
         LimitErrors limit_errors;

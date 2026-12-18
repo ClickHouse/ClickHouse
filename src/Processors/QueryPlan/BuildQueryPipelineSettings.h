@@ -51,6 +51,23 @@ struct BuildQueryPipelineSettings
     double max_streams_for_union_step_to_max_threads_ratio;
     size_t max_block_size;
 
+    struct DistinctAggregationSettings
+    {
+        size_t group_by_two_level_threshold = 0;
+        size_t group_by_two_level_threshold_bytes = 0;
+        float min_hit_rate_to_use_consecutive_keys_optimization = 0;
+        bool enable_prefetch = false;
+        bool enable_parallel_single_level_merge = false;
+        bool enable_parallel_single_level_merge_by_index = false;
+        bool enable_packed_string_keys = false;
+        bool enable_fixed_and_packed_string_keys = false;
+        bool enable_adaptive_aggregator = false;
+        UInt64 adaptive_aggregator_freeze_threshold = 0;
+        UInt64 adaptive_aggregator_freeze_threshold_bytes = 0;
+        bool adaptive_aggregator_disable_thaw = false;
+        bool use_aggregation_memory_tracker = false;
+    } distinct_aggregation_settings;
+
     const ExpressionActionsSettings & getActionsSettings() const { return actions_settings; }
 
     /// Whether a memory scheduler can ask the processors of the query to spill: the query runs under a workload

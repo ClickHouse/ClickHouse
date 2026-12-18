@@ -7,6 +7,7 @@
 #include <ranges>
 #include <stack>
 #include <unordered_map>
+#include <utility>
 
 #include <Common/CurrentThread.h>
 #include <Common/JSONBuilder.h>
@@ -308,6 +309,19 @@ QueryPipelineBuilderPtr QueryPlan::buildQueryPipeline(
         size_t next_child = frame.pipelines.size();
         if (next_child == frame.node->children.size())
         {
+            if (frame.pipelines.size() == 1)
+            {
+                auto & next = QueryPlanOptimizations::tryConvertDistinctToAggregation(
+                    *frame.node, nodes, build_pipeline_settings, *frame.pipelines.front());
+                if (&next != frame.node)
+                {
+                    /// The rewrite inserted an aggregation below the expression that restores constants.
+                    /// Give it the already built input and visit the expression when it returns.
+                    stack.push(Frame{.node = &next, .pipelines = std::exchange(frame.pipelines, {})});
+                    continue;
+                }
+            }
+
             bool limit_max_threads = frame.pipelines.empty();
             last_pipeline = frame.node->step->updatePipeline(std::move(frame.pipelines), build_pipeline_settings);
 
