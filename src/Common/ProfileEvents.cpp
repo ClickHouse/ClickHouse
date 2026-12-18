@@ -1373,11 +1373,11 @@ The server successfully detected this situation and will download merged part fr
     M(KeeperPreprocessElapsedMicroseconds, "Keeper preprocessing latency for a single request", ValueType::Microseconds) \
     M(KeeperStorageLockWaitMicroseconds, "Time spent waiting for acquiring Keeper storage lock", ValueType::Microseconds) \
     M(KeeperStorageSharedLockWaitMicroseconds, "Time spent waiting for acquiring Keeper storage shared lock", ValueType::Microseconds) \
-    M(KeeperNodesStoragePreprocessLockWaitMicroseconds, "Time Keeper's request preprocessing spent waiting for the lock of the committed nodes (`storage_mutex`, shared), which a commit holds or waits for", ValueType::Microseconds) \
-    M(KeeperNodesStorageCommitLockWaitMicroseconds, "Time Keeper's commits spent waiting for the lock of the committed nodes (`storage_mutex`, exclusive)", ValueType::Microseconds) \
-    M(KeeperNodesStorageReadLockWaitMicroseconds, "Time Keeper's read requests spent waiting for the lock of the committed nodes (`storage_mutex`, shared), which a commit holds or waits for", ValueType::Microseconds) \
-    M(KeeperPreprocessPrefetchLookups, "Number of committed Keeper nodes that request preprocessing looked up ahead, in one go per write request", ValueType::Number) \
-    M(KeeperPreprocessPrefetchAbsent, "Number of paths that request preprocessing looked up ahead and did not find among the committed Keeper nodes", ValueType::Number) \
+    M(KeeperNodesStoragePreprocessLockWaitMicroseconds, "Time Keeper's request preprocessing spent waiting for the lock of the committed nodes (`storage_mutex`, shared), which a commit holds or waits for. Available since version 27.1.", ValueType::Microseconds) \
+    M(KeeperNodesStorageCommitLockWaitMicroseconds, "Time Keeper's commits spent waiting for the lock of the committed nodes (`storage_mutex`, exclusive). Available since version 27.1.", ValueType::Microseconds) \
+    M(KeeperNodesStorageReadLockWaitMicroseconds, "Time Keeper's read requests spent waiting for the lock of the committed nodes (`storage_mutex`, shared), which a commit holds or waits for. Available since version 27.1.", ValueType::Microseconds) \
+    M(KeeperPreprocessPrefetchLookups, "Number of committed Keeper nodes that request preprocessing looked up ahead, in one go per write request. Available since version 27.1.", ValueType::Number) \
+    M(KeeperPreprocessPrefetchAbsent, "Number of paths that request preprocessing looked up ahead and did not find among the committed Keeper nodes. Available since version 27.1.", ValueType::Number) \
     M(KeeperChangelogLockWaitMicroseconds, "Time spent waiting for acquiring Keeper changelog lock", ValueType::Microseconds) \
     M(KeeperServerWriteLockWaitMicroseconds, "Time spent waiting for acquiring Keeper server write lock", ValueType::Microseconds) \
     M(KeeperSessionCallbackLockWaitMicroseconds, "Time spent waiting for acquiring Keeper session callback lock", ValueType::Microseconds) \
