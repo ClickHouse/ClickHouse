@@ -530,7 +530,7 @@ IcebergDataSnapshotPtr IcebergMetadata::createIcebergDataSnapshotFromSnapshotJSO
     std::optional<size_t> total_bytes;
     std::optional<size_t> total_position_deletes;
     std::optional<size_t> total_equality_deletes;
-    std::optional<String> refresh_cursor;
+    std::map<String, String> refresh_cursors;
 
     if (snapshot_object->has(f_summary))
     {
@@ -549,8 +549,9 @@ IcebergDataSnapshotPtr IcebergMetadata::createIcebergDataSnapshotFromSnapshotJSO
         if (summary_object->has(f_total_equality_deletes))
             total_equality_deletes = summary_object->getValue<Int64>(f_total_equality_deletes);
 
-        if (summary_object->has(f_refresh_cursor))
-            refresh_cursor = summary_object->getValue<String>(f_refresh_cursor);
+        for (const auto & key : summary_object->getNames())
+            if (isRefreshCursorSummaryKey(key))
+                refresh_cursors.emplace(key, summary_object->getValue<String>(key));
     }
 
     /// `schema-id` of a snapshot is optional: the snapshot then has the current schema, as in Java.
@@ -601,7 +602,7 @@ IcebergDataSnapshotPtr IcebergMetadata::createIcebergDataSnapshotFromSnapshotJSO
         total_bytes,
         total_position_deletes,
         total_equality_deletes,
-        refresh_cursor,
+        std::move(refresh_cursors),
         partition_specs,
         metadata_object->getArray(f_statistics),
         metadata_object->getValue<Int32>(f_format_version),
@@ -609,12 +610,18 @@ IcebergDataSnapshotPtr IcebergMetadata::createIcebergDataSnapshotFromSnapshotJSO
         std::move(name_mapping));
 }
 
-std::optional<String> IcebergMetadata::getRefreshCursor(ContextPtr local_context) const
+std::optional<String> IcebergMetadata::getRefreshCursor(ContextPtr local_context, const UUID & view_uuid) const
 {
     auto state = getRelevantState(local_context);
     if (!state.first)
         return std::nullopt;
-    return state.first->refresh_cursor;
+    return selectRefreshCursor(state.first->refresh_cursors, view_uuid);
+}
+
+bool IcebergMetadata::hasOnlyLegacyRefreshCursor(ContextPtr local_context) const
+{
+    auto state = getRelevantState(local_context);
+    return state.first && DB::hasOnlyLegacyRefreshCursor(state.first->refresh_cursors);
 }
 
 IcebergDataSnapshotPtr
