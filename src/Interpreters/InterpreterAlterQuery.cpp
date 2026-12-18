@@ -5,6 +5,7 @@
 #include <Access/AccessControl.h>
 #include <Access/Common/AccessRightsElement.h>
 #include <Access/Common/SQLSecurityDefs.h>
+#include <Access/ContextAccess.h>
 #include <Access/EnabledRowPolicies.h>
 #include <Access/User.h>
 #include <Backups/BackupsWorker.h>
@@ -32,6 +33,7 @@
 #include <Interpreters/MutationsNonDeterministicHelpers.h>
 #include <Interpreters/QueryLog.h>
 #include <Interpreters/QueryMetadataCache.h>
+#include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTAssignment.h>
@@ -54,7 +56,9 @@
 #include <Storages/ColumnsDescription.h>
 #include <Storages/ConstraintsDescription.h>
 #include <Storages/IStorage.h>
+#include <Storages/IStreamingStorage.h>
 #include <Storages/StorageProxy.h>
+#include <Storages/StreamingSQLSecurity.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
@@ -248,6 +252,40 @@ void checkAddedIndexPermissions(const ASTAlterQuery & alter, const StoragePtr & 
     removeImplicitStatistics(metadata_copy.columns);
     commands.apply(metadata_copy, context, share_nested);
 
+}
+
+/// `SAMPLE ... OFFSET` filters rows by the sampling key, so the key needs `SELECT` on what it reads; an unbound name may read anything.
+void addRequiredSelectForSamplingKey(
+    AccessRightsElements & required_access,
+    const ASTAlterCommand & command,
+    const String & database,
+    const String & table,
+    const StoragePtr & storage,
+    const ContextPtr & context)
+{
+    RequiredSourceColumnsVisitor::Data data;
+    RequiredSourceColumnsVisitor(data).visit(command.sample_by->ptr());
+    const NameSet names = data.requiredColumns();
+    if (names.empty())
+        return;
+
+    StorageMetadataHandle metadata;
+    if (storage)
+        metadata = storage->getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ false);
+
+    Names columns(names.begin(), names.end());
+    const bool bound = metadata && std::ranges::all_of(columns, [&](const String & name)
+        { return metadata->getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name).has_value(); });
+    if (!bound)
+    {
+        required_access.emplace_back(AccessType::SELECT, database, table);
+        return;
+    }
+
+    std::ranges::sort(columns);
+    required_access.emplace_back(
+        AccessType::SELECT, database, table,
+        metadata->getColumns().getColumnNamesForSelectAccessCheck(columns, context, StorageID(database, table)));
 }
 
 void normalizeLegacyToTimeInAlterMetadataDefinitions(ASTAlterQuery & alter)
@@ -732,9 +770,7 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
     for (auto & child : alter.command_list->children)
     {
         auto * command_ast = child->as<ASTAlterCommand>();
-        if (command_ast->sql_security)
-            InterpreterCreateQuery::processSQLSecurityOption(getContext(), command_ast->sql_security->as<ASTSQLSecurity &>());
-        else if (command_ast->type == ASTAlterCommand::MODIFY_QUERY)
+        if (!command_ast->sql_security && command_ast->type == ASTAlterCommand::MODIFY_QUERY)
             modify_query = command_ast->select->as<ASTSelectWithUnionQuery>();
     }
 
@@ -760,6 +796,27 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
         /// Resolve once here so every branch below validates against the real structure instead of
         /// the columns-only metadata a lazily loaded table reports.
         table = resolveStorageProxyLoading(DatabaseCatalog::instance().tryGetTable(table_id, getContext()));
+    }
+
+    /// A streaming table refuses the clause before `processSQLSecurityOption` checks the grants of `NONE` and stores
+    /// an ephemeral definer. Without the table on this host, the hosts of `ON CLUSTER` refuse it. Not for a user who
+    /// can't alter the table, so that the error does not tell its engine.
+    const bool check_streaming_definer = table && StreamingSQLSecurity::parsesBackgroundDataAsDefiner(*table)
+        && (skip_access_check || getContext()->getAccess()->isGranted(getRequiredAccess(table)));
+
+    for (auto & child : alter.command_list->children)
+    {
+        auto * command_ast = child->as<ASTAlterCommand>();
+        if (!command_ast->sql_security)
+            continue;
+        auto & sql_security = command_ast->sql_security->as<ASTSQLSecurity &>();
+        if (check_streaming_definer)
+        {
+            StreamingSQLSecurity::throwIfEmptySecurityType(sql_security, table->getName());
+            if (auto streaming_table = castStorage<IStreamingStorage>(table, DeferredTable::Load))
+                streaming_table->checkDefinerNotFromNamedCollection(sql_security);
+        }
+        InterpreterCreateQuery::processSQLSecurityOption(getContext(), sql_security);
     }
 
     if (!alter.cluster.empty() && !maybeRemoveOnCluster(query_ptr, getContext()))
@@ -851,6 +908,8 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
             && (DiskFromAST::usesCustomDisk(command.settings_changes->ptr(), getContext())
                 || !StorageFactory::instance().getExportAccessOfAnyEngine(command.settings_changes->as<ASTSetQuery &>().changes).empty()))
             run_as_submitting_user = true;
+        else if (command.type == ASTAlterCommand::MODIFY_SAMPLE_BY)
+            run_as_submitting_user = true;
     }
 
     checkAddedIndexPermissions(alter, table, getContext());
@@ -859,10 +918,17 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
     if (database->shouldReplicateQuery(getContext(), query_ptr))
     {
         checkAddedConstraintPermissions(alter, table_id.database_name, getContext());
+        /// The other replicas evaluate a partition value without the user, see `rejectPartitionValuesInReplicatedDatabase`.
+        rejectPartitionValuesInReplicatedDatabase(*query_ptr, table_id);
         auto guard = DatabaseCatalog::instance().getDDLGuard(table_id.database_name, table_id.table_name, database.get());
         guard->releaseTableLock();
+        /// The access check above covers the statement, but not what its execution resolves and evaluates after the entries
+        /// queued before it, e.g. the targets of an `Alias` or a partition value with a scalar subquery. So the replica the
+        /// query is submitted to executes its own copy as the user, and the other replicas execute only the entries that
+        /// succeeded there (see `QueryFlags::run_as_submitting_user`). An internal `ALTER` that skips the access check has
+        /// been authorized by its caller.
         return database->tryEnqueueReplicatedDDL(
-            query_ptr, getContext(), {.run_as_submitting_user = run_as_submitting_user}, std::move(guard));
+            query_ptr, getContext(), {.run_as_submitting_user = run_as_submitting_user || !skip_access_check}, std::move(guard));
     }
 
 #if CLICKHOUSE_CLOUD
@@ -1120,6 +1186,15 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
 
         if (command.type == ASTAlterCommand::MODIFY_QUERY && !sql_security_is_being_replaced)
             addRequiredAccessForModifyQuerySQLSecurity(required_access, storage);
+
+        if (command.type == ASTAlterCommand::MODIFY_SAMPLE_BY)
+        {
+            /// The hosts of `ON CLUSTER` may apply the key without the user, depending on their own server settings.
+            if (alter.cluster.empty())
+                addRequiredSelectForSamplingKey(required_access, command, alter.getDatabase(), alter.getTable(), storage, getContext());
+            else
+                required_access.emplace_back(AccessType::SELECT, alter.getDatabase(), alter.getTable());
+        }
     }
 
     if (!alter.cluster.empty() && DiskFromAST::usesCustomDisk(alter.command_list->ptr(), getContext()))
@@ -1398,7 +1473,8 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccessForCommand(
         }
         case ASTAlterCommand::FETCH_PARTITION:
         {
-            required_access.emplace_back(AccessType::ALTER_FETCH_PARTITION, database, table);
+            /// The source is a ZooKeeper path, it is checked in `StorageReplicatedMergeTree::fetchPartition`.
+            required_access.emplace_back(AccessType::ALTER_FETCH_PARTITION | AccessType::INSERT, database, table);
             break;
         }
         case ASTAlterCommand::FREEZE_PARTITION:

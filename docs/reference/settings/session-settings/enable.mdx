@@ -35,6 +35,31 @@ The external aggregation settings (`max_bytes_before_external_group_by`, `max_by
 Enable `DISTINCT` in `IN` subqueries. This is a trade-off setting: enabling it can greatly reduce the size of temporary tables transferred for distributed IN subqueries and significantly speed up data transfer between shards, by ensuring only unique values are sent.
 However, enabling this setting adds extra merging effort on each node, as deduplication (DISTINCT) must be performed. Use this setting when network transfer is a bottleneck and the additional merging cost is acceptable.
 
+## enable_amac_in_hash_join {#enable_amac_in_hash_join}
+
+<SettingsInfoBlock type="HashJoinAmacMode" default_value="auto" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "auto"},{"label": "New setting to control AMAC for hash join lookups."}]}]}/>
+
+Controls asynchronous memory access chaining (AMAC) for hash join lookups. AMAC keeps several left-row lookups in flight and prefetches each lookup's next hash table cell to hide memory latency.
+
+Possible values:
+
+- `auto` uses AMAC when the hash table exceeds the L2 cache size.
+- `on` uses AMAC at any table size.
+- `off` uses ordinary lookup.
+
+Does not apply to:
+
+- a single 1- or 2-byte numeric key;
+- flat-array tables (`enable_join_fixed_hash_table_conversion`);
+- a single `LowCardinality(String)` or `LowCardinality(FixedString)` key in the `serial` layout;
+- `Join`-engine tables and `joinGet`;
+- joins with several `ON` disjuncts.
+
+AMAC prefetches hash table cells regardless of `enable_software_prefetch_in_join`.
+For `INNER ANY JOIN` with an additional `ON` filter, `enable_software_prefetch_in_join` still controls whether to prefetch match flags after filtering.
+
 ## enable_automatic_decision_for_merging_across_partitions_for_final {#enable_automatic_decision_for_merging_across_partitions_for_final}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -80,16 +105,6 @@ the files that no other snapshot references. It also drops the metadata files re
 them, unless a transactional catalog writes the metadata of the table. The snapshots that a query on any replica is reading stay
 until a later run. Does nothing for a table of the format version 1.
 
-## enable_database_cluster {#enable_database_cluster}
-
-<ExperimentalBadge/>
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "New setting. The `Cluster` database engine was available without a setting in 26.10 and 26.11, and it is experimental now."}]}]}/>
-
-Allow to create databases with `Engine = Cluster(...)`.
-
 ## enable_database_hms_catalog {#enable_database_hms_catalog}
 
 <ExperimentalBadge/>
@@ -114,16 +129,6 @@ Allow database engine `DataLakeCatalog` with `catalog_type = 'hms'`
 
 Allow to create databases with `Engine = MaterializedPostgreSQL(...)`.
 
-## enable_database_overlay {#enable_database_overlay}
-
-<ExperimentalBadge/>
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "New setting. The `Overlay` database engine was available without a setting in 26.10 and 26.11, and it is experimental now."}]}]}/>
-
-Allow to create databases with `Engine = Overlay(...)`.
-
 ## enable_database_paimon_rest_catalog {#enable_database_paimon_rest_catalog}
 
 <ExperimentalBadge/>
@@ -144,13 +149,13 @@ Enable query optimization where we analyze function and subqueries results and r
 
 ## enable_elasticsearch {#enable_elasticsearch}
 
-<ExperimentalBadge/>
+<BetaBadge/>
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "New setting to gate the experimental Elasticsearch integration (the `Elasticsearch` table engine and the `elasticsearch` table function)."}]}, {"id": "row-2","items": [{"label": "26.10"},{"label": "0"},{"label": "New setting to gate the experimental Elasticsearch integration (the `Elasticsearch` table engine and the `elasticsearch` table function)."}]}]}/>
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "The Elasticsearch integration was moved to Beta."}]}, {"id": "row-2","items": [{"label": "26.11"},{"label": "0"},{"label": "New setting to gate the experimental Elasticsearch integration (the `Elasticsearch` table engine and the `elasticsearch` table function)."}]}, {"id": "row-3","items": [{"label": "26.10"},{"label": "0"},{"label": "New setting to gate the experimental Elasticsearch integration (the `Elasticsearch` table engine and the `elasticsearch` table function)."}]}]}/>
 
-Enable the experimental Elasticsearch integration: the `Elasticsearch` table engine and the `elasticsearch` table function.
+Enable the Elasticsearch integration: the `Elasticsearch` table engine and the `elasticsearch` table function.
 
 ## enable_eval_table_function {#enable_eval_table_function}
 
@@ -383,6 +388,16 @@ Enables lazy type hints for the [JSON](/reference/data-types/newjson) type.
 With this setting enabled, `ALTER TABLE ... MODIFY COLUMN json JSON(path TypeName)` that only adds or changes
 type hints is a metadata-only operation: the type hints are applied at query time for existing parts and
 materialized during inserts and background merges instead of rewriting the historical data.
+
+## enable_keyed_recursive_cte {#enable_keyed_recursive_cte}
+
+<ExperimentalBadge/>
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "New setting gating the experimental `USING KEY` modifier of a recursive CTE."}]}]}/>
+
+Enables the experimental `USING KEY` modifier of a recursive common table expression (`WITH RECURSIVE name USING KEY (columns) AS (...)`), which switches the recursion to keyed (semi-naive) evaluation.
 
 ## enable_kusto_dialect {#enable_kusto_dialect}
 
@@ -848,6 +863,16 @@ Allows declaring compression codecs for subcolumns of a column, such as elements
 with `CODEC name (...)` entries in `CREATE TABLE` and with `ALTER TABLE ... MODIFY COLUMN name CODEC(...)`.
 Tables that already have such declarations work regardless of this setting, and the declarations can always be removed.
 A table with subcolumn codecs cannot be attached by a server of an older version.
+
+## enable_substrait {#enable_substrait}
+
+<ExperimentalBadge/>
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "New setting to enable the experimental `EXPLAIN SUBSTRAIT` statement."}]}]}/>
+
+Enable the experimental `EXPLAIN SUBSTRAIT` statement that serializes the query plan to the Substrait format.
 
 ## enable_sz3_codec {#enable_sz3_codec}
 
