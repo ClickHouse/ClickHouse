@@ -420,12 +420,30 @@ void collectUsedNames(const QueryTreeNodePtr & node, NameSet & used_names)
 
     if (const auto * identifier_node = node->as<IdentifierNode>())
         used_names.insert(identifier_node->getIdentifier().at(0));
+    else if (const auto * matcher_node = node->as<MatcherNode>(); matcher_node && matcher_node->isQualified())
+        used_names.insert(matcher_node->getQualifiedIdentifier().at(0));
     else if (const auto * lambda_node = node->as<LambdaNode>())
         for (const auto & argument_name : lambda_node->getArguments().getNames())
             used_names.insert(argument_name);
 
     for (const auto & child : node->getChildren())
         collectUsedNames(child, used_names);
+}
+
+bool hasMatcherQualifiedWith(const QueryTreeNodePtr & node, const String & name)
+{
+    if (!node)
+        return false;
+
+    if (const auto * matcher_node = node->as<MatcherNode>(); matcher_node && matcher_node->isQualified()
+        && matcher_node->getQualifiedIdentifier().at(0) == name)
+        return true;
+
+    for (const auto & child : node->getChildren())
+        if (hasMatcherQualifiedWith(child, name))
+            return true;
+
+    return false;
 }
 
 /// Replace free occurrences of the identifier `name` in the expression with (a clone of) the
@@ -455,45 +473,6 @@ void substituteIdentifier(QueryTreeNodePtr & node, const String & name, const Qu
 
             node = std::move(result);
             return;
-        }
-        case QueryTreeNodeType::MATCHER:
-        {
-            /// A qualified matcher, e.g. `t.*` for `name` = `t`, gets the name of the replacement as its qualifier.
-            auto & matcher_node = node->as<MatcherNode &>();
-            const auto & qualifier_parts = matcher_node.getQualifiedIdentifier().getParts();
-            if (qualifier_parts.empty() || qualifier_parts[0] != name)
-                break;
-
-            const auto * replacement_identifier = replacement->as<IdentifierNode>();
-            if (!replacement_identifier)
-                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                    "A qualified matcher inside an operand of the function composition operator `|` is applied to {}, "
-                    "which the composition would have to replace with an expression. This is not supported",
-                    backQuote(name));
-
-            auto parts = replacement_identifier->getIdentifier().getParts();
-            parts.insert(parts.end(), qualifier_parts.begin() + 1, qualifier_parts.end());
-            Identifier qualified_identifier(std::move(parts));
-
-            ColumnTransformersNodes column_transformers;
-            for (const auto & column_transformer : matcher_node.getColumnTransformers().getNodes())
-                column_transformers.push_back(std::static_pointer_cast<IColumnTransformerNode>(column_transformer));
-
-            switch (matcher_node.getMatcherType())
-            {
-                case MatcherNodeType::ASTERISK:
-                    node = std::make_shared<MatcherNode>(std::move(qualified_identifier), std::move(column_transformers));
-                    break;
-                case MatcherNodeType::COLUMNS_REGEXP:
-                    node = std::make_shared<MatcherNode>(
-                        std::move(qualified_identifier), matcher_node.getColumnsMatcher()->pattern(), std::move(column_transformers));
-                    break;
-                case MatcherNodeType::COLUMNS_LIST:
-                    node = std::make_shared<MatcherNode>(
-                        std::move(qualified_identifier), matcher_node.getColumnsIdentifiers(), std::move(column_transformers));
-                    break;
-            }
-            break;
         }
         case QueryTreeNodeType::LAMBDA:
         {
@@ -729,9 +708,11 @@ QueryTreeNodePtr fuseCompositionToLambda(
     /// `__composed_arg_1` and referenced from the right operand would bind to the argument of
     /// the fused lambda instead. So the preferred name is disambiguated with a counter until it
     /// occurs in neither operand.
-    NameSet used_names;
+    NameSet right_used_names;
+    collectUsedNames(right, right_used_names);
+
+    NameSet used_names = right_used_names;
     collectUsedNames(left, used_names);
-    collectUsedNames(right, used_names);
 
     const auto left_argument_names = left_lambda.getArguments().getNames();
     Names fused_argument_names;
@@ -740,6 +721,14 @@ QueryTreeNodePtr fuseCompositionToLambda(
     auto left_body = left_lambda.getExpression();
     for (size_t i = 0; i < left_argument_names.size(); ++i)
     {
+        /// A qualified matcher such as `x.*` may refer to a table named `x` instead of the argument, which
+        /// only the analyzer decides. So the argument keeps its name if the right operand cannot capture it.
+        if (hasMatcherQualifiedWith(left_body, left_argument_names[i]) && !right_used_names.contains(left_argument_names[i]))
+        {
+            fused_argument_names.push_back(left_argument_names[i]);
+            continue;
+        }
+
         String fresh_name = composedArgumentName(i + 1);
         for (size_t attempt = 1; used_names.contains(fresh_name); ++attempt)
             fresh_name = composedArgumentName(i + 1) + "_" + std::to_string(attempt);
