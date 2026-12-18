@@ -18,6 +18,8 @@
 #include <Common/RegexpJIT/BitstreamProgram.h>
 #include <Common/RegexpJIT/RegexpProgram.h>
 #include <Common/SipHash.h>
+#include <Common/StringUtils.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 #include <base/types.h>
 
@@ -63,6 +65,10 @@ namespace
     std::mutex regexp_seen_counter_mutex;
     [[clang::no_destroy]] std::unordered_map<UInt128, UInt64, UInt128Hash> regexp_seen_counter;
     constexpr size_t MAX_SEEN_COUNTER_ENTRIES = 10000;
+    /// Keys of the patterns rejected for bit streams, so they are not parsed for every block; bounded and reset like the counter.
+    [[clang::no_destroy]] UnorderedSetWithMemoryTracking<UInt128, UInt128Hash> regexp_bitstream_rejected;
+    /// Above it, RE2 is faster even if every row has the required substring: on x86, 563 block ops took 7% less time, 952 12% more.
+    constexpr size_t MAX_BITSTREAM_BLOCK_OPS = 640;
 
     /// Members of a set listed individually are only used when the set (or its complement) is small.
     constexpr size_t SIMD_MEMBERS_MAX = 8;
@@ -88,6 +94,7 @@ void resetRegexpJITInstance()
     {
         std::lock_guard lock(regexp_seen_counter_mutex);
         regexp_seen_counter.clear();
+        regexp_bitstream_rejected.clear();
     }
 }
 
@@ -129,6 +136,15 @@ public:
     int num_captures = 1;
 };
 
+/// See `RegexpBitstreamMatcher::block_ops`.
+size_t blockOps(const BitstreamProgram & program)
+{
+    size_t ops = program.prologue.size() + program.top.size();
+    for (const auto & loop : program.loops)
+        ops += loop.body.size();
+    return ops;
+}
+
 /// Holds a compiled bit stream matcher, see `CompiledRegexpHolder`.
 class CompiledRegexpBitstreamHolder : public CompiledExpressionCacheEntry
 {
@@ -143,11 +159,9 @@ public:
         , initial_carries(program.initial_carries)
         , matches_empty(program.matches_empty)
         , anchored_start(program.anchored_start)
+        , block_ops(blockOps(program))
         , required_substring(program_required_substring)
     {
-        block_ops = program.prologue.size() + program.top.size();
-        for (const auto & loop : program.loops)
-            block_ops += loop.body.size();
     }
 
     ~CompiledRegexpBitstreamHolder() override
@@ -1246,6 +1260,20 @@ bool isSeenEnough(const UInt128 & key, size_t min_count_to_compile)
     return regexp_seen_counter[key]++ >= min_count_to_compile;
 }
 
+bool isBitstreamRejected(const UInt128 & key)
+{
+    std::lock_guard lock(regexp_seen_counter_mutex);
+    return regexp_bitstream_rejected.contains(key);
+}
+
+void rejectBitstream(const UInt128 & key)
+{
+    std::lock_guard lock(regexp_seen_counter_mutex);
+    if (regexp_bitstream_rejected.size() >= MAX_SEEN_COUNTER_ENTRIES)
+        regexp_bitstream_rejected.clear();
+    regexp_bitstream_rejected.insert(key);
+}
+
 std::shared_ptr<CompiledRegexpBitstreamHolder> compileBitstreamMatcher(const BitstreamProgram & program, std::string required_substring)
 {
     auto jit = getRegexpJITInstancePtr();
@@ -1320,6 +1348,8 @@ RegexpJITMatcher getRegexpJITMatcher(
     /// map - some callers (`extractAll`, `replaceRegexp*`) invoke this unconditionally.
     if (min_count_to_compile == std::numeric_limits<size_t>::max())
         return {};
+    if (pattern.size() > OptimizedRegularExpression::max_pattern_size)
+        return {};
 
     /// Without a compiled-expression cache nothing outlives the call that compiled the matcher, so a hot
     /// pattern pays a full LLVM compile on every call, serialised on one process-wide lock. Stay on RE2.
@@ -1378,6 +1408,8 @@ RegexpBitstreamMatcher getRegexpBitstreamMatcher(
     /// See `getRegexpJITMatcher`.
     if (min_count_to_compile == std::numeric_limits<size_t>::max())
         return {};
+    if (pattern.size() > OptimizedRegularExpression::max_pattern_size)
+        return {};
     auto * compiled_expression_cache = CompiledExpressionCacheFactory::instance().tryGetCache();
     if (!compiled_expression_cache)
         return {};
@@ -1396,13 +1428,26 @@ RegexpBitstreamMatcher getRegexpBitstreamMatcher(
         return result;
     };
 
-    /// The matcher is called for every block, so a compiled pattern is not parsed again.
+    /// The matcher is called for every block, so a compiled or rejected pattern is not parsed again.
     if (auto entry = compiled_expression_cache->get(key))
         return make_result(std::static_pointer_cast<CompiledRegexpBitstreamHolder>(entry));
+    if (isBitstreamRejected(key))
+        return {};
+
+    /// `match` finds the required substring of a case-insensitive pattern folding fewer code points than RE2 and bit streams, e.g. `k` to U+212A.
+    if (case_insensitive)
+    {
+        const std::string required_substring = OptimizedRegularExpression::analyze(pattern).required_substring;
+        if (std::ranges::any_of(required_substring, [](char c) { return !isASCII(c) || c == 'k' || c == 'K' || c == 's' || c == 'S'; }))
+            return {};
+    }
 
     auto program = tryCompileToBitstreamProgram(pattern, case_insensitive, dot_all);
-    if (!program)
+    if (!program || blockOps(*program) > MAX_BITSTREAM_BLOCK_OPS)
+    {
+        rejectBitstream(key);
         return {};
+    }
     if (!isSeenEnough(key, min_count_to_compile))
         return {};
 

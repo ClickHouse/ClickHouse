@@ -281,7 +281,7 @@ public:
     template <typename ... TAllocatorParams>
     void push_back_raw(const void * ptr, TAllocatorParams &&... allocator_params) /// NOLINT
     {
-        size_t required_capacity = size() + ELEMENT_SIZE;
+        size_t required_capacity = size() + 1;
         if (unlikely(required_capacity > capacity()))
             reserve(required_capacity, std::forward<TAllocatorParams>(allocator_params)...);
 
@@ -434,7 +434,7 @@ public:
         if (n > old_size)
         {
             this->reserve(n);
-            std::fill(t_end(), t_end() + n - old_size, value);
+            std::fill(t_end(), t_end() + (n - old_size), value);
         }
         this->c_end = this->c_start + PODArrayDetails::byte_size(n, sizeof(T));
     }

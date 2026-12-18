@@ -167,7 +167,7 @@ public:
             current_elements = {};
         }
 
-        return std::make_shared<DataTypeTuple>(std::move(current_types));
+        return make_intrusive<DataTypeTuple>(std::move(current_types));
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
@@ -276,7 +276,7 @@ public:
             }
         }
 
-        return std::make_shared<DataTypeTuple>(std::move(types));
+        return make_intrusive<DataTypeTuple>(std::move(types));
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
@@ -373,7 +373,7 @@ public:
             }
         }
 
-        return std::make_shared<DataTypeTuple>(types);
+        return make_intrusive<DataTypeTuple>(types);
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
@@ -449,7 +449,7 @@ public:
 
         size_t tuple_size = left_types.size();
         if (tuple_size == 0)
-            return std::make_shared<DataTypeUInt8>();
+            return make_intrusive<DataTypeUInt8>();
 
         auto multiply = FunctionFactory::instance().get("multiply", context);
         auto plus = FunctionFactory::instance().get("plus", context);
@@ -707,7 +707,7 @@ public:
                 types.push_back(arguments[1]);
         }
 
-        return std::make_shared<DataTypeTuple>(types);
+        return make_intrusive<DataTypeTuple>(types);
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
@@ -846,7 +846,7 @@ public:
 
         size_t tuple_size = cur_types.size();
         if (tuple_size == 0)
-            return std::make_shared<DataTypeUInt8>();
+            return make_intrusive<DataTypeUInt8>();
 
         auto abs = FunctionFactory::instance().get("abs", context);
         auto plus = FunctionFactory::instance().get("plus", context);
@@ -949,7 +949,7 @@ public:
 
         size_t tuple_size = cur_types.size();
         if (tuple_size == 0)
-            return std::make_shared<DataTypeUInt8>();
+            return make_intrusive<DataTypeUInt8>();
 
         auto multiply = FunctionFactory::instance().get("multiply", context);
         auto plus = FunctionFactory::instance().get("plus", context);
@@ -1046,7 +1046,7 @@ public:
         const auto & cur_types = cur_tuple->getElements();
         size_t tuple_size = cur_types.size();
         if (tuple_size == 0)
-            return std::make_shared<DataTypeUInt8>();
+            return make_intrusive<DataTypeUInt8>();
 
         auto sqrt = FunctionFactory::instance().get("sqrt", context);
         return sqrt->build({ColumnWithTypeAndName{Base::getReturnTypeImpl(arguments), {}}})->getResultType();
@@ -1101,7 +1101,7 @@ public:
 
         size_t tuple_size = cur_types.size();
         if (tuple_size == 0)
-            return std::make_shared<DataTypeUInt8>();
+            return make_intrusive<DataTypeUInt8>();
 
         auto abs = FunctionFactory::instance().get("abs", context);
         auto max = FunctionFactory::instance().get("max2", context);
@@ -1207,7 +1207,7 @@ public:
 
         size_t tuple_size = cur_types.size();
         if (tuple_size == 0)
-            return std::make_shared<DataTypeUInt8>();
+            return make_intrusive<DataTypeUInt8>();
 
         /// Validate `p` explicitly, consistently with the array carriers. Building `pow` below is not
         /// enough: `pow` accepts `Decimal` exponents and any value, while the execute-time
@@ -1250,7 +1250,7 @@ public:
             }
         }
 
-        ColumnWithTypeAndName inv_p_column{std::make_shared<DataTypeFloat64>(), {}};
+        ColumnWithTypeAndName inv_p_column{make_intrusive<DataTypeFloat64>(), {}};
         return pow->build({ColumnWithTypeAndName{res_type, {}}, inv_p_column})->getResultType();
     }
 
@@ -1302,7 +1302,7 @@ public:
         }
 
         ColumnWithTypeAndName inv_p_column{DataTypeFloat64().createColumnConst(input_rows_count, 1 / p),
-                                           std::make_shared<DataTypeFloat64>(), {}};
+                                           make_intrusive<DataTypeFloat64>(), {}};
         auto pow_elem = pow->build({res, inv_p_column});
         return pow_elem->execute({res, inv_p_column}, pow_elem->getResultType(), input_rows_count, /* dry_run = */ false);
     }
@@ -1487,7 +1487,7 @@ public:
         auto multiply = FunctionFactory::instance().get("multiply", context);
         auto divide = FunctionFactory::instance().get("divide", context);
 
-        ColumnWithTypeAndName one{std::make_shared<DataTypeUInt8>(), {}};
+        ColumnWithTypeAndName one{make_intrusive<DataTypeUInt8>(), {}};
 
         ColumnWithTypeAndName multiply_result{multiply->build({first_norm, second_norm})->getResultType(), {}};
         ColumnWithTypeAndName divide_result{divide->build({dot_result, multiply_result})->getResultType(), {}};
@@ -1517,7 +1517,7 @@ public:
         auto divide = FunctionFactory::instance().get("divide", context);
 
         ColumnWithTypeAndName one{DataTypeUInt8().createColumnConst(input_rows_count, 1),
-                                  std::make_shared<DataTypeUInt8>(), {}};
+                                  make_intrusive<DataTypeUInt8>(), {}};
 
         auto multiply_elem = multiply->build({first_norm, second_norm});
         ColumnWithTypeAndName multiply_result;

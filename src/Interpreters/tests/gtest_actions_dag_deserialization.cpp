@@ -26,9 +26,9 @@ namespace
 
 using ActionType = ActionsDAG::ActionType;
 
-const DataTypePtr u8 = std::make_shared<DataTypeUInt8>();
-const DataTypePtr u16 = std::make_shared<DataTypeUInt16>();
-const DataTypePtr u64 = std::make_shared<DataTypeUInt64>();
+const DataTypePtr u8 = make_intrusive<DataTypeUInt8>();
+const DataTypePtr u16 = make_intrusive<DataTypeUInt16>();
+const DataTypePtr u64 = make_intrusive<DataTypeUInt64>();
 
 /// Writes a node without a constant column the way `ActionsDAG::serialize` does.
 void writeNode(WriteBuffer & out, ActionType type, const String & name, const DataTypePtr & result_type,
@@ -55,7 +55,7 @@ ActionsDAG deserializeDag(const String & data)
     tryRegisterFunctions();
     ReadBufferFromString in(data);
     DeserializedSetsRegistry registry;
-    return ActionsDAG::deserialize(in, registry, getContext().context);
+    return ActionsDAG::deserialize(in, ActionsDAGSerializationVersion(0), registry, getContext().context);
 }
 
 void expectRejected(const String & data)
@@ -101,7 +101,7 @@ String lambdaStream(const String & inner)
 {
     WriteBufferFromOwnString out;
     writeVarUInt(1, out);
-    writeNode(out, ActionType::FUNCTION, "lambda", std::make_shared<DataTypeFunction>(DataTypes{u8}, u16), {}, 4);
+    writeNode(out, ActionType::FUNCTION, "lambda", make_intrusive<DataTypeFunction>(DataTypes{u8}, u16), {}, 4);
     writeStringBinary("lambda", out);
     writeStringBinary("plus(x, x)", out);
     encodeDataType(u16, out);
@@ -128,7 +128,7 @@ TEST(ActionsDAGDeserialization, ValidStreamMatchesSerialize)
 
     WriteBufferFromOwnString out;
     SerializedSetsRegistry registry;
-    dag.serialize(out, registry);
+    dag.serialize(out, ActionsDAGSerializationVersion(0), registry);
     const String valid = plusStream("a", false, {1});
     EXPECT_EQ(out.str(), valid);
 

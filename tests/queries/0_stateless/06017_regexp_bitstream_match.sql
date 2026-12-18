@@ -176,7 +176,7 @@ SELECT 'a.*b', count(), sum(id) FROM t_regexp_bitstream WHERE match(s, 'a.*b');
 SELECT 'a.*b.*c', count(), sum(id) FROM t_regexp_bitstream WHERE match(s, 'a.*b.*c');
 SELECT 'ab|ba', count(), sum(id) FROM t_regexp_bitstream WHERE match(s, 'ab|ba');
 SELECT '^(ab|b)+$', count(), sum(id) FROM t_regexp_bitstream WHERE match(s, '^(ab|b)+$');
-SELECT '(?:a|b)*c', count(), sum(id) FROM t_regexp_bitstream WHERE match(s, '(?:a|b)*c');
+SELECT '(?:a|b)*c', count(), sum(id) FROM t_regexp_bitstream WHERE match(s, '(?:a|b)*c') SETTINGS enable_parallel_replicas = 0;
 SELECT '(ab)+', count(), sum(id) FROM t_regexp_bitstream WHERE match(s, '(ab)+');
 SELECT '(a|b)*1', count(), sum(id) FROM t_regexp_bitstream WHERE match(s, '(a|b)*1');
 SELECT '[a-z]+b', count(), sum(id) FROM t_regexp_bitstream WHERE match(s, '[a-z]+b');
@@ -213,7 +213,7 @@ SELECT '^a{2,3}', count(), sum(id) FROM t_regexp_bitstream WHERE match(s, '^a{2,
 SELECT '(?:ab){2}', count(), sum(id) FROM t_regexp_bitstream WHERE match(s, '(?:ab){2}');
 SELECT '[0-9]{1,2}/', count(), sum(id) FROM t_regexp_bitstream WHERE match(s, '[0-9]{1,2}/');
 SELECT 'a{0}b', count(), sum(id) FROM t_regexp_bitstream WHERE match(s, 'a{0}b');
-SELECT 'xyz(?:a|b)', count(), sum(id) FROM t_regexp_bitstream WHERE match(s, 'xyz(?:a|b)');
+SELECT 'xyz(?:a|b)', count(), sum(id) FROM t_regexp_bitstream WHERE match(s, 'xyz(?:a|b)') SETTINGS enable_parallel_replicas = 0;
 SELECT '-- invalid UTF-8';
 SELECT 'a.b', count(), sum(id) FROM t_regexp_bitstream_invalid_utf8 WHERE match(s, 'a.b');
 SELECT 'a..b', count(), sum(id) FROM t_regexp_bitstream_invalid_utf8 WHERE match(s, 'a..b');
@@ -267,6 +267,7 @@ SELECT 'none x$', count(), sum(id) FROM t_regexp_bitstream_long WHERE match(none
 SELECT 'short [0-9]', count(), sum(id) FROM t_regexp_bitstream_long WHERE match(short, '[0-9]');
 
 -- The second half searched every row with bit streams, for example those of `(?:a|b)*c`.
+-- The checked queries that read a table run without parallel replicas: the `query_log` row of the initiator has no `ProfileEvents` of the other replicas.
 SYSTEM FLUSH LOGS query_log;
 SELECT ProfileEvents['RegexpBitstreamRows']
 FROM system.query_log

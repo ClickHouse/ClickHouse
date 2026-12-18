@@ -192,13 +192,13 @@ namespace ErrorCodes
 
 void validateSystemUserQueryLog(ContextPtr context, const IDatabase & system_database)
 {
-    if (!context->getConfigRef().getBool("query_log.enable_user_query_log", true))
+    if (!context->getConfigRefSlow().getBool("query_log.enable_user_query_log", true))
         return;
 
     /// The query log table is always created in the `system` database: `SystemLog::createSystemLog` coerces any
     /// other configured `query_log.database` back to `system`. So the collision with `system.user_query_log`
     /// happens for `query_log.table = user_query_log` regardless of the configured `query_log.database`.
-    if (context->getConfigRef().getString("query_log.table", "query_log") == "user_query_log")
+    if (context->getConfigRefSlow().getString("query_log.table", "query_log") == "user_query_log")
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "The `query_log.table` server setting cannot be set to `user_query_log`: "
             "the query log table is always created in the `system` database, where `system.user_query_log` "
@@ -1195,9 +1195,9 @@ SELECT * FROM system.build_options LIMIT 5
 
 ```text
 ┌─name─────────────┬─value─┐
+│ USE_AWS_S3       │ 1     │
 │ USE_BROTLI       │ 1     │
 │ USE_BZIP2        │ 1     │
-│ USE_CAPNP        │ 1     │
 │ USE_CASSANDRA    │ 1     │
 │ USE_DATASKETCHES │ 1     │
 └──────────────────┴───────┘
@@ -2855,7 +2855,7 @@ This table contains histogram metrics that can be calculated instantly and expor
 | `keeper_dispatcher_responses_queue_time_milliseconds_bucket` | Time a response spends in the Keeper dispatcher responses queue, in milliseconds. |
 | `keeper_send_response_time_milliseconds_bucket` | Time to send a response to the client in the Keeper TCP handler (includes queueing and writing to socket), in milliseconds. |
 | `keeper_read_wait_for_write_time_milliseconds_bucket` | Time a read request waits for the write request it depends on to complete, in milliseconds. |
-| `keeper_read_process_time_milliseconds_bucket` | Time to process a read request in Keeper, in milliseconds. |
+| `keeper_read_process_time_milliseconds_bucket` | Time to process a read request in Keeper, from the start of its batch to the end of the batch processing, in milliseconds. One sample per client request: a `MultiRead` counts once. |
 | `keeper_batch_size_elements_bucket` | Batch size sent to Raft, in elements. |
 | `keeper_batch_size_bytes_bucket` | Batch size sent to Raft, in bytes. |
 | `filesystem_cache_evicted_segment_hits_bucket` | Distribution of cache-hit counts on file segments at the moment of their eviction, labelled by cache name. |
@@ -3370,6 +3370,8 @@ Contains information about parameters [graphite_rollup](/reference/settings/serv
     attach<StorageSystemMacros>(context, system_database, "macros", R"DOCS_MD(
 .description
 Contains a list of all macros defined in server configuration.
+
+Every user can read this table, but a user without the `SELECT` grant on it sees only the macros of the server setting [`public_macros`](/reference/settings/server-settings/settings/other#public_macros).
 )DOCS_MD");
     attach<StorageSystemReplicatedFetches>(context, system_database, "replicated_fetches", R"DOCS_MD(
 .description
@@ -4109,12 +4111,12 @@ SELECT code_point, code_point_value, notation FROM system.unicode WHERE code_poi
         attachSystemTablesGatedOnKeeperServer(context, system_database);
 #endif
 
-    if (context->getConfigRef().getInt("allow_experimental_transactions", 0))
+    if (context->getConfigRefSlow().getInt("allow_experimental_transactions", 0))
         attachSystemTablesGatedOnTransactions(context, system_database);
 
     validateSystemUserQueryLog(context, system_database);
 
-    if (context->getConfigRef().getBool("query_log.enable_user_query_log", true))
+    if (context->getConfigRefSlow().getBool("query_log.enable_user_query_log", true))
     {
         attach<StorageSystemUserQueryLog>(context, system_database, "user_query_log",
             R"DOCS_MD(

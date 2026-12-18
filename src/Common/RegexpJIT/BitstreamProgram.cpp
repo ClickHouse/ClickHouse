@@ -31,11 +31,11 @@ constexpr size_t MAX_STEP_ALTERNATIVES = 4;
 constexpr size_t MAX_PIECES = 4 * MAX_OPS;
 
 #if defined(__aarch64__)
-/// NEON compares 16 bytes at a time and has no `movemask`: a class at a shift is moved, not compared again.
-constexpr bool MOVE_SHIFTED_CLASSES = true;
+/// NEON has no `movemask`, so moving a class at a shift from shift 0 can cost less than comparing the bytes again: see `estimateNeonCost`.
+constexpr bool CHOOSE_MOVED_CLASSES = true;
 #else
 /// x86 compares the bytes at a shift right from memory.
-constexpr bool MOVE_SHIFTED_CLASSES = false;
+constexpr bool CHOOSE_MOVED_CLASSES = false;
 #endif
 
 constexpr uint32_t MAX_CODE_POINT = 0x10FFFF;
@@ -277,8 +277,9 @@ bool matchesEmpty(re2::Regexp * re)
 class Builder
 {
 public:
-    explicit Builder(BitstreamProgram & program_)
+    Builder(BitstreamProgram & program_, bool move_shifted_classes_)
         : program(program_)
+        , move_shifted_classes(move_shifted_classes_)
     {
         cse_scopes.emplace_back();
         zero = cls(CharSet{});
@@ -300,7 +301,7 @@ public:
     {
         if (shift && (set.count() == 0 || set.count() == 256))
             return cls(set);
-        if (shift && MOVE_SHIFTED_CLASSES)
+        if (shift && move_shifted_classes)
             return advance(cls(set), /* carry_init */ false, shift);
         auto [it, inserted] = class_ids.try_emplace({set.bitmap, shift}, 0);
         if (inserted)
@@ -417,6 +418,7 @@ private:
     using Key = std::tuple<StreamOpKind, StreamId, StreamId, bool, uint8_t>;
 
     BitstreamProgram & program;
+    const bool move_shifted_classes;
     MapWithMemoryTracking<std::pair<std::array<uint64_t, 4>, uint8_t>, StreamId> class_ids;
     VectorWithMemoryTracking<MapWithMemoryTracking<Key, StreamId>> cse_scopes;
     MapWithMemoryTracking<Key, StreamId> non_ascii_cse;
@@ -541,6 +543,9 @@ public:
                     expand = false;
                     count = countAlternatives(re, 0, expand, depth + 1);
                 }
+                /// `appendAlternatives` recurses as `countAlternatives`, which checks the depth.
+                if (failed)
+                    return m;
                 VectorWithMemoryTracking<Piece> pieces;
                 pieces.reserve(count.pieces);
                 VectorWithMemoryTracking<Alternative> alternatives;
@@ -693,6 +698,9 @@ private:
         for (int i = 0; i < re->nsub(); ++i)
         {
             const size_t size = prefix_size + appendPieces(re->sub()[i], nullptr, depth + 1);
+            /// Past the depth limit `appendPieces` counts nothing, not even the trailing alternation that `size - 1` takes off.
+            if (failed)
+                return count;
             count.pieces += size;
             re2::Regexp * alternation = expand ? trailingAlternation(re->sub()[i]) : nullptr;
             if (!alternation)
@@ -1183,6 +1191,93 @@ struct RegexpDeleter
     void operator()(re2::Regexp * re) const { re->Decref(); }
 };
 
+/// Roughly the NEON instructions of a block: 4 for a comparison of its bytes or a bitwise op of such vectors, about 20 for the mask
+/// of a vector that another op takes, 3 for an `Advance` and 1 for a bitwise op of masks.
+size_t estimateNeonCost(const BitstreamProgram & program)
+{
+    const auto & ops = program.ops;
+    auto is_constant = [&](size_t id)
+    {
+        const size_t count = ops[id].set.count();
+        return ops[id].kind == StreamOpKind::Class && (count == 0 || count == 256);
+    };
+    VectorWithMemoryTracking<uint8_t> is_vector(ops.size());
+    VectorWithMemoryTracking<uint8_t> needs_mask(ops.size());
+    auto vector_or_constant = [&](size_t id) { return is_vector[id] || is_constant(id); };
+    size_t cost = 0;
+    for (size_t id = 0; id < ops.size(); ++id)
+    {
+        const StreamOp & op = ops[id];
+        switch (op.kind)
+        {
+            case StreamOpKind::Class:
+                if (!is_constant(id))
+                {
+                    is_vector[id] = true;
+                    cost += 4;
+                }
+                break;
+            case StreamOpKind::And:
+            case StreamOpKind::Or:
+            case StreamOpKind::AndNot:
+                if ((is_vector[op.a] || is_vector[op.b]) && vector_or_constant(op.a) && vector_or_constant(op.b))
+                {
+                    is_vector[id] = true;
+                    cost += 4;
+                }
+                else
+                {
+                    needs_mask[op.a] = true;
+                    needs_mask[op.b] = true;
+                    cost += 1;
+                }
+                break;
+            case StreamOpKind::MatchStar:
+                needs_mask[op.a] = true;
+                needs_mask[op.b] = true;
+                break;
+            case StreamOpKind::Advance:
+                needs_mask[op.a] = true;
+                cost += 3;
+                break;
+            case StreamOpKind::InRow:
+                needs_mask[op.a] = true;
+                break;
+            default:
+                break;
+        }
+    }
+    for (const auto & loop : program.loops)
+    {
+        for (StreamId id : loop.inits)
+            needs_mask[id] = true;
+        for (StreamId id : loop.nexts)
+            needs_mask[id] = true;
+    }
+    needs_mask[program.result] = true;
+    for (size_t id = 0; id < ops.size(); ++id)
+        if (is_vector[id] && needs_mask[id])
+            cost += 20;
+    return cost;
+}
+
+std::optional<BitstreamProgram> compileProgram(re2::Regexp * re, bool move_shifted_classes)
+{
+    BitstreamProgram program;
+    Builder builder(program, move_shifted_classes);
+    Compiler compiler(builder);
+
+    /// Matches start anywhere in a row, as after the byte loop of RE2, and empty ones also after its last byte.
+    Markers result = compiler.compile(re, {builder.ones, builder.last, /* starts_anywhere */ true}, 0);
+    if (compiler.failed || builder.overflow())
+        return std::nullopt;
+
+    program.result = builder.bor(result.in, result.end);
+    program.matches_empty = matchesEmpty(re);
+    program.anchored_start = isAnchoredStart(re);
+    return program;
+}
+
 }
 
 std::optional<BitstreamProgram> tryCompileToBitstreamProgram(std::string_view pattern, bool case_insensitive, bool dot_all)
@@ -1208,18 +1303,14 @@ std::optional<BitstreamProgram> tryCompileToBitstreamProgram(std::string_view pa
     if (simplified->op() == re2::kRegexpLiteral || simplified->op() == re2::kRegexpLiteralString)
         return std::nullopt;
 
-    BitstreamProgram program;
-    Builder builder(program);
-    Compiler compiler(builder);
-
-    /// Matches start anywhere in a row, as after the byte loop of RE2, and empty ones also after its last byte.
-    Markers result = compiler.compile(simplified.get(), {builder.ones, builder.last, /* starts_anywhere */ true}, 0);
-    if (compiler.failed || builder.overflow())
-        return std::nullopt;
-
-    program.result = builder.bor(result.in, result.end);
-    program.matches_empty = matchesEmpty(simplified.get());
-    program.anchored_start = isAnchoredStart(simplified.get());
+    auto program = compileProgram(simplified.get(), /* move_shifted_classes */ false);
+    if (CHOOSE_MOVED_CLASSES && program
+        && std::ranges::any_of(program->ops, [](const StreamOp & op) { return op.kind == StreamOpKind::Class && op.shift; }))
+    {
+        auto moved = compileProgram(simplified.get(), /* move_shifted_classes */ true);
+        if (moved && estimateNeonCost(*moved) < estimateNeonCost(*program))
+            return moved;
+    }
     return program;
 }
 

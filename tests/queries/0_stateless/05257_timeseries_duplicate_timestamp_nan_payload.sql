@@ -51,9 +51,11 @@ INSERT INTO ts_f32_quiet_first (metric_name, tags, samples) SELECT 'm', map(),
     [(toDateTime64(95, 3), reinterpretAsFloat32(materialize(toUInt32(0x7fc00001)))), (toDateTime64(95, 3), reinterpretAsFloat32(materialize(toUInt32(0x7f800001))))];
 INSERT INTO ts_f32_separate (metric_name, tags, samples) SELECT 'm', map(), [(toDateTime64(95, 3), reinterpretAsFloat32(materialize(toUInt32(0x7f800001))))];
 INSERT INTO ts_f32_separate (metric_name, tags, samples) SELECT 'm', map(), [(toDateTime64(95, 3), reinterpretAsFloat32(materialize(toUInt32(0x7fc00001))))];
-SELECT hex(reinterpretAsUInt32(s.2)) FROM (SELECT arrayJoin(samples) AS s FROM timeSeriesSamples(ts_f32_signaling_first));
-SELECT hex(reinterpretAsUInt32(s.2)) FROM (SELECT arrayJoin(samples) AS s FROM timeSeriesSamples(ts_f32_quiet_first));
-SELECT hex(reinterpretAsUInt32(s.2)) FROM (SELECT arrayJoin(samples) AS s FROM timeSeriesSamples(ts_f32_separate) FINAL);
+-- Parallel replicas are disabled for these queries: the initiator sends the argument of `timeSeriesSamples` to the
+-- replicas unqualified, so they look the table up in the `default` database, see https://github.com/ClickHouse/ClickHouse/issues/118130.
+SELECT hex(reinterpretAsUInt32(s.2)) FROM (SELECT arrayJoin(samples) AS s FROM timeSeriesSamples(ts_f32_signaling_first)) SETTINGS enable_parallel_replicas = 0;
+SELECT hex(reinterpretAsUInt32(s.2)) FROM (SELECT arrayJoin(samples) AS s FROM timeSeriesSamples(ts_f32_quiet_first)) SETTINGS enable_parallel_replicas = 0;
+SELECT hex(reinterpretAsUInt32(s.2)) FROM (SELECT arrayJoin(samples) AS s FROM timeSeriesSamples(ts_f32_separate) FINAL) SETTINGS enable_parallel_replicas = 0;
 DROP TABLE ts_f32_signaling_first;
 DROP TABLE ts_f32_quiet_first;
 DROP TABLE ts_f32_separate;

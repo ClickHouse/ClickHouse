@@ -45,6 +45,9 @@ public:
         /// True if there is another action which will use this column.
         /// Otherwise column will be removed.
         bool needed_later = false;
+        /// True if no other argument of the action has the same position, so the column can be moved to the arguments
+        /// of the function and back.
+        bool unique_in_action = false;
     };
 
     using Arguments = std::vector<Argument>;
@@ -90,6 +93,8 @@ private:
     NamesAndTypesList required_columns;
     NameToInputMap input_positions;
     ColumnNumbers result_positions;
+    /// Whether `result_positions[i]` is the last occurrence of its position in `result_positions`.
+    VectorWithMemoryTracking<bool> result_position_is_last_use;
     Block sample_block;
 
     bool project_inputs = false;

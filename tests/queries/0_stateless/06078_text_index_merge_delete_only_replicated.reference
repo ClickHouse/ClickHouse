@@ -1,0 +1,14 @@
+first replica	10000	1	10000
+second replica	10000	1	10000
+6666
+6666
+1
+0
+text indexes merged, rebuilt; projections merged, rebuilt
+1	0	1	0
+first replica	10000	1	10000
+second replica	10000	1	10000
+replicas have equal text indexes and projections
+1	1
+1
+1
