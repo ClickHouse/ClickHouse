@@ -1,7 +1,8 @@
--- Tags: no-parallel
+-- Tags: no-parallel, no-random-detach
 -- Tag no-parallel: the columns cache is server-wide. `SYSTEM CLEAR COLUMNS CACHE` below (the same
 -- command as `SYSTEM DROP COLUMNS CACHE`) resets its admission probability, and a test running at
 -- the same time would clear the entries of this one.
+-- Tag no-random-detach: reattaching the table drops its columns cache entries, which the test counts.
 -- The columns cache while a reader of a compact part works through the granules of a block.
 -- Expected behaviour: `use_columns_cache`, `enable_reads_from_columns_cache` and
 -- `enable_writes_to_columns_cache` in `src/Core/Settings.cpp` - "The cache is keyed by table UUID,
