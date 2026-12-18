@@ -11,6 +11,8 @@ import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
 
 import { ClickStackIntegrates } from '/snippets/components/ClickStackIntegrates/ClickStackIntegrates.jsx'
 
+import ManagedTelemetryCredentials from '/snippets/clickstack/_managed_telemetry_credentials.mdx';
+
 <ClickStackIntegrates signals={['metrics']} />
 
 The Argo Workflows controller exports its metrics over OTLP when you set the standard OpenTelemetry environment variables on it: workflow counts and phases, queue depth and latency, and the controller's Kubernetes API calls. You set the variables on the controller you already run; there's no collector to install. Argo Workflows 4.1 and later can also export traces of each workflow, a beta feature covered in [Traces](#traces).
@@ -29,7 +31,7 @@ The Argo Workflows controller exports its metrics over OTLP when you set the sta
 
 <BetaBadge label="Beta offering" />
 
-Open ClickHouse Observability and go to **Team Settings → Data → Managed Telemetry**. Copy your OTLP HTTP endpoint and API key.
+<ManagedTelemetryCredentials />
 
 </Tab>
 <Tab title="Self-managed" id="self-managed">
