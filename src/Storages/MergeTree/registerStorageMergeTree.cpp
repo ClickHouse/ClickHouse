@@ -2348,7 +2348,7 @@ An existing table keeps moving its partitions when the setting is disabled.
 The rule acts like a scheduled [ALTER TABLE ... MOVE PARTITION ... TO TABLE](/reference/statements/alter/partition#move-partition-to-table):
 
 - It moves whole partitions. A partition is moved when all rows of all its parts have expired for the rule.
-- The destination must meet the requirements of `MOVE PARTITION ... TO TABLE`. It has the same structure and a compatible storage policy, and its partition key is the same or coarser. Each partition of the table must go into one partition of the destination. The rule moves the partitions in order, so a partition whose move fails holds back the next ones. A `MergeTree` table moves to a `MergeTree` table, a `ReplicatedMergeTree` table to a `ReplicatedMergeTree` table.
+- The destination must meet the requirements of `MOVE PARTITION ... TO TABLE`. It has the same structure and a compatible storage policy, and its partition key is the same or coarser. Each partition of the table must go into one partition of the destination. The rule moves the partitions in order, so a partition whose move fails before the destination got the rows holds back the next ones. A `MergeTree` table moves to a `MergeTree` table, a `ReplicatedMergeTree` table to a `ReplicatedMergeTree` table.
 - The background moves run the rule, so `SYSTEM STOP MOVES` pauses it.
 - A move that fails before the destination got the rows, for example because the destination does not exist, leaves the rows in the source. The move is retried later.
 - The move is not atomic for a query that reads both tables. While a partition is moved, such a query can see its rows twice or not at all.
@@ -2357,7 +2357,7 @@ Other things to know:
 
 - A table can have one `TO TABLE` rule. Chain tables with a rule of the destination. Do not create cycles.
 - An unqualified table name is bound to the current database when the rule is defined.
-- Defining the rule needs the grants of `MOVE PARTITION ... TO TABLE`: `ALTER MOVE PARTITION` on the table and `INSERT` on the destination.
+- Defining the rule, also by `RESTORE`, needs the grants of `MOVE PARTITION ... TO TABLE`: `ALTER MOVE PARTITION` on the table and `INSERT` on the destination. It is refused for a table that a `SELECT` row policy applies to.
 - The rule does not wait for the other TTL rules of the table. A part whose expired rows are not deleted or aggregated yet is moved as it is. Give such rules time before the `TO TABLE` rule, or define them on the destination.
 - The moved parts keep the TTL information computed in the source. The TTL rules of the destination apply to them after a merge in the destination, or after `ALTER TABLE ... MATERIALIZE TTL`.
 - Rows inserted later into a moved partition are moved when they expire.

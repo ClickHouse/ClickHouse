@@ -645,16 +645,19 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
             /// nothing, so settings that send the data elsewhere are authorized here, as for `CREATE`.
             /// An external engine replaced by `Null` sends nothing.
             if (restore_settings.create_table != RestoreTableCreationMode::kMustExist && !engine_replaced_to_null)
-            {
                 required_access.append_range(StorageFactory::instance().getExportAccess(create));
-                if (create.storage && create.storage->ttl_table)
-                    required_access.append_range(getTTLToTableAccess(*create.storage->ttl_table, create.getDatabase(), create.getTable()));
-            }
 
             /// Engines with creation grants are never replaced by `Null`.
             if (restore_settings.create_table != RestoreTableCreationMode::kMustExist)
             {
                 required_access.append_range(StorageFactory::instance().getCreateAccess(create));
+                /// `MergeTree` engines are never replaced by `Null`, so the rule is authorized whatever the setting.
+                if (create.storage && create.storage->ttl_table)
+                {
+                    required_access.append_range(getTTLToTableAccess(*create.storage->ttl_table, create.getDatabase(), create.getTable()));
+                    if (hasTTLToTable(*create.storage->ttl_table))
+                        checkNoRowPolicyForTTLToTable(create.getDatabase(), create.getTable(), context);
+                }
                 /// The hosts of `ON CLUSTER` run without the user unless the entry carries it, as `executeDDLQueryOnCluster` decides.
                 const bool hosts_run_without_user = mode == Mode::CHECK_ACCESS_ONLY
                     && !(context->getServerSettings()[ServerSetting::distributed_ddl_use_initial_user_and_roles]

@@ -98,7 +98,19 @@ $CLICKHOUSE_CLIENT -q "CREATE ROW POLICY $policy ON ${CLICKHOUSE_DATABASE}.src3 
 $USER_CLIENT -q "ALTER TABLE src3 MODIFY TTL d + INTERVAL 2 DAY TO TABLE dst3" 2>&1 | grep -o -m1 'ACCESS_DENIED'
 $CLICKHOUSE_CLIENT -q "CREATE ROW POLICY ${policy}_create ON ${CLICKHOUSE_DATABASE}.src4 FOR SELECT USING x > 0 TO $user"
 $USER_CLIENT -q "CREATE TABLE src4 (d Date, x UInt64) ENGINE = MergeTree PARTITION BY d ORDER BY x TTL d + INTERVAL 1 DAY TO TABLE dst3" 2>&1 | grep -o -m1 'ACCESS_DENIED'
-$CLICKHOUSE_CLIENT -q "DROP ROW POLICY $policy ON ${CLICKHOUSE_DATABASE}.src3; DROP ROW POLICY ${policy}_create ON ${CLICKHOUSE_DATABASE}.src4; DROP USER $user"
+backup="Disk('backups', '${CLICKHOUSE_TEST_UNIQUE_NAME}_ttl')"
+$CLIENT -q "
+    CREATE TABLE src_bk1 (d Date, x UInt64) ENGINE = MergeTree PARTITION BY d ORDER BY x TTL d + INTERVAL 1 DAY TO TABLE dst;
+    CREATE TABLE src_bk3 (d Date, x UInt64) ENGINE = MergeTree PARTITION BY d ORDER BY x TTL d + INTERVAL 1 DAY TO TABLE dst3;
+    BACKUP TABLE ${CLICKHOUSE_DATABASE}.src_bk1, TABLE ${CLICKHOUSE_DATABASE}.src_bk3 TO $backup SETTINGS structure_only = 1 FORMAT Null;
+"
+$CLICKHOUSE_CLIENT -q "GRANT READ ON DISK TO $user"
+$USER_CLIENT -q "RESTORE TABLE ${CLICKHOUSE_DATABASE}.src_bk1 AS ${CLICKHOUSE_DATABASE}.src_rs1 FROM $backup SETTINGS restore_replace_external_engines_to_null = 1 FORMAT Null" 2>&1 | grep -o -m1 'ACCESS_DENIED'
+$USER_CLIENT -q "RESTORE TABLE ${CLICKHOUSE_DATABASE}.src_bk3 AS ${CLICKHOUSE_DATABASE}.src_rs2 FROM $backup SETTINGS restore_replace_external_engines_to_null = 1 FORMAT Null"
+$CLICKHOUSE_CLIENT -q "SELECT 'restored with the grants', count() FROM system.tables WHERE database = currentDatabase() AND name = 'src_rs2'"
+$CLICKHOUSE_CLIENT -q "CREATE ROW POLICY ${policy}_restore ON ${CLICKHOUSE_DATABASE}.src_rs3 FOR SELECT USING x > 0 TO $user"
+$USER_CLIENT -q "RESTORE TABLE ${CLICKHOUSE_DATABASE}.src_bk3 AS ${CLICKHOUSE_DATABASE}.src_rs3 FROM $backup FORMAT Null" 2>&1 | grep -o -m1 'ACCESS_DENIED'
+$CLICKHOUSE_CLIENT -q "DROP ROW POLICY $policy ON ${CLICKHOUSE_DATABASE}.src3; DROP ROW POLICY ${policy}_create ON ${CLICKHOUSE_DATABASE}.src4; DROP ROW POLICY ${policy}_restore ON ${CLICKHOUSE_DATABASE}.src_rs3; DROP USER $user"
 
 echo "RENAME of the source keeps the destination"
 $CLICKHOUSE_CLIENT -q "RENAME TABLE src TO src_renamed"

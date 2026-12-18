@@ -28,5 +28,8 @@ ACCESS_DENIED
 ACCESS_DENIED
 ACCESS_DENIED
 ACCESS_DENIED
+ACCESS_DENIED
+restored with the grants	1
+ACCESS_DENIED
 RENAME of the source keeps the destination
 TO TABLE db.dst
