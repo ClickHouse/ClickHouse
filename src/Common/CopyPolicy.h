@@ -6,7 +6,7 @@
 namespace DB
 {
 
-/// Members that let their owner keep the default copy constructor, so that a member added later is copied unless it is
+/// Members that let their owner keep the default copy operations, so that a member added later is copied unless it is
 /// declared with one of these.
 
 /// A member that a copy of its owner does not inherit: the copy is value-initialized (a mutex, a per-query cache).
@@ -44,7 +44,8 @@ private:
     Function function;
 };
 
-/// A smart pointer that a copy of its owner gets with a copy of the pointed object, not a shared one.
+/// A smart pointer that a copy of its owner gets with a copy of the pointed object, not a shared one. The owner keeps
+/// both of its defaulted copy operations, since this copies and assigns the pointed object rather than the pointer.
 template <typename Pointer>
 struct DeepCopyPtr : Pointer
 {
@@ -58,7 +59,7 @@ struct DeepCopyPtr : Pointer
     {
     }
     DeepCopyPtr(DeepCopyPtr &&) noexcept = default;
-    DeepCopyPtr & operator=(const DeepCopyPtr &) = delete;
+    DeepCopyPtr & operator=(const DeepCopyPtr & other) { return *this = DeepCopyPtr(other); }
     DeepCopyPtr & operator=(DeepCopyPtr &&) noexcept = default;
 };
 

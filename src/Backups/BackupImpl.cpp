@@ -1097,11 +1097,8 @@ void BackupImpl::readBackupMetadata()
 
                 file_names.emplace(info.file_name, size_and_checksum);
                 file_object_keys.emplace(info.file_name, info.objectKey());
-                /// Taken out before the move rather than read through `info` inside the call: the order in which
-                /// `try_emplace` builds the key and the mapped value from its arguments is not specified, and the
-                /// key lives in `info`, so a value built first would leave the key reading moved-from storage.
-                String object_key = info.objectKey();
-                lightweight_snapshot_file_infos.try_emplace(std::move(object_key), std::move(info));
+                /// The key is copied from `info.objectKey()` before `info` is moved into the value.
+                lightweight_snapshot_file_infos.try_emplace(info.objectKey(), std::move(info));
             }
         }
         else

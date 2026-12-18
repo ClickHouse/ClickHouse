@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Core/Types.h>
+#include <Common/CopyPolicy.h>
 #include <Common/ThreadPool_fwd.h>
 #include <Common/Logger.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -105,14 +106,6 @@ struct BackupFileInfo
     /// true, and `IBackupCoordination::startWritingFile` lets only one of them write it.
     [[nodiscard]] bool hasDataToWrite() const { return !data_file_name.empty() && !isReference() && !hasObjectKey(); }
 
-    BackupFileInfo() = default;
-    ~BackupFileInfo() = default;
-    BackupFileInfo(BackupFileInfo &&) noexcept = default;
-    BackupFileInfo & operator=(BackupFileInfo &&) noexcept = default;
-    /// Deep-copying, so that a copy keeps the value semantics the fields had while they were stored inline.
-    BackupFileInfo(const BackupFileInfo & other);
-    BackupFileInfo & operator=(const BackupFileInfo & other);
-
     struct LessByFileName
     {
         bool operator()(const BackupFileInfo & lhs, const BackupFileInfo & rhs) const { return (lhs.file_name < rhs.file_name); }
@@ -138,8 +131,11 @@ struct BackupFileInfo
     [[nodiscard]] String describe() const;
 
 private:
-    std::unique_ptr<ReferenceExtras> reference_extras;
-    std::unique_ptr<SnapshotExtras> snapshot_extras;
+    /// `DeepCopyPtr` rather than `unique_ptr`, so that the copy operations stay defaulted and keep the value semantics
+    /// the fields had while they were stored inline: a copy gets its own groups. Writing them out by hand instead would
+    /// silently drop a field added here later, since nothing would fail to compile.
+    DeepCopyPtr<std::unique_ptr<ReferenceExtras>> reference_extras;
+    DeepCopyPtr<std::unique_ptr<SnapshotExtras>> snapshot_extras;
 };
 
 using BackupFileInfos = std::vector<BackupFileInfo>;
