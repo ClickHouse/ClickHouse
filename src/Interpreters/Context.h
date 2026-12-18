@@ -2176,6 +2176,9 @@ public:
 
     using StoragePolicyCreator = std::function<StoragePolicyPtr(const StoragePoliciesMap & storage_policies_map)>;
     StoragePolicyPtr getOrCreateStoragePolicy(const String & name, StoragePolicyCreator creator) const;
+    /// Installs the policy, replacing any policy already cached under its name. The name must be temporary
+    /// (`StoragePolicySelector::TMP_STORAGE_POLICY_PREFIX`), otherwise this throws.
+    void addOrReplaceTemporaryStoragePolicy(StoragePolicyPtr storage_policy) const;
 
     /// Get the server uptime in seconds.
     double getUptimeSeconds() const;
