@@ -1,4 +1,5 @@
--- Tags: no-parallel-replicas
+-- Tags: no-fasttest, no-parallel-replicas
+-- Tag no-fasttest: PromQL needs ANTLR4, which is disabled in the fast-test build.
 -- Tag no-parallel-replicas: each replica returns the rows of `timeSeriesSamples` again, see https://github.com/ClickHouse/ClickHouse/issues/118130.
 
 -- The inner tables are written without `optimize_on_insert` unless it is set explicitly: the rows of a series sent twice
