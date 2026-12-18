@@ -27,36 +27,15 @@ We recommend using the latest java client directly if performance/direct access 
 
 ### Setup {#setup}
 
-<Tabs>
-    <Tab title="Maven">
-
-        ```xml
-        {/* https://mvnrepository.com/artifact/com.clickhouse/clickhouse-jdbc */}
-        <dependency>
-            <groupId>com.clickhouse</groupId>
-            <artifactId>clickhouse-jdbc</artifactId>
-            <version>0.9.8</version>
-            <classifier>all</classifier>
-        </dependency>
-        ```
-
-    </Tab>
-    <Tab title="Gradle (Kotlin)">
-
-        ```kotlin
-        // https://mvnrepository.com/artifact/com.clickhouse/clickhouse-jdbc
-        implementation("com.clickhouse:clickhouse-jdbc:0.9.8:all")
-        ```
-    </Tab>
-    <Tab title="Gradle">
-
-        ```groovy
-        // https://mvnrepository.com/artifact/com.clickhouse/clickhouse-jdbc
-        implementation 'com.clickhouse:clickhouse-jdbc:0.9.8:all'
-        ```
-
-    </Tab>
-</Tabs>
+```xml
+{/* https://mvnrepository.com/artifact/com.clickhouse/clickhouse-jdbc */}
+<dependency>
+    <groupId>com.clickhouse</groupId>
+    <artifactId>clickhouse-jdbc</artifactId>
+    <version>0.10.0</version>
+    <classifier>all</classifier>
+</dependency>
+```
 
 If you are using JDBC driver within an application that requires jar to be added to the classpath, you need to add download the jar from:
 - [Maven Central](https://mvnrepository.com/artifact/com.clickhouse/clickhouse-jdbc) and add it to the classpath
@@ -93,20 +72,26 @@ There are a few things to note about the URL syntax:
 ### Connection Properties
 Main configuration parameters are defined in the [java client](/integrations/language-clients/java/client#client-configuration). They should be passed
 as is to the driver. Driver has some own properties that aren't part of the client configuration they're listed below.
+`Driver#getPropertyInfo` returns all client and driver properties with their default values and descriptions.
+For a property with a fixed set of values, for example `ssl_mode`, `compression.method` and `jdbc_sql_parser`, `DriverPropertyInfo#choices` holds these values.
+The choices of `ssl_mode` also include `none`, the driver alias for `TRUST`. For the other properties, `choices` is `null`.
+All `Driver#getPropertyInfo` results share the same `choices` arrays, so do not change them.
 
 **Driver properties**:
 | Property                         | Default | Description                                                    |
 |----------------------------------|---------|----------------------------------------------------------------|
-| `disable_frameworks_detection`   | `true`  | Disable frameworks detection for User-Agent                    |
+| `disable_frameworks_detection`   | `false` | Disable frameworks detection for User-Agent                    |
 | `jdbc_ignore_unsupported_values` | `false` | Suppresses `SQLFeatureNotSupportedException` where is doesn't affect the driver work |
 | `clickhouse.jdbc.v1`             | `false` | Use older JDBC implementation instead of new JDBC              |
 | `default_query_settings`         | `null`  | Allows passing of default query settings with query operations |
 | `jdbc_resultset_auto_close`      | `true`  | Automatically closes `ResultSet` when `Statement` is closed    |
-| `beta.row_binary_for_simple_insert` | `false` | Use `PreparedStatement` implementation based on `RowBinary` writer. Works only for `INSERT INTO ... VALUES` queries. |
+| `beta.row_binary_for_simple_insert` | `false` | Use `PreparedStatement` implementation based on `RowBinary` writer. Works only for `INSERT INTO ... VALUES` queries. The writer does not convert a `String` to another type: see [PreparedStatement Internals](#preparedstatement-internals). |
 | `jdbc_resultset_auto_close` | `true` | Automatically closes `ResultSet` when `Statement` is closed |
 | `jdbc_use_max_result_rows` | `false` | Enables using server property `max_result_rows` to limit number of rows returned by query. When enabled, overrides user-set overflow mode. See JavaDoc for details. |
 | `jdbc_sql_parser` | `JAVACC` | Configures which SQL parser to use. Choices: `ANTLR4`, `ANTLR4_PARAMS_PARSER`, `JAVACC`. |
 | `remember_last_set_roles` | `true` | Remember last set roles for the connection. |
+| `jdbc_multi_dimensional_array_element_type` | `true` | `Array.getBaseTypeName()` and `Array.getBaseType()` of a multi-dimensional array return the element type, which is the next array level. Set to `false` to return the innermost non-array type, as in earlier versions. See **Array Element Type Metadata** below. |
+| `jdbc_json_parser_factory` | `null` | Fully qualified name of the `JsonParserFactory` class for `JSONEachRow` results (beta). The class must have a public constructor with no arguments. See [JSONEachRow Result Sets](#jsoneachrow). |
 
 <Info>
 **Server Settings**
@@ -140,7 +125,7 @@ what will be equivalent to the following JDBC URL:
 
 ```sql
 jdbc:ch:http://localhost:8123/?user=default&password=password&client_name=my-app-01
-// credentials should be passed in `Properties`. Here it is just for example.
+// credentials shoud be passed in `Properties`. Here it is just for example.
 ```
 Note: no need to url encode JDBC URL or properties, they will be automatically encoded.
 
@@ -149,6 +134,63 @@ Note: no need to url encode JDBC URL or properties, they will be automatically e
 We deliberately avoid adding default settings to connection properties to avoid problems with read-only profiles.
 However some users need to pass format settings (for example to read JSON as String) and we recommend using `readonly=2` profile.
 Read more about read-only profiles [here](/concepts/features/configuration/settings/constraints-on-settings#read-only).
+
+### Waiting for the End of a Query {#wait-end-of-query}
+
+The HTTP parameter `wait_end_of_query` controls when the server starts to send a response.
+The driver does not set it for the statements of the application. Thus, the server default `0` applies, and the server sends the rows of a result set while the query runs.
+With `wait_end_of_query=1`, the server keeps the full response. It sends the response only after the query ends.
+
+To enable it for a connection, set the property `clickhouse_setting_wait_end_of_query` to `1` in the connection properties, or add `clickhouse_setting_wait_end_of_query=1` to the JDBC URL:
+
+```java
+Properties properties = new Properties();
+properties.setProperty("user", "default");
+properties.setProperty("password", getPassword());
+properties.put(ClientConfigProperties.serverSetting("wait_end_of_query"), "1"); // clickhouse_setting_wait_end_of_query
+
+Connection conn = Driver.connect("jdbc:ch:http://localhost:8123/", properties);
+```
+
+To enable it for one statement, use `com.clickhouse.jdbc.StatementImpl#getLocalSettings` (see [Operation Identification](#operation-identification)):
+
+```java
+StatementImpl stmt = (StatementImpl) conn.createStatement();
+stmt.getLocalSettings().waitEndOfQuery(true);
+```
+
+The driver sends the property as the `wait_end_of_query` URL parameter. This parameter is not a setting, and the server reads it before it parses the query. Thus:
+- A `readonly=1` profile accepts the parameter. Do not use the setting name `http_wait_end_of_query` in the property: a `readonly=1` profile rejects it.
+- The `SETTINGS` clause of a query cannot enable it. The server rejects `SETTINGS wait_end_of_query=1` as an unknown setting. `SETTINGS http_wait_end_of_query=1` has no effect on the response.
+
+The server setting [`http_wait_end_of_query`](/reference/settings/session-settings#http_wait_end_of_query) gives the default value of the parameter. To enable it for all HTTP queries of a user, set it in the settings profile of that user.
+
+| Behavior | `wait_end_of_query=0` (default) | `wait_end_of_query=1` |
+|----------|---------------------------------|-----------------------|
+| First row of a result set | Available when the server sends the first data. | Available only after the query ends. |
+| Server resources | The server sends the data while the query runs. | The server keeps the full response. With the default [`http_response_buffer_size`](/reference/settings/session-settings#http_response_buffer_size) `0`, it writes each response to a temporary file on its disk, also a small response. |
+| Update count of `executeUpdate` and `executeBatch` | Not changed by this parameter. For a statement without a result set, the server sends the summary after the statement ends. | Not changed by this parameter. |
+| Statistics of a query with a result set, for example the span attributes `db.response.returned_rows` and `clickhouse.response.read_rows` | Can be incomplete. The server sends the `X-ClickHouse-Summary` header before the first rows. Thus, the header has only the progress up to that point, and `result_rows` can be `0`. | Complete. |
+| Error during a query | If the server already sent rows, `ResultSet.next()` can return rows before it throws the exception. The last of these rows can have wrong values, because the driver reads a part of the error message as row data. | `executeQuery` throws a `SQLException` with the server error code. The application gets no rows. |
+
+Recommendations:
+- Keep the default for queries that return many rows. The application can process the rows while the query runs, and the server does not keep the result.
+- Use `wait_end_of_query=1` for queries with small results when the application needs complete statistics, or when it must get an error before it processes rows.
+- With `wait_end_of_query=1`, the driver gets no data until the query ends. Make the socket timeout longer than the longest query. The property `socket_timeout` sets it (default `0`, no timeout), and `Connection#setNetworkTimeout` changes it.
+
+### Sessions and Timeouts {#sessions}
+
+The property `clickhouse_setting_session_id` (in the connection properties or in the JDBC URL) sets a ClickHouse session for the connection. The server runs only one query at a time in a session.
+
+After a socket timeout (the property `socket_timeout`, or `Connection#setNetworkTimeout`), the server continues the query. A query that sends no data before it ends, for example an aggregation, runs to its end. Until then, each statement with the same session ID fails with a `SQLException` with the error code `373` (`SESSION_IS_LOCKED`), also in a new connection.
+
+To stop a long query of a session, use these methods. By default, they stop the query on the server:
+- `Statement#setQueryTimeout` sets the server setting `max_execution_time`: the server stops the query at the limit, and the session is free. With `async=true`, the driver applies the query timeout only on the client, and the session stays locked as after a socket timeout.
+- `Statement#cancel()` sends `KILL QUERY` for the query of the statement in a request without the session. When the query stops, the session is free. The `KILL QUERY` has no `SYNC`, so `cancel()` can return before the query stops: a statement that starts before that fails with `SESSION_IS_LOCKED`.
+
+Keep the socket timeout longer than the query timeout. To free the session after a socket timeout:
+- If no code called `Connection#setNetworkTimeout` on the connection, call `Statement#cancel()` of the same statement.
+- After a call of `Connection#setNetworkTimeout` with an executor (a connection pool can also call it), the driver closes the connection when a socket timeout occurs. Then send `KILL QUERY ... SYNC` for the query ID (`StatementImpl#getLastQueryId()`) from a connection without the session. When the query already ended, servers 26.11 and later return `NOTHING_TO_KILL` (code `785`).
 
 ### Client Identification {#client-identification}
 
@@ -167,10 +209,14 @@ conn.setClientInfo(com.clickhouse.jdbc.ClientInfoProperties.APPLICATION_NAME.get
 
 Both ways will result in the following `http_user_agent` value in the query log:
 ```
-my-app-01/1.0 jdbc-v2/0.9.7 clickhouse-java-v2/0.9.6 (Linux; jvm:17.0.17) Apache-HttpClient/5.4.4
+my-app-01/1.0 jdbc-v2/0.12.0 clickhouse-java-v2/0.12.0 (lv:java/17.0.17; os:Linux; arch:amd64; hc:ahc_5.6.4)
 ```
 
+To add key/value pairs to the comment group of the header, set the `client_id_metadata` property. For example,
+`client_id_metadata=fv=flink/2.0.0,api=table` gives `(fv:flink/2.0.0; api:table; lv:java/17.0.17; os:Linux; arch:amd64; hc:ahc_5.6.4)`.
+
 **Note:** We recommend using `app_name/version` format for `client_name` property because it helps to identify the application in the query log.
+Use the client name to identify the application. Do not set a custom `User-Agent` HTTP header for this: it replaces the application part of the header, including `jdbc-v2/<version>`.
 
 ### Operation Identification {#operation-identification}
 
@@ -233,7 +279,7 @@ Connection conn = Driver.connect("jdbc:ch:https://your-service.clickhouse.cloud:
 
 #### Initial Configuration
 
-To configure initial JWT authentication in JDBC, pass the `bearer_token` property in connection properties or directly in the JDBC URL:
+To configure initial JWT authentication in JDBC, pass the `bearer_token` property in the connection properties:
 
 ```java showLineNumbers
 import java.sql.Connection;
@@ -249,10 +295,9 @@ public Connection createJwtConnection(String jwtToken) throws SQLException {
 }
 ```
 
-URL equivalent:
-```plaintext
-jdbc:ch:https://your-service.clickhouse.cloud:8443?bearer_token=<your_jwt_token>
-```
+<Warning>
+The driver also reads `bearer_token` from the JDBC URL, but do not put a token in the URL: applications, connection pools, and tools often write URLs to logs and error messages. Use an `https://` URL, so that the token is encrypted on the network.
+</Warning>
 
 #### Updating Token at Runtime
 
@@ -317,9 +362,10 @@ There are few ways to change the mapping:
     - `rs.getObject(1, Float64.class)` will return `Float64` value of `Int8` column.
     - `rs.getLong(1)` will return `Long` value of `Int8` column.
     - `rs.getByte(1)` can return `Byte` value of `Int16` column if it fits into `Byte`.
-- conversion from wider to narrower type isn't recommended because of data corruption risk.
+- conversion from wider to narrower type isn't recommend because of data coruption risk.
 - `Bool` type acts as number, too.
-- All number types can be read as `java.lang.String`.
+- All number types can be read as `java.lang.String`. For the text form of `Float64` values, see [Decimal and Float64 Values in Queries](#decimal-and-float64-values-in-queries).
+- A `BigDecimal` that is set with `PreparedStatement#setBigDecimal` can lose precision in a query condition. See [Decimal and Float64 Values in Queries](#decimal-and-float64-values-in-queries).
 - Storing java `Float.MAX_VALUE` as `Float` has issue (https://github.com/ClickHouse/clickhouse-java/issues/809). Saving same value as `Double` solves the issue.
 
 **String Types**
@@ -330,7 +376,7 @@ There are few ways to change the mapping:
 | FixedString                 | VARCHAR     | java.lang.String            |
 
 - `String` can be read only as `java.lang.String` or `byte[]`.
-- `FixedString` is read as is and will be padded with zeros to the length of the column. (For example `FixedString(10)` for `'John'` will be read as `'John\0\0\0\0\0\0\0\0\0'`.)
+- `FixedString(N)` values are padded with zero bytes (`\0`) to `N` bytes. `getString(...)`, and `getObject(...)` when it returns a `String`, cut the value after its last valid UTF-8 character: they remove the trailing `\0` characters and an incomplete multi-byte character at the end (decoded as `U+FFFD`). For example `FixedString(10)` for `'John'` is read as `'John'`. `getBytes(...)`, `getBinaryStream(...)` and `getObject(..., byte[].class)` return all `N` bytes.
 
 **Enum Types**
 
@@ -340,8 +386,8 @@ There are few ways to change the mapping:
 | Enum16                      | VARCHAR     | java.lang.String            |
 
 - `Enum8` and `Enum16` are mapped to `java.lang.String` by default.
-- Enum values can be read as numeric values using designated getter method or `getObject(columnIndex, Integer.class)` method.
-- `Enum16` is mapped to short and Enum8 is mapped to byte internally. Reading `Enum16` as byte should be avoided because of data corruption risk.
+- Enum values can be read as numeric values using designtated getter method or `getObject(columnIndex, Integer.class)` method.
+- `Enum16` is mapped to short and Enum8 is mapped to byte internally. Reading `Enum16` as byte should be avoided because of data coruption risk.
 - Enum values can be set as string or numeric value in `PreparedStatement`.
 
 **Date/Time Types**
@@ -393,13 +439,14 @@ The general mapping rules for arrays are:
 | `Array(<Parameterized Type>(<N>))`         | `<Parameterized Type>(<N>)`                    | `<JDBC type of base type>`  |
 | `Array(Nullable(<Type>))`                  | `Nullable(<Type>)`                             | `<JDBC type of inner Type>` |
 | `Array(LowCardinality(<Type>))`            | `LowCardinality(<Type>)`                       | `<JDBC type of inner Type>` |
-| `Array(Array(...(<Type>)))`                | `<Type>` (innermost element)                   | `<JDBC type of innermost>`  |
+| `Array(Array(...(<Type>)))`                | `Array(...(<Type>))` (next array level)        | `ARRAY`                     |
 | `Array(Tuple(...))`                        | `Tuple(...)` (full definition)                 | `OTHER`                     |
 | `Array(Enum8(...))` / `Array(Enum16(...))` | `Enum8(...)` / `Enum16(...)` (full definition) | `VARCHAR`                   |
 
 Notes on the rules above:
 - Wrapper types (`Nullable`, `LowCardinality`) are preserved in `getBaseTypeName()` but `getBaseType()` resolves to the inner type's JDBC code.
-- Nested arrays are flattened in the metadata: `getBaseTypeName()` returns the innermost non-array element type, not the immediate child.
+- Nested arrays are not flattened in the metadata: `getBaseTypeName()` returns the immediate child type, which is the next array level, and `getBaseType()` returns `ARRAY`. The `VALUE` column of `getResultSet()` has the same type; call `getArray()` on it to read the next level.
+  Set the driver property `jdbc_multi_dimensional_array_element_type=false` to get the earlier behavior: `getBaseTypeName()` and `getBaseType()` return the innermost non-array type (`Int32` and `INTEGER` for `Array(Array(Int32))`) at each array level. The `VALUE` column metadata of `getResultSet()` always reports the next array level and is not affected by this property.
 - Parameterized types (`FixedString(N)`, full `Enum`/`Tuple` definitions) keep their parameters in `getBaseTypeName()`.
 
 **Examples:**
@@ -425,8 +472,8 @@ Notes on the rules above:
 | Array(Nullable(String))                            | Nullable(String)                            | VARCHAR         |
 | Array(LowCardinality(String))                      | LowCardinality(String)                      | VARCHAR         |
 | Array(LowCardinality(Nullable(String)))            | LowCardinality(Nullable(String))            | VARCHAR         |
-| Array(Array(Int32))                                | Int32                                       | INTEGER         |
-| Array(Array(Array(String)))                        | String                                      | VARCHAR         |
+| Array(Array(Int32))                                | Array(Int32)                                | ARRAY           |
+| Array(Array(Array(String)))                        | Array(Array(String))                        | ARRAY           |
 | Array(Tuple(name String, val Int32))               | Tuple(name String, val Int32)               | OTHER           |
 | Array(Enum8('alpha' = 1, 'beta' = 2, 'gamma' = 3)) | Enum8('alpha' = 1, 'beta' = 2, 'gamma' = 3) | VARCHAR         |
 
@@ -444,7 +491,7 @@ The method accepts two arguments:
 - `typeName` - type name of the array elements. For example `Array(Int32)` -> `"Int32"`.
 - `elements` - actual array elements. For example `[[1, 2, 3], [4, 5, 6]]` -> `new Integer[][] {{1, 2, 3}, {4, 5, 6}}`.
 
-Tuple can be presented as `Object[]` or as `java.sql.Struct` (See how to write tuples below).
+Tuple can be presented as `Object[]` or as `java.sql.Struct` (See how to write tuples bellow).
 
 **Example**
 ```java
@@ -636,55 +683,57 @@ try (Connection conn = ...) {
 |-----------------------------|------------------------------|-----------------------------|
 | UUID                        | OTHER                        | java.util.UUID              |
 | IPv4                        | OTHER                        | java.net.Inet4Address       |
-| IPv6                        | OTHER                        | java.net.Inet6Address       |
-| JSON                        | OTHER                        | java.lang.String            |
+| IPv6                        | OTHER                        | java.net.InetAddress        |
+| JSON                        | OTHER                        | java.util.Map               |
 | AggregateFunction           | OTHER                        | (binary representation)     |
 | SimpleAggregateFunction     | (wrapped type)               | (wrapped class)             |
 
 - `UUID` isn't JDBC standard type. However it is part of JDK. By default `java.util.UUID` is returned on `getObject()` method.
 - `UUID` can be read/written as `String` by using `getObject(columnIndex, String.class)` method.
-- `IPv4` and `IPv6` aren't JDBC standard types. However they're part of JDK. By default `java.net.Inet4Address` and `java.net.Inet6Address` are returned on `getObject()` method.
+- `IPv4` and `IPv6` aren't JDBC standard types. However they're part of JDK. By default `java.net.Inet4Address` and `java.net.Inet6Address` are returned on `getObject()` method. An IPv4-mapped `IPv6` value (`::ffff:a.b.c.d`) is returned as a `java.net.Inet4Address`. For this reason `ResultSetMetaData#getColumnClassName` reports `java.net.InetAddress` for `IPv6`.
 - `IPv4` and `IPv6` can be read/written as `String` by using `getObject(columnIndex, String.class)` method.
 
 **JSON Type**
 
-JSON type is mapped to `Map<String, Object>` by default where keys are JSON object keys and values are JSON object values.
+By default, `getObject()` returns a `JSON` value as a `Map<String, Object>`. The map is flat: each key is the path of a value in the JSON object, and a nested object does not become a nested map. An array of objects is a `List` of such flat maps.
 For example:
 ```json
 {
     "key1": "value1",
-    "key2": ["value2", "value3"]
+    "key2": ["value2", "value3"],
     "key3": {
         "key4": "value4",
         "key5": "value5"
     }
 }
 ```
-will be mapped to:
+is returned as:
 
 ```java
 Map<String, Object> map = new HashMap<>();
 map.put("key1", "value1");
 map.put("key2", Arrays.asList("value2", "value3"));
-map.put("key3", new HashMap<String, Object>() {{
-    put("key4", "value4");
-    put("key5", "value5");
-}});
+map.put("key3.key4", "value4");
+map.put("key3.key5", "value5");
 ```
-There is a more convenient option to read JSON as String by passing server setting `jdbc_read_json_as_string=true` to connection properties.
-This makes driver return JSON values as String and can be used to parse using any JSON library.
+
+To read a `JSON` value as a `String`, for example to parse it with a JSON library, set the server setting `output_format_binary_write_json_as_string=1` in the connection properties (property `clickhouse_setting_output_format_binary_write_json_as_string`).
+Then `getString()` and `getObject()` return the JSON text of the value, for example `{"key1":"value1","key2":["value2","value3"],"key3":{"key4":"value4","key5":"value5"}}`.
+Set it in the connection properties or the URL, not only in a settings profile or a `SETTINGS` clause: the driver uses this property to read the column, and without it the result can have no rows or wrong values with no error ([#3585](https://github.com/ClickHouse/clickhouse-java/issues/3585)).
+A user with a `readonly=1` profile cannot change this setting (see **Readonly Profiles** under Connection Properties).
+`ResultSetMetaData#getColumnClassName` reports `java.lang.Object` for a `JSON` column, also with this setting.
 
 ```java
 Properties properties = new Properties();
 properties.setProperty(
                 ClientConfigProperties.serverSetting(ServerSettings.OUTPUT_FORMAT_BINARY_WRITE_JSON_AS_STRING),
                 "1");
-try (Connection conn = DriverManager.getConnection(url, properties)) {
-     try (ResultSet rs = stmt.executeQuery("SELECT * FROM test_json ORDER BY order")) {
-        while (rs.next()) {
-            String json = rs.getString("json");
-            // ...
-        }
+try (Connection conn = DriverManager.getConnection(url, properties);
+     Statement stmt = conn.createStatement();
+     ResultSet rs = stmt.executeQuery("SELECT * FROM test_json ORDER BY order")) {
+    while (rs.next()) {
+        String json = rs.getString("json");
+        // ...
     }
 }
 ```
@@ -696,6 +745,53 @@ properties.put(ClientConfigProperties.serverSetting("output_format_json_quote_64
 properties.put(ClientConfigProperties.serverSetting("output_format_json_quote_64bit_floats"), "0");
 properties.put(ClientConfigProperties.serverSetting("output_format_json_quote_decimals"), "0");
 ```
+
+### PreparedStatement Internals {#preparedstatement-internals}
+
+How a `PreparedStatement` sends its parameter values depends on the statement and on the connection property `beta.row_binary_for_simple_insert`:
+- The driver sends the values in `RowBinary` format, not in the SQL text, only when all these conditions are true:
+  - `beta.row_binary_for_simple_insert` is `true` (the default is `false`).
+  - The statement is an `INSERT INTO ... VALUES` with one `VALUES` list, and each value in the list is a `?`. For example, `INSERT INTO t VALUES (?, ?)` or `INSERT INTO t (c1, c2) VALUES (?, ?)`.
+  - The target is a table that the driver can find in the statement, not a table function (`INSERT INTO FUNCTION ...`).
+- In all other cases, the driver puts the values into the SQL text on the client side, and then sends the SQL text to the server.
+  This includes each `SELECT`, each `INSERT INTO ... SELECT`, and each `INSERT` that has a literal, a function or an expression in its `VALUES` list (`VALUES (1, ?)`, `VALUES (now(), ?)`, `VALUES (? + 1)`) or that has more than one `VALUES` list.
+
+The same rule applies to `executeBatch()`.
+
+The two paths treat a `String` value differently:
+- The `RowBinary` writer knows the column types of the table, and it does not convert a `String` to another type. Since version `0.12.0`, it takes a non-`null` `String` from `setString()`, `setNString()` and the `setObject()` methods only for a `String`, `FixedString`, `Enum8`, `Enum16`, `JSON`, `Dynamic` or `Variant` column (also inside `Nullable`, `LowCardinality` and `SimpleAggregateFunction`). For a column of another type, also for an `AggregateFunction` column, the setter throws an `SQLException` with SQL state `22000` (a `setObject()` method with a date or time target SQL type checks the target type first, and throws its own `SQLException`). Bind the value with the setter of a matching Java type, for example `setInt()`, `setLong()`, `setBigDecimal()`, or `setObject()` with a `BigInteger` or a `UUID`.
+- In the SQL text, the driver does not know the column types. It sends a `String` as a quoted literal, and the server converts it to the column type with its own rules.
+
+### Decimal and Float64 Values in Queries {#decimal-and-float64-values-in-queries}
+
+In the SQL text ([PreparedStatement Internals](#preparedstatement-internals)), `setBigDecimal()` and `setObject()` write a `BigDecimal` with `BigDecimal.toString()` and no quotes, for example `123.45` or `1E+20`.
+ClickHouse reads an unquoted number with a decimal point or an exponent, or one that does not fit in 64 bits, as `Float64` (15–17 significant digits).
+Thus, a condition such as `WHERE col_decimal < ?` can give a wrong result for high-precision `Decimal` columns. A `?` that is a full value in `INSERT INTO ... VALUES (?, ?)` keeps the full precision.
+
+To keep the precision, set the value with `setString()` and cast it to the type of the column. The expression keeps its `Decimal` type, also in `SELECT` and in arithmetic:
+
+```java
+public List<BigDecimal> findBelowThreshold(Connection conn, BigDecimal threshold) throws SQLException {
+    String sql = "SELECT col_decimal FROM test_table WHERE col_decimal < CAST(? AS Decimal(38, 10))";
+    List<BigDecimal> results = new ArrayList<>();
+    try (PreparedStatement ps = conn.prepareStatement(sql)) {
+        // toPlainString() prevents scientific notation (for example 1E+20)
+        ps.setString(1, threshold.toPlainString());
+        try (ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) {
+                results.add(rs.getBigDecimal(1));
+            }
+        }
+    }
+    return results;
+}
+```
+
+- `toDecimal64(?, S)`, `toDecimal128(?, S)` and `toDecimal256(?, S)` also work, but only with `setString()`.
+- Without a cast, a string value works only in a comparison with a `Decimal` column, such as `WHERE col_decimal < ?`. In `? + 1`, `abs(?)` or `SELECT ?`, the value is a `String`.
+- With client-v2, a typed [query parameter](/integrations/language-clients/java/client#querystring-sqlquery-mapltstring-object-queryparams-querysettings-settings) such as `{threshold:Decimal(38, 10)}` keeps the full precision.
+
+`ResultSet#getString` on a `Float64` column uses `Double.toString(double)`. Thus, the text can be different from the text of the server, for example `1.0E-4` for `0.0001` and `1.0E7` for `10000000`.
 
 ### Handling Dates, Times, and Timezones {#handling-dates-times-and-timezones}
 
@@ -748,6 +844,54 @@ try (Connection conn = dataSource.getConnection(...);
 }
 ```
 
+### Closing a `ResultSet` Before the End {#closing-a-resultset-before-the-end}
+
+If the application closes a `ResultSet` before it reads all rows, the driver reads the rest of the response and discards it, so that the pool can use the HTTP connection again. The same applies to `Statement#close()`. The server does not stop the query: it sends the full result. Thus, for a large result, `close()` can take as long as the full query.
+
+To make this time short:
+- Add `LIMIT` to the query when the application needs only some rows.
+- Use `Statement#setMaxRows` with the connection property `jdbc_use_max_result_rows=true`: the driver sends [`max_result_rows`](/reference/settings/session-settings/max-result#max_result_rows) with `result_overflow_mode = 'break'`. Without this property, `setMaxRows` limits only the rows of the `ResultSet`, and `close()` reads the full result.
+- Use `Statement#setQueryTimeout(seconds)`: the driver sends [`max_execution_time`](/reference/settings/session-settings/max-execution#max_execution_time) (not with `async=true`).
+- To stop a query that runs, call `Statement#cancel()` while the `ResultSet` closes. The driver sends [`KILL QUERY`](/reference/statements/kill#kill-query) with the query ID, and the server stops the query:
+
+```java
+try (Statement stmt = conn.createStatement();
+     ResultSet rs = stmt.executeQuery("SELECT * FROM events")) {
+    while (rs.next()) {
+        // process row data
+        if (noMoreRowsNeeded()) {
+            CompletableFuture<Void> cancel = CompletableFuture.runAsync(() -> {
+                try {
+                    stmt.cancel();
+                } catch (SQLException e) {
+                    throw new CompletionException(e);
+                }
+            });
+            rs.close(); // reads the rest of the response until the server stops the query
+            cancel.join();
+            break;
+        }
+    }
+}
+```
+
+Call `cancel()` at the same time as `ResultSet#close()`, not before it, and keep the `Statement` open until `cancel()` returns: after `Statement#close()` starts, `cancel()` does nothing. With `clickhouse_setting_wait_end_of_query=1`, the server makes the full result before it sends the first row, and `cancel()` does not make `close()` shorter. While the application does not read, the server waits until it can write the next data, and it can stop the query only after this write. A `cancel()` before `close()` then waits up to `http_send_timeout` (default 30 seconds), and `close()` then fails with an `SQLException`.
+
+`cancel()` uses a second connection of the pool. `KILL QUERY` stops a query only on the server that gets it: when a load balancer sends the connections to more than one server, set the connection property `jdbc_cluster_name`, and `cancel()` sends `KILL QUERY ON CLUSTER`.
+
+### Queries with `WITH TOTALS` {#with-totals}
+
+A `ResultSet` does not have the totals row of a `GROUP BY ... WITH TOTALS` query. A `ResultSet` reads only a binary format (`RowBinaryWithNamesAndTypes` by default) or `JSONEachRow` (`format=JSONEachRow` with `jdbc_json_parser_factory`), and the server does not write the totals row in these formats. The `ResultSet` has only the group rows, the driver does not raise an error, and `getMoreResults()` returns `false`.
+
+A `FORMAT` clause in the SQL does not give the totals row. ClickHouse 26.8+ uses the format of the driver instead of the clause. The clause sets the format of the response only on older servers, or with `format=` (empty). Then a format that a `ResultSet` cannot read (for example `JSON` or `TabSeparated`) makes `executeQuery()` fail with an `SQLException`.
+
+To get the totals:
+
+- Replace `WITH TOTALS` with `WITH ROLLUP` (one key) or with `GROUPING SETS ((key1, key2), ())`. The result then has the totals in a usual row of the `ResultSet`, the grand total row. Its key columns have the default value of their type (for example `0`), so select `grouping(...)` to find the row: with the default settings, its value is `0` in the group rows and not `0` in the grand total row.
+- Or get the client with `conn.unwrap(ConnectionImpl.class).getClient()` and read the response in a format that has the totals row.
+
+[Reading Totals](/integrations/language-clients/java/client#reading-totals) has an example of each, and the differences between the grand total row and the totals row (`ORDER BY`, `LIMIT`, `HAVING`).
+
 ## Insert {#insert}
 
 ```java showLineNumbers
@@ -760,6 +904,63 @@ try (PreparedStatement ps = conn.prepareStatement("INSERT INTO mytable VALUES (?
 }
 ```
 
+## JSONEachRow Result Sets {#jsoneachrow}
+
+<Note>
+`JSONEachRow` result sets are in beta. Their behavior can change in a later release.
+</Note>
+
+By default, the driver reads results in `RowBinaryWithNamesAndTypes`. It can also read them in `JSONEachRow`, with the `JSONEachRowFormatReader` of the client (see [Reading JSONEachRow](/integrations/language-clients/java/client#reading-jsoneachrow)). Use it, for example, in these cases:
+
+- Your code uses only the JDBC API, and gets a `JSON`, `Map`, `Array` or `Tuple` column from `getObject(...)` as the `Map` and `List` objects of Jackson or Gson.
+- Your application converts these values to its own classes with its `ObjectMapper` or `Gson` (see [Use cases](/integrations/language-clients/java/client#jsoneachrow-use-cases)).
+
+### Setup of JSONEachRow {#jsoneachrow-setup}
+
+The driver does not include a JSON library. It gives only the interface `JsonParserFactory` and the two factories of the client, `JacksonJsonParserFactory` and `GsonJsonParserFactory`. Add the JSON library of your factory to the application:
+
+- With Maven or Gradle, add `com.fasterxml.jackson.core:jackson-databind` (it brings `jackson-core` and `jackson-annotations`) or `com.google.code.gson:gson`. Take the dependency lines and the latest version from the official repository of the library: [Jackson databind 2.x](https://github.com/FasterXML/jackson-databind/tree/2.x) or [Gson](https://github.com/google/gson). The versions that the factories need are in the client docs (see [Setup of the reader](/integrations/language-clients/java/client#jsoneachrow-setup)).
+- When you add the driver jar to the classpath yourself, for example in a SQL tool, you usually add the `all` jar. This jar (and the artifact `clickhouse-jdbc-all`) has no Jackson classes and no Gson classes. Add the jars `jackson-databind`, `jackson-core` and `jackson-annotations` of the same Jackson version, or the `gson` jar. In version `0.11.3` and earlier, `GsonJsonParserFactory` fails with `NoClassDefFoundError` with the `all` jar, also when Gson is on the classpath: use `JacksonJsonParserFactory`, or `clickhouse-jdbc` without the `all` classifier.
+
+Then set two connection properties:
+
+- `jdbc_json_parser_factory` (`DriverProperties.JSON_PARSER_FACTORY`): the full class name of a `JsonParserFactory`: `com.clickhouse.client.api.data_formats.JacksonJsonParserFactory`, `com.clickhouse.client.api.data_formats.GsonJsonParserFactory`, or a class of your own. A class of your own must be public (a nested class must be `static`) and have a public constructor with no arguments. The driver loads the class when it creates the connection, so `DriverManager.getConnection(...)` fails when the library of the factory is not on the classpath. Without this property, a `JSONEachRow` result fails with `SQLException`.
+- `format` (`ClientConfigProperties.INPUT_OUTPUT_FORMAT`): `JSONEachRow`.
+
+```java
+Properties properties = new Properties();
+properties.setProperty("user", "default");
+properties.setProperty("password", getPassword());
+properties.setProperty(DriverProperties.JSON_PARSER_FACTORY.getKey(), JacksonJsonParserFactory.class.getName());
+properties.setProperty(ClientConfigProperties.INPUT_OUTPUT_FORMAT.getKey(), "JSONEachRow");
+// Jackson reads a Decimal number as Double: get Decimal values as strings
+properties.setProperty(ClientConfigProperties.serverSetting("output_format_json_quote_decimals"), "1");
+
+try (Connection conn = DriverManager.getConnection("jdbc:ch:http://localhost:8123/", properties);
+     Statement stmt = conn.createStatement();
+     ResultSet rs = stmt.executeQuery("SELECT id, price, payload FROM orders")) {
+    while (rs.next()) {
+        long id = rs.getLong("id");
+        BigDecimal price = rs.getBigDecimal("price");
+        Object payload = rs.getObject("payload"); // Map of the parser
+    }
+}
+```
+
+### Values {#jsoneachrow-values}
+
+The parser decides the Java class of each value, as in the client (see [Numbers](/integrations/language-clients/java/client#jsoneachrow-numbers)):
+
+- With `JacksonJsonParserFactory`, a `Decimal` value with a fraction is a `Double` and can lose precision with no error, also with the default server settings. For exact values, set `clickhouse_setting_output_format_json_quote_decimals=1` as in the code above, use `GsonJsonParserFactory`, or use a factory that enables `DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS`. With `output_format_json_quote_decimals=1`, a `Decimal` value is a string: `getBigDecimal(...)` returns the exact value, `getObject(...)` returns a `String`, and `getDouble(...)` fails. Do not also set `json_disable_number_quoting`, because it sets `output_format_json_quote_decimals` back to `0`.
+- ClickHouse versions before 25.8 write 64-bit integers as strings. To get numbers, set `clickhouse_setting_output_format_json_quote_64bit_integers=0`.
+- `getObject(...)` converts each value to the Java class of the type that the driver takes from the first row. `ResultSetMetaData` gives that type, not the server column type. A later row can then fail with `SQLException`: with Jackson, a `UInt64` column with `1` in the first row and `3000000000` in a later row fails. When the first value is `null`, later values are strings. Read numbers with `getBigDecimal(...)` or `getString(...)`. `getLong(...)` and `getInt(...)` do not check the range: `getLong(...)` on the `UInt64` value `18446744073709551615` returns `-1`.
+- By default, the server writes `nan` and `inf` as JSON `null`. Then `getObject(...)` returns `null`, and `getDouble(...)` returns `0.0` with `wasNull()` `true` (see [Limitations](/integrations/language-clients/java/client#jsoneachrow-limitations)).
+- A JSON array is a `List`: `getArray(...)` fails, so read it with `getObject(...)`.
+- Date and time values are strings: `getTimestamp(...)` fails, so read them with `getString(...)`.
+
+### Example {#jsoneachrow-example}
+
+The example [jdbc-v2-json-processors](https://github.com/ClickHouse/clickhouse-java/tree/main/examples/jdbc-v2-json-processors) ([`JdbcV2JsonProcessorsExample.java`](https://github.com/ClickHouse/clickhouse-java/blob/main/examples/jdbc-v2-json-processors/src/main/java/com/clickhouse/examples/jdbc_v2/json_processors/JdbcV2JsonProcessorsExample.java)) creates a table with a `JSON` column `payload` and inserts rows. Then it reads the table four times: with `JacksonJsonParserFactory`, with `GsonJsonParserFactory`, and with a subclass of each factory. The subclasses change the settings of the library and convert `payload` to a `Payload` class. They are nested classes, so their full names in `jdbc_json_parser_factory` have the form `package.Outer$Inner`. They are `public static`, so the driver can create them. The example needs JDK 17 and a build of the driver from the repository (see "Requirements" in its README).
 
 ## Observability & Monitoring {#jdbc-v2-o11y}
 
@@ -845,6 +1046,8 @@ For more information, see our [GitHub repository](https://github.com/ClickHouse/
 ## Troubleshooting {#troubleshooting}
 ### Logging {#logging}
 The driver uses [slf4j](https://www.slf4j.org/) for logging, and will use the first available implementation on the `classpath`.
+The driver never writes HTTP wire logs. See [HTTP wire logs](/integrations/java#http-wire-logs).
+The driver does not log SQL, parameter values, credentials, or other application data at any level, `TRACE` included. The client logs query IDs and the server address with request failures. See [What the client and the driver log](/integrations/java#what-the-client-logs) and [Safe logging configuration](/integrations/java#safe-logging-configuration) for the loggers and their recommended levels.
 
 ### Resolving JDBC Timeout on Large Inserts {#resolving-jdbc-timeout-on-large-inserts}
 
@@ -924,7 +1127,7 @@ Connection properties are parsed in the following way:
 
 Example:
 ```java
-String url = "jdbc:ch://my-server:8443/default?" +
+String url = "jdbc:ch:https://my-server:8443/default?" +
             "jdbc_ignore_unsupported_values=true&" +
             "socket_rcvbuf=800000";
 
@@ -932,7 +1135,7 @@ Properties properties = new Properties();
 properties.setProperty("socket_rcvbuf", "900000");
 try (Connection conn = DriverManager.getConnection(url, properties)) {
     // Connection will use socket_rcvbuf=800000 and jdbc_ignore_unsupported_values=true
-    // Endpoints: my-server:8443 protocol: http (not secure)
+    // Endpoints: my-server:8443 protocol: https
     // Database: default
 }
 ```
@@ -972,7 +1175,7 @@ try (Connection conn = DriverManager.getConnection(url, properties)) {
 | String                      | ✅                 | VARCHAR                    | java.lang.String           | VARCHAR                    | java.lang.String                        |
 | FixedString                 | ✅                 | VARCHAR                    | java.lang.String           | VARCHAR                    | java.lang.String                        |
 
-- `FixedString` is read as is in both versions. For example `FixedString(10)` for `'John'` will be read as `'John\0\0\0\0\0\0\0\0\0'`.
+- `FixedString` text is different: V1 reads it as is, and V2 `getString(...)` and `getObject(...)` (when it returns a `String`) remove the trailing `\0` padding and an incomplete multi-byte character at the end. For example `FixedString(10)` for `'John'` is read as `'John\0\0\0\0\0\0'` in V1 and as `'John'` in V2. In V2, `getBytes(...)` returns all `N` bytes.
 - When `PreparedStatement#setBytes` is used it will be converted to `unhex('<hex_string>')` and then read as `String`.
 - Strings are stored in UTF-8 encoding.
 
@@ -1035,21 +1238,22 @@ try (Connection conn = DriverManager.getConnection(url, properties)) {
 
 | ClickHouse Type             | Compatible with V1 | JDBC Type (V2)             | Java Class (V2)            | JDBC Type (V1)             | Java Class (V1)                         |
 |-----------------------------|-------------------|----------------------------|----------------------------|----------------------------|-----------------------------------------|
-| JSON                        | ❌                 | OTHER                      | java.lang.String           | not supported              | not supported                           |
+| JSON                        | ❌                 | OTHER                      | java.util.Map              | not supported              | not supported                           |
 | AggregateFunction           | ✅                 | OTHER                      | (binary representation)    | OTHER                      | (binary representation)                 |
 | SimpleAggregateFunction     | ✅                 | (wrapped type)             | (wrapped class)            | (wrapped type)             | (wrapped class)                         |
 | UUID                        | ✅                 | OTHER                      | java.util.UUID             | VARCHAR                    | java.util.UUID                          |
 | IPv4                        | ✅                 | OTHER                      | java.net.Inet4Address      | VARCHAR                    | java.net.Inet4Address                   |
-| IPv6                        | ✅                 | OTHER                      | java.net.Inet6Address      | VARCHAR                    | java.net.Inet6Address                   |
+| IPv6                        | ❌                 | OTHER                      | java.net.InetAddress       | VARCHAR                    | java.net.Inet6Address                   |
 | Dynamic                     | ❌                 | OTHER                      | java.Object                | not supported              | not supported                           |
 | Variant                     | ❌                 | OTHER                      | java.Object                | not supported              | not supported                           |
 
 - V1 uses `VARCHAR` for `UUID` but returns `java.util.UUID` object always. V2 fixes this by mapping `UUID` to `OTHER` and returns `java.util.UUID` object.
 - V1 uses `VARCHAR` for `IPv4` and `IPv6` but returns `java.net.Inet4Address` and `java.net.Inet6Address` objects always. V2 fixes this by mapping `IPv4` and `IPv6` to `OTHER` and returns `java.net.Inet4Address` and `java.net.Inet6Address` objects.
+- V2 returns an IPv4-mapped `IPv6` value (`::ffff:a.b.c.d`) as a `java.net.Inet4Address`, V1 returns it as a `java.net.Inet6Address`. Use `getObject(columnIndex, Inet6Address.class)` to always get a `java.net.Inet6Address`.
 - `Dynamic` and `Variant` are new types in V2. Not supported in V1.
 - `JSON` is based on `Dynamic` type. Therefore it is supported only in V2.
 - IPv4 and IPv6 values can be read as `byte[]` by using `getBytes(columnIndex)` method. However it is recommended to use designated classes for these types.
-- V2 do not support reading IP address as numeric values because conversion is better implementation in InetAddress classes.
+- V2 do not support reading IP address as numeric values because convertion is better implementation in InetAddress classes.
 
 ### Database Metadata Changes {#database-metadata-changes}
 

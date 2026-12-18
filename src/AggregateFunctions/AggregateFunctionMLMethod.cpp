@@ -9,6 +9,7 @@
 #include <Common/FieldVisitorConvertToNumber.h>
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
+#include <base/arithmeticOverflow.h>
 
 
 namespace DB
@@ -17,6 +18,7 @@ struct Settings;
 
 namespace ErrorCodes
 {
+    extern const int ARGUMENT_OUT_OF_BOUND;
     extern const int BAD_ARGUMENTS;
     extern const int INCORRECT_DATA;
     extern const int LOGICAL_ERROR;
@@ -596,6 +598,14 @@ void LinearModelData::merge(const DB::LinearModelData & rhs)
     updateState();
     /// can't update rhs state because it's constant
 
+    UInt64 merged_iter_num = 0;
+    if (common::addOverflow(iter_num, rhs.iter_num, merged_iter_num))
+        throw Exception(
+            ErrorCodes::ARGUMENT_OUT_OF_BOUND,
+            "Cannot merge states of a machine learning aggregate function: the number of iterations ({} + {}) does not fit into UInt64",
+            iter_num,
+            rhs.iter_num);
+
     /// squared mean is more stable (in sense of quality of prediction) when two states with quietly different number of learning steps are merged
     Float64 iter_num_double = static_cast<Float64>(iter_num);
     Float64 rhs_iter_num_double = static_cast<Float64>(rhs.iter_num);
@@ -607,7 +617,7 @@ void LinearModelData::merge(const DB::LinearModelData & rhs)
     }
     bias = bias * frac + rhs.bias * (1 - frac);
 
-    iter_num += rhs.iter_num;
+    iter_num = merged_iter_num;
     weights_updater->merge(*rhs.weights_updater, frac, 1 - frac);
 }
 
