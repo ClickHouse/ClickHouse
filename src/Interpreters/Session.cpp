@@ -11,8 +11,6 @@
 #include <Common/ThreadPool.h>
 #include <Common/setThreadName.h>
 #include <Common/SipHash.h>
-#include <Common/scope_guard_safe.h>
-#include <Common/Crypto/X509Certificate.h>
 #include <IO/WriteHelpers.h>
 #include <Core/Settings.h>
 #include <Core/UUID.h>
@@ -44,7 +42,6 @@ namespace ErrorCodes
     extern const int SESSION_NOT_FOUND;
     extern const int SESSION_IS_LOCKED;
     extern const int USER_EXPIRED;
-    extern const int ACCESS_DENIED;
 }
 
 
@@ -326,7 +323,7 @@ Session::~Session()
         LOG_DEBUG(log, "{} Logout, user_id: {}", toString(auth_id), toString(user_id.value_or(UUID{})));
         if (auto session_log = getSessionLog())
         {
-            session_log->addLogOut(auth_id, user, user_authenticated_with, getClientInfo(), certificate_info);
+            session_log->addLogOut(auth_id, user, user_authenticated_with, getClientInfo());
         }
     }
 }
@@ -355,7 +352,7 @@ std::unordered_set<AuthenticationType> Session::getAuthenticationTypesOrLogInFai
     {
         LOG_ERROR(log, "{} Authentication failed with error: {}", toString(auth_id), e.what());
         if (auto session_log = getSessionLog())
-            session_log->addLoginFailure(auth_id, getClientInfo(), user_name, e, certificate_info);
+            session_log->addLoginFailure(auth_id, getClientInfo(), user_name, e);
 
         throw;
     }
@@ -408,8 +405,8 @@ void Session::authenticate(const Credentials & credentials_, const Poco::Net::So
     chassert(!auth_result.user_name.empty());
     prepared_client_info->current_user = auth_result.user_name;
     prepared_client_info->authenticated_user = auth_result.user_name;
-    prepared_client_info->current_address = Poco::Net::SocketAddress(address);
-    prepared_client_info->connection_address = Poco::Net::SocketAddress(connection_address ? *connection_address : address);
+    prepared_client_info->current_address = std::make_shared<Poco::Net::SocketAddress>(address);
+    prepared_client_info->connection_address = std::make_shared<Poco::Net::SocketAddress>(connection_address ? *connection_address : address);
 }
 
 void Session::checkIfUserIsStillValid() const
@@ -423,19 +420,6 @@ void Session::checkIfUserIsStillValid() const
     }
 }
 
-std::shared_ptr<const AccessRightsElements> Session::getAuthenticationGrants() const
-{
-    const auto & grants = user_authenticated_with.getGrants();
-    if (grants.structurallyEmpty())
-        return nullptr;
-    return std::make_shared<const AccessRightsElements>(grants);
-}
-
-time_t Session::getAuthenticationValidUntil() const
-{
-    return user_authenticated_with.getValidUntil();
-}
-
 void Session::onAuthenticationFailure(const std::optional<String> & user_name, const Poco::Net::SocketAddress & address_, const Exception & e)
 {
     LOG_DEBUG(log, "Authentication failed with error: {}", e.what());
@@ -443,43 +427,14 @@ void Session::onAuthenticationFailure(const std::optional<String> & user_name, c
     {
         /// Add source address to the log
         auto info_for_log = *prepared_client_info;
-        info_for_log.current_address = Poco::Net::SocketAddress(address_);
-        session_log->addLoginFailure(auth_id, info_for_log, user_name, e, certificate_info);
+        info_for_log.current_address = std::make_shared<Poco::Net::SocketAddress>(address_);
+        session_log->addLoginFailure(auth_id, info_for_log, user_name, e);
     }
-}
-
-void Session::setClientCertificate(const X509Certificate & certificate)
-{
-#if USE_SSL
-    ClientCertificateInfo info;
-
-    auto subjects = certificate.extractAllSubjects();
-    for (auto type : {X509Certificate::Subjects::Type::CN, X509Certificate::Subjects::Type::SAN})
-        for (const auto & subject : subjects.at(type))
-            info.subjects.push_back(subjects.toString(type) + ":" + subject);
-
-    info.serial = certificate.serialNumber();
-    info.issuer = certificate.issuerName();
-    info.not_before = certificate.notBefore();
-    info.not_after = certificate.notAfter();
-
-    certificate_info = std::move(info);
-#else
-    (void)certificate;
-#endif
 }
 
 const ClientInfo & Session::getClientInfo() const
 {
     return session_context ? session_context->getClientInfo() : *prepared_client_info;
-}
-
-std::optional<String> Session::tryGetSessionUserName() const
-{
-    if (const auto session_user_id = session_context ? session_context->getUserID() : std::nullopt;
-        session_user_id && session_user_id != user_id)
-        return global_context->getAccessControl().tryReadName(*session_user_id);
-    return getClientInfo().current_user;
 }
 
 void Session::setClientInfo(const ClientInfo & client_info)
@@ -535,14 +490,6 @@ void Session::setHTTPClientInfo(const Poco::Net::HTTPRequest & request)
         session_context->setHTTPClientInfo(request);
     else
         prepared_client_info->setFromHTTPRequest(request);
-}
-
-void Session::setTLSServerNameIndication(const String & tls_sni)
-{
-    if (session_context)
-        session_context->setTLSServerNameIndication(tls_sni);
-    else
-        prepared_client_info->tls_sni = tls_sni;
 }
 
 void Session::setForwardedFor(const String & forwarded_for)
@@ -613,7 +560,7 @@ ContextMutablePtr Session::makeSessionContext()
     prepared_client_info.reset();
 
     /// Set user information for the new context: current profiles, roles, access rights.
-    new_session_context->setUser(*user_id, external_roles, getAuthenticationGrants(), getAuthenticationValidUntil());
+    new_session_context->setUser(*user_id, external_roles);
 
     /// Session context is ready.
     session_context = new_session_context;
@@ -654,12 +601,6 @@ ContextMutablePtr Session::makeSessionContext(const String & session_name_, std:
     std::tie(new_named_session, new_named_session_created)
         = NamedSessionsStorage::instance().acquireSession(global_context, *user_id, session_name_, timeout_, session_check_);
 
-    /// `acquireSession` unschedules the expiry of the session and only `release` schedules it again.
-    SCOPE_EXIT_SAFE({
-        if (!named_session)
-            new_named_session->release();
-    });
-
     auto new_session_context = new_named_session->context;
     new_session_context->makeSessionContext();
 
@@ -672,29 +613,13 @@ ContextMutablePtr Session::makeSessionContext(const String & session_name_, std:
     auto access = new_session_context->getAccess();
     UInt64 max_sessions_for_user = 0;
     /// Set user information for the new context: current profiles, roles, access rights.
-    /// A reused context keeps its own user, which `EXECUTE AS` may have switched.
     if (!access->tryGetUser())
     {
-        const UUID session_user_id = new_session_context->getUserID().value_or(*user_id);
-        /// External roles belong to the credential, so the user switched to by `EXECUTE AS` does not get them.
-        new_session_context->setUser(
-            session_user_id,
-            session_user_id == *user_id ? external_roles : std::vector<UUID>{},
-            getAuthenticationGrants(),
-            getAuthenticationValidUntil());
+        new_session_context->setUser(*user_id, external_roles);
         max_sessions_for_user = new_session_context->getSettingsRef()[Setting::max_sessions_for_user];
     }
     else
     {
-        /// The session context is reused, but the current connection could be authenticated with
-        /// a different authentication method than the one which created the session. The access rights
-        /// limit must correspond to the method used by this connection: otherwise reattaching to a named session
-        /// would allow a credential with the GRANTS clause to use the full access rights of the user.
-        new_session_context->setAuthenticationGrants(getAuthenticationGrants());
-        /// The per-method expiry follows the same reasoning: the reused context must fail closed on the
-        /// expiry of the method used by this connection, not the one that originally created the session.
-        new_session_context->setAuthenticationValidUntil(getAuthenticationValidUntil());
-
         // Always get setting from profile
         // profile can be changed by ALTER PROFILE during single session
         auto settings = access->getDefaultSettings();
@@ -729,11 +654,6 @@ ContextMutablePtr Session::makeQueryContext(ClientInfo && query_client_info) con
     return makeQueryContextImpl(nullptr, &query_client_info);
 }
 
-ContextMutablePtr Session::makeDetachedQueryContext(const ClientInfo & query_client_info) const
-{
-    return makeQueryContextImpl(&query_client_info, nullptr, /* detached= */ true);
-}
-
 std::shared_ptr<SessionLog> Session::getSessionLog() const
 {
     // take it from global context, since it outlives the Session and always available.
@@ -741,7 +661,7 @@ std::shared_ptr<SessionLog> Session::getSessionLog() const
     return global_context->getSessionLog();
 }
 
-ContextMutablePtr Session::makeQueryContextImpl(const ClientInfo * client_info_to_copy, ClientInfo * client_info_to_move, bool detached) const
+ContextMutablePtr Session::makeQueryContextImpl(const ClientInfo * client_info_to_copy, ClientInfo * client_info_to_move) const
 {
     if (!user_id && getClientInfo().interface != ClientInfo::Interface::TCP_INTERSERVER)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Query context must be created after authentication");
@@ -754,7 +674,7 @@ ContextMutablePtr Session::makeQueryContextImpl(const ClientInfo * client_info_t
         checkIfUserIsStillValid();
 
     /// We can create a query context either from a session context or from a global context.
-    const bool from_session_context = static_cast<bool>(session_context) && !detached;
+    const bool from_session_context = static_cast<bool>(session_context);
 
     /// Create a new query context.
     ContextMutablePtr query_context = Context::createCopy(from_session_context ? session_context : global_context);
@@ -774,8 +694,6 @@ ContextMutablePtr Session::makeQueryContextImpl(const ClientInfo * client_info_t
         query_context->setClientInfo(*client_info_to_move);
     else if (client_info_to_copy && (client_info_to_copy != &getClientInfo()))
         query_context->setClientInfo(*client_info_to_copy);
-    else if (detached && session_context)
-        query_context->setClientInfo(getClientInfo());
 
     /// Copy current user's name and address if it was authenticated after query_client_info was initialized.
     if (prepared_client_info && !prepared_client_info->current_user.empty())
@@ -784,21 +702,9 @@ ContextMutablePtr Session::makeQueryContextImpl(const ClientInfo * client_info_t
         query_context->setCurrentAddress(*prepared_client_info->current_address);
     }
 
-    /// The client info names the authenticated user, while `EXECUTE AS` may have switched the session context's user.
-    if (const auto session_user_id = session_context ? session_context->getUserID() : std::nullopt;
-        session_user_id && session_user_id != user_id)
-        query_context->setCurrentUserName(global_context->getAccessControl().read<User>(*session_user_id)->getName());
-
     /// Set parameters of initial query.
     if (query_context->getClientInfo().query_kind == ClientInfo::QueryKind::NO_QUERY)
-    {
         query_context->setQueryKind(ClientInfo::QueryKind::INITIAL_QUERY);
-
-        /// A query initiated at this server through an interface that does not report a client
-        /// version (e.g. a raw HTTP request via `curl`, or a MySQL/PostgreSQL client) leaves the
-        /// version at 0.0.0.
-        query_context->setInitiatorVersionIfUnset();
-    }
 
     if (query_context->getClientInfo().query_kind == ClientInfo::QueryKind::INITIAL_QUERY ||
         /// Some places can send SECONDARY_QUERY with initial_user empty (e.g. dictionaries), and this is OK,
@@ -810,46 +716,9 @@ ContextMutablePtr Session::makeQueryContextImpl(const ClientInfo * client_info_t
         query_context->setInitialAddress(*query_context->getClientInfo().current_address);
     }
 
-    /// On a secret interserver query, enable the initiator's current roles (external, bypassing the grant check)
-    /// and drop defaults so row policies match. Gate on the session interface, not the client-controlled per-query one.
-    std::vector<UUID> effective_external_roles = external_roles;
-    const bool apply_initiator_roles = getClientInfo().interface == ClientInfo::Interface::TCP_INTERSERVER
-        && query_context->getClientInfo().current_roles.has_value()
-        && global_context->getSettingsRef()[Setting::push_external_roles_in_interserver_queries];
-    if (apply_initiator_roles)
-    {
-        const auto & role_names = *query_context->getClientInfo().current_roles;
-        effective_external_roles = global_context->getAccessControl().find<Role>(role_names);
-        /// Fail closed: a role unknown here cannot be honored; dropping it could drop a restrictive policy.
-        if (effective_external_roles.size() != role_names.size())
-            throw Exception(ErrorCodes::ACCESS_DENIED,
-                "Not all of the initiator's current roles are known on this node: [{}]", fmt::join(role_names, ", "));
-    }
-
     /// Set user information for the new context: current profiles, roles, access rights.
     if (user_id && !query_context->getAccess()->tryGetUser())
-    {
-        const UUID context_user_id = session_context ? session_context->getUserID().value_or(*user_id) : *user_id;
-        /// External roles belong to the credential, so the user switched to by `EXECUTE AS` does not get them.
-        query_context->setUser(
-            context_user_id,
-            context_user_id == *user_id ? effective_external_roles : std::vector<UUID>{},
-            getAuthenticationGrants(),
-            getAuthenticationValidUntil());
-    }
-
-    if (apply_initiator_roles && user_id)
-        query_context->setCurrentRoles(std::vector<UUID>{}, /* check_grants= */ false);
-
-    if (detached && session_context)
-    {
-        query_context->setCurrentRoles(session_context->getCurrentRoles());
-        query_context->setSettingsConstraintsAndCurrentProfiles(session_context->getSettingsConstraintsAndCurrentProfiles());
-        query_context->setSettings(session_context->getSettingsRef());
-        if (const String database = session_context->getCurrentDatabase(); !database.empty())
-            query_context->setCurrentDatabase(database);
-        query_context->addQueryParameters(session_context->getQueryParametersCopy());
-    }
+        query_context->setUser(*user_id, external_roles);
 
     /// Query context is ready.
     query_context_created = true;
@@ -882,8 +751,7 @@ void Session::recordLoginSuccess(ContextPtr login_context) const
                                      access->getAccess(),
                                      getClientInfo(),
                                      user,
-                                     user_authenticated_with,
-                                     certificate_info);
+                                     user_authenticated_with);
     }
 
     notified_session_log_about_login = true;

@@ -4,7 +4,6 @@
 #include <Functions/FunctionsStringSimilarity.h>
 #include <Common/HashTable/ClearableHashMap.h>
 #include <Common/HashTable/Hash.h>
-#include <Common/StringUtils.h>
 #include <Common/UTF8Helpers.h>
 
 #include <Core/Defines.h>
@@ -105,10 +104,11 @@ struct NgramDistanceImpl
         if constexpr (case_insensitive)
         {
             /// Due to PODArray padding accessing more elements should be OK
-            __msan_unpoison(code_points + (N - 1), default_padding * sizeof(CodePoint));
-            /// All copied code points are lowered so that this is one vector operation; only the first `padding_offset` of them are hashed.
-            for (size_t i = N - 1; i < N - 1 + default_padding; ++i)
-                code_points[i] = static_cast<CodePoint>(toLowerASCII(static_cast<char>(code_points[i])));
+            __msan_unpoison(code_points + (N - 1), padding_offset * sizeof(CodePoint));
+            [&]<size_t... I>(std::index_sequence<I...>)
+            {
+                ((code_points[N - 1 + I] = static_cast<CodePoint>(std::tolower(code_points[N - 1 + I]))), ...);
+            }(std::make_index_sequence<padding_offset>());
         }
         pos += padding_offset;
         if (pos > end)
@@ -176,7 +176,7 @@ struct NgramDistanceImpl
                         res &= ~(1u << (5 + 2 * CHAR_BIT));
                         [[fallthrough]];
                     case 2:
-                        res &= ~1u;
+                        res &= ~(1u);
                         res &= ~(1u << (5 + CHAR_BIT));
                         [[fallthrough]];
                     default:
@@ -218,10 +218,7 @@ struct NgramDistanceImpl
                 ++ngram_stats[hash];
             }
             i = 0;
-            if (start >= end)
-                break;
-            found = read_code_points(cp, start, end);
-        } while (found);
+        } while (start < end && (found = read_code_points(cp, start, end)));
 
         return len;
     }
@@ -262,10 +259,7 @@ struct NgramDistanceImpl
                 --ngram_stats[hash];
             }
             iter = 0;
-            if (start >= end)
-                break;
-            found = read_code_points(cp, start, end);
-        } while (found);
+        } while (start < end && (found = read_code_points(cp, start, end)));
 
         /// Return the state of hash map to its initial.
         if constexpr (reuse_stats)
@@ -316,10 +310,10 @@ struct NgramDistanceImpl
     }
 
     static void vectorVector(
-        ColumnString::CharsView haystack_data,
-        ColumnString::OffsetsView haystack_offsets,
-        ColumnString::CharsView needle_data,
-        ColumnString::OffsetsView needle_offsets,
+        const ColumnString::Chars & haystack_data,
+        const ColumnString::Offsets & haystack_offsets,
+        const ColumnString::Chars & needle_data,
+        const ColumnString::Offsets & needle_offsets,
         PaddedPODArray<Float32> & res,
         size_t input_rows_count)
     {
@@ -391,8 +385,8 @@ struct NgramDistanceImpl
 
     static void constantVector(
         std::string haystack,
-        ColumnString::CharsView needle_data,
-        ColumnString::OffsetsView needle_offsets,
+        const ColumnString::Chars & needle_data,
+        const ColumnString::Offsets & needle_offsets,
         PaddedPODArray<Float32> & res,
         size_t input_rows_count)
     {
@@ -455,8 +449,8 @@ struct NgramDistanceImpl
     }
 
     static void vectorConstant(
-        ColumnString::CharsView data,
-        ColumnString::OffsetsView offsets,
+        const ColumnString::Chars & data,
+        const ColumnString::Offsets & offsets,
         std::string needle,
         PaddedPODArray<Float32> & res,
         size_t input_rows_count)
@@ -577,7 +571,7 @@ For case-insensitive search or/and in UTF8 format use functions [`ngramDistanceC
         "SELECT ngramDistance('ClickHouse', 'ClickHouses')",
         R"(
 ┌─ngramDistance('ClickHouse', 'ClickHouses')─┐
-│                                 0.06666667 │
+│                                        0.1 │
 └────────────────────────────────────────────┘
         )"
     }
@@ -628,9 +622,9 @@ The smaller the returned value, the more similar the strings are.
         "Case-insensitive 4-gram distance",
         "SELECT ngramDistanceCaseInsensitive('ClickHouse','clickhouse')",
         R"(
-┌─ngramDistanceCaseInsensitive('ClickHouse', 'clickhouse')─┐
-│                                                        0 │
-└──────────────────────────────────────────────────────────┘
+┌─ngramDistanceCaseInsensitive('ClickHouse','clickhouse')─┐
+│                                                       0 │
+└─────────────────────────────────────────────────────────┘
         )"
     }
     };
@@ -655,7 +649,7 @@ The smaller the returned value, the more similar the strings are.
         "UTF-8 3-gram distance",
         "SELECT ngramDistanceUTF8('abcde','cde')",
         R"(
-┌─ngramDistanceUTF8('abcde', 'cde')─┐
+┌─ngramDistanceUTF8('abcde','cde')─┐
 │                               0.5 │
 └───────────────────────────────────┘
         )"
@@ -682,9 +676,9 @@ The smaller the returned value, the more similar the strings are.
         "Case-insensitive UTF-8 3-gram distance",
         "SELECT ngramDistanceCaseInsensitiveUTF8('abcde','CDE')",
         R"(
-┌─ngramDistanceCaseInsensitiveUTF8('abcde', 'CDE')─┐
-│                                              0.5 │
-└──────────────────────────────────────────────────┘
+┌─ngramDistanceCaseInsensitiveUTF8('abcde','CDE')─┐
+│                                             0.5 │
+└─────────────────────────────────────────────────┘
         )"
     }
     };
@@ -708,7 +702,7 @@ Checks if the 4-gram distance between two strings is less than or equal to a giv
         "Case-insensitive search using 4-grams",
         "SELECT ngramSearchCaseInsensitive('Hello World','hello')",
         R"(
-┌─ngramSearchCaseInsensitive('Hello World', 'hello')─┐
+┌─ngramSearchCaseInsensitive('Hello World','hello')─┐
 │                                                  1 │
 └────────────────────────────────────────────────────┘
         )"
@@ -735,7 +729,7 @@ Checks if the 3-gram distance between two UTF-8 strings is less than or equal to
         "SELECT ngramSearchUTF8('абвгдеёжз', 'гдеёзд')",
         R"(
 ┌─ngramSearchUTF8('абвгдеёжз', 'гдеёзд')─┐
-│                                    0.5 │
+│                                      1 │
 └────────────────────────────────────────┘
         )"
     }
@@ -761,7 +755,7 @@ Checks if the 3-gram distance between two UTF-8 strings is less than or equal to
         "SELECT ngramSearchCaseInsensitiveUTF8('абвГДЕёжз', 'АбвгдЕЁжз')",
         R"(
 ┌─ngramSearchCaseInsensitiveUTF8('абвГДЕёжз', 'АбвгдЕЁжз')─┐
-│                                               0.57142854 │
+│                                                        1 │
 └──────────────────────────────────────────────────────────┘
         )"
     }

@@ -43,43 +43,21 @@ void LogFileImpl::writeImpl(const std::string& text, bool flush)
 		_str << std::endl;
 	else
 		_str << "\n";
-	if (!_str.good())
-	{
-		_str.clear();  // Clear error flags to allow recovery after disk full
-		throw WriteFileException(_path);
-	}
+	if (!_str.good()) throw WriteFileException(_path);
 }
 
 void LogFileImpl::writeBinaryImpl(const char * data, size_t size, bool flush)
 {
 	_str.write(data, size);
 	if (flush) _str.flush();
-	if (!_str.good())
-	{
-		_str.clear();  // Clear error flags to allow recovery after disk full
-		throw WriteFileException(_path);
-	}
-}
-
-void LogFileImpl::truncateImpl(UInt64 size)
-{
-	/// Through the descriptor: the file may have been renamed or removed meanwhile.
-	_str.rdbuf()->truncate(size);
-	_str.clear();
-}
-
-void LogFileImpl::discardBufferImpl()
-{
-	_str.rdbuf()->discardBuffer();
-	_str.clear();
+	if (!_str.good()) throw WriteFileException(_path);
 }
 
 UInt64 LogFileImpl::sizeImpl() const
 {
 	if (!_str.good())
-		throw FileException(_path);
-	/// Not `tellp`: it writes the buffer, and a failure there would bypass the handling in `LogFile::write`.
-	return (UInt64) _str.rdbuf()->writePosition();
+        	throw FileException(_path);
+	return (UInt64) _str.tellp();
 }
 
 
