@@ -2614,6 +2614,7 @@ void loadFuzzerServerSettings(const FuzzConfig & fc)
            "merge_tree_min_bytes_per_read_stream",
            "merge_tree_min_bytes_per_task_for_remote_reading",
            "min_bytes_before_external_group_by",
+           "min_bytes_before_external_sort",
            "min_bytes_to_use_direct_io",
            "min_bytes_to_use_mmap_io",
            "min_external_table_block_size_bytes",
