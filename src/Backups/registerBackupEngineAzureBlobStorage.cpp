@@ -13,6 +13,7 @@
 #include <IO/Archives/ArchiveUtils.h>
 #include <IO/Archives/hasRegisteredArchiveFileExtension.h>
 #include <Interpreters/Context.h>
+#include <Storages/NamedCollectionsHelpers.h>
 #include <Storages/ObjectStorage/Azure/Configuration.h>
 
 #include <Poco/URI.h>
@@ -108,7 +109,7 @@ void registerBackupEngineAzureBlobStorage(BackupFactory & factory)
         String blob_path;
         AzureBlobStorage::ConnectionParams connection_params;
 
-        if (auto collection = params.backup_info.getNamedCollection(params.context))
+        if (auto collection = params.backup_info.getNamedCollection(params.context, azureDestinationKeys()))
         {
             String connection_url = collection->getAnyOrDefault<String>({"connection_string", "storage_account_url"}, "");
             String container_name = collection->get<String>("container");

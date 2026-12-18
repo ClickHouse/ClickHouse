@@ -117,6 +117,11 @@ static const std::unordered_set<std::string_view> optional_configuration_keys =
     "request_token_path", /// For GCP
 };
 
+const std::vector<String> & StorageS3Configuration::getNamedCollectionDestinationKeys() const
+{
+    return s3DestinationKeys();
+}
+
 String StorageS3Configuration::getDataSourceDescription() const
 {
     return std::filesystem::path(url.uri.getHost() + std::to_string(url.uri.getPort())) / url.bucket;
@@ -197,7 +202,7 @@ void S3StorageParsedArguments::fromNamedCollection(const NamedCollection & colle
     auto filename = collection.getOrDefault<String>("filename", "");
     if (!filename.empty())
         url = S3::URI(
-            std::filesystem::path(collection.get<String>("url")) / filename,
+            appendFilenameToNamedCollectionURL(collection.get<String>("url"), filename),
             settings[Setting::allow_archive_path_syntax],
             /*keep_presigned_query_parameters*/ !settings[Setting::compatibility_s3_presigned_url_query_in_path]);
     else
@@ -703,7 +708,7 @@ void S3StorageParsedArguments::fromAST(ASTs & args, ContextPtr context, bool wit
 static void addStructureAndFormatToArgsIfNeededS3(
     ASTs & args, const String & structure_, const String & format_, ContextPtr context, bool with_structure, size_t max_number_of_arguments)
 {
-    if (auto collection = tryGetNamedCollectionWithOverrides(args, context))
+    if (auto collection = tryGetNamedCollectionWithOverrides(args, context, s3DestinationKeys()))
     {
         /// In case of named collection, just add key-value pairs "format='...', structure='...'"
         /// at the end of arguments to override existed format and structure with "auto" values.

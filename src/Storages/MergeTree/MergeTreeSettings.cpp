@@ -2152,6 +2152,9 @@ namespace ErrorCodes
     )", 0) \
     DECLARE(Bool, table_readonly, false, R"(
     If set to true, the table is in read-only mode. Any attempts to insert data or modify the table will fail.
+
+    Since version 26.12, a `RESTORE` of data into the table is rejected as well. Only a `RESTORE` with the setting
+    `create_table = 'create'` is allowed, because it creates the table. Use that setting to restore a backup of a read-only table.
     )", 0) \
 
 #define MAKE_OBSOLETE_MERGE_TREE_SETTING(M, TYPE, NAME, DEFAULT) \

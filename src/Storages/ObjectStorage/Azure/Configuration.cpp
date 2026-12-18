@@ -66,6 +66,11 @@ const std::unordered_set<std::string_view> optional_configuration_keys = {
     "tenant_id",
 };
 
+const std::vector<String> & StorageAzureConfiguration::getNamedCollectionDestinationKeys() const
+{
+    return azureDestinationKeys();
+}
+
 void StorageAzureConfiguration::check(ContextPtr context)
 {
     auto url = Poco::URI(connection_params.getConnectionURLWithoutQuery());
@@ -656,7 +661,7 @@ void addStructureAndFormatToArgsIfNeededAzure(
     ContextPtr context,
     bool with_structure)
 {
-    if (auto collection = tryGetNamedCollectionWithOverrides(args, context))
+    if (auto collection = tryGetNamedCollectionWithOverrides(args, context, azureDestinationKeys()))
     {
         /// In case of named collection, just add key-value pairs "format='...', structure='...'"
         /// at the end of arguments to override existed format and structure with "auto" values.

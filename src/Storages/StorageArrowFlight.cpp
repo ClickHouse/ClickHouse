@@ -40,7 +40,7 @@ namespace Setting
 StorageArrowFlight::Configuration StorageArrowFlight::getConfiguration(ASTs & args, ContextPtr context_, const StorageID * table_id)
 {
     StorageArrowFlight::Configuration configuration;
-    if (auto named_collection = tryGetNamedCollectionWithOverrides(args, context_, true, nullptr, table_id))
+    if (auto named_collection = tryGetNamedCollectionWithOverrides(args, context_, /* destination_keys= */ {"host", "port"}, true, nullptr, table_id))
     {
         configuration = StorageArrowFlight::processNamedCollectionResult(*named_collection);
     }

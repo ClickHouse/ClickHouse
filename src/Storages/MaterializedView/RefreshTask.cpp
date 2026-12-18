@@ -67,6 +67,11 @@ namespace RefreshSetting
     extern const RefreshSettingsUInt64 refresh_retry_max_backoff_ms;
 }
 
+namespace FailPoints
+{
+    extern const char refresh_mv_pause_before_exchange[];
+}
+
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
@@ -927,7 +932,7 @@ std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_versi
 
         if (!refresh_append)
         {
-            refresh_context->setParentTable(view_storage_id.uuid);
+            refresh_context->setParentTable(view_storage_id.hasUUID() ? view_storage_id.uuid : UUIDHelpers::generateV4());
             refresh_context->setDDLQueryCancellation(execution.cancel_ddl_queries.get_token());
             if (root_znode_version != -1)
                 refresh_context->setDDLAdditionalChecksOnEnqueue({zkutil::makeCheckRequest(coordination.path, root_znode_version)});
@@ -1029,6 +1034,8 @@ std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_versi
         /// Exchange tables.
         if (!refresh_append)
         {
+            FailPointInjection::pauseFailPoint(FailPoints::refresh_mv_pause_before_exchange);
+
             query_for_logging = "(exchange tables)";
             normalized_query_hash = normalizedQueryHash(query_for_logging, false);
             table_to_drop = view->exchangeTargetTable(new_table_id, refresh_context);
