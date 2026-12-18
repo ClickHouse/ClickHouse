@@ -132,10 +132,10 @@ public:
 protected:
     [[noreturn]] CachePriorityGuard & getPriorityGuard() const override;
 
-    void setMaintenance(const Maintenance & maintenance_) override
+    void setInvalidateNotifier(size_t threshold, std::function<void()> on_invalidate) override
     {
-        getPriority(SegmentType::Data).setMaintenance(maintenance_);
-        getPriority(SegmentType::System).setMaintenance(maintenance_);
+        getPriority(SegmentType::Data).setInvalidateNotifier(threshold, on_invalidate);
+        getPriority(SegmentType::System).setInvalidateNotifier(threshold, on_invalidate);
     }
 
     size_t removeInvalidatedEntries(size_t max_batch) override

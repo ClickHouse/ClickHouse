@@ -170,6 +170,29 @@ $CLICKHOUSE_CLIENT -m -q "
         access_key_id = 'k', secret_access_key = 's'); -- { serverError ACCESS_DENIED }
 "
 
+# `from_env` placeholders resolve to the server's environment, so they must not
+# satisfy the explicit-credentials requirement even with dynamic_disk_allow_from_env.
+# A `from_env` disk type could hide an S3 disk, so it is treated as S3 and rejected.
+$CLICKHOUSE_CLIENT --dynamic_disk_allow_from_env=1 -m -q "
+    CREATE TABLE ${TABLE} (x UInt8) ENGINE = MergeTree ORDER BY tuple()
+    SETTINGS disk = disk(name = '${DISK}_env', type = s3,
+        endpoint = 'http://localhost:11111/test/${DB}_env/',
+        access_key_id = 'from_env ${DB}_AKID', secret_access_key = 'from_env ${DB}_SAK'); -- { serverError ACCESS_DENIED }
+    CREATE TABLE ${TABLE} (x UInt8) ENGINE = MergeTree ORDER BY tuple()
+    SETTINGS disk = disk(name = '${DISK}_indirect_type', type = 'from_env ${DB}_DISK_TYPE',
+        endpoint = 'http://localhost:11111/test/${DB}_indirect_type/',
+        access_key_id = 'k', secret_access_key = 's'); -- { serverError ACCESS_DENIED }
+"
+
+# `include` could pull S3 credentials from server config into a user-created disk.
+$CLICKHOUSE_CLIENT --dynamic_disk_allow_include=1 -q "
+    CREATE TABLE ${TABLE} (x UInt8) ENGINE = MergeTree ORDER BY tuple()
+    SETTINGS disk = disk(name = '${DISK}_include', type = s3,
+        endpoint = 'http://localhost:11111/test/${DB}_include/', include = '${DB}_some_disk',
+        access_key_id = 'k', secret_access_key = 's')
+    -- { serverError ACCESS_DENIED }
+"
+
 # Create a dummy table so the `BACKUP` statements reach credential resolution and
 # not an earlier "unknown table" error, then batch the negative backups:
 #  * named collection with use_environment_credentials = 1 -> server-credential rejection

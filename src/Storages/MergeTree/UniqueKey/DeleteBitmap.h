@@ -79,6 +79,10 @@ public:
     /// True if `row` is set.
     [[nodiscard]] bool contains(UInt64 row) const;
 
+    /// Build a per-row keep mask (1=keep, 0=deleted) for rows [`begin`, `begin` + `n`) into `out_keep`;
+    /// returns the number kept. Caller sizes `out_keep` to `n`.
+    size_t buildKeepFilterRange(UInt64 begin, size_t n, UInt8 * out_keep) const;
+
     /// Zero `filter[row - begin]` for every set row in [`begin`, `begin` + `n`); returns how many rows that is.
     size_t clearInFilter(UInt64 begin, size_t n, UInt8 * filter) const;
 
@@ -96,13 +100,12 @@ public:
     /// True if no bits are set.
     [[nodiscard]] bool empty() const;
 
-    /// |bitmap ∩ [begin, end)|. In 32-bit mode reads only the containers the range covers, not the ones before it.
+    /// |bitmap ∩ [begin, end)|, computed as `rank(end-1) - rank(begin-1)`.
+    /// O(log N) per `rank` on bitset containers, O(log K) on array containers.
     [[nodiscard]] size_t rangeCardinality(UInt64 begin, UInt64 end) const;
 
     /// All set row indices in ascending order. O(cardinality).
     [[nodiscard]] std::vector<UInt64> toVector() const;
-    /// Call `visit` on every set row in ascending order, without materializing them.
-    void forEach(const std::function<void(UInt64)> & visit) const;
     [[nodiscard]] IColumn::Permutation toPermutation() const;
 
     /// Portable-serialized size + a small entry overhead. Stable proxy for
@@ -164,22 +167,6 @@ private:
 
     [[nodiscard]] bool is64Bit() const;
     void upgradeTo64();
-};
-
-/// Counts a `DeleteBitmap`'s set rows before a given row below `rows_count`, from per-container counts taken once.
-/// Borrows the bitmap.
-class DeleteBitmapPrefixCounts
-{
-public:
-    DeleteBitmapPrefixCounts(const DeleteBitmap & bitmap_, UInt64 rows_count);
-
-    /// |bitmap ∩ [0, `row`)|, for `row` < `rows_count`.
-    [[nodiscard]] UInt64 countBefore(UInt64 row) const;
-
-private:
-    const DeleteBitmap & bitmap;
-    /// Set rows before each container, so a lookup reads only the container holding `row`; empty for an empty bitmap.
-    std::vector<UInt64> before_container;
 };
 
 /// Result of a tolerant, non-throwing `.rbm` parse for inspection tooling

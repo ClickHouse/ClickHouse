@@ -134,8 +134,6 @@ protected:
     const MergeTreeIndices skip_indices;
     const String marks_file_extension;
     const CompressionCodecPtr default_codec;
-    /// The full description of `default_codec`, built by the first `getSubstreamCodec` that needs it.
-    mutable ASTPtr default_codec_description;
 
     const bool compute_granularity;
 
@@ -201,19 +199,7 @@ private:
     void initPrimaryIndex();
 
     virtual void fillIndexGranularity(size_t index_granularity_for_block, size_t rows_in_block) = 0;
-    void serializePrimaryIndexRow(const Block & index_block, size_t row);
-    /// Into `index_columns`, the server's: the caller holds `ServerOwnedMemoryScope` and the parts arena.
-    void savePrimaryIndexRowInMemory(const Block & index_block, size_t row);
-
-    MergeTreeIndexSerializationState getIndexSerializationState()
-    {
-        return
-        {
-            .index_granularity = index_granularity.get(),
-            .can_use_adaptive_granularity = settings.can_use_adaptive_granularity,
-            .cached_marks = &cached_index_marks,
-        };
-    }
+    void calculateAndSerializePrimaryIndexRow(const Block & index_block, size_t row);
 
     struct ExecutionStatistics
     {
