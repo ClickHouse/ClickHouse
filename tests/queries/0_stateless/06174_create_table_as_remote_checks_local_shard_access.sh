@@ -116,6 +116,14 @@ echo "--- the definition keeps the target that was checked: an expression is not
 as_user "CREATE TABLE remote_expression (s String) AS remote('127.0.0.1', if(currentUser() = '${user}', '${CLICKHOUSE_DATABASE}', '${secret_database}'), 'own')"
 $CLICKHOUSE_CLIENT -q "DETACH TABLE remote_expression; ATTACH TABLE remote_expression"
 $CLICKHOUSE_CLIENT -q "SELECT * FROM remote_expression"
+# Also for a nested `remote`, which is analyzed again when a query comes back to this server with the credentials
+# of the outer one: inside another function (`loop`) and in a subquery (`view`).
+as_user "CREATE TABLE remote_expression_loop (s String) AS remote('127.0.0.1', loop(remote('127.0.0.1', if(currentUser() = '${user}', '${CLICKHOUSE_DATABASE}', '${secret_database}'), 'own')))"
+as_user "CREATE TABLE remote_expression_view (s String) AS remote('127.0.0.1', view(SELECT * FROM remote('127.0.0.1', if(currentUser() = '${user}', '${CLICKHOUSE_DATABASE}', '${secret_database}'), 'own')))"
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name LIKE 'remote_expression_%' AND create_table_query LIKE '%currentUser%'"
+$CLICKHOUSE_CLIENT -q "DETACH TABLE remote_expression_view; ATTACH TABLE remote_expression_view"
+$CLICKHOUSE_CLIENT -q "SELECT * FROM remote_expression_view SETTINGS prefer_localhost_replica = 0"
+$CLICKHOUSE_CLIENT -q "SELECT * FROM remote_expression_loop LIMIT 1 SETTINGS prefer_localhost_replica = 0"
 
 echo "--- a table that exists is loaded without the check"
 $CLICKHOUSE_CLIENT -q "REVOKE SELECT, INSERT ON ${CLICKHOUSE_DATABASE}.own FROM ${user}"
