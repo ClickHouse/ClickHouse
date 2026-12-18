@@ -739,6 +739,17 @@ inline void writeDoubleQuotedString(std::string_view s, WriteBuffer & buf)
     writeAnyQuotedString<'"'>(s, buf);
 }
 
+/// Text inside a Graphviz DOT quoted string: `"` and `\` are escaped with a backslash, every other byte is literal.
+inline void writeGraphvizEscapedString(std::string_view s, WriteBuffer & buf)
+{
+    for (char c : s)
+    {
+        if (c == '"' || c == '\\')
+            writeChar('\\', buf);
+        writeChar(c, buf);
+    }
+}
+
 /// Outputs a string in backquotes.
 inline void writeBackQuotedString(std::string_view s, WriteBuffer & buf)
 {
@@ -1132,6 +1143,12 @@ inline void writeDateTimeUnixTimestamp(DateTime64 datetime64, UInt32 scale, Writ
     scale = scale > MaxScale ? MaxScale : scale;
 
     auto components = DecimalUtils::split(datetime64, scale);
+    /// With a zero whole part, the sign of a negative value is in the fractional part.
+    if (components.whole == 0 && components.fractional < 0)
+    {
+        buf.write('-');
+        components.fractional = -components.fractional;
+    }
     writeIntText(components.whole, buf);
 
     if (scale > 0)
@@ -1396,7 +1413,10 @@ void writeDecimalFractional(const T & x, UInt32 scale, WriteBuffer & ostr, bool 
         }
     }
 
-    constexpr size_t max_digits = std::numeric_limits<UInt256>::digits10;
+    /// The 512-bit integers have twice as many digits, and only they need the larger buffer.
+    constexpr size_t max_digits = sizeof(T) > sizeof(UInt256)
+        ? std::numeric_limits<UInt512>::digits10
+        : std::numeric_limits<UInt256>::digits10;
     /// The digits go to a buffer on the stack, so this is checked in the release build as well: the scale
     /// of a `DecimalField` is not tied to a data type, and a value that slipped through a boundary without
     /// validation must not write past the buffer.
@@ -1416,8 +1436,10 @@ void writeDecimalFractional(const T & x, UInt32 scale, WriteBuffer & ostr, bool 
         writeFixedDigits(static_cast<UInt64>(x), scale, buf);
     else if constexpr (sizeof(T) <= sizeof(UInt128))
         writeFixedDigits(static_cast<UInt128>(x), scale, buf);
-    else
+    else if constexpr (sizeof(T) <= sizeof(UInt256))
         writeFixedDigits(static_cast<UInt256>(x), scale, buf);
+    else
+        writeFixedDigits(static_cast<UInt512>(x), scale, buf);
 
     size_t length = 0;
     if (fixed_fractional_length)
@@ -1449,7 +1471,9 @@ void writeText(Decimal<T> x, UInt32 scale, WriteBuffer & ostr, bool trailing_zer
     /// arithmetic that depends on it: a scale wider than the type overflows `scaleMultiplier` and the rounding
     /// below, and a scale of 2^31 or more becomes a negative exponent, which gives a division by zero.
     constexpr size_t max_scale = DecimalUtils::max_precision<Decimal<T>>;
-    constexpr size_t max_fractional_length = std::numeric_limits<UInt256>::digits10;
+    constexpr size_t max_fractional_length = sizeof(T) > sizeof(UInt256)
+        ? std::numeric_limits<UInt512>::digits10
+        : std::numeric_limits<UInt256>::digits10;
     if (scale > max_scale || fractional_length > max_fractional_length) [[unlikely]]
         throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND,
             "Cannot write a decimal with scale {} and {} fractional digits: the maximum scale is {} and at most {} fractional digits are supported",

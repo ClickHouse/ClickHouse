@@ -1,0 +1,116 @@
+---
+title: 'Можно ли использовать CUBE, ROLLUP или GROUPING SETS в materialized view?'
+sidebarTitle: 'CUBE, ROLLUP и GROUPING SETS в materialized view'
+slug: /resources/support-center/knowledge-base/materialized-views/group-by-modifiers-in-materialized-views
+description: 'Модификаторы GROUP BY работают в incremental materialized view. Храните в целевой таблице столбец GROUPING, чтобы строки промежуточных итогов не смешивались со строками, где ключи действительно пустые или нулевые.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Data Modelling', 'Best Practices']
+keywords: ['materialized view', 'CUBE', 'ROLLUP', 'GROUPING SETS', 'GROUPING', 'промежуточные итоги', 'AggregatingMergeTree', 'group_by_use_nulls']
+---
+
+Да. `WITH CUBE`, `WITH ROLLUP` и `GROUPING SETS` работают в `SELECT` incremental materialized view. Представление вычисляет промежуточные итоги для каждого вставляемого блока и записывает их в целевую таблицу вместе с детальными строками. Чтобы результатом можно было пользоваться, нужны две вещи: целевая таблица, в которой строки из разных вставок объединяются при слиянии, и столбец с уровнем группировки, чтобы строки промежуточных итогов нельзя было спутать с детальными.
+
+## Пример {#example}
+
+Целевая таблица имеет движок [`AggregatingMergeTree`](/ru/reference/engines/table-engines/mergetree-family/aggregatingmergetree), а результат функции [`GROUPING`](/ru/reference/functions/aggregate-functions/grouping_function) является первым столбцом её ключа сортировки:
+
+```sql
+CREATE TABLE visits
+(
+    country LowCardinality(String),
+    device LowCardinality(String),
+    hits UInt64
+)
+ENGINE = MergeTree
+ORDER BY (country, device);
+
+CREATE TABLE visits_cube
+(
+    grouping_id UInt64,
+    country LowCardinality(String),
+    device LowCardinality(String),
+    hits SimpleAggregateFunction(sum, UInt64)
+)
+ENGINE = AggregatingMergeTree
+ORDER BY (grouping_id, country, device);
+
+CREATE MATERIALIZED VIEW visits_cube_mv TO visits_cube AS
+SELECT
+    grouping(country, device) AS grouping_id,
+    country,
+    device,
+    sum(hits) AS hits
+FROM visits
+GROUP BY
+    country,
+    device
+    WITH CUBE;
+
+INSERT INTO visits VALUES
+    ('DE', 'desktop', 10),
+    ('DE', 'mobile', 20),
+    ('FR', 'desktop', 30),
+    ('', 'mobile', 100);
+
+INSERT INTO visits VALUES ('DE', 'mobile', 5);
+```
+
+Представление агрегирует данные каждого `INSERT` по отдельности, поэтому в целевой таблице хранится несколько строк с одинаковым ключом, пока фоновые слияния не объединят их. Поэтому при чтении агрегируйте данные повторно:
+
+```sql
+SELECT
+    grouping_id,
+    country,
+    device,
+    sum(hits) AS hits
+FROM visits_cube
+GROUP BY
+    grouping_id,
+    country,
+    device
+ORDER BY
+    grouping_id,
+    country,
+    device;
+```
+
+```text
+    ┌─grouping_id─┬─country─┬─device──┬─hits─┐
+ 1. │           0 │         │ mobile  │  100 │
+ 2. │           0 │ DE      │ desktop │   10 │
+ 3. │           0 │ DE      │ mobile  │   25 │
+ 4. │           0 │ FR      │ desktop │   30 │
+ 5. │           1 │         │         │  100 │
+ 6. │           1 │ DE      │         │   35 │
+ 7. │           1 │ FR      │         │   30 │
+ 8. │           2 │         │ desktop │   40 │
+ 9. │           2 │         │ mobile  │  125 │
+10. │           3 │         │         │  165 │
+    └─────────────┴─────────┴─────────┴──────┘
+```
+
+`grouping(country, device)` возвращает битовую маску с одним битом на каждый аргумент; бит устанавливается, если по соответствующему ключу выполнено агрегирование: `0` обозначает детальные строки, `1` — итоги по каждой стране, `2` — итоги по каждому устройству, а `3` — общий итог. Чтобы получить только один уровень, отфильтруйте результат по этому значению, например `WHERE grouping_id = 1` для итогов по странам.
+
+## Зачем нужен столбец группировки {#why-the-grouping-column-is-needed}
+
+В строке промежуточного итога ключ, не входящий в набор группировки, получает значение по умолчанию для своего типа: здесь это пустая строка, а для числа — `0`. Поэтому строка промежуточного итога выглядит так же, как детальная строка, ключ которой действительно пуст или равен нулю. В примере есть такая строка — визит с пустым `country`.
+
+Без `grouping_id` строки 1 и 9 результата имеют одинаковый ключ `('', 'mobile')`; то же относится к строкам 5 и 10. `AggregatingMergeTree` суммирует строки с одинаковым ключом сортировки, поэтому целевая таблица, упорядоченная только по `(country, device)`, вернёт `225` хитов для `('', 'mobile')` и `265` хитов для `('', '')`. Ни одно из этих чисел не совпадает ни с детальным значением, ни с промежуточным итогом.
+
+## Хранение меньшего числа уровней {#store-fewer-levels}
+
+`CUBE` вычисляет все комбинации ключей, поэтому каждый дополнительный ключ удваивает число наборов группировки, которые вычисляются и сохраняются при каждой вставке. Чтобы хранить меньше уровней, замените `WITH CUBE` на `WITH ROLLUP` или перечислите только нужные уровни, например `GROUP BY GROUPING SETS ((country, device), (device), ())`.
+
+## Альтернатива: NULL в строках промежуточных итогов {#alternative-null-in-subtotal-rows}
+
+При включённой настройке [`group_by_use_nulls`](/ru/reference/settings/session-settings/group-by#group_by_use_nulls) ключи в строках промежуточных итогов принимают значение `NULL` вместо значений по умолчанию. Чтобы использовать её в materialized view:
+
+* добавьте `SETTINGS group_by_use_nulls = 1` в конец запроса `SELECT` представления;
+* объявите ключевые столбцы целевой таблицы как `Nullable`, например `LowCardinality(Nullable(String))`;
+* создайте целевую таблицу с настройкой `MergeTree` [`allow_nullable_key = 1`](/ru/reference/settings/merge-tree-settings/allow#allow_nullable_key), поскольку в этом случае её ключ сортировки содержит столбцы типа `Nullable`.
+
+## Связанные страницы {#related-pages}
+
+* [Модификаторы `GROUP BY`: `ROLLUP`, `CUBE`, `GROUPING SETS`](/ru/reference/statements/select/group-by#rollup-modifier)
+* [Инкрементальные материализованные представления](/ru/concepts/features/materialized-views/incremental-materialized-view)
