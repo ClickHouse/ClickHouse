@@ -13,8 +13,10 @@
 #include <Interpreters/Context.h>
 #include <base/find_symbols.h>
 #include <Poco/String.h>
+#include <boost/program_options/options_description.hpp>
 #include <algorithm>
 #include <cctype>
+#include <sstream>
 #include <string_view>
 #include <unordered_set>
 #include <vector>
@@ -798,6 +800,18 @@ String formatQuery(String query)
     }
 
     return res;
+}
+
+String printToString(const std::function<void(std::ostream &)> & print)
+{
+    std::ostringstream stream; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
+    print(stream);
+    return stream.str();
+}
+
+String formatOptionsDescription(const boost::program_options::options_description & description)
+{
+    return printToString([&](std::ostream & stream) { stream << description; });
 }
 
 }

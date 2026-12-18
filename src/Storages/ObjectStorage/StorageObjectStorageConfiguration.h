@@ -468,6 +468,8 @@ public:
 
     /// Set by `initialize` to the named collection the arguments come from.
     String named_collection_name;
+    /// The named collection, with the overrides of the engine arguments.
+    std::shared_ptr<const NamedCollection> named_collection;
 
     /// False when the storage is instantiated from anything other than a user-issued `CREATE`
     /// (ATTACH, server startup, RESTORE, replicated-DDL replay). `initPartitionStrategy` must not

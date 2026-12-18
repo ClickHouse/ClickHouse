@@ -14,13 +14,15 @@ ENGINE = MergeTree ORDER BY tuple() SETTINGS allow_experimental_text_index_coars
 CREATE TABLE tab (s String, INDEX idx s TYPE text(tokenizer = ngrams(3), posting_list_codec = 'pfor', coarse_granularity = 131072))
 ENGINE = MergeTree ORDER BY tuple() SETTINGS allow_experimental_text_index_coarse_granularity = 1; -- { serverError BAD_ARGUMENTS }
 
--- Posting lists without packed blocks, and positions, are not supported.
+-- Posting lists without packed blocks, positions and scoring weights are not supported.
 CREATE TABLE tab (s String, INDEX idx s TYPE text(tokenizer = ngrams(3), posting_list_codec = 'none', coarse_granularity = 16))
 ENGINE = MergeTree ORDER BY tuple() SETTINGS allow_experimental_text_index_coarse_granularity = 1; -- { serverError BAD_ARGUMENTS }
 CREATE TABLE tab (s String, INDEX idx s TYPE text(tokenizer = ngrams(3), coarse_granularity = 16))
 ENGINE = MergeTree ORDER BY tuple() SETTINGS allow_experimental_text_index_coarse_granularity = 1, text_index_posting_list_codec = 'none'; -- { serverError BAD_ARGUMENTS }
 CREATE TABLE tab (s String, INDEX idx s TYPE text(tokenizer = splitByNonAlpha, posting_list_codec = 'pfor', coarse_granularity = 16, support_phrase_search = 1))
 ENGINE = MergeTree ORDER BY tuple() SETTINGS allow_experimental_text_index_coarse_granularity = 1; -- { serverError BAD_ARGUMENTS }
+CREATE TABLE tab (s String, INDEX idx s TYPE text(tokenizer = splitByNonAlpha, posting_list_codec = 'pfor', coarse_granularity = 16, scoring = 'bm25'))
+ENGINE = MergeTree ORDER BY tuple() SETTINGS allow_experimental_text_index_coarse_granularity = 1, allow_experimental_text_index_scoring = 1; -- { serverError BAD_ARGUMENTS }
 
 -- 0 is the default: posting lists of single rows, no experimental setting needed.
 CREATE TABLE tab (s String, INDEX idx s TYPE text(tokenizer = ngrams(3), coarse_granularity = 0))

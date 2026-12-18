@@ -30,6 +30,7 @@
 #include <Storages/RabbitMQ/StorageRabbitMQ.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageMaterializedView.h>
+#include <Storages/StreamingSQLSecurity.h>
 #include <Storages/StreamingStorageRegistry.h>
 #include <boost/algorithm/string/split.hpp>
 #include <boost/algorithm/string/trim.hpp>
@@ -501,7 +502,7 @@ void StorageRabbitMQ::initRabbitMQ()
 
     if (use_user_setup)
     {
-        queues.emplace_back(queue_base);
+        queues = {queue_base};
     }
     else
     {
@@ -511,6 +512,7 @@ void StorageRabbitMQ::initRabbitMQ()
         /// Main exchange -> Bridge exchange -> ( Sharding exchange ) -> Queues -> Consumers
 
         bindExchange(setup_connection.get());
+
         for (const auto i : collections::range(0, num_queues))
             bindQueue(i + 1, setup_connection.get());
 
@@ -691,6 +693,11 @@ void StorageRabbitMQ::bindQueue(size_t queue_id, AMQP::Connection & rabbit_chann
     }
     catch (const Exception & e)
     {
+        /// The broker refuses to declare a queue that exists with other arguments: it is not the queue this table declared,
+        /// so `DROP TABLE` must not delete it. A queue refused for another reason (e.g. `403 ACCESS_REFUSED`) is still the table's.
+        if (rabbit_channel.getChannelCloseCode() == AMQP::PRECONDITION_FAILED)
+            std::erase(queues, queue_name);
+
         /* This error is most likely a result of an attempt to declare queue with different settings if it was declared before. So for a
          * given queue name either deadletter_exchange parameter changed or queue_size changed, i.e. table was declared with different
          * max_block_size parameter. Solution: client should specify a different queue_base parameter or manually delete previously
@@ -703,7 +710,10 @@ void StorageRabbitMQ::bindQueue(size_t queue_id, AMQP::Connection & rabbit_chann
             "which were declared with the same names. ERROR reason: {}", e.message());
     }
 
-    queues.emplace_back(queue.name);
+    /// A failed setup is retried and declares the queues again. The list keeps each queue once, including the ones that
+    /// an earlier attempt declared and the retry has not reached yet, which `DROP TABLE` deletes.
+    if (std::ranges::find(queues, queue.name) == queues.end())
+        queues.emplace_back(queue.name);
     LOG_DEBUG(log, "Queue {} is declared", queue.name);
 
     if (queue.message_count)
@@ -801,11 +811,12 @@ void StorageRabbitMQ::read(
 
 SinkToStoragePtr StorageRabbitMQ::write(const ASTPtr &, const StorageMetadataPtr & metadata_snapshot, ContextPtr local_context, bool /*async_insert*/)
 {
+    auto modified_context = addSettings(local_context);
     auto producer = std::make_unique<RabbitMQProducer>(publisher_pool, shutdown_called, log);
     size_t max_rows = max_rows_per_message;
     /// Need for backward compatibility.
-    if (format_name == "Avro" && local_context->getSettingsRef()[Setting::output_format_avro_rows_in_file].changed)
-        max_rows = local_context->getSettingsRef()[Setting::output_format_avro_rows_in_file].value;
+    if (format_name == "Avro" && modified_context->getSettingsRef()[Setting::output_format_avro_rows_in_file].changed)
+        max_rows = modified_context->getSettingsRef()[Setting::output_format_avro_rows_in_file].value;
     return std::make_shared<MessageQueueSink>(
         std::make_shared<const Block>(metadata_snapshot->getSampleBlock()),
         std::make_shared<const Block>(metadata_snapshot->getSampleBlockNonMaterialized()),
@@ -813,7 +824,7 @@ SinkToStoragePtr StorageRabbitMQ::write(const ASTPtr &, const StorageMetadataPtr
         max_rows,
         std::move(producer),
         getName(),
-        local_context);
+        modified_context);
 }
 
 
@@ -1142,13 +1153,19 @@ bool StorageRabbitMQ::streamToViews(UInt64 cycle_epoch, bool wait_on_worker)
     /// ensure no stale state is reused.
     new_context->makeQueryContext();
 
+    /// Parse the messages with the rights of the table's `SQL SECURITY`; the insert into the views keeps using `new_context`.
+    auto parsing_context = makeParsingContext(new_context, *metadata_snapshot);
+    /// Pin the format settings to the engine context, so the definer's profile cannot change how the data is parsed.
+    const auto parsing_format_settings = makeParsingFormatSettings(new_context, *metadata_snapshot);
+
     for (size_t i = 0; i < num_created_consumers; ++i)
     {
         auto source = std::make_shared<RabbitMQSource>(
-            *this, storage_snapshot, new_context, Names{}, block_size,
+            *this, storage_snapshot, parsing_context, Names{}, block_size,
             max_execution_time_ms, (*rabbitmq_settings)[RabbitMQSetting::rabbitmq_handle_error_mode],
             reject_unhandled_messages, /* ack_in_suffix */false, log, cycle_epoch,
             /* wait_on_worker */wait_on_worker);
+        source->setParsingFormatSettings(parsing_format_settings);
 
         sources.emplace_back(source);
         pipes.emplace_back(source);
@@ -1175,6 +1192,10 @@ bool StorageRabbitMQ::streamToViews(UInt64 cycle_epoch, bool wait_on_worker)
         /* no_destination */ true,
         /* async_isnert */ false);
     auto block_io = interpreter.execute();
+
+    /// The sources are created before the insert, which sets the insertion table that the input formats report errors for.
+    parsing_context->setInsertionTable(
+        new_context->getInsertionTable(), new_context->getInsertionTableColumnNames(), new_context->getInsertionTableColumnsDescription());
 
     block_io.pipeline.complete(Pipe::unitePipes(std::move(pipes)));
     /// Read all consumers in parallel, as Kafka does: with `parallel_view_processing = 0` the pipeline has one thread, and
@@ -1336,6 +1357,8 @@ void registerStorageRabbitMQ(StorageFactory & factory)
     auto creator_fn = [](const StorageFactory::Arguments & args)
     {
         auto rabbitmq_settings = std::make_unique<RabbitMQSettings>();
+        String named_collection_name;
+        String definer_key_from_named_collection;
 
         auto named_collection = tryGetNamedCollectionWithOverrides(
             args.engine_args,
@@ -1346,7 +1369,15 @@ void registerStorageRabbitMQ(StorageFactory & factory)
             &args.table_id,
             args.storage_def->settings);
         if (named_collection)
+        {
             rabbitmq_settings->loadFromNamedCollection(named_collection);
+            named_collection_name = named_collection->getName();
+            definer_key_from_named_collection = StreamingSQLSecurity::findKeyFromNamedCollection(
+                *named_collection,
+                *args.storage_def,
+                {"rabbitmq_host_port", "rabbitmq_address", "rabbitmq_vhost", "rabbitmq_exchange_name", "rabbitmq_routing_key_list",
+                 "rabbitmq_queue_base", "rabbitmq_format"});
+        }
         else if (!args.storage_def->settings)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "RabbitMQ engine must have settings");
 
@@ -1374,7 +1405,17 @@ void registerStorageRabbitMQ(StorageFactory & factory)
                 std::numeric_limits<int>::max(),
                 num_consumers);
 
-        return std::make_shared<StorageRabbitMQ>(args.table_id, args.getContext(), args.columns, args.comment, std::move(rabbitmq_settings), args.mode);
+        /// A schema query of `format_schema_source = 'query'` runs as the definer; block it when it comes from the collection.
+        if (named_collection && definer_key_from_named_collection.empty())
+            definer_key_from_named_collection = StreamingSQLSecurity::findSchemaKeyFromNamedCollection(
+                *named_collection, *args.storage_def, "rabbitmq_schema");
+
+        StreamingSQLSecurity::checkDefinerNotFromNamedCollection(
+            args.query, args.mode, named_collection_name, definer_key_from_named_collection);
+        auto storage = std::make_shared<StorageRabbitMQ>(
+            args.table_id, args.getContext(), args.columns, args.comment, std::move(rabbitmq_settings), args.mode);
+        storage->setDefinerKeyFromNamedCollection(named_collection_name, definer_key_from_named_collection);
+        return storage;
     };
 
     factory.registerStorage(
@@ -1383,6 +1424,7 @@ void registerStorageRabbitMQ(StorageFactory & factory)
         rabbitMQSecretArguments(),
         StorageFactory::StorageFeatures{
             .supports_settings = true,
+            .parses_background_data_as_definer = true,
             .source_access_type = AccessTypeObjects::Source::RABBITMQ,
             .named_collection_argument = true,
             .has_builtin_setting_fn = RabbitMQSettings::hasBuiltin,
@@ -1651,7 +1693,7 @@ The number of rows in one RabbitMQ message depends on whether the format is row-
 - For row-based formats the number of rows in one RabbitMQ message can be controlled by setting `rabbitmq_max_rows_per_message`.
 - For block-based formats we cannot divide block into smaller parts, but the number of rows in one block can be controlled by general setting [max_block_size](/reference/settings/session-settings/max#max_block_size).
 
-## Data durability on power loss {#data-durability}
+)DOCS_MD" + StreamingSQLSecurity::documentation("RabbitMQ(...)") + R"DOCS_MD(## Data durability on power loss {#data-durability}
 
 The `RabbitMQ` engine can silently lose already-consumed rows if the OS page cache is discarded before the inserted data is written to disk. After a batch is pushed to the dependent materialized views, the consumer sends `basic.ack` to the broker, which lets the broker delete those messages. The inserted rows, however, are only durable once the target part is fsynced, which does not happen synchronously by default (`fsync_after_insert = 0`). If the page cache is lost after the acknowledgement but before the target part is fsynced, the broker has already dropped the messages and the consumer resumes past them on reconnect, so the rows are lost with no error and `count()` is simply smaller. A plain process kill does not expose this, because the kernel keeps the page cache and eventually writes it back. A loss of the page cache does expose it; examples are a device-level power loss and an unclean host or kernel reset.
 
