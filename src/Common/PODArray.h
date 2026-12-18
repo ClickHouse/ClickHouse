@@ -78,11 +78,12 @@ void protectMemoryRegion(void * addr, size_t len, int prot);
 
 [[noreturn]] void throw_alloc_error(); /// NOLINT
 
-/// The value of the guard after the right padding, see `PODArrayBase::right_guard_size`.
+/// The values of the guards before and after an array, see `PODArrayBase::left_guard_size`.
+inline constexpr UInt64 left_guard = 0xC2B2AE3D27D4EB4FULL;
 inline constexpr UInt64 right_guard = 0x9E3779B97F4A7C15ULL;
 
 /// The guard before the beginning or after the end of an array is damaged: something wrote outside of the array.
-[[noreturn]] void guardFailed(bool is_left, const char * allocated, size_t bytes, size_t element_size);
+[[noreturn]] void guardFailed(bool is_left, size_t bytes, size_t element_size);
 
 /// The amount of memory occupied by the num_elements of the elements.
 inline size_t byte_size(size_t num_elements, size_t element_size)
@@ -120,8 +121,9 @@ public:
 
     /// Guards against writes outside of the array. They are checked when the memory is reallocated or freed,
     /// and a damaged guard terminates the program: it means that memory is corrupted.
-    /// The left guard is the last bytes of the left padding. They are zero, which includes the element -1.
-    static constexpr size_t left_guard_size = pad_left >= sizeof(UInt64) ? sizeof(UInt64) : 0;
+    /// The left guard is a word in the left padding before the element -1, so it takes no memory.
+    /// The element -1 is zero, and that is checked as well.
+    static constexpr size_t left_guard_size = pad_left >= ELEMENT_SIZE + sizeof(UInt64) ? sizeof(UInt64) : 0;
     /// The right guard is a word after the right padding, in bytes of its own, because writing to the right
     /// padding is allowed by design. It is rounded up to a whole number of elements, like the padding.
     static constexpr size_t right_guard_size = pad_right_ ? integerRoundUp(sizeof(UInt64), ELEMENT_SIZE) : 0;
@@ -141,8 +143,9 @@ protected:
 
     /// The bytes after `c_end_of_storage`.
     static constexpr size_t right_reserved_size = pad_right + right_guard_size;
-    /// The bytes before `c_start` that are zero.
-    static constexpr size_t left_zero_size = pad_left ? std::max(ELEMENT_SIZE, left_guard_size) : 0;
+    /// The bytes before `c_start` that are zero: the element -1. Up to a word of them is checked.
+    static constexpr size_t left_zero_size = pad_left ? ELEMENT_SIZE : 0;
+    static constexpr size_t left_zero_checked_size = std::min(left_zero_size, sizeof(UInt64));
 
     void alloc_for_num_elements(size_t num_elements) /// NOLINT
     {
@@ -150,23 +153,38 @@ protected:
     }
 
     /// For storage that is accessible as a whole.
-    void writeGuards() const
+    void writeLeftGuard() const
     {
         if constexpr (left_zero_size > 0)
             memset(c_start - left_zero_size, 0, left_zero_size);
 
+        if constexpr (left_guard_size > 0)
+            memcpy(c_start - left_zero_size - left_guard_size, &PODArrayDetails::left_guard, sizeof(PODArrayDetails::left_guard));
+    }
+
+    void writeRightGuard() const
+    {
         if constexpr (right_guard_size > 0)
             memcpy(c_end_of_storage + pad_right, &PODArrayDetails::right_guard, sizeof(PODArrayDetails::right_guard));
     }
 
+    /// For storage that is accessible as a whole.
     void checkGuards() const
     {
+        if constexpr (left_zero_checked_size > 0)
+        {
+            UInt64 element = 0;
+            memcpy(&element, c_start - left_zero_checked_size, left_zero_checked_size);
+            if (unlikely(element != 0))
+                PODArrayDetails::guardFailed(true, allocated_bytes(), ELEMENT_SIZE);
+        }
+
         if constexpr (left_guard_size > 0)
         {
             UInt64 guard = 0;
-            memcpy(&guard, c_start - left_guard_size, sizeof(guard));
-            if (unlikely(guard != 0))
-                PODArrayDetails::guardFailed(true, c_start - pad_left, allocated_bytes(), ELEMENT_SIZE);
+            memcpy(&guard, c_start - left_zero_size - left_guard_size, sizeof(guard));
+            if (unlikely(guard != PODArrayDetails::left_guard))
+                PODArrayDetails::guardFailed(true, allocated_bytes(), ELEMENT_SIZE);
         }
 
         if constexpr (right_guard_size > 0)
@@ -174,7 +192,7 @@ protected:
             UInt64 guard = 0;
             memcpy(&guard, c_end_of_storage + pad_right, sizeof(guard));
             if (unlikely(guard != PODArrayDetails::right_guard))
-                PODArrayDetails::guardFailed(false, c_start - pad_left, allocated_bytes(), ELEMENT_SIZE);
+                PODArrayDetails::guardFailed(false, allocated_bytes(), ELEMENT_SIZE);
         }
     }
 
@@ -186,7 +204,8 @@ protected:
         c_start = allocated + pad_left;
         c_end = c_start;
         c_end_of_storage = allocated + bytes - right_reserved_size;
-        writeGuards();
+        writeLeftGuard();
+        writeRightGuard();
         poisonStorage();
     }
 
@@ -223,7 +242,8 @@ protected:
         c_start = allocated + pad_left;
         c_end = c_start + end_diff;
         c_end_of_storage = allocated + bytes - right_reserved_size;
-        writeGuards();
+        writeLeftGuard();
+        writeRightGuard();
         poisonStorage();
     }
 
@@ -255,8 +275,8 @@ protected:
     void poisonUnusedCapacity() const { annotateAccessibleEnd(storageEnd(), c_end + pad_right); }
     void unpoisonUnusedCapacity() const { annotateAccessibleEnd(c_end + pad_right, storageEnd()); }
 
-    /// Under ASan, the left padding is poisoned too, except the zero bytes at its end: the element -1 may be read,
-    /// such as the offset before the first row, and the left guard is checked. The start is rounded up to
+    /// Under ASan, the left padding is poisoned too, which includes the left guard, except the element -1:
+    /// it is zero and may be read, such as the offset before the first row. The start is rounded up to
     /// the 8-byte granule of ASan, so that the poisoning does not reach memory before the allocation.
     void poisonLeftPadding() const
     {
@@ -830,8 +850,8 @@ public:
             rhs.c_end = rhs.c_start + PODArrayDetails::byte_size(lhs_size, sizeof(T));
 
             /// The end of the storage moved, and the right guard with it.
-            this->writeGuards();
-            rhs.writeGuards();
+            this->writeRightGuard();
+            rhs.writeRightGuard();
 
             this->poisonUnusedCapacity();
             rhs.poisonUnusedCapacity();

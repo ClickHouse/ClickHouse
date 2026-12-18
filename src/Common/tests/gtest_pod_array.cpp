@@ -743,6 +743,7 @@ TEST(Common, PODArrayGuards)
     EXPECT_EQ(PaddedPODArray<UInt8>::pad_right, 63);
     EXPECT_EQ(PaddedPODArray<UInt64>::pad_right, 64);
     EXPECT_EQ(PaddedPODArray<UInt8>::left_guard_size, 8);
+    EXPECT_EQ(PaddedPODArray<ItemWithSize<16>>::left_guard_size, 8);
     EXPECT_EQ(PaddedPODArray<UInt8>::right_guard_size, 8);
     EXPECT_EQ(PaddedPODArray<ItemWithSize<16>>::right_guard_size, 16);
     EXPECT_EQ(PODArray<UInt8>::left_guard_size, 0);
@@ -769,7 +770,7 @@ TEST(CommonDeathTest, PODArrayLeftGuard)
 {
     ::testing::FLAGS_gtest_death_test_style = "threadsafe";
 
-    /// A write to the element -1.
+    /// A write to the element -1, which is zero.
     EXPECT_DEATH(
         {
             PaddedPODArray<UInt64> arr(size_t{10}, UInt64{1});
@@ -786,6 +787,29 @@ TEST(CommonDeathTest, PODArrayLeftGuard)
             data[-3] = 1;
         },
         "the guard before the beginning of a PODArray is damaged");
+
+    /// The guard is not zero, so that a write of zeros is found as well.
+    EXPECT_DEATH(
+        {
+            PaddedPODArray<UInt8> arr(size_t{10}, UInt8{1});
+            volatile UInt8 * data = arr.data();
+            data[-3] = 0;
+        },
+        "the guard before the beginning of a PODArray is damaged");
+
+    /// The guard of an array of words is a whole granule of ASan, which reports the write itself.
+#if defined(ADDRESS_SANITIZER)
+    const char * message = "use-after-poison";
+#else
+    const char * message = "the guard before the beginning of a PODArray is damaged";
+#endif
+    EXPECT_DEATH(
+        {
+            PaddedPODArray<UInt64> arr(size_t{10}, UInt64{1});
+            volatile UInt64 * data = arr.data();
+            data[-2] = 0;
+        },
+        message);
 
     /// The guard is checked when the array grows as well.
     EXPECT_DEATH(
