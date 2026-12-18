@@ -1424,6 +1424,9 @@ def test_stored_s3_disk_headers_with_forbidden_header():
 )
 def test_stored_s3_table_headers_forbidden_on_restart(table_name, definition, remove_format):
     # A stored table loads after a ban of its header, and its reads and writes are refused.
+    if remove_format and node1.with_remote_database_disk:
+        pytest.skip("The definition is edited in its metadata file, which a remote database disk does not keep locally")
+
     def assert_forbidden(error):
         assert 'http header "authorization" is forbidden' in error.lower(), error
         assert "Bearer probe" not in server_part_of_error(error), error
