@@ -142,9 +142,8 @@ public:
     }
 
 protected:
-    /// A dummy column (`Nothing`, set index) stores only a row count with no element memory to bound it, so a
-    /// non-empty `Array(Nothing)` could otherwise grow it past 2^64 and publish wrapped offsets. Refuse the
-    /// overflow before the counter changes.
+    /// A dummy column keeps only a row count, with no element memory to bound it, so the count itself must be
+    /// checked for overflow.
     void checkSizeCanGrow(size_t delta) const;
 
     size_t s;

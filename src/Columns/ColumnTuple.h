@@ -165,9 +165,8 @@ public:
     bool canBeInsideNullable() const override { return true; }
 
 private:
-    /// An element-less tuple stores its row count in `column_length` alone, with no element memory to bound it,
-    /// so an `Array(Tuple())` could grow it past 2^64 and publish wrapped offsets. Refuse the overflow before the
-    /// counter changes. A tuple with elements is sized by its element columns, which are bounded themselves.
+    /// A tuple without elements keeps its row count only in `column_length`, with no element memory to bound it,
+    /// so the count itself must be checked for overflow.
     void checkSizeCanGrow(size_t delta) const;
 
     int compareAtImpl(size_t n, size_t m, const IColumn & rhs, int nan_direction_hint, const Collator * collator=nullptr) const;
