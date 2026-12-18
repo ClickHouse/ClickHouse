@@ -3,6 +3,7 @@
 #include <unistd.h>
 #include <Common/DateLUT.h>
 #include <Formats/FormatSettings.h>
+#include <Formats/FormatEncodingRunner.h>
 #include <Formats/FormatParserSharedResources.h>
 #include <Formats/FormatFilterInfo.h>
 #include <Interpreters/Context.h>
@@ -920,14 +921,15 @@ OutputFormatPtr FormatFactory::getOutputFormatParallelIfPossible(
     const std::optional<FormatSettings> & _format_settings,
     FormatFilterInfoPtr format_filter_info) const
 {
-    const auto & output_getter = getCreators(name).output_creator;
-    if (!output_getter)
+    const auto & creators = getCreators(name);
+    const auto & output_getter = creators.output_creator;
+    if (!output_getter && !creators.output_creator_with_encoding_runner)
         throw Exception(ErrorCodes::FORMAT_IS_NOT_SUITABLE_FOR_OUTPUT, "Format {} is not suitable for output", name);
 
     auto format_settings = _format_settings ? *_format_settings : getFormatSettings(context);
     const Settings & settings = context->getSettingsRef();
 
-    if (settings[Setting::output_format_parallel_formatting] && getCreators(name).supports_parallel_formatting
+    if (output_getter && settings[Setting::output_format_parallel_formatting] && creators.supports_parallel_formatting
         && !settings[Setting::output_format_json_array_of_rows])
     {
         auto formatter_creator = [output_getter, sample, format_settings, format_filter_info] (WriteBuffer & output) -> OutputFormatPtr
@@ -957,8 +959,8 @@ OutputFormatPtr FormatFactory::getOutputFormat(
     const std::optional<FormatSettings> & _format_settings,
     FormatFilterInfoPtr format_filter_info) const
 {
-    const auto & output_getter = getCreators(name).output_creator;
-    if (!output_getter)
+    const auto & creators = getCreators(name);
+    if (!creators.output_creator && !creators.output_creator_with_encoding_runner)
         throw Exception(ErrorCodes::FORMAT_IS_NOT_SUITABLE_FOR_OUTPUT, "Format {} is not suitable for output", name);
 
     if (context->hasQueryContext() && context->getSettingsRef()[Setting::log_queries])
@@ -967,7 +969,17 @@ OutputFormatPtr FormatFactory::getOutputFormat(
     auto format_settings = _format_settings ? *_format_settings : getFormatSettings(context);
     format_settings.max_threads = context->getSettingsRef()[Setting::max_threads];
 
-    auto format = output_getter(buf, sample, format_settings, format_filter_info);
+    OutputFormatPtr format;
+    if (creators.output_creator_with_encoding_runner)
+    {
+        /// All the output formats of a query share one runner.
+        auto encoding_runner = context->hasQueryContext()
+            ? context->getFormatEncodingRunner()
+            : std::make_shared<FormatEncodingRunner>(context->getSettingsRef());
+        format = creators.output_creator_with_encoding_runner(buf, sample, format_settings, format_filter_info, std::move(encoding_runner));
+    }
+    else
+        format = creators.output_creator(buf, sample, format_settings, format_filter_info);
 
     /// It's a kludge. Because I cannot remove context from MySQL format.
     if (auto * mysql = typeid_cast<MySQLOutputFormat *>(format.get()))
@@ -1116,6 +1128,16 @@ void FormatFactory::registerOutputFormat(const String & name, OutputCreator outp
     if (target)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "FormatFactory: Output format {} is already registered", name);
     target = std::move(output_creator);
+    registerFileExtension(name, name);
+    KnownFormatNames::instance().add(name, /* case_insensitive = */ true);
+}
+
+void FormatFactory::registerOutputFormatWithEncodingRunner(const String & name, OutputCreatorWithEncodingRunner output_creator)
+{
+    auto & creators = getOrCreateCreators(name);
+    if (creators.output_creator || creators.output_creator_with_encoding_runner)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "FormatFactory: Output format {} is already registered", name);
+    creators.output_creator_with_encoding_runner = std::move(output_creator);
     registerFileExtension(name, name);
     KnownFormatNames::instance().add(name, /* case_insensitive = */ true);
 }
@@ -1438,7 +1460,7 @@ bool FormatFactory::isInputFormat(const String & name) const
 bool FormatFactory::isOutputFormat(const String & name) const
 {
     auto it = dict.find(toLowerCopyASCII(name));
-    return it != dict.end() && it->second.output_creator;
+    return it != dict.end() && (it->second.output_creator || it->second.output_creator_with_encoding_runner);
 }
 
 bool FormatFactory::checkIfFormatHasSchemaReader(const String & name) const

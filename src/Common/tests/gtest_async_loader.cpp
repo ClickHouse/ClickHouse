@@ -21,6 +21,7 @@
 #include <Core/Field.h>
 #include <Common/Exception.h>
 #include <Common/AsyncLoader.h>
+#include <Common/CurrentMetrics.h>
 #include <Common/ProfileEvents.h>
 #include <Common/randomSeed.h>
 #include <Common/ThreadPool.h>
@@ -1725,7 +1726,9 @@ TEST(AsyncLoader, SpawnIsRequiredWhileNoWorkerHasStarted)
     // No worker has started, so every spawn here runs with injections blocked and succeeds. One that
     // counted a queued worker as a drainer would call `trySchedule`, which the injector fails.
     const auto failures_before = spawnFailures();
-    const auto submitted_before = limits.pool.active();
+    // The global pool also counts threads of earlier tests that are still exiting, so workers are counted in the loader's pool.
+    auto submitted_workers = [] { return CurrentMetrics::get(CurrentMetrics::TablesLoaderBackgroundThreadsScheduled); };
+    const auto submitted_before = submitted_workers();
     {
         AlwaysFailToAllocateThread always_fail;
         for (size_t i = 0; i < 4; i++)
@@ -1734,7 +1737,7 @@ TEST(AsyncLoader, SpawnIsRequiredWhileNoWorkerHasStarted)
     const auto failures = spawnFailures() - failures_before;
     // Zero failures alone would also hold if no spawn had been attempted, so require that each of the
     // four enqueues submitted a worker of its own.
-    const auto submitted = limits.pool.active() - submitted_before;
+    const auto submitted = submitted_workers() - submitted_before;
 
     limits.restore(); // Let the submitted workers start and drain everything
     waitLoad(tasks);

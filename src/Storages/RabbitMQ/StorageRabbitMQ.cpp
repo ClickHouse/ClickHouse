@@ -501,7 +501,7 @@ void StorageRabbitMQ::initRabbitMQ()
 
     if (use_user_setup)
     {
-        queues.emplace_back(queue_base);
+        queues = {queue_base};
     }
     else
     {
@@ -511,6 +511,7 @@ void StorageRabbitMQ::initRabbitMQ()
         /// Main exchange -> Bridge exchange -> ( Sharding exchange ) -> Queues -> Consumers
 
         bindExchange(setup_connection.get());
+
         for (const auto i : collections::range(0, num_queues))
             bindQueue(i + 1, setup_connection.get());
 
@@ -691,6 +692,11 @@ void StorageRabbitMQ::bindQueue(size_t queue_id, AMQP::Connection & rabbit_chann
     }
     catch (const Exception & e)
     {
+        /// The broker refuses to declare a queue that exists with other arguments: it is not the queue this table declared,
+        /// so `DROP TABLE` must not delete it. A queue refused for another reason (e.g. `403 ACCESS_REFUSED`) is still the table's.
+        if (rabbit_channel.getChannelCloseCode() == AMQP::PRECONDITION_FAILED)
+            std::erase(queues, queue_name);
+
         /* This error is most likely a result of an attempt to declare queue with different settings if it was declared before. So for a
          * given queue name either deadletter_exchange parameter changed or queue_size changed, i.e. table was declared with different
          * max_block_size parameter. Solution: client should specify a different queue_base parameter or manually delete previously
@@ -703,7 +709,10 @@ void StorageRabbitMQ::bindQueue(size_t queue_id, AMQP::Connection & rabbit_chann
             "which were declared with the same names. ERROR reason: {}", e.message());
     }
 
-    queues.emplace_back(queue.name);
+    /// A failed setup is retried and declares the queues again. The list keeps each queue once, including the ones that
+    /// an earlier attempt declared and the retry has not reached yet, which `DROP TABLE` deletes.
+    if (std::ranges::find(queues, queue.name) == queues.end())
+        queues.emplace_back(queue.name);
     LOG_DEBUG(log, "Queue {} is declared", queue.name);
 
     if (queue.message_count)
