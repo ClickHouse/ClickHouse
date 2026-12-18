@@ -214,13 +214,14 @@ private:
 class ParquetFullyCachedInputFormat final : public IInputFormat
 {
 public:
-    explicit ParquetFullyCachedInputFormat(SharedHeader header_);
+    ParquetFullyCachedInputFormat(SharedHeader header_, FormatParserSharedResourcesPtr parser_shared_resources_);
 
     /// nullptr unless the caches hold the footer and every column of `header` in every row group the footer statistics select.
     /// Also nullptr if the column index can prune the pages of such a row group: the index is in the file.
     static std::shared_ptr<ParquetFullyCachedInputFormat> tryCreate(
         SharedHeader header,
         const FormatSettings & format_settings,
+        FormatParserSharedResourcesPtr parser_shared_resources,
         FormatFilterInfoPtr format_filter_info,
         const std::optional<RelativePathWithMetadata> & object_with_metadata,
         const FileBucketInfoPtr & buckets_to_read,
@@ -238,7 +239,14 @@ public:
 private:
     Chunk read() override;
 
+    /// Copies the rows of the block out of the cached chunks of its columns on the parsing threads of the query,
+    /// if there is enough to copy and this reader has a share of the threads. Otherwise `Reader::formChunk`
+    /// copies them on this thread.
+    void copyColumnsFromCacheInParallel(const Parquet::Reader::RowGroup & row_group, Parquet::Reader::RowSubgroup & row_subgroup);
+
     Parquet::Reader reader;
+    /// Shared by the readers of the query. Can be nullptr: then every block is formed on this thread.
+    FormatParserSharedResourcesPtr parser_shared_resources;
     size_t next_row_group = 0;
     size_t next_row_subgroup = 0;
     size_t approx_bytes_read_for_chunk = 0;
