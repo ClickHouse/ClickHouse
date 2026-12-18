@@ -1,0 +1,92 @@
+---
+slug: /clickstack/observability/integration-examples/apollo-router
+title: 'Monitoring Apollo GraphOS Router with ClickHouse Observability'
+sidebarTitle: 'Apollo GraphOS Router'
+description: 'Send traces and metrics from Apollo GraphOS Router and Apollo Router Core to ClickHouse Observability with the built-in OTLP exporters.'
+doc_type: 'guide'
+keywords: ['Apollo', 'GraphOS Router', 'Apollo Router Core', 'GraphQL', 'federation', 'supergraph', 'OTLP', 'traces', 'metrics', 'OpenTelemetry', 'ClickHouse Observability']
+---
+
+import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
+
+import { ClickStackIntegrates } from '/snippets/components/ClickStackIntegrates/ClickStackIntegrates.jsx'
+
+<ClickStackIntegrates signals={['traces', 'metrics']} />
+
+GraphOS Router and Apollo Router Core have built-in OTLP exporters for traces and metrics. You turn them on in the router's YAML configuration and point them at ClickHouse Observability, with no collector or plugin to install.
+
+## Prerequisites {#prerequisites}
+
+- **License:** No GraphOS plan requirement. OTLP export works in Apollo Router Core, which is source-available under the Elastic License 2.0, and in GraphOS Router on every GraphOS plan, including Free.
+- **Limits:** traces and metrics only. The router doesn't export its own logs over OTLP.
+- **Version:** Router 2.4 or later. Earlier 2.x releases don't add the `/v1/metrics` path when they export metrics over HTTP.
+- **Tested with:** Apollo Router 2.16.0, December 2026.
+- Access to the router's YAML configuration file, or to `router.configuration` in your Helm chart values.
+
+## Connection details {#connection-details}
+
+<Tabs>
+<Tab title="Fully managed">
+
+<BetaBadge label="Beta offering" />
+
+Open ClickHouse Observability and go to **Team Settings → Data → Managed Telemetry**. Copy your OTLP HTTP endpoint and API key.
+
+</Tab>
+<Tab title="Self-managed" id="self-managed">
+
+Use your collector's OTLP HTTP endpoint, for example `http://YOUR_COLLECTOR_HOST:4318`, in the examples below. If your collector doesn't require authentication, leave out the `Authorization` header.
+
+</Tab>
+</Tabs>
+
+## Configure the exporters {#configure-exporters}
+
+Traces and metrics each have their own OTLP exporter. Both use gRPC by default, so set `protocol: http` on each. Add the following to the router's YAML configuration file, for example `router.yaml`:
+
+```yaml
+telemetry:
+  exporters:
+    tracing:
+      common:
+        service_name: apollo-router
+      otlp:
+        enabled: true
+        endpoint: https://YOUR_OTEL_ENDPOINT:4318
+        protocol: http
+        http:
+          headers:
+            Authorization: Bearer YOUR_API_KEY
+    metrics:
+      common:
+        service_name: apollo-router
+      otlp:
+        enabled: true
+        endpoint: https://YOUR_OTEL_ENDPOINT:4318
+        protocol: http
+        http:
+          headers:
+            Authorization: Bearer YOUR_API_KEY
+```
+
+Set `endpoint` to the base URL. The router adds `/v1/traces` and `/v1/metrics` itself. `service_name` sets `service.name` for each signal. Without it, the router reports a name such as `unknown_service:router`. With the router Helm chart, put the same `telemetry` block under `router.configuration`. Restart the router, or run `helm upgrade`, to apply the change.
+
+Remove `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, and `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` from the router's environment, including any that your base image or platform sets. From Router 2.13.0, the router doesn't start while one of them is set. Earlier releases let them override the endpoints in your configuration.
+
+Configuration values can read environment variables through the router's `env.` prefix, so you can keep the API key out of the file. See [Variable expansion](https://www.apollographql.com/docs/graphos/routing/configuration/yaml#variable-expansion).
+
+## Adjust what the router sends {#adjust}
+
+- `telemetry.exporters.tracing.common.sampler` sets the share of requests the router traces: `always_on`, which is the default, `always_off`, or a ratio from `0.0` to `1.0`.
+- With `parent_based_sampler` on, which is the default, the router keeps every trace that an incoming `traceparent` header marks as sampled.
+- From Router 2.16, `telemetry.exporters.tracing.otlp.sampler` samples traces for the OTLP exporter alone, for example to send fewer traces to ClickHouse Observability than to GraphOS. It can't sample more traces than the common sampler.
+
+## Verify {#verify}
+
+Send a few operations through the router, then open **Search** and select your traces source. Traces carry the `service.name` you set, `apollo-router` in the example. Each traced operation has spans for the router's request stages, such as query planning, and for each subgraph request. Router metrics have names that start with `apollo.router`.
+
+## Troubleshooting {#troubleshooting}
+
+- **The router doesn't start after the change.** Read the startup error. The router rejects unknown configuration keys, and from 2.13.0 it also stops while any of the OTLP endpoint environment variables listed in [Configure the exporters](#configure-exporters) is set.
+- **No data arrives.** Check that both exporters set `protocol: http`, because the managed endpoint doesn't accept gRPC. Also check that the header reads `Authorization: Bearer` followed by your API key.
+- **Spans go missing under load.** If the router logs report that the channel is full, tune the exporter's `batch_processor` settings. The `apollo.router.telemetry.batch_processor.errors` metric counts what the router drops.
