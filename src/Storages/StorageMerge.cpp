@@ -3,7 +3,6 @@
 #include <functional>
 #include <iterator>
 #include <span>
-#include <unordered_set>
 #include <base/scope_guard.h>
 #include <base/sort.h>
 #include <Access/ContextAccess.h>
@@ -408,7 +407,7 @@ template <typename F>
 StoragePtr StorageMerge::traverseTablesUntilImpl(const ContextPtr & query_context, const IStorage * ignore_self, const DatabaseNameOrRegexp & database_name_or_regexp, F && predicate)
 {
     /// One set per predicate type, i.e. per kind of walk: only the same walk on the same table is endless.
-    static thread_local std::unordered_set<const IStorage *> tables_in_walk;
+    static thread_local UnorderedSetWithMemoryTracking<const IStorage *> tables_in_walk;
     if (ignore_self && !tables_in_walk.insert(ignore_self).second)
         throwMergeTableCycle(*ignore_self);
     SCOPE_EXIT({ if (ignore_self) tables_in_walk.erase(ignore_self); });
@@ -995,7 +994,7 @@ QueryProcessingStage::Enum StorageMerge::getQueryProcessingStage(
     if (const auto * select = query_info.query->as<ASTSelectQuery>(); select && (hasJoin(*select) || hasArrayJoin(*select)))
         return QueryProcessingStage::FetchColumns;
 
-    static thread_local std::unordered_set<const IStorage *> tables_in_walk;
+    static thread_local UnorderedSetWithMemoryTracking<const IStorage *> tables_in_walk;
     if (!tables_in_walk.insert(this).second)
         throwMergeTableCycle(*this);
     SCOPE_EXIT({ tables_in_walk.erase(this); });
