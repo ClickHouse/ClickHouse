@@ -2940,7 +2940,11 @@ namespace
         {
             field_infos.reserve(field_descs_.size());
             for (auto & desc : field_descs_)
+            {
+                if (desc.field_descriptor && desc.field_descriptor->message_type() && !desc.field_descriptor->is_repeated())
+                    has_singular_message_fields = true;
                 field_infos.emplace_back(std::move(desc.column_indices), desc.field_descriptor, std::move(desc.field_serializer));
+            }
 
             ::sort(field_infos.begin(), field_infos.end(),
                       [](const FieldInfo & lhs, const FieldInfo & rhs) { return lhs.field_tag < rhs.field_tag; });
@@ -3077,8 +3081,11 @@ namespace
                             continue;
                         }
                         /// A singular field keeps its last occurrence, also over an earlier occurrence of the parent message.
-                        popFieldRows(info, row_num);
-                        info.pending_error = nullptr;
+                        if (info.field_read || row_num < old_size)
+                        {
+                            popFieldRows(info, row_num);
+                            info.pending_error = nullptr;
+                        }
                         keepConversionError(info, [&] { info.field_serializer->readRow(row_num); });
                         info.field_read = true;
                     }
@@ -3122,7 +3129,7 @@ namespace
                 addDefaultsToMissingColumns(row_num);
 
                 /// A later occurrence of a singular parent message can still replace the values.
-                if (!parent_field_descriptor || parent_field_descriptor->is_repeated())
+                if ((!parent_field_descriptor || parent_field_descriptor->is_repeated()) && (has_pending_errors || has_singular_message_fields))
                     throwPendingErrors();
             }
             catch (...)
@@ -3181,12 +3188,15 @@ namespace
                     info.field_serializer->resetState();
             }
 
+            has_pending_errors = false;
             last_field_tag = 0;
             last_field_index = static_cast<size_t>(-1);
         }
 
         void throwPendingErrors() override
         {
+            if (!has_pending_errors && !has_singular_message_fields)
+                return;
             for (auto & info : field_infos)
             {
                 if (info.pending_error)
@@ -3194,6 +3204,7 @@ namespace
                 if (info.field_serializer)
                     info.field_serializer->throwPendingErrors();
             }
+            has_pending_errors = false;
         }
 
         void describeTree(WriteBuffer & out, size_t indent) const override
@@ -3333,6 +3344,7 @@ namespace
                 if (getCurrentExceptionCode() != ErrorCodes::PROTOBUF_BAD_CAST)
                     throw;
                 info.pending_error = std::current_exception();
+                has_pending_errors = true;
                 for (size_t column_index : info.column_indices)
                     insertDefaultBorrowed(*mutable_columns[column_index]);
             }
@@ -3350,6 +3362,9 @@ namespace
         UnorderedMapWithMemoryTracking<int, size_t> field_index_by_field_tag;
         MutableColumns mutable_columns;
         bool has_missing_columns = false;
+        /// A nested message under a singular field keeps its conversion errors until this message throws them.
+        bool has_singular_message_fields = false;
+        bool has_pending_errors = false;
         int last_field_tag = 0;
         size_t last_field_index = static_cast<size_t>(-1);
     };
