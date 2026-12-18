@@ -961,11 +961,12 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
                     counter++,
                     limit_hint,
                     limit_hint_prefix_columns,
+                    dataflow_cache_updater,
                     /// With `skip_merging` the `MergingAggregatedBucketTransform` below is never created,
                     /// so these transforms are the last producers of this step's output and have to record
                     /// it themselves. Otherwise the merging transform records it, and recording here too
                     /// would count the same rows twice.
-                    skip_merging ? dataflow_cache_updater : nullptr);
+                    /*record_output_statistics_=*/skip_merging);
             });
 
             if (skip_merging)
