@@ -20,6 +20,7 @@
 #include <mutex>
 #include <optional>
 #include <unordered_map>
+#include <unordered_set>
 
 
 namespace DB
@@ -31,6 +32,9 @@ namespace
 /// The longest delay of the re-check at the expiry of a reported login. A later expiry is re-scheduled from there,
 /// which also copes with a changed system clock.
 constexpr time_t max_expiry_recheck_delay_seconds = 24 * 60 * 60;
+
+/// At most this many user names are listed in the warning, the rest are counted.
+constexpr size_t max_reported_users = 10;
 
 }
 
@@ -98,27 +102,38 @@ void UsersWithoutPasswordWarning::State::recheck(bool changed)
 
         if (!listeners.empty())
         {
-            /// `default` is the well-known name to try, the default session users are what clients get without a user name.
-            Strings user_names{"default"};
-            for (const auto & listener : listeners)
-            {
-                if (!listener.default_session_user.empty()
-                    && std::ranges::find(user_names, listener.default_session_user) == user_names.end())
-                    user_names.push_back(listener.default_session_user);
-            }
-
             const auto & access_control = context->getAccessControl();
             const bool allow_no_password = access_control.isNoPasswordAllowed();
             const bool allow_plaintext_password = access_control.isPlaintextPasswordAllowed();
 
-            Strings reported_users;
-            for (const auto & user_name : user_names)
+            /// `default` and the default session users go first, so that a truncated list still shows them.
+            std::vector<UserPtr> users;
+            std::unordered_set<std::string_view> user_names;
+            auto add_user = [&](UserPtr user)
             {
-                /// A passwordless user restricted by `networks` / `HOST` (e.g. to localhost) is a common, deliberate setup.
-                auto user = access_control.tryRead<User>(user_name);
-                if (!user || !user->allowed_client_hosts.containsAnyHost())
+                if (user && user_names.insert(user->getName()).second)
+                    users.push_back(std::move(user));
+            };
+
+            add_user(access_control.tryRead<User>("default"));
+            for (const auto & listener : listeners)
+            {
+                if (!listener.default_session_user.empty())
+                    add_user(access_control.tryRead<User>(listener.default_session_user));
+            }
+            const size_t num_well_known_users = users.size();
+            for (const auto & id : access_control.findAll<User>())
+                add_user(access_control.tryRead<User>(id));
+            std::ranges::sort(users.begin() + num_well_known_users, users.end(), {}, &User::getName);
+
+            Strings reported_users;
+            for (const auto & user : users)
+            {
+                /// A host restriction does not protect the user (see the header), only `HOST NONE` does.
+                if (user->allowed_client_hosts.empty())
                     continue;
 
+                const String & user_name = user->getName();
                 CheckedUser checked;
                 auto it = checked_users.find(user_name);
                 if (it != checked_users.end() && it->second.user == user && it->second.allow_no_password == allow_no_password
@@ -147,12 +162,18 @@ void UsersWithoutPasswordWarning::State::recheck(bool changed)
 
             if (!reported_users.empty())
             {
+                String list = fmt::format(
+                    "{}", fmt::join(reported_users.begin(), reported_users.begin() + std::min(reported_users.size(), max_reported_users), ", "));
+                if (reported_users.size() > max_reported_users)
+                    list += fmt::format(" and {} more", reported_users.size() - max_reported_users);
+
                 warning = PreformattedMessage::create(
-                    "The server listens on {}, and these users can connect from any host without a password: {}. "
-                    "Only `default` and the users of connections without a user name are checked. "
-                    "Set a password for them or restrict the hosts they can connect from (`<networks>` in users.xml, `HOST` in SQL).",
+                    "The server listens on {}, and these users can connect without a password: {}. "
+                    "Set a password for them. Restricting the hosts they can connect from (`<networks>` in users.xml, `HOST` in SQL) "
+                    "is not enough: a query can make the server connect to itself or to the other servers of its clusters as any user, "
+                    "for example with the `remote` table function.",
                     quoteString(listeners.front().host),
-                    fmt::format("{}", fmt::join(reported_users, ", ")));
+                    list);
             }
         }
 
