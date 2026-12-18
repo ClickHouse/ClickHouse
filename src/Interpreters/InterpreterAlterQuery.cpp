@@ -262,6 +262,7 @@ void addRequiredSelectForSamplingKey(
     const String & database,
     const String & table,
     const StoragePtr & storage,
+    const ColumnsDescription * stand_in_columns,
     const ContextPtr & context)
 {
     RequiredSourceColumnsVisitor::Data data;
@@ -270,13 +271,15 @@ void addRequiredSelectForSamplingKey(
     if (names.empty())
         return;
 
+    /// Without the storage, the columns of the stand-in of a lazily loaded table, which are the columns of the table.
     StorageMetadataHandle metadata;
     if (storage)
         metadata = storage->getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ false);
+    const ColumnsDescription * table_columns = metadata ? &metadata->getColumns() : stand_in_columns;
 
     Names columns(names.begin(), names.end());
-    const bool bound = metadata && std::ranges::all_of(columns, [&](const String & name)
-        { return metadata->getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name).has_value(); });
+    const bool bound = table_columns && std::ranges::all_of(columns, [&](const String & name)
+        { return table_columns->tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name).has_value(); });
     if (!bound)
     {
         required_access.emplace_back(AccessType::SELECT, database, table);
@@ -286,7 +289,7 @@ void addRequiredSelectForSamplingKey(
     std::ranges::sort(columns);
     required_access.emplace_back(
         AccessType::SELECT, database, table,
-        metadata->getColumns().getColumnNamesForSelectAccessCheck(columns, context, StorageID(database, table)));
+        table_columns->getColumnNamesForSelectAccessCheck(columns, context, StorageID(database, table)));
 }
 
 void normalizeLegacyToTimeInAlterMetadataDefinitions(ASTAlterQuery & alter)
@@ -807,8 +810,11 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
         {
             const auto stand_in_metadata = storage->getInMemoryMetadataPtr(getContext(), false);
             const bool has_physical_row_exists = stand_in_metadata->getColumns().has(RowExistsColumn::name);
+            /// The stand-in columns bind the sampling key of `MODIFY SAMPLE BY` as the loaded storage does,
+            /// so that it requires `SELECT` only on the columns the key reads.
             getContext()->checkAccess(getRequiredAccess(
-                nullptr, has_physical_row_exists ? RowExistsColumnKind::Regular : RowExistsColumnKind::LightweightDeleteMarker));
+                nullptr, has_physical_row_exists ? RowExistsColumnKind::Regular : RowExistsColumnKind::LightweightDeleteMarker,
+                &stand_in_metadata->getColumns()));
         }
         /// An `Alias` asks its target whether the commands are possible, which loads a lazily loaded target, and
         /// checks `ALTER` on the target only after that, when it alters or mutates it.
@@ -1185,7 +1191,8 @@ void InterpreterAlterQuery::addRequiredAccessForModifyQuerySQLSecurity(
 }
 
 AccessRightsElements InterpreterAlterQuery::getRequiredAccess(
-    const StoragePtr & storage, std::optional<RowExistsColumnKind> row_exists_column_kind_override) const
+    const StoragePtr & storage, std::optional<RowExistsColumnKind> row_exists_column_kind_override,
+    const ColumnsDescription * stand_in_columns) const
 {
     AccessRightsElements required_access;
     const auto & alter = query_ptr->as<ASTAlterQuery &>();
@@ -1223,7 +1230,8 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(
         {
             /// The hosts of `ON CLUSTER` may apply the key without the user, depending on their own server settings.
             if (alter.cluster.empty())
-                addRequiredSelectForSamplingKey(required_access, command, alter.getDatabase(), alter.getTable(), storage, getContext());
+                addRequiredSelectForSamplingKey(
+                    required_access, command, alter.getDatabase(), alter.getTable(), storage, stand_in_columns, getContext());
             else
                 required_access.emplace_back(AccessType::SELECT, alter.getDatabase(), alter.getTable());
         }

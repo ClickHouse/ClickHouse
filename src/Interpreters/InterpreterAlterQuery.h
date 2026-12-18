@@ -13,6 +13,7 @@ namespace DB
 class AccessRightsElements;
 class ASTAlterCommand;
 class ASTAlterQuery;
+class ColumnsDescription;
 
 
 /** Allows you add or remove a column in the table.
@@ -61,9 +62,11 @@ public:
     void setSkipAccessCheck(bool skip) { skip_access_check = skip; }
 
 private:
-    /// `row_exists_column_kind` overrides the kind derived from `storage`.
+    /// `row_exists_column_kind` overrides the kind derived from `storage`. Without `storage`, `stand_in_columns`
+    /// (the columns of an unloaded lazily loaded table) bind the column names the access depends on.
     [[nodiscard]] AccessRightsElements getRequiredAccess(
-        const StoragePtr & storage, std::optional<RowExistsColumnKind> row_exists_column_kind = {}) const;
+        const StoragePtr & storage, std::optional<RowExistsColumnKind> row_exists_column_kind = {},
+        const ColumnsDescription * stand_in_columns = nullptr) const;
 
     /// Adds the grants `processSQLSecurityOption` demands for the view's stored SQL security, so replacing the
     /// body of a `DEFINER` or `NONE` view takes the same authority as declaring that security in the first place.
