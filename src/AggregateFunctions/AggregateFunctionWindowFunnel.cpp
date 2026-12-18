@@ -533,7 +533,7 @@ public:
     }
 
     AggregateFunctionWindowFunnel(const DataTypes & arguments, const Array & params)
-        : IAggregateFunctionDataHelper<Data, AggregateFunctionWindowFunnel<T, Data>>(arguments, params, std::make_shared<DataTypeUInt8>())
+        : IAggregateFunctionDataHelper<Data, AggregateFunctionWindowFunnel<T, Data>>(arguments, params, make_intrusive<DataTypeUInt8>())
     {
         events_size = static_cast<UInt8>(arguments.size() - 1);
         window = params.at(0).safeGet<UInt64>();
@@ -654,7 +654,7 @@ createAggregateFunctionWindowFunnel(const std::string & name, const DataTypes & 
     for (const auto i : collections::range(1, arguments.size()))
     {
         const auto * cond_arg = arguments[i].get();
-        if (!isUInt8(cond_arg))
+        if (!isUInt8(*cond_arg))
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                             "Illegal type {} of argument {} of aggregate function {}, must be UInt8",
                             cond_arg->getName(), toString(i + 1), name);

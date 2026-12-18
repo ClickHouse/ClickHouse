@@ -1328,7 +1328,7 @@ std::string RestCatalog::getStorageEndpoint() const
     return state.get()->config.storage_endpoint;
 }
 
-DB::ReadWriteBufferFromHTTPPtr RestCatalog::createReadBuffer(
+std::unique_ptr<DB::ReadBuffer> RestCatalog::createReadBuffer(
     const CatalogState & catalog_state,
     const std::string & endpoint,
     const Poco::URI::QueryParameters & params,
