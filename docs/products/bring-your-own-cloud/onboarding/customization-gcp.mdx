@@ -120,7 +120,6 @@ When performing the [initial BYOC setup](/products/bring-your-own-cloud/onboardi
 ```hcl
 module "clickhouse_onboarding" {
   source                        = "ClickHouse/byoc-onboarding/google"
-  version                       = "<version>"
   # ... the other inputs of the initial setup ...
   include_iam_write_permissions = false
 }
@@ -128,15 +127,14 @@ module "clickhouse_onboarding" {
 
 Set `include_iam_write_permissions = false` only on a project where every BYOC infrastructure uses customer-managed IAM. Infrastructures in default mode need the IAM write permissions.
 
-Replace `<version>` with a module version that supports customer-managed IAM. Always use the latest release.
+If you omit `version`, Terraform installs the latest release of the module. To pin a version, add a Terraform version constraint, for example `version = "~> 3.1"`.
 </Step>
 <Step title="Create the per-infrastructure service accounts" id="byo-iam-gcp-per-infra">
 Before each BYOC infrastructure is provisioned, create its service accounts and grants with the `per-infra-iam` submodule. ClickHouse gives you the spoken name of the infrastructure.
 
 ```hcl
 module "clickhouse_per_infra_iam" {
-  source  = "ClickHouse/byoc-onboarding/google//modules/per-infra-iam"
-  version = "<version>"
+  source = "ClickHouse/byoc-onboarding/google//modules/per-infra-iam"
 
   project_id  = "<your-byoc-project-id>"
   spoken_name = "<spoken-name-provided-by-clickhouse>"
@@ -146,7 +144,7 @@ module "clickhouse_per_infra_iam" {
 }
 ```
 
-Use the same version as the onboarding module. Apply the onboarding module first. Terraform applies the two modules in this order only with `depends_on`. Then create the infrastructure in ClickHouse Cloud with the same spoken name. Pre-flight validation checks that the service accounts exist with a supported version and that the binder role is granted.
+If you pin a version, use the same version as the onboarding module. Apply the onboarding module first. Terraform applies the two modules in this order only with `depends_on`. Then create the infrastructure in ClickHouse Cloud with the same spoken name. Pre-flight validation checks that the service accounts exist with a supported version and that the binder role is granted.
 </Step>
 <Step title="Keep the per-infrastructure service accounts up to date" id="byo-iam-gcp-keep-up-to-date">
 <Warning>
