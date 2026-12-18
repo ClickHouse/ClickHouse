@@ -1,5 +1,4 @@
 #include <Storages/System/StorageSystemContributors.h>
-#include <Storages/System/SystemTableSourceRegistry.h>
 
 #include <Columns/IColumn.h>
 #include <Common/thread_local_rng.h>
@@ -16,7 +15,7 @@ ColumnsDescription StorageSystemContributors::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"name", make_intrusive<DataTypeString>(), "Contributor (author) name from git log."},
+        {"name", std::make_shared<DataTypeString>(), "Contributor (author) name from git log."},
     };
 }
 
@@ -32,6 +31,3 @@ void StorageSystemContributors::fillData(MutableColumns & res_columns, ContextPt
         res_columns[0]->insert(String(it));
 }
 }
-
-/// Register the source file of this system table for `system.documentation`.
-namespace DB { REGISTER_SYSTEM_TABLE_SOURCE(StorageSystemContributors) }

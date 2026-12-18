@@ -20,13 +20,10 @@
 
 #include "Poco/Net/HTTPMessage.h"
 #include "Poco/Net/Net.h"
-#include <string_view>
 
 
 namespace Poco
 {
-class URI;
-
 namespace Net
 {
 
@@ -73,13 +70,11 @@ namespace Net
         /// Sets the value of the Host header field.
 
         void setHost(const std::string & host, Poco::UInt16 port);
-        /// Includes the supplied port if nonzero.
-
-        void setHost(const std::string & host, Poco::UInt16 port, std::string_view scheme);
-        /// Includes a nonzero port unless it is the default for the given scheme.
-
-        void setHost(const Poco::URI & uri);
-        /// Sets Host from the URI's host and port, excluding userinfo.
+        /// Sets the value of the Host header field.
+        ///
+        /// If the given port number is a non-standard
+        /// port number (other than 80 or 443), it is
+        /// included in the Host header field.
 
         const std::string & getHost() const;
         /// Returns the value of the Host header field.
@@ -133,9 +128,17 @@ namespace Net
         /// Sets the proxy authentication scheme and information for
         /// this request.
 
-        void write(std::string & out) const;
-        /// Appends the HTTP request line, the headers and the empty line
-        /// that ends them to the given string.
+        void write(std::ostream & ostr) const;
+        /// Writes the HTTP request to the given
+        /// output stream.
+
+#    pragma clang diagnostic push
+#    pragma clang diagnostic ignored "-Woverloaded-virtual"
+        void read(std::istream & istr);
+#    pragma clang diagnostic pop
+
+        /// Reads the HTTP request from the
+        /// given input stream.
 
         static const std::string HTTP_GET;
         static const std::string HTTP_HEAD;
@@ -153,16 +156,6 @@ namespace Net
         static const std::string PROXY_AUTHORIZATION;
         static const std::string UPGRADE;
         static const std::string EXPECT;
-
-        void setSuppressKeepAliveHeader(bool suppress);
-        /// Suppresses the hop-by-hop `Keep-Alive: timeout=..., max=...` request header that
-        /// HTTPClientSession::sendRequestHeaders would otherwise add. The header is deprecated by RFC 7230
-        /// and some peers reject it outright: Amazon S3 Tables answers `S3TablesUnsupportedHeader`
-        /// to any PUT carrying it. Keep-alive itself and connection reuse are unaffected -- they are
-        /// driven by the `Connection` header and by ClickHouse's own connection pool.
-
-        bool getSuppressKeepAliveHeader() const;
-        /// Returns true if the `Keep-Alive` request header is suppressed for this request.
 
     protected:
         void getCredentials(const std::string & header, std::string & scheme, std::string & authInfo) const;
@@ -186,7 +179,6 @@ namespace Net
 
         std::string _method;
         std::string _uri;
-        bool _suppress_keep_alive_header = false;
 
         HTTPRequest(const HTTPRequest &);
         HTTPRequest & operator=(const HTTPRequest &);
@@ -205,18 +197,6 @@ namespace Net
     inline const std::string & HTTPRequest::getURI() const
     {
         return _uri;
-    }
-
-
-    inline void HTTPRequest::setSuppressKeepAliveHeader(bool suppress)
-    {
-        _suppress_keep_alive_header = suppress;
-    }
-
-
-    inline bool HTTPRequest::getSuppressKeepAliveHeader() const
-    {
-        return _suppress_keep_alive_header;
     }
 
 

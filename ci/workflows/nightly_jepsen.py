@@ -7,12 +7,13 @@ from ci.defs.defs import (
     ArtifactConfigs,
     ArtifactNames,
     BuildTypes,
+    RunnerLabels,
 )
 from ci.defs.job_configs import JobConfigs
 
-release_build_job = Job.Config.get_job(
-    JobConfigs.release_build_jobs, f"Build ({BuildTypes.AMD_RELEASE})"
-).set_provides(ArtifactNames.CH_AMD_RELEASE, reset=True)
+binary_build_job = Job.Config.get_job(
+    JobConfigs.build_jobs, f"Build ({BuildTypes.AMD_BINARY})"
+).set_provides(ArtifactNames.CH_AMD_BINARY, reset=True)
 
 # TODO: add alert on workflow failure
 
@@ -20,15 +21,9 @@ workflow = Workflow.Config(
     name="NightlyJepsen",
     event=Workflow.Event.SCHEDULE,
     branches=[BASE_BRANCH],
-    engine=Workflow.Engine.GH_ACTIONS,
     jobs=[
-        release_build_job,
+        binary_build_job,
         JobConfigs.jepsen_keeper,
-        # Serialize server Jepsen after keeper: both use the single shared
-        # jepsen_group autoscaling group and must not run concurrently. This is
-        # an ordering dependency only (not an artifact requirement), so express
-        # it here with run_after rather than in the job's `requires`.
-        JobConfigs.jepsen_server.set_run_after(JobConfigs.jepsen_keeper.name),
     ],
     artifacts=[
         *ArtifactConfigs.clickhouse_binaries,

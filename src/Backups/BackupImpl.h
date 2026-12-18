@@ -6,13 +6,7 @@
 #include <Backups/IBackupCoordination.h>
 #include <Backups/BackupInfo.h>
 #include <Common/Logger_fwd.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Common/UnorderedSetWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
-#include <Common/callOnce.h>
-#include <atomic>
 #include <map>
-#include <memory>
 #include <mutex>
 
 
@@ -24,11 +18,6 @@ class IBackupWriter;
 class SeekableReadBuffer;
 class IArchiveReader;
 class IArchiveWriter;
-class TemporaryDataRawFile;
-class TemporaryDataOnDiskScope;
-#if CLICKHOUSE_CLOUD && USE_SSL
-class BackupEncryptionSidecar;
-#endif
 
 /// Implementation of IBackup.
 /// Along with passed files it also stores backup metadata - a single file named ".backup" in XML format
@@ -36,17 +25,6 @@ class BackupEncryptionSidecar;
 /// whether the base backup should be used for each entry.
 class BackupImpl : public IBackup
 {
-#if CLICKHOUSE_CLOUD
-    /// Reopens a destination this backup already owns, which needs the writer, the lock file and the
-    /// helpers below that claim and release it.
-    friend class BackupResumer;
-#endif
-#if CLICKHOUSE_CLOUD && USE_SSL
-    /// Owns `encryption_config.json` in the destination, which needs the writer, the reader and the
-    /// archive name.
-    friend class BackupEncryptionSidecar;
-#endif
-
 public:
     struct ArchiveParams
     {
@@ -83,10 +61,8 @@ public:
 
     const String & getNameForLogging() const override { return backup_name_for_logging; }
     OpenMode getOpenMode() const override { return open_mode; }
-    std::map<String, String> getEngineSettings() const override;
     time_t getTimestamp() const override { return timestamp; }
     UUID getUUID() const override { return *uuid; }
-    const String & getBackupId() const override { return backup_id; }
     BackupPtr getBaseBackup() const override;
     size_t getNumFiles() const override;
     UInt64 getTotalSize() const override;
@@ -109,16 +85,10 @@ public:
     size_t copyFileToDisk(const String & file_name, DiskPtr destination_disk, const String & destination_path, WriteMode write_mode, bool sync) const override;
     size_t copyFileToDisk(const SizeAndChecksum & size_and_checksum, DiskPtr destination_disk, const String & destination_path, WriteMode write_mode, bool sync) const override;
     void writeFile(const BackupFileInfo & info, BackupEntryPtr entry) override;
-    void writeFilePack(size_t pack_id, const PackMembers & members) override;
-#if CLICKHOUSE_CLOUD && USE_SSL
-    /// See `getBackupEncryptionKeyInfos`, which is how the rest of the code reaches it.
-    BackupEncryptionSidecar & getEncryptionSidecar() const { return *encryption_sidecar; }
-#endif
-    bool supportsWritingInMultipleThreads() const override { return !isArchive(); }
+    bool supportsWritingInMultipleThreads() const override { return !use_archive; }
     void finalizeWriting() override;
     bool setIsCorrupted() noexcept override;
     bool tryRemoveAllFiles() noexcept override;
-    bool tryRemoveLockFileIfNothingWritten() noexcept override;
     void setOriginalEndpointAndNamespaceIfEmpty(const String & endpoint_, const String & namespace_) noexcept override;
 
 private:
@@ -130,10 +100,6 @@ private:
 
     /// Writes the file ".backup" containing backup's metadata.
     void writeBackupMetadata() TSA_REQUIRES(mutex);
-#if CLICKHOUSE_CLOUD
-    /// Reached only while continuing an interrupted backup, whose manifest is already published.
-    void recalculateMetadataCounters() TSA_REQUIRES(mutex);
-#endif
     void readBackupMetadata() TSA_REQUIRES(mutex);
 
 #if CLICKHOUSE_CLOUD
@@ -158,85 +124,18 @@ private:
     /// Thus it will not be allowed to put any other backup to the same place (even if the BACKUP command is executed on a different node).
     void createLockFile();
     bool checkLockFile(bool throw_if_failed) const;
-    /// Both return true only when the destination no longer holds this backup's lock file.
-    bool removeLockFile();
-    bool tryRemoveOwnLockFile() noexcept;
+    void removeLockFile();
 
     /// Calculates and sets `compressed_size`.
     void setCompressedSize();
 
-    /// Throws if the destination is case-insensitive and two data files of the backup differ only in case.
-    void checkDataFileNamesDoNotCollideIgnoringCase();
-
     std::unique_ptr<ReadBufferFromFileBase>
     readFileImpl(const String & file_name, const SizeAndChecksum & size_and_checksum, bool read_encrypted) const;
-
-    /// Where a packed data file's bytes are inside its pack object.
-    struct MemberLocation
-    {
-        size_t pack_id = 0;
-        UInt64 offset = 0;
-        UInt64 size = 0;
-    };
-
-    /// A pack object downloaded whole on its first read, kept until its last expected read.
-    struct PackDownload
-    {
-        UInt64 size = 0; /// Of the pack object, set when the pack indexes are loaded.
-        std::mutex mutex;
-        std::shared_ptr<const TemporaryDataRawFile> file TSA_GUARDED_BY(mutex); /// Null until a download succeeds.
-        bool failed TSA_GUARDED_BY(mutex) = false; /// The pack didn't fit the temporary data: its members are read from the backup.
-        size_t reads_left TSA_GUARDED_BY(mutex) = 0; /// Reads expected before `file` is released.
-        bool released TSA_GUARDED_BY(mutex) = false; /// `file` was released: later reads go to the backup.
-    };
-
-    /// Pack objects of a packed backup. Empty for other layouts.
-    struct Packs
-    {
-        /// data_file_name -> its location inside a pack. Built once at restore start (see loadPackIndexes).
-        UnorderedMapWithMemoryTracking<String, MemberLocation> member_locations;
-        /// Number of pack objects: from the manifest on read, counted as they are written on write.
-        size_t count = 0;
-    };
-
-    /// Not guarded by `mutex`: set up at open, before the backup is shared, and never resized after, so a slot is
-    /// reached without `mutex` and locks itself.
-    struct PackDownloads
-    {
-        /// A scope in the query's temporary data, where the downloads are kept so that its limits apply. Null if nothing is downloaded.
-        std::shared_ptr<TemporaryDataOnDiskScope> temporary_data;
-        /// By pack id; empty unless restoring a packed backup from object storage with downloads on.
-        mutable VectorWithMemoryTracking<PackDownload> slots;
-    };
-
-    /// Reads each pack's front index (packs_0000 .. packs_{packs.count-1}), checks that every member fits in its pack,
-    /// and fills `packs.member_locations`.
-    void loadPackIndexes() TSA_REQUIRES(mutex);
-    /// Fails closed unless the pack indexes and the manifest agree on which data files are packed and on each
-    /// member's size.
-    void checkPacksMatchManifest(const UnorderedSetWithMemoryTracking<String> & declared_packed_files) const TSA_REQUIRES(mutex);
-    /// `pack_download` is the member's pack slot in `pack_downloads.slots`, or null to read the member from the backup directly.
-    std::unique_ptr<ReadBufferFromFileBase> readPackedMember(const MemberLocation & member, PackDownload * pack_download) const;
-    /// Null if the pack doesn't fit the temporary data limit or the free space.
-    std::unique_ptr<TemporaryDataRawFile> downloadPack(const String & pack_object, PackDownload & pack_download) const
-        TSA_REQUIRES(pack_download.mutex);
-
-    /// How the backup's objects are laid out, set at construction. Packed is set only on write, from the setting;
-    /// a read finds packed members via `packs.member_locations`.
-    enum class BackupLayout : uint8_t
-    {
-        PerFile, /// One object per backed-up file.
-        Archive,
-        Packed,
-    };
-
-    bool isArchive() const { return layout == BackupLayout::Archive; }
-    bool isPacked() const { return layout == BackupLayout::Packed; }
 
     const BackupFactory::CreateParams params;
     BackupInfo backup_info;
     const String backup_name_for_logging;
-    const BackupLayout layout;
+    const bool use_archive;
     const ArchiveParams archive_params;
     const OpenMode open_mode;
     /// Used to write data to destinated object storage.
@@ -249,6 +148,8 @@ private:
     String original_endpoint; /// endpoint of source disk, we need to write it to metafile to restore a snapshot.
     String original_namespace; /// namespace of source disk, we need to write it to metafile to restore a snapshot.
 
+    BackupDataFileNameGeneratorType data_file_name_generator = BackupDataFileNameGeneratorType::FirstFileName;
+    size_t data_file_name_prefix_length = 3;
     std::shared_ptr<IBackupCoordination> coordination;
 
     mutable std::mutex mutex;
@@ -256,17 +157,11 @@ private:
     using SizeAndChecksum = std::pair<UInt64, UInt128>;
     std::map<String /* file_name */, SizeAndChecksum> file_names TSA_GUARDED_BY(mutex); /// Should be ordered alphabetically, see listFiles(). For empty files we assume checksum = 0.
     std::map<SizeAndChecksum, BackupFileInfo> file_infos TSA_GUARDED_BY(mutex); /// Information about files. Without empty files.
-    /// Instead of `file_infos` when the backup is opened only for lookups (`CreateParams::for_file_lookups_only`): the sizes
-    /// and checksums of its files, sorted and without duplicates. Without empty files.
-    std::vector<SizeAndChecksum> sizes_and_checksums TSA_GUARDED_BY(mutex);
-    Packs packs TSA_GUARDED_BY(mutex);
-    PackDownloads pack_downloads;
     /// object_key -> file name, only used by lightweight snapshot
     std::unordered_map<String, String> file_object_keys TSA_GUARDED_BY(mutex);
     std::unordered_map<String, BackupFileInfo> lightweight_snapshot_file_infos TSA_GUARDED_BY(mutex);
 
     std::optional<UUID> uuid;
-    String backup_id; /// Set from params on write, from the manifest on read; empty for legacy backups without the field.
     time_t timestamp = 0;
     size_t num_files = 0;
     UInt64 total_size = 0;
@@ -274,11 +169,9 @@ private:
     UInt64 size_of_entries = 0;
     UInt64 uncompressed_size = 0;
     UInt64 compressed_size = 0;
-    /// Progress totals for `system.backups` and `system.backup_log`. Atomic rather than guarded by `mutex`:
-    /// they are independent counters read only for reporting, so bumping them doesn't need the lock.
-    mutable std::atomic<size_t> num_read_files = 0;
-    mutable std::atomic<UInt64> num_read_bytes = 0;
-    int version{};
+    mutable size_t num_read_files = 0;
+    mutable UInt64 num_read_bytes = 0;
+    int version;
     mutable std::optional<BackupInfo> base_backup_info;
     mutable std::shared_ptr<const IBackup> base_backup;
     mutable std::optional<UUID> base_backup_uuid;
@@ -287,27 +180,10 @@ private:
     std::shared_ptr<IArchiveReader> archive_reader;
     std::shared_ptr<IArchiveWriter> archive_writer;
     String lock_file_name;
-#if CLICKHOUSE_CLOUD && USE_SSL
-    /// `encryption_config.json` next to the backup, if this one holds files of KMS-encrypted disks.
-    /// It keeps the keys and its own size, which the sizes reported here include.
-    std::unique_ptr<BackupEncryptionSidecar> encryption_sidecar;
-#endif
-    String lock_file_contents;
     std::atomic<bool> lock_file_before_first_file_checked = false;
-    OnceFlag data_file_names_check_once;
 
     bool writing_finalized = false;
-    bool started_writing_metadata = false;
     bool corrupted = false;
-    /// Outcome of the one own-lock cleanup a failed `open` performs; see `tryRemoveOwnLockFile`.
-    std::optional<bool> own_lock_cleanup_result;
-    /// Whether this `open` wrote the destination lock, which is what makes it ours to take back. After a
-    /// failed lock write it is set only on a backend that creates the lock exclusively: elsewhere the
-    /// matching contents `removeLockFile` relies on may sit in a lock this attempt wrote over.
-    bool created_own_lock_file = false;
-    /// `createLockFile` has created the lock file exclusively, or read it back and found this attempt's own
-    /// contents in it, so there is nothing for an immediate re-check to add.
-    bool lock_file_verified_on_create = false;
     const LoggerPtr log;
 };
 
