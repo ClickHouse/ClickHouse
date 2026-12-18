@@ -144,12 +144,16 @@ public:
             substituteDatabaseInTableFunctions(*child);
     }
 
+    /// A definition replayed from metadata may keep a bare dependency that was stored before such a dependency was rejected.
+    void allowTemporaryTableRefreshDependencies() { reject_temporary_table_refresh_dependencies = false; }
+
 private:
 
     ContextPtr context;
 
     const String database_name;
     std::set<String> external_tables;
+    bool reject_temporary_table_refresh_dependencies = true;
     struct WithDeclaration
     {
         /// Whether a bare name that refers to the declaration is left unqualified.
@@ -579,7 +583,8 @@ private:
             /// The refresh task resolves the dependencies against the database of the view, and a temporary table
             /// goes away with the session.
             const auto * identifier = table->as<ASTTableIdentifier>();
-            if (identifier && !identifier->compound() && external_tables.contains(identifier->shortName()))
+            if (reject_temporary_table_refresh_dependencies && identifier && !identifier->compound()
+                && external_tables.contains(identifier->shortName()))
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
                     "A refreshable materialized view cannot depend on the temporary table {}", backQuoteIfNeed(identifier->shortName()));
 

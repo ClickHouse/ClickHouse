@@ -6,8 +6,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CUR_DIR"/../shell_config.sh
 
 # Exercises ALTER ... MODIFY REFRESH ... DEPENDS ON where the bare dependency name is shadowed by a
-# TEMPORARY table, so the StorageID reaches alterRefreshParams with an empty database. The view must
-# settle at MissingDependencies with an empty exception, not abort scheduling.
+# TEMPORARY table. The ALTER is rejected, and the view must settle at MissingDependencies with an
+# empty exception, not abort scheduling.
 
 DB2="${CLICKHOUSE_DATABASE}_mv"
 ${CLICKHOUSE_CLIENT} -q "DROP DATABASE IF EXISTS \`$DB2\` SYNC"
@@ -37,7 +37,7 @@ report_refresh_state() {
 ${CLICKHOUSE_CLIENT} --multiquery -q "
     CREATE TEMPORARY TABLE t (a UInt64) ENGINE = Memory;
     CREATE MATERIALIZED VIEW \`$DB2\`.mv_alt REFRESH EVERY 1 SECOND DEPENDS ON \`$DB2\`.t TO \`$DB2\`.dst1 AS SELECT a FROM \`$DB2\`.t;
-    ALTER TABLE \`$DB2\`.mv_alt MODIFY REFRESH EVERY 1 SECOND DEPENDS ON t;
+    ALTER TABLE \`$DB2\`.mv_alt MODIFY REFRESH EVERY 1 SECOND DEPENDS ON t; -- { serverError BAD_ARGUMENTS }
 "
 echo "1. ALTER MODIFY REFRESH DEPENDS ON temp-shadowed name, settled status and empty exception:"
 report_refresh_state mv_alt
