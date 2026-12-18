@@ -1,8 +1,10 @@
 #pragma once
 
+#include <Columns/ColumnNullable.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/assert_cast.h>
 #include <AggregateFunctions/IAggregateFunction.h>
+#include <DataTypes/DataTypeNullable.h>
 
 #include "config.h"
 
@@ -34,6 +36,21 @@ private:
     size_t num_arguments;
     /// We accept Nullable(Nothing) as condition, but callees always expect UInt8 so we need to avoid calling them
     bool only_null_condition = false;
+    /// The condition is `Nullable` for functions that handle `Nullable` arguments themselves (`RESPECT NULLS`).
+    bool nullable_condition = false;
+
+    bool passesCondition(const IColumn ** columns, size_t row_num) const
+    {
+        const IColumn * condition = columns[num_arguments - 1];
+        if (nullable_condition)
+        {
+            const auto & nullable = assert_cast<const ColumnNullable &>(*condition);
+            if (nullable.isNullAt(row_num))
+                return false;
+            condition = &nullable.getNestedColumn();
+        }
+        return assert_cast<const ColumnUInt8 &>(*condition).getData()[row_num];
+    }
 
 public:
     AggregateFunctionIf(AggregateFunctionPtr nested, const DataTypes & types, const Array & params_)
@@ -44,8 +61,9 @@ public:
             throw Exception(ErrorCodes::TOO_FEW_ARGUMENTS_FOR_FUNCTION, "Aggregate function {} require at least one argument", getName());
 
         only_null_condition = types.back()->onlyNull();
+        nullable_condition = !only_null_condition && types.back()->isNullable();
 
-        if (!isUInt8(types.back()) && !only_null_condition)
+        if (!isUInt8(removeNullable(types.back())) && !only_null_condition)
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Last argument for aggregate function {} must be UInt8", getName());
     }
 
@@ -126,7 +144,7 @@ public:
     {
         if (only_null_condition)
             return;
-        if (assert_cast<const ColumnUInt8 &>(*columns[num_arguments - 1]).getData()[row_num])
+        if (passesCondition(columns, row_num))
             nested_func->add(place, columns, row_num, arena);
     }
 
@@ -134,7 +152,7 @@ public:
     {
         if (only_null_condition)
             return;
-        if (assert_cast<const ColumnUInt8 &>(*columns[num_arguments - 1]).getData()[0])
+        if (passesCondition(columns, 0))
             nested_func->addManyDefaults(place, columns, length, arena);
     }
 
@@ -149,6 +167,11 @@ public:
     {
         if (only_null_condition)
             return;
+        if (nullable_condition)
+        {
+            IAggregateFunctionHelper<AggregateFunctionIf>::addBatch(row_begin, row_end, places, place_offset, columns, arena, -1);
+            return;
+        }
         nested_func->addBatch(row_begin, row_end, places, place_offset, columns, arena, num_arguments - 1);
     }
 
@@ -163,6 +186,11 @@ public:
     {
         if (only_null_condition)
             return;
+        if (nullable_condition)
+        {
+            IAggregateFunctionHelper<AggregateFunctionIf>::addBatch(row_begin, row_end, places, place_offset, columns, arena, -1);
+            return;
+        }
         nested_func->addBatchWithNonNullPlaces(
             row_begin, row_end, places, place_offset, columns, arena, num_arguments - 1);
     }
@@ -177,8 +205,9 @@ public:
     {
         if (only_null_condition)
             return;
-        /// The nested function takes a single condition, so the condition of an enclosing combinator is applied row by row.
-        if (if_argument_pos >= 0)
+        /// The nested function takes a single `UInt8` condition, so the condition of an enclosing combinator or
+        /// a `Nullable` condition is applied row by row.
+        if (if_argument_pos >= 0 || nullable_condition)
         {
             IAggregateFunctionHelper<AggregateFunctionIf>::addBatchSinglePlace(row_begin, row_end, place, columns, arena, if_argument_pos);
             return;
@@ -197,8 +226,9 @@ public:
     {
         if (only_null_condition)
             return;
-        /// The nested function takes a single condition, so the condition of an enclosing combinator is applied row by row.
-        if (if_argument_pos >= 0)
+        /// The nested function takes a single `UInt8` condition, so the condition of an enclosing combinator or
+        /// a `Nullable` condition is applied row by row.
+        if (if_argument_pos >= 0 || nullable_condition)
         {
             IAggregateFunctionHelper<AggregateFunctionIf>::addBatchSinglePlaceNotNull(
                 row_begin, row_end, place, columns, null_map, arena, if_argument_pos);
@@ -323,7 +353,7 @@ public:
 
     bool isCompilable() const override
     {
-        return canBeNativeType(*this->argument_types.back()) && nested_func->isCompilable();
+        return !nullable_condition && canBeNativeType(*this->argument_types.back()) && nested_func->isCompilable();
     }
 
     void compileCreate(llvm::IRBuilderBase & builder, llvm::Value * aggregate_data_ptr) const override
