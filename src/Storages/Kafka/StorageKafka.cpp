@@ -582,7 +582,7 @@ KafkaConsumerPtr StorageKafka::createKafkaConsumer(size_t consumer_number)
 KafkaConfigLoader::ConsumerConfiguration StorageKafka::getConsumerConfiguration(size_t consumer_number)
 {
     KafkaConfigLoader::ConsumerConfigParams params{
-        {getContext()->getConfigRef(), collection_name, topics, log, getContext()},
+        {getContext()->getConfigRefSlow(), collection_name, topics, log, getContext()},
         brokers,
         group,
         num_consumers > 1,
@@ -595,7 +595,7 @@ KafkaConfigLoader::ConsumerConfiguration StorageKafka::getConsumerConfiguration(
 KafkaConfigLoader::ProducerConfiguration StorageKafka::getProducerConfiguration()
 {
     KafkaConfigLoader::ProducerConfigParams params{
-        {getContext()->getConfigRef(), collection_name, topics, log, getContext()},
+        {getContext()->getConfigRefSlow(), collection_name, topics, log, getContext()},
         brokers,
         client_id};
     return KafkaConfigLoader::getProducerConfiguration(*this, params);

@@ -11,6 +11,7 @@
 #include <Common/typeid_cast.h>
 #include <Core/DecimalFunctions.h>
 #include <Core/Field.h>
+#include <Core/Settings.h>
 #include <Core/TimeSeries/TimeSeriesTimestampLimits.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -55,6 +56,11 @@
 
 namespace DB
 {
+
+namespace Setting
+{
+    extern const SettingsBool optimize_on_insert;
+}
 
 namespace TimeSeriesSetting
 {
@@ -1140,6 +1146,11 @@ std::unique_ptr<TimeSeriesSink::TargetPipeline> TimeSeriesSink::createTargetPipe
 
     pipeline->context = Context::createCopy(getContext());
     pipeline->context->setCurrentQueryId(fmt::format("{}:{}", getContext()->getCurrentQueryId(), kind));
+
+    /// The samples are already sorted and deduplicated here, and merges combine the rows of the inner tables anyway,
+    /// so merging each block on insert only costs time. An explicit `optimize_on_insert` still applies.
+    if (!pipeline->context->getSettingsRef()[Setting::optimize_on_insert].changed)
+        pipeline->context->setSetting("optimize_on_insert", Field(false));
 
     InterpreterInsertQuery interpreter(
         insert_query,
