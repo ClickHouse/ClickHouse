@@ -84,6 +84,7 @@
 #    include <Poco/Net/SecureStreamSocket.h>
 #    include <Poco/Net/SecureStreamSocketImpl.h>
 #    include <Common/Crypto/X509Certificate.h>
+#    include <openssl/rand.h>
 #endif
 
 #include <Core/Protocol.h>
@@ -188,6 +189,7 @@ namespace DB::ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int NETWORK_ERROR;
     extern const int NOT_IMPLEMENTED;
+    extern const int OPENSSL_ERROR;
     extern const int SOCKET_TIMEOUT;
     extern const int SUPPORT_IS_DISABLED;
     extern const int TIMEOUT_EXCEEDED;
@@ -2485,9 +2487,10 @@ void TCPHandler::receiveHello()
 
         auto create_challenge = []()
         {
-            pcg64_fast rng(randomSeed());
-            UInt64 rand = rng();
-            return encodeSHA256(&rand, sizeof(rand));
+            String challenge(32, '\0');
+            if (RAND_bytes(reinterpret_cast<unsigned char *>(challenge.data()), static_cast<int>(challenge.size())) != 1)
+                throw Exception(ErrorCodes::OPENSSL_ERROR, "Cannot generate the challenge for SSH key authentication: {}", getOpenSSLErrors());
+            return challenge;
         };
 
         String challenge = create_challenge();

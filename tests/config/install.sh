@@ -773,6 +773,7 @@ if [[ "$BUGFIX_VALIDATE_CHECK" -eq 1 || "$PREVIOUS_RELEASE_CONFIG" -eq 1 ]]; the
 
     remove_keeper_config "nuraft_use_bg_thread_for_snapshot_io" "[[:digit:]]\+"
     remove_keeper_config "log_readahead_commit_window_bytes" "[[:digit:]]\+"
+    remove_keeper_config "changelog_prefill_next_file" "[01]"
     remove_keeper_config "write_log_entry_version" "[[:digit:]]\+"
 fi
 
