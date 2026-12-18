@@ -1,0 +1,23 @@
+--- no restriction
+timeSeriesSamples: 2
+timeSeriesTags: 2
+timeSeriesTimeRanges: 2
+timeSeriesMetricFamilies: 0
+--- a row policy on the TimeSeries table
+timeSeriesSamples: grant SELECT ON db.<samples target> (ACCESS_DENIED)
+timeSeriesTags: grant SELECT ON db.<tags target> (ACCESS_DENIED)
+timeSeriesTimeRanges: grant SELECT ON db.<timeranges target> (ACCESS_DENIED)
+timeSeriesMetricFamilies: grant SELECT ON db.<metricfamilies target> (ACCESS_DENIED)
+describe: OK
+tags with SELECT on its inner target: 2
+--- the row policy dropped
+timeSeriesSamples: 2
+timeSeriesTags: 2
+timeSeriesTimeRanges: 2
+timeSeriesMetricFamilies: 0
+--- additional_table_filters
+restrictive: grant SELECT ON db.<tags target> (ACCESS_DENIED)
+restrictive, short name: grant SELECT ON db.<samples target> (ACCESS_DENIED)
+literal true: 2
+another table: 2
+describe: OK

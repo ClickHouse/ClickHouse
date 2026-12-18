@@ -1,0 +1,12 @@
+--- the second insert of the same rows is skipped by the caches ---
+tags	metric_families	samples	samples_with_tags
+1	1	2	2
+--- a TTL added, materialized and removed: the rows are gone ---
+tags	metric_families	samples	samples_with_tags
+0	0	2	0
+--- the next insert writes them again ---
+tags	metric_families	samples	samples_with_tags
+1	1	3	3
+--- and the caches are used again ---
+tags	metric_families	samples	samples_with_tags
+1	1	4	4

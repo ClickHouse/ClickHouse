@@ -72,8 +72,9 @@ public:
     /// Return the caches used to skip the rows already written to the "tags" and "metric families" tables,
     /// or null if the cache is disabled by the settings (see `tags_deduplication_cache_size_bytes`
     /// and `metric_families_deduplication_cache_size_bytes`).
-    TimeSeriesDeduplicationCachePtr getTagsDeduplicationCache() const;
-    TimeSeriesDeduplicationCachePtr getMetricFamiliesDeduplicationCache() const;
+    /// A cache is cleared first if the target table's metadata changed, because an `ALTER` (e.g. of its TTL) can remove rows.
+    TimeSeriesDeduplicationCachePtr getTagsDeduplicationCache(const StorageMetadataPtr & target_metadata);
+    TimeSeriesDeduplicationCachePtr getMetricFamiliesDeduplicationCache(const StorageMetadataPtr & target_metadata);
 
     /// Clears the caches used by inserts, so that the next insert writes all its rows to the target tables.
     /// It's called by `TRUNCATE TABLE` and by `SYSTEM DROP TIME SERIES CACHES`.
@@ -161,8 +162,8 @@ private:
 
     /// Creates a cache from the current settings, replacing the old one, or drops it when the settings disable it.
     /// The running inserts continue with the old cache.
-    void createOrDropTagsDeduplicationCache();
-    void createOrDropMetricFamiliesDeduplicationCache();
+    TimeSeriesDeduplicationCachePtr createOrDropTagsDeduplicationCache(const StorageMetadataPtr & target_metadata = nullptr);
+    TimeSeriesDeduplicationCachePtr createOrDropMetricFamiliesDeduplicationCache(const StorageMetadataPtr & target_metadata = nullptr);
 
     MultiVersion<TimeSeriesSettings> storage_settings;
 
@@ -172,6 +173,10 @@ private:
     mutable std::mutex caches_mutex;
     TimeSeriesDeduplicationCachePtr tags_deduplication_cache TSA_GUARDED_BY(caches_mutex);
     TimeSeriesDeduplicationCachePtr metric_families_deduplication_cache TSA_GUARDED_BY(caches_mutex);
+
+    /// The metadata of the target table which each cache was created for.
+    std::weak_ptr<const StorageInMemoryMetadata> tags_deduplication_cache_target_metadata TSA_GUARDED_BY(caches_mutex);
+    std::weak_ptr<const StorageInMemoryMetadata> metric_families_deduplication_cache_target_metadata TSA_GUARDED_BY(caches_mutex);
 };
 
 std::shared_ptr<StorageTimeSeries> storagePtrToTimeSeries(StoragePtr storage);
