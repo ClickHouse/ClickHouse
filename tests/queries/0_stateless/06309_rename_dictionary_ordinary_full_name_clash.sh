@@ -44,5 +44,5 @@ ${CLICKHOUSE_CLIENT} --query "RENAME DICTIONARY \`${ordinary}\`.x TO \`${ordinar
 ${CLICKHOUSE_CLIENT} --query "
     SELECT * FROM \`${ordinary_dot}\`.c;
     SELECT * FROM \`${ordinary}\`.x;
-    SELECT name FROM system.tables WHERE database IN ('${ordinary}', '${ordinary_dot}') ORDER BY name;
+    SELECT name FROM system.tables WHERE database = '${ordinary}' OR database = '${ordinary_dot}' ORDER BY name;
 "
