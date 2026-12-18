@@ -186,6 +186,30 @@ INSERT INTO t_05511_count WITH 1 AS k SELECT s, row_number() OVER (ORDER BY k) F
 INSERT INTO t_05511_count WITH a -> a * 2 AS f, a -> f(a) AS g SELECT s, g(1) FROM file('$STRING_FILE', CSVWithNames);
 SELECT * FROM t_05511_count ORDER BY c;
 
+SELECT 'local aliases in scalar subqueries and lambdas keep the structure of the insertion table';
+TRUNCATE TABLE t_05511_count;
+INSERT INTO t_05511_count SELECT s, (WITH 1 AS k SELECT k) FROM file('$STRING_FILE', CSVWithNames);
+INSERT INTO t_05511_count SELECT s, (SELECT 1 AS k WHERE k = 1) FROM file('$STRING_FILE', CSVWithNames);
+INSERT INTO t_05511_count SELECT s, arrayMap(a -> (a AS b) + b, [1])[1] FROM file('$STRING_FILE', CSVWithNames);
+INSERT INTO t_05511_count WITH n AS k SELECT s, (WITH 3 AS k SELECT k) FROM file('$STRING_FILE', CSVWithNames);
+INSERT INTO t_05511_count SELECT s, (WITH CAST(tuple(4) AS Tuple(k UInt8)) AS q SELECT q.k) FROM file('$STRING_FILE', CSVWithNames);
+INSERT INTO t_05511_count WITH 4 AS k SELECT s, (WITH k + 1 AS k SELECT k) FROM file('$STRING_FILE', CSVWithNames);
+INSERT INTO t_05511_count SELECT s, (WITH a -> a * 2 AS f, f AS g SELECT g(3)) FROM file('$STRING_FILE', CSVWithNames);
+SELECT * FROM t_05511_count ORDER BY c;
+
+SELECT 'local aliases that read a source column';
+INSERT INTO t_05511 WITH 9 AS k SELECT x, (WITH y AS k SELECT k) FROM file('$CSV_FILE', CSVWithNames);
+INSERT INTO t_05511 SELECT x, (WITH 7 AS f SELECT f.y) FROM file('$CSV_FILE', CSVWithNames) AS f;
+INSERT INTO t_05511 SELECT x, arrayMap(a -> (coalesce(COLUMNS('y'), 0) AS b) + b, [1])[1] FROM file('$CSV_FILE', CSVWithNames);
+INSERT INTO t_05511 SELECT x, arrayMap(a -> ((a + y) AS y) + y, [1])[1] FROM file('$CSV_FILE', CSVWithNames);
+INSERT INTO t_05511 WITH 1 AS f SELECT x, (WITH a -> a * y AS f, f AS g SELECT g(3)) FROM file('$CSV_FILE', CSVWithNames);
+INSERT INTO t_05511
+SELECT x, arrayMap(q -> q.v + (WITH CAST(tuple(y) AS Tuple(v UInt8)) AS q SELECT tuple(q.COLUMNS('v')).1),
+                   [CAST(tuple(3) AS Tuple(v UInt8))])[1]
+FROM file('$CSV_FILE', CSVWithNames);
+SELECT * FROM t_05511 ORDER BY y;
+TRUNCATE TABLE t_05511;
+
 SELECT 'alias chain that reads another column';
 INSERT INTO t_05511 WITH coalesce(COLUMNS('y'), 0) AS k, k AS kk SELECT x, kk FROM file('$CSV_FILE', CSVWithNames);
 INSERT INTO t_05511 WITH y AS yy SELECT x, yy FROM file('$CSV_FILE', CSVWithNames);

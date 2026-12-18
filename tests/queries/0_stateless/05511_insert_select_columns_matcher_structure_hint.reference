@@ -56,6 +56,21 @@ alias chains and constant aliases inside expressions keep the structure of the i
 0123	tag
 0123	1
 0123	2
+local aliases in scalar subqueries and lambdas keep the structure of the insertion table
+0123	1
+0123	1
+0123	2
+0123	3
+0123	4
+0123	5
+0123	6
+local aliases that read a source column
+1	2
+1	2
+1	4
+1	5
+1	6
+1	6
 alias chain that reads another column
 1	2
 1	2

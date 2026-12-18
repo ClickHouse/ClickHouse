@@ -105,6 +105,7 @@
 #include <map>
 #include <memory>
 #include <ranges>
+#include <utility>
 
 namespace DB
 {
@@ -6515,17 +6516,58 @@ struct TableFunctionColumnsReadCheck
     /// Only the transformers of an asterisk can read its covered columns without changing the hint.
     NameSet covered_columns;
 
-    /// Alias definitions are shared within the scope. Count a cycle as a read until the analyzer can diagnose it.
-    mutable std::unordered_map<const IQueryTreeNode *, bool> alias_reads{};
+    using AliasReads = UnorderedMapWithMemoryTracking<const IQueryTreeNode *, bool>;
+    mutable AliasReads alias_reads{};
 
-    [[nodiscard]] bool mayReadAlias(const QueryTreeNodePtr & alias) const
+    /// A subquery or lambda introduces its own aliases. Keep the cache with the definitions cloned by the visitor.
+    struct NestedScope
     {
-        auto [it, inserted] = alias_reads.try_emplace(alias.get(), true);
+        const NestedScope * parent;
+        ScopeAliases aliases;
+        mutable AliasReads alias_reads;
+        mutable const IQueryTreeNode * active_alias = nullptr;
+        const LambdaNode * lambda;
+        const FunctionNode * caller;
+
+        NestedScope(const NestedScope * parent_, const QueryTreeNodePtr & node, const ContextPtr & context, const FunctionNode * caller_)
+            : parent(parent_)
+            , lambda(node->as<LambdaNode>())
+            , caller(caller_)
+        {
+            QueryExpressionsAliasVisitor visitor(aliases, context);
+            for (auto & child : node->getChildren())
+                if (child && visitor.needChildVisit(node, child))
+                    visitor.visit(child);
+        }
+
+        [[nodiscard]] bool hasArgument(const String & name) const
+        {
+            return lambda && std::ranges::contains(lambda->getArguments().getNames(), name);
+        }
+
+        /// Inside `k + 1 AS k`, look up `k` in the enclosing scope.
+        [[nodiscard]] const QueryTreeNodePtr * findExpression(const String & name) const
+        {
+            auto it = aliases.alias_name_to_expression_node.find(name);
+            if (it == aliases.alias_name_to_expression_node.end() || it->second.get() == active_alias)
+                return nullptr;
+            return &it->second;
+        }
+    };
+
+    /// Alias definitions are shared within a scope. Count a cycle as a read until the analyzer can diagnose it.
+    [[nodiscard]] bool mayReadAlias(const QueryTreeNodePtr & alias, const NestedScope * local = nullptr, bool expand_calls = true) const
+    {
+        auto & cache = local ? local->alias_reads : alias_reads;
+        auto [it, inserted] = cache.try_emplace(alias.get(), true);
         bool & reads = it->second;
         if (inserted)
         {
             checkStackSize();
-            reads = mayRead(alias);
+            const auto * previous = local ? std::exchange(local->active_alias, alias.get()) : nullptr;
+            reads = mayRead(alias, local, expand_calls);
+            if (local)
+                local->active_alias = previous;
         }
         return reads;
     }
@@ -6591,18 +6633,10 @@ struct TableFunctionColumnsReadCheck
         return make_intrusive<DataTypeArray>(element_type);
     }
 
-    struct LambdaArguments
-    {
-        NameSet names;
-        const FunctionNode * table_alias_binding;
-        size_t table_alias_index;
-    };
-
     /// `resolveQualifiedMatcher` tries a tuple argument before a same-named table alias. Ask the higher-order
     /// function which type it binds to this argument, only when all its array types are already known.
-    [[nodiscard]] bool tupleShadowsTableAlias(const LambdaArguments & arguments) const
+    [[nodiscard]] bool tupleShadowsTableAlias(const FunctionNode * function) const
     {
-        const auto * function = arguments.table_alias_binding;
         if (!function || scope.context->getSettingsRef()[Setting::analyzer_compatibility_prefer_alias_over_subcolumn])
             return false;
 
@@ -6626,14 +6660,17 @@ struct TableFunctionColumnsReadCheck
         const auto * lambda_type = typeid_cast<const DataTypeFunction *>(types.front().get());
         if (!lambda_type || lambda_type->getArgumentTypes().size() != names.size())
             return false;
-        const auto & type = lambda_type->getArgumentTypes()[arguments.table_alias_index];
+        const auto argument = std::ranges::find(names, table_function_alias);
+        if (argument == names.end())
+            return false;
+        const auto & type = lambda_type->getArgumentTypes()[static_cast<size_t>(argument - names.begin())];
         return type && type->getTypeId() == TypeIndex::Tuple;
     }
 
     /// SQL user defined functions are parsed afresh for each call. Only expand them one level.
     [[nodiscard]] bool mayRead(
         const QueryTreeNodePtr & node,
-        const LambdaArguments & lambda_arguments = {},
+        const NestedScope * local = nullptr,
         bool expand_calls = true,
         const FunctionNode * caller = nullptr) const
     {
@@ -6645,8 +6682,26 @@ struct TableFunctionColumnsReadCheck
             /// A compound identifier bound to a lambda argument resolves its subcolumn or fails there.
             /// Unlike a matcher, it never falls back to the table alias.
             const auto & identifier = identifier_node->getIdentifier();
-            if (lambda_arguments.names.contains(identifier.front()))
-                return false;
+            for (auto * current = local; current; current = current->parent)
+            {
+                if (current->hasArgument(identifier.front()))
+                    return false;
+
+                const auto * alias = current->findExpression(identifier.front());
+                if (!alias)
+                    continue;
+
+                /// A missing subcolumn of an alias can fall through to the table.
+                if (identifier.isCompound())
+                {
+                    IdentifierView path(identifier);
+                    path.popFirst();
+                    auto type = getDeclaredType(*alias);
+                    if (!type || !type->hasSubcolumn(path.getFullName()))
+                        return true;
+                }
+                return mayReadAlias(*alias, current, expand_calls);
+            }
             if (identifier.isCompound() && identifier.front() == table_function_alias)
                 return !covered_columns.contains(identifier[1]);
             if (covered_columns.contains(identifier.front()))
@@ -6664,26 +6719,41 @@ struct TableFunctionColumnsReadCheck
                 return true;
 
             const auto & qualifier = matcher->getQualifiedIdentifier().front();
+            const auto * binding = local;
+            while (binding && !binding->hasArgument(qualifier))
+            {
+                /// A local alias can hide an outer lambda argument and read a different column.
+                if (const auto * alias = binding->findExpression(qualifier))
+                {
+                    if (qualifier == table_function_alias || mayReadAlias(*alias, binding, expand_calls))
+                        return true;
+                    break;
+                }
+                binding = binding->parent;
+            }
+
             if (qualifier == table_function_alias)
             {
-                if (matcher->getQualifiedIdentifier().isCompound() || !tupleShadowsTableAlias(lambda_arguments))
+                if (matcher->getQualifiedIdentifier().isCompound() || !binding || !tupleShadowsTableAlias(binding->caller))
                     return true;
             }
-            else if (!lambda_arguments.names.contains(qualifier) && !covered_columns.contains(qualifier))
+            else if (!binding && !covered_columns.contains(qualifier))
                 return true;
         }
 
         /// A subquery with its own `FROM` is taken to read the columns of its `FROM`. If it reads a column of the table function
         /// that the hint lacks, it fails with `UNKNOWN_IDENTIFIER`. Without `FROM`, its join tree is `system.one`, and its
-        /// identifiers refer to the outer query.
+        /// identifiers can refer to a local alias or the outer query.
         if (const auto * query = node->as<QueryNode>())
         {
             const auto * table = query->getJoinTreeNode()->as<IdentifierNode>();
             if (!table || table->getIdentifier().getFullName() != "system.one")
                 return false;
 
+            /// Check `WITH` definitions in their scope when referenced.
+            NestedScope nested(local, node, scope.context, nullptr);
             for (const auto & child : query->getChildren())
-                if (child != query->getJoinTreeNode() && mayRead(child, lambda_arguments, expand_calls))
+                if (child != query->getJoinTreeNode() && child != query->getWithNode() && mayRead(child, &nested, expand_calls))
                     return true;
 
             return false;
@@ -6691,44 +6761,54 @@ struct TableFunctionColumnsReadCheck
 
         if (const auto * lambda = node->as<LambdaNode>())
         {
-            auto arguments = lambda_arguments;
-            const auto & names = lambda->getArguments().getNames();
-            for (size_t i = 0; i < names.size(); ++i)
-            {
-                arguments.names.insert(names[i]);
-                if (names[i] == table_function_alias)
-                {
-                    arguments.table_alias_binding = caller;
-                    arguments.table_alias_index = i;
-                }
-            }
-            return mayRead(lambda->getExpression(), arguments, expand_calls);
+            NestedScope nested(local, node, scope.context, caller);
+            return mayRead(lambda->getExpression(), &nested, expand_calls);
         }
 
         if (const auto * function = node->as<FunctionNode>())
-            return mayReadFunction(*function, lambda_arguments, expand_calls);
+            return mayReadFunction(*function, local, expand_calls);
 
         if (const auto * window = node->as<WindowNode>();
             window && !window->getParentWindowName().empty() && mayReadWindow(window->getParentWindowName(), expand_calls))
             return true;
 
         for (const auto & child : node->getChildren())
-            if (mayRead(child, lambda_arguments, expand_calls))
+            if (mayRead(child, local, expand_calls))
                 return true;
 
         return false;
     }
 
-    [[nodiscard]] bool mayReadFunction(const FunctionNode & function, const LambdaArguments & lambda_arguments, bool expand_calls) const
+    [[nodiscard]] bool mayReadFunction(const FunctionNode & function, const NestedScope * local, bool expand_calls) const
     {
         const auto & function_name = function.getFunctionName();
 
-        /// A call of a lambda alias or a SQL user defined function reads its arguments and whatever the body of the lambda reads.
+        /// In `WITH a -> a + y AS f, f AS g`, the identifier defining `g` must be looked up as a function, not an expression.
         QueryTreeNodePtr lambda;
-        if (auto it = scope.aliases.alias_name_to_lambda_node.find(function_name); it != scope.aliases.alias_name_to_lambda_node.end())
+        auto * current = local;
+        const auto * name = &function_name;
+        while (true)
         {
-            lambda = it->second;
-            if (mayReadAlias(lambda))
+            const auto & aliases = (current ? current->aliases : scope.aliases).alias_name_to_lambda_node;
+            auto it = aliases.find(*name);
+            for (size_t depth = 0; it != aliases.end(); ++depth)
+            {
+                if (depth == aliases.size())
+                    return true; /// Cyclic lambda aliases.
+                lambda = it->second;
+                const auto * identifier = lambda->as<IdentifierNode>();
+                if (!identifier)
+                    break;
+                name = &identifier->getIdentifier().front();
+                it = aliases.find(*name);
+            }
+            if (it != aliases.end() || !current)
+                break;
+            current = current->parent;
+        }
+        if (lambda)
+        {
+            if (!lambda->as<LambdaNode>() || mayReadAlias(lambda, current, expand_calls))
                 return true;
         }
         else if (auto function_ast = UserDefinedSQLFunctionFactory::instance().tryGet(function_name))
@@ -6736,7 +6816,7 @@ struct TableFunctionColumnsReadCheck
             if (const auto * create_function_query = typeid_cast<const ASTCreateSQLFunctionQuery *>(function_ast.get()))
                 lambda = buildQueryTree(create_function_query->function_core, scope.context);
 
-            if (lambda && (!expand_calls || mayRead(lambda, {}, false)))
+            if (lambda && (!expand_calls || mayRead(lambda, nullptr, false)))
                 return true;
         }
 
@@ -6748,11 +6828,11 @@ struct TableFunctionColumnsReadCheck
             if (skip_unqualified_matchers && matcher && matcher->isUnqualified())
                 continue;
             const auto * caller = !lambda && argument == function.getArguments().getNodes().front() ? &function : nullptr;
-            if (mayRead(argument, lambda_arguments, expand_calls, caller))
+            if (mayRead(argument, local, expand_calls, caller))
                 return true;
         }
 
-        if (mayRead(function.getParametersNode(), lambda_arguments, expand_calls))
+        if (mayRead(function.getParametersNode(), local, expand_calls))
             return true;
 
         /// `OVER w` refers to a window of the `WINDOW` clause.
@@ -6760,14 +6840,14 @@ struct TableFunctionColumnsReadCheck
         if (const auto * window_name = window ? window->as<IdentifierNode>() : nullptr)
             return mayReadWindow(window_name->getIdentifier().getFullName(), expand_calls);
 
-        return mayRead(window, lambda_arguments, expand_calls);
+        return mayRead(window, local, expand_calls);
     }
 
     /// The windows of the `WINDOW` clause are registered, and merged with their parent windows, before the join tree is resolved.
     [[nodiscard]] bool mayReadWindow(const String & window_name, bool expand_calls) const
     {
         auto it = scope.window_name_to_window_node.find(window_name);
-        return it == scope.window_name_to_window_node.end() || mayRead(it->second, {}, expand_calls);
+        return it == scope.window_name_to_window_node.end() || mayRead(it->second, nullptr, expand_calls);
     }
 };
 
