@@ -10,8 +10,6 @@ INSERT INTO t SELECT concat(if(number % 2 = 0, 'b', 'A'), toString(number % 5000
 
 SELECT 'case sensitive', count(), max(lower(s)) FROM (SELECT s FROM t ORDER BY s COLLATE 'en' LIMIT 30 WITH TIES) SETTINGS max_block_size = 3000;
 SELECT 'large limit', count(), max(lower(s)) FROM (SELECT s FROM t ORDER BY s COLLATE 'en' LIMIT 1998 WITH TIES) SETTINGS max_block_size = 3000, max_threads = 1;
-
--- 'a1' and 'A1' tie in the sort but not in the limit, so the last group is not checked
-SELECT 'case insensitive', count() >= 30, countIf(lower(s) IN ('a1', 'a1001', 'a1003')), countIf(lower(s) NOT IN ('a1', 'a1001', 'a1003', 'a1005')) FROM (SELECT s FROM t ORDER BY s COLLATE 'en-u-ks-level2' LIMIT 30 WITH TIES) SETTINGS max_block_size = 3000;
+SELECT 'case insensitive', count(), max(lower(s)) FROM (SELECT s FROM t ORDER BY s COLLATE 'en-u-ks-level2' LIMIT 26 WITH TIES) SETTINGS max_block_size = 3000;
 
 DROP TABLE t;
