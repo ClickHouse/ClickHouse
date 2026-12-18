@@ -6,6 +6,7 @@
 #include <Interpreters/AggregatedDataVariants.h>
 #include <Processors/Chunk.h>
 #include <Processors/Transforms/ChunkRowRange.h>
+#include <Processors/Transforms/LastBlockIndexedKeys.h>
 #include <Processors/Transforms/SeenGroupExtractor.h>
 #include <Common/PODArray.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -82,14 +83,13 @@ public:
     [[nodiscard]] bool isExhausted() const;
 
     /// Materializes the grouping key columns in place, so that estimates see their full size. The output
-    /// keeps the materialized values. The prepared chunk can have fewer rows than the input: when the keys
-    /// are replicated columns, rows that refer to the same values belong to one group, and the rows of
-    /// the chunk past the window of their group are dropped.
+    /// keeps the materialized values. When `getIndexedKeys` supplies a shared mapping,
+    /// `filter` can read the stored keys directly, so leave those columns indexed.
     void prepareForInsert(Chunk & chunk) const;
 
-    /// Estimates peak additional memory assuming every row of the prepared chunk starts a new group:
-    /// hash-table resize peaks, key-arena growth, and the growth of the group counts and fingerprints.
-    /// Saturates at the maximum of `size_t`.
+    /// Bound the extra memory for new groups, including hash table resize peaks, the
+    /// key arena, counts and fingerprints. Each row could introduce a group, or each
+    /// stored position for indexed keys. Saturate at the maximum of `size_t`.
     [[nodiscard]] size_t estimateGrowthMemory(const Chunk & chunk) const;
 
     /// Estimates the workspace for run slices, packed keys, and an output copy of the prepared chunk.
@@ -145,13 +145,23 @@ private:
     /// of a type without an order keeps fingerprints, so the call stays out of the row loop.
     NO_INLINE void addGroupFingerprint(size_t row, const ColumnRawPtrs & key_columns);
 
+    /// For `LIMIT 2 BY city` and indexes `[1, 0, 1, 1]`, rows 0, 2 and 3 share a
+    /// group lookup, but all three advance its counter. Only the first two qualify.
+    /// With a memory budget, follow the indexes in row order so we can stop before
+    /// the first new group that would exceed it.
+    template <bool checked_insertion, typename Method>
+    bool consumeKeys(
+        Method & hash_method, const ColumnRawPtrs & grouping_key_columns, const ColumnIndex * value_indexes, UInt64 row_count,
+        const InsertionCheck * can_insert, UInt64 & processed_rows);
+
     /// Splits the rows into runs and counts them; returns false when cancellation stopped the loop. With
     /// `checked_insertion`, looks keys up first and stops before the first new group that `can_insert`
-    /// rejects. Stores the number of processed rows in `processed_rows`.
-    template <bool checked_insertion, typename Method>
+    /// rejects. Report the number of input rows consumed in `processed_rows`. For indexed keys,
+    /// compute each new group's fingerprint at the stored position selected by the row.
+    template <bool checked_insertion, typename Method, typename State>
     bool consumeImpl(
-        Method & hash_method, const ColumnRawPtrs & grouping_key_columns, UInt64 row_count,
-        const InsertionCheck * can_insert, UInt64 & processed_rows);
+        Method & hash_method, State & state, const ColumnRawPtrs & grouping_key_columns, const ColumnIndex * value_indexes,
+        UInt64 row_count, const InsertionCheck * can_insert, UInt64 & processed_rows);
 
     /// Moves the state into an extractor for a single-level method that maps keys to group indices.
     template <bool is_two_level, typename Method>
@@ -166,10 +176,11 @@ private:
     [[nodiscard]] ColumnRawPtrs getKeyColumns(const Columns & columns) const;
     Chunk filterImpl(Chunk chunk, const InsertionCheck * can_insert, UInt64 & processed_rows);
 
-    /// The rows that refer to the same rows of the nested columns of replicated keys are of one group, so
-    /// those of them that follow the first `group_limit_end` ones in the chunk are past the window of the
-    /// group, whatever was counted before. Drops them before the keys are materialized and hashed.
-    void dropRowsPastWindow(Chunk & chunk) const;
+    /// If the method supports indexed keys, reuse the same mapping for
+    /// `prepareForInsert`, `estimateGrowthMemory` and `filter` on this chunk.
+    [[nodiscard]] const IndexedValues * getIndexedKeys(const Columns & columns) const;
+
+    mutable LastBlockIndexedKeys indexed_keys;
 
     /// Positions of the non-constant grouping key columns in the chunk header.
     ColumnNumbers grouping_key_positions;

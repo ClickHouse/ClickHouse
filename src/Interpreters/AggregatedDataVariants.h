@@ -67,6 +67,20 @@ struct AggregatedDataVariants : private boost::noncopyable
     /// Stats can be used to disable the cache in case of a lot of misses.
     ColumnsHashing::LastElementCacheStats consecutive_keys_cache_stats;
 
+    /// Reuse the buffers across blocks, clearing cached lookups at each block boundary.
+    /// Aggregations cache pointers to group states. Key-only queries need just the visit flags.
+    ColumnsHashing::IndexedKeyMemo<AggregateDataPtr> indexed_key_memo;
+    ColumnsHashing::IndexedKeyMemo<void> indexed_key_set_memo;
+
+    template <typename Mapped>
+    ColumnsHashing::IndexedKeyMemo<Mapped> & indexedKeyMemo()
+    {
+        if constexpr (std::is_void_v<Mapped>)
+            return indexed_key_set_memo;
+        else
+            return indexed_key_memo;
+    }
+
     // Disable consecutive key optimization for Uint8/16, because they use a FixedHashMap
     // and the lookup there is almost free, so we don't need to cache the last lookup result
     std::unique_ptr<AggregationMethodOneNumber<UInt8, AggregatedDataWithUInt8Key, false>>           key8;
@@ -340,7 +354,8 @@ struct AggregatedDataVariants : private boost::noncopyable
         M(low_cardinality_key_string_two_level, true) \
         M(low_cardinality_key_fixed_string_two_level, true) \
 
-    #define APPLY_FOR_VARIANTS_CONVERTIBLE_TO_TWO_LEVEL(M) \
+    /// The variants convertible to two-level whose keys are not `LowCardinality`.
+    #define APPLY_FOR_VARIANTS_CONVERTIBLE_TO_TWO_LEVEL_WITHOUT_LOW_CARDINALITY(M) \
         M(key32)            \
         M(key64)            \
         M(key32_void)       \
@@ -380,6 +395,9 @@ struct AggregatedDataVariants : private boost::noncopyable
         M(nullable_keys256) \
         M(nullable_keys128_void) \
         M(nullable_keys256_void) \
+
+    #define APPLY_FOR_VARIANTS_CONVERTIBLE_TO_TWO_LEVEL(M) \
+        APPLY_FOR_VARIANTS_CONVERTIBLE_TO_TWO_LEVEL_WITHOUT_LOW_CARDINALITY(M) \
         M(low_cardinality_key32) \
         M(low_cardinality_key64) \
         M(low_cardinality_keys128) \
@@ -654,6 +672,9 @@ struct AggregatedDataVariants : private boost::noncopyable
     /// `convertToTwoLevel` for a table whose data was written to disk.
     void resetToSingleLevel();
     bool isLowCardinality() const;
+
+    /// Whether this method supports `ColumnReplicated` keys through `IndexedKeyStateOf`.
+    bool takesIndexedKeys() const;
     /// Serialized hash methods; `Aggregator` passes non-nullable `LowCardinality` key columns
     /// to them without materializing full columns first.
     static bool isSerialized(Type type);
@@ -743,12 +764,20 @@ concept LowCardinalityAggregationMethod = false
 #undef M
     ;
 
-/// The method of a variant that looks a key up once for the rows of a block that share it, when the key columns are
-/// replicated (see `Aggregator::executeImplByGroups`): a method whose keys may come replicated (see
-/// `aggregation_method_keys_may_be_replicated`) that keeps aggregate states and aggregates the rows of blocks.
+/// Source rows can use a common index on both levels of the table. One- and two-byte
+/// keys already address a lookup table directly, and `LowCardinality` has its own index.
+/// Use the same methods as the frozen probe and its delayed record writer.
 template <typename Method>
-concept AggregationMethodOfKeyGroups = aggregation_method_keys_may_be_replicated<Method>
-    && MapAggregationState<typename Method::StateNoCache> && !MergeBlocksOnlyAggregationMethod<Method>;
+concept IndexedKeyAggregationMethod = false
+#define M(NAME) \
+    || std::same_as<Method, decltype(AggregatedDataVariants::NAME)::element_type> \
+    || std::same_as<Method, decltype(AggregatedDataVariants::NAME##_two_level)::element_type>
+    APPLY_FOR_VARIANTS_CONVERTIBLE_TO_TWO_LEVEL_WITHOUT_LOW_CARDINALITY(M)
+#undef M
+    ;
+
+template <IndexedKeyAggregationMethod Method>
+using IndexedKeyStateOf = ColumnsHashing::HashMethodReplicated<typename Method::StateNoCache, typename Method::Mapped>;
 
 /// The two-level twin of a convertible variant type; other types map to themselves.
 inline AggregatedDataVariants::Type convertToTwoLevelTypeIfPossible(AggregatedDataVariants::Type type)

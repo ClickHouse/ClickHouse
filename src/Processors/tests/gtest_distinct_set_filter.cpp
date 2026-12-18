@@ -875,7 +875,9 @@ TEST(DistinctSetFilterGrowth, MultipleKeysNeedNoLowCardinalityBitmap)
     EXPECT_EQ(filter.filter(std::move(input)).getNumRows(), 3);
 }
 
-TEST(DistinctSetFilterGrowth, PreparationMaterializesEveryInput)
+/// The preparation makes the keys full and keeps a payload as it is: a filter keeps its representation too, so the
+/// estimates see the bytes of the filtered output.
+TEST(DistinctSetFilterGrowth, PreparationKeepsPayloads)
 {
     constexpr size_t num_rows = 1024;
     const Block header = {
@@ -906,11 +908,14 @@ TEST(DistinctSetFilterGrowth, PreparationMaterializesEveryInput)
             Chunk input(Columns{std::move(keys), payload}, num_rows);
             filter.prepareForInsert(input);
 
-            ASSERT_TRUE(typeid_cast<const ColumnString *>(input.getColumns()[1].get()));
-            for (size_t row = 0; row < num_rows; ++row)
-                EXPECT_EQ((*input.getColumns()[1])[row], (*payload)[row]);
+            EXPECT_EQ(input.getColumns()[1].get(), payload.get());
             EXPECT_EQ(filter.getTotalRowCount(), populated ? 1 : 0);
-            EXPECT_EQ(filter.filter(std::move(input)).getNumRows(), num_rows - populated);
+            const auto output = filter.filter(std::move(input));
+            ASSERT_EQ(output.getNumRows(), num_rows - populated);
+
+            /// With `populated`, the key of the first row is in the set already.
+            for (size_t row = 0; row < output.getNumRows(); ++row)
+                EXPECT_EQ((*output.getColumns()[1])[row], (*payload)[row + populated]);
         }
     }
 }
@@ -1054,13 +1059,10 @@ TEST(DistinctSetFilterGrowth, PreparationMaterializesRetainedStringKeys)
                 }
                 Chunk input(Columns{ColumnUInt64::create(num_rows), keys}, num_rows);
                 filter.prepareForInsert(input);
-                ASSERT_EQ(input.getColumns()[1]->getName(), value->getName());
-                /// Rows of a replicated key that refer to the same value have equal keys,
-                /// so the preparation keeps only the first of them.
-                const size_t prepared_rows = keys->isReplicated() ? 1 : num_rows;
-                ASSERT_EQ(input.getNumRows(), prepared_rows);
-                ASSERT_EQ(input.getColumns()[0]->size(), prepared_rows);
-                for (size_t row = 0; row < prepared_rows; ++row)
+
+                /// A replicated key stays as it is: `filter` looks it up once per value.
+                ASSERT_EQ(input.getColumns()[1]->getName(), keys->isReplicated() ? keys->getName() : value->getName());
+                for (size_t row = 0; row < num_rows; ++row)
                     EXPECT_EQ((*input.getColumns()[1])[row], (*keys)[row]);
 
                 const size_t before = filter.getTotalByteCount();
@@ -1217,6 +1219,25 @@ TEST(DistinctSetFilterInsertion, CheckedPrefixPreservesKeysAndPayloads)
             EXPECT_EQ(duplicates.chunk.getNumRows(), 0);
         }
     }
+}
+
+TEST(DistinctSetFilterInsertion, CheckedReplicatedPrefix)
+{
+    Block header{ColumnWithTypeAndName(make_intrusive<DataTypeString>(), "k")};
+    auto indexes = ColumnUInt8::create();
+    indexes->getData() = {1, 1, 1, 0, 1, 0};
+    ColumnPtr values = makeStringColumn({"b", "a"});
+    Chunk input(Columns{ColumnReplicated::create(values, std::move(indexes))}, 6);
+    DistinctSetFilter filter(header, Names{}, SizeLimits{});
+    filter.prepareForInsert(input);
+    size_t checks = 0;
+    auto result = filter.filterWithInsertionCheck(std::move(input), [&](size_t) { return ++checks == 1; });
+    EXPECT_EQ(result.processed_rows, 3);
+    ASSERT_EQ(result.chunk.getNumRows(), 1);
+    const auto & key = result.chunk.getColumns().front();
+    ASSERT_TRUE(key->isReplicated());
+    EXPECT_EQ(assert_cast<const ColumnReplicated &>(*key).getNestedColumn(), values);
+    EXPECT_EQ((*key)[0], Field("a"));
 }
 
 TEST(DistinctSetFilterInsertion, CheckedStringGrowthUsesCurrentRow)

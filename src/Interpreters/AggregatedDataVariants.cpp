@@ -69,6 +69,12 @@ auto constructWithReserveIfPossible(AggregatedDataVariants::SizeHint size_hint)
 void AggregatedDataVariants::init(Type type_, std::optional<SizeHint> size_hint)
 {
     cell_index.reset();
+
+    /// A spill reinitializes the table. Release the lookup buffers charged to it too,
+    /// otherwise the next small block can immediately exceed the spill threshold.
+    indexed_key_memo = {};
+    indexed_key_set_memo = {};
+
     /// `init` also reinitializes a table after an external-aggregation flush, so preserve
     /// whether the heap rejected anything before the old method is replaced.
     top_k_heap_ever_rejected = topKHeapEverRejected();
@@ -174,6 +180,8 @@ void AggregatedDataVariants::resetAfterStateOwnershipTransfer()
 {
     chassert(!aggregator);
     cell_index.reset();
+    indexed_key_memo = {};
+    indexed_key_set_memo = {};
     switch (type)
     {
         case Type::EMPTY:
@@ -199,7 +207,7 @@ void AggregatedDataVariants::resetAfterStateOwnershipTransfer()
 
 size_t AggregatedDataVariants::allocatedBytes() const
 {
-    size_t res = hashTableBufferBytes();
+    size_t res = hashTableBufferBytes() + indexed_key_memo.allocatedBytes() + indexed_key_set_memo.allocatedBytes();
     for (const auto & pool : aggregates_pools)
         res += pool->allocatedBytes();
     return res;
@@ -386,6 +394,21 @@ void AggregatedDataVariants::setCellIndex(AggregationCellIndex && index)
 void AggregatedDataVariants::throwCannotIndexCells() const
 {
     throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot index the cells of aggregated data variant {}", getMethodName());
+}
+
+bool AggregatedDataVariants::takesIndexedKeys() const
+{
+    switch (type)
+    {
+    #define M(NAME, IS_TWO_LEVEL) \
+        case Type::NAME: \
+            return IndexedKeyAggregationMethod<std::decay_t<decltype(*NAME)>>;
+
+        APPLY_FOR_AGGREGATED_VARIANTS(M)
+    #undef M
+        default:
+            return false;
+    }
 }
 
 bool AggregatedDataVariants::isLowCardinality() const
