@@ -35,16 +35,19 @@ bool dependsOnItsBlock(const ActionsDAG & actions)
 /// A deterministic hash of the planning-time parameters of a TopK. The query condition cache keys
 /// the entries written by TopK reads with it, so the same query reuses the cached decisions while a
 /// different TopK (different `LIMIT`, sort column, direction, NULLS FIRST/LAST, collation, ...)
-/// gets a fresh entry.
+/// gets a fresh entry. `sort_expression_hash` is the identity of a sort column the read computes, see `TopKReadFacts`.
 static UInt64 topKPlanHash(
     const String & sort_column_name,
     const DataTypePtr & sort_column_type,
     size_t num_sort_columns,
     size_t limit,
-    const SortColumnDescription & sort_col_desc)
+    const SortColumnDescription & sort_col_desc,
+    std::optional<UInt64> sort_expression_hash = {})
 {
     SipHash hash;
     hash.update(sort_column_name);
+    if (sort_expression_hash)
+        hash.update(*sort_expression_hash);
     const String type_name = sort_column_type->getName();
     hash.update(type_name);
     hash.update(num_sort_columns);
@@ -135,6 +138,10 @@ struct TopKReadFacts
     bool is_final = false;
     /// The read returns the sort column: a stored column, or one the read computes (see `computesSortColumnForTopK`).
     bool returns_sort_column = false;
+    /// The hash of the expression of a sort column the read computes, such as `bm25(k1, b)`. Its name is a label and
+    /// not its identity (a folded constant argument can be named after its source expression), and the threshold
+    /// recorded in the query condition cache is one of the values of this expression.
+    std::optional<UInt64> computed_sort_column_hash;
     /// A `minmax` index on the sort column that the read can use for the top-K.
     bool has_minmax_index = false;
     /// The index can also skip granules by the running threshold while reading, which needs the tracker.
@@ -258,7 +265,8 @@ static std::optional<TopKForRead> prepareTopKForMergeTreeRead(
         info.rows_equal_to_threshold_dropped = std::make_shared<std::atomic<bool>>(false);
 
     /// Used by `updateQueryConditionCache` to partition QCC entries by TopK plan.
-    info.condition_hash = topKPlanHash(info.column_name, info.data_type, info.num_sort_columns, info.limit_n, sort_col_desc);
+    info.condition_hash = topKPlanHash(
+        info.column_name, info.data_type, info.num_sort_columns, info.limit_n, sort_col_desc, facts.computed_sort_column_hash);
 
     return TopKForRead{std::move(info), use_index, use_dynamic_filter};
 }
@@ -443,6 +451,7 @@ size_t tryOptimizeTopK(QueryPlan::Node * parent_node, QueryPlan::Nodes & /*nodes
     const TopKReadFacts facts{
         .is_final = read_from_mergetree_step->isQueryWithFinal(),
         .returns_sort_column = returns_sort_column,
+        .computed_sort_column_hash = sort_column_computed_by_read ? std::optional<UInt64>(sort_column_node->getHash()) : std::nullopt,
         .has_minmax_index = read_from_mergetree_step->isSkipIndexAvailableForTopK(sort_column_name),
         .can_skip_granules_while_reading = settings.use_skip_indexes_on_data_read,
         .expects_read_in_sort_order = expects_read_in_sort_order,

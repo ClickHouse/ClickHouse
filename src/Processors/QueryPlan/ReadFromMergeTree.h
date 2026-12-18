@@ -108,9 +108,10 @@ struct TopKFilterInfo
     TopKThresholdTrackerPtr threshold_tracker;
 
     /// Deterministic hash over the parameters that describe the TopK filter at planning time:
-    /// `(column_name, type_name, limit_n, direction, num_sort_columns)`. Used as part of the
-    /// query condition cache key so that QCC entries written under a TopK plan are partitioned
-    /// by the TopK parameters and don't bleed across plans with different LIMIT, sort key, etc.
+    /// `(column_name, type_name, limit_n, direction, num_sort_columns)`, and the expression of a sort
+    /// column the read computes (`bm25(k1, b)`). Used as part of the query condition cache key so
+    /// that QCC entries written under a TopK plan are partitioned by the TopK parameters and don't
+    /// bleed across plans with different LIMIT, sort key, etc.
     UInt64 condition_hash = 0;
 
     /// `tryOptimizeTopK` requested the `__topKFilter` PREWHERE condition and `installTopKDynamicFilter` has not run yet.
