@@ -59,7 +59,7 @@ public:
     /// does not fit Int64, and `executeImpl` would throw for it
     [[nodiscard]] bool canBeExecutedOnDefaultArguments(const ColumnsWithTypeAndName & arguments) const override
     {
-        return !uint64ArgumentMayHoldUnusedValues(arguments);
+        return !integerArgumentMayHoldUnusedValuesOutsideInt64(arguments);
     }
 
     [[nodiscard]] String getSignatureString() const override
@@ -72,7 +72,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     }
 
     template <typename Source>
@@ -123,7 +123,7 @@ public:
                     const Int64 length = column_length->getInt(row);
                     typename std::decay_t<decltype(source)>::Slice slice;
                     if (length > 0)
-                        slice = source.getSliceFromRight(static_cast<UInt64>(length), static_cast<UInt64>(length));
+                        slice = source.getSliceFromRight(static_cast<UInt64>(length));
                     else if (length < 0)
                     {
                         const UInt64 abs_length = common::negateIgnoreOverflow(static_cast<UInt64>(length));

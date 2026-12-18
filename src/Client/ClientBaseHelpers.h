@@ -1,13 +1,17 @@
 #pragma once
 
+#include <functional>
+#include <iosfwd>
 #include <string_view>
+#include <vector>
+#include <Client/LineEditor/Color.h>
 #include <Core/Types.h>
-#include "config.h"
 
-#if USE_REPLXX
-#   include <Client/ReplxxLineReader.h>
-#endif
 
+namespace boost::program_options
+{
+class options_description;
+}
 
 namespace DB
 {
@@ -43,18 +47,24 @@ std::string getChineseZodiac();
 
 bool isCloudEndpoint(const std::string & host);
 
-#if USE_REPLXX
 /// When `lexer_fallback` is set, input that cannot be parsed as complete queries (e.g. the query
 /// fragments found in the documentation) is highlighted token-by-token using the lexer instead of being
 /// left unhighlighted. The line editor keeps the default (parser-only) behaviour.
 /// If `last_is_delimiter` is not null, it is set to whether the query ends with a delimiter (and left
 /// intact if the query ends with whitespace).
-void highlight(const String & query, std::vector<replxx::Replxx::Color> & colors, const Context & context, int cursor_position, bool rainbow_parentheses, bool * last_is_delimiter, bool lexer_fallback = false);
+void highlight(const String & query, std::vector<LineEditor::Color> & colors, const Context & context, int cursor_position, bool rainbow_parentheses, bool * last_is_delimiter, bool lexer_fallback = false);
 String highlighted(const String & query, const Context & context, bool rainbow_parentheses, bool lexer_fallback = false);
-#endif
 
 String formatQuery(String query);
 
 void skipSpacesAndComments(const char*& pos, const char* end, std::function<void(std::string_view)> comment_callback);
+
+/// Some libraries print only to a `std::ostream`: `boost::program_options` prints the description of the options,
+/// and Poco prints the usage of a program. This gives `print` a stream and returns what was printed to it,
+/// to be written to a `WriteBuffer`. It is the only place where the client uses a standard stream for its output.
+String printToString(const std::function<void(std::ostream &)> & print);
+
+/// The description of the options as `boost::program_options` prints it, for the help message.
+String formatOptionsDescription(const boost::program_options::options_description & description);
 
 }
