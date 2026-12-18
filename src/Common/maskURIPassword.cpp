@@ -5,6 +5,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/maskURIPassword.h>
 #include <Common/StringUtils.h>
+#include <base/unaligned.h>
 
 #include <algorithm>
 #include <array>
@@ -538,22 +539,15 @@ std::optional<String> maskAzureSecretsInText(std::string_view text)
 
 using SecretRange = std::pair<size_t, size_t>;
 
-template <typename Ranges, typename Secrets>
-std::optional<String> maskSecretValues(std::string_view text, const Secrets & secrets, bool whole_words, size_t limit)
+bool isWholeWord(std::string_view text, size_t begin, size_t end)
 {
-    Ranges ranges;
-    for (std::string_view secret : secrets)
-    {
-        if (secret.empty())
-            continue;
-        for (size_t position = text.find(secret); position < limit; position = text.find(secret, position + 1))
-        {
-            const size_t end = position + secret.size();
-            if (whole_words && ((position > 0 && isWordCharASCII(text[position - 1])) || (end < text.size() && isWordCharASCII(text[end]))))
-                continue;
-            ranges.emplace_back(position, end);
-        }
-    }
+    return (begin == 0 || !isWordCharASCII(text[begin - 1])) && (end == text.size() || !isWordCharASCII(text[end]));
+}
+
+/// `text` with `ranges` replaced by `[HIDDEN]` and cut to `limit`, or nothing when there are no ranges.
+template <typename Ranges>
+std::optional<String> maskRanges(std::string_view text, Ranges & ranges, size_t limit)
+{
     if (ranges.empty())
         return std::nullopt;
 
@@ -588,14 +582,71 @@ std::optional<String> maskQuerySecretsInText(std::string_view text)
         return std::nullopt;
 
     /// Not `VectorWithMemoryTracking`: this runs while an exception is constructed, which must not throw another one.
-    return maskSecretValues<std::vector<SecretRange>>(text, *secrets, true, std::string_view::npos);
+    std::vector<SecretRange> ranges;
+    secrets->find(text, ranges);
+    return maskRanges(text, ranges, std::string_view::npos);
 }
 
+}
+
+QuerySecrets::QuerySecrets(Strings values_)
+    : values(std::move(values_))
+{
+    std::ranges::sort(values);
+    values.erase(std::unique(values.begin(), values.end()), values.end());
+    for (const auto & value : values)
+    {
+        if (value.size() < PREFIX_SIZE)
+        {
+            if (!value.empty())
+                short_values.emplace_back(value);
+            continue;
+        }
+        values_by_prefix.emplace_back(unalignedLoad<UInt64>(value.data()), value);
+        first_two_bytes.set(unalignedLoad<UInt16>(value.data()));
+    }
+    std::ranges::sort(values_by_prefix, {}, &std::pair<UInt64, std::string_view>::first);
+}
+
+void QuerySecrets::find(std::string_view text, std::vector<std::pair<size_t, size_t>> & ranges) const
+{
+    for (std::string_view value : short_values)
+    {
+        for (size_t position = text.find(value); position != std::string_view::npos; position = text.find(value, position + 1))
+        {
+            if (isWholeWord(text, position, position + value.size()))
+                ranges.emplace_back(position, position + value.size());
+        }
+    }
+
+    if (values_by_prefix.empty())
+        return;
+    for (size_t position = 0; position + PREFIX_SIZE <= text.size(); ++position)
+    {
+        if (!first_two_bytes.test(unalignedLoad<UInt16>(text.data() + position)))
+            continue;
+        const auto candidates = std::ranges::equal_range(
+            values_by_prefix, unalignedLoad<UInt64>(text.data() + position), {}, &std::pair<UInt64, std::string_view>::first);
+        for (const auto & [_, value] : candidates)
+        {
+            const size_t end = position + value.size();
+            if (text.substr(position).starts_with(value) && isWholeWord(text, position, end))
+                ranges.emplace_back(position, end);
+        }
+    }
 }
 
 std::optional<String> maskSecretValuesInText(std::string_view text, std::span<const std::string_view> secrets, size_t limit)
 {
-    return maskSecretValues<VectorWithMemoryTracking<SecretRange>>(text, secrets, false, limit);
+    VectorWithMemoryTracking<SecretRange> ranges;
+    for (std::string_view secret : secrets)
+    {
+        if (secret.empty())
+            continue;
+        for (size_t position = text.find(secret); position < limit; position = text.find(secret, position + 1))
+            ranges.emplace_back(position, position + secret.size());
+    }
+    return maskRanges(text, ranges, limit);
 }
 
 std::optional<String> maskCredentialsInText(std::string_view text)

@@ -1,7 +1,9 @@
 #pragma once
 
 #include <Core/Types.h>
+#include <Common/VectorWithMemoryTracking.h>
 
+#include <bitset>
 #include <optional>
 #include <span>
 #include <string>
@@ -92,6 +94,30 @@ std::optional<String> maskSecretValuesInText(
 /// query or the output of `EXPLAIN`, where the same value can be shown elsewhere, like as a table name.
 std::optional<String> maskCredentialsInText(std::string_view text);
 bool maskCredentialsInText(String & text);
+
+/// The values the query of a thread hides in its messages (`CurrentThread::attachQuerySecrets`), found in one pass over
+/// a message: there can be one for every function call of a long query.
+class QuerySecrets
+{
+public:
+    explicit QuerySecrets(Strings values_);
+
+    const Strings & getValues() const { return values; }
+
+    /// Adds the ranges of `text` where a value is, not as part of a longer word. Does not allocate but in `ranges`.
+    void find(std::string_view text, std::vector<std::pair<size_t, size_t>> & ranges) const;
+
+private:
+    static constexpr size_t PREFIX_SIZE = sizeof(UInt64);
+
+    /// Sorted, without duplicates.
+    Strings values;
+    /// The values of at least `PREFIX_SIZE` bytes, sorted by their first bytes, and the others.
+    VectorWithMemoryTracking<std::pair<UInt64, std::string_view>> values_by_prefix;
+    VectorWithMemoryTracking<std::string_view> short_values;
+    /// The first two bytes of `values_by_prefix`, to skip most positions of a message.
+    std::bitset<1 << 16> first_two_bytes;
+};
 
 /// The values that `masked` hides with `[HIDDEN]` in `unmasked`, two formats of the same query that differ only there.
 /// Stops at the first other difference. Values shorter than 8 bytes are left out.
