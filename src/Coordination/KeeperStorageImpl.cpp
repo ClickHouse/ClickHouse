@@ -12,6 +12,7 @@
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
 #include <Common/ProfileEvents.h>
+#include <Common/ProfiledLocks.h>
 #include <Common/Stopwatch.h>
 #include <Common/StringHashForHeterogeneousLookup.h>
 #include <Common/StringUtils.h>
@@ -51,6 +52,8 @@ namespace ProfileEvents
     extern const Event KeeperCheckWatchRequest;
     extern const Event KeeperRemoveWatchRequest;
     extern const Event KeeperAddWatchRequest;
+    extern const Event KeeperNodesStorageCommitLockWaitMicroseconds;
+    extern const Event KeeperNodesStorageReadLockWaitMicroseconds;
 }
 
 namespace DB
@@ -2192,7 +2195,7 @@ KeeperResponsesForSessions KeeperStorageImpl<NS>::processOneRequest(
         }
 
         {
-            std::lock_guard lock(storage_mutex);
+            ProfiledExclusiveLock lock(storage_mutex, ProfileEvents::KeeperNodesStorageCommitLockWaitMicroseconds);
             commit(deltas_range);
         }
         {
@@ -2219,7 +2222,7 @@ KeeperResponsesForSessions KeeperStorageImpl<NS>::processOneRequest(
     {
         Coordination::ZooKeeperResponsePtr response = nullptr;
         {
-            std::lock_guard lock(storage_mutex);
+            ProfiledExclusiveLock lock(storage_mutex, ProfileEvents::KeeperNodesStorageCommitLockWaitMicroseconds);
             response = process(dynamic_cast<const Coordination::ZooKeeperHeartbeatRequest &>(*zk_request), *this, deltas_range, session_id);
         }
         if (produce_response)
@@ -2236,7 +2239,7 @@ KeeperResponsesForSessions KeeperStorageImpl<NS>::processOneRequest(
             Coordination::ZooKeeperResponsePtr response;
 
             {
-                std::lock_guard lock(storage_mutex);
+                ProfiledExclusiveLock lock(storage_mutex, ProfileEvents::KeeperNodesStorageCommitLockWaitMicroseconds);
                 response = process(concrete_zk_request, *this, deltas_range, session_id);
             }
 
@@ -2495,7 +2498,7 @@ KeeperResponsesForSessions KeeperStorageImpl<NS>::processLocalRequests(
     try
     {
         {
-            std::shared_lock lock(storage_mutex);
+            ProfiledSharedLock lock(storage_mutex, ProfileEvents::KeeperNodesStorageReadLockWaitMicroseconds);
             read_thread_pool.execute(tasks.size(), keeper_context->getCoordinationSettings(),
                 [&](size_t begin, size_t end)
                 {
@@ -2518,7 +2521,7 @@ KeeperResponsesForSessions KeeperStorageImpl<NS>::processLocalRequests(
             /// If we didn't process the request above, process it now.
             if (!task.thread_safe)
             {
-                std::shared_lock lock(storage_mutex);
+                ProfiledSharedLock lock(storage_mutex, ProfileEvents::KeeperNodesStorageReadLockWaitMicroseconds);
                 run_task(task_idx);
             }
 

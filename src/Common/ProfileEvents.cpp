@@ -1373,6 +1373,9 @@ The server successfully detected this situation and will download merged part fr
     M(KeeperPreprocessElapsedMicroseconds, "Keeper preprocessing latency for a single request", ValueType::Microseconds) \
     M(KeeperStorageLockWaitMicroseconds, "Time spent waiting for acquiring Keeper storage lock", ValueType::Microseconds) \
     M(KeeperStorageSharedLockWaitMicroseconds, "Time spent waiting for acquiring Keeper storage shared lock", ValueType::Microseconds) \
+    M(KeeperNodesStoragePreprocessLockWaitMicroseconds, "Time Keeper's request preprocessing spent waiting for the lock of the committed nodes (`storage_mutex`, shared), which a commit holds or waits for", ValueType::Microseconds) \
+    M(KeeperNodesStorageCommitLockWaitMicroseconds, "Time Keeper's commits spent waiting for the lock of the committed nodes (`storage_mutex`, exclusive)", ValueType::Microseconds) \
+    M(KeeperNodesStorageReadLockWaitMicroseconds, "Time Keeper's read requests spent waiting for the lock of the committed nodes (`storage_mutex`, shared), which a commit holds or waits for", ValueType::Microseconds) \
     M(KeeperChangelogLockWaitMicroseconds, "Time spent waiting for acquiring Keeper changelog lock", ValueType::Microseconds) \
     M(KeeperServerWriteLockWaitMicroseconds, "Time spent waiting for acquiring Keeper server write lock", ValueType::Microseconds) \
     M(KeeperSessionCallbackLockWaitMicroseconds, "Time spent waiting for acquiring Keeper session callback lock", ValueType::Microseconds) \

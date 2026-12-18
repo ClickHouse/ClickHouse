@@ -8,6 +8,7 @@
 #include <Common/CurrentMetrics.h>
 #include <Common/Stopwatch.h>
 #include <Common/LockMemoryExceptionInThread.h>
+#include <Common/ProfiledLocks.h>
 #include <Common/ThreadPool.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
@@ -29,6 +30,11 @@ namespace CurrentMetrics
     extern const Metric KeeperSnapshotLoadThreads;
     extern const Metric KeeperSnapshotLoadThreadsActive;
     extern const Metric KeeperSnapshotLoadThreadsScheduled;
+}
+
+namespace ProfileEvents
+{
+    extern const Event KeeperNodesStoragePreprocessLockWaitMicroseconds;
 }
 
 namespace DB
@@ -265,7 +271,7 @@ KeeperMemNodesStorage::UncommittedNodeRef KeeperMemNodesStorage::getUncommittedN
 
     std::shared_ptr<Node> node;
     {
-        std::shared_lock lock(*storage_mutex);
+        ProfiledSharedLock lock(*storage_mutex, ProfileEvents::KeeperNodesStoragePreprocessLockWaitMicroseconds);
         if (auto node_it = container.find(path); node_it != container.end())
         {
             const auto & committed_node = node_it->value;
@@ -308,7 +314,7 @@ bool KeeperMemNodesStorage::getUncommittedNodeSimple(std::string_view path, Keep
         return true;
     }
 
-    std::shared_lock lock(*storage_mutex);
+    ProfiledSharedLock lock(*storage_mutex, ProfileEvents::KeeperNodesStoragePreprocessLockWaitMicroseconds);
     return getCommittedNodeSimple(path, out_stats, out_data);
 }
 
@@ -1141,7 +1147,7 @@ bool KeeperMemNodesStorage::visitUncommittedRecursive(std::string_view root_path
         /// Add committed children to queue, except the ones already processed as uncommitted above.
         /// Also add to uncommitted_nodes and assign uncommitted_ref if needed.
         {
-            std::shared_lock lock(*storage_mutex);
+            ProfiledSharedLock lock(*storage_mutex, ProfileEvents::KeeperNodesStoragePreprocessLockWaitMicroseconds);
 
             /// Committed node lookup is needed for two separate reasons:
             ///  * To get committed children list.
