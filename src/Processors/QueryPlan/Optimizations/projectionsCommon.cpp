@@ -33,7 +33,6 @@ namespace DB
 {
 namespace Setting
 {
-    extern const SettingsBool aggregate_functions_null_for_empty;
     extern const SettingsBool apply_deleted_mask;
     extern const SettingsBool apply_mutations_on_fly;
     extern const SettingsBool apply_patch_parts;
@@ -92,10 +91,6 @@ std::expected<void, std::string> canUseProjectionForReadingStep(ReadFromMergeTre
             return std::unexpected("parallel replicas are enabled without projection support");
     }
 
-    // Currently projection don't support settings which implicitly modify aggregate functions.
-    if (query_settings[Setting::aggregate_functions_null_for_empty])
-        return std::unexpected("setting aggregate_functions_null_for_empty is enabled");
-
     auto mutations_snapshot = reading->getMutationsSnapshot();
 
     /// Don't use projections if have mutations to apply
@@ -108,6 +103,11 @@ std::expected<void, std::string> canUseProjectionForReadingStep(ReadFromMergeTre
         return std::unexpected("setting apply_deleted_mask is disabled and the table has lightweight-deleted rows");
 
     return {};
+}
+
+bool projectionBeatsParent(size_t projection_marks, size_t parent_marks, bool wins_tie)
+{
+    return projection_marks < parent_marks || (projection_marks == parent_marks && (parent_marks == 0 || wins_tie));
 }
 
 void rejectProjections(

@@ -74,7 +74,7 @@ addOp
     ;
 
 compareOp
-    : (DEQ | NE | GT | LT | GE | LE) BOOL? grouping?
+    : (DEQ | NE | GT | LT | GE | LE | TRIM_LOWER | TRIM_UPPER) BOOL? grouping?
     ;
 
 andUnlessOp

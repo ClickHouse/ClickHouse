@@ -47,6 +47,13 @@
             "clickstack/observability/notebooks",
             "clickstack/observability/text-to-chart",
             "clickstack/observability/text-to-dashboard",
+            {
+              "group": "Apps",
+              "pages": [
+                "clickstack/observability/features/apps/overview",
+                "clickstack/observability/features/apps/sdk"
+              ]
+            },
             "clickstack/observability/features/event-patterns",
             "clickstack/observability/features/event-deltas",
             "clickstack/observability/features/alerts",
@@ -297,6 +304,17 @@
                 "PUT /v1/organizations/{organizationId}/services/{serviceId}/clickstack/dashboards/{clickStackDashboardId}",
                 "DELETE /v1/organizations/{organizationId}/services/{serviceId}/clickstack/dashboards/{clickStackDashboardId}",
                 "POST /v1/organizations/{organizationId}/services/{serviceId}/clickstack/dashboards/validate"
+              ]
+            },
+            {
+              "group": "Apps",
+              "pages": [
+                "GET /v1/organizations/{organizationId}/services/{serviceId}/clickstack/apps",
+                "POST /v1/organizations/{organizationId}/services/{serviceId}/clickstack/apps",
+                "GET /v1/organizations/{organizationId}/services/{serviceId}/clickstack/apps/{clickStackAppId}",
+                "PUT /v1/organizations/{organizationId}/services/{serviceId}/clickstack/apps/{clickStackAppId}",
+                "DELETE /v1/organizations/{organizationId}/services/{serviceId}/clickstack/apps/{clickStackAppId}",
+                "POST /v1/organizations/{organizationId}/services/{serviceId}/clickstack/apps/validate"
               ]
             },
             {
