@@ -42,7 +42,7 @@ for payload_type in string array; do
                     max_memory_usage = 134217728, max_untracked_memory = 0,
                     max_bytes_ratio_before_external_distinct = 0,
                     max_bytes_before_external_distinct = ${threshold},
-                    optimize_distinct_in_order = 0;
+                    optimize_distinct_in_order = 0, count_distinct_optimization = 0;
 
                 SELECT sumIf(value, event = 'ExternalDistinctWritePart') > 0,
                        sumIf(value, event = 'ExternalDistinctMerge') > 0
@@ -52,7 +52,7 @@ for payload_type in string array; do
 done
 
 # The set grows across chunks before spilling. Rows emitted during hashing and rows restored from
-# input runs must carry the same constant, while seen runs prevent duplicate output.
+# ordinary runs must carry the same constant, while suppression runs prevent duplicate output.
 ${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}" --query "
     SELECT count(), sum(cityHash64(k, payload))
     FROM
@@ -64,7 +64,7 @@ ${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}" --query "
         max_memory_usage = 134217728, max_untracked_memory = 0,
         max_bytes_ratio_before_external_distinct = 0,
         max_bytes_before_external_distinct = 50331648,
-        optimize_distinct_in_order = 0;
+        optimize_distinct_in_order = 0, count_distinct_optimization = 0;
 
     SELECT sumIf(value, event = 'ExternalDistinctWritePart') > 0,
            sumIf(value, event = 'ExternalDistinctMerge') > 0

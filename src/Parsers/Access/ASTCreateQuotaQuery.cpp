@@ -4,7 +4,6 @@
 #include <Common/IntervalKind.h>
 #include <base/range.h>
 #include <IO/Operators.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -91,7 +90,7 @@ namespace
         }
         else
         {
-            bool limit_found = !limits.profile_events_max.empty();
+            bool limit_found = false;
             for (auto quota_type : collections::range(QuotaType::MAX))
             {
                 auto quota_type_i = static_cast<size_t>(quota_type);
@@ -112,19 +111,13 @@ namespace
                         formatLimit(quota_type, *limits.max[quota_type_i], ostr);
                     }
                 }
-                for (const auto & [event_name, event_max] : limits.profile_events_max)
-                {
-                    if (std::exchange(need_comma, true))
-                        ostr << ",";
-                    ostr << " " << backQuoteIfNeed(event_name) << " = " << event_max;
-                }
             }
             else
                 ostr << " TRACKING ONLY";
         }
     }
 
-    void formatIntervalsWithLimits(const VectorWithMemoryTracking<ASTCreateQuotaQuery::Limits> & all_limits, WriteBuffer & ostr, const IAST::FormatSettings & settings)
+    void formatIntervalsWithLimits(const std::vector<ASTCreateQuotaQuery::Limits> & all_limits, WriteBuffer & ostr, const IAST::FormatSettings & settings)
     {
         bool need_comma = false;
         for (const auto & limits : all_limits)
