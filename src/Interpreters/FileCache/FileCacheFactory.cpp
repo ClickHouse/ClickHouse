@@ -110,6 +110,20 @@ FileCachePtr FileCacheFactory::getOrCreate(
         }
     };
 
+    /// The name of a released custom disk is still here only if its cache has no other names and is still used by something,
+    /// e.g. a snapshot returned by `getAll` (see `removeUnusedNamesOfReleasedDisks`, called by `waitForCacheDestroyed`).
+    /// The name cannot be bound to another cache then: the old cache would keep its path while nothing tracks it anymore,
+    /// and keeping the old binding would leave the name with the old cache forever (`SYSTEM CLEAR FILESYSTEM CACHE` and
+    /// the introspection would use it instead of the cache of the new disk). So the new disk is refused until it is unused.
+    if (is_custom_disk && names_of_released_disks.contains(cache_name))
+    {
+        auto existing = caches_by_name.find(cache_name);
+        chassert(existing != caches_by_name.end());
+        if (existing != caches_by_name.end() && (it == caches_by_name.end() || existing->second != it->second))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                            "Cache with name {} of a released disk with a different path is still in use, try again later", cache_name);
+    }
+
     if (it == caches_by_name.end())
     {
         if (caches_by_name.contains(cache_name))
