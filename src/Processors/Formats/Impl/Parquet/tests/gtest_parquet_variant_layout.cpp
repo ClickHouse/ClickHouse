@@ -46,7 +46,7 @@ Encoded encodeField(const DataTypePtr & type, const Field & field)
 /// Decodes into `Dynamic` and encodes the result again.
 Encoded reencode(const Encoded & encoded)
 {
-    const DataTypePtr dynamic_type = make_intrusive<DataTypeDynamic>();
+    const DataTypePtr dynamic_type = std::make_shared<DataTypeDynamic>();
     auto column = dynamic_type->createColumn();
     VariantValueDecoder decoder(dynamic_type, "v", VariantSettings{});
     decoder.decode(encoded.metadata, encoded.value, *column);
@@ -86,15 +86,15 @@ UInt32 readLittleEndian(std::string_view bytes, size_t pos, size_t size)
 TEST(ParquetVariantLayout, Primitives)
 {
     /// Header: the primitive type id in the upper 6 bits, the basic type 0 (primitive) in the lower 2 bits.
-    expectLayout(encodeField(make_intrusive<DataTypeInt64>(), Int64(5)), "01 00 00", "18 05 00 00 00 00 00 00 00");
-    expectLayout(encodeField(make_intrusive<DataTypeInt8>(), Int64(-1)), "01 00 00", "0C FF");
+    expectLayout(encodeField(std::make_shared<DataTypeInt64>(), Int64(5)), "01 00 00", "18 05 00 00 00 00 00 00 00");
+    expectLayout(encodeField(std::make_shared<DataTypeInt8>(), Int64(-1)), "01 00 00", "0C FF");
     /// A short string: the length in the upper 6 bits, the basic type 1.
-    expectLayout(encodeField(make_intrusive<DataTypeString>(), String("x")), "01 00 00", "05 78");
+    expectLayout(encodeField(std::make_shared<DataTypeString>(), String("x")), "01 00 00", "05 78");
 }
 
 TEST(ParquetVariantLayout, LongString)
 {
-    const Encoded encoded = encodeField(make_intrusive<DataTypeString>(), String(64, 'a'));
+    const Encoded encoded = encodeField(std::make_shared<DataTypeString>(), String(64, 'a'));
     EXPECT_EQ(hex(encoded.value.substr(0, 5)), "40 40 00 00 00");
     EXPECT_EQ(encoded.value.size(), 5 + 64);
     EXPECT_EQ(hex(reencode(encoded).value), hex(encoded.value));
@@ -102,7 +102,7 @@ TEST(ParquetVariantLayout, LongString)
 
 TEST(ParquetVariantLayout, SmallArray)
 {
-    const DataTypePtr type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeInt8>());
+    const DataTypePtr type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeInt8>());
     expectLayout(encodeField(type, Array{}), "01 00 00", "03 00 00");
     /// Header 03: basic type 3 (array), not large, 1-byte offsets; 2 elements; offsets 0, 2, 4.
     expectLayout(encodeField(type, Array{Int64(1), Int64(2)}), "01 00 00", "03 02 00 02 04 0C 01 0C 02");
@@ -110,7 +110,7 @@ TEST(ParquetVariantLayout, SmallArray)
 
 TEST(ParquetVariantLayout, LargeArray)
 {
-    const DataTypePtr type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeInt8>());
+    const DataTypePtr type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeInt8>());
     Array elements;
     for (Int64 i = 0; i < 256; ++i)
         elements.push_back(i - 128);
@@ -126,7 +126,7 @@ TEST(ParquetVariantLayout, LargeArray)
 
 TEST(ParquetVariantLayout, ThreeByteOffsets)
 {
-    const DataTypePtr type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>());
+    const DataTypePtr type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
     const Encoded encoded = encodeField(type, Array{String(70000, 'a')});
 
     /// Header 0B: basic type 3, value header 2 = not large with 3-byte offsets; offsets 0 and 70005 = 0x011175.
@@ -138,8 +138,8 @@ TEST(ParquetVariantLayout, ThreeByteOffsets)
 
 TEST(ParquetVariantLayout, SmallObject)
 {
-    const DataTypePtr type = make_intrusive<DataTypeTuple>(
-        DataTypes{make_intrusive<DataTypeInt8>(), make_intrusive<DataTypeString>()}, Strings{"b", "a"});
+    const DataTypePtr type = std::make_shared<DataTypeTuple>(
+        DataTypes{std::make_shared<DataTypeInt8>(), std::make_shared<DataTypeString>()}, Strings{"b", "a"});
     /// The fields are sorted by key: "a" gets id 0 and its value comes first.
     /// Metadata: version 1 with 1-byte offsets; 2 keys; offsets 0, 1, 2; "a" "b".
     /// Value: header 02 = basic type 2 (object) with 1-byte ids and offsets; 2 fields; ids 0, 1; offsets 0, 2, 4.
@@ -151,8 +151,8 @@ TEST(ParquetVariantLayout, SmallObject)
 
 TEST(ParquetVariantLayout, NestedObjectSharesDictionary)
 {
-    const DataTypePtr inner = make_intrusive<DataTypeTuple>(DataTypes{make_intrusive<DataTypeInt8>()}, Strings{"a"});
-    const DataTypePtr type = make_intrusive<DataTypeTuple>(DataTypes{inner}, Strings{"b"});
+    const DataTypePtr inner = std::make_shared<DataTypeTuple>(DataTypes{std::make_shared<DataTypeInt8>()}, Strings{"a"});
+    const DataTypePtr type = std::make_shared<DataTypeTuple>(DataTypes{inner}, Strings{"b"});
     /// One dictionary for the whole value: "b" of the outer object comes first, then "a" of the nested one.
     expectLayout(
         encodeField(type, Tuple{Tuple{Int64(1)}}),
@@ -162,7 +162,7 @@ TEST(ParquetVariantLayout, NestedObjectSharesDictionary)
 
 TEST(ParquetVariantLayout, LargeObject)
 {
-    const DataTypePtr type = make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), make_intrusive<DataTypeInt8>());
+    const DataTypePtr type = std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), std::make_shared<DataTypeInt8>());
     Map map;
     for (Int64 i = 0; i < 256; ++i)
         map.push_back(Tuple{fmt::format("k{:03}", i), i - 128});
@@ -184,7 +184,7 @@ TEST(ParquetVariantLayout, LargeObject)
 
 TEST(ParquetVariantLayout, TruncatedBlobsThrow)
 {
-    const DataTypePtr dynamic_type = make_intrusive<DataTypeDynamic>();
+    const DataTypePtr dynamic_type = std::make_shared<DataTypeDynamic>();
     VariantValueDecoder decoder(dynamic_type, "v", VariantSettings{});
     const String empty_metadata("\x01\x00\x00", 3);
 

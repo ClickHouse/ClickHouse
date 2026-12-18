@@ -5,7 +5,6 @@
 #include <Processors/Formats/RowInputFormatWithNamesAndTypes.h>
 #include <Processors/Formats/ISchemaReader.h>
 #include <IO/PeekableReadBuffer.h>
-#include <IO/ReadHelpers.h>
 
 
 namespace DB
@@ -50,14 +49,12 @@ public:
     bool readField(IColumn & column, const DataTypePtr & type,
                    const SerializationPtr & serialization, bool is_last_file_column, const String & column_name, size_t column_index) override;
 
-    void setDataTypes(const DataTypes & types) override;
-
     void skipField(size_t /*file_column*/) override { skipField(); }
     void skipField();
     void skipHeaderRow();
     void skipNames() override { skipHeaderRow(); }
     void skipTypes() override { skipHeaderRow(); }
-    void skipFieldDelimiter() override { assertChar('\t', *buf); }
+    void skipFieldDelimiter() override;
     void skipRowEndDelimiter() override;
     void skipPrefixBeforeHeader() override;
 
@@ -94,10 +91,6 @@ private:
     PeekableReadBuffer * buf;
     bool is_raw;
     bool first_row = true;
-
-    /// Whether a `NULL` is read as the default value of the type (`input_format_null_as_default` for a column that is not
-    /// `Nullable`), for every column of the header.
-    VectorWithMemoryTracking<UInt8> null_as_default_for_field;
 };
 
 class TabSeparatedSchemaReader final : public FormatWithNamesAndTypesSchemaReader

@@ -34,11 +34,9 @@ protected:
     std::optional<String> tryGetFormatFromFirstArgument() override;
 
 private:
-    bool mayListFiles(const ContextPtr & context) const;
-
     StoragePtr getStorage(
         const String & source, const String & format_, const ColumnsDescription & columns, ContextPtr global_context,
-        const std::string & table_name, const std::string & compression_method_, bool is_insert_query, bool is_table_definition) const override;
+        const std::string & table_name, const std::string & compression_method_, bool) const override;
     const char * getStorageEngineName() const override { return "File"; }
 };
 

@@ -63,7 +63,7 @@ struct NumericVectorBatch : public ColumnVectorBatch
         return data;
     }
 
-    [[nodiscard]] PaddedSpan<const T> getData() const { return assert_cast<const ColumnVector<T> &>(*column).getData(); }
+    [[nodiscard]] const Container & getData() const { return assert_cast<const ColumnVector<T> &>(*column).getData(); }
 
     ColumnPtr column;
 };

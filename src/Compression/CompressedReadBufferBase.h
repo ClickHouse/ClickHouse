@@ -7,9 +7,6 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <city.h>
 
-#include <optional>
-#include <string_view>
-
 
 namespace DB
 {
@@ -56,16 +53,7 @@ protected:
     /// This is required for CheckingCompressedReadBuffer, since this is just a proxy.
     ///
     /// Returns number of compressed bytes read.
-    ///
-    /// If `data_to` is set, the data of a block stored as is that is not wholly in compressed_in.buffer() and fits in
-    /// `data_to_size` bytes is read straight to `data_to`; then `*read_to_data_to` is true and compressed_buffer is null.
-    size_t readCompressedData(
-        size_t & size_decompressed,
-        size_t & size_compressed_without_checksum,
-        bool always_copy,
-        char * data_to = nullptr,
-        size_t data_to_size = 0,
-        bool * read_to_data_to = nullptr);
+    size_t readCompressedData(size_t & size_decompressed, size_t & size_compressed_without_checksum, bool always_copy);
 
     /// Decompress into memory pointed by `to`
     void decompressTo(char * to, size_t size_decompressed, size_t size_compressed_without_checksum);
@@ -98,21 +86,6 @@ public:
     /// 'compressed_in' could be initialized lazily, but before first call of 'readCompressedData'.
     explicit CompressedReadBufferBase(ReadBuffer * in = nullptr, bool allow_different_codecs_ = false, bool external_data_ = false);
     virtual ~CompressedReadBufferBase();
-
-    /// A compressed block as it is stored after its checksum: its header, which its method begins, then its payload.
-    struct CompressedBlock
-    {
-        std::string_view data;
-        size_t decompressed_bytes = 0;
-
-        [[nodiscard]] UInt8 method() const { return static_cast<UInt8>(data.front()); }
-        [[nodiscard]] std::string_view payload() const { return data.substr(ICompressionCodec::getHeaderSize()); }
-    };
-
-    /// The next block of `compressed_in`, its checksum checked unless checksums are disabled, without decompressing it,
-    /// for a reader that decompresses it elsewhere; nothing at the end of `compressed_in`. The data is valid until the
-    /// next read. Not to be mixed with reads of decompressed data, whose position this does not know of.
-    std::optional<CompressedBlock> readCompressedBlock();
 
     /** Disable checksums.
       * For example, may be used when

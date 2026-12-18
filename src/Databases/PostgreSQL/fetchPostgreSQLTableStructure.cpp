@@ -49,7 +49,7 @@ DataTypePtr wrapInArrays(DataTypePtr type, Int64 dimensions)
             dimensions, MAX_POSTGRESQL_ARRAY_DIMENSIONS);
 
     for (Int64 i = 0; i < dimensions; ++i)
-        type = make_intrusive<DataTypeArray>(type);
+        type = std::make_shared<DataTypeArray>(type);
     return type;
 }
 
@@ -109,26 +109,26 @@ DataTypePtr convertPostgreSQLDataType(String & type, std::function<void()> reche
     }
 
     if (type == "smallint")
-        res = make_intrusive<DataTypeInt16>();
+        res = std::make_shared<DataTypeInt16>();
     else if (type == "integer")
-        res = make_intrusive<DataTypeInt32>();
+        res = std::make_shared<DataTypeInt32>();
     else if (type == "bigint")
-        res = make_intrusive<DataTypeInt64>();
+        res = std::make_shared<DataTypeInt64>();
     else if (type == "boolean")
-        res = make_intrusive<DataTypeUInt8>();
+        res = std::make_shared<DataTypeUInt8>();
     else if (type == "real")
-        res = make_intrusive<DataTypeFloat32>();
+        res = std::make_shared<DataTypeFloat32>();
     else if (type == "double precision")
-        res = make_intrusive<DataTypeFloat64>();
+        res = std::make_shared<DataTypeFloat64>();
     else if (type == "serial")
-        res = make_intrusive<DataTypeUInt32>();
+        res = std::make_shared<DataTypeUInt32>();
     else if (type == "oid")
         /// Object identifiers are unsigned 32-bit integers in PostgreSQL. The emulated `pg_catalog` of the
         /// PostgreSQL wire-protocol handler declares its `oid` columns with this type, so a self-connected
         /// read of a catalog view recovers them as numbers rather than falling through to `String`.
-        res = make_intrusive<DataTypeUInt32>();
+        res = std::make_shared<DataTypeUInt32>();
     else if (type == "bigserial")
-        res = make_intrusive<DataTypeUInt64>();
+        res = std::make_shared<DataTypeUInt64>();
     else if (type.starts_with("timestamp"))
     {
         /// PostgreSQL renders an explicit fractional-second precision as `timestamp(p) ...`
@@ -156,12 +156,12 @@ DataTypePtr convertPostgreSQLDataType(String & type, std::function<void()> reche
             }
         }
 
-        res = make_intrusive<DataTypeDateTime64>(precision);
+        res = std::make_shared<DataTypeDateTime64>(precision);
     }
     else if (type == "date")
-        res = make_intrusive<DataTypeDate32>();
+        res = std::make_shared<DataTypeDate32>();
     else if (type == "uuid")
-        res = make_intrusive<DataTypeUUID>();
+        res = std::make_shared<DataTypeUUID>();
     else if (type.starts_with("numeric"))
     {
         /// Numeric and decimal will both end up here as numeric. If it has type and precision,
@@ -198,11 +198,7 @@ DataTypePtr convertPostgreSQLDataType(String & type, std::function<void()> reche
                 /// `numeric` is signed, so a self-connected `UInt256` above the Int256 maximum is rejected
                 /// there (fail-closed) rather than recovered - a distinct `UInt256` mapping would collide with
                 /// this contract for real PostgreSQL sources.
-                res = make_intrusive<DataTypeInt256>();
-            else if (precision <= DecimalUtils::max_precision<Decimal512>)
-                /// A numeric with a fractional part and more digits than Decimal256 holds. The mapping of a
-                /// numeric without a fractional part above stays as it was before Decimal512 existed.
-                res = createDecimal<DataTypeDecimal>(precision, scale);
+                res = std::make_shared<DataTypeInt256>();
             else
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Precision {} and scale {} are too big and not supported", precision, scale);
         }
@@ -210,14 +206,14 @@ DataTypePtr convertPostgreSQLDataType(String & type, std::function<void()> reche
         {
             precision = DecimalUtils::max_precision<Decimal128>;
             scale = precision / 2;
-            res = make_intrusive<DataTypeDecimal<Decimal128>>(precision, scale);
+            res = std::make_shared<DataTypeDecimal<Decimal128>>(precision, scale);
         }
     }
 
     if (!res)
-        res = make_intrusive<DataTypeString>();
+        res = std::make_shared<DataTypeString>();
     if (is_nullable && !is_array)
-        res = make_intrusive<DataTypeNullable>(res);
+        res = std::make_shared<DataTypeNullable>(res);
 
     if (is_array)
     {
@@ -227,7 +223,7 @@ DataTypePtr convertPostgreSQLDataType(String & type, std::function<void()> reche
         /// it. Keep the historical `attnotnull` interpretation for real PostgreSQL servers, where it is the
         /// only available signal.
         if (is_array_element_nullable || is_nullable)
-            res = make_intrusive<DataTypeNullable>(res);
+            res = std::make_shared<DataTypeNullable>(res);
 
         /// In some cases att_ndims does not return correct number of dimensions
         /// (it might return incorrect 0 number, for example, when a postgres table is created via 'as select * from table_with_arrays').
@@ -235,7 +231,7 @@ DataTypePtr convertPostgreSQLDataType(String & type, std::function<void()> reche
         if (!dimensions)
         {
             /// Return 1d array type and recheck all arrays dims with array_ndims
-            res = make_intrusive<DataTypeArray>(res);
+            res = std::make_shared<DataTypeArray>(res);
             recheck_array();
         }
         else
@@ -404,13 +400,12 @@ PostgreSQLTableStructure fetchPostgreSQLTableStructure(
     /// PostgreSQL). For PostgreSQL with the default search path the explicit part is `public`, and a
     /// ClickHouse server (which exposes its databases as schemas) lists just the connected database,
     /// so schema discovery and the data path always agree on the same relation.
-    /// `ns.nspname` must stay `name`, the element type of `current_schemas`: PostgreSQL < 14 `array_position` needs an exact match.
     const String relnamespace_expr = postgres_schema.empty()
         ? fmt::format(
             "(SELECT ns.oid FROM pg_namespace AS ns JOIN pg_class AS tbl ON tbl.relnamespace = ns.oid"
             " WHERE tbl.relname = {0} AND (ns.nspname = 'pg_catalog'"
-            " OR array_position(current_schemas(false), ns.nspname) > 0)"
-            " ORDER BY coalesce(array_position(current_schemas(false), ns.nspname), 0) LIMIT 1)",
+            " OR array_position(current_schemas(false), ns.nspname::text) > 0)"
+            " ORDER BY coalesce(array_position(current_schemas(false), ns.nspname::text), 0) LIMIT 1)",
             quoteStringPostgreSQL(postgres_table))
         : fmt::format("(SELECT oid FROM pg_namespace WHERE nspname = {})", quoteStringPostgreSQL(postgres_schema));
 
@@ -491,19 +486,10 @@ PostgreSQLTableStructure fetchPostgreSQLTableStructure(
 
     if (check_generated)
     {
-        /// Only the fetched columns, other columns of the table may have their own defaults.
-        std::string attnums;
-        for (const auto & column_attrs : table.physical_columns->attributes)
-        {
-            if (!attnums.empty())
-                attnums += ", ";
-            attnums += std::to_string(column_attrs.second.attnum);
-        }
-
         std::string attrdef_query = fmt::format(
             "SELECT adnum, pg_get_expr(adbin, adrelid) as generated_expression "
             "FROM pg_attrdef "
-            "WHERE adrelid = (SELECT oid FROM pg_class WHERE {}) AND adnum IN ({});", where, attnums);
+            "WHERE adrelid = (SELECT oid FROM pg_class WHERE {});", where);
 
         pqxx::result result{tx.exec(attrdef_query)};
         if (static_cast<uint64_t>(result.size()) > table.physical_columns->names.size())

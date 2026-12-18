@@ -3,7 +3,6 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionBaseAI.h>
-#include <Functions/FunctionAccessCheck.h>
 #include <Functions/AI/IAIProvider.h>
 #include <Functions/AI/AIQuotaTracker.h>
 
@@ -59,19 +58,13 @@ public:
 
     static FunctionPtr create(ContextPtr context)
     {
+        context->checkAccess(AccessType::aiEmbed);
         return std::make_shared<FunctionAiEmbed>(context);
     }
 
-    explicit FunctionAiEmbed(ContextPtr context_) : context(context_), access_check(context_) {}
+    explicit FunctionAiEmbed(ContextPtr context_) : context(context_) { FunctionBaseAI::throwIfNotAllowed(context); }
 
     [[nodiscard]] String getName() const override { return name; }
-
-    void checkAccessOnBuild() const override
-    {
-        access_check.check(AccessType::aiEmbed);
-        FunctionBaseAI::throwIfNotAllowed(context);
-    }
-
     [[nodiscard]] bool isVariadic() const override { return true; }
     [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
 
@@ -95,14 +88,14 @@ public:
     {
         FunctionArgumentDescriptors mandatory_args{
             {"text", static_cast<FunctionArgumentDescriptor::TypeValidator>(&FunctionBaseAI::isStringOrNullableString), nullptr, "String"},
-            {"model", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), &isConstArgumentColumn, "const String"},
+            {"model", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), &isColumnConst, "const String"},
         };
         FunctionArgumentDescriptors optional_args{
-            {"params", static_cast<FunctionArgumentDescriptor::TypeValidator>(&FunctionBaseAI::isStringToStringMap), &isConstArgumentColumn, "const Map(String, String)"},
+            {"params", static_cast<FunctionArgumentDescriptor::TypeValidator>(&FunctionBaseAI::isStringToStringMap), &isColumnConst, "const Map(String, String)"},
         };
         validateFunctionArguments(*this, arguments, mandatory_args, optional_args);
 
-        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeFloat32>());
+        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeFloat32>());
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
@@ -173,8 +166,7 @@ public:
 
         FunctionBaseAI::embedTexts(
             provider, model, dimensions, getName(), getContext()->getCurrentQueryId(), getContext()->getClientInfo().initial_query_id,
-            inputs, max_batch_size, max_concurrent_requests, policy, quota_tracker, embedding_result,
-            FunctionBaseAI::getResultCache(getContext()), params.collection, getContext()->getUserID());
+            inputs, max_batch_size, max_concurrent_requests, policy, quota_tracker, embedding_result);
 
         auto data_col = ColumnVector<Float32>::create(); /// float32 is standard embedding API output
         auto offsets_col = ColumnArray::ColumnOffsets::create();
@@ -214,7 +206,6 @@ private:
     static constexpr size_t model_arg_index = 1;
 
     ContextPtr context;
-    FunctionAccessCheck access_check;
     [[nodiscard]] ContextPtr getContext() const { return context; }
 };
 

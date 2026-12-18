@@ -44,23 +44,21 @@ namespace ErrorCodes
 struct StorageObjectStorageQuerySettings
 {
     /// Insert settings:
-    bool truncate_on_insert = false;
-    bool create_new_file_on_insert = false;
+    bool truncate_on_insert;
+    bool create_new_file_on_insert;
 
     /// Schema inference settings:
-    bool schema_inference_use_cache = false;
-    SchemaInferenceMode schema_inference_mode = SchemaInferenceMode::DEFAULT;
+    bool schema_inference_use_cache;
+    SchemaInferenceMode schema_inference_mode;
 
     /// List settings:
-    bool skip_empty_files = false;
-    size_t list_object_keys_size = 0;
-    bool throw_on_zero_files_match = false;
-    bool ignore_non_existent_file = false;
-    /// Number of threads used to list a globbed path in parallel (1 = serial listing).
-    size_t list_object_parallelism = 1;
+    bool skip_empty_files;
+    size_t list_object_keys_size;
+    bool throw_on_zero_files_match;
+    bool ignore_non_existent_file;
     /// Skip objects with a path segment starting with '_' or '.' below the non-glob prefix
     /// when listing by glob. Tables with hive partition strategy skip them unconditionally.
-    bool skip_hidden_files = false;
+    bool skip_hidden_files;
 };
 
 
@@ -171,23 +169,13 @@ public:
 
     [[nodiscard]] virtual bool isDataLakeConfiguration() const { return false; }
     [[nodiscard]] virtual bool isIcebergConfiguration() const { return false; }
-    [[nodiscard]] virtual bool isDeltaLakeConfiguration() const { return false; }
 
     [[nodiscard]] virtual bool supportsFullyQualifiedPaths() const { return false; }
-
-    /// Set by an Iceberg or Delta Lake table function that only a filtered source grant allows, before the metadata is built.
-    /// It checks the grant for a path in the storage, or for a URI in another bucket.
-    using SourceAccessCheck = std::function<void(const String & path, bool is_uri)>;
-    void setSourceAccessCheck(SourceAccessCheck check) { source_access_check = std::move(check); }
-    [[nodiscard]] const SourceAccessCheck & getSourceAccessCheck() const { return source_access_check; }
-    [[nodiscard]] bool isSourceAccessFiltered() const { return static_cast<bool>(source_access_check); }
 
     [[nodiscard]] virtual bool supportsTotalRows(ContextPtr, ObjectStorageType) const { return false; }
     virtual std::optional<size_t> totalRows(ContextPtr, const std::optional<DataLakeTableStateSnapshot> &) { return {}; }
     [[nodiscard]] virtual bool supportsTotalBytes(ContextPtr, ObjectStorageType) const { return false; }
     virtual std::optional<size_t> totalBytes(ContextPtr) { return {}; }
-    virtual std::optional<MinMaxCountStatistics>
-    getMinMaxCountStatistics(const MinMaxCountColumns &, ContextPtr, const std::optional<DataLakeTableStateSnapshot> &) { return {}; }
     /// NOTE: In this function we are going to check is data which we are going to read sorted by sorting key specified in StorageMetadataPtr.
     /// It may look confusing that this function checks only StorageMetadataPtr, and not StorageSnapshot.
     /// However snapshot_id is specified in StorageMetadataPtr, so we can extract necessary information from it.
@@ -272,7 +260,6 @@ public:
 
     virtual SinkToStoragePtr write(
         SharedHeader /* sample_block */,
-        StorageMetadataPtr /* metadata_snapshot */,
         const StorageID & /* table_id */,
         ObjectStoragePtr /* object_storage */,
         const std::optional<FormatSettings> & /* format_settings */,
@@ -282,21 +269,7 @@ public:
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method write() is not implemented for configuration type {}", getTypeName());
     }
 
-    /// See `IStorage::beginWrite`. nullptr if the sinks from `write` finish their part of the insert themselves.
-    virtual StorageWriteSessionPtr beginWrite(
-        SharedHeader /* sample_block */,
-        StorageMetadataPtr /* metadata_snapshot */,
-        const StorageID & /* table_id */,
-        ObjectStoragePtr /* object_storage */,
-        const std::optional<FormatSettings> & /* format_settings */,
-        ContextPtr /* context */,
-        std::shared_ptr<DataLake::ICatalog> /* catalog */)
-    {
-        return nullptr;
-    }
-
     [[nodiscard]] virtual bool supportsDelete() const { return false; }
-    [[nodiscard]] virtual bool supportsTruncate() const { return false; }
     virtual void mutate(const MutationCommands & /*commands*/,
         ContextPtr /*context*/,
         StoragePtr /*storage_ptr*/,
@@ -461,13 +434,8 @@ public:
     /// the inferred `format` or `structure` stored over a `NOT OVERRIDABLE` `'auto'` of the named collection is then accepted.
     bool is_replayed_definition = false;
 
-    /// Set by the table function when its arguments come from a stored definition: unknown S3 key-value arguments
-    /// and unknown HDFS and Local named collection overrides are then accepted. Unlike `is_replayed_definition`, it
-    /// exempts no other check.
-    bool arguments_from_stored_definition = false;
-
-    /// Set by `initialize` to the named collection the arguments come from.
-    String named_collection_name;
+    /// Set by `initialize` when the arguments come from a named collection.
+    bool initialized_from_named_collection = false;
 
     /// False when the storage is instantiated from anything other than a user-issued `CREATE`
     /// (ATTACH, server startup, RESTORE, replicated-DDL replay). `initPartitionStrategy` must not
@@ -519,8 +487,6 @@ private:
     // Path used for reading, by default it is the same as `getRawPath`
     // When using `partition_strategy=hive`, a recursive reading pattern will be appended `'table_root/**.parquet'
     Path read_path;
-
-    SourceAccessCheck source_access_check;
 };
 
 using StorageObjectStorageConfigurationPtr = std::shared_ptr<StorageObjectStorageConfiguration>;

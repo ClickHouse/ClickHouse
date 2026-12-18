@@ -4,10 +4,7 @@
 #include <Disks/DiskObjectStorage/MetadataStorages/IMetadataStorage.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
 
-#include <set>
-#include <utility>
-
-#include <base/types.h>
+#include <unordered_set>
 
 namespace DB
 {
@@ -33,6 +30,21 @@ private:
     IDisk & disk;
 
     std::optional<Poco::Timestamp> old_timestamp;
+};
+
+struct ChmodOperation final : public IMetadataOperation
+{
+    ChmodOperation(std::string path_, mode_t mode_, IDisk & disk_);
+
+    void execute() override;
+    void undo() override;
+
+private:
+    const std::string path;
+    const mode_t mode;
+    IDisk & disk;
+
+    std::optional<mode_t> old_mode;
 };
 
 struct WriteFileOperation final : public IMetadataOperation
@@ -136,11 +148,7 @@ private:
 
     std::optional<std::string> temp_file_path;
     std::optional<std::string> temp_directory_path;
-    /// (device id, file id) of every path seen by `traverseDirectory`, for cycle detection.
-    /// Not `st_ino` alone: an inode number repeats across filesystems, and on Windows the CRT's
-    /// `stat` reports it as zero for every file - `platformFileVersion` is what fills in a real
-    /// identity (the volume serial number and the NTFS file index) there.
-    std::set<std::pair<UInt64, UInt64>> visited_file_ids;
+    std::unordered_set<int64_t> visited_inodes;
     std::vector<std::unique_ptr<WriteFileOperation>> write_operations;
     StoredObjects removed_objects;
 };

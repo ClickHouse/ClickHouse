@@ -20,7 +20,6 @@
 
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <AggregateFunctions/KeyHolderHelpers.h>
-#include <base/arithmeticOverflow.h>
 
 
 namespace DB
@@ -109,8 +108,8 @@ public:
             DataTypes types
             {
                 argument_types_[0],
-                make_intrusive<DataTypeUInt64>(),
-                make_intrusive<DataTypeUInt64>(),
+                std::make_shared<DataTypeUInt64>(),
+                std::make_shared<DataTypeUInt64>(),
             };
 
             Strings names
@@ -120,12 +119,12 @@ public:
                 "error",
             };
 
-            return make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(
+            return std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(
                 std::move(types),
                 std::move(names)
             ));
         }
-        return make_intrusive<DataTypeArray>(argument_types_[0]);
+        return std::make_shared<DataTypeArray>(argument_types_[0]);
     }
 
     [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
@@ -143,7 +142,7 @@ public:
         auto & set = this->data(place).value;
         ensureCapacity(set);
 
-        const auto & data = assert_cast<const ColumnVector<T> &>(*columns[0]).getData();
+        auto & data = assert_cast<const ColumnVector<T> &>(*columns[0]).getData();
 
         if (if_argument_pos >= 0)
         {
@@ -183,7 +182,7 @@ public:
         auto & set = this->data(place).value;
         ensureCapacity(set);
 
-        const auto & data = assert_cast<const ColumnVector<T> &>(*columns[0]).getData();
+        auto & data = assert_cast<const ColumnVector<T> &>(*columns[0]).getData();
 
         if (if_argument_pos >= 0)
         {
@@ -219,7 +218,7 @@ public:
         auto & set = this->data(place).value;
         ensureCapacity(set);
 
-        const auto & data = assert_cast<const ColumnVector<T> &>(*columns[0]).getData();
+        auto & data = assert_cast<const ColumnVector<T> &>(*columns[0]).getData();
         if constexpr (is_weighted)
             set.insert(data[0], length * columns[1]->getUInt(0));
         else
@@ -357,8 +356,8 @@ public:
             DataTypes types
             {
                 argument_types_[0],
-                make_intrusive<DataTypeUInt64>(),
-                make_intrusive<DataTypeUInt64>(),
+                std::make_shared<DataTypeUInt64>(),
+                std::make_shared<DataTypeUInt64>(),
             };
 
             Strings names
@@ -368,13 +367,13 @@ public:
                 "error",
             };
 
-            return make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(
+            return std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(
                 std::move(types),
                 std::move(names)
             ));
 
         }
-        return make_intrusive<DataTypeArray>(argument_types_[0]);
+        return std::make_shared<DataTypeArray>(argument_types_[0]);
     }
 
     [[nodiscard]] bool allocatesMemoryInArena() const override
@@ -600,8 +599,7 @@ AggregateFunctionPtr createAggregateFunctionTopK(const std::string & name, const
 
         if (!is_approx_top_k || params.size() == 1)
         {
-            /// Bounded right below; the product only wraps once an operand is already out of range.
-            reserved = common::mulIgnoreOverflow(threshold, load_factor);
+            reserved = threshold * load_factor;
         }
 
         if (reserved > DB::TOP_K_MAX_SIZE || load_factor > DB::TOP_K_MAX_SIZE || threshold > DB::TOP_K_MAX_SIZE)

@@ -23,7 +23,7 @@ namespace
         }
         else if (!prefix.empty())
         {
-            dest.setString(prefix, src.getString(prefix));
+            dest.setString(prefix, src.getRawString(prefix));
         }
     }
 }

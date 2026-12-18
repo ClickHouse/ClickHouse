@@ -141,7 +141,6 @@ private:
         MergeTreeWriterStream * stream = nullptr;
         /// ArraySizes substream; the columns of a Nested type share it and write it once per block.
         bool is_offsets = false;
-        UInt64 min_compress_block_size = 0;
     };
     using ResolvedStreams = std::vector<ResolvedStream>;
 
@@ -173,9 +172,6 @@ private:
 
     /// Some long stream names are replaced with hashes. Maps the actual stream name, possibly a hash, to the full one.
     std::unordered_map<String, String> stream_name_to_full_name;
-
-    /// The codec of the marks of every stream, created by the first `addStreams` that creates a stream.
-    CompressionCodecPtr marks_compression_codec;
 
     /// Non written marks to disk (for each column). Waiting until all rows for
     /// this marks will be written to disk.

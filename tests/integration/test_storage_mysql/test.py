@@ -177,65 +177,6 @@ CREATE TABLE {table_name}(id UInt32, name String, age UInt32, money UInt32) ENGI
     conn.close()
 
 
-@pytest.mark.parametrize(
-    "replace_query, expected_replace",
-    [("true", True), ("false", False), ("1", True), ("0", False)],
-)
-@pytest.mark.parametrize("mode", ["positional", "stored", "override"])
-def test_replace_query_literals(started_cluster, replace_query, expected_replace, mode):
-    table_name = f"test_replace_query_{replace_query}_{mode}"
-    collection_name = f"{table_name}_collection"
-    node1.query(f"DROP TABLE IF EXISTS {table_name} SYNC")
-    node1.query(f"DROP NAMED COLLECTION IF EXISTS {collection_name}")
-
-    conn = get_mysql_conn(started_cluster, cluster.mysql8_ip)
-    try:
-        drop_mysql_table(conn, table_name)
-        create_mysql_table(conn, table_name)
-
-        if mode == "positional":
-            args = f"'mysql80:3306', 'clickhouse', '{table_name}', 'root', '{mysql_pass}', {replace_query}"
-        else:
-            # Use the opposite value in the collection when testing an override.
-            stored_replace_query = (
-                int(not expected_replace) if mode == "override" else replace_query
-            )
-            node1.query(
-                f"""
-                CREATE NAMED COLLECTION {collection_name} AS
-                    host = 'mysql80', port = 3306, database = 'clickhouse',
-                    table = '{table_name}', user = 'root', password = '{mysql_pass}',
-                    replace_query = {stored_replace_query} OVERRIDABLE
-                """
-            )
-            args = collection_name
-            if mode == "override":
-                args += f", replace_query = {replace_query}"
-
-        node1.query(
-            f"""
-            CREATE TABLE {table_name} (id UInt32, name String, age UInt32, money UInt32)
-            ENGINE = MySQL({args})
-            """
-        )
-        node1.query(f"INSERT INTO {table_name} (id, name) VALUES (1, 'original')")
-        duplicate = f"INSERT INTO {table_name} (id, name) VALUES (1, 'replacement')"
-        if expected_replace:
-            node1.query(duplicate)
-            expected_name = "replacement"
-        else:
-            assert "Duplicate entry '1'" in node1.query_and_get_error(duplicate)
-            expected_name = "original"
-
-        assert node1.query(f"SELECT name FROM {table_name}") == f"{expected_name}\n"
-        assert node1.query(f"SELECT name FROM mysql({args})") == f"{expected_name}\n"
-    finally:
-        node1.query(f"DROP TABLE IF EXISTS {table_name} SYNC")
-        node1.query(f"DROP NAMED COLLECTION IF EXISTS {collection_name}")
-        drop_mysql_table(conn, table_name)
-        conn.close()
-
-
 def test_insert_on_duplicate_select(started_cluster):
     table_name = "test_insert_on_duplicate_select"
     node1.query(f"DROP TABLE IF EXISTS {table_name}")
@@ -2417,46 +2358,6 @@ def test_strict_query_local_only_column(started_cluster):
     conn.close()
 
 
-
-def test_identifiers_with_backslash_and_control_characters(started_cluster):
-    # MySQL takes the bytes of a backquoted identifier as is, except for a doubled backtick.
-    conn = get_mysql_conn(started_cluster, cluster.mysql8_ip)
-    with conn.cursor() as cursor:
-        cursor.execute("DROP TABLE IF EXISTS clickhouse.`ident\\n`")
-        cursor.execute("DROP TABLE IF EXISTS clickhouse.`ident``t`")
-        cursor.execute("CREATE TABLE clickhouse.`ident\\n` (`c\\d` INT, `e\nf` INT, `g``h` INT)")
-    conn.commit()
-
-    source = f"'mysql80:3306', 'clickhouse', 'ident\\\\n', 'root', '{mysql_pass}'"
-    try:
-        node1.query(f"INSERT INTO FUNCTION mysql({source}) (`c\\\\d`, `e\\nf`, `g``h`) VALUES (1, 2, 3)")
-        assert node1.query(f"SELECT `c\\\\d`, `e\\nf`, `g``h` FROM mysql({source}) WHERE `c\\\\d` = 1") == "1\t2\t3\n"
-
-        node1.query("DROP TABLE IF EXISTS ident_engine")
-        node1.query(
-            f"CREATE TABLE ident_engine (`c\\\\d` Int32, `e\\nf` Int32, `g``h` Int32) ENGINE = MySQL({source})"
-        )
-        node1.query("INSERT INTO ident_engine VALUES (4, 5, 6)")
-        assert node1.query("SELECT * FROM ident_engine WHERE `e\\nf` > 0 ORDER BY `c\\\\d`") == "1\t2\t3\n4\t5\t6\n"
-
-        # Dictionary queries cannot contain backslashes in quoted tokens, see `dictionaries_external_source_queries_select_only`.
-        with conn.cursor() as cursor:
-            cursor.execute("CREATE TABLE clickhouse.`ident``t` (k INT, `g``h` INT, `e\nf` INT)")
-            cursor.execute("INSERT INTO clickhouse.`ident``t` VALUES (1, 2, 3)")
-        conn.commit()
-        node1.query("DROP DICTIONARY IF EXISTS ident_dict")
-        node1.query(
-            "CREATE DICTIONARY ident_dict (k UInt64, `g``h` Int32, `e\\nf` Int32) PRIMARY KEY k "
-            f"SOURCE(MYSQL(HOST 'mysql80' PORT 3306 USER 'root' PASSWORD '{mysql_pass}' DB 'clickhouse' TABLE 'ident`t')) "
-            "LAYOUT(HASHED()) LIFETIME(0)"
-        )
-        assert node1.query("SELECT dictGet('ident_dict', ('g`h', 'e\\nf'), toUInt64(1))") == "(2,3)\n"
-    finally:
-        node1.query("DROP DICTIONARY IF EXISTS ident_dict")
-        node1.query("DROP TABLE IF EXISTS ident_engine")
-        with conn.cursor() as cursor:
-            cursor.execute("DROP TABLE IF EXISTS clickhouse.`ident\\n`")
-            cursor.execute("DROP TABLE IF EXISTS clickhouse.`ident``t`")
 
 def test_no_backslash_escapes_sql_mode(started_cluster):
     # Generated queries escape string literals with backslashes. With `NO_BACKSLASH_ESCAPES` a quote
