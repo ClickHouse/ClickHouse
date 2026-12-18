@@ -7,6 +7,7 @@
 #include <Common/Exception.h>
 #include <Common/logger_useful.h>
 #include <Common/thread_local_rng.h>
+#include <base/sanitizer_defs.h>
 
 #include <fmt/format.h>
 
@@ -59,7 +60,7 @@ ConsumerImpl::SubConsumer::SubConsumer(String topic_, size_t index_, size_t wind
 {
 }
 
-size_t ConsumerImpl::BatchKeyHash::operator()(const BatchKey & key) const
+size_t NO_SANITIZE_UNSIGNED_OVERFLOW ConsumerImpl::BatchKeyHash::operator()(const BatchKey & key) const
 {
     return std::hash<UInt64>()(key.sub_consumer * 0x9E3779B97F4A7C15ULL ^ key.entry.ledger_id * 0xC2B2AE3D27D4EB4FULL ^ key.entry.entry_id);
 }
@@ -83,6 +84,8 @@ ConsumerImpl::~ConsumerImpl()
 
 size_t ConsumerImpl::windowFor(size_t total_sub_consumers) const
 {
+    /// A consumer has at least one topic (`Client::subscribe` checks it), and a topic has at least one sub-consumer.
+    chassert(total_sub_consumers > 0);
     return std::max<size_t>(1, std::min(configuration.receiver_queue_size, MAX_TOTAL_RECEIVER_QUEUE_SIZE / total_sub_consumers));
 }
 

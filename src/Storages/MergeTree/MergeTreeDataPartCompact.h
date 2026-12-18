@@ -48,7 +48,8 @@ public:
         const MergeTreePartInfo & info_,
         const MutableDataPartStoragePtr & data_part_storage_,
         const IMergeTreeDataPart * parent_part_,
-        PartDirIntent intent);
+        PartDirIntent intent,
+        bool persist_version_metadata = true);
 
     Strings getPreferredFileOrder() const override;
 
