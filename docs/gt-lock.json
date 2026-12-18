@@ -4,47 +4,47 @@
   "entries": [
     {
       "fileId": "b7b4169fa5b2e02aa17d40553a73c5d9520086753c501eeb926c63b162bb6d9e",
-      "versionId": "2451d786d09d5a3e9c72dfd0ad749662dacf8618c750eeed3c4c6bdea1347e23",
+      "versionId": "25c17dc5bba2dcc3cd4f7da364e207a37fa1f66823a0bfb8655ff392ad0104c2",
       "translations": {
         "zh": {
-          "updatedAt": "2026-12-18T21:50:59.130Z",
+          "updatedAt": "2026-12-18T21:56:10.392Z",
           "fileName": "docs.json",
-          "postProcessHash": "a8603f9d6076e6305e5eb4fc8ba86c9e15a6e590e84a5d698a8b4606d5649dbd"
-        },
-        "fr": {
-          "updatedAt": "2026-12-18T21:50:59.346Z",
-          "fileName": "docs.json",
-          "postProcessHash": "a8603f9d6076e6305e5eb4fc8ba86c9e15a6e590e84a5d698a8b4606d5649dbd"
-        },
-        "es": {
-          "updatedAt": "2026-12-18T21:50:58.578Z",
-          "fileName": "docs.json",
-          "postProcessHash": "a8603f9d6076e6305e5eb4fc8ba86c9e15a6e590e84a5d698a8b4606d5649dbd"
-        },
-        "ja": {
-          "updatedAt": "2026-12-18T21:50:58.699Z",
-          "fileName": "docs.json",
-          "postProcessHash": "a8603f9d6076e6305e5eb4fc8ba86c9e15a6e590e84a5d698a8b4606d5649dbd"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-12-18T21:50:58.918Z",
-          "fileName": "docs.json",
-          "postProcessHash": "a8603f9d6076e6305e5eb4fc8ba86c9e15a6e590e84a5d698a8b4606d5649dbd"
-        },
-        "ru": {
-          "updatedAt": "2026-12-18T21:50:59.024Z",
-          "fileName": "docs.json",
-          "postProcessHash": "a8603f9d6076e6305e5eb4fc8ba86c9e15a6e590e84a5d698a8b4606d5649dbd"
-        },
-        "ko": {
-          "updatedAt": "2026-12-18T21:50:58.807Z",
-          "fileName": "docs.json",
-          "postProcessHash": "a8603f9d6076e6305e5eb4fc8ba86c9e15a6e590e84a5d698a8b4606d5649dbd"
+          "postProcessHash": "a9d8e36e66efd5d50a1f6caaeb3fbd2aa51bcf9e2d3a3c719097f51d8ec897ab"
         },
         "ar": {
-          "updatedAt": "2026-12-18T21:50:59.235Z",
+          "updatedAt": "2026-12-18T21:56:10.502Z",
           "fileName": "docs.json",
-          "postProcessHash": "a8603f9d6076e6305e5eb4fc8ba86c9e15a6e590e84a5d698a8b4606d5649dbd"
+          "postProcessHash": "a9d8e36e66efd5d50a1f6caaeb3fbd2aa51bcf9e2d3a3c719097f51d8ec897ab"
+        },
+        "ko": {
+          "updatedAt": "2026-12-18T21:56:10.610Z",
+          "fileName": "docs.json",
+          "postProcessHash": "a9d8e36e66efd5d50a1f6caaeb3fbd2aa51bcf9e2d3a3c719097f51d8ec897ab"
+        },
+        "fr": {
+          "updatedAt": "2026-12-18T21:56:10.718Z",
+          "fileName": "docs.json",
+          "postProcessHash": "a9d8e36e66efd5d50a1f6caaeb3fbd2aa51bcf9e2d3a3c719097f51d8ec897ab"
+        },
+        "es": {
+          "updatedAt": "2026-12-18T21:56:10.835Z",
+          "fileName": "docs.json",
+          "postProcessHash": "a9d8e36e66efd5d50a1f6caaeb3fbd2aa51bcf9e2d3a3c719097f51d8ec897ab"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-18T21:56:10.981Z",
+          "fileName": "docs.json",
+          "postProcessHash": "a9d8e36e66efd5d50a1f6caaeb3fbd2aa51bcf9e2d3a3c719097f51d8ec897ab"
+        },
+        "ja": {
+          "updatedAt": "2026-12-18T21:56:11.092Z",
+          "fileName": "docs.json",
+          "postProcessHash": "a9d8e36e66efd5d50a1f6caaeb3fbd2aa51bcf9e2d3a3c719097f51d8ec897ab"
+        },
+        "ru": {
+          "updatedAt": "2026-12-18T21:56:11.200Z",
+          "fileName": "docs.json",
+          "postProcessHash": "a9d8e36e66efd5d50a1f6caaeb3fbd2aa51bcf9e2d3a3c719097f51d8ec897ab"
         }
       },
       "fileName": "docs.json"
@@ -159925,6 +159925,100 @@
         }
       },
       "fileName": "reference/engines/table-engines/special/remote.mdx"
+    },
+    {
+      "fileId": "898e1aa95a4c165e0f4be6c28ead98ab45bfd59d883fc9fa6a90b9b3d872b345",
+      "versionId": "25a2990afcecca3bcbe2e9096a2bcc38c21105445f7110f85f27d0a225c7511b",
+      "translations": {
+        "pt-BR": {
+          "updatedAt": "2026-12-18T21:56:10.266Z",
+          "fileName": "pt-BR/clickstack/demo-days/2026/2026-12-04.mdx",
+          "postProcessHash": "13b863a7def603a4cddad6750a5fefbd39468db6d2b95d193abadbbd13a9a84a"
+        },
+        "zh": {
+          "updatedAt": "2026-12-18T21:56:11.202Z",
+          "fileName": "zh/clickstack/demo-days/2026/2026-12-04.mdx",
+          "postProcessHash": "5b52336ab2e2c087514ea599f3c0e597bd40ed34f4c266bf16cac00fa8d59323"
+        },
+        "ar": {
+          "updatedAt": "2026-12-18T21:56:11.202Z",
+          "fileName": "ar/clickstack/demo-days/2026/2026-12-04.mdx",
+          "postProcessHash": "c986e5c7b1dc3cc0e532bb2b92b0099b09ad75b32b69013cd152ee8aee32ef85"
+        },
+        "ko": {
+          "updatedAt": "2026-12-18T21:56:11.203Z",
+          "fileName": "ko/clickstack/demo-days/2026/2026-12-04.mdx",
+          "postProcessHash": "f965ce5f54007ac4b0bd5a80c920d713f8f1c89d4f2bf5ced0ebd54e648411bb"
+        },
+        "fr": {
+          "updatedAt": "2026-12-18T21:56:11.203Z",
+          "fileName": "fr/clickstack/demo-days/2026/2026-12-04.mdx",
+          "postProcessHash": "ae4e8c0dbe32806c5c9a90a4ff911d07fd50ec7c3a9cf788c0137564115f0a19"
+        },
+        "es": {
+          "updatedAt": "2026-12-18T21:56:11.203Z",
+          "fileName": "es/clickstack/demo-days/2026/2026-12-04.mdx",
+          "postProcessHash": "96e7d540d649ef5c6fecec4b0ff5312cc347674ceeacf0ad873793d55b8d2ce9"
+        },
+        "ru": {
+          "updatedAt": "2026-12-18T21:56:11.204Z",
+          "fileName": "ru/clickstack/demo-days/2026/2026-12-04.mdx",
+          "postProcessHash": "38695cd8ab1ec9be27db53bbf0ce8b45cdc74c26f178e19ee333db9e26041d3b"
+        },
+        "ja": {
+          "updatedAt": "2026-12-18T21:56:11.204Z",
+          "fileName": "ja/clickstack/demo-days/2026/2026-12-04.mdx",
+          "postProcessHash": "070e7cdc4a66e2ec75715833e41b5affbbb4a5a6cbce1e1b751989aa7991fe24"
+        }
+      },
+      "fileName": "clickstack/demo-days/2026/2026-12-04.mdx"
+    },
+    {
+      "fileId": "f67544d1943041953debe13f01887e9a7bc32b96d12e872041694270f707a8c2",
+      "versionId": "e69a71b6305c63db5cbc25fd023145e2bbf07179873cc9c4e0d5e5cf1b571fbc",
+      "translations": {
+        "zh": {
+          "updatedAt": "2026-12-18T21:56:10.267Z",
+          "fileName": "zh/clickstack/observability/demo-days/2026/2026-12-04.mdx",
+          "postProcessHash": "aa3878f2dd8641cf62c356fdc2c7910845999064de74ca57edfc7994cde97b19"
+        },
+        "ar": {
+          "updatedAt": "2026-12-18T21:56:11.201Z",
+          "fileName": "ar/clickstack/observability/demo-days/2026/2026-12-04.mdx",
+          "postProcessHash": "3786f2a1787bae53d00a307e33d44abd79df47291d889f1415549b55acb39dbc"
+        },
+        "fr": {
+          "updatedAt": "2026-12-18T21:56:11.201Z",
+          "fileName": "fr/clickstack/observability/demo-days/2026/2026-12-04.mdx",
+          "postProcessHash": "1bdf1eae30e17d846e9abc488bcdf2927beb1402bf5f972a331fb668166e2c02"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-18T21:56:11.202Z",
+          "fileName": "pt-BR/clickstack/observability/demo-days/2026/2026-12-04.mdx",
+          "postProcessHash": "c1fed28562845aa207f85a342e527ced9113286add6d1864b880dd7b44b1859a"
+        },
+        "es": {
+          "updatedAt": "2026-12-18T21:56:11.203Z",
+          "fileName": "es/clickstack/observability/demo-days/2026/2026-12-04.mdx",
+          "postProcessHash": "a4162317536346b0ab6b2833e89ee5386c3c3513a7b080e7b8bf09e1befa0ba2"
+        },
+        "ru": {
+          "updatedAt": "2026-12-18T21:56:11.204Z",
+          "fileName": "ru/clickstack/observability/demo-days/2026/2026-12-04.mdx",
+          "postProcessHash": "355df69a71296786d692dbb674a8db6c6096dbfcb7b7921cea2f66b52f4e8c82"
+        },
+        "ko": {
+          "updatedAt": "2026-12-18T21:56:11.204Z",
+          "fileName": "ko/clickstack/observability/demo-days/2026/2026-12-04.mdx",
+          "postProcessHash": "7601cea3a305406b3f1e2303840e1255221c279573d0110557bd650078565899"
+        },
+        "ja": {
+          "updatedAt": "2026-12-18T21:56:11.205Z",
+          "fileName": "ja/clickstack/observability/demo-days/2026/2026-12-04.mdx",
+          "postProcessHash": "9bc1cdc37152309fb77d2e49e9aca942b9ae489d76376f6b8a5451bff357caf1"
+        }
+      },
+      "fileName": "clickstack/observability/demo-days/2026/2026-12-04.mdx"
     }
   ]
 }

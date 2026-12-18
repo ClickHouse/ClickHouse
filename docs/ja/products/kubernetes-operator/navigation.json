@@ -4,7 +4,7 @@
   "pages": [
     "ja/products/kubernetes-operator/overview",
     {
-      "group": "Install",
+      "group": "インストール",
       "expanded": true,
       "pages": [
         "ja/products/kubernetes-operator/install/kubectl",
@@ -13,7 +13,7 @@
       ]
     },
     {
-      "group": "Guides",
+      "group": "ガイド",
       "expanded": true,
       "pages": [
         "ja/products/kubernetes-operator/guides/introduction",
@@ -27,7 +27,7 @@
       ]
     },
     {
-      "group": "Reference",
+      "group": "リファレンス",
       "expanded": true,
       "pages": [
         "ja/products/kubernetes-operator/reference/api-reference"

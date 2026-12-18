@@ -4,7 +4,7 @@
   "pages": [
     "zh/products/kubernetes-operator/overview",
     {
-      "group": "Install",
+      "group": "安装",
       "expanded": true,
       "pages": [
         "zh/products/kubernetes-operator/install/kubectl",
@@ -13,7 +13,7 @@
       ]
     },
     {
-      "group": "Guides",
+      "group": "指南",
       "expanded": true,
       "pages": [
         "zh/products/kubernetes-operator/guides/introduction",
@@ -27,7 +27,7 @@
       ]
     },
     {
-      "group": "Reference",
+      "group": "参考文档",
       "expanded": true,
       "pages": [
         "zh/products/kubernetes-operator/reference/api-reference"
