@@ -4,6 +4,7 @@
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/HashUtils.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
+#include <Analyzer/Passes/OptimizeKeyExpressionsUtils.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/SortNode.h>
 #include <Analyzer/Utils.h>
@@ -320,6 +321,10 @@ private:
             candidates.pop_back();
 
             bool found = group_by_keys.contains(candidate);
+
+            /// One group can hold different values of such a key, like `0.` and `-0.`, and outputs one of them.
+            if (found && equalKeysCanDiffer(candidate->getResultType()))
+                return false;
 
             switch (candidate->getNodeType())
             {
