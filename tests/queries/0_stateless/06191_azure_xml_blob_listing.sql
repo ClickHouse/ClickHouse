@@ -15,16 +15,17 @@ FROM azureBlobStorage(
     'cont06191', concat(currentDatabase(), '/*.tsv'), 'TSV', 'auto', 'x UInt64')
 GROUP BY _file;
 
--- Ten names of about 2400 bytes each in the XML make the listing span several 4 KiB input buffers,
--- so some names are split between buffers and must be joined.
+-- Forty names of about 2000 bytes each (every `&` is written as `&amp;`) make the listing several times
+-- larger than the 32 KiB initial buffer of the parser, so the parser refills it while reading names,
+-- and the text of some names is split between portions of the input and must be joined.
 INSERT INTO FUNCTION azureBlobStorage(
     'DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://localhost:10000/devstoreaccount1;',
     'cont06191', concat(currentDatabase(), '/long/', repeat('a&', 400), '{_partition_id}.tsv'), 'TSV', 'auto', 'x UInt64')
-PARTITION BY x % 10
+PARTITION BY x % 40
 SELECT number FROM numbers(100)
 SETTINGS azure_truncate_on_insert = 1;
 
-SELECT count(), uniqExact(_file), countIf(_file = concat(repeat('a&', 400), toString(x % 10), '.tsv'))
+SELECT count(), uniqExact(_file), countIf(_file = concat(repeat('a&', 400), toString(x % 40), '.tsv'))
 FROM azureBlobStorage(
     'DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://localhost:10000/devstoreaccount1;',
     'cont06191', concat(currentDatabase(), '/long/*.tsv'), 'TSV', 'auto', 'x UInt64');
