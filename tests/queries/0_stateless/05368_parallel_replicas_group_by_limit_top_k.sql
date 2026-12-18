@@ -42,7 +42,8 @@ ORDER BY log_comment;
 SELECT DISTINCT replaceRegexpAll(explain, '^[│└├─ ]+', '')
 FROM (EXPLAIN actions = 1 SELECT k, count() FROM t_05368 GROUP BY k LIMIT 3
     SETTINGS enable_parallel_replicas = 1, parallel_replicas_plan_based = 0, parallel_replicas_local_plan = 1)
-WHERE explain LIKE '%Top-K%' OR explain LIKE '%Sorting (%';
+WHERE explain LIKE '%Top-K%' OR explain LIKE '%Sorting (%'
+ORDER BY ALL;
 
 -- An `arrayJoin` above the merge can drop groups, so the smallest groups may not be enough.
 SELECT count()

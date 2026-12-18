@@ -9,4 +9,5 @@ GROUP BY
     *,
     isNullable(2) IS NOT NULL
 WITH CUBE
+ORDER BY ALL DESC
 SETTINGS max_threads = 1, group_by_use_nulls = true;

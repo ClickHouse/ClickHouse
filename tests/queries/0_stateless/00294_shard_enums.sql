@@ -59,7 +59,7 @@ select * from enums where e in ('a', 'd');
 select * from enums where e in (select e from enums);
 
 -- DISTINCT
-select distinct e from enums;
+select distinct e from enums order by e;
 
 -- Comparison
 select * from enums where e = e;

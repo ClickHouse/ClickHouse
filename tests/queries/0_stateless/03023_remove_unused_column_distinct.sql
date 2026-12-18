@@ -11,4 +11,5 @@ FROM
             concat('section_', number % 3) AS section_id
         FROM numbers(10)
     )
-);
+)
+ORDER BY product_id;
