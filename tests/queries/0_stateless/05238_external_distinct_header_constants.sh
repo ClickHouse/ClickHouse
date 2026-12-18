@@ -30,7 +30,7 @@ for payload_type in string array; do
                 check_order="groupArray(k) = arrayReverseSort(groupArray(k))"
             fi
 
-            ${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}" --query "
+            ${CLICKHOUSE_LOCAL} --query_plan_convert_distinct_to_aggregation=0 --path "${LOCAL_DIR}" --query "
                 SELECT count(), sum(${checksum}), ${check_order}
                 FROM
                 (
@@ -53,7 +53,7 @@ done
 
 # The set grows across chunks before spilling. Rows emitted during hashing and rows restored from
 # input runs must carry the same constant, while seen runs prevent duplicate output.
-${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}" --query "
+${CLICKHOUSE_LOCAL} --query_plan_convert_distinct_to_aggregation=0 --path "${LOCAL_DIR}" --query "
     SELECT count(), sum(cityHash64(k, payload))
     FROM
     (

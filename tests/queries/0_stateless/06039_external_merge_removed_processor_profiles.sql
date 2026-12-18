@@ -1,3 +1,5 @@
+SET query_plan_convert_distinct_to_aggregation = 0;
+
 -- The writers of the spilled runs and the processors of intermediate merges leave the pipeline when they
 -- finish. Their profiles are logged when they leave, and those of the other processors when the query ends:
 -- the rows written to temporary files are all read back, and a query that fails after writing its runs has

@@ -163,7 +163,7 @@ TEST(ExternalDistinctPlanSetting, InputOrderFlagRoundTripsAtTheCurrentVersion)
     {
         const auto step = makeStep(header, /*preserve_input_order=*/ true, preliminary);
         const auto step_version = registry.versionToWrite(step.getSerializationName(), current_version);
-        EXPECT_EQ(step_version, 3);
+        EXPECT_EQ(step_version, preliminary ? 3 : 4);
         EXPECT_TRUE(roundTrip(step, header, current_version, step_version)->preservesInputOrder());
     }
 }
@@ -173,7 +173,7 @@ TEST(ExternalDistinctPlanSetting, UnknownStepVersionIsRejected)
     QueryPlanStepRegistry registry;
     registerDistinctStep(registry);
     for (const String name : {"Distinct", "PreDistinct"})
-        EXPECT_THROW(registry.checkVersionReadable(name, 4), Exception);
+        EXPECT_THROW(registry.checkVersionReadable(name, registry.versionToWrite(name, current_version) + 1), Exception);
 }
 
 TEST(ExternalDistinctPlanSetting, InputOrderFlagIsNotPartOfTheHashTableCacheKey)

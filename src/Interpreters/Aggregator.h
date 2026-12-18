@@ -144,6 +144,15 @@ public:
         size_t max_rows_to_group_by = 0;
         OverflowMode group_by_overflow_mode = OverflowMode::THROW;
 
+        /// An internal limit on the bytes of the hash tables and arenas that all the threads of the
+        /// aggregation hold. Zero disables the accounting. Exceeding it throws, whatever the row overflow
+        /// mode and the spill threshold are. The adaptive path does not run under it, because it keeps
+        /// rows staged outside the tables (see `AggregatingStep::adaptiveAggregatorRejectionReason`).
+        size_t max_bytes_to_group_by = 0;
+
+        /// An unordered final `DISTINCT` uses its own limits and spill policy, including during the external merge.
+        bool for_distinct = false;
+
         /// Two-level aggregation settings (used for a large number of keys).
         /// With how many keys or the size of the aggregation state in bytes,
         /// two-level aggregation begins to be used. Enough to reach of at least one of the thresholds.
@@ -803,7 +812,7 @@ public:
     /// Whether `spill` may write out the table: a two-level one, or a convertible one unless `spill_keeps_single_level`.
     bool canSpill(const AggregatedDataVariants & variants) const;
 
-    /// Flushes the table on request of the memory scheduler; returns the released bytes.
+    /// Flushes the table for the memory scheduler or a `DISTINCT` spill and returns the released bytes.
     /// Releases nothing from a table that `canSpill` rejects. Requires temporary data storage.
     size_t spill(AggregatedDataVariants & data_variants, bool no_more_keys) const;
 
@@ -924,6 +933,17 @@ private:
     Int64 memory_usage_before_aggregation = 0;
     /// Track memory held by the aggreagation state during execution.
     std::unique_ptr<MemoryTracker> memory_tracker;
+
+    /// The bytes that `Params::max_bytes_to_group_by` limits, summed over the threads of the aggregation.
+    /// Input and output chunks are not part of the aggregation state, so they are not counted.
+    mutable std::atomic<Int64> aggregation_state_bytes = 0;
+
+    /// A spilled `DISTINCT` counts keys across all buckets of its final merge.
+    std::atomic<size_t> external_merged_groups = 0;
+
+    void updateAndCheckMemoryUsage(AggregatedDataVariants & variants, size_t extra_bytes = 0) const;
+    void updateAndCheckMemoryUsage(Int64 delta) const;
+    bool checkLimits(AggregatedDataVariants & variants, bool & no_more_keys) const;
 
     /// Redirects the thread's accounting to the per-table tracker (created on demand under the
     /// aggregator tracker). Returns the aggregator tracker, nullptr when there is none to switch to.
@@ -2215,10 +2235,9 @@ private:
       */
     bool checkLimits(size_t result_size, bool & no_more_keys) const;
 
-    /// Holds a throw-mode `max_rows_to_group_by` against the keys of an adaptive producer, which the size of
-    /// its table stops counting once the table freezes: throws `TOO_MANY_ROWS` when `counter`, the distinct
-    /// key counter of the producer, puts its keys over the limit by more than the error margin of the
-    /// estimate.
+    /// A frozen table stops counting new keys, so an adaptive producer estimates its distinct keys.
+    /// In throw mode it reports the configured row limit error when the estimate exceeds the limit by
+    /// more than its error margin.
     void checkEstimatedGroupLimit(const AdaptiveDistinctKeyCounter & counter) const;
 
     /// Arbitration between an external-aggregation spill and the kept-keys cutoff

@@ -9,6 +9,7 @@ SET join_algorithm = 'hash', query_plan_join_swap_table = 0, query_plan_optimize
 SET enable_parallel_replicas = 0;
 -- The transform of `DISTINCT` over a sorted stream takes full columns.
 SET optimize_distinct_in_order = 0;
+SET query_plan_convert_distinct_to_aggregation = 0;
 
 DROP TABLE IF EXISTS t_left;
 DROP TABLE IF EXISTS t_right;

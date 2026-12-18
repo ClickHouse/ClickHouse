@@ -19,6 +19,7 @@ from pathlib import Path
 
 root = Path(os.environ['LOCAL_DIR'])
 command = shlex.split(os.environ['CLICKHOUSE_LOCAL']) + [
+    '--query_plan_convert_distinct_to_aggregation=0',
     '--path', str(root / 'data'), '--max_threads=1', '--max_block_size=4096',
     '--max_bytes_before_external_sort=1', '--max_bytes_ratio_before_external_sort=0',
     '--max_bytes_before_external_distinct=1', '--max_bytes_ratio_before_external_distinct=0',

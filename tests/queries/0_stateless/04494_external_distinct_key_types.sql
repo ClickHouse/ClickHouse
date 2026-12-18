@@ -1,3 +1,5 @@
+SET query_plan_convert_distinct_to_aggregation = 0;
+
 -- Force a spill on every chunk: the query memory usage always exceeds one byte. The threshold is
 -- compared with the memory tracked by the query, so allocations must not linger in the thread-local
 -- untracked buffers, otherwise small queries never appear to use any memory.

@@ -964,6 +964,10 @@ void doExecuteTask(const DistributedQueryTaskDescription & task_description, Obj
 
     auto optimization_settings = QueryPlanOptimizationSettings(context);
 
+    /// Only the initiator sees all consumers. Honor its decision for `DISTINCT` without
+    /// enabling aggregation for any additional steps in this fragment.
+    optimization_settings.convert_distinct_to_aggregation = false;
+
     /// Disable stats-driven plan-shape rewrites on the worker side: per-worker
     /// stats can diverge and produce incompatible plans across workers (e.g. one
     /// swaps the join sides while the others don't), breaking exchange partitioning.

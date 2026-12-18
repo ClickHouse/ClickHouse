@@ -1,3 +1,5 @@
+SET query_plan_convert_distinct_to_aggregation = 0;
+
 -- The sort below each `LIMIT BY` and `DISTINCT` holds more memory than their 16 MB spill thresholds, while
 -- their own state stays far below: the outer `LIMIT` stops each query after its first block. A spill would
 -- free nothing and hold back the results until the input ends, so a state below the smaller of the threshold

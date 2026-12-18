@@ -11,6 +11,7 @@ $CLICKHOUSE_CLIENT <<'EOF'
 SET async_insert = 0;
 SET send_table_structure_on_insert_with_inline_data = 1;
 SET execute_exists_as_scalar_subquery = 1;
+SET query_plan_convert_distinct_to_aggregation = 0;
 SET max_bytes_ratio_before_external_sort = 0, max_bytes_ratio_before_external_group_by = 0, max_bytes_ratio_before_external_set = 0;
 SET max_bytes_ratio_before_external_distinct = 0, max_bytes_ratio_before_external_limit_by = 0;
 SET max_bytes_ratio_before_external_join = 0, max_bytes_before_external_join = 0;

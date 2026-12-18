@@ -42,6 +42,8 @@ struct SizeLimits
 
     [[nodiscard]] bool hasLimits() const { return max_rows || max_bytes; }
 
+    [[nodiscard]] bool stopsOnOverflow() const { return hasLimits() && overflow_mode == OverflowMode::BREAK; }
+
     void serialize(WriteBuffer & out) const;
     void deserialize(ReadBuffer & in);
 

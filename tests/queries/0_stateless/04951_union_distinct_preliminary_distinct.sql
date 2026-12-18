@@ -5,6 +5,7 @@
 -- The counts below are exact: one preliminary step per branch, and one DistinctTransform per
 -- branch plus the final one. A presence-only assertion would also pass on a step that is
 -- labelled preliminary but merges the streams, which is the whole regression.
+SET query_plan_convert_distinct_to_aggregation = 0;
 SET query_plan_lift_up_union = 1;
 
 -- max_threads is set at session level: a trailing SETTINGS clause on a UNION query binds to its last

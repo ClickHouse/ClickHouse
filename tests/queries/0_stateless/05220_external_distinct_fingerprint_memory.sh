@@ -19,7 +19,7 @@ for ratio in 0 0.5; do
         (
             SELECT DISTINCT [concat(toString(number), repeat('x', 4096))] AS k FROM numbers(16384)
         )
-        SETTINGS max_threads = 1, max_block_size = 256, max_untracked_memory = 0,
+        SETTINGS query_plan_convert_distinct_to_aggregation = 0, max_threads = 1, max_block_size = 256, max_untracked_memory = 0,
             max_memory_usage = 0, max_memory_usage_for_user = 125829120,
             max_bytes_before_external_distinct = 0, max_bytes_ratio_before_external_distinct = $ratio,
             optimize_distinct_in_order = 0, allow_preliminary_distinct_abandoning = 0;

@@ -16,6 +16,7 @@ namespace DB
 {
 
 class AggregatingStep;
+class DistinctStep;
 class JoinStepLogical;
 class QueryFoldedConstantsCache;
 class ReadFromMergeTree;
@@ -501,6 +502,14 @@ bool convertOuterJoinToInnerJoinTransitively(const QueryPlanOptimizationSettings
 
 /// A separate tree traverse to apply sorting properties after *InOrder optimizations.
 void applyOrder(const QueryPlanOptimizationSettings & optimization_settings, QueryPlan::Node & root);
+
+/// The stack ends at the final `DISTINCT` and includes all its downstream consumers.
+bool canAggregateDistinct(const Stack & stack, const DistinctStep & distinct, const QueryPlanOptimizationSettings & settings);
+
+/// Replace a marked `DISTINCT` only for a bounded input pipeline. Return the node that consumes the
+/// input, which changes if the rewrite inserts an expression to restore constant output columns.
+QueryPlan::Node & tryConvertDistinctToAggregation(
+    QueryPlan::Node & node, QueryPlan::Nodes & nodes, const BuildQueryPipelineSettings & settings, const QueryPipelineBuilder & input);
 
 /// A separate tree traverse that propagates the stream-disjointness property (no two output streams
 /// carry the same key value).

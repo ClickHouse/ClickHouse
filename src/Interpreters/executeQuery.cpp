@@ -4062,6 +4062,10 @@ static BlockIO executeQueryImpl(
             /// must write on fallback (set building reads `make_distributed_plan` live from it).
             plan.addDistributedPlanDecisionContext(context);
             QueryPlanOptimizationSettings optimization_settings(context);
+
+            /// Only the initiator sees all consumers. Honor its decision for `DISTINCT` without
+            /// enabling aggregation for any additional steps in this fragment.
+            optimization_settings.convert_distinct_to_aggregation = false;
             plan.applyDistributedPlanFallbackToLocal(optimization_settings);
             plan.optimize(optimization_settings);
 

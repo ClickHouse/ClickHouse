@@ -1,3 +1,4 @@
+SET query_plan_convert_distinct_to_aggregation = 0;
 SET max_bytes_ratio_before_external_distinct = 0;
 -- Make sure the tiny threshold triggers deterministically (see 04495).
 SET max_untracked_memory = 0;

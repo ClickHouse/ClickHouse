@@ -2,6 +2,7 @@
 -- Scattering them for the parallel final `DISTINCT` costs more than it saves, so the final step merges its
 -- inputs into one stream. A preliminary `DISTINCT` by hashing still allows the scatter.
 
+SET query_plan_convert_distinct_to_aggregation = 0;
 SET max_threads = 4, enable_parallel_replicas = 0, allow_parallel_distinct = 1;
 SET allow_distinct_partitions_independently = 0, read_in_order_use_virtual_row = 0;
 SET max_bytes_ratio_before_external_distinct = 0, max_bytes_before_external_distinct = 0;

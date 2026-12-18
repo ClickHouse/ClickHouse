@@ -25,6 +25,7 @@ CREATE WORKLOAD $workload SETTINGS max_memory = '2Gi', max_memory_before_spill =
 # Only workload pressure can trigger spilling; the per-query thresholds and adaptive scheduler are disabled.
 settings=(
     --workload "$workload"
+    --query_plan_convert_distinct_to_aggregation 0
     --max_bytes_before_external_distinct 0
     --max_bytes_ratio_before_external_distinct 0
     --max_bytes_before_external_sort 0

@@ -41,6 +41,9 @@ struct GroupLimitParams
     /// stream. Each transform holds about `1 / num_streams` of the state, so it applies that share of the
     /// spill floor.
     size_t num_streams = 1;
+
+    /// Each stream must hold its share of a run before the query memory threshold can trigger a spill.
+    static size_t spillFloor(size_t external_threshold, size_t num_streams);
 };
 
 /// The hash-based group limit (`DISTINCT` or `LIMIT BY`) that spills to disk. `Traits` supplies the in-memory
@@ -314,11 +317,10 @@ private:
     void spillRun(PreparedRun run, VectorWithMemoryTracking<TemporaryBlockStreamHolder> & runs);
     /// The number of finished run files.
     [[nodiscard]] size_t numRunFiles() const { return seen_runs.size() + input_runs.size(); }
-    /// Returns the minimum run size, also used by the sort that restores input order and as the spill floor.
-    [[nodiscard]] size_t minBytesInRun() const;
+
     /// Whether a filter state of `state_bytes`, grown by `growth_bytes`, stays below this transform's share
-    /// of the spill floor: `minBytesInRun`, divided among the transforms that split the groups of the
-    /// operator. Spilling such a state frees almost nothing when other operators hold the query memory, but
+    /// of the spill floor (see `GroupLimitParams::spillFloor`).
+    /// Spilling such a state frees almost nothing when other operators hold the query memory, but
     /// holds back the results until the input ends, which also defeats an early `LIMIT`.
     [[nodiscard]] bool isBelowSpillFloor(size_t state_bytes, size_t growth_bytes) const;
     /// Whether spilled rows carry arrival numbers, which restore the input order when they do not carry its

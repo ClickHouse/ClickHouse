@@ -106,6 +106,8 @@ namespace ErrorCodes
 {
     extern const int UNKNOWN_AGGREGATED_DATA_VARIANT;
     extern const int TOO_MANY_ROWS;
+    extern const int TOO_MANY_BYTES;
+    extern const int SET_SIZE_LIMIT_EXCEEDED;
     extern const int EMPTY_DATA_PASSED;
     extern const int CANNOT_MERGE_DIFFERENT_AGGREGATED_DATA_VARIANTS;
     extern const int LOGICAL_ERROR;
@@ -3433,10 +3435,18 @@ bool Aggregator::executeOnBlock(Columns columns,
         result.convertToTwoLevel();
 
     /// Checking the constraints.
-    if (!checkLimits(result_size, no_more_keys))
+    if (!checkLimits(result, no_more_keys))
         return false;
 
-    bool reached_spill_floor = reachedSpillFloor(params.min_bytes_before_external_group_by, result);
+    const bool reached_spill_floor = reachedSpillFloor(params.min_bytes_before_external_group_by, result);
+
+    /// Like a scheduler request, a `DISTINCT` spill can convert a single-level table independently of
+    /// the `GROUP BY` thresholds.
+    if (params.for_distinct && over_external_threshold && reached_spill_floor)
+    {
+        spill(result, no_more_keys);
+        return true;
+    }
 
     /** Flush data to disk if too much RAM is consumed.
       * Data can only be flushed to disk if a two-level aggregation structure is used.
@@ -3497,6 +3507,10 @@ void Aggregator::writeToTemporaryFile(AggregatedDataVariants & data_variants, si
     if (!tmp_data)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot write to temporary file because temporary file is not initialized");
 
+    /// A scheduler request or a final flush can convert the table after its last size check.
+    if (params.max_bytes_to_group_by)
+        updateAndCheckMemoryUsage(data_variants);
+
     Stopwatch watch;
     size_t rows = data_variants.size();
 
@@ -3530,6 +3544,9 @@ void Aggregator::writeToTemporaryFile(AggregatedDataVariants & data_variants, si
         createAggregateStates(place);
         data_variants.without_key = place;
     }
+
+    if (params.max_bytes_to_group_by)
+        updateAndCheckMemoryUsage(data_variants);
 
     auto stat = out_stream.finishWriting();
 
@@ -3834,18 +3851,23 @@ Aggregator::AggregatedChunks Aggregator::convertOneBucketToChunks(
 
     const bool allow_having_prefilter = final && params.having_prefilter_op != Params::HavingPrefilterOp::Disabled;
 
+    auto & table = method.data.impls[bucket];
+    const bool check_bytes = params.max_bytes_to_group_by;
+    const auto bytes_before = check_bytes ? table.getBufferSizeInBytes() : 0;
     auto result = convertToBlockImpl(
         method,
-        method.data.impls[bucket],
+        table,
         arena,
         *pools_for_output,
         final,
-        method.data.impls[bucket].size(),
+        table.size(),
         /*return_single_block=*/max_rows_per_chunk == 0,
         max_rows_per_chunk,
         allow_having_prefilter,
         allow_having_prefilter ? untruncated_keys : nullptr,
         keep_table_buffer);
+    if (check_bytes)
+        updateAndCheckMemoryUsage(static_cast<Int64>(table.getBufferSizeInBytes()) - static_cast<Int64>(bytes_before));
     for (auto & chunk : result)
         chunks.push_back(AggregatedChunk{std::move(chunk), bucket});
     return chunks;
@@ -4510,6 +4532,7 @@ void Aggregator::writeToTemporaryFileImpl(
 {
     size_t max_temporary_block_size_rows = 0;
     size_t max_temporary_block_size_bytes = 0;
+    const size_t buffer_bytes_before = params.max_bytes_to_group_by ? method.data.getBufferSizeInBytes() : 0;
 
     auto update_max_sizes = [&](const Block & block)
     {
@@ -4573,6 +4596,17 @@ void Aggregator::writeToTemporaryFileImpl(
         data_variants.kept_keys_seed = std::make_shared<const Block>(std::move(seed));
     }
 
+    /// Bucket conversion updates the shared byte count directly. Keep the checkpoint in sync
+    /// so resetting the variants after writing does not release the same buffers twice.
+    if (params.max_bytes_to_group_by)
+    {
+        const size_t buffer_bytes_after = method.data.getBufferSizeInBytes();
+        chassert(buffer_bytes_after <= buffer_bytes_before);
+        const size_t released_buffer_bytes = buffer_bytes_before - buffer_bytes_after;
+        chassert(released_buffer_bytes <= data_variants.accounted_bytes);
+        data_variants.accounted_bytes -= released_buffer_bytes;
+    }
+
     /// Pass ownership of the aggregate functions states:
     /// `data_variants` will not destroy them in the destructor, they are now owned by ColumnAggregateFunction objects.
     data_variants.aggregator = nullptr;
@@ -4580,6 +4614,53 @@ void Aggregator::writeToTemporaryFileImpl(
     LOG_DEBUG(log, "Max size of temporary block: {} rows, {}.", max_temporary_block_size_rows, ReadableSize(max_temporary_block_size_bytes));
 }
 
+
+void Aggregator::updateAndCheckMemoryUsage(AggregatedDataVariants & variants, size_t extra_bytes) const
+{
+    const size_t bytes = variants.allocatedBytes() + extra_bytes;
+    const Int64 delta = static_cast<Int64>(bytes) - static_cast<Int64>(variants.accounted_bytes);
+    variants.accounted_bytes = bytes;
+    updateAndCheckMemoryUsage(delta);
+}
+
+namespace
+{
+struct LimitErrors
+{
+    const char * description;
+    int rows;
+    int bytes;
+};
+
+LimitErrors getLimitErrors(const Aggregator::Params & params)
+{
+    if (params.for_distinct)
+        return {"DISTINCT", ErrorCodes::SET_SIZE_LIMIT_EXCEEDED, ErrorCodes::SET_SIZE_LIMIT_EXCEEDED};
+    return {"GROUP BY", ErrorCodes::TOO_MANY_ROWS, ErrorCodes::TOO_MANY_BYTES};
+}
+}
+
+void Aggregator::updateAndCheckMemoryUsage(Int64 delta) const
+{
+    if (!delta)
+        return;
+
+    const auto bytes = aggregation_state_bytes.fetch_add(delta, std::memory_order_relaxed) + delta;
+    chassert(bytes >= 0);
+    if (delta > 0)
+    {
+        const auto errors = getLimitErrors(params);
+        SizeLimits(0, params.max_bytes_to_group_by, OverflowMode::THROW).check(
+            0, static_cast<UInt64>(bytes), errors.description, errors.bytes);
+    }
+}
+
+bool Aggregator::checkLimits(AggregatedDataVariants & variants, bool & no_more_keys) const
+{
+    if (params.max_bytes_to_group_by)
+        updateAndCheckMemoryUsage(variants);
+    return checkLimits(variants.sizeWithoutOverflowRow(), no_more_keys);
+}
 
 bool Aggregator::spillAllowedUnderKeptKeysCutoff(bool no_more_keys, const AggregatedDataVariants & result) const
 {
@@ -4644,9 +4725,12 @@ bool Aggregator::checkLimits(size_t result_size, bool & no_more_keys) const
         switch (params.group_by_overflow_mode)
         {
             case OverflowMode::THROW:
+            {
                 ProfileEvents::increment(ProfileEvents::OverflowThrow);
-                throw Exception(ErrorCodes::TOO_MANY_ROWS, "Limit for rows to GROUP BY exceeded: has {} rows, maximum: {}",
-                    result_size, params.max_rows_to_group_by);
+                const auto errors = getLimitErrors(params);
+                throw Exception(errors.rows, "Limit for rows to {} exceeded: has {} rows, maximum: {}",
+                    errors.description, result_size, params.max_rows_to_group_by);
+            }
 
             case OverflowMode::BREAK:
                 ProfileEvents::increment(ProfileEvents::OverflowBreak);
@@ -4679,7 +4763,9 @@ void Aggregator::checkEstimatedGroupLimit(const AdaptiveDistinctKeyCounter & cou
         return;
 
     ProfileEvents::increment(ProfileEvents::OverflowThrow);
-    throw Exception(ErrorCodes::TOO_MANY_ROWS, "Limit for rows to GROUP BY exceeded: has about {} rows, maximum: {}", keys, limit);
+    const auto errors = getLimitErrors(params);
+    throw Exception(errors.rows, "Limit for rows to {} exceeded: has about {} rows, maximum: {}",
+        errors.description, keys, limit);
 }
 
 void Aggregator::checkMergedGroupLimit(std::atomic<size_t> & merged_groups, size_t bucket_groups) const
@@ -4788,6 +4874,19 @@ Aggregator::AggregatedChunk Aggregator::mergeSingleLevelPartitionsAndConvertToCh
 
     if (is_cancelled.load(std::memory_order_seq_cst))
         return {};
+
+    size_t partition_bytes = 0;
+    SCOPE_EXIT({
+        if (partition_bytes)
+            aggregation_state_bytes.fetch_sub(static_cast<Int64>(partition_bytes), std::memory_order_relaxed);
+    });
+    if (params.max_bytes_to_group_by)
+    {
+        partition_bytes = dst.allocatedBytes();
+        for (const auto & pool : first->aggregates_pools)
+            partition_bytes -= pool->allocatedBytes();
+        updateAndCheckMemoryUsage(static_cast<Int64>(partition_bytes));
+    }
 
     auto agg_chunk = prepareChunkAndFillSingleLevel<true /* return_single_block */>(dst, final);
 
@@ -6655,6 +6754,8 @@ void NO_INLINE Aggregator::mergeSingleLevelDataImpl(
 {
     AggregatedDataVariantsPtr & res = non_empty_data[0];
     bool no_more_keys = false;
+    auto & table_dst = getDataVariant<Method>(*res).data;
+    const bool check_bytes = params.max_bytes_to_group_by;
 
     /// The merge inserts into the first table, which may move its cells, so its cell index goes.
     res->dropCellIndex();
@@ -6663,7 +6764,7 @@ void NO_INLINE Aggregator::mergeSingleLevelDataImpl(
     /// already stored in the source cell (`mergeToViaEmplace`), so it never rebuilds a key and
     /// `has_cheap_key_holder` does not apply here.
     const bool prefetch = params.enable_prefetch
-        && (getDataVariant<Method>(*res).data.getBufferSizeInBytes()
+        && (table_dst.getBufferSizeInBytes()
             > minBytesForPrefetch<typename Method::Data, Method::State::has_mapped>(min_bytes_for_prefetch));
 
     DeferredMerges deferred;
@@ -6680,6 +6781,10 @@ void NO_INLINE Aggregator::mergeSingleLevelDataImpl(
                 break;
 
             AggregatedDataVariants & current = *non_empty_data[result_num];
+            auto & table_src = getDataVariant<Method>(current).data;
+            const auto bytes_before = check_bytes
+                ? table_dst.getBufferSizeInBytes() + table_src.getBufferSizeInBytes() + res->aggregates_pool->allocatedBytes()
+                : 0;
 
             if (!no_more_keys)
             {
@@ -6687,33 +6792,29 @@ void NO_INLINE Aggregator::mergeSingleLevelDataImpl(
                 if (compiled_aggregate_functions_holder)
                 {
                     mergeDataImpl<Method>(
-                        getDataVariant<Method>(*res).data, getDataVariant<Method>(current).data, res->aggregates_pool, true, prefetch,
-                        is_cancelled, nullptr, deferred_ptr);
+                        table_dst, table_src, res->aggregates_pool, true, prefetch, is_cancelled, nullptr, deferred_ptr);
                 }
                 else
 #endif
                 {
                     mergeDataImpl<Method>(
-                        getDataVariant<Method>(*res).data, getDataVariant<Method>(current).data, res->aggregates_pool, false, prefetch,
-                        is_cancelled, nullptr, deferred_ptr);
+                        table_dst, table_src, res->aggregates_pool, false, prefetch, is_cancelled, nullptr, deferred_ptr);
                 }
             }
             else if (res->without_key)
             {
-                mergeDataNoMoreKeysImpl<Method>(
-                    getDataVariant<Method>(*res).data,
-                    res->without_key,
-                    getDataVariant<Method>(current).data,
-                    res->aggregates_pool,
-                    deferred_ptr);
+                mergeDataNoMoreKeysImpl<Method>(table_dst, res->without_key, table_src, res->aggregates_pool, deferred_ptr);
             }
             else
             {
-                mergeDataOnlyExistingKeysImpl<Method>(
-                    getDataVariant<Method>(*res).data,
-                    getDataVariant<Method>(current).data,
-                    res->aggregates_pool,
-                    deferred_ptr);
+                mergeDataOnlyExistingKeysImpl<Method>(table_dst, table_src, res->aggregates_pool, deferred_ptr);
+            }
+
+            if (check_bytes)
+            {
+                const auto bytes_after
+                    = table_dst.getBufferSizeInBytes() + table_src.getBufferSizeInBytes() + res->aggregates_pool->allocatedBytes();
+                updateAndCheckMemoryUsage(static_cast<Int64>(bytes_after) - static_cast<Int64>(bytes_before));
             }
 
             /// `current` will not destroy the states of aggregate functions in the destructor
@@ -6728,6 +6829,10 @@ void NO_INLINE Aggregator::mergeSingleLevelDataImpl(
 
     if (deferred_ptr)
         mergeDeferredLargeStates(deferred, res->aggregates_pool, is_cancelled, /*destroy_sources=*/ true);
+
+    /// The last source can take the merged cardinality over the row limit.
+    if (params.group_by_overflow_mode == OverflowMode::THROW)
+        checkLimits(res->sizeWithoutOverflowRow(), no_more_keys);
 }
 
 /// Not for the variants of `mergeBlocks`: their tables are never merged with each other.
@@ -6768,6 +6873,7 @@ void NO_INLINE Aggregator::mergeBucketImpl(
 {
     /// We merge all aggregation results to the first.
     AggregatedDataVariantsPtr & res = data[0];
+    const bool check_bytes = params.max_bytes_to_group_by;
 
     /// Enabled for all key types: unlike `executeImplBatch`, the merge path prefetches by the hash
     /// already stored in the source cell (`mergeToViaEmplace`), so it never rebuilds a key and
@@ -6796,9 +6902,15 @@ void NO_INLINE Aggregator::mergeBucketImpl(
         const auto seen_result_keys = static_cast<double>(res->merged_buckets_result_keys.load(std::memory_order_acquire));
         const UInt64 seen_input_keys = res->merged_buckets_input_keys.load(std::memory_order_relaxed);
         if (seen_input_keys)
+        {
+            const auto bytes_before_reserve = check_bytes ? dst.getBufferSizeInBytes() : 0;
             dst.reserve(std::min(
                 input_keys,
                 static_cast<size_t>(seen_result_keys / static_cast<double>(seen_input_keys) * static_cast<double>(input_keys))));
+            /// The conversion of the bucket releases the reserved buffer, so it is charged as well.
+            if (check_bytes)
+                updateAndCheckMemoryUsage(static_cast<Int64>(dst.getBufferSizeInBytes()) - static_cast<Int64>(bytes_before_reserve));
+        }
     }
 
     DeferredMerges deferred;
@@ -6814,25 +6926,23 @@ void NO_INLINE Aggregator::mergeBucketImpl(
                 break;
 
             AggregatedDataVariants & current = *data[result_num];
+            auto & src = getDataVariant<Method>(current).data.impls[bucket];
+            const auto bytes_before = check_bytes ? dst.getBufferSizeInBytes() + src.getBufferSizeInBytes() + arena->allocatedBytes() : 0;
 #if USE_EMBEDDED_COMPILER
             if (compiled_aggregate_functions_holder)
             {
-                mergeDataImpl<Method>(
-                    getDataVariant<Method>(*res).data.impls[bucket], getDataVariant<Method>(current).data.impls[bucket], arena, true, prefetch,
-                    is_cancelled, nullptr, deferred_ptr);
+                mergeDataImpl<Method>(dst, src, arena, true, prefetch, is_cancelled, nullptr, deferred_ptr);
             }
             else
 #endif
             {
-                mergeDataImpl<Method>(
-                    getDataVariant<Method>(*res).data.impls[bucket],
-                    getDataVariant<Method>(current).data.impls[bucket],
-                    arena,
-                    false,
-                    prefetch,
-                    is_cancelled,
-                    nullptr,
-                    deferred_ptr);
+                mergeDataImpl<Method>(dst, src, arena, false, prefetch, is_cancelled, nullptr, deferred_ptr);
+            }
+
+            if (check_bytes)
+            {
+                const auto bytes_after = dst.getBufferSizeInBytes() + src.getBufferSizeInBytes() + arena->allocatedBytes();
+                updateAndCheckMemoryUsage(static_cast<Int64>(bytes_after) - static_cast<Int64>(bytes_before));
             }
         }
     }
@@ -6958,6 +7068,12 @@ ManyAggregatedDataVariants Aggregator::prepareVariantsToMerge(
             for (auto * variant : variants_to_convert)
                 variant->convertToTwoLevel();
         }
+    }
+
+    if (params.max_bytes_to_group_by)
+    {
+        for (const auto & variant : non_empty_data)
+            updateAndCheckMemoryUsage(*variant);
     }
 
     /// The adaptive merge drains the staged records and folds the cells of every table, the largest one's included,
@@ -7394,9 +7510,9 @@ bool Aggregator::mergeOnBlock(Columns columns, size_t rows, bool is_overflows, A
     if (result.isConvertibleToTwoLevel() && worth_convert_to_two_level)
         result.convertToTwoLevel();
 
-    /// Checking the constraints; a rebuild or re-seed of the kept keys is not a new overflow.
+    /// A rebuild or re-seed of the kept keys is not a new overflow.
     bool rebuild_no_more_keys = true;
-    if (!checkLimits(result_size, result.kept_keys_rebuild_in_progress ? rebuild_no_more_keys : no_more_keys))
+    if (!checkLimits(result, result.kept_keys_rebuild_in_progress ? rebuild_no_more_keys : no_more_keys))
         return false;
 
     /** Flush data to disk if too much RAM is consumed.
@@ -7644,6 +7760,12 @@ Aggregator::AggregatedChunk Aggregator::mergeBlocks(
     /// To avoid this we use a separate arena to allocate memory for aggregation keys. Its memory will be freed at this function return.
     auto arena_for_keys = std::make_shared<Arena>();
 
+    /// Every merge thread holds one bucket. Charge its hash table and both arenas until the bucket is released.
+    SCOPE_EXIT({
+        if (result.accounted_bytes)
+            aggregation_state_bytes.fetch_sub(static_cast<Int64>(result.accounted_bytes), std::memory_order_relaxed);
+    });
+
     /// Large states of all chunks are merged together after the last chunk: a destination gets one source
     /// from each chunk (e.g. one per stream in aggregation in order), and merging them one chunk at a time
     /// would run a separate parallel merge for every source.
@@ -7679,7 +7801,14 @@ Aggregator::AggregatedChunk Aggregator::mergeBlocks(
         /// The deferred source states live in the chunk's aggregate columns.
         if (numDeferredMerges(deferred) != num_deferred_before)
             columns_with_deferred_sources.push_back(std::move(chunk_columns));
+
+        if (params.max_bytes_to_group_by)
+            updateAndCheckMemoryUsage(result, arena_for_keys->allocatedBytes());
     }
+
+    /// A key may occur in several parts, but belongs to just one merged bucket.
+    if (params.for_distinct)
+        checkMergedGroupLimit(external_merged_groups, result.sizeWithoutOverflowRow());
 
     if (deferred_ptr)
         mergeDeferredLargeStates(deferred, result.aggregates_pool, is_cancelled, /*destroy_sources=*/ false);

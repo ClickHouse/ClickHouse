@@ -20,6 +20,7 @@ from pathlib import Path
 
 root = Path(os.environ['LOCAL_DIR'])
 command = shlex.split(os.environ['CLICKHOUSE_LOCAL']) + [
+    '--query_plan_convert_distinct_to_aggregation=0',
     '--path', str(root / 'data'), '--logger.console', '--logger.level=trace', '--print-profile-events',
 ]
 

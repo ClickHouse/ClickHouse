@@ -202,17 +202,21 @@ ExternalGroupLimitTransform<Traits>::ExternalGroupLimitTransform(
 template <typename Traits>
 ExternalGroupLimitTransform<Traits>::~ExternalGroupLimitTransform() = default;
 
-template <typename Traits>
-size_t ExternalGroupLimitTransform<Traits>::minBytesInRun() const
+static size_t minBytesInRun(size_t external_threshold)
 {
-    return max_bytes_before_external ? std::min(max_bytes_before_external, DEFAULT_BYTES_IN_RUN) : DEFAULT_BYTES_IN_RUN;
+    return external_threshold ? std::min(external_threshold, DEFAULT_BYTES_IN_RUN) : DEFAULT_BYTES_IN_RUN;
+}
+
+size_t GroupLimitParams::spillFloor(size_t external_threshold, size_t num_streams)
+{
+    return minBytesInRun(external_threshold) / num_streams;
 }
 
 template <typename Traits>
 bool ExternalGroupLimitTransform<Traits>::isBelowSpillFloor(size_t state_bytes, size_t growth_bytes) const
 {
     fiu_do_on(FailPoints::external_group_limit_skip_spill_floor, { return false; });
-    const size_t floor = minBytesInRun() / params.num_streams;
+    const size_t floor = GroupLimitParams::spillFloor(max_bytes_before_external, params.num_streams);
     return growth_bytes < floor && state_bytes < floor - growth_bytes;
 }
 
@@ -984,7 +988,7 @@ void ExternalGroupLimitTransform<Traits>::collectInput(CollectingInput & collect
     /// An empty hash table produces no seen files, so the first input chunk starts a run.
     /// Later runs keep a size floor when other operators consume the budget. The workspace check
     /// includes sorting copies and the workspace needed to write the accumulated run.
-    if (first_run || (collecting.sorted_bytes >= minBytesInRun() && spill_budget_exceeded))
+    if (first_run || (collecting.sorted_bytes >= minBytesInRun(max_bytes_before_external) && spill_budget_exceeded))
     {
         chassert(pending.chunks.empty());
         auto run = prepareRun(spill_layout->getInputRunHeader(), std::move(collecting.sorted_chunks), collecting.sorted_bytes,
@@ -1328,9 +1332,9 @@ Pipe ExternalGroupLimitTransform<Traits>::createMergePipe(Chunks tail)
             preferred_block_bytes,
             remaining_limit_hint,
             /*increase_sort_description_compile_attempts=*/ false,
-            minBytesInRun(),
+            minBytesInRun(max_bytes_before_external),
             /*remerge_lowered_memory_bytes_ratio_=*/ 2.,
-            max_bytes_before_external ? minBytesInRun() : 0,
+            max_bytes_before_external ? minBytesInRun(max_bytes_before_external) : 0,
             max_bytes_before_external,
             tmp_data,
             min_free_disk_space,

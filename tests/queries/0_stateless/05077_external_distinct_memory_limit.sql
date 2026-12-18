@@ -3,6 +3,7 @@
 -- and concurrent flaky-check runs change that boundary, so this test excludes those configurations.
 -- 128-row spill blocks (`prefer_external_sort_block_bytes = 1`) make the 16M-row spill take minutes under MSan.
 -- Random settings limits: prefer_external_sort_block_bytes=(16744704, None)
+SET query_plan_convert_distinct_to_aggregation = 0;
 SET max_bytes_ratio_before_external_distinct = 0;
 -- The randomized `prefer_external_sort_block_bytes = 1` writes spill blocks of 128 rows, and reading back
 -- the tens of thousands of blocks for this input exceeds the test timeout in sanitizer builds.

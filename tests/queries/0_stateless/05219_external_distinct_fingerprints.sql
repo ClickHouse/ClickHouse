@@ -1,3 +1,4 @@
+SET query_plan_convert_distinct_to_aggregation = 0;
 SET max_threads = 1, max_block_size = 2048, max_untracked_memory = 0;
 SET optimize_distinct_in_order = 0, allow_preliminary_distinct_abandoning = 0;
 
