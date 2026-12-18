@@ -162,10 +162,24 @@ protected:
             memcpy(c_start - left_zero_size - left_guard_size, &PODArrayDetails::left_guard, sizeof(PODArrayDetails::left_guard));
     }
 
+    /// The right guard follows the padding of a full array. The capacity is a whole number of elements,
+    /// so a few bytes of the storage may be left after the guard.
+    [[nodiscard]] char * rightGuardPosition() const
+    {
+        return c_start + (c_end_of_storage - c_start) / ELEMENT_SIZE * ELEMENT_SIZE + pad_right;
+    }
+
     void writeRightGuard() const
     {
         if constexpr (right_guard_size > 0)
-            memcpy(c_end_of_storage + pad_right, &PODArrayDetails::right_guard, sizeof(PODArrayDetails::right_guard));
+            memcpy(rightGuardPosition(), &PODArrayDetails::right_guard, sizeof(PODArrayDetails::right_guard));
+    }
+
+    /// Before the storage grows: the guard would stay among the new elements, which a zeroing allocator promises to be zero.
+    void clearRightGuard() const
+    {
+        if constexpr (right_guard_size > 0)
+            memset(rightGuardPosition(), 0, sizeof(PODArrayDetails::right_guard));
     }
 
     /// For storage that is accessible as a whole.
@@ -190,7 +204,7 @@ protected:
         if constexpr (right_guard_size > 0)
         {
             UInt64 guard = 0;
-            memcpy(&guard, c_end_of_storage + pad_right, sizeof(guard));
+            memcpy(&guard, rightGuardPosition(), sizeof(guard));
             if (unlikely(guard != PODArrayDetails::right_guard))
                 PODArrayDetails::guardFailed(false, allocated_bytes(), ELEMENT_SIZE);
         }
@@ -233,6 +247,7 @@ protected:
         unprotect();
         unpoisonStorage();
         checkGuards();
+        clearRightGuard();
 
         ptrdiff_t end_diff = c_end - c_start;
 
@@ -245,6 +260,7 @@ protected:
         catch (...)
         {
             /// The array keeps its storage.
+            writeRightGuard();
             poisonStorage();
             throw;
         }
@@ -769,6 +785,7 @@ public:
             char * stack_c_start = arr1.c_start;
             /// The stack memory of arr1 is given to arr2 below, or not used anymore.
             arr1.unpoisonStorage();
+            arr1.checkGuards();
 
             /// arr1 takes ownership of the heap memory of arr2.
             arr1.c_start = arr2.c_start;
@@ -793,6 +810,7 @@ public:
 
                 /// The stack memory of src is not used anymore.
                 src.unpoisonStorage();
+                src.checkGuards();
                 src.c_start = Base::null;
                 src.c_end = Base::null;
                 src.c_end_of_storage = Base::null;
@@ -822,9 +840,11 @@ public:
 
         if (this->isAllocatedFromStack() && rhs.isAllocatedFromStack())
         {
-            /// The elements are copied past the size of the smaller array.
-            this->unpoisonUnusedCapacity();
-            rhs.unpoisonUnusedCapacity();
+            /// The elements are copied past the size of the smaller array, and the right guards are written anew.
+            this->unpoisonStorage();
+            rhs.unpoisonStorage();
+            this->checkGuards();
+            rhs.checkGuards();
 
             size_t min_size = std::min(this->size(), rhs.size());
             size_t max_size = std::max(this->size(), rhs.size());
@@ -863,8 +883,8 @@ public:
             this->writeRightGuard();
             rhs.writeRightGuard();
 
-            this->poisonUnusedCapacity();
-            rhs.poisonUnusedCapacity();
+            this->poisonStorage();
+            rhs.poisonStorage();
         }
         else if (this->isAllocatedFromStack() && !rhs.isAllocatedFromStack())
         {

@@ -842,6 +842,88 @@ TEST(CommonDeathTest, PODArrayRightGuard)
             data[arr.size() + PaddedPODArray<UInt8>::pad_right] = 1;
         },
         message);
+
+    /// The capacity is a whole number of elements, and the guard follows the padding of the last one,
+    /// also when the elements do not fill the storage.
+    EXPECT_DEATH(
+        {
+            using Array = PaddedPODArray<ItemWithSize<24>>;
+            Array arr;
+            arr.reserve(1);
+            arr.resize(arr.capacity());
+            volatile char * data = reinterpret_cast<char *>(arr.data());
+            data[arr.size() * sizeof(ItemWithSize<24>) + Array::pad_right] = 1;
+        },
+        message);
+}
+
+TEST(CommonDeathTest, PODArrayGuardsOfInlineArray)
+{
+    ::testing::FLAGS_gtest_death_test_style = "threadsafe";
+
+    using Array = PODArray<UInt64, 256, AllocatorWithStackMemory<Allocator<false>, 256, alignof(UInt64)>, PADDING_FOR_SIMD - 1, PADDING_FOR_SIMD>;
+
+#if defined(ADDRESS_SANITIZER)
+    const char * left_message = "use-after-poison";
+    const char * right_message = "container-overflow";
+#else
+    const char * left_message = "the guard before the beginning of a PODArray is damaged";
+    const char * right_message = "the guard after the end of a PODArray is damaged";
+#endif
+
+    /// The inline storage is left behind when the array is moved or swapped, so its guards are checked then.
+    EXPECT_DEATH(
+        {
+            Array arr;
+            arr.push_back(1);
+            volatile UInt64 * data = arr.data();
+            data[-2] = 1;
+            Array moved(std::move(arr));
+            _exit(0);
+        },
+        left_message);
+
+    EXPECT_DEATH(
+        {
+            Array arr;
+            arr.push_back(1);
+            Array on_heap;
+            on_heap.resize(1000);
+            volatile UInt64 * data = arr.data();
+            data[-2] = 1;
+            arr.swap(on_heap);
+            _exit(0);
+        },
+        left_message);
+
+    /// The right guards of two inline arrays are written anew by a swap.
+    EXPECT_DEATH(
+        {
+            Array lhs;
+            lhs.push_back(1);
+            Array rhs;
+            rhs.push_back(2);
+            volatile char * data = reinterpret_cast<char *>(lhs.data());
+            data[lhs.capacity() * sizeof(UInt64) + Array::pad_right] = 1;
+            lhs.swap(rhs);
+            _exit(0);
+        },
+        right_message);
+}
+
+TEST(Common, PODArrayGuardsWithZeroingAllocator)
+{
+    /// The elements that a zeroing allocator adds are zero: the guard of the smaller storage does not stay among them.
+    PaddedPODArray<UInt64, 4096, Allocator<true>> arr;
+    arr.resize(1);
+    arr[0] = 1;
+
+    for (size_t size : {64, 1000, 100000})
+    {
+        arr.resize(size);
+        for (size_t i = 1; i < size; ++i)
+            ASSERT_EQ(arr[i], 0) << "element " << i << " of " << size;
+    }
 }
 
 TEST(Common, PODArrayWithStackMemoryShrinkFromHeap)
