@@ -10,53 +10,6 @@
 namespace DB::JoinProbe
 {
 
-/// Use `BucketCells` to avoid reading the grower and checking the Robin Hood mode for every key.
-template <typename Map>
-struct LinearBucketFinder
-{
-    using Cell = typename Map::cell_type;
-
-    const Map & map;
-    const typename Map::BucketCells * buckets = map.bucket_cells.data();
-    const size_t * prefixes = map.bucket_cells_prefix.data();
-
-    /// Reuse the prefix to avoid summing all bucket sizes for each batch.
-    [[nodiscard]] size_t getBufferSizeInBytes() const
-    {
-        const auto & last = buckets[Map::MAX_BUCKET];
-        return (prefixes[Map::MAX_BUCKET] + last.mask + 1) * sizeof(Cell);
-    }
-
-    template <typename KeyHolder>
-    ALWAYS_INLINE void prefetch(KeyHolder && key_holder) const
-    {
-        const size_t hash = map.hash(keyHolderGetKey(key_holder));
-        const auto & bucket = buckets[Map::getBucketFromHash(hash)];
-        __builtin_prefetch(bucket.cells + (hash & bucket.mask));
-        keyHolderDiscardKey(key_holder);
-    }
-
-    /// Reuse the bucket to avoid rehashing a hit for its offset. The zero key lives outside the bucket buffer.
-    [[nodiscard]] ALWAYS_INLINE std::pair<const Cell *, size_t> findWithOffset(const typename Map::key_type & key) const
-    {
-        constexpr HashTableNoState state{};
-        const size_t hash = map.hash(key);
-        if (Cell::isZero(key, state)) [[unlikely]]
-            return {map.find(key, hash), 0};
-
-        const size_t index = Map::getBucketFromHash(hash);
-        const auto & bucket = buckets[index];
-        const Cell * cell = bucket.cells + (hash & bucket.mask);
-        while (!cell->isZero(state))
-        {
-            if (cell->keyEquals(key, hash, state))
-                return {cell, prefixes[index] + static_cast<size_t>(cell - bucket.cells) + 1};
-            cell = bucket.cells + ((cell - bucket.cells + 1) & bucket.mask);
-        }
-        return {nullptr, 0};
-    }
-};
-
 /// Looks the keys up in row order, with the adaptive software prefetch of the probe.
 struct PrefetchingLookup
 {
@@ -67,26 +20,13 @@ struct PrefetchingLookup
     template <HashJoin::Type TYPE, typename Maps, bool fast_path, bool row_list, typename OnRow>
     ALWAYS_INLINE static size_t run(const FindKeysArgs & args, OnRow && on_row)
     {
-        using Map = JoinMapOf<TYPE, Maps>;
-        const Map & map = args.table.mapOf<TYPE, Maps>();
-        if constexpr (Map::NUM_BUCKETS > 1 && !is_partitioned_fixed_table<Map>)
-        {
-            if (!args.table.hasRobinHoodBuckets())
-                return runWith<TYPE, Maps, fast_path, row_list>(args, LinearBucketFinder<Map>{map}, on_row);
-        }
-        return runWith<TYPE, Maps, fast_path, row_list>(args, map, on_row);
-    }
-
-private:
-    template <HashJoin::Type TYPE, typename Maps, bool fast_path, bool row_list, typename Finder, typename OnRow>
-    ALWAYS_INLINE static size_t runWith(const FindKeysArgs & args, const Finder & finder, OnRow & on_row)
-    {
-        using Map = JoinMapOf<TYPE, Maps>;
-        using KeyGetter = typename KeyGetterForType<TYPE, const Map>::Type;
+        using Map = const JoinMapOf<TYPE, Maps>;
+        using KeyGetter = typename KeyGetterForType<TYPE, Map>::Type;
         using FindResult = typename KeyGetter::FindResult;
         constexpr bool is_asof_join = std::is_same_v<Maps, HashJoin::MapsAsof>;
 
         chassert(row_list == (args.rows.rows != nullptr));
+        const Map & map = args.table.mapOf<TYPE, Maps>();
         decltype(auto) key_getter = keyGetterOf<KeyGetter, is_asof_join>(args);
 
         /// Locals, so that the stores in `on_row` do not make the loop reload them.
@@ -114,7 +54,7 @@ private:
 
         bool use_prefetch = false;
         if constexpr (can_prefetch)
-            use_prefetch = shouldUseJoinPrefetch(args.enable_prefetch, &finder);
+            use_prefetch = shouldUseJoinPrefetch(args.enable_prefetch, &map);
 
         /// `on_row` can stop the search, at the row limit, only if it returns `bool`.
         constexpr bool can_stop_early = std::is_same_v<decltype(on_row(size_t{}, size_t{}, std::declval<const FindResult &>())), bool>;
@@ -145,26 +85,9 @@ private:
                     const size_t row = row_of(k);
                     if (prepared && !fast_path && skip_data[row])
                         return;
-                    finder.prefetch(key_getter.getKeyHolder(row, pool));
+                    map.prefetch(key_getter.getKeyHolder(row, pool));
                 }
             });
-
-        const auto find_key = [&](size_t row) ALWAYS_INLINE -> FindResult
-        {
-            if constexpr (std::is_same_v<Finder, Map>)
-                return key_getter.findKey(finder, row, pool);
-            else
-            {
-                static_assert(!KeyGetter::has_range_check && !KeyGetter::has_pre_computed_hashes && FindResult::has_offset);
-                auto && key_holder = key_getter.getKeyHolder(row, pool);
-                const auto [cell, offset] = finder.findWithOffset(keyHolderGetKey(key_holder));
-                keyHolderDiscardKey(key_holder);
-                if constexpr (KeyGetter::has_mapped)
-                    return FindResult(cell ? &cell->getMapped() : nullptr, cell != nullptr, offset);
-                else
-                    return FindResult(cell != nullptr, offset);
-            }
-        };
 
         for (size_t i = 0; i < size; ++i)
         {
@@ -177,7 +100,7 @@ private:
             if constexpr (!fast_path)
                 skip_row = (prepared || skip_data) && skip_data[ind];
 
-            const FindResult result = skip_row ? FindResult() : find_key(ind);
+            const FindResult result = skip_row ? FindResult() : key_getter.findKey(map, ind, pool);
             if constexpr (can_stop_early)
             {
                 if (!on_row(i, ind, result))

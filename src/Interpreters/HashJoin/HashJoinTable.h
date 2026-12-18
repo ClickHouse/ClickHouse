@@ -369,7 +369,8 @@ public:
 
     /// Computes bucket cell ranges and prefix sums, direct-addressed min/max bounds, and AMAC support. Call after the last `insert`.
     void freezeForProbing();
-    /// Refresh the cell pointers, offsets and Robin Hood modes for known-key lookups after a round, while no insert runs.
+    /// Computes the bucket prefixes of a two-level map, which number its cells for a lookup of the probe, without the rest of
+    /// `freezeForProbing`. Call it after a round, while no insert runs.
     void computeBucketPrefixes();
 
     bool shouldUseAmacLookup(HashJoinAmacMode mode) const

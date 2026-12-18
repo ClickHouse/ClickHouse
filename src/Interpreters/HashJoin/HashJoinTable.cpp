@@ -185,10 +185,6 @@ HashJoinTable::HashJoinTable(
     joinDispatchInit(kind, strictness, maps, maps_kind);
     std::visit([&](auto & maps_) { maps_.create(key_type, robin_hood_mode, growth_budget); }, maps);
 
-    /// `HashJoin::findNewKeyRows` can look keys up before the first round closes, and `LinearBucketFinder` then reads the bucket arrays.
-    /// Allocating them here also lets the close of a refused round refresh them without allocating under memory pressure.
-    computeBucketPrefixes();
-
     arenas.reserve(layout.num_build_streams);
     for (size_t stream = 0; stream < layout.num_build_streams; ++stream)
         arenas.push_back(std::make_unique<Arena>());
@@ -303,36 +299,34 @@ void insertKey(MutableColumns & columns, const KeyLayout & layout, std::string_v
 
 void HashJoinTable::freezeForProbing()
 {
-    computeBucketPrefixes();
     amac_support = AmacSupport::Unsupported;
     auto finish_fill = [&]<typename Table>(const std::shared_ptr<Table> & table)
     {
         if (!table)
             return;
+        table->computeBucketPrefix();
         if constexpr (is_partitioned_fixed_table<Table>)
             table->restoreMinMaxOptimization();
         else
+        {
+            static_assert(Table::NUM_BUCKETS <= NUM_HASH_TABLE_BUCKETS);
+            for (size_t i = 0; i < Table::NUM_BUCKETS; ++i)
+                bucket_is_robin_hood[i] = table->isRobinHood(i);
+            has_robin_hood_buckets = std::ranges::contains(bucket_is_robin_hood, true);
             /// AMAC does its own prefetching, so `auto` uses the ordinary prefetch threshold.
             amac_support
                 = table->getBufferSizeInBytes() > getMinBytesForPrefetchInJoin() ? AmacSupport::LargeTable : AmacSupport::SmallTable;
+        }
     };
     std::visit([&](auto & maps_) { maps_.visit(key_type, finish_fill); }, maps);
 }
 
 void HashJoinTable::computeBucketPrefixes()
 {
-    auto compute = [&]<typename Table>(const std::shared_ptr<Table> & table)
+    auto compute = []<typename Table>(const std::shared_ptr<Table> & table)
     {
-        if (!table)
-            return;
-        table->computeBucketPrefix();
-        if constexpr (!is_partitioned_fixed_table<Table>)
-        {
-            static_assert(Table::NUM_BUCKETS <= NUM_HASH_TABLE_BUCKETS);
-            for (size_t i = 0; i < Table::NUM_BUCKETS; ++i)
-                bucket_is_robin_hood[i] = table->isRobinHood(i);
-            has_robin_hood_buckets = std::ranges::contains(bucket_is_robin_hood, true);
-        }
+        if (table)
+            table->computeBucketPrefix();
     };
     std::visit([&](auto & maps_) { maps_.visit(key_type, compute); }, maps);
 }
