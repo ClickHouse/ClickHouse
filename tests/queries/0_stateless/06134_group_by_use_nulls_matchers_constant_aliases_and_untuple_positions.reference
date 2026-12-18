@@ -1,0 +1,25 @@
+-- A constant argument of a called lambda that is not a literal
+0
+0
+0
+0
+-- A condition that refers to a constant alias
+0
+0
+0
+0
+-- An alias defined inside the transformer lambda
+-- The prefix of a named APPLY with a projection item that expands into several columns
+0
+1
+2
+\N
+-- A lambda named as an aggregate function or grouping
+0
+0
+0
+1
+0
+0
+0
+1

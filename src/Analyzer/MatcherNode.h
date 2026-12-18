@@ -125,7 +125,7 @@ public:
     }
 
     /// Returns true if matcher match column name, false otherwise
-    bool isMatchingColumn(const std::string & column_name);
+    [[nodiscard]] bool isMatchingColumn(const std::string & column_name) const;
 
     /// Returns true if `EXCEPT` removes the column or `REPLACE` substitutes it (an `APPLY` before them uses the column)
     [[nodiscard]] bool isColumnDiscardedByTransformers(const std::string & column_name) const;
