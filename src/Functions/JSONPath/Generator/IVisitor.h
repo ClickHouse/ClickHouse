@@ -4,36 +4,19 @@
 
 namespace DB
 {
+
+/// Common state of the visitors. Each visitor also has:
+///  - VisitorStatus visit(Element & element): applies the visitor to the document and mutates its state;
+///  - VisitorStatus apply(Element & element) const: applies the visitor to the document without mutating its state;
+///  - void reinitialize(): restores the initial state of the visitor for later use;
+///  - void updateState().
 template <typename JSONParser>
 class IVisitor
 {
 public:
-    [[nodiscard]] virtual const char * getName() const = 0;
-
-    /**
-     * Applies this visitor to document and mutates its state
-     * @param element simdjson element
-     */
-    virtual VisitorStatus visit(typename JSONParser::Element & element) = 0;
-
-    /**
-     * Applies this visitor to document, but does not mutate state
-     * @param element simdjson element
-     */
-    virtual VisitorStatus apply(typename JSONParser::Element & element) const = 0;
-
-    /**
-     * Restores visitor's initial state for later use
-     */
-    virtual void reinitialize() = 0;
-
-    virtual void updateState() = 0;
-
-    bool isExhausted() { return is_exhausted; }
+    [[nodiscard]] bool isExhausted() const { return is_exhausted; }
 
     void setExhausted(bool exhausted) { is_exhausted = exhausted; }
-
-    virtual ~IVisitor() = default;
 
 private:
     /**
