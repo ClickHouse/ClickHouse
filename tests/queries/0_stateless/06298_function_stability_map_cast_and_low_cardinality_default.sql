@@ -15,6 +15,7 @@ INSERT INTO t_lc (s, d) VALUES ('a', 'b');
 SELECT * FROM t_lc;
 DROP TABLE t_lc;
 
+SET allow_suspicious_low_cardinality_types = 1;
 CREATE TABLE t_lc (s String, d LowCardinality(UInt64)) ENGINE = MergeTree ORDER BY toUInt64OrDefault(s, d);
 DROP TABLE t_lc;
 CREATE TABLE t_lc (n UInt64) ENGINE = MergeTree ORDER BY accurateCastOrDefault(n, toLowCardinality('UInt32'));
