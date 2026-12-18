@@ -1,0 +1,10 @@
+inner	hash	200998	20400397503	200998	599499
+inner	grace serial	200998	20400397503	200998	599499
+inner	grace parallel	200998	20400397503	200998	599499
+right	hash	202000	20401899000	202000	599499
+right	grace serial	202000	20401899000	202000	599499
+right	grace parallel	202000	20401899000	202000	599499
+split_during_load_inner_parallel	3	2
+split_during_load_inner_serial	3	0
+split_during_load_right_parallel	3	2
+split_during_load_right_serial	3	0

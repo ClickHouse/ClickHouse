@@ -1,0 +1,72 @@
+<test>
+    <settings>
+        <join_algorithm>parallel_hash</join_algorithm>
+        <max_bytes_ratio_before_external_join>0</max_bytes_ratio_before_external_join>
+        <query_plan_join_swap_table>false</query_plan_join_swap_table>
+    </settings>
+
+    <!--
+        Joins whose keys use the `hashed` hash table, for the join kinds and key types that `hashed_join_keys`
+        does not cover. The right table is the build side, with rows numbered 0 to 10M - 1. The left rows are
+        numbered 0 to 20M - 1 in a shuffled order, so about half of them have a match.
+    -->
+
+    <create_query>
+        CREATE TABLE hashed_key_shapes_r
+        (
+            d UInt64, s40 String, sd String, s15 String, s64 String,
+            ns Nullable(String), lc LowCardinality(String), u UInt64, v UInt64
+        )
+        ENGINE = Memory
+    </create_query>
+    <create_query>CREATE TABLE hashed_key_shapes_l AS hashed_key_shapes_r</create_query>
+
+    <!--
+        Each value of `d` appears 4 times in the right table. `s40` and `sd` have 16 to 40 bytes, `s15` has
+        0 to 15, `s64` has 41 to 64, and `ns` is NULL in 1% of the rows.
+    -->
+    <fill_query>
+        INSERT INTO hashed_key_shapes_r
+        WITH number AS x
+        SELECT
+            x % 2500000 AS d,
+            rightPad(concat(toString(x), '_'), 16 + intHash32(x) % 25, 'k') AS s,
+            rightPad(concat(toString(d), '_'), 16 + intHash32(d) % 25, 'k'),
+            substring(hex(intHash64(x)), 1, intHash32(x * 7 + 1) % 16),
+            rightPad(concat(toString(x), '_'), 41 + intHash32(x) % 24, 'k'),
+            if(x % 100 = 1, NULL, toNullable(s)),
+            toString(x % 1000),
+            x * 13, x
+        FROM numbers_mt(10000000)
+    </fill_query>
+    <fill_query>
+        INSERT INTO hashed_key_shapes_l
+        WITH (number * 2654435761) % 20000000 AS x
+        SELECT
+            if(x &lt; 10000000, x % 2500000, x) AS d,
+            rightPad(concat(toString(x), '_'), 16 + intHash32(x) % 25, 'k') AS s,
+            rightPad(concat(toString(d), '_'), 16 + intHash32(d) % 25, 'k'),
+            substring(hex(intHash64(x)), 1, intHash32(x * 7 + 1) % 16),
+            rightPad(concat(toString(x), '_'), 41 + intHash32(x) % 24, 'k'),
+            if(x % 100 = 1, NULL, toNullable(s)),
+            toString(x % 1000),
+            x * 13, x
+        FROM numbers_mt(20000000)
+    </fill_query>
+
+    <query tag='dup4_inner'>SELECT count(), sum(r.v) FROM hashed_key_shapes_l AS l INNER JOIN hashed_key_shapes_r AS r ON l.sd = r.sd AND l.d = r.d</query>
+    <query tag='dup4_left_any'>SELECT count(), sum(r.v) FROM hashed_key_shapes_l AS l LEFT ANY JOIN hashed_key_shapes_r AS r ON l.sd = r.sd AND l.d = r.d</query>
+    <query tag='right'>SELECT count(), sum(r.v) FROM hashed_key_shapes_l AS l RIGHT JOIN hashed_key_shapes_r AS r ON l.s40 = r.s40 AND l.u = r.u</query>
+    <query tag='full'>SELECT count(), sum(r.v) FROM hashed_key_shapes_l AS l FULL JOIN hashed_key_shapes_r AS r ON l.s40 = r.s40 AND l.u = r.u</query>
+    <query tag='left_semi'>SELECT count(), sum(r.v) FROM hashed_key_shapes_l AS l LEFT SEMI JOIN hashed_key_shapes_r AS r ON l.s40 = r.s40 AND l.u = r.u</query>
+    <query tag='left_anti'>SELECT count(), sum(r.v) FROM hashed_key_shapes_l AS l LEFT ANTI JOIN hashed_key_shapes_r AS r ON l.s40 = r.s40 AND l.u = r.u</query>
+    <query tag='left_all'>SELECT count(), sum(r.v) FROM hashed_key_shapes_l AS l LEFT JOIN hashed_key_shapes_r AS r ON l.s40 = r.s40 AND l.u = r.u</query>
+    <query tag='asof'><![CDATA[SELECT count(), sum(r.v) FROM hashed_key_shapes_l AS l ASOF JOIN hashed_key_shapes_r AS r ON l.s40 = r.s40 AND l.u = r.u AND l.v >= r.v]]></query>
+    <query tag='two_strings'>SELECT count(), sum(r.v) FROM hashed_key_shapes_l AS l INNER JOIN hashed_key_shapes_r AS r ON l.s40 = r.s40 AND l.s15 = r.s15</query>
+    <query tag='nullable_eq'>SELECT count(), sum(r.v) FROM hashed_key_shapes_l AS l INNER JOIN hashed_key_shapes_r AS r ON l.ns = r.ns AND l.u = r.u</query>
+    <query tag='low_cardinality'>SELECT count(), sum(r.v) FROM hashed_key_shapes_l AS l INNER JOIN hashed_key_shapes_r AS r ON l.lc = r.lc AND l.u = r.u</query>
+    <query tag='string_41_64'>SELECT count(), sum(r.v) FROM hashed_key_shapes_l AS l INNER JOIN hashed_key_shapes_r AS r ON l.s64 = r.s64 AND l.u = r.u</query>
+
+    <drop_query>DROP TABLE IF EXISTS hashed_key_shapes_r</drop_query>
+    <drop_query>DROP TABLE IF EXISTS hashed_key_shapes_l</drop_query>
+</test>
