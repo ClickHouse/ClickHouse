@@ -1,4 +1,6 @@
-1
-exit code: 0
+100M exit code: 0
+the log is still a named pipe
+the reader received the messages
+100M,daily exit code: 0
 the log is still a named pipe
 the reader received the messages

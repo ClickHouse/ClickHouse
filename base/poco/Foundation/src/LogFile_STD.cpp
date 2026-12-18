@@ -30,7 +30,8 @@ namespace
 
 LogFileImpl::LogFileImpl(const std::string& path): 
 	_path(path),
-	_file(_path, FileDescriptor::MODE_APPEND)
+	_file(_path, FileDescriptor::MODE_APPEND),
+	_regular(_file.isRegular())
 {
 	/// The position of a descriptor that appends is at the start of the file until the first write.
 	_file.seek(0, FileDescriptor::SEEK_FROM_END);
