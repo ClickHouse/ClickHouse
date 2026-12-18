@@ -6529,14 +6529,23 @@ struct TableFunctionColumnsReadCheck
         mutable size_t hidden_arguments = 0;
         mutable const IQueryTreeNode * active_alias = nullptr;
         const LambdaNode * lambda;
+        const QueryNode * query;
         const FunctionNode * caller;
         const bool inherit_aliases;
+        const bool expand_calls;
 
-        NestedScope(const NestedScope * parent_, const QueryTreeNodePtr & node, const ContextPtr & context, const FunctionNode * caller_)
+        NestedScope(
+            const NestedScope * parent_,
+            const QueryTreeNodePtr & node,
+            const ContextPtr & context,
+            const FunctionNode * caller_,
+            bool expand_calls_)
             : parent(parent_)
             , lambda(node->as<LambdaNode>())
+            , query(node->as<QueryNode>())
             , caller(caller_)
             , inherit_aliases(lambda || context->getSettingsRef()[Setting::enable_global_with_statement])
+            , expand_calls(expand_calls_)
         {
             QueryExpressionsAliasVisitor visitor(aliases, context);
             for (auto & child : node->getChildren())
@@ -6559,14 +6568,17 @@ struct TableFunctionColumnsReadCheck
         }
     };
 
-    /// An outer alias can pick up aliases of the referencing query. A lambda alone does not introduce
-    /// a query scope, and a subquery without aliases can reuse the result from its parent.
+    /// An outer alias can pick up aliases or named windows of the referencing query.
+    /// Queries without either can reuse the result from their parent.
     [[nodiscard]] static const NestedScope * scopeForAlias(const NestedScope * local, const NestedScope * owner)
     {
         for (auto * current = local; current != owner; current = current->parent)
         {
             const auto & aliases = current->aliases;
-            if (!current->lambda && (!aliases.alias_name_to_expression_node.empty() || !aliases.alias_name_to_lambda_node.empty()))
+            if (current->query
+                && (current->query->hasWindow()
+                    || !aliases.alias_name_to_expression_node.empty()
+                    || !aliases.alias_name_to_lambda_node.empty()))
                 return current;
         }
         return owner;
@@ -6576,8 +6588,7 @@ struct TableFunctionColumnsReadCheck
     [[nodiscard]] bool mayReadAlias(
         const QueryTreeNodePtr & alias,
         const NestedScope * local = nullptr,
-        const NestedScope * owner = nullptr,
-        bool expand_calls = true) const
+        const NestedScope * owner = nullptr) const
     {
         local = scopeForAlias(local, owner);
         /// The same name can denote a lambda argument directly and a file column through an outer alias.
@@ -6598,7 +6609,10 @@ struct TableFunctionColumnsReadCheck
             const auto * previous = owner ? std::exchange(owner->active_alias, alias.get()) : nullptr;
             for (auto * current = local; current != owner; current = current->parent)
                 ++current->hidden_arguments;
-            reads = mayRead(alias, local, expand_calls);
+
+            /// A query alias captured by a SQL UDF can itself call a UDF. Only calls defined inside a UDF are nested.
+            reads = mayRead(alias, local, !owner || owner->expand_calls);
+
             for (auto * current = local; current != owner; current = current->parent)
                 --current->hidden_arguments;
             if (owner)
@@ -6740,7 +6754,7 @@ struct TableFunctionColumnsReadCheck
                     if (!type || !type->hasSubcolumn(path.getFullName()))
                         return true;
                 }
-                return mayReadAlias(*alias, local, current, expand_calls);
+                return mayReadAlias(*alias, local, current);
             }
             if (identifier.isCompound() && identifier.front() == table_function_alias)
                 return !covered_columns.contains(identifier[1]);
@@ -6750,7 +6764,7 @@ struct TableFunctionColumnsReadCheck
             const auto & aliases = scope.aliases.alias_name_to_expression_node;
             auto it = aliases.find(identifier.front());
             return !allow_aliases || it == aliases.end() || scope.context->getSettingsRef()[Setting::prefer_column_name_to_alias]
-                || mayReadAlias(it->second, local, nullptr, expand_calls);
+                || mayReadAlias(it->second, local);
         }
 
         /// A matcher on a scalar lambda argument can fall back to a table with the same name.
@@ -6766,7 +6780,7 @@ struct TableFunctionColumnsReadCheck
                 /// A local alias can hide an outer lambda argument and read a different column.
                 if (const auto * alias = binding->findExpression(qualifier))
                 {
-                    if (qualifier == table_function_alias || mayReadAlias(*alias, local, binding, expand_calls))
+                    if (qualifier == table_function_alias || mayReadAlias(*alias, local, binding))
                         return true;
                     break;
                 }
@@ -6794,7 +6808,7 @@ struct TableFunctionColumnsReadCheck
                 return false;
 
             /// Check `WITH` definitions in their scope when referenced.
-            NestedScope nested(local, node, scope.context, nullptr);
+            NestedScope nested(local, node, scope.context, nullptr, expand_calls);
             for (const auto & child : query->getChildren())
                 if (child != query->getJoinTreeNode() && child != query->getWithNode() && mayRead(child, &nested, expand_calls))
                     return true;
@@ -6804,7 +6818,7 @@ struct TableFunctionColumnsReadCheck
 
         if (const auto * lambda = node->as<LambdaNode>())
         {
-            NestedScope nested(local, node, scope.context, caller);
+            NestedScope nested(local, node, scope.context, caller, expand_calls);
             return mayRead(lambda->getExpression(), &nested, expand_calls);
         }
 
@@ -6812,7 +6826,7 @@ struct TableFunctionColumnsReadCheck
             return mayReadFunction(*function, local, expand_calls);
 
         if (const auto * window = node->as<WindowNode>();
-            window && !window->getParentWindowName().empty() && mayReadWindow(window->getParentWindowName(), expand_calls))
+            window && !window->getParentWindowName().empty() && mayReadWindow(window->getParentWindowName(), local))
             return true;
 
         for (const auto & child : node->getChildren())
@@ -6854,7 +6868,7 @@ struct TableFunctionColumnsReadCheck
         }
         if (lambda)
         {
-            if (!lambda->as<LambdaNode>() || mayReadAlias(lambda, local, current, expand_calls))
+            if (!lambda->as<LambdaNode>() || mayReadAlias(lambda, local, current))
                 return true;
         }
         else if (auto function_ast = UserDefinedSQLFunctionFactory::instance().tryGet(function_name))
@@ -6862,7 +6876,7 @@ struct TableFunctionColumnsReadCheck
             if (const auto * create_function_query = typeid_cast<const ASTCreateSQLFunctionQuery *>(function_ast.get()))
                 lambda = buildQueryTree(create_function_query->function_core, scope.context);
 
-            if (lambda && (!expand_calls || mayRead(lambda, nullptr, false)))
+            if (lambda && (!expand_calls || mayRead(lambda, local, false)))
                 return true;
         }
 
@@ -6884,16 +6898,33 @@ struct TableFunctionColumnsReadCheck
         /// `OVER w` refers to a window of the `WINDOW` clause.
         const auto & window = function.getWindowNode();
         if (const auto * window_name = window ? window->as<IdentifierNode>() : nullptr)
-            return mayReadWindow(window_name->getIdentifier().getFullName(), expand_calls);
+            return mayReadWindow(window_name->getIdentifier().getFullName(), local);
 
         return mayRead(window, local, expand_calls);
     }
 
-    /// The windows of the `WINDOW` clause are registered, and merged with their parent windows, before the join tree is resolved.
-    [[nodiscard]] bool mayReadWindow(const String & window_name, bool expand_calls) const
+    [[nodiscard]] bool mayReadWindow(const String & window_name, const NestedScope * local) const
     {
-        auto it = scope.window_name_to_window_node.find(window_name);
-        return it == scope.window_name_to_window_node.end() || mayRead(it->second, nullptr, expand_calls);
+        while (local && !local->query)
+            local = local->parent;
+
+        /// As in `resolveWindow`, a name must belong to the nearest query. The subquery walk checks
+        /// all its `WINDOW` declarations in that scope, including inherited definitions.
+        if (local)
+        {
+            const auto & definitions = local->query->getWindow();
+            if (std::ranges::none_of(definitions, [&](const auto & window) { return window->getAlias() == window_name; }))
+                return true;
+        }
+
+        /// Even when the subquery shadows an outer window, `resolveWindowNodeList` still resolves the
+        /// outer declaration. Keep its source type requirements and guard against recursive definitions.
+        const auto & windows = scope.window_name_to_window_node;
+        if (auto it = windows.find(window_name); it != windows.end())
+            return mayReadAlias(it->second);
+
+        /// A local name needs no outer definition. Other outer windows may still need source columns.
+        return !local || std::ranges::any_of(windows, [&](const auto & entry) { return mayReadAlias(entry.second); });
     }
 };
 
