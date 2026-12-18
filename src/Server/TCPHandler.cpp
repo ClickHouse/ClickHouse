@@ -3,6 +3,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <cctype>
 #include <string_view>
 #include <Access/AccessControl.h>
 #include <Access/Credentials.h>
@@ -351,6 +352,35 @@ TCPHandler::TCPHandler(
 TCPHandler::~TCPHandler() = default;
 
 
+// namespace
+// {
+
+// bool containsCaseInsensitive(std::string_view haystack, std::string_view needle)
+// {
+//     if (needle.empty() || needle.size() > haystack.size())
+//         return false;
+//     for (size_t i = 0; i + needle.size() <= haystack.size(); ++i)
+//     {
+//         size_t j = 0;
+//         while (j < needle.size()
+//             && std::tolower(static_cast<unsigned char>(haystack[i + j])) == std::tolower(static_cast<unsigned char>(needle[j])))
+//             ++j;
+//         if (j == needle.size())
+//             return true;
+//     }
+//     return false;
+// }
+
+// /// Per-query end-to-end timing is logged only for vector queries; a plain text check keeps the
+// /// predicate free of parsing and settings lookups. CK's vector functions are the `*Distance`
+// /// family (`L2Distance`, `cosineDistance`, ...) and `dotProduct`.
+// bool looksLikeVectorQuery(std::string_view query)
+// {
+//     return containsCaseInsensitive(query, "distance") || containsCaseInsensitive(query, "dotproduct");
+// }
+
+// }
+
 void TCPHandler::runImpl()
 {
     DB::setThreadName(ThreadName::TCP_HANDLER);
@@ -587,6 +617,7 @@ void TCPHandler::runImpl()
             *  If Ping or Cancel - go back to the beginning of outer loop.
             *  There may come settings for a separate query that modify `query_context`.
             */
+            // Stopwatch e2e_watch{CLOCK_MONOTONIC};
             while (!query_state && receivePacketsExpectQuery(query_state))
             {
             }
@@ -597,6 +628,9 @@ void TCPHandler::runImpl()
             }
 
             chassert(query_state);
+            // const size_t e2e_receive_us = e2e_watch.elapsedMicroseconds();
+            // const bool log_e2e = looksLikeVectorQuery(std::string_view(query_state->query.data(), query_state->query.size()));
+            // query_state->e2e_log = log_e2e;
 
             if (connectionLimitReached())
             {
@@ -990,7 +1024,9 @@ void TCPHandler::runImpl()
             SCOPE_EXIT(connection_handle.setIdle());
 
             /// Processing Query
+            // Stopwatch e2e_execute_watch{CLOCK_MONOTONIC};
             std::tie(query_state->parsed_query, query_state->io) = executeQuery(query_state->query, query_state->query_context, QueryFlags{}, query_state->stage);
+            // const size_t e2e_execute_us = e2e_execute_watch.elapsedMicroseconds();
 
             after_check_cancelled.restart();
             after_send_progress.restart();
@@ -1062,8 +1098,27 @@ void TCPHandler::runImpl()
                 }
             }
 
+            // const size_t e2e_output_us = e2e_execute_watch.elapsedMicroseconds() - e2e_execute_us;
+
             /// Do it before sending end of stream, to have a chance to show log message in client.
             query_scope->logPeakMemoryUsage();
+
+            /// Logged before the final packets so the line travels with this query's log queue.
+            // if (log_e2e)
+            // {
+            //     const size_t e2e_total_us = e2e_watch.elapsedMicroseconds();
+            //     LOG_ERROR(log, "VQP E2E: read query={}us;execute query={}us;send result={}us;pull={}us;serialize={}us;flush={}us;blocks={};rows={};finalize={}us;total={}us",
+            //         e2e_receive_us,
+            //         e2e_execute_us,
+            //         e2e_output_us,
+            //         query_state->e2e_pull_us,
+            //         query_state->e2e_send_data_us,
+            //         query_state->e2e_sync_us,
+            //         query_state->e2e_blocks,
+            //         query_state->e2e_rows,
+            //         e2e_total_us - e2e_receive_us - e2e_execute_us - e2e_output_us,
+            //         e2e_total_us);
+            // }
 
             {
                 std::lock_guard lock(*callback_mutex);
@@ -1730,8 +1785,12 @@ void TCPHandler::processOrdinaryQuery(QueryState & state)
 
         if (!header.empty())
         {
+            // Stopwatch e2e_header_watch{CLOCK_MONOTONIC};
             sendData(state, header);
+            // state.e2e_send_data_us += e2e_header_watch.elapsedMicroseconds();
+            // Stopwatch e2e_header_sync{CLOCK_MONOTONIC};
             out->sync();
+            // state.e2e_sync_us += e2e_header_sync.elapsedMicroseconds();
         }
     }
 
@@ -1752,8 +1811,11 @@ void TCPHandler::processOrdinaryQuery(QueryState & state)
         try
         {
             Block block;
+            // Stopwatch e2e_pull_watch{CLOCK_MONOTONIC};
             while (executor.pull(block, interactive_delay / 1000))
             {
+                // state.e2e_pull_us += e2e_pull_watch.elapsedMicroseconds();
+                // e2e_pull_watch.restart();
                 if (state.send_result_while_receiving_data_for_input && !state.received_all_data_for_input)
                 {
                     if (!block.empty() && !state.io.null_format && !discard_query_data)
@@ -1805,10 +1867,16 @@ void TCPHandler::processOrdinaryQuery(QueryState & state)
                                 client_tcp_protocol_version,
                                 DBMS_MIN_REVISION_WITH_COLUMN_LESS_BLOCK_ROW_COUNT);
 
+                        // Stopwatch e2e_send_watch{CLOCK_MONOTONIC};
                         sendData(state, block);
+                        // state.e2e_send_data_us += e2e_send_watch.elapsedMicroseconds();
+                        // state.e2e_blocks += 1;
+                        // state.e2e_rows += block.rows();
                     }
 
+                    // Stopwatch e2e_sync_watch{CLOCK_MONOTONIC};
                     out->sync();
+                    // state.e2e_sync_us += e2e_sync_watch.elapsedMicroseconds();
                 }
             }
         }

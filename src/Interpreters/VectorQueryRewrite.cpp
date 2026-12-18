@@ -22,6 +22,7 @@ constexpr std::string_view VECTOR_DISTANCE_FUNCTIONS[] =
 {
     "l2distance",
     "cosinedistance",
+    "dotProduct",
 };
 
 constexpr std::string_view ARRAY_FLOAT32_TYPE = "Array(Float32)";

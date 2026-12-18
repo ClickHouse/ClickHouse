@@ -2787,27 +2787,27 @@ static BlockIO executeQueryImpl(
 
     /// Accumulates per-stage timings, printed once per query so the logging cost itself stays out
     /// of the measured intervals.
-    Stopwatch stage_watch{CLOCK_MONOTONIC};
-    String stage_report;
-    struct StageNote
-    {
-        Stopwatch & watch;
-        String & report;
-        void operator()(const char * name) const
-        {
-            fmt::format_to(std::back_inserter(report), "{}:{}us;", std::string_view(name), watch.elapsedMicroseconds());
-            watch.restart();
-        }
-    } note_stage{stage_watch, stage_report};
-    auto log_stages = [&]()
-    {
-        if (!stage_report.empty())
-        {
-            LOG_ERROR(getLogger("executeQuery"), "{}", stage_report);
-            stage_report.clear();
-        }
-    };
-    fmt::format_to(std::back_inserter(stage_report), "SQL={};", std::string_view(begin, 30));
+    // Stopwatch stage_watch{CLOCK_MONOTONIC};
+    // String stage_report;
+    // struct StageNote
+    // {
+    //     Stopwatch & watch;
+    //     String & report;
+    //     void operator()(const char * name) const
+    //     {
+    //         fmt::format_to(std::back_inserter(report), "{}:{}us;", std::string_view(name), watch.elapsedMicroseconds());
+    //         watch.restart();
+    //     }
+    // } note_stage{stage_watch, stage_report};
+    // auto log_stages = [&]()
+    // {
+    //     if (!stage_report.empty())
+    //     {
+    //         LOG_DEBUG(getLogger("executeQuery"), "{}", stage_report);
+    //         stage_report.clear();
+    //     }
+    // };
+    // fmt::format_to(std::back_inserter(stage_report), "SQL={};", std::string_view(begin, 30));
     /// Remember the query id in the session history exposed through `system.session_query_ids`.
     /// Recorded at query start deliberately, so that queries that later fail are captured too.
     /// Secondary queries of distributed queries are excluded: they arrive over pooled
@@ -2869,7 +2869,7 @@ static BlockIO executeQueryImpl(
                 if (max_query_size_for_query_text > 0 && max_query_size_for_query_text < rewritten_query.size())
                     max_query_size_for_query_text = rewritten_query.size();
             }
-            note_stage("rewrite sql");
+            // note_stage("rewrite sql");
         }
 
         if (stage == QueryProcessingStage::QueryPlan)
@@ -3223,7 +3223,7 @@ static BlockIO executeQueryImpl(
         logExceptionBeforeStart(query_for_logging, normalized_query_hash, context, out_ast, query_span, start_watch.elapsedMilliseconds(), internal, log_as_internal);
         throw;
     }
-    note_stage("build ast");
+    // note_stage("build ast");
 
     /// Avoid early destruction of process_list_entry if it was not saved to `res` yet (in case of exception)
     ProcessList::EntryPtr process_list_entry;
@@ -3915,14 +3915,14 @@ static BlockIO executeQueryImpl(
                                 if (shared_parameterizer.replaceConstantsInQueryPlan(
                                         *restored_plan, shared_normalized, plan_bindings, get_converted_params()))
                                 {
-                                    note_stage("reuse query plan");
+                                    // note_stage("reuse query plan");
                                     QueryPlanOptimizationSettings optimization_settings(context);
                                     BuildQueryPipelineSettings build_pipeline_settings(context);
                                     restored_plan->setConcurrencyControl(settings[Setting::use_concurrency_control]);
                                     auto restored_pipeline = restored_plan->buildQueryPipeline(
                                         optimization_settings, build_pipeline_settings, /*do_optimize=*/true);
                                     res.pipeline = QueryPipelineBuilder::getPipeline(std::move(*restored_pipeline));
-                                    note_stage("execute");
+                                    // note_stage("execute");
                                     return RestoreResult::PlanRestored;
                                 }
                                 ProfileEvents::increment(ProfileEvents::VectorQueryPlanCacheReplaceFailures);
@@ -3963,7 +3963,7 @@ static BlockIO executeQueryImpl(
                             ProfileEvents::increment(ProfileEvents::VectorQueryTreeCacheHits);
                             if (try_plan)
                                 ProfileEvents::increment(ProfileEvents::VectorQueryPlanCacheTreeFallbacks);
-                            note_stage("reuse query tree");
+                            // note_stage("reuse query tree");
                             return RestoreResult::TreeRestored;
                         }
                         ProfileEvents::increment(ProfileEvents::VectorQueryTreeCacheRestoreFailures);
@@ -4052,7 +4052,7 @@ static BlockIO executeQueryImpl(
                 /// Normalize the query exactly once to obtain the cache key plus the literal
                 /// positions shared by restore and write. Probe BEFORE creating an interpreter,
                 /// so a hit skips InterpreterFactory::get().
-                note_stage("before build query tree");
+                // note_stage("before build query tree");
                 if (query_plan_cache_mode)
                 {
                     shared_normalized = shared_parameterizer.normalizedAST(out_ast, query_plan_cache_only_vector);
@@ -4102,7 +4102,7 @@ static BlockIO executeQueryImpl(
                             .positionalArgumentsAlreadyResolved(!internal && is_secondary_query)
                             .secondaryQueryRoot(!internal && is_secondary_query));
                     const size_t build_us = query_plan_cache_build_watch.elapsedMicroseconds();
-                    note_stage("build query tree");
+                    // note_stage("build query tree");
                     /// Persist the analyzed QueryTree only for queries whose tree build was
                     /// expensive enough and that didn't just hit the cache.
                     if (vector_query_plan_cache && query_plan_cache_key && !used_query_plan_cache
@@ -4110,7 +4110,7 @@ static BlockIO executeQueryImpl(
                     {
                         VectorQueryParameters::collectPlanMatchInfo(out_ast, shared_normalized, query_plan_cache_only_vector);
                         write_tree_to_query_plan_cache(interpreter.get());
-                        note_stage("write query tree");
+                        // note_stage("write query tree");
                     }
                 }
 
@@ -4134,14 +4134,14 @@ static BlockIO executeQueryImpl(
                 // We need to force to build it here to check if we need to ignore quota.
                 if (auto * interpreter_with_analyzer = dynamic_cast<InterpreterSelectQueryAnalyzer *>(interpreter.get()))
                 {
-                    note_stage("before build query plan");
+                    // note_stage("before build query plan");
                     QueryPlan & pre_opt_plan = interpreter_with_analyzer->getQueryPlan();
-                    note_stage("build query plan");
+                    // note_stage("build query plan");
                     /// Persist the pre-optimization QueryPlan unless only the tree is cached.
                     if (!only_cache_query_tree && vector_query_plan_cache && query_plan_cache_key)
                     {
                         write_plan_to_query_plan_cache(pre_opt_plan);
-                        note_stage("write query plan");
+                        // note_stage("write query plan");
                     }
 
                     result_column_origins = interpreter_with_analyzer->getResultColumnOrigins();
@@ -4217,9 +4217,9 @@ static BlockIO executeQueryImpl(
                         span = std::make_unique<OpenTelemetry::SpanHolder>(class_name + "::execute()");
                     }
 
-                    note_stage("before execute");
+                    // note_stage("before execute");
                     res = interpreter->execute();
-                    note_stage("execute");
+                    // note_stage("execute");
                     /// If it is a non-internal SELECT query, and active (write) use of the query cache is enabled, then add a processor on
                     /// top of the pipeline which stores the result in the query cache.
                     if (checkCanWriteQueryResultCache(out_ast, context, query_result_cache_on_disk))
@@ -4467,8 +4467,8 @@ static BlockIO executeQueryImpl(
 
         throw;
     }
-    note_stage("after execute write log");
-    log_stages();
+    // note_stage("after execute write log");
+    // log_stages();
     return res;
 }
 

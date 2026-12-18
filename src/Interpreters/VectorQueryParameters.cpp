@@ -74,6 +74,7 @@ using NodePath = std::vector<UInt32>;
 /// Canonical lowercase names for the recognized vector/search functions.
 constexpr std::string_view COSINEDISTANCE_FUNCTION_NAME = "cosinedistance";
 constexpr std::string_view L2DISTANCE_FUNCTION_NAME = "l2distance";
+constexpr std::string_view DOTPRODUCT_FUNCTION_NAME = "dotproduct";
 constexpr std::string_view HASTOKEN_FUNCTION_NAME = "hastoken";
 constexpr std::string_view CAST_FUNCTION_NAME = "cast";
 constexpr std::string_view REINTERPRET_FUNCTION_NAME = "reinterpret";
@@ -188,8 +189,36 @@ bool functionCanCache(const String & function_name)
 }
 
 
-bool isVectorDistanceFunctionName(const String & function_name);
-std::string_view getFunctionName(FunctionNames fn_enum);
+bool isVectorDistanceFunctionName(const String & function_name)
+{
+    /// The pre-parse rewriter recognizes exactly these functions; a name missing there is rewritten
+    /// into the canonical cast form but never collected as a cacheable constant here (or the other way
+    /// round), which silently costs cache hits rather than producing a wrong answer.
+    return VectorQueryRewrite::isVectorDistanceFunctionName(function_name);
+}
+
+/// Map a FunctionNames enum value to its canonical lowercase string_view.
+std::string_view getFunctionName(FunctionNames fn_enum)
+{
+    switch (fn_enum)
+    {
+        case FunctionNames::COSINEDISTANCE:
+            return COSINEDISTANCE_FUNCTION_NAME;
+        case FunctionNames::L2DISTANCE:
+            return L2DISTANCE_FUNCTION_NAME;
+        case FunctionNames::DOTPRODUCT:
+            return DOTPRODUCT_FUNCTION_NAME;
+        case FunctionNames::HASTOKEN:
+            return HASTOKEN_FUNCTION_NAME;
+        case FunctionNames::CAST:
+            return CAST_FUNCTION_NAME;
+        case FunctionNames::REINTERPRET:
+            return REINTERPRET_FUNCTION_NAME;
+        case FunctionNames::UNHEX:
+            return UNHEX_FUNCTION_NAME;
+    }
+    UNREACHABLE();
+}
 
 /// Check whether a function name should be processed by the parameterizer.
 /// When `only_vector` is true, only the vector distance functions (`cosinedistance`,
@@ -251,11 +280,6 @@ DataTypePtr getType(DataTypePtr data_type_ptr, DataTypePtr result_type)
         return data_type_ptr;
     return result_type;
 }
-
-
-
-
-
 
 /// Parse the text form of an array literal (e.g. "[1.0, 2.0, 3.0]", as written inside
 /// cast('[...]', 'Array(Float32)')) into a column of the target Array type.
@@ -541,41 +565,12 @@ bool fieldsEquivalent(const Field & lhs, const Field & rhs)
     return false;
 }
 
-/// Map a FunctionNames enum value to its canonical lowercase string_view.
-std::string_view getFunctionName(FunctionNames fn_enum)
-{
-    switch (fn_enum)
-    {
-        case FunctionNames::COSINEDISTANCE:
-            return COSINEDISTANCE_FUNCTION_NAME;
-        case FunctionNames::L2DISTANCE:
-            return L2DISTANCE_FUNCTION_NAME;
-        case FunctionNames::HASTOKEN:
-            return HASTOKEN_FUNCTION_NAME;
-        case FunctionNames::CAST:
-            return CAST_FUNCTION_NAME;
-        case FunctionNames::REINTERPRET:
-            return REINTERPRET_FUNCTION_NAME;
-        case FunctionNames::UNHEX:
-            return UNHEX_FUNCTION_NAME;
-    }
-    UNREACHABLE();
-}
-
 
 String getThirdLastFunctionName(const std::vector<String> & function_list)
 {
     if (function_list.size() < 3)
         return {};
     return Poco::toLower(function_list[function_list.size() - 3]);
-}
-
-bool isVectorDistanceFunctionName(const String & function_name)
-{
-    /// The pre-parse rewriter recognizes exactly these functions; a name missing there is rewritten
-    /// into the canonical cast form but never collected as a cacheable constant here (or the other way
-    /// round), which silently costs cache hits rather than producing a wrong answer.
-    return VectorQueryRewrite::isVectorDistanceFunctionName(function_name);
 }
 
 bool isVectorArgumentTransformFunctionName(const String & function_name)
