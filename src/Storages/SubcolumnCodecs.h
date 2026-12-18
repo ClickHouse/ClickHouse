@@ -30,7 +30,8 @@ ASTPtr getSubstreamCodecDescription(const ISerialization::SubstreamPath & substr
 
 /// Whether the codecs of `column` encrypt any of its streams, each resolved as `MergeTree` writes it, with `Default` standing
 /// for `current_default` (nullptr: the default codec). The streams of a `Dynamic` or `JSON` value get their data type only at
-/// write time, so for them any alternative of a `FirstApplicable` counts.
-bool hasEncryptingCodec(const ColumnDescription & column, const CompressionCodecPtr & current_default);
+/// write time, so for them any alternative of a `FirstApplicable` counts. With `may_be_sparse`, the streams of a sparse
+/// serialization of the column count too.
+bool hasEncryptingCodec(const ColumnDescription & column, const CompressionCodecPtr & current_default, bool may_be_sparse);
 
 }

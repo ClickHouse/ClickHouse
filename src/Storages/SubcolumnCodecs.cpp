@@ -5,6 +5,7 @@
 #include <Compression/ICompressionCodec.h>
 #include <Core/Names.h>
 #include <DataTypes/IDataType.h>
+#include <DataTypes/Serializations/SerializationInfo.h>
 #include <DataTypes/Serializations/SerializationMap.h>
 #include <Parsers/ASTFunction.h>
 #include <Storages/ColumnDefault.h>
@@ -261,7 +262,7 @@ bool canEncryptWithSomeType(const ASTPtr & codec, const CompressionCodecPtr & cu
 
 }
 
-bool hasEncryptingCodec(const ColumnDescription & column, const CompressionCodecPtr & current_default)
+bool hasEncryptingCodec(const ColumnDescription & column, const CompressionCodecPtr & current_default, bool may_be_sparse)
 {
     if (!column.codec && column.subcolumn_codecs.empty())
         return false;
@@ -290,6 +291,16 @@ bool hasEncryptingCodec(const ColumnDescription & column, const CompressionCodec
             /*only_generic=*/ !is_data_substream)->isEncryption();
     };
     column.type->getDefaultSerialization()->enumerateStreams(callback, column.type);
+    if (!result && may_be_sparse)
+    {
+        /// With only default values, every level of the type that can be sparse is, and has the structural `SparseOffsets` stream.
+        SerializationInfoSettings settings;
+        settings.ratio_of_defaults_for_sparse = 0;
+        settings.choose_kind = true;
+        const auto info = column.type->createSerializationInfo(settings);
+        info->addDefaults(1);
+        column.type->getSerialization(*info)->enumerateStreams(callback, column.type);
+    }
     return result;
 }
 

@@ -34,7 +34,8 @@ CREATE TEMPORARY TABLE t_tmp (s String CODEC(ZSTD)) ENGINE = StripeLog; -- { ser
 CREATE MATERIALIZED VIEW t_mv (k UInt64, s String CODEC(ZSTD)) ENGINE = StripeLog AS SELECT k, s FROM t_mt; -- { serverError ILLEGAL_COLUMN }
 
 -- `CREATE TABLE ... AS` another table drops the copied codecs, but refuses a copied encryption codec.
-CREATE TABLE t_mt_zstd (k UInt64 CODEC(Delta, ZSTD(1)), s String CODEC(ZSTD(3)), f UInt64 CODEC(FirstApplicable(T64, AES_128_GCM_SIV))) ENGINE = MergeTree ORDER BY k;
+CREATE TABLE t_mt_zstd (k UInt64 CODEC(Delta, ZSTD(1)), s String CODEC(ZSTD(3)), f UInt64 CODEC(FirstApplicable(T64, AES_128_GCM_SIV))) ENGINE = MergeTree ORDER BY k
+    SETTINGS ratio_of_defaults_for_sparse_serialization = 1;
 CREATE TABLE t_mt_sub (k UInt64, p Tuple(a String, b String), CODEC p.a (ZSTD)) ENGINE = MergeTree ORDER BY k;
 CREATE TABLE t_as_stripelog AS t_mt_zstd ENGINE = StripeLog;
 CREATE TABLE t_as_copied_engine AS t_as_stripelog;
@@ -45,7 +46,7 @@ CREATE TABLE t_mt_dynamic (x Dynamic CODEC(FirstApplicable(T64, ZSTD))) ENGINE =
 CREATE TABLE t_mt_default (x UInt64 CODEC(Delta, Default)) ENGINE = MergeTree ORDER BY tuple();
 CREATE TABLE t_as_dynamic AS t_mt_dynamic ENGINE = File(JSONEachRow);
 CREATE TABLE t_as_default AS t_mt_default ENGINE = StripeLog;
-CREATE TABLE t_merge_zstd AS t_mt_zstd ENGINE = Merge(currentDatabase(), '^t_mt_zstd$');
+CREATE TABLE t_merge_zstd (k UInt64 CODEC(Delta, ZSTD(1)), s String CODEC(ZSTD(3))) ENGINE = Merge(currentDatabase(), '^t_mt_zstd$');
 CREATE TABLE t_as_merge AS t_merge_zstd ENGINE = StripeLog;
 INSERT INTO t_as_stripelog VALUES (1, 'a', 2);
 SELECT * FROM t_as_stripelog;
@@ -77,13 +78,36 @@ CREATE MATERIALIZED VIEW t_mv_default_aes (x UInt64 CODEC(Delta, Default)) ENGIN
 CREATE TABLE t_as AS t_mv_default_aes ENGINE = File(TSV); -- { serverError ILLEGAL_COLUMN }
 CREATE MATERIALIZED VIEW t_mv_to_alias TO t_alias_default_aes (x UInt64 CODEC(Delta, Default)) AS SELECT x FROM t_mt_default_aes;
 CREATE TABLE t_as AS t_mv_to_alias ENGINE = File(TSV); -- { serverError ILLEGAL_COLUMN }
--- A source that does not compress the data itself, such as `Merge` or `Distributed`, does not tell what `Default` stands for.
+-- A source that does not compress the data itself, such as `Merge` or `Distributed`, does not tell what `Default` stands for,
+-- nor whether the data is sparse.
 CREATE TABLE t_merge_default_aes AS t_mt_default_aes ENGINE = Merge(currentDatabase(), '^t_mt_default_aes$');
 CREATE TABLE t_as AS t_merge_default_aes ENGINE = File(TSV); -- { serverError ILLEGAL_COLUMN }
 CREATE TABLE t_distributed_default_aes AS t_mt_default_aes ENGINE = Distributed(test_shard_localhost, currentDatabase(), t_mt_default_aes);
 CREATE TABLE t_as AS t_distributed_default_aes ENGINE = File(TSV); -- { serverError ILLEGAL_COLUMN }
 CREATE TABLE t_merge_default AS t_mt_default ENGINE = Merge(currentDatabase(), '^t_mt_default$');
 CREATE TABLE t_as AS t_merge_default ENGINE = StripeLog; -- { serverError ILLEGAL_COLUMN }
+CREATE TABLE t_merge_dense AS t_mt_zstd ENGINE = Merge(currentDatabase(), '^t_mt_zstd$');
+CREATE TABLE t_as AS t_merge_dense ENGINE = StripeLog; -- { serverError ILLEGAL_COLUMN }
+-- A sparse column has the structural stream `SparseOffsets`, for which `FirstApplicable(T64, ...)` skips `T64`.
+CREATE TABLE t_mt_sparse_aes (x UInt64 CODEC(FirstApplicable(T64, AES_128_GCM_SIV))) ENGINE = MergeTree ORDER BY tuple()
+    SETTINGS min_bytes_for_wide_part = 0, ratio_of_defaults_for_sparse_serialization = 0.5;
+CREATE TABLE t_mt_dense (x UInt64 CODEC(FirstApplicable(T64, AES_128_GCM_SIV))) ENGINE = MergeTree ORDER BY tuple()
+    SETTINGS min_bytes_for_wide_part = 0, ratio_of_defaults_for_sparse_serialization = 1;
+INSERT INTO t_mt_sparse_aes SELECT if(number % 100 = 0, number, 0) FROM numbers(10000);
+INSERT INTO t_mt_dense SELECT if(number % 100 = 0, number, 0) FROM numbers(10000);
+SELECT * FROM
+(
+    SELECT 'sparse', substream, mapKeys(codec_block_counts) FROM mergeTreeCodecBlockCounts(currentDatabase(), t_mt_sparse_aes)
+    UNION ALL SELECT 'dense', substream, mapKeys(codec_block_counts) FROM mergeTreeCodecBlockCounts(currentDatabase(), t_mt_dense)
+)
+ORDER BY ALL;
+CREATE TABLE t_as AS t_mt_sparse_aes ENGINE = File(TSV); -- { serverError ILLEGAL_COLUMN }
+CREATE TABLE t_mt_sparse_sub_aes (k UInt64, p Tuple(a UInt64, b String), CODEC p.a (FirstApplicable(T64, AES_128_GCM_SIV)))
+    ENGINE = MergeTree ORDER BY k SETTINGS ratio_of_defaults_for_sparse_serialization = 0.5;
+CREATE TABLE t_as AS t_mt_sparse_sub_aes ENGINE = File(TSV); -- { serverError ILLEGAL_COLUMN }
+CREATE TABLE t_as_dense AS t_mt_dense ENGINE = File(TSV);
+INSERT INTO t_as_dense SELECT * FROM t_mt_dense;
+SELECT count(), sum(x) FROM t_as_dense;
 
 -- A TimeSeries table generates no codecs for an inner table of these engines, and refuses a declared one.
 SET allow_experimental_time_series_table = 1;
@@ -123,6 +147,11 @@ SELECT count() FROM t_distributed;
 SELECT count() FROM t_merge;
 SELECT create_table_query LIKE '%CODEC(AES_128_GCM_SIV)%' FROM system.tables WHERE database = currentDatabase() AND name = 't_memory';
 
+DROP TABLE t_as_dense;
+DROP TABLE t_mt_sparse_sub_aes;
+DROP TABLE t_mt_dense;
+DROP TABLE t_mt_sparse_aes;
+DROP TABLE t_merge_dense;
 DROP TABLE t_mv_to_alias;
 DROP TABLE t_mv_default_aes;
 DROP TABLE t_merge_default;

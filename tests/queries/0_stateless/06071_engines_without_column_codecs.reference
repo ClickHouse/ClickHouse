@@ -8,6 +8,10 @@ t_as_merge	0
 t_as_s3	0
 t_as_stripelog	0
 t_as_sub	0
+dense	x	['T64']
+sparse	x	['T64']
+sparse	x.sparse.idx	['AES_128_GCM_SIV']
+10000	495000
 1	a
 1	a
 1	a

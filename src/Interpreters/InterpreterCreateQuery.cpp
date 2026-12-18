@@ -193,6 +193,7 @@ namespace MergeTreeSetting
 {
     extern const MergeTreeSettingsBool enable_block_number_column;
     extern const MergeTreeSettingsBool enable_block_offset_column;
+    extern const MergeTreeSettingsFloat ratio_of_defaults_for_sparse_serialization;
 }
 
 namespace ServerSetting
@@ -1637,7 +1638,7 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
         {
             /// `Default` in a copied codec stands for a default codec of the table that stores the data, which an `Alias` or
             /// a materialized view forwards to. A source that does not compress the data itself, e.g. `Merge` or
-            /// `Distributed`, does not tell which codec that is, so it may be an encrypting one.
+            /// `Distributed`, does not tell which codec that is, so it may be an encrypting one, nor whether the data is sparse.
             StoragePtr source_storage = as_storage;
             std::unordered_set<const IStorage *> visited_storages;
             while (source_storage && visited_storages.insert(source_storage.get()).second)
@@ -1650,14 +1651,19 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
                     break;
             }
             std::vector<CompressionCodecPtr> source_default_codecs{nullptr};
+            bool source_may_be_sparse = false;
             if (const auto * merge_tree_data = source_storage ? castStorage<MergeTreeData>(source_storage, DeferredTable::Load).get() : nullptr)
             {
                 const auto source_metadata = merge_tree_data->getInMemoryMetadataPtr(getContext(), false);
                 source_default_codecs = merge_tree_data->getPossibleCompressionCodecsForParts(source_metadata);
+                source_may_be_sparse = (*merge_tree_data->getSettings())[MergeTreeSetting::ratio_of_defaults_for_sparse_serialization] < 1.0f;
             }
 #if USE_SSL
             else if (!source_storage || !StorageFactory::instance().appliesColumnCodecs(source_storage->getName()))
+            {
                 source_default_codecs = {CompressionCodecFactory::instance().get("AES_128_GCM_SIV")};
+                source_may_be_sparse = true;
+            }
 #endif
 
             for (const auto & column : as_storage_metadata->getColumns())
@@ -1666,7 +1672,7 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
                 /// and an `ALIAS` or `MATERIALIZED` column without a codec inherits it from its expression.
                 const bool has_quantized_serialization = hasQuantizedCodec(*column.type);
                 const bool encrypts = std::ranges::any_of(
-                    source_default_codecs, [&](const CompressionCodecPtr & codec) { return hasEncryptingCodec(column, codec); });
+                    source_default_codecs, [&](const CompressionCodecPtr & codec) { return hasEncryptingCodec(column, codec, source_may_be_sparse); });
                 if ((column.codec || !column.subcolumn_codecs.empty() || has_quantized_serialization) && !encrypts)
                     properties.columns.modify(column.name, [&](ColumnDescription & copied)
                     {
