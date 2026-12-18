@@ -2,6 +2,7 @@
 #include <Storages/StorageInMemoryMetadata.h>
 
 #include <Access/AccessControl.h>
+#include <Access/DefinerDependencies.h>
 #include <Access/User.h>
 
 #include <Core/Settings.h>
@@ -31,6 +32,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool allow_experimental_analyzer;
+    extern const SettingsSQLSecurityViewIsolation sql_security_view_isolation;
 }
 
 namespace ErrorCodes
@@ -140,6 +142,36 @@ void StorageInMemoryMetadata::setSQLSecurity(const ASTSQLSecurity & sql_security
     sql_security_type = sql_security.type;
 }
 
+void StorageInMemoryMetadata::addDefinerDependency(const StorageID & table_id) const
+{
+    if (sql_security_type != SQLSecurityType::DEFINER)
+        return;
+
+    /// A stored definition is loaded as it is, so a `DEFINER = CURRENT_USER` in it has no user to resolve to.
+    if (!definer)
+        throw Exception(
+            ErrorCodes::INCORRECT_QUERY,
+            "Cannot resolve DEFINER = CURRENT_USER of {} without a current user. "
+            "If the definer is a user named `CURRENT_USER`, quote it in the stored definition",
+            table_id.getNameForLogs());
+
+    DefinerDependencies::instance().addDependency(*definer, table_id);
+}
+
+void StorageInMemoryMetadata::updateDefinerDependency(const StorageID & table_id) const
+{
+    if (sql_security_type == SQLSecurityType::DEFINER)
+        addDefinerDependency(table_id);
+    else
+        DefinerDependencies::instance().removeDependencies(table_id);
+}
+
+void StorageInMemoryMetadata::removeDefinerDependency(const StorageID & table_id) const
+{
+    if (sql_security_type == SQLSecurityType::DEFINER)
+        DefinerDependencies::instance().removeDependencies(table_id);
+}
+
 UUID StorageInMemoryMetadata::getDefinerID(DB::ContextPtr context) const
 {
     if (!definer)
@@ -191,6 +223,8 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
     new_context->setProcessListElement(context->getProcessListElement());
     /// A part of the outer query: plan it from the same snapshot.
     new_context->shareQueryMaxThreadsSnapshot(*context);
+    if (context->isBackgroundContext())
+        new_context->setBackgroundOperation();
     /// Carry the outer query's normalized hash so that `NORMALIZED_QUERY_HASH` quotas keep bucketing
     /// per query pattern when the pipeline runs under a fresh SQL-security-overridden context (the
     /// `DEFINER`/`NONE` branch starts from the global context, where the hash would otherwise be 0).
@@ -199,6 +233,7 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
     /// this view's inner query. So must the mark of the automatic mode's plan with parallel replicas.
     new_context->setJoinAnalyzeMode(context->getJoinAnalyzeMode());
     new_context->setIsAutomaticParallelReplicasProbe(context->isAutomaticParallelReplicasProbe());
+    new_context->setIsExplain(context->isExplain());
 
     if (context->getCurrentTransaction())
         new_context->setCurrentTransaction(context->getCurrentTransaction());
@@ -222,8 +257,11 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
     auto changed_settings = context->getSettingsRef().changes();
     /// Invoker filters must not be injected into a DEFINER/NONE body.
     changed_settings.removeSetting("additional_table_filters");
+    changed_settings.removeSetting("cluster_table_function_pushed_down_filter");
     /// Only the definer decides how much a view shows about the rows it hides.
     changed_settings.removeSetting("sql_security_view_isolation");
+    /// Nor may the invoker make a write through the view replace the data of its target.
+    changed_settings.removeSettings({"engine_file_truncate_on_insert", "s3_truncate_on_insert", "azure_truncate_on_insert", "hdfs_truncate_on_insert"});
 
     /// Internal initiator-set settings: kept for secondary queries so that followers read their slice of a body's SAMPLE,
     /// dropped for an initial query where only the invoker could supply them. The query kind is client-declared, not authenticated.
@@ -233,11 +271,16 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
         changed_settings.removeSetting("parallel_replica_offset");
     }
 
+    /// Relative sources in the body resolve against the base of the definer, not one that the invoker chooses.
+    changed_settings.removeSettings({"url_base", "s3_base"});
+
     /// Drop the invoker's key even if only the definer's profile activates it.
     const bool drop_custom_key = context->canUseParallelReplicasCustomKey() || changed_settings.tryGet("parallel_replicas_custom_key");
 
     if (sql_security_type == SQLSecurityType::NONE)
     {
+        /// The profile of a `NONE` view decides how it is read, before the invoker's settings (and `compatibility`) are applied.
+        new_context->setSQLSecurityViewIsolationOfBody(new_context->getSettingsRef()[Setting::sql_security_view_isolation]);
         new_context->applySettingsChanges(changed_settings);
         if (drop_custom_key)
             dropParallelReplicasCustomKey(*new_context);
@@ -283,6 +326,8 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
             }
         }
 
+        /// The definer decides how the view is read, before the invoker's settings (and `compatibility`) are applied.
+        new_context->setSQLSecurityViewIsolationOfBody(new_context->getSettingsRef()[Setting::sql_security_view_isolation]);
         new_context->clampToSettingsConstraints(changed_settings, SettingSource::QUERY);
         new_context->applySettingsChanges(changed_settings);
         new_context->setSetting("allow_ddl", 1);
@@ -292,17 +337,21 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
     }
 
     /// After the definer's profile has been applied: it can enable parallel replicas on its own.
-    new_context->restrictParallelReplicasInSQLSecurityOverriddenBody();
+    restrictSQLSecurityOverriddenSettings(*new_context);
+    return new_context;
+}
+
+void StorageInMemoryMetadata::restrictSQLSecurityOverriddenSettings(Context & context)
+{
+    context.restrictParallelReplicasInSQLSecurityOverriddenBody();
 
     /// The obsolete `allow_experimental_analyzer` is normalized in `executeQuery`, which this context
     /// does not go through: it starts from the global context and then takes the definer's profile,
     /// and a settings profile is applied without consulting the constraints that refuse a `0`. The
     /// body of this view is analyzed by the analyzer either way, so a `0` left here would only make
     /// `getSetting` inside the body report an analysis that did not happen.
-    if (!new_context->getSettingsRef()[Setting::allow_experimental_analyzer])
-        new_context->setSetting("allow_experimental_analyzer", true);
-
-    return new_context;
+    if (!context.getSettingsRef()[Setting::allow_experimental_analyzer])
+        context.setSetting("allow_experimental_analyzer", true);
 }
 
 void StorageInMemoryMetadata::setColumns(ColumnsDescription columns_)

@@ -11,7 +11,7 @@ namespace
 
 ColumnWithTypeAndName makeColumn(const String & name, size_t num_rows)
 {
-    return {ColumnUInt8::create(num_rows, UInt8{0}), std::make_shared<DataTypeUInt8>(), name};
+    return {ColumnUInt8::create(num_rows, UInt8{0}), DB::make_intrusive<DataTypeUInt8>(), name};
 }
 
 }

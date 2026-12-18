@@ -25,6 +25,23 @@ SerializationSubObjectTypedSharedData::SerializationSubObjectTypedSharedData(
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Sub-object {} of the typed shared data of Object has no paths", paths_prefix);
 }
 
+struct DeserializeBinaryBulkStateSubObjectTypedSharedData : public ISerialization::DeserializeBinaryBulkState
+{
+    /// Shared by the readers of the column.
+    ISerialization::DeserializeBinaryBulkStatePtr structure_state;
+    /// The layout SEPARATE: the states of the paths' ordinary typed path serializations, in path order.
+    std::vector<ISerialization::DeserializeBinaryBulkStatePtr> path_states;
+
+    ISerialization::DeserializeBinaryBulkStatePtr cloneImpl(ISerialization::DeserializeBinaryBulkStateCloneContext & context) const override
+    {
+        auto new_state = std::make_shared<DeserializeBinaryBulkStateSubObjectTypedSharedData>(*this);
+        new_state->structure_state = structure_state ? structure_state->clone(context) : nullptr;
+        for (auto & path_state : new_state->path_states)
+            path_state = path_state ? path_state->clone(context) : nullptr;
+        return new_state;
+    }
+};
+
 UInt128 SerializationSubObjectTypedSharedData::getHash(
     const String & paths_prefix_, const SharedTypedPaths & paths_, size_t first_path_index_, size_t num_paths_)
 {
@@ -67,13 +84,48 @@ bool SerializationSubObjectTypedSharedData::supportsPooling() const
 void SerializationSubObjectTypedSharedData::enumerateStreams(
     EnumerateStreamsSettings & settings, const StreamCallback & callback, const SubstreamData & data) const
 {
-    /// The caller has pushed ObjectData and ObjectTypedSharedData. Each path is listed behind its identity element,
-    /// with its bytes of the data stream when a state is at hand.
+    /// The caller has pushed ObjectData and ObjectTypedSharedData.
+    const auto * deserialize_state = data.deserialize_state ? checkAndGetState<DeserializeBinaryBulkStateSubObjectTypedSharedData>(data.deserialize_state) : nullptr;
+
+    /// Without a reader's state the layout of the part is not known, only the header.
+    if (!deserialize_state)
+    {
+        settings.path.push_back(Substream::ObjectTypedSharedDataHeader);
+        callback(settings.path);
+        settings.path.pop_back();
+        return;
+    }
+
+    const auto * structure = checkAndGetState<SerializationObjectTypedSharedData::DeserializeBinaryBulkStateObjectTypedSharedDataStructure>(deserialize_state->structure_state);
+    if (structure->header->layout == SerializationObjectTypedSharedData::Layout::SEPARATE)
+    {
+        settings.path.push_back(Substream::ObjectTypedSharedDataHeader);
+        callback(settings.path);
+        settings.path.pop_back();
+
+        settings.path.push_back(Substream::ObjectTypedSharedDataPaths);
+        for (size_t i = 0; i != paths.size(); ++i)
+        {
+            settings.path.push_back(Substream::ObjectTypedPath);
+            settings.path.back().object_path_name = paths[i].name;
+            auto path_data = SubstreamData(paths[i].serialization)
+                                 .withType(paths[i].type)
+                                 .withSerializationInfo(data.serialization_info)
+                                 .withDeserializeState(deserialize_state->path_states[i]);
+            settings.path.back().data = path_data;
+            paths[i].serialization->enumerateStreams(settings, callback, path_data);
+            settings.path.pop_back();
+        }
+        settings.path.pop_back();
+        return;
+    }
+
+    /// Each path is listed behind its identity element, with its bytes of the data stream.
     for (size_t i = 0; i != paths.size(); ++i)
     {
         settings.path.push_back(SerializationObjectTypedSharedData::getPathElement(paths[i].name));
         SerializationObjectTypedSharedData::enumerateTypedSharedDataStreams(
-            settings, callback, SerializationObjectTypedSharedData::pathsSizeHint(data.deserialize_state, first_path_index + i, 1));
+            settings, callback, SerializationObjectTypedSharedData::pathsSizeHint(deserialize_state->structure_state, first_path_index + i, 1));
         settings.path.pop_back();
     }
 }
@@ -106,17 +158,38 @@ void SerializationSubObjectTypedSharedData::deserializeBinaryBulkStatePrefix(
     if (settings.data_part_type == MergeTreeDataPartType::Unknown)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Sub-object {} of the typed shared data of Object is read outside a data part", paths_prefix);
 
-    /// The caller has pushed ObjectData and ObjectTypedSharedData. The state is the structure state of the column,
-    /// shared with its other readers, with the sub-object's paths requested on it.
+    /// The caller has pushed ObjectData and ObjectTypedSharedData. The structure state of the column is shared with its
+    /// other readers.
     auto structure_state = SerializationObjectTypedSharedData::deserializeStructureStatePrefix(settings, cache, num_paths);
     if (!structure_state)
         return;
 
+    auto sub_object_state = std::make_shared<DeserializeBinaryBulkStateSubObjectTypedSharedData>();
+    sub_object_state->structure_state = std::move(structure_state);
     auto * structure
-        = checkAndGetState<SerializationObjectTypedSharedData::DeserializeBinaryBulkStateObjectTypedSharedDataStructure>(structure_state);
-    for (size_t i = 0; i != paths.size(); ++i)
-        structure->requestPath(first_path_index + i, paths[i]);
-    state = std::move(structure_state);
+        = checkAndGetState<SerializationObjectTypedSharedData::DeserializeBinaryBulkStateObjectTypedSharedDataStructure>(sub_object_state->structure_state);
+    /// The paths are read like ordinary typed paths.
+    if (structure->header->layout == SerializationObjectTypedSharedData::Layout::SEPARATE)
+    {
+        auto & path_states = sub_object_state->path_states;
+        path_states.resize(paths.size());
+        settings.path.push_back(Substream::ObjectTypedSharedDataPaths);
+        for (size_t i = 0; i != paths.size(); ++i)
+        {
+            settings.path.push_back(Substream::ObjectTypedPath);
+            settings.path.back().object_path_name = paths[i].name;
+            paths[i].serialization->deserializeBinaryBulkStatePrefix(settings, path_states[i], cache);
+            settings.path.pop_back();
+        }
+        settings.path.pop_back();
+    }
+    else
+    {
+        for (size_t i = 0; i != paths.size(); ++i)
+            structure->requestPath(first_path_index + i, paths[i]);
+    }
+
+    state = std::move(sub_object_state);
 }
 
 void SerializationSubObjectTypedSharedData::deserializeBinaryBulkWithMultipleStreams(
@@ -130,10 +203,25 @@ void SerializationSubObjectTypedSharedData::deserializeBinaryBulkWithMultipleStr
     if (!state)
         return;
 
-    auto * structure
-        = checkAndGetState<SerializationObjectTypedSharedData::DeserializeBinaryBulkStateObjectTypedSharedDataStructure>(state);
     auto & typed_paths = assert_cast<ColumnObject &>(column).getTypedPaths();
     auto own_column = [&](size_t i) -> IColumn & { return *typed_paths.at(paths[i].name.substr(paths_prefix.size())); };
+
+    auto * sub_object_state = checkAndGetState<DeserializeBinaryBulkStateSubObjectTypedSharedData>(state);
+    auto * structure = checkAndGetState<SerializationObjectTypedSharedData::DeserializeBinaryBulkStateObjectTypedSharedDataStructure>(sub_object_state->structure_state);
+    if (structure->header->layout == SerializationObjectTypedSharedData::Layout::SEPARATE)
+    {
+        auto & path_states = sub_object_state->path_states;
+        settings.path.push_back(Substream::ObjectTypedSharedDataPaths);
+        for (size_t i = 0; i != paths.size(); ++i)
+        {
+            settings.path.push_back(Substream::ObjectTypedPath);
+            settings.path.back().object_path_name = paths[i].name;
+            paths[i].serialization->deserializeBinaryBulkWithMultipleStreams(own_column(i), limit, settings, path_states[i], cache);
+            settings.path.pop_back();
+        }
+        settings.path.pop_back();
+        return;
+    }
 
     /// The caller has pushed ObjectData and ObjectTypedSharedData. The first reader of a call decodes every requested
     /// path, so either every path is in the cache or none is.
