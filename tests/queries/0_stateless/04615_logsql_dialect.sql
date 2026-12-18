@@ -233,8 +233,14 @@ level:=warn | replace_regexp ('[0-9]+', '${0}x') at _msg limit 1 | fields _msg;
 level:=warn | replace ('dur=', '$1') at _msg | fields _msg;
 level:=warn | replace_regexp ('user', `\1`) at _msg | fields _msg;
 level:=warn | replace_regexp ('dur=([0-9]+)ms', `\1`) at _msg | fields _msg;
-level:=warn | replace_regexp ('(i)(p)(=)(5)([.])(6)([.])(7)([.])(8)', '$10') at _msg | fields _msg; -- { serverError NOT_IMPLEMENTED }
-level:=warn | replace_regexp ('user=(?P<who>[a-z]+)', '$who') at _msg | fields _msg; -- { serverError NOT_IMPLEMENTED }
+level:=warn | replace_regexp ('user=([a-z]+)', '[$1é]') at _msg | fields _msg;
+level:=warn | replace_regexp ('user=([a-z]+)', '[${1é}]') at _msg | fields _msg;
+level:=warn | replace_regexp ('user=([a-z]+)', '[$1٣]') at _msg | fields _msg;
+level:=warn | replace_regexp ('user=([a-z]+)', '[$1🙂]') at _msg | fields _msg;
+level:=warn | replace_regexp ('user=([a-z]+)', '[${1}é]') at _msg | fields _msg;
+level:=warn | replace_regexp ('user=([a-z]+)', '[$1Ⅳ]') at _msg | fields _msg;
+level:=warn | replace_regexp ('(i)(p)(=)(5)([.])(6)([.])(7)([.])(8)', '$10') at _msg | fields _msg; -- { clientError NOT_IMPLEMENTED }
+level:=warn | replace_regexp ('user=(?P<who>[a-z]+)', '$who') at _msg | fields _msg; -- { clientError NOT_IMPLEMENTED }
 
 -- pack_json / pack_logfmt
 level:=error | pack_json fields (level, app) as packed | fields packed;

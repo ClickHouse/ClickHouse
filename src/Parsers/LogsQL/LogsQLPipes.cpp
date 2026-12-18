@@ -18,10 +18,12 @@
 #include <Parsers/ASTWindowDefinition.h>
 #include <Parsers/SelectUnionMode.h>
 
+#include <Common/UTF8Helpers.h>
 #include <Common/re2.h>
 
 #include <Common/Exception.h>
 #include <Poco/String.h>
+#include <Poco/Unicode.h>
 
 #include <cctype>
 #include <charconv>
@@ -144,10 +146,16 @@ String translateRegexpReplacement(const String & replacement, int capture_count)
         size_t end = begin;
         while (end < replacement.size())
         {
-            const char c = replacement[end];
-            if ((c < '0' || c > '9') && (c < 'A' || c > 'Z') && (c < 'a' || c > 'z') && c != '_')
+            const auto code_point = UTF8::convertUTF8ToCodePoint(replacement.data() + end, replacement.size() - end);
+            if (!code_point)
                 break;
-            ++end;
+            Poco::Unicode::CharacterProperties properties;
+            Poco::Unicode::properties(*code_point, properties);
+            /// Go regexp reference names contain Unicode letters, decimal digits and underscores.
+            if (*code_point != '_' && properties.category != Poco::Unicode::UCP_LETTER
+                && properties.type != Poco::Unicode::UCP_DECIMAL_NUMBER)
+                break;
+            end += UTF8::seqLength(static_cast<UInt8>(replacement[end]));
         }
 
         if (end == begin || (braced && (end == replacement.size() || replacement[end] != '}')))
