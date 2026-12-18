@@ -47,6 +47,9 @@ public:
     /// Removes the pin from the definition of a `Backup` database; returns whether there was one.
     [[nodiscard]] static bool tryRemovePinnedBackupChain(ASTCreateQuery & create);
     [[nodiscard]] static bool hasBuiltinSetting(std::string_view name);
+    /// A storage policy with a `DiskBackup` reads the backup of a `Backup` database, so only the tables of the database
+    /// that registered it may use it. Throws for any other table.
+    static void checkStoragePolicyOwner(const IStoragePolicy & storage_policy, const StorageID & table_id);
 
     String getEngineName() const override { return "Backup"; }
 

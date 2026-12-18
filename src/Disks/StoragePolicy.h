@@ -142,7 +142,8 @@ public:
     void add(StoragePolicyPtr storage_policy);
 
     /// Adds a temporary storage policy, replacing an existing one with the same name. Throws unless the name starts with
-    /// `TMP_STORAGE_POLICY_PREFIX`, which `updateFromConfig` and `checkCompatibleWith` also take to mean "not from config".
+    /// `TMP_STORAGE_POLICY_PREFIX`, which `updateFromConfig` and `checkCompatibleWith` also take to mean "not from config",
+    /// and refuses to replace a policy whose disks the new one lacks.
     void addOrReplaceTemporary(StoragePolicyPtr storage_policy);
 
 private:

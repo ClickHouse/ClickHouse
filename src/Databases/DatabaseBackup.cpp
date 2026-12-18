@@ -16,6 +16,7 @@
 #include <Common/ThreadPool.h>
 #include <Common/threadPoolCallbackRunner.h>
 #include <Common/setThreadName.h>
+#include <Common/typeid_cast.h>
 
 #include <IO/ReadBufferFromFileBase.h>
 #include <IO/ReadHelpers.h>
@@ -735,6 +736,27 @@ bool DatabaseBackup::tryRemovePinnedBackupChain(ASTCreateQuery & create)
 bool DatabaseBackup::hasBuiltinSetting(std::string_view name)
 {
     return name == backup_metadata_sha256_setting;
+}
+
+void DatabaseBackup::checkStoragePolicyOwner(const IStoragePolicy & storage_policy, const StorageID & table_id)
+{
+    const auto disks = storage_policy.getDisks();
+    if (std::ranges::none_of(disks, [](const DiskPtr & disk) { return typeid_cast<const DiskBackup *>(disk.get()) != nullptr; }))
+        return;
+
+    if (!table_id.database_name.empty())
+    {
+        auto database = DatabaseCatalog::instance().tryGetDatabase(table_id.database_name);
+        const auto * database_backup = typeid_cast<const DatabaseBackup *>(database.get());
+        if (database_backup && buildStoragePolicyName(table_id.database_name, database_backup->config) == storage_policy.getName())
+            return;
+    }
+
+    throw Exception(
+        ErrorCodes::BAD_ARGUMENTS,
+        "The storage policy {} reads the backup of a `Backup` database, only the tables of that database can use it, not {}",
+        backQuote(storage_policy.getName()),
+        table_id.getNameForLogs());
 }
 
 namespace
