@@ -1760,6 +1760,7 @@ class FailureReason(enum.Enum):
     )
     INTERNAL_QUERY_FAIL = "Internal query (CREATE/DROP DATABASE) failed:"
     CONNECTION_ERROR = "Connection error: "
+    LEFTOVER_TABLES = "a new test must drop the tables it creates, left:"
 
     # SKIPPED reasons
     NOT_SUPPORTED = "not supported"
@@ -4885,6 +4886,22 @@ class TestCase:
                 if result.status == TestStatus.FAIL:
                     result.status = TestStatus.SKIPPED
 
+            # Only when the database is the test's own: with `--database`, many tests share it.
+            if (
+                result.status == TestStatus.OK
+                and not args.database
+                and removesuffix(self.name, ".gen") in args.new_tests
+            ):
+                leftover_tables = self.get_leftover_tables()
+                if leftover_tables:
+                    result = TestResult(
+                        self.name,
+                        TestStatus.FAIL,
+                        FailureReason.LEFTOVER_TABLES,
+                        result.total_time,
+                        ", ".join(leftover_tables),
+                    )
+
             self._cleanup(result.status == TestStatus.OK)
 
             return result
@@ -4939,6 +4956,21 @@ class TestCase:
         finally:
             self.remove_settings_from_env()
 
+    def get_leftover_tables(self):
+        # `SHOW TABLES` without its check that the database exists: some tests drop their own database.
+        args = self.testcase_args
+        return (
+            clickhouse_execute(
+                args,
+                f"SELECT name FROM system.tables WHERE database = '{args.testcase_database}' ORDER BY name",
+                settings={
+                    "log_comment": f'{args.testcase_basename}-{args.testcase_database}',
+                },
+            )
+            .decode()
+            .splitlines()
+        )
+
     def _cleanup(self, passed):
         args = self.testcase_args
 
@@ -4978,27 +5010,6 @@ class TestCase:
 
     def _cleanup_database(self, args, timeout):
         database = args.testcase_database
-
-        # Check if the test does not cleanup its tables.
-        # Only for newly added tests. Please extend this check to the old tests as well.
-        if self.case_file >= "02800":
-            leftover_tables = (
-                clickhouse_execute(
-                    args,
-                    f"SHOW TABLES FROM {database}",
-                    timeout=timeout,
-                    settings={
-                        "log_comment": f'{args.testcase_basename}-{args.testcase_database}',
-                    },
-                )
-                .decode()
-                .replace("\n", ", ")
-            )
-
-            if len(leftover_tables) != 0:
-                raise TestException(
-                    f"The test should cleanup its tables ({leftover_tables}), otherwise it is inconvenient for running it locally."
-                )
 
         drop_database_query = f"DROP DATABASE IF EXISTS {database}"
         if args.replicated_database:
@@ -5870,6 +5881,8 @@ def run_tests_array(
                     FailureReason.LIVENESS_CHECK_FAILED,
                     # Every diagnosis rerun would wait out the whole `--timeout`, far beyond the step budget.
                     FailureReason.TIMEOUT,
+                    # Diagnosis reruns do not check leftover tables, so they would misread the failure as flaky.
+                    FailureReason.LEFTOVER_TABLES,
                 )
             ):
                 save_random_settings_artifact(
@@ -8249,6 +8262,10 @@ def parse_args():
         help="File with more test case name regexes, one per line",
     )
     parser.add_argument(
+        "--new-tests-file",
+        help="File with the names of the files a PR adds to the suite, one per line: the tests among them must drop the tables they create",
+    )
+    parser.add_argument(
         "-d",
         "--disabled",
         action="store_true",
@@ -8751,6 +8768,12 @@ def parse_args():
         if not listed_tests:
             parser.error(f"--test-list-file {args.test_list_file} lists no tests")
         args.test += listed_tests
+    args.new_tests = set()
+    if args.new_tests_file:
+        with open(args.new_tests_file, encoding="utf-8") as f:
+            args.new_tests = {
+                removesuffix(line.strip(), *TEST_FILE_EXTENSIONS) for line in f
+            }
     return args
 
 
