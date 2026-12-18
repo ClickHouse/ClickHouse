@@ -1,8 +1,9 @@
 #pragma once
 
-// What the fixtures need of the AST of ClickHouse: the base class with its `children`, the aliases of
-// src/Parsers/IAST_fwd.h, and a stand-in for boost::intrusive_ptr. Nothing here is a finding.
+// What the fixtures need of the AST of ClickHouse: the base class with its `children` and `forEachPointerToChild`,
+// the aliases of src/Parsers/IAST_fwd.h, and a stand-in for boost::intrusive_ptr. Nothing here is a finding.
 
+#include <functional>
 #include <vector>
 
 namespace boost
@@ -42,6 +43,9 @@ public:
         children.push_back(child);
         field = static_cast<T *>(child.get());
     }
+
+protected:
+    virtual void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)>) {}
 };
 
 class ASTLeaf : public IAST

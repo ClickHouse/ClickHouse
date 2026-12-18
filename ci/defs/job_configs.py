@@ -536,9 +536,9 @@ class JobConfigs:
         digest_config=tidy_changed_files_digest_config,
         needs_submodules=True,
     )
-    # The check of owning fields of AST classes (`utils/clang-tidy-plugin`) on
-    # the lines a pull request changes. The tree has about two hundred such
-    # fields, so the check is a requirement for new code and not a part of the
+    # The checks of the fields of AST classes (`utils/clang-tidy-plugin`) on
+    # the lines a pull request changes. The tree has hundreds of fields they
+    # report, so they are requirements for new code and not a part of the
     # full clang-tidy check. It is a `build_clickhouse.py` build type for the
     # reason the limited clang-tidy check is one: it needs the checkout, version
     # and cmake steps of the tidy build. It has no digest: the result depends on

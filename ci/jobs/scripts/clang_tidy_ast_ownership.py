@@ -1,26 +1,35 @@
-"""The check `clickhouse-ast-owning-field` on the lines a pull request changes.
+"""The checks of the fields of AST classes on the lines a pull request changes.
 
-The check (`utils/clang-tidy-plugin`) reports a field of a class derived from
-`DB::IAST` that holds an owning pointer to an AST node. The tree has about two
-hundred such fields, so the check cannot be a part of the full clang-tidy
-check: it is a requirement for new code. This module reports a finding only
-when the change touches the lines of its declaration.
+The checks (`utils/clang-tidy-plugin`) look at the fields of a class derived
+from `DB::IAST`. `clickhouse-ast-owning-field` reports a field that holds an
+owning pointer to an AST node. `clickhouse-ast-unnamed-child-pointer` reports
+a field that points to an AST node and that `forEachPointerToChild` of its
+class does not name. The tree has hundreds of such fields, so the checks
+cannot be a part of the full clang-tidy check: they are requirements for new
+code. This module reports a finding only when the change touches the lines of
+its declaration.
 
 The job is configured like the full tidy build, and selects and prepares the
 translation units like the limited clang-tidy check: the helpers of
 `clang_tidy_changed_files.py` are used as they are. The differences from that
 check:
 
-- The module of checks is built here and loaded into clang-tidy, and this
-  check runs in place of those `.clang-tidy` enables.
+- The module of checks is built here and loaded into clang-tidy, and these
+  checks run in place of those `.clang-tidy` enables.
 - A finding is reported by the lines of the change instead of by its files. The
   lines come from `git diff` of the merge commit that is checked out, not from
   the list of changed files the workflow stores.
 - Nothing is analyzed for a change of the clang-tidy configuration or of an
   input of a generated header: no canaries, no consumers of generated headers.
+- A translation unit cannot always tell whether a field is a finding of
+  `clickhouse-ast-unnamed-child-pointer`: it may have not the body of
+  `forEachPointerToChild`, or not the definition of a class the field
+  points to. Such a finding stands only when no analyzed translation unit
+  could tell, see `undecided_by_all`.
 """
 
 import glob
+import itertools
 import os
 import re
 import shlex
@@ -35,12 +44,13 @@ from ci.praktika.utils import Shell, Utils
 # Name of the result this module reports inside the job.
 RESULT_NAME = "AST ownership"
 
-CHECK = "clickhouse-ast-owning-field"
+CHECKS = ("clickhouse-ast-owning-field", "clickhouse-ast-unnamed-child-pointer")
 PLUGIN_DIR = "utils/clang-tidy-plugin"
 PLUGIN_LIBRARY = "libclickhouse_clang_tidy_plugin.so"
 
-# The fixtures of the check are compiled by themselves, without the compilation
-# database of the build.
+# The fixtures of a check are `tests/<name of the check>/*.cpp`. They are
+# compiled by themselves, without the compilation database of the build.
+FIXTURES_DIR = f"{PLUGIN_DIR}/tests"
 FIXTURE_COMPILE_ARGS = ("--", "-std=c++23")
 
 # Wall-clock bound for fetching one commit of the base branch.
@@ -52,8 +62,14 @@ _BLOCK_HEADER_RE = re.compile(
     r"^@@ -\d+(?:,(?P<old_count>\d+))? \+(?P<start>\d+)(?:,(?P<count>\d+))? @@"
 )
 _LINE_RE = re.compile(r"^[^:]+:(?P<line>\d+):")
+_CHECK_NAME_RE = re.compile(r" \[(?P<check>[\w-]+)\]$")
 _SPAN_NOTE_RE = re.compile(r": note: this finding spans (?P<span>\d+) lines$")
-_MARKER_RE = re.compile(r"// EXPECT(?P<records>\(FollowRecords\))?: field (?P<span>\d+)")
+# How `clickhouse-ast-unnamed-child-pointer` ends a finding about a field that
+# the translation unit cannot judge.
+UNDECIDED_ENDING = "cannot be told here"
+_MARKER_RE = re.compile(
+    r"// EXPECT(?P<records>\(FollowRecords\))?: (?P<kind>field|undecided) (?P<span>\d+)"
+)
 
 
 class Change(NamedTuple):
@@ -70,6 +86,8 @@ class Finding(NamedTuple):
     line: int
     # The lines from `line` to the line of the name of the field.
     span: int
+    # The translation unit could not tell whether the field is a finding.
+    undecided: bool
     text: str
 
 
@@ -192,8 +210,8 @@ def touches(change, finding):
     )
 
 
-def check_config(follow_records):
-    """The clang-tidy configuration that leaves the check alone enabled.
+def check_config(checks, follow_records):
+    """The clang-tidy configuration that leaves `checks` alone enabled.
 
     Given with `--config`, it would replace the `.clang-tidy` files of the
     tree. `InheritParentConfig` applies it on top of them instead, which keeps
@@ -201,35 +219,87 @@ def check_config(follow_records):
     full check compiles it with. The tidy build has `-Werror`, and a compiler
     warning that these options silence would fail the translation unit.
     """
+    options = ", ".join(
+        f"{check}.FollowRecords: {str(follow_records).lower()}" for check in checks
+    )
     return (
-        f"{{InheritParentConfig: true, Checks: '-*,{CHECK}', "
-        f"CheckOptions: {{{CHECK}.FollowRecords: {str(follow_records).lower()}}}}}"
+        f"{{InheritParentConfig: true, Checks: '-*,{','.join(checks)}', "
+        f"CheckOptions: {{{options}}}}}"
     )
 
 
 def findings_of(output):
-    """The findings of the check in the output of clang-tidy."""
+    """The findings of the checks in the output of clang-tidy."""
     findings = []
     for diagnostic in limited_check.parse_diagnostics(output):
-        if diagnostic["level"] != "warning" or not diagnostic["message"].endswith(f"[{CHECK}]"):
+        name = _CHECK_NAME_RE.search(diagnostic["message"])
+        if diagnostic["level"] != "warning" or name is None or name.group("check") not in CHECKS:
             continue
         rows = diagnostic["text"].splitlines()
         spans = [match.group("span") for match in map(_SPAN_NOTE_RE.search, rows) if match]
         if len(spans) != 1:
-            raise RuntimeError(f"A finding of {CHECK} has not exactly one note with its span: {rows[0]}")
+            raise RuntimeError(
+                f"A finding of {name.group('check')} has not exactly one note with its span: {rows[0]}"
+            )
         findings.append(
             Finding(
                 file=os.path.realpath(diagnostic["file"]),
                 line=int(_LINE_RE.match(rows[0]).group("line")),
                 span=int(spans[0]),
+                undecided=UNDECIDED_ENDING in diagnostic["message"],
                 text=diagnostic["text"],
             )
         )
     return findings
 
 
+def undecided_by_all(findings_by_unit, includes):
+    """The undecided findings that stand, by translation unit.
+
+    A translation unit reports that it cannot tell about a field when it has
+    not the body of `forEachPointerToChild`, or not the definition of a class
+    the field points to. Another one that compiles the file of the field
+    and does not report the same could tell: it reports the field as not
+    named, or says nothing because the field is named or points to no node.
+    So an undecided finding stands only when every analyzed translation unit
+    that includes the file reports the field as undecided.
+
+    Three things are taken on trust. `includes` reads the text of the include
+    directives, so a translation unit that names the file under a condition
+    that does not hold passes for one that could tell. A translation unit
+    says nothing about a field of a class template that it does not
+    instantiate when the type of the field depends on a parameter. And it
+    says nothing about a field that holds by value a class it only declares
+    (`std::vector<Target>`): the checks do not look at such a class.
+
+    `findings_by_unit` has the findings of every translation unit that was
+    analyzed to the end; `includes(unit, file)` tells whether a translation
+    unit includes a file.
+    """
+    standing = {}
+    for unit, findings in findings_by_unit.items():
+        for finding in findings:
+            if not finding.undecided:
+                continue
+            # Not by the text of the finding: clang prints a header by the
+            # path it was reached through.
+            place = (finding.file, finding.line)
+            decided_elsewhere = any(
+                other != unit
+                and includes(other, finding.file)
+                and not any(
+                    found.undecided and (found.file, found.line) == place
+                    for found in others
+                )
+                for other, others in findings_by_unit.items()
+            )
+            if not decided_elsewhere:
+                standing.setdefault(unit, []).append(finding)
+    return standing
+
+
 def not_analyzed_reason(output, returncode):
-    """Why the output of clang-tidy says nothing about the check, or an empty string."""
+    """Why the output of clang-tidy says nothing about the checks, or an empty string."""
     error = limited_check.infrastructure_error(output, returncode)
     if error:
         return error
@@ -279,7 +349,7 @@ def build_plugin(tidy, cxx_compiler, repo_dir, temp_dir):
     llvm_prefix = os.path.dirname(os.path.dirname(os.path.realpath(tidy)))
     build_dir = f"{temp_dir}/clang_tidy_plugin"
     result = Result.from_commands_run(
-        name="Build the check",
+        name="Build the checks",
         command=[
             f"cmake -S {shlex.quote(f'{repo_dir}/{PLUGIN_DIR}')} -B {shlex.quote(build_dir)} -G Ninja "
             f"-DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER={shlex.quote(cxx_compiler)} "
@@ -292,37 +362,44 @@ def build_plugin(tidy, cxx_compiler, repo_dir, temp_dir):
 
 
 def expected_in_fixture(path, follow_records):
-    """The `(line, span)` of every finding the markers of a fixture expect."""
+    """The `(line, span, kind)` of every finding the markers of a fixture expect."""
     expected = []
     with open(path, "r", encoding="utf-8") as fixture:
         for number, row in enumerate(fixture, start=1):
             for marker in _MARKER_RE.finditer(row):
                 if follow_records or not marker.group("records"):
-                    expected.append((number, int(marker.group("span"))))
+                    expected.append((number, int(marker.group("span")), marker.group("kind")))
     return sorted(expected)
 
 
 def check_on_fixtures(tidy, plugin, repo_dir, log_dir):
-    """Run the check on its fixtures and compare the findings with their markers.
+    """Run every check on its fixtures and compare the findings with their markers.
 
     A module that is loaded and reports nothing looks like a clean change. So
     the fixtures are checked in every run, with the clang-tidy binary and the
     module the run uses.
     """
     stop_watch = Utils.Stopwatch()
-    fixtures = sorted(glob.glob(f"{repo_dir}/{PLUGIN_DIR}/tests/*.cpp"))
-    if not fixtures:
-        raise RuntimeError(f"The check has no fixtures in {repo_dir}/{PLUGIN_DIR}/tests")
+    fixtures_dir = f"{repo_dir}/{FIXTURES_DIR}"
+    fixtures = {check: sorted(glob.glob(f"{fixtures_dir}/{check}/*.cpp")) for check in CHECKS}
+    without = [check for check, paths in fixtures.items() if not paths]
+    if without:
+        raise RuntimeError(f"No fixtures in {fixtures_dir} for {without}")
     log_file = f"{log_dir}/fixtures.log"
     differences = []
     with open(log_file, "w", encoding="utf-8") as log:
-        for follow_records in (True, False):
-            for path in fixtures:
-                name = f"{os.path.basename(path)}, FollowRecords: {follow_records}"
+        for check, follow_records in itertools.product(CHECKS, (True, False)):
+            for path in fixtures[check]:
+                name = f"{check}/{os.path.basename(path)}, FollowRecords: {follow_records}"
                 command, output, returncode = run_clang_tidy(
                     tidy,
                     plugin,
-                    [f"--config={check_config(follow_records)}", path, *FIXTURE_COMPILE_ARGS],
+                    [
+                        f"--config={check_config([check], follow_records)}",
+                        path,
+                        *FIXTURE_COMPILE_ARGS,
+                        f"-I{fixtures_dir}",
+                    ],
                 )
                 log.write(f"{' '.join(command)}\n\n{output}\n")
                 if returncode is None:
@@ -333,15 +410,18 @@ def check_on_fixtures(tidy, plugin, repo_dir, log_dir):
                     differences.append(f"{name}: {reason}")
                     continue
                 expected = expected_in_fixture(path, follow_records)
-                found = sorted((finding.line, finding.span) for finding in findings_of(output))
+                found = sorted(
+                    (finding.line, finding.span, "undecided" if finding.undecided else "field")
+                    for finding in findings_of(output)
+                )
                 if found != expected:
                     differences.append(
-                        f"{name}: expected (line, span) {sorted(set(expected) - set(found))} are not reported, "
+                        f"{name}: expected (line, span, kind) {sorted(set(expected) - set(found))} are not reported, "
                         f"reported {sorted(set(found) - set(expected))} are not expected; "
                         f"{len(found)} reported, {len(expected)} expected"
                     )
     return Result(
-        name="Test the check",
+        name="Test the checks",
         status=Result.Status.FAIL if differences else Result.Status.OK,
         start_time=stop_watch.start_time,
         duration=stop_watch.duration,
@@ -350,8 +430,22 @@ def check_on_fixtures(tidy, plugin, repo_dir, log_dir):
     )
 
 
+class Analysis(NamedTuple):
+    """What clang-tidy said about one translation unit."""
+
+    # The path of the translation unit in the repository.
+    name: str
+    log_file: str
+    start_time: float
+    duration: float
+    # Why there is no verdict about the translation unit, or an empty string.
+    error: str
+    # The findings on the lines of the change.
+    touched: list
+
+
 def analyze(translation_unit, tidy, plugin, db_dir, filter_regex, log_dir, changes, repo_dir):
-    """Analyze one translation unit and turn the outcome into a `Result`.
+    """Analyze one translation unit, return its `Analysis`.
 
     `changes` is the `Change` of every changed file by its resolved path.
     """
@@ -365,7 +459,7 @@ def analyze(translation_unit, tidy, plugin, db_dir, filter_regex, log_dir, chang
         [
             "-p",
             db_dir,
-            f"--config={check_config(follow_records=True)}",
+            f"--config={check_config(CHECKS, follow_records=True)}",
             f"--header-filter={filter_regex}",
             translation_unit,
         ],
@@ -373,38 +467,62 @@ def analyze(translation_unit, tidy, plugin, db_dir, filter_regex, log_dir, chang
     with open(log_file, "w", encoding="utf-8") as log:
         log.write(" ".join(command) + "\n\n" + output)
 
+    touched = []
     if returncode is None:
-        status = Result.Status.ERROR
-        info = f"clang-tidy did not finish within {limited_check.TIDY_TIMEOUT} seconds"
-    elif reason := not_analyzed_reason(output, returncode):
-        status, info = Result.Status.ERROR, reason
+        error = f"clang-tidy did not finish within {limited_check.TIDY_TIMEOUT} seconds"
     else:
+        error = not_analyzed_reason(output, returncode)
+    if not error:
         touched = [
             finding
             for finding in findings_of(output)
             if finding.file in changes and touches(changes[finding.file], finding)
         ]
-        status = Result.Status.FAIL if touched else Result.Status.OK
-        info = "\n".join(finding.text for finding in touched)
+    return Analysis(name, log_file, stop_watch.start_time, stop_watch.duration, error, touched)
 
-    return Result(
-        name=name,
-        status=status,
-        start_time=stop_watch.start_time,
-        duration=stop_watch.duration,
-        info=info,
-        files=[log_file],
+
+def results_of(analyses, repo_dir):
+    """The `Result` of every analyzed translation unit."""
+    root = os.path.realpath(repo_dir)
+    standing = undecided_by_all(
+        {analysis.name: analysis.touched for analysis in analyses if not analysis.error},
+        lambda unit, file: limited_check.includes_transitively(
+            unit, os.path.relpath(file, root), repo_dir
+        ),
     )
+    results = []
+    for analysis in analyses:
+        reported = [
+            finding
+            for finding in analysis.touched
+            if not finding.undecided or finding in standing.get(analysis.name, ())
+        ]
+        if analysis.error:
+            status, info = Result.Status.ERROR, analysis.error
+        else:
+            status = Result.Status.FAIL if reported else Result.Status.OK
+            info = "\n".join(finding.text for finding in reported)
+        results.append(
+            Result(
+                name=analysis.name,
+                status=status,
+                start_time=analysis.start_time,
+                duration=analysis.duration,
+                info=info,
+                files=[analysis.log_file],
+            )
+        )
+    return results
 
 
 def run(changes, repo_dir, build_dir, temp_dir):
-    """Run the check on the lines of `changes` and report it as a single `Result`.
+    """Run the checks on the lines of `changes` and report them as a single `Result`.
 
     `changes` is the `Change` of every changed file by its path in the repository.
     """
     stop_watch = Utils.Stopwatch()
     changed = limited_check.analyzable_changed_files(changes, repo_dir)
-    print(f"Changed files the check analyzes: {changed}")
+    print(f"Changed files the checks analyze: {changed}")
     if not changed:
         return Result.create_from(
             name=RESULT_NAME,
@@ -433,12 +551,12 @@ def run(changes, repo_dir, build_dir, temp_dir):
     if notes:
         # The notes are worded for the limited clang-tidy check, which leaves
         # what it does not analyze to the full one. The full check does not run
-        # this check.
+        # these checks.
         notes.insert(
             0,
             "Some changed files are not analyzed. The notes below are those of the limited "
             "clang-tidy check: where they leave a file to the full clang-tidy check, that "
-            "does not hold for this check, which nothing else runs.",
+            "does not hold for these checks, which nothing else runs.",
         )
     for note in notes:
         print(f"NOTE: {note}")
@@ -481,7 +599,7 @@ def run(changes, repo_dir, build_dir, temp_dir):
         f"with {workers} worker(s), --header-filter={filter_regex}"
     )
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        results.extend(
+        analyses = list(
             pool.map(
                 lambda unit: analyze(
                     unit,
@@ -496,6 +614,7 @@ def run(changes, repo_dir, build_dir, temp_dir):
                 translation_units,
             )
         )
+    results.extend(results_of(analyses, repo_dir))
 
     return Result.create_from(
         name=RESULT_NAME, results=results, stopwatch=stop_watch, info=notes

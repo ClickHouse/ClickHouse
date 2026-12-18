@@ -14,7 +14,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # Nothing is linked: the symbols come from the clang-tidy binary when it loads the module.
-add_library(clickhouse_clang_tidy_plugin MODULE AstOwningFieldCheck.cpp)
+add_library(clickhouse_clang_tidy_plugin MODULE AstFieldChecks.cpp)
 target_include_directories(clickhouse_clang_tidy_plugin SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS} ${CLANG_INCLUDE_DIRS})
 # `LLVM_DEFINITIONS` is one string of `-D` options.
 separate_arguments(LLVM_DEFINITIONS_LIST NATIVE_COMMAND ${LLVM_DEFINITIONS})

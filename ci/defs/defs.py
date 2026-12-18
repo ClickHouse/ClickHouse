@@ -405,7 +405,7 @@ class BuildTypes(metaclass=MetaClasses.WithIter):
     # to be part of the merge queue.
     # See ci/jobs/scripts/clang_tidy_changed_files.py.
     ARM_TIDY_CHANGED_FILES = "arm_tidy_changed_files"
-    # The check of owning fields of AST classes on the lines a pull request
+    # The checks of the fields of AST classes on the lines a pull request
     # changes. Configured exactly like `arm_tidy`.
     # See ci/jobs/scripts/clang_tidy_ast_ownership.py.
     ARM_TIDY_AST_OWNERSHIP = "arm_tidy_ast_ownership"

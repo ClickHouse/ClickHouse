@@ -95,7 +95,7 @@ def flavor_cmake_options(cmake_cmd, official, is_private):
 BUILD_TYPE_TO_CMAKE[BuildTypes.ARM_TIDY_CHANGED_FILES] = BUILD_TYPE_TO_CMAKE[
     BuildTypes.ARM_TIDY
 ]
-# So does the check of owning fields of AST classes: it analyzes the translation
+# So do the checks of the fields of AST classes: they analyze the translation
 # units as the tidy build compiles them. See the `ARM_TIDY_AST_OWNERSHIP` branch
 # below and ci/jobs/scripts/clang_tidy_ast_ownership.py.
 BUILD_TYPE_TO_CMAKE[BuildTypes.ARM_TIDY_AST_OWNERSHIP] = BUILD_TYPE_TO_CMAKE[
@@ -753,8 +753,8 @@ def main():
         Result.create_from(results=results).complete_job(do_not_cache=True)
         return
 
-    # The check of owning fields of AST classes has no build of its own either,
-    # and its verdict depends on the lines of the change, so it is not cached.
+    # The checks of the fields of AST classes have no build of their own either,
+    # and their verdict depends on the lines of the change, so it is not cached.
     if build_type == BuildTypes.ARM_TIDY_AST_OWNERSHIP:
         if res and JobStages.BUILD in stages:
             results.append(

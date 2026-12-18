@@ -249,6 +249,18 @@ void owning_pointer_to_something_else()
     };
 }
 
+// A limit: the class is only declared here, and it can be a node where it is defined. Not reported.
+class ASTNeverDefined;
+
+void owning_pointer_to_a_class_that_is_not_defined()
+{
+    struct Node : IAST
+    {
+        boost::intrusive_ptr<ASTNeverDefined> counted;
+        std::shared_ptr<ASTNeverDefined> shared;
+    };
+}
+
 void pointer_that_does_not_own()
 {
     struct Node : IAST
