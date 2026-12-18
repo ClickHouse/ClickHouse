@@ -13,8 +13,7 @@ SELECT 'UInt512', avg(number * toUInt512(2)), avg(toUInt512(2) * number), avg(nu
 
 SELECT avg(toNullable(number) * toInt256(2)), avg(number * toNullable(toInt256(2))), avg(number * toLowCardinality(toInt256(2))), AVG(number * toInt128(2)) FROM numbers(5);
 
--- Nor any operation on an integer wider than 64 bits: `avg` sums it in its own type and rounds the mean to `Float64`.
-SELECT avg(toInt128(number + 1000000000000000000) - 1000000000000000000) FROM numbers(3);
+-- Nor an operation that would be moved out of `avg` before one of them.
 WITH 1000000000000000000 AS c SELECT avg((number + toInt128(c)) - c) FROM numbers(3);
 WITH 1000000000000000000 AS c SELECT avg((number + toUInt256(c)) - c) FROM numbers(3);
 WITH bitShiftLeft(toInt128(1), 126) AS c SELECT avg((number + c) / c) FROM numbers(2);
@@ -23,7 +22,6 @@ WITH bitShiftLeft(toInt512(1), 510) AS c SELECT avg((number + c) / c) FROM numbe
 WITH 9007199254740992 AS c SELECT avg((number * 4 + toInt128(2 * c)) / 2 - c) FROM numbers(2);
 WITH 9007199254740992 AS c SELECT avg((number * 4 + toUInt256(2 * c)) / 2 - c) FROM numbers(2);
 WITH 9007199254740992 AS c SELECT avg((number * 4 + toInt512(2 * c)) / 2 - c) FROM numbers(2);
-SELECT count() FROM (EXPLAIN SYNTAX run_query_tree_passes = 1 SELECT avg(toInt256(number) * 2) FROM numbers(5)) WHERE explain ILIKE 'SELECT avg(multiply(%';
 
 -- Nor an operation with a float result on an integer out of `sum` or `avg`: they would add up the integer, which can overflow.
 SELECT avg(number / toInt256(2)) FROM numbers(9223372036854775808, 2);
@@ -36,6 +34,9 @@ SELECT sum(number * 0.5), sum(number / 2.), avg(number + 0.5), sum(0.5 * number)
 SELECT sum(number * 0.5), sum(number / 2.), avg(number + 0.5), sum(0.5 * number), avg(0.5 - number) FROM numbers(9223372036854775808, 2) SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 0;
 
 -- The rewrite is kept where the hoisted operation has a result.
+SELECT avg(toInt64(x) * 2) FROM values('x Int128', 2305843009213693952, 2305843009213693953);
+SELECT avg(x * 2) FROM (SELECT bitShiftLeft(toInt128(1), 125) + number AS x FROM numbers(2));
+SELECT count() FROM (EXPLAIN SYNTAX run_query_tree_passes = 1 SELECT avg(toInt256(number) * 2) FROM numbers(5)) WHERE explain ILIKE 'SELECT multiply(avg(%';
 SELECT count() FROM (EXPLAIN SYNTAX run_query_tree_passes = 1 SELECT sum(toFloat64(number) / 2) FROM numbers(5)) WHERE explain ILIKE 'SELECT divide(sum(%';
 SELECT count() FROM (EXPLAIN SYNTAX run_query_tree_passes = 1 SELECT avg(toFloat64(number) * 0.5) FROM numbers(5)) WHERE explain ILIKE 'SELECT multiply(avg(%';
 SELECT count() FROM (EXPLAIN SYNTAX run_query_tree_passes = 1 SELECT sum(toInt256(number) * 2) FROM numbers(5)) WHERE explain ILIKE 'SELECT multiply(sum(%';

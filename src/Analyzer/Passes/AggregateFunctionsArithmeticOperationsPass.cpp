@@ -7,7 +7,6 @@
 #include <Functions/IFunction.h>
 
 #include <Analyzer/InDepthQueryTreeVisitor.h>
-#include <Analyzer/ColumnNode.h>
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/Utils.h>
@@ -77,15 +76,31 @@ bool isWideInteger(const DataTypePtr & type)
     return isInteger(stripped_type) && !isNativeInteger(stripped_type);
 }
 
-/// Whether `node` or an argument of it at any depth is an integer wider than 64 bits.
-bool hasWideIntegerSubexpression(const QueryTreeNodePtr & node)
+/// Whether `node`, or an operation that this pass moves out of `avg` after moving `node` out, is `plus`, `minus` or `multiply`
+/// with an integer constant wider than 64 bits.
+bool hasWideIntegerConstantToMoveOutOfAvg(const QueryTreeNodePtr & node)
 {
-    if (!node->as<FunctionNode>() && !node->as<ColumnNode>() && !node->as<ConstantNode>())
-        return false;
-    if (isWideInteger(node->getResultType()))
-        return true;
     const auto * function_node = node->as<FunctionNode>();
-    return function_node && std::ranges::any_of(function_node->getArguments().getNodes(), hasWideIntegerSubexpression);
+    if (!function_node)
+        return false;
+
+    const auto & function_name = function_node->getFunctionName();
+    const bool is_division = function_name == "divide" || function_name == "divideExact";
+    if (!is_division && function_name != "plus" && function_name != "minus" && function_name != "multiply")
+        return false;
+
+    const auto & arguments = function_node->getArguments().getNodes();
+    if (arguments.size() != 2)
+        return false;
+
+    const auto * right_constant_node = arguments[1]->as<ConstantNode>();
+    const auto * constant_node = right_constant_node ? right_constant_node : arguments[0]->as<ConstantNode>();
+    if (!constant_node)
+        return false;
+
+    if (!is_division && isWideInteger(constant_node->getResultType()))
+        return true;
+    return hasWideIntegerConstantToMoveOutOfAvg(arguments[right_constant_node ? 0 : 1]);
 }
 
 /** Rewrites:   sum([multiply|divide]) -> [multiply|divide](sum)
@@ -195,14 +210,9 @@ public:
             return;
 
         /// `avg` returns `Float64`, and only a division has a result for a `Float64` and an integer wider than 64 bits.
-        /// `avg` sums such an integer in its own type, which can overflow, and rounds the mean to `Float64`.
-        if (lower_aggregate_function_name == "avg")
-        {
-            if (hasWideIntegerSubexpression(moved_argument)
-                || (arithmetic_function_name != "divide" && arithmetic_function_name != "divideExact"
-                    && isWideInteger(constant_node->getResultType())))
-                return;
-        }
+        /// The operations that would be moved out before such one stay inside too, so `avg` keeps the whole expression.
+        if (lower_aggregate_function_name == "avg" && hasWideIntegerConstantToMoveOutOfAvg(arithmetic_function_node))
+            return;
 
         /** Need reverse max <-> min for:
           *
