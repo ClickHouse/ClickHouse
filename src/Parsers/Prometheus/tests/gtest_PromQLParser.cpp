@@ -2230,6 +2230,61 @@ PrometheusQueryTree(INSTANT_VECTOR):
 }
 
 
+TEST(PromQLParser, HistogramTrimOperators)
+{
+    /// The parser knows the trim operators, so a query with one fails later as an operator that isn't implemented,
+    /// not here as a syntax error.
+    EXPECT_EQ(parse("up >/ 1"), R"(
+up >/ 1
+
+PrometheusQueryTree(INSTANT_VECTOR):
+    BinaryOperator(>/)
+        InstantSelector:
+            __name__ EQ 'up'
+        Scalar(1)
+)");
+
+    EXPECT_EQ(parse("up </ 1"), R"(
+up </ 1
+
+PrometheusQueryTree(INSTANT_VECTOR):
+    BinaryOperator(</)
+        InstantSelector:
+            __name__ EQ 'up'
+        Scalar(1)
+)");
+
+    /// Vector matching is written as for the other binary operators.
+    expectRoundTrip("foo >/ on(job) bar", "foo >/ on(job) bar");
+    expectRoundTrip("foo </ ignoring(job) bar", "foo </ ignoring(job) bar");
+
+    /// The precedence is that of the comparison operators: lower than `+`, higher than `and`.
+    expectRoundTrip("a + b >/ c", "a + b >/ c");
+    expectRoundTrip("(a + b) >/ c", "a + b >/ c");
+    expectRoundTrip("a + (b >/ c)", "a + (b >/ c)");
+    expectRoundTrip("a </ b and c", "a </ b and c");
+    expectRoundTrip("a </ (b and c)", "a </ (b and c)");
+
+    /// `>` and `<` followed by another operand are still comparisons.
+    expectRoundTrip("a > b / c", "a > b / c");
+    expectRoundTrip("a < b / c", "a < b / c");
+
+    /// The trim operators aren't comparisons, so they don't take the `bool` modifier.
+    for (const auto & [query, expected_error_pos] : std::initializer_list<std::pair<std::string_view, size_t>>{
+             {"up >/ bool 1", 6},
+             {"up </ bool 1", 6},
+         })
+    {
+        PrometheusQueryTree query_tree;
+        String error_message;
+        size_t error_pos = String::npos;
+
+        EXPECT_FALSE(query_tree.tryParse(query, 3, &error_message, &error_pos)) << query;
+        EXPECT_EQ(error_message, "bool modifier can only be used on comparison operators") << query;
+        EXPECT_EQ(error_pos, expected_error_pos) << query;
+    }
+}
+
 TEST(PromQLParser, StandaloneStepRangeFunctions)
 {
     for (const auto * query :
