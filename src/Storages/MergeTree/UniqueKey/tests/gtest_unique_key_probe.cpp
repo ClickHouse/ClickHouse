@@ -643,7 +643,7 @@ TEST_F(UniqueKeyProbeDeathTest, DuplicateLiveKeyAcrossPartsIsRejected)
     /// regular expressions or with its own simple engine depending on the platform.
     EXPECT_DEATH(
         {
-            Poco::AutoPtr<Poco::ConsoleChannel> channel(new Poco::ConsoleChannel);
+            Poco::AutoPtr<Poco::ConsoleChannel> channel(new Poco::ConsoleChannel(std::cerr));
             Poco::Logger::root().setChannel(channel);
             Poco::Logger::root().setLevel("fatal");
             probeKey(probe, 5);

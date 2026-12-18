@@ -3,7 +3,6 @@
 #include <Common/Exception.h>
 #include <Common/TargetSpecific.h>
 #include <base/defines.h>
-#include <base/simd.h>
 
 #include <Poco/String.h>
 
@@ -72,15 +71,16 @@ MULTITARGET_FUNCTION_X86_V4(
     multiplyAddVectorsImpl,
     MULTITARGET_FUNCTION_BODY((const UInt8 * powers, const UInt8 * __restrict in, UInt8 * __restrict out, size_t size) /// NOLINT(bugprone-macro-repeated-side-effects)
     {
-        for (size_t i = 0; i + sizeof(UInt8x64) <= size; i += sizeof(UInt8x64))
+        using Vector = uint8_t __attribute__((vector_size(64)));
+        for (size_t i = 0; i + sizeof(Vector) <= size; i += sizeof(Vector))
         {
-            UInt8x64 x;
-            UInt8x64 result;
-            SIMD::load(x, in + i);
-            SIMD::load(result, out + i);
+            Vector x;
+            Vector result;
+            memcpy(&x, in + i, sizeof(x));
+            memcpy(&result, out + i, sizeof(result));
             for (size_t b = 0; b < 8; ++b)
                 result ^= ((x >> b) & 1) * static_cast<uint8_t>(powers[b]);
-            SIMD::store(out + i, result);
+            memcpy(out + i, &result, sizeof(result));
         }
     }))
 

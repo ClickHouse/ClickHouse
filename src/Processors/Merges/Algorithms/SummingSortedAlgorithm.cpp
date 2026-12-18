@@ -31,7 +31,6 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int MEMORY_LIMIT_EXCEEDED;
     extern const int CORRUPTED_DATA;
-    extern const int SIZES_OF_ARRAYS_DONT_MATCH;
 }
 
 /// Stores numbers of key-columns and value-columns.
@@ -143,7 +142,7 @@ static bool isColumnOrAncestorInNames(
 }
 
 /// Returns true if merge result is not empty
-static bool mergeMap(const SummingSortedAlgorithm::MapDescription & desc, const Names & column_names,
+static bool mergeMap(const SummingSortedAlgorithm::MapDescription & desc,
                      Row & row, Columns & row_columns, VectorWithMemoryTracking<size_t> & row_column_rows,
                      const ColumnRawPtrs & raw_columns, size_t row_number)
 {
@@ -194,23 +193,6 @@ static bool mergeMap(const SummingSortedAlgorithm::MapDescription & desc, const 
     auto merge = [&](const Row & matrix)
     {
         size_t rows = matrix[desc.key_col_nums[0]].safeGet<Array>().size();
-
-        auto check_size = [&](size_t col_num)
-        {
-            size_t size = matrix[col_num].safeGet<Array>().size();
-            if (size != rows)
-                throw Exception(
-                    ErrorCodes::SIZES_OF_ARRAYS_DONT_MATCH,
-                    "Arrays '{}' and '{}' of a nested map summed by SummingMergeTree have different sizes ({} and {}) in one row",
-                    column_names[desc.key_col_nums[0]],
-                    column_names[col_num],
-                    rows,
-                    size);
-        };
-        for (size_t col_num : desc.key_col_nums)
-            check_size(col_num);
-        for (size_t col_num : desc.val_col_nums)
-            check_size(col_num);
 
         for (size_t j = 0; j < rows; ++j)
         {
@@ -934,7 +916,7 @@ void SummingSortedAlgorithm::SummingMergedData::addRow(ColumnRawPtrs & raw_colum
 {
     // Merge maps only for same rows
     for (const auto & desc : def.maps_to_sum)
-        if (mergeMap(desc, def.column_names, current_row, current_row_columns, current_row_column_rows, raw_columns, row))
+        if (mergeMap(desc, current_row, current_row_columns, current_row_column_rows, raw_columns, row))
             current_row_is_zero = false;
 
     addRowImpl(raw_columns, row);

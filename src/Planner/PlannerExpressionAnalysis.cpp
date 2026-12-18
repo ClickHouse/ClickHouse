@@ -1,4 +1,7 @@
+#include <memory>
 #include <Common/UnorderedSetWithMemoryTracking.h>
+#include <optional>
+#include <stack>
 #include <Planner/PlannerExpressionAnalysis.h>
 
 #include <Columns/ColumnNullable.h>
@@ -33,10 +36,6 @@
 #include <Planner/Utils.h>
 
 #include <Core/Settings.h>
-
-#include <memory>
-#include <optional>
-#include <stack>
 
 namespace DB
 {
@@ -108,16 +107,10 @@ bool canRemoveConstantFromGroupByKey(const ConstantNode & root)
 
     std::stack<const IQueryTreeNode *> nodes;
     nodes.push(source_expression.get());
-
-    /// Constants share their source expressions, so the number of paths can be exponential in the number of nodes.
-    UnorderedSetWithMemoryTracking<const IQueryTreeNode *> visited_nodes;
     while (!nodes.empty())
     {
         const auto * node = nodes.top();
         nodes.pop();
-
-        if (!visited_nodes.insert(node).second)
-            continue;
 
         if (node->getNodeType() == QueryTreeNodeType::QUERY)
             /// Allow removing constants from scalar subqueries. We send them to all the shards.

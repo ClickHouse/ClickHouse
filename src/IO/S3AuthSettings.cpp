@@ -116,7 +116,6 @@ S3AuthSettings::S3AuthSettings(const S3AuthSettings & settings)
     , users(settings.users)
     , server_side_encryption_kms_config(settings.server_side_encryption_kms_config)
     , google_credentials_explicit(settings.google_credentials_explicit)
-    , use_server_web_identity(settings.use_server_web_identity)
     , impl(std::make_unique<S3AuthSettingsImpl>(*settings.impl))
 {
 }

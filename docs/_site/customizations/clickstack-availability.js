@@ -1215,18 +1215,6 @@
       "/clickstack/observability/features/anomaly-detection"
     ]
   ],
-  "/clickstack/observability/features/apps/overview": [
-    [
-      "ClickHouse Observability",
-      "/clickstack/observability/features/apps/overview"
-    ]
-  ],
-  "/clickstack/observability/features/apps/sdk": [
-    [
-      "ClickHouse Observability",
-      "/clickstack/observability/features/apps/sdk"
-    ]
-  ],
   "/clickstack/observability/features/dashboards/dashboard-templates": [
     [
       "Open Source",

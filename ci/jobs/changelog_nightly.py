@@ -269,44 +269,6 @@ def extract_in_progress_section(text, anchor):
     return None
 
 
-def remove_blank_lines_between_entries(text, anchor):
-    """Drop the blank lines that separate two entries of the in-progress
-    section `anchor`. An entry is one `* ` line, and the entries of a category
-    follow one another on consecutive lines. One blank line between two of
-    them is enough for Markdown to render every entry of that category as a
-    paragraph of its own, so the category looks different from the others. The
-    editing agent does leave such lines: on 2026-12-15 it put one above each
-    of the 47 entries it appended to four categories, see
-    https://github.com/ClickHouse/ClickHouse/pull/133137#discussion_r4934737096.
-    Where a line break goes takes no judgement, so the job does it itself
-    rather than reject the edit and pay for another attempt.
-
-    Only a run of blank lines with an entry right above it and right below it
-    goes. The blank line before a `####` header stays, and so does everything
-    this function does not know, such as a continuation paragraph of an entry.
-    The other sections of the file are not touched."""
-    kept = []
-    # The blank lines that follow an entry of the section: whether they go is
-    # known only at the next line that is not blank.
-    pending = []
-    inside = False
-    # Not `splitlines`: that one also splits at form feeds and at the Unicode
-    # line separators and drops the last line break, and everything this
-    # function does not remove has to stay byte for byte.
-    for line in text.split("\n"):
-        heading = RELEASE_HEADING_RE.match(line)
-        if heading:
-            inside = heading.group(1) == anchor
-        if inside and not line.strip() and kept and kept[-1].startswith("* "):
-            pending.append(line)
-            continue
-        if not line.startswith("* "):
-            kept += pending
-        pending = []
-        kept.append(line)
-    return "\n".join(kept + pending)
-
-
 def extract_raw_blocks(text):
     blocks = []
     lines = text.splitlines()
@@ -1838,7 +1800,7 @@ Task:
 1. Read {EDIT_SKILL} and apply its editing rules to the raw entries inside the marker blocks.
 2. Integrate the edited entries into the in-progress release section, the one with the header containing `<a id="{anchor}"></a>`:
    - If that section does not exist yet, create it directly above the first released section, with exactly this header: `### <a id="{anchor}"></a> ClickHouse release {version}, FIXME (in progress)`, and add this line at the top of the "Table of Contents" list: `**[ClickHouse release v{version}, FIXME](#{anchor})**<br/>`.
-   - Place entries under the proper `#### <Category>` headers in the preferred category order from the skill; create missing category headers as needed; keep exactly one blank line before each `####` header and none between the entries of a category: every entry is one `* ` line right below the previous one.
+   - Place entries under the proper `#### <Category>` headers in the preferred category order from the skill; create missing category headers as needed; keep exactly one blank line before each `####` header.
    - Entries already present in the in-progress section were edited on previous days: do not rewrite or reorder them, except where the skill requires it — a revert arriving in a raw block may delete or amend a previously added entry (skill section 2), and a follow-up PR may be merged into an existing bullet (skill section 7).
 3. Never delete an entry that the generator put under one of these categories:
 {strict}
@@ -2251,20 +2213,6 @@ def verify_edit(version, base_sha, reverts, pre_untracked=frozenset()):
     return None
 
 
-def tidy_entries(version):
-    """Put the entries of the in-progress section on consecutive lines in the
-    edit that the agent left in the working tree, see
-    `remove_blank_lines_between_entries`, and return the number of blank lines
-    that went. The result stays uncommitted, as a part of the edit."""
-    text = _read_changelog()
-    tidy = remove_blank_lines_between_entries(text, _anchor_id(version))
-    removed = text.count("\n") - tidy.count("\n")
-    if removed:
-        print(f"Removing {removed} blank lines between the entries of {version}")
-        _write_changelog(tidy)
-    return removed
-
-
 def edit_raw_entries(version):
     """Run the editing agent on the committed raw blocks and commit the result.
     Retries a few times; on failure resets to the generate commit and raises."""
@@ -2283,7 +2231,6 @@ def edit_raw_entries(version):
         _read_changelog(), _anchor_id(version), release_range_prs(version)
     )
     last_error = None
-    removed_blank_lines = 0
     for attempt in range(1, MAX_EDIT_ATTEMPTS + 1):
         # `last_error` still holds the rejection of the previous attempt here:
         # tell the agent about it, otherwise a retry just reproduces the same
@@ -2328,16 +2275,6 @@ def edit_raw_entries(version):
             refresh_gh_token()
             last_error = verify_edit(version, base_sha, reverts, pre_untracked)
         if not last_error:
-            # Only after the verification, which has found the working tree to
-            # be the generate commit with an edit of the changelog alone, and
-            # has read the file. Before it, a file that the agent left
-            # unreadable would raise here, past the reset below and with it
-            # past the rejection of commits that the agent made.
-            removed_blank_lines = tidy_entries(version)
-            if removed_blank_lines:
-                # What gets committed is a text that was verified
-                last_error = verify_edit(version, base_sha, reverts, pre_untracked)
-        if not last_error:
             break
         print(
             f"WARNING: edit attempt {attempt}/{MAX_EDIT_ATTEMPTS} failed: {last_error}"
@@ -2375,12 +2312,7 @@ def edit_raw_entries(version):
     )
     Shell.check(f"git add {CHANGELOG_FILE}", strict=True)
     Shell.check(f"git commit -m {shlex.quote(message)}", verbose=True, strict=True)
-    return "Edited the raw entries and committed the result" + (
-        f", without the {removed_blank_lines} blank lines that the edit left "
-        f"between entries"
-        if removed_blank_lines
-        else ""
-    )
+    return "Edited the raw entries and committed the result"
 
 
 def push_branch(branch, exists_on_remote):

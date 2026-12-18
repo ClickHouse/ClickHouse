@@ -2,7 +2,6 @@
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 
-#include <Columns/IColumn.h>
 #include <Core/CaseAwareBlockNameMap.h>
 
 #include <DataTypes/NestedUtils.h>
@@ -53,9 +52,6 @@ JSONEachRowRowInputFormat::JSONEachRowRowInputFormat(
 {
     name_map.initFromBlock(getPort().getHeader());
     const auto & header = getPort().getHeader();
-    default_insert_trivial.reserve(header.columns());
-    for (const auto & column : header)
-        default_insert_trivial.push_back(column.type->isDefaultInsertTrivial());
     if (format_settings_.import_nested_json)
     {
         for (size_t i = 0; i != header.columns(); ++i)
@@ -249,22 +245,13 @@ bool JSONEachRowRowInputFormat::readRow(MutableColumns & columns, RowReadExtensi
     const auto & header = getPort().getHeader();
     /// Fill non-visited columns with the default values.
     for (size_t i = 0; i < num_columns; ++i)
-    {
-        if (seen_columns[i])
-            continue;
-
-        if (format_settings.force_null_for_omitted_fields)
+        if (!seen_columns[i])
         {
             const auto & type = header.getByPosition(i).type;
-            if (!isNullableOrLowCardinalityNullable(type))
+            if (format_settings.force_null_for_omitted_fields && !isNullableOrLowCardinalityNullable(type))
                 throw Exception(ErrorCodes::TYPE_MISMATCH, "Cannot insert NULL value into a column `{}` of type '{}'", columnName(i), type->getName());
+            type->insertDefaultInto(*columns[i]);
         }
-
-        if (default_insert_trivial[i])
-            columns[i]->insertDefault();
-        else
-            header.getByPosition(i).type->insertDefaultInto(*columns[i]);
-    }
 
 
     /// Return info about defaults set.

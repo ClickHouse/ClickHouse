@@ -3088,7 +3088,7 @@ ActionsDAG ActionsDAG::makeConvertingActions(
                 CastType::nonAccurate,
                 std::move(diagnostic),
                 context,
-                /*internal_settings=*/ {},
+                TupleElementsMatching::Default,
                 nulls_from_source_only && (*nulls_from_source_only)[result_col_num]);
 
             NodeRawConstPtrs children = { left_arg, right_arg };
@@ -4152,13 +4152,8 @@ std::optional<ActionsDAG::ActionsForFilterPushDown> ActionsDAG::splitActionsForF
     if (predicate->type == ActionType::COLUMN || conjunctions_to_push.empty())
         return {};
 
-    /// the filter column can be an alias of the conjunction
-    const auto * conjunction = predicate->getWithoutAlias();
-    if (conjunction->type != ActionType::FUNCTION || conjunction->function_base->getName() != "and")
-        conjunction = predicate;
-
     NodeRawConstPtrs rejected;
-    for (const auto * atom : extractConjunctionAtomsInWrittenOrder(conjunction))
+    for (const auto * atom : extractConjunctionAtoms(predicate))
         if (std::ranges::find(conjunctions_to_push, atom) == conjunctions_to_push.end())
             rejected.push_back(atom);
 

@@ -196,11 +196,7 @@ public:
 
             /// Populate the result:
             for (size_t i = 0; i < input_rows_count; ++i)
-            {
-                auto & old_value = series[arguments[0].column->getDataAt(i)].old_value;
-                vec_to[i] = old_value;
-                ++old_value;
-            }
+                vec_to[i] = ++series[arguments[0].column->getDataAt(i)].old_value;
         }
 
         return col_res;

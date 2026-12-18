@@ -1,5 +1,4 @@
 #include <Interpreters/InsertDependenciesBuilder.h>
-#include <Storages/StreamingSQLSecurity.h>
 #include <Interpreters/InterpreterInsertQuery.h>
 #include <Interpreters/capInsertBlockSizeBytesToMemoryLimit.h>
 
@@ -744,8 +743,7 @@ private:
             auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(
                 Block(to_convert),
                 adding_missing_defaults_dag.getRequiredColumnsNames(),
-                local_context,
-                &result_metadata->getColumns());
+                local_context);
 
             return ActionsDAG::merge(
                 std::move(converting_types_dag),
@@ -1756,16 +1754,14 @@ bool InsertDependenciesBuilder::observePath(const DependencyPath & path)
         materialized_view = dynamic_cast<StorageMaterializedView *>(storages.at(current).get());
     }
 
-    /// A streaming engine applies its `SQL SECURITY` only to parsing the data it consumes, see `StreamingSQLSecurity`:
-    /// the insert into its views runs with the context of the engine.
-    const bool root_applies_sql_security = !(current == init_table_id && StreamingSQLSecurity::parsesBackgroundDataAsDefiner(*storages.at(current)));
-
     auto set_defaults_for_root_view = [&] (const StorageIDMaybeEmpty & root_view_, const StorageIDMaybeEmpty & inner_table_)
     {
-        const auto select_context = root_applies_sql_security ? metadata->getSQLSecurityOverriddenContext(init_context) : Context::createCopy(init_context);
-        const auto insert_context = Context::createCopy(select_context);
+        /// A streaming table's SQL SECURITY covers only its engine's own background queries, not what it feeds or what is written to it.
+        const bool apply_root_sql_security = !storages.at(current)->isStreamingStorage();
+        const auto select_context = apply_root_sql_security ? metadata->getSQLSecurityOverriddenContext(init_context) : Context::createCopy(init_context);
+        const auto insert_context = apply_root_sql_security ? metadata->getSQLSecurityOverriddenContext(init_context) : Context::createCopy(init_context);
 
-        if (root_applies_sql_security
+        if (apply_root_sql_security
             && (metadata->sql_security_type == SQLSecurityType::DEFINER || metadata->sql_security_type == SQLSecurityType::NONE)
             && init_context->hasQueryContext())
         {
@@ -2047,8 +2043,7 @@ Chain InsertDependenciesBuilder::createPreSink(StorageIDMaybeEmpty view_id) cons
     auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(
         Block(to_convert),
         adding_missing_defaults_dag.getRequiredColumnsNames(),
-        insert_context,
-        &inner_metadata->getColumns());
+        insert_context);
 
     auto merged_dag = ActionsDAG::merge(
         std::move(converting_types_dag),

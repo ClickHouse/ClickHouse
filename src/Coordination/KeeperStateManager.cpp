@@ -20,7 +20,6 @@ namespace DB
 namespace CoordinationSetting
 {
     extern const CoordinationSettingsBool async_replication;
-    extern const CoordinationSettingsBool changelog_prefill_next_file;
     extern const CoordinationSettingsBool compress_logs;
     extern const CoordinationSettingsBool force_sync;
     extern const CoordinationSettingsUInt64 latest_logs_cache_size_threshold;
@@ -351,7 +350,6 @@ KeeperStateManager::KeeperStateManager(
               .latest_logs_cache_entry_count_threshold = keeper_context_->getCoordinationSettings()[CoordinationSetting::latest_logs_cache_entry_count_threshold],
               .startup_read_max_streams = keeper_context_->getCoordinationSettings()[CoordinationSetting::log_startup_read_max_streams],
               .startup_read_buffer_size = keeper_context_->getCoordinationSettings()[CoordinationSetting::log_startup_read_buffer_size],
-              .prefill_next_file = keeper_context_->getCoordinationSettings()[CoordinationSetting::changelog_prefill_next_file],
           },
           FlushSettings
           {
@@ -368,8 +366,7 @@ KeeperStateManager::KeeperStateManager(
 
 void KeeperStateManager::loadLogStore(uint64_t last_commited_index, uint64_t logs_to_keep)
 {
-    /// Also load the entry at the last committed index: the startup check compares its term with the snapshot's.
-    log_store->init(last_commited_index, logs_to_keep, /*load_last_commited_entry=*/true);
+    log_store->init(last_commited_index, logs_to_keep);
     log_store_initialized = true;
 }
 

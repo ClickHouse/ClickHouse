@@ -43,11 +43,6 @@ struct ExpressionStatistics
     /// for non-read expressions; only the read cost consults it.
     Float64 physical_read_bytes = 0;
 
-    /// Bytes of the columns that a table-read expression scans only for its filter (`PREWHERE`). These columns
-    /// are not in its output, so `physical_read_bytes` does not have them. Zero when unknown or for non-read
-    /// expressions; only the read cost consults it, with the weight `filter_column_read_weight`.
-    Float64 physical_filter_read_bytes = 0;
-
     /// Statistics for output columns of the expression
     UnorderedMapWithMemoryTracking<String, ColumnStats> column_statistics;
 
@@ -82,8 +77,7 @@ UnorderedMapWithMemoryTracking<String, Float64> estimateReadColumnWidths(const R
 
 /// Column widths for a read whose row width is hinted: type-based estimates scaled so that the columns
 /// that the read emits sum to the hinted row width, ignoring the parts' sizes. The hint is the width of
-/// the rows that a read of the table emits, whatever its columns. A column that the read needs only for
-/// its filter gets its type-based estimate with the same scale.
+/// the rows that a read of the table emits, whatever its columns.
 UnorderedMapWithMemoryTracking<String, Float64> estimateReadColumnWidthsScaledToRow(const ReadFromMergeTree & read_step, Float64 row_bytes);
 
 OptimizerStatisticsPtr createStatisticsFromHint(const String & statistics_hint_json);
@@ -119,10 +113,6 @@ std::optional<ExpressionStatistics> estimateStatistics(QueryPlan::Node & node);
 /// surviving granule is read whole. The output estimate acts as a lower bound: stat hints mark
 /// tiny stand-in tables whose physical selection says nothing about the pretended size.
 void fillPhysicalReadBytes(ExpressionStatistics & statistics, Float64 physical_selected_rows);
-
-/// The same for a `MergeTree` read, and it also sets `physical_filter_read_bytes` from the widths of the columns
-/// that the read needs and does not output. `statistics` must be those of the read itself.
-void fillMergeTreeReadBytes(ExpressionStatistics & statistics, const ReadFromMergeTree & read_step, Float64 physical_selected_rows);
 
 
 }
