@@ -244,41 +244,59 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
             /// which can be such stand-ins as well, so they are loaded too: an inner table that is not loaded
             /// makes the row count unknown, which would pass the check. The operation removes or truncates
             /// the data of those inner tables, so the right to do it on the owner is required to load them.
-            const auto load_inner_table_of_view = [&](const StoragePtr & storage, const std::function<bool()> & may_load)
+            /// An inner table can own inner tables too (a materialized view with a `TimeSeries` inner table),
+            /// so the whole ownership chain is walked.
+            const auto load_inner_table_of_view = [&](const StoragePtr & root, const std::function<bool()> & may_load)
             {
-                std::vector<StoragePtr> inner_tables;
-                if (const auto * view = dynamic_cast<const StorageMaterializedView *>(storage.get()))
-                {
-                    if (view->hasInnerTable())
-                        inner_tables.push_back(view->tryGetTargetTable());
-                }
-                else if (const auto * time_series = dynamic_cast<const StorageTimeSeries *>(storage.get()))
-                {
-                    if (time_series->hasInnerTables())
-                    {
-                        for (auto target_kind : StorageTimeSeries::getTargetKinds())
-                        {
-                            if (time_series->isInnerTable(target_kind))
-                                inner_tables.push_back(time_series->tryGetTargetTable(target_kind, context_));
-                        }
-                    }
-                }
-
                 bool allowed = false;
                 bool asked = false;
-                for (const auto & inner_table : inner_tables)
+                std::vector<StoragePtr> pending{root};
+                while (!pending.empty())
                 {
-                    const auto * inner_proxy = dynamic_cast<const StorageProxy *>(inner_table.get());
-                    if (!inner_proxy || !inner_proxy->isLazyStandIn() || inner_proxy->tryGetNested())
-                        continue;
-                    if (!asked)
+                    StoragePtr storage = pending.back();
+                    pending.pop_back();
+                    std::vector<StoragePtr> inner_tables;
+                    if (const auto * view = dynamic_cast<const StorageMaterializedView *>(storage.get()))
                     {
-                        allowed = may_load();
-                        asked = true;
+                        if (view->hasInnerTable())
+                            inner_tables.push_back(view->tryGetTargetTable());
                     }
-                    if (!allowed)
-                        return;
-                    inner_proxy->getNested();
+                    else if (const auto * time_series = dynamic_cast<const StorageTimeSeries *>(storage.get()))
+                    {
+                        if (time_series->hasInnerTables())
+                        {
+                            for (auto target_kind : StorageTimeSeries::getTargetKinds())
+                            {
+                                if (time_series->isInnerTable(target_kind))
+                                    inner_tables.push_back(time_series->tryGetTargetTable(target_kind, context_));
+                            }
+                        }
+                    }
+
+                    for (const auto & inner_table : inner_tables)
+                    {
+                        if (!inner_table)
+                            continue;
+                        const auto * inner_proxy = dynamic_cast<const StorageProxy *>(inner_table.get());
+                        if (!inner_proxy || !inner_proxy->isLazyStandIn())
+                        {
+                            pending.push_back(inner_table);
+                            continue;
+                        }
+                        if (auto nested = inner_proxy->tryGetNested())
+                        {
+                            pending.push_back(nested);
+                            continue;
+                        }
+                        if (!asked)
+                        {
+                            allowed = may_load();
+                            asked = true;
+                        }
+                        if (!allowed)
+                            return;
+                        pending.push_back(inner_proxy->getNested());
+                    }
                 }
             };
             load_inner_table_of_view(storage_to_count, [&]
