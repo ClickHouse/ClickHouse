@@ -19,9 +19,6 @@ inline std::unordered_map<String, ValueMaskingFunc> settingsToHide()
     return
     {
         {"rabbitmq_password", DB::hideSecretValue},
-        {"rabbitmq_ca_pem", DB::hideSecretValue},
-        {"rabbitmq_client_cert_pem", DB::hideSecretValue},
-        {"rabbitmq_client_key_pem", DB::hideSecretValue},
         {"rabbitmq_address", [](const DB::Field & value) -> std::optional<std::string>
         {
             /// Not a String means there is nothing to mask; see the `nats_url` rule for why a rule
@@ -29,8 +26,8 @@ inline std::unordered_map<String, ValueMaskingFunc> settingsToHide()
             std::string masked_value;
             if (!value.tryGet<std::string>(masked_value))
                 return {};
-            /// `AMQP::Address::parse` ends the login at the FIRST '@' after the scheme, unbounded by the `/?#` that closes
-            /// an RFC 3986 authority, so no URI masker bounds it.
+            /// AMQP-CPP ends the login at the FIRST '@' after the scheme, unbounded by the `/?#` that closes
+            /// an RFC 3986 authority (`contrib/AMQP-CPP/include/amqpcpp/address.h`), so no URI masker bounds it.
             if (masked_value.contains('@'))
                 masked_value = DB::HIDDEN_SECRET;
             return fmt::format("'{}'", masked_value);

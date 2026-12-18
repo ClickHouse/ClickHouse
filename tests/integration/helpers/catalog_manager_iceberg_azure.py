@@ -12,7 +12,6 @@ from pyiceberg.partitioning import PartitionField, PartitionSpec
 from pyiceberg.transforms import IdentityTransform
 
 from helpers.catalog_manager import arrow_to_iceberg_schema
-from helpers.catalog_manager_iceberg_s3 import files_only_in_old_snapshots
 
 log = logging.getLogger(__name__)
 
@@ -129,54 +128,19 @@ class IcebergAzureCatalogManager:
         self,
         batches: List[pa.Table],
         table_name: Optional[str] = None,
-        partition_column: Optional[str] = None,
-        min_manifest_count: Optional[int] = None,
     ) -> Tuple[str, List[int]]:
-        """Create a table with one snapshot per batch, optionally partitioned.
-
-        If min_manifest_count is provided, require at least that many manifests
-        in the latest snapshot.
+        """Create a table with multiple snapshots (one per batch).
 
         Returns (table_name, list_of_snapshot_ids).
         """
-        if min_manifest_count is not None and min_manifest_count < 1:
-            raise ValueError("min_manifest_count must be at least 1")
-
         if table_name is None:
             table_name = f"tbl_{uuid.uuid4().hex[:8]}"
 
-        iceberg_schema = arrow_to_iceberg_schema(batches[0])
-        if partition_column is None:
-            table = self._catalog.create_table(
-                identifier=f"default.{table_name}",
-                schema=iceberg_schema,
-                location=self._table_location(table_name),
-            )
-        else:
-            partition_field_id = None
-            for field in iceberg_schema.fields:
-                if field.name == partition_column:
-                    partition_field_id = field.field_id
-                    break
-            if partition_field_id is None:
-                raise ValueError(f"Partition column '{partition_column}' not found in schema")
-
-            partition_spec = PartitionSpec(
-                PartitionField(
-                    source_id=partition_field_id,
-                    field_id=1000,
-                    transform=IdentityTransform(),
-                    name=f"{partition_column}_identity",
-                )
-            )
-            table = self._catalog.create_table(
-                identifier=f"default.{table_name}",
-                schema=iceberg_schema,
-                partition_spec=partition_spec,
-                location=self._table_location(table_name),
-            )
-
-        self._tables_created.append(table_name)
+        table = self._catalog.create_table(
+            identifier=f"default.{table_name}",
+            schema=arrow_to_iceberg_schema(batches[0]),
+            location=self._table_location(table_name),
+        )
 
         snapshot_ids = []
         for batch in batches:
@@ -184,18 +148,8 @@ class IcebergAzureCatalogManager:
             table = self._catalog.load_table(f"default.{table_name}")
             snapshot_ids.append(table.metadata.current_snapshot_id)
 
-        if min_manifest_count is not None:
-            snapshot = table.current_snapshot()
-            manifest_count = (
-                len(snapshot.manifests(table.io)) if snapshot is not None else 0
-            )
-            if manifest_count < min_manifest_count:
-                raise AssertionError(
-                    f"Expected at least {min_manifest_count} manifests in the latest snapshot, "
-                    f"found {manifest_count}"
-                )
-
         self._upload_table(table_name)
+        self._tables_created.append(table_name)
         log.info(
             "Created multi-snapshot Iceberg table '%s' (%d snapshots)",
             table_name,
@@ -305,21 +259,6 @@ class IcebergAzureCatalogManager:
         """Return {snapshot_id: timestamp_ms} for all snapshots of a table."""
         table = self._catalog.load_table(f"default.{table_name}")
         return {s.snapshot_id: s.timestamp_ms for s in table.metadata.snapshots}
-
-    def delete_rows(self, table_name: str, row_filter: str) -> None:
-        self._catalog.load_table(f"default.{table_name}").delete(row_filter)
-        self._upload_table(table_name)
-
-    def put_file(self, table_name: str, relative_path: str, data: bytes) -> None:
-        self._container.upload_blob(
-            name=f"{self.blob_path(table_name)}{relative_path}", data=data
-        )
-
-    def file_exists(self, table_name: str, relative_path: str) -> bool:
-        return self._container.get_blob_client(f"{self.blob_path(table_name)}{relative_path}").exists()
-
-    def files_only_in_old_snapshots(self, table_name: str) -> List[str]:
-        return files_only_in_old_snapshots(self._catalog.load_table(f"default.{table_name}"), table_name)
 
     def table_function_sql(self, table_name: str, fmt: str = "auto") -> str:
         cfg = self.config

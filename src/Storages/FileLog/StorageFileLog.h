@@ -54,9 +54,6 @@ public:
 
     void startup() override;
     void shutdown(bool is_drop) override;
-    /// Stops reading, which is all that the shutdown does.
-    void stopBackgroundWrites() override;
-    bool hasBackgroundWrites() const override { return true; }
 
     void read(
         QueryPlan & query_plan,
@@ -69,9 +66,6 @@ public:
         size_t num_streams) override;
 
     void drop() override;
-
-    void checkAlterIsPossible(const AlterCommands & commands, ContextPtr context) const override;
-    void alter(const AlterCommands & commands, ContextPtr context, AlterLockHolder & table_lock_holder, DDLGuardPtr & ddl_guard) override;
 
     const auto & getFormatName() const { return format_name; }
 

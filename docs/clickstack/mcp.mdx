@@ -25,7 +25,21 @@ Open Source and BYOC deployments use your ClickStack instance's built-in MCP end
 ### Prerequisites {#oss-prerequisites}
 
 - A running ClickStack instance (see [Deployment](/clickstack/deployment/oss) for setup options)
-- A **Personal access key** from **Team settings → API keys**. For a shared client on ClickStack Open Source, you can instead [create an organization API key](/clickstack/api-reference#create-organization-api-key) with **MCP server** access.
+- A **Personal API Access Key** — find yours in ClickStack UI under **Team Settings → API Keys → Personal API Access Key**
+
+<div className="ch-image-md">
+
+<Frame>
+
+![Personal API Access Key in Team Settings](/images/clickstack/api-key-personal.webp)
+
+</Frame>
+
+</div>
+
+<Note>
+The Personal API Access Key is different from the **Ingestion API Key** found in Team Settings, which is used to authenticate telemetry data sent to the OpenTelemetry collector.
+</Note>
 
 ### Endpoint {#oss-endpoint}
 
@@ -39,7 +53,7 @@ The MCP server uses the **Streamable HTTP** transport with **Bearer token** auth
 
 ### Connecting an MCP client {#oss-connecting-a-client}
 
-Replace `<YOUR_CLICKSTACK_URL>` with your instance URL (for example, `http://localhost:8080`) and `<YOUR_API_KEY>` with your personal or organization API key.
+Replace `<YOUR_CLICKSTACK_URL>` with your instance URL (for example, `http://localhost:8080`) and `<YOUR_API_KEY>` with your Personal API Access Key.
 
 <Tabs>
 <Tab title="Claude Code">
@@ -142,12 +156,8 @@ Once connected, your AI assistant has access to a range of tools spanning the co
 - **Saved searches** — Create, update, and inspect reusable saved search definitions.
 - **Webhooks** — List available webhook destinations for alert notifications.
 - **Teams** — List teams the current user belongs to and identify the active team.
-- **Service health** — Compare throughput, error rates, and latency across services to identify problems and changes over time.
-- **Investigation** — Explore trace structure and time-consuming operations, group events into [patterns](/clickstack/features/event-patterns), compare [attributes between event groups](/clickstack/features/event-deltas), and identify emerging or fading patterns.
 
 The specific set of tools may expand over time. Your MCP client will automatically discover the available tools when it connects.
-
-Tools provide behavior hints that MCP clients can use when deciding whether to request your approval.
 
 ## Multi-team usage (OSS/BYOC) {#multi-team}
 
@@ -160,8 +170,7 @@ Use the team listing tool from your MCP client to discover which teams you have 
 ## Troubleshooting {#troubleshooting}
 
 <Accordion title="I'm getting a 403 authentication error">
-- If you're using an organization API key, check that it allows **MCP server** access. A key limited to **External API** returns `403` on MCP requests.
-- Use a personal or organization API key, not the ingestion API key.
+- Verify that you're using the **Personal API Access Key** (not the Ingestion API Key).
 - Confirm the key is included as a `Bearer` token in the `Authorization` header.
 - Check that your ClickStack instance is running and reachable at the URL you configured.
 </Accordion>

@@ -18,7 +18,6 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/Utils.h>
-#include <DataTypes/hasNullable.h>
 
 #include <Disks/IVolume.h>
 
@@ -47,6 +46,7 @@
 #include <Common/typeid_cast.h>
 #include <Common/setThreadName.h>
 
+#include <Parsers/ASTAsterisk.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -85,7 +85,6 @@
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/ExpressionContainsArrayJoin.h>
-#include <Planner/AnalyzeExpression.h>
 #include <Interpreters/InterpreterSelectQuery.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/InterpreterInsertQuery.h>
@@ -94,15 +93,15 @@
 #include <Interpreters/TreeRewriter.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
-#include <Interpreters/DatabaseAndTableWithAlias.h>
 #include <Interpreters/createBlockSelector.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/getClusterName.h>
-#include <Interpreters/getTableExpressions.h>
 #include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Interpreters/getHeaderForProcessingStage.h>
 #include <Interpreters/PreparedSets.h>
 
+#include <TableFunctions/TableFunctionView.h>
+#include <TableFunctions/TableFunctionFactory.h>
 #include <Common/KnownObjectNames.h>
 #include <Core/QualifiedTableName.h>
 #include <Interpreters/FunctionSecretArgumentsFinder.h>
@@ -169,7 +168,6 @@ namespace DB
 {
 namespace Setting
 {
-    extern const SettingsBool allow_archive_path_syntax;
     extern const SettingsUInt64 max_expanded_ast_elements;
     extern const SettingsBool allow_nondeterministic_optimize_skip_unused_shards;
     extern const SettingsBool async_socket_for_remote;
@@ -415,12 +413,6 @@ std::string makeFormattedListOfShards(const ClusterPtr & cluster)
 
 ExpressionActionsPtr buildShardingKeyExpression(const ASTPtr & sharding_key, ContextPtr context, const NamesAndTypesList & columns, bool project)
 {
-    /// Sharding key expressions go through the legacy `TreeRewriter` + `ExpressionAnalyzer`
-    /// path because `buildShardingKeyExpression` is invoked from `StorageDistributed`'s
-    /// constructor (table initialization).  The Analyzer helper `analyzeExpressionToActions`
-    /// eagerly executes subquery sets via `buildSetInplace`, which would run subqueries
-    /// during table init / DDL analysis instead of staying lazy — breaking startup if the
-    /// subquery source is unavailable.
     ASTPtr query = sharding_key;
     auto syntax_result = TreeRewriter(context).analyze(query, columns);
     return ExpressionAnalyzer(query, syntax_result, context).getActions(project);
@@ -585,7 +577,7 @@ VirtualColumnsDescription StorageDistributed::createVirtuals()
     /// tables info. But Distributed is general-purpose engine.
     auto desc = MergeTreeData::createVirtuals(nullptr);
 
-    desc.addEphemeral("_shard_num", make_intrusive<DataTypeUInt32>(), "Deprecated. Use function shardNum instead", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_shard_num", std::make_shared<DataTypeUInt32>(), "Deprecated. Use function shardNum instead", VirtualsMaterializationPlace::Reader);
 
     return desc;
 }
@@ -649,7 +641,7 @@ StorageDistributed::StorageDistributed(
         ///
         /// Only a definition the user supplies now is rejected. A definition that is replayed - a short
         /// `ATTACH TABLE t`, the tables of an `ATTACH DATABASE`, a `Replicated` database's
-        /// `SECONDARY_CREATE`, server startup - is read back from metadata that already
+        /// `SECONDARY_CREATE`, a `RESTORE`, server startup - is read back from metadata that already
         /// exists, and rejecting it there would make the table (or the whole database) unloadable
         /// instead of failing the one insert that is actually broken. The size mismatch in
         /// `DistributedSink` remains the backstop for such a table, and `ALTER TABLE ... MODIFY QUERY`
@@ -699,8 +691,8 @@ StorageDistributed::StorageDistributed(
                              "Only {} volume will be used to store data. Other will be ignored.", data_volume->getName());
     }
 
-    /// Sanity check. Skip check for a stored definition to allow the server to start.
-    if (isFreshDefinition(mode))
+    /// Sanity check. Skip check if the table is already created to allow the server to start.
+    if (mode <= LoadingStrictnessLevel::CREATE)
     {
         if (remote_database.empty() && !remote_table_function_ptr && !getCluster()->maybeCrossReplication())
             LOG_WARNING(log, "Name of remote database is empty. Default database will be used implicitly.");
@@ -853,55 +845,51 @@ void StorageDistributed::checkRemoteTableConversionPreservesOrder(
     if (remote_table_function_ptr)
         return;
 
-    /// A replica on this server reads `remote_table` here, whatever `prefer_localhost_replica` says; nothing is known about the
-    /// tables of other replicas, even one that shares the name here. An empty remote database is the replica's `default_database`,
-    /// or for a local replica the query's current database (`createLocalPlan` runs the shard query in a copy of this context).
-    NameOrderedSet remote_database_names;
-    if (cluster->getLocalShardCount() > 0)
-        remote_database_names.insert(remote_database.empty() ? local_context->getCurrentDatabase() : remote_database);
-    for (const auto & replicas : cluster->getShardsAddresses())
-        for (const auto & replica : replicas)
-            if (replica.is_this_server && !replica.default_database.empty())
-                remote_database_names.insert(remote_database.empty() ? replica.default_database : remote_database);
+    /// A shard that is this server reads `remote_database.remote_table` from here, whatever
+    /// `prefer_localhost_replica` says, so that table's types are the ones a shard sorts by. Nothing
+    /// is known about the tables behind remote-only shards, and a local table that merely shares
+    /// their name would be unrelated to them.
+    if (cluster->getLocalShardCount() == 0)
+        return;
+
+    /// An empty remote database means the shard's default database, which for this server is the
+    /// query's current database (`createLocalPlan` runs the shard query in a copy of this context).
+    const String & remote_database_name = remote_database.empty() ? local_context->getCurrentDatabase() : remote_database;
+    StorageID remote_table_id{remote_database_name, remote_table};
+    auto remote_table_storage = DatabaseCatalog::instance().tryGetTable(remote_table_id, local_context);
+    if (!remote_table_storage)
+        return;
 
     /// `ALIAS` columns cross the same cast, so they are compared too.
     const GetColumnsOptions order_relevant_columns(GetColumnsOptions::AllPhysicalAndAliases);
     const auto & declared_columns = storage_snapshot->metadata->getColumns();
-    for (const auto & remote_database_name : remote_database_names)
+    const auto remote_metadata = remote_table_storage->getInMemoryMetadataPtr(local_context, false);
+    for (const auto & remote_column : remote_metadata->getColumns().get(order_relevant_columns))
     {
-        StorageID remote_table_id{remote_database_name, remote_table};
-        auto remote_table_storage = DatabaseCatalog::instance().tryGetTable(remote_table_id, local_context);
-        if (!remote_table_storage)
+        /// A column no key reads is converted above the shards' sort and reductions like any other
+        /// expression: its values are wrong nowhere, they are simply carried along, so a mismatch
+        /// there is none of this check's business. `std::nullopt` means the key columns are unknown
+        /// and every column has to be checked.
+        if (key_columns && !key_columns->contains(remote_column.name))
             continue;
 
-        const auto remote_metadata = remote_table_storage->getInMemoryMetadataPtr(local_context, false);
-        for (const auto & remote_column : remote_metadata->getColumns().get(order_relevant_columns))
-        {
-            /// A column no key reads is converted above the shards' sort and reductions like any other
-            /// expression: its values are wrong nowhere, they are simply carried along, so a mismatch
-            /// there is none of this check's business. `std::nullopt` means the key columns are unknown
-            /// and every column has to be checked.
-            if (key_columns && !key_columns->contains(remote_column.name))
-                continue;
-
-            auto declared_column = declared_columns.tryGetColumn(order_relevant_columns, remote_column.name);
-            if (declared_column && !conversionPreservesOrder(*remote_column.type, *declared_column->type))
-                throw Exception(
-                    ErrorCodes::INCOMPATIBLE_COLUMNS,
-                    "Column {} has type {} in the shard table {} and type {} in the Distributed table {}, and converting "
-                    "between them does not preserve the order or the distinctness of values: the shards would sort, group or "
-                    "deduplicate by {} and the initiator would treat their result as if it were done by {}, so the query "
-                    "cannot be processed. Declare the column with "
-                    "the shard table's type, or with a type it converts to without reordering, such as a wider integer or "
-                    "a Nullable of it",
-                    backQuoteIfNeed(remote_column.name),
-                    remote_column.type->getName(),
-                    remote_table_id.getNameForLogs(),
-                    declared_column->type->getName(),
-                    getStorageID().getNameForLogs(),
-                    remote_column.type->getName(),
-                    declared_column->type->getName());
-        }
+        auto declared_column = declared_columns.tryGetColumn(order_relevant_columns, remote_column.name);
+        if (declared_column && !conversionPreservesOrder(*remote_column.type, *declared_column->type))
+            throw Exception(
+                ErrorCodes::INCOMPATIBLE_COLUMNS,
+                "Column {} has type {} in the shard table {} and type {} in the Distributed table {}, and converting "
+                "between them does not preserve the order or the distinctness of values: the shards would sort, group or "
+                "deduplicate by {} and the initiator would treat their result as if it were done by {}, so the query "
+                "cannot be processed. Declare the column with "
+                "the shard table's type, or with a type it converts to without reordering, such as a wider integer or "
+                "a Nullable of it",
+                backQuoteIfNeed(remote_column.name),
+                remote_column.type->getName(),
+                remote_table_id.getNameForLogs(),
+                declared_column->type->getName(),
+                getStorageID().getNameForLogs(),
+                remote_column.type->getName(),
+                declared_column->type->getName());
     }
 }
 
@@ -914,7 +902,7 @@ bool StorageDistributed::isShardingKeySuitsQueryTreeNodeExpression(
     const QueryTreeNodePtr & expr, const SelectQueryInfo & query_info) const
 {
     ColumnsWithTypeAndName empty_input_columns;
-    ColumnNodePtrWithLocalHashSet empty_correlated_columns_set;
+    ColumnNodePtrWithHashSet empty_correlated_columns_set;
 
     /// The set registry of a planner context derived per child table is empty, and
     /// `PlannerActionsVisitor` resolves `IN` through it.
@@ -943,14 +931,6 @@ bool StorageDistributed::isShardingKeySuitsQueryTreeNodeExpression(
     for (const auto & col : sharding_key_dag.getRequiredColumnsNames())
     {
         if (std::ranges::find(expr_key_required_columns, col) == expr_key_required_columns.end())
-            return false;
-    }
-
-    /// `-0.` and `0.` are the same key of `GROUP BY`, `DISTINCT` and `LIMIT BY`, but a sharding key can send them
-    /// to different shards (e.g. `cityHash64(f)` hashes the binary representation), so a group can span shards.
-    for (const auto * input : sharding_key_dag.getInputs())
-    {
-        if (hasTypeThatCanContainFloat(input->result_type))
             return false;
     }
 
@@ -1417,31 +1397,45 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteBetweenDistribu
 {
     const auto & settings = local_context->getSettingsRef();
     auto new_query = boost::dynamic_pointer_cast<ASTInsertQuery>(query.clone());
-    /// Set when the source below is named by the configured database and table, not by the user.
-    bool source_table_name_is_generated = false;
-
-    const auto select_with_union_query = make_intrusive<ASTSelectWithUnionQuery>();
-    select_with_union_query->list_of_selects = make_intrusive<ASTExpressionList>();
-
-    auto * select = query.select->as<ASTSelectWithUnionQuery &>().list_of_selects->children.at(0)->as<ASTSelectQuery>();
-    auto new_select_query = boost::dynamic_pointer_cast<ASTSelectQuery>(select->clone());
-    select_with_union_query->list_of_selects->children.push_back(new_select_query);
 
     if (src_distributed.remote_table_function_ptr)
     {
-        /// A table function has no name, so it takes the one the query refers to the source by.
-        auto table_function = src_distributed.remote_table_function_ptr->clone();
-        if (const auto * source = getTableExpression(*select, 0))
-            table_function->setAlias(DatabaseAndTableWithAlias(*source).table);
-        new_select_query->addTableFunction(table_function);
+        const TableFunctionPtr src_table_function =
+            TableFunctionFactory::instance().get(src_distributed.remote_table_function_ptr, local_context);
+        if (const TableFunctionView * view_function = typeid_cast<const TableFunctionView *>(src_table_function.get()))
+        {
+            new_query->setOrReplace(new_query->select, view_function->getSelectQuery().clone());
+        }
+        else
+        {
+            const auto select_with_union_query = make_intrusive<ASTSelectWithUnionQuery>();
+            select_with_union_query->list_of_selects = make_intrusive<ASTExpressionList>();
+
+            const auto select = make_intrusive<ASTSelectQuery>();
+
+            auto expression_list = make_intrusive<ASTExpressionList>();
+            expression_list->children.push_back(make_intrusive<ASTAsterisk>());
+            select->setExpression(ASTSelectQuery::Expression::SELECT, expression_list->clone());
+            select->addTableFunction(src_distributed.remote_table_function_ptr);
+
+            select_with_union_query->list_of_selects->children.push_back(select->clone());
+
+            new_query->setOrReplace(new_query->select, select_with_union_query);
+        }
     }
     else
     {
-        new_select_query->replaceDatabaseAndTable(src_distributed.getRemoteDatabaseName(), src_distributed.getRemoteTableName());
-        source_table_name_is_generated = true;
-    }
+        const auto select_with_union_query = make_intrusive<ASTSelectWithUnionQuery>();
+        select_with_union_query->list_of_selects = make_intrusive<ASTExpressionList>();
 
-    new_query->setOrReplace(new_query->select, select_with_union_query);
+        auto * select = query.select->as<ASTSelectWithUnionQuery &>().list_of_selects->children.at(0)->as<ASTSelectQuery>();
+        auto new_select_query = boost::dynamic_pointer_cast<ASTSelectQuery>(select->clone());
+        select_with_union_query->list_of_selects->children.push_back(new_select_query);
+
+        new_select_query->replaceDatabaseAndTable(src_distributed.getRemoteDatabaseName(), src_distributed.getRemoteTableName());
+
+        new_query->setOrReplace(new_query->select, select_with_union_query);
+    }
 
     const auto src_cluster = src_distributed.getCluster();
     const auto dst_cluster = getCluster();
@@ -1493,9 +1487,6 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteBetweenDistribu
     QueryPipeline pipeline;
     ContextMutablePtr query_context = Context::createCopy(local_context);
     query_context->increaseDistributedDepth();
-    /// Read the generated name as written, not also as a table path of the current database.
-    if (source_table_name_is_generated)
-        query_context->setAllowCompoundTableIdentifierQualification(false);
     query_context->setSetting("enable_parallel_replicas", Field{0}); // TODO: allow parallel inserts with PR for distributed tables
 
     /// Strip the initiator-only settings (query-shaping/result-serialisation and the HTTP/path-only
@@ -1676,8 +1667,6 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteFromClusterStor
     QueryPipeline pipeline;
     ContextMutablePtr query_context = Context::createCopy(local_context);
     query_context->increaseDistributedDepth();
-    /// The replicas parse the path argument again, so they must read the archive syntax as the initiator did.
-    query_context->setSetting("allow_archive_path_syntax", settings[Setting::allow_archive_path_syntax].value);
 
     /// Strip the initiator-only settings (query-shaping/result-serialisation and the HTTP/path-only
     /// settings) so the per-shard query forwarded by `RemoteQueryExecutor` does not carry them; this
@@ -2218,11 +2207,6 @@ ClusterPtr StorageDistributed::getCluster() const
     return owned_cluster ? owned_cluster : getContext()->getCluster(cluster_name);
 }
 
-ClusterPtr StorageDistributed::tryGetCluster() const
-{
-    return owned_cluster ? owned_cluster : getContext()->tryGetCluster(cluster_name);
-}
-
 ClusterPtr StorageDistributed::getOptimizedCluster(
     ContextPtr local_context,
     const StorageSnapshotPtr & storage_snapshot,
@@ -2427,7 +2411,7 @@ size_t StorageDistributed::getRandomShardIndex(const Cluster::ShardsInfo & shard
         res = std::uniform_int_distribution<size_t>(0, total_weight - 1)(rng);
     }
 
-    for (size_t i = 0, s = shards.size(); i < s; ++i)
+    for (auto i = 0ul, s = shards.size(); i < s; ++i)
     {
         if (shards[i].weight > res)
             return i;
@@ -2576,12 +2560,6 @@ void findRemoteFunctionSecretArguments(FunctionSecretArgumentsFinder & finder)
     /// remote('addresses_expr', 'db', 'table', 'user' [, 'password'] [, sharding_key])
     /// remote('addresses_expr', table_function(), 'user' [, 'password'] [, sharding_key])
 
-    /// remote('addresses_expr', table_function(...)), remote(named_collection, database = table_function(...))
-    finder.maskUnknownTableFunction(1);
-    for (std::string_view key : {"database", "db"})
-        for (ssize_t i = finder.findNamedArgument(nullptr, key, 1); i >= 0; i = finder.findNamedArgument(nullptr, key, static_cast<size_t>(i) + 1))
-            finder.maskUnknownTableFunction(static_cast<size_t>(i), /*argument_is_named=*/ true);
-
     /// But we should check the number of arguments first because we don't need to do any replacements in case of
     /// remote('addresses_expr', db.table)
     if (finder.function->arguments->size() < 3)
@@ -2727,7 +2705,7 @@ void registerStorageDistributed(StorageFactory & factory)
             args.relative_data_path,
             distributed_settings,
             args.mode,
-            isFreshDefinition(args.mode));
+            isFreshTableDefinition(args.mode, args.query.attach_short_syntax));
     },
     SecretArgumentsSpec{},
     {
@@ -2736,12 +2714,12 @@ void registerStorageDistributed(StorageFactory & factory)
         .supports_schema_inference = true,
         .source_access_type = AccessTypeObjects::Source::REMOTE,
         .has_builtin_setting_fn = DistributedSettings::hasBuiltin,
-        .supports_quantized_codec = true,
     },
     Documentation{
         .description = R"DOCS_MD(
 <Warning title="Distributed engine in Cloud">
-Tables with the `Distributed` engine cannot be created in ClickHouse Cloud. To query remote ClickHouse servers persistently without defining a cluster in the server configuration — including from ClickHouse Cloud — use the [`RemoteSecure`](/reference/engines/table-engines/special/remote) table engine instead.
+To create a distributed table engine in ClickHouse Cloud, you can use the [`remote` and `remoteSecure`](/reference/functions/table-functions/remote) table functions.
+The `Distributed(...)` syntax cannot be used in ClickHouse Cloud.
 </Warning>
 
 Tables with Distributed engine do not store any data of their own, but allow distributed query processing on multiple servers.
@@ -2769,7 +2747,32 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name [ON CLUSTER cluster] AS [db2.]name2
 
 ### Remote and RemoteSecure engines {#distributed-remote-engines}
 
-The `Remote` and `RemoteSecure` table engines are the persistent, configuration-free counterparts of `Distributed`: they build the cluster from an address expression instead of the `<remote_servers>` server configuration, which is useful when editing that configuration is impractical or impossible (for example in ClickHouse Cloud, where `Distributed` is unavailable). See [Remote and RemoteSecure table engines](/reference/engines/table-engines/special/remote).
+`Remote` and `RemoteSecure` are persistent table engines that accept the same address expressions and credentials as the [`remote` and `remoteSecure`](/reference/functions/table-functions/remote) table functions:
+
+```sql
+CREATE TABLE [IF NOT EXISTS] [db.]table_name
+(
+    name1 [type1],
+    name2 [type2],
+    ...
+) ENGINE = Remote(addresses_expr, [db, table, [user [, password], sharding_key]])
+[SETTINGS name = value, ...]
+```
+
+`RemoteSecure` accepts the same arguments and connects over a secure connection (the secure TCP port is used by default). The arguments are interpreted exactly as for the `remote` and `remoteSecure` table functions, see their description for the supported signatures. The table structure may be omitted, in which case it is inferred from the remote table.
+
+The [settings of the created storage](#distributed-settings), such as `skip_unavailable_shards`, are specified after the engine definition, for example `ENGINE = Remote('127.0.0.1', system, one) SETTINGS skip_unavailable_shards = 1`. Note that the `remote` and `remoteSecure` table functions accept the `SETTINGS` clause among their arguments instead, `remote('127.0.0.1', system.one, SETTINGS skip_unavailable_shards = 1)`, because a table function has nowhere else to put it; the engines do not accept that form.
+
+For example:
+
+```sql
+CREATE TABLE remote_one ENGINE = Remote('127.0.0.1', system, one);
+SELECT * FROM remote_one;
+```
+
+This is the persistent equivalent of `CREATE TABLE ... AS remote(...)`. Like the `remote` table function, these engines are convenient but do not let you set up shards and replicas declaratively the way [`Distributed`](#distributed-creating-a-table) over a configured cluster does, so for a permanent, frequently used set of servers prefer defining a cluster and using the `Distributed` engine.
+
+The target may also be a table function, for example `Remote('127.0.0.1', numbers(10))` or `Remote('127.0.0.1', merge(db, '^table_'))`. Such a table is read-only: there is no remote table to insert into, so `INSERT` is rejected with a `NOT_IMPLEMENTED` exception. This read-only limitation applies equally to the `remote` and `remoteSecure` table functions: `SELECT` and `INSERT` are both supported for an ordinary `db`/`table` target, but a table-function target (`remote('127.0.0.1', numbers(10))`) is read-only for the same reason.
 
 ### Distributed parameters {#distributed-parameters}
 
@@ -2838,12 +2841,7 @@ Clusters are configured in the [server configuration file](/concepts/features/co
 <remote_servers>
     <logs>
         <!-- Inter-server per-cluster secret for Distributed queries
-             default: no secret (no authentication will be performed). Shards will
-             execute Distributed queries received over a remote connection as the
-             user configured for the replica. The initiator checks only the
-             privileges on the Distributed table, and the shard checks the
-             privileges of the configured user. A local replica
-             (prefer_localhost_replica) executes the query as the querying user.
+             default: no secret (no authentication will be performed)
 
              If set, then Distributed queries will be validated on shards, so at least:
              - such cluster should exist on the shard,
@@ -3006,12 +3004,7 @@ void registerStorageRemote(StorageFactory & factory)
             /* is_cluster_function = */ false,
             secure,
             help_message,
-            /* dependent_table_id = */ &args.table_id,
-            RemoteDescriptionCaller{
-                fmt::format("Table engine '{}'", secure ? "RemoteSecure" : "Remote"),
-                TABLE_FUNCTION_REMOTE_MAX_ADDRESSES_SETTING,
-                /*listing_alternative=*/ {}},
-            /* limit_total_addresses = */ !isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()));
+            /* dependent_table_id = */ &args.table_id);
 
         DistributedSettings distributed_settings = args.getContext()->getDistributedSettings();
         if (args.storage_def->settings)
@@ -3062,7 +3055,7 @@ void registerStorageRemote(StorageFactory & factory)
         /// same existing-metadata case: only an `ATTACH` query that carries a full definition
         /// introduces one that still needs validation.
         ///
-        /// A backup `RESTORE` is different: it reaches here with `args.mode == RESTORE` and
+        /// A backup `RESTORE` is different: it reaches here with `args.mode == SECONDARY_CREATE` and
         /// `args.is_restore_from_backup`, introducing the definition under a possibly different user, so it
         /// must be validated like a `CREATE`. Both the plain local-shard `SELECT`/`INSERT` check below and
         /// the table-function analysis run for it, otherwise a user who can restore could smuggle in
@@ -3160,7 +3153,7 @@ void registerStorageRemote(StorageFactory & factory)
             args.relative_data_path,
             distributed_settings,
             args.mode,
-            isFreshDefinition(args.mode),
+            isFreshTableDefinition(args.mode, args.query.attach_short_syntax),
             std::move(parsed.cluster),
             std::move(parsed.remote_table_function_ptr),
             /* is_remote_function_ = */ true);
@@ -3172,69 +3165,29 @@ void registerStorageRemote(StorageFactory & factory)
         .supports_parallel_insert = true,
         .supports_schema_inference = true,
         .source_access_type = AccessTypeObjects::Source::REMOTE,
-        .named_collection_argument = true,
         .has_builtin_setting_fn = DistributedSettings::hasBuiltin,
-        .supports_quantized_codec = true,
     };
 
     const String common_description = R"DOCS_MD(
-The `Remote` and `RemoteSecure` table engines create a persistent table over one or more remote ClickHouse servers. They are the persistent counterparts of the [`remote` and `remoteSecure`](/reference/functions/table-functions/remote) table functions and are implemented on top of the [`Distributed`](/reference/engines/table-engines/special/distributed) table engine: the table stores no data of its own and forwards queries to the remote servers, with reads parallelized across shards. Available from ClickHouse 26.7.
+The `Remote` and `RemoteSecure` table engines are the persistent counterparts of the [`remote` and `remoteSecure`](/reference/functions/table-functions/remote) table functions.
+They accept the same arguments and let you access remote servers without listing a cluster in the server configuration file: the engine builds a [`Distributed`](/reference/engines/table-engines/special/distributed)-like storage over an ad-hoc cluster created from the supplied addresses on the fly.
 
-Reach for them for the same jobs as `Distributed`, but when defining a cluster in the server configuration is impractical or impossible — for example in ClickHouse Cloud, where `Distributed` is unavailable. The difference is only how the servers are configured: a `Distributed` table reads its shards and replicas from the `<remote_servers>` section of the server configuration file, while a `Remote` or `RemoteSecure` table takes them from the address expression, with the credentials supplied positionally or, as recommended, in a [named collection](/concepts/features/configuration/server-config/named-collections).
+Unlike the table functions, the addresses and credentials are stored in the table definition, so the password is hidden in `SHOW CREATE TABLE` and the engine is exposed as `Distributed` in `system.tables.engine`.
 
-`Remote` connects over the plain TCP port (`tcp_port`, `9000` by default) and `RemoteSecure` over a secure TLS connection on the secure TCP port (`tcp_port_secure`, `9440` by default), when the port is omitted.
+The first argument `addresses_expr` is a remote server address or an expression that generates several addresses, in the form `host` or `host:port`.
+The `host` can be a server name or an IPv4/IPv6 address (an IPv6 address must be specified in `[]`).
+The address expression supports globbing patterns such as `{a,b,c}`, `{N..M}` and `{a|b}` to expand into multiple shards and replicas.
+If `db` and `table` are omitted, `system.one` is used.
 
-The engine is exposed as `Distributed` in `system.tables.engine`; use `SHOW CREATE TABLE` to see the `Remote` or `RemoteSecure` declaration you wrote. The password is masked (`[HIDDEN]`) in `SHOW CREATE TABLE` whether it is given positionally or through a named collection. A named collection additionally keeps the password out of the table's on-disk `.sql` metadata file and lets it be rotated in one place, which is why it is the recommended way to configure these engines. `ALTER NAMED COLLECTION` does not reach a table that already exists; such a table picks up the rotated value after a `DETACH TABLE` / `ATTACH TABLE` or a server restart.
+The remaining arguments are `user` (default: `default`), `password` (default: empty) and a `sharding_key` expression.
 
-## Creating a table {#creating-a-table}
+The settings of the created storage, such as `skip_unavailable_shards`, are specified after the engine definition:
+`ENGINE = Remote('127.0.0.1', system, one) SETTINGS skip_unavailable_shards = 1`.
+Note that the `remote` and `remoteSecure` table functions accept the `SETTINGS` clause among their arguments instead,
+`remote('127.0.0.1', system.one, SETTINGS skip_unavailable_shards = 1)`, because a table function has nowhere else to put it;
+the engines do not accept that form.
 
-```sql
-CREATE TABLE [IF NOT EXISTS] [db.]table_name
-(
-    name1 [type1],
-    name2 [type2],
-    ...
-) ENGINE = Remote(addresses_expr[, db, table, user[, password], sharding_key])
-[SETTINGS name = value, ...]
-```
-
-`RemoteSecure` takes the same arguments and connects over TLS. The table structure may be omitted, in which case it is inferred from the remote table. This is the persistent equivalent of `CREATE TABLE ... AS remote(...)`.
-
-The recommended way to supply the connection parameters is a [named collection](/concepts/features/configuration/server-config/named-collections) — see [Example of using named collections with the Remote/RemoteSecure table engines](/concepts/features/configuration/server-config/named-collections#example-of-using-named-collections-with-the-remoteremotesecure-table-engines), which also shows how a collection describes shards and replicas and the `sharding_key`.
-
-### Arguments {#arguments}
-
-The arguments are interpreted exactly as for the [`remote` and `remoteSecure`](/reference/functions/table-functions/remote#parameters) table functions:
-
-| Argument | Description |
-|---|---|
-| `addresses_expr` | One or more remote server addresses, in the form `host` or `host:port`. The `host` may be a server name or an IPv4/IPv6 address (an IPv6 address must be given in `[]`). Several addresses are combined with commas and [brace patterns](/reference/functions/table-functions/remote#globs-in-addresses): `,`, `{a,b,c}` and `{N..M}` add shards (servers holding different data, read in parallel), while `{a\|b}` lists the replicas of a shard (interchangeable copies; with the default `load_balancing`, one is chosen per query and the rest serve as failover). When the port is omitted, `Remote` uses the plain TCP port (`tcp_port`, `9000` by default) and `RemoteSecure` uses the secure TCP port (`tcp_port_secure`, `9440` by default). A `port` argument (or `port` collection key) is appended only to the last address of a comma-separated list, so write each `host:port` directly in the address expression for such a list; a port suffix is copied into every expansion of a brace pattern. |
-| `db` | Remote database name. If `db` and `table` are omitted, `system.one` is used. |
-| `table` | Remote table name. |
-| `user` | Remote user name. Optional, default: `default`. |
-| `password` | Remote user password. Optional, default: empty. |
-| `sharding_key` | Sharding key expression that distributes inserted rows across shards. Optional, but give it in the engine definition rather than in a named collection: a `sharding_key` stored in the collection is accepted at `CREATE` and then ignored, and an `INSERT` into a multi-shard table then fails because no sharding key is effectively set. |
-
-### Settings {#settings}
-
-The [settings of the created storage](/reference/engines/table-engines/special/distributed#distributed-settings), such as `skip_unavailable_shards`, are specified after the engine definition:
-
-```sql
-CREATE TABLE remote_one ENGINE = Remote('127.0.0.1', system, one) SETTINGS skip_unavailable_shards = 1;
-```
-
-Note that the `remote` and `remoteSecure` table functions accept the `SETTINGS` clause among their arguments instead, `remote('127.0.0.1', system.one, SETTINGS skip_unavailable_shards = 1)`, because a table function has nowhere else to put it; the engines do not accept that form.
-
-### Read-only table-function targets {#read-only-table-function-targets}
-
-The target may also be a table function, for example `Remote('127.0.0.1', numbers(10))` or `Remote('127.0.0.1', merge(db, '^table_'))`. Such a table is read-only: there is no remote table to insert into, so `INSERT` is rejected with a `NOT_IMPLEMENTED` exception. This read-only limitation applies equally to the `remote` and `remoteSecure` table functions: `SELECT` and `INSERT` are both supported for an ordinary `db`/`table` target, but a table-function target (`remote('127.0.0.1', numbers(10))`) is read-only for the same reason.
-
-**See Also**
-
-- [`remote` and `remoteSecure`](/reference/functions/table-functions/remote) table functions
-- [`Distributed`](/reference/engines/table-engines/special/distributed) table engine
-- [`Remote` and `RemoteSecure`](/reference/engines/database-engines/remote) database engines
-- [Named collections](/concepts/features/configuration/server-config/named-collections)
+The target may also be a table function, e.g. `Remote('127.0.0.1', numbers(10))`. Such a table is read-only: there is no remote table to insert into, so `INSERT` is rejected with a `NOT_IMPLEMENTED` error.
 )DOCS_MD";
 
     factory.registerStorage("Remote", [create](const StorageFactory::Arguments & args)
@@ -3242,7 +3195,9 @@ The target may also be a table function, for example `Remote('127.0.0.1', number
         return create(args, /* secure = */ false);
     }, remoteSecretArguments(), features,
     Documentation{
-        .description = common_description,
+        .description = common_description + R"DOCS_MD(
+`Remote` connects over the plain TCP port (`tcp_port`, `9000` by default) when the port is omitted.
+)DOCS_MD",
         .syntax = "ENGINE = Remote(addresses_expr[, db, table, user[, password], sharding_key]) [SETTINGS name = value, ...]",
         .related = {"Distributed"}});
 
@@ -3251,7 +3206,9 @@ The target may also be a table function, for example `Remote('127.0.0.1', number
         return create(args, /* secure = */ true);
     }, remoteSecretArguments(), features,
     Documentation{
-        .description = common_description,
+        .description = common_description + R"DOCS_MD(
+`RemoteSecure` connects over a secure TLS connection using the secure TCP port (`tcp_port_secure`, `9440` by default) when the port is omitted.
+)DOCS_MD",
         .syntax = "ENGINE = RemoteSecure(addresses_expr[, db, table, user[, password], sharding_key]) [SETTINGS name = value, ...]",
         .related = {"Distributed"}});
 }

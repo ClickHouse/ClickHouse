@@ -18,7 +18,9 @@ Em particular, ela compara os tamanhos reais dos arquivos com os valores esperad
   Esta consulta não melhora o desempenho do sistema, e você não deve executá-la se não tiver certeza do que está fazendo.
 </Warning>
 
-## Sintaxe {#syntax}
+<div id="syntax">
+  ## Sintaxe
+</div>
 
 A sintaxe básica da consulta é a seguinte:
 
@@ -40,8 +42,8 @@ No caso de `check_query_single_value_result = 1`, apenas a coluna `result`, com 
 Com `check_query_single_value_result = 0`, a consulta retorna as seguintes colunas:
 
 * `part_path`: Indica o caminho para a parte de dados ou o nome do arquivo.
-* `is_passed`: Retorna 1 se a verificação dessa parte for bem-sucedida; caso contrário, retorna 0.
-* `message`: Quaisquer mensagens adicionais relacionadas à verificação, como erros ou mensagens de sucesso.
+  * `is_passed`: Retorna 1 se a verificação dessa parte for bem-sucedida; caso contrário, retorna 0.
+  * `message`: Quaisquer mensagens adicionais relacionadas à verificação, como erros ou mensagens de sucesso.
 
 A consulta `CHECK TABLE` oferece suporte aos seguintes motores de tabela:
 
@@ -54,7 +56,9 @@ Executá-la em tabelas com outros motores de tabela gera uma exceção `NOT_IMPL
 
 Os motores da família `*Log` não oferecem recuperação automática de dados em caso de falha. Use a consulta `CHECK TABLE` para detectar perda de dados rapidamente.
 
-## Exemplos {#examples}
+<div id="examples">
+  ## Exemplos
+</div>
 
 Por padrão, a consulta `CHECK TABLE` mostra o status geral da verificação da tabela:
 
@@ -109,7 +113,9 @@ CHECK TABLE t0 PART '201003_111_222_0'
 DB::Exception: No such data part '201003_111_222_0' to check in table 'default.t0'. (NO_SUCH_DATA_PART)
 ```
 
-### Obtendo um resultado &#39;Corrompido&#39; {#receiving-a-corrupted-result}
+<div id="receiving-a-corrupted-result">
+  ### Obtendo um resultado &#39;Corrompido&#39;
+</div>
 
 <Warning>
   Aviso: o procedimento descrito aqui, incluindo a manipulação manual ou a remoção de arquivos diretamente do diretório de dados, destina-se apenas a ambientes experimentais ou de desenvolvimento. **Não** tente fazer isso em um servidor de produção, pois isso pode levar à perda de dados ou a outras consequências indesejadas.
@@ -136,7 +142,7 @@ SETTINGS check_query_single_value_result = 0
 
 Se o arquivo checksums.txt estiver ausente, ele poderá ser restaurado. Ele será recalculado e gravado novamente durante a execução do comando CHECK TABLE para a partição específica, e o status continuará sendo informado como &#39;is&#95;passed = 1&#39;.
 
-Você pode verificar de uma só vez todas as tabelas `(Replicated)MergeTree` existentes usando a consulta `CHECK ALL TABLES`. As tabelas nas quais o usuário não tem o privilégio `CHECK` são ignoradas.
+Você pode verificar de uma só vez todas as tabelas `(Replicated)MergeTree` existentes usando a consulta `CHECK ALL TABLES`.
 
 ```sql
 CHECK ALL TABLES
@@ -161,7 +167,9 @@ SETTINGS check_query_single_value_result = 0
 
 Para verificar a saúde de um banco de dados inteiro, em vez da integridade de tabelas individuais, use a consulta [`CHECK DATABASE`](/pt-BR/reference/statements/check-database). Ela se destina principalmente a bancos de dados com o motor [`DataLakeCatalog`](/pt-BR/reference/engines/database-engines/datalake), em que verifica se o catálogo externo está acessível.
 
-## Se os dados estiverem corrompidos {#if-the-data-is-corrupted}
+<div id="if-the-data-is-corrupted">
+  ## Se os dados estiverem corrompidos
+</div>
 
 Se a tabela estiver corrompida, você pode copiar os dados não corrompidos para outra tabela. Para isso:
 

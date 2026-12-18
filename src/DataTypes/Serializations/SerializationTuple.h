@@ -86,28 +86,9 @@ public:
 
     const ElementSerializations & getElementsSerializations() const { return elems; }
 
-    /// Calls `read_func`, which appends one value to each element of the tuple `column`, and removes what it appended
-    /// if it throws or if it did not append to all the elements.
-    template <typename ReadFunc>
-    static void readElementsSafe(IColumn & column, ReadFunc && read_func)
-    {
-        const size_t old_size = column.size();
-        try
-        {
-            read_func();
-        }
-        catch (...)
-        {
-            restoreElementsAfterFailedRead(column, old_size);
-            throw;
-        }
-        finishElementsRead(column, old_size);
-    }
+    static void readElementsSafe(IColumn & column, std::function<void()> && read_func);
 
 private:
-    static void restoreElementsAfterFailedRead(IColumn & column, size_t old_size);
-    static void finishElementsRead(IColumn & column, size_t old_size);
-
     ElementSerializations elems;
     /// Used only for the defaults of missing elements. Not part of the pool key: the key of each element
     /// serialization already determines the default of its type.
