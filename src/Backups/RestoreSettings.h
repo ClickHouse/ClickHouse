@@ -45,6 +45,7 @@ using RestoreUDFCreationMode = RestoreAccessCreationMode;
 using RestoreNamedCollectionCreationMode = RestoreAccessCreationMode;
 
 using RestoreWorkloadsAndResourcesCreationMode = RestoreAccessCreationMode;
+using RestoreHandlerCreationMode = RestoreAccessCreationMode;
 
 /// Settings specified in the "SETTINGS" clause of a RESTORE query.
 struct RestoreSettings
@@ -170,6 +171,11 @@ struct RestoreSettings
     /// single creation mode.
     RestoreWorkloadsAndResourcesCreationMode create_workloads_and_resources = RestoreWorkloadsAndResourcesCreationMode::kCreateIfNotExists;
 
+    /// How the `RESTORE` command will handle if an SQL-defined handler (`CREATE HANDLER`) which it's going to restore
+    /// already exists. With `'replace'` the existing handler gets the definition from the backup, as `ALTER HANDLER`
+    /// would set it.
+    RestoreHandlerCreationMode create_handler = RestoreHandlerCreationMode::kCreateIfNotExists;
+
     /// Whether native copy is allowed (optimization for cloud storages, that sometimes could have bugs)
     bool allow_s3_native_copy = true;
 
@@ -216,18 +222,18 @@ struct RestoreSettings
     SettingsChanges core_settings;
 
     /// Effective values: explicit setting takes priority, otherwise structure_only inverts the default.
-    bool shouldRestoreTableData() const { return restore_table_data.value_or(!structure_only); }
-    bool shouldRestoreAccessEntities() const { return restore_access_entities.value_or(!structure_only); }
-    bool shouldRestoreFunctions() const { return restore_functions.value_or(!structure_only); }
+    [[nodiscard]] bool shouldRestoreTableData() const { return restore_table_data.value_or(!structure_only); }
+    [[nodiscard]] bool shouldRestoreAccessEntities() const { return restore_access_entities.value_or(!structure_only); }
+    [[nodiscard]] bool shouldRestoreFunctions() const { return restore_functions.value_or(!structure_only); }
 
     /// Named collections are restored even under `structure_only`, see `restore_named_collections`.
-    bool shouldRestoreNamedCollections() const { return restore_named_collections.value_or(true); }
+    [[nodiscard]] bool shouldRestoreNamedCollections() const { return restore_named_collections.value_or(true); }
 
     static RestoreSettings fromRestoreQuery(const ASTBackupQuery & query);
     void copySettingsToQuery(ASTBackupQuery & query) const;
 
     /// Returns the restore-specific settings as a string map for observability (see `system.backups`).
-    std::map<String, String> getSerializedSettings() const;
+    [[nodiscard]] std::map<String, String> getSerializedSettings() const;
 
     /// Returns only the non-restore-specific settings from a `RESTORE` query.
     /// In contrast to `fromRestoreQuery`, this helper does not touch the

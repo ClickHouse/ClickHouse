@@ -16,11 +16,11 @@ ColumnsDescription StorageSystemStatements::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"name", std::make_shared<DataTypeString>(), "The name of the SQL statement."},
-        {"syntax", std::make_shared<DataTypeString>(), "The syntax of the statement."},
-        {"description", std::make_shared<DataTypeString>(), "A description of what the statement does, with usage examples."},
-        {"parent_name", std::make_shared<DataTypeString>(), "The name of the enclosing statement, e.g. SELECT for the WHERE clause. Empty for a top-level statement."},
-        {"related", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "The names of related statements."},
+        {"name", make_intrusive<DataTypeString>(), "The name of the SQL statement."},
+        {"syntax", make_intrusive<DataTypeString>(), "The syntax of the statement."},
+        {"description", make_intrusive<DataTypeString>(), "A description of what the statement does, with usage examples."},
+        {"parent_name", make_intrusive<DataTypeString>(), "The name of the enclosing statement, e.g. SELECT for the WHERE clause. Empty for a top-level statement."},
+        {"related", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "The names of related statements."},
     };
 }
 

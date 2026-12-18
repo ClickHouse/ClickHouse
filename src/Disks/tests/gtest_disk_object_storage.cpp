@@ -3,6 +3,7 @@
 #include <Disks/registerDisks.h>
 #include <Disks/IDiskTransaction.h>
 #include <Disks/DiskObjectStorage/DiskObjectStorage.h>
+#include <base/clickhouseGetEnv.h>
 
 #include <IO/FileEncryptionCommon.h>
 #include <IO/WriteBufferFromFile.h>
@@ -164,11 +165,11 @@ public:
         getContext().context->setConfig(config.configuration);
 
         String test_log_level = "none";
-        if (const char * test_log_level_env = std::getenv("TEST_LOG_LEVEL")) // NOLINT(concurrency-mt-unsafe)
+        if (const char * test_log_level_env = clickhouseGetEnv("TEST_LOG_LEVEL"))
             test_log_level = test_log_level_env;
 
         Poco::AutoPtr<OwnPatternFormatter> pf(new OwnPatternFormatter(/*color_=*/true));
-        Poco::AutoPtr<DB::OwnFormattingChannel> channel(new DB::OwnFormattingChannel(pf, new Poco::ConsoleChannel(std::cerr)));
+        Poco::AutoPtr<DB::OwnFormattingChannel> channel(new DB::OwnFormattingChannel(pf, new Poco::ConsoleChannel));
         Poco::Logger::root().setChannel(channel);
         Poco::Logger::root().setLevel(test_log_level);
 
@@ -232,7 +233,7 @@ public:
         std::string prefix = "storage_configuration.disks." + name;
         auto disk = factory.create(
             name,
-            getContext().context->getConfigRef(),
+            getContext().context->getConfigRefSlow(),
             prefix,
             getContext().context,
             initialized_disks,
@@ -1191,7 +1192,7 @@ try
     auto disk = getDiskObjectStorage();
 
     /// Wrap with encryption.
-    String key = "1234567890123456"; /// 16 bytes = AES-128-CTR
+    DB::SecretString key{"1234567890123456"}; /// 16 bytes = AES-128-CTR
     auto enc_settings = std::make_unique<DB::DiskEncryptedSettings>();
     enc_settings->wrapped_disk = disk;
     enc_settings->current_algorithm = DB::FileEncryption::Algorithm::AES_128_CTR;

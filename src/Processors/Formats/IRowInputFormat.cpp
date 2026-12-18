@@ -66,11 +66,12 @@ Chunk IRowInputFormat::read()
     if (got_connection_exception)
         return {};
 
-    if (total_rows == 0)
+    if (everySegmentHasPrefix() ? !prefix_read : total_rows == 0)
     {
         try
         {
             readPrefix();
+            prefix_read = true;
         }
         catch (Exception & e)
         {
@@ -151,13 +152,18 @@ Chunk IRowInputFormat::read()
             {
                 info.read_columns.clear();
                 continue_reading = readRow(columns, info);
+                size_t column_size = 0;
                 for (size_t column_idx = 0; column_idx < info.read_columns.size(); ++column_idx)
                 {
                     if (!info.read_columns[column_idx])
                     {
-                        size_t column_size = columns[column_idx]->size();
                         if (column_size == 0)
-                            throw Exception(ErrorCodes::INCORRECT_NUMBER_OF_COLUMNS, "Unexpected empty column");
+                        {
+                            column_size = columns[column_idx]->size();
+                            if (column_size == 0)
+                                throw Exception(ErrorCodes::INCORRECT_NUMBER_OF_COLUMNS, "Unexpected empty column");
+                        }
+                        chassert(columns[column_idx]->size() == column_size);
                         block_missing_values.setBit(column_idx, column_size - 1);
                     }
                 }
@@ -240,11 +246,11 @@ Chunk IRowInputFormat::read()
         {
             got_connection_exception  = true;
 
-            for (size_t column_idx = 0; column_idx < num_columns; ++column_idx)
+            /// The interrupted row may be partially appended (an array offset without its elements); `popBack` cannot undo that.
+            for (auto & column : columns)
             {
-                auto & column = columns[column_idx];
                 if (column->size() > num_rows)
-                    column->popBack(column->size() - num_rows);
+                    column = IColumn::mutate(column->cut(0, num_rows));
             }
         }
         else
@@ -309,6 +315,7 @@ void IRowInputFormat::resetParser()
     IInputFormat::resetParser();
     total_rows = 0;
     num_errors = 0;
+    prefix_read = false;
     got_connection_exception = false;
     block_missing_values.clear();
 }
