@@ -122,4 +122,6 @@ Previously, the ClickStack MCP server in ClickHouse Cloud only supported OAuth, 
 
 Create an API key in the ClickHouse Cloud console or with `clickhousectl cloud key create`, enable the generic Query API endpoint on the service for that key, and base64-encode the key ID and secret into an HTTP Basic `Authorization` header, as you would for any other ClickHouse MCP server. Then add the ClickStack MCP server to your client as normal. The [remote MCP documentation](https://clickhouse.com/docs/products/cloud/features/ai-ml/mcp/remote-mcp#headless-mcp-client-authentication) walks through the same steps for the ClickHouse Cloud server.
 
+[Building headless AI SRE agents with ClickStack MCP and API keys](https://clickhouse.com/blog/building-headless-ai-sre-agents-with-clickstack-mcp-api-keys) covers what this unlocks: an alert fires, an agent authenticates with an API key, investigates the problem through the MCP server and builds an app with its findings, with no one in the loop to complete an OAuth flow.
+
 **Related PRs:** none in the open source repo, this is authentication on the ClickHouse Cloud MCP endpoint
