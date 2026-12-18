@@ -146,7 +146,7 @@ bool escapeBadEscapeSequences(std::string_view object, String & result)
 
         /// The length of the valid escape sequence at `pos`, or 0 if it is not valid.
         size_t length = 0;
-        if (pos + 1 < object.size() && std::string_view("\"\\/bfnrt").find(object[pos + 1]) != std::string_view::npos)
+        if (pos + 1 < object.size() && std::string_view("\"\\/bfnrt").contains(object[pos + 1]))
         {
             length = 2;
         }
