@@ -87,6 +87,7 @@ class ContextAccess;
 class ContextAccessWrapper;
 class Field;
 struct User;
+struct TLSConnectionParameters;
 struct IAccessEntity;
 using UserPtr = std::shared_ptr<const User>;
 struct SettingsProfilesInfo;
@@ -1236,6 +1237,7 @@ public:
     void setScriptQueryAndLineNumber(uint32_t query_number, uint32_t line_number);
     void setHTTPClientInfo(const Poco::Net::HTTPRequest & request);
     void setTLSServerNameIndication(const String & tls_sni);
+    void setTLSConnectionParameters(const TLSConnectionParameters & tls);
     void setForwardedFor(const String & forwarded_for);
     void setQueryKind(ClientInfo::QueryKind query_kind);
     void setQueryKindInitial();

@@ -1050,7 +1050,7 @@ endif()
 # Sets dummy launchers to suppress linking. Used for clang-tidy builds.
 enable_dummy_launchers_if_needed()
 
-if (NOT ENABLE_JEMALLOC)
+if (NOT ENABLE_JEMALLOC AND NOT SANITIZE)
     message (WARNING "Non default allocator is disabled. This is not recommended for production builds.")
 endif ()
 
