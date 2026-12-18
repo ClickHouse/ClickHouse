@@ -2,6 +2,7 @@
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 
+#include <Columns/IColumn.h>
 #include <Core/CaseAwareBlockNameMap.h>
 
 #include <DataTypes/NestedUtils.h>
