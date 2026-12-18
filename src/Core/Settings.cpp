@@ -184,7 +184,8 @@ In ClickHouse, data is processed by blocks, which are sets of column parts. The 
 The `max_block_size` setting indicates the recommended maximum number of rows to include in a single block when loading data from tables. Blocks the size of `max_block_size` are not always loaded from the table: if ClickHouse determines that less data needs to be retrieved, a smaller block is processed.
 
 The block size should not be too small to avoid noticeable costs when processing each block. It should also not be too large to ensure that queries with a LIMIT clause execute quickly after processing the first block. When setting `max_block_size`, the goal should be to avoid consuming too much memory when extracting a large number of columns in multiple threads and to preserve at least some cache locality.
-)", 0) \
+)", 0, \
+        {"27.1", 65409, DEFAULT_BLOCK_SIZE, "Decreased by 8 rows, so that a column of one-byte values of this size still fits a power-of-two allocation together with the guard that `PODArray` got after its right padding."}) \
     DECLARE(Bool, use_strict_insert_block_limits, false, R"(
 When enabled, strictly enforces both minimum and maximum insert block size limits.
 
@@ -224,7 +225,8 @@ This setting controls block formation in two contexts:
 Possible values:
 - Positive integer.
 )", 0, max_insert_block_size_rows, \
-        {"26.1", DEFAULT_INSERT_BLOCK_SIZE, DEFAULT_INSERT_BLOCK_SIZE, "Added the alias `max_insert_block_size_rows`."}) \
+        {"27.1", 1048449, DEFAULT_INSERT_BLOCK_SIZE, "Decreased by 8 rows, so that a column of one-byte values of this size still fits a power-of-two allocation together with the guard that `PODArray` got after its right padding."}, \
+        {"26.1", 1048449, 1048449, "Added the alias `max_insert_block_size_rows`."}) \
 DECLARE(UInt64, max_insert_block_size_bytes, 0, R"(
 The maximum size of blocks (in bytes) to form for insertion into a table.
 
@@ -257,7 +259,8 @@ This setting controls block formation in two contexts:
 Possible values:
 - Positive integer.
 - 0 — setting does not participate in block formation.
-)", 0) \
+)", 0, \
+        {"27.1", 1048449, DEFAULT_INSERT_BLOCK_SIZE, "Decreased by 8 rows, so that a column of one-byte values of this size still fits a power-of-two allocation together with the guard that `PODArray` got after its right padding."}) \
     DECLARE(UInt64, min_insert_block_size_bytes, (DEFAULT_INSERT_BLOCK_SIZE * 256), R"(
 The minimum size of blocks (in bytes) to form for insertion into a table.
 
@@ -267,7 +270,8 @@ Possible values:
 
 - Positive integer.
 - 0 — setting does not participate in block formation.
-)", 0) \
+)", 0, \
+        {"27.1", 1048449 * 256, DEFAULT_INSERT_BLOCK_SIZE * 256, "Follows the default block size in rows, which is decreased by 8."}) \
     DECLARE(Double, insert_squashing_max_memory_ratio, 0.1125, R"(
 Caps `min_insert_block_size_bytes` by this fraction of the server's memory limit (`max_server_memory_usage`)
 in the squashing stages of an `INSERT`: the squashing for the target table, the squashing of the results of
@@ -331,14 +335,17 @@ Prevents reallocating columns whose over-allocation is small, where the memory s
     DECLARE(UInt64, min_external_table_block_size_rows, DEFAULT_INSERT_BLOCK_SIZE, R"(
 Squash blocks passed to external table to specified size in rows, if blocks are not big enough.
 )", 0, \
-        {"24.2", DEFAULT_INSERT_BLOCK_SIZE, DEFAULT_INSERT_BLOCK_SIZE, "Squash blocks passed to external table to specified size in rows, if blocks are not big enough"}) \
+        {"27.1", 1048449, DEFAULT_INSERT_BLOCK_SIZE, "Decreased by 8 rows, so that a column of one-byte values of this size still fits a power-of-two allocation together with the guard that `PODArray` got after its right padding."}, \
+        {"24.2", 1048449, 1048449, "Squash blocks passed to external table to specified size in rows, if blocks are not big enough"}) \
     DECLARE(UInt64, min_external_table_block_size_bytes, (DEFAULT_INSERT_BLOCK_SIZE * 256), R"(
 Squash blocks passed to the external table to a specified size in bytes, if blocks are not big enough.
 )", 0, \
-        {"24.2", DEFAULT_INSERT_BLOCK_SIZE * 256, DEFAULT_INSERT_BLOCK_SIZE * 256, "Squash blocks passed to external table to specified size in bytes, if blocks are not big enough."}) \
+        {"27.1", 1048449 * 256, DEFAULT_INSERT_BLOCK_SIZE * 256, "Follows the default block size in rows, which is decreased by 8."}, \
+        {"24.2", 1048449 * 256, 1048449 * 256, "Squash blocks passed to external table to specified size in bytes, if blocks are not big enough."}) \
     DECLARE(UInt64, max_joined_block_size_rows, DEFAULT_BLOCK_SIZE, R"(
 Maximum block size for JOIN result (if join algorithm supports it). 0 means unlimited.
-)", 0) \
+)", 0, \
+        {"27.1", 65409, DEFAULT_BLOCK_SIZE, "Decreased by 8 rows, so that a column of one-byte values of this size still fits a power-of-two allocation together with the guard that `PODArray` got after its right padding."}) \
     DECLARE(UInt64, max_joined_block_size_bytes, 4_MiB, R"(
 Maximum block size in bytes for JOIN result (if join algorithm supports it). 0 means unlimited.
 )", 0, \
@@ -346,7 +353,8 @@ Maximum block size in bytes for JOIN result (if join algorithm supports it). 0 m
     DECLARE(UInt64, min_joined_block_size_rows, DEFAULT_BLOCK_SIZE, R"(
 Minimum block size in rows for JOIN input and output blocks (if join algorithm supports it). Small blocks will be squashed. 0 means unlimited.
 )", 0, \
-        {"25.7", 0, DEFAULT_BLOCK_SIZE, "New setting."}) \
+        {"27.1", 65409, DEFAULT_BLOCK_SIZE, "Decreased by 8 rows, so that a column of one-byte values of this size still fits a power-of-two allocation together with the guard that `PODArray` got after its right padding."}, \
+        {"25.7", 0, 65409, "New setting."}) \
     DECLARE(UInt64, min_joined_block_size_bytes, 512 * 1024, R"(
 Minimum block size in bytes for JOIN input and output blocks (if join algorithm supports it). Small blocks will be squashed. 0 means unlimited.
 )", 0, \
@@ -4232,7 +4240,8 @@ Preferred block size in bytes for the spill files of external `ORDER BY`, `DISTI
 
 The block size is estimated from average row size, and a block keeps at least 128 rows, so blocks with large rows can exceed this target. Set to `0` to size blocks by the row limit only.
 )", 0, \
-        {"24.5", 0, DEFAULT_BLOCK_SIZE * 256, "Prefer maximum block bytes for external sort, reduce the memory usage during merging."}) \
+        {"27.1", 65409 * 256, DEFAULT_BLOCK_SIZE * 256, "Follows the default block size in rows, which is decreased by 8."}, \
+        {"24.5", 0, 65409 * 256, "Prefer maximum block bytes for external sort, reduce the memory usage during merging."}) \
     DECLARE(UInt64, max_bytes_before_external_sort, 0, R"(
 Cloud default value: half the memory amount per replica.
 

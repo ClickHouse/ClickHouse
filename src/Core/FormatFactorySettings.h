@@ -315,7 +315,8 @@ Return the rows of a Vortex file in file order. By default the row splits of a f
     DECLARE(NonZeroUInt64, input_format_vortex_max_block_size, DEFAULT_BLOCK_SIZE, R"(
 The maximum number of rows in a block that the Vortex reader returns. The reader converts each split of the file into blocks of at most this many rows. If a column that the query reads has the type `IPv6`, `Int128`, `UInt128`, `Int256` or `UInt256`, also inside another type, each split is one block, because the reader decides from all values of a block if strings are the raw bytes of these types or text.
 )", 0, \
-        {"26.12", DEFAULT_BLOCK_SIZE, DEFAULT_BLOCK_SIZE, "New setting for the maximum number of rows in a block that the Vortex reader returns."}) \
+        {"27.1", 65409, DEFAULT_BLOCK_SIZE, "Decreased by 8 rows, so that a column of one-byte values of this size still fits a power-of-two allocation together with the guard that `PODArray` got after its right padding."}, \
+        {"26.12", 65409, 65409, "New setting for the maximum number of rows in a block that the Vortex reader returns."}) \
     DECLARE(Bool, input_format_parquet_allow_missing_columns, true, R"(
 Allow missing columns while reading Parquet input formats
 )", 0, \
@@ -427,22 +428,26 @@ Skip columns with unsupported types while schema inference for format Parquet
     DECLARE(NonZeroUInt64, input_format_parquet_max_block_size, DEFAULT_BLOCK_SIZE, R"(
 Max block size for parquet reader.
 )", 0, \
-        {"24.6", 8192, DEFAULT_BLOCK_SIZE, "Increase block size for parquet reader."}) \
+        {"27.1", 65409, DEFAULT_BLOCK_SIZE, "Decreased by 8 rows, so that a column of one-byte values of this size still fits a power-of-two allocation together with the guard that `PODArray` got after its right padding."}, \
+        {"24.6", 8192, 65409, "Increase block size for parquet reader."}) \
     DECLARE(UInt64, input_format_parquet_prefer_block_bytes, DEFAULT_BLOCK_SIZE * 256, R"(
 Average block bytes output by parquet reader
 )", 0, \
-        {"24.6", 0, DEFAULT_BLOCK_SIZE * 256, "Average block bytes output by parquet reader."}) \
+        {"27.1", 65409 * 256, DEFAULT_BLOCK_SIZE * 256, "Follows the default block size in rows, which is decreased by 8."}, \
+        {"24.6", 0, 65409 * 256, "Average block bytes output by parquet reader."}) \
     DECLARE(Bool, input_format_protobuf_skip_fields_with_unsupported_types_in_schema_inference, false, R"(
 Skip fields with unsupported types while schema inference for format Protobuf
 )", 0) \
     DECLARE(NonZeroUInt64, input_format_pcap_max_block_size, DEFAULT_BLOCK_SIZE, R"(
 The maximum number of packets (rows) in one block produced by the `PCAP` input format.
 )", 0, \
-        {"26.12", DEFAULT_BLOCK_SIZE, DEFAULT_BLOCK_SIZE, "New setting: the maximum number of packets in one block produced by the `PCAP` input format."}) \
+        {"27.1", 65409, DEFAULT_BLOCK_SIZE, "Decreased by 8 rows, so that a column of one-byte values of this size still fits a power-of-two allocation together with the guard that `PODArray` got after its right padding."}, \
+        {"26.12", 65409, 65409, "New setting: the maximum number of packets in one block produced by the `PCAP` input format."}) \
     DECLARE(UInt64, input_format_pcap_prefer_block_bytes, DEFAULT_BLOCK_SIZE * 256, R"(
 The `PCAP` input format stops filling a block once the packet bytes it stores reach this amount, even if the block has fewer than `input_format_pcap_max_block_size` rows. The count includes the captured bytes of every packet when the `raw` column is read and the payload bytes copied into the `payload` column when it is read, so it bounds the string data of one block for captures with large packets. Reads of other columns only are not limited by bytes. 0 means no byte limit.
 )", 0, \
-        {"26.12", DEFAULT_BLOCK_SIZE * 256, DEFAULT_BLOCK_SIZE * 256, "New setting: the `PCAP` input format stops filling a block once the packet bytes it stores (`raw` and the copied `payload`) reach this amount."}) \
+        {"27.1", 65409 * 256, DEFAULT_BLOCK_SIZE * 256, "Follows the default block size in rows, which is decreased by 8."}, \
+        {"26.12", 65409 * 256, 65409 * 256, "New setting: the `PCAP` input format stops filling a block once the packet bytes it stores (`raw` and the copied `payload`) reach this amount."}) \
     DECLARE(Bool, input_format_capn_proto_skip_fields_with_unsupported_types_in_schema_inference, false, R"(
 Skip columns with unsupported types while schema inference for format CapnProto
 )", 0) \
@@ -1817,7 +1822,7 @@ Blocks accumulate until this target or [output_format_arrow_record_batch_size_by
 
 Buffering blocks can increase memory use and delay output. If the result never reaches either target, `ArrowStream` writes the first record batch only when the query finishes, though it can write the schema earlier. Leave both targets at `0` to write record batches as blocks arrive.
 
-`0` (the default) disables the row target. Try `65409` as a starting value.
+`0` (the default) disables the row target. Try `65401` as a starting value.
 )", 0, \
         {"26.9", 0, 0, "New setting to combine small blocks in `Arrow` and `ArrowStream` output using a target row count. The default `0` preserves one record batch per block."}) \
     DECLARE(UInt64, output_format_arrow_record_batch_size_bytes, 0, R"(
@@ -1910,7 +1915,8 @@ Match columns from table in MySQL dump and columns from ClickHouse table by name
     \
     DECLARE(UInt64, output_format_sql_insert_max_batch_size, DEFAULT_BLOCK_SIZE, R"(
 The maximum number  of rows in one INSERT statement.
-)", 0) \
+)", 0, \
+        {"27.1", 65409, DEFAULT_BLOCK_SIZE, "Decreased by 8 rows, so that a column of one-byte values of this size still fits a power-of-two allocation together with the guard that `PODArray` got after its right padding."}) \
     DECLARE(String, output_format_sql_insert_table_name, "table", R"(
 The name of table in the output INSERT query
 )", 0) \
