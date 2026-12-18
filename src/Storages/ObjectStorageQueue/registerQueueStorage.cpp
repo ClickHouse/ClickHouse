@@ -165,8 +165,19 @@ StoragePtr createQueueStorage(const StorageFactory::Arguments & args)
     {
         queue_settings->loadFromQuery(*args.storage_def, is_attach, args.table_id);
 
+        /// `Settings` cannot check the valueless form of a queue setting it does not have.
+        /// The name is checked without the legacy prefix, so a format setting is never left out.
+        SettingsChanges format_changes = args.storage_def->settings->changes;
+        std::erase_if(format_changes, [](const SettingChange & change)
+        {
+            constexpr std::string_view legacy_prefix = "s3queue_";
+            std::string_view name = change.name;
+            if (name.starts_with(legacy_prefix))
+                name.remove_prefix(legacy_prefix.size());
+            return ObjectStorageQueueSettings::hasBuiltin(name) && !Settings::hasBuiltin(name);
+        });
         Settings settings = args.getContext()->getSettingsCopy();
-        settings.applyChanges(args.storage_def->settings->changes);
+        settings.applyChanges(format_changes);
         format_settings = getFormatSettings(args.getContext(), settings);
     }
     else
