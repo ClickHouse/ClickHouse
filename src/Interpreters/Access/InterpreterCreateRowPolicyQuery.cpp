@@ -156,10 +156,13 @@ namespace
 
     /// The names an identifier can read in a reader's query, whatever its settings: the column or subcolumn it names, or the
     /// columns of a Nested group, also after any leading parts, which a query can use to name the table.
-    void addNamesToCheck(const Strings & name_parts, const StorageInMemoryMetadata & metadata, NameSet & names_to_check)
+    void addNamesToCheck(
+        const Strings & name_parts,
+        const StorageInMemoryMetadata & metadata,
+        const NamesAndTypesList & all_columns,
+        NameSet & names_to_check)
     {
         const auto & columns = metadata.columns;
-        const auto all_columns = columns.getAll();
         String name;
         for (size_t start = name_parts.size(); start-- > 0;)
         {
@@ -180,6 +183,14 @@ namespace
         }
     }
 
+    void checkAccessToAllColumnsOfPolicyTarget(const RowPolicyName & name, const ContextPtr & context)
+    {
+        if (name.table_name == RowPolicyName::ANY_TABLE_MARK)
+            context->checkAccess(AccessType::SELECT, name.database);
+        else
+            context->checkAccess(AccessType::SELECT, name.database, name.table_name);
+    }
+
     /// A policy that applies to its author shows them which rows the filter accepts, so the author needs `SELECT`
     /// on what the filter reads from the table in any reader's query, so the check is made on the names in its text.
     void checkAccessToFilterColumns(const ASTPtr & filter, const RowPolicyName & name, const ContextPtr & context)
@@ -191,7 +202,7 @@ namespace
         {
             if (name.table_name == RowPolicyName::ANY_TABLE_MARK)
             {
-                context->checkAccess(AccessType::SELECT, name.database);
+                checkAccessToAllColumnsOfPolicyTarget(name, context);
                 return;
             }
 
@@ -207,18 +218,20 @@ namespace
                 storage = DatabaseCatalog::instance().tryGetTable(StorageID(name.database, name.table_name), context);
             if (!storage)
             {
-                context->checkAccess(AccessType::SELECT, name.database, name.table_name);
+                checkAccessToAllColumnsOfPolicyTarget(name, context);
                 return;
             }
 
             auto metadata = storage->getInMemoryMetadataPtr(context, false);
             auto snapshot = storage->getStorageSnapshot(metadata, context);
             IdentifierResolver::checkAccessToTableMetadata(storage, storage->getStorageID(), snapshot, context);
+            const auto & effective_metadata = *snapshot->metadata;
+            const auto all_columns = effective_metadata.columns.getAll();
 
             for (const auto & function_name : names.function_name_identifiers)
             {
                 NameSet column_names;
-                addNamesToCheck({function_name}, *metadata, column_names);
+                addNamesToCheck({function_name}, effective_metadata, all_columns, column_names);
                 if (column_names.empty())
                 {
                     context->checkAccess(AccessType::SELECT, name.database, name.table_name);
@@ -228,7 +241,7 @@ namespace
 
             NameSet names_to_check;
             for (const auto & name_parts : names.names)
-                addNamesToCheck(name_parts, *metadata, names_to_check);
+                addNamesToCheck(name_parts, effective_metadata, all_columns, names_to_check);
             if (!names_to_check.empty())
                 checkAccessRights(
                     storage, storage->getStorageID(), snapshot, Names(names_to_check.begin(), names_to_check.end()), context);
@@ -242,7 +255,7 @@ namespace
 
     /// Checks the filters that the query applies to the users of the policy: its own `USING`, or the stored filter
     /// of a policy whose `TO` an `ALTER` changes.
-    void checkAccessToFilterColumns(const ASTCreateRowPolicyQuery & query, const ContextPtr & context)
+    void checkAccessToFilterColumns(const ASTCreateRowPolicyQuery & query, const ContextPtr & context, bool throw_if_unresolved)
     {
         for (const auto & name : query.names->full_names)
         {
@@ -259,7 +272,22 @@ namespace
             {
                 auto policy = context->getAccessControl().tryRead<RowPolicy>(name.toString());
                 if (!policy)
+                {
+                    /// The hosts that have the policy apply the query without checking the user.
+                    if (throw_if_unresolved)
+                    {
+                        try
+                        {
+                            checkAccessToAllColumnsOfPolicyTarget(name, context);
+                        }
+                        catch (Exception & e)
+                        {
+                            e.addMessage("while checking access to the columns that the filter of row policy {} reads", name.toString());
+                            throw;
+                        }
+                    }
                     continue;
+                }
                 constexpr auto filter_type = RowPolicyFilterType::SELECT_FILTER;
                 const auto & stored_filter = policy->filters[static_cast<size_t>(filter_type)];
                 if (!stored_filter.empty())
@@ -291,9 +319,10 @@ BlockIO InterpreterCreateRowPolicyQuery::execute()
         required_access.replaceEmptyDatabase(getContext()->getCurrentDatabase());
         DDLQueryOnClusterParams params;
         params.access_to_check = std::move(required_access);
-        params.additional_access_check = [captured_query_ptr = updated_query_ptr, context = getContext()](const String &, bool)
+        params.additional_access_check
+            = [captured_query_ptr = updated_query_ptr, context = getContext()](const String &, bool throw_if_unresolved)
         {
-            checkAccessToFilterColumns(captured_query_ptr->as<const ASTCreateRowPolicyQuery &>(), context);
+            checkAccessToFilterColumns(captured_query_ptr->as<const ASTCreateRowPolicyQuery &>(), context, throw_if_unresolved);
         };
         return executeDDLQueryOnCluster(updated_query_ptr, getContext(), params);
     }
@@ -301,7 +330,7 @@ BlockIO InterpreterCreateRowPolicyQuery::execute()
     chassert(query.names->cluster.empty());
     auto & access_control = getContext()->getAccessControl();
     getContext()->checkAccess(required_access);
-    checkAccessToFilterColumns(query, getContext());
+    checkAccessToFilterColumns(query, getContext(), /*throw_if_unresolved=*/ false);
 
     std::optional<RolesOrUsersSet> roles_from_query;
     if (query.roles)

@@ -24,6 +24,7 @@ cleanup()
     ${CLICKHOUSE_CLIENT} --query "DROP ROW POLICY IF EXISTS p_quoted ON ${CLICKHOUSE_DATABASE}.dotted"
     ${CLICKHOUSE_CLIENT} --query "DROP ROW POLICY IF EXISTS pdb ON ${CLICKHOUSE_DATABASE}.*"
     ${CLICKHOUSE_CLIENT} --query "DROP ROW POLICY IF EXISTS pm ON ${CLICKHOUSE_DATABASE}.missing_table"
+    for t in customers secrets api_token hidden events mirror nested_t sub dotted; do ${CLICKHOUSE_CLIENT} --query "DROP TABLE IF EXISTS ${t}"; done
     ${CLICKHOUSE_CLIENT} --query "DROP USER IF EXISTS ${user}, ${reader}"
     ${CLICKHOUSE_CLIENT} --query "DROP FUNCTION IF EXISTS ${udf}"
 }
