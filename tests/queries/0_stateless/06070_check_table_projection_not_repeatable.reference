@@ -22,3 +22,6 @@ p	0
 column whose default fails on deleted rows
 1
 p	0
+subcolumn of a column not stored in the part
+1
+p	0

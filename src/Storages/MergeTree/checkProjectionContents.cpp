@@ -416,7 +416,10 @@ void addColumnsNotStoredInPart(Block & block, const ProjectionDescription & proj
 /// which can give different values (for example, `rand`). An empty optional means that the projection cannot be verified:
 /// such a column can change the groups of an aggregate projection or the rows that pass the `WHERE` of a projection.
 std::optional<Names> getColumnsToCompare(
-    const ProjectionDescription & projection, const IMergeTreeDataPart & part, const IMergeTreeDataPart & projection_part)
+    const ProjectionDescription & projection,
+    const IMergeTreeDataPart & part,
+    const IMergeTreeDataPart & projection_part,
+    const StorageInMemoryMetadata & table_metadata)
 {
     const bool columns_are_copied = projection.type == ProjectionDescription::Type::Normal && !projection.where_clause_ast;
 
@@ -431,7 +434,14 @@ std::optional<Names> getColumnsToCompare(
     Names columns;
     for (const auto & column : projection.sample_block)
     {
-        if (projection_part.tryGetColumn(column.name) && !not_stored_in_part.contains(column.name))
+        /// A subcolumn (`x.a`) is filled together with its column (`x`), so it is calculated from the parent part only if the
+        /// part stores that column.
+        String column_in_storage = column.name;
+        if (auto table_column = table_metadata.getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::All, column.name))
+            column_in_storage = table_column->getNameInStorage();
+
+        if (projection_part.tryGetColumn(column.name) && !not_stored_in_part.contains(column.name)
+            && !not_stored_in_part.contains(column_in_storage))
             columns.push_back(column.name);
         else if (!columns_are_copied)
             return {};
@@ -552,7 +562,7 @@ ProjectionContentsCheckResult checkProjectionContents(const MergeTreeData::DataP
             continue;
         }
 
-        auto columns_to_compare = getColumnsToCompare(projection, *part, *it->second);
+        auto columns_to_compare = getColumnsToCompare(projection, *part, *it->second, *metadata_snapshot);
         if (!columns_to_compare)
         {
             appendLine(result.note, fmt::format(

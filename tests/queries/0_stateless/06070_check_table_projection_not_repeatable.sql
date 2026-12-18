@@ -195,3 +195,20 @@ ALTER TABLE t_check_proj_default_fail ADD COLUMN w UInt64 DEFAULT intDiv(100, v)
 CHECK TABLE t_check_proj_default_fail SETTINGS check_query_single_value_result = 1, check_query_verify_projection_deleted_rows = 1;
 SELECT name, is_broken FROM system.projection_parts WHERE database = currentDatabase() AND table = 't_check_proj_default_fail' AND active;
 DROP TABLE t_check_proj_default_fail;
+
+-- A subcolumn of a column which the part does not store is left out of the comparison together with the column: here the
+-- projection is sorted by `x.a`.
+SELECT 'subcolumn of a column not stored in the part';
+
+DROP TABLE IF EXISTS t_check_proj_subcolumn;
+CREATE TABLE t_check_proj_subcolumn (k UInt64, v UInt64)
+ENGINE = MergeTree ORDER BY k
+SETTINGS min_bytes_for_wide_part = 0, lightweight_mutation_projection_mode = 'rebuild';
+INSERT INTO t_check_proj_subcolumn VALUES (1, 11), (2, 22), (3, 33);
+DELETE FROM t_check_proj_subcolumn WHERE k = 1;
+ALTER TABLE t_check_proj_subcolumn ADD COLUMN x Tuple(a UInt64) DEFAULT tuple(toUInt64(7));
+ALTER TABLE t_check_proj_subcolumn ADD PROJECTION p (SELECT k, x ORDER BY x.a);
+ALTER TABLE t_check_proj_subcolumn MATERIALIZE PROJECTION p;
+CHECK TABLE t_check_proj_subcolumn SETTINGS check_query_single_value_result = 1, check_query_verify_projection_deleted_rows = 1;
+SELECT name, is_broken FROM system.projection_parts WHERE database = currentDatabase() AND table = 't_check_proj_subcolumn' AND active;
+DROP TABLE t_check_proj_subcolumn;
