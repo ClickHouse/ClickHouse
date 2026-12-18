@@ -451,6 +451,16 @@ static ActionsDAG calculateGlobalOffset(ReadFromMergeTree & reading_step)
     return dag;
 }
 
+/// Whether every column `LIMIT WITH TIES` compares rows by is a key of the sorting below it.
+static bool sortKeysContainTiesColumns(const LimitStep & limit_step, const SortingStep & sorting_step)
+{
+    const auto & sort_description = sorting_step.getSortDescription();
+    return std::ranges::all_of(limit_step.getTiesDescription(), [&](const auto & column)
+    {
+        return std::ranges::contains(sort_description, column.column_name, &SortColumnDescription::column_name);
+    });
+}
+
 static IQueryPlanStep * findReadingStep(QueryPlan::Node & node, StepStack & backward_path)
 {
     IQueryPlanStep * step = node.step.get();
@@ -504,10 +514,6 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
     if (!limit_step)
         return false;
 
-    /// it's not clear how many values will be read for LIMIT WITH TIES, so disable it
-    if (limit_step->withTies())
-        return false;
-
     auto * sorting_step = typeid_cast<SortingStep *>(root.children.front()->step.get());
     /// `SHUFFLE` works the same way as sorting by its key column.
     auto * shuffle_step = typeid_cast<ShuffleStep *>(root.children.front()->step.get());
@@ -533,6 +539,16 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
     {
         chain_top_node = root.children.front()->children.front();
     }
+
+    /// `LIMIT WITH TIES` compares rows by the sort keys, which stay below the `LIMIT`. It can let through more rows than
+    /// the limit, with no bound, and `LazyMaterializingTransform` keeps all of them before the lazy read. Only a full
+    /// sort keeps all its input rows too: `WITH TIES` gives it no limit. Then the lazy read keeps fewer rows, and fewer
+    /// columns of them. A sort that reads in order sends rows as it reads them, and the lazy read would keep a tie group
+    /// of any size where the read without it keeps one block. This pass runs after `optimizeReadInOrder`, and a source of
+    /// this pass reports an order to `applyOrder`, which runs later, only when it reads in order. So the type is final.
+    if (limit_step->withTies()
+        && !(settings.lazy_materialization_with_ties && sorting_step && sorting_step->getType() == SortingStep::Type::Full && sortKeysContainTiesColumns(*limit_step, *sorting_step)))
+        return false;
 
     const auto limit = limit_step->getLimit();
     if (limit == 0 || (max_limit_for_lazy_materialization != 0 && limit > max_limit_for_lazy_materialization))
