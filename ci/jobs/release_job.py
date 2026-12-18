@@ -10,6 +10,7 @@ reuse. The repo is always shallow at the start (hence the unconditional
 
 import argparse
 import dataclasses
+import json
 import os
 import re
 import shlex
@@ -18,17 +19,22 @@ import tempfile
 from pathlib import Path
 from typing import List, Tuple
 
+from ci.praktika.docker import Docker
 from ci.praktika.git import Git
 from ci.praktika.info import Info
 from ci.praktika.result import Result
 from ci.praktika.secret import Secret
+from ci.praktika.settings import Settings
 from ci.praktika.utils import Shell, Utils
 from ci.jobs.scripts.buildx import (
+    APT_MIRROR_REGION,
     build_rotating_apt_mirrors,
     buildx_timeout,
     with_timeout,
 )
 from ci.jobs.scripts.create_release import (
+    GITHUB_REPOSITORY,
+    PackageDownloader,
     ReleaseContextManager,
     ReleaseInfo,
     ReleaseProgress,
@@ -38,13 +44,14 @@ _GH_TOKEN_SECRET = Secret.Config(
     name="/github-tokens/robot-1",
     type=Secret.Type.AWS_SSM_PARAMETER,
 )
-# Docker Hub robot credentials for pushing release images. The legacy
+# Docker Hub credentials for pushing release images. The legacy
 # `release-maker` runner was logged in to Docker Hub out-of-band; the
 # ephemeral `release-maker-asg` runners are not, so the registry push must
 # authenticate explicitly (mirrors `docker_login` in ci/jobs/docker_server.py).
-_DOCKERHUB_USERNAME = "robotclickhouse"
+# The credential is the shared clickhouse-dockerhub-registry JSON secret
+# ({"username", "password"}), same as praktika's native docker login.
 _DOCKERHUB_SECRET = Secret.Config(
-    name="dockerhub_robot_password",
+    name=Settings.SECRET_DOCKER_REGISTRY,
     type=Secret.Type.AWS_SSM_PARAMETER,
 )
 
@@ -247,13 +254,8 @@ def main():
     if not args.dry_run and not args.skip_docker:
 
         def docker_login():
-            Shell.check(
-                f"docker login --username {shlex.quote(_DOCKERHUB_USERNAME)}"
-                f" --password-stdin",
-                strict=True,
-                stdin_str=_DOCKERHUB_SECRET.get_value(),
-                encoding="utf-8",
-            )
+            creds = json.loads(_DOCKERHUB_SECRET.get_value())
+            Docker.login(creds["username"], user_password=creds["password"])
 
         step(
             name="Docker Hub Login",
@@ -329,15 +331,21 @@ def main():
             workdir=REPO_PATH,
         )
 
+    def _prepare_release_info():
+        with ReleaseContextManager(
+            release_progress=ReleaseProgress.STARTED, commit_sha=args.ref
+        ) as release_info:
+            release_info.prepare(
+                commit_ref=args.ref,
+                release_type="patch",
+                dry_run=args.dry_run,
+                skip_repo=args.skip_repo,
+                skip_docker=args.skip_docker,
+            )
+
     step(
         name="Prepare Release Info",
-        command=[
-            f"python3 ./ci/jobs/scripts/create_release.py --prepare-release-info"
-            f" --ref {shlex.quote(args.ref)} --release-type patch"
-            f"{' --skip-repo' if args.skip_repo else ''}"
-            f"{' --skip-docker' if args.skip_docker else ''}"
-            f" {dry_run_flag}".strip()
-        ],
+        command=_prepare_release_info,
         workdir=REPO_PATH,
     )
 
@@ -358,15 +366,35 @@ def main():
         ) as release_info:
             release_info.update_version_and_contributors_list(dry_run=args.dry_run)
 
+    def _download_packages():
+        with ReleaseContextManager(
+            release_progress=ReleaseProgress.DOWNLOAD_PACKAGES
+        ) as release_info:
+            PackageDownloader(
+                release=release_info.release_branch,
+                commit_sha=release_info.commit_sha,
+                version=release_info.version,
+            ).run()
+
+    def _create_gh_release():
+        with ReleaseContextManager(
+            release_progress=ReleaseProgress.CREATE_GH_RELEASE
+        ) as release_info:
+            p = PackageDownloader(
+                release=release_info.release_branch,
+                commit_sha=release_info.commit_sha,
+                version=release_info.version,
+            )
+            release_info.create_gh_release(
+                packages_files=p.get_all_packages_files(), dry_run=args.dry_run
+            )
+
     # Fail-fast: verify the release packages exist (this downloads them) before
     # pushing the tag, so a missing-artifacts run aborts without leaving a tag behind.
     if not args.skip_repo:
         step(
             name="Download All Release Artifacts",
-            command=[
-                f"python3 ./ci/jobs/scripts/create_release.py --download-packages"
-                f" {dry_run_flag}".strip()
-            ],
+            command=_download_packages,
             workdir=REPO_PATH,
         )
 
@@ -399,6 +427,8 @@ def main():
 
         uid = os.getuid()
         gid = os.getgid()
+        # Most pull requests of a release already have an entry in `CHANGELOG.md` on master, and `changelog.py` copies it. Requesting each of them from GitHub exhausts the hourly rate limit of the token: the script then sleeps until the limit is reset, and the job runs out of its time.
+        changelog_on_master = "./ci/tmp/changelog_on_master.md"
         for cmd in [
             "echo 'List versions'",
             "./utils/list-versions/list-versions.sh"
@@ -407,6 +437,7 @@ def main():
             "./utils/list-versions/update-docker-version.sh",
             "echo 'Generate ChangeLog'",
             "docker pull clickhouse/style-test:latest",
+            f"git show origin/master:CHANGELOG.md > {changelog_on_master}",
             # changelog.py runs in the container (no host gh session): the robot token goes in via -e GH_TOKEN / --gh-user-or-token, and the string carries $GH_TOKEN, not its value.
             f"CI=1 docker run -u {uid}:{gid} -e PYTHONUNBUFFERED=1 -e CI=1"
             f" -e GH_TOKEN --network=host --volume='{REPO_PATH}:/wd' --workdir=/wd"
@@ -414,6 +445,9 @@ def main():
             f" ./ci/tools/changelog.py -v --debug-helpers"
             f' --gh-user-or-token "$GH_TOKEN"'
             f" --jobs=5"
+            # An entry of an AI agent says who merged the pull request, which takes a token that can read the private membership of the organization. Whether the robot token can is not known here, and a release must not fail over a citation: without it these entries are written as before, and changelog.py logs an error.
+            f" --allow-missing-merged-by"
+            f" --reuse-entries-from={changelog_on_master}"
             f" --output=./docs/changelogs/{release_info.release_tag}.md {release_info.release_tag}",
             f"git add ./docs/changelogs/{release_info.release_tag}.md",
             "echo 'Generate Security'",
@@ -440,9 +474,9 @@ def main():
                 "docs/changelogs/" + shlex.quote(release_info.release_tag) + ".md",
                 "SECURITY.md",
                 "docker/keeper/Dockerfile",
-                "docker/keeper/Dockerfile.distroless",
+                "docker/keeper/Dockerfile.scratch",
                 "docker/server/Dockerfile.alpine",
-                "docker/server/Dockerfile.distroless",
+                "docker/server/Dockerfile.scratch",
                 "docker/server/Dockerfile.ubuntu",
             ]
         )
@@ -489,11 +523,13 @@ def main():
         finally:
             shutil.rmtree(backup_dir, ignore_errors=True)
 
-    step(
-        name="Bump Changelog and Push to master",
-        command=_push_changelog_to_master,
-        workdir=REPO_PATH,
-    )
+    # A private repository releases during an embargo; the changelog goes to public master after it.
+    if GITHUB_REPOSITORY == "ClickHouse/ClickHouse":
+        step(
+            name="Bump Changelog and Push to master",
+            command=_push_changelog_to_master,
+            workdir=REPO_PATH,
+        )
 
     if not args.skip_repo:
         # Restore the working tree after the changelog/version-bump steps, which
@@ -511,10 +547,7 @@ def main():
 
         step(
             name="Create GH Release",
-            command=[
-                f"python3 ./ci/jobs/scripts/create_release.py --create-gh-release"
-                f" {dry_run_flag}".strip()
-            ],
+            command=_create_gh_release,
             workdir=REPO_PATH,
         )
 
@@ -552,14 +585,26 @@ def main():
                 version_minor = ".".join(parts[:3])
                 version_major = ".".join(parts[:2])
 
+                # Older release tags may not ship every Dockerfile (e.g.
+                # the scratch ones were added later); skip variants whose
+                # Dockerfile is absent at this tag, matching the legacy workflow.
+                # The `-distroless` images, which the older tags still have a
+                # Dockerfile for, are not published anymore.
+                present_configs = []
                 for variant, dockerfile, context in build_configs:
-                    # Older release tags may not ship every Dockerfile (e.g.
-                    # distroless was added later); skip variants whose Dockerfile
-                    # is absent at this tag, matching the legacy workflow.
-                    if not os.path.isfile(dockerfile):
+                    if os.path.isfile(dockerfile):
+                        present_configs.append((variant, dockerfile, context))
+                    else:
                         print(f"Skipping {variant}: {dockerfile} not found at this tag")
-                        continue
-                    version_suffix = "" if variant == "ubuntu" else f"-{variant}"
+                assert present_configs, f"No Dockerfiles for {image} at this tag"
+                # The first present variant is published without a tag suffix:
+                # `scratch` for the server since it exists, `ubuntu` before that.
+                default_variant = present_configs[0][0]
+
+                for variant, dockerfile, context in present_configs:
+                    version_suffix = (
+                        "" if variant == default_variant else f"-{variant}"
+                    )
                     label_version = f"{version_string}{version_suffix}"
                     # Always publish the exact version tag.
                     tags = [f"--tag={image}:{version_string}{version_suffix}"]
@@ -580,16 +625,10 @@ def main():
                     # on failure, print just its tail so the real error survives.
                     image_slug = image.replace("/", "_")
                     build_log = f"/tmp/docker_build_{image_slug}_{variant}.log"
-                    # The distroless image is a multi-stage Dockerfile; build the
-                    # production target explicitly so the published image is the
-                    # minimal runtime stage, not an earlier build stage.
-                    target_arg = (
-                        " --target=production" if variant == "distroless" else ""
-                    )
                     log_files.append(build_log)
                     result = build_rotating_apt_mirrors(
                         f"{image}:{label_version}",
-                        "us-east-1",
+                        APT_MIRROR_REGION,
                         # A mirror that keeps trickling bytes is not bounded by apt's
                         # inactivity timeout, so bound each build to half of what is left,
                         # which keeps room for the build against the next mirror. The
@@ -603,7 +642,6 @@ def main():
                             # version whose scan exceeds the runner's memory.
                             f" --attest=type=sbom,generator=docker/buildkit-syft-scanner:1.11"
                             f" --output=type=registry"
-                            f"{target_arg}"
                             f" --label=com.clickhouse.build.version={label_version}"
                             f" {' '.join(tags)}"
                             f" --build-arg=VERSION={version_string}"
@@ -664,7 +702,13 @@ def main():
             name="Docker clickhouse/clickhouse-server Building",
             command=_make_docker_build(
                 image="clickhouse/clickhouse-server",
+                # The first one is the default variant, see `_make_docker_build`.
                 build_configs=[
+                    (
+                        "scratch",
+                        "docker/server/Dockerfile.scratch",
+                        "docker/server",
+                    ),
                     (
                         "ubuntu",
                         "docker/server/Dockerfile.ubuntu",
@@ -673,11 +717,6 @@ def main():
                     (
                         "alpine",
                         "docker/server/Dockerfile.alpine",
-                        "docker/server",
-                    ),
-                    (
-                        "distroless",
-                        "docker/server/Dockerfile.distroless",
                         "docker/server",
                     ),
                 ],
@@ -689,6 +728,7 @@ def main():
             name="Docker clickhouse/clickhouse-keeper Building",
             command=_make_docker_build(
                 image="clickhouse/clickhouse-keeper",
+                # The first one is the default variant, see `_make_docker_build`.
                 build_configs=[
                     (
                         "ubuntu",
@@ -701,8 +741,8 @@ def main():
                         "docker/keeper",
                     ),
                     (
-                        "distroless",
-                        "docker/keeper/Dockerfile.distroless",
+                        "scratch",
+                        "docker/keeper/Dockerfile.scratch",
                         "docker/keeper",
                     ),
                 ],

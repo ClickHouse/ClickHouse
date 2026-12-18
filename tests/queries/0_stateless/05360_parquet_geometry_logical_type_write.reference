@@ -75,12 +75,22 @@ mpg	None
 mpt	None
 geom	None
 geom None
-ls EPSG:4326
-mls EPSG:4326
-mpg EPSG:4326
-mpt EPSG:4326
-pg EPSG:4326
-pt EPSG:4326
+ls None
+mls None
+mpg None
+mpt None
+pg None
+pt None
+--- default: WKB is binary, not UTF-8 text
+pt binary
+ls binary
+pg binary
+mls binary
+mpg binary
+mpt binary
+geom binary
+s	String
+pt	None
 --- output_format_parquet_geometadata = 0
 1	DOUBLE	None
 2	DOUBLE	None
@@ -94,3 +104,8 @@ geom	Geometry
 ls	LineString					
 0	(1,2)	[]
 1	\N	[]
+--- Iceberg format version 3
+1	(1,2)
+geom	None
+1	(1,2)
+geom	Geometry(crs=)

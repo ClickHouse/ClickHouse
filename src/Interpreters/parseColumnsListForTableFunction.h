@@ -2,6 +2,7 @@
 
 #include <string>
 #include <Core/Names.h>
+#include <Interpreters/Context_fwd.h>
 #include <Storages/ColumnsDescription.h>
 
 
@@ -20,12 +21,25 @@ struct DataTypeValidationSettings
     bool allow_suspicious_low_cardinality_types = true;
     bool allow_suspicious_fixed_string_types = true;
     bool allow_suspicious_variant_types = true;
+    bool allow_suspicious_aggregate_function_version_0 = true;
     bool validate_nested_types = true;
     bool enable_time_time64_type = true;
     bool enable_nullable_tuple_type = true;
 };
 
 void validateDataType(const DataTypePtr & type, const DataTypeValidationSettings & settings);
+
+/// Throws if an `AggregateFunction` type inside `type` uses a function that `settings` forbid, see `IAggregateFunction::checkAllowedBySettings`.
+/// For a type chosen for storage by a fresh definition (`CREATE`, `ALTER`), not for types of already stored data.
+void validateAggregateFunctionTypes(const DataTypePtr & type, const Settings & settings);
+
+/// Marks `context` as the context of a stored definition (a default, a projection, a TTL), which was checked against the settings of
+/// the query that defined it, so that the aggregates in it are not checked against the settings of the current query
+/// (`IAggregateFunction::checkAllowedBySettings`). The settings and the query context are kept: the expression may read them.
+void markContextForStoredDefinition(const ContextMutablePtr & context);
+
+/// A copy of `context` with `markContextForStoredDefinition` applied.
+ContextMutablePtr createContextForStoredDefinition(const ContextPtr & context);
 
 /// Parses a common argument for table functions such as table structure given in string
 [[nodiscard]] ColumnsDescription parseColumnsListFromString(const std::string & structure, const ContextPtr & context);
@@ -37,8 +51,11 @@ bool tryParseColumnsListFromString(const std::string & structure, ColumnsDescrip
 NameSet getStorageColumnsReadByDefault(const ColumnsDescription & columns, const ColumnDescription & column);
 
 /// Removes the `DEFAULT` of each column of `structure_hint` that reads a column of `insertion_columns` by a name the hint
-/// gives to other insertion table columns, and of each column whose `DEFAULT` reads a column whose `DEFAULT` is removed.
+/// gives to other insertion table columns.
 void removeMisboundDefaultsFromStructureHint(
     ColumnsDescription & structure_hint, const NameToNameSetMap & insertion_columns_by_hint_column, const ColumnsDescription & insertion_columns);
+
+/// Names and types of `columns`, plus each `DEFAULT` without secret arguments that the nodes can evaluate from them.
+String getStructureToSend(const ColumnsDescription & columns, const ColumnsDescription * insertion_columns);
 
 }

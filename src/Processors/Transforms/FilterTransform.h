@@ -3,8 +3,9 @@
 #include <Columns/FilterDescription.h>
 #include <Storages/MergeTree/MarkRange.h>
 #include <Interpreters/SetSpillable.h>
+#include <Interpreters/Cache/IQueryConditionCacheSink.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <utility>
-#include <vector>
 
 namespace DB
 {
@@ -13,7 +14,6 @@ class ExpressionActions;
 using ExpressionActionsPtr = std::shared_ptr<ExpressionActions>;
 
 class ActionsDAG;
-class QueryConditionCache;
 
 /** Implements WHERE, HAVING operations.
   * Takes an expression, which adds to the block one ColumnUInt8 column containing the filtering conditions.
@@ -40,6 +40,14 @@ public:
         std::optional<std::pair<UInt64, String>> condition_ = std::nullopt,
         bool update_row_numbers_info_ = false,
         std::optional<bool> optimize_constant_columns_after_filter_ = std::nullopt);
+
+    /// Records the marks without matches into `sink` instead of the global query condition cache (a stateless worker
+    /// sends them to the coordinator). Has no effect without a `condition`.
+    void setQueryConditionCacheSink(QueryConditionCacheSinkPtr sink)
+    {
+        if (condition)
+            query_condition_cache = std::move(sink);
+    }
 
     static Block
     transformHeader(const Block & header, const ActionsDAG * expression, const String & filter_column_name, bool remove_filter_column);
@@ -74,7 +82,7 @@ private:
     /// If set, we need to update the query condition cache at runtime for every processed chunk
     std::optional<std::pair<UInt64, String>> condition;
 
-    std::shared_ptr<QueryConditionCache> query_condition_cache;
+    QueryConditionCacheSinkPtr query_condition_cache;
 
     MarkRangesInfoPtr buffered_mark_ranges_info; /// Buffers mark info for chunks from the same table and part.
                                                  /// The goal is to write less often into the query condition cache (reduce lock contention).
@@ -82,7 +90,7 @@ private:
     /// Header after expression, but before removing filter column.
     Block transformed_header;
 
-    std::vector<size_t> constant_columns_after_filter;
+    VectorWithMemoryTracking<size_t> constant_columns_after_filter;
     /// The value of `optimize_constant_columns_after_filter` from the context the filter was planned in.
     /// If not set, it is read from the query context.
     std::optional<bool> optimize_constant_columns_after_filter;
