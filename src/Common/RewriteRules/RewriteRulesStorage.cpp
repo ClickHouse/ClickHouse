@@ -47,6 +47,7 @@ namespace ErrorCodes
     extern const int INVALID_CONFIG_PARAMETER;
     extern const int LOGICAL_ERROR;
     extern const int FAULT_INJECTED;
+    extern const int KEEPER_EXCEPTION;
 }
 
 namespace FailPoints
@@ -121,6 +122,12 @@ public:
     /// in memory. Until then `waitUpdate` must keep reporting the update as outstanding, so
     /// that a reload which failed halfway is retried instead of being taken for done.
     virtual void commitUpdate() {}
+
+    /// Whether the storage is still in the state the last `list` observed. `getAll` reads the
+    /// rules one at a time after listing them, so the rules it has read form a real snapshot only
+    /// if nothing changed in between. A local storage is changed only under `RewriteRules::mutex`,
+    /// which the reload holds, so it is always current.
+    [[nodiscard]] virtual bool isListedSnapshotCurrent() const { return true; }
 };
 
 
@@ -368,31 +375,14 @@ public:
         /// Re-acquire `zk_mutex` to inspect Keeper and read the shared members.
         std::lock_guard lock(zk_mutex);
         auto component_guard = Coordination::setCurrentComponent("RewriteRulesStorage::waitUpdate");
-        std::string res;
-        Coordination::Stat stat;
-        auto client = getClient(lock);
+        return !isInState(lock, loaded_node_cversion, loaded_max_child_mzxid);
+    }
 
-        if (!client->tryGet(root_path, res, &stat))
-        {
-            chassert(false);
-            return false;
-        }
-
-        if (stat.cversion != loaded_node_cversion)
-            return true;
-
-        /// The child list is unchanged, but `ALTER RULE` on another replica modifies
-        /// only the data of a rule znode, which fires no child-list watch and keeps
-        /// the parent's `cversion` intact. Compare the most recent data-modification
-        /// zxid across the rule znodes to detect such updates.
-        Int64 current_max_mzxid = 0;
-        for (const auto & child : client->getChildren(root_path))
-        {
-            Coordination::Stat child_stat;
-            if (client->exists(getPath(child), &child_stat))
-                current_max_mzxid = std::max(current_max_mzxid, child_stat.mzxid);
-        }
-        return current_max_mzxid != loaded_max_child_mzxid;
+    bool isListedSnapshotCurrent() const override
+    {
+        std::lock_guard lock(zk_mutex);
+        auto component_guard = Coordination::setCurrentComponent("RewriteRulesStorage::isListedSnapshotCurrent");
+        return isInState(lock, armed_node_cversion, armed_max_child_mzxid);
     }
 
     void commitUpdate() override
@@ -400,6 +390,35 @@ public:
         std::lock_guard lock(zk_mutex);
         loaded_node_cversion = armed_node_cversion;
         loaded_max_child_mzxid = armed_max_child_mzxid;
+    }
+
+    /// Whether Keeper is still in the state described by `node_cversion` and `max_child_mzxid`.
+    /// Creating or removing a rule changes the parent's `cversion`. `ALTER RULE` changes only the
+    /// data of a rule znode, which keeps the parent's `cversion` intact, but it gives that znode an
+    /// `mzxid` greater than any seen before, so it changes the maximum `mzxid` across the rules.
+    bool isInState(std::lock_guard<std::mutex> & lock, Int32 node_cversion, Int64 max_child_mzxid) const
+    {
+        std::string res;
+        Coordination::Stat stat;
+        auto client = getClient(lock);
+
+        if (!client->tryGet(root_path, res, &stat))
+        {
+            chassert(false);
+            return true;
+        }
+
+        if (stat.cversion != node_cversion)
+            return false;
+
+        Int64 current_max_mzxid = 0;
+        for (const auto & child : client->getChildren(root_path))
+        {
+            Coordination::Stat child_stat;
+            if (client->exists(getPath(child), &child_stat))
+                current_max_mzxid = std::max(current_max_mzxid, child_stat.mzxid);
+        }
+        return current_max_mzxid == max_child_mzxid;
     }
 
     std::vector<std::string> list() const override
@@ -558,8 +577,28 @@ MutableRewriteRuleObjectPtr RewriteRulesStorage::get(const std::string & rule_na
 
 RewriteRuleObjectsList RewriteRulesStorage::getAll() const
 {
+    /// Listing fixes only the set of rule names: the rules are read one at a time afterwards. Were
+    /// `ALTER RULE r1` and `ALTER RULE r2` committed (possibly on different replicas) between the
+    /// reads of `r1` and `r2`, the result would hold the old `r1` and the new `r2` - a rule set that
+    /// never existed in the storage. Retry until the storage is unchanged across the reads, so that
+    /// the result is a real snapshot of one state.
+    static constexpr size_t max_snapshot_read_attempts = 10;
+    for (size_t attempt = 0; attempt < max_snapshot_read_attempts; ++attempt)
+    {
+        auto result = readRules(listRules());
+        if (impl_storage->isListedSnapshotCurrent())
+            return result;
+    }
+
+    throw Exception(
+        ErrorCodes::KEEPER_EXCEPTION,
+        "Cannot read a consistent snapshot of rewrite rules: the rules kept changing during {} attempts",
+        max_snapshot_read_attempts);
+}
+
+RewriteRuleObjectsList RewriteRulesStorage::readRules(const std::vector<std::string> & rule_names) const
+{
     RewriteRuleObjectsList result;
-    const auto rule_names = listRules();
 
     /// The reload has listed the rules but read none of them yet. This is the window in which a
     /// replicated reload can still fail after `list` has observed a new Keeper snapshot, which is

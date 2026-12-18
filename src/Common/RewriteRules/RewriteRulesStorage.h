@@ -57,6 +57,9 @@ private:
 
     [[nodiscard]] std::vector<std::string> listRules() const;
 
+    /// Reads the listed rules one at a time, skipping those removed since they were listed.
+    [[nodiscard]] RewriteRuleObjectsList readRules(const std::vector<std::string> & rule_names) const;
+
     [[nodiscard]] ASTCreateRewriteRuleQuery readCreateQuery(const std::string & rule_name) const;
 
     void writeCreateQuery(const String & rule_name, const String & create_query, bool replace = false);
