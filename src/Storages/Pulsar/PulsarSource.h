@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Formats/FormatSettings.h>
 #include <Processors/ISource.h>
 #include <Storages/Pulsar/StoragePulsar.h>
 
@@ -39,6 +40,11 @@ public:
 
     bool isStalled() const { return !consumer || consumer->isStalled(); }
 
+    /// The format settings for parsing the data consumed in the background, pinned to the engine context so the definer's
+    /// profile cannot change how the data is parsed (see `StreamingSQLSecurity::makeParsingFormatSettings`). A background
+    /// streaming source must set this; a direct `SELECT` leaves it empty, so the format uses `context`'s settings.
+    void setParsingFormatSettings(std::optional<FormatSettings> value) { parsing_format_settings = std::move(value); }
+
 private:
     StoragePulsar & storage;
     StorageSnapshotPtr storage_snapshot;
@@ -65,6 +71,9 @@ private:
 
     const Block non_virtual_header;
     const Block virtual_header;
+    /// Pinned to the engine context when parsing as the definer, so the definer's profile cannot change how the data is
+    /// parsed. Empty for a direct `SELECT` and for parsing without a definer: then the format uses `context`'s settings.
+    std::optional<FormatSettings> parsing_format_settings;
 
     Chunk generateImpl();
 };

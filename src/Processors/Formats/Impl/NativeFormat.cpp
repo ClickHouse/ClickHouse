@@ -98,6 +98,7 @@ public:
     NativeOutputFormat(WriteBuffer & buf, SharedHeader header, const FormatSettings & settings, UInt64 client_protocol_version = 0)
         : IOutputFormat(header, buf)
         , writer(buf, client_protocol_version, header, settings)
+        , write_header_for_empty_result(settings.native.write_header_for_empty_result)
     {
     }
 
@@ -117,11 +118,32 @@ protected:
                 block.setRowsWithoutColumns(num_rows);
 
             writer.write(block);
+            has_written_block = true;
         }
     }
 
+    /// A result without rows never reaches `consume`, so the output would be empty and the reader would not learn
+    /// the names and types of the columns. Write the header as a block without rows instead, as the native protocol
+    /// does before any data. This is the end of the main data, so it comes before the totals and the extremes.
+    void writeSuffix() override
+    {
+        if (has_written_block || !write_header_for_empty_result)
+            return;
+
+        const auto & header = getPort(PortKind::Main).getHeader();
+        if (header.columns() == 0)
+            return;
+
+        writer.write(header);
+        has_written_block = true;
+    }
+
+    void resetFormatterImpl() override { has_written_block = false; }
+
 private:
     NativeWriter writer;
+    const bool write_header_for_empty_result;
+    bool has_written_block = false;
 };
 
 class NativeSchemaReader final : public ISchemaReader

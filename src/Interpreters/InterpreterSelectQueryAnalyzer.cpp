@@ -671,7 +671,7 @@ void InterpreterSelectQueryAnalyzer::applyDistributedPlanFallbackIfNeeded()
     query_plan.applyDistributedPlanFallbackToLocal(probe_settings);
 }
 
-QueryPipelineBuilder InterpreterSelectQueryAnalyzer::buildQueryPipeline()
+QueryPipelineBuilder InterpreterSelectQueryAnalyzer::buildQueryPipeline(const QueryPlanCallback & after_plan_optimization)
 {
     planner.buildQueryPlanIfNeeded();
     auto & query_plan = planner.getQueryPlan();
@@ -696,6 +696,9 @@ QueryPipelineBuilder InterpreterSelectQueryAnalyzer::buildQueryPipeline()
     /// Otherwise buildQueryPipeline would optimize internally and QueryPipelineBuildMicroseconds
     /// would double-count the optimization phase.
     query_plan.optimize(optimization_settings);
+
+    if (after_plan_optimization)
+        after_plan_optimization(query_plan, optimization_settings);
 
     ProfileEventTimeIncrement<Microseconds> pipeline_build_time_watch(ProfileEvents::QueryPipelineBuildMicroseconds);
     return std::move(*query_plan.buildQueryPipeline(
