@@ -1,7 +1,8 @@
 The newest `metadata.json` of 12 Iceberg tables of the stateless tests, named after the table directory under
 `tests/queries/0_stateless/`: format versions 1 to 3, a legacy v1 schema with embedded manifests, partition and schema
 evolution, a sort order, branches, a name mapping, geometry, variant, defaults in a struct, and row lineage. The full
-set, all `metadata.json` files of `tests/queries`, is the `repository-iceberg` source of `tests/fuzz/seeds/make_seeds.py`.
+set, all `metadata.json` files of `tests/queries` but the DuckDB tables, is the `repository-iceberg` source of
+`tests/fuzz/seeds/make_seeds.py`.
 
 data_iceberg/duckdb/data/persistent/iceberg_v1_deprecated/default/legacy_v1
 data_iceberg/dremio/nation
@@ -15,3 +16,19 @@ data_iceberg/impala/iceberg_v3/iceberg_v3_spark_variant
 data_iceberg/duckdb/data/persistent/add_columns_with_defaults_in_struct/default.db/add_columns_with_defaults_in_struct
 data_iceberg/duckdb/data/persistent/partition_values_missing_edge_cases/default/mixed
 data_iceberg/iceberg_cxx/bucket_partitioning
+
+`legacy_v1`, `add_columns_with_defaults_in_struct` and `mixed` are tables of the DuckDB Iceberg extension tests
+(`data_iceberg/duckdb/`), distributed under the MIT License of duckdb-iceberg:
+
+```
+Copyright 2018-2025 Stichting DuckDB Foundation
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+The other tables written by other projects are under the Apache License 2.0; the README and NOTICE files of their
+directories under `tests/queries/0_stateless/` apply to the copies here.

@@ -21,8 +21,8 @@
             "type": "repository",
             "license": "Apache-2.0 (ClickHouse test data)",
             "rules": [
-                {"glob": ["tests/queries/**/metadata/*.metadata.json"], "exclude": ["*.gz.metadata.json"], "target": "iceberg_metadata_fuzzer", "adapter": "raw"},
-                {"glob": ["tests/queries/**/metadata/*.avro"], "target": "iceberg_manifest_fuzzer", "adapter": "iceberg_manifest", "max_input": 65536}
+                {"glob": ["tests/queries/**/metadata/*.metadata.json"], "exclude": ["*.gz.metadata.json", "tests/queries/0_stateless/data_iceberg/duckdb/*"], "target": "iceberg_metadata_fuzzer", "adapter": "raw"},
+                {"glob": ["tests/queries/**/metadata/*.avro"], "exclude": ["tests/queries/0_stateless/data_iceberg/duckdb/*"], "target": "iceberg_manifest_fuzzer", "adapter": "iceberg_manifest", "max_input": 65536}
             ]
         },
         {
