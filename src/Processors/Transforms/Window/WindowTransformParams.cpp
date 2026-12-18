@@ -36,6 +36,16 @@ size_t findRangeBound(const Block & header, const WindowDescription & descriptio
     return header.getPositionByName(bound_column_name);
 }
 
+VectorWithMemoryTracking<size_t> findPassthroughPositions(const Block & input_header, const Block & output_header)
+{
+    VectorWithMemoryTracking<size_t> positions;
+    for (size_t position = 0; position < input_header.columns(); ++position)
+        if (output_header.has(input_header.getByPosition(position).name))
+            positions.push_back(position);
+
+    return positions;
+}
+
 Block materializeHeader(Block header)
 {
     const auto materialized_columns = header.getColumns()
@@ -108,6 +118,7 @@ bool needsPeerGroupIndexes(const WindowDescription & description, const WindowFu
 
 WindowTransformParams WindowTransformParams::create(
     const Block & input_header,
+    const Block & output_header,
     WindowDescription window_description,
     VectorWithMemoryTracking<WindowFunctionDescription> functions,
     WindowFunctionSettings settings)
@@ -115,6 +126,7 @@ WindowTransformParams WindowTransformParams::create(
     auto header = materializeHeader(input_header);
     auto partition_by_indices = findPositions(header, window_description.partition_by);
     auto order_by_indices = findPositions(header, window_description.order_by);
+    auto passthrough_indices = findPassthroughPositions(header, output_header);
     auto range_begin_bound_column = window_description.getRangeBeginBoundColumnName();
     auto range_end_bound_column = window_description.getRangeEndBoundColumnName();
     auto should_materialize = markColumnsToMaterialize(header, window_description.partition_by, window_description.order_by, functions, {range_begin_bound_column, range_end_bound_column});
@@ -130,6 +142,7 @@ WindowTransformParams WindowTransformParams::create(
         std::move(settings),
         std::move(partition_by_indices),
         std::move(order_by_indices),
+        std::move(passthrough_indices),
         std::move(should_materialize),
         std::move(requirements),
         std::move(needs_peer_group_indexes),
