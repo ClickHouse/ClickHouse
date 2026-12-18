@@ -1,3 +1,6 @@
+-- Tags: no-fasttest
+-- no-fasttest: the last query reads with the RapidJSON parser, which the Fast test build does not include.
+
 -- The `JSON` type rejected an object with an escape sequence that JSON does not allow, such as an unpaired UTF-16 surrogate
 -- (`\udf1e`), even with `input_format_json_throw_on_bad_escape_sequence = 0`. The sequence is now kept as text, as the setting
 -- describes for bad escape sequences.
