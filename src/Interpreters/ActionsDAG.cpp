@@ -3088,7 +3088,7 @@ ActionsDAG ActionsDAG::makeConvertingActions(
                 CastType::nonAccurate,
                 std::move(diagnostic),
                 context,
-                TupleElementsMatching::Default,
+                /*internal_settings=*/ {},
                 nulls_from_source_only && (*nulls_from_source_only)[result_col_num]);
 
             NodeRawConstPtrs children = { left_arg, right_arg };
@@ -5583,9 +5583,8 @@ static ColumnConst::Ptr deserializeConstant(
         readBinary(hash, in);
 
         auto column_set = ColumnSet::create(1, nullptr);
-        auto * set_ptr = column_set.get();
-        auto column_const = ColumnConst::create(std::move(column_set), 0);
-        registry.sets[hash].push_back(set_ptr);
+        auto column_const = ColumnConst::create(column_set->getPtr(), 0);
+        registry.sets[hash].push_back(std::move(column_set));
         return column_const;
     }
 
