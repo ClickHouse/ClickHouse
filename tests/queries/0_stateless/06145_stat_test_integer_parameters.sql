@@ -11,6 +11,12 @@ SELECT studentTTest(toDecimal32(0.95, 2))(number, number % 2) = studentTTest(0.9
 SELECT welchTTest(toDecimal64(0.95, 2))(number, number % 2) = welchTTest(0.95)(number, number % 2) FROM numbers(10);
 SELECT studentTTestOneSample(toDecimal32(0.95, 2))(number, 5) = studentTTestOneSample(0.95)(number, 5) FROM numbers(10);
 
+-- Integers wider than 64 bits.
+SELECT meanZTest(toUInt128(2), toInt128(3), 0.95)(number, number % 2) = meanZTest(2., 3., 0.95)(number, number % 2) FROM numbers(10);
+SELECT meanZTest(toUInt256(2), toInt256(3), 0.95)(number, number % 2) = meanZTest(2., 3., 0.95)(number, number % 2) FROM numbers(10);
+SELECT meanZTest(toUInt512(2), toInt512(3), 0.95)(number, number % 2) = meanZTest(2., 3., 0.95)(number, number % 2) FROM numbers(10);
+SELECT studentTTest(toUInt256(1))(number, number % 2) FROM numbers(10); -- { serverError BAD_ARGUMENTS }
+
 -- An integer confidence level is out of range; the error says so instead of BAD_GET.
 SELECT studentTTest(1)(number, number % 2) FROM numbers(10); -- { serverError BAD_ARGUMENTS }
 SELECT welchTTest(0)(number, number % 2) FROM numbers(10); -- { serverError BAD_ARGUMENTS }

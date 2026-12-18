@@ -35,11 +35,27 @@ inline Float64 getStatisticalTestParameter(
     const Array & params, size_t index, std::string_view function_name, std::string_view parameter_name)
 {
     const Field & param = params.at(index);
-    const auto type = param.getType();
-    if (type != Field::Types::UInt64 && type != Field::Types::Int64 && type != Field::Types::Float64 && !Field::isDecimal(type))
-        throw Exception(ErrorCodes::BAD_ARGUMENTS,
-            "Parameter {} of aggregate function {} must be a number, got {}", parameter_name, function_name, param.getTypeName());
-    return applyVisitor(FieldVisitorConvertToNumber<Float64>(), param);
+    switch (param.getType())
+    {
+        case Field::Types::UInt64:
+        case Field::Types::Int64:
+        case Field::Types::UInt128:
+        case Field::Types::Int128:
+        case Field::Types::UInt256:
+        case Field::Types::Int256:
+        case Field::Types::UInt512:
+        case Field::Types::Int512:
+        case Field::Types::Float64:
+        case Field::Types::Decimal32:
+        case Field::Types::Decimal64:
+        case Field::Types::Decimal128:
+        case Field::Types::Decimal256:
+        case Field::Types::Decimal512:
+            return applyVisitor(FieldVisitorConvertToNumber<Float64>(), param);
+        default:
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Parameter {} of aggregate function {} must be a number, got {}", parameter_name, function_name, param.getTypeName());
+    }
 }
 
 /// Matches the `largestTriangleThreeBuckets` contract (its `MAX_ARRAY_SIZE`), so no state readable today is rejected.
