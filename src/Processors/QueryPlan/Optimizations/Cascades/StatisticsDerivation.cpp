@@ -508,7 +508,7 @@ ExpressionStatistics StatisticsDerivation::deriveReadStatistics(const ReadFromMe
             /// tables look nearly free to move over the network.
             fillReadColumnWidths(statistics, read_step, table_name);
             statistics.estimated_bytes_per_row = estimateRowWidth(*read_step.getOutputHeader(), statistics.column_statistics);
-            fillPhysicalReadBytes(statistics, physical_selected_rows);
+            fillMergeTreeReadBytes(statistics, read_step, physical_selected_rows);
 
             LOG_TEST(log, "Estimate statistics for table {}: {}", table_name, statistics.dump());
             return statistics;
@@ -528,7 +528,7 @@ ExpressionStatistics StatisticsDerivation::deriveReadStatistics(const ReadFromMe
 
     fillReadColumnWidths(statistics, read_step, table_name);
     statistics.estimated_bytes_per_row = estimateRowWidth(*read_step.getOutputHeader(), statistics.column_statistics);
-    fillPhysicalReadBytes(statistics, physical_selected_rows);
+    fillMergeTreeReadBytes(statistics, read_step, physical_selected_rows);
 
     return statistics;
 }

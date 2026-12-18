@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <Core/ServerUUID.h>
 #include <IO/ReadPipeline.h>
 #include <IO/ReadBufferFromFileBase.h>
 #include <IO/ReadHelpers.h>
@@ -911,6 +912,13 @@ TEST(ReadPipeline, FilesystemCacheSkipsUnknownSizeObject)
 try
 {
     const String data = "unknown size data";
+
+    /// `FileCache` uses the server UUID as the default cache user.
+    auto previous_uuid = ServerUUID::tryGet();
+    if (previous_uuid == UUIDHelpers::Nil)
+        ServerUUID::setRandomForUnitTests();
+    SCOPE_EXIT({ ServerUUID::set(previous_uuid); });
+
     const String cache_name = "read_pipeline_unknown_size";
     auto cache = createTestFileCache(cache_name);
     SCOPE_EXIT({
