@@ -220,12 +220,8 @@ namespace
 		/// The stream was redirected (for example, to a log file) after the start: then it is not the one of the caller.
 		if (fstat(fd, &current) != 0 || current.st_dev != original.st_dev || current.st_ino != original.st_ino)
 			return;
-		int nullFd = open("/dev/null", O_RDWR | O_CLOEXEC);
-		if (nullFd < 0)
-			throw SystemException("cannot open /dev/null");
-		int rc = dup2(nullFd, fd);
-		close(nullFd);
-		if (rc < 0)
+		/// stdin, attached to /dev/null by beDaemon() before anything could change the root of this process.
+		if (dup2(STDIN_FILENO, fd) < 0)
 			throw SystemException("cannot attach the standard stream to /dev/null");
 	}
 
