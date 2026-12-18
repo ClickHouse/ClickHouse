@@ -42,7 +42,11 @@ public:
 
     /// The alias holds no metadata of its own, so the answer is the target's. Without this a
     /// unique-key table read through an alias would look unconstrained to the planner.
-    bool hasUniqueKey() const override;
+    bool hasUniqueKey() const override
+    {
+        auto target = tryGetTargetTable();
+        return target && target->hasUniqueKey();
+    }
 
     /// Get the target storage this alias points to
     StoragePtr getTargetTable(std::optional<TargetAccess> access_check = std::nullopt) const;
@@ -139,12 +143,7 @@ public:
 
     void checkMutationIsPossible(const MutationCommands & commands, const Settings & settings) const override { getTargetTable()->checkMutationIsPossible(commands, settings); }
 
-    /// `write` checks the grant on the target table. With asynchronous inserts, the sink is created in a background flush,
-    /// so the check is repeated here, before the data is queued.
-    void checkInsertIsAllowed(ContextPtr local_context) const override
-    {
-        getTargetTable(TargetAccess{local_context, AccessType::INSERT})->checkInsertIsAllowed(local_context);
-    }
+    void checkInsertIsAllowed(ContextPtr local_context) const override { getTargetTable()->checkInsertIsAllowed(local_context); }
 
     /// Mutate target table
     void mutate(
@@ -153,8 +152,6 @@ public:
 
     /// Lightweight update on target table
     QueryPipeline updateLightweight(const MutationCommands & commands, ContextPtr local_context) override;
-
-    void deleteByUniqueKey(const ASTPtr & query_ptr, ContextPtr local_context) override;
 
     CancellationCode killMutation(const String & mutation_id) override;
     void waitForMutation(const String & mutation_id, bool wait_for_another_mutation) override;
@@ -182,7 +179,6 @@ public:
     bool supportsFinal() const override { return getTargetTable()->supportsFinal(); }
     bool supportsSubcolumns() const override { return getTargetTable()->supportsSubcolumns(); }
     bool supportsColumnsWithDynamicStructure() const override { return getTargetTable()->supportsColumnsWithDynamicStructure(); }
-    bool supportsQuantizedCodec() const override { return getTargetTable()->supportsQuantizedCodec(); }
     bool supportsPrewhere() const override { return getTargetTable()->supportsPrewhere(); }
     std::optional<NameSet> supportedPrewhereColumns() const override { return getTargetTable()->supportedPrewhereColumns(); }
     bool supportedPrewhereColumnsIncludeSubcolumns() const override { return getTargetTable()->supportedPrewhereColumnsIncludeSubcolumns(); }
@@ -280,19 +276,14 @@ public:
         return target->getStoragePolicy();
     }
 
-    SerializationInfoByName getSerializationHints(const StorageInMemoryMetadata & metadata_snapshot) const override
-    {
-        auto target = tryGetTargetTable();
-        return target ? target->getSerializationHints(metadata_snapshot) : IStorage::getSerializationHints(metadata_snapshot);
-    }
-
-    std::optional<SerializationInfoByName> tryGetSerializationHints(const StorageInMemoryMetadata & metadata_snapshot) const override
+    SerializationInfoByName getSerializationHints() const override { auto target = tryGetTargetTable(); return target ? target->getSerializationHints() : IStorage::getSerializationHints(); }
+    std::optional<SerializationInfoByName> tryGetSerializationHints() const override
     {
         auto target = tryGetTargetTable();
         if (!target)
             return std::nullopt;
 
-        return target->getSerializationHints(metadata_snapshot);
+        return target->getSerializationHints();
     }
 
     ActionLock getActionLock(StorageActionBlockType type) override
@@ -353,10 +344,6 @@ public:
 
     /// Rename alias, not the target table
     void rename(const String & new_path_to_table_data, const StorageID & new_table_id) override;
-
-private:
-    /// The target, after checking the grants that `commands` need on it.
-    StoragePtr getTargetTableForPartitionCommands(const PartitionCommands & commands, const ContextPtr & local_context) const;
 
 protected:
     String target_database;
