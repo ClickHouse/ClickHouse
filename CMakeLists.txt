@@ -766,6 +766,8 @@ if (ENABLE_THINLTO AND NOT ENABLE_TESTS AND NOT SANITIZE)
         if (ENABLE_MERGE_FUNCTIONS AND NOT ARCH_AARCH64)
             set(CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO} -Wl,-mllvm,-enable-merge-functions")
         endif ()
+        # lld runs one ThinLTO backend per physical core by default, which leaves the second thread of every core idle with SMT.
+        set(CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO} -Wl,--thinlto-jobs=all")
         # lld caches the native object of each ThinLTO backend job, so a later link optimizes only the modules whose inputs changed.
         option (ENABLE_THINLTO_CACHE "Cache the ThinLTO backend results of lld between links" ON)
         set (THINLTO_CACHE_DIR "${CMAKE_BINARY_DIR}/thinlto-cache" CACHE PATH "Directory of the ThinLTO cache")
