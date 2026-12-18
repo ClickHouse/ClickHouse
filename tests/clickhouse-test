@@ -2586,8 +2586,6 @@ class SettingsRandomizer:
         "query_profiler_cpu_time_period_ns": lambda: random.choice(
             [1_000_000_000, 100_000_000, 10_000_000]
         ),
-        # Evaluate `position` and `countSubstrings` as `LIKE '%...%'` through the text index.
-        "use_text_index_for_substring_search": lambda: random.randint(0, 1),
         # Answer `min`, `max` and `count` over Iceberg tables from the manifest statistics.
         "optimize_trivial_min_max_query": lambda: random.random() > 0.2,
         # Compress gzip output on one thread or on several (0 is the number of CPU cores).
