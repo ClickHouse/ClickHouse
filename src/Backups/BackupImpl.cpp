@@ -49,6 +49,7 @@
 #include <Poco/SAX/InputSource.h>
 #include <Poco/SAX/SAXParser.h>
 #include <Poco/SAX/XMLReader.h>
+#include <city.h>
 
 #include <charconv>
 #include <filesystem>
@@ -151,6 +152,11 @@ namespace
     String formatSizeAndChecksum(const SizeAndChecksum & size_and_checksum)
     {
         return hexChecksum(size_and_checksum.second) + std::to_string(size_and_checksum.first);
+    }
+
+    UInt128 hashFileName(const String & file_name)
+    {
+        return CityHash_v1_0_2::CityHash128(file_name.data(), file_name.size());
     }
 
     /// Passes the metadata to the parser and computes its SHA-256 from the same bytes, so the digest describes exactly
@@ -1020,6 +1026,14 @@ void BackupImpl::readBackupMetadata()
         num_sizes_and_checksums_after_deduplication = sizes_and_checksums.size();
     };
 
+    auto add_file_name = [&](const String & file_name, const SizeAndChecksum & size_and_checksum) TSA_NO_THREAD_SAFETY_ANALYSIS
+    {
+        if (params.for_file_lookups_only)
+            sizes_and_checksums_by_name_hash.emplace_back(hashFileName(file_name), size_and_checksum);
+        else
+            file_names.emplace(file_name, size_and_checksum);
+    };
+
     /// `readBackupMetadata` runs under `mutex` (TSA_REQUIRES), and `on_file` is invoked synchronously from
     /// `parse` below while that lock is held, so the guarded members are safe to touch here. TSA cannot
     /// see through the lambda boundary, hence the explicit suppression.
@@ -1123,7 +1137,7 @@ void BackupImpl::readBackupMetadata()
                 if (open_mode == OpenMode::READ)
                     lightweight_snapshot_reader = lightweight_snapshot_reader_creator(original_endpoint, original_namespace);
 
-                file_names.emplace(info.file_name, size_and_checksum);
+                add_file_name(info.file_name, size_and_checksum);
                 file_object_keys.emplace(info.file_name, info.object_key);
                 /// The key is copied from `info.object_key` before `info` is moved into the value.
                 lightweight_snapshot_file_infos.try_emplace(info.object_key, std::move(info));
@@ -1131,7 +1145,7 @@ void BackupImpl::readBackupMetadata()
         }
         else
         {
-            file_names.emplace(info.file_name, size_and_checksum);
+            add_file_name(info.file_name, size_and_checksum);
             if (info.size)
             {
                 if (params.for_file_lookups_only)
@@ -1187,6 +1201,8 @@ void BackupImpl::readBackupMetadata()
 
     deduplicate_sizes_and_checksums();
     sizes_and_checksums.shrink_to_fit();
+    std::ranges::sort(sizes_and_checksums_by_name_hash);
+    sizes_and_checksums_by_name_hash.shrink_to_fit();
 
     if (reads_data)
     {
@@ -1537,6 +1553,9 @@ Strings BackupImpl::listFiles(const String & directory, bool recursive) const
     if (open_mode == OpenMode::WRITE)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "The backup file should not be opened for writing. Something is wrong internally");
 
+    if (params.for_file_lookups_only)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Backup {}: Opened only to look up its files, it can't list them", backup_name_for_logging);
+
     String prefix = removeLeadingSlash(directory);
     if (!prefix.empty() && !prefix.ends_with('/'))
         prefix += '/';
@@ -1567,6 +1586,9 @@ bool BackupImpl::hasFiles(const String & directory) const
     if (open_mode == OpenMode::WRITE)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "The backup file should not be opened for writing. Something is wrong internally");
 
+    if (params.for_file_lookups_only)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Backup {}: Opened only to look up its files, it can't list them", backup_name_for_logging);
+
     String prefix = removeLeadingSlash(directory);
     if (!prefix.empty() && !prefix.ends_with('/'))
         prefix += '/';
@@ -1587,7 +1609,7 @@ bool BackupImpl::fileExists(const String & file_name) const
 
     auto adjusted_path = removeLeadingSlash(file_name);
     std::lock_guard lock{mutex};
-    return file_names.contains(adjusted_path);
+    return findFileUnlocked(adjusted_path) != nullptr;
 }
 
 bool BackupImpl::fileExists(const SizeAndChecksum & size_and_checksum) const
@@ -1619,8 +1641,8 @@ SizeAndChecksum BackupImpl::getFileSizeAndChecksum(const String & file_name) con
     auto adjusted_path = removeLeadingSlash(file_name);
 
     std::lock_guard lock{mutex};
-    auto it = file_names.find(adjusted_path);
-    if (it == file_names.end())
+    const auto * size_and_checksum = findFileUnlocked(adjusted_path);
+    if (!size_and_checksum)
     {
         throw Exception(
             ErrorCodes::BACKUP_ENTRY_NOT_FOUND,
@@ -1629,7 +1651,24 @@ SizeAndChecksum BackupImpl::getFileSizeAndChecksum(const String & file_name) con
             quoteString(file_name));
     }
 
-    return it->second;
+    return *size_and_checksum;
+}
+
+const SizeAndChecksum * BackupImpl::findFileUnlocked(const String & file_name) const
+{
+    if (params.for_file_lookups_only)
+    {
+        const UInt128 name_hash = hashFileName(file_name);
+        auto it = std::ranges::lower_bound(sizes_and_checksums_by_name_hash, name_hash, {}, &std::pair<UInt128, SizeAndChecksum>::first);
+        if (it == sizes_and_checksums_by_name_hash.end() || it->first != name_hash)
+            return nullptr;
+        return &it->second;
+    }
+
+    auto it = file_names.find(file_name);
+    if (it == file_names.end())
+        return nullptr;
+    return &it->second;
 }
 
 std::unique_ptr<ReadBufferFromFileBase> BackupImpl::readFile(const String & file_name) const

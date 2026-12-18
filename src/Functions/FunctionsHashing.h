@@ -52,6 +52,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <DataTypes/Serializations/ISerialization.h>
 
 /// Hash functions are built on wrapping arithmetic: multiplications by large odd constants,
 /// additions of the length and of the block words. Switch off the check for unsigned integer
@@ -1424,7 +1425,6 @@ private:
         constexpr size_t max_retained_bytes = 2 * DBMS_DEFAULT_BUFFER_SIZE;
         /// Each row starts at an address aligned to `row_alignment`, for the hash functions that load words.
         constexpr size_t row_alignment = 8;
-        static constexpr char padding[row_alignment] = {};
         PODArray<char> chars;
         PaddedPODArray<UInt64> ends;
         ends.reserve(max_chunk_rows);
@@ -1434,13 +1434,8 @@ private:
             ends.clear();
             /// Past the cap, the buffer of an outlier chunk is freed instead of being kept for the rest of the column.
             out.restart(max_retained_bytes);
-            size_t end = begin;
-            for (; end < size && end - begin < max_chunk_rows && out.count() < max_chunk_bytes; ++end)
-            {
-                out.write(padding, (row_alignment - out.count() % row_alignment) % row_alignment);
-                serialization.serializeForHashCalculation(column, end, out);
-                ends.push_back(out.count());
-            }
+            const size_t end = serialization.serializeRangeForHashCalculation(
+                column, begin, std::min(size, begin + max_chunk_rows), out, max_chunk_bytes, row_alignment, ends);
             const char * data = chars.data();
             chassert(chars.empty() || reinterpret_cast<uintptr_t>(data) % row_alignment == 0);
             UInt64 row_begin = 0;
@@ -1608,7 +1603,7 @@ private:
             /// Past the cap, the buffer of an outlier chunk is freed instead of being kept for the rest of the column.
             out.restart(DBMS_DEFAULT_BUFFER_SIZE);
             const size_t end = serialization.serializeRangeForHashCalculation(
-                column, begin, std::min(size, begin + max_chunk_rows), out, max_chunk_bytes, offsets);
+                column, begin, std::min(size, begin + max_chunk_rows), out, max_chunk_bytes, 1, offsets);
             out.finalize();
             const char * data = reinterpret_cast<const char *>(chars.data());
             if constexpr (first)
