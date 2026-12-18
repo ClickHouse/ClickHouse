@@ -123,7 +123,10 @@ public:
     bool insertFromColumns(const Columns & columns, size_t max_keys, size_t & rows_taken);
     bool insertFromBlock(const ColumnsWithTypeAndName & columns);
 
-    void fillSetElements();
+    /// Keeps the elements of the set in explicit form. They are dropped once they exceed `elements_limits` (zero means no limit),
+    /// as with `max_elements_to_fill`: the caller can use only elements within them. Unlike `limits`, these bound only the
+    /// explicit elements: the set itself is built completely and filters rows as usual.
+    void fillSetElements(const SizeLimits & elements_limits = {});
     bool insertFromColumns(const Columns & columns, SetKeyColumns & holder);
     void appendSetElements(SetKeyColumns & holder);
 
@@ -191,6 +194,8 @@ public:
       */
     const bool transform_null_in;
 
+    /// Explicit elements are dropped once the set has more keys, see `use_index_for_in_with_subqueries_max_values`. The set
+    /// still filters rows, but index analysis cannot use it then.
     const size_t max_elements_to_fill;
 
 private:
@@ -229,6 +234,8 @@ private:
 
     /// Do we need to additionally store all elements of the set in explicit form for subsequent use for index.
     bool fill_set_elements = false;
+    /// See `fillSetElements`.
+    SizeLimits set_elements_limits;
 
     /// Whether `insertFromColumns` finds the keys a block adds with a filter of all its rows, which is cheaper when most of
     /// them are new, or with the numbers of the rows that add a key. Decided by the previous block.

@@ -17,6 +17,7 @@
 #include <Interpreters/Set.h>
 #include <Interpreters/StorageID.h>
 #include <Interpreters/TableJoin.h>
+#include <Parsers/IAST.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/ArrayJoinStep.h>
 #include <Processors/QueryPlan/BuildRuntimeFilterStep.h>
@@ -295,7 +296,14 @@ static bool dagReferencesUnshippableSubquerySet(
 
         const auto * subquery_plan = from_subquery->getQueryPlan();
         if (!subquery_plan)
+        {
+            const auto ast = from_subquery->getSourceAST();
+            LOG_DEBUG(
+                getLogger("ApplyParallelReplicas"),
+                "Keeping the plan fragment local: IN-subquery set {} was built without its values, and its plan was consumed",
+                ast ? ast->formatForLogging(/*max_length=*/ 1000) : node.result_name);
             return true;
+        }
 
         if (const auto * offending = findNonSerializableStep(subquery_plan->getRootNode()))
         {

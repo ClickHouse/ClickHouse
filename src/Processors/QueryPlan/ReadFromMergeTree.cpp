@@ -426,6 +426,8 @@ namespace Setting
 {
     extern const SettingsBool allow_asynchronous_read_from_io_pool_for_merge_tree;
     extern const SettingsBool parallel_replicas_plan_based;
+    extern const SettingsUInt64 max_rows_to_transfer;
+    extern const SettingsUInt64 max_bytes_to_transfer;
     extern const SettingsUInt64 read_in_order_max_bytes_to_prefetch;
     extern const SettingsBool read_in_order_use_buffering;
     extern const SettingsBool allow_calculating_subcolumns_sizes_for_merge_tree_reading;
@@ -4093,10 +4095,15 @@ void ReadFromMergeTree::buildOffsetAndSkipIndexConditions(
 }
 
 /// The filters of the read build their `IN (subquery)` sets in place, which consumes the plan of the subquery, so a
-/// plan-based parallel replicas fragment can ship such a set only as its values (see `FutureSetFromSubquery::markShippedAsValues`).
-static bool keepSetElementsForParallelReplicas(const ContextPtr & context)
+/// plan-based parallel replicas fragment can ship such a set only as its values (see `FutureSetFromSubquery::markShippedAsValues`),
+/// and only within the transfer limits: a bigger set does not keep them. A set without its values, bigger than the transfer
+/// limits or than `use_index_for_in_with_subqueries_max_values`, keeps the read local.
+static std::optional<SizeLimits> keepSetElementsForParallelReplicas(const ContextPtr & context)
 {
-    return context->getSettingsRef()[Setting::parallel_replicas_plan_based] && context->canUseParallelReplicasOnInitiator();
+    const auto & settings = context->getSettingsRef();
+    if (!settings[Setting::parallel_replicas_plan_based] || !context->canUseParallelReplicasOnInitiator())
+        return {};
+    return SizeLimits(settings[Setting::max_rows_to_transfer], settings[Setting::max_bytes_to_transfer], OverflowMode::BREAK);
 }
 
 void ReadFromMergeTree::buildIndexes(

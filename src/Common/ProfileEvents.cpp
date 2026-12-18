@@ -2078,6 +2078,7 @@ The server successfully detected this situation and will download merged part fr
     \
     M(SetsBuiltFromSubquery, "Number of `IN`/`JOIN` sets filled by running their subquery. A set taken from the prepared sets cache, or already built and reused, is not counted.", ValueType::Number) \
     M(SetsSpilledToDisk, "Number of `IN` sets that spilled to disk, while they were built from their subquery or while the query used them.", ValueType::Number) \
+    M(SetsElementsDropped, "Number of `IN` sets that stopped keeping their elements in explicit form while they were built, because there were more of them than `use_index_for_in_with_subqueries_max_values` or than the limits of the caller, such as `max_rows_to_transfer` and `max_bytes_to_transfer` for plan-based parallel replicas. Index analysis cannot use such a set, and plan-based parallel replicas cannot ship it as its values.", ValueType::Number) \
     \
     M(LoadedStatisticsMicroseconds, "Elapsed time of loading statistics from parts", ValueType::Microseconds) \
     M(LoadedStatistics, "Number of data parts whose column statistics were collected for the selectivity estimator, either from the statistics cache or from the part itself", ValueType::Number) \
