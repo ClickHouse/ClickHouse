@@ -11,6 +11,8 @@ import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
 
 import { ClickStackIntegrates } from '/snippets/components/ClickStackIntegrates/ClickStackIntegrates.jsx'
 
+import ManagedTelemetryCredentials from '/snippets/clickstack/_managed_telemetry_credentials.mdx';
+
 <ClickStackIntegrates signals={['metrics']} />
 
 Telegraf's OpenTelemetry output plugin converts the metrics your input plugins collect to OTLP and sends them over HTTPS. Add it to the Telegraf you already run, next to your current outputs. The plugin writes metrics only, so this guide doesn't cover logs or traces.
@@ -27,7 +29,7 @@ Telegraf's OpenTelemetry output plugin converts the metrics your input plugins c
 
 <BetaBadge label="Beta offering" />
 
-Open ClickHouse Observability and go to **Team Settings → Data → Managed Telemetry**. Copy your OTLP HTTP endpoint and API key.
+<ManagedTelemetryCredentials />
 
 </Tab>
 <Tab title="Self-managed" id="self-managed">
