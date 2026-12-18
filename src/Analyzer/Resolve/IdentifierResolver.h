@@ -139,10 +139,13 @@ public:
     /// `replaced_storage` is the view source that the caller swaps into the query tree after the analysis.
     /// Checks access to the table metadata.
     /// `allow_compound_table_identifier_qualification` is the scope's value; the context can forbid it as well.
+    /// `allow_case_insensitive_fallback` enables a case-insensitive catalog scan when the exact lookup misses
+    /// (`enable_case_insensitive_identifiers`); the caller has already combined the setting and the gates.
     static std::shared_ptr<TableNode> tryResolveTableIdentifier(
         const Identifier & table_identifier,
         const ContextPtr & context,
         bool allow_compound_table_identifier_qualification,
+        bool allow_case_insensitive_fallback = false,
         const StoragePtr & replaced_storage = nullptr);
 
     /// Build a `nested(...)` FunctionNode for the given identifier prefix by combining
@@ -157,6 +160,7 @@ public:
         const Identifier & table_identifier,
         const ContextPtr & context,
         bool allow_compound_table_identifier_qualification,
+        bool allow_case_insensitive_fallback = false,
         const StoragePtr & replaced_storage = nullptr);
 
     /// True if the user may see at least one column of the table.
@@ -231,6 +235,16 @@ private:
     static std::shared_ptr<TableNode> tryResolveTableIdentifier(
         const std::string & database_name,
         const std::string & table_name,
+        const ContextPtr & context,
+        const StoragePtr & replaced_storage);
+
+    /// Case-insensitive fallback for a one- or two-part table identifier whose exact lookup missed
+    /// (`enable_case_insensitive_identifiers`). Resolves the real database and table names ignoring case and
+    /// resolves by the real name, so `StorageID`, access checks and the UUID path stay as in the exact lookup.
+    /// Throws `AMBIGUOUS_IDENTIFIER` when several visible tables differ only in case. Returns an empty pointer
+    /// when nothing matches.
+    static std::shared_ptr<TableNode> tryResolveTableIdentifierCaseInsensitive(
+        const Identifier & table_identifier,
         const ContextPtr & context,
         const StoragePtr & replaced_storage);
 

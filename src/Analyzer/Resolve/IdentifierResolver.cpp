@@ -1,5 +1,8 @@
+#include <algorithm>
+
 #include <Analyzer/IQueryTreeNode.h>
 #include <Analyzer/Identifier.h>
+#include <Common/StringUtils.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/NestedUtils.h>
@@ -313,6 +316,7 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
     const Identifier & table_identifier,
     const ContextPtr & context,
     bool allow_compound_table_identifier_qualification,
+    bool allow_case_insensitive_fallback,
     const StoragePtr & replaced_storage)
 {
     const bool allow_table_namespaces = context->getSettingsRef()[Setting::enable_table_namespaces];
@@ -330,7 +334,10 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
     }
     else if (!allow_table_namespaces)
     {
-        result = tryResolveTableIdentifier(table_identifier[0], table_identifier[1], context, replaced_storage);
+        /// Resolving a non-existent database throws (its UUID lookup), which would preempt the case-insensitive
+        /// fallback, so skip the exact lookup when the database is absent and the fallback may still find it.
+        if (!allow_case_insensitive_fallback || DatabaseCatalog::instance().isDatabaseExist(table_identifier[0]))
+            result = tryResolveTableIdentifier(table_identifier[0], table_identifier[1], context, replaced_storage);
     }
     else
     {
@@ -365,10 +372,105 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
         result = current_database_result ? std::move(current_database_result) : std::move(specified_database_result);
     }
 
+    /// The exact lookup missed: try a case-insensitive catalog scan. Table namespace paths keep the exact lookup.
+    if (!result && allow_case_insensitive_fallback && !allow_table_namespaces)
+        result = tryResolveTableIdentifierCaseInsensitive(table_identifier, context, replaced_storage);
+
     /// The standard check reports the table-level requirement without naming any column.
     if (result && !isTableMetadataVisible(*result, context))
         context->checkAccess(AccessType::SELECT, result->getStorageID());
     return result;
+}
+
+std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifierCaseInsensitive(
+    const Identifier & table_identifier,
+    const ContextPtr & context,
+    const StoragePtr & replaced_storage)
+{
+    auto & catalog = DatabaseCatalog::instance();
+    const size_t parts_size = table_identifier.getPartsSize();
+
+    /// Candidate (database, table) pairs of real, stored names. An empty database means a temporary table.
+    std::vector<std::pair<String, String>> candidates;
+
+    if (parts_size == 1)
+    {
+        const String & table_name = table_identifier[0];
+
+        /// Session temporary / external tables first, matching the precedence of the exact lookup.
+        for (const auto & [name, _] : context->getExternalTables())
+            if (equalsCaseInsensitive(name, table_name))
+                candidates.emplace_back(String{}, name);
+
+        /// Only when no temporary table matches, the current database.
+        if (candidates.empty())
+        {
+            const String current_database = context->getCurrentDatabase();
+            if (!current_database.empty())
+                for (const auto & name : catalog.getTableNamesCaseInsensitive(current_database, table_name, context))
+                    candidates.emplace_back(current_database, name);
+        }
+    }
+    else if (parts_size == 2)
+    {
+        const String & database_part = table_identifier[0];
+        const String & table_part = table_identifier[1];
+
+        /// Real database names: the exact name when it exists, otherwise every name equal ignoring case.
+        std::vector<String> database_names;
+        if (catalog.isDatabaseExist(database_part))
+            database_names.push_back(database_part);
+        else
+            database_names = catalog.getDatabaseNamesCaseInsensitive(database_part);
+
+        for (const auto & database_name : database_names)
+            for (const auto & name : catalog.getTableNamesCaseInsensitive(database_name, table_part, context))
+                candidates.emplace_back(database_name, name);
+    }
+
+    /// Resolve each candidate by its real name through the normal lookup and keep the ones the user may see.
+    std::vector<std::shared_ptr<TableNode>> resolved;
+    std::vector<std::shared_ptr<TableNode>> visible;
+    for (const auto & [database_name, table_name] : candidates)
+    {
+        auto node = tryResolveTableIdentifier(database_name, table_name, context, replaced_storage);
+        if (!node)
+            continue;
+        resolved.push_back(node);
+        if (isTableMetadataVisible(*node, context))
+            visible.push_back(std::move(node));
+    }
+
+    const auto display_name = [](const TableNode & node) -> String
+    {
+        if (!node.getTemporaryTableName().empty())
+            return node.getTemporaryTableName();
+        return node.getStorageID().getFullTableName();
+    };
+
+    if (visible.size() > 1)
+    {
+        std::vector<String> names;
+        names.reserve(visible.size());
+        for (const auto & node : visible)
+            names.push_back(display_name(*node));
+        std::sort(names.begin(), names.end());
+        names.erase(std::unique(names.begin(), names.end()), names.end());
+        if (names.size() > 1)
+            throw Exception(ErrorCodes::AMBIGUOUS_IDENTIFIER,
+                "Ambiguous table identifier '{}', it matches several tables ignoring case: {}",
+                table_identifier.getFullName(), fmt::join(names, ", "));
+        return visible.front();
+    }
+
+    if (visible.size() == 1)
+        return visible.front();
+
+    /// No visible candidate: a single resolved table goes through the normal access check and is denied there.
+    if (!resolved.empty())
+        return resolved.front();
+
+    return {};
 }
 
 std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
@@ -580,9 +682,11 @@ IdentifierResolveResult IdentifierResolver::tryResolveTableIdentifierFromDatabas
     const Identifier & table_identifier,
     const ContextPtr & context,
     bool allow_compound_table_identifier_qualification,
+    bool allow_case_insensitive_fallback,
     const StoragePtr & replaced_storage)
 {
-    if (auto result = tryResolveTableIdentifier(table_identifier, context, allow_compound_table_identifier_qualification, replaced_storage))
+    if (auto result = tryResolveTableIdentifier(
+            table_identifier, context, allow_compound_table_identifier_qualification, allow_case_insensitive_fallback, replaced_storage))
         return { .resolved_identifier = std::move(result), .resolve_place = IdentifierResolvePlace::DATABASE_CATALOG };
 
     return {};

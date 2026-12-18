@@ -11098,7 +11098,7 @@ Possible values:
     DECLARE(Bool, enable_case_insensitive_identifiers, false, R"(
 Make the query analyzer treat identifiers case-insensitively. Only the analyzer is affected, so the setting has no effect when the old query analysis is used.
 
-When enabled, the analyzer lower-cases (ASCII) every identifier and alias of the query while building the query tree, and then resolves databases, tables and columns case-insensitively: it first looks the name up exactly as written (already lower-cased), and only if that misses does it scan the available names ignoring case. A single case-insensitive match is used and resolves to its real, stored name, so access checks, `system.query_log` and the queries sent to shards all use the real name. If several names differ only in case, resolution fails with `AMBIGUOUS_IDENTIFIER` listing the candidates; a name is never chosen silently.
+When enabled, the analyzer lower-cases (ASCII) every identifier and alias of the query while building the query tree, and then resolves databases, tables and columns case-insensitively: it first looks the name up exactly as written (already lower-cased), and only if that misses does it scan the available names ignoring case. A single case-insensitive match is used and resolves to its real, stored name, so access checks, `system.query_log` and the queries sent to shards all use the real name. Session temporary tables are matched the same way, and take precedence over the current database. If several databases or tables visible to the user differ only in case, resolution fails with `AMBIGUOUS_IDENTIFIER` listing the candidates; a name is never chosen silently, and a candidate the user may not see is never named.
 
 Stored definitions and table function arguments are read as written: the body of a view or materialized view, `DEFAULT` / `ALIAS` / `MATERIALIZED` column expressions, row policies, mutations and `SQL SECURITY DEFINER` bodies keep their original case regardless of this setting, and identifiers that are arguments of a table function (such as the database and table of `remote`) are not lower-cased (a subquery inside such an argument is analyzed under its own settings).
 
@@ -11108,6 +11108,7 @@ Limitations:
 - Quoted identifiers are lower-cased too: there is no way to keep an identifier case-sensitive while the setting is on.
 - `JSON` paths and `Map` keys written as identifiers are lower-cased and are then looked up as lower-case, with no fallback, because any path is valid: `j.Key` and `j.KEY` both read the path `key`.
 - DDL and the `INSERT` target stay case-sensitive: object names are created and written exactly as given.
+- The table list of a remote or data lake catalog database (such as `MySQL`, `PostgreSQL` or a data lake catalog) is not scanned ignoring case, because listing it is a remote, possibly billed, call; a table in such a database still resolves when its name is given exactly (after lower-casing). Only databases that list their tables from memory are scanned.
 - Enable it on a cluster only after every replica and shard knows the setting.
 
 Possible values:

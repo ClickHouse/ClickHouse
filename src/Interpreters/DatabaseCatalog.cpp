@@ -1,6 +1,7 @@
 #include <base/pathToString.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Common/CurrentThread.h>
+#include <Common/StringUtils.h>
 #include <Common/ThreadStatus.h>
 
 #include <Access/ContextAccess.h>
@@ -1186,6 +1187,40 @@ Databases DatabaseCatalog::getDatabases(GetDatabasesOptions options) const
             res.emplace(database_name, database);
     }
     return res;
+}
+
+std::vector<String> DatabaseCatalog::getDatabaseNamesCaseInsensitive(const String & database_name) const
+{
+    std::vector<String> result;
+    std::lock_guard lock{databases_mutex};
+    for (const auto & [name, _] : databases)
+        if (equalsCaseInsensitive(name, database_name))
+            result.push_back(name);
+    return result;
+}
+
+std::vector<String> DatabaseCatalog::getTableNamesCaseInsensitive(
+    const String & database_name, const String & table_name, ContextPtr local_context) const
+{
+    auto database = tryGetDatabase(database_name);
+    if (!database)
+        return {};
+
+    /// The table list of a remote or data lake catalog engine is a remote (possibly billed) call: do not scan it.
+    /// The exact name is still resolved by the caller through the normal lookup.
+    if (database->isExternal())
+        return {table_name};
+
+    if (database->isTableExist(table_name, local_context))
+        return {table_name};
+
+    std::vector<String> result;
+    /// `getAllTableNames` lists names from memory, including tables still loading asynchronously, so a table the
+    /// exact lookup would find is never missed, and no table is loaded just to read its name.
+    for (const auto & name : database->getAllTableNames(local_context))
+        if (equalsCaseInsensitive(name, table_name))
+            result.push_back(name);
+    return result;
 }
 
 bool DatabaseCatalog::isTableExist(const DB::StorageID & table_id, ContextPtr context_) const

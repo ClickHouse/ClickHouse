@@ -1,0 +1,10 @@
+lower	3
+upper	3
+exact	3
+lower_table	10
+precedence	100
+info_schema	1	1
+temp	7
+view	3
+distributed	3
+off_exact	10

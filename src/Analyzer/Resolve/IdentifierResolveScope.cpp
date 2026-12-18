@@ -13,6 +13,7 @@ namespace Setting
 {
     extern const SettingsBool group_by_use_nulls;
     extern const SettingsBool join_use_nulls;
+    extern const SettingsBool enable_case_insensitive_identifiers;
 }
 
 namespace ErrorCodes
@@ -66,6 +67,14 @@ IdentifierResolveScope::IdentifierResolveScope(QueryTreeNodePtr scope_node_, Ide
         join_use_nulls = context->getSettingsRef()[Setting::join_use_nulls];
     else if (parent_scope)
         join_use_nulls = parent_scope->join_use_nulls;
+}
+
+bool IdentifierResolveScope::isCaseInsensitiveIdentifiersEnabled() const
+{
+    /// Stored SQL is analyzed again by other users and in the background, where the setting may be off.
+    return allow_compound_table_identifier_qualification
+        && context->isCompoundTableIdentifierQualificationAllowed()
+        && context->getSettingsRef()[Setting::enable_case_insensitive_identifiers];
 }
 
 [[maybe_unused]] const IdentifierResolveScope * IdentifierResolveScope::getNearestQueryScope() const

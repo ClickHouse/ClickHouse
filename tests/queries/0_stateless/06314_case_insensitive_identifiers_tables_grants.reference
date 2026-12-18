@@ -1,0 +1,16 @@
+-- mixed-case database, lower-case qualified
+42
+-- mixed-case database, unqualified after USE
+42
+-- with the setting off the lower-case database name is unknown
+UNKNOWN_DATABASE
+-- granted user resolves the lower-case name
+42
+-- user without the grant is denied
+ACCESS_DENIED
+-- only one twin visible: resolves without ambiguity
+1
+-- both twins visible: ambiguous
+AMBIGUOUS_IDENTIFIER
+-- real name in query_log.tables
+1
