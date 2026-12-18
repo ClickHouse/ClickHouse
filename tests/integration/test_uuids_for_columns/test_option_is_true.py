@@ -473,6 +473,41 @@ def test_replicated_drop_dotted_column_preserves_nested_uuid(started_cluster):
     ))
 
 
+def test_replicated_memory_drop_non_contiguous_nested_group(started_cluster):
+    """
+    `DROP COLUMN n` without an exact `n` removes only the first contiguous `n.*` group, matching
+    `ColumnsDescription::remove`; a later non-adjacent `n.b` keeps its shared identity.
+    """
+    keeper_path = "/clickhouse/tables/uuid_replicated_group"
+    uuid_na = "44444444-4444-4444-8444-444444444441"
+    uuid_sep = "44444444-4444-4444-8444-444444444442"
+    uuid_nb = "44444444-4444-4444-8444-444444444443"
+    node_1.query("DROP TABLE IF EXISTS default.uuid_group_atomic SYNC")
+    node_2.query("DROP DATABASE IF EXISTS uuid_group_mem_db")
+    node_2.query("CREATE DATABASE uuid_group_mem_db ENGINE = Memory")
+    node_2.query("DROP TABLE IF EXISTS uuid_group_mem_db.uuid_group_memory SYNC")
+
+    node_1.query(
+        f"CREATE TABLE uuid_group_atomic (`n.a` Array(UInt8) COLUMN_UUID '{uuid_na}', "
+        f"sep UInt8 COLUMN_UUID '{uuid_sep}', `n.b` Array(UInt8) COLUMN_UUID '{uuid_nb}') "
+        f"ENGINE = ReplicatedMergeTree('{keeper_path}', 'r1') ORDER BY tuple()"
+    )
+    node_2.query(
+        "CREATE TABLE uuid_group_mem_db.uuid_group_memory "
+        "(`n.a` Array(UInt8), sep UInt8, `n.b` Array(UInt8)) "
+        f"ENGINE = ReplicatedMergeTree('{keeper_path}', 'r2') ORDER BY tuple()"
+    )
+
+    node_2.query(
+        "ALTER TABLE uuid_group_mem_db.uuid_group_memory DROP COLUMN n SETTINGS alter_sync = 2"
+    )
+    node_1.query("SYSTEM SYNC REPLICA uuid_group_atomic")
+    assert table_column_uuids(node_1, "uuid_group_atomic") == {"sep": uuid_sep, "n.b": uuid_nb}
+    zero_uuids(node_2.query(
+        "SELECT uuid FROM system.columns WHERE database = 'uuid_group_mem_db' AND table = 'uuid_group_memory'"
+    ))
+
+
 def test_replicated_rename_chain_keeps_identities(started_cluster):
     """
     Sequential renames must move each identity with its column; renaming into another column's old
