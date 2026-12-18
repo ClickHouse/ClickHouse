@@ -187,6 +187,10 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 /// version 23 do not change anymore.
 /// Version 24 is the version of release 27.1. It writes the same bytes as version 23 until a change of the 27.1 cycle
 /// uses it.
+/// Version 24 introduces version 2 of the `BuildRuntimeFilter` step: a build that every task of a join makes from the
+/// broadcast right side carries its rendezvous key and whether it tracks its key range.
+/// Version 24 also introduces version 2 of the `ReadFromMergeTree` step: a read of `_part_starting_offset` without
+/// `FINAL` carries the starting offsets of the parts of the initiator.
 ///
 /// Rules for this version:
 /// - Bump it once in every release, on master right after the previous release is cut: 27.1 is 24, the next release 25.
@@ -261,6 +265,11 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FIXED_AND_P
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ADAPTIVE_AGGREGATOR_COMBINE_ARG_MIN_MAX = 22;
 /// First global query-plan version that writes version 2 of `Distinct` and `PreDistinct`, adding the limit hint.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_DISTINCT_LIMIT_HINT = 21;
+/// First global query-plan version that writes version 2 of `ReadFromMergeTree`, which carries the starting offsets of
+/// the parts of the initiator for a read of `_part_starting_offset`, so that every node numbers the rows like the
+/// initiator. Such a read cannot be shipped to a peer below this version: the peer would number the rows of its own
+/// snapshot, so `ReadFromMergeTree::serialize` rejects it instead.
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PART_STARTING_OFFSETS_OF_INITIATOR = 24;
 /// First query-plan serialization version that knows `max_external_merge_fan_in`. Below it, the name is not written,
 /// and the older peer merges all its temporary files at once. Zero, the unlimited fan-in, is not written either,
 /// because it is the default of the reader.

@@ -13,6 +13,7 @@
 #include <Processors/QueryPlan/IQueryPlanStep.h>
 #include <Processors/QueryPlan/MergingAggregatedStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
+#include <Processors/QueryPlan/Optimizations/GlobalLazyMaterializationByJoin.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/Optimizations/considerEnablingParallelReplicas.h>
@@ -434,6 +435,15 @@ void optimizeTreeSecondPass(
             root = QueryPlan::Node{std::move(step), {child}};
         }
     }
+
+    /// After index analysis, before the JOIN optimizations, which add the runtime filter to the JOIN it adds.
+    /// The second read is lazy only by the JOIN runtime filter, which prunes its granules: without it the rewrite reads
+    /// every column anyway, after the extra subquery and join.
+    if (optimization_settings.distributed_plan_global_lazy_materialization
+        && optimization_settings.make_distributed_plan && !optimization_settings.enable_cascades_optimizer
+        && optimization_settings.enable_join_runtime_filters && optimization_settings.enable_join_runtime_filters_index_analysis
+        && !planContainsLogicalExchange(root))
+        optimizeGlobalLazyMaterializationByJoin(root, nodes, optimization_settings);
 
     /// Compute aggregation hash-table preallocation keys here, BEFORE join runtime filters are added
     /// in the traversal below. A join runtime filter injects a per-execution-random constant into the

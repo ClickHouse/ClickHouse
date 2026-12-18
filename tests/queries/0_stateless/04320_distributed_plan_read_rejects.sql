@@ -19,11 +19,12 @@ SET make_distributed_plan = 1, enable_parallel_replicas = 0, distributed_plan_ex
 -- This test pins the rejections themselves, so the queries that must be rejected disable the
 -- local-execution fallback to get the exception instead.
 
--- A distributed read cannot reproduce the coordinator's part ordering, so the part-order virtual
--- columns are rejected at planning time (rather than silently returning worker-local values).
+-- A distributed read cannot reproduce the coordinator's part indexes, so `_part_index` is rejected at
+-- planning time (rather than silently returning worker-local values). A read sends the starting offsets
+-- of the parts of the coordinator for `_part_starting_offset`, but not with `FINAL`.
 SELECT _part_index FROM t_read_rejects
 SETTINGS distributed_plan_fallback_to_local_execution = 0; -- { serverError SUPPORT_IS_DISABLED }
-SELECT _part_starting_offset FROM t_read_rejects
+SELECT _part_starting_offset FROM t_read_rejects_final FINAL
 SETTINGS distributed_plan_fallback_to_local_execution = 0; -- { serverError SUPPORT_IS_DISABLED }
 
 -- Bucket counts size the exchange fan-out, so they are capped to limit memory consumption: an

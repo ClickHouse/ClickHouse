@@ -8,6 +8,9 @@ struct QueryPlanSerializationSettings;
 class ReadBuffer;
 class WriteBuffer;
 
+/// First plan version that can carry a build made in every task of a join (step version 2 of `BuildRuntimeFilter`).
+static constexpr UInt64 DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_RUNTIME_FILTER_BUILT_IN_EVERY_JOIN_TASK = 24;
+
 /// Sizing and self-disabling parameters of a runtime filter. Partials merge only when their geometry
 /// matches, and a receiver checks each arrived state against the plan's geometry.
 struct RuntimeFilterGeometry

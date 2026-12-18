@@ -985,12 +985,12 @@ void doExecuteTask(const DistributedQueryTaskDescription & task_description, Obj
     {
         QueryPlan query_plan = deserializeQueryPlan(*task_description.serialized_query_plan, context);
 
-        if (context->getSettingsRef()[Setting::enable_join_runtime_filters_index_analysis] && !task.runtime_filter_descriptors.empty())
+        if (context->getSettingsRef()[Setting::enable_join_runtime_filters_index_analysis])
         {
             NameSet delivered_filter_ids;
             for (const auto & descriptor : task.runtime_filter_descriptors)
                 delivered_filter_ids.insert(descriptor.filter_key);
-            QueryPlanOptimizations::collectDeliveredJoinRuntimeFilters(*query_plan.getRootNode(), delivered_filter_ids);
+            QueryPlanOptimizations::collectDeliveredJoinRuntimeFilters(*query_plan.getRootNode(), std::move(delivered_filter_ids));
         }
 
         /// A deserialized plan carries neither the thread limit nor the concurrency-control flag,

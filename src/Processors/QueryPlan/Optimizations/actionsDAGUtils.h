@@ -209,4 +209,12 @@ bool allOutputsDependsOnlyOnAllowedNodes(
 bool allOutputsDependsOnlyOnAllowedNodes(
     const NodeSet & irreducible_nodes, const MatchedTrees::Matches & matches, const ActionsDAG::Node * node, NodeMap & visited);
 
+/// The global row index `_part_starting_offset + _part_offset`, by which lazy materialization addresses the rows of a
+/// MergeTree read.
+constexpr auto global_row_index_column_name = "__global_row_index";
+
+/// Adds the global row index of `part_starting_offset` and `part_offset` under `name`.
+const ActionsDAG::Node & addGlobalRowIndex(
+    ActionsDAG & dag, const ActionsDAG::Node & part_starting_offset, const ActionsDAG::Node & part_offset, const String & name);
+
 }

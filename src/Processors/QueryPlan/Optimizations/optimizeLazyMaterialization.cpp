@@ -7,11 +7,11 @@
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
+#include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/ShuffleStep.h>
 #include <Processors/QueryPlan/LimitStep.h>
-#include <Functions/FunctionFactory.h>
 #include <Interpreters/JoinExpressionActions.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
 #include <Processors/QueryPlan/QueryPlan.h>
@@ -436,11 +436,8 @@ static ActionsDAG calculateGlobalOffset(ReadFromMergeTree & reading_step)
     dag.addInput("_part_starting_offset", uint64_type);
     dag.addInput("_part_offset", uint64_type);
 
-    auto plus = FunctionFactory::instance().get("plus", nullptr);
-    const auto * global_offset_node = &dag.addFunction(plus, dag.getInputs(), {});
-    global_offset_node = &dag.addAlias(*global_offset_node, "__global_row_index");
-
-    dag.getOutputs().push_back(global_offset_node);
+    const auto & global_offset_node = addGlobalRowIndex(dag, *dag.getInputs()[0], *dag.getInputs()[1], global_row_index_column_name);
+    dag.getOutputs().push_back(&global_offset_node);
 
     /// Remove virtual columns if they were not initially needed.
     if (!added_part_starting_offset)
@@ -469,19 +466,19 @@ static IQueryPlanStep * findReadingStep(QueryPlan::Node & node, StepStack & back
     return nullptr;
 }
 
-/// A computed node can carry the same name as one of the DAG's inputs, e.g. a storage-level
+/// See `canRunExpressionAgainOnSelectedRows`.
 static bool allExpressionsSuitableForLazyMaterialization(const QueryPlan::Node * node)
 {
     while (!node->children.empty())
     {
         if (const auto * expr_step = typeid_cast<ExpressionStep *>(node->step.get()))
         {
-            if (expr_step->getExpression().hasArrayJoin() || expr_step->getExpression().hasInputNameShadowedByComputedNode())
+            if (!canRunExpressionAgainOnSelectedRows(expr_step->getExpression()))
                 return false;
         }
         else if (const auto * filter_step = typeid_cast<FilterStep *>(node->step.get()))
         {
-            if (filter_step->getExpression().hasArrayJoin() || filter_step->getExpression().hasInputNameShadowedByComputedNode())
+            if (!canRunExpressionAgainOnSelectedRows(filter_step->getExpression()))
                 return false;
         }
         else

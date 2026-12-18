@@ -552,6 +552,59 @@ String serializeBuildStep(
     return out.str();
 }
 
+QueryPlanStepPtr roundTripBuildStep(const BuildRuntimeFilterStep & step, UInt64 version)
+{
+    QueryPlanSerializationSettings settings;
+    const String payload = serializeBuildStep(step, version, settings);
+
+    ReadBufferFromString in(payload);
+    DeserializedSetsRegistry deserialize_registry;
+    SharedHeaders input_headers;
+    input_headers.push_back(step.getInputHeaders().front());
+    IQueryPlanStep::Deserialization deserialization(
+        in,
+        deserialize_registry,
+        getContext().context,
+        input_headers,
+        step.getOutputHeader(),
+        settings,
+        QueryPlanSerializationVersion(version),
+        buildStepVersionToWrite(version));
+    return BuildRuntimeFilterStep::deserialize(deserialization);
+}
+
+}
+
+TEST(RuntimeFilterSerialization, BuildStepBuiltInEveryJoinTaskCarriesKeyFromItsVersion)
+{
+    auto step = makeBuildStep(/*with_topology=*/false);
+    step.setBuiltInEveryJoinTask();
+    step.enableKeyRangeTracking();
+
+    /// From its version on, the build registers its filter on the worker, which records its keys for index analysis.
+    auto restored_ptr = roundTripBuildStep(step, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_RUNTIME_FILTER_BUILT_IN_EVERY_JOIN_TASK);
+    auto * restored = typeid_cast<BuildRuntimeFilterStep *>(restored_ptr.get());
+    ASSERT_NE(restored, nullptr);
+    EXPECT_FALSE(restored->hasFilterExchanges());
+    EXPECT_TRUE(restored->isBuiltInEveryJoinTask());
+    EXPECT_EQ(restored->getFilterKey(), "rendezvous-key");
+    EXPECT_TRUE(restored->isKeyRangeTracked());
+
+    /// An older peer gets no key: the build is inert there.
+    restored_ptr = roundTripBuildStep(step, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_RUNTIME_FILTER_BUILT_IN_EVERY_JOIN_TASK - 1);
+    restored = typeid_cast<BuildRuntimeFilterStep *>(restored_ptr.get());
+    ASSERT_NE(restored, nullptr);
+    EXPECT_FALSE(restored->isBuiltInEveryJoinTask());
+    EXPECT_TRUE(restored->getFilterKey().empty());
+    EXPECT_FALSE(restored->isKeyRangeTracked());
+
+    /// Any other local build stays inert.
+    auto local = makeBuildStep(/*with_topology=*/false);
+    restored_ptr = roundTripBuildStep(local, DBMS_QUERY_PLAN_SERIALIZATION_VERSION);
+    restored = typeid_cast<BuildRuntimeFilterStep *>(restored_ptr.get());
+    ASSERT_NE(restored, nullptr);
+    EXPECT_FALSE(restored->isBuiltInEveryJoinTask());
+    EXPECT_TRUE(restored->getFilterKey().empty());
 }
 
 TEST(RuntimeFilterSerialization, BuildStepCacheKeyOmitsRendezvousKey)

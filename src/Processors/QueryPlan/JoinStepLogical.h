@@ -148,6 +148,17 @@ public:
 
     [[nodiscard]] bool isOptimized() const { return optimized; }
 
+    /// In a distributed plan, broadcast the right side of this join, whatever its estimated size.
+    [[nodiscard]] bool isBroadcastOfRightSideForced() const { return force_broadcast_of_right_side; }
+    void forceBroadcastOfRightSide() { force_broadcast_of_right_side = true; }
+
+    /// In a distributed plan, every task of this join builds the join's runtime filters from the broadcast right
+    /// side, and prunes its own left-side read with them. Only for a broadcast join, whose left side is read in the
+    /// task of the join, so that no filter has to reach a stage below the left side's exchanges, see
+    /// `tryMakeDistributedJoin`.
+    [[nodiscard]] bool isRuntimeFiltersBuiltInEveryJoinTask() const { return build_runtime_filters_in_every_join_task; }
+    void buildRuntimeFiltersInEveryJoinTask() { build_runtime_filters_in_every_join_task = true; }
+
     /// The runtime filter pass records its small-probe decision here instead of re-deciding per plan
     /// build, because the estimate it compares against is absent from a deserialized step. See
     /// `tryAddJoinRuntimeFilter`.
@@ -316,6 +327,11 @@ protected:
     /// Whether the join order was already chosen. A copy of this step, whether made by `clone` or taken
     /// over the wire, carries it, so that whoever receives the copy does not choose an order again.
     bool optimized = false;
+
+    /// Only the initiator plans the exchanges, so this is not sent.
+    bool force_broadcast_of_right_side = false;
+    /// The same.
+    bool build_runtime_filters_in_every_join_task = false;
 
     /// Whether the runtime filter pass already declined this join because its probe side is small
     /// (`join_runtime_filter_min_probe_rows`). Travels with the step for the same reason `optimized`

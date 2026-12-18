@@ -7,6 +7,7 @@
 
 #include <Core/Block.h>
 #include <Core/Field.h>
+#include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionsMiscellaneous.h>
 #include <Functions/IFunction.h>
@@ -1170,6 +1171,13 @@ VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor> findAppliedRuntim
 VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor> findAppliedRuntimeFilters(const ActionsDAG & dag, const String & filter_column_name)
 {
     return findAppliedRuntimeFilters(dag.tryFindInOutputs(filter_column_name));
+}
+
+const ActionsDAG::Node & addGlobalRowIndex(
+    ActionsDAG & dag, const ActionsDAG::Node & part_starting_offset, const ActionsDAG::Node & part_offset, const String & name)
+{
+    const auto & sum = dag.addFunction(FunctionFactory::instance().get("plus", nullptr), {&part_starting_offset, &part_offset}, {});
+    return dag.addAlias(sum, name);
 }
 
 }

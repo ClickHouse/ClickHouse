@@ -46,7 +46,7 @@ namespace
 
 /// What a MergeTree read calls the row index, and what an object storage read produces it as. The index of
 /// each source crosses the `LIMIT` under this name and the number of the source.
-constexpr std::string_view global_row_index_name = "__global_row_index";
+constexpr std::string_view global_row_index_name = global_row_index_column_name;
 
 /// Whether a join matched a row, computed from the row index of a source the join can leave unmatched.
 constexpr std::string_view mask_column_prefix = "__lazy_mask_";
@@ -273,8 +273,7 @@ bool canReadLazily(const QueryPlan::Node & source, const QueryPlanOptimizationSe
     /// masking policy, computes the `MATERIALIZED` columns over the columns it changes - would have other values in a lazy
     /// read than the ones the main read filtered or joined by, so such a source is read only once.
     if (auto * merge_tree = typeid_cast<ReadFromMergeTree *>(step))
-        return canUseLazyMaterializationForReadingStep(merge_tree) && merge_tree->canRemoveUnusedColumns()
-            && !merge_tree->recomputesColumnsNonDeterministically();
+        return canReadMergeTreeLazily(merge_tree);
 
     if (auto * object_storage = typeid_cast<ReadFromObjectStorageStep *>(step))
         return settings.optimize_lazy_materialization_for_object_storage && object_storage->canUseLazyMaterialization();
