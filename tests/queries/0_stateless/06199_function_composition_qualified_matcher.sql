@@ -11,3 +11,9 @@ SELECT arrayMap((x -> tuple(x.*)) | identity, [1]) FROM (SELECT 10 AS a, 20 AS b
 SELECT arrayMap((x -> tuple(x.*)) | identity, [(1, 2)]) FROM (SELECT 10 AS a, 20 AS b) AS x
 SETTINGS analyzer_compatibility_prefer_alias_over_subcolumn = 1;
 SELECT arrayMap((x -> x + 1) | (y -> tuple(y.*)), [1]) FROM (SELECT 10 AS a, 20 AS b) AS y;
+
+-- The argument of the right operand may have the same name.
+SELECT arrayMap((x -> tuple(x.*)) | (x -> x), [(1, 2)]) FROM (SELECT (10, 20) AS x);
+
+-- A lambda called from the right operand may read a column of the same name, so the argument is renamed.
+WITH (z -> z.1 + x) AS add_x SELECT arrayMap((x -> tuple(x.*)) | (y -> add_x(y)), [1]) FROM (SELECT 10 AS x) AS x;

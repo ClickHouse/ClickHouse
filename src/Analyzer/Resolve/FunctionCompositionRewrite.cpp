@@ -10,6 +10,9 @@
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/UnionNode.h>
 
+#include <AggregateFunctions/AggregateFunctionFactory.h>
+#include <Functions/FunctionFactory.h>
+
 #include <Common/Exception.h>
 #include <Common/quoteString.h>
 
@@ -446,6 +449,57 @@ bool hasMatcherQualifiedWith(const QueryTreeNodePtr & node, const String & name)
     return false;
 }
 
+/// Whether the body of the right operand surely cannot capture `name` once the body of the left operand is substituted
+/// into it: every identifier and matcher qualifier in it is bound by its lambdas (`bound_names`), no lambda in it binds
+/// `name`, and it calls only known functions, not a lambda that could read a column named `name`.
+bool cannotCaptureName(const QueryTreeNodePtr & node, const String & name, const NameSet & bound_names)
+{
+    if (!node)
+        return true;
+
+    switch (node->getNodeType())
+    {
+        case QueryTreeNodeType::CONSTANT:
+            return true;
+        case QueryTreeNodeType::IDENTIFIER:
+            return bound_names.contains(node->as<IdentifierNode &>().getIdentifier().at(0));
+        case QueryTreeNodeType::MATCHER:
+        {
+            const auto & matcher_node = node->as<MatcherNode &>();
+            return matcher_node.isQualified() && bound_names.contains(matcher_node.getQualifiedIdentifier().at(0));
+        }
+        case QueryTreeNodeType::LAMBDA:
+        {
+            const auto & lambda_node = node->as<LambdaNode &>();
+            NameSet lambda_bound_names = bound_names;
+            for (const auto & argument_name : lambda_node.getArguments().getNames())
+            {
+                if (argument_name == name)
+                    return false;
+                lambda_bound_names.insert(argument_name);
+            }
+            return cannotCaptureName(lambda_node.getExpression(), name, lambda_bound_names);
+        }
+        case QueryTreeNodeType::FUNCTION:
+        {
+            const auto & function_name = node->as<FunctionNode &>().getFunctionName();
+            if (!FunctionFactory::instance().has(function_name) && !AggregateFunctionFactory::instance().isAggregateFunctionName(function_name))
+                return false;
+            break;
+        }
+        case QueryTreeNodeType::LIST:
+            break;
+        default:
+            return false;
+    }
+
+    for (const auto & child : node->getChildren())
+        if (!cannotCaptureName(child, name, bound_names))
+            return false;
+
+    return true;
+}
+
 /// Replace free occurrences of the identifier `name` in the expression with (a clone of) the
 /// `replacement` node. A member access on the identifier, e.g. `t.a.b` for `name` = `t`,
 /// becomes the corresponding `tupleElement` chain over the replacement.
@@ -708,11 +762,9 @@ QueryTreeNodePtr fuseCompositionToLambda(
     /// `__composed_arg_1` and referenced from the right operand would bind to the argument of
     /// the fused lambda instead. So the preferred name is disambiguated with a counter until it
     /// occurs in neither operand.
-    NameSet right_used_names;
-    collectUsedNames(right, right_used_names);
-
-    NameSet used_names = right_used_names;
+    NameSet used_names;
     collectUsedNames(left, used_names);
+    collectUsedNames(right, used_names);
 
     const auto left_argument_names = left_lambda.getArguments().getNames();
     Names fused_argument_names;
@@ -723,7 +775,8 @@ QueryTreeNodePtr fuseCompositionToLambda(
     {
         /// A qualified matcher such as `x.*` may refer to a table named `x` instead of the argument, which
         /// only the analyzer decides. So the argument keeps its name if the right operand cannot capture it.
-        if (hasMatcherQualifiedWith(left_body, left_argument_names[i]) && !right_used_names.contains(left_argument_names[i]))
+        if (hasMatcherQualifiedWith(left_body, left_argument_names[i])
+            && cannotCaptureName(right_lambda.getExpression(), left_argument_names[i], NameSet{right_argument_names[0]}))
         {
             fused_argument_names.push_back(left_argument_names[i]);
             continue;
