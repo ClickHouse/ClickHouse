@@ -691,7 +691,8 @@ QueryTreeNodePtr QueryTreeBuilder::buildInterpolateList(const ASTPtr & interpola
     for (auto & expression : expression_list_typed.children)
     {
         const auto & interpolate_element = expression->as<const ASTInterpolateElement &>();
-        auto expression_to_interpolate = std::make_shared<IdentifierNode>(Identifier(interpolate_element.column));
+        /// The target is a single identifier, which may contain dots when quoted (`a.b`), so it is not split into parts.
+        auto expression_to_interpolate = std::make_shared<IdentifierNode>(Identifier(std::vector<std::string>{interpolate_element.column}));
         auto interpolate_expression = buildExpression(interpolate_element.expr, context);
         auto interpolate_node = std::make_shared<InterpolateNode>(std::move(expression_to_interpolate), std::move(interpolate_expression));
 
