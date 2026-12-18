@@ -1972,6 +1972,8 @@ The server successfully detected this situation and will download merged part fr
     \
     M(MemoryWorkerRun, "Number of runs done by MemoryWorker in background", ValueType::Number) \
     M(MemoryWorkerRunElapsedMicroseconds, "Total time spent by MemoryWorker for background work", ValueType::Microseconds) \
+    M(MemoryPressureCancelledQueries, "Number of queries cancelled by the background memory pressure killer", ValueType::Number) \
+    M(MemoryPressureCancelledMerges, "Number of merges cancelled by the background memory pressure killer", ValueType::Number) \
     \
     M(ParquetFetchWaitTimeMicroseconds, "Time of waiting for parquet file reads from decoding threads (not prefetching threads)", ValueType::Microseconds) \
     \

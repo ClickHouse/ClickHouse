@@ -1404,6 +1404,12 @@ void logExceptionBeforeStart(
     bool log_as_internal,
     bool charge_quota)
 {
+    LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Process);
+    if (auto process_list_elem = context->getProcessListElement())
+    {
+        if (auto * memory_tracker = process_list_elem->getMemoryTracker())
+            memory_tracker->setCancelErrorCode(0);
+    }
     auto query_end_time = std::chrono::system_clock::now();
 
     /// Exception before the query execution.

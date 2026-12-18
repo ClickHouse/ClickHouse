@@ -43,6 +43,7 @@
 #include <Common/PerCPUMemory.h>
 #include <Common/MemoryWorker.h>
 #include <Common/OOMCanary/OOMCanary.h>
+#include <Interpreters/MemoryPressureKiller.h>
 #include <Common/ClickHouseRevision.h>
 #include <Common/DNSResolver.h>
 #include <Common/CgroupsMemoryUsageObserver.h>
@@ -424,6 +425,7 @@ namespace ServerSetting
     extern const ServerSettingsBool memory_worker_use_cgroup;
     extern const ServerSettingsDouble memory_worker_rss_speculative_reserve_ratio;
     extern const ServerSettingsBool memory_worker_dynamic_hard_limit;
+    extern const ServerSettingsDouble memory_worker_cancel_queries_threshold_ratio;
     extern const ServerSettingsUInt64 merges_mutations_memory_usage_soft_limit;
     extern const ServerSettingsDouble merges_mutations_memory_usage_to_ram_ratio;
     extern const ServerSettingsString merge_workload;
@@ -2121,6 +2123,12 @@ try
 
     memory_worker.start();
 
+    MemoryPressureKiller memory_pressure_killer(
+        memory_worker,
+        global_context->getProcessList(),
+        global_context->getMergeList(),
+        server_settings[ServerSetting::memory_worker_cancel_queries_threshold_ratio]);
+
 #if defined(OS_LINUX)
     int oom_score = server_settings[ServerSetting::oom_score];
     if (oom_score)
@@ -2840,6 +2848,8 @@ try
                     incoming_server_settings[ServerSetting::reader_executor_memory_pressure_elevated_level_pct],
                     incoming_server_settings[ServerSetting::reader_executor_memory_pressure_high_level_pct],
                     incoming_server_settings[ServerSetting::reader_executor_memory_pressure_critical_level_pct]);
+                validateMemoryWorkerCancelQueriesThresholdRatio(
+                    incoming_server_settings[ServerSetting::memory_worker_cancel_queries_threshold_ratio]);
             }
 
             /// The Prometheus check below, the reloaders and `latest_config` keep the configuration they are given, so it
@@ -2881,6 +2891,8 @@ try
                 new_server_settings[ServerSetting::reader_executor_memory_pressure_elevated_level_pct],
                 new_server_settings[ServerSetting::reader_executor_memory_pressure_high_level_pct],
                 new_server_settings[ServerSetting::reader_executor_memory_pressure_critical_level_pct]);
+            validateMemoryWorkerCancelQueriesThresholdRatio(
+                new_server_settings[ServerSetting::memory_worker_cancel_queries_threshold_ratio]);
 
             DB::abort_on_logical_error.store(new_server_settings[ServerSetting::abort_on_logical_error], std::memory_order_relaxed);
 
@@ -2948,6 +2960,9 @@ try
                 new_server_settings[ServerSetting::memory_worker_dynamic_hard_limit]
                     ? max_server_memory_usage_to_ram_ratio
                     : 0.0);
+
+            memory_pressure_killer.setThresholdRatio(
+                new_server_settings[ServerSetting::memory_worker_cancel_queries_threshold_ratio]);
 
             CurrentMemoryTracker::setMinAllocationSizeBytesToThrow(
                 new_server_settings[ServerSetting::min_allocation_size_to_throw_on_memory_limit]);
@@ -4215,6 +4230,7 @@ try
             }
 
             stop_oom_canary();
+            memory_pressure_killer.stop();
 
             /// Killing remaining queries.
             /// In wait mode the DDL worker's parts of ON CLUSTER backups and restores are spared, and waited for below.

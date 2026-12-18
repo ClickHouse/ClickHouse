@@ -99,6 +99,9 @@ void BlockIO::onFinish(std::chrono::system_clock::time_point finish_time)
         && CurrentThread::getQueryId().starts_with(completed_pipeline_pause_before_teardown_query_id_prefix))
         FailPointInjection::pauseFailPoint(FailPoints::completed_pipeline_pause_before_teardown);
 
+    /// Guard pipeline finalization and `finish_callbacks` on this thread against a racing `cancel_error_code`.
+    LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Process);
+
     if (finalize_query_pipeline)
     {
         QueryPipelineFinalizedInfo query_pipeline_finalized_info = finalize_query_pipeline(std::move(pipeline));
@@ -109,6 +112,15 @@ void BlockIO::onFinish(std::chrono::system_clock::time_point finish_time)
     else
         resetPipeline(/*cancel=*/false);
 
+    for (const auto & entry : process_list_entries)
+    {
+        if (entry)
+        {
+            if (auto * memory_tracker = entry->getQueryStatus()->getMemoryTracker())
+                memory_tracker->setCancelErrorCode(0);
+        }
+    }
+
     /// Safe now: the pipeline (and its threads) have been finalized and joined.
     releaseMemoryReservation();
 }
@@ -117,20 +129,45 @@ void BlockIO::onException(bool log_as_error)
 {
     setAllDataSent();
 
+    /// Protect exception callbacks, pipeline cancellation on this coordinator thread, and teardown
+    /// from throwing on a pending `cancel_error_code`. `LockMemoryExceptionInThread` is thread-local,
+    /// so pipeline worker threads still observe `cancel_error_code` and unwind immediately.
+    LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Process);
+
     for (const auto & callback : exception_callbacks)
         callback(log_as_error, pipeline);
 
     /// Stop the pipeline before releasing workload resources: pipeline threads hold raw
     /// pointers to `MemoryReservation` and call `syncWithMemoryTracker` between processors.
     resetPipeline(/*cancel=*/true);
+    for (const auto & entry : process_list_entries)
+    {
+        if (entry)
+        {
+            if (auto * memory_tracker = entry->getQueryStatus()->getMemoryTracker())
+                memory_tracker->setCancelErrorCode(0);
+        }
+    }
     releaseWorkloadResources();
 }
 
 void BlockIO::onCancelOrConnectionLoss()
 {
+    /// Protect pipeline cancellation on this coordinator thread and `cancel_callbacks` from throwing
+    /// on a pending `cancel_error_code` while worker threads still observe it until joined.
+    LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Process);
+
     /// Stop the pipeline before releasing workload resources: pipeline threads hold raw
     /// pointers to `MemoryReservation` and call `syncWithMemoryTracker` between processors.
     resetPipeline(/*cancel=*/true);
+    for (const auto & entry : process_list_entries)
+    {
+        if (entry)
+        {
+            if (auto * memory_tracker = entry->getQueryStatus()->getMemoryTracker())
+                memory_tracker->setCancelErrorCode(0);
+        }
+    }
     releaseWorkloadResources();
 
     /// After the pipeline has been stopped, so that its threads have flushed their counters.

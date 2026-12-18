@@ -20,6 +20,7 @@
 #include <IO/S3Defines.h>
 #include <Common/Scheduler/Workload/IWorkloadEntityStorage.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/MemoryPressureKiller.h>
 #include <Interpreters/ProcessList.h>
 #include <Server/ConnectionRegistry.h>
 #include <Storages/MarkCache.h>
@@ -1671,6 +1672,13 @@ When disabled, `max_server_memory_usage_to_ram_ratio` only caps the hard memory 
 
 Has no effect when `max_server_memory_usage_to_ram_ratio` is `0`.
 )", 0) \
+    DECLARE(Double, memory_worker_cancel_queries_threshold_ratio, 0.0, R"(
+When greater than `0`, proactively cancels the highest-memory / lowest-priority running queries when the background `MemoryWorker` observes resident memory reaching this fraction of the server's effective memory limit (`min(max_server_memory_usage, cgroup/host physical memory)`, or physical memory when `max_server_memory_usage` is `0`).
+
+Unlike the global `MemoryTracker` hard limit (which throws `MEMORY_LIMIT_EXCEEDED` on whichever query happens to allocate next, often failing small concurrent queries), proactive cancellation targets heavy queries first while sparing small point queries (below `16 MiB`) and respecting ClickHouse query `priority` and `SELECT`-before-write ordering. When no cancellable queries remain under emergency pressure, it falls back to cancelling the single largest active merge.
+
+Must be in `[0.0, 1.0]`. A value of `0` (default) disables proactive query cancellation. Can be changed without restarting the server via `SYSTEM RELOAD CONFIG`.
+)", EXPERIMENTAL) \
     DECLARE(Bool, disable_insertion_and_mutation, false, R"(
 Disables `INSERT`, `ALTER`, and `DELETE` queries so read-only replicas do not create data parts, mutations, or merge work that affects read performance.
 
@@ -4083,6 +4091,9 @@ ChangeableSettingsMap collectChangeableServerSettings(ContextPtr context)
     ChangeableSettingsMap changeable_settings
         = {
             {"max_server_memory_usage", {std::to_string(total_memory_tracker.getHardLimit()), ChangeableWithoutRestart::Yes}},
+            {"memory_worker_cancel_queries_threshold_ratio",
+             {SettingFieldDouble(MemoryPressureKiller::getActiveThresholdRatio()).toString(),
+              ChangeableWithoutRestart::Yes}},
             {"min_allocation_size_to_throw_on_memory_limit", {std::to_string(CurrentMemoryTracker::getMinAllocationSizeBytesToThrow()), ChangeableWithoutRestart::Yes}},
             {"min_allocation_size_to_log_stack_trace", {std::to_string(MemoryTracker::getMinAllocationSizeToLogStackTrace()), ChangeableWithoutRestart::Yes}},
             {"max_per_cpu_untracked_memory", {std::to_string(per_cpu_memory.budgetCapacity()), ChangeableWithoutRestart::Yes}},

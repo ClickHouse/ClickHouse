@@ -104,6 +104,7 @@ namespace DB
     M(LOAD_MARKS, "LoadMarksThread") \
     M(LOCAL_SERVER_PTY, "LocalServerPty") \
     M(MEMORY_WORKER, "MemoryWorker") \
+    M(MEMORY_PRESSURE_KILLER, "MemPressKiller") \
     M(MERGE_MUTATE, "MergeMutate") \
     M(MERGETREE_COMMON, "Common") \
     M(MERGETREE_FETCH, "Fetch") \

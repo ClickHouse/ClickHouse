@@ -137,6 +137,11 @@ private:
         /// reverted, so the peak of an allocation that exceeded the limit without a check does not count them.
         std::atomic<Int64> refusing_amount = 0;
 
+        /// Non-zero error code set when the owning query is cancelled or timed out.
+        /// Checked on safe throwing allocations at `VariableContext::Process` so long-running operators
+        /// unwind cleanly instead of stalling cancellation or pushing the server into OOM.
+        std::atomic<int> cancel_error_code = 0;
+
         bool log_peak_memory_usage_in_destructor = true;
     };
 #pragma clang diagnostic pop
@@ -333,6 +338,16 @@ public:
     {
         profiler_step.store(value, std::memory_order_relaxed);
         setOrRaiseProfilerLimit(value);
+    }
+
+    void setCancelErrorCode(int error_code) noexcept
+    {
+        cancel_error_code.store(error_code, std::memory_order_relaxed);
+    }
+
+    int getCancelErrorCode() const noexcept
+    {
+        return cancel_error_code.load(std::memory_order_relaxed);
     }
 
     /// next should be changed only once: from nullptr to some value.

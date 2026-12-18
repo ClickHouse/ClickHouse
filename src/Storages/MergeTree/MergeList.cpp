@@ -170,4 +170,38 @@ void MergeList::onEntryDestroy(const Entry & entry)
     CurrentMetrics::sub(CurrentMetrics::MergeParts, entry->num_parts);
 }
 
+std::optional<MergeList::CancelledMergeInfo> MergeList::cancelLargest(Int64 min_memory_bytes)
+{
+    std::lock_guard lock{mutex};
+
+    MergeListElement * largest = nullptr;
+    Int64 largest_memory = 0;
+
+    for (auto & merge_element : entries)
+    {
+        if (merge_element.is_cancelled)
+            continue;
+
+        const Int64 mem = merge_element.getMemoryTracker().get();
+        if (mem < min_memory_bytes)
+            continue;
+
+        if (!largest || mem > largest_memory)
+        {
+            largest = &merge_element;
+            largest_memory = mem;
+        }
+    }
+
+    if (!largest)
+        return std::nullopt;
+
+    largest->is_cancelled = true;
+    return CancelledMergeInfo{
+        .table_name = largest->table_id.getNameForLogs(),
+        .result_part_name = largest->result_part_name,
+        .memory_usage = largest_memory,
+    };
+}
+
 }
