@@ -1,4 +1,6 @@
 #include <Functions/FunctionsConversion.h>
+#include <Functions/FunctionDynamicAdaptor.h>
+#include <Functions/FunctionVariantAdaptor.h>
 #include <Columns/ColumnsCommon.h>
 #include <Common/NaNUtils.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
@@ -5469,6 +5471,46 @@ FunctionConvertSettingsPtr createFunctionConvertSettings(
     const InternalCastSettings & internal_settings)
 {
     return std::make_shared<const FunctionConvertSettings>(context, date_time_overflow_behavior, internal_settings);
+}
+
+std::optional<bool> getCastFixedStringToStringStripTrailingZeros(const IFunctionBase & function)
+{
+    if (const auto * cast = typeid_cast<const detail::FunctionCast *>(&function))
+        return cast->getSettings().cast_fixed_string_to_string_strip_trailing_zeros;
+    return {};
+}
+
+std::optional<bool> getFixedStringToStringStripTrailingZeros(const IFunctionBase & function)
+{
+    if (auto cast_mode = getCastFixedStringToStringStripTrailingZeros(function))
+        return cast_mode;
+    if (const auto * adaptor = typeid_cast<const FunctionToFunctionBaseAdaptor *>(&function))
+    {
+        if (const auto * function_with_mode = dynamic_cast<const IFunctionWithFixedStringToStringMode *>(adaptor->getFunction().get()))
+            return function_with_mode->getFixedStringToStringStripTrailingZeros();
+        return {};
+    }
+
+    /// A function with a `Dynamic` or `Variant` argument is wrapped into an adaptor that rebuilds it for each
+    /// alternative from its overload resolver, so the mode is the one captured by the resolver.
+    if (const auto * dynamic_adaptor = typeid_cast<const FunctionBaseDynamicAdaptor *>(&function))
+        return getFixedStringToStringStripTrailingZeros(dynamic_adaptor->getFunctionOverloadResolver());
+    if (const auto * variant_adaptor = typeid_cast<const FunctionBaseVariantAdaptor *>(&function))
+        return getFixedStringToStringStripTrailingZeros(variant_adaptor->getFunctionOverloadResolver());
+    return {};
+}
+
+std::optional<bool> getFixedStringToStringStripTrailingZeros(const IFunctionOverloadResolver & resolver)
+{
+    if (const auto * resolver_with_mode = dynamic_cast<const IFunctionWithFixedStringToStringMode *>(&resolver))
+        return resolver_with_mode->getFixedStringToStringStripTrailingZeros();
+    /// `dynamic_cast`: an adaptor can be subclassed, e.g. the resolver of `toString` (`ToStringOverloadResolver`).
+    if (const auto * resolver_adaptor = dynamic_cast<const FunctionToOverloadResolverAdaptor *>(&resolver))
+    {
+        if (const auto * function_with_mode = dynamic_cast<const IFunctionWithFixedStringToStringMode *>(resolver_adaptor->getFunction()))
+            return function_with_mode->getFixedStringToStringStripTrailingZeros();
+    }
+    return {};
 }
 
 FunctionBasePtr createFunctionBaseCast(

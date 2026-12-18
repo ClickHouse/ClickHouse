@@ -172,8 +172,9 @@ public:
             if (!isArray(literal_to->getResultType()) || !isString(literal_default->getResultType()))
                 return;
 
-            /// The Enum names are the `Field` values, which keep the zero padding of `FixedString`, and a `Nullable`
-            /// element makes the result `Nullable(String)`, which the `toString` of the Enum does not keep.
+            /// The values of a `FixedString` array are `String` fields as well, but `transform` converts them
+            /// to the result type `String` by its own rules, so only a `String` array keeps the values as is.
+            /// A `Nullable` element makes the result `Nullable(String)`, which the `toString` of the Enum does not keep.
             if (!isString(assert_cast<const DataTypeArray &>(*literal_to->getResultType()).getNestedType()))
                 return;
 

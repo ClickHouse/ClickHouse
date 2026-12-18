@@ -1,9 +1,13 @@
 #include <AggregateFunctions/parseAggregateFunctionParameters.h>
+#include <AggregateFunctions/IAggregateFunction.h>
+#include <Common/FieldVisitorHash.h>
+#include <Common/SipHash.h>
 
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/parseQuery.h>
 
+#include <Interpreters/Context.h>
 #include <Interpreters/evaluateConstantExpression.h>
 
 
@@ -89,6 +93,63 @@ void getAggregateFunctionNameAndParametersArray(
             aggregate_function_name);
 
     aggregate_function_parameters = getAggregateFunctionParametersArray(args_ast, error_context, context);
+}
+
+
+void CachedAggregateFunctionNameAndParameters::get(
+    const std::string & aggregate_function_name_with_params,
+    std::string & aggregate_function_name,
+    Array & aggregate_function_parameters,
+    const std::string & error_context,
+    const std::function<ContextPtr()> & get_context) const
+{
+    {
+        std::lock_guard lock(mutex);
+        if (parsed && parsed->name_with_params == aggregate_function_name_with_params)
+        {
+            aggregate_function_name = parsed->name;
+            aggregate_function_parameters = parsed->parameters;
+            return;
+        }
+    }
+
+    getAggregateFunctionNameAndParametersArray(
+        aggregate_function_name_with_params, aggregate_function_name, aggregate_function_parameters, error_context, get_context());
+
+    std::lock_guard lock(mutex);
+    parsed = Parsed{aggregate_function_name_with_params, aggregate_function_name, aggregate_function_parameters};
+}
+
+
+void CachedAggregateFunctionNameAndParameters::checkAllowedBySettings(
+    const std::string & aggregate_function_name_with_params,
+    const IAggregateFunction & aggregate_function,
+    const std::function<ContextPtr()> & get_context) const
+{
+    {
+        std::lock_guard lock(mutex);
+        if (parsed && parsed->name_with_params == aggregate_function_name_with_params && parsed->checked_against_settings)
+            return;
+    }
+
+    ContextPtr context = get_context();
+    if (context->shouldCheckAggregateFunctionsAgainstSettings())
+        aggregate_function.checkAllowedBySettings(context->getSettingsRef());
+
+    std::lock_guard lock(mutex);
+    if (parsed && parsed->name_with_params == aggregate_function_name_with_params)
+        parsed->checked_against_settings = true;
+}
+
+
+void updateHashOfAggregateFunctionWithParameters(SipHash & hash, const IAggregateFunction & aggregate_function)
+{
+    hash.update(aggregate_function.getName());
+    const Array & parameters = aggregate_function.getParameters();
+    hash.update(parameters.size());
+    for (const auto & parameter : parameters)
+        applyVisitor(FieldVisitorHash(hash), parameter);
+    aggregate_function.updateHash(hash);
 }
 
 }

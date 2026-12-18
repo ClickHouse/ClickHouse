@@ -18,6 +18,12 @@
 #include <fmt/ranges.h>
 
 #include <Interpreters/ActionsDAG.h>
+#include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeMap.h>
+#include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/TypeTree.h>
 
 namespace DB
 {
@@ -472,6 +478,61 @@ bool JoinActionRef::isFromSameActions(const JoinActionRef & other) const
     return data_ptr.get() == other_data_ptr.get();
 }
 
+/// Whether `type` has a `FixedString` inside an `Array` or a `Map` (at any depth, including inside a `Tuple`).
+static bool hasFixedStringInsideArrayOrMap(const IDataType & type)
+{
+    return anyInTypeTree(type, [](const IDataType & t)
+    {
+        auto is_fixed_string = [](const IDataType & e) { return isFixedString(e); };
+        if (const auto * array = typeid_cast<const DataTypeArray *>(&t))
+            return anyInTypeTree(*array->getNestedType(), is_fixed_string);
+        if (const auto * map = typeid_cast<const DataTypeMap *>(&t))
+            return anyInTypeTree(*map->getKeyType(), is_fixed_string) || anyInTypeTree(*map->getValueType(), is_fixed_string);
+        return false;
+    });
+}
+
+/// Whether a `FixedString` inside an `Array` or a `Map` is paired with a value of another type when `lhs_type` and
+/// `rhs_type` are compared, position by position. Other differences, e.g. `UInt8` against `UInt16` next to equal
+/// `FixedString` elements of a `Tuple`, do not matter.
+static bool fixedStringInsideArrayComparedWithOtherType(const DataTypePtr & lhs_type, const DataTypePtr & rhs_type, bool inside_array_or_map = false)
+{
+    const auto lhs = removeNullable(recursiveRemoveLowCardinality(lhs_type));
+    const auto rhs = removeNullable(recursiveRemoveLowCardinality(rhs_type));
+    if (lhs->equals(*rhs))
+        return false;
+
+    if (isFixedString(*lhs) || isFixedString(*rhs))
+        return inside_array_or_map;
+
+    const auto * lhs_array = typeid_cast<const DataTypeArray *>(lhs.get());
+    const auto * rhs_array = typeid_cast<const DataTypeArray *>(rhs.get());
+    if (lhs_array && rhs_array)
+        return fixedStringInsideArrayComparedWithOtherType(lhs_array->getNestedType(), rhs_array->getNestedType(), true);
+
+    const auto * lhs_map = typeid_cast<const DataTypeMap *>(lhs.get());
+    const auto * rhs_map = typeid_cast<const DataTypeMap *>(rhs.get());
+    if (lhs_map && rhs_map)
+        return fixedStringInsideArrayComparedWithOtherType(lhs_map->getKeyType(), rhs_map->getKeyType(), true)
+            || fixedStringInsideArrayComparedWithOtherType(lhs_map->getValueType(), rhs_map->getValueType(), true);
+
+    const auto * lhs_tuple = typeid_cast<const DataTypeTuple *>(lhs.get());
+    const auto * rhs_tuple = typeid_cast<const DataTypeTuple *>(rhs.get());
+    if (lhs_tuple && rhs_tuple && lhs_tuple->getElements().size() == rhs_tuple->getElements().size())
+    {
+        for (size_t i = 0; i < lhs_tuple->getElements().size(); ++i)
+            if (fixedStringInsideArrayComparedWithOtherType(lhs_tuple->getElement(i), rhs_tuple->getElement(i), inside_array_or_map))
+                return true;
+        return false;
+    }
+
+    /// The structures differ, e.g. an `Array` against a `String` parsed as one: any `FixedString` that may be inside counts.
+    auto is_fixed_string = [](const IDataType & t) { return isFixedString(t); };
+    if (inside_array_or_map)
+        return anyInTypeTree(*lhs, is_fixed_string) || anyInTypeTree(*rhs, is_fixed_string);
+    return hasFixedStringInsideArrayOrMap(*lhs) || hasFixedStringInsideArrayOrMap(*rhs);
+}
+
 std::tuple<JoinConditionOperator, JoinActionRef, JoinActionRef> JoinActionRef::asBinaryPredicate() const
 {
     auto data_ptr = getData();
@@ -482,6 +543,14 @@ std::tuple<JoinConditionOperator, JoinActionRef, JoinActionRef> JoinActionRef::a
     const auto & function_name = node->function ? node->function->getName() : "";
     auto op = functionNameToOperator(function_name);
     if (op == JoinConditionOperator::Unknown)
+        return {JoinConditionOperator::Unknown, nullptr, nullptr};
+
+    /// Arrays (and maps) with `FixedString` elements are compared with arrays of another element type element by element,
+    /// zero-padded like the scalars (`[toFixedString('a', 2)] = ['a\0']`), while the join keys, the runtime filters
+    /// and the shuffle convert a `FixedString` key to `String` without its trailing zero bytes (see
+    /// `predicateOperandsToCommonType`). Such a comparison is not an equality of the converted keys, so it is not
+    /// offered as a key condition and stays a filter over the joined rows.
+    if (fixedStringInsideArrayComparedWithOtherType(node->children[0]->result_type, node->children[1]->result_type))
         return {JoinConditionOperator::Unknown, nullptr, nullptr};
 
     JoinActionRef lhs = JoinActionRef(node->children[0], data_ptr);

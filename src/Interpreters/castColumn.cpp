@@ -51,16 +51,22 @@ static ColumnPtr castColumn(
         return createInternalCast(from, to, cast_type, {}, nullptr, internal_settings);
     };
 
-    FunctionBasePtr func_cast = cache ? cache->getOrSet(cast_type, from_name, to_name, std::move(get_cast_func)) : get_cast_func();
+    FunctionBasePtr func_cast = cache
+        ? cache->getOrSet(
+              cast_type, from_name, to_name, internal_settings.fixed_string_to_string_strip_trailing_zeros.value_or(false), std::move(get_cast_func))
+        : get_cast_func();
 
     if (cast_type == CastType::accurateOrNull)
         return func_cast->execute(arguments, makeNullable(type), arg.column->size(), /* dry_run = */ false);
     return func_cast->execute(arguments, type, arg.column->size(), /* dry_run = */ false);
 }
 
-ColumnPtr castColumn(const ColumnWithTypeAndName & arg, const DataTypePtr & type, InternalCastFunctionCache * cache)
+ColumnPtr castColumn(
+    const ColumnWithTypeAndName & arg, const DataTypePtr & type, InternalCastFunctionCache * cache, bool fixed_string_to_string_strip_trailing_zeros)
 {
-    return castColumn(CastType::nonAccurate, arg, type, cache);
+    InternalCastSettings internal_settings;
+    internal_settings.fixed_string_to_string_strip_trailing_zeros = fixed_string_to_string_strip_trailing_zeros;
+    return castColumn(CastType::nonAccurate, arg, type, cache, internal_settings);
 }
 
 ColumnPtr castColumn(const ColumnWithTypeAndName & arg, const DataTypePtr & type, const InternalCastSettings & internal_settings)
@@ -155,7 +161,7 @@ CastColumnToType::CastColumnToType(DataTypePtr type_, const InternalCastSettings
 ColumnPtr CastColumnToType::operator()(const ColumnWithTypeAndName & arg)
 {
     if (arg.type->equals(*type))
-        return castColumn(arg, type);
+        return castColumn(arg, type, internal_settings);
 
     const size_t rows = arg.column->size();
     if (!type_name.column || type_name.column->size() != rows)

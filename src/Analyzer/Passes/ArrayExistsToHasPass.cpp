@@ -67,6 +67,9 @@ bool pairIsNotEqualityEquivalent(const DataTypePtr & element_type, const DataTyp
         return pairIsNotEqualityEquivalent(element_map->getKeyType(), needle_map->getKeyType(), false)
             || pairIsNotEqualityEquivalent(element_map->getValueType(), needle_map->getValueType(), false);
 
+    /// `equals` compares an `Enum` with a `FixedString` as its name with the trailing zero bytes of the
+    /// `FixedString` removed, while `has` converts to the supertype `String`, which keeps them.
+    /// Such a pair has different types, so it keeps `arrayExists` below.
     if (isDynamic(element) || isDynamic(needle) || isVariant(element) || isVariant(needle))
         return true;
 
