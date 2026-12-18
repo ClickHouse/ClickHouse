@@ -73285,47 +73285,47 @@
     },
     {
       "fileId": "810e929dfdb2aec4e14ed6044f290fce1f375d771610d942b2be171e2c37a420",
-      "versionId": "3ecd648c74ef898a17a9b41d82726c80058477d4b5342801bbc6f221f1443759",
+      "versionId": "89523f6b2900887cf15165240aba7516e509bb4ccf2d2250804f3e756286d1eb",
       "translations": {
         "ru": {
-          "updatedAt": "2026-10-20T13:59:25.499Z",
+          "updatedAt": "2026-12-18T22:44:31.434Z",
           "fileName": "ru/concepts/features/security/external-authenticators/jwt.mdx",
-          "postProcessHash": "d0cd9d52c6eb99fe6004151ad833e623093d20b5d14705d239459b8e50438d98"
-        },
-        "zh": {
-          "updatedAt": "2026-10-20T13:59:25.500Z",
-          "fileName": "zh/concepts/features/security/external-authenticators/jwt.mdx",
-          "postProcessHash": "49df69f47bfb84e3abe4869c888bf34f637368499e33d4d9f297bdb8980063b9"
-        },
-        "ko": {
-          "updatedAt": "2026-10-20T13:59:25.502Z",
-          "fileName": "ko/concepts/features/security/external-authenticators/jwt.mdx",
-          "postProcessHash": "fa3a0186abb7dadaba078836d3f3d42d95713bdd8221a686ebe81f2b05bb2c31"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-10-20T13:59:25.503Z",
-          "fileName": "pt-BR/concepts/features/security/external-authenticators/jwt.mdx",
-          "postProcessHash": "b01171e1bb4ad1fd1290706ae2bc8500aba97df6dba4d6ada2e13433f2a37774"
-        },
-        "ar": {
-          "updatedAt": "2026-10-20T13:59:25.504Z",
-          "fileName": "ar/concepts/features/security/external-authenticators/jwt.mdx",
-          "postProcessHash": "7f92381c26a13c8e0b04e70af09b0125b422c910f160dee250ed97b45a2fc479"
+          "postProcessHash": "57efce626320c4ffc26f1ca34ca204dcd2333a207c1ae96c6eced022325aefb5"
         },
         "fr": {
-          "updatedAt": "2026-10-20T13:59:25.504Z",
+          "updatedAt": "2026-12-18T22:44:31.435Z",
           "fileName": "fr/concepts/features/security/external-authenticators/jwt.mdx",
-          "postProcessHash": "eb818935125af0813610109294a64ab73043a3e0a8a223a73ce09f4ce23f03d3"
+          "postProcessHash": "d026efcdf5fa302b388f19a42a047f82c05e3210b26f4d888960ad29fe2e5759"
         },
-        "ja": {
-          "updatedAt": "2026-10-20T13:59:25.505Z",
-          "fileName": "ja/concepts/features/security/external-authenticators/jwt.mdx",
-          "postProcessHash": "07a52b37514ee5e47c2cbe8b49c7b10dfbcf112bfd8de404cde3c19777a31079"
+        "ko": {
+          "updatedAt": "2026-12-18T22:44:31.435Z",
+          "fileName": "ko/concepts/features/security/external-authenticators/jwt.mdx",
+          "postProcessHash": "85dd8c00810a64a7c8aeb38ef8018a0d995d7696661127e020259cfd8cc9f277"
+        },
+        "ar": {
+          "updatedAt": "2026-12-18T22:44:31.436Z",
+          "fileName": "ar/concepts/features/security/external-authenticators/jwt.mdx",
+          "postProcessHash": "62a523dce7901b446d779a3b34b559e6cdeca947dd7ddcb47ff28fd98a277caf"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-18T22:44:31.436Z",
+          "fileName": "pt-BR/concepts/features/security/external-authenticators/jwt.mdx",
+          "postProcessHash": "a5d18189f588cd41cee5f90e9e4f0c2d073a4cb374058a4ac61b22e8cc79a343"
         },
         "es": {
-          "updatedAt": "2026-10-20T13:59:25.506Z",
+          "updatedAt": "2026-12-18T22:44:31.437Z",
           "fileName": "es/concepts/features/security/external-authenticators/jwt.mdx",
-          "postProcessHash": "bdedd431aee235465effccd9e6387de6bb34156be9f9b21223c2a56cf7ac746c"
+          "postProcessHash": "36919801f87aae3d77c9e420574ce2dd9e7932261b87c035ef15b9fb1cd9f4d6"
+        },
+        "ja": {
+          "updatedAt": "2026-12-18T22:44:31.437Z",
+          "fileName": "ja/concepts/features/security/external-authenticators/jwt.mdx",
+          "postProcessHash": "91722c845a7a70775d8c9bfa3fcdff7e42f623e9dc6f384da81ce9bea3ac6816"
+        },
+        "zh": {
+          "updatedAt": "2026-12-18T22:44:31.438Z",
+          "fileName": "zh/concepts/features/security/external-authenticators/jwt.mdx",
+          "postProcessHash": "efac975d1c69b858bbe5f5cefb02af3b8329fa0753b70ae6d86644682de1b799"
         }
       },
       "fileName": "concepts/features/security/external-authenticators/jwt.mdx"
