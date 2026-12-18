@@ -3295,7 +3295,6 @@ namespace
             bool field_read = false;
         };
 
-        /// Removes the rows of a field from `row_num` on.
         void popFieldRows(const FieldInfo & info, size_t row_num)
         {
             for (size_t column_index : info.column_indices)
