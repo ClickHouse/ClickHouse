@@ -1081,6 +1081,32 @@ ASTPtr makeMongoTupleNamesDiffer(const ASTPtr & ours, const ASTPtr & theirs)
         makeASTFunction("notEquals", makeMongoTupleElementNames(ours), makeMongoTupleElementNames(theirs)));
 }
 
+ASTPtr makeMongoDatesShift(const ASTPtr & ours, const ASTPtr & theirs)
+{
+    /// A `Date` or a `Date32`, not the beginning of the name of a `DateTime`.
+    auto mentions_date = [](const ASTPtr & type_name)
+    {
+        return makeASTFunction("match", type_name->clone(), make_intrusive<ASTLiteral>(Field(String("Date(32)?([^T0-9]|$)"))));
+    };
+    /// A `DateTime` or a `DateTime64` in any time zone other than an explicit `UTC`.
+    auto mentions_local_timestamp = [](const ASTPtr & type_name)
+    {
+        auto without_utc = makeASTFunction(
+            "replaceRegexpAll",
+            type_name->clone(),
+            make_intrusive<ASTLiteral>(Field(String(R"(DateTime(\('UTC'\)|64\([0-9]+, 'UTC'\)))"))),
+            make_intrusive<ASTLiteral>(Field(String(""))));
+        return makeASTFunction(
+            "greater",
+            makeASTFunction("position", std::move(without_utc), make_intrusive<ASTLiteral>(Field(String("DateTime")))),
+            make_intrusive<ASTLiteral>(Field(UInt64(0))));
+    };
+    return makeASTFunction(
+        "or",
+        makeASTFunction("and", mentions_date(ours), mentions_local_timestamp(theirs)),
+        makeASTFunction("and", mentions_local_timestamp(ours), mentions_date(theirs)));
+}
+
 ASTPtr makeRepresentableConstant(ASTPtr value, ASTPtr type, const String & message)
 {
     if (!isCheckableConstant(value))

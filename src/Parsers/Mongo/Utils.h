@@ -227,6 +227,16 @@ ASTPtr makeMongoTupleElementNames(const ASTPtr & type_name);
   */
 ASTPtr makeMongoTupleNamesDiffer(const ASTPtr & ours, const ASTPtr & theirs);
 
+/** Whether converting the values of a field of the type named by `ours` and of one of the type named
+  * by `theirs` to their common type, or to `theirs`, may change the instant of a date: one of the types
+  * mentions a `Date` or a `Date32`, and the other a `DateTime` or a `DateTime64` in a time zone other
+  * than `UTC`. A date is the midnight of its day in `UTC` as a BSON date, while its conversion to a
+  * timestamp is the midnight in the time zone of the timestamp, hours away from it. This rejects some
+  * conversions that would keep the instants, such as the ones in a server whose time zone is `UTC`,
+  * rather than let one of them change.
+  */
+ASTPtr makeMongoDatesShift(const ASTPtr & ours, const ASTPtr & theirs);
+
 /** The most operands an arithmetic operator such as `$add` takes. ClickHouse has only the binary
   * operations, so the operands of one operator become a tree of them. The tree is balanced, so its
   * depth is only the logarithm of the number of operands, but each operand is still repeated in

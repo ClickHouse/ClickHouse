@@ -1107,10 +1107,22 @@ ASTPtr makePairsBooleanWithNumber(ASTPtr ours, ASTPtr theirs)
     return makeASTFunction("arrayExists", std::move(lambda), std::move(ours), std::move(theirs));
 }
 
-/** The names and the type categories (see `makeMongoTypeCategory`) of the columns a `*` of a collection
-  * expands to, in order, as a scalar subquery:
+/** Whether two arrays of type names, one for each field, pair a field that holds a date with one
+  * that holds a timestamp of another time zone than `UTC`, see `makeMongoDatesShift`.
+  */
+ASTPtr makePairsDateWithTimestamp(ASTPtr ours, ASTPtr theirs)
+{
+    auto our_type = make_intrusive<ASTIdentifier>("__mongo_ours");
+    auto their_type = make_intrusive<ASTIdentifier>("__mongo_theirs");
+    auto lambda = makeASTFunction(
+        "lambda", makeASTFunction("tuple", our_type->clone(), their_type->clone()), makeMongoDatesShift(our_type, their_type));
+    return makeASTFunction("arrayExists", std::move(lambda), std::move(ours), std::move(theirs));
+}
+
+/** The names, the type categories (see `makeMongoTypeCategory`) and the type names of the columns a
+  * `*` of a collection expands to, in order, as a scalar subquery:
   *
-  *     (SELECT arrayMap(c -> ((c.2, <tuple element names of c.3>), <category of c.3>), arraySort(groupArray((position, name, type))))
+  *     (SELECT arrayMap(c -> ((c.2, <tuple element names of c.3>), <category of c.3>, c.3), arraySort(groupArray((position, name, type))))
   *      FROM system.columns
   *      WHERE database = '<database>' AND table = '<collection>' AND default_kind != 'EPHEMERAL'
   *          AND (default_kind != 'MATERIALIZED' OR getSetting('asterisk_include_materialized_columns'))
@@ -1129,7 +1141,8 @@ ASTPtr makeCollectionColumns(const std::string & database, const std::string & c
         makeASTFunction(
             "tuple",
             makeASTFunction("tuple", column_element(2), std::move(tuple_element_names)),
-            makeMongoTypeCategory(column_element(3))));
+            makeMongoTypeCategory(column_element(3)),
+            column_element(3)));
     auto names = makeASTFunction(
         "arrayMap",
         std::move(lambda),
@@ -1232,8 +1245,9 @@ void translateUnionWith(SelectChain & chain, const rapidjson::Value & stage, con
     {
         /** Two different collections may have the same fields, which only the server knows, so the
           * query checks that they do: the names of the columns of both, in order, must be equal - also
-          * the names of the elements of their named tuples - and no column may be a boolean in one of them and a number in the other (see
-          * `makeMongoTypeCategory`).
+          * the names of the elements of their named tuples - no column may be a boolean in one of them and a number in the other (see
+          * `makeMongoTypeCategory`), and no column may be a date in one of them and a timestamp of another time zone than
+          * `UTC` in the other (see `makeMongoDatesShift`).
           */
         if (ours.database != theirs.database || ours.collection != theirs.collection)
         {
@@ -1250,12 +1264,13 @@ void translateUnionWith(SelectChain & chain, const rapidjson::Value & stage, con
             /// `arrayExists` needs arrays of the same size, which collections with different names may not have.
             auto size = makeASTFunction(
                 "greatest", makeASTFunction("length", our_columns->clone()), makeASTFunction("length", their_columns->clone()));
-            auto resized = [&](const ASTPtr & columns)
-            { return makeASTFunction("arrayResize", elements(columns, 2), size->clone(), makeLiteral(Field(String()))); };
+            auto resized = [&](const ASTPtr & columns, UInt64 index)
+            { return makeASTFunction("arrayResize", elements(columns, index), size->clone(), makeLiteral(Field(String()))); };
             auto incompatible = makeASTFunction(
                 "or",
                 makeASTFunction("notEquals", elements(our_columns, 1), elements(their_columns, 1)),
-                makePairsBooleanWithNumber(resized(our_columns), resized(their_columns)));
+                makePairsBooleanWithNumber(resized(our_columns, 2), resized(their_columns, 2)),
+                makePairsDateWithTimestamp(resized(our_columns, 3), resized(their_columns, 3)));
             auto check = makeASTFunction(
                 "equals",
                 makeASTFunction(
@@ -1264,8 +1279,9 @@ void translateUnionWith(SelectChain & chain, const rapidjson::Value & stage, con
                     makeLiteral(Field(fmt::format(
                         "'$unionWith' of the collection '{}' requires it to have the same fields in the same order as the collection "
                         "'{}', also within the named tuples of its columns, because the documents of a union are matched by the "
-                        "position of a field rather than by its name, and no field may be a boolean in one of them and a number in "
-                        "the other",
+                        "position of a field rather than by its name, no field may be a boolean in one of them and a number in "
+                        "the other, and no field may be a date in one of them and a timestamp in a time zone other than UTC in the "
+                        "other, which would change the instants of the dates",
                         theirs.collection,
                         ours.collection)))),
                 makeLiteral(Field(UInt64(0))));
@@ -1354,15 +1370,18 @@ void translateUnionWith(SelectChain & chain, const rapidjson::Value & stage, con
         makeASTFunction(
             "or",
             makeMongoCategoriesConvertBoolean(makeMongoTypeCategory(our_type), makeMongoTypeCategory(their_type)),
-            makeMongoTupleNamesDiffer(our_type, their_type)));
+            makeMongoTupleNamesDiffer(our_type, their_type),
+            makeMongoDatesShift(our_type, their_type)));
     auto check = makeASTFunction(
         "equals",
         makeASTFunction(
             "throwIf",
             makeASTFunction("arrayExists", std::move(incompatible), std::move(our_types), makeSubquery(probe.build())),
             makeLiteral(Field(String("'$unionWith' requires that no field is a boolean in one of the pipelines and a number in the other, "
-                                     "and that the documents the fields hold have the same field names in both pipelines, "
-                                     "because the union would convert the booleans into numbers and the documents into arrays")))),
+                                     "that the documents the fields hold have the same field names in both pipelines, "
+                                     "and that no field is a date in one of the pipelines and a timestamp in a time zone other than UTC "
+                                     "in the other, because the union would convert the booleans into numbers, the documents into arrays "
+                                     "and the dates into other instants")))),
         makeLiteral(Field(UInt64(0))));
 
     if (!chain.onlyFiltered())

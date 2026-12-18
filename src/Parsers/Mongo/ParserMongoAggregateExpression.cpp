@@ -344,10 +344,18 @@ ASTPtr makeIsDynamic(const ASTPtr & value)
     return makeASTFunction("startsWith", makeASTFunction("toTypeName", value->clone()), makeLiteral(Field(String("Dynamic"))));
 }
 
-/** The name of the type of `value` in each row: the type it holds for a `Dynamic` - `None` for a
-  * `NULL` - and its own type otherwise, where it is the same constant `toTypeName` is. A document
-  * whose first value of a field is `null` stores the field as `Dynamic`, and its later values are of
-  * any type, so the category of such a value is only known when the query reads it. `dynamicType`
+/** Whether `value` is a `Dynamic` or a `Variant`, whose values carry types of their own, unlike the
+  * other types, whose values are all of the type of the column. A constant.
+  */
+ASTPtr makeHasRuntimeType(const ASTPtr & value)
+{
+    return makeASTFunction("match", makeASTFunction("toTypeName", value->clone()), makeLiteral(Field(String("^(Dynamic|Variant)"))));
+}
+
+/** The name of the type of `value` in each row: the type it holds for a `Dynamic` or a `Variant` -
+  * `None` for a `NULL` - and its own type otherwise, where it is the same constant `toTypeName` is.
+  * A document whose first value of a field is `null` stores the field as `Dynamic`, and its later
+  * values are of any type, so the category of such a value is only known when the query reads it. `dynamicType`
   * only accepts a `Dynamic`, so the value is cast to it, which is a no-op for a `Dynamic` and
   * analyzes for the other types too, which the condition then drops.
   */
@@ -355,7 +363,7 @@ ASTPtr makeRuntimeTypeName(const ASTPtr & value)
 {
     return makeASTFunction(
         "if",
-        makeIsDynamic(value),
+        makeHasRuntimeType(value),
         makeASTFunction("dynamicType", makeASTFunction("CAST", value->clone(), makeLiteral(Field(String("Dynamic"))))),
         makeASTFunction("toTypeName", value->clone()));
 }
@@ -1002,10 +1010,19 @@ ASTPtr makeToDate(ASTPtr argument)
         /// `short_circuit_function_evaluation = 'disable'` it still runs. `toFloat64OrZero` over
         /// `toString` reads any type without throwing; the string it produces for a number is the
         /// number itself, and the branch taken for a string never uses it.
-        auto milliseconds = makeASTFunction(
-            "fromUnixTimestamp64Milli",
-            makeASTFunction("toInt64", makeASTFunction("toFloat64OrZero", makeASTFunction("toString", value->clone()))),
-            makeLiteral(Field(String("UTC"))));
+        ///
+        /// Mongo truncates the number itself, while a conversion through `Float64` rounds first: a
+        /// decimal `1500.99999999999999999` would become `1501`. So a number written in positional
+        /// notation - every integer and decimal, and a float that is not too large or too small -
+        /// is truncated exactly by taking the digits before its point. Only a float printed in the
+        /// exponent notation goes through `Float64`, which it is already.
+        auto text = makeASTFunction("toString", value->clone());
+        auto truncated = makeASTFunction(
+            "if",
+            makeASTFunction("match", text, makeLiteral(Field(String(R"(^-?[0-9]+(\.[0-9]*)?$)")))),
+            makeASTFunction("toInt64OrZero", makeASTFunction("extract", text->clone(), makeLiteral(Field(String(R"(^-?[0-9]+)"))))),
+            makeASTFunction("toInt64", makeASTFunction("toFloat64OrZero", text->clone())));
+        auto milliseconds = makeASTFunction("fromUnixTimestamp64Milli", std::move(truncated), makeLiteral(Field(String("UTC"))));
         /// `Nullable` and `LowCardinality` wrappers of a numeric type are numeric as well - the type
         /// name of an ordinary column such as `Nullable(Int64)` must not fall through to the branch
         /// that reads a number as seconds. A `Dynamic` - a field whose first value was `null` -
@@ -3361,7 +3378,8 @@ ASTPtr makeAccumulatorArgument(ASTPtr argument, bool zero_for_others)
         auto converted = makeASTFunction("if", std::move(holds_a_number), std::move(number), std::move(other));
         if (zero_for_others)
             converted = makeASTFunction("ifNull", std::move(converted), makeASTFunction("toFloat64", makeLiteral(Field(UInt64(0)))));
-        return makeConstantChoice(makeIsDynamic(value), std::move(converted), value->clone());
+        /// A `Variant` holds values of several types too, see `makeRuntimeTypeName`.
+        return makeConstantChoice(makeHasRuntimeType(value), std::move(converted), value->clone());
     });
 }
 
@@ -3408,9 +3426,13 @@ ASTPtr parseMongoAccumulator(const rapidjson::Value & value, const MongoGroupOrd
     if (name == "$count")
         return makeASTFunction("count");
 
+    /// The inputs of the accumulators are translated by `parseMarkingBoolean`: a comparison such as
+    /// `{"$eq": ["$x", 1]}` answers a boolean in Mongo, which the numeric accumulators skip and the
+    /// collecting ones keep as a boolean, while its ClickHouse translation is the `UInt8` `0` or `1`.
+
     if (name == "$firstN" || name == "$lastN")
     {
-        auto input = parseMongoAggregateExpression(requireMember(member.value, "input", name));
+        auto input = parseMarkingBoolean(requireMember(member.value, "input", name));
         auto count = parseMongoAggregateExpression(requireMember(member.value, "n", name));
 
         if (!order.empty())
@@ -3438,7 +3460,7 @@ ASTPtr parseMongoAccumulator(const rapidjson::Value & value, const MongoGroupOrd
     {
         /// `{"$sum": 1}` counts the documents of the group. Counting is much cheaper than summing a
         /// constant, and it is by far the most common accumulator.
-        auto argument = parseMongoAggregateExpression(member.value);
+        auto argument = parseMarkingBoolean(member.value);
         if (const auto * literal = argument->as<ASTLiteral>(); literal && literal->value == Field(Int64(1)))
             return makeASTFunction("count");
         argument = makeAccumulatorArgument(std::move(argument), /* zero_for_others= */ true);
@@ -3459,7 +3481,7 @@ ASTPtr parseMongoAccumulator(const rapidjson::Value & value, const MongoGroupOrd
       */
     if (!order.empty() && (name == "$first" || name == "$last" || name == "$push"))
     {
-        auto input = parseMongoAggregateExpression(member.value);
+        auto input = parseMarkingBoolean(member.value);
         auto ordered = makeOrderedGroupValues(std::move(input), order, name);
         if (name == "$push")
             return ordered;
@@ -3477,7 +3499,7 @@ ASTPtr parseMongoAccumulator(const rapidjson::Value & value, const MongoGroupOrd
     /// nest, so the copy does not compound.
     if (name == "$stdDevSamp")
     {
-        auto input = makeAccumulatorArgument(parseMongoAggregateExpression(member.value), /* zero_for_others= */ false);
+        auto input = makeAccumulatorArgument(parseMarkingBoolean(member.value), /* zero_for_others= */ false);
         auto is_number = makeIsAccumulatedNumber(input);
         auto sampled = makeAccumulatedNumber(input);
         auto counted = makeASTFunction("countIf", sampled->clone(), is_number->clone());
@@ -3491,7 +3513,7 @@ ASTPtr parseMongoAccumulator(const rapidjson::Value & value, const MongoGroupOrd
     /// `$avg` and `$stdDevPop` of a group without a number are `null`, see `makeIsAccumulatedNumber`.
     if (name == "$stdDevPop")
     {
-        auto input = makeAccumulatorArgument(parseMongoAggregateExpression(member.value), /* zero_for_others= */ false);
+        auto input = makeAccumulatorArgument(parseMarkingBoolean(member.value), /* zero_for_others= */ false);
         auto is_number = makeIsAccumulatedNumber(input);
         return makeASTFunction("stddevPopOrNullIf", makeAccumulatedNumber(input), std::move(is_number));
     }
@@ -3504,7 +3526,7 @@ ASTPtr parseMongoAccumulator(const rapidjson::Value & value, const MongoGroupOrd
       */
     if (name == "$avg")
     {
-        auto input = makeAccumulatorArgument(parseMongoAggregateExpression(member.value), /* zero_for_others= */ false);
+        auto input = makeAccumulatorArgument(parseMarkingBoolean(member.value), /* zero_for_others= */ false);
         auto is_number = makeIsAccumulatedNumber(input);
         auto number = makeAccumulatedNumber(input);
         auto count = makeASTFunction("countIf", number->clone(), is_number->clone());
@@ -3516,12 +3538,12 @@ ASTPtr parseMongoAccumulator(const rapidjson::Value & value, const MongoGroupOrd
     }
 
     if (auto it = accumulators.find(name); it != accumulators.end())
-        return makeASTFunction(it->second, parseMongoAggregateExpression(member.value));
+        return makeASTFunction(it->second, parseMarkingBoolean(member.value));
 
     if (auto it = null_preserving_accumulators.find(name); it != null_preserving_accumulators.end())
     {
         const auto & [function, returns_array] = it->second;
-        auto input = parseMongoAggregateExpression(member.value);
+        auto input = parseMarkingBoolean(member.value);
         /// The values of a set are distinct by value as Mongo compares numbers, also when they are
         /// held by a `Dynamic`, see `makeCanonicalDynamicNumber`.
         if (name == "$addToSet")
