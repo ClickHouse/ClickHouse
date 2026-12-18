@@ -88,8 +88,8 @@ vm0	mem
 vm1	cpu
 -- Distinct_Star --
 vm0	cpu
-vm1	cpu
 vm0	mem
+vm1	cpu
 -- Union_NoLeftExpression --
 1
 2
