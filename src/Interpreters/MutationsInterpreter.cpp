@@ -2199,6 +2199,24 @@ void MutationsInterpreter::prepare(bool dry_run)
             dependencies.emplace(name, ColumnDependency::TTL_EXPRESSION);
     }
 
+    /// A part rebuilds a broken projection and a missing commit-order projection in every mutation, so it has to read their columns.
+    if (source.isMutatingDataPart() && !settings.apply_on_fly_for_read)
+    {
+        for (const auto & projection : projections_desc)
+        {
+            if (source.hasBrokenProjection(projection.name))
+                LOG_DEBUG(logger, "Will rebuild broken projection {}", projection.name);
+            else if (!source.hasProjection(projection.name) && (projection.with_block_number || projection.with_block_offset))
+                LOG_DEBUG(logger, "Will rebuild commit-order projection {}", projection.name);
+            else
+                continue;
+
+            for (const auto & column : projection.required_columns)
+                dependencies.emplace(column, ColumnDependency::PROJECTION);
+            materialized_projections.insert(projection.name);
+        }
+    }
+
     /// An index input that is a subcolumn of a column this mutation writes would be read stale from the source
     /// part, and the index recalculation takes a subcolumn present in the block as is, so read the column it is
     /// stored in instead. After all commands, as MATERIALIZE INDEX adds the raw inputs of its index.
@@ -2324,23 +2342,9 @@ void MutationsInterpreter::prepare(bool dry_run)
     {
         if (!source.hasProjection(projection.name))
         {
-            if (projection.with_block_number || projection.with_block_offset)
-            {
-                LOG_DEBUG(logger, "Will rebuild commit-order projection {}", projection.name);
-                materialized_projections.insert(projection.name);
+            /// A missing commit-order projection is rebuilt above. A projection on disk but not loaded is handled like a loaded one.
+            if (projection.with_block_number || projection.with_block_offset || !source.hasUnloadedProjection(projection.name))
                 continue;
-            }
-
-            if (!source.hasUnloadedProjection(projection.name))
-                continue;
-        }
-
-        /// Always rebuild broken projections.
-        if (source.hasBrokenProjection(projection.name))
-        {
-            LOG_DEBUG(logger, "Will rebuild broken projection {}", projection.name);
-            materialized_projections.insert(projection.name);
-            continue;
         }
 
         if (need_rebuild_projections)
