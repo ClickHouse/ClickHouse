@@ -743,7 +743,7 @@ void optimizeTreeSecondPass(
     }
 
     /// Before `optimizeReadInOrder` and `optimizeWindowPerPartition`, which look at the steps below the window
-    /// sorting: the expressions are merged into the `Expression` step there, so the shape of the plan stays the same.
+    /// sorting: the expressions are computed above it, so the shape of the plan below it stays the same.
     if (optimization_settings.push_down_expressions_below_window && !make_distributed_plan)
     {
         traverseQueryPlan(stack, root,
