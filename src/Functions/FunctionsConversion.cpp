@@ -64,10 +64,26 @@ ColumnUInt8::MutablePtr copyNullMap(ColumnPtr col)
     ColumnUInt8::MutablePtr null_map = nullptr;
     if (const auto * col_nullable = checkAndGetColumn<ColumnNullable>(col.get()))
     {
-        null_map = ColumnUInt8::create();
-        null_map->insertRangeFrom(col_nullable->getNullMapColumn(), 0, col_nullable->size());
+        /// Do not create the null map of a column without NULLs.
+        if (const auto * col_null_map = col_nullable->tryGetNullMapColumn())
+        {
+            null_map = ColumnUInt8::create();
+            null_map->insertRangeFrom(*col_null_map, 0, col_nullable->size());
+        }
+        else
+        {
+            null_map = ColumnUInt8::create(col_nullable->size(), static_cast<UInt8>(0));
+        }
     }
     return null_map;
+}
+
+ColumnPtr createNullableResult(IColumn::MutablePtr col_to, ColumnUInt8::MutablePtr null_map)
+{
+    const auto & null_map_data = null_map->getData();
+    if (memoryIsZero(null_map_data.data(), 0, null_map_data.size()))
+        return ColumnNullable::create(std::move(col_to));
+    return ColumnNullable::create(std::move(col_to), std::move(null_map));
 }
 
 }
@@ -444,7 +460,17 @@ ExecutableFunctionPtr FunctionCast::prepare(const ColumnsWithTypeAndName & /*sam
 template <typename ToDataType>
 FunctionCast::WrapperType FunctionCast::createWrapper(const DataTypePtr & from_type, const ToDataType * const to_type, bool requested_result_is_nullable) const
 {
-    TypeIndex from_type_index = from_type->getTypeId();
+    const TypeIndex source_type_index = from_type->getTypeId();
+    /// An `Enum8`/`Enum16` column is the `ColumnVector<Int8>`/`ColumnVector<Int16>` holding its
+    /// underlying values, so the accurate path can dispatch it as that integer.
+    TypeIndex from_type_index = source_type_index;
+    if (cast_type == CastType::accurate || cast_type == CastType::accurateOrNull)
+    {
+        if (source_type_index == TypeIndex::Enum8)
+            from_type_index = TypeIndex::Int8;
+        else if (source_type_index == TypeIndex::Enum16)
+            from_type_index = TypeIndex::Int16;
+    }
     WhichDataType which(from_type_index);
     TypeIndex to_type_index = to_type->getTypeId();
     WhichDataType to(to_type_index);
@@ -457,7 +483,8 @@ FunctionCast::WrapperType FunctionCast::createWrapper(const DataTypePtr & from_t
     can_apply_accurate_cast |= (cast_type == CastType::accurate || cast_type == CastType::accurateOrNull)
         && ((to.isDateTime() && (which.isDateOrDate32() || which.isDateTime64()))
             || (to.isDate() && (which.isDate32() || which.isDateTime() || which.isDateTime64())));
-    can_apply_accurate_cast |= cast_type == CastType::accurate && which.isStringOrFixedString() && to.isInteger();
+    can_apply_accurate_cast |= (cast_type == CastType::accurate || cast_type == CastType::accurateOrNull)
+        && which.isStringOrFixedString() && to.isInteger();
 
     if (requested_result_is_nullable && (which.isString() || (cast_type == CastType::accurateOrNull && which.isFixedString())))
     {
@@ -492,7 +519,10 @@ FunctionCast::WrapperType FunctionCast::createWrapper(const DataTypePtr & from_t
         }
     }
 
-    return [this, from_type_index, to_type]
+    /// Only a conversion asked for a nullable result reports a failure as NULL, see prepareUnpackDictionaries.
+    const bool reports_failures = requested_result_is_nullable && cast_type == CastType::accurateOrNull;
+
+    return [this, from_type_index, source_type_index, to_type, reports_failures]
         (ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, const ColumnNullable * column_nullable, size_t input_rows_count)
     {
         ColumnPtr result_column;
@@ -512,7 +542,7 @@ case FormatSettings::DateTimeOverflowBehavior::OVERFLOW_MODE: \
         = ConvertImpl<LeftDataType, RightDataType, FunctionCastName, FormatSettings::DateTimeOverflowBehavior::OVERFLOW_MODE>:: \
             execute(arguments, result_type, input_rows_count, BehaviourOnErrorFromString::ConvertDefaultBehaviorTag, settings, ADDITIONS()); \
     break;
-                    if (cast_type == CastType::accurate)
+                    if (!reports_failures)
                     {
                         switch (settings.date_time_overflow_behavior)
                         {
@@ -536,7 +566,7 @@ case FormatSettings::DateTimeOverflowBehavior::OVERFLOW_MODE: \
                 }
                 else if constexpr (IsDataTypeNumber<RightDataType>)
                 {
-                    if (cast_type == CastType::accurate)
+                    if (!reports_failures)
                     {
                         result_column = ConvertImpl<LeftDataType, RightDataType, FunctionCastName>::execute(
                             arguments,
@@ -566,7 +596,7 @@ case FormatSettings::DateTimeOverflowBehavior::OVERFLOW_MODE: \
                         && is_any_of<LeftDataType, DataTypeUInt8, DataTypeUInt16, DataTypeUInt32, DataTypeUInt64>)
                     || (std::is_same_v<RightDataType, DataTypeIPv6> && std::is_same_v<LeftDataType, DataTypeUInt128>))
                 {
-                    if (cast_type == CastType::accurate)
+                    if (!reports_failures)
                     {
                         result_column = ConvertImpl<LeftDataType, RightDataType, FunctionCastName>::execute(
                             arguments,
@@ -595,7 +625,7 @@ case FormatSettings::DateTimeOverflowBehavior::OVERFLOW_MODE: \
             {
                 /// The range is checked up front, and only `Ignore` converts every value in range exactly.
                 using Convert = ConvertImpl<LeftDataType, RightDataType, FunctionCastName, FormatSettings::DateTimeOverflowBehavior::Ignore>;
-                if (cast_type == CastType::accurate)
+                if (!reports_failures)
                     result_column = Convert::execute(
                         arguments, result_type, input_rows_count, BehaviourOnErrorFromString::ConvertDefaultBehaviorTag, settings,
                         DateTimeAccurateConvertStrategyAdditions());
@@ -610,7 +640,7 @@ case FormatSettings::DateTimeOverflowBehavior::OVERFLOW_MODE: \
             {
                 if constexpr (IsDataTypeNumber<RightDataType>)
                 {
-                    chassert(cast_type == CastType::accurate);
+                    chassert(cast_type != CastType::nonAccurate && !reports_failures);
                     result_column = ConvertImpl<LeftDataType, RightDataType, FunctionCastName>::execute(
                         arguments,
                         result_type,
@@ -628,7 +658,7 @@ case FormatSettings::DateTimeOverflowBehavior::OVERFLOW_MODE: \
         /// Additionally check if callOnIndexAndDataType wasn't called at all.
         if (!res)
         {
-            if (cast_type == CastType::accurateOrNull)
+            if (reports_failures)
             {
                 auto nullable_column_wrapper = FunctionCast::createToNullableColumnWrapper();
                 return nullable_column_wrapper(arguments, result_type, column_nullable, input_rows_count);
@@ -637,7 +667,7 @@ case FormatSettings::DateTimeOverflowBehavior::OVERFLOW_MODE: \
             {
                 throw Exception(ErrorCodes::CANNOT_CONVERT_TYPE,
                     "Conversion from {} to {} is not supported",
-                    from_type_index, to_type->getName());
+                    source_type_index, to_type->getName());
             }
         }
 
@@ -688,9 +718,9 @@ FunctionCast::WrapperType FunctionCast::createFixedStringWrapper(const DataTypeP
     if (!isStringOrFixedString(from_type))
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "CAST AS FixedString is only implemented for types String and FixedString");
 
-    /// Return NULL instead of throwing when the target type is explicitly Nullable
-    /// (e.g. CAST('abc', 'Nullable(FixedString(2))')) or when using accurateCastOrNull.
-    bool exception_mode_null = cast_type == CastType::accurateOrNull || requested_result_is_nullable;
+    /// Return NULL instead of throwing when a nullable result is requested: an explicitly Nullable target
+    /// (e.g. CAST('abc', 'Nullable(FixedString(2))')), or accurateCastOrNull, whose result is Nullable.
+    bool exception_mode_null = requested_result_is_nullable;
     return [exception_mode_null, N] (ColumnsWithTypeAndName & arguments, const DataTypePtr &, const ColumnNullable *, size_t /*input_rows_count*/)
     {
         if (exception_mode_null)
@@ -733,25 +763,25 @@ FunctionCast::WrapperType FunctionCast::createDecimalWrapper(const DataTypePtr &
     UInt32 scale = to_type->getScale();
 
     WhichDataType which(type_index);
-    /// A 128- or 256-bit integer is a count of whole seconds like every other integer, and `ConvertImpl` routes it
-    /// through the same overflow-aware transforms as the native widths, so the `CAST` / `accurateCast*` surface to
-    /// `DateTime64` and `Time64` admits it too. Otherwise `CAST(toUInt128(1), 'DateTime64(3)')` is rejected while
-    /// `toDateTime64(toUInt128(1), 3)` succeeds, and `accurateCastOrNull` / `accurateCastOrDefault` report a
-    /// representable value as NULL / the default. The plain `Decimal` targets keep their native-integer admission.
-    static constexpr bool to_date_time = std::is_same_v<ToDataType, DataTypeDateTime64> || std::is_same_v<ToDataType, DataTypeTime64>;
-    bool ok = which.isNativeInt() || which.isNativeUInt() || (to_date_time && (which.isInt() || which.isUInt()))
+    /// A 128- or 256-bit integer is admitted like the native widths: `ConvertImpl` routes it through the same
+    /// overflow-aware transforms that `toDecimal*`, `toDateTime64` and `toTime64` use. Otherwise
+    /// `CAST(toInt256(1), 'Decimal256(0)')` or `CAST(toUInt128(1), 'DateTime64(3)')` is rejected while the
+    /// corresponding `to*` function succeeds, and `accurateCastOrNull` / `accurateCastOrDefault` report a
+    /// representable value as NULL / the default.
+    bool ok = which.isInt() || which.isUInt()
         || which.isDecimal() || which.isFloat() || which.isDateOrDate32() || which.isDateTime() || which.isDateTime64()
         || which.isTime() || which.isTime64() || which.isStringOrFixedString();
+    const bool reports_failures = requested_result_is_nullable && cast_type == CastType::accurateOrNull;
     if (!ok)
     {
-        if (cast_type == CastType::accurateOrNull)
+        if (reports_failures)
             return createToNullableColumnWrapper();
         else
             throw Exception(ErrorCodes::CANNOT_CONVERT_TYPE, "Conversion from {} to {} is not supported",
                 from_type->getName(), to_type->getName());
     }
 
-    return [this, type_index, scale, to_type, requested_result_is_nullable]
+    return [this, type_index, scale, to_type, requested_result_is_nullable, reports_failures]
         (ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, const ColumnNullable *column_nullable, size_t input_rows_count)
     {
         ColumnPtr result_column;
@@ -767,7 +797,7 @@ FunctionCast::WrapperType FunctionCast::createDecimalWrapper(const DataTypePtr &
 
             if constexpr (IsDataTypeDecimalOrNumber<LeftDataType> && IsDataTypeDecimalOrNumber<RightDataType> && !(std::is_same_v<DataTypeDateTime64, RightDataType> || std::is_same_v<DataTypeTime64, RightDataType>))
             {
-                if (cast_type == CastType::accurate)
+                if (!reports_failures && cast_type != CastType::nonAccurate)
                 {
                     AccurateConvertStrategyAdditions additions;
                     additions.scale = scale;
@@ -776,7 +806,7 @@ FunctionCast::WrapperType FunctionCast::createDecimalWrapper(const DataTypePtr &
 
                     return true;
                 }
-                else if (cast_type == CastType::accurateOrNull)
+                else if (reports_failures)
                 {
                     AccurateOrNullConvertStrategyAdditions additions;
                     additions.scale = scale;
@@ -816,7 +846,7 @@ FunctionCast::WrapperType FunctionCast::createDecimalWrapper(const DataTypePtr &
                     /// `DateTime64` to `Time64` projects the value to the seconds of the local day, which always fits,
                     /// but a reduction of the scale drops a part of the fraction, and an accurate cast must reject
                     /// such a lossy conversion instead of truncating it like `CAST` does.
-                    if (cast_type == CastType::accurate)
+                    if (!reports_failures && cast_type != CastType::nonAccurate)
                     {
                         AccurateConvertStrategyAdditions additions;
                         additions.scale = scale;
@@ -825,7 +855,7 @@ FunctionCast::WrapperType FunctionCast::createDecimalWrapper(const DataTypePtr &
 
                         return true;
                     }
-                    else if (cast_type == CastType::accurateOrNull)
+                    else if (reports_failures)
                     {
                         AccurateOrNullConvertStrategyAdditions additions;
                         additions.scale = scale;
@@ -882,7 +912,7 @@ FunctionCast::WrapperType FunctionCast::createDecimalWrapper(const DataTypePtr &
         /// Additionally check if callOnIndexAndDataType wasn't called at all.
         if (!res)
         {
-            if (cast_type == CastType::accurateOrNull)
+            if (reports_failures)
             {
                 auto nullable_column_wrapper = FunctionCast::createToNullableColumnWrapper();
                 return nullable_column_wrapper(arguments, result_type, column_nullable, input_rows_count);
@@ -897,7 +927,8 @@ FunctionCast::WrapperType FunctionCast::createDecimalWrapper(const DataTypePtr &
     };
 }
 
-FunctionCast::WrapperType FunctionCast::createAggregateFunctionWrapper(const DataTypePtr & from_type_untyped, const DataTypeAggregateFunction * to_type) const
+FunctionCast::WrapperType FunctionCast::createAggregateFunctionWrapper(
+    const DataTypePtr & from_type_untyped, const DataTypeAggregateFunction * to_type, bool requested_result_is_nullable) const
 {
     /// Conversion from String through parsing.
     if (checkAndGetDataType<DataTypeString>(from_type_untyped.get()))
@@ -939,7 +970,7 @@ FunctionCast::WrapperType FunctionCast::createAggregateFunctionWrapper(const Dat
         }
     }
 
-    if (cast_type == CastType::accurateOrNull)
+    if (cast_type == CastType::accurateOrNull && requested_result_is_nullable)
         return createToNullableColumnWrapper();
     else
         throw Exception(ErrorCodes::CANNOT_CONVERT_TYPE, "Conversion from {} to {} is not supported",
@@ -1181,8 +1212,10 @@ static ColumnPtr extractTupleElementConversionFailures(
         const ColumnPtr source_null_map = getOuterNullMap(*source.getColumns()[*source_positions[i]]);
         if (canContainNull(*to_element_types[i]))
         {
+            /// A `Nullable` column without a null map has no NULLs, so no conversion failed.
             const ColumnPtr result_null_map = getOuterNullMap(*converted_columns[i]);
-            chassert(result_null_map);
+            if (!result_null_map)
+                continue;
 
             const auto & result_nulls = assert_cast<const ColumnUInt8 &>(*result_null_map).getData();
             if (source_null_map)
@@ -1201,9 +1234,11 @@ static ColumnPtr extractTupleElementConversionFailures(
         {
             if (const auto * converted_nullable = checkAndGetColumn<ColumnNullable>(converted_columns[i].get()))
             {
-                const auto & result_nulls = converted_nullable->getNullMapData();
-                for (size_t row = 0; row < rows; ++row)
-                    failures[row] |= result_nulls[row];
+                if (auto result_nulls = converted_nullable->tryGetNullMapData())
+                {
+                    for (size_t row = 0; row < rows; ++row)
+                        failures[row] |= (*result_nulls)[row];
+                }
                 converted_columns[i] = converted_nullable->getNestedColumnPtr();
             }
 
@@ -1308,8 +1343,11 @@ FunctionCast::WrapperType FunctionCast::createTupleWrapper(
     };
 }
 
-FunctionCast::WrapperType FunctionCast::createQBitWrapper(const DataTypePtr & from_type_untyped, const DataTypeQBit & to_type) const
+FunctionCast::WrapperType FunctionCast::createQBitWrapper(
+    const DataTypePtr & from_type_untyped, const DataTypeQBit & to_type, bool requested_result_is_nullable) const
 {
+    const bool reports_failures = requested_result_is_nullable && cast_type == CastType::accurateOrNull;
+
     /// Conversion from String through parsing.
     if (checkAndGetDataType<DataTypeString>(from_type_untyped.get()))
     {
@@ -1337,7 +1375,7 @@ FunctionCast::WrapperType FunctionCast::createQBitWrapper(const DataTypePtr & fr
                 from_qbit_type->getName(),
                 to_type.getName());
 
-        return createQBitToQBitWrapper(*from_qbit_type, to_type);
+        return createQBitToQBitWrapper(*from_qbit_type, to_type, reports_failures);
     }
 
     /// From Array to QBit
@@ -1346,19 +1384,19 @@ FunctionCast::WrapperType FunctionCast::createQBitWrapper(const DataTypePtr & fr
         switch (to_type.getElementSize())
         {
             case 8:
-                return createArrayToQBitWrapper<Int8>(*from_array_type, to_type);
+                return createArrayToQBitWrapper<Int8>(*from_array_type, to_type, reports_failures);
             case 16:
-                return createArrayToQBitWrapper<BFloat16>(*from_array_type, to_type);
+                return createArrayToQBitWrapper<BFloat16>(*from_array_type, to_type, reports_failures);
             case 32:
-                return createArrayToQBitWrapper<Float32>(*from_array_type, to_type);
+                return createArrayToQBitWrapper<Float32>(*from_array_type, to_type, reports_failures);
             case 64:
-                return createArrayToQBitWrapper<Float64>(*from_array_type, to_type);
+                return createArrayToQBitWrapper<Float64>(*from_array_type, to_type, reports_failures);
             default:
                 UNREACHABLE();
         }
     }
 
-    if (cast_type == CastType::accurateOrNull)
+    if (reports_failures)
         return createToNullableColumnWrapper();
 
     throw Exception(
@@ -1401,7 +1439,9 @@ ColumnPtr FunctionCast::convertArrayToQBit(
 
     /// Use the null map to skip NULL rows — their nested arrays may have default (empty) values
     /// that don't match the expected dimension, but the result will be masked by NULL anyway.
-    const NullMap * null_map = nullable_source ? &nullable_source->getNullMapData() : nullptr;
+    std::optional<NullMapView> null_map;
+    if (nullable_source)
+        null_map = nullable_source->tryGetNullMapData();
 
     /// Verify array size matches expected QBit size (skip NULL rows)
     size_t prev_offset = 0;
@@ -1480,7 +1520,8 @@ ColumnPtr FunctionCast::convertArrayToQBit(
 }
 
 template <typename T>
-FunctionCast::WrapperType FunctionCast::createArrayToQBitWrapper(const DataTypeArray & from_array_type, const DataTypeQBit & to_qbit_type) const
+FunctionCast::WrapperType FunctionCast::createArrayToQBitWrapper(
+    const DataTypeArray & from_array_type, const DataTypeQBit & to_qbit_type, bool reports_failures) const
 {
     const DataTypePtr & from_nested_type = from_array_type.getNestedType();
     const DataTypePtr & to_nested_type = to_qbit_type.getElementType();
@@ -1492,15 +1533,15 @@ FunctionCast::WrapperType FunctionCast::createArrayToQBitWrapper(const DataTypeA
     /// column (per-variant overflow-as-NULL), while QBit elements are non-nullable. Use a Nullable
     /// nested target so the conversion assembles a consistent column; removeNullable() below strips it.
     const DataTypePtr nested_target_type
-        = (cast_type == CastType::accurateOrNull && (isDynamic(from_nested_type) || isVariant(from_nested_type)))
+        = (reports_failures && (isDynamic(from_nested_type) || isVariant(from_nested_type)))
         ? makeNullable(to_nested_type)
         : to_nested_type;
 
-    return [nested_function = prepareUnpackDictionaries(from_nested_type, nested_target_type),
+    return [nested_function = prepareUnpackDictionaries(from_nested_type, nested_target_type, reports_failures),
             from_nested_type,
             nested_target_type,
             to_nested_type,
-            to_array_type = std::make_shared<DataTypeArray>(to_nested_type),
+            to_array_type = make_intrusive<DataTypeArray>(to_nested_type),
             dimension,
             element_size,
             stride](
@@ -1523,9 +1564,10 @@ FunctionCast::WrapperType FunctionCast::createArrayToQBitWrapper(const DataTypeA
         /// map to a per-row null map before stripping it; wrapInNullable in prepareRemoveNullable then
         /// merges this with the source null map.
         ColumnPtr row_null_map_column;
-        if (const auto * nullable_nested = checkAndGetColumn<ColumnNullable>(converted_nested.get()))
+        const auto * nullable_nested = checkAndGetColumn<ColumnNullable>(converted_nested.get());
+        if (nullable_nested && nullable_nested->hasNullMap())
         {
-            const auto & element_null_map = nullable_nested->getNullMapData();
+            NullMapView element_null_map = *nullable_nested->tryGetNullMapData();
             const auto & offsets = col_array.getOffsets();
             const size_t rows = offsets.size();
             auto row_null_map = ColumnUInt8::create(rows, UInt8(0));
@@ -1546,7 +1588,7 @@ FunctionCast::WrapperType FunctionCast::createArrayToQBitWrapper(const DataTypeA
         /// We need raw ColumnVector data for bit transposition; strip the inner nullable.
         converted_nested = removeNullable(converted_nested);
         auto converted_array = ColumnArray::create(converted_nested, col_array.getOffsetsPtr());
-        ColumnsWithTypeAndName converted_arguments{{std::move(converted_array), std::make_shared<DataTypeArray>(to_nested_type), ""}};
+        ColumnsWithTypeAndName converted_arguments{{std::move(converted_array), make_intrusive<DataTypeArray>(to_nested_type), ""}};
 
         /// Pass nullable_source so that convertArrayToQBit can use the null map
         /// to skip NULL rows (whose nested arrays may have default/empty values).
@@ -1594,7 +1636,9 @@ ColumnPtr FunctionCast::convertQBitToArray(ColumnsWithTypeAndName & arguments, c
     /// (CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN) or masks it via wrapInNullable — so untransposing it
     /// would be wasted work. For a wide QBit a block of NULLs would dominate time. This mirrors the
     /// Array -> QBit path, which inserts default values for NULL rows instead of transposing them.
-    const NullMap * null_map = nullable_source ? &nullable_source->getNullMapData() : nullptr;
+    std::optional<NullMapView> null_map;
+    if (nullable_source)
+        null_map = nullable_source->tryGetNullMapData();
 
     auto data_column = ColumnVector<FloatType>::create();
     auto & result_data = data_column->getData();
@@ -1775,7 +1819,8 @@ ColumnPtr FunctionCast::repackQBit(
     return ColumnQBit::create(tuple, dimension, to_stride);
 }
 
-FunctionCast::WrapperType FunctionCast::createQBitToQBitWrapper(const DataTypeQBit & from_qbit_type, const DataTypeQBit & to_qbit_type) const
+FunctionCast::WrapperType FunctionCast::createQBitToQBitWrapper(
+    const DataTypeQBit & from_qbit_type, const DataTypeQBit & to_qbit_type, bool reports_failures) const
 {
     /// A QBit -> QBit cast keeps the dimension but may change the element type and/or the stride (the number of stride
     /// groups). We reconstruct the source vector at its native precision into an Array, then reuse the Array -> QBit path
@@ -1834,14 +1879,14 @@ FunctionCast::WrapperType FunctionCast::createQBitToQBitWrapper(const DataTypeQB
 
     /// The reconstructed Array carries the source element type; the Array -> QBit wrapper (chosen by the target element
     /// size) converts it to the target element type and transposes it into the target (possibly restrided) layout.
-    auto native_array_type = std::make_shared<DataTypeArray>(from_qbit_type.getElementType());
+    auto native_array_type = make_intrusive<DataTypeArray>(from_qbit_type.getElementType());
     WrapperType array_to_qbit;
     switch (to_qbit_type.getElementSize())
     {
-        case 8: array_to_qbit = createArrayToQBitWrapper<Int8>(*native_array_type, to_qbit_type); break;
-        case 16: array_to_qbit = createArrayToQBitWrapper<BFloat16>(*native_array_type, to_qbit_type); break;
-        case 32: array_to_qbit = createArrayToQBitWrapper<Float32>(*native_array_type, to_qbit_type); break;
-        case 64: array_to_qbit = createArrayToQBitWrapper<Float64>(*native_array_type, to_qbit_type); break;
+        case 8: array_to_qbit = createArrayToQBitWrapper<Int8>(*native_array_type, to_qbit_type, reports_failures); break;
+        case 16: array_to_qbit = createArrayToQBitWrapper<BFloat16>(*native_array_type, to_qbit_type, reports_failures); break;
+        case 32: array_to_qbit = createArrayToQBitWrapper<Float32>(*native_array_type, to_qbit_type, reports_failures); break;
+        case 64: array_to_qbit = createArrayToQBitWrapper<Float64>(*native_array_type, to_qbit_type, reports_failures); break;
         default: UNREACHABLE();
     }
 
@@ -2029,8 +2074,8 @@ std::optional<std::pair<ColumnPtr, DataTypePtr>> removeNullableForCast(
     {
         const auto & col_nullable = assert_cast<const ColumnNullable &>(*src_column);
         auto nested_type = assert_cast<const DataTypeNullable &>(*src_type).getNestedType();
-        const auto & null_map = col_nullable.getNullMapData();
-        if (memoryIsZero(null_map.data(), 0, null_map.size()))
+        auto null_map = col_nullable.tryGetNullMapData();
+        if (!null_map || memoryIsZero(null_map->data(), 0, null_map->size()))
             return std::make_pair(col_nullable.getNestedColumnPtr(), nested_type);
         return std::make_pair(col_nullable.getNestedColumnWithDefaultOnNull(), nested_type);
     }
@@ -2057,7 +2102,7 @@ std::optional<std::pair<ColumnPtr, DataTypePtr>> removeNullableForCast(
             return std::nullopt;
 
         auto new_array_col = ColumnArray::create(nested_result->first, col_array.getOffsetsPtr());
-        auto new_array_type = std::make_shared<DataTypeArray>(nested_result->second);
+        auto new_array_type = make_intrusive<DataTypeArray>(nested_result->second);
         return std::make_pair(std::move(new_array_col), std::move(new_array_type));
     }
 
@@ -2177,7 +2222,7 @@ DataTypePtr getPromotedTypeForDynamicImpl(const DataTypePtr & type, const Format
                 return type;
             if (isSimpleAggregateFunctionOfBool(*type))
                 return DataTypeFactory::instance().get("Bool");
-            return std::make_shared<DataTypeInt64>();
+            return make_intrusive<DataTypeInt64>();
         }
         /// The parser infers Int64 for every integer that fits it, and UInt64 only above Int64 range, so a
         /// UInt64 is promoted to Int64 when its values fit (see uint64ValuesFitInt64).
@@ -2187,7 +2232,7 @@ DataTypePtr getPromotedTypeForDynamicImpl(const DataTypePtr & type, const Format
         case TypeIndex::UInt16: [[fallthrough]];
         case TypeIndex::UInt32: [[fallthrough]];
         case TypeIndex::UInt64:
-            return std::make_shared<DataTypeInt64>();
+            return make_intrusive<DataTypeInt64>();
         /// Not Float32: the parser reads its shortest text, which differs from the Float64 a CAST widens it to.
         /// Not Decimal either: the parser reads its text as the nearest Float64 (or an Int64 for a whole number),
         /// while a CAST divides the coefficient by the scale in floating point and can land on another Float64.
@@ -2199,32 +2244,32 @@ DataTypePtr getPromotedTypeForDynamicImpl(const DataTypePtr & type, const Format
         case TypeIndex::Date:
         {
             if (format_settings.try_infer_dates)
-                return std::make_shared<DataTypeDate>();
-            return std::make_shared<DataTypeString>();
+                return make_intrusive<DataTypeDate>();
+            return make_intrusive<DataTypeString>();
         }
         /// A Date32 value outside the Date range is inferred as another type, which a CAST to Date cannot follow.
         case TypeIndex::Date32:
         {
             if (format_settings.try_infer_dates)
                 return nullptr;
-            return std::make_shared<DataTypeString>();
+            return make_intrusive<DataTypeString>();
         }
         case TypeIndex::DateTime:
         {
             if (format_settings.try_infer_datetimes)
             {
                 if (format_settings.try_infer_datetimes_only_datetime64)
-                    return std::make_shared<DataTypeDateTime64>(9);
-                return std::make_shared<DataTypeDateTime>();
+                    return make_intrusive<DataTypeDateTime64>(9);
+                return make_intrusive<DataTypeDateTime>();
             }
-            return std::make_shared<DataTypeString>();
+            return make_intrusive<DataTypeString>();
         }
         /// Valid only for the values that DateTime64(9) can hold, see fitsIntoMaxScaleDateTime64.
         case TypeIndex::DateTime64:
         {
             if (format_settings.try_infer_datetimes)
-                return std::make_shared<DataTypeDateTime64>(9);
-            return std::make_shared<DataTypeString>();
+                return make_intrusive<DataTypeDateTime64>(9);
+            return make_intrusive<DataTypeString>();
         }
         case TypeIndex::Array:
         {
@@ -2235,7 +2280,7 @@ DataTypePtr getPromotedTypeForDynamicImpl(const DataTypePtr & type, const Format
             /// Not equals: it ignores the time zone, which a promoted DateTime drops.
             if (promoted_nested == array_type.getNestedType())
                 return type;
-            return std::make_shared<DataTypeArray>(promoted_nested);
+            return make_intrusive<DataTypeArray>(promoted_nested);
         }
         case TypeIndex::Nullable:
         {
@@ -2245,7 +2290,7 @@ DataTypePtr getPromotedTypeForDynamicImpl(const DataTypePtr & type, const Format
                 return nullptr;
             if (promoted_nested == nullable_type.getNestedType())
                 return type;
-            return std::make_shared<DataTypeNullable>(promoted_nested);
+            return make_intrusive<DataTypeNullable>(promoted_nested);
         }
         /// The parser never infers LowCardinality.
         case TypeIndex::LowCardinality:
@@ -2271,12 +2316,12 @@ DataTypePtr getPromotedTypeForDynamic(const DataTypePtr & type, const FormatSett
 /// True if the DateTime64 values in rows [begin, end) fit DateTime64(9), the type their promotion casts to.
 /// A later value would saturate there, while the parser keeps its text as a String. Expects no LowCardinality,
 /// see recursiveRemoveLowCardinality.
-bool fitsIntoMaxScaleDateTime64(const IColumn & column, const IDataType & type, size_t begin, size_t end, const NullMap * null_map = nullptr)
+bool fitsIntoMaxScaleDateTime64(const IColumn & column, const IDataType & type, size_t begin, size_t end, std::optional<NullMapView> null_map = std::nullopt)
 {
     if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(&type))
     {
         const auto & column_nullable = assert_cast<const ColumnNullable &>(column);
-        return fitsIntoMaxScaleDateTime64(column_nullable.getNestedColumn(), *nullable_type->getNestedType(), begin, end, &column_nullable.getNullMapData());
+        return fitsIntoMaxScaleDateTime64(column_nullable.getNestedColumn(), *nullable_type->getNestedType(), begin, end, column_nullable.tryGetNullMapData());
     }
 
     if (const auto * array_type = typeid_cast<const DataTypeArray *>(&type))
@@ -2318,7 +2363,7 @@ bool fitsIntoMaxScaleDateTime64(const IColumn & column, const IDataType & type)
 }
 
 template <typename T>
-bool hasNonFiniteValues(const IColumn & column, size_t begin, size_t end, const NullMap * null_map)
+bool hasNonFiniteValues(const IColumn & column, size_t begin, size_t end, std::optional<NullMapView> null_map)
 {
     const auto & data = assert_cast<const ColumnVector<T> &>(column).getData();
     for (size_t i = begin; i < end; ++i)
@@ -2333,12 +2378,12 @@ bool hasNonFiniteValues(const IColumn & column, size_t begin, size_t end, const 
 
 /// True if a floating-point column holds inf or nan in rows [begin, end). JSON text writes them as strings,
 /// so the parser infers String for them, while a CAST keeps the float type.
-bool hasNonFiniteFloats(const IColumn & column, const IDataType & type, size_t begin, size_t end, const NullMap * null_map = nullptr)
+bool hasNonFiniteFloats(const IColumn & column, const IDataType & type, size_t begin, size_t end, std::optional<NullMapView> null_map = std::nullopt)
 {
     if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(&type))
     {
         const auto & column_nullable = assert_cast<const ColumnNullable &>(column);
-        return hasNonFiniteFloats(column_nullable.getNestedColumn(), *nullable_type->getNestedType(), begin, end, &column_nullable.getNullMapData());
+        return hasNonFiniteFloats(column_nullable.getNestedColumn(), *nullable_type->getNestedType(), begin, end, column_nullable.tryGetNullMapData());
     }
 
     if (const auto * array_type = typeid_cast<const DataTypeArray *>(&type))
@@ -2371,12 +2416,12 @@ bool hasNonFiniteFloats(const IColumn & column, const IDataType & type)
 
 /// True if the UInt64 values in rows [begin, end) fit Int64, the type their promotion casts to. The parser
 /// infers UInt64 for a larger value. Expects no LowCardinality, see recursiveRemoveLowCardinality.
-bool uint64ValuesFitInt64(const IColumn & column, const IDataType & type, size_t begin, size_t end, const NullMap * null_map = nullptr)
+bool uint64ValuesFitInt64(const IColumn & column, const IDataType & type, size_t begin, size_t end, std::optional<NullMapView> null_map = std::nullopt)
 {
     if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(&type))
     {
         const auto & column_nullable = assert_cast<const ColumnNullable &>(column);
-        return uint64ValuesFitInt64(column_nullable.getNestedColumn(), *nullable_type->getNestedType(), begin, end, &column_nullable.getNullMapData());
+        return uint64ValuesFitInt64(column_nullable.getNestedColumn(), *nullable_type->getNestedType(), begin, end, column_nullable.tryGetNullMapData());
     }
 
     if (const auto * array_type = typeid_cast<const DataTypeArray *>(&type))
@@ -2564,8 +2609,8 @@ bool castMatchesParse(const ColumnPtr & column, const DataTypePtr & from, const 
     auto all_values_convert_exactly = [&]
     {
         auto probe = castColumnAccurateOrNull({column, from, ""}, makeNullable(to_inner));
-        const auto & null_map = assert_cast<const ColumnNullable &>(*probe).getNullMapData();
-        return memoryIsZero(null_map.data(), 0, null_map.size());
+        auto null_map = assert_cast<const ColumnNullable &>(*probe).tryGetNullMapData();
+        return !null_map || memoryIsZero(null_map->data(), 0, null_map->size());
     };
 
     if (isDateTimeOrDateTime64(*from))
@@ -3022,7 +3067,7 @@ ColumnPtr convertTypedColumnToDynamic(
     size_t rows,
     const FormatSettings & format_settings)
 {
-    auto dynamic_type = std::make_shared<DataTypeDynamic>(max_dynamic_types);
+    auto dynamic_type = make_intrusive<DataTypeDynamic>(max_dynamic_types);
     auto dynamic_column = dynamic_type->createColumn();
     auto & col_dynamic = assert_cast<ColumnDynamic &>(*dynamic_column);
     col_dynamic.reserve(rows);
@@ -3085,7 +3130,7 @@ ColumnPtr convertDynamicColumnToTyped(
     const FormatSettings & format_settings,
     bool skip_on_failure = false)
 {
-    auto dynamic_type = std::make_shared<DataTypeDynamic>();
+    auto dynamic_type = make_intrusive<DataTypeDynamic>();
     auto dest_column = dest_type->createColumn();
     auto dynamic_serialization = dynamic_type->getDefaultSerialization();
     auto typed_node = buildJSONExtractTree<JSONParserForConversion>(dest_type, "JSON type conversion");
@@ -3235,7 +3280,7 @@ ColumnPtr castColumnWithSettings(
         arg,
         {
             DataTypeString().createColumnConst(arg.column->size(), type->getName()),
-            std::make_shared<DataTypeString>(),
+            make_intrusive<DataTypeString>(),
             ""
         }
     };
@@ -3473,7 +3518,7 @@ ColumnPtr convertObjectColumns(
         {
             /// CAST fills an absent (NULL) row with the plain zero, so it is only correct for a destination
             /// whose default is that zero; an Enum and the like need the parser's insertDefaultInto.
-            auto dynamic_type = std::make_shared<DataTypeDynamic>(dst_max_dynamic_types);
+            auto dynamic_type = make_intrusive<DataTypeDynamic>(dst_max_dynamic_types);
             dst_typed_columns[path] = castColumnWithSettings(
                 {it_col->second, dynamic_type, ""}, it_type->second, convert_settings, CastType::accurate);
         }
@@ -3554,7 +3599,7 @@ ColumnPtr convertObjectColumns(
         }
         if (promoted)
         {
-            auto dynamic_type = std::make_shared<DataTypeDynamic>(dst_max_dynamic_types);
+            auto dynamic_type = make_intrusive<DataTypeDynamic>(dst_max_dynamic_types);
             ColumnPtr promoted_col = promoted->equals(*it_type->second)
                 ? it_col->second->getPtr()
                 : castColumnWithSettings({it_col->second, it_type->second, ""}, promoted, convert_settings, CastType::nonAccurate);
@@ -3623,7 +3668,7 @@ ColumnPtr convertObjectColumns(
         dst_shared_offsets.reserve(rows);
 
         /// Pre-allocate reusable ColumnDynamic for deserializing shared data entries.
-        auto reusable_dynamic_type = std::make_shared<DataTypeDynamic>(dst_max_dynamic_types);
+        auto reusable_dynamic_type = make_intrusive<DataTypeDynamic>(dst_max_dynamic_types);
         auto reusable_dynamic_col = reusable_dynamic_type->createColumn();
         auto reusable_dynamic_serialization = reusable_dynamic_type->getDefaultSerialization();
 
@@ -3817,7 +3862,7 @@ ColumnPtr convertObjectViaFormatParse(
     FunctionConvertSettings parse_settings = cast_settings;
     parse_settings.format_settings.session_time_zone = nullptr;
 
-    ColumnsWithTypeAndName args_with_json_string = {ColumnWithTypeAndName(json_string->getPtr(), std::make_shared<DataTypeString>(), "")};
+    ColumnsWithTypeAndName args_with_json_string = {ColumnWithTypeAndName(json_string->getPtr(), make_intrusive<DataTypeString>(), "")};
     if (requested_result_is_nullable && cast_type == CastType::accurateOrNull)
         return ConvertImplGenericFromString<false>::execute(args_with_json_string, makeNullable(result_type), nullable_source, input_rows_count, parse_settings);
 
@@ -4011,9 +4056,23 @@ FunctionCast::WrapperType FunctionCast::createWrapperIfCanConvert(const DataType
         /// Second, check if we can perform a conversion on column with default value.
         /// (we cannot just check empty column as we do some checks only during iteration over rows).
         auto test_col = from->createColumn();
-        test_col->insertDefault();
+        /// An Enum is converted to a string by the name of each value, and 0 is not a value of an Enum
+        /// without a 0 element, so such a conversion is checked on every value of the Enum.
+        auto insert_enum_values = [&]<typename T>(const DataTypeEnum<T> * enum_type)
+        {
+            if (enum_type && !enum_type->hasValue(0))
+                for (const auto & [_, value] : enum_type->getValues())
+                    assert_cast<ColumnVector<T> &>(*test_col).getData().push_back(value);
+        };
+        if (isStringOrFixedString(removeLowCardinalityAndNullable(to)))
+        {
+            insert_enum_values(typeid_cast<const DataTypeEnum8 *>(from.get()));
+            insert_enum_values(typeid_cast<const DataTypeEnum16 *>(from.get()));
+        }
+        if (test_col->empty())
+            test_col->insertDefault();
         ColumnsWithTypeAndName column_from = {{test_col->getPtr(), from, "" }};
-        wrapper(column_from, to, nullptr, 1);
+        wrapper(column_from, to, nullptr, test_col->size());
         return wrapper;
     }
     catch (const Exception &)
@@ -4029,11 +4088,15 @@ FunctionCast::WrapperType FunctionCast::createVariantToColumnWrapper(
     ElementWrappers variant_wrappers;
     variant_wrappers.reserve(variant_types.size());
 
+    /// An unasked conversion converts every member strictly, as accurateCast does.
+    const bool reports_failures = cast_type == CastType::accurateOrNull
+        && (report_failures_as_null || canContainNull(*to_type));
+
     /// Create conversion wrapper for each variant.
     for (const auto & variant_type : variant_types)
     {
         WrapperType wrapper;
-        if (cast_type == CastType::accurateOrNull)
+        if (reports_failures)
         {
             /// Create wrapper only if we support conversion from variant to the resulting type.
             wrapper = createWrapperIfCanConvert(variant_type, to_type, report_failures_as_null);
@@ -4042,7 +4105,7 @@ FunctionCast::WrapperType FunctionCast::createVariantToColumnWrapper(
     }
 
     bool keep_nullable = settings.cast_keep_nullable;
-    return [this, variant_wrappers, variant_types, to_type, keep_nullable]
+    return [this, variant_wrappers, variant_types, to_type, keep_nullable, reports_failures]
            (ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, const ColumnNullable * col_nullable, size_t input_rows_count) -> ColumnPtr
     {
         const auto & column_variant = assert_cast<const ColumnVariant &>(*arguments.front().column.get());
@@ -4063,7 +4126,7 @@ FunctionCast::WrapperType FunctionCast::createVariantToColumnWrapper(
             {
                 cast_variant = variant_wrapper(variant, result_type, nullptr, variant_col->size());
             }
-            else if (cast_type != CastType::accurateOrNull && !variant_col->empty())
+            else if (!reports_failures && !variant_col->empty())
             {
                 /// The conversion is prepared only for a variant with values, so a variant that cannot be
                 /// converted fails the conversion only if the column contains values of it.
@@ -4173,7 +4236,7 @@ FunctionCast::WrapperType FunctionCast::createColumnToVariantWrapper(const DataT
         if (const ColumnNullable * col_nullable = typeid_cast<const ColumnNullable *>(arguments.front().column.get()))
         {
             const auto & column = col_nullable->getNestedColumnPtr();
-            const auto & null_map = col_nullable->getNullMapData();
+            auto null_map = col_nullable->tryGetNullMapData();
             IColumn::Filter filter;
             filter.reserve(column->size());
             auto discriminators = ColumnVariant::ColumnDiscriminators::create();
@@ -4182,7 +4245,7 @@ FunctionCast::WrapperType FunctionCast::createColumnToVariantWrapper(const DataT
             size_t variant_size_hint = 0;
             for (size_t i = 0; i != column->size(); ++i)
             {
-                if (null_map[i])
+                if (null_map && (*null_map)[i])
                 {
                     discriminators_data.push_back(ColumnVariant::NULL_DISCRIMINATOR);
                     filter.push_back(static_cast<UInt8>(0));
@@ -4268,12 +4331,14 @@ FunctionCast::WrapperType FunctionCast::createVariantWrapper(const DataTypePtr &
     return createColumnToVariantWrapper(from_type, assert_cast<const DataTypeVariant &>(*to_type));
 }
 
-FunctionCast::WrapperType FunctionCast::createDynamicToColumnWrapper(const DataTypePtr &, bool report_failures_as_null) const
+FunctionCast::WrapperType FunctionCast::createDynamicToColumnWrapper(const DataTypePtr & to_type, bool report_failures_as_null) const
 {
-    auto nested_convert = [this, report_failures_as_null](ColumnsWithTypeAndName & args, const DataTypePtr & result_type) -> ColumnPtr
+    const bool reports_failures = cast_type == CastType::accurateOrNull
+        && (report_failures_as_null || canContainNull(*to_type));
+    auto nested_convert = [this, report_failures_as_null, reports_failures](ColumnsWithTypeAndName & args, const DataTypePtr & result_type) -> ColumnPtr
     {
         WrapperType wrapper;
-        if (cast_type == CastType::accurateOrNull)
+        if (reports_failures)
         {
             /// Create wrapper only if we support conversion from variant to the resulting type.
             wrapper = createWrapperIfCanConvert(args[0].type, result_type, report_failures_as_null);
@@ -4331,7 +4396,7 @@ FunctionCast::WrapperType FunctionCast::createVariantToDynamicWrapper(const Data
     auto variants_for_dynamic = from_variant_type.getVariants();
     size_t number_of_variants = variants_for_dynamic.size();
     variants_for_dynamic.push_back(ColumnDynamic::getSharedVariantDataType());
-    const auto & variant_type_for_dynamic = std::make_shared<DataTypeVariant>(variants_for_dynamic);
+    const auto & variant_type_for_dynamic = make_intrusive<DataTypeVariant>(variants_for_dynamic);
     auto old_to_new_variant_wrapper = createVariantToVariantWrapper(from_variant_type, *variant_type_for_dynamic);
     auto max_dynamic_types = dynamic_type.getMaxDynamicTypes();
     return [old_to_new_variant_wrapper, variant_type_for_dynamic, number_of_variants, max_dynamic_types]
@@ -4368,7 +4433,7 @@ FunctionCast::WrapperType FunctionCast::createColumnToDynamicWrapper(const DataT
         return createStringToDynamicThroughParsingWrapper();
 
     /// First, cast column to Variant with 2 variants - the type of the column we cast and shared variant type.
-    auto variant_type = std::make_shared<DataTypeVariant>(DataTypes{removeNullableOrLowCardinalityNullable(from_type)});
+    auto variant_type = make_intrusive<DataTypeVariant>(DataTypes{removeNullableOrLowCardinalityNullable(from_type)});
     auto column_to_variant_wrapper = createColumnToVariantWrapper(from_type, *variant_type);
     /// Second, cast this Variant to Dynamic.
     auto variant_to_dynamic_wrapper = createVariantToDynamicWrapper(*variant_type, dynamic_type);
@@ -4450,7 +4515,7 @@ FunctionCast::WrapperType FunctionCast::createDynamicToDynamicWrapper(const Data
         /// Add shared variant.
         result_variants.push_back(ColumnDynamic::getSharedVariantDataType());
         /// Create resulting Variant type and Dynamic column.
-        auto result_variant_type = std::make_shared<DataTypeVariant>(result_variants);
+        auto result_variant_type = make_intrusive<DataTypeVariant>(result_variants);
         auto result_dynamic_column = ColumnDynamic::create(result_variant_type->createColumn(), result_variant_type, to_max_types, to_max_types);
         const auto & result_variant_info = result_dynamic_column->getVariantInfo();
         auto & result_variant_column = result_dynamic_column->getVariantColumn();
@@ -4546,39 +4611,47 @@ FunctionCast::WrapperType FunctionCast::createEnumWrapper(
         return createStringToEnumWrapper<ColumnFixedString, EnumType>(requested_result_is_nullable);
     else if (isNativeNumber(from_type))
     {
-        if (!settings.check_conversion_from_numbers_to_enum)
+        if (!settings.check_conversion_from_numbers_to_enum && cast_type == CastType::nonAccurate)
         {
             auto function = Function::createFromSettings(settings);
             return createFunctionAdaptor(function, from_type);
         }
 
         if (checkAndGetDataType<DataTypeInt8>(from_type.get()))
-            return createNumberToEnumWrapper<ColumnInt8, EnumType>();
+            return createNumberToEnumWrapper<ColumnInt8, EnumType>(requested_result_is_nullable);
         else if (checkAndGetDataType<DataTypeInt16>(from_type.get()))
-            return createNumberToEnumWrapper<ColumnInt16, EnumType>();
+            return createNumberToEnumWrapper<ColumnInt16, EnumType>(requested_result_is_nullable);
         else if (checkAndGetDataType<DataTypeInt32>(from_type.get()))
-            return createNumberToEnumWrapper<ColumnInt32, EnumType>();
+            return createNumberToEnumWrapper<ColumnInt32, EnumType>(requested_result_is_nullable);
         else if (checkAndGetDataType<DataTypeInt64>(from_type.get()))
-            return createNumberToEnumWrapper<ColumnInt64, EnumType>();
+            return createNumberToEnumWrapper<ColumnInt64, EnumType>(requested_result_is_nullable);
         else if (checkAndGetDataType<DataTypeUInt8>(from_type.get()))
-            return createNumberToEnumWrapper<ColumnUInt8, EnumType>();
+            return createNumberToEnumWrapper<ColumnUInt8, EnumType>(requested_result_is_nullable);
         else if (checkAndGetDataType<DataTypeUInt16>(from_type.get()))
-            return createNumberToEnumWrapper<ColumnUInt16, EnumType>();
+            return createNumberToEnumWrapper<ColumnUInt16, EnumType>(requested_result_is_nullable);
         else if (checkAndGetDataType<DataTypeUInt32>(from_type.get()))
-            return createNumberToEnumWrapper<ColumnUInt32, EnumType>();
+            return createNumberToEnumWrapper<ColumnUInt32, EnumType>(requested_result_is_nullable);
         else if (checkAndGetDataType<DataTypeUInt64>(from_type.get()))
-            return createNumberToEnumWrapper<ColumnUInt64, EnumType>();
+            return createNumberToEnumWrapper<ColumnUInt64, EnumType>(requested_result_is_nullable);
         else if (checkAndGetDataType<DataTypeFloat32>(from_type.get()))
-            return createNumberToEnumWrapper<ColumnFloat32, EnumType>();
+            return createNumberToEnumWrapper<ColumnFloat32, EnumType>(requested_result_is_nullable);
         else if (checkAndGetDataType<DataTypeFloat64>(from_type.get()))
-            return createNumberToEnumWrapper<ColumnFloat64, EnumType>();
+            return createNumberToEnumWrapper<ColumnFloat64, EnumType>(requested_result_is_nullable);
     }
     else if (isEnum(from_type))
     {
-        auto function = Function::createFromSettings(settings);
-        return createFunctionAdaptor(function, from_type);
+        if (cast_type == CastType::nonAccurate)
+        {
+            auto function = Function::createFromSettings(settings);
+            return createFunctionAdaptor(function, from_type);
+        }
+
+        /// An accurate cast checks an `Enum` value like the number it stores.
+        if (checkAndGetDataType<DataTypeEnum8>(from_type.get()))
+            return createNumberToEnumWrapper<DataTypeEnum8::ColumnType, EnumType>(requested_result_is_nullable);
+        return createNumberToEnumWrapper<DataTypeEnum16::ColumnType, EnumType>(requested_result_is_nullable);
     }
-    else if (cast_type == CastType::accurateOrNull)
+    else if (cast_type == CastType::accurateOrNull && requested_result_is_nullable)
         return createToNullableColumnWrapper();
 
     throw Exception(ErrorCodes::CANNOT_CONVERT_TYPE, "Conversion from {} to {} is not supported",
@@ -4677,12 +4750,17 @@ FunctionCast::WrapperType FunctionCast::createStringToEnumWrapper(bool requested
 }
 
 template <typename ColumnNumberType, typename EnumType>
-FunctionCast::WrapperType FunctionCast::createNumberToEnumWrapper() const
+FunctionCast::WrapperType FunctionCast::createNumberToEnumWrapper(bool requested_result_is_nullable) const
 {
     using FieldType = EnumType::FieldType;
+    using ValueType = typename ColumnNumberType::ValueType;
 
-    return [function_name = cast_name] (
-        ColumnsWithTypeAndName & arguments, const DataTypePtr & res_type, const ColumnNullable * nullable_col, size_t /*input_rows_count*/)
+    const bool accurate_or_null = requested_result_is_nullable && cast_type == CastType::accurateOrNull;
+    const bool strict = cast_type != CastType::nonAccurate;
+    const bool check_value = settings.check_conversion_from_numbers_to_enum;
+
+    return [function_name = cast_name, accurate_or_null, strict, check_value] (
+        ColumnsWithTypeAndName & arguments, const DataTypePtr & res_type, const ColumnNullable * nullable_col, size_t /*input_rows_count*/) -> ColumnPtr
     {
         const auto & first_col = arguments.front().column.get();
         const auto & result_type = typeid_cast<const EnumType &>(*res_type);
@@ -4705,9 +4783,13 @@ FunctionCast::WrapperType FunctionCast::createNumberToEnumWrapper() const
 
         const auto default_enum_value = result_type.getValues().front().second;
 
-        const NullMap * null_map = nullptr;
+        std::optional<NullMapView> null_map;
         if (nullable_col)
-            null_map = &nullable_col->getNullMapData();
+            null_map = nullable_col->tryGetNullMapData();
+
+        ColumnUInt8::MutablePtr col_null_map_to;
+        if (accurate_or_null)
+            col_null_map_to = ColumnUInt8::create(size, false);
 
         for (size_t i = 0; i < size; ++i)
         {
@@ -4715,17 +4797,39 @@ FunctionCast::WrapperType FunctionCast::createNumberToEnumWrapper() const
             {
                 out_data[i] = default_enum_value;
             }
-            else
+            else if (accurate_or_null)
             {
                 FieldType converted_value;
-                if (!accurate::convertNumeric<typename ColumnNumberType::ValueType, FieldType, false>(in_data[i], converted_value))
+                if (isFinite(in_data[i]) && accurate::convertNumeric(in_data[i], converted_value)
+                    && (!check_value || result_type.hasValue(converted_value)))
+                {
+                    out_data[i] = converted_value;
+                }
+                else
+                {
+                    out_data[i] = default_enum_value;
+                    col_null_map_to->getData()[i] = true;
+                }
+            }
+            else
+            {
+                FieldType converted_value{};
+                const bool converted = isFinite(in_data[i])
+                    && (strict
+                        ? accurate::convertNumeric(in_data[i], converted_value)
+                        : accurate::convertNumeric<ValueType, FieldType, false>(in_data[i], converted_value));
+                if (!converted)
                     throw Exception(ErrorCodes::CANNOT_CONVERT_TYPE, "Value {} cannot be converted to enum type", toString(in_data[i]));
 
                 /// Validate that value exists in Enum (throws if not found)
-                (void)result_type.getNameForValue(converted_value);
+                if (check_value)
+                    (void)result_type.getNameForValue(converted_value);
                 out_data[i] = converted_value;
             }
         }
+
+        if (accurate_or_null)
+            return ColumnNullable::create(std::move(res), std::move(col_null_map_to));
 
         return res;
     };
@@ -4758,7 +4862,9 @@ FunctionCast::WrapperType FunctionCast::createEnumToStringWrapper() const
 
             if (auto * res_string = typeid_cast<ColumnString *>(res.get()))
             {
-                const auto * null_map = nullable_col ? &nullable_col->getNullMapData() : nullptr;
+                std::optional<NullMapView> null_map;
+                if (nullable_col)
+                    null_map = nullable_col->tryGetNullMapData();
                 auto & chars = res_string->getChars();
                 auto & offsets = res_string->getOffsets();
                 offsets.resize(size);
@@ -4809,7 +4915,7 @@ FunctionCast::WrapperType FunctionCast::createEnumToStringWrapper() const
 template <typename EnumType>
 static FunctionCast::WrapperType createEnumToLowCardinalityStringWrapper(const DataTypePtr & from_type)
 {
-    auto enum_type = std::static_pointer_cast<const EnumType>(from_type);
+    auto enum_type = boost::static_pointer_cast<const EnumType>(from_type);
     const auto & values = enum_type->getValues();
     const Int32 min_value = values.front().second;
 
@@ -4832,7 +4938,9 @@ static FunctionCast::WrapperType createEnumToLowCardinalityStringWrapper(const D
     {
         const auto & data = typeid_cast<const typename EnumType::ColumnType &>(*arguments.front().column).getData();
         /// Set by a surrounding `Nullable(Tuple(...))`, whose NULL rows hold placeholder values.
-        const auto * null_map = nullable_source ? &nullable_source->getNullMapData() : nullptr;
+        std::optional<NullMapView> null_map;
+        if (nullable_source)
+            null_map = nullable_source->tryGetNullMapData();
         auto indexes = ColumnUInt32::create(data.size());
         auto & indexes_data = indexes->getData();
         for (size_t i = 0; i < data.size(); ++i)
@@ -4879,7 +4987,7 @@ FunctionCast::WrapperType FunctionCast::prepareUnpackDictionaries(
     {
         if (!to_nested->isNullable() && !isVariant(to_type))
         {
-            if (cast_type == CastType::accurateOrNull)
+            if (cast_type == CastType::accurateOrNull && report_failures_as_null)
             {
                 return createToNullableColumnWrapper();
             }
@@ -4980,7 +5088,7 @@ FunctionCast::WrapperType FunctionCast::prepareUnpackDictionaries(
 static ColumnPtr convertNotNullRows(
     const FunctionCast::WrapperType & wrapper,
     ColumnsWithTypeAndName & nested_args,
-    const NullMap & null_map,
+    NullMapView null_map,
     const DataTypePtr & nested_type,
     size_t input_rows_count)
 {
@@ -5060,11 +5168,13 @@ FunctionCast::WrapperType FunctionCast::prepareRemoveNullable(
                 nullable_source = typeid_cast<const ColumnNullable *>(arguments.front().column.get());
             }
 
-            if (exclude_source_nulls)
+            const auto * exclude_nullable_column
+                = exclude_source_nulls ? &assert_cast<const ColumnNullable &>(*arguments.front().column) : nullptr;
+            if (exclude_nullable_column && exclude_nullable_column->hasNullMap())
             {
                 /// The nested column of a NULL row holds a default, not a value to convert.
-                const auto & nullable_column = assert_cast<const ColumnNullable &>(*arguments.front().column);
-                const auto & null_map = nullable_column.getNullMapData();
+                const auto & nullable_column = *exclude_nullable_column;
+                NullMapView null_map = *nullable_column.tryGetNullMapData();
                 const size_t rows_with_nulls = countBytesInFilter(null_map.data(), 0, input_rows_count);
 
                 if (rows_with_nulls == input_rows_count && input_rows_count != 0)
@@ -5073,7 +5183,7 @@ FunctionCast::WrapperType FunctionCast::prepareRemoveNullable(
                 if (rows_with_nulls != 0)
                     return wrapInNullable(
                         convertNotNullRows(wrapper, tmp_args, null_map, nested_type, input_rows_count),
-                        nullable_column.getNullMapColumnPtr());
+                        nullable_column.tryGetNullMapColumnPtr());
             }
 
             /// Perform the requested conversion.
@@ -5107,17 +5217,18 @@ FunctionCast::WrapperType FunctionCast::prepareRemoveNullable(
             {
                 const auto & col = arguments[0].column;
                 const auto & nullable_col = assert_cast<const ColumnNullable &>(*col);
-                const auto & null_map = nullable_col.getNullMapData();
+                auto null_map = nullable_col.tryGetNullMapData();
 
-                if (!memoryIsZero(null_map.data(), 0, null_map.size()))
+                if (null_map && !memoryIsZero(null_map->data(), 0, null_map->size()))
                     throw Exception(ErrorCodes::CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN, "Cannot convert NULL value to non-Nullable type");
             }
 
             const ColumnNullable * nullable_source = typeid_cast<const ColumnNullable *>(arguments.front().column.get());
+            std::optional<NullMapView> source_null_map
+                = report_failures_as_null && exclude_source_nulls && nullable_source ? nullable_source->tryGetNullMapData() : std::nullopt;
             ColumnPtr tmp_res;
-            if (report_failures_as_null && exclude_source_nulls && nullable_source
-                && !memoryIsZero(nullable_source->getNullMapData().data(), 0, input_rows_count))
-                tmp_res = convertNotNullRows(wrapper, tmp_args, nullable_source->getNullMapData(), nested_type, input_rows_count);
+            if (source_null_map && !memoryIsZero(source_null_map->data(), 0, input_rows_count))
+                tmp_res = convertNotNullRows(wrapper, tmp_args, *source_null_map, nested_type, input_rows_count);
             else
                 tmp_res = wrapper(tmp_args, nested_type, nullable_source, input_rows_count);
 
@@ -5176,8 +5287,8 @@ FunctionCast::WrapperType FunctionCast::prepareImpl(const DataTypePtr & from_typ
         using ToDataType = typename Types::LeftType;
 
         if constexpr (is_any_of<ToDataType,
-            DataTypeUInt8, DataTypeUInt16, DataTypeUInt32, DataTypeUInt64, DataTypeUInt128, DataTypeUInt256,
-            DataTypeInt8, DataTypeInt16, DataTypeInt32, DataTypeInt64, DataTypeInt128, DataTypeInt256,
+            DataTypeUInt8, DataTypeUInt16, DataTypeUInt32, DataTypeUInt64, DataTypeUInt128, DataTypeUInt256, DataTypeUInt512,
+            DataTypeInt8, DataTypeInt16, DataTypeInt32, DataTypeInt64, DataTypeInt128, DataTypeInt256, DataTypeInt512,
             DataTypeBFloat16, DataTypeFloat32, DataTypeFloat64,
             DataTypeDate, DataTypeDate32, DataTypeDateTime, DataTypeTime,
             DataTypeUUID, DataTypeIPv4, DataTypeIPv6>)
@@ -5194,7 +5305,7 @@ FunctionCast::WrapperType FunctionCast::prepareImpl(const DataTypePtr & from_typ
         }
         if constexpr (is_any_of<ToDataType,
             DataTypeDecimal<Decimal32>, DataTypeDecimal<Decimal64>,
-            DataTypeDecimal<Decimal128>, DataTypeDecimal<Decimal256>,
+            DataTypeDecimal<Decimal128>, DataTypeDecimal<Decimal256>, DataTypeDecimal<Decimal512>,
             DataTypeDateTime64, DataTypeTime64>)
         {
             ret = createDecimalWrapper(from_type, checkAndGetDataType<ToDataType>(to_type.get()), requested_result_is_nullable);
@@ -5223,7 +5334,9 @@ FunctionCast::WrapperType FunctionCast::prepareImpl(const DataTypePtr & from_typ
                     if (!WhichDataType(result_type).isIPv4())
                         throw Exception(ErrorCodes::TYPE_MISMATCH, "Wrong result type {}. Expected IPv4", result_type->getName());
 
-                    const auto * null_map = column_nullable ? &column_nullable->getNullMapData() : nullptr;
+                    std::optional<NullMapView> null_map;
+                    if (column_nullable)
+                        null_map = column_nullable->tryGetNullMapData();
                     if (requested_result_is_nullable)
                         return convertToIPv4<IPStringToNumExceptionMode::Null>(arguments[0].column, null_map);
                     else if (settings.cast_ipv4_ipv6_default_on_conversion_error || settings.input_format_ipv4_default_on_conversion_error)
@@ -5247,7 +5360,9 @@ FunctionCast::WrapperType FunctionCast::prepareImpl(const DataTypePtr & from_typ
                         throw Exception(
                             ErrorCodes::TYPE_MISMATCH, "Wrong result type {}. Expected IPv6", result_type->getName());
 
-                    const auto * null_map = column_nullable ? &column_nullable->getNullMapData() : nullptr;
+                    std::optional<NullMapView> null_map;
+                    if (column_nullable)
+                        null_map = column_nullable->tryGetNullMapData();
                     if (requested_result_is_nullable)
                         return convertToIPv6<IPStringToNumExceptionMode::Null>(arguments[0].column, null_map);
                     else if (settings.cast_ipv4_ipv6_default_on_conversion_error || settings.input_format_ipv6_default_on_conversion_error)
@@ -5275,7 +5390,9 @@ FunctionCast::WrapperType FunctionCast::prepareImpl(const DataTypePtr & from_typ
                     throw Exception(
                         ErrorCodes::TYPE_MISMATCH, "Wrong result type {}. Expected IPv4", result_type->getName());
 
-                const auto * null_map = column_nullable ? &column_nullable->getNullMapData() : nullptr;
+                std::optional<NullMapView> null_map;
+                if (column_nullable)
+                    null_map = column_nullable->tryGetNullMapData();
                 if (requested_result_is_nullable)
                     return convertIPv6ToIPv4<IPStringToNumExceptionMode::Null>(arguments[0].column, null_map);
                 else if (settings.cast_ipv4_ipv6_default_on_conversion_error)
@@ -5324,20 +5441,20 @@ FunctionCast::WrapperType FunctionCast::prepareImpl(const DataTypePtr & from_typ
         case TypeIndex::Tuple:
             return createTupleWrapper(from_type, checkAndGetDataType<DataTypeTuple>(to_type.get()), requested_result_is_nullable);
         case TypeIndex::QBit:
-            return createQBitWrapper(from_type, static_cast<const DataTypeQBit &>(*to_type));
+            return createQBitWrapper(from_type, static_cast<const DataTypeQBit &>(*to_type), requested_result_is_nullable);
         case TypeIndex::Map:
             return createMapWrapper(from_type, checkAndGetDataType<DataTypeMap>(to_type.get()));
         case TypeIndex::Object:
             return createObjectWrapper(from_type, checkAndGetDataType<DataTypeObject>(to_type.get()), requested_result_is_nullable);
         case TypeIndex::AggregateFunction:
-            return createAggregateFunctionWrapper(from_type, checkAndGetDataType<DataTypeAggregateFunction>(to_type.get()));
+            return createAggregateFunctionWrapper(from_type, checkAndGetDataType<DataTypeAggregateFunction>(to_type.get()), requested_result_is_nullable);
         case TypeIndex::Interval:
             return createIntervalWrapper(from_type, checkAndGetDataType<DataTypeInterval>(to_type.get())->getKind());
         default:
             break;
     }
 
-    if (cast_type == CastType::accurateOrNull)
+    if (cast_type == CastType::accurateOrNull && requested_result_is_nullable)
         return createToNullableColumnWrapper();
     else
         throw Exception(ErrorCodes::CANNOT_CONVERT_TYPE, "Conversion from {} to {} is not supported",
@@ -5349,9 +5466,9 @@ FunctionCast::WrapperType FunctionCast::prepareImpl(const DataTypePtr & from_typ
 FunctionConvertSettingsPtr createFunctionConvertSettings(
     const ContextPtr & context,
     FormatSettings::DateTimeOverflowBehavior date_time_overflow_behavior,
-    TupleElementsMatching tuple_elements_matching)
+    const InternalCastSettings & internal_settings)
 {
-    return std::make_shared<const FunctionConvertSettings>(context, date_time_overflow_behavior, tuple_elements_matching);
+    return std::make_shared<const FunctionConvertSettings>(context, date_time_overflow_behavior, internal_settings);
 }
 
 FunctionBasePtr createFunctionBaseCast(
@@ -5406,8 +5523,8 @@ FunctionBasePtr createFunctionBaseCast(
         };
     }
     else if (castTypeToEither<
-        DataTypeUInt8, DataTypeUInt16, DataTypeUInt32, DataTypeUInt64, DataTypeUInt128, DataTypeUInt256,
-        DataTypeInt8, DataTypeInt16, DataTypeInt32, DataTypeInt64, DataTypeInt128, DataTypeInt256,
+        DataTypeUInt8, DataTypeUInt16, DataTypeUInt32, DataTypeUInt64, DataTypeUInt128, DataTypeUInt256, DataTypeUInt512,
+        DataTypeInt8, DataTypeInt16, DataTypeInt32, DataTypeInt64, DataTypeInt128, DataTypeInt256, DataTypeInt512,
         DataTypeFloat32, DataTypeFloat64,
         DataTypeDate, DataTypeDate32, DataTypeDateTime, DataTypeDateTime64, DataTypeTime, DataTypeTime64,
         DataTypeString>(monotonicity_result_type.get(), [&](auto & type)
@@ -5457,10 +5574,57 @@ bool castType(const IDataType * type, auto && f)
     return castTypeToEither(Types{}, type, std::forward<decltype(f)>(f));
 }
 
-template <typename F>
-bool castBothTypes(const IDataType * left, const IDataType * right, F && f)
+/// What the code of the JIT depends on in a type of a conversion. The conversions are compiled between the numbers
+/// and the decimals of the list of `castType`.
+struct CompiledConversionType
 {
-    return castType(left, [&](const auto & left_) { return castType(right, [&](const auto & right_) { return f(left_, right_); }); });
+    enum class Kind : UInt8
+    {
+        Other,
+        Integer,
+        Float,
+        Decimal,
+    };
+
+    Kind kind = Kind::Other;
+    bool is_unsigned = false;
+    /// Of a number, or of the native type of a decimal.
+    size_t size = 0;
+
+    [[nodiscard]] bool isNumber() const { return kind == Kind::Integer || kind == Kind::Float; }
+};
+
+/// The code below is not inside a lambda that is instantiated for every pair of the types of `castType`, as it was:
+/// such instances have the same machine code for most of the pairs, but the linker does not fold them, because a function
+/// that has to destroy something when an exception is thrown through it is not a subject of the folding of identical code.
+static CompiledConversionType getCompiledConversionType(const IDataType * type)
+{
+    CompiledConversionType res;
+    castType(type, [&](const auto & data_type)
+    {
+        using DataType = std::decay_t<decltype(data_type)>;
+        if constexpr (IsDataTypeNumber<DataType>)
+        {
+            using FieldType = typename DataType::FieldType;
+            res.kind = is_floating_point<FieldType> ? CompiledConversionType::Kind::Float : CompiledConversionType::Kind::Integer;
+            res.is_unsigned = is_unsigned_v<FieldType>;
+            res.size = sizeof(FieldType);
+        }
+        else if constexpr (IsDataTypeDecimal<DataType>)
+        {
+            res.kind = CompiledConversionType::Kind::Decimal;
+            res.size = sizeof(NativeType<typename DataType::FieldType>);
+        }
+        return true;
+    });
+    return res;
+}
+
+/// The decimals of the list of `castType`.
+static bool castDecimalType(const IDataType * type, auto && f)
+{
+    return castTypeToEither<DataTypeDecimal32, DataTypeDecimal64, DataTypeDecimal128, DataTypeDecimal256>(
+        type, std::forward<decltype(f)>(f));
 }
 
 /// Whether a numeric conversion `from` -> `to` can be JIT-compiled. Compiled code cannot raise, so only
@@ -5470,34 +5634,26 @@ bool castBothTypes(const IDataType * left, const IDataType * right, F && f)
 /// `Decimal` destination range-checks `value * 10^scale`; `fptosi` / `fptoui` are undefined out of range.
 static bool isCompilableNumericConversion(const IDataType * from, const IDataType * to)
 {
-    return castBothTypes(from, to, [](const auto & left, const auto & right)
-    {
-        using LeftDataType = std::decay_t<decltype(left)>;
-        using RightDataType = std::decay_t<decltype(right)>;
+    auto from_type = getCompiledConversionType(from);
+    auto to_type = getCompiledConversionType(to);
 
-        if constexpr (IsDataTypeDecimalOrNumber<LeftDataType> && IsDataTypeDecimalOrNumber<RightDataType>)
-        {
-            if constexpr (IsDataTypeNumber<LeftDataType> && IsDataTypeNumber<RightDataType>)
-            {
-                if constexpr (is_floating_point<typename LeftDataType::FieldType>
-                    && !is_floating_point<typename RightDataType::FieldType>)
-                    return isBool(right.getPtr());
-                return true;
-            }
-            else if constexpr (IsDataTypeDecimal<LeftDataType> && IsDataTypeNumber<RightDataType>)
-            {
-                using RightFieldType = typename RightDataType::FieldType;
-                if (isBool(right.getPtr()))
-                    return true;
-                if constexpr (is_floating_point<RightFieldType>)
-                    return true;
-                else
-                    return !is_unsigned_v<RightFieldType>
-                        && sizeof(RightFieldType) >= sizeof(NativeType<typename LeftDataType::FieldType>);
-            }
-        }
-        return false;
-    });
+    if (from_type.isNumber() && to_type.isNumber())
+    {
+        if (from_type.kind == CompiledConversionType::Kind::Float && to_type.kind != CompiledConversionType::Kind::Float)
+            return isBool(to->getPtr());
+        return true;
+    }
+
+    if (from_type.kind == CompiledConversionType::Kind::Decimal && to_type.isNumber())
+    {
+        if (isBool(to->getPtr()))
+            return true;
+        if (to_type.kind == CompiledConversionType::Kind::Float)
+            return true;
+        return !to_type.is_unsigned && to_type.size >= from_type.size;
+    }
+
+    return false;
 }
 
 bool convertIsCompilableImpl(const DataTypes & types, const DataTypePtr & result_type)
@@ -5511,93 +5667,107 @@ bool convertIsCompilableImpl(const DataTypes & types, const DataTypePtr & result
     return isCompilableNumericConversion(types[0].get(), result_type.get());
 }
 
-llvm::Value * convertCompileImpl(llvm::IRBuilderBase & builder, const ValuesWithType & arguments, const DataTypePtr & result_type)
+static llvm::Value * compileNumberToDecimal(
+    llvm::IRBuilderBase & builder, const DataTypePtr & from_type, llvm::Value * from_value, const DataTypePtr & to_type, bool from_float)
 {
     llvm::Value * result = nullptr;
-    castBothTypes(
-        arguments[0].type.get(),
-        result_type.get(),
-        [&](const auto & left, const auto & right)
+    castDecimalType(to_type.get(), [&](const auto & decimal_type)
+    {
+        using DecimalFieldType = typename std::decay_t<decltype(decimal_type)>::FieldType;
+
+        auto scale = decimal_type.getScale();
+        auto multiplier = DecimalUtils::scaleMultiplier<NativeType<DecimalFieldType>>(scale);
+        if (from_float)
         {
-            using LeftDataType = std::decay_t<decltype(left)>;
-            using RightDataType = std::decay_t<decltype(right)>;
-            if constexpr (IsDataTypeDecimalOrNumber<LeftDataType> && IsDataTypeDecimalOrNumber<RightDataType>)
+            auto * from_native_type = from_value->getType();
+            result = builder.CreateFMul(from_value, llvm::ConstantFP::get(from_native_type, static_cast<double>(multiplier)));
+            result = nativeCast(builder, from_type, result, to_type);
+        }
+        else
+        {
+            auto * converted_value = nativeCast(builder, from_type, from_value, to_type);
+            auto * multiplier_value = getNativeValue(builder, to_type, DecimalFieldType(multiplier));
+            result = builder.CreateMul(converted_value, multiplier_value);
+        }
+        return true;
+    });
+    return result;
+}
+
+static llvm::Value * compileDecimalToNumber(
+    llvm::IRBuilderBase & builder, const DataTypePtr & from_type, llvm::Value * from_value, const DataTypePtr & to_type, bool to_float)
+{
+    llvm::Value * result = nullptr;
+    castDecimalType(from_type.get(), [&](const auto & decimal_type)
+    {
+        using NativeDecimalType = NativeType<typename std::decay_t<decltype(decimal_type)>::FieldType>;
+
+        auto scale = decimal_type.getScale();
+        auto divider = DecimalUtils::scaleMultiplier<NativeDecimalType>(scale);
+        if (to_float)
+        {
+            DataTypePtr double_type = make_intrusive<DataTypeFloat64>();
+            auto * double_value = nativeCast(builder, from_type, from_value, double_type);
+            auto * d = llvm::ConstantFP::get(builder.getDoubleTy(), static_cast<double>(divider));
+            result = nativeCast(builder, double_type, builder.CreateFDiv(double_value, d), to_type);
+        }
+        else
+        {
+            llvm::Value * d = nullptr;
+            auto * from_native_type = from_value->getType();
+            if constexpr (std::is_integral_v<NativeDecimalType>)
+                d = llvm::ConstantInt::get(from_native_type, static_cast<uint64_t>(divider), true);
+            else
             {
-                using LeftFieldType = typename LeftDataType::FieldType;
-                using RightFieldType = typename RightDataType::FieldType;
-
-                if (isBool(right.getPtr()))
-                {
-                    /// nativeBoolCast returns i1, but Bool (UInt8) needs i8
-                    auto * bool_value = nativeBoolCast(builder, arguments[0]);
-                    result = builder.CreateZExt(bool_value, builder.getInt8Ty());
-                    return true;
-                }
-
-                if constexpr (IsDataTypeNumber<LeftDataType> && IsDataTypeNumber<RightDataType>)
-                {
-                    result = nativeCast(builder, arguments[0], right.getPtr());
-                    return true;
-                }
-                else if constexpr (IsDataTypeNumber<LeftDataType> && IsDataTypeDecimal<RightDataType>)
-                {
-                    /// Interpreted, this conversion range-checks `value * 10^scale`; the lowerings below do not.
-                    chassert(false, "Number to Decimal must not be JIT-compiled");
-
-                    auto scale = right.getScale();
-                    auto multiplier = DecimalUtils::scaleMultiplier<NativeType<RightFieldType>>(scale);
-                    if constexpr (std::is_floating_point_v<LeftFieldType>)
-                    {
-                        /// left type is float and right type is decimal
-                        auto * from_type = arguments[0].value->getType();
-                        auto * from_value = arguments[0].value;
-                        result = builder.CreateFMul(from_value, llvm::ConstantFP::get(from_type, static_cast<double>(multiplier)));
-                        result = nativeCast(builder, left.getPtr(), result, right.getPtr());
-                    }
-                    else
-                    {
-                        /// left type is integer and right type is decimal
-                        auto * from_value = nativeCast(builder, arguments[0], right.getPtr());
-                        auto * multiplier_value = getNativeValue(builder, right.getPtr(), RightFieldType(multiplier));
-                        result = builder.CreateMul(from_value, multiplier_value);
-                    }
-                    return true;
-                }
-                else if constexpr (IsDataTypeDecimal<LeftDataType> && IsDataTypeNumber<RightDataType>)
-                {
-                    auto scale = left.getScale();
-                    auto divider = DecimalUtils::scaleMultiplier<NativeType<LeftFieldType>>(scale);
-                    if constexpr (std::is_floating_point_v<RightFieldType>)
-                    {
-                        DataTypePtr double_type = std::make_shared<DataTypeFloat64>();
-                        auto * from_value = nativeCast(builder, arguments[0], double_type);
-                        auto * d = llvm::ConstantFP::get(builder.getDoubleTy(), static_cast<double>(divider));
-                        result = nativeCast(builder, double_type, builder.CreateFDiv(from_value, d), right.getPtr());
-                    }
-                    else
-                    {
-                        llvm::Value * d = nullptr;
-                        auto * from_type = arguments[0].value->getType();
-                        if constexpr (std::is_integral_v<NativeType<LeftFieldType>>)
-                            d = llvm::ConstantInt::get(from_type, static_cast<uint64_t>(divider), true);
-                        else
-                        {
-                            llvm::APInt v(from_type->getIntegerBitWidth(), divider.items);
-                            d = llvm::ConstantInt::get(from_type, v);
-                        }
-
-                        auto * from_value = arguments[0].value;
-                        auto * whole_part = builder.CreateSDiv(from_value, d);
-                        result = nativeCast(builder, left.getPtr(), whole_part, right.getPtr());
-                    }
-                    return true;
-                }
+                llvm::APInt v(from_native_type->getIntegerBitWidth(), divider.items);
+                d = llvm::ConstantInt::get(from_native_type, v);
             }
 
-            return false;
-        });
-
+            auto * whole_part = builder.CreateSDiv(from_value, d);
+            result = nativeCast(builder, from_type, whole_part, to_type);
+        }
+        return true;
+    });
     return result;
+}
+
+/// The code of the conversion of `from_value` of `from_type` to `to_type`, with `to_is_bool` if the result is `Bool`.
+/// Returns nullptr if it is not a conversion between the numbers and the decimals, or it is from a decimal to a decimal.
+static llvm::Value * compileNumericConversion(
+    llvm::IRBuilderBase & builder, const DataTypePtr & from_type, llvm::Value * from_value, const DataTypePtr & to_type, bool to_is_bool)
+{
+    auto from = getCompiledConversionType(from_type.get());
+    auto to = getCompiledConversionType(to_type.get());
+
+    if (from.kind == CompiledConversionType::Kind::Other || to.kind == CompiledConversionType::Kind::Other)
+        return nullptr;
+
+    if (to_is_bool)
+    {
+        /// nativeBoolCast returns i1, but Bool (UInt8) needs i8
+        auto * bool_value = nativeBoolCast(builder, from_type, from_value);
+        return builder.CreateZExt(bool_value, builder.getInt8Ty());
+    }
+
+    if (from.isNumber() && to.isNumber())
+        return nativeCast(builder, from_type, from_value, to_type);
+
+    if (from.isNumber() && to.kind == CompiledConversionType::Kind::Decimal)
+    {
+        /// Interpreted, this conversion range-checks `value * 10^scale`; the lowerings below do not.
+        chassert(false, "Number to Decimal must not be JIT-compiled");
+        return compileNumberToDecimal(builder, from_type, from_value, to_type, from.kind == CompiledConversionType::Kind::Float);
+    }
+
+    if (from.kind == CompiledConversionType::Kind::Decimal && to.isNumber())
+        return compileDecimalToNumber(builder, from_type, from_value, to_type, to.kind == CompiledConversionType::Kind::Float);
+
+    return nullptr;
+}
+
+llvm::Value * convertCompileImpl(llvm::IRBuilderBase & builder, const ValuesWithType & arguments, const DataTypePtr & result_type)
+{
+    return compileNumericConversion(builder, arguments[0].type, arguments[0].value, result_type, isBool(result_type));
 }
 
 
@@ -5627,7 +5797,6 @@ llvm::Value * FunctionCast::compile(llvm::IRBuilderBase & builder, const ValuesW
     const auto & input_type = arguments[0].type;
     const auto & result_type = getResultType();
 
-    llvm::Value * result_value = nullptr;
     llvm::Value * input_value = arguments[0].value;
     llvm::Value * input_isnull = nullptr;
     if (input_type->isNullable())
@@ -5639,87 +5808,9 @@ llvm::Value * FunctionCast::compile(llvm::IRBuilderBase & builder, const ValuesW
     auto denull_input_type = removeNullable(input_type);
     auto denull_result_type = removeNullable(result_type);
 
-    castBothTypes(
-        denull_input_type.get(),
-        denull_result_type.get(),
-        [&](const auto & left, const auto & right)
-        {
-            using LeftDataType = std::decay_t<decltype(left)>;
-            using RightDataType = std::decay_t<decltype(right)>;
-
-            if constexpr (IsDataTypeDecimalOrNumber<LeftDataType> && IsDataTypeDecimalOrNumber<RightDataType>)
-            {
-                using LeftFieldType = typename LeftDataType::FieldType;
-                using RightFieldType = typename RightDataType::FieldType;
-
-                if (isBool(right.getPtr()) || isSimpleAggregateFunctionOfBool(right))
-                {
-                    /// nativeBoolCast returns i1, but Bool (UInt8) needs i8
-                    auto * bool_value = nativeBoolCast(builder, left.getPtr(), input_value);
-                    result_value = builder.CreateZExt(bool_value, builder.getInt8Ty());
-                    return true;
-                }
-
-                if constexpr (IsDataTypeNumber<LeftDataType> && IsDataTypeNumber<RightDataType>)
-                {
-                    result_value = nativeCast(builder, left.getPtr(), input_value, right.getPtr());
-                    return true;
-                }
-                else if constexpr (IsDataTypeNumber<LeftDataType> && IsDataTypeDecimal<RightDataType>)
-                {
-                    /// Interpreted, this conversion range-checks `value * 10^scale`; the lowerings below do not.
-                    chassert(false, "Number to Decimal must not be JIT-compiled");
-
-                    auto scale = right.getScale();
-                    auto multiplier = DecimalUtils::scaleMultiplier<NativeType<RightFieldType>>(scale);
-                    if constexpr (std::is_floating_point_v<LeftFieldType>)
-                    {
-                        /// left type is float and right type is decimal
-                        auto * from_type = toNativeType(builder, left);
-                        result_value = builder.CreateFMul(input_value, llvm::ConstantFP::get(from_type, static_cast<double>(multiplier)));
-                        result_value = nativeCast(builder, left.getPtr(), result_value, right.getPtr());
-                    }
-                    else
-                    {
-                        /// left type is integer and right type is decimal
-                        auto * from_value = nativeCast(builder, left.getPtr(), input_value, right.getPtr());
-                        auto * multiplier_value = getNativeValue(builder, right.getPtr(), RightFieldType(multiplier));
-                        result_value = builder.CreateMul(from_value, multiplier_value);
-                    }
-                    return true;
-                }
-                else if constexpr (IsDataTypeDecimal<LeftDataType> && IsDataTypeNumber<RightDataType>)
-                {
-                    auto scale = left.getScale();
-                    auto divider = DecimalUtils::scaleMultiplier<NativeType<LeftFieldType>>(scale);
-                    if constexpr (std::is_floating_point_v<RightFieldType>)
-                    {
-                        DataTypePtr double_type = std::make_shared<DataTypeFloat64>();
-                        auto * from_value = nativeCast(builder, left.getPtr(), input_value, double_type);
-                        auto * d = llvm::ConstantFP::get(builder.getDoubleTy(), static_cast<double>(divider));
-                        result_value = nativeCast(builder, double_type, builder.CreateFDiv(from_value, d), right.getPtr());
-                    }
-                    else
-                    {
-                        llvm::Value * d = nullptr;
-                        auto * from_type = toNativeType(builder, left.getPtr());
-                        if constexpr (std::is_integral_v<NativeType<LeftFieldType>>)
-                            d = llvm::ConstantInt::get(from_type, static_cast<uint64_t>(divider), true);
-                        else
-                        {
-                            llvm::APInt v(from_type->getIntegerBitWidth(), divider.items);
-                            d = llvm::ConstantInt::get(from_type, v);
-                        }
-
-                        auto * from_value = input_value;
-                        auto * whole_part = builder.CreateSDiv(from_value, d);
-                        result_value = nativeCast(builder, left.getPtr(), whole_part, right.getPtr());
-                    }
-                    return true;
-                }
-            }
-            return false;
-        });
+    llvm::Value * result_value = compileNumericConversion(
+        builder, denull_input_type, input_value, denull_result_type,
+        isBool(denull_result_type) || isSimpleAggregateFunctionOfBool(*denull_result_type));
 
         if (!result_value)
             throw Exception(

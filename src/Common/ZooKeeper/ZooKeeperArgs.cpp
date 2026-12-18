@@ -278,6 +278,10 @@ void ZooKeeperArgs::initFromKeeperSection(const Poco::Util::AbstractConfiguratio
         {
             use_compression = config.getBool(config_name + "." + key);
         }
+        else if (key == "pipelined_requests")
+        {
+            pipelined_requests = config.getBool(config_name + "." + key);
+        }
         else if (key == "use_xid_64")
         {
             use_xid_64 = config.getBool(config_name + "." + key);

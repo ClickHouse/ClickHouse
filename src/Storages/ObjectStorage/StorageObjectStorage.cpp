@@ -16,6 +16,7 @@
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/DDLTask.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/RenameColumnVisitor.h>
 #include <Storages/AlterCommands.h>
@@ -244,7 +245,7 @@ StorageObjectStorage::StorageObjectStorage(
         && !configuration->isDataLakeConfiguration();
     const bool catalog_manages_created_location
         = catalog_ && catalog_->managesTableLocation() && mode == LoadingStrictnessLevel::CREATE;
-    const bool is_attach = mode >= LoadingStrictnessLevel::ATTACH;
+    const bool is_attach = expectsExistingState(mode);
     const bool do_lazy_init = (lazy_init || catalog_manages_created_location || is_attach)
         && !need_resolve_columns_or_format && !need_resolve_sample_path;
     LOG_DEBUG(
@@ -284,7 +285,7 @@ StorageObjectStorage::StorageObjectStorage(
     {
         // If we don't have format or schema yet, we can't ignore failed configuration update,
         // because relevant configuration is crucial for format and schema inference
-        if (mode <= LoadingStrictnessLevel::CREATE || need_resolve_columns_or_format)
+        if (mode == LoadingStrictnessLevel::CREATE || need_resolve_columns_or_format)
         {
             throw;
         }
@@ -446,9 +447,9 @@ VirtualColumnsDescription StorageObjectStorage::createVirtualColumns(
     {
         virtual_columns_desc.addEphemeral(
             "_headers",
-            std::make_shared<DataTypeMap>(
-                std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()),
-                std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>())),
+            make_intrusive<DataTypeMap>(
+                make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()),
+                make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>())),
             "",
             VirtualsMaterializationPlace::Reader);
     }
@@ -524,6 +525,14 @@ bool StorageObjectStorage::supportsDelete() const
     if (configuration->isDataLakeConfiguration())
         configuration->lazyInitializeIfNeeded(object_storage, CurrentThread::tryGetQueryContext());
     return configuration->supportsDelete();
+}
+
+bool StorageObjectStorage::supportsTruncate() const
+{
+    if (!configuration->isDataLakeConfiguration())
+        return true;
+
+    return configuration->supportsTruncate();
 }
 
 bool StorageObjectStorage::supportsParallelInsert() const
@@ -732,6 +741,25 @@ std::optional<UInt64> StorageObjectStorage::totalRowsInSnapshot(const StorageSna
         configuration->update(object_storage, query_context);
 
     return configuration->totalRows(query_context, state);
+}
+
+std::optional<MinMaxCountStatistics>
+StorageObjectStorage::getMinMaxCountStatistics(
+    const MinMaxCountColumns & columns, const StorageSnapshotPtr & storage_snapshot, ContextPtr query_context) const
+{
+    if (!configuration->isDataLakeConfiguration() || distributed_processing)
+        return std::nullopt;
+
+    std::optional<DataLakeTableStateSnapshot> state;
+    if (storage_snapshot && storage_snapshot->metadata)
+        state = storage_snapshot->metadata->datalake_table_state;
+
+    if (is_table_function || state)
+        configuration->lazyInitializeIfNeeded(object_storage, query_context);
+    else
+        configuration->update(object_storage, query_context);
+
+    return configuration->getMinMaxCountStatistics(columns, query_context, state);
 }
 
 std::optional<UInt64> StorageObjectStorage::totalBytes(ContextPtr query_context) const
@@ -986,7 +1014,7 @@ void StorageObjectStorage::addFilterPushedDownByInitiator(QueryPlan & query_plan
     const String decoded = base64Decode(serialized);
     ReadBufferFromString in(decoded);
     DeserializedSetsRegistry registry;
-    auto filter = ActionsDAG::deserialize(in, registry, local_context);
+    auto filter = ActionsDAG::deserialize(in, ActionsDAGSerializationVersion(0), registry, local_context);
     QueryPlan::deserializeAndMakeSets(registry, in, local_context);
 
     const auto header = query_plan.getCurrentHeader();
@@ -1141,16 +1169,29 @@ SinkToStoragePtr StorageObjectStorage::createSink(
         /* fail_if_exists */ settings.create_new_file_on_insert && !settings.truncate_on_insert);
 }
 
+void StorageObjectStorage::checkOptimizeModifiers(const ASTPtr & partition, bool deduplicate, bool cleanup, const String & engine_name)
+{
+    if (partition)
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Partition cannot be specified when optimizing table of type {}", engine_name);
+
+    if (deduplicate)
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "DEDUPLICATE cannot be specified when optimizing table of type {}", engine_name);
+
+    if (cleanup)
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "CLEANUP cannot be specified when optimizing table of type {}", engine_name);
+}
+
 bool StorageObjectStorage::optimize(
     const ASTPtr & /*query*/,
     [[maybe_unused]] const StorageMetadataPtr & metadata_snapshot,
-    const ASTPtr & /*partition*/,
+    const ASTPtr & partition,
     bool /*final*/,
-    bool /*deduplicate*/,
+    bool deduplicate,
     const Names & /* deduplicate_by_columns */,
-    bool /*cleanup*/,
+    bool cleanup,
     [[maybe_unused]] ContextPtr context)
 {
+    checkOptimizeModifiers(partition, deduplicate, cleanup, getName());
     checkSessionMayUseServerIdentity(*object_storage, context);
     return configuration->optimize(object_storage, metadata_snapshot, context, format_settings, catalog);
 }
@@ -1172,8 +1213,11 @@ void StorageObjectStorage::truncate(
 
     if (configuration->isDataLakeConfiguration())
     {
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                        "Truncate is not supported for data lake engine");
+        if (!configuration->supportsTruncate())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Truncate is not supported for this data lake engine");
+
+        getExternalMetadata(local_context)->truncate(local_context, catalog, getStorageID());
+        return;
     }
 
     if (path.hasGlobsIgnorePlaceholders())
@@ -1232,6 +1276,8 @@ void StorageObjectStorage::dropTable(
     {
         const auto [namespace_name, table_name] = DataLake::parseTableName(storage_id.getTableName());
         catalog->dropTable(namespace_name, table_name, drop_context->getSettingsRef()[Setting::iceberg_delete_data_on_drop]);
+        /// The data of a catalog table is left to the catalog: other tables of the catalog may share its location.
+        return;
     }
     configuration->drop(drop_context);
 }
@@ -1334,15 +1380,19 @@ void StorageObjectStorage::addInferredEngineArgsToCreateQuery(ASTs & args, const
 {
     configuration->addStructureAndFormatToArgsIfNeeded(args, "", configuration->format, context, /*with_structure=*/false);
 
-    if (configuration->partition_strategy_was_inferred
+    /// On `ATTACH`, `RESTORE` or replicated-DDL replay the strategy was derived from the stored definition, and
+    /// every later load derives it the same way, so the definition is kept as it is (`RESTORE` compares it
+    /// with the one in the backup).
+    if (configuration->is_create_query
+        && configuration->partition_strategy_was_inferred
         && configuration->partition_strategy_type == PartitionStrategyFactory::StrategyType::NONE
         && !configuration->getRawPath().hasGlobsIgnorePlaceholders()
         && !hasPartitionStrategyArgument(args))
     {
         /// An implicit strategy `none` on a non-globbed path (a `CREATE` under
         /// `file_like_engine_default_partition_strategy = 'wildcard'`) is not recoverable from
-        /// the path shape on reload: `initPartitionStrategy` resolves such a path to `hive` when
-        /// loading from metadata. It must therefore be persisted as an explicit
+        /// the definition on reload: `initPartitionStrategy` resolves such a path to `hive` when
+        /// loading from metadata if `hive` can take the key. It must therefore be persisted as an explicit
         /// `partition_strategy = 'none'` engine argument, which only the S3 and Azure parsers
         /// accept. For any other backend, refuse the definition instead of creating a table
         /// that silently switches to the `hive` strategy after a server restart.
@@ -1370,6 +1420,14 @@ SchemaCache & StorageObjectStorage::getSchemaCache(const ContextPtr & context, c
         static SchemaCache schema_cache(
             context->getConfigRef().getUInt(
                 "schema_inference_cache_max_elements_for_s3",
+                DEFAULT_SCHEMA_CACHE_ELEMENTS));
+        return schema_cache;
+    }
+    if (storage_engine_name == "gcs")
+    {
+        static SchemaCache schema_cache(
+            context->getConfigRef().getUInt(
+                "schema_inference_cache_max_elements_for_gcs",
                 DEFAULT_SCHEMA_CACHE_ELEMENTS));
         return schema_cache;
     }
@@ -1443,6 +1501,9 @@ void StorageObjectStorage::alter(const AlterCommands & params, ContextPtr contex
     params.apply(new_metadata, context);
 
     /// The stored definition of a data lake table gets its `PARTITION BY` and `ORDER BY` with the renamed columns.
+    /// As `AlterCommand::apply` does, a rename that changes what a name inside a lambda refers to is refused, but not by
+    /// a query that runs again a DDL that its initiator has committed.
+    const bool is_secondary_replay = isSecondaryDDLReplay(context);
     auto rename_columns = [&](const ASTPtr & ast) -> ASTPtr
     {
         if (!ast)
@@ -1453,7 +1514,10 @@ void StorageObjectStorage::alter(const AlterCommands & params, ContextPtr contex
             if (command.type != AlterCommand::RENAME_COLUMN)
                 continue;
             RenameColumnData rename_data{command.column_name, command.rename_to, /*rename_subcolumns=*/true, &new_metadata.columns};
-            RenameColumnVisitor(rename_data).visit(renamed);
+            if (is_secondary_replay)
+                RenameColumnVisitor(rename_data).visit(renamed);
+            else
+                renameColumnInStoredExpression(renamed, rename_data);
         }
         return renamed;
     };

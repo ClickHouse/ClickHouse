@@ -1,6 +1,9 @@
+import os
+
 import pytest
 
-from helpers.cluster import ClickHouseCluster, is_arm
+from helpers.cluster import CLICKHOUSE_ROOT_DIR, ClickHouseCluster, is_arm
+from helpers.test_tools import wait_condition
 
 cluster = ClickHouseCluster(__file__)
 node1 = cluster.add_instance("node1", main_configs=["configs/config_with_hosts.xml"])
@@ -474,6 +477,156 @@ def test_mysql_dictionary_replica_inherited_port_host_filter(start_cluster):
     )
     assert "not allowed" not in error, f"Filter rejected an allowed replica: {error}"
     node8.query("DROP DICTIONARY IF EXISTS default.test_mysql_own_port")
+
+
+def test_mongodb_discovered_member_host_filter(start_cluster):
+    """The members of a MongoDB replica set that the client learns about from the given server
+    are checked with the host filter before the client connects to them."""
+    # A fake replica set of a primary and a secondary runs in the container of the node,
+    # which allows only 127.0.0.1:3306 and 127.0.0.1:3308.
+    script = "/tmp/fake_mongodb_server.py"
+    node8.copy_file_to_container(
+        os.path.join(
+            CLICKHOUSE_ROOT_DIR,
+            "tests/queries/0_stateless/helpers/fake_mongodb_server.py",
+        ),
+        script,
+    )
+
+    def start(name, ports):
+        prefix = f"/tmp/{name}"
+        node8.exec_in_container(
+            [
+                "bash",
+                "-c",
+                f"rm -f {prefix}.ports {prefix}.log; "
+                f"python3 {script} --topology replica_set --ports {ports} --log-connections"
+                f" --port-file {prefix}.ports --log {prefix}.log"
+                f" > /var/log/clickhouse-server/{name}.out 2>&1 & echo $! > {prefix}.pid",
+            ],
+            detach=True,
+        )
+        # The port file appears when both servers listen.
+        wait_condition(
+            lambda: node8.exec_in_container(
+                ["bash", "-c", f"cat {prefix}.ports 2>/dev/null"], nothrow=True
+            ).split(),
+            lambda listening: len(listening) == 2,
+            max_attempts=40,
+            delay=0.5,
+        )
+
+    def stop(name):
+        # Waits for the process to exit, so that its ports are free for the next one.
+        node8.exec_in_container(
+            [
+                "bash",
+                "-c",
+                f"kill $(cat /tmp/{name}.pid) && tail --pid=$(cat /tmp/{name}.pid) -f /dev/null",
+            ],
+            nothrow=True,
+        )
+
+    def log(name):
+        return node8.exec_in_container(["bash", "-c", f"cat /tmp/{name}.log"])
+
+    def select(read_preference):
+        return (
+            "SELECT count() FROM mongodb("
+            f"'mongodb://127.0.0.1:3306/db?replicaSet=rs&readPreference={read_preference}',"
+            " 'numbers', 'x Int32')"
+        )
+
+    try:
+        # Both members are allowed: the secondary is learned from the primary, and it serves the query.
+        start("mongodb_allowed", "3306,3308")
+        assert node8.query(select("secondary")) == "10\n"
+        assert '"server": "secondary", "command": {"find"' in log("mongodb_allowed")
+    finally:
+        stop("mongodb_allowed")
+
+    try:
+        # The secondary listens on a port that is not allowed: nothing connects to it.
+        start("mongodb_not_allowed", "3306,3307")
+        error = node8.query_and_get_error(select("secondary"))
+        assert "127.0.0.1:3307" in error and "not allowed" in error, error
+        assert node8.query(select("secondaryPreferred")) == "10\n"
+        received = log("mongodb_not_allowed")
+        assert '"server": "primary", "command": {"find"' in received
+        assert '"server": "secondary"' not in received
+    finally:
+        stop("mongodb_not_allowed")
+
+
+def test_hdfs_datanode_host_filter(start_cluster):
+    """The datanodes that the namenode returns are checked with the host filter before the client connects to them."""
+    # A fake namenode on 127.0.0.1:3306 returns one block on a fake datanode. The node allows only 127.0.0.1:3306 and 127.0.0.1:3308.
+    script = "/tmp/fake_hdfs.py"
+    node8.copy_file_to_container(
+        os.path.join(os.path.dirname(__file__), "fake_hdfs.py"), script
+    )
+
+    def start(name, datanode_port, options=""):
+        prefix = f"/tmp/{name}"
+        node8.exec_in_container(
+            [
+                "bash",
+                "-c",
+                f"rm -f {prefix}.ready {prefix}.log; touch {prefix}.log; "
+                f"python3 {script} --namenode-port 3306 --datanode-port {datanode_port} {options}"
+                f" --log {prefix}.log --ready-file {prefix}.ready"
+                f" > /var/log/clickhouse-server/{name}.out 2>&1 & echo $! > {prefix}.pid",
+            ],
+            detach=True,
+        )
+        wait_condition(
+            lambda: node8.exec_in_container(
+                ["bash", "-c", f"cat {prefix}.ready 2>/dev/null"], nothrow=True
+            ),
+            lambda ready: ready.strip() == "ready",
+            max_attempts=40,
+            delay=0.5,
+        )
+
+    def stop(name):
+        node8.exec_in_container(
+            [
+                "bash",
+                "-c",
+                f"kill $(cat /tmp/{name}.pid) && tail --pid=$(cat /tmp/{name}.pid) -f /dev/null",
+            ],
+            nothrow=True,
+        )
+
+    def log(name):
+        return node8.exec_in_container(["bash", "-c", f"cat /tmp/{name}.log"])
+
+    select = "SELECT * FROM hdfs('hdfs://127.0.0.1:3306/file.tsv', 'TSV', 's String')"
+
+    try:
+        start("hdfs_allowed", 3308)
+        assert node8.query(select) == "hello\n"
+        assert "datanode connection" in log("hdfs_allowed")
+    finally:
+        stop("hdfs_allowed")
+
+    # Also for a block group of an erasure-coded file, and for the length of the last block of a file that is being
+    # written, which the client asks from the datanode. The refusal is the error of the query: it is not retried
+    # with new locations until the attempts end with `ALL_CONNECTION_TRIES_FAILED`, as the namenode would name
+    # the same datanodes again.
+    for name, options in [
+        ("hdfs_not_allowed", ""),
+        ("hdfs_not_allowed_erasure_coded", "--erasure-coded"),
+        ("hdfs_not_allowed_being_written", "--last-block-being-written"),
+    ]:
+        try:
+            start(name, 3307, options)
+            error = node8.query_and_get_error(select)
+            assert "UNACCEPTABLE_URL" in error, error
+            assert "ALL_CONNECTION_TRIES_FAILED" not in error, error
+            assert "datanode connection" not in log(name)
+        finally:
+            stop(name)
 
 
 def test_table_function_remote(start_cluster):

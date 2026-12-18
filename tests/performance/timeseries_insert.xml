@@ -40,13 +40,14 @@
         </substitution>
     </substitutions>
 
-    <!-- 20000 series with 60 samples each, pushed through TimeSeriesSink in blocks of 2000 series. -->
+    <!-- 20000 series with 60 samples each, pushed through TimeSeriesSink in blocks of 2000 series.
+         The samples start a second after the hour, so that none is on a boundary of a time bucket and a series makes one row. -->
     <query>
         INSERT INTO timeseries_insert_db.{table} (metric_name, tags, samples)
         SELECT
             'metric_' || toString(number % 10),
             map('instance', toString(number), 'job', 'job_' || toString(number % 100), 'env', 'prod'),
-            arrayMap(step -> (toDateTime64(toStartOfHour(now()) - 3600 + step * 15, 3), (sipHash64(number, step) % 1000000) / 1000), range(60))
+            arrayMap(step -> (toDateTime64(toStartOfHour(now()) - 3600 + 1 + step * 15, 3), (sipHash64(number, step) % 1000000) / 1000), range(60))
         FROM numbers(20000)
         SETTINGS max_block_size = 2000, min_insert_block_size_rows = 2000
     </query>

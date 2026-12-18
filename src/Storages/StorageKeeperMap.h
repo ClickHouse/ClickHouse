@@ -33,6 +33,7 @@ public:
         const StorageID & table_id,
         const StorageInMemoryMetadata & metadata,
         bool attach,
+        bool fresh_definition,
         std::string_view primary_key_,
         const std::string & root_path_,
         UInt64 keys_limit_,
@@ -113,6 +114,9 @@ public:
     }
 
     static void dropTableFromZooKeeper(zkutil::ZooKeeperPtr zookeeper, String path_prefix_, String zk_root_path_, String uuid, LoggerPtr logger);
+
+    /// Path of the table in Keeper: `path_prefix` without trailing slashes, followed by `zk_root_path` (starts with '/').
+    static String getRootPathWithPrefix(const String & path_prefix, const String & zk_root_path);
 
 private:
     bool dropTableData(zkutil::ZooKeeperPtr zookeeper, const zkutil::EphemeralNodeHolder::Ptr & metadata_drop_lock);
