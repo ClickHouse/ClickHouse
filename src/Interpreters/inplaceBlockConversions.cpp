@@ -483,10 +483,26 @@ void collectIdentifierNames(const ASTPtr & ast, NameSet & names)
         collectIdentifierNames(child, names);
 }
 
-/// Collect the names of the functions called in an expression: a call may refer to an alias of a lambda.
+/// Collect the names of the functions called in an expression that may refer to a callable alias of the scope of
+/// the expression. A call in the body of a nested lambda that has a callable alias with the same name refers to
+/// that alias (see `collectLambdaBodyLambdaAliases`), so it is not collected: `g(1)` in
+/// `arrayMap(x -> arraySum(arrayMap((y -> y) AS g, [x])) + g(1), [1])` does not call an alias `g` around the lambda.
 void collectCalledFunctionNames(const ASTPtr & ast, NameSet & names)
 {
     checkStackSize();
+
+    if (auto * lambda = tryGetLambda(ast))
+    {
+        const auto & body = lambda->arguments->children[1];
+        NameSet body_names;
+        collectCalledFunctionNames(body, body_names);
+        NameSet body_callable_aliases;
+        collectLambdaBodyLambdaAliases(body, body_callable_aliases);
+        for (const auto & body_name : body_names)
+            if (!body_callable_aliases.contains(body_name))
+                names.insert(body_name);
+        return;
+    }
 
     if (const auto * function = ast->as<ASTFunction>())
         names.insert(function->name);
@@ -592,6 +608,65 @@ void renameLambdaParameterReferences(
             child, old_name, new_name, sibling_parameters, rename_calls, callable_names, called_names, nested_parameters, rename_identifiers);
 }
 
+/// The default expressions of the other columns of the table. The defaults of the missing columns are calculated
+/// together (see `defaultRequiredExpressions`), so they share one scope of aliases: an alias defined in the default of
+/// another column is visible in this one, and an alias defined in this default is visible there. A rewrite of this
+/// default must not be captured by such an alias, and it must not rename an alias that another default may refer to.
+/// Computed on the first use: a rewrite is rare.
+class OtherDefaultsScope
+{
+public:
+    OtherDefaultsScope(const ColumnsDescription & columns_, const String & defined_column_)
+        : columns(columns_), defined_column(defined_column_)
+    {
+    }
+
+    /// The aliases defined in the other defaults outside of the lambdas.
+    const NameSet & aliases() const
+    {
+        compute();
+        return computed_aliases;
+    }
+
+    /// The names a fresh name must not collide with: the columns of the table and the names used in the other defaults.
+    const NameSet & usedNames() const
+    {
+        compute();
+        return computed_used_names;
+    }
+
+private:
+    void compute() const
+    {
+        if (computed)
+            return;
+
+        for (const auto & column : columns)
+        {
+            computed_used_names.insert(column.name);
+            if (column.name == defined_column || !column.default_desc.expression)
+                continue;
+            collectLambdaBodyAliases(column.default_desc.expression, computed_aliases);
+            collectIdentifierNames(column.default_desc.expression, computed_used_names);
+        }
+        computed = true;
+    }
+
+    const ColumnsDescription & columns;
+    const String & defined_column;
+    mutable bool computed = false;
+    mutable NameSet computed_aliases;
+    mutable NameSet computed_used_names;
+};
+
+/// `name`, with as many `_` appended as needed to differ from `used_names` and `reserved_names`.
+String makeFreshName(String name, const NameSet & used_names, const NameSet & reserved_names)
+{
+    while (used_names.contains(name) || reserved_names.contains(name))
+        name += "_";
+    return name;
+}
+
 /// Replace the identifiers `name` with `getSubcolumn(column_name, 'subcolumn_name')`.
 /// Only the free references are replaced: a parameter of a lambda stays an identifier, and the body of a lambda
 /// that binds `name` (`arrayMap(`a.x` -> `a.x` + 1, arr)`) refers to the parameter, not to the subcolumn.
@@ -599,13 +674,15 @@ void renameLambdaParameterReferences(
 /// this name of a lambda around the replacement (`arrayMap(a -> `a.x`, arr)`), or an alias with this name in its body
 /// (`arrayMap(y -> length(([1] AS a)) + `a.x`, arr)`), is renamed, so it does not capture it.
 /// `callable_names` are the callable names visible at `ast`, see `collectLambdaBodyLambdaAliases`.
+/// `reserved_names` are the names that a fresh name must not collide with besides the names of `ast`.
 void replaceIdentifierWithSubcolumnExtraction(
     ASTPtr & ast,
     const String & name,
     const String & column_name,
     const String & subcolumn_name,
     const NameSet & lambda_parameters,
-    const NameSet & callable_names)
+    const NameSet & callable_names,
+    const NameSet & reserved_names)
 {
     checkStackSize();
 
@@ -642,9 +719,7 @@ void replaceIdentifierWithSubcolumnExtraction(
         {
             NameSet used_names;
             collectIdentifierNames(ast, used_names);
-            String new_name = "__lambda_parameter_" + old_name;
-            while (used_names.contains(new_name))
-                new_name += "_";
+            String new_name = makeFreshName("__lambda_parameter_" + old_name, used_names, reserved_names);
 
             NameSet sibling_parameters = bound_names;
             sibling_parameters.erase(old_name);
@@ -682,26 +757,30 @@ void replaceIdentifierWithSubcolumnExtraction(
         if (lambda_aliases.contains("getSubcolumn"))
             rename_binding("getSubcolumn");
 
-        replaceIdentifierWithSubcolumnExtraction(body, name, column_name, subcolumn_name, parameters, body_callable_names);
+        replaceIdentifierWithSubcolumnExtraction(body, name, column_name, subcolumn_name, parameters, body_callable_names, reserved_names);
         return;
     }
 
     for (auto & child : ast->children)
-        replaceIdentifierWithSubcolumnExtraction(child, name, column_name, subcolumn_name, lambda_parameters, callable_names);
+        replaceIdentifierWithSubcolumnExtraction(child, name, column_name, subcolumn_name, lambda_parameters, callable_names, reserved_names);
 }
 
 /// Replace the references `name` to a subcolumn in a default expression with `getSubcolumn(column_name, 'subcolumn_name')`,
 /// keeping the bindings of the other identifiers and function calls, see `replaceIdentifierWithSubcolumnExtraction`.
 /// Returns false if the expression has an alias `name`: the identifiers refer to it then, and nothing is replaced.
+/// Nothing is replaced either if the replacement would change the meaning of the defaults of the other columns, which
+/// share the scope of aliases with this one (see `OtherDefaultsScope`), or would be captured by an alias there:
+/// the reference is left as it is written then, as it was before the replacement was introduced.
 /// `prefer_column_name_to_alias` is the setting of the same name: with it, an identifier outside of the lambdas
 /// refers to a column of the table rather than to an alias of the expression with the same name.
-/// `columns` are the columns of the table.
+/// `columns` are the columns of the table, `other_defaults` are the defaults of its other columns.
 bool replaceReferencesToSubcolumn(
     ASTPtr & expression,
     const String & name,
     const String & column_name,
     const String & subcolumn_name,
     const ColumnsDescription & columns,
+    const OtherDefaultsScope & other_defaults,
     bool prefer_column_name_to_alias)
 {
     /// An alias with this name in the expression (`plus(p.size0, 9 AS p.size0)`) is found before the columns,
@@ -711,20 +790,35 @@ bool replaceReferencesToSubcolumn(
     if (expression_aliases.contains(name))
         return false;
 
+    if (!hasFreeReference(expression, name, {}))
+        return true;
+
+    /// An alias of another default with the name of the reference, of the owning column or of the function
+    /// `getSubcolumn` is visible here as well: the reference refers to it, or it would capture the replacement.
+    const auto & other_aliases = other_defaults.aliases();
+    if (other_aliases.contains(name) || other_aliases.contains(column_name) || other_aliases.contains("getSubcolumn"))
+        return false;
+
+    /// An alias of this expression that has to be renamed may be referred to by another default.
+    const bool rename_column_name_alias = !prefer_column_name_to_alias && expression_aliases.contains(column_name);
+    NameSet callable_aliases;
+    collectLambdaBodyLambdaAliases(expression, callable_aliases);
+    const bool rename_get_subcolumn_alias = callable_aliases.contains("getSubcolumn");
+    const auto & other_used_names = other_defaults.usedNames();
+    if ((rename_column_name_alias && other_used_names.contains(column_name))
+        || (rename_get_subcolumn_alias && other_used_names.contains("getSubcolumn")))
+        return false;
+
     /// The identifier `column_name` that the replacement brings must refer to the column: an alias with this name
     /// outside of the lambdas (`` tupleElement((tuple(7) AS a), 1) + `a.x` ``) would capture it, so it is renamed.
     /// The lambdas that bind the name are handled by `replaceIdentifierWithSubcolumnExtraction`.
     /// With `prefer_column_name_to_alias`, the identifier `column_name` refers to the column anyway, and so do the other
     /// identifiers `column_name` of the expression, which must not be renamed to refer to the alias.
-    if (!prefer_column_name_to_alias && expression_aliases.contains(column_name) && hasFreeReference(expression, name, {}))
+    if (rename_column_name_alias)
     {
-        NameSet callable_aliases;
-        collectLambdaBodyLambdaAliases(expression, callable_aliases);
         NameSet used_names;
         collectIdentifierNames(expression, used_names);
-        String new_name = "__alias_" + column_name;
-        while (used_names.contains(new_name))
-            new_name += "_";
+        String new_name = makeFreshName("__alias_" + column_name, used_names, other_used_names);
         NameSet called_names;
         collectCalledFunctionNames(expression, called_names);
         renameLambdaParameterReferences(
@@ -734,17 +828,16 @@ bool replaceReferencesToSubcolumn(
 
     /// The function `getSubcolumn` of the replacement must not call a callable alias with its name
     /// outside of the lambdas, see `collectLambdaBodyLambdaAliases`.
-    if (hasFreeReference(expression, name, {}))
+    if (rename_get_subcolumn_alias)
     {
-        NameSet callable_aliases;
+        /// The renaming above may have changed the callable aliases.
+        callable_aliases.clear();
         collectLambdaBodyLambdaAliases(expression, callable_aliases);
         if (callable_aliases.contains("getSubcolumn"))
         {
             NameSet used_names;
             collectIdentifierNames(expression, used_names);
-            String new_name = "__alias_getSubcolumn";
-            while (used_names.contains(new_name))
-                new_name += "_";
+            String new_name = makeFreshName("__alias_getSubcolumn", used_names, other_used_names);
             /// With `prefer_column_name_to_alias`, the identifiers `getSubcolumn` refer to the column of the table with
             /// this name, if there is one, rather than to the alias: only the calls are renamed then.
             const bool rename_identifiers = !(prefer_column_name_to_alias && columns.has("getSubcolumn"));
@@ -758,7 +851,7 @@ bool replaceReferencesToSubcolumn(
 
     NameSet callable_names;
     collectLambdaBodyLambdaAliases(expression, callable_names);
-    replaceIdentifierWithSubcolumnExtraction(expression, name, column_name, subcolumn_name, {}, callable_names);
+    replaceIdentifierWithSubcolumnExtraction(expression, name, column_name, subcolumn_name, {}, callable_names, other_used_names);
     return true;
 }
 
@@ -776,8 +869,14 @@ bool replaceReferencesToSubcolumn(
 /// The replacement keeps the bindings of the other names, e.g. a lambda parameter named like the owning column
 /// is renamed, so that it does not capture the column (see `replaceReferencesToSubcolumn`).
 /// `defined_column` is the column whose default expression it is: it does not own the references (see `tryGetColumnOwningSubcolumn`).
+/// `other_defaults` are the defaults of the other columns, which share the scope of aliases with this one.
 void replaceReferencesToSubcolumnsOfMissingColumns(
-    ASTPtr & ast, const Block & block, const ColumnsDescription & columns, const String & defined_column, bool prefer_column_name_to_alias)
+    ASTPtr & ast,
+    const Block & block,
+    const ColumnsDescription & columns,
+    const OtherDefaultsScope & other_defaults,
+    const String & defined_column,
+    bool prefer_column_name_to_alias)
 {
     /// The references to replace: the name of the subcolumn, the owning column and the name of the subcolumn in it.
     MapWithMemoryTracking<String, std::pair<String, String>> references;
@@ -804,7 +903,7 @@ void replaceReferencesToSubcolumnsOfMissingColumns(
     });
 
     for (const auto & [name, owner] : references)
-        replaceReferencesToSubcolumn(ast, name, owner.first, owner.second, columns, prefer_column_name_to_alias);
+        replaceReferencesToSubcolumn(ast, name, owner.first, owner.second, columns, other_defaults, prefer_column_name_to_alias);
 }
 
 /// Add all required expressions for missing columns calculation
@@ -835,7 +934,8 @@ void addDefaultRequiredExpressionsRecursively(
     {
         /// expressions must be cloned to prevent modification by the ExpressionAnalyzer
         auto column_default_expr = column_default->expression->clone();
-        replaceReferencesToSubcolumnsOfMissingColumns(column_default_expr, block, columns, required_column_name, prefer_column_name_to_alias);
+        const OtherDefaultsScope other_defaults(columns, required_column_name);
+        replaceReferencesToSubcolumnsOfMissingColumns(column_default_expr, block, columns, other_defaults, required_column_name, prefer_column_name_to_alias);
 
         /// Our default may depend on columns with default expr which not present in block
         /// we have to add them to block too
@@ -862,7 +962,8 @@ void addDefaultRequiredExpressionsRecursively(
             if (block.has(column_name))
                 continue;
 
-            if (!replaceReferencesToSubcolumn(column_default_expr, name, column_name, subcolumn_name, columns, prefer_column_name_to_alias))
+            if (!replaceReferencesToSubcolumn(
+                    column_default_expr, name, column_name, subcolumn_name, columns, other_defaults, prefer_column_name_to_alias))
                 continue;
 
             required_columns_names.erase(name);

@@ -16,6 +16,7 @@
 #include <Parsers/ASTWithAlias.h>
 #include <Common/Exception.h>
 
+#include <algorithm>
 #include <optional>
 
 namespace DB
@@ -213,6 +214,27 @@ void collectReferencedIdentifiers(const IAST & ast, NameSet & names, NameSet & r
         collectReferencedIdentifiers(*child, names, roots, bound);
 }
 
+/// The functions whose calls the pull-up generates, see `makeTupleDefault`, `makeDefaultValueOfType` and `makeCastToType`.
+const std::vector<String> & generatedFunctionNames()
+{
+    static const std::vector<String> names{"tuple", "defaultValueOfTypeName", "CAST"};
+    return names;
+}
+
+/// Collect the names of the functions called in an expression, including in the bodies of the lambdas.
+void collectCalledFunctionNames(const IAST & ast, NameSet & names)
+{
+    /// A subquery has its own scope.
+    if (ast.as<ASTSubquery>() || ast.as<ASTSelectWithUnionQuery>())
+        return;
+
+    if (const auto * function = ast.as<ASTFunction>())
+        names.insert(function->name);
+
+    for (const auto & child : ast.children)
+        collectCalledFunctionNames(*child, names);
+}
+
 [[noreturn]] void throwSelfReference(const String & column_name)
 {
     throw Exception(ErrorCodes::BAD_ARGUMENTS,
@@ -239,7 +261,7 @@ void checkDefaultDoesNotReferenceElements(
     /// of the defaults. A function call is resolved to a lambda with the same alias, if there is one, so an alias with
     /// the name of a generated function (`(x -> 7) AS defaultValueOfTypeName`) would silently change the built default.
     /// The aliases in the body of a lambda are local to it, so they cannot interfere and are not collected.
-    for (const char * generated_function : {"tuple", "defaultValueOfTypeName", "CAST"})
+    for (const auto & generated_function : generatedFunctionNames())
         if (bound.contains(generated_function))
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "DEFAULT expression inside the data type of column '{}' defines the alias '{}', which is the name of a function "
@@ -569,19 +591,19 @@ ASTPtr buildAndStripTupleDefaults(
 
 }
 
-void pullUpTupleElementDefaults(
+bool pullUpTupleElementDefaults(
     ASTColumnDeclaration & col_decl, TupleElementDefaultStateVersion state_version, const IsTableColumn & is_table_column)
 {
     auto type = col_decl.getType();
     if (!type)
-        return;
+        return false;
 
     /// The ambiguity check for the individual defaults happens during the walk, where the set of
     /// element names visible at each default is known.
     NameSet subcolumn_references;
     ASTPtr built_default = buildAndStripTupleDefaults(*type, {}, col_decl.name, state_version, subcolumn_references);
     if (!built_default)
-        return;
+        return false;
 
     /// A name with the `<column>.` prefix may belong to another column with a dotted name: either it is
     /// exactly the name of a table column (`c.n`), or a subcolumn of such a column (`c.n.x` of the column
@@ -633,6 +655,57 @@ void pullUpTupleElementDefaults(
 
     col_decl.setDefaultExpression(std::move(built_default));
     col_decl.default_specifier = ColumnDefaultSpecifier::Default;
+    return true;
+}
+
+bool definesAliasOfGeneratedFunction(const IAST & expression)
+{
+    NameSet aliases;
+    collectExpressionAliases(expression, aliases);
+    return std::ranges::any_of(generatedFunctionNames(), [&](const String & name) { return aliases.contains(name); });
+}
+
+void checkGeneratedFunctionsAreNotCaptured(const std::vector<ColumnDefaultForCaptureCheck> & defaults)
+{
+    std::vector<NameSet> generated_aliases(defaults.size());
+    std::vector<NameSet> generated_calls(defaults.size());
+    for (size_t i = 0; i < defaults.size(); ++i)
+    {
+        if (!defaults[i].expression)
+            continue;
+
+        NameSet aliases;
+        collectExpressionAliases(*defaults[i].expression, aliases);
+        NameSet calls;
+        collectCalledFunctionNames(*defaults[i].expression, calls);
+        for (const auto & generated_function : generatedFunctionNames())
+        {
+            if (aliases.contains(generated_function))
+                generated_aliases[i].insert(generated_function);
+            if (calls.contains(generated_function))
+                generated_calls[i].insert(generated_function);
+        }
+    }
+
+    for (size_t caller = 0; caller < defaults.size(); ++caller)
+    {
+        for (const auto & function_name : generated_calls[caller])
+        {
+            for (size_t owner = 0; owner < defaults.size(); ++owner)
+            {
+                if (defaults[owner].column_name == defaults[caller].column_name)
+                    continue;
+                if (!defaults[caller].pulled_up && !defaults[owner].is_new)
+                    continue;
+                if (generated_aliases[owner].contains(function_name))
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                        "The default expression of column '{}' defines the alias '{}', which is the name of a function used to "
+                        "build the default value of column '{}' from the DEFAULT expressions inside its data type. The defaults "
+                        "of the columns share the aliases, so the alias would replace the function. Use a different alias.",
+                        defaults[owner].column_name, function_name, defaults[caller].column_name);
+            }
+        }
+    }
 }
 
 void addColumnNamesOfDeclaration(const ASTColumnDeclaration & col_decl, bool flatten_nested, NameSet & names)
@@ -675,11 +748,22 @@ void pullUpTupleElementDefaultsInColumnList(const IAST & columns, TupleElementDe
     for (const auto & column : columns.children)
         addColumnNamesOfDeclaration(column->as<const ASTColumnDeclaration &>(), flatten_nested, table_column_names);
 
+    std::vector<ColumnDefaultForCaptureCheck> defaults;
+    bool has_pulled_up = false;
     for (const auto & column : columns.children)
-        pullUpTupleElementDefaults(
-            column->as<ASTColumnDeclaration &>(),
+    {
+        auto & col_decl = column->as<ASTColumnDeclaration &>();
+        const bool pulled_up = pullUpTupleElementDefaults(
+            col_decl,
             state_version,
             [&](const String & name) { return table_column_names.contains(name); });
+        has_pulled_up |= pulled_up;
+        if (const auto & expression = col_decl.getDefaultExpression())
+            defaults.push_back({col_decl.name, expression.get(), pulled_up, /*is_new=*/ false});
+    }
+
+    if (has_pulled_up)
+        checkGeneratedFunctionsAreNotCaptured(defaults);
 }
 
 }

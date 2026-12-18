@@ -484,6 +484,10 @@ std::unordered_set<const IAST *> pullUpTupleElementDefaultsInAlterQuery(
         return result;
     };
 
+    /// The defaults set by the commands, for `checkGeneratedFunctionsAreNotCaptured`.
+    std::vector<ColumnDefaultForCaptureCheck> command_defaults;
+    bool needs_capture_check = false;
+
     for (size_t i = 0; i < commands.size(); ++i)
     {
         auto & command = commands[i]->as<ASTAlterCommand &>();
@@ -541,7 +545,41 @@ std::unordered_set<const IAST *> pullUpTupleElementDefaultsInAlterQuery(
             }
         }
 
-        pullUpTupleElementDefaults(col_decl, state_version, is_table_column);
+        const bool pulled_up = pullUpTupleElementDefaults(col_decl, state_version, is_table_column);
+        if (const auto & expression = col_decl.getDefaultExpression())
+        {
+            needs_capture_check |= pulled_up || definesAliasOfGeneratedFunction(*expression);
+            command_defaults.push_back({col_decl.name, expression.get(), pulled_up, /*is_new=*/ true});
+        }
+    }
+
+    /// The defaults of the commands share the aliases with each other and with the defaults of the other columns
+    /// of the table. A rename or a drop by the query is not taken into account, which may only reject more.
+    if (needs_capture_check)
+    {
+        if (!table)
+        {
+            checkGeneratedFunctionsAreNotCaptured(command_defaults);
+        }
+        else
+        {
+            if (!access_checked)
+            {
+                check_access();
+                access_checked = true;
+            }
+
+            NameSet command_columns;
+            for (const auto & command_default : command_defaults)
+                command_columns.insert(command_default.column_name);
+
+            auto metadata_snapshot = table->getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ false);
+            std::vector<ColumnDefaultForCaptureCheck> defaults = command_defaults;
+            for (const auto & column : metadata_snapshot->getColumns())
+                if (column.default_desc.expression && !command_columns.contains(column.name))
+                    defaults.push_back({column.name, column.default_desc.expression.get(), /*pulled_up=*/ false, /*is_new=*/ false});
+            checkGeneratedFunctionsAreNotCaptured(defaults);
+        }
     }
     return deferred_declarations;
 }
