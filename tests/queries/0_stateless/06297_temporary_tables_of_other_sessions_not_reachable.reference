@@ -14,6 +14,7 @@ The table is not found by its UUID
 DATABASE_ACCESS_DENIED
 DATABASE_ACCESS_DENIED
 0
+1
 The owner uses the table by its name
 4111	123
 card_number	String

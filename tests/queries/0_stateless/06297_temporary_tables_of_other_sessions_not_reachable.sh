@@ -33,6 +33,10 @@ internal_name="\`_temporary_and_external_tables\`.${internal_table}"
 
 ${CLICKHOUSE_CLIENT} --query "CREATE TABLE source (card_number String, cvv UInt16) ENGINE = Memory"
 
+owner "CREATE TEMPORARY TABLE secret_merge_tree (k UInt64) ENGINE = MergeTree ORDER BY k"
+owner "INSERT INTO secret_merge_tree VALUES (1)"
+merge_tree_uuid=$(owner "SELECT uuid FROM system.tables WHERE is_temporary AND database = '' AND name = 'secret_merge_tree'")
+
 echo "The internal database is not a source of a database engine"
 other "CREATE DATABASE ${proxy} ENGINE = Overlay('_temporary_and_external_tables')"
 other "CREATE DATABASE ${proxy} ENGINE = Overlay('${CLICKHOUSE_DATABASE}', '_temporary_and_external_tables')"
@@ -51,6 +55,8 @@ echo "The table is not found by its UUID"
 other "CREATE MATERIALIZED VIEW mv TO ${internal_name} UUID '${uuid}' AS SELECT * FROM source"
 other "CREATE MATERIALIZED VIEW mv TO ${internal_name} UUID '${uuid}' (card_number String, cvv UInt16) AS SELECT * FROM source"
 other "EXISTS TABLE mv"
+# A table function that takes a UUID. The error depends on where the table is refused.
+other "SELECT count() FROM mergeTreeAnalyzeIndexesUUID('${merge_tree_uuid}', k = 1)" | grep -c -E '^(DATABASE_ACCESS_DENIED|UNKNOWN_TABLE)$'
 
 echo "The owner uses the table by its name"
 owner "SELECT * FROM secret"
@@ -60,6 +66,7 @@ owner "EXISTS TEMPORARY TABLE secret"
 owner "SHOW CREATE TABLE ${internal_name}" | grep -o -F -m 1 'DATABASE_ACCESS_DENIED'
 
 owner "DROP TEMPORARY TABLE secret"
+owner "DROP TEMPORARY TABLE secret_merge_tree"
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE IF EXISTS mv"
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE source"
 ${CLICKHOUSE_CLIENT} --query "DROP DATABASE IF EXISTS ${proxy}"
