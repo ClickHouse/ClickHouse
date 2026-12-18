@@ -98,5 +98,7 @@ def test_part_finally_removed(started_cluster, request):
 
             break
         time.sleep(0.5)
+    else:
+        pytest.fail("all_0_0_0 is still in system.parts 30 s after its owner was restored")
 
     node1.query("DROP TABLE drop_outdated_part")
