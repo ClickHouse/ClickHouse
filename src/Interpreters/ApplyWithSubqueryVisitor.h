@@ -3,7 +3,7 @@
 #include <map>
 
 #include <base/types.h>
-#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Interpreters/Context_fwd.h>
 #include <Parsers/IAST_fwd.h>
 
@@ -23,8 +23,15 @@ public:
     /// that control which declarations the qualifier can see.
     struct UnexpandedWith
     {
-        UnorderedSetWithMemoryTracking<const ASTSelectQuery *> isolated_scopes;
-        UnorderedSetWithMemoryTracking<const ASTSelectQuery *> scopes_with_copied_aliases;
+        struct Scope
+        {
+            bool isolated;
+            bool copy_with_aliases;
+            bool include_alias_columns;
+            bool include_materialized_columns;
+            bool include_virtual_columns;
+        };
+        UnorderedMapWithMemoryTracking<const ASTSelectQuery *, Scope> scopes;
     };
 
     struct Data

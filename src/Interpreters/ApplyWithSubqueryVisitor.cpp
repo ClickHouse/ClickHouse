@@ -24,6 +24,9 @@ namespace DB
 
 namespace Setting
 {
+    extern const SettingsBool asterisk_include_alias_columns;
+    extern const SettingsBool asterisk_include_materialized_columns;
+    extern const SettingsBool asterisk_include_virtual_columns;
     extern const SettingsBool enable_global_with_statement;
     extern const SettingsBool enable_scopes_for_with_statement;
     extern const SettingsUInt64 max_expanded_ast_elements;
@@ -129,6 +132,8 @@ void ApplyWithSubqueryVisitor::visit(ASTPtr & ast, const Data & data)
     {
         for (auto & child : ast->children)
             visit(child, data);
+        if (data.unexpanded_with)
+            return;
         if (auto * node_func = ast->as<ASTFunction>())
             visit(*node_func, data);
         else if (auto * node_table = ast->as<ASTTableExpression>())
@@ -161,6 +166,21 @@ void ApplyWithSubqueryVisitor::visitSelectQuery(ASTSelectQuery & ast, const Data
         scope_data = data;
         scope_data->context = getSubqueryContext(ast.settings(), data.context);
         const auto & scope_settings = scope_data->context->getSettingsRef();
+        if (data.unexpanded_with)
+        {
+            /// Collect only the settings. `AddDefaultDatabaseVisitor` resolves names after
+            /// seeing the complete scope, including later aliases that hide outer declarations.
+            data.unexpanded_with->scopes.emplace(&ast, UnexpandedWith::Scope{
+                .isolated = !scope_settings[Setting::enable_global_with_statement],
+                .copy_with_aliases = !scope_settings[Setting::enable_scopes_for_with_statement],
+                .include_alias_columns = scope_settings[Setting::asterisk_include_alias_columns],
+                .include_materialized_columns = scope_settings[Setting::asterisk_include_materialized_columns],
+                .include_virtual_columns = scope_settings[Setting::asterisk_include_virtual_columns],
+            });
+            for (auto & child : ast.children)
+                visit(child, *scope_data);
+            return;
+        }
         /// A common table expression is reached by looking into an enclosing scope, so a select that does
         /// not look there cannot name one. An expression alias declared with scopes disabled is instead
         /// copied down, and a select reads that copy when it disables them too.
@@ -168,13 +188,9 @@ void ApplyWithSubqueryVisitor::visitSelectQuery(ASTSelectQuery & ast, const Data
         {
             scope_data->subqueries.clear();
             scope_data->literals.clear();
-            if (data.unexpanded_with)
-                data.unexpanded_with->isolated_scopes.insert(&ast);
         }
         if (!scope_settings[Setting::enable_scopes_for_with_statement])
         {
-            if (data.unexpanded_with)
-                data.unexpanded_with->scopes_with_copied_aliases.insert(&ast);
             for (const auto & [name, node] : scope_data->exported_literals)
                 scope_data->literals[name] = node;
         }
@@ -187,11 +203,6 @@ void ApplyWithSubqueryVisitor::visitSelectQuery(ASTSelectQuery & ast, const Data
         for (auto & child : with->children)
         {
             auto * ast_with_elem = child->as<ASTWithElement>();
-            /// For a table `TTL`, `AddDefaultDatabaseVisitor` tracks the CTE names. Visit the bodies
-            /// after collecting the scalar aliases that can be substituted into `dictGet`.
-            if (data.unexpanded_with && ast_with_elem)
-                continue;
-
             if (ast_with_elem && ast_with_elem->key_columns)
             {
                 /// The recursive members of the body read the working table and the accumulated state.
@@ -224,15 +235,6 @@ void ApplyWithSubqueryVisitor::visitSelectQuery(ASTSelectQuery & ast, const Data
                     if (new_data->context && !new_data->context->getSettingsRef()[Setting::enable_scopes_for_with_statement])
                         new_data->exported_literals[child_alias] = child;
                 }
-            }
-        }
-
-        if (data.unexpanded_with)
-        {
-            for (auto & child : with->children)
-            {
-                if (child->as<ASTWithElement>())
-                    visit(child, new_data ? *new_data : scope);
             }
         }
     }
@@ -324,9 +326,6 @@ void ApplyWithSubqueryVisitor::visit(ASTFunction & func, const Data & data)
     /// Special CTE case, where the right argument of IN is alias (ASTIdentifier) from WITH clause.
     if (checkFunctionIsInOrGlobalInOperator(func))
     {
-        if (data.unexpanded_with)
-            return;
-
         auto & ast = func.arguments->children.at(1);
         if (const auto * identifier = ast->as<ASTIdentifier>())
         {

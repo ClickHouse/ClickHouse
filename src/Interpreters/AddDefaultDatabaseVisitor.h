@@ -2,6 +2,7 @@
 
 #include <base/scope_guard.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/typeid_cast.h>
 #include <Parsers/ASTWithElement.h>
@@ -64,18 +65,7 @@ public:
         }
     }
 
-    static void visitTableTTL(ASTPtr & ast, const ContextPtr & context, const String & database_name, ExpandedASTBudget & budget)
-    {
-        /// A stored `TTL` uses server settings and cannot depend on temporary tables of the session.
-        /// Leave CTE references to the analyzer. Copying just the body would discard the column
-        /// aliases and `MATERIALIZED` on the `WITH` element.
-        ApplyWithSubqueryVisitor::UnexpandedWith scopes;
-        ApplyWithSubqueryVisitor::visit(ast, context->getGlobalContext(), budget, &scopes);
-        AddDefaultDatabaseVisitor visitor(context, database_name);
-        visitor.external_tables.clear();
-        visitor.unexpanded_with = &scopes;
-        visitor.visit(ast);
-    }
+    static void visitTableTTL(ASTPtr & ast, const ContextPtr & context, const String & database_name, ExpandedASTBudget & budget);
 
     void visitDDL(ASTPtr & ast) const
     {
@@ -161,7 +151,18 @@ private:
 
     const String database_name;
     std::set<String> external_tables;
-    const ApplyWithSubqueryVisitor::UnexpandedWith * unexpanded_with = nullptr;
+    struct TTLScopes : ApplyWithSubqueryVisitor::UnexpandedWith
+    {
+        struct Inputs;
+        explicit TTLScopes(Inputs & inputs_) : inputs(inputs_) {}
+
+        Inputs & inputs;
+        bool collecting_tables = true;
+        UnorderedMapWithMemoryTracking<const ASTTableExpression *, const ASTWithElement *> cte_sources;
+        UnorderedSetWithMemoryTracking<const IAST *> active_subqueries;
+    };
+    TTLScopes * unexpanded_with = nullptr;
+
     struct WithDeclaration
     {
         /// Whether a bare name that refers to the declaration is left unqualified.
@@ -170,6 +171,7 @@ private:
         /// A recursive common table expression with `USING KEY`: its recursive members may also read
         /// the accumulated state as the table `<name>_settled`, which must not be qualified either.
         bool is_keyed = false;
+        const ASTWithElement * element = nullptr;
     };
 
     /// The declarations of the common table expressions of the enclosing select queries by name,
@@ -178,21 +180,28 @@ private:
 
     struct ExpressionAliasScope
     {
-        /// The flag is true for aliases declared in `WITH` with `enable_scopes_for_with_statement` disabled.
-        UnorderedMapWithMemoryTracking<String, bool> names;
+        struct Alias
+        {
+            /// Declared in `WITH` with `enable_scopes_for_with_statement` disabled.
+            bool exported;
+            ASTPtr expression;
+        };
+
+        UnorderedMapWithMemoryTracking<String, Alias> names;
+        const ASTSelectQuery * select = nullptr;
         const ExpressionAliasScope * parent = nullptr;
         bool isolated = false;
         bool copy_with_aliases = false;
 
-        [[nodiscard]] bool contains(const String & name) const
+        [[nodiscard]] const Alias * find(const String & name) const
         {
             bool visible = true;
             bool use_copies = false;
             for (const auto * scope = this; scope && (visible || use_copies); scope = scope->parent)
             {
                 auto it = scope->names.find(name);
-                if (it != scope->names.end() && (visible || it->second))
-                    return true;
+                if (it != scope->names.end() && (visible || it->second.exported))
+                    return &it->second;
 
                 /// A query with scopes disabled reads the copied aliases even when it cannot
                 /// look into its parent scope, including through an intervening isolated query.
@@ -201,10 +210,12 @@ private:
                 if (scope->isolated)
                     visible = false;
             }
-            return false;
+            return nullptr;
         }
     };
     mutable ExpressionAliasScope * expression_aliases = nullptr;
+
+    bool hasSourceColumn(const String & name) const;
 
     /// The tables that the analyzer puts into the scopes of the recursive members being visited: the
     /// working table `<name>` and the accumulated state `<name>_settled` of each enclosing recursive
@@ -222,6 +233,14 @@ private:
         if (auto * subquery = ast->as<ASTSubquery>(); subquery && isCopyOfWithElementBody(*subquery))
         {
             visitCopyOfWithElementBody(*subquery, [&](ASTPtr & node) { visit(node); });
+            return;
+        }
+
+        if (unexpanded_with && !unexpanded_with->collecting_tables && ast->as<ASTSubquery>())
+        {
+            unexpanded_with->active_subqueries.insert(ast.get());
+            visitChildren(*ast);
+            unexpanded_with->active_subqueries.erase(ast.get());
             return;
         }
 
@@ -252,8 +271,8 @@ private:
         /// A subquery with `enable_global_with_statement` disabled sees only its own CTEs.
         /// A sibling subquery can still see those of the enclosing query.
         auto enclosing_with_aliases = with_aliases;
-        const bool isolated = unexpanded_with && unexpanded_with->isolated_scopes.contains(&select);
-        if (isolated)
+        const auto * settings = unexpanded_with ? &unexpanded_with->scopes.at(&select) : nullptr;
+        if (settings && settings->isolated)
             with_aliases.clear();
         addWithAliases(select);
 
@@ -263,18 +282,22 @@ private:
         /// In an unexpanded table `TTL`, a scalar subquery can use any visible expression alias
         /// of an enclosing query, including one declared later in the same `WITH` list.
         ExpressionAliasScope scope;
-        if (unexpanded_with)
+        if (settings)
         {
+            scope.select = &select;
             scope.parent = expression_aliases;
-            scope.isolated = isolated;
-            scope.copy_with_aliases = unexpanded_with->scopes_with_copied_aliases.contains(&select);
+            scope.isolated = settings->isolated;
+            scope.copy_with_aliases = settings->copy_with_aliases;
         }
         auto * enclosing_query_aliases = std::exchange(expression_aliases, &scope);
         SCOPE_EXIT({ expression_aliases = enclosing_query_aliases; });
-        for (const auto & child : select.children)
-            collectAliases(child, scope.copy_with_aliases && child == select.with());
+        if (!unexpanded_with || !unexpanded_with->collecting_tables)
+        {
+            for (const auto & child : select.children)
+                collectAliases(child, scope.copy_with_aliases && child == select.with());
+        }
 
-        if (select.tables())
+        if (select.tables() && (!unexpanded_with || unexpanded_with->collecting_tables))
             tryVisit<ASTTablesInSelectQuery>(select.refTables());
 
         for (auto & child : select.children)
@@ -305,6 +328,7 @@ private:
                     .hides_table = unexpanded_with || select.recursive_with,
                     .is_recursive = is_recursive,
                     .is_keyed = is_recursive && with_element->key_columns,
+                    .element = with_element,
                 });
             }
         }
@@ -425,7 +449,7 @@ private:
 
         String alias = ast->tryGetAlias();
         if (!alias.empty())
-            expression_aliases->names.emplace(std::move(alias), exported);
+            expression_aliases->names.emplace(std::move(alias), ExpressionAliasScope::Alias{exported, ast});
 
         /// The lambda itself can have an alias, but its body has a separate scope.
         if (unexpanded_with)
@@ -472,6 +496,17 @@ private:
             tryVisit<ASTTableIdentifier>(table_expression.database_and_table_name);
         else if (table_expression.table_function)
             visitTableFunction(*table_expression.table_function);
+
+        if (unexpanded_with && table_expression.database_and_table_name)
+        {
+            const auto & identifier = table_expression.database_and_table_name->as<ASTTableIdentifier &>();
+            if (identifier.isShort())
+            {
+                auto it = with_aliases.find(identifier.name());
+                if (it != with_aliases.end() && !it->second.empty())
+                    unexpanded_with->cte_sources.emplace(&table_expression, it->second.back().element);
+            }
+        }
     }
 
     /// Some table functions use the current database when it is not specified explicitly, e.g. `merge('regexp')`.
@@ -564,8 +599,55 @@ private:
         ast = qualified_identifier;
     }
 
+    void visitDictionaryName(ASTPtr & argument) const
+    {
+        if (const auto * identifier = argument->as<ASTIdentifier>())
+        {
+            if (identifier->compound() || identifier->isParam())
+                return;
+
+            const auto * alias = unexpanded_with && expression_aliases ? expression_aliases->find(identifier->name()) : nullptr;
+            if (!alias)
+            {
+                if (unexpanded_with && hasSourceColumn(identifier->name()))
+                    return;
+                auto qualified = context->getExternalDictionariesLoader().qualifyDictionaryNameWithDatabase(identifier->name(), context);
+                argument = make_intrusive<ASTIdentifier>(qualified.getParts());
+                return;
+            }
+
+            /// Only the use in `dictGet` denotes a dictionary. Preserve the original value
+            /// of the alias for other expressions, even if it is declared later in `WITH`.
+            const auto * literal = alias->expression ? alias->expression->as<ASTLiteral>() : nullptr;
+            if (!literal || literal->value.getType() != Field::Types::String)
+                return;
+
+            auto replacement = make_intrusive<ASTLiteral>(literal->value);
+            replacement->setAlias(identifier->tryGetAlias());
+            argument = std::move(replacement);
+        }
+
+        if (auto * literal = argument->as<ASTLiteral>())
+        {
+            if (literal->value.getType() == Field::Types::String)
+            {
+                auto dictionary_name = literal->value.safeGet<String>();
+                auto qualified = context->getExternalDictionariesLoader().qualifyDictionaryNameWithDatabase(dictionary_name, context);
+                literal->value = qualified.getFullName();
+            }
+        }
+        else if (unexpanded_with)
+            visit(argument);
+    }
+
     void visit(ASTFunction & function, ASTPtr &) const
     {
+        if (unexpanded_with && unexpanded_with->collecting_tables)
+        {
+            visitChildren(function);
+            return;
+        }
+
         if (unexpanded_with && isASTLambdaFunction(function))
         {
             /// As in `QueryAnalyzer`, parameters and aliases in the body are local to this lambda.
@@ -577,7 +659,7 @@ private:
             auto & arguments = function.arguments->children;
             for (const auto & parameter : arguments.front()->as<ASTFunction &>().arguments->children)
                 if (const auto * identifier = parameter->as<ASTIdentifier>())
-                    scope.names.emplace(identifier->name(), false);
+                    scope.names.emplace(identifier->name(), ExpressionAliasScope::Alias{false, {}});
 
             auto & body = arguments.at(1);
             collectAliases(body, false);
@@ -595,33 +677,7 @@ private:
                 for (size_t i = 0; i < child->children.size(); ++i)
                 {
                     if (is_dict_get && i == 0)
-                    {
-                        if (auto * identifier = child->children[i]->as<ASTIdentifier>())
-                        {
-                            /// Identifier already qualified
-                            if (identifier->compound())
-                                continue;
-
-                            /// A parameterized name is only known when the view is called, and it
-                            /// has no resolvable name to qualify here.
-                            if (identifier->isParam())
-                                continue;
-
-                            auto qualified_dictionary_name = context->getExternalDictionariesLoader().qualifyDictionaryNameWithDatabase(identifier->name(), context);
-                            child->children[i] = make_intrusive<ASTIdentifier>(qualified_dictionary_name.getParts());
-                        }
-                        else if (auto * literal = child->children[i]->as<ASTLiteral>())
-                        {
-                            auto & literal_value = literal->value;
-
-                            if (literal_value.getType() != Field::Types::String)
-                                continue;
-
-                            auto dictionary_name = literal_value.safeGet<String>();
-                            auto qualified_dictionary_name = context->getExternalDictionariesLoader().qualifyDictionaryNameWithDatabase(dictionary_name, context);
-                            literal_value = qualified_dictionary_name.getFullName();
-                        }
-                    }
+                        visitDictionaryName(child->children[i]);
                     else if (is_operator_in && i == 1)
                     {
                         if (auto * identifier = child->children[i]->as<ASTIdentifier>())
@@ -631,11 +687,12 @@ private:
                             /// Then it is not a table name and must not be qualified with the database
                             /// (the similar code in `MarkTableIdentifiersVisitor` also checks the aliases).
                             if (!identifier->as<ASTTableIdentifier>() && expression_aliases
-                                && expression_aliases->contains(identifier->name()))
+                                && expression_aliases->find(identifier->name()))
                                 continue;
 
-                            /// Keep a visible `WITH` reference intact, including its alias.
-                            if (unexpanded_with && identifier->isShort() && isWithAlias(identifier->name()))
+                            /// Keep visible `WITH` references and columns intact, including their aliases.
+                            if (unexpanded_with && identifier->isShort()
+                                && (isWithAlias(identifier->name()) || hasSourceColumn(identifier->name())))
                                 continue;
 
                             /// If identifier is broken then we can do nothing and get an exception
