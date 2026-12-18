@@ -313,6 +313,10 @@ struct FormatSettings : FormatSettingsEnums
     String bool_false_representation = "false";
     bool allow_special_bool_values = true;
     bool allow_special_bool_values_inside_variant = false;
+    /// If not null, the non-throwing readers of an integer into `Time` and `Time64` set it to true when they saturate an out-of-range value.
+    bool * time_overflow_saturated = nullptr;
+    /// If true, a Variant tries its variants in the fallback order of SerializationVariant.
+    bool variant_text_fallback_order = false;
 
     using CSV = CSVFormatSettings;
     CSV csv{};
@@ -575,6 +579,7 @@ struct FormatSettings : FormatSettingsEnums
         size_t max_block_size = DEFAULT_BLOCK_SIZE;
         bool output_string_as_string = true;
         VortexCompression output_compression = VortexCompression::DEFAULT;
+        bool parallel_encoding = true;
         /// The presets of single columns, which replace `output_compression` for them. The output format
         /// parses their names, because `getFormatSettings` runs for every query and must not throw on them.
         VectorWithMemoryTracking<std::pair<String, String>> output_compression_by_column;
@@ -668,6 +673,7 @@ struct FormatSettings : FormatSettingsEnums
         bool decode_types_in_binary_format = false;
         bool write_json_as_string = false;
         bool use_flattened_dynamic_and_json_serialization = false;
+        bool write_header_for_empty_result = true;
     } native{};
 
     struct

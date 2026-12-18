@@ -463,6 +463,36 @@ _time:1h error | stats by (host) count()
 
 Если агрегация на удалённых серверах выполняется в порядке ключей `GROUP BY` (см. `optimize_aggregation_in_order`), удалённые серверы отправляют частичные результаты, отсортированные по этим ключам, а initiator выполняет их слияние по порядку и поэтому в каждый момент времени хранит в памяти лишь небольшую часть состояния агрегации.
 
+## enable_minlz_codec {#enable_minlz_codec}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Новая настройка, включающая экспериментальный кодек сжатия `MinLZ`."}]}]} />
+
+Включает кодек сжатия `MinLZ`.
+
+## enable_misa77_codec {#enable_misa77_codec}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Новая настройка для включения экспериментального кодека сжатия `MISA77`."}]}]} />
+
+Включает кодек сжатия `MISA77`.
+
+## enable_mssql {#enable_mssql}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Новая настройка."}]}]} />
+
+Включает движок таблицы `MSSQL` и табличную функцию `mssql` для интеграции с Microsoft SQL Server.
+
 ## enable_multiple_prewhere_read_steps {#enable_multiple_prewhere_read_steps}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -501,6 +531,16 @@ _time:1h error | stats by (host) count()
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "Добавлен псевдоним настройки `allow_experimental_object_storage_queue_hive_partitioning`."}]}, {"id": "row-2","items": [{"label": "26.1"},{"label": "0"},{"label": "Новая настройка."}]}]} />
 
 Разрешает использовать партиционирование в стиле Hive с движками `S3Queue`/`AzureQueue`
+
+## enable_oracle {#enable_oracle}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Новая настройка."}]}]} />
+
+Включает движок таблицы `Oracle` и табличную функцию `oracle` для интеграции с Oracle Database.
 
 ## enable_order_by_all {#enable_order_by_all}
 
@@ -686,7 +726,7 @@ SELECT * FROM TAB ORDER BY ALL SETTINGS enable_order_by_all = 0;
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "Новая настройка. В 26.10 хеш-таблицы JOIN с алгоритмом `parallel_hash` переключались в режим Robin Hood, когда становились большими: это экономит память, но может замедлять большие JOIN."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "Новая настройка. Ни в одном релизе режим Robin Hood не использовался по умолчанию для хеш-таблиц JOIN, за исключением 26.10 до версии 26.10.15."}]}]} />
 
 Заставляет хеш-таблицы хеш-соединения, разбивающего свою хеш-таблицу на части (см. `hash_join_layout`), переключаться в режим Robin Hood, когда они становятся большими, — так же, как это делают хеш-таблицы при aggregation. В этом случае хеш-таблица правой таблицы, содержащей более чем примерно 8 миллионов ключей, занимает до двух раз меньше памяти, однако поиск при выполнении JOIN может замедлиться в зависимости от ключей.
 
@@ -736,6 +776,10 @@ SELECT * FROM TAB ORDER BY ALL SETTINGS enable_order_by_all = 0;
 
 Если параметр включен, все подзапросы в рамках одного запроса будут использовать один и тот же StorageSnapshot для каждой таблицы.
 Это обеспечивает согласованное представление данных во всем запросе, даже если к одной и той же таблице обращаются несколько раз.
+
+Эта настройка применяется только к таблицам семейства `MergeTree`.
+Таблицы на других движках, например `Iceberg`, не используют общий снимок.
+Запрос, который читает такую таблицу более одного раза, может получать при каждом чтении разные данные.
 
 Это необходимо для запросов, в которых важна внутренняя согласованность частей данных. Пример:
 
@@ -799,6 +843,16 @@ WHERE (_part, _part_offset) IN (
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "0"},{"label": "Новая настройка для отдельного включения экспериментального кодека сжатия `SZ3` без включения `allow_experimental_codecs`."}]}]} />
 
 Включает кодек сжатия `SZ3`.
+
+## enable_t64_codec_mask_variants {#enable_t64_codec_mask_variants}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Новая настройка, включающая экспериментальные варианты `byte_mask` и `bit_mask` кодека сжатия `T64`."}]}]} />
+
+Разрешает использовать экспериментальные варианты `byte_mask` и `bit_mask` кодека сжатия `T64`.
 
 ## enable_table_namespaces {#enable_table_namespaces}
 

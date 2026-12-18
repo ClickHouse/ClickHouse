@@ -1,6 +1,7 @@
 #include "config.h"
 
 #include <IO/ReadWriteBufferFromHTTP.h>
+#include <IO/WriteBufferFromHTTP.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <Common/CurrentThread.h>
@@ -25,14 +26,11 @@
 #include <Poco/Net/IPAddress.h>
 #include <Poco/Net/MessageHeader.h>
 #include <Poco/Net/NetException.h>
+#include <Poco/Net/HTTPClientBody.h>
 #include <Poco/Net/HTTPRequest.h>
 #include <Poco/Net/HTTPResponse.h>
-#include <Poco/Net/HTTPServerRequest.h>
-#include <Poco/Net/HTTPServerResponse.h>
 #include <Server/tests/TestHTTPServer.h>
 #include <Poco/Net/HTTPServerParams.h>
-#include <Poco/Net/HTTPRequestHandler.h>
-#include <Poco/Net/HTTPRequestHandlerFactory.h>
 #include <Poco/Net/ServerSocket.h>
 #include <Poco/Net/SocketImpl.h>
 #include <Poco/Net/SocketAddress.h>
@@ -100,34 +98,7 @@ struct RequestOptions
     int overwrite_keep_alive_max_requests = 10;
 };
 
-size_t stream_copy_n(std::istream & in, std::ostream & out, std::size_t count = std::numeric_limits<size_t>::max())
-{
-    const size_t buffer_size = 4096;
-    char buffer[buffer_size];
-
-    size_t total_read = 0;
-
-    while (count > buffer_size)
-    {
-        in.read(buffer, buffer_size);
-        size_t read = in.gcount();
-        out.write(buffer, read);
-        count -= read;
-        total_read += read;
-
-        if (read == 0)
-            return total_read;
-    }
-
-    in.read(buffer, count);
-    size_t read = in.gcount();
-    out.write(buffer, read);
-    total_read += read;
-
-    return total_read;
-}
-
-class MockRequestHandler : public Poco::Net::HTTPRequestHandler
+class MockRequestHandler : public DB::HTTPRequestHandler
 {
 public:
     explicit MockRequestHandler(SafeHandler<RequestOptions>::Ptr options_)
@@ -135,7 +106,7 @@ public:
     {
     }
 
-    void handleRequest(Poco::Net::HTTPServerRequest & request, Poco::Net::HTTPServerResponse & response) override
+    void handleRequest(DB::HTTPServerRequest & request, DB::HTTPServerResponse & response, const ProfileEvents::Event &) override
     {
         int value = request.getKeepAliveTimeout();
         ASSERT_GT(value, 0);
@@ -155,13 +126,14 @@ public:
         if (params.slowdown_receive > 0)
             sleepForSeconds(params.slowdown_receive);
 
-        stream_copy_n(request.stream(), response.send(), size);
+        /// The request is read to its end before the response starts: the server keeps the connection only then.
+        DB::sendResponse(response, DB::readRequestBody(request));
     }
 
     SafeHandler<RequestOptions>::Ptr options;
 };
 
-class HTTPRequestHandlerFactory : public Poco::Net::HTTPRequestHandlerFactory
+class HTTPRequestHandlerFactory : public DB::HTTPRequestHandlerFactory
 {
 public:
     explicit HTTPRequestHandlerFactory(SafeHandler<RequestOptions>::Ptr options_)
@@ -169,9 +141,9 @@ public:
     {
     }
 
-    Poco::Net::HTTPRequestHandler * createRequestHandler(const Poco::Net::HTTPServerRequest &) override
+    std::unique_ptr<DB::HTTPRequestHandler> createRequestHandler(const DB::HTTPServerRequest &) override
     {
-        return new MockRequestHandler(options);
+        return std::make_unique<MockRequestHandler>(options);
     }
 
     SafeHandler<RequestOptions>::Ptr options;
@@ -222,10 +194,25 @@ protected:
 
     void startServer()
     {
+        startServer(new Poco::Net::HTTPServerParams);
+    }
+
+    /// Restarts the server with another time after which it closes an idle connection. The server does not
+    /// take it from the `Keep-Alive` header of a request, so a test that waits for the server to close
+    /// the connections says here when it does.
+    void startServerWithKeepAliveTimeout(Poco::Timespan keep_alive_timeout)
+    {
+        Poco::Net::HTTPServerParams::Ptr params = new Poco::Net::HTTPServerParams;
+        params->setKeepAliveTimeout(keep_alive_timeout);
+        startServer(params);
+    }
+
+    void startServer(Poco::Net::HTTPServerParams::Ptr params)
+    {
         server_data.reset();
-        server_data.handler_factory = new HTTPRequestHandlerFactory(options);
+        server_data.handler_factory = std::make_shared<HTTPRequestHandlerFactory>(options);
         server_data.server =  std::make_unique<DB::TestHTTPServer>(
-            server_data.handler_factory, server_data.port);
+            server_data.handler_factory, server_data.port, params);
 
         server_data.server->start();
     }
@@ -258,7 +245,7 @@ protected:
         // just some port to avoid collisions with others tests
         UInt16 port = 9871;
 
-        HTTPRequestHandlerFactory::Ptr handler_factory;
+        DB::HTTPRequestHandlerFactoryPtr handler_factory;
         std::unique_ptr<DB::TestHTTPServer> server;
 
         ServerData() = default;
@@ -545,6 +532,7 @@ TEST_F(ConnectionPoolTest, CanReuse5)
 {
     auto ka = Poco::Timespan(1, 0); // 1 seconds
     timeouts.withHTTPKeepAliveTimeout(ka);
+    startServerWithKeepAliveTimeout(ka);
 
     auto pool = getPool();
     auto metrics = pool->getMetrics();
@@ -650,6 +638,7 @@ TEST_F(ConnectionPoolTest, CanReconnectAndReuse)
 {
     auto ka = Poco::Timespan(1, 0); // 1 seconds
     timeouts.withHTTPKeepAliveTimeout(ka);
+    startServerWithKeepAliveTimeout(ka);
 
     auto pool = getPool();
     auto metrics = pool->getMetrics();
@@ -878,7 +867,7 @@ TEST_F(ConnectionPoolTest, ConnectionInfoClearedWhenReconnectFails)
         auto data = String("Hello");
         Poco::Net::HTTPRequest request(Poco::Net::HTTPRequest::HTTP_PUT, "/", "HTTP/1.1");
         request.setContentLength(data.size());
-        ASSERT_ANY_THROW(connection->sendRequest(request));
+        ASSERT_ANY_THROW(connection->sendRequestHeaders(request));
 
         /// This is where the caller logs the failure. No socket carried the request, so the row
         /// reports zeroes - and in particular neither the id, nor the request count, nor the age of
@@ -1277,6 +1266,55 @@ TEST_F(ConnectionPoolTest, ReadWriteBufferFromHTTPSlowBodyLeavesLessTimeForRespo
             &body_written));
 
     ASSERT_LT(std::chrono::steady_clock::now() - body_written, std::chrono::milliseconds(1000));
+}
+
+TEST_F(ConnectionPoolTest, WriteBufferFromHTTPReportsAnEarlyErrorAtTheNextWrite)
+{
+    /// A server that answers `404` after the request header and never reads the body.
+    Poco::Net::ServerSocket server(Poco::Net::SocketAddress("127.0.0.1", 0));
+    std::atomic<bool> stop = false;
+    std::thread responder([&]
+    {
+        std::vector<Poco::Net::StreamSocket> open;
+        while (!stop)
+        {
+            if (!server.poll(Poco::Timespan(10'000), Poco::Net::Socket::SELECT_READ))
+                continue;
+            auto socket = server.acceptConnection();
+            char request[4096];
+            socket.receiveBytes(request, sizeof(request));
+            const std::string answer = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n";
+            socket.sendBytes(answer.data(), static_cast<int>(answer.size()));
+            open.push_back(socket);
+        }
+    });
+    SCOPE_EXIT({
+        stop = true;
+        responder.join();
+    });
+
+    auto out = DB::BuilderWriteBufferFromHTTP(Poco::URI("http://" + server.address().toString() + "/"))
+                   .withConnectionGroup(DB::HTTPConnectionGroupType::HTTP)
+                   .withBypassProxy(true)
+                   .withTimeouts(timeouts)
+                   .create();
+
+    /// The server reads nothing, so the body cannot leave without the client seeing the answer. The
+    /// producer gets the error at a write, and does not write the rest of the body for nothing.
+    constexpr size_t chunks = 64;
+    const std::string chunk(1 << 20, 'x');
+    size_t written = 0;
+    try
+    {
+        for (; written < chunks; ++written)
+            out->write(chunk.data(), chunk.size());
+        FAIL() << "The whole body was written after the server had answered";
+    }
+    catch (const DB::HTTPException & e)
+    {
+        EXPECT_EQ(e.getHTTPStatus(), Poco::Net::HTTPResponse::HTTP_NOT_FOUND);
+    }
+    EXPECT_LT(written, chunks);
 }
 
 TEST_F(ConnectionPoolTest, ReadWriteBufferFromHTTPNoBackoffAfterSlowRetryCleanup)
@@ -1681,7 +1719,7 @@ TEST_F(ConnectionPoolTest, RetriesNextAddressOnConnectFailure)
 
     auto secondary_options = std::make_shared<SafeHandler<RequestOptions>>();
     secondary_options->set(RequestOptions());
-    Poco::Net::HTTPRequestHandlerFactory::Ptr factory = new HTTPRequestHandlerFactory(secondary_options);
+    DB::HTTPRequestHandlerFactoryPtr factory = std::make_shared<HTTPRequestHandlerFactory>(secondary_options);
     Poco::Net::SocketAddress bind_addr(good_ip, secondary_port);
     Poco::Net::ServerSocket server_socket(bind_addr);
     auto secondary_server = std::make_unique<DB::TestHTTPServer>(
@@ -2095,8 +2133,6 @@ TEST_F(ConnectionPoolTest, NoReceiveCall)
             DB::writeString(data, *request_body);
             request_body->finalize();
         }
-
-        connection->flushRequest();
     }
 
     ASSERT_EQ(1, DB::CurrentThread::getProfileEvents()[metrics.created]);
@@ -2149,14 +2185,34 @@ TEST_F(ConnectionPoolTest, FixedLengthRequestBodyInManyWrites)
     ASSERT_EQ(0, DB::CurrentThread::getProfileEvents()[metrics.reset]);
 }
 
+namespace
+{
+
+/// Reads `size` bytes of a response body, or fewer if the body ends before.
+size_t readBody(Poco::Net::HTTPResponseBodyReader & body, char * to, size_t size)
+{
+    size_t total = 0;
+    while (total < size)
+    {
+        const size_t read = body.read(to + total, size - total);
+        if (read == 0)
+            break;
+        total += read;
+    }
+    return total;
+}
+
+}
+
 /// `getConnection` hands out the full `Poco::Net::HTTPClientSession` interface, so a caller may
-/// drive a pooled connection through the legacy `std::iostream` API instead of
-/// `sendRequestHeaders`/`receiveHTTPResponse`. The pool decides whether a connection can be reused
-/// from the completeness of the last request and response, and these tests pin that this decision
-/// stays correct for that API as well: a half-sent request or a half-read response must never let a
-/// connection back into the pool, because its leftover bytes would be taken for the beginning of
-/// the next exchange.
-TEST_F(ConnectionPoolTest, LegacyStreamApiCompleteExchangeIsPreserved)
+/// drive a pooled connection with `Poco::Net::HTTPRequestBodyWriter` and
+/// `Poco::Net::HTTPResponseBodyReader` instead of `sendHTTPRequest`/`receiveHTTPResponse`, as the
+/// code that cannot use the buffers of ClickHouse does. The pool decides whether a connection can
+/// be reused from the completeness of the last request and response, and these tests pin that this
+/// decision stays correct for that API as well: a half-sent request or a half-read response must
+/// never let a connection back into the pool, because its leftover bytes would be taken for the
+/// beginning of the next exchange.
+TEST_F(ConnectionPoolTest, PocoBodyApiCompleteExchangeIsPreserved)
 {
     auto pool = getPool();
     auto metrics = pool->getMetrics();
@@ -2168,15 +2224,17 @@ TEST_F(ConnectionPoolTest, LegacyStreamApiCompleteExchangeIsPreserved)
 
         Poco::Net::HTTPRequest request(Poco::Net::HTTPRequest::HTTP_PUT, "/", "HTTP/1.1"); // HTTP/1.1 is required for keep alive
         request.setContentLength(data.size());
-        connection->sendRequest(request) << data;
+        Poco::Net::HTTPRequestBodyWriter request_body(*connection, connection->sendRequestHeaders(request));
+        request_body.write(data.data(), data.size());
+        request_body.finish();
 
         Poco::Net::HTTPResponse response;
-        std::istream & response_body = connection->receiveResponse(response);
+        Poco::Net::HTTPResponseBodyReader response_body(*connection, connection->receiveResponseHeaders(response));
         ASSERT_EQ(response.getStatus(), Poco::Net::HTTPResponse::HTTP_OK);
 
         String result;
         result.resize(data.size());
-        response_body.read(result.data(), static_cast<std::streamsize>(result.size()));
+        ASSERT_EQ(result.size(), readBody(response_body, result.data(), result.size()));
         ASSERT_EQ(data, result);
     }
 
@@ -2188,13 +2246,13 @@ TEST_F(ConnectionPoolTest, LegacyStreamApiCompleteExchangeIsPreserved)
     ASSERT_EQ(1, CurrentMetrics::get(metrics.stored_count));
 }
 
-TEST_F(ConnectionPoolTest, LegacyStreamApiHalfReadResponseIsNotPreserved)
+TEST_F(ConnectionPoolTest, PocoBodyApiHalfReadResponseIsNotPreserved)
 {
     auto pool = getPool();
     auto metrics = pool->getMetrics();
 
-    /// The body has to be larger than the buffer of the response stream, so that a part of it is
-    /// left in the socket and not merely in the discarded buffer of the stream.
+    /// The body has to be larger than the buffer of the session, so that a part of it is
+    /// left in the socket and not merely in that buffer.
     const auto data = String(1_MiB, 'x');
 
     {
@@ -2202,15 +2260,17 @@ TEST_F(ConnectionPoolTest, LegacyStreamApiHalfReadResponseIsNotPreserved)
 
         Poco::Net::HTTPRequest request(Poco::Net::HTTPRequest::HTTP_PUT, "/", "HTTP/1.1");
         request.setContentLength(data.size());
-        connection->sendRequest(request) << data;
+        Poco::Net::HTTPRequestBodyWriter request_body(*connection, connection->sendRequestHeaders(request));
+        request_body.write(data.data(), data.size());
+        request_body.finish();
 
         Poco::Net::HTTPResponse response;
-        std::istream & response_body = connection->receiveResponse(response);
+        Poco::Net::HTTPResponseBodyReader response_body(*connection, connection->receiveResponseHeaders(response));
         ASSERT_EQ(response.getStatus(), Poco::Net::HTTPResponse::HTTP_OK);
 
         /// Read a part of the body and leave the rest of it in the socket.
         char first = 0;
-        response_body.read(&first, 1);
+        ASSERT_EQ(1, readBody(response_body, &first, 1));
         ASSERT_EQ(data[0], first);
     }
 
@@ -2222,7 +2282,7 @@ TEST_F(ConnectionPoolTest, LegacyStreamApiHalfReadResponseIsNotPreserved)
     ASSERT_EQ(0, CurrentMetrics::get(metrics.stored_count));
 }
 
-TEST_F(ConnectionPoolTest, LegacyStreamApiHalfSentRequestIsNotPreserved)
+TEST_F(ConnectionPoolTest, PocoBodyApiHalfSentRequestIsNotPreserved)
 {
     auto pool = getPool();
     auto metrics = pool->getMetrics();
@@ -2233,7 +2293,9 @@ TEST_F(ConnectionPoolTest, LegacyStreamApiHalfSentRequestIsNotPreserved)
         Poco::Net::HTTPRequest request(Poco::Net::HTTPRequest::HTTP_PUT, "/", "HTTP/1.1");
         request.setContentLength(10);
         /// Announce ten bytes of body and send fewer of them.
-        connection->sendRequest(request) << "Hi";
+        Poco::Net::HTTPRequestBodyWriter request_body(*connection, connection->sendRequestHeaders(request));
+        request_body.write("Hi", 2);
+        request_body.finish();
     }
 
     ASSERT_EQ(1, DB::CurrentThread::getProfileEvents()[metrics.created]);
@@ -2269,9 +2331,10 @@ public:
 
 /// IO scheduling hooks and the per-thread throttlers have to be installed before any socket I/O of
 /// the exchange starts. `getConnection` hands out the full `Poco::Net::HTTPClientSession`, so that
-/// has to happen on the legacy `sendRequest` entrypoint as well, not only on `sendRequestHeaders` -
-/// otherwise a caller of the legacy API would do its network I/O outside of the throttling.
-TEST_F(ConnectionPoolTest, LegacyStreamApiIsThrottled)
+/// has to hold for a caller of `sendRequestHeaders` that writes and reads the bodies with
+/// `Poco::Net::HTTPRequestBodyWriter` and `Poco::Net::HTTPResponseBodyReader` as well - otherwise
+/// such a caller would do its network I/O outside of the throttling.
+TEST_F(ConnectionPoolTest, PocoBodyApiIsThrottled)
 {
     auto pool = getPool();
 
@@ -2293,15 +2356,17 @@ TEST_F(ConnectionPoolTest, LegacyStreamApiIsThrottled)
 
         Poco::Net::HTTPRequest request(Poco::Net::HTTPRequest::HTTP_PUT, "/", "HTTP/1.1");
         request.setContentLength(data.size());
-        connection->sendRequest(request) << data;
+        Poco::Net::HTTPRequestBodyWriter request_body(*connection, connection->sendRequestHeaders(request));
+        request_body.write(data.data(), data.size());
+        request_body.finish();
 
         Poco::Net::HTTPResponse response;
-        std::istream & response_body = connection->receiveResponse(response);
+        Poco::Net::HTTPResponseBodyReader response_body(*connection, connection->receiveResponseHeaders(response));
         ASSERT_EQ(response.getStatus(), Poco::Net::HTTPResponse::HTTP_OK);
 
         String result;
         result.resize(data.size());
-        response_body.read(result.data(), static_cast<std::streamsize>(result.size()));
+        ASSERT_EQ(result.size(), readBody(response_body, result.data(), result.size()));
         ASSERT_EQ(data, result);
     }
 
@@ -2403,6 +2468,7 @@ TEST_F(ConnectionPoolTest, ReconnectedWhenConnectionIsHoldTooLong)
 {
     auto ka = Poco::Timespan(1, 0); // 1 seconds
     timeouts.withHTTPKeepAliveTimeout(ka);
+    startServerWithKeepAliveTimeout(ka);
 
     auto pool = getPool();
     auto metrics = pool->getMetrics();
@@ -2718,21 +2784,6 @@ TEST(HTTPClientSessionProxyTunnel, SkipsInterimResponses)
     {
         ASSERT_TRUE(e.displayText().contains("Proxy Authentication Required")) << e.displayText();
     }
-}
-
-TEST(HTTPClientSessionEarlyResponse, SkipsInterimResponses)
-{
-    /// The server answers before it reads the request body: the early response is the final one after an interim `103`.
-    OneResponseServer server("HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
-
-    Poco::Net::HTTPClientSession session("127.0.0.1", server.port());
-    Poco::Net::HTTPRequest request(Poco::Net::HTTPRequest::HTTP_PUT, "/bucket/object", Poco::Net::HTTPMessage::HTTP_1_1);
-    request.setContentLength(1000);
-    session.sendRequestHeaders(request);
-
-    Poco::Net::HTTPResponse response;
-    ASSERT_TRUE(session.receiveEarlyResponse(response));
-    ASSERT_EQ(response.getStatus(), Poco::Net::HTTPResponse::HTTP_FORBIDDEN);
 }
 
 #if USE_SSL

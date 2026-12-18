@@ -38,11 +38,16 @@ N&#39;activez ce paramètre que pour les tables dont tous les fichiers de métad
 
 <SettingsInfoBlock type="UInt64" default_value="100" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "100"},{"label": "Aligné sur la valeur par défaut documentée de la propriété de table Iceberg `commit.manifest.min-count-to-merge` (100), voir https:\/\/iceberg.apache.org\/docs\/1.5.2\/configuration\/."}]}, {"id": "row-2","items": [{"label": "26.7"},{"label": "30"},{"label": "Nouveau paramètre pour contrôler la compaction des fichiers manifest pour les tables Iceberg."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "100"},{"label": "Aligné sur la valeur par défaut documentée de la propriété de table Iceberg `commit.manifest.min-count-to-merge` (100), voir https:\/\/iceberg.apache.org\/docs\/1.5.2\/configuration\/."}]}, {"id": "row-2","items": [{"label": "26.7"},{"label": "30"},{"label": "Nouveau paramètre pour contrôler le compactage des fichiers manifest pour les tables Iceberg."}]}]} />
 
-Nombre minimal de fichiers manifest requis pour déclencher une compaction des seuls fichiers manifest via OPTIMIZE TABLE ... MANIFEST.
-Si le nombre actuel de fichiers manifest est inférieur ou égal à ce seuil, la compaction est ignorée.
-Nécessite que allow&#95;experimental&#95;iceberg&#95;compaction soit activé.
+Nombre minimal de fichiers manifest requis pour déclencher un compactage des seuls fichiers manifest via `OPTIMIZE TABLE ... MANIFEST`.
+Si le nombre actuel de fichiers manifest est inférieur ou égal à ce seuil, le compactage est ignoré.
+`OPTIMIZE TABLE ... MANIFEST` nécessite que `allow_experimental_iceberg_compaction` soit activé.
+
+Un `INSERT` dans une table Iceberg fusionne les petits fichiers manifest de données du snapshot actuel au sein de la même validation lorsque
+leur nombre dans le nouveau snapshot dépasserait ce seuil, sauf si
+[iceberg&#95;insert&#95;merge&#95;manifests](/fr/reference/settings/session-settings/iceberg-insert#iceberg_insert_merge_manifests) est désactivé. Pour les `INSERT`, la propriété de table Iceberg
+`commit.manifest.min-count-to-merge` prévaut sur ce paramètre.
 
 La valeur par défaut reprend la valeur par défaut documentée de la propriété de table Iceberg `commit.manifest.min-count-to-merge` (100),
 voir https://iceberg.apache.org/docs/1.5.2/configuration/.
