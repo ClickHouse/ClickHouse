@@ -15,12 +15,12 @@ ColumnsDescription StorageSystemPartAggregationCache::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"query_hash_low", std::make_shared<DataTypeUInt64>(), "Low 64 bits of the query hash (GROUP BY keys, aggregates, WHERE)."},
-        {"query_hash_high", std::make_shared<DataTypeUInt64>(), "High 64 bits of the query hash."},
-        {"table_id", std::make_shared<DataTypeString>(), "Identity of the table the cached part belongs to (UUID for Atomic databases, full name otherwise)."},
-        {"part_name", std::make_shared<DataTypeString>(), "Name of the MergeTree data part."},
-        {"result_size_bytes", std::make_shared<DataTypeUInt64>(), "Size of the cached aggregation state in bytes."},
-        {"result_rows", std::make_shared<DataTypeUInt64>(), "Number of rows in the cached aggregation state."},
+        {"query_hash_low", make_intrusive<DataTypeUInt64>(), "Low 64 bits of the query hash (GROUP BY keys, aggregates, WHERE)."},
+        {"query_hash_high", make_intrusive<DataTypeUInt64>(), "High 64 bits of the query hash."},
+        {"table_id", make_intrusive<DataTypeString>(), "Identity of the table the cached part belongs to (UUID for Atomic databases, full name otherwise)."},
+        {"part_name", make_intrusive<DataTypeString>(), "Name of the MergeTree data part."},
+        {"result_size_bytes", make_intrusive<DataTypeUInt64>(), "Size of the cached aggregation state in bytes."},
+        {"result_rows", make_intrusive<DataTypeUInt64>(), "Number of rows in the cached aggregation state."},
     };
 }
 
