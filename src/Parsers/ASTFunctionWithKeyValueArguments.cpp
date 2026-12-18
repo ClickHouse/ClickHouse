@@ -91,7 +91,7 @@ void ASTPair::formatImpl(WriteBuffer & ostr, const FormatSettings & settings, Fo
         if (!getSecretArgumentsFinder().maskDictionarySourceValue(first, masked))
             masked.clear();
         else if (settings.hidden_secrets)
-            settings.hidden_secrets->add(temp_buf.str(), masked);
+            settings.hidden_secrets->add(*second, masked);
     }
 
     if (!masked.empty())

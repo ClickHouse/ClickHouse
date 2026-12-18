@@ -23,12 +23,46 @@ void HiddenSecretsCollector::addValue(std::string_view value)
 
 void HiddenSecretsCollector::addString(const String & value)
 {
-    addValue(value);
-    /// A message can show the value as it is written in the query, escaped: `quoteString` escapes these bytes.
     if (find_first_symbols<'\b', '\f', '\n', '\r', '\t', '\0', '\\', '\''>(value.data(), value.data() + value.size()) == value.data() + value.size())
+    {
+        addValue(value);
         return;
+    }
+    /// A message can show the value as it is written in the query, escaped by `quoteString`, which is also the size it counts by.
     const String quoted = quoteString(value);
-    addValue(std::string_view(quoted).substr(1, quoted.size() - 2));
+    const std::string_view escaped = std::string_view(quoted).substr(1, quoted.size() - 2);
+    if (escaped.size() < MIN_VALUE_SIZE)
+        return;
+    values.emplace_back(value);
+    values.emplace_back(escaped);
+}
+
+void HiddenSecretsCollector::addMembers(const Field & composite)
+{
+    const auto add_member = [this](const Field & member)
+    {
+        if (member.getType() == Field::Types::String)
+            addString(member.safeGet<String>());
+        else if (member.getType() == Field::Types::Array || member.getType() == Field::Types::Tuple || member.getType() == Field::Types::Map)
+            addMembers(member);
+        else
+            addValue(applyVisitor(FieldVisitorToString(), member));
+    };
+    if (composite.getType() == Field::Types::Array)
+    {
+        for (const auto & member : composite.safeGet<Array>())
+            add_member(member);
+    }
+    else if (composite.getType() == Field::Types::Tuple)
+    {
+        for (const auto & member : composite.safeGet<Tuple>())
+            add_member(member);
+    }
+    else if (composite.getType() == Field::Types::Map)
+    {
+        for (const auto & member : composite.safeGet<Map>())
+            add_member(member);
+    }
 }
 
 void HiddenSecretsCollector::add(const Field & hidden)
@@ -40,21 +74,7 @@ void HiddenSecretsCollector::add(const Field & hidden)
     }
     addValue(applyVisitor(FieldVisitorToString(), hidden));
     /// A message can show any member of a composite literal, like `['key']`, on its own.
-    if (hidden.getType() == Field::Types::Array)
-    {
-        for (const auto & member : hidden.safeGet<Array>())
-            add(member);
-    }
-    else if (hidden.getType() == Field::Types::Tuple)
-    {
-        for (const auto & member : hidden.safeGet<Tuple>())
-            add(member);
-    }
-    else if (hidden.getType() == Field::Types::Map)
-    {
-        for (const auto & member : hidden.safeGet<Map>())
-            add(member);
-    }
+    addMembers(hidden);
 }
 
 void HiddenSecretsCollector::add(const IAST & hidden)
@@ -92,6 +112,14 @@ Strings HiddenSecretsCollector::extractValues() &&
     std::ranges::sort(values);
     values.erase(std::unique(values.begin(), values.end()), values.end());
     return std::move(values);
+}
+
+void HiddenSecretsCollector::add(const IAST & original, std::string_view masked)
+{
+    if (masked == HIDDEN_SECRET_LITERAL)
+        add(original);
+    else
+        add(original.formatWithSecretsOneLine(), masked);
 }
 
 void HiddenSecretsCollector::add(std::string_view original, std::string_view masked)

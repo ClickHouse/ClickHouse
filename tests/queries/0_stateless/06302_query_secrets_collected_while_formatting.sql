@@ -12,11 +12,22 @@ SELECT encrypt('aes-128-ecb', 'K06302\tTAB_02', '0123456789abcdef'), throwIf(1, 
 -- A hidden value inside an array and a tuple literal.
 SELECT encrypt('aes-128-ecb', arrayStringConcat(['K06302_ARRAY_03']), '0123456789abcdef'), throwIf(1, concat('echo ', 'K06302_ARRAY_03')); -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
 SELECT encrypt('aes-128-ecb', tupleElement(('K06302_TUPLE_04', 'other'), 1), '0123456789abcdef'), throwIf(1, concat('echo ', 'K06302_TUPLE_04')); -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
+-- A hidden value that is long enough only as it is written in the query, escaped.
+SELECT encrypt('aes-128-ecb', 'abc\'def', '0123456789abcdef'), throwIf(1, concat('echo abc', char(39), 'def')); -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
+-- A dictionary source password with a tab, which the message shows as the port that has the same value.
+CREATE DICTIONARY dictionary_password_06302 (id UInt64, value UInt64) PRIMARY KEY id
+SOURCE(CLICKHOUSE(HOST 'localhost' PORT 'K06302\tDICT_05' DB 'default' TABLE 'test' PASSWORD 'K06302\tDICT_05'))
+LAYOUT(FLAT()) LIFETIME(0); -- { serverError POCO_EXCEPTION }
 
 SYSTEM FLUSH LOGS query_log;
 
 SELECT 'exception', extract(exception, 'echo [^:(]*')
 FROM system.query_log
 WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type != 'QueryStart' AND exception != ''
-    AND query_id = initial_query_id
+    AND query_id = initial_query_id AND exception_code = 395
 ORDER BY event_time_microseconds;
+
+SELECT 'dictionary', extract(exception, 'Not a valid unsigned integer: \'([^\']*)\'')
+FROM system.query_log
+WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type != 'QueryStart' AND exception != ''
+    AND query_id = initial_query_id AND startsWith(query, 'CREATE DICTIONARY');

@@ -21,12 +21,15 @@ public:
     void add(const Field & hidden);
     /// A text of the query that is shown as `masked`, where parts of it are `[HIDDEN]`.
     void add(std::string_view original, std::string_view masked);
+    /// A part of the query that is shown as `masked`, which can hide it whole.
+    void add(const IAST & original, std::string_view masked);
 
     Strings extractValues() &&;
 
 private:
     void addValue(std::string_view value);
     void addString(const String & value);
+    void addMembers(const Field & composite);
 
     Strings values;
 };

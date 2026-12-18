@@ -1154,7 +1154,7 @@ void ASTFunction::formatImplWithoutAlias(WriteBuffer & ostr, const FormatSetting
     const auto record_masked = [&](const IAST & original, std::string_view masked)
     {
         if (settings.hidden_secrets)
-            settings.hidden_secrets->add(original.formatWithSecretsOneLine(), masked);
+            settings.hidden_secrets->add(original, masked);
     };
 
     const auto write_name_and_parameters = [&](WriteBuffer & out, FormatState & out_state)
