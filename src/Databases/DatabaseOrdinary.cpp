@@ -645,8 +645,22 @@ bool DatabaseOrdinary::shouldLazyLoad(const ASTCreateQuery & query, const Qualif
     if (lazy_loading == Disabled)
         return false;
 
-    const bool system_default = lazy_loading == EnabledByServer && name.database == DatabaseCatalog::SYSTEM_DATABASE;
-    if (!system_default && !database_metadata_disk_settings[DatabaseMetadataDiskSetting::lazy_load_tables])
+    if (lazy_loading == EnabledByServer && name.database == DatabaseCatalog::SYSTEM_DATABASE)
+    {
+        /// Rolled logs are marked `table_readonly` when they no longer need background work.
+        /// In particular, keep the live logs and TTL archives eager.
+        const auto * storage = query.storage;
+        if (!storage || !storage->engine || !storage->settings)
+            return false;
+        const auto & engine = storage->engine->name;
+        if (!engine.ends_with("MergeTree") || engine.starts_with("Replicated") || engine.starts_with("Shared"))
+            return false;
+        const auto & changes = storage->settings->changes;
+        const auto it = std::find_if(changes.rbegin(), changes.rend(), [](const SettingChange & change) { return change.name == "table_readonly"; });
+        if (it == changes.rend() || !SettingFieldBool(it->value).value)
+            return false;
+    }
+    else if (!database_metadata_disk_settings[DatabaseMetadataDiskSetting::lazy_load_tables])
         return false;
 
     if (query.is_ordinary_view || query.is_materialized_view || query.is_dictionary

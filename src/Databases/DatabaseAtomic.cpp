@@ -573,12 +573,14 @@ UUID DatabaseAtomic::tryGetTableUUID(const String & table_name) const
 
 void DatabaseAtomic::beforeLoadingMetadata(ContextMutablePtr /*context*/, LoadingStrictnessLevel mode)
 {
+    if (mode == LoadingStrictnessLevel::FORCE_RESTORE)
+        cleanTableSymlinks(nullptr);
+}
+
+void DatabaseAtomic::cleanTableSymlinks(const NameToPathMap * attached_tables)
+{
     auto db_disk = getDisk();
-
-    if (!isForceRestore(mode))
-        return;
-
-    if (!db_disk->isSymlinkSupported())
+    if (!db_disk->isSymlinkSupported() || db_disk->isReadOnly())
         return;
 
     // When `db_disk` is a `DiskLocal` object, `existsDirectory` will return false if the input path is a symlink.
@@ -586,7 +588,7 @@ void DatabaseAtomic::beforeLoadingMetadata(ContextMutablePtr /*context*/, Loadin
     if (!db_disk->existsFileOrDirectory(pathToGenericString(path_to_table_symlinks)))
         return;
 
-    /// Recreate symlinks to table data dirs in case of force restore, because some of them may be broken
+    /// Force recovery rebuilds all links. Without it, preserve links of attached (possibly unopened) tables.
     for (const auto it = db_disk->iterateDirectory(pathToGenericString(path_to_table_symlinks)); it->isValid(); it->next())
     {
         auto table_path = pathFromString(it->path());
@@ -598,8 +600,7 @@ void DatabaseAtomic::beforeLoadingMetadata(ContextMutablePtr /*context*/, Loadin
                 ErrorCodes::ABORTED, "'{}' is not a symlink. Atomic database should contains only symlinks.", pathToGenericString(table_path));
         }
 
-        /// Normal system startup may leave a table unopened. Keep its existing link until its path is known.
-        if (getLoadingTraits(mode).lazy_loading == LoadingTraits::LazyLoading::Disabled)
+        if (!attached_tables || !attached_tables->contains(unescapeForFileName(table_path.filename().string())))
             db_disk->removeFileIfExists(pathToGenericString(table_path));
     }
 }
@@ -622,7 +623,9 @@ LoadTaskPtr DatabaseAtomic::startupDatabaseAsync(AsyncLoader & async_loader, Loa
                 std::lock_guard lock{mutex};
                 table_names = table_name_to_path;
             }
-            if (db_disk->isSymlinkSupported())
+            if (mode == LoadingStrictnessLevel::FORCE_RESTORE_SYSTEM)
+                cleanTableSymlinks(&table_names);
+            if (db_disk->isSymlinkSupported() && !db_disk->isReadOnly())
                 db_disk->createDirectories(pathToGenericString(path_to_table_symlinks));
             for (const auto & table : table_names)
             {
@@ -721,7 +724,7 @@ void DatabaseAtomic::tryCreateSymlink(const StoragePtr & table, bool if_data_pat
 
         if (if_data_path_exist)
         {
-            if (!db_disk->existsFileOrDirectory(data_path))
+            if (!db_disk->existsFileOrDirectory(pathToGenericString(table_data_path)))
                 return;
             if (db_disk->isSymlinkNoThrow(link))
                 db_disk->removeFileIfExists(link);
