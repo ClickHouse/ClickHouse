@@ -5,6 +5,7 @@ import os
 import json
 
 from helpers.cluster import ClickHouseCluster
+from helpers.database_disk import read_metadata, replace_text_in_metadata
 from helpers.test_tools import TSV, assert_eq_with_retry
 from helpers.mock_servers import start_mock_servers
 
@@ -1269,20 +1270,23 @@ def test_stored_url_table_restart_with_forbidden_authorization(table_name, defin
     node1.query(f"DROP TABLE IF EXISTS {fresh_table_name}")
     node1.query(f"CREATE TABLE {table_name} {definition}")
     try:
-        metadata_path = os.path.join(
-            "/var/lib/clickhouse",
-            node1.query(
-                f"SELECT metadata_path FROM system.tables WHERE database = currentDatabase() AND name = '{table_name}'"
-            ).strip(),
-        )
+        # Relative to the database disk, which is remote in the `db disk` configuration.
+        metadata_path = node1.query(
+            f"SELECT metadata_path FROM system.tables WHERE database = currentDatabase() AND name = '{table_name}'"
+        ).strip()
 
         with forbidden_authorization():
             reset_index_page_server_stats()
             node1.stop_clickhouse()
-            if remove_format:
-                node1.exec_in_container(["sed", "-i", "s/, 'TSV'//", metadata_path])
-                assert "'TSV'" not in node1.exec_in_container(["cat", metadata_path])
-            node1.start_clickhouse()
+            try:
+                if remove_format:
+                    metadata = read_metadata(node1, metadata_path)
+                    assert ", 'TSV'" in metadata, metadata
+                    replace_text_in_metadata(node1, metadata_path, ", 'TSV'", "")
+                    metadata = read_metadata(node1, metadata_path)
+                    assert "ENGINE = URL(" in metadata and "'TSV'" not in metadata, metadata
+            finally:
+                node1.start_clickhouse()
 
             assert node1.query(f"SELECT name FROM system.tables WHERE name = '{table_name}'") == f"{table_name}\n"
             for query in (
