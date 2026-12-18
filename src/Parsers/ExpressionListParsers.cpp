@@ -29,6 +29,7 @@
 #include <Parsers/ParserUnionQueryElement.h>
 #include <Parsers/parseIntervalKind.h>
 #include <Common/assert_cast.h>
+#include <Common/checkStackSize.h>
 #include <Common/StringUtils.h>
 
 #include <Parsers/ParserSelectWithUnionQuery.h>
@@ -3684,7 +3685,12 @@ bool ParserExpressionImpl::parse(std::unique_ptr<Layer> start, IParser::Pos & po
                 /// so they count towards the parse depth from push to pop.
                 if (typeid_cast<ArrayLayer *>(layers.back().get()) || typeid_cast<RoundBracketsLayer *>(layers.back().get()))
                     pos.decreaseDepth();
+                const bool finished_keyword_layer
+                    = dynamic_cast<IntervalLayer *>(layers.back().get()) || dynamic_cast<CaseLayer *>(layers.back().get());
                 layers.pop_back();
+                /// A keyword reading's checkpoint is valid only until its layer finishes.
+                if (finished_keyword_layer)
+                    layers.back()->saved_checkpoint.reset();
                 layers.back()->pushOperand(res);
                 continue;
             }
@@ -3964,6 +3970,8 @@ Action ParserExpressionImpl::tryParseOperand(Layers & layers, IParser::Pos & pos
                     {
                         if (!node)
                             return;
+                        /// The operand can be as deep as a chain of operators in it.
+                        checkStackSize();
                         if (auto alias = node->tryGetAlias(); !alias.empty())
                             used_identifiers.insert(alias);
                         if (const auto * ident = node->as<ASTIdentifier>())

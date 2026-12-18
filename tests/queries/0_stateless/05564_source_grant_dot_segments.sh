@@ -36,20 +36,20 @@ GRANT BACKUP, SELECT ON $db.t TO $user;
 GRANT CREATE TABLE, INSERT ON $db.* TO $user;
 GRANT READ ON S3('$s3/test/.*') TO $user;
 GRANT WRITE ON S3('$s3/test/$db/allowed/.*') TO $user;
-GRANT WRITE ON AZURE('$db/backups/.*') TO $user;
-GRANT WRITE ON AZURE('$db:.*') TO $user;
+GRANT WRITE ON AZURE('http://localhost:10000/devstoreaccount1/$container/$db/backups/.*') TO $user;
+GRANT WRITE ON AZURE('http://localhost:10000/devstoreaccount1/$container/$db:.*') TO $user;
 GRANT READ ON FILE('$ufp/$db/allowed/.*') TO $user;
 GRANT READ ON URL('$s3/test/.*') TO $user;
 GRANT READ ON S3('$s3/esc/a%2A.tsv') TO $user;
 GRANT READ ON URL('$s3/esc/%7Ba%2Cb%7D.tsv') TO $user;
 GRANT READ ON URL('$s3/esc/a%21b.tsv') TO $user;
 GRANT READ ON URL('$s3/esc/a%2Cb.tsv') TO $user;
-GRANT WRITE ON AZURE('$db/arc/ok.tar') TO $user;
+GRANT WRITE ON AZURE('http://localhost:10000/devstoreaccount1/$container/$db/arc/ok.tar') TO $user;
 GRANT READ ON S3('$s3/exact/report.csv') TO $user;
 GRANT READ ON URL('$s3/exact/report.csv') TO $user;
 GRANT READ ON URL('$http/p.*') TO $user;
 GRANT READ ON URL('$http/sample[^2]*') TO $user;
-GRANT READ ON AZURE('$db/exact/report.csv') TO $user;
+GRANT READ ON AZURE('http://localhost:10000/devstoreaccount1/$container/$db/exact/report.csv') TO $user;
 "
 
 # Prints whether the query was refused for the named grant; any other outcome is "not denied".
