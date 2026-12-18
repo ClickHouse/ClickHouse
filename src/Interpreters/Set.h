@@ -374,6 +374,9 @@ private:
         const Method & method, const SizeLimits & builder_limits, bool requested) const;
 
     void executeDiskSet(const ColumnRawPtrs & key_columns, ColumnUInt8::Container & vec_res, bool negative, std::optional<NullMapView> null_map) const;
+
+    /// Stops keeping the explicit elements.
+    void dropSetElements();
 };
 
 using SetPtr = std::shared_ptr<Set>;

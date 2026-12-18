@@ -550,9 +550,7 @@ bool Set::insertFromColumns(const Columns & columns, size_t max_keys, size_t & r
                 "Dropping the explicit elements of the set: {} keys exceed use_index_for_in_with_subqueries_max_values = {}",
                 data->getTotalRowCount(),
                 max_elements_to_fill);
-            fill_set_elements = false;
-            set_elements.clear();
-            ProfileEvents::increment(ProfileEvents::SetsElementsDropped);
+            dropSetElements();
         }
         else
         {
@@ -571,9 +569,7 @@ bool Set::insertFromColumns(const Columns & columns, size_t max_keys, size_t & r
                     formatReadableSizeWithBinarySuffix(getSetElementsBytes()),
                     set_elements_limits.max_rows,
                     formatReadableSizeWithBinarySuffix(set_elements_limits.max_bytes));
-                fill_set_elements = false;
-                set_elements.clear();
-                ProfileEvents::increment(ProfileEvents::SetsElementsDropped);
+                dropSetElements();
             }
         }
     }
@@ -666,6 +662,13 @@ void Set::appendSetElements(SetKeyColumns & holder)
         if (transform_null_in && holder.null_map_holder)
             set_elements[i]->insert(Null{});
     }
+}
+
+void Set::dropSetElements()
+{
+    fill_set_elements = false;
+    set_elements.clear();
+    ProfileEvents::increment(ProfileEvents::SetsElementsDropped);
 }
 
 void Set::checkIsCreated() const
