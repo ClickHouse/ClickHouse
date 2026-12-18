@@ -1846,7 +1846,7 @@ bool AlterCommand::isDropOrRename() const
 
 bool AlterCommand::isModifyToAlias() const
 {
-    return type == MODIFY_COLUMN && default_expression && default_kind == ColumnDefaultKind::Alias && !column_changed_later;
+    return type == MODIFY_COLUMN && default_expression && default_kind == ColumnDefaultKind::Alias && !default_changed_later;
 }
 
 std::optional<MutationCommand> AlterCommand::tryConvertToMutationCommand(StorageInMemoryMetadata & metadata, ContextPtr context, bool share_nested_offsets) const
@@ -2322,17 +2322,32 @@ void AlterCommands::prepare(const StorageInMemoryMetadata & metadata, bool share
         }
     }
 
+    /// Other commands keep the default of the column, see `AlterCommand::apply`.
+    auto changes_default = [](const AlterCommand & command)
+    {
+        if (command.type == AlterCommand::MODIFY_COLUMN)
+            return command.default_expression || command.to_remove == AlterCommand::RemoveProperty::DEFAULT
+                || command.to_remove == AlterCommand::RemoveProperty::MATERIALIZED || command.to_remove == AlterCommand::RemoveProperty::ALIAS;
+        return (command.type == AlterCommand::DROP_COLUMN && !command.clear) || command.type == AlterCommand::RENAME_COLUMN
+            || command.type == AlterCommand::ADD_COLUMN;
+    };
+
     for (auto it = begin(); it != end(); ++it)
     {
         if (it->type != AlterCommand::MODIFY_COLUMN)
             continue;
 
-        it->column_changed_later = std::any_of(std::next(it), end(), [&](const AlterCommand & later)
+        for (auto later = std::next(it); later != end(); ++later)
         {
             /// A command on a whole Nested group `n` also changes its member `n.b`.
-            return !later.ignore && !later.column_name.empty() && !later.isCommentAlter()
-                && (later.column_name == it->column_name || it->column_name.starts_with(later.column_name + "."));
-        });
+            if (later->ignore || later->column_name.empty() || later->isCommentAlter()
+                || (later->column_name != it->column_name && !it->column_name.starts_with(later->column_name + ".")))
+                continue;
+
+            it->column_changed_later = true;
+            if (changes_default(*later))
+                it->default_changed_later = true;
+        }
     }
 
     prepared = true;

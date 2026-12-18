@@ -161,6 +161,9 @@ struct AlterCommand
     /// For MODIFY_COLUMN: a later command of the same ALTER changes, renames or drops the column. Set by `prepare`.
     bool column_changed_later = false;
 
+    /// For MODIFY_COLUMN: a later command of the same ALTER changes the default of the column, renames or drops it. Set by `prepare`.
+    bool default_changed_later = false;
+
     /// Clear columns or index (don't drop from metadata)
     bool clear = false;
 
@@ -238,7 +241,7 @@ struct AlterCommand
     /// Checks that command will drop something or rename column.
     [[nodiscard]] bool isDropOrRename() const;
 
-    /// MODIFY COLUMN that sets an ALIAS expression, and no later command of the same ALTER changes the column.
+    /// MODIFY COLUMN that sets an ALIAS expression, and no later command of the same ALTER changes the default of the column.
     [[nodiscard]] bool isModifyToAlias() const;
 
     /// `CLEAR COLUMN` of the virtual column `_block_number` or `_block_offset` stored in parts, see `DB::isClearOfBlockColumns`.

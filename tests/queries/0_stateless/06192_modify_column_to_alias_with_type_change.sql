@@ -116,6 +116,7 @@ SYSTEM STOP MERGES t_alias_pending_mutation;
 ALTER TABLE t_alias_pending_mutation DELETE WHERE b = 101 SETTINGS mutations_sync = 0;
 ALTER TABLE t_alias_pending_mutation MODIFY COLUMN b Int64 ALIAS a + 100; -- { serverError BAD_ARGUMENTS }
 ALTER TABLE t_alias_pending_mutation MODIFY COLUMN b Int32 ALIAS a + 100; -- { serverError BAD_ARGUMENTS }
+ALTER TABLE t_alias_pending_mutation MODIFY COLUMN b Int32 ALIAS a + 100, MODIFY COLUMN b Int32 FIRST; -- { serverError BAD_ARGUMENTS }
 SELECT type, default_kind FROM system.columns WHERE database = currentDatabase() AND table = 't_alias_pending_mutation' AND name = 'b';
 SYSTEM START MERGES t_alias_pending_mutation;
 -- Waits for the pending DELETE as well.
