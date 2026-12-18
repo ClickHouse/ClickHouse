@@ -22,6 +22,7 @@
 #include <Core/Field.h>
 #include <Common/Exception.h>
 #include <Common/AsyncLoader.h>
+#include <Common/CurrentMetrics.h>
 #include <Common/ProfileEvents.h>
 #include <Common/randomSeed.h>
 #include <Common/ThreadPool.h>

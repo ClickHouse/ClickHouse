@@ -1781,6 +1781,8 @@ void ThreadPoolImpl<Thread>::ThreadFromThreadPool::worker()
                         // Prevent new thread creation, as explained in finishNoLock.
                         parent_pool.remaining_pool_capacity.store(-MAX_THEORETICAL_THREAD_COUNT, std::memory_order_relaxed);
                     }
+                    /// If this is not the first exception, this destroys it, and `~Exception` can log it, which allocates.
+                    ALLOW_ALLOCATIONS_IN_SCOPE;
                     exception_from_job = {};
                 }
 
