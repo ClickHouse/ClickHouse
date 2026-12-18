@@ -34,8 +34,8 @@ namespace
 SharedHeader twoColumnHeader()
 {
     return std::make_shared<const Block>(Block{
-        ColumnWithTypeAndName{std::make_shared<DataTypeUInt64>(), "a"},
-        ColumnWithTypeAndName{std::make_shared<DataTypeString>(), "b"},
+        ColumnWithTypeAndName{DB::make_intrusive<DataTypeUInt64>(), "a"},
+        ColumnWithTypeAndName{DB::make_intrusive<DataTypeString>(), "b"},
     });
 }
 
@@ -126,7 +126,7 @@ TEST(PassthroughExpressionWithRenames, MaterializedConstantIsNotLookedThrough)
 {
     auto dag = dagOverTwoColumns();
     const auto & inputs = dag.getInputs();
-    auto type = std::make_shared<DataTypeUInt64>();
+    auto type = DB::make_intrusive<DataTypeUInt64>();
     const auto & column = dag.addColumn(type->createColumnConst(1, Field(UInt64(42))), type, "forty_two");
     ActionsDAG::NodeRawConstPtrs outputs;
     /// A column the step puts there itself, rather than one it was handed: an `INPUT` stays an `INPUT`

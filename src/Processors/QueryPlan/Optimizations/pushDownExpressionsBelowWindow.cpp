@@ -10,11 +10,12 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/WindowStep.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <optional>
 #include <string_view>
-#include <unordered_map>
-#include <unordered_set>
 
 namespace DB::QueryPlanOptimizations
 {
@@ -23,7 +24,7 @@ namespace
 {
 
 using Node = ActionsDAG::Node;
-using NodeSet = std::unordered_set<const Node *>;
+using NodeSet = UnorderedSetWithMemoryTracking<const Node *>;
 
 /// Whether a column of the type takes `getMaximumSizeOfValueInMemory` bytes per value at most. It is not so for
 /// many types with a maximum size of value, like `Variant`, which keeps discriminators and offsets.
@@ -50,7 +51,7 @@ std::optional<size_t> getMinimumSizeOfValue(const DataTypePtr & type)
 
 void collectSubtree(const Node * root, NodeSet & nodes)
 {
-    std::vector<const Node *> stack{root};
+    VectorWithMemoryTracking<const Node *> stack{root};
     while (!stack.empty())
     {
         const auto * node = stack.back();
@@ -100,7 +101,7 @@ struct ExpressionInfo
     const Node * input = nullptr;
 };
 
-const ExpressionInfo & getExpressionInfo(const Node * node, std::unordered_map<const Node *, ExpressionInfo> & cache)
+const ExpressionInfo & getExpressionInfo(const Node * node, UnorderedMapWithMemoryTracking<const Node *, ExpressionInfo> & cache)
 {
     if (auto it = cache.find(node); it != cache.end())
         return it->second;
@@ -200,7 +201,7 @@ void tryPushDownExpressionsBelowWindow(const Stack & stack, QueryPlan::Nodes & n
 
     /// The chain of window steps and of the sorting steps for them. The expressions are computed below it,
     /// so that none of them buffers the columns the expressions read.
-    std::vector<QueryPlan::Node *> chain;
+    VectorWithMemoryTracking<QueryPlan::Node *> chain;
     NameSet columns_read_by_chain;
     for (auto * node = window_node; node->children.size() == 1; node = node->children.front())
     {
@@ -242,14 +243,14 @@ void tryPushDownExpressionsBelowWindow(const Stack & stack, QueryPlan::Nodes & n
     const Block & bottom_header = *bottom_node->step->getOutputHeader();
     const Block & window_header = *window_node->step->getOutputHeader();
 
-    std::unordered_map<std::string_view, size_t> bottom_column_counts;
+    UnorderedMapWithMemoryTracking<std::string_view, size_t> bottom_column_counts;
     for (const auto & column : bottom_header)
         ++bottom_column_counts[column.name];
 
     /// The expressions that can be computed below the chain, grouped by the column they read.
     const auto maybe_lazily_executed_nodes = collectMaybeLazilyExecutedNodes(parent_actions);
-    std::unordered_map<const Node *, ExpressionInfo> expression_info_cache;
-    std::unordered_map<const Node *, std::vector<const Node *>> candidates_by_input;
+    UnorderedMapWithMemoryTracking<const Node *, ExpressionInfo> expression_info_cache;
+    UnorderedMapWithMemoryTracking<const Node *, VectorWithMemoryTracking<const Node *>> candidates_by_input;
     for (const auto & node : parent_actions.getNodes())
     {
         if (node.type != ActionsDAG::ActionType::FUNCTION || maybe_lazily_executed_nodes.contains(&node))
@@ -278,7 +279,7 @@ void tryPushDownExpressionsBelowWindow(const Stack & stack, QueryPlan::Nodes & n
 
     /// Whether computing `candidates` below the chain replaces the column `input` there: nothing but them reads it,
     /// and their results are not larger than its smallest value.
-    const auto can_replace_column = [&](const Node * input, const std::vector<const Node *> & candidates)
+    const auto can_replace_column = [&](const Node * input, const VectorWithMemoryTracking<const Node *> & candidates)
     {
         /// An internal node of a candidate is not allowed to be read from outside, otherwise it would be computed
         /// below the chain and carried through it. Constants are not carried, so they can be shared.
@@ -336,8 +337,8 @@ void tryPushDownExpressionsBelowWindow(const Stack & stack, QueryPlan::Nodes & n
             for (const auto * child : candidate->children)
                 collectSubtree(child, nodes_below_candidates);
 
-        std::vector<const Node *> highest_candidates;
-        std::vector<const Node *> lowest_candidates;
+        VectorWithMemoryTracking<const Node *> highest_candidates;
+        VectorWithMemoryTracking<const Node *> lowest_candidates;
         for (const auto * candidate : candidates)
         {
             if (!nodes_below_candidates.contains(candidate))
@@ -350,7 +351,7 @@ void tryPushDownExpressionsBelowWindow(const Stack & stack, QueryPlan::Nodes & n
                 lowest_candidates.push_back(candidate);
         }
 
-        const std::vector<const Node *> * replacing_candidates = nullptr;
+        const VectorWithMemoryTracking<const Node *> * replacing_candidates = nullptr;
         if (can_replace_column(input, highest_candidates))
             replacing_candidates = &highest_candidates;
         else if (can_replace_column(input, lowest_candidates))
