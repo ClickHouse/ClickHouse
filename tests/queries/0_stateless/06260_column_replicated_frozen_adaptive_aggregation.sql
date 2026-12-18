@@ -1,4 +1,3 @@
--- Each key occurs in four source rows. Each row is copied four times.
 -- After freezing, the aggregator can skip repeated lookups for all three queries.
 -- Only `groupArray` needs every copy of the string argument.
 SET enable_lazy_columns_replication = 1, query_plan_lift_up_array_join = 0;
@@ -11,15 +10,19 @@ SELECT count(), sum(cityHash64(k))
 FROM (SELECT k FROM (SELECT toString(number % 2048) AS k FROM numbers(8192)) ARRAY JOIN range(4) AS a GROUP BY k)
 SETTINGS log_comment = '06260_keys';
 
+-- Only parallel aggregation checks whether at least 25% of rows were buffered for the merge.
+-- With two workers, at least one gets 81,920 source rows, enough to buffer the 65,536 records
+-- needed for this check. Counting the four copies that `min` and `max` skip would cap the share at 20%.
 SELECT count(), sum(cityHash64(k, mn, mx))
 FROM
 (
     SELECT k, min(v) AS mn, max(v) AS mx
-    FROM (SELECT toString(number % 2048) AS k, toString(number) AS v FROM numbers(8192))
-    ARRAY JOIN range(4) AS a
+    FROM (SELECT toString(number % 2048) AS k, toString(number) AS v FROM numbers_mt(163840))
+    ARRAY JOIN range(5) AS a
     GROUP BY k
 )
-SETTINGS log_comment = '06260_ignore_repeats';
+SETTINGS max_threads = 2, max_threads_min_free_memory_per_thread = 0,
+    adaptive_aggregator_disable_thaw = 0, log_comment = '06260_ignore_repeats';
 
 SELECT count(), sum(c), sum(cityHash64(k, arraySort(g)))
 FROM
@@ -50,12 +53,13 @@ SETTINGS max_block_size = 8192, max_joined_block_size_rows = 16384, adaptive_agg
 
 DROP TABLE lhs;
 
--- More than half of the joined rows must skip the lookup. The learning phase alone cannot account for them.
+-- Each source row saves more than two lookups on average. The learning phase alone cannot account for them.
 SYSTEM FLUSH LOGS query_log;
 SELECT
     log_comment,
-    ProfileEvents['ReplicatedColumnsRepeatedRowsSkipped'] > 16384 AS skipped,
-    ProfileEvents['AdaptiveAggregationStagedRecords'] > 0 AS staged
+    ProfileEvents['ReplicatedColumnsRepeatedRowsSkipped'] > 2 * read_rows AS skipped,
+    ProfileEvents['AdaptiveAggregationStagedRecords'] > 0 AS staged,
+    ProfileEvents['AdaptiveAggregationThaws'] > 0 AS thawed
 FROM system.query_log
 WHERE current_database = currentDatabase() AND event_date >= yesterday() AND type = 'QueryFinish' AND is_initial_query
     AND log_comment IN ('06260_keys', '06260_ignore_repeats', '06260_arguments')
