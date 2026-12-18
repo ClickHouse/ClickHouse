@@ -12,34 +12,30 @@ import SettingsInfoBlock from "/snippets/ja/components/SettingsInfoBlock/Setting
 
 これらの設定はClickHouse サーバーを設定するためのもので、ClickHouseのソースコードから自動生成されています。
 
-## temporary_data_in_cache {#temporary_data_in_cache}
+<div id="temporary_data_in_cache">
+  ## temporary_data_in_cache
+</div>
 
 <SettingsInfoBlock type="String" default_value="" changeable_without_restart="No" />
 
-このオプションを使用すると、一時データは特定のディスクのキャッシュに保存されます。
-このセクションでは、タイプが `cache` のディスク名を指定します。キャッシュのディスクはオブジェクトストレージディスク (例: `local_blob_storage`) である必要があります。
-この場合、キャッシュと一時データは同じ領域を共有し、一時データを作成するためにディスクキャッシュが追い出されることがあります。
+このオプションを使用すると、一時データは指定したディスクの cache に保存されます。
+このセクションでは、type が `cache` のディスク名を指定する必要があります。
+この場合、cache と一時データは同じ領域を共有するため、一時データを作成する際にディスク cache が追い出されることがあります。
 
 <Note>
-  `temporary_data_in_cache` が設定されている場合、`tmp_path` は使用されません。
+  一時データの保存先を設定するには、`tmp_path`、`tmp_policy`、`temporary_data_in_cache` のいずれか 1 つだけを使用できます。
 </Note>
-
-キャッシュにクエリの一時データを格納する空き領域がない場合、クエリは `NOT_ENOUGH_SPACE` エラーで失敗します。
-これを回避するには、[`tmp_policy`](/ja/reference/settings/server-settings/settings/tmp#tmp_policy) も設定してください (例: オブジェクトストレージ上のディスクを指定)。
-こうすると、一時ファイルはキャッシュとそのファイルシステムに空き領域がある間はキャッシュに書き込まれ、残りの部分はポリシーのボリュームに書き込まれます。
-一時データ用のキャッシュ領域はキャッシュの `max_size` によって制限されるため、[`min_free_disk_space_for_temporary_data`](/ja/reference/settings/session-settings/min-free#min_free_disk_space_for_temporary_data) のチェックは、ファイルのパーツがポリシーのボリュームに書き込まれ始めた時点で、そのボリュームに対してのみ行われます。
-プロファイルイベント `ExternalProcessingFilesFallbackFromCache` および `ExternalProcessingCompressedBytesFallbackFromCache` は、キャッシュに収まらなかった一時データの量を示します。
 
 **例**
 
-`local_disk` のキャッシュと一時データはいずれも、`tiny_local_cache` によって管理されるファイルシステム上の `/tiny_local_cache` に保存されます。
+`local_disk` の cache と一時データは、どちらも `tiny_local_cache` が管理する filesystem 上の `/tiny_local_cache` に保存されます。
 
 ```xml highlight={9-16,20}
 <clickhouse>
 <storage_configuration>
 <disks>
 <local_disk>
-<type>local_blob_storage</type>
+<type>local</type>
 <path>/local_disk/</path>
 </local_disk>
 
@@ -58,51 +54,9 @@ import SettingsInfoBlock from "/snippets/ja/components/SettingsInfoBlock/Setting
 </clickhouse>
 ```
 
-**例**
-
-一時データはキャッシュ `tiny_local_cache` に保存され、キャッシュに収まりきらないデータは `s3_tmp` のオブジェクトストレージに保存されます。
-
-```xml highlight={16-21,24-32,35-36}
-<clickhouse>
-<storage_configuration>
-<disks>
-<local_disk>
-<type>local_blob_storage</type>
-<path>/local_disk/</path>
-</local_disk>
-
-<tiny_local_cache>
-<type>cache</type>
-<disk>local_disk</disk>
-<path>/tiny_local_cache/</path>
-<max_size>10G</max_size>
-</tiny_local_cache>
-
-<s3_tmp>
-<type>s3_plain</type>
-<endpoint>https://s3.eu-west-1.amazonaws.com/bucket/tmp/server1/</endpoint>
-<access_key_id>...</access_key_id>
-<secret_access_key>...</secret_access_key>
-</s3_tmp>
-</disks>
-
-<policies>
-<tmp_in_s3>
-<volumes>
-<main>
-<disk>s3_tmp</disk>
-</main>
-</volumes>
-</tmp_in_s3>
-</policies>
-</storage_configuration>
-
-<temporary_data_in_cache>tiny_local_cache</temporary_data_in_cache>
-<tmp_policy>tmp_in_s3</tmp_policy>
-</clickhouse>
-```
-
-## temporary_data_in_distributed_cache {#temporary_data_in_distributed_cache}
+<div id="temporary_data_in_distributed_cache">
+  ## temporary_data_in_distributed_cache
+</div>
 
 <SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />一時データを分散キャッシュに保存します。
 

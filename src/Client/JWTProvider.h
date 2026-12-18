@@ -12,13 +12,12 @@
 #include <Poco/URI.h>
 
 #include <memory>
+#include <ostream>
 #include <string>
 
 
 namespace DB
 {
-
-class WriteBuffer;
 
 /// Configuration for interactive OAuth device-code login (`clickhouse-client --login`).
 struct JWTProviderOptions
@@ -34,7 +33,7 @@ struct JWTProviderOptions
     std::string client_auth_method;
 
     /// No option is set explicitly. Only then does a ClickHouse Cloud host use the Cloud login flow.
-    [[nodiscard]] bool empty() const;
+    bool empty() const;
 };
 
 class JWTProvider
@@ -42,8 +41,8 @@ class JWTProvider
 public:
     JWTProvider(
         JWTProviderOptions options,
-        WriteBuffer & out,
-        WriteBuffer & err);
+        std::ostream & out,
+        std::ostream & err);
     virtual ~JWTProvider() = default;
 
     /// Returns a valid JWT for authenticating to ClickHouse.
@@ -53,22 +52,22 @@ public:
     static Poco::Timestamp getJwtExpiry(const std::string & token);
 
 protected:
-    [[nodiscard]] virtual std::string getAudience() const { return oauth_audience; }
+    virtual std::string getAudience() const { return oauth_audience; }
     /// Show only `verification_uri_complete` (the URL with the code embedded) in the login prompt,
     /// instead of the short `verification_uri` followed by the shortcut URL.
-    [[nodiscard]] virtual bool preferCompleteVerificationURI() const { return false; }
+    virtual bool preferCompleteVerificationURI() const { return false; }
     void deviceCodeLogin();
     void refreshIdPAccessToken();
 
     /// Resolve device + token endpoints via explicit overrides or OIDC/OAuth discovery.
     void ensureOAuthEndpointsResolved();
 
-    [[nodiscard]] OAuthClientAuthMethod resolveClientAuthMethod() const;
+    OAuthClientAuthMethod resolveClientAuthMethod() const;
     void applyClientAuthentication(Poco::Net::HTTPRequest & request, std::string & body) const;
 
     static std::unique_ptr<Poco::Net::HTTPSClientSession> createHTTPSession(const Poco::URI & uri);
     static void tryOpenURLInBrowser(const std::string & url);
-    static void tryPrintQRCode(const std::string & url, WriteBuffer & out);
+    static void tryPrintQRCode(const std::string & url, std::ostream & out);
     static std::string httpGet(const Poco::URI & uri);
     void storeAccessTokenFromResponse(const Poco::JSON::Object::Ptr & token_object);
 
@@ -84,8 +83,8 @@ protected:
     std::string resolved_device_authorization_endpoint;
     std::string resolved_token_endpoint;
     bool oauth_endpoints_resolved = false;
-    WriteBuffer & output_stream;
-    WriteBuffer & error_stream;
+    std::ostream & output_stream;
+    std::ostream & error_stream;
 
     // Token State
     std::string idp_access_token;
@@ -98,8 +97,8 @@ protected:
 std::unique_ptr<JWTProvider> createJwtProvider(
     JWTProviderOptions options,
     const std::string & host,
-    WriteBuffer & out,
-    WriteBuffer & err);
+    std::ostream & out,
+    std::ostream & err);
 
 }
 

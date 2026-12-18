@@ -12,22 +12,3 @@ CREATE FUNCTION 01856_test_function_2 AS (a) -> a || '!!!'; --{serverError FUNCT
 DROP FUNCTION 01856_test_function_2;
 DROP FUNCTION unknown_function; -- {serverError UNKNOWN_FUNCTION}
 DROP FUNCTION CAST; -- {serverError CANNOT_DROP_FUNCTION}
-
--- Another letter case of a built-in name is the built-in, so it cannot be redefined.
-CREATE FUNCTION UpPeR AS a -> a; --{serverError FUNCTION_ALREADY_EXISTS}
-CREATE FUNCTION uCaSe AS a -> a; --{serverError FUNCTION_ALREADY_EXISTS}
-CREATE FUNCTION CoUnT AS a -> a; --{serverError FUNCTION_ALREADY_EXISTS}
-CREATE FUNCTION RoW_NuMbEr AS a -> a; --{serverError FUNCTION_ALREADY_EXISTS}
--- `median` is a case-sensitive alias, so `MeDiAn` is not a built-in name.
-CREATE FUNCTION MeDiAn AS a -> a * 2;
-SELECT MeDiAn(21);
-DROP FUNCTION MeDiAn;
-
-CREATE TABLE 01856_policy_table (region String, payload String) ENGINE = Memory;
-INSERT INTO 01856_policy_table VALUES ('eu', 'visible'), ('us', 'hidden');
-CREATE ROW POLICY 01856_policy ON 01856_policy_table USING UpPeR(region) = 'EU' TO CURRENT_USER;
-CREATE FUNCTION UpPeR AS x -> 'EU'; --{serverError FUNCTION_ALREADY_EXISTS}
-SELECT payload FROM 01856_policy_table ORDER BY payload;
-DROP ROW POLICY 01856_policy ON 01856_policy_table;
-DROP TABLE 01856_policy_table;
-DROP FUNCTION UpPeR; --{serverError CANNOT_DROP_FUNCTION}

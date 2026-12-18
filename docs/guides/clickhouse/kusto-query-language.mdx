@@ -11,7 +11,7 @@ ClickHouse can parse a subset of the [Kusto Query Language](https://learn.micros
 instead of SQL. The dialect is in **beta** and off by default:
 
 ```sql
-SET enable_kusto_dialect = 1;
+SET allow_experimental_kusto_dialect = 1;
 SET dialect = 'kusto';
 
 StormEvents
@@ -186,10 +186,6 @@ Rejected with a parse error, rather than mistranslated:
   or sort as a datetime.
 - **ClickHouse's parametric aggregates** (`quantileExact(0.5)(x)`) have no KQL spelling.
   Use a named alternative such as `medianExact(x)`.
-- **Column names that start with `__kql_` are reserved.** The translator generates such names
-  for its own columns: `__kql_groupkey_N` for a computed `summarize` key, and
-  `__kql_join_key_N` for the side that a semi or anti join drops. A query over a column of
-  yours with one of these names can fail, or return a result without that column.
 
 ## Reporting a problem
 
