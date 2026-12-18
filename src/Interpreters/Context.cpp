@@ -50,6 +50,7 @@
 #include <Coordination/KeeperDispatcher.h>
 #include <Core/BackgroundSchedulePool.h>
 #include <Core/Settings.h>
+#include <Formats/FormatEncodingRunner.h>
 #include <Formats/FormatFactory.h>
 #include <Databases/DatabaseReplicatedSettings.h>
 #include <Databases/IDatabase.h>
@@ -6597,6 +6598,17 @@ void Context::clearAICallResultCache() const
         shared->ai_call_result_cache->clear();
 }
 
+void Context::setQueryConditionCacheSink(QueryConditionCacheSinkPtr sink)
+{
+    /// Per-query member set once before execution; no lock needed.
+    query_condition_cache_sink = std::move(sink);
+}
+
+QueryConditionCacheSinkPtr Context::getQueryConditionCacheSink() const
+{
+    return query_condition_cache_sink;
+}
+
 void Context::setEncryptionHeaderCache(const String & cache_policy, size_t max_size_in_bytes, double size_ratio)
 {
     std::lock_guard lock(shared->mutex);
@@ -9090,6 +9102,14 @@ StoragePolicyPtr Context::getOrCreateStoragePolicy(const String & name, StorageP
     return storage_policy;
 }
 
+void Context::addOrReplaceTemporaryStoragePolicy(StoragePolicyPtr storage_policy) const
+{
+    std::lock_guard lock(shared->storage_policies_mutex);
+
+    auto storage_policy_selector = getStoragePolicySelector(lock);
+    const_cast<StoragePolicySelector *>(storage_policy_selector.get())->addOrReplaceTemporary(std::move(storage_policy));
+}
+
 DisksMap Context::getDisksMap() const
 {
     std::lock_guard lock(shared->storage_policies_mutex);
@@ -10444,10 +10464,12 @@ StatelessWorkersProviderPtr Context::getStatelessWorkersProvider() const
     {
         auto provider = query_context_ptr->getStatelessWorkersProvider(
             query_context_ptr->getSettingsRef()[Setting::distributed_plan_worker_cluster]);
+        String log_name = StatelessWorkersProviderRegistry::getClusterLogName(getConfigRef(), provider->getClusterName());
         /// Taken one time, so that the planning and the allocation of the query see the same workers.
         if (auto query_snapshot = provider->tryGetQuerySnapshot())
             provider = std::move(query_snapshot);
         query_context_ptr->stateless_worker_provider = std::move(provider);
+        query_context_ptr->stateless_worker_cluster_log_name = std::move(log_name);
     }
     return query_context_ptr->stateless_worker_provider;
 }
@@ -10473,6 +10495,19 @@ StatelessWorkerAllocationPtr Context::getOrCreateStatelessWorkerAllocation() con
             = provider->allocate(workers_num, settings[Setting::distributed_plan_workers_provisioning_timeout_ms]);
     }
     return query_context_ptr->stateless_worker_allocation;
+}
+
+String Context::getStatelessWorkerClusterForQueryLog() const
+{
+    auto query_context_ptr = query_context.lock();
+    if (!query_context_ptr)
+        return {};
+
+    std::lock_guard lock(query_context_ptr->stateless_worker_allocation_mutex);
+    if (!query_context_ptr->stateless_worker_allocation)
+        return {};
+
+    return query_context_ptr->stateless_worker_cluster_log_name;
 }
 
 StatelessWorkersProviderRegistryPtr Context::getStatelessWorkersProviderRegistry() const
@@ -10958,6 +10993,20 @@ ReverseLookupCache & Context::getReverseLookupCache() const
             ReverseLookupCache::DEFAULT_SIZE_RATIO);
     }
     return *query_context->reverse_lookup_cache;
+}
+
+FormatEncodingRunnerPtr Context::getFormatEncodingRunner() const
+{
+    auto query_context = getQueryContext();
+
+    std::lock_guard<ContextSharedMutex> lock(query_context->mutex);
+    auto runner = query_context->format_encoding_runner.lock();
+    if (!runner)
+    {
+        runner = std::make_shared<FormatEncodingRunner>(query_context->getSettingsRef());
+        query_context->format_encoding_runner = runner;
+    }
+    return runner;
 }
 
 AIQuotaTrackerPtr Context::getAIQuotaTracker() const

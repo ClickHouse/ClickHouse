@@ -15,8 +15,6 @@
 
 #include <Core/Settings.h>
 
-#include <cerrno>
-
 namespace DB
 {
 namespace Setting
@@ -41,16 +39,6 @@ namespace
         return Context::getGlobalContextInstance()
             ->getSettingsRef()[Setting::temporary_data_in_cache_reserve_space_wait_lock_timeout_milliseconds];
     }
-}
-
-bool isNoSpaceLeftOnDevice(int err)
-{
-#if defined(EDQUOT)
-    /// A disk quota. The `errno` of the Windows CRT has no notion of one.
-    if (err == EDQUOT)
-        return true;
-#endif
-    return err == ENOSPC;
 }
 
 WriteBufferToFileSegment::WriteBufferToFileSegment(FileSegment * file_segment_, size_t buffer_size)
