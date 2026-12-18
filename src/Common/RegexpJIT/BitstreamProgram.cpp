@@ -698,6 +698,9 @@ private:
         for (int i = 0; i < re->nsub(); ++i)
         {
             const size_t size = prefix_size + appendPieces(re->sub()[i], nullptr, depth + 1);
+            /// Past the depth limit `appendPieces` counts nothing, not even the trailing alternation that `size - 1` takes off.
+            if (failed)
+                return count;
             count.pieces += size;
             re2::Regexp * alternation = expand ? trailingAlternation(re->sub()[i]) : nullptr;
             if (!alternation)
