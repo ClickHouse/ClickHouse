@@ -2517,12 +2517,13 @@ def test_cluster_function(started_cluster, storage_type):
                 f"SELECT count() FROM {table_function}"
             )
         )
-        assert "1\taa\n"
-        "2\tbb\n"
-        "3\tcc\n"
-        "4\taa\n"
-        "5\tbb\n" == instance.query(
-            f"SELECT * FROM {table_function} ORDER BY a"
+        assert (
+            "1\taa\n"
+            "2\tbb\n"
+            "3\tcc\n"
+            "4\taa\n"
+            "5\tbb\n"
+            == instance.query(f"SELECT * FROM {table_function} ORDER BY a")
         )
 
 

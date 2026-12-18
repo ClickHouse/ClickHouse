@@ -180,6 +180,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsMergeTreeStringSerializationVersion string_serialization_version;
     extern const MergeTreeSettingsMergeTreeNullableSerializationVersion nullable_serialization_version;
     extern const MergeTreeSettingsBool materialize_statistics_on_merge;
+    extern const MergeTreeSettingsString exclude_materialize_statistics_on_merge;
     extern const MergeTreeSettingsBool propagate_types_serialization_versions_to_nested_types;
     extern const MergeTreeSettingsMergeTreeMapSerializationVersion map_serialization_version;
     extern const MergeTreeSettingsBool merge_text_indexes_and_projections_on_delete_only_merges;
@@ -1110,9 +1111,14 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
             addGatheringColumn(global_ctx, BlockOffsetColumn::name, BlockOffsetColumn::type);
     }
 
-    if ((*merge_tree_settings)[MergeTreeSetting::materialize_statistics_on_merge])
+    if ((*merge_tree_settings)[MergeTreeSetting::materialize_statistics_on_merge] && global_ctx->metadata_snapshot->hasStatistics())
     {
-        global_ctx->gathered_data.statistics = ColumnsStatistics(global_ctx->metadata_snapshot->getColumns());
+        NameSet exclude_column_names;
+        const auto & exclude_columns_string = (*merge_tree_settings)[MergeTreeSetting::exclude_materialize_statistics_on_merge].value;
+        if (!exclude_columns_string.empty())
+            exclude_column_names = parseIdentifiersOrStringLiteralsToSet(exclude_columns_string, global_ctx->context->getSettingsRef());
+
+        global_ctx->gathered_data.statistics = ColumnsStatistics(global_ctx->metadata_snapshot->getColumns(), exclude_column_names);
     }
 
     if (global_ctx->rows_reduction != RowsReduction::None)
@@ -1123,6 +1129,10 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
     }
     else
     {
+        NameSet statistics_to_load;
+        for (const auto & [column_name, _] : global_ctx->gathered_data.statistics)
+            statistics_to_load.insert(column_name);
+
         for (const auto & part : global_ctx->future_part->parts)
         {
             /// Skip empty parts,
@@ -1153,7 +1163,7 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
             if (result_statistics.empty())
                 continue;
 
-            auto part_statistics = part->loadStatistics();
+            auto part_statistics = part->loadStatistics(statistics_to_load);
 
             for (const auto & [column_name, column_stats] : result_statistics)
             {
