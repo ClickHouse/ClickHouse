@@ -1195,9 +1195,9 @@ SELECT * FROM system.build_options LIMIT 5
 
 ```text
 ┌─name─────────────┬─value─┐
+│ USE_AWS_S3       │ 1     │
 │ USE_BROTLI       │ 1     │
 │ USE_BZIP2        │ 1     │
-│ USE_CAPNP        │ 1     │
 │ USE_CASSANDRA    │ 1     │
 │ USE_DATASKETCHES │ 1     │
 └──────────────────┴───────┘
@@ -2855,7 +2855,7 @@ This table contains histogram metrics that can be calculated instantly and expor
 | `keeper_dispatcher_responses_queue_time_milliseconds_bucket` | Time a response spends in the Keeper dispatcher responses queue, in milliseconds. |
 | `keeper_send_response_time_milliseconds_bucket` | Time to send a response to the client in the Keeper TCP handler (includes queueing and writing to socket), in milliseconds. |
 | `keeper_read_wait_for_write_time_milliseconds_bucket` | Time a read request waits for the write request it depends on to complete, in milliseconds. |
-| `keeper_read_process_time_milliseconds_bucket` | Time to process a read request in Keeper, in milliseconds. |
+| `keeper_read_process_time_milliseconds_bucket` | Time to process a read request in Keeper, from the start of its batch to the end of the batch processing, in milliseconds. One sample per client request: a `MultiRead` counts once. |
 | `keeper_batch_size_elements_bucket` | Batch size sent to Raft, in elements. |
 | `keeper_batch_size_bytes_bucket` | Batch size sent to Raft, in bytes. |
 | `filesystem_cache_evicted_segment_hits_bucket` | Distribution of cache-hit counts on file segments at the moment of their eviction, labelled by cache name. |
@@ -3370,6 +3370,8 @@ Contains information about parameters [graphite_rollup](/reference/settings/serv
     attach<StorageSystemMacros>(context, system_database, "macros", R"DOCS_MD(
 .description
 Contains a list of all macros defined in server configuration.
+
+Every user can read this table, but a user without the `SELECT` grant on it sees only the macros of the server setting [`public_macros`](/reference/settings/server-settings/settings/other#public_macros).
 )DOCS_MD");
     attach<StorageSystemReplicatedFetches>(context, system_database, "replicated_fetches", R"DOCS_MD(
 .description

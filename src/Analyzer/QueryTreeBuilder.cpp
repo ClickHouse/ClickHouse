@@ -73,6 +73,7 @@ namespace Setting
     extern const SettingsUInt64 max_query_size;
     extern const SettingsUInt64 max_parser_depth;
     extern const SettingsUInt64 max_parser_backtracks;
+    extern const SettingsBool enable_keyed_recursive_cte;
 }
 
 
@@ -138,6 +139,7 @@ private:
         std::string_view cte_name;
         bool is_materialized = false;
         SiblingCTEs * sibling_ctes = nullptr;
+        Names key_columns = {}; /// WITH RECURSIVE name USING KEY (a, b) AS (...)
     };
 
     /// The AST token identifies a binding, but may be shared by many reads of the same view.
@@ -366,6 +368,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectWithUnionExpression(
     union_node->setIsCTE(!cte_data.cte_name.empty());
     union_node->setCTEName(std::string(cte_data.cte_name));
     union_node->setIsMaterialized(cte_data.is_materialized);
+    union_node->setRecursiveCTEKeyColumns(cte_data.key_columns);
     union_node->setOriginalAST(select_with_union_query);
 
     auto union_context = union_node->getContext();
@@ -435,6 +438,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectIntersectExceptQuery(
     union_node->setIsCTE(!cte_data.cte_name.empty());
     union_node->setCTEName(std::string(cte_data.cte_name));
     union_node->setIsMaterialized(cte_data.is_materialized);
+    union_node->setRecursiveCTEKeyColumns(cte_data.key_columns);
     union_node->setOriginalAST(select_intersect_except_query);
 
     auto union_context = union_node->getContext();
@@ -751,7 +755,8 @@ QueryTreeNodePtr QueryTreeBuilder::buildInterpolateList(const ASTPtr & interpola
     for (auto & expression : expression_list_typed.children)
     {
         const auto & interpolate_element = expression->as<const ASTInterpolateElement &>();
-        auto expression_to_interpolate = std::make_shared<IdentifierNode>(Identifier(interpolate_element.column));
+        /// The target is a single identifier, which may contain dots when quoted (`a.b`), so it is not split into parts.
+        auto expression_to_interpolate = std::make_shared<IdentifierNode>(Identifier(std::vector<std::string>{interpolate_element.column}));
         auto interpolate_expression = buildExpression(interpolate_element.expr, context);
         auto interpolate_node = std::make_shared<InterpolateNode>(std::move(expression_to_interpolate), std::move(interpolate_expression));
 
@@ -931,8 +936,25 @@ QueryTreeNodePtr QueryTreeBuilder::buildExpression(const ASTPtr & expression, co
         CommonTableExpressionData cte_data = {
             .cte_name = with_element->name,
             .is_materialized = with_element->is_materialized,
+            .key_columns = {},
         };
+
+        if (with_element->key_columns)
+        {
+            if (!context->getSettingsRef()[Setting::enable_keyed_recursive_cte])
+                throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                    "Keyed recursive common table expressions (USING KEY) are experimental. "
+                    "Set enable_keyed_recursive_cte = 1 to enable them");
+
+            for (const auto & key_column : with_element->key_columns->children)
+                cte_data.key_columns.push_back(key_column->as<ASTIdentifier &>().name());
+        }
+
         auto query_node = buildSelectWithUnionExpression(with_element_subquery, true /*is_subquery*/, cte_data /*cte_data*/, with_element->aliases /*aliases*/, context);
+
+        if (!cte_data.key_columns.empty() && query_node->getNodeType() != QueryTreeNodeType::UNION)
+            throw Exception(ErrorCodes::UNSUPPORTED_METHOD,
+                "USING KEY is supported only for recursive UNION common table expressions");
 
         result = std::move(query_node);
     }
@@ -1134,8 +1156,10 @@ QueryTreeNodePtr QueryTreeBuilder::buildJoinTree(bool is_subquery, const ASTSele
                     stream_settings = StreamSettings{};
                     stream_settings->subscribe_for_updates = ast_stream_settings.subscribe_for_updates;
                     stream_settings->unordered = ast_stream_settings.unordered;
+                    stream_settings->tail = ast_stream_settings.tail;
                     stream_settings->cursor = ast_stream_settings.cursor;
                     stream_settings->watermark = ast_stream_settings.watermark;
+                    stream_settings->window = ast_stream_settings.window;
                 }
 
                 table_expression_modifiers = TableExpressionModifiers(has_final, sample_size_ratio, sample_offset_ratio, std::move(stream_settings));

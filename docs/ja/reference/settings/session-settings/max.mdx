@@ -104,6 +104,18 @@ ClickHouse では、データはブロック単位で処理されます。ブロ
 
 この上限は、`WITH` 要素 (共通テーブル式およびエイリアス付きの式) をクエリ内に置換することで生成されるノード数にも適用されます。これは `WITH` 要素が置換されるすべての箇所が対象で、`SELECT` クエリ、`CREATE VIEW` および `CREATE MATERIALIZED VIEW`、完全な定義を伴う `ATTACH`、`ALTER TABLE ... MODIFY QUERY`、`ALTER TABLE ... UPDATE/DELETE` および論理更新 `UPDATE` におけるミューテーションの式、分散 `INSERT ... SELECT`、さらに `UNION` を構成するすべてのクエリへの `WITH` 要素の伝播が含まれます。上限を超えた場合、クエリは `TOO_BIG_AST` エラーで失敗します。
 
+## max_external_merge_fan_in {#max_external_merge_fan_in}
+
+<SettingsInfoBlock type="UInt64ZeroOrAtLeastTwo" default_value="64" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "64"},{"label": "外部ソート（`full_sorting_merge` JOIN のためのソート、外部 `DISTINCT`、外部 `LIMIT BY` を含む）で同時にマージされる一時ファイルの数を制限する新しい設定です。残っているインメモリの並びは最終マージにのみ参加し、この制限の対象にはなりません。`0` を指定すると、従来どおりファンインは無制限になります。"}]}]} />
+
+外部ソート (`full_sorting_merge` 結合のためのソート、外部 `DISTINCT`、外部 `LIMIT BY` を含む) で同時にマージされる一時ファイルの数を制限します。残っているインメモリの並びは最終マージにのみ参加し、この制限の対象にはなりません。ファイル数がこれを超える場合は、ディスク上での中間マージによって削減されます。中間マージでは、書き換えられるデータ量を最小限に抑えるため、サイズの小さいファイルから順に結合します。
+
+0 以外の小さい値を指定するとアクティブなリーダーの数は減りますが、ディスク I/O が増える可能性があります。この設定は、スピル threshold を変更するものでも、クエリ全体のメモリ使用量を制限するものでもありません。
+
+設定可能な値は、ファンイン無制限を表す `0`、または `2` 以上の整数です。`0` の場合、すべての一時ファイルは中間マージを経ずに直接最終マージに入ります。
+
 ## max_fetch_partition_retries_count {#max_fetch_partition_retries_count}
 
 <SettingsInfoBlock type="UInt64" default_value="5" />

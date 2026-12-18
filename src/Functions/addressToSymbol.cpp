@@ -76,7 +76,7 @@ public:
         if (!column_concrete)
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column {} of argument of function {}", column->getName(), getName());
 
-        const typename ColumnVector<UInt64>::Container & data = column_concrete->getData();
+        typename ColumnVector<UInt64>::ContainerView data = column_concrete->getData();
         auto result_column = ColumnString::create();
 
         const SymbolIndex & symbol_index = SymbolIndex::instance();

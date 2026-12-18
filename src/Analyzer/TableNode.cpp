@@ -64,7 +64,7 @@ std::optional<IASTHash> getParameterizedViewQueryHash(const StoragePtr & storage
 }
 
 TableNode::TableNode(StoragePtr storage_, StorageID storage_id_, TableLockHolder storage_lock_, StorageSnapshotPtr storage_snapshot_)
-    : ITableExpressionNode(children_size)
+    : ITableExpressionNode(QueryTreeNodeType::TABLE, children_size)
     , storage(std::move(storage_))
     , storage_id(std::move(storage_id_))
     , storage_lock(std::move(storage_lock_))
@@ -81,7 +81,7 @@ TableNode::TableNode(
     TableLockHolder storage_lock_,
     StorageSnapshotPtr storage_snapshot_,
     std::optional<IASTHash> parameterized_view_query_hash_)
-    : ITableExpressionNode(children_size)
+    : ITableExpressionNode(QueryTreeNodeType::TABLE, children_size)
     , storage(std::move(storage_))
     , storage_id(std::move(storage_id_))
     , storage_lock(std::move(storage_lock_))
@@ -91,7 +91,7 @@ TableNode::TableNode(
 {}
 
 TableNode::TableNode(StoragePtr storage_, TableLockHolder storage_lock_, StorageSnapshotPtr storage_snapshot_)
-    : ITableExpressionNode(children_size)
+    : ITableExpressionNode(QueryTreeNodeType::TABLE, children_size)
     , storage(std::move(storage_))
     , storage_id(storage->getStorageID())
     , storage_lock(std::move(storage_lock_))
@@ -103,7 +103,7 @@ TableNode::TableNode(StoragePtr storage_, TableLockHolder storage_lock_, Storage
 }
 
 TableNode::TableNode(StoragePtr storage_, const ContextPtr & context)
-    : ITableExpressionNode(children_size)
+    : ITableExpressionNode(QueryTreeNodeType::TABLE, children_size)
     , storage(std::move(storage_))
     , storage_id(storage->getStorageID())
     , storage_lock(storage->lockForShare(context->getInitialQueryId(), context->getSettingsRef()[Setting::lock_acquire_timeout]))
@@ -121,7 +121,7 @@ TableNode::TableNode(
     : TableNode(
         std::make_shared<StorageDummy>(
             StorageID{"_dummy", "_materialized_cte_" + cte_name_},
-            ColumnsDescription{NamesAndTypesList{{"_dummy", std::make_shared<DataTypeUInt8>()}}}),
+            ColumnsDescription{NamesAndTypesList{{"_dummy", make_intrusive<DataTypeUInt8>()}}}),
         context_)
 {
     materialized_cte = std::make_shared<MaterializedCTE>(cte_name_);
