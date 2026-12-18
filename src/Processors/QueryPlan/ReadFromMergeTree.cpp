@@ -106,6 +106,7 @@
 #include <Common/JSONBuilder.h>
 #include <Common/Logger.h>
 #include <Common/SipHash.h>
+#include <Common/iota.h>
 #include <Common/checkStackSize.h>
 #include <Common/getNumberOfCPUCoresToUse.h>
 #include <Common/logger_useful.h>
@@ -3614,7 +3615,7 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsFinal(
         {
             /// Create sort permutation of partitions by their min values.
             VectorWithMemoryTracking<size_t> perm(merging_pipes.size());
-            std::iota(perm.begin(), perm.end(), 0);
+            iota(perm.data(), perm.size(), size_t(0));
 
             const size_t mm_idx = *minmax_col_index;
 
