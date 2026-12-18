@@ -1,0 +1,80 @@
+one part
+(ReadFromTextIndexCount)
+TextIndexCount 0 → 1
+all folded	1
+any folded	1599
+(ReadFromTextIndexCount)
+TextIndexCount × 5 0 → 1
+all	200
+any	200400
+normal read all	200
+normal read any	200400
+2	630000
+(ReadFromTextIndexCount)
+TextIndexCount × 6 0 → 1
+(ReadFromTextIndexCount)
+TextIndexCount × 4 0 → 1
+(ReadFromTextIndexCount)
+TextIndexCount × 2 0 → 1
+max_threads = 1
+all	103000
+all edge	714
+any	128572
+max_threads = 4
+all	103000
+all leapfrog	103000
+all bruteforce	103000
+all edge	714
+all edge leapfrog	714
+all tail	16666
+any	128572
+any edge	55000
+max_threads = 8
+all	103000
+all edge	714
+all tail	16666
+any	128572
+any edge	55000
+single token	206000
+normal read
+all	103000
+all edge	714
+all tail	16666
+any	128572
+any edge	55000
+single token	206000
+selected ranges
+11000
+11000
+630000
+1	2
+materialize
+all	103000
+all edge	714
+any	128572
+codec none
+(ReadFromTextIndexCount)
+TextIndexCount 0 → 1
+all rare	50
+all	100000
+any rare	200066
+single token	300000
+codec none, two parts
+(ReadFromTextIndexCount)
+TextIndexCount × 4 0 → 1
+all rare	60
+all	100010
+any rare	200076
+phrase
+(ReadFromTextIndexCount)
+TextIndexCount 0 → 1
+(ReadFromTextIndexCount)
+TextIndexCount × 4 0 → 1
+(ReadFromTextIndexCount)
+TextIndexCount 0 → 1
+two tokens	200000
+one token	600000
+rare tokens	600
+rare tokens reversed	0
+normal read	200000
+normal read rare tokens	600
