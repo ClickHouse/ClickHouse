@@ -2893,7 +2893,9 @@ void BigEndianDecimalStringConverter<T>::convertColumn(std::span<const char> cha
     chassert(to_bytes.size() == num_values * sizeof(T));
     T * to = reinterpret_cast<T *>(to_bytes.data());
 
-    const char * chars_end = chars.data() + chars.size();
+    /// The last `separator_bytes` of `chars` are not necessarily readable: `PlainStringDecoder` passes the lengths
+    /// before the values as the separators after them, so its `chars` end 4 bytes after the end of the page.
+    const char * readable_end = chars.data() + chars.size() - std::min(chars.size(), separator_bytes);
     for (size_t i = 0; i < num_values; ++i)
     {
         const char * data = chars.data() + offsets[ssize_t(i) - 1];
@@ -2904,7 +2906,7 @@ void BigEndianDecimalStringConverter<T>::convertColumn(std::span<const char> cha
         /// `convertPaddedValue` reads `sizeof(T)` bytes, and `chars` is not always followed by padding,
         /// see `BigEndianDecimalFixedSizeConverter::convertColumn`.
         BigEndianHelper<T> helper(size);
-        if (static_cast<size_t>(chars_end - data) >= sizeof(T))
+        if (data <= readable_end && static_cast<size_t>(readable_end - data) >= sizeof(T))
             to[i] = helper.convertPaddedValue(data);
         else
             to[i] = helper.convertUnpaddedValue(std::span(data, size));

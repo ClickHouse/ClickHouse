@@ -57,8 +57,11 @@ void checkFixedSize()
     }
 }
 
+/// `separator_bytes` is 0 for a page of values without separators, and 4 for a PLAIN page, where each value
+/// follows its length. In the latter case the input is passed as `PlainStringDecoder` does it: `chars` starts
+/// after the first length and has the size of the whole page, so its last 4 bytes are past the end of the page.
 template <typename T>
-void checkString()
+void checkString(size_t separator_bytes)
 {
     pcg64 rng(42);
     for (size_t num_values : {1, 2, 300})
@@ -68,20 +71,21 @@ void checkString()
         size_t total_size = 0;
         for (size_t i = 0; i < num_values; ++i)
         {
-            total_size += 1 + (num_values - 1 - i) % sizeof(T);
+            total_size += separator_bytes + 1 + (num_values - 1 - i) % sizeof(T);
             offsets.push_back(total_size);
         }
-        auto chars = randomBytes(total_size, rng);
+        auto page = randomBytes(total_size, rng);
+        const char * chars = page.get() + separator_bytes;
 
         auto col = ColumnDecimal<Decimal<T>>::create(0, 0);
-        BigEndianDecimalStringConverter<T>(0).convertColumn(std::span<const char>(chars.get(), total_size), offsets.data(), 0, num_values, *col);
+        BigEndianDecimalStringConverter<T>(0).convertColumn(std::span<const char>(chars, total_size), offsets.data(), separator_bytes, num_values, *col);
 
         ASSERT_EQ(col->size(), num_values);
         for (size_t i = 0; i < num_values; ++i)
         {
             size_t begin = offsets[static_cast<ssize_t>(i) - 1];
-            ASSERT_TRUE(col->getData()[i].value == referenceValue<T>(chars.get() + begin, offsets[i] - begin))
-                << "value " << i << " of " << num_values;
+            ASSERT_TRUE(col->getData()[i].value == referenceValue<T>(chars + begin, offsets[i] - begin - separator_bytes))
+                << "separator bytes " << separator_bytes << ", value " << i << " of " << num_values;
         }
     }
 }
@@ -101,11 +105,29 @@ TEST(ParquetBigEndianDecimal, FixedSizeInputWithoutPadding)
 
 TEST(ParquetBigEndianDecimal, StringInputWithoutPadding)
 {
-    checkString<Int32>();
-    checkString<Int64>();
-    checkString<Int128>();
-    checkString<Int256>();
-    checkString<Int512>();
+    for (size_t separator_bytes : {0, 4})
+    {
+        checkString<Int32>(separator_bytes);
+        checkString<Int64>(separator_bytes);
+        checkString<Int128>(separator_bytes);
+        checkString<Int256>(separator_bytes);
+        checkString<Int512>(separator_bytes);
+    }
+}
+
+/// One value 42 in a PLAIN page: the length, then one byte.
+TEST(ParquetBigEndianDecimal, PlainPageWithOneShortValue)
+{
+    auto page = std::make_unique<char[]>(5);
+    memcpy(page.get(), "\x01\x00\x00\x00\x2a", 5);
+    PaddedPODArray<UInt64> offsets;
+    offsets.push_back(5);
+
+    auto col = ColumnDecimal<Decimal32>::create(0, 0);
+    BigEndianDecimalStringConverter<Int32>(0).convertColumn(std::span<const char>(page.get() + 4, 5), offsets.data(), 4, 1, *col);
+
+    ASSERT_EQ(col->size(), 1);
+    EXPECT_EQ(col->getData()[0].value, 42);
 }
 
 #endif
