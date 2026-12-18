@@ -65,7 +65,9 @@ ColumnPtr recursiveRemoveNullableSparse(const ColumnPtr & column)
 
     if (const auto * column_tuple = typeid_cast<const ColumnTuple *>(column.get()))
     {
-        auto columns = column_tuple->getColumns();
+        /// `getColumns` returns `WrappedPtr`s whose non-const `get` asserts unique ownership (`assumeMutableRef`),
+        /// so iterate over a copy of immutable `ColumnPtr`s instead.
+        Columns columns = column_tuple->getColumnsCopy();
         bool changed = false;
         for (auto & element : columns)
         {
