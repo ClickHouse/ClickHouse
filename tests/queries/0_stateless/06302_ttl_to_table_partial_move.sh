@@ -5,6 +5,7 @@
 #   no-replicated-database: the test creates the replicas itself, with explicit Keeper paths.
 #   no-shared-merge-tree: the rule is run by `StorageMergeTree` and `StorageReplicatedMergeTree` only.
 
+# A move of `TTL ... TO TABLE` that is queued before `SYSTEM STOP MOVES` does not run after it.
 # A move of `TTL ... TO TABLE` that fails after the destination got the rows leaves them in both tables. The rule does
 # not move that partition again, so the destination has one copy, and it keeps moving the other partitions.
 
@@ -17,6 +18,7 @@ CLIENT="$CLICKHOUSE_CLIENT --enable_ttl_to_table=1"
 function disarm()
 {
     $CLICKHOUSE_CLIENT -q "
+        SYSTEM DISABLE FAILPOINT ttl_to_table_pause_before_move;
         SYSTEM DISABLE FAILPOINT mt_throw_after_renaming_empty_parts;
         SYSTEM DISABLE FAILPOINT rmt_move_partition_to_table_throw_before_drop_range;"
 }
@@ -31,6 +33,73 @@ function wait_for()
     done
     echo "Timeout waiting for '$1' to return '$2'"
 }
+
+echo "a move queued before SYSTEM STOP MOVES does not run after it (MergeTree)"
+$CLIENT -q "
+    CREATE TABLE dst_stop (d Date, x UInt64) ENGINE = MergeTree PARTITION BY d ORDER BY x;
+    CREATE TABLE src_stop (d Date, x UInt64) ENGINE = MergeTree PARTITION BY d ORDER BY x TTL d + INTERVAL 1 DAY TO TABLE dst_stop;
+    SYSTEM STOP MOVES src_stop;
+    INSERT INTO src_stop VALUES ('2020-01-01', 1);
+    SYSTEM ENABLE FAILPOINT ttl_to_table_pause_before_move;
+    SYSTEM START MOVES src_stop;
+    SYSTEM WAIT FAILPOINT ttl_to_table_pause_before_move PAUSE;
+    SYSTEM STOP MOVES src_stop;
+    SYSTEM NOTIFY FAILPOINT ttl_to_table_pause_before_move;
+"
+sleep 2
+$CLICKHOUSE_CLIENT -q "SELECT 'after STOP MOVES', (SELECT count() FROM src_stop), (SELECT count() FROM dst_stop)"
+$CLICKHOUSE_CLIENT -q "SYSTEM START MOVES src_stop"
+wait_for "SELECT count() FROM dst_stop" 1
+wait_for "SELECT count() FROM src_stop" 0
+$CLICKHOUSE_CLIENT -q "
+    SELECT 'after START MOVES', (SELECT count() FROM src_stop), (SELECT count() FROM dst_stop);
+    DROP TABLE src_stop SYNC;
+    DROP TABLE dst_stop SYNC;
+"
+
+echo "a move queued before SYSTEM STOP MOVES does not run after it (ReplicatedMergeTree)"
+$CLIENT -q "
+    CREATE TABLE dst_stop_r1 (d Date, x UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/tables/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/ttl_dst_stop', 'r1') PARTITION BY d ORDER BY x;
+    CREATE TABLE dst_stop_r2 (d Date, x UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/tables/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/ttl_dst_stop', 'r2') PARTITION BY d ORDER BY x;
+    CREATE TABLE src_stop_r1 (d Date, x UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/tables/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/ttl_src_stop', 'r1') PARTITION BY d ORDER BY x
+        TTL d + INTERVAL 1 DAY TO TABLE dst_stop_r1;
+    CREATE TABLE src_stop_r2 (d Date, x UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/tables/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/ttl_src_stop', 'r2') PARTITION BY d ORDER BY x
+        TTL d + INTERVAL 1 DAY TO TABLE dst_stop_r1;
+    SYSTEM STOP MOVES src_stop_r1;
+    SYSTEM STOP MOVES src_stop_r2;
+    INSERT INTO src_stop_r1 VALUES ('2020-01-01', 1);
+    SYSTEM SYNC REPLICA src_stop_r2;
+    SYSTEM ENABLE FAILPOINT ttl_to_table_pause_before_move;
+    SYSTEM START MOVES src_stop_r1;
+    SYSTEM START MOVES src_stop_r2;
+    SYSTEM WAIT FAILPOINT ttl_to_table_pause_before_move PAUSE;
+    SYSTEM STOP MOVES src_stop_r1;
+    SYSTEM STOP MOVES src_stop_r2;
+    SYSTEM NOTIFY FAILPOINT ttl_to_table_pause_before_move;
+"
+sleep 2
+executor=$($CLICKHOUSE_CLIENT -q "SELECT value FROM system.zookeeper WHERE path = '/clickhouse/tables/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/ttl_src_stop' AND name = 'ttl_to_table_executor'")
+other=r1
+[ "$executor" == "r1" ] && other=r2
+$CLICKHOUSE_CLIENT -q "
+    SYSTEM SYNC REPLICA src_stop_$other;
+    SYSTEM SYNC REPLICA dst_stop_r1;
+    SYSTEM SYNC REPLICA dst_stop_r2;
+    SELECT 'after STOP MOVES', (SELECT count() FROM src_stop_$other), (SELECT count() FROM dst_stop_r1), (SELECT count() FROM dst_stop_r2);
+    SYSTEM START MOVES src_stop_r1;
+    SYSTEM START MOVES src_stop_r2;
+"
+wait_for "SELECT count() FROM dst_stop_r1" 1
+wait_for "SELECT count() FROM src_stop_$other" 0
+$CLICKHOUSE_CLIENT -q "
+    SYSTEM SYNC REPLICA src_stop_$other;
+    SYSTEM SYNC REPLICA dst_stop_r2;
+    SELECT 'after START MOVES', (SELECT count() FROM src_stop_$other), (SELECT count() FROM dst_stop_r1), (SELECT count() FROM dst_stop_r2);
+    DROP TABLE src_stop_r1 SYNC;
+    DROP TABLE src_stop_r2 SYNC;
+    DROP TABLE dst_stop_r1 SYNC;
+    DROP TABLE dst_stop_r2 SYNC;
+"
 
 echo "MergeTree"
 $CLIENT -q "

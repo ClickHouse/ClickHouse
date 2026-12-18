@@ -468,6 +468,7 @@ namespace DB
     ONCE(database_iceberg_gcs) \
     REGULAR(rmt_delay_execute_drop_range) \
     ONCE(rmt_move_partition_to_table_throw_before_drop_range) \
+    PAUSEABLE_ONCE(ttl_to_table_pause_before_move) \
     REGULAR(rmt_delay_commit_part) \
     ONCE(local_object_storage_network_error_during_remove) \
     REGULAR(local_object_storage_network_error_during_every_remove) \

@@ -38,8 +38,8 @@
 #include <Parsers/parseQuery.h>
 #include <Storages/IStorage.h>
 #include <Storages/StorageFactory.h>
-#include <Storages/TTLDescription.h>
 #include <Storages/StreamingSQLSecurity.h>
+#include <Storages/TTLDescription.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Common/FailPoint.h>
 #include <Common/NamedCollections/NamedCollectionsBackup.h>

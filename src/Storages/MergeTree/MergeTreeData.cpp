@@ -557,6 +557,8 @@ namespace FailPoints
     /// Pauses `setPropertiesAndResetSerializationHints` between the metadata publish and the hints swap,
     /// while `parts_lock` is held.
     extern const char mt_alter_pause_after_metadata_publish[];
+    /// Pauses a scheduled move of `TTL ... TO TABLE` before it resolves the destination.
+    extern const char ttl_to_table_pause_before_move[];
 }
 
 namespace ErrorCodes
@@ -16162,6 +16164,8 @@ bool MergeTreeData::moveExpiredPartitionToTable(const String & partition_id, con
 
     try
     {
+        FailPointInjection::pauseFailPoint(FailPoints::ttl_to_table_pause_before_move);
+
         if (destination.database_name.empty())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "The destination table {} of the TTL TO TABLE rule has no database", destination.getNameForLogs());
 

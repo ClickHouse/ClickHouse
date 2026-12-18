@@ -1,3 +1,9 @@
+a move queued before SYSTEM STOP MOVES does not run after it (MergeTree)
+after STOP MOVES	1	0
+after START MOVES	0	1
+a move queued before SYSTEM STOP MOVES does not run after it (ReplicatedMergeTree)
+after STOP MOVES	1	0	0
+after START MOVES	0	1	1
 MergeTree
 src	[1]
 dst	[1,2]
