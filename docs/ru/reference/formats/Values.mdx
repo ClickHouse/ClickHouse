@@ -87,16 +87,28 @@ SELECT * FROM prices ORDER BY total;
 так же, как если бы оно было записано в самом запросе. Например, подзапрос в
 данных может читать только те таблицы, которые доступны для чтения этому пользователю.
 
-Движок потоковой таблицы ([Kafka](/ru/reference/engines/table-engines/integrations/kafka),
-[RabbitMQ](/ru/reference/engines/table-engines/integrations/rabbitmq),
-[NATS](/ru/reference/engines/table-engines/integrations/nats),
-[S3Queue](/ru/reference/engines/table-engines/integrations/s3queue),
-[FileLog](/ru/reference/engines/table-engines/special/filelog) и т. п.) самостоятельно читает и обрабатывает
-данные, когда передаёт их в materialized view, и нет пользователя, чьи права доступа
-могли бы при этом применяться. То же относится и к источнику [словаря](/ru/reference/statements/create/dictionary)
-(файлу, ответу HTTP-сервера, выводу команды). В таких данных выражения никогда
-не интерпретируются, независимо от настроек: принимаются только литералы, а
-значение, не являющееся литералом, приводит к ошибке разбора.
+При чтении данных сервер интерпретирует выражения только там, где к ним применяются права
+доступа какого-либо пользователя. Если никакие права не применяются, принимаются только литералы,
+независимо от настроек. В этом случае значение, не являющееся литералом, приводит к ошибке разбора.
+
+Права доступа ни одного пользователя не применяются, например, к данным, которые читает:
+
+* движок потоковой таблицы ([Kafka](/ru/reference/engines/table-engines/integrations/kafka),
+  [RabbitMQ](/ru/reference/engines/table-engines/integrations/rabbitmq),
+  [NATS](/ru/reference/engines/table-engines/integrations/nats),
+  [S3Queue](/ru/reference/engines/table-engines/integrations/s3queue),
+  [FileLog](/ru/reference/engines/table-engines/special/filelog) и т. п.), когда он
+  передаёт их в materialized view;
+* источник [словаря](/ru/reference/statements/create/dictionary) (файл,
+  ответ HTTP-сервера, вывод команды);
+* мутация;
+* распределённый DDL-запрос, который выполняется не от имени своего initiator (см. настройку сервера
+  `distributed_ddl_use_initial_user_and_roles`);
+* скрипт запуска, не привязанный к пользователю;
+* представление или другой объект с `SQL SECURITY NONE`.
+
+`clickhouse-client` и `clickhouse-local` сами интерпретируют выражения в данных, которые они
+разбирают самостоятельно, например во встроенном `INSERT ... VALUES`.
 
 ### Выборка данных {#selecting-data}
 

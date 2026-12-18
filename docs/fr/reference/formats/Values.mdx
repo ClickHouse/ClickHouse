@@ -88,16 +88,28 @@ Une expression est évaluée avec les droits d’accès de l’utilisateur qui e
 exactement comme si elle figurait dans la requête elle-même. Par exemple, une sous-requête présente dans
 les données ne peut lire que les tables que cet utilisateur est autorisé à lire.
 
-Un moteur de table de flux ([Kafka](/fr/reference/engines/table-engines/integrations/kafka),
-[RabbitMQ](/fr/reference/engines/table-engines/integrations/rabbitmq),
-[NATS](/fr/reference/engines/table-engines/integrations/nats),
-[S3Queue](/fr/reference/engines/table-engines/integrations/s3queue),
-[FileLog](/fr/reference/engines/table-engines/special/filelog), etc.) consomme les
-données de manière autonome lorsqu’il alimente des vues matérialisées, et aucun utilisateur ne peut alors faire valoir ses droits d’accès.
-Il en va de même pour la source d’un [dictionnaire](/fr/reference/statements/create/dictionary)
-(un fichier, la réponse d’un serveur HTTP, la sortie d’une commande). Les expressions ne sont jamais
-interprétées dans ces données, quels que soient les paramètres : seuls les littéraux sont acceptés, et toute
-valeur qui n’est pas un littéral provoque une erreur d’analyse syntaxique.
+Lorsque le serveur lit les données, il n’interprète les expressions que là où les droits d’accès
+d’un utilisateur s’y appliquent. Là où aucun ne s’applique, seuls les littéraux sont acceptés, quels que soient
+les paramètres. Toute valeur qui n’est pas un littéral provoque alors une erreur d’analyse syntaxique.
+
+Aucun droit d’accès d’utilisateur ne s’applique, par exemple, aux données lues par :
+
+* un moteur de table de flux ([Kafka](/fr/reference/engines/table-engines/integrations/kafka),
+  [RabbitMQ](/fr/reference/engines/table-engines/integrations/rabbitmq),
+  [NATS](/fr/reference/engines/table-engines/integrations/nats),
+  [S3Queue](/fr/reference/engines/table-engines/integrations/s3queue),
+  [FileLog](/fr/reference/engines/table-engines/special/filelog), etc.) lorsqu’il
+  alimente des vues matérialisées ;
+* la source d’un [dictionnaire](/fr/reference/statements/create/dictionary) (un fichier, la
+  réponse d’un serveur HTTP, la sortie d’une commande) ;
+* une mutation ;
+* une requête DDL distribuée qui ne s’exécute pas sous l’identité de son initiateur (voir le paramètre du serveur
+  `distributed_ddl_use_initial_user_and_roles`) ;
+* un script de démarrage sans utilisateur ;
+* une vue ou un autre objet avec `SQL SECURITY NONE`.
+
+`clickhouse-client` et `clickhouse-local` interprètent les expressions dans les données qu’ils
+analysent eux-mêmes, par exemple dans un `INSERT ... VALUES` en ligne.
 
 ### Sélection des données {#selecting-data}
 
