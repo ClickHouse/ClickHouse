@@ -252,7 +252,11 @@ std::optional<bool> hasAdditionalLowCardinalityKeys(const IMergeTreeDataPart & p
     static constexpr UInt64 flags_mask = 0x700;
     static constexpr UInt64 max_index_type = 3;
 
-    CompressedReadBufferFromFile in(part.getDataPartStorage().readFile(indexes_file_name, part.storage.getContext()->getReadSettings(), std::nullopt));
+    /// A stream of a part may hold blocks written with different codecs (e.g. raw incompressible blocks of the adaptive
+    /// codec selection), which the MergeTree reader allows as well.
+    CompressedReadBufferFromFile in(
+        part.getDataPartStorage().readFile(indexes_file_name, part.storage.getContext()->getReadSettings(), std::nullopt),
+        /* allow_different_codecs */ true);
 
     UInt64 rows = 0;
     while (!in.eof())
@@ -307,7 +311,10 @@ std::optional<UInt64> readLowCardinalityDictionarySize(const IMergeTreeDataPart 
     if (!keys_file_name || !indexes_file_name)
         return std::nullopt;
 
-    CompressedReadBufferFromFile in(part.getDataPartStorage().readFile(*keys_file_name, part.storage.getContext()->getReadSettings(), std::nullopt));
+    /// See `hasAdditionalLowCardinalityKeys` for `allow_different_codecs`.
+    CompressedReadBufferFromFile in(
+        part.getDataPartStorage().readFile(*keys_file_name, part.storage.getContext()->getReadSettings(), std::nullopt),
+        /* allow_different_codecs */ true);
 
     UInt64 keys_version = 0;
     readBinaryLittleEndian(keys_version, in);
