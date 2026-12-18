@@ -543,6 +543,14 @@ public:
         if (!this->is_replayed_definition)
             DiskFromAST::ensureDiskIsAllowed(disk, context, /* check_remote_hosts */ true);
 
+        /// The type of this configuration was chosen by the type of the disk looked up earlier, without holding it
+        /// registered. A custom disk with this name may have been released and defined again with another backend since then.
+        if (const auto disk_type = disk->getObjectStorage()->getType(); disk_type != this->getType())
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "The object storage type of disk '{}' changed from {} to {} while the table was being created",
+                disk_name, this->getType(), disk_type);
+
         BaseStorageConfiguration::fromDisk(disk_name, args, context, with_structure);
         this->source_disk_name = disk_name;
         /// The table works through a private copy of the disk's object storage: the decorators
