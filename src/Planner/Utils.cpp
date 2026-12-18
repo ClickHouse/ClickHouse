@@ -779,7 +779,18 @@ QueryTreeNodePtr buildFilterQueryTree(ASTPtr filter_expression,
             matcher->formatForErrorMessage(),
             filter_expression->formatForErrorMessage());
 
-    auto filter_query_tree = buildQueryTree(filter_expression, query_context);
+    /// A stored-SQL filter (a row policy) is read as written: build it with the stored-SQL marker so
+    /// `enable_case_insensitive_identifiers` does not lower its identifiers (it is resolved below with the
+    /// fallback off through the same flag). A user-supplied filter (`additional_table_filters`,
+    /// `parallel_replicas_custom_key`) keeps the default and is lower-cased with the fallback, like query text.
+    auto build_context = query_context;
+    if (!allow_compound_table_identifier_qualification)
+    {
+        auto stored_sql_context = Context::createCopy(query_context);
+        stored_sql_context->setAllowCompoundTableIdentifierQualification(false);
+        build_context = std::move(stored_sql_context);
+    }
+    auto filter_query_tree = buildQueryTree(filter_expression, build_context);
 
     /// The filter reads the source table only in its subqueries, which read the view source iff `view_source_in_subqueries`.
     auto view_source = getViewSourceIfRead(query_context, view_source_in_subqueries);

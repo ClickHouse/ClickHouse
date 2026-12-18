@@ -3625,6 +3625,9 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
     /// The name under which a transformer lists the column (its own name unless it matched only ignoring case).
     auto get_listed_column_name = [&](const IQueryTreeNode * transformer, const std::string & column_name) -> const std::string &
     {
+        if (transformer_to_listed_column_names.empty())
+            return column_name;
+
         auto transformer_it = transformer_to_listed_column_names.find(transformer);
         if (transformer_it == transformer_to_listed_column_names.end())
             return column_name;
@@ -7963,6 +7966,7 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
             /// Here we allow syntax 'USING (a AS b)' which means that 'a' is taken from left and 'b' is taken from right.
             /// See 03449_join_using_allow_alias.sql and the comment in JoinNode.cpp
             const auto & right_name = identifier_node->hasAlias() ? identifier_node->getAlias() : identifier_full_name;
+            String right_real_name = right_name;
             IdentifierLookup identifier_lookup{Identifier(right_name), IdentifierLookupContext::EXPRESSION};
             auto result_right_table_expression = identifier_resolver.tryResolveIdentifierFromJoinTreeNode(identifier_lookup, join_node_typed.getRightTableExpressionNodeTyped(), scope).resolved_identifier;
             if (!result_right_table_expression && isCaseInsensitiveFallbackEnabled(scope))
@@ -7974,8 +7978,23 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
                 {
                     IdentifierLookup corrected_identifier_lookup{*corrected_identifier, IdentifierLookupContext::EXPRESSION};
                     result_right_table_expression = identifier_resolver.tryResolveIdentifierFromJoinTreeNode(corrected_identifier_lookup, join_node_typed.getRightTableExpressionNodeTyped(), scope).resolved_identifier;
+                    if (result_right_table_expression)
+                        right_real_name = corrected_identifier->getFullName();
                 }
             }
+
+            /// The fallback can bind one written `USING` key to columns whose real names differ only in case on
+            /// the two sides; the name-based `USING` representation has no single real name to merge them under,
+            /// so this shape is rejected (the explicit `USING (a AS b)` different-name form keeps working),
+            /// see `enable_case_insensitive_identifiers`.
+            if (isCaseInsensitiveFallbackEnabled(scope) && !identifier_node->hasAlias() && join_using_column_name != right_real_name)
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                    "JOIN USING key '{}' resolves to columns '{}' on the left and '{}' on the right, which differ "
+                    "only in case; use JOIN ... ON instead. In scope {}",
+                    identifier_full_name,
+                    join_using_column_name,
+                    right_real_name,
+                    scope.scope_node->formatASTForErrorMessage());
 
             if (!result_right_table_expression)
                 throw Exception(ErrorCodes::UNKNOWN_IDENTIFIER,
@@ -8203,8 +8222,16 @@ void QueryAnalyzer::inlineViewSubqueryIfNeeded(QueryTreeNodePtr & join_tree_node
         }
 
         /// Resolve the row policy filter expression against result_node's columns.
-        /// A row policy is a stored definition: read table names in it as written.
-        auto filter_node = buildQueryTree(row_policy_filter->expression->clone(), scope.context);
+        /// A row policy is a stored definition: read it as written, so build it with the stored-SQL marker so
+        /// `enable_case_insensitive_identifiers` does not lower its identifiers (resolved with the fallback off).
+        auto filter_build_context = scope.context;
+        if (scope.isCaseInsensitiveIdentifiersEnabled())
+        {
+            auto stored_sql_context = Context::createCopy(scope.context);
+            stored_sql_context->setAllowCompoundTableIdentifierQualification(false);
+            filter_build_context = std::move(stored_sql_context);
+        }
+        auto filter_node = buildQueryTree(row_policy_filter->expression->clone(), filter_build_context);
         QueryAnalyzer filter_analyzer(
             this->only_analyze,
             /*positional_arguments_already_resolved_=*/ false,
@@ -9383,36 +9410,44 @@ void QueryAnalyzer::resolveUnion(const QueryTreeNodePtr & union_node, Identifier
             ? non_recursive_query->as<QueryNode &>().getProjectionColumns()
             : non_recursive_query->as<UnionNode &>().computeProjectionColumns();
 
-        /// USING KEY: key columns must be a subset of the CTE projection columns. With
-        /// `enable_case_insensitive_identifiers` a key written in another case binds to the real projection
-        /// column (whose name a `*` projection carries as written), and the key is rewritten to that real name.
-        const bool key_fallback_enabled = isCaseInsensitiveFallbackEnabled(scope);
-        Names corrected_key_columns = union_node_typed.getRecursiveCTEKeyColumns();
-        bool key_columns_corrected = false;
-        for (auto & key_column_name : corrected_key_columns)
+        /// USING KEY: key columns must be a subset of the CTE projection columns.
+        auto throw_key_not_in_projection = [&](const String & key_column_name)
         {
-            bool key_column_found = std::ranges::contains(temporary_table_columns, key_column_name, &NameAndTypePair::name);
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Recursive CTE {} USING KEY column {} is not present in the non-recursive subquery projection",
+                union_node_typed.getCTEName(),
+                key_column_name);
+        };
 
-            if (!key_column_found && key_fallback_enabled)
+        if (!isCaseInsensitiveFallbackEnabled(scope))
+        {
+            for (const auto & key_column_name : union_node_typed.getRecursiveCTEKeyColumns())
+                if (!std::ranges::contains(temporary_table_columns, key_column_name, &NameAndTypePair::name))
+                    throw_key_not_in_projection(key_column_name);
+        }
+        else
+        {
+            /// With `enable_case_insensitive_identifiers` a key written in another case binds to the real
+            /// projection column (whose name a `*` projection carries as written), rewritten to that real name.
+            Names corrected_key_columns = union_node_typed.getRecursiveCTEKeyColumns();
+            bool key_columns_corrected = false;
+            for (auto & key_column_name : corrected_key_columns)
             {
-                if (auto real_name = CaseInsensitiveResolution::findUniqueNameIgnoringCase(
-                        key_column_name, temporary_table_columns, scope, &NameAndTypePair::name))
-                {
-                    key_column_name = std::move(*real_name);
-                    key_columns_corrected = true;
-                    key_column_found = true;
-                }
+                if (std::ranges::contains(temporary_table_columns, key_column_name, &NameAndTypePair::name))
+                    continue;
+
+                auto real_name = CaseInsensitiveResolution::findUniqueNameIgnoringCase(
+                    key_column_name, temporary_table_columns, scope, &NameAndTypePair::name);
+                if (!real_name)
+                    throw_key_not_in_projection(key_column_name);
+
+                key_column_name = std::move(*real_name);
+                key_columns_corrected = true;
             }
 
-            if (!key_column_found)
-                throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                    "Recursive CTE {} USING KEY column {} is not present in the non-recursive subquery projection",
-                    union_node_typed.getCTEName(),
-                    key_column_name);
+            if (key_columns_corrected)
+                union_node_typed.setRecursiveCTEKeyColumns(std::move(corrected_key_columns));
         }
-
-        if (key_columns_corrected)
-            union_node_typed.setRecursiveCTEKeyColumns(std::move(corrected_key_columns));
 
         /// Column types are determined by iteratively applying `getLeastSupertype` across the non-recursive
         /// and recursive sides until the types stabilize (or until the configured limit of widening steps).

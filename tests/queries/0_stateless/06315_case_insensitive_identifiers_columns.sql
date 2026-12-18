@@ -8,6 +8,10 @@ DROP TABLE IF EXISTS t_ci_left;
 DROP TABLE IF EXISTS t_ci_right;
 DROP TABLE IF EXISTS t_ci_u1;
 DROP TABLE IF EXISTS t_ci_u2;
+DROP TABLE IF EXISTS t_ci_u3;
+DROP TABLE IF EXISTS t_ci_json;
+DROP TABLE IF EXISTS MixedTab;
+DROP TABLE IF EXISTS t_ci_seed;
 
 CREATE TABLE t_ci
 (
@@ -39,8 +43,20 @@ INSERT INTO t_ci_right VALUES (1, 'right');
 -- For `USING`, both sides have the same real column name `Key`, which differs only in case from the written key.
 CREATE TABLE t_ci_u1 (Key UInt64, L String) ENGINE = MergeTree ORDER BY tuple();
 CREATE TABLE t_ci_u2 (Key UInt64, R String) ENGINE = MergeTree ORDER BY tuple();
+CREATE TABLE t_ci_u3 (Key UInt64, M String) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO t_ci_u1 VALUES (1, 'left');
 INSERT INTO t_ci_u2 VALUES (1, 'right');
+INSERT INTO t_ci_u3 VALUES (1, 'mid');
+
+CREATE TABLE t_ci_json (j JSON(Abc UInt32)) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_ci_json VALUES ('{"Abc" : 7}');
+
+-- A real table whose name differs from the written qualifier only in case (table lookup is case-insensitive).
+CREATE TABLE MixedTab (Id UInt64, Val String) ENGINE = MergeTree ORDER BY Id;
+INSERT INTO MixedTab VALUES (7, 'x');
+
+CREATE TABLE t_ci_seed (Node UInt64) ENGINE = MergeTree ORDER BY Node;
+INSERT INTO t_ci_seed VALUES (1);
 
 SELECT '-- setting off';
 SELECT id FROM t_ci; -- { serverError UNKNOWN_IDENTIFIER }
@@ -85,6 +101,10 @@ WITH 5 AS five SELECT five + Id AS c FROM t_ci;
 
 SELECT '-- JSON path keeps no case (lowered, no fallback)';
 SELECT j.Key, j.key, j.KEY FROM t_ci;
+-- A typed JSON path is lowered too: `j.Abc` reads the absent lower-case path `abc` and returns NULL, not the typed element.
+SELECT j.Abc, j.abc, toTypeName(j.Abc) FROM t_ci_json;
+-- To read a path with upper-case letters while the setting is on, pass it as a string to getSubcolumn.
+SELECT getSubcolumn(j, 'Abc') FROM t_ci_json;
 
 SELECT '-- tuple elements';
 SELECT tup.Aa, tup.aa FROM t_ci;
@@ -110,6 +130,24 @@ SELECT KEY, L, R FROM t_ci_u1 JOIN t_ci_u2 USING (KEY) ORDER BY L FORMAT TSVWith
 SELECT * FROM t_ci_u1 JOIN t_ci_u2 USING (key) ORDER BY L FORMAT TSVWithNames;
 SELECT L, R FROM t_ci_u1 LEFT JOIN t_ci_u2 USING (ID); -- { serverError UNKNOWN_IDENTIFIER }
 SELECT L, R FROM t_ci_u1 JOIN t_ci_u2 USING (Missing); -- { serverError UNKNOWN_IDENTIFIER }
+-- The merged key stays usable as a left-side key of the next join, and across FULL / RIGHT joins.
+SELECT KEY, L, M, R FROM t_ci_u1 JOIN t_ci_u3 USING (key) JOIN t_ci_u2 USING (KEY) ORDER BY L FORMAT TSVWithNames;
+SELECT KEY, L, R FROM t_ci_u1 FULL JOIN t_ci_u2 USING (Key) ORDER BY L FORMAT TSVWithNames;
+SELECT KEY, L, R FROM t_ci_u1 RIGHT JOIN t_ci_u2 USING (kEy) ORDER BY L FORMAT TSVWithNames;
+
+SELECT '-- JOIN USING where the real key names differ in case between the sides is rejected';
+SELECT L, R FROM t_ci_left JOIN t_ci_right USING (id); -- { serverError NOT_IMPLEMENTED }
+SELECT L, R FROM t_ci_left JOIN t_ci_right USING (ID); -- { serverError NOT_IMPLEMENTED }
+
+SELECT '-- qualifier binds to a real table name differing only in case';
+SELECT MIXEDtab.id FROM mixedtab;
+SELECT MIXEDTAB.* FROM MixedTab FORMAT TSVWithNames;
+SELECT {CLICKHOUSE_DATABASE:Identifier}.MIXEDTAB.VAL FROM MixedTab;
+
+SELECT '-- recursive CTE USING KEY';
+SET enable_keyed_recursive_cte = 1;
+WITH RECURSIVE cte USING KEY (NODE) AS (SELECT * FROM t_ci_seed UNION ALL SELECT Node + 1 FROM cte WHERE Node < 3) SELECT node FROM cte ORDER BY NODE;
+SET enable_keyed_recursive_cte = 0;
 
 SELECT '-- subqueries and CTE';
 SELECT VAL FROM (SELECT Id AS Val FROM t_ci);
@@ -149,3 +187,7 @@ DROP TABLE t_ci_left;
 DROP TABLE t_ci_right;
 DROP TABLE t_ci_u1;
 DROP TABLE t_ci_u2;
+DROP TABLE t_ci_u3;
+DROP TABLE t_ci_json;
+DROP TABLE MixedTab;
+DROP TABLE t_ci_seed;

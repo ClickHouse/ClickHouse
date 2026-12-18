@@ -25,6 +25,8 @@ point.x	point.y
 6
 -- JSON path keeps no case (lowered, no fallback)
 lower	lower	lower
+\N	\N	Dynamic
+7
 -- tuple elements
 20	20
 3	4
@@ -46,6 +48,22 @@ key	l	r
 1	left	right
 Key	L	R
 1	left	right
+key	l	m	r
+1	left	mid	right
+key	l	r
+1	left	right
+key	l	r
+1	left	right
+-- JOIN USING where the real key names differ in case between the sides is rejected
+-- qualifier binds to a real table name differing only in case
+7
+Id	Val
+7	x
+x
+-- recursive CTE USING KEY
+1
+2
+3
 -- subqueries and CTE
 1
 1

@@ -11,6 +11,8 @@ DROP TABLE IF EXISTS t_def;
 DROP TABLE IF EXISTS t_mut;
 DROP TABLE IF EXISTS t_ins;
 DROP TABLE IF EXISTS t_dist;
+DROP TABLE IF EXISTS t_rp;
+DROP ROW POLICY IF EXISTS t_rp_pol ON t_rp;
 
 SET enable_case_insensitive_identifiers = 1;
 
@@ -64,6 +66,21 @@ INSERT INTO t_ins (Id, UserName) VALUES (1, 'a');
 INSERT INTO t_ins SELECT 2 AS whatever, 'b' AS anything;
 SELECT * FROM t_ins ORDER BY Id FORMAT TSVWithNames;
 
+SELECT '-- a row policy USING expression is read as written';
+CREATE TABLE t_rp (Id UInt64, Flag UInt64, FLAG UInt64) ENGINE = MergeTree ORDER BY Id;
+INSERT INTO t_rp VALUES (1, 1, 0), (2, 0, 1);
+CREATE ROW POLICY t_rp_pol ON t_rp USING Flag = 1 AS permissive TO ALL;
+-- `Flag` binds to the exact column (a lowered `flag` would be ambiguous), so the policy keeps filtering
+-- correctly even with the setting on in the querying session.
+SELECT * FROM t_rp ORDER BY Id FORMAT TSVWithNames;
+DROP ROW POLICY t_rp_pol ON t_rp;
+
+SELECT '-- additional_table_filters is user query text: lower-cased, with the fallback';
+-- `id` in the filter binds to the real column `Id` through the fallback, so only the matching row survives.
+-- (`flag` here would be ambiguous between `Flag` and `FLAG`, exactly like a column in the query text.)
+SELECT Id FROM t_rp ORDER BY Id SETTINGS additional_table_filters = {'t_rp' : 'id = 1'};
+SELECT Id FROM t_rp ORDER BY Id SETTINGS additional_table_filters = {'t_rp' : 'flag = 1'}; -- { serverError AMBIGUOUS_IDENTIFIER }
+
 SELECT '-- Distributed / remote over a mixed-case table';
 SELECT id, username FROM cluster('test_shard_localhost', currentDatabase(), t_base) ORDER BY id;
 SELECT * FROM cluster('test_shard_localhost', currentDatabase(), t_base) FORMAT TSVWithNames;
@@ -79,3 +96,4 @@ DROP TABLE t_def;
 DROP TABLE t_mut;
 DROP TABLE t_ins;
 DROP TABLE t_dist;
+DROP TABLE t_rp;
