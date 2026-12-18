@@ -353,22 +353,35 @@ private:
 
     bool executeNullable(const ColumnRawPtrs & columns, IColumn & out_data, size_t input_rows_count) const
     {
-        ColumnRawPtrs null_maps(columns.size(), nullptr);
+        VectorWithMemoryTracking<std::optional<NullMapView>> null_maps(columns.size(), std::nullopt);
         ColumnRawPtrs nested_columns(columns.size(), nullptr);
+        bool has_null_map = false;
         for (size_t i = 0; i < columns.size(); ++i)
         {
             const ColumnNullable * concrete_column = checkAndGetColumn<ColumnNullable>(columns[i]);
             if (!concrete_column)
                 return false;
 
-            null_maps[i] = &concrete_column->getNullMapColumn();
+            null_maps[i] = concrete_column->tryGetNullMapData();
+            has_null_map |= null_maps[i].has_value();
             nested_columns[i] = &concrete_column->getNestedColumn();
         }
 
         ColumnNullable & concrete_out_data = assert_cast<ColumnNullable &>(out_data);
-        auto & out_null_map = concrete_out_data.getNullMapColumn();
+        if (!has_null_map && !concrete_out_data.hasNullMap())
+        {
+            execute(nested_columns, concrete_out_data.getNestedColumnNoMaterialize(), input_rows_count);
+            return true;
+        }
+
+        auto & out_null_map = concrete_out_data.getNullMapData();
         auto & out_nested_column = concrete_out_data.getNestedColumn();
-        execute(null_maps, out_null_map, input_rows_count);
+        const size_t prev_size = out_null_map.size();
+        out_null_map.resize_exact(prev_size + columns.size() * input_rows_count);
+        UInt8 * out_null_map_pos = out_null_map.data() + prev_size;
+        for (size_t row_i = 0; row_i < input_rows_count; ++row_i)
+            for (size_t col_i = 0; col_i < columns.size(); ++col_i)
+                *out_null_map_pos++ = null_maps[col_i] ? (*null_maps[col_i])[row_i] : 0;
         execute(nested_columns, out_nested_column, input_rows_count);
         return true;
     }
@@ -527,16 +540,15 @@ REGISTER_FUNCTION(Array)
     FunctionDocumentation::Description description = R"(
 Creates an array from the function arguments.
 
-The arguments should be constants and have types that share a common supertype.
-At least one argument must be passed, because otherwise it isn't clear which type of array to create.
-This means that you can't use this function to create an empty array. To do so, use the `emptyArray*` function.
+The arguments can be constants or columns. If their types have no common supertype, the result is an array of `Variant` when `use_variant_as_common_type` is enabled (the default), and an exception is thrown otherwise.
+Without arguments it returns an empty array of type `Array(Nothing)`. To create an empty array of another type, use the `emptyArray*` functions.
 
 Use the `[ ]` operator for the same functionality.
     )";
-    FunctionDocumentation::Syntax syntax = "array(x1 [, x2, ..., xN])";
+    FunctionDocumentation::Syntax syntax = "array([x1, x2, ..., xN])";
     FunctionDocumentation::Arguments arguments = {
-        {"x1", "Constant value of any type T. If only this argument is provided, the array will be of type T."},
-        {"[, x2, ..., xN]", "Additional N constant values sharing a common supertype with `x1`"},
+        {"x1", "Value of any type T. If only this argument is provided, the array will be of type `Array(T)`."},
+        {"[, x2, ..., xN]", "Additional N values sharing a common supertype with `x1`"},
     };
     FunctionDocumentation::ReturnedValue returned_value = {"Returns an array, where 'T' is the smallest common type out of the passed arguments.", {"Array(T)"}};
     FunctionDocumentation::Examples examples = {{"Valid usage", R"(
@@ -547,7 +559,7 @@ SELECT array(toInt32(1), toUInt16(2), toInt8(3)) AS a, toTypeName(a)
 │ [1,2,3] │ Array(Int32)  │
 └─────────┴───────────────┘
     )"},
-    {"Invalid usage", R"(
+    {"Arguments without a common supertype", R"(
 SELECT array(toInt32(5), toDateTime('1998-06-16'), toInt8(5)) AS a, toTypeName(a)
     )",
 R"(
