@@ -1,0 +1,30 @@
+b	SimpleAggregateFunction(any, UInt8)
+k	UInt8
+m	SimpleAggregateFunction(max, UInt32)
+s	SimpleAggregateFunction(sum, UInt64)
+1	35	20
+b	SimpleAggregateFunction(any, UInt8)
+k	UInt8
+m	SimpleAggregateFunction(max, UInt32)
+s	SimpleAggregateFunction(sum, UInt64)
+0
+b	SimpleAggregateFunction(any, Bool)
+k	UInt8
+m	SimpleAggregateFunction(max, UInt64)
+s	SimpleAggregateFunction(sum, Nullable(UInt64))
+1	36	30	true
+0
+1	(35,20)
+0
+1	(35)	(20)	((35))
+e	Tuple(a SimpleAggregateFunction(sum, UInt64))
+k	UInt8
+n	Tuple(x Tuple(a SimpleAggregateFunction(sum, UInt64)))
+w	SimpleAggregateFunction(max, Tuple(a UInt64))
+0
+SimpleAggregateFunction(sum, UInt64)
+e	SimpleAggregateFunction(min, Enum8(\'a\' = 1, \'b\' = 2, \'c\' = 3))
+k	UInt8
+n	SimpleAggregateFunction(max, Nullable(Enum8(\'a\' = 1, \'b\' = 2)))
+1	a	b
+0
