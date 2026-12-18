@@ -7,18 +7,18 @@ WITH
     proportionsZTest(10, 0, 100, 100, 0.95, 'pooled') AS pooled_y
 SELECT
     abs(tupleElement(unpooled_x, 1) - (-3.333333333333333)) < 1e-10
-    AND     abs(tupleElement(unpooled_x, 2) - (0.0008581206663936744)) < 1e-10
-    AND     abs(tupleElement(unpooled_x, 3) - (-0.15879891953620162)) < 1e-10
-    AND     abs(tupleElement(unpooled_x, 4) - (-0.04120108046379838)) < 1e-10
-    AND     abs(tupleElement(unpooled_y, 1) - (3.333333333333333)) < 1e-10
-    AND     abs(tupleElement(unpooled_y, 2) - (0.0008581206663936744)) < 1e-10
-    AND     abs(tupleElement(unpooled_y, 3) - (0.04120108046379838)) < 1e-10
-    AND     abs(tupleElement(unpooled_y, 4) - (0.15879891953620162)) < 1e-10
-    AND     abs(tupleElement(pooled_x, 1) - (-3.244428422615251)) < 1e-10
-    AND     abs(tupleElement(pooled_x, 2) - (0.0011768659106247378)) < 1e-10
-    AND     abs(tupleElement(pooled_x, 3) - (-0.15879891953620162)) < 1e-10
-    AND     abs(tupleElement(pooled_x, 4) - (-0.04120108046379838)) < 1e-10
-    AND     abs(tupleElement(pooled_y, 1) - (3.244428422615251)) < 1e-10
-    AND     abs(tupleElement(pooled_y, 2) - (0.0011768659106247378)) < 1e-10
-    AND     abs(tupleElement(pooled_y, 3) - (0.04120108046379838)) < 1e-10
-    AND     abs(tupleElement(pooled_y, 4) - (0.15879891953620162)) < 1e-10;
+    AND abs(tupleElement(unpooled_x, 2) - (0.0008581206663936744)) < 1e-10
+    AND abs(tupleElement(unpooled_x, 3) - (-0.15879891953620162)) < 1e-10
+    AND abs(tupleElement(unpooled_x, 4) - (-0.04120108046379838)) < 1e-10
+    AND abs(tupleElement(unpooled_y, 1) - (3.333333333333333)) < 1e-10
+    AND abs(tupleElement(unpooled_y, 2) - (0.0008581206663936744)) < 1e-10
+    AND abs(tupleElement(unpooled_y, 3) - (0.04120108046379838)) < 1e-10
+    AND abs(tupleElement(unpooled_y, 4) - (0.15879891953620162)) < 1e-10
+    AND abs(tupleElement(pooled_x, 1) - (-3.244428422615251)) < 1e-10
+    AND abs(tupleElement(pooled_x, 2) - (0.0011768659106247378)) < 1e-10
+    AND abs(tupleElement(pooled_x, 3) - (-0.15879891953620162)) < 1e-10
+    AND abs(tupleElement(pooled_x, 4) - (-0.04120108046379838)) < 1e-10
+    AND abs(tupleElement(pooled_y, 1) - (3.244428422615251)) < 1e-10
+    AND abs(tupleElement(pooled_y, 2) - (0.0011768659106247378)) < 1e-10
+    AND abs(tupleElement(pooled_y, 3) - (0.04120108046379838)) < 1e-10
+    AND abs(tupleElement(pooled_y, 4) - (0.15879891953620162)) < 1e-10;
