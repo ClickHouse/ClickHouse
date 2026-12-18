@@ -4,6 +4,9 @@
 #include <Common/HiddenSecret.h>
 #include <Common/maskURIPassword.h>
 #include <Common/quoteString.h>
+#include <base/find_symbols.h>
+#include <IO/WriteBufferFromString.h>
+#include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/IAST.h>
 
@@ -21,7 +24,9 @@ void HiddenSecretsCollector::addValue(std::string_view value)
 void HiddenSecretsCollector::addString(const String & value)
 {
     addValue(value);
-    /// A message can show the value as it is written in the query, escaped.
+    /// A message can show the value as it is written in the query, escaped: `quoteString` escapes these bytes.
+    if (find_first_symbols<'\b', '\f', '\n', '\r', '\t', '\0', '\\', '\''>(value.data(), value.data() + value.size()) == value.data() + value.size())
+        return;
     const String quoted = quoteString(value);
     addValue(std::string_view(quoted).substr(1, quoted.size() - 2));
 }
@@ -36,7 +41,20 @@ void HiddenSecretsCollector::add(const Field & hidden)
 
 void HiddenSecretsCollector::add(const IAST & hidden)
 {
-    addValue(hidden.formatWithSecretsOneLine());
+    if (const auto * literal = hidden.as<ASTLiteral>())
+    {
+        add(literal->value);
+        return;
+    }
+    if (const auto * identifier = hidden.as<ASTIdentifier>())
+    {
+        addValue(identifier->name());
+        return;
+    }
+
+    WriteBufferFromOwnString text;
+    hidden.format(text, IAST::FormatSettings(/*one_line=*/ true));
+    addValue(text.str());
 
     std::vector<const IAST *> nodes{&hidden};
     while (!nodes.empty())
