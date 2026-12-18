@@ -140,6 +140,11 @@ bool tryConvertDistinctToAggregation(
     if (distinct.getLimitHint() != 0 || !distinct.getSortDescription().empty() || distinct.isDeduplicationSkipped())
         return false;
 
+    /// A distributed `EXCEPT DISTINCT` join can become `RIGHT ANTI` when its fragment is optimized.
+    /// It then emits each key once, so the worker can skip deduplication and its byte limit.
+    if (settings.make_distributed_plan && distinct.deduplicatesExceptJoin())
+        return false;
+
     const auto & limits = distinct.getSettings().set_size_limits;
 
     /// Aggregation's producers decide where to stop in `break` mode, whereas the final `DISTINCT`
