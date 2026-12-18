@@ -172,7 +172,7 @@ A `NULL` string gives an empty array, not `NULL`, because an array cannot be `NU
         {"Usage example", "SELECT string_to_array('a,b,c', ',')", "['a','b','c']"},
         {"With null_string", "SELECT string_to_array('a,*,c', ',', '*')", "['a',NULL,'c']"}
     };
-    FunctionDocumentation::IntroducedIn introduced_in = {26, 12};
+    FunctionDocumentation::IntroducedIn introduced_in = {27, 1};
     FunctionDocumentation::Category category = FunctionDocumentation::Category::StringSplitting;
     FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 

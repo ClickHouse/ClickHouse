@@ -113,7 +113,7 @@ A dimension other than the first of a nested array is not supported: unlike in P
         {"Usage example", "SELECT array_length([1, 2, 3], 1)", "3"},
         {"Empty array", "SELECT array_length([], 1)", "ᴺᵁᴸᴸ"}
     };
-    FunctionDocumentation::IntroducedIn introduced_in = {26, 12};
+    FunctionDocumentation::IntroducedIn introduced_in = {27, 1};
     FunctionDocumentation::Category category = FunctionDocumentation::Category::Array;
     FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 

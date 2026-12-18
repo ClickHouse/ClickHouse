@@ -148,7 +148,7 @@ The native counterpart is `splitByString(delimiter, s)[position]`, which splits 
         {"Usage example", "SELECT split_part('a,b,c', ',', 2)", "b"},
         {"From the end", "SELECT split_part('a,b,c', ',', -1)", "c"}
     };
-    FunctionDocumentation::IntroducedIn introduced_in = {26, 12};
+    FunctionDocumentation::IntroducedIn introduced_in = {27, 1};
     FunctionDocumentation::Category category = FunctionDocumentation::Category::StringSplitting;
     FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 

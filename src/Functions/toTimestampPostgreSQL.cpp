@@ -101,7 +101,7 @@ The form of PostgreSQL with two arguments, `to_timestamp(text, format)`, is not 
     FunctionDocumentation::Examples examples = {
         {"Usage example", "SELECT to_timestamp(1700000000.5) SETTINGS session_timezone = 'UTC'", "2023-11-14 22:13:20.500000"}
     };
-    FunctionDocumentation::IntroducedIn introduced_in = {26, 12};
+    FunctionDocumentation::IntroducedIn introduced_in = {27, 1};
     FunctionDocumentation::Category category = FunctionDocumentation::Category::DateAndTime;
     FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 

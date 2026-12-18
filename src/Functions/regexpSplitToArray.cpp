@@ -79,7 +79,7 @@ The result is the one of `splitByRegexp`, which differs from PostgreSQL in these
     FunctionDocumentation::Examples examples = {
         {"Usage example", "SELECT regexp_split_to_array('a1b2c', '[0-9]')", "['a','b','c']"}
     };
-    FunctionDocumentation::IntroducedIn introduced_in = {26, 12};
+    FunctionDocumentation::IntroducedIn introduced_in = {27, 1};
     FunctionDocumentation::Category category = FunctionDocumentation::Category::StringSplitting;
     FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 
