@@ -2,6 +2,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <limits>
 #include <type_traits>
@@ -263,8 +264,37 @@ Chunk MergeSorter::mergeBatchImpl(TSortingQueue & queue)
                 merged.popBack(merged.size() - rows);
         }
     };
-    if (!fixed_size_columns.empty())
+    /// `insertRowsWithinGroupLimit` appends to all columns, so a group limit above one writes nothing in place.
+    const bool insert_within_group_limit = merge_mode == Mode::LimitGroupRows && group_limit > 1;
+    if (!fixed_size_columns.empty() && !insert_within_group_limit)
         expose_fixed_size_capacity();
+
+    /// Runs of rows that are not inserted into `other_columns` yet. Each column inserts them with one call.
+    struct OtherColumnsRun
+    {
+        const ColumnRawPtrs * columns = nullptr;
+        size_t start = 0;
+        size_t length = 0;
+    };
+    static constexpr size_t max_other_columns_runs = 256;
+    std::array<OtherColumnsRun, max_other_columns_runs> other_columns_runs;
+    std::array<IColumn::SourceRange, max_other_columns_runs> other_column_ranges;
+    size_t num_other_columns_runs = 0;
+    auto insert_other_columns_runs = [&]
+    {
+        if (num_other_columns_runs == 0)
+            return;
+        for (size_t position : other_columns)
+        {
+            for (size_t i = 0; i < num_other_columns_runs; ++i)
+            {
+                const auto & run = other_columns_runs[i];
+                other_column_ranges[i] = {.column = (*run.columns)[position], .start = run.start, .length = run.length};
+            }
+            merged_columns[position]->insertRangesFrom({other_column_ranges.data(), num_other_columns_runs});
+        }
+        num_other_columns_runs = 0;
+    };
 
     size_t consumed_rows = 0;
     size_t merged_rows = 0;
@@ -277,17 +307,12 @@ Chunk MergeSorter::mergeBatchImpl(TSortingQueue & queue)
         batch_size = std::min(batch_size, max_merged_block_size - consumed_rows);
 
         size_t rows_to_insert = 0;
-        if (merge_mode == Mode::LimitGroupRows && group_limit > 1)
+        if (insert_within_group_limit)
         {
             /// Several rows of a key can follow each other within a batch, so each row is compared with the
             /// last consumed one.
             const size_t max_rows = limit ? limit - total_merged_rows : std::numeric_limits<size_t>::max();
-            /// `insertRowsWithinGroupLimit` appends to every column, so the in-place region is hidden around it.
-            if (!fixed_size_columns.empty())
-                drop_unwritten_rows(merged_rows);
             const auto rows = insertRowsWithinGroupLimit(current, first_row, batch_size, max_rows, merged_columns);
-            if (!fixed_size_columns.empty())
-                expose_fixed_size_capacity();
             batch_size = rows.consumed_rows;
             rows_to_insert = rows.inserted_rows;
             limit_reached = limit && rows_to_insert == max_rows;
@@ -356,8 +381,12 @@ Chunk MergeSorter::mergeBatchImpl(TSortingQueue & queue)
                     }
                 }
 
-                for (size_t position : other_columns)
-                    insert_rows(position);
+                if (!other_columns.empty())
+                {
+                    other_columns_runs[num_other_columns_runs++] = {.columns = &current->all_columns, .start = row, .length = rows_to_insert};
+                    if (num_other_columns_runs == max_other_columns_runs)
+                        insert_other_columns_runs();
+                }
 
                 if constexpr (merge_mode == Mode::LimitGroupRows)
                 {
@@ -381,6 +410,7 @@ Chunk MergeSorter::mergeBatchImpl(TSortingQueue & queue)
             break;
     }
 
+    insert_other_columns_runs();
     drop_unwritten_rows(merged_rows);
 
     if (limit_reached || !queue.isValid())

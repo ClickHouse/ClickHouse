@@ -31,9 +31,17 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 عدد الحاويات ثنائية المستوى التي حرّرت عمليةُ الدمج في التجميع التكيّفي خانةَ الـ arena الخاصة بها مباشرةً بعد تحويل آخر وحدة فيها. تحتفظ الخانة بالحالات المدمجة لوحدة واحدة في كل مرة، ولذلك تُحرَّر حالات كل وحدة سابقة فور اكتمال تحويلها.
 
+### AdaptiveAggregationCombinedRows {#adaptiveaggregationcombinedrows}
+
+عدد الصفوف الفائتة التي دمجها أحد خيوط تنفيذ التجميع التكيّفي في سجل سبق أن جهّزه لمفتاحها، بدلًا من تجهيز سجلات مستقلة لها.
+
 ### AdaptiveAggregationCountFirstUnits {#adaptiveaggregationcountfirstunits}
 
 عدد وحدات الدمج في التجميع التكيّفي التي أحصت مجموعاتها أولاً، ثم لم تبنِ حالات التجميع الأخرى إلا للمجموعات الأعلى عددًا، لأن نتيجة التجميع تُمرَّر إلى `ORDER BY count() LIMIT n` ولا يحتفظ تحويلها النهائي إلا بتلك المجموعات.
+
+### AdaptiveAggregationDirectlyStagedBlocks {#adaptiveaggregationdirectlystagedblocks}
+
+عدد الكتل التي جهّزها خيط تنفيذ التجميع التكيّفي ضمن حلقة خاصة به دون البحث عن صفوفها، وذلك حين يكون خيط التنفيذ قد توقف عن فحص جدوله المحلي المجمّد وتوقف عن البحث عن صفوفه غير المطابقة في آخر سجلات أقسامها، ويكون الاستعلام يجمّع حسب مفاتيح ثابتة العرض، ما عدا حالة المفتاح الواحد من نوع `Nullable` أو `LowCardinality`، دون أي دالة تجميعية أو مع دالة `count` وحيدة.
 
 ### AdaptiveAggregationDrainedRecords {#adaptiveaggregationdrainedrecords}
 
@@ -82,6 +90,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 ### AdaptiveAggregationStagedRecords {#adaptiveaggregationstagedrecords}
 
 عدد السجلات المؤجلة التي جهّزها التجميع التكيفي في المخازن المؤقتة لتقسيماته.
+
+### AdaptiveAggregationTailClosures {#adaptiveaggregationtailclosures}
+
+عدد المرات التي توقّف فيها خيط تنفيذ تابع للتجميع التكيّفي عن البحث عن صفوفه التي لم يُعثر عليها ضمن السجلات الأخيرة من أقسامها، نظرًا لقلة عمليات البحث التي عثرت على سجل لمفتاحها.
 
 ### AdaptiveAggregationThaws {#adaptiveaggregationthaws}
 
@@ -147,6 +159,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 عدد الكتل التي طُبِّق عليها تحسين النطاقات المتساوية للمفاتيح
 
+### AggregationPartitionsMergedByCellIndex {#aggregationpartitionsmergedbycellindex}
+
+عدد أقسام التجزئة التي قرأها الدمج المتوازي لجداول تجزئة التجميع أحادية المستوى من خلال فهارس الخلايا في الجداول (راجع `AggregationIndexedTables`)، بدلاً من فحص كل خلية في كل جدول لكل قسم (راجع `enable_parallel_single_level_merge_by_index`).
+
 ### AggregationPreallocatedElementsInHashTables {#aggregationpreallocatedelementsinhashtables}
 
 عدد العناصر التي خُصِّصت مسبقًا في جداول التجزئة لأغراض التجميع.
@@ -210,6 +226,18 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 ### AICacheWriteTokens {#aicachewritetokens}
 
 رموز الموجّه المكتوبة في ذاكرة التخزين المؤقت لدى المزوّد، وفقًا لما يُبلغ عنه مزوّدو خدمات دردشة الذكاء الاصطناعي. وهي مُضمَّنة في AIInputTokens.
+
+### AICallResultCacheEvictions {#aicallresultcacheevictions}
+
+عدد الاستجابات التي أُزيلت من ذاكرة التخزين المؤقت لنتائج استدعاءات الذكاء الاصطناعي إما بسبب امتلائها أو لأنها تجاوزت المدة المحددة في `ai_call_result_cache_ttl`.
+
+### AICallResultCacheHits {#aicallresultcachehits}
+
+عدد طلبات دوال الذكاء الاصطناعي التي جرت الإجابة عنها من ذاكرة التخزين المؤقت لنتائج استدعاءات الذكاء الاصطناعي.
+
+### AICallResultCacheMisses {#aicallresultcachemisses}
+
+عدد طلبات دوال الذكاء الاصطناعي التي لم يُعثر عليها في ذاكرة التخزين المؤقت لنتائج استدعاءات الذكاء الاصطناعي.
 
 ### AIInputTokens {#aiinputtokens}
 
@@ -445,7 +473,7 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 ### AutoParallelReplicasNoStatistics {#autoparallelreplicasnostatistics}
 
-عدد المرات التي لم تتوفر فيها بعدُ إحصاءات لدى آلية النسخ المتماثلة المتوازية التلقائية، فجمعتها بدلاً من اتخاذ القرار
+عدد المرات التي لم تتوفر فيها بعدُ إحصاءات لدى آلية النسخ المتماثلة المتوازية التلقائية، فجمعتها بدلاً من اتخاذ القرار. ويُحتسب أيضاً، إلى جانب `AutoParallelReplicasRetryDeferred`، عندما يكون سبب عدم إعادة بناء الخطة باستخدام النسخ المتماثلة المتوازية عمليةَ جمعٍ حديثة لم تتمكن إحدى خطوات الخطة من المشاركة فيها، أو لم تقِس شيئاً
 
 ### AutoParallelReplicasOptimizationMicroseconds {#autoparallelreplicasoptimizationmicroseconds}
 
@@ -457,11 +485,11 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 ### AutoParallelReplicasPlansNotComparable {#autoparallelreplicasplansnotcomparable}
 
-عدد المرات التي تجاوزت فيها ميزة النسخ المتماثلة المتوازية التلقائية استعلامًا بعد إنشاء الخطة باستخدام النسخ المتماثلة المتوازية، أو عند حدٍّ محفوظ من إنشائها سابقًا، لتعذّر مطابقة تلك الخطة مع الخطة المحلية بدرجة تكفي لمقارنتهما أو لاستخدامها؛ كأن يتعذّر إقران عمليات القراءة في الخطتين، أو تحديد عملية القراءة التي ستقسّمها النسخ المتماثلة. ويوضّح مسجّل السجلات `AutoParallelReplicas` السبب الفعلي في كل حالة
+عدد المرات التي تجاوزت فيها ميزة النسخ المتماثلة المتوازية التلقائية استعلامًا بعد إنشاء الخطة باستخدام النسخ المتماثلة المتوازية، أو عند حدٍّ محفوظ من إنشائها سابقًا، لتعذّر مطابقة تلك الخطة مع الخطة المحلية بدرجة تكفي لمقارنتهما أو لاستخدامها؛ كأن يتعذّر إقران عمليات القراءة في الخطتين، أو تحديد عملية القراءة التي ستقسّمها النسخ المتماثلة. ويوضّح مسجّل السجلات `AutoParallelReplicas` السبب الفعلي في كل حالة. ويُحتسب كذلك، إلى جانب `AutoParallelReplicasRetryDeferred`، حين يكون هذا الإنشاء الحديث هو سبب عدم إعادة إنشاء الخطة
 
 ### AutoParallelReplicasPlanWithoutParallelReplicas {#autoparallelreplicasplanwithoutparallelreplicas}
 
-عدد المرات التي تخطّت فيها ميزة النسخ المتماثلة المتوازية التلقائية استعلامًا بعد بناء الخطة باستخدام النسخ المتماثلة المتوازية، نظرًا لأن مخطط الاستعلامات لم يستخدم النسخ المتماثلة المتوازية فيها، كأن يكون عدد الصفوف لكل نسخة متماثلة قليلًا جدًا أو أن يتضمن الاستعلام استعلامًا فرعيًا مترابطًا. ويوضّح مسجّل السجلات `Planner` السبب
+عدد المرات التي تخطّت فيها ميزة النسخ المتماثلة المتوازية التلقائية استعلامًا بعد بناء الخطة باستخدام النسخ المتماثلة المتوازية، نظرًا لأن مخطط الاستعلامات لم يستخدم النسخ المتماثلة المتوازية فيها، كأن يكون عدد الصفوف لكل نسخة متماثلة قليلًا جدًا أو أن يتضمن الاستعلام استعلامًا فرعيًا مترابطًا. ويوضّح مسجّل السجلات `Planner` السبب. ويُحتسب أيضًا، إلى جانب `AutoParallelReplicasRetryDeferred`، عندما يكون بناءٌ حديث كهذا هو سبب عدم إعادة بناء الخطة
 
 ### AutoParallelReplicasRejectedByCostModel {#autoparallelreplicasrejectedbycostmodel}
 
@@ -474,6 +502,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 ### AutoParallelReplicasRejectedByThreshold {#autoparallelreplicasrejectedbythreshold}
 
 عدد المرات التي أحجمت فيها ميزة النسخ المتماثلة المتوازية التلقائية عن التفعيل رغم أن نموذج التكلفة كان يرجّح استخدام النسخ المتماثلة المتوازية، وذلك لأن حجم القراءة كان أقل من `automatic_parallel_replicas_min_bytes_per_replica`
+
+### AutoParallelReplicasRetryDeferred {#autoparallelreplicasretrydeferred}
+
+عدد المرات التي لم تُنشئ فيها ميزة النسخ المتماثلة المتوازية التلقائية الخطة باستخدام النسخ المتماثلة المتوازية، لأن إنشاءها للخطة نفسها انتهى مؤخرًا دون التوصل إلى قرار، ولأن عدد عمليات التنفيذ التي تجاهلته منذ ذلك الحين أقل من `automatic_parallel_replicas_undecided_retry_after_executions`. ويُحتسب إلى جانبه الحدث الخاص بتلك النتيجة السابقة، مثل `AutoParallelReplicasPlansNotComparable`
 
 ### AutoParallelReplicasSkippedDueToQuery {#autoparallelreplicasskippedduetoquery}
 
@@ -615,6 +647,14 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 عدد المرات التي تمت فيها قراءة ملف &#39;.lock&#39; أثناء إنشاء النسخة الاحتياطية
 
+### BackupPackDownloadBytes {#backuppackdownloadbytes}
+
+عدد بايتات كائنات الحزم في نسخة احتياطية محزَّمة، والتي تُنزَّل إلى القرص المؤقت أثناء الاستعادة من التخزين الكائني
+
+### BackupPackDownloads {#backuppackdownloads}
+
+عدد كائنات الحزم التابعة لنسخة احتياطية محزَّمة، والتي نُزِّلت كاملةً إلى القرص المؤقت أثناء الاستعادة من التخزين الكائني
+
 ### BackupPreparingFileInfosMicroseconds {#backuppreparingfileinfosmicroseconds}
 
 الوقت المستغرق في تجهيز معلومات الملفات لعناصر النسخ الاحتياطي
@@ -662,6 +702,26 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 ### BackupWriteMetadataMicroseconds {#backupwritemetadatamicroseconds}
 
 الوقت المستغرَق لكتابة البيانات الوصفية للنسخة الاحتياطية في ملف ‎.backup
+
+### BigQueryStorageReadEstimatedBytesScanned {#bigquerystoragereadestimatedbytesscanned}
+
+حجم البيانات التي قدّرت BigQuery أن جلسات القراءة في BigQuery Storage Read API ستفحصها، وعلى أساسه تُحتسب تكلفة قراءة هذه الجلسات حتى نهايتها. ويكون هذا الحجم معروفًا قبل قراءة أي صف، ولا يتأثر بعدد الصفوف التي تستوفي قيد الصفوف.
+
+### BigQueryStorageReadReceivedBytes {#bigquerystoragereadreceivedbytes}
+
+حجم دفعات سجلات Arrow المستلمة من واجهة برمجة تطبيقات BigQuery Storage Read API.
+
+### BigQueryStorageReadSessions {#bigquerystoragereadsessions}
+
+عدد جلسات القراءة المُنشأة في واجهة برمجة التطبيقات BigQuery Storage Read API.
+
+### BigQueryStorageReadStreamResumptions {#bigquerystoragereadstreamresumptions}
+
+عدد المرات التي أُعيد فيها فتح دفق من BigQuery Storage Read API واستئنافه من الصف الذي توقف عنده بعد انقطاع الاتصال.
+
+### BigQueryStorageReadStreams {#bigquerystoragereadstreams}
+
+عدد التدفقات التي قسّم إليها BigQuery جلسات القراءة الخاصة بواجهة برمجة التطبيقات BigQuery Storage Read API.
 
 ### BlobCopierThreadLockBlobsErrors {#blobcopierthreadlockblobserrors}
 
@@ -826,6 +886,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 ### CacheWarmerDataPartsDownloaded {#cachewarmerdatapartsdownloaded}
 
 عدد أجزاء البيانات التي تم جلبها بالكامل بواسطة CacheWarmer.
+
+### CacheWarmerDataPartsSkippedSameAvailabilityZone {#cachewarmerdatapartsskippedsameavailabilityzone}
+
+عدد أجزاء البيانات التي لم يجلبها `CacheWarmer` لأن distributed cache كانت ذاكرة التخزين المؤقت الوحيدة المطلوب تهيئتها، ولأن جزء البيانات أُنشئ في منطقة التوافر الحالية، ومن ثَمّ فهو موجود فيها بالفعل.
 
 ### CannotRemoveEphemeralNode {#cannotremoveephemeralnode}
 
@@ -1322,6 +1386,58 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 عدد الاتصالات المُعاد استخدامها للقرص
 
+### DiskGCSCopyObject {#diskgcscopyobject}
+
+عدد استدعاءات RewriteObject في واجهة برمجة تطبيقات GCS لقرص GCS.
+
+### DiskGCSDeleteObjects {#diskgcsdeleteobjects}
+
+عدد استدعاءات DeleteObject في واجهة برمجة تطبيقات GCS لقرص GCS.
+
+### DiskGCSGetObject {#diskgcsgetobject}
+
+عدد استدعاءات ReadObject في واجهة برمجة تطبيقات GCS لقرص GCS.
+
+### DiskGCSGetObjectMetadata {#diskgcsgetobjectmetadata}
+
+عدد استدعاءات GetObjectMetadata في واجهة برمجة تطبيقات GCS لقرص GCS.
+
+### DiskGCSGetRequestThrottlerBlocked {#diskgcsgetrequestthrottlerblocked}
+
+عدد طلبات GET الأصلية إلى قرص GCS التي حظرها مُقيِّد المعدّل.
+
+### DiskGCSGetRequestThrottlerCount {#diskgcsgetrequestthrottlercount}
+
+عدد طلبات GET الأصلية إلى قرص GCS التي مرّت عبر مُقيِّد المعدّل، سواء المحظورة منها أو غير المحظورة.
+
+### DiskGCSGetRequestThrottlerSleepMicroseconds {#diskgcsgetrequestthrottlersleepmicroseconds}
+
+إجمالي الوقت الذي قضاه الاستعلام في الإيقاف المؤقت للالتزام بتقييد معدل طلبات GET الأصلي على قرص GCS.
+
+### DiskGCSInsertObject {#diskgcsinsertobject}
+
+عدد استدعاءات التحميل بطلب واحد (InsertObject) إلى واجهة برمجة تطبيقات GCS لقرص GCS.
+
+### DiskGCSListObjects {#diskgcslistobjects}
+
+عدد استدعاءات ListObjects لواجهة برمجة تطبيقات GCS على قرص GCS.
+
+### DiskGCSPutRequestThrottlerBlocked {#diskgcsputrequestthrottlerblocked}
+
+عدد طلبات PUT وPOST وPATCH الأصلية إلى قرص GCS (عمليات التحميل والنسخ) التي حظرها مُقيِّد المعدّل.
+
+### DiskGCSPutRequestThrottlerCount {#diskgcsputrequestthrottlercount}
+
+عدد طلبات PUT وPOST وPATCH الأصلية على قرص GCS (عمليات التحميل والنسخ) التي مرّت عبر مُقيِّد المعدّل، سواء أكانت محظورة أم غير محظورة.
+
+### DiskGCSPutRequestThrottlerSleepMicroseconds {#diskgcsputrequestthrottlersleepmicroseconds}
+
+إجمالي الوقت الذي قضاه الاستعلام في الإيقاف المؤقت للالتزام بتقييد معدل الطلبات الأصلي لطلبات PUT وPOST وPATCH على قرص GCS.
+
+### DiskGCSWriteObject {#diskgcswriteobject}
+
+عدد استدعاءات التحميل القابل للاستئناف (WriteObject) عبر واجهة برمجة تطبيقات GCS لقرص GCS.
+
 ### DiskObjectStorageWaitBlobRemovalMicroseconds {#diskobjectstoragewaitblobremovalmicroseconds}
 
 الوقت المستغرق في انتظار إزالة الـ blob المعلّق بعد اعتماد معاملة البيانات الوصفية
@@ -1602,6 +1718,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 حدث اتصال لـ Distributed Cache. عدد الاتصالات المفتوحة مع Distributed Cache التي تتجاوز المجمّع
 
+### DistrCachePooledConnectionsDroppedOnSlowDown {#distrcachepooledconnectionsdroppedonslowdown}
+
+حدث صادر عن عميل Distributed Cache. عدد الاتصالات الخاملة ضمن تجمّع الاتصالات التي أُغلقت لأن الخادم المرتبطة به طلب من هذا العميل إبطاء وتيرة الطلبات
+
 ### DistrCachePrecomputeRangesMicroseconds {#distrcacheprecomputerangesmicroseconds}
 
 حدث المخزن المؤقت للقراءة في Distributed Cache. الوقت المستغرَق في حساب نطاقات القراءة مسبقًا
@@ -1658,6 +1778,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 حدث مخزن القراءة المؤقت لـ Distributed Cache. عدد المرات التي لم ينجح فيها خطأ قراءة قابل لإعادة المحاولة ضمن الحد الأقصى لإعادات محاولة طلب القراءة
 
+### DistrCacheReadsSkippedRegistryNotReady {#distrcachereadsskippedregistrynotready}
+
+حدث صادر عن عميل Distributed Cache. عدد مخازن القراءة المؤقتة الخاصة بأقراص تخزين الكائنات التي طلبت استخدام distributed cache، لكنها أُنشئت من دونه لأن سجل distributed cache لم يكن جاهزًا (مثلًا، لم يُسجَّل أي خادم لذاكرة التخزين المؤقت)
+
 ### DistrCacheReadThrottlerBytes {#distrcachereadthrottlerbytes}
 
 عدد البايتات التي مرّت عبر مُقيِّد المعدّل `max_distributed_cache_read_bandwidth_for_server`.
@@ -1688,7 +1812,7 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 ### DistrCacheReceivedSlowDownPackets {#distrcachereceivedslowdownpackets}
 
-Distributed Cache client event. إجمالي عدد حزم SlowDown الواردة من distributed cache (رفض الخادم اتصالاً جديداً لأن هذا العميل لديه عدد كبير جداً من الاتصالات المفتوحة بالنسبة إلى وزنه)
+حدث صادر عن عميل Distributed Cache. إجمالي عدد حزم SlowDown الواردة من خوادم distributed cache: إما أن اتصالاً جديداً قد رُفض لأن هذا العميل لديه عدد كبير جداً من الاتصالات المفتوحة بالنسبة إلى وزنه، أو أن عدداً كبيراً جداً من طلبات هذا العميل عالق على ذلك الخادم
 
 ### DistrCacheReceivedStopPackets {#distrcachereceivedstoppackets}
 
@@ -1782,17 +1906,29 @@ Distributed Cache client event. إجمالي عدد حزم SlowDown الوارد
 
 حدث خاص بخادم Distributed Cache. عدد البايتات المقروءة من التخزين الكائني في Distributed Cache أثناء القراءة من ذاكرة التخزين المؤقت لنظام الملفات
 
+### DistrCacheServerClientDisconnectedMidRequest {#distrcacheserverclientdisconnectedmidrequest}
+
+حدث صادر عن خادم Distributed Cache. عدد طلبات `Read` التي توقّف الخادم عن خدمتها لأن الاتصال بلغ نهاية الدفق أثناء معالجة الطلب: إمّا لأن العميل أغلقه، وإمّا لأن السجل أغلق المقبس
+
+### DistrCacheServerClientSlowDownWindowsOpened {#distrcacheserverclientslowdownwindowsopened}
+
+حدث صادر عن خادم Distributed Cache. عدد المرات التي فتح فيها فحص الطلبات العالقة نافذة الإبطاء لعميل ما، لأن طلباته العالقة قيد التنفيذ بلغت `distributed_cache_slow_down_min_stuck_requests` ونسبةً قدرها `distributed_cache_slow_down_stuck_requests_ratio`
+
 ### DistrCacheServerCommittedTemporaryFilesLockWaitMicroseconds {#distrcacheservercommittedtemporaryfileslockwaitmicroseconds}
 
 حدث صادر عن خادم Distributed Cache. الوقت المستغرق في انتظار قفل الاستبعاد المتبادل الخاص بالملفات المؤقتة المُثبَّتة عند حدوث تنازع.
 
 ### DistrCacheServerConnectionRegistryClientLockWaitMicroseconds {#distrcacheserverconnectionregistryclientlockwaitmicroseconds}
 
-حدث خادم Distributed Cache. الوقت المستغرق في انتظار mutex الخاص بحاوية الاتصالات لكل عميل عند حدوث تنازع (التسجيل/إلغاء التسجيل/التعريف/الإخلاء)
+حدث صادر عن خادم Distributed Cache. الوقت المستغرق في انتظار قفل الاستبعاد المتبادل الخاص بحاوية الاتصالات لكل عميل عند حدوث تنازع (التسجيل/إلغاء التسجيل/التعريف/الإخلاء، وفحص الطلبات العالقة، والاحتفاظ بالبيانات المؤقتة، و`system.distributed_cache_server_connections`)
 
 ### DistrCacheServerConnectionRegistryLockWaitMicroseconds {#distrcacheserverconnectionregistrylockwaitmicroseconds}
 
 حدث خادم distributed cache. الوقت المستغرق في انتظار mutex سجل الاتصالات العام عند التنازع (identify وsetClientWeight وeviction وunregister عند الحاجة إلى إعادة الفهرسة أو إزالة حاوية)
+
+### DistrCacheServerConnectionsClosedOnStuckRequest {#distrcacheserverconnectionsclosedonstuckrequest}
+
+حدث صادر عن خادم Distributed Cache. عدد الاتصالات التي أغلقتها عملية فحص الطلبات العالقة لأن طلبها قيد التنفيذ لم يُحرز أي تقدم لمدة لا تقل عن `distributed_cache_stuck_request_no_progress_timeout_ms`، أو تجاوز الحد المحدد في `distributed_cache_max_request_processing_time_ms`
 
 ### DistrCacheServerConnectionsDroppedOverLimit {#distrcacheserverconnectionsdroppedoverlimit}
 
@@ -1830,6 +1966,10 @@ Distributed Cache client event. إجمالي عدد حزم SlowDown الوارد
 
 حدث صادر عن خادم Distributed Cache. عدد الطلبات التي أغلق عميلها الاتصال دون إرسال EndRequest (عميل تم إنهاؤه، أو عميل لم يكن مقبسه قابلاً للكتابة، أو عميل قديم)، فتوقّف الخادم عن خدمتها عند EOF. لا تُحتسب عمليات الإغلاق التي يبادر بها هذا الخادم (إيقاف التشغيل أو إخلاء الاتصال)
 
+### DistrCacheServerRequestsEndedOnProcessingTime {#distrcacheserverrequestsendedonprocessingtime}
+
+حدث صادر عن خادم Distributed Cache. عدد الطلبات قيد التنفيذ التي أُنهيت لأن الخادم ظل يعالجها مدةً تتجاوز `distributed_cache_max_request_processing_time_ms`، وذلك إما بـ `Error` أو `Stop`، أو بـ `SlowDown` مع مطالبة العميل أيضًا بالتمهّل
+
 ### DistrCacheServerReusedS3CachedClients {#distrcacheserverreuseds3cachedclients}
 
 حدث صادر عن خادم Distributed Cache. عدد عملاء S3 المخزنين مؤقتًا الذين أُعيد استخدامهم
@@ -1841,6 +1981,10 @@ Distributed Cache client event. إجمالي عدد حزم SlowDown الوارد
 ### DistrCacheServerSkipped {#distrcacheserverskipped}
 
 حدث صادر عن خادم Distributed Cache. عدد المرات التي تم فيها تخطي خادم Distributed Cache بسبب محاولات الاتصال الفاشلة السابقة
+
+### DistrCacheServerSlowDownRequests {#distrcacheserverslowdownrequests}
+
+حدث صادر عن خادم Distributed Cache. عدد الطلبات التي انتهت بحزمة SlowDown بينما كانت نافذة الإبطاء الخاصة بالعميل مفتوحة: إما عند بدء طلب قراءة أو طلب كتابة، أو لأن الخادم ظل يعالج أحد الطلبات مدةً تتجاوز `distributed_cache_max_request_processing_time_ms`
 
 ### DistrCacheServerStartRequestPackets {#distrcacheserverstartrequestpackets}
 
@@ -1889,6 +2033,10 @@ Distributed Cache client event. إجمالي عدد حزم SlowDown الوارد
 ### DistrCacheSkippedWrites {#distrcacheskippedwrites}
 
 حدث مخزن الكتابة المؤقت الخاص بـ Distributed Cache. عدد الـ مخازن الكتابة المؤقتة التي تخطّت الكتابة عبر write-through cache بسبب عدم توفّر أي slot كتابة في الخلفية (بلوغ الحد المحدّد بواسطة server setting المسمى `distributed_cache_write_pool_size`) أو تعذّر بدء عملية كتابة في الخلفية. ومع ذلك تُكتب البيانات إلى تخزين كائني
+
+### DistrCacheSlowedDownServerSkipped {#distrcachesloweddownserverskipped}
+
+حدث صادر عن عميل Distributed Cache. عدد المرات التي جرى فيها تخطّي خادم ذاكرة التخزين المؤقت الموزعة لأنه طلب من هذا العميل إبطاء وتيرة الطلبات
 
 ### DistrCacheStaleReconnections {#distrcachestalereconnections}
 
@@ -2098,6 +2246,18 @@ Distributed Cache client event. إجمالي عدد حزم SlowDown الوارد
 
 عدد الأجزاء المفقودة أثناء تحليل الفهرس الموزع التي سيجري التعامل معها محليًا
 
+### DistributedIndexAnalysisOnWorkersAnalyzedParts {#distributedindexanalysisonworkersanalyzedparts}
+
+عدد أجزاء البيانات التي حلّلها stateless worker ضمن عملية تحليل الفهرس
+
+### DistributedIndexAnalysisOnWorkersParts {#distributedindexanalysisonworkersparts}
+
+عدد أجزاء البيانات المُرسَلة إلى stateless worker لتحليل الفهرس (على المنسّق)
+
+### DistributedIndexAnalysisOnWorkersTasks {#distributedindexanalysisonworkerstasks}
+
+عدد المهام المُرسَلة إلى stateless worker لإجراء تحليل الفهرس (على المنسّق)
+
 ### DistributedIndexAnalysisReplicaFallback {#distributedindexanalysisreplicafallback}
 
 عدد مرات تعذّر تحليل الفهرس الموزّع على إحدى النسخ المتماثلة مع التراجع إلى النسخة المتماثلة المحلية
@@ -2298,6 +2458,30 @@ Distributed Cache client event. إجمالي عدد حزم SlowDown الوارد
 
 عدد مرات كتابة ملف مؤقت على القرص لعملية JOIN باستخدام الذاكرة الخارجية.
 
+### ExternalLimitByCompressedBytes {#externallimitbycompressedbytes}
+
+عدد البايتات المضغوطة المكتوبة لعملية LIMIT BY في الذاكرة الخارجية.
+
+### ExternalLimitByMerge {#externallimitbymerge}
+
+عدد مرات دمج الملفات المؤقتة الخاصة بـ LIMIT BY في الذاكرة الخارجية.
+
+### ExternalLimitByTailKeptRows {#externallimitbytailkeptrows}
+
+عدد الصفوف المخزَّنة مؤقتًا المحتفَظ بها في الذاكرة لعملية الدمج الخارجي النهائية الخاصة بـ LIMIT BY.
+
+### ExternalLimitByTailSpilledRows {#externallimitbytailspilledrows}
+
+عدد الصفوف المخزَّنة مؤقتًا التي اختيرت للكتابة على القرص قبل عملية الدمج النهائية لـ LIMIT BY الخارجي.
+
+### ExternalLimitByUncompressedBytes {#externallimitbyuncompressedbytes}
+
+حجم البيانات (غير المضغوطة، أي قبل الضغط) المكتوبة في الذاكرة الخارجية لتنفيذ LIMIT BY.
+
+### ExternalLimitByWritePart {#externallimitbywritepart}
+
+عدد المرات التي كُتب فيها ملف مؤقت على القرص لتنفيذ LIMIT BY باستخدام الذاكرة الخارجية.
+
 ### ExternalPackedPartWriterCompressedBytes {#externalpackedpartwritercompressedbytes}
 
 عدد البايتات المضغوطة المكتوبة في الملفات المؤقتة لتحرير الذاكرة التي تشغلها البيانات المخزَّنة مؤقتًا لأجزاء البيانات المحزَّمة الجاري كتابتها.
@@ -2310,13 +2494,29 @@ Distributed Cache client event. إجمالي عدد حزم SlowDown الوارد
 
 عدد المرات التي نُقلت فيها البيانات المخزَّنة مؤقتًا لجزء بيانات محزَّم قيد الكتابة إلى ملفه المؤقت بهدف تحرير الذاكرة.
 
+### ExternalProcessingCompressedBytesFallbackFromCache {#externalprocessingcompressedbytesfallbackfromcache}
+
+عدد البايتات المضغوطة التي كتبتها المعالجة الخارجية إلى وحدة التخزين التابعة لـ `tmp_policy` بسبب عدم توفر مساحة لها في ذاكرة التخزين المؤقت لنظام الملفات
+
 ### ExternalProcessingCompressedBytesTotal {#externalprocessingcompressedbytestotal}
 
 عدد البايتات المضغوطة التي كتبتها عمليات المعالجة الخارجية (الفرز/التجميع/الربط)
 
+### ExternalProcessingFilesFallbackFromCache {#externalprocessingfilesfallbackfromcache}
+
+عدد الملفات المستخدمة في المعالجة الخارجية التي لم تتوفر لها مساحة كافية في ذاكرة التخزين المؤقت لنظام الملفات، فكُتب الجزء المتبقي من الملف في وحدة التخزين التابعة لـ `tmp_policy`
+
 ### إجمالي ملفات المعالجة الخارجية {#externalprocessingfilestotal}
 
 عدد الملفات المستخدمة في المعالجة الخارجية (الفرز/التجميع/الربط)
+
+### ExternalProcessingIntermediateMerge {#externalprocessingintermediatemerge}
+
+عدد عمليات الدمج الوسيطة التي تُجريها عمليات الفرز الخارجي، وDISTINCT الخارجي، وLIMIT BY، والربط بالدمج الجزئي (JOIN). تجمع عملية الدمج الوسيطة عدة ملفات مؤقتة في ملف مؤقت واحد جديد عندما يتبقى من الملفات عدد يتجاوز ما تقبله عملية الدمج النهائية (`max_external_merge_fan_in` أو `join_on_disk_max_files_to_merge`). ولا تُحتسب عملية الدمج النهائية.
+
+### ExternalProcessingIntermediateMergeInputs {#externalprocessingintermediatemergeinputs}
+
+العدد الإجمالي للملفات المؤقتة التي تقرؤها عمليات الدمج الوسيطة، محسوبًا على مستوى جميع عمليات الدمج الوسيطة. ويُحتسب الملف الناتج عن عملية دمج وسيطة مرة أخرى إذا قرأته عملية دمج وسيطة لاحقة. وبطرح قيمة ExternalProcessingIntermediateMerge منه، نحصل على عدد الملفات التي أزالتها عمليات الدمج الوسيطة.
 
 ### ExternalProcessingUncompressedBytesTotal {#externalprocessinguncompressedbytestotal}
 
@@ -2432,7 +2632,7 @@ Distributed Cache client event. إجمالي عدد حزم SlowDown الوارد
 
 ### FiberStackAllocBytes {#fiberstackallocbytes}
 
-عدد البايتات المُخصَّصة لمكدسات الألياف (fiber stacks)، بما في ذلك صفحات الحماية (guard pages) (لا تُستخدم صفحات الحماية إلا في إصدارات التنقيح وإصدارات sanitizer).
+عدد البايتات المُخصَّصة لمكدسات الألياف (fiber stacks)، بما في ذلك صفحات الحماية (guard pages).
 
 ### FiberStackAllocNanoseconds {#fiberstackallocnanoseconds}
 
@@ -2516,7 +2716,7 @@ Distributed Cache client event. إجمالي عدد حزم SlowDown الوارد
 
 ### FilesystemCacheBackgroundRemovedInvalidatedEntries {#filesystemcachebackgroundremovedinvalidatedentries}
 
-عدد عناصر طابور الأولوية المُبطلة (المزالة مؤجلًا) التي أزالها نهائيًا خيط التنظيف الخلفي
+عدد عناصر قائمة انتظار الأولوية المُبطلة (المزالة مؤجلًا) التي حذفتها نهائيًا مهمة الصيانة الخلفية
 
 ### FilesystemCacheCheckCorrectness {#filesystemcachecheckcorrectness}
 
@@ -2546,6 +2746,14 @@ Distributed Cache client event. إجمالي عدد حزم SlowDown الوارد
 
 عدد مقاطع الملف التي أُزيلت من ذاكرة التخزين المؤقت لنظام الملفات
 
+### FilesystemCacheEvictedNoHitBytes {#filesystemcacheevictednohitbytes}
+
+عدد البايتات التي تم إخلاؤها من ذاكرة التخزين المؤقت لنظام الملفات من مقاطع الملفات التي لم تخدمها ذاكرة التخزين المؤقت بعد تخزينها مؤقتًا أو تحميلها. ويُعدّ مقطع الملف المحمّل عند بدء التشغيل غير مخدوم إلى أن تحدث أول إصابة له في ذاكرة التخزين المؤقت. يتطلب أن تكون قيمة `efficiency_window_sec` &gt; 0
+
+### FilesystemCacheEvictionCollectCandidatesMicroseconds {#filesystemcacheevictioncollectcandidatesmicroseconds}
+
+الوقت المستغرق في جمع العناصر المرشحة للإخلاء من ذاكرة التخزين المؤقت لنظام الملفات أثناء حيازة قفل القراءة الخاص بالأولوية
+
 ### FilesystemCacheEvictionReusedIterator {#filesystemcacheevictionreusediterator}
 
 عدد مرات إعادة استخدام مكرِّر ذاكرة التخزين المؤقت لنظام الملفات
@@ -2557,6 +2765,10 @@ Distributed Cache client event. إجمالي عدد حزم SlowDown الوارد
 ### FilesystemCacheEvictionSkippedFileSegments {#filesystemcacheevictionskippedfilesegments}
 
 عدد مقاطع الملف التي تم تجاوز إخلائها لأنها في حالة يتعذر تحريرها
+
+### FilesystemCacheEvictionSkippedLockedKeyFileSegments {#filesystemcacheevictionskippedlockedkeyfilesegments}
+
+عدد مقاطع الملفات التي تم تجاهلها عند الإخلاء لأن مفتاح ذاكرة التخزين المؤقت الخاص بها كان مقفلًا بواسطة خيط تنفيذ آخر
 
 ### FilesystemCacheEvictionSkippedMovingFileSegments {#filesystemcacheevictionskippedmovingfilesegments}
 
@@ -2586,13 +2798,37 @@ Distributed Cache client event. إجمالي عدد حزم SlowDown الوارد
 
 عدد المرات التي جرى فيها تخطي حجز المساحة بسبب ارتفاع التنازع على قفل ذاكرة التخزين المؤقت
 
+### FilesystemCacheFreeSpaceKeepingThreadCollectedBatches {#filesystemcachefreespacekeepingthreadcollectedbatches}
+
+عدد دفعات مقاطع الملفات التي سلّمتها مهمة الحفاظ على المساحة الحرة العاملة في الخلفية إلى خيوط تنفيذ الإخلاء
+
 ### FilesystemCacheFreeSpaceKeepingThreadErrors {#filesystemcachefreespacekeepingthreaderrors}
 
 عدد الاستثناءات التي التقطتها مهمة الحفاظ على المساحة الحرة التي تعمل في الخلفية (أثناء التجميع أو الإزالة أو الإنهاء)
 
+### FilesystemCacheFreeSpaceKeepingThreadFailedFileSegments {#filesystemcachefreespacekeepingthreadfailedfilesegments}
+
+عدد مقاطع الملفات التي أخفقت خيوط تنفيذ الإخلاء في الخلفية في إزالتها
+
+### FilesystemCacheFreeSpaceKeepingThreadNoCandidates {#filesystemcachefreespacekeepingthreadnocandidates}
+
+عدد المرات التي توقفت فيها مهمة الحفاظ على المساحة الحرة العاملة في الخلفية لأن ذاكرة التخزين المؤقت تجاوزت الهدف المحدد للمساحة المتاحة، دون أن يكون بالإمكان إخلاء أي file segment
+
+### FilesystemCacheFreeSpaceKeepingThreadNothingToEvict {#filesystemcachefreespacekeepingthreadnothingtoevict}
+
+عدد المرات التي وجدت فيها مهمة الحفاظ على المساحة الحرة العاملة في الخلفية أن ذاكرة التخزين المؤقت ضمن الحد المستهدف للمساحة المتاحة، ولم يكن ثمة ما يستدعي الإخلاء
+
+### FilesystemCacheFreeSpaceKeepingThreadQueuePushTimeouts {#filesystemcachefreespacekeepingthreadqueuepushtimeouts}
+
+عدد المرات التي توقفت فيها مهمة الحفاظ على المساحة الحرة العاملة في الخلفية بسبب عدم تسلُّم خيوط تنفيذ الإخلاء لدفعة مُجمَّعة في الوقت المحدد
+
 ### FilesystemCacheFreeSpaceKeepingThreadRun {#filesystemcachefreespacekeepingthreadrun}
 
 عدد المرات التي نفّذ فيها الخيط الخلفي مهمة الحفاظ على المساحة الخالية
+
+### FilesystemCacheFreeSpaceKeepingThreadStateLockTimeouts {#filesystemcachefreespacekeepingthreadstatelocktimeouts}
+
+عدد المرات التي توقفت فيها مهمة الحفاظ على المساحة الحرة العاملة في الخلفية عن المحاولة لتعذّر حصولها على قفل حالة ذاكرة التخزين المؤقت ضمن المهلة `keep_free_space_state_lock_timeout_ms`
 
 ### FilesystemCacheFreeSpaceKeepingThreadWorkMilliseconds {#filesystemcachefreespacekeepingthreadworkmilliseconds}
 
@@ -2634,6 +2870,10 @@ Distributed Cache client event. إجمالي عدد حزم SlowDown الوارد
 
 زمن قفل مجمّع الاتصالات المشترك للمصدر في ذاكرة التخزين المؤقت لنظام الملفات
 
+### FilesystemCacheMaintenanceTaskWakeUps {#filesystemcachemaintenancetaskwakeups}
+
+عدد المرات التي بدأت فيها مهمة الصيانة الخلفية لذاكرة التخزين المؤقت لنظام الملفات قبل موعدها المحدد في الجدول الزمني، وذلك إما لتراكم عدد كافٍ من عناصر قائمة انتظار الأولوية المُبطَلة، أو لتغيير أحد إعدادات تنظيف العناصر المُبطَلة أو إخلاء العملاء الخاملين
+
 ### FilesystemCacheOvercommitCandidatesIterationSteps {#filesystemcacheovercommitcandidatesiterationsteps}
 
 عدد التكرارات الخارجية التي نفذتها حلقة الإخلاء الخاصة بـ overcommit بعد المرور الأول لتغطية العجز في الحجز
@@ -2650,6 +2890,10 @@ Distributed Cache client event. إجمالي عدد حزم SlowDown الوارد
 
 عدد مقاطع الملفات التي تمت ترقيتها (نقلها) من قائمة الانتظار التجريبية إلى قائمة الانتظار المحمية ضمن سياسة التخزين المؤقت SLRU.
 
+### FilesystemCacheRemoveFileMicroseconds {#filesystemcacheremovefilemicroseconds}
+
+الوقت المستغرق في حذف ملفات مقاطع ملفات ذاكرة التخزين المؤقت لنظام الملفات من الـ filesystem
+
 ### FilesystemCacheReserveAheadRetries {#filesystemcachereserveaheadretries}
 
 عدد المرات التي تعذّر فيها استيعاب حجز في ذاكرة التخزين المؤقت لنظام الملفات باستخدام الحجز المسبق (reserve-ahead)، فأُعيدت محاولة الحجز بالحجم المطلوب بالضبط
@@ -2661,6 +2905,10 @@ Distributed Cache client event. إجمالي عدد حزم SlowDown الوارد
 ### FilesystemCacheReserveMicroseconds {#filesystemcachereservemicroseconds}
 
 زمن حجز مساحة ذاكرة التخزين المؤقت لنظام الملفات
+
+### FilesystemCacheSkippedBusyPriorityLock {#filesystemcacheskippedbusyprioritylock}
+
+عدد عمليات المرور لخفض المستوى (downgrade walks) ضمن ترقية العناصر في ذاكرة التخزين المؤقت لنظام الملفات من نوع SLRU، والتي جرى تجاهلها لأن عملية كتابة كانت تحتفظ بقفل الأولوية أو تنتظر الحصول عليه
 
 ### FilesystemCacheStateLockMicroseconds {#filesystemcachestatelockmicroseconds}
 
@@ -2706,6 +2954,58 @@ Distributed Cache client event. إجمالي عدد حزم SlowDown الوارد
 
 إجمالي الوقت المستغرق أثناء جمع الأعمدة لعملية الدمج العمودي
 
+### GCSCopyObject {#gcscopyobject}
+
+عدد استدعاءات RewriteObject في واجهة برمجة تطبيقات GCS.
+
+### GCSDeleteObjects {#gcsdeleteobjects}
+
+عدد استدعاءات DeleteObject في واجهة برمجة تطبيقات GCS.
+
+### GCSGetObject {#gcsgetobject}
+
+عدد استدعاءات ReadObject في واجهة برمجة تطبيقات GCS (الواجهة الخلفية الأصلية google-cloud-cpp).
+
+### GCSGetObjectMetadata {#gcsgetobjectmetadata}
+
+عدد استدعاءات GetObjectMetadata في واجهة برمجة تطبيقات GCS.
+
+### GCSGetRequestThrottlerBlocked {#gcsgetrequestthrottlerblocked}
+
+عدد طلبات GET الأصلية إلى GCS التي حظرها مُقيِّد المعدّل.
+
+### GCSGetRequestThrottlerCount {#gcsgetrequestthrottlercount}
+
+عدد طلبات GET الأصلية إلى GCS التي مرّت عبر مُقيِّد المعدّل، سواء المحظورة منها أو غير المحظورة.
+
+### GCSGetRequestThrottlerSleepMicroseconds {#gcsgetrequestthrottlersleepmicroseconds}
+
+إجمالي الوقت الذي أمضاه الاستعلام في الإيقاف المؤقت للالتزام بتقييد معدل الطلبات الأصلي لطلبات GET في GCS.
+
+### GCSInsertObject {#gcsinsertobject}
+
+عدد استدعاءات التحميل بطلب واحد (InsertObject) عبر واجهة برمجة تطبيقات GCS، وتُستخدم للكائنات التي لا يتجاوز حجمها `max_single_part_upload_size`.
+
+### GCSListObjects {#gcslistobjects}
+
+عدد استدعاءات ListObjects في واجهة برمجة تطبيقات GCS.
+
+### GCSPutRequestThrottlerBlocked {#gcsputrequestthrottlerblocked}
+
+عدد طلبات GCS الأصلية من نوع PUT وPOST وPATCH (عمليات التحميل والنسخ) التي حظرها مُقيِّد المعدّل.
+
+### GCSPutRequestThrottlerCount {#gcsputrequestthrottlercount}
+
+عدد طلبات PUT وPOST وPATCH الأصلية إلى GCS (عمليات التحميل والنسخ) التي مرّت عبر مُقيِّد المعدّل، سواء حُظرت أم لم تُحظر.
+
+### GCSPutRequestThrottlerSleepMicroseconds {#gcsputrequestthrottlersleepmicroseconds}
+
+إجمالي الوقت الذي قضاه الاستعلام في الإيقاف المؤقت للالتزام بتقييد معدل الطلبات الأصلي في GCS لطلبات PUT وPOST وPATCH.
+
+### GCSWriteObject {#gcswriteobject}
+
+عدد استدعاءات واجهة برمجة تطبيقات GCS للتحميل القابل للاستئناف (WriteObject).
+
 ### تجاوز الحدّ العالمي للذاكرة {#globalmemorylimitexceeded}
 
 عدد المرّات التي جرى فيها تجاوز الحدّ العالمي للذاكرة.
@@ -2734,6 +3034,30 @@ Distributed Cache client event. إجمالي عدد حزم SlowDown الوارد
 
 إجمالي الوقت المستغرق في انتظار بدء خيوط تنفيذ جديدة.
 
+### GPUAggregationBatches {#gpuaggregationbatches}
+
+عدد دفعات الصفوف التي يرسلها التجميع التجريبي على GPU إلى وحدة GPU. تمثّل الدفعة الواحدة عملية نقل واحدة وعملية اختزال أو تجميع واحدة.
+
+### GPUAggregationMicroseconds {#gpuaggregationmicroseconds}
+
+إجمالي الوقت المستغرق في نقل دفعات الصفوف إلى وحدة معالجة الرسومات (GPU) وتجميعها عليها.
+
+### GPUAggregationRows {#gpuaggregationrows}
+
+عدد الصفوف التي جُمِّعت على وحدة GPU بواسطة ميزة التجميع التجريبية على GPU.
+
+### GranulesDroppedByPartitionKey {#granulesdroppedbypartitionkey}
+
+عدد العلامات (حبيبات الفهرس) التي استبعدها مفتاح التقسيم وفهرس الحدين الأدنى والأقصى الخاص به من القراءة في جدول MergeTree أثناء تحليل الفهرس.
+
+### GranulesDroppedByPrimaryKey {#granulesdroppedbyprimarykey}
+
+عدد العلامات (حبيبات الفهرس) التي استبعدها المفتاح الأساسي من القراءة في جدول MergeTree أثناء تحليل الفهرس.
+
+### GranulesDroppedBySkipIndexes {#granulesdroppedbyskipindexes}
+
+عدد العلامات (حبيبات الفهرس) التي استبعدتها فهارس تخطي البيانات من القراءة في جدول MergeTree أثناء تحليل الفهرس. ولا تُحتسب الفهارس المطبَّقة وقت القراءة (`use_skip_indexes_on_data_read`).
+
 ### GranulesReadByPrewhereReaders {#granulesreadbyprewherereaders}
 
 عدد حبيبات البيانات التي قرأتها قارئات prewhere (أي حبيبات البيانات التي جرى تقييم PREWHERE عليها). تُحتسب كل حبيبة مرة واحدة فقط، حتى وإن كانت مقسّمة على عدة كتل مقروءة.
@@ -2748,11 +3072,11 @@ Distributed Cache client event. إجمالي عدد حزم SlowDown الوارد
 
 ### HashJoinBuiltWithParallelLayout {#hashjoinbuiltwithparallellayout}
 
-عدد جداول التجزئة المبنية لعمليات الربط بالتجزئة في صورة عدة أجزاء. تملأ هذه الأجزاءَ في آنٍ واحد خيوطُ تنفيذ يصل عددها إلى `max_threads`، وعند ضبط `max_threads = 1` يملؤها جميعًا خيط تنفيذ واحد. ويحدد الإعداد `parallel_hash_join_threshold` عمليات الربط بالتجزئة التي تُبنى بهذه الطريقة.
+عدد جداول التجزئة المبنية لعمليات الربط بالتجزئة في صورة عدة أجزاء. تملأ هذه الأجزاءَ في آنٍ واحد خيوطُ تنفيذ يصل عددها إلى `max_threads`، وعند ضبط `max_threads = 1` يملؤها جميعًا خيط تنفيذ واحد. ويحدد الإعداد `parallel_hash_join_threshold` عمليات الربط بالتجزئة التي تُبنى بهذه الطريقة. ويُضيف الربط بالتجزئة بأسلوب Grace واحدًا إلى هذا العدد عن كل حاوية يبنيها بهذا التخطيط.
 
 ### HashJoinBuiltWithSerialLayout {#hashjoinbuiltwithseriallayout}
 
-عدد جداول التجزئة التي تُبنى لعمليات الربط بالتجزئة كجزء واحد، بعملية إدراج واحدة في كل مرة. يُحتسب كل جدول تجزئة مرة واحدة، ولذلك يزيد الربط بالتجزئة بأسلوب Grace العدد بمقدار واحد عن كل حاوية يحمّلها في الذاكرة. راجع HashJoinBuiltWithParallelLayout.
+عدد جداول التجزئة التي تُبنى لعمليات الربط بالتجزئة كجزء واحد، بعملية إدراج واحدة في كل مرة. يُحتسب كل جدول تجزئة مرة واحدة، ولذلك يزيد الربط بالتجزئة بأسلوب Grace العدد بمقدار واحد عن كل حاوية يبنيها باستخدام هذا التخطيط. راجع HashJoinBuiltWithParallelLayout.
 
 ### HashJoinPreallocatedElementsInHashTables {#hashjoinpreallocatedelementsinhashtables}
 
@@ -2820,11 +3144,11 @@ Distributed Cache client event. إجمالي عدد حزم SlowDown الوارد
 
 ### IcebergCompactionCleanupDeferredByReaders {#icebergcompactioncleanupdeferredbyreaders}
 
-عدد المرات التي أُجّلت فيها إزالة ملفات البيانات التي استُبدلت نتيجة دمج ملفات Iceberg، لأن استعلامًا على هذه النسخة المتماثلة أو على نسخة متماثلة أخرى كان لا يزال يقرأ لقطة تشير إلى تلك الملفات.
+عدد اللقطات غير المحدّثة التي أبقت عليها عملية تنظيف جدول Iceberg حتى تتابع تشغيل لاحق، لأن استعلامًا على هذه النسخة المتماثلة أو على نسخة متماثلة أخرى كان لا يزال يقرأها.
 
-### IcebergCompactionCleanupDeferredBySnapshotLifetime {#icebergcompactioncleanupdeferredbysnapshotlifetime}
+### IcebergCompactionRejectedByMemoryLimit {#icebergcompactionrejectedbymemorylimit}
 
-عدد المرات التي أُجِّلت فيها إزالة ملفات البيانات التي استُبدلت نتيجة دمج ملفات Iceberg، لأن عملية الدمج أو اللقطة التي استبدلتها كانت أحدث من `iceberg_outdated_snapshot_lifetime_seconds`.
+عدد جولات الدمج في الخلفية لجداول Iceberg التي لم تبدأ أي عمليات دمج، لأن استخدام الذاكرة من قِبل المهام الخلفية تجاوز قيمة `merges_mutations_memory_usage_soft_limit`.
 
 ### IcebergGetTableStateMicroseconds {#iceberggettablestatemicroseconds}
 
@@ -2894,6 +3218,10 @@ Distributed Cache client event. إجمالي عدد حزم SlowDown الوارد
 
 عدد ملفات `metadata.json` الخاصة بـ Iceberg التي قُرئت من التخزين (بدلًا من جلبها من ذاكرة التخزين المؤقت للبيانات الوصفية لـ Iceberg).
 
+### IcebergMetadataJSONSchemaRegistrations {#icebergmetadatajsonschemaregistrations}
+
+عدد المرات التي سُجِّلت فيها جميع المخططات واللقطات لملف `metadata.json` الخاص بـ Iceberg في معالج المخطط التابع للجدول.
+
 ### IcebergMetadataJSONValidations {#icebergmetadatajsonvalidations}
 
 عدد المرات التي فُحص فيها ملف `metadata.json` الخاص بـ Iceberg للتحقق من احتوائه على الحقول التي تشترطها مواصفات Iceberg. ويُفحص الملف المُقدَّم من ذاكرة التخزين المؤقت للبيانات الوصفية لـ Iceberg مرة واحدة فقط.
@@ -2917,6 +3245,10 @@ Distributed Cache client event. إجمالي عدد حزم SlowDown الوارد
 ### IcebergMinMaxNonPrunedDeleteFiles {#icebergminmaxnonpruneddeletefiles}
 
 إجمالي عدد أزواج ملفات البيانات وملفات الحذف بالموضع التي قُبلت عبر تحليل MinMax من بين الأزواج الملائمة بحسب التقسيم ورقم التسلسل.
+
+### IcebergMinMaxOptimizationApplied {#icebergminmaxoptimizationapplied}
+
+دوال التجميع `min` و`max` و`count` لجدول Iceberg التي حُسبت نتائجها من إحصاءات الأعمدة الموجودة في ملفات البيان، دون قراءة ملفات البيانات
 
 ### IcebergMinMaxPrunedDeleteFiles {#icebergminmaxpruneddeletefiles}
 
@@ -3146,6 +3478,14 @@ Distributed Cache client event. إجمالي عدد حزم SlowDown الوارد
 
 إجمالي عدد الصفوف الناتجة عن عملية JOIN.
 
+### JoinRobinHoodHalvedBuckets {#joinrobinhoodhalvedbuckets}
+
+عدد حاويات جداول التجزئة في الربط بالتجزئة التي أُعيد بناؤها في وضع Robin Hood بنصف عدد خلاياها عند بلوغ الربط عتبة الكتابة الخاصة به. راجع `enable_robin_hood_hash_under_memory_pressure`.
+
+### JoinRobinHoodSwitchesOnMemoryPressure {#joinrobinhoodswitchesonmemorypressure}
+
+عدد المرات التي تحوّلت فيها حاوية في جدول التجزئة الخاص بعملية الربط بالتجزئة إلى وضع Robin Hood في مكانها بدلًا من التوسّع، أو حُدِّد حجمها مسبقًا في هذا الوضع. يحدث هذا التحويل عندما يؤدي التوسّع إلى لجوء عملية الربط إلى الكتابة على القرص أو تجاوزها حد الذاكرة، أو بعد أن تقلّص عملية الربط جداول التجزئة الخاصة بها إلى النصف. راجع `enable_robin_hood_hash_under_memory_pressure`.
+
 ### JoinSpillingHashJoinSwitchedToGraceJoin {#joinspillinghashjoinswitchedtogracejoin}
 
 عدد المرات التي جرى فيها التحويل من HashJoin إلى GraceHashJoin بسبب تجاوز حد الذاكرة في SpillingHashJoin.
@@ -3168,7 +3508,7 @@ Distributed Cache client event. إجمالي عدد حزم SlowDown الوارد
 
 ### KafkaConsumerErrors {#kafkaconsumererrors}
 
-عدد الأخطاء التي سجّلتها librdkafka أثناء عمليات poll
+عدد الأخطاء التي سجّلها عميل Kafka أثناء عمليات poll
 
 ### KafkaDirectReads {#kafkadirectreads}
 
@@ -3180,7 +3520,7 @@ Distributed Cache client event. إجمالي عدد حزم SlowDown الوارد
 
 ### KafkaMessagesPolled {#kafkamessagespolled}
 
-عدد رسائل Kafka التي جرى جلبها من librdkafka إلى ClickHouse
+عدد رسائل Kafka التي جرى جلبها من الوسطاء إلى ClickHouse
 
 ### KafkaMessagesProduced {#kafkamessagesproduced}
 
@@ -3369,6 +3709,14 @@ Distributed Cache client event. إجمالي عدد حزم SlowDown الوارد
 ### KeeperLogsReadAheadTimeoutFallbacks {#keeperlogsreadaheadtimeoutfallbacks}
 
 عدد المرات التي انتهت فيها مهلة طلب خدمة القراءة المسبقة لسجل التغييرات الخاص بـ Keeper أثناء انتظار مهمة الـ fill، فلجأ إلى قراءة مباشرة لبقية الذيل (tail)
+
+### KeeperLogStoreAppend {#keeperlogstoreappend}
+
+عدد الإدخالات التي تُضاف إلى مخزن سجلات Keeper
+
+### KeeperLogStoreAppendMicroseconds {#keeperlogstoreappendmicroseconds}
+
+الوقت المستغرق في إلحاق الإدخالات بمخزن سجلات Keeper، بما في ذلك وقت انتظار قفل سجل التغييرات (إذ يتولى كاتب سجل التغييرات العامل في الخلفية كتابة الإدخال ومزامنته عبر fsync، راجع KeeperChangelogFileSyncMicroseconds)
 
 ### KeeperLSMTCommittedEntryBytes {#keeperlsmtcommittedentrybytes}
 
@@ -3646,6 +3994,10 @@ Distributed Cache client event. إجمالي عدد حزم SlowDown الوارد
 
 عدد طلبات تعيين الـ مراقبة
 
+### KeeperSnapshotApplyMicroseconds {#keepersnapshotapplymicroseconds}
+
+الوقت المستغرق في تطبيق لقطة Keeper على آلة الحالة الخاصة بـ Keeper
+
 ### KeeperSnapshotApplys {#keepersnapshotapplys}
 
 عدد مرات تطبيق اللقطات
@@ -3669,6 +4021,10 @@ Distributed Cache client event. إجمالي عدد حزم SlowDown الوارد
 ### KeeperSnapshotRemoteLoaderErrors {#keepersnapshotremoteloadererrors}
 
 عدد أخطاء القراءة عن بُعد في RemoteSnapshotLoader أثناء إرسال لقطة إلى عقدة تابعة
+
+### KeeperSnapshotWriteMicroseconds {#keepersnapshotwritemicroseconds}
+
+الوقت المستغرق في كتابة ملف لقطة Keeper (التسلسل والضغط والمزامنة)
 
 ### KeeperSnapshotWrittenBytes {#keepersnapshotwrittenbytes}
 
@@ -3784,7 +4140,7 @@ Distributed Cache client event. إجمالي عدد حزم SlowDown الوارد
 
 ### LocalThreadPoolExpansions {#localthreadpoolexpansions}
 
-يحصي العدد الإجمالي للمرات التي استُعيرت فيها خيوط من مجمع الخيوط العام لتوسيع مجمعات الخيوط المحلية.
+يحصي العدد الإجمالي للمرات التي توسّعت فيها مجمعات خيوط التنفيذ المحلية بخيط تنفيذ مستعار من مجمع خيوط التنفيذ العام، أو بخيط تنفيذ جديد بالنسبة إلى المجمعات التي تخدم الاتصالات.
 
 ### LocalThreadPoolJobs {#localthreadpooljobs}
 
@@ -3800,11 +4156,11 @@ Distributed Cache client event. إجمالي عدد حزم SlowDown الوارد
 
 ### LocalThreadPoolShrinks {#localthreadpoolshrinks}
 
-يحصي إجمالي عدد المرات التي أُعيدت فيها الخيوط إلى مجمّع الخيوط العام من مجمّعات الخيوط المحلية.
+يحصي إجمالي عدد المرات التي حرّرت فيها مجمّعات الخيوط المحلية خيط تنفيذ، إمّا بإعادته إلى مجمّع الخيوط العام، وإمّا بإنهائه في حالة المجمّعات التي تخدم الاتصالات.
 
 ### LocalThreadPoolThreadCreationMicroseconds {#localthreadpoolthreadcreationmicroseconds}
 
-إجمالي الوقت الذي أمضته مجمعات الخيوط المحلية في انتظار استعارة خيط من المجمّع العام.
+إجمالي الوقت الذي أمضته مجمعات خيوط التنفيذ المحلية في انتظار استعارة خيط تنفيذ من المجمّع العام، أو في انتظار إنشاء خيط تنفيذ جديد في حالة المجمعات التي تخدم الاتصالات.
 
 ### LocalWriteThrottlerBytes {#localwritethrottlerbytes}
 
@@ -4702,6 +5058,10 @@ Distributed Cache client event. إجمالي عدد حزم SlowDown الوارد
 
 الوقت المستغرَق في جمع المقاطع المخصّصة بحسب `hash`
 
+### ParallelReplicasExcludedReplicaWithChangedTableSchema {#parallelreplicasexcludedreplicawithchangedtableschema}
+
+عدد المرات التي استُبعدت فيها نسخة متماثلة من النسخ المتماثلة المتوازية القائمة على الخطة من استعلام، لأن مخطط الجدول لديها يختلف عن المخطط الوارد في الخطة المُرسَلة.
+
 ### ParallelReplicasHandleAnnouncementMicroseconds {#parallelreplicashandleannouncementmicroseconds}
 
 الوقت المستغرَق في معالجة إشعارات النسخ المتماثلة
@@ -4762,9 +5122,13 @@ Distributed Cache client event. إجمالي عدد حزم SlowDown الوارد
 
 إجمالي عدد مجموعات الصفوف في Parquet التي تم استبعادها بواسطة مرشحات بلوم.
 
+### ParquetColumnChunksPagesLocatedFromHeaders {#parquetcolumnchunkspageslocatedfromheaders}
+
+عدد مقاطع الأعمدة في ملفات Parquet التي لا تحتوي على فهرس إزاحة، والتي حُدِّدت فيها مواقع الصفحات الحاوية للصفوف التي يقرؤها التجسيد الكسول اعتمادًا على ترويسات تلك الصفحات، بحيث لا تُقرأ سوى هذه الصفحات
+
 ### ParquetColumnDataReadAheadRowGroups {#parquetcolumndatareadaheadrowgroups}
 
-مجموعات الصفوف التي بدأ قارئ Parquet لملفٍّ في التخزين الكائني أو على عنوان URL بقراءة بيانات الأعمدة الخاصة بها قبل جدولة فك ترميزها، وذلك ضمن حصته من max&#95;download&#95;threads
+مجموعات الصفوف التي بدأ قارئ Parquet لملفٍّ في التخزين الكائني أو على عنوان URL بقراءة بيانات الأعمدة الخاصة بها قبل جدولة فك ترميزها، وذلك ضمن حصته من max&#95;download&#95;threads، أو مجموعة إضافية واحدة إذا استنفد فك الترميز تلك الحصة وكانت عملية القراءة صغيرة ومستقلة
 
 ### ParquetColumnsFilterExpression {#parquetcolumnsfilterexpression}
 
@@ -4798,6 +5162,10 @@ Distributed Cache client event. إجمالي عدد حزم SlowDown الوارد
 
 إجمالي الوقت المستغرق في قراءة تذييلات ملفات Parquet وإلغاء تسلسلها (أي التذييلات التي لم تُجلب من ذاكرة التخزين المؤقت للبيانات الوصفية لملفات Parquet).
 
+### ParquetMetadataCacheColumnIndexHits {#parquetmetadatacachecolumnindexhits}
+
+عدد مقاطع الأعمدة في Parquet التي جُلب فهرس العمود الخاص بها من ذاكرة تخزين مؤقت للبيانات الوصفية لملفات Parquet بدلاً من قراءته من الملف.
+
 ### ParquetMetadataCacheHits {#parquetmetadatacachehits}
 
 عدد المرات التي عُثر فيها على البيانات الوصفية لملفات Parquet في ذاكرة التخزين المؤقت.
@@ -4805,6 +5173,10 @@ Distributed Cache client event. إجمالي عدد حزم SlowDown الوارد
 ### ParquetMetadataCacheMisses {#parquetmetadatacachemisses}
 
 عدد مرات عدم العثور على البيانات الوصفية لـ Parquet في التخزين المؤقت، ما استلزم قراءتها من القرص.
+
+### ParquetMetadataCacheOffsetIndexHits {#parquetmetadatacacheoffsetindexhits}
+
+عدد مقاطع الأعمدة في Parquet التي جُلب فهرس الإزاحة الخاص بها من ذاكرة التخزين المؤقت للبيانات الوصفية لملفات Parquet بدلاً من قراءته من الملف.
 
 ### ParquetMetadataCacheWeightLost {#parquetmetadatacacheweightlost}
 
@@ -4854,6 +5226,10 @@ Distributed Cache client event. إجمالي عدد حزم SlowDown الوارد
 
 إجمالي عدد مجموعات الصفوف التي تمت قراءتها من بيانات Parquet
 
+### ParquetRowGroupsFullyMatchingPrewhere {#parquetrowgroupsfullymatchingprewhere}
+
+عدد مجموعات الصفوف في Parquet التي قُرئت دون تقييم PREWHERE، لأن إحصاءات القيم الدنيا/القصوى أظهرت أن جميع صفوفها تستوفي الشرط (انظر `input_format_parquet_skip_prewhere_for_matching_row_groups`).
+
 ### ParquetRowsDecodedAsDictionaryIndexes {#parquetrowsdecodedasdictionaryindexes}
 
 عدد صفوف أعمدة الإدخال في PREWHERE الخاصة بملفات Parquet التي تُقرأ على هيئة فهارس القاموس، بحيث تُقيَّم الدوال المطبَّقة على هذه الأعمدة مرة واحدة فقط لكل قيمة في القاموس
@@ -4877,6 +5253,10 @@ Distributed Cache client event. إجمالي عدد حزم SlowDown الوارد
 ### ParquetTopKSkippedRowGroups {#parquettopkskippedrowgroups}
 
 عدد مجموعات الصفوف (row groups) في ملفات Parquet التي جرى تخطيها أثناء القراءة لأن إحصاءات القيم الدنيا/القصوى الخاصة بها أظهرت أنها لا يمكن أن تحتوي على أي صفوف من نتيجة `ORDER BY ... LIMIT` (راجع `use_top_k_dynamic_filtering`).
+
+### PartCheckPassedAfterPageCacheReadError {#partcheckpassedafterpagecachereaderror}
+
+عدد المرات التي اجتاز فيها جزء بيانات تعذّرت قراءته من جدول ReplicatedMergeTree الفحصَ باستخدام الإدخال/الإخراج المباشر (direct I/O) متجاوزًا ذاكرة التخزين المؤقت لصفحات نظام التشغيل. ومن المرجّح أن خطأ القراءة نتج عن بيانات خاطئة في ذاكرة التخزين المؤقت للصفحات، لا عن البيانات الموجودة على القرص.
 
 ### PartsLockHoldMicroseconds {#partslockholdmicroseconds}
 
@@ -5037,6 +5417,18 @@ Distributed Cache client event. إجمالي عدد حزم SlowDown الوارد
 ### PrimaryIndexCacheMisses {#primaryindexcachemisses}
 
 عدد المرات التي لم يُعثر فيها على إدخال في ذاكرة التخزين المؤقت للفهرس الأساسي، ما اضطرنا إلى تحميل ملف فهرس إلى الذاكرة، وهي عملية مكلفة تزيد من زمن استجابة الاستعلام.
+
+### PrometheusRemoteWriteDroppedExemplars {#prometheusremotewritedroppedexemplars}
+
+عدد العيّنات النموذجية (exemplars) المستلَمة عبر بروتوكول Prometheus remote-write والتي حُذفت لأن جدول TimeSeries لا يخزّن العيّنات النموذجية. ولا تُحتسب إلا عند تخزين عملية الكتابة، أو عند نجاح عملية التفريغ في حالة الإدراج غير المتزامن.
+
+### PrometheusRemoteWriteDroppedHistograms {#prometheusremotewritedroppedhistograms}
+
+عدد عينات المدرجات التكرارية الأصلية المستلمة عبر بروتوكول Prometheus remote-write والتي حُذفت لأن جدول TimeSeries لا يخزّن المدرجات التكرارية (إذ يعود إصداره إلى ما قبل دعمها)
+
+### PrometheusRemoteWriteHistograms {#prometheusremotewritehistograms}
+
+عدد عينات المدرجات التكرارية الأصلية المستلمة عبر بروتوكول Prometheus remote-write، بما فيها العينات المحذوفة
 
 ### QueriesWithSubqueries {#querieswithsubqueries}
 
@@ -5254,6 +5646,22 @@ Distributed Cache client event. إجمالي عدد حزم SlowDown الوارد
 
 عدد مرات فشل عملية القراءة (`read`/`pread`) من واصف ملف.
 
+### ReadBufferFromGCSBytes {#readbufferfromgcsbytes}
+
+عدد البايتات المقروءة من GCS.
+
+### ReadBufferFromGCSInitMicroseconds {#readbufferfromgcsinitmicroseconds}
+
+الوقت المستغرق في فتح دفق قراءة لكائن GCS، بما في ذلك وقت الاتصال.
+
+### ReadBufferFromGCSMicroseconds {#readbufferfromgcsmicroseconds}
+
+الوقت المستغرق في القراءة من GCS.
+
+### ReadBufferFromGCSRequestsErrors {#readbufferfromgcsrequestserrors}
+
+عدد الاستثناءات التي حدثت أثناء القراءة من GCS.
+
 ### ReadBufferFromS3Bytes {#readbufferfroms3bytes}
 
 عدد البايتات المقروءة من S3.
@@ -5410,6 +5818,10 @@ Distributed Cache client event. إجمالي عدد حزم SlowDown الوارد
 
 عدد مرات إعادة تحديث العروض المادية القابلة للتحديث
 
+### RefreshableViewStatePersistFailed {#refreshableviewstatepersistfailed}
+
+عدد المرات التي فشل فيها عرض مُجسَّد قابل للتحديث في حفظ حالة الجدول الزمني للتحديث بشكل دائم، فلم يُطبَّق انتقال حالة الجدول الزمني، وستُعاد محاولة تطبيقه
+
 ### RefreshableViewSyncReplicaRetry {#refreshableviewsyncreplicaretry}
 
 عدد المرات التي فشلت فيها عملية `SELECT` من العرض المادي القابل للتحديث، ثم أُعيدت محاولة `SYNC REPLICA` الضمنية
@@ -5417,6 +5829,10 @@ Distributed Cache client event. إجمالي عدد حزم SlowDown الوارد
 ### RefreshableViewSyncReplicaSuccess {#refreshableviewsyncreplicasuccess}
 
 عدد المرات التي نفّذت فيها عملية SELECT من العرض المادي القابل للتحديث عملية SYNC REPLICA بشكل ضمني
+
+### RegexpBitstreamRows {#regexpbitstreamrows}
+
+عدد الصفوف التي بحثت فيها الدالة `match` باستخدام تعبير نمطي مُصرَّف إلى تدفقات بتات (الإعداد `compile_regular_expressions_to_bitstreams`).
 
 ### RegexpLocalCacheHit {#regexplocalcachehit}
 
@@ -5542,6 +5958,10 @@ Distributed Cache client event. إجمالي عدد حزم SlowDown الوارد
 
 عدد المرات التي جرى فيها تنزيل جزء بيانات من إحدى النسخ المتماثلة لجدول ReplicatedMergeTree.
 
+### ReplicatedPartFetchesNoSourceReplica {#replicatedpartfetchesnosourcereplica}
+
+عدد المرات التي تعذّر فيها بدء جلب جزء بيانات لعدم وجود أي نسخة متماثلة نشطة لجدول ReplicatedMergeTree تحتوي (حتى الآن) على هذا الجزء أو على جزء يغطيه. وعادةً ما تكون هذه الحالة مؤقتة: فإمّا أن الجزء لم يُنشر بعد، وإمّا أنه دُمج في جزء أكبر يُجلب بدلًا منه.
+
 ### ReplicatedPartFetchesOfMerged {#replicatedpartfetchesofmerged}
 
 عدد المرات التي نفضّل فيها تنزيل جزء بيانات مدمج مسبقًا من replica لجدول ReplicatedMergeTree بدلًا من إجراء الدمج بأنفسنا (عادةً نفضّل إجراء الدمج بأنفسنا لتقليل حركة مرور الشبكة). يحدث ذلك عندما لا تتوفر لدينا كل الأجزاء المصدر اللازمة لإجراء الدمج، أو عندما يكون جزء البيانات قديمًا بما يكفي.
@@ -5590,6 +6010,14 @@ Distributed Cache client event. إجمالي عدد حزم SlowDown الوارد
 
 عدد الصفوف التي رفضها PREWHERE، أي الصفوف التي كانت نتيجة تقييم شرط PREWHERE الخاص بها false. يمثّل هذا العدد حصيلة عامل تصفية منطقي، ولا يعني أن القارئ الأساسي تجنّب قراءة هذه الصفوف.
 
+### RuntimeDataflowStatisticsCountedRanges {#runtimedataflowstatisticscountedranges}
+
+عدد خانات التنفيذ التي خصصتها النسخ المتماثلة المتوازية التلقائية لنطاقات الكتل المضغوطة بهدف قياس البايتات التي قرأها الاستعلام. تتراكم هذه القيمة على مدار تنفيذ الاستعلام، في حين لا يقيّد `automatic_parallel_replicas_max_counted_ranges` إلا عدد خانات التنفيذ المحتفظ بها في آنٍ واحد
+
+### RuntimeDataflowStatisticsCountedRangesLimitReached {#runtimedataflowstatisticscountedrangeslimitreached}
+
+عدد المرات التي بلغ فيها عددُ النطاقات التي تحتفظ بها النسخ المتماثلة المتوازية التلقائية لقياس حجم البايتات المقروءة بواسطة الاستعلام الحدَّ المحدد في `automatic_parallel_replicas_max_counted_ranges`
+
 ### RuntimeDataflowStatisticsInputBytes {#runtimedataflowstatisticsinputbytes}
 
 إحصاءات مُجمَّعة عن عدد البايتات التي ستقرؤها النسخ المتماثلة إذا نُفِّذ الاستعلام باستخدام النسخ المتماثلة المتوازية
@@ -5621,6 +6049,10 @@ Distributed Cache client event. إجمالي عدد حزم SlowDown الوارد
 ### RuntimeFilterDeliveriesAbandoned {#runtimefilterdeliveriesabandoned}
 
 عدد عمليات تسليم مرشح JOIN وقت التنفيذ التي أُلغيت بسبب انقطاع اتصال المستقبِل أو توقفه عن القراءة؛ وفي هذه الحالة لا تتلقى الوجهة المتأثرة أي عامل تصفية، فتمر صفوفها دون تصفية
+
+### RuntimeFilterDenseBitsetsBuilt {#runtimefilterdensebitsetsbuilt}
+
+عدد مرشحات JOIN وقت التشغيل المبنية على مفاتيح من النوع (U)Int8 أو (U)Int16، والتي تحوّلت من المجموعة الدقيقة للمفاتيح إلى مصفوفة بتات كثيفة بدلاً من مرشّح بلوم
 
 ### RuntimeFilterGranulesConsidered {#runtimefiltergranulesconsidered}
 
@@ -6150,6 +6582,10 @@ Distributed Cache client event. إجمالي عدد حزم SlowDown الوارد
 
 عدد مرات تشغيل مكوّن parts killer
 
+### SharedMergeTreePartsUpdateLeaderElectionsSkippedByBudget {#sharedmergetreepartsupdateleaderelectionsskippedbybudget}
+
+عمليات انتخاب القائد لتحديث أجزاء البيانات التي لم تُجرِ محاولة للحصول على قفل، لأن هذه النسخة المتماثلة قد استنفدت بالفعل الحد المخصص لها من أقفال القائد
+
 ### SharedMergeTreeReplicaSetUpdatesFromZooKeeper {#sharedmergetreereplicasetupdatesfromzookeeper}
 
 عدد مرات تحديث مجموعة النسخ المتماثلة من ZooKeeper
@@ -6338,6 +6774,10 @@ Distributed Cache client event. إجمالي عدد حزم SlowDown الوارد
 
 عدد طلبات `create_lease` المُرسلة إلى خدمة اكتشاف العاملين عديمي الحالة (stateless worker discovery) لتخصيص العاملين.
 
+### StatelessWorkerDiscoveryCallDeadlineExceeded {#statelessworkerdiscoverycalldeadlineexceeded}
+
+عدد الطلبات المرسلة إلى خدمة اكتشاف عامل عديم الحالة التي لم تكتمل قبل انقضاء موعدها النهائي.
+
 ### StatelessWorkerDiscoveryCreateLeaseErrors {#statelessworkerdiscoverycreateleaseerrors}
 
 عدد طلبات `create_lease` التي ردّت عليها خدمة اكتشاف العاملين عديمي الحالة (stateless worker discovery) بخطأ.
@@ -6498,6 +6938,10 @@ Distributed Cache client event. إجمالي عدد حزم SlowDown الوارد
 
 إجمالي الوقت الذي قضته الاستعلامات في انتظار تجهيز العمال عديمي الحالة (stateless workers).
 
+### StatelessWorkerProvisioningTimeouts {#statelessworkerprovisioningtimeouts}
+
+عدد المرات التي بلغ فيها استعلامٌ المهلة `distributed_plan_workers_provisioning_timeout_ms` قبل أن يحصل على جميع عمليات stateless worker التي طلبها.
+
 ### StatelessWorkerProvisioningWaits {#statelessworkerprovisioningwaits}
 
 عدد المرات التي اضطر فيها استعلام إلى الانتظار ريثما توفّر خدمة اكتشاف العمّال عديمي الحالة (stateless worker discovery) العمّال المطلوبين.
@@ -6652,7 +7096,7 @@ Distributed Cache client event. إجمالي عدد حزم SlowDown الوارد
 
 ### StreamingExchangePacketsSent {#streamingexchangepacketssent}
 
-حزم البيانات (Data packets) التي تُكتب بالكامل إلى مقابس (sockets) عمليات التبادل التدفقية، حزمة لكل مقطع (مقطع) إضافة إلى حزمة نهاية دفق واحدة لكل دفق. تُحتسب الحزمة عند كتابتها كاملة؛ أما الحزمة التي تُقطع لأن المستقبِل (receiver) لم يعد بحاجة إلى مزيد من البيانات فلا تُحتسب.
+حزم البيانات (Data packets) التي تُكتب بالكامل إلى مقابس (sockets) عمليات التبادل التدفقية، حزمة لكل مقطع (مقطع) إضافة إلى حزمة نهاية دفق واحدة لكل دفق. تُحتسب الحزم التي تُرسل ضمن ذاكرة مؤقتة واحدة عند اكتمال كتابة آخرها؛ أما حزم الذاكرة المؤقتة التي لا تُكتب كاملة لأن المستقبِل (receiver) لم يعد بحاجة إلى مزيد من البيانات، فلا تُحتسب.
 
 ### StreamingExchangeReceiveBytes {#streamingexchangereceivebytes}
 
@@ -6665,6 +7109,10 @@ Distributed Cache client event. إجمالي عدد حزم SlowDown الوارد
 ### StreamingExchangeSendBytes {#streamingexchangesendbytes}
 
 عدد البايتات المكتوبة إلى الـ sockets الخاصة بعمليات التبادل التدفقية في distributed query plan. ولا يحتسبها `NetworkSendBytes`.
+
+### StreamingExchangeSendCalls {#streamingexchangesendcalls}
+
+الاستدعاءات التي كتبت بايتات إلى مقابس (sockets) عمليات التبادل التدفقية. وقد يكتب الاستدعاء الواحد العديد من الحزم الصغيرة.
 
 ### StreamingExchangeSendQueueFullMicroseconds {#streamingexchangesendqueuefullmicroseconds}
 
@@ -6721,6 +7169,18 @@ Distributed Cache client event. إجمالي عدد حزم SlowDown الوارد
 ### TableFunctionExecute {#tablefunctionexecute}
 
 عدد مرات استدعاء table function.
+
+### TextIndexDecodedArrayContainers {#textindexdecodedarraycontainers}
+
+عدد حاويات المصفوفات المُنشأة في خرائط البتات الخاصة بقوائم مواضع الظهور في الفهرس النصي من نوع `bitpacking` أو `pfor`، التي جرى فك ترميزها من القرص.
+
+### TextIndexDecodedBitsetContainers {#textindexdecodedbitsetcontainers}
+
+عدد حاويات مجموعات البتات (bitset) المُنشأة في خرائط البتات لقوائم مواضع الظهور في الفهرس النصي من نوع `bitpacking` أو `pfor`، التي جرى فك ترميزها من القرص.
+
+### TextIndexDecodedRunContainers {#textindexdecodedruncontainers}
+
+عدد حاويات التتابع (run containers) المُنشأة في خرائط البتات الخاصة بقوائم مواضع الظهور في الفهرس النصي من النوع `bitpacking` أو `pfor` بعد فك ترميزها من القرص. تخزّن حاوية التتابع ما يصل إلى 65536 معرّف صف متتالٍ في صورة نطاق واحد.
 
 ### TextIndexDictionaryDFABuilds {#textindexdictionarydfabuilds}
 
@@ -6801,6 +7261,10 @@ Distributed Cache client event. إجمالي عدد حزم SlowDown الوارد
 ### TextIndexPatternBypassCacheHits {#textindexpatternbypasscachehits}
 
 عدد المرات التي تم فيها تخطي فحص القاموس لنمط الفهرس النصي، نظرًا لأن فحصًا سابقًا لجزء البيانات نفسه تجاوز الحد الأقصى لقائمة الترحيلات (posting list).
+
+### TextIndexPatternScanSkippedByCost {#textindexpatternscanskippedbycost}
+
+عدد المرات التي جرى فيها تخطي مسح القاموس الخاص بنمط الفهرس النصي لجزء ما، لأن كتل القاموس المطلوب مسحها تشغل عددًا من البايتات أكبر مما تشغله الصفوف التي لا تزال قابلة للقراءة في الـ column المفهرسة بعد تطبيق المفتاح الأساسي وفهارس تخطي البيانات السابقة.
 
 ### TextIndexPhraseCandidates {#textindexphrasecandidates}
 
@@ -6957,6 +7421,14 @@ Distributed Cache client event. إجمالي عدد حزم SlowDown الوارد
 ### ThrottlerSleepMicroseconds {#throttlersleepmicroseconds}
 
 إجمالي الوقت الذي قضاه الاستعلام في وضع السكون امتثالًا لجميع إعدادات تقييد المعدل.
+
+### TimeSeriesGroupArrayHistogramsAppendOnlyMerges {#timeseriesgrouparrayhistogramsappendonlymerges}
+
+عدد نتائج الدالة التجميعية timeSeriesGroupArray على عينات المُدرَّج التكراري، والتي تُبنى بإلحاق مصفوفات الإدخال غير المتداخلة زمنيًا وفق ترتيب طوابعها الزمنية، دون فرز عيناتها.
+
+### TimeSeriesGroupArrayHistogramsSortedMerges {#timeseriesgrouparrayhistogramssortedmerges}
+
+عدد نتائج الدالة التجميعية timeSeriesGroupArray على عينات المُدرَّج التكراري المبنية بفرز عينات مصفوفات الإدخال المتداخلة زمنيًا وإزالة التكرارات منها.
 
 ### TimeSeriesMetricFamiliesDeduplicationCacheHits {#timeseriesmetricfamiliesdeduplicationcachehits}
 
@@ -7130,6 +7602,10 @@ Distributed Cache client event. إجمالي عدد حزم SlowDown الوارد
 
 عدد مفاتيح الصفوف الجديدة التي يجري فحصها مقابل أجزاء البيانات الموجودة ضمن مسار الكتابة لعمليات UNIQUE KEY INSERT.
 
+### UniqueKeyDeleteRows {#uniquekeydeleterows}
+
+عدد الصفوف التي وُسِمت بأنها ميتة بواسطة عملية DELETE المتزامنة على جداول UNIQUE KEY.
+
 ### مرات العثور في ذاكرة التخزين المؤقتة لفهرس UniqueKeyIndex {#uniquekeyindexcachehits}
 
 عدد المرات التي عُثر فيها على إدخال في ذاكرة التخزين المؤقتة لفهرس UNIQUE KEY، لذلك لم تكن هناك حاجة إلى تحميل كتلة SST.
@@ -7153,6 +7629,18 @@ Distributed Cache client event. إجمالي عدد حزم SlowDown الوارد
 ### UniqueKeyMutexHoldMicroseconds {#uniquekeymutexholdmicroseconds}
 
 إجمالي زمن الساعة الفعلي الذي ظلّ فيه mutex الخاص بـ UNIQUE KEY لكل تقسيم محجوزًا، عبر جميع مرات الحصول عليه على هذا الخادم (مجموع مدد الاحتجاز بالميكروثانية).
+
+### UniqueKeyProbeKeysOutOfRange {#uniquekeyprobekeysoutofrange}
+
+عدد المفاتيح التي تخطّاها فحص UNIQUE KEY في جزء بيانات ما لوقوعها خارج نطاق مفاتيح ملف SST الخاص به.
+
+### UniqueKeySSTReaderCacheHits {#uniquekeysstreadercachehits}
+
+عدد المرات التي عُثر فيها على قارئ SST مفتوح خاص بـ UNIQUE KEY في ذاكرة التخزين المؤقت للقارئ، مما أغنى عن إعادة فتح ملف SST.
+
+### UniqueKeySSTReaderCacheMisses {#uniquekeysstreadercachemisses}
+
+عدد المرات التي لم يُعثر فيها على قارئ SST مفتوح خاص بـ UNIQUE KEY في ذاكرة التخزين المؤقت للقارئ، مما استلزم إعادة فتح ملف SST (مع تحميل كتل التذييل + الفهرس + عامل التصفية).
 
 ### UniqueKeySSTWriteMicroseconds {#uniquekeysstwritemicroseconds}
 
@@ -7212,7 +7700,7 @@ Distributed Cache client event. إجمالي عدد حزم SlowDown الوارد
 
 ### VortexConvertMicroseconds {#vortexconvertmicroseconds}
 
-الوقت المستغرق في تحويل مصفوفات Arrow الناتجة عن فحص Vortex إلى أعمدة ClickHouse
+الوقت المستغرق في تصدير تقسيمات Vortex التي فُكّ ترميزها إلى مقاطع ClickHouse
 
 ### VortexFilterPushdownConjunctsDropped {#vortexfilterpushdownconjunctsdropped}
 
@@ -7225,6 +7713,10 @@ Distributed Cache client event. إجمالي عدد حزم SlowDown الوارد
 ### VortexReadBytes {#vortexreadbytes}
 
 عدد البايتات التي قرأتها عملية فحص Vortex عبر مخزن القراءة المؤقت في ClickHouse
+
+### VortexReadMinMaxFromStatistics {#vortexreadminmaxfromstatistics}
+
+عدد ملفات Vortex التي حُسبت قيم `min` / `max` الخاصة بها من إحصاءات الملف بدلاً من قراءة البيانات (راجع `optimize_min_max_from_files`).
 
 ### VortexReadRequests {#vortexreadrequests}
 
@@ -7241,6 +7733,10 @@ Distributed Cache client event. إجمالي عدد حزم SlowDown الوارد
 ### VortexScanSplits {#vortexscansplits}
 
 عدد التقسيمات التي توفّرها عمليات الفحص في Vortex
+
+### VortexTopKFilterPushdown {#vortextopkfilterpushdown}
+
+عدد عمليات الفحص في Vortex التي تُجري مقارنة مع العتبة المتغيرة لـ `ORDER BY ... LIMIT`، مع تخطي مناطق التوافر والصفوف التي تتجاوزها
 
 ### WaitMarksLoadMicroseconds {#waitmarksloadmicroseconds}
 
@@ -7270,6 +7766,10 @@ Distributed Cache client event. إجمالي عدد حزم SlowDown الوارد
 
 الوقت المستغرق في تنفيذ شيفرة WebAssembly
 
+### WriteBufferFromAzureBytes {#writebufferfromazurebytes}
+
+عدد البايتات المكتوبة إلى Azure.
+
 ### WriteBufferFromFileDescriptorWrite {#writebufferfromfiledescriptorwrite}
 
 عدد عمليات الكتابة (write/pwrite) إلى واصف ملف. لا يشمل مقابس الشبكة.
@@ -7281,6 +7781,18 @@ Distributed Cache client event. إجمالي عدد حزم SlowDown الوارد
 ### WriteBufferFromFileDescriptorWriteFailed {#writebufferfromfiledescriptorwritefailed}
 
 عدد مرات فشل عملية الكتابة (write/pwrite) إلى واصف ملف.
+
+### WriteBufferFromGCSBytes {#writebufferfromgcsbytes}
+
+عدد البايتات المكتوبة إلى GCS.
+
+### WriteBufferFromGCSMicroseconds {#writebufferfromgcsmicroseconds}
+
+الوقت المستغرق في الكتابة إلى GCS.
+
+### WriteBufferFromGCSRequestsErrors {#writebufferfromgcsrequestserrors}
+
+عدد الاستثناءات التي حدثت أثناء الكتابة إلى GCS.
 
 ### WriteBufferFromHTTPBytes {#writebufferfromhttpbytes}
 
