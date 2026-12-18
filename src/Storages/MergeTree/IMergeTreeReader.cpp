@@ -525,6 +525,36 @@ ColumnsDescription IMergeTreeReader::buildCombinedColumnsForDefaultExpressions()
     return combined_columns;
 }
 
+namespace
+{
+
+ColumnPtr removeReplicatedRecursively(const ColumnPtr & column)
+{
+    ColumnPtr converted = column->convertToFullColumnIfReplicated();
+
+    Columns new_subcolumns;
+    bool any_changed = false;
+    converted->forEachSubcolumn([&](const IColumn::WrappedPtr & subcolumn)
+    {
+        auto new_subcolumn = removeReplicatedRecursively(subcolumn);
+        any_changed |= (new_subcolumn.get() != subcolumn.get());
+        new_subcolumns.push_back(std::move(new_subcolumn));
+    });
+
+    if (!any_changed)
+        return converted;
+
+    auto mutable_column = IColumn::mutate(std::move(converted));
+    size_t i = 0;
+    mutable_column->forEachMutableSubcolumn([&](IColumn::WrappedPtr & subcolumn)
+    {
+        subcolumn = std::move(new_subcolumns[i++]);
+    });
+    return mutable_column;
+}
+
+}
+
 void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns & res_columns) const
 {
     try
@@ -593,6 +623,11 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
 
             if (it->isSubcolumn())
             {
+                /// A default expression over a deduplicated `String` column can give a `ColumnReplicated`
+                /// (possibly inside an `Array`, `Tuple` or `Nullable`), from which subcolumns cannot be extracted.
+                if (auto * parent = additional_columns.findByName(name_in_storage))
+                    parent->column = removeReplicatedRecursively(parent->column);
+
                 /// The parent may still be in its pre-`ALTER MODIFY` type here (an earlier on-fly step
                 /// is not converted by performRequiredConversions); tryGetSubcolumnFromBlock casts it
                 /// to the storage type before extracting.
