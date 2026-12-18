@@ -347,8 +347,14 @@ void AddingDefaultsTransform::transform(Chunk & chunk)
         }
 
         if (!evaluate_block.columns())
+        {
+            /// Named outside the columns: a column with this name would be taken as an input of the defaults.
+            String placeholder_name = "_dummy";
+            while (columns.has(placeholder_name) || available_columns.has(placeholder_name) || read_by_defaults.contains(placeholder_name))
+                placeholder_name = "_" + placeholder_name;
             evaluate_block.insert({ColumnConst::create(ColumnUInt8::create(1, static_cast<UInt8>(0)), num_rows),
-                                   make_intrusive<DataTypeUInt8>(), "_dummy"});
+                                   make_intrusive<DataTypeUInt8>(), placeholder_name});
+        }
 
         /// Evaluate defaults for the ready columns
         auto dag = evaluateMissingDefaults(
