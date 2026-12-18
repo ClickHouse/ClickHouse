@@ -307,8 +307,8 @@ public:
 
     virtual void finalize() = 0;
 
-    /// Called by `Changelog::writeAt` under `writer_mutex` before it rewrites or supersedes any existing
-    /// segment, after every scheduled relink was applied by `LogEntryStorage::refreshCache`.
+    /// Called by `Changelog::writeAt` and `Changelog::discardAllEntries` under `writer_mutex` before they rewrite,
+    /// supersede or remove any existing segment, after every scheduled relink was applied by `LogEntryStorage::refreshCache`.
     /// `index` is the first log index that is rewritten.
     virtual void prepareRewrite(uint64_t /* index */) {}
 
@@ -6377,6 +6377,17 @@ void Changelog::discardAllEntries(uint64_t last_log_index)
             "Discarding all logs, the next log index will be {}, our max log id is {}",
             last_log_index + 1,
             max_log_id.load(std::memory_order_relaxed));
+
+        if (keeper_context->isS3ExperimentalChangelog())
+        {
+            /// The discard removes the merged objects and the next segment reuses the keys of their sources (for example
+            /// `changelog_{last_log_index + 1}_{last_log_index + 1}.bin`). A delayed removal of the relinked sources by the
+            /// compaction thread would then delete the replacement object after it is flushed and acknowledged.
+            /// So remove the sources synchronously before anything is discarded, the same as `writeAt` does before a rewrite.
+            /// New relinks are scheduled only under `writer_mutex`, so `refreshCache` applies all of them here.
+            entry_storage.refreshCache();
+            current_writer->prepareRewrite(last_log_index + 1);
+        }
 
         for (auto it = existing_changelogs.rbegin(); it != existing_changelogs.rend(); ++it)
         {
