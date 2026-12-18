@@ -2279,7 +2279,10 @@ std::unique_ptr<Session> TCPHandler::makeSession()
 #if USE_SSL
     /// A session is made after the first packet of the connection is read, so the TLS handshake has been done.
     if (const auto * secure_socket = dynamic_cast<const Poco::Net::SecureStreamSocketImpl *>(socket().impl()))
+    {
         res->setTLSServerNameIndication(secure_socket->getServerNameIndication());
+        res->setTLSConnectionParameters(getTLSConnectionParameters(secure_socket->ssl()));
+    }
 #endif
 
     return res;

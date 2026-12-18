@@ -9,6 +9,7 @@
 #include <Poco/UUID.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Poco/Util/Application.h>
+#include <Common/OpenSSLHelpers.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/CurrentThread.h>
 #include <Common/quoteString.h>
@@ -9828,6 +9829,13 @@ void Context::setHTTPClientInfo(const Poco::Net::HTTPRequest & request)
 void Context::setTLSServerNameIndication(const String & tls_sni)
 {
     client_info.tls_sni = tls_sni;
+}
+
+void Context::setTLSConnectionParameters(const TLSConnectionParameters & tls)
+{
+    client_info.tls_version = tls.version;
+    client_info.tls_cipher = tls.cipher;
+    client_info.tls_group = tls.group;
 }
 
 void Context::setForwardedFor(const String & forwarded_for)
