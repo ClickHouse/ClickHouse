@@ -54,6 +54,8 @@ public:
         std::unique_ptr<MergeTreeSettings> settings_,
         bool defer_data_load = false);
 
+    bool hasDeferredData() const { return deferred_date_column.has_value(); }
+
     /// Open a validated full-definition `ATTACH` before exposing this storage to queries.
     void loadDeferredData();
 

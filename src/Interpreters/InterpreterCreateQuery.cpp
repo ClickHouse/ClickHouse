@@ -3787,9 +3787,10 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
     {
         auto prepared_storage = castStorage<StorageMergeTree>(res, DeferredTable::Skip);
         chassert(prepared_storage);
-        res = lazy_database->createLazyTable(
-            getContext(), {create.getDatabase(), create.getTable()}, query_ptr,
-            LoadingStrictnessLevel::FORCE_ATTACH, std::move(prepared_storage));
+        if (prepared_storage->hasDeferredData())
+            res = lazy_database->createLazyTable(
+                getContext(), {create.getDatabase(), create.getTable()}, query_ptr,
+                LoadingStrictnessLevel::FORCE_ATTACH, std::move(prepared_storage));
     }
 
     database->createTable(getContext(), create.getTable(), res, query_ptr);

@@ -703,7 +703,8 @@ StoragePtr DatabaseOrdinary::createLazyTable(
     Strings data_paths;
     if (prepared_storage)
     {
-        columns = prepared_storage->getInMemoryMetadataPtr(local_context, false)->getColumns();
+        const auto table_metadata = prepared_storage->getInMemoryMetadataPtr(local_context, false);
+        columns = table_metadata->getColumns();
         data_paths = prepared_storage->getDataPaths();
     }
     else if (query.columns_list && query.columns_list->columns)
@@ -717,10 +718,10 @@ StoragePtr DatabaseOrdinary::createLazyTable(
                         table_data_path,
                         global_context = local_context->getGlobalContext(),
                         mode,
-                        prepared_storage = std::move(prepared_storage)]() mutable -> StoragePtr
+                        prepared = std::move(prepared_storage)]() mutable -> StoragePtr
     {
         /// Discard a partially opened storage on failure; a retry can use the validated metadata.
-        if (auto storage = std::exchange(prepared_storage, {}))
+        if (auto storage = std::exchange(prepared, {}))
         {
             storage->loadDeferredData();
             return storage;

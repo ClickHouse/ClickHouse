@@ -1,11 +1,9 @@
 0
-READ, WRITE ON S3
-0
 TableProxy	0	0
 0
-MergeTree
-MergeTree
 TableProxy
-0
 42
 1
+MergeTree
+TableProxy
+42
