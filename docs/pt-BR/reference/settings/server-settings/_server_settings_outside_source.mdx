@@ -202,7 +202,7 @@ Configurações de compressão de dados para tabelas do motor [MergeTree](/pt-BR
 
 * `min_part_size` – O tamanho mínimo de uma parte de dados.
 * `min_part_size_ratio` – A proporção entre o tamanho da parte de dados e o tamanho da tabela.
-* `method` – Método de compressão. Valores aceitos: `lz4`, `lz4hc`, `zstd`,`deflate_qpl`.
+* `method` – Método de compressão: o nome de uma família de codecs, por exemplo, `lz4`, `lz4hc`, `zstd` ou `deflate_qpl`.
 * `level` – Nível de compressão. Consulte [Codecs](/pt-BR/reference/statements/create/table/codec#general-purpose-codecs).
 
 <Note>
@@ -213,9 +213,10 @@ Configurações de compressão de dados para tabelas do motor [MergeTree](/pt-BR
 
 * Se uma parte de dados corresponder a um conjunto de condições, o ClickHouse usará o método de compressão especificado.
 * Se uma parte de dados corresponder a vários conjuntos de condições, o ClickHouse usará o último conjunto de condições correspondente (as seções `<case>` são verificadas em ordem, e cada uma que corresponder substitui a escolha anterior).
+* A partir da versão 27.1, um método que se aplica apenas a alguns tipos de dados, como `FPC` ou `T64`, é usado somente nas colunas desses tipos. As demais colunas, as estatísticas e os índices de salto de dados usam o método que seria escolhido sem esse `<case>`.
 
 <Note>
-  Se nenhuma condição for atendida para uma parte de dados, o ClickHouse usará o padrão interno sensível ao tamanho: `LZ4` abaixo de 100 MB e `ZSTD(3)` a partir desse valor. Assim como nas condições de `min_part_size` acima, o tamanho considerado é aquele conhecido no momento em que o codec precisa ser escolhido, antes de os dados serem gravados: o tamanho não comprimido do bloco inserido para uma parte recém-inserida e o tamanho das partes de origem para um merge ou uma mutação. Assim, inserts pequenos são gravados com `LZ4`, e inserts grandes já são gravados com `ZSTD(3)` logo de início. Portanto, uma reescrita que reduz sua entrada, como um `TTL DELETE` ou um merge de collapsing, é classificada pelo tamanho da entrada e pode produzir uma parte abaixo do limite que ainda assim usa `ZSTD(3)`.
+  Se nenhuma condição for atendida para uma parte de dados, o ClickHouse usará o padrão integrado sensível ao tamanho: `LZ4` abaixo de 100 MB e `ZSTD(3)` a partir desse valor. Assim como nas condições de `min_part_size` acima, o tamanho considerado é aquele conhecido no momento em que o codec precisa ser escolhido, antes de os dados serem gravados: o tamanho não comprimido do bloco inserido para uma parte recém-inserida e o tamanho das partes de origem para um merge ou uma mutação. Assim, inserts pequenos são gravados com `LZ4`, e inserts grandes já são gravados com `ZSTD(3)` logo de início. Portanto, uma reescrita que reduz sua entrada, como um `TTL DELETE` ou um merge de collapsing, é classificada pelo tamanho da entrada e pode produzir uma parte abaixo do limite que ainda assim usa `ZSTD(3)`.
 </Note>
 
 **Exemplo**

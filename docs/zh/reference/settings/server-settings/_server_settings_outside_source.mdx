@@ -202,7 +202,7 @@ ClickHouse 每隔 x 秒会重新加载一次内置字典。因此，无需重启
 
 * `min_part_size` – 数据分区片段的最小大小。
 * `min_part_size_ratio` – 数据分区片段大小与表大小的比率。
-* `method` – 压缩方法。可选值：`lz4`, `lz4hc`, `zstd`,`deflate_qpl`。
+* `method` – 压缩方法：编解码器家族的名称，例如 `lz4`、`lz4hc`、`zstd` 或 `deflate_qpl`。
 * `level` – 压缩级别。参见 [编解码器](/zh/reference/statements/create/table/codec#general-purpose-codecs)。
 
 <Note>
@@ -213,6 +213,7 @@ ClickHouse 每隔 x 秒会重新加载一次内置字典。因此，无需重启
 
 * 如果某个数据分区片段匹配某组条件，ClickHouse 会使用指定的压缩方法。
 * 如果某个数据分区片段匹配多组条件，ClickHouse 会使用最后一个匹配的条件组 (`<case>` 段按顺序检查，每个匹配的段都会覆盖之前的选择) 。
+* 自版本 27.1 起，仅适用于部分数据类型的方法 (例如 `FPC` 或 `T64`) 只会用于这些类型的列。其他列、统计信息和跳数索引仍使用不含此 `<case>` 时所选定的方法。
 
 <Note>
   如果某个数据分区片段未满足任何条件，ClickHouse 会使用与大小相关的内置默认值：小于 100 MB 时使用 `LZ4`，达到或超过该值时使用 `ZSTD(3)`。与上述 `min_part_size` 条件一样，这里的大小是在选择编解码器时 (即数据写入之前) 已知的大小：对于刚刚插入的 part 为插入块的未压缩大小，对于 merge 或 mutation 则为源 parts 的大小。因此，小批量插入会使用 `LZ4` 写入，而大批量插入会直接使用 `ZSTD(3)` 写入。会缩减输入数据的 rewrite (例如 `TTL DELETE` 或 collapsing merge) 因此会按输入大小进行归类，可能生成一个虽然低于阈值但仍使用 `ZSTD(3)` 的 part。

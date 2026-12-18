@@ -202,7 +202,7 @@ Configuración de compresión de datos para tablas del motor [MergeTree](/es/ref
 
 * `min_part_size` – El tamaño mínimo de una parte de datos.
 * `min_part_size_ratio` – La proporción entre el tamaño de la parte de datos y el tamaño de la tabla.
-* `method` – Método de compresión. Valores aceptados: `lz4`, `lz4hc`, `zstd`,`deflate_qpl`.
+* `method` – Método de compresión: el nombre de una familia de códecs, p. ej., `lz4`, `lz4hc`, `zstd` o `deflate_qpl`.
 * `level` – Nivel de compresión. Consulte [Códecs](/es/reference/statements/create/table/codec#general-purpose-codecs).
 
 <Note>
@@ -213,6 +213,7 @@ Configuración de compresión de datos para tablas del motor [MergeTree](/es/ref
 
 * Si una parte de datos cumple un conjunto de condiciones, ClickHouse usa el método de compresión especificado.
 * Si una parte de datos cumple varios conjuntos de condiciones, ClickHouse usa el último conjunto de condiciones coincidente (las secciones `<case>` se comprueban en orden y cada coincidencia sobrescribe la elección anterior).
+* A partir de la versión 27.1, un método que solo se aplica a algunos tipos de datos, como `FPC` o `T64`, se usa únicamente para las columnas de esos tipos. El resto de las columnas, las estadísticas y los índices de omisión usan el método que se elegiría sin este `<case>`.
 
 <Note>
   Si no se cumple ninguna condición para una parte de datos, ClickHouse usa el valor predeterminado integrado que tiene en cuenta el tamaño: `LZ4` por debajo de 100 MB y `ZSTD(3)` a partir de ese valor. Al igual que en las condiciones `min_part_size` anteriores, el tamaño es el que se conoce cuando debe elegirse el códec, antes de que se escriban los datos: el tamaño sin comprimir del bloque insertado para una parte recién insertada, y el tamaño de las partes de origen para un merge o una mutación. Así, las inserciones pequeñas se escriben con `LZ4` y las grandes, directamente con `ZSTD(3)`. Por tanto, una reescritura que reduce su entrada, como un `TTL DELETE` o un merge con collapsing, se clasifica según el tamaño de entrada y puede producir una parte por debajo del umbral que aun así sea `ZSTD(3)`.
