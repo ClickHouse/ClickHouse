@@ -108,6 +108,12 @@ MySQLWithFailoverSource::MySQLWithFailoverSource(
 {
 }
 
+MySQLWithFailoverSource::~MySQLWithFailoverSource()
+{
+    /// The entry in `connection` points into `pool`, which is destroyed before the members of `MySQLSource`.
+    connection.reset();
+}
+
 void MySQLWithFailoverSource::onStart()
 {
     size_t count_connect_attempts = 0;
@@ -449,7 +455,8 @@ namespace
             case ValueType::vtDecimal32: [[fallthrough]];
             case ValueType::vtDecimal64: [[fallthrough]];
             case ValueType::vtDecimal128:[[fallthrough]];
-            case ValueType::vtDecimal256:
+            case ValueType::vtDecimal256: [[fallthrough]];
+            case ValueType::vtDecimal512:
             {
                 ReadBuffer buffer(const_cast<char *>(value.data()), value.size(), 0);
                 data_type.getDefaultSerialization()->deserializeWholeText(column, buffer, getDefaultFormatSettings());

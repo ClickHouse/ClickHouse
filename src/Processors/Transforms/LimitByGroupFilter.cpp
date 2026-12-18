@@ -1,6 +1,7 @@
 #include <Processors/Transforms/LimitByGroupFilter.h>
 
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnSparse.h>
 #include <Columns/ColumnsNumber.h>
 #include <Columns/replaceNegativeZeros.h>
@@ -231,26 +232,22 @@ private:
 };
 
 /// A table split into sub-tables, such as `StringHashMap` and `KeysAndPackedStringHashTable`, has no iterator
-/// across them, so its traversal resumes from a `ValuePosition`.
+/// across them, so it is traversed with its cursor.
 template <typename Data>
-requires requires { typename Data::ValuePosition; }
+requires requires { typename Data::ConstValueCursor; }
 class TableTraversal<Data>
 {
 public:
-    explicit TableTraversal(const Data & table_)
-        : table(table_)
-    {
-    }
+    explicit TableTraversal(const Data & table) : cursor(table.valueCursor()) {}
 
     template <typename Func>
     bool visit(Func && func)
     {
-        return table.forEachValueFrom(position, std::forward<Func>(func));
+        return cursor.visit(std::forward<Func>(func));
     }
 
 private:
-    const Data & table;
-    typename Data::ValuePosition position;
+    typename Data::ConstValueCursor cursor;
 };
 
 /// Keeps the hash table alive while its groups are materialized one batch at a time.
@@ -316,7 +313,7 @@ public:
 
         auto add_group = [&](const auto & key, AggregateDataPtr mapped)
         {
-            method.insertKeyIntoColumns(key, raw_columns, sizes, &serialization_settings);
+            method.insertKeyIntoColumns(key, raw_columns, sizes);
             counts.push_back(group_counts[groupIndexFromMapped(mapped)]);
             return has_room();
         };
@@ -365,8 +362,6 @@ private:
     VectorWithMemoryTracking<UInt64> group_counts;
     const DataTypes key_types;
     const Sizes key_sizes;
-    /// `LIMIT BY` serializes keys with default settings, so the extracted keys are deserialized the same way.
-    const IColumn::SerializationSettings serialization_settings{};
     bool null_key_extracted = false;
     TableTraversal<typename Method::Data> traversal;
 };
@@ -501,8 +496,25 @@ bool LimitByGroupFilter::isExhausted() const
     return data->type == AggregatedDataVariants::Type::without_key && !group_counts.empty() && group_counts[0] >= group_limit_end;
 }
 
+void LimitByGroupFilter::dropRowsPastWindow(Chunk & chunk) const
+{
+    /// A group of this chunk alone cannot have that many rows.
+    const size_t num_rows = chunk.getNumRows();
+    if (group_limit_end >= num_rows)
+        return;
+
+    const auto groups = groupRowsOfReplicatedColumns(chunk.getColumns(), num_rows, grouping_key_positions);
+    if (!groups || groups->num_groups == num_rows)
+        return;
+
+    auto columns = chunk.detachColumns();
+    const size_t rows_left = filterRowsOfGroups(columns, *groups, group_limit_end);
+    chunk.setColumns(std::move(columns), rows_left);
+}
+
 void LimitByGroupFilter::prepareForInsert(Chunk & chunk) const
 {
+    dropRowsPastWindow(chunk);
     materializeChunk(chunk, grouping_key_positions);
 }
 
@@ -712,8 +724,13 @@ Chunk LimitByGroupFilter::filterImpl(Chunk chunk, const InsertionCheck * can_ins
     /// can call again with the next chunk, so always start from an empty buffer.
     output_slices.clear();
 
+    /// The number of processed rows is about the chunk of the caller, and the chunk of a checked insertion
+    /// is prepared: `prepareForInsert` has dropped the rows past the windows already.
+    processed_rows = chunk.getNumRows();
+    if (!can_insert)
+        dropRowsPastWindow(chunk);
+
     const UInt64 row_count = chunk.getNumRows();
-    processed_rows = row_count;
     if (row_count == 0)
         return chunk;
 
@@ -741,21 +758,22 @@ Chunk LimitByGroupFilter::filterImpl(Chunk chunk, const InsertionCheck * can_ins
         /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
         replaceNegativeZeros(grouping_key_columns, normalized_grouping_key_columns);
 
-        /// `consumeImpl` maps rows to groups and splits the chunk into runs.
+        /// `consumeImpl` maps rows to groups and splits the chunk into runs. The table is of the method that
+        /// `chooseMethod` returned and stays of it: single-level and not of `Aggregator::mergeBlocks`, so the row
+        /// loops are not compiled for the other variants.
         bool completed = true;
         switch (data->type)
         {
-#define M(NAME, IS_TWO_LEVEL) \
+#define M(NAME) \
             case AggregatedDataVariants::Type::NAME: \
                 completed = can_insert \
                     ? consumeImpl<true>(*data->NAME, grouping_key_columns, row_count, can_insert, processed_rows) \
                     : consumeImpl<false>(*data->NAME, grouping_key_columns, row_count, can_insert, processed_rows); \
                 break;
-            APPLY_FOR_AGGREGATED_VARIANTS(M)
+            APPLY_FOR_VARIANTS_SINGLE_LEVEL_AGGREGATING_ROWS(M)
 #undef M
 
-            case AggregatedDataVariants::Type::EMPTY:
-            case AggregatedDataVariants::Type::without_key:
+            default:
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected AggregatedDataVariants type in LimitByGroupFilter");
         }
 
@@ -788,8 +806,10 @@ LimitByGroupFilter::FilterResult LimitByGroupFilter::filterWithInsertionCheck(Ch
 template <bool is_two_level, typename Method>
 std::unique_ptr<SeenGroupExtractor> LimitByGroupFilter::createGroupExtractor(Method & method)
 {
-    if constexpr (is_two_level || SetAggregationMethod<Method>)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "LIMIT BY uses only single-level hash methods that map keys to groups");
+    /// `chooseMethod` returns neither a two-level method, nor a key-only one, nor one of `Aggregator::mergeBlocks`.
+    if constexpr (is_two_level || SetAggregationMethod<Method> || MergeBlocksOnlyAggregationMethod<Method>)
+        throw Exception(
+            ErrorCodes::LOGICAL_ERROR, "LIMIT BY uses only the single-level hash methods of `chooseMethod`, which map keys to groups");
     else
     {
         auto key_sizes = data->key_sizes;

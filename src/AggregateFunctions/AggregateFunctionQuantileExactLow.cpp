@@ -44,6 +44,7 @@ AggregateFunctionPtr createAggregateFunctionQuantile(
     if (which.idx == TypeIndex::Decimal64) return Function<Decimal64, false>::create(argument_types, params);
     if (which.idx == TypeIndex::Decimal128) return Function<Decimal128, false>::create(argument_types, params);
     if (which.idx == TypeIndex::Decimal256) return Function<Decimal256, false>::create(argument_types, params);
+    if (which.idx == TypeIndex::Decimal512) return Function<Decimal512, false>::create(argument_types, params);
     if (which.idx == TypeIndex::DateTime64) return Function<DateTime64, false>::create(argument_types, params);
 
     throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal type {} of argument for aggregate function {}",

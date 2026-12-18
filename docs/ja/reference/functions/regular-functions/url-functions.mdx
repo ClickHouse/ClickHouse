@@ -1454,6 +1454,84 @@ SELECT queryStringAndFragment('https://clickhouse.com/docs?query=value&param=123
 └─────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
+## removeGarbageParametersFromURL {#removeGarbageParametersFromURL}
+
+導入バージョン: v26.12.0
+
+値がランダムなトークン(セッション ID、シグネチャ、ハッシュ値、JWT など)のように見える URL パラメータ、または値がアクセスキーや既知のフォーマットのトークンで始まる URL パラメータを削除します。
+
+次の両方の条件を満たす場合、値はランダムなトークンのように見えると判定されます。
+
+* 16 桁以上の 16進数であるか、パディングを除いて 11 文字以上の base64 であること。16進数の桁のみで構成される値は 16進数としてチェックされます。base64 では標準の文字集合と URLセーフな文字集合のどちらも使用でき、最大 2 つの `=` によるパディングを付けられます。また、JWT のように `.` で区切られ、各パーツが 11 文字以上であってもかまいません。最後のパーツは空でもかまいません。
+* 文字のヒストグラムが一様に近いこと。つまり、英字、数字、その他の文字がランダムな文字列と同程度の割合で出現し、特定の文字がランダムな文字列よりも著しく頻繁に繰り返されないこと。
+
+また、ヒストグラムにかかわらず、値がアクセスキーまたは以下のいずれかのフォーマットのトークンで始まる場合も削除されます。ここでいうトークンとは、プレフィックスの後にそのトークンの文字集合に属する文字が十分な数だけ続くものです。トークンの後に何が続くかは問いません。
+
+| ベンダー            | プレフィックス                                               |
+| --------------- | ----------------------------------------------------- |
+| AWS (アクセスキー ID) | `AKIA`, `ASIA`                                        |
+| OpenAI          | `sk-`, `sk-proj-`, `sk-svcacct-`, `sk-admin-`         |
+| Anthropic       | `sk-ant-`                                             |
+| GitHub          | `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_` |
+| Cloudflare      | `cfk_`, `cfut_`, `cfat_`, `cfoat_`, `cfast_`          |
+| Google          | `AIza`                                                |
+| GitLab          | `glpat-`                                              |
+| Slack           | `xoxb-`, `xoxp-`                                      |
+| Stripe          | `sk_live_`, `sk_test_`, `rk_live_`, `rk_test_`        |
+| Hugging Face    | `hf_`                                                 |
+| npm             | `npm_`                                                |
+| PyPI            | `pypi-AgEIcHlwaS5vcmc`                                |
+
+署名付きリクエストの認証情報も削除されます。具体的には、事前署名付き URL の `X-Amz-Credential` や `X-Goog-Credential` のように、`/aws4_request` または `/goog4_request` で終わる値です。この値は、アクセスキー ID または service account の後にシグネチャのスコープが続く形式になっています。
+
+チェックの際、値はパーセントデコードされるため、`%2B`、`%2F`、`%3D` は base64 の文字として扱われます。なお、`+` はスペースとして解釈されません。
+
+パラメータを削除する際は、隣接する `&` も 1 つ併せて削除されます。`cutURLParameter` と同様に、区切り文字 `?` と `#` は残ります。
+
+`=` を含まないパラメータは削除されません。
+
+`BlackFriday2024` や `Mozilla%2F537` のように英字と数字が混在する短い値は、ランダムと判定されて削除される場合があります。
+
+**構文**
+
+```sql
+removeGarbageParametersFromURL(url)
+```
+
+**引数**
+
+* `url` — URL。[`String`](/ja/reference/data-types/string)
+
+**戻り値**
+
+値がランダムに見えるパラメータを除去した URL を返します。[`String`](/ja/reference/data-types/string)
+
+**例**
+
+**使用例**
+
+```sql title=Query
+SELECT removeGarbageParametersFromURL('https://example.com/?sid=d41d8cd98f00b204e9800998ecf8427e&lang=en&ts=1458904227333') AS url;
+```
+
+```response title=Response
+┌─url───────────────────────────────────────────┐
+│ https://example.com/?lang=en&ts=1458904227333 │
+└───────────────────────────────────────────────┘
+```
+
+**事前署名付き URL**
+
+```sql title=Query
+SELECT removeGarbageParametersFromURL('https://bucket.s3.example.com/test.txt?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20130524%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20130524T000000Z&X-Amz-Expires=86400&X-Amz-SignedHeaders=host&X-Amz-Signature=aeeed9bbccd4d02ee5c0109b86d86835f995330da4c265957d157751f604d404') AS url;
+```
+
+```response title=Response
+┌─url──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ https://bucket.s3.example.com/test.txt?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Date=20130524T000000Z&X-Amz-Expires=86400&X-Amz-SignedHeaders=host │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
 ## topLevelDomain {#topLevelDomain}
 
 導入バージョン: v1.1.0
