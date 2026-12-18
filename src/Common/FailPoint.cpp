@@ -370,6 +370,7 @@ namespace DB
     ONCE(backup_from_snapshot_fail_before_batch_checkpoint) \
     ONCE(backup_from_snapshot_fail_before_manifest_init) \
     ONCE(backup_from_snapshot_fail_before_progress_cleanup) \
+    ONCE(backup_fail_writing_file) \
     ONCE(backup_fail_before_writing_metadata) \
     ONCE(backup_fail_after_writing_encryption_config) \
     ONCE(backup_fail_lock_file_check_after_creation) \
@@ -386,6 +387,7 @@ namespace DB
     PAUSEABLE(backup_from_snapshot_pause_before_holder_multi) \
     PAUSEABLE(backup_from_snapshot_pause_before_mount_parent_removal) \
     PAUSEABLE(backup_from_snapshot_pause_before_collecting_snapshot_file) \
+    PAUSEABLE_ONCE(backup_pause_before_writing_file) \
     PAUSEABLE_ONCE(backup_pause_on_start) \
     PAUSEABLE_ONCE(restore_pause_on_start) \
     PAUSEABLE_ONCE(restore_pause_before_data_restore_tasks) \
@@ -555,6 +557,10 @@ namespace DB
     REGULAR(keeper_changelog_readahead_fill_exception) \
     ONCE(keeper_changelog_preallocate_no_space) \
     PAUSEABLE(keeper_changelog_write_thread_before_append) \
+    REGULAR(keeper_changelog_zero_tail_truncate_error) \
+    REGULAR(keeper_changelog_finalize_truncate_error) \
+    REGULAR(keeper_changelog_prefill_write_error) \
+    PAUSEABLE(keeper_changelog_prefill_before_write) \
     ONCE(distributed_plan_record_failure_while_starting_tasks) \
     ONCE(distributed_plan_local_start_stage_fails_after_first_task) \
     ONCE(distributed_plan_delay_root_cause_report) \
