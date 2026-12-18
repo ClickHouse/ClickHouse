@@ -166,6 +166,22 @@ void addColumnNames(const SortDescription & description, NameSet & names)
         names.insert(column.column_name);
 }
 
+/// Whether one of the `Expression` steps that start at `node` computes an `arrayJoin`. The adjacent `Expression` steps
+/// are merged at the end of the optimization, and in one step the actions that do not depend on an `arrayJoin` are
+/// executed before it, also for the rows it removes: `toUInt64(s)` for the rows with an empty array.
+bool hasArrayJoinInExpressionsBelow(const QueryPlan::Node * node)
+{
+    for (; node; node = node->children.size() == 1 ? node->children.front() : nullptr)
+    {
+        const auto * expression = typeid_cast<const ExpressionStep *>(node->step.get());
+        if (!expression)
+            return false;
+        if (expression->getExpression().hasArrayJoin())
+            return true;
+    }
+    return false;
+}
+
 }
 
 void tryPushDownExpressionsBelowWindow(const Stack & stack, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings & settings)
@@ -240,6 +256,9 @@ void tryPushDownExpressionsBelowWindow(const Stack & stack, QueryPlan::Nodes & n
         chain.pop_back();
 
     QueryPlan::Node * bottom_node = chain.back()->children.front();
+    if (hasArrayJoinInExpressionsBelow(bottom_node))
+        return;
+
     const Block & bottom_header = *bottom_node->step->getOutputHeader();
     const Block & window_header = *window_node->step->getOutputHeader();
 
@@ -390,11 +409,7 @@ void tryPushDownExpressionsBelowWindow(const Stack & stack, QueryPlan::Nodes & n
         (*it)->step->updateInputHeader((*it)->children.front()->step->getOutputHeader());
     parent_node->step->updateInputHeader(window_node->step->getOutputHeader());
 
-    /// Merging into a `Filter` or into an `arrayJoin` below would compute the expressions for the rows they remove:
-    /// in one step an `arrayJoin` is executed after the actions that do not depend on it.
-    if (const auto * bottom_expression = typeid_cast<const ExpressionStep *>(bottom_node->step.get());
-        bottom_expression && !bottom_expression->getExpression().hasArrayJoin())
-        tryMergeExpressions(&pushed_node, nodes, settings);
+    tryMergeExpressions(&pushed_node, nodes, settings);
 }
 
 }
