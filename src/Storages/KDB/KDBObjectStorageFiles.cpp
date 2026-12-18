@@ -53,6 +53,9 @@ namespace KDB
 namespace
 {
 
+/// The storages with the interface of S3 are the ones that a segment can be in so far: without them nothing makes these files.
+#if USE_AWS_S3
+
 /// A file of an object storage is read by requests, and a request takes much longer than the bytes that it brings.
 /// So more is asked for than what is read at once, and what is asked for by everything that opens a file is asked once:
 /// - the first bytes of a file are its header and its first rows: they tell what the file is, and they can be all that
@@ -587,6 +590,8 @@ private:
     mutable DequeWithMemoryTracking<String> order_of_shared_files;
     mutable UInt64 bytes_of_shared_pieces = 0;
 };
+
+#endif
 
 String getSchemeOfURL(const String & url)
 {

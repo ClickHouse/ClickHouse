@@ -21,8 +21,6 @@
 #include <limits>
 
 
-namespace fs = std::filesystem;
-
 namespace DB
 {
 
