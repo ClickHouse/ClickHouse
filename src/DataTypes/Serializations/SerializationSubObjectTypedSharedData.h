@@ -13,7 +13,8 @@ namespace ErrorCodes
 
 /// Serialization of the SHARED typed paths under a sub-object prefix, read from the typed shared data. It requests its
 /// paths on the structure state of the column and decodes them in one call straight into its columns; when another
-/// reader of the column decoded the call first, it copies them from the substreams cache.
+/// reader of the column decoded the call first, it copies them from the substreams cache. In a part with the layout
+/// SEPARATE it reads its paths like ordinary typed paths.
 class SerializationSubObjectTypedSharedData final : public SimpleTextSerialization
 {
 public:

@@ -9,8 +9,11 @@
 #if USE_AVRO
 
 #include <cstddef>
+#include <map>
 #include <memory>
 #include <optional>
+#include <tuple>
+#include <utility>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnSet.h>
 #include <Core/UUID.h>
@@ -25,8 +28,8 @@
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/tuple.h>
 #include <Processors/Formats/ISchemaReader.h>
-#include <Processors/Sources/SourceFromSingleChunk.h>
 #include <Processors/Formats/Impl/ParquetV3BlockInputFormat.h>
+#include <Processors/Sources/SourceFromSingleChunk.h>
 #include <Processors/Formats/Impl/Puffin/PuffinCommon.h>
 #include <Processors/Transforms/FilterTransform.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
@@ -1139,6 +1142,10 @@ void IcebergMetadata::checkAlterIsPossible(const AlterCommands & commands)
             "iceberg_data_file_size_lower_threshold_compaction",
             "iceberg_compaction_max_bytes_to_merge",
             "iceberg_compaction_max_rows_to_merge",
+            "iceberg_compaction_max_parsing_threads",
+            "iceberg_compaction_max_download_threads",
+            "iceberg_compaction_parquet_memory_high_watermark",
+            "iceberg_compaction_parquet_row_group_size_bytes",
         });
 
         auto check_setting = [](std::string_view setting_name)
@@ -1231,6 +1238,7 @@ Pipe IcebergMetadata::alterPartition(
             case DatabaseDataLakeCatalogType::ICEBERG_BIGLAKE:
             case DatabaseDataLakeCatalogType::ICEBERG_DELTA_SHARING:
             case DatabaseDataLakeCatalogType::ICEBERG_HORIZON:
+            case DatabaseDataLakeCatalogType::ICEBERG_CLICKHOUSE:
             case DatabaseDataLakeCatalogType::S3_TABLES:
             case DatabaseDataLakeCatalogType::UNITY:
                 break;
@@ -2114,6 +2122,20 @@ IcebergMetadata::estimateRead(
             manifests_to_decode.push_back(manifest_list_entry);
     }
 
+    struct ManifestFilesPrunerCacheEntry
+    {
+        /// This must outlive the pruner, which stores a pointer to it.
+        std::shared_ptr<const DB::KeyDescription> partition_key;
+        std::unique_ptr<ManifestFilesPruner> pruner;
+    };
+
+    /// The inner map is keyed by each data file's `resolved_schema_id`, which can differ from
+    /// `manifest_schema_id`. A merged manifest can contain multiple resolved schema IDs, and
+    /// each `ManifestFilesPruner` is constructed for one resolved schema.
+    using ManifestPrunersByResolvedDataFileSchemaId = std::unordered_map<Int32, ManifestFilesPrunerCacheEntry>;
+
+    std::map<ManifestPrunerCacheKey, ManifestPrunersByResolvedDataFileSchemaId> file_pruners_by_manifest_identity;
+
     /// Read ahead on the IO thread pool as in `totalRows`, parsed in order on this thread.
     const auto query_status = context->getProcessListElement();
     Iceberg::ManifestFilesPrefetcher manifests(object_storage, persistent_components, context, log, std::move(manifests_to_decode));
@@ -2133,29 +2155,40 @@ IcebergMetadata::estimateRead(
         if (!manifest_position_deletes.empty() || !files_handle.getFilesWithoutDeleted(FileContentType::EQUALITY_DELETE).empty())
             estimate.has_delete_files = true;
 
-        /// The pruners refer to the partition key of this manifest, so they live as long as its handle.
-        std::unordered_map<Int32, std::unique_ptr<ManifestFilesPruner>> file_pruners_by_schema_id;
-        for (const auto & data_file : files_handle.getFilesWithoutDeleted(FileContentType::DATA))
+        const auto & manifest_data_files = files_handle.getFilesWithoutDeleted(FileContentType::DATA);
+        auto manifest_pruners_it = file_pruners_by_manifest_identity.end();
+        if (pruning_filter && !manifest_data_files.empty())
+            manifest_pruners_it
+                = file_pruners_by_manifest_identity
+                      .try_emplace(ManifestPrunerCacheKey{
+                          manifest_list_entry.partition_spec_id,
+                          files_handle.getPartitionSpecificationHeader(),
+                          files_handle.getManifestSchemaId(),
+                          files_handle.getSchemaHeader()})
+                      .first;
+        for (const auto & data_file : manifest_data_files)
         {
             if (pruning_filter)
             {
-                /// Keyed by the file's schema: a pruner is bound to one schema, and a merged manifest can hold files of several.
-                auto & pruner = file_pruners_by_schema_id[data_file->resolved_schema_id];
-                if (!pruner)
-                    pruner = std::make_unique<ManifestFilesPruner>(
+                auto & pruner_cache_entry = manifest_pruners_it->second[data_file->resolved_schema_id];
+                if (!pruner_cache_entry.pruner)
+                {
+                    pruner_cache_entry.partition_key = files_handle.getSharedPartitionKeyDescription();
+                    pruner_cache_entry.pruner = std::make_unique<ManifestFilesPruner>(
                         *persistent_components.schema_processor,
                         table_state_snapshot->schema_id,
                         data_file->resolved_schema_id,
                         pruning_filter,
-                        files_handle.getPartitionKeyDescription(),
+                        pruner_cache_entry.partition_key.get(),
                         *data_file->common_partition_specification,
                         data_snapshot->name_mapping.get(),
                         context,
                         /* require_ready_sets */ true);
+                }
 
-                const auto hyperrectangles
-                    = getDataFileHyperrectangles(*data_file, pruner->getMinMaxColumnTypes(), manifest_list_entry.manifest_file_path);
-                if (pruner->canBePruned(data_file, hyperrectangles) != PruningReturnStatus::NOT_PRUNED)
+                const auto hyperrectangles = getDataFileHyperrectangles(
+                    *data_file, pruner_cache_entry.pruner->getMinMaxColumnTypes(), manifest_list_entry.manifest_file_path);
+                if (pruner_cache_entry.pruner->canBePruned(data_file, hyperrectangles) != PruningReturnStatus::NOT_PRUNED)
                 {
                     estimate.pruned_data_files = true;
                     continue;
@@ -2627,6 +2660,9 @@ void IcebergMetadata::addDeleteTransformers(
     LOG_DEBUG(log, "Constructing filter transform for equality delete, there are {} delete files", delete_files.size());
     for (const EqualityDeleteObject & delete_file : delete_files)
     {
+        if (auto query_status = local_context->getProcessListElementSafe())
+            query_status->checkTimeLimit();
+
         auto simple_transform_adder = [&](const SharedHeader & header)
         {
             /// get header of delete file
@@ -2697,6 +2733,9 @@ void IcebergMetadata::addDeleteTransformers(
             /// only get the delete columns and construct a set by 'block_for_set'
             while (true)
             {
+                if (auto query_status = local_context->getProcessListElementSafe())
+                    query_status->checkTimeLimit();
+
                 Chunk delete_chunk = delete_format->read();
                 if (!delete_chunk)
                     break;
