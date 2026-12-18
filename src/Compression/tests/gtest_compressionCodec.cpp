@@ -2430,12 +2430,12 @@ TEST(SZ3Test, DecompressRejectsTamperedInterpolationDimensions)
 }
 
 template <typename T>
-void checkSZ3InterpolationHeaderField(size_t field_offset, T invalid_value, const char * field_name)
+void checkSZ3InterpolationHeaderField(
+    size_t field_offset, T invalid_value, const char * field_name, size_t num_values = 8192, size_t vector_dimension = 32)
 {
     auto codec = makeCodec("SZ3('ALGO_INTERP', 'ABS', 0.001)", make_intrusive<DataTypeFloat64>());
-    codec->setAndCheckVectorDimension(32);
+    codec->setAndCheckVectorDimension(vector_dimension);
 
-    constexpr size_t num_values = 8192;
     std::vector<Float64> values(num_values);
     for (size_t i = 0; i < num_values; ++i)
         values[i] = static_cast<double>(i) * 0.5;
@@ -2489,6 +2489,11 @@ TEST(SZ3Test, DecompressRejectsZeroBlocksize)
 TEST(SZ3Test, DecompressRejectsOddBlocksize)
 {
     checkSZ3InterpolationHeaderField(sz3BlocksizeOffset, 3u, "blocksize");
+}
+
+TEST(SZ3Test, DecompressRejectsHugeEvenBlocksize)
+{
+    checkSZ3InterpolationHeaderField(sz3BlocksizeOffset, 1u << 31, "blocksize", 262144, 131072);
 }
 
 TEST(SZ3Test, DecompressRejectsNegativeInterpId)
