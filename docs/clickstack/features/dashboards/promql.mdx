@@ -73,7 +73,7 @@ When PromQL is enabled, dashboards can also use [PromQL label values](/clickstac
 
 ## Dashboards API {#promql-api}
 
-Create and update PromQL tiles through the external API (`POST` / `PUT` `/api/v2/dashboards`) with a tile config that sets `configType` to `"promql"`, the `sourceId` of a PromQL source, and a list of `expressions`:
+Create and update PromQL tiles through the external API (`POST /api/v2/dashboards` and `PUT /api/v2/dashboards/{id}`) with a tile config that sets `configType` to `"promql"`, the `sourceId` of a PromQL source, and a list of `expressions`:
 
 ```json
 {
