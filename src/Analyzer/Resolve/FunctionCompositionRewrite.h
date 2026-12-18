@@ -10,6 +10,7 @@
 namespace DB
 {
 
+class ASTFunction;
 class FunctionNode;
 class IdentifierNode;
 
@@ -30,6 +31,9 @@ inline constexpr std::string_view function_composition_name = "__compose";
   * written as `__compose(x, y)` is not a composition and resolves to the function of that name.
   */
 bool isFunctionComposition(const IQueryTreeNode & node);
+
+/// The same for an AST node, by the operator syntax that the parser recorded.
+bool isFunctionComposition(const ASTFunction & function);
 
 /** Machinery behind the function composition operator `f | g` and the argument placeholders
   * `_`, `_1`, `_2`, ... Both are pure syntax sugar over lambdas and are resolved entirely at
