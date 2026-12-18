@@ -185,6 +185,11 @@ void ApplyWithSubqueryVisitor::visitSelectQuery(ASTSelectQuery & ast, const Data
         for (auto & child : with->children)
         {
             auto * ast_with_elem = child->as<ASTWithElement>();
+            /// For a table `TTL`, `AddDefaultDatabaseVisitor` tracks the CTE names. A CTE body can
+            /// refer to a scalar alias declared later in `WITH`, so visit it after collecting the aliases.
+            if (data.unexpanded_with && ast_with_elem)
+                continue;
+
             if (ast_with_elem && ast_with_elem->key_columns)
             {
                 /// The recursive members of the body read the working table and the accumulated state.
@@ -209,8 +214,7 @@ void ApplyWithSubqueryVisitor::visitSelectQuery(ASTSelectQuery & ast, const Data
                     /// In the scope of a recursive member the two tables it reads have priority over what the
                     /// member declares itself, so such a declaration is not reachable by its name.
                     if (!isTableOfKeyedRecursiveCTE(keyed_recursive_member_of, ast_with_elem->name))
-                        new_data->subqueries[ast_with_elem->name]
-                            = data.unexpanded_with || ast_with_elem->key_columns ? nullptr : ast_with_elem->subquery;
+                        new_data->subqueries[ast_with_elem->name] = ast_with_elem->key_columns ? nullptr : ast_with_elem->subquery;
                 }
                 else
                 {
@@ -218,6 +222,15 @@ void ApplyWithSubqueryVisitor::visitSelectQuery(ASTSelectQuery & ast, const Data
                     if (new_data->context && !new_data->context->getSettingsRef()[Setting::enable_scopes_for_with_statement])
                         new_data->exported_literals[child_alias] = child;
                 }
+            }
+        }
+
+        if (data.unexpanded_with)
+        {
+            for (auto & child : with->children)
+            {
+                if (child->as<ASTWithElement>())
+                    visit(child, new_data ? *new_data : scope);
             }
         }
     }
@@ -320,7 +333,7 @@ void ApplyWithSubqueryVisitor::visit(ASTFunction & func, const Data & data)
                 auto subquery_it = data.subqueries.find(name);
                 if (subquery_it != data.subqueries.end())
                 {
-                    /// A null body hides the name without expanding the common table expression.
+                    /// A null body is a recursive common table expression with `USING KEY`, which is not expanded.
                     if (!subquery_it->second)
                         return;
                     auto old_alias = func.arguments->children[1]->tryGetAlias();
