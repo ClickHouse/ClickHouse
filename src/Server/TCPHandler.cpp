@@ -2114,10 +2114,12 @@ void TCPHandler::processOrdinaryQuery(QueryState & state)
                 }
 
                 /// Outside of `callback_mutex`: the format sends the bytes itself, under the mutex.
+                /// `null_format` is not checked: it comes from the format of the query, and the format that the client
+                /// resolved replaces it. A `Null` format, chosen either way, writes nothing by itself.
                 if (formatted_result)
                 {
                     formatted_result->onProgress(state.progress_for_formatted_result.fetchAndResetPiecewiseAtomically());
-                    if (!block.empty() && !state.io.null_format && !discard_query_data)
+                    if (!block.empty() && !discard_query_data)
                         formatted_result->write(block);
                 }
             }

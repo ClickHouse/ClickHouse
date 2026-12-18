@@ -395,6 +395,9 @@ def main():
     # The format that the client resolved replaces the one of the query, and the query does not see it.
     query(s, "SELECT empty(getSetting('output_format')) AS e FORMAT CSV",
         settings={"readonly": "1"}, terminal_settings={"output_format": "JSONEachRow"})
+    # It also replaces a `Null` format of the query, which then does not suppress the result.
+    query(s, "SELECT 42 AS x FORMAT Null", terminal_settings={"output_format": "TSV"})
+    query(s, "SELECT 42 AS x SETTINGS output_format = 'Null'", terminal_settings={"output_format": "TSV"})
     s.close()
 
     print("--- the violations of the protocol close the connection")

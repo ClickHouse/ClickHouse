@@ -91,6 +91,14 @@ SELECT empty(getSetting('output_format')) AS e FORMAT CSV
   ResultFormat JSONEachRow (application/x-ndjson; charset=UTF-8)
   data: {"e":1}\n
   EndOfStream
+SELECT 42 AS x FORMAT Null
+  ResultFormat TSV (text/tab-separated-values; charset=UTF-8)
+  data: 42\n
+  EndOfStream
+SELECT 42 AS x SETTINGS output_format = 'Null'
+  ResultFormat TSV (text/tab-separated-values; charset=UTF-8)
+  data: 42\n
+  EndOfStream
 --- the violations of the protocol close the connection
 unknown data encoding
   error 117
