@@ -735,7 +735,7 @@ void MergeTreeData::releaseTableDiskRoots()
     std::erase_if(table_disk_roots, [this](const TableDiskRoot & root) { return root.owner == this; });
 }
 
-void MergeTreeData::initializeDirectoriesAndFormatVersion(const std::string & relative_data_path_, bool attach, const std::string & date_column_name, bool need_create_directories)
+void MergeTreeData::initializeDataPath(const String & relative_data_path_)
 {
     auto settings = getSettings();
     if ((*settings)[MergeTreeSetting::table_disk])
@@ -749,7 +749,10 @@ void MergeTreeData::initializeDirectoriesAndFormatVersion(const std::string & re
         if (relative_data_path.empty())
             throw Exception(ErrorCodes::INCORRECT_FILE_NAME, "MergeTree storages require data path");
     }
+}
 
+void MergeTreeData::initializeDirectoriesAndFormatVersion(bool attach, const String & date_column_name)
+{
     MergeTreeDataFormatVersion min_format_version(0);
     if (date_column_name.empty())
         min_format_version = MERGE_TREE_DATA_MIN_FORMAT_VERSION_WITH_CUSTOM_PARTITIONING;
@@ -762,7 +765,7 @@ void MergeTreeData::initializeDirectoriesAndFormatVersion(const std::string & re
         if (disk->isBroken())
             continue;
 
-        if (need_create_directories && !disk->isReadOnly())
+        if (!disk->isReadOnly())
         {
             disk->createDirectories(relative_data_path);
             disk->createDirectories(pathToGenericString(fs::path(relative_data_path) / DETACHED_DIR_NAME));

@@ -245,7 +245,8 @@ StorageMergeTree::StorageMergeTree(
     ContextMutablePtr context_,
     const String & date_column_name,
     const MergingParams & merging_params_,
-    std::unique_ptr<MergeTreeSettings> storage_settings_)
+    std::unique_ptr<MergeTreeSettings> storage_settings_,
+    bool defer_data_load)
     : MergeTreeData(
           table_id_,
           metadata_,
@@ -265,8 +266,26 @@ StorageMergeTree::StorageMergeTree(
             "UNIQUE KEY is not supported for table {}: a disk of its storage policy does not support transactions",
             getStorageID().getNameForLogs());
 
-    initializeDirectoriesAndFormatVersion(relative_data_path_, expectsExistingState(mode), date_column_name);
+    initializeDataPath(relative_data_path_);
+    if (defer_data_load)
+    {
+        chassert(mode == LoadingStrictnessLevel::ATTACH_FULL_DEFINITION);
+        deferred_date_column = date_column_name;
+    }
+    else
+        loadData(mode, date_column_name);
+}
 
+void StorageMergeTree::loadDeferredData()
+{
+    chassert(deferred_date_column);
+    auto date_column = std::exchange(deferred_date_column, std::nullopt);
+    loadData(LoadingStrictnessLevel::ATTACH_FULL_DEFINITION, *date_column);
+}
+
+void StorageMergeTree::loadData(LoadingStrictnessLevel mode, const String & date_column_name)
+{
+    initializeDirectoriesAndFormatVersion(expectsExistingState(mode), date_column_name);
     loadDataParts(mode == LoadingStrictnessLevel::FORCE_RESTORE, std::nullopt);
 
     if (!expectsExistingState(mode) && !getDataPartsForInternalUsage().empty() && !isTableReadonly())

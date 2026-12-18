@@ -69,6 +69,7 @@ public:
         LoadingStrictnessLevel mode;
         const String & comment;
         bool is_restore_from_backup = false;
+        bool defer_data_load = false;
 
         [[nodiscard]] ContextMutablePtr getContext() const;
         [[nodiscard]] ContextMutablePtr getLocalContext() const;
@@ -120,6 +121,8 @@ public:
         /// Whether a column may have the `Quantized` codec. Checked before construction, so a table function and
         /// `Alias` (which has no columns of its own) are answered after it by IStorage::supportsQuantizedCodec().
         bool supports_quantized_codec = false;
+        /// Can validate a full-definition `ATTACH TABLE` without opening the table's data.
+        bool supports_lazy_attach = false;
     };
 
     using CreatorFn = std::function<StoragePtr(const Arguments & arguments)>;
@@ -141,7 +144,8 @@ public:
         const ColumnsDescription & columns,
         const ConstraintsDescription & constraints,
         LoadingStrictnessLevel mode,
-        bool is_restore_from_backup = false) const;
+        bool is_restore_from_backup = false,
+        bool defer_data_load = false) const;
 
     /// Throw if the CREATE query uses a clause that the table engine does not support. `get` runs the same checks.
     void checkEngineFeatures(
@@ -170,6 +174,7 @@ public:
         .stores_data_on_disk = false,
         .supports_temporary = false,
         .supports_quantized_codec = false,
+        .supports_lazy_attach = false,
     }, Documentation documentation = {});
 
     [[nodiscard]] const Storages & getAllStorages() const

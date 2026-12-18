@@ -2019,7 +2019,8 @@ protected:
     struct TagByInfo{};
     struct TagByStateAndInfo{};
 
-    void initializeDirectoriesAndFormatVersion(const std::string & relative_data_path_, bool attach, const std::string & date_column_name, bool need_create_directories = true);
+    void initializeDataPath(const String & relative_data_path_);
+    void initializeDirectoriesAndFormatVersion(bool attach, const String & date_column_name);
 
     static const MergeTreePartInfo & dataPartPtrToInfo(const DataPartPtr & part)
     {

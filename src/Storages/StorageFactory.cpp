@@ -302,7 +302,8 @@ StoragePtr StorageFactory::get(
     const ColumnsDescription & columns,
     const ConstraintsDescription & constraints,
     LoadingStrictnessLevel mode,
-    bool is_restore_from_backup) const
+    bool is_restore_from_backup,
+    bool defer_data_load) const
 {
     String name;
     String comment;
@@ -405,7 +406,8 @@ StoragePtr StorageFactory::get(
         .constraints = constraints,
         .mode = mode,
         .comment = comment,
-        .is_restore_from_backup = is_restore_from_backup};
+        .is_restore_from_backup = is_restore_from_backup,
+        .defer_data_load = defer_data_load};
 
     chassert(arguments.getContext() == arguments.getContext()->getGlobalContext());
 

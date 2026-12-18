@@ -36,6 +36,7 @@
 #include <Parsers/isDiskFunction.h>
 #include <Parsers/parseQuery.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
+#include <Storages/StorageMergeTree.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageReplicatedMergeTree.h>
 #include <Storages/StorageTableProxy.h>
@@ -572,7 +573,7 @@ void DatabaseOrdinary::loadTableFromMetadata(
 
     if (shouldLazyLoad(query, name, mode))
     {
-        loadTableLazy(local_context, name, ast, mode);
+        attachTable(local_context, query.getTable(), createLazyTable(local_context, name, ast, mode), getTableDataPath(query));
         return;
     }
 
@@ -686,20 +687,26 @@ bool DatabaseOrdinary::shouldLazyLoad(const ASTCreateQuery & query, const Qualif
     return true;
 }
 
-void DatabaseOrdinary::loadTableLazy(
-    ContextMutablePtr local_context,
+StoragePtr DatabaseOrdinary::createLazyTable(
+    ContextPtr local_context,
     const QualifiedTableName & name,
     const ASTPtr & ast,
-    LoadingStrictnessLevel mode)
+    LoadingStrictnessLevel mode,
+    std::shared_ptr<StorageMergeTree> prepared_storage) const
 {
     const auto & query = ast->as<const ASTCreateQuery &>();
 
-    LOG_TRACE(log, "Lazy-loading table {}", name.getFullName());
+    LOG_TRACE(log, "Deferring loading of table {}", name.getFullName());
 
     ColumnsDescription columns;
-    if (query.columns_list && query.columns_list->columns)
-        columns = InterpreterCreateQuery::getColumnsDescription(
-            *query.columns_list, local_context, mode);
+    Strings data_paths;
+    if (prepared_storage)
+    {
+        columns = prepared_storage->getInMemoryMetadataPtr(local_context, false)->getColumns();
+        data_paths = prepared_storage->getDataPaths();
+    }
+    else if (query.columns_list && query.columns_list->columns)
+        columns = InterpreterCreateQuery::getColumnsDescription(*query.columns_list, local_context, mode);
 
     StorageID table_id(name.database, query.getTable(), query.uuid);
     String table_data_path = getTableDataPath(query);
@@ -708,8 +715,16 @@ void DatabaseOrdinary::loadTableLazy(
                         db_name = name.database,
                         table_data_path,
                         global_context = local_context->getGlobalContext(),
-                        mode]() -> StoragePtr
+                        mode,
+                        prepared_storage = std::move(prepared_storage)]() mutable -> StoragePtr
     {
+        /// Discard a partially opened storage on failure; a retry can use the validated metadata.
+        if (auto storage = std::exchange(prepared_storage, {}))
+        {
+            storage->loadDeferredData();
+            return storage;
+        }
+
         auto load_context = Context::createCopy(global_context);
         ParserCreateQuery parser;
         ASTPtr parsed_ast = parseQuery(
@@ -726,10 +741,7 @@ void DatabaseOrdinary::loadTableLazy(
         return table;
     };
 
-    auto proxy = std::make_shared<StorageTableProxy>(
-        table_id, std::move(get_nested), std::move(columns));
-
-    attachTable(local_context, query.getTable(), proxy, table_data_path);
+    return std::make_shared<StorageTableProxy>(table_id, std::move(get_nested), std::move(columns), std::move(data_paths));
 }
 
 LoadTaskPtr DatabaseOrdinary::loadTableFromMetadataAsync(
