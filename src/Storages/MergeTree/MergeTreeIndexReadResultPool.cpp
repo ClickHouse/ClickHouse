@@ -2,16 +2,23 @@
 #include <Storages/MergeTree/MergeTreeDataSelectExecutor.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Processors/TopKThresholdTracker.h>
+#include <Processors/QueryPlan/RuntimeFilterLookup.h>
 #include <Storages/MergeTree/MergeTreeIndexGranularity.h>
 #include <Storages/MergeTree/MergeTreeReadPoolProjectionIndex.h>
 #include <Storages/MergeTree/MergeTreeSelectProcessor.h>
+#include <DataTypes/DataTypesNumber.h>
 #include <Interpreters/ActionsDAG.h>
+#include <Functions/FunctionFactory.h>
+#include <Interpreters/ExpressionActions.h>
 #include <Interpreters/Context.h>
 #include <Storages/MergeTree/ConditionTemplate.h>
 
 #include <Common/logger_useful.h>
 #include <Common/FailPoint.h>
+#include <base/scope_guard.h>
 #include <base/sleep.h>
+
+#include <algorithm>
 
 namespace CurrentMetrics
 {
@@ -42,8 +49,40 @@ namespace FailPoints
     extern const char slowdown_skip_index_read_result_build[];
 }
 
+namespace
+{
+
+/// Index analysis may merge two selected ranges across a gap of up to `min_marks_for_seek` marks, because reading
+/// the gap is cheaper than seeking past it, even when the gap lies between two input ranges. Here the result only
+/// tells which marks of the input are selected, and the marks between two input ranges were excluded before
+/// (for example, the exact ranges of the exact count optimization), so keep only the marks of the input.
+/// Both sequences are sorted and non-intersecting.
+MarkRanges intersectWithInput(const MarkRanges & ranges, const MarkRanges & input)
+{
+    MarkRanges res;
+    const auto * input_it = input.begin();
+    for (const auto & range : ranges)
+    {
+        while (input_it != input.end() && input_it->end <= range.begin)
+            ++input_it;
+
+        for (const auto * it = input_it; it != input.end() && it->begin < range.end; ++it)
+        {
+            MarkRange intersection(std::max(range.begin, it->begin), std::min(range.end, it->end));
+            if (!res.empty() && res.back().end == intersection.begin)
+                res.back().end = intersection.end;
+            else
+                res.push_back(intersection);
+        }
+    }
+    return res;
+}
+
+}
+
 MergeTreeSkipIndexReader::MergeTreeSkipIndexReader(
     UsefulSkipIndexes skip_indexes_,
+    IndexReadTasks index_read_tasks_,
     ConditionTemplate<KeyCondition>::Ptr key_condition_rpn_template_,
     bool use_for_disjunctions_,
     MarkCachePtr mark_cache_,
@@ -57,6 +96,7 @@ MergeTreeSkipIndexReader::MergeTreeSkipIndexReader(
     ContextPtr context_,
     LoggerPtr log_)
     : skip_indexes(std::move(skip_indexes_))
+    , index_read_tasks(std::move(index_read_tasks_))
     , key_condition_rpn_template(std::move(key_condition_rpn_template_))
     , use_for_disjunctions(use_for_disjunctions_)
     , mark_cache(std::move(mark_cache_))
@@ -78,22 +118,53 @@ void MergeTreeSkipIndexReader::setTopKPrimaryKeyPruning(size_t primary_key_colum
     top_k_threshold_tracker = std::move(tracker);
 }
 
+void MergeTreeSkipIndexReader::setGlobalRowIndexPruning(DynamicPredicateBuilder predicate_builder)
+{
+    global_row_index_predicate_builder = std::move(predicate_builder);
+
+    /// An atom of the predicate is recognized as an atom on this key by the name of its argument, so the expression
+    /// must be built exactly as `convertRuntimeFilterToKeyConditionDAG` builds it.
+    auto uint64_type = make_intrusive<DataTypeUInt64>();
+    ActionsDAG key_dag;
+    const auto & part_offset = key_dag.addInput("_part_offset", uint64_type);
+    const auto & part_starting_offset = key_dag.addInput("_part_starting_offset", uint64_type);
+    const auto & global_row_index
+        = key_dag.addFunction(FunctionFactory::instance().get("plus", context), {&part_offset, &part_starting_offset}, {});
+    if (global_row_index.result_name != runtime_filter_global_row_index_node_name)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected name {} of the global row index key, expected {}",
+            global_row_index.result_name, runtime_filter_global_row_index_node_name);
+    key_dag.getOutputs() = {&global_row_index};
+
+    global_row_index_key_expression = std::make_shared<ExpressionActions>(std::move(key_dag), ExpressionActionsSettings{});
+}
+
 bool MergeTreeSkipIndexReader::hasRuntimeFilters() const
 {
-    /// The dynamic predicate can prune only through the primary key or dynamic skip indexes.
-    return dynamic_predicate_builder && (prune_primary_key || !dynamic_skip_indexes.empty());
+    /// The dynamic predicate can prune only through the primary key, the global row index
+    /// (`_part_starting_offset + _part_offset`) or the skip indexes on its keys (`dynamic_skip_indexes`).
+    return (dynamic_predicate_builder && (prune_primary_key || !dynamic_skip_indexes.empty())) || global_row_index_predicate_builder;
 }
 
 SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
     const MergeTreeDataPartInfoForReaderPtr & part_info,
     const SkipIndexReadInput & input,
     const StorageMetadataPtr & metadata_snapshot,
-    const NameSet & all_updated_columns)
+    const NameSet & all_updated_columns,
+    const NameSet & value_updated_columns)
 {
     CurrentMetrics::Increment metric(CurrentMetrics::FilteringMarksWithSecondaryKeys);
 
     auto ranges = input.ranges;
-    [[maybe_unused]] size_t total_granules = ranges.getNumberOfMarks();
+    size_t total_granules = ranges.getNumberOfMarks();
+
+    /// index analysis lists only the indexes that it applies itself
+    auto add_used_index = [&](const String & index_name)
+    {
+        /// a borrowed part on a stateless worker has no data part
+        auto data_part = part_info->getDataPart();
+        if (data_part && context->hasQueryContext())
+            context->getQueryContext()->addUsedDataSkippingIndex(data_part->storage.getStorageID(), index_name);
+    };
 
     IndexGranulesMap index_granules;
 
@@ -103,6 +174,9 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
     MergeTreeDataSelectExecutor::PartialDisjunctionResult partial_eval_results;
     if (rpn_template_for_part)
         partial_eval_results.resize(part_info->getIndexGranularity().getMarksCountWithoutFinal() * rpn_template_for_part->getRPN().size(), true);
+
+    /// in a disjunction the indexes exclude granules together in the merge below
+    Names indexes_without_own_drops;
 
     for (const auto & index_and_condition : skip_indexes.useful_indices)
     {
@@ -114,7 +188,7 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
 
         ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::FilteringMarksWithSecondaryKeysMicroseconds);
 
-        if (auto result = MergeTreeDataSelectExecutor::canUseIndex(index_and_condition.index, metadata_snapshot, all_updated_columns); !result)
+        if (auto result = MergeTreeDataSelectExecutor::canUseIndex(index_and_condition.index, metadata_snapshot, all_updated_columns, value_updated_columns, context, &part_info->getSecondaryIndexColumnTypes()); !result)
         {
             LOG_TRACE(log, "Cannot use skip index for part {}. Reason: {}", part_info->getPartName(), result.error().text);
             continue;
@@ -123,6 +197,7 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
         auto [filtered_ranges, filtered_hints] = MergeTreeDataSelectExecutor::filterMarksUsingIndex(
             index_and_condition.index,
             index_and_condition.condition_template->generateForPart(*part_info),
+            tryGetIndexReadTask(index_read_tasks, index_and_condition.index->index.name),
             rpn_template_for_part,
             part_info,
             ranges,
@@ -133,9 +208,14 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
             vector_similarity_index_cache.get(),
             use_for_disjunctions,
             partial_eval_results,
+            context->getProcessListElementSafe(),
             log);
 
-        ranges = std::move(filtered_ranges);
+        ranges = intersectWithInput(filtered_ranges, ranges);
+        if (ranges.getNumberOfMarks() < total_granules)
+            add_used_index(index_and_condition.index->index.name);
+        else if (rpn_template_for_part && index_and_condition.index->getDeserializedFormat(*part_info, index_and_condition.index->getFileName()))
+            indexes_without_own_drops.push_back(index_and_condition.index->index.name);
 
         for (auto & [name, granule] : filtered_hints.index_granules)
             index_granules[name] = std::move(granule);
@@ -147,17 +227,28 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
 
     if (rpn_template_for_part)
     {
-        ranges = MergeTreeDataSelectExecutor::mergePartialResultsForDisjunctions(
+        ranges = intersectWithInput(MergeTreeDataSelectExecutor::mergePartialResultsForDisjunctions(
                             *part_info, ranges, *rpn_template_for_part,
-                            partial_eval_results, reader_settings, log);
+                            partial_eval_results, reader_settings, log), ranges);
+
+        if (ranges.getNumberOfMarks() < total_granules)
+            for (const auto & index_name : indexes_without_own_drops)
+                add_used_index(index_name);
 
         LOG_DEBUG(log, "Final set of granules after AND/OR processing : {} out of {} in part {}",
                         ranges.getNumberOfMarks(), total_granules, part_info->getPartName());
         total_granules = ranges.getNumberOfMarks();
     }
 
-    /// Prune with a predicate known only at read time (e.g. a JOIN's collected keys).
-    if (dynamic_predicate_builder && !ranges.empty())
+    /// Prune with a predicate known only at read time (e.g. a JOIN's collected keys). The primary key and skip indexes
+    /// get a predicate on their keys only, and the global row index a predicate on it only: the conditions recognize their
+    /// keys by name, so with one predicate a column named like the global row index expression would be taken for it.
+    /// Pruning by the global row index relies on the rows of a granule having consecutive indexes, starting at
+    /// `part_starting_offset_in_query` plus the granule's first row. In a projection part `_part_offset` is not the position
+    /// of the row in that part (it may be the offset in the parent part stored by the projection), so the projection part
+    /// is not pruned this way.
+    const bool use_global_row_index = global_row_index_predicate_builder && !part_info->isProjectionPart();
+    if ((dynamic_predicate_builder || use_global_row_index) && !ranges.empty())
     {
         /// Pruning by the primary key needs the part itself.
         auto data_part = part_info->getDataPart();
@@ -167,39 +258,59 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
                 part_info->getPartName());
 
         ActionsDAG predicate_dag;
-        const ActionsDAG::Node * predicate = dynamic_predicate_builder(predicate_dag);
-        if (predicate)
+        const ActionsDAG::Node * predicate = dynamic_predicate_builder ? dynamic_predicate_builder(predicate_dag) : nullptr;
+        ActionsDAG global_row_index_predicate_dag;
+        const ActionsDAG::Node * global_row_index_predicate
+            = use_global_row_index ? global_row_index_predicate_builder(global_row_index_predicate_dag) : nullptr;
+
+        if (predicate || global_row_index_predicate)
         {
             const size_t granules_before = ranges.getNumberOfMarks();
             ActionsDAGWithInversionPushDown filter_dag(predicate, context, /*boolean_context=*/true);
+            ActionsDAGWithInversionPushDown global_row_index_filter_dag(global_row_index_predicate, context, /*boolean_context=*/true);
 
-            if (prune_primary_key)
+            if ((prune_primary_key && predicate) || global_row_index_predicate)
             {
+                /// Both conditions are checked in one pass over the ranges. Without its own predicate, the primary key
+                /// condition is always unknown and keeps every granule.
+                const ActionsDAGWithInversionPushDown no_predicate(nullptr, context, /*boolean_context=*/true);
                 const auto & primary_key = metadata_snapshot->getPrimaryKey();
-                KeyCondition dynamic_key_condition(filter_dag, context, primary_key);
+                KeyCondition dynamic_key_condition(prune_primary_key ? filter_dag : no_predicate, context, primary_key);
 
-                ranges = MergeTreeDataSelectExecutor::markRangesFromPKRange(
+                /// The condition has a single key: the global row index (see `setGlobalRowIndexPruning`). It is passed as
+                /// the total offset condition: `markRangesFromPKRange` checks it against the range of global row indexes
+                /// of each granule.
+                std::optional<KeyCondition> total_offset_condition;
+                if (global_row_index_predicate)
+                    total_offset_condition.emplace(
+                        global_row_index_filter_dag,
+                        context,
+                        Names{String(runtime_filter_global_row_index_node_name)},
+                        global_row_index_key_expression);
+
+                ranges = intersectWithInput(MergeTreeDataSelectExecutor::markRangesFromPKRange(
                     data_part,
                     ranges,
                     input.part_starting_offset_in_query,
                     metadata_snapshot,
                     dynamic_key_condition,
                     /*part_offset_condition=*/nullptr,
-                    /*total_offset_condition=*/nullptr,
+                    total_offset_condition ? &*total_offset_condition : nullptr,
                     /*exact_ranges=*/nullptr,
                     /*pk_to_minmax_slot=*/nullptr,
                     context->getSettingsRef(),
-                    log);
+                    log), ranges);
+                total_granules = ranges.getNumberOfMarks();
             }
 
             MergeTreeDataSelectExecutor::PartialDisjunctionResult no_disjunctions;
             for (const auto & index_helper : dynamic_skip_indexes)
             {
-                if (ranges.empty())
+                if (!predicate || ranges.empty())
                     break;
                 if (dynamic_skip_index_filter && !dynamic_skip_index_filter(*index_helper))
                     continue;
-                if (auto can_use = MergeTreeDataSelectExecutor::canUseIndex(index_helper, metadata_snapshot, all_updated_columns); !can_use)
+                if (auto can_use = MergeTreeDataSelectExecutor::canUseIndex(index_helper, metadata_snapshot, all_updated_columns, value_updated_columns, context, &part_info->getSecondaryIndexColumnTypes()); !can_use)
                     continue;
 
                 auto condition = index_helper->createIndexCondition(filter_dag.predicate, context);
@@ -209,6 +320,7 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
                 auto [filtered_ranges, filtered_hints] = MergeTreeDataSelectExecutor::filterMarksUsingIndex(
                     index_helper,
                     condition,
+                    /*index_read_task=*/ nullptr,
                     /*key_condition_rpn_template=*/nullptr,
                     part_info,
                     ranges,
@@ -219,8 +331,12 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
                     vector_similarity_index_cache.get(),
                     /*use_skip_indexes_for_disjunctions=*/false,
                     no_disjunctions,
+                    context->getProcessListElementSafe(),
                     log);
-                ranges = std::move(filtered_ranges);
+                ranges = intersectWithInput(filtered_ranges, ranges);
+                if (ranges.getNumberOfMarks() < total_granules)
+                    add_used_index(index_helper->index.name);
+                total_granules = ranges.getNumberOfMarks();
             }
 
             const size_t granules_after = ranges.getNumberOfMarks();
@@ -256,7 +372,7 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
     /// index file that does not describe the values a read returns, so pruning marks by the running
     /// threshold against it would drop rows the query has to see.
     if (skip_indexes.skip_index_for_top_k_filtering && skip_indexes.threshold_tracker
-        && MergeTreeDataSelectExecutor::canUseIndex(skip_indexes.skip_index_for_top_k_filtering, metadata_snapshot, all_updated_columns))
+        && MergeTreeDataSelectExecutor::canUseIndex(skip_indexes.skip_index_for_top_k_filtering, metadata_snapshot, all_updated_columns, value_updated_columns, context, &part_info->getSecondaryIndexColumnTypes()))
     {
         res->min_max_index_for_top_k = MergeTreeDataSelectExecutor::getMinMaxIndexGranules(
             part_info,
@@ -270,6 +386,8 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
             vector_similarity_index_cache.get());
 
         res->threshold_tracker = skip_indexes.threshold_tracker;
+        if (res->min_max_index_for_top_k && !ranges.empty())
+            add_used_index(skip_indexes.skip_index_for_top_k_filtering->index.name);
     }
 
     res->may_skip_granules_besides_top_k_primary_key
@@ -371,6 +489,15 @@ void ProjectionIndexBitmap::intersectWith(const ProjectionIndexBitmap & other) /
         roaring_bitmap_and_inplace(data.bitmap32, other.data.bitmap32);
     else
         roaring64_bitmap_and_inplace(data.bitmap64, other.data.bitmap64);
+}
+
+void ProjectionIndexBitmap::unionWith(const ProjectionIndexBitmap & other) // NOLINT
+{
+    chassert(type == other.type);
+    if (type == BitmapType::Bitmap32)
+        roaring_bitmap_or_inplace(data.bitmap32, other.data.bitmap32);
+    else
+        roaring64_bitmap_or_inplace(data.bitmap64, other.data.bitmap64);
 }
 
 size_t ProjectionIndexBitmap::cardinality() const
@@ -565,9 +692,9 @@ SingleProjectionIndexReader::SingleProjectionIndexReader(
 {
 }
 
-ProjectionIndexBitmapPtr SingleProjectionIndexReader::read(const RangesInDataPart & ranges)
+ProjectionIndexBitmapPtr SingleProjectionIndexReader::read(const RangesInDataPart & ranges, const PartOffsetRanges & parent_ranges)
 {
-    bool can_use_32bit_part_offset = ranges.parent_ranges.max_part_offset <= std::numeric_limits<UInt32>::max();
+    bool can_use_32bit_part_offset = parent_ranges.max_part_offset <= std::numeric_limits<UInt32>::max();
 
     auto task = projection_index_read_pool->getTask(ranges);
     MergeTreeProjectionIndexSelectAlgorithm algorithm;
@@ -575,39 +702,49 @@ ProjectionIndexBitmapPtr SingleProjectionIndexReader::read(const RangesInDataPar
 
     /// Start reading chunks from the projection index reader.
     /// Each chunk contains a column of UInt64 offsets that we insert into the bitmap.
-    while (!processor->is_cancelled && !task->isFinished())
+    try
     {
-        auto chunk = processor->readCurrentTask(*task, algorithm);
-        if (chunk.chunk)
+        while (!processor->is_cancelled && !task->isFinished())
         {
-            if (chunk.chunk.getNumRows() > 0)
+            auto chunk = processor->readCurrentTask(*task, algorithm);
+            if (chunk.chunk)
             {
-                chassert(chunk.chunk.getColumns().size() == 1);
-                auto offset_column = chunk.chunk.getColumns()[0]->convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
-                const auto & offsets = assert_cast<const ColumnUInt64 &>(*offset_column);
-
-                auto add_offsets = [&]<typename Offset>(Offset)
+                if (chunk.chunk.getNumRows() > 0)
                 {
-                    if (ranges.parent_ranges.isContiguousFullRange())
+                    chassert(chunk.chunk.getColumns().size() == 1);
+                    auto offset_column = chunk.chunk.getColumns()[0]->convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
+                    const auto & offsets = assert_cast<const ColumnUInt64 &>(*offset_column);
+
+                    auto add_offsets = [&]<typename Offset>(Offset)
                     {
-                        for (auto offset : offsets.getData())
-                            res->add<Offset>(static_cast<Offset>(offset));
-                    }
-                    else
-                    {
-                        for (auto offset : offsets.getData())
+                        if (parent_ranges.isContiguousFullRange())
                         {
-                            if (ranges.parent_ranges.contains(offset))
+                            for (auto offset : offsets.getData())
                                 res->add<Offset>(static_cast<Offset>(offset));
                         }
-                    }
-                };
-                if (can_use_32bit_part_offset)
-                    add_offsets(UInt32{});
-                else
-                    add_offsets(UInt64{});
+                        else
+                        {
+                            for (auto offset : offsets.getData())
+                            {
+                                if (parent_ranges.contains(offset))
+                                    res->add<Offset>(static_cast<Offset>(offset));
+                            }
+                        }
+                    };
+                    if (can_use_32bit_part_offset)
+                        add_offsets(UInt32{});
+                    else
+                        add_offsets(UInt64{});
+                }
             }
         }
+    }
+    catch (const Exception & e)
+    {
+        /// The filter also runs on rows the query does not read, so a failure only disables the projection index for this part.
+        if (isQueryOuterGuardError(e.code()))
+            throw;
+        return nullptr;
     }
 
     /// If the read was cancelled, return nullptr to avoid using an incomplete index bitmap.
@@ -622,33 +759,207 @@ void SingleProjectionIndexReader::cancel() noexcept
     processor->cancel();
 }
 
-MergeTreeProjectionIndexReader::MergeTreeProjectionIndexReader(ProjectionIndexReaderByName projection_index_readers_)
+namespace
+{
+
+/// Cuts `ranges` into `num_tasks` consecutive pieces, the first `marks % num_tasks` of them one mark longer.
+std::vector<MarkRanges> splitMarkRanges(const MarkRanges & ranges, size_t num_tasks)
+{
+    size_t marks = ranges.getNumberOfMarks();
+    auto marks_in_piece = [&](size_t piece) { return marks / num_tasks + (piece < marks % num_tasks ? 1 : 0); };
+
+    std::vector<MarkRanges> pieces(num_tasks);
+    size_t piece = 0;
+    size_t marks_left_in_piece = marks_in_piece(0);
+    for (auto range : ranges)
+    {
+        while (range.begin < range.end)
+        {
+            size_t take = std::min(range.end - range.begin, marks_left_in_piece);
+            pieces[piece].push_back(MarkRange(range.begin, range.begin + take));
+            range.begin += take;
+            marks_left_in_piece -= take;
+            if (marks_left_in_piece == 0 && piece + 1 < num_tasks)
+            {
+                ++piece;
+                marks_left_in_piece = marks_in_piece(piece);
+            }
+        }
+    }
+    return pieces;
+}
+
+}
+
+ProjectionIndexReadTasks::ProjectionIndexReadTasks(
+    SingleProjectionIndexReader & reader_, const RangesInDataPart & ranges, size_t num_tasks)
+    : reader(reader_)
+    , parent_ranges(ranges.parent_ranges)
+{
+    for (const auto & piece : splitMarkRanges(ranges.ranges, num_tasks))
+        tasks.emplace_back(
+            ranges.data_part, ranges.parent_part, ranges.part_index_in_query, ranges.part_starting_offset_in_query, piece, ranges.read_hints);
+    bitmaps.resize(tasks.size());
+}
+
+void ProjectionIndexReadTasks::run() noexcept
+{
+    while (!failed.load(std::memory_order_relaxed))
+    {
+        size_t task_index = next_task.fetch_add(1, std::memory_order_relaxed);
+        if (task_index >= tasks.size())
+            break;
+
+        try
+        {
+            bitmaps[task_index] = reader.read(tasks[task_index], parent_ranges);
+            if (!bitmaps[task_index])
+                failed = true;
+        }
+        catch (...)
+        {
+            std::lock_guard lock(exception_mutex);
+            if (!exception)
+                exception = std::current_exception();
+            failed = true;
+        }
+    }
+}
+
+ProjectionIndexBitmapPtr ProjectionIndexReadTasks::finish()
+{
+    if (exception)
+        std::rethrow_exception(exception);
+
+    if (failed)
+        return nullptr;
+
+    ProjectionIndexBitmapPtr result = std::move(bitmaps[0]);
+    for (size_t i = 1; i < bitmaps.size(); ++i)
+        result->unionWith(*bitmaps[i]);
+    return result;
+}
+
+void ProjectionIndexReadSharing::run(ProjectionIndexReadTasks & tasks)
+{
+    {
+        std::lock_guard lock(mutex);
+        current = &tasks;
+        ++generation;
+    }
+    helpers_cv.notify_all();
+
+    tasks.run();
+
+    /// `tasks` must outlive every helper that runs them.
+    std::unique_lock lock(mutex);
+    current = nullptr;
+    builder_cv.wait(lock, [&] { return running == 0; });
+}
+
+void ProjectionIndexReadSharing::finish()
+{
+    {
+        std::lock_guard lock(mutex);
+        finished = true;
+    }
+    helpers_cv.notify_all();
+}
+
+void ProjectionIndexReadSharing::help()
+{
+    std::unique_lock lock(mutex);
+    if (finished || helpers >= max_helpers)
+        return;
+
+    ++helpers;
+    size_t seen_generation = 0;
+    while (true)
+    {
+        helpers_cv.wait(lock, [&] { return finished || (current && generation != seen_generation); });
+        if (finished)
+            break;
+
+        seen_generation = generation;
+        auto * tasks = current;
+        ++running;
+        lock.unlock();
+        tasks->run();
+        lock.lock();
+        --running;
+        if (running == 0)
+            builder_cv.notify_one();
+    }
+    --helpers;
+}
+
+MergeTreeProjectionIndexReader::MergeTreeProjectionIndexReader(
+    ProjectionIndexReaderByName projection_index_readers_,
+    size_t min_rows_for_concurrent_read_,
+    size_t min_bytes_for_concurrent_read_,
+    size_t min_read_task_size_)
     : projection_index_readers(std::move(projection_index_readers_))
+    , min_rows_for_concurrent_read(min_rows_for_concurrent_read_)
+    , min_bytes_for_concurrent_read(min_bytes_for_concurrent_read_)
+    , min_read_task_size(min_read_task_size_)
 {
 }
 
-ProjectionIndexBitmapPtr MergeTreeProjectionIndexReader::read(const RangesInDataParts & projection_parts)
+ProjectionIndexBitmapPtr MergeTreeProjectionIndexReader::readProjectionPart(
+    SingleProjectionIndexReader & reader, const RangesInDataPart & ranges, ProjectionIndexReadSharing & sharing) const
 {
-    ProjectionIndexBitmaps bitmaps;
-    for (const auto & ranges : projection_parts)
+    size_t total_marks = ranges.getMarksCount();
+    if (max_threads_per_part > 1 && total_marks >= 2)
     {
-        const auto & proj_name = ranges.data_part->name;
-        auto & reader = projection_index_readers.at(proj_name);
-        auto res = reader.read(ranges);
+        const auto & granularity_info = ranges.data_part->index_granularity_info;
+        size_t min_marks_per_task = MergeTreeDataSelectExecutor::minMarksForConcurrentRead(
+            min_rows_for_concurrent_read,
+            min_bytes_for_concurrent_read,
+            granularity_info.fixed_index_granularity,
+            granularity_info.mark_type.adaptive ? granularity_info.index_granularity_bytes : 0,
+            min_read_task_size,
+            total_marks);
 
-        /// If any bitmap is incomplete (due to cancellation), the projection index becomes invalid.
+        size_t max_tasks = total_marks / min_marks_per_task;
+        if (max_tasks >= 2)
+        {
+            /// A few tasks per thread balance threads of different speed.
+            ProjectionIndexReadTasks tasks(reader, ranges, std::min(max_tasks, 4 * max_threads_per_part));
+            sharing.run(tasks);
+            return tasks.finish();
+        }
+    }
+
+    return reader.read(ranges, ranges.parent_ranges);
+}
+
+ProjectionIndexBitmapPtr MergeTreeProjectionIndexReader::read(const RangesInDataParts & projection_parts, ProjectionIndexReadSharing & sharing)
+{
+    /// Fewest rows first, so the intersection becomes empty sooner.
+    std::vector<const RangesInDataPart *> projection_parts_by_rows;
+    projection_parts_by_rows.reserve(projection_parts.size());
+    for (const auto & ranges : projection_parts)
+        projection_parts_by_rows.push_back(&ranges);
+    std::ranges::stable_sort(projection_parts_by_rows, {}, [](const RangesInDataPart * ranges) { return ranges->getRowsCount(); });
+
+    ProjectionIndexBitmapPtr projection_index_bitmap;
+    for (const auto * ranges : projection_parts_by_rows)
+    {
+        const auto & proj_name = ranges->data_part->name;
+        auto & reader = projection_index_readers.at(proj_name);
+        auto res = readProjectionPart(reader, *ranges, sharing);
+
+        /// If any bitmap is missing (cancellation, or a filter the projection cannot evaluate), the projection index becomes invalid.
         if (!res)
             return nullptr;
 
-        bitmaps.emplace_back(res);
-    }
+        if (projection_index_bitmap)
+            projection_index_bitmap->intersectWith(*res);
+        else
+            projection_index_bitmap = std::move(res);
 
-    ProjectionIndexBitmapPtr projection_index_bitmap;
-    if (!bitmaps.empty())
-    {
-        projection_index_bitmap = std::move(bitmaps[0]);
-        for (size_t i = 1; i < bitmaps.size(); ++i)
-            projection_index_bitmap->intersectWith(*bitmaps[i]);
+        if (projection_index_bitmap->empty())
+            break;
     }
 
     return projection_index_bitmap;
@@ -723,21 +1034,32 @@ MergeTreeIndexReadResultPool::getOrBuildIndexReadResult(
     const SkipIndexReadInput & input,
     const RangesInDataParts & projection_parts,
     const StorageMetadataPtr & metadata_snapshot,
-    const NameSet & all_updated_columns)
+    const NameSet & all_updated_columns,
+    const NameSet & value_updated_columns)
 {
     std::unique_lock lock(index_read_result_registry_mutex);
     auto it = index_read_result_registry.find(part_index);
 
     if (it == index_read_result_registry.end())
     {
-        auto promise = index_read_result_registry.emplace(part_index, IndexReadResultEntry{}).first->second.promise;
+        auto new_sharing = projection_index_reader
+            ? std::make_shared<ProjectionIndexReadSharing>(projection_index_reader->maxThreadsPerPart() - 1)
+            : nullptr;
+        const auto & entry = index_read_result_registry.emplace(part_index, IndexReadResultEntry(std::move(new_sharing))).first->second;
+        auto promise = entry.promise;
+        auto sharing = entry.sharing;
+        /// Waiters may be inside `help` from now on, so it is released on every exit.
+        SCOPE_EXIT({
+            if (sharing)
+                sharing->finish();
+        });
         lock.unlock();
         try
         {
             MergeTreeIndexReadResultPtr res;
             if (skip_index_reader)
             {
-                auto skip_index_res = skip_index_reader->read(part_info, input, metadata_snapshot, all_updated_columns);
+                auto skip_index_res = skip_index_reader->read(part_info, input, metadata_snapshot, all_updated_columns, value_updated_columns);
                 if (skip_index_res)
                 {
                     res = std::make_shared<MergeTreeIndexReadResult>();
@@ -745,9 +1067,12 @@ MergeTreeIndexReadResultPool::getOrBuildIndexReadResult(
                 }
             }
 
-            if (projection_index_reader)
+            const bool part_excluded_by_skip_indexes = res
+                && std::ranges::find(res->skip_index_read_result->granules_selected, true) == res->skip_index_read_result->granules_selected.end();
+
+            if (projection_index_reader && !part_excluded_by_skip_indexes)
             {
-                auto projection_index_res = projection_index_reader->read(projection_parts);
+                auto projection_index_res = projection_index_reader->read(projection_parts, *sharing);
                 if (projection_index_res)
                 {
                     if (!res)
@@ -768,7 +1093,10 @@ MergeTreeIndexReadResultPool::getOrBuildIndexReadResult(
     else
     {
         auto future = it->second.future;
+        auto sharing = it->second.sharing;
         lock.unlock();
+        if (sharing)
+            sharing->help();
         return future.get();
     }
 }

@@ -65,7 +65,17 @@ String settingCombinations(RandomGenerator & rg, DB::Strings && choices)
     return "'" + res + "'";
 }
 
-static String formatCodecChoices(RandomGenerator & rg, const DB::Strings & choices)
+/// A codec argument, with `bad_args` sometimes out of its range, e.g. `Delta(9)` or `ZSTD(-131073)`
+static String codecArgument(RandomGenerator & rg, const bool bad_args, const int64_t valid)
+{
+    if (bad_args && rg.nextSmallNumber() < 3)
+    {
+        return std::to_string(rg.nextBool() ? static_cast<int64_t>(rg.nextRandomInt16()) : rg.nextRandomInt64());
+    }
+    return std::to_string(valid);
+}
+
+static String formatCodecChoices(RandomGenerator & rg, const DB::Strings & choices, const bool bad_args = false)
 {
     String res;
     for (size_t i = 0; i < choices.size(); i++)
@@ -78,54 +88,71 @@ static String formatCodecChoices(RandomGenerator & rg, const DB::Strings & choic
         if (choices[i] == "LZ4HC" && rg.nextBool())
         {
             res += "(";
-            res += std::to_string(rg.randomInt<uint32_t>(0, 12));
+            res += codecArgument(rg, bad_args, rg.randomInt<uint32_t>(0, 12));
             res += ")";
         }
         else if (choices[i] == "ZSTD" && rg.nextBool())
         {
             res += "(";
-            res += std::to_string(rg.randomInt<uint32_t>(1, 22));
+            res += codecArgument(rg, bad_args, rg.randomInt<uint32_t>(1, 22));
             if (rg.nextBool())
             {
                 /// Optional second argument: zstd window log; 0 means the library default.
                 /// Interacts with the `zstd_window_log_max` setting on the read side.
                 res += ",";
-                res += std::to_string(rg.nextBool() ? 0 : rg.randomInt<uint32_t>(10, 31));
+                res += codecArgument(rg, bad_args, rg.nextBool() ? 0 : rg.randomInt<uint32_t>(10, 31));
             }
+            res += ")";
+        }
+        else if (choices[i] == "PCO" && rg.nextBool())
+        {
+            /// Optional compression level, 0 to 12; default is 8.
+            res += "(";
+            res += codecArgument(rg, bad_args, rg.randomInt<uint32_t>(0, 12));
+            res += ")";
+        }
+        else if (choices[i] == "MinLZ" && rg.nextBool())
+        {
+            /// Optional compression level: -1, 1 or 2 for classic blocks, 4 to 7 add entropy coding; default is 1.
+            static const std::vector<int64_t> minlz_levels = {-1, 1, 2, 4, 5, 6, 7};
+            res += "(";
+            res += codecArgument(rg, bad_args, rg.pickRandomly(minlz_levels));
             res += ")";
         }
         else if (choices[i] == "ZXC" && rg.nextBool())
         {
             /// Optional compression level, 1 (fastest) to 7 (max density); default is 3.
             res += "(";
-            res += std::to_string(rg.randomInt<uint32_t>(1, 7));
+            res += codecArgument(rg, bad_args, rg.randomInt<uint32_t>(1, 7));
             res += ")";
         }
         else if ((choices[i] == "Delta" || choices[i] == "DoubleDelta") && rg.nextBool())
         {
             res += "(";
-            res += std::to_string(UINT32_C(1) << rg.randomInt<uint32_t>(0, 3));
+            res += codecArgument(rg, bad_args, UINT32_C(1) << rg.randomInt<uint32_t>(0, 3));
             res += ")";
         }
         else if (choices[i] == "Gorilla" && rg.nextBool())
         {
             res += "(";
-            res += std::to_string(rg.nextBool() ? 4 : 8);
+            res += codecArgument(rg, bad_args, rg.nextBool() ? 4 : 8);
             res += ")";
         }
         else if (choices[i] == "FPC" && rg.nextBool())
         {
             res += "(";
-            res += std::to_string(rg.randomInt<uint32_t>(1, 28));
+            res += codecArgument(rg, bad_args, rg.randomInt<uint32_t>(1, 28));
             res += ",";
-            res += std::to_string(rg.nextBool() ? 4 : 8);
+            res += codecArgument(rg, bad_args, rg.nextBool() ? 4 : 8);
             res += ")";
         }
         else if (choices[i] == "T64" && rg.nextBool())
         {
-            /// Transposition variant: 'byte' (the default) or 'bit' (full bit transpose)
+            /// Transposition variant: 'byte' (the default), 'bit' (full bit transpose), or their `_mask` forms,
+            /// which keep only the bits that differ in a block
+            static const DB::Strings t64_variants = {"bit", "byte", "bit_mask", "byte_mask"};
             res += "('";
-            res += rg.nextBool() ? "bit" : "byte";
+            res += rg.pickRandomly(t64_variants);
             res += "')";
         }
         else if (choices[i] == "ALP" && rg.nextBool())
@@ -211,9 +238,45 @@ static DB::Strings pickCodecSubset(RandomGenerator & rg, const DB::Strings & poo
     return choices;
 }
 
-String generateNextCodecString(RandomGenerator & rg)
+/// `FirstApplicable(a, b, ...)` uses the first alternative that applies to the data type, so its alternatives come from
+/// every codec, not only the ones of the type. An alternative can be a `Multiple(...)` chain. Without a general codec at
+/// the end no alternative may apply, which is an error, also when the type is unknown, as for a default codec.
+String formatFirstApplicable(RandomGenerator & rg, const bool bad_args)
 {
-    return formatCodecChoices(rg, pickCodecSubset(rg, codecs));
+    String res = "FirstApplicable(";
+    const uint32_t alternatives = rg.randomInt<uint32_t>(1, 3);
+
+    for (uint32_t i = 0; i < alternatives; i++)
+    {
+        if (i != 0)
+        {
+            res += ", ";
+        }
+        if (rg.nextSmallNumber() < 3)
+        {
+            res += "Multiple(" + formatCodecChoices(rg, pickCodecSubset(rg, codecs), bad_args) + ")";
+        }
+        else
+        {
+            res += formatCodecChoices(rg, {rg.pickRandomly(codecs)}, bad_args);
+        }
+    }
+    if (rg.nextSmallNumber() < 10)
+    {
+        res += ", ";
+        res += formatCodecChoices(rg, {rg.nextBool() ? "ZSTD" : "LZ4"}, bad_args);
+    }
+    res += ")";
+    return res;
+}
+
+String generateNextCodecString(RandomGenerator & rg, const bool bad_args)
+{
+    if (rg.nextSmallNumber() < 3)
+    {
+        return formatFirstApplicable(rg, bad_args);
+    }
+    return formatCodecChoices(rg, pickCodecSubset(rg, codecs), bad_args);
 }
 
 /// Unwraps `Nullable` and `LowCardinality` wrappers, returning the concrete leaf type.
@@ -239,9 +302,9 @@ static const SQLType * leafType(const SQLType * tp)
 }
 
 /// General-purpose compression codecs: work on any column type.
-static const DB::Strings kGeneralCodecs = {"LZ4", "LZ4HC", "ZSTD", "ZXC", "NONE", "AES_128_GCM_SIV", "AES_256_GCM_SIV"};
+static const DB::Strings kGeneralCodecs = {"LZ4", "LZ4HC", "ZSTD", "ZXC", "MinLZ", "NONE", "AES_128_GCM_SIV", "AES_256_GCM_SIV"};
 
-String generateNextCodecStringForType(RandomGenerator & rg, const SQLType * tp)
+String generateNextCodecStringForType(RandomGenerator & rg, const SQLType * tp, const bool lossy)
 {
     /// Build the codec pool based on the leaf type class.
     const SQLType * leaf = leafType(tp);
@@ -251,7 +314,7 @@ String generateNextCodecStringForType(RandomGenerator & rg, const SQLType * tp)
     {
         case SQLTypeClass::BOOL:
             /// Bool is stored as UInt8 (8-bit integer): all narrow-int codecs apply.
-            pool.insert(pool.end(), {"Delta", "DoubleDelta", "T64", "GCD"});
+            pool.insert(pool.end(), {"Delta", "DoubleDelta", "T64", "GCD", "PCO"});
             break;
         case SQLTypeClass::INT:
             /// DoubleDelta and T64 support integers up to 64 bits; GCD supports all integer widths.
@@ -259,22 +322,28 @@ String generateNextCodecStringForType(RandomGenerator & rg, const SQLType * tp)
             pool.emplace_back("GCD");
             if (static_cast<const IntType *>(leaf)->size <= 64)
             {
+                /// PCO supports numeric types of 1, 2, 4 or 8 bytes.
                 pool.emplace_back("DoubleDelta");
                 pool.emplace_back("T64");
+                pool.emplace_back("PCO");
             }
             break;
         case SQLTypeClass::FLOAT:
             pool.emplace_back("Delta");
+            pool.emplace_back("PCO");
             if (static_cast<const FloatType *>(leaf)->size >= 32)
             {
-                /// Gorilla, FPC, ALP support Float32 and Float64 but not BFloat16.
+                /// Gorilla, FPC, ALP, Wallaby support Float32 and Float64 but not BFloat16.
                 /// SZ3 is lossy and Float32/Float64-only (rejected on Map keys and untyped codec settings).
-                pool.insert(pool.end(), {"Gorilla", "FPC", "ALP", "SZ3"});
+                pool.insert(pool.end(), {"Gorilla", "FPC", "ALP", "Wallaby"});
+                if (lossy)
+                    pool.emplace_back("SZ3");
             }
             break;
-        case SQLTypeClass::DATE: pool.insert(pool.end(), {"Delta", "DoubleDelta", "T64"}); break;
+        case SQLTypeClass::DATE: pool.insert(pool.end(), {"Delta", "DoubleDelta", "T64", "PCO"}); break;
         case SQLTypeClass::DATETIME:
             pool.emplace_back("Delta");
+            pool.emplace_back("PCO");
             if (!static_cast<const DateTimeType *>(leaf)->extended)
             {
                 /// DateTime (32-bit) supports DoubleDelta and T64; DateTime64 does not.
@@ -282,21 +351,27 @@ String generateNextCodecStringForType(RandomGenerator & rg, const SQLType * tp)
                 pool.emplace_back("T64");
             }
             break;
-        case SQLTypeClass::DECIMAL:
+        case SQLTypeClass::DECIMAL: {
             /// Delta works for Decimal32/64; for wider precisions it may fail but is rare enough.
             pool.emplace_back("Delta");
+            pool.emplace_back("PCO");
             break;
+        }
         case SQLTypeClass::ARRAY: {
             /// The Quantized (vector quantization) codec applies only to Array(Float32/Float64/BFloat16),
             /// i.e. an array whose element is a bare Float (a Nullable/LowCardinality element is rejected).
             const auto * subtype = static_cast<const ArrayType *>(leaf)->subtype.get();
-            if (subtype && subtype->getTypeClass() == SQLTypeClass::FLOAT)
+            if (lossy && subtype && subtype->getTypeClass() == SQLTypeClass::FLOAT)
                 pool.emplace_back("Quantized");
             break;
         }
         default:
             /// Other types just support general-purpose codecs
             break;
+    }
+    if (rg.nextSmallNumber() < 3)
+    {
+        return formatFirstApplicable(rg);
     }
     return formatCodecChoices(rg, pickCodecSubset(rg, pool));
 }
@@ -317,6 +392,13 @@ String getNextIcebergTimestamp(RandomGenerator & rg, FuzzConfig & fc)
         ms -= (rg.pickRandomly(values) * 1000);
         return std::to_string(ms);
     }
+}
+
+/// Delta Lake versions and Paimon snapshot ids are small sequential numbers (each write adds one),
+/// so low values usually exist. `DEFAULT` resets the pin to the latest version.
+static String getNextLakeVersion(RandomGenerator & rg, const int64_t min_version)
+{
+    return rg.nextSmallNumber() < 3 ? "DEFAULT" : std::to_string(rg.randomInt<int64_t>(min_version, min_version + 10));
 }
 
 /// Returns a DateTime string suitable for expire_snapshots positional/expire_before arguments.
@@ -345,15 +427,19 @@ String getNextIcebergExpireTimestamp(RandomGenerator & rg, FuzzConfig & fc)
 }
 
 std::unordered_map<String, CHSetting> performanceSettings
-    = {{"allow_aggregate_partitions_independently", trueOrFalseSetting},
+    = {{"adaptive_aggregator_combine_arg_min_max", trueOrFalseSetting},
+       {"adaptive_aggregator_disable_thaw", trueOrFalseSetting},
+       {"allow_aggregate_partitions_independently", trueOrFalseSetting},
+       {"allow_block_nested_loop_join", trueOrFalseSetting},
        {"allow_calculating_subcolumns_sizes_for_merge_tree_reading", trueOrFalseSetting},
        {"allow_creating_set_partitions_independently", trueOrFalseSetting},
        {"allow_distinct_partitions_independently", trueOrFalseSetting},
        {"allow_execute_multiif_columnar", trueOrFalseSetting},
-       {"allow_experimental_join_right_table_sorting", trueOrFalseSetting},
        {"allow_general_join_planning", trueOrFalseSetting},
+       {"allow_join_right_table_sorting", trueOrFalseSetting},
        {"allow_key_condition_coalesce_rewrite", trueOrFalseSetting},
        {"allow_limit_by_partitions_independently", trueOrFalseSetting},
+       {"allow_parallel_distinct", trueOrFalseSetting},
        {"allow_preliminary_distinct_abandoning", trueOrFalseSetting},
        {"allow_push_predicate_ast_for_distributed_subqueries", trueOrFalseSetting},
        {"allow_push_predicate_when_subquery_contains_with", trueOrFalseSetting},
@@ -361,7 +447,26 @@ std::unordered_map<String, CHSetting> performanceSettings
        {"allow_simdjson", trueOrFalseSetting},
        {"allow_statistics_optimize", trueOrFalseSetting},
        {"allow_window_partitions_independently", trueOrFalseSetting},
+       {"analyze_index_with_multiple_key_columns_per_condition", trueOrFalseSetting},
        {"apply_string_filters_during_scan", trueOrFalseSetting},
+       {"automatic_parallel_replicas_ignore_thresholds", trueOrFalseSetting},
+       {"automatic_parallel_replicas_max_duplicated_read_ratio", probRangeSetting},
+       {"automatic_parallel_replicas_remember_boundary", trueOrFalseSetting},
+       /// The ratio of the larger to the smaller row count before the statistics are collected again
+       {"automatic_parallel_replicas_statistics_drift_ratio",
+        CHSetting(
+            [](RandomGenerator & rg, FuzzConfig &)
+            {
+                static const DB::Strings choices = {"1", "1.01", "1.5", "2", "10", "1000"};
+                return rg.pickRandomly(choices);
+            },
+            {"1", "1.5", "1000"},
+            false)},
+       {"automatic_parallel_replicas_undecided_retry_after_executions",
+        CHSetting(
+            [](RandomGenerator & rg, FuzzConfig &) { return std::to_string(rg.thresholdGenerator<uint64_t>(0.2, 0.2, 0, 20)); },
+            {"0", "1", "10"},
+            false)},
        {"cascades_aggregation_pushdown", trueOrFalseSetting},
        {"cluster_function_process_archive_on_multiple_nodes", trueOrFalseSetting},
        {"compile_aggregate_expressions", trueOrFalseSetting},
@@ -370,10 +475,26 @@ std::unordered_map<String, CHSetting> performanceSettings
        {"compile_sort_description", trueOrFalseSetting},
        {"correlated_subqueries_substitute_equivalent_expressions", trueOrFalseSetting},
        {"correlated_subqueries_use_in_memory_buffer", trueOrFalseSetting},
-       {"count_distinct_optimization", trueOrFalseSetting},
        {"defer_partition_pruning_after_final", trueOrFalseSetting},
+       {"distributed_plan_exchange_compression_method",
+        CHSetting(
+            [](RandomGenerator & rg, FuzzConfig &)
+            {
+                static const DB::Strings choices = {"''", "'NONE'", "'LZ4'", "'LZ4HC'", "'ZSTD'"};
+                return rg.pickRandomly(choices);
+            },
+            {"''", "'NONE'", "'LZ4'", "'LZ4HC'", "'ZSTD'"},
+            false)},
+       {"distributed_plan_exchange_max_held_state_packet_bytes",
+        CHSetting(bytesRange, {"0", "1", "1024", "65536", "1048576"}, false)},
+       {"distributed_plan_exchange_zstd_compression_level",
+        CHSetting(
+            [](RandomGenerator & rg, FuzzConfig &) { return std::to_string(rg.randomInt<uint32_t>(1, 22)); },
+            {"1", "3", "22"},
+            false)},
+       {"distributed_plan_join_runtime_filters", trueOrFalseSetting},
+       {"distributed_plan_partial_aggregation_before_shuffle", trueOrFalseSetting},
        {"enable_adaptive_aggregator", trueOrFalseSetting},
-       {"enable_adaptive_memory_spill_scheduler", trueOrFalseSetting},
        {"enable_add_distinct_to_in_subqueries", trueOrFalseSetting},
        {"enable_automatic_decision_for_merging_across_partitions_for_final", trueOrFalseSetting},
        {"enable_cascades_optimizer", trueOrFalseSetting},
@@ -391,10 +512,16 @@ std::unordered_map<String, CHSetting> performanceSettings
        {"enable_lazy_columns_replication", trueOrFalseSetting},
        {"enable_optimize_predicate_expression_to_final_subquery", trueOrFalseSetting},
        {"enable_packed_string_keys_in_aggregation", trueOrFalseSetting},
+       {"enable_fixed_and_packed_string_keys_in_aggregation", trueOrFalseSetting},
+       {"enable_packed_string_keys_in_hash_join", trueOrFalseSetting},
        {"enable_parallel_replicas", trueOrFalseSetting},
        {"enable_parallel_single_level_merge", trueOrFalseSetting},
+       {"enable_parallel_single_level_merge_by_index", trueOrFalseSetting},
        {"enable_producing_buckets_out_of_order_in_aggregation", trueOrFalseSetting},
+       {"enable_robin_hood_hash_for_joins", trueOrFalseSetting},
+       {"enable_robin_hood_hash_under_memory_pressure", trueOrFalseSetting},
        {"enable_software_prefetch_in_join", trueOrFalseSetting},
+       {"external_storage_push_down_limit", trueOrFalseSetting},
        {"group_by_top_k_optimization_shared_boundary", trueOrFalseSetting},
        {"hash_join_layout",
         CHSetting(
@@ -405,6 +532,7 @@ std::unordered_map<String, CHSetting> performanceSettings
             },
             {"'auto'", "'serial'", "'parallel'"},
             false)},
+       {"input_format_parquet_skip_prewhere_for_matching_row_groups", trueOrFalseSetting},
        {"join_algorithm",
         CHSetting(
             [](RandomGenerator & rg, FuzzConfig &)
@@ -417,23 +545,23 @@ std::unordered_map<String, CHSetting> performanceSettings
                      "full_sorting_merge",
                      "grace_hash",
                      "hash",
-                     "ie_join",
+                     "inequality",
                      "parallel_full_sorting_merge",
                      "parallel_hash",
                      "partial_merge",
                      "prefer_partial_merge"});
-                /// `ie_join` only handles an `ON` with two inequality comparisons, so on its own it
+                /// `inequality` only handles an `ON` with two inequality comparisons, so on its own it
                 /// makes every ordinary join fail to plan. Add a fallback when the combination has
                 /// none; `grace_hash` and `parallel_hash` serve just as well, hence the substring test
-                if (res.contains("ie_join") && !res.contains("hash"))
+                if (res.contains("inequality") && !res.contains("hash"))
                     res.insert(res.size() - 1, ",hash");
                 return res;
             },
             {"'default'",
              "'grace_hash'",
              "'direct, hash'",
-             /// `ie_join` only handles an `ON` with two inequality comparisons, so keep `hash` as a fallback
-             "'ie_join, hash'",
+             /// `inequality` only handles an `ON` with two inequality comparisons, so keep `hash` as a fallback
+             "'inequality, hash'",
              "'hash'",
              "'parallel_hash'",
              "'partial_merge'",
@@ -445,6 +573,14 @@ std::unordered_map<String, CHSetting> performanceSettings
             false)},
        {"join_runtime_filter_from_fixed_hash_table", trueOrFalseSetting},
        {"join_runtime_filter_size_from_hash_table_stats", trueOrFalseSetting},
+       {"json_use_optimized_type_conversion", trueOrFalseSetting},
+       {"max_external_merge_fan_in",
+        CHSetting(
+            [](RandomGenerator & rg, FuzzConfig &)
+            { return std::to_string(rg.nextSmallNumber() < 3 ? 0 : rg.thresholdGenerator<uint64_t>(0.2, 0.2, 2, 256)); },
+            {"0", "2", "64"},
+            false)},
+       {"max_generic_compression_threads", threadSetting},
        {"move_all_conditions_to_prewhere", trueOrFalseSetting},
        {"move_primary_key_columns_to_end_of_prewhere", trueOrFalseSetting},
        {"optimize_aggregation_in_order", trueOrFalseSetting},
@@ -454,6 +590,7 @@ std::unordered_map<String, CHSetting> performanceSettings
        {"optimize_and_compare_chain_max_hash_work", CHSetting(highRange, {}, false)},
        {"optimize_append_index", trueOrFalseSetting},
        {"optimize_arithmetic_operations_in_aggregate_functions", trueOrFalseSetting},
+       {"optimize_constant_columns_after_filter", trueOrFalseSetting},
        {"optimize_dictget_tuple_element", trueOrFalseSetting},
        {"optimize_distinct_in_order", trueOrFalseSetting},
        {"optimize_distributed_group_by_sharding_key", trueOrFalseSetting},
@@ -462,6 +599,7 @@ std::unordered_map<String, CHSetting> performanceSettings
        {"optimize_group_by_constant_keys", trueOrFalseSetting},
        {"optimize_group_by_function_keys", trueOrFalseSetting},
        {"optimize_if_chain_to_multiif", trueOrFalseSetting},
+       {"optimize_if_transform_const_strings_to_lowcardinality", trueOrFalseSetting},
        {"optimize_if_transform_strings_to_enum", trueOrFalseSetting},
        {"optimize_injective_functions_in_group_by", trueOrFalseSetting},
        {"optimize_injective_functions_in_limit_by", trueOrFalseSetting},
@@ -469,16 +607,19 @@ std::unordered_map<String, CHSetting> performanceSettings
        {"optimize_inverse_dictionary_lookup", trueOrFalseSetting},
        {"optimize_limit_by_function_keys", trueOrFalseSetting},
        {"optimize_limit_by_in_order", trueOrFalseSetting},
+       {"optimize_min_max_from_files", trueOrFalseSetting},
        {"optimize_move_to_prewhere", trueOrFalseSetting},
        {"optimize_move_to_prewhere_if_final", trueOrFalseSetting},
        {"optimize_multiif_to_if", trueOrFalseSetting},
        {"optimize_normalize_count_variants", trueOrFalseSetting},
        {"optimize_prewhere_after_pushdown", trueOrFalseSetting},
+       {"optimize_projection_skip_index_ratio", probRangeSetting},
        {"optimize_qbit_distance_function_reads", trueOrFalseSetting},
        {"optimize_read_in_order", trueOrFalseSetting},
        {"optimize_read_in_reverse_order_final", trueOrFalseSetting},
        {"optimize_read_in_window_order", trueOrFalseSetting},
        {"optimize_redundant_comparisons", trueOrFalseSetting},
+       {"optimize_redundant_distinct_in_aggregate_functions", trueOrFalseSetting},
        {"optimize_redundant_functions_in_order_by", trueOrFalseSetting},
        {"optimize_respect_aliases", trueOrFalseSetting},
        {"optimize_rewrite_aggregate_function_with_if", trueOrFalseSetting},
@@ -499,6 +640,8 @@ std::unordered_map<String, CHSetting> performanceSettings
        {"optimize_trivial_count_query", trueOrFalseSetting},
        {"optimize_trivial_count_with_sparsity_filter", trueOrFalseSetting},
        {"optimize_trivial_group_by_limit_query", trueOrFalseSetting},
+       {"optimize_trivial_min_max_query", trueOrFalseSetting},
+       {"optimize_trivial_view_pushdown_to_distributed", trueOrFalseSetting},
        {"optimize_truncate_order_by_after_group_by_keys", trueOrFalseSetting},
        {"optimize_uniq_exact_radix_partitioning", trueOrFalseSetting},
        {"optimize_uniq_to_count", trueOrFalseSetting},
@@ -506,6 +649,8 @@ std::unordered_map<String, CHSetting> performanceSettings
        {"optimize_use_projection_filtering", trueOrFalseSetting},
        {"optimize_use_projections", trueOrFalseSetting},
        {"parallel_non_joined_rows_processing", trueOrFalseSetting},
+       {"parallel_replicas_for_object_storage_tables", trueOrFalseSetting},
+       {"parallel_replicas_for_queries_with_multiple_tables", trueOrFalseSetting},
        {"parallel_replicas_plan_based", trueOrFalseSetting},
        {"parallel_replicas_prefer_local_join", trueOrFalseSetting},
        {"parallel_replicas_prefer_local_replica", trueOrFalseSetting},
@@ -514,6 +659,17 @@ std::unordered_map<String, CHSetting> performanceSettings
        {"prefer_global_in_and_join", trueOrFalseSetting},
        {"prefer_localhost_replica", trueOrFalseSetting},
        {"prefer_optimize_projection", trueOrFalseSetting},
+       {"promql_push_down_label_matchers", trueOrFalseSetting},
+       {"query_condition_cache_time_condition_grid_factor",
+        CHSetting(
+            [](RandomGenerator & rg, FuzzConfig &)
+            {
+                static const DB::Strings choices = {"0", "0.5", "1", "2", "10"};
+                return rg.pickRandomly(choices);
+            },
+            {"0", "0.5", "1", "10"},
+            false)},
+       {"query_plan_aggregation_bucket_top_k", trueOrFalseSetting},
        {"query_plan_aggregation_in_order", trueOrFalseSetting},
        {"query_plan_convert_any_join_to_semi_or_anti_join", trueOrFalseSetting},
        {"query_plan_convert_outer_join_to_inner_join", trueOrFalseSetting},
@@ -524,6 +680,10 @@ std::unordered_map<String, CHSetting> performanceSettings
        {"query_plan_execute_functions_after_sorting", trueOrFalseSetting},
        {"query_plan_filter_push_down", trueOrFalseSetting},
        {"query_plan_filter_push_down_below_limit_by", trueOrFalseSetting},
+       {"query_plan_fuse_filter_into_array_join", trueOrFalseSetting},
+       {"query_plan_join_order_use_interesting_orders", trueOrFalseSetting},
+       {"query_plan_join_multiway_merge", trueOrFalseSetting},
+       {"query_plan_join_shard_by_partitions", trueOrFalseSetting},
        {"query_plan_join_shard_by_pk_ranges", trueOrFalseSetting},
        {"query_plan_join_swap_table",
         CHSetting(
@@ -534,6 +694,7 @@ std::unordered_map<String, CHSetting> performanceSettings
             },
             {"0", "1", "'auto'"},
             false)},
+       {"query_plan_lazy_materialization_for_join", trueOrFalseSetting},
        {"query_plan_lift_up_array_join", trueOrFalseSetting},
        {"query_plan_lift_up_union", trueOrFalseSetting},
        {"query_plan_lower_array_join_function", trueOrFalseSetting},
@@ -548,6 +709,7 @@ std::unordered_map<String, CHSetting> performanceSettings
        {"query_plan_merge_filter_into_join_condition", trueOrFalseSetting},
        {"query_plan_merge_filters", trueOrFalseSetting},
        {"query_plan_min_columns_for_join_lazy_indexing", CHSetting(columnsRange, {}, false)},
+       {"query_plan_optimize_count_from_text_index", trueOrFalseSetting},
        {"query_plan_optimize_join_order_algorithm",
         CHSetting(
             [](RandomGenerator & rg, FuzzConfig &) { return settingCombinations(rg, {"greedy", "dpsize", "dphyp", "dpsub"}); },
@@ -575,23 +737,33 @@ std::unordered_map<String, CHSetting> performanceSettings
             false)},
        {"query_plan_optimize_lazy_final", trueOrFalseSetting},
        {"query_plan_optimize_lazy_materialization", trueOrFalseSetting},
+       {"query_plan_optimize_lazy_materialization_for_file", trueOrFalseSetting},
        {"query_plan_optimize_lazy_materialization_for_object_storage", trueOrFalseSetting},
        {"query_plan_optimize_prewhere", trueOrFalseSetting},
        {"query_plan_propagate_predicate_across_join", trueOrFalseSetting},
        {"query_plan_push_down_limit", trueOrFalseSetting},
+       {"query_plan_push_down_limit_below_limit_by", trueOrFalseSetting},
+       {"query_plan_push_down_volume_reducing_functions", trueOrFalseSetting},
+       {"query_plan_remove_unused_joins", trueOrFalseSetting},
+       {"query_plan_remove_unused_subcolumns", trueOrFalseSetting},
        {"query_plan_push_limit_by_into_sort", trueOrFalseSetting},
        {"query_plan_remove_redundant_distinct", trueOrFalseSetting},
        {"query_plan_remove_redundant_sorting", trueOrFalseSetting},
        {"query_plan_remove_unused_columns", trueOrFalseSetting},
+       {"query_plan_replace_always_true_filter", trueOrFalseSetting},
        {"query_plan_reuse_storage_ordering_for_window_functions", trueOrFalseSetting},
        {"query_plan_short_circuit_constant_false_join", trueOrFalseSetting},
        {"query_plan_split_filter", trueOrFalseSetting},
+       {"query_plan_top_k_through_array_join", trueOrFalseSetting},
        {"query_plan_top_k_through_join", trueOrFalseSetting},
+       {"query_plan_use_shuffle_for_order_by_rand", trueOrFalseSetting},
        {"read_in_order_use_buffering", trueOrFalseSetting},
        {"read_in_order_use_virtual_row", trueOrFalseSetting},
        {"read_in_order_use_virtual_row_per_block", trueOrFalseSetting},
        {"rewrite_count_distinct_if_with_count_distinct_implementation", trueOrFalseSetting},
        {"rewrite_in_to_join", trueOrFalseSetting},
+       {"rewrite_intersect_except_distinct_to_join", trueOrFalseSetting},
+       {"secondary_indexes_enable_bulk_filtering", trueOrFalseSetting},
        {"short_circuit_function_evaluation",
         CHSetting(
             [](RandomGenerator & rg, FuzzConfig &)
@@ -601,6 +773,7 @@ std::unordered_map<String, CHSetting> performanceSettings
             },
             {"'enable'", "'force_enable'", "'disable'"},
             false)},
+       {"short_circuit_function_evaluation_reorder_arguments", trueOrFalseSetting},
        {"split_intersecting_parts_ranges_into_layers_final", trueOrFalseSetting},
        {"split_parts_ranges_into_intersecting_and_non_intersecting_final", trueOrFalseSetting},
        {"temporary_files_codec",
@@ -621,8 +794,14 @@ std::unordered_map<String, CHSetting> performanceSettings
             },
             {"'materialize'", "'lazy'"},
             false)},
+       {"use_aggregation_memory_tracker", trueOrFalseSetting},
+       {"use_concurrency_control_for_indexes", trueOrFalseSetting},
+       {"use_concurrency_control_for_max_threads", trueOrFalseSetting},
+       {"use_constant_folding_in_index_analysis", trueOrFalseSetting},
+       {"use_datalake_metadata_statistics", trueOrFalseSetting},
        {"use_iceberg_manifest_list_partition_pruning", trueOrFalseSetting},
        {"use_iceberg_partition_pruning", trueOrFalseSetting},
+       {"use_iceberg_table_statistics_ndv", trueOrFalseSetting},
        {"use_index_for_in_with_subqueries", trueOrFalseSetting},
        {"use_index_for_in_with_subqueries_max_values",
         CHSetting(
@@ -631,6 +810,7 @@ std::unordered_map<String, CHSetting> performanceSettings
             false)},
        {"use_indexes_refiner_in_read_pools", trueOrFalseSetting},
        {"use_join_disjunctions_push_down", trueOrFalseSetting},
+       {"use_join_runtime_filters_for_iceberg_pruning", trueOrFalseSetting},
        {"use_lightweight_primary_key_index_analysis", trueOrFalseSetting},
        {"use_page_cache_with_distributed_cache", trueOrFalseSetting},
        {"use_paimon_partition_pruning", trueOrFalseSetting},
@@ -638,17 +818,29 @@ std::unordered_map<String, CHSetting> performanceSettings
        {"use_partition_pruning", trueOrFalseSetting},
        {"use_primary_key", trueOrFalseSetting},
        {"use_query_condition_cache", trueOrFalseSetting},
+       {"use_query_condition_cache_for_time_conditions", trueOrFalseSetting},
        {"use_query_condition_cache_for_top_k", trueOrFalseSetting},
        {"use_reader_executor", trueOrFalseSetting},
        {"use_skip_indexes", trueOrFalseSetting},
        {"use_skip_indexes_for_disjunctions", trueOrFalseSetting},
+       {"use_skip_indexes_for_disjunctions_max_rpn_elements",
+        CHSetting(
+            [](RandomGenerator & rg, FuzzConfig &)
+            {
+                static const DB::Strings choices = {"0", "1", "8", "128", "1000"};
+                return rg.pickRandomly(choices);
+            },
+            {"0", "1", "8", "128", "1000"},
+            false)},
        {"use_skip_indexes_for_top_k", trueOrFalseSetting},
        {"use_skip_indexes_if_final", trueOrFalseSetting},
        {"use_skip_indexes_on_data_read", trueOrFalseSetting},
        {"use_statistics", trueOrFalseSetting},
        {"use_statistics_for_min_max_aggregation", trueOrFalseSetting},
        {"use_statistics_for_part_pruning", trueOrFalseSetting},
+       {"use_statistics_for_sum_avg_aggregation", trueOrFalseSetting},
        {"use_streaming_marks_compression", trueOrFalseSetting},
+       {"use_text_index_for_substring_search", trueOrFalseSetting},
        {"use_top_k_dynamic_filtering", trueOrFalseSetting},
        {"use_top_k_dynamic_filtering_for_single_string_sort_column", trueOrFalseSetting},
        {"use_top_k_dynamic_filtering_for_variable_length_types", trueOrFalseSetting}};
@@ -669,12 +861,10 @@ std::unordered_map<String, CHSetting> serverSettings = {
     {"allow_archive_path_syntax", trueOrFalseSettingNoOracle},
     {"allow_asynchronous_read_from_io_pool_for_merge_tree", trueOrFalseSettingNoOracle},
     {"allow_changing_replica_until_first_data_packet", trueOrFalseSettingNoOracle},
-    {"allow_dynamic_type_in_join_keys", trueOrFalseSettingNoOracle},
     {"allow_hyperscan", trueOrFalseSettingNoOracle},
     {"allow_lossy_numeric_supertype", CHSetting(trueOrFalse, {"0", "1"}, true)},
     {"allow_metadata_only_named_tuple_alter", trueOrFalseSettingNoOracle},
     {"allow_minmax_index_for_json", trueOrFalseSettingNoOracle},
-    {"allow_nullable_tuple_in_extracted_subcolumns", trueOrFalseSettingNoOracle},
     {"allow_prefetched_read_pool_for_local_filesystem", trueOrFalseSettingNoOracle},
     {"allow_prefetched_read_pool_for_remote_filesystem", trueOrFalseSettingNoOracle},
     {"allow_special_bool_values_inside_variant", trueOrFalseSettingNoOracle},
@@ -722,10 +912,21 @@ std::unordered_map<String, CHSetting> serverSettings = {
     {"async_insert_select_as_async_insert", trueOrFalseSettingNoOracle},
     {"async_insert_threads", CHSetting(threadSetting.random_func, {}, false)},
     {"async_insert_use_adaptive_busy_timeout", trueOrFalseSettingNoOracle},
+    {"async_insert_use_deduplication_cache", trueOrFalseSettingNoOracle},
     {"async_query_sending_for_remote", trueOrFalseSettingNoOracle},
     {"async_socket_for_remote", trueOrFalseSettingNoOracle},
     {"automatic_parallel_replicas_mode", CHSetting(zeroOneTwo, {"0", "1", "2"}, false)},
+    {"azure_skip_hidden_files", trueOrFalseSettingNoOracle},
     {"azure_validate_etag_on_read", trueOrFalseSettingNoOracle},
+    {"backup_s3_expired_token_retry_timeout_ms",
+     CHSetting(
+         [](RandomGenerator & rg, FuzzConfig &)
+         {
+             static const DB::Strings choices = {"0", "1000", "120000"};
+             return rg.pickRandomly(choices);
+         },
+         {},
+         false)},
     {"cache_warmer_threads", CHSetting(threadSetting.random_func, {}, false)},
     {"calculate_text_stack_trace", trueOrFalseSettingNoOracle},
     {"cancel_http_readonly_queries_on_client_close", trueOrFalseSettingNoOracle},
@@ -748,9 +949,19 @@ std::unordered_map<String, CHSetting> serverSettings = {
     {"check_referential_table_dependencies", trueOrFalseSettingNoOracle},
     {"check_table_dependencies", trueOrFalseSettingNoOracle},
     {"checksum_on_read", trueOrFalseSettingNoOracle},
-    {"cloud_mode", trueOrFalseSettingNoOracle},
+    /// {"cloud_mode", trueOrFalseSettingNoOracle}, not worth to randomize
     {"cloud_mode_engine",
      CHSetting([](RandomGenerator & rg, FuzzConfig &) { return std::to_string(rg.randomInt<uint32_t>(0, 4)); }, {}, false)},
+    {"cluster_function_wait_for_replica_ms",
+     CHSetting(
+         [](RandomGenerator & rg, FuzzConfig &)
+         {
+             static const DB::Strings choices = {"0", "10", "1000"};
+             return rg.pickRandomly(choices);
+         },
+         {},
+         false)},
+    {"cluster_table_function_split_by_split_offsets", trueOrFalseSetting},
     {"cluster_table_function_split_granularity",
      CHSetting(
          [](RandomGenerator & rg, FuzzConfig &)
@@ -793,6 +1004,7 @@ std::unordered_map<String, CHSetting> serverSettings = {
     {"database_datalake_require_metadata_access", trueOrFalseSettingNoOracle},
     {"database_replicated_allow_explicit_uuid", CHSetting(zeroOneTwo, {}, false)},
     {"database_replicated_allow_heavy_create", trueOrFalseSettingNoOracle},
+    {"database_replicated_allow_only_replicated_engine", trueOrFalseSettingNoOracle},
     {"database_replicated_allow_replicated_engine_arguments",
      CHSetting([](RandomGenerator & rg, FuzzConfig &) { return std::to_string(rg.randomInt<uint32_t>(0, 3)); }, {}, false)},
     {"database_replicated_always_detach_permanently", trueOrFalseSettingNoOracle},
@@ -844,6 +1056,12 @@ std::unordered_map<String, CHSetting> serverSettings = {
     {"delta_lake_enable_expression_visitor_logging", trueOrFalseSettingNoOracle},
     {"delta_lake_log_metadata", trueOrFalseSettingNoOracle},
     {"delta_lake_reload_schema_for_consistency", trueOrFalseSettingNoOracle},
+    /// Time travel and the change data feed range: versions start at 0
+    {"delta_lake_snapshot_end_version",
+     CHSetting([](RandomGenerator & rg, FuzzConfig &) { return getNextLakeVersion(rg, 0); }, {}, false)},
+    {"delta_lake_snapshot_start_version",
+     CHSetting([](RandomGenerator & rg, FuzzConfig &) { return getNextLakeVersion(rg, 0); }, {}, false)},
+    {"delta_lake_snapshot_version", CHSetting([](RandomGenerator & rg, FuzzConfig &) { return getNextLakeVersion(rg, 0); }, {}, false)},
     {"delta_lake_throw_on_engine_predicate_error", trueOrFalseSettingNoOracle},
     {"describe_include_subcolumns", trueOrFalseSettingNoOracle},
     {"describe_include_virtual_columns", trueOrFalseSettingNoOracle},
@@ -877,8 +1095,12 @@ std::unordered_map<String, CHSetting> serverSettings = {
     {"distributed_cache_write_request_max_tries", CHSetting(highRange, {}, false)},
     {"distributed_foreground_insert", trueOrFalseSettingNoOracle},
     {"distributed_group_by_no_merge", CHSetting(zeroOneTwo, {}, false)},
+    {"distributed_group_by_top_k",
+     CHSetting(
+         [](RandomGenerator & rg, FuzzConfig &) { return std::to_string(rg.thresholdGenerator<uint64_t>(0.2, 0.2, 0, 100)); }, {}, false)},
     {"distributed_index_analysis", trueOrFalseSetting},
     {"distributed_index_analysis_for_non_shared_merge_tree", trueOrFalseSetting},
+    {"distributed_index_analysis_on_stateless_workers", trueOrFalseSetting},
     {"distributed_index_analysis_only_on_coordinator", trueOrFalseSetting},
     {"distributed_insert_skip_read_only_replicas", trueOrFalseSettingNoOracle},
     {"distributed_plan_default_reader_bucket_count",
@@ -899,7 +1121,6 @@ std::unordered_map<String, CHSetting> serverSettings = {
          {"''", "'Persisted'", "'Streaming'"},
          false)},
     {"distributed_plan_force_shuffle_aggregation", trueOrFalseSetting},
-    {"distributed_plan_partial_aggregation_before_shuffle", trueOrFalseSetting},
     {"distributed_plan_optimize_exchanges", trueOrFalseSetting},
     {"distributed_plan_prefer_replicas_over_workers", trueOrFalseSettingNoOracle},
     {"distributed_plan_read_in_order", trueOrFalseSettingNoOracle},
@@ -915,9 +1136,7 @@ std::unordered_map<String, CHSetting> serverSettings = {
          false)},
     {"distributed_push_down_limit", trueOrFalseSetting},
     {"do_not_merge_across_partitions_select_final", trueOrFalseSettingNoOracle},
-    {"dynamic_disk_allow_from_env", trueOrFalseSettingNoOracle},
-    {"dynamic_disk_allow_from_zk", trueOrFalseSettingNoOracle},
-    {"dynamic_disk_allow_include", trueOrFalseSettingNoOracle},
+    {"drop_partition_removes_parts_immediately", trueOrFalseSettingNoOracle},
     {"empty_result_for_aggregation_by_constant_keys_on_empty_set", trueOrFalseSettingNoOracle},
     {"enable_blob_storage_log", trueOrFalseSettingNoOracle},
     {"enable_blob_storage_log_for_read_operations", trueOrFalseSettingNoOracle},
@@ -934,6 +1153,7 @@ std::unordered_map<String, CHSetting> serverSettings = {
     {"enable_memory_bound_merging_of_aggregation_results", trueOrFalseSettingNoOracle},
     {"enable_multiple_prewhere_read_steps", trueOrFalseSetting},
     {"enable_named_columns_in_function_tuple", trueOrFalseSettingNoOracle},
+    /// Needed by `use_hive_partitioning` on the `S3Queue` and `AzureQueue` engines
     {"enable_parallel_blocks_marshalling", trueOrFalseSettingNoOracle},
     {"enable_parsing_to_custom_serialization", trueOrFalseSetting},
     {"enable_positional_arguments_for_projections", trueOrFalseSettingNoOracle},
@@ -960,6 +1180,8 @@ std::unordered_map<String, CHSetting> serverSettings = {
     {"except_default_mode", setSetting},
     {"exclude_materialize_skip_indexes_on_insert",
      CHSetting([](RandomGenerator & rg, FuzzConfig &) { return settingCombinations(rg, {"i0", "i1", "i2"}); }, {}, false)},
+    {"exclude_materialize_statistics_on_insert",
+     CHSetting([](RandomGenerator & rg, FuzzConfig &) { return settingCombinations(rg, {"c0", "c1", "c2"}); }, {}, false)},
     {"explain_query_plan_default",
      CHSetting(
          [](RandomGenerator & rg, FuzzConfig &)
@@ -1003,6 +1225,7 @@ std::unordered_map<String, CHSetting> serverSettings = {
     {"force_aggregate_partitions_independently", trueOrFalseSetting},
     {"force_creating_set_partitions_independently", trueOrFalseSetting},
     {"force_distinct_partitions_independently", trueOrFalseSetting},
+    {"force_primary_key_reverse_order", trueOrFalseSettingNoOracle},
     {"force_read_through_distributed_cache",
      CHSetting(
          [](RandomGenerator & rg, FuzzConfig &)
@@ -1061,6 +1284,7 @@ std::unordered_map<String, CHSetting> serverSettings = {
     {"hdfs_create_new_file_on_insert", trueOrFalseSettingNoOracle},
     {"hdfs_ignore_file_doesnt_exist", trueOrFalseSettingNoOracle},
     {"hdfs_skip_empty_files", trueOrFalseSettingNoOracle},
+    {"hdfs_skip_hidden_files", trueOrFalseSettingNoOracle},
     {"hdfs_throw_on_zero_files_match", trueOrFalseSettingNoOracle},
     {"http_allow_database_as_path", trueOrFalseSettingNoOracle},
     {"http_allow_filters_as_path", trueOrFalseSettingNoOracle},
@@ -1071,6 +1295,7 @@ std::unordered_map<String, CHSetting> serverSettings = {
     {"http_max_fields", CHSetting(highRange, {}, false)},
     {"http_max_request_header_size", CHSetting(highRange, {}, false)},
     {"http_native_compression_disable_checksumming_on_decompress", trueOrFalseSettingNoOracle},
+    {"http_put_create_table_with_inferred_schema_if_not_exists", trueOrFalseSettingNoOracle},
     {"http_response_buffer_size", CHSetting(highRange, {}, false)},
     {"http_skip_not_found_url_for_globs", trueOrFalseSettingNoOracle},
     {"http_wait_end_of_query", trueOrFalseSettingNoOracle},
@@ -1090,6 +1315,29 @@ std::unordered_map<String, CHSetting> serverSettings = {
     {"iceberg_expire_default_min_snapshots_to_keep",
      CHSetting(
          [](RandomGenerator & rg, FuzzConfig &) { return std::to_string(rg.thresholdGenerator<uint64_t>(0.2, 0.2, 0, 10)); }, {}, false)},
+    {"iceberg_insert_commit_retry_initial_backoff_ms",
+     CHSetting(
+         [](RandomGenerator & rg, FuzzConfig &) { return std::to_string(rg.thresholdGenerator<uint64_t>(0.2, 0.2, 0, 1000)); }, {}, false)},
+    {"iceberg_insert_commit_retry_max_backoff_ms",
+     CHSetting(
+         [](RandomGenerator & rg, FuzzConfig &) { return std::to_string(rg.thresholdGenerator<uint64_t>(0.2, 0.2, 0, 10000)); },
+         {},
+         false)},
+    {"iceberg_insert_max_data_files_in_upload",
+     CHSetting(
+         [](RandomGenerator & rg, FuzzConfig &) { return std::to_string(rg.thresholdGenerator<uint64_t>(0.2, 0.2, 0, 16)); }, {}, false)},
+    {"iceberg_insert_merge_manifests", trueOrFalseSettingNoOracle},
+    {"iceberg_insert_single_manifest_for_all_partitions", trueOrFalseSettingNoOracle},
+    {"iceberg_insert_snapshot_interval_minutes",
+     CHSetting(
+         [](RandomGenerator & rg, FuzzConfig &)
+         {
+             static const DB::Strings choices = {"0", "0.001", "1", "60"};
+             return rg.pickRandomly(choices);
+         },
+         {},
+         false)},
+    {"iceberg_list_only_v_prefixed_metadata_files", trueOrFalseSettingNoOracle},
     {"iceberg_manifest_min_count_to_compact",
      CHSetting(
          [](RandomGenerator & rg, FuzzConfig &) { return std::to_string(rg.thresholdGenerator<uint64_t>(0.2, 0.2, 0, 100)); },
@@ -1116,6 +1364,7 @@ std::unordered_map<String, CHSetting> serverSettings = {
      CHSetting([](RandomGenerator &, FuzzConfig & fc) { return fc.getRandomIcebergHistoryValue("\"snapshot_id\""); }, {}, false)},
     {"iceberg_timestamp_ms", CHSetting([](RandomGenerator & rg, FuzzConfig & fc) { return getNextIcebergTimestamp(rg, fc); }, {}, false)},
     {"iceberg_tolerate_conflicting_manifest_schemas", trueOrFalseSettingNoOracle},
+    {"iceberg_write_table_statistics_ndv", trueOrFalseSettingNoOracle},
     {"ignore_format_null_for_explain", trueOrFalseSettingNoOracle},
     {"ignore_materialized_views_with_dropped_target_table", trueOrFalseSettingNoOracle},
     {"ignore_on_cluster_for_replicated_access_entities_queries", trueOrFalseSettingNoOracle},
@@ -1123,6 +1372,7 @@ std::unordered_map<String, CHSetting> serverSettings = {
     {"ignore_on_cluster_for_replicated_handler_queries", trueOrFalseSettingNoOracle},
     {"ignore_on_cluster_for_replicated_named_collections_queries", trueOrFalseSettingNoOracle},
     {"ignore_on_cluster_for_replicated_udf_queries", trueOrFalseSettingNoOracle},
+    {"implicit_merge_of_aggregate_function_states", trueOrFalseSettingNoOracle},
     {"implicit_select", trueOrFalseSettingNoOracle},
     {"inject_random_order_for_select_without_order_by", trueOrFalseSettingNoOracle},
     {"input_format_allow_errors_num", CHSetting(highRange, {}, false)},
@@ -1206,10 +1456,10 @@ std::unordered_map<String, CHSetting> serverSettings = {
     {"input_format_orc_filter_push_down", trueOrFalseSetting},
     {"input_format_orc_skip_columns_with_unsupported_types_in_schema_inference", trueOrFalseSettingNoOracle},
     {"input_format_parallel_parsing", trueOrFalseSetting},
-    {"input_format_parquet_allow_geoparquet_parser", trueOrFalseSettingNoOracle},
     {"input_format_parquet_allow_missing_columns", trueOrFalseSettingNoOracle},
     {"input_format_parquet_bloom_filter_push_down", trueOrFalseSetting},
     {"input_format_parquet_case_insensitive_column_matching", trueOrFalseSettingNoOracle},
+    {"input_format_parquet_detect_variant_by_structure", trueOrFalseSettingNoOracle},
     {"input_format_parquet_enable_json_parsing", trueOrFalseSettingNoOracle},
     {"input_format_parquet_enable_row_group_prefetch", trueOrFalseSettingNoOracle},
     {"input_format_parquet_filter_push_down", trueOrFalseSetting},
@@ -1225,6 +1475,7 @@ std::unordered_map<String, CHSetting> serverSettings = {
     {"input_format_protobuf_oneof_presence", trueOrFalseSettingNoOracle},
     {"input_format_protobuf_skip_fields_with_unsupported_types_in_schema_inference", trueOrFalseSettingNoOracle},
     {"input_format_read_datetime_number_as_raw_value", trueOrFalseSettingNoOracle},
+    {"input_format_skip_duplicated_fields", trueOrFalseSettingNoOracle},
     {"input_format_skip_unknown_fields", trueOrFalseSettingNoOracle},
     {"input_format_sqlite_table_name",
      CHSetting(
@@ -1247,9 +1498,9 @@ std::unordered_map<String, CHSetting> serverSettings = {
     {"input_format_tsv_use_best_effort_in_schema_inference", trueOrFalseSettingNoOracle},
     {"input_format_values_accurate_types_of_literals", trueOrFalseSettingNoOracle},
     {"input_format_vortex_filter_push_down", trueOrFalseSetting},
+    {"input_format_vortex_max_block_size", CHSetting(rowsRangeNonZero, {}, false)},
     {"input_format_vortex_preserve_order", trueOrFalseSetting},
     {"input_format_values_deduce_templates_of_expressions", trueOrFalseSettingNoOracle},
-    {"insert_allow_materialized_columns", trueOrFalseSettingNoOracle},
     {"insert_deduplicate", trueOrFalseSettingNoOracle},
     {"insert_distributed_one_random_shard", trueOrFalseSettingNoOracle},
     {"insert_null_as_default", trueOrFalseSettingNoOracle},
@@ -1266,6 +1517,15 @@ std::unordered_map<String, CHSetting> serverSettings = {
     {"insert_shard_id",
      CHSetting(
          [](RandomGenerator & rg, FuzzConfig &) { return std::to_string(rg.thresholdGenerator<uint64_t>(0.2, 0.2, 1, 2)); }, {}, false)},
+    {"insert_squashing_max_memory_ratio",
+     CHSetting(
+         [](RandomGenerator & rg, FuzzConfig &)
+         {
+             static const DB::Strings choices = {"0", "0.0001", "0.01", "0.1125", "0.5", "1"};
+             return rg.pickRandomly(choices);
+         },
+         {},
+         false)},
     {"intersect_default_mode", setSetting},
     {"interval_output_format",
      CHSetting(
@@ -1310,6 +1570,7 @@ std::unordered_map<String, CHSetting> serverSettings = {
     {"join_use_nulls", trueOrFalseSettingNoOracle},
     {"joined_block_split_single_row", trueOrFalseSetting},
     {"json_extract_named_tuples_as_objects", trueOrFalseSettingNoOracle},
+    {"json_extract_use_cast_string_to_date_time_mode", trueOrFalseSettingNoOracle},
     {"json_type_escape_dots_in_keys", trueOrFalseSettingNoOracle},
     {"keeper_map_strict_mode", trueOrFalseSettingNoOracle},
     {"kill_throw_if_noop", trueOrFalseSettingNoOracle},
@@ -1365,10 +1626,107 @@ std::unordered_map<String, CHSetting> serverSettings = {
          },
          {"'read'", "'pread'", "'mmap'", "'pread_threadpool'", "'io_uring'", "'pread_fake_async'"},
          false)},
+    {"log_query_plans", trueOrFalseSettingNoOracle},
+    {"log_query_plans_join_matches", trueOrFalseSettingNoOracle},
+    {"log_query_plans_probability", CHSetting(probRange, {}, false)},
+    {"log_query_plans_time", trueOrFalseSettingNoOracle},
+    {"max_bytes_ratio_before_external_limit_by", probRangeSetting},
+    {"obfuscate_markov_determinator_sliding_window_size",
+     CHSetting(
+         [](RandomGenerator & rg, FuzzConfig &)
+         {
+             static const DB::Strings choices = {"0", "1", "8", "64"};
+             return rg.pickRandomly(choices);
+         },
+         {},
+         false)},
+    {"obfuscate_markov_frequency_add",
+     CHSetting(
+         [](RandomGenerator & rg, FuzzConfig &)
+         {
+             static const DB::Strings choices = {"0", "1", "10"};
+             return rg.pickRandomly(choices);
+         },
+         {},
+         false)},
+    {"obfuscate_markov_frequency_cutoff",
+     CHSetting(
+         [](RandomGenerator & rg, FuzzConfig &)
+         {
+             static const DB::Strings choices = {"0", "1", "5", "100"};
+             return rg.pickRandomly(choices);
+         },
+         {},
+         false)},
+    {"obfuscate_markov_frequency_desaturate",
+     CHSetting(
+         [](RandomGenerator & rg, FuzzConfig &)
+         {
+             static const DB::Strings choices = {"0", "0.5", "1"};
+             return rg.pickRandomly(choices);
+         },
+         {},
+         false)},
+    {"obfuscate_markov_num_buckets_cutoff",
+     CHSetting(
+         [](RandomGenerator & rg, FuzzConfig &)
+         {
+             static const DB::Strings choices = {"0", "1", "10"};
+             return rg.pickRandomly(choices);
+         },
+         {},
+         false)},
+    {"obfuscate_markov_order",
+     CHSetting(
+         [](RandomGenerator & rg, FuzzConfig &)
+         {
+             static const DB::Strings choices = {"1", "2", "5", "10"};
+             return rg.pickRandomly(choices);
+         },
+         {},
+         false)},
+    {"obfuscate_seed",
+     CHSetting(
+         [](RandomGenerator & rg, FuzzConfig &)
+         {
+             static const DB::Strings choices = {"''", "'buzzhouse'", "'seed'"};
+             return rg.pickRandomly(choices);
+         },
+         {},
+         false)},
+    {"optimize_move_to_prewhere_respect_short_circuit", trueOrFalseSettingNoOracle},
     {"optimize_mutations_with_partition_pruning", trueOrFalseSettingNoOracle},
     {"parallel_view_processing", trueOrFalseSettingNoOracle},
+    {"promql_max_points_per_series",
+     CHSetting(
+         [](RandomGenerator & rg, FuzzConfig &) { return std::to_string(rg.thresholdGenerator<uint64_t>(0.2, 0.2, 0, 20000)); },
+         {},
+         false)},
     {"query_plan_try_use_vector_search", trueOrFalseSettingNoOracle},
     {"reserve_memory", CHSetting(bytesRange, {}, false)},
+    {"s3_list_object_parallelism",
+     CHSetting(
+         [](RandomGenerator & rg, FuzzConfig &) { return std::to_string(rg.thresholdGenerator<uint64_t>(0.2, 0.2, 0, 64)); }, {}, false)},
+    {"s3_request_payer",
+     CHSetting(
+         [](RandomGenerator & rg, FuzzConfig &)
+         {
+             static const DB::Strings choices = {"'none'", "'requester'"};
+             return rg.pickRandomly(choices);
+         },
+         {},
+         false)},
+    {"sql_security_view_isolation",
+     CHSetting(
+         [](RandomGenerator & rg, FuzzConfig &)
+         {
+             static const DB::Strings choices = {"'opaque'", "'key_lookup'"};
+             return rg.pickRandomly(choices);
+         },
+         {},
+         false)},
+    {"throw_on_unknown_storage_setting", trueOrFalseSettingNoOracle},
+    {"truncate_removes_parts_immediately", trueOrFalseSettingNoOracle},
     {"url_wildcard_max_directories_to_read", CHSetting(highRange, {}, false)},
 };
 
@@ -1445,15 +1803,50 @@ static std::unordered_map<String, CHSetting> serverSettings2 = {
      CHSetting([](RandomGenerator & rg, FuzzConfig &) { return std::to_string(rg.randomInt<uint32_t>(1, 128)); }, {}, false)},
     {"merge_tree_determine_task_size_by_prewhere_columns", trueOrFalseSetting},
     {"merge_tree_generic_exclusion_search_max_steps", CHSetting(highRange, {}, false)},
+    {"merge_tree_read_end_tasks_per_stream",
+     CHSetting([](RandomGenerator & rg, FuzzConfig &) { return std::to_string(rg.randomInt<uint32_t>(0, 128)); }, {"0", "1", "32", "128"}, false)},
     {"merge_tree_use_const_size_tasks_for_remote_reading", trueOrFalseSettingNoOracle},
     {"merge_tree_use_v1_object_and_dynamic_serialization", trueOrFalseSettingNoOracle},
     {"metrics_perf_events_enabled", trueOrFalseSettingNoOracle},
+    {"metrics_perf_events_list",
+     CHSetting(
+         [](RandomGenerator & rg, FuzzConfig &)
+         {
+             /// Empty opens every event for each thread, and some events are unsupported on VMs, each logging a warning
+             return settingCombinations(
+                 rg,
+                 {"PerfCPUCycles",
+                  "PerfInstructions",
+                  "PerfCacheReferences",
+                  "PerfCacheMisses",
+                  "PerfBranchInstructions",
+                  "PerfBranchMisses",
+                  "PerfBusCycles",
+                  "PerfStalledCyclesFrontend",
+                  "PerfStalledCyclesBackend",
+                  "PerfRefCPUCycles",
+                  "PerfCPUClock",
+                  "PerfTaskClock",
+                  "PerfContextSwitches",
+                  "PerfCPUMigrations",
+                  "PerfAlignmentFaults",
+                  "PerfEmulationFaults",
+                  "PerfDataTLBReferences",
+                  "PerfDataTLBMisses",
+                  "PerfInstructionTLBReferences",
+                  "PerfInstructionTLBMisses",
+                  "PerfLocalMemoryReferences",
+                  "PerfLocalMemoryMisses"});
+         },
+         {},
+         false)},
     {"min_count_to_compile_aggregate_expression", CHSetting(zeroToThree, {"0", "1", "2", "3"}, false)},
     {"min_count_to_compile_expression", CHSetting(zeroToThree, {"0", "1", "2", "3"}, false)},
     {"min_count_to_compile_regular_expression", CHSetting(zeroToThree, {"0", "1", "2", "3"}, false)},
     {"min_count_to_compile_sort_description", CHSetting(zeroToThree, {"0", "1", "2", "3"}, false)},
     {"min_filtered_ratio_for_lazy_final", probRangeSetting},
     {"min_hit_rate_to_use_consecutive_keys_optimization", probRangeSetting},
+    {"min_marks_per_part_to_load_statistics", CHSetting([](RandomGenerator & rg, FuzzConfig &) { return std::to_string(rg.randomInt<uint32_t>(0, 128)); }, {"0", "64", "1000000"}, false)},
     {"min_rows_ratio_for_hash_join_row_store",
      CHSetting(
          [](RandomGenerator & rg, FuzzConfig &) { return std::to_string(rg.thresholdGenerator<double>(0.2, 0.2, 0.0, 100.0)); },
@@ -1490,6 +1883,7 @@ static std::unordered_map<String, CHSetting> serverSettings2 = {
     {"optimize_count_from_files", trueOrFalseSetting},
     {"optimize_dry_run_check_part", trueOrFalseSettingNoOracle},
     {"optimize_extract_common_expressions", trueOrFalseSetting},
+    {"optimize_insert_select_in_order", trueOrFalseSettingNoOracle},
     {"optimize_min_equality_disjunction_chain_length",
      CHSetting(
          [](RandomGenerator & rg, FuzzConfig &) { return std::to_string(rg.randomInt<uint32_t>(0, 10)); }, {"0", "1", "5", "10"}, false)},
@@ -1511,7 +1905,6 @@ static std::unordered_map<String, CHSetting> serverSettings2 = {
     {"optimize_time_filter_with_preimage", trueOrFalseSetting},
     {"merge_tree_prefetch_json_shared_data_substreams", trueOrFalseSettingNoOracle},
     {"optimize_trivial_insert_select", trueOrFalseSetting},
-    {"optimize_trivial_view_pushdown_to_distributed", trueOrFalseSetting},
     {"output_format_arrow_compression_method",
      CHSetting(
          [](RandomGenerator & rg, FuzzConfig &)
@@ -1523,7 +1916,9 @@ static std::unordered_map<String, CHSetting> serverSettings2 = {
          false)},
     {"output_format_arrow_fixed_string_as_fixed_byte_array", trueOrFalseSettingNoOracle},
     {"output_format_arrow_low_cardinality_as_dictionary", trueOrFalseSettingNoOracle},
+    {"output_format_arrow_max_record_batch_size_bytes", CHSetting(bytesRangeNonZero, {}, false)},
     {"output_format_arrow_string_as_string", trueOrFalseSettingNoOracle},
+    {"output_format_arrow_uuid_as_fixed_byte_array", trueOrFalseSettingNoOracle},
     {"output_format_arrow_unsupported_types",
      CHSetting(
          [](RandomGenerator & rg, FuzzConfig &)
@@ -1540,7 +1935,7 @@ static std::unordered_map<String, CHSetting> serverSettings2 = {
      CHSetting(
          [](RandomGenerator & rg, FuzzConfig &)
          {
-             static const DB::Strings choices = {"'null'", "'deflate'", "'snappy'", "'zstd'"};
+             static const DB::Strings choices = {"'null'", "'deflate'", "'snappy'", "'zstd'", "'bzip2'", "'xz'"};
              return rg.pickRandomly(choices);
          },
          {},
@@ -1664,11 +2059,23 @@ static std::unordered_map<String, CHSetting> serverSettings2 = {
          },
          {},
          false)},
+    {"output_format_vortex_compression",
+     CHSetting(
+         [](RandomGenerator & rg, FuzzConfig &)
+         {
+             static const DB::Strings choices = {"'default'", "'compact'"};
+             return rg.pickRandomly(choices);
+         },
+         {},
+         false)},
+    {"output_format_vortex_parallel_encoding", trueOrFalseSetting},
+    {"output_format_vortex_string_as_string", trueOrFalseSettingNoOracle},
     {"output_format_write_statistics", trueOrFalseSettingNoOracle},
     {"page_cache_inject_eviction", trueOrFalseSettingNoOracle},
+    /// Targeted snapshot read of Paimon incremental mode; snapshot ids start at 1
+    {"paimon_target_snapshot_id", CHSetting([](RandomGenerator & rg, FuzzConfig &) { return getNextLakeVersion(rg, 1); }, {}, false)},
     {"parallel_distributed_insert_select", CHSetting(zeroOneTwo, {}, false)},
     {"parallel_replicas_allow_in_with_subquery", trueOrFalseSetting},
-    {"parallel_replicas_allow_materialized_views", trueOrFalseSettingNoOracle},
     {"parallel_replicas_allow_merge_tables", trueOrFalseSettingNoOracle},
     {"parallel_replicas_allow_view_over_mergetree", trueOrFalseSettingNoOracle},
     {"parallel_replicas_custom_key_range_lower", CHSetting(highRange, {}, false)},
@@ -1676,8 +2083,6 @@ static std::unordered_map<String, CHSetting> serverSettings2 = {
     {"parallel_replicas_filter_pushdown", trueOrFalseSetting},
     {"parallel_replicas_for_cluster_engines", trueOrFalseSetting},
     {"parallel_replicas_for_non_replicated_merge_tree", trueOrFalseSetting},
-    {"parallel_replicas_for_object_storage_tables", trueOrFalseSetting},
-    {"parallel_replicas_for_queries_with_multiple_tables", trueOrFalseSetting},
     {"parallel_replicas_index_analysis_only_on_coordinator", trueOrFalseSetting},
     {"parallel_replicas_local_plan", trueOrFalseSetting},
     {"parallel_replicas_mark_segment_size", CHSetting(highRange, {}, false)},
@@ -1737,11 +2142,9 @@ static std::unordered_map<String, CHSetting> serverSettings2 = {
          {},
          false)},
     {"query_condition_cache_store_conditions_as_plaintext", trueOrFalseSettingNoOracle},
-    {"query_plan_aggregation_bucket_top_k", trueOrFalseSetting},
     {"query_plan_aggregation_having_prefilter", trueOrFalseSettingNoOracle},
     {"query_plan_convert_join_to_in", trueOrFalseSettingNoOracle},
     {"query_plan_display_internal_aliases", trueOrFalseSettingNoOracle},
-    {"query_plan_fuse_filter_into_array_join", trueOrFalseSetting},
     {"query_plan_max_limit_for_top_k_optimization",
      CHSetting(
          [](RandomGenerator & rg, FuzzConfig &) { return std::to_string(rg.thresholdGenerator<uint64_t>(0.2, 0.2, 0, 1000)); },
@@ -1750,13 +2153,11 @@ static std::unordered_map<String, CHSetting> serverSettings2 = {
     {"query_plan_max_step_description_length",
      CHSetting(
          [](RandomGenerator & rg, FuzzConfig &) { return std::to_string(rg.thresholdGenerator<uint64_t>(0.2, 0.2, 0, 1000)); }, {}, false)},
-    {"query_plan_optimize_count_from_text_index", trueOrFalseSetting},
-    {"query_plan_optimize_lazy_materialization_for_file", trueOrFalseSetting},
-    {"query_plan_push_down_volume_reducing_functions", trueOrFalseSetting},
     {"query_plan_read_in_order_through_join", trueOrFalseSetting},
     {"query_plan_text_index_add_hint", trueOrFalseSetting},
     {"read_from_distributed_cache_if_exists_otherwise_bypass_cache", trueOrFalseSetting},
     {"read_from_filesystem_cache_if_exists_otherwise_bypass_cache", trueOrFalseSetting},
+    {"read_from_filesystem_cache_if_exists_otherwise_cache_temporarily", trueOrFalseSetting},
     {"read_from_page_cache_if_exists_otherwise_bypass_cache", trueOrFalseSetting},
     {"read_in_order_two_level_merge_threshold",
      CHSetting(
@@ -1788,6 +2189,7 @@ static std::unordered_map<String, CHSetting> serverSettings2 = {
     {"restore_replace_external_engines_to_null", trueOrFalseSettingNoOracle},
     {"restore_replace_external_table_functions_to_null", trueOrFalseSettingNoOracle},
     {"restore_replicated_merge_tree_to_shared_merge_tree", trueOrFalseSettingNoOracle},
+    {"s3_use_idempotency_id", trueOrFalseSettingNoOracle},
     {"semi_join_include_columns_from_both_sides", trueOrFalseSettingNoOracle},
     /// Only a ratio above 1 shrinks anything; 1 and below is the disabled default.
     {"shrink_over_allocated_columns_min_waste_ratio",
@@ -1795,6 +2197,7 @@ static std::unordered_map<String, CHSetting> serverSettings2 = {
          [](RandomGenerator & rg, FuzzConfig &) { return std::to_string(rg.thresholdGenerator<double>(0.2, 0.2, 1.0, 10.0)); },
          {"1.0", "1.01", "1.5", "2", "10"},
          false)},
+    {"sql_compatible_division_for_integers", trueOrFalseSettingNoOracle},
     {"time_series_prefer_recent_samples_table", trueOrFalseSetting},
     {"rows_before_aggregation", trueOrFalseSettingNoOracle},
     {"s3_allow_multipart_copy", trueOrFalseSettingNoOracle},
@@ -1804,6 +2207,7 @@ static std::unordered_map<String, CHSetting> serverSettings2 = {
     {"s3_create_new_file_on_insert", trueOrFalseSettingNoOracle},
     {"s3_ignore_file_doesnt_exist", trueOrFalseSettingNoOracle},
     {"s3_skip_empty_files", trueOrFalseSettingNoOracle},
+    {"s3_skip_hidden_files", trueOrFalseSettingNoOracle},
     {"s3_slow_all_threads_after_network_error", trueOrFalseSettingNoOracle},
     {"s3_throw_on_zero_files_match", trueOrFalseSettingNoOracle},
     {"s3_upload_checksum_algorithm",
@@ -1846,7 +2250,6 @@ static std::unordered_map<String, CHSetting> serverSettings2 = {
     {"schema_inference_use_cache_for_hdfs", trueOrFalseSettingNoOracle},
     {"schema_inference_use_cache_for_s3", trueOrFalseSettingNoOracle},
     {"schema_inference_use_cache_for_url", trueOrFalseSettingNoOracle},
-    {"secondary_indexes_enable_bulk_filtering", trueOrFalseSetting},
     {"select_sequential_consistency", trueOrFalseSetting},
     {"send_logs_level",
      CHSetting(
@@ -1861,8 +2264,8 @@ static std::unordered_map<String, CHSetting> serverSettings2 = {
     {"send_profile_events", trueOrFalseSettingNoOracle},
     {"send_progress_in_http_headers", trueOrFalseSettingNoOracle},
     {"send_table_structure_on_insert_with_inline_data", trueOrFalseSettingNoOracle},
-    {"serialize_query_plan", trueOrFalseSetting},
-    {"serialize_string_in_memory_with_zero_byte", trueOrFalseSettingNoOracle},
+    /// A server without `process_query_plan_packet` refuses plans over connections without a cluster secret, e.g. `remote`
+    {"serialize_query_plan", trueOrFalseSettingNoOracle},
     {"session_query_ids_history_size", CHSetting(rowsRange, {}, false)},
     {"shared_merge_tree_sequential_consistency_initial_parts_update_backoff_ms",
      CHSetting(
@@ -1990,6 +2393,7 @@ static std::unordered_map<String, CHSetting> serverSettings2 = {
     {"transform_null_in", trueOrFalseSettingNoOracle},
     {"traverse_shadow_remote_data_paths", trueOrFalseSettingNoOracle},
     {"type_json_allow_duplicated_key_with_literal_and_nested_object", trueOrFalseSettingNoOracle},
+    {"type_json_skip_duplicate_key_detection", trueOrFalseSettingNoOracle},
     {"type_json_skip_duplicated_paths", trueOrFalseSettingNoOracle},
     {"type_json_skip_invalid_typed_paths", trueOrFalseSettingNoOracle},
     {"type_json_skip_null_typed_paths", trueOrFalseSettingNoOracle},
@@ -2024,18 +2428,21 @@ static std::unordered_map<String, CHSetting> serverSettings2 = {
          },
          {},
          false)},
+    {"use_ai_call_result_cache", trueOrFalseSettingNoOracle},
     {"use_async_executor_for_materialized_views", trueOrFalseSettingNoOracle},
     {"use_cache_for_count_from_files", trueOrFalseSetting},
     {"use_client_time_zone", trueOrFalseSettingNoOracle},
     {"use_columns_cache", trueOrFalseSetting},
     {"use_concurrency_control", trueOrFalseSettingNoOracle},
-    {"use_constant_folding_in_index_analysis", trueOrFalseSetting},
     {"use_hash_table_stats_for_join_reordering", trueOrFalseSetting},
     {"use_hedged_requests", trueOrFalseSetting},
     {"use_hive_partitioning", trueOrFalseSettingNoOracle},
     {"use_iceberg_metadata_files_cache", trueOrFalseSetting},
+    {"use_page_cache_lookahead_for_text_index", trueOrFalseSettingNoOracle},
     {"use_paimon_metadata_files_cache", trueOrFalseSetting},
     {"use_legacy_to_time", trueOrFalseSettingNoOracle},
+    {"use_lz4_library_decompression", trueOrFalseSetting},
+    {"use_native_gcs", trueOrFalseSettingNoOracle},
     {"use_page_cache_for_disks_without_file_cache", trueOrFalseSetting},
     {"use_page_cache_for_local_disks", trueOrFalseSetting},
     {"use_page_cache_for_object_storage", trueOrFalseSetting},
@@ -2043,7 +2450,6 @@ static std::unordered_map<String, CHSetting> serverSettings2 = {
     {"use_query_cache", trueOrFalseSetting},
     {"use_roaring_bitmap_iceberg_positional_deletes", trueOrFalseSetting},
     {"use_skip_indexes_if_final_exact_mode", CHSetting(trueOrFalse, {"0", "1"}, true)},
-    {"use_statistics_cache", trueOrFalseSettingNoOracle},
     {"use_strict_insert_block_limits", trueOrFalseSettingNoOracle},
     {"use_structure_from_insertion_table_in_table_functions", CHSetting(zeroOneTwo, {}, false)},
     {"use_text_index_header_cache", trueOrFalseSetting},
@@ -2080,13 +2486,23 @@ static std::unordered_map<String, CHSetting> serverSettings2 = {
          [](RandomGenerator & rg, FuzzConfig &) { return std::to_string(rg.thresholdGenerator<double>(0.2, 0.2, 1.0, 10.0)); },
          {},
          true)},
+    {"vector_search_quantized_codes_with_rescoring", trueOrFalseSettingNoOracle},
     {"vector_search_use_quantized_codes", trueOrFalseSettingNoOracle},
     {"vector_search_with_rescoring", trueOrFalseSettingNoOracle},
     {"wait_changes_become_visible_after_commit_mode",
      CHSetting(
          [](RandomGenerator & rg, FuzzConfig &)
          {
-             static const DB::Strings choices = {"'async'", "'wait'", "'wait_unknown'"};
+             static const DB::Strings choices = {"'async'", "'wait'", "'wait_unknown'", "'wait_commit'", "'wait_visible'"};
+             return rg.pickRandomly(choices);
+         },
+         {},
+         false)},
+    {"wait_changes_become_visible_timeout_ms",
+     CHSetting(
+         [](RandomGenerator & rg, FuzzConfig &)
+         {
+             static const DB::Strings choices = {"0", "10", "1000", "10000"};
              return rg.pickRandomly(choices);
          },
          {},
@@ -2130,11 +2546,11 @@ void loadFuzzerServerSettings(const FuzzConfig & fc)
     {
         serverSettings.insert({{"implicit_transaction", trueOrFalseSettingNoOracle}});
     }
-    if (!fc.dolor_server.has_value())
+    if (!fc.dolor_server.has_value() || !fc.dolor_spark_tables)
     {
         /// Dolor writes whole-file snappy File tables in the basic/Hadoop framing (the server
         /// default), so flipping the decode mode would fail every read of them. Randomize only
-        /// when dolor is not in use; the oracle values would flip it behind the tables' back too.
+        /// when dolor writes no File tables; the oracle values would flip it behind the tables' back too.
         serverSettings.insert(
             {{"snappy_mode",
               CHSetting(
@@ -2159,6 +2575,7 @@ void loadFuzzerServerSettings(const FuzzConfig & fc)
            "default_max_bytes_in_join",
            "distributed_cache_alignment",
            "distributed_cache_min_bytes_for_seek",
+           "distributed_cache_min_inflight_bytes_to_discard_connection",
            "distributed_cache_min_inflight_bytes_to_discard_connection_on_seek",
            "distributed_cache_read_alignment",
            "filesystem_cache_boundary_alignment",
@@ -2167,18 +2584,23 @@ void loadFuzzerServerSettings(const FuzzConfig & fc)
            "group_by_two_level_threshold_bytes",
            "input_format_max_block_size_bytes",
            "input_format_parquet_dictionary_filter_push_down",
+           "input_format_parquet_filesystem_cache_min_bytes_for_seek",
+           "input_format_parquet_filesystem_cache_min_column_chunk_bytes_for_page_read",
            "input_format_parquet_local_file_min_bytes_for_seek",
-           "input_format_parquet_prefer_block_bytes",
-           "input_format_parquet_memory_low_watermark",
            "input_format_parquet_memory_high_watermark",
+           "input_format_parquet_memory_low_watermark",
+           "input_format_parquet_prefer_block_bytes",
            "join_runtime_bloom_filter_bytes",
            "max_bytes_before_external_distinct",
            "max_bytes_before_external_group_by",
            "max_bytes_before_external_join",
+           "max_bytes_before_external_limit_by",
            "max_bytes_before_external_set",
-           "max_bytes_for_lazy_final",
            "max_bytes_before_external_sort",
            "max_bytes_before_remerge_sort",
+           "max_bytes_for_external_set_bloom_filter",
+           "max_bytes_for_external_set_cache",
+           "max_bytes_for_lazy_final",
            "max_download_buffer_size",
            "max_insert_block_size_bytes",
            "max_joined_block_size_bytes",
@@ -2191,11 +2613,14 @@ void loadFuzzerServerSettings(const FuzzConfig & fc)
            "merge_tree_min_bytes_for_seek",
            "merge_tree_min_bytes_per_read_stream",
            "merge_tree_min_bytes_per_task_for_remote_reading",
+           "min_bytes_before_external_group_by",
+           "min_bytes_before_external_sort",
            "min_bytes_to_use_direct_io",
            "min_bytes_to_use_mmap_io",
            "min_external_table_block_size_bytes",
            "min_insert_block_size_bytes",
            "min_joined_block_size_bytes",
+           "min_string_column_bytes_for_hash_join_row_store",
            "page_cache_block_size",
            "page_cache_max_coalesced_bytes",
            "partial_merge_join_left_table_buffer_bytes",
@@ -2204,11 +2629,13 @@ void loadFuzzerServerSettings(const FuzzConfig & fc)
            "preferred_max_column_in_block_size_bytes",
            "prefetch_buffer_size",
            "query_cache_max_size_in_bytes",
+           "read_in_order_max_bytes_to_prefetch",
            "remote_read_min_bytes_for_seek",
            "shrink_over_allocated_columns_min_waste_bytes"};
     /// NonZeroUInt64 row-count settings — must not receive 0
     DB::Strings nonzero_rows_values
-        = {"max_insert_block_size_rows",
+        = {"distributed_plan_min_rows_per_reader",
+           "max_insert_block_size_rows",
            "merge_tree_min_read_task_size"};
     DB::Strings max_rows_values
         = {"adaptive_aggregator_freeze_threshold",
@@ -2238,6 +2665,7 @@ void loadFuzzerServerSettings(const FuzzConfig & fc)
            "min_insert_block_size_rows",
            "min_joined_block_size_rows",
            "min_outstreams_per_resize_after_split",
+           "min_rows_for_packed_string_keys_in_hash_join",
            "min_table_rows_to_use_projection_index",
            "query_cache_max_entries",
            "query_cache_min_query_runs",
@@ -2245,7 +2673,8 @@ void loadFuzzerServerSettings(const FuzzConfig & fc)
            "parallel_hash_join_threshold",
            "partial_merge_join_rows_in_right_blocks",
            "query_plan_max_limit_for_lazy_materialization",
-           "statistics_max_set_size_for_exact_selectivity_estimation"};
+           "statistics_max_set_size_for_exact_selectivity_estimation",
+           "window_sliding_aggregation_min_frame_rows"};
     /// Same generators, but kept out of the settings oracle: they cannot affect its `INSERT INTO FUNCTION file(...) SELECT`
     /// in CSV, TSV or Values (other statements, formats, logs), can only make it throw, or change its result (vector search).
     DB::Strings nonzero_bytes_values_no_oracle = {"delta_lake_insert_max_bytes_in_data_file"};
@@ -2254,9 +2683,13 @@ void loadFuzzerServerSettings(const FuzzConfig & fc)
            "azure_max_single_part_upload_size",
            "external_storage_max_read_bytes",
            "iceberg_compaction_max_bytes_in_data_file",
+           "iceberg_compaction_max_bytes_to_merge",
            "iceberg_data_file_size_lower_threshold_compaction",
            "iceberg_data_file_size_upper_threshold_compaction",
+           "iceberg_insert_manifest_target_size_bytes",
            "iceberg_insert_max_bytes_in_data_file",
+           "iceberg_insert_max_sort_buffer_bytes",
+           "log_query_plans_max_size",
            "materialize_statistics_on_insert_max_table_size",
            "max_partition_size_to_drop",
            "max_partitions_per_insert_block",
@@ -2272,9 +2705,11 @@ void loadFuzzerServerSettings(const FuzzConfig & fc)
            "output_format_arrow_record_batch_size_bytes",
            "output_format_parquet_row_group_size_bytes",
            "write_through_distributed_cache_buffer_size"};
-    DB::Strings nonzero_rows_values_no_oracle = {"delta_lake_insert_max_rows_in_data_file", "output_format_parquet_batch_size"};
+    DB::Strings nonzero_rows_values_no_oracle
+        = {"delta_lake_insert_max_rows_in_data_file", "iceberg_metadata_previous_versions_max", "output_format_parquet_batch_size"};
     DB::Strings max_rows_values_no_oracle
         = {"async_insert_max_query_number",
+           "automatic_parallel_replicas_max_counted_ranges",
            "dead_blobs_to_delay_insert",
            "dead_blobs_to_throw_insert",
            "distributed_plan_max_buffered_log_rows",
@@ -2283,8 +2718,9 @@ void loadFuzzerServerSettings(const FuzzConfig & fc)
            "function_range_max_elements_in_block",
            "glob_expansion_max_elements",
            "hnsw_candidate_list_size_for_search",
-           "iceberg_compaction_commit_batch_size",
            "iceberg_compaction_max_rows_in_data_file",
+           "iceberg_compaction_max_rows_to_merge",
+           "iceberg_insert_manifest_min_count_to_merge",
            "iceberg_insert_max_partitions",
            "iceberg_insert_max_rows_in_data_file",
            "iceberg_max_number_datafiles_to_compact",
@@ -2306,10 +2742,6 @@ void loadFuzzerServerSettings(const FuzzConfig & fc)
             "max_compress_block_size",
             "min_compress_block_size"/*,
             "output_format_orc_compression_block_size" can give std::exception */};
-    /// Context::getReadSettings() rejects these below MIN_READER_EXECUTOR_SIZE even with
-    /// use_reader_executor disabled, so anything under the floor dies in settings loading
-    /// instead of reaching the reader-executor paths.
-    DB::Strings reader_executor_sizes = {"reader_executor_block_size", "reader_executor_window_size"};
     DB::Strings max_columns_values;
 
     if (!fc.allow_query_oracles)
@@ -2332,6 +2764,7 @@ void loadFuzzerServerSettings(const FuzzConfig & fc)
              {"remote_filesystem_read_method",
               CHSetting([](RandomGenerator & rg, FuzzConfig &) { return rg.nextBool() ? "'read'" : "'threadpool'"; }, {}, false)},
              {"wait_for_async_insert", trueOrFalseSettingNoOracle}}); /// breaks table dump oracle
+        nonzero_rows_values.emplace_back("max_distributed_connections");
         max_block_sizes.insert(
             max_block_sizes.end(),
             {/*"max_analyze_depth",
@@ -2339,7 +2772,6 @@ void loadFuzzerServerSettings(const FuzzConfig & fc)
              "max_ast_elements",*/
              "max_autoincrement_series",
              /// "max_backup_bandwidth",
-             "max_distributed_connections",
              /// "max_distributed_depth",
              "max_download_threads",
              /// "max_expanded_ast_elements",
@@ -2448,29 +2880,35 @@ void loadFuzzerServerSettings(const FuzzConfig & fc)
         performanceSettings.insert({{entry, CHSetting(highRangeNonZero, {"1024", "2048", "4096", "8192", "16384"}, false)}});
         serverSettings.insert({{entry, CHSetting(highRangeNonZero, blockSizes, false)}});
     }
-    const auto readerExecutorSizeRange = [](RandomGenerator & rg, FuzzConfig &)
+    /// `Context::getReadSettings` rejects a bad combination even with `use_reader_executor` disabled: the look-ahead must be
+    /// at least the block size and twice the window size. Settings are drawn independently, so every range keeps both
+    /// rules against the defaults of the others.
+    static constexpr uint64_t reader_executor_max_block_size = UINT32_C(10) * UINT32_C(1024) * UINT32_C(1024);
+    static constexpr uint64_t reader_executor_max_window_size = DB::DEFAULT_READER_EXECUTOR_PLAN_LOOK_AHEAD / 2;
+    static_assert(reader_executor_max_block_size <= DB::DEFAULT_READER_EXECUTOR_PLAN_LOOK_AHEAD);
+    const auto readerExecutorSizeRange = [](const uint64_t min_val, const uint64_t max_val)
     {
-        return std::to_string(
-            rg.thresholdGenerator<uint64_t>(0.2, 0.2, DB::MIN_READER_EXECUTOR_SIZE, UINT32_C(10) * UINT32_C(1024) * UINT32_C(1024)));
+        return [min_val, max_val](RandomGenerator & rg, FuzzConfig &)
+        { return std::to_string(rg.thresholdGenerator<uint64_t>(0.2, 0.2, min_val, max_val)); };
     };
-    for (const auto & entry : reader_executor_sizes)
-    {
-        performanceSettings.insert({{entry, CHSetting(readerExecutorSizeRange, {"131072", "1048576", "'10M'"}, false)}});
-        serverSettings.insert({{entry, CHSetting(readerExecutorSizeRange, {"131072", "1048576", "'10M'"}, false)}});
-    }
-    /// Shares the same band, but `reader_executor_plan_look_ahead` must also be at least
-    /// `reader_executor_block_size`. Staying at or above that setting's ceiling keeps every draw
-    /// legal without coupling the two generators; same reason the oracle values start at 10 MiB.
-    const auto readerExecutorPlanLookAheadSetting = CHSetting(
-        [](RandomGenerator & rg, FuzzConfig &)
-        {
-            return std::to_string(rg.thresholdGenerator<uint64_t>(
-                0.2, 0.2, UINT32_C(10) * UINT32_C(1024) * UINT32_C(1024), DB::MAX_READER_EXECUTOR_SIZE));
-        },
-        {"'10M'", "'20M'", "'40M'"},
-        false);
-    performanceSettings.insert({{"reader_executor_plan_look_ahead", readerExecutorPlanLookAheadSetting}});
-    serverSettings.insert({{"reader_executor_plan_look_ahead", readerExecutorPlanLookAheadSetting}});
+    const std::unordered_map<String, CHSetting> reader_executor_sizes
+        = {{"reader_executor_block_size",
+            CHSetting(
+                readerExecutorSizeRange(DB::MIN_READER_EXECUTOR_SIZE, reader_executor_max_block_size),
+                {"131072", "1048576", "'10M'"},
+                false)},
+           {"reader_executor_window_size",
+            CHSetting(
+                readerExecutorSizeRange(DB::MIN_READER_EXECUTOR_SIZE, reader_executor_max_window_size),
+                {"131072", "1048576", std::to_string(reader_executor_max_window_size)},
+                false)},
+           {"reader_executor_plan_look_ahead",
+            CHSetting(
+                readerExecutorSizeRange(DB::DEFAULT_READER_EXECUTOR_PLAN_LOOK_AHEAD, DB::MAX_READER_EXECUTOR_SIZE),
+                {std::to_string(DB::DEFAULT_READER_EXECUTOR_PLAN_LOOK_AHEAD), "31457280", "41943040"},
+                false)}};
+    performanceSettings.insert(reader_executor_sizes.begin(), reader_executor_sizes.end());
+    serverSettings.insert(reader_executor_sizes.begin(), reader_executor_sizes.end());
     for (const auto & entry : max_columns_values)
     {
         chassert(!fc.allow_query_oracles);
@@ -2802,6 +3240,34 @@ void loadFuzzerServerSettings(const FuzzConfig & fc)
          {"input_format_csv_missing_nullable_as_empty_string", trueOrFalseSettingNoOracle},
          {"input_format_csv_skip_first_lines", CHSetting(rowsRange, {}, false)},
          {"input_format_custom_detect_header", trueOrFalseSettingNoOracle},
+         {"input_format_excel_header",
+          CHSetting(
+              [](RandomGenerator & rg, FuzzConfig &)
+              {
+                  static const DB::Strings choices = {"0", "1", "'auto'"};
+                  return rg.pickRandomly(choices);
+              },
+              {},
+              false)},
+         {"input_format_excel_range",
+          CHSetting(
+              [](RandomGenerator & rg, FuzzConfig &)
+              {
+                  static const DB::Strings choices = {"''", "'A1'", "'B2'", "'B2:D10'", "'B2:D'", "'A:C'", "'3:10'", "'XFD1048576'"};
+                  return rg.pickRandomly(choices);
+              },
+              {},
+              false)},
+         {"input_format_excel_sheet",
+          CHSetting(
+              [](RandomGenerator & rg, FuzzConfig &)
+              {
+                  static const DB::Strings choices = {"''", "'Sheet1'", "'Sheet1 (2)'", "'1'", "'2'", "'0'", "'t0'"};
+                  return rg.pickRandomly(choices);
+              },
+              {},
+              false)},
+         {"input_format_excel_skip_empty_rows", trueOrFalseSettingNoOracle},
          {"input_format_json_empty_as_default", trueOrFalseSettingNoOracle},
          {"input_format_json_infer_array_of_dynamic_from_array_of_different_types", trueOrFalseSettingNoOracle},
          {"input_format_json_map_as_array_of_tuples", trueOrFalseSettingNoOracle},
@@ -2820,7 +3286,7 @@ void loadFuzzerServerSettings(const FuzzConfig & fc)
          {"input_format_with_types_use_header", trueOrFalseSettingNoOracle},
          {"low_cardinality_allow_in_native_format", trueOrFalseSettingNoOracle},
          {"output_format_avro_confluent_subject", CHSetting(nastyStrings, {}, false)},
-         {"output_format_avro_rows_in_file", CHSetting(rowsRange, {}, false)},
+         {"output_format_avro_rows_in_file", CHSetting(rowsRangeNonZero, {}, false)},
          {"output_format_arrow_date_as_uint16", trueOrFalseSettingNoOracle},
          {"output_format_orc_dictionary_key_size_threshold",
           CHSetting(
@@ -2848,10 +3314,21 @@ void loadFuzzerServerSettings(const FuzzConfig & fc)
          /// {"output_format_native_encode_types_in_binary_format", trueOrFalseSettingNoOracle}, may block the client
          {"output_format_orc_row_index_stride", CHSetting(rowsRange, {}, false)},
          {"output_format_parquet_use_alp_encoding", trueOrFalseSettingNoOracle},
+         {"output_format_parquet_use_data_page_v2", trueOrFalseSettingNoOracle},
          {"output_format_parquet_write_checksums", trueOrFalseSettingNoOracle},
          {"output_format_trim_fixed_string", trueOrFalseSettingNoOracle},
          {"output_format_tsv_crlf_end_of_line", trueOrFalseSettingNoOracle},
-         {"output_format_values_escape_quote_with_quote", trueOrFalseSettingNoOracle}});
+         {"output_format_values_escape_quote_with_quote", trueOrFalseSettingNoOracle},
+         {"output_format_xlsx_sheet_name",
+          CHSetting(
+              [](RandomGenerator & rg, FuzzConfig &)
+              {
+                  static const DB::Strings choices = {"'Sheet1'", "'t0'", "'1'", "''", "'a/b'", "'[x]'"};
+                  return rg.pickRandomly(choices);
+              },
+              {},
+              false)},
+         {"output_format_xlsx_write_header", trueOrFalseSettingNoOracle}});
 
     /// Remove disallowed settings
     for (const auto & entry : fc.disallowed_settings)
