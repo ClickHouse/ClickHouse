@@ -11,10 +11,7 @@
 #include <Poco/URI.h>
 #include <Common/Exception.h>
 #include <Common/HTTPHeaderFilter.h>
-#include <Common/StringUtils.h>
-#include <Common/quoteString.h>
 
-#include <algorithm>
 #include <array>
 #include <unordered_map>
 #include <unordered_set>
@@ -105,18 +102,7 @@ void validate(BigQueryConfiguration & configuration)
     normalizeEndpoint(configuration.base_url, "base_url");
     /// An empty `storage_api_url` means the default endpoint (see `BigQueryConfiguration::getStorageApiUrl`).
     if (!configuration.storage_api_url.empty())
-    {
         normalizeEndpoint(configuration.storage_api_url, "storage_api_url");
-        /// gRPC reads `%` in a target as URI syntax, so only the characters of a host name and an IP address are accepted:
-        /// then `remote_url_allow_hosts` checks the host that is dialed.
-        const String host = Poco::URI(configuration.storage_api_url).getHost();
-        if (!std::ranges::all_of(host, [](char c) { return isAlphaNumericASCII(c) || std::string_view("-._:[]").contains(c); }))
-            throw Exception(
-                ErrorCodes::BAD_ARGUMENTS,
-                "BigQuery storage_api_url host {} contains characters which gRPC would read as URI syntax. "
-                "Specify a plain host name or IP address",
-                quoteString(host));
-    }
 }
 
 using ConfigurationFields = std::unordered_map<std::string_view, std::variant<String BigQueryConfiguration::*, SecretString BigQueryConfiguration::*>>;

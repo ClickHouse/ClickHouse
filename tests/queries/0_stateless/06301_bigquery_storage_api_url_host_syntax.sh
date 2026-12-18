@@ -3,8 +3,8 @@
 # Tag no-fasttest: the BigQuery Storage Read API needs gRPC, which the fast test build does not have.
 
 # gRPC reads the `storage_api_url` host as a URI: it decodes `%` escapes, and a host named after one of its
-# resolvers selects that resolver. `remote_url_allow_hosts` checks the host as written, so such a host is rejected
-# with the other arguments, and a host name is always resolved as a host name.
+# resolvers selects that resolver. `remote_url_allow_hosts` checks the host as written, so a read through
+# the Storage Read API rejects such a host, and a host name is always resolved as a host name.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -51,22 +51,24 @@ read -r -t 60 PORT < "$PORT_PIPE"
 BQ="base_url = 'http://127.0.0.1:${PORT}'"
 
 ${CLICKHOUSE_CLIENT} -m <<EOS
-SELECT * FROM bigquery('p', 'd', 't', 'tok', ${BQ}, storage_api_url = 'http://localhost%00.internal.corp:1'); -- { serverError BAD_ARGUMENTS }
-SELECT * FROM bigquery('p', 'd', 't', 'tok', ${BQ}, storage_api_url = 'http://localhost%2Ecorp:1'); -- { serverError BAD_ARGUMENTS }
+SELECT * FROM bigquery('p', 'd', 't', 'tok', ${BQ}, storage_api_url = 'http://localhost%00.internal.corp:1') SETTINGS bigquery_use_storage_read_api = 1; -- { serverError BAD_ARGUMENTS }
+SELECT * FROM bigquery('p', 'd', 't', 'tok', ${BQ}, storage_api_url = 'http://localhost%2Ecorp:1') SETTINGS bigquery_use_storage_read_api = 1; -- { serverError BAD_ARGUMENTS }
 
 DROP TABLE IF EXISTS t_bq_host;
-CREATE TABLE t_bq_host (x Int64) ENGINE = BigQuery('p', 'd', 't', 'tok', ${BQ}, storage_api_url = 'http://localhost%00.x:1'); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_bq_host ENGINE = BigQuery('p', 'd', 't', 'tok', ${BQ}, storage_api_url = 'http://localhost%00.x:1');
+SELECT * FROM t_bq_host SETTINGS bigquery_use_storage_read_api = 1; -- { serverError BAD_ARGUMENTS }
+
+-- A stored definition with such a host still loads: only its reads through the Storage Read API are refused.
+DETACH TABLE t_bq_host;
+ATTACH TABLE t_bq_host;
+SELECT name FROM system.tables WHERE database = currentDatabase() AND name = 't_bq_host';
+SELECT * FROM t_bq_host SETTINGS bigquery_use_storage_read_api = 1; -- { serverError BAD_ARGUMENTS }
+DROP TABLE t_bq_host;
 
 DROP NAMED COLLECTION IF EXISTS ${NC};
 CREATE NAMED COLLECTION ${NC} AS project = 'p', dataset = 'd', table = 't', access_token = 'tok', base_url = 'http://127.0.0.1:${PORT}', storage_api_url = 'http://localhost%00.x:1';
-SELECT * FROM bigquery(${NC}); -- { serverError BAD_ARGUMENTS }
+SELECT * FROM bigquery(${NC}) SETTINGS bigquery_use_storage_read_api = 1; -- { serverError BAD_ARGUMENTS }
 DROP NAMED COLLECTION ${NC};
-
--- A host name and an IP address are accepted.
-CREATE TABLE t_bq_host (x Int64) ENGINE = BigQuery('p', 'd', 't', 'tok', ${BQ}, storage_api_url = 'http://localhost:1');
-DROP TABLE t_bq_host;
-CREATE TABLE t_bq_host (x Int64) ENGINE = BigQuery('p', 'd', 't', 'tok', ${BQ}, storage_api_url = 'http://[::1]:1');
-DROP TABLE t_bq_host;
 
 -- An IPv6 address is dialed as an address: nothing listens on port 1.
 SELECT * FROM bigquery('p', 'd', 't', 'tok', ${BQ}, storage_api_url = 'http://[::1]:1') SETTINGS bigquery_use_storage_read_api = 1; -- { serverError NETWORK_ERROR }
