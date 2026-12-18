@@ -192,7 +192,7 @@ void ElasticsearchClient::setPointInTime()
     static constexpr std::string_view point_in_time = "_pit";
 
     String encoded_index;
-    Poco::URI::encode(config.index, "/", encoded_index);
+    Poco::URI::encode(config.index, "/?#", encoded_index);
     const String parameters = fmt::format("?keep_alive={}&allow_no_indices=false", pit_keep_alive);
     const auto uri = Poco::URI(fmt::format("{}/{}/{}{}", config.url, encoded_index, point_in_time, parameters), /*enable_url_encoding=*/ false);
     auto response_json = readJSONObject(*sendRequest(Poco::Net::HTTPRequest::HTTP_POST, uri, "", read_settings, timeouts));

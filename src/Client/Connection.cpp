@@ -635,6 +635,14 @@ void Connection::sendAddendum()
     if (server_revision >= DBMS_MIN_REVISION_WITH_VERSIONED_PARALLEL_REPLICAS_PROTOCOL)
         writeVarUInt(DBMS_PARALLEL_REPLICAS_PROTOCOL_VERSION, *out);
 
+    if (server_revision >= DBMS_MIN_REVISION_WITH_QUERY_PLAN_SERIALIZATION_RANGE)
+    {
+        const QueryPlanSerializationCapabilities own;
+        writeVarUInt(own.min_version, *out);
+        writeVarUInt(own.max_version, *out);
+        writeVarUInt(own.formats, *out);
+    }
+
     out->next();
 }
 
@@ -766,15 +774,23 @@ void Connection::receiveHello()
             settings_from_server = settings.changes();
         }
 
+        server_query_plan_serialization_capabilities = QueryPlanSerializationCapabilities::legacyPeer(0);
         if (server_revision >= DBMS_MIN_REVISION_WITH_QUERY_PLAN_SERIALIZATION)
         {
-            readVarUInt(server_query_plan_serialization_version, *in);
+            readVarUInt(server_query_plan_serialization_capabilities.max_version, *in);
         }
 
         worker_cluster_function_protocol_version = DBMS_CLUSTER_INITIAL_PROCESSING_PROTOCOL_VERSION;
         if (server_revision >= DBMS_MIN_REVISION_WITH_VERSIONED_CLUSTER_FUNCTION_PROTOCOL)
         {
             readVarUInt(worker_cluster_function_protocol_version, *in);
+        }
+
+        /// The maximum version is read above.
+        if (server_revision >= DBMS_MIN_REVISION_WITH_QUERY_PLAN_SERIALIZATION_RANGE)
+        {
+            readVarUInt(server_query_plan_serialization_capabilities.min_version, *in);
+            readVarUInt(server_query_plan_serialization_capabilities.formats, *in);
         }
     }
     else if (packet_type == Protocol::Server::Exception)
@@ -1316,18 +1332,27 @@ void Connection::releaseQueryBuffers() noexcept
 
 void Connection::sendQueryPlan(const QueryPlan & query_plan)
 {
-    writeVarUInt(Protocol::Client::QueryPlan, *out);
-
+    /// Check before anything is written, so that an error does not leave a part of a packet in the buffer.
     if (query_plan.isSerialized())
     {
-        // Use cached serialization
+        /// The parallel replicas that cannot read the cached data are excluded before the query is sent (see
+        /// `RemoteQueryExecutor`), so this is for any other path that sends a cached plan.
+        const auto choice = query_plan.getSerializedChoice();
+        if (!server_query_plan_serialization_capabilities.supports(choice))
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "The query plan is serialized with version {} and format {}, but the server {} supports {}",
+                choice.version, static_cast<UInt64>(choice.format), getDescription(),
+                server_query_plan_serialization_capabilities.toString());
+
+        writeVarUInt(Protocol::Client::QueryPlan, *out);
         auto serialized_data = query_plan.getSerializedData();
         out->write(serialized_data.data(), serialized_data.size());
     }
     else
     {
-        // Fallback: serialize on-the-fly
-        query_plan.serialize(*out, server_query_plan_serialization_version);
+        const auto choice = chooseQueryPlanSerialization(server_query_plan_serialization_capabilities);
+        writeVarUInt(Protocol::Client::QueryPlan, *out);
+        query_plan.serialize(*out, choice);
     }
 }
 
