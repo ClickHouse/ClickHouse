@@ -1553,6 +1553,8 @@ EXPLAIN WHATIF [empirical = 0] SELECT ...
 - `projection_scan_budget_rows` — how many rows a projection estimate may read before it switches to a sample of granules. Default: `10000000`. `0` means no limit; `max_rows_to_read` can lower it. A sample reads at least about 30 granules and one per part, and when `max_rows_to_read` does not allow that the estimate is `unsupported`.
 - `empirical` — `1` (default) runs the index over the baseline-pruned granules in memory to measure the skip ratio (an upper bound). `0` skips that path. Either way, if empirical doesn't produce a result (disabled, or the index can't be evaluated in memory) the estimator falls back to column [statistics](/reference/engines/table-engines/mergetree-family/mergetree#column-statistics), and finally to an applicability-only summary if neither is available.
 
+Since version 27.1, `max_rows_to_read` and `max_bytes_to_read` apply to the whole `EXPLAIN WHATIF` statement: they count the rows and bytes that the statement reads, in its subqueries and in all its estimates together. Once the statement has reached one of these limits, the remaining estimates do not scan the table. The candidates that scan share the row limit. Each one plans its scan against `max_rows_to_read`, less the rows that the subqueries of the statement read before the estimates, divided by the number of candidates that scan. A candidate that is not applicable, or whose estimate would not scan the table even as the only candidate, takes no share. `index_scan_budget_rows` and `projection_scan_budget_rows` stay limits for one estimate.
+
 **Output**
 
 ```text
