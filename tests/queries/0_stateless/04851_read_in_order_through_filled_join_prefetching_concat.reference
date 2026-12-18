@@ -2,8 +2,8 @@ has_prefetching_concat_no_join
 1
 is_filled_join
 1
-no_prefetching_concat_through_filled_join
-0
+prefetching_concat_through_filled_join
+1
 join_probe_multi_stream
 1
 no_full_sort_through_filled_join
