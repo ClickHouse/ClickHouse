@@ -2673,8 +2673,28 @@ public:
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & arguments) const override
     {
+        /// `gcd` and `lcm` throw for a zero value of either argument, so a constant argument does not make them safe.
+        if constexpr (std::string_view(Name::name) == "gcd" || std::string_view(Name::name) == "lcm")
+            return true;
+
         if (interval_function_can_throw)
             return true;
+
+        /// An integer division of a floating-point value throws for an infinite or too large value or quotient.
+        if constexpr (IsOperation<Op>::int_div || IsOperation<Op>::int_div_or_zero || IsOperation<Op>::int_div_or_null)
+        {
+            if (isFloat(removeNullable(recursiveRemoveLowCardinality(arguments[0].type)))
+                || (!arguments[1].is_const && isFloat(removeNullable(recursiveRemoveLowCardinality(arguments[1].type)))))
+                return true;
+        }
+
+        /// A negative remainder divided by the most negative number throws.
+        if constexpr (IsOperation<Op>::positive_modulo_or_null)
+        {
+            const auto divisor = removeNullable(recursiveRemoveLowCardinality(arguments[1].type));
+            if (!arguments[1].is_const && (isInt(divisor) || isFloat(divisor)))
+                return true;
+        }
 
         if (array_element_function && arguments.size() == 2)
         {
@@ -2688,9 +2708,29 @@ public:
                 return true;
         }
 
+        constexpr std::string_view name_view = Name::name;
+        /// A negative shift count and a bit position out of range throw for some rows only.
+        if constexpr (name_view == "bitShiftLeft" || name_view == "bitShiftRight")
+        {
+            if (!arguments[1].is_const && isNativeInt(removeNullable(recursiveRemoveLowCardinality(arguments[1].type))))
+                return true;
+        }
+        else if constexpr (name_view == "bitTest")
+        {
+            /// Big integers and `IPv6` are rejected for every row.
+            auto is_native = [](const DataTypePtr & type)
+            {
+                auto nested = removeNullable(recursiveRemoveLowCardinality(type));
+                return isNativeInteger(nested) || isIPv4(nested);
+            };
+            if (!arguments[1].is_const && is_native(arguments[0].type) && is_native(arguments[1].type))
+                return true;
+        }
+
         /// Look through `LowCardinality` the same way `division_by_nullable` does in the resolver, so that
         /// `canThrowIfKnown` (which relies on this method) agrees with the execution path.
-        return ((IsOperation<Op>::int_div || IsOperation<Op>::modulo || IsOperation<Op>::positive_modulo) && !arguments[1].is_const)
+        return ((IsOperation<Op>::int_div || IsOperation<Op>::modulo || IsOperation<Op>::modulo_legacy
+                    || IsOperation<Op>::positive_modulo) && !arguments[1].is_const)
             || (IsOperation<Op>::div_floating
                 && (isDecimalOrNullableDecimal(recursiveRemoveLowCardinality(arguments[0].type))
                     || isDecimalOrNullableDecimal(recursiveRemoveLowCardinality(arguments[1].type))));
@@ -4133,8 +4173,8 @@ template <typename LeftColumnType, typename A, typename B>
             const ColumnNullable * nullable_column = is_const ? checkAndGetColumnConstData<ColumnNullable>(right_argument.column.get())
                                                               : checkAndGetColumn<ColumnNullable>(right_argument.column.get());
 
-            const auto & null_bytemap = nullable_column->getNullMapData();
-            auto res = executeImpl2(createBlockWithNestedColumns(arguments), removeNullable(result_type), input_rows_count, null_bytemap);
+            /// Without a null map the denominator has no NULLs, so there are no rows to skip.
+            auto res = executeImpl2(createBlockWithNestedColumns(arguments), removeNullable(result_type), input_rows_count, nullable_column->tryGetNullMapData());
             /// When the framework declared a non-Nullable result type (e.g. `Array` via `makeNullableSafe`),
             /// `wrapInNullable` would produce a `ColumnNullable` that disagrees with `result_type`.
             if (!result_type->isNullable())
@@ -4372,8 +4412,18 @@ template <typename LeftColumnType, typename A, typename B>
 
     /// A date and interval operation that throws for some rows can throw for the default values too.
     /// Neither can a tuple operation be executed on default arguments, it is delegated to an `ITupleFunction`.
-    [[nodiscard]] bool canBeExecutedOnDefaultArguments(const ColumnsWithTypeAndName & /*arguments*/) const override
+    [[nodiscard]] bool canBeExecutedOnDefaultArguments(const ColumnsWithTypeAndName & arguments) const override
     {
+        /// `intDivOrZero` that throws for some rows can throw for a value that no row uses: an unreferenced
+        /// `LowCardinality` dictionary entry or a value behind a NULL.
+        if constexpr (IsOperation<Op>::int_div_or_zero)
+        {
+            DataTypesWithConstInfo types;
+            for (const auto & argument : arguments)
+                types.push_back({argument.type, argument.column && isColumnConst(*argument.column)});
+            if (types.size() == 2 && isSuitableForShortCircuitArgumentsExecution(types))
+                return false;
+        }
         return canBeExecutedOnDefaultArguments() && !prepared_tuple_function && !prepared_tuple_and_number_function
             && !interval_function_can_throw;
     }
@@ -4430,6 +4480,13 @@ public:
             }
         }
         return Base::canThrowImpl(arguments, divisor_is_known_safe);
+    }
+
+    /// Some constant divisors throw for some values of the dividend only.
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & arguments) const override
+    {
+        return Base::isSuitableForShortCircuitArgumentsExecution(arguments)
+            || (arguments.size() == 2 && !arguments[0].is_const && constantDivisorThrowsForSomeRows(arguments));
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
@@ -5091,6 +5148,76 @@ public:
     }
 
 private:
+    [[nodiscard]] bool constantDivisorThrowsForSomeRows(const DataTypesWithConstInfo & arguments) const
+    {
+        if (!right.column || !isColumnConst(*right.column))
+            return false;
+
+        auto scalar_type = [](DataTypePtr type)
+        {
+            type = removeNullable(recursiveRemoveLowCardinality(type));
+            while (const auto * array_type = typeid_cast<const DataTypeArray *>(type.get()))
+                type = removeNullable(recursiveRemoveLowCardinality(array_type->getNestedType()));
+            return getArithmeticType(type);
+        };
+        return constantDivisorThrowsForSomeRows(
+            scalar_type(arguments[0].type), scalar_type(arguments[1].type), scalar_type(return_type), (*right.column)[0]);
+    }
+
+    static bool constantDivisorThrowsForSomeRows(
+        const DataTypePtr & dividend_type, const DataTypePtr & divisor_type, const DataTypePtr & result_type, const Field & divisor)
+    {
+        if (divisor.isNull())
+            return false;
+        if (divisor.getType() == Field::Types::Array)
+        {
+            for (const auto & element : divisor.safeGet<Array>())
+            {
+                if (constantDivisorThrowsForSomeRows(dividend_type, divisor_type, result_type, element))
+                    return true;
+            }
+            return false;
+        }
+
+        const Field value = getArithmeticField(divisor);
+
+        /// Minus one and the most negative number throw for some dividends: both are negative after the cast to a signed type.
+        if constexpr (IsOperation<Op>::int_div || IsOperation<Op>::modulo || IsOperation<Op>::modulo_legacy
+            || IsOperation<Op>::positive_modulo || IsOperation<Op>::positive_modulo_or_null)
+        {
+            if (isInt(divisor_type) && accurateLess(value, Field(Int64(0))))
+                return true;
+        }
+        if constexpr (IsOperation<Op>::positive_modulo || IsOperation<Op>::positive_modulo_or_null)
+        {
+            if (isFloat(divisor_type) && accurateLess(value, Field(Int64(0))))
+                return true;
+        }
+        if constexpr (IsOperation<Op>::int_div)
+        {
+            if (intDivConstReinterpretsNegative(dividend_type, divisor_type, value))
+                return true;
+        }
+
+        if constexpr (IsOperation<Op>::int_div || IsOperation<Op>::int_div_or_zero || IsOperation<Op>::int_div_or_null)
+        {
+            if (isFloat(divisor_type) && isInteger(dividend_type))
+            {
+                /// `|a| <= 2^w` is cast to the divisor's type, so `2^w` must be finite there. Then `|c| >= 2^(w - r + 2)`
+                /// bounds the quotient by `2^(r - 2)`, which a signed result of `r` bits holds after rounding.
+                const int max_exponent = WhichDataType(divisor_type).isFloat64()
+                    ? std::numeric_limits<Float64>::max_exponent
+                    : std::numeric_limits<Float32>::max_exponent;
+                const int w = static_cast<int>(dividend_type->getSizeOfValueInMemory() * 8) - (isInt(dividend_type) ? 1 : 0);
+                if (!isInt(result_type) || w >= max_exponent)
+                    return true;
+                const int r = static_cast<int>(result_type->getSizeOfValueInMemory() * 8);
+                return !(std::fabs(value.safeGet<Float64>()) >= std::ldexp(1.0, w - r + 2));
+            }
+        }
+        return false;
+    }
+
     ColumnWithTypeAndName left;
     ColumnWithTypeAndName right;
     DataTypePtr return_type;

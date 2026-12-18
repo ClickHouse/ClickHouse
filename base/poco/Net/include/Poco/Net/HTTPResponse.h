@@ -195,14 +195,6 @@ namespace Net
 
         void getHeaders(std::map<std::string, std::string> & headers) const;
 
-        void write(std::ostream & ostr) const;
-        /// Writes the HTTP response to the given
-        /// output stream.
-
-        void beginWrite(std::ostream & ostr) const;
-        /// Writes the HTTP response to the given
-        /// output stream, but do not finish with \r\n delimiter.
-
 #    pragma clang diagnostic push
 #    pragma clang diagnostic ignored "-Woverloaded-virtual"
         void read(std::istream & istr);

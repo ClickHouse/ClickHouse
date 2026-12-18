@@ -7,7 +7,7 @@ import random
 import threading
 import time
 
-from kafka import KafkaProducer
+import confluent_kafka
 import kafka.errors
 import pytest
 
@@ -311,9 +311,9 @@ def test_kafka_json_as_string(kafka_cluster):
     )
 
     # 'tombstone' record (null value) = marker of deleted record
-    producer = KafkaProducer(
-        bootstrap_servers="localhost:{}".format(cluster.kafka_port),
-        value_serializer=k.producer_serializer,
+    producer = k.get_kafka_producer(
+        cluster.kafka_port,
+        k.producer_serializer,
         key_serializer=k.producer_serializer,
     )
     producer.send(topic="kafka_json_as_string", key="xxx")
@@ -1010,6 +1010,112 @@ def test_kafka_materialized_view(kafka_cluster, create_query_generator):
         )
 
         k.kafka_check_result(result, True)
+
+        instance.query(f"""
+            DROP TABLE test.{kafka_table}_consumer;
+            DROP TABLE test.{kafka_table}_view;
+            DROP TABLE test.{kafka_table};
+        """)
+
+
+@pytest.mark.parametrize(
+    "create_query_generator",
+    [k.generate_old_create_table_query, k.generate_new_create_table_query],
+)
+def test_kafka_transactional_producer(kafka_cluster, create_query_generator):
+    """
+    A producer writes to the topic in transactions and aborts some of them. The consumer reads
+    only what is committed (`isolation.level` is `read_committed` by default): it skips the
+    records of the aborted transactions and the transaction markers, keeps the records written
+    without a transaction, and continues after an aborted transaction at the end of the partition.
+    """
+    suffix = k.random_string(6)
+    kafka_table = f"kafka_{suffix}"
+    topic_name = f"transactional_producer_{suffix}"
+    timeout = 60
+
+    with k.kafka_topic(k.get_admin_client(kafka_cluster), topic_name):
+        create_query = create_query_generator(
+            kafka_table,
+            "key UInt64, value String",
+            topic_list=topic_name,
+            consumer_group=topic_name,
+            settings={"kafka_flush_interval_ms": 1000},
+        )
+        instance.query(f"""
+            {create_query};
+            CREATE TABLE test.{kafka_table}_view (key UInt64, value String)
+                ENGINE = MergeTree()
+                ORDER BY key;
+            CREATE MATERIALIZED VIEW test.{kafka_table}_consumer TO test.{kafka_table}_view AS
+                SELECT * FROM test.{kafka_table};
+        """)
+
+        producer = confluent_kafka.Producer(
+            {
+                "bootstrap.servers": f"localhost:{kafka_cluster.kafka_port}",
+                "transactional.id": topic_name,
+            }
+        )
+        producer.init_transactions(timeout)
+
+        def messages(keys, value):
+            return [json.dumps({"key": key, "value": value}) for key in keys]
+
+        def on_delivery(error, _message):
+            assert error is None, f"Failed to deliver a message: {error}"
+
+        def begin_transaction(keys, value):
+            producer.begin_transaction()
+            for message in messages(keys, value):
+                producer.produce(topic_name, message, on_delivery=on_delivery)
+            # `abort_transaction` drops the records that are not sent yet, and the test needs
+            # the aborted records in the log: otherwise there is nothing to skip.
+            assert producer.flush(timeout) == 0
+
+        def check(expected):
+            assert_eq_with_retry(
+                instance,
+                f"SELECT key, value FROM test.{kafka_table}_view ORDER BY key",
+                "".join(f"{key}\t{value}\n" for key, value in expected),
+                retry_count=120,
+            )
+
+        # An aborted transaction at the beginning of the partition.
+        begin_transaction(range(0, 10), "aborted")
+        producer.abort_transaction(timeout)
+
+        begin_transaction(range(10, 20), "committed")
+        producer.commit_transaction(timeout)
+
+        expected = [(key, "committed") for key in range(10, 20)]
+        check(expected)
+
+        # From here on the consumer follows the end of the partition, so it can meet a transaction
+        # that is still open. Records written without a transaction while a transaction is open
+        # come after its records: they are not returned until it ends, and stay when it is aborted.
+        begin_transaction(range(20, 30), "aborted")
+        k.kafka_produce(kafka_cluster, topic_name, messages(range(30, 40), "no transaction"))
+        producer.abort_transaction(timeout)
+
+        begin_transaction(range(40, 50), "committed")
+        producer.commit_transaction(timeout)
+
+        # An aborted transaction at the end of the partition.
+        begin_transaction(range(50, 60), "aborted")
+        producer.abort_transaction(timeout)
+
+        expected += [(key, "no transaction") for key in range(30, 40)]
+        expected += [(key, "committed") for key in range(40, 50)]
+        check(expected)
+
+        # The consumer is at the end of the partition, after the records and the marker of the
+        # aborted transaction, and it has to continue from there.
+        begin_transaction(range(60, 70), "committed")
+        producer.commit_transaction(timeout)
+
+        expected += [(key, "committed") for key in range(60, 70)]
+        check(expected)
 
         instance.query(f"""
             DROP TABLE test.{kafka_table}_consumer;
@@ -1730,9 +1836,9 @@ def test_kafka_virtual_columns2(kafka_cluster, create_query_generator, log_line)
                 """
             )
 
-            producer = KafkaProducer(
-                bootstrap_servers="localhost:{}".format(cluster.kafka_port),
-                value_serializer=k.producer_serializer,
+            producer = k.get_kafka_producer(
+                cluster.kafka_port,
+                k.producer_serializer,
                 key_serializer=k.producer_serializer,
             )
 
@@ -3221,10 +3327,7 @@ def test_issue26643(kafka_cluster, create_query_generator):
     suffix = k.random_string(6)
     kafka_table = f"kafka_{suffix}"
 
-    producer = KafkaProducer(
-        bootstrap_servers="localhost:{}".format(kafka_cluster.kafka_port),
-        value_serializer=k.producer_serializer,
-    )
+    producer = k.get_kafka_producer(kafka_cluster.kafka_port, k.producer_serializer)
     topic_name = "test_issue26643" + k.get_topic_postfix(create_query_generator)
     thread_per_consumer = k.must_use_thread_per_consumer(create_query_generator)
 
@@ -3630,9 +3733,9 @@ def test_system_kafka_consumers_rebalance(kafka_cluster, max_retries=15):
     # based on test_kafka_consumer_hang2
     admin_client = k.get_admin_client(kafka_cluster)
 
-    producer = KafkaProducer(
-        bootstrap_servers="localhost:{}".format(cluster.kafka_port),
-        value_serializer=k.producer_serializer,
+    producer = k.get_kafka_producer(
+        cluster.kafka_port,
+        k.producer_serializer,
         key_serializer=k.producer_serializer,
     )
 
@@ -3749,9 +3852,9 @@ def test_system_kafka_consumers_rebalance_mv(kafka_cluster, max_retries=15):
 
     admin_client = k.get_admin_client(kafka_cluster)
 
-    producer = KafkaProducer(
-        bootstrap_servers="localhost:{}".format(cluster.kafka_port),
-        value_serializer=k.producer_serializer,
+    producer = k.get_kafka_producer(
+        cluster.kafka_port,
+        k.producer_serializer,
         key_serializer=k.producer_serializer,
     )
 

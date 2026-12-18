@@ -7,6 +7,7 @@
 #include <Columns/ColumnString.h>
 #include <Common/Exception.h>
 #include <Common/QueryScope.h>
+#include <Common/Stopwatch.h>
 #include <Common/StringUtils.h>
 #include <Common/setThreadName.h>
 #include <Common/typeid_cast.h>
@@ -34,6 +35,7 @@ namespace ErrorCodes
     extern const int DEADLOCK_AVOIDED;
     extern const int USER_SESSION_LIMIT_EXCEEDED;
     extern const int UNKNOWN_TABLE;
+    extern const int ACCESS_DENIED;
 }
 
 namespace
@@ -41,6 +43,11 @@ namespace
 
 /// How many of the newest queries of the history the model is seeded from.
 constexpr size_t QUERY_HISTORY_LIMIT = 700;
+
+/// How many of the newest queries of the user are looked at to find them. Not every query of the
+/// user is learned (see `getHistoryQuery`): e.g. every interactive session adds three queries of
+/// the client itself to the history.
+constexpr size_t QUERY_HISTORY_CANDIDATES = 4 * QUERY_HISTORY_LIMIT;
 
 /// How far back the history is read. The query log can hold years of queries of many users, and
 /// the query of the history is run at every start of an interactive session, so it must not read
@@ -62,6 +69,18 @@ constexpr size_t TYPED_TOKEN_PREDICTIONS = 10;
 constexpr size_t NEXT_TOKEN_PREDICTIONS = 3;
 constexpr double NEXT_TOKEN_MIN_PROBABILITY = 0.02;
 
+/// How often the background loader of the history looks whether the client is leaving, while it
+/// waits for the server.
+constexpr size_t STOP_CHECK_INTERVAL_MICROSECONDS = 100000;
+
+/// How long the leaving client waits for the server to end the cancelled query of the history.
+/// A server looks for the cancellation about ten times a second.
+constexpr UInt64 CANCEL_WAIT_MILLISECONDS = 1000;
+
+/// The model is on by default, so a failure to read the history is reported to users who have
+/// never asked for the model: the message tells how to turn it off.
+constexpr std::string_view SEEDING_FAILURE_MESSAGE = "Cannot load data for command line autocomplete (turn it off with --autocomplete_model 0): ";
+
 /// A token that the model is confident in is shown alone: a single hint is drawn in the line and is
 /// taken with one key. On the same corpus, the most probable token had this probability at about
 /// four positions out of ten, and it was the next token at about nine out of ten of them.
@@ -70,9 +89,10 @@ constexpr double NEXT_TOKEN_CONFIDENT_PROBABILITY = 0.8;
 /// The history is read from `system.user_query_log`: it shows only the current user's records of
 /// the query log (matching them by the initiating user, which is also correct for queries that
 /// arrived through an initiator), and reading it requires no grants, so any user can seed the
-/// model from their own history. Servers without `system.user_query_log` (older versions, or
-/// `query_log.enable_user_query_log = 0`) make this query fail with `UNKNOWN_TABLE`; `load`
-/// handles that quietly.
+/// model from their own history. A server that is older than this table is not asked at all (see
+/// `Autocomplete::MIN_SERVER_REVISION`). On a newer server the table can still be absent or closed
+/// to the session, and this query fails with `UNKNOWN_TABLE` or `ACCESS_DENIED`; `load` handles
+/// that quietly (see `isQuietSeedingFailure`).
 ///
 /// The queries that the client sends by itself are in that history too, as normal queries of the
 /// user, and the model must not learn them: they are not what the user types, and those that are
@@ -103,20 +123,34 @@ constexpr double NEXT_TOKEN_CONFIDENT_PROBABILITY = 0.8;
 /// The newest queries are selected, but returned oldest-first: the model weights its statistics
 /// by an internal timestamp that grows with every added query, so the newest query must be added
 /// last to end up with the largest recency weight.
+///
+/// The query is run at every start of an interactive session of every user, so its cost must not
+/// grow with the history of the user. A user can have millions of queries in these days (e.g. an
+/// application works under the same name), and what is checked above is in the large columns of
+/// the query log: the text of a query and its settings. So the query first finds the time since
+/// which the user has run the newest `QUERY_HISTORY_CANDIDATES` queries, from a few narrow columns,
+/// and reads the large columns only of the queries since that time: `system.user_query_log` pushes
+/// the condition on `event_time` down into the read of the query log, where it selects a range of
+/// the primary key. `event_time` has a resolution of a second, so the candidates can be more than
+/// `QUERY_HISTORY_CANDIDATES`: every query of the second they begin in is one of them.
 String getHistoryQuery()
 {
     return fmt::format(
         "SELECT query FROM (SELECT query, query_start_time_microseconds FROM system.user_query_log "
-        "WHERE event_date >= today() - {} AND type = 'QueryFinish' AND is_initial_query "
+        "WHERE event_date >= today() - {0} AND type = 'QueryFinish' AND is_initial_query "
+        "AND event_time >= (SELECT min(event_time) FROM (SELECT event_time FROM system.user_query_log "
+        "WHERE event_date >= today() - {0} AND type = 'QueryFinish' AND is_initial_query "
+        "ORDER BY event_time DESC LIMIT {1})) "
         "AND query NOT LIKE '%-- clickhouse-client autocomplete history seed%' "
         "AND query NOT LIKE 'SELECT DISTINCT arrayJoin(extractAll(%' "
         "AND query NOT LIKE 'SELECT * FROM viewIfPermitted(SELECT message FROM system.warnings%' "
         "AND Settings['dialect'] IN ('', 'clickhouse') "
         "AND query NOT LIKE '%[HIDDEN]%' "
-        "AND log_comment != '{}' AND NOT startsWith(query_id, '{}') "
-        "ORDER BY event_time_microseconds DESC LIMIT {}) AS recent_queries "
+        "AND log_comment != '{2}' AND NOT startsWith(query_id, '{3}') "
+        "ORDER BY event_time_microseconds DESC LIMIT {4}) AS recent_queries "
         "ORDER BY query_start_time_microseconds ASC",
         QUERY_HISTORY_DAYS,
+        QUERY_HISTORY_CANDIDATES,
         AI_AGENT_LOG_COMMENT,
         AI_AGENT_QUERY_ID_PREFIX,
         QUERY_HISTORY_LIMIT);
@@ -155,15 +189,21 @@ std::optional<String> textOfHistoryQueryToLearn(const String & query)
 }
 
 /// The history is unavailable for a reason that needs no message: the model stays empty and still
-/// learns from this session. A server without `system.user_query_log` (an older version, or
-/// `query_log.enable_user_query_log = 0`) fails with `UNKNOWN_TABLE`, and a server that allows
-/// only one session per user rejects the second session with `USER_SESSION_LIMIT_EXCEEDED`
-/// (`ClientBase` then retries the seeding through the main session). Reading
-/// `system.user_query_log` itself requires no grants, so unlike a direct read of
-/// `system.query_log` there is no expected `ACCESS_DENIED` to hide.
+/// learns from this session. The model is on by default, so a message here would be printed at
+/// every start of the client, to a user who has not asked for anything and cannot do anything
+/// about it.
+///  - `UNKNOWN_TABLE`: the server has no `system.user_query_log`
+///    (`query_log.enable_user_query_log = 0`, or no query log at all, as in `clickhouse-local`).
+///  - `ACCESS_DENIED`: the session may not read it. The table needs no grants, but a session
+///    whose authentication method has a `GRANTS` clause does not get that implicit right, and on a
+///    server where the feature is disabled the name can belong to an ordinary table.
+///  - `USER_SESSION_LIMIT_EXCEEDED`: the server allows only one session per user and rejects the
+///    second one (`ClientBase` then retries the seeding through the main session).
 bool isQuietSeedingFailure(int code)
 {
-    return code == ErrorCodes::USER_SESSION_LIMIT_EXCEEDED || code == ErrorCodes::UNKNOWN_TABLE;
+    return code == ErrorCodes::USER_SESSION_LIMIT_EXCEEDED
+        || code == ErrorCodes::UNKNOWN_TABLE
+        || code == ErrorCodes::ACCESS_DENIED;
 }
 
 }
@@ -313,11 +353,21 @@ void Autocomplete::addQueryToModel(const String & query)
 
 void Autocomplete::seed(const std::vector<String> & history, bool final)
 {
+    /// The model of the history is built without the lock: it takes a while, and a query of the
+    /// session that finishes in the meantime does not wait for it (see `addQuery`).
+    AutocompleteModel history_model;
+    for (const auto & query : history)
+    {
+        /// The client is leaving: it does not wait for a model that nobody is going to ask.
+        if (stop_requested)
+            return;
+        Lexer lexer(query.data(), query.data() + query.size());
+        history_model.addQuery(lexer);
+    }
+
     std::lock_guard lock(mutex);
 
-    model.emplace();
-    for (const auto & query : history)
-        addQueryToModel(query);
+    model.emplace(std::move(history_model));
     for (const auto & query : session_queries)
         addQueryToModel(query);
 
@@ -330,7 +380,7 @@ void Autocomplete::seed(const std::vector<String> & history, bool final)
     loading_finished = true;
 }
 
-void Autocomplete::fetch(
+bool Autocomplete::fetch(
     IServerConnection & connection,
     const ConnectionTimeouts & timeouts,
     const ClientInfo & client_info,
@@ -354,8 +404,37 @@ void Autocomplete::fetch(
         {} /* external_roles */,
         {});
 
+    /// The server can take a while to answer if its query log is large. If the client leaves in the
+    /// meantime, the query is cancelled, and the rest of the exchange is read and dropped. The
+    /// connection is not just closed in the middle of the query: the server reports that as an error
+    /// in its log, while a query cancelled by its client is not an error for it. A server that does
+    /// not end the query in `CANCEL_WAIT_MILLISECONDS` is not waited for any longer: the caller
+    /// closes the connection then, which is used for nothing else (only the background loader, with
+    /// a connection of its own, runs while the model can be destroyed).
+    std::optional<Stopwatch> cancelled;
+
+    const UInt64 receive_timeout_microseconds = static_cast<UInt64>(timeouts.receive_timeout.totalMicroseconds());
+
     while (true)
     {
+        /// The packet is waited for in short intervals, to notice that the client is leaving. A server
+        /// that is silent for longer than the receive timeout is left to `receivePacket`, which
+        /// reports it.
+        Stopwatch silence;
+        do
+        {
+            if (stop_requested)
+            {
+                if (!cancelled)
+                {
+                    connection.sendCancel();
+                    cancelled.emplace();
+                }
+                else if (cancelled->elapsedMilliseconds() > CANCEL_WAIT_MILLISECONDS)
+                    return false;
+            }
+        } while (!connection.poll(STOP_CHECK_INTERVAL_MICROSECONDS) && silence.elapsedMicroseconds() < receive_timeout_microseconds);
+
         Packet packet = connection.receivePacket();
         switch (packet.type)
         {
@@ -392,13 +471,17 @@ void Autocomplete::fetch(
                 /// A server exception is the terminal packet of a protocol-consistent exchange
                 /// (see `Suggest::fetch`): unlike a transport failure, it leaves the connection in sync.
                 last_exchange_ended_in_sync = true;
+                if (cancelled)
+                    return false;
                 packet.exception->rethrow();
-                return;
+                return true;
 
             case Protocol::Server::EndOfStream:
                 last_exchange_ended_in_sync = true;
+                if (cancelled)
+                    return false;
                 last_error = ErrorCodes::OK;
-                return;
+                return true;
 
             default:
                 throw Exception(
@@ -430,8 +513,11 @@ void Autocomplete::load(ContextPtr context, const ConnectionParameters & connect
                 history.clear();
                 try
                 {
+                    if (stop_requested)
+                        return;
                     auto connection = ConnectionType::createConnection(connection_parameters, my_context);
-                    fetch(*connection, connection_parameters.timeouts, my_context->getClientInfo(), my_context->getSettingsRef(), history);
+                    if (!fetch(*connection, connection_parameters.timeouts, my_context->getClientInfo(), my_context->getSettingsRef(), history))
+                        return;
                 }
                 catch (const Exception & e)
                 {
@@ -441,10 +527,10 @@ void Autocomplete::load(ContextPtr context, const ConnectionParameters & connect
                         continue;
                     if (!isQuietSeedingFailure(e.code()))
                     {
-                        /// We should not use std::cerr here, because this method works concurrently with the main thread.
-                        /// WriteBufferFromFileDescriptor will write directly to the file descriptor, avoiding data race on std::cerr.
+                        /// This method works concurrently with the main thread, so it does not share a buffer with it:
+                        /// `WriteBufferFromFileDescriptor` writes directly to the file descriptor.
                         WriteBufferFromFileDescriptor out(STDERR_FILENO, 4096);
-                        out << "Cannot load data for command line autocomplete: " << getCurrentExceptionMessage(false, true) << "\n";
+                        out << SEEDING_FAILURE_MESSAGE << getCurrentExceptionMessage(false, true) << "\n";
                         out.finalize();
                     }
                 }
@@ -453,7 +539,7 @@ void Autocomplete::load(ContextPtr context, const ConnectionParameters & connect
                     history.clear();
                     last_error = getCurrentExceptionCode();
                     WriteBufferFromFileDescriptor out(STDERR_FILENO, 4096);
-                    out << "Cannot load data for command line autocomplete: " << getCurrentExceptionMessage(false, true) << "\n";
+                    out << SEEDING_FAILURE_MESSAGE << getCurrentExceptionMessage(false, true) << "\n";
                     out.finalize();
                 }
 
@@ -471,7 +557,7 @@ void Autocomplete::load(
     const ConnectionTimeouts & timeouts,
     const ClientInfo & client_info,
     const Settings & settings,
-    std::ostream & error_stream)
+    WriteBuffer & error_stream)
 {
     /// The background thread, if there was one, has ended: its error is what brought the client here.
     if (loading_thread.joinable())
@@ -481,17 +567,24 @@ void Autocomplete::load(
     try
     {
         last_exchange_ended_in_sync = false;
-        fetch(connection, timeouts, client_info, settings, history);
+        /// The model is not being destroyed while its owner calls it, so the reading is not stopped.
+        if (!fetch(connection, timeouts, client_info, settings, history))
+            history.clear();
     }
     catch (...)
     {
         history.clear();
         last_error = getCurrentExceptionCode();
         if (!isQuietSeedingFailure(last_error))
-            error_stream << "Cannot load data for command line autocomplete: " << getCurrentExceptionMessage(false, true) << std::endl;
+            error_stream << SEEDING_FAILURE_MESSAGE << getCurrentExceptionMessage(false, true) << "\n" << flush;
     }
 
     seed(history, /*final=*/ true);
+}
+
+void Autocomplete::startWithoutHistory()
+{
+    seed({}, /*final=*/ true);
 }
 
 template void Autocomplete::load<Connection>(ContextPtr context, const ConnectionParameters & connection_parameters);

@@ -93,8 +93,10 @@ namespace DB
     M(KEEPER_RESPONSE, "KeeperResponse") \
     M(KEEPER_SNAPSHOT, "KeeperSnapshot") \
     M(KEEPER_SNAPSHOT_S3, "KeeperSnapS3") \
+    M(KEEPER_SNAPSHOT_LOAD, "KeeperSnapLoad") \
     M(KEEPER_COMMIT, "KeeperCommit") \
     M(KEEPER_APPEND, "KeeperAppend") \
+    M(KEEPER_ZERO_FILL, "KeeperZeroFill") \
     M(KEEPER_READ, "KeeperRead") \
     M(KEEPER_TTL_GARBAGE_COLLECTOR, "KeeperTTLGC") \
     M(KEEPER_CONTAINER_GARBAGE_COLLECTOR, "KeeperCntrGC") \
@@ -169,6 +171,7 @@ namespace DB
     M(SIGNAL_LISTENER, "SignalListnr") \
     M(SNAPSHOT_ASYNC, "SnapshotAsync") \
     M(SSH_HANDLER, "SSHHandler") \
+    M(STATELESS_WORKER_QUERY_EXPIRY, "SWQueryExpiry") \
     M(SUGGEST, "Suggest") \
     M(SYSTEM_LOG_FLUSH, "SystemLogFlush") \
     M(SYSTEM_REPLICAS, "SysReplicas") \
