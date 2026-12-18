@@ -17,10 +17,43 @@
 #include <Schema.hh>
 #include <ValidSchema.hh>
 
+#include <string>
+
 namespace DB
 {
 class Block;
 class WriteBuffer;
+
+/// The key of the Avro file metadata entry with the JSON array of the paths of the `UUID2` values (see `appendAvroUUID2Path`).
+inline constexpr auto AVRO_UUID2_PATHS_METADATA_KEY = "ClickHouse:uuid2_paths";
+
+/// The path of the field `name` of the value at `path` (of the column `name` for an empty `path`), as recorded under
+/// `AVRO_UUID2_PATHS_METADATA_KEY`. A `.` and a `\` in the name get a `\` before them, so that the path of a column
+/// named `t.u` differs from the path of the field `u` of a column `t`.
+inline std::string appendAvroUUID2Path(const std::string & path, const std::string & name)
+{
+    std::string result = path;
+    if (!result.empty())
+        result += '.';
+    for (const char c : name)
+    {
+        if (c == '.' || c == '\\')
+            result += '\\';
+        result += c;
+    }
+    return result;
+}
+
+/// The path of the alternative `index` of a `Variant` with `size` alternatives at `path`, as recorded under
+/// `AVRO_UUID2_PATHS_METADATA_KEY`. The writer appends the null branch after the alternatives, so `index` is also
+/// the index of the branch in the Avro union. A `Variant` with a single alternative is written as a union with null,
+/// which is read back as `Nullable` of the alternative, so it keeps the path.
+inline std::string getAvroVariantAlternativePath(const std::string & path, size_t size, size_t index)
+{
+    if (size == 1)
+        return path;
+    return appendAvroUUID2Path(path, "variant" + std::to_string(index));
+}
 
 class AvroSerializerTraits;
 class ConfluentSchemaRegistry;
@@ -46,6 +79,11 @@ class AvroSerializer
 public:
     AvroSerializer(const ColumnsWithTypeAndName & columns, std::unique_ptr<AvroSerializerTraits>, const FormatSettings & settings_, ColumnMapperPtr column_mapper_ = nullptr);
     [[nodiscard]] const avro::ValidSchema & getSchema() const { return valid_schema; }
+
+    /// Paths (see `uuid2_path` below) of the `UUID2` values. Avro has a single `uuid` logical type for both
+    /// ClickHouse UUID types, so the writer records them in the file metadata (`AVRO_UUID2_PATHS_METADATA_KEY`) to
+    /// let schema inference tell `UUID2` apart from `UUID`.
+    [[nodiscard]] const Strings & getUUID2Paths() const { return uuid2_paths; }
     void serializeRow(const Columns & columns, size_t row_num, avro::Encoder & encoder);
 
     using SerializeFn = std::function<void(const IColumn & column, size_t row_num, avro::Encoder & encoder)>;
@@ -59,20 +97,24 @@ private:
     /// Type names for different complex types (e.g. enums, fixed strings) must be unique. We use simple incremental number to give them different names.
     /// `column_path` is the field's dotted path (`t.x`, `arr.element`, `m.value`); on the Iceberg
     /// path it picks Avro `string` vs `bytes` for a String column from the source logical type.
-    SchemaWithSerializeFn createSchemaWithSerializeFn(const DataTypePtr & data_type, size_t & type_name_increment, const String & column_name, const String & column_path);
+    /// `uuid2_path` is the path of the value with escaped names (see `appendAvroUUID2Path`), to record in `uuid2_paths`.
+    SchemaWithSerializeFn createSchemaWithSerializeFn(
+        const DataTypePtr & data_type, size_t & type_name_increment, const String & column_name, const String & column_path, const String & uuid2_path);
 
     /// Same, but for a site that owns a field (top-level column, tuple field, array element, map
     /// value). A complex container is never wrapped in Nullable, so its Iceberg optionality is not
     /// recoverable from the type: consult the per-path metadata and add the `["null", T]` union an
     /// optional field needs. A schema that is already a union or null carries its own optionality,
     /// so the union is added exactly once per path.
-    SchemaWithSerializeFn createFieldSchemaWithSerializeFn(const DataTypePtr & data_type, size_t & type_name_increment, const String & column_name, const String & column_path);
+    SchemaWithSerializeFn createFieldSchemaWithSerializeFn(
+        const DataTypePtr & data_type, size_t & type_name_increment, const String & column_name, const String & column_path, const String & uuid2_path);
 
     /// Sets the Iceberg `field-id` on every Avro record field, descending through union
     /// (Nullable/Variant), array and map wrappers so nested records also get ids. No-op without a mapper.
     void setIcebergFieldIds(const avro::NodePtr & node, const String & path);
 
     VectorWithMemoryTracking<SerializeFn> serialize_fns;
+    Strings uuid2_paths;
     avro::ValidSchema valid_schema;
     std::unique_ptr<AvroSerializerTraits> traits;
     const FormatSettings & settings;

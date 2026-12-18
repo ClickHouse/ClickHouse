@@ -1,6 +1,8 @@
 #include <Formats/CapnProtoSerializer.h>
 #include <Formats/FormatSettings.h>
 #include <Formats/CapnProtoSchema.h>
+#include <Core/UUID.h>
+#include <Common/transformEndianness.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -18,6 +20,8 @@
 #include <Columns/ColumnsDateTime.h>
 #include <Columns/ColumnMap.h>
 #include <base/find_symbols.h>
+
+#include <cstring>
 
 #include <boost/algorithm/string.hpp>
 #include <Common/UnorderedMapWithMemoryTracking.h>
@@ -725,6 +729,64 @@ namespace
         }
 
         DataTypePtr data_type;
+    };
+
+    /// Serializes a ColumnUUID holding a UUID2 value as the canonical big-endian 16 bytes - UUID2's binary
+    /// interchange representation, the same bytes RowBinary and Native write - so external CapnProto
+    /// producers and consumers exchanging standard UUID payloads are compatible. The stored value is a
+    /// big-endian integer of those bytes, so the conversion is a whole-value endianness transform (unlike
+    /// UUID, whose serializer copies its raw storage layout).
+    class CapnProtoUUID2Serializer : public ICapnProtoSerializer
+    {
+    public:
+        CapnProtoUUID2Serializer(const DataTypePtr & data_type_, const String & column_name, const CapnProto::Type & capnp_type) : data_type(data_type_)
+        {
+            if (capnp_type.kind != CapnProto::TypeKind::Data)
+                throwCannotConvert(data_type, column_name, capnp_type);
+        }
+
+        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> &, CapnProto::StructBuilder & parent_struct_builder, UInt32 slot_offset, size_t row_num) override
+        {
+            parent_struct_builder.getPointerField(slot_offset).setData(getData(column, row_num));
+        }
+
+        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> &, CapnProto::ListBuilder & parent_struct_builder, UInt32 array_index, size_t row_num) override
+        {
+            parent_struct_builder.getPointerElement(array_index).setData(getData(column, row_num));
+        }
+
+        void readRow(IColumn & column, const CapnProto::StructReader & parent_struct_reader, UInt32 slot_offset) override
+        {
+            insertData(column, parent_struct_reader.getPointerField(slot_offset).getData());
+        }
+
+        void readRow(IColumn & column, const CapnProto::ListReader & parent_list_reader, UInt32 array_index) override
+        {
+            insertData(column, parent_list_reader.getPointerElement(array_index).getData());
+        }
+
+    private:
+        std::string_view getData(const ColumnPtr & column, size_t row_num)
+        {
+            value = assert_cast<const ColumnVector<UUID> &>(*column).getElement(row_num);
+            transformEndianness<std::endian::big>(value);
+            return std::string_view(reinterpret_cast<const char *>(&value), sizeof(UUID));
+        }
+
+        void insertData(IColumn & column, std::string_view data)
+        {
+            if (data.size() != sizeof(UUID))
+                throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected size of {} value: {}", data_type->getName(), data.size());
+
+            UUID stored;
+            memcpy(&stored, data.data(), sizeof(UUID));
+            transformEndianness<std::endian::native, std::endian::big>(stored);
+            assert_cast<ColumnVector<UUID> &>(column).insertValue(stored);
+        }
+
+        DataTypePtr data_type;
+        /// Holds the canonical-byte-order value between computing it and `setData` copying it into the message.
+        UUID value{};
     };
 
     void setBlob(CapnProto::PointerBuilder pointer, std::string_view data, bool is_text)
@@ -1477,6 +1539,8 @@ namespace
                 return std::make_unique<CapnProtoFixedSizeRawDataSerializer<IPv6>>(type, name, capnp_type);
             case TypeIndex::UUID:
                 return std::make_unique<CapnProtoFixedSizeRawDataSerializer<UUID>>(type, name, capnp_type);
+            case TypeIndex::UUID2:
+                return std::make_unique<CapnProtoUUID2Serializer>(type, name, capnp_type);
             case TypeIndex::Enum8:
                 return std::make_unique<CapnProtoEnumSerializer<Int8>>(type, name, capnp_type, settings.enum_comparing_mode);
             case TypeIndex::Enum16:

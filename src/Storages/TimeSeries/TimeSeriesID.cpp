@@ -5,11 +5,13 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeUUID.h>
+#include <DataTypes/DataTypeUUID2.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/IDataType.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTLiteral.h>
 #include <Parsers/Prometheus/TimeSeriesVersion.h>
 #include <Storages/TimeSeries/TimeSeriesColumnNames.h>
 
@@ -71,6 +73,15 @@ namespace
         if (which.isUUID())
             return makeASTFunction("reinterpretAsUUID", makeHashFunctionCall("sipHash128", std::move(arguments)));
 
+        if (which.isUUID2())
+        {
+            /// There is no `reinterpretAsUUID2`, and the generated identifier is an opaque deterministic hash,
+            /// so reinterpret the hash as a `UUID` and cast it to `UUID2` to match the column type.
+            return makeASTFunction("_CAST",
+                makeASTFunction("reinterpretAsUUID", makeHashFunctionCall("sipHash128", std::move(arguments))),
+                make_intrusive<ASTLiteral>(String{"UUID2"}));
+        }
+
         if (which.isUInt128())
             return makeASTFunction("reinterpretAsUInt128", makeHashFunctionCall("sipHash128", std::move(arguments)));
 
@@ -79,9 +90,11 @@ namespace
 }
 
 
-DataTypePtr TimeSeriesID::getDefaultType(UInt64 version)
+DataTypePtr TimeSeriesID::getDefaultType(UInt64 version, UInt64 uuid_type_version)
 {
-    DataTypePtr tags_hash_type = make_intrusive<DataTypeUUID>();
+    DataTypePtr tags_hash_type = (uuid_type_version == 2)
+        ? DataTypePtr(make_intrusive<DataTypeUUID2>())
+        : DataTypePtr(make_intrusive<DataTypeUUID>());
     if (version < TimeSeriesVersion::MIN_WITH_PLAIN_DEFAULT_ID)
         tags_hash_type = make_intrusive<DataTypeLowCardinality>(tags_hash_type);
     return make_intrusive<DataTypeTuple>(DataTypes{make_intrusive<DataTypeUInt64>(), tags_hash_type});
@@ -125,7 +138,7 @@ ASTPtr TimeSeriesID::getDefaultExpression(const DataTypePtr & id_type, const Sto
     throw Exception(ErrorCodes::INCORRECT_QUERY,
         "{}: An expression generating identifiers must be specified explicitly for the {} column of type {} - "
         "either as a DEFAULT expression of that column or in the 'id_generator' setting. "
-        "An expression can be chosen automatically only for types UInt64, UInt128, UUID, FixedString(16), "
+        "An expression can be chosen automatically only for types UInt64, UInt128, UUID, UUID2, FixedString(16), "
         "the same types wrapped in LowCardinality, and tuples of two of those types",
         table_id.getNameForLogs(), TimeSeriesColumnNames::ID, id_type->getName());
 }
