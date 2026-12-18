@@ -12,12 +12,12 @@ namespace DB
 {
 
 IdentifierNode::IdentifierNode(Identifier identifier_)
-    : IQueryTreeNode(children_size)
+    : IQueryTreeNode(QueryTreeNodeType::IDENTIFIER, children_size)
     , identifier(std::move(identifier_))
 {}
 
 IdentifierNode::IdentifierNode(Identifier identifier_, TableExpressionModifiers table_expression_modifiers_)
-    : IQueryTreeNode(children_size)
+    : IQueryTreeNode(QueryTreeNodeType::IDENTIFIER, children_size)
     , identifier(std::move(identifier_))
     , table_expression_modifiers(std::move(table_expression_modifiers_))
 {}

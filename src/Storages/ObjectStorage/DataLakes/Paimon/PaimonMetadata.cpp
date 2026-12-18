@@ -33,6 +33,7 @@
 #include <Storages/ObjectStorage/StorageObjectStorageSource.h>
 #include <base/defines.h>
 #include <base/MemorySanitizer.h>
+#include <base/pathToString.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
 #include <Common/Macros.h>
@@ -518,10 +519,21 @@ void PaimonMetadata::update(const ContextPtr & /*local_context*/)
 NamesAndTypesList PaimonMetadata::getTableSchema(ContextPtr /*local_context*/) const
 {
     auto state = getCurrentState();
-    if (!state)
-        return {};
+    Int64 schema_id = 0;
+    if (state)
+    {
+        schema_id = state->schema_id;
+    }
+    else
+    {
+        /// A table without snapshots is empty, but its columns are still in the latest schema file.
+        const auto latest_schema_info = table_client->getLatestTableSchemaInfo();
+        schema_id = latest_schema_info.first;
+        if (!persistent_components.schema_processor->hasSchema(schema_id))
+            persistent_components.schema_processor->addSchema(table_client->getTableSchemaJSON(latest_schema_info));
+    }
 
-    auto schema = persistent_components.schema_processor->getClickHouseSchema(state->schema_id);
+    auto schema = persistent_components.schema_processor->getClickHouseSchema(schema_id);
     return schema ? *schema : NamesAndTypesList{};
 }
 
@@ -899,7 +911,7 @@ PaimonTableStatePtr PaimonMetadata::loadStateForSnapshot(Int64 snapshot_id) cons
 {
     /// Get snapshot by ID
     /// Build snapshot file path: `table_location/snapshot/snapshot-<id>`
-    const String snapshot_path = (std::filesystem::path(persistent_components.table_location)
+    const String snapshot_path = pathToGenericString(std::filesystem::path(persistent_components.table_location)
         / PAIMON_SNAPSHOT_DIR
         / fmt::format("{}{}", PAIMON_SNAPSHOT_PREFIX, snapshot_id));
     auto snapshot = table_client->getSnapshot({snapshot_id, snapshot_path});
@@ -1304,7 +1316,7 @@ PaimonMetadata::DataFilesToRead PaimonMetadata::collectDataFilesFromManifests(
             for (const auto & entry : manifest->entries)
             {
                 Paimon::checkPathIsRelativeToTable(entry.file.file_name, "data file");
-                String file_path = (std::filesystem::path(persistent_components.table_path)
+                String file_path = pathToGenericString(std::filesystem::path(persistent_components.table_path)
                     / entry.file.bucket_path / entry.file.file_name);
                 String identifier = (deduplicate || track_deletes) ? getManifestEntryIdentifier(entry) : String{};
 

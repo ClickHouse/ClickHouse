@@ -7,9 +7,7 @@ CREATE TABLE dst_empty (id UInt64) ENGINE = MergeTree ORDER BY id;
 CREATE TABLE dst_not_empty (id UInt64) ENGINE = MergeTree ORDER BY id;
 INSERT INTO src VALUES (1);
 
--- EMPTY means "skip the initial refresh", so it is not a one-shot action: it has to stay in the
--- stored definition. Otherwise the view refreshes as soon as it is loaded again and replaces its
--- target table. The schedule is far in the future so that nothing fires while the test runs.
+-- Recreating the view from `SHOW CREATE` should preserve its initial refresh policy.
 CREATE MATERIALIZED VIEW mv_empty
 REFRESH EVERY 1 YEAR TO dst_empty EMPTY
 AS SELECT max(id) AS id FROM src;
@@ -30,8 +28,7 @@ SELECT countSubstrings(create_table_query, ' EMPTY') AS keeps_empty
 FROM system.tables
 WHERE database = currentDatabase() AND name = 'mv_not_empty';
 
--- The definition is read again when the view is loaded, so the keyword has to survive a reload.
--- This is the reported symptom: after a DETACH/ATTACH the view lost EMPTY and refreshed its target.
+-- Reloading the stored definition must preserve the keyword too.
 DETACH TABLE mv_empty;
 ATTACH TABLE mv_empty;
 

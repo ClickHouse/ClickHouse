@@ -4,6 +4,7 @@
 #if USE_AZURE_BLOB_STORAGE
 
 #include <azure/storage/blobs.hpp>
+#include <azure/core/etag.hpp>
 #include <azure/core/response.hpp>
 #include <azure/storage/blobs/blob_client.hpp>
 #include <azure/storage/blobs/blob_options.hpp>
@@ -71,7 +72,8 @@ struct Endpoint
     std::optional<bool> container_already_exists;
     std::optional<bool> add_account_name_to_url;
 
-    [[nodiscard]] String getContainerEndpoint() const
+    /// Without `sas_auth` and `additional_params`.
+    [[nodiscard]] String getContainerEndpointWithoutQuery() const
     {
         String url = storage_account_url;
         if (url.ends_with('/'))
@@ -82,6 +84,13 @@ struct Endpoint
 
         if (!container_name.empty())
             url += "/" + container_name;
+
+        return url;
+    }
+
+    [[nodiscard]] String getContainerEndpoint() const
+    {
+        String url = getContainerEndpointWithoutQuery();
 
         if (!sas_auth.empty())
             url += "?" + sas_auth;
@@ -155,6 +164,7 @@ struct ConnectionParams
     Endpoint endpoint;
     AuthMethod auth_method;
     BlobClientOptions client_options;
+    std::map<String, String> blob_metadata;
 
     /// When true, the client must not authenticate with the AKS workload identity or the machine's managed identity.
     bool forbid_implicit_credentials = true;
@@ -176,6 +186,9 @@ struct ConnectionParams
     [[nodiscard]] String getConnectionURL() const;
     /// Without the query, which can be a SAS, for where the url only names the endpoint (logs, errors, cache keys).
     [[nodiscard]] String getConnectionURLWithoutQuery() const;
+    /// The URL of the container that `createForContainer` builds the client from, without the query, which can be a SAS.
+    /// Empty for a OneLake connection string whose DFS endpoint, where writes go, is not the one of its blob endpoint.
+    [[nodiscard]] String getContainerURLWithoutSAS() const;
 
     [[nodiscard]] std::unique_ptr<ServiceClient> createForService() const;
     [[nodiscard]] std::unique_ptr<ContainerClient> createForContainer() const;
@@ -192,6 +205,10 @@ struct ConnectionParams
     /// Throws `ACCESS_DENIED` if a storage defined in user SQL uses the server's own identity and the accessing session
     /// is restricted. Does not change the parameters, so a client kept for others is not affected.
     void checkSessionMayUseServerIdentity(bool restrict_server_credentials) const;
+
+    /// Like `checkSessionMayUseServerIdentity`, but does not read `forbid_implicit_credentials`, which every session
+    /// overwrites in `applyNewSettings`. For delta-kernel, which builds its credentials from these parameters.
+    void checkSessionMayUseServerIdentityIgnoringSharedFlag(bool restrict_server_credentials) const;
 };
 
 void processURL(const String & url, const String & container_name, Endpoint & endpoint, AuthMethod & auth_method);
@@ -221,8 +238,14 @@ AuthConfig readAuthConfig(const Poco::Util::AbstractConfiguration & config, cons
 AuthMethod getAuthMethod(const AuthConfig & auth_config);
 AuthMethod getAuthMethod(const Poco::Util::AbstractConfiguration & config, const String & config_prefix);
 
-/// `ETag` is an optional response header, and `Azure::ETag::ToString` aborts the process when the tag is absent
-/// (also in release builds). Use this function instead: it throws an exception when the endpoint did not send the tag.
+/// `ETag` is an optional response header, and `Azure::ETag::ToString` aborts the process when the
+/// tag is absent - in release builds too, because `AZURE_ASSERT_MSG` expands to a bare `std::abort`
+/// under `NDEBUG`. Never call it directly on a value that comes from a remote endpoint; use this
+/// function instead.
+///
+/// Azure Blob Storage and every known compatible implementation send a non-empty header in every
+/// `GetProperties`, `ListBlobs` and `Download` answer, so an absent or empty header means the endpoint
+/// is not behaving correctly.
 String getETag(const Azure::ETag & etag, const String & blob_path);
 
 #endif

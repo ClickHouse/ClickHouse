@@ -718,14 +718,14 @@ SELECT intExp2(3);
 
 ## isPrime {#isPrime}
 
-도입: v26.5.0
+도입 버전: v26.5.0
 
-인수가 소수이면 `1`을 반환하고, 그렇지 않으면 `0`을 반환합니다.
+인수가 소수이면 `1`을 반환하고, 그렇지 않으면 `0`을 반환합니다. 음수는 소수로 간주하지 않습니다.
 
 작은 값에는 정확한 비트맵 lookup을 사용하고, 큰 값에는 결정적 [Miller-Rabin 테스트](https://en.wikipedia.org/wiki/Miller-Rabin_primality_test)를
 사용합니다. 결과는 지원되는 모든 입력 타입에서 정확합니다.
 
-비트 폭이 더 큰 부호 없는 정수 타입(`UInt128`, `UInt256`)에는 대신 [`isProbablePrime`](/ko/reference/functions/regular-functions/math-functions#isProbablePrime)을 사용하십시오.
+비트 폭이 더 큰 정수 타입(`Int128`, `UInt128`, `Int256`, `UInt256`)에는 대신 [`isProbablePrime`](/ko/reference/functions/regular-functions/math-functions#isProbablePrime)을 사용하십시오.
 
 **구문**
 
@@ -735,7 +735,7 @@ isPrime(n)
 
 **인수**
 
-* `n` — 소수 여부를 판별할 부호 없는 정수입니다. [`UInt8`](/ko/reference/data-types/int-uint) 또는 [`UInt16`](/ko/reference/data-types/int-uint) 또는 [`UInt32`](/ko/reference/data-types/int-uint) 또는 [`UInt64`](/ko/reference/data-types/int-uint)
+* `n` — 소수 여부를 판별할 정수입니다. [`Int8`](/ko/reference/data-types/int-uint) 또는 [`Int16`](/ko/reference/data-types/int-uint) 또는 [`Int32`](/ko/reference/data-types/int-uint) 또는 [`Int64`](/ko/reference/data-types/int-uint) 또는 [`UInt8`](/ko/reference/data-types/int-uint) 또는 [`UInt16`](/ko/reference/data-types/int-uint) 또는 [`UInt32`](/ko/reference/data-types/int-uint) 또는 [`UInt64`](/ko/reference/data-types/int-uint)
 
 **반환 값**
 
@@ -783,16 +783,36 @@ SELECT isPrime(18446744073709551615)
 0
 ```
 
+**음수**
+
+```sql title=Query
+SELECT isPrime(-7)
+```
+
+```response title=Response
+0
+```
+
+**뺄셈 결과(`Int64`)**
+
+```sql title=Query
+SELECT isPrime(toUInt64(10) - toUInt64(3))
+```
+
+```response title=Response
+1
+```
+
 ## isProbablePrime {#isProbablePrime}
 
 도입 버전: v26.5.0
 
-인수가 아마도 소수이면 `1`을, 확실히 합성수이면 `0`을 반환합니다.
+인수가 아마도 소수이면 `1`을, 확실히 합성수이면 `0`을 반환합니다. 음수는 소수로 간주하지 않습니다.
 
-`UInt8`, `UInt16`, `UInt32`, `UInt64`에서는 결과가 정확하며
+8비트부터 64비트까지의 정수에서는 결과가 정확하며
 [`isPrime`](/ko/reference/functions/regular-functions/math-functions#isPrime)와 일치합니다. `rounds` 인수는 무시됩니다.
 
-`UInt128` 및 `UInt256`에서는 반환값 `1`이 확률적입니다. 선택 사항인 `rounds` 인수는
+128비트 및 256비트 정수에서는 반환값 `1`이 확률적입니다. 선택 사항인 `rounds` 인수는
 [Miller-Rabin](https://en.wikipedia.org/wiki/Miller-Rabin_primality_test) 반복을 몇 번 사용할지 제어합니다.
 반복 횟수가 많을수록 거짓 양성 가능성은 줄어들고 실행 시간은 늘어납니다. 증인이 균등 무작위로 선택될 때
 고정된 합성수에 대한 거짓 양성률은 `4^(-rounds)`로 제한됩니다. 기본값 `25`는
@@ -811,8 +831,8 @@ isProbablePrime(n[, rounds])
 
 **인수**
 
-* `n` — 소수 여부를 판별할 대상인 부호 없는 정수입니다. [`UInt8`](/ko/reference/data-types/int-uint) 또는 [`UInt16`](/ko/reference/data-types/int-uint) 또는 [`UInt32`](/ko/reference/data-types/int-uint) 또는 [`UInt64`](/ko/reference/data-types/int-uint) 또는 [`UInt128`](/ko/reference/data-types/int-uint) 또는 [`UInt256`](/ko/reference/data-types/int-uint)
-* `rounds` — `[1, 256]` 범위의 선택적 양의 정수 상수입니다. `UInt128`/`UInt256`에 대해 Miller-Rabin 반복 횟수를 지정하며(더 작은 타입에서는 무시됨), 기본값은 `25`입니다. [`UInt8`](/ko/reference/data-types/int-uint) 또는 [`UInt16`](/ko/reference/data-types/int-uint) 또는 [`UInt32`](/ko/reference/data-types/int-uint) 또는 [`UInt64`](/ko/reference/data-types/int-uint)
+* `n` — 소수 여부를 판별할 대상인 정수입니다. [`Int8`](/ko/reference/data-types/int-uint) 또는 [`Int16`](/ko/reference/data-types/int-uint) 또는 [`Int32`](/ko/reference/data-types/int-uint) 또는 [`Int64`](/ko/reference/data-types/int-uint) 또는 [`Int128`](/ko/reference/data-types/int-uint) 또는 [`Int256`](/ko/reference/data-types/int-uint) 또는 [`UInt8`](/ko/reference/data-types/int-uint) 또는 [`UInt16`](/ko/reference/data-types/int-uint) 또는 [`UInt32`](/ko/reference/data-types/int-uint) 또는 [`UInt64`](/ko/reference/data-types/int-uint) 또는 [`UInt128`](/ko/reference/data-types/int-uint) 또는 [`UInt256`](/ko/reference/data-types/int-uint)
+* `rounds` — `[1, 256]` 범위의 선택적 양의 정수 상수입니다. 128비트 및 256비트 정수에 대해 Miller-Rabin 반복 횟수를 지정하며(더 작은 타입에서는 무시됨), 기본값은 `25`입니다. [`UInt8`](/ko/reference/data-types/int-uint) 또는 [`UInt16`](/ko/reference/data-types/int-uint) 또는 [`UInt32`](/ko/reference/data-types/int-uint) 또는 [`UInt64`](/ko/reference/data-types/int-uint)
 
 **반환 값**
 
@@ -878,6 +898,16 @@ SELECT isProbablePrime(toUInt256('5789604461865809771178549250434395392663499233
 
 ```response title=Response
 1
+```
+
+**음수**
+
+```sql title=Query
+SELECT isProbablePrime(-7)
+```
+
+```response title=Response
+0
 ```
 
 ## lgamma {#lgamma}

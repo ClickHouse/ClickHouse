@@ -105,7 +105,7 @@ struct IMergeTreeIndexGranule
 
     /// Serialize with multiple streams.
     /// By analogy with ISerialization::serializeBinaryBulkWithMultipleStreams.
-    virtual void serializeBinaryWithMultipleStreams(MergeTreeIndexOutputStreams & streams) const;
+    virtual void serializeBinaryWithMultipleStreams(MergeTreeIndexOutputStreams & streams, const MergeTreeIndexSerializationState & state) const;
 
     /// Version of the index to deserialize:
     ///
@@ -141,6 +141,8 @@ struct IMergeTreeIndexBulkGranules
 {
     virtual ~IMergeTreeIndexBulkGranules() = default;
     virtual void deserializeBinary(size_t granule_num, ReadBuffer & istr, MergeTreeIndexVersion version) = 0;
+    /// Number of index values read so far.
+    [[nodiscard]] virtual size_t numValues() const = 0;
 };
 
 using MergeTreeIndexBulkGranulesPtr = std::shared_ptr<IMergeTreeIndexBulkGranules>;
@@ -173,7 +175,7 @@ public:
     [[nodiscard]] virtual bool alwaysUnknownOrTrue() const = 0;
 
     using UpdatePartialDisjunctionResultFn = KeyCondition::UpdatePartialDisjunctionResultFn;
-    [[nodiscard]] virtual bool mayBeTrueOnGranule(MergeTreeIndexGranulePtr granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const = 0;
+    [[nodiscard]] virtual bool mayBeTrueOnGranule(const MergeTreeIndexGranulePtr & granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const = 0;
 
     using FilteredGranules = std::vector<size_t>;
     [[nodiscard]] virtual FilteredGranules getPossibleGranules(const MergeTreeIndexBulkGranulesPtr &) const
@@ -272,7 +274,7 @@ struct IMergeTreeIndex
     /// Reimplement if you want new index format.
     ///
     /// NOTE: In case getSubstreams() is reimplemented,
-    /// `getPhysicalFormat` and `getPotentialSubstreams` should be reimplemented too,
+    /// `getPhysicalFormat` should be reimplemented and `MergeTreeIndexFactory::registerPotentialSubstreams` called too,
     /// and check all previous extensions for substreams too
     /// (to avoid breaking backward compatibility).
     [[nodiscard]] virtual MergeTreeIndexSubstreams getSubstreams() const { return {{MergeTreeIndexSubstream::Type::Regular, "", ".idx"}}; }
@@ -323,7 +325,7 @@ struct IMergeTreeIndex
     /// `getDeserializedFormat`, which returns only the preferred readable layout and reports
     /// nothing once a required system column is invalidated). Mutation cleanup uses this so a
     /// stale legacy substream on a mixed-format part is skipped/stripped, not hardlinked forward.
-    /// Probes `getPotentialSubstreams`, so reimplement that one to cover another version.
+    /// Probes `getPotentialSubstreams`, so register another version there.
     MergeTreeIndexSubstreams getAllSubstreamsInPart(
         const MergeTreeDataPartChecksums & checksums,
         const std::string & relative_path_prefix,
@@ -331,7 +333,8 @@ struct IMergeTreeIndex
 
     /// Superset: every substream any version of this index could have written, whatever a given
     /// part holds. Takes no part and must do no I/O, so it is safe during part destruction.
-    [[nodiscard]] virtual MergeTreeIndexSubstreams getPotentialSubstreams() const { return getSubstreams(); }
+    /// A property of the index type, see `MergeTreeIndexFactory::getPotentialSubstreams`.
+    [[nodiscard]] MergeTreeIndexSubstreams getPotentialSubstreams() const;
 
     [[nodiscard]] virtual MergeTreeIndexGranulePtr createIndexGranule() const = 0;
 
@@ -411,15 +414,19 @@ class MergeTreeIndexFactory : private boost::noncopyable
 public:
     static MergeTreeIndexFactory & instance();
 
-    using Validator = std::function<void(const IndexDescription & index, bool attach, const MergeTreeSettings & settings)>;
-    void validate(const IndexDescription & index, bool attach, const MergeTreeSettings & settings) const;
+    using Validator = std::function<void(const IndexDescription & index, bool is_stored_definition, const MergeTreeSettings & settings)>;
+    void validate(const IndexDescription & index, bool is_stored_definition, const MergeTreeSettings & settings) const;
 
     using Creator = std::function<MergeTreeIndexPtr(StorageMetadataPtr metadata_snapshot, const IndexDescription & index, const MergeTreeSettings & settings)>;
     [[nodiscard]] MergeTreeIndexPtr get(StorageMetadataPtr metadata_snapshot, const IndexDescription & index, const MergeTreeSettings & settings) const;
     [[nodiscard]] MergeTreeIndices getMany(StorageMetadataPtr metadata_snapshot, const std::vector<IndexDescription> & indices, const MergeTreeSettings & settings) const;
 
+    /// Every substream an index of this type could have written, `.idx` unless registered. Builds no index.
+    [[nodiscard]] MergeTreeIndexSubstreams getPotentialSubstreams(const std::string & index_type) const;
+
     void registerCreator(const std::string & index_type, Creator creator, Documentation documentation = {});
     void registerValidator(const std::string & index_type, Validator validator);
+    void registerPotentialSubstreams(const std::string & index_type, MergeTreeIndexSubstreams substreams);
 
     [[nodiscard]] std::vector<String> getAllRegisteredNames() const;
 
@@ -433,19 +440,22 @@ private:
     using Creators = std::unordered_map<std::string, Creator>;
     using Validators = std::unordered_map<std::string, Validator>;
     using Documentations = std::unordered_map<std::string, Documentation>;
+    using PotentialSubstreams = std::unordered_map<std::string, MergeTreeIndexSubstreams>;
     Creators creators;
     Validators validators;
     Documentations documentations;
+    PotentialSubstreams potential_substreams;
 };
 
 MergeTreeIndexPtr minmaxIndexCreator(StorageMetadataPtr metadata_snapshot, const IndexDescription & index, const MergeTreeSettings & settings);
-void minmaxIndexValidator(const IndexDescription & index, bool attach, const MergeTreeSettings & settings);
+void minmaxIndexValidator(const IndexDescription & index, bool is_stored_definition, const MergeTreeSettings & settings);
+MergeTreeIndexSubstreams minmaxIndexPotentialSubstreams();
 
 MergeTreeIndexPtr setIndexCreator(StorageMetadataPtr metadata_snapshot, const IndexDescription & index, const MergeTreeSettings & settings);
-void setIndexValidator(const IndexDescription & index, bool attach, const MergeTreeSettings & settings);
+void setIndexValidator(const IndexDescription & index, bool is_stored_definition, const MergeTreeSettings & settings);
 
 MergeTreeIndexPtr bloomFilterIndexTextCreator(StorageMetadataPtr metadata_snapshot, const IndexDescription & index, const MergeTreeSettings & settings);
-void bloomFilterIndexTextValidator(const IndexDescription & index, bool attach, const MergeTreeSettings & settings);
+void bloomFilterIndexTextValidator(const IndexDescription & index, bool is_stored_definition, const MergeTreeSettings & settings);
 /// Every granule of a text bloom filter index eagerly allocates one filter per indexed column, so the total size of the filters
 /// (not only the size of a single filter) is limited. The check is done only for indexes being declared or changed, not on `ATTACH`
 /// and not for indexes inherited unchanged from `old_index`, so that tables created before the check still load and can be altered.
@@ -453,18 +463,23 @@ void bloomFilterIndexTextValidator(const IndexDescription & index, bool attach, 
 void bloomFilterIndexTextCheckTotalSize(const IndexDescription & index, const IndexDescription * old_index);
 
 MergeTreeIndexPtr bloomFilterIndexCreator(StorageMetadataPtr metadata_snapshot, const IndexDescription & index, const MergeTreeSettings & settings);
-void bloomFilterIndexValidator(const IndexDescription & index, bool attach, const MergeTreeSettings & settings);
+void bloomFilterIndexValidator(const IndexDescription & index, bool is_stored_definition, const MergeTreeSettings & settings);
 
 #if USE_USEARCH
 MergeTreeIndexPtr vectorSimilarityIndexCreator(StorageMetadataPtr metadata_snapshot, const IndexDescription & index, const MergeTreeSettings & settings);
-void vectorSimilarityIndexValidator(const IndexDescription & index, bool attach, const MergeTreeSettings & settings);
+void vectorSimilarityIndexValidator(const IndexDescription & index, bool is_stored_definition, const MergeTreeSettings & settings);
 #endif
 
 MergeTreeIndexPtr ginIndexCreator(StorageMetadataPtr metadata_snapshot, const IndexDescription & index, const MergeTreeSettings & settings);
-void ginIndexValidator(const IndexDescription & index, bool attach, const MergeTreeSettings & settings);
+void ginIndexValidator(const IndexDescription & index, bool is_stored_definition, const MergeTreeSettings & settings);
 
 MergeTreeIndexPtr textIndexCreator(StorageMetadataPtr metadata_snapshot, const IndexDescription & index, const MergeTreeSettings & settings);
-void textIndexValidator(const IndexDescription & index, bool attach, const MergeTreeSettings & settings);
+void textIndexValidator(const IndexDescription & index, bool is_stored_definition, const MergeTreeSettings & settings);
+MergeTreeIndexSubstreams textIndexPotentialSubstreams();
+/// A text index with scoring requires `allow_experimental_text_index_scoring` in `settings`, the settings the table has after
+/// the statement. The check is done only for indexes being declared, not on `ATTACH` and not for scoring indexes inherited from
+/// `old_index`, so that a table keeps loading and can be altered after the setting is turned off. Does nothing for other indexes.
+void textIndexCheckScoringAllowed(const IndexDescription & index, const IndexDescription * old_index, const MergeTreeSettings & settings);
 
 String getIndexFileName(const String & index_name, bool escape_filename);
 
