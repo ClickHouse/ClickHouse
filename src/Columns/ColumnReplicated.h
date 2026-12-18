@@ -2,20 +2,27 @@
 
 #include <Columns/IColumn.h>
 #include <Columns/ColumnIndex.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <memory>
 #include <optional>
-#include <span>
+#include <utility>
 
 class Collator;
 
 namespace DB
 {
 
-/** Column for replicated representation.
- *  It stores original column and indexes in this column.
- *  Used to perform lazy column replication.
- */
+/// Represents repeated rows without copying their values. Row `i` reads `nested_column[indexes[i]]`.
+///
+///     nested_column = [Paris, London, Rome]
+///     indexes       = [2, 0, 2, 0]
+///     logical rows  = [Rome, Paris, Rome, Paris]
+///
+/// Stored values may repeat or go unused. Filtering out Paris can leave all three cities
+/// in place and give the result its own indexes `[2, 2]`. This shares the values.
+/// A `JOIN` can also share the indexes. With countries `[France, UK, Italy]` the same
+/// indexes `[2, 0, 2, 0]` give `[Italy, France, Italy, France]`, aligned with the cities.
 class ColumnReplicated final : public COWHelper<IColumnHelper<ColumnReplicated>, ColumnReplicated>
 {
 private:
@@ -74,6 +81,41 @@ public:
         return Base::create(const_cast<IColumn *>(nested_column_.get())->getPtr(), std::move(indexes_));
     }
 
+    /// Decide whether to wrap a column based on its representation alone. Copying small
+    /// fixed-width values is cheap, and constants and indexed columns already avoid repeated copies.
+    [[nodiscard]] static bool isUsefulFor(const IColumn & column);
+
+    /// Expand the rows when `isUsefulFor` rejects the type. With `with_size_check`, also
+    /// expand a nonempty column if we cannot establish that two rows share a position.
+    [[nodiscard]] static ColumnPtr materializeIfNotUseful(const ColumnPtr & column, bool with_size_check = true);
+
+    /// Release the insertion cache after the final merge insert. If the indexes are
+    /// `[0, 1, ...]` and cover all stored values, the nested column is already the result.
+    static void finishMerge(MutableColumnPtr & column);
+
+    /// Chunks with the same stored column can reuse its values even when their indexes differ.
+    [[nodiscard]] bool sharesValuesWith(const ColumnReplicated & other) const { return nested_column == other.nested_column; }
+
+    /// A shared index buffer alone is enough for a row operation, but compaction also needs
+    /// the number of stored values. Indexes `[0, 0, 1, 1]` can address both `[Paris, Rome]`
+    /// and `[France, Italy, Spain]`. Only the second column needs to drop an unused value.
+    using IndexLayout = std::pair<const IColumn *, size_t>;
+    [[nodiscard]] IndexLayout getIndexLayout() const { return {getIndexesColumn().get(), nested_column->size()}; }
+
+    /// Can we process the two columns at matching stored positions, as in the city and
+    /// country example? Separate index objects (e.g. after a `Native` round trip) can
+    /// still match if their widths and contents agree and the value counts are equal.
+    [[nodiscard]] bool hasSameIndexesAs(const ColumnReplicated & other) const;
+
+    /// Can we establish that the rows read at most `limit` distinct positions?
+    /// `[2, 0, 2, 0]` uses two positions even though no adjacent indexes match.
+    /// For very large dictionaries we use an upper bound to limit scratch memory,
+    /// so a false result can also mean that the bound was inconclusive.
+    [[nodiscard]] bool referencesAtMost(size_t limit) const;
+
+    /// The same compaction can be applied to all columns with this row mapping.
+    [[nodiscard]] ColumnIndex::Compaction buildCompaction() const { return indexes.buildCompaction(nested_column->size()); }
+
     bool isReplicated() const override { return true; }
     const char * getFamilyName() const override { return "Replicated"; }
     std::string getName() const override { return "Replicated(" + nested_column->getName() + ")"; }
@@ -101,6 +143,7 @@ public:
     std::string_view serializeValueIntoArena(size_t n, Arena & arena, char const *& begin, const IColumn::SerializationSettings * settings) const override;
     char * serializeValueIntoMemory(size_t n, char * memory, const IColumn::SerializationSettings * settings) const override;
     std::optional<size_t> getSerializedValueSize(size_t n, const IColumn::SerializationSettings * settings) const override;
+    void collectSerializedValueSizes(PaddedPODArray<UInt64> & sizes, const UInt8 * is_null, const IColumn::SerializationSettings * settings) const override;
     void deserializeAndInsertFromArena(ReadBuffer & in, const IColumn::SerializationSettings * settings) override;
 #if !defined(DEBUG_OR_SANITIZER_BUILD)
     void insertRangeFrom(const IColumn & src, size_t start, size_t length) override;
@@ -123,6 +166,7 @@ public:
     void insertManyDefaults(size_t length) override;
 
     void popBack(size_t n) override;
+    ColumnPtr cut(size_t start, size_t length) const override;
     ColumnPtr filter(FilterView filt, ssize_t result_size_hint) const override;
     void filter(FilterView filt) override;
     void expand(FilterView mask, bool inverted) override;
@@ -137,6 +181,8 @@ public:
 #endif
 
     int compareAtWithCollation(size_t n, size_t m, const IColumn & rhs, int nan_direction_hint, const Collator & collator) const override;
+    void compareColumn(const IColumn & rhs, size_t rhs_row_num, PaddedPODArray<UInt64> * row_indexes, PaddedPODArray<Int8> & compare_results,
+                       int direction, int nan_direction_hint) const override;
     bool hasEqualValues() const override;
 
 
@@ -170,6 +216,18 @@ public:
 
     size_t byteSize() const override;
     size_t byteSizeAt(size_t n) const override;
+
+    /// Compute the full column's size without expanding it. For indexes `[2, 0, 2, 0]`,
+    /// count `Rome` and `Paris` twice each and skip `London`. Use this for hard byte limits.
+    /// The result saturates at the maximum of `size_t`.
+    [[nodiscard]] size_t byteSizeOfFull() const;
+
+    /// For block sizing, sample about 256 logical rows so frequently used values weigh more.
+    [[nodiscard]] size_t estimateByteSizeOfFull() const override;
+
+    /// When merging rows from this source, are the stored values large enough on average
+    /// to justify a hash lookup to reuse a previously copied value?
+    [[nodiscard]] bool insertsKeepOneCopyOfNestedRows() const;
     size_t allocatedBytes() const override;
     void protect() override;
     ColumnPtr replicate(OffsetsView offsets) const override;
@@ -208,51 +266,53 @@ public:
     void takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<ColumnPtr> & source_columns) override;
 
     const ColumnIndex & getIndexes() const { return indexes; }
-    ColumnIndex & getIndexes() { return indexes; }
 
     const ColumnPtr & getIndexesColumn() const { return indexes.getIndexes(); }
 
     const ColumnPtr & getNestedColumn() const { return nested_column; }
-    WrappedPtr & getNestedColumn() { return nested_column; }
 
-    /// The values of the nested column that the rows `[start, start + length)` refer to: each row of the nested column once,
-    /// in the order of the first row that refers to it. A consumer that does not care how many times a value occurs
-    /// (`uniq`, `min`, a set) takes them instead of the rows.
-    [[nodiscard]] ColumnPtr getUsedValues(size_t start, size_t length) const;
-
-    /// Whether it is worth asking for the used values of the rows `[start, start + length)` instead of the rows:
-    /// an estimate, see `ColumnIndex::hasManyRepeatedRows`.
-    [[nodiscard]] bool hasManyRepeatedRows(size_t start, size_t length) const
+    /// For a single serialized row, `read_value` appends one value. Point the new row at it.
+    template <typename ReadValue>
+    void insertDeserializedValue(ReadValue && read_value)
     {
-        return indexes.hasManyRepeatedRows(start, start + length, nested_column->size());
+        read_value(*nested_column);
+        indexes.insertIndex(std::as_const(nested_column)->size() - 1);
     }
 
-    /// Frees the insertion cache once no more inserts from other ColumnReplicated are expected.
-    void dropInsertionCache();
+    /// Bulk input supplies indexes and values separately. Attach the indexes to an empty
+    /// column and let `read_nested` fill the values they reference.
+    template <typename ReadNested>
+    void deserializeIntoEmpty(MutableColumnPtr indexes_, ReadNested && read_nested)
+    {
+        indexes.attachIndexes(std::move(indexes_));
+        read_nested(*nested_column);
+    }
 
 private:
     struct InsertionCache;
+    void dropInsertionCache();
+
+    /// Ranking sorts the stored values once, then orders logical rows by integer rank.
+    /// Sorting rows directly can be cheaper after a selective filter or with a small `LIMIT`.
+    [[nodiscard]] bool sortsByNestedRanks(size_t limit) const;
+
+    /// Return one rank per stored position. In ascending order `[Rome, Paris, Rome]`
+    /// gets ranks `[1, 0, 1]` and `num_ranks = 2`. Equal values must stay tied so the
+    /// next key in `ORDER BY` can break the tie.
+    PaddedPODArray<UInt32> getNestedRanks(
+        PermutationSortDirection direction, int nan_direction_hint, const Collator * collator, size_t & num_ranks) const;
+
+    /// A stable counting sort of the rows by the ranks of their nested rows.
+    void getPermutationByRanks(const PaddedPODArray<UInt32> & ranks, size_t num_ranks, Permutation & res) const;
+
+    /// Sorts each of `equal_ranges` by the ranks of the nested rows and splits it into the ranges of equal values.
+    void updatePermutationByRanks(PermutationSortStability stability, size_t limit, const PaddedPODArray<UInt32> & ranks,
+                                  Permutation & res, EqualRanges & equal_ranges) const;
 
     InsertionCache & getInsertionCache();
     /// Returns the row of `nested_column` holding row `src_row` of the nested column of `src`,
     /// copying the value on the first request.
     size_t getOrInsertSourceRow(const ColumnReplicated & src, size_t src_row);
-
-    /// Sorts the rows by sorting the rows of the nested column and placing next to each of them the rows that refer
-    /// to it, so a value that many rows repeat takes part in the comparisons once, and the comparisons are those of
-    /// the nested column, without the indexes in between. If a large part of the nested column is not referred to,
-    /// only the referenced rows of it are sorted. `collator` is null for a sort without a collation,
-    /// `limit` is less than the number of rows. If `equal_ranges` is not null, it gets the ranges of two or more
-    /// equal rows of the result. Returns false, and leaves `res` as it was, when the rows have to be sorted themselves:
-    /// for a stable sort, and when this is not going to be cheaper.
-    [[nodiscard]] bool getPermutationByNestedRows(
-        const Collator * collator, PermutationSortDirection direction, PermutationSortStability stability,
-        size_t limit, int nan_direction_hint, Permutation & res, EqualRanges * equal_ranges) const;
-
-    /// The same for the first key of a sort by several keys. Returns false for the other keys.
-    [[nodiscard]] bool updatePermutationByNestedRows(
-        const Collator * collator, PermutationSortDirection direction, PermutationSortStability stability,
-        size_t limit, int nan_direction_hint, Permutation & res, EqualRanges & equal_ranges) const;
 
     WrappedPtr nested_column;
     ColumnIndex indexes;
@@ -271,56 +331,4 @@ private:
     /// Global counter used to create a unique id for each ColumnReplicated instance.
     static std::atomic<UInt64> global_id_counter;
 };
-
-ColumnPtr convertOffsetsToIndexes(IColumn::OffsetsView offsets);
-
-/// For some columns like Const/LowCardinality/Int* lazy replication is useless and can lead to worse performance.
-bool isLazyReplicationUseful(const ColumnPtr & column);
-/// Apply transformation on replicated columns with shared index only once.
-void transformColumnsWithSharedIndex(
-    Columns & columns,
-    std::function<ColumnPtr(const ColumnPtr &)> index_transform,
-    std::function<void(ColumnPtr &)> non_replicated_transform,
-    std::span<size_t> positions = {});
-/// Same as above, but apply the same transformation to replicated and non replicated columns.
-void transformColumnsWithSharedIndex(
-    Columns & columns,
-    std::function<ColumnPtr(const ColumnPtr &)> transform,
-    std::span<size_t> positions = {});
-/// Materializes ColumnReplicated where lazy replication is not useful:
-/// - `isLazyReplicationUseful` returns false.
-/// - index size <= nested data size, when size check is enabled.
-ColumnPtr convertToFullColumnIfReplicationNotUseful(const ColumnPtr & column, bool with_size_check = true);
-/// Optimize ColumnReplicated columns memory layout:
-/// 1. Materializes columns where replication provides no benefit.
-/// 2. Compacts remaining ColumnReplicated columns by removing unreferenced nested rows.
-void compactReplicatedColumns(Columns & columns);
-/// For a column a merge has finished filling: drops the insertion cache and, when the indexes are
-/// 0, 1, ..., size - 1 (nothing was deduplicated), replaces it with its nested column at no copy cost.
-void finishMergedReplicatedColumn(MutableColumnPtr & column);
-
-/// The rows of a block, grouped by the rows of the nested columns that its replicated key columns refer to.
-/// The rows of a group have equal keys, and a consumer of the keys finds it out without looking at the values.
-/// The rows of different groups may have equal keys as well: a nested column may hold a value more than once.
-struct ReplicatedRowsGroups
-{
-    /// The group of every row. The groups are numbered in the order of their first rows.
-    PaddedPODArray<UInt32> group_of_row;
-    size_t num_groups = 0;
-    /// The row of the nested columns that the rows of every group refer to.
-    ColumnPtr rows_of_groups;
-    /// The rows of the groups are all the rows of the nested columns in their own order.
-    bool rows_of_groups_are_identity = false;
-};
-
-/// Groups the rows by the columns at `key_positions`, if every one of them is either constant or replicated,
-/// there is a replicated one, all the replicated ones have common indexes, and many of the rows are estimated to repeat
-/// (see `ColumnIndex::hasManyRepeatedRows`): otherwise the grouping would cost more than it saves.
-std::optional<ReplicatedRowsGroups> groupRowsOfReplicatedColumns(const Columns & columns, size_t num_rows, std::span<const size_t> key_positions);
-
-/// The value of a key column (constant or replicated, see `groupRowsOfReplicatedColumns`) for every group: one row per group.
-ColumnPtr getKeyOfGroups(const ColumnPtr & key, const ReplicatedRowsGroups & groups);
-
-/// Leaves the first `max_rows_in_group` rows of every group, in all the columns. Returns the number of the rows left.
-size_t filterRowsOfGroups(Columns & columns, const ReplicatedRowsGroups & groups, UInt64 max_rows_in_group);
 }

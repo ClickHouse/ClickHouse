@@ -47,11 +47,11 @@ using ColumnsHashing::HashMethodContext;
 using ColumnsHashing::HashMethodContextPtr;
 using ColumnsHashing::LastElementCacheStats;
 
+class ColumnIndex;
 class CompiledAggregateFunctionsHolder;
 struct MemoryTrackerSwitcher;
 class NativeWriter;
 struct OutputBlockColumns;
-struct ReplicatedRowsGroups;
 class PartitionedRecordBuffer;
 
 struct GroupingSetsParams
@@ -112,6 +112,8 @@ struct UntruncatedAggregationKeys
   */
 class Aggregator final
 {
+    class PreparedAggregateInputs;
+
 public:
     using AggregateFunctionContainer = PaddedPODArray<AggregateDataPtr>;
     using AggregateColumns = std::vector<ColumnRawPtrs>;
@@ -628,17 +630,25 @@ public:
     {
         const IAggregateFunction * that{};
         size_t state_offset{};
-        const IColumn ** arguments{};
         const IAggregateFunction * batch_that{};
         const IColumn ** batch_arguments{};
         const UInt64 * offsets{};
-        bool has_sparse_arguments = false;
         bool can_optimize_equal_keys_ranges = true;
-        /// The only argument is a `LowCardinality` column whose used values are added once (aggregation without keys).
-        bool has_low_cardinality_argument = false;
-        /// The only argument is a `ColumnReplicated` whose used values are added once (aggregation without keys).
-        bool has_replicated_argument = false;
-        /// The arguments are copies of constants with this many rows, added repeatedly to cover the rows (aggregation without keys); 0 otherwise.
+
+        /// A batch reads logical rows directly, through sparse offsets, or through one
+        /// index shared by its arguments. `LowCardinality` here is the keyless path
+        /// that adds each used dictionary value once.
+        enum class Input : UInt8
+        {
+            Plain,
+            Sparse,
+            Indexed,
+            LowCardinality,
+        };
+        Input input = Input::Plain;
+        const ColumnIndex * value_indexes = nullptr;
+
+        /// Copies of constants are added in bounded batches. Zero means ordinary rows.
         size_t constant_argument_rows = 0;
     };
 
@@ -650,8 +660,7 @@ public:
         AggregatedDataVariants & result,
         size_t row_begin,
         size_t row_end,
-        ColumnRawPtrs & key_columns,
-        AggregateFunctionInstruction * aggregate_instructions) const;
+        PreparedAggregateInputs & inputs) const;
 
     void executeOnIntervalWithoutKey(
         AggregatedDataVariants & data_variants,
@@ -999,49 +1008,28 @@ private:
     /// which an adaptive producer under a throw-mode limit passes, takes every key that the table inserts, by
     /// the hash of the key in the table: the routing hash of its staged records (see
     /// `AdaptiveDistinctKeyCounter` and `DistinctKeyCounterFeed`).
+    /// When learning can freeze the table, process slices with the same hashing state
+    /// and return the first unprocessed row. Otherwise process the whole range.
     template <bool for_sub_range = false>
-    void executeImpl(
+    size_t executeImpl(
         AggregatedDataVariants & result,
         size_t row_begin,
         size_t row_end,
-        ColumnRawPtrs & key_columns,
-        AggregateFunctionInstruction * aggregate_instructions,
+        PreparedAggregateInputs & inputs,
         bool no_more_keys = false,
-        bool all_keys_are_const = false,
-        AggregateDataPtr overflow_row = nullptr,
-        AdaptiveDistinctKeyCounter * distinct_key_counter = nullptr) const;
+        AdaptiveDistinctKeyCounter * distinct_key_counter = nullptr,
+        bool stop_at_freeze = false) const;
 
-    /// Process one data block, aggregate the data into a hash table.
     template <bool for_sub_range, typename Method>
-    requires (!MergeBlocksOnlyAggregationMethod<Method>)
-    void executeImpl(
+    size_t executeWithKeyState(
         Method & method,
-        Arena * aggregates_pool,
+        AggregatedDataVariants & result,
         size_t row_begin,
         size_t row_end,
-        ColumnRawPtrs & key_columns,
-        AggregateFunctionInstruction * aggregate_instructions,
-        LastElementCacheStats & consecutive_keys_cache_stats,
+        PreparedAggregateInputs & inputs,
         bool no_more_keys,
-        bool all_keys_are_const,
-        AggregateDataPtr overflow_row,
-        AdaptiveDistinctKeyCounter * distinct_key_counter) const;
-
-    /// A method that only `mergeBlocks` builds aggregates no source rows, so it gets no aggregation loops.
-    template <bool for_sub_range, typename Method>
-    requires MergeBlocksOnlyAggregationMethod<Method>
-    [[noreturn]] void executeImpl(
-        Method & method,
-        Arena * aggregates_pool,
-        size_t row_begin,
-        size_t row_end,
-        ColumnRawPtrs & key_columns,
-        AggregateFunctionInstruction * aggregate_instructions,
-        LastElementCacheStats & consecutive_keys_cache_stats,
-        bool no_more_keys,
-        bool all_keys_are_const,
-        AggregateDataPtr overflow_row,
-        AdaptiveDistinctKeyCounter * distinct_key_counter) const;
+        AdaptiveDistinctKeyCounter * distinct_key_counter,
+        bool stop_at_freeze) const;
 
     template <typename Method, typename State>
     void executeImpl(
@@ -1057,46 +1045,20 @@ private:
         AggregateDataPtr overflow_row,
         AdaptiveDistinctKeyCounter * distinct_key_counter) const;
 
-    /// Aggregates the rows of a block whose key columns are replicated with common indexes (see `groupRowsOfReplicatedColumns`):
-    /// `key_columns` hold the keys of the groups of rows, one row per group, and every key is looked up once for its group.
-    /// The aggregate functions get the rows of the block as usual, with the states of their groups.
-    /// Only for a method that `looksKeysUpByGroups`, and while the table takes new keys.
-    void executeImplByGroups(
-        AggregatedDataVariants & result,
-        const ReplicatedRowsGroups & groups,
-        ColumnRawPtrs & key_columns,
-        AggregateFunctionInstruction * aggregate_instructions,
-        AdaptiveDistinctKeyCounter * distinct_key_counter) const;
-
-    template <typename Method>
-    void executeImplByGroups(
+    /// Choose the prefetch and compiled aggregation paths for this batch.
+    /// Only row-based keys support the top-K heap, which ranks individual rows.
+    template <bool top_k, typename Method, typename State>
+    void executeImplBatchDispatch(
         Method & method,
+        State & state,
+        const ColumnRawPtrs & key_columns,
         Arena * aggregates_pool,
-        const ReplicatedRowsGroups & groups,
-        ColumnRawPtrs & key_columns,
-        AggregateFunctionInstruction * aggregate_instructions,
-        AdaptiveDistinctKeyCounter * distinct_key_counter) const;
-
-    /// Whether the method of the variant looks a key up once for the rows of a block that share it (see
-    /// `AggregationMethodOfKeyGroups`).
-    [[nodiscard]] static bool looksKeysUpByGroups(AggregatedDataVariants::Type type);
-
-    /// The kernels of the groups of rows are not compiled for the other methods. If one of them gets the groups, it
-    /// throws, out of line.
-    [[noreturn]] static void throwMethodTakesNoKeyGroups();
-
-    /// The learning consume path of the adaptive aggregation, taken for a block that can push
-    /// the table past the freeze threshold: aggregates like `executeImpl`, but in slices, and
-    /// stops at the first row where the table stands at or past the threshold (the slicing
-    /// gets it there with at most a slice of overshoot). Returns that boundary, or `row_end`
-    /// when the block finished with the table still below; the transition and the routing of
-    /// the rest of the block belong to the caller.
-    size_t executeImplUntilAdaptiveFreeze(
-        AggregatedDataVariants & result,
         size_t row_begin,
         size_t row_end,
-        ColumnRawPtrs & key_columns,
         AggregateFunctionInstruction * aggregate_instructions,
+        bool no_more_keys,
+        bool all_keys_are_const,
+        AggregateDataPtr overflow_row,
         AdaptiveDistinctKeyCounter * distinct_key_counter) const;
 
     /// Specialization for a particular value no_more_keys.
@@ -1165,7 +1127,8 @@ private:
         size_t row_end,
         bool no_more_keys,
         AggregateDataPtr overflow_row,
-        size_t prefetch_look_ahead) const;
+        size_t prefetch_look_ahead,
+        AdaptiveDistinctKeyCounter * distinct_key_counter) const;
 
     /// Registers keys without building aggregate states; shared by the set methods and by the
     /// no-aggregates fast path of the map methods.
@@ -1270,40 +1233,15 @@ private:
     /// The frozen consume path: rows whose key the local table holds are aggregated in place,
     /// the other rows are appended to the producer's partitions as delayed records for the merge.
     /// The growth of the local states goes to `local_memory_tracker` when it is given, the staging to
-    /// the caller's tracker.
+    /// the caller's tracker. The prepared inputs keep the keys and arguments alive
+    /// across a mid-block transition from learning to frozen aggregation.
     void executeFrozen(
-        const Columns & columns,
+        PreparedAggregateInputs & inputs,
         size_t row_begin,
         size_t row_end,
         AggregatedDataVariants & result,
-        ColumnRawPtrs & key_columns,
-        AggregateFunctionInstruction * aggregate_instructions,
         AdaptiveAggregationProducer & adaptive,
-        bool all_keys_are_const,
         MemoryTracker * local_memory_tracker) const;
-
-    /// The frozen path of a lone `count` for a block whose key columns are replicated with common indexes
-    /// (see `groupRowsOfReplicatedColumns`): `key_columns` hold the keys of the groups of rows, one row per
-    /// group. Every key is looked up once: a key of the local table gets the rows of its group, and any
-    /// other key stages one record that counts them.
-    void executeFrozenCountOfGroups(
-        const Columns & columns,
-        const ReplicatedRowsGroups & groups,
-        AggregatedDataVariants & result,
-        ColumnRawPtrs & key_columns,
-        AggregateFunctionInstruction * aggregate_instructions,
-        AdaptiveAggregationProducer & adaptive) const;
-
-    /// `rows_in_group` are the rows of the block in every group.
-    template <typename LocalMethod, typename SharedMethod>
-    void executeFrozenCountOfGroupsImpl(
-        LocalMethod & local_method,
-        std::type_identity<SharedMethod>,
-        const Columns & columns,
-        ColumnRawPtrs & key_columns,
-        AggregateFunctionInstruction * aggregate_instructions,
-        AdaptiveAggregationProducer & adaptive,
-        const PaddedPODArray<UInt32> & rows_in_group) const;
 
     /// Stages a frozen block without the frozen kernel when every row misses: the probe is bypassed and the
     /// tails are closed. Only for a key-only aggregation or a lone `count` by a fixed-width key without a
@@ -1311,57 +1249,53 @@ private:
     /// `AdaptiveRunCombiner` and the counters of the closed-tails pass of `combineRowMisses` (see
     /// `AdaptiveBypassedRunCombiner`). It runs outside the kernels because measurements showed that a branch
     /// to it inside `combineRowMisses` slows their loops. Returns whether it staged the block.
-    bool tryStageFrozenBlockDirectly(
-        const Columns & columns,
-        size_t row_begin,
-        size_t row_end,
-        AggregatedDataVariants & result,
-        ColumnRawPtrs & key_columns,
-        AggregateFunctionInstruction * aggregate_instructions,
-        AdaptiveAggregationProducer & adaptive,
-        bool all_keys_are_const) const;
-
     template <typename LocalMethod, typename SharedMethod>
-    bool tryStageFrozenBlockDirectlyImpl(
+    bool tryStageFrozenBlockDirectly(
         LocalMethod & local_method,
         std::type_identity<SharedMethod>,
-        const Columns & columns,
+        PreparedAggregateInputs & inputs,
         size_t row_begin,
         size_t row_end,
-        ColumnRawPtrs & key_columns,
-        AggregateFunctionInstruction * aggregate_instructions,
         AdaptiveAggregationProducer & adaptive) const;
 
+    /// Builds the hashing state of the keys and runs `executeFrozenWithState`.
     template <typename LocalMethod, typename SharedMethod>
-    requires MapAggregationMethod<LocalMethod>
     void executeFrozenImpl(
         LocalMethod & local_method,
         std::type_identity<SharedMethod>,
         Arena * aggregates_pool,
-        const Columns & columns,
+        PreparedAggregateInputs & inputs,
         size_t row_begin,
         size_t row_end,
-        ColumnRawPtrs & key_columns,
-        AggregateFunctionInstruction * aggregate_instructions,
         AdaptiveAggregationProducer & adaptive,
-        bool all_keys_are_const,
+        MemoryTracker * local_memory_tracker) const;
+
+    template <typename LocalMethod, typename SharedMethod, typename State>
+    requires MapAggregationMethod<LocalMethod>
+    void executeFrozenWithState(
+        LocalMethod & local_method,
+        std::type_identity<SharedMethod>,
+        Arena * aggregates_pool,
+        PreparedAggregateInputs & inputs,
+        size_t row_begin,
+        size_t row_end,
+        State & local_find_state,
+        AdaptiveAggregationProducer & adaptive,
         MemoryTracker * local_memory_tracker) const;
 
     /// The set counterpart: with no aggregate functions there are no places to record and no states to
     /// advance, so a hit is just the probe and a miss stages the key alone.
-    template <typename LocalMethod, typename SharedMethod>
+    template <typename LocalMethod, typename SharedMethod, typename State>
     requires SetAggregationMethod<LocalMethod>
-    void executeFrozenImpl(
+    void executeFrozenWithState(
         LocalMethod & local_method,
         std::type_identity<SharedMethod>,
         Arena * aggregates_pool,
-        const Columns & columns,
+        PreparedAggregateInputs & inputs,
         size_t row_begin,
         size_t row_end,
-        ColumnRawPtrs & key_columns,
-        AggregateFunctionInstruction * aggregate_instructions,
+        State & local_find_state,
         AdaptiveAggregationProducer & adaptive,
-        bool all_keys_are_const,
         MemoryTracker * local_memory_tracker) const;
 
     /// Collects the misses of a block whose records carry no aggregate arguments into the producer's batch:
@@ -1390,7 +1324,9 @@ private:
     /// for a miss. A NULL key goes to its slot (`emplace_null_key`) without a lookup and needs a place, so
     /// without `record_places` the block has no such rows. Under a row selection (`adaptive_row_selection`) a
     /// miss of the key of its partition's tail combines into the tail, whose record keeps the best of their
-    /// rows (see `AdaptiveMissCombiner`); otherwise every miss is a record.
+    /// rows (see `AdaptiveMissCombiner`). Otherwise every miss creates a record.
+    /// If `PreparedAggregateInputs::repeatedValuesAddNothing` allows skipping a repeat, give it a null place
+    /// and omit its record.
     template <bool record_places, typename RecordKey, typename LocalMethod, typename State, typename EmplaceNullKey, typename StageMisses>
     AdaptiveLocalProbes collectArgumentMisses(
         LocalMethod & local_method,
@@ -1400,6 +1336,7 @@ private:
         Arena & scratch_pool,
         AdaptiveAggregationProducer & adaptive,
         bool bypass_local_probe,
+        bool repeated_values_add_nothing,
         AggregateDataPtr * places_data,
         const EmplaceNullKey & emplace_null_key,
         const StageMisses & stage_misses) const;
@@ -1407,8 +1344,8 @@ private:
     /// Appends the producer's batch of misses to its partitions in the format that `visitStagedRecordFormat`
     /// selects for `Method`, the two-level twin of the producer's table. Each record carries a key and either
     /// a multiplicity (an aggregation by a lone `count`), no payload (no aggregates), or the row's aggregate
-    /// arguments laid out by `adaptive_argument_layout`, read from the argument columns of the block's
-    /// `aggregate_instructions`, with the multiplicity of the combined rows when the layout has one (see
+    /// arguments laid out by `adaptive_argument_layout`, read from `inputs.stagingArguments()`,
+    /// with the multiplicity of the combined rows when the layout has one (see
     /// `AdaptiveRowSelection`). The records of byte-staged keys also carry a hash and lengths; those of
     /// fixed-width keys recover the hash from the key when drained. The tails of the producer's partitions
     /// learn where the records went while they are open, and their gate watches the batch while they are
@@ -1416,7 +1353,7 @@ private:
     /// batch (see `accountStagedBatch`).
     template <typename Method, typename State>
     AdaptiveStagedBytes appendDelayedRecords(
-        const AggregateFunctionInstruction * aggregate_instructions,
+        const PreparedAggregateInputs & inputs,
         AdaptiveAggregationProducer & adaptive,
         State & local_find_state,
         Arena & scratch_pool) const;
@@ -2246,24 +2183,10 @@ private:
     /// at single level.
     bool isTypeFixedSize(const ManyAggregatedDataVariants & data_variants) const;
 
-    /// The columns must be alive while the instructions are used.
-    void prepareAggregateInstructions(
-        const Columns & columns,
-        AggregateColumns & aggregate_columns,
-        Columns & materialized_columns,
-        AggregateFunctionInstructions & instructions,
-        NestedColumnsHolder & nested_columns_holder) const;
-
-    /// The instruction-building tail of `prepareAggregateInstructions`: the combinator
-    /// unwrapping (-State, -Array) and the batch wiring for one aggregate whose argument
-    /// pointers are already in place. Called directly by the adaptive drain, whose argument
-    /// columns are rebuilt from the staged records already in that form.
-    void buildAggregateFunctionInstruction(
-        size_t i,
-        bool has_sparse_arguments,
-        AggregateColumns & aggregate_columns,
-        AggregateFunctionInstructions & instructions,
-        NestedColumnsHolder & nested_columns_holder) const;
+    /// The adaptive drain also binds its reconstructed columns here, so it uses
+    /// the same `-State` and `-Array` handling as the original block.
+    void bindAggregateFunction(
+        size_t i, ColumnRawPtrs & arguments, AggregateFunctionInstruction & instruction, NestedColumnsHolder & nested_columns) const;
 
     void addSingleKeyToAggregateColumns(
         AggregatedDataVariants & data_variants,
@@ -2286,7 +2209,9 @@ private:
         Columns & key_columns, size_t key_row,
         MutableColumns & final_key_columns) const;
 
-    static bool hasSparseArguments(const AggregateFunctionInstruction * aggregate_instructions);
+    /// Sparse and indexed arguments require their own batch methods. Compiled
+    /// functions and `addBatchLookupTable8` expect plain, row-addressable columns.
+    static bool hasSpecialArguments(const AggregateFunctionInstruction * aggregate_instructions);
 
     static void addBatch(
         size_t row_begin, size_t row_end,
@@ -2294,12 +2219,6 @@ private:
         AggregateDataPtr * places,
         Arena * arena,
         bool all_places_are_non_null);
-
-    static void addBatchSinglePlace(
-        size_t row_begin, size_t row_end,
-        const AggregateFunctionInstruction * inst,
-        AggregateDataPtr place,
-        Arena * arena);
 };
 
 inline ALWAYS_INLINE UInt64 Aggregator::bucketTopKRank(AggregateDataPtr & mapped, IColumn * scratch, Arena * arena) const

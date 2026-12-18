@@ -6,6 +6,7 @@
 #include <Compression/CompressedReadBufferFromFile.h>
 
 #include <DataTypes/DataTypeFactory.h>
+#include <Columns/ColumnBatch.h>
 #include <Columns/ColumnLazy.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsCommon.h>
@@ -520,6 +521,13 @@ Block NativeReader::read()
 
     if (res.rows() != rows)
         throw Exception(ErrorCodes::INCORRECT_DATA, "Row count mismatch after deserialization, got: {}, expected: {}", res.rows(), rows);
+
+    /// `Native` serializes each column separately. Two columns that shared indexes
+    /// can arrive with identical copies, so restore sharing before the next filter
+    /// or permutation would repeat the work.
+    auto result_columns = res.getColumns();
+    ColumnBatch(result_columns).shareEqualIndexes();
+    res.setColumns(result_columns);
 
     return res;
 }

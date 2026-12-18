@@ -8,7 +8,7 @@
 #include <Processors/Transforms/DistinctSetMemoryTracker.h>
 #include <Processors/Transforms/GroupLimitSpillLayout.h>
 #include <Processors/Transforms/SeenGroupExtractor.h>
-#include <Processors/Transforms/SortingTransform.h>
+#include <Processors/Transforms/MergeSorter.h>
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/SizeLimits.h>
 #include <Common/VectorWithMemoryTracking.h>

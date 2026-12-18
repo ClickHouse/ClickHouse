@@ -225,6 +225,10 @@ public:
     }
     bool canOptimizeEqualKeysRanges() const override { return nested_func->canOptimizeEqualKeysRanges(); }
 
+    /// Repeating both the condition and the arguments either skips the row again
+    /// or repeats the same input to the nested aggregate.
+    bool ignoresRepeatedValues() const override { return nested_func->ignoresRepeatedValues(); }
+
     void parallelizeMergePrepare(AggregateDataPtrs & places, ThreadPool & thread_pool, std::atomic<bool> & is_cancelled) const override
     {
         nested_func->parallelizeMergePrepare(places, thread_pool, is_cancelled);

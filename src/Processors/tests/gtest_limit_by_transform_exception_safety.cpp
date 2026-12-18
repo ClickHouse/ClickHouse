@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnsNumber.h>
 #include <Core/Block.h>
 #include <Core/ColumnWithTypeAndName.h>
@@ -78,6 +79,27 @@ Chunk makeSortedGroupedChunk(UInt64 first_key, UInt64 num_groups, UInt64 group_s
     return Chunk(Columns{std::move(key_column), std::move(value_column)}, count);
 }
 
+}
+
+TEST(LimitByGroupFilter, CheckedReplicatedPrefix)
+{
+    const auto header = makeHeader();
+    const Names keys{"key"};
+    LimitByTransform owner(header, 2, 0, keys);
+    LimitByGroupFilter filter(*header, keys, 0, 2, owner);
+    auto values = ColumnUInt64::create();
+    values->insertValue(42);
+    values->insertValue(11);
+    auto indexes = ColumnUInt8::create();
+    indexes->getData() = {1, 1, 1, 0, 0};
+    ColumnPtr dictionary = std::move(values);
+    Chunk chunk(Columns{ColumnReplicated::create(dictionary, std::move(indexes)), ColumnUInt64::create(5, 0)}, 5);
+    filter.prepareForInsert(chunk);
+    size_t checks = 0;
+    auto result = filter.filterWithInsertionCheck(std::move(chunk), [&](size_t) { return ++checks == 1; });
+    EXPECT_EQ(result.processed_rows, 3);
+    ASSERT_EQ(result.chunk.getNumRows(), 2);
+    EXPECT_EQ(result.chunk.getColumns()[0]->getUInt(1), 11);
 }
 
 /// `output_slices` is a scratch buffer of `LimitByGroupFilter` reused across chunks. When filtering

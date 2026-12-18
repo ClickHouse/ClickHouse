@@ -96,6 +96,7 @@ public:
         size_t input_index_ = 0);
 
     Status prepare() override;
+    void work() override;
     String getName() const override { return "BufferChunks"; }
 
 private:

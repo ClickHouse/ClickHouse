@@ -5,6 +5,7 @@
 #include <DataTypes/IDataType.h>
 #include <Interpreters/SetVariants.h>
 #include <Processors/Chunk.h>
+#include <Processors/Transforms/LastBlockIndexedKeys.h>
 #include <Processors/Transforms/SeenGroupExtractor.h>
 #include <QueryPipeline/SizeLimits.h>
 
@@ -137,8 +138,6 @@ public:
     /// Normalizes input columns and initializes the set on first use, without inserting keys.
     /// Header constants stay compact because they cannot distinguish rows. The prepared chunk exposes
     /// the materialized memory of the remaining columns needed to estimate filtering copies.
-    /// The prepared chunk can have fewer rows than the input: when the keys are replicated columns,
-    /// rows that refer to the same values have equal keys, and only the first of them is kept.
     /// Requires `hasKeyColumns` to be true.
     void prepareForInsert(Chunk & chunk);
 
@@ -199,15 +198,25 @@ private:
     };
 
     FilterResult filterImpl(Chunk chunk, const InsertionCheck * can_insert);
-
-    /// The rows that refer to the same rows of the nested columns of replicated keys are equal, so only
-    /// the first of them can pass. Drops the others before the keys are materialized and hashed.
-    void dropRepeatedRows(Chunk & chunk) const;
     [[nodiscard]] HashedKeyColumns getHashedKeyColumns(const Columns & columns) const;
     void initialize(const ColumnRawPtrs & key_columns);
 
+    /// Use indexed keys when all key columns share a mapping and repeated lookups
+    /// are worth avoiding. `skip_null_keys` needs a mask per row. Cache a successful
+    /// selection across preparation, memory estimation and filtering of this chunk.
+    [[nodiscard]] const IndexedValues * getIndexedKeys(const Columns & columns) const;
+
+    mutable LastBlockIndexedKeys indexed_keys;
+
+    /// For indexes `[2, 0, 2, 0]` only rows 0 and 1 can introduce new keys.
+    /// Try them in input order. Even positions 2 and 0 may hold equal keys,
+    /// so the hash set still decides which rows to keep.
+    FilterResult filterIndexedKeys(Chunk chunk, const IndexedValues & keys, const InsertionCheck * can_insert);
+
+    /// Check the set limits and keep the logical rows marked in `filter_values`.
+    FilterResult keepNewRows(Chunk chunk, const IColumn::Filter & filter_values, size_t old_set_size, size_t processed_rows);
+
     const ColumnNumbers key_columns_pos;
-    const ColumnNumbers non_constant_columns_pos;
     /// Types of the key columns (following `key_columns_pos`), for the key extraction.
     DataTypes key_types;
 

@@ -303,7 +303,7 @@ Chunk MergedData::pull()
 
     empty_columns.swap(columns);
     for (auto & column : empty_columns)
-        finishMergedReplicatedColumn(column);
+        ColumnReplicated::finishMerge(column);
     Chunk chunk(std::move(empty_columns), merged_rows);
 
     merged_rows = 0;

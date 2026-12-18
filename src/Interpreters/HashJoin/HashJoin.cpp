@@ -2,6 +2,7 @@
 #include <memory>
 #include <optional>
 #include <vector>
+#include <Columns/ColumnBatch.h>
 #include <Columns/ColumnIndex.h>
 #include <Core/Block.h>
 
@@ -181,21 +182,16 @@ Columns materializeStoredBlock(StoredBlock & stored_block, const ColumnAccessInd
         stored_block.row_store.reset();
     }
 
-    Columns columnar_columns;
-    columnar_columns.reserve(stored_block.columns.size());
-    if (selector.size() == stored_block.blockRows())
-        columnar_columns = stored_block.columns;
-    else if (selector.isContinuousRange())
+    Columns columnar_columns = stored_columns;
+    if (selector.size() != stored_block.blockRows())
     {
-        auto [start, end] = selector.getRange();
-        for (const auto & c : stored_columns)
-            columnar_columns.push_back(c->cut(start, end - start));
-    }
-    else
-    {
-        const auto & indexes = selector.getIndexes();
-        for (const auto & c : stored_columns)
-            columnar_columns.push_back(c->index(indexes, /*limit*/ 0));
+        if (selector.isContinuousRange())
+        {
+            auto [start, end] = selector.getRange();
+            ColumnBatch(columnar_columns).cut(start, end - start);
+        }
+        else
+            ColumnBatch(columnar_columns).index(selector.getIndexes());
     }
 
     if (access_indexes.empty())
@@ -913,16 +909,21 @@ void HashJoin::initRightBlockStructure(Block & saved_block_sample)
     }
 }
 
+bool HashJoin::probeReadsReplicatedKeys() const
+{
+    return table_join->getClauses().size() == 1 && !table_join->getMixedJoinExpression() && strictness != JoinStrictness::Asof;
+}
+
 void HashJoin::materializeColumnsFromLeftBlock(Block & block) const
 {
     /** If you use FULL or RIGHT JOIN, then the columns from the "left" table must be materialized.
       * Because if they are constants, then in the "not joined" rows, they may have different values
       *  - default values, which can differ from the values of these constants.
+      * A `ColumnReplicated` stays as it is: its rows hold their own values, and the join replicates it through its
+      * indexes. Its nested column and the other columns lose a sparse representation.
       */
     if (kind == JoinKind::Right || kind == JoinKind::Full)
-    {
-        materializeBlockInplace(block);
-    }
+        materializeBlockKeepingReplicatedInplace(block);
 }
 
 Block HashJoin::materializeColumnsFromRightBlock(Block block) const
@@ -1090,6 +1091,11 @@ bool HashJoin::addBlockToJoin(const Block & source_block, size_t /* num_rows */,
     const size_t rows = selector.size();
 
     Block block_to_save = filterColumnsPresentInSampleBlock(block, savedBlockSample());
+
+    /// A filter on the build side can leave a few rows pointing into a large dictionary.
+    /// Compact before saving the block so the join need not retain or charge unused values.
+    block_to_save.compactReplicatedColumns();
+
     /// A parallel build stores copies of narrow rows, made here on a build stream (`shrinkToFit` copies every column).
     /// The producer then reuses its memory instead of faulting in fresh memory for every block.
     if ((build_layout.num_slots > 1 && !useZeroCopyApproach(block)) || shrink_blocks.load(std::memory_order_relaxed))

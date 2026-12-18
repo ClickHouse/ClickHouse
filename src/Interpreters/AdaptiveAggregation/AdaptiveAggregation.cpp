@@ -68,9 +68,14 @@ bool Aggregator::adaptiveStagingRepeats(const AdaptiveAggregationProducer & adap
         return false;
 
     const auto & frozen = std::get<AdaptiveAggregationProducer::FrozenState>(adaptive.phase);
+
+    /// Suppose `ARRAY JOIN` makes four copies of each of 100 rows and `min` skips the three repeats.
+    /// Buffering 88 of the remaining 100 rows for the merge gives a share of 88%. Counting all 400
+    /// copies would give 22%, below the 25% threshold for resuming ordinary insertion.
+    const size_t processed_rows = frozen.rows - frozen.skipped_rows;
     const size_t distinct = frozen.getEstimatedStagedKeyCount();
     if (frozen.staged_records < adaptive_thaw_min_staged_records
-        || (!adaptive.session->hasLoneProducer() && frozen.staged_records * adaptive_thaw_staged_share_inverse < frozen.rows)
+        || (!adaptive.session->hasLoneProducer() && frozen.staged_records * adaptive_thaw_staged_share_inverse < processed_rows)
         || frozen.staged_records <= distinct)
         return false;
 

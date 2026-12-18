@@ -4,6 +4,7 @@
 #include <Common/Exception.h>
 #include <Common/logger_useful.h>
 #include <Common/Logger.h>
+#include <Processors/Chunk.h>
 #include <Processors/Port.h>
 #include <Storages/IStorage.h>
 
@@ -56,6 +57,9 @@ void MaterializingCTETransform::work()
 
 void MaterializingCTETransform::consume(Chunk chunk)
 {
+    /// A small result can otherwise keep an entire input dictionary alive
+    /// until the last reader of the materialized `CTE` finishes.
+    chunk.compactReplicatedColumns();
     executor->push(std::move(chunk));
 }
 

@@ -49,22 +49,7 @@ void addSaturating(size_t & total, size_t value)
 size_t estimateMaterializedBytes(const ColumnPtr & column, size_t rows)
 {
     if (const auto * replicated = typeid_cast<const ColumnReplicated *>(column.get()))
-    {
-        /// Weight each nested row by its reference count; an average would undershoot a row referenced many times.
-        const auto & nested = replicated->getNestedColumn();
-        ColumnUInt64::Container reference_counts(nested->size(), 0);
-        replicated->getIndexes().countRowsInIndexedData(reference_counts);
-
-        size_t total = 0;
-        for (size_t i = 0; i < reference_counts.size(); ++i)
-        {
-            size_t row_bytes = 0;
-            if (common::mulOverflow(static_cast<size_t>(reference_counts[i]), nested->byteSizeAt(i), row_bytes))
-                return std::numeric_limits<size_t>::max();
-            addSaturating(total, row_bytes);
-        }
-        return total;
-    }
+        return replicated->byteSizeOfFull();
 
     if (const auto * tuple = typeid_cast<const ColumnTuple *>(column.get()))
     {

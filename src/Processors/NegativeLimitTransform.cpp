@@ -167,10 +167,7 @@ NegativeLimitTransform::Status NegativeLimitTransform::prepare()
             chassert(start < front_rows);
             const UInt64 take = front_rows - start;
 
-            auto columns = chunk.detachColumns();
-            for (auto & col : columns)
-                col = col->cut(start, take);
-            chunk.setColumns(std::move(columns), take);
+            chunk.cut(start, take);
             queued_row_count -= (front_rows - take);
         }
 
@@ -241,13 +238,8 @@ bool NegativeLimitTransform::sortKeysEqual(const Chunk & lhs, UInt64 lhs_row, co
 
         /// Compare ties using the same collation as ORDER BY, otherwise rows that are equal
         /// according to the collation would be treated as distinct and the tie run would be cut short.
-        int res = 0;
-        if (desc.collator && lhs_col.isCollationSupported())
-            res = lhs_col.compareAtWithCollation(lhs_row, rhs_row, rhs_col, desc.nulls_direction, *desc.collator);
-        else
-            res = lhs_col.compareAt(lhs_row, rhs_row, rhs_col, desc.nulls_direction);
-
-        if (res != 0)
+        /// The two chunks can hold the column in different kinds.
+        if (lhs_col.compareAtWithDifferentRepresentations(lhs_row, rhs_row, rhs_col, desc.nulls_direction, desc.collator.get()) != 0)
             return false;
     }
     return true;
@@ -483,10 +475,7 @@ void NegativeLimitTransform::cutFrontChunkToRunStart()
     {
         const UInt64 old_rows = run_start_chunk.getNumRows();
         const UInt64 new_rows = old_rows - lo;
-        auto columns = run_start_chunk.detachColumns();
-        for (auto & col : columns)
-            col = col->cut(lo, new_rows);
-        run_start_chunk.setColumns(std::move(columns), new_rows);
+        run_start_chunk.cut(lo, new_rows);
         queued_row_count -= lo;
 
         /// Adjust boundary indices since we removed rows from the front chunk.
@@ -525,10 +514,7 @@ NegativeLimitTransform::Status NegativeLimitTransform::pushRows(UInt64 to_push)
             if (!output)
                 return Status::PortFull;
 
-            auto columns = chunk.detachColumns();
-            for (auto & col : columns)
-                col = col->cut(0, to_push);
-            chunk.setColumns(std::move(columns), to_push);
+            chunk.cut(0, to_push);
 
             queued_row_count -= front_rows;
             to_push = 0;

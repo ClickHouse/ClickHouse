@@ -5,6 +5,7 @@
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnReplicated.h>
+#include <Columns/IndexedBlockView.h>
 #include <Columns/ColumnSparse.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
@@ -2061,18 +2062,17 @@ void RadixUniqExactRouteTransform::work()
         rows_before_aggregation->add(current_chunk.getNumRows());
 
     ColumnPtr column = current_chunk.getColumns()[key_position];
+
+    /// Repeated rows at one position cannot increase `uniqExact`. Route each
+    /// referenced position once when the saved lookups justify gathering the values.
+    if (auto values = IndexedBlockView(current_chunk.getColumns()).findReferencedValues(key_position, 1))
+    {
+        column = values->values.front();
+        ProfileEvents::increment(ProfileEvents::ReplicatedColumnsRepeatedRowsSkipped, current_chunk.getNumRows() - column->size());
+    }
     /// A constant is routed once. An empty chunk of it routes nothing, so that the rows stay at zero.
     if (const auto * column_const = typeid_cast<const ColumnConst *>(column.get()))
         column = column_const->empty() ? column_const->getDataColumnPtr()->cloneEmpty() : column_const->getDataColumnPtr();
-    /// Only the values that the rows of a replicated column refer to are routed, each of them once,
-    /// if the rows repeat enough for it to pay off. Otherwise the column is converted to a full one below.
-    if (const auto * column_replicated = typeid_cast<const ColumnReplicated *>(column.get());
-        column_replicated && column_replicated->hasManyRepeatedRows(0, column_replicated->size()))
-    {
-        const size_t num_rows = column_replicated->size();
-        column = column_replicated->getUsedValues(0, num_rows);
-        ProfileEvents::increment(ProfileEvents::ReplicatedColumnsRepeatedRowsSkipped, num_rows - column->size());
-    }
     /// Only the values of a sparse column are routed: the default value is at position 0, followed by the other ones.
     if (const auto * column_sparse = typeid_cast<const ColumnSparse *>(column.get()))
     {

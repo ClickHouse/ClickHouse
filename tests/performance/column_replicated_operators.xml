@@ -1,0 +1,76 @@
+<test>
+    <!-- Operators that read `ColumnReplicated` columns. An `ARRAY JOIN` that repeats every row of `hits_10m_single` four
+         times wraps its `String` columns into `ColumnReplicated` (`enable_lazy_columns_replication`), and the settings
+         below keep the operators above the `ARRAY JOIN`, where they read the replicated columns. One query per path:
+         `GROUP BY` keys and arguments, aggregation without keys, `DISTINCT`, `ORDER BY`, functions, `IN`, `LIMIT BY`,
+         `uniqExact`, aggregation in order, extremes, a second `ARRAY JOIN`, a materialized CTE and `INSERT`. The joins
+         are in `column_replicated_joins.xml`. -->
+    <settings>
+        <query_plan_lift_up_array_join>0</query_plan_lift_up_array_join>
+        <query_plan_filter_push_down>0</query_plan_filter_push_down>
+        <query_plan_fuse_filter_into_array_join>0</query_plan_fuse_filter_into_array_join>
+        <optimize_move_to_prewhere>0</optimize_move_to_prewhere>
+        <query_plan_top_k_through_array_join>0</query_plan_top_k_through_array_join>
+    </settings>
+
+    <create_query>CREATE TABLE replicated_insert_sink (URL String, Title String, r UInt64) ENGINE = Null</create_query>
+
+    <!-- GROUP BY replicated keys: a lone count, two keys, keys only, and the adaptive aggregator's staging and merge. -->
+    <query>SELECT URL, count() FROM hits_10m_single ARRAY JOIN range(4) AS r GROUP BY URL FORMAT Null</query>
+    <query>SELECT SearchPhrase, URL, count() FROM hits_10m_single ARRAY JOIN range(4) AS r GROUP BY SearchPhrase, URL FORMAT Null</query>
+    <query>SELECT URL FROM hits_10m_single ARRAY JOIN range(4) AS r GROUP BY URL FORMAT Null</query>
+    <query>SELECT URL, count() FROM hits_10m_single ARRAY JOIN range(4) AS r GROUP BY URL FORMAT Null SETTINGS adaptive_aggregator_disable_thaw = 1</query>
+
+    <!-- GROUP BY with replicated arguments: under a replicated key, and several functions of one column under a full key. -->
+    <query>SELECT URL, any(Title), max(Referer) FROM hits_10m_single ARRAY JOIN range(4) AS r GROUP BY URL FORMAT Null</query>
+    <query>SELECT UserID, min(URL), max(URL), argMax(URL, EventTime) FROM hits_10m_single ARRAY JOIN range(4) AS r GROUP BY UserID FORMAT Null</query>
+    <query>SELECT UserID, min(URL), max(URL), argMax(URL, EventTime) FROM hits_10m_single ARRAY JOIN range(4) AS r GROUP BY UserID FORMAT Null SETTINGS enable_adaptive_aggregator = 0</query>
+    <!-- Functions that ignore repeated values: the adaptive aggregator stages no record for a row that repeats the value
+         of the previous row, and without keys each value is added once. -->
+    <query>SELECT URL, min(Title), max(Referer) FROM hits_10m_single ARRAY JOIN range(4) AS r GROUP BY URL FORMAT Null</query>
+    <query>SELECT any(URL), argMin(URL, URL), argMax(Title, Title) FROM hits_10m_single ARRAY JOIN range(4) AS r FORMAT Null</query>
+
+    <!-- DISTINCT: hashed, and in the order of a sort, which compares the replicated key with the row kept from the
+         previous chunk. -->
+    <query>SELECT DISTINCT SearchPhrase, URL FROM hits_10m_single ARRAY JOIN range(4) AS r FORMAT Null</query>
+    <query>SELECT DISTINCT URL FROM (SELECT URL FROM hits_10m_single ARRAY JOIN range(4) AS r WHERE CounterID &lt; 20000 ORDER BY URL) FORMAT Null SETTINGS query_plan_remove_redundant_sorting = 0</query>
+
+    <!-- ORDER BY a replicated key: a small limit (a partial sort), a large one (a sort of the values), and none (the
+         merge of the sorted blocks compares the replicated keys in place). Then a payload of more than 1 KiB per value,
+         which the merge keeps replicated, and `LIMIT WITH TIES`, which compares rows of chunks of different kinds. -->
+    <query>SELECT URL, r FROM hits_10m_single ARRAY JOIN range(4) AS r ORDER BY URL LIMIT 10 FORMAT Null</query>
+    <query>SELECT Title, r FROM hits_10m_single ARRAY JOIN range(4) AS r ORDER BY Title LIMIT 10 OFFSET 1000000 FORMAT Null</query>
+    <query>SELECT Title, r FROM hits_10m_single ARRAY JOIN range(4) AS r WHERE CounterID &lt; 10000 ORDER BY Title FORMAT Null</query>
+    <query>SELECT big, r FROM (SELECT WatchID, concat(repeat('x', 1024), Title) AS big FROM hits_10m_single WHERE CounterID &lt; 2000) ARRAY JOIN range(4) AS r ORDER BY WatchID, r FORMAT Null</query>
+    <query>SELECT big, r FROM (SELECT repeat(Title, 20) AS big FROM hits_10m_single WHERE CounterID &lt; 2000) ARRAY JOIN range(4) AS r ORDER BY big LIMIT 10000 WITH TIES FORMAT Null</query>
+
+    <!-- Functions: a filter keeps the columns' shared indexes, so a function of two replicated columns runs on their
+         values; functions with a full argument make a replicated one full once per block; a lazy argument of `if` and
+         a lambda whose capture reads the same rows as its array run once per value. -->
+    <query>SELECT sum(length(concat(URL, Title))) FROM hits_10m_single ARRAY JOIN range(4) AS r WHERE r % 2 = 0 FORMAT Null</query>
+    <query>SELECT sum(position(URL, toString(UserID % 10))), sum(position(URL, toString(UserID % 7))), sum(position(URL, toString(UserID % 3))) FROM hits_10m_single ARRAY JOIN range(4) AS r FORMAT Null</query>
+    <query>SELECT sum(length(if(CounterID % 2 = 0, upper(URL), ''))) FROM hits_10m_single ARRAY JOIN range(4) AS r FORMAT Null</query>
+    <query>SELECT sum(length(arrayStringConcat(arrayMap(e -> concat(toString(e), URL), arr)))) FROM (SELECT URL, range(CounterID % 4) AS arr FROM hits_10m_single) ARRAY JOIN range(4) AS r FORMAT Null</query>
+
+    <!-- IN: probing with a replicated key, and a set built from replicated rows. -->
+    <query>SELECT count() FROM hits_10m_single ARRAY JOIN range(4) AS r WHERE URL IN (SELECT URL FROM hits_10m_single WHERE CounterID &lt; 1000) FORMAT Null</query>
+    <query>SELECT count() FROM hits_10m_single WHERE URL IN (SELECT URL FROM hits_10m_single ARRAY JOIN range(4) AS r WHERE CounterID &lt; 10000) FORMAT Null</query>
+
+    <query>SELECT URL, r FROM hits_10m_single ARRAY JOIN range(2) AS r LIMIT 1 BY URL FORMAT Null</query>
+    <query>SELECT uniqExact(URL) FROM hits_10m_single ARRAY JOIN range(4) AS r FORMAT Null</query>
+    <query>SELECT CounterID, any(URL), count() FROM hits_10m_single ARRAY JOIN range(4) AS r GROUP BY CounterID FORMAT Null SETTINGS optimize_aggregation_in_order = 1</query>
+
+    <!-- The extremes of a replicated column read the values that the rows reference, without a full copy. -->
+    <query>SELECT URL FROM hits_10m_single ARRAY JOIN range(4) AS r WHERE CounterID &lt; 20000 FORMAT Null SETTINGS extremes = 1</query>
+    <!-- A second ARRAY JOIN keeps the shared indexes of the replicated columns, so the function runs on their values. -->
+    <query>SELECT sum(length(concat(URL, Title))) FROM hits_10m_single ARRAY JOIN range(2) AS a ARRAY JOIN range(2) AS b FORMAT Null</query>
+    <!-- A materialized CTE stores the replicated columns compacted. -->
+    <query>WITH m AS MATERIALIZED (SELECT URL, Title FROM hits_10m_single ARRAY JOIN range(4) AS r WHERE CounterID % 2 = 0) SELECT count(), sum(length(URL)), sum(length(Title)) FROM m FORMAT Null SETTINGS enable_materialized_cte = 1</query>
+
+    <!-- INSERT: the squashing counts a replicated column at the size of its full column, which the storage writes, and
+         the strict block limits cut the blocks without copying their values. -->
+    <query>INSERT INTO replicated_insert_sink SELECT URL, Title, r FROM hits_10m_single ARRAY JOIN range(4) AS r</query>
+    <query>INSERT INTO replicated_insert_sink SELECT URL, Title, r FROM hits_10m_single ARRAY JOIN range(4) AS r SETTINGS use_strict_insert_block_limits = 1, max_insert_block_size_rows = 10000, min_insert_block_size_rows = 10000, min_insert_block_size_bytes = 0</query>
+
+    <drop_query>DROP TABLE IF EXISTS replicated_insert_sink</drop_query>
+</test>

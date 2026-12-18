@@ -4,7 +4,6 @@
 
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnNullable.h>
-#include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/findEqualRangeEndAssumeSorted.h>
 #include <Core/Block.h>
@@ -403,12 +402,10 @@ void sortBlock(Block & block, const SortDescription & description, UInt64 limit,
     if (is_identity_permutation && limit == 0)
         return;
 
-    size_t output_rows = limit ? std::min(static_cast<size_t>(limit), permutation.size()) : permutation.size();
-    Columns columns = block.getColumns();
-    transformColumnsWithSharedIndex(
-        columns,
-        [&](const ColumnPtr & col) { return is_identity_permutation ? col->cut(0, output_rows) : col->permute(permutation, limit); });
-    block.setColumns(columns);
+    if (is_identity_permutation)
+        block.cut(0, std::min(static_cast<size_t>(limit), permutation.size()));
+    else
+        block.permute(permutation, limit);
 }
 
 void sortBlockAndLimitGroupRows(
@@ -433,16 +430,10 @@ void sortBlockAndLimitGroupRows(
     checkSortedWithPermutation(block, description, /*limit=*/ 0, permutation);
 #endif
 
-    Columns columns = block.getColumns();
-
-    /// No non-constant sort column: every row is equal to the first one.
+    /// No non-constant sort column. Every row is equal to the first one.
     if (permutation.empty())
     {
-        if (block.rows() > group_limit)
-        {
-            transformColumnsWithSharedIndex(columns, [group_limit](const ColumnPtr & col) { return col->cut(0, group_limit); });
-            block.setColumns(columns);
-        }
+        block.cut(0, group_limit);
         return;
     }
 
@@ -468,8 +459,7 @@ void sortBlockAndLimitGroupRows(
     else if (isIdentityPermutation(permutation, /*limit=*/ 0))
         return;
 
-    transformColumnsWithSharedIndex(columns, [&](const ColumnPtr & col) { return col->permute(permutation, permutation.size()); });
-    block.setColumns(columns);
+    block.permute(permutation, permutation.size());
 }
 
 void stableGetPermutation(const Block & block, const SortDescription & description, IColumn::Permutation & out_permutation)

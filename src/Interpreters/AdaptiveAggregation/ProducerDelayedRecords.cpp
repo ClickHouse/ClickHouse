@@ -1,18 +1,22 @@
+#include <algorithm>
 #include <cstring>
 #include <type_traits>
 #include <vector>
 
 #include <AggregateFunctions/IAggregateFunction.h>
+#include <Columns/ColumnIndex.h>
 #include <Columns/ColumnSparse.h>
 #include <Columns/ColumnString.h>
 #include <Common/Arena.h>
 #include <Common/HashTable/HashTableKeyHolder.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
 #include <Interpreters/AdaptiveAggregation/AdaptiveAggregationImpl.h>
 #include <Interpreters/AdaptiveAggregation/Combining/AdaptiveMissCombiner.h>
 #include <Interpreters/AdaptiveAggregation/Combining/AdaptiveRowSelection.h>
 #include <Interpreters/Aggregator.h>
+#include <Interpreters/PreparedAggregateInputs.h>
 
 
 namespace DB
@@ -51,11 +55,88 @@ namespace
         const IColumn * column;
         const UInt32 * rows;
     };
+
+    /// Prepare each field of a delayed record once, independently of the key and record format.
+    /// Keep the row mappings alive while the serializer reads the fixed and variable fields.
+    struct StagedArguments
+    {
+        StagedArguments(
+            const AdaptiveArgumentLayout & layout,
+            std::span<const PreparedAggregateArgument> inputs,
+            const PaddedPODArray<UInt32> & source_rows)
+        {
+            fixed.reserve(layout.fixed_fields.size());
+            for (const auto & field : layout.fixed_fields)
+                fixed.push_back(resolve(inputs[field.position], source_rows));
+
+            variable.reserve(layout.variable_fields.size());
+            for (const auto & field : layout.variable_fields)
+                variable.push_back(resolve(inputs[field.position], source_rows));
+        }
+
+        VectorWithMemoryTracking<ArgumentSource> fixed;
+        VectorWithMemoryTracking<ArgumentSource> variable;
+
+    private:
+        struct Mapping
+        {
+            const IColumn * indexes = nullptr;
+            PaddedPODArray<UInt32> rows;
+        };
+        VectorWithMemoryTracking<Mapping> mappings;
+
+        ArgumentSource resolve(const PreparedAggregateArgument & input, const PaddedPODArray<UInt32> & source_rows)
+        {
+            if (input.indexes)
+            {
+                /// Misses at rows `[3, 0]` with indexes `[1, 0, 1, 2]` read positions
+                /// `[2, 1]` for every field with that mapping. The next batch can
+                /// have different misses, so share the translation only within this batch.
+                const auto * indexes = input.indexes->getIndexes().get();
+                auto it = std::ranges::find(mappings, indexes, &Mapping::indexes);
+                if (it != mappings.end())
+                    return {input.column, it->rows.data()};
+
+                auto & mapping = mappings.emplace_back();
+                mapping.indexes = indexes;
+                mapping.rows.resize(source_rows.size());
+                const ColumnIndexView value_of(*input.indexes);
+                for (size_t i = 0; i < source_rows.size(); ++i)
+                    mapping.rows[i] = static_cast<UInt32>(value_of[source_rows[i]]);
+                return {input.column, mapping.rows.data()};
+            }
+
+            const auto * sparse = typeid_cast<const ColumnSparse *>(input.column);
+            if (!sparse)
+                return {input.column, source_rows.data()};
+
+            /// Ordered misses need one pass over the sparse offsets. A row selection
+            /// can move a miss to a later row (see `AdaptiveMissBatch::setSourceRow`),
+            /// in which case each miss needs its own lookup.
+            auto & rows = mappings.emplace_back().rows;
+            rows.resize(source_rows.size());
+            if (std::ranges::is_sorted(source_rows))
+            {
+                auto iterator = sparse->getIterator(source_rows[0]);
+                for (size_t i = 0; i < source_rows.size(); ++i)
+                {
+                    iterator.advanceToRow(source_rows[i]);
+                    rows[i] = static_cast<UInt32>(iterator.getValueIndex());
+                }
+            }
+            else
+            {
+                for (size_t i = 0; i < source_rows.size(); ++i)
+                    rows[i] = static_cast<UInt32>(sparse->getValueIndex(source_rows[i]));
+            }
+            return {&sparse->getValuesColumn(), rows.data()};
+        }
+    };
 }
 
 template <typename Method, typename State>
 AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
-    const AggregateFunctionInstruction * aggregate_instructions,
+    const PreparedAggregateInputs & inputs,
     AdaptiveAggregationProducer & adaptive,
     State & local_find_state,
     Arena & scratch_pool) const
@@ -205,65 +286,9 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
         chassert(!misses.hasMultiplicities() || misses.getMultiplicities().size() == total);
         [[maybe_unused]] const UInt32 * const batch_multiplicities = misses.hasMultiplicities() ? misses.getMultiplicities().data() : nullptr;
 
-        /// The arguments are staged in the form the drain rebuilds and the instructions consume (see
-        /// `AdaptiveArgumentLayout::build`): the instructions' `arguments`, which `prepareAggregateInstructions` built
-        /// for the whole block with constant, replicated and `LowCardinality` columns materialized. They hold whole
-        /// rows, unlike the `batch_arguments` that an `-Array` combinator unnests: the drain rebuilds the instructions
-        /// from the staged rows and unnests them again. Building them again from the block's own columns would copy
-        /// each such column once more, however few rows miss. Of a column that several aggregates read, a dense form
-        /// that one of them prepared is preferred to a sparse one, which takes a pass over its offsets (below).
-        std::vector<ArgumentSource> arguments(argument_layout.num_positions, {nullptr, source_rows});
-        for (size_t i = 0; i < params.aggregates_size; ++i)
-        {
-            for (size_t j = 0; j < aggregates_positions[i].size(); ++j)
-            {
-                const IColumn *& argument = arguments[aggregates_positions[i][j]].column;
-                if (!argument || argument->isSparse())
-                    argument = aggregate_instructions[i].arguments[j];
-            }
-        }
-
-        /// A sparse column, which an aggregate of one argument consumes as it is, is read through its values.
-        /// A dense copy of the column would also copy the values of the rows that hit the local table. While
-        /// the source rows of the records ascend, one pass of an iterator along its offsets finds the value
-        /// of every record. A row selection may have moved a record to a later row (see
-        /// `AdaptiveMissBatch::setSourceRow`), and then each row is looked up in the offsets.
-        std::vector<PaddedPODArray<UInt32>> value_rows(argument_layout.num_positions);
-        const auto read_through_values = [&](size_t position)
-        {
-            ArgumentSource & argument = arguments[position];
-            const auto * sparse = typeid_cast<const ColumnSparse *>(argument.column);
-            if (!sparse)
-                return;
-            auto & rows = value_rows[position];
-            rows.resize(total);
-            if (std::is_sorted(source_rows, source_rows + total))
-            {
-                auto iterator = sparse->getIterator(source_rows[0]);
-                for (size_t i = 0; i < total; ++i)
-                {
-                    iterator.advanceToRow(source_rows[i]);
-                    rows[i] = static_cast<UInt32>(iterator.getValueIndex());
-                }
-            }
-            else
-            {
-                for (size_t i = 0; i < total; ++i)
-                    rows[i] = static_cast<UInt32>(sparse->getValueIndex(source_rows[i]));
-            }
-            argument = {&sparse->getValuesColumn(), rows.data()};
-        };
-
-        for (const auto & field : argument_layout.fixed_fields)
-            read_through_values(field.position);
-
-        std::vector<ArgumentSource> variable_sources;
-        variable_sources.reserve(argument_layout.variable_fields.size());
-        for (const auto & field : argument_layout.variable_fields)
-        {
-            read_through_values(field.position);
-            variable_sources.push_back(arguments[field.position]);
-        }
+        chassert(misses.getSourceRows().size() == total);
+        const StagedArguments arguments(argument_layout, inputs.stagingArguments(), misses.getSourceRows());
+        const auto & variable_sources = arguments.variable;
 
         /// A value whose serialized size cannot be computed in advance is serialized into a scratch arena first and
         /// copied from there. The values of one row form one contiguous range, which is rolled back once the record is
@@ -374,9 +399,10 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
             }
 
             const size_t batch_rows = batch_end - batch_begin;
-            for (const auto & field : argument_layout.fixed_fields)
+            for (size_t j = 0; j < argument_layout.fixed_fields.size(); ++j)
             {
-                const auto & [column, rows] = arguments[field.position];
+                const auto & field = argument_layout.fixed_fields[j];
+                const auto & [column, rows] = arguments.fixed[j];
                 column->gatherSelectedIntoRows(
                     {rows + batch_begin, batch_rows},
                     {argument_rows.data(), batch_rows},
@@ -419,12 +445,26 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
     template AdaptiveStagedBytes Aggregator::appendDelayedRecords< \
         std::decay_t<decltype(*std::declval<AggregatedDataVariants &>().NAME##_two_level)>, \
         typename std::decay_t<decltype(*std::declval<AggregatedDataVariants &>().NAME)>::StateNoCache>( \
-        const AggregateFunctionInstruction *, \
+        const PreparedAggregateInputs &, \
         AdaptiveAggregationProducer &, \
         typename std::decay_t<decltype(*std::declval<AggregatedDataVariants &>().NAME)>::StateNoCache &, \
         Arena &) const;
 
 APPLY_FOR_VARIANTS_CONVERTIBLE_TO_TWO_LEVEL(M)
+#undef M
+
+/// Dispatch indexed keys through the same methods as the frozen probe.
+/// `LowCardinality` has a separate dictionary-aware state.
+#define M(NAME) \
+    template AdaptiveStagedBytes Aggregator::appendDelayedRecords< \
+        std::decay_t<decltype(*std::declval<AggregatedDataVariants &>().NAME##_two_level)>, \
+        IndexedKeyStateOf<std::decay_t<decltype(*std::declval<AggregatedDataVariants &>().NAME)>>>( \
+        const PreparedAggregateInputs &, \
+        AdaptiveAggregationProducer &, \
+        IndexedKeyStateOf<std::decay_t<decltype(*std::declval<AggregatedDataVariants &>().NAME)>> &, \
+        Arena &) const;
+
+APPLY_FOR_VARIANTS_CONVERTIBLE_TO_TWO_LEVEL_WITHOUT_LOW_CARDINALITY(M)
 #undef M
 
 }

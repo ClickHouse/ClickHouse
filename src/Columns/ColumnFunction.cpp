@@ -1,6 +1,6 @@
 #include <Interpreters/ExpressionActions.h>
 #include <Columns/ColumnFunction.h>
-#include <Columns/ColumnReplicated.h>
+#include <Columns/ColumnBatch.h>
 #include <Columns/ColumnsCommon.h>
 #include <Columns/validateColumnType.h>
 #include <Common/HashTable/Hash.h>
@@ -77,6 +77,21 @@ ColumnFunction::ColumnFunction(
     appendArguments(columns_to_capture);
 }
 
+ColumnPtr ColumnFunction::cloneWithCapturedColumns(size_t size, const ColumnsWithTypeAndName & captures) const
+{
+    return ColumnFunction::create(
+        size,
+        function,
+        captures,
+        is_short_circuit_argument,
+        is_function_compiled,
+        recursively_convert_result_to_full_column_if_low_cardinality,
+        allow_lazy_replicated_captures,
+        short_circuit_argument_statistics,
+        short_circuit_eager_argument,
+        shared_node);
+}
+
 MutableColumnPtr ColumnFunction::cloneResized(size_t size) const
 {
     ColumnsWithTypeAndName capture = captured_columns;
@@ -103,23 +118,10 @@ ColumnPtr ColumnFunction::replicate(OffsetsView offsets) const
                         offsets.size(), elements_size);
 
     ColumnsWithTypeAndName capture = captured_columns;
-    ColumnPtr replication_indexes;
+    ColumnBatch::Replicator replicate_captures(
+        offsets, allow_lazy_replicated_captures ? ColumnBatch::Replication::Lazy : ColumnBatch::Replication::Eager);
     for (auto & column : capture)
-    {
-        if (allow_lazy_replicated_captures && isLazyReplicationUseful(column.column))
-        {
-            /// Wrap the capture into ColumnReplicated instead of physically copying it.
-            if (!replication_indexes)
-                replication_indexes = convertOffsetsToIndexes(offsets);
-            /// All captures share the same indexes column, so that functions inside
-            /// the lambda can use the common-indexes fast path
-            column.column = ColumnReplicated::create(column.column, replication_indexes);
-        }
-        else
-        {
-            column.column = column.column->replicate(offsets);
-        }
-    }
+        column.column = replicate_captures.apply(column.column);
 
     size_t replicated_size = 0 == elements_size ? 0 : offsets.back();
     return ColumnFunction::create(
@@ -140,20 +142,9 @@ ColumnPtr ColumnFunction::cut(size_t start, size_t length) const
     if (start == 0 && length == size())
         return getPtr();
     ColumnsWithTypeAndName capture = captured_columns;
-    for (auto & column : capture)
-        column.column = column.column->cut(start, length);
+    ColumnBatch(capture).cut(start, length);
 
-    return ColumnFunction::create(
-        length,
-        function,
-        capture,
-        is_short_circuit_argument,
-        is_function_compiled,
-        recursively_convert_result_to_full_column_if_low_cardinality,
-        allow_lazy_replicated_captures,
-        short_circuit_argument_statistics,
-        short_circuit_eager_argument,
-        shared_node);
+    return cloneWithCapturedColumns(length, capture);
 }
 
 Field ColumnFunction::operator[](size_t n) const
@@ -287,8 +278,9 @@ ColumnPtr ColumnFunction::filter(FilterView filt, ssize_t result_size_hint) cons
                         filt.size(), elements_size);
 
     ColumnsWithTypeAndName capture = captured_columns;
+    ColumnBatch::Transform filter_captures([&](const ColumnPtr & column) { return column->filter(filt, result_size_hint); });
     for (auto & column : capture)
-        column.column = column.column->filter(filt, result_size_hint);
+        column.column = filter_captures.apply(column.column);
 
     size_t filtered_size = 0;
     if (capture.empty())
@@ -298,17 +290,7 @@ ColumnPtr ColumnFunction::filter(FilterView filt, ssize_t result_size_hint) cons
     else
         filtered_size = capture.front().column->size();
 
-    return ColumnFunction::create(
-        filtered_size,
-        function,
-        capture,
-        is_short_circuit_argument,
-        is_function_compiled,
-        recursively_convert_result_to_full_column_if_low_cardinality,
-        allow_lazy_replicated_captures,
-        short_circuit_argument_statistics,
-        short_circuit_eager_argument,
-        shared_node);
+    return cloneWithCapturedColumns(filtered_size, capture);
 }
 
 void ColumnFunction::filter(FilterView filt)
@@ -342,39 +324,17 @@ ColumnPtr ColumnFunction::permute(PermutationView perm, size_t limit) const
     limit = getLimitForPermutation(size(), perm.size(), limit);
 
     ColumnsWithTypeAndName capture = captured_columns;
-    for (auto & column : capture)
-        column.column = column.column->permute(perm, limit);
+    ColumnBatch(capture).permute(perm, limit);
 
-    return ColumnFunction::create(
-        limit,
-        function,
-        capture,
-        is_short_circuit_argument,
-        is_function_compiled,
-        recursively_convert_result_to_full_column_if_low_cardinality,
-        allow_lazy_replicated_captures,
-        short_circuit_argument_statistics,
-        short_circuit_eager_argument,
-        shared_node);
+    return cloneWithCapturedColumns(limit, capture);
 }
 
 ColumnPtr ColumnFunction::index(const IColumn & indexes, size_t limit) const
 {
     ColumnsWithTypeAndName capture = captured_columns;
-    for (auto & column : capture)
-        column.column = column.column->index(indexes, limit);
+    ColumnBatch(capture).index(indexes, limit);
 
-    return ColumnFunction::create(
-        limit == 0 ? indexes.size() : limit,
-        function,
-        capture,
-        is_short_circuit_argument,
-        is_function_compiled,
-        recursively_convert_result_to_full_column_if_low_cardinality,
-        allow_lazy_replicated_captures,
-        short_circuit_argument_statistics,
-        short_circuit_eager_argument,
-        shared_node);
+    return cloneWithCapturedColumns(limit == 0 ? indexes.size() : limit, capture);
 }
 
 VectorWithMemoryTracking<MutableColumnPtr> ColumnFunction::scatter(size_t num_columns,

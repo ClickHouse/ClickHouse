@@ -101,6 +101,10 @@ public:
 
     [[nodiscard]] bool isBooleanValued() const override { return true; }
 
+    /// The probe casts the left operand to the types of the set's elements, and the cast throws for a value that it
+    /// cannot convert, such as `'abc'` for `UInt8`.
+    [[nodiscard]] std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+
     /// An empty set makes the result independent of the left operand, so the result is constant
     /// even when that operand is not. Reporting it here keeps DAG nodes in agreement with
     /// `executeImpl`, which returns a ColumnConst for the same case.

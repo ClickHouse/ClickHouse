@@ -1,0 +1,588 @@
+#include <Processors/Transforms/MergeSorter.h>
+#include <Common/VectorWithMemoryTracking.h>
+
+#include <algorithm>
+#include <array>
+#include <iterator>
+#include <limits>
+#include <optional>
+#include <type_traits>
+
+#include <Columns/ColumnFixedSizeHelper.h>
+#include <Columns/ColumnReplicated.h>
+#include <Columns/copyPaddedRange.h>
+#include <Core/SortDescription.h>
+#include <Core/SortCursor.h>
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/assert_cast.h>
+#include <base/arithmeticOverflow.h>
+
+
+namespace DB
+{
+
+/// Copy runs selected by the merge. The cursors always see logical columns. Here
+/// we can copy indexes instead of values, or gather selected values directly.
+/// The source columns belong to `MergeSorter::chunks` until the last block is finished.
+class MergeSorter::ColumnWriter
+{
+public:
+    ColumnWriter(const Chunks & inputs_, size_t total_rows);
+    [[nodiscard]] size_t estimateOutputBytes() const;
+    void beginBlock(size_t max_rows);
+    void appendRange(size_t source, size_t start, size_t length);
+    Chunk finishBlock();
+
+private:
+    using Sources = VectorWithMemoryTracking<const IColumn *>;
+
+    struct FixedSizeColumn
+    {
+        size_t position;
+        size_t value_size;
+        VectorWithMemoryTracking<const char *> data;
+        char * output = nullptr;
+    };
+
+    struct DeferredColumn
+    {
+        size_t position;
+        Sources sources;
+
+        /// Empty for direct copies. When gathering into a plain column, each replicated
+        /// source needs its own mapping from logical rows to stored values.
+        VectorWithMemoryTracking<std::optional<ColumnIndexView>> indexes;
+    };
+
+    struct SharedIndexes
+    {
+        size_t position;
+        VectorWithMemoryTracking<std::pair<size_t, ColumnPtr>> values;
+    };
+
+    struct Run
+    {
+        size_t source;
+        size_t start;
+        size_t length;
+    };
+
+    const Chunks & inputs;
+    Sources prototypes;
+    VectorWithMemoryTracking<FixedSizeColumn> fixed_columns;
+    VectorWithMemoryTracking<DeferredColumn> deferred_columns;
+    VectorWithMemoryTracking<SharedIndexes> shared_indexes;
+
+    MutableColumns columns;
+    size_t rows = 0;
+
+    /// Amortize virtual calls to `insertRangesFrom` across runs from different sources.
+    static constexpr size_t max_runs = 256;
+    std::array<Run, max_runs> runs{};
+    size_t num_runs = 0;
+
+    static bool canCopyIndexes(const ColumnReplicated & first, const Sources & sources);
+    void addFixedColumn(size_t position, const Sources & sources);
+    void addDeferredColumn(size_t position, Sources sources);
+    void flushRuns();
+};
+
+MergeSorter::ColumnWriter::ColumnWriter(const Chunks & inputs_, size_t total_rows)
+    : inputs(inputs_), prototypes(inputs.front().getNumColumns())
+{
+    MapWithMemoryTracking<Sources, size_t> shared_mappings;
+    for (size_t position = 0; position < prototypes.size(); ++position)
+    {
+        Sources sources;
+        sources.reserve(inputs.size());
+        for (const auto & input : inputs)
+            sources.push_back(input.getColumns()[position].get());
+
+        /// The indexes into `[Rome, Paris]` are ordered differently from the strings.
+        /// Only the writer can copy the integers alone. Avoid retaining a dictionary
+        /// with more entries than the entire input has rows.
+        const auto * first = typeid_cast<const ColumnReplicated *>(sources.front());
+        if (first && first->getNestedColumn()->size() <= total_rows && canCopyIndexes(*first, sources))
+        {
+            for (auto & source : sources)
+                source = assert_cast<const ColumnReplicated &>(*source).getIndexesColumn().get();
+
+            /// A `JOIN` can give several output columns the same indexes in every input.
+            /// Copy each such mapping only once, even when the stored values differ.
+            auto [it, inserted] = shared_mappings.try_emplace(std::move(sources), shared_indexes.size());
+            if (inserted)
+            {
+                shared_indexes.push_back({position, {}});
+                addFixedColumn(position, it->first);
+            }
+            shared_indexes[it->second].values.emplace_back(position, first->getNestedColumn());
+        }
+        else if (dynamic_cast<const ColumnFixedSizeHelper *>(sources.front())
+            && std::ranges::all_of(sources, [&](const IColumn * source) { return sources.front()->structureEquals(*source); }))
+            addFixedColumn(position, sources);
+        else
+            addDeferredColumn(position, std::move(sources));
+    }
+}
+
+bool MergeSorter::ColumnWriter::canCopyIndexes(const ColumnReplicated & first, const Sources & sources)
+{
+    /// The fixed-size copy loop requires a common index width.
+    return std::ranges::all_of(sources, [&](const IColumn * source)
+    {
+        const auto * column = typeid_cast<const ColumnReplicated *>(source);
+        return column && column->sharesValuesWith(first)
+            && column->getIndexesColumn()->structureEquals(*first.getIndexesColumn());
+    });
+}
+
+void MergeSorter::ColumnWriter::addFixedColumn(size_t position, const Sources & sources)
+{
+    prototypes[position] = sources.front();
+    FixedSizeColumn fixed{position, sources.front()->sizeOfValueIfFixed(), {}};
+    fixed.data.reserve(sources.size());
+    for (const auto * column : sources)
+        fixed.data.push_back(column->getRawData().data());
+    fixed_columns.push_back(std::move(fixed));
+}
+
+void MergeSorter::ColumnWriter::addDeferredColumn(size_t position, Sources sources)
+{
+    auto & column = deferred_columns.emplace_back(DeferredColumn{position, std::move(sources), {}});
+    /// A replicated destination accepts both ordinary and replicated inputs. Keep
+    /// it when the insertion cache can reuse large values from every replicated source.
+    const IColumn * prototype = column.sources.front();
+    for (const auto * source : column.sources)
+    {
+        const auto * replicated = typeid_cast<const ColumnReplicated *>(source);
+        if (!replicated)
+            continue;
+
+        if (!replicated->insertsKeepOneCopyOfNestedRows())
+        {
+            column.indexes.resize(column.sources.size());
+            break;
+        }
+        prototype = replicated;
+    }
+
+    if (column.indexes.empty())
+    {
+        prototypes[position] = prototype;
+        return;
+    }
+
+    /// Gather short values into a plain output column. Only the selected rows
+    /// are expanded, even when the merge stops early because of a `LIMIT`.
+    for (size_t i = 0; i < column.sources.size(); ++i)
+    {
+        if (const auto * indexed = typeid_cast<const ColumnReplicated *>(column.sources[i]))
+        {
+            column.sources[i] = indexed->getNestedColumn().get();
+            column.indexes[i].emplace(indexed->getIndexes());
+        }
+    }
+    prototypes[position] = column.sources.front();
+}
+
+size_t MergeSorter::ColumnWriter::estimateOutputBytes() const
+{
+    size_t bytes = 0;
+    for (const auto & input : inputs)
+        bytes += input.allocatedBytes();
+
+    /// A compact input can expand considerably in a spill block. For example,
+    /// a 512-byte string repeated eight times becomes 4096 bytes of string data.
+    for (const auto & column : deferred_columns)
+    {
+        for (size_t i = 0; i < column.indexes.size(); ++i)
+        {
+            if (!column.indexes[i])
+                continue;
+
+            const auto & source = inputs[i].getColumns()[column.position];
+            bytes -= source->allocatedBytes();
+            if (common::addOverflow(bytes, source->estimateByteSizeOfFull(), bytes))
+                return std::numeric_limits<size_t>::max();
+        }
+    }
+    return bytes;
+}
+
+void MergeSorter::ColumnWriter::beginBlock(size_t max_rows)
+{
+    chassert(!num_runs);
+    rows = 0;
+    columns.resize(prototypes.size());
+    for (size_t i = 0; i < prototypes.size(); ++i)
+    {
+        if (!prototypes[i])
+            continue;
+        columns[i] = prototypes[i]->cloneEmpty();
+        columns[i]->reserve(max_rows);
+    }
+
+    /// The merge consumes at most `max_rows` rows and emits each at most once.
+    /// Allocate that many slots up front and trim the unwritten tail in `finishBlock`.
+    for (auto & column : fixed_columns)
+        column.output = columns[column.position]->insertRawUninitialized(max_rows).data();
+}
+
+ALWAYS_INLINE inline void MergeSorter::ColumnWriter::appendRange(size_t source, size_t start, size_t length)
+{
+    const bool has_next = start + length < inputs[source].getNumRows();
+    for (const auto & column : fixed_columns)
+    {
+        chassert(rows + length <= columns[column.position]->size());
+        const char * from = column.data[source] + start * column.value_size;
+        const size_t bytes = length * column.value_size;
+        copyPaddedRange(column.output + rows * column.value_size, from, bytes);
+
+        /// The merge alternates between more streams than the hardware prefetcher follows.
+        if (has_next)
+            __builtin_prefetch(from + bytes + 64);
+    }
+
+    if (!deferred_columns.empty())
+    {
+        runs[num_runs++] = {source, start, length};
+        if (num_runs == max_runs)
+            flushRuns();
+    }
+    rows += length;
+}
+
+void MergeSorter::ColumnWriter::flushRuns()
+{
+    if (!num_runs)
+        return;
+
+    std::array<IColumn::SourceRange, max_runs> ranges;
+    for (const auto & column : deferred_columns)
+    {
+        auto & output = *columns[column.position];
+        if (column.indexes.empty())
+        {
+            for (size_t i = 0; i < num_runs; ++i)
+                ranges[i] = {column.sources[runs[i].source], runs[i].start, runs[i].length};
+            output.insertRangesFrom({ranges.data(), num_runs});
+            continue;
+        }
+
+        size_t count = 0;
+        auto append = [&](const IColumn * source, size_t start, size_t length)
+        {
+            ranges[count++] = {source, start, length};
+            if (count == max_runs)
+            {
+                output.insertRangesFrom({ranges.data(), count});
+                count = 0;
+            }
+        };
+        for (size_t i = 0; i < num_runs; ++i)
+        {
+            const auto & run = runs[i];
+            const auto * source = column.sources[run.source];
+            if (const auto & indexes = column.indexes[run.source])
+            {
+                for (size_t row = run.start; row < run.start + run.length; ++row)
+                    append(source, (*indexes)[row], 1);
+            }
+            else
+                append(source, run.start, run.length);
+        }
+        if (count)
+            output.insertRangesFrom({ranges.data(), count});
+    }
+    num_runs = 0;
+}
+
+Chunk MergeSorter::ColumnWriter::finishBlock()
+{
+    flushRuns();
+    for (const auto & column : fixed_columns)
+    {
+        auto & output = *columns[column.position];
+        if (output.size() > rows)
+            output.popBack(output.size() - rows);
+    }
+    for (const auto & column : deferred_columns)
+        ColumnReplicated::finishMerge(columns[column.position]);
+
+    Columns result(std::make_move_iterator(columns.begin()), std::make_move_iterator(columns.end()));
+    for (const auto & group : shared_indexes)
+    {
+        ColumnPtr indexes = std::move(result[group.position]);
+        for (const auto & [position, values] : group.values)
+            result[position] = ColumnReplicated::create(values, indexes);
+    }
+    return Chunk(std::move(result), rows);
+}
+
+
+MergeSorter::MergeSorter(
+    SharedHeader header, Chunks chunks_, const SortDescription & description,
+    size_t max_merged_block_size_, UInt64 limit_, Mode mode_, size_t preferred_block_bytes, size_t group_limit_)
+    : chunks(std::move(chunks_))
+    , max_merged_block_size(max_merged_block_size_)
+    , limit(limit_)
+    , mode(mode_)
+    , group_limit(group_limit_)
+{
+    chassert(group_limit > 0);
+
+    std::erase_if(chunks, [](const Chunk & chunk) { return !chunk.hasRows(); });
+    if (chunks.empty())
+        return;
+
+    for (auto & chunk : chunks)
+    {
+        /// Merge cursors expect non-constant columns. Remove sparse wrappers before comparing the nested columns.
+        convertToFullIfConst(chunk);
+        convertToFullIfSparse(chunk);
+        total_input_rows += chunk.getNumRows();
+    }
+
+    const bool has_replicated_keys = prepareSortKeys(*header, description);
+    queue_variants = SortQueueVariants(*header, description, has_replicated_keys);
+
+    writer = std::make_unique<ColumnWriter>(chunks, total_input_rows);
+    if (preferred_block_bytes)
+        max_merged_block_size = calculateMaxMergedBlockSize(
+            max_merged_block_size, preferred_block_bytes, total_input_rows, writer->estimateOutputBytes());
+
+    cursors.reserve(chunks.size());
+    for (size_t i = 0; i < chunks.size(); ++i)
+        cursors.emplace_back(*header, chunks[i].getColumns(), chunks[i].getNumRows(), description, i);
+
+    queue_variants.callOnBatchVariant([&](auto & queue)
+    {
+        using QueueType = std::decay_t<decltype(queue)>;
+        queue = QueueType(cursors);
+    });
+}
+
+MergeSorter::~MergeSorter() = default;
+
+bool MergeSorter::prepareSortKeys(const Block & header, const SortDescription & description)
+{
+    /// Compiled comparisons require full keys. Virtual comparisons can follow indexes
+    /// when every source has a replicated key, even if their values differ. A plain
+    /// column's `compareAt` cannot take a replicated column as its right argument.
+    bool has_replicated_keys = false;
+    for (const auto & key : description)
+    {
+        const size_t position = header.getPositionByName(key.column_name);
+        const auto replicated = std::ranges::count_if(chunks, [&](const Chunk & chunk)
+        {
+            return chunk.getColumns()[position]->isReplicated();
+        });
+        if (!replicated)
+            continue;
+
+        if (!description.compiled_sort_description && static_cast<size_t>(replicated) == chunks.size())
+        {
+            has_replicated_keys = true;
+            continue;
+        }
+
+        for (auto & chunk : chunks)
+        {
+            const size_t rows = chunk.getNumRows();
+            auto columns = chunk.detachColumns();
+            columns[position] = columns[position]->convertToFullColumnIfReplicated();
+            chunk.setColumns(std::move(columns), rows);
+        }
+    }
+    return has_replicated_keys;
+}
+
+
+size_t MergeSorter::calculateMaxMergedBlockSize(
+    size_t max_block_rows, size_t preferred_block_bytes, size_t input_rows, size_t input_bytes)
+{
+    chassert(input_rows);
+    if (!preferred_block_bytes)
+        return max_block_rows;
+
+    /// Smaller spill blocks reduce the decoded memory held by each merge input. Average row size
+    /// gives a byte target rather than a strict bound for uneven rows. The minimum of
+    /// `MIN_BYTE_SIZED_BLOCK_ROWS` avoids excessive per-block overhead, while the explicit row limit
+    /// still takes precedence. Compact column representations can use less than one allocated byte per row.
+    const size_t average_row_bytes = std::max<size_t>(1, input_bytes / input_rows);
+    return std::min(max_block_rows, std::max(MIN_BYTE_SIZED_BLOCK_ROWS, preferred_block_bytes / average_row_bytes));
+}
+
+Chunk MergeSorter::read()
+{
+    if (chunks.empty())
+        return Chunk();
+
+    if (chunks.size() == 1 && chunks.front().getNumRows() <= max_merged_block_size
+        && (!limit || chunks.front().getNumRows() <= limit))
+    {
+        writer.reset();
+        auto res = std::move(chunks[0]);
+        chunks.clear();
+        return res;
+    }
+
+    size_t capacity = std::min(total_input_rows, max_merged_block_size);
+    if (limit)
+        capacity = std::min<size_t>(capacity, limit - total_merged_rows);
+    writer->beginBlock(capacity);
+
+    return queue_variants.callOnBatchVariant([&](auto & queue)
+    {
+        /// No group can hold more rows than the whole input.
+        if (mode == Mode::LimitGroupRows && group_limit < total_input_rows)
+            return mergeBatchImpl<Mode::LimitGroupRows>(queue);
+        return mergeBatchImpl<Mode::PreserveRows>(queue);
+    });
+}
+
+
+template <typename Cursor>
+MergeSorter::GroupLimitedRows MergeSorter::insertRowsWithinGroupLimit(
+    Cursor & current, size_t first_row, size_t batch_size, size_t max_rows)
+{
+    size_t inserted_rows = 0;
+    size_t range_start = first_row;
+    size_t range_length = 0;
+    auto flush_range = [&]
+    {
+        if (range_length == 0)
+            return;
+        writer->appendRange(current->order, range_start, range_length);
+        inserted_rows += range_length;
+        range_length = 0;
+    };
+
+    size_t row = first_row;
+    for (; row < first_row + batch_size && inserted_rows + range_length < max_rows; ++row)
+    {
+        /// Keys are nondecreasing, so a key that is not greater than the last consumed key is equal to it.
+        /// Chunk order chooses which rows come first but does not participate in key equality.
+        bool same_key = false;
+        if (last_key_cursor == current.impl)
+            same_key = !current.template greaterAt<false>(current, row, last_key_row);
+        else if (last_key_cursor)
+            same_key = !current.template greaterAt<false>(Cursor(last_key_cursor), row, last_key_row);
+
+        last_key_rows = same_key ? last_key_rows + 1 : 1;
+        last_key_cursor = current.impl;
+        last_key_row = row;
+
+        if (last_key_rows > group_limit)
+            flush_range();
+        else if (range_length == 0)
+        {
+            range_start = row;
+            range_length = 1;
+        }
+        else
+            ++range_length;
+    }
+    flush_range();
+
+    return {.consumed_rows = row - first_row, .inserted_rows = inserted_rows};
+}
+
+
+template <MergeSorter::Mode merge_mode, typename TSortingQueue>
+Chunk MergeSorter::mergeBatchImpl(TSortingQueue & queue)
+{
+    size_t consumed_rows = 0;
+    bool limit_reached = false;
+    while (queue.isValid())
+    {
+        auto [current_ptr, batch_size] = queue.current();
+        auto & current = *current_ptr;
+        const size_t first_row = current->getRow();
+        batch_size = std::min(batch_size, max_merged_block_size - consumed_rows);
+
+        size_t rows_to_insert = 0;
+        if (merge_mode == Mode::LimitGroupRows && group_limit > 1)
+        {
+            /// Several rows of a key can follow each other within a batch, so each row is compared with the
+            /// last consumed one.
+            const size_t max_rows = limit ? limit - total_merged_rows : std::numeric_limits<size_t>::max();
+            const auto rows = insertRowsWithinGroupLimit(current, first_row, batch_size, max_rows);
+            batch_size = rows.consumed_rows;
+            rows_to_insert = rows.inserted_rows;
+            limit_reached = limit && rows_to_insert == max_rows;
+        }
+        else
+        {
+            size_t skipped_rows = 0;
+            if constexpr (merge_mode == Mode::LimitGroupRows)
+            {
+                /// Only a different input chunk can repeat the last emitted key.
+                if (last_key_cursor && last_key_cursor != current.impl)
+                {
+                    using Cursor = std::decay_t<decltype(current)>;
+                    const Cursor previous(last_key_cursor);
+                    /// Keys are nondecreasing, so a key that is not greater is equal. Source order chooses
+                    /// the first payload but does not participate in key equality.
+                    skipped_rows = !current.template greaterAt<false>(previous, first_row, last_key_row);
+                }
+            }
+
+            rows_to_insert = batch_size - skipped_rows;
+            if (limit && rows_to_insert >= limit - total_merged_rows)
+            {
+                rows_to_insert = limit - total_merged_rows;
+                batch_size = rows_to_insert + skipped_rows;
+                limit_reached = true;
+            }
+
+            if (rows_to_insert)
+            {
+                /// With a group limit of one, each input batch is internally unique. Only its first row can repeat
+                /// the last emitted key, so the remaining rows form one contiguous range.
+                writer->appendRange(current->order, first_row + skipped_rows, rows_to_insert);
+
+                if constexpr (merge_mode == Mode::LimitGroupRows)
+                {
+                    last_key_cursor = current.impl;
+                    last_key_row = first_row + batch_size - 1;
+                }
+            }
+        }
+
+        total_merged_rows += rows_to_insert;
+        consumed_rows += batch_size;
+
+        if (limit_reached)
+            break;
+
+        queue.next(batch_size);
+
+        /// Bound work by consumed rows so duplicate-only batches return control to the caller.
+        if (consumed_rows == max_merged_block_size)
+            break;
+    }
+
+    auto result = writer->finishBlock();
+    if (limit_reached || !queue.isValid())
+    {
+        last_key_cursor = nullptr;
+        writer.reset();
+        chunks.clear();
+        if (!result.hasRows())
+            return {};
+    }
+    return result;
+}
+
+
+void MergeSorterSource::cancel(CancelReason reason) noexcept
+{
+    /// A partial result must finish processing data already read into the in-memory tail.
+    if (reason == CancelReason::PartialResult)
+        return;
+
+    ISource::cancel(reason);
+}
+
+}

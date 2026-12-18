@@ -102,9 +102,8 @@ void fillRequiredColumns(
     }
 
     /// Reuse the predicate that the short-circuit machinery uses to decide which nodes must be
-    /// guarded (findLazyExecutedNodes in ExpressionActions.cpp). IExecutableFunction::canThrow
-    /// delegates to it as well, through FunctionToExecutableFunctionAdaptor. It is imprecise in
-    /// both directions: it reports true for merely expensive functions, and false for some
+    /// guarded (findLazyExecutedNodes in ExpressionActions.cpp). It is imprecise in both
+    /// directions: it reports true for merely expensive functions, and false for some
     /// functions that do throw while parsing row values (for example toModifiedJulianDay(String) via
     /// FunctionBaseToModifiedJulianDay). Step 4 of `tryBuildPrewhereSteps` clears the flag with `prewhereConditionCannotThrow`.
     /// Splitting an alias also checks the stricter `IFunctionBase::canThrow` contract below.

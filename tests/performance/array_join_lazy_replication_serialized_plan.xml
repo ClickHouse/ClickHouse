@@ -7,7 +7,7 @@
     </settings>
 
     <!-- The payload must be a wide String and must reach the sink unwrapped:
-         isLazyReplicationUseful declines fixed-width columns of 8 bytes or less,
+         `ColumnReplicated::isUsefulFor` declines fixed-width columns of 8 bytes or less,
          and a function applied to the column converts it to a full column. -->
     <query>
         SELECT wide

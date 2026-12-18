@@ -1,7 +1,9 @@
 #include <Interpreters/DirectJoin.h>
 #include <Interpreters/castColumn.h>
+#include <Columns/ColumnBatch.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnsCommon.h>
+#include <Columns/IndexedBlockView.h>
 #include <Common/logger_useful.h>
 
 namespace DB
@@ -15,20 +17,13 @@ namespace ErrorCodes
     extern const int NOT_FOUND_COLUMN_IN_BLOCK;
 }
 
-static Block originalRightBlock(const Block & block, const TableJoin & table_join)
-{
-    Block original_right_block;
-    for (const auto & col : block)
-        original_right_block.insert({col.column, col.type, table_join.getOriginalName(col.name)});
-    return original_right_block;
-}
-
 /// Converts `columns` from `source_sample_block` structure to `result_sample_block`.
 /// Can select subset of columns and change types.
-static MutableColumns convertBlockStructure(
-    const Block & source_sample_block, const Block & result_sample_block, MutableColumns && columns, PaddedSpan<const UInt8> null_map)
+static Columns convertBlockStructure(
+    const Block & source_sample_block, const Block & result_sample_block, MutableColumns && columns, IColumn::FilterView matched)
 {
-    MutableColumns result_columns;
+    Columns result_columns;
+    result_columns.reserve(result_sample_block.columns());
     for (const auto & out_sample_col : result_sample_block)
     {
         /// Some columns from result_sample_block may not be in source_sample_block,
@@ -36,38 +31,34 @@ static MutableColumns convertBlockStructure(
         if (!source_sample_block.has(out_sample_col.name))
             continue;
 
-        auto i = source_sample_block.getPositionByName(out_sample_col.name);
-        if (columns[i] == nullptr)
-        {
+        const auto i = source_sample_block.getPositionByName(out_sample_col.name);
+        auto column = std::move(columns[i]);
+        if (!column)
             throw DB::Exception(ErrorCodes::NOT_FOUND_COLUMN_IN_BLOCK, "Can't find column '{}'", out_sample_col.name);
-        }
 
         ColumnWithTypeAndName col = source_sample_block.getByPosition(i);
         if (!col.type->equals(*out_sample_col.type))
         {
-            col.column = std::move(columns[i]);
-            result_columns.push_back(IColumn::mutate(castColumnAccurate(col, out_sample_col.type)));
+            col.column = std::move(column);
+            column = IColumn::mutate(castColumnAccurate(col, out_sample_col.type));
         }
-        else
-        {
-            result_columns.push_back(std::move(columns[i]));
-        }
-        columns[i] = nullptr;
 
-        if (result_columns.back()->isNullable())
-        {
-            assert_cast<ColumnNullable *>(result_columns.back().get())->applyNegatedNullMap(null_map);
-        }
+        if (column->isNullable())
+            assert_cast<ColumnNullable &>(*column).applyNegatedNullMap(matched);
+        result_columns.push_back(std::move(column));
     }
     return result_columns;
 }
 
-DirectKeyValueJoin::DirectKeyValueJoin(std::shared_ptr<TableJoin> table_join_,
-                                       const Block & right_sample_block_,
-                                       std::shared_ptr<const IKeyValueEntity> storage_)
-    : table_join(table_join_)
-    , storage(storage_)
+DirectKeyValueJoin::DirectKeyValueJoin(
+    std::shared_ptr<TableJoin> table_join_,
+    const Block & right_sample_block_,
+    std::shared_ptr<const IKeyValueEntity> storage_,
+    const Block & lookup_header_)
+    : table_join(std::move(table_join_))
+    , storage(std::move(storage_))
     , right_sample_block(right_sample_block_)
+    , lookup_header(lookup_header_)
     , log(getLogger("DirectKeyValueJoin"))
 {
     if (!table_join->oneDisjunct() ||
@@ -96,17 +87,12 @@ DirectKeyValueJoin::DirectKeyValueJoin(std::shared_ptr<TableJoin> table_join_,
     if (table_join->getMixedJoinExpression())
         throw DB::Exception(ErrorCodes::LOGICAL_ERROR, "Direct JOIN cannot evaluate a mixed JOIN ON condition");
 
-    LOG_TRACE(log, "Using direct join");
-}
+    /// The planner can supply storage names directly. The legacy analyzer records them in `TableJoin`.
+    if (lookup_header.empty())
+        for (const auto & column : right_sample_block)
+            lookup_header.insert({column.column, column.type, table_join->getOriginalName(column.name)});
 
-DirectKeyValueJoin::DirectKeyValueJoin(
-    std::shared_ptr<TableJoin> table_join_,
-    const Block & right_sample_block_,
-    std::shared_ptr<const IKeyValueEntity> storage_,
-    const Block & right_sample_block_with_storage_column_names_)
-    : DirectKeyValueJoin(table_join_, right_sample_block_, storage_)
-{
-    right_sample_block_with_storage_column_names = right_sample_block_with_storage_column_names_;
+    LOG_TRACE(log, "Using direct join");
 }
 
 bool DirectKeyValueJoin::addBlockToJoin(const Block &, size_t, JoinBuildContext)
@@ -122,105 +108,154 @@ void DirectKeyValueJoin::checkTypesOfKeys(const Block & block) const
     }
 }
 
-static void selectFirstMatchForEachKey(IColumn::OffsetsView offsets, MutableColumns & columns, NullMap & null_map)
+/// Each right row has a match flag. A missing key contributes one default row with
+/// a zero flag. Empty `offsets` means one row per key. Otherwise `offsets[i]` is
+/// the end of the range for key `i`, including its default row on a miss.
+struct DirectKeyValueJoin::LookupResult
 {
-    size_t total_rows = offsets.back();
-    IColumn::Filter filter(total_rows, 0);
-    NullMap filtered_null_map(offsets.size(), 0);
+    Columns columns;
+    IColumn::Filter matched;
+    IColumn::Offsets offsets;
 
-    size_t offset = 0;
-    for (size_t i = 0; i < offsets.size(); ++i)
+    void selectFirstMatch()
     {
-        size_t n = offsets[i] - offsets[static_cast<ssize_t>(i) - 1];
-        if (n == 0)
-            continue;
-        filtered_null_map[i] = null_map[offset];
-        filter[offset] = 1;
-        offset += n;
+        IColumn::Filter first(matched.size(), 0);
+        size_t begin = 0;
+        for (size_t i = 0; i < offsets.size(); ++i)
+        {
+            chassert(begin < offsets[i]);
+            first[begin] = 1;
+
+            /// Every key has at least one row, so writing flag `i` cannot overwrite a later key.
+            matched[i] = matched[begin];
+            begin = offsets[i];
+        }
+        matched.resize(offsets.size());
+        ColumnBatch(columns).filter(first, offsets.size());
+        offsets.clear();
     }
 
-    for (auto && col : columns)
-        col = IColumn::mutate(col->filter(filter, offsets.size()));
-    null_map = std::move(filtered_null_map);
+    /// For one result per key the key indexes already select the right rows.
+    /// With `ALL`, each index instead selects a range of matches. For example,
+    /// Paris matches `[A, B]` and Rome matches `[C]`. For `[Rome, Paris, Rome]`,
+    /// indexes `[1, 0, 1]` become `[2, 0, 1, 2]` and offsets become `[1, 3, 4]`.
+    void index(ColumnIndex indexes, bool lazy)
+    {
+        if (!offsets.empty())
+        {
+            ColumnIndex joined_rows;
+            IColumn::Offsets joined_offsets(indexes.size());
+            indexes.visitIndexes([&](const auto & positions)
+            {
+                for (size_t i = 0; i < positions.size(); ++i)
+                {
+                    const size_t position = positions[i];
+                    const size_t begin = offsets[static_cast<ssize_t>(position) - 1];
+                    joined_rows.insertIndexesRange(begin, offsets[position] - begin);
+                    joined_offsets[i] = joined_rows.size();
+                }
+            });
+            indexes = std::move(joined_rows);
+            offsets = std::move(joined_offsets);
+        }
+
+        IColumn::Filter row_matches(indexes.size());
+        indexes.visitIndexes([&](const auto & positions)
+        {
+            for (size_t i = 0; i < positions.size(); ++i)
+                row_matches[i] = matched[positions[i]];
+        });
+        matched = std::move(row_matches);
+
+        ColumnBatch batch(columns);
+        if (lazy)
+        {
+            batch.indexLazily(indexes.getIndexes());
+            batch.materializeIfNotUseful();
+        }
+        else
+            batch.index(*indexes.getIndexes());
+    }
+};
+
+DirectKeyValueJoin::LookupResult DirectKeyValueJoin::lookupKeys(const ColumnWithTypeAndName & key) const
+{
+    std::optional<IndexedValues> values;
+    if (key.column->isReplicated())
+    {
+        const Columns keys{key.column};
+        values = IndexedBlockView(keys).findReferencedValues(0, 1);
+    }
+
+    const auto & lookup_column = values ? values->values.front() : key.column;
+    const auto names = lookup_header.getNames();
+    LookupResult result;
+    auto chunk = storage->getByKeys({{lookup_column, key.type, key.name}}, names, result.matched, result.offsets);
+    chassert(result.matched.size() == chunk.getNumRows());
+    chassert(result.offsets.empty() ? result.matched.size() == lookup_column->size()
+                                    : result.offsets.size() == lookup_column->size() && result.offsets.back() == result.matched.size());
+
+    /// Apply casts and `join_use_nulls` once per stored result, before sharing it across left rows.
+    result.columns = convertBlockStructure(storage->getSampleBlock(names), lookup_header, chunk.mutateColumns(), result.matched);
+
+    /// Even a miss has one row. Only `ALL` needs to repeat a range of matches
+    /// for every occurrence of the key.
+    if (result.offsets.size() == result.matched.size())
+        result.offsets.clear();
+    else if (!result.offsets.empty() && table_join->strictness() != JoinStrictness::All)
+        result.selectFirstMatch();
+
+    if (values)
+        result.index(std::move(values->indexes), table_join->enableColumnsLazyReplication());
+    return result;
 }
 
 JoinResultPtr DirectKeyValueJoin::joinBlock(Block block)
 {
-    const String & key_name = table_join->getOnlyClause().key_names_left[0];
-    const ColumnWithTypeAndName & key_col = block.getByName(key_name);
-    if (!key_col.column)
+    const auto & key = block.getByName(table_join->getOnlyClause().key_names_left.front());
+    if (!key.column)
         return {};
 
-    Block original_right_block = originalRightBlock(right_sample_block, *table_join);
-    Block right_block_to_use = !right_sample_block_with_storage_column_names.empty() ? right_sample_block_with_storage_column_names : original_right_block;
-    const Names & attribute_names = right_block_to_use.getNames();
-
-    bool is_all_join = table_join->strictness() == JoinStrictness::All;
-    bool is_semi_join = table_join->strictness() == JoinStrictness::Semi;
-    bool is_anti_join = table_join->strictness() == JoinStrictness::Anti;
-
-    NullMap null_map;
-    IColumn::Offsets offsets;
-    Chunk joined_chunk = storage->getByKeys({key_col}, attribute_names, null_map, offsets);
-
+    auto result = lookupKeys(key);
+    size_t matched = countBytesInFilter(result.matched);
     if (table_join->collectAnalyzeStats())
     {
-        /// One lookup per probed left row; a missed key contributes exactly one zero to `null_map`, so
-        /// the number of matched left rows is `total - zeros`. Holds for both one-to-one stores (one
-        /// row per key) and the one-to-many MergeTree entity (matched keys are all-ones, a miss is a
-        /// single zero).
-        const size_t total = key_col.column->size();
-        const size_t matched = total - (null_map.size() - countBytesInFilter(null_map));
-        left_rows_total.fetch_add(total, std::memory_order_relaxed);
-        left_rows_matched.fetch_add(matched, std::memory_order_relaxed);
+        /// Each miss contributes one default row, even if other keys have many matches.
+        const size_t unmatched = result.matched.size() - matched;
+        left_rows_total.fetch_add(block.rows(), std::memory_order_relaxed);
+        left_rows_matched.fetch_add(block.rows() - unmatched, std::memory_order_relaxed);
     }
 
-    /// Expected right block may differ from structure in storage, because of `join_use_nulls` or we just select not all joined attributes
-    Block sample_storage_block = storage->getSampleBlock(attribute_names);
-    MutableColumns result_columns = convertBlockStructure(sample_storage_block, right_block_to_use, joined_chunk.mutateColumns(), null_map);
-
-    if (!offsets.empty())
+    if (!result.offsets.empty())
     {
-        /// For ALL semantics with offsets, replicate left rows
-        if (is_all_join)
-        {
-            MutableColumns replicated_columns = block.mutateColumns();
-            for (auto && col : replicated_columns)
-                col = IColumn::mutate(col->replicate(offsets));
-            block.setColumns(std::move(replicated_columns));
-        }
-        else
-        {
-            /// For ANY/ANTI/SEMI semantics right columns are not replicated
-            /// We need to 'unreplicate' them by keeping only the first match
-            selectFirstMatchForEachKey(offsets, result_columns, null_map);
-        }
+        auto columns = block.getColumns();
+        ColumnBatch::Replicator replicate(result.offsets, ColumnBatch::Replication::Eager);
+        for (auto & column : columns)
+            column = replicate.apply(column);
+        block.setColumns(columns);
     }
 
-    for (size_t i = 0; i < result_columns.size(); ++i)
+    for (size_t i = 0; i < result.columns.size(); ++i)
     {
         ColumnWithTypeAndName col = right_sample_block.getByPosition(i);
-        col.column = std::move(result_columns[i]);
+        col.column = std::move(result.columns[i]);
         block.insert(std::move(col));
     }
 
-    if (is_anti_join)
+    const bool is_anti = table_join->strictness() == JoinStrictness::Anti;
+    if (is_anti)
     {
-        /// invert null_map
-        for (auto & val : null_map)
-            val = !val;
+        for (auto & match : result.matched)
+            match = !match;
+        matched = result.matched.size() - matched;
     }
 
-    size_t non_null_rows = countBytesInFilter(null_map);
-    bool has_null_matches = non_null_rows < null_map.size();
-    bool need_filtering = (isInner(table_join->kind()) || (isLeft(table_join->kind()) && (is_semi_join || is_anti_join)));
-    /// Filter non joined rows
-    if (has_null_matches && need_filtering)
+    const bool need_filtering = isInner(table_join->kind()) || table_join->strictness() == JoinStrictness::Semi || is_anti;
+    if (need_filtering && matched < result.matched.size())
     {
-        MutableColumns dst_columns = block.mutateColumns();
-        for (auto && col : dst_columns)
-            col = IColumn::mutate(col->filter(null_map, non_null_rows));
-        block.setColumns(std::move(dst_columns));
+        auto columns = block.getColumns();
+        ColumnBatch(columns).filter(result.matched, matched);
+        block.setColumns(columns);
     }
 
     return IJoinResult::createFromBlock(std::move(block));

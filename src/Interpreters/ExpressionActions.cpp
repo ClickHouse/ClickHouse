@@ -10,7 +10,8 @@
 #include <Interpreters/Context.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnFunction.h>
-#include <Columns/ColumnReplicated.h>
+#include <Columns/ColumnBatch.h>
+#include <Columns/ReplicatedColumnCache.h>
 #include <Columns/validateColumnType.h>
 #include <Common/typeid_cast.h>
 #include <DataTypes/DataTypeArray.h>
@@ -859,30 +860,9 @@ namespace
         ColumnsWithTypeAndName columns = {};
         VectorWithMemoryTracking<ssize_t> inputs_pos = {};
         size_t num_rows = 0;
+        ReplicatedColumnCache full_forms = {};
     };
 }
-
-static void replicateColumns(ColumnsWithTypeAndName & columns, IColumn::OffsetsView offsets)
-{
-    for (auto & column : columns)
-        if (column.column)
-            column.column = column.column->replicate(offsets);
-}
-
-static void replicateColumnsLazily(ColumnsWithTypeAndName & columns, IColumn::OffsetsView offsets, const ColumnPtr & indexes)
-{
-    for (auto & column : columns)
-    {
-        if (column.column)
-        {
-            if (isLazyReplicationUseful(column.column))
-                column.column = ColumnReplicated::create(column.column, indexes);
-            else
-                column.column = column.column->replicate(offsets);
-        }
-    }
-}
-
 
 static void executeAction(const ExpressionActions::Action & action, ExecutionContext & execution_context, bool dry_run, bool allow_duplicates_in_input, bool enable_lazy_columns_replication)
 {
@@ -909,7 +889,10 @@ static void executeAction(const ExpressionActions::Action & action, ExecutionCon
                 for (const auto & argument : action.arguments)
                 {
                     if (!argument.needed_later)
+                    {
+                        execution_context.full_forms.erase(columns[argument.pos].column);
                         columns[argument.pos] = {};
+                    }
                 }
                 break;
             }
@@ -924,12 +907,16 @@ static void executeAction(const ExpressionActions::Action & action, ExecutionCon
             ColumnsWithTypeAndName arguments(action.arguments.size());
             for (size_t i = 0; i < arguments.size(); ++i)
             {
+                if (action.is_lazy_executed && !action.arguments[i].needed_later)
+                    execution_context.full_forms.erase(columns[action.arguments[i].pos].column);
                 if (!action.arguments[i].needed_later || is_borrowed(action.arguments[i]))
                     arguments[i] = std::move(columns[action.arguments[i].pos]);
                 else
                     arguments[i] = columns[action.arguments[i].pos];
             }
 
+            /// Keep the captured values indexed until the short-circuit mask selects
+            /// the rows. The function can then reuse results for repeated arguments.
             if (action.is_lazy_executed)
                 res_column.column = ColumnFunction::create(
                     num_rows,
@@ -938,7 +925,7 @@ static void executeAction(const ExpressionActions::Action & action, ExecutionCon
                     /*is_short_circuit_argument_=*/ true,
                     action.node->is_function_compiled,
                     /*recursively_convert_result_to_full_column_if_low_cardinality_=*/ false,
-                    /*allow_lazy_replicated_captures_=*/ false,
+                    /*allow_lazy_replicated_captures_=*/ enable_lazy_columns_replication,
                     action.short_circuit_argument_statistics,
                     action.short_circuit_eager_argument,
                     action.is_shared_lazy_executed ? action.node : nullptr);
@@ -948,7 +935,8 @@ static void executeAction(const ExpressionActions::Action & action, ExecutionCon
                 if (action.node->is_function_compiled)
                     ProfileEvents::increment(ProfileEvents::CompiledFunctionExecute);
 
-                res_column.column = action.node->function->execute(arguments, res_column.type, num_rows, dry_run);
+                res_column.column = action.node->function->execute(
+                    arguments, res_column.type, num_rows, dry_run, &execution_context.full_forms);
                 if (!columnMatchesType(*res_column.column, *res_column.type))
                 {
                     throw Exception(
@@ -963,7 +951,9 @@ static void executeAction(const ExpressionActions::Action & action, ExecutionCon
 
                 for (size_t i = 0; i < arguments.size(); ++i)
                 {
-                    if (is_borrowed(action.arguments[i]))
+                    if (!action.arguments[i].needed_later)
+                        execution_context.full_forms.erase(arguments[i].column);
+                    else if (is_borrowed(action.arguments[i]))
                         columns[action.arguments[i].pos] = std::move(arguments[i]);
                 }
             }
@@ -972,6 +962,9 @@ static void executeAction(const ExpressionActions::Action & action, ExecutionCon
 
         case ActionsDAG::ActionType::ARRAY_JOIN:
         {
+            /// `ARRAY JOIN` can repeat or drop rows. A previously expanded argument
+            /// still reflects the old mapping and cannot be reused.
+            execution_context.full_forms.clear();
             size_t array_join_key_pos = action.arguments.front().pos;
             auto array_join_key = columns[array_join_key_pos];
 
@@ -985,17 +978,14 @@ static void executeAction(const ExpressionActions::Action & action, ExecutionCon
             if (!array)
                 throw Exception(ErrorCodes::TYPE_MISMATCH, "ARRAY JOIN of not array nor map: {}", action.node->result_name);
 
-            if (enable_lazy_columns_replication)
-            {
-                ColumnPtr indexes = convertOffsetsToIndexes(array->getOffsets());
-                replicateColumnsLazily(columns, array->getOffsets(), indexes);
-                replicateColumnsLazily(inputs, array->getOffsets(), indexes);
-            }
-            else
-            {
-                replicateColumns(columns, array->getOffsets());
-                replicateColumns(inputs, array->getOffsets());
-            }
+            /// Use one replicator across both lists so inputs and intermediate results
+            /// can share the same expanded index column.
+            ColumnBatch::Replicator replicate(
+                array->getOffsets(), enable_lazy_columns_replication ? ColumnBatch::Replication::Lazy : ColumnBatch::Replication::Eager);
+            for (auto * batch : {&columns, &inputs})
+                for (auto & column : *batch)
+                    if (column.column)
+                        column.column = replicate.apply(column.column);
 
             auto & res_column = columns[action.result_position];
 

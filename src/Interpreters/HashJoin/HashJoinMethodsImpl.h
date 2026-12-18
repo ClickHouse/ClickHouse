@@ -28,12 +28,13 @@ JoinResultPtr HashJoinMethods<KIND, STRICTNESS, MapsTemplate>::joinBlockImpl(
     auto & disjuncts = left_block_state.disjuncts;
     if (disjuncts.empty())
     {
+        const bool reads_replicated_keys = !is_join_get && join.probeReadsReplicatedKeys();
         disjuncts.reserve(join.table_join->getClauses().size());
         for (const auto & onexpr : join.table_join->getClauses())
         {
             const auto & key_names = !is_join_get ? onexpr.key_names_left : onexpr.key_names_right;
-            disjuncts.emplace_back(
-                JoinOnKeyColumns(block, key_names, onexpr.condColumnNames().first, HashJoin::isLowCardinalityType(join.keyType())));
+            disjuncts.emplace_back(JoinOnKeyColumns(
+                block, key_names, onexpr.condColumnNames().first, HashJoin::isLowCardinalityType(join.keyType()), reads_replicated_keys));
         }
         left_block_state.key_type = join.keyType();
     }
@@ -46,6 +47,9 @@ JoinResultPtr HashJoinMethods<KIND, STRICTNESS, MapsTemplate>::joinBlockImpl(
     constexpr bool refs_can_carry_stats = join_features.is_maps_all
         && (join_features.inner || join_features.left || join_features.full);
     const bool record_refs_for_stats = refs_can_carry_stats && join.recordsRowRefsForStats();
+
+    /// The `ASOF` key is read at each row, so its keys hold the rows (see `HashJoin::probeReadsReplicatedKeys`).
+    chassert(!join_features.is_asof_join || !disjuncts[0].columns.key_value_indexes);
 
     /** For LEFT/INNER JOIN, the saved blocks do not contain keys.
       * For FULL/RIGHT JOIN, the saved blocks contain keys;

@@ -1,9 +1,11 @@
 #include <Processors/Transforms/LimitByGroupFilter.h>
+#include <base/scope_guard.h>
 
 #include <Columns/ColumnConst.h>
-#include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnSparse.h>
 #include <Columns/ColumnsNumber.h>
+#include <Columns/ColumnsCommon.h>
+#include <Columns/IndexedBlockView.h>
 #include <Columns/replaceNegativeZeros.h>
 #include <Core/Block.h>
 #include <DataTypes/TypeTree.h>
@@ -16,9 +18,15 @@
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
 #include <Common/HashTable/KeysAndPackedString.h>
+#include <Common/ProfileEvents.h>
 
 #include <algorithm>
 #include <limits>
+
+namespace ProfileEvents
+{
+extern const Event ReplicatedColumnsRepeatedRowsSkipped;
+}
 
 namespace DB
 {
@@ -496,26 +504,15 @@ bool LimitByGroupFilter::isExhausted() const
     return data->type == AggregatedDataVariants::Type::without_key && !group_counts.empty() && group_counts[0] >= group_limit_end;
 }
 
-void LimitByGroupFilter::dropRowsPastWindow(Chunk & chunk) const
+const IndexedValues * LimitByGroupFilter::getIndexedKeys(const Columns & columns) const
 {
-    /// A group of this chunk alone cannot have that many rows.
-    const size_t num_rows = chunk.getNumRows();
-    if (group_limit_end >= num_rows)
-        return;
-
-    const auto groups = groupRowsOfReplicatedColumns(chunk.getColumns(), num_rows, grouping_key_positions);
-    if (!groups || groups->num_groups == num_rows)
-        return;
-
-    auto columns = chunk.detachColumns();
-    const size_t rows_left = filterRowsOfGroups(columns, *groups, group_limit_end);
-    chunk.setColumns(std::move(columns), rows_left);
+    return data->takesIndexedKeys() ? indexed_keys.find(columns, grouping_key_positions) : nullptr;
 }
 
 void LimitByGroupFilter::prepareForInsert(Chunk & chunk) const
 {
-    dropRowsPastWindow(chunk);
-    materializeChunk(chunk, grouping_key_positions);
+    if (!getIndexedKeys(chunk.getColumns()))
+        materializeChunk(chunk, grouping_key_positions);
 }
 
 ColumnRawPtrs LimitByGroupFilter::getKeyColumns(const Columns & columns) const
@@ -553,8 +550,13 @@ size_t LimitByGroupFilter::estimateGrowthMemoryImpl(
 
 size_t LimitByGroupFilter::estimateGrowthMemory(const Chunk & chunk) const
 {
-    const size_t num_rows = chunk.getNumRows();
-    const auto key_columns = getKeyColumns(chunk.getColumns());
+    /// Each stored key position can add at most one group, however many rows read it.
+    const auto * values = getIndexedKeys(chunk.getColumns());
+    const size_t num_rows = values ? values->values.front()->size() : chunk.getNumRows();
+    const auto key_columns = values ? getRawColumnPointers(values->values) : getKeyColumns(chunk.getColumns());
+
+    /// Only bulk insertion caches the group number. Checked insertions probe one key at a time.
+    const size_t memo_growth = values ? data->indexedKeyMemo<AggregateDataPtr>().estimateLookupGrowth(num_rows) : 0;
     switch (data->type)
     {
         case AggregatedDataVariants::Type::EMPTY:
@@ -564,7 +566,12 @@ size_t LimitByGroupFilter::estimateGrowthMemory(const Chunk & chunk) const
             return group_counts.empty() ? sizeof(UInt64) : 0;
 #define M(NAME, IS_TWO_LEVEL) \
         case AggregatedDataVariants::Type::NAME: \
-            return estimateGrowthMemoryImpl(*data->NAME, key_columns, 0, num_rows);
+        { \
+            size_t growth = estimateGrowthMemoryImpl(*data->NAME, key_columns, 0, num_rows); \
+            if (common::addOverflow(growth, memo_growth, growth)) \
+                return std::numeric_limits<size_t>::max(); \
+            return growth; \
+        }
         APPLY_FOR_AGGREGATED_VARIANTS(M)
 #undef M
     }
@@ -610,8 +617,8 @@ size_t LimitByGroupFilter::estimateFilteringMemory(const Chunk & chunk) const
 constexpr UInt64 cancellation_check_batch_rows = 1024;
 
 template <bool checked_insertion, typename Method>
-bool LimitByGroupFilter::consumeImpl(
-    Method & hash_method, const ColumnRawPtrs & grouping_key_columns, UInt64 row_count,
+bool LimitByGroupFilter::consumeKeys(
+    Method & hash_method, const ColumnRawPtrs & grouping_key_columns, const ColumnIndex * value_indexes, UInt64 row_count,
     const InsertionCheck * can_insert, UInt64 & processed_rows)
 {
     if constexpr (SetAggregationMethod<Method>)
@@ -623,7 +630,34 @@ bool LimitByGroupFilter::consumeImpl(
     }
     else
     {
+        if constexpr (!checked_insertion && IndexedKeyAggregationMethod<Method>)
+        {
+            if (value_indexes)
+            {
+                /// The group index stays valid as the table grows. Cache it so repeated rows
+                /// can update the same counter without another key lookup.
+                IndexedKeyStateOf<Method> state(
+                    &data->indexedKeyMemo<typename Method::Mapped>(), /*memoizes=*/true, grouping_key_columns,
+                    *value_indexes, data->key_sizes, hash_method_context);
+                const bool completed = consumeImpl<checked_insertion>(
+                    hash_method, state, grouping_key_columns, value_indexes, row_count, can_insert, processed_rows);
+                ProfileEvents::increment(ProfileEvents::ReplicatedColumnsRepeatedRowsSkipped, state.getRowsWithoutLookup());
+                return completed;
+            }
+        }
+
+        chassert(checked_insertion || !value_indexes);
         typename Method::State state(grouping_key_columns, data->key_sizes, hash_method_context);
+        return consumeImpl<checked_insertion>(hash_method, state, grouping_key_columns, value_indexes, row_count, can_insert, processed_rows);
+    }
+}
+
+template <bool checked_insertion, typename Method, typename State>
+bool LimitByGroupFilter::consumeImpl(
+    Method & hash_method, State & state, const ColumnRawPtrs & grouping_key_columns, const ColumnIndex * value_indexes,
+    UInt64 row_count, const InsertionCheck * can_insert, UInt64 & processed_rows)
+{
+    {
         /// The loop reads these through locals: its stores into the table may alias the members, so the
         /// members would be reloaded for every row.
         Arena & pool = *data->aggregates_pool;
@@ -638,7 +672,7 @@ bool LimitByGroupFilter::consumeImpl(
             const size_t group_idx = group_counts.size();
             group_counts.push_back(0);
             if (retains_fingerprints)
-                addGroupFingerprint(row, grouping_key_columns);
+                addGroupFingerprint(value_indexes ? value_indexes->getIndexAt(row) : row, grouping_key_columns);
             emplace_result.setMapped(mappedFromGroupIndex(group_idx));
             return group_idx;
         };
@@ -663,12 +697,13 @@ bool LimitByGroupFilter::consumeImpl(
                 size_t row_group_idx = 0;
                 if constexpr (checked_insertion)
                 {
-                    auto find_result = state.findKey(hash_method.data, row_idx, pool);
+                    const size_t position = value_indexes ? value_indexes->getIndexAt(row_idx) : row_idx;
+                    auto find_result = state.findKey(hash_method.data, position, pool);
                     if (find_result.isFound())
                         row_group_idx = groupIndexFromMapped(find_result.getMapped());
-                    else if ((*can_insert)(estimateGrowthMemoryImpl(hash_method, grouping_key_columns, row_idx, 1)))
+                    else if ((*can_insert)(estimateGrowthMemoryImpl(hash_method, grouping_key_columns, position, 1)))
                     {
-                        auto key_emplace_result = state.emplaceKey(hash_method.data, row_idx, pool);
+                        auto key_emplace_result = state.emplaceKey(hash_method.data, position, pool);
                         chassert(key_emplace_result.isInserted());
                         row_group_idx = insert_group(key_emplace_result, row_idx);
                     }
@@ -724,13 +759,8 @@ Chunk LimitByGroupFilter::filterImpl(Chunk chunk, const InsertionCheck * can_ins
     /// can call again with the next chunk, so always start from an empty buffer.
     output_slices.clear();
 
-    /// The number of processed rows is about the chunk of the caller, and the chunk of a checked insertion
-    /// is prepared: `prepareForInsert` has dropped the rows past the windows already.
-    processed_rows = chunk.getNumRows();
-    if (!can_insert)
-        dropRowsPastWindow(chunk);
-
     const UInt64 row_count = chunk.getNumRows();
+    processed_rows = row_count;
     if (row_count == 0)
         return chunk;
 
@@ -745,30 +775,37 @@ Chunk LimitByGroupFilter::filterImpl(Chunk chunk, const InsertionCheck * can_ins
     }
     else
     {
+        /// When the grouping keys share indexes, prepare their stored values once.
+        /// `consumeKeys` still visits rows in order to enforce the limit within each group.
+        const auto * indexed = getIndexedKeys(chunk_columns);
+        SCOPE_EXIT({ indexed_keys.clear(); });
+
         Columns normalized_grouping_key_columns;
         normalized_grouping_key_columns.reserve(grouping_key_positions.size());
         ColumnRawPtrs grouping_key_columns;
         grouping_key_columns.reserve(grouping_key_positions.size());
-        for (size_t position : grouping_key_positions)
+        for (size_t i = 0; i < grouping_key_positions.size(); ++i)
         {
-            normalized_grouping_key_columns.push_back(removeSpecialRepresentations(chunk_columns[position]->convertToFullColumnIfConst()));
+            const ColumnPtr & key = indexed ? indexed->values[i] : chunk_columns[grouping_key_positions[i]];
+            normalized_grouping_key_columns.push_back(removeSpecialRepresentations(key->convertToFullColumnIfConst()));
             grouping_key_columns.push_back(normalized_grouping_key_columns.back().get());
         }
 
         /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
         replaceNegativeZeros(grouping_key_columns, normalized_grouping_key_columns);
 
-        /// `consumeImpl` maps rows to groups and splits the chunk into runs. The table is of the method that
+        /// `consumeKeys` maps rows to groups and splits the chunk into runs. The table is of the method that
         /// `chooseMethod` returned and stays of it: single-level and not of `Aggregator::mergeBlocks`, so the row
         /// loops are not compiled for the other variants.
+        const ColumnIndex * value_indexes = indexed ? &indexed->indexes : nullptr;
         bool completed = true;
         switch (data->type)
         {
 #define M(NAME) \
             case AggregatedDataVariants::Type::NAME: \
                 completed = can_insert \
-                    ? consumeImpl<true>(*data->NAME, grouping_key_columns, row_count, can_insert, processed_rows) \
-                    : consumeImpl<false>(*data->NAME, grouping_key_columns, row_count, can_insert, processed_rows); \
+                    ? consumeKeys<true>(*data->NAME, grouping_key_columns, value_indexes, row_count, can_insert, processed_rows) \
+                    : consumeKeys<false>(*data->NAME, grouping_key_columns, value_indexes, row_count, can_insert, processed_rows); \
                 break;
             APPLY_FOR_VARIANTS_SINGLE_LEVEL_AGGREGATING_ROWS(M)
 #undef M
@@ -785,7 +822,7 @@ Chunk LimitByGroupFilter::filterImpl(Chunk chunk, const InsertionCheck * can_ins
     if (output_slices.empty())
         return chunk;
 
-    materializeSlicesIntoChunk(chunk, std::move(chunk_columns), row_count, output_slices);
+    materializeSlicesIntoChunk(chunk, std::move(chunk_columns), output_slices);
     return chunk;
 }
 

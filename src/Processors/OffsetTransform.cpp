@@ -162,7 +162,6 @@ OffsetTransform::Status OffsetTransform::preparePair(PortsData & data)
 void OffsetTransform::splitChunk(PortsData & data) const
 {
     UInt64 num_rows = data.current_chunk.getNumRows();
-    UInt64 num_columns = data.current_chunk.getNumColumns();
 
     /// return a piece of the block
     UInt64 start = 0;
@@ -182,12 +181,7 @@ void OffsetTransform::splitChunk(PortsData & data) const
 
     UInt64 length = num_rows - start;
 
-    auto columns = data.current_chunk.detachColumns();
-
-    for (UInt64 i = 0; i < num_columns; ++i)
-        columns[i] = columns[i]->cut(start, length);
-
-    data.current_chunk.setColumns(std::move(columns), length);
+    data.current_chunk.cut(start, length);
 }
 
 }

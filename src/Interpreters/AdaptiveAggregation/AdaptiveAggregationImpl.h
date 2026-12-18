@@ -32,7 +32,7 @@ namespace DB
 
 /// Tuning of the adaptive aggregation.
 /// A learning table slices its blocks so that it freezes exactly at the key-count threshold (see
-/// `Aggregator::executeImplUntilAdaptiveFreeze`), until it has taken more than this many times the threshold in rows.
+/// `Aggregator::executeWithKeyState`), until it has taken more than this many times the threshold in rows.
 /// A table still below the threshold by then gains on average fewer than one key per this many rows, so a block of
 /// 65,536 rows that crosses it overshoots by about 4,096 keys, as many as `adaptive_learning_slice_rows` already
 /// allows. Its blocks are then aggregated whole, and the check between blocks still freezes it. A table that never
@@ -637,6 +637,18 @@ struct AdaptiveLocalProbes
 {
     size_t hits = 0;
     size_t null_rows = 0;
+
+    /// A skipped row still counts as a hit or a miss. With positions `[3, 3, 3]` for both key and
+    /// argument, `min` skips two updates. A lone `count` reuses the lookup but counts all three rows.
+    size_t skipped_rows = 0;
+
+    AdaptiveLocalProbes & operator+=(const AdaptiveLocalProbes & other)
+    {
+        hits += other.hits;
+        null_rows += other.null_rows;
+        skipped_rows += other.skipped_rows;
+        return *this;
+    }
 };
 
 /// Per-transform context of the adaptive aggregation: the thread's lifecycle phase and its
@@ -690,28 +702,15 @@ struct AdaptiveAggregationProducer
         size_t sampled_rows = 0;
         bool bypass_local_probe = false;
 
-        /// Records the rows represented by local lookups and the hits among them, and returns whether per-row probing
-        /// was just bypassed. Nothing is recorded once it is.
-        bool recordLocalProbeResults(size_t hits, size_t probe_rows)
-        {
-            if (bypass_local_probe)
-                return false;
-            sampled_hits += hits;
-            sampled_rows += probe_rows;
-            if (sampled_rows >= adaptive_bypass_sample_rows
-                && sampled_hits * adaptive_bypass_hit_rate_inverse < sampled_rows)
-            {
-                bypass_local_probe = true;
-                return true;
-            }
-            return false;
-        }
+        /// Records skipped rows for the thaw decision and stops probing when too few lookups hit.
+        void recordLocalProbeResults(const AdaptiveLocalProbes & probes, size_t num_rows);
 
         /// The thaw evidence of this thread (see `Aggregator::adaptiveStagingRepeats`): the rows the frozen table saw,
         /// the records it staged and their cost (see `Aggregator::accountStagedBatch`), and a sparse sample of distinct
         /// staged hashes. Scaling the sample estimates the number of keys, which the known record count turns into a
         /// repetition estimate.
         size_t rows = 0;
+        size_t skipped_rows = 0;
         size_t staged_records = 0;
         size_t staged_bytes = 0;
         /// The staged records at which a lone `count()` under the top-K pruning weighs the pruning again (see

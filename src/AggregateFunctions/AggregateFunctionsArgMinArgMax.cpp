@@ -326,6 +326,10 @@ public:
         }
     }
 
+    /// The state changes only for a value strictly below (`argMin`) or above (`argMax`) its value, so a pair of arguments
+    /// that it got before changes nothing.
+    [[nodiscard]] bool ignoresRepeatedValues() const override { return true; }
+
     void addManyDefaults(AggregateDataPtr __restrict place, const IColumn ** columns, size_t, Arena * arena) const override
     {
         add(place, columns, 0, arena);

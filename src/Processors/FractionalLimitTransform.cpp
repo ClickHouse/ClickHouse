@@ -80,12 +80,10 @@ Chunk FractionalLimitTransform::makeChunkWithPreviousRow(const Chunk & chunk, UI
 {
     chassert(row < chunk.getNumRows());
     ColumnRawPtrs current_columns = extractSortColumns(chunk.getColumns());
-    MutableColumns last_row_sort_columns;
-    for (size_t i = 0; i < current_columns.size(); ++i)
-    {
-        last_row_sort_columns.emplace_back(current_columns[i]->cloneEmpty());
-        last_row_sort_columns[i]->insertFrom(*current_columns[i], row);
-    }
+    Columns last_row_sort_columns;
+    last_row_sort_columns.reserve(current_columns.size());
+    for (const auto * column : current_columns)
+        last_row_sort_columns.push_back(column->getFullRow(row));
     return Chunk(std::move(last_row_sort_columns), 1);
 }
 
@@ -180,13 +178,8 @@ FractionalLimitTransform::Status FractionalLimitTransform::prepare()
                             offset_rows_remaining,
                             chunk_rows);
 
-                    const UInt64 num_columns = front_chunk.getNumColumns();
-                    auto columns = front_chunk.detachColumns();
-
                     const UInt64 rows_after_offset = chunk_rows - offset_rows_remaining;
-                    for (UInt64 i = 0; i < num_columns; ++i)
-                        columns[i] = columns[i]->cut(offset_rows_remaining, rows_after_offset);
-                    front_chunk.setColumns(std::move(columns), rows_after_offset);
+                    front_chunk.cut(offset_rows_remaining, rows_after_offset);
 
                     chunk_rows = rows_after_offset;
                     rows_processed += offset_rows_remaining;
@@ -379,7 +372,6 @@ void FractionalLimitTransform::splitChunk(Chunk & current_chunk)
 {
     auto current_chunk_sort_columns = extractSortColumns(current_chunk.getColumns());
     const UInt64 chunk_rows = current_chunk.getNumRows();
-    const UInt64 num_columns = current_chunk.getNumColumns();
 
     if (ties_last_row && rows_processed >= offset_rows + limit_rows)
     {
@@ -391,16 +383,11 @@ void FractionalLimitTransform::splitChunk(Chunk & current_chunk)
                 break;
         }
 
-        auto columns = current_chunk.detachColumns();
-
         if (current_row_num < chunk_rows)
         {
             ties_last_row = {};
-            for (UInt64 i = 0; i < num_columns; ++i)
-                columns[i] = columns[i]->cut(0, current_row_num);
+            current_chunk.cut(0, current_row_num);
         }
-
-        current_chunk.setColumns(std::move(columns), current_row_num);
         return;
     }
 
@@ -468,12 +455,7 @@ void FractionalLimitTransform::splitChunk(Chunk & current_chunk)
     if (cut_length == chunk_rows)
         return;
 
-    auto columns = current_chunk.detachColumns();
-
-    for (UInt64 i = 0; i < num_columns; ++i)
-        columns[i] = columns[i]->cut(cut_start, cut_length);
-
-    current_chunk.setColumns(std::move(columns), cut_length);
+    current_chunk.cut(cut_start, cut_length);
 }
 
 ColumnRawPtrs FractionalLimitTransform::extractSortColumns(const Columns & columns) const
@@ -499,13 +481,8 @@ bool FractionalLimitTransform::sortColumnsEqualAt(const ColumnRawPtrs & current_
         /// Compare ties using the same collation as ORDER BY, otherwise rows that are equal
         /// according to the collation (for example '1' and '01' under numeric collation) would
         /// be treated as distinct and wrongly dropped from the result.
-        int res = 0;
-        if (limit_with_ties_sort_description[i].collator && column.isCollationSupported())
-            res = column.compareAtWithCollation(current_chunk_row_num, 0, ties_last_row_column, 1, *limit_with_ties_sort_description[i].collator);
-        else
-            res = column.compareAt(current_chunk_row_num, 0, ties_last_row_column, 1);
-
-        if (res != 0)
+        const auto * collator = limit_with_ties_sort_description[i].collator.get();
+        if (column.compareAtWithDifferentRepresentations(current_chunk_row_num, 0, ties_last_row_column, 1, collator) != 0)
             return false;
     }
     return true;

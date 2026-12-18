@@ -13,6 +13,9 @@
 namespace DB
 {
 
+/// The source columns must outlive the returned pointers.
+[[nodiscard]] ColumnRawPtrs getRawColumnPointers(const Columns & columns);
+
 [[noreturn]] void throwIndexesSizeTooSmall(size_t indexes_size, size_t limit);
 [[noreturn]] void throwUnsupportedIndexesColumnType(const std::string & name);
 /// Out of line and taking values by value: an inlined `throw` gives the per-row `insertRangeFrom` a stack canary.

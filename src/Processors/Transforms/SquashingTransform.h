@@ -58,7 +58,8 @@ private:
 
     const size_t max_block_size_rows;
     const size_t max_block_size_bytes;
-    /// `squashedBytes` of the chunks buffered in `squashing`; valid only while it is non-empty.
+
+    /// Estimated output bytes of the chunks held in `squashing` while it is non-empty.
     size_t buffered_bytes = 0;
     /// Buffered data emitted ahead of a chunk that would overflow a max bound.
     Chunk flushed_chunk;

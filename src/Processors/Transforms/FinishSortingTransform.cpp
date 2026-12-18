@@ -1,4 +1,6 @@
 #include <Processors/Transforms/FinishSortingTransform.h>
+#include <Processors/Transforms/MergeSorter.h>
+#include <Columns/ColumnBatch.h>
 
 namespace DB
 {
@@ -78,7 +80,7 @@ void FinishSortingTransform::consume(Chunk chunk)
     chunk.setColumns(std::move(columns), num_rows);
 
     /// Compact the remaining duplicated columns.
-    compactReplicatedColumns(chunk);
+    chunk.compactReplicatedColumns();
 
     /// Find the position of last already read key in current chunk.
     if (!chunks.empty())
@@ -104,13 +106,9 @@ void FinishSortingTransform::consume(Chunk chunk)
         if (tail_pos != size)
         {
             auto source_columns = chunk.detachColumns();
-            Columns tail_columns;
-
-            for (auto & source_column : source_columns)
-            {
-                tail_columns.emplace_back(source_column->cut(tail_pos, size - tail_pos));
-                source_column = source_column->cut(0, tail_pos);
-            }
+            Columns tail_columns = source_columns;
+            ColumnBatch(tail_columns).cut(tail_pos, size - tail_pos);
+            ColumnBatch(source_columns).cut(0, tail_pos);
 
             chunks.emplace_back(std::move(source_columns), tail_pos);
             tail_chunk.setColumns(std::move(tail_columns), size - tail_pos);

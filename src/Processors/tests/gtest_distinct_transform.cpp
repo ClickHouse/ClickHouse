@@ -269,22 +269,25 @@ TEST(DistinctTransformMemory, FilteringWidePayloadsWithSpareTableCapacity)
                         materialization_bytes = prepared.getColumns()[1]->allocatedBytes();
                 }
 
-                /// Materialization fits, but copying the seven selected payloads exceeds the budget.
-                /// The eight numeric keys fit the initial hash-table capacity without growth.
+                /// Materialization fits, but copying the seven selected rows of a full payload exceeds the budget, so the
+                /// transform passes the chunk through. A constant or replicated payload stays compact through the
+                /// filter, so the transform deduplicates the chunk within the budget. The eight numeric keys fit the
+                /// initial hash-table capacity without growth.
                 const UInt64 threshold = constrained
                     ? query.get() + materialization_bytes + filtering_bytes / 4 + 65536
                     : 1ULL << 30;
                 DistinctTransform transform(header, SizeLimits{}, /*limit_hint_=*/ 0, Names{"k"},
                     /*allow_abandoning_=*/ false, /*skip_null_keys_=*/ false, threshold);
                 ASSERT_NO_THROW(static_cast<ISimpleTransform &>(transform).transform(input));
-                ASSERT_EQ(input.getNumRows(), constrained ? num_rows : num_rows - 1);
+                const bool passes_through = constrained && !payload->isConst() && !payload->isReplicated();
+                ASSERT_EQ(input.getNumRows(), passes_through ? num_rows : num_rows - 1);
                 EXPECT_EQ(input.getColumns()[1]->getDataAt(0).size(), 1 << 20);
 
                 auto repeated = makeChunk({1, 2, 3, 4, 5, 6, 7, 7});
                 repeated.addColumn(payload);
                 input.clear();
                 ASSERT_NO_THROW(static_cast<ISimpleTransform &>(transform).transform(repeated));
-                EXPECT_EQ(repeated.getNumRows(), constrained ? num_rows : 0);
+                EXPECT_EQ(repeated.getNumRows(), passes_through ? num_rows : 0);
             }
         }
     }).join();

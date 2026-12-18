@@ -334,6 +334,11 @@ public:
 
     JoinKind getKind() const { return kind; }
     JoinStrictness getStrictness() const { return strictness; }
+
+    /// Can the probe look up a stored key once and reuse its matches for all rows
+    /// that reference it? Multiple `ON` clauses, mixed join expressions and `ASOF`
+    /// need row-based keys. In particular, `ASOF` reads its last key for each row.
+    [[nodiscard]] bool probeReadsReplicatedKeys() const;
     const std::optional<TypeIndex> & getAsofType() const { return asof_type; }
     ASOFJoinInequality getAsofInequality() const { return asof_inequality; }
     bool anyTakeLastRow() const override { return any_take_last_row; }

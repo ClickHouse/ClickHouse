@@ -1,5 +1,5 @@
 -- An ASOF JOIN whose right ASOF key is Nullable and carries the lazy replication wrapper.
--- A Nullable column always satisfies isLazyReplicationUseful, and the arrayJoin on the right side
+-- A Nullable column always satisfies `ColumnReplicated::isUsefulFor`, and the arrayJoin on the right side
 -- replicates it, so the join build side receives the ASOF key wrapped in ColumnReplicated.
 -- grace_hash is not covered on purpose: it materializes the block at its entry point and rejects ASOF.
 -- The oracle is row equality against the enable_lazy_columns_replication = 0 arm rather than the absence

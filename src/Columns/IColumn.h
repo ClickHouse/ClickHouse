@@ -287,6 +287,10 @@ public:
         return res;
     }
 
+    /// Copies one row without representation wrappers. A saved boundary row must neither keep the entire
+    /// dictionary alive nor depend on the representation chosen for the next chunk.
+    [[nodiscard]] Ptr getFullRow(size_t row) const;
+
     /// Appends new value at the end of column (column's size is increased by 1).
     /// Is used to transform raw strings to Blocks (for example, inside input format parsers)
     virtual void insert(const Field & x) = 0;
@@ -564,6 +568,11 @@ public:
     }
 #endif
 
+    /// Like `compareAt`, for the same type across chunks where either side may be constant, sparse or replicated.
+    /// Resolves only the two rows being compared, including the fields of a tuple.
+    [[nodiscard]] int compareAtWithDifferentRepresentations(
+        size_t n, size_t m, const IColumn & rhs, int nan_direction_hint, const Collator * collator = nullptr) const;
+
     /** Compares (*this)[n] and rhs[m] like compareAt, additionally reporting how far the run of
       * lesser values on the lesser side extends. Returns 0 if the values are equal; -N if rows
       * [n, n + N) of *this are all less than rhs[m]; +N if rows [m, m + N) of rhs are all less
@@ -731,6 +740,12 @@ public:
 
     /// Size of column data in memory (may be approximate) - for profiling. Zero, if could not be determined.
     [[nodiscard]] virtual size_t byteSize() const = 0;
+
+    /// Estimate the byte size after expanding replicated rows, without allocating them.
+    /// For example, a string repeated 1,000 times contributes 1,000 copies to the size
+    /// of an insert block. Use `byteSize` for the current representation. The default
+    /// assumes the column already stores all its rows.
+    [[nodiscard]] virtual size_t estimateByteSizeOfFull() const { return byteSize(); }
 
     /// Size of single value in memory (for accounting purposes)
     [[nodiscard]] virtual size_t byteSizeAt(size_t /*n*/) const = 0;
@@ -1093,6 +1108,10 @@ private:
         chassert((isConst() || isSparse() || isReplicated() || rhs.isConst() || rhs.isSparse() || rhs.isReplicated())
             ? getDataType() == rhs.getDataType()
             : typeid(*this) == typeid(rhs));
+
+        /// A plain column casts its argument to its own type. For rows from different chunks, see
+        /// `compareAtWithDifferentRepresentations` and `getFullRow`.
+        chassert(isConst() || isSparse() || isReplicated() || !(rhs.isConst() || rhs.isSparse() || rhs.isReplicated()));
     }
 #endif
 };

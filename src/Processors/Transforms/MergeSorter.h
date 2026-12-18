@@ -1,0 +1,122 @@
+#pragma once
+
+#include <Common/VectorWithMemoryTracking.h>
+#include <Core/SortDescription.h>
+#include <Core/SortCursor.h>
+#include <Processors/ISource.h>
+
+#include <memory>
+
+
+namespace DB
+{
+
+/// Merges an array of sorted chunks into a stream bounded by `max_merged_block_size` and `limit`.
+class MergeSorter
+{
+public:
+    enum class Mode
+    {
+        PreserveRows,
+        /// Rows with equal sort keys form a group. Each input chunk holds at most `group_limit` rows of a
+        /// group. The merge keeps the first `group_limit` rows of each group, taking equal keys in chunk order.
+        LimitGroupRows,
+    };
+
+    /// A block sized by a byte target keeps at least this many rows unless the row limit is smaller, because
+    /// smaller blocks cost more in per-block overhead than they save in memory.
+    static constexpr size_t MIN_BYTE_SIZED_BLOCK_ROWS = 128;
+
+    /// A nonzero `preferred_block_bytes` reduces the row limit using the average input allocation
+    /// per row, counting replicated columns at their expanded size when the output expands them.
+    /// The byte target is approximate and keeps at least `MIN_BYTE_SIZED_BLOCK_ROWS` rows. Zero disables
+    /// byte-based sizing. `group_limit` applies to `Mode::LimitGroupRows` and must be positive.
+    MergeSorter(
+        SharedHeader header, Chunks chunks_, const SortDescription & description,
+        size_t max_merged_block_size_, UInt64 limit_, Mode mode_ = Mode::PreserveRows, size_t preferred_block_bytes = 0,
+        size_t group_limit_ = 1);
+
+    ~MergeSorter();
+
+    /// Consumes at most `max_merged_block_size` rows. Duplicate-only progress returns columns with zero
+    /// rows; an empty chunk marks completion. A nonzero `limit` counts emitted rows.
+    Chunk read();
+
+    /// Derives the output row limit from the row and byte targets and the input's average allocation.
+    static size_t calculateMaxMergedBlockSize(
+        size_t max_block_rows, size_t preferred_block_bytes, size_t input_rows, size_t input_bytes);
+
+    /// Returns the row limit after applying the optional byte target.
+    [[nodiscard]] size_t getMaxMergedBlockSize() const { return max_merged_block_size; }
+
+private:
+    Chunks chunks;
+    size_t max_merged_block_size;
+    UInt64 limit;
+    const Mode mode;
+    const size_t group_limit;
+    SortQueueVariants queue_variants;
+    size_t total_merged_rows = 0;
+    size_t total_input_rows = 0;
+
+    SortCursorImpls cursors;
+
+    class ColumnWriter;
+    std::unique_ptr<ColumnWriter> writer;
+
+    /// The last row whose key decides whether the next row repeats it: the last emitted row with a group
+    /// limit of one, the last consumed row otherwise. Input columns remain owned by `chunks` until merging
+    /// finishes. The row position is saved separately because the source cursor advances after its rows
+    /// are consumed.
+    SortCursorImpl * last_key_cursor = nullptr;
+    size_t last_key_row = 0;
+    /// Rows of the last group consumed so far, counted with a group limit above one.
+    size_t last_key_rows = 0;
+
+    /// Return whether the comparison queue must follow replicated keys.
+    bool prepareSortKeys(const Block & header, const SortDescription & description);
+
+    template <Mode merge_mode, typename TSortingQueue>
+    Chunk mergeBatchImpl(TSortingQueue & queue);
+
+    struct GroupLimitedRows
+    {
+        size_t consumed_rows = 0;
+        size_t inserted_rows = 0;
+    };
+
+    /// Consumes rows of a batch in order, inserting those that keep their key within `group_limit`.
+    /// Stops early once `max_rows` rows are inserted.
+    template <typename Cursor>
+    GroupLimitedRows insertRowsWithinGroupLimit(Cursor & current, size_t first_row, size_t batch_size, size_t max_rows);
+};
+
+
+class MergeSorterSource final : public ISource
+{
+public:
+    MergeSorterSource(
+        SharedHeader header, Chunks chunks, const SortDescription & description, size_t max_merged_block_size,
+        UInt64 limit, MergeSorter::Mode mode = MergeSorter::Mode::PreserveRows, size_t preferred_block_bytes = 0,
+        size_t group_limit = 1)
+        : ISource(header)
+        , merge_sorter(header, std::move(chunks), description, max_merged_block_size, limit, mode, preferred_block_bytes, group_limit)
+    {
+    }
+
+    String getName() const override { return "MergeSorterSource"; }
+
+    void cancel(CancelReason reason) noexcept override;
+    using ISource::cancel;
+
+    /// These rows were already counted when they were read from the original source.
+    std::optional<ReadProgress> getReadProgress() override { return std::nullopt; }
+
+protected:
+    Chunk generate() override { return merge_sorter.read(); }
+
+private:
+    MergeSorter merge_sorter;
+};
+
+}

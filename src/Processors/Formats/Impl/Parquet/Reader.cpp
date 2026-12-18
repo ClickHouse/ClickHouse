@@ -2534,7 +2534,7 @@ void Reader::preparePrewhere()
     if (columns_cache_writes_possible && columns_cache_identities.at(pc.idx_in_output_block) != 0)
         return;
     if (pc.first_step_to_calculate == steps.size() && !pc.output_nullable && !pc.group_nullable && pc.levels.back().rep == 0
-        && isLazyReplicationUseful(pc.decoded_type->createColumn()))
+        && ColumnReplicated::isUsefulFor(*pc.decoded_type->createColumn()))
     {
         pc.decode_dictionary_as_replicated = true;
         for (const auto & node : steps.back().actions.getActionsDAG().getNodes())

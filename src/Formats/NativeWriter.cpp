@@ -13,8 +13,8 @@
 #include <Formats/FormatSettings.h>
 
 #include <Common/typeid_cast.h>
+#include <Columns/ColumnBatch.h>
 #include <Columns/ColumnSparse.h>
-#include <Columns/ColumnReplicated.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
@@ -229,7 +229,7 @@ size_t NativeWriter::write(const Block & block)
 
     /// Remove unreferenced data from replicated columns before serialization.
     Columns compacted_columns = block.getColumns();
-    compactReplicatedColumns(compacted_columns);
+    ColumnBatch(compacted_columns).compactReplicatedColumns();
 
     for (size_t i = 0; i < columns; ++i)
     {

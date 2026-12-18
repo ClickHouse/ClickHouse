@@ -6,9 +6,12 @@
 #include <Core/SortCursor.h>
 #include <DataTypes/IDataType.h>
 #include <Processors/Port.h>
+#include <Processors/Transforms/ChunkRowRange.h>
 #include <Processors/Transforms/NegativeLimitByTransform.h>
 #include <base/defines.h>
 #include <Common/Exception.h>
+
+#include <ranges>
 
 
 namespace DB
@@ -65,25 +68,6 @@ size_t mappedToGroupIndex(AggregateDataPtr mapped)
     return reinterpret_cast<size_t>(mapped) - 1;
 }
 
-/// Materialize one slice as its own Chunk.
-/// Fast path: if the slice covers the whole source chunk, reuse the columns
-/// as-is. Otherwise cut each column.
-Chunk materializeSliceToChunkIfNeeded(const ChunkSlice & slice)
-{
-    const Columns & source = *slice.columns;
-    chassert(!source.empty());
-
-    /// The chunk slice already spans the entire chunk; return the whole chunk as-is.
-    if (slice.start == 0 && slice.length == source.front()->size())
-        return Chunk(Columns(source), slice.length);
-
-    Columns result;
-    result.reserve(source.size());
-    for (const auto & col : source)
-        result.push_back(col->cut(slice.start, slice.length));
-    return Chunk(std::move(result), slice.length);
-}
-
 void releaseHashTable(AggregatedDataVariants & data)
 {
     switch (data.type)
@@ -103,6 +87,23 @@ void releaseHashTable(AggregatedDataVariants & data)
     data.aggregates_pools.clear();
     data.aggregates_pool = nullptr;
 }
+}
+
+Chunk ChunkSlice::takeFirstChunk(auto & slices)
+{
+    chassert(!slices.empty());
+
+    /// Coalesce adjacent slices of the same chunk. With many distinct grouping keys,
+    /// emitting one chunk per slice could produce a stream of single-row chunks.
+    const auto & columns = slices.front().columns;
+    auto end = slices.begin();
+    while (end != slices.end() && end->columns == columns)
+        ++end;
+
+    Chunk result;
+    materializeSlicesIntoChunk(result, *columns, std::ranges::subrange(slices.begin(), end));
+    slices.erase(slices.begin(), end);
+    return result;
 }
 
 NegativeLimitByTransform::NegativeLimitByTransform(
@@ -299,66 +300,7 @@ Chunk NegativeLimitByTransform::generate()
     /// Per grouping key we have at most `group_length` rows. `candidate_list` holds the data in
     /// input order, so we can emit from the head of the list.
 
-    /// Coalesce consecutive slices sharing one source chunk into a single output chunk.
-    /// This avoids emitting many tiny chunks when the grouping key has high cardinality.
-    auto coalesce_slice_begin = candidate_list.begin();
-    auto columns_ptr = coalesce_slice_begin->columns;
-    auto coalesce_slice_end = std::next(coalesce_slice_begin);
-    while (coalesce_slice_end != candidate_list.end() && coalesce_slice_end->columns == columns_ptr)
-        ++coalesce_slice_end;
-
-    Chunk chunk;
-    if (std::next(coalesce_slice_begin) == coalesce_slice_end) /// Only one slice in the chunk
-    {
-        chunk = materializeSliceToChunkIfNeeded(*coalesce_slice_begin);
-    }
-    else
-    {
-        const Columns & source = *columns_ptr;
-        UInt64 chunk_size = source.front()->size();
-
-        /// Compute some statistics to pick an optimized materialization strategy below.
-        UInt64 num_output_rows = 0;
-        UInt64 first_slice_start_row = coalesce_slice_begin->start;
-        UInt64 last_slice_end_row = 0;
-        for (auto it = coalesce_slice_begin; it != coalesce_slice_end; ++it)
-        {
-            num_output_rows += it->length;
-            last_slice_end_row = it->start + it->length;
-        }
-
-        if (num_output_rows == chunk_size)
-        {
-            /// Every row of the source chunk survived across different keys.
-            chunk = Chunk(Columns(source), num_output_rows);
-        }
-        else if (last_slice_end_row - first_slice_start_row == num_output_rows)
-        {
-            /// Slices form one contiguous segment - single cut per column, which is more efficient than mask+filter.
-            Columns result;
-            result.reserve(source.size());
-            for (const auto & col : source)
-                result.push_back(col->cut(first_slice_start_row, num_output_rows));
-            chunk = Chunk(std::move(result), num_output_rows);
-        }
-        else
-        {
-            /// Sparse kept rows within the chunk: OR all slice ranges into one
-            /// mask and filter.
-            IColumn::Filter mask(chunk_size, 0);
-            for (auto it = coalesce_slice_begin; it != coalesce_slice_end; ++it)
-                std::fill_n(mask.begin() + it->start, it->length, UInt8{1});
-
-            Columns result;
-            result.reserve(source.size());
-            for (const auto & col : source)
-                result.push_back(isColumnConst(*col) ? col->cut(0, num_output_rows) : col->filter(mask, num_output_rows));
-            chunk = Chunk(std::move(result), num_output_rows);
-        }
-    }
-
-    candidate_list.erase(coalesce_slice_begin, coalesce_slice_end);
-    return chunk;
+    return ChunkSlice::takeFirstChunk(candidate_list);
 }
 
 
@@ -565,68 +507,7 @@ bool NegativeLimitBySortedStreamTransform::canGenerate()
 
 Chunk NegativeLimitBySortedStreamTransform::generate()
 {
-    chassert(!pending.empty());
-
-    /// Coalesce consecutive slices sharing one source chunk into a single output chunk.
-    /// This avoids emitting many tiny chunks when the grouping key has high cardinality.
-    auto columns_ptr = pending.front().columns;
-
-    /// Compute some statistics to pick an optimized materialization strategy below.
-    UInt64 num_output_rows = 0;
-    UInt64 first_slice_start_row = pending.front().start;
-    UInt64 last_slice_end_row = 0;
-    size_t num_slices_to_coalesce = 0;
-    for (const auto & slice : pending)
-    {
-        if (slice.columns != columns_ptr)
-            break;
-        num_output_rows += slice.length;
-        last_slice_end_row = slice.start + slice.length;
-        ++num_slices_to_coalesce;
-    }
-
-    const Columns & source = *columns_ptr;
-    UInt64 chunk_size = source.front()->size();
-    Chunk chunk;
-
-    if (num_slices_to_coalesce == 1)
-    {
-        chunk = materializeSliceToChunkIfNeeded(pending.front());
-    }
-    else if (num_output_rows == chunk_size)
-    {
-        /// Every row of the source chunk survived across different keys.
-        chunk = Chunk(Columns(source), num_output_rows);
-    }
-    else if (last_slice_end_row - first_slice_start_row == num_output_rows)
-    {
-        /// Slices form one contiguous segment - single cut per column, which is more efficient than mask+filter.
-        Columns result;
-        result.reserve(source.size());
-        for (const auto & col : source)
-            result.push_back(col->cut(first_slice_start_row, num_output_rows));
-        chunk = Chunk(std::move(result), num_output_rows);
-    }
-    else
-    {
-        /// Sparse kept rows within the chunk: OR all slice ranges into one
-        /// mask and filter.
-        IColumn::Filter mask(chunk_size, 0);
-        for (size_t i = 0; i < num_slices_to_coalesce; ++i)
-        {
-            const auto & slice = pending[i];
-            std::fill_n(mask.begin() + slice.start, slice.length, UInt8{1});
-        }
-
-        Columns result;
-        result.reserve(source.size());
-        for (const auto & col : source)
-            result.push_back(isColumnConst(*col) ? col->cut(0, num_output_rows) : col->filter(mask, num_output_rows));
-        chunk = Chunk(std::move(result), num_output_rows);
-    }
-
-    pending.erase(pending.begin(), pending.begin() + num_slices_to_coalesce);
-    return chunk;
+    return ChunkSlice::takeFirstChunk(pending);
 }
 
 Chunk NegativeLimitBySortedStreamTransform::getRemaining()

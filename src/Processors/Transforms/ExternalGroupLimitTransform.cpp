@@ -6,6 +6,7 @@
 #include <utility>
 
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnsNumber.h>
 #include <Columns/replaceNegativeZeros.h>
 #include <Functions/castTypeToEither.h>
@@ -29,6 +30,7 @@
 #include <Common/logger_useful.h>
 #include <Common/ProfileEvents.h>
 #include <Common/formatReadable.h>
+#include <Common/typeid_cast.h>
 
 namespace DB
 {
@@ -606,6 +608,20 @@ void ExternalGroupLimitTransform<Traits>::consumeHashing(Hashing & hashing)
     /// and both the original and copied service columns.
     const size_t input_columns_bytes = input_bytes + 2 * service_columns_bytes;
 
+    /// Checked insertion keeps replicated keys compact. `GroupLimitSpillLayout::prepareInputChunk` expands
+    /// them before sorting, so allow for both the expanded keys and their permutation.
+    size_t expanded_keys_bytes = 0;
+    for (size_t position : hashing.filter.getKeyColumnsPositions())
+    {
+        if (const auto * key = typeid_cast<const ColumnReplicated *>(input_chunk.getColumns()[position].get()))
+        {
+            const size_t bytes = key->byteSizeOfFull();
+            if (bytes > (std::numeric_limits<size_t>::max() - expanded_keys_bytes) / 2)
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "Size of expanded spill keys exceeds the address space");
+            expanded_keys_bytes += 2 * bytes;
+        }
+    }
+
     /// Seen-key extraction prepares a sorting unit at a time; the first input run can contain the whole
     /// input chunk. Reserve sorting indices and their temporary arrays for the larger input.
     const size_t sort_rows = std::max<size_t>(maxRowsInSortingUnit(), input_chunk.getNumRows());
@@ -621,7 +637,7 @@ void ExternalGroupLimitTransform<Traits>::consumeHashing(Hashing & hashing)
     /// extraction and input sorting run separately; take the larger column estimate, then add allowances
     /// for sorting workspace and buffers for writing the file.
     const size_t spill_memory
-        = std::max(input_bytes + seen_columns_bytes, input_columns_bytes) + sorting_workspace + write_buffers_bytes;
+        = std::max(input_bytes + seen_columns_bytes, input_columns_bytes + expanded_keys_bytes) + sorting_workspace + write_buffers_bytes;
 
     /// These values retain the last check's tracked query usage, additional memory for new keys, and
     /// temporary workspace estimate so the spill log describes the check that rejected insertion.
@@ -709,12 +725,7 @@ void ExternalGroupLimitTransform<Traits>::consumeHashing(Hashing & hashing)
     if (processed_rows < input_rows)
     {
         if (processed_rows)
-        {
-            auto columns = input_chunk.detachColumns();
-            for (auto & column : columns)
-                column = column->cut(processed_rows, input_rows - processed_rows);
-            input_chunk.setColumns(std::move(columns), input_rows - processed_rows);
-        }
+            input_chunk.cut(processed_rows, input_rows - processed_rows);
 
         LOG_TRACE(log, "Switching {} to external mode: {} "
             "(query memory: {}, spill threshold: {}, "
