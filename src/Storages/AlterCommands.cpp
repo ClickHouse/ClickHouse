@@ -2339,9 +2339,13 @@ void AlterCommands::prepare(const StorageInMemoryMetadata & metadata, bool share
 
         for (auto later = std::next(it); later != end(); ++later)
         {
+            if (later->ignore || later->column_name.empty() || later->isCommentAlter())
+                continue;
+
             /// A command on a whole Nested group `n` also changes its member `n.b`.
-            if (later->ignore || later->column_name.empty() || later->isCommentAlter()
-                || (later->column_name != it->column_name && !it->column_name.starts_with(later->column_name + ".")))
+            const bool on_nested_group = share_nested_offsets && !columns.has(later->column_name)
+                && it->column_name.starts_with(later->column_name + ".");
+            if (later->column_name != it->column_name && !on_nested_group)
                 continue;
 
             it->column_changed_later = true;

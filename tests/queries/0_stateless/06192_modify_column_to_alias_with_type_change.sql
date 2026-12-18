@@ -1,5 +1,6 @@
 -- MODIFY COLUMN that turns a stored column into ALIAS of another type changes metadata only.
--- It is refused when the old data would still be read: the column becomes EPHEMERAL, or a skip index or projection reads it.
+-- It is refused when the old data would still be read: the column becomes EPHEMERAL, or a skip index or projection reads it,
+-- also through a default.
 -- When a later command of the same ALTER changes the column again (not only its comment), the data is converted as before.
 -- A MODIFY COLUMN to ALIAS is refused while an unfinished mutation reads the column, also through a subcolumn, another ALIAS,
 -- a default the part does not store, or a MATERIALIZED column or TTL it computes. A stored column that uses it is read as stored.
@@ -11,6 +12,7 @@ DROP TABLE IF EXISTS t_ephemeral_type;
 DROP TABLE IF EXISTS t_lc_alias_type;
 DROP TABLE IF EXISTS t_alias_and_conversion;
 DROP TABLE IF EXISTS t_alias_projection;
+DROP TABLE IF EXISTS t_alias_projection_default;
 DROP TABLE IF EXISTS t_alias_index;
 DROP TABLE IF EXISTS t_alias_implicit_index;
 DROP TABLE IF EXISTS t_alias_then_default;
@@ -21,10 +23,14 @@ DROP TABLE IF EXISTS t_alias_pending_mutation;
 DROP TABLE IF EXISTS t_alias_pending_indirect;
 DROP TABLE IF EXISTS t_alias_pending_subcolumn;
 DROP TABLE IF EXISTS t_alias_pending_dotted;
+DROP TABLE IF EXISTS t_alias_pending_dotted_prefix;
+DROP TABLE IF EXISTS t_alias_pending_dotted_tuple;
+DROP TABLE IF EXISTS t_alias_pending_index_name;
 DROP TABLE IF EXISTS t_alias_pending_stored;
 DROP TABLE IF EXISTS t_alias_pending_stored_ttl;
 DROP TABLE IF EXISTS t_alias_pending_unstored;
 DROP TABLE IF EXISTS t_alias_pending_materialize;
+DROP TABLE IF EXISTS t_alias_pending_materialize_default;
 DROP TABLE IF EXISTS t_alias_pending_update;
 DROP TABLE IF EXISTS t_alias_pending_clear;
 DROP TABLE IF EXISTS t_alias_pending_ttl;
@@ -69,6 +75,14 @@ ALTER TABLE t_alias_projection MODIFY COLUMN b Int64 ALIAS a + 100; -- { serverE
 SELECT type, default_kind FROM system.columns WHERE database = currentDatabase() AND table = 't_alias_projection' AND name = 'b';
 ALTER TABLE t_alias_projection MODIFY COLUMN b Int64 ALIAS a + 100, DROP PROJECTION p;
 SELECT a, b FROM t_alias_projection WHERE b = 101;
+
+CREATE TABLE t_alias_projection_default (a Int32, b Int32, c Int32 DEFAULT b, PROJECTION p (SELECT a, c ORDER BY c)) ENGINE = MergeTree ORDER BY a SETTINGS index_granularity = 1;
+INSERT INTO t_alias_projection_default (a, b) VALUES (1, 10), (2, 101);
+ALTER TABLE t_alias_projection_default CLEAR COLUMN c;
+ALTER TABLE t_alias_projection_default MODIFY COLUMN b Int64 ALIAS a + 100; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+SELECT a FROM t_alias_projection_default WHERE c = 101;
+ALTER TABLE t_alias_projection_default MODIFY COLUMN b Int64 ALIAS a + 100, DROP PROJECTION p;
+SELECT a FROM t_alias_projection_default WHERE c = 101;
 
 CREATE TABLE t_alias_index (a Int32, b Int32, INDEX ix b TYPE minmax GRANULARITY 1) ENGINE = MergeTree ORDER BY a SETTINGS alter_column_secondary_index_mode = 'throw';
 INSERT INTO t_alias_index VALUES (1, 10);
@@ -152,6 +166,34 @@ SYSTEM START MERGES t_alias_pending_dotted;
 ALTER TABLE t_alias_pending_dotted DELETE WHERE a = -1;
 SELECT a, b, `b.x` FROM t_alias_pending_dotted;
 
+CREATE TABLE t_alias_pending_dotted_prefix (a Int32, `n.b` Int32) ENGINE = MergeTree ORDER BY a SETTINGS share_nested_offsets = 0;
+INSERT INTO t_alias_pending_dotted_prefix VALUES (1, 42), (2, 101);
+SYSTEM STOP MERGES t_alias_pending_dotted_prefix;
+ALTER TABLE t_alias_pending_dotted_prefix DELETE WHERE `n.b` = 101 SETTINGS mutations_sync = 0;
+ALTER TABLE t_alias_pending_dotted_prefix MODIFY COLUMN `n.b` Int32 ALIAS a + 100, ADD COLUMN n Int32; -- { serverError BAD_ARGUMENTS }
+SYSTEM START MERGES t_alias_pending_dotted_prefix;
+ALTER TABLE t_alias_pending_dotted_prefix DELETE WHERE a = -1;
+ALTER TABLE t_alias_pending_dotted_prefix MODIFY COLUMN `n.b` Int64 ALIAS a + 100, ADD COLUMN n Int32;
+SELECT a, `n.b`, toTypeName(`n.b`), n FROM t_alias_pending_dotted_prefix;
+
+CREATE TABLE t_alias_pending_dotted_tuple (a Int32, b Int32, `b.x` Tuple(y Int32)) ENGINE = MergeTree ORDER BY a SETTINGS share_nested_offsets = 0;
+INSERT INTO t_alias_pending_dotted_tuple VALUES (1, 42, tuple(101)), (2, 101, tuple(42));
+SYSTEM STOP MERGES t_alias_pending_dotted_tuple;
+ALTER TABLE t_alias_pending_dotted_tuple DELETE WHERE `b.x`.y = 101 SETTINGS mutations_sync = 0;
+ALTER TABLE t_alias_pending_dotted_tuple MODIFY COLUMN b Int64 ALIAS a + 100;
+SYSTEM START MERGES t_alias_pending_dotted_tuple;
+ALTER TABLE t_alias_pending_dotted_tuple DELETE WHERE a = -1;
+SELECT a, b, `b.x`.y FROM t_alias_pending_dotted_tuple;
+
+CREATE TABLE t_alias_pending_index_name (a Int32, b Int32, c Int32, INDEX b c TYPE minmax GRANULARITY 1) ENGINE = MergeTree ORDER BY a;
+INSERT INTO t_alias_pending_index_name VALUES (1, 42, 7);
+SYSTEM STOP MERGES t_alias_pending_index_name;
+ALTER TABLE t_alias_pending_index_name CLEAR INDEX b SETTINGS mutations_sync = 0, alter_sync = 0;
+ALTER TABLE t_alias_pending_index_name MODIFY COLUMN b Int64 ALIAS a + 100;
+SYSTEM START MERGES t_alias_pending_index_name;
+ALTER TABLE t_alias_pending_index_name DELETE WHERE a = -1;
+SELECT a, b, c FROM t_alias_pending_index_name;
+
 CREATE TABLE t_alias_pending_stored (a Int32, b Int32, c Int32 DEFAULT b) ENGINE = MergeTree ORDER BY a;
 INSERT INTO t_alias_pending_stored (a, b) VALUES (1, 42), (2, 101);
 SYSTEM STOP MERGES t_alias_pending_stored;
@@ -184,6 +226,15 @@ SYSTEM STOP MERGES t_alias_pending_materialize;
 ALTER TABLE t_alias_pending_materialize MATERIALIZE COLUMN c SETTINGS mutations_sync = 0;
 ALTER TABLE t_alias_pending_materialize MODIFY COLUMN b Int64 ALIAS a + 100; -- { serverError BAD_ARGUMENTS }
 SYSTEM START MERGES t_alias_pending_materialize;
+
+CREATE TABLE t_alias_pending_materialize_default (a Int32, b Int32, c Int32 DEFAULT b) ENGINE = MergeTree ORDER BY a;
+INSERT INTO t_alias_pending_materialize_default (a, b) VALUES (1, 42), (2, 101);
+SYSTEM STOP MERGES t_alias_pending_materialize_default;
+ALTER TABLE t_alias_pending_materialize_default MATERIALIZE COLUMN c SETTINGS mutations_sync = 0;
+ALTER TABLE t_alias_pending_materialize_default MODIFY COLUMN b Int64 ALIAS a + 100;
+SYSTEM START MERGES t_alias_pending_materialize_default;
+ALTER TABLE t_alias_pending_materialize_default DELETE WHERE a = -1;
+SELECT a, b, c FROM t_alias_pending_materialize_default ORDER BY a;
 
 CREATE TABLE t_alias_pending_update (a Int32, b Int32, x Int32, m Int32 MATERIALIZED x + b) ENGINE = MergeTree ORDER BY a;
 INSERT INTO t_alias_pending_update (a, b, x) VALUES (1, 42, 0);
@@ -251,6 +302,7 @@ DROP TABLE t_ephemeral_type;
 DROP TABLE t_lc_alias_type;
 DROP TABLE t_alias_and_conversion;
 DROP TABLE t_alias_projection;
+DROP TABLE t_alias_projection_default;
 DROP TABLE t_alias_index;
 DROP TABLE t_alias_implicit_index;
 DROP TABLE t_alias_then_default;
@@ -261,10 +313,14 @@ DROP TABLE t_alias_pending_mutation;
 DROP TABLE t_alias_pending_indirect;
 DROP TABLE t_alias_pending_subcolumn;
 DROP TABLE t_alias_pending_dotted;
+DROP TABLE t_alias_pending_dotted_prefix;
+DROP TABLE t_alias_pending_dotted_tuple;
+DROP TABLE t_alias_pending_index_name;
 DROP TABLE t_alias_pending_stored;
 DROP TABLE t_alias_pending_stored_ttl;
 DROP TABLE t_alias_pending_unstored;
 DROP TABLE t_alias_pending_materialize;
+DROP TABLE t_alias_pending_materialize_default;
 DROP TABLE t_alias_pending_update;
 DROP TABLE t_alias_pending_clear;
 DROP TABLE t_alias_pending_ttl;

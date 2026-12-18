@@ -7942,14 +7942,33 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                     "and its data in existing parts is not converted",
                     backQuoteIfNeed(command.column_name));
 
-            auto reads_column = [&](const Names & required_columns)
+            /// Also the columns computed from it: a part that lacks a column fills it with its default.
+            NameSet dependent_columns{command.column_name};
+            auto reads_column = [&](const auto & names)
             {
-                return std::ranges::any_of(required_columns, [&](const String & required)
+                return std::ranges::any_of(names, [&](const String & name)
                 {
-                    auto column = old_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, required);
-                    return column && column->getNameInStorage() == command.column_name;
+                    auto column = old_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
+                    return column && dependent_columns.contains(column->getNameInStorage());
                 });
             };
+            for (bool added = true; added;)
+            {
+                added = false;
+                for (const auto & column : old_columns)
+                {
+                    if (!column.default_desc.expression || dependent_columns.contains(column.name))
+                        continue;
+
+                    IdentifierNameSet identifiers;
+                    column.default_desc.expression->collectIdentifierNames(identifiers);
+                    if (reads_column(identifiers))
+                    {
+                        dependent_columns.insert(column.name);
+                        added = true;
+                    }
+                }
+            }
 
             for (const auto & index : old_metadata.getSecondaryIndices())
             {
@@ -16324,18 +16343,28 @@ void MergeTreeData::checkDropOrRenameCommandDoesntAffectInProgressMutations(
     {
         return std::ranges::any_of(read_names, [&](const String & name)
         {
-            /// A subcolumn, not an independent column with a dotted name.
-            return identifier == name
-                || (modify_to_alias && identifier.starts_with(name + ".") && !metadata_snapshot->getColumns().has(identifier));
+            if (identifier == name)
+                return true;
+            if (!modify_to_alias || !identifier.starts_with(name + "."))
+                return false;
+
+            /// A subcolumn of `name`, not of an independent column with a longer dotted name.
+            for (size_t pos = identifier.find('.', name.size() + 1);; pos = identifier.find('.', pos + 1))
+            {
+                if (metadata_snapshot->getColumns().has(identifier.substr(0, pos)))
+                    return false;
+                if (pos == String::npos)
+                    return true;
+            }
         });
     };
     auto reads_any = [&](const auto & identifiers) { return std::ranges::any_of(identifiers, reads); };
 
+    NameSet stored_in_every_part;
     if (modify_to_alias)
     {
         metadata_snapshot = getInMemoryMetadataPtr(local_context, false);
         const auto parts = getDataPartsVectorForInternalUsage();
-        NameSet stored_in_every_part;
         for (const auto & column : metadata_snapshot->getColumns())
         {
             /// A merge resets a column with an expired TTL to its default.
@@ -16393,7 +16422,10 @@ void MergeTreeData::checkDropOrRenameCommandDoesntAffectInProgressMutations(
                 const std::string action = command.type == AlterCommand::DROP_COLUMN ? "drop"
                     : (command.type == AlterCommand::RENAME_COLUMN ? "rename" : "modify");
 
-                if (reads(mutation_command.column_name))
+                /// DROP INDEX and DROP PROJECTION keep the name of the index or projection in `column_name`.
+                const bool names_column = !modify_to_alias
+                    || (mutation_command.type != MutationCommand::DROP_INDEX && mutation_command.type != MutationCommand::DROP_PROJECTION);
+                if (names_column && reads(mutation_command.column_name))
                     throw_exception(mutation_name, action, "column", command.column_name);
 
                 auto alter = mutation_command.ast();
@@ -16437,8 +16469,10 @@ void MergeTreeData::checkDropOrRenameCommandDoesntAffectInProgressMutations(
                     NameSet written_columns;
                     if (mutation_command.type == MutationCommand::MATERIALIZE_COLUMN)
                     {
+                        /// It keeps the values of a DEFAULT column that the part stores.
                         const auto * column = columns.tryGet(mutation_command.column_name);
-                        if (column && column->default_desc.expression)
+                        if (column && column->default_desc.expression
+                            && !(column->default_desc.kind == ColumnDefaultKind::Default && stored_in_every_part.contains(column->name)))
                             column->default_desc.expression->collectIdentifierNames(identifiers);
                     }
                     else if (mutation_command.type == MutationCommand::MATERIALIZE_TTL)
