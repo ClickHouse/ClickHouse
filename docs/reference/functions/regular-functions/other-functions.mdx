@@ -26,6 +26,8 @@ See: https://github.com/ClickHouse/clickhouse-docs/blob/main/contribute/autogene
 Introduced in: v20.1.0
 
 Returns the fully qualified domain name of the ClickHouse server.
+If the function executes in the context of a distributed table, it generates a normal column with values relevant to each shard.
+Otherwise it produces a constant value.
     
 
 <Note>
@@ -1018,8 +1020,9 @@ SELECT currentQueryID();
 
 Introduced in: v26.8.0
 
-Returns the HTTP request URL (path and query string) that invoked the query.
+Returns the HTTP request URL (path and query string) that invoked the query, as the client sent it.
 Returns an empty string if the query was not invoked through HTTP.
+Credentials passed in the URL, such as the `password` parameter, are returned as well.
 
 Useful, in combination with SQL-defined HTTP handlers (`CREATE HANDLER`), to extract parameters
 embedded in the request path.
@@ -2683,6 +2686,7 @@ Macros are defined in the [`<macros>`](/reference/settings/server-settings/setti
 If the function is executed in the context of a distributed table, it generates a normal column with values relevant to each shard.
 
 Requires the `SELECT` privilege on `system.macros`, just like reading that table.
+Requires either no row policy on `system.macros` or one whose condition is the constant `1` (`true`), otherwise an `ACCESS_DENIED` error is returned.
 
 <Note>
 This function is non-deterministic: it can return different results for the same arguments.
@@ -2757,6 +2761,7 @@ Introduced in: v25.6.0
 Returns the current value of a MergeTree setting.
 
 Requires the `SELECT` privilege on `system.merge_tree_settings`, just like reading that table.
+Requires either no row policy on `system.merge_tree_settings` or one whose condition is the constant `1` (`true`), otherwise an `ACCESS_DENIED` error is returned.
 
 <Note>
 This function is non-deterministic: it can return different results for the same arguments.
@@ -2874,6 +2879,7 @@ Introduced in: v25.6.0
 Returns the currently set value, given a server setting name.
 
 Requires the `SELECT` privilege on `system.server_settings`, just like reading that table.
+Requires either no row policy on `system.server_settings` or one whose condition is the constant `1` (`true`), otherwise an `ACCESS_DENIED` error is returned.
     
 
 <Note>
@@ -3805,6 +3811,72 @@ SELECT finalizeAggregation(state), toTypeName(state) FROM (SELECT initializeAggr
 └────────────────────────────┴───────────────────────────────┘
 ```
 
+## intersectAggregations {#intersectAggregations}
+
+Introduced in: v26.12.0
+
+Takes several states of the same aggregate function and returns the state that the function would have
+if only the values present in all of them were aggregated, i.e. the intersection of the sets of aggregated values.
+
+It generalizes [`bitmapAnd`](/reference/functions/regular-functions/bitmap-functions#bitmapAnd)
+and [`uniqThetaIntersect`](/reference/functions/regular-functions/uniqtheta-functions#uniqthetaintersect)
+to every aggregate function that supports the intersection of states:
+- [`uniqExact`](/reference/functions/aggregate-functions/uniqExact), [`groupUniqArray`](/reference/functions/aggregate-functions/groupUniqArray) (without the `max_size` parameter) and [`groupBitmap`](/reference/functions/aggregate-functions/groupBitmap) keep the exact set of values, so the result is exact;
+- [`uniq`](/reference/functions/aggregate-functions/uniq) keeps a deterministic sample of hashes of the values, and the hashes are intersected, not the values. The result is taken with the coarser sampling of the two states, so it can be less precise than a state aggregated from the intersection directly. Different values with the same 32-bit hash also count as common, so the result can report a small overlap between sets that have no common values: two disjoint sets of 60 thousand values each give about one false match, and two disjoint sets of a million values each give a few hundred. The estimate is unreliable when the intersection is small relative to the inputs: use `uniqExact` or `uniqTheta` for that;
+- [`uniqTheta`](/reference/functions/aggregate-functions/uniqthetasketch) applies the intersection of Theta sketches.
+
+The states can be produced with combinators that keep the state of the nested function, such as `-If` or `-Array`,
+or with `Nullable` arguments. The states of [`uniqCombined`](/reference/functions/aggregate-functions/uniqCombined)
+and [`uniqHLL12`](/reference/functions/aggregate-functions/uniqHLL12) cannot be intersected:
+a HyperLogLog sketch cannot tell which values it contains.
+
+**Syntax**
+
+```sql
+intersectAggregations(state1[, state2, ...])
+```
+
+**Arguments**
+
+- `state1[, state2, ...]` — States of the same aggregate function, or of functions with the same state representation, e.g. `uniqState` and `uniqIfState` over the same types. [`AggregateFunction`](/reference/data-types/aggregatefunction)
+
+**Returned value**
+
+Returns the state of the intersection, of the same type as the first argument. [`AggregateFunction`](/reference/data-types/aggregatefunction)
+
+**Examples**
+
+**Exact intersection**
+
+```sql title=Query
+SELECT finalizeAggregation(intersectAggregations(
+    uniqExactStateIf(number, number % 2 = 0),
+    uniqExactStateIf(number, number % 3 = 0),
+    uniqExactStateIf(number, number % 5 = 0))) AS divisible_by_30
+FROM numbers(1000);
+```
+
+```response title=Response
+┌─divisible_by_30─┐
+│              34 │
+└─────────────────┘
+```
+
+**Intersection of the sets of values**
+
+```sql title=Query
+SELECT arraySort(finalizeAggregation(intersectAggregations(
+    groupUniqArrayStateIf(number % 10, number < 50),
+    groupUniqArrayStateIf(number % 10, number % 4 = 0)))) AS res
+FROM numbers(100);
+```
+
+```response title=Response
+┌─res─────────┐
+│ [0,2,4,6,8] │
+└─────────────┘
+```
+
 ## isConstant {#isConstant}
 
 Introduced in: v20.3.0
@@ -4601,31 +4673,33 @@ The obfuscated query with identifiers and literals replaced while preserving the
 **Basic usage**
 
 ```sql title=Query
-SELECT obfuscateQuery('SELECT name, age FROM users WHERE age > 30')
+SELECT obfuscateQuery('SELECT title, price FROM products WHERE price > 30')
 ```
 
 ```response title=Response
-SELECT fruit, number FROM table WHERE number > 12
+SELECT verification, demur FROM riding WHERE demur > 27
 ```
 
 **With tag to prevent common subexpression elimination**
 
 ```sql title=Query
-SELECT obfuscateQuery('SELECT * FROM t', 1), obfuscateQuery('SELECT * FROM t', 2)
+SELECT obfuscateQuery('SELECT title FROM products', 1), obfuscateQuery('SELECT title FROM products', 2)
 ```
 
 ```response title=Response
-SELECT a FROM b, SELECT c FROM d
+SELECT woodland FROM privilege	SELECT phrase FROM offense
 ```
 
 **Different rows produce different results**
 
 ```sql title=Query
-SELECT obfuscateQuery('SELECT 1') AS a, obfuscateQuery('SELECT 1') AS b
+SELECT obfuscateQuery('SELECT title FROM products') AS query FROM numbers(3)
 ```
 
 ```response title=Response
-SELECT 1	SELECT 1
+SELECT carrier FROM repair
+SELECT indigence FROM fav
+SELECT act FROM online
 ```
 
 ## obfuscateQueryWithSeed {#obfuscateQueryWithSeed}
@@ -4669,27 +4743,27 @@ The obfuscated query, deterministically generated based on the provided seed. [`
 **Deterministic obfuscation with integer seed**
 
 ```sql title=Query
-SELECT obfuscateQueryWithSeed('SELECT name FROM users', 42)
+SELECT obfuscateQueryWithSeed('SELECT title, price FROM products WHERE price > 30', 42)
 ```
 
 ```response title=Response
-SELECT name FROM users
+SELECT basin, diction FROM squeegee WHERE diction > 25
 ```
 
 **Deterministic obfuscation with string seed**
 
 ```sql title=Query
-SELECT obfuscateQueryWithSeed('SELECT id, value FROM data', 'myseed')
+SELECT obfuscateQueryWithSeed('SELECT title, price FROM products WHERE price > 30', 'myseed')
 ```
 
 ```response title=Response
-SELECT id, value FROM data
+SELECT bonus, frenzy FROM timbale WHERE frenzy > 27
 ```
 
 **Same seed produces same result**
 
 ```sql title=Query
-SELECT obfuscateQueryWithSeed('SELECT 1', 100) = obfuscateQueryWithSeed('SELECT 1', 100)
+SELECT obfuscateQueryWithSeed('SELECT title FROM products', 100) = obfuscateQueryWithSeed('SELECT title FROM products', 100)
 ```
 
 ```response title=Response
@@ -5143,6 +5217,74 @@ SELECT pg_table_is_visible(0)
 ┌─pg_table_is_visible(0)─┐
 │                      1 │
 └────────────────────────┘
+```
+
+## planToString {#planToString}
+
+Introduced in: v26.12.0
+
+Renders a query plan, as written to the `query_plan` column of [`system.query_log`](/reference/system-tables/query_log) when the [`log_query_plans`](/reference/settings/session-settings/log-query#log_query_plans) setting is enabled, as the text tree that `EXPLAIN ANALYZE` prints.
+
+The rendering is best effort: it shows the steps, their details, indexes, projections and per-step statistics that the plan holds. Projections are always shown, as `EXPLAIN ANALYZE projections = 1` does. The query summary that `EXPLAIN ANALYZE` prints above the tree is not shown, because the planning time, the rows and bytes read and the peak memory usage are not part of the plan. They are in other columns of `system.query_log`.
+
+An empty plan, such as the one of a `QueryStart` row, renders as an empty string. A plan that could not be logged renders as `Error: ` followed by the reason, and so does a plan of a version that this server does not read, so that one such row does not fail a query over many rows.
+    
+
+**Syntax**
+
+```sql
+planToString(query_plan)
+```
+
+**Arguments**
+
+- `query_plan` — The query plan as JSON, as stored in the `query_plan` column of `system.query_log`. [`JSON`](/reference/data-types/newjson) or [`String`](/reference/data-types/string)
+
+**Returned value**
+
+The query plan as a text tree. [`String`](/reference/data-types/string)
+
+**Examples**
+
+**Render the plan of the last query that logged one**
+
+```sql title=Query
+SELECT count() FROM numbers(1000) WHERE number % 3 = 0 SETTINGS log_query_plans = 1 FORMAT Null;
+SYSTEM FLUSH LOGS query_log;
+
+SELECT planToString(query_plan)
+FROM system.query_log
+WHERE type = 'QueryFinish' AND query_plan::String != '{}'
+ORDER BY event_time_microseconds DESC
+LIMIT 1
+FORMAT TSVRaw
+```
+
+```response title=Response
+Output: count()
+
+Expression ((Project names + Projection))
+│  I/O: rows 1 → 1 · 8 B → 8 B
+│    time 1.15 us (0.27%) · parallelism 0.95/1
+└──Aggregating
+   │  Keys:
+   │  Aggregates: count()
+   │  Skip merging: 0
+   │  Memory: bytes 4.10 KB
+   │  I/O: rows 334 → 1 (0.30%) · 0 B → 8 B
+   │    Stage (partial aggregation): time 48.86 us (11.48%) · parallelism 1.00/1
+   │    Stage (final aggregation): time 6.38 us (1.50%) · parallelism 0.98/1
+   └──Expression (Before GROUP BY)
+      │  I/O: rows 334 → 334
+      │    time 1.09 us (0.26%) · parallelism 0.95/1
+      └──Filter ((WHERE + Change column names to column identifiers))
+         │  Filter column: number MOD 3 = 0
+         │  I/O: rows 1.00 thousand → 334 (33.40%) · 8.00 KB → 0 B
+         │    time 13.05 us (3.07%) · parallelism 0.99/1
+         └──ReadFromSystemNumbers
+               Output: number
+               I/O: rows 0 → 1.00 thousand · 0 B → 8.00 KB
+                 time 17.52 us (4.12%) · parallelism 0.99/1
 ```
 
 ## queryID {#queryID}
@@ -6019,6 +6161,68 @@ Received exception:
 Code: 395. DB::Exception: Too many. (FUNCTION_THROW_IF_VALUE_IS_NON_ZERO)
 ```
 
+## timeAttribute {#timeAttribute}
+
+Introduced in: v26.12.0
+
+Returns the time attribute of the current row of a stream: its event time.
+
+For a row of a table read with `STREAM ... WATERMARK FOR column AS expression` it is the value of that column.
+The value is not a column of a table, so the function cannot be used in `PREWHERE`.
+    
+
+<Note>
+This function is non-deterministic: it can return different results for the same arguments.
+</Note>
+
+**Syntax**
+
+```sql
+timeAttribute()
+```
+
+**Aliases**: `rowTime`
+
+**Arguments**
+
+- None.
+
+**Returned value**
+
+Returns the time attribute of the current row, of the type of the `WATERMARK FOR` column. [`Date`](/reference/data-types/date) or [`Date32`](/reference/data-types/date32) or [`DateTime`](/reference/data-types/datetime) or [`DateTime64`](/reference/data-types/datetime64)
+
+**Examples**
+
+**The time of each row of a stream**
+
+```sql title=Query
+SET enable_streaming_queries = 1;
+
+CREATE TABLE events
+(
+    ts DateTime,
+    x UInt64
+)
+ENGINE = MergeTree
+ORDER BY ts
+SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1;
+
+INSERT INTO events VALUES
+    ('2025-01-01 00:00:10', 1),
+    ('2025-01-01 00:00:20', 2);
+
+SELECT x, timeAttribute()
+FROM events STREAM BOUNDED WATERMARK FOR ts AS ts - INTERVAL 5 SECOND
+ORDER BY x;
+```
+
+```response title=Response
+┌─x─┬─────timeAttribute()─┐
+│ 1 │ 2025-01-01 00:00:10 │
+│ 2 │ 2025-01-01 00:00:20 │
+└───┴─────────────────────┘
+```
+
 ## toColumnTypeName {#toColumnTypeName}
 
 Introduced in: v1.1.0
@@ -6407,11 +6611,11 @@ uniqThetaIntersect(uniqThetaSketch,uniqThetaSketch)
 
 **Arguments**
 
-- `uniqThetaSketch` — uniqThetaSketch object. [`Tuple`](/reference/data-types/tuple) or [`Array`](/reference/data-types/array) or [`Date`](/reference/data-types/date) or [`DateTime`](/reference/data-types/datetime) or [`String`](/reference/data-types/string) or [`(U)Int*`](/reference/data-types/int-uint) or [`Float*`](/reference/data-types/float) or [`Decimal`](/reference/data-types/decimal)
+- `uniqThetaSketch` — uniqThetaSketch object. [`AggregateFunction(uniqTheta, T)`](/reference/data-types/aggregatefunction). [`AggregateFunction(uniqTheta, T)`](/reference/data-types/aggregatefunction)
 
 **Returned value**
 
-A new uniqThetaSketch containing the intersect result. [`UInt64`](/reference/data-types/int-uint)
+A new uniqThetaSketch containing the intersect result. [`AggregateFunction(uniqTheta, T)`](/reference/data-types/aggregatefunction)
 
 **Examples**
 
@@ -6444,11 +6648,11 @@ uniqThetaNot(uniqThetaSketch,uniqThetaSketch)
 
 **Arguments**
 
-- `uniqThetaSketch` — uniqThetaSketch object. [`Tuple`](/reference/data-types/tuple) or [`Array`](/reference/data-types/array) or [`Date`](/reference/data-types/date) or [`DateTime`](/reference/data-types/datetime) or [`String`](/reference/data-types/string) or [`(U)Int*`](/reference/data-types/int-uint) or [`Float*`](/reference/data-types/float) or [`Decimal`](/reference/data-types/decimal)
+- `uniqThetaSketch` — uniqThetaSketch object. [`AggregateFunction(uniqTheta, T)`](/reference/data-types/aggregatefunction). [`AggregateFunction(uniqTheta, T)`](/reference/data-types/aggregatefunction)
 
 **Returned value**
 
-Returns a new uniqThetaSketch containing the a_not_b result. [`UInt64`](/reference/data-types/int-uint)
+Returns a new uniqThetaSketch containing the a_not_b result. [`AggregateFunction(uniqTheta, T)`](/reference/data-types/aggregatefunction)
 
 **Examples**
 
@@ -6481,11 +6685,11 @@ uniqThetaUnion(uniqThetaSketch,uniqThetaSketch)
 
 **Arguments**
 
-- `uniqThetaSketch` — uniqThetaSketch object. [`Tuple`](/reference/data-types/tuple) or [`Array`](/reference/data-types/array) or [`Date`](/reference/data-types/date) or [`DateTime`](/reference/data-types/datetime) or [`String`](/reference/data-types/string) or [`(U)Int*`](/reference/data-types/int-uint) or [`Float*`](/reference/data-types/float) or [`Decimal`](/reference/data-types/decimal)
+- `uniqThetaSketch` — uniqThetaSketch object. [`AggregateFunction(uniqTheta, T)`](/reference/data-types/aggregatefunction). [`AggregateFunction(uniqTheta, T)`](/reference/data-types/aggregatefunction)
 
 **Returned value**
 
-Returns a new uniqThetaSketch containing the union result. [`UInt64`](/reference/data-types/int-uint)
+Returns a new uniqThetaSketch containing the union result. [`AggregateFunction(uniqTheta, T)`](/reference/data-types/aggregatefunction)
 
 **Examples**
 
@@ -6701,6 +6905,66 @@ SELECT visibleWidth(NULL)
 │                  4 │
 └────────────────────┘
 ```
+
+## windowEnd {#windowEnd}
+
+Introduced in: v26.12.0
+
+Returns the end of the window of the current row of a stream. The end does not belong to the window.
+
+A stream has windows when it is read with `STREAM ... WATERMARK ... TUMBLE` or `STREAM ... WATERMARK ... HOP`.
+Only the rows that a window aggregation returns have a window. For other rows the function throws an exception.
+    
+
+<Note>
+This function is non-deterministic: it can return different results for the same arguments.
+</Note>
+
+**Syntax**
+
+```sql
+windowEnd()
+```
+
+**Arguments**
+
+- None.
+
+**Returned value**
+
+Returns the end of the window of the current row, of the type of the `WATERMARK FOR` column. [`Date`](/reference/data-types/date) or [`Date32`](/reference/data-types/date32) or [`DateTime`](/reference/data-types/datetime) or [`DateTime64`](/reference/data-types/datetime64)
+
+**Examples**
+
+## windowStart {#windowStart}
+
+Introduced in: v26.12.0
+
+Returns the start of the window of the current row of a stream. The start belongs to the window.
+
+A stream has windows when it is read with `STREAM ... WATERMARK ... TUMBLE` or `STREAM ... WATERMARK ... HOP`.
+Only the rows that a window aggregation returns have a window. For other rows the function throws an exception.
+    
+
+<Note>
+This function is non-deterministic: it can return different results for the same arguments.
+</Note>
+
+**Syntax**
+
+```sql
+windowStart()
+```
+
+**Arguments**
+
+- None.
+
+**Returned value**
+
+Returns the start of the window of the current row, of the type of the `WATERMARK FOR` column. [`Date`](/reference/data-types/date) or [`Date32`](/reference/data-types/date32) or [`DateTime`](/reference/data-types/datetime) or [`DateTime64`](/reference/data-types/datetime64)
+
+**Examples**
 
 ## zookeeperSessionUptime {#zookeeperSessionUptime}
 

@@ -5,7 +5,8 @@ import socketserver
 import sys
 import threading
 
-# A proxy in front of the moto Glue mock that fails `GetTables` for some databases.
+# A proxy in front of the moto Glue mock that fails `GetTables` for some databases and checks the
+# `VersionId` of `UpdateTable` for others, because moto ignores it.
 # `GET /injected/<database>` returns how many faults were injected for that database.
 UPSTREAM = ("glue", 3000)
 
@@ -15,10 +16,17 @@ FAULTS = {
     "denied_": (400, "AccessDeniedException", "Injected access denied", None),
 }
 
+# Database name prefix whose `UpdateTable` is rejected with `ConcurrentModificationException` on a stale `VersionId`.
+VERSION_CHECKED_PREFIX = "cas_"
+
 DROPPED_HEADERS = {"connection", "keep-alive", "transfer-encoding", "content-length", "host", "server", "date"}
 
 injected = {}
+rejected_get_tables = set()
+rejected_update_tables = set()
+truncated_update_tables = set()
 lock = threading.Lock()
+update_lock = threading.Lock()
 
 
 def take_fault(database):
@@ -32,6 +40,11 @@ def take_fault(database):
             injected[database] = count + 1
         return status, name, message
     return None
+
+
+def count_fault(database):
+    with lock:
+        injected[database] = injected.get(database, 0) + 1
 
 
 class RequestHandler(http.server.BaseHTTPRequestHandler):
@@ -55,26 +68,104 @@ class RequestHandler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
-        if self.headers.get("X-Amz-Target") == "AWSGlue.GetTables":
+        if self.path.startswith("/truncate_update_table/"):
+            database = self.path[len("/truncate_update_table/") :]
+            with lock:
+                truncated_update_tables.add(database)
+            self.reply(200, b"{}", [("Content-Type", "application/json")])
+            return
+        if self.path.startswith(("/reject_get_table/", "/reject_update_table/")):
+            _, action, database = self.path.split("/", 2)
+            with lock:
+                rejected = (
+                    rejected_get_tables
+                    if action == "reject_get_table"
+                    else rejected_update_tables
+                )
+                rejected.add(database)
+            self.reply(200, b"{}", [("Content-Type", "application/json")])
+            return
+        target = self.headers.get("X-Amz-Target")
+        if target in ("AWSGlue.GetTable", "AWSGlue.UpdateTable"):
+            database = json.loads(body).get("DatabaseName", "")
+            with lock:
+                rejected = (
+                    rejected_get_tables
+                    if target == "AWSGlue.GetTable"
+                    else rejected_update_tables
+                )
+                reject = database in rejected
+                rejected.discard(database)
+            if reject:
+                count_fault(database)
+                operation = target.split(".")[1]
+                payload = json.dumps(
+                    {"__type": "AccessDeniedException", "message": f"Injected {operation} rejection"}
+                ).encode()
+                self.reply(400, payload, [("Content-Type", "application/x-amz-json-1.1")])
+                return
+        if target == "AWSGlue.GetTables":
             fault = take_fault(json.loads(body).get("DatabaseName", ""))
             if fault is not None:
                 status, name, message = fault
                 payload = json.dumps({"__type": name, "message": message}).encode()
                 self.reply(status, payload, [("Content-Type", "application/x-amz-json-1.1")])
                 return
+        if target == "AWSGlue.UpdateTable":
+            request = json.loads(body)
+            database = request.get("DatabaseName", "")
+            if database.startswith(VERSION_CHECKED_PREFIX) and "VersionId" in request:
+                with update_lock:
+                    if self.current_version_id(database, request["TableInput"]["Name"]) != request["VersionId"]:
+                        count_fault(database)
+                        payload = json.dumps(
+                            {"__type": "ConcurrentModificationException", "message": "Stale VersionId"}
+                        ).encode()
+                        self.reply(400, payload, [("Content-Type", "application/x-amz-json-1.1")])
+                        return
+                    self.forward(body)
+                return
         self.forward(body)
 
-    def forward(self, body):
-        headers = {k: v for k, v in self.headers.items() if k.lower() not in DROPPED_HEADERS}
+    def forwarded_headers(self):
+        return {k: v for k, v in self.headers.items() if k.lower() not in DROPPED_HEADERS}
+
+    def upstream(self, body, headers):
         connection = http.client.HTTPConnection(*UPSTREAM)
         try:
             connection.request(self.command, self.path, body=body, headers=headers)
             response = connection.getresponse()
-            content = response.read()
+            return response.status, response.read(), response.getheaders()
         finally:
             connection.close()
-        kept = [(k, v) for k, v in response.getheaders() if k.lower() not in DROPPED_HEADERS]
-        self.reply(response.status, content, kept)
+
+    def current_version_id(self, database, table):
+        headers = {k: v for k, v in self.forwarded_headers().items() if k.lower() != "x-amz-target"}
+        headers["X-Amz-Target"] = "AWSGlue.GetTable"
+        _, content, _ = self.upstream(json.dumps({"DatabaseName": database, "Name": table}).encode(), headers)
+        return json.loads(content)["Table"]["VersionId"]
+
+    def forward(self, body):
+        status, content, headers = self.upstream(body, self.forwarded_headers())
+        kept = [(k, v) for k, v in headers if k.lower() not in DROPPED_HEADERS]
+        if self.headers.get("X-Amz-Target") == "AWSGlue.UpdateTable" and status == 200:
+            database = json.loads(body).get("DatabaseName", "")
+            with lock:
+                truncate = database in truncated_update_tables
+                truncated_update_tables.discard(database)
+            if truncate:
+                count_fault(database)
+                # Commit first, then end the response before its declared body length.
+                self.send_response(200)
+                for name, value in kept:
+                    self.send_header(name, value)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"{")
+                self.wfile.flush()
+                self.close_connection = True
+                return
+        self.reply(status, content, kept)
 
 
 class ThreadedHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
