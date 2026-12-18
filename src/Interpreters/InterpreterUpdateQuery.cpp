@@ -145,10 +145,13 @@ BlockIO InterpreterUpdateQuery::execute()
         required_access.emplace_back(AccessType::ALTER_UPDATE, update_query.getDatabase(), update_query.getTable());
 
     /// Don't let `UPDATE t SET public = secret` copy a column the user can't read into one they can.
+    /// The hosts of `ON CLUSTER` may have other columns than this host, so its table is not consulted then.
     const Names columns_read = getColumnsReadByExpressionsOverTable(
         InterpreterAlterQuery::getExpressionsEvaluatedByUpdate(update_query.assignments->children, update_query.predicate, row_exists_column_kind),
         StorageID(update_query.getDatabase(), update_query.getTable()),
-        table_for_access ? table_for_access->getInMemoryMetadataPtr(getContext(), /*bypass_metadata_cache=*/ false) : StorageMetadataHandle{},
+        table_for_access && update_query.cluster.empty()
+            ? table_for_access->getInMemoryMetadataPtr(getContext(), /*bypass_metadata_cache=*/ false)
+            : StorageMetadataHandle{},
         getContext());
     if (!columns_read.empty())
         required_access.emplace_back(AccessType::SELECT, update_query.getDatabase(), update_query.getTable(), columns_read);

@@ -9,10 +9,14 @@
 namespace DB
 {
 
-/// The columns of `table_id` that `expressions` read, as names to check `SELECT` on: `t.col` and `db.t.col`
-/// are reduced to `col`, a table on the right side of `IN` or in `dictGet` / `joinGet` is not a column, and
-/// a subcolumn is reported as its column. Names in `columns_to_skip`, and their subcolumns, are left out.
-/// `metadata` is null when this host does not have the table: then every name is checked as written.
+/// Returns the columns of `table_id` that `expressions` read, as names to check `SELECT` on:
+///  - `t.col` and `db.t.col` are reduced to `col`, and a subcolumn is reported as its column;
+///  - a table on the right side of `IN` or in `dictGet` / `joinGet` is not a column;
+///  - an alias of the expression with the name of a column counts as that column (`prefer_column_name_to_alias`);
+///  - the names in `columns_to_skip`, and their subcolumns, are left out.
+///
+/// `metadata` is null when this host does not have the table, or must not rely on its copy of it: the other
+/// hosts of `ON CLUSTER` may have other columns. Then every name is checked as written, a dotted one by its first part.
 Names getColumnsReadByExpressionsOverTable(
     const ASTs & expressions,
     const StorageID & table_id,

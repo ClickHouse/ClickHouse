@@ -1242,8 +1242,11 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
 
     /// The expressions of the commands need `SELECT` on the columns they read, otherwise e.g. `ADD COLUMN c ALIAS secret`
     /// exposes a column the user cannot read. A column added by an earlier command of this `ALTER` does not exist yet
-    /// and is not read; `ADD COLUMN IF NOT EXISTS` does not count, the column may exist.
-    const StorageMetadataHandle metadata = storage ? storage->getInMemoryMetadataPtr(getContext(), /*bypass_metadata_cache=*/ false) : StorageMetadataHandle{};
+    /// and is not read; `ADD COLUMN IF NOT EXISTS` does not count, the column may exist. The hosts of `ON CLUSTER` may
+    /// have other columns than this host, so its table is not consulted then.
+    const StorageMetadataHandle metadata = storage && alter.cluster.empty()
+        ? storage->getInMemoryMetadataPtr(getContext(), /*bypass_metadata_cache=*/ false)
+        : StorageMetadataHandle{};
     NameSet columns_added_by_statement;
     for (const auto & child : alter.command_list->children)
     {

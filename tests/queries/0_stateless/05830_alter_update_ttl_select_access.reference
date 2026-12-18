@@ -13,3 +13,5 @@
 -- allowed after GRANT SELECT(secret, d)
 1	secret_1
 2	secret_2
+-- denied: a subcolumn of a column named like the table
+1	a_1

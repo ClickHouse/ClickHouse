@@ -102,8 +102,12 @@ BlockIO InterpreterDeleteQuery::execute()
     StoragePtr table = DatabaseCatalog::instance().getTable(table_id, getContext());
 
     /// Deleting by a column reveals its values, so it needs `SELECT` on it. Checked here so that every path below is covered.
+    /// The hosts of `ON CLUSTER` may have other columns than this host, so its table is not consulted then.
     const Names columns_read = getColumnsReadByExpressionsOverTable(
-        {delete_query.predicate}, table_id, table->getInMemoryMetadataPtr(getContext(), /*bypass_metadata_cache=*/ false), getContext());
+        {delete_query.predicate},
+        table_id,
+        delete_query.cluster.empty() ? table->getInMemoryMetadataPtr(getContext(), /*bypass_metadata_cache=*/ false) : StorageMetadataHandle{},
+        getContext());
     if (!columns_read.empty())
         getContext()->checkAccess(AccessType::SELECT, table_id, columns_read);
 

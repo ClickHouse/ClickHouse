@@ -64,7 +64,24 @@ ALTER TABLE $db.records MODIFY TTL d + INTERVAL 1 DAY WHERE secret = 'secret_1';
 SELECT id, public FROM $db.records ORDER BY id;
 EOF
 
+# `t.a` is the subcolumn `a` of the column `t`, not the column `a` qualified with the table `t`.
+echo "-- denied: a subcolumn of a column named like the table"
+${CLICKHOUSE_CLIENT} <<EOF
+CREATE TABLE $db.t (id UInt64, public String, t Tuple(a String)) ENGINE = MergeTree ORDER BY id;
+INSERT INTO $db.t VALUES (1, 'public_1', tuple('a_1'));
+GRANT SELECT(id, public, a), ALTER UPDATE ON $db.t TO $user;
+EOF
+${CLICKHOUSE_CLIENT} --user "$user" <<EOF
+ALTER TABLE $db.t UPDATE public = t.a WHERE 1; -- { serverError ACCESS_DENIED }
+EOF
+${CLICKHOUSE_CLIENT} --query "GRANT SELECT(t) ON $db.t TO $user"
+${CLICKHOUSE_CLIENT} --user "$user" --mutations_sync 2 <<EOF
+ALTER TABLE $db.t UPDATE public = t.a WHERE 1;
+SELECT id, public FROM $db.t;
+EOF
+
 ${CLICKHOUSE_CLIENT} <<EOF
 DROP USER IF EXISTS $user;
 DROP TABLE IF EXISTS $db.records;
+DROP TABLE IF EXISTS $db.t;
 EOF
