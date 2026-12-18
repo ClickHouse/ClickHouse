@@ -104,6 +104,18 @@ Tamanho máximo da árvore de sintaxe da consulta, em número de nós, após a e
 
 O mesmo limite também restringe o número de nós criados pela substituição de elementos `WITH` (expressões de tabela comuns e expressões com aliases) na consulta. Isso vale para todos os casos em que elementos `WITH` são substituídos, incluindo consultas `SELECT`, `CREATE VIEW` e `CREATE MATERIALIZED VIEW`, `ATTACH` com definição completa, `ALTER TABLE ... MODIFY QUERY`, expressões de mutação em `ALTER TABLE ... UPDATE/DELETE` e `UPDATE` leve, `INSERT ... SELECT` distribuído e a propagação de elementos `WITH` para todas as partes de uma `UNION`. Se o limite for excedido, a consulta falha com o erro `TOO_BIG_AST`.
 
+## max_external_merge_fan_in {#max_external_merge_fan_in}
+
+<SettingsInfoBlock type="UInt64ZeroOrAtLeastTwo" default_value="64" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "64"},{"label": "Nova configuração para limitar o número de arquivos temporários mesclados simultaneamente na ordenação externa, incluindo a ordenação para JOINs `full_sorting_merge`, `DISTINCT` externo e `LIMIT BY` externo. Qualquer sequência in-memory restante participa apenas da mesclagem final e não é contabilizada nesse limite. O valor `0` mantém o fan-in ilimitado."}]}]} />
+
+Limita o número de arquivos temporários mesclados simultaneamente na ordenação externa, incluindo a ordenação para junções `full_sorting_merge`, `DISTINCT` externo e `LIMIT BY` externo. Qualquer sequência in-memory restante participa apenas da mesclagem final e não é contabilizada nesse limite. Conjuntos maiores de arquivos são reduzidos por meio de mesclagens intermediárias em disco, que combinam primeiro os arquivos menores para minimizar a quantidade de dados reescritos.
+
+Valores menores diferentes de zero reduzem o número de leitores ativos, mas podem exigir mais E/S de disco. Esta configuração não altera o limiar de spill nem limita a memória total da consulta.
+
+Os valores possíveis são `0`, para fan-in ilimitado, ou inteiros a partir de `2`. Com `0`, todos os arquivos temporários entram diretamente na mesclagem final, sem mesclagens intermediárias.
+
 ## max_fetch_partition_retries_count {#max_fetch_partition_retries_count}
 
 <SettingsInfoBlock type="UInt64" default_value="5" />

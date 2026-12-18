@@ -245,7 +245,7 @@ public:
                         if (thread_pool_read)
                         {
                             auto buf = std::make_unique<ReadBufferFromHDFS>(
-                                createHDFSClient(hdfs_namenode_url, getContext()->getGlobalContext()->getConfigRef()),
+                                createHDFSClient(hdfs_namenode_url, getContext()->getGlobalContext()->getConfigRefSlow()),
                                 hdfs_namenode_url,
                                 current_path,
                                 getContext()->getReadSettings(),
@@ -257,7 +257,7 @@ public:
                         }
 
                         return std::make_unique<ReadBufferFromHDFS>(
-                            createHDFSClient(hdfs_namenode_url, getContext()->getGlobalContext()->getConfigRef()),
+                            createHDFSClient(hdfs_namenode_url, getContext()->getGlobalContext()->getConfigRefSlow()),
                             hdfs_namenode_url,
                             current_path,
                             getContext()->getReadSettings());
@@ -444,9 +444,9 @@ StorageHive::StorageHive(
     storage_metadata.partition_key = KeyDescription::getKeyFromAST(partition_by_ast, storage_metadata.columns, {}, getContext());
 
     VirtualColumnsDescription virtuals_desc;
-    virtuals_desc.addEphemeral("_path", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
-    virtuals_desc.addEphemeral("_file", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
-    virtuals_desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
+    virtuals_desc.addEphemeral("_path", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
+    virtuals_desc.addEphemeral("_file", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
+    virtuals_desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
     storage_metadata.setVirtuals(std::move(virtuals_desc));
     setInMemoryMetadata(storage_metadata);
 }
@@ -880,7 +880,7 @@ void StorageHive::read(
 {
     lazyInitialize();
 
-    HDFS::ClientPtr hdfs_client = createHDFSClient(hdfs_namenode_url, context_->getGlobalContext()->getConfigRef());
+    HDFS::ClientPtr hdfs_client = createHDFSClient(hdfs_namenode_url, context_->getGlobalContext()->getConfigRefSlow());
     auto hive_metastore_client = HiveMetastoreClientFactory::instance().getOrCreate(hive_metastore_url);
     auto hive_table_metadata = hive_metastore_client->getTableMetadata(hive_database, hive_table);
 
@@ -1090,7 +1090,7 @@ StorageHive::totalRowsImpl(const Settings & settings, const ActionsDAG * filter_
 
     auto hive_metastore_client = HiveMetastoreClientFactory::instance().getOrCreate(hive_metastore_url);
     auto hive_table_metadata = hive_metastore_client->getTableMetadata(hive_database, hive_table);
-    HDFS::ClientPtr hdfs_client = createHDFSClient(hdfs_namenode_url, getContext()->getGlobalContext()->getConfigRef());
+    HDFS::ClientPtr hdfs_client = createHDFSClient(hdfs_namenode_url, getContext()->getGlobalContext()->getConfigRefSlow());
     HiveFilesWithSkipSplits hive_files = collectHiveFiles(settings[Setting::max_threads], filter_actions_dag, hive_table_metadata, hdfs_client, context_, prune_level);
 
     UInt64 total_rows = 0;
