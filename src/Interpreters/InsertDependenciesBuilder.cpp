@@ -2138,7 +2138,6 @@ Chain InsertDependenciesBuilder::createSinkImpl(StorageIDMaybeEmpty view_id) con
     }
     else
     {
-        /// The second sink would wait for the lock of the first one, which cannot finish before this pipeline runs.
         if (inner_storage->locksTableUntilSinkFinishes() && !tables_with_locking_sink.emplace(inner_table_id).second)
             throw Exception(
                 ErrorCodes::NOT_IMPLEMENTED,
