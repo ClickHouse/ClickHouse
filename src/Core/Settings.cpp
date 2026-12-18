@@ -1605,7 +1605,7 @@ the `Distributed` engine, the input queries of the `Executable` engine and the q
 
 Since version 27.1, the setting is disabled by default. Set `compatibility` to an earlier version to allow such
 arguments.
-)", 0, \
+)", FEATURE_GATE, \
         {"27.1", true, false, "New setting to reject a non-deterministic function or a subquery in the engine arguments of a new table or database. `compatibility` with an earlier version allows them, as before."}) \
     DECLARE(Bool, allow_suspicious_types_in_group_by, false, R"(
 Allows or restricts using [Variant](/reference/data-types/variant) and [Dynamic](/reference/data-types/dynamic) types in GROUP BY keys.
