@@ -21,7 +21,7 @@ function owner()
 function other()
 {
     ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}" --data-binary "$1" \
-        | sed -E 's/^Code: [0-9]+\..*\(([A-Z_]+)\) \(version [^)]*\)$/\1/'
+        | sed -E 's/^Code: [0-9]+\..*\(([A-Z_]+)\) \(version .*\)$/\1/'
 }
 
 owner "CREATE TEMPORARY TABLE secret (card_number String, cvv UInt16) ENGINE = Memory"
