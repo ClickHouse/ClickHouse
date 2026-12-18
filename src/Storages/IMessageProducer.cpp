@@ -14,9 +14,17 @@ void AsynchronousMessageProducer::start(const ContextPtr & context)
 {
     LOG_TEST(log, "Executing startup");
 
-    initialize();
+    try
+    {
+        initialize();
+    }
+    catch (...)
+    {
+        finished = true;
+        throw;
+    }
 
-    auto task = context->getSchedulePool()->createTask(StorageID::createEmpty(), getProducingTaskName(), [this]
+    producing_task = context->getSchedulePool().createTask(StorageID::createEmpty(), getProducingTaskName(), [this]
     {
         LOG_TEST(log, "Starting producing task loop");
 
@@ -25,14 +33,13 @@ void AsynchronousMessageProducer::start(const ContextPtr & context)
 
         startProducingTaskLoop();
     });
-    task->activateAndSchedule();
-    producing_task = std::move(task);
+    producing_task->activateAndSchedule();
 }
 
 void AsynchronousMessageProducer::finish()
 {
-    /// We should execute finish logic only once, and only if `start` scheduled the producing task.
-    if (finished.exchange(true) || !producing_task)
+    /// We should execute finish logic only once.
+    if (finished.exchange(true))
         return;
 
     LOG_TEST(log, "Executing shutdown");

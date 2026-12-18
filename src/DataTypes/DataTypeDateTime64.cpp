@@ -1,6 +1,5 @@
 #include <Common/DateLUT.h>
 #include <Common/SipHash.h>
-#include <Common/DateLUTImpl.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/Serializations/SerializationDateTime64.h>
 #include <IO/Operators.h>
@@ -70,10 +69,10 @@ SerializationPtr DataTypeDateTime64::doGetSerialization(const SerializationInfoS
         if (&effective_tz != &time_zone)
         {
             TimezoneMixin overridden(effective_tz.getTimeZone());
-            return SerializationDateTime64::create(scale, overridden);
+            return std::make_shared<SerializationDateTime64>(scale, overridden);
         }
     }
-    return SerializationDateTime64::create(scale, *this);
+    return std::make_shared<SerializationDateTime64>(scale, *this);
 }
 
 std::string getDateTimeTimezone(const IDataType & data_type)

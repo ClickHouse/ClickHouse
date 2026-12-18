@@ -1,8 +1,0 @@
-recursive struct
-(CAPN_PROTO_BAD_TYPE)
-recursive struct in a list
-(CAPN_PROTO_BAD_TYPE)
-recursive struct below the message
-(CAPN_PROTO_BAD_TYPE)
-recursive struct with unsupported fields skipped
-x	Int64					
