@@ -41,7 +41,6 @@ namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
     extern const int EXCHANGE_PEER_DISCONNECTED;
-    extern const int NOT_IMPLEMENTED;
     extern const int UNEXPECTED_PACKET_FROM_CLIENT;
 }
 
@@ -129,7 +128,7 @@ size_t writeDataPacket(
             out, codec, DBMS_DEFAULT_BUFFER_SIZE, /*use_adaptive_buffer_size_=*/ true, initial_buffer_size);
         try
         {
-            NativeWriter writer(compressed_buf, DBMS_TCP_PROTOCOL_VERSION, header, /*format_settings_=*/ std::nullopt,
+            NativeWriter writer(compressed_buf, DBMS_DISTRIBUTED_PLAN_NATIVE_REVISION, header, /*format_settings_=*/ std::nullopt,
                 /*remove_low_cardinality_=*/ false, /*index_=*/ nullptr, /*initial_size_of_file_=*/ 0, type_cache);
             Block block = header->cloneWithColumns(chunk.getColumns());
             /// Carry the remaining aggregation metadata in block.info, the same way partial-aggregation
@@ -173,13 +172,6 @@ size_t writeEndOfStreamPacket(WriteBuffer & out)
 void finishDataPacket(char * packet, size_t packet_bytes)
 {
     const size_t packet_data_size = packet_bytes - sizeof(PacketHeader);
-
-    /// The receiver rejects Data packets above this limit; fail here with a clear, local error
-    /// instead of sending one the peer would reject. Splitting large chunks is not implemented yet.
-    if (packet_data_size > MAX_DATA_PACKET_BODY_BYTES)
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-            "Exchange data packet of {} bytes exceeds the maximum {}; splitting large chunks is not implemented",
-            packet_data_size, MAX_DATA_PACKET_BODY_BYTES);
 
     /// memcpy: the header may sit at an unaligned offset of the buffer.
     static_assert(sizeof(PacketHeader::bytes_size) == sizeof(packet_data_size));
@@ -251,7 +243,9 @@ DataPacket readDataPacketBody(ReadBuffer & body, const Block & header, const Str
     {
         Stopwatch watch;
         CompressedReadBuffer compressed_buf(body);
-        NativeReader reader(compressed_buf, header, DBMS_TCP_PROTOCOL_VERSION, /*format_settings_=*/ std::nullopt,
+        /// The packet is received from another server, which compresses it with a general codec, see `streamingExchangeCompressionCodec`.
+        compressed_buf.refuseGatedCodecs();
+        NativeReader reader(compressed_buf, header, DBMS_DISTRIBUTED_PLAN_NATIVE_REVISION, /*format_settings_=*/ std::nullopt,
             /*block_missing_values_=*/ nullptr, type_cache);
         Block block = reader.read();
         ProfileEvents::increment(ProfileEvents::StreamingExchangeDeserializeMicroseconds, watch.elapsedMicroseconds());

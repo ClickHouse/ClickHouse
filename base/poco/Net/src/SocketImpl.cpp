@@ -32,6 +32,7 @@
 
 #if defined(POCO_HAVE_FD_POLL)
 #include <poll.h>
+#include "Poco/Net/WaitUntilDeadline.h"
 #endif
 
 
@@ -661,27 +662,11 @@ bool SocketImpl::pollImpl(Poco::Timespan& remainingTime, int mode)
 	if (mode & SELECT_READ) pollBuf.events |= POLLIN;
 	if (mode & SELECT_WRITE) pollBuf.events |= POLLOUT;
 
-	int rc;
-	do
-	{
-		Poco::Timestamp start;
-		rc = ::poll(&pollBuf, 1, remainingTime.totalMilliseconds());
-		/// Decrease timeout in case of retriable error.
-		///
-		/// But do this only if the timeout is positive,
-		/// since negative timeout means an infinite timeout.
-		if (rc < 0 && lastError() == POCO_EINTR && remainingTime > 0)
-		{
-			Poco::Timestamp end;
-			Poco::Timespan waited = end - start;
-			if (waited < remainingTime)
-				remainingTime -= waited;
-			else
-				remainingTime = 0;
-		}
-	}
-	while (rc < 0 && lastError() == POCO_EINTR);
+	/// A wait that ends ready does not lower `remainingTime`: callers that count their waits charge it themselves.
+	Poco::Timespan waitTime = remainingTime;
+	int rc = waitUntilDeadline(waitTime, [&](int timeoutMs) { return ::poll(&pollBuf, 1, timeoutMs); });
 	if (rc < 0) error();
+	if (rc == 0) remainingTime = waitTime;
 	return rc > 0;
 
 #else
@@ -749,39 +734,19 @@ int SocketImpl::waitForSendOrReceive(Poco::Timespan& timeout, int mode)
 	if (mode & SELECT_READ) pollBuf.events |= POLLIN;
 	if (mode & SELECT_WRITE) pollBuf.events |= POLLOUT;
 
-	while (true)
+	const int rc = waitUntilDeadline(timeout, [&](int timeoutMs) { return ::poll(&pollBuf, 1, timeoutMs); });
+	if (rc < 0) error(lastError());
+	if (rc == 0)
 	{
-		/// Rounded up, so that a wait shorter than a millisecond does not turn into a busy loop.
-		int timeoutMs = -1;
-		if (timeout.totalMicroseconds() >= 0)
-			timeoutMs = static_cast<int>(std::min<Poco::Timespan::TimeDiff>(
-				(timeout.totalMicroseconds() + 999) / 1000, std::numeric_limits<int>::max()));
-
-		Poco::Timestamp start;
-		int rc = ::poll(&pollBuf, 1, timeoutMs);
-		int err = rc < 0 ? lastError() : 0;
-		if (timeout.totalMicroseconds() > 0)
-		{
-			Poco::Timespan waited = Poco::Timestamp() - start;
-			timeout = waited < timeout ? timeout - waited : Poco::Timespan(0);
-		}
-
-		if (rc > 0)
-		{
-			if (pollBuf.revents & POLLNVAL) throw InvalidSocketException();
-			int ready = 0;
-			if (pollBuf.revents & (POLLERR | POLLHUP)) ready = mode & (SELECT_READ | SELECT_WRITE);
-			if (pollBuf.revents & POLLIN) ready |= SELECT_READ;
-			if (pollBuf.revents & POLLOUT) ready |= SELECT_WRITE;
-			return ready;
-		}
-		if (rc == 0)
-		{
-			timeout = 0;
-			return 0;
-		}
-		if (err != POCO_EINTR) error(err);
+		timeout = 0;
+		return 0;
 	}
+	if (pollBuf.revents & POLLNVAL) throw InvalidSocketException();
+	int ready = 0;
+	if (pollBuf.revents & (POLLERR | POLLHUP)) ready = mode & (SELECT_READ | SELECT_WRITE);
+	if (pollBuf.revents & POLLIN) ready |= SELECT_READ;
+	if (pollBuf.revents & POLLOUT) ready |= SELECT_WRITE;
+	return ready;
 #else
 	/// Windows: `select`, as `pollImpl` above. A socket with an error - a failed connection - is
 	/// reported in the exception set, and is then ready for whatever was asked, like `POLLERR` above.

@@ -38,6 +38,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 #include <Common/Hex.h>
+#include <base/clickhouseGetEnv.h>
 #include <base/sleep.h>
 #include <Poco/DOM/DOMParser.h>
 #include <Poco/Util/XMLConfiguration.h>
@@ -97,7 +98,7 @@ using namespace DB;
 
 static constexpr auto TEST_LOG_LEVEL = "debug";
 
-/// Diagnostics must go through this logger: the root channel is a `ConsoleChannel(std::cerr)` that
+/// Diagnostics must go through this logger: the root channel is a `ConsoleChannel` that
 /// serialises its writers under a static mutex, which a bare `std::cerr <<` would not take.
 /// Must stay lazy: a logger keeps whatever channel the root had when it was created, so one created
 /// before `SetUp` installs the channel silently drops every message.
@@ -419,20 +420,20 @@ public:
 
     static void setupLogs(const std::string & level)
     {
-        Poco::AutoPtr<Poco::ConsoleChannel> channel(new Poco::ConsoleChannel(std::cerr));
+        Poco::AutoPtr<Poco::ConsoleChannel> channel(new Poco::ConsoleChannel);
         Poco::Logger::root().setChannel(channel);
         Poco::Logger::root().setLevel(level);
     }
 
     void SetUp() override
     {
-        if(const char * test_log_level = std::getenv("TEST_LOG_LEVEL")) // NOLINT(concurrency-mt-unsafe)
+        if(const char * test_log_level = clickhouseGetEnv("TEST_LOG_LEVEL"))
             setupLogs(test_log_level);
         else
             setupLogs(TEST_LOG_LEVEL);
 
         UInt64 seed = randomSeed();
-        if (const char * random_seed = std::getenv("TEST_RANDOM_SEED")) // NOLINT(concurrency-mt-unsafe)
+        if (const char * random_seed = clickhouseGetEnv("TEST_RANDOM_SEED"))
             seed = std::stoull(random_seed);
         std::cout << "TEST_RANDOM_SEED=" << seed << std::endl;
         rng = pcg64(seed);
