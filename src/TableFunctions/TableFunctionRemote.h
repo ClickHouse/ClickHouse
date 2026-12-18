@@ -51,6 +51,10 @@ private:
     /// Calls `throwIfRowPolicyFiltersLocalTarget` for each function of the `remote` family in `ast`.
     static void throwIfRowPolicyFiltersLocalTargetOfNestedFunctions(const ASTPtr & ast, const ContextPtr & context);
 
+    /// Calls `evaluateArgumentsOfTableDefinition` for each table function in `ast` that is not nested in a function of
+    /// the `remote` family, which does it for its own target.
+    static void evaluateArgumentsOfNestedFunctions(const ASTPtr & ast, const ContextPtr & context);
+
     std::string name;
     bool is_cluster_function;
     PreformattedMessage help_message;

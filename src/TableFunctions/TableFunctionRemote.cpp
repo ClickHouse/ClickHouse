@@ -70,12 +70,29 @@ void TableFunctionRemote::evaluateArgumentsOfTableDefinition(ASTFunction & ast_f
         ast_function.arguments->children, context, name, is_cluster_function, secure, help_message,
         /* dependent_table_id = */ nullptr, glob_caller);
 
-    /// So do the arguments of a table function that is the target.
+    /// So do the arguments of a table function that is the target, and of the functions of the `remote` family anywhere
+    /// in it: in an argument of another function (`loop`) or in a subquery (`view`). The target is analyzed as the user
+    /// by `checkAccessToTargetFunction`, and a nested `remote` evaluates its arguments again each time it is analyzed.
     if (parsed.remote_table_function_ptr)
+        evaluateArgumentsOfNestedFunctions(parsed.remote_table_function_ptr, context);
+}
+
+void TableFunctionRemote::evaluateArgumentsOfNestedFunctions(const ASTPtr & ast, const ContextPtr & context)
+{
+    if (auto * function = ast->as<ASTFunction>())
     {
-        auto target_function = TableFunctionFactory::instance().get(parsed.remote_table_function_ptr, context);
-        target_function->evaluateArgumentsOfTableDefinition(parsed.remote_table_function_ptr->as<ASTFunction &>(), context);
+        if (auto table_function = TableFunctionFactory::instance().tryGet(function->name, context))
+        {
+            /// The target itself, if it is a function that overrides it, and a nested function of the `remote` family,
+            /// which evaluates the functions nested in its own target in its turn.
+            table_function->evaluateArgumentsOfTableDefinition(*function, context);
+            if (typeid_cast<const TableFunctionRemote *>(table_function.get()))
+                return;
+        }
     }
+
+    for (const auto & child : ast->children)
+        evaluateArgumentsOfNestedFunctions(child, context);
 }
 
 void TableFunctionRemote::checkCanBeUsedToCreateTable(const ContextPtr & context, bool is_restore_with_known_structure) const
