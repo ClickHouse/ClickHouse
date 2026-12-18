@@ -28,18 +28,18 @@ ColumnsDescription StorageSystemDatabases::getColumnsDescription()
 {
     auto description = ColumnsDescription
     {
-        {"name", std::make_shared<DataTypeString>(), "Database name."},
-        {"engine", std::make_shared<DataTypeString>(), "Database engine."},
-        {"data_path", std::make_shared<DataTypeString>(), "Data path."},
-        {"metadata_path", std::make_shared<DataTypeString>(), "Metadata path."},
-        {"uuid", std::make_shared<DataTypeUUID>(), "Database UUID."},
-        {"engine_full", std::make_shared<DataTypeString>(), "Parameters of the database engine."},
-        {"comment", std::make_shared<DataTypeString>(), "Database comment."},
-        {"is_external", std::make_shared<DataTypeUInt8>(), "Database is external (i.e. PostgreSQL/DataLakeCatalog)."},
+        {"name", make_intrusive<DataTypeString>(), "Database name."},
+        {"engine", make_intrusive<DataTypeString>(), "Database engine."},
+        {"data_path", make_intrusive<DataTypeString>(), "Data path."},
+        {"metadata_path", make_intrusive<DataTypeString>(), "Metadata path."},
+        {"uuid", make_intrusive<DataTypeUUID>(), "Database UUID."},
+        {"engine_full", make_intrusive<DataTypeString>(), "Parameters of the database engine."},
+        {"comment", make_intrusive<DataTypeString>(), "Database comment."},
+        {"is_external", make_intrusive<DataTypeUInt8>(), "Database is external (i.e. PostgreSQL/DataLakeCatalog)."},
     };
 
     description.setAliases({
-        {"database", std::make_shared<DataTypeString>(), "name"}
+        {"database", make_intrusive<DataTypeString>(), "name"}
     });
 
     return description;
@@ -86,9 +86,9 @@ Block StorageSystemDatabases::getFilterSampleBlock() const
 {
     /// Must list every column of the block passed to filterBlockWithPredicate in getFilteredDatabases.
     return {
-        { {}, std::make_shared<DataTypeString>(), "name" },
-        { {}, std::make_shared<DataTypeString>(), "engine" },
-        { {}, std::make_shared<DataTypeUUID>(), "uuid" },
+        { {}, make_intrusive<DataTypeString>(), "name" },
+        { {}, make_intrusive<DataTypeString>(), "engine" },
+        { {}, make_intrusive<DataTypeUUID>(), "uuid" },
     };
 }
 
@@ -110,9 +110,9 @@ static ColumnPtr getFilteredDatabases(const Databases & databases, const Actions
 
     Block block
     {
-        ColumnWithTypeAndName(std::move(name_column), std::make_shared<DataTypeString>(), "name"),
-        ColumnWithTypeAndName(std::move(engine_column), std::make_shared<DataTypeString>(), "engine"),
-        ColumnWithTypeAndName(std::move(uuid_column), std::make_shared<DataTypeUUID>(), "uuid")
+        ColumnWithTypeAndName(std::move(name_column), make_intrusive<DataTypeString>(), "name"),
+        ColumnWithTypeAndName(std::move(engine_column), make_intrusive<DataTypeString>(), "engine"),
+        ColumnWithTypeAndName(std::move(uuid_column), make_intrusive<DataTypeUUID>(), "uuid")
     };
     VirtualColumnUtils::filterBlockWithPredicate(predicate, block, context);
     return block.getByPosition(0).column;

@@ -228,7 +228,7 @@ bool TemplateRowInputFormat::parseRowAndPrintDiagnosticInfo(MutableColumns & col
         else
         {
             static const String skipped_column_str = "<SKIPPED COLUMN>";
-            static const DataTypePtr skipped_column_type = std::make_shared<DataTypeNothing>();
+            static const DataTypePtr skipped_column_type = make_intrusive<DataTypeNothing>();
             static const MutableColumnPtr skipped_column = skipped_column_type->createColumn();
             if (!deserializeFieldAndPrintDiagnosticInfo(skipped_column_str, skipped_column_type, *skipped_column, out, i))
                 return false;
@@ -296,6 +296,8 @@ void TemplateRowInputFormat::resetParser()
     RowInputFormatWithDiagnosticInfo::resetParser();
     end_of_stream = false;
     row_between_delimiter_already_skipped = false;
+    settings.csv.delimiter = default_csv_delimiter;
+    settings.csv.custom_delimiter.clear();
 }
 
 void TemplateRowInputFormat::setReadBuffer(ReadBuffer & in_)
@@ -346,6 +348,8 @@ TemplateFormatReader::TemplateFormatReader(
                 format.throwInvalidFormat("XML deserialization is not supported", i);
         }
     }
+    if (!has_data)
+        format.throwInvalidFormat("${data} must occur in the format string for result set", format.columnsCount());
 
     /// Validate format string for rows
     for (size_t i = 0; i < row_format.columnsCount(); ++i)
@@ -611,7 +615,7 @@ void registerInputFormatTemplate(FormatFactory & factory)
                 fillResultSetFormat(settings),
                 fillRowFormat(settings, idx_getter, true),
                 settings.template_settings.row_between_delimiter);
-        });
+        }, /*supports_reset_parser=*/ true);
     }
 
     factory.setDocumentation("Template", Documentation{

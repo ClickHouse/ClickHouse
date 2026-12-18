@@ -1,8 +1,11 @@
 #pragma clang diagnostic ignored "-Wdisabled-macro-expansion"
 
+#include "config.h"
+
 #include <Client.h>
 #include <base/scope_guard.h>
 #include <Common/CurrentThread.h>
+#include <Common/quoteString.h>
 
 #include <cstdio>
 #include <unistd.h>
@@ -24,7 +27,6 @@
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTUseQuery.h>
-#include <Parsers/ParserOptimizeQuery.h>
 
 #include <Processors/Transforms/getSourceFromASTInsertQuery.h>
 
@@ -165,10 +167,10 @@ bool Client::processASTFuzzerStep(const String & query_to_execute, const ASTPtr 
     /// crashes the server before the message can even propagate back here.
     if (have_error
         && exception->code() == ErrorCodes::AST_FUZZER_ORACLE_MISMATCH)
-        exitOnOracleMismatch(parsed_query->formatForErrorMessage(), exception->message());
+        exitOnOracleMismatch(parsed_query->formatWithSecretsOneLine(), exception->message());
     if (have_error)
     {
-        fmt::print(stderr, "Error on processing query '{}': {}\n", parsed_query->formatForErrorMessage(), exception->message());
+        fmt::print(stderr, "Error on processing query '{}': {}\n", parsed_query->formatWithSecretsOneLine(), exception->message());
     }
     return tryToReconnect(1, 10);
 }
@@ -222,11 +224,12 @@ bool Client::processWithASTFuzzer(std::string_view full_query)
     //             LowCardinality or Nullable.
     //             Also there are other kinds of create queries such as CREATE
     //             DICTIONARY, we could fuzz them as well.
-    // - DROP   -- No point in this (by the same reasons).
+    // - DROP   -- No point in this (by the same reasons). TRUNCATE is fuzzed a few times.
     // - SET    -- The time to fuzz the settings has not yet come
     //             (see comments in Client/QueryFuzzer.cpp)
     size_t this_query_runs = query_fuzzer_runs;
-    ASTs queries_for_fuzzed_tables;
+    /// The steps after the first run the query unfuzzed
+    bool repeat_unfuzzed = false;
 
     if (orig_ast->as<ASTSetQuery>())
     {
@@ -239,21 +242,22 @@ bool Client::processWithASTFuzzer(std::string_view full_query)
         else
             this_query_runs = 1;
     }
-    else if (const auto * /*insert*/ _ = orig_ast->as<ASTInsertQuery>())
+    else if (orig_ast->as<ASTInsertQuery>())
     {
-        this_query_runs = 1;
-        queries_for_fuzzed_tables = fuzzer.getQueriesForFuzzedTables<ASTInsertQuery, ParserInsertQuery>(full_query);
+        /// Sometimes insert the same data twice, as a client retry does, to exercise insert deduplication
+        repeat_unfuzzed = fuzzer.shouldRetryInsert();
+        this_query_runs = repeat_unfuzzed ? 2 : 1;
     }
-    else if (const auto * /*optimize*/ _ = orig_ast->as<ASTOptimizeQuery>())
+    else if (orig_ast->as<ASTOptimizeQuery>())
     {
         this_query_runs = 1;
-        queries_for_fuzzed_tables = fuzzer.getQueriesForFuzzedTables<ASTOptimizeQuery, ParserOptimizeQuery>(full_query);
     }
     else if (const auto * drop = orig_ast->as<ASTDropQuery>())
     {
-        this_query_runs = 1;
-        queries_for_fuzzed_tables = fuzzer.getDropQueriesForFuzzedTables(*drop);
+        /// TRUNCATE gets the small budget of CREATE: a fuzzed run can turn it into DROP or DETACH
+        this_query_runs = drop->kind == ASTDropQuery::Truncate ? std::max(create_query_fuzzer_runs, 1) : 1;
     }
+    const ASTs queries_for_fuzzed_tables = fuzzer.getQueriesForFuzzedTables(*orig_ast, full_query);
 
     String query_to_execute;
     ASTPtr fuzz_base = orig_ast;
@@ -281,11 +285,11 @@ bool Client::processWithASTFuzzer(std::string_view full_query)
         ASTPtr ast_to_process;
         try
         {
-            auto base_before_fuzz = fuzz_base->formatForErrorMessage();
+            auto base_before_fuzz = fuzz_base->formatWithSecretsOneLine();
 
             ast_to_process = fuzz_base->clone();
             // Run the original query as well.
-            if (fuzz_step > 0)
+            if (fuzz_step > 0 && !repeat_unfuzzed)
             {
                 fuzzer.fuzzMain(ast_to_process);
 
@@ -298,8 +302,9 @@ bool Client::processWithASTFuzzer(std::string_view full_query)
                     query_parameters.insert_or_assign(name, value);
             }
 
-            query_to_execute = ast_to_process->formatForErrorMessage();
-            if (fuzz_step > 0 && query_to_execute == base_before_fuzz)
+            /// The fuzzer runs the text it formats, so the secrets stay in it.
+            query_to_execute = ast_to_process->formatWithSecretsOneLine();
+            if (fuzz_step > 0 && !repeat_unfuzzed && query_to_execute == base_before_fuzz)
             {
                 fmt::print(stderr, "Got boring AST\n");
                 continue;
@@ -338,7 +343,7 @@ bool Client::processWithASTFuzzer(std::string_view full_query)
                     /// Dump into /dev/null, we are not interested in sending the results back to the client
                     insert_into->select = ast_to_process;
                     ast_to_process = insert_into;
-                    query_to_execute = ast_to_process->formatForErrorMessage();
+                    query_to_execute = ast_to_process->formatWithSecretsOneLine();
                 }
                 else
                 {
@@ -351,7 +356,7 @@ bool Client::processWithASTFuzzer(std::string_view full_query)
             /// `base_after_fuzz` should format from `ast_to_process`
             WriteBufferFromOwnString dump_before_fuzz;
             fuzz_base->dumpTree(dump_before_fuzz);
-            auto base_after_fuzz = fuzz_base->formatForErrorMessage();
+            auto base_after_fuzz = fuzz_base->formatWithSecretsOneLine();
 
             // Check that the source AST didn't change after fuzzing. This
             // helps debug AST cloning errors, where the cloned AST doesn't
@@ -390,7 +395,7 @@ bool Client::processWithASTFuzzer(std::string_view full_query)
             {
                 /// Print insert data
                 String bytes;
-                auto read_buf = getReadBufferFromASTInsertQuery(ast_to_process);
+                auto read_buf = getReadBufferFromASTInsertQuery(ast_to_process, client_context);
                 WriteBufferFromString write_buf(bytes);
                 copyData(*read_buf, write_buf);
                 fmt::print(stdout, "{}\n", bytes);
@@ -483,7 +488,7 @@ bool Client::processWithASTFuzzer(std::string_view full_query)
             fuzzer.notifyQueryFailed(ast_to_process);
             have_error = false;
         }
-        else if (ast_to_process->formatForErrorMessage().size() > 2000)
+        else if (ast_to_process->formatWithSecretsOneLine().size() > 2000)
         {
             // ast too long, start from original ast
             fmt::print(stderr, "Current AST is too long, discarding it and using the original AST as a start\n");
@@ -508,7 +513,7 @@ bool Client::processWithASTFuzzer(std::string_view full_query)
             {
                 String bytes;
                 {
-                    auto read_buf = getReadBufferFromASTInsertQuery(query);
+                    auto read_buf = getReadBufferFromASTInsertQuery(query, client_context);
                     WriteBufferFromString write_buf(bytes);
                     copyData(*read_buf, write_buf);
                 }
@@ -519,7 +524,7 @@ bool Client::processWithASTFuzzer(std::string_view full_query)
 
         try
         {
-            query_to_execute = query->formatForErrorMessage();
+            query_to_execute = query->formatWithSecretsOneLine();
             const auto res = processASTFuzzerStep(query_to_execute, query);
             if (!res)
                 return res;
@@ -761,9 +766,9 @@ bool Client::buzzHouse()
 
         fuzz_config->outf << "--Session seed: " << rg.getSeed() << std::endl;
         /// Load server configurations for the fuzzer
-        fuzz_config->loadServerConfigurations();
+        fuzz_config->loadServerConfigurations(rg);
         loadFuzzerServerSettings(*fuzz_config);
-        loadFuzzerTableSettings(*fuzz_config);
+        loadFuzzerTableSettings(*fuzz_config, has_cloud_features);
         loadSystemTables(*fuzz_config);
 
         if (fuzz_config->allow_client_restarts && fuzz_config->allow_query_oracles)
@@ -793,18 +798,24 @@ bool Client::buzzHouse()
         BuzzHouse::QueryOracle qo(*fuzz_config);
         /// Open transactions and hypothetical objects are session scoped on the server, so the
         /// bookkeeping must be dropped on every reconnect, including the ones `tryToReconnect`
-        /// does after query errors on a dropped TCP session.
-        after_fuzz_reconnect = [&gen]()
-        {
-            gen.setInTransaction(false);
-            gen.clearHypotheticals();
-        };
+        /// does after query errors on a dropped TCP session. A reconnect can happen while generation
+        /// or an oracle still holds references into the catalog, so the cleanup waits for the next iteration.
+        bool session_reset = false;
+        after_fuzz_reconnect = [&session_reset]() { session_reset = true; };
         SCOPE_EXIT({ after_fuzz_reconnect = {}; });
         while (server_up)
         {
             no_timeout = !deadline || clock::now() < *deadline;
             if (!no_timeout)
                 break;
+
+            if (session_reset)
+            {
+                session_reset = false;
+                gen.setInTransaction(false);
+                gen.clearHypotheticals();
+                gen.dropTemporaryObjects();
+            }
 
             sq1.Clear();
             full_query.resize(0);
@@ -956,6 +967,8 @@ bool Client::buzzHouse()
                                [&]() { strategy = BuzzHouse::DumpOracleStrategy::BACKUP_RESTORE; }},
                               {40 * static_cast<uint32_t>(test_content), [&]() { strategy = BuzzHouse::DumpOracleStrategy::ALTER_TABLE; }},
                               {20 * static_cast<uint32_t>(test_content), [&]() { strategy = BuzzHouse::DumpOracleStrategy::ALTER_UPDATE; }},
+                              {10 * static_cast<uint32_t>(test_content && is_mt),
+                               [&]() { strategy = BuzzHouse::DumpOracleStrategy::MUTATION_BURST; }},
                               {25 * static_cast<uint32_t>(test_content && tbl.get().areInsertsAppends(true)),
                                [&]() { strategy = BuzzHouse::DumpOracleStrategy::INSERT_COUNT; }},
                               {10 * static_cast<uint32_t>(fuzz_config->enable_renames && test_content),
@@ -1007,6 +1020,17 @@ bool Client::buzzHouse()
                                  fuzz_config->outf << full_query << std::endl;
                                  server_up &= processBuzzHouseQuery(full_query);
                                  qo.processSecondOracleQueryResult(error_code, *external_integrations, "Dump and read table");
+                             }
+                             if (test_content && is_mt && !tbl.get().is_temp
+                                 && (strategy == BuzzHouse::DumpOracleStrategy::ALTER_UPDATE
+                                     || strategy == BuzzHouse::DumpOracleStrategy::MUTATION_BURST
+                                     || strategy == BuzzHouse::DumpOracleStrategy::ALTER_COLUMN
+                                     || strategy == BuzzHouse::DumpOracleStrategy::ALTER_TABLE
+                                     || strategy == BuzzHouse::DumpOracleStrategy::REPLACE_PARTITION))
+                             {
+                                 /// After a mutation the parts must pass `CHECK TABLE`
+                                 fuzz_config->checkTablesIntegrity(
+                                     "TABLE " + DB::backQuote(tbl.get().getDatabaseName()) + "." + DB::backQuote(tbl.get().getBaseName(false)));
                              }
                          }
                      }},
@@ -1229,17 +1253,11 @@ bool Client::buzzHouse()
                          const uint64_t nseed = rg.nextInFullRange();
                          const auto & tbl
                              = rg.pickRandomly(gen.filterCollection<BuzzHouse::SQLTable>(gen.attached_tables_for_external_call)).get();
-                         const auto & engine = tbl.isAnyIcebergEngine()
-                             ? "iceberg"
-                             : (tbl.isAnyDeltaLakeEngine()
-                                    ? "deltalake"
-                                    : (tbl.isAnyPaimonEngine() ? "paimon" : (tbl.isFileEngine() ? "file" : "kafka")));
-                         const auto & ndname
-                             = (tbl.isKafkaEngine() || tbl.isFileEngine()) ? tbl.getDatabaseName() : tbl.getSparkCatalogName();
+                         const String engine = tbl.getDolorEngineName();
+                         const auto & ndname = tbl.isAnyLakeEngine() ? tbl.getSparkCatalogName() : tbl.getDatabaseName();
                          const auto & ntname = tbl.getBaseName(false);
                          const bool async = fuzz_config->allow_async_requests && rg.nextSmallNumber() < 4;
 
-                         chassert(tbl.isAnyLakeEngine() || tbl.isKafkaEngine() || tbl.isFileEngine());
                          fuzz_config->outf << external_cmd << (async ? "async " : "") << "with seed " << nseed << " to " << engine
                                            << " table " << markerHexEncode(ndname) << " " << markerHexEncode(ntname) << std::endl;
                          runExternalCommand(external_integrations, nseed, async, engine, ndname, ntname);
@@ -1267,13 +1285,16 @@ bool Client::buzzHouse()
     {
         LOG_INFO(fuzz_config->log, "The server is not responding, stopping fuzzing");
     }
-    if (!no_timeout)
+    if (!no_timeout || !no_eof)
     {
         /// Don't let the last query's error code become the exit code
         have_error = false;
         error_code = 0;
         server_exception.reset();
         client_exception.reset();
+    }
+    if (!no_timeout)
+    {
         LOG_INFO(fuzz_config->log, "The fuzzing time limit has been reached, stopping fuzzing");
     }
     if (!no_eof)
