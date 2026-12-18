@@ -566,7 +566,8 @@ def test_memory_error_is_not_a_bad_message(kafka_cluster, mode):
             assert (
                 int(
                     instance.query(
-                        "SELECT count() FROM system.dead_letter_queue WHERE table = 'kafka'"
+                        "SELECT count() FROM system.dead_letter_queue"
+                        f" WHERE table = 'kafka' AND kafka_topic_name = '{topic_name}'"
                     ).strip()
                     or 0
                 )
