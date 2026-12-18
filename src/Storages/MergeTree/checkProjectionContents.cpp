@@ -413,13 +413,17 @@ std::optional<String> findNondeterministicFunctionInCalculation(
 /// Adds the required columns of a projection which the parent part does not store, and which therefore are not read, as columns
 /// of the default values of their types. Only a normal projection without `WHERE` can be checked with such a column, and it
 /// only copies it and leaves it out of the comparison, see `getColumnsToCompare`, so its values do not matter.
-void addColumnsNotStoredInPart(Block & block, const ProjectionDescription & projection, const StorageInMemoryMetadata & table_metadata)
+/// A required column can also be a virtual column of the table (`_table`, `_database`, `_sample_factor`).
+void addColumnsNotStoredInPart(Block & block, const ProjectionDescription & projection, const StorageSnapshot & storage_snapshot)
 {
+    const auto options = GetColumnsOptions(GetColumnsOptions::AllPhysical)
+        .withSubcolumns()
+        .withVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::All);
     for (const auto & name : projection.required_columns)
     {
         if (block.has(name))
             continue;
-        const auto type = table_metadata.getColumns().getColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name).type;
+        const auto type = storage_snapshot.getColumn(options, name).type;
         block.insert({type->createColumnConstWithDefaultValue(block.rows())->convertToFullColumnIfConst(), type, name});
     }
 }
@@ -611,6 +615,7 @@ ProjectionContentsCheckResult checkProjectionContents(const MergeTreeData::DataP
         ThreadGroupSwitcher switcher(std::move(calculation_thread_group), ThreadName::UNKNOWN, /*allow_existing_group=*/ true);
 
         auto pipeline = readPart(storage, metadata_snapshot, part, Names(columns_to_read.begin(), columns_to_read.end()), context);
+        const StorageSnapshot storage_snapshot(storage, metadata_snapshot);
 
         for (auto & projection : projections)
         {
@@ -637,7 +642,7 @@ ProjectionContentsCheckResult checkProjectionContents(const MergeTreeData::DataP
 
             for (const auto & projection : projections)
                 if (!projection.not_repeatable)
-                    addColumnsNotStoredInPart(block, *projection.description, *metadata_snapshot);
+                    addColumnsNotStoredInPart(block, *projection.description, storage_snapshot);
 
             Block block_with_all_rows = block;
             block_with_all_rows.erase(RowExistsColumn::name);
@@ -679,7 +684,6 @@ ProjectionContentsCheckResult checkProjectionContents(const MergeTreeData::DataP
 
         /// Finishing a digest can merge its groups for the first time, and so find that they are over the limit.
         const RowsDigest with_existing_rows = projection.with_existing_rows.finish();
-        const RowsDigest with_all_rows = projection.with_all_rows.finish();
 
         /// The projection part has at most `max_aggregate_groups` groups, see above. More groups in the calculation from the
         /// existing rows mean that it does not match it, but not why, because the calculation from all rows has even more.
@@ -694,6 +698,8 @@ ProjectionContentsCheckResult checkProjectionContents(const MergeTreeData::DataP
 
         /// A projection part which holds the lightweight-deleted rows has as many groups as the calculation from all rows, so if
         /// that calculation has more groups than the projection part may have, the projection part does not hold them.
+        /// Finished only when it is needed: finishing merges the groups, which can fail or take memory.
+        const RowsDigest with_all_rows = projection.with_all_rows.finish();
         const bool all_rows_unavailable = projection.all_rows_failed || projection.with_all_rows.isOverGroupLimit();
 
         ProjectionDigest stored(description, projection.columns_to_compare);
