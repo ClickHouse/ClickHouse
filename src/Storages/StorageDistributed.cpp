@@ -88,6 +88,7 @@
 #include <Interpreters/ExpressionContainsArrayJoin.h>
 #include <Interpreters/TreeOptimizer.h>
 #include <Interpreters/misc.h>
+#include <Interpreters/substituteLambdaAliases.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
 #include <Planner/AnalyzeExpression.h>
@@ -500,154 +501,6 @@ void renameCompoundAliasesOfShardingKey(ASTPtr & ast, const std::unordered_map<S
     }
 }
 
-/// The names of the parameters of a lambda, `lambda(tuple(x, y), body)`.
-std::vector<String> getLambdaParameterNamesOfShardingKey(const ASTFunction & lambda)
-{
-    std::vector<String> names;
-    if (const auto * parameters = lambda.arguments->children.at(0)->as<ASTFunction>(); parameters && parameters->arguments)
-        for (const auto & parameter : parameters->arguments->children)
-            if (const auto * identifier = parameter->as<ASTIdentifier>())
-                names.push_back(identifier->name());
-    return names;
-}
-
-bool hasIdentifierOfShardingKey(const ASTPtr & ast, const std::vector<String> & names)
-{
-    if (const auto * identifier = ast->as<ASTIdentifier>())
-        return std::find(names.begin(), names.end(), identifier->name()) != names.end();
-    for (const auto & child : ast->children)
-        if (hasIdentifierOfShardingKey(child, names))
-            return true;
-    return false;
-}
-
-struct LambdaAliasOfShardingKey
-{
-    ASTPtr expression;
-    /// The innermost lambda whose body defines the alias.
-    const IAST * lambda = nullptr;
-    /// The alias cannot be substituted: it is defined more than once, outside a lambda as well, or by the parameters of a lambda.
-    bool ambiguous = false;
-};
-
-/// Collects the aliases defined in the bodies of lambdas, skipping subqueries.
-void collectLambdaAliasesOfShardingKey(
-    const ASTPtr & ast,
-    std::unordered_map<String, LambdaAliasOfShardingKey> & aliases,
-    std::unordered_set<String> & outer_aliases,
-    std::vector<const ASTFunction *> & lambdas,
-    std::vector<String> & lambda_parameters)
-{
-    if (ast->as<ASTSubquery>() || ast->as<ASTSelectWithUnionQuery>())
-        return;
-
-    const String & alias = ast->tryGetAlias();
-    if (!alias.empty())
-    {
-        if (lambdas.empty())
-        {
-            outer_aliases.insert(alias);
-        }
-        else
-        {
-            auto [it, inserted] = aliases.try_emplace(alias, LambdaAliasOfShardingKey{ast, lambdas.back()});
-            if (!inserted || hasIdentifierOfShardingKey(ast, lambda_parameters))
-                it->second.ambiguous = true;
-        }
-    }
-
-    const auto * function = ast->as<ASTFunction>();
-    if (!function || !function->arguments)
-        return;
-
-    bool is_lambda = isASTLambdaFunction(*function);
-    size_t parameters_size = lambda_parameters.size();
-    if (is_lambda)
-    {
-        lambdas.push_back(function);
-        auto names = getLambdaParameterNamesOfShardingKey(*function);
-        lambda_parameters.insert(lambda_parameters.end(), names.begin(), names.end());
-    }
-
-    const auto & arguments = function->arguments->children;
-    for (size_t i = is_lambda ? 1 : 0; i < arguments.size(); ++i)
-        collectLambdaAliasesOfShardingKey(arguments[i], aliases, outer_aliases, lambdas, lambda_parameters);
-
-    if (is_lambda)
-    {
-        lambdas.pop_back();
-        lambda_parameters.resize(parameters_size);
-    }
-}
-
-/// Substitutes the expression of an alias defined in the body of a lambda for the identifiers outside that lambda.
-void substituteLambdaAliasesOfShardingKey(
-    ASTPtr & ast,
-    const std::unordered_map<String, LambdaAliasOfShardingKey> & aliases,
-    std::vector<const IAST *> & lambdas,
-    std::vector<String> & lambda_parameters)
-{
-    if (ast->as<ASTSubquery>() || ast->as<ASTSelectWithUnionQuery>())
-        return;
-
-    if (const auto * identifier = ast->as<ASTIdentifier>())
-    {
-        auto it = aliases.find(identifier->name());
-        if (it == aliases.end()
-            || std::find(lambdas.begin(), lambdas.end(), it->second.lambda) != lambdas.end()
-            || std::find(lambda_parameters.begin(), lambda_parameters.end(), identifier->name()) != lambda_parameters.end())
-            return;
-
-        String alias = identifier->tryGetAlias();
-        ast = it->second.expression->clone();
-        ast->setAlias(alias);
-        return;
-    }
-
-    auto * function = ast->as<ASTFunction>();
-    if (!function || !function->arguments)
-        return;
-
-    bool is_lambda = isASTLambdaFunction(*function);
-    size_t parameters_size = lambda_parameters.size();
-    if (is_lambda)
-    {
-        lambdas.push_back(function);
-        auto names = getLambdaParameterNamesOfShardingKey(*function);
-        lambda_parameters.insert(lambda_parameters.end(), names.begin(), names.end());
-    }
-
-    auto & arguments = function->arguments->children;
-    for (size_t i = is_lambda ? 1 : 0; i < arguments.size(); ++i)
-        substituteLambdaAliasesOfShardingKey(arguments[i], aliases, lambdas, lambda_parameters);
-
-    if (is_lambda)
-    {
-        lambdas.pop_back();
-        lambda_parameters.resize(parameters_size);
-    }
-}
-
-/// `TreeRewriter` collected the aliases of the whole expression, also the ones in the bodies of lambdas, and substituted them
-/// everywhere. The analyzer sees an alias defined in the body of a lambda only inside that lambda, so outside it an identifier
-/// of the same name would mean a column, and the rows would go to other shards. So the expression of such an alias is
-/// substituted for the identifiers outside the lambda, unless the alias depends on the parameters of a lambda or is ambiguous.
-void substituteLambdaAliasesOfShardingKey(ASTPtr & ast)
-{
-    std::unordered_map<String, LambdaAliasOfShardingKey> aliases;
-    std::unordered_set<String> outer_aliases;
-    std::vector<const ASTFunction *> collect_lambdas;
-    std::vector<String> lambda_parameters;
-    collectLambdaAliasesOfShardingKey(ast, aliases, outer_aliases, collect_lambdas, lambda_parameters);
-
-    std::erase_if(aliases, [&](const auto & alias) { return alias.second.ambiguous || outer_aliases.contains(alias.first); });
-    if (aliases.empty())
-        return;
-
-    std::vector<const IAST *> lambdas;
-    substituteLambdaAliasesOfShardingKey(ast, aliases, lambdas, lambda_parameters);
-}
-
 ExpressionActionsPtr buildShardingKeyExpression(const ASTPtr & sharding_key, ContextPtr context, const NamesAndTypesList & columns, bool project)
 {
     /// A wildcard or a column matcher would be expanded into the columns that the table has now, so the
@@ -684,7 +537,7 @@ ExpressionActionsPtr buildShardingKeyExpression(const ASTPtr & sharding_key, Con
     /// even when the table has a column `c.x`. The analyzer looks up an alias only by the first part of a compound
     /// identifier and would take the column, which would send the rows to other shards. So a compound alias and
     /// the identifiers that refer to it are renamed to a name without a dot. An alias defined in the body of a lambda is
-    /// substituted for the identifiers outside it (`substituteLambdaAliasesOfShardingKey`).
+    /// substituted for the identifiers outside it (`substituteLambdaAliases`).
     ASTPtr folded_query = query->clone();
     if (!UserDefinedSQLFunctionFactory::instance().empty())
     {
@@ -722,7 +575,7 @@ ExpressionActionsPtr buildShardingKeyExpression(const ASTPtr & sharding_key, Con
         std::vector<String> defining_aliases;
         renameCompoundAliasesOfShardingKey(folded_query, compound_alias_new_names, defining_aliases);
     }
-    substituteLambdaAliasesOfShardingKey(folded_query);
+    substituteLambdaAliases(folded_query);
     TreeOptimizer::foldIfWithConstantCondition(folded_query);
     return analyzeExpressionToActions(folded_query, columns, context, project, CompileExpressions::no, /*build_subquery_sets=*/ false);
 }

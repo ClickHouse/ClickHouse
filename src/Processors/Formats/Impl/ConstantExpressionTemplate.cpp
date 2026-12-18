@@ -26,6 +26,7 @@
 #include <Interpreters/convertFieldToType.h>
 #include <Interpreters/castColumn.h>
 #include <Interpreters/misc.h>
+#include <Interpreters/substituteLambdaAliases.h>
 #include <IO/Operators.h>
 #include <IO/ReadHelpers.h>
 #include <Parsers/ASTExpressionList.h>
@@ -544,6 +545,8 @@ ConstantExpressionTemplate::TemplateStructure::TemplateStructure(LiteralsInfo & 
             /*is_create_parameterized_view=*/ false, /*replace_only_to_literals=*/ true, /*max_literal_size=*/ std::nullopt};
         ExecuteScalarSubqueriesVisitor(scalar_subqueries_data).visit(expression);
     }
+    /// `TreeRewriter` also substituted the aliases defined in the bodies of lambdas outside them, where the analysis does not see them.
+    substituteLambdaAliases(expression);
     TreeOptimizer::foldIfWithConstantCondition(expression);
 
     /// After the `if` is replaced: the branch with an alias may become an argument of a tuple.
