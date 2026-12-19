@@ -153,10 +153,13 @@ def test_maintenance_with_read_only_credentials(started_cluster_iceberg_with_spa
 
         cutoff = instance.query("SELECT toString(now() + 1)").strip()
         assert_eq_with_retry(instance, f"SELECT now() > toDateTime('{cutoff}')", "1")
-        removed = metrics(instance, read_only_table, f"remove_orphan_files(older_than = '{cutoff}')")
-        assert removed.pop("failed_deletions_count") > 0
-        removed.pop("skipped_missing_metadata_count")
-        assert sum(removed.values()) == 0, removed
+        # A dry run takes no lease, so it needs no write access.
+        listed = metrics(instance, read_only_table, f"remove_orphan_files(older_than = '{cutoff}', dry_run = 1)")
+        assert listed["deleted_data_files_count"] >= 1, listed
+        # A cleanup writes a marker that excludes `add_files` before it scans, and fails if it cannot.
+        error = instance.query_and_get_error(
+            f"ALTER TABLE {read_only_table} EXECUTE remove_orphan_files(older_than = '{cutoff}')", settings=SETTINGS)
+        assert "Access Denied" in error and "_orphan_cleanup_leases" in error, error
 
     cluster.minio_client.stat_object(cluster.minio_bucket, orphan)
     assert instance.query(f"SELECT id FROM {table} ORDER BY id") == expected

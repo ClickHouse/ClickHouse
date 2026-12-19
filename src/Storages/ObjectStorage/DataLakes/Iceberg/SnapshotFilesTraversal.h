@@ -4,6 +4,7 @@
 
 #if USE_AVRO
 
+#include <functional>
 #include <unordered_set>
 
 #include <Common/Logger_fwd.h>
@@ -30,6 +31,8 @@ struct SnapshotReferencedFiles
     std::unordered_set<IcebergPathFromMetadata> data_file_paths;
 };
 
+/// `on_progress` is called after each manifest list and manifest file that is read, for a caller that must act
+/// periodically during a long traversal.
 SnapshotReferencedFiles collectSnapshotReferencedFiles(
     const Poco::JSON::Array::Ptr & snapshots,
     ObjectStoragePtr object_storage,
@@ -37,7 +40,8 @@ SnapshotReferencedFiles collectSnapshotReferencedFiles(
     ContextPtr context,
     LoggerPtr log,
     Int32 current_schema_id,
-    Int32 table_format_version);
+    Int32 table_format_version,
+    const std::function<void()> & on_progress = {});
 
 struct ReachableFilesResult
 {
@@ -56,6 +60,7 @@ struct ReachableFilesResult
 /// The root path identifies the state traversed; the version number alongside it is diagnostic.
 /// The root is the catalog's committed pointer when `catalog` is set, otherwise the most recent
 /// metadata file in storage under the configured selection policy.
+/// `on_progress` is called as in `collectSnapshotReferencedFiles`.
 ReachableFilesResult collectReachableFiles(
     ObjectStoragePtr object_storage,
     const PersistentTableComponents & persistent_table_components,
@@ -63,7 +68,8 @@ ReachableFilesResult collectReachableFiles(
     ContextPtr context,
     LoggerPtr log,
     const std::shared_ptr<DataLake::ICatalog> & catalog = nullptr,
-    const String & table_identifier = {});
+    const String & table_identifier = {},
+    const std::function<void()> & on_progress = {});
 
 }
 
