@@ -87,4 +87,7 @@ ColumnPtr FunctionComparison<LessOrEqualsOp, NameLessOrEquals>::executeArrayLexi
         input_rows_count);
 }
 
+/// Explicit instantiation definition, see the comment in equals.cpp. Must come after the member specializations above.
+template class FunctionComparison<LessOrEqualsOp, NameLessOrEquals>;
+
 }
