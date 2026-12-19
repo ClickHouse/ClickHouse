@@ -73,6 +73,27 @@ std::optional<NameAndTypePair> tryGetStreamColumnSourceOfFirst(const QueryTreeNo
     return std::nullopt;
 }
 
+WindowSettingsPtr tryGetWindowSettingsOfTable(const TableExpressionNodePtr & table_expression)
+{
+    const auto * table_node = table_expression->as<TableNode>();
+    const auto * table_function_node = table_expression->as<TableFunctionNode>();
+    const auto & modifiers = table_node ? table_node->getTableExpressionModifiers() : table_function_node->getTableExpressionModifiers();
+
+    if (modifiers && modifiers->hasStream())
+        return modifiers->getStreamSettings()->window;
+
+    return nullptr;
+}
+
+WindowSettingsPtr tryGetWindowSettingsOfFirst(const QueryTreeNodes & table_expressions)
+{
+    for (const auto & table_expression : table_expressions)
+        if (auto window = tryGetWindowSettings(std::static_pointer_cast<ITableExpressionNode>(table_expression)))
+            return window;
+
+    return nullptr;
+}
+
 }
 
 std::optional<StreamColumn> tryGetStreamColumnOfFunctionNode(const QueryTreeNodePtr & node)
@@ -111,6 +132,20 @@ std::optional<NameAndTypePair> tryGetStreamColumnSource(const TableExpressionNod
         throw Exception(ErrorCodes::LOGICAL_ERROR,
             "Unexpected table expression node {} for a stream column",
             table_expression->formatASTForErrorMessage());
+}
+
+WindowSettingsPtr tryGetWindowSettings(const TableExpressionNodePtr & table_expression)
+{
+    if (table_expression->as<TableNode>() || table_expression->as<TableFunctionNode>())
+        return tryGetWindowSettingsOfTable(table_expression);
+    else if (const auto * array_join_node = table_expression->as<ArrayJoinNode>())
+        return tryGetWindowSettings(array_join_node->getTableExpressionNodeTyped());
+    else if (const auto * join_node = table_expression->as<JoinNode>())
+        return tryGetWindowSettingsOfFirst({join_node->getLeftTableExpressionNode(), join_node->getRightTableExpressionNode()});
+    else if (const auto * cross_join_node = table_expression->as<CrossJoinNode>())
+        return tryGetWindowSettingsOfFirst(cross_join_node->getTableExpressions());
+
+    return nullptr;
 }
 
 }
