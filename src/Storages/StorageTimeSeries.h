@@ -148,7 +148,7 @@ private:
     static std::vector<Target> buildTargets(
         const ASTCreateQuery & create_query,
         const StorageID & table_id,
-        const ContextPtr & local_context, LoadingStrictnessLevel mode);
+        const ContextPtr & local_context, LoadingStrictnessLevel mode, bool is_restore_from_backup);
 
     /// Returns the target of the given kind or null if this table has no such target.
     const Target * tryGetTarget(ViewTarget::Kind target_kind) const;
