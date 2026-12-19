@@ -22,6 +22,8 @@ INSERT INTO t_probe SELECT number, number FROM numbers(100000);
 SET enable_parallel_replicas = 0;
 SET automatic_parallel_replicas_mode = 0;
 SET use_index_for_in_with_subqueries = 0;
+-- Keep the read in the plan so the assertions below exercise worker-local pruning.
+SET enable_early_constant_folding = 0;
 -- The skip-index route below tests the index analysis, not the read-time application of skip indexes.
 SET use_skip_indexes_on_data_read = 0;
 -- A control's query condition cache entry can zero the next query's selection, and the setting is
