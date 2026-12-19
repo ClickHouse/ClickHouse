@@ -927,6 +927,7 @@ std::shared_ptr<RestCatalog> UnityV2Catalog::getIcebergRestCatalog(bool force_re
         /* flat_namespaces= */ true,
         getContext(),
         snapshot_loading_mode);
+    catalog->setVendedCredentials(vended_credentials);
 
     std::lock_guard lock(token_mutex);
     /// A concurrent refresh may have replaced the token meanwhile; a catalog built on the old one must not be cached.
