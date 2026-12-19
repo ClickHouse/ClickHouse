@@ -45,6 +45,10 @@ public:
     /// ReadBuffer passed to init() anymore, so that buffer may be destroyed. Idempotent.
     void shutdownTasks();
 
+    /// Makes running reads stop early and reads that haven't started fail, without waiting for them.
+    /// `shutdownTasks` still has to be called to wait.
+    void cancelReads();
+
     /// Not thread safe.
     /// All ranges must be registered before any reading happens (except direct readSync).
     /// Ranges are allowed to overlap a little, but this decreases the effectiveness of range
@@ -171,6 +175,8 @@ private:
             Running,
             Done,
             Exception,
+            /// Stopped by `cancelReads`, `buf` is incomplete.
+            Cancelled,
             /// This range is no longer needed, `buf` can be deallocated.
             /// Task may still be running; in this case, the runner will deallocate `buf` when done.
             Deallocated,
@@ -200,7 +206,7 @@ private:
         std::atomic<State> state {State::Scheduled};
         /// How many RequestState-s in HasTask state point to this Task.
         std::atomic<size_t> refcount {};
-        /// Notified when the state changes from Running to Done or Exception.
+        /// Notified when the state changes from Running to Done, Exception or Cancelled.
         CompletionNotification completion;
         std::exception_ptr exception;
     };
@@ -254,7 +260,8 @@ private:
 
     void determineReadModeAndFileSize(ReadBuffer * reader_, const ReadOptions & options, const std::atomic<int> * is_cancelled);
     /// Reads from the underlying ReadBuffer, for readSync and for tasks.
-    void readImpl(char * to, size_t n, size_t offset);
+    /// Returns false if `cancelReads` stopped the read.
+    bool readImpl(char * to, size_t n, size_t offset);
     /// Creates and starts a Task covering this request and possibly other nearby ranges.
     ///
     /// If splitting, the request is being cancelled and replaced by a smaller range
