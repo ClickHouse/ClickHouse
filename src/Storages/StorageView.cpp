@@ -1183,6 +1183,12 @@ void StorageView::drop()
     metadata_handle->removeDefinerDependency(getStorageID());
 }
 
+void StorageView::shutdown(bool)
+{
+    /// Make sure the dependency is removed after DETACH TABLE.
+    DatabaseCatalog::instance().removePlainViewDependencies(getStorageID());
+}
+
 void StorageView::alter(
     const AlterCommands & params,
     ContextPtr context,
