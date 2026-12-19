@@ -19,8 +19,6 @@
 
 
 #include <cstdlib>
-#include <string>
-#include <vector>
 #include <openssl/ssl.h>
 #include "Poco/AutoPtr.h"
 #include "Poco/Net/NetSSL.h"
@@ -49,14 +47,14 @@ namespace Net
 
         enum Usage
         {
-            CLIENT_USE, /// Context is used by a client. The minimum protocol version is TLSv1.2.
-            SERVER_USE, /// Context is used by a server. The minimum protocol version is TLSv1.2.
-            TLSV1_CLIENT_USE, /// Context is used by a client requiring TLSv1 or newer.
-            TLSV1_SERVER_USE, /// Context is used by a server requiring TLSv1 or newer.
-            TLSV1_1_CLIENT_USE, /// Context is used by a client requiring TLSv1.1 or newer.
-            TLSV1_1_SERVER_USE, /// Context is used by a server requiring TLSv1.1 or newer.
-            TLSV1_2_CLIENT_USE, /// Context is used by a client requiring TLSv1.2 or newer.
-            TLSV1_2_SERVER_USE /// Context is used by a server requiring TLSv1.2 or newer.
+            CLIENT_USE, /// Context is used by a client.
+            SERVER_USE, /// Context is used by a server.
+            TLSV1_CLIENT_USE, /// Context is used by a client requiring TLSv1.
+            TLSV1_SERVER_USE, /// Context is used by a server requiring TLSv1.
+            TLSV1_1_CLIENT_USE, /// Context is used by a client requiring TLSv1.1 (OpenSSL 1.0.0 or newer).
+            TLSV1_1_SERVER_USE, /// Context is used by a server requiring TLSv1.1 (OpenSSL 1.0.0 or newer).
+            TLSV1_2_CLIENT_USE, /// Context is used by a client requiring TLSv1.2 (OpenSSL 1.0.1 or newer).
+            TLSV1_2_SERVER_USE /// Context is used by a server requiring TLSv1.2 (OpenSSL 1.0.1 or newer).
         };
 
         enum VerificationMode
@@ -102,8 +100,7 @@ namespace Net
             PROTO_SSLV3 = 0x02,
             PROTO_TLSV1 = 0x04,
             PROTO_TLSV1_1 = 0x08,
-            PROTO_TLSV1_2 = 0x10,
-            PROTO_TLSV1_3 = 0x20
+            PROTO_TLSV1_2 = 0x10
         };
 
         struct NetSSL_API CAPaths
@@ -111,9 +108,6 @@ namespace Net
             std::string caDefaultDir;
             std::string caDefaultFile;
             std::string caLocation;
-            bool caEmbedded = false;
-            /// Whether the CA certificates embedded into the binary were added to the store
-            /// because none were found on the filesystem.
         };
 
         struct NetSSL_API Params
@@ -151,14 +145,6 @@ namespace Net
             std::string cipherList;
             /// Specifies the supported ciphers in OpenSSL notation.
             /// Defaults to "ALL:!ADH:!LOW:!EXP:!MD5:!3DES:@STRENGTH".
-            /// Applies to TLS 1.2 and earlier only; the TLS 1.3 cipher
-            /// suites are configured with cipherSuites.
-
-            std::string cipherSuites;
-            /// Specifies the supported TLS 1.3 cipher suites in OpenSSL notation.
-            /// If left empty, the OpenSSL default cipher suites are used.
-            /// Cipher suite names OpenSSL does not recognize are ignored; a value that
-            /// leaves no recognized suite throws SSLContextException.
 
             std::string dhParamsFile;
             /// Specifies a file containing Diffie-Hellman parameters.
@@ -341,10 +327,6 @@ namespace Net
         /// preferences.
 
         const CAPaths & getCAPaths();
-
-        static std::vector<std::string> defaultCAProbeLocations();
-        /// The well-known trust store locations that are probed, in order, when the
-        /// OpenSSL default file and directory are missing or contain no certificates.
 
     private:
         void init(const Params & params);

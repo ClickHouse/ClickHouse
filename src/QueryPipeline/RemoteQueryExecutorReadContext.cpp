@@ -1,7 +1,6 @@
 #if defined(OS_LINUX) || defined(OS_DARWIN)
 
 #include <QueryPipeline/RemoteQueryExecutorReadContext.h>
-#include <Common/OpenTelemetryTraceContext.h>
 #include <QueryPipeline/RemoteQueryExecutor.h>
 #include <base/defines.h>
 #include <Common/Exception.h>
@@ -25,11 +24,8 @@ namespace ErrorCodes
 }
 
 RemoteQueryExecutorReadContext::RemoteQueryExecutorReadContext(
-    RemoteQueryExecutor & executor_,
-    bool suspend_when_query_sent_,
-    bool read_packet_type_separately_,
-    OpenTelemetry::TracingContextOnThread fragment_trace_context_)
-    : AsyncTaskExecutor(std::make_unique<Task>(*this), "RemoteQueryExecutorReadContext", std::move(fragment_trace_context_))
+    RemoteQueryExecutor & executor_, bool suspend_when_query_sent_, bool read_packet_type_separately_)
+    : AsyncTaskExecutor(std::make_unique<Task>(*this), "RemoteQueryExecutorReadContext")
     , executor(executor_)
     , suspend_when_query_sent(suspend_when_query_sent_)
     , read_packet_type_separately(read_packet_type_separately_)
@@ -150,7 +146,6 @@ void RemoteQueryExecutorReadContext::cancelBefore()
     /// timeout because this will exceed the timeout.
     /// Anyway if the timeout is exceeded, then the connection will be shutdown
     /// (disconnected), so it will not left in an unsynchronised state.
-    bool send_cancel = false;
     if (!is_timer_alarmed)
     {
         /// If query wasn't sent, just complete sending it.
@@ -158,16 +153,11 @@ void RemoteQueryExecutorReadContext::cancelBefore()
             suspend_when_query_sent = true;
 
         /// Wait for current pending packet, to avoid leaving connection in unsynchronised state.
-        /// Unless the caller told us not to, because the connection will be disconnected rather than
-        /// reused. The query is still sent in full, so that `Cancel` never lands in the middle of it.
-        while (is_in_progress.load(std::memory_order_relaxed) && !(is_query_sent && skip_drain_on_cancel.load(std::memory_order_relaxed)))
+        while (is_in_progress.load(std::memory_order_relaxed))
         {
             checkTimeout(/* blocking= */ true);
             resumeUnlocked();
         }
-
-        /// The wait was skipped: destroying the coroutine mid-packet disconnects the connection, so send `Cancel` here.
-        send_cancel = is_in_progress.load(std::memory_order_relaxed) && !cancel_sent;
     }
 
     /// Send something to pipe to cancel executor waiting.
@@ -179,13 +169,6 @@ void RemoteQueryExecutorReadContext::cancelBefore()
 
         if (errno != EINTR)
             throw ErrnoException(ErrorCodes::CANNOT_READ_FROM_SOCKET, "Cannot write to pipe");
-    }
-
-    /// After the wakeup, which a failed write must not skip.
-    if (send_cancel)
-    {
-        cancel_sent = true;
-        executor.getConnections().sendCancel(/* no_wait= */ true);
     }
 }
 
