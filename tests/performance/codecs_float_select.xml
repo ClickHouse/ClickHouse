@@ -1,6 +1,7 @@
 <test>
     <settings>
         <allow_suspicious_codecs>1</allow_suspicious_codecs>
+        <enable_bytestreamsplit_codec>1</enable_bytestreamsplit_codec>
     </settings>
 
     <substitutions>
@@ -14,6 +15,7 @@
                 <value>Gorilla</value>
                 <value>FPC</value>
                 <value>ALP</value>
+                <value>ByteStreamSplit</value>
             </values>
         </substitution>
         <substitution>

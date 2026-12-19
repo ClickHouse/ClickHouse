@@ -28,6 +28,7 @@ void registerCodecPco(CompressionCodecFactory & factory);
 void registerCodecWallaby(CompressionCodecFactory & factory);
 void registerCodecMinLZ(CompressionCodecFactory & factory);
 void registerCodecMISA77(CompressionCodecFactory & factory);
+void registerCodecByteStreamSplit(CompressionCodecFactory & factory);
 
 CompressionCodecPtr getCompressionCodecLZ4(int level);
 CompressionCodecPtr getCompressionCodecZSTD(int level);
@@ -37,5 +38,6 @@ CompressionCodecPtr getCompressionCodecGCD(UInt8 gcd_bytes_size);
 CompressionCodecPtr getCompressionCodecALP(UInt8 float_width);
 CompressionCodecPtr getCompressionCodecSZ3(UInt8 float_bytes_size);
 CompressionCodecPtr getCompressionCodecWallaby(UInt8 float_width);
+CompressionCodecPtr getCompressionCodecByteStreamSplit(UInt8 element_bytes_size);
 
 }

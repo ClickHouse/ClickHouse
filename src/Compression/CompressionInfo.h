@@ -77,6 +77,7 @@ enum class CompressionMethodByte : uint8_t
     Wallaby         = 0xa2,
     MinLZ           = 0xa3,
     MISA77          = 0xa4,
+    ByteStreamSplit = 0xa5,
 };
 
 }
