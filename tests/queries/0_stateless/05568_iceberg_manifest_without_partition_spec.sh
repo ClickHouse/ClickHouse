@@ -61,7 +61,7 @@ rm -rf "./${work_dir}"
 mkdir -p "./${work_dir}"
 cp -r "$DATA/impala/hadoop_catalog/ice/iceberg_v2_delete_equality_partitioned" "./${work_dir}/"
 sed -i -e 's/"default-spec-id" : 0/"default-spec-id" : 7/' -e 's/"spec-id" : 0/"spec-id" : 7/' "./${work_dir}/iceberg_v2_delete_equality_partitioned/metadata/v5.metadata.json"
-q "SELECT * FROM icebergLocal('$PWD/${work_dir}/iceberg_v2_delete_equality_partitioned')" 2>&1 | grep -o -m1 -e 'no partition spec with id 0' -e 'ICEBERG_SPECIFICATION_VIOLATION'
+q "SELECT * FROM icebergLocal('$PWD/${work_dir}/iceberg_v2_delete_equality_partitioned')" 2>&1 | grep -o -m1 -e 'refers to the partition spec 0,' -e 'ICEBERG_SPECIFICATION_VIOLATION'
 rm -rf "./${work_dir}"
 
 # The field id of the partition record is not in the spec named by the manifest list.
