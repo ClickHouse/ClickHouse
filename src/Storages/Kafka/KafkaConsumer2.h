@@ -123,6 +123,7 @@ public:
     /// but it is still done on first use only, like before.
     void createConsumer(Configuration configuration);
     bool hasConsumer() const { return client != nullptr; }
+    bool offsetResetReadsFromBeginning() const { return offset_reset_policy == Kafka::OffsetResetPolicy::Earliest; }
 
     /// Makes a call that waits for a broker look at the flag that stops the consumer (`stopped_` of the
     /// constructor) at once, see `Kafka::Net::InterruptionScope`. Called after the flag is set, from another
