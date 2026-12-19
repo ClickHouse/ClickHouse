@@ -1,0 +1,140 @@
+---
+title: 'Comment préserver la rapidité des requêtes FINAL sur ReplacingMergeTree'
+sidebarTitle: 'FINAL rapide sur ReplacingMergeTree'
+slug: /resources/support-center/knowledge-base/performance-optimization/replacingmergetree-final-query-performance
+description: 'Réduisez la quantité de données lues par SELECT ... FINAL sur ReplacingMergeTree : filtrez sur les premières colonnes de la clé de tri, incluez la clé de partition dans la clé de tri et maîtrisez les paramètres associés.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Performance and Optimizations', 'Best Practices', 'Core Data Concepts']
+keywords: ['FINAL', 'ReplacingMergeTree', 'deduplication', 'partition pruning', 'sorting key', 'do_not_merge_across_partitions_select_final', 'max_final_threads']
+---
+
+Les fusions en arrière-plan d’une table `ReplacingMergeTree` finissent par supprimer les anciennes versions des lignes, mais à un instant donné, la table peut encore contenir plusieurs versions d’une même ligne. `SELECT ... FINAL` renvoie l’ensemble de résultats dédupliqué au moment de l’exécution de la requête. Son coût dépend du nombre de lignes à lire et à fusionner : pour qu’elle reste rapide, il faut donc permettre à la requête d’ignorer des données avant le début de la déduplication. Pour cela, filtrez sur les premières colonnes de la clé de tri et intégrez la clé de partition à la clé de tri.
+
+## Exemple de table {#example-table}
+
+```sql
+CREATE TABLE orders
+(
+    customer_id UInt32,
+    created_at DateTime,
+    order_id UInt64,
+    status LowCardinality(String),
+    amount Decimal(18, 2),
+    updated_at DateTime
+)
+ENGINE = ReplacingMergeTree(updated_at)
+PARTITION BY toYYYYMM(created_at)
+ORDER BY (customer_id, created_at, order_id);
+
+-- Keep the parts as inserted, so that the numbers below are reproducible.
+SYSTEM STOP MERGES orders;
+
+-- 1,000,000 orders of 10,000 customers, spread over six months.
+INSERT INTO orders
+SELECT
+    number % 10000,
+    toDateTime('2026-01-01 00:00:00') + INTERVAL (number % 180) DAY,
+    number,
+    'new',
+    number % 500,
+    toDateTime('2026-07-01 00:00:00')
+FROM numbers(1000000);
+
+-- A newer version of every tenth order.
+INSERT INTO orders
+SELECT
+    number % 10000,
+    toDateTime('2026-01-01 00:00:00') + INTERVAL (number % 180) DAY,
+    number,
+    'shipped',
+    number % 500,
+    toDateTime('2026-07-02 00:00:00')
+FROM numbers(1000000)
+WHERE number % 10 = 0;
+```
+
+La table contient désormais 1,100,000 lignes réparties en 12 parts (deux par mois), et `SELECT count() FROM orders FINAL` renvoie 1,000,000.
+
+## Filtrer sur les premières colonnes de la clé de tri {#filter-on-the-leading-sorting-key-columns}
+
+`FINAL` n&#39;a besoin de dédupliquer que les plages sélectionnées par l&#39;index primaire. `EXPLAIN ESTIMATE` indique le volume de données lu par une requête. Un filter sur une colonne qui ne fait pas partie de la clé de tri entraîne la lecture de toute la table :
+
+```sql
+EXPLAIN ESTIMATE
+SELECT sum(amount) FROM orders FINAL WHERE status = 'shipped';
+```
+
+```text
+   ┌─database─┬─table──┬─parts─┬────rows─┬─marks─┐
+1. │ default  │ orders │    12 │ 1100000 │   134 │
+   └──────────┴────────┴───────┴─────────┴───────┘
+```
+
+Un filter sur la première colonne de la clé de tri ne lit qu&#39;un granule par partie de données :
+
+```sql
+EXPLAIN ESTIMATE
+SELECT sum(amount) FROM orders FINAL WHERE customer_id = 42;
+```
+
+```text
+   ┌─database─┬─table──┬─parts─┬───rows─┬─marks─┐
+1. │ default  │ orders │    12 │ 104142 │    12 │
+   └──────────┴────────┴───────┴────────┴───────┘
+```
+
+Choisissez une clé de tri qui commence par les colonnes sur lesquelles portent les filters de vos requêtes `FINAL`, suivies des colonnes qui identifient une ligne.
+
+## Inclure la clé de partition dans la clé de tri {#keep-the-partition-key-inside-the-sorting-key}
+
+Dans l&#39;exemple, la clé de partition `toYYYYMM(created_at)` n&#39;utilise qu&#39;une colonne de la clé de tri. Les lignes ayant la même clé de tri se retrouvent donc toujours dans la même partition, ce que ClickHouse exploite de deux manières.
+
+Les partitions sont élaguées avant `FINAL` :
+
+```sql
+EXPLAIN ESTIMATE
+SELECT sum(amount) FROM orders FINAL WHERE created_at >= '2026-06-01 00:00:00';
+```
+
+```text
+   ┌─database─┬─table──┬─parts─┬───rows─┬─marks─┐
+1. │ default  │ orders │     2 │ 172205 │    21 │
+   └──────────┴────────┴───────┴────────┴───────┘
+```
+
+Chaque partition est dédupliquée séparément, au lieu de fusionner toutes les parts de la table. Une partition constituée d&#39;une seule partie fusionnée est lue sans aucun travail de déduplication : un mois déjà fusionné en une seule part ne coûte donc pas plus cher que sans `FINAL`. ClickHouse prend cette décision automatiquement lorsque [`enable_automatic_decision_for_merging_across_partitions_for_final`](/fr/reference/settings/session-settings/enable#enable_automatic_decision_for_merging_across_partitions_for_final) est activé (valeur par défaut). Pour cette décision, il se fonde sur la clé primaire, et non sur la clé de tri complète : si la table possède une `PRIMARY KEY` explicite plus courte que `ORDER BY`, les colonnes de la clé de partition doivent également figurer dans la `PRIMARY KEY`. Avec `PRIMARY KEY customer_id` sur la table d&#39;exemple, les partitions sont toujours élaguées, mais les parts de toutes les partitions restantes sont fusionnées entre elles.
+
+Si la clé de partition utilise une colonne absente de la clé de tri, ni l&#39;un ni l&#39;autre ne se produit. Sur une copie de cette table avec `ORDER BY (customer_id, order_id)`, la requête ci-dessus lit les 12 parts et 1,100,000 lignes : depuis la version 26.3, les partitions ne sont pas élaguées pour `FINAL` sur une telle table, car deux versions d&#39;une ligne peuvent se trouver dans des partitions différentes. Si vous savez que toutes les versions d&#39;une ligne restent toujours dans la même partition, vous pouvez modifier ce comportement manuellement :
+
+* [`do_not_merge_across_partitions_select_final = 1`](/fr/reference/settings/session-settings/other#do_not_merge_across_partitions_select_final) élague les partitions et déduplique chaque partition séparément. Sur la copie de la table, la requête lit alors de nouveau 2 parts et 172,205 lignes.
+* [`defer_partition_pruning_after_final = 0`](/fr/reference/settings/session-settings/other#defer_partition_pruning_after_final) rétablit uniquement l&#39;élagage des partitions.
+
+Ces deux paramètres peuvent renvoyer des doublons ou des versions obsolètes si cette hypothèse n&#39;est pas vérifiée. La clé de partition d&#39;une table existante ne peut pas être modifiée ; pour repartitionner, créez une nouvelle table et copiez-y les données.
+
+<Warning>
+  N&#39;ajoutez une colonne de partitionnement à la clé de tri que si sa valeur ne change jamais d&#39;une version à l&#39;autre d&#39;une ligne. C&#39;est la clé de tri qui identifie une ligne dans `ReplacingMergeTree` : deux lignes qui diffèrent sur une colonne quelconque de la clé de tri sont des lignes distinctes et ne sont jamais dédupliquées. Avec `PARTITION BY month ORDER BY (id, month)`, une commande qui reçoit une nouvelle version avec un autre `month` apparaît deux fois dans l&#39;ensemble de résultats de `FINAL`, une fois pour chaque mois. Avec `ORDER BY id`, la requête ne renvoie que la version la plus récente.
+</Warning>
+
+## Ce que ClickHouse fait déjà pour vous {#what-clickhouse-already-does-for-you}
+
+La mise à niveau est souvent l&#39;optimisation la moins coûteuse. Ces améliorations ne nécessitent aucune action de votre part, sauf si le paramètre [`compatibility`](/fr/reference/settings/session-settings/compatibility#compatibility) fige une version plus ancienne :
+
+| Version | Changement                                                                                                                                                                                                                                   |
+| ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 23.12   | Les plages de parts qui ne chevauchent aucune autre part selon la clé de tri sont lues sans l&#39;étape de fusion de `FINAL`. Avec peu de doublons, une requête `FINAL` coûte presque autant qu&#39;une requête sans `FINAL`. |
+| 25.6    | Les index de saut de données sont utilisés avec `FINAL` (`use_skip_indexes_if_final`, `use_skip_indexes_if_final_exact_mode`).                                                                                                               |
+| 25.10   | Pour les tables comportant une colonne `is_deleted`, les partitions ne contenant qu&#39;une seule part et les plages de parts sans chevauchement évitent également l&#39;étape de fusion de `FINAL`.                                     |
+| 26.9    | Les requêtes `FINAL` qui trient dans l&#39;ordre inverse de la clé de tri, comme `ORDER BY key DESC LIMIT n`, lisent les données directement dans cet ordre au lieu de les trier (`optimize_read_in_reverse_order_final`).                   |
+| 26.10   | Avec `FINAL`, les conditions portant sur les colonnes de la clé de tri sont déplacées vers `PREWHERE` (`optimize_move_to_prewhere_if_final`).                                                                                                |
+
+Deux autres paramètres méritent d&#39;être connus :
+
+* [`max_final_threads`](/fr/reference/settings/session-settings/max#max_final_threads) limite le nombre de fils d’exécution qui lisent les données pour une requête `FINAL`. La valeur par défaut correspond au nombre de cœurs CPU ; vérifiez donc qu&#39;aucun settings profile ne la réduit.
+* [`query_plan_optimize_lazy_final`](/fr/reference/settings/session-settings/query-plan#query_plan_optimize_lazy_final) (ajouté dans la version 26.4, désactivé par défaut) peut accélérer les requêtes dont la condition `WHERE` correspond à peu de lignes. ClickHouse collecte d&#39;abord les clés primaires des lignes qui satisfont la condition, s&#39;en sert pour restreindre les plages que `FINAL` doit traiter, puis ne lit les colonnes restantes que pour les lignes retenues. Il se rabat sur le `FINAL` standard lorsque la condition n&#39;est pas suffisamment sélective.
+
+## Pages associées {#related-pages}
+
+* [Guide `ReplacingMergeTree`](/fr/concepts/features/operations/update/replacing-merge-tree)
+* [Modificateur `FINAL`](/fr/reference/statements/select/from#final-modifier)
+* [Quelle est la différence entre `OPTIMIZE FINAL` et `FINAL` ?](/fr/resources/support-center/knowledge-base/performance-optimization/optimize-final-vs-final)
