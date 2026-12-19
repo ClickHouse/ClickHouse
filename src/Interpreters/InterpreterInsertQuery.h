@@ -151,8 +151,10 @@ private:
     size_t max_threads = 0;
     size_t max_insert_threads = 0;
 
-    /// For INSERT ... RETURNING: the processor with the copy of the data written into the table.
+    /// For INSERT ... RETURNING: the processor with the copy of the data written into the table,
+    /// and the metadata of the table it has the structure of.
     ProcessorPtr returning_output;
+    StorageMetadataPtr returning_metadata;
     /// The insert pushes to dependent materialized views sequentially (`parallel_view_processing = 0`),
     /// so the combined pipeline with the RETURNING query must not widen it.
     bool returning_insert_views_serial = false;
