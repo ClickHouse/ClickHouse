@@ -106,7 +106,7 @@ struct ObjectStorageQueueTableMetadata
     ObjectStorageQueueBucketingMode getBucketingMode() const;
     ObjectStorageQueuePartitioningMode getPartitioningMode() const;
 
-    void adjustFromKeeper(const ObjectStorageQueueTableMetadata & from_zk);
+    void adjustFromKeeper(const ObjectStorageQueueTableMetadata & from_zk, bool strict);
 
     void checkEquals(const ObjectStorageQueueTableMetadata & from_zk) const;
 
