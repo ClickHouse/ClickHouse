@@ -1302,16 +1302,31 @@ bool StorageBuffer::canMoveConditionsToPrewhere() const
     return false;
 }
 
+bool StorageBuffer::supportsSubcolumns() const
+{
+    auto destination = getDestinationTable();
+    if (!destination)
+        return true;
+
+    /// read passes the requested subcolumns to the destination, which must read them (StripeLog can not) and resolve them the same way.
+    if (!destination->supportsSubcolumns())
+        return false;
+
+    auto own_metadata = getInMemoryMetadataPtr(getContext(), false);
+    auto destination_metadata = destination->getInMemoryMetadataPtr(getContext(), false);
+    return !targetShadowsSubcolumns(destination_metadata->getColumns(), own_metadata->getColumns());
+}
+
 bool StorageBuffer::supportsOptimizationToSubcolumns() const
 {
-    if (auto destination = getDestinationTable())
+    if (auto destination = getDestinationTable(); destination && supportsSubcolumns())
         return destination->supportsOptimizationToSubcolumns();
     return false;
 }
 
 bool StorageBuffer::supportsOptimizationToTupleElementSubcolumns() const
 {
-    if (auto destination = getDestinationTable())
+    if (auto destination = getDestinationTable(); destination && supportsSubcolumns())
         return destination->supportsOptimizationToTupleElementSubcolumns();
     return false;
 }

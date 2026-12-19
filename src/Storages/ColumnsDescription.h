@@ -420,4 +420,8 @@ class IStorage;
 /// their children's types, so every column must be in the PREWHERE contract.
 bool canPushDownRowPolicyFilter(const IStorage & storage, const ColumnsDescription & columns, const Names & required_columns);
 
+/// Whether `target_columns` resolves a name that `columns` reads as a subcolumn of its column `P` to another column, while
+/// it has `P` as well, e.g. its own column `s.size` next to `s String`.
+bool targetShadowsSubcolumns(const ColumnsDescription & target_columns, const ColumnsDescription & columns);
+
 }

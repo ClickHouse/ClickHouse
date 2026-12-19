@@ -1437,6 +1437,28 @@ Strings StorageMaterializedView::getDataPaths() const
     return {};
 }
 
+bool StorageMaterializedView::supportsSubcolumns() const
+{
+    /// readImpl passes the requested subcolumns to the target table, so it must resolve them to the same columns.
+    auto target_table = getTargetTable();
+    if (!target_table->supportsSubcolumns())
+        return false;
+
+    auto view_metadata = IStorage::getInMemoryMetadataPtr(getContext(), false);
+    auto target_metadata = target_table->getInMemoryMetadataPtr(getContext(), false);
+    return !targetShadowsSubcolumns(target_metadata->getColumns(), view_metadata->getColumns());
+}
+
+bool StorageMaterializedView::supportsOptimizationToSubcolumns() const
+{
+    return supportsSubcolumns() && getTargetTable()->supportsOptimizationToSubcolumns();
+}
+
+bool StorageMaterializedView::supportsOptimizationToTupleElementSubcolumns() const
+{
+    return supportsSubcolumns() && getTargetTable()->supportsOptimizationToTupleElementSubcolumns();
+}
+
 bool StorageMaterializedView::supportsColumnsWithDynamicStructure() const
 {
     /// If target table was not created yet, we don't know if it supports dynamic subcolumns or not,
