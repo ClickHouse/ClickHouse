@@ -1550,9 +1550,9 @@ ClickHouse 可以使用一种内部帧格式压缩 `Native` 流中的列数据�
 
 `0x9f` (`ZXC`) 是一种 **beta** 的非对称 LZ 编解码器：压缩较慢，但解压极快，压缩率介于 `LZ4` 和 `ZSTD` 之间。只有启用 `enable_zxc_codec` 设置后，才能使用 `CODEC(ZXC)` 创建表；但解压时始终接受该方法字节，以确保先前写入的数据仍可读取。
 
-`0xa0` (`PCO`) 是一种适用于定宽数值列的 **beta** 无损编解码器，由 pcodec Rust 库实现。只有启用 `enable_pco_codec` 设置后，才能使用 `CODEC(PCO)` 创建表。在包含该库的构建中，解压时始终接受该方法字节，以确保先前写入的数据仍可读取。若服务器构建时未包含该库 (未启用 Rust，或设置了 `ENABLE_PCO=OFF`) ，则不会注册该编解码器，并会以 `UNKNOWN_CODEC` 错误拒绝 `0xa0` 帧。
+`0xa0` (`PCO`) 是一种适用于定宽数值列的 **beta** 无损编解码器。其编码器为 pcodec Rust 库，解码器则内置于 ClickHouse 中。只有启用 `enable_pco_codec` 设置后，才能使用 `CODEC(PCO)` 创建表。在包含该库的构建中，解压时始终接受该方法字节，以确保先前写入的数据仍可读取。若服务器构建时未包含该库 (未启用 Rust，或设置了 `ENABLE_PCO=OFF`) ，则不会注册该编解码器，并会以 `UNKNOWN_CODEC` 错误拒绝 `0xa0` 帧。
 
-`0xa1` (`GDeflate`) 是一种 **Experimental** 的 Deflate 变体，其块可由 GPU 并行解压。只有启用 `enable_gdeflate_codec` 设置后，才能使用 `CODEC(GDeflate)` 创建表；但解压时始终接受该方法字节，以确保先前写入的数据仍可读取。
+`0xa1` (`GDeflate`) 是一种 **Experimental** 的 Deflate 变体，其数据块可由 GPU 并行解压。只有启用 `enable_gdeflate_codec` 设置后，才能使用 `CODEC(GDeflate)` 创建表；但解压时始终接受该方法字节，以确保先前写入的数据仍可读取。
 
 `0xa2` (`Wallaby`) 是一种适用于 `Float32` 和 `Float64` 列的 **Experimental** 无损编解码器：它将每个最多包含 16384 个值的块中的值转换为整数 (公分母的分子、某个常量的倍数或位模式) ，根据前面的值预测这些整数，再使用字母表针对该块拟合的熵编码器 (tANS) 对残差进行编码；该块以一个字节开头，其中保存格式版本和浮点宽度。只有启用 `enable_wallaby_codec` 设置后，才能使用 `CODEC(Wallaby)` 创建表；但解压时始终接受该方法字节，以确保先前写入的数据仍可读取。
 
