@@ -130,7 +130,8 @@ ColumnWithTypeAndName getLeastSuperColumn(
         }
     }
 
-    /// A Field has no element names, so constants of other types are compared and kept in the result type.
+    /// Each branch compares its constant with the header's before the cast, so the header stays Const
+    /// only if no constant changes when cast to the result type.
     Field value;
     if (save_constness)
     {
@@ -139,15 +140,15 @@ ColumnWithTypeAndName getLeastSuperColumn(
         {
             for (size_t i = 0; i < columns.size(); ++i)
             {
-                const auto & data = assert_cast<const ColumnConst &>(*columns[i]->column).getDataColumnPtr();
-                Field converted = (*castColumn({data, types[i], ""}, result.type))[0];
-                if (i == 0)
-                    value = std::move(converted);
-                else if (converted != value)
+                const auto & column_const = assert_cast<const ColumnConst &>(*columns[i]->column);
+                Field converted = (*castColumn({column_const.getDataColumnPtr(), types[i], ""}, result.type))[0];
+                if (converted != column_const.getField())
                 {
                     save_constness = false;
                     break;
                 }
+                if (i == 0)
+                    value = std::move(converted);
             }
         }
     }

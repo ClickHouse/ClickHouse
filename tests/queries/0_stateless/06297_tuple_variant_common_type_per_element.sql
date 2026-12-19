@@ -143,6 +143,7 @@ SELECT toTypeName(ifNull(if(number = 0, NULL, CAST(tuple(number), 'Tuple(x UInt6
 SELECT toTypeName(t), t FROM (SELECT CAST(tuple(1), 'Tuple(x UInt64)') AS t UNION ALL SELECT CAST((2, 'b'), 'Tuple(x UInt64, y String)')) ORDER BY t.x;
 SELECT toTypeName(t), t FROM (SELECT CAST(tuple(toDate('1970-01-02')), 'Tuple(a Date)') AS t UNION ALL SELECT CAST(tuple(toUInt64(1)), 'Tuple(b UInt64)') AS t) ORDER BY t.b;
 SELECT t, t.a, t.b FROM (SELECT CAST((toDate('1970-01-06'), toUInt16(1)), 'Tuple(a Date, b UInt16)') AS t UNION ALL SELECT CAST((toUInt16(5), toDate('1970-01-02')), 'Tuple(b UInt16, a Date)') AS t) ORDER BY t.b;
+SELECT toTypeName(t), t FROM (SELECT CAST(tuple(toDate('1970-01-01')), 'Tuple(a Date)') AS t UNION ALL SELECT CAST(tuple(toUInt64(0)), 'Tuple(b UInt64)') AS t);
 
 SELECT '-- named tuples by name: Merge';
 DROP TABLE IF EXISTS tvc_bmerge;
