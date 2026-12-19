@@ -1,4 +1,4 @@
-#include <Parsers/Prometheus/parseTimeSeriesTypes.h>
+#include <Storages/TimeSeries/parseTimeSeriesTypes.h>
 
 #include <Common/DateLUT.h>
 #include <Common/IntervalKind.h>

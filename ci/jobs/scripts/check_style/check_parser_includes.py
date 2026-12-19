@@ -58,18 +58,14 @@ EXCEPTIONS = {
     ("src/Parsers/Kusto/KQLFunctions.cpp", "AggregateFunctions/AggregateFunctionFactory.h"),
 
 
-    ("src/Parsers/Prometheus/parseTimeSeriesTypes.cpp", "Core/ConstantValue.h"),
 
 
     ("src/Parsers/ASTSetQuery.cpp", "Core/SettingsSecrets.h"),
     ("src/Parsers/Access/ASTSettingsProfileElement.cpp", "Core/SettingsSecrets.h"),
 
 
-    ("src/Parsers/Prometheus/parseTimeSeriesTypes.cpp", "DataTypes/DataTypeInterval.h"),
 
-    ("src/Parsers/Prometheus/parseTimeSeriesTypes.cpp", "DataTypes/DataTypeLowCardinality.h"),
 
-    ("src/Parsers/Prometheus/parseTimeSeriesTypes.cpp", "DataTypes/DataTypesDecimal.h"),
 
 
 
@@ -105,7 +101,6 @@ EXCEPTIONS = {
 
 
 
-    ("src/Parsers/Prometheus/stepsInTimeSeriesRange.h", "Storages/TimeSeries/PrometheusQueryToSQL/ConverterDefs.h"),
 }
 
 INCLUDE = re.compile(r'^\s*#\s*include\s*[<"]([^>"]+)[>"]')
