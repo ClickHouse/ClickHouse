@@ -989,6 +989,7 @@ void QueryAnalyzer::replaceNodesWithPositionalArguments(QueryTreeNodePtr & node_
 
         /// Only integer literals are positions. A `Bool` constant also materializes as a `UInt64` `Field`.
         if (!constant_node
+            || replace_transformer_constants.contains(*node_to_replace)
             || !isNativeInteger(constant_node->getResultType())
             || isBool(constant_node->getResultType())
             || (constant_node->getValue().getType() != Field::Types::UInt64
@@ -3986,6 +3987,8 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                             if (it != replace_transformer_mappings.end())
                             {
                                 current = it->second->clone();
+                                if (current->as<ConstantNode>())
+                                    replace_transformer_constants.insert(current);
                                 return;
                             }
                         }

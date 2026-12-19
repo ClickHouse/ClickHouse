@@ -424,6 +424,9 @@ private:
     /// Global resolve expression node to tree size
     std::unordered_map<QueryTreeNodePtr, size_t> node_to_tree_size;
 
+    /// Constants a `REPLACE` column transformer put in place of a column, they are not positional arguments
+    std::unordered_set<QueryTreeNodePtr> replace_transformer_constants;
+
     /// The number of nodes in all the copies of lambdas made by the analysis, including the copies that were dropped
     size_t lambda_copies_tree_size = 0;
 
