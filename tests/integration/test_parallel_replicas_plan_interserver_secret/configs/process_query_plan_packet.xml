@@ -1,0 +1,4 @@
+<clickhouse>
+    <!-- Overrides the integration default: a query plan from a client is refused. -->
+    <process_query_plan_packet>false</process_query_plan_packet>
+</clickhouse>
