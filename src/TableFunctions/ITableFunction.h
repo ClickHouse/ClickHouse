@@ -272,6 +272,8 @@ struct TableFunctionProperties
     /// The position among the arguments of the name of a named collection, if the function takes one as an identifier.
     /// The hosts of a replay may use the collection named this way, see `getNamedCollectionsOfQuery`.
     std::optional<size_t> named_collection_argument = std::nullopt;
+    /// Whether the argument at `position` is a query run on every read, like the input queries of `executable`.
+    bool (*is_expression_argument_fn)(const ASTs & arguments, size_t position) = nullptr;
 };
 
 

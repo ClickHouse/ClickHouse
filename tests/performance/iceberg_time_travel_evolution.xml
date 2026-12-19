@@ -27,7 +27,7 @@
     <substitution><name>k5</name><values><value>16</value><value>17</value><value>18</value><value>19</value></values></substitution>
 </substitutions>
 
-<create_query>CREATE TABLE itt (l_orderkey Int32, l_partkey Int32, l_quantity Float32, l_extendedprice Float64, l_shipdate Date, l_shipmode String) ENGINE = IcebergS3(perf_s3, filename = 'iceberg_time_travel_' || toString(toUnixTimestamp64Micro(now64(6))) || '/')</create_query>
+<create_query>CREATE TABLE itt (l_orderkey Int32, l_partkey Int32, l_quantity Float32, l_extendedprice Float64, l_shipdate Date, l_shipmode String) ENGINE = IcebergS3(perf_s3, filename = 'iceberg_time_travel_' || toString(toUnixTimestamp64Micro(now64(6))) || '/') SETTINGS compatibility = '26.11'</create_query>
 <fill_query>INSERT INTO itt SELECT l_orderkey, l_partkey, l_quantity, l_extendedprice, l_shipdate, l_shipmode FROM tpch10.lineitem WHERE l_orderkey % 20 = {k1} SETTINGS max_insert_threads = 1, iceberg_insert_max_rows_in_data_file = 10000000</fill_query>
 <fill_query>ALTER TABLE itt ADD COLUMN l_tax Nullable(Float64)</fill_query>
 <fill_query>INSERT INTO itt SELECT l_orderkey, l_partkey, l_quantity, l_extendedprice, l_shipdate, l_shipmode, l_tax FROM tpch10.lineitem WHERE l_orderkey % 20 = {k2} SETTINGS max_insert_threads = 1, iceberg_insert_max_rows_in_data_file = 10000000</fill_query>
@@ -38,7 +38,7 @@
 <fill_query>INSERT INTO itt SELECT l_orderkey, l_partkey, l_quantity, l_extendedprice, l_shipdate, l_shipmode, l_tax FROM tpch10.lineitem WHERE l_orderkey % 20 = {k4} SETTINGS max_insert_threads = 1, iceberg_insert_max_rows_in_data_file = 10000000</fill_query>
 <fill_query>ALTER TABLE itt DROP COLUMN l_shipmode</fill_query>
 <fill_query>INSERT INTO itt SELECT l_orderkey, l_partkey, l_quantity, l_extendedprice, l_shipdate, l_tax FROM tpch10.lineitem WHERE l_orderkey % 20 = {k5} SETTINGS max_insert_threads = 1, iceberg_insert_max_rows_in_data_file = 10000000</fill_query>
-<fill_query>CREATE TABLE itt_v15 ENGINE = IcebergS3(perf_s3, filename = (SELECT extract(_path, 'iceberg_time_travel_[0-9]+/') FROM itt LIMIT 1)) SETTINGS iceberg_metadata_file_path = 'metadata/v15.metadata.json'</fill_query>
+<fill_query>CREATE TABLE itt_v15 ENGINE = IcebergS3(perf_s3, filename = (SELECT extract(_path, 'iceberg_time_travel_[0-9]+/') FROM itt LIMIT 1)) SETTINGS iceberg_metadata_file_path = 'metadata/v15.metadata.json', compatibility = '26.11'</fill_query>
 
 <fill_query>SELECT throwIf(count() != 20) FROM system.iceberg_history WHERE database = 'default' AND table = 'itt'</fill_query>
 <fill_query>SELECT throwIf(count() != 20 OR uniqExact(schema_id) != 5) FROM system.iceberg_files WHERE database = 'default' AND table = 'itt' AND content = 0</fill_query>

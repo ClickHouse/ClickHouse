@@ -1,5 +1,13 @@
 #include <Storages/StorageFactory.h>
 #include <Access/Common/AccessRightsElement.h>
+#include <AggregateFunctions/AggregateFunctionFactory.h>
+#include <Functions/FunctionFactory.h>
+#include <Functions/UserDefined/FunctionProperties.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
+#include <Interpreters/InDepthNodeVisitor.h>
+#include <Interpreters/misc.h>
+#include <WindowFunctions/WindowFunctionFactory.h>
 #include <Storages/ConstraintsDescription.h>
 #include <Storages/IStorage.h>
 #include <Storages/KeyDescription.h>
@@ -12,7 +20,9 @@
 #include <Databases/IDatabase.h>
 #include <Interpreters/DDLTask.h>
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTSubquery.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Common/Exception.h>
@@ -21,6 +31,9 @@
 #include <Common/JemallocMergeTreeArena.h>
 #include <Common/MemoryTrackerUtils.h>
 #include <Common/StringUtils.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
 #include <Core/Settings.h>
@@ -36,6 +49,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool allow_nondeterministic_engine_arguments;
     extern const SettingsBool cloud_mode;
     extern const SettingsBool database_replicated_allow_only_replicated_engine;
     extern const SettingsBool log_queries;
@@ -71,6 +85,325 @@ bool isReplayedTableDefinition(
 {
     return !isFreshDefinition(mode) || query.attach_short_syntax || isSecondaryDDLReplay(local_context)
         || local_context->isRecoveryFromStoredMetadata();
+}
+
+
+namespace
+{
+
+/// Finds the first subquery or non-deterministic regular, window or order-dependent aggregate function. Other names, such
+/// as `headers`, are skipped, but their arguments are searched.
+struct NonDeterministicArgumentMatcher
+{
+    struct Data
+    {
+        ContextPtr context;
+        std::optional<String> reason;
+    };
+
+    static bool needChildVisit(const ASTPtr &, const ASTPtr &) { return true; }
+
+    static void visit(const ASTPtr & node, Data & data)
+    {
+        if (data.reason)
+            return;
+
+        if (node->as<ASTSubquery>())
+        {
+            data.reason = "contains a subquery";
+            return;
+        }
+
+        const auto * function = node->as<ASTFunction>();
+        if (!function)
+            return;
+
+        if (const auto properties = tryGetFunctionProperties(function->name, data.context))
+        {
+            if (!properties->is_deterministic && properties->name != "currentDatabase")
+                data.reason = "calls the non-deterministic function " + properties->name;
+            return;
+        }
+
+        if (WindowFunctionFactory::instance().isWindowFunctionName(function->name))
+        {
+            data.reason = "calls the non-deterministic function " + function->name;
+            return;
+        }
+        const auto aggregate_properties = AggregateFunctionFactory::instance().tryGetProperties(function->name, function->getNullsAction());
+        if (aggregate_properties && aggregate_properties->is_order_dependent)
+            data.reason = "calls the non-deterministic function " + function->name;
+    }
+};
+
+/// Where a node is. A bare name is a name, not a call, as an argument of an engine or of an unknown function such as `headers`,
+/// as a side of `key = value` there, and as an element of a tuple or an array that is an engine argument.
+enum class ArgumentPosition : uint8_t
+{
+    Engine,
+    UnknownFunction,
+    Expression,
+};
+
+using Names = UnorderedSetWithMemoryTracking<String>;
+
+/// The part of a name that a lambda parameter or an alias binds: `t` of `t.items`.
+const String & firstNamePart(const ASTIdentifier & identifier)
+{
+    return identifier.name_parts.empty() ? identifier.name() : identifier.name_parts.front();
+}
+
+/// `bound` and the names that the parameters of a lambda with `arguments` bind.
+Names bindLambdaParameters(const ASTs & arguments, Names bound)
+{
+    if (const auto * parameters = arguments[0]->as<ASTFunction>(); parameters && parameters->arguments)
+    {
+        for (const auto & parameter : parameters->arguments->children)
+        {
+            if (const auto * identifier = parameter->as<ASTIdentifier>())
+                bound.insert(identifier->name());
+        }
+    }
+    return bound;
+}
+
+/// The aliases of an expression, which the analyzer resolves before a niladic function or a table, without the ones in a lambda,
+/// which has its own and sees these. An alias that reaches a cycle through the names in alias expressions can be resolved in
+/// another way, so it does not bind a name. `bound` are the lambda parameters in this scope.
+class ExpressionAliases
+{
+public:
+    ExpressionAliases(const IAST & root, const Names & bound_, const ExpressionAliases * parent_)
+        : bound(bound_)
+        , parent(parent_)
+    {
+        collectAliases(root);
+
+        /// An alias binds once every alias that its expressions name binds. A name of an enclosing scope cannot lead back here.
+        UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<String>> named_by;
+        UnorderedMapWithMemoryTracking<String, size_t> unbound_names;
+        VectorWithMemoryTracking<String> to_bind;
+        for (const auto & [alias, nodes] : expressions)
+        {
+            Names names;
+            for (const auto * node : nodes)
+                collectNames(*node, /*bound=*/ {}, names);
+            size_t count = 0;
+            for (const auto & name : names)
+            {
+                if (expressions.contains(name))
+                {
+                    named_by[name].push_back(alias);
+                    ++count;
+                }
+            }
+            unbound_names[alias] = count;
+            if (count == 0)
+                to_bind.push_back(alias);
+        }
+        while (!to_bind.empty())
+        {
+            String alias = std::move(to_bind.back());
+            to_bind.pop_back();
+            for (const auto & user : named_by[alias])
+            {
+                if (--unbound_names[user] == 0)
+                    to_bind.push_back(user);
+            }
+            binding.insert(std::move(alias));
+        }
+    }
+
+    [[nodiscard]] bool isAlias(const String & name) const { return findScope(name) != nullptr; }
+
+    [[nodiscard]] bool binds(const ASTIdentifier & identifier) const
+    {
+        const auto * scope = identifier.compound() ? nullptr : findScope(identifier.name());
+        return scope && scope->binding.contains(identifier.name());
+    }
+
+    /// On the right side of `IN`, an alias of a name is resolved like that name, in the scope of the alias. A member `a.x` that the
+    /// alias `a` does not have is the table `x` of the database `a`.
+    [[nodiscard]] bool bindsValue(const ASTIdentifier & identifier) const
+    {
+        UnorderedSetWithMemoryTracking<const IAST *> checked;
+        VectorWithMemoryTracking<std::pair<const ExpressionAliases *, const ASTIdentifier *>> to_check{{this, &identifier}};
+        while (!to_check.empty())
+        {
+            auto [from, name] = to_check.back();
+            to_check.pop_back();
+            const String & alias = firstNamePart(*name);
+            if (from->bound.contains(alias))
+                continue;
+            const auto * scope = from->findScope(alias);
+            if (!scope || !scope->binding.contains(alias) || (name->compound() && DatabaseCatalog::instance().isDatabaseExist(alias)))
+                return false;
+            for (const auto * node : scope->expressions.at(alias))
+            {
+                if (node->as<ASTTableIdentifier>())
+                    return false;
+                const auto * next = node->as<ASTIdentifier>();
+                if (next && checked.insert(node).second)
+                    to_check.emplace_back(scope, next);
+            }
+        }
+        return true;
+    }
+
+private:
+    const Names & bound;
+    const ExpressionAliases * parent;
+    UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<const IAST *>> expressions;
+    Names binding;
+
+    [[nodiscard]] const ExpressionAliases * findScope(const String & name) const
+    {
+        for (const auto * scope = this; scope; scope = scope->parent)
+        {
+            if (scope->expressions.contains(name))
+                return scope;
+        }
+        return nullptr;
+    }
+
+    void collectAliases(const IAST & node)
+    {
+        if (auto alias = node.tryGetAlias(); !alias.empty())
+            expressions[alias].push_back(&node);
+        if (const auto * function = node.as<ASTFunction>(); function && function->name == "lambda")
+            return;
+        for (const auto & child : node.children)
+            collectAliases(*child);
+    }
+
+    static void collectNames(const IAST & node, const Names & bound, Names & names)
+    {
+        const auto * identifier = node.as<ASTIdentifier>();
+        if (!identifier)
+            identifier = node.as<ASTTableIdentifier>();
+        const auto * function = node.as<ASTFunction>();
+        if (identifier)
+        {
+            const auto & name = firstNamePart(*identifier);
+            if (!bound.contains(name))
+                names.insert(name);
+        }
+        else if (function && function->name == "lambda" && function->arguments && function->arguments->children.size() == 2)
+        {
+            const ASTs & arguments = function->arguments->children;
+            collectNames(*arguments[1], bindLambdaParameters(arguments, bound), names);
+            return;
+        }
+        else if (function)
+        {
+            names.insert(function->name);
+        }
+
+        for (const auto & child : node.children)
+            collectNames(*child, bound, names);
+    }
+};
+
+/// Why a bare name that neither an enclosing lambda nor an alias binds makes `node` non-deterministic: it calls a niladic
+/// function such as `today`, or it is a table on the right side of `IN`.
+std::optional<String> findNonDeterministicName(
+    const ASTPtr & node, ArgumentPosition position, const Names & bound, const ExpressionAliases * aliases, const ContextPtr & context);
+
+std::optional<String> findNonDeterministicNameInExpression(
+    const ASTPtr & value, const Names & bound, const ExpressionAliases & aliases, const ContextPtr & context)
+{
+    const auto * identifier = value->as<ASTIdentifier>();
+    if (!identifier)
+        return findNonDeterministicName(value, ArgumentPosition::Expression, bound, &aliases, context);
+    if (bound.contains(identifier->name()) || aliases.binds(*identifier))
+        return {};
+
+    const auto resolver = FunctionFactory::instance().tryGet(identifier->name(), context);
+    if (resolver && resolver->allowsOmittingParentheses() && !resolver->isDeterministic() && resolver->getName() != "currentDatabase")
+        return "calls the non-deterministic function " + resolver->getName();
+    return {};
+}
+
+std::optional<String> findNonDeterministicName(
+    const ASTPtr & node, ArgumentPosition position, const Names & bound, const ExpressionAliases * aliases, const ContextPtr & context)
+{
+    const auto * function = node->as<ASTFunction>();
+    if (!function || !function->arguments)
+        return {};
+
+    const ASTs & arguments = function->arguments->children;
+    if (function->name == "lambda" && arguments.size() == 2)
+    {
+        const Names lambda_bound = bindLambdaParameters(arguments, bound);
+        const ExpressionAliases lambda_aliases(*arguments[1], lambda_bound, aliases);
+        return findNonDeterministicNameInExpression(arguments[1], lambda_bound, lambda_aliases, context);
+    }
+
+    const auto properties = tryGetFunctionProperties(function->name, context);
+    /// The arguments of a lambda called by its alias are expressions.
+    const bool is_known = properties || (aliases && aliases->isAlias(function->name));
+    const bool reads_names = !is_known
+        || (properties && properties->name == "equals" && position != ArgumentPosition::Expression)
+        || (properties && position == ArgumentPosition::Engine && (properties->name == "tuple" || properties->name == "array"));
+    const auto arguments_position = is_known ? ArgumentPosition::Expression : ArgumentPosition::UnknownFunction;
+
+    /// The outermost known function is evaluated as one expression, with its own aliases.
+    std::optional<ExpressionAliases> expression_aliases;
+    if (!reads_names && !aliases)
+        aliases = &expression_aliases.emplace(*node, bound, nullptr);
+
+    if (functionIsInOrGlobalInOperator(function->name) && arguments.size() == 2)
+    {
+        const auto * set = arguments[1]->as<ASTIdentifier>();
+        if ((set && !bound.contains(firstNamePart(*set)) && !(aliases && aliases->bindsValue(*set))) || arguments[1]->as<ASTTableIdentifier>())
+            return "reads a table with IN";
+    }
+
+    for (const auto & argument : arguments)
+    {
+        auto found = reads_names ? findNonDeterministicName(argument, arguments_position, bound, /*aliases=*/ nullptr, context)
+                                 : findNonDeterministicNameInExpression(argument, bound, *aliases, context);
+        if (found)
+            return found;
+    }
+    return {};
+}
+
+}
+
+void checkEngineArgumentsAreDeterministic(
+    const ASTFunction & engine, std::string_view kind, std::string_view object,
+    StorageFactory::IsExpressionArgumentFn * is_expression_argument, const ContextPtr & context)
+{
+    if (!engine.arguments || context->getSettingsRef()[Setting::allow_nondeterministic_engine_arguments])
+        return;
+
+    const ASTs & arguments = engine.arguments->children;
+    for (size_t i = 0; i < arguments.size(); ++i)
+    {
+        if (is_expression_argument && is_expression_argument(arguments, i))
+            continue;
+
+        ASTPtr argument = arguments[i];
+        if (!UserDefinedSQLFunctionFactory::instance().empty())
+        {
+            argument = argument->clone();
+            UserDefinedSQLFunctionVisitor::visit(argument, context);
+        }
+
+        NonDeterministicArgumentMatcher::Data data{.context = context, .reason = {}};
+        ConstInDepthNodeVisitor<NonDeterministicArgumentMatcher, true>(data).visit(argument);
+        if (!data.reason)
+            data.reason = findNonDeterministicName(argument, ArgumentPosition::Engine, /*bound=*/ {}, /*aliases=*/ nullptr, context);
+        /// The argument itself is not in the message: it can hold a secret.
+        if (data.reason)
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "Argument {} of the {} {} {}. Its value can differ each time the {} is loaded, or be stored in the {} "
+                "definition, which writes a secret to the metadata file and to backups. Use a literal value or a named collection "
+                "for secrets, or set allow_nondeterministic_engine_arguments = 1",
+                i + 1, kind, engine.name, *data.reason, object, object);
+    }
 }
 
 
@@ -505,6 +838,27 @@ AccessRightsElements StorageFactory::getCreateAccess(const ASTCreateQuery & crea
     {
         return features.get_create_access_fn ? features.get_create_access_fn(changes) : AccessRightsElements{};
     });
+}
+
+void StorageFactory::checkEngineArgumentsAreDeterministic(const ASTCreateQuery & create, const ContextPtr & context) const
+{
+    auto check = [&](const ASTStorage & storage)
+    {
+        if (!storage.engine)
+            return;
+        auto it = storages.find(storage.engine->name);
+        if (it != storages.end())
+            DB::checkEngineArgumentsAreDeterministic(
+                *storage.engine, "table engine", "table", it->second.features.is_expression_argument_fn, context);
+    };
+
+    if (create.storage)
+        check(*create.storage);
+    if (create.targets)
+    {
+        for (const ASTStorage * inner_engine : create.targets->getInnerEngines())
+            check(*inner_engine);
+    }
 }
 
 AccessRightsElements StorageFactory::collectAccess(

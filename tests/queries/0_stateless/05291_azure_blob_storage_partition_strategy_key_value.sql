@@ -34,6 +34,7 @@ SELECT name, partition_key FROM system.tables WHERE database = currentDatabase()
 
 -- The stored definition keeps the value of a key-value argument, not its expression.
 SET use_hive_partitioning = 1;
+SET allow_nondeterministic_engine_arguments = 1;
 CREATE TABLE t_kv_expr (id UInt64, v String)
 ENGINE = AzureBlobStorage('http://localhost:11111/devstoreaccount1?sig=X', 'cont', 'data', 'CSV', partition_strategy = if(getSetting('use_hive_partitioning'), 'hive', 'none'))
 PARTITION BY id;

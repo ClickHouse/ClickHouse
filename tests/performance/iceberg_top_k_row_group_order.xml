@@ -12,7 +12,7 @@
     <create_query>
         CREATE TABLE iceberg_top_k (k Int64, v Int64, m Int32, s String)
         ENGINE = IcebergLocal((SELECT value FROM system.server_settings WHERE name = 'user_files_path') || '/iceberg_top_k_' || toString(toUnixTimestamp64Micro(now64(6))) || '/', 'Parquet')
-        SETTINGS output_format_parquet_row_group_size = 100000
+        SETTINGS output_format_parquet_row_group_size = 100000, compatibility = '26.11'
     </create_query>
     <fill_query>
         INSERT INTO iceberg_top_k

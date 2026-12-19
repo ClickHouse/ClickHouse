@@ -4,6 +4,7 @@
 
 -- A subcolumn of a struct inside an Iceberg list (`l.x`, `s.l.y`) read from Parquet data files.
 
+SET allow_nondeterministic_engine_arguments = 1;
 SET allow_insert_into_iceberg = 1, use_iceberg_metadata_files_cache = 0, iceberg_delete_data_on_drop = 1, async_insert = 0;
 
 CREATE TEMPORARY TABLE iceberg_path AS

@@ -1475,6 +1475,9 @@ void registerStorageMergeTree(StorageFactory & factory)
         .stores_data_on_disk = true,
         .supports_temporary = true,
         .supports_quantized_codec = true,
+        /// Only the first argument, the name of a Graphite config, can be computed. Then come column names and the key
+        /// expressions over the columns of the deprecated syntax, which the engine does not evaluate.
+        .is_expression_argument_fn = [](const ASTs &, size_t position) { return position >= 1; },
     };
 
     factory.registerStorage("MergeTree", create, SecretArgumentsSpec{}, features, Documentation{
@@ -4607,6 +4610,8 @@ This is a very inefficient way to select data. Don't use it for large tables.
     features.supports_unique_key = false;
     /// A replicated/shared MergeTree is not a lightweight session object and must not be a temporary table.
     features.supports_temporary = false;
+    /// The same after the ZooKeeper path and the replica name.
+    features.is_expression_argument_fn = [](const ASTs &, size_t position) { return position >= 3; };
 
     factory.registerStorage("ReplicatedMergeTree", create, SecretArgumentsSpec{}, features, Documentation{
         .description = R"DOCS_MD(

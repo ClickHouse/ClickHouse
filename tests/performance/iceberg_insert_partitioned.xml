@@ -14,7 +14,7 @@
     <create_query>
         CREATE TABLE iceberg_insert_partitioned (id Int64, region String)
         ENGINE = IcebergLocal((SELECT value FROM system.server_settings WHERE name = 'user_files_path') || '/iceberg_insert_partitioned_' || toString(toUnixTimestamp64Micro(now64(6))) || '/', 'Parquet')
-        PARTITION BY (region)
+        PARTITION BY (region) SETTINGS compatibility = '26.11'
     </create_query>
 
     <query>
