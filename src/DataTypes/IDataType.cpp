@@ -217,10 +217,10 @@ DataTypePtr IDataType::tryGetSubcolumnType(std::string_view subcolumn_name, cons
     return subcolumn_data ? subcolumn_data->data.type : nullptr;
 }
 
-DataTypePtr IDataType::getSubcolumnType(std::string_view subcolumn_name) const
+DataTypePtr IDataType::getSubcolumnType(std::string_view subcolumn_name, size_t initial_array_level) const
 {
     auto data = SubstreamData(getDefaultSerialization()).withType(getPtr());
-    return getSubcolumnInfo(subcolumn_name, data, {}, true)->data.type;
+    return getSubcolumnInfo(subcolumn_name, data, initial_array_level, true)->data.type;
 }
 
 std::optional<IDataType::SubcolumnInfo> IDataType::tryGetSubcolumnInfo(std::string_view subcolumn_name) const

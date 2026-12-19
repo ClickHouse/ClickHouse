@@ -27,6 +27,10 @@ namespace DB
     ONCE(transaction_metadata_store_fail) \
     ONCE(transaction_mutation_csn_store_fail) \
     REGULAR(executing_graph_build_fail) \
+    REGULAR(serialization_spill_fail_write) \
+    REGULAR(serialization_spill_fail_part_disk) \
+    REGULAR(serialization_spill_read_eof) \
+    ONCE(serialization_spill_reserve_more_refused) \
     PAUSEABLE_ONCE(polling_queue_before_try_poll) \
     PAUSEABLE(replicated_queue_pause_before_selecting_entry) \
     PAUSEABLE_ONCE(reattach_tables_pause_before_detach) \
