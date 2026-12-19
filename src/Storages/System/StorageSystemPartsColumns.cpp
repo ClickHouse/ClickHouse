@@ -1,4 +1,5 @@
 #include <Storages/System/StorageSystemPartsColumns.h>
+#include <Access/ContextAccess.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
 #include <Storages/System/SystemTableSourceRegistry.h>
@@ -140,6 +141,10 @@ struct StorageSystemPartsColumns::ColumnsProcessingState : StorageProcessingStat
 
     std::unordered_map<String, ColumnInfo> columns_info;
     QueryStatusPtr query_status;
+    std::shared_ptr<const ContextAccessWrapper> access;
+    bool check_show_columns = false;
+    bool check_select_columns = false;
+    bool hide_values = false;
 };
 
 StorageSystemPartsBase::StorageProcessingStatePtr StorageSystemPartsColumns::prepareStorage(
@@ -147,6 +152,11 @@ StorageSystemPartsBase::StorageProcessingStatePtr StorageSystemPartsColumns::pre
 {
     auto state = std::make_unique<ColumnsProcessingState>();
     state->query_status = context->getProcessListElement();
+    state->access = context->getAccess();
+    state->check_show_columns = !state->access->isGranted(AccessType::SHOW_COLUMNS, info.database, info.table);
+    state->check_select_columns = !state->access->isGranted(AccessType::SELECT, info.database, info.table);
+    /// The values are computed from whole parts, which also hold the rows a row or masking policy hides.
+    state->hide_values = info.hasRowOrMaskingPolicy(context);
 
     auto metadata_snapshot = info.storage->getInMemoryMetadataPtr(context, false);
     size_t metadata_column_number = 0;
@@ -227,6 +237,11 @@ void StorageSystemPartsColumns::processPart(
         /// The limit stays exceeded, so the source stops before the next part as well.
         if (query_status && column_position % COLUMNS_CANCELLATION_CHECK_PERIOD == 0 && !query_status->checkTimeLimit())
             return;
+
+        if (state.check_show_columns && !state.access->isGranted(AccessType::SHOW_COLUMNS, info.database, info.table, column.name))
+            continue;
+        const bool can_read_values = !state.hide_values
+            && (!state.check_select_columns || state.access->isGranted(AccessType::SELECT, info.database, info.table, column.name));
 
         size_t src_index = 0;
         size_t res_index = 0;
@@ -351,7 +366,7 @@ void StorageSystemPartsColumns::processPart(
             else
                 columns[res_index++]->insertDefault();
         }
-        bool column_has_ttl = part->ttl_infos.columns_ttl.contains(column.name);
+        bool column_has_ttl = !state.hide_values && !state.check_select_columns && part->ttl_infos.columns_ttl.contains(column.name);
         if (columns_mask[src_index++])
         {
             if (column_has_ttl)
@@ -382,7 +397,7 @@ void StorageSystemPartsColumns::processPart(
         if (columns_mask[src_index++])
         {
             auto estimate_it = find_estimate(column.name);
-            if (estimate_it != estimates->end() && estimate_it->second.estimated_min.has_value())
+            if (can_read_values && estimate_it != estimates->end() && estimate_it->second.estimated_min.has_value())
                 columns[res_index++]->insert(applyVisitor(FieldVisitorToString(), estimate_it->second.estimated_min.value()));
             else
                 columns[res_index++]->insertDefault();
@@ -391,7 +406,7 @@ void StorageSystemPartsColumns::processPart(
         if (columns_mask[src_index++])
         {
             auto estimate_it = find_estimate(column.name);
-            if (estimate_it != estimates->end() && estimate_it->second.estimated_max.has_value())
+            if (can_read_values && estimate_it != estimates->end() && estimate_it->second.estimated_max.has_value())
                 columns[res_index++]->insert(applyVisitor(FieldVisitorToString(), estimate_it->second.estimated_max.value()));
             else
                 columns[res_index++]->insertDefault();
@@ -400,7 +415,7 @@ void StorageSystemPartsColumns::processPart(
         if (columns_mask[src_index++])
         {
             auto estimate_it = find_estimate(column.name);
-            if (estimate_it != estimates->end() && estimate_it->second.estimated_cardinality.has_value())
+            if (can_read_values && estimate_it != estimates->end() && estimate_it->second.estimated_cardinality.has_value())
                 columns[res_index++]->insert(estimate_it->second.estimated_cardinality.value());
             else
                 columns[res_index++]->insertDefault();
@@ -409,7 +424,7 @@ void StorageSystemPartsColumns::processPart(
         if (columns_mask[src_index++])
         {
             auto estimate_it = find_estimate(column.name);
-            if (estimate_it != estimates->end() && estimate_it->second.estimated_null_count.has_value())
+            if (can_read_values && estimate_it != estimates->end() && estimate_it->second.estimated_null_count.has_value())
                 columns[res_index++]->insert(estimate_it->second.estimated_null_count.value());
             else
                 columns[res_index++]->insertDefault();
@@ -418,7 +433,7 @@ void StorageSystemPartsColumns::processPart(
         if (columns_mask[src_index++])
         {
             auto estimate_it = find_estimate(column.name);
-            if (estimate_it != estimates->end() && estimate_it->second.estimated_default_count.has_value())
+            if (can_read_values && estimate_it != estimates->end() && estimate_it->second.estimated_default_count.has_value())
                 columns[res_index++]->insert(estimate_it->second.estimated_default_count.value());
             else
                 columns[res_index++]->insertDefault();
@@ -431,7 +446,8 @@ void StorageSystemPartsColumns::processPart(
         ArrayColumnWriter<ColumnString> substreams(next_column());
         ArrayColumnWriter<ColumnString> filenames(next_column());
 
-        if (substreams || filenames)
+        /// The streams of a dynamic column are named after the paths and types of its values.
+        if ((substreams || filenames) && (can_read_values || !column.type->hasDynamicStructure()))
         {
             if (column.type->hasDynamicSubcolumns() && !part->getColumnsSubstreams().empty())
             {
@@ -454,10 +470,9 @@ void StorageSystemPartsColumns::processPart(
                         filenames.insertString(IMergeTreeDataPart::getStreamNameForColumn(column.name, subpath, ".bin", part->checksums, data_settings).value_or(""));
                 });
             }
-
-            substreams.finishRow();
-            filenames.finishRow();
         }
+        substreams.finishRow();
+        filenames.finishRow();
 
         ArrayColumnWriter<ColumnString> subcolumn_names(next_column());
         ArrayColumnWriter<ColumnString> subcolumn_types(next_column());
@@ -470,7 +485,8 @@ void StorageSystemPartsColumns::processPart(
 
         const bool need_subcolumn_sizes = subcolumn_bytes_on_disk || subcolumn_data_compressed_bytes || subcolumn_data_uncompressed_bytes || subcolumn_marks_bytes;
 
-        if (subcolumn_names || subcolumn_types || subcolumn_serializations || need_subcolumn_sizes)
+        if ((subcolumn_names || subcolumn_types || subcolumn_serializations || need_subcolumn_sizes)
+            && (can_read_values || !column.type->hasDynamicStructure()))
         {
             IDataType::forEachSubcolumn([&](const auto & subpath, const auto & name, const auto & data)
             {
@@ -512,15 +528,14 @@ void StorageSystemPartsColumns::processPart(
                         subcolumn_marks_bytes.getData().insertValue(size.marks);
                 }
             }
-
-            subcolumn_names.finishRow();
-            subcolumn_types.finishRow();
-            subcolumn_serializations.finishRow();
-            subcolumn_bytes_on_disk.finishRow();
-            subcolumn_data_compressed_bytes.finishRow();
-            subcolumn_data_uncompressed_bytes.finishRow();
-            subcolumn_marks_bytes.finishRow();
         }
+        subcolumn_names.finishRow();
+        subcolumn_types.finishRow();
+        subcolumn_serializations.finishRow();
+        subcolumn_bytes_on_disk.finishRow();
+        subcolumn_data_compressed_bytes.finishRow();
+        subcolumn_data_uncompressed_bytes.finishRow();
+        subcolumn_marks_bytes.finishRow();
 
         if (has_state_column)
             columns[res_index++]->insert(part->stateString());
