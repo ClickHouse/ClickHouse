@@ -215,6 +215,7 @@ void ServerAsynchronousMetrics::updateImpl(TimePoint update_time, TimePoint curr
         size_t total_bytes = 0;
         size_t max_bytes = 0;
         size_t total_files = 0;
+        size_t pending_priority_increases = 0;
         size_t active_bytes = 0;
         size_t passive_bytes = 0;
         size_t idle_bytes = 0;
@@ -228,6 +229,7 @@ void ServerAsynchronousMetrics::updateImpl(TimePoint update_time, TimePoint curr
             total_bytes += cache_data->cache->getUsedCacheSize();
             max_bytes += cache_data->cache->getMaxCacheSize();
             total_files += cache_data->cache->getFileSegmentsNum();
+            pending_priority_increases += cache_data->cache->getPendingPriorityIncreasesApprox();
 
             const auto cache_buckets = cache_data->cache->getSegmentSizes().getBuckets();
             for (size_t i = 0; i < size_buckets.size(); ++i)
@@ -251,6 +253,8 @@ void ServerAsynchronousMetrics::updateImpl(TimePoint update_time, TimePoint curr
             "Total capacity in the `cache` virtual filesystem. This cache is hold on disk." };
         new_values["FilesystemCacheFiles"] = { total_files,
             "Total number of cached file segments in the `cache` virtual filesystem. This cache is hold on disk." };
+        new_values["FilesystemCachePendingPriorityIncreases"] = { pending_priority_increases,
+            "Approximate number of buffered filesystem cache priority increases not yet applied to the priority queue (see the `lru_batch_priority_increase` cache setting)." };
         new_values["FilesystemCacheActiveBytes"] = { active_bytes,
             "Unique bytes of the `cache` virtual filesystem served from the cache in the last full efficiency window (`efficiency_window_sec`), rounded up to 64 KiB granules. Only bytes served from the cache count; a read that fills the cache does not. A hit counts the bytes that the cache fills into the read buffer (one buffer, `prefetch_buffer_size` by default, cut at the end of the read), not the bytes that the query decompresses. A read counts when the reader releases the file segment, so a read at the end of a window can count in the next one. The window is frozen at most one asynchronous metrics update after it ends. Active, passive and idle bytes add up to the cache size without temporary data and without the downloads in progress." };
         new_values["FilesystemCachePassiveBytes"] = { passive_bytes,

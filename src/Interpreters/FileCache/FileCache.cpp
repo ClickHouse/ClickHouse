@@ -64,6 +64,7 @@ namespace ProfileEvents
     extern const Event FilesystemCacheFreeSpaceKeepingThreadCollectedBatches;
     extern const Event FilesystemCacheFreeSpaceKeepingThreadFailedFileSegments;
     extern const Event FilesystemCacheFailToReserveSpaceBecauseOfCacheResize;
+    extern const Event FilesystemCacheFailToIncreasePriorityBecauseOfCacheResize;
     extern const Event FilesystemCacheFailToReserveSpaceBecauseOfLockContention;
     extern const Event FilesystemCacheBackgroundEvictedFileSegments;
     extern const Event FilesystemCacheBackgroundEvictedBytes;
@@ -136,6 +137,10 @@ namespace FileCacheSetting
     extern const FileCacheSettingsUInt64 bypass_cache_threshold;
     extern const FileCacheSettingsUInt64 cache_hits_threshold;
     extern const FileCacheSettingsBool allow_dynamic_cache_resize;
+    extern const FileCacheSettingsBool lru_batch_priority_increase;
+    extern const FileCacheSettingsNonZeroUInt64 lru_batch_priority_increase_buffer_size;
+    extern const FileCacheSettingsNonZeroUInt64 lru_batch_priority_increase_max_applied_per_lock;
+    extern const FileCacheSettingsNonZeroUInt64 lru_batch_priority_increase_max_delay_ms;
     extern const FileCacheSettingsUInt64 dynamic_resize_lock_wait_ms;
     extern const FileCacheSettingsBool use_split_cache;
     extern const FileCacheSettingsDouble split_cache_ratio;
@@ -476,6 +481,11 @@ FileCache::FileCache(const std::string & cache_name, const FileCacheSettings & s
             [this](MaintenanceTimePoint now, MaintenanceTimePoint & next_due_time) { runIdleClientEvictionJob(now, next_due_time); });
 
     CurrentMetrics::add(CurrentMetrics::FilesystemCacheSizeLimit, settings[FileCacheSetting::max_size]);
+}
+
+size_t FileCache::getPendingPriorityIncreasesApprox() const
+{
+    return main_priority->getPendingPriorityIncreasesApprox();
 }
 
 const FileCache::OriginInfo & FileCache::getCommonOrigin()
@@ -1331,7 +1341,10 @@ bool FileCache::tryIncreasePriority(Priority::Iterator & iterator, bool is_space
     /// (see the comment on `dynamic_resize_lock`). Policies which cannot resize never take it.
     std::shared_lock lock(dynamic_resize_lock, std::defer_lock);
     if (supports_dynamic_resize && !lock.try_lock())
+    {
+        ProfileEvents::increment(ProfileEvents::FilesystemCacheFailToIncreasePriorityBecauseOfCacheResize);
         return false;
+    }
     return main_priority->tryIncreasePriority(iterator, is_space_reservation_complete, cache_state_guard);
 }
 
@@ -1881,6 +1894,9 @@ size_t FileCache::freeSpaceRatioImpl(size_t & reschedule_ms)
 
             LOG_TRACE(log, "Collecting eviction candidates to keep free space ({}), in flight: {}/{} (size/elements)",
                       eviction_info->toString(), in_flight_size, in_flight_elements);
+
+            /// So that segments which were hit recently, but whose priority increases are still pending, are not evicted.
+            main_priority->applyAllPendingPriorityIncreases();
 
             auto batch = std::make_shared<EvictionBatch>();
             batch->candidates = std::make_unique<EvictionCandidates>(getOnBackgroundEvictCallback());
@@ -3108,7 +3124,7 @@ void FileCache::applySettingsIfPossible(const FileCacheSettings & new_settings, 
     if ((size_ratio_changed || elements_ratio_changed) && isFreeSpaceRatioKeepingEnabled())
         keep_up_free_space_ratio_task->schedule();
 
-    /// These three are applied together by the priority queue, which reads them from `new_settings`.
+    /// These are applied by the priority queue, which reads them from `new_settings`.
     const auto applied_by_priority = [](size_t) {};
     bool invalidated_entries_cleanup_changed = applyChangedSetting(
         FileCacheSetting::invalidated_entries_cleanup_threshold, "invalidated_entries_cleanup_threshold",
@@ -3119,7 +3135,18 @@ void FileCache::applySettingsIfPossible(const FileCacheSettings & new_settings, 
     invalidated_entries_cleanup_changed |= applyChangedSetting(
         FileCacheSetting::invalidated_entries_cleanup_remove_batch, "invalidated_entries_cleanup_remove_batch",
         new_settings, actual_settings, log, applied_by_priority);
-    if (invalidated_entries_cleanup_changed)
+
+    bool priority_increase_batching_changed = applyChangedSetting(
+        FileCacheSetting::lru_batch_priority_increase, "lru_batch_priority_increase",
+        new_settings, actual_settings, log, applied_by_priority);
+    priority_increase_batching_changed |= applyChangedSetting(
+        FileCacheSetting::lru_batch_priority_increase_max_applied_per_lock, "lru_batch_priority_increase_max_applied_per_lock",
+        new_settings, actual_settings, log, applied_by_priority);
+    priority_increase_batching_changed |= applyChangedSetting(
+        FileCacheSetting::lru_batch_priority_increase_max_delay_ms, "lru_batch_priority_increase_max_delay_ms",
+        new_settings, actual_settings, log, applied_by_priority);
+
+    if (invalidated_entries_cleanup_changed || priority_increase_batching_changed)
         main_priority->reloadSettings(new_settings);
 
     applyChangedSetting(
@@ -3131,6 +3158,15 @@ void FileCache::applySettingsIfPossible(const FileCacheSettings & new_settings, 
         FileCacheSetting::expose_prometheus_eviction_metrics_per_user, "expose_prometheus_eviction_metrics_per_user",
         new_settings, actual_settings, log,
         [&](bool value) { expose_eviction_metrics_per_user.store(value, std::memory_order_relaxed); });
+
+    if (new_settings[FileCacheSetting::lru_batch_priority_increase_buffer_size] != actual_settings[FileCacheSetting::lru_batch_priority_increase_buffer_size])
+    {
+        LOG_WARNING(
+            log, "`lru_batch_priority_increase_buffer_size` was modified from {} to {}, "
+            "but it will not be changed without server restart",
+            actual_settings[FileCacheSetting::lru_batch_priority_increase_buffer_size].value,
+            new_settings[FileCacheSetting::lru_batch_priority_increase_buffer_size].value);
+    }
 }
 
 FileCache::SizeLimits FileCache::doDynamicResize(const SizeLimits & prev_limits, const SizeLimits & desired_limits)
