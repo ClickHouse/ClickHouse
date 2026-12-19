@@ -3,6 +3,7 @@
 /// Convenience header that provides ThreadGroupSwitcher and getCurrentThreadGroup
 /// without pulling in the full CurrentThread.h (which includes ThreadStatus.h).
 
+#include <functional>
 #include <memory>
 #include <optional>
 #include <type_traits>
@@ -27,32 +28,38 @@ ThreadGroupPtr getCurrentThreadGroup();
 bool hasThreadStatus();
 
 /**
- * RAII wrapper around CurrentThread::attachToGroup/detachFromGroupIfNotDetached.
+ * RAII wrapper that switches the thread group and the thread name for the duration of a scope.
  *
- * To run a pool job for the query that schedules it, prefer `attachedJob`.
+ * Typically used for inheriting thread group when scheduling tasks on a thread pool, see `attachedJob`.
  */
 class ThreadGroupSwitcher : private boost::noncopyable
 {
 public:
-    /// If thread_group_ is nullptr or equal to current thread group, does nothing.
+    /// thread_group_: nullptr or the current group means no group switch.
+    /// thread_name: UNKNOWN means no rename.
     /// allow_existing_group:
     ///  * If false, asserts that the thread is not already attached to a different group.
     ///    Use this when running a task in a thread pool.
-    ///  * If true, remembers the current group and thread name and restores them in destructor.
-    /// If thread_name is not empty, calls setThreadName along the way; should be at most 15 bytes long.
+    ///  * If true, remembers the current group and restores it in the destructor.
     ThreadGroupSwitcher(ThreadGroupPtr thread_group_, ThreadName thread_name, bool allow_existing_group = false) noexcept;
     ~ThreadGroupSwitcher();
 
 private:
+    void restorePrevThreadName() noexcept;
+
     ThreadStatus * prev_thread = nullptr;
     ThreadGroupPtr prev_thread_group;
     ThreadGroupPtr thread_group;
-    /// Name of a borrowed thread (allow_existing_group=true), saved before renaming and restored in the
-    /// destructor. A separate bool gates the restore because UNKNOWN is a valid saved name, not a sentinel.
-    ThreadName prev_thread_name = ThreadName::UNKNOWN;
-    bool should_restore_prev_thread_name = false;
+    std::optional<ThreadNamePair> prev_thread_name;
 };
 
+
+/// A job of a thread pool with its name: the pool names the span of the job in the trace after it.
+struct NamedJob
+{
+    ThreadName name;
+    std::function<void()> function;
+};
 
 /// A pool job that runs `f` attached to the thread group of the scheduling thread, like
 ///   pool->scheduleOrThrow(attachedJob(ThreadName::X, [captures] { ... }));
@@ -78,13 +85,13 @@ auto attachedJob(ThreadName thread_name, F && f)
         }
     };
     auto job_state = std::allocate_shared<State>(ServerOwnedAllocator<State>{}, getCurrentThreadGroup(), std::forward<F>(f), thread_name);
-    return makeServerOwnedJob([state = std::move(job_state)]
+    return NamedJob{thread_name, makeServerOwnedJob([state = std::move(job_state)]
     {
         ThreadGroupSwitcher switcher(std::move(state->thread_group), state->thread_name);
         auto local = std::move(*state->f);
         state->f.reset();
         local();
-    });
+    })};
 }
 
 }

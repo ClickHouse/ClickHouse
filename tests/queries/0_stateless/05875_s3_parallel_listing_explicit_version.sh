@@ -10,6 +10,8 @@
 # The server below mimics S3 for two versioned objects:
 # - `data1.csv`: the current version is `9\n`, the version `old` is `1\n2\n` (larger than the current one);
 # - `data2.csv`: the current version is empty, the version `old` is `3\n`.
+# - `ignore1.csv`..`ignore4.csv`: only `ignore2.csv` (`1\n2\n`) and `ignore4.csv` (`3\n`) have the version `old`; with
+#   `s3_ignore_file_doesnt_exist` the keys without it are skipped.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -31,6 +33,10 @@ from urllib.parse import urlsplit, parse_qs
 OBJECTS = {
     'data1.csv': {None: (b'9\n', '\"cur1\"'), 'old': (b'1\n2\n', '\"old1\"')},
     'data2.csv': {None: (b'', '\"cur2\"'), 'old': (b'3\n', '\"old2\"')},
+    'ignore1.csv': {None: (b'9\n', '\"cur3\"')},
+    'ignore2.csv': {None: (b'8\n', '\"cur4\"'), 'old': (b'1\n2\n', '\"old4\"')},
+    'ignore3.csv': {None: (b'7\n', '\"cur5\"')},
+    'ignore4.csv': {None: (b'6\n', '\"cur6\"'), 'old': (b'3\n', '\"old6\"')},
 }
 
 class Handler(BaseHTTPRequestHandler):
@@ -130,4 +136,12 @@ for parallelism in 1 8; do
             SELECT 'old, sizes', arraySort(groupUniqArray((_file, _size))) FROM s3('${wildcard_url}?versionId=old', 'test', 'testtest', 'CSV', 'x UInt64')
                 SETTINGS s3_list_object_parallelism = ${parallelism}, remote_filesystem_read_prefetch = ${prefetch};"
     done
+done
+
+ignore_url="http://127.0.0.1:${HTTP_PORT}/test/ignore*.csv?versionId=old"
+
+for parallelism in 1 8; do
+    ${CLICKHOUSE_LOCAL} --query "
+        SELECT 'old, ignore missing', arraySort(groupArray(x)) FROM s3('${ignore_url}', 'test', 'testtest', 'CSV', 'x UInt64')
+            SETTINGS s3_list_object_parallelism = ${parallelism}, s3_ignore_file_doesnt_exist = 1, max_threads = 1;"
 done
