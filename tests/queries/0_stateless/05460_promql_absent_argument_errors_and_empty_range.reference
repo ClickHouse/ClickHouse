@@ -3,4 +3,4 @@
 -- an empty evaluation range produces no rows
 -- absent of vector(<scalar>) is empty
 -- absent of an always-empty instant vector is the synthetic series with the value 1
-[]	1
+{}	1
