@@ -2022,8 +2022,16 @@ static void NO_SANITIZE_UNDEFINED convertFromUInt128toIPv6(ColVecToData & vec_to
 
     for (size_t i = 0; i < input_rows_count; i++)
     {
-        vec_to[i].toUnderType().items[1] = std::byteswap(vec_from[i].items[0]);
-        vec_to[i].toUnderType().items[0] = std::byteswap(vec_from[i].items[1]);
+        if constexpr (std::endian::native == std::endian::little)
+        {
+            vec_to[i].toUnderType().items[1] = std::byteswap(vec_from[i].items[0]);
+            vec_to[i].toUnderType().items[0] = std::byteswap(vec_from[i].items[1]);
+        }
+        else
+        {
+            vec_to[i].toUnderType().items[0] = vec_from[i].items[0];
+            vec_to[i].toUnderType().items[1] = vec_from[i].items[1];
+        }
     }
 }
 
@@ -2036,8 +2044,16 @@ static void NO_SANITIZE_UNDEFINED convertFromIPv6ToUInt128(ColVecToData & vec_to
 
     for (size_t i = 0; i < input_rows_count; i++)
     {
-        vec_to[i].items[1] = std::byteswap(vec_from[i].toUnderType().items[0]);
-        vec_to[i].items[0] = std::byteswap(vec_from[i].toUnderType().items[1]);
+        if constexpr (std::endian::native == std::endian::little)
+        {
+            vec_to[i].items[1] = std::byteswap(vec_from[i].toUnderType().items[0]);
+            vec_to[i].items[0] = std::byteswap(vec_from[i].toUnderType().items[1]);
+        }
+        else
+        {
+            vec_to[i].items[0] = vec_from[i].toUnderType().items[0];
+            vec_to[i].items[1] = vec_from[i].toUnderType().items[1];
+        }
     }
 }
 
@@ -2169,7 +2185,8 @@ static void NO_SANITIZE_UNDEFINED convertToUnixTimestampFromDate(ColVecToData & 
         vec_to[i] = static_cast<ToFieldType>(vec_from[i] * DATE_SECONDS_PER_DAY);
 }
 
-template <typename Additions, typename FromDataType, typename ToDataType, typename ColTo, typename ColFrom>
+/// `may_have_wide_scale`: see `ConvertImpl`.
+template <typename Additions, typename FromDataType, typename ToDataType, bool may_have_wide_scale = false, typename ColTo, typename ColFrom>
 static ColumnPtr NO_SANITIZE_UNDEFINED convertDecimal(ColTo && col_to, ColFrom & col_from, size_t input_rows_count)
 {
     const auto & vec_from = col_from->getData();
@@ -2282,7 +2299,10 @@ static ColumnPtr NO_SANITIZE_UNDEFINED convertDecimal(ColTo && col_to, ColFrom &
     /// Batch path for decimal-to-number, also from DateTime64 and Time64, with the default overflow behavior (an exception)
     else if constexpr (IsDataTypeDecimal<FromDataType> && IsDataTypeNumber<ToDataType>)
     {
-        convertFromDecimalBatch<FromDataType, ToDataType>(vec_from.data(), vec_to.data(), input_rows_count, col_from->getScale());
+        if constexpr (may_have_wide_scale)
+            convertFromDecimal128OfWideScaleBatch<ToDataType>(vec_from.data(), vec_to.data(), input_rows_count, col_from->getScale());
+        else
+            convertFromDecimalBatch<FromDataType, ToDataType>(vec_from.data(), vec_to.data(), input_rows_count, col_from->getScale());
         return std::forward<ColTo>(col_to);
     }
     else
@@ -2531,7 +2551,8 @@ struct ConvertTypesImpl
             return additions;
     }
 
-    template <typename Additions = void *>
+    /// `may_have_wide_scale`: see `ConvertImpl`.
+    template <typename Additions = void *, bool may_have_wide_scale = false>
     static ColumnPtr NO_SANITIZE_UNDEFINED execute(
         const char * function_name [[maybe_unused]],
         const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type [[maybe_unused]], size_t input_rows_count,
@@ -3736,7 +3757,7 @@ struct ConvertTypesImpl
             /// All decimal conversions (decimal-to-decimal, number-to-decimal, decimal-to-number)
             /// Batch path for eligible types is handled inside convertDecimal.
             else if constexpr (IsDataTypeDecimal<FromDataType> || IsDataTypeDecimal<ToDataType>)
-                return convertDecimal<Additions, FromDataType, ToDataType>(std::move(col_to), col_from, input_rows_count);
+                return convertDecimal<Additions, FromDataType, ToDataType, may_have_wide_scale>(std::move(col_to), col_from, input_rows_count);
 
             /// General numeric conversion
             else
@@ -3766,6 +3787,17 @@ struct ConvertImpl
         const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count,
         BehaviourOnErrorFromString from_string_tag, const FunctionConvertSettings & settings, Additions additions = Additions())
     {
+        /// A `Decimal128` scale with a multiplier wider than 64 bits (see `DecimalUtils::getWholePart`) has a conversion to
+        /// integers of its own, chosen once for the column, so that the conversion of the other scales keeps its code.
+        if constexpr (std::is_same_v<FromDataType, DataTypeDecimal<Decimal128>> && std::is_same_v<Additions, void *>
+            && IsDataTypeNumber<ToDataType> && !is_floating_point<typename ToDataType::FieldType>)
+        {
+            const auto * column = checkAndGetColumn<ColumnDecimal<Decimal128>>(arguments[0].column.get());
+            if (column && DecimalUtils::hasWideMultiplier128(column->getScale()))
+                return Impl::template execute<Additions, true>(
+                    Name::name, arguments, result_type, input_rows_count, from_string_tag, settings, additions);
+        }
+
         return Impl::template execute<Additions>(
             Name::name, arguments, result_type, input_rows_count, from_string_tag, settings, additions);
     }
