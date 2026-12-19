@@ -41,6 +41,7 @@
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
 #include <Core/Settings.h>
+#include <Common/config_version.h>
 #include <Parsers/Prometheus/PrometheusQueryTree.h>
 #include <Storages/TimeSeries/PrometheusRemoteReadProtocol.h>
 #include <Storages/TimeSeries/PrometheusRemoteWriteProtocol.h>
@@ -50,6 +51,8 @@
 #include <google/protobuf/arena.h>
 #endif
 
+
+extern const char * GIT_HASH;
 
 namespace DB
 {
@@ -519,8 +522,8 @@ public:
     }
 };
 
-/// Handles the read-only query and metadata endpoints of the Prometheus HTTP API
-/// (/api/v1/query, /api/v1/query_range, /api/v1/series, /api/v1/labels, /api/v1/label/<name>/values, /api/v1/metadata).
+/// Handles the read-only query, metadata and status endpoints of the Prometheus HTTP API
+/// (/api/v1/query, /api/v1/query_range, /api/v1/series, /api/v1/labels, /api/v1/label/<name>/values, /api/v1/metadata, /api/v1/federate, /api/v1/status/buildinfo).
 class PrometheusRequestHandler::QueryImpl : public ImplWithContext
 {
 public:
@@ -535,6 +538,12 @@ public:
         LOG_DEBUG(log(), "Handling Prometheus HTTP API query request from {}", request.get("User-Agent", ""));
         chassert(config().type == PrometheusRequestHandlerConfig::Type::Query
             || config().type == PrometheusRequestHandlerConfig::Type::APIv1);
+
+        /// Classified before the context is made, so that `getSettingsFromParams` can skip a path this server doesn't serve.
+        /// Use the decoded path without the query string (matching APIv1Impl::getImpl) so a
+        /// percent-encoded label name in ".../label/<name>/values" is read correctly.
+        current_label_name.reset();
+        current_endpoint = getEndpoint(Poco::URI(request.getURI()).getPath(), current_label_name);
     }
 
     bool isSettingLikeParameter(const String & name) override
@@ -556,6 +565,10 @@ public:
 
     [[nodiscard]] SettingsChanges getSettingsFromParams() const override
     {
+        /// A path this server doesn't serve is reported as not found, so its parameters are neither used nor validated.
+        if (!isServedEndpoint(current_endpoint))
+            return {};
+
         SettingsChanges changes;
         if (hasParamValue("nocache", true))
             changes.push_back({"use_query_cache", false});
@@ -588,7 +601,6 @@ public:
 
     void handlingRequestWithContext(HTTPServerRequest & request, HTTPServerResponse & response) override
     {
-        const String & uri = request.getURI();
         /// This endpoint accepts user/password (and other secrets) as query-string parameters via
         /// authenticateUserByHTTP, so the URI must be masked before it reaches the logs.
         LOG_DEBUG(log(), "Processing Prometheus HTTP API query request: method={}, uri={}", request.getMethod(), parent().getURIForLogging(request));
@@ -600,13 +612,32 @@ public:
             [&out = parent().getOutputStream(response), &request_context = context](const Progress & progress)
             { out.onProgress(progress, request_context); });
 
-        /// A failed table lookup goes to the outer handler, which keeps its HTTP status (e.g. 404 for an unknown table).
+        /// The endpoint was determined in `beforeHandlingRequest`.
+        const Endpoint endpoint = current_endpoint;
+        const std::optional<String> & label_name = current_label_name;
+
+        /// Only the endpoints that read time series need the TimeSeries table, so a path this server doesn't serve
+        /// is reported as not found rather than as a missing or unconfigured table. A failed table lookup goes to
+        /// the outer handler, which keeps its HTTP status (e.g. 404 for an unknown table).
         StoragePtr table;
-        if (!Poco::URI(uri).getPath().ends_with("/format_query"))
+        if (endpointNeedsTable(endpoint))
             table = DatabaseCatalog::instance().getTable(getTimeSeriesTableID(), context);
 
         try
         {
+            /// A path this server doesn't serve is reported as not found before the parameters are validated,
+            /// so that the response doesn't depend on parameters that would be meaningless for it anyway.
+            if (!isServedEndpoint(endpoint))
+            {
+                setResponseCompression(request, response);
+                /// Like /format_query, the parse_query endpoint would only parse the PromQL expression, so it never
+                /// needs a table. It isn't implemented, and a route the server doesn't serve is "not found" in the
+                /// Prometheus HTTP API rather than a bad request: nothing about the request itself is wrong.
+                writeEndpointNotFound(request, response,
+                    endpoint == Endpoint::ParseQuery ? "The parse_query endpoint is not implemented" : "API endpoint not found");
+                return;
+            }
+
             for (const auto & name : unsupported_param_names)
                 if (params->has(name))
                     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The '{}' parameter is not supported", name);
@@ -617,19 +648,20 @@ public:
             if (hasParamValue("partial_response", true))
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The 'partial_response=true' parameter is not supported");
 
-            /// Dispatch by the trailing path segment only (e.g. "/query_range", "/query"), so the same
-            /// endpoint works both bare ("/api/v1/query") and behind a configured prefix ("/prefix/api/v1/query").
-            /// Use the decoded path without the query string (matching APIv1Impl::getImpl) so a
-            /// percent-encoded label name in ".../label/<name>/values" is read correctly.
-            const String uri_path = Poco::URI(uri).getPath();
-
             setResponseCompression(request, response);
 
-            if (uri_path.ends_with("/format_query"))
+            if (endpoint == Endpoint::FormatQuery)
             {
                 /// The format_query endpoint only parses and reformats the given PromQL expression,
                 /// so it doesn't need the TimeSeries table.
                 formatQuery(getOutputStream(response), params->get("query", ""));
+                return;
+            }
+
+            if (endpoint == Endpoint::BuildInfo)
+            {
+                /// The buildinfo endpoint describes the server itself, so it doesn't need the TimeSeries table either.
+                writeBuildInfo(getOutputStream(response));
                 return;
             }
 
@@ -642,7 +674,7 @@ public:
                 parent().getOutputStream(response).finalize();
             };
 
-            if (uri_path.ends_with("/query_range"))
+            if (endpoint == Endpoint::QueryRange)
             {
                 String query = params->get("query", "");
                 setLogCommentToPromQL(query);
@@ -668,7 +700,7 @@ public:
 
                 protocol.executePromQLQuery(getOutputStream(response), params, query_finish_callback);
             }
-            else if (uri_path.ends_with("/query"))
+            else if (endpoint == Endpoint::Query)
             {
                 String query = params->get("query", "");
                 setLogCommentToPromQL(query);
@@ -690,16 +722,12 @@ public:
 
                 protocol.executePromQLQuery(getOutputStream(response), params, query_finish_callback);
             }
-            else if (uri_path.ends_with("/federate"))
+            else if (endpoint == Endpoint::Federate)
             {
                 response.setContentType("text/plain; version=0.0.4; charset=utf-8; escaping=underscores");
                 protocol.federate(getOutputStream(response), params->getAll("match[]"), query_finish_callback);
             }
-            else if (uri_path.ends_with("/parse_query"))
-            {
-                throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The parse_query endpoint is not implemented");
-            }
-            else if (uri_path.ends_with("/series"))
+            else if (endpoint == Endpoint::Series)
             {
                 Strings match = params->getAll("match[]");
                 String start = params->get("start", "");
@@ -708,7 +736,7 @@ public:
 
                 protocol.getSeries(getOutputStream(response), match, start, end, limit, query_finish_callback);
             }
-            else if (uri_path.ends_with("/metadata"))
+            else if (endpoint == Endpoint::Metadata)
             {
                 String metric = params->get("metric", "");
                 /// Both limit parameters are optional; negative values are accepted and mean "no limit", like in Prometheus.
@@ -717,7 +745,7 @@ public:
 
                 protocol.getMetadata(getOutputStream(response), metric, limit, limit_per_metric, query_finish_callback);
             }
-            else if (uri_path.ends_with("/labels"))
+            else if (endpoint == Endpoint::Labels)
             {
                 Strings match = params->getAll("match[]");
                 String start = params->get("start", "");
@@ -726,7 +754,7 @@ public:
 
                 protocol.getLabels(getOutputStream(response), match, start, end, limit, query_finish_callback);
             }
-            else if (auto label_name = extractLabelValuesName(uri_path))
+            else if (endpoint == Endpoint::LabelValues)
             {
                 Strings match = params->getAll("match[]");
                 String start = params->get("start", "");
@@ -734,12 +762,6 @@ public:
                 UInt64 limit = getLimitParam();
 
                 protocol.getLabelValues(getOutputStream(response), *label_name, match, start, end, limit, query_finish_callback);
-            }
-            else
-            {
-                LOG_ERROR(log(), "No matching endpoint found for URI: {}, method: {}", parent().getURIForLogging(request), request.getMethod());
-                response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_NOT_FOUND);
-                writeString(R"({"status":"error","errorType":"not_found","error":"API endpoint not found"})", getOutputStream(response));
             }
         }
         catch (const Exception & e)
@@ -786,6 +808,83 @@ public:
     }
 
 private:
+    /// The endpoints served by this implementation.
+    enum class Endpoint : uint8_t
+    {
+        QueryRange,
+        Query,
+        Federate,
+        Series,
+        Metadata,
+        Labels,
+        LabelValues,
+        FormatQuery,
+        ParseQuery,
+        BuildInfo,
+        Unknown,
+    };
+
+    /// Determines the endpoint by the trailing path segment. For the label values endpoint, also returns the label name.
+    static Endpoint getEndpoint(std::string_view uri_path, std::optional<String> & label_name)
+    {
+        if (uri_path.ends_with("/query_range"))
+            return Endpoint::QueryRange;
+        if (uri_path.ends_with("/query"))
+            return Endpoint::Query;
+        if (uri_path.ends_with("/federate"))
+            return Endpoint::Federate;
+        if (uri_path.ends_with("/series"))
+            return Endpoint::Series;
+        if (uri_path.ends_with("/metadata"))
+            return Endpoint::Metadata;
+        if (uri_path.ends_with("/labels"))
+            return Endpoint::Labels;
+        if (uri_path.ends_with("/format_query"))
+            return Endpoint::FormatQuery;
+        if (uri_path.ends_with("/parse_query"))
+            return Endpoint::ParseQuery;
+        if (uri_path.ends_with("/status/buildinfo"))
+            return Endpoint::BuildInfo;
+        label_name = extractLabelValuesName(uri_path);
+        if (label_name)
+            return Endpoint::LabelValues;
+        return Endpoint::Unknown;
+    }
+
+    /// Whether this server serves the endpoint at all; the others are reported as not found.
+    static bool isServedEndpoint(Endpoint endpoint)
+    {
+        return endpoint != Endpoint::ParseQuery && endpoint != Endpoint::Unknown;
+    }
+
+    /// Whether the endpoint reads time series and so needs the TimeSeries table.
+    static bool endpointNeedsTable(Endpoint endpoint)
+    {
+        switch (endpoint)
+        {
+            case Endpoint::QueryRange:
+            case Endpoint::Query:
+            case Endpoint::Federate:
+            case Endpoint::Series:
+            case Endpoint::Metadata:
+            case Endpoint::Labels:
+            case Endpoint::LabelValues:
+                return true;
+            case Endpoint::FormatQuery:
+            case Endpoint::ParseQuery:
+            case Endpoint::BuildInfo:
+            case Endpoint::Unknown:
+                return false;
+        }
+    }
+
+    /// The endpoint of the current request, determined in `beforeHandlingRequest`.
+    /// Dispatch is by the trailing path segment only (e.g. "/query_range", "/query"), so the same
+    /// endpoint works both bare ("/api/v1/query") and behind a configured prefix ("/prefix/api/v1/query").
+    Endpoint current_endpoint = Endpoint::Unknown;
+    /// For the label values endpoint, the label name taken from the path.
+    std::optional<String> current_label_name;
+
     /// Compresses the response with a method from the Accept-Encoding header, like the HTTP interface does.
     void setResponseCompression(const HTTPServerRequest & request, HTTPServerResponse & response)
     {
@@ -843,6 +942,22 @@ private:
             context->setSetting("log_comment", wipeSensitiveDataAndCutToLength(query, 0, /* wipe_sensitive= */ true));
     }
 
+    /// Reports a path this server doesn't serve the way the Prometheus HTTP API does: 404 with the "not_found"
+    /// error type. Written here rather than thrown, because the catch block below classifies the failures of an
+    /// endpoint that does exist - and NOT_IMPLEMENTED in particular also comes from PromQL evaluation meeting a
+    /// function or operator it doesn't support, which is a statement about the query, not about the route.
+    void writeEndpointNotFound(const HTTPServerRequest & request, HTTPServerResponse & response, std::string_view error_message)
+    {
+        /// Logged at debug level, because a client probing for an endpoint this server doesn't serve is
+        /// ordinary traffic and not a fault of the server: Prometheus clients discover what a backend
+        /// supports by asking it, so at error level a working setup would keep writing to the error log.
+        LOG_DEBUG(log(), "No matching endpoint found for URI: {}, method: {}",
+            parent().getURIForLogging(request), request.getMethod());
+
+        response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_NOT_FOUND);
+        writePrometheusError(getOutputStream(response), "not_found", error_message);
+    }
+
     /// Handles the format_query endpoint: parses the PromQL expression given in the 'query' parameter
     /// and writes it back serialized from the parsed tree, i.e. with the whitespace normalized,
     /// the comments removed, and the redundant parentheses dropped.
@@ -854,6 +969,36 @@ private:
         writeString(R"({"status":"success","data":)", out);
         writeJSONString(promql_tree.toString(), out, getDefaultFormatSettings());
         writeChar('}', out);
+    }
+
+    /// The Prometheus API level this server implements, reported as `version` by the status/buildinfo endpoint.
+    /// Clients read that field as the version of a Prometheus server and gate features on it, so it has to
+    /// describe the API rather than the ClickHouse release: Grafana compares it against 2.24.0 to decide whether
+    /// the label endpoints accept `match[]`, and falls back to the much more expensive /api/v1/series when they
+    /// don't. A ClickHouse version string loses that comparison - it is not a Prometheus version, and with four
+    /// components it is not even valid semantic versioning - so clients would take the slow path against a server
+    /// that does support `match[]`. 2.24.0 is the Prometheus release that added it, and is what other
+    /// Prometheus-compatible backends report for the same reason. Raise this only together with the API surface
+    /// it claims, since each value promises the endpoints and parameters that Prometheus release had.
+    static constexpr std::string_view PROMETHEUS_API_COMPATIBILITY_VERSION = "2.24.0";
+
+    /// Handles the status/buildinfo endpoint, which clients such as Grafana call to identify the backend.
+    /// `version` reports the implemented Prometheus API level rather than the ClickHouse version, because that
+    /// is what clients read the field as - see PROMETHEUS_API_COMPATIBILITY_VERSION. `revision` reports the
+    /// commit this server was built from, which is what the field means in Prometheus too. The ClickHouse
+    /// version is reported alongside them under a name Prometheus does not define, so that whoever reads this
+    /// response can still tell which backend answered; clients ignore fields they don't know. The remaining
+    /// fields describe a Go build and are left empty. For the full build information of this ClickHouse
+    /// instance, query the `system.build_options` table.
+    static void writeBuildInfo(WriteBuffer & out)
+    {
+        writeString(R"({"status":"success","data":{"version":)", out);
+        writeJSONString(PROMETHEUS_API_COMPATIBILITY_VERSION, out, FormatSettings{});
+        writeString(R"(,"revision":)", out);
+        writeJSONString(GIT_HASH, out, FormatSettings{});
+        writeString(R"(,"branch":"","buildUser":"","buildDate":"","goVersion":"","clickhouseVersion":)", out);
+        writeJSONString(VERSION_STRING, out, FormatSettings{});
+        writeString(R"(}})", out);
     }
 
     /// Parses an optional integer parameter of the metadata endpoint; an absent parameter defaults to -1 (no limit).
@@ -954,7 +1099,7 @@ private:
         if (path.ends_with("/read"))
             return read_impl;
 
-        /// All other /api/v1/* endpoints (query, query_range, series, labels, label/<name>/values, metadata)
+        /// All other /api/v1/* endpoints (query, query_range, series, labels, label/<name>/values, metadata, federate, status/buildinfo)
         /// are served by the Query implementation, which itself returns 404 for unknown paths.
         return query_impl;
     }

@@ -160,6 +160,34 @@
                 </handler>
             </my_rule_16>
 
+            <!-- The status/buildinfo endpoint describes the server, so its handler needs no table. -->
+            <my_rule_18>
+                <url>/api/v1/status/buildinfo</url>
+                <handler>
+                    <type>query</type>
+                </handler>
+            </my_rule_18>
+
+            <!-- A prefix-routed handler with no table, as recommended for the Prometheus HTTP API: the
+                 endpoints that need no table must work here, and a path this server doesn't serve must
+                 report that rather than complain about the missing table. -->
+            <my_rule_21>
+                <url_prefix>/no_table</url_prefix>
+                <handler>
+                    <type>query</type>
+                </handler>
+            </my_rule_21>
+
+            <!-- A prefix-routed handler whose table is never created: used by test_endpoint_dispatch.py to check
+                 that requests are dispatched before the table is looked up. -->
+            <my_rule_12>
+                <url_prefix>/no_bounds</url_prefix>
+                <handler>
+                    <type>query</type>
+                    <table>default.prometheus_no_bounds</table>
+                </handler>
+            </my_rule_12>
+
             <!-- Table with DateTime timestamps: the time range of the metadata endpoints is converted to whole seconds. -->
             <my_rule_17>
                 <url_prefix>/datetime</url_prefix>
