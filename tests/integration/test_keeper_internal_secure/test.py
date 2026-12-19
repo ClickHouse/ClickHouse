@@ -15,7 +15,7 @@ RAFT_PEER_VERIFICATION_DISABLED_LOG = (
     r"`openSSL\.client\.verificationMode` is set to `none`"
 )
 CIPHER_LIST_REJECTED_LOG = r"Cannot set cipher list"
-ECDH_CURVE_REJECTED_LOG = r"Unknown ECDH curve name"
+ECDH_CURVE_REJECTED_LOG = r"KeeperDispatcher::initialize.*Unknown ECDH curve name"
 
 cluster = ClickHouseCluster(__file__)
 nodes = [
