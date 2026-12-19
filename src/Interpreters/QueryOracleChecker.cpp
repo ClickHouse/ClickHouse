@@ -143,6 +143,7 @@ const std::unordered_set<String> & nonDeterministicFunctions()
         /// `anyRespectNulls` / `anyLastRespectNulls` are aliases; these are the
         /// names they are registered under and are equally valid in a query.
         "any_respect_nulls", "anyLast_respect_nulls",
+        "groupArray_respect_nulls",
         "uniqHLL12", "uniqCombined", "uniqCombined64", "uniqTheta",
         /// Approximate quantile/median functions: State/Merge gives different results
         /// than direct computation due to approximate merging algorithms. Block both

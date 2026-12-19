@@ -4,6 +4,7 @@
 #if USE_AZURE_BLOB_STORAGE
 #include <Common/maskURIPassword.h>
 #include <Common/threadPoolCallbackRunner.h>
+#include <Common/typeid_cast.h>
 #include <Interpreters/Context.h>
 #include <IO/SharedThreadPools.h>
 #include <IO/HTTPHeaderEntries.h>
@@ -354,17 +355,21 @@ bool BackupWriterAzureBlobStorage::copyFileFromBlobPath(
     UInt64 src_object_size,
     const CreateReadBufferFunction & /* create_fallback_read_buffer */)
 {
-    /// Check if we can use native Azure copy
-    auto source_data_source_description = src_disk->getDataSourceDescription();
-    if (source_data_source_description.object_storage_type != ObjectStorageType::Azure
-        || source_data_source_description.is_encrypted != copy_encrypted)
+    if (src_disk->getDataSourceDescription().is_encrypted != copy_encrypted)
         return false;
 
-    /// The client of the disk reads from the container the disk is CURRENTLY pointed to
-    /// (`src_blob_namespace` is passed to `copyAzureBlobStorageFile` only for logging). If the disk
-    /// has been repointed to a different container since `src_blob_key` was recorded, the copy would
-    /// silently read the wrong objects, so fall back to the buffer copy through the caller's reader.
-    if (src_disk->getObjectStorage()->getObjectsNamespace() != src_blob_namespace)
+    /// The copy reads from the container the client of the disk reaches (`src_blob_namespace` is passed to
+    /// `copyAzureBlobStorageFile` only for logging), so the type and the namespace are checked on the object
+    /// storage whose client the copy uses: a reload can replace the client, or switch the local location of the
+    /// disk, between two separate reads. The account is checked earlier by the caller and can still change in between.
+    auto src_object_storage = src_disk->getObjectStorage();
+    while (auto inner = src_object_storage->getUnderlying())
+        src_object_storage = std::move(inner);
+    const auto * azure_object_storage = typeid_cast<const AzureObjectStorage *>(src_object_storage.get());
+    if (!azure_object_storage)
+        return false;
+    const auto source = azure_object_storage->getClientAndNamespace();
+    if (source.objects_namespace != src_blob_namespace)
         return false;
 
     /// The Azure-to-Azure copy transfers the whole source blob and cannot copy a byte range, so it is
@@ -384,7 +389,7 @@ bool BackupWriterAzureBlobStorage::copyFileFromBlobPath(
     LOG_TRACE(log, "Copying blob {} from disk {} to AzureBlobStorage", src_blob_key, src_disk->getName());
 
     return copyAzureBlobStorageFile(
-        src_disk->getObjectStorage()->getAzureBlobStorageClient(),
+        source.client,
         client,
         /* src_container */ src_blob_namespace,
         /* src_path */ src_blob_key,

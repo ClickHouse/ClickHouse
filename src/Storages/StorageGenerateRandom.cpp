@@ -525,13 +525,13 @@ bool drawChance(pcg64 & rng, double probability)
 const std::vector<std::pair<DataTypePtr, UInt32>> & scalarTypePool()
 {
     static const std::vector<std::pair<DataTypePtr, UInt32>> pool = {
-        {std::make_shared<DataTypeString>(), 35},
-        {std::make_shared<DataTypeInt64>(), 30},
-        {std::make_shared<DataTypeFloat64>(), 10},
+        {make_intrusive<DataTypeString>(), 35},
+        {make_intrusive<DataTypeInt64>(), 30},
+        {make_intrusive<DataTypeFloat64>(), 10},
         {DataTypeFactory::instance().get("Bool"), 10},
-        {std::make_shared<DataTypeDateTime>(), 5},
-        {std::make_shared<DataTypeDate>(), 5},
-        {std::make_shared<DataTypeUInt64>(), 5},
+        {make_intrusive<DataTypeDateTime>(), 5},
+        {make_intrusive<DataTypeDate>(), 5},
+        {make_intrusive<DataTypeUInt64>(), 5},
     };
     return pool;
 }
@@ -571,7 +571,7 @@ DataTypes pickScalarTypes(pcg64 & rng, size_t count, bool wrap_into_arrays)
         remaining_weight -= pool[*chosen].second;
         const auto & scalar = pool[*chosen].first;
         result.push_back(
-            wrap_into_arrays && drawChance(rng, ARRAY_PROBABILITY) ? std::make_shared<DataTypeArray>(makeNullable(scalar))
+            wrap_into_arrays && drawChance(rng, ARRAY_PROBABILITY) ? make_intrusive<DataTypeArray>(makeNullable(scalar))
                                                                    : scalar);
     }
     return result;
@@ -603,7 +603,7 @@ DynamicSchema makeDynamicSchema(DataTypes types, size_t max_dynamic_types)
 
     DataTypes variants(schema.types.begin(), schema.types.begin() + schema.num_dedicated);
     variants.push_back(ColumnDynamic::getSharedVariantDataType());
-    schema.variant_type = std::make_shared<DataTypeVariant>(variants);
+    schema.variant_type = make_intrusive<DataTypeVariant>(variants);
 
     /// `DataTypeVariant` sorts its variants by name, so never rely on the order the types were
     /// chosen in: resolve every one of them by name.
@@ -635,9 +635,9 @@ DynamicSchema buildDynamicSchema(UInt64 seed, size_t max_dynamic_types, bool arr
         /// A heterogeneous JSON array is inferred as `Array(Dynamic)` whose elements are strings
         /// mixed with one number type - the parser never produces a wider element set.
         types = {
-            std::make_shared<DataTypeString>(),
-            drawChance(schema_rng, 0.5) ? DataTypePtr(std::make_shared<DataTypeInt64>())
-                                        : DataTypePtr(std::make_shared<DataTypeFloat64>())};
+            make_intrusive<DataTypeString>(),
+            drawChance(schema_rng, 0.5) ? DataTypePtr(make_intrusive<DataTypeInt64>())
+                                        : DataTypePtr(make_intrusive<DataTypeFloat64>())};
     }
     else
     {
@@ -858,14 +858,14 @@ private:
         if (drawChance(rng, ARRAY_PROBABILITY))
         {
             if (can_nest && drawChance(rng, ARRAY_OF_OBJECTS_SHARE))
-                return {std::make_shared<DataTypeArray>(object_type.getTypeOfNestedObjects())};
+                return {make_intrusive<DataTypeArray>(object_type.getTypeOfNestedObjects())};
 
             /// A heterogeneous array is inferred with the default `Dynamic` as its element type,
             /// whatever the limits of the object holding it are.
             if (drawChance(rng, MIXED_ARRAY_SHARE))
-                return {std::make_shared<DataTypeArray>(std::make_shared<DataTypeDynamic>())};
+                return {make_intrusive<DataTypeArray>(make_intrusive<DataTypeDynamic>())};
 
-            return {std::make_shared<DataTypeArray>(makeNullable(pickScalarTypes(rng, 1, /*wrap_into_arrays=*/false).front()))};
+            return {make_intrusive<DataTypeArray>(makeNullable(pickScalarTypes(rng, 1, /*wrap_into_arrays=*/false).front()))};
         }
 
         /// A key drifts whatever `max_dynamic_types` of the object is: a type its path column has no
@@ -1985,8 +1985,8 @@ StorageGenerateRandom::StorageGenerateRandom(
 VirtualColumnsDescription StorageGenerateRandom::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
