@@ -8,6 +8,7 @@
 #include <IO/S3/URI.h>
 #include <IO/S3/ProviderType.h>
 #include <IO/S3/ChecksumAlgorithm.h>
+#include <Common/WriteOutcome.h>
 
 #include <aws/core/endpoint/EndpointParameter.h>
 #include <aws/core/http/HttpRequest.h>
@@ -244,10 +245,6 @@ public:
 /// Custom object metadata key under which a writer stamps the id identifying itself.
 static constexpr auto IDEMPOTENCY_ID_METADATA_KEY = "clickhouse-idempotency-id";
 
-/// 22 characters drawn from `a`-`z`, about 103 bits. It only has to be unique among the writers
-/// racing for one key.
-static constexpr size_t IDEMPOTENCY_ID_LENGTH = 22;
-
 /// The id the writer stamped in the object's metadata. Set it and the client accepts a failure whose
 /// object carries it. Left empty, the client asks nothing.
 class RequestWithIdempotencyId
@@ -256,8 +253,12 @@ public:
     void setIdempotencyId(std::string_view value) { idempotency_id = value; }
     [[nodiscard]] const Aws::String & getIdempotencyId() const { return idempotency_id; }
 
+    [[nodiscard]] AttemptsRecord & getAttemptsRecord() { return attempts_record; }
+    [[nodiscard]] const AttemptsRecord & getAttemptsRecord() const { return attempts_record; }
+
 private:
     Aws::String idempotency_id;
+    AttemptsRecord attempts_record;
 };
 
 class PutObjectRequest : public ExtendedRequest<Model::PutObjectRequest>, public RequestWithIdempotencyId

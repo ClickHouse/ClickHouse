@@ -128,7 +128,7 @@ namespace
         /// Identifies this upload among all writers to `dest_key`, stamped by `CreateMultipartUpload`.
         /// Empty if disabled by the `use_idempotency_id` request setting.
         const String idempotency_id
-            = request_settings[S3RequestSetting::use_idempotency_id] ? getRandomASCIIString(S3::IDEMPOTENCY_ID_LENGTH) : "";
+            = request_settings[S3RequestSetting::use_idempotency_id] ? getRandomASCIIString(IDEMPOTENCY_ID_LENGTH) : "";
 
         /// Represents a task uploading a single part.
         /// Keep this struct small because there can be thousands of parts.

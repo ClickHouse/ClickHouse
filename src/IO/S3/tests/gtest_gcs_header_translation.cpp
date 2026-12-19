@@ -15,6 +15,7 @@
 #include <Common/RemoteHostFilter.h>
 #include <Common/Stopwatch.h>
 
+#include <aws/core/http/standard/StandardHttpRequest.h>
 #include <aws/core/utils/memory/stl/AWSStringStream.h>
 
 
@@ -138,6 +139,22 @@ TEST(GCSHeaderTranslation, CreateIfAbsentBecomesGenerationZero)
 
     const auto not_a_create = DB::S3::translateHeadersToGCS({{"if-none-match", "\"etag\""}});
     EXPECT_EQ(not_a_create.count("x-goog-if-generation-match"), 0u);
+}
+
+/// GCS enforces only the generation precondition, so a write with it alone is a conditional write too.
+TEST(GCSHeaderTranslation, GenerationPreconditionMakesAConditionalWrite)
+{
+    const auto is_conditional = [](Aws::Http::HttpMethod method, const char * header)
+    {
+        Aws::Http::Standard::StandardHttpRequest request(Aws::Http::URI("http://localhost/bucket/key"), method);
+        if (header)
+            request.SetHeaderValue(header, "0");
+        return DB::S3::isConditionalWriteAttempt(request);
+    };
+    EXPECT_TRUE(is_conditional(Aws::Http::HttpMethod::HTTP_PUT, "x-goog-if-generation-match"));
+    EXPECT_TRUE(is_conditional(Aws::Http::HttpMethod::HTTP_PUT, "If-None-Match"));
+    EXPECT_FALSE(is_conditional(Aws::Http::HttpMethod::HTTP_PUT, nullptr));
+    EXPECT_FALSE(is_conditional(Aws::Http::HttpMethod::HTTP_GET, "x-goog-if-generation-match"));
 }
 
 TEST(GCSHeaderTranslation, NormalizesHeaderNames)
@@ -598,6 +615,29 @@ TEST(GCSHeaderTranslation, CreateIfAbsentWithHMACReportsALostRace)
     ASSERT_FALSE(outcome.IsSuccess());
     EXPECT_EQ(outcome.GetError().GetExceptionName(), "PreconditionFailed");
     EXPECT_EQ(server.getRequests().size(), 2u);
+}
+
+/// The first attempt is stored but answered with an error, the retry fails the condition, and the id cannot be checked.
+/// The failed condition can be the answer to the stored attempt, so the outcome of the write is unknown.
+TEST(GCSHeaderTranslation, CreateIfAbsentWithHMACAfterAStoredAttemptIsUnknownWithoutProof)
+{
+    ScriptedGCSServer server([](size_t number, const DB::HTTPServerRequest & request, DB::HTTPServerResponse & response)
+    {
+        if (number == 0)
+            respond(response, Poco::Net::HTTPResponse::HTTP_SERVICE_UNAVAILABLE);
+        else if (request.getMethod() == "PUT")
+            respond(response, Poco::Net::HTTPResponse::HTTP_PRECONDITION_FAILED, PRECONDITION_FAILED_BODY);
+        else
+            respond(response, Poco::Net::HTTPResponse::HTTP_INTERNAL_SERVER_ERROR);
+    });
+    DB::RemoteHostFilter remote_host_filter;
+    auto client = makeClientTalkingToMockGCS(server.getPort(), remote_host_filter, {}, "GOOG1EXAMPLE", "secret", /* max_retries = */ 2);
+    ASSERT_TRUE(client);
+
+    auto request = makeCreateIfAbsentRequest("this-write");
+    const auto outcome = client->PutObject(request);
+    ASSERT_FALSE(outcome.IsSuccess());
+    EXPECT_EQ(request.getAttemptsRecord().outcome(), DB::WriteOutcome::Unknown);
 }
 
 /// GCS gets a server-side copy as `x-goog-copy-source` and answers it only after copying the data.
