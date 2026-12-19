@@ -62,8 +62,7 @@ namespace
 /// the context executes, and the slots of the outer executors if that executor was started from a processor of another one.
 /// A slot of any kind counts: a lease of the workload scheduler, a slot of `ConcurrencyControl`,
 /// and a slot granted without concurrency control.
-/// Private to a stackful coroutine: it can suspend inside a nested executor (the one that sends the external tables
-/// of a remote query) and be resumed or unwound on another thread.
+/// Private to a stackful coroutine, which can be resumed or unwound on another thread.
 constinit FiberLocal<size_t, FiberLocalSlot::EXECUTOR_CPU_SLOTS> executor_cpu_slots_of_current_context;
 
 /// Whether the current thread already runs on a CPU slot, so a single-threaded executor started on it runs on that slot
