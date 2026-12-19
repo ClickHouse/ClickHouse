@@ -12,7 +12,8 @@ from ci.defs.defs import (
 #   - Prepare changelog: prepares CHANGELOG.md for the upcoming release
 #     (see ci/jobs/changelog_nightly.py).
 #   - Label external contributors: labels issues and pull requests from authors
-#     outside the organization (see ci/jobs/label_external_contributors.py).
+#     outside the organization, and issues where such an author mentions their
+#     company or project (see ci/jobs/label_external_contributors.py).
 # Add further nightly jobs here rather than creating a new workflow each time.
 
 workflow = Workflow.Config(
