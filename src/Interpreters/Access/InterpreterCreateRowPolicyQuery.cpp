@@ -172,9 +172,9 @@ namespace
     {
         const auto & columns = metadata.columns;
         String name;
-        for (size_t start = name_parts.size(); start-- > 0;)
+        for (auto part = name_parts.rbegin(); part != name_parts.rend(); ++part)
         {
-            name = name.empty() ? name_parts[start] : name_parts[start] + "." + name;
+            name = name.empty() ? *part : *part + "." + name;
 
             if (metadata.virtuals.has(name) || columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name))
                 names_to_check.insert(name);
