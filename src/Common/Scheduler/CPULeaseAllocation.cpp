@@ -345,9 +345,9 @@ size_t CPULeaseAllocation::upscale()
     throw Exception(ErrorCodes::LOGICAL_ERROR, "CPULeaseAllocation::upscale(): no free slot while granted > 0 (accounting invariant violated)");
 }
 
-void CPULeaseAllocation::downscale(size_t thread_num, bool shutdown_)
+void CPULeaseAllocation::downscale(size_t thread_num, bool preemption_timed_out)
 {
-    if (!shutdown_)
+    if (preemption_timed_out)
         ProfileEvents::increment(ProfileEvents::ConcurrencyControlDownscales);
 
     chassert(threads.leased[thread_num]);
@@ -648,7 +648,7 @@ bool CPULeaseAllocation::renew(Lease & lease)
 
     if (shutdown) // Allocation is being destroyed, worker thread should stop
     {
-        downscale(lease.slot_id, /* shutdown = */ true);
+        downscale(lease.slot_id, /* preemption_timed_out = */ false);
         lease.reset();
         return false;
     }
@@ -701,8 +701,7 @@ bool CPULeaseAllocation::renew(Lease & lease)
             if (!wait_succeeded || shutdown)
             {
                 // Timeout or exception or shutdown - worker thread should stop
-                // Only count as downscale if actually timed out, not just shutdown
-                downscale(thread_num, /* shutdown = */ wait_succeeded);
+                downscale(thread_num, /* preemption_timed_out = */ !wait_succeeded);
                 lease.reset();
                 return false;
             }
@@ -843,7 +842,7 @@ void CPULeaseAllocation::release(Lease & lease)
     }
 
     // Release the slot
-    downscale(lease.slot_id);
+    downscale(lease.slot_id, /* preemption_timed_out = */ false);
 }
 
 bool CPULeaseAllocation::isRequesting() const

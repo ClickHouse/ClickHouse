@@ -11,12 +11,19 @@
 #include <Parsers/ASTAssignment.h>
 #include <Parsers/CommonParsers.h>
 #include <Access/IAccessStorage.h>
+#include <Common/MapWithMemoryTracking.h>
 
 #include <limits>
 
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int SYNTAX_ERROR;
+}
+
 namespace
 {
     bool parseRenameTo(IParserBase::Pos & pos, Expected & expected, String & new_name)
@@ -49,7 +56,7 @@ namespace
         });
     }
 
-    bool parseWhereCondition(IParserBase::Pos & pos, Expected & expected, ASTPtr & condition)
+    bool parseWhereCondition(IParserBase::Pos & pos, Expected & expected, bool attach_mode, ASTPtr & condition)
     {
         return IParserBase::wrapParseImpl(pos, [&]
         {
@@ -59,6 +66,11 @@ namespace
             ParserExpression parser;
             if (!parser.parse(pos, condition, expected))
                 return false;
+
+            /// Only a top-level alias is a problem: a nested one stays inside its parentheses when formatted.
+            /// A stored policy (`ATTACH`) is not checked, so that it loads as it is.
+            if (!attach_mode && !condition->tryGetAlias().empty())
+                throw Exception(ErrorCodes::SYNTAX_ERROR, "Top-level aliases are not allowed in masking policy WHERE conditions.");
 
             return true;
         });
@@ -178,7 +190,7 @@ bool ParserCreateMaskingPolicy::parseImpl(Pos & pos, ASTPtr & node, Expected & e
         if (!update_assignments && parseUpdateAssignments(pos, expected, update_assignments))
             continue;
 
-        if (!where_condition && parseWhereCondition(pos, expected, where_condition))
+        if (!where_condition && parseWhereCondition(pos, expected, attach_mode, where_condition))
             continue;
 
         if (!roles && parseToRoles(pos, expected, attach_mode, roles))
@@ -228,8 +240,8 @@ bool ParserCreateMaskingPolicy::parseImpl(Pos & pos, ASTPtr & node, Expected & e
     query->database = std::move(database);
     query->table_name = std::move(table_name);
     query->new_name = std::move(new_name);
-    query->update_assignments = std::move(update_assignments);
-    query->where_condition = std::move(where_condition);
+    query->set(query->update_assignments, std::move(update_assignments));
+    query->set(query->where_condition, std::move(where_condition));
     query->roles = std::move(roles);
     query->priority = priority;
     query->storage_name = std::move(storage_name);
@@ -237,9 +249,9 @@ bool ParserCreateMaskingPolicy::parseImpl(Pos & pos, ASTPtr & node, Expected & e
     return true;
 }
 
-std::map<String, Documentation> ParserCreateMaskingPolicy::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserCreateMaskingPolicy::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["CREATE MASKING POLICY"] =
     {

@@ -1,6 +1,8 @@
 #include <Columns/ColumnString.h>
 
+#include <algorithm>
 #include <cstring>
+#include <functional>
 #include <Columns/Collator.h>
 #include <Columns/findEqualRangeEndAssumeSorted.h>
 #include <Columns/ColumnsCommon.h>
@@ -250,12 +252,12 @@ void insertStringsFromEither(
     ColumnString::Offsets & res_offsets,
     const ColumnString & src_true,
     const ColumnString & src_false,
-    const IColumn::Filter & condition)
+    IColumn::FilterView condition)
 {
     const size_t rows = condition.size();
     const UInt8 * condition_data = condition.data();
-    const ColumnString::Offsets & true_offsets = src_true.getOffsets();
-    const ColumnString::Offsets & false_offsets = src_false.getOffsets();
+    ColumnString::OffsetsView true_offsets = src_true.getOffsets();
+    ColumnString::OffsetsView false_offsets = src_false.getOffsets();
 
     /// The first pass computes the offsets, so that `res_chars` is resized once.
     const size_t old_rows = res_offsets.size();
@@ -295,8 +297,34 @@ void insertStringsFromEither(
 
 }
 
+void ColumnString::insertRangesFrom(std::span<const SourceRange> ranges)
+{
+    size_t num_rows = 0;
+    for (const auto & range : ranges)
+        num_rows += range.length;
+    offsets.reserve(offsets.size() + num_rows);
+
+    for (const auto & range : ranges)
+    {
+        const ColumnString & src = assert_cast<const ColumnString &>(*range.column);
+        chassert(range.start + range.length <= src.offsets.size());
+
+        const size_t src_begin = src.offsetAt(range.start);
+        const size_t num_bytes = src.offsetAt(range.start + range.length) - src_begin;
+        const size_t old_chars_size = chars.size();
+        chars.resize(old_chars_size + num_bytes);
+        if (range.length == 1)
+            memcpySmallAllowReadWriteOverflow15(chars.data() + old_chars_size, src.chars.data() + src_begin, num_bytes);
+        else
+            memcpy(chars.data() + old_chars_size, src.chars.data() + src_begin, num_bytes);
+
+        for (size_t row = range.start; row < range.start + range.length; ++row)
+            offsets.push_back(old_chars_size + (src.offsets[row] - src_begin));
+    }
+}
+
 void ColumnString::insertFromEither(
-    const IColumn & src_true_, bool src_true_is_const, const IColumn & src_false_, bool src_false_is_const, const IColumn::Filter & condition)
+    const IColumn & src_true_, bool src_true_is_const, const IColumn & src_false_, bool src_false_is_const, IColumn::FilterView condition)
 {
     const ColumnString & src_true = assert_cast<const ColumnString &>(src_true_);
     const ColumnString & src_false = assert_cast<const ColumnString &>(src_false_);
@@ -311,10 +339,36 @@ void ColumnString::insertFromEither(
         insertStringsFromEither<false, false>(chars, offsets, src_true, src_false, condition);
 }
 
-ColumnPtr ColumnString::filter(const Filter & filt, ssize_t result_size_hint) const
+namespace
+{
+
+/// `filterArraysImpl` and `filterArraysImplInPlace` size their copies from differences of `offsets`,
+/// so the last offset must match `chars` and the offsets must not decrease.
+void checkOffsetsBeforeFilter(ColumnString::OffsetsView offsets, size_t chars_size)
+{
+    if (offsets.back() != chars_size)
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "ColumnString::filter: offsets inconsistent with chars array. Last offset: {}, chars size: {}",
+            offsets.back(), chars_size);
+
+#ifdef DEBUG_OR_SANITIZER_BUILD
+    /// A linear scan, so debug and sanitizer builds only, as in the `ColumnArray` constructor.
+    const auto * non_monotonic = std::adjacent_find(offsets.begin(), offsets.end(), std::greater<>());
+    if (non_monotonic != offsets.end())
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "ColumnString::filter: offsets inconsistent with chars array. Offset {} at position {} is greater than the next offset {}",
+            *non_monotonic, non_monotonic - offsets.begin(), *(non_monotonic + 1));
+#endif
+}
+
+}
+
+ColumnPtr ColumnString::filter(FilterView filt, ssize_t result_size_hint) const
 {
     if (offsets.empty())
         return ColumnString::create();
+
+    checkOffsetsBeforeFilter(offsets, chars.size());
 
     auto res = ColumnString::create();
 
@@ -326,15 +380,17 @@ ColumnPtr ColumnString::filter(const Filter & filt, ssize_t result_size_hint) co
     return res;
 }
 
-void ColumnString::filter(const Filter & filt)
+void ColumnString::filter(FilterView filt)
 {
     if (offsets.empty())
         return;
 
+    checkOffsetsBeforeFilter(offsets, chars.size());
+
     filterArraysImplInPlace<UInt8>(chars, offsets, filt);
 }
 
-void ColumnString::expand(const IColumn::Filter & mask, bool inverted)
+void ColumnString::expand(IColumn::FilterView mask, bool inverted)
 {
     auto & offsets_data = getOffsets();
     if (mask.size() < offsets_data.size())
@@ -364,7 +420,7 @@ void ColumnString::expand(const IColumn::Filter & mask, bool inverted)
 }
 
 
-ColumnPtr ColumnString::permute(const Permutation & perm, size_t limit) const
+ColumnPtr ColumnString::permute(PermutationView perm, size_t limit) const
 {
     return permuteImpl(*this, perm, limit);
 }
@@ -566,7 +622,7 @@ ColumnPtr ColumnString::index(const IColumn & indexes, size_t limit) const
 }
 
 template <typename Type>
-ColumnPtr ColumnString::indexImpl(const PaddedPODArray<Type> & indexes, size_t limit) const
+ColumnPtr ColumnString::indexImpl(PaddedSpan<const Type> indexes, size_t limit) const
 {
     chassert(limit <= indexes.size());
     if (limit == 0)
@@ -724,7 +780,7 @@ void ColumnString::updatePermutationWithCollation(const Collator & collator, Per
             DefaultPartialSort());
 }
 
-size_t ColumnString::estimateCardinalityInPermutedRange(const Permutation & permutation, const EqualRange & equal_range) const
+size_t ColumnString::estimateCardinalityInPermutedRange(PermutationView permutation, const EqualRange & equal_range) const
 {
     const size_t range_size = equal_range.size();
     if (range_size <= 1)
@@ -742,7 +798,7 @@ size_t ColumnString::estimateCardinalityInPermutedRange(const Permutation & perm
     return elements.size();
 }
 
-ColumnPtr ColumnString::replicate(const Offsets & replicate_offsets) const
+ColumnPtr ColumnString::replicate(OffsetsView replicate_offsets) const
 {
     size_t col_size = size();
     if (col_size != replicate_offsets.size())
@@ -772,6 +828,11 @@ ColumnPtr ColumnString::replicate(const Offsets & replicate_offsets) const
     }
     res_chars.resize_exact(res_chars_size);
 
+    /// Many copies of one string are written by copying the written part with `memcpy`, in blocks that fit in L1 cache.
+    static constexpr size_t min_copies_to_replicate_by_blocks = 16;
+    static constexpr size_t min_bytes_to_replicate_by_blocks = 1024;
+    static constexpr size_t max_bytes_to_copy_at_once = 16384;
+
     size_t curr_row = 0;
     size_t curr_offset = 0;
     for (size_t i = 0; i < col_size; ++i)
@@ -779,6 +840,36 @@ ColumnPtr ColumnString::replicate(const Offsets & replicate_offsets) const
         const size_t size_to_replicate = replicate_offsets[i] - replicate_offsets[static_cast<ssize_t>(i) - 1];
         const size_t string_size = offsets[i] - offsets[static_cast<ssize_t>(i) - 1];
         const UInt8 * src = &chars[offsets[static_cast<ssize_t>(i) - 1]];
+
+        if (size_to_replicate >= min_copies_to_replicate_by_blocks
+            && size_to_replicate * string_size >= min_bytes_to_replicate_by_blocks)
+        {
+            /// Cannot overflow: the sizes were checked above.
+            const size_t replicated_size = size_to_replicate * string_size;
+            UInt8 * dst = &res_chars[curr_offset];
+            memcpySmallAllowReadWriteOverflow15(dst, src, string_size);
+
+            /// `dst` begins with `copied` bytes of whole copies, the first `source_size` of which are copied next.
+            size_t copied = string_size;
+            size_t source_size = string_size;
+            while (copied < replicated_size)
+            {
+                const size_t size_to_copy = std::min(source_size, replicated_size - copied);
+                memcpy(dst + copied, dst, size_to_copy);
+                copied += size_to_copy;
+                if (copied <= max_bytes_to_copy_at_once)
+                    source_size = copied;
+            }
+
+            for (size_t j = 0; j < size_to_replicate; ++j)
+            {
+                curr_offset += string_size;
+                res_offsets[curr_row] = curr_offset;
+                ++curr_row;
+            }
+            continue;
+        }
+
         for (size_t j = 0; j < size_to_replicate; ++j)
         {
             memcpySmallAllowReadWriteOverflow15(
@@ -1007,8 +1098,7 @@ size_t ColumnString::getEqualRangeEndAssumeSorted(size_t begin, size_t end, int 
     /// Compare length first then bytes if needed.
     const size_t ref_size = sizeAt(begin);
     const UInt8 * ref_data = chars.data() + offsetAt(begin);
-    auto equals = [&](size_t i)
-    { return sizeAt(i) == ref_size && 0 == memcmpSmallAllowOverflow15(chars.data() + offsetAt(i), ref_data, ref_size); };
+    auto equals = [&](size_t i) { return memequalSmallAllowOverflow15(chars.data() + offsetAt(i), sizeAt(i), ref_data, ref_size); };
 
     /// A string comparison reads offsets and bytes, which is relatively expensive, so keep the linear probe short.
     static constexpr size_t linear_probe = 8;
@@ -1089,7 +1179,7 @@ bool ColumnString::hasOnlyTypeDefaults() const
 }
 
 ColumnPtr ColumnString::createWithOffsets(
-    const Offsets & positions, const ColumnConst & column_with_default_value, size_t total_rows, size_t shift) const
+    OffsetsView positions, const ColumnConst & column_with_default_value, size_t total_rows, size_t shift) const
 {
     const size_t num_values = positions.size();
     if (num_values + shift != size())
