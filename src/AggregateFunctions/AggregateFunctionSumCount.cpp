@@ -32,8 +32,8 @@ public:
 
     static DataTypePtr createResultType(UInt32 num_scale_)
     {
-        auto second_elem = std::make_shared<DataTypeUInt64>();
-        return std::make_shared<DataTypeTuple>(DataTypes{getReturnTypeFirstElement(num_scale_), std::move(second_elem)});
+        auto second_elem = make_intrusive<DataTypeUInt64>();
+        return make_intrusive<DataTypeTuple>(DataTypes{getReturnTypeFirstElement(num_scale_), std::move(second_elem)});
     }
 
     void insertResultInto(AggregateDataPtr __restrict place, IColumn & to, Arena *) const final
@@ -81,11 +81,11 @@ private:
         using FieldType = AvgFieldType<T>;
 
         if constexpr (!is_decimal<T>)
-            return std::make_shared<DataTypeNumber<FieldType>>();
+            return make_intrusive<DataTypeNumber<FieldType>>();
         else
         {
             using DataType = DataTypeDecimal<FieldType>;
-            return std::make_shared<DataType>(DataType::maxPrecision(), num_scale_);
+            return make_intrusive<DataType>(static_cast<UInt32>(DataType::maxPrecision()), num_scale_);
         }
     }
 };
@@ -142,14 +142,14 @@ sumCount(x)
     {
         "Basic usage",
         R"(
-CREATE TABLE s_table (x Int8) ENGINE = Log;
+CREATE TABLE s_table (x Nullable(Int8)) ENGINE = Log;
 INSERT INTO s_table SELECT number FROM numbers(0, 20);
 INSERT INTO s_table VALUES (NULL);
 SELECT sumCount(x) FROM s_table;
         )",
         R"(
 ┌─sumCount(x)─┐
-│ (190,21)    │
+│ (190,20)    │
 └─────────────┘
         )"
     }

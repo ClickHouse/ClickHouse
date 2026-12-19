@@ -12,6 +12,8 @@
 namespace DB
 {
 
+class WriteBuffer;
+
 /// `constexpr` so that including this header costs no static initializer.
 constexpr std::array<const char *, 31> four_letter_word_commands
     {
@@ -33,7 +35,10 @@ String formatKeeperNodeName(const String & name);
 class KeeperClientBase
 {
 public:
-    explicit KeeperClientBase(std::ostream & cout_, std::ostream & cerr_);
+    /// The results of the commands are written to `cout_` and the error messages to `cerr_`; both can be the same buffer.
+    /// Every message is flushed (with `next`) as soon as it is complete, so the caller does not have to flush
+    /// and the output to both buffers appears in the order in which it was written.
+    KeeperClientBase(WriteBuffer & cout_, WriteBuffer & cerr_);
 
     String getAbsolutePath(const String & relative) const;
 
@@ -51,8 +56,8 @@ public:
 
     std::unordered_map<String, std::future<Coordination::WatchResponse>> watches;
 
-    std::ostream & cout;
-    std::ostream & cerr;
+    WriteBuffer & cout;
+    WriteBuffer & cerr;
 
     void processQueryText(const String & text);
 
