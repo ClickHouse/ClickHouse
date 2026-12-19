@@ -1203,6 +1203,8 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
     };
 
     SerializationInfoByName infos(global_ctx->storage_columns, info_settings);
+    MergeTreeData::keepSerializationNonSparse(
+        infos, global_ctx->storage_columns, MergeTreeData::getColumnsWithValuesUnderNullReadByKeys(*global_ctx->metadata_snapshot));
     for (const auto & part : global_ctx->future_part->parts)
     {
         if (!info_settings.isAlwaysDefault())

@@ -763,7 +763,8 @@ static void skipEmptyColumnsOnInsert(
     SerializationInfoByName & infos,
     const StorageMetadataPtr & metadata_snapshot,
     const MergeTreeSettingsPtr & data_settings,
-    bool is_patch)
+    bool is_patch,
+    const NameSet & columns_keeping_values_under_null)
 {
     if (!(*data_settings)[MergeTreeSetting::skip_empty_columns_on_insert] || is_patch)
         return;
@@ -779,6 +780,8 @@ static void skipEmptyColumnsOnInsert(
     {
         auto col_default = columns_description.getDefault(col_name);
         if (col_default && col_default->expression)
+            continue;
+        if (columns_keeping_values_under_null.contains(col_name))
             continue;
         const auto & col_data = block.getByName(col_name);
         if (!col_data.column->hasOnlyTypeDefaults())
@@ -1146,9 +1149,12 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
         (*data_settings)[MergeTreeSetting::propagate_types_serialization_versions_to_nested_types],
     };
     SerializationInfoByName infos(columns, settings);
+    const auto columns_keeping_values_under_null = MergeTreeData::getColumnsWithValuesUnderNullReadByKeys(*metadata_snapshot);
+    MergeTreeData::keepSerializationNonSparse(infos, columns, columns_keeping_values_under_null);
     infos.add(block);
 
-    skipEmptyColumnsOnInsert(columns, block, infos, metadata_snapshot, data_settings, new_data_part->info.isPatch());
+    skipEmptyColumnsOnInsert(
+        columns, block, infos, metadata_snapshot, data_settings, new_data_part->info.isPatch(), columns_keeping_values_under_null);
     removeSparseColumnsNotSerializedAsSparse(block, columns, infos);
 
     new_data_part->setColumns(columns, infos, metadata_snapshot->getMetadataVersion());
@@ -1386,6 +1392,7 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeProjectionPartImpl(
         (*data_settings)[MergeTreeSetting::propagate_types_serialization_versions_to_nested_types],
     };
     SerializationInfoByName infos(columns, settings);
+    MergeTreeData::keepSerializationNonSparse(infos, columns, MergeTreeData::getColumnsWithValuesUnderNullReadByKeys(*metadata_snapshot));
     infos.add(block);
     removeSparseColumnsNotSerializedAsSparse(block, columns, infos);
 
