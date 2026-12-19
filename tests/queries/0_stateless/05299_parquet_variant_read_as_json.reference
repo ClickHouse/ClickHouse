@@ -18,6 +18,8 @@
 4	{}
 5	{}
 6	{"a":5}
+--- skip dotted variant keys ---
+{"p_1":"keep"}
 --- shared data ---
 1	{"a":1,"b":{"c":"x"},"s":"hello"}	['a']	['b.c','s']
 2	{"a":300,"tags":["x","y"]}	['a']	['tags']

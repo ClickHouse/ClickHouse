@@ -1,5 +1,6 @@
 #include <DataTypes/Serializations/SerializationObject.h>
 #include <Formats/FormatSettings.h>
+#include <Formats/JSONUtils.h>
 #include <DataTypes/Serializations/SerializationString.h>
 #include <DataTypes/Serializations/DeserializationTask.h>
 #include <DataTypes/Serializations/SerializationObjectHelpers.h>
@@ -67,6 +68,7 @@ SerializationObject::SerializationObject(
     : typed_paths_types(typed_paths_types_)
     , typed_paths_serializations(typed_paths_serializations_)
     , paths_to_skip(paths_to_skip_)
+    , skip_path_prefixes(JSONUtils::getSkipPathPrefixes(paths_to_skip_))
     , dynamic_type(dynamic_type_)
     , dynamic_serialization(dynamic_serialization_)
 {
@@ -87,19 +89,13 @@ SerializationObject::SerializationObject(
 
     if (!shared_typed_paths.empty())
         typed_shared_data_serialization = SerializationObjectTypedSharedData::create(shared_typed_paths);
-    sorted_paths_to_skip.assign(paths_to_skip.begin(), paths_to_skip.end());
-    std::sort(sorted_paths_to_skip.begin(), sorted_paths_to_skip.end());
     for (const auto & regexp_str : path_regexps_to_skip_)
         path_regexps_to_skip.emplace_back(regexp_str);
 }
 
 bool SerializationObject::shouldSkipPath(const String & path) const
 {
-    if (paths_to_skip.contains(path))
-        return true;
-
-    auto it = std::lower_bound(sorted_paths_to_skip.begin(), sorted_paths_to_skip.end(), path);
-    if (it != sorted_paths_to_skip.end() && it != sorted_paths_to_skip.begin() && path.starts_with(*std::prev(it)))
+    if (paths_to_skip.contains(path) || (!skip_path_prefixes.empty() && JSONUtils::matchesSkipPathPrefix(path, skip_path_prefixes)))
         return true;
 
     for (const auto & regexp : path_regexps_to_skip)
