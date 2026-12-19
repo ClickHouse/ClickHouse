@@ -10,6 +10,11 @@
 #include <Analyzer/Utils.h>
 #include <Analyzer/HashUtils.h>
 
+#include <Columns/ColumnConst.h>
+
+#include <Common/checkStackSize.h>
+#include <Common/typeid_cast.h>
+
 #include <Core/Settings.h>
 
 #include <DataTypes/DataTypeNullable.h>
@@ -27,6 +32,7 @@ namespace Setting
     extern const SettingsBool optimize_append_index;
     extern const SettingsBool optimize_substitute_columns;
     extern const SettingsBool optimize_using_constraints;
+    extern const SettingsShortCircuitFunctionEvaluation short_circuit_function_evaluation;
 }
 
 namespace
@@ -731,6 +737,145 @@ void optimizeWithConstraints(Analyzer::CNF & cnf, const TableExpressionNodes & t
         addIndexConstraint(cnf, table_expressions, context);
 }
 
+bool isLogicalFunctionName(std::string_view name)
+{
+    return name == "and" || name == "or" || name == "not";
+}
+
+/// A logical function on a `Dynamic` or `Variant` argument runs per stored type and can throw.
+bool hasDynamicOrVariantArgument(const FunctionNode & function_node)
+{
+    if (const auto function = function_node.getFunction())
+        for (const auto & type : function->getArgumentTypes())
+            if (isDynamic(type) || isVariant(type))
+                return true;
+
+    return false;
+}
+
+/// The CNF reorders atoms, so an atom can run on other rows than in the filter as written. That matters for a stateful,
+/// side-effecting or query-nondeterministic function anywhere, and for a guarded function that can throw: one in a later
+/// conjunct of the top-level `and` (conjuncts are filtered one after another), or executed lazily in the first conjunct.
+bool conversionCanChangeEvaluatedRows(const QueryTreeNodePtr & filter, ShortCircuitFunctionEvaluation short_circuit_function_evaluation)
+{
+    enum class Laziness : uint8_t
+    {
+        NONE,
+        BY_FUNCTION,
+        ALL,
+    };
+
+    Laziness laziness = Laziness::NONE;
+    bool is_first_atom = true;
+    bool result = false;
+
+    /// Returns whether the node is executed lazily.
+    auto visit_atom = [&](this auto && self, const QueryTreeNodePtr & node) -> bool
+    {
+        checkStackSize();
+
+        switch (node->getNodeType())
+        {
+            case QueryTreeNodeType::CONSTANT:
+            case QueryTreeNodeType::QUERY:
+            case QueryTreeNodeType::UNION:
+            case QueryTreeNodeType::TABLE:
+            case QueryTreeNodeType::TABLE_FUNCTION:
+                return false;
+            default:
+                break;
+        }
+
+        const auto * function_node = node->as<FunctionNode>();
+        if (function_node && !function_node->isOrdinaryCall())
+            return false;
+
+        bool has_lazy_child = false;
+        for (const auto & child : node->getChildren())
+            if (child)
+                has_lazy_child |= self(child);
+
+        if (!function_node)
+            return has_lazy_child;
+
+        const auto function = function_node->getFunction();
+        if (!function)
+            return has_lazy_child;
+
+        const auto argument_columns = function_node->getArgumentColumns();
+        DataTypesWithConstInfo arguments;
+        arguments.reserve(argument_columns.size());
+        for (const auto & argument_column : argument_columns)
+            arguments.push_back(
+                {argument_column.type, argument_column.column != nullptr, typeid_cast<const ColumnConst *>(argument_column.column.get())});
+
+        const bool lazy = laziness == Laziness::ALL
+            || (laziness == Laziness::BY_FUNCTION && (has_lazy_child || function->isSuitableForShortCircuitArgumentsExecution(arguments)));
+
+        if ((!isLogicalFunctionName(function_node->getFunctionName()) || hasDynamicOrVariantArgument(*function_node))
+            && (function->isStateful() || function->hasObservableSideEffects() || !function->isDeterministicInScopeOfQuery()
+                || (lazy && !is_first_atom && function->canThrow(arguments))))
+            result = true;
+
+        return lazy;
+    };
+
+    auto visit = [&](this auto && self, const QueryTreeNodePtr & node) -> void
+    {
+        checkStackSize();
+
+        if (result)
+            return;
+
+        if (const auto * function_node = node->as<FunctionNode>(); function_node && isLogicalFunctionName(function_node->getFunctionName()))
+        {
+            /// The conversion rebuilds it over the atoms, e.g. `not(not(d))` becomes the filter `d`.
+            if (hasDynamicOrVariantArgument(*function_node))
+            {
+                result = true;
+                return;
+            }
+
+            for (const auto & argument : function_node->getArguments().getNodes())
+                self(argument);
+            return;
+        }
+
+        visit_atom(node);
+        is_first_atom = false;
+    };
+
+    QueryTreeNodes conjuncts;
+    auto collect_conjuncts = [&](this auto && self, const QueryTreeNodePtr & node) -> void
+    {
+        checkStackSize();
+
+        if (const auto * function_node = node->as<FunctionNode>();
+            function_node && function_node->getFunctionName() == "and" && !hasDynamicOrVariantArgument(*function_node))
+        {
+            for (const auto & argument : function_node->getArguments().getNodes())
+                self(argument);
+            return;
+        }
+
+        conjuncts.push_back(node);
+    };
+    collect_conjuncts(filter);
+
+    if (short_circuit_function_evaluation == ShortCircuitFunctionEvaluation::FORCE_ENABLE)
+        laziness = Laziness::ALL;
+    else if (short_circuit_function_evaluation == ShortCircuitFunctionEvaluation::ENABLE)
+        laziness = Laziness::BY_FUNCTION;
+
+    visit(conjuncts.front());
+
+    laziness = Laziness::ALL;
+    for (size_t i = 1; i < conjuncts.size() && !result; ++i)
+        visit(conjuncts[i]);
+
+    return result;
+}
+
 void optimizeNode(QueryTreeNodePtr & node, const TableExpressionNodes & table_expressions, const ContextPtr & context)
 {
     const auto & settings = context->getSettingsRef();
@@ -743,6 +888,9 @@ void optimizeNode(QueryTreeNodePtr & node, const TableExpressionNodes & table_ex
     /// check. A correlated subquery must be evaluated exactly once, so skip the conversion for such a
     /// filter and keep the original expression - it executes correctly without CNF conversion.
     if (containsCorrelatedSubquery(node))
+        return;
+
+    if (conversionCanChangeEvaluatedRows(node, settings[Setting::short_circuit_function_evaluation]))
         return;
 
     auto cnf = tryConvertQueryToCNF(node, context);
