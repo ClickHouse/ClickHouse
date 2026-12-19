@@ -71338,47 +71338,47 @@
     },
     {
       "fileId": "e7479f386bb46108d1f1b396c95250670a45e33912a88dcdc9957b559f704186",
-      "versionId": "4d1e5b8bc74d74aaded753ea4dc4ea449d8643c6e44aed0fb0063cce7753ccb9",
+      "versionId": "c08e4e5561b89f542cd3e709b5a3f1ac2c2b8bfed745d8178120bf747043698d",
       "translations": {
-        "ja": {
-          "updatedAt": "2026-11-17T19:23:09.250Z",
-          "fileName": "ja/concepts/features/configuration/settings/alternative-query-languages.mdx",
-          "postProcessHash": "7f55c043f488335692e69416bede7d2d51ef2978d6abe1ed2b50fb8ea4bc6c51"
-        },
-        "ko": {
-          "updatedAt": "2026-11-17T19:23:09.250Z",
-          "fileName": "ko/concepts/features/configuration/settings/alternative-query-languages.mdx",
-          "postProcessHash": "57f506714a9cbec4540ce78046e6da9c97b3a02fb394a6bffdf2f97b32055439"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-11-17T19:23:09.250Z",
-          "fileName": "pt-BR/concepts/features/configuration/settings/alternative-query-languages.mdx",
-          "postProcessHash": "4920699f93ea8001263d0d69c91d1e9ec16d8e707207fe6f90662871694bef9f"
-        },
-        "ru": {
-          "updatedAt": "2026-11-17T19:23:09.250Z",
-          "fileName": "ru/concepts/features/configuration/settings/alternative-query-languages.mdx",
-          "postProcessHash": "ebacad53095d3681b0d960faa547bc7723a1e649dac67884a86f8d8c0cc77b74"
+        "es": {
+          "updatedAt": "2026-12-19T01:17:00.986Z",
+          "fileName": "es/concepts/features/configuration/settings/alternative-query-languages.mdx",
+          "postProcessHash": "8bbd79e2f1e46da84acbc1a5e89f8e9c34058835ffcdcfc3e4d7dbada4186e4b"
         },
         "zh": {
-          "updatedAt": "2026-11-17T19:23:09.251Z",
+          "updatedAt": "2026-12-19T01:17:00.986Z",
           "fileName": "zh/concepts/features/configuration/settings/alternative-query-languages.mdx",
-          "postProcessHash": "99be8d488dbc93dfd9328edcaaadf1b51982430074771d841d460fcd521878a3"
-        },
-        "ar": {
-          "updatedAt": "2026-11-17T19:23:09.251Z",
-          "fileName": "ar/concepts/features/configuration/settings/alternative-query-languages.mdx",
-          "postProcessHash": "2de875ea8fe8d0200efc8be3587e4220c40d68dd6047a52de30867949beba013"
-        },
-        "es": {
-          "updatedAt": "2026-11-17T19:23:10.234Z",
-          "fileName": "es/concepts/features/configuration/settings/alternative-query-languages.mdx",
-          "postProcessHash": "33dd55611c314ef19aba4c4d814b3a7b8bc2c6cee1f0254bc65e4bb083e2c87e"
+          "postProcessHash": "491c7ef5f27fbddba67916f26a5fd11af6d964fcc63798bb3a44df6cb15dc00d"
         },
         "fr": {
-          "updatedAt": "2026-11-17T19:23:10.589Z",
+          "updatedAt": "2026-12-19T01:17:00.987Z",
           "fileName": "fr/concepts/features/configuration/settings/alternative-query-languages.mdx",
-          "postProcessHash": "50c6a2739aa11488b42ade8c2ea51857e9aec75df34e65c5bc520945af13f583"
+          "postProcessHash": "bdedc29426647ba834098870fc5398e1d364b65022d6960833e15bac3b715555"
+        },
+        "ja": {
+          "updatedAt": "2026-12-19T01:17:00.987Z",
+          "fileName": "ja/concepts/features/configuration/settings/alternative-query-languages.mdx",
+          "postProcessHash": "aae5095004f4060f06a38c5230044ad62bac7e1ec33ce19bb5c421bd7c360b27"
+        },
+        "ar": {
+          "updatedAt": "2026-12-19T01:17:00.988Z",
+          "fileName": "ar/concepts/features/configuration/settings/alternative-query-languages.mdx",
+          "postProcessHash": "56ce99252d085caa655eaf562cb84b3961beb148516fcb27680fc28c4c8b6caa"
+        },
+        "ru": {
+          "updatedAt": "2026-12-19T01:17:00.988Z",
+          "fileName": "ru/concepts/features/configuration/settings/alternative-query-languages.mdx",
+          "postProcessHash": "9724e10b8025fe65e20152361d7be691c0f4225df93aeb33dba8b371cae5a9f9"
+        },
+        "ko": {
+          "updatedAt": "2026-12-19T01:17:00.988Z",
+          "fileName": "ko/concepts/features/configuration/settings/alternative-query-languages.mdx",
+          "postProcessHash": "372a0c23be6e661c4cbf2dc1d817a6426f7d5efe208c29a87a9fd6154ebe2975"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-19T01:17:00.989Z",
+          "fileName": "pt-BR/concepts/features/configuration/settings/alternative-query-languages.mdx",
+          "postProcessHash": "18be457fd9fd3270488e355dd2f76bbb3fd24db2d07f6edf4e57bcda555e5731"
         }
       },
       "fileName": "concepts/features/configuration/settings/alternative-query-languages.mdx"
