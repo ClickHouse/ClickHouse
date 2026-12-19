@@ -307,7 +307,7 @@ static void makeSetsFromTuple(ListWithMemoryTracking<QueryPlanAndSets::SetFromTu
     for (auto & set : sets)
     {
         auto future_set = std::make_shared<FutureSetFromTuple>(
-            set.hash, nullptr, std::move(set.set_columns), set_settings.transform_null_in, set_settings.size_limits);
+            FutureSetFromTuple::KeepHash{}, set.hash, std::move(set.set_columns), set_settings.transform_null_in, set_settings.size_limits);
         for (auto & column : set.columns)
             column->setData(future_set);
     }

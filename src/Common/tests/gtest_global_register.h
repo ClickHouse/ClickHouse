@@ -3,6 +3,7 @@
 #include <Functions/registerFunctions.h>
 #include <AggregateFunctions/registerAggregateFunctions.h>
 #include <Formats/registerFormats.h>
+#include <WindowFunctions/registerWindowFunctions.h>
 
 inline void tryRegisterAggregateFunctions()
 {
@@ -17,4 +18,9 @@ inline void tryRegisterFunctions()
 inline void tryRegisterFormats()
 {
     static struct Register { Register() { DB::registerFormats(); } } registered;
+}
+
+inline void tryRegisterWindowFunctions()
+{
+    static struct Register { Register() { DB::registerWindowFunctions(); } } registered;
 }

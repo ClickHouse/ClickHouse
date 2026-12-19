@@ -9,6 +9,13 @@ from pathlib import Path
 from ci.defs.job_configs import JobConfigs
 from ci.jobs.scripts.clickhouse_version import CHVersion
 from ci.jobs.scripts.find_tests import Targeting
+from ci.jobs.scripts.query_plan_golden import (
+    GOLDEN_DIR,
+    VERSION_FILE,
+    frozen_version,
+    gh_list_tags,
+    release_of,
+)
 from ci.jobs.scripts.settings_history import (
     SETTINGS_DECLARATION_FILES,
     parse_declaration_changes,
@@ -275,6 +282,31 @@ def store_settings_declaration_changes(info, changed_files):
         info.store_kv_data("settings_history_fetch_error", message)
 
 
+def store_query_plan_golden(info):
+    """Record what the stored-query-plans style check needs (see `ci/jobs/scripts/query_plan_golden.py`): the statuses
+    of the changed files of the stored plans, and the frozen query plan serialization version, or else why they could
+    not be determined.
+
+    Fail-close: the check refuses to pass without one of the two keys. Never raises - that would break the
+    changed_files storage other merge-queue jobs depend on."""
+    try:
+        statuses = GH.get_changed_file_statuses(strict=True)
+        statuses = {path: status for path, status in statuses.items() if path.startswith(GOLDEN_DIR + "/")}
+        frozen = frozen_version(
+            release_of(Path(VERSION_FILE).read_text(encoding="utf-8")),
+            info.repo_name,
+            lambda path, ref: "\n".join(fetch_file_at(info.repo_name, path, ref)),
+            gh_list_tags(info.repo_name, lambda command: GH.get_output_with_retries(command, verbose=True, strict=True)),
+        )
+        data = {"frozen": frozen, "statuses": statuses}
+        info.store_kv_data("query_plan_golden", data)
+        print(f"Stored the data of the stored query plans: {data}")
+    except Exception as e:
+        message = settings_history_fetch_error_message(e)
+        print(f"WARNING: failed to compute the data of the stored query plans: {message}")
+        info.store_kv_data("query_plan_golden_error", message)
+
+
 if __name__ == "__main__":
     info = Info()
 
@@ -315,6 +347,12 @@ if __name__ == "__main__":
         path in changed_files for path in SETTINGS_DECLARATION_FILES
     ):
         store_settings_declaration_changes(info, changed_files)
+
+    # For the stored-query-plans style check (check_style.py), only when a file of the stored plans changed.
+    if (info.pr_number or info.is_merge_queue_event) and any(
+        path.startswith(GOLDEN_DIR + "/") for path in changed_files
+    ):
+        store_query_plan_golden(info)
 
     # hack to get build digest
     some_build_job = copy.deepcopy(JobConfigs.build_jobs[0])

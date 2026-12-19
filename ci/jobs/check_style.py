@@ -12,6 +12,13 @@ from pathlib import Path
 from praktika.info import Info
 from praktika.result import Result
 from praktika.utils import Shell, Utils
+from ci.jobs.scripts.query_plan_golden import (
+    GOLDEN_DIR as QUERY_PLAN_GOLDEN_DIR,
+    PROTOCOL_DEFINES,
+    min_supported_plan_version,
+    violation_message as query_plan_golden_violation_message,
+    violations as query_plan_golden_violations,
+)
 from ci.jobs.scripts.settings_history import (
     SETTINGS_DECLARATION_FILES,
     current_version as settings_current_version,
@@ -1544,6 +1551,39 @@ def check_settings_changes_history():
     return settings_violation_message(found, version) if found else ""
 
 
+def check_query_plan_golden():
+    """The rules of ci/jobs/scripts/query_plan_golden.py: the stored query plans of a released query plan
+    serialization version must not change. Applied to the statuses of the changed files and the frozen version, as
+    recorded by the store_data.py workflow hook. The same check runs locally with
+    `python3 -m ci.jobs.scripts.query_plan_golden`. Returns "" on success or a non-empty error string on failure
+    (consumed by Result.from_commands_run).
+
+    Fail-close: if a file of the stored plans changed but the hook could not determine the frozen version, fail."""
+    kv = Info().get_kv_data() or {}
+    changed_files = kv.get("changed_files")
+    if changed_files is None:
+        return (
+            "Could not determine changed files (no 'changed_files' recorded by the "
+            "store_data.py workflow hook); refusing to pass the stored query plans check."
+        )
+    if not any(path.startswith(QUERY_PLAN_GOLDEN_DIR + "/") for path in changed_files):
+        return ""
+
+    error = kv.get("query_plan_golden_error")
+    data = kv.get("query_plan_golden")
+    if error or data is None:
+        return (
+            f"The stored query plans changed but the frozen query plan serialization version could not be "
+            f"determined (the check must not be skipped when they changed). "
+            f"Error: {error or 'no data recorded by the store_data.py workflow hook'}."
+        )
+
+    with open(PROTOCOL_DEFINES, encoding="utf-8") as fh:
+        min_supported = min_supported_plan_version(fh.read())
+    found = query_plan_golden_violations(data["statuses"], data["frozen"], min_supported)
+    return query_plan_golden_violation_message(found) if found else ""
+
+
 def check_broken_links_in_diff():
     """The links added by the PR must be reachable. Not run outside of PRs: the merge queue and
     master would only get flaky on unrelated sites going down, as every link was checked in its PR."""
@@ -1763,6 +1803,14 @@ if __name__ == "__main__":
             Result.from_commands_run(
                 name=testname,
                 command=check_settings_changes_history,
+            )
+        )
+    testname = "query_plan_golden"
+    if testpattern.lower() in testname.lower():
+        results.append(
+            Result.from_commands_run(
+                name=testname,
+                command=check_query_plan_golden,
             )
         )
     testname = "broken_links"
