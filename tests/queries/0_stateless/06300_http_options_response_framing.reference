@@ -1,0 +1,12 @@
+HTTP/1.1
+x-repeated: a
+x-repeated: b
+transfer-encoding: chunked
+hi
+HTTP/1.0
+x-repeated: a
+x-repeated: b
+hi
+OPTIONS
+x-repeated: a
+x-repeated: b
