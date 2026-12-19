@@ -287,7 +287,6 @@ static bool dagReferencesUnshippableSubquerySet(
         if (!from_subquery || !visited.insert(from_subquery).second)
             continue;
 
-        /// Marking a set of a fragment that is not shipped after all is harmless: only a serialized fragment reads the mark.
         if (setCanBeShippedAsValues(*from_subquery, transfer_limits))
         {
             from_subquery->markShippedAsValues();
