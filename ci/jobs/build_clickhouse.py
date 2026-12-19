@@ -8,7 +8,7 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor
 
 from ci.defs.defs import ArtifactNames, BuildTypes, ToolSet
-from ci.jobs.scripts import clang_tidy_changed_files
+from ci.jobs.scripts import clang_tidy_changed_files, header_dependencies
 from ci.jobs.scripts.clickhouse_version import CHVersion
 from ci.jobs.scripts import qemu_smoke
 from ci.jobs.scripts import relocation_headroom
@@ -1155,6 +1155,15 @@ def main():
                     status=Result.Status.OK,
                     info="BOLT post-processing failed (best-effort), using PGO-only binary",
                 )
+
+        if res and (
+            build_type == BuildTypes.ARM_RELEASE_PERFORMANCE_REFERENCE
+            or ArtifactNames.ARM_HEADER_DEPENDENCIES in (info.job_config or {}).get("provides", [])
+        ):
+            snapshot = f"{temp_dir}/{header_dependencies.SNAPSHOT}"
+            header_dependencies.write_snapshot(build_dir_normalized, repo_path_normalized, snapshot)
+            if reference_build:
+                results.append(Result(name="Header dependencies", status=Result.Status.OK, files=[snapshot]))
 
         if res and build_type == BuildTypes.AMD_MSAN:
             results.append(relocation_headroom.check(build_dir, info))
