@@ -1,0 +1,33 @@
+primary key	1
+primary key, the column	1
+primary key, indexHint	1
+primary key, nested	1
+mutation	0
+partition key	1
+projection key	1
+minmax	1
+set	1
+set on a function	1
+bloom_filter	1
+tokenbf_v1	1
+ngrambf_v1	1
+text	1
+text, hasToken	1
+all indexes, the column	1
+lambda	1
+ARRAY JOIN	1
+arrayJoin	1
+ARRAY JOIN, tokenbf_v1	1
+ARRAY JOIN, text	1
+ARRAY JOIN, text, IN	2
+the column, text	1
+lambda, the same columns	1
+map element, tokenbf_v1	1
+map element, text	1
+map element and the column	1
+hasTokenCaseInsensitive	1
+hasTokenCaseInsensitive and the column	1
+normalized name	1
+normalized name, the expression	1
+the column and not the expression	['WORLD']
+the expression and the column	['HELLO']

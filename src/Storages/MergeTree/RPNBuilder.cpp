@@ -201,6 +201,85 @@ String getColumnNameWithoutAlias(const ActionsDAG::Node & node, const ContextPtr
 
 }
 
+/// all nodes of the expression; the arguments of `indexHint` and the body of a lambda are in the function, not in the DAG
+static UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> getNodes(const ActionsDAG::Node & expression)
+{
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> nodes;
+    ActionsDAG::NodeRawConstPtrs stack{&expression};
+    while (!stack.empty())
+    {
+        const auto * node = stack.back();
+        stack.pop_back();
+        if (!nodes.insert(node).second)
+            continue;
+
+        stack.append_range(node->children);
+        if (const auto * adaptor = typeid_cast<const FunctionToFunctionBaseAdaptor *>(node->function_base.get()))
+            if (const auto * index_hint = typeid_cast<const FunctionIndexHint *>(adaptor->getFunction().get()))
+                stack.append_range(index_hint->getActions().getOutputs());
+        if (const auto * lambda = typeid_cast<const ExecutableFunctionCapture *>(node->function.get()))
+            stack.append_range(lambda->getActions()->getActionsDAG().getOutputs());
+    }
+    return nodes;
+}
+
+/// the names of the columns that the expression reads
+static NameSet getInputNames(const ActionsDAG::Node & expression)
+{
+    return getNodes(expression)
+        | std::views::filter([](const auto * node) { return node->type == ActionsDAG::ActionType::INPUT; })
+        | std::views::transform(&ActionsDAG::Node::result_name)
+        | std::ranges::to<NameSet>();
+}
+
+/// the node has the name of a node of the key, but reads other columns
+static bool hasNameOfOtherKeyNode(const ActionsDAG::Node & node, const ActionsDAG & key_dag, const ContextPtr & context)
+{
+    /// the key of an old table has `moduloLegacy` in place of `modulo`
+    for (bool legacy : {false, true})
+    {
+        const auto name = getColumnNameWithoutAlias(node, context, legacy);
+        auto is_other_node = [&](const auto & key_node)
+        {
+            return key_node.result_name == name && getInputNames(key_node) != getInputNames(node);
+        };
+        if (std::ranges::any_of(key_dag.getNodes(), is_other_node))
+            return true;
+    }
+    return false;
+}
+
+bool hasKeyNameCollision(const ActionsDAG::Node & expression, const ActionsDAG & key_dag, const ContextPtr & context, bool derived_names)
+{
+    const auto nodes = getNodes(expression);
+
+    /// only a column with a name like `f(x)` can have the name of an expression
+    auto is_column_named_like_expression = [](const ActionsDAG::Node * node)
+    {
+        return node->type == ActionsDAG::ActionType::INPUT && node->result_name.contains('(');
+    };
+    if (std::ranges::none_of(key_dag.getInputs(), is_column_named_like_expression)
+        && std::ranges::none_of(nodes, is_column_named_like_expression))
+        return false;
+
+    /// a derived name is the name of an expression of the columns that the node reads
+    if (derived_names)
+    {
+        const auto columns = getInputNames(expression);
+        auto is_read = [&](const ActionsDAG::Node * column)
+        {
+            /// a subcolumn `c.x` is a read of the column `c`
+            const auto subcolumn_prefix = column->result_name + ".";
+            return columns.contains(column->result_name)
+                || std::ranges::any_of(columns, [&](const auto & name) { return name.starts_with(subcolumn_prefix); });
+        };
+        if (!columns.empty() && !std::ranges::all_of(key_dag.getInputs(), is_read))
+            return true;
+    }
+
+    return std::ranges::any_of(nodes, [&](const auto * node) { return hasNameOfOtherKeyNode(*node, key_dag, context); });
+}
+
 RPNBuilderTreeNode::RPNBuilderTreeNode(const ActionsDAG::Node * dag_node_, const ContextPtr & query_context_)
     : WithContext(query_context_)
     , dag_node(dag_node_)
