@@ -92,8 +92,7 @@ void partitionHashes(std::span<const UInt64> hashes, UInt64 * grouped, size_t * 
     std::ranges::copy(local_starts, starts);
 }
 
-/// Returns hashes per round buffer. The hash arrays and worker scratch share 16 bytes per key for `threads / PARTITIONS` of the keys.
-/// Each round gets a hash budget of at least half of L2 before rounding down to whole slots.
+/// Returns hashes per round buffer, see the memory of `HashJoinBloomFilter`.
 size_t roundHashBudget(size_t keys, size_t chunk_hashes, size_t threads)
 {
     const size_t total_bytes = threads * 2 * sizeof(UInt64) * keys / JoinBloomFilterOfKeyColumn::PARTITIONS;
@@ -359,8 +358,7 @@ struct HashJoinBloomFilter::Build
             rounds[i].hashes.resize_exact(slots_per_round * owner.chunk_hashes);
             rounds[i].partition_starts.resize_exact(slots_per_round * (PARTITIONS + 1));
         }
-        /// At most `max_chunk_tasks` chunk tasks run at once, and each holds a slot. Reserve room to return their scratch without
-        /// allocating under the lock.
+        /// Room for every scratch, so that returning one under the lock does not allocate.
         free_scratch.reserve(std::min(owner.max_chunk_tasks, rounds.size() * slots_per_round));
     }
 
@@ -417,7 +415,6 @@ void HashJoinBloomFilter::onProbedBlock()
             break;
         }
         task = claimTask();
-        /// Let the publisher release the buffers even if this worker is descheduled as it returns to probing.
         if (!task)
             keep_alive.reset();
     } while (task);
@@ -500,7 +497,6 @@ std::optional<HashJoinBloomFilter::Task> HashJoinBloomFilter::claimTask()
     auto & build = *build_state;
     auto & oldest = build.rounds[build.insert_round];
     auto & progress = oldest.progress;
-    /// Only the oldest round can insert. A partial round stays open while a walk can still return a tail.
     if (!progress.groups && progress.chunks && progress.walked_chunks == progress.chunks
         && (progress.chunks == build.slots_per_round || build.ranges_to_walk.empty()))
         progress.groups = std::min(std::max(progress.chunks, min_groups_per_round), PARTITIONS);
@@ -533,7 +529,7 @@ std::optional<HashJoinBloomFilter::Task> HashJoinBloomFilter::claimTask()
 
     const auto [begin, end] = build.ranges_to_walk.back();
     build.ranges_to_walk.pop_back();
-    /// With an empty pool, the task allocates its scratch after the mutex is released.
+    /// With an empty pool, `runTask` allocates the scratch outside the mutex.
     PODArray<UInt64> scratch;
     if (!build.free_scratch.empty())
     {
@@ -588,7 +584,6 @@ bool HashJoinBloomFilter::finishTask(const Task & task)
     auto & build = *build_state;
     if (const auto * chunk = std::get_if<ChunkTask>(&task))
     {
-        /// Each claimed range returns at most one tail, so the range stack cannot grow beyond its initial size.
         if (chunk->begin != chunk->end)
             build.ranges_to_walk.emplace_back(chunk->begin, chunk->end);
         auto & progress = build.rounds[chunk->round].progress;

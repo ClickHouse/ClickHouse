@@ -86,6 +86,23 @@ private:
 /// Unless `build_without_cost_check` is set, probe threads use the hit rate to decide whether to build the filter from the
 /// finished hash table. They can fill one round while inserting the other. Each group has exclusive access to its partitions,
 /// so the inserts need no lock.
+/// Memory: with `C = chunk_hashes`, `T = max_chunk_tasks` and `S` slots per round, a build holds `filter_bytes` for the filter,
+/// two rounds (one if the table splits into one cell range) of `S * 8 * (C + PARTITIONS + 1)` bytes, at most `min(T, 2 * S)`
+/// scratch arrays of `8 * C` bytes, one per chunk task running at once, and small lists of ranges and free scratch. `S` is the
+/// number of slots whose hashes fit in `max(L2 / 2, 8 * T * (keys / PARTITIONS - C / 2))` bytes, but at most one per range, so
+/// the hashes of both rounds and the scratch take at most `max(16 * T * keys / PARTITIONS, L2 + 8 * T * C)` bytes.
+/// Termination: a walk either finishes its range or fills its scratch and returns one shorter tail, so the range list never
+/// outgrows its initial size. Walks fill the oldest round before the other, and only the oldest round inserts, once its walks
+/// are done and it is full or no range is left, so no walk adds to an inserting round. The build is complete when a round has
+/// inserted, no range is left and the other round holds no chunk. Until then, whenever no task runs, one can be claimed: a
+/// worker finds none only while another runs a task, so the build never waits for another probed block. A table of one range
+/// returns no tail, which would go to the second round, which has no buffer: `getCellRanges` cuts a range once the bucket sizes
+/// add up to more than a scratch holds, and the walk writes one hash per cell that `size` counts.
+/// Workers: a worker leaves only between tasks, unless its task throws and stops the build. It holds `keep_alive` while it runs
+/// tasks and drops it under the mutex when it finds none, so the worker that completes the build frees the buffers before it
+/// publishes. After a stop, a worker still in a task keeps the buffers until the task returns, and the filter stays allocated
+/// until this object is destroyed. `table` outlives this object, which owns the filter and outlives every `onProbedBlock`; only
+/// `publish` takes the filter, once the build is complete.
 class HashJoinBloomFilter
 {
     using Target = JoinBloomFilterOfKeyColumn::Target;
@@ -193,7 +210,6 @@ private:
     size_t found_keys_at_last_decision TSA_GUARDED_BY(decision_mutex) = 0;
 
     std::mutex schedule_mutex;
-    /// Each active worker keeps the buffers alive if another worker abandons the build.
     std::shared_ptr<Build> build_state TSA_GUARDED_BY(schedule_mutex);
 };
 
