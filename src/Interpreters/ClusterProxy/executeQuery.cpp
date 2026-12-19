@@ -701,8 +701,8 @@ void executeQuery(
     if (!remote_shards.empty())
     {
         Scalars scalars = context->hasQueryContext() ? context->getQueryContext()->getScalars() : Scalars{};
-        scalars.emplace(
-            "_shard_count", Block{{DataTypeUInt32().createColumnConst(1, shards), make_intrusive<DataTypeUInt32>(), "_shard_count"}});
+        /// Assign, not emplace: a stale `_shard_count` of an enclosing distributed query must not leak into this one.
+        scalars["_shard_count"] = Block{{DataTypeUInt32().createColumnConst(1, shards), make_intrusive<DataTypeUInt32>(), "_shard_count"}};
         auto external_tables = context->getExternalTables();
 
         auto plan = std::make_unique<QueryPlan>();
