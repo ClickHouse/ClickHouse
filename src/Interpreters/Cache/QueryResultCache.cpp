@@ -1,6 +1,7 @@
 #include <Interpreters/Cache/QueryResultCache.h>
 
 #include <Interpreters/Cache/QueryResultCacheOnDisk.h>
+#include <Analyzer/Resolve/FunctionCompositionRewrite.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedExecutableFunctionFactory.h>
@@ -116,7 +117,10 @@ struct HasNonDeterministicFunctionsMatcher
         }
 
         if (const auto * function = node->as<ASTFunction>())
-            visitFunction(function->name, data);
+        {
+            if (!isFunctionComposition(*function))
+                visitFunction(function->name, data);
+        }
         /// The function of `APPLY(f)` is a name in the transformer, as the name of a function is in `ASTFunction`:
         /// there is no node of this function among the children. The function of `APPLY(x -> f(x))` is.
         else if (const auto * apply = node->as<ASTColumnsApplyTransformer>(); apply && !apply->func_name.empty())
@@ -571,17 +575,51 @@ ASTPtr removeTableAliases(ASTPtr ast)
     return ast;
 }
 
-/// When `pre_cleaned` is true, the caller has already cloned the AST and stripped planner table
-/// aliases (`removeTableAliases`). Skip both steps to avoid mutating the original AST or running
-/// `removeTableAliases` twice (which would over-strip chains like `__table1.__table2.x` -> `x`).
-IASTHash calculateASTHash(ASTPtr ast, const String & current_database, const Settings & settings, const bool is_subquery, const bool pre_cleaned = false)
+/// A subquery can override `max_rows_to_read` and `read_overflow_mode` in its own settings,
+/// but `ReadProgressCallback` still checks limits from the enclosing queries. With `break`
+/// the source can finish successfully after a prefix, which is only reusable under the same limits.
+void hashStorageLimits(SipHash & hash, const StorageLimitsList & storage_limits)
 {
-    if (!pre_cleaned)
+    UInt64 count = 0;
+    for (const auto & limits : storage_limits)
     {
-        ast = ast->clone();
-        if (is_subquery)
-            ast = removeTableAliases(ast);
+        const auto & local = limits.local_limits;
+        const auto & speed = local.speed_limits;
+        /// An extra nesting level without limits should not prevent a cache hit.
+        if (!local.size_limits.hasLimits() && !limits.leaf_limits.hasLimits()
+            && !speed.min_execution_rps && !speed.max_execution_rps && !speed.min_execution_bps && !speed.max_execution_bps
+            && speed.max_execution_time == 0 && speed.max_estimated_execution_time == 0)
+            continue;
+
+        ++count;
+        hash.update(local.mode);
+        hash.update(local.size_limits.max_rows);
+        hash.update(local.size_limits.max_bytes);
+        hash.update(local.size_limits.overflow_mode);
+        hash.update(limits.leaf_limits.max_rows);
+        hash.update(limits.leaf_limits.max_bytes);
+        hash.update(limits.leaf_limits.overflow_mode);
+        hash.update(speed.min_execution_rps);
+        hash.update(speed.max_execution_rps);
+        hash.update(speed.min_execution_bps);
+        hash.update(speed.max_execution_bps);
+        hash.update(speed.max_execution_time.totalMicroseconds());
+        hash.update(speed.max_estimated_execution_time.totalMicroseconds());
+        hash.update(speed.timeout_before_checking_execution_speed.totalMicroseconds());
+        hash.update(local.timeout_overflow_mode);
     }
+    /// Include zero too, so an unrestricted lookup cannot reuse an old on-disk entry that omitted limits.
+    hash.update(count);
+}
+
+std::pair<IASTHash, String> calculateASTHashAndQueryString(
+    ASTPtr ast, const String & current_database, const Settings & settings, const StorageLimitsList * subquery_limits)
+{
+    ast = ast->clone();
+    if (subquery_limits)
+        ast = removeTableAliases(ast);
+    /// Keep the cache-related `SETTINGS` in the query displayed by `system.query_cache`.
+    auto query_string = ast->formatForLogging();
     ast = removeQueryResultCacheSettings(ast);
 
     /// Hash the AST, we must consider aliases (issue #56258)
@@ -608,7 +646,7 @@ IASTHash calculateASTHash(ASTPtr ast, const String & current_database, const Set
     /// appear in `settings.changes()`. Non-subquery executions of the same AST typically don't have these in their
     /// changed settings. To ensure cache hits between subquery writes and subquery reads, normalize by always
     /// including the default values of these settings for subqueries.
-    if (is_subquery)
+    if (subquery_limits)
     {
         if (!changed_settings.tryGet("extremes"))
             changed_settings_sorted.push_back({"extremes", settings[Setting::extremes].toString()});
@@ -627,30 +665,10 @@ IASTHash calculateASTHash(ASTPtr ast, const String & current_database, const Set
         hash.update(setting.second);
     }
 
-    return getSipHash128AsPair(hash);
-}
+    if (subquery_limits)
+        hashStorageLimits(hash, *subquery_limits);
 
-String queryStringFromAST(ASTPtr ast)
-{
-    return ast->formatForLogging();
-}
-
-/// For subqueries, clones the AST once, strips aliases, and returns both hash and query string from the cleaned AST.
-/// For non-subqueries, computes hash (which clones internally) and query string from the original AST.
-std::pair<IASTHash, String> calculateASTHashAndQueryString(
-    ASTPtr ast, const String & current_database, const Settings & settings, bool is_subquery)
-{
-    if (is_subquery)
-    {
-        auto cleaned = removeTableAliases(ast->clone());
-        /// Get the query string before `calculateASTHash` mutates the AST (it strips cache-related SETTINGS).
-        auto qs = queryStringFromAST(cleaned);
-        auto hash = calculateASTHash(cleaned, current_database, settings, is_subquery, /*pre_cleaned=*/ true);
-        return {hash, std::move(qs)};
-    }
-    auto hash = calculateASTHash(ast, current_database, settings, is_subquery);
-    auto qs = queryStringFromAST(ast);
-    return {hash, std::move(qs)};
+    return {getSipHash128AsPair(hash), std::move(query_string)};
 }
 
 }
@@ -667,7 +685,7 @@ QueryResultCache::Key::Key(
     std::chrono::time_point<std::chrono::system_clock> created_at_,
     std::chrono::time_point<std::chrono::system_clock> expires_at_,
     bool is_compressed_,
-    bool is_subquery_)
+    const StorageLimitsList * subquery_limits)
     : header(header_)
     , user_id(user_id_)
     , current_user_roles(current_user_roles_)
@@ -677,11 +695,9 @@ QueryResultCache::Key::Key(
     , is_compressed(is_compressed_)
     , query_id(query_id_)
     , tag(settings[Setting::query_cache_tag])
-    , is_subquery(is_subquery_)
+    , is_subquery(subquery_limits != nullptr)
 {
-    /// For subqueries, both hashing and display need a cloned AST with table aliases stripped.
-    /// Compute both from a single clone via `calculateASTHashAndQueryString`.
-    auto [hash, qs] = calculateASTHashAndQueryString(ast_, current_database, settings, is_subquery_);
+    auto [hash, qs] = calculateASTHashAndQueryString(ast_, current_database, settings, subquery_limits);
     ast_hash = hash;
     query_string = std::move(qs);
 }
@@ -693,7 +709,7 @@ QueryResultCache::Key::Key(
     const String & query_id_,
     std::optional<UUID> user_id_,
     const std::vector<UUID> & current_user_roles_,
-    bool is_subquery_)
+    const StorageLimitsList * subquery_limits)
     : QueryResultCache::Key(
             ast_,
             current_database,
@@ -706,7 +722,7 @@ QueryResultCache::Key::Key(
             std::chrono::system_clock::from_time_t(1),
             std::chrono::system_clock::from_time_t(1),
             false,
-            is_subquery_)
+            subquery_limits)
     /// ^^ dummy values for everything except AST, current database, query_id, user name/roles
 {
 }

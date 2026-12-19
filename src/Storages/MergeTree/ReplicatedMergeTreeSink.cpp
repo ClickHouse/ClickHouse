@@ -206,6 +206,11 @@ void ReplicatedMergeTreeSink::setHasDependentMaterializedViews(bool has_dependen
         = has_dependent_views && context->getSettingsRef()[Setting::wait_for_part_commit_in_dependent_materialized_views];
 }
 
+void ReplicatedMergeTreeSink::setCheckPreconditionsOnStart(bool value)
+{
+    check_preconditions_on_start = value;
+}
+
 size_t ReplicatedMergeTreeSink::checkQuorumPrecondition(const ZooKeeperWithFaultInjectionPtr & zookeeper)
 {
     if (!isQuorumEnabled())
@@ -317,6 +322,18 @@ void ReplicatedMergeTreeSink::consume(Chunk & chunk)
     const auto & settings = context->getSettingsRef();
 
     ZooKeeperWithFaultInjectionPtr zookeeper = createKeeper("ReplicatedMergeTreeSink::consume");
+
+    /** If write is with quorum, then we check that the required number of replicas is now alive,
+    *  and also that for all previous parts for which quorum is required, this quorum is reached.
+    * And also check that during the insertion, the replica was not reinitialized or disabled (by the value of `is_active` node).
+    * TODO Too complex logic, you can do better.
+    */
+    /// Only the sinks that receive rows check it, so the idle sinks of a parallel INSERT do not access Keeper.
+    if (!quorum_precondition_checked && chunk.getNumRows() != 0)
+    {
+        total_replicas_count = checkQuorumPrecondition(zookeeper);
+        quorum_precondition_checked = true;
+    }
 
     auto deduplication_info = chunk.getChunkInfos().getSafe<DeduplicationInfo>();
 
@@ -474,6 +491,7 @@ void ReplicatedMergeTreeSink::finishDelayed(const ZooKeeperWithFaultInjectionPtr
             auto profile_events_scope = std::make_unique<ProfileEventsScope>(&partition.part_counters);
 
             std::set<std::string> parts_to_wait_for_quorum;
+            bool has_unresolved_quorum_conflict = false;
 
             size_t retry_times = 0;
             UInt64 deduplication_cache_min_version = 0;
@@ -498,6 +516,8 @@ void ReplicatedMergeTreeSink::finishDelayed(const ZooKeeperWithFaultInjectionPtr
                         for (const auto & hash : conflicts)
                             if (hash.hasConflictPartName())
                                 parts_to_wait_for_quorum.insert(hash.getConflictPartName());
+                            else
+                                has_unresolved_quorum_conflict = true;
                     }
                 }
 
@@ -604,6 +624,12 @@ void ReplicatedMergeTreeSink::finishDelayed(const ZooKeeperWithFaultInjectionPtr
             // Do it before logging part to have correct elapsed time and profile events in PartLog
             if (isQuorumEnabled())
             {
+                if (has_unresolved_quorum_conflict)
+                    throw Exception(
+                        ErrorCodes::UNKNOWN_STATUS_OF_INSERT,
+                        "Unknown quorum status. A block was deduplicated against a part whose deduplication hash was removed in "
+                        "the meantime, so its quorum cannot be verified. Retry the insert");
+
                 for (const auto & part : parts_to_wait_for_quorum)
                     resolveQuorum(zookeeper, part);
             }
@@ -1312,14 +1338,14 @@ void ReplicatedMergeTreeSink::onStart()
     /// here would include the parts committed by the sibling sinks of this very insert.
     storage.delayInsertOrThrowIfNeeded(&storage.partial_shutdown_event, context, /*allow_throw=*/ false);
 
-    auto component_guard = Coordination::setCurrentComponent("ReplicatedMergeTreeSink::onStart");
-    ZooKeeperWithFaultInjectionPtr zookeeper = createKeeper("ReplicatedMergeTreeSink::onStart");
-    /** If write is with quorum, then we check that the required number of replicas is now alive,
-    *  and also that for all previous parts for which quorum is required, this quorum is reached.
-    * And also check that during the insertion, the replica was not reinitialized or disabled (by the value of `is_active` node).
-    * TODO Too complex logic, you can do better.
-    */
-    total_replicas_count = checkQuorumPrecondition(zookeeper);
+    /// When another table of the same INSERT can be written first (a materialized view or TimeSeries target), check before any data flows.
+    if (check_preconditions_on_start && isQuorumEnabled())
+    {
+        auto component_guard = Coordination::setCurrentComponent("ReplicatedMergeTreeSink::onStart");
+        ZooKeeperWithFaultInjectionPtr zookeeper = createKeeper("ReplicatedMergeTreeSink::onStart");
+        total_replicas_count = checkQuorumPrecondition(zookeeper);
+        quorum_precondition_checked = true;
+    }
 }
 
 void ReplicatedMergeTreeSink::onFinish()
@@ -1407,13 +1433,23 @@ void ReplicatedMergeTreeSink::waitForQuorum(
         LOG_TRACE(log, "Quorum {} for part {} updated, will check quorum node still exists", quorum_path, part_name);
     }
 
-    /// And what if it is possible that the current replica at this time has ceased to be active
-    /// and the quorum is marked as failed and deleted?
+    /// The quorum node is removed both when the quorum is reached and when it is marked as failed, and a deduplicated
+    /// insert waits for a part of another replica, so its own `is_active` does not tell the two apart.
     /// Note: checking is_active is not enough since it's ephemeral, and the version can be the same after recreation,
     /// so need to check host node as well
-    auto get_results = zookeeper->tryGet(Strings{storage.replica_path + "/is_active", storage.replica_path + "/host"});
+    auto get_results = zookeeper->tryGet(Strings{
+        storage.replica_path + "/is_active",
+        storage.replica_path + "/host",
+        zkutil::joinZooKeeperPath(storage.zookeeper_path, "quorum", "failed_parts", part_name)});
     const auto & is_active = get_results[0];
     const auto & host = get_results[1];
+    const auto & failed_part = get_results[2];
+    if (failed_part.error == Coordination::Error::ZOK)
+        throw Exception(
+            ErrorCodes::UNKNOWN_STATUS_OF_INSERT,
+            "Unknown quorum status. The quorum for part {} was marked as failed while waiting for it, "
+            "so the data may be stored on no replica. Retry the insert",
+            part_name);
     if ((is_active.error == Coordination::Error::ZNONODE || is_active.stat.version != is_active_node_version)
         || (host.error == Coordination::Error::ZNONODE || host.stat.version != host_node_version))
         throw Exception(
