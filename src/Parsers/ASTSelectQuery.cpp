@@ -111,7 +111,7 @@ void formatLimitFirstExpression(const IAST & expression, WriteBuffer & ostr, con
 }
 
 
-ASTPtr ASTSelectQuery::clone() const
+MutableASTPtr ASTSelectQuery::clone() const
 {
     auto res = make_intrusive<ASTSelectQuery>(*this);
 
@@ -440,20 +440,21 @@ static const ASTTableExpression * getFirstTableExpression(const ASTSelectQuery &
     return tables_element.table_expression->as<ASTTableExpression>();
 }
 
+/// The first table expression for modification. The nodes on the way to it are copied if they are shared.
 static ASTTableExpression * getFirstTableExpression(ASTSelectQuery & select)
 {
     if (!select.tables())
         return {};
 
-    auto & tables_in_select_query = select.tables()->as<ASTTablesInSelectQuery &>();
+    auto & tables_in_select_query = select.mutableChild<ASTTablesInSelectQuery>(select.refTables());
     if (tables_in_select_query.children.empty())
         return {};
 
-    auto & tables_element = tables_in_select_query.children[0]->as<ASTTablesInSelectQueryElement &>();
+    auto & tables_element = tables_in_select_query.mutableChild(0).as<ASTTablesInSelectQueryElement &>();
     if (!tables_element.table_expression)
         return {};
 
-    return tables_element.table_expression->as<ASTTableExpression>();
+    return &tables_element.mutableChild<ASTTableExpression>(tables_element.table_expression);
 }
 
 static const ASTArrayJoin * getFirstArrayJoin(const ASTSelectQuery & select)
@@ -608,20 +609,23 @@ void ASTSelectQuery::replaceDatabaseAndTable(const StorageID & table_id)
 
     if (!table_expression)
     {
-        setExpression(Expression::TABLES, make_intrusive<ASTTablesInSelectQuery>());
+        auto tables_list = make_intrusive<ASTTablesInSelectQuery>();
         auto element = make_intrusive<ASTTablesInSelectQueryElement>();
         auto table_expr = make_intrusive<ASTTableExpression>();
         element->table_expression = table_expr;
         element->children.emplace_back(table_expr);
-        tables()->children.emplace_back(element);
+        tables_list->children.emplace_back(element);
+        setExpression(Expression::TABLES, std::move(tables_list));
         table_expression = table_expr.get();
     }
 
     String table_alias = getTableExpressionAlias(table_expression);
-    table_expression->setOrReplace(table_expression->database_and_table_name, make_intrusive<ASTTableIdentifier>(table_id));
 
+    auto table_identifier = make_intrusive<ASTTableIdentifier>(table_id);
     if (!table_alias.empty())
-        table_expression->database_and_table_name->setAlias(table_alias);
+        table_identifier->setAlias(table_alias);
+
+    table_expression->setOrReplace(table_expression->database_and_table_name, std::move(table_identifier));
 }
 
 
@@ -631,22 +635,25 @@ void ASTSelectQuery::addTableFunction(const ASTPtr & table_function_ptr)
 
     if (!table_expression)
     {
-        setExpression(Expression::TABLES, make_intrusive<ASTTablesInSelectQuery>());
+        auto tables_list = make_intrusive<ASTTablesInSelectQuery>();
         auto element = make_intrusive<ASTTablesInSelectQueryElement>();
         auto table_expr = make_intrusive<ASTTableExpression>();
         element->table_expression = table_expr;
         element->children.emplace_back(table_expr);
-        tables()->children.emplace_back(element);
+        tables_list->children.emplace_back(element);
+        setExpression(Expression::TABLES, std::move(tables_list));
         table_expression = table_expr.get();
     }
 
     String table_alias = getTableExpressionAlias(table_expression);
-    /// Maybe need to modify the alias, so we should clone new table_function node
-    table_expression->setOrReplace(table_expression->table_function, table_function_ptr->clone());
-    table_expression->reset(table_expression->database_and_table_name);
 
+    /// Maybe need to modify the alias, so we should clone new table_function node
+    auto table_function = table_function_ptr->clone();
     if (!table_alias.empty())
-        table_expression->table_function->setAlias(table_alias);
+        table_function->setAlias(table_alias);
+
+    table_expression->setOrReplace(table_expression->table_function, std::move(table_function));
+    table_expression->reset(table_expression->database_and_table_name);
 }
 
 void ASTSelectQuery::setExpression(Expression expr, ASTPtr && ast)
@@ -741,17 +748,17 @@ void ASTSelectQuery::normalizeChildrenOrder()
 
 void ASTSelectQuery::setFinal() // NOLINT method can be made const
 {
-    auto & tables_in_select_query = tables()->as<ASTTablesInSelectQuery &>();
+    auto & tables_in_select_query = mutableChild<ASTTablesInSelectQuery>(refTables());
 
     if (tables_in_select_query.children.empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Tables list is empty, it's a bug");
 
-    auto & tables_element = tables_in_select_query.children[0]->as<ASTTablesInSelectQueryElement &>();
+    auto & tables_element = tables_in_select_query.mutableChild(0).as<ASTTablesInSelectQueryElement &>();
 
     if (!tables_element.table_expression)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "There is no table expression, it's a bug");
 
-    tables_element.table_expression->as<ASTTableExpression &>().final = true;
+    tables_element.mutableChild<ASTTableExpression>(tables_element.table_expression).final = true;
 }
 
 bool ASTSelectQuery::hasQueryParameters() const

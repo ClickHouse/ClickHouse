@@ -287,7 +287,7 @@ void ExpressionAnalyzer::analyzeAggregation(ActionsDAG & temp_actions)
      * Everything below (compiling temporary ExpressionActions) - only for the purpose of query analysis (type output).
      */
 
-    auto * select_query = query->as<ASTSelectQuery>();
+    auto * select_query = query->assumeMutableRef().as<ASTSelectQuery>();
 
     makeAggregateDescriptions(temp_actions, aggregate_descriptions);
     has_aggregation = !aggregate_descriptions.empty() || (select_query && select_query->groupBy());
@@ -304,7 +304,7 @@ void ExpressionAnalyzer::analyzeAggregation(ActionsDAG & temp_actions)
         if (ASTPtr group_by_ast = select_query->groupBy())
         {
             NameToIndexMap unique_keys;
-            ASTs & group_asts = group_by_ast->children;
+            ASTs & group_asts = group_by_ast->assumeMutableRef().children;
 
             if (select_query->group_by_with_rollup)
                 group_by_kind = GroupByKind::ROLLUP;
@@ -1288,14 +1288,14 @@ ActionsAndProjectInputsFlagPtr SelectQueryExpressionAnalyzer::appendOrderBy(Expr
 
     ExpressionActionsChainSteps::Step & step = chain.lastStep(aggregated_columns);
 
-    for (auto & child : select_query->orderBy()->children)
+    for (const auto & child : select_query->orderBy()->children)
     {
-        auto * ast = child->as<ASTOrderByElement>();
+        const auto * ast = child->as<ASTOrderByElement>();
         if (!ast || ast->children.empty())
             throw Exception(ErrorCodes::UNKNOWN_TYPE_OF_AST_NODE, "Bad ORDER BY expression AST");
 
         if (getContext()->getSettingsRef()[Setting::enable_positional_arguments])
-            replaceForPositionalArguments(ast->children.at(0), select_query, ASTSelectQuery::Expression::ORDER_BY);
+            replaceForPositionalArguments(ast->assumeMutableRef().children.at(0), select_query, ASTSelectQuery::Expression::ORDER_BY);
     }
 
     getRootActions(select_query->orderBy(), only_types, step.actions()->dag);
@@ -1330,11 +1330,11 @@ ActionsAndProjectInputsFlagPtr SelectQueryExpressionAnalyzer::appendOrderBy(Expr
         NameSet required_by_interpolate;
         /// collect columns required for interpolate expressions -
         /// interpolate expression can use any available column
-        auto find_columns = [&step, &select, &required_by_interpolate](IAST * function)
+        auto find_columns = [&step, &select, &required_by_interpolate](const IAST * function)
         {
-            auto f_impl = [&step, &select, &required_by_interpolate](IAST * fn, auto fi)
+            auto f_impl = [&step, &select, &required_by_interpolate](const IAST * fn, auto fi)
             {
-                if (auto * ident = fn->as<ASTIdentifier>())
+                if (const auto * ident = fn->as<ASTIdentifier>())
                 {
                     required_by_interpolate.insert(ident->getColumnName());
                     /// exclude columns from select expression - they are already available
@@ -1417,7 +1417,7 @@ bool SelectQueryExpressionAnalyzer::appendLimitBy(ExpressionActionsChain & chain
         existing_column_names.insert(column_name);
     }
 
-    auto & children = select_query->limitBy()->children;
+    auto & children = select_query->limitBy()->assumeMutableRef().children;
     for (auto & child : children)
     {
         if (getContext()->getSettingsRef()[Setting::enable_positional_arguments])

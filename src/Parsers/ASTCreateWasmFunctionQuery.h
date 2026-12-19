@@ -33,7 +33,7 @@ public:
 
     String getID(char delim) const override;
 
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
 
     void formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState &, FormatStateStacked) const override;
 
@@ -73,6 +73,18 @@ public:
         if (source_function_name_ast) children.push_back(source_function_name_ast);
         if (module_hash_ast) children.push_back(module_hash_ast);
         if (abi_ast) children.push_back(abi_ast);
+    }
+
+protected:
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override
+    {
+        f(nullptr, &function_name_ast);
+        f(nullptr, &arguments_ast);
+        f(nullptr, &result_type_ast);
+        f(nullptr, &module_name_ast);
+        f(nullptr, &module_hash_ast);
+        f(nullptr, &source_function_name_ast);
+        f(nullptr, &abi_ast);
     }
 
 private:

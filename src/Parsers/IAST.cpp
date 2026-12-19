@@ -20,6 +20,8 @@
 #include <Common/checkStackSize.h>
 
 #include <algorithm>
+#include <unordered_map>
+#include <vector>
 #include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
@@ -83,7 +85,7 @@ void intrusive_ptr_release(const IAST * p) noexcept
                 if (child == nullptr || child->use_count() != 1)
                     continue;
 
-                ptr = child.detach();
+                ptr = const_cast<IAST *>(child.detach());
                 chassert(ptr->ref_counter.fetch_sub(1, std::memory_order_acq_rel) == 1);
 
                 LinkedList * elem = LinkedList::create(ptr);
@@ -328,6 +330,164 @@ void IAST::cloneChildren()
     checkStackSize();
     for (auto & child : children)
         child = child->clone();
+}
+
+String IAST::validatePointersToChildren() const
+{
+    /// The number of references to each node that its parents account for, and one of the parents for the message.
+    struct Referenced
+    {
+        size_t count = 0;
+        const IAST * parent = nullptr;
+    };
+
+    std::unordered_map<const IAST *, Referenced> referenced;
+    std::vector<const IAST *> stack{this};
+
+    auto add = [&](const IAST * parent, const IAST * node)
+    {
+        auto [it, inserted] = referenced.try_emplace(node);
+        ++it->second.count;
+        it->second.parent = parent;
+        if (inserted)
+            stack.push_back(node);
+    };
+
+    while (!stack.empty())
+    {
+        const IAST * node = stack.back();
+        stack.pop_back();
+
+        for (const auto & child : node->children)
+            if (child)
+                add(node, child.get());
+
+        const ASTPtr * children_begin = node->children.data();
+        const ASTPtr * children_end = children_begin + node->children.size();
+
+        /// The members are only read here.
+        const_cast<IAST *>(node)->forEachPointerToChild([&](const IAST **, ASTPtr * smart)
+        {
+            if (smart && *smart && !(smart >= children_begin && smart < children_end))
+                add(node, smart->get());
+        });
+    }
+
+    for (const auto & [node, info] : referenced)
+    {
+        if (node == this)
+            continue;
+
+        if (node->use_count() != info.count)
+            return fmt::format(
+                "AST node '{}' has {} references, but its parents (such as '{}') account for {}: "
+                "either the tree is shared, or a member that points to the node is not listed in `forEachPointerToChild`",
+                node->getID(), node->use_count(), info.parent->getID(), info.count);
+    }
+
+    return {};
+}
+
+MutableASTPtr IAST::mutate(ASTPtr && ptr)
+{
+    if (!ptr)
+        return {};
+
+    if (ptr->use_count() > 1)
+    {
+        MutableASTPtr res = ptr->clone();
+        ptr.reset();
+        return res;
+    }
+
+    /// Nobody else refers to the node, so nobody can observe that it is modified.
+    return MutableASTPtr(const_cast<IAST *>(ptr.detach()), /* add_ref = */ false);
+}
+
+IAST & IAST::mutateInPlace(ASTPtr & ptr)
+{
+    if (!ptr)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Trying to modify AST subtree which is nullptr");
+
+    if (ptr->use_count() > 1)
+        ptr = ptr->clone();
+
+    return const_cast<IAST &>(*ptr);
+}
+
+IAST & IAST::mutableChild(size_t index)
+{
+    if (index >= children.size())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "AST subtree not found in children");
+
+    return mutableChildImpl(children[index]);
+}
+
+IAST & IAST::mutableChildImpl(ASTPtr & slot)
+{
+    const IAST * child = slot.get();
+    if (!child)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Trying to modify AST subtree which is nullptr");
+
+    /// The usual case: `slot` is the only reference.
+    if (child->use_count() == 1)
+        return const_cast<IAST &>(*child);
+
+    /// A child can be referenced by its parent more than once: from `children` and from the members.
+    /// It is shared only if there are other references.
+    size_t own_references = 0;
+    bool slot_is_counted = false;
+
+    for (const auto & elem : children)
+    {
+        if (elem.get() == child)
+        {
+            ++own_references;
+            slot_is_counted |= (&elem == &slot);
+        }
+    }
+
+    const ASTPtr * children_begin = children.data();
+    const ASTPtr * children_end = children_begin + children.size();
+
+    forEachPointerToChild([&](const IAST **, ASTPtr * smart)
+    {
+        /// The elements of `children` are counted above, in case a class reports them as its members.
+        if (smart && smart->get() == child && !(smart >= children_begin && smart < children_end))
+        {
+            ++own_references;
+            slot_is_counted |= (smart == &slot);
+        }
+    });
+
+    if (!slot_is_counted)
+        ++own_references;
+
+    if (child->use_count() == own_references)
+        return const_cast<IAST &>(*child);
+
+    MutableASTPtr copy = child->clone();
+    IAST & res = *copy;
+
+    for (auto & elem : children)
+        if (elem.get() == child)
+            elem = copy;
+
+    /// Keep `child` alive until all the pointers to it are replaced.
+    ASTPtr holder = std::move(slot);
+    updatePointerToChild(child, copy);
+    slot = std::move(copy);
+
+    return res;
+}
+
+IAST & IAST::mutableChildImpl(const IAST * child)
+{
+    for (auto & elem : children)
+        if (elem.get() == child)
+            return mutableChildImpl(elem);
+
+    throw Exception(ErrorCodes::LOGICAL_ERROR, "AST subtree not found in children");
 }
 
 

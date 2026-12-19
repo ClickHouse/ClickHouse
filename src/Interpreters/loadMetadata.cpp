@@ -71,7 +71,7 @@ static void executeCreateQuery(
 {
     const Settings & settings = context->getSettingsRef();
     ParserCreateQuery parser;
-    ASTPtr ast = parseQuery(
+    auto ast = parseQuery(
         parser,
         query.data(),
         query.data() + query.size(),

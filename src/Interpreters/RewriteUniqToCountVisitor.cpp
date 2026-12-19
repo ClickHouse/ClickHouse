@@ -30,8 +30,8 @@ bool expressionEquals(const ASTPtr & lhs, const ASTPtr & rhs, const Aliases & al
     if (lhs->getTreeHash(/*ignore_aliases=*/ true) == rhs->getTreeHash(/*ignore_aliases=*/ true))
         return true;
 
-    auto * lhs_idf = lhs->as<ASTIdentifier>();
-    auto * rhs_idf = rhs->as<ASTIdentifier>();
+    const auto * lhs_idf = lhs->as<ASTIdentifier>();
+    const auto * rhs_idf = rhs->as<ASTIdentifier>();
     if (lhs_idf && rhs_idf)
     {
         /// compound identifiers, such as: <t.name, name>
@@ -52,7 +52,7 @@ bool expressionEquals(const ASTPtr & lhs, const ASTPtr & rhs, const Aliases & al
     return false;
 }
 
-bool expressionListEquals(ASTExpressionList * lhs, ASTExpressionList * rhs, const Aliases & alias)
+bool expressionListEquals(const ASTExpressionList * lhs, const ASTExpressionList * rhs, const Aliases & alias)
 {
     if (!lhs || !rhs)
         return false;
@@ -67,7 +67,7 @@ bool expressionListEquals(ASTExpressionList * lhs, ASTExpressionList * rhs, cons
 }
 
 /// Test whether lhs contains all expressions in rhs.
-bool expressionListContainsAll(ASTExpressionList * lhs, ASTExpressionList * rhs, const Aliases & alias)
+bool expressionListContainsAll(const ASTExpressionList * lhs, const ASTExpressionList * rhs, const Aliases & alias)
 {
     if (!lhs || !rhs)
         return false;
@@ -75,7 +75,7 @@ bool expressionListContainsAll(ASTExpressionList * lhs, ASTExpressionList * rhs,
         return false;
     for (const auto & re : rhs->children)
     {
-        auto predicate = [&re, &alias](ASTPtr & le) { return expressionEquals(le, re, alias); };
+        auto predicate = [&re, &alias](const ASTPtr & le) { return expressionEquals(le, re, alias); };
         if (std::find_if(lhs->children.begin(), lhs->children.end(), predicate) == lhs->children.end())
             return false;
     }
@@ -86,16 +86,16 @@ bool expressionListContainsAll(ASTExpressionList * lhs, ASTExpressionList * rhs,
 
 void RewriteUniqToCountMatcher::visit(ASTPtr & ast, Data & /*data*/)
 {
-    auto * selectq = ast->as<ASTSelectQuery>();
+    const auto * selectq = ast->as<ASTSelectQuery>();
     if (!selectq || !selectq->tables() || selectq->tables()->children.size() != 1)
         return;
     auto expr_list = selectq->select();
     if (!expr_list || expr_list->children.size() != 1)
         return;
-    auto * func = expr_list->children[0]->as<ASTFunction>();
+    const auto * func = expr_list->children[0]->as<ASTFunction>();
     if (!func || !matchFnUniq(func->name))
         return;
-    auto * uniq_arguments = func->arguments ? func->arguments->as<ASTExpressionList>() : nullptr;
+    const auto * uniq_arguments = func->arguments ? func->arguments->as<ASTExpressionList>() : nullptr;
     /// `uniq` does not count a NULL, but an argument-less `count()` counts the row that
     /// `SELECT DISTINCT` or `GROUP BY` emits for it, so `uniq(x)` becomes `count(x)`, which skips a
     /// NULL exactly like `uniq` does. A multi-argument `uniq(x, y)` has no such counterpart - it
@@ -105,7 +105,7 @@ void RewriteUniqToCountMatcher::visit(ASTPtr & ast, Data & /*data*/)
         return;
     if (selectq->tables()->as<ASTTablesInSelectQuery>()->children[0]->as<ASTTablesInSelectQueryElement>()->children.size() != 1)
         return;
-    auto * table_expr = selectq->tables()
+    const auto * table_expr = selectq->tables()
                             ->as<ASTTablesInSelectQuery>()
                             ->children[0]
                             ->as<ASTTablesInSelectQueryElement>()
@@ -113,10 +113,10 @@ void RewriteUniqToCountMatcher::visit(ASTPtr & ast, Data & /*data*/)
                             ->as<ASTTableExpression>();
     if (!table_expr || table_expr->children.size() != 1 || !table_expr->subquery)
         return;
-    auto * subquery = table_expr->subquery->as<ASTSubquery>();
+    const auto * subquery = table_expr->subquery->as<ASTSubquery>();
     if (!subquery)
         return;
-    auto * sub_selectq = subquery->children[0]
+    const auto * sub_selectq = subquery->children[0]
                              ->as<ASTSelectWithUnionQuery>()->children[0]
                              ->as<ASTExpressionList>()->children[0]
                              ->as<ASTSelectQuery>();
@@ -168,8 +168,9 @@ void RewriteUniqToCountMatcher::visit(ASTPtr & ast, Data & /*data*/)
     if (match_subquery_with_distinct() || match_subquery_with_group_by())
     {
         auto main_alias = expr_list->children[0]->tryGetAlias();
-        expr_list->children[0] = makeASTFunction("count", uniq_arguments->children[0]->clone());
-        expr_list->children[0]->setAlias(main_alias);
+        auto count_function = makeASTFunction("count", uniq_arguments->children[0]->clone());
+        count_function->setAlias(main_alias);
+        expr_list->assumeMutableRef().children[0] = std::move(count_function);
     }
 }
 

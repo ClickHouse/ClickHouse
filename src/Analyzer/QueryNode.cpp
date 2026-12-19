@@ -524,7 +524,7 @@ QueryTreeNodePtr QueryNode::cloneImpl() const
     return result_query_node;
 }
 
-ASTPtr QueryNode::toASTImpl(const ConvertToASTOptions & options) const
+MutableASTPtr QueryNode::toASTImpl(const ConvertToASTOptions & options) const
 {
     auto select_query = make_intrusive<ASTSelectQuery>();
     /// Preserve the parser invariant `recursive_with -> with() != nullptr`.
@@ -612,17 +612,17 @@ ASTPtr QueryNode::toASTImpl(const ConvertToASTOptions & options) const
     {
         for (size_t i = 0; i < projection_expression_list_ast_children_size; ++i)
         {
-            auto * ast_with_alias = dynamic_cast<ASTWithAlias *>(projection_expression_list_ast.children[i].get());
+            const auto * ast_with_alias = dynamic_cast<const ASTWithAlias *>(projection_expression_list_ast.children[i].get());
 
             if (ast_with_alias)
-                ast_with_alias->setAlias(projection_columns[i].name);
+                projection_expression_list_ast.mutableChild(i).setAlias(projection_columns[i].name);
         }
     }
 
     select_query->setExpression(ASTSelectQuery::Expression::SELECT, std::move(projection_ast));
 
-    ASTPtr tables_in_select_query_ast = make_intrusive<ASTTablesInSelectQuery>();
-    addTableExpressionOrJoinIntoTablesInSelectQuery(tables_in_select_query_ast, children[join_tree_child_index], options);
+    auto tables_in_select_query_ast = make_intrusive<ASTTablesInSelectQuery>();
+    addTableExpressionOrJoinIntoTablesInSelectQuery(*tables_in_select_query_ast, children[join_tree_child_index], options);
     select_query->setExpression(ASTSelectQuery::Expression::TABLES, std::move(tables_in_select_query_ast));
 
     if (getPrewhere())

@@ -129,11 +129,11 @@ void RequiredSourceColumnsMatcher::visit(const ASTSelectQuery & select, const AS
 
     if (auto interpolate_list = select.interpolate())
     {
-        auto find_columns = [&data, &select_columns](IAST * function)
+        auto find_columns = [&data, &select_columns](const IAST * function)
         {
-            auto f_impl = [&data, &select_columns](IAST * fn, auto fi)
+            auto f_impl = [&data, &select_columns](const IAST * fn, auto fi)
             {
-                if (auto * ident = fn->as<ASTIdentifier>())
+                if (const auto * ident = fn->as<ASTIdentifier>())
                 {
                     if (!select_columns.contains(ident->getColumnName()))
                         data.addColumnIdentifier(*ident);
@@ -214,10 +214,10 @@ void RequiredSourceColumnsMatcher::visit(const ASTArrayJoin & node, const ASTPtr
     if (!expression_list || expression_list->children.empty())
         throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Expected not empty expression_list");
 
-    std::vector<ASTPtr *> out;
+    std::vector<const ASTPtr *> out;
 
     /// Tech debt. Ignore ARRAY JOIN top-level identifiers and aliases. There's its own logic for them.
-    for (auto & expr : expression_list->children)
+    for (const auto & expr : expression_list->children)
     {
         data.addArrayJoinAliasIfAny(*expr);
 
@@ -230,7 +230,7 @@ void RequiredSourceColumnsMatcher::visit(const ASTArrayJoin & node, const ASTPtr
         out.push_back(&expr);
     }
 
-    for (ASTPtr * add_node : out)
+    for (const ASTPtr * add_node : out)
         Visitor(data).visit(*add_node);
 }
 

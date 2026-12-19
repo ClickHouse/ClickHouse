@@ -59,6 +59,6 @@ private:
     UserDefinedSQLFunctionFactory();
 };
 
-ASTPtr normalizeCreateFunctionQuery(const IAST & create_function_query, const ContextPtr & context);
+MutableASTPtr normalizeCreateFunctionQuery(const IAST & create_function_query, const ContextPtr & context);
 
 }

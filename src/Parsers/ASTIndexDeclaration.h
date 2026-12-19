@@ -28,13 +28,13 @@ public:
     /** Get the text that identifies this element. */
     String getID(char) const override { return "Index"; }
 
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
     void updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const override;
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
 
     ASTPtr getExpression() const;
-    boost::intrusive_ptr<ASTFunction> getType() const;
+    boost::intrusive_ptr<const ASTFunction> getType() const;
 
 protected:
     void formatImpl(WriteBuffer & ostr, const FormatSettings & s, FormatState & state, FormatStateStacked frame) const override;
@@ -45,6 +45,6 @@ private:
 };
 
 class ASTFunction;
-UInt64 getSecondaryIndexGranularity(const boost::intrusive_ptr<ASTFunction> & type, const ASTPtr & granularity);
+UInt64 getSecondaryIndexGranularity(const boost::intrusive_ptr<const ASTFunction> & type, const ASTPtr & granularity);
 
 }

@@ -25,7 +25,7 @@ public:
     String getName() const override { return name; }
 
 private:
-    void parseArguments(const ASTPtr & ast_function, ContextPtr context) override;
+    void parseArguments(IAST & ast_function, ContextPtr context) override;
 
     StoragePtr executeImpl(
         const ASTPtr & ast_function,

@@ -430,7 +430,7 @@ private:
 };
 
 
-ASTPtr parseStoredHandlerStatement(const String & statement, const String & handler_location)
+MutableASTPtr parseStoredHandlerStatement(const String & statement, const String & handler_location)
 {
     /// The stored statement is the server's own canonical `CREATE HANDLER` text, already parsed and
     /// validated when the handler was created. Re-parse it with unlimited depth and backtracks (`0`

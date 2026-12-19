@@ -116,7 +116,7 @@ void BaseExternalTable::parseStructureFromStructureField(const std::string & arg
 
     for (auto & child : columns_list_raw->children)
     {
-        auto * column = child->as<ASTNameTypePair>();
+        const auto * column = child->as<ASTNameTypePair>();
         /// We use `formatWithPossiblyHidingSensitiveData` instead of `getColumnNameWithoutAlias` because `column->type` is an ASTFunction.
         /// `getColumnNameWithoutAlias` will return name of the function with `(arguments)` even if arguments is empty.
         if (column)

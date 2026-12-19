@@ -244,7 +244,7 @@ void DDLLogEntry::parse(const String & data)
         ParserSetQuery parser{true};
         constexpr UInt64 max_depth = 16;
         constexpr UInt64 max_backtracks = DBMS_DEFAULT_MAX_PARSER_BACKTRACKS;
-        ASTPtr settings_ast = parseQuery(
+        auto settings_ast = parseQuery(
             parser, settings_str, Context::getGlobalContextInstance()->getSettingsRef()[Setting::max_query_size], max_depth, max_backtracks);
         settings.emplace(std::move(settings_ast->as<ASTSetQuery>()->changes));
     }
@@ -595,7 +595,7 @@ bool DDLTask::findCurrentHostID(ContextPtr global_context, LoggerPtr log, const 
 
 void DDLTask::setClusterInfo(ContextPtr context, LoggerPtr log)
 {
-    auto * query_on_cluster = dynamic_cast<ASTQueryWithOnCluster *>(query.get());
+    const auto * query_on_cluster = dynamic_cast<const ASTQueryWithOnCluster *>(query.get());
     if (!query_on_cluster)
         throw Exception(ErrorCodes::UNKNOWN_TYPE_OF_QUERY, "Received unknown DDL query");
 
@@ -662,7 +662,7 @@ bool DDLTask::tryFindHostInCluster()
                          * every shard is placed into separate database.
                          * */
                     is_circular_replicated = true;
-                    auto * query_with_table = dynamic_cast<ASTQueryWithTableAndOutput *>(query.get());
+                    const auto * query_with_table = dynamic_cast<const ASTQueryWithTableAndOutput *>(query.get());
 
                     /// For other DDLs like CREATE USER, there is no database name and should be executed successfully.
                     if (query_with_table)
@@ -800,13 +800,14 @@ String DatabaseReplicatedTask::getShardID() const
 void DatabaseReplicatedTask::parseQueryFromEntry(ContextPtr context)
 {
     DDLTaskBase::parseQueryFromEntry(context);
-    if (auto * ddl_query = dynamic_cast<ASTQueryWithTableAndOutput *>(query.get()))
+    auto & parsed_query = IAST::mutateInPlace(query);
+    if (auto * ddl_query = dynamic_cast<ASTQueryWithTableAndOutput *>(&parsed_query))
     {
         /// Update database name with actual name of local database
         chassert(!ddl_query->database);
         ddl_query->setDatabase(database->getDatabaseName());
     }
-    else if (auto * rename = query->as<ASTRenameQuery>(); rename && !rename->database)
+    else if (auto * rename = parsed_query.as<ASTRenameQuery>(); rename && !rename->database)
     {
         /// The entry may still name the initiator's local database.
         rename->resetDatabases();

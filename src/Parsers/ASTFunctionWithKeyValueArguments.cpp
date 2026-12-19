@@ -23,7 +23,7 @@ String ASTPair::getID(char) const
 }
 
 
-ASTPtr ASTPair::clone() const
+MutableASTPtr ASTPair::clone() const
 {
     auto res = make_intrusive<ASTPair>(*this);
     res->children.clear();
@@ -126,7 +126,7 @@ String ASTFunctionWithKeyValueArguments::getID(char delim) const
 }
 
 
-ASTPtr ASTFunctionWithKeyValueArguments::clone() const
+MutableASTPtr ASTFunctionWithKeyValueArguments::clone() const
 {
     auto res = make_intrusive<ASTFunctionWithKeyValueArguments>(*this);
     res->children.clear();

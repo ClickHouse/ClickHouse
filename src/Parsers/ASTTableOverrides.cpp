@@ -16,7 +16,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
 }
 
-ASTPtr ASTTableOverride::clone() const
+MutableASTPtr ASTTableOverride::clone() const
 {
     auto res = make_intrusive<ASTTableOverride>(*this);
     res->children.clear();
@@ -57,7 +57,7 @@ void ASTTableOverride::formatImpl(WriteBuffer & ostr, const FormatSettings & set
     }
     if (storage)
     {
-        const auto & format_storage_elem = [&](IAST * elem, const String & elem_name)
+        const auto & format_storage_elem = [&](const IAST * elem, const String & elem_name)
         {
             if (elem)
             {
@@ -76,7 +76,7 @@ void ASTTableOverride::formatImpl(WriteBuffer & ostr, const FormatSettings & set
         ostr << nl_or_nothing << ')';
 }
 
-ASTPtr ASTTableOverrideList::clone() const
+MutableASTPtr ASTTableOverrideList::clone() const
 {
     auto res = make_intrusive<ASTTableOverrideList>(*this);
     res->cloneChildren();

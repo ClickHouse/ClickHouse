@@ -170,8 +170,8 @@ protected:
                 return false;
 
             Tuple tuple;
-            tuple.push_back(std::move(key->as<ASTLiteral>()->value));
-            tuple.push_back(std::move(val->as<ASTLiteral>()->value));
+            tuple.push_back(std::move(IAST::mutateInPlace(key).as<ASTLiteral>()->value));
+            tuple.push_back(std::move(IAST::mutateInPlace(val).as<ASTLiteral>()->value));
             map.push_back(std::move(tuple));
         }
 

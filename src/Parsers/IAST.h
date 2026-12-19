@@ -151,10 +151,94 @@ public:
     /** Get the text that identifies this element. */
     virtual String getID(char delimiter = '_') const = 0; /// NOLINT
 
-    ASTPtr ptr() { return ASTPtr(this); }
+    ASTPtr ptr() const { return ASTPtr(this); }
+    MutableASTPtr ptr() { return MutableASTPtr(this); }
 
     /** Get a deep copy of the tree. Cloned object must have the same range. */
-    virtual ASTPtr clone() const = 0;
+    virtual MutableASTPtr clone() const = 0;
+
+    /** Copy-on-write, see the comment in `IAST_fwd.h`.
+      *
+      * Returns a pointer to a node that can be modified: the node itself if `ptr` is the only reference to it,
+      * and a copy of the node otherwise. The pointer is passed with `std::move`:
+      *
+      *     MutableASTPtr query = IAST::mutate(std::move(ast));
+      *     query->as<ASTSelectQuery &>().setExpression(...);
+      *     ast = std::move(query);
+      *
+      * The children of the returned node are immutable as before, see `mutableChild`.
+      */
+    static MutableASTPtr mutate(ASTPtr && ptr);
+
+    /** The same in place: after the call, `ptr` is the only reference to its node, and the node is returned for modification.
+      *
+      * It is for the pointers that are not the members of another node, such as local variables.
+      * If `ptr` is a member of a node, or an element of its `children`, use `mutableChild` of that node instead,
+      * because a child is often referenced from its parent twice: from `children` and from a member.
+      */
+    static IAST & mutateInPlace(ASTPtr & ptr);
+
+    /** Copy-on-write for a child of a node that is being modified.
+      *
+      * Returns the child for modification. If the child is referenced from somewhere else (it is shared with another tree),
+      * it is replaced by its copy first, in `children` as well as in the members of this node that point to it.
+      *
+      * The child is identified by its index in `children`, or by the member of this node that points to it:
+      *
+      *     function.mutableChild(function.arguments).children.push_back(argument);
+      *     create.mutableChild(create.storage).set(create.storage->engine, engine);
+      *
+      * The member does not have to be present in `children`.
+      */
+    IAST & mutableChild(size_t index);
+
+    template <typename T = IAST>
+    T & mutableChild(ASTPtr & member)
+    {
+        return castMutableChild<T>(mutableChildImpl(member));
+    }
+
+    template <typename T>
+    requires (!std::is_same_v<T, IAST>)
+    T & mutableChild(boost::intrusive_ptr<const T> & member)
+    {
+        /// Hold the child in a pointer of the common type during the replacement.
+        ASTPtr slot = std::move(member);
+        T * res = nullptr;
+        try
+        {
+            res = &castMutableChild<T>(mutableChildImpl(slot));
+        }
+        catch (...)
+        {
+            member = boost::static_pointer_cast<const T>(std::move(slot));
+            throw;
+        }
+        member = boost::static_pointer_cast<const T>(std::move(slot));
+        return *res;
+    }
+
+    template <typename T>
+    std::remove_const_t<T> & mutableChild(T * & member)
+    {
+        if (!member)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Trying to modify AST subtree which is nullptr");
+
+        auto & res = castMutableChild<std::remove_const_t<T>>(mutableChildImpl(static_cast<const IAST *>(member)));
+        member = &res;
+        return res;
+    }
+
+    /** No copy-on-write: the node is modified in place even if it is shared.
+      *
+      * It is for the code that modifies a tree that it owns as a whole, and that keeps the pointers
+      * to the nodes of this tree aside, so the nodes cannot be replaced by copies. This is how the old analyzer works:
+      * it makes a copy of the query (`clone`) and rewrites it in place with many visitors.
+      *
+      * Do not use it in new code. If the tree is not owned exclusively, this is a data race.
+      */
+    IAST & assumeMutableRef() const { return const_cast<IAST &>(*this); }
+    MutableASTPtr assumeMutable() const { return MutableASTPtr(const_cast<IAST *>(this)); }
 
     /** Get hash code, identifying this element and its subtree.
      *  Hashing by default ignores aliases (e.g. identifier aliases, function aliases, literal aliases) which is
@@ -188,10 +272,10 @@ public:
     /** Factory: deserialize an AST tree from a JSON string with depth/element limits enforced during construction.
       * This is the only public string entry point: callers MUST go through it so the thread-local depth/element
       * limits are always set before parsing (the limit-less internal worker is private below). */
-    static ASTPtr createFromJSON(const String & json, size_t max_depth, size_t max_elements);
+    static MutableASTPtr createFromJSON(const String & json, size_t max_depth, size_t max_elements);
 
     /** Factory: deserialize an AST node from a parsed JSON object. */
-    static ASTPtr createFromJSON(const Poco::JSON::Object & json);
+    static MutableASTPtr createFromJSON(const Poco::JSON::Object & json);
 
     /** Check the depth of the tree.
       * If max_depth is specified and the depth is greater - throw an exception.
@@ -244,7 +328,7 @@ public:
 
         for (ASTPtr & current_child : children)
         {
-            if (current_child.get() == field)
+            if (current_child.get() == static_cast<const IAST *>(field))
             {
                 current_child = child;
                 field = cast;
@@ -273,7 +357,7 @@ public:
         auto child = children.begin();
         while (child != children.end())
         {
-            if (child->get() == field)
+            if (child->get() == static_cast<const IAST *>(field))
                 break;
 
             child++;
@@ -345,7 +429,7 @@ public:
     /// After changing one of `children` elements, update the corresponding member pointer if needed.
     void updatePointerToChild(const IAST * old_ptr, const ASTPtr & new_ptr)
     {
-        std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f = [old_ptr, new_ptr](IAST ** raw, boost::intrusive_ptr<IAST> * smart)
+        std::function<void(const IAST **, ASTPtr *)> f = [old_ptr, new_ptr](const IAST ** raw, ASTPtr * smart)
         {
             if (raw && *raw == old_ptr)
                 *raw = new_ptr.get();
@@ -481,6 +565,17 @@ public:
 
     void cloneChildren();
 
+    /** Checks the invariant that `mutableChild` relies on: every reference to a node of this tree is held
+      * either by `children` of its parent or by a member that the parent lists in `forEachPointerToChild`.
+      * A member that is not listed makes its child look shared with another tree, and then the member
+      * is not updated when the child is replaced by its copy.
+      *
+      * The tree must not be shared: nothing but the tree itself refers to its nodes (the root aside),
+      * as it is right after parsing or cloning. Returns the description of a violation, or an empty string
+      * if there is none. For tests and debug builds.
+      */
+    String validatePointersToChildren() const;
+
     enum class QueryKind : uint8_t
     {
         None = 0,
@@ -528,19 +623,65 @@ protected:
 
     bool childrenHaveSecretParts() const;
 
-    /// Some AST classes have naked pointers to children elements as members.
-    /// This method allows to iterate over them.
-    virtual void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)>) {}
+    /// Some AST classes have pointers to children elements as members, naked or smart.
+    /// This method allows to iterate over them. Every class that has such members has to implement it:
+    /// when a child is replaced by its copy (see `mutableChild`), these members are updated through it.
+    virtual void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)>) {}
+
+    /// To report a member of type `boost::intrusive_ptr<const T>` from `forEachPointerToChild`.
+    template <typename T>
+    static void forTypedPointerToChild(const std::function<void(const IAST **, ASTPtr *)> & f, boost::intrusive_ptr<const T> & member)
+    {
+        if (!member)
+            return;
+
+        /// The callback takes a pointer of the common type. The reference is moved to it and back,
+        /// so the number of references to the child is the same while the callback looks at it.
+        ASTPtr common = std::move(member);
+
+        try
+        {
+            f(nullptr, &common);
+        }
+        catch (...)
+        {
+            member = boost::intrusive_ptr<const T>(dynamic_cast<const T *>(common.get()));
+            throw;
+        }
+
+        const T * cast = dynamic_cast<const T *>(common.get());
+        if (common && !cast)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Could not cast AST subtree");
+
+        member = boost::intrusive_ptr<const T>(cast);
+    }
 
 private:
     size_t checkDepthImpl(size_t max_depth) const;
+
+    IAST & mutableChildImpl(ASTPtr & slot);
+    IAST & mutableChildImpl(const IAST * child);
+
+    template <typename T>
+    static T & castMutableChild(IAST & child)
+    {
+        if constexpr (std::is_same_v<T, IAST>)
+            return child;
+        else
+        {
+            T * cast = dynamic_cast<T *>(&child);
+            if (!cast)
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "Could not cast AST subtree");
+            return *cast;
+        }
+    }
 
     /** Internal worker: parse a JSON string into an AST using the *currently set* thread-local
       * depth/element limits. It does NOT set those limits itself, so it must only be reached through
       * the public `createFromJSON(json, max_depth, max_elements)` overload (which sets them first).
       * Keeping it private prevents an external caller from deserializing untrusted JSON with no
       * depth/element protection. */
-    static ASTPtr createFromJSON(const String & json);
+    static MutableASTPtr createFromJSON(const String & json);
 
     friend void intrusive_ptr_add_ref(const IAST * p) noexcept;
     friend void intrusive_ptr_release(const IAST * p) noexcept;

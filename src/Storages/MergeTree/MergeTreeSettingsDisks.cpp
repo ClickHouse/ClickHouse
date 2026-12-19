@@ -91,8 +91,11 @@ void MergeTreeSettings::resolveDiskSetting(
 
     if (value_as_custom_ast && isDiskFunction(value_as_custom_ast))
     {
+        /// The definition is modified in place, without a copy: for a query that defines the disk, `createCustomDisk`
+        /// updates the credentials markers of the definition, and the query, which holds this node in the value
+        /// of its `disk` setting, has to be stored with them.
         auto disk_name = DiskFromAST::createCustomDisk(
-            value_as_custom_ast, context, is_loading_from_existing_metadata, for_system_database, stored_definition);
+            value_as_custom_ast->assumeMutableRef(), context, is_loading_from_existing_metadata, for_system_database, stored_definition);
         LOG_DEBUG(getLogger("MergeTreeSettings"), "Created custom disk {}", disk_name);
         change.value = disk_name;
     }

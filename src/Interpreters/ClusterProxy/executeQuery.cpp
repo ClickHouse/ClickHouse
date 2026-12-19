@@ -367,14 +367,14 @@ bool isInitiatorOnlySettingName(std::string_view name)
     return false;
 }
 
-void stripInitiatorOnlySettingsFromQuery(const ASTPtr & query)
+void stripInitiatorOnlySettingsFromQuery(IAST & query)
 {
     /// `removeSettingsFromQuery` clears the names from every query-level `SETTINGS` carrier, covering both
     /// the `name = value` (`changes`) and `name = DEFAULT` (`default_settings`) forms.
     removeSettingsFromQuery(query, initiator_only_setting_names);
 }
 
-void stripInitiatorOnlySettingsFromDDLQuery(const ASTPtr & query)
+void stripInitiatorOnlySettingsFromDDLQuery(IAST & query)
 {
     /// A stored view body keeps the setting that decides how the view reads its table.
     std::vector<std::string_view> names;
@@ -1212,7 +1212,7 @@ void executeQueryWithParallelReplicas(
     /// path, from `QueryNode::settings_changes` materialized by `queryNodeToDistributedSelectQuery`
     /// (`QueryNode::toAST`). The per-replica context packet is stripped in `updateContextForParallelReplicas`.
     auto forwarded_query_ast = query_ast->clone();
-    stripInitiatorOnlySettingsFromQuery(forwarded_query_ast);
+    stripInitiatorOnlySettingsFromQuery(*forwarded_query_ast);
 
     auto [cluster, shard_num] = prepareClusterForParallelReplicas(logger, context);
     auto new_context = updateContextForParallelReplicas(logger, context, shard_num);
@@ -1759,7 +1759,7 @@ std::optional<LocalPlanParallelReplicasInfo> dropReadFromRemoteInPlan(QueryPlan 
 /// query text never re-serializes to a bare 'SETTINGS' keyword that fails to re-parse.
 /// The caller gates this on 'max_execution_time_leaf > 0' - without a leaf timeout the context carries the
 /// original values and the query text must stay untouched.
-static void removeLeafOverriddenTimeoutSettings(const ASTPtr & ast)
+static void removeLeafOverriddenTimeoutSettings(IAST & ast)
 {
     static constexpr std::string_view leaf_timeout_settings[] = {"max_execution_time", "timeout_overflow_mode"};
     removeSettingsFromQueryTopLevel(ast, leaf_timeout_settings);
@@ -1837,7 +1837,7 @@ std::optional<QueryPipeline> executeInsertSelectWithParallelReplicas(
         /// The per-shard context packet is stripped in `updateContextForParallelReplicas`, but the
         /// forwarded query text still carries the INSERT's own `SETTINGS` — strip the initiator-only names
         /// (both `changes` and `default_settings`) from it too.
-        stripInitiatorOnlySettingsFromQuery(new_query_ast);
+        stripInitiatorOnlySettingsFromQuery(*new_query_ast);
 
         /// `InterpreterInsertQuery::buildInsertSelectPipelineParallelReplicas` pins these on the context shipped
         /// to the replicas, so the query text must not re-apply the user's values over it. The parser copies the
@@ -1846,7 +1846,7 @@ std::optional<QueryPipeline> executeInsertSelectWithParallelReplicas(
         /// whole source table instead of its share, and the insert writes every row once per replica.
         static constexpr std::array settings_pinned_by_initiator{
             std::string_view{"parallel_replicas_plan_based"}, std::string_view{"automatic_parallel_replicas_mode"}};
-        removeSettingsFromQueryTopLevel(new_query_ast, settings_pinned_by_initiator);
+        removeSettingsFromQueryTopLevel(*new_query_ast, settings_pinned_by_initiator);
 
         /// When a leaf timeout is set, drop 'max_execution_time' / 'timeout_overflow_mode' from the top-level
         /// SETTINGS of the query text (both on the INSERT itself and on the top-level SELECT) so that the leaf
@@ -1855,7 +1855,7 @@ std::optional<QueryPipeline> executeInsertSelectWithParallelReplicas(
         /// and the whole query text when no leaf timeout is set are left intact so the remote replica still
         /// receives them (see 'removeLeafOverriddenTimeoutSettings').
         if (settings[Setting::max_execution_time_leaf].totalMicroseconds() > 0)
-            removeLeafOverriddenTimeoutSettings(new_query_ast);
+            removeLeafOverriddenTimeoutSettings(*new_query_ast);
 
         WriteBufferFromOwnString buf;
         IAST::FormatSettings ast_format_settings(

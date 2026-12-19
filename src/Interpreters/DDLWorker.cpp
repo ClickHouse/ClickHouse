@@ -805,7 +805,7 @@ void DDLWorker::processTask(DDLTaskBase & task, const ZooKeeperPtr & zookeeper, 
             LOG_DEBUG(log, "Executing query: {}", task.query_for_logging);
 
             StoragePtr storage;
-            if (auto * query_with_table = dynamic_cast<ASTQueryWithTableAndOutput *>(task.query.get()); query_with_table)
+            if (const auto * query_with_table = dynamic_cast<const ASTQueryWithTableAndOutput *>(task.query.get()); query_with_table)
             {
                 if (query_with_table->table)
                 {

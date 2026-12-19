@@ -15,7 +15,7 @@ namespace DB
 namespace MySQLParser
 {
 
-ASTPtr ASTAlterCommand::clone() const
+MutableASTPtr ASTAlterCommand::clone() const
 {
     auto res = make_intrusive<ASTAlterCommand>(*this);
     res->children.clear();
@@ -73,8 +73,9 @@ static inline bool parseAddCommand(IParser::Pos & pos, ASTPtr & node, Expected &
             if (!column_p.parse(pos, declare_column, expected))
                 return false;
 
-            additional_columns = make_intrusive<ASTExpressionList>();
-            additional_columns->children.emplace_back(declare_column);
+            auto column_list = make_intrusive<ASTExpressionList>();
+            column_list->children.emplace_back(declare_column);
+            additional_columns = std::move(column_list);
 
             if (ParserKeyword(Keyword::FIRST).ignore(pos, expected))
                 alter_command->first = true;
@@ -357,8 +358,9 @@ static inline bool parseModifyCommand(IParser::Pos & pos, ASTPtr & node, Expecte
 
     node = alter_command;
     alter_command->type = ASTAlterCommand::MODIFY_COLUMN;
-    alter_command->set(alter_command->additional_columns, make_intrusive<ASTExpressionList>());
-    alter_command->additional_columns->children.emplace_back(additional_column);
+    auto additional_columns = make_intrusive<ASTExpressionList>();
+    additional_columns->children.emplace_back(additional_column);
+    alter_command->set(alter_command->additional_columns, additional_columns);
 
     if (exists_old_column_name)
         alter_command->old_name = getIdentifierName(old_column_name);

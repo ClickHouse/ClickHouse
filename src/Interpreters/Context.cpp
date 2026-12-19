@@ -3685,7 +3685,7 @@ static void checkAccessToParameterizedView(const Context & context, const String
 
 StoragePtr Context::executeTableFunction(const ASTPtr & table_expression, const ASTSelectQuery * select_query_hint)
 {
-    ASTFunction * function = assert_cast<ASTFunction *>(table_expression.get());
+    const ASTFunction * function = assert_cast<const ASTFunction *>(table_expression.get());
     /// Same split as the analyzer: a stored `` `db.view`(...) `` has no compound-name flag.
     auto [database_name, table_name] = extractDatabaseAndTableNameForParameterizedView(function->name, function->isCompoundName(), shared_from_this());
 
@@ -3699,7 +3699,7 @@ StoragePtr Context::executeTableFunction(const ASTPtr & table_expression, const 
         {
             checkAccessToParameterizedView(*this, database_name, table_name, table->getStorageID());
             auto view_metadata = table->getInMemoryMetadataPtr(getQueryContext(), false);
-            auto query = view_metadata->getSelectQuery().inner_query->clone();
+            ASTPtr query = view_metadata->getSelectQuery().inner_query->clone();
             NameToNameMap parameterized_view_values = analyzeFunctionParamValues(table_expression, getQueryContext());
             StorageView::replaceQueryParametersIfParameterizedView(query, parameterized_view_values);
 
@@ -3726,7 +3726,9 @@ StoragePtr Context::executeTableFunction(const ASTPtr & table_expression, const 
                                                      /* comment */ "",
                                                      /* is_parameterized_view */ true);
             res->startup();
-            function->setPreferSubqueryToFunctionFormatting(true);
+            /// The table function is a node of the query that the caller interprets and formats afterwards,
+            /// so the flag is set in the caller's tree.
+            table_expression->assumeMutableRef().as<ASTFunction &>().setPreferSubqueryToFunctionFormatting(true);
             return res;
         }
     }
@@ -3998,7 +4000,7 @@ StoragePtr Context::buildParameterizedViewStorage(const String & database_name, 
     checkAccessToParameterizedView(*this, database_name, table_name, original_view->getStorageID());
 
     auto original_view_metadata = original_view->getInMemoryMetadataPtr(getQueryContext(), false);
-    auto query = original_view_metadata->getSelectQuery().inner_query->clone();
+    ASTPtr query = original_view_metadata->getSelectQuery().inner_query->clone();
     StorageView::replaceQueryParametersIfParameterizedView(query, param_values);
 
     ASTCreateQuery create;

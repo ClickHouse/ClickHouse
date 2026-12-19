@@ -287,24 +287,24 @@ TableFunctionObjectStorage<Definition, Configuration, is_data_lake>::createEmpty
 }
 
 template <typename Definition, typename Configuration, bool is_data_lake>
-void TableFunctionObjectStorage<Definition, Configuration, is_data_lake>::parseArguments(const ASTPtr & ast_function, ContextPtr context)
+void TableFunctionObjectStorage<Definition, Configuration, is_data_lake>::parseArguments(IAST & ast_function, ContextPtr context)
 {
     /// Clone ast function, because we can modify its arguments like removing headers.
-    auto ast_copy = ast_function->clone();
+    auto ast_copy = ast_function.clone();
     ASTs & args_func = ast_copy->children;
     if (args_func.size() != 1)
         throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Table function '{}' must have arguments.", getName());
 
     settings = createEmptySettings();
 
-    auto & args = args_func.at(0)->children;
+    auto & args = ast_copy->mutableChild(0).children;
     /// Support storage settings in table function,
     /// e.g. `s3(endpoint, ..., SETTINGS setting=value, ..., setting=value)`
     /// We do similarly for some other table functions
     /// whose storage implementation supports storage settings (for example, MySQL).
     for (auto it = args.begin(); it != args.end(); ++it)
     {
-        ASTSetQuery * settings_ast = (*it)->as<ASTSetQuery>();
+        const ASTSetQuery * settings_ast = (*it)->as<ASTSetQuery>();
         if (settings_ast)
         {
             settings->loadFromQuery(*settings_ast);

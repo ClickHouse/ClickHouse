@@ -34,7 +34,7 @@ struct JoinedElement
     {
         if (element.table_join)
         {
-            join = element.table_join->as<ASTTableJoin>();
+            join = element.table_join->assumeMutableRef().as<ASTTableJoin>();
             original_kind = join->kind;
         }
     }
@@ -44,7 +44,7 @@ struct JoinedElement
         if (!element.table_expression)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Not a table expression in JOIN (ARRAY JOIN?)");
 
-        ASTTableExpression * table_expression = element.table_expression->as<ASTTableExpression>();
+        const ASTTableExpression * table_expression = element.table_expression->as<ASTTableExpression>();
         if (!table_expression)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Wrong table expression in JOIN");
 
@@ -219,7 +219,7 @@ bool CrossToInnerJoinMatcher::needChildVisit(ASTPtr & node, const ASTPtr &)
 
 void CrossToInnerJoinMatcher::visit(ASTPtr & ast, Data & data)
 {
-    if (auto * t = ast->as<ASTSelectQuery>())
+    if (auto * t = ast->assumeMutableRef().as<ASTSelectQuery>())
         visit(*t, ast, data);
 }
 

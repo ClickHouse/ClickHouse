@@ -21,7 +21,7 @@ namespace
             if (!roles_p.parse(pos, ast, expected))
                 return false;
 
-            roles = boost::static_pointer_cast<ASTRolesOrUsersSet>(ast);
+            roles = boost::static_pointer_cast<ASTRolesOrUsersSet>(IAST::mutate(std::move(ast)));
             roles->allow_users = false;
             return true;
         });
@@ -48,7 +48,7 @@ namespace
             if (!users_p.parse(pos, ast, expected))
                 return false;
 
-            to_users = boost::static_pointer_cast<ASTRolesOrUsersSet>(ast);
+            to_users = boost::static_pointer_cast<ASTRolesOrUsersSet>(IAST::mutate(std::move(ast)));
             to_users->allow_roles = false;
             return true;
         });

@@ -58,7 +58,7 @@ void ASTCopyQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & setting
     }
 }
 
-ASTPtr ASTCopyQuery::clone() const
+MutableASTPtr ASTCopyQuery::clone() const
 {
     auto res = make_intrusive<ASTCopyQuery>(*this);
     res->children.clear();

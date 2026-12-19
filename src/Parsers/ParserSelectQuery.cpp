@@ -116,8 +116,9 @@ bool parseOrderByClauseBody(
             elem->nulls_direction_was_explicitly_specified = nulls_direction_was_explicitly_specified;
             elem->children.push_back(make_intrusive<ASTIdentifier>("all"));
 
-            order_expression_list = make_intrusive<ASTExpressionList>();
-            order_expression_list->children.push_back(std::move(elem));
+            auto order_by_all_list = make_intrusive<ASTExpressionList>();
+            order_by_all_list->children.push_back(std::move(elem));
+            order_expression_list = std::move(order_by_all_list);
         }
     }
 

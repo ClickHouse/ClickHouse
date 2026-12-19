@@ -53,7 +53,7 @@ public:
     String getFunctionURI() const override { return hive_metastore_url; }
 
     ColumnsDescription getActualTableStructure(ContextPtr, bool is_insert_query) const override;
-    void parseArguments(const ASTPtr & ast_function_, ContextPtr context_) override;
+    void parseArguments(IAST & ast_function_, ContextPtr context_) override;
 
 private:
     LoggerPtr logger = getLogger("TableFunctionHive");
@@ -68,13 +68,13 @@ private:
     ColumnsDescription actual_columns;
 };
 
-void TableFunctionHive::parseArguments(const ASTPtr & ast_function_, ContextPtr context_)
+void TableFunctionHive::parseArguments(IAST & ast_function_, ContextPtr context_)
 {
-    ASTs & args_func = ast_function_->children;
+    ASTs & args_func = ast_function_.children;
     if (args_func.size() != 1)
         throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Table function '{}' must have arguments.", getName());
 
-    ASTs & args = args_func.at(0)->children;
+    ASTs & args = ast_function_.mutableChild(0).children;
 
     if (args.size() != 5)
         throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,

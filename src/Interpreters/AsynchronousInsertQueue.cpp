@@ -577,7 +577,7 @@ void AsynchronousInsertQueue::scheduleDataProcessingJob(
     }
 }
 
-void AsynchronousInsertQueue::preprocessInsertQuery(const ASTPtr & query, const ContextPtr & query_context)
+void AsynchronousInsertQueue::preprocessInsertQuery(const MutableASTPtr & query, const ContextPtr & query_context)
 {
     auto & insert_query = query->as<ASTInsertQuery &>();
     insert_query.async_insert_flush = true;
@@ -651,20 +651,22 @@ void AsynchronousInsertQueue::preprocessInsertQuery(const ASTPtr & query, const 
         query_context->getQueryContext()->addQueryAccessInfo(table->getStorageID(), column_names);
     }
 
-    insert_query.columns = make_intrusive<ASTExpressionList>();
+    auto columns = make_intrusive<ASTExpressionList>();
     for (const auto & column : sample_block)
-        insert_query.columns->children.push_back(make_intrusive<ASTIdentifier>(column.name));
+        columns->children.push_back(make_intrusive<ASTIdentifier>(column.name));
+    insert_query.columns = std::move(columns);
 }
 
 AsynchronousInsertQueue::PushResult
-AsynchronousInsertQueue::pushQueryWithInlinedData(ASTPtr query, ContextPtr query_context)
+AsynchronousInsertQueue::pushQueryWithInlinedData(ASTPtr original_query, ContextPtr query_context)
 {
+    MutableASTPtr query;
     {
         /// we clone query to avoid modifying the original one
         /// but we move tail buffer to the new query
-        auto copy_ptr = query;
-        query = query->clone();
-        if (auto * insert_query = copy_ptr->as<ASTInsertQuery>())
+        auto copy_ptr = std::move(original_query);
+        query = copy_ptr->clone();
+        if (const auto * insert_query = copy_ptr->as<ASTInsertQuery>())
         {
             if (insert_query->tail)
                 insert_query->tail.reset();
@@ -750,10 +752,10 @@ AsynchronousInsertQueue::PushResult AsynchronousInsertQueue::pushQueryWithBlock(
                 "non-default serialization representation: {}",
                 elem.name, elem.column->dumpStructure());
 
-    query = query->clone();
-    preprocessInsertQuery(query, query_context);
+    auto query_copy = query->clone();
+    preprocessInsertQuery(query_copy, query_context);
     return pushDataChunk(
-        std::move(query), std::move(block), std::move(query_context), std::move(queued_data_tracker), std::move(on_success));
+        std::move(query_copy), std::move(block), std::move(query_context), std::move(queued_data_tracker), std::move(on_success));
 }
 
 std::vector<std::string> AsynchronousInsertQueue::getInsertQueryIds(InsertData & data)
@@ -765,7 +767,7 @@ std::vector<std::string> AsynchronousInsertQueue::getInsertQueryIds(InsertData &
 }
 
 AsynchronousInsertQueue::PushResult AsynchronousInsertQueue::pushDataChunk(
-    ASTPtr query,
+    MutableASTPtr query,
     DataChunk && chunk,
     ContextPtr query_context,
     std::unique_ptr<MemoryTracker> queued_data_tracker,

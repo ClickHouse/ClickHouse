@@ -6815,7 +6815,7 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
     table_function_node_typed.getArguments().getNodes() = std::move(result_table_function_arguments);
 
     auto table_function_ast = table_function_node_typed.toAST();
-    table_function_ptr->parseArguments(table_function_ast, scope_context);
+    table_function_ptr->parseArguments(*table_function_ast, scope_context);
 
     uint64_t use_structure_from_insertion_table_in_table_functions
         = scope_context->getSettingsRef()[Setting::use_structure_from_insertion_table_in_table_functions];

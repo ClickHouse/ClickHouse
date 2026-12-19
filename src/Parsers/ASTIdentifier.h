@@ -34,7 +34,7 @@ public:
     /** Get the query param out of a non-compound identifier. */
     ASTPtr getParam() const;
 
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
 
@@ -86,7 +86,7 @@ public:
     explicit ASTTableIdentifier(Strings && name_parts_, ASTs && name_params = {});
 
     String getID(char delim) const override { return "TableIdentifier" + (delim + name()); }
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
 

@@ -28,7 +28,6 @@
 #include <Parsers/ParserCreateQuery.h>
 #include <Parsers/ParserUnionQueryElement.h>
 #include <Parsers/parseIntervalKind.h>
-#include <Common/assert_cast.h>
 #include <Common/checkStackSize.h>
 #include <Common/StringUtils.h>
 
@@ -73,8 +72,9 @@ bool ParserList::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     if (!parseUtil(pos, expected, parse_element, *separator_parser, allow_empty, allow_trailing_separator))
         return false;
 
-    node = make_intrusive<ASTExpressionList>(result_separator);
-    node->children = std::move(elements);
+    auto list = make_intrusive<ASTExpressionList>(result_separator);
+    list->children = std::move(elements);
+    node = std::move(list);
 
     return true;
 }
@@ -139,8 +139,9 @@ bool ParserUnionList::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     if (!parseUtil(pos, parse_element, parse_separator))
         return false;
 
-    node = make_intrusive<ASTExpressionList>();
-    node->children = std::move(elements);
+    auto list = make_intrusive<ASTExpressionList>();
+    list->children = std::move(elements);
+    node = std::move(list);
     return true;
 }
 
@@ -166,7 +167,7 @@ enum class SubqueryFunctionType : uint8_t
     ALL
 };
 
-static bool modifyAST(ASTPtr ast, SubqueryFunctionType type)
+static bool modifyAST(ASTFunction & function, SubqueryFunctionType type)
 {
     /* Rewrite in AST:
      *  = ANY --> IN
@@ -175,8 +176,7 @@ static bool modifyAST(ASTPtr ast, SubqueryFunctionType type)
      * != ANY --> NOT IN (SELECT singleValueOrNull(*) FROM subquery)
     **/
 
-    auto * function = assert_cast<ASTFunction *>(ast.get());
-    String operator_name = function->name;
+    String operator_name = function.name;
 
     auto function_equals = operator_name == "equals";
     auto function_not_equals = operator_name == "notEquals";
@@ -185,9 +185,9 @@ static bool modifyAST(ASTPtr ast, SubqueryFunctionType type)
     if (function_equals || function_not_equals)
     {
         if (operator_name == "notEquals")
-            function->name = "notIn";
+            function.name = "notIn";
         else
-            function->name = "in";
+            function.name = "in";
 
         if ((type == SubqueryFunctionType::ANY && function_equals)
             || (type == SubqueryFunctionType::ALL && function_not_equals))
@@ -210,7 +210,7 @@ static bool modifyAST(ASTPtr ast, SubqueryFunctionType type)
 
     /// subquery --> (SELECT aggregate_function(*) FROM subquery)
     auto aggregate_function = makeASTFunction(aggregate_function_name, make_intrusive<ASTAsterisk>());
-    auto subquery_node = function->children[0]->children[1];
+    auto subquery_node = function.children[0]->children[1];
 
     auto table_expression = make_intrusive<ASTTableExpression>();
     table_expression->subquery = std::move(subquery_node);
@@ -231,12 +231,13 @@ static bool modifyAST(ASTPtr ast, SubqueryFunctionType type)
     select_query->setExpression(ASTSelectQuery::Expression::TABLES, tables_in_select);
 
     auto select_with_union_query = make_intrusive<ASTSelectWithUnionQuery>();
-    select_with_union_query->list_of_selects = make_intrusive<ASTExpressionList>();
-    select_with_union_query->list_of_selects->children.push_back(std::move(select_query));
-    select_with_union_query->children.push_back(select_with_union_query->list_of_selects);
+    auto list_of_selects = make_intrusive<ASTExpressionList>();
+    list_of_selects->children.push_back(std::move(select_query));
+    select_with_union_query->list_of_selects = list_of_selects;
+    select_with_union_query->children.push_back(std::move(list_of_selects));
 
     auto new_subquery = make_intrusive<ASTSubquery>(std::move(select_with_union_query));
-    ast->children[0]->children.back() = std::move(new_subquery);
+    function.mutableChild(function.arguments).children.back() = std::move(new_subquery);
 
     return true;
 }
@@ -791,10 +792,11 @@ public:
             }
             else
             {
-                function = makeASTFunction(cur_op);
-
-                if (!popLastNOperands(function->children[0]->children, cur_op.arity))
+                ASTs arguments;
+                if (!popLastNOperands(arguments, cur_op.arity))
                     return false;
+
+                function = makeASTFunction(cur_op, std::move(arguments));
             }
 
             pushOperand(function);
@@ -847,7 +849,7 @@ public:
 
         for (const auto & child : args_ptr->children)
         {
-            if (typeid_cast<ASTIdentifier *>(child.get()))
+            if (typeid_cast<const ASTIdentifier *>(child.get()))
                 continue;
 
             return false;
@@ -865,9 +867,10 @@ public:
         if (operands.empty())
             return false;
 
-        if (auto * ast_with_alias = dynamic_cast<ASTWithAlias *>(operands.back().get()))
+        if (dynamic_cast<const ASTWithAlias *>(operands.back().get()))
         {
-            tryGetIdentifierNameInto(node, ast_with_alias->alias);
+            auto & ast_with_alias = dynamic_cast<ASTWithAlias &>(IAST::mutateInPlace(operands.back()));
+            tryGetIdentifierNameInto(node, ast_with_alias.alias);
             return true;
         }
 
@@ -918,14 +921,14 @@ static void highlightRegexps(const ASTPtr & node, Expected & expected, size_t de
     if (!expected.enable_highlighting)
         return;
 
-    ASTFunction * func = node->as<ASTFunction>();
+    const ASTFunction * func = node->as<ASTFunction>();
     if (!func)
         return;
 
     if (func->parameters)
         return;
 
-    ASTExpressionList * args = func->arguments->as<ASTExpressionList>();
+    const ASTExpressionList * args = func->arguments->as<ASTExpressionList>();
     if (!args)
         return;
 
@@ -1241,8 +1244,9 @@ public:
 
                 if (allow_function_parameters && !parameters && ParserToken(TokenType::OpeningRoundBracket).ignore(pos, expected))
                 {
-                    parameters = make_intrusive<ASTExpressionList>();
-                    std::swap(parameters->children, elements);
+                    auto parameters_list = make_intrusive<ASTExpressionList>();
+                    std::swap(parameters_list->children, elements);
+                    parameters = std::move(parameters_list);
                     action = Action::OPERAND;
 
                     /// Parametric aggregate functions cannot have DISTINCT in parameters list.
@@ -1311,12 +1315,15 @@ public:
                 // definition into an existing ASTFunction. Normally it would take a
                 // reference to ASTPtr and assign it the new node. We only have a pointer
                 // of a different type, hence this workaround with a temporary pointer.
-                ASTPtr function_node_as_iast = function_node;
+                // The function is handed over to it, so that the parser gets the only reference.
+                ASTPtr function_node_as_iast = std::move(function_node);
 
                 // Recursion
                 ParserFilterClause filter_parser;
                 if (!filter_parser.parse(pos, function_node_as_iast, expected))
                     return false;
+
+                function_node = boost::static_pointer_cast<ASTFunction>(IAST::mutate(std::move(function_node_as_iast)));
             }
 
             if (respect_nulls.ignore(pos, expected))
@@ -1329,12 +1336,14 @@ public:
                 function_node->setIsWindowFunction(true);
                 function_node->setKind(ASTFunction::Kind::WINDOW_FUNCTION);
 
-                ASTPtr function_node_as_iast = function_node;
+                ASTPtr function_node_as_iast = std::move(function_node);
 
                 // Recursion
                 ParserWindowReference window_reference;
                 if (!window_reference.parse(pos, function_node_as_iast, expected))
                     return false;
+
+                function_node = boost::static_pointer_cast<ASTFunction>(IAST::mutate(std::move(function_node_as_iast)));
             }
 
             elements = {std::move(function_node)};
@@ -1361,12 +1370,11 @@ private:
 
 /// The value of a literal element that is folded into an enclosing literal. Moved when nothing else holds the element:
 /// copying a nested collection at every level made folding deeply nested literals quadratic in their depth.
-static Field takeLiteralValue(const ASTPtr & element)
+static Field takeLiteralValue(ASTPtr & element)
 {
-    auto & value = element->as<ASTLiteral &>().value;
     if (element->use_count() == 1)
-        return std::move(value);
-    return value;
+        return std::move(IAST::mutateInPlace(element).as<ASTLiteral &>().value);
+    return element->as<ASTLiteral &>().value;
 }
 
 /// Check if all elements are ASTLiteral nodes without aliases, and their field types
@@ -1468,13 +1476,13 @@ protected:
         if (folded_grouped_tuple)
         {
             node = std::move(elements[0]);
-            node->setParenthesized(true);
+            IAST::mutateInPlace(node).setParenthesized(true);
         }
         // Round brackets can mean priority operator as well as function tuple
         else if (!is_tuple && elements.size() == 1)
         {
             node = std::move(elements[0]);
-            node->setParenthesized(true);
+            IAST::mutateInPlace(node).setParenthesized(true);
         }
         else if (elements.size() >= 2 && allElementsAreCompatibleLiterals(elements, Field::Types::Tuple))
         {
@@ -1485,15 +1493,17 @@ protected:
             tup.reserve(elements.size());
             for (auto & elem : elements)
                 tup.push_back(takeLiteralValue(elem));
-            node = make_intrusive<ASTLiteral>(std::move(tup));
+            auto literal = make_intrusive<ASTLiteral>(std::move(tup));
             if (outer_paren_was_grouping)
-                node->setParenthesized(true);
+                literal->setParenthesized(true);
+            node = std::move(literal);
         }
         else
         {
-            node = makeASTOperator("tuple", std::move(elements));
+            auto tuple = makeASTOperator("tuple", std::move(elements));
             if (outer_paren_was_grouping)
-                node->setParenthesized(true);
+                tuple->setParenthesized(true);
+            node = std::move(tuple);
         }
 
         return true;
@@ -3156,9 +3166,8 @@ protected:
         if (if_permitted)
         {
             /// The `ELSE` branch is a table function.
-            if (elements.size() == 2)
-                if (auto * else_function = elements[1]->as<ASTFunction>())
-                    else_function->setKind(ASTFunction::Kind::TABLE_FUNCTION);
+            if (elements.size() == 2 && elements[1]->as<ASTFunction>())
+                IAST::mutateInPlace(elements[1]).as<ASTFunction &>().setKind(ASTFunction::Kind::TABLE_FUNCTION);
             node = makeASTFunction("viewIfPermitted", std::move(elements));
         }
         else
@@ -3484,7 +3493,7 @@ bool ParserFunction::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
         if (ParserExpressionImpl().parse(std::move(start), pos, node, expected))
         {
             if (is_table_function)
-                node->as<ASTFunction &>().setKind(ASTFunction::Kind::TABLE_FUNCTION);
+                IAST::mutateInPlace(node).as<ASTFunction &>().setKind(ASTFunction::Kind::TABLE_FUNCTION);
             return true;
         }
     }
@@ -3502,8 +3511,9 @@ bool ParserExpressionWithOptionalArguments::parseImpl(Pos & pos, ASTPtr & node, 
 
     if (ParserIdentifier().parse(pos, node, expected))
     {
-        node = makeASTFunction(node->as<ASTIdentifier>()->name());
-        node->as<ASTFunction &>().setNoEmptyArgs(true);
+        auto function = makeASTFunction(node->as<ASTIdentifier>()->name());
+        function->setNoEmptyArgs(true);
+        node = std::move(function);
         return true;
     }
 
@@ -3935,10 +3945,12 @@ Action ParserExpressionImpl::tryParseOperand(Layers & layers, IParser::Pos & pos
             ASTPtr function;
             if (is_subquery)
             {
-                function = makeASTFunction(prev_op, argument, tmp);
+                auto comparison = makeASTFunction(prev_op, argument, tmp);
 
-                if (!modifyAST(function, subquery_function_type))
+                if (!modifyAST(*comparison, subquery_function_type))
                     return Action::NONE;
+
+                function = std::move(comparison);
             }
             else
             {
@@ -4188,13 +4200,13 @@ Action ParserExpressionImpl::tryParseOperator(Layers & layers, IParser::Pos & po
             if (!layers.back()->popOperator(higher_op))
                 break;
 
-            auto function = makeASTFunction(higher_op);
-            if (!layers.back()->popLastNOperands(function->children[0]->children, higher_op.arity))
+            ASTs arguments;
+            if (!layers.back()->popLastNOperands(arguments, higher_op.arity))
             {
                 layers.back()->pushOperator(higher_op);
                 break;
             }
-            layers.back()->pushOperand(function);
+            layers.back()->pushOperand(makeASTFunction(higher_op, std::move(arguments)));
         }
 
         Operator top_op;
@@ -4250,10 +4262,10 @@ Action ParserExpressionImpl::tryParseOperator(Layers & layers, IParser::Pos & po
             {
                 Operator prev_op;
                 layers.back()->popOperator(prev_op);
-                ASTPtr function = makeASTFunction(prev_op);
-                if (!layers.back()->popLastNOperands(function->children[0]->children, prev_op.arity))
+                ASTs arguments;
+                if (!layers.back()->popLastNOperands(arguments, prev_op.arity))
                     return Action::NONE;
-                layers.back()->pushOperand(std::move(function));
+                layers.back()->pushOperand(makeASTFunction(prev_op, std::move(arguments)));
             }
 
             ASTPtr operand;
@@ -4349,10 +4361,11 @@ Action ParserExpressionImpl::tryParseOperator(Layers & layers, IParser::Pos & po
         }
         else
         {
-            function = makeASTFunction(prev_op);
-
-            if (!layers.back()->popLastNOperands(function->children[0]->children, prev_op.arity))
+            ASTs arguments;
+            if (!layers.back()->popLastNOperands(arguments, prev_op.arity))
                 return Action::NONE;
+
+            function = makeASTFunction(prev_op, std::move(arguments));
         }
 
         layers.back()->pushOperand(function);
@@ -4365,17 +4378,18 @@ Action ParserExpressionImpl::tryParseOperator(Layers & layers, IParser::Pos & po
         if (asterisk_parser.parse(pos, tmp, expected)
             || columns_matcher_parser.parse(pos, tmp, expected))
         {
-            if (auto * asterisk = tmp->as<ASTAsterisk>())
+            auto & matcher = IAST::mutateInPlace(tmp);
+            if (auto * asterisk = matcher.as<ASTAsterisk>())
             {
                 if (!layers.back()->popOperand(asterisk->expression))
                     return Action::NONE;
             }
-            else if (auto * columns_list_matcher = tmp->as<ASTColumnsListMatcher>())
+            else if (auto * columns_list_matcher = matcher.as<ASTColumnsListMatcher>())
             {
                 if (!layers.back()->popOperand(columns_list_matcher->expression))
                     return Action::NONE;
             }
-            else if (auto * columns_regexp_matcher = tmp->as<ASTColumnsRegexpMatcher>())
+            else if (auto * columns_regexp_matcher = matcher.as<ASTColumnsRegexpMatcher>())
             {
                 if (!layers.back()->popOperand(columns_regexp_matcher->expression))
                     return Action::NONE;
@@ -4400,12 +4414,11 @@ Action ParserExpressionImpl::tryParseOperator(Layers & layers, IParser::Pos & po
     /// isNull & isNotNull are postfix unary operators
     if (op.type == OperatorType::IsNull)
     {
-        ASTPtr function = makeASTFunction(op);
-
-        if (!layers.back()->popLastNOperands(function->children[0]->children, 1))
+        ASTs arguments;
+        if (!layers.back()->popLastNOperands(arguments, 1))
             return Action::NONE;
 
-        layers.back()->pushOperand(std::move(function));
+        layers.back()->pushOperand(makeASTFunction(op, std::move(arguments)));
         return Action::OPERATOR;
     }
     if (op.type == OperatorType::IsTruthValue)

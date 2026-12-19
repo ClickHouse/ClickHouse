@@ -222,9 +222,9 @@ void RenameColumnData::visit(ASTAssignment & assignment) const
 
 void RenameColumnMatcher::visit(ASTPtr & ast, Data & data)
 {
-    if (auto * identifier = ast->as<ASTIdentifier>())
+    if (auto * identifier = ast->assumeMutableRef().as<ASTIdentifier>())
         data.visit(*identifier, ast);
-    else if (auto * assignment = ast->as<ASTAssignment>())
+    else if (auto * assignment = ast->assumeMutableRef().as<ASTAssignment>())
         data.visit(*assignment);
 }
 

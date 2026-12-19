@@ -153,7 +153,7 @@ void registerSystemCommandsActionLocks(SystemCommandFactory & factory)
             factory.registerCommand(
                 start ? start_type : stop_type,
                 access_on_cluster,
-                [action_type, start](ASTSystemQuery &, SystemCommandContext & context)
+                [action_type, start](const ASTSystemQuery &, SystemCommandContext & context)
                 {
                     startStopAction(context, action_type, start);
                     return BlockIO{};

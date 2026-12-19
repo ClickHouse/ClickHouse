@@ -108,7 +108,7 @@ void ASTRolesOrUsersSet::replaceCurrentUserTag(const String & current_user_name)
         {
             names = make_intrusive<ASTUserNamesWithHost>();
         }
-        names->children.push_back(make_intrusive<ASTUserNameWithHost>(current_user_name));
+        mutableChild(names).children.push_back(make_intrusive<ASTUserNameWithHost>(current_user_name));
         current_user = false;
     }
 
@@ -118,7 +118,7 @@ void ASTRolesOrUsersSet::replaceCurrentUserTag(const String & current_user_name)
         {
             except_names = make_intrusive<ASTUserNamesWithHost>();
         }
-        except_names->children.push_back(make_intrusive<ASTUserNameWithHost>(current_user_name));
+        mutableChild(except_names).children.push_back(make_intrusive<ASTUserNameWithHost>(current_user_name));
         except_current_user = false;
     }
 }
@@ -145,7 +145,7 @@ AccessRightsElements ASTRolesOrUsersSet::collectRequiredGrants(AccessType access
 }
 
 
-ASTPtr ASTRolesOrUsersSet::clone() const
+MutableASTPtr ASTRolesOrUsersSet::clone() const
 {
     auto res = make_intrusive<ASTRolesOrUsersSet>(*this);
 
@@ -168,5 +168,11 @@ ASTPtr ASTRolesOrUsersSet::clone() const
     return res;
 }
 
+
+void ASTRolesOrUsersSet::forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f)
+{
+    forTypedPointerToChild(f, names);
+    forTypedPointerToChild(f, except_names);
+}
 
 }

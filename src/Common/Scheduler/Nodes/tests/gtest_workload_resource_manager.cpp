@@ -2684,14 +2684,14 @@ TEST(SchedulerWorkloadResourceManager, ShadowingByName)
     t.loadConfig("CREATE RESOURCE res (WRITE DISK d2); CREATE RESOURCE slots (MEMORY RESERVATION)");
 
     EXPECT_EQ(t.storage.getEntitySource(RESOURCE, "res"), "configuration");
-    EXPECT_EQ(typeid_cast<ASTCreateResourceQuery *>(t.storage.get(RESOURCE, "res").get())->operations.front().mode, ResourceAccessMode::DiskWrite);
+    EXPECT_EQ(typeid_cast<const ASTCreateResourceQuery *>(t.storage.get(RESOURCE, "res").get())->operations.front().mode, ResourceAccessMode::DiskWrite);
     EXPECT_TRUE(t.manager->hasResource("slots"));
     EXPECT_EQ(t.storage.getQueryResourceName(), "");
     EXPECT_EQ(t.storage.getMemoryReservationResourceName(), "slots");
 
     t.loadConfig("");
     EXPECT_EQ(t.storage.getEntitySource(RESOURCE, "res"), "sql");
-    EXPECT_EQ(typeid_cast<ASTCreateResourceQuery *>(t.storage.get(RESOURCE, "res").get())->operations.front().mode, ResourceAccessMode::DiskRead);
+    EXPECT_EQ(typeid_cast<const ASTCreateResourceQuery *>(t.storage.get(RESOURCE, "res").get())->operations.front().mode, ResourceAccessMode::DiskRead);
     EXPECT_TRUE(t.manager->hasResource("slots"));
     EXPECT_EQ(t.storage.getQueryResourceName(), "slots");
     EXPECT_EQ(t.storage.getMemoryReservationResourceName(), "");

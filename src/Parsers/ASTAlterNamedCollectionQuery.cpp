@@ -8,7 +8,7 @@
 namespace DB
 {
 
-ASTPtr ASTAlterNamedCollectionQuery::clone() const
+MutableASTPtr ASTAlterNamedCollectionQuery::clone() const
 {
     return make_intrusive<ASTAlterNamedCollectionQuery>(*this);
 }

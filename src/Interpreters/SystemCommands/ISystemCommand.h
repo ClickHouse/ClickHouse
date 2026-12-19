@@ -51,7 +51,7 @@ public:
 
     /// Executes the command on the local server. The command checks the privileges by itself,
     /// because some commands check them per table or per database instead of requiring a global privilege.
-    virtual BlockIO execute(ASTSystemQuery & query, SystemCommandContext & context) const = 0;
+    virtual BlockIO execute(const ASTSystemQuery & query, SystemCommandContext & context) const = 0;
 };
 
 using SystemCommandPtr = std::unique_ptr<ISystemCommand>;

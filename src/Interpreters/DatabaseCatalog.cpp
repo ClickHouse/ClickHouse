@@ -148,12 +148,11 @@ private:
     const DatabaseCatalog & database_catalog;
 };
 
-TemporaryTableHolder::TemporaryTableHolder(ContextPtr context_, const TemporaryTableHolder::Creator & creator, const ASTPtr & query)
+TemporaryTableHolder::TemporaryTableHolder(ContextPtr context_, const TemporaryTableHolder::Creator & creator, ASTCreateQuery * create)
     : WithContext(context_->getGlobalContext())
     , temporary_tables(DatabaseCatalog::instance().getDatabaseForTemporaryTables())
 {
     ASTPtr original_create;
-    ASTCreateQuery * create = dynamic_cast<ASTCreateQuery *>(query.get());
     String global_name;
     if (create)
     {
@@ -192,7 +191,7 @@ TemporaryTableHolder::TemporaryTableHolder(
     ContextPtr context_,
     const ColumnsDescription & columns,
     const ConstraintsDescription & constraints,
-    const ASTPtr & query,
+    ASTCreateQuery * create,
     bool create_for_global_subquery)
     : TemporaryTableHolder(
         context_,
@@ -205,7 +204,7 @@ TemporaryTableHolder::TemporaryTableHolder(
 
             return storage;
         },
-        query)
+        create)
 {
 }
 
@@ -1068,13 +1067,13 @@ void DatabaseCatalog::updateDatabaseName(const String & old_name, const String &
     }
 }
 
-void DatabaseCatalog::updateMetadataFile(const String & database_name, const ASTPtr & create_query)
+void DatabaseCatalog::updateMetadataFile(const String & database_name, ASTPtr create_query)
 {
     std::lock_guard lock{databases_mutex};
     if (!create_query)
         throw Exception(ErrorCodes::THERE_IS_NO_QUERY, "Unable to show the create query of database {}", backQuoteIfNeed(database_name));
 
-    auto * ast_create_query = create_query->as<ASTCreateQuery>();
+    auto * ast_create_query = IAST::mutateInPlace(create_query).as<ASTCreateQuery>();
     ast_create_query->attach = true;
 
     WriteBufferFromOwnString statement_buf;
@@ -1753,7 +1752,7 @@ void DatabaseCatalog::enqueueDroppedTableCleanup(
         LOG_INFO(log, "Trying load partially dropped table {} from {}", table_id.getNameForLogs(), dropped_metadata_path);
         ASTPtr ast = DatabaseOnDisk::parseQueryFromMetadata(
             log, getContext(), db_disk, dropped_metadata_path, /*throw_on_error*/ false, /*remove_empty*/ false);
-        auto * create = typeid_cast<ASTCreateQuery *>(ast.get());
+        auto * create = ast ? IAST::mutateInPlace(ast).as<ASTCreateQuery>() : nullptr;
         chassert(!create || create->uuid == table_id.uuid);
 
         if (create)

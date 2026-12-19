@@ -7,7 +7,7 @@ namespace DB
 
 String ASTDescribeCacheQuery::getID(char) const { return "DescribeCacheQuery"; }
 
-ASTPtr ASTDescribeCacheQuery::clone() const
+MutableASTPtr ASTDescribeCacheQuery::clone() const
 {
     auto res = make_intrusive<ASTDescribeCacheQuery>(*this);
     res->children.clear();

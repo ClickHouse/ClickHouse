@@ -35,7 +35,7 @@ bool ParserExecuteAsQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expect
     ASTPtr subquery;
     if (subquery_parser.parse(pos, subquery, expected))
     {
-        if (auto * sub_output = dynamic_cast<ASTQueryWithOutput *>(subquery.get()))
+        if (auto * sub_output = dynamic_cast<ASTQueryWithOutput *>(&IAST::mutateInPlace(subquery)))
         {
             /// Hoist output options (FORMAT, INTO OUTFILE, COMPRESSION, SETTINGS) from the subquery
             /// to the outer EXECUTE AS query. This is needed because the inner `executeQuery` is called

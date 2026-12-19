@@ -139,8 +139,8 @@ static auto getQueryInterpreter(const ASTSubquery & subquery, ExecuteScalarSubqu
         std::string_view{"allow_experimental_parallel_reading_from_replicas"},
         std::string_view{"enable_parallel_replicas"},
     };
-    ASTPtr subquery_select = subquery.children.at(0)->clone();
-    removeSettingsFromQuery(subquery_select, parallel_replica_settings);
+    auto subquery_select = subquery.children.at(0)->clone();
+    removeSettingsFromQuery(*subquery_select, parallel_replica_settings);
 
     auto options = SelectQueryOptions(QueryProcessingStage::Complete, data.subquery_depth + 1, true);
     options.is_create_parameterized_view = data.is_create_parameterized_view;
@@ -297,7 +297,7 @@ void ExecuteScalarSubqueriesMatcher::visit(const ASTSubquery & subquery, ASTPtr 
                 ASTPtr ast_new = make_intrusive<ASTLiteral>(Null());
                 ast_new = addTypeConversionToAST(std::move(ast_new), type->getName());
 
-                ast_new->setAlias(ast->tryGetAlias());
+                ast_new->assumeMutableRef().setAlias(ast->tryGetAlias());
                 ast = std::move(ast_new);
 
                 /// Empty subquery result is equivalent to NULL
@@ -362,7 +362,7 @@ void ExecuteScalarSubqueriesMatcher::visit(const ASTSubquery & subquery, ASTPtr 
         /// If only analyze was requested the expression is not suitable for constant folding, disable it.
         if (data.only_analyze)
         {
-            ast->as<ASTFunction>()->alias.clear();
+            ast->assumeMutableRef().as<ASTFunction>()->alias.clear();
             auto func = makeASTFunction("__scalarSubqueryResult", std::move(ast));
             func->alias = subquery_alias;
             func->setPreferAliasToColumnName(prefer_alias_to_column_name);
@@ -389,16 +389,20 @@ void ExecuteScalarSubqueriesMatcher::visit(const ASTFunction & func, ASTPtr & as
     /// But if an argument is not subquery, then deeper may be scalar subqueries and we need to descend in them.
 
     std::vector<ASTPtr *> out;
+    auto & children = ast->assumeMutableRef().children;
     if (checkFunctionIsInOrGlobalInOperator(func))
     {
-        for (auto & child : ast->children)
+        for (auto & child : children)
         {
             if (child != func.arguments)
                 out.push_back(&child);
             else
-                for (size_t i = 0, size = func.arguments->children.size(); i < size; ++i)
-                    if (i != 1 || !func.arguments->children[i]->as<ASTSubquery>())
-                        out.push_back(&func.arguments->children[i]);
+            {
+                auto & arguments = func.arguments->assumeMutableRef().children;
+                for (size_t i = 0, size = arguments.size(); i < size; ++i)
+                    if (i != 1 || !arguments[i]->as<ASTSubquery>())
+                        out.push_back(&arguments[i]);
+            }
         }
     }
     else if (func.name == "exists")
@@ -408,18 +412,21 @@ void ExecuteScalarSubqueriesMatcher::visit(const ASTFunction & func, ASTPtr & as
         /// should not have arguments. Thus, the following lines could
         /// probably be changed with just `return`. However, we follow
         /// the style that is provided in the first if.
-        for (auto & child : ast->children)
+        for (auto & child : children)
         {
             if (child != func.arguments)
                 out.push_back(&child);
             else
-                for (size_t i = 0, size = func.arguments->children.size(); i < size; ++i)
-                    if (i != 0 || !func.arguments->children[i]->as<ASTSubquery>())
-                        out.push_back(&func.arguments->children[i]);
+            {
+                auto & arguments = func.arguments->assumeMutableRef().children;
+                for (size_t i = 0, size = arguments.size(); i < size; ++i)
+                    if (i != 0 || !arguments[i]->as<ASTSubquery>())
+                        out.push_back(&arguments[i]);
+            }
         }
     }
     else
-        for (auto & child : ast->children)
+        for (auto & child : children)
             out.push_back(&child);
 
     for (ASTPtr * add_node : out)

@@ -1837,8 +1837,9 @@ void pushOrderByIntoView(
     /// Clone and add ORDER BY/LIMIT to the view's inner query.
     /// Preserve every ORDER BY modifier (direction, NULLS FIRST/LAST, COLLATE,
     /// etc.) by going through SortNode::toAST instead of rebuilding the AST.
-    ASTPtr modified = inner->clone();
-    sel = modified->as<ASTSelectWithUnionQuery>()->list_of_selects->children[0]->as<ASTSelectQuery>();
+    auto modified = inner->clone();
+    auto & modified_union = modified->as<ASTSelectWithUnionQuery &>();
+    auto & modified_select = modified_union.mutableChild(modified_union.list_of_selects).mutableChild(0).as<ASTSelectQuery &>();
 
     auto order_ast = make_intrusive<ASTExpressionList>();
     for (const auto & node : order_list.getNodes())
@@ -1864,8 +1865,8 @@ void pushOrderByIntoView(
             elem->setCollation(make_intrusive<ASTLiteral>(Field(collator->getLocale())));
         order_ast->children.push_back(elem);
     }
-    sel->setExpression(ASTSelectQuery::Expression::ORDER_BY, order_ast);
-    sel->setExpression(ASTSelectQuery::Expression::LIMIT_LENGTH, outer->getLimit()->toAST());
+    modified_select.setExpression(ASTSelectQuery::Expression::ORDER_BY, order_ast);
+    modified_select.setExpression(ASTSelectQuery::Expression::LIMIT_LENGTH, outer->getLimit()->toAST());
 
     table_expression_query_info.view_query = modified;
 }

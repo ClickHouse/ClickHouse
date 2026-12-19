@@ -19,7 +19,7 @@ public:
 
     String getID(char) const override { return "PreparedStatement"; }
 
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
 };
 
 class ASTExecute : public IAST
@@ -32,7 +32,7 @@ public:
 
     String getID(char) const override { return "Execute"; }
 
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
 };
 
 class ASTDeallocate : public IAST
@@ -44,7 +44,7 @@ public:
 
     String getID(char) const override { return "Deallocate"; }
 
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
 };
 
 class ParserPrepare : public IParserBase

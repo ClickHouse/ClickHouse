@@ -64,7 +64,7 @@ void NormalizeSelectWithUnionQueryMatcher::getSelectsFromUnionListNode(ASTPtr as
 
 void NormalizeSelectWithUnionQueryMatcher::visit(ASTPtr & ast, Data & data)
 {
-    if (auto * select_union = ast->as<ASTSelectWithUnionQuery>(); select_union && !select_union->is_normalized)
+    if (auto * select_union = ast->assumeMutableRef().as<ASTSelectWithUnionQuery>(); select_union && !select_union->is_normalized)
     {
         /// The rewrite of ASTSelectWithUnionQuery may strip the output options
         /// (INTO OUTFILE, FORMAT, SETTINGS), so we need to keep and restore them.
@@ -148,12 +148,13 @@ void NormalizeSelectWithUnionQueryMatcher::visit(ASTSelectWithUnionQuery & ast, 
         else if (union_modes[i] == SelectUnionMode::UNION_DISTINCT)
         {
             auto distinct_list = make_intrusive<ASTSelectWithUnionQuery>();
-            distinct_list->list_of_selects = make_intrusive<ASTExpressionList>();
-            distinct_list->children.push_back(distinct_list->list_of_selects);
+            auto distinct_selects = make_intrusive<ASTExpressionList>();
+            distinct_list->list_of_selects = distinct_selects;
+            distinct_list->children.push_back(distinct_selects);
 
             for (int j = 0; j <= i; ++j)
             {
-                getSelectsFromUnionListNode(select_list[j], distinct_list->list_of_selects->children);
+                getSelectsFromUnionListNode(select_list[j], distinct_selects->children);
             }
 
             /// The last operand of the `UNION DISTINCT` list ends it, but not the query if other operands follow:
@@ -161,7 +162,7 @@ void NormalizeSelectWithUnionQueryMatcher::visit(ASTSelectWithUnionQuery & ast, 
             ASTPtr last_distinct_operand = select_list[i + 1];
             if (static_cast<size_t>(i + 2) < select_list.size())
                 ASTSelectIntersectExceptQuery::scopeNonTrailingSettings(last_distinct_operand);
-            getSelectsFromUnionListNode(last_distinct_operand, distinct_list->list_of_selects->children);
+            getSelectsFromUnionListNode(last_distinct_operand, distinct_selects->children);
 
             distinct_list->union_mode = SelectUnionMode::UNION_DISTINCT;
             distinct_list->is_normalized = true;
@@ -205,6 +206,6 @@ void NormalizeSelectWithUnionQueryMatcher::visit(ASTSelectWithUnionQuery & ast, 
     ast.union_mode = SelectUnionMode::UNION_ALL;
     ast.set_of_modes = std::move(current_set_of_modes);
 
-    ast.list_of_selects->children = std::move(selects);
+    ast.list_of_selects->assumeMutableRef().children = std::move(selects);
 }
 }

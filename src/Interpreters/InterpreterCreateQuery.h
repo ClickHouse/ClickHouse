@@ -37,14 +37,14 @@ public:
     BlockIO execute() override;
 
     /// List of columns and their types in AST.
-    static ASTPtr formatColumns(const NamesAndTypesList & columns);
-    static ASTPtr formatColumns(const NamesAndTypesList & columns, const NamesAndAliases & alias_columns);
-    static ASTPtr formatColumns(const ColumnsDescription & columns);
+    static MutableASTPtr formatColumns(const NamesAndTypesList & columns);
+    static MutableASTPtr formatColumns(const NamesAndTypesList & columns, const NamesAndAliases & alias_columns);
+    static MutableASTPtr formatColumns(const ColumnsDescription & columns);
     /// `CODEC name (...)` entries for the subcolumn codecs of the columns.
-    static ASTPtr formatCodecDeclarations(const ColumnsDescription & columns);
-    static ASTPtr formatIndices(const IndicesDescription & indices);
-    static ASTPtr formatConstraints(const ConstraintsDescription & constraints);
-    static ASTPtr formatProjections(const ProjectionsDescription & projections);
+    static MutableASTPtr formatCodecDeclarations(const ColumnsDescription & columns);
+    static MutableASTPtr formatIndices(const IndicesDescription & indices);
+    static MutableASTPtr formatConstraints(const ConstraintsDescription & constraints);
+    static MutableASTPtr formatProjections(const ProjectionsDescription & projections);
 
     void setForceRestoreData(bool has_force_restore_data_flag_)
     {

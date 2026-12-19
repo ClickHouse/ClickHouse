@@ -162,7 +162,7 @@ bool ASTSettingsProfileElements::hasSecretParts() const
 }
 
 
-ASTPtr ASTSettingsProfileElements::clone() const
+MutableASTPtr ASTSettingsProfileElements::clone() const
 {
     auto res = make_intrusive<ASTSettingsProfileElements>(*this);
 
@@ -196,7 +196,7 @@ void ASTSettingsProfileElements::formatImpl(WriteBuffer & ostr, const FormatSett
 void ASTSettingsProfileElements::setUseInheritKeyword(bool use_inherit_keyword_)
 {
     for (auto & element : elements)
-        element->use_inherit_keyword = use_inherit_keyword_;
+        mutableChild(element).use_inherit_keyword = use_inherit_keyword_;
 }
 
 
@@ -211,7 +211,7 @@ String ASTAlterSettingsProfileElements::getID(char) const
     return "AlterSettingsProfileElements";
 }
 
-ASTPtr ASTAlterSettingsProfileElements::clone() const
+MutableASTPtr ASTAlterSettingsProfileElements::clone() const
 {
     auto res = make_intrusive<ASTAlterSettingsProfileElements>(*this);
 
@@ -284,28 +284,28 @@ void ASTAlterSettingsProfileElements::add(ASTAlterSettingsProfileElements && oth
     {
         if (!add_settings)
             add_settings = make_intrusive<ASTSettingsProfileElements>();
-        add_settings->add(std::move(*other.add_settings));
+        mutableChild(add_settings).add(std::move(other.mutableChild(other.add_settings)));
     }
 
     if (other.add_settings)
     {
         if (!add_settings)
             add_settings = make_intrusive<ASTSettingsProfileElements>();
-        add_settings->add(std::move(*other.add_settings));
+        mutableChild(add_settings).add(std::move(other.mutableChild(other.add_settings)));
     }
 
     if (other.modify_settings)
     {
         if (!modify_settings)
             modify_settings = make_intrusive<ASTSettingsProfileElements>();
-        modify_settings->add(std::move(*other.modify_settings));
+        mutableChild(modify_settings).add(std::move(other.mutableChild(other.modify_settings)));
     }
 
     if (other.drop_settings)
     {
         if (!drop_settings)
             drop_settings = make_intrusive<ASTSettingsProfileElements>();
-        drop_settings->add(std::move(*other.drop_settings));
+        mutableChild(drop_settings).add(std::move(other.mutableChild(other.drop_settings)));
     }
 }
 

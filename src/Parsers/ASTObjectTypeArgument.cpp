@@ -8,7 +8,7 @@
 namespace DB
 {
 
-ASTPtr ASTObjectTypedPathArgument::clone() const
+MutableASTPtr ASTObjectTypedPathArgument::clone() const
 {
     auto res = make_intrusive<ASTObjectTypedPathArgument>(*this);
     res->children.clear();
@@ -37,7 +37,7 @@ void ASTObjectTypedPathArgument::formatImpl(
     type->format(ostr, settings, state, frame);
 }
 
-ASTPtr ASTObjectTypeArgument::clone() const
+MutableASTPtr ASTObjectTypeArgument::clone() const
 {
     auto res = make_intrusive<ASTObjectTypeArgument>(*this);
     res->children.clear();

@@ -164,7 +164,7 @@ private:
 
     // if applicable, build pipeline for replicated MergeTree from cluster storage
     std::optional<QueryPipeline> distributedWriteIntoReplicatedMergeTreeOrDataLakeFromClusterStorage(
-        const ASTInsertQuery & query, const ASTPtr & original_select, ContextPtr local_context);
+        ASTInsertQuery & query, const ASTPtr & original_select, ContextPtr local_context);
 };
 
 }

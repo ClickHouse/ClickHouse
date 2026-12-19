@@ -53,7 +53,7 @@ private:
     const char * getStorageEngineName() const override { return "YTsaurus"; }
 
     ColumnsDescription getActualTableStructure(ContextPtr context, bool is_insert_query) const override;
-    void parseArguments(const ASTPtr & ast_function, ContextPtr context) override;
+    void parseArguments(IAST & ast_function, ContextPtr context) override;
 
     std::shared_ptr<YTsaurusStorageConfiguration> configuration;
     String structure;
@@ -82,9 +82,9 @@ ColumnsDescription TableFunctionYTsaurus::getActualTableStructure(ContextPtr con
     return parseColumnsListFromString(structure, context);
 }
 
-void TableFunctionYTsaurus::parseArguments(const ASTPtr & ast_function, ContextPtr context)
+void TableFunctionYTsaurus::parseArguments(IAST & ast_function, ContextPtr context)
 {
-    const auto & func_args = ast_function->as<ASTFunction &>();
+    const auto & func_args = ast_function.as<ASTFunction &>();
     if (!func_args.arguments)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table function 'ytsaurus' must have arguments.");
 

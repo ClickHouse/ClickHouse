@@ -116,10 +116,11 @@ VectorWithMemoryTracking<size_t> TableFunctionURL::skipAnalysisForArguments(cons
     return result;
 }
 
-void TableFunctionURL::parseArguments(const ASTPtr & ast, ContextPtr context)
+void TableFunctionURL::parseArguments(IAST & ast, ContextPtr context)
 {
     /// Clone ast function, because we can modify it's arguments like removing headers.
-    ITableFunctionFileLike::parseArguments(ast->clone(), context);
+    auto ast_copy = ast.clone();
+    ITableFunctionFileLike::parseArguments(*ast_copy, context);
 }
 
 void TableFunctionURL::parseArgumentsImpl(ASTs & args, const ContextPtr & context)
@@ -255,7 +256,7 @@ void TableFunctionURL::buildDelegate(URLSchemeTarget target, const ContextPtr & 
     delegate_ast->arguments = args_list;
     delegate_ast->children.push_back(args_list);
 
-    delegate = TableFunctionFactory::instance().get(delegate_ast, context);
+    delegate = TableFunctionFactory::instance().get(*delegate_ast, context);
 
     /// Use the delegate's own access URI for source-access filtering instead of approximating it
     /// from `filename`. This keeps filtered source grants consistent with calling the delegate

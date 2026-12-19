@@ -81,24 +81,39 @@ void detachChild(IAST & owner, T *& field)
     field = nullptr;
 }
 
-/// Return the owning `ASTPtr` in `owner.children` whose target is `raw` (as an `ASTSetQuery`), or null
-/// if none. An owning child *is* the node's keep-alive, so a match proves `raw` still points at that
+/// Whether `owner.children` has an owning `ASTPtr` whose target is `raw` (as an `ASTSetQuery`).
+/// An owning child *is* the node's keep-alive, so a match proves `raw` still points at that
 /// exact live node, while an address-only test proves nothing: a freed node's address can be handed to
 /// an unrelated live one. Compares pointer values only (`child.get() == raw`), never dereferences `raw`.
-ASTPtr findOwningChild(const IAST & owner, const IAST * raw)
+bool hasOwningChild(const IAST & owner, const IAST * raw)
 {
     if (raw == nullptr)
-        return nullptr;
+        return false;
     for (const auto & child : owner.children)
         if (child.get() == raw && child->as<ASTSetQuery>())
-            return child;
+            return true;
+    return false;
+}
+
+/// The SETTINGS clause of the SELECT query for modification, or nullptr if there is none.
+ASTSetQuery * getMutableSettings(ASTSelectQuery & select_query)
+{
+    const IAST * settings = select_query.settings().get();
+    if (!settings || !settings->as<ASTSetQuery>())
+        return nullptr;
+
+    for (size_t i = 0; i < select_query.children.size(); ++i)
+        if (select_query.children[i].get() == settings)
+            return &select_query.mutableChild(i).as<ASTSetQuery &>();
+
     return nullptr;
 }
 
+/// Visits every node of the tree for modification: a node that is shared with another tree is replaced by its copy.
 template <typename Visitor>
-void visitAllNodes(const ASTPtr & ast, Visitor && visit)
+void visitAllNodes(IAST & ast, Visitor && visit)
 {
-    VectorWithMemoryTracking<IAST *> nodes_to_process{ast.get()};
+    VectorWithMemoryTracking<IAST *> nodes_to_process{&ast};
     while (!nodes_to_process.empty())
     {
         auto * node = nodes_to_process.back();
@@ -106,9 +121,9 @@ void visitAllNodes(const ASTPtr & ast, Visitor && visit)
 
         visit(*node);
 
-        for (const auto & child : node->children)
-            if (child)
-                nodes_to_process.push_back(child.get());
+        for (size_t i = 0; i < node->children.size(); ++i)
+            if (node->children[i])
+                nodes_to_process.push_back(&node->mutableChild(i));
     }
 }
 
@@ -119,11 +134,8 @@ void stripNamesFromSetQuery(ASTSetQuery & set_query, std::span<const std::string
     stripMatchingNamesFromSetQuery(set_query, [&](std::string_view name) { return isNameIn(name, setting_names); });
 }
 
-void removeSettingsFromQuery(const ASTPtr & ast, std::span<const std::string_view> setting_names)
+void removeSettingsFromQuery(IAST & ast, std::span<const std::string_view> setting_names)
 {
-    if (!ast)
-        return;
-
     auto is_stripped = [&](std::string_view name) { return isNameIn(name, setting_names); };
 
     /// Strip the named settings from each SETTINGS clause and, if a clause becomes empty, detach it from
@@ -148,25 +160,24 @@ void removeSettingsFromQuery(const ASTPtr & ast, std::span<const std::string_vie
         {
             if (auto * select_query = node.as<ASTSelectQuery>())
             {
-                if (auto settings = select_query->settings())
-                    if (auto * set_query = settings->as<ASTSetQuery>())
-                    {
-                        stripMatchingNamesFromSetQuery(*set_query, is_stripped);
-                        if (isEmptySetQuery(*set_query))
-                            select_query->setExpression(ASTSelectQuery::Expression::SETTINGS, {});
-                    }
+                if (auto * set_query = getMutableSettings(*select_query))
+                {
+                    stripMatchingNamesFromSetQuery(*set_query, is_stripped);
+                    if (isEmptySetQuery(*set_query))
+                        select_query->setExpression(ASTSelectQuery::Expression::SETTINGS, {});
+                }
                 return;
             }
 
             if (auto * insert_query = node.as<ASTInsertQuery>())
             {
-                if (insert_query->settings_ast)
-                    if (auto * set_query = insert_query->settings_ast->as<ASTSetQuery>())
-                    {
-                        stripMatchingNamesFromSetQuery(*set_query, is_stripped);
-                        if (isEmptySetQuery(*set_query))
-                            detachChild(*insert_query, insert_query->settings_ast);
-                    }
+                if (insert_query->settings_ast && insert_query->settings_ast->as<ASTSetQuery>())
+                {
+                    auto & set_query = insert_query->mutableChild<ASTSetQuery>(insert_query->settings_ast);
+                    stripMatchingNamesFromSetQuery(set_query, is_stripped);
+                    if (isEmptySetQuery(set_query))
+                        detachChild(*insert_query, insert_query->settings_ast);
+                }
                 return;
             }
 
@@ -186,9 +197,9 @@ void removeSettingsFromQuery(const ASTPtr & ast, std::span<const std::string_vie
                 /// since `ASTStorage::formatImpl` would otherwise serialize `*storage->settings`.
                 if (storage->settings)
                 {
-                    if (auto owning = findOwningChild(*storage, storage->settings))
+                    if (hasOwningChild(*storage, storage->settings))
                     {
-                        auto & set_query = owning->as<ASTSetQuery &>();
+                        auto & set_query = storage->mutableChild(storage->settings);
                         stripMatchingNamesFromSetQuery(set_query, is_stripped);
                         if (isEmptySetQuery(set_query))
                             detachChild(*storage, storage->settings);
@@ -208,13 +219,13 @@ void removeSettingsFromQuery(const ASTPtr & ast, std::span<const std::string_vie
             /// inherited `settings_ast` is unused while its core settings live in `settings`.
             if (auto * query_with_output = dynamic_cast<ASTQueryWithOutput *>(&node))
             {
-                if (query_with_output->settings_ast)
-                    if (auto * set_query = query_with_output->settings_ast->as<ASTSetQuery>())
-                    {
-                        stripMatchingNamesFromSetQuery(*set_query, is_stripped);
-                        if (isEmptySetQuery(*set_query))
-                            detachChild(*query_with_output, query_with_output->settings_ast);
-                    }
+                if (query_with_output->settings_ast && query_with_output->settings_ast->as<ASTSetQuery>())
+                {
+                    auto & set_query = query_with_output->mutableChild<ASTSetQuery>(query_with_output->settings_ast);
+                    stripMatchingNamesFromSetQuery(set_query, is_stripped);
+                    if (isEmptySetQuery(set_query))
+                        detachChild(*query_with_output, query_with_output->settings_ast);
+                }
             }
 
             if (auto * backup_query = node.as<ASTBackupQuery>())
@@ -222,74 +233,81 @@ void removeSettingsFromQuery(const ASTPtr & ast, std::span<const std::string_vie
                 /// BACKUP/RESTORE store their core settings in `settings` (not the inherited
                 /// `settings_ast`); applySettingsFromQuery's backup branch reads it via
                 /// extractCoreSettingsFromQuery.
-                if (backup_query->settings)
-                    if (auto * set_query = backup_query->settings->as<ASTSetQuery>())
-                    {
-                        stripMatchingNamesFromSetQuery(*set_query, is_stripped);
-                        if (isEmptySetQuery(*set_query))
-                            detachChild(*backup_query, backup_query->settings);
-                    }
+                if (backup_query->settings && backup_query->settings->as<ASTSetQuery>())
+                {
+                    auto & set_query = backup_query->mutableChild<ASTSetQuery>(backup_query->settings);
+                    stripMatchingNamesFromSetQuery(set_query, is_stripped);
+                    if (isEmptySetQuery(set_query))
+                        detachChild(*backup_query, backup_query->settings);
+                }
             }
         });
 }
 
-void removeSettingsFromQueryTopLevel(const ASTPtr & ast, std::span<const std::string_view> setting_names)
+void removeSettingsFromQueryTopLevel(IAST & ast, std::span<const std::string_view> setting_names)
 {
-    if (!ast)
-        return;
-
     /// Walk only the first-order structure of the query - the INSERT clause, the union tree of the
     /// top-level SELECT, and each first-order SELECT's own SETTINGS clause. Unlike removeSettingsFromQuery,
     /// this never descends into `children` generically, so SETTINGS clauses inside table expressions,
     /// subqueries and table functions stay untouched.
 
-    if (auto * insert_query = ast->as<ASTInsertQuery>())
+    if (auto * insert_query = ast.as<ASTInsertQuery>())
     {
-        if (insert_query->settings_ast)
-            if (auto * set_query = insert_query->settings_ast->as<ASTSetQuery>())
-            {
-                stripNamesFromSetQuery(*set_query, setting_names);
-                if (isEmptySetQuery(*set_query))
-                    insert_query->reset(insert_query->settings_ast);
-            }
-        removeSettingsFromQueryTopLevel(insert_query->select, setting_names);
+        if (insert_query->settings_ast && insert_query->settings_ast->as<ASTSetQuery>())
+        {
+            auto & set_query = insert_query->mutableChild<ASTSetQuery>(insert_query->settings_ast);
+            stripNamesFromSetQuery(set_query, setting_names);
+            if (isEmptySetQuery(set_query))
+                insert_query->reset(insert_query->settings_ast);
+        }
+        if (insert_query->select)
+            removeSettingsFromQueryTopLevel(insert_query->mutableChild(insert_query->select), setting_names);
         return;
     }
 
-    if (auto * select_with_union = ast->as<ASTSelectWithUnionQuery>())
+    if (auto * select_with_union = ast.as<ASTSelectWithUnionQuery>())
     {
         /// The trailing query clause (`... INTO OUTFILE ... SETTINGS`) lives on the ASTQueryWithOutput base.
-        if (select_with_union->settings_ast)
-            if (auto * set_query = select_with_union->settings_ast->as<ASTSetQuery>())
-            {
-                stripNamesFromSetQuery(*set_query, setting_names);
-                if (isEmptySetQuery(*set_query))
-                    select_with_union->reset(select_with_union->settings_ast);
-            }
+        if (select_with_union->settings_ast && select_with_union->settings_ast->as<ASTSetQuery>())
+        {
+            auto & set_query = select_with_union->mutableChild<ASTSetQuery>(select_with_union->settings_ast);
+            stripNamesFromSetQuery(set_query, setting_names);
+            if (isEmptySetQuery(set_query))
+                select_with_union->reset(select_with_union->settings_ast);
+        }
         if (select_with_union->list_of_selects)
-            for (const auto & child : select_with_union->list_of_selects->children)
-                removeSettingsFromQueryTopLevel(child, setting_names);
+        {
+            auto & list_of_selects = select_with_union->mutableChild(select_with_union->list_of_selects);
+            for (size_t i = 0; i < list_of_selects.children.size(); ++i)
+                if (list_of_selects.children[i])
+                    removeSettingsFromQueryTopLevel(list_of_selects.mutableChild(i), setting_names);
+        }
         return;
     }
 
     /// ASTSelectIntersectExceptQuery derives from ASTSelectQuery but is only a container for its operand
     /// selects; `as<>` is exact-type, so it needs its own branch before the plain-SELECT one.
-    if (const auto * intersect_except = ast->as<ASTSelectIntersectExceptQuery>())
+    if (auto * intersect_except = ast.as<ASTSelectIntersectExceptQuery>())
     {
-        for (const auto & child : intersect_except->getListOfSelects())
-            removeSettingsFromQueryTopLevel(child, setting_names);
+        /// The same children as `getListOfSelects` returns.
+        for (size_t i = 0; i < intersect_except->children.size(); ++i)
+        {
+            const auto & child = intersect_except->children[i];
+            if (child
+                && (child->as<ASTSelectQuery>() || child->as<ASTSelectWithUnionQuery>() || child->as<ASTSelectIntersectExceptQuery>()))
+                removeSettingsFromQueryTopLevel(intersect_except->mutableChild(i), setting_names);
+        }
         return;
     }
 
-    if (auto * select_query = ast->as<ASTSelectQuery>())
+    if (auto * select_query = ast.as<ASTSelectQuery>())
     {
-        if (auto settings = select_query->settings())
-            if (auto * set_query = settings->as<ASTSetQuery>())
-            {
-                stripNamesFromSetQuery(*set_query, setting_names);
-                if (isEmptySetQuery(*set_query))
-                    select_query->setExpression(ASTSelectQuery::Expression::SETTINGS, {});
-            }
+        if (auto * set_query = getMutableSettings(*select_query))
+        {
+            stripNamesFromSetQuery(*set_query, setting_names);
+            if (isEmptySetQuery(*set_query))
+                select_query->setExpression(ASTSelectQuery::Expression::SETTINGS, {});
+        }
     }
 }
 

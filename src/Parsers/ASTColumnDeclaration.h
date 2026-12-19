@@ -107,7 +107,7 @@ public:
 
     String getID(char delim) const override { return "ColumnDeclaration" + (delim + name); }
 
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
     void updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const override;
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
@@ -115,7 +115,6 @@ public:
 
 protected:
     void formatImpl(WriteBuffer & ostr, const FormatSettings & format_settings, FormatState & state, FormatStateStacked frame) const override;
-    void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override;
 
 private:
     using IAST::children; /// Don't let other manipulate children directly

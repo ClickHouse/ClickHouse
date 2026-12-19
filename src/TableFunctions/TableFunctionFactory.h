@@ -70,8 +70,14 @@ public:
     /// Throws an exception if not found.
     /// `is_replayed_definition` is passed on to `ITableFunction::setReplayedDefinition`.
     /// `creates_table` is passed on to `ITableFunction::setCreatesTable`.
+    /// `ast_function` stays as it is: the arguments are evaluated in a copy of the list of the arguments.
     [[nodiscard]] TableFunctionPtr get(
         const ASTPtr & ast_function, ContextPtr context, bool is_replayed_definition = false, bool creates_table = false) const;
+
+    /// The same, and the arguments are evaluated in `ast_function` itself, see `ITableFunction::parseArguments`.
+    /// It is for the caller that stores the function afterwards, such as `CREATE TABLE ... AS f(...)`.
+    [[nodiscard]] TableFunctionPtr get(
+        IAST & ast_function, ContextPtr context, bool is_replayed_definition = false, bool creates_table = false) const;
 
     /// Returns nullptr if not found.
     [[nodiscard]] TableFunctionPtr tryGet(const std::string & name, ContextPtr context) const;
@@ -96,6 +102,10 @@ private:
 
     [[nodiscard]] std::optional<FunctionDocumentation> tryGetDocumentationImpl(const String & name) const;
     [[nodiscard]] std::optional<TableFunctionProperties> tryGetPropertiesImpl(const String & name) const;
+
+    /// The table function for `ast_function`, with its arguments not parsed yet.
+    [[nodiscard]] TableFunctionPtr getWithoutArguments(
+        const IAST & ast_function, ContextPtr context, bool is_replayed_definition, bool creates_table) const;
 
     TableFunctions table_functions;
     TableFunctions case_insensitive_table_functions;

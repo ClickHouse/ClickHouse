@@ -185,10 +185,11 @@ BlockIO executeDDLQueryOnCluster(const ASTPtr & query_ptr_, ContextPtr context, 
 
     /// Remove FORMAT <fmt> and INTO OUTFILE <file> if exists
     ASTPtr query_ptr = query_ptr_->clone();
-    ASTQueryWithOutput::resetOutputASTIfExist(*query_ptr);
+    IAST & query_ast = IAST::mutateInPlace(query_ptr);
+    ASTQueryWithOutput::resetOutputASTIfExist(query_ast);
 
     // XXX: serious design flaw since `ASTQueryWithOnCluster` is not inherited from `IAST`!
-    auto * query = dynamic_cast<ASTQueryWithOnCluster *>(query_ptr.get());
+    auto * query = dynamic_cast<ASTQueryWithOnCluster *>(&query_ast);
     if (!query)
     {
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Distributed execution is not supported for such DDL queries");
@@ -197,7 +198,7 @@ BlockIO executeDDLQueryOnCluster(const ASTPtr & query_ptr_, ContextPtr context, 
     if (!context->getSettingsRef()[Setting::allow_distributed_ddl])
         throw Exception(ErrorCodes::QUERY_IS_PROHIBITED, "Distributed DDL queries are prohibited for the user");
 
-    bool is_system_query = dynamic_cast<ASTSystemQuery *>(query_ptr.get()) != nullptr;
+    bool is_system_query = dynamic_cast<const ASTSystemQuery *>(query_ptr.get()) != nullptr;
     bool replicated_ddl_queries_enabled = DatabaseCatalog::instance().canPerformReplicatedDDLQueries();
 
     if (!is_system_query && !replicated_ddl_queries_enabled)
@@ -308,7 +309,7 @@ BlockIO executeDDLQueryOnCluster(const ASTPtr & query_ptr_, ContextPtr context, 
     /// packet is stripped separately (in `setSettingsIfRequired`), but a worker parses `entry.query` before
     /// applying that packet, so an initiator-only setting written in the statement itself would otherwise
     /// reach an older worker as `UNKNOWN_SETTING` or be re-applied on a newer worker.
-    ClusterProxy::stripInitiatorOnlySettingsFromDDLQuery(query_ptr);
+    ClusterProxy::stripInitiatorOnlySettingsFromDDLQuery(IAST::mutateInPlace(query_ptr));
     entry.query = query_ptr->formatWithSecretsOneLine();
     entry.initiator = ddl_worker.getCommonHostID();
     entry.setSettingsIfRequired(context);
@@ -357,7 +358,8 @@ BlockIO getDDLOnClusterStatus(const String & node_path, const String & replicas_
 
 bool maybeRemoveOnCluster(const ASTPtr & query_ptr, ContextPtr context)
 {
-    auto * query_on_cluster = dynamic_cast<ASTQueryWithOnCluster *>(query_ptr.get());
+    /// It is the query of the interpreter that calls this function: the clause is removed from the query that it goes on to execute.
+    auto * query_on_cluster = dynamic_cast<ASTQueryWithOnCluster *>(&query_ptr->assumeMutableRef());
     if (!query_on_cluster || query_on_cluster->cluster.empty())
         return false;
 

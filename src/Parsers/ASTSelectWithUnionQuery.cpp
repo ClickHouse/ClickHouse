@@ -76,7 +76,7 @@ NameToNameMap childQueryParameters(const ASTPtr & child)
 
 }
 
-ASTPtr ASTSelectWithUnionQuery::clone() const
+MutableASTPtr ASTSelectWithUnionQuery::clone() const
 {
     auto res = make_intrusive<ASTSelectWithUnionQuery>(*this);
     res->children.clear();

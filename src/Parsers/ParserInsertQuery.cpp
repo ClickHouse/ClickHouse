@@ -219,18 +219,19 @@ bool ParserInsertQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 
         if (with_expression_list && select)
         {
-            const auto & children = select->as<ASTSelectWithUnionQuery>()->list_of_selects->children;
-            for (const auto & child : children)
+            auto * select_with_union = IAST::mutateInPlace(select).as<ASTSelectWithUnionQuery>();
+            auto & list_of_selects = select_with_union->mutableChild(select_with_union->list_of_selects);
+            for (size_t i = 0; i < list_of_selects.children.size(); ++i)
             {
                 /// A parenthesized operand with its own `SETTINGS` clause keeps its single-SELECT
                 /// `ASTSelectWithUnionQuery` wrapper (see `ParserUnionQueryElement`), so look through such wrappers:
                 /// the wrapper is only the boundary of that clause and must not hide the operand from `WITH`.
-                IAST * operand = child.get();
+                IAST * operand = &list_of_selects.mutableChild(i);
                 while (auto * wrapper = operand->as<ASTSelectWithUnionQuery>())
                 {
                     if (wrapper->list_of_selects->children.size() != 1)
                         break;
-                    operand = wrapper->list_of_selects->children[0].get();
+                    operand = &wrapper->mutableChild(wrapper->list_of_selects).mutableChild(0);
                 }
 
                 auto * child_select = operand->as<ASTSelectQuery>();

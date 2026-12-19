@@ -128,7 +128,7 @@ bool parseAuthenticationGrants(IParserBase::Pos & pos, Expected & expected, Acce
 
 namespace
 {
-    bool parseRenameTo(IParserBase::Pos & pos, Expected & expected, boost::intrusive_ptr<ASTUserNameWithHost> & new_name)
+    bool parseRenameTo(IParserBase::Pos & pos, Expected & expected, boost::intrusive_ptr<const ASTUserNameWithHost> & new_name)
     {
         return IParserBase::wrapParseImpl(pos, [&]
         {
@@ -139,7 +139,7 @@ namespace
             if (!ParserUserNameWithHost(/*allow_query_parameter=*/true).parse(pos, new_name_ast, expected))
                 return false;
 
-            new_name = boost::static_pointer_cast<ASTUserNameWithHost>(new_name_ast);
+            new_name = boost::static_pointer_cast<const ASTUserNameWithHost>(new_name_ast);
             return true;
         });
     }
@@ -325,11 +325,11 @@ namespace
             if (ssl_cert_subjects)
             {
                 auth_data->ssl_cert_subject_type = ssl_cert_subject_type.value();
-                auth_data->children = std::move(ssl_cert_subjects->children);
+                auth_data->children = std::move(IAST::mutateInPlace(ssl_cert_subjects).children);
             }
 
             if (public_ssh_keys)
-                auth_data->children = std::move(public_ssh_keys->children);
+                auth_data->children = std::move(IAST::mutateInPlace(public_ssh_keys).children);
 
             if (http_auth_scheme)
                 auth_data->children.push_back(std::move(http_auth_scheme));
@@ -347,7 +347,7 @@ namespace
     bool parseIdentifiedWith(
         IParserBase::Pos & pos,
         Expected & expected,
-        VectorWithMemoryTracking<boost::intrusive_ptr<ASTAuthenticationData>> & authentication_methods,
+        VectorWithMemoryTracking<boost::intrusive_ptr<const ASTAuthenticationData>> & authentication_methods,
         bool should_parse_no_password)
     {
         return IParserBase::wrapParseImpl(pos, [&]
@@ -390,20 +390,21 @@ namespace
         });
     }
 
-    bool parseIdentifiedOrNotIdentified(IParserBase::Pos & pos, Expected & expected, VectorWithMemoryTracking<boost::intrusive_ptr<ASTAuthenticationData>> & authentication_methods)
+    bool parseIdentifiedOrNotIdentified(IParserBase::Pos & pos, Expected & expected, VectorWithMemoryTracking<boost::intrusive_ptr<const ASTAuthenticationData>> & authentication_methods)
     {
         return IParserBase::wrapParseImpl(pos, [&]
         {
             if (ParserKeyword{Keyword::NOT_IDENTIFIED}.ignore(pos, expected))
             {
-                authentication_methods.emplace_back(make_intrusive<ASTAuthenticationData>());
-                authentication_methods.back()->type = AuthenticationType::NO_PASSWORD;
+                auto authentication_method = make_intrusive<ASTAuthenticationData>();
+                authentication_method->type = AuthenticationType::NO_PASSWORD;
 
                 ASTPtr method_valid_until;
-                if (parseAuthenticationValidUntil(pos, expected, method_valid_until, authentication_methods.back()->valid_until_is_interval))
-                    authentication_methods.back()->setValidUntil(std::move(method_valid_until));
-                parseAuthenticationGrants(pos, expected, authentication_methods.back()->grants);
+                if (parseAuthenticationValidUntil(pos, expected, method_valid_until, authentication_method->valid_until_is_interval))
+                    authentication_method->setValidUntil(std::move(method_valid_until));
+                parseAuthenticationGrants(pos, expected, authentication_method->grants);
 
+                authentication_methods.emplace_back(std::move(authentication_method));
                 return true;
             }
 
@@ -527,7 +528,7 @@ namespace
             if (!roles_p.parse(pos, ast, expected))
                 return false;
 
-            roles = boost::static_pointer_cast<ASTRolesOrUsersSet>(ast);
+            roles = boost::static_pointer_cast<ASTRolesOrUsersSet>(IAST::mutate(std::move(ast)));
             roles->allow_users = false;
             return true;
         });
@@ -544,7 +545,7 @@ namespace
             if (!elements_p.parse(pos, ast, expected))
                 return false;
 
-            settings = boost::static_pointer_cast<ASTSettingsProfileElements>(ast);
+            settings = boost::static_pointer_cast<ASTSettingsProfileElements>(IAST::mutate(std::move(ast)));
             return true;
         });
     }
@@ -558,12 +559,12 @@ namespace
             if (!elements_p.parse(pos, ast, expected))
                 return false;
 
-            alter_settings = boost::static_pointer_cast<ASTAlterSettingsProfileElements>(ast);
+            alter_settings = boost::static_pointer_cast<ASTAlterSettingsProfileElements>(IAST::mutate(std::move(ast)));
             return true;
         });
     }
 
-    bool parseGrantees(IParserBase::Pos & pos, Expected & expected, bool id_mode, boost::intrusive_ptr<ASTRolesOrUsersSet> & grantees)
+    bool parseGrantees(IParserBase::Pos & pos, Expected & expected, bool id_mode, boost::intrusive_ptr<const ASTRolesOrUsersSet> & grantees)
     {
         return IParserBase::wrapParseImpl(pos, [&]
         {
@@ -576,7 +577,7 @@ namespace
             if (!grantees_p.parse(pos, ast, expected))
                 return false;
 
-            grantees = boost::static_pointer_cast<ASTRolesOrUsersSet>(ast);
+            grantees = boost::static_pointer_cast<const ASTRolesOrUsersSet>(ast);
             return true;
         });
     }
@@ -589,7 +590,7 @@ namespace
         });
     }
 
-    bool parseDefaultDatabase(IParserBase::Pos & pos, Expected & expected, boost::intrusive_ptr<ASTDatabaseOrNone> & default_database)
+    bool parseDefaultDatabase(IParserBase::Pos & pos, Expected & expected, boost::intrusive_ptr<const ASTDatabaseOrNone> & default_database)
     {
         return IParserBase::wrapParseImpl(pos, [&]
         {
@@ -601,12 +602,12 @@ namespace
             if (!database_p.parse(pos, ast, expected))
                 return false;
 
-            default_database = boost::static_pointer_cast<ASTDatabaseOrNone>(ast);
+            default_database = boost::static_pointer_cast<const ASTDatabaseOrNone>(ast);
             return true;
         });
     }
 
-    bool parseAddIdentifiedWith(IParserBase::Pos & pos, Expected & expected, VectorWithMemoryTracking<boost::intrusive_ptr<ASTAuthenticationData>> & auth_data)
+    bool parseAddIdentifiedWith(IParserBase::Pos & pos, Expected & expected, VectorWithMemoryTracking<boost::intrusive_ptr<const ASTAuthenticationData>> & auth_data)
     {
         return IParserBase::wrapParseImpl(pos, [&]
         {
@@ -664,21 +665,21 @@ bool ParserCreateUserQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
     ASTPtr names_ast;
     if (!ParserUserNamesWithHost(/*allow_query_parameter=*/true).parse(pos, names_ast, expected))
         return false;
-    auto names = boost::static_pointer_cast<ASTUserNamesWithHost>(names_ast);
+    auto names = boost::static_pointer_cast<const ASTUserNamesWithHost>(names_ast);
 
     auto pos_after_parsing_names = pos;
 
-    boost::intrusive_ptr<ASTUserNameWithHost> new_name;
+    boost::intrusive_ptr<const ASTUserNameWithHost> new_name;
     std::optional<AllowedClientHosts> hosts;
     std::optional<AllowedClientHosts> add_hosts;
     std::optional<AllowedClientHosts> remove_hosts;
-    VectorWithMemoryTracking<boost::intrusive_ptr<ASTAuthenticationData>> auth_data;
+    VectorWithMemoryTracking<boost::intrusive_ptr<const ASTAuthenticationData>> auth_data;
     boost::intrusive_ptr<ASTRolesOrUsersSet> roles;
     boost::intrusive_ptr<ASTRolesOrUsersSet> default_roles;
     boost::intrusive_ptr<ASTSettingsProfileElements> settings;
     boost::intrusive_ptr<ASTAlterSettingsProfileElements> alter_settings;
-    boost::intrusive_ptr<ASTRolesOrUsersSet> grantees;
-    boost::intrusive_ptr<ASTDatabaseOrNone> default_database;
+    boost::intrusive_ptr<const ASTRolesOrUsersSet> grantees;
+    boost::intrusive_ptr<const ASTDatabaseOrNone> default_database;
     ASTPtr global_valid_until;
     bool global_valid_until_is_interval = false;
     String cluster;

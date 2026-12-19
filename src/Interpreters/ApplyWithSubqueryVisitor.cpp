@@ -113,24 +113,25 @@ void ApplyWithSubqueryVisitor::visit(ASTPtr & ast, const Data & data)
 {
     checkStackSize();
 
-    if (auto * node_select = ast->as<ASTSelectQuery>())
+    auto & node = ast->assumeMutableRef();
+    if (auto * node_select = node.as<ASTSelectQuery>())
         visit(*node_select, data);
-    else if (auto * node_union = ast->as<ASTSelectWithUnionQuery>())
+    else if (auto * node_union = node.as<ASTSelectWithUnionQuery>())
         visit(*node_union, data);
-    else if (auto * node_intersect_except = ast->as<ASTSelectIntersectExceptQuery>())
+    else if (const auto * node_intersect_except = node.as<ASTSelectIntersectExceptQuery>())
     {
         Data operand_data = data;
         if (data.context)
             operand_data.context = getSetOperationContext(node_intersect_except->getListOfSelects(), nullptr, data.context);
-        visitSetOperationOperands(ast->children, operand_data);
+        visitSetOperationOperands(node.children, operand_data);
     }
     else
     {
-        for (auto & child : ast->children)
+        for (auto & child : node.children)
             visit(child, data);
-        if (auto * node_func = ast->as<ASTFunction>())
+        if (auto * node_func = node.as<ASTFunction>())
             visit(*node_func, data);
-        else if (auto * node_table = ast->as<ASTTableExpression>())
+        else if (auto * node_table = node.as<ASTTableExpression>())
             visit(*node_table, data);
     }
 }
@@ -179,9 +180,9 @@ void ApplyWithSubqueryVisitor::visitSelectQuery(ASTSelectQuery & ast, const Data
     std::optional<Data> new_data;
     if (auto with = ast.with())
     {
-        for (auto & child : with->children)
+        for (auto & child : with->assumeMutableRef().children)
         {
-            auto * ast_with_elem = child->as<ASTWithElement>();
+            const auto * ast_with_elem = child->as<ASTWithElement>();
             if (ast_with_elem && ast_with_elem->key_columns)
             {
                 /// The recursive members of the body read the working table and the accumulated state.
@@ -233,7 +234,7 @@ void ApplyWithSubqueryVisitor::visit(ASTSelectWithUnionQuery & ast, const Data &
     for (auto & child : ast.children)
     {
         if (child == ast.list_of_selects)
-            visitSetOperationOperands(child->children, operand_data);
+            visitSetOperationOperands(child->assumeMutableRef().children, operand_data);
         else
             visit(child, operand_data);
     }
@@ -291,9 +292,10 @@ void ApplyWithSubqueryVisitor::visit(ASTTableExpression & table, const Data & da
                 table.children.clear();
                 table.database_and_table_name.reset();
                 table.subquery = new_subquery;
-                table.subquery->as<ASTSubquery &>().cte_name = table_id.table_name;
+                auto & subquery = table.subquery->assumeMutableRef();
+                subquery.as<ASTSubquery &>().cte_name = table_id.table_name;
                 if (!old_alias.empty())
-                    table.subquery->setAlias(old_alias);
+                    subquery.setAlias(old_alias);
                 table.children.emplace_back(table.subquery);
             }
         }
@@ -319,21 +321,24 @@ void ApplyWithSubqueryVisitor::visit(ASTFunction & func, const Data & data)
                     /// A null body is a recursive common table expression with `USING KEY`, which is not expanded.
                     if (!subquery_it->second)
                         return;
-                    auto old_alias = func.arguments->children[1]->tryGetAlias();
-                    func.arguments->children[1] = data.budget->replace(func.arguments->children[1], subquery_it->second);
-                    func.arguments->children[1]->as<ASTSubquery>()->cte_name = name;
+                    auto & arguments = func.arguments->assumeMutableRef().children;
+                    auto old_alias = arguments[1]->tryGetAlias();
+                    arguments[1] = data.budget->replace(arguments[1], subquery_it->second);
+                    auto & subquery = arguments[1]->assumeMutableRef();
+                    subquery.as<ASTSubquery>()->cte_name = name;
                     if (!old_alias.empty())
-                        func.arguments->children[1]->setAlias(old_alias);
+                        subquery.setAlias(old_alias);
                 }
                 else
                 {
                     auto literal_it = data.literals.find(name);
                     if (literal_it != data.literals.end())
                     {
-                        auto old_alias = func.arguments->children[1]->tryGetAlias();
-                        func.arguments->children[1] = data.budget->replace(func.arguments->children[1], literal_it->second);
+                        auto & arguments = func.arguments->assumeMutableRef().children;
+                        auto old_alias = arguments[1]->tryGetAlias();
+                        arguments[1] = data.budget->replace(arguments[1], literal_it->second);
                         if (!old_alias.empty())
-                            func.arguments->children[1]->setAlias(old_alias);
+                            arguments[1]->assumeMutableRef().setAlias(old_alias);
                     }
                 }
             }
@@ -342,7 +347,7 @@ void ApplyWithSubqueryVisitor::visit(ASTFunction & func, const Data & data)
     /// Rewrite dictionary name in dictGet*()
     else if (functionIsDictGet(func.name) && !func.arguments->children.empty())
     {
-        auto & dict_name_arg = func.arguments->children.at(0);
+        auto & dict_name_arg = func.arguments->assumeMutableRef().children.at(0);
         if (const auto * identifier = dict_name_arg->as<ASTIdentifier>(); identifier && identifier->isShort())
         {
             auto name = identifier->shortName();
@@ -353,7 +358,7 @@ void ApplyWithSubqueryVisitor::visit(ASTFunction & func, const Data & data)
                 auto old_alias = dict_name_arg->tryGetAlias();
                 dict_name_arg = data.budget->replace(dict_name_arg, literal_it->second);
                 /// Always reset the alias name, otherwise the aliases will not match after AddDefaultDatabaseVisitor
-                dict_name_arg->setAlias(old_alias);
+                dict_name_arg->assumeMutableRef().setAlias(old_alias);
             }
         }
     }

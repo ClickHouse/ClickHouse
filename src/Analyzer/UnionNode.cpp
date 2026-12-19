@@ -340,7 +340,7 @@ QueryTreeNodePtr UnionNode::cloneImpl() const
     return result_union_node;
 }
 
-ASTPtr UnionNode::toASTImpl(const ConvertToASTOptions & options) const
+MutableASTPtr UnionNode::toASTImpl(const ConvertToASTOptions & options) const
 {
     /// The union's own query-level `SETTINGS` clause is intentionally NOT serialized onto the
     /// `ASTSelectWithUnionQuery` here. The SQL grammar has no place for it on a *nested* union: the
@@ -353,7 +353,8 @@ ASTPtr UnionNode::toASTImpl(const ConvertToASTOptions & options) const
     auto select_with_union_query = make_intrusive<ASTSelectWithUnionQuery>();
     select_with_union_query->union_mode = union_mode;
     select_with_union_query->is_normalized = true;
-    select_with_union_query->children.push_back(getQueriesNode()->toAST(options));
+    auto list_of_selects = getQueriesNode()->toAST(options);
+    select_with_union_query->children.push_back(list_of_selects);
     select_with_union_query->list_of_selects = select_with_union_query->children.back();
 
     /// Every `QueryNode` is converted to a `ASTSelectWithUnionQuery` wrapping its `ASTSelectQuery`, which is
@@ -377,11 +378,11 @@ ASTPtr UnionNode::toASTImpl(const ConvertToASTOptions & options) const
             return mode == SelectUnionMode::INTERSECT_ALL || mode == SelectUnionMode::INTERSECT_DISTINCT;
         };
 
-        auto & arms = select_with_union_query->list_of_selects->children;
-        auto * last_arm = arms.empty() ? nullptr : arms.back()->as<ASTSelectWithUnionQuery>();
+        auto & arms = list_of_selects->children;
+        const auto * last_arm = arms.empty() ? nullptr : arms.back()->as<ASTSelectWithUnionQuery>();
         if (last_arm && last_arm->list_of_selects && !last_arm->list_of_selects->children.empty())
         {
-            auto & last_arm_selects = last_arm->list_of_selects->children;
+            const auto & last_arm_selects = last_arm->list_of_selects->children;
             if (last_arm_selects.size() == 1)
             {
                 if (is_own_trailing_clause(last_arm_selects.front()))
@@ -400,13 +401,13 @@ ASTPtr UnionNode::toASTImpl(const ConvertToASTOptions & options) const
                 intersect_query->final_operator = last_arm->union_mode == SelectUnionMode::INTERSECT_ALL
                     ? ASTSelectIntersectExceptQuery::Operator::INTERSECT_ALL
                     : ASTSelectIntersectExceptQuery::Operator::INTERSECT_DISTINCT;
-                intersect_query->children = std::move(last_arm_selects);
+                intersect_query->children = last_arm_selects;
                 arms.back() = std::move(intersect_query);
             }
         }
     }
 
-    ASTPtr result_query = std::move(select_with_union_query);
+    MutableASTPtr result_query = std::move(select_with_union_query);
     bool set_subquery_cte_name = options.set_subquery_cte_name;
 
     if (recursive_cte_table)
@@ -446,7 +447,7 @@ ASTPtr UnionNode::toASTImpl(const ConvertToASTOptions & options) const
         tables_in_select_query_element_ast->children.push_back(std::move(table_expression_ast));
         tables_in_select_query_element_ast->table_expression = tables_in_select_query_element_ast->children.back();
 
-        ASTPtr tables_in_select_query_ast = make_intrusive<ASTTablesInSelectQuery>();
+        auto tables_in_select_query_ast = make_intrusive<ASTTablesInSelectQuery>();
         tables_in_select_query_ast->children.push_back(std::move(tables_in_select_query_element_ast));
 
         recursive_select_query->setExpression(ASTSelectQuery::Expression::TABLES, std::move(tables_in_select_query_ast));

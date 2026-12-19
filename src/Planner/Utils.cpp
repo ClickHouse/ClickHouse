@@ -182,13 +182,13 @@ void addConvertingToCommonHeaderActionsIfNeeded(
     }
 }
 
-ASTPtr queryNodeToSelectQuery(const QueryTreeNodePtr & query_node, bool set_subquery_cte_name)
+MutableASTPtr queryNodeToSelectQuery(const QueryTreeNodePtr & query_node, bool set_subquery_cte_name)
 {
     auto & query_node_typed = query_node->as<QueryNode &>();
 
     // In case of cross-replication we don't know what database is used for the table.
     // Each shard will use the default database (in the case of cross-replication shards may have different defaults).
-    auto result_ast = query_node_typed.toAST({
+    ASTPtr result_ast = query_node_typed.toAST({
         .qualify_indentifiers_with_database = false,
         .set_subquery_cte_name = set_subquery_cte_name
     });
@@ -208,7 +208,8 @@ ASTPtr queryNodeToSelectQuery(const QueryTreeNodePtr & query_node, bool set_subq
     if (result_ast == nullptr)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Query node invalid conversion to select query");
 
-    return result_ast;
+    /// The nodes around the `SELECT` are released, so nothing else refers to it, and it is returned without a copy.
+    return IAST::mutate(std::move(result_ast));
 }
 
 namespace
@@ -237,14 +238,16 @@ namespace
 /// See https://github.com/ClickHouse/ClickHouse/issues/74324.
 void deduplicateProjectionAliases(ASTSelectQuery & select_query)
 {
-    auto projection_ast = select_query.select();
-    if (!projection_ast)
+    if (!select_query.select())
         return;
 
+    auto & projection_ast = select_query.mutableChild(select_query.refSelect());
+
     std::unordered_map<String, IASTHash> alias_to_first_body_hash;
-    for (auto & child : projection_ast->children)
+    for (size_t i = 0; i < projection_ast.children.size(); ++i)
     {
-        auto * with_alias = dynamic_cast<ASTWithAlias *>(child.get());
+        const auto & child = projection_ast.children[i];
+        const auto * with_alias = dynamic_cast<const ASTWithAlias *>(child.get());
         if (!with_alias)
             continue;
         const auto & alias = with_alias->alias;
@@ -257,7 +260,7 @@ void deduplicateProjectionAliases(ASTSelectQuery & select_query)
         const auto body_hash = child->getTreeHash(/*ignore_aliases=*/true);
         auto [it, inserted] = alias_to_first_body_hash.emplace(alias, body_hash);
         if (!inserted && it->second != body_hash)
-            with_alias->setAlias(String());
+            projection_ast.mutableChild(i).setAlias(String());
     }
 }
 
@@ -265,16 +268,14 @@ void deduplicateProjectionAliases(ASTSelectQuery & select_query)
 /// nested subqueries. Each subquery is its own alias scope and the whole AST is
 /// re-analyzed on the remote replica, so the duplicate-alias conflict can occur at
 /// any nesting level — not just the top-level `SELECT` that is dispatched.
-void deduplicateProjectionAliasesRecursive(const ASTPtr & ast)
+void deduplicateProjectionAliasesRecursive(IAST & ast)
 {
-    if (!ast)
-        return;
-
-    if (auto * select_query = ast->as<ASTSelectQuery>())
+    if (auto * select_query = ast.as<ASTSelectQuery>())
         deduplicateProjectionAliases(*select_query);
 
-    for (const auto & child : ast->children)
-        deduplicateProjectionAliasesRecursive(child);
+    for (size_t i = 0; i < ast.children.size(); ++i)
+        if (ast.children[i])
+            deduplicateProjectionAliasesRecursive(ast.mutableChild(i));
 }
 
 }
@@ -287,7 +288,7 @@ ASTPtr queryNodeToDistributedSelectQuery(const QueryTreeNodePtr & query_node)
     /// Removing cte_name forces subquery to be always printed.
     auto ast = queryNodeToSelectQuery(query_node, /*set_subquery_cte_name=*/false);
 
-    deduplicateProjectionAliasesRecursive(ast);
+    deduplicateProjectionAliasesRecursive(*ast);
 
     return ast;
 }

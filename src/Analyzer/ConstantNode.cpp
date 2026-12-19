@@ -430,7 +430,7 @@ boost::intrusive_ptr<ASTLiteral> ConstantNode::getCachedAST(const F &ast_generat
     return make_intrusive<ASTLiteral>(*cached_ast);
 }
 
-ASTPtr ConstantNode::toASTImpl(const ConvertToASTOptions & options) const
+MutableASTPtr ConstantNode::toASTImpl(const ConvertToASTOptions & options) const
 {
     /// A deferred value has plain elements only, which the column would give back as the same `Field`.
     static const auto from_column = [](const ConstantNode &node)

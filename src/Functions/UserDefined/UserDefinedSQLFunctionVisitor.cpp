@@ -71,9 +71,12 @@ void UserDefinedSQLFunctionVisitor::visit(ASTPtr & ast, ContextPtr context_)
 
 bool UserDefinedSQLFunctionVisitor::visit(ASTPtr & ast, ContextPtr context_, ExpandedASTBudget & budget, bool keep_root)
 {
+    /// The query is rewritten in place: the caller owns it as a whole.
+    auto & node = ast->assumeMutableRef();
+
     /// The root of a dictionary attribute `EXPRESSION` is kept as written: it is text for the dictionary source,
     /// where a string literal at the root is SQL text.
-    if (auto * attribute = ast->as<ASTDictionaryAttributeDeclaration>())
+    if (auto * attribute = node.as<ASTDictionaryAttributeDeclaration>())
         return attribute->expression && visit(attribute->expression, context_, budget, /*keep_root=*/ true);
 
     /// The codec of `TTL ... RECOMPRESS` is not an expression, and a codec might have the same name as a function.
@@ -81,7 +84,7 @@ bool UserDefinedSQLFunctionVisitor::visit(ASTPtr & ast, ContextPtr context_, Exp
 
     bool has_replacement = false;
 
-    for (auto & child : ast->children)
+    for (auto & child : node.children)
     {
         if (!child)
             return has_replacement;
@@ -96,7 +99,7 @@ bool UserDefinedSQLFunctionVisitor::visit(ASTPtr & ast, ContextPtr context_, Exp
         /// Some AST classes have naked pointers to children elements as members.
         /// We have to replace them if the child was replaced.
         if (new_ptr != old_ptr)
-            ast->updatePointerToChild(old_ptr, new_ptr);
+            node.updatePointerToChild(old_ptr, new_ptr);
     }
 
     if (keep_root)
@@ -733,8 +736,10 @@ ASTPtr UserDefinedSQLFunctionVisitor::tryToReplaceFunction(
 
         replaceInChildren(arguments_of_place_of_call, *outer_scope, udf_in_replace_process, context_, budget);
 
+        /// The call is a node of a copy of the body of the other function, see `replaceInChildren`.
+        auto & visited_function_arguments = function_arguments_list->assumeMutableRef().children;
         for (size_t i = 0; i < positions.size(); ++i)
-            function_arguments[positions[i]] = arguments_of_place_of_call->children[i];
+            visited_function_arguments[positions[i]] = arguments_of_place_of_call->children[i];
     }
 
     for (const auto & arg : function_arguments)
@@ -817,10 +822,7 @@ ASTPtr UserDefinedSQLFunctionVisitor::tryToReplaceFunction(
                 argument.lambda_arguments = combineLambdaArguments(passed_on->lambda_arguments, outer_scope->lambda_arguments);
 
                 if (auto alias = function_argument->tryGetAlias(); !alias.empty())
-                {
-                    argument.node = budget.clone(argument.node);
-                    argument.node->setAlias(alias);
-                }
+                    argument.node = setAlias(budget.clone(argument.node), alias);
             }
         }
 
@@ -833,7 +835,7 @@ ASTPtr UserDefinedSQLFunctionVisitor::tryToReplaceFunction(
     const auto & function_body = function_core_expression->children.at(1);
 
     /// The normalization puts copies of the aliased expressions into the body, so the body is counted after it.
-    auto function_body_to_update = skip_redundant_aliases ? function_body->clone() : budget.clone(function_body);
+    ASTPtr function_body_to_update = skip_redundant_aliases ? function_body->clone() : budget.clone(function_body);
 
     if (skip_redundant_aliases)
     {
@@ -863,12 +865,12 @@ ASTPtr UserDefinedSQLFunctionVisitor::tryToReplaceFunction(
     /// and an insertion can invalidate the iterators.
     udf_in_replace_process.erase(function.name);
 
-    function_body_to_update = expression_list->children[0];
+    function_body_to_update = std::move(expression_list->children[0]);
 
     auto function_alias = function.tryGetAlias();
 
     if (!function_alias.empty())
-        function_body_to_update->setAlias(function_alias);
+        function_body_to_update = setAlias(std::move(function_body_to_update), function_alias);
 
     return function_body_to_update;
 }
@@ -898,7 +900,10 @@ void UserDefinedSQLFunctionVisitor::replaceInChildren(
         auto [ast_node_to_update, lambda_arguments] = std::move(ast_nodes_to_update.top());
         ast_nodes_to_update.pop();
 
-        for (auto & child : ast_node_to_update->children)
+        /// The nodes are the ones of the copies of the bodies and of the arguments, which are rewritten in place.
+        auto & node_to_update = ast_node_to_update->assumeMutableRef();
+
+        for (auto & child : node_to_update.children)
         {
             if (const auto * identifier = dynamic_cast<const ASTIdentifier *>(child.get()))
             {
@@ -908,9 +913,9 @@ void UserDefinedSQLFunctionVisitor::replaceInChildren(
 
                 auto child_alias = child->tryGetAlias();
                 if (!child_alias.empty())
-                    replacement->setAlias(child_alias);
+                    replacement = setAlias(std::move(replacement), child_alias);
 
-                replaceChild(*ast_node_to_update, child, std::move(replacement));
+                replaceChild(node_to_update, child, std::move(replacement));
 
                 if (!argument || !isLambda(*argument->node))
                     continue;
@@ -957,7 +962,7 @@ void UserDefinedSQLFunctionVisitor::replaceInChildren(
 
                 if (auto replace_result = tryToReplaceFunction(*inner_function, udf_in_replace_process, context_, budget, &scope_of_call))
                 {
-                    replaceChild(*ast_node_to_update, child, std::move(replace_result));
+                    replaceChild(node_to_update, child, std::move(replace_result));
                     continue;
                 }
 

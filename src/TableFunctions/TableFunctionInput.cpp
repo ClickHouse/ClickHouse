@@ -46,15 +46,15 @@ private:
     }
 
     ColumnsDescription getActualTableStructure(ContextPtr context, bool is_insert_query) const override;
-    void parseArguments(const ASTPtr & ast_function, ContextPtr context) override;
+    void parseArguments(IAST & ast_function, ContextPtr context) override;
 
     String structure;
     ColumnsDescription structure_hint;
 };
 
-void TableFunctionInput::parseArguments(const ASTPtr & ast_function, ContextPtr context)
+void TableFunctionInput::parseArguments(IAST & ast_function, ContextPtr context)
 {
-    const auto * function = ast_function->as<ASTFunction>();
+    const auto * function = ast_function.as<ASTFunction>();
 
     if (!function->arguments)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Table function '{}' must have arguments", getName());

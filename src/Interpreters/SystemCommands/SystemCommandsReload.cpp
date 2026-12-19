@@ -91,7 +91,7 @@ void registerSystemCommandsReload(SystemCommandFactory & factory)
 {
     using Type = ASTSystemQuery::Type;
 
-    factory.registerSimpleCommand(Type::RELOAD_DICTIONARY, AccessType::SYSTEM_RELOAD_DICTIONARY, [](ASTSystemQuery & query, SystemCommandContext & context)
+    factory.registerSimpleCommand(Type::RELOAD_DICTIONARY, AccessType::SYSTEM_RELOAD_DICTIONARY, [](const ASTSystemQuery & query, SystemCommandContext & context)
     {
         auto & external_dictionaries_loader = context.system_context->getExternalDictionariesLoader();
         reloadDictionaryFromSystemQuery(external_dictionaries_loader, query, context.getContext());
@@ -99,7 +99,7 @@ void registerSystemCommandsReload(SystemCommandFactory & factory)
         ExternalDictionariesLoader::resetAll();
     });
 
-    factory.registerSimpleCommand(Type::RELOAD_DICTIONARIES, AccessType::SYSTEM_RELOAD_DICTIONARY, [](ASTSystemQuery &, SystemCommandContext & context)
+    factory.registerSimpleCommand(Type::RELOAD_DICTIONARIES, AccessType::SYSTEM_RELOAD_DICTIONARY, [](const ASTSystemQuery &, SystemCommandContext & context)
     {
         context.getContext()->onQueryExecutionStarted();
         executeCommandsAndThrowIfError({
@@ -109,27 +109,27 @@ void registerSystemCommandsReload(SystemCommandFactory & factory)
         ExternalDictionariesLoader::resetAll();
     });
 
-    factory.registerSimpleCommand(Type::UNLOAD_DICTIONARY, AccessType::SYSTEM_RELOAD_DICTIONARY, [](ASTSystemQuery & query, SystemCommandContext & context)
+    factory.registerSimpleCommand(Type::UNLOAD_DICTIONARY, AccessType::SYSTEM_RELOAD_DICTIONARY, [](const ASTSystemQuery & query, SystemCommandContext & context)
     {
         auto & external_dictionaries_loader = context.system_context->getExternalDictionariesLoader();
         unloadDictionaryFromSystemQuery(external_dictionaries_loader, query, context.getContext());
         ExternalDictionariesLoader::resetAll();
     });
 
-    factory.registerSimpleCommand(Type::UNLOAD_DICTIONARIES, AccessType::SYSTEM_RELOAD_DICTIONARY, [](ASTSystemQuery &, SystemCommandContext & context)
+    factory.registerSimpleCommand(Type::UNLOAD_DICTIONARIES, AccessType::SYSTEM_RELOAD_DICTIONARY, [](const ASTSystemQuery &, SystemCommandContext & context)
     {
         auto & external_dictionaries_loader = context.system_context->getExternalDictionariesLoader();
         external_dictionaries_loader.unloadAllDictionaries();
         ExternalDictionariesLoader::resetAll();
     });
 
-    factory.registerSimpleCommand(Type::RELOAD_FUNCTION, AccessType::SYSTEM_RELOAD_FUNCTION, [](ASTSystemQuery & query, SystemCommandContext & context)
+    factory.registerSimpleCommand(Type::RELOAD_FUNCTION, AccessType::SYSTEM_RELOAD_FUNCTION, [](const ASTSystemQuery & query, SystemCommandContext & context)
     {
         auto & external_user_defined_executable_functions_loader = context.system_context->getExternalUserDefinedExecutableFunctionsLoader();
         external_user_defined_executable_functions_loader.reloadFunction(query.target_function);
     });
 
-    factory.registerSimpleCommand(Type::RELOAD_FUNCTIONS, AccessType::SYSTEM_RELOAD_FUNCTION, [](ASTSystemQuery &, SystemCommandContext & context)
+    factory.registerSimpleCommand(Type::RELOAD_FUNCTIONS, AccessType::SYSTEM_RELOAD_FUNCTION, [](const ASTSystemQuery &, SystemCommandContext & context)
     {
         auto & external_user_defined_executable_functions_loader = context.system_context->getExternalUserDefinedExecutableFunctionsLoader();
         external_user_defined_executable_functions_loader.reloadAllTriedToLoad();
@@ -139,7 +139,7 @@ void registerSystemCommandsReload(SystemCommandFactory & factory)
     factory.registerCommand(
         Type::RELOAD_EMBEDDED_DICTIONARIES,
         globalAccessOnCluster(AccessType::SYSTEM_RELOAD_DICTIONARY),
-        [](ASTSystemQuery &, SystemCommandContext & context)
+        [](const ASTSystemQuery &, SystemCommandContext & context)
         {
             context.getContext()->checkAccess(AccessType::SYSTEM_RELOAD_EMBEDDED_DICTIONARIES);
             context.system_context->getEmbeddedDictionaries().reload();
@@ -149,7 +149,7 @@ void registerSystemCommandsReload(SystemCommandFactory & factory)
     factory.registerCommand(
         Type::RELOAD_CONFIG,
         globalAccessOnCluster(AccessType::SYSTEM_RELOAD_CONFIG),
-        [](ASTSystemQuery &, SystemCommandContext & context)
+        [](const ASTSystemQuery &, SystemCommandContext & context)
         {
             if (context.system_context->getApplicationType() == Context::ApplicationType::LOCAL)
                 throw Exception::createDeprecated("SYSTEM RELOAD CONFIG query is not supported in clickhouse-local", ErrorCodes::UNSUPPORTED_METHOD);
@@ -158,12 +158,12 @@ void registerSystemCommandsReload(SystemCommandFactory & factory)
             return BlockIO{};
         });
 
-    factory.registerSimpleCommand(Type::RELOAD_USERS, AccessType::SYSTEM_RELOAD_USERS, [](ASTSystemQuery &, SystemCommandContext & context)
+    factory.registerSimpleCommand(Type::RELOAD_USERS, AccessType::SYSTEM_RELOAD_USERS, [](const ASTSystemQuery &, SystemCommandContext & context)
     {
         context.system_context->getAccessControl().reload(AccessControl::ReloadMode::ALL);
     });
 
-    factory.registerSimpleCommand(Type::RELOAD_ASYNCHRONOUS_METRICS, AccessType::SYSTEM_RELOAD_ASYNCHRONOUS_METRICS, [](ASTSystemQuery &, SystemCommandContext & context)
+    factory.registerSimpleCommand(Type::RELOAD_ASYNCHRONOUS_METRICS, AccessType::SYSTEM_RELOAD_ASYNCHRONOUS_METRICS, [](const ASTSystemQuery &, SystemCommandContext & context)
     {
         auto * asynchronous_metrics = context.system_context->getAsynchronousMetrics();
         if (asynchronous_metrics)
@@ -174,7 +174,7 @@ void registerSystemCommandsReload(SystemCommandFactory & factory)
     factory.registerCommand(
         Type::RELOAD_DELTA_KERNEL_TRACING,
         noAccessOnCluster(),
-        [](ASTSystemQuery & query, SystemCommandContext & context) -> BlockIO
+        [](const ASTSystemQuery & query, SystemCommandContext & context) -> BlockIO
         {
 #if USE_PARQUET && USE_DELTA_KERNEL_RS
             const auto & level_str = query.delta_kernel_tracing_level;
@@ -209,12 +209,12 @@ void registerSystemCommandsReload(SystemCommandFactory & factory)
 #endif
         });
 
-    factory.registerSimpleCommand(Type::RECONNECT_ZOOKEEPER, AccessType::SYSTEM_RECONNECT_ZOOKEEPER, [](ASTSystemQuery &, SystemCommandContext & context)
+    factory.registerSimpleCommand(Type::RECONNECT_ZOOKEEPER, AccessType::SYSTEM_RECONNECT_ZOOKEEPER, [](const ASTSystemQuery &, SystemCommandContext & context)
     {
         context.getContext()->reconnectZooKeeper("triggered via SYSTEM RECONNECT ZOOKEEPER command");
     });
 
-    factory.registerSimpleCommand(Type::RESET_DDL_WORKER, AccessType::SYSTEM_RESET_DDL_WORKER, [](ASTSystemQuery &, SystemCommandContext & context)
+    factory.registerSimpleCommand(Type::RESET_DDL_WORKER, AccessType::SYSTEM_RESET_DDL_WORKER, [](const ASTSystemQuery &, SystemCommandContext & context)
     {
         context.getContext()->getDDLWorker().requestToResetState();
     });

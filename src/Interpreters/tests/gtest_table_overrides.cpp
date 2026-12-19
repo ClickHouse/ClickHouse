@@ -38,7 +38,7 @@ TEST_P(TableOverrideTest, applyOverrides)
     ASSERT_NO_THROW(database_ast = parseQuery(parser, database_query, 0, 0, 0));
     auto * database = database_ast->as<ASTCreateQuery>();
     ASSERT_NE(nullptr, database);
-    ASTPtr table_ast;
+    MutableASTPtr table_ast;
     ASSERT_NO_THROW(table_ast = parseQuery(parser, table_query, 0, 0, 0));
     auto * table = table_ast->as<ASTCreateQuery>();
     ASSERT_NE(nullptr, table);

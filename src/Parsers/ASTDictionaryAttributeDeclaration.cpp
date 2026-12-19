@@ -15,7 +15,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
 }
 
-ASTPtr ASTDictionaryAttributeDeclaration::clone() const
+MutableASTPtr ASTDictionaryAttributeDeclaration::clone() const
 {
     const auto res = make_intrusive<ASTDictionaryAttributeDeclaration>(*this);
     res->children.clear();
@@ -28,7 +28,7 @@ ASTPtr ASTDictionaryAttributeDeclaration::clone() const
 
     if (default_value)
     {
-        res->default_value = default_value;
+        res->default_value = default_value->clone();
         res->children.push_back(res->default_value);
     }
 
@@ -109,7 +109,7 @@ void ASTDictionaryAttributeDeclaration::formatImpl(WriteBuffer & ostr, const For
     {
         ostr << ' ' << "EXPRESSION" << ' ';
         auto nested_frame = frame;
-        if (auto * ast_alias = dynamic_cast<ASTWithAlias *>(expression.get()); ast_alias && !ast_alias->tryGetAlias().empty())
+        if (auto * ast_alias = dynamic_cast<const ASTWithAlias *>(expression.get()); ast_alias && !ast_alias->tryGetAlias().empty())
             nested_frame.need_parens = true;
         expression->format(ostr, settings, state, nested_frame);
     }

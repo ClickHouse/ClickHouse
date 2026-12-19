@@ -30,7 +30,7 @@ public:
 
     ContextPtr context;
     bool & is_stateful;
-    void visit(ASTFunction & ast_function, ASTPtr &)
+    void visit(const ASTFunction & ast_function, const ASTPtr &)
     {
         if (WindowFunctionFactory::instance().isWindowFunctionName(ast_function.name))
         {
@@ -54,8 +54,8 @@ public:
     }
 };
 
-using ASTFunctionStatefulMatcher = OneTypeMatcher<ASTFunctionStatefulData>;
-using ASTFunctionStatefulVisitor = InDepthNodeVisitor<ASTFunctionStatefulMatcher, true>;
+using ASTFunctionStatefulMatcher = ConstOneTypeMatcher<ASTFunctionStatefulData>;
+using ASTFunctionStatefulVisitor = ConstInDepthNodeVisitor<ASTFunctionStatefulMatcher, true>;
 
 }
 
@@ -113,7 +113,7 @@ void DuplicateOrderByData::visit(ASTSelectQuery & select_query, ASTPtr &)
 
         if (auto select_table_ptr = select_query.tables())
         {
-            if (auto * select_table = select_table_ptr->as<ASTTablesInSelectQuery>())
+            if (auto * select_table = select_table_ptr->assumeMutableRef().as<ASTTablesInSelectQuery>())
             {
                 if (!select_table->children.empty())
                 {

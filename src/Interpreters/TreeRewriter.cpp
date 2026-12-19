@@ -291,9 +291,10 @@ struct ExistsExpressionData
         select_query->setExpression(ASTSelectQuery::Expression::LIMIT_LENGTH, std::move(limit_length_ast));
 
         auto select_with_union_query = make_intrusive<ASTSelectWithUnionQuery>();
-        select_with_union_query->list_of_selects = make_intrusive<ASTExpressionList>();
-        select_with_union_query->list_of_selects->children.push_back(std::move(select_query));
-        select_with_union_query->children.push_back(select_with_union_query->list_of_selects);
+        auto list_of_selects = make_intrusive<ASTExpressionList>();
+        select_with_union_query->list_of_selects = list_of_selects;
+        list_of_selects->children.push_back(std::move(select_query));
+        select_with_union_query->children.push_back(list_of_selects);
 
         auto new_subquery = make_intrusive<ASTSubquery>(std::move(select_with_union_query));
 
@@ -312,20 +313,20 @@ struct ReplacePositionalArgumentsData
     {
         if (select_query.groupBy())
         {
-            for (auto & expr : select_query.groupBy()->children)
+            for (auto & expr : select_query.groupBy()->assumeMutableRef().children)
                 replaceForPositionalArguments(expr, &select_query, ASTSelectQuery::Expression::GROUP_BY);
         }
         if (select_query.orderBy() && !select_query.order_by_all)
         {
-            for (auto & expr : select_query.orderBy()->children)
+            for (const auto & expr : select_query.orderBy()->children)
             {
-                auto & elem = assert_cast<ASTOrderByElement &>(*expr).children.at(0);
+                auto & elem = assert_cast<ASTOrderByElement &>(expr->assumeMutableRef()).children.at(0);
                 replaceForPositionalArguments(elem, &select_query, ASTSelectQuery::Expression::ORDER_BY);
             }
         }
         if (select_query.limitBy())
         {
-            for (auto & expr : select_query.limitBy()->children)
+            for (auto & expr : select_query.limitBy()->assumeMutableRef().children)
                 replaceForPositionalArguments(expr, &select_query, ASTSelectQuery::Expression::LIMIT_BY);
         }
     }
@@ -352,7 +353,7 @@ void translateQualifiedNames(ASTPtr & query, const ASTSelectQuery & select_query
 /// Keep number of columns for 'GLOBAL IN (SELECT 1 AS a, a)'
 void renameDuplicatedColumns(const ASTSelectQuery * select_query)
 {
-    ASTs & elements = select_query->select()->children;
+    ASTs & elements = select_query->select()->assumeMutableRef().children;
 
     std::set<String> all_column_names;
     std::set<String> assigned_column_names;
@@ -366,7 +367,7 @@ void renameDuplicatedColumns(const ASTSelectQuery * select_query)
         if (!assigned_column_names.insert(name).second)
         {
             /// We can't rename with aliases if it doesn't support alias (e.g. asterisk)
-            if (!dynamic_cast<ASTWithAlias *>(expr.get()))
+            if (!dynamic_cast<const ASTWithAlias *>(expr.get()))
                 continue;
 
             size_t i = 1;
@@ -374,8 +375,9 @@ void renameDuplicatedColumns(const ASTSelectQuery * select_query)
                 ++i;
 
             name = name + "_" + toString(i);
-            expr = expr->clone();   /// Cancels fuse of the same expressions in the tree.
-            expr->setAlias(name);
+            auto renamed_expr = expr->clone();   /// Cancels fuse of the same expressions in the tree.
+            renamed_expr->setAlias(name);
+            expr = std::move(renamed_expr);
 
             all_column_names.insert(name);
             assigned_column_names.insert(name);
@@ -389,7 +391,7 @@ void renameDuplicatedColumns(const ASTSelectQuery * select_query)
 /// Also remove all INTERPOLATE columns which are not in SELECT anymore.
 void removeUnneededColumnsFromSelectClause(ASTSelectQuery * select_query, const Names & required_result_columns, bool remove_dups)
 {
-    ASTs & elements = select_query->select()->children;
+    ASTs & elements = select_query->select()->assumeMutableRef().children;
 
     std::map<String, size_t> required_columns_with_duplicate_count;
 
@@ -417,7 +419,7 @@ void removeUnneededColumnsFromSelectClause(ASTSelectQuery * select_query, const 
 
     if (select_query->interpolate())
     {
-        auto & children = select_query->interpolate()->children;
+        const auto & children = select_query->interpolate()->children;
         if (!children.empty())
         {
             NameToNameSetMap expressions;
@@ -437,7 +439,7 @@ void removeUnneededColumnsFromSelectClause(ASTSelectQuery * select_query, const 
 
             for (const auto & elem : children)
             {
-                if (auto * interpolate = elem->as<ASTInterpolateElement>())
+                if (const auto * interpolate = elem->as<ASTInterpolateElement>())
                 {
                     NameSet needed_columns;
                     interpolate_visitor(interpolate->expr, needed_columns);
@@ -481,7 +483,7 @@ void removeUnneededColumnsFromSelectClause(ASTSelectQuery * select_query, const 
         {
             remove_columns.insert(name);
 
-            ASTFunction * func = elem->as<ASTFunction>();
+            const ASTFunction * func = elem->as<ASTFunction>();
 
             /// Never remove untuple. It's result column may be in required columns.
             /// It is not easy to analyze untuple here, because types were not calculated yet.
@@ -501,13 +503,13 @@ void removeUnneededColumnsFromSelectClause(ASTSelectQuery * select_query, const 
 
     if (select_query->interpolate())
     {
-        auto & children = select_query->interpolate()->children;
+        auto & children = select_query->interpolate()->assumeMutableRef().children;
         if (!children.empty())
         {
             for (auto it = children.begin(); it != children.end();)
             {
                 if (remove_columns.contains((*it)->as<ASTInterpolateElement>()->column))
-                    it = select_query->interpolate()->children.erase(it);
+                    it = children.erase(it);
                 else
                     ++it;
             }
@@ -584,7 +586,7 @@ void setJoinStrictness(ASTSelectQuery & select_query, JoinStrictness join_defaul
     if (!node)
         return;
 
-    auto & table_join = const_cast<ASTTablesInSelectQueryElement *>(node)->table_join->as<ASTTableJoin &>();
+    auto & table_join = node->table_join->assumeMutableRef().as<ASTTableJoin &>();
 
     if (table_join.strictness == JoinStrictness::Unspecified &&
         table_join.kind != JoinKind::Cross)
@@ -718,7 +720,7 @@ void resolveNaturalJoin(ASTTableJoin & table_join, const TablesWithColumns & tab
 }
 
 /// Find the columns that are obtained by JOIN.
-void collectJoinedColumns(TableJoin & analyzed_join, ASTTableJoin & table_join,
+void collectJoinedColumns(TableJoin & analyzed_join, const ASTTableJoin & table_join,
                           const TablesWithColumns & tables, const Aliases & aliases, ContextPtr context)
 {
     chassert(tables.size() >= 2);
@@ -740,9 +742,9 @@ void collectJoinedColumns(TableJoin & analyzed_join, ASTTableJoin & table_join,
         bool is_asof = (table_join.strictness == JoinStrictness::Asof);
 
         CollectJoinOnKeysVisitor::Data data{analyzed_join, tables[0], tables[1], aliases, is_asof};
-        if (auto * or_func = table_join.on_expression->as<ASTFunction>(); or_func && or_func->name == "or")
+        if (const auto * or_func = table_join.on_expression->as<ASTFunction>(); or_func && or_func->name == "or")
         {
-            for (auto & disjunct : or_func->arguments->children)
+            for (const auto & disjunct : or_func->arguments->children)
             {
                 analyzed_join.addDisjunct();
                 CollectJoinOnKeysVisitor(data).visit(disjunct);
@@ -789,7 +791,7 @@ std::pair<bool, UInt64> recursivelyCollectMaxOrdinaryExpressions(const ASTPtr & 
         return {false, 1};
     }
 
-    auto * function = expr->as<ASTFunction>();
+    const auto * function = expr->as<ASTFunction>();
 
     if (!function)
         return {false, 0};
@@ -847,7 +849,7 @@ void expandOrderByAll(ASTSelectQuery * select_query, [[maybe_unused]] const Tabl
     if (!order_by || order_by->children.empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "ORDER BY ALL flag is set but there is no ORDER BY clause in the query");
 
-    auto * all_elem = order_by->children[0]->as<ASTOrderByElement>();
+    const auto * all_elem = order_by->children[0]->as<ASTOrderByElement>();
     if (!all_elem)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Select analyze for not order by asts.");
 
@@ -863,12 +865,12 @@ void expandOrderByAll(ASTSelectQuery * select_query, [[maybe_unused]] const Tabl
         /// - SELECT a, b ORDER BY all;             -- tricky in other way: does the user want to sort by columns in SELECT clause or by not SELECTed column "all"?
 
         static const String all = "all";
-        if (auto * identifier = expr->as<ASTIdentifier>(); identifier != nullptr)
+        if (const auto * identifier = expr->as<ASTIdentifier>(); identifier != nullptr)
             if (boost::iequals(identifier->name(), all) || boost::iequals(identifier->alias, all))
                 throw Exception(ErrorCodes::UNEXPECTED_EXPRESSION,
                                 "Cannot use ORDER BY ALL to sort a column with name 'all', please disable setting `enable_order_by_all` and try again");
 
-        if (auto * function = expr->as<ASTFunction>(); function != nullptr)
+        if (const auto * function = expr->as<ASTFunction>(); function != nullptr)
             if (boost::iequals(function->alias, all))
                 throw Exception(ErrorCodes::UNEXPECTED_EXPRESSION,
                                 "Cannot use ORDER BY ALL to sort a column with name 'all', please disable setting `enable_order_by_all` and try again");
@@ -909,7 +911,7 @@ ASTs getAggregates(ASTPtr & query, const ASTSelectQuery & select_query)
         const ASTFunction & node = typeid_cast<const ASTFunction &>(*ast);
         if (node.arguments)
         {
-            for (auto & arg : node.arguments->children)
+            for (const auto & arg : node.arguments->children)
                 assertNoAggregates(arg, "inside another aggregate function");
         }
     }
@@ -928,7 +930,7 @@ public:
         if (literal.value.getType() == Field::Types::Tuple)
             literal.setUseLegacyColumnNameOfTuple(true);
     }
-    static void visitFunction(ASTFunction & func, ASTPtr &ast)
+    static void visitFunction(const ASTFunction & func, ASTPtr &ast)
     {
         if (func.name == "tuple" && func.arguments && !func.arguments->children.empty())
         {
@@ -936,16 +938,16 @@ public:
             if (auto literal = func.toLiteral())
             {
                 ast = literal;
-                visitLiteral(*typeid_cast<ASTLiteral *>(ast.get()), ast);
+                visitLiteral(*typeid_cast<ASTLiteral *>(&ast->assumeMutableRef()), ast);
             }
         }
     }
 
     static void visit(ASTPtr & ast, Data &)
     {
-        if (auto * identifier = typeid_cast<ASTFunction *>(ast.get()))
+        if (const auto * identifier = typeid_cast<const ASTFunction *>(ast.get()))
             visitFunction(*identifier, ast);
-        if (auto * identifier = typeid_cast<ASTLiteral *>(ast.get()))
+        if (auto * identifier = typeid_cast<ASTLiteral *>(&ast->assumeMutableRef()))
             visitLiteral(*identifier, ast);
     }
 
@@ -973,16 +975,16 @@ struct RewriteShardNum
     static bool needChildVisit(const ASTPtr & parent, const ASTPtr & /*child*/)
     {
         /// ON section should not be rewritten.
-        return typeid_cast<ASTTableJoin  *>(parent.get()) == nullptr;
+        return typeid_cast<const ASTTableJoin *>(parent.get()) == nullptr;
     }
 
     static void visit(ASTPtr & ast, Data &)
     {
-        if (auto * identifier = typeid_cast<ASTIdentifier *>(ast.get()))
+        if (const auto * identifier = typeid_cast<const ASTIdentifier *>(ast.get()))
             visit(*identifier, ast);
     }
 
-    static void visit(ASTIdentifier & identifier, ASTPtr & ast)
+    static void visit(const ASTIdentifier & identifier, ASTPtr & ast)
     {
         if (identifier.shortName() != "_shard_num")
             return;
@@ -990,8 +992,9 @@ struct RewriteShardNum
         String alias = identifier.tryGetAlias();
         if (alias.empty())
             alias = "_shard_num";
-        ast = makeASTFunction("shardNum");
-        ast->setAlias(alias);
+        auto function = makeASTFunction("shardNum");
+        function->setAlias(alias);
+        ast = std::move(function);
     }
 };
 using RewriteShardNumVisitor = InDepthNodeVisitor<RewriteShardNum, true>;
@@ -1339,7 +1342,7 @@ TreeRewriterResultPtr TreeRewriter::analyzeSelect(
     const Names & required_result_columns,
     std::shared_ptr<TableJoin> table_join) const
 {
-    auto * select_query = query->as<ASTSelectQuery>();
+    auto * select_query = query->assumeMutableRef().as<ASTSelectQuery>();
     if (!select_query)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Select analyze for not select asts.");
 
@@ -1390,7 +1393,7 @@ TreeRewriterResultPtr TreeRewriter::analyzeSelect(
     {
         if (const auto * join_element = select_query->join())
         {
-            if (auto * natural_join_ast = join_element->table_join->as<ASTTableJoin>())
+            if (auto * natural_join_ast = join_element->table_join->assumeMutableRef().as<ASTTableJoin>())
                 resolveNaturalJoin(*natural_join_ast, tables_with_columns);
         }
     }
@@ -1431,7 +1434,7 @@ TreeRewriterResultPtr TreeRewriter::analyzeSelect(
             if (!order_by || order_by->children.empty())
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "ORDER BY ALL flag is set but there is no ORDER BY clause in the query");
 
-            auto * all_elem = order_by->children[0]->as<ASTOrderByElement>();
+            auto * all_elem = order_by->children[0]->assumeMutableRef().as<ASTOrderByElement>();
             all_elem->children[0] = make_intrusive<ASTIdentifier>("all");
             select_query->order_by_all = false;
         }
@@ -1510,7 +1513,7 @@ TreeRewriterResultPtr TreeRewriter::analyzeSelect(
 
     setJoinStrictness(*select_query, settings[Setting::join_default_strictness], settings[Setting::any_join_distinct_right_table_keys], result.analyzed_join);
 
-    auto * table_join_ast = select_query->join() ? select_query->join()->table_join->as<ASTTableJoin>() : nullptr;
+    const auto * table_join_ast = select_query->join() ? select_query->join()->table_join->as<ASTTableJoin>() : nullptr;
     if (table_join_ast && tables_with_columns.size() >= 2)
         collectJoinedColumns(*result.analyzed_join, *table_join_ast, tables_with_columns, result.aliases, getContext());
 
@@ -1531,7 +1534,7 @@ TreeRewriterResultPtr TreeRewriter::analyzeSelect(
     bool is_initiator = getContext()->getClientInfo().distributed_depth == 0;
     if (settings[Setting::optimize_respect_aliases] && result.storage_snapshot && is_initiator)
     {
-        std::unordered_set<IAST *> excluded_nodes;
+        std::unordered_set<const IAST *> excluded_nodes;
         {
             /// Do not replace ALIASed columns in JOIN ON/USING sections
             if (table_join_ast && table_join_ast->on_expression)
@@ -1633,7 +1636,7 @@ TreeRewriterResultPtr TreeRewriter::analyze(
 
         /// There can not be other aggregate functions within the aggregate functions.
         for (const ASTPtr & node : data.aggregates)
-            for (auto & arg : typeid_cast<const ASTFunction &>(*node).arguments->children)
+            for (const auto & arg : typeid_cast<const ASTFunction &>(*node).arguments->children)
                 assertNoAggregates(arg, "inside another aggregate function");
         result.aggregates = data.aggregates;
     }
@@ -1722,7 +1725,7 @@ void TreeRewriter::normalize(
     /// already normalized on initiator node, or not normalized and should remain unnormalized for
     /// compatibility.
     if (context_->getClientInfo().query_kind != ClientInfo::QueryKind::SECONDARY_QUERY && settings[Setting::normalize_function_names])
-        FunctionNameNormalizer::visit(query.get());
+        FunctionNameNormalizer::visit(&query->assumeMutableRef());
 
     if (settings[Setting::optimize_move_to_prewhere])
     {

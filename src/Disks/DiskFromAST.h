@@ -31,8 +31,10 @@ namespace DiskFromAST
     bool usesCustomDisk(const ASTPtr & ast, const ContextPtr & context);
     /// `stored_definition`: the definition was read from the metadata the server stored for the table (short `ATTACH`),
     /// so its credentials markers are kept as they are: they keep the identity of the disk, and are not honored unless `attach`.
+    /// Otherwise, unless `attach`, the credentials markers of `disk_function` are updated in place, for the definition
+    /// that is going to be stored: `disk_function` has to be the node of that definition, not a copy of it.
     std::string createCustomDisk(
-        const ASTPtr & disk_function, ContextPtr context, bool attach, bool for_system_database = false, bool stored_definition = false);
+        IAST & disk_function, ContextPtr context, bool attach, bool for_system_database = false, bool stored_definition = false);
 }
 
 }

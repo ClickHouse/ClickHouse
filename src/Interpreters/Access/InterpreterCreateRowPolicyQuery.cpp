@@ -53,7 +53,9 @@ namespace
 BlockIO InterpreterCreateRowPolicyQuery::execute()
 {
     const auto updated_query_ptr = removeOnClusterClauseIfNeeded(query_ptr, getContext());
-    auto & query = updated_query_ptr->as<ASTCreateRowPolicyQuery &>();
+    /// The query is modified in place (it is the query of this interpreter, or its own copy without `ON CLUSTER`):
+    /// it is distributed `ON CLUSTER` and logged by the caller as it was executed.
+    auto & query = updated_query_ptr->assumeMutableRef().as<ASTCreateRowPolicyQuery &>();
     auto required_access = getRequiredAccess();
 
     /// Reject invalid filters on user-facing CREATE/ALTER only. Deserialization of persisted

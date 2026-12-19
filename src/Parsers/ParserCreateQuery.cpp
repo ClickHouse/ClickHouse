@@ -125,7 +125,7 @@ bool ParserSQLSecurity::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     result->is_definer_current_user = is_definer_current_user;
     result->type = type;
     if (definer)
-        result->definer = boost::static_pointer_cast<ASTUserNameWithHost>(definer);
+        result->definer = boost::static_pointer_cast<const ASTUserNameWithHost>(definer);
 
     node = std::move(result);
     return true;
@@ -146,8 +146,8 @@ bool ParserIdentifierWithParameters::parseImpl(Pos & pos, ASTPtr & node, Expecte
         return false;
 
     String written_name = getIdentifierName(name);
-    if (auto * function = node->as<ASTFunction>(); function && Poco::toLower(function->name) == Poco::toLower(written_name))
-        function->name = std::move(written_name);
+    if (const auto * function = node->as<ASTFunction>(); function && Poco::toLower(function->name) == Poco::toLower(written_name))
+        IAST::mutateInPlace(node).as<ASTFunction &>().name = std::move(written_name);
     return true;
 }
 
@@ -525,30 +525,32 @@ bool ParserTablePropertiesDeclarationList::parseImpl(Pos & pos, ASTPtr & node, E
             .parse(pos, list, expected))
         return false;
 
-    ASTPtr columns = make_intrusive<ASTExpressionList>();
-    ASTPtr codec_declarations = make_intrusive<ASTExpressionList>();
-    ASTPtr indices = make_intrusive<ASTExpressionList>();
-    ASTPtr constraints = make_intrusive<ASTExpressionList>();
-    ASTPtr projections = make_intrusive<ASTExpressionList>();
+    auto columns = make_intrusive<ASTExpressionList>();
+    auto codec_declarations = make_intrusive<ASTExpressionList>();
+    auto indices = make_intrusive<ASTExpressionList>();
+    auto constraints = make_intrusive<ASTExpressionList>();
+    auto projections = make_intrusive<ASTExpressionList>();
     ASTPtr primary_key;
-    ASTPtr primary_key_from_columns;
+    boost::intrusive_ptr<ASTFunction> primary_key_from_columns;
 
-    for (const auto & elem : list->children)
+    auto & parsed_list = IAST::mutateInPlace(list);
+    for (size_t elem_index = 0; elem_index < parsed_list.children.size(); ++elem_index)
     {
-        if (auto * cd = elem->as<ASTColumnDeclaration>())
+        const auto & elem = parsed_list.children[elem_index];
+        if (const auto * cd = elem->as<ASTColumnDeclaration>())
         {
             if (cd->primary_key_specifier)
             {
                 if (!primary_key_from_columns)
                     primary_key_from_columns = makeASTOperator("tuple");
                 auto column_identifier = make_intrusive<ASTIdentifier>(cd->name);
-                primary_key_from_columns->children[0]->as<ASTExpressionList>()->children.push_back(column_identifier);
+                primary_key_from_columns->mutableChild(primary_key_from_columns->arguments).children.push_back(column_identifier);
                 /// The specifier's meaning has been transferred to `primary_key_from_columns`, which
                 /// `ParserCreateQuery` normalizes into the storage definition. Clear it so the final
                 /// AST is the same as for a query that spelled the primary key at the table level:
                 /// formatting prints only the storage-level PRIMARY KEY, so a kept flag would not
                 /// survive a format+parse round trip, and the tree hash would differ.
-                cd->primary_key_specifier = false;
+                parsed_list.mutableChild(elem_index).as<ASTColumnDeclaration &>().primary_key_specifier = false;
             }
             columns->children.push_back(elem);
         }
@@ -648,7 +650,7 @@ bool ParserStorageOrderByClause::parseImpl(Pos & pos, ASTPtr & node, Expected & 
     }
     if (all_default_direction)
     {
-        for (auto & child : order_by->children)
+        for (auto & child : IAST::mutateInPlace(order_by).children)
         {
             if (const auto * elem = child->as<ASTStorageOrderByElement>())
                 child = elem->children.front();
@@ -789,11 +791,11 @@ bool ParserStorage::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
         switch (engine_kind)
         {
             case EngineKind::TABLE_ENGINE:
-                engine->as<ASTFunction &>().setKind(ASTFunction::Kind::TABLE_ENGINE);
+                IAST::mutateInPlace(engine).as<ASTFunction &>().setKind(ASTFunction::Kind::TABLE_ENGINE);
                 break;
 
             case EngineKind::DATABASE_ENGINE:
-                engine->as<ASTFunction &>().setKind(ASTFunction::Kind::DATABASE_ENGINE);
+                IAST::mutateInPlace(engine).as<ASTFunction &>().setKind(ASTFunction::Kind::DATABASE_ENGINE);
                 break;
         }
     }
@@ -973,7 +975,7 @@ bool ParserCreateTableQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expe
         if (!storage_p.parse(pos, ast, expected))
             return false;
 
-        storage = boost::static_pointer_cast<ASTStorage>(ast);
+        storage = boost::static_pointer_cast<ASTStorage>(IAST::mutate(std::move(ast)));
 
         if (storage && storage->engine && (storage->engine->name == "TimeSeries"))
         {
@@ -1138,7 +1140,11 @@ bool ParserCreateTableQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expe
     if (query->table)
         query->children.push_back(query->table);
 
-    query->set(query->columns_list, columns_list);
+    /// The list of columns and the storage definition are modified below through the local pointers,
+    /// when a PRIMARY KEY is declared in the list of columns.
+    auto columns = boost::static_pointer_cast<ASTColumns>(IAST::mutate(std::move(columns_list)));
+
+    query->set(query->columns_list, columns);
     query->set(query->storage, storage);
     query->set(query->as_table_function, as_table_function);
 
@@ -1159,31 +1165,37 @@ bool ParserCreateTableQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expe
     {
         /// If engine is not set will use default one
         if (!query->storage)
-            query->set(query->storage, make_intrusive<ASTStorage>());
+        {
+            storage = make_intrusive<ASTStorage>();
+            query->set(query->storage, storage);
+        }
         else if (query->storage->primary_key)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Multiple primary keys are not allowed.");
 
-        query->storage->set(query->storage->primary_key, query->columns_list->primary_key->ptr());
+        storage->set(storage->primary_key, query->columns_list->primary_key->ptr());
         /// Remove from columns_list: ASTColumns::formatImpl does not output primary_key,
         /// so keeping it causes AST inconsistency after format+reparse.
-        query->columns_list->reset(query->columns_list->primary_key);
+        columns->reset(columns->primary_key);
         /// Normalize children order: `set()` always appends, but the canonical order
         /// (used by clone/format) expects primary_key before order_by.
-        query->storage->normalizeChildrenOrder();
+        storage->normalizeChildrenOrder();
     }
 
     if (query->columns_list && (query->columns_list->primary_key_from_columns))
     {
         /// If engine is not set will use default one
         if (!query->storage)
-            query->set(query->storage, make_intrusive<ASTStorage>());
+        {
+            storage = make_intrusive<ASTStorage>();
+            query->set(query->storage, storage);
+        }
         else if (query->storage->primary_key)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Multiple primary keys are not allowed.");
 
-        query->storage->set(query->storage->primary_key, query->columns_list->primary_key_from_columns->ptr());
+        storage->set(storage->primary_key, query->columns_list->primary_key_from_columns->ptr());
         /// Remove from columns_list for the same reason as above.
-        query->columns_list->reset(query->columns_list->primary_key_from_columns);
-        query->storage->normalizeChildrenOrder();
+        columns->reset(columns->primary_key_from_columns);
+        storage->normalizeChildrenOrder();
     }
 
     if (comment)
@@ -1709,7 +1721,10 @@ bool ParserCreateViewQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
     if (query->table)
         query->children.push_back(query->table);
 
-    query->set(query->columns_list, columns_list);
+    /// The list of columns is modified below through the local pointer, when a PRIMARY KEY is declared in it.
+    auto columns = boost::static_pointer_cast<ASTColumns>(IAST::mutate(std::move(columns_list)));
+
+    query->set(query->columns_list, columns);
     query->set(query->aliases_list, aliases_list);
 
     if (refresh_strategy)
@@ -1739,13 +1754,13 @@ bool ParserCreateViewQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
         /// If engine is not set will use default one
         if (!storage)
             storage = make_intrusive<ASTStorage>();
-        auto & storage_ref = typeid_cast<ASTStorage &>(*storage);
+        auto & storage_ref = typeid_cast<ASTStorage &>(IAST::mutateInPlace(storage));
         if (storage_ref.primary_key)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Multiple primary keys are not allowed.");
         storage_ref.set(storage_ref.primary_key, query->columns_list->primary_key->ptr());
         /// Remove from columns_list: ASTColumns::formatImpl does not output primary_key,
         /// so keeping it causes AST inconsistency after format+reparse.
-        query->columns_list->reset(query->columns_list->primary_key);
+        columns->reset(columns->primary_key);
         storage_ref.normalizeChildrenOrder();
     }
 
@@ -1754,12 +1769,12 @@ bool ParserCreateViewQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
         /// If engine is not set will use default one
         if (!storage)
             storage = make_intrusive<ASTStorage>();
-        auto & storage_ref = typeid_cast<ASTStorage &>(*storage);
+        auto & storage_ref = typeid_cast<ASTStorage &>(IAST::mutateInPlace(storage));
         if (storage_ref.primary_key)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Multiple primary keys are not allowed.");
         storage_ref.set(storage_ref.primary_key, query->columns_list->primary_key_from_columns->ptr());
         /// Remove from columns_list for the same reason as above.
-        query->columns_list->reset(query->columns_list->primary_key_from_columns);
+        columns->reset(columns->primary_key_from_columns);
         storage_ref.normalizeChildrenOrder();
     }
 

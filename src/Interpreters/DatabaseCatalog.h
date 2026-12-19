@@ -31,6 +31,7 @@ namespace DB
 
 class IDatabase;
 class Exception;
+class ASTCreateQuery;
 class ColumnsDescription;
 struct ConstraintsDescription;
 class IDisk;
@@ -53,14 +54,16 @@ struct TemporaryTableHolder : boost::noncopyable, WithContext
 {
     using Creator = std::function<StoragePtr (const StorageID &)>;
 
-    TemporaryTableHolder(ContextPtr context, const Creator & creator, const ASTPtr & query = {});
+    /// If the query that creates the table is passed, the name, the database and the UUID of the temporary table
+    /// are set in it before `creator` is called, so the caller goes on with the query of the table as it is created.
+    TemporaryTableHolder(ContextPtr context, const Creator & creator, ASTCreateQuery * create = nullptr);
 
     /// Creates temporary table with Engine=Memory
     TemporaryTableHolder(
         ContextPtr context,
         const ColumnsDescription & columns,
         const ConstraintsDescription & constraints,
-        const ASTPtr & query = {},
+        ASTCreateQuery * create = nullptr,
         bool create_for_global_subquery = false);
 
     TemporaryTableHolder(TemporaryTableHolder && rhs) noexcept;
@@ -296,7 +299,7 @@ public:
     void startReplicatedDDLQueries();
     bool canPerformReplicatedDDLQueries() const;
 
-    void updateMetadataFile(const String & database_name, const ASTPtr & create_query);
+    void updateMetadataFile(const String & database_name, ASTPtr create_query);
     bool hasDatalakeCatalogs() const;
     bool isDatalakeCatalog(const String & database_name) const;
     bool hasRemoteDatabases() const;

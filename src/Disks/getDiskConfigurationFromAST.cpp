@@ -176,7 +176,7 @@ Poco::AutoPtr<Poco::XML::Document> getDiskConfigurationFromASTImpl(
         if (function_args.size() < 2)
             throwBadConfiguration("expected key=value arguments");
 
-        auto * key_identifier = function_args[0]->as<ASTIdentifier>();
+        const auto * key_identifier = function_args[0]->as<ASTIdentifier>();
         if (!key_identifier)
             throwBadConfiguration("expected the key (key=value) to be identifier");
 

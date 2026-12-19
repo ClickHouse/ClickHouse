@@ -15,7 +15,7 @@ class ASTUpdateQuery : public ASTQueryWithTableAndOutput, public ASTQueryWithOnC
 {
 public:
     String getID(char delim) const final;
-    ASTPtr clone() const final;
+    MutableASTPtr clone() const final;
     QueryKind getQueryKind() const override { return QueryKind::Update; }
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
@@ -37,11 +37,13 @@ protected:
 
     /// These members are separate pointers to nodes that `children` holds too, so a visitor that
     /// replaces a child has to be able to repair them.
-    void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override
     {
         f(nullptr, &partition);
+        f(nullptr, &partitions);
         f(nullptr, &predicate);
         f(nullptr, &assignments);
+        ASTQueryWithTableAndOutput::forEachPointerToChild(f);
     }
 };
 

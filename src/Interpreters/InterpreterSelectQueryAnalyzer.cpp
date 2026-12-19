@@ -122,7 +122,7 @@ ASTPtr normalizeAndValidateQuery(const ASTPtr & query, const Names & column_name
     tables_in_select_query_element_ast->children.push_back(std::move(result_table_expression_ast));
     tables_in_select_query_element_ast->table_expression = tables_in_select_query_element_ast->children.back();
 
-    ASTPtr tables_in_select_query_ast = make_intrusive<ASTTablesInSelectQuery>();
+    auto tables_in_select_query_ast = make_intrusive<ASTTablesInSelectQuery>();
     tables_in_select_query_ast->children.push_back(std::move(tables_in_select_query_element_ast));
 
     select_query->setExpression(ASTSelectQuery::Expression::TABLES, std::move(tables_in_select_query_ast));
@@ -202,7 +202,7 @@ SelectQueryOptions buildSelectQueryOptions(const SelectQueryOptions & select_que
 
 template <typename... Args>
 PlanWithParallelReplicas buildQueryPlanForAutomaticParallelReplicas(
-    const ASTPtr & ast,
+    const MutableASTPtr & ast,
     const ContextMutablePtr & ctx,
     const SelectQueryOptions & select_options,
     const QueryTreeNodePtr & single_node_query_tree,
@@ -308,7 +308,7 @@ PlanWithParallelReplicas buildQueryPlanForAutomaticParallelReplicas(
         std::string_view{"automatic_parallel_replicas_mode"},
         std::string_view{"force_primary_key"},
     };
-    removeSettingsFromQueryTopLevel(ast, settings_overridden_for_this_plan);
+    removeSettingsFromQueryTopLevel(*ast, settings_overridden_for_this_plan);
 
     InterpreterSelectQueryAnalyzer interpreter(ast, ctx, select_options, std::forward<Args>(interpreter_args)...);
 

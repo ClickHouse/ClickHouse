@@ -43,6 +43,15 @@ public:
     void cloneTableOptions(ASTQueryWithTableAndOutput & cloned) const;
 
     void updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const override;
+
+protected:
+    /// The classes that override it have to call this one as well.
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override
+    {
+        f(nullptr, &database);
+        f(nullptr, &table);
+        ASTQueryWithOutput::forEachPointerToChild(f);
+    }
 };
 
 
@@ -52,7 +61,7 @@ class ASTQueryWithTableAndOutputImpl : public ASTQueryWithTableAndOutput
 public:
     String getID(char delim) const override { return AstIDAndQueryNames::ID + (delim + getDatabase()) + delim + getTable(); }
 
-    ASTPtr clone() const override
+    MutableASTPtr clone() const override
     {
         auto res = make_intrusive<ASTQueryWithTableAndOutputImpl<AstIDAndQueryNames>>(*this);
         res->children.clear();

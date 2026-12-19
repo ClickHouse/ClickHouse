@@ -33,7 +33,8 @@ InterpreterUndropQuery::InterpreterUndropQuery(const ASTPtr & query_ptr_, Contex
 BlockIO InterpreterUndropQuery::execute()
 {
     auto component_guard = Coordination::setCurrentComponent("InterpreterUndropQuery::execute");
-    auto & undrop = query_ptr->as<ASTUndropQuery &>();
+    /// The query is modified in place: the caller logs and forwards it as it was executed.
+    auto & undrop = query_ptr->assumeMutableRef().as<ASTUndropQuery &>();
     if (!undrop.cluster.empty())
     {
         /// Check the grant before `maybeRemoveOnCluster` looks at the database, so its existence and engine are not revealed.

@@ -1392,10 +1392,14 @@ static void stripInitiatorOnlySettingsFromQueryText(ASTInsertQuery & query)
     /// `default_settings`), pruning emptied clauses.
     if (query.select)
     {
-        ClusterProxy::stripInitiatorOnlySettingsFromQuery(query.select);
-        if (auto * union_query = query.select->as<ASTSelectWithUnionQuery>(); union_query && union_query->list_of_selects)
-            for (const auto & arm : union_query->list_of_selects->children)
-                ClusterProxy::stripInitiatorOnlySettingsFromQuery(arm);
+        IAST & select = query.mutableChild(query.select);
+        ClusterProxy::stripInitiatorOnlySettingsFromQuery(select);
+        if (auto * union_query = select.as<ASTSelectWithUnionQuery>(); union_query && union_query->list_of_selects)
+        {
+            IAST & list_of_selects = union_query->mutableChild(union_query->list_of_selects);
+            for (size_t i = 0; i < list_of_selects.children.size(); ++i)
+                ClusterProxy::stripInitiatorOnlySettingsFromQuery(list_of_selects.mutableChild(i));
+        }
     }
 
     if (!query.settings_ast)

@@ -10,7 +10,7 @@
 namespace DB
 {
 
-bool InsertQuerySettingsPushDownMatcher::needChildVisit(ASTPtr & node, const ASTPtr & child)
+bool InsertQuerySettingsPushDownMatcher::needChildVisit(const ASTPtr & node, const ASTPtr & child)
 {
     if (node->as<ASTSelectWithUnionQuery>())
         return true;
@@ -21,13 +21,13 @@ bool InsertQuerySettingsPushDownMatcher::needChildVisit(ASTPtr & node, const AST
     return false;
 }
 
-void InsertQuerySettingsPushDownMatcher::visit(ASTPtr & ast, Data & data)
+void InsertQuerySettingsPushDownMatcher::visit(const ASTPtr & ast, Data & data)
 {
-    if (auto * select_query = ast->as<ASTSelectQuery>())
+    if (const auto * select_query = ast->as<ASTSelectQuery>())
         visit(*select_query, ast, data);
 }
 
-void InsertQuerySettingsPushDownMatcher::visit(ASTSelectQuery & select_query, ASTPtr &, Data & data)
+void InsertQuerySettingsPushDownMatcher::visit(const ASTSelectQuery & select_query, const ASTPtr &, Data & data)
 {
     ASTPtr select_settings_ast = select_query.settings();
     if (!select_settings_ast)
@@ -41,10 +41,10 @@ void InsertQuerySettingsPushDownMatcher::visit(ASTSelectQuery & select_query, AS
         return;
     }
 
-    SettingsChanges & select_settings = select_settings_ast->as<ASTSetQuery &>().changes;
-    SettingsChanges & insert_settings = insert_settings_ast->as<ASTSetQuery &>().changes;
+    const SettingsChanges & select_settings = select_settings_ast->as<ASTSetQuery &>().changes;
+    SettingsChanges & insert_settings = IAST::mutateInPlace(insert_settings_ast).as<ASTSetQuery &>().changes;
 
-    for (auto & setting : select_settings)
+    for (const auto & setting : select_settings)
     {
         auto it = std::find_if(insert_settings.begin(), insert_settings.end(), [&](auto & select_setting)
         {

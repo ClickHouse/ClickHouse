@@ -384,8 +384,9 @@ std::optional<BlockIO> tryExecute(const ASTPtr & query_ptr, ContextMutablePtr cu
 {
     if (std::is_same_v<ASTCreateSQLFunctionQuery, T>)
     {
-        /// Normalize function names in substituted SQL expression
-        FunctionNameNormalizer::visit(query_ptr.get());
+        /// Normalize function names in substituted SQL expression.
+        /// The query of the interpreter is modified in place: the caller logs and forwards it as it was executed.
+        FunctionNameNormalizer::visit(&query_ptr->assumeMutableRef());
     }
     const auto updated_query_ptr = removeOnClusterClauseIfNeeded(query_ptr, current_context);
     auto * create_function_query = updated_query_ptr->as<T>();

@@ -198,7 +198,7 @@ String ASTUserNameWithHost::getStringFromAST(const ASTPtr & ast) const
         ErrorCodes::LOGICAL_ERROR, "Unsupported type '{}' in ASTUserNameWithHost for formatting to String", ast ? ast->getID() : "NULL");
 }
 
-ASTPtr ASTUserNameWithHost::clone() const
+MutableASTPtr ASTUserNameWithHost::clone() const
 {
     auto clone = make_intrusive<ASTUserNameWithHost>(*this);
     clone->children.clear();

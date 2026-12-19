@@ -69,7 +69,7 @@ private:
     const char * getStorageEngineName() const override { return "MySQL"; }
 
     ColumnsDescription getActualTableStructure(ContextPtr context, bool is_insert_query) const override;
-    void parseArguments(const ASTPtr & ast_function, ContextPtr context) override;
+    void parseArguments(IAST & ast_function, ContextPtr context) override;
 
     mutable std::optional<mysqlxx::PoolWithFailover> pool;
     std::optional<StorageMySQL::Configuration> configuration;
@@ -81,9 +81,9 @@ private:
     std::optional<MySQLSettings> effective_settings;
 };
 
-void TableFunctionMySQL::parseArguments(const ASTPtr & ast_function, ContextPtr context)
+void TableFunctionMySQL::parseArguments(IAST & ast_function, ContextPtr context)
 {
-    const auto & args_func = ast_function->as<ASTFunction &>();
+    const auto & args_func = ast_function.as<ASTFunction &>();
 
     if (!args_func.arguments)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Table function 'mysql' must have arguments.");

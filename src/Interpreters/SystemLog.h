@@ -1669,7 +1669,7 @@ public:
 
     String getID(char) const override { return "Storage with comment definition"; }
 
-    ASTPtr clone() const override
+    MutableASTPtr clone() const override
     {
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method clone is not supported");
     }
@@ -1931,8 +1931,8 @@ private:
 
     /// flushImpl can be executed only in saving_thread.
     void flushImpl(const SystemLogQueueBase::Batch & to_flush, uint64_t to_flush_end);
-    ASTPtr getCreateTableQuery();
-    ASTPtr getCreateUnionTableQuery();
+    MutableASTPtr getCreateTableQuery();
+    MutableASTPtr getCreateUnionTableQuery();
 
     /// Creates or updates the `all_...` union table if it is configured.
     /// The table is stateless (a proxy over the `merge`/`clusterAllReplicas` table functions),

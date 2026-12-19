@@ -376,7 +376,7 @@ ASTPtr tryBuildAdditionalFilterAST(
 
         if (node->column)
         {
-            ASTPtr literal;
+            MutableASTPtr literal;
             if (typeNeedsExactLiteralSerialization(*node->result_type))
                 /// Serialize decimal-backed constants (`Decimal`/`DateTime64`/`Time64`, incl. nested) and the
                 /// active member of a `Variant` exactly, so the shard cannot re-parse either into another type.

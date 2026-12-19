@@ -22,7 +22,7 @@ public:
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
 
-    ASTPtr clone() const override
+    MutableASTPtr clone() const override
     {
         auto clone = make_intrusive<ASTSubquery>(*this);
         clone->cloneChildren();

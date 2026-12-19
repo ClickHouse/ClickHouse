@@ -9,7 +9,7 @@
 namespace DB
 {
 
-ASTPtr ASTCreateHandlerQuery::clone() const
+MutableASTPtr ASTCreateHandlerQuery::clone() const
 {
     auto res = make_intrusive<ASTCreateHandlerQuery>(*this);
     res->children.clear();

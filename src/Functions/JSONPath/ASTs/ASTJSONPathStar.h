@@ -9,7 +9,7 @@ class ASTJSONPathStar : public IAST
 public:
     String getID(char) const override { return "ASTJSONPathStar"; }
 
-    ASTPtr clone() const override { return make_intrusive<ASTJSONPathStar>(*this); }
+    MutableASTPtr clone() const override { return make_intrusive<ASTJSONPathStar>(*this); }
 };
 
 }

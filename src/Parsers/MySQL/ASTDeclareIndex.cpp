@@ -30,7 +30,7 @@ protected:
     }
 };
 
-ASTPtr ASTDeclareIndex::clone() const
+MutableASTPtr ASTDeclareIndex::clone() const
 {
     auto res = make_intrusive<ASTDeclareIndex>(*this);
     res->children.clear();

@@ -22,11 +22,11 @@ public:
     };
     Kind kind = Kind::SET_ROLE;
 
-    boost::intrusive_ptr<ASTRolesOrUsersSet> roles;
-    boost::intrusive_ptr<ASTRolesOrUsersSet> to_users;
+    boost::intrusive_ptr<const ASTRolesOrUsersSet> roles;
+    boost::intrusive_ptr<const ASTRolesOrUsersSet> to_users;
 
     String getID(char) const override;
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
 
     QueryKind getQueryKind() const override { return QueryKind::Set; }
 
@@ -35,7 +35,7 @@ public:
         return removeOnCluster<ASTSetRoleQuery>(clone());
     }
 
-    void replaceCurrentUserTag(const String & current_user_name) const;
+    void replaceCurrentUserTag(const String & current_user_name);
 
 protected:
     void formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState &, FormatStateStacked) const override;

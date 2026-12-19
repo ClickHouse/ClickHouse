@@ -14,7 +14,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
 }
 
-ASTPtr ASTTimeInterval::clone() const
+MutableASTPtr ASTTimeInterval::clone() const
 {
     return make_intrusive<ASTTimeInterval>(*this);
 }

@@ -789,7 +789,7 @@ bool ParserAlterCommand::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
                 {
                     if (!ParserIdentifierWithOptionalParameters{}.parse(pos, command_snapshot_desc, expected))
                         return false;
-                    command_snapshot_desc->as<ASTFunction &>().setKind(ASTFunction::Kind::BACKUP_NAME);
+                    IAST::mutateInPlace(command_snapshot_desc).as<ASTFunction &>().setKind(ASTFunction::Kind::BACKUP_NAME);
                 }
             }
             else if (bool is_modify = s_modify_column.ignore(pos, expected); is_modify || s_alter_column.ignore(pos, expected))
@@ -918,7 +918,7 @@ bool ParserAlterCommand::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
                     if (!partition_list_parser.parse(pos, partition_list_ast, expected))
                         return false;
 
-                    auto & partition_list = partition_list_ast->as<ASTExpressionList &>();
+                    auto & partition_list = IAST::mutateInPlace(partition_list_ast).as<ASTExpressionList &>();
                     if (partition_list.children.size() == 1)
                         command_partition = std::move(partition_list.children[0]);
                     else
@@ -958,7 +958,7 @@ bool ParserAlterCommand::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
                     if (!partition_list_parser.parse(pos, partition_list_ast, expected))
                         return false;
 
-                    auto & partition_list = partition_list_ast->as<ASTExpressionList &>();
+                    auto & partition_list = IAST::mutateInPlace(partition_list_ast).as<ASTExpressionList &>();
                     if (partition_list.children.size() == 1)
                         command_partition = std::move(partition_list.children[0]);
                     else

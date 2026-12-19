@@ -91,7 +91,7 @@ public:
     /// Passing nullptr to setTableASTWithQueryParams removes that AST.
     void setTableASTWithQueryParams(ViewTarget::Kind kind, ASTPtr new_table_ast);
     bool hasTableASTWithQueryParams(ViewTarget::Kind kind) const;
-    ASTPtr getTableASTWithQueryParams(ViewTarget::Kind kind);
+    ASTPtr getTableASTWithQueryParams(ViewTarget::Kind kind) const;
 
     /// Sets the StorageID of the target table, if it's not inner.
     /// That storage ID can be seen for example after "TO" in a statement like CREATE MATERIALIZED VIEW ... TO ...
@@ -115,12 +115,12 @@ public:
     /// Sets the table engine of the target table, if it's inner.
     /// That engine can be seen for example after "ENGINE" in a statement like CREATE MATERIALIZED VIEW ... ENGINE ...
     void setInnerEngine(ViewTarget::Kind kind, ASTPtr new_inner_engine);
-    ASTStorage * getInnerEngine(ViewTarget::Kind kind) const;
-    VectorWithMemoryTracking<ASTStorage *> getInnerEngines() const;
+    const ASTStorage * getInnerEngine(ViewTarget::Kind kind) const;
+    VectorWithMemoryTracking<const ASTStorage *> getInnerEngines() const;
 
     /// Sets the column list for the inner target table.
     void setInnerColumns(ViewTarget::Kind kind, ASTPtr new_inner_columns);
-    ASTColumns * getInnerColumns(ViewTarget::Kind kind) const;
+    const ASTColumns * getInnerColumns(ViewTarget::Kind kind) const;
 
     /// Returns a list of all kinds of views in this ASTViewTargets.
     VectorWithMemoryTracking<ViewTarget::Kind> getKinds() const;
@@ -135,7 +135,7 @@ public:
 
     String getID(char) const override { return "ViewTargets"; }
 
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
 
@@ -150,7 +150,7 @@ public:
 
 protected:
     void formatImpl(WriteBuffer & ostr, const FormatSettings & s, FormatState & state, FormatStateStacked frame) const override;
-    void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override;
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override;
 
 private:
     /// Rebuilds `children` from `targets` in the order `formatTarget` writes the clauses.

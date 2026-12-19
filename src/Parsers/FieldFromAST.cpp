@@ -5,7 +5,7 @@
 #include <Parsers/isDiskFunction.h>
 #include <Common/HiddenSecret.h>
 #include <Common/assert_cast.h>
-#include <Interpreters/InDepthNodeVisitor.h>
+#include <Common/checkStackSize.h>
 
 
 namespace DB
@@ -42,66 +42,66 @@ bool FieldFromASTImpl::isSecret() const
     return isDiskFunction(ast);
 }
 
-class DiskConfigurationMasker
+namespace
 {
-public:
-    struct Data {};
 
-    static bool needChildVisit(const ASTPtr &, const ASTPtr &) { return true; }
+/// Replaces the secret arguments of the disk functions in the tree. Visits children first.
+void hideDiskConfiguration(IAST & ast)
+{
+    checkStackSize();
 
-    static void visit(ASTPtr & ast, Data &)
+    for (size_t i = 0; i < ast.children.size(); ++i)
+        hideDiskConfiguration(ast.mutableChild(i));
+
+    if (!isDiskFunction(ast.ptr()))
+        return;
+
+    auto & disk_function = assert_cast<ASTFunction &>(ast);
+    auto & disk_function_args_expr = assert_cast<ASTExpressionList &>(disk_function.mutableChild(disk_function.arguments));
+    auto & disk_function_args = disk_function_args_expr.children;
+
+    auto is_secret_arg = [](const std::string & arg_name)
     {
-        if (isDiskFunction(ast))
+        /// We allow to not hide type of the disk, e.g. disk(type = s3, ...)
+        /// and also nested disk, e.g. disk = 'disk_name'
+        return arg_name != "type" && arg_name != "disk" && arg_name != "name" ;
+    };
+
+    for (size_t arg_index = 0; arg_index < disk_function_args.size(); ++arg_index)
+    {
+        const auto * setting_function = disk_function_args[arg_index]->as<ASTFunction>();
+        const auto * function_args_expr = setting_function && setting_function->name == "equals" && setting_function->arguments
+            ? setting_function->arguments->as<ASTExpressionList>()
+            : nullptr;
+        const auto * key_identifier = function_args_expr && !function_args_expr->children.empty()
+            ? function_args_expr->children[0]->as<ASTIdentifier>()
+            : nullptr;
+
+        /// Not `key = value`, so the parser rejects it: hide it whole, a throw here would log the query unmasked.
+        if (!key_identifier)
         {
-            auto & disk_function = assert_cast<ASTFunction &>(*ast);
-            auto * disk_function_args_expr = assert_cast<ASTExpressionList *>(disk_function.arguments.get());
-            auto & disk_function_args = disk_function_args_expr->children;
+            disk_function_args[arg_index] = make_intrusive<ASTLiteral>(String(HIDDEN_SECRET));
+            continue;
+        }
 
-            auto is_secret_arg = [](const std::string & arg_name)
-            {
-                /// We allow to not hide type of the disk, e.g. disk(type = s3, ...)
-                /// and also nested disk, e.g. disk = 'disk_name'
-                return arg_name != "type" && arg_name != "disk" && arg_name != "name" ;
-            };
-
-            for (auto & arg : disk_function_args)
-            {
-                auto * setting_function = arg->as<ASTFunction>();
-                auto * function_args_expr = setting_function && setting_function->name == "equals" && setting_function->arguments
-                    ? setting_function->arguments->as<ASTExpressionList>()
-                    : nullptr;
-                const auto * key_identifier = function_args_expr && !function_args_expr->children.empty()
-                    ? function_args_expr->children[0]->as<ASTIdentifier>()
-                    : nullptr;
-
-                /// Not `key = value`, so the parser rejects it: hide it whole, a throw here would log the query unmasked.
-                if (!key_identifier)
-                {
-                    arg = make_intrusive<ASTLiteral>(String(HIDDEN_SECRET));
-                    continue;
-                }
-
-                if (is_secret_arg(key_identifier->name()))
-                {
-                    auto & function_args = function_args_expr->children;
-                    for (size_t i = 1; i < function_args.size(); ++i)
-                        function_args[i] = make_intrusive<ASTLiteral>(String(HIDDEN_SECRET));
-                }
-            }
+        if (is_secret_arg(key_identifier->name()))
+        {
+            auto & setting = assert_cast<ASTFunction &>(disk_function_args_expr.mutableChild(arg_index));
+            auto & function_args = setting.mutableChild(setting.arguments).children;
+            for (size_t i = 1; i < function_args.size(); ++i)
+                function_args[i] = make_intrusive<ASTLiteral>(String(HIDDEN_SECRET));
         }
     }
-};
+}
 
-/// Visits children first.
-using HideDiskConfigurationVisitor = InDepthNodeVisitor<DiskConfigurationMasker, false>;
+}
 
 String FieldFromASTImpl::toString(bool show_secrets) const
 {
     if (!show_secrets && isDiskFunction(ast))
     {
         auto hidden = ast->clone();
-        HideDiskConfigurationVisitor::Data data{};
-        HideDiskConfigurationVisitor{data}.visit(hidden);
+        hideDiskConfiguration(*hidden);
         return hidden->formatWithSecretsOneLine();
     }
 

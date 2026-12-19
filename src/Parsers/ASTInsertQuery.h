@@ -61,7 +61,7 @@ public:
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
 
-    ASTPtr clone() const override
+    MutableASTPtr clone() const override
     {
         auto res = make_intrusive<ASTInsertQuery>(*this);
         res->children.clear();
@@ -84,6 +84,20 @@ public:
 
 protected:
     void formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const override;
+
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override
+    {
+        f(nullptr, &database);
+        f(nullptr, &table);
+        f(nullptr, &columns);
+        f(nullptr, &table_function);
+        f(nullptr, &partition_by);
+        f(nullptr, &settings_ast);
+        f(nullptr, &select);
+        f(nullptr, &returning);
+        f(nullptr, &infile);
+        f(nullptr, &compression);
+    }
     void updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const override;
 };
 

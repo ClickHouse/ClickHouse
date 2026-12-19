@@ -255,7 +255,7 @@ QueryTreeNodePtr TableNode::cloneImpl() const
     return result_table_node;
 }
 
-ASTPtr TableNode::toASTImpl(const ConvertToASTOptions & /* options */) const
+MutableASTPtr TableNode::toASTImpl(const ConvertToASTOptions & /* options */) const
 {
     return toASTIdentifier();
 }

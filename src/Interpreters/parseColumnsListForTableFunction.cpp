@@ -258,7 +258,7 @@ ColumnsDescription parseColumnsListFromString(const std::string & structure, con
         settings[Setting::max_parser_depth],
         settings[Setting::max_parser_backtracks]);
 
-    if (!dynamic_cast<ASTExpressionList *>(columns_list_raw.get()))
+    if (!dynamic_cast<const ASTExpressionList *>(columns_list_raw.get()))
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Could not cast AST to ASTExpressionList");
 
     auto columns_list = make_intrusive<ASTColumns>();
@@ -298,7 +298,7 @@ bool tryParseColumnsListFromString(const std::string & structure, ColumnsDescrip
     if (!columns_list_raw)
         return false;
 
-    if (!dynamic_cast<ASTExpressionList *>(columns_list_raw.get()))
+    if (!dynamic_cast<const ASTExpressionList *>(columns_list_raw.get()))
     {
         error = fmt::format("Invalid columns declaration list: \"{}\"", structure);
         return false;
@@ -329,7 +329,7 @@ bool tryParseColumnsListFromString(const std::string & structure, ColumnsDescrip
 namespace
 {
 
-void replaceObjectIdentifiersWithLiterals(ASTPtr & ast, const ColumnsDescription & columns)
+void replaceObjectIdentifiersWithLiterals(IAST & ast, const ColumnsDescription & columns)
 {
     auto replace_if_not_column = [&](ASTPtr & argument)
     {
@@ -338,16 +338,16 @@ void replaceObjectIdentifiersWithLiterals(ASTPtr & ast, const ColumnsDescription
             argument = make_intrusive<ASTLiteral>(identifier->name());
     };
 
-    if (auto * function = ast->as<ASTFunction>(); function && function->arguments)
+    if (auto * function = ast.as<ASTFunction>(); function && function->arguments)
     {
-        auto & arguments = function->arguments->children;
+        auto & arguments = function->mutableChild(function->arguments).children;
         if (!arguments.empty() && (functionIsDictGet(function->name) || functionIsJoinGet(function->name)))
             replace_if_not_column(arguments[0]);
         else if (arguments.size() == 2 && functionIsInOrGlobalInOperator(function->name))
             replace_if_not_column(arguments[1]);
     }
-    for (auto & child : ast->children)
-        replaceObjectIdentifiersWithLiterals(child, columns);
+    for (size_t i = 0; i < ast.children.size(); ++i)
+        replaceObjectIdentifiersWithLiterals(ast.mutableChild(i), columns);
 }
 
 }
@@ -356,7 +356,7 @@ NameSet getStorageColumnsReadByDefault(const ColumnsDescription & columns, const
 {
     RequiredSourceColumnsVisitor::Data data;
     auto expression = column.default_desc.expression->clone();
-    replaceObjectIdentifiersWithLiterals(expression, columns);
+    replaceObjectIdentifiersWithLiterals(*expression, columns);
     RequiredSourceColumnsVisitor(data).visit(expression);
     NameSet storage_reads;
     for (const auto & read : data.requiredColumns())

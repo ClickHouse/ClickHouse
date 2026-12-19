@@ -156,7 +156,7 @@ void KeeperClientBase::processQueryText(const String & text)
                 return;
             }
 
-            auto * query = res->as<ASTKeeperQuery>();
+            const auto * query = res->as<ASTKeeperQuery>();
 
             auto command = KeeperClientBase::commands.find(query->command);
             command->second->execute(query, this);

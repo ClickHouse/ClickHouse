@@ -22,7 +22,7 @@ bool ParserSelectWithUnionQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & 
     /// flatten `SELECT 1 UNION (SELECT 1 UNION ALL SELECT 1)` -> `SELECT 1 UNION SELECT 1 UNION ALL SELECT 1`
 
     /// If we got only one child which is ASTSelectWithUnionQuery, just lift it up
-    auto & expr_list = list_node->as<ASTExpressionList &>();
+    auto & expr_list = IAST::mutateInPlace(list_node).as<ASTExpressionList &>();
     if (expr_list.children.size() == 1 && expr_list.children.at(0)->as<ASTSelectWithUnionQuery>())
     {
         node = std::move(expr_list.children.at(0));
@@ -31,10 +31,10 @@ bool ParserSelectWithUnionQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & 
     {
         auto select_with_union_query = make_intrusive<ASTSelectWithUnionQuery>();
 
-        node = select_with_union_query;
         select_with_union_query->list_of_selects = list_node;
-        select_with_union_query->children.push_back(select_with_union_query->list_of_selects);
+        select_with_union_query->children.push_back(std::move(list_node));
         select_with_union_query->list_of_modes = parser.getUnionModes();
+        node = std::move(select_with_union_query);
     }
 
     /// The query can be followed by a chain of pipe operators, e.g.: FROM t |> WHERE x |> LIMIT 1.

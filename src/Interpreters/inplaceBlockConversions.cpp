@@ -73,13 +73,13 @@ namespace ErrorCodes
 namespace
 {
 /// The parameters of `lambda(tuple(x, y), body)`, see `RequiredSourceColumnsMatcher`.
-std::vector<ASTPtr *> getLambdaParameters(ASTFunction & lambda)
+std::vector<const ASTPtr *> getLambdaParameters(const ASTFunction & lambda)
 {
-    std::vector<ASTPtr *> res;
-    auto & parameters = lambda.arguments->children[0];
-    if (auto * parameters_tuple = parameters->as<ASTFunction>(); parameters_tuple && parameters_tuple->arguments)
+    std::vector<const ASTPtr *> res;
+    const auto & parameters = lambda.arguments->children[0];
+    if (const auto * parameters_tuple = parameters->as<ASTFunction>(); parameters_tuple && parameters_tuple->arguments)
     {
-        for (auto & parameter : parameters_tuple->arguments->children)
+        for (const auto & parameter : parameters_tuple->arguments->children)
             if (parameter->as<ASTIdentifier>())
                 res.push_back(&parameter);
     }
@@ -88,9 +88,25 @@ std::vector<ASTPtr *> getLambdaParameters(ASTFunction & lambda)
     return res;
 }
 
-ASTFunction * tryGetLambda(const ASTPtr & ast)
+/// The same for a lambda of an expression that is rewritten in place, to replace the parameters.
+std::vector<ASTPtr *> getLambdaParameters(ASTFunction & lambda)
 {
-    auto * function = ast->as<ASTFunction>();
+    std::vector<ASTPtr *> res;
+    auto & parameters = lambda.arguments->assumeMutableRef().children[0];
+    if (const auto * parameters_tuple = parameters->as<ASTFunction>(); parameters_tuple && parameters_tuple->arguments)
+    {
+        for (auto & parameter : parameters_tuple->arguments->assumeMutableRef().children)
+            if (parameter->as<ASTIdentifier>())
+                res.push_back(&parameter);
+    }
+    else if (parameters->as<ASTIdentifier>())
+        res.push_back(&parameters);
+    return res;
+}
+
+const ASTFunction * tryGetLambda(const ASTPtr & ast)
+{
+    const auto * function = ast->as<ASTFunction>();
     if (function && function->name == "lambda" && function->arguments && function->arguments->children.size() == 2)
         return function;
     return nullptr;
@@ -188,17 +204,17 @@ void renameLambdaBodyAliases(ASTPtr & ast, const String & old_name, const String
     checkStackSize();
 
     if (ast->tryGetAlias() == old_name)
-        ast->setAlias(new_name);
+        ast->assumeMutableRef().setAlias(new_name);
 
     if (tryGetLambda(ast))
         return;
 
-    for (auto & child : ast->children)
+    for (auto & child : ast->assumeMutableRef().children)
         renameLambdaBodyAliases(child, old_name, new_name);
 }
 
 /// The names that a lambda binds in its body: its parameters and the aliases of the expressions in its body.
-NameSet getLambdaBoundNames(ASTFunction & lambda)
+NameSet getLambdaBoundNames(const ASTFunction & lambda)
 {
     NameSet res;
     for (const auto * parameter : getLambdaParameters(lambda))
@@ -220,9 +236,10 @@ bool isLambdaParameterReference(const ASTIdentifier & identifier, const NameSet 
 void replaceIdentifier(ASTPtr & ast, std::vector<String> && name_parts)
 {
     auto alias = ast->tryGetAlias();
-    ast = make_intrusive<ASTIdentifier>(std::move(name_parts));
+    auto identifier = make_intrusive<ASTIdentifier>(std::move(name_parts));
     if (!alias.empty())
-        ast->setAlias(alias);
+        identifier->setAlias(alias);
+    ast = std::move(identifier);
 }
 
 bool hasFreeReference(const ASTPtr & ast, const String & name, const NameSet & lambda_parameters)
@@ -232,7 +249,7 @@ bool hasFreeReference(const ASTPtr & ast, const String & name, const NameSet & l
     if (const auto * identifier = ast->as<ASTIdentifier>())
         return identifier->name() == name && !isLambdaParameterReference(*identifier, lambda_parameters);
 
-    if (auto * lambda = tryGetLambda(ast))
+    if (const auto * lambda = tryGetLambda(ast))
     {
         NameSet parameters = lambda_parameters;
         parameters.merge(getLambdaBoundNames(*lambda));
@@ -324,9 +341,9 @@ void renameLambdaParameterReferences(
         return;
     }
 
-    if (auto * lambda = tryGetLambda(ast))
+    if (const auto * lambda = tryGetLambda(ast))
     {
-        auto & body = lambda->arguments->children[1];
+        auto & body = lambda->arguments->assumeMutableRef().children[1];
         NameSet nested = nested_parameters;
         auto bound_names = getLambdaBoundNames(*lambda);
         bool nested_rename_identifiers = rename_identifiers;
@@ -349,10 +366,10 @@ void renameLambdaParameterReferences(
         return;
     }
 
-    if (auto * function = ast->as<ASTFunction>(); function && rename_calls && function->name == old_name)
-        function->name = new_name;
+    if (const auto * function = ast->as<ASTFunction>(); function && rename_calls && function->name == old_name)
+        ast->assumeMutableRef().as<ASTFunction &>().name = new_name;
 
-    for (auto & child : ast->children)
+    for (auto & child : ast->assumeMutableRef().children)
         renameLambdaParameterReferences(child, old_name, new_name, sibling_parameters, rename_calls, callable_names, nested_parameters, rename_identifiers);
 }
 
@@ -378,19 +395,21 @@ void replaceIdentifierWithSubcolumnExtraction(
         if (identifier->name() == name && !isLambdaParameterReference(*identifier, lambda_parameters))
         {
             auto alias = ast->tryGetAlias();
-            ast = makeASTFunction("getSubcolumn", make_intrusive<ASTIdentifier>(column_name), make_intrusive<ASTLiteral>(subcolumn_name));
+            auto function = makeASTFunction("getSubcolumn", make_intrusive<ASTIdentifier>(column_name), make_intrusive<ASTLiteral>(subcolumn_name));
             if (!alias.empty())
-                ast->setAlias(alias);
+                function->setAlias(alias);
+            ast = std::move(function);
         }
         return;
     }
 
-    if (auto * lambda = tryGetLambda(ast))
+    if (tryGetLambda(ast))
     {
-        auto & body = lambda->arguments->children[1];
-        auto lambda_parameters_asts = getLambdaParameters(*lambda);
+        auto & lambda = ast->assumeMutableRef().as<ASTFunction &>();
+        auto & body = lambda.arguments->assumeMutableRef().children[1];
+        auto lambda_parameters_asts = getLambdaParameters(lambda);
 
-        auto bound_names = getLambdaBoundNames(*lambda);
+        auto bound_names = getLambdaBoundNames(lambda);
         NameSet parameters = lambda_parameters;
         parameters.insert(bound_names.begin(), bound_names.end());
 
@@ -448,7 +467,7 @@ void replaceIdentifierWithSubcolumnExtraction(
         return;
     }
 
-    for (auto & child : ast->children)
+    for (auto & child : ast->assumeMutableRef().children)
         replaceIdentifierWithSubcolumnExtraction(child, name, column_name, subcolumn_name, lambda_parameters, callable_names);
 }
 
@@ -458,7 +477,7 @@ void addDefaultRequiredExpressionsRecursively(
     const String & required_column_name,
     DataTypePtr required_column_type,
     const ColumnsDescription & columns,
-    ASTPtr default_expr_list_accum,
+    ASTExpressionList & default_expr_list_accum,
     NameSet & added_columns,
     bool null_as_default)
 {
@@ -478,7 +497,7 @@ void addDefaultRequiredExpressionsRecursively(
     if (column_default)
     {
         /// expressions must be cloned to prevent modification by the ExpressionAnalyzer
-        auto column_default_expr = column_default->expression->clone();
+        ASTPtr column_default_expr = column_default->expression->clone();
 
         /// Our default may depend on columns with default expr which not present in block
         /// we have to add them to block too
@@ -547,7 +566,7 @@ void addDefaultRequiredExpressionsRecursively(
             /// It may be fixed later or re-implemented properly for identical types.
             expr = makeASTFunction("_CAST", std::move(expr), required_type);
         }
-        default_expr_list_accum->children.emplace_back(setAlias(expr, required_column_name));
+        default_expr_list_accum.children.emplace_back(setAlias(expr, required_column_name));
 
         added_columns.emplace(required_column_name);
 
@@ -587,7 +606,7 @@ void addDefaultRequiredExpressionsRecursively(
             auto cast_expr = makeASTFunction("_CAST", std::move(expr), make_intrusive<ASTLiteral>(columns.get(required_column_name).type->getName()));
             expr = makeASTFunction("ifNull", make_intrusive<ASTIdentifier>(required_column_name), std::move(cast_expr));
         }
-        default_expr_list_accum->children.emplace_back(setAlias(expr, required_column_name));
+        default_expr_list_accum.children.emplace_back(setAlias(std::move(expr), required_column_name));
         added_columns.emplace(required_column_name);
     }
 }
@@ -595,11 +614,11 @@ void addDefaultRequiredExpressionsRecursively(
 
 ASTPtr defaultRequiredExpressions(const Block & block, const NamesAndTypesList & required_columns, const ColumnsDescription & columns, bool null_as_default)
 {
-    ASTPtr default_expr_list = make_intrusive<ASTExpressionList>();
+    auto default_expr_list = make_intrusive<ASTExpressionList>();
 
     NameSet added_columns;
     for (const auto & column : required_columns)
-        addDefaultRequiredExpressionsRecursively(block, column.name, column.type, columns, default_expr_list, added_columns, null_as_default);
+        addDefaultRequiredExpressionsRecursively(block, column.name, column.type, columns, *default_expr_list, added_columns, null_as_default);
 
     if (default_expr_list->children.empty())
         return nullptr;
@@ -609,7 +628,7 @@ ASTPtr defaultRequiredExpressions(const Block & block, const NamesAndTypesList &
 
 ASTPtr convertRequiredExpressions(Block & block, const NamesAndTypesList & required_columns, const ColumnDefaults & column_defaults, bool forbid_default_defaults)
 {
-    ASTPtr conversion_expr_list = make_intrusive<ASTExpressionList>();
+    auto conversion_expr_list = make_intrusive<ASTExpressionList>();
     for (const auto & required_column : required_columns)
     {
         if (!block.has(required_column.name))

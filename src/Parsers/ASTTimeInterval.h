@@ -19,7 +19,7 @@ public:
 
     String getID(char) const override { return "TimeInterval"; }
 
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
 

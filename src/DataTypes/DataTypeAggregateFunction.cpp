@@ -275,7 +275,7 @@ static DataTypePtr create(const ASTPtr & arguments)
      * it is parametric, or [ASTIdentifier, types...] - otherwise. If aggregate function has version in AST, then it will be:
      * [ASTLiteral, ASTFunction (or ASTIdentifier), types...].
      */
-    if (auto * version_ast = arguments->children[0]->as<ASTLiteral>())
+    if (const auto * version_ast = arguments->children[0]->as<ASTLiteral>())
     {
         if (arguments->children.size() < 2)
             throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,

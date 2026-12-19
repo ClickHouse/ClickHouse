@@ -114,7 +114,7 @@ bool parseSnapshotDestination(IParser::Pos & pos, Expected & expected, ASTPtr & 
     if (!ParserIdentifierWithOptionalParameters{}.parse(pos, snapshot_destination, expected))
         return false;
 
-    snapshot_destination->as<ASTFunction &>().setKind(ASTFunction::Kind::BACKUP_NAME);
+    IAST::mutateInPlace(snapshot_destination).as<ASTFunction &>().setKind(ASTFunction::Kind::BACKUP_NAME);
     return true;
 }
 }

@@ -32,9 +32,9 @@ VectorWithMemoryTracking<size_t> TableFunctionView::skipAnalysisForArguments(con
     return {0};
 }
 
-void TableFunctionView::parseArguments(const ASTPtr & ast_function, ContextPtr /*context*/)
+void TableFunctionView::parseArguments(IAST & ast_function, ContextPtr /*context*/)
 {
-    const auto * function = ast_function->as<ASTFunction>();
+    const auto * function = ast_function.as<ASTFunction>();
     if (function)
     {
         if (auto * select = function->tryGetQueryArgument())

@@ -96,8 +96,8 @@ class DropReplicaCommands : public SystemCommandContext
 public:
     explicit DropReplicaCommands(const SystemCommandContext & command_context) : SystemCommandContext(command_context) {}
 
-    void dropReplica(ASTSystemQuery & query);
-    void dropDatabaseReplica(ASTSystemQuery & query);
+    void dropReplica(const ASTSystemQuery & query);
+    void dropDatabaseReplica(const ASTSystemQuery & query);
 
 private:
     bool dropStorageReplica(const String & query_replica, const StoragePtr & storage);
@@ -107,7 +107,7 @@ private:
     std::optional<String> getDetachedDatabaseFromKeeperPath(const ASTSystemQuery & query_);
 };
 
-void DropReplicaCommands::dropReplica(ASTSystemQuery & query)
+void DropReplicaCommands::dropReplica(const ASTSystemQuery & query)
 {
     auto component_guard = Coordination::setCurrentComponent("InterpreterSystemQuery::dropReplica");
     if (query.replica.empty())
@@ -182,10 +182,10 @@ void DropReplicaCommands::dropReplica(ASTSystemQuery & query)
                     /// `is_active` check below would not catch it either. Skipping it is the destructive outcome,
                     /// and loading every such table defeats `lazy_load_tables`, so resolve its path from the stored
                     /// `CREATE TABLE` query the way loading the table would.
-                    ASTPtr create_ast = database->tryGetCreateTableQuery(iterator->name(), getContext());
-                    if (!create_ast)
+                    ASTPtr stored_create_ast = database->tryGetCreateTableQuery(iterator->name(), getContext());
+                    if (!stored_create_ast)
                         continue; /// Dropped meanwhile.
-                    create_ast = create_ast->clone();
+                    auto create_ast = stored_create_ast->clone();
                     auto & create_query = create_ast->as<ASTCreateQuery &>();
                     create_query.attach = true;
                     auto znode_info = extractZnodeInfoFromReplicatedTableDef(
@@ -414,7 +414,7 @@ DatabasePtr DropReplicaCommands::restoreDatabaseFromKeeperPath(
                 continue;
             }
             const auto & create_query_string = metadata_it->second;
-            auto query_ast = DatabaseReplicated::parseQueryFromMetadataInZooKeeper(
+            ASTPtr query_ast = DatabaseReplicated::parseQueryFromMetadataInZooKeeper(
                 getContext(),
                 /*database_name_=*/restoring_database_name,
                 /*zookeeper_path_=*/zookeeper_path,
@@ -524,7 +524,7 @@ std::optional<String> DropReplicaCommands::getDetachedDatabaseFromKeeperPath(con
     return std::nullopt;
 }
 
-void DropReplicaCommands::dropDatabaseReplica(ASTSystemQuery & query)
+void DropReplicaCommands::dropDatabaseReplica(const ASTSystemQuery & query)
 {
     if (query.replica.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Replica name is empty");
@@ -666,13 +666,13 @@ void registerSystemCommandsDropReplica(SystemCommandFactory & factory)
     /// so it cannot narrow the check to the affected databases as `checkAccessForDropWholeReplica` does locally.
     const auto access_on_cluster = tableAccessOnCluster(AccessType::SYSTEM_DROP_REPLICA);
 
-    factory.registerCommand(Type::DROP_REPLICA, access_on_cluster, [](ASTSystemQuery & query, SystemCommandContext & context)
+    factory.registerCommand(Type::DROP_REPLICA, access_on_cluster, [](const ASTSystemQuery & query, SystemCommandContext & context)
     {
         DropReplicaCommands(context).dropReplica(query);
         return BlockIO{};
     });
 
-    factory.registerCommand(Type::DROP_DATABASE_REPLICA, access_on_cluster, [](ASTSystemQuery & query, SystemCommandContext & context)
+    factory.registerCommand(Type::DROP_DATABASE_REPLICA, access_on_cluster, [](const ASTSystemQuery & query, SystemCommandContext & context)
     {
         DropReplicaCommands(context).dropDatabaseReplica(query);
         return BlockIO{};

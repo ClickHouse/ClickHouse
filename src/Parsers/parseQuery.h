@@ -27,7 +27,8 @@ struct ParserDiagnostics
 };
 
 /// Parse query or set 'out_error_message'.
-ASTPtr tryParseQuery(
+/// The result of these functions is a tree that nobody else refers to, so it is returned for modification.
+MutableASTPtr tryParseQuery(
     IParser & parser,
     const char * & _out_query_end, // query start as input parameter, query end as output
     const char * end,
@@ -44,7 +45,7 @@ ASTPtr tryParseQuery(
 
 
 /// Parse query or throw an exception with error message.
-ASTPtr parseQueryAndMovePosition(
+MutableASTPtr parseQueryAndMovePosition(
     IParser & parser,
     const char * & pos,                /// Moved to end of parsed fragment.
     const char * end,
@@ -54,7 +55,7 @@ ASTPtr parseQueryAndMovePosition(
     size_t max_parser_depth,
     size_t max_parser_backtracks);
 
-ASTPtr parseQuery(
+MutableASTPtr parseQuery(
     IParser & parser,
     const char * begin,
     const char * end,
@@ -63,7 +64,7 @@ ASTPtr parseQuery(
     size_t max_parser_depth,
     size_t max_parser_backtracks);
 
-ASTPtr parseQuery(
+MutableASTPtr parseQuery(
     IParser & parser,
     const std::string & query,
     const std::string & query_description,
@@ -71,14 +72,14 @@ ASTPtr parseQuery(
     size_t max_parser_depth,
     size_t max_parser_backtracks);
 
-ASTPtr parseQuery(
+MutableASTPtr parseQuery(
     IParser & parser,
     const std::string & query,
     size_t max_query_size,
     size_t max_parser_depth,
     size_t max_parser_backtracks);
 
-ASTPtr parseQueryFromText(IParser & parser, std::string_view query);
+MutableASTPtr parseQueryFromText(IParser & parser, std::string_view query);
 
 
 /** Split queries separated by ; on to list of single queries

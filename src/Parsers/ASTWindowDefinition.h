@@ -26,7 +26,7 @@ struct ASTWindowDefinition : public IAST
     ASTPtr frame_end_offset;
     bool frame_end_preceding = false;
 
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
 
     String getID(char delimiter) const override;
 
@@ -35,7 +35,7 @@ struct ASTWindowDefinition : public IAST
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
 
-    void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override
     {
         f(nullptr, &partition_by);
         f(nullptr, &order_by);
@@ -55,7 +55,7 @@ struct ASTWindowListElement : public IAST
     // ASTWindowDefinition
     ASTPtr definition;
 
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
 
     String getID(char delimiter) const override;
     void writeJSON(WriteBuffer & out) const override;
@@ -65,6 +65,11 @@ struct ASTWindowListElement : public IAST
 
 protected:
     void formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const override;
+
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override
+    {
+        f(nullptr, &definition);
+    }
 };
 
 }

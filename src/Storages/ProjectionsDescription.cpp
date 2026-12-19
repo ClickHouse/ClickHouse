@@ -496,7 +496,7 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
         select_query.setExpression(ASTSelectQuery::Expression::ORDER_BY, std::move(order_by));
     }
 
-    storeSettingsOfProjectionQuery(result.query_ast, query_context);
+    storeSettingsOfProjectionQuery(select_query, query_context);
 
     auto [planner, source_columns] = planProjectionQuery(result, columns, partition_key, key_context);
     const auto & query_tree = planner.getQueryTree();

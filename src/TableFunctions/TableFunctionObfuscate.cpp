@@ -36,9 +36,9 @@ VectorWithMemoryTracking<size_t> TableFunctionObfuscate::skipAnalysisForArgument
     return {0};
 }
 
-void TableFunctionObfuscate::parseArguments(const ASTPtr & ast_function, ContextPtr /*context*/)
+void TableFunctionObfuscate::parseArguments(IAST & ast_function, ContextPtr /*context*/)
 {
-    const auto * function = ast_function->as<ASTFunction>();
+    const auto * function = ast_function.as<ASTFunction>();
     if (function)
     {
         if (auto * select = function->tryGetQueryArgument())

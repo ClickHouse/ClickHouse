@@ -35,19 +35,20 @@ public:
     bool if_not_exists = false;
     bool or_replace = false;
 
-    boost::intrusive_ptr<ASTUserNamesWithHost> names;
-    boost::intrusive_ptr<ASTUserNameWithHost> new_name;
+    boost::intrusive_ptr<const ASTUserNamesWithHost> names;
+    boost::intrusive_ptr<const ASTUserNameWithHost> new_name;
     String storage_name;
 
-    boost::intrusive_ptr<ASTSettingsProfileElements> settings;
-    boost::intrusive_ptr<ASTAlterSettingsProfileElements> alter_settings;
+    boost::intrusive_ptr<const ASTSettingsProfileElements> settings;
+    boost::intrusive_ptr<const ASTAlterSettingsProfileElements> alter_settings;
 
     String getID(char) const override;
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
     bool hasSecretParts() const override;
     ASTPtr getRewrittenASTWithoutOnCluster(const WithoutOnClusterASTRewriteParams &) const override { return removeOnCluster<ASTCreateRoleQuery>(clone()); }
 
     QueryKind getQueryKind() const override { return QueryKind::Create; }
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override;
 
 protected:
     void formatImpl(WriteBuffer & ostr, const FormatSettings & format, FormatState &, FormatStateStacked) const override;

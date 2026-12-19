@@ -158,7 +158,7 @@ void SelectStreamFactory::createForShard(
         /// shard during a rolling upgrade; the inter-server settings packet is stripped separately in
         /// `updateSettings`. The local plan (`emplace_local_stream`) keeps the unstripped query.
         auto forwarded_query = query.ast->clone();
-        stripInitiatorOnlySettingsFromQuery(forwarded_query);
+        stripInitiatorOnlySettingsFromQuery(*forwarded_query);
 
         remote_shards.emplace_back(Shard{
             .query = forwarded_query,

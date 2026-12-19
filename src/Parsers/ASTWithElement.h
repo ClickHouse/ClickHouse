@@ -25,7 +25,7 @@ public:
     /** Get the text that identifies this element. */
     String getID(char) const override { return "WithElement"; }
 
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
 
     void updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const override;
 
@@ -33,6 +33,14 @@ public:
     void readJSON(const Poco::JSON::Object & json) override;
 
     void formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const override;
+
+protected:
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override
+    {
+        f(nullptr, &subquery);
+        f(nullptr, &aliases);
+        f(nullptr, &key_columns);
+    }
 };
 
 }

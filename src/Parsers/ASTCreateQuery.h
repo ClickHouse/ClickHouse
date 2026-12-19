@@ -24,18 +24,18 @@ struct CreateQueryUUIDs;
 class ASTStorage : public IAST
 {
 public:
-    ASTFunction * engine = nullptr;
-    IAST * partition_by = nullptr;
-    IAST * primary_key = nullptr;
-    IAST * order_by = nullptr;
-    IAST * sample_by = nullptr;
-    IAST * ttl_table = nullptr;
-    IAST * unique_key = nullptr;
-    ASTSetQuery * settings = nullptr;
+    const ASTFunction * engine = nullptr;
+    const IAST * partition_by = nullptr;
+    const IAST * primary_key = nullptr;
+    const IAST * order_by = nullptr;
+    const IAST * sample_by = nullptr;
+    const IAST * ttl_table = nullptr;
+    const IAST * unique_key = nullptr;
+    const ASTSetQuery * settings = nullptr;
 
     String getID(char) const override { return "Storage definition"; }
 
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
 
@@ -50,16 +50,16 @@ public:
     /// Needed after moving primary_key from columns_list because `set()` always appends.
     void normalizeChildrenOrder();
 
-    void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override
     {
-        f(reinterpret_cast<IAST **>(&engine), nullptr);
+        f(reinterpret_cast<const IAST **>(&engine), nullptr);
         f(&partition_by, nullptr);
         f(&primary_key, nullptr);
         f(&order_by, nullptr);
         f(&sample_by, nullptr);
         f(&ttl_table, nullptr);
         f(&unique_key, nullptr);
-        f(reinterpret_cast<IAST **>(&settings), nullptr);
+        f(reinterpret_cast<const IAST **>(&settings), nullptr);
     }
 
 protected:
@@ -72,17 +72,17 @@ class ASTExpressionList;
 class ASTColumns : public IAST
 {
 public:
-    ASTExpressionList * columns = nullptr;
-    ASTExpressionList * codec_declarations = nullptr;
-    ASTExpressionList * indices = nullptr;
-    ASTExpressionList * constraints = nullptr;
-    ASTExpressionList * projections = nullptr;
-    IAST              * primary_key = nullptr;
-    IAST              * primary_key_from_columns = nullptr;
+    const ASTExpressionList * columns = nullptr;
+    const ASTExpressionList * codec_declarations = nullptr;
+    const ASTExpressionList * indices = nullptr;
+    const ASTExpressionList * constraints = nullptr;
+    const ASTExpressionList * projections = nullptr;
+    const IAST              * primary_key = nullptr;
+    const IAST              * primary_key_from_columns = nullptr;
 
     String getID(char) const override { return "Columns definition"; }
 
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
 
@@ -93,14 +93,14 @@ public:
             && (!projections || projections->children.empty());
     }
 
-    void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override
     {
-        f(reinterpret_cast<IAST **>(&columns), nullptr);
-        f(reinterpret_cast<IAST **>(&codec_declarations), nullptr);
-        f(reinterpret_cast<IAST **>(&indices), nullptr);
+        f(reinterpret_cast<const IAST **>(&columns), nullptr);
+        f(reinterpret_cast<const IAST **>(&codec_declarations), nullptr);
+        f(reinterpret_cast<const IAST **>(&indices), nullptr);
         f(&primary_key, nullptr);
-        f(reinterpret_cast<IAST **>(&constraints), nullptr);
-        f(reinterpret_cast<IAST **>(&projections), nullptr);
+        f(reinterpret_cast<const IAST **>(&constraints), nullptr);
+        f(reinterpret_cast<const IAST **>(&projections), nullptr);
         f(&primary_key_from_columns, nullptr);
     }
 
@@ -114,18 +114,18 @@ class ASTCreateQuery : public ASTQueryWithTableAndOutput, public ASTQueryWithOnC
 {
 public:
     /// Pointers (8 bytes each, grouped for alignment)
-    ASTColumns * columns_list = nullptr;
-    ASTExpressionList * aliases_list = nullptr; /// Aliases such as "(a, b)" in "CREATE VIEW my_view (a, b) AS SELECT 1, 2"
-    ASTStorage * storage = nullptr;
-    IAST * as_table_function = nullptr;
-    ASTSelectWithUnionQuery * select = nullptr;
-    ASTViewTargets * targets = nullptr;
-    IAST * comment = nullptr;
-    IAST * sql_security = nullptr;
-    ASTTableOverrideList * table_overrides = nullptr; /// For CREATE DATABASE with engines that automatically create tables
-    ASTExpressionList * dictionary_attributes_list = nullptr; /// attributes of dictionary
-    ASTDictionary * dictionary = nullptr; /// dictionary definition (layout, primary key, etc.)
-    ASTRefreshStrategy * refresh_strategy = nullptr; /// For CREATE MATERIALIZED VIEW ... REFRESH ...
+    const ASTColumns * columns_list = nullptr;
+    const ASTExpressionList * aliases_list = nullptr; /// Aliases such as "(a, b)" in "CREATE VIEW my_view (a, b) AS SELECT 1, 2"
+    const ASTStorage * storage = nullptr;
+    const IAST * as_table_function = nullptr;
+    const ASTSelectWithUnionQuery * select = nullptr;
+    const ASTViewTargets * targets = nullptr;
+    const IAST * comment = nullptr;
+    const IAST * sql_security = nullptr;
+    const ASTTableOverrideList * table_overrides = nullptr; /// For CREATE DATABASE with engines that automatically create tables
+    const ASTExpressionList * dictionary_attributes_list = nullptr; /// attributes of dictionary
+    const ASTDictionary * dictionary = nullptr; /// dictionary definition (layout, primary key, etc.)
+    const ASTRefreshStrategy * refresh_strategy = nullptr; /// For CREATE MATERIALIZED VIEW ... REFRESH ...
 
     /// Strings
     String as_database;
@@ -165,7 +165,7 @@ public:
     /** Get the text that identifies this element. */
     String getID(char delim) const override;
 
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
 
@@ -199,9 +199,9 @@ public:
     bool hasTargetTableID(ViewTarget::Kind target_kind) const;
     UUID getTargetInnerUUID(ViewTarget::Kind target_kind) const;
     bool hasInnerUUIDs() const;
-    ASTStorage * getTargetInnerEngine(ViewTarget::Kind target_kind) const;
+    const ASTStorage * getTargetInnerEngine(ViewTarget::Kind target_kind) const;
     void setTargetInnerEngine(ViewTarget::Kind target_kind, ASTPtr storage_def);
-    ASTColumns * getTargetInnerColumns(ViewTarget::Kind target_kind) const;
+    const ASTColumns * getTargetInnerColumns(ViewTarget::Kind target_kind) const;
     void setTargetInnerColumns(ViewTarget::Kind target_kind, ASTPtr columns_ast);
 
     bool is_materialized_view_with_external_target() const { return is_materialized_view && hasTargetTableID(ViewTarget::To); }
@@ -214,20 +214,21 @@ protected:
 
     void formatQueryImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const override;
 
-    void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override
     {
-        f(reinterpret_cast<IAST **>(&columns_list), nullptr);
-        f(reinterpret_cast<IAST **>(&aliases_list), nullptr);
-        f(reinterpret_cast<IAST **>(&storage), nullptr);
-        f(reinterpret_cast<IAST **>(&targets), nullptr);
+        f(reinterpret_cast<const IAST **>(&columns_list), nullptr);
+        f(reinterpret_cast<const IAST **>(&aliases_list), nullptr);
+        f(reinterpret_cast<const IAST **>(&storage), nullptr);
+        f(reinterpret_cast<const IAST **>(&targets), nullptr);
         f(&as_table_function, nullptr);
-        f(reinterpret_cast<IAST **>(&select), nullptr);
+        f(reinterpret_cast<const IAST **>(&select), nullptr);
         f(&comment, nullptr);
         f(&sql_security, nullptr);
-        f(reinterpret_cast<IAST **>(&refresh_strategy), nullptr);
-        f(reinterpret_cast<IAST **>(&table_overrides), nullptr);
-        f(reinterpret_cast<IAST **>(&dictionary_attributes_list), nullptr);
-        f(reinterpret_cast<IAST **>(&dictionary), nullptr);
+        f(reinterpret_cast<const IAST **>(&refresh_strategy), nullptr);
+        f(reinterpret_cast<const IAST **>(&table_overrides), nullptr);
+        f(reinterpret_cast<const IAST **>(&dictionary_attributes_list), nullptr);
+        f(reinterpret_cast<const IAST **>(&dictionary), nullptr);
+        ASTQueryWithTableAndOutput::forEachPointerToChild(f);
     }
 };
 

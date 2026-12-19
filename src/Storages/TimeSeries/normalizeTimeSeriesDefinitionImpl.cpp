@@ -2873,7 +2873,7 @@ namespace
             if (!id_generator)
                 id_generator = TimeSeriesID::getDefaultExpression(resolved_types.id_type, table_id);
 
-            auto * id_generator_function = id_generator->as<ASTFunction>();
+            const auto * id_generator_function = id_generator->as<ASTFunction>();
             if (!id_generator_function)
                 throw Exception(ErrorCodes::INCORRECT_QUERY,
                     "{}: The DEFAULT expression {} of column {} of the external tags table {} cannot be used to generate identifiers "
@@ -2881,7 +2881,7 @@ namespace
                     table_id.getNameForLogs(), id_generator->formatWithSecretsOneLine(), TimeSeriesColumnNames::ID,
                     external_tags_table_id.getNameForLogs());
 
-            settings[TimeSeriesSetting::id_generator] = boost::intrusive_ptr<ASTFunction>(id_generator_function);
+            settings[TimeSeriesSetting::id_generator] = boost::intrusive_ptr<const ASTFunction>(id_generator_function);
             setEngineSettings(storage, "id_generator", Field(id_generator_function->formatWithSecretsOneLine()));
         }
     }

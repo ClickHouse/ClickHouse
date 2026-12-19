@@ -61,8 +61,8 @@ void QueryAliasesMatcher<T>::visit(const ASTSelectQuery & select, const ASTPtr &
     if (!with)
         return;
 
-    for (auto & child : with->children)
-        if (auto * ast_with_alias = dynamic_cast<ASTWithAlias *>(child.get()))
+    for (const auto & child : with->children)
+        if (auto * ast_with_alias = dynamic_cast<ASTWithAlias *>(&child->assumeMutableRef()))
             ast_with_alias->setPreferAliasToColumnName(true);
 }
 
@@ -74,9 +74,9 @@ void QueryAliasesMatcher<T>::visit(const ASTArrayJoin &, const ASTPtr & ast, Dat
     visitOther(ast, data);
 
     std::vector<ASTPtr> grand_children;
-    for (auto & child1 : ast->children)
-        for (auto & child2 : child1->children)
-            for (auto & child3 : child2->children)
+    for (const auto & child1 : ast->children)
+        for (const auto & child2 : child1->children)
+            for (const auto & child3 : child2->children)
                 grand_children.push_back(child3);
 
     /// create own visitor to run bottom to top
@@ -91,7 +91,7 @@ template <typename T>
 void QueryAliasesMatcher<T>::visit(const ASTSubquery & const_subquery, const ASTPtr & ast, Data & data)
 {
     auto & aliases = data;
-    ASTSubquery & subquery = const_cast<ASTSubquery &>(const_subquery);
+    ASTSubquery & subquery = const_subquery.assumeMutableRef().as<ASTSubquery &>();
 
     static std::atomic_uint64_t subquery_index = 0;
 
@@ -144,7 +144,7 @@ void QueryAliasesMatcher<T>::visitOther(const ASTPtr & ast, Data & data)
         then set prefer_alias_to_column_name = true for node that was optimized during ExecuteScalarSubqueriesVisitor.
      */
 
-    if (auto * ast_with_alias = dynamic_cast<ASTWithAlias *>(ast.get()))
+    if (auto * ast_with_alias = dynamic_cast<ASTWithAlias *>(&ast->assumeMutableRef()))
     {
         if (startsWith(alias, dummy_subquery_name_prefix))
             ast_with_alias->setPreferAliasToColumnName(true);

@@ -45,14 +45,15 @@ void setTimeSeriesVersion(ASTCreateQuery & query, UInt64 version)
     if (!query.storage)
         query.set(query.storage, make_intrusive<ASTStorage>());
 
-    if (!query.storage->settings)
+    auto & storage = query.mutableChild(query.storage);
+    if (!storage.settings)
     {
         auto settings_ast = make_intrusive<ASTSetQuery>();
         settings_ast->is_standalone = false;
-        query.storage->set(query.storage->settings, settings_ast);
+        storage.set(storage.settings, settings_ast);
     }
 
-    query.storage->settings->changes.setSetting("version", Field{version});
+    storage.mutableChild(storage.settings).changes.setSetting("version", Field{version});
 }
 
 
@@ -68,10 +69,11 @@ void removeTimeSeriesVersionIfZero(ASTCreateQuery & query)
 {
     if (!hasExplicitTimeSeriesVersion(query) || (getTimeSeriesVersion(query) != 0))
         return;
-    auto & changes = query.storage->settings->changes;
+    auto & storage = query.mutableChild(query.storage);
+    auto & changes = storage.mutableChild(storage.settings).changes;
     std::erase_if(changes, [](const SettingChange & change) { return change.name == "version"; });
     if (changes.empty())
-        query.storage->reset(query.storage->settings);
+        storage.reset(storage.settings);
 }
 
 

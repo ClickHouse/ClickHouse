@@ -25,7 +25,7 @@ bool isSecretSetting(std::string_view name)
 
 }
 
-ASTPtr ASTCreateIcebergWarehouseQuery::clone() const
+MutableASTPtr ASTCreateIcebergWarehouseQuery::clone() const
 {
     return make_intrusive<ASTCreateIcebergWarehouseQuery>(*this);
 }

@@ -226,7 +226,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectOrUnionExpression(
 /// back to AST for distributed execution). Applying and recording are kept together here because
 /// both a `SELECT`'s clause and a `UNION`'s query-level clause must be handled identically.
 void applyQueryLevelSettings(
-    ASTSetQuery & set_query,
+    const ASTSetQuery & set_query,
     ContextMutablePtr & updated_context,
     SettingsChanges & settings_changes,
     std::vector<String> & default_settings,
@@ -247,8 +247,9 @@ void applyQueryLevelSettings(
     /// tree is built the settings are therefore already consumed; drop any that remain so they are not
     /// re-applied to this (sub)query's context - the query tree's `LIMIT` / `OFFSET` come from the SQL
     /// clauses.
-    set_query.changes.removeSetting("limit");
-    set_query.changes.removeSetting("offset");
+    SettingsChanges changes = set_query.changes;
+    changes.removeSetting("limit");
+    changes.removeSetting("offset");
 
     /// A nested `SETTINGS` clause (a subquery, a CTE, a view's inner query) is clamped to the session's
     /// settings constraints, as done for other settings crossing execution contexts
@@ -274,7 +275,7 @@ void applyQueryLevelSettings(
     ///
     /// The sequence is shared with `ApplyWithSubqueryVisitor` and the query result cache check
     /// (`Context::applyNestedQuerySettingsClamped`).
-    auto effective_changes = updated_context->applyNestedQuerySettingsClamped(set_query.changes, set_query.default_settings);
+    auto effective_changes = updated_context->applyNestedQuerySettingsClamped(changes, set_query.default_settings);
     settings_changes.insert(settings_changes.end(), effective_changes.begin(), effective_changes.end());
     default_settings.insert(default_settings.end(), set_query.default_settings.begin(), set_query.default_settings.end());
 

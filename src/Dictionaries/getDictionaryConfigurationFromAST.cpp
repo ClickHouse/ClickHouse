@@ -210,16 +210,20 @@ void buildLayoutParameterKeyValueCollection(
  *      <size_in_cells>1000</size_in_cells>
  *    </cache>
  *  </layout>
+ *
+ * `layout_type` is the type of the layout that the dictionary uses. It differs from the type in `layout`
+ * if the layout was replaced with its variant with a complex key, see `keyRequiresComplexLayout`.
  */
 void buildLayoutConfiguration(
     AutoPtr<Document> doc,
     AutoPtr<Element> root,
     const ASTDictionarySettings * settings,
-    const ASTDictionaryLayout * layout)
+    const ASTDictionaryLayout * layout,
+    const String & layout_type)
 {
     AutoPtr<Element> layout_element(doc->createElement("layout"));
     root->appendChild(layout_element);
-    AutoPtr<Element> layout_type_element(doc->createElement(toXMLString(layout->layout_type)));
+    AutoPtr<Element> layout_type_element(doc->createElement(toXMLString(layout_type)));
     layout_element->appendChild(layout_type_element);
 
     if (!layout->parameters)
@@ -238,7 +242,7 @@ void buildLayoutConfiguration(
         }
     }
 
-    const auto is_ssd_cache_layout = layout->layout_type.ends_with("ssd_cache");
+    const auto is_ssd_cache_layout = layout_type.ends_with("ssd_cache");
 
     for (const auto & param : layout->parameters->children)
     {
@@ -266,14 +270,14 @@ void buildLayoutConfiguration(
         /// elements instead of a text node.
         if (value_field.getType() == Field::Types::Array)
         {
-            const auto * element_names = tryGetKeyValueCollectionElementNames(layout->layout_type, pair->first);
+            const auto * element_names = tryGetKeyValueCollectionElementNames(layout_type, pair->first);
             if (!element_names)
             {
                 throw DB::Exception(
                     ErrorCodes::BAD_ARGUMENTS,
                     "Dictionary layout parameter '{}' of layout '{}' does not accept a collection value",
                     pair->first,
-                    layout->layout_type);
+                    layout_type);
             }
 
             AutoPtr<Element> collection_parameter_element(doc->createElement(toXMLString(pair->first)));
@@ -740,6 +744,15 @@ void checkPrimaryKey(const AttributeNameToConfiguration & all_attrs, const Names
             throw Exception(ErrorCodes::INCORRECT_DICTIONARY_DEFINITION, "Unknown key attribute '{}'", key_attr);
 }
 
+/// A dictionary with a composite key, or with a key that is not a number, needs a layout with a complex key.
+/// If its layout has a simple key, the layout is replaced with its variant with a complex key, if there is one:
+/// `hashed` -> `complex_key_hashed`.
+/// NOTE: the data type of Numeric key(simple layout) is UInt64, so if the type is not under UInt64, type casting will lead to precision loss.
+bool keyRequiresComplexLayout(const Names & key_attrs, const DataTypePtr & first_key_type)
+{
+    return key_attrs.size() > 1 || (key_attrs.size() == 1 && !isNumber(first_key_type));
+}
+
 }
 
 static void checkLifetime(const ASTCreateQuery & query)
@@ -793,9 +806,12 @@ getDictionaryConfigurationFromAST(const ASTCreateQuery & query, ContextPtr conte
     AutoPtr<Element> structure_element(xml_document->createElement("structure"));
     current_dictionary->appendChild(structure_element);
     Names pk_attrs = getPrimaryKeyColumns(query.dictionary->primary_key);
-    auto * dictionary_layout = query.dictionary->layout;
+    const auto * dictionary_layout = query.dictionary->layout;
+    /// The type of the layout that the dictionary uses. The query is not modified if the layout is replaced below,
+    /// see `convertDictionaryLayoutToComplexIfNeeded`.
+    String layout_type = dictionary_layout->layout_type;
 
-    bool complex = DictionaryFactory::instance().isComplex(dictionary_layout->layout_type);
+    bool complex = DictionaryFactory::instance().isComplex(layout_type);
 
     auto all_attr_names_and_types = buildDictionaryAttributesConfiguration(
         xml_document, structure_element, query.dictionary_attributes_list, pk_attrs);
@@ -803,18 +819,17 @@ getDictionaryConfigurationFromAST(const ASTCreateQuery & query, ContextPtr conte
     checkPrimaryKey(all_attr_names_and_types, pk_attrs);
 
     /// If the pk size is 1 and pk's DataType is not number, we should convert to complex.
-    /// NOTE: the data type of Numeric key(simple layout) is UInt64, so if the type is not under UInt64, type casting will lead to precision loss.
     DataTypePtr first_key_type = DataTypeFactory::instance().get(all_attr_names_and_types.find(pk_attrs[0])->second.type);
-    if ((pk_attrs.size() > 1 || (pk_attrs.size() == 1 && !isNumber(first_key_type)))
+    if (keyRequiresComplexLayout(pk_attrs, first_key_type)
         && !complex
-        && DictionaryFactory::instance().convertToComplex(dictionary_layout->layout_type))
+        && DictionaryFactory::instance().convertToComplex(layout_type))
     {
         complex = true;
     }
 
     buildPrimaryKeyConfiguration(xml_document, structure_element, complex, pk_attrs, query.dictionary_attributes_list);
 
-    buildLayoutConfiguration(xml_document, current_dictionary, query.dictionary->dict_settings, dictionary_layout);
+    buildLayoutConfiguration(xml_document, current_dictionary, query.dictionary->dict_settings, dictionary_layout, layout_type);
     buildSourceConfiguration(xml_document, current_dictionary, query.dictionary->source, query.dictionary->dict_settings, full_dictionary_name, context);
     buildLifetimeConfiguration(xml_document, current_dictionary, query.dictionary->lifetime);
 
@@ -856,6 +871,42 @@ getDictionaryConfigurationFromAST(const ASTCreateQuery & query, ContextPtr conte
 
     conf->load(xml_document);
     return conf;
+}
+
+void convertDictionaryLayoutToComplexIfNeeded(ASTCreateQuery & query)
+{
+    checkAST(query);
+
+    const Names pk_attrs = getPrimaryKeyColumns(query.dictionary->primary_key);
+    if (pk_attrs.empty())
+        return;
+
+    String layout_type = query.dictionary->layout->layout_type;
+    if (DictionaryFactory::instance().isComplex(layout_type))
+        return;
+
+    const ASTDictionaryAttributeDeclaration * first_key_attr = nullptr;
+    for (const auto & child : query.dictionary_attributes_list->children)
+    {
+        const auto * dict_attr = child->as<const ASTDictionaryAttributeDeclaration>();
+        if (dict_attr && dict_attr->name == pk_attrs[0])
+        {
+            first_key_attr = dict_attr;
+            break;
+        }
+    }
+
+    if (!first_key_attr)
+        throw Exception(ErrorCodes::INCORRECT_DICTIONARY_DEFINITION, "Unknown key attribute '{}'", pk_attrs[0]);
+    if (!first_key_attr->type)
+        throw Exception(ErrorCodes::INCORRECT_DICTIONARY_DEFINITION, "Key attribute '{}' must have a type", pk_attrs[0]);
+
+    DataTypePtr first_key_type = DataTypeFactory::instance().get(first_key_attr->type->formatWithSecretsOneLine());
+    if (!keyRequiresComplexLayout(pk_attrs, first_key_type) || !DictionaryFactory::instance().convertToComplex(layout_type))
+        return;
+
+    auto & dictionary = query.mutableChild(query.dictionary);
+    dictionary.mutableChild(dictionary.layout).layout_type = layout_type;
 }
 
 std::optional<ClickHouseDictionarySourceInfo>

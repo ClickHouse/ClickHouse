@@ -29,7 +29,7 @@ void ApplyWithGlobalVisitor::visit(
         for (const auto & with_alias : exprs)
         {
             if (!current_names.contains(with_alias.first))
-                with->children.push_back(budget.clone(with_alias.second));
+                with->assumeMutableRef().children.push_back(budget.clone(with_alias.second));
         }
     }
     else
@@ -50,15 +50,15 @@ void ApplyWithGlobalVisitor::visit(
 {
     for (auto & select : selects.list_of_selects->children)
     {
-        if (ASTSelectWithUnionQuery * node_union = select->as<ASTSelectWithUnionQuery>())
+        if (ASTSelectWithUnionQuery * node_union = select->assumeMutableRef().as<ASTSelectWithUnionQuery>())
         {
             visit(*node_union, exprs, with_expression_list, recursive_with, budget);
         }
-        else if (ASTSelectQuery * node_select = select->as<ASTSelectQuery>())
+        else if (ASTSelectQuery * node_select = select->assumeMutableRef().as<ASTSelectQuery>())
         {
             visit(*node_select, exprs, with_expression_list, recursive_with, budget);
         }
-        else if (ASTSelectIntersectExceptQuery * node_intersect_except = select->as<ASTSelectIntersectExceptQuery>())
+        else if (ASTSelectIntersectExceptQuery * node_intersect_except = select->assumeMutableRef().as<ASTSelectIntersectExceptQuery>())
         {
             visit(*node_intersect_except, exprs, with_expression_list, recursive_with, budget);
         }
@@ -75,15 +75,15 @@ void ApplyWithGlobalVisitor::visit(
     auto selects_list = selects.getListOfSelects();
     for (auto & select : selects_list)
     {
-        if (ASTSelectWithUnionQuery * node_union = select->as<ASTSelectWithUnionQuery>())
+        if (ASTSelectWithUnionQuery * node_union = select->assumeMutableRef().as<ASTSelectWithUnionQuery>())
         {
             visit(*node_union, exprs, with_expression_list, recursive_with, budget);
         }
-        else if (ASTSelectQuery * node_select = select->as<ASTSelectQuery>())
+        else if (ASTSelectQuery * node_select = select->assumeMutableRef().as<ASTSelectQuery>())
         {
             visit(*node_select, exprs, with_expression_list, recursive_with, budget);
         }
-        else if (ASTSelectIntersectExceptQuery * node_intersect_except = select->as<ASTSelectIntersectExceptQuery>())
+        else if (ASTSelectIntersectExceptQuery * node_intersect_except = select->assumeMutableRef().as<ASTSelectIntersectExceptQuery>())
         {
             visit(*node_intersect_except, exprs, with_expression_list, recursive_with, budget);
         }
@@ -100,38 +100,38 @@ void ApplyWithGlobalVisitor::visit(ASTPtr & ast, ExpandedASTBudget & budget)
 {
     checkStackSize();
 
-    if (ASTSelectWithUnionQuery * node_union = ast->as<ASTSelectWithUnionQuery>())
+    if (ASTSelectWithUnionQuery * node_union = ast->assumeMutableRef().as<ASTSelectWithUnionQuery>())
     {
         /// A parenthesized first operand with its own `SETTINGS` clause keeps its single-SELECT
         /// `ASTSelectWithUnionQuery` wrapper (see `ParserUnionQueryElement`), so look through such wrappers:
         /// the wrapper is only the boundary of that clause and must not stop `WITH` propagation.
-        IAST * first_operand = node_union->list_of_selects->children[0].get();
-        while (auto * wrapper = typeid_cast<ASTSelectWithUnionQuery *>(first_operand))
+        const IAST * first_operand = node_union->list_of_selects->children[0].get();
+        while (const auto * wrapper = typeid_cast<const ASTSelectWithUnionQuery *>(first_operand))
         {
             if (wrapper->list_of_selects->children.size() != 1)
                 break;
             first_operand = wrapper->list_of_selects->children[0].get();
         }
 
-        if (auto * first_select = typeid_cast<ASTSelectQuery *>(first_operand))
+        if (const auto * first_select = typeid_cast<const ASTSelectQuery *>(first_operand))
         {
             ASTPtr with_expression_list = first_select->with();
             if (with_expression_list)
             {
                 const bool recursive_with = first_select->recursive_with;
                 std::map<String, ASTPtr> exprs;
-                for (auto & child : with_expression_list->children)
+                for (const auto & child : with_expression_list->children)
                 {
-                    if (auto * ast_with_alias = dynamic_cast<ASTWithAlias *>(child.get()))
+                    if (const auto * ast_with_alias = dynamic_cast<const ASTWithAlias *>(child.get()))
                         exprs[ast_with_alias->alias] = child;
                 }
                 for (auto it = node_union->list_of_selects->children.begin() + 1; it != node_union->list_of_selects->children.end(); ++it)
                 {
-                    if (auto * union_child = (*it)->as<ASTSelectWithUnionQuery>())
+                    if (auto * union_child = (*it)->assumeMutableRef().as<ASTSelectWithUnionQuery>())
                         visit(*union_child, exprs, with_expression_list, recursive_with, budget);
-                    else if (auto * select_child = (*it)->as<ASTSelectQuery>())
+                    else if (auto * select_child = (*it)->assumeMutableRef().as<ASTSelectQuery>())
                         visit(*select_child, exprs, with_expression_list, recursive_with, budget);
-                    else if (auto * intersect_except_child = (*it)->as<ASTSelectIntersectExceptQuery>())
+                    else if (auto * intersect_except_child = (*it)->assumeMutableRef().as<ASTSelectIntersectExceptQuery>())
                         visit(*intersect_except_child, exprs, with_expression_list, recursive_with, budget);
                 }
             }
@@ -147,13 +147,13 @@ void ApplyWithGlobalVisitor::visit(ASTPtr & ast, ExpandedASTBudget & budget)
          * or inside `WHERE .. IN` clause:
          * SELECT * FROM ... WHERE x IN (WITH (SELECT ... ) AS t SELECT ... UNION ALL SELECT ...)
          */
-        for (auto & child : node_union->list_of_selects->children)
+        for (auto & child : node_union->list_of_selects->assumeMutableRef().children)
             visit(child, budget);
     }
     else
     {
         // Other non-SELECT queries that contains SELECT children, such as EXPLAIN or INSERT
-        for (auto & child : ast->children)
+        for (auto & child : ast->assumeMutableRef().children)
             visit(child, budget);
     }
 }

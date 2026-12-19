@@ -10,6 +10,8 @@
 #include <Common/StringUtils.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Interpreters/Context.h>
+#include <Parsers/ASTExpressionList.h>
+#include <Parsers/ASTFunction.h>
 #include <Poco/URI.h>
 
 #include <algorithm>
@@ -31,6 +33,26 @@ namespace ErrorCodes
 const char * ITableFunction::getNonClusteredStorageEngineName() const
 {
     throw Exception(ErrorCodes::LOGICAL_ERROR, "Not implemented");
+}
+
+void ITableFunction::parseArguments(const ASTPtr & ast_function, ContextPtr context)
+{
+    /// The arguments are replaced in the list of the arguments, so the copy is the function with a list of its own.
+    /// The arguments themselves are shared with `ast_function`: they are copied only if something modifies them.
+    MutableASTPtr copy;
+
+    const auto * function = ast_function->as<ASTFunction>();
+    const auto * arguments = function && function->arguments ? function->arguments->as<ASTExpressionList>() : nullptr;
+    if (arguments)
+    {
+        auto function_copy = make_intrusive<ASTFunction>(*function);
+        function_copy->replace(function_copy->arguments, make_intrusive<ASTExpressionList>(*arguments));
+        copy = std::move(function_copy);
+    }
+    else
+        copy = ast_function->clone();
+
+    parseArguments(*copy, context);
 }
 
 std::optional<AccessTypeObjects::Source> ITableFunction::getSourceAccessObject() const

@@ -27,7 +27,7 @@ String ASTGrantQuery::getID(char) const
 }
 
 
-ASTPtr ASTGrantQuery::clone() const
+MutableASTPtr ASTGrantQuery::clone() const
 {
     auto res = make_intrusive<ASTGrantQuery>(*this);
     res->children.clear();
@@ -114,10 +114,16 @@ void ASTGrantQuery::replaceEmptyDatabase(const String & current_database)
 }
 
 
-void ASTGrantQuery::replaceCurrentUserTag(const String & current_user_name) const
+void ASTGrantQuery::replaceCurrentUserTag(const String & current_user_name)
 {
     if (grantees)
-        grantees->replaceCurrentUserTag(current_user_name);
+        mutableChild(grantees).replaceCurrentUserTag(current_user_name);
+}
+
+void ASTGrantQuery::forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f)
+{
+    forTypedPointerToChild(f, roles);
+    forTypedPointerToChild(f, grantees);
 }
 
 }

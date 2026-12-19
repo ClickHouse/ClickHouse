@@ -203,19 +203,19 @@ QueryTreeNodePtr JoinNode::cloneImpl() const
     return clone;
 }
 
-ASTPtr JoinNode::toASTImpl(const ConvertToASTOptions & options) const
+MutableASTPtr JoinNode::toASTImpl(const ConvertToASTOptions & options) const
 {
-    ASTPtr tables_in_select_query_ast = make_intrusive<ASTTablesInSelectQuery>();
+    auto tables_in_select_query_ast = make_intrusive<ASTTablesInSelectQuery>();
 
-    addTableExpressionOrJoinIntoTablesInSelectQuery(tables_in_select_query_ast, children[left_table_expression_child_index], options);
+    addTableExpressionOrJoinIntoTablesInSelectQuery(*tables_in_select_query_ast, children[left_table_expression_child_index], options);
 
     size_t join_table_index = tables_in_select_query_ast->children.size();
 
     auto join_ast = toASTTableJoin();
 
-    addTableExpressionOrJoinIntoTablesInSelectQuery(tables_in_select_query_ast, children[right_table_expression_child_index], options);
+    addTableExpressionOrJoinIntoTablesInSelectQuery(*tables_in_select_query_ast, children[right_table_expression_child_index], options);
 
-    auto & table_element = tables_in_select_query_ast->children.at(join_table_index)->as<ASTTablesInSelectQueryElement &>();
+    auto & table_element = tables_in_select_query_ast->mutableChild(join_table_index).as<ASTTablesInSelectQueryElement &>();
     table_element.children.push_back(std::move(join_ast));
     table_element.table_join = table_element.children.back();
 
@@ -301,15 +301,15 @@ QueryTreeNodePtr CrossJoinNode::cloneImpl() const
     return std::make_shared<CrossJoinNode>(children, join_types);
 }
 
-ASTPtr CrossJoinNode::toASTImpl(const ConvertToASTOptions & options) const
+MutableASTPtr CrossJoinNode::toASTImpl(const ConvertToASTOptions & options) const
 {
-    ASTPtr tables_in_select_query_ast = make_intrusive<ASTTablesInSelectQuery>();
+    auto tables_in_select_query_ast = make_intrusive<ASTTablesInSelectQuery>();
 
     for (size_t i = 0; i < children.size(); ++i)
     {
         const auto & child = children[i];
         size_t join_table_index = tables_in_select_query_ast->children.size();
-        addTableExpressionOrJoinIntoTablesInSelectQuery(tables_in_select_query_ast, child, options);
+        addTableExpressionOrJoinIntoTablesInSelectQuery(*tables_in_select_query_ast, child, options);
 
         if (i > 0)
         {
@@ -318,7 +318,7 @@ ASTPtr CrossJoinNode::toASTImpl(const ConvertToASTOptions & options) const
             join_ast->strictness = JoinStrictness::Unspecified;
             join_ast->kind = join_types[i - 1].is_comma ? JoinKind::Comma : JoinKind::Cross;
 
-            auto & table_element = tables_in_select_query_ast->children.at(join_table_index)->as<ASTTablesInSelectQueryElement &>();
+            auto & table_element = tables_in_select_query_ast->mutableChild(join_table_index).as<ASTTablesInSelectQueryElement &>();
             table_element.children.push_back(std::move(join_ast));
             table_element.table_join = table_element.children.back();
         }

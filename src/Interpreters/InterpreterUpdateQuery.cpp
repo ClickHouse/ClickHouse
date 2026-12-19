@@ -92,7 +92,9 @@ BlockIO InterpreterUpdateQuery::execute()
     if (!settings[Setting::enable_lightweight_update])
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Lightweight updates are not allowed. Set 'enable_lightweight_update = 1' to allow them");
 
-    FunctionNameNormalizer::visit(query_ptr.get());
+    /// The query is modified in place: the caller logs and forwards it as it was executed.
+    IAST & mutable_query = query_ptr->assumeMutableRef();
+    FunctionNameNormalizer::visit(&mutable_query);
 
     /// Inline the bodies of SQL user-defined functions before the database is filled in, otherwise an
     /// unqualified table inside a body is resolved later, in a context whose current database is not
@@ -103,9 +105,9 @@ BlockIO InterpreterUpdateQuery::execute()
     /// The spelling must be canonical before the query is enqueued for ON CLUSTER or a Replicated
     /// database: the replaying host may not carry this session's settings.
     if (settings[Setting::use_legacy_to_time])
-        replaceLegacyToTime(*query_ptr);
+        replaceLegacyToTime(mutable_query);
 
-    auto & update_query = query_ptr->as<ASTUpdateQuery &>();
+    auto & update_query = mutable_query.as<ASTUpdateQuery &>();
 
     /// Setting the `_row_exists` lightweight-delete marker to 0 is a delete, not an update
     /// (`DELETE FROM` may rewrite to `UPDATE ... SET _row_exists = 0`), so govern that exact form by
@@ -152,9 +154,9 @@ BlockIO InterpreterUpdateQuery::execute()
         {
             AddDefaultDatabaseVisitor visitor(getContext(), resolved_table_id.getDatabaseName());
             if (update_query.predicate)
-                visitor.substituteDatabaseInTableFunctions(*update_query.predicate);
+                visitor.substituteDatabaseInTableFunctions(update_query.mutableChild(update_query.predicate));
             if (update_query.assignments)
-                visitor.substituteDatabaseInTableFunctions(*update_query.assignments);
+                visitor.substituteDatabaseInTableFunctions(update_query.mutableChild(update_query.assignments));
         }
 
         DDLQueryOnClusterParams params;
@@ -204,12 +206,12 @@ BlockIO InterpreterUpdateQuery::execute()
     ExpandedASTBudget expansion_budget(settings[Setting::max_expanded_ast_elements], *query_ptr);
     if (update_query.predicate)
     {
-        ASTPtr predicate = update_query.predicate->ptr();
+        ASTPtr predicate = update_query.mutableChild(update_query.predicate).ptr();
         ApplyWithSubqueryVisitor::visit(predicate, getContext(), expansion_budget);
     }
     if (update_query.assignments)
     {
-        ASTPtr assignments = update_query.assignments->ptr();
+        ASTPtr assignments = update_query.mutableChild(update_query.assignments).ptr();
         ApplyWithSubqueryVisitor::visit(assignments, getContext(), expansion_budget);
     }
 
@@ -217,13 +219,13 @@ BlockIO InterpreterUpdateQuery::execute()
     if (update_query.predicate)
     {
         AddDefaultDatabaseVisitor visitor(getContext(), table_id.getDatabaseName());
-        ASTPtr predicate = update_query.predicate->ptr();
+        ASTPtr predicate = update_query.mutableChild(update_query.predicate).ptr();
         visitor.visit(predicate);
     }
     if (update_query.assignments)
     {
         AddDefaultDatabaseVisitor visitor(getContext(), table_id.getDatabaseName());
-        ASTPtr assignments = update_query.assignments->ptr();
+        ASTPtr assignments = update_query.mutableChild(update_query.assignments).ptr();
         visitor.visit(assignments);
     }
 

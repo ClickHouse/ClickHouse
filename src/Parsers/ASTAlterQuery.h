@@ -101,96 +101,96 @@ public:
      *  This field is not used in the DROP query
      *  In MODIFY query, the column name and the new type are stored here
      */
-    IAST * col_decl = nullptr;
+    const IAST * col_decl = nullptr;
 
     /** The ADD COLUMN and MODIFY COLUMN query here optionally stores the name of the column following AFTER
      * The DROP query stores the column name for deletion here
      * Also used for RENAME COLUMN.
      */
-    IAST * column = nullptr;
+    const IAST * column = nullptr;
 
     /** For MODIFY ORDER BY
      */
-    IAST * order_by = nullptr;
+    const IAST * order_by = nullptr;
 
     /** For MODIFY SAMPLE BY
      */
-    IAST * sample_by = nullptr;
+    const IAST * sample_by = nullptr;
 
     /** The ADD INDEX query stores the IndexDeclaration there.
      */
-    IAST * index_decl = nullptr;
+    const IAST * index_decl = nullptr;
 
     /** The ADD INDEX query stores the name of the index following AFTER.
      *  The DROP INDEX query stores the name for deletion.
      *  The MATERIALIZE INDEX query stores the name of the index to materialize.
      *  The CLEAR INDEX query stores the name of the index to clear.
      */
-    IAST * index = nullptr;
+    const IAST * index = nullptr;
 
     /** The ADD CONSTRAINT and MODIFY CONSTRAINT queries store the ConstraintDeclaration there.
     */
-    IAST * constraint_decl = nullptr;
+    const IAST * constraint_decl = nullptr;
 
     /** The DROP CONSTRAINT query stores the name for deletion.
     */
-    IAST * constraint = nullptr;
+    const IAST * constraint = nullptr;
 
     /** The ADD/MODIFY PROJECTION query stores the ProjectionDeclaration there.
      */
-    IAST * projection_decl = nullptr;
+    const IAST * projection_decl = nullptr;
 
     /** The ADD/MODIFY PROJECTION query stores the name of the projection following AFTER.
      *  The DROP PROJECTION query stores the name for deletion.
      *  The MATERIALIZE PROJECTION query stores the name of the projection to materialize.
      *  The CLEAR PROJECTION query stores the name of the projection to clear.
      */
-    IAST * projection = nullptr;
+    const IAST * projection = nullptr;
 
-    IAST * statistics_decl = nullptr;
+    const IAST * statistics_decl = nullptr;
 
     /** Used in DROP PARTITION, ATTACH PARTITION FROM, FORGET PARTITION, UPDATE, DELETE queries.
      *  The value or ID of the partition is stored here.
      */
-    IAST * partition = nullptr;
+    const IAST * partition = nullptr;
 
     /** Used in UPDATE, DELETE queries with multiple partitions specified via IN PARTITION p1, p2, ...
      *  An ASTExpressionList of ASTPartition nodes.
      */
-    IAST * partitions = nullptr;
+    const IAST * partitions = nullptr;
 
     /// For DELETE/UPDATE WHERE: the predicate that filters the rows to delete/update.
-    IAST * predicate = nullptr;
+    const IAST * predicate = nullptr;
 
     /// A list of expressions of the form `column = expr` for the UPDATE command.
-    IAST * update_assignments = nullptr;
+    const IAST * update_assignments = nullptr;
 
     /// A column comment
-    IAST * comment = nullptr;
+    const IAST * comment = nullptr;
 
     /// For MODIFY TTL query
-    IAST * ttl = nullptr;
+    const IAST * ttl = nullptr;
 
     /// FOR MODIFY_SETTING
-    IAST * settings_changes = nullptr;
+    const IAST * settings_changes = nullptr;
 
     /// FOR RESET_SETTING
-    IAST * settings_resets = nullptr;
+    const IAST * settings_resets = nullptr;
 
     /// For MODIFY_QUERY
-    IAST * select = nullptr;
+    const IAST * select = nullptr;
 
     /// For MODIFY_SQL_SECURITY
-    IAST * sql_security = nullptr;
+    const IAST * sql_security = nullptr;
 
     /// Target column name
-    IAST * rename_to = nullptr;
+    const IAST * rename_to = nullptr;
 
     /// For MODIFY COLUMN ADD ENUM VALUES
     ASTPtr add_enum_values;
 
     /// For MODIFY REFRESH
-    IAST * refresh = nullptr;
+    const IAST * refresh = nullptr;
 
     bool detach = false;        /// true for DETACH PARTITION
 
@@ -236,18 +236,18 @@ public:
     String to_table;
 
     String snapshot_name;
-    IAST * snapshot_desc{};
+    const IAST * snapshot_desc{};
 
     /// For EXECUTE command (e.g. expire_snapshots)
     String execute_command_name;
-    IAST * execute_args = nullptr;
+    const IAST * execute_args = nullptr;
 
     /// Which property user want to remove
     String remove_property;
 
     String getID(char delim) const override;
 
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
 
@@ -256,7 +256,7 @@ protected:
 
     void formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const override;
 
-    void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override;
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override;
 };
 
 class ASTAlterQuery : public ASTQueryWithTableAndOutput, public ASTQueryWithOnCluster
@@ -271,7 +271,7 @@ public:
 
     AlterObjectType alter_object = AlterObjectType::UNKNOWN;
 
-    ASTExpressionList * command_list = nullptr;
+    const ASTExpressionList * command_list = nullptr;
 
     /// Useful if we already have a DDL lock
     bool no_ddl_lock = false;
@@ -297,7 +297,7 @@ public:
 
     String getID(char) const override;
 
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
 
@@ -315,7 +315,7 @@ protected:
 
     bool isOneCommandTypeOnly(const ASTAlterCommand::Type & type) const;
 
-    void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override;
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override;
 };
 
 }

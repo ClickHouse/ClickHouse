@@ -289,19 +289,26 @@ static std::vector<std::pair<size_t, std::string>> getOrCreateCustomDisk(
     return matches;
 }
 
+/// The nodes of the tree are visited for modification: a node that is shared with another tree is replaced by its copy.
 template <typename Matcher>
-static void visitBottomUp(ASTPtr & ast, typename Matcher::Data & data)
+static void visitBottomUp(IAST & ast, typename Matcher::Data & data)
 {
     checkStackSize();
-    for (auto & child : ast->children)
-        visitBottomUp<Matcher>(child, data);
+    for (size_t i = 0; i < ast.children.size(); ++i)
+        visitBottomUp<Matcher>(ast.mutableChild(i), data);
     Matcher::visit(ast, data);
 }
 
 
-static ASTs & getDiskFunctionArguments(const ASTPtr & ast)
+static const ASTs & getDiskFunctionArguments(const IAST & disk_function)
 {
-    return assert_cast<ASTExpressionList &>(*ast->as<ASTFunction &>().arguments).children;
+    return assert_cast<const ASTExpressionList &>(*disk_function.as<const ASTFunction &>().arguments).children;
+}
+
+static ASTs & getMutableDiskFunctionArguments(IAST & disk_function)
+{
+    auto & function = disk_function.as<ASTFunction &>();
+    return assert_cast<ASTExpressionList &>(function.mutableChild(function.arguments)).children;
 }
 
 static ASTPtr makeCredentialsMarker(const std::string & marker)
@@ -330,12 +337,15 @@ struct DiskConfigurationFlattenerData
     bool stored_definition;
 };
 
+/// The place of a disk function in a definition: the indexes in `children` on the way to it from the root.
+using DiskFunctionPath = std::vector<size_t>;
+
 /// A registered disk a disk function may resolve to, and the changes of credentials markers in the stored definition
 /// (of the function and of the disk functions below it) that give it.
 struct DiskAlternative
 {
     std::string name;
-    std::vector<std::pair<ASTPtr, CredentialsMarkersChange>> edits;
+    std::vector<std::pair<DiskFunctionPath, CredentialsMarkersChange>> edits;
 };
 
 /// A disk function already replaced by the name of its disk, and the disks it may resolve to, the used one first.
@@ -345,17 +355,23 @@ struct FlattenedDisk
     std::vector<DiskAlternative> alternatives;
 };
 
-/// Replace every disk function in `flat` (bottom-up) with the name of its disk. `original` is the AST `flat` was cloned
-/// from, which is stored in metadata; the caller applies the edits of the alternative it uses to it. Returns the disk
-/// functions directly in `flat`, or `flat` itself if it is one.
-static std::vector<FlattenedDisk> flattenDiskConfiguration(ASTPtr & flat, const ASTPtr & original, const DiskConfigurationFlattenerData & data)
+/// Replace every disk function in `flat` (bottom-up) with the name of its disk. `flat_ptr` is the pointer to `flat`
+/// in its parent. `path` is the place of `flat` in the definition it was cloned from, which is stored in metadata;
+/// the caller applies the edits of the alternative it uses to that definition. Returns the disk functions directly
+/// in `flat`, or `flat` itself if it is one.
+static std::vector<FlattenedDisk> flattenDiskConfiguration(
+    ASTPtr & flat_ptr, IAST & flat, DiskFunctionPath & path, const DiskConfigurationFlattenerData & data)
 {
     checkStackSize();
     std::vector<FlattenedDisk> below;
-    for (size_t i = 0; i < flat->children.size(); ++i)
-        std::ranges::move(flattenDiskConfiguration(flat->children[i], original->children[i], data), std::back_inserter(below));
+    for (size_t i = 0; i < flat.children.size(); ++i)
+    {
+        path.push_back(i);
+        std::ranges::move(flattenDiskConfiguration(flat.children[i], flat.mutableChild(i), path, data), std::back_inserter(below));
+        path.pop_back();
+    }
 
-    if (!isDiskFunction(flat))
+    if (!isDiskFunction(flat_ptr))
         return below;
 
     const auto & args = getDiskFunctionArguments(flat);
@@ -401,13 +417,13 @@ static std::vector<FlattenedDisk> flattenDiskConfiguration(ASTPtr & flat, const 
         set_disks_below(combination);
         for (const auto & change : changes)
         {
-            auto candidate = flat->clone();
-            applyCredentialsMarkersChange(getDiskFunctionArguments(candidate), change);
+            auto candidate = flat.clone();
+            applyCredentialsMarkersChange(getMutableDiskFunctionArguments(*candidate), change);
             serializations.push_back(candidate->formatWithSecretsOneLine());
 
             DiskAlternative form{.name = {}, .edits = {}};
             if (!change.drop.empty())
-                form.edits.emplace_back(original, change);
+                form.edits.emplace_back(path, change);
             for (size_t i = 0; i < below.size(); ++i)
                 std::ranges::copy(below[i].alternatives[combination[i]].edits, std::back_inserter(form.edits));
             forms.push_back(std::move(form));
@@ -425,8 +441,8 @@ static std::vector<FlattenedDisk> flattenDiskConfiguration(ASTPtr & flat, const 
         alternatives.push_back(std::move(forms[index]));
         alternatives.back().name = name;
     }
-    flat = make_intrusive<ASTLiteral>(alternatives.front().name);
-    return {FlattenedDisk{.literal = &flat, .alternatives = std::move(alternatives)}};
+    flat_ptr = make_intrusive<ASTLiteral>(alternatives.front().name);
+    return {FlattenedDisk{.literal = &flat_ptr, .alternatives = std::move(alternatives)}};
 }
 
 /// Persist the credential opt-in into the stored disk definition. For each leaf dynamic disk that resolves
@@ -448,16 +464,15 @@ public:
         bool for_system_database;
     };
 
-    static void visit(ASTPtr & ast, Data & data)
+    static void visit(IAST & ast, Data & data)
     {
-        if (!isDiskFunction(ast))
+        if (!isDiskFunction(ast.ptr()))
             return;
 
-        auto * function = ast->as<ASTFunction>();
-        auto * args_expr = function->arguments ? function->arguments->as<ASTExpressionList>() : nullptr;
-        if (!args_expr)
+        auto & function = ast.as<ASTFunction &>();
+        if (!function.arguments || !function.arguments->as<ASTExpressionList>())
             return;
-        auto & args = args_expr->children;
+        auto & args = function.mutableChild<ASTExpressionList>(function.arguments).children;
 
         /// Strip any marker the user put in the definition. This runs only on a fresh create (not on metadata
         /// load), so a server-written marker in stored metadata is never stripped. As a result a persisted
@@ -491,9 +506,9 @@ public:
 
 
 std::string DiskFromAST::createCustomDisk(
-    const ASTPtr & disk_function_ast, ContextPtr context, bool attach, bool for_system_database, bool stored_definition)
+    IAST & disk_function, ContextPtr context, bool attach, bool for_system_database, bool stored_definition)
 {
-    if (!isDiskFunction(disk_function_ast))
+    if (!isDiskFunction(disk_function.ptr()))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Expected a disk function");
 
     /// On a fresh create, persist the credential opt-in into the definition (a `_server_credentials_allowed`
@@ -503,15 +518,28 @@ std::string DiskFromAST::createCustomDisk(
     /// key to the disk factory and is ignored when building the client.
     if (!attach && !stored_definition)
     {
-        ASTPtr to_mark = disk_function_ast;
         ServerCredentialMarkerInjector::Data inject_data{context, for_system_database};
-        visitBottomUp<ServerCredentialMarkerInjector>(to_mark, inject_data);
+        visitBottomUp<ServerCredentialMarkerInjector>(disk_function, inject_data);
     }
 
-    auto ast = disk_function_ast->clone();
-    const auto disks = flattenDiskConfiguration(ast, disk_function_ast, {context, attach, for_system_database, stored_definition});
-    for (const auto & [disk_function, change] : disks.front().alternatives.front().edits)
-        applyCredentialsMarkersChange(getDiskFunctionArguments(disk_function), change);
+    ASTPtr ast = disk_function.clone();
+    DiskFunctionPath path;
+    const auto disks = flattenDiskConfiguration(ast, IAST::mutateInPlace(ast), path, {context, attach, for_system_database, stored_definition});
+
+    /// All the disk functions to edit are found before the first of them is edited: an edit removes arguments,
+    /// which changes the places of the disk functions below it.
+    const auto & edits = disks.front().alternatives.front().edits;
+    std::vector<IAST *> edited_disk_functions;
+    edited_disk_functions.reserve(edits.size());
+    for (const auto & edit : edits)
+    {
+        IAST * edited_disk_function = &disk_function;
+        for (size_t index : edit.first)
+            edited_disk_function = &edited_disk_function->mutableChild(index);
+        edited_disk_functions.push_back(edited_disk_function);
+    }
+    for (size_t i = 0; i < edits.size(); ++i)
+        applyCredentialsMarkersChange(getMutableDiskFunctionArguments(*edited_disk_functions[i]), edits[i].second);
 
     return assert_cast<const ASTLiteral &>(*ast).value.safeGet<String>();
 }

@@ -26,7 +26,7 @@ public:
     bool caches = false;
     bool full = false;
 
-    IAST * from{};
+    const IAST * from{};
 
     String cluster_str;
     String like;
@@ -41,7 +41,7 @@ public:
     ASTPtr limit_length;
 
     String getID(char) const override { return "ShowTables"; }
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
     QueryKind getQueryKind() const override { return QueryKind::Show; }
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
@@ -51,7 +51,7 @@ public:
 protected:
     /// `from`, `where_expression` and `limit_length` are separate pointers to nodes that `children`
     /// holds too, so a visitor that replaces a child has to be able to repair them.
-    void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override;
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override;
 
     void updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const override;
 

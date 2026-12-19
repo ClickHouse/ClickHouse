@@ -427,7 +427,9 @@ namespace
 BlockIO InterpreterGrantQuery::execute()
 {
     const auto updated_query = removeOnClusterClauseIfNeeded(query_ptr, getContext());
-    auto & query = updated_query->as<ASTGrantQuery &>();
+    /// The query is modified in place (it is the query of this interpreter, or its own copy without `ON CLUSTER`):
+    /// it is distributed `ON CLUSTER` and logged by the caller as it was executed.
+    auto & query = updated_query->assumeMutableRef().as<ASTGrantQuery &>();
 
     if (!getContext()->getUserID() && query.grantees && (query.grantees->current_user || query.grantees->except_current_user))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "CURRENT_USER requires a user in the current context");

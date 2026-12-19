@@ -36,7 +36,7 @@ protected:
     }
 };
 
-ASTPtr ASTCreateDefines::clone() const
+MutableASTPtr ASTCreateDefines::clone() const
 {
     auto res = make_intrusive<ASTCreateDefines>(*this);
     res->children.clear();
@@ -61,9 +61,9 @@ bool ParserCreateDefines::parseImpl(IParser::Pos & pos, ASTPtr & node, Expected 
     if (!create_defines_parser.parse(pos, create_defines, expected))
         return false;
 
-    ASTPtr columns = make_intrusive<ASTExpressionList>();
-    ASTPtr indices = make_intrusive<ASTExpressionList>();
-    ASTPtr constraints = make_intrusive<ASTExpressionList>();
+    auto columns = make_intrusive<ASTExpressionList>();
+    auto indices = make_intrusive<ASTExpressionList>();
+    auto constraints = make_intrusive<ASTExpressionList>();
 
     for (const auto & create_define : create_defines->children)
     {

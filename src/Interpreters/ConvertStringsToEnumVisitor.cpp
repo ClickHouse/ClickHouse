@@ -43,13 +43,8 @@ void changeIfArguments(ASTPtr & first, ASTPtr & second)
     String enum_string = makeStringsEnum(values);
     auto enum_literal = make_intrusive<ASTLiteral>(enum_string);
 
-    auto first_cast = makeASTFunction("_CAST");
-    first_cast->arguments->children.push_back(first);
-    first_cast->arguments->children.push_back(enum_literal);
-
-    auto second_cast = makeASTFunction("_CAST");
-    second_cast->arguments->children.push_back(second);
-    second_cast->arguments->children.push_back(enum_literal);
+    auto first_cast = makeASTFunction("_CAST", first, enum_literal);
+    auto second_cast = makeASTFunction("_CAST", second, enum_literal);
 
     first = first_cast;
     second = second_cast;
@@ -65,14 +60,10 @@ void changeTransformArguments(ASTPtr & array_to, ASTPtr & other)
 
     String enum_string = makeStringsEnum(values);
 
-    auto array_cast = makeASTFunction("_CAST");
-    array_cast->arguments->children.push_back(array_to);
-    array_cast->arguments->children.push_back(make_intrusive<ASTLiteral>("Array(" + enum_string + ")"));
+    auto array_cast = makeASTFunction("_CAST", array_to, make_intrusive<ASTLiteral>("Array(" + enum_string + ")"));
     array_to = array_cast;
 
-    auto other_cast = makeASTFunction("_CAST");
-    other_cast->arguments->children.push_back(other);
-    other_cast->arguments->children.push_back(make_intrusive<ASTLiteral>(enum_string));
+    auto other_cast = makeASTFunction("_CAST", other, make_intrusive<ASTLiteral>(enum_string));
     other = other_cast;
 }
 
@@ -125,7 +116,7 @@ bool ConvertStringsToEnumMatcher::needChildVisit(const ASTPtr & node, const ASTP
 
 void ConvertStringsToEnumMatcher::visit(ASTPtr & ast, Data & data)
 {
-    if (auto * func = ast->as<ASTFunction>())
+    if (auto * func = ast->assumeMutableRef().as<ASTFunction>())
         visit(*func, data);
 }
 
@@ -152,8 +143,8 @@ void ConvertStringsToEnumMatcher::visit(ASTFunction & function_node, Data & data
         if (literal1->value.getTypeName() != "String" || literal2->value.getTypeName() != "String")
             return;
 
-        changeIfArguments(function_node.arguments->children[1],
-                            function_node.arguments->children[2]);
+        auto & arguments = function_node.arguments->assumeMutableRef().children;
+        changeIfArguments(arguments[1], arguments[2]);
     }
     else if (function_node.name == "transform")
     {
@@ -176,7 +167,8 @@ void ConvertStringsToEnumMatcher::visit(ASTFunction & function_node, Data & data
         if (!to_strings)
             return;
 
-        changeTransformArguments(function_node.arguments->children[2], function_node.arguments->children[3]);
+        auto & arguments = function_node.arguments->assumeMutableRef().children;
+        changeTransformArguments(arguments[2], arguments[3]);
     }
 }
 
