@@ -1379,7 +1379,7 @@ struct NarrowDecimalTables
         }
     }
 
-    constexpr bool valid() const
+    [[nodiscard]] constexpr bool valid() const
     {
         for (UInt32 k = 0; k < size; ++k)
         {
@@ -1456,7 +1456,7 @@ ALWAYS_INLINE inline char * writeNarrowDecimalText(U magnitude, UInt32 scale, ch
     }
 
     /// The fractional part is not zero.
-    char * fraction;
+    char * fraction = nullptr;
     if (magnitude < narrow_decimal_tables<U>.power_of_ten[scale])
     {
         memset(p, '0', chunk + 2);
