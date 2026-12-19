@@ -560,13 +560,18 @@ namespace
 {
 
 /// A name and a value are each hashed with their length first, so a value cannot absorb the setting after it.
-/// Not inlined: `getFormatSettingsHash` calls it once per format setting.
-NO_INLINE void hashFormatSetting(SipHash & hash, std::string_view name, std::string_view value)
+/// Not inlined, so that the checks of the unchanged settings in `getFormatSettingsHash` stay compact.
+template <typename Field>
+NO_INLINE void hashFormatSettingIfNotDefault(SipHash & hash, std::string_view name, const Field & field, const Field & default_value)
 {
-    hash.update(name.size());
-    hash.update(name);
-    hash.update(value.size());
-    hash.update(value);
+    String value = field.toString();
+    if (value != default_value.toString())
+    {
+        hash.update(name.size());
+        hash.update(name);
+        hash.update(value.size());
+        hash.update(value);
+    }
 }
 
 }
@@ -584,12 +589,8 @@ UInt64 getFormatSettingsHash(const Settings & settings)
     /// hash does not depend on the order the session set them in.
     SipHash hash;
 #define HASH_FORMAT_SETTING_IF_NOT_DEFAULT(TYPE, NAME, DEFAULT, DESCRIPTION, FLAGS, ...) \
-    if (const auto & field = settings[Setting::NAME]; field.changed) \
-    { \
-        String value = field.toString(); \
-        if (value != SettingField##TYPE{DEFAULT}.toString()) \
-            hashFormatSetting(hash, #NAME, value); \
-    }
+    if (const auto & field = settings[Setting::NAME]; field.changed) [[unlikely]] \
+        hashFormatSettingIfNotDefault(hash, #NAME, field, SettingField##TYPE{DEFAULT});
     /// No format setting has an alias, so the alias macro is never expanded (an alias names the same
     /// field as its setting anyway).
     FORMAT_FACTORY_SETTINGS(HASH_FORMAT_SETTING_IF_NOT_DEFAULT, HASH_FORMAT_SETTING_IF_NOT_DEFAULT)
