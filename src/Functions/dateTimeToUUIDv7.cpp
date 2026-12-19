@@ -38,7 +38,8 @@ public:
     [[nodiscard]] size_t getNumberOfArguments() const final { return 1; }
     [[nodiscard]] bool isDeterministic() const override { return false; }
     [[nodiscard]] bool isDeterministicInScopeOfQuery() const final { return false; }
-    [[nodiscard]] bool useDefaultImplementationForNulls() const final { return false; }
+    /// Generating for a value that no row uses, like the one behind a NULL, would change the shared counter state of `UUIDv7Utils::Data`.
+    [[nodiscard]] bool canBeExecutedOnDefaultArguments() const final { return false; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const final { return false; }
     [[nodiscard]] bool isVariadic() const final { return false; }
 
@@ -108,7 +109,7 @@ SELECT dateTimeToUUIDv7(toDateTime('2021-08-15 18:57:56', 'Asia/Shanghai'));
         )",
         R"(
 ┌─dateTimeToUUIDv7(toDateTime('2021-08-15 18:57:56', 'Asia/Shanghai'))─┐
-│ 018f05af-f4a8-778f-beee-1bedbc95c93b                                 │
+│ 017b4976-0320-704b-b246-ff82ebc22cfd                                 │
 └──────────────────────────────────────────────────────────────────────┘
         )"
     },

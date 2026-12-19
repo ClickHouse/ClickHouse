@@ -190,11 +190,6 @@ public:
     /// Convert join node to ASTTableJoin
     [[nodiscard]] ASTPtr toASTTableJoin() const;
 
-    [[nodiscard]] QueryTreeNodeType getNodeType() const override
-    {
-        return QueryTreeNodeType::JOIN;
-    }
-
     /*
      * Convert CROSS to INNER JOIN - changes JOIN kind and sets a new join expression
      * (that was moved from WHERE clause).
@@ -282,11 +277,6 @@ public:
 
     /// The size is getTableExpressions.size() - 1
     const JoinTypes & getJoinTypes() { return join_types; }
-
-    [[nodiscard]] QueryTreeNodeType getNodeType() const override
-    {
-        return QueryTreeNodeType::CROSS_JOIN;
-    }
 
     void dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state, size_t indent) const override;
 

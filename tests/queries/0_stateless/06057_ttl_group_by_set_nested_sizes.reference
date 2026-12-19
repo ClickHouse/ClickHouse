@@ -1,0 +1,17 @@
+wide	1	[12]	[10]	2
+wide	1	[23]	[20]	3
+wide	2	[50]	[100]	9
+wide part	Wide
+wide mutation	1	[12]	[10]	2
+wide mutation	1	[23]	[20]	3
+wide mutation	2	[50]	[100]	9
+compact	1	[10]	[12]	2
+compact	1	[20]	[23]	3
+compact part	Compact
+key	1	[1]	[11]	5
+key	1	[1]	[12]	6
+all set	1	[10,20]	[12,23]	2
+not shared	1	[2,3]	[12]	2
+absent	1	[10,20,21]	2	[0,0,0]
+const array	1	[1]	[12]	2
+const scalar	1	2	7

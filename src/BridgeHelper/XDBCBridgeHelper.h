@@ -10,6 +10,7 @@
 #include <Poco/URI.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Common/BridgeProtocolVersion.h>
+#include <Common/SecretString.h>
 #include <Common/ShellCommand.h>
 #include <Common/ShellCommandsHolder.h>
 #include <IO/ConnectionTimeouts.h>
@@ -64,7 +65,7 @@ public:
         , connection_string(connection_string_)
         , use_connection_pooling(use_connection_pooling_)
         , http_timeout(http_timeout_)
-        , config(context_->getGlobalContext()->getConfigRef())
+        , config(context_->getGlobalContext()->getConfigRefSlow())
     {
         bridge_host = config.getString(BridgeHelperMixin::configPrefix() + ".host", DEFAULT_HOST);
         bridge_port = config.getUInt(BridgeHelperMixin::configPrefix() + ".port", DEFAULT_PORT);
@@ -106,7 +107,7 @@ protected:
         }
     }
 
-    [[nodiscard]] auto getConnectionString() const { return connection_string; }
+    [[nodiscard]] String getConnectionString() const { return String(connection_string); }
 
     [[nodiscard]] String getName() const override { return BridgeHelperMixin::getName(); }
 
@@ -139,7 +140,7 @@ private:
     using Configuration = Poco::Util::AbstractConfiguration;
 
     LoggerPtr log;
-    std::string connection_string;
+    SecretString connection_string;
     bool use_connection_pooling;
     Poco::Timespan http_timeout;
     std::string bridge_host;
@@ -165,7 +166,7 @@ protected:
     {
         URLParams result;
 
-        result.emplace_back("connection_string", connection_string); /// already validated
+        result.emplace_back("connection_string", getConnectionString()); /// already validated
         result.emplace_back("max_block_size", std::to_string(max_block_size));
 
         return result;
