@@ -1,0 +1,23 @@
+-- 1. a broadcast join pinned to a shuffle join
+chosen: JoinLogical (Broadcast HashJoin
+pinned: JoinLogical (Shuffle HashJoin
+2
+same result
+-- 2. a shuffle join pinned to a broadcast join
+chosen: JoinLogical (Shuffle HashJoin
+pinned: JoinLogical (Broadcast HashJoin
+same result
+-- 3. an aggregation on one node pinned to a distributed aggregation
+chosen:
+Aggregating
+pinned:
+GatherExchange
+Aggregating
+ShuffleExchange
+same result
+-- 4. errors
+is not a label of this memo
+has no alternative 'No such join'
+its alternatives are: 1 'Broadcast HashJoin swapped', 2 'Shuffle HashJoin swapped', 3 'Broadcast HashJoin', 4 'Shuffle HashJoin
+was not used
+pins: not applied
