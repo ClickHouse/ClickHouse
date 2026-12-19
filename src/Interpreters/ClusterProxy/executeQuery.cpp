@@ -1428,6 +1428,9 @@ void executeQueryWithParallelReplicas(
         = InterpreterSelectQueryAnalyzer::getSampleBlockAndPlannerContext(modified_query_tree, context, SelectQueryOptions(processed_stage).analyze());
     auto modified_query_tree_for_ast = modified_query_tree->clone();
     removeGroupingFunctionSpecializations(modified_query_tree_for_ast);
+    /// Replicas stop at the mergeable state and must compute this projection; WITH FILL runs on the initiator.
+    if (auto * shipped_query_node = modified_query_tree_for_ast->as<QueryNode>())
+        shipped_query_node->clearFillProjectionColumnIndexes();
     auto modified_query_ast = queryNodeToDistributedSelectQuery(modified_query_tree_for_ast);
 
     executeQueryWithParallelReplicas(
