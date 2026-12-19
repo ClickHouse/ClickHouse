@@ -1,24 +1,15 @@
-from praktika import Job, Secret, Workflow
+from praktika import Job, Workflow
 
-from ci.defs.defs import SECRETS, RunnerLabels
-
-robot_token_secret = Secret.Config(
-    name="ROBOT_CLICKHOUSE_COMMIT_TOKEN",
-    type=Secret.Type.GH_SECRET,
-)
+from ci.defs.defs import GH_AUTH_WRITE_LAMBDA_NAME, SECRETS, RunnerLabels
 
 release_branch_job = Job.Config(
     name="CreateReleaseBranch",
-    # A general-purpose runner: the new-branch flow only pushes the tag/branch and
-    # opens the version-bump PR (git + gh + the SSM robot token); it needs none of
-    # the release-maker's package/docker tooling.
+    # A general-purpose runner suffices: the flow needs git and gh, none of the release-maker's tooling.
     runs_on=RunnerLabels.ARM_SMALL,
     command="PYTHONPATH=. python3 ./ci/jobs/release_branch_job.py",
     timeout=2 * 3600,
-    # Push the release tag/branch/version-bump PR with the robot PAT (the App
-    # token lacks the `workflow` scope). release_branch_job.py exports it as
-    # GH_TOKEN.
-    secrets=[robot_token_secret],
+    enable_gh_auth=True,
+    gh_auth_lambda_name=GH_AUTH_WRITE_LAMBDA_NAME,
 )
 
 workflow = Workflow.Config(
@@ -26,7 +17,7 @@ workflow = Workflow.Config(
     event=Workflow.Event.DISPATCH,
     engine=Workflow.Engine.GH_ACTIONS,
     jobs=[release_branch_job],
-    secrets=SECRETS + [robot_token_secret],
+    secrets=SECRETS,
     # Join CreateRelease's group so a branch cut cannot overlap an in-flight patch and publish a stale `:latest`.
     concurrency_group="CreateRelease",
     enable_concurrency_queue=True,

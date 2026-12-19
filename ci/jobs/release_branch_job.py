@@ -19,16 +19,10 @@ from pathlib import Path
 
 from ci.praktika.info import Info
 from ci.praktika.result import Result
-from ci.praktika.secret import Secret
 from ci.praktika.utils import Shell, Utils
 from ci.jobs.scripts.create_release import (
     ReleaseContextManager,
     ReleaseProgress,
-)
-
-_GH_TOKEN_SECRET = Secret.Config(
-    name="/github-tokens/robot-1",
-    type=Secret.Type.AWS_SSM_PARAMETER,
 )
 
 REPO_PATH = Utils.cwd()
@@ -55,10 +49,6 @@ def main():
 
     original_branch = Shell.get_output("git rev-parse --abbrev-ref HEAD", strict=True)
 
-    # Export the robot PAT (workflow scope) once; commands reference $GH_TOKEN so
-    # praktika's verbose command logging never writes its value to the job log.
-    os.environ["GH_TOKEN"] = _GH_TOKEN_SECRET.get_value()
-
     results = []
     ok = True
 
@@ -83,9 +73,7 @@ def main():
     step(
         name="Configure Git Auth for Release Pushes",
         command=[
-            # Release pushes must use the robot token (not the checkout's
-            # GITHUB_TOKEN extraheader) to carry the right permissions and trigger
-            # ReleaseBranchCI.
+            # The checkout's GITHUB_TOKEN extraheader lacks permissions and its pushes do not trigger ReleaseBranchCI.
             "git config --unset-all http.https://github.com/.extraheader || true",
             "gh auth setup-git",
         ],
@@ -177,8 +165,7 @@ def main():
             )
         )
 
-    # Remove the env script holding the write-scoped release PAT so it does not
-    # persist in ci/tmp for a later job on a reused runner.
+    # Remove the env script holding the workflow secrets so it does not persist in ci/tmp.
     def cleanup_credentials():
         Path(REPO_PATH, "ci/tmp/praktika_setup_env.sh").unlink(missing_ok=True)
 

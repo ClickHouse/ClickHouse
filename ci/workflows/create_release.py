@@ -1,13 +1,8 @@
 import os
 
-from praktika import Job, Secret, Workflow
+from praktika import Job, Workflow
 
-from ci.defs.defs import SECRETS
-
-robot_token_secret = Secret.Config(
-    name="ROBOT_CLICKHOUSE_COMMIT_TOKEN",
-    type=Secret.Type.GH_SECRET,
-)
+from ci.defs.defs import GH_AUTH_WRITE_LAMBDA_NAME, SECRETS
 
 release_job = Job.Config(
     # Differs from the workflow name: both results share one S3 key otherwise
@@ -15,11 +10,8 @@ release_job = Job.Config(
     runs_on=["self-hosted", "amd-release-maker"],
     command="PYTHONPATH=. python3 ./ci/jobs/release_job.py",
     timeout=2 * 3600,
-    # Push release tags/branches with the robot PAT (the App token lacks the
-    # `workflow` scope, so GitHub's push-time workflow-scope check times out and
-    # rejects tags whose `.github/workflows` differ from master — i.e. every
-    # release-branch tag). release_job.py exports it as GH_TOKEN.
-    secrets=[robot_token_secret],
+    enable_gh_auth=True,
+    gh_auth_lambda_name=GH_AUTH_WRITE_LAMBDA_NAME,
 )
 
 workflow = Workflow.Config(
@@ -27,7 +19,7 @@ workflow = Workflow.Config(
     engine=Workflow.Engine.GH_ACTIONS,
     event=Workflow.Event.DISPATCH,
     jobs=[release_job],
-    secrets=SECRETS + [robot_token_secret],
+    secrets=SECRETS,
     # Releases mutate shared state (tags, package repos, Docker tags); never run
     # two concurrently. Dispatch workflows always emit `concurrency: group:
     # ${{ github.workflow }}`, which serializes CreateRelease runs. auto_releases.yml

@@ -20,12 +20,14 @@ from pathlib import Path
 from typing import List, Tuple
 
 from ci.praktika.docker import Docker
+from ci.praktika.gh_auth import GHAuth
 from ci.praktika.git import Git
 from ci.praktika.info import Info
 from ci.praktika.result import Result
 from ci.praktika.secret import Secret
 from ci.praktika.settings import Settings
 from ci.praktika.utils import Shell, Utils
+from ci.defs.defs import GH_AUTH_WRITE_LAMBDA_NAME  # isort: skip
 from ci.jobs.scripts.buildx import (
     APT_MIRROR_REGION,
     build_rotating_apt_mirrors,
@@ -40,10 +42,6 @@ from ci.jobs.scripts.create_release import (
     ReleaseProgress,
 )
 
-_GH_TOKEN_SECRET = Secret.Config(
-    name="/github-tokens/robot-1",
-    type=Secret.Type.AWS_SSM_PARAMETER,
-)
 # Docker Hub credentials for pushing release images. The legacy
 # `release-maker` runner was logged in to Docker Hub out-of-band; the
 # ephemeral `release-maker-asg` runners are not, so the registry push must
@@ -172,16 +170,6 @@ def main():
     os.chmod(docker_config, 0o700)
     os.environ["DOCKER_CONFIG"] = docker_config
 
-    # Export the robot token once for the whole job (the legacy workflow set it
-    # as a job-level `env: GH_TOKEN`). Commands then reference `$GH_TOKEN` instead
-    # of interpolating the secret value, so praktika's verbose command logging
-    # (Shell.run prints every command) never writes the token to the job log. The
-    # robot PAT carries the `workflow` scope, so pushes of tags/branches whose
-    # `.github/workflows` differ from master are not rejected by GitHub's
-    # push-time workflow-scope check (which the App token, lacking that scope,
-    # cannot pass on a repo this large).
-    os.environ["GH_TOKEN"] = _GH_TOKEN_SECRET.get_value()
-
     results = []
     ok = True
     log_files = ["/tmp/reprepro.log", "/tmp/createrepo_c.log", os.path.expanduser("~/fuse_mount.log")]
@@ -234,12 +222,7 @@ def main():
     step(
         name="Configure Git Auth for Release Pushes",
         command=[
-            # The checkout step authenticates `origin` with the default
-            # GITHUB_TOKEN through an http extraheader. Release pushes (the tag,
-            # the changelog/version-bump commit) must use the robot token instead
-            # so they carry the right permissions and trigger downstream workflows
-            # such as ReleaseBranchCI. Drop the extraheader and let gh's
-            # credential helper supply $GH_TOKEN.
+            # The checkout's GITHUB_TOKEN extraheader lacks permissions and its pushes do not trigger ReleaseBranchCI; gh's credential helper supplies the App token.
             "git config --unset-all http.https://github.com/.extraheader || true",
             "gh auth setup-git",
         ],
@@ -361,6 +344,8 @@ def main():
             release_info.push_release_tag(dry_run=args.dry_run)
 
     def _bump_version():
+        # The App token minted at the job start expires after an hour; the job runs longer.
+        GHAuth.auth(force=True, lambda_name=GH_AUTH_WRITE_LAMBDA_NAME)
         with ReleaseContextManager(
             release_progress=ReleaseProgress.BUMP_VERSION
         ) as release_info:
@@ -438,14 +423,14 @@ def main():
             "echo 'Generate ChangeLog'",
             "docker pull clickhouse/style-test:latest",
             f"git show origin/master:CHANGELOG.md > {changelog_on_master}",
-            # changelog.py runs in the container (no host gh session): the robot token goes in via -e GH_TOKEN / --gh-user-or-token, and the string carries $GH_TOKEN, not its value.
-            f"CI=1 docker run -u {uid}:{gid} -e PYTHONUNBUFFERED=1 -e CI=1"
+            # changelog.py runs in the container (no host gh session): the App token goes in via -e GH_TOKEN, and the string carries $GH_TOKEN, not its value.
+            f'export GH_TOKEN="$(gh auth token)" && CI=1 docker run -u {uid}:{gid} -e PYTHONUNBUFFERED=1 -e CI=1'
             f" -e GH_TOKEN --network=host --volume='{REPO_PATH}:/wd' --workdir=/wd"
             f" clickhouse/style-test:latest"
             f" ./ci/tools/changelog.py -v --debug-helpers"
             f' --gh-user-or-token "$GH_TOKEN"'
             f" --jobs=5"
-            # An entry of an AI agent says who merged the pull request, which takes a token that can read the private membership of the organization. Whether the robot token can is not known here, and a release must not fail over a citation: without it these entries are written as before, and changelog.py logs an error.
+            # An entry of an AI agent says who merged the pull request, which takes a token that can read the private membership of the organization. Whether the App token can is not known here, and a release must not fail over a citation: without it these entries are written as before, and changelog.py logs an error.
             f" --allow-missing-merged-by"
             f" --reuse-entries-from={changelog_on_master}"
             f" --output=./docs/changelogs/{release_info.release_tag}.md {release_info.release_tag}",
@@ -786,9 +771,7 @@ def main():
             path = os.path.expanduser(name)
             if os.path.exists(path):
                 os.remove(path)
-        # The env script holds the write-scoped release PAT
-        # (ROBOT_CLICKHOUSE_COMMIT_TOKEN); remove it so the token does not
-        # persist in ci/tmp for a later job on a reused runner.
+        # The env script holds the workflow secrets; remove it so they do not persist in ci/tmp for a later job on a reused runner.
         Path(REPO_PATH, "ci/tmp/praktika_setup_env.sh").unlink(missing_ok=True)
         if gnupg_home:
             shutil.rmtree(gnupg_home, ignore_errors=True)
