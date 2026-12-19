@@ -1354,6 +1354,160 @@ inline void writeText(const IPv6 & x, WriteBuffer & buf) { writeIPv6Text(x, buf)
 
 namespace detail
 {
+/// For the text of a `Decimal` with a native type of at most 64 bits: for every scale k of the type, the inverse of 5^k
+/// modulo 2^N, the largest value divided by 10^k, and 10^k.
+template <typename U>
+struct NarrowDecimalTables
+{
+    static constexpr UInt32 size = std::numeric_limits<U>::digits10 + 1;
+    U inverse_of_power_of_five[size]{};
+    U max_quotient[size]{};
+    U power_of_ten[size]{};
+
+    constexpr NarrowDecimalTables()
+    {
+        U five = 1;
+        for (UInt32 k = 0; k < size; ++k)
+        {
+            power_of_ten[k] = k ? power_of_ten[k - 1] * 10 : 1;
+            max_quotient[k] = std::numeric_limits<U>::max() / power_of_ten[k];
+            /// Newton's iteration: an odd number is its own inverse in the lowest three bits, and every step doubles them.
+            U inverse = five;
+            for (size_t i = 0; i < 5; ++i)
+                inverse *= static_cast<U>(U(2) - five * inverse);
+            inverse_of_power_of_five[k] = inverse;
+            if (k + 1 < size)
+                five *= 5;
+        }
+    }
+
+    constexpr bool valid() const
+    {
+        for (UInt32 k = 0; k < size; ++k)
+        {
+            U five = 1;
+            for (UInt32 i = 0; i < k; ++i)
+                five *= 5;
+            if (static_cast<U>(five * inverse_of_power_of_five[k]) != 1)
+                return false;
+        }
+        return true;
+    }
+};
+
+template <typename U>
+inline constexpr NarrowDecimalTables<U> narrow_decimal_tables{};
+
+static_assert(narrow_decimal_tables<UInt32>.valid() && narrow_decimal_tables<UInt64>.valid());
+
+/// The longest text: the sign, the digits, the point and the longest fractional field. The writes of whole chunks below,
+/// which can reach past the end of the text, stay within it.
+template <typename U>
+constexpr size_t max_narrow_decimal_text_length = 1 + max_int_width<U> + 1 + std::numeric_limits<UInt256>::digits10;
+
+/// The fractional digits, at most 9 or 18, are moved this many bytes at a time. The bytes after them are garbage, which
+/// is never counted, and which the next write overwrites.
+template <typename U>
+constexpr size_t narrow_decimal_chunk = sizeof(U) <= sizeof(UInt32) ? 16 : 32;
+
+/// `magnitude / 10^scale` if `magnitude` is a multiple of 10^scale, and a value above `max_quotient[scale]` otherwise. A
+/// multiple of 10^scale = 2^scale * 5^scale times the inverse of 5^scale is its quotient shifted left by `scale`, which
+/// the rotation brings back. Any other value has a bit below `scale`, which the rotation puts on top, or a quotient by
+/// 2^scale that is not a multiple of 5^scale, which the product maps above the range of the quotients (Granlund and
+/// Montgomery, "Division by Invariant Integers using Multiplication", 1994). That takes no division.
+template <typename U>
+ALWAYS_INLINE_NO_SANITIZE_UNSIGNED_OVERFLOW inline U narrowDecimalWholePart(U magnitude, UInt32 scale)
+{
+    return std::rotr(static_cast<U>(magnitude * narrow_decimal_tables<U>.inverse_of_power_of_five[scale]), static_cast<int>(scale));
+}
+
+/// The number of digits of `value`, which is not zero. 1233 / 4096 is just below log10(2), so the first guess is the
+/// number of digits or one less.
+template <typename U>
+ALWAYS_INLINE inline UInt32 narrowDecimalDigitCount(U value)
+{
+    const UInt32 bits = static_cast<UInt32>(std::numeric_limits<U>::digits - std::countl_zero(value));
+    const UInt32 guess = (bits * 1233) >> 12;
+    return guess + (value >= narrow_decimal_tables<U>.power_of_ten[guess]);
+}
+
+/// '0' in `count` bytes at `p`, which has room for 32 at least.
+ALWAYS_INLINE inline void writeZeroDigits(char * p, size_t count)
+{
+    memset(p, '0', 32);
+    if (count > 32) [[unlikely]]
+        memset(p + 32, '0', count - 32);
+}
+
+/// The text of a `Decimal` with a native type of at most 64 bits, after its sign, from the magnitude of the native
+/// value, at `p`, which has room for `max_narrow_decimal_text_length<U>` bytes. Returns the end of the text. The
+/// magnitude is converted to text once, and the point is put among its digits: splitting it into the whole and the
+/// fractional parts took a division and two conversions, and a stack buffer for the fractional digits.
+template <typename U>
+ALWAYS_INLINE inline char * writeNarrowDecimalText(U magnitude, UInt32 scale, char * p, bool trailing_zeros,
+                                                   bool fixed_fractional_length, UInt32 fractional_length,
+                                                   bool force_decimal_point)
+{
+    constexpr size_t chunk = narrow_decimal_chunk<U>;
+
+    if (const U whole = narrowDecimalWholePart(magnitude, scale); whole <= narrow_decimal_tables<U>.max_quotient[scale])
+    {
+        p = itoa(whole, p);
+        if (trailing_zeros && (scale || (fixed_fractional_length && fractional_length > 0)))
+        {
+            *p = '.';
+            ++p;
+            const size_t zeros = fixed_fractional_length ? fractional_length : scale;
+            writeZeroDigits(p, zeros);
+            return p + zeros;
+        }
+        *p = '.';
+        return p + (force_decimal_point ? 1 : 0);
+    }
+
+    /// The fractional part is not zero.
+    char * fraction;
+    if (magnitude < narrow_decimal_tables<U>.power_of_ten[scale])
+    {
+        /// "0.", the zeros the fractional field starts with, and the digits where they end it.
+        memset(p, '0', chunk + 2);
+        p[1] = '.';
+        fraction = p + 2;
+        itoa(magnitude, fraction + scale - narrowDecimalDigitCount(magnitude));
+    }
+    else
+    {
+        /// The fractional digits move one byte on, to make room for the point.
+        fraction = itoa(magnitude, p) - scale;
+        memmove(fraction + 1, fraction, chunk);
+        *fraction = '.';
+        ++fraction;
+    }
+
+    char * end = fraction + scale;
+    if (fixed_fractional_length)
+    {
+        writeZeroDigits(end, fractional_length - scale);
+        return fraction + fractional_length;
+    }
+    if (!trailing_zeros)
+        while (end[-1] == '0')
+            --end;
+    return end;
+}
+
+/// The same through a buffer on the stack, for a `WriteBuffer` with less room left.
+template <typename U>
+void writeNarrowDecimalTextThroughBuffer(U magnitude, UInt32 scale, bool negative, WriteBuffer & ostr, bool trailing_zeros,
+                                        bool fixed_fractional_length, UInt32 fractional_length, bool force_decimal_point);
+
+extern template void writeNarrowDecimalTextThroughBuffer(UInt32 magnitude, UInt32 scale, bool negative, WriteBuffer & ostr,
+                                                         bool trailing_zeros, bool fixed_fractional_length,
+                                                         UInt32 fractional_length, bool force_decimal_point);
+extern template void writeNarrowDecimalTextThroughBuffer(UInt64 magnitude, UInt32 scale, bool negative, WriteBuffer & ostr,
+                                                         bool trailing_zeros, bool fixed_fractional_length,
+                                                         UInt32 fractional_length, bool force_decimal_point);
+
 /// The text of a `Decimal` whose native type is wider than 64 bits, with a fractional field (`scale` > 0, or a fixed
 /// fractional length > 0), from the native `value` at `scale`. The division of such a value by a power of ten is a
 /// library call or a long division, and splitting it into the whole and the fractional part took two of them, so the
@@ -1372,54 +1526,6 @@ extern template void writeWideDecimalText(const Int256 & value, UInt32 scale, bo
 extern template void writeWideDecimalText(const Int512 & value, UInt32 scale, bool negative, WriteBuffer & ostr,
                                           bool trailing_zeros, bool fixed_fractional_length, UInt32 fractional_length,
                                           bool force_decimal_point);
-}
-
-/// The fractional part of a `Decimal` whose native type has at most 64 bits; the wider ones are written by
-/// `detail::writeWideDecimalText`.
-template <typename T>
-void writeDecimalFractional(const T & x, UInt32 scale, WriteBuffer & ostr, bool trailing_zeros,
-                            bool fixed_fractional_length, UInt32 fractional_length)
-{
-    static_assert(sizeof(T) <= sizeof(UInt64));
-
-    /// A fixed fractional length can be longer than the scale.
-    constexpr size_t max_digits = std::numeric_limits<UInt256>::digits10;
-    /// The digits go to a buffer on the stack, so this is checked in the release build as well: the scale
-    /// of a `DecimalField` is not tied to a data type, and a value that slipped through a boundary without
-    /// validation must not write past the buffer.
-    if (scale > max_digits || fractional_length > max_digits) [[unlikely]]
-        throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND,
-            "Cannot write a decimal with scale {} and {} fractional digits: at most {} digits are supported",
-            scale, fractional_length, max_digits);
-    /// Rounding to a narrower field is the caller's job, because a carry out of the fractional part
-    /// belongs to the whole part, which has already been written by then.
-    chassert(!fixed_fractional_length || fractional_length >= scale);
-
-    /// The decimal point and the digits are written with one `write`.
-    char point_and_digits[max_digits + 1];
-    point_and_digits[0] = '.';
-    char * buf = point_and_digits + 1;
-    writeFixedDigits(static_cast<UInt64>(x), scale, buf);
-
-    size_t length = 0;
-    if (fixed_fractional_length)
-    {
-        if (fractional_length > scale)
-            memset(buf + scale, '0', fractional_length - scale);
-        length = fractional_length;
-    }
-    else if (trailing_zeros)
-    {
-        length = scale;
-    }
-    else
-    {
-        length = scale;
-        while (length > 1 && buf[length - 1] == '0')
-            --length;
-    }
-
-    ostr.write(point_and_digits, length + 1);
 }
 
 template <typename T>
@@ -1464,6 +1570,28 @@ void writeText(Decimal<T> x, UInt32 scale, WriteBuffer & ostr, bool trailing_zer
         rounded_scale = fractional_length;
     }
 
+    if constexpr (sizeof(T) <= sizeof(Int64))
+    {
+        using U = make_unsigned_t<T>;
+        /// Not `-value`: the minimum has no positive counterpart, and only `U` holds its magnitude.
+        const U magnitude = rounded.value < 0 ? static_cast<U>(-(rounded.value + 1)) + 1 : static_cast<U>(rounded.value);
+        if (likely(ostr.available() >= detail::max_narrow_decimal_text_length<U>))
+        {
+            /// The minus is the sign of the value before rounding, so that a value rounded to zero keeps it.
+            char * p = ostr.position();
+            *p = '-';
+            p += x.value < 0;
+            ostr.position() = detail::writeNarrowDecimalText(
+                magnitude, rounded_scale, p, trailing_zeros, fixed_fractional_length, fractional_length, force_decimal_point);
+        }
+        else
+        {
+            detail::writeNarrowDecimalTextThroughBuffer(magnitude, rounded_scale, x.value < 0, ostr, trailing_zeros,
+                                                        fixed_fractional_length, fractional_length, force_decimal_point);
+        }
+        return;
+    }
+
     if constexpr (sizeof(T) > sizeof(Int64))
     {
         if (rounded_scale || (fixed_fractional_length && fractional_length > 0))
@@ -1484,25 +1612,8 @@ void writeText(Decimal<T> x, UInt32 scale, WriteBuffer & ostr, bool trailing_zer
 
     writeIntText(part, ostr);
 
-    bool fractional_written = false;
-    if constexpr (sizeof(T) <= sizeof(Int64))
-    {
-        if (rounded_scale || (fixed_fractional_length && fractional_length > 0))
-        {
-            part = DecimalUtils::getFractionalPart(rounded, rounded_scale);
-            if (part || trailing_zeros)
-            {
-                if (part < 0)
-                    part *= T(-1);
-
-                writeDecimalFractional(part, rounded_scale, ostr, trailing_zeros, fixed_fractional_length, fractional_length);
-                fractional_written = true;
-            }
-        }
-    }
-
     /// Force a trailing decimal point for whole-number values when no fractional digits were written.
-    if (force_decimal_point && !fractional_written)
+    if (force_decimal_point)
         writeChar('.', ostr);
 }
 
