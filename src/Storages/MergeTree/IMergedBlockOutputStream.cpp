@@ -45,42 +45,9 @@ IMergedBlockOutputStream::IMergedBlockOutputStream(
         new_serialization_infos = SerializationInfoByName(columns_list, info_settings);
 }
 
-namespace
-{
-
-/// Names of the streams of `column` present in `checksums`. The recorded substreams list them exactly. The
-/// serialization is enumerated only without them: without the data it misses the streams of `Dynamic` and `JSON`.
-std::vector<String> getColumnStreams(
-    const NameAndTypePair & column,
-    const ColumnsSubstreams & columns_substreams,
-    const IMergeTreeDataPart & data_part,
-    const MergeTreeDataPartChecksums & checksums)
-{
-    std::vector<String> streams;
-    if (const auto * substreams = columns_substreams.tryGetColumnSubstreams(column.name))
-    {
-        for (const auto & substream : *substreams)
-        {
-            if (auto stream_name = IMergeTreeDataPart::getStreamNameOrHash(substream, ".bin", checksums))
-                streams.push_back(std::move(*stream_name));
-        }
-        return streams;
-    }
-
-    data_part.getSerialization(column.name)->enumerateStreams([&](const ISerialization::SubstreamPath & substream_path)
-    {
-        if (auto stream_name = IMergeTreeDataPart::getStreamNameForColumn(column, substream_path, ".bin", checksums, data_part.storage.getSettings()))
-            streams.push_back(std::move(*stream_name));
-    });
-    return streams;
-}
-
-}
-
 NameSet IMergedBlockOutputStream::removeEmptyColumnsFromPart(
     const MergeTreeDataPartPtr & data_part,
     NamesAndTypesList & columns,
-    const ColumnsSubstreams & columns_substreams,
     const NameSet & empty_columns,
     SerializationInfoByName & serialization_infos,
     MergeTreeData::DataPart::Checksums & checksums)
@@ -110,35 +77,36 @@ NameSet IMergedBlockOutputStream::removeEmptyColumnsFromPart(
     std::map<String, size_t> stream_counts;
     for (const auto & column : columns)
     {
-        for (const auto & stream_name : getColumnStreams(column, columns_substreams, *data_part, checksums))
-            ++stream_counts[stream_name];
+        data_part->getSerialization(column.name)->enumerateStreams(
+            [&](const ISerialization::SubstreamPath & substream_path)
+            {
+                auto stream_name = IMergeTreeDataPart::getStreamNameForColumn(column, substream_path, ".bin", checksums, data_part->storage.getSettings());
+                if (stream_name)
+                    ++stream_counts[*stream_name];
+            });
     }
 
     NameSet remove_files;
     const String mrk_extension = data_part->getMarksFileExtension();
     for (const auto & column_name : columns_to_remove)
     {
-        /// A column the part does not hold has no files to remove. Its serialization must not be
-        /// looked up by name either: a column named like a subcolumn of another column (`a.size0`
-        /// next to an `Array` column `a`) resolves to that subcolumn's serialization once the column
-        /// itself is gone from the part, and the streams enumerated from it are the other column's -
-        /// removing them would take the array's offsets away and leave the part unreadable.
-        auto column_it = std::find_if(
-            columns.begin(), columns.end(), [&](const auto & column) { return column.name == column_name; });
-
-        if (column_it == columns.end())
+        auto serialization = data_part->tryGetSerialization(column_name);
+        if (!serialization)
             continue;
 
-        for (const auto & stream_name : getColumnStreams(*column_it, columns_substreams, *data_part, checksums))
+        ISerialization::StreamCallback callback = [&](const ISerialization::SubstreamPath & substream_path)
         {
-            /// Delete files if they are no longer shared with another column.
-            if (--stream_counts[stream_name] == 0)
-            {
-                remove_files.emplace(stream_name + ".bin");
-                remove_files.emplace(stream_name + mrk_extension);
-            }
-        }
+            auto stream_name = IMergeTreeDataPart::getStreamNameForColumn(column_name, substream_path, ".bin", checksums, data_part->storage.getSettings());
 
+            /// Delete files if they are no longer shared with another column.
+            if (stream_name && --stream_counts[*stream_name] == 0)
+            {
+                remove_files.emplace(*stream_name + ".bin");
+                remove_files.emplace(*stream_name + mrk_extension);
+            }
+        };
+
+        serialization->enumerateStreams(callback);
         serialization_infos.erase(column_name);
     }
 

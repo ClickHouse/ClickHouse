@@ -74,7 +74,7 @@ int mainEntryClickHouseKeeperDataDumper(int argc, char ** argv)
         return 3;
     }
 
-    Poco::AutoPtr<Poco::ConsoleChannel> channel(new Poco::ConsoleChannel);
+    Poco::AutoPtr<Poco::ConsoleChannel> channel(new Poco::ConsoleChannel(std::cerr));
     Poco::Logger::root().setChannel(channel);
     Poco::Logger::root().setLevel("trace");
 
