@@ -1,6 +1,7 @@
 #include <Interpreters/ExpressionContainsColumnMatcher.h>
 
 #include <AggregateFunctions/Combinators/AggregateFunctionCombinatorFactory.h>
+#include <Analyzer/Resolve/FunctionCompositionRewrite.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Parsers/ASTAsterisk.h>
 #include <Parsers/ASTColumnsMatcher.h>
@@ -66,7 +67,7 @@ const IAST * findColumnMatcherInExpressionImpl(
     if (const auto * function = ast.as<ASTFunction>())
     {
         /// Each body is walked at most once, so that a cycle among them cannot make this recurse forever.
-        auto udf_body = UserDefinedSQLFunctionFactory::instance().tryGet(function->name);
+        auto udf_body = isFunctionComposition(*function) ? ASTPtr{} : UserDefinedSQLFunctionFactory::instance().tryGet(function->name);
         if (udf_body && visited_udfs.insert(function->name).second)
         {
             if (const auto * matcher = findColumnMatcherInExpressionImpl(*udf_body, lambda_names, visited_udfs))
