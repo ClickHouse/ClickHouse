@@ -1289,7 +1289,16 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
     schemer.prepareForReading();
     primitive_columns = std::move(schemer.primitive_columns);
     for (PrimitiveColumnInfo & column_info : primitive_columns)
+    {
         column_info.only_for_prewhere = column_info.idx_in_output_block >= sample_block->columns();
+
+        /// The statistics of a column with an unknown or missing column order must be ignored (parquet.thrift). Unlike in
+        /// `readMinMaxFromStatistics`, a file without `column_orders` keeps them: older writers do not write it.
+        if (file_metadata().__isset.column_orders
+            && (column_info.column_idx >= file_metadata().column_orders.size()
+                || !file_metadata().column_orders[column_info.column_idx].__isset.TYPE_ORDER))
+            column_info.decoder.allow_stats = false;
+    }
     total_primitive_columns_in_file = schemer.primitive_column_idx;
     output_columns = std::move(schemer.output_columns);
     parseColumnChunks();
@@ -5301,10 +5310,13 @@ MutableColumnPtr Reader::formOutputColumn(RowSubgroup & row_subgroup, size_t out
         std::optional<NullMapView> null_map;
         if (rows_without_values)
             null_map = assert_cast<const ColumnUInt8 &>(*rows_without_values).getData();
+        const bool check_enum = options.format.check_conversion_from_numbers_to_enum;
         if (null_map && !memoryIsZero(null_map->data(), 0, null_map->size()))
-            castColumnToRequestedType(column, output_info.output_type, *null_map);
+            castColumnToRequestedType(
+                column, output_info.output_type, *null_map, RequestedTypeCastSettings{.check_conversion_from_numbers_to_enum = check_enum});
         else
-            column.column = castColumn(column, output_info.output_type);
+            column.column = castColumn(
+                column, output_info.output_type, InternalCastSettings{.check_conversion_from_numbers_to_enum = check_enum});
         chassert(column.column->use_count() == 1);
         res = IColumn::mutate(std::move(column.column));
     }
