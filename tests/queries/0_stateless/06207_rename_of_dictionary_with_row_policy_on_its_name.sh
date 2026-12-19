@@ -34,7 +34,7 @@ $CLICKHOUSE_CLIENT -q "
     CREATE USER ${user} IDENTIFIED WITH no_password;
 
     -- What a rename needs, and nothing about the row policies.
-    GRANT SELECT, INSERT, CREATE TABLE, DROP TABLE ON ${db}.* TO ${user};
+    GRANT SELECT, INSERT, CREATE TABLE, DROP TABLE, CREATE DICTIONARY, DROP DICTIONARY ON ${db}.* TO ${user};
 
     CREATE ROW POLICY policy_${db} ON ${db}.dict, policy_${db} ON ${db}.dict_swap, policy_${db} ON ${db}.restricted
         USING id = 1 TO ${user};
