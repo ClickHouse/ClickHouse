@@ -761,7 +761,7 @@ FOR_EACH_DECIMAL_TYPE(INVOKE);
 template <typename T>
 DataTypePtr createDecimalMaxPrecision(UInt64 scale)
 {
-    return make_intrusive<DataTypeDecimal<T>>(static_cast<UInt32>(DecimalUtils::max_precision<T>), static_cast<UInt32>(scale));
+    return createDecimal<DataTypeDecimal>(DecimalUtils::max_precision<T>, scale);
 }
 
 template DataTypePtr createDecimalMaxPrecision<Decimal32>(UInt64 scale);

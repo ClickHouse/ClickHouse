@@ -332,7 +332,7 @@ private:
         DataTypePtr cast_type;
 
         if (which.isDateTime64())
-            cast_type = make_intrusive<DataTypeDateTime64>(static_cast<UInt32>(scale), time_zone);
+            cast_type = make_intrusive<DataTypeDateTime64>(scale, time_zone);
         else if (which.isDateTime())
             cast_type = make_intrusive<DataTypeDateTime>(time_zone);
         else if (which.isDecimal32())
