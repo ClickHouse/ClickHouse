@@ -14,6 +14,11 @@
 #include <memory>
 #include <variant>
 
+namespace Coordination
+{
+struct ZooKeeperRequest;
+}
+
 namespace DB
 {
 
@@ -84,6 +89,8 @@ public:
 
     const std::unordered_map<std::string, std::string> & getSystemNodesWithData() const;
     const KeeperFeatureFlags & getFeatureFlags() const;
+    void enableFeatureFlag(KeeperFeatureFlag feature) { feature_flags.enableFeatureFlag(feature); }
+    void disableFeatureFlag(KeeperFeatureFlag feature) { feature_flags.disableFeatureFlag(feature); }
     SnapshotVersion getWriteSnapshotVersion() const;
 
     void dumpConfiguration(WriteBufferFromOwnString & buf) const;
@@ -131,6 +138,7 @@ public:
     void setBlockACL(bool block_acl_);
 
     bool isOperationSupported(Coordination::OpNum operation) const;
+    void checkRequestSupported(const Coordination::ZooKeeperRequest & request) const;
 
     bool shouldLogRequests() const;
     void setLogRequests(bool log_requests_);

@@ -44,6 +44,7 @@ namespace Coordination
     static_cast<int32_t>(OpNum::ListRecursive),
     static_cast<int32_t>(OpNum::ListWithOptions),
     static_cast<int32_t>(OpNum::EnablePipelinedRequests),
+    static_cast<int32_t>(OpNum::ListWithOptionsV2),
 };
 
 OpNum getOpNum(int32_t raw_op_num)
@@ -93,6 +94,7 @@ std::string_view opNumToString(OpNum op_num)
         case OpNum::ListRecursive: return "ListRecursive";
         case OpNum::ListWithOptions: return "ListWithOptions";
         case OpNum::EnablePipelinedRequests: return "EnablePipelinedRequests";
+        case OpNum::ListWithOptionsV2: return "ListWithOptionsV2";
         case OpNum::FilteredListWithStatsAndData: return "FilteredListWithStatsAndData";
     }
 }
@@ -114,6 +116,7 @@ const char * toOperationTypeMetricLabel(OpNum op_num)
         case OpNum::CheckStat:
         case OpNum::ListRecursive:
         case OpNum::ListWithOptions:
+        case OpNum::ListWithOptionsV2:
             return "readonly";
 
         case OpNum::Multi:

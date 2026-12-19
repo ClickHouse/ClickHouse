@@ -537,6 +537,7 @@ The following features are available:
 | `create_with_stats`    | Support for ZooKeeper `create` that returns the `Stat` of the created node (the `Create2` request)                                                       | `0`     |
 | `create_ttl`           | Support for ZooKeeper `create` with `PERSISTENT_WITH_TTL` nodes. TTL nodes cannot have children.                                                       | `0`     |
 | `pipelined_requests`   | Support for `EnablePipelinedRequests` request, which lets the client send several queued requests with one socket write                                  | `1`     |
+| `list_with_options_v2` | Enables lexicographic pagination of direct children with `ListWithOptions` and `start_after`. With `quorum_reads`, disable this flag until all Keeper replicas support pagination so they can replicate these requests. | `1`     |
 
 <Note>
 Some of the feature flags are enabled by default from version 25.7.

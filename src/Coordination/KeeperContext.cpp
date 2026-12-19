@@ -14,6 +14,7 @@
 #include <Poco/Util/JSONConfiguration.h>
 #include <Coordination/KeeperConstants.h>
 #include <Server/CloudPlacementInfo.h>
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/ZooKeeper/ZooKeeperConstants.h>
 #include <Common/ZooKeeper/KeeperFeatureFlags.h>
 #include <Disks/DiskSelector.h>
@@ -86,6 +87,7 @@ KeeperContext::KeeperContext(bool standalone_keeper_, CoordinationSettingsPtr co
         KeeperFeatureFlag::TRY_REMOVE,
         KeeperFeatureFlag::LIST_WITH_STAT_AND_DATA,
         KeeperFeatureFlag::LIST_WITH_OPTIONS,
+        KeeperFeatureFlag::LIST_WITH_OPTIONS_V2,
         KeeperFeatureFlag::MAX_REQUEST_SIZE,
         KeeperFeatureFlag::PIPELINED_REQUESTS,
     };
@@ -809,6 +811,20 @@ void KeeperContext::setBlockACL(bool block_acl_)
     block_acl = block_acl_;
 }
 
+void KeeperContext::checkRequestSupported(const Coordination::ZooKeeperRequest & request) const
+{
+    const auto op = request.getOpNum();
+    if (!isOperationSupported(op))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unsupported operation: {}, Path: '{}'", op, request.getPath());
+
+    /// In-process `MultiRead` bypasses TCP validation and can enter Raft with `quorum_reads`.
+    if (op == Coordination::OpNum::MultiRead)
+    {
+        for (const auto & child : static_cast<const Coordination::ZooKeeperMultiRequest &>(request).requests)
+            checkRequestSupported(*child);
+    }
+}
+
 bool KeeperContext::isOperationSupported(Coordination::OpNum operation) const
 {
     switch (operation)
@@ -829,6 +845,8 @@ bool KeeperContext::isOperationSupported(Coordination::OpNum operation) const
             return feature_flags.isEnabled(KeeperFeatureFlag::GET_CHILDREN_RECURSIVE);
         case Coordination::OpNum::ListWithOptions:
             return feature_flags.isEnabled(KeeperFeatureFlag::LIST_WITH_OPTIONS);
+        case Coordination::OpNum::ListWithOptionsV2:
+            return feature_flags.isEnabled(KeeperFeatureFlag::LIST_WITH_OPTIONS_V2);
         case Coordination::OpNum::CheckStat:
             return feature_flags.isEnabled(KeeperFeatureFlag::CHECK_STAT);
         case Coordination::OpNum::Create2:
