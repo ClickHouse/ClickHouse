@@ -1861,7 +1861,7 @@ bool AlterCommand::isDropOrRename() const
 
 bool AlterCommand::isModifyToAlias() const
 {
-    return type == MODIFY_COLUMN && default_expression && default_kind == ColumnDefaultKind::Alias && !default_changed_later;
+    return type == MODIFY_COLUMN && !ignore && default_expression && default_kind == ColumnDefaultKind::Alias && !default_changed_later;
 }
 
 std::optional<MutationCommand> AlterCommand::tryConvertToMutationCommand(StorageInMemoryMetadata & metadata, ContextPtr context, bool share_nested_offsets) const
