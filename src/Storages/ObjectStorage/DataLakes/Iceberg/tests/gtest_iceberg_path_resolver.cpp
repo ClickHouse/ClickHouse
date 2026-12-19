@@ -495,8 +495,8 @@ TEST(IcebergPathResolver, GroupPositionDeletesByDataFile)
     {
         auto parsed = std::make_shared<const Iceberg::ParsedManifestFileEntry>(
             Iceberg::FileContentType::POSITION_DELETE, metadataPath("file:///a/t/data/d.parquet"), 0, Iceberg::ManifestEntryStatus::ADDED,
-            std::nullopt, std::nullopt, std::nullopt, std::nullopt, Row{}, std::unordered_map<Int32, Iceberg::ColumnInfo>{},
-            std::unordered_map<Int32, std::pair<Field, Field>>{}, "PARQUET", metadataPath(lower), metadataPath(upper),
+            std::nullopt, std::nullopt, std::nullopt, std::nullopt, Row{}, Iceberg::ColumnInfos{},
+            Iceberg::ColumnValueBounds{}, "PARQUET", metadataPath(lower), metadataPath(upper),
             std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, 1, 1);
         Iceberg::ProcessedManifestFileEntry entry{};
         entry.parsed_entry = std::move(parsed);

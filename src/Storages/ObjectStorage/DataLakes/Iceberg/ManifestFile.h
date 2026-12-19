@@ -8,8 +8,11 @@
 #include <Core/Field.h>
 #include <Core/Range.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergPath.h>
+#include <Common/VectorWithMemoryTracking.h>
 
+#include <algorithm>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -58,6 +61,47 @@ struct ColumnInfo
     std::optional<Int64> nulls_count;
     std::optional<Int64> nans_count;
 };
+
+/// Field id -> a value for one data file (its column statistics or bounds), in a vector sorted by field id. When the ids
+/// are consecutive, as in a table without dropped columns, `find` is an index computation, otherwise a binary search.
+template <typename T>
+class FieldIdMap
+{
+public:
+    using value_type = std::pair<Int32, T>;
+    using const_iterator = typename VectorWithMemoryTracking<value_type>::const_iterator;
+
+    FieldIdMap() = default;
+
+    /// `values_` is sorted by field id, without repeated ids.
+    explicit FieldIdMap(VectorWithMemoryTracking<value_type> values_)
+        : values(std::move(values_))
+        , consecutive(values.empty() || Int64{values.back().first} - values.front().first + 1 == static_cast<Int64>(values.size()))
+    {
+    }
+
+    [[nodiscard]] const_iterator begin() const { return values.begin(); }
+    [[nodiscard]] const_iterator end() const { return values.end(); }
+
+    [[nodiscard]] const_iterator find(Int32 field_id) const
+    {
+        if (consecutive)
+        {
+            const Int64 position = values.empty() ? -1 : Int64{field_id} - values.front().first;
+            return position >= 0 && position < static_cast<Int64>(values.size()) ? begin() + position : end();
+        }
+        auto it = std::ranges::lower_bound(values, field_id, std::less{}, &value_type::first);
+        return it != end() && it->first == field_id ? it : end();
+    }
+
+private:
+    VectorWithMemoryTracking<value_type> values;
+    bool consecutive = true;
+};
+
+using ColumnInfos = FieldIdMap<ColumnInfo>;
+/// Serialized lower and upper bound of a column.
+using ColumnValueBounds = FieldIdMap<std::pair<Field, Field>>;
 
 struct PartitionSpecsEntry
 {
@@ -108,8 +152,8 @@ struct ParsedManifestFileEntry : boost::noncopyable
     std::optional<UInt64> parsed_first_row_id;
 
     DB::Row partition_key_value;
-    std::unordered_map<Int32, ColumnInfo> columns_infos;
-    std::unordered_map<Int32, std::pair<Field, Field>> value_bounds;
+    ColumnInfos columns_infos;
+    ColumnValueBounds value_bounds;
 
     String file_format;
     std::optional<IcebergPathFromMetadata> lower_reference_data_file_path; // For position delete files only.
@@ -140,8 +184,8 @@ struct ParsedManifestFileEntry : boost::noncopyable
         std::optional<Int64> written_snapshot_id_,
         std::optional<UInt64> written_first_row_id_,
         DB::Row partition_key_value_,
-        std::unordered_map<Int32, ColumnInfo> columns_infos_,
-        std::unordered_map<Int32, std::pair<Field, Field>> value_bounds_,
+        ColumnInfos columns_infos_,
+        ColumnValueBounds value_bounds_,
         String file_format_,
         std::optional<IcebergPathFromMetadata> lower_reference_data_file_path_,
         std::optional<IcebergPathFromMetadata> upper_reference_data_file_path_,
