@@ -151,7 +151,8 @@ private:
         size_t size,
         PostgreSQLQuery type,
         bool old_value = false,
-        std::optional<size_t> key_source_row_idx = {});
+        std::optional<size_t> key_source_row_idx = {},
+        bool key_source_is_full_row = false);
 
     /// Checks the TupleData at `pos` without applying it, and returns the position after it.
     static size_t checkTupleData(const char * message, size_t pos, size_t size, size_t expected_num_columns);
