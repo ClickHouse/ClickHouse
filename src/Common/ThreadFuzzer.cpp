@@ -1,3 +1,8 @@
+/// Injects scheduling noise by interposing pthread primitives and delivering signals, to shake
+/// out races in testing. Both halves are POSIX-specific, and this is a test aid rather than
+/// something the client needs.
+#if !defined(OS_WINDOWS)
+
 // NOLINTBEGIN(readability-inconsistent-declaration-parameter-name,readability-else-after-return)
 
 #include <csignal>
@@ -10,6 +15,7 @@
 #include <mutex>
 #include <random>
 
+#include <base/clickhouseGetEnv.h>
 #include <base/sleep.h>
 
 #include <IO/ReadHelpers.h>
@@ -72,7 +78,7 @@ ThreadFuzzer::ThreadFuzzer()
 template <typename T>
 static void initFromEnv(T & what, const char * name)
 {
-    const char * env = getenv(name); // NOLINT(concurrency-mt-unsafe)
+    const char * env = clickhouseGetEnv(name);
     if (!env)
         return;
     what = parse<T>(env);
@@ -81,7 +87,7 @@ static void initFromEnv(T & what, const char * name)
 template <typename T>
 static void initFromEnv(std::atomic<T> & what, const char * name)
 {
-    const char * env = getenv(name); // NOLINT(concurrency-mt-unsafe)
+    const char * env = clickhouseGetEnv(name);
     if (!env)
         return;
     what.store(parse<T>(env), std::memory_order_relaxed);
@@ -396,6 +402,14 @@ void ThreadFuzzer::setup() const
 /// the endless recursion takes place, you can find an example in [4]).
 ///
 ///   [4]: https://gist.github.com/azat/588d9c72c1e70fc13ebe113197883aa2
+///
+/// The mutexes inside jemalloc are not intercepted in the builds with musl:
+/// jemalloc is compiled to call __pthread_mutex_lock/__pthread_mutex_unlock
+/// directly (see contrib/jemalloc-cmake/CMakeLists.txt). ThreadFuzzer is meant
+/// to shake the synchronization of our code, and inside the allocator a
+/// migration to another CPU makes jemalloc move the thread cache to the arena
+/// of the new CPU, which locks and unlocks a mutex for every bin, and each of
+/// these operations was an injection point again.
 
 /// Starting from glibc 2.34 there are no internal symbols without version,
 /// so not __pthread_mutex_lock but __pthread_mutex_lock@2.2.5
@@ -469,3 +483,5 @@ FOR_EACH_WRAPPED_FUNCTION(MAKE_WRAPPER_USING_INTERNAL_SYMBOLS)
 #pragma clang diagnostic pop
 
 // NOLINTEND(readability-inconsistent-declaration-parameter-name,readability-else-after-return)
+
+#endif
