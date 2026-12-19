@@ -6113,6 +6113,11 @@ void KeyCondition::extractBinaryComparisonAtoms(
             return;
         }
 
+        /// The native `Variant` comparison (`use_variant_default_implementation_for_comparisons = 0`)
+        /// compares NULL as a value, and its result cannot be NULL.
+        if (!canContainNull(*func.getDAGNode()->result_type))
+            return;
+
         group.atoms.emplace_back(RPNElement::ALWAYS_FALSE);
         return;
     }
