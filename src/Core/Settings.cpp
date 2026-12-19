@@ -5600,6 +5600,9 @@ A table created by a version before 27.1 that has a product of two `Decimal` val
 in an aggregate projection, or in a materialized view that writes states of aggregate functions (such as `sumState(price * quantity)`), does not work with the new type:
 reading the table or inserting into it fails with `CANNOT_READ_ALL_DATA` or `CANNOT_CONVERT_TYPE`. The data is not changed.
 On a server that has such tables, disable this setting in the default profile (or set [compatibility](#compatibility) to the previous version) before the upgrade, or create the tables again.
+
+For the same reason, while a cluster has servers of both versions, a distributed query that calculates an aggregate function of a product of two `Decimal` values (such as `sum(price * quantity)`) fails with `CANNOT_CONVERT_TYPE`:
+the servers send states of the aggregate function of different types to each other. Disable the setting on the new servers until all the servers are upgraded.
 )", 0, \
         {"27.1", false, true, "The product of two `Decimal` values is exact: the precision of the result is the sum of the precisions of the arguments."}) \
     DECLARE(Bool, allow_custom_error_code_in_throwif, false, R"(
