@@ -57,8 +57,9 @@ Esta página describe el proceso para habilitar el despliegue de servicios compa
   </Step>
 
   <Step title="Despliegue servicios en regiones compatibles con PCI" id="deploy-pci-regions">
-    1. Seleccione **New service** en la esquina superior izquierda de la pantalla de inicio de la consola
-    2. Cambie **Tipo de región** a **HIPAA compliant**
+    1. Seleccione **New service** en la esquina superior izquierda de la pantalla de inicio de la consola.
+    2. Seleccione un proveedor de nube y una región que admita PCI. La lista de regiones muestra, en **Disponibilidad de cumplimiento normativo**, los tipos de cumplimiento normativo que admite cada región.
+    3. En **Cumplimiento normativo**, seleccione **PCI**.
 
     <br />
 
@@ -70,7 +71,7 @@ Esta página describe el proceso para habilitar el despliegue de servicios compa
 
     <br />
 
-    3. Introduzca un nombre para el servicio y complete la información restante
+    4. Introduzca un nombre para el servicio y complete la información restante.
 
     Para consultar una lista completa de proveedores de nube y servicios compatibles con PCI, revise nuestra página de [Supported cloud regions](/es/products/cloud/reference/supported-regions).
   </Step>
@@ -86,8 +87,8 @@ Si es necesario migrar de regiones estándar a regiones compatibles con PCI, sig
 
 1. Selecciona el servicio que se va a migrar.
 2. Haz clic en **Copias de seguridad** en el panel izquierdo.
-3. Selecciona los tres puntos situados a la izquierda de la copia de seguridad que se va a restaurar.
-4. Selecciona el **Tipo de región** para restaurar la copia de seguridad en una región compatible con PCI.
+3. Haz clic en **Restaurar** junto a la copia de seguridad que se va a restaurar.
+4. En **Cumplimiento normativo**, selecciona **PCI** para restaurar la copia de seguridad en un servicio compatible con PCI.
 5. Una vez completada la restauración, ejecuta algunas consultas para verificar que los esquemas y los recuentos de registros sean los esperados.
 6. Elimina el servicio anterior.
 

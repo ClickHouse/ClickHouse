@@ -5,9 +5,9 @@ SET optimize_use_projections = 1, optimize_use_implicit_projections = 0, prefer_
 SET optimize_read_in_order = 1, optimize_distinct_in_order = 1, optimize_aggregation_in_order = 1, optimize_limit_by_in_order = 1;
 
 CREATE TABLE t_in_order (a UInt64, b UInt64) ENGINE = MergeTree ORDER BY a
-    SETTINGS index_granularity = 100, index_granularity_bytes = 0, min_bytes_for_wide_part = 0;
+    SETTINGS index_granularity = 100, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, add_minmax_index_for_numeric_columns = 0;
 CREATE TABLE t_in_order_real (a UInt64, b UInt64, PROJECTION p_b (SELECT a, b ORDER BY b)) ENGINE = MergeTree ORDER BY a
-    SETTINGS index_granularity = 100, index_granularity_bytes = 0, min_bytes_for_wide_part = 0;
+    SETTINGS index_granularity = 100, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, add_minmax_index_for_numeric_columns = 0;
 INSERT INTO t_in_order SELECT number, number % 1000 FROM numbers(100000);
 INSERT INTO t_in_order_real SELECT * FROM t_in_order;
 
