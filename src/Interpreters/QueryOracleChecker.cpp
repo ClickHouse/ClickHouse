@@ -4206,7 +4206,7 @@ bool QueryOracleChecker::checkPredicateDeMorgan(const ASTSelectQuery &, const Co
     /// data (each checked with IS NOT DISTINCT FROM so NULL==NULL counts as equal):
     ///   NOT(p AND q) == (NOT p) OR (NOT q)      (De Morgan, valid in Kleene 3VL)
     ///   NOT(p OR q)  == (NOT p) AND (NOT q)
-    ///   (a < b)  == (b > a),  (a <= b) == (b >= a),  (a = b) == (b = a)   (comparison symmetry)
+    ///   (a < b) == (b > a), (a <= b) == (b >= a), (a = b) == (b = a)   (comparison symmetry)
     /// The probe counts violating rows across all identities; a non-zero count is a real bug.
     if (thread_local_rng() % 40 != 0)
         return false;
