@@ -212,7 +212,7 @@ void StorageSystemProjectionPartsColumns::processPart(
         if (columns_mask[src_index++])
             columns[res_index++]->insert(UInt64(part->modification_time));
         if (columns_mask[src_index++])
-            columns[res_index++]->insert(UInt64(part->remove_time.load(std::memory_order_relaxed)));
+            columns[res_index++]->insert(UInt64(parent_part->remove_time.load(std::memory_order_relaxed)));
 
         if (columns_mask[src_index++])
             columns[res_index++]->insert(UInt64(use_count));
