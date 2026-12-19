@@ -1,5 +1,5 @@
 /// `main` of `clickhouse-fuzzers`, the binary of all fuzzer targets in a build with `FUZZERS_SINGLE_BINARY`:
-/// it runs the target named by the basename of argv[0], e.g. `ln -s clickhouse-fuzzers lexer_fuzzer && ./lexer_fuzzer`.
+/// it runs the target named by the basename of argv[0], e.g. `ln -s clickhouse-fuzzers select_parser_fuzzer && ./select_parser_fuzzer`.
 
 #include <cstddef>
 #include <cstdint>
@@ -93,7 +93,7 @@ int main(int argc, char ** argv)
     if (!selected_target)
     {
         fprintf(stderr, "Run clickhouse-fuzzers through a symlink named after the fuzzer target, "
-                        "e.g. `ln -s clickhouse-fuzzers lexer_fuzzer && ./lexer_fuzzer`. Targets:\n");
+                        "e.g. `ln -s clickhouse-fuzzers select_parser_fuzzer && ./select_parser_fuzzer`. Targets:\n");
         for (const auto & target : targets)
             fprintf(stderr, "  %.*s\n", static_cast<int>(target.name.size()), target.name.data());
         return 1;
