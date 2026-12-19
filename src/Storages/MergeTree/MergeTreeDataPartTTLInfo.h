@@ -2,6 +2,7 @@
 
 #include <base/types.h>
 
+#include <functional>
 #include <limits>
 #include <map>
 #include <optional>
@@ -139,7 +140,13 @@ struct MergeTreeDataPartTTLInfos
 };
 
 /// Selects the most appropriate TTLDescription using TTL info and current time.
-std::optional<TTLDescription> selectTTLDescriptionForTTLInfos(const TTLDescriptions & descriptions, const TTLInfoMap & ttl_info_map, time_t current_time, bool use_max);
+/// The descriptions for which `filter` returns false are skipped.
+std::optional<TTLDescription> selectTTLDescriptionForTTLInfos(
+    const TTLDescriptions & descriptions,
+    const TTLInfoMap & ttl_info_map,
+    time_t current_time,
+    bool use_max,
+    const std::function<bool(const TTLDescription &)> & filter = {});
 
 /// True if a `RECOMPRESS` TTL entry from `recompression_ttl_entries` is due at `current_time` and its codec is not `Default` (=is explicit).
 bool isExplicitRecompression(

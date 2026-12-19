@@ -277,6 +277,8 @@ namespace FailPoints
     extern const char rmt_merge_selecting_task_no_free_threads[];
     extern const char rmt_merge_selecting_task_max_part_size[];
     extern const char rmt_delay_execute_drop_range[];
+    extern const char rmt_move_partition_to_table_throw_before_drop_range[];
+    extern const char rmt_move_partition_pause_before_commit[];
     extern const char replicated_table_remove_zk_before_get_children[];
     extern const char replicated_table_remove_zk_before_final_multi[];
     extern const char rmt_restore_replica_pause_before_metadata_version_raise[];
@@ -6449,6 +6451,7 @@ void StorageReplicatedMergeTree::shutdown(bool)
 
         part_moves_between_shards_orchestrator.shutdown();
         background_moves_assignee.finish();
+        releaseTTLToTableExecutor();
 
         auto data_parts_exchange_ptr = std::atomic_exchange(&data_parts_exchange_endpoint, InterserverIOEndpointPtr{});
         if (data_parts_exchange_ptr)
@@ -6498,6 +6501,8 @@ void StorageReplicatedMergeTree::shutdown(bool)
         queue.pull_log_blocker.cancelForever();
     }
     background_moves_assignee.finish();
+    /// After the moves: another replica must not run the rule while a move of this one is between its two commits.
+    releaseTTLToTableExecutor();
 
     auto data_parts_exchange_ptr = std::atomic_exchange(&data_parts_exchange_endpoint, InterserverIOEndpointPtr{});
     if (data_parts_exchange_ptr)
@@ -7139,6 +7144,13 @@ bool StorageReplicatedMergeTree::executeMetadataAlter(const StorageReplicatedMer
 
         auto applied_metadata_snapshot = getInMemoryMetadataPtr(getContext(), true);
         LOG_INFO(log, "Applied changes to the metadata of the table. Current metadata version: {}", applied_metadata_snapshot->getMetadataVersion());
+
+        /// The moves job runs the `TTL ... TO TABLE` rule. If starting it throws, the entry is retried.
+        if (applied_metadata_snapshot->table_ttl.getTTLToTable())
+        {
+            startBackgroundMovesIfNeeded();
+            background_moves_assignee.trigger();
+        }
     }
 
     return true;
@@ -10636,7 +10648,80 @@ std::unique_ptr<ReplicatedMergeTreeLogEntryData> StorageReplicatedMergeTree::rep
         ErrorCodes::CANNOT_ASSIGN_ALTER, "Cannot assign ALTER PARTITION, because another ALTER PARTITION query was concurrently executed");
 }
 
+bool StorageReplicatedMergeTree::canMovePartitionsToTableByTTL(const TTLDescription & rule)
+{
+    auto component_guard = Coordination::setCurrentComponent("StorageReplicatedMergeTree::canMovePartitionsToTableByTTL");
+
+    /// `movePartitionToTable` can copy a partition twice when two replicas move it at once, so only the holder of the
+    /// ephemeral node runs the rule. It keeps the node until `shutdown`, so no other replica moves a partition it blocked.
+    if (!is_leader || is_readonly || shutdown_called || partial_shutdown_called)
+        return false;
+
+    std::lock_guard lock(ttl_to_table_executor_mutex);
+    if (ttl_to_table_executor_node && !ttl_to_table_executor_node->isLost())
+        return true;
+
+    ttl_to_table_executor_node.reset();
+    ttl_to_table_executor_zookeeper.reset();
+
+    if (!DatabaseCatalog::instance().isTableExist(StorageID(rule.destination_database, rule.destination_name), getContext()))
+        return false;
+
+    auto zookeeper = tryGetZooKeeper();
+    if (!zookeeper || zookeeper->expired())
+        return false;
+
+    auto node = zkutil::EphemeralNodeHolder::tryCreate(zookeeper_path + "/ttl_to_table_executor", *zookeeper, replica_name);
+    if (!node)
+        return false;
+
+    /// A node released in `shutdown` has its last `DROP_RANGE` in the log; pulled, it covers the moved parts.
+    queue.pullLogsToQueue(zookeeper, {}, ReplicatedMergeTreeQueue::SYNC);
+
+    LOG_INFO(log, "This replica runs the TTL TO TABLE rule");
+    ttl_to_table_executor_zookeeper = std::move(zookeeper);
+    ttl_to_table_executor_node = std::move(node);
+    return true;
+}
+
+void StorageReplicatedMergeTree::releaseTTLToTableExecutor()
+{
+    auto component_guard = Coordination::setCurrentComponent("StorageReplicatedMergeTree::releaseTTLToTableExecutor");
+    std::lock_guard lock(ttl_to_table_executor_mutex);
+    ttl_to_table_executor_node.reset();
+    ttl_to_table_executor_zookeeper.reset();
+}
+
+bool StorageReplicatedMergeTree::isPartitionReadyForTTLToTable(const DataPartsVector & parts) const
+{
+    return !queue.hasEntriesForPartition(parts.front()->info.getPartitionId());
+}
+
 void StorageReplicatedMergeTree::movePartitionToTable(const StoragePtr & dest_table, const ASTPtr & partition, ContextPtr query_context)
+{
+    movePartitionToTableImpl(dest_table, partition, query_context, nullptr, nullptr);
+}
+
+void StorageReplicatedMergeTree::movePartitionToTableByTTL(
+    const StoragePtr & dest_table, const ASTPtr & partition, ContextPtr query_context, TTLMoveToTable & ttl_move)
+{
+    zkutil::ZooKeeperPtr lease_zookeeper;
+    {
+        std::lock_guard lock(ttl_to_table_executor_mutex);
+        if (!ttl_to_table_executor_node || ttl_to_table_executor_node->isLost())
+            return;
+        lease_zookeeper = ttl_to_table_executor_zookeeper;
+    }
+
+    movePartitionToTableImpl(dest_table, partition, query_context, &ttl_move, lease_zookeeper);
+}
+
+void StorageReplicatedMergeTree::movePartitionToTableImpl(
+    const StoragePtr & dest_table,
+    const ASTPtr & partition,
+    ContextPtr query_context,
+    TTLMoveToTable * ttl_move,
+    const zkutil::ZooKeeperPtr & lease_zookeeper)
 {
     auto component_guard = Coordination::setCurrentComponent("StorageReplicatedMergeTree::movePartitionToTable");
     auto dest_table_storage = castStorage<StorageReplicatedMergeTree>(dest_table, DeferredTable::Load);
@@ -10662,6 +10747,10 @@ void StorageReplicatedMergeTree::movePartitionToTable(const StoragePtr & dest_ta
     auto dest_metadata_snapshot = dest_table->getInMemoryMetadataPtr(query_context, false);
     auto metadata_snapshot = getInMemoryMetadataPtr(query_context, false);
 
+    /// The rule may have changed since the move was scheduled.
+    if (ttl_move && !isTTLToTableDestination(*metadata_snapshot, dest_table->getStorageID()))
+        return;
+
     Stopwatch watch;
     ProfileEventsScope profile_events_scope;
 
@@ -10675,6 +10764,9 @@ void StorageReplicatedMergeTree::movePartitionToTable(const StoragePtr & dest_ta
 
     /// A range for log entry to remove parts from the source table (myself).
     auto zookeeper = getZooKeeperAndAssertNotReadonly();
+    /// The move runs on the session that holds the executor node.
+    if (ttl_move && zookeeper != lease_zookeeper)
+        return;
     /// The destination may use another (auxiliary) ZooKeeper.
     auto dest_zookeeper = dest_table_storage->getZooKeeperAndAssertNotReadonly();
     /// Retry if alter_partition_version changes
@@ -10701,6 +10793,13 @@ void StorageReplicatedMergeTree::movePartitionToTable(const StoragePtr & dest_ta
             part_check_thread.cancelRemovedPartsCheck(drop_range);
         }
 
+        if (ttl_move)
+        {
+            queue.pullLogsToQueue(zookeeper, {}, ReplicatedMergeTreeQueue::SYNC);
+            if (queue.hasEntriesForPartition(partition_id))
+                return;
+        }
+
         DataPartPtr covering_part;
         DataPartsVector src_all_parts;
         DataPartsVector src_patch_parts;
@@ -10711,6 +10810,10 @@ void StorageReplicatedMergeTree::movePartitionToTable(const StoragePtr & dest_ta
             src_all_parts = src_data.getActivePartsToReplace(drop_range, drop_range_fake_part_name, covering_part, parts_lock);
             src_patch_parts = src_data.getPatchPartsVectorForPartition(partition_id, parts_lock);
         }
+
+        /// Rows may have been inserted into the partition since the move was scheduled.
+        if (ttl_move && !areAllRowsExpiredForTTLToTable(src_all_parts, *metadata_snapshot, time(nullptr)))
+            return;
 
         assertNoPatchesForParts(src_all_parts, src_patch_parts, "MOVE PARTITION " + partition_id);
         src_data.assertNoUnappliedMetadataMutationsForParts(src_all_parts, metadata_snapshot, "MOVE PARTITION " + partition_id);
@@ -10822,6 +10925,12 @@ void StorageReplicatedMergeTree::movePartitionToTable(const StoragePtr & dest_ta
             part_checksums.emplace_back(hash_hex);
         }
 
+        FailPointInjection::pauseFailPoint(FailPoints::rmt_move_partition_pause_before_commit);
+
+        /// Moves may have been stopped since the move was scheduled.
+        if (ttl_move && parts_mover.moves_blocker.isCancelled())
+            return;
+
         ReplicatedMergeTreeLogEntryData entry_delete;
         {
             entry_delete.type = LogEntry::DROP_RANGE;
@@ -10894,7 +11003,13 @@ void StorageReplicatedMergeTree::movePartitionToTable(const StoragePtr & dest_ta
                 for (const auto & dst_part : dst_parts)
                     dest_table_storage->lockSharedData(*dst_part, false, /*hardlinked_files*/ {});
 
+                /// Until it is known that the destination did not commit the parts.
+                if (ttl_move)
+                    ttl_move->destination_touched = true;
+
                 Coordination::Error code = dest_zookeeper->tryMulti(ops, op_results);
+                if (ttl_move && Coordination::isUserError(code))
+                    ttl_move->destination_touched = false;
                 if (code == Coordination::Error::ZBADVERSION)
                     continue;
                 zkutil::KeeperMultiException::check(code, ops, op_results);
@@ -10929,6 +11044,11 @@ void StorageReplicatedMergeTree::movePartitionToTable(const StoragePtr & dest_ta
         WatchEventByPath dest_watch_events;
         dest_table_storage->waitForLogEntryToBeProcessedIfNecessary(entry, query_context, dest_watch_events);
 
+        fiu_do_on(FailPoints::rmt_move_partition_to_table_throw_before_drop_range,
+        {
+            throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure before the DROP_RANGE of MOVE PARTITION");
+        });
+
         /// Create DROP_RANGE for the source table
         Coordination::Requests ops_src;
         ops_src.emplace_back(zkutil::makeCreateRequest(
@@ -10946,6 +11066,13 @@ void StorageReplicatedMergeTree::movePartitionToTable(const StoragePtr & dest_ta
 
         /// We need to pull the DROP_RANGE before cleaning the replaced parts (otherwise CHeckThread may decide that parts are lost)
         queue.pullLogsToQueue(getZooKeeperAndAssertNotReadonly(), {}, ReplicatedMergeTreeQueue::SYNC);
+
+        /// The `DROP_RANGE` in the queue covers the moved parts, so `isPartitionReadyForTTLToTable` does not move them again.
+        if (ttl_move)
+        {
+            ttl_move->destination_touched = false;
+            ttl_move->moved = true;
+        }
         // No need to block operations further, especially that in case we have to wait for mutation to finish, the intent would block
         // the execution of DROP_RANGE
         intent_guard.reset();

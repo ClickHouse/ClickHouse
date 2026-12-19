@@ -39,6 +39,7 @@
 #include <Storages/IStorage.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StreamingSQLSecurity.h>
+#include <Storages/TTLDescription.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Common/FailPoint.h>
 #include <Common/NamedCollections/NamedCollectionsBackup.h>
@@ -647,6 +648,12 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
             if (restore_settings.create_table != RestoreTableCreationMode::kMustExist)
             {
                 required_access.append_range(StorageFactory::instance().getCreateAccess(create));
+                if (create.storage && create.storage->ttl_table)
+                {
+                    required_access.append_range(getTTLToTableAccess(*create.storage->ttl_table, create.getDatabase(), create.getTable()));
+                    if (hasTTLToTable(*create.storage->ttl_table))
+                        checkNoRowPolicyForTTLToTable(create.getDatabase(), create.getTable(), context);
+                }
                 /// The hosts of `ON CLUSTER` run without the user unless the entry carries it, as `executeDDLQueryOnCluster` decides.
                 const bool hosts_run_without_user = mode == Mode::CHECK_ACCESS_ONLY
                     && !(context->getServerSettings()[ServerSetting::distributed_ddl_use_initial_user_and_roles]

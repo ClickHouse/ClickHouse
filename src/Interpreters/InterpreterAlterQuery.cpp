@@ -46,6 +46,7 @@
 #include <QueryPipeline/QueryPlanResourceHolder.h>
 #include <Storages/AlterCommands.h>
 #include <Storages/IndicesDescription.h>
+#include <Storages/TTLDescription.h>
 #include <Storages/Statistics/Statistics.h>
 #include <Storages/MutationCommands.h>
 #include <Storages/StorageFactory.h>
@@ -723,6 +724,12 @@ void checkNoRowPolicyForExport(const ASTAlterQuery & alter, const String & datab
     for (const auto & child : alter.command_list->children)
     {
         const auto & command = child->as<const ASTAlterCommand &>();
+        if (command.type == ASTAlterCommand::MODIFY_TTL && command.ttl && hasTTLToTable(*command.ttl))
+        {
+            checkNoRowPolicyForTTLToTable(database, alter.getTable(), context);
+            continue;
+        }
+
         if (command.type != ASTAlterCommand::MODIFY_SETTING || !command.settings_changes)
             continue;
 
@@ -772,6 +779,10 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
         auto * command_ast = child->as<ASTAlterCommand>();
         if (!command_ast->sql_security && command_ast->type == ASTAlterCommand::MODIFY_QUERY)
             modify_query = command_ast->select->as<ASTSelectWithUnionQuery>();
+
+        /// Before the query is sent to other hosts or replicas, and before the access is checked.
+        if (command_ast->type == ASTAlterCommand::MODIFY_TTL && command_ast->ttl)
+            qualifyTTLToTableDestinations(*command_ast->ttl, getContext()->getCurrentDatabase());
     }
 
     BlockIO res;
@@ -1375,6 +1386,8 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccessForCommand(
         case ASTAlterCommand::REMOVE_TTL:
         {
             required_access.emplace_back(AccessType::ALTER_TTL, database, table);
+            if (command.ttl)
+                required_access.append_range(getTTLToTableAccess(*command.ttl, database, table));
             break;
         }
         case ASTAlterCommand::MATERIALIZE_TTL:
