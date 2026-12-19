@@ -7,8 +7,6 @@
 #include <functional>
 #include <optional>
 #include <unordered_set>
-#include <Common/UnorderedSetWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -58,11 +56,11 @@ private:
         bool has_aggregation = false;
         bool has_projection = false;
         /// Numeric bucket keys represented as strings to preserve an exact Int128 value.
-        UnorderedSetWithMemoryTracking<String> numeric_bucket_fields;
+        std::unordered_set<String> numeric_bucket_fields;
 
         /// Set by the join pipe.
         ASTPtr join_subquery;                /// ASTSelectWithUnionQuery of the right side.
-        VectorWithMemoryTracking<String> join_using;      /// The `by (...)` fields.
+        std::vector<String> join_using;      /// The `by (...)` fields.
         bool join_inner = false;             /// LEFT JOIN by default.
     };
 
@@ -201,7 +199,7 @@ private:
 
     /// Parses `(arg1, ..., argN)`. Returns the decoded arguments.
     /// `wildcard` is set if one of the arguments is `*`.
-    VectorWithMemoryTracking<String> parseArgsInParens(bool * wildcard = nullptr);
+    std::vector<String> parseArgsInParens(bool * wildcard = nullptr);
 
     /// Builders for the primitive filters.
     ASTPtr makePhraseFilter(const String & field_name, const String & phrase, bool case_insensitive = false);
@@ -281,11 +279,11 @@ private:
         String field;      /// Empty for anonymous placeholders (<>, <_>, <*>) and for the trailing literal.
         bool plain = false;
     };
-    VectorWithMemoryTracking<PatternStep> parsePatternSteps(const String & pattern);
+    std::vector<PatternStep> parsePatternSteps(const String & pattern);
 
     /// Applies extracted/formatted values to the layer: replaces existing columns
     /// (when `use_replace`) or appends new computed columns.
-    void applyComputedFields(Layer & layer, const VectorWithMemoryTracking<std::pair<String, ASTPtr>> & fields, bool use_replace);
+    void applyComputedFields(Layer & layer, const std::vector<std::pair<String, ASTPtr>> & fields, bool use_replace);
 
     /// Parses the optional `if (<filters>)` clause used by several pipes. Returns nullptr if absent or empty.
     ASTPtr parseOptionalIfCondition();
@@ -299,15 +297,15 @@ private:
     /// Appends `expression AS alias` to the current layer's select list (keeping `*` as the base).
     void appendComputedColumn(Layer & layer, ASTPtr expression, const String & alias);
 
-    VectorWithMemoryTracking<SortField> parseSortFields();
+    std::vector<SortField> parseSortFields();
     UInt64 parseLimitValue();
 
     /// Applies sorting with the optional rank column and per-partition top-N.
     void applySortWithExtras(
         Layer & layer,
-        const VectorWithMemoryTracking<SortField> & fields,
+        const std::vector<SortField> & fields,
         bool global_desc,
-        const VectorWithMemoryTracking<String> & partition_fields,
+        const std::vector<String> & partition_fields,
         const String & rank_name,
         std::optional<UInt64> sort_limit,
         std::optional<UInt64> sort_offset);

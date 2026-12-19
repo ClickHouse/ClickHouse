@@ -70,11 +70,9 @@ ClickHouse Cloud는 기본적으로 [SharedMergeTree](/ko/products/cloud/feature
 
 ClickHouse Cloud는 HTTPS, 네이티브 인터페이스, 그리고 [MySQL wire protocol](/ko/concepts/features/interfaces/mysql)을 지원합니다. Postgres와 같은 추가 인터페이스도 곧 지원될 예정입니다.
 
-### 딕셔너리 {#dictionaries}
+### Dictionaries {#dictionaries}
 
-딕셔너리는 ClickHouse에서 키 조회 속도를 높이는 데 널리 사용되는 기능입니다. 현재 ClickHouse Cloud에서는 PostgreSQL, MySQL, 원격 및 로컬 ClickHouse 서버, Redis, MongoDB, HTTP 소스의 딕셔너리를 지원합니다.
-
-ClickHouse 테이블(table)에서 데이터를 읽는 딕셔너리를 생성할 때는 `SOURCE` 절에 전용 사용자의 사용자 이름과 비밀번호를 지정하십시오. 해당 사용자에게는 원본 테이블에 대한 `SELECT` 권한(permission)이 필요합니다. 자세한 내용은 [ClickHouse 딕셔너리 소스 예시](/ko/reference/statements/create/dictionary/sources/clickhouse)를 참고하십시오.
+Dictionaries는 ClickHouse에서 키 조회 속도를 높이는 데 널리 사용되는 기능입니다. 현재 ClickHouse Cloud에서는 PostgreSQL, MySQL, 원격 및 로컬 ClickHouse 서버, Redis, MongoDB, HTTP 소스의 Dictionaries를 지원합니다.
 
 ### 페더레이티드 쿼리 {#federated-queries}
 
@@ -117,9 +115,7 @@ ClickHouse Cloud에서는 SQL 및 실행형 사용자 정의 함수가 일반 �
 
 ### 명명된 컬렉션 {#named-collections}
 
-DDL로 생성된 [명명된 컬렉션](/ko/concepts/features/configuration/server-config/named-collections)은 ClickHouse Cloud에서 비공개 프리뷰로 제공됩니다. 서비스에서 이 기능을 활성화하려면 Support에 문의하십시오. ClickHouse Cloud에서는 사용자가 서버 설정 파일을 수정할 수 없으므로 설정 파일에 정의된 명명된 컬렉션은 사용할 수 없습니다.
-
-백업은 아직 명명된 컬렉션을 지원하지 않으므로, 명명된 컬렉션을 사용하는 테이블 또는 딕셔너리가 포함된 백업을 복원하면 실패합니다. 서비스에서 명명된 컬렉션을 사용하는지 확인하려면 모든 명명된 컬렉션을 볼 수 있는 사용자(예: 관리자)로 `SELECT name FROM system.named_collections`를 실행하십시오. 쿼리가 행을 하나라도 반환하면 백업을 복원하기 전에 Support에 문의하십시오. 범위가 지정된 `SHOW NAMED COLLECTIONS` 권한으로 인해 하나 이상의 컬렉션이 숨겨지는 경우, 빈 결과만으로는 명명된 컬렉션 사용 여부를 판단할 수 없습니다. 이 문제는 ClickHouse 26.12에서 해결될 예정입니다.
+DDL로 생성된 [명명된 컬렉션](/ko/concepts/features/configuration/server-config/named-collections)은 일부 ClickHouse Cloud 서비스에서 활성화할 수 있습니다. 사용 가능 여부는 Support에 문의하십시오. ClickHouse Cloud에서는 사용자가 서버 설정 파일을 수정할 수 없으므로 설정 파일에 정의된 명명된 컬렉션은 사용할 수 없습니다.
 
 ## 운영 기본값 및 고려 사항 {#operational-defaults-and-considerations}
 

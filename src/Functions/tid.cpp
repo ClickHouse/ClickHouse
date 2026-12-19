@@ -23,7 +23,7 @@ namespace
 
         [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
         {
-            return make_intrusive<DataTypeUInt64>();
+            return std::make_shared<DataTypeUInt64>();
         }
 
         [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }

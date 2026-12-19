@@ -4,16 +4,15 @@ keywords: ['البحث النصي الكامل', 'فهرس نصي', 'فهرس', 
 sidebarTitle: 'البحث النصي الكامل باستخدام الفهارس النصية'
 slug: /engines/table-engines/mergetree-family/textindexes
 title: 'البحث النصي الكامل باستخدام الفهارس النصية'
-doc_type: 'reference'
+doc_type: 'مرجع'
 ---
 
-import { BetaBadge } from "/snippets/ar/components/BetaBadge/BetaBadge.jsx";
 import { CloudNotSupportedBadge } from "/snippets/ar/components/CloudNotSupportedBadge/CloudNotSupportedBadge.jsx";
 
 تتيح الفهارس النصية (المعروفة أيضًا باسم [الفهارس المعكوسة](https://en.wikipedia.org/wiki/Inverted_index)) إجراء بحث نصي كامل سريع في البيانات النصية.
 يخزن الفهرس النصي تعيينًا من الرموز إلى أرقام الصفوف التي تحتوي على كل رمز.
-وتُنشأ الرموز عبر عملية تُسمى التقسيم إلى رموز.
-على سبيل المثال، يحوّل مُقسِّم الرموز الافتراضي في ClickHouse الجملة الإنجليزية &quot;The cat likes mice.&quot; إلى الرموز [&quot;The&quot;, &quot;cat&quot;, &quot;likes&quot;, &quot;mice&quot;].
+وتُنشأ الرموز عبر عملية تُسمى تقسيم النص إلى رموز.
+على سبيل المثال، يحوّل مُجزِّئ النص الافتراضي في ClickHouse الجملة الإنجليزية &quot;The cat likes mice.&quot; إلى الرموز [&quot;The&quot;, &quot;cat&quot;, &quot;likes&quot;, &quot;mice&quot;].
 
 على سبيل المثال، افترض وجود جدول يحتوي على عمود واحد وثلاثة صفوف
 
@@ -23,7 +22,7 @@ import { CloudNotSupportedBadge } from "/snippets/ar/components/CloudNotSupporte
 3: I have two dogs and a cat.
 ```
 
-الرموز المقابلة هي:
+التوكنات المقابلة هي:
 
 ```result
 1: The, cat, likes, mice
@@ -31,7 +30,7 @@ import { CloudNotSupportedBadge } from "/snippets/ar/components/CloudNotSupporte
 3: I, have, two, dogs, and, a, cat
 ```
 
-عادةً ما نفضّل البحث بغضّ النظر عن حالة الأحرف، لذلك نحوّل الرموز إلى أحرف صغيرة:
+عادةً ما نفضّل البحث بغضّ النظر عن حالة الأحرف، لذلك نحوّل التوكنات إلى أحرف صغيرة:
 
 ```result
 1: the, cat, likes, mice
@@ -94,13 +93,12 @@ CREATE TABLE table
                                 -- Optional parameters:
                                 [, preprocessor = expression(str)]
                                 [, postprocessor = expression(str)]
-                                [, support_phrase_search = 0 | 1 ] -- beta
+                                [, support_phrase_search = 0 | 1 ] -- experimental
                                 -- Optional advanced parameters:
                                 [, dictionary_block_size = D]
                                 [, dictionary_block_frontcoding_compression = B]
                                 [, posting_list_block_size = C]
                                 [, posting_list_codec = 'none' | 'bitpacking' | 'pfor' ]
-                                [, position_increment_gap = G ] -- beta
                             )
 )
 ENGINE = MergeTree
@@ -111,7 +109,7 @@ ORDER BY key
 
 * [String](/ar/reference/data-types/string) و[FixedString](/ar/reference/data-types/fixedstring)،
 * [Array(String)](/ar/reference/data-types/array) و[Array(FixedString)](/ar/reference/data-types/array)،
-* [Map](/ar/reference/data-types/map)، إما على العمود من النوع `Map` باستخدام مُقسِّم الرموز [`keyValuePairs`](#tokenizer-key-value-pairs)، أو على مفاتيح Map أو قيمها فقط باستخدام الدالة [mapKeys](/ar/reference/functions/regular-functions/tuple-map-functions#mapKeys) أو [mapValues](/ar/reference/functions/regular-functions/tuple-map-functions#mapValues)، و
+* [Map](/ar/reference/data-types/map)، إما على العمود من النوع `Map` باستخدام مُقسِّم الرموز [`keyValuePairs`](#tokenizer-key-value-pairs)، أو على مفاتيح الخريطة أو قيمها فقط باستخدام الدالة [mapKeys](/ar/reference/functions/regular-functions/tuple-map-functions#mapKeys) أو [mapValues](/ar/reference/functions/regular-functions/tuple-map-functions#mapValues)، و
 * [JSON](/ar/reference/data-types/newjson) (باستخدام الدالتين [JSONAllPaths](/ar/reference/functions/regular-functions/json-functions#JSONAllPaths) و[`JSONAllValues`](/ar/reference/functions/regular-functions/json-functions#JSONAllValues)).
 
 كما أن الأعمدة من النوع [Nullable(T)](/ar/reference/data-types/nullable) و[LowCardinality()](/ar/reference/data-types/lowcardinality) مدعومة أيضًا، بما في ذلك `Array(Nullable(String or FixedString))`.
@@ -136,13 +134,12 @@ ALTER TABLE table
                                 -- Optional parameters:
                                 [, preprocessor = expression(str)]
                                 [, postprocessor = expression(str)]
-                                [, support_phrase_search = 0 | 1 ] -- beta
+                                [, support_phrase_search = 0 | 1 ] -- experimental
                                 -- Optional advanced parameters:
                                 [, dictionary_block_size = D]
                                 [, dictionary_block_frontcoding_compression = B]
                                 [, posting_list_block_size = C]
                                 [, posting_list_codec = 'none' | 'bitpacking' | 'pfor' ]
-                                [, position_increment_gap = G ] -- beta
                             )
 
 ```
@@ -531,58 +528,58 @@ SELECT count() FROM table WHERE hasAllTokens(str, ['running']);
 من دون `support_phrase_search`، تستخدم `hasPhrase` الفهرس على سبيل الاستدلال فقط، وتتحقق من كل صف متبقٍّ باستخدام الشرط الأصلي؛ وتقوم المعالجة اللاحقة أيضًا بتطبيع كلٍّ من العبارة ورموز الـ haystack بالطريقة نفسها، بحيث تكون النتيجة مستقلة عن مسار القراءة، ولا تؤدي الرموز التي تُسقطها المعالجة اللاحقة إلى كسر تجاور العبارة. ومع `support_phrase_search = 1`، تستخدم `hasPhrase` قراءات مباشرة دقيقة (مع الاستمرار في تطبيق المعالجة اللاحقة، إن وُجدت). لا يمتد دعم المعالجة اللاحقة هذا إلى مُقسِّم الرموز `splitByRegexp`: يُرفض استخدام `hasPhrase` على فهرس `splitByRegexp` مدمج مع معالجة لاحقة (انظر الحاشية السفلية ³ أدناه).
 تُتجاهل رموز البحث التي تحوّلها المعالجة اللاحقة إلى سلسلة فارغة، أي تُعامَل على أنها غير موجودة في عبارة البحث.
 
-| الدالة                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | يدعم معالجًا مسبقًا                        | مُقسِّمات الرموز المتوافقة⁵                                                       | يدعم معالجًا لاحقًا |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------- | --------------------------------------------------------------------------------- | ----------------- |
-| `=`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | نعم                                      | جميعها                                                                            | نعم               |
-| `IN`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | نعم                                      | جميعها                                                                            | نعم               |
-| [hasToken](/ar/reference/functions/regular-functions/string-search-functions#hasToken)                                                                                                                                                                                                                                                                                                                                                                                                                                                     | نعم                                      | جميعها (مصمَّم لـ `splitByNonAlpha`)                                              | نعم               |
-| [hasAnyTokens(col, str)](/ar/reference/functions/regular-functions/string-search-functions#hasAnyTokens)                                                                                                                                                                                                                                                                                                                                                                                                                                   | نعم                                      | جميعها                                                                            | نعم               |
-| [hasAllTokens(col, str)](/ar/reference/functions/regular-functions/string-search-functions#hasAllTokens)                                                                                                                                                                                                                                                                                                                                                                                                                                   | نعم                                      | جميعها                                                                            | نعم               |
-| [hasAnyTokens(col, arr)](/ar/reference/functions/regular-functions/string-search-functions#hasAnyTokens)                                                                                                                                                                                                                                                                                                                                                                                                                                   | لا (تُعامَل عناصر المصفوفة كرموز كما هي) | جميعها                                                                            | نعم               |
-| [hasAllTokens(col, arr)](/ar/reference/functions/regular-functions/string-search-functions#hasAllTokens)                                                                                                                                                                                                                                                                                                                                                                                                                                   | لا (تُعامَل عناصر المصفوفة كرموز كما هي) | جميعها                                                                            | نعم               |
-| [hasPhrase](/ar/reference/functions/regular-functions/string-search-functions#hasPhrase)                                                                                                                                                                                                                                                                                                                                                                                                                                                   | نعم                                      | `splitByNonAlpha`, `splitByString`, `splitByRegexp`³, `ngrams`, `asciiCJK`, `icu` | نعم³              |
-| [startsWith](/ar/reference/functions/regular-functions/string-functions#startsWith)                                                                                                                                                                                                                                                                                                                                                                                                                                                        | نعم⁴                                     | `splitByNonAlpha`, `ngrams`, `sparseGrams`, `asciiCJK`, `array`⁴                  | نعم⁴              |
-| [endsWith](/ar/reference/functions/regular-functions/string-functions#endsWith)                                                                                                                                                                                                                                                                                                                                                                                                                                                            | نعم⁴                                     | `splitByNonAlpha`, `ngrams`, `sparseGrams`, `asciiCJK`, `array`⁴                  | نعم⁴              |
-| [like](/ar/reference/functions/regular-functions/string-search-functions#like)                                                                                                                                                                                                                                                                                                                                                                                                                                                             | نعم¹                                     | `splitByNonAlpha`, `ngrams`, `sparseGrams`, `asciiCJK`¹                           | نعم¹              |
-| [match](/ar/reference/functions/regular-functions/string-search-functions#match)                                                                                                                                                                                                                                                                                                                                                                                                                                                           | نعم¹                                     | `splitByNonAlpha`, `ngrams`, `sparseGrams`, `asciiCJK`¹                           | نعم¹              |
-| [ilike](/ar/reference/functions/regular-functions/string-search-functions#like)                                                                                                                                                                                                                                                                                                                                                                                                                                                            | نعم² (`lower`/`upper` فقط)               | `splitByNonAlpha`, `array`²                                                       | لا²               |
-| [position](/ar/reference/functions/regular-functions/string-search-functions#position), [positionUTF8](/ar/reference/functions/regular-functions/string-search-functions#positionUTF8), [countSubstrings](/ar/reference/functions/regular-functions/string-search-functions#countSubstrings) (`> 0`، انظر [أدناه](#functions-example-position))                                                                                                                                                                                            | `lower`/`upper` فقط                      | `splitByNonAlpha`, `array`                                                        | نعم¹              |
-| [positionCaseInsensitive](/ar/reference/functions/regular-functions/string-search-functions#positionCaseInsensitive), [positionCaseInsensitiveUTF8](/ar/reference/functions/regular-functions/string-search-functions#positionCaseInsensitiveUTF8), [countSubstringsCaseInsensitive](/ar/reference/functions/regular-functions/string-search-functions#countSubstringsCaseInsensitive), [countSubstringsCaseInsensitiveUTF8](/ar/reference/functions/regular-functions/string-search-functions#countSubstringsCaseInsensitiveUTF8) (`> 0`) | `lower`/`upper` فقط²                     | `splitByNonAlpha`, `array`²                                                       | لا²               |
-| [mapContainsKey](/ar/reference/functions/regular-functions/tuple-map-functions#mapContainsKey)                                                                                                                                                                                                                                                                                                                                                                                                                                             | نعم                                      | جميعها                                                                            | نعم               |
-| [mapContainsValue](/ar/reference/functions/regular-functions/tuple-map-functions#mapContainsValue)                                                                                                                                                                                                                                                                                                                                                                                                                                         | نعم                                      | جميعها                                                                            | نعم               |
-| [mapContainsKeyLike](/ar/reference/functions/regular-functions/tuple-map-functions#mapContainsKeyLike)                                                                                                                                                                                                                                                                                                                                                                                                                                     | نعم                                      | `splitByNonAlpha`, `ngrams`, `sparseGrams`, `asciiCJK`                            | نعم               |
-| [mapContainsValueLike](/ar/reference/functions/regular-functions/tuple-map-functions#mapContainsValueLike)                                                                                                                                                                                                                                                                                                                                                                                                                                 | نعم                                      | `splitByNonAlpha`, `ngrams`, `sparseGrams`, `asciiCJK`                            | نعم               |
-| [has](/ar/reference/functions/regular-functions/array-functions#has)                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | نعم                                      | `array`                                                                           | نعم               |
-| [hasAny](/ar/reference/functions/regular-functions/array-functions#hasAny)                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | نعم                                      | `array`                                                                           | نعم               |
-| [hasAll](/ar/reference/functions/regular-functions/array-functions#hasAll)                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | نعم                                      | `array`                                                                           | نعم               |
+| الدالة                                                                                                  | يدعم معالجة مسبقة                        | مُقسِّمات الرموز المتوافقة⁵                                                       | يدعم معالجة لاحقة |
+| ------------------------------------------------------------------------------------------------------- | ---------------------------------------- | --------------------------------------------------------------------------------- | ----------------- |
+| `=`                                                                                                     | نعم                                      | جميعها                                                                            | نعم               |
+| `IN`                                                                                                    | نعم                                      | جميعها                                                                            | نعم               |
+| [hasToken](/ar/reference/functions/regular-functions/string-search-functions#hasToken)                     | نعم                                      | جميعها (مصمَّم لـ `splitByNonAlpha`)                                              | نعم               |
+| [hasAnyTokens(col, str)](/ar/reference/functions/regular-functions/string-search-functions#hasAnyTokens)   | نعم                                      | جميعها                                                                            | نعم               |
+| [hasAllTokens(col, str)](/ar/reference/functions/regular-functions/string-search-functions#hasAllTokens)   | نعم                                      | جميعها                                                                            | نعم               |
+| [hasAnyTokens(col, arr)](/ar/reference/functions/regular-functions/string-search-functions#hasAnyTokens)   | لا (تُعامَل عناصر المصفوفة كرموز كما هي) | جميعها                                                                            | نعم               |
+| [hasAllTokens(col, arr)](/ar/reference/functions/regular-functions/string-search-functions#hasAllTokens)   | لا (تُعامَل عناصر المصفوفة كرموز كما هي) | جميعها                                                                            | نعم               |
+| [hasPhrase](/ar/reference/functions/regular-functions/string-search-functions#hasPhrase)                   | نعم                                      | `splitByNonAlpha`, `splitByString`, `splitByRegexp`³, `ngrams`, `asciiCJK`, `icu` | نعم³              |
+| [startsWith](/ar/reference/functions/regular-functions/string-functions#startsWith)                        | نعم⁴                                     | `splitByNonAlpha`, `ngrams`, `sparseGrams`, `asciiCJK`, `array`⁴                  | نعم⁴              |
+| [endsWith](/ar/reference/functions/regular-functions/string-functions#endsWith)                            | نعم⁴                                     | `splitByNonAlpha`, `ngrams`, `sparseGrams`, `asciiCJK`, `array`⁴                  | نعم⁴              |
+| [like](/ar/reference/functions/regular-functions/string-search-functions#like)                             | نعم¹                                     | `splitByNonAlpha`, `ngrams`, `sparseGrams`, `asciiCJK`¹                           | نعم¹              |
+| [match](/ar/reference/functions/regular-functions/string-search-functions#match)                           | نعم¹                                     | `splitByNonAlpha`, `ngrams`, `sparseGrams`, `asciiCJK`¹                           | نعم¹              |
+| [ilike](/ar/reference/functions/regular-functions/string-search-functions#like)                            | نعم² (`lower`/`upper` فقط)               | `splitByNonAlpha`, `array`²                                                       | لا²               |
+| [mapContainsKey](/ar/reference/functions/regular-functions/tuple-map-functions#mapContainsKey)             | نعم                                      | جميعها                                                                            | نعم               |
+| [mapContainsValue](/ar/reference/functions/regular-functions/tuple-map-functions#mapContainsValue)         | نعم                                      | جميعها                                                                            | نعم               |
+| [mapContainsKeyLike](/ar/reference/functions/regular-functions/tuple-map-functions#mapContainsKeyLike)     | نعم                                      | `splitByNonAlpha`, `ngrams`, `sparseGrams`, `asciiCJK`                            | نعم               |
+| [mapContainsValueLike](/ar/reference/functions/regular-functions/tuple-map-functions#mapContainsValueLike) | نعم                                      | `splitByNonAlpha`, `ngrams`, `sparseGrams`, `asciiCJK`                            | نعم               |
+| [has](/ar/reference/functions/regular-functions/array-functions#has)                                       | نعم                                      | `array`                                                                           | نعم               |
+| [hasAny](/ar/reference/functions/regular-functions/array-functions#hasAny)                                 | نعم                                      | `array`                                                                           | نعم               |
+| [hasAll](/ar/reference/functions/regular-functions/array-functions#hasAll)                                 | نعم                                      | `array`                                                                           | نعم               |
 
-¹ تستخدم `LIKE` و`match` القراءة المباشرة كاستدلال مع مُقسِّمات الرموز المدرجة، وإلا فإنها تعود إلى المسح الشامل.
-وتدعم `LIKE` أيضًا التقييم عبر فحص القاموس (المفعّل عبر `use_text_index_like_evaluation_by_dictionary_scan`) لمُقسِّمَي الرموز `splitByNonAlpha` و`array` دون معالج مسبق أو معالج لاحق، انظر القسم [استعلامات LIKE/ILIKE](#like-ilike-queries-perf) أدناه.
-تُقيَّم [مقارنات `position`](#functions-example-position) على أنها `LIKE '%needle%'`، لذا يخدمها فحص القاموس هذا أيضًا، بما في ذلك مع مُقسِّم الرموز `array`.
+¹ يستخدم `LIKE` و`match` القراءة المباشرة كاستدلال مع مُقسِّمات الرموز المذكورة، وإلا فيلجآن إلى مسح بالقوة الغاشمة.
+ويدعم `LIKE` أيضًا التقييم عبر فحص القاموس (مفعّل عبر `use_text_index_like_evaluation_by_dictionary_scan`) مع مُقسِّمَي الرموز `splitByNonAlpha` و`array` من دون معالجة مسبقة أو لاحقة، انظر قسم [استعلامات LIKE/ILIKE](#like-ilike-queries-perf) أدناه.
 
-² لا تُدعم `ILIKE` إلا عبر التقييم بفحص القاموس (`use_text_index_like_evaluation_by_dictionary_scan = 1`، مع مُقسِّم الرموز `splitByNonAlpha` أو `array`).
-ولا توجد عودة إلى استخدام الفهرس كاستدلال للأنماط التي لا يدعمها فحص القاموس: فإذا كان الإعداد معطّلًا أو لم يكن مُقسِّم الرموز ضمن المجموعة المدعومة، فلن يُستخدم الفهرس مع `ILIKE`.
-ويجب أن يكون المعالج المسبق، إن وُجد، `lower` أو `upper`؛ ولا تُدعم المعالجات اللاحقة.
-كما أن بعض سلاسل البحث غير مؤهلة، انظر [استعلامات LIKE/ILIKE](#like-ilike-queries-perf).
+² لا يدعم `ILIKE` إلا عبر التقييم بفحص القاموس (`use_text_index_like_evaluation_by_dictionary_scan = 1`، مع مُقسِّم الرموز `splitByNonAlpha` أو `array`).
+ولا يوجد مسار بديل لاستخدام الفهرس كاستدلال للأنماط التي لا يدعمها فحص القاموس: إذا كان هذا الإعداد معطّلًا أو لم يكن مُقسِّم الرموز ضمن المجموعة المدعومة، فلن يُستخدَم الفهرس مع `ILIKE`.
+ويجب أن تكون المعالجة المسبقة، إن وُجدت، هي `lower` أو `upper`؛ أما المعالجة اللاحقة فغير مدعومة.
+كما أن بعض needles غير مؤهلة أيضًا، انظر [استعلامات LIKE/ILIKE](#like-ilike-queries-perf).
 
-³ لا تدعم `hasPhrase` على فهرس نصي من نوع `splitByRegexp` وجود معالج لاحق: إذ يُرفض هذا الجمع مع رمي استثناء، لأن إعادة الكتابة على مستوى الصف التي يجريها المعالج اللاحق تفترض رموزًا مقسّمة بالمسافات على نمط `splitByNonAlpha`. أما من دون معالج لاحق، فإن `splitByRegexp` مدعوم بالكامل من قِبل `hasPhrase`.
+³ لا تدعم `hasPhrase` على فهرس نصي من نوع `splitByRegexp` وجود معالجة لاحقة: إذ يُرفض هذا الجمع مع رمي استثناء، لأن إعادة الكتابة على مستوى الصف التي تجريها المعالجة اللاحقة تفترض رموزًا مقسّمة بالمسافات على نمط `splitByNonAlpha`. أما من دون معالجة لاحقة، فإن `splitByRegexp` مدعوم بالكامل من قِبل `hasPhrase`.
 
-⁴ تبحث `startsWith` و`endsWith` في الرموز الكاملة لسلسلة البحث، ويكون الرمز الواقع عند الطرف المفتوح من سلسلة البحث غير مكتمل لأن القيمة تستمر عنده: فـ `startsWith(col, 'ClickHouse is')` تبحث عن الرمز `ClickHouse`، بينما `startsWith(col, 'ClickHouse')` ليس لديها رمز كامل للبحث عنه.
-وتُقيَّم الحالة الأخيرة بدلًا من ذلك عبر فحص القاموس (`use_text_index_like_evaluation_by_dictionary_scan = 1`، مع مُقسِّم الرموز `splitByNonAlpha` أو `array`، ودون معالج مسبق أو معالج لاحق)، وهو المسار نفسه الذي يسلكه `col LIKE 'ClickHouse%'` لأن تمريرة الـ analyzer [optimize&#95;rewrite&#95;like&#95;perfect&#95;affix](/ar/reference/settings/session-settings/optimize-rewrite#optimize_rewrite_like_perfect_affix) تعيد كتابته إلى `startsWith`.
+⁴ تبحث `startsWith` و`endsWith` في الرموز الكاملة لـ needle، ويكون الرمز الواقع عند الطرف المفتوح من needle غير مكتمل لأن القيمة تستمر عنده: فـ `startsWith(col, 'ClickHouse is')` تبحث عن الرمز `ClickHouse`، بينما `startsWith(col, 'ClickHouse')` ليس لديها رمز كامل للبحث عنه.
+وتُقيَّم الحالة الأخيرة بدلًا من ذلك عبر فحص القاموس (`use_text_index_like_evaluation_by_dictionary_scan = 1`، مع مُرمِّز `splitByNonAlpha` أو `array`، ودون معالجة مسبقة أو معالجة لاحقة)، وهو المسار نفسه الذي يسلكه `col LIKE 'ClickHouse%'` لأن تمريرة الـ analyzer [optimize&#95;rewrite&#95;like&#95;perfect&#95;affix](/ar/reference/settings/session-settings/optimize-rewrite#optimize_rewrite_like_perfect_affix) تعيد كتابته إلى `startsWith`.
 انظر [استعلامات LIKE/ILIKE](#like-ilike-queries-perf).
 
-⁵ يتجاهل عمود *مُقسِّمات الرموز المتوافقة* مُقسِّم الرموز [`keyValuePairs`](#tokenizer-key-value-pairs)، وهو مُقسِّم الرموز متخصص لأعمدة `Map`.
+⁵ يتجاهل عمود *مُقسِّمات الرموز المتوافقة* مُقسِّم الرموز [`keyValuePairs`](#tokenizer-key-value-pairs)، وهو مُقسِّم الرموز متخصص لأعمدة `Map`.
 
-**دعم البحث عن العبارات (اختياري)**.
+**تجريبي: وسيطة دعم البحث عن العبارات (اختيارية)**.
 
-<BetaBadge />
-
-المعلمة `support_phrase_search` (الافتراضي: `0`) تتحكم في ما إذا كان الفهرس يخزّن مواضع الرموز.
+المعلمة التجريبية `support_phrase_search` (الافتراضي: `0`) تتحكم في ما إذا كان الفهرس يخزّن مواضع الرموز.
 عند ضبطها على `1`، يخزّن الفهرس أيضًا بيانات المواضع (في ملف `.pos`)، مما يتيح المطابقة الدقيقة للعبارات عبر القراءات المباشرة للدالة [`hasPhrase`](#functions-example-hasphrase).
 يؤدي تخزين المواضع إلى زيادة حجم الفهرس على القرص ورفع تكلفة الكتابة، لذا فهو خيار اختياري.
-يتطلب إنشاء فهرس مع `support_phrase_search = 1` إعداد MergeTree `enable_text_index_phrase_search` (المفعّل افتراضيًا).
+تنسيق التخزين على القرص ليس مستقرًا بعد، لذلك فهذه المعلمة تجريبية وقد تتغير في إصدار مستقبلي.
+لذلك، يتطلب إنشاء فهرس مع `support_phrase_search = 1` تمكين إعداد MergeTree [`allow_experimental_text_index_phrase_search`](/ar/reference/settings/merge-tree-settings/allow-experimental#allow_experimental_text_index_phrase_search).
 اضبط `support_phrase_search = 0` (الافتراضي) للاحتفاظ بتخزين يعتمد على قائمة الترحيل فقط؛ وتبقى الفهارس النصية التي أُنشئت دون هذه الوسيطة بلا مواضع.
-يمكن فحص المواضع المخزّنة في العمود `positions` من دالة الجدول [mergeTreeTextIndex](/ar/reference/functions/table-functions/mergeTreeTextIndex).
+
+<Warning>
+  هذه الوسيطة تجريبية ويجب استخدامها للاختبار فقط.
+  اضبط إعداد MergeTree [`allow_experimental_text_index_phrase_search`](/ar/reference/settings/merge-tree-settings/allow-experimental#allow_experimental_text_index_phrase_search) لتمكين تخزين المواضع.
+</Warning>
 
 <details markdown="1">
   <summary>معلمات متقدمة اختيارية</summary>
@@ -590,23 +587,23 @@ SELECT count() FROM table WHERE hasAllTokens(str, ['running']);
   تعمل القيم الافتراضية للمعلمات المتقدمة التالية جيدًا في جميع الحالات تقريبًا.
   ولا نوصي بتغييرها.
 
-  تحدد المعلمة الاختيارية `dictionary_block_size` (الافتراضي: 8192) حجم كتل القاموس بالصفوف.
+  تحدد المعلمة الاختيارية `dictionary_block_size` (الافتراضي: 512) حجم كتل القاموس بالصفوف.
 
   تحدد المعلمة الاختيارية `dictionary_block_frontcoding_compression` (الافتراضي: 1) ما إذا كانت كتل القاموس تستخدم الترميز الأمامي كآلية ضغط.
 
   تحدد المعلمة الاختيارية `posting_list_block_size` (الافتراضي: 1048576) حجم كتل قائمة الترحيل بالصفوف.
 
-  تحدد المعلمة الاختيارية `posting_list_codec` (الافتراضي: `pfor`) برنامج الترميز الخاص بقائمة الترحيل:
+  تحدد المعلمة الاختيارية `posting_list_codec` (الافتراضي: `none`) برنامج الترميز الخاص بقائمة الترحيل:
 
   * `none` - تُخزَّن قوائم الترحيل من دون ضغط إضافي.
   * `bitpacking` - يطبّق [الترميز التفاضلي (delta)](https://en.wikipedia.org/wiki/Delta_encoding)، ثم [حزم البتات](https://dev.to/madhav_baby_giraffe/bit-packing-the-secret-to-optimizing-data-storage-and-transmission-m70) (وذلك داخل كتل ثابتة الحجم). يبطئ استعلامات SELECT، ولا يُنصح به حاليًا.
-  * `pfor` (غير حساس لحالة الأحرف، لذا يُقبل أيضًا `PFOR` أو `PFor`) - يطبّق الترميز التفاضلي (delta)، ثم حزم البتات بأسلوب PFor (وذلك داخل كتل ثابتة الحجم). يشبه `bitpacking`، لكن يُختار عرض البتات لكل كتلة بما يقلل الحجم الإجمالي، وتُخزَّن القيم التي لا تتسع بشكل منفصل كاستثناءات مرقَّعة، بحيث لم تعد فجوة كبيرة واحدة توسّع الكتلة بأكملها. أما الكتل التي تتساوى فيها جميع فروق دلتا فتنكمش إلى قيمة ثابتة.
+  * `pfor` - يطبّق الترميز التفاضلي (delta)، ثم حزم البتات بأسلوب PFor (وذلك داخل كتل ثابتة الحجم). يشبه `bitpacking`، لكن يُختار عرض البتات لكل كتلة بما يقلل الحجم الإجمالي، وتُخزَّن القيم التي لا تتسع بشكل منفصل كاستثناءات مرقَّعة، بحيث لم تعد فجوة كبيرة واحدة توسّع الكتلة بأكملها. أما الكتل التي تتساوى فيها جميع فروق دلتا فتنكمش إلى قيمة ثابتة.
 
   يمكن أيضًا ضبط المعلمات المتقدمة المذكورة أعلاه على مستوى الجدول عبر إعدادات MergeTree المقابلة: [`text_index_dictionary_block_size`](/ar/reference/settings/merge-tree-settings/text-index#text_index_dictionary_block_size)، و[`text_index_dictionary_block_frontcoding_compression`](/ar/reference/settings/merge-tree-settings/text-index#text_index_dictionary_block_frontcoding_compression)، و[`text_index_posting_list_block_size`](/ar/reference/settings/merge-tree-settings/text-index#text_index_posting_list_block_size)، و[`text_index_posting_list_codec`](/ar/reference/settings/merge-tree-settings/text-index#text_index_posting_list_codec).
   وتُطبَّق هذه الإعدادات على كل فهرس نصي في الجدول لا يحدد المعلمة صراحةً.
 
-  تتمثل أبرز حالات استخدام الإعدادات على مستوى الجدول في تغيير معلمات الفهرس لجدول موجود من دون حذف الفهرس النصي وإعادة إنشائه على جميع أجزاء بيانات الجدول.
-  وعند تغيير إعداد على مستوى الجدول، لا تُطبَّق المعلمات الجديدة إلا على الفهارس النصية المُنشأة لأجزاء البيانات الجديدة؛ أما أجزاء البيانات الحالية فتحتفظ بتخطيطها الحالي.
+  تتمثل أبرز حالات استخدام الإعدادات على مستوى الجدول في تغيير معلمات الفهرس لجدول موجود من دون حذف الفهرس النصي وإعادة إنشائه على جميع أجزاء الجدول.
+  وعند تغيير إعداد على مستوى الجدول، لا تُطبَّق المعلمات الجديدة إلا على الفهارس النصية المُنشأة للأجزاء الجديدة؛ أما الأجزاء الحالية فتحتفظ بتخطيطها الحالي.
 
   أي وسيطة تُحدَّد في تعريف الفهرس تكون لها الأولوية على إعداد الجدول، على سبيل المثال:
 
@@ -621,13 +618,6 @@ SELECT count() FROM table WHERE hasAllTokens(str, ['running']);
   ORDER BY tuple()
   SETTINGS text_index_posting_list_codec = 'none';
   ```
-
-  تنطبق المعلمة الاختيارية `position_increment_gap` (الافتراضي: `63`، بين `1` و`127`) على فهرس مُنشأ على عمود من النوع `Array` مع `support_phrase_search = 1`.
-  تتشارك رموز جميع عناصر الصف الواحد تسلسلًا واحدًا من المواضع، وتحدد هذه المعلمة عدد المواضع الفارغة بين كل عنصرين متتاليين.
-  تضمن هذه الفجوة بقاء العبارة ضمن عنصر واحد، كما تشترط الدالة [`hasPhrase`](#functions-example-hasphrase)، بحيث يمكن تنفيذ الدالة بالقراءة المباشرة من الفهرس.
-  وكلما زادت الفجوة زاد حجم بيانات المواضع.
-  ولا تضيف العناصر الخالية من الرموز (السلاسل الفارغة، و`NULL`) أي فجوة.
-  ولا تمتد العبارة أبدًا عبر عنصرين، حتى مع مُقسِّم الرموز `array` الذي يُعدّ فيه كل عنصر رمزًا واحدًا.
 </details>
 
 *حبيبية الفهرس.*
@@ -662,7 +652,7 @@ SHOW CREATE TABLE table;
 └────────────────────────────────────────────────────────────────────────┘
 ```
 
-تضمن حبيبية الفهرس الضخمة إنشاء الفهرس النصي لجزء البيانات بأكمله.
+تضمن حبيبية الفهرس الضخمة إنشاء الفهرس النصي للجزء بأكمله.
 ويُتجاهل أي حبيبية فهرس محددة صراحةً.
 
 ## استخدام فهرس نصي {#using-a-text-index}
@@ -799,23 +789,6 @@ startsWith(comment, 'clickhouse supports ')`
 SELECT count() FROM table WHERE endsWith(comment, ' olap engine');
 ```
 
-#### `position` و`countSubstrings` {#functions-example-position}
-
-يكون الشرط `position(col, 'value') > 0` ([position](/ar/reference/functions/regular-functions/string-search-functions#position)) صحيحًا في الحالات نفسها التي يكون فيها `col LIKE '%value%'` صحيحًا تمامًا، ولذلك فإنه عند تفعيل الإعداد `use_text_index_for_substring_search` يستخدم الفهرس النصي بالطريقة نفسها التي يستخدمه بها استعلام `LIKE` المكافئ. راجع [استعلامات LIKE/ILIKE](#like-ilike-queries-perf).
-يكون هذا الإعداد معطّلًا افتراضيًا، لأنه عندما يحتوي معظم الصفوف على رمز خاص بها، مثل معرّف مميز، يكون فحص القاموس أبطأ من البحث في العمود.
-وينطبق الأمر نفسه على `!= 0` و`>= 1` والمقارنات المعكوسة مثل `0 < position(col, 'value')`، وكذلك على [positionUTF8](/ar/reference/functions/regular-functions/string-search-functions#positionUTF8) و[countSubstrings](/ar/reference/functions/regular-functions/string-search-functions#countSubstrings).
-أما [positionCaseInsensitive](/ar/reference/functions/regular-functions/string-search-functions#positionCaseInsensitive) (واسمها البديل `instr`) و[positionCaseInsensitiveUTF8](/ar/reference/functions/regular-functions/string-search-functions#positionCaseInsensitiveUTF8) و[countSubstringsCaseInsensitive](/ar/reference/functions/regular-functions/string-search-functions#countSubstringsCaseInsensitive) و[countSubstringsCaseInsensitiveUTF8](/ar/reference/functions/regular-functions/string-search-functions#countSubstringsCaseInsensitiveUTF8) فتستخدم الفهرس كما يستخدمه `col ILIKE '%value%'`.
-تقتصر الدالتان `positionCaseInsensitive` و`countSubstringsCaseInsensitive` على طيّ حالة أحرف ASCII فقط، ولذلك فإنهما، بخلاف `ILIKE`، تستخدمان الفهرس أيضًا مع مُقسِّم الرموز `array` عندما تحتوي سلسلة البحث على محارف من خارج ASCII.
-
-لا يُستخدم الفهرس مع الصيغة التي تتضمن وسيطة موضع البدء، ولا مع سلسلة بحث ليست UTF-8 صالحًا، ولا مع عمود `Nullable`، ولا إذا كان للفهرس معالج مسبق غير `lower` أو `upper`، ولا إذا كان مُقسِّم الرموز الخاص به غير `splitByNonAlpha` أو `array`.
-والسبب أن هذه الدوال تبحث على مستوى البايتات، بينما تفك مُقسِّمات الرموز الأخرى ترميز UTF-8، ومن ثم قد يفوتها تطابق في قيمة ليست UTF-8 صالحًا.
-
-مثال:
-
-```sql
-SELECT count() FROM table WHERE position(comment, 'clickhouse') > 0 SETTINGS use_text_index_for_substring_search = 1;
-```
-
 #### `hasToken` {#functions-example-hastoken}
 
 <Note>
@@ -883,15 +856,6 @@ SELECT count() FROM table WHERE hasPhrase(comment, 'clickhouse olap');
 SELECT count() FROM table WHERE has(array, 'clickhouse');
 ```
 
-عند تمرير مصفوفة ثابتة كوسيطة أولى والعمود المفهرس كوسيطة ثانية، تتحقق `has` مما إذا كانت قيمة العمود تساوي أحد عناصر المصفوفة، ويُستخدم الفهرس كما هو الحال مع [`IN`](#functions-example-in).
-لا يُستخدم الفهرس إذا كانت المصفوفة تحتوي على `NULL`.
-
-مثال:
-
-```sql
-SELECT count() FROM table WHERE has(['clickhouse', 'olap'], str);
-```
-
 #### `hasAny` و `hasAll` {#functions-example-hasany-hasall}
 
 تتحقق دوال المصفوفات [hasAny](/ar/reference/functions/regular-functions/array-functions#hasAny) و [hasAll](/ar/reference/functions/regular-functions/array-functions#hasAll) مما إذا كان عمود المصفوفة المفهرس يحتوي على أيٍّ من مجموعة ثابتة من سلاسل البحث أو عليها كلها.
@@ -901,16 +865,6 @@ SELECT count() FROM table WHERE has(['clickhouse', 'olap'], str);
 ```sql
 SELECT count() FROM table WHERE hasAny(tags, ['clickhouse', 'olap']);
 SELECT count() FROM table WHERE hasAll(tags, ['clickhouse', 'olap']);
-```
-
-#### `arrayJoin` {#functions-example-arrayjoin}
-
-يستخدم الشرط المطبَّق على عنصر واحد من المصفوفة المفهرَسة الفهرسَ بالطريقة نفسها التي تستخدمه بها `has` و`hasAny`؛ إذ يستفيد `arrayJoin(tags) = 'clickhouse'` من الفهرس كما يستفيد منه `has(tags, 'clickhouse')`، ويستفيد `arrayJoin(tags) IN (set)` منه كما يستفيد منه `hasAny(tags, set)`. وينطبق ذلك أيضًا على `GLOBAL IN`، وعلى `IN` مع `transform_null_in = 1` عندما لا تحتوي المجموعة على `NULL`، وعلى عبارة `ARRAY JOIN`. ويقتصر دور الفهرس على تخطي حبيبات، إذ يظل ClickHouse يتحقق من الشرط على كل عنصر. وتستخدم `LEFT ARRAY JOIN` الفهرس أيضًا، ما لم يقبل الشرط العنصر الذي تضيفه عند وجود مصفوفة فارغة (وهو سلسلة فارغة).
-
-مثال:
-
-```sql
-SELECT arrayJoin(tags) AS tag FROM table WHERE tag IN ('clickhouse', 'olap');
 ```
 
 #### `mapContains` {#functions-example-mapcontains}
@@ -1380,8 +1334,8 @@ FROM [...]
 WHERE string_search_function(column_with_text_index)
 ```
 
-تُجيب آلية تحسين `direct read` عن الاستعلام بالاعتماد حصريًا على الفهرس النصي (أي من خلال عمليات بحث في الفهرس النصي) من دون الوصول إلى column النص الأساسي.
-وتقرأ عمليات بحث في الفهرس النصي قدرًا قليلًا نسبيًا من البيانات، لذا فهي أسرع بكثير من فهارس التخطي المعتادة في ClickHouse (التي تُجري بحثًا في فهرس التخطي، ثم تحميل الحبيبات المتبقية وتصفيتها).
+تُجيب آلية تحسين `direct read` عن الاستعلام بالاعتماد حصريًا على الفهرس النصي (أي من خلال عمليات lookup في الفهرس النصي) من دون الوصول إلى column النص الأساسي.
+وتقرأ عمليات lookup في الفهرس النصي قدرًا قليلًا نسبيًا من البيانات، لذا فهي أسرع بكثير من فهارس التخطي المعتادة في ClickHouse (التي تُجري lookup في فهرس التخطي، ثم تحميل الحبيبات المتبقية وتصفيتها).
 
 يُتحكَّم في `direct read` عبر إعدادين:
 
@@ -1391,9 +1345,9 @@ WHERE string_search_function(column_with_text_index)
 **الدوال المدعومة**
 
 تدعم آلية تحسين `direct read` الدوال `hasToken` و`hasAllTokens` و`hasAnyTokens`.
-إذا كان الفهرس النصي معرّفًا باستخدام مُقسِّم الرموز `array`، فإن `direct read` تدعم أيضًا الدوال `equals` و`IN` و`has` و`hasAny` و`hasAll` و`mapContainsKey` و`mapContainsValue`؛ وبالنسبة إلى `IN`، يجب أن يكون الطرف الأيسر هو الـcolumn المفهرس نفسه (وليس tuple، وليس `Nullable`) ويجب أن تكون المجموعة قائمة من القيم الثابتة؛ وبالنسبة إلى `has(['value1', 'value2'], column)`، يجب أن تكون الوسيطة الثانية هي الـcolumn المفهرس نفسه (وليس `FixedString`).
-إذا كان الفهرس النصي معرّفًا باستخدام مُقسِّم الرموز `keyValuePairs`، فإن `direct read` مدعومة للدوال `equals` و`IN` و`has` مع مصفوفة ثابتة على عنصر في map (‏`map['key'] = 'value'`، `map['key'] IN ('value1', 'value2')`، `has(['value1', 'value2'], map['key'])`) وللدالة `mapContainsKeyValue`؛ وبالنسبة إلى `IN`، يجب أن تكون المجموعة قائمة من القيم الثابتة.
-ويمكن أيضًا دمج هذه الدوال باستخدام معاملات `AND` و`OR` و`NOT`.
+إذا كان الفهرس النصي معرّفًا باستخدام مُقسِّم الرموز `array`، فإن `direct read` تدعم أيضًا الدوال `equals` و`has` و`hasAny` و`hasAll` و`mapContainsKey` و`mapContainsValue`.
+إذا كان الفهرس النصي معرّفًا باستخدام مُقسِّم الرموز `keyValuePairs`، فإن `direct read` مدعومة للدالة `equals` على عنصر في map (‏`map['key'] = 'value'`) وللدالة `mapContainsKeyValue`.
+ويمكن أيضًا دمج هذه الدوال باستخدام عوامل التشغيل `AND` و`OR` و`NOT`.
 كما يمكن أن تتضمن عبارتا `WHERE` أو `PREWHERE` عوامل تصفية إضافية لا تتعلق بدوال البحث النصي (لـcolumns النص أو الـcolumns الأخرى) - وفي هذه الحالة ستظل آلية تحسين `direct read` مستخدمة، ولكن بفعالية أقل (إذ إنها تنطبق فقط على دوال البحث النصي المدعومة).
 
 للتحقق مما إذا كان الاستعلام يستخدم `direct read`، شغّل الاستعلام باستخدام `EXPLAIN PLAN actions = 1`.
@@ -1452,11 +1406,11 @@ Positions:
 تعتمد القراءة المباشرة كتلميح على المبادئ نفسها التي تعتمد عليها القراءة المباشرة العادية، لكنها تضيف بدلًا من ذلك عامل تصفية إضافيًا مُنشأً من بيانات الفهرس النصي، من دون الاستغناء عن الـcolumn النصي الأساسي.
 وتُستخدم مع الدوال التي قد تؤدي فيها القراءة من الفهرس النصي فقط إلى تطابقات إيجابية كاذبة.
 
-الدوال المدعومة هي: `like` و`startsWith` و`endsWith` و`equals` و`has` و`hasPhrase` و`mapContainsKey` و`mapContainsValue`.
+الدوال المدعومة هي: `like`, `startsWith`, `endsWith`, `equals`, `has`, `hasPhrase`, `mapContainsKey`, و `mapContainsValue`.
 
-يمكن أن يوفّر عامل التصفية الإضافي انتقائية إضافية تُضيّق مجموعة النتائج بدرجة أكبر عند اقترانه بعوامل التصفية الأخرى، مما يساعد على تقليل كمية البيانات المقروءة من الـcolumns الأخرى.
+يمكن لعامل التصفية الإضافي أن يوفّر انتقائية إضافية لتقييد مجموعة النتائج بدرجة أكبر عند دمجه مع عوامل تصفية أخرى، مما يساعد على تقليل كمية البيانات المقروءة من الـcolumns الأخرى.
 
-تخضع القراءة المباشرة كتلميح للإعداد [query&#95;plan&#95;text&#95;index&#95;add&#95;hint](/ar/reference/settings/session-settings/query-plan#query_plan_text_index_add_hint) (مفعّل افتراضيًا).
+تخضع القراءة المباشرة كتلميح للإعداد [query&#95;plan&#95;text&#95;index&#95;add&#95;hint](/ar/reference/settings/session-settings/query-plan#query_plan_text_index_add_hint) (مُمكّن افتراضيًا).
 
 مثال على استعلام من دون تلميح:
 
@@ -1502,22 +1456,22 @@ Prewhere filter column: and(__text_index_idx_col_like_d306f7c9c95238594618ac23eb
 
 ### استعلامات LIKE/ILIKE {#like-ilike-queries-perf}
 
-عندما يكون نمط استعلام LIKE/ILIKE بالشكل `%<alpha-numeric-characters-without-spaces>%` أو `<alpha-numeric-characters-without-spaces>%` أو `%<alpha-numeric-characters-without-spaces>`، ويكون الـ مُقسِّم الرموز الخاص بفهرس نصي هو `splitByNonAlpha` أو `array`، فإن ClickHouse يستفيد من الفهرس المعكوس لتسريع استعلامات LIKE/ILIKE بدرجة كبيرة. ولتحقيق ذلك، يفحص ClickHouse قاموس الفهرس المعكوس بدلاً من إجراء مسح كامل للجدول للعثور على النمط المطابق.
+عندما يكون نمط استعلام LIKE/ILIKE بالشكل `%<alpha-numeric-characters-without-spaces>%` أو `<alpha-numeric-characters-without-spaces>%` أو `%<alpha-numeric-characters-without-spaces>`، ويكون الـ مُقسِّم الرموز الخاص بفهرس النص هو `splitByNonAlpha` أو `array`، فإن ClickHouse يستفيد من الفهرس المعكوس لتسريع استعلامات LIKE/ILIKE بدرجة كبيرة. ولتحقيق ذلك، يفحص ClickHouse قاموس الفهرس المعكوس بدلاً من إجراء مسح كامل للجدول للعثور على النمط المطابق.
 
-تعتمد طريقة استخدام نتيجة فحص القاموس على موضع تثبيت سلسلة البحث:
+تعتمد طريقة استخدام نتيجة فحص القاموس على موضع تثبيت الـ needle:
 
 * يطابق `%value%` صفاً إذا وفقط إذا طابق أحد رموز ذلك الصف، وبالتالي يحسم الفهرس الاستعلام بمفرده: [قراءة مباشرة (بدون تلميح)](#direct-read) تزيل الـ مسند الأصلي.
-* يثبّت كل من `value%` و`%value` سلسلة البحث عند القيمة بأكملها، بينما لا يستطيع فحص القاموس تثبيتها إلا عند رمز، لذا يُرجع الفحص مجموعة فائقة من الصفوف المطابقة ويُستخدم بوصفه [قراءة مباشرة كـ تلميح](#direct-read).
+* يثبّت كل من `value%` و`%value` الـ needle عند القيمة بأكملها، بينما لا يستطيع فحص القاموس تثبيته إلا عند رمز، لذا يُرجع الفحص مجموعة فائقة من الصفوف المطابقة ويُستخدم بوصفه [قراءة مباشرة كـ تلميح](#direct-read).
 
-ويخدم فحص القاموس نفسه كلاً من `startsWith(col, 'value')` و`endsWith(col, 'value')` عندما لا تحتوي سلسلة البحث على رمز كامل للبحث عنه.
+ويخدم فحص القاموس نفسه كلاً من `startsWith(col, 'value')` و`endsWith(col, 'value')` عندما لا يحتوي الـ needle على رمز كامل للبحث عنه.
 وهذا هو المسار الذي تسلكه فعلياً معظم أنماط `value%` و`%value`، لأن مرحلة الـ analyzer [optimize&#95;rewrite&#95;like&#95;perfect&#95;affix](/ar/reference/settings/session-settings/optimize-rewrite#optimize_rewrite_like_perfect_affix) (المفعّلة افتراضياً) تعيد كتابة `col LIKE 'value%'` إلى `startsWith(col, 'value')` و`col LIKE '%value'` إلى `endsWith(col, 'value')`.
-أما سلاسل البحث التي تمتد عبر عدة رموز فتظل تستخدم الـ رموز الكاملة الخاصة بها ولا تحتاج إلى فحص القاموس.
+أما الـ needles التي تمتد عبر عدة رموز فتظل تستخدم الـ رموز الكاملة الخاصة بها ولا تحتاج إلى فحص القاموس.
 
-وكحالة خاصة، إذا كان مُقسِّم الرموز الخاص بالفهرس هو `array`، فإن *أي* نمط يكون مؤهلاً لهذا التحسين: المثبِّتات وعلامات الترقيم و`_` أحرف البدل وعدة سلاسل بحث مفصولة بـ `%` والـ محارف الوصفية المُفلَتة.
+وكحالة خاصة، إذا كان مُقسِّم الرموز الخاص بالفهرس هو `array`، فإن *أي* نمط يكون مؤهلاً لهذا التحسين: المثبِّتات وعلامات الترقيم و`_` أحرف البدل وعدة needles مفصولة بـ `%` والـ محارف الوصفية المُفلَتة.
 
 عند تفعيل هذا التحسين، يُفترض أن تكون استعلامات LIKE/ILIKE أسرع بكثير من المسح الكامل للجدول. غير أنه إذا طابق النمط معظم رموز القاموس، فقد يصبح الأداء أسوأ مقارنةً بالمسح الكامل للجدول. ولحسن الحظ، توجد آلية fallback تحول دون ذلك.
 
-يأتي التسريع في نمطي `value%` و`%value` من تخطي الـ حبيبات، لذا فهو يعتمد على كيفية توزيع الصفوف المطابقة. فسلاسل البحث التي تطابق صفوفاً في كل حبيبة لا تستبعد شيئاً، ويتحمّل الاستعلام عندئذٍ تكلفة فحص القاموس إضافةً إلى المسح الكامل الذي كان سيجريه على أي حال. عطّل [use&#95;text&#95;index&#95;like&#95;evaluation&#95;by&#95;dictionary&#95;scan](/ar/reference/settings/session-settings/use-text#use_text_index_like_evaluation_by_dictionary_scan) في مثل هذه الأحمال.
+يأتي التسريع في نمطي `value%` و`%value` من تخطي الـ حبيبات، لذا فهو يعتمد على كيفية توزيع الصفوف المطابقة. فالـ needles التي تطابق صفوفاً في كل حبيبة لا تستبعد شيئاً، ويتحمّل الاستعلام عندئذٍ تكلفة فحص القاموس إضافةً إلى المسح الكامل الذي كان سيجريه على أي حال. عطّل [use&#95;text&#95;index&#95;like&#95;evaluation&#95;by&#95;dictionary&#95;scan](/ar/reference/settings/session-settings/use-text#use_text_index_like_evaluation_by_dictionary_scan) في مثل هذه الأحمال.
 
 يتحكم في هذا التحسين إعداد واحد:
 
@@ -1528,16 +1482,17 @@ Prewhere filter column: and(__text_index_idx_col_like_d306f7c9c95238594618ac23eb
 * [text&#95;index&#95;like&#95;min&#95;pattern&#95;length](/ar/reference/settings/session-settings/text-index#text_index_like_min_pattern_length)
 * [text&#95;index&#95;like&#95;max&#95;postings&#95;to&#95;read](/ar/reference/settings/session-settings/text-index#text_index_like_max_postings_to_read)
 
-يدعم هذا التحسين الدوال `like` و`ilike` و`startsWith` و`endsWith` فقط، إضافةً إلى [مقارنات `position`](#functions-example-position) التي تُقيَّم بوصفها `like` أو `ilike`، والدوال `multiSearchAny` و`multiSearchAnyUTF8` و`multiSearchAnyCaseInsensitive` و`multiSearchAnyCaseInsensitiveUTF8` مع سلسلة بحث واحدة.
+يدعم هذا التحسين الدوال `like` و`ilike` و`startsWith` و`endsWith` فقط.
 وهو يتطلب عموماً فهرساً بلا preprocessor أو postprocessor (كما يقبل `ilike` الدالة `lower` أو `upper` بوصفها دالة الـ preprocessor).
 
-بالنسبة إلى `ilike`، يرتد البحث إلى المسح الكامل للجدول في حالة خاصة واحدة، وذلك لكلا مُقسِّمَي الرموز `splitByNonAlpha` و`array`:
+بالنسبة إلى `ilike`، يرتد البحث إلى المسح الكامل للجدول في حالتين خاصتين، وذلك لكلا مُقسِّمَي الرموز `splitByNonAlpha` و`array`:
 
+* احتواء الـ needle على الحرف `k`. إذ تعامل `ilike` الرمز `U+212A KELVIN SIGN` معاملة `k`، بينما يقارن فحص القاموس البايتات وسيغفل أي صف مكتوب بتلك الطريقة. و`U+212A` هو المحرف الوحيد الذي تطويه `ilike` إلى حرف أو رقم ASCII، لذا فإن `k` هو محرف الـ needle الوحيد المتأثر.
 * احتواء تعبير الـ preprocessor الخاص بالفهرس على `lowerUTF8` أو `upperUTF8`. فهذه الدوال تعيد كتابة المحارف غير ASCII إلى حروف ASCII (`ß` إلى `SS`، و`ſ` إلى `S`)، مما يجعل الفهرس يُبلّغ عن صفوف لا تطابقها `ilike`.
 
 ### استعلامات العد البسيطة {#count-queries-perf}
 
-استعلام يقتصر على عدّ الصفوف المطابقة لمسند بحث نصي
+استعلام يقتصر على عدّ الصفوف المطابقة لشرط بحث نصي
 
 ```sql
 SELECT count()
@@ -1545,13 +1500,12 @@ FROM [...]
 WHERE hasToken(column_with_text_index, 'token')
 -- or: hasAllTokens(column_with_text_index, ['token', ...])
 -- or: hasAnyTokens(column_with_text_index, ['token', ...])
--- or: hasPhrase(column_with_text_index, 'phrase'), if the index has `support_phrase_search = 1`
 ```
 
 تُجاب من فهرس نصي دون قراءة الصفوف المطابقة.
-يستمد ClickHouse العدد من عددية قوائم الترحيلات في الفهرس، متجاوزًا العمود الافتراضي الذي يعلّم الصفوف المطابقة واحتساب التجميع عليه. يحتاج الرمز الواحد إلى عددية قاموسه فقط، لذا لا تُقرأ أي قائمة ترحيلات؛ أما المسندات متعددة الرموز فتقرأ قوائم ورود الرموز فقط لإجراء الاتحاد (`hasAnyTokens`) أو التقاطع (`hasAllTokens`) بينها، وتُطابَق العبارة بالاستناد إلى مواضع رموزها. وبما أن فهرس نصي يغطي الجزء بأكمله، يكون العدد دقيقًا ويظل سريعًا حتى مع الأجزاء الكبيرة جدًا.
+يستمد ClickHouse العدد من عددية قوائم الإسناد في الفهرس، متجاوزًا العمود الافتراضي الذي يعلّم الصفوف المطابقة واحتساب التجميع عليه. يحتاج الرمز الواحد إلى عددية قاموسه فقط، لذا لا تُقرأ أي قائمة إسناد؛ أما المسندات متعددة الرموز فتقرأ قوائم الإسناد فقط لإجراء الاتحاد (`hasAnyTokens`) أو التقاطع (`hasAllTokens`) بينها. وبما أن فهرس نصي يغطي الجزء بأكمله، يكون العدد دقيقًا ويظل سريعًا حتى مع الأجزاء الكبيرة جدًا.
 
-ينطبق هذا التحسين على `count()` وحدها عند تصفيتها بمسند واحد من `hasToken` أو `hasAnyTokens` أو `hasAllTokens` أو `hasPhrase` (أو ما يكافئها في `Array`/`Map`). أما المسندات المدمجة باستخدام `AND`/`OR`/`NOT`، أو عامل تصفية إضافي (مثل `... AND id > 10`)، أو مسند في وضع التلميح مثل `m['key'] = 'value'`، أو اختيار أي شيء غير العدد، أو البحث عن عبارة على فهرس لا يتضمن `support_phrase_search = 1`، أو البحث باستخدام `LIKE`/نمط، فتجعل الاستعلام يقرأ الصفوف بدلًا من ذلك. وتظل الأجزاء التي لا تحتوي على فهرس مُجسَّد تُحتسب بشكل صحيح عبر قراءة صفوفها.
+ينطبق هذا التحسين على `count()` وحدها عند تصفيتها بمسند واحد من `hasToken` أو `hasAnyTokens` أو `hasAllTokens` (أو ما يكافئها في `Array`/`Map`). أما المسندات المدمجة باستخدام `AND`/`OR`/`NOT`، أو عامل تصفية إضافي (مثل `... AND id > 10`)، أو مسند في وضع التلميح مثل `m['key'] = 'value'`، أو اختيار أي شيء غير العدد، أو البحث عن عبارة أو باستخدام `LIKE`/نمط، فتجعل الاستعلام يقرأ الصفوف بدلًا من ذلك. وتظل الأجزاء التي لا تحتوي على فهرس مُجسَّد تُحتسب بشكل صحيح عبر قراءة صفوفها.
 
 للتأكد من تفعيل التحسين، تحقق من وجود `ReadFromTextIndexCount` في خطة الاستعلام:
 
@@ -1566,7 +1520,7 @@ Aggregating
 └──ReadFromTextIndexCount (Trivial count from text index (idx, token = 'sometoken'))
 ```
 
-يُتحكَّم في هذا التحسين عبر [query&#95;plan&#95;optimize&#95;count&#95;from&#95;text&#95;index](/ar/reference/settings/session-settings/query-plan#query_plan_optimize_count_from_text_index) (وهو مفعّل افتراضيًا). ويستند إلى [القراءة المباشرة](#direct-read)، لذا يجب أيضًا تفعيل [query&#95;plan&#95;direct&#95;read&#95;from&#95;text&#95;index](/ar/reference/settings/session-settings/query-plan#query_plan_direct_read_from_text_index) و[use&#95;skip&#95;indexes](/ar/reference/settings/session-settings/use-skip-indexes#use_skip_indexes) و[optimize&#95;trivial&#95;count&#95;query](/ar/reference/settings/session-settings/optimize-trivial#optimize_trivial_count_query) (وجميعها مفعّلة افتراضيًا).
+يُتحكَّم في هذا التحسين عبر [query&#95;plan&#95;optimize&#95;count&#95;from&#95;text&#95;index](/ar/reference/settings/session-settings/query-plan#query_plan_optimize_count_from_text_index) (وهو مفعّل افتراضيًا). ويستند إلى [القراءة المباشرة](#direct-read)، لذا يجب أيضًا تفعيل [query&#95;plan&#95;direct&#95;read&#95;from&#95;text&#95;index](/ar/reference/settings/session-settings/query-plan#query_plan_direct_read_from_text_index) و[use&#95;skip&#95;indexes](/ar/reference/settings/session-settings/use-skip-indexes#use_skip_indexes) و[optimize&#95;trivial&#95;count&#95;query](/ar/reference/settings/session-settings/optimize-trivial#optimize_trivial_count_query) (وجميعها مفعّلة افتراضيًا).
 
 ### التخزين المؤقت {#caching}
 
@@ -1620,29 +1574,26 @@ Aggregating
 يتحكم إعداد مستوى الجدول [`text_index_serialization_version`](/ar/reference/settings/merge-tree-settings/text-index) (القيمة الافتراضية: `v2_with_positions`) في إصدار تنسيق الفهارس النصية المخزنة على القرص.
 هذا الإعداد تفضيل وليس قيدًا صارمًا: فإذا تعذر على الإصدار المُهيأ تمثيل فهرس، يُختار تلقائيًا إصدار أحدث قادر على تمثيله، لذا لا تفشل كتابة فهرس نصي بسبب هذا الإعداد.
 أثناء الترقية المتتابعة، ثبّت التنسيق باستخدام إعداد [`compatibility`](/ar/reference/settings/session-settings/compatibility#compatibility) على الخوادم التي تمت ترقيتها بالفعل: فعند ضبطه على إصدار أقدم من الإصدار الذي أُضيف فيه التنسيق المقابل، يعود `text_index_serialization_version` تلقائيًا إلى قيمة أقدم، وتواصل الخوادم الأحدث كتابة التنسيق الذي لا تزال الخوادم الأقدم قادرة على قراءته.
+أما ترميز قائمة النشر فلا يخضع لهذا الإصدار: فجزء البيانات المكتوب باستخدام `posting_list_codec = 'pfor'` (أو إعداد `text_index_posting_list_codec`) لا يمكن أن تقرأه الخوادم السابقة لهذا الترميز، ولا يمنع استخدامَه `text_index_serialization_version` ولا `compatibility`، لأن الترميز المحدد باسم الفهرس تكون له الأسبقية على تفضيل الإصدار، تمامًا كما هو الحال مع `support_phrase_search`. لا تُفعّل `pfor` قبل ترقية كل خادم قد يقرأ الجدول.
 
-أما ترميز قائمة النشر فلا يتحكم فيه `text_index_serialization_version`. ولا يمكن للخوادم الأقدم من الإصدار 26.10 قراءة أجزاء البيانات المكتوبة باستخدام الترميز `pfor`.
+## فهارس النص مقابل الفهارس المعتمدة على Bloom filter {#text-index-vs-bloom-filter-indexes}
 
-بدءًا من الإصدار 26.11، أصبح `pfor` القيمة الافتراضية للإعداد [`text_index_posting_list_codec`](/ar/reference/settings/merge-tree-settings/text-index#text_index_posting_list_codec). لذا أثناء الترقية المتتابعة، اضبط [`compatibility`](/ar/reference/settings/session-settings/compatibility#compatibility) على إصدار أقدم من 26.11 على الخوادم التي تمت ترقيتها. عندئذٍ تعود القيمة الافتراضية إلى `none`، وتواصل هذه الخوادم كتابة أجزاء بيانات يمكن للخوادم الأقدم قراءتها.
-
-## فهارس نصية مقابل الفهارس المعتمدة على Bloom filter {#text-index-vs-bloom-filter-indexes}
-
-يمكن تسريع المسندات الخاصة بـ String باستخدام فهارس نصية والفهارس المعتمدة على Bloom filter (أنواع الفهارس `bloom_filter` و`ngrambf_v1` و`tokenbf_v1` و`sparse_grams`)، إلا أن كليهما يختلفان اختلافًا جوهريًا من حيث التصميم وحالات الاستخدام المستهدفة:
+يمكن تسريع predicates الخاصة بـ String باستخدام فهارس النص والفهارس المعتمدة على Bloom filter (أنواع الفهارس `bloom_filter` و`ngrambf_v1` و`tokenbf_v1` و`sparse_grams`)، إلا أن كليهما يختلفان اختلافًا جوهريًا من حيث التصميم وحالات الاستخدام المستهدفة:
 
 **فهارس Bloom filter**
 
-* تستند إلى بنى بيانات احتمالية قد تؤدي إلى false positives.
+* تستند إلى هياكل بيانات احتمالية قد تؤدي إلى false positives.
 * لا يمكنها إلا الإجابة عن أسئلة الانتماء إلى مجموعة، أي إن العمود قد يحتوي على الرمز X أو أنه بالتأكيد لا يحتوي على X.
 * تخزّن معلومات على مستوى الحبيبة، مما يتيح تخطي نطاقات واسعة أثناء تنفيذ query.
 * يصعب ضبطها على نحو صحيح (راجع [هنا](/ar/reference/engines/table-engines/mergetree-family/mergetree#n-gram-bloom-filter) للاطلاع على مثال).
-* وهي مدمجة نسبيًا (بضعة كيلوبايتات أو ميغابايتات لكل جزء بيانات).
+* وهي مدمجة نسبيًا (بضعة كيلوبايتات أو ميغابايتات لكل part).
 
-**فهارس نصية**
+**فهارس النص**
 
 * تبني فهرسًا معكوسًا حتميًا على الرموز. ولا يمكن أن تنتج عن الفهرس نفسه false positives.
 * مُحسّنة خصيصًا لأعباء عمل البحث النصي.
 * تخزّن معلومات على مستوى الصف، مما يتيح lookup فعّالًا للمصطلحات.
-* وهي كبيرة نسبيًا (من عشرات إلى مئات الميغابايتات لكل جزء بيانات).
+* وهي كبيرة نسبيًا (من عشرات إلى مئات الميغابايتات لكل part).
 
 تدعم الفهارس المعتمدة على Bloom filter البحث النصي الكامل فقط كـ &quot;أثر جانبي&quot;:
 
@@ -1650,10 +1601,10 @@ Aggregating
 * وهي لا تدعم البحث باستخدام عدة رموز.
 * وهي لا توفر خصائص الأداء المتوقعة من فهرس معكوس.
 
-أما الفهارس النصية، فعلى النقيض، فهي مصممة خصيصًا للبحث النصي الكامل:
+أما فهارس النص، فعلى النقيض، فهي مصممة خصيصًا للبحث النصي الكامل:
 
 * فهي توفر tokenization وpreprocessing
-* وتوفر دعمًا فعّالًا لـ `hasAllTokens` و`LIKE` و`match` ودوال البحث النصي المشابهة.
+* وتوفر دعمًا فعّالًا لـ `hasAllTokens` و`LIKE` و`match` ووظائف البحث النصي المشابهة.
 * وتتمتع بقابلية توسّع أفضل بكثير مع المجموعات النصية الكبيرة.
 
 ## تفاصيل التنفيذ {#implementation}
@@ -1664,13 +1615,13 @@ Aggregating
 * مجموعة من قوائم الترحيلات، تمثّل كل واحدة منها مجموعة من أرقام الصفوف.
 
 يُنشأ الفهرس النصي للجزء بأكمله.
-وعلى خلاف skip indexes الأخرى، يمكن دمج الفهرس النصي بدلًا من إعادة بنائه عند دمج أجزاء بيانات (انظر أدناه).
+وعلى خلاف skip indexes الأخرى، يمكن دمج الفهرس النصي بدلًا من إعادة بنائه عند دمج data parts (انظر أدناه).
 
 أثناء إنشاء الفهرس، تُنشأ ثلاثة ملفات (لكل جزء):
 
 **ملف كتل القاموس (.dct)**
 
-تُرتَّب الرموز في الفهرس النصي وتُخزَّن في كتل قاموس تضم 8192 رمزًا لكل منها (حجم الكتلة قابل للتهيئة عبر parameter ‏`dictionary_block_size`).
+تُرتَّب الرموز في الفهرس النصي وتُخزَّن في كتل قاموس تضم 512 رمزًا لكل منها (حجم الكتلة قابل للتهيئة عبر parameter ‏`dictionary_block_size`).
 ويتكوّن ملف كتل القاموس (.dct) من جميع كتل القاموس لكل index granules في الجزء.
 
 **ملف ترويسة الفهرس (.idx)**
@@ -1681,9 +1632,9 @@ Aggregating
 
 **ملف قوائم الترحيلات (.pst)**
 
-تُرتَّب قوائم الترحيلات الخاصة بجميع الرموز ترتيبًا تسلسليًا في ملف قوائم الترحيلات.
-ولتوفير المساحة مع الحفاظ على سرعة عمليات التقاطع والاتحاد، تُخزَّن قوائم الترحيلات على هيئة [roaring bitmaps](https://github.com/RoaringBitmap/RoaringBitmap).
-إذا كانت قائمة الترحيلات أكبر من `posting_list_block_size`، فتُقسَّم إلى عدة كتل تُخزَّن تسلسليًا في ملف قوائم الترحيلات.
+تُرتَّب قوائم الترحيلات الخاصة بجميع الرموز ترتيبًا تسلسليًا في ملف قوائم الترحيلات.
+ولتوفير المساحة مع الحفاظ على سرعة عمليات التقاطع والاتحاد، تُخزَّن قوائم الترحيلات على هيئة [roaring bitmaps](https://roaringbitmap.org/).
+إذا كانت قائمة الترحيلات أكبر من `posting_list_block_size`، فتُقسَّم إلى عدة كتل تُخزَّن تسلسليًا في ملف قوائم الترحيلات.
 
 **ملف المواضع (.pos)**
 
@@ -1692,15 +1643,15 @@ Aggregating
 
 **دمج الفهارس النصية**
 
-عند دمج أجزاء بيانات، لا يحتاج الفهرس النصي إلى إعادة بنائه من الصفر؛ بل يمكن دمجه بكفاءة في step منفصلة من merge process.
+عند دمج data parts، لا يحتاج الفهرس النصي إلى إعادة بنائه من الصفر؛ بل يمكن دمجه بكفاءة في step منفصلة من merge process.
 وخلال هذه step، تُقرأ القواميس المرتبة للفهارس النصية لكل جزء إدخال وتُدمج في قاموس موحّد جديد.
-كما يُعاد حساب أرقام الصفوف في قوائم الترحيلات لتعكس مواضعها الجديدة في جزء البيانات المدمج، باستخدام mapping من أرقام الصفوف القديمة إلى الجديدة يُنشأ خلال Phase الدمج الأولية.
+كما يُعاد حساب أرقام الصفوف في قوائم الترحيلات لتعكس مواضعها الجديدة في data part المدمج، باستخدام mapping من أرقام الصفوف القديمة إلى الجديدة يُنشأ خلال Phase الدمج الأولية.
 وتشبه طريقة دمج الفهارس النصية هذه كيفية دمج [projections](/ar/reference/statements/alter/projection#projection-indexes) التي تحتوي على العمود `_part_offset`.
-وإذا لم يكن الفهرس مُجسَّدًا في الجزء المصدر، فيُبنى ويُكتب في ملف مؤقت ثم يُدمج مع الفهارس من الأجزاء الأخرى ومن ملفات الفهارس المؤقتة الأخرى.
+وإذا لم يكن الفهرس materialized في الجزء المصدر، فيُبنى ويُكتب في ملف مؤقت ثم يُدمج مع الفهارس من الأجزاء الأخرى ومن ملفات الفهارس المؤقتة الأخرى.
 
 **تصحيح الأخطاء**
 
-يمكن استخدام table function ‏[mergeTreeTextIndex](/ar/reference/functions/table-functions/mergeTreeTextIndex) لفحص الفهارس النصية داخليًا: قواميسها وقوائم الترحيلات الخاصة بها ومواضعها.
+يمكن استخدام table function ‏[mergeTreeTextIndex](/ar/reference/functions/table-functions/mergeTreeTextIndex) لفحص الفهارس النصية داخليًا.
 
 ## مثال: مجموعة بيانات Hacker News {#hacker-news-dataset}
 

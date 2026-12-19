@@ -137,9 +137,9 @@ public:
         if (arguments.size() == 1)
             return std::make_unique<FunctionBaseNow>(
                 spec.tv_sec, DataTypes{arguments.front().type},
-                make_intrusive<DataTypeDateTime>(extractTimeZoneNameFromFunctionArguments(arguments, 0, 0, allow_nonconst_timezone_arguments)));
+                std::make_shared<DataTypeDateTime>(extractTimeZoneNameFromFunctionArguments(arguments, 0, 0, allow_nonconst_timezone_arguments)));
 
-        return std::make_unique<FunctionBaseNow>(spec.tv_sec, DataTypes(), make_intrusive<DataTypeDateTime>());
+        return std::make_unique<FunctionBaseNow>(spec.tv_sec, DataTypes(), std::make_shared<DataTypeDateTime>());
     }
 private:
     const bool allow_nonconst_timezone_arguments;

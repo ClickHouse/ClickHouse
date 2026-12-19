@@ -69,9 +69,8 @@ ${CLICKHOUSE_CLIENT} --query "INSERT INTO t_mt VALUES (20, '20')"
 cache_size t_mt
 
 echo "-- the entry of the old structure must be evicted once both its parts are gone"
-# Remove the detached parts at once instead of after old_parts_lifetime.
-${CLICKHOUSE_CLIENT} --query "ALTER TABLE t_mt DETACH PART 'all_1_1_0' SETTINGS drop_partition_removes_parts_immediately = 1"
-${CLICKHOUSE_CLIENT} --query "ALTER TABLE t_mt DETACH PART 'all_2_2_0' SETTINGS drop_partition_removes_parts_immediately = 1"
+${CLICKHOUSE_CLIENT} --query "ALTER TABLE t_mt DETACH PART 'all_1_1_0'"
+${CLICKHOUSE_CLIENT} --query "ALTER TABLE t_mt DETACH PART 'all_2_2_0'"
 wait_for_cache_size t_mt 1
 
 echo "-- and after a detach/attach round trip of the table"

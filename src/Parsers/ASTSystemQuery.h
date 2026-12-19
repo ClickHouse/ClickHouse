@@ -1,6 +1,5 @@
 #pragma once
 
-#include <Core/Types_fwd.h>
 #include <Parsers/ASTQueryWithOnCluster.h>
 #include <Parsers/IAST.h>
 
@@ -14,7 +13,6 @@ namespace Poco::JSON { class Object; }
 #if USE_XRAY
 #include <Interpreters/InstrumentationManager.h>
 #include <variant>
-#include <Common/VectorWithMemoryTracking.h>
 #endif
 
 namespace DB
@@ -47,7 +45,6 @@ public:
         CLEAR_COLUMNS_CACHE,
         CLEAR_MMAP_CACHE,
         CLEAR_QUERY_CONDITION_CACHE,
-        CLEAR_AI_CALL_RESULT_CACHE,
         CLEAR_ENCRYPTION_HEADERS_CACHE,
         CLEAR_QUERY_CACHE,
         CLEAR_COMPILED_EXPRESSION_CACHE,
@@ -256,9 +253,9 @@ public:
 
     SyncReplicaMode sync_replica_mode = SyncReplicaMode::DEFAULT;
 
-    Strings src_replicas;
+    std::vector<String> src_replicas;
 
-    VectorWithMemoryTracking<std::pair<String, String>> tables;
+    std::vector<std::pair<String, String>> tables;
 
     ServerType server_type;
 
@@ -269,7 +266,7 @@ public:
     String instrumentation_handler_name;
     Instrumentation::EntryType instrumentation_entry_type{};
     std::optional<std::variant<UInt64, Instrumentation::All, String>> instrumentation_point;
-    VectorWithMemoryTracking<InstrumentArgument> instrumentation_arguments;
+    std::vector<InstrumentArgument> instrumentation_arguments;
     String instrumentation_subquery;
 #endif
 

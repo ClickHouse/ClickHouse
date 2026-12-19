@@ -94,18 +94,7 @@ private:
     template <typename T>
     [[nodiscard]] T getImpl(Float64 level) const
     {
-        Float64 value = data.get(level);
-        if constexpr (std::is_integral_v<T>)
-        {
-            /// An empty sketch returns NaN, and the value of a bin can be above the largest value of `T`
-            if (isNaN(value))
-                return 0;
-            if (value <= static_cast<Float64>(std::numeric_limits<T>::lowest()))
-                return std::numeric_limits<T>::lowest();
-            if (value >= static_cast<Float64>(std::numeric_limits<T>::max()))
-                return std::numeric_limits<T>::max();
-        }
-        return static_cast<T>(value);
+        return static_cast<T>(data.get(level));
     }
 
     template <typename T>

@@ -77,8 +77,8 @@ EXPERIMENTAL_SETTING = (
     "enable_funnel_functions"  # also in configs/users.d/users.xml
 )
 # `compatibility` must not change this one: a value it gives would make `SETTINGS {BETA_SETTING} = 1` a no-op.
-BETA_SETTING = "enable_pco_codec"
-PRIVATE_PREVIEW_SETTING = "enable_time_series_table"
+BETA_SETTING = "allow_database_iceberg"
+PRIVATE_PREVIEW_SETTING = "distributed_plan_workers_num"
 
 # A `MergeTree` setting is written by its bare name in a table's own `SETTINGS` or `ALTER ... MODIFY
 # SETTING`, and with a `merge_tree_` prefix in a profile, user or session `SETTINGS` clause.

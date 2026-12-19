@@ -32,7 +32,7 @@ SELECT log_comment,
        ProfileEvents['AggregationBucketTopKConversions'] > 0 AS top_k_applied,
        ProfileEvents['RuntimeDataflowStatisticsOutputBytes'] > 0 AS statistics_collected
 FROM system.query_log
-WHERE type = 'QueryFinish' AND event_date >= yesterday() AND event_time > now() - INTERVAL 10 MINUTE
+WHERE type = 'QueryFinish' AND event_date >= yesterday() AND event_time > now() - INTERVAL 15 MINUTE
   AND current_database = currentDatabase() AND log_comment IN ('bucket_top_k_on', 'bucket_top_k_off')
 ORDER BY log_comment;
 
@@ -43,6 +43,6 @@ FROM
         anyIf(ProfileEvents['RuntimeDataflowStatisticsOutputBytes'], log_comment = 'bucket_top_k_on') AS on_bytes,
         anyIf(ProfileEvents['RuntimeDataflowStatisticsOutputBytes'], log_comment = 'bucket_top_k_off') AS off_bytes
     FROM system.query_log
-    WHERE type = 'QueryFinish' AND event_date >= yesterday() AND event_time > now() - INTERVAL 10 MINUTE
+    WHERE type = 'QueryFinish' AND event_date >= yesterday() AND event_time > now() - INTERVAL 15 MINUTE
       AND current_database = currentDatabase() AND log_comment IN ('bucket_top_k_on', 'bucket_top_k_off')
 );

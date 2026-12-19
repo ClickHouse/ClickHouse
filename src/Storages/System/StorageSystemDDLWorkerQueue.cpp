@@ -20,6 +20,9 @@
 #include <Parsers/parseQuery.h>
 
 
+namespace fs = std::filesystem;
+
+
 namespace DB
 {
 namespace Setting
@@ -64,22 +67,22 @@ ColumnsDescription StorageSystemDDLWorkerQueue::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"entry",               make_intrusive<DataTypeString>(), "Query id."},
-        {"entry_version",       make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt8>()), "Version of the entry."},
-        {"initiator_host",      make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "Host that initiated the DDL operation."},
-        {"initiator_port",      make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt16>()), "Port used by the initiator."},
-        {"cluster",             make_intrusive<DataTypeString>(), "Cluster name, empty if not determined."},
-        {"query",               make_intrusive<DataTypeString>(), "Query executed."},
-        {"settings",            make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), make_intrusive<DataTypeString>()), "Settings used in the DDL operation."},
-        {"query_create_time",   make_intrusive<DataTypeDateTime>(), "Query created time."},
+        {"entry",               std::make_shared<DataTypeString>(), "Query id."},
+        {"entry_version",       std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt8>()), "Version of the entry."},
+        {"initiator_host",      std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "Host that initiated the DDL operation."},
+        {"initiator_port",      std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt16>()), "Port used by the initiator."},
+        {"cluster",             std::make_shared<DataTypeString>(), "Cluster name, empty if not determined."},
+        {"query",               std::make_shared<DataTypeString>(), "Query executed."},
+        {"settings",            std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>()), "Settings used in the DDL operation."},
+        {"query_create_time",   std::make_shared<DataTypeDateTime>(), "Query created time."},
 
-        {"host",                make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "Hostname."},
-        {"port",                make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt16>()), "Host Port."},
-        {"status",              make_intrusive<DataTypeNullable>(make_intrusive<DataTypeEnum8>(getStatusEnumsAndValues())), "Status of the query."},
-        {"exception_code",      make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt16>()), "Exception code."},
-        {"exception_text",      make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "Exception message."},
-        {"query_finish_time",   make_intrusive<DataTypeNullable>(make_intrusive<DataTypeDateTime>()), "Query finish time."},
-        {"query_duration_ms",   make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()), "Duration of query execution (in milliseconds)."},
+        {"host",                std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "Hostname."},
+        {"port",                std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt16>()), "Host Port."},
+        {"status",              std::make_shared<DataTypeNullable>(std::make_shared<DataTypeEnum8>(getStatusEnumsAndValues())), "Status of the query."},
+        {"exception_code",      std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt16>()), "Exception code."},
+        {"exception_text",      std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "Exception message."},
+        {"query_finish_time",   std::make_shared<DataTypeNullable>(std::make_shared<DataTypeDateTime>()), "Query finish time."},
+        {"query_duration_ms",   std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()), "Duration of query execution (in milliseconds)."},
     };
 }
 
@@ -281,7 +284,7 @@ void StorageSystemDDLWorkerQueue::fillData(MutableColumns & res_columns, Context
     auto component_guard = Coordination::setCurrentComponent("StorageSystemDDLWorkerQueue::fillData");
     const bool show_secrets = canDisplaySecrets(context);
     auto & ddl_worker = context->getDDLWorker();
-    String ddl_zookeeper_path = ddl_worker.getQueueDir();
+    fs::path ddl_zookeeper_path = ddl_worker.getQueueDir();
     zkutil::ZooKeeperPtr zookeeper = ddl_worker.getZooKeeperFromContext();
     Strings ddl_task_paths = zookeeper->getChildren(ddl_zookeeper_path);
 
@@ -293,10 +296,10 @@ void StorageSystemDDLWorkerQueue::fillData(MutableColumns & res_columns, Context
 
     for (const auto & task_path : ddl_task_paths)
     {
-        ddl_task_full_paths.push_back(zkutil::joinZooKeeperPath(ddl_zookeeper_path, task_path));
+        ddl_task_full_paths.push_back(ddl_zookeeper_path / task_path);
         /// List status dirs. Active host may become finished, so we list active first.
-        ddl_task_status_paths.push_back(zkutil::joinZooKeeperPath(ddl_zookeeper_path, task_path, "active"));
-        ddl_task_status_paths.push_back(zkutil::joinZooKeeperPath(ddl_zookeeper_path, task_path, "finished"));
+        ddl_task_status_paths.push_back(ddl_zookeeper_path / task_path / "active");
+        ddl_task_status_paths.push_back(ddl_zookeeper_path / task_path / "finished");
     }
 
     auto ddl_tasks_info = zookeeper->tryGet(ddl_task_full_paths);
@@ -312,7 +315,7 @@ void StorageSystemDDLWorkerQueue::fillData(MutableColumns & res_columns, Context
             continue;
         }
 
-        DDLTask task{ddl_task_paths[i], ddl_task_full_paths[i]};
+        DDLTask task{ddl_task_paths[i], ddl_zookeeper_path / ddl_task_paths[i]};
         std::optional<ExecutionStatus> parse_error;
         try
         {
@@ -353,7 +356,7 @@ void StorageSystemDDLWorkerQueue::fillData(MutableColumns & res_columns, Context
             std::vector<std::string> finished_status_paths;
             finished_status_paths.reserve(finished_hosts.names.size());
             for (const auto & host_id_str : finished_hosts.names)
-                finished_status_paths.push_back(zkutil::joinZooKeeperPath(task.entry_path, "finished", host_id_str));
+                finished_status_paths.push_back(fs::path(task.entry_path) / "finished" / host_id_str);
 
             auto finished_statuses = zookeeper->tryGet(finished_status_paths);
             for (size_t host_idx = 0; host_idx < finished_hosts.names.size(); ++host_idx)
@@ -376,7 +379,7 @@ void StorageSystemDDLWorkerQueue::fillData(MutableColumns & res_columns, Context
         }
         else
         {
-            throw Coordination::Exception::fromPath(finished_hosts.error, zkutil::joinZooKeeperPath(task.entry_path, "finished"));
+            throw Coordination::Exception::fromPath(finished_hosts.error, fs::path(task.entry_path) / "finished");
         }
 
         /// Process active nodes
@@ -403,12 +406,12 @@ void StorageSystemDDLWorkerQueue::fillData(MutableColumns & res_columns, Context
             /// then recursively remove everything except "query-xxx/finished"
             /// and then remove "query-xxx" and "query-xxx/finished".
             is_removing_task = is_removing_task ||
-                (zookeeper->exists(zkutil::joinZooKeeperPath(task.entry_path, "finished")) && !zookeeper->exists(zkutil::joinZooKeeperPath(task.entry_path, "active"))) ||
+                (zookeeper->exists(fs::path(task.entry_path) / "finished") && !zookeeper->exists(fs::path(task.entry_path) / "active")) ||
                 !zookeeper->exists(task.entry_path);
         }
         else
         {
-            throw Coordination::Exception::fromPath(active_hosts.error, zkutil::joinZooKeeperPath(task.entry_path, "active"));
+            throw Coordination::Exception::fromPath(active_hosts.error, fs::path(task.entry_path) / "active");
         }
 
         /// Process the rest hosts
