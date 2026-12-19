@@ -47,7 +47,7 @@ namespace
 
         /// The type and its serialization do not depend on the value, and every query parses the settings
         /// it was sent, so building them per call showed up in profiles.
-        static const DataTypeMap type_map(std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>());
+        static const DataTypeMap type_map(make_intrusive<DataTypeString>(), make_intrusive<DataTypeString>());
         static const auto serialization = type_map.getDefaultSerialization();
 
         auto column = type_map.createColumn();
@@ -409,6 +409,18 @@ SettingFieldMap & SettingFieldMap::operator =(const Field & f)
 void SettingFieldMap::parseFromString(const String & str)
 {
     *this = stringToMap(str);
+}
+
+void SettingFieldMap::writeBinary(WriteBuffer & out) const
+{
+    writeStringBinary(toString(), out);
+}
+
+void SettingFieldMap::readBinary(ReadBuffer & in)
+{
+    String str;
+    readStringBinaryGrowing(str, in);
+    parseFromString(str);
 }
 
 namespace

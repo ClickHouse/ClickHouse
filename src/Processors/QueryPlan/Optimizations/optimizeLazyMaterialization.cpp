@@ -39,6 +39,8 @@ namespace DB::QueryPlanOptimizations
 
 using StepStack = VectorWithMemoryTracking<IQueryPlanStep *>;
 
+static constexpr auto global_row_index_name = "__global_row_index";
+
 /// Returns two vectors of total size equal to the number of columns in the header.
 /// The first vector (size of `inputs.size()`) contains positions of the inputs in the header.
 /// The second vector contains other positions (sorted).
@@ -432,13 +434,13 @@ static ActionsDAG calculateGlobalOffset(ReadFromMergeTree & reading_step)
     const bool added_part_starting_offset = part_offset_columns.added_part_starting_offset;
     const bool added_part_offset = part_offset_columns.added_part_offset;
     ActionsDAG dag;
-    DataTypePtr uint64_type = std::make_shared<DataTypeUInt64>();
+    DataTypePtr uint64_type = make_intrusive<DataTypeUInt64>();
     dag.addInput("_part_starting_offset", uint64_type);
     dag.addInput("_part_offset", uint64_type);
 
     auto plus = FunctionFactory::instance().get("plus", nullptr);
     const auto * global_offset_node = &dag.addFunction(plus, dag.getInputs(), {});
-    global_offset_node = &dag.addAlias(*global_offset_node, "__global_row_index");
+    global_offset_node = &dag.addAlias(*global_offset_node, global_row_index_name);
 
     dag.getOutputs().push_back(global_offset_node);
 
@@ -543,6 +545,11 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
     auto * reading_step = findReadingStep(*chain_top_node, steps_to_update);
     if (!reading_step)
         return false;
+
+    /// The row index is found by its name, so a column of the same name would be taken for it.
+    for (const auto * step : steps_to_update)
+        if (step->getOutputHeader()->has(global_row_index_name))
+            return false;
 
     auto * merge_tree_reading_step = typeid_cast<ReadFromMergeTree *>(reading_step);
     auto * object_storage_reading_step = typeid_cast<ReadFromObjectStorageStep *>(reading_step);
