@@ -58,6 +58,7 @@
 #include <Parsers/ASTQualifiedAsterisk.h>
 #include <Parsers/ASTSelectIntersectExceptQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
+#include <Parsers/ASTWithElement.h>
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/parseQuery.h>
 
@@ -215,6 +216,7 @@ namespace FailPoints
 namespace ErrorCodes
 {
     extern const int TABLE_ALREADY_EXISTS;
+    extern const int INFINITE_LOOP;
     extern const int UNKNOWN_TABLE;
     extern const int DICTIONARY_ALREADY_EXISTS;
     extern const int EMPTY_LIST_OF_COLUMNS_PASSED;
@@ -3243,7 +3245,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     if (need_add_to_database && !database)
         throw Exception(ErrorCodes::UNKNOWN_DATABASE, "Database {} does not exist", backQuoteIfNeed(database_name));
 
-    if (create.isTemporary() && create.replace_table)
+    if (create.isTemporary() && (create.replace_table || create.replace_view))
     {
         chassert(!ddl_guard);
         return doCreateOrReplaceTemporaryTable(create, properties, mode);
@@ -4302,12 +4304,125 @@ BlockIO InterpreterCreateQuery::doCreateOrReplaceTable(ASTCreateQuery & create,
     }
 }
 
+namespace
+{
+
+/// Collects the unqualified table names referenced in `ast` that are not hidden by a common table expression.
+/// The names of the common table expressions declared in a `SELECT` hide tables in the whole `SELECT`, including its
+/// nested subqueries and the bodies of the other common table expressions of the same `WITH`, but not in the body of
+/// the common table expression itself, unless it is declared in a `WITH RECURSIVE` (this is how the analyzer resolves
+/// them, see `QueryAnalyzer::tryResolveIdentifierFromCTE`). `hidden_names` counts the names visible as common table
+/// expressions in the current scope.
+void collectUnqualifiedTableNames(const IAST & ast, std::unordered_map<String, size_t> & hidden_names, std::unordered_set<String> & names)
+{
+    if (const auto * table_identifier = ast.as<ASTTableIdentifier>())
+    {
+        if (table_identifier->isShort() && !table_identifier->isParam() && !hidden_names.contains(table_identifier->shortName()))
+            names.insert(table_identifier->shortName());
+        return;
+    }
+
+    const auto * select = ast.as<ASTSelectQuery>();
+    const auto with = select ? select->with() : nullptr;
+    if (!with)
+    {
+        for (const auto & child : ast.children)
+            collectUnqualifiedTableNames(*child, hidden_names, names);
+        return;
+    }
+
+    std::vector<const ASTWithElement *> with_elements;
+    for (const auto & element : with->children)
+        if (const auto * with_element = element->as<ASTWithElement>())
+            with_elements.push_back(with_element);
+
+    auto hide = [&](const String & name) { ++hidden_names[name]; };
+    auto unhide = [&](const String & name)
+    {
+        auto it = hidden_names.find(name);
+        if (--it->second == 0)
+            hidden_names.erase(it);
+    };
+
+    for (const auto * with_element : with_elements)
+        hide(with_element->name);
+
+    for (const auto & element : with->children)
+    {
+        const auto * with_element = element->as<ASTWithElement>();
+        if (with_element && !select->recursive_with)
+        {
+            /// The body of a common table expression does not see the expression itself.
+            unhide(with_element->name);
+            collectUnqualifiedTableNames(*element, hidden_names, names);
+            hide(with_element->name);
+        }
+        else
+            collectUnqualifiedTableNames(*element, hidden_names, names);
+    }
+
+    for (const auto & child : ast.children)
+        if (child != with)
+            collectUnqualifiedTableNames(*child, hidden_names, names);
+
+    for (const auto * with_element : with_elements)
+        unhide(with_element->name);
+}
+
+/// The query of `CREATE OR REPLACE TEMPORARY VIEW` is validated while the replaced object is still visible
+/// under the target name. Once the new view takes that name, a reference to it - direct or through other
+/// temporary views - turns into a reference of the view to itself, and every read of it recurses endlessly.
+/// An unqualified table name refers to a temporary table of the session if there is one with this name,
+/// otherwise to a table of the current database; only the former can lead back to the view.
+void checkTemporaryViewIsNotRecursive(const String & view_name, const ASTPtr & select, const ContextPtr & session_context)
+{
+    std::unordered_set<String> visited;
+    std::vector<ASTPtr> queue{select};
+    while (!queue.empty())
+    {
+        ASTPtr query = std::move(queue.back());
+        queue.pop_back();
+
+        std::unordered_map<String, size_t> hidden_names;
+        std::unordered_set<String> table_names;
+        collectUnqualifiedTableNames(*query, hidden_names, table_names);
+
+        for (const auto & table_name : table_names)
+        {
+            if (!visited.insert(table_name).second)
+                continue;
+
+            auto holder = session_context->findExternalTable(table_name);
+            if (!holder)
+                continue;
+
+            if (table_name == view_name)
+                throw Exception(ErrorCodes::INFINITE_LOOP,
+                    "Cannot replace temporary view {}: its query refers to the view itself", backQuoteIfNeed(view_name));
+
+            auto storage = holder->getTable();
+            if (!storage->isView())
+                continue;
+            /// A view sets only `inner_query` of its `SelectQueryDescription`.
+            auto metadata = storage->getInMemoryMetadataPtr(session_context, false);
+            if (const auto & inner_query = metadata->getSelectQuery().inner_query)
+                queue.push_back(inner_query);
+        }
+    }
+}
+
+}
+
 BlockIO InterpreterCreateQuery::doCreateOrReplaceTemporaryTable(ASTCreateQuery & create,
                                                                 const InterpreterCreateQuery::TableProperties & properties, LoadingStrictnessLevel mode)
 {
     /// Bare `REPLACE` requires the target to exist, so it never adds a table.
-    if (create.create_or_replace)
+    /// `CREATE OR REPLACE TEMPORARY VIEW` sets only `replace_view`, and it may add one.
+    if (create.create_or_replace || create.replace_view)
         checkTemporaryTablesLimit(getContext(), create.getTable());
+
+    if (create.replace_view && create.select)
+        checkTemporaryViewIsNotRecursive(create.getTable(), create.select->ptr(), getContext()->getSessionContext());
 
     DatabasePtr database = DatabaseCatalog::instance().getDatabase(DatabaseCatalog::TEMPORARY_DATABASE);
 
@@ -4331,10 +4446,16 @@ BlockIO InterpreterCreateQuery::doCreateOrReplaceTemporaryTable(ASTCreateQuery &
     /// Bare `REPLACE` requires the target to exist (`updateExternalTable` throws `UNKNOWN_TABLE`);
     /// `CREATE OR REPLACE` accepts either state. Both calls are thread-safe.
     auto session_context = getContext()->getSessionContext();
-    if (create.create_or_replace)
+    if (create.create_or_replace || create.replace_view)
         session_context->addOrUpdateExternalTable(temporary_table_name, std::move(temporary_table));
     else
         session_context->updateExternalTable(temporary_table_name, std::move(temporary_table));
+
+    /// `TemporaryTableHolder` has renamed the query to the internal `_temporary_and_external_tables._tmp_<uuid>` name,
+    /// so the dependencies are registered under it, the same as in the plain `CREATE TEMPORARY` path. The dependencies
+    /// of the replaced holder are removed by its destructor.
+    addTableDependencies(create, query_ptr, getContext());
+
     /// Note, until BlockIO will be "executed" - the table is empty, so it is not atomic, but this is OK, since concurrent access from the same session to a temporary table is not possible
     return fillTableIfNeeded(create);
 }
@@ -4934,10 +5055,12 @@ AccessRightsElements InterpreterCreateQuery::getRequiredAccess() const
     }
     else if (create.isView())
     {
-        if (create.replace_view)
-            required_access.emplace_back(AccessType::DROP_VIEW | AccessType::CREATE_VIEW, create.getDatabase(), create.getTable());
-        else if (create.isTemporary())
+        /// Temporary views live in the session namespace, not in a database, so `CREATE OR REPLACE`
+        /// of one needs only the global temporary-view privilege, the same as a plain create.
+        if (create.isTemporary())
             required_access.emplace_back(AccessType::CREATE_TEMPORARY_VIEW);
+        else if (create.replace_view)
+            required_access.emplace_back(AccessType::DROP_VIEW | AccessType::CREATE_VIEW, create.getDatabase(), create.getTable());
         else
             required_access.emplace_back(AccessType::CREATE_VIEW, create.getDatabase(), create.getTable());
         /// After `processSQLSecurityOption` checked them, the definer can be a generated one.
