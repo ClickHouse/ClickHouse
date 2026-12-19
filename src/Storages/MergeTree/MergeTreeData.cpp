@@ -108,6 +108,7 @@
 #include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Interpreters/QueryMetadataCache.h>
 #include <Interpreters/RenameColumnVisitor.h>
+#include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Functions/FunctionFactory.h>
 #include <Planner/CollectSets.h>
 #include <Planner/CollectTableExpressionData.h>
@@ -6630,6 +6631,39 @@ void MergeTreeData::checkAlterIsPossible(const AlterCommands & commands, Context
     checkAlterEligibility(commands, local_context);
 }
 
+/// The identifiers of an expression that can name a column: neither a lambda argument nor a field of one.
+static void collectColumnNames(const ASTPtr & ast, NameSet & names, const NameSet & lambda_arguments = {})
+{
+    if (const auto * identifier = ast->as<ASTIdentifier>())
+    {
+        if (!lambda_arguments.contains(identifier->name_parts.empty() ? identifier->name() : identifier->name_parts.front()))
+            names.insert(identifier->name());
+        return;
+    }
+
+    if (const auto * function = ast->as<ASTFunction>(); function && isASTLambdaFunction(*function))
+    {
+        NameSet body_arguments = lambda_arguments;
+        for (auto & argument : RequiredSourceColumnsMatcher::extractNamesFromLambda(*function))
+            body_arguments.insert(std::move(argument));
+        collectColumnNames(function->arguments->children[1], names, body_arguments);
+        return;
+    }
+
+    /// A subquery resolves an identifier in its own tables first.
+    static const NameSet no_arguments;
+    const NameSet & child_arguments = ast->as<ASTSubquery>() ? no_arguments : lambda_arguments;
+    for (const auto & child : ast->children)
+        collectColumnNames(child, names, child_arguments);
+}
+
+static NameSet collectColumnNames(const ASTPtr & ast)
+{
+    NameSet names;
+    collectColumnNames(ast, names);
+    return names;
+}
+
 /// TODO(unique-key): allow the mutations that keep every row.
 static void checkUniqueKeyMutationCommands(const MutationCommands & commands)
 {
@@ -7960,9 +7994,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                     if (!column.default_desc.expression || dependent_columns.contains(column.name))
                         continue;
 
-                    IdentifierNameSet identifiers;
-                    column.default_desc.expression->collectIdentifierNames(identifiers);
-                    if (reads_column(identifiers))
+                    if (reads_column(collectColumnNames(column.default_desc.expression)))
                     {
                         dependent_columns.insert(column.name);
                         added = true;
@@ -16393,9 +16425,7 @@ void MergeTreeData::checkDropOrRenameCommandDoesntAffectInProgressMutations(
                 if (!column.default_desc.expression || read_names.contains(column.name) || stored_in_every_part.contains(column.name))
                     continue;
 
-                IdentifierNameSet identifiers;
-                column.default_desc.expression->collectIdentifierNames(identifiers);
-                if (reads_any(identifiers))
+                if (reads_any(collectColumnNames(column.default_desc.expression)))
                 {
                     read_names.insert(column.name);
                     added = true;
@@ -16439,7 +16469,7 @@ void MergeTreeData::checkDropOrRenameCommandDoesntAffectInProgressMutations(
                     normalizeSetOperations(predicate, local_context);
 
                     auto query_tree = buildQueryTree(predicate, local_context);
-                    if (reads_any(collectIdentifiersFullNames(query_tree)))
+                    if (reads_any(modify_to_alias ? collectColumnNames(predicate) : collectIdentifiersFullNames(query_tree)))
                         throw_exception(mutation_name, action, "column", command.column_name);
                 }
 
@@ -16455,7 +16485,7 @@ void MergeTreeData::checkDropOrRenameCommandDoesntAffectInProgressMutations(
                         normalizeSetOperations(assignment_expression, local_context);
 
                         auto query_tree = buildQueryTree(assignment_expression, local_context);
-                        if (reads_any(collectIdentifiersFullNames(query_tree)))
+                        if (reads_any(modify_to_alias ? collectColumnNames(assignment_expression) : collectIdentifiersFullNames(query_tree)))
                             throw_exception(mutation_name, action, "column", command.column_name);
                     }
                 }
@@ -16465,7 +16495,7 @@ void MergeTreeData::checkDropOrRenameCommandDoesntAffectInProgressMutations(
                     /// The mutation also evaluates the default of a MATERIALIZE COLUMN target, the TTL expressions and the defaults
                     /// an expired column TTL resets to, and the MATERIALIZED columns that use a column it writes.
                     const auto & columns = metadata_snapshot->getColumns();
-                    IdentifierNameSet identifiers;
+                    NameSet identifiers;
                     NameSet written_columns;
                     if (mutation_command.type == MutationCommand::MATERIALIZE_COLUMN)
                     {
@@ -16473,19 +16503,19 @@ void MergeTreeData::checkDropOrRenameCommandDoesntAffectInProgressMutations(
                         const auto * column = columns.tryGet(mutation_command.column_name);
                         if (column && column->default_desc.expression
                             && !(column->default_desc.kind == ColumnDefaultKind::Default && stored_in_every_part.contains(column->name)))
-                            column->default_desc.expression->collectIdentifierNames(identifiers);
+                            collectColumnNames(column->default_desc.expression, identifiers);
                     }
                     else if (mutation_command.type == MutationCommand::MATERIALIZE_TTL)
                     {
                         if (const auto & table_ttl = metadata_snapshot->getTableTTLs().definition_ast)
-                            table_ttl->collectIdentifierNames(identifiers);
+                            collectColumnNames(table_ttl, identifiers);
                         for (const auto & column : columns)
                         {
                             if (!column.ttl)
                                 continue;
-                            column.ttl->collectIdentifierNames(identifiers);
+                            collectColumnNames(column.ttl, identifiers);
                             if (column.default_desc.expression)
-                                column.default_desc.expression->collectIdentifierNames(identifiers);
+                                collectColumnNames(column.default_desc.expression, identifiers);
                             written_columns.insert(column.name);
                         }
                     }

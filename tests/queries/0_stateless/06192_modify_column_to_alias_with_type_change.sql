@@ -4,6 +4,7 @@
 -- When a later command of the same ALTER changes the column again (not only its comment), the data is converted as before.
 -- A MODIFY COLUMN to ALIAS is refused while an unfinished mutation reads the column, also through a subcolumn, another ALIAS,
 -- a default the part does not store, or a MATERIALIZED column or TTL it computes. A stored column that uses it is read as stored.
+-- A lambda argument with the name of the column does not read it.
 
 SET mutations_sync = 2;
 
@@ -38,6 +39,10 @@ DROP TABLE IF EXISTS t_alias_pending_column_ttl;
 DROP TABLE IF EXISTS t_alias_pending_ttl_materialized;
 DROP TABLE IF EXISTS t_alias_pending_nested_clear;
 DROP TABLE IF EXISTS t_alias_then_nested_group;
+DROP TABLE IF EXISTS t_alias_pending_lambda;
+DROP TABLE IF EXISTS t_alias_pending_lambda_body;
+DROP TABLE IF EXISTS t_alias_pending_lambda_subquery;
+DROP TABLE IF EXISTS t_alias_projection_lambda;
 
 CREATE TABLE t_alias_type (a Int32, b Int32) ENGINE = MergeTree ORDER BY a;
 INSERT INTO t_alias_type VALUES (1, 10);
@@ -290,6 +295,35 @@ ALTER TABLE t_alias_pending_nested_clear DELETE WHERE `n.x`[1] = 101 SETTINGS mu
 ALTER TABLE t_alias_pending_nested_clear MODIFY COLUMN b Int64 ALIAS a + 100; -- { serverError BAD_ARGUMENTS }
 SYSTEM START MERGES t_alias_pending_nested_clear;
 
+CREATE TABLE t_alias_pending_lambda (a Int32, b Int32, c Array(Int32) MATERIALIZED arrayMap(b -> b + 1, [1, 2])) ENGINE = MergeTree ORDER BY a;
+INSERT INTO t_alias_pending_lambda (a, b) VALUES (1, 42), (2, 101);
+SYSTEM STOP MERGES t_alias_pending_lambda;
+ALTER TABLE t_alias_pending_lambda MATERIALIZE COLUMN c SETTINGS mutations_sync = 0;
+ALTER TABLE t_alias_pending_lambda DELETE WHERE arrayExists(b -> b = a, [2]) SETTINGS mutations_sync = 0;
+ALTER TABLE t_alias_pending_lambda MODIFY COLUMN b Int64 ALIAS a + 100;
+SYSTEM START MERGES t_alias_pending_lambda;
+ALTER TABLE t_alias_pending_lambda DELETE WHERE a = -1;
+SELECT a, b, c FROM t_alias_pending_lambda;
+
+CREATE TABLE t_alias_pending_lambda_body (a Int32, b Int32) ENGINE = MergeTree ORDER BY a;
+INSERT INTO t_alias_pending_lambda_body VALUES (1, 42), (2, 101);
+SYSTEM STOP MERGES t_alias_pending_lambda_body;
+ALTER TABLE t_alias_pending_lambda_body DELETE WHERE arrayExists(x -> x = b, [101]) SETTINGS mutations_sync = 0;
+ALTER TABLE t_alias_pending_lambda_body MODIFY COLUMN b Int64 ALIAS a + 100; -- { serverError BAD_ARGUMENTS }
+SYSTEM START MERGES t_alias_pending_lambda_body;
+
+CREATE TABLE t_alias_pending_lambda_subquery (a Int32, b Int32) ENGINE = MergeTree ORDER BY a;
+INSERT INTO t_alias_pending_lambda_subquery VALUES (1, 42), (2, 101);
+SYSTEM STOP MERGES t_alias_pending_lambda_subquery;
+ALTER TABLE t_alias_pending_lambda_subquery DELETE WHERE arrayExists(b -> a IN (SELECT a FROM t_alias_pending_lambda_subquery WHERE b = 101), [0]) SETTINGS mutations_sync = 0;
+ALTER TABLE t_alias_pending_lambda_subquery MODIFY COLUMN b Int64 ALIAS a + 100; -- { serverError BAD_ARGUMENTS }
+SYSTEM START MERGES t_alias_pending_lambda_subquery;
+
+CREATE TABLE t_alias_projection_lambda (a Int32, b Int32, c Array(Int32) DEFAULT arrayMap(b -> b + a, [1]), PROJECTION p (SELECT a, c ORDER BY c)) ENGINE = MergeTree ORDER BY a;
+INSERT INTO t_alias_projection_lambda (a, b) VALUES (1, 10);
+ALTER TABLE t_alias_projection_lambda MODIFY COLUMN b Int64 ALIAS a + 100;
+SELECT a, b, toTypeName(b), c FROM t_alias_projection_lambda;
+
 SET flatten_nested = 1;
 CREATE TABLE t_alias_then_nested_group (a Int32, n Nested(b Int32)) ENGINE = MergeTree ORDER BY a;
 INSERT INTO t_alias_then_nested_group VALUES (1, [10]);
@@ -328,3 +362,7 @@ DROP TABLE t_alias_pending_column_ttl;
 DROP TABLE t_alias_pending_ttl_materialized;
 DROP TABLE t_alias_pending_nested_clear;
 DROP TABLE t_alias_then_nested_group;
+DROP TABLE t_alias_pending_lambda;
+DROP TABLE t_alias_pending_lambda_body;
+DROP TABLE t_alias_pending_lambda_subquery;
+DROP TABLE t_alias_projection_lambda;
