@@ -1,3 +1,4 @@
+#include <Common/timespanFromSeconds.h>
 #include <Common/HTTPConnectionPool.h>
 #include <Common/HTTPConnectionInfo.h>
 #include <Common/HostResolvePool.h>
@@ -11,7 +12,7 @@
 #include <Common/FailPoint.h>
 #include <Common/ProxyConfiguration.h>
 #include <Common/CurrentThread.h>
-#include <Common/MemoryTrackerSwitcher.h>
+#include <Common/ServerOwnedMemory.h>
 #include <Common/SipHash.h>
 #include <Common/maskURIPassword.h>
 #include <Common/Scheduler/ResourceGuard.h>
@@ -28,10 +29,13 @@
 #include <Poco/Timespan.h>
 
 #include <climits>
+#if !defined(OS_WINDOWS)
+/// On Windows the socket API comes from `winsock2.h`, which `Poco/Net/SocketDefs.h` includes.
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
+#endif
 
 #include <queue>
 #include <unordered_set>
@@ -469,6 +473,15 @@ struct ResourceGuardSessionDataHooks : public Poco::Net::IHTTPSessionDataHooks
         request.finish(0, link);
     }
 
+    void atUnrequested(int bytes) override
+    {
+        /// The bytes came inside another request, where waiting for a slot could wait for that request itself:
+        /// they are charged to the budget of the queue instead, so that the next requests pay for them.
+        if (link.queue)
+            link.queue->adjustBudget(0, bytes);
+        ProfileEvents::increment(request.metrics->cost, static_cast<ProfileEvents::Count>(bytes));
+    }
+
     ResourceLink link;
     ResourceGuard::Request request;
     bool active = false; // Whether `request` is active (granted by the scheduler and not yet finished)
@@ -596,11 +609,11 @@ private:
                 Session::reconnect(connect_time);
                 ProfileEvents::increment(metrics.created);
             }
-            /// Poco can reconnect from inside sendRequest when the borrowed connection turns out
+            /// Poco can reconnect from inside `sendRequestHeaders` when the borrowed connection turns out
             /// to be dead. The idle time of the socket that is going to carry the request was
             /// sampled when `getPooledConnection` handed it out, and `assignFrom` carried it over;
             /// a freshly opened socket gets zero from `notifySocketInode`. The connection itself is
-            /// published by `sendRequest` once the request has gone out, so it describes this
+            /// published by `sendRequestHeaders` once the request has gone out, so it describes this
             /// socket, not the discarded one.
             notifySocketInode();
         }
@@ -618,7 +631,7 @@ private:
         }
 
         /// Installs IO scheduling hooks and per-thread throttlers on the session.
-        /// It has to run before any socket I/O of the exchange starts, so both send entrypoints call it.
+        /// It has to run before any socket I/O of the exchange starts.
         void installTransportHooks(const Poco::Net::HTTPRequest & request)
         {
             // Set data hooks for IO scheduling
@@ -632,18 +645,18 @@ private:
                 Session::setSendThrottler(throttler);
         }
 
-        /// Runs one of Poco's send entrypoints, recording the connection that carried the request.
+        /// Sends the request, recording the connection that carried it.
         ///
-        /// Only for a request that is going to be logged: the pool is shared by many callers that
-        /// never read it, and they should not pay for the sampling.
+        /// The recording is only for a request that is going to be logged: the pool is shared by
+        /// many callers that never read it, and they should not pay for the sampling.
         ///
         /// The connection is published only after the send returns, i.e. once the request has
         /// actually been written to the socket. Anything that throws before that - a failed
         /// reconnect of a dead keep-alive socket, the IO scheduler refusing the request in the
         /// data hooks - leaves the slot empty, so the row the caller writes for the error does
         /// not claim a connection that never carried it.
-        template <typename Send>
-        decltype(auto) sendWithConnectionInfo(const Poco::Net::HTTPRequest & request, Send && send)
+        Poco::Net::HTTPClientSession::BodyInfo
+        sendRequestHeaders(Poco::Net::HTTPRequest & request, UInt64 * connect_time, UInt64 * first_byte_time) override
         {
             const bool capture_connection_info = isHTTPConnectionInfoCaptureEnabled();
             if (capture_connection_info)
@@ -651,7 +664,7 @@ private:
 
             installTransportHooks(request);
 
-            decltype(auto) result = send();
+            auto body_info = Session::sendRequestHeaders(request, connect_time, first_byte_time);
             if (capture_connection_info)
                 publishConnectionInfo();
             ++requests_on_socket;
@@ -661,20 +674,7 @@ private:
             /// user was holding, not one that was idle in the pool.
             last_idle_time = Poco::Timespan(0);
 
-            return result;
-        }
-
-        Poco::Net::HTTPClientSession::BodyInfo
-        sendRequestHeaders(Poco::Net::HTTPRequest & request, UInt64 * connect_time, UInt64 * first_byte_time) override
-        {
-            return sendWithConnectionInfo(request, [&]() { return Session::sendRequestHeaders(request, connect_time, first_byte_time); });
-        }
-
-        /// `getConnection` hands out a full `Poco::Net::HTTPClientSession`, so callers may still use the
-        /// legacy iostream API. It does not go through `sendRequestHeaders`, hence the separate override.
-        std::ostream & sendRequest(Poco::Net::HTTPRequest & request, UInt64 * connect_time, UInt64 * first_byte_time) override
-        {
-            return sendWithConnectionInfo(request, [&]() -> std::ostream & { return Session::sendRequest(request, connect_time, first_byte_time); });
+            return body_info;
         }
 
         void reset() override
@@ -725,7 +725,7 @@ private:
         static Ptr create(Args &&... args)
         {
             /// Pool is global, we shouldn't attribute this memory to query/user.
-            MemoryTrackerSwitcher switcher{&total_memory_tracker};
+            ServerOwnedMemoryScope server_owned;
 
             struct make_shared_enabler : public PooledConnection
             {
@@ -738,7 +738,7 @@ private:
         /// identity the first time we see it.
         ///
         /// Called on every route by which a session gets a connected socket: `doConnect`, the
-        /// `reconnect` override (which Poco also uses for the lazy connect inside sendRequest), and
+        /// `reconnect` override (which Poco also uses for the lazy connect inside `sendRequestHeaders`), and
         /// the copy made by `assignFrom` when a connection is stored for reuse. The identity is
         /// derived from the socket itself, so calling it again for a socket already seen is
         /// harmless: `publishConnectionInfo` does that as a safety net, but only for requests that
@@ -747,6 +747,10 @@ private:
         {
             int fd = -1;
             UInt64 inode = 0;
+#if defined(OS_WINDOWS)
+            /// A Windows `SOCKET` is not a file descriptor and has no inode, so the socket gets no
+            /// identity here and `fd` stays negative.
+#else
             try
             {
                 fd = Session::socket().impl()->sockfd();
@@ -760,6 +764,7 @@ private:
             catch (...) // NOLINT(bugprone-empty-catch) Ok: socket may not be connected yet
             {
             }
+#endif
 
             /// Not every OS exposes an inode for a socket: on macOS `fstat` succeeds with `st_ino`
             /// set to zero. The inode is then reported as zero, but the socket still gets its
@@ -800,8 +805,8 @@ private:
         /// instead of `Poco::Net::Socket::address`, which throws for a socket that is not bound.
         UInt16 getLocalPort()
         {
-            const int fd = Session::socket().impl()->sockfd();
-            if (fd < 0)
+            const auto fd = Session::socket().impl()->sockfd();
+            if (fd == POCO_INVALID_SOCKET)
                 return 0;
 
             sockaddr_storage address{};
@@ -857,9 +862,7 @@ private:
         /// A connection can only be reused when both the request and the response of the last
         /// exchange were transferred to the end: anything left unsent or unread would be taken
         /// for a part of the next request or response.
-        /// Not `const`: for a chunked response body the check has to peek into the socket to tell
-        /// a body that ended exactly at the last chunk from a truncated one.
-        bool isCompleted()
+        [[nodiscard]] bool isCompleted() const
         {
             return Session::isRequestBodyComplete() && Session::isResponseBodyComplete();
         }
@@ -939,7 +942,7 @@ public:
         std::vector<IHTTPConnectionPoolForEndpoint::ConnectionPtr> expired_connections;
 
         SCOPE_EXIT({
-            MemoryTrackerSwitcher switcher{&total_memory_tracker};
+            ServerOwnedMemoryScope server_owned;
             expired_connections.clear();
         });
 
@@ -1416,7 +1419,7 @@ private:
             connection_to_store->markIdle();
 
             {
-                MemoryTrackerSwitcher switcher{&total_memory_tracker};
+                ServerOwnedMemoryScope server_owned;
                 std::lock_guard lock(mutex);
                 stored_connections.push(connection_to_store);
             }
@@ -1535,7 +1538,7 @@ class HTTPConnectionPools::Impl
 {
 private:
     const size_t DEFAULT_WIPE_TIMEOUT_SECONDS = 10 * 60;
-    const Poco::Timespan wipe_timeout = Poco::Timespan(DEFAULT_WIPE_TIMEOUT_SECONDS, 0);
+    const Poco::Timespan wipe_timeout = timespanFromSeconds(DEFAULT_WIPE_TIMEOUT_SECONDS);
 
     ConnectionGroup::Ptr disk_group = std::make_shared<ConnectionGroup>(HTTPConnectionGroupType::DISK);
     ConnectionGroup::Ptr storage_group = std::make_shared<ConnectionGroup>(HTTPConnectionGroupType::STORAGE);
@@ -1560,7 +1563,7 @@ public:
         std::vector<IHTTPConnectionPoolForEndpoint::ConnectionPtr> expired_connections;
         std::vector<IExtendedPool::Ptr> dropped_pools;
         SCOPE_EXIT({
-            MemoryTrackerSwitcher switcher{&total_memory_tracker};
+            ServerOwnedMemoryScope server_owned;
             dropped_pools.clear();
             expired_connections.clear();
         });
@@ -1634,7 +1637,7 @@ public:
         /// The pools and their stored connections are destroyed after `mutex` is released.
         decltype(endpoints_pool) dropped_pools;
         SCOPE_EXIT({
-            MemoryTrackerSwitcher switcher{&total_memory_tracker};
+            ServerOwnedMemoryScope server_owned;
             dropped_pools.clear();
         });
 
@@ -1653,7 +1656,76 @@ public:
         };
     }
 
+    std::unique_ptr<HTTPConnectionPools::ExternalConnection> registerExternalConnection(
+        HTTPConnectionGroupType type, Poco::Net::HTTPClientSession & session)
+    {
+        /// ConnectionGroup has its own mutex, no need for Impl::mutex here.
+        /// The groups are created once in the constructor and never replaced.
+        return std::make_unique<ExternalConnectionImpl>(getGroup(type), session);
+    }
+
 protected:
+    class ExternalConnectionImpl final : public HTTPConnectionPools::ExternalConnection
+    {
+    public:
+        ExternalConnectionImpl(ConnectionGroup::Ptr group_, Poco::Net::HTTPClientSession & session_)
+            : group(std::move(group_))
+            , session(&session_)
+        {
+            /// Can throw. Then this object is not constructed and its destructor does not run, so the
+            /// metric below is incremented only once the registration has succeeded.
+            group->atConnectionCreate(session, session->getHost(), session->getPort());
+            CurrentMetrics::add(group->getMetrics().active_count);
+        }
+
+        ~ExternalConnectionImpl() override
+        {
+            if (stored)
+                group->releaseStoredConnections(1);
+            group->atConnectionDestroy(session);
+            CurrentMetrics::sub(group->getMetrics().active_count);
+        }
+
+        void onConnected(Poco::Net::HTTPClientSession & connected_session) override
+        {
+            chassert(&connected_session == session);
+            const auto buf_sizes = group->getSocketBufferSizes();
+            if (buf_sizes.rcvbuf > 0)
+                connected_session.socket().setReceiveBufferSize(static_cast<int>(buf_sizes.rcvbuf));
+            if (buf_sizes.sndbuf > 0)
+                connected_session.socket().setSendBufferSize(static_cast<int>(buf_sizes.sndbuf));
+
+#if !defined(OS_WINDOWS)
+            /// A Windows `SOCKET` is not a file descriptor and has no inode, as in `notifySocketInode`.
+            const auto fd = connected_session.socket().impl()->sockfd();
+            struct stat st; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
+            if (fd >= 0 && fstat(fd, &st) == 0)
+                group->updateSocketInode(session, st.st_ino);
+#endif
+        }
+
+        bool tryReserveStored() override
+        {
+            chassert(!stored);
+            stored = group->tryReserveStoredConnection();
+            return stored;
+        }
+
+        void releaseStored() noexcept override
+        {
+            chassert(stored);
+            if (!stored)
+                return;
+            group->releaseStoredConnections(1);
+            stored = false;
+        }
+
+    private:
+        const ConnectionGroup::Ptr group;
+        Poco::Net::HTTPClientSession * const session;
+        bool stored = false;
+    };
+
     ConnectionGroup::Ptr & getGroup(HTTPConnectionGroupType type)
     {
         switch (type)
@@ -1785,6 +1857,25 @@ IHTTPConnectionPoolForEndpoint::Ptr HTTPConnectionPools::getPool(
 HTTPConnectionPools::PoolSocketInodes HTTPConnectionPools::getSocketInodes()
 {
     return impl->getSocketInodes();
+}
+
+std::unique_ptr<HTTPConnectionPools::ExternalConnection>
+HTTPConnectionPools::registerExternalConnection(HTTPConnectionGroupType type, Poco::Net::HTTPClientSession & session)
+{
+    return impl->registerExternalConnection(type, session);
+}
+
+void setIOSchedulingSessionHooks(Poco::Net::HTTPClientSession & session, const Poco::Net::HTTPRequest & request)
+{
+    static LoggerPtr log = getLogger("HTTPSessionIOScheduling");
+    if (ResourceLink link = CurrentThread::getReadResourceLink())
+        session.setReceiveDataHooks(std::make_shared<ResourceGuardSessionDataHooks>(link, ResourceGuard::Metrics::getIORead(), log, request.getMethod(), request.getURI()));
+    else
+        session.setReceiveDataHooks();
+    if (ResourceLink link = CurrentThread::getWriteResourceLink())
+        session.setSendDataHooks(std::make_shared<ResourceGuardSessionDataHooks>(link, ResourceGuard::Metrics::getIOWrite(), log, request.getMethod(), request.getURI()));
+    else
+        session.setSendDataHooks();
 }
 
 }
