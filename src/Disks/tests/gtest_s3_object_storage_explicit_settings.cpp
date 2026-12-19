@@ -24,7 +24,7 @@ namespace DB::S3RequestSetting
 {
     extern const S3RequestSettingsString upload_checksum_algorithm;
     extern const S3RequestSettingsString delete_checksum_algorithm;
-    extern const S3RequestSettingsUInt64 upload_part_size_multiply_parts_count_threshold;
+    extern const S3RequestSettingsUInt64 max_part_number;
 }
 
 namespace DB::ErrorCodes
@@ -135,7 +135,7 @@ TEST(S3ObjectStorage, WriteWithoutQueryContextValidatesStoredSettings)
     auto context = getContext().context;
     S3::URI uri("http://localhost:11111/test/explicit_settings/data.csv");
     auto stored_settings = std::make_unique<S3Settings>();
-    stored_settings->request_settings[S3RequestSetting::upload_part_size_multiply_parts_count_threshold] = 0;
+    stored_settings->request_settings[S3RequestSetting::max_part_number] = 0;
     S3ObjectStorage storage(
         createClient(uri),
         std::move(stored_settings),
@@ -149,12 +149,14 @@ TEST(S3ObjectStorage, WriteWithoutQueryContextValidatesStoredSettings)
 
     try
     {
-        storage.writeObject(StoredObject("data.csv"), WriteMode::Rewrite);
-        FAIL() << "writeObject accepted a zero upload_part_size_multiply_parts_count_threshold";
+        auto buffer = storage.writeObject(StoredObject("data.csv"), WriteMode::Rewrite);
+        buffer->cancel();
+        FAIL() << "writeObject accepted a zero max_part_number";
     }
     catch (const Exception & e)
     {
         EXPECT_EQ(e.code(), ErrorCodes::INVALID_SETTING_VALUE) << e.message();
+        EXPECT_NE(e.message().find("max_part_number"), std::string::npos) << e.message();
     }
 }
 
