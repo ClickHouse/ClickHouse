@@ -8,6 +8,7 @@
 
 
 #include <Interpreters/ActionsDAG.h>
+#include <Interpreters/ActionsDAGStructuralClasses.h>
 #include <Interpreters/TreeRewriter.h>
 #include <Interpreters/Set.h>
 
@@ -588,6 +589,32 @@ private:
         RPN atoms;
     };
 
+    /// The classes of the nodes of the key and of the filter when they match by structure (`analyze_index_match_key_by_structure`).
+    struct KeyStructure
+    {
+        /// The key nodes are added when the condition is built, the filter nodes when they are looked up.
+        std::unique_ptr<ActionsDAGStructuralClasses> classes;
+        /// The key nodes of each class.
+        std::unordered_map<size_t, std::vector<const ActionsDAG::Node *>> key_nodes_by_class;
+        /// The key column of each class of a key output.
+        std::unordered_map<size_t, String> key_column_by_class;
+    };
+
+    /// A subexpression of the key that a node of the filter computes.
+    struct KeySubexpression
+    {
+        /// The name of one of the key nodes.
+        String name;
+        /// The key nodes with the same structure as the filter node. Empty if the nodes match by name: then all the key nodes
+        /// named `name`.
+        std::vector<const ActionsDAG::Node *> nodes;
+
+        [[nodiscard]] bool contains(const ActionsDAG::Node & key_node) const
+        {
+            return nodes.empty() ? key_node.result_name == name : std::ranges::find(nodes, &key_node) != nodes.end();
+        }
+    };
+
     /// Information used when building a KeyCondition out of ActionsDAG.
     struct BuildInfo
     {
@@ -595,6 +622,8 @@ private:
         const ExpressionActionsPtr key_expr;
         /// All intermediate columns are used to calculate key_expr.
         const NameSet key_subexpr_names;
+        /// Set if the filter matches the key by structure, not by names.
+        const std::shared_ptr<KeyStructure> key_structure;
         /// Filter columns named like a node the key computes (not like a column it reads).
         /// An atom reading one of them is not analyzed against this key.
         const NameSet columns_named_like_key_expressions;
@@ -763,14 +792,25 @@ private:
         DataTypePtr & out_key_column_type,
         std::vector<RPNBuilderFunctionTreeNode> & out_functions_chain);
 
+    /// The classes of the key nodes for the matching by structure.
+    static std::shared_ptr<KeyStructure> makeKeyStructure(const ExpressionActions & key_expr, const ColumnIndices & key_columns);
+
+    /// The key subexpression that `node` computes, or nothing. With `allow_modulo_legacy`, a `modulo` in `node` also matches
+    /// a `moduloLegacy` of a partition key.
+    [[nodiscard]] static std::optional<KeySubexpression>
+    findKeySubexpression(const RPNBuilderTreeNode & node, const BuildInfo & info, bool allow_modulo_legacy);
+
+    /// The name of the key column that `node` computes, or an empty string.
+    [[nodiscard]] String findKeyColumnName(const RPNBuilderTreeNode & node, const BuildInfo & info) const;
+
     /// The returned vector contains, for every key column, the chains of
     /// `allow_key_function`-approved functions through which that key column computes
-    /// from the key subexpression `expr_name`. Each chain records whether it preserves
+    /// from the key subexpression `key_subexpression`. Each chain records whether it preserves
     /// or reverses comparison order (see `KeyWrappingChain::chain_is_positive`).
     /// When `first_match_only` is set, the search stops at the first collected chain.
     std::vector<KeyWrappingChain> collectKeyWrappingChains(
         ContextPtr context,
-        const String & expr_name,
+        const KeySubexpression & key_subexpression,
         const BuildInfo & info,
         bool first_match_only,
         std::function<bool(const IFunctionBase &, const IDataType &)> allow_key_function) const;
@@ -820,10 +860,10 @@ private:
     };
 
     /// The returned vector contains a deterministic sub-DAG for every key column that
-    /// can be computed from `expr_name`. When `first_match_only` is set, the search
+    /// can be computed from `key_subexpression`. When `first_match_only` is set, the search
     /// stops at the first collected sub-DAG.
     [[nodiscard]] std::vector<DeterministicKeyDag> collectKeyWrappingDags(
-        const String & expr_name,
+        const KeySubexpression & key_subexpression,
         const BuildInfo & info,
         bool first_match_only) const;
 
@@ -1017,6 +1057,8 @@ private:
     {
         String name;
         DataTypePtr type;
+        /// The class of the input node of the key expression, if the key matches by structure.
+        std::optional<size_t> structural_class;
     };
 
     struct SpaceFillingCurveDescription

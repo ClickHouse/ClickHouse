@@ -1,0 +1,46 @@
+Int64, same constant, by structure	1
+Int64, same constant, by name	1
+Int64, Int32 constant, by structure	1
+Int64, Int32 constant, by name	1
+Int64, UInt64 constant, by structure	1
+Int64, Int32 constant, range	11
+Int64, Int32 constant, without index	11
+UInt64, Int32 constant	1004
+UInt64, Int32 constant, without index	1004
+UInt64, UInt16 constant, by structure	5
+UInt64, UInt16 constant, without index	5
+hash, same type, by structure	1
+hash, UInt8 constant	1
+hash, UInt8 constant, without index	1
+column named like the key, by structure	1
+column named like the key, by name	1
+column named like the key, without index	1
+key expression, by structure	1
+deterministic transform, by structure	1
+deterministic transform, without index	1
+Nullable constant, by structure	1
+Nullable constant, without index	1
+LowCardinality constant, by structure	1
+LowCardinality constant, without index	1
+Nullable constant of another type, by structure	1
+Nullable constant of another type, without index	1
+NULL constant, by structure	1000
+NULL constant, without index	1000
+Nullable divisor, by structure	10
+Nullable divisor, without index	10
+lambda, same names, by structure	1
+lambda, other names, by structure	1
+lambda, captured column, by structure	1
+lambda, captured column, without index	1
+nested lambda, by structure	1
+nested lambda, without index	1
+nested lambda, other body, without index	1
+negative zero	1
+intDiv, other divisor type	1
+other time zone	1
+Bool and UInt8	1
+Nullable in one key column	1
+curve, by structure	1
+curve, by name	1
+Dynamic of other types	1
+Variant of other types in an array	1

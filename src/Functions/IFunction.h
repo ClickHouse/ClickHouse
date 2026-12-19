@@ -444,6 +444,16 @@ public:
     /// and toTypeName are counter examples. Default is conservative
     virtual bool isNameInsensitive() const { return false; }
 
+    /** Whether this function, called on `other_arguments` with the result type `other_result_type`, returns the same values as
+      * on `arguments`, the arguments it was built for, when the arguments have the same values. A value does not depend on
+      * `Nullable` and `LowCardinality`: `1` as `UInt8` and as `Nullable(UInt8)` is one value. The non-constant arguments have
+      * the same values; the constant arguments have their columns in both lists, and the function compares them. Index analysis
+      * uses it to match a key expression with a predicate that has another type, see `ActionsDAGStructuralClasses`.
+      * The default is true only for the same types and the same constants.
+      */
+    [[nodiscard]] virtual bool hasSameResultFor(
+        const ColumnsWithTypeAndName & arguments, const ColumnsWithTypeAndName & other_arguments, const DataTypePtr & other_result_type) const;
+
     /// The property of monotonicity for a certain range.
     struct Monotonicity
     {
@@ -885,6 +895,24 @@ public:
 
     /// See `IFunctionBase::isNameInsensitive`
     [[nodiscard]] virtual bool isNameInsensitive() const { return false; }
+
+    /** See `IFunctionBase::hasSameResultFor`. The default is also true if the types differ only in `Nullable` and
+      * `LowCardinality`, and the function has the default implementation for them (`isResultIndependentOfNullability`,
+      * `useDefaultImplementationForLowCardinalityColumns`).
+      */
+    [[nodiscard]] virtual bool hasSameResultFor(
+        const ColumnsWithTypeAndName & arguments,
+        const DataTypePtr & result_type,
+        const ColumnsWithTypeAndName & other_arguments,
+        const DataTypePtr & other_result_type) const;
+
+    /// Whether the differences in `Nullable` and `LowCardinality` between the types of two calls do not change the values, see
+    /// `hasSameResultFor`. The types must be equal without `Nullable` and `LowCardinality`, or differ in a way the caller checks.
+    [[nodiscard]] bool areWrappersTransparent(
+        const ColumnsWithTypeAndName & arguments,
+        const DataTypePtr & result_type,
+        const ColumnsWithTypeAndName & other_arguments,
+        const DataTypePtr & other_result_type) const;
 
     [[nodiscard]] virtual bool hasInformationAboutMonotonicity() const { return false; }
     [[nodiscard]] virtual bool hasInformationAboutPreimage() const { return false; }

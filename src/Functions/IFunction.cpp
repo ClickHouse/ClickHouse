@@ -10,6 +10,7 @@
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnsCommon.h>
+#include <Columns/isSameValueAt.h>
 #include <Core/Block.h>
 #include <Core/Settings.h>
 #include <Core/TypeId.h>
@@ -1406,4 +1407,124 @@ llvm::Value * IFunction::compileImpl(llvm::IRBuilderBase & /*builder*/, const Va
 
 #endif
 
+
+namespace
+{
+
+bool isConstantArgument(const ColumnWithTypeAndName & argument)
+{
+    return argument.column && isColumnConst(*argument.column);
+}
+
+/// The value of a constant without `LowCardinality`, and without `Nullable` if it is not NULL.
+ColumnPtr getConstantValue(const ColumnWithTypeAndName & argument)
+{
+    ColumnPtr value = assert_cast<const ColumnConst &>(*argument.column).getDataColumnPtr()->convertToFullColumnIfLowCardinality();
+    if (const auto * nullable = typeid_cast<const ColumnNullable *>(value.get()); nullable && !nullable->isNullAt(0))
+        value = nullable->getNestedColumnPtr();
+    return value;
+}
+
+/// The constants have the same value. Their types are the same, or the same without `Nullable` and `LowCardinality`.
+bool isSameConstant(const ColumnWithTypeAndName & argument, const ColumnWithTypeAndName & other_argument)
+{
+    const auto value = getConstantValue(argument);
+    const auto other_value = getConstantValue(other_argument);
+    /// A NULL and a value can have the same bytes, e.g. NULL and `1` as `UInt8`.
+    if (value->isNullAt(0) != other_value->isNullAt(0))
+        return false;
+    return isSameValueAt(*value, 0, *other_value, 0);
+}
+
+/// The same types and the same constants.
+bool haveSameTypesAndConstants(
+    const ColumnsWithTypeAndName & arguments,
+    const DataTypePtr & result_type,
+    const ColumnsWithTypeAndName & other_arguments,
+    const DataTypePtr & other_result_type)
+{
+    if (arguments.size() != other_arguments.size() || !isSameType(*result_type, *other_result_type))
+        return false;
+
+    for (size_t i = 0; i < arguments.size(); ++i)
+    {
+        const auto & argument = arguments[i];
+        const auto & other_argument = other_arguments[i];
+        if (!isSameType(*argument.type, *other_argument.type) || isConstantArgument(argument) != isConstantArgument(other_argument))
+            return false;
+
+        if (isConstantArgument(argument) && !isSameConstant(argument, other_argument))
+            return false;
+    }
+
+    return true;
+}
+
+}
+
+bool IFunctionBase::hasSameResultFor(
+    const ColumnsWithTypeAndName & arguments, const ColumnsWithTypeAndName & other_arguments, const DataTypePtr & other_result_type) const
+{
+    return haveSameTypesAndConstants(arguments, getResultType(), other_arguments, other_result_type);
+}
+
+bool IFunction::areWrappersTransparent(
+    const ColumnsWithTypeAndName & arguments,
+    const DataTypePtr & result_type,
+    const ColumnsWithTypeAndName & other_arguments,
+    const DataTypePtr & other_result_type) const
+{
+    bool differ_in_low_cardinality = result_type->lowCardinality() != other_result_type->lowCardinality();
+    bool differ_in_nullable = removeLowCardinality(result_type)->isNullable() != removeLowCardinality(other_result_type)->isNullable();
+
+    DataTypes argument_types;
+    DataTypes other_argument_types;
+    for (size_t i = 0; i < arguments.size(); ++i)
+    {
+        const auto & type = arguments[i].type;
+        const auto & other_type = other_arguments[i].type;
+        differ_in_low_cardinality = differ_in_low_cardinality || type->lowCardinality() != other_type->lowCardinality();
+        differ_in_nullable = differ_in_nullable || removeLowCardinality(type)->isNullable() != removeLowCardinality(other_type)->isNullable();
+        argument_types.push_back(type);
+        other_argument_types.push_back(other_type);
+    }
+
+    if (differ_in_low_cardinality && !useDefaultImplementationForLowCardinalityColumns())
+        return false;
+
+    return !differ_in_nullable
+        || (isResultIndependentOfNullability(argument_types, result_type)
+            && isResultIndependentOfNullability(other_argument_types, other_result_type));
+}
+
+bool IFunction::hasSameResultFor(
+    const ColumnsWithTypeAndName & arguments,
+    const DataTypePtr & result_type,
+    const ColumnsWithTypeAndName & other_arguments,
+    const DataTypePtr & other_result_type) const
+{
+    if (haveSameTypesAndConstants(arguments, result_type, other_arguments, other_result_type))
+        return true;
+
+    if (arguments.size() != other_arguments.size())
+        return false;
+
+    const auto remove_wrappers = [](const DataTypePtr & type) { return removeNullable(removeLowCardinality(type)); };
+    if (!isSameType(*remove_wrappers(result_type), *remove_wrappers(other_result_type)))
+        return false;
+
+    for (size_t i = 0; i < arguments.size(); ++i)
+    {
+        const auto & argument = arguments[i];
+        const auto & other_argument = other_arguments[i];
+        if (!isSameType(*remove_wrappers(argument.type), *remove_wrappers(other_argument.type))
+            || isConstantArgument(argument) != isConstantArgument(other_argument))
+            return false;
+
+        if (isConstantArgument(argument) && !isSameConstant(argument, other_argument))
+            return false;
+    }
+
+    return areWrappersTransparent(arguments, result_type, other_arguments, other_result_type);
+}
 }

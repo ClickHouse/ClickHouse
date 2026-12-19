@@ -3872,6 +3872,14 @@ Allow one atomic condition of the `WHERE`/`PREWHERE` expression (a single compar
 For example, if a table has `ORDER BY (toDate(ts), ts)` and the query has `WHERE ts = '2026-01-10 00:00:00' AND user_id = 42`, the first of the two conditions constrains both key columns: it is analyzed as if `toDate(ts) = '2026-01-10' AND ts = '2026-01-10 00:00:00'` were written. When the setting is disabled, this predicate constrains only `ts`. Tuple membership predicates such as `(a, b) IN ((1, 2), (3, 4))` can still constrain multiple key columns.
 )", 0, \
         {"26.10", false, true, "New setting to allow a single condition to constrain multiple key columns during index analysis."}) \
+    DECLARE(Bool, analyze_index_match_key_by_structure, true, R"(
+Match the expressions of the `WHERE`/`PREWHERE` condition with the expressions of the primary key, the partition key and the `minmax` skip indexes by their structure, instead of by their names, during index analysis.
+
+Two expressions match when they read the same columns and call the same functions with the same result types on matching arguments; constants match when they have the same type and the same value. A constant argument of an arithmetic function matches a constant of another integer type with the same value, if the result types are equal. For example, with an `Int64` column `x` and `ORDER BY x + 1`, the condition `x + toInt32(1) = 10` uses the primary key. With a `UInt64` column `x` it does not, because `x + toInt32(1)` is `Int64` and `x + 1` is `UInt64`.
+
+When the setting is disabled, the expressions match by their names, as in earlier versions. A filter column named like a key expression is then not used for the analysis of that key.
+)", 0, \
+        {"27.1", false, true, "New setting to match the condition with the key expressions by their structure during index analysis, instead of by their names."}) \
     DECLARE(Bool, analyze_index_with_space_filling_curves, true, R"(
 If a table has a space-filling curve in its index, e.g. `ORDER BY mortonEncode(x, y)` or `ORDER BY hilbertEncode(x, y)`, and the query has conditions on its arguments, e.g. `x >= 10 AND x <= 20 AND y >= 20 AND y <= 30`, use the space-filling curve for index analysis. Currently, 2D analysis skips curves with `UInt64` arguments because the curve implementations use only 32 bits per argument.
 )", 0) \

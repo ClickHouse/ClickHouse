@@ -159,6 +159,12 @@ public:
 
     bool isNameInsensitive() const override { return function->isNameInsensitive(); }
 
+    bool hasSameResultFor(
+        const ColumnsWithTypeAndName & arguments_, const ColumnsWithTypeAndName & other_arguments, const DataTypePtr & other_result_type) const override
+    {
+        return function->hasSameResultFor(arguments_, result_type, other_arguments, other_result_type);
+    }
+
     bool hasInformationAboutMonotonicity() const override { return function->hasInformationAboutMonotonicity(); }
 
     bool hasInformationAboutPreimage() const override { return function->hasInformationAboutPreimage(); }

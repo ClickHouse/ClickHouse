@@ -1,0 +1,154 @@
+#pragma once
+
+#include <Core/ColumnsWithTypeAndName.h>
+#include <Core/Field.h>
+#include <Interpreters/ActionsDAG.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+
+#include <map>
+#include <optional>
+
+namespace DB
+{
+
+struct LambdaCapture;
+
+/** Equivalence classes of the nodes of one or more `ActionsDAG`s: two nodes are in one class if they compute the same values, by
+  * their structure and not by their names. It is the base for the matching of a predicate with a key expression in index
+  * analysis, see `analyze_index_match_key_by_structure`.
+  *
+  * A value does not depend on `Nullable` and `LowCardinality`: `1` as `UInt8` and as `Nullable(UInt8)` is one value. So the
+  * nodes of one class can have such different types, e.g. `intDiv(x, 10)` and `intDiv(x, toNullable(10))`.
+  *
+  * Two nodes are in one class if:
+  * - they are inputs with the same name, and types that are equal without `Nullable` and `LowCardinality`: the DAGs read the
+  *   same columns;
+  * - they are constants (a `COLUMN` node, or a folded function) with the same value;
+  * - they are aliases of nodes of one class: an alias is in the class of its argument;
+  * - they are calls of functions with the same name and the same captured settings (`IFunctionBase::updateHash`),
+  *   with the non-constant arguments in the same classes, and with the same types and constants. If the types or the constants
+  *   differ, both functions must confirm with `IFunctionBase::hasSameResultFor` that they give the same values: with an `Int64`
+  *   column `x`, `x + toUInt8(1)` and `x + toInt32(1)` are in one class, but with a `UInt64` column they are not, because
+  *   `x + toInt32(1)` is `Int64` there. A function that writes the names of its arguments into its result (`formatRow`) also
+  *   needs the same argument names;
+  * - they are lambdas with the same type and captured values, and bodies of the same class.
+  *
+  * A node that does not compute one value for the same input is in a class of its own: a non-deterministic function, an
+  * `ARRAY_JOIN`, a placeholder and a set (`IN`).
+  *
+  * A node can also have a substitute class: the class that it has if the function names are replaced as given in
+  * `Options::function_substitutions`. It is used for a partition key with `moduloLegacy` and a predicate with `modulo`.
+  * The order in which the nodes are added does not matter.
+  *
+  * Except for the inputs, the types are compared by their names (`isSameType`), because `IDataType::equals` ignores the time
+  * zone of `DateTime` and the custom names, e.g. `Bool`, and a function can give other values for them, e.g. `toString`. The
+  * constants are compared by their bytes (`isSameValueAt`), not as `Field`.
+  *
+  * The functions are compared by their names, which the analyzer makes the same for the aliases and the case variants of a
+  * function. The factory handle (`IFunctionBase::getFactoryHandle`) is another way, if a resolver gives one function two names.
+  */
+class ActionsDAGStructuralClasses
+{
+public:
+    using Node = ActionsDAG::Node;
+    using ClassId = size_t;
+
+    struct Options
+    {
+        /// For each function name, the name of a function that the substitute class has instead.
+        std::vector<std::pair<String, String>> function_substitutions;
+    };
+
+    explicit ActionsDAGStructuralClasses(Options options_);
+
+    /// Gives a class to every node of `dag`.
+    void addNodes(const ActionsDAG & dag);
+
+    /// Gives a class to `root` and to the nodes it reads, and returns the class of `root`.
+    ClassId addSubtree(const Node * root);
+
+    /// The class of a node that was added.
+    [[nodiscard]] std::optional<ClassId> tryGetClass(const Node * node) const;
+
+    /// The substitute class of a node that was added. It is empty if the node has no function to replace.
+    [[nodiscard]] std::optional<ClassId> tryGetSubstituteClass(const Node * node) const;
+
+private:
+    struct NodeClasses
+    {
+        ClassId main;
+        std::optional<ClassId> substitute;
+    };
+
+    using NodeClassMap = UnorderedMapWithMemoryTracking<const Node *, NodeClasses>;
+
+    /// The nodes of a DAG, or of the body of a lambda. In a body, the inputs are the captured columns and the lambda arguments.
+    struct Scope
+    {
+        NodeClassMap & node_classes;
+        const UnorderedMapWithMemoryTracking<String, ClassId> * input_classes = nullptr;
+        /// The number of lambdas around the nodes: the arguments of an inner lambda are other values than of an outer one.
+        size_t lambda_depth = 0;
+    };
+
+    struct Input
+    {
+        DataTypePtr type;
+        ClassId class_id;
+    };
+
+    struct Constant
+    {
+        /// The type and the value without `Nullable` and `LowCardinality`, if the value is not NULL.
+        DataTypePtr type;
+        ColumnPtr column;
+        ClassId class_id;
+    };
+
+    struct FunctionCall
+    {
+        FunctionBasePtr function;
+        UInt128 state_hash;
+        ColumnsWithTypeAndName arguments;
+        DataTypePtr result_type;
+        std::vector<ClassId> argument_classes;
+        Names argument_names;
+        ClassId class_id;
+    };
+
+    struct Lambda
+    {
+        DataTypePtr type;
+        std::vector<ClassId> captured_classes;
+        ClassId body_class;
+        ClassId class_id;
+    };
+
+    ClassId addSubtree(const Node * root, Scope & scope);
+    NodeClasses classify(const Node & node, Scope & scope);
+    ClassId getInputClass(const Node & node, const Scope & scope);
+    ClassId getConstantClass(const DataTypePtr & type, const IColumn & data);
+    /// The class of a function call. `substitute` replaces the function name and uses the substitute classes of the arguments.
+    ClassId getFunctionClass(const Node & node, const Scope & scope, bool substitute);
+    ClassId getLambdaClass(
+        const LambdaCapture & capture,
+        const ActionsDAG & body_dag,
+        std::vector<ClassId> captured_classes,
+        const DataTypePtr & type,
+        const Scope & scope);
+    ClassId getLambdaArgumentClass(size_t depth, size_t position, const DataTypePtr & type);
+    ClassId createClass();
+
+    Options options;
+    NodeClassMap node_classes;
+    UnorderedMapWithMemoryTracking<String, std::vector<Input>> inputs_by_name;
+    /// The constants by the hash of their type and value.
+    UnorderedMapWithMemoryTracking<UInt64, std::vector<Constant>> constants_by_hash;
+    UnorderedMapWithMemoryTracking<String, std::vector<FunctionCall>> calls_by_function_name;
+    std::vector<Lambda> lambdas;
+    /// The arguments of the lambdas by their depth and position.
+    std::map<std::pair<size_t, size_t>, std::vector<Input>> lambda_arguments;
+    ClassId next_class = 0;
+};
+
+}
