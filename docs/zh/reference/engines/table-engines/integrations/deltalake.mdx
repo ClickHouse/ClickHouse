@@ -167,6 +167,22 @@ Delta Lake 写入目前处于 Beta 阶段，默认禁用，必须使用 `SET all
 
 `DeltaLake` 表引擎和表函数支持数据缓存，与 `S3`、`AzureBlobStorage` 和 `HDFS` 存储相同。更多详情，请参见[&quot;S3 表引擎&quot;](/zh/reference/engines/table-engines/integrations/s3#data-cache)。
 
+## 查询的进度与预计运行时间 {#query-progress}
+
+读取 Delta Lake 表的查询会在读取数据文件之前，先从 Delta 日志中确定需要读取的数据量。查询开始后不久，这些汇总值就会出现在 `system.processes` 的 `total_rows_approx` 和 `total_bytes_approx` 列中，同时也包含在发送给客户端的进度信息里，因此可以按 `elapsed * total_rows_approx / read_rows` 估算查询的运行时间。`max_estimated_execution_time` 和 `max_rows_to_read` 设置检查的也是这一总行数。
+
+汇总值仅在查询涉及的所有数据文件都确定后报告一次，涵盖经过以下裁剪后剩余的数据文件：
+
+* 按分区列的值进行裁剪；
+* 按 Delta 日志中记录的数据文件统计信息 (`minValues`、`maxValues`、`nullCount`) 进行裁剪。
+
+之后在读取数据文件过程中跳过的内容仍计入汇总值，包括：依据 Parquet 文件的统计信息和布隆过滤器跳过的行组和页、被 `PREWHERE` 过滤掉的行，以及被查询条件缓存跳过的行组。因此，在使用高选择性过滤器时，`read_rows` 可能始终低于 `total_rows_approx`，此时估算出的运行时间是一个上界。
+
+* `total_rows_approx` 是各数据文件 `numRecords` 的总和，其中包括被删除向量移除的行。仅当 Delta 日志中每个数据文件都有 `numRecords` 时才会报告该值。否则，查询的行数未知，此时根本不会报告该值，而不是报告部分文件的总和。
+* `total_bytes_approx` 是数据文件的总大小，Delta 日志中始终包含该信息。当 `total_rows_approx` 未知时，可改用该值。它统计的是完整文件的大小，而 `read_bytes` 只统计查询实际读取的列，因此应将其与 `ProfileEvents['ObjectStorageFinishedObjectsBytes']` (即查询已读取完毕的数据文件大小) 进行比较：`elapsed * total_bytes_approx / ProfileEvents['ObjectStorageFinishedObjectsBytes']`。
+
+如果查询读取的数据文件数超过单个列出批次的容量 (S3 默认为 1000，参见 `s3_list_object_keys_size`) ，则需要额外遍历一次 Delta 日志来计算汇总值。可通过 `delta_lake_report_scan_totals_upfront` 设置关闭此行为，此时 `total_rows_approx` 会随着数据文件的打开而逐步增长。如果查询对 `_path` 或 `_file` 虚拟列设置了过滤器，或者读取操作分布在集群上执行，也会出现同样的情况。
+
 ## 另请参阅 {#see-also}
 
 * [deltaLake 表函数](/zh/reference/functions/table-functions/deltalake)

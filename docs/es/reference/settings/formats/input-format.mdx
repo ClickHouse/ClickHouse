@@ -1072,6 +1072,22 @@ Pequeño ajuste en la forma de leer páginas de un archivo Parquet cuando no se 
 
 Verifica las sumas de comprobación de las páginas al leer archivos Parquet.
 
+## input_format_pcap_max_block_size {#input_format_pcap_max_block_size}
+
+<SettingsInfoBlock type="NonZeroUInt64" default_value="65409" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "65409"},{"label": "Nueva configuración: número máximo de paquetes por bloque generado por el formato de entrada `PCAP`."}]}]} />
+
+Número máximo de paquetes (filas) por bloque generado por el formato de entrada `PCAP`.
+
+## input_format_pcap_prefer_block_bytes {#input_format_pcap_prefer_block_bytes}
+
+<SettingsInfoBlock type="UInt64" default_value="16744704" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "16744704"},{"label": "Nueva configuración: el formato de entrada `PCAP` deja de rellenar un bloque en cuanto los bytes de paquete que almacena (`raw` y el `payload` copiado) alcanzan esta cantidad."}]}]} />
+
+El formato de entrada `PCAP` deja de rellenar un bloque en cuanto los bytes de paquete que almacena alcanzan esta cantidad, aunque el bloque tenga menos de `input_format_pcap_max_block_size` filas. El recuento incluye los bytes capturados de cada paquete cuando se lee la columna `raw` y los bytes de carga útil copiados en la columna `payload` cuando se lee esta, de modo que acota los datos de tipo cadena de un bloque en capturas con paquetes grandes. Las lecturas que solo afectan a otras columnas no tienen límite de bytes. 0 significa sin límite de bytes.
+
 ## input_format_protobuf_flatten_google_wrappers {#input_format_protobuf_flatten_google_wrappers}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
@@ -1120,6 +1136,11 @@ formatos escapados/de texto completo no se ven afectados: en ellos, los números
 ## input_format_record_errors_file_path {#input_format_record_errors_file_path}
 
 Ruta del archivo que se utiliza para registrar errores al leer formatos de texto (CSV, TSV).
+
+En el servidor, el archivo debe estar dentro del directorio `user_files`, y las rutas relativas se resuelven con respecto a este.
+
+Desde la versión 26.12, toda consulta que escriba en el archivo requiere el permiso `WRITE ON FILE` y se rechaza en modo readonly
+(`readonly` mayor que 0, como ocurre implícitamente en toda solicitud HTTP GET), al igual que sucede con `rename_files_after_processing`.
 
 ## input_format_skip_duplicated_fields {#input_format_skip_duplicated_fields}
 

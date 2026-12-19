@@ -83,16 +83,17 @@ doc_type: 'guide'
 为估算输出基数，优化器首先估算 `JOIN` 条件的选择性：
 
 * 当列统计信息能够提供相等谓词两侧键的不同值数量时，选择性估算为 `1 / max(NDV_left, NDV_right)`。当两个输入之间由多个相等谓词连接时，优化器取其中最小的选择性。
-* 当等值 JOIN 缺少可靠的不同值统计信息、但两个输入的行数均已知时，优化器假定其为外键到主键的匹配，并将连接后的行数估算为 `max(left_rows, right_rows)`。
+* 当等值连接缺少可靠的不同值统计信息、但两个输入的行数均已知时，优化器假定其为外键到主键的匹配，并将连接后的行数估算为 `max(left_rows, right_rows)`。
 * 当两个输入之间没有相等谓词连接时，优化器按笛卡尔积 `left_rows * right_rows` 进行估算。
 
 随后，输出基数会根据 JOIN 类型进行调整：
 
 * `INNER` JOIN 使用连接行数估算值，下限为 1。
 * `LEFT`、`RIGHT` 和 `FULL` JOIN 分别以左输入大小、右输入大小以及两个输入大小之和作为估算值的下限。
-* `SEMI` 和 `ANTI` JOIN 不以保留侧大小作为下限，而是根据等值 JOIN 的选择性和非保留侧的输入大小估算匹配比例：对于 `SEMI` JOIN，按该匹配比例缩放保留侧输入；对于 `ANTI` JOIN，则按其补数进行缩放。
+* 自 26.12 版本起，对于缺少可靠不同值统计信息的 `LEFT` 或 `RIGHT` 等值连接，其估算值为保留侧输入的行数，即假定保留侧的每一行最多与另一输入中的一行匹配。
+* `SEMI` 和 `ANTI` JOIN 不以保留侧大小作为下限，而是根据等值连接的选择性和非保留侧的输入大小估算匹配比例：对于 `SEMI` JOIN，按该匹配比例缩放保留侧输入；对于 `ANTI` JOIN，则按其补数进行缩放。
 
-自 26.10 版本起，当被连接的表可以按 JOIN 键的顺序读取，且已启用 [`query_plan_join_order_use_interesting_orders`](/zh/reference/settings/session-settings/query-plan#query_plan_join_order_use_interesting_orders) 时，`dpsub` 会分别对 `hash` 的构建与探测开销以及 `full_sorting_merge` 的排序与合并开销进行建模，按成本在两者之间择优，并优先选择已排序输出可被后续 JOIN 复用的执行计划。
+自 26.10 版本起，当被连接的表可以按连接键的顺序读取，且已启用 [`query_plan_join_order_use_interesting_orders`](/zh/reference/settings/session-settings/query-plan#query_plan_join_order_use_interesting_orders) 时，`dpsub` 会分别对 `hash` 的构建与探测开销以及 `full_sorting_merge` 的排序与合并开销进行建模，按成本在两者之间择优，并优先选择已排序输出可被后续 JOIN 复用的执行计划。
 
 ### 搜索算法 {#search-algorithms}
 
@@ -322,15 +323,19 @@ Aggregating
 
 启用 [`enable_join_transitive_predicates`](/zh/reference/settings/session-settings/enable-join#enable_join_transitive_predicates) 后，优化器会在搜索 JOIN 顺序之前，根据 `ON` 条件的等价类推断出具有传递性的相等谓词。例如，由 `a.k = b.k` 和 `b.k = c.k` 可推导出 `a.k = c.k`，这样搜索策略便可以考虑直接连接 `a` 和 `c`，而不必将这两张表视为笛卡尔积。该设置于 26.4 版本引入，并自 26.6 版本起默认启用。
 
-## 自动选择构建端 {#automatic-build-side-selection}
+## 自动选择构建侧 {#automatic-build-side-selection}
 
-从 24.12 版本开始，查询规划器可以交换 JOIN 的两个输入，使较小的输入成为构建端。查询规划器会比较两个输入的估计行数，若估计左侧输入较小，则在基于哈希的 JOIN 中交换这两个输入。此行为由 [`query_plan_join_swap_table`](/zh/reference/settings/session-settings/query-plan#query_plan_join_swap_table) 设置控制。
+从 24.12 版本开始，查询规划器可以交换 JOIN 的两个输入，使较小的输入成为构建侧。查询规划器会比较两个输入的估计行数，若估计左侧输入较小，则在基于哈希的 JOIN 中交换这两个输入。此行为由 [`query_plan_join_swap_table`](/zh/reference/settings/session-settings/query-plan#query_plan_join_swap_table) 设置控制。
 
 输入交换后，`LEFT` JOIN 会作为 `RIGHT` JOIN 执行，反之亦然。交换后的顺序可在 `EXPLAIN` 输出中查看。
 
-由于 `dpsub` 成本模型为 JOIN 计算的成本与输入位于左侧还是右侧无关，因此构建端的方向是在 JOIN 重排序确定树结构之后才分配的。对于 `INNER`、`CROSS` 以及 `ALL` 外连接上的哈希 JOIN，`dpsub` 会将估计行数较小的输入放在右侧作为构建表，并相应地对调 `LEFT` 和 `RIGHT` JOIN。当行数估计相等或不可用时，它会将涉及表更多的输入放在左侧。
+由于 `dpsub` 成本模型为 JOIN 计算的成本与输入位于左侧还是右侧无关，因此构建侧的方向是在 JOIN 重排序确定树结构之后才分配的。对于 `INNER`、`CROSS` 以及 `ALL` 外连接上的哈希 JOIN，`dpsub` 会将估计行数较小的输入放在右侧作为构建表，并相应地对调 `LEFT` 和 `RIGHT` JOIN。当行数估计相等或不可用时，它会将涉及表更多的输入放在左侧。
 
-对于 `ANY`、`SEMI` 和 `ANTI` JOIN，`dpsub` 内部在搜索完成后执行的方向确定步骤不会翻转输入，并会恢复 `SEMI` 和 `ANTI` JOIN 在查询中书写的原始方向。紧接着，当查询规划器根据所选树构建逻辑连接步骤时，构建端选择处理遍仍可能交换 `ANY`、`SEMI` 和 `ANTI` JOIN 的输入，将较小的输入放在右侧，即把 `LEFT` 反转为 `RIGHT`、把 `RIGHT` 反转为 `LEFT`。以下情况会跳过该交换：对 `ANY` JOIN 启用了 [`join_any_take_last_row`](/zh/reference/settings/session-settings/join#join_any_take_last_row)；[`join_algorithm`](/zh/reference/settings/session-settings/join#join_algorithm) 包含无法同时支持原始方向和反转方向的合并算法 (例如 `partial_merge`) ；优化器选择了 `full_sorting_merge`；或 `query_plan_join_swap_table` 被设置为 `false`。
+对于 `ANY`、`SEMI` 和 `ANTI` JOIN，`dpsub` 内部在搜索完成后执行的方向确定步骤不会翻转输入，并会恢复 `SEMI` 和 `ANTI` JOIN 在查询中书写的原始方向。紧接着，当查询规划器根据所选树构建逻辑连接步骤时，构建侧选择处理遍仍可能交换 `ANY`、`SEMI` 和 `ANTI` JOIN 的输入，将较小的输入放在右侧，即把 `LEFT` 反转为 `RIGHT`、把 `RIGHT` 反转为 `LEFT`。以下情况会跳过该交换：对 `ANY` JOIN 启用了 [`join_any_take_last_row`](/zh/reference/settings/session-settings/join#join_any_take_last_row)；[`join_algorithm`](/zh/reference/settings/session-settings/join#join_algorithm) 包含无法同时支持原始方向和反转方向的合并算法 (例如 `partial_merge`) ；优化器选择了 `full_sorting_merge`；或 `query_plan_join_swap_table` 被设置为 `false`。
+
+从 26.12 版本开始，如果某个输入的行数估计基于连接键唯一的假设，那么针对恰好两个输入的 JOIN 顺序优化也会保留它们在查询中书写的左右位置。此类输入可以是另一个经过单独优化、并基于该假设进行估计的 JOIN (参见[成本模型与基数估算](#cost-model-and-cardinality-estimates)) ，也可以是位于此类 JOIN 之上并沿用其行数估计的步骤，例如按无统计信息的键进行的聚合。这不适用于与其他 JOIN 一起重排序的 JOIN，例如默认设置下由三张表组成的连接链。
+
+读取表时从不做此假设，因此两张表之间的 JOIN 仍会交换其输入。例如，当 `query_plan_optimize_join_order_limit = 1` 时，每个 JOIN 都会单独优化。此时，在由不带列统计信息的表组成的等值连接链中，通常只有第一个 JOIN 能够交换其输入。
 
 ## 基数估计与统计信息 {#use-of-column-statistics}
 

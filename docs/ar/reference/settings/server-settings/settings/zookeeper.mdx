@@ -12,9 +12,7 @@ import SystemLogParameters from '/snippets/ar/_system-log-parameters.mdx';
 
 تُهيِّئ هذه الإعدادات خادم ClickHouse، وهي مُولَّدة تلقائيًا من الشيفرة المصدرية لـ ClickHouse.
 
-<div id="zookeeper">
-  ## zookeeper
-</div>
+## zookeeper {#zookeeper}
 
 يحتوي هذا القسم على إعدادات تتيح لـ ClickHouse التفاعل مع عنقود [ZooKeeper](http://zookeeper.apache.org/). يستخدم ClickHouse خدمة ZooKeeper لتخزين البيانات الوصفية الخاصة بالنسخ المتماثلة عند استخدام الجداول المكررة. وإذا لم تكن الجداول المكررة مستخدمة، فيمكن حذف هذا القسم من المعلمات.
 
@@ -25,11 +23,12 @@ import SystemLogParameters from '/snippets/ar/_system-log-parameters.mdx';
 | `node`                                          | نقطة نهاية ZooKeeper. يمكنك تعيين عدة نقاط نهاية. مثال: `<node index="1"><host>example_host</host><port>2181</port></node>`. تحدد السمة `index` ترتيب العقد عند محاولة الاتصال بعنقود ZooKeeper.                                                                                                                                                                            |
 | `operation_timeout_ms`                          | الحد الأقصى لمهلة العملية الواحدة، بالمللي ثانية.                                                                                                                                                                                                                                                                                                                           |
 | `session_timeout_ms`                            | الحد الأقصى لمهلة جلسة العميل، بالمللي ثانية.                                                                                                                                                                                                                                                                                                                               |
-| `root` (optional)                               | الـ znode الذي يُستخدم جذرًا لـ znodes التي يستخدمها خادم ClickHouse.                                                                                                                                                                                                                                                                                                      |
+| `root` (optional)                               | الـ znode الذي يُستخدم جذرًا لـ znodes التي يستخدمها خادم ClickHouse.                                                                                                                                                                                                                                                                                                       |
 | `fallback_session_lifetime.min` (optional)      | الحد الأدنى لمدة بقاء جلسة zookeeper مع عقدة fallback عند تعذر توفر العقدة primary (load-balancing). يُحدد بالثواني. القيمة الافتراضية: 3 ساعات.                                                                                                                                                                                                                            |
 | `fallback_session_lifetime.max` (optional)      | الحد الأقصى لمدة بقاء جلسة zookeeper مع عقدة fallback عند تعذر توفر العقدة primary (load-balancing). يُحدد بالثواني. القيمة الافتراضية: 6 ساعات.                                                                                                                                                                                                                            |
 | `identity` (optional)                           | اسم المستخدم وكلمة المرور اللذان يتطلبهما ZooKeeper للوصول إلى الـ znodes المطلوبة.                                                                                                                                                                                                                                                                                         |
 | `use_compression` (optional)                    | يفعّل Compression في بروتوكول Keeper إذا ضُبطت القيمة على true.                                                                                                                                                                                                                                                                                                             |
+| `pipelined_requests` (optional)                 | يفعّل الطلبات المتتابعة (pipelined) في بروتوكول Keeper، بحيث يرسل العميل عدة طلبات موجودة في قائمة الانتظار بعملية كتابة واحدة على المقبس. لا يُستخدم إلا عندما يدعم Keeper علامة الميزة `pipelined_requests`. القيمة الافتراضية: `true`.                                                                                                                                   |
 | `use_xid_64` (optional)                         | يفعّل معرّفات transaction ذات 64 بت. اضبطه على `true` لتمكين تنسيق معرّف transaction الموسّع. القيمة الافتراضية: `false`.                                                                                                                                                                                                                                                   |
 | `pass_opentelemetry_tracing_context` (optional) | يفعّل تمرير Context الخاص بـ tracing في OpenTelemetry إلى طلبات Keeper. عند التمكين، سيتم إنشاء spans للتتبّع لعمليات Keeper، مما يتيح distributed tracing عبر ClickHouse وKeeper. راجع [Tracing ClickHouse Keeper Requests](/ar/guides/oss/deployment-and-scaling/monitoring/opentelemetry#tracing-clickhouse-keeper-requests) لمزيد من التفاصيل. القيمة الافتراضية: `false`. |
 
@@ -73,13 +72,11 @@ import SystemLogParameters from '/snippets/ar/_system-log-parameters.mdx';
 
 **راجع أيضًا**
 
-* [النسخ المتماثل](/ar/reference/engines/table-engines/mergetree-family/replication)
-* [دليل مبرمجي ZooKeeper](http://zookeeper.apache.org/doc/current/zookeeperProgrammers.html)
-* [إعداد اتصال آمن اختياري بين ClickHouse وZooKeeper](/ar/guides/oss/deployment-and-scaling/keeper/ssl-zookeeper)
+* [Replication](/ar/reference/engines/table-engines/mergetree-family/replication)
+* [دليل المبرمج لـ ZooKeeper](http://zookeeper.apache.org/doc/current/zookeeperProgrammers.html)
+* [تأمين الاتصال بين ClickHouse وZookeeper (اختياري)](/ar/guides/oss/deployment-and-scaling/keeper/ssl-zookeeper)
 
-<div id="zookeeper_log">
-  ## zookeeper_log
-</div>
+## zookeeper_log {#zookeeper_log}
 
 إعدادات جدول النظام [`zookeeper_log`](/ar/reference/system-tables/zookeeper_log).
 

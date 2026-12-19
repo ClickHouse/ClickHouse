@@ -14,6 +14,14 @@ ClickHouseでは、お客様の支援やプラットフォーム機能の強化�
   デフォルトでは、当社の AI 機能はいずれも顧客データを保持せず、モデルのトレーニングにも顧客データを使用しません。
 </Info>
 
+## モデルのホスティングと処理リージョン {#model-hosting-and-processing-regions}
+
+ClickHouse Cloud で使用されるモデルとその利用規約およびポリシーについては、[適用されるモデル開発者の利用規約](/ja/products/cloud/features/ai-ml/model-developer-terms)を参照してください。
+
+ClickStack は、Amazon Bedrock のグローバルエンドポイント経由で Claude Opus 5.5 を使用します。[グローバルクロスリージョン推論](https://docs.aws.amazon.com/bedrock/latest/userguide/global-cross-region-inference.html)により、Amazon Bedrock は世界中のサポート対象の商用 AWS リージョンでモデルへのリクエストを処理できます。処理は、ClickHouse Cloud サービスのリージョンや地理的範囲に限定されません。
+
+組織で [Claude Platform との請求の関連付け](/ja/products/cloud/features/ai-ml/linked-billing-claude-platform)を使用している場合、Claude モデルへのリクエストは Amazon Bedrock ではなく Anthropic に送信されます。上記の Bedrock の処理リージョンは、これらのリクエストには適用されません。
+
 <div id="ai-support">
   ## AI サポート {#ai-support}
 </div>

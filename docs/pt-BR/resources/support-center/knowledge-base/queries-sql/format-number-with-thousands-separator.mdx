@@ -1,0 +1,132 @@
+---
+title: 'Como formatar um número com separador de milhares'
+sidebarTitle: 'Formatar um número com separador de milhares'
+slug: /resources/support-center/knowledge-base/queries-sql/format-number-with-thousands-separator
+description: 'O ClickHouse não tem uma função nativa que adicione um separador de milhares a um número. Saiba como agrupar os dígitos com funções de string, usando qualquer separador e um número fixo de casas decimais.'
+doc_type: 'guide'
+date: 2026-12-10
+tags: ['Functions']
+keywords: ['separador de milhares', 'agrupamento de dígitos', 'formatação de números', 'casas decimais', 'locale', 'toDecimalString', 'printf', 'formatReadableQuantity']
+---
+
+O ClickHouse não tem uma função nativa que adicione um separador de milhares a um número. Em vez disso, monte a string com funções de string, como mostrado abaixo, ou formate o número na sua aplicação.
+
+As funções de nomes parecidos não agrupam dígitos:
+
+* [`printf`](/pt-BR/reference/functions/regular-functions/string-replace-functions#printf) não tem uma flag de agrupamento: `printf('%\'d', 1234567)` falha com `BAD_ARGUMENTS`.
+* [`format`](/pt-BR/reference/functions/regular-functions/string-replace-functions#format) substitui valores nos marcadores de posição `{}` e não tem especificadores de formato.
+* [`formatReadableQuantity`](/pt-BR/reference/functions/regular-functions/other-functions#formatReadableQuantity) arredonda o número e acrescenta uma palavra: `formatReadableQuantity(1234567)` retorna `1.23 million`.
+
+## Agrupar os dígitos de um número inteiro {#group-the-digits-of-an-integer}
+
+```sql
+SELECT
+    n,
+    concat(
+        if(n < 0, '-', ''),
+        reverse(arrayStringConcat(extractAll(reverse(toString(n)), '\\d{1,3}'), ','))
+    ) AS formatted
+FROM values('n Int64', 7, 1234, -1234567, 9876543210);
+```
+
+```text
+   ┌──────────n─┬─formatted─────┐
+1. │          7 │ 7             │
+2. │       1234 │ 1,234         │
+3. │   -1234567 │ -1,234,567    │
+4. │ 9876543210 │ 9,876,543,210 │
+   └────────────┴───────────────┘
+```
+
+A expressão funciona em quatro etapas:
+
+1. `reverse(toString(n))` escreve os dígitos de trás para frente, para que os grupos de três comecem a partir do último dígito.
+2. [`extractAll`](/pt-BR/reference/functions/regular-functions/string-search-functions#extractAll) com o pattern `\d{1,3}` divide os dígitos em grupos de até três. Como o sinal de menos não corresponde ao pattern, ele é descartado.
+3. [`arrayStringConcat`](/pt-BR/reference/functions/regular-functions/splitting-merging-functions#arrayStringConcat) une os grupos com `,`, e o `reverse` externo restaura a ordem original.
+4. `if(n < 0, '-', '')` adiciona novamente o sinal de menos.
+
+A expressão regular comumente usada `\B(?=(\d{3})+(?!\d))` não funciona com `replaceRegexpAll`. As expressões regulares do ClickHouse usam a sintaxe RE2, que não oferece suporte a lookahead.
+
+## Adicionar casas decimais e usar outro separador {#add-decimal-places-and-use-another-separator}
+
+Os exemplos abaixo usam uma tabela de saldos de contas:
+
+```sql
+CREATE TABLE accounts
+(
+    id UInt32,
+    balance Decimal(18, 2)
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO accounts VALUES (1, 1234567.89), (2, -98765.4), (3, 1000), (4, 0.5);
+```
+
+[`round`](/pt-BR/reference/functions/regular-functions/rounding-functions#round) arredonda um número para um número fixo de casas decimais, e [`toDecimalString`](/pt-BR/reference/functions/regular-functions/type-conversion-functions#toDecimalString) o representa com exatamente essa quantidade de dígitos. Divida o resultado no separador decimal e agrupe os dígitos da parte inteira. Em seguida, una as duas partes com o separador decimal desejado:
+
+```sql
+WITH
+    splitByChar('.', toDecimalString(round(balance, 2), 2)) AS parts,
+    concat(if(balance < 0, '-', ''), reverse(arrayStringConcat(extractAll(reverse(parts[1]), '\\d{1,3}'), ','))) AS integer_part
+SELECT
+    balance,
+    concat(integer_part, '.', parts[2]) AS en,
+    concat(replaceAll(integer_part, ',', ' '), ',', parts[2]) AS ru,
+    concat(replaceAll(integer_part, ',', '.'), ',', parts[2]) AS de
+FROM accounts
+ORDER BY id;
+```
+
+```text
+   ┌────balance─┬─en───────────┬─ru───────────┬─de───────────┐
+1. │ 1234567.89 │ 1,234,567.89 │ 1 234 567,89 │ 1.234.567,89 │
+2. │   -98765.4 │ -98,765.40   │ -98 765,40   │ -98.765,40   │
+3. │       1000 │ 1,000.00     │ 1 000,00     │ 1.000,00     │
+4. │        0.5 │ 0.50         │ 0,50         │ 0,50         │
+   └────────────┴──────────────┴──────────────┴──────────────┘
+```
+
+As colunas `en`, `ru` e `de` seguem as convenções do inglês, do russo e do alemão.
+
+Chame `round` antes de `toDecimalString`. Na versão 26.3, `toDecimalString` sozinha descarta o &quot;vai um&quot; (carry) de um `Decimal`: `9.995` com duas casas decimais vira `9.00`, e não `10.00`.
+
+[`replaceAll`](/pt-BR/reference/functions/regular-functions/string-replace-functions#replaceAll) troca o separador de milhares depois que os dígitos são agrupados. Isso também funciona com separadores multibyte, como o espaço não separável `'\xC2\xA0'`. Passar esse separador diretamente para `arrayStringConcat` o corromperia, porque `reverse` opera sobre bytes.
+
+## Reutilize-a como uma função {#reuse-it-as-a-function}
+
+Encapsule a expressão em uma [função SQL definida pelo usuário](/pt-BR/reference/statements/create/function) para reutilizá-la:
+
+```sql
+CREATE FUNCTION formatThousands AS (x, scale, group_separator, decimal_separator) ->
+    concat(
+        if(x < 0, '-', ''),
+        replaceAll(reverse(arrayStringConcat(extractAll(reverse(splitByChar('.', toDecimalString(round(x, scale), scale))[1]), '\\d{1,3}'), ',')), ',', group_separator),
+        if(scale = 0, '', concat(decimal_separator, splitByChar('.', toDecimalString(round(x, scale), scale))[2])));
+```
+
+```sql
+SELECT
+    balance,
+    formatThousands(balance, 2, ',', '.') AS two_decimals,
+    formatThousands(balance, 0, '\'', '') AS no_decimals
+FROM accounts
+ORDER BY id;
+```
+
+```text
+   ┌────balance─┬─two_decimals─┬─no_decimals─┐
+1. │ 1234567.89 │ 1,234,567.89 │ 1'234'568   │
+2. │   -98765.4 │ -98,765.40   │ -98'765     │
+3. │       1000 │ 1,000.00     │ 1'000       │
+4. │        0.5 │ 0.50         │ 1           │
+   └────────────┴──────────────┴─────────────┘
+```
+
+Com `scale` definido como `0`, a função arredonda para um inteiro e ignora `decimal_separator`. Ela espera um número finito, portanto verifique primeiro os valores `nan` e `inf` com `isFinite`. Para um `Float64` cujo valor absoluto seja igual ou superior a `1e60`, `toDecimalString` lança uma exceção.
+
+## Formatar o número no cliente {#format-the-number-in-the-client}
+
+Se você apenas exibe o número, pode formatá-lo na própria aplicação. A maioria das linguagens permite agrupar dígitos, por exemplo, `format(x, ',.2f')` em Python ou `Intl.NumberFormat` em JavaScript.
+
+Em um terminal, o `clickhouse-client` sublinha os grupos de dígitos dos números nos formatos `Pretty`. Esse comportamento é controlado pela configuração [`output_format_pretty_highlight_digit_groups`](/pt-BR/reference/settings/formats/output-format#output_format_pretty_highlight_digit_groups), que vem habilitada por padrão. Ela altera apenas a forma como o número é exibido, não o valor.

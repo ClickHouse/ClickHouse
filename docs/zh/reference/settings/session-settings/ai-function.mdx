@@ -14,16 +14,6 @@ import { BetaBadge } from "/snippets/zh/components/BetaBadge/BetaBadge.jsx";
 
 这些设置可在 [system.settings](/zh/reference/system-tables/settings) 中查看，且由 [源代码](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp) 自动生成。
 
-## ai_function_allow_insecure_endpoint {#ai_function_allow_insecure_endpoint}
-
-<BetaBadge />
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "0"},{"label": "AI 函数现在默认拒绝使用指向远程主机的不安全（http）端点。"}]}]} />
-
-如果为 false (默认值) ，AI 函数将拒绝使用命名集合中会通过未加密连接将提示词和 API 密钥发送到远程主机的 `endpoint`：所有主机不是回环地址的非 HTTPS 端点都会被拒绝，并引发异常。回环端点 (例如本地的 `http://localhost` 模型服务器) 始终允许。将其设置为 true，可允许远程主机上的明文 `http://` 端点。
-
 ## ai_function_embedding_default_credentials {#ai_function_embedding_default_credentials}
 
 <BetaBadge />

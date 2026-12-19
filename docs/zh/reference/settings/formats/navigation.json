@@ -1,9 +1,12 @@
 {
-  "group": "Format Settings",
+  "group": "格式设置",
   "root": "zh/reference/settings/formats",
   "directory": "none",
   "pages": [
     "zh/reference/settings/formats/bool",
+    "zh/reference/settings/formats/chart",
+    "zh/reference/settings/formats/chart-image",
+    "zh/reference/settings/formats/chart-text",
     "zh/reference/settings/formats/date-time",
     "zh/reference/settings/formats/format",
     "zh/reference/settings/formats/format-avro",

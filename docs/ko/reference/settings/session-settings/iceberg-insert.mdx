@@ -88,11 +88,15 @@ Iceberg 테이블 엔진에서 한 번의 삽입 작업에 허용되는 최대 �
 
 ## iceberg_insert_max_rows_in_data_file {#iceberg_insert_max_rows_in_data_file}
 
-<SettingsInfoBlock type="UInt64" default_value="1000000" />
+<SettingsInfoBlock type="UInt64" default_value="100000000000" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.9"},{"label": "1000000"},{"label": "새 설정입니다."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "100000000000"},{"label": "데이터 파일은 행 수가 아니라 크기(`iceberg_insert_max_bytes_in_data_file`)로 제한됩니다. 행이 100만 개일 때 wide 테이블의 압축된 데이터 파일은 약 37 MiB에 불과했으며, 수백만 개의 행을 삽입하면 작은 파일이 여러 개 생성되었습니다."}]}, {"id": "row-2","items": [{"label": "25.9"},{"label": "1000000"},{"label": "새 설정입니다."}]}]} />
 
-삽입 작업 시 Iceberg Parquet 데이터 파일의 최대 행 수입니다.
+삽입 작업(insert operation) 시 Iceberg Parquet 데이터 파일 하나에 기록되는 최대 행 수입니다.
+
+데이터 파일의 크기는 `iceberg_insert_max_bytes_in_data_file`로 제한되므로, 기본값으로는 행 수가 제한되지 않습니다.
+값을 낮추면 한 번에 삽입하는 데이터가 더 많은 파일로 분할되며, 그만큼 테이블에서 열어야 하는 파일, 매니페스트에 나열해야 하는 파일,
+컴팩션으로 머지해야 하는 파일도 많아집니다.
 
 ## iceberg_insert_max_sort_buffer_bytes {#iceberg_insert_max_sort_buffer_bytes}
 

@@ -29,7 +29,9 @@ doc_type: 'reference'
 在这种格式中，数据以二进制格式按[块](/zh/resources/develop-contribute/introduction/architecture#block)写入和读取。
 对于每个块，会依次记录行数、列数、列名和类型，以及该块中各列的部分数据。
 
-这是原生接口中用于服务器间交互、命令行客户端以及 C++ 客户端的格式。
+这是原生接口中用于服务端间交互、命令行客户端以及 C++ 客户端的格式。
+
+如需插入数据，并让其中的个别值采用所在列的 `DEFAULT` 值，请使用 [`NativeWithDefaults`](/zh/reference/formats/NativeWithDefaults) 格式。
 
 <Tip>
   你可以使用这种格式快速生成只能由 ClickHouse DBMS 读取的转储。

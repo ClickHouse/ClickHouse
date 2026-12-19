@@ -196,12 +196,16 @@ ClickHouse は 2 つの実行方法を比較するために、クエリを (並�
 | [`automatic_parallel_replicas_statistics_drift_ratio`](/ja/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_statistics_drift_ratio)       | `1.5`  | クエリが読み取るデータ量がどの程度変化したら統計情報を再収集するかを指定します。                                                                                                                                                                                                                         |
 | [`automatic_parallel_replicas_remember_boundary`](/ja/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_remember_boundary)                 | `1`    | 1 つのレプリカで実行すると判定済みのクエリを記憶し、再度判定のコストが発生しないようにします。                                                                                                                                                                                                                 |
 
-通常の並列レプリカの設定も適用されます:
-[`max_parallel_replicas`](/ja/reference/settings/session-settings/max#max_parallel_replicas)、
-[`cluster_for_parallel_replicas`](/ja/reference/settings/session-settings/cluster#cluster_for_parallel_replicas)、
-[`parallel_replicas_local_plan`](/ja/reference/settings/session-settings/parallel-replicas#parallel_replicas_local_plan)
-です。このうち `parallel_replicas_local_plan` は有効のまま (デフォルト) にしておく必要があります。自動モードが有効な場合、`parallel_replicas_min_number_of_rows_per_replica` は
+[`max_parallel_replicas`](/ja/reference/settings/session-settings/max#max_parallel_replicas) や
+[`cluster_for_parallel_replicas`](/ja/reference/settings/session-settings/cluster#cluster_for_parallel_replicas) などの通常の並列レプリカの設定も適用されます。
+[`parallel_replicas_local_plan`](/ja/reference/settings/session-settings/parallel-replicas#parallel_replicas_local_plan) と
+[`enable_shared_storage_snapshot_in_query`](/ja/reference/settings/session-settings/enable#enable_shared_storage_snapshot_in_query) は有効のまま (デフォルト) にしておく必要があります。
+自動モードが有効な場合、`parallel_replicas_min_number_of_rows_per_replica` は
 無視されます。
+
+<Tip>
+  最適なパフォーマンスを得るため、その他の `*parallel_replicas*` 設定はすべてデフォルト値のままにしておくことを推奨します。特に [`settings compatibility`](/ja/reference/settings/session-settings/compatibility#compatibility) を使用している場合は重要です。
+</Tip>
 
 ## オブザーバビリティ {#observability}
 

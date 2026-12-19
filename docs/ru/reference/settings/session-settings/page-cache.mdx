@@ -13,9 +13,7 @@ import { VersionHistory } from "/snippets/ru/components/VersionHistory/VersionHi
 
 Эти настройки доступны в [system.settings](/ru/reference/system-tables/settings) и автоматически генерируются на основе [исходного кода](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
-<div id="page_cache_block_size">
-  ## page_cache_block_size
-</div>
+## page_cache_block_size {#page_cache_block_size}
 
 <SettingsInfoBlock type="UInt64" default_value="1048576" />
 
@@ -27,9 +25,7 @@ import { VersionHistory } from "/snippets/ru/components/VersionHistory/VersionHi
 
 Большее значение, например 1 MiB, хорошо подходит для запросов с высокой пропускной способностью, а меньшее, например 64 KiB, — для точечных запросов с низкой задержкой.
 
-<div id="page_cache_inject_eviction">
-  ## page_cache_inject_eviction
-</div>
+## page_cache_inject_eviction {#page_cache_inject_eviction}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
@@ -37,9 +33,7 @@ import { VersionHistory } from "/snippets/ru/components/VersionHistory/VersionHi
 
 Кэш страниц в пространстве пользователя иногда случайным образом помечает некоторые страницы как недействительные. Используется для тестирования.
 
-<div id="page_cache_lookahead_blocks">
-  ## page_cache_lookahead_blocks
-</div>
+## page_cache_lookahead_blocks {#page_cache_lookahead_blocks}
 
 <SettingsInfoBlock type="UInt64" default_value="16" />
 
@@ -49,9 +43,15 @@ import { VersionHistory } from "/snippets/ru/components/VersionHistory/VersionHi
 
 Большее значение подходит для запросов с высокой пропускной способностью, тогда как точечные запросы с низкой задержкой лучше работают без опережающего чтения.
 
-<div id="page_cache_max_coalesced_bytes">
-  ## page_cache_max_coalesced_bytes
-</div>
+## page_cache_max_blocks_per_read {#page_cache_max_blocks_per_read}
+
+<SettingsInfoBlock type="UInt64" default_value="256" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "256"},{"label": "Изменение было бэкпортировано в 26.12 и отражено там."}]}, {"id": "row-2","items": [{"label": "26.12"},{"label": "256"},{"label": "Новая настройка. При последовательном чтении через кэш страниц в пространстве пользователя одна операция чтения или предварительной выборки загружает сразу несколько блоков."}]}]} />
+
+Максимальное количество последовательных блоков кэша страниц в пространстве пользователя, загружаемых одной операцией чтения или предварительной выборки при последовательном чтении файла. Чтение сразу после seek загружает один блок, а каждое последующее последовательное чтение — вдвое больше, но не более этого значения и не более размера буфера чтения. При значении 0 или 1 каждая операция чтения или предварительной выборки загружает один блок.
+
+## page_cache_max_coalesced_bytes {#page_cache_max_coalesced_bytes}
 
 <SettingsInfoBlock type="UInt64" default_value="16777216" />
 

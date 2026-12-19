@@ -85,6 +85,38 @@ ALTER TABLE your_table_name REPLICA IDENTITY FULL;
 
 نعم، الجداول المُقسَّمة مدعومة تلقائيًا، ما دامت تحتوي على PRIMARY KEY أو REPLICA IDENTITY مُعرَّفَين. ويجب أن يكون كلٌّ من PRIMARY KEY وREPLICA IDENTITY موجودًا في كلٍّ من الجدول الأب وأقسامه. يمكنك قراءة المزيد حول ذلك [هنا](https://blog.peerdb.io/real-time-change-data-capture-for-postgres-partitioned-tables).
 
+### هل يمكن لـ ClickPipes تحديث البيانات من عرض Postgres وفق جدول زمني؟ {#refresh-from-postgres-view}
+
+لا. يتولى Postgres ClickPipe إما دفق التغييرات (CDC)، أو نسخ الجداول المحددة مرة واحدة (`Initial Load Only`)، أو كليهما معًا. ولا يعيد قراءة المصدر وفق جدول زمني.
+
+كذلك لا يستطيع CDC التقاط التغييرات من عرض. فالنسخ المتماثل المنطقي في Postgres لا ينشر إلا التغييرات التي تطرأ على الجداول، ولا يمكن أن يتضمن [المنشور](https://www.postgresql.org/docs/current/sql-createpublication.html) عروضًا عادية أو عروضًا مُجسَّدة.
+
+بدلًا من ذلك، يمكنك:
+
+* نسخ الجداول التي يقرأ منها العرض نسخًا متماثلًا، ثم إعادة بناء العرض في ClickHouse استنادًا إلى جداول الوجهة.
+* إعادة قراءة العرض وفق جدول زمني باستخدام [عرض مُجسَّد قابل للتحديث](/ar/concepts/features/materialized-views/refreshable-materialized-view) يستعلم عنه عبر [دالة الجدول `postgresql`](/ar/reference/functions/table-functions/postgresql). وفي هذه الحالة تتصل خدمة ClickHouse مباشرةً بـ Postgres، لذا يجب أن يقبل Postgres الاتصالات الواردة منها.
+
+على سبيل المثال، لإعادة تحميل العرض `public.orders_summary` كل ساعة:
+
+```sql
+CREATE MATERIALIZED VIEW orders_summary
+REFRESH EVERY 1 HOUR
+ENGINE = MergeTree ORDER BY tuple()
+AS SELECT *
+FROM postgresql('postgres-host:5432', 'mydb', 'orders_summary', 'clickhouse_user', 'password', 'public');
+```
+
+### هل يمكن لـ ClickPipe نسخ الجداول نسخًا متماثلًا من أكثر من مخطط واحد؟ {#multiple-schemas}
+
+نعم. يمكن أن يتضمن ClickPipe جداول من أي مخطط في قاعدة البيانات المصدر. وعند استخدام [OpenAPI](/ar/integrations/clickpipes/programmatic-access/openapi)، تحدد كل مطابقة جدول قيمة `sourceSchemaName` الخاصة بها.
+
+ضع في اعتبارك ما يلي:
+
+* يحتاج مستخدم ClickPipes إلى صلاحية `USAGE` على كل مخطط تنسخ منه البيانات، وصلاحية `SELECT` على جداوله. كرر خطوات منح الصلاحيات الواردة في [دليل إعداد المصدر](/ar/integrations/clickpipes/postgres#prerequisites) لكل مخطط.
+* إذا أنشأت المنشور بنفسك، فأضف إليه الجداول من جميع المخططات، على سبيل المثال: `CREATE PUBLICATION clickpipes_publication FOR TABLE sales.orders, billing.invoices;`.
+* تُكتب جميع جداول ClickPipe في قاعدة البيانات الهدف الخاصة به، لذا خصّص أسماء مختلفة لجداول الوجهة للجداول التي تحمل الاسم نفسه في مخططات مختلفة.
+* يقرأ ClickPipe من قاعدة بيانات Postgres واحدة فقط. لنسخ عدة قواعد بيانات نسخًا متماثلًا، أنشئ ClickPipe منفصلًا لكل قاعدة بيانات.
+
 <div id="can-i-connect-postgres-databases-that-dont-have-a-public-ip-or-are-in-private-networks">
   ### هل يمكنني الاتصال بقواعد بيانات Postgres التي لا تحتوي على عنوان IP عام أو الموجودة ضمن شبكات خاصة؟ {#can-i-connect-postgres-databases-that-dont-have-a-public-ip-or-are-in-private-networks}
 </div>
@@ -279,11 +311,9 @@ ALTER TABLE <db>._peerdb_raw_mirror_<id>
 
 بالنسبة إلى إصدارات Postgres 13 أو الأقدم، تكون عمليات فحص نطاق CTID بطيئة جدًا، لذلك لا يستخدمها ClickPipes. وبدلًا من ذلك، نقرأ الجدول بالكامل باعتباره قسمًا واحدًا، ما يجعله فعليًا أحادي الخيط (وبالتالي يتم تجاهل كلٍّ من إعدادَي عدد الصفوف لكل قسم والخيوط المتوازية). لتسريع التحميل الأولي في هذه الحالة، يمكنك زيادة `snapshot number of tables in parallel` أو تحديد عمود تقسيم مخصّص ومفهرس للجداول الكبيرة.
 
-<div id="how-should-i-scope-my-publications-when-setting-up-replication">
-  ### كيف ينبغي أن أحدّد نطاق منشوراتي عند إعداد النسخ المتماثل؟ {#how-should-i-scope-my-publications-when-setting-up-replication}
-</div>
+### كيف ينبغي أن أحدّد نطاق منشوراتي عند إعداد replication؟ {#how-should-i-scope-my-publications-when-setting-up-replication}
 
-يمكنك إما ترك ClickPipes يدير منشوراتك (وهذا يتطلب أذونات إضافية)، أو إنشاؤها بنفسك. عند استخدام منشورات يديرها ClickPipes، نتولى تلقائيًا إضافة الجداول وإزالتها أثناء تعديل الـ pipe. أما إذا كنت تديرها بنفسك، فاحرص على تحديد نطاق منشوراتك بعناية بحيث تقتصر على الجداول التي تحتاج إلى نسخها، لأن تضمين جداول غير ضرورية سيؤدي إلى إبطاء فك ترميز WAL في Postgres.
+يمكنك إما ترك ClickPipes يدير منشوراتك (وهذا يتطلب أذونات إضافية)، أو إنشاؤها بنفسك. عند استخدام منشورات يديرها ClickPipes، نتولى تلقائيًا إضافة الجداول وإزالتها أثناء تعديل مسار استيعاب البيانات. أما إذا كنت تديرها بنفسك، فاحرص على تحديد نطاق منشوراتك بعناية بحيث تقتصر على الجداول التي تحتاج إلى نسخها، لأن تضمين جداول غير ضرورية سيؤدي إلى إبطاء فك ترميز WAL في Postgres.
 
 إذا أدرجت أي جدول في منشورك، فتأكد من أنه يحتوي إما على مفتاح أساسي أو `REPLICA IDENTITY FULL`. وإذا كانت لديك جداول بلا مفتاح أساسي، فإن إنشاء منشور يشمل جميع الجداول سيؤدي إلى فشل عمليتَي DELETE وUPDATE على تلك الجداول.
 
@@ -317,13 +347,15 @@ WHERE
    ```
 
 <Tip>
-  إذا كنت تنشئ منشور يدويًا بدلًا من ترك ClickPipes يديرها، فلا نوصي بإنشاء منشور `FOR ALL TABLES`، لأن ذلك يؤدي إلى زيادة حركة المرور من Postgres إلى ClickPipes (بسبب إرسال التغييرات الخاصة بجداول أخرى غير موجودة في الـ pipe) ويقلل الكفاءة الإجمالية.
+  إذا كنت تنشئ منشور يدويًا بدلًا من ترك ClickPipes يديرها، فلا نوصي بإنشاء منشور `FOR ALL TABLES`، لأن ذلك يؤدي إلى زيادة حركة المرور من Postgres إلى ClickPipes (بسبب إرسال التغييرات الخاصة بجداول أخرى غير موجودة في مسار استيعاب البيانات) ويقلل الكفاءة الإجمالية.
 
-  بالنسبة إلى الـ منشور التي تُنشأ يدويًا، يُرجى إضافة أي جداول تريدها إلى الـ منشور قبل إضافتها إلى الـ pipe.
+  بالنسبة إلى الـ منشور التي تُنشأ يدويًا، يُرجى إضافة أي جداول تريدها إلى الـ منشور قبل إضافتها إلى مسار استيعاب البيانات.
 </Tip>
 
+في Postgres 19 والإصدارات الأحدث، يمكن للمنشور أن يستبعد جداول معيّنة باستخدام `FOR ALL TABLES EXCEPT (TABLE ...)`. ولا ينشر Postgres التغييرات الخاصة بأي جدول مستبعد، لذا لا يتيح لك ClickPipes تحديده، ويرفض أي ClickPipe أو عملية إعادة مزامنة تتضمنه.
+
 <Warning>
-  إذا كنت تُجري النسخ المتماثل من replica للقراءة/hot standby في Postgres، فستحتاج إلى إنشاء الـ منشور الخاصة بك على primary instance، وستنتشر تلقائيًا إلى الـ standby. ولن يتمكن ClickPipe من إدارة الـ منشور في هذه الحالة، لأنك لا تستطيع إنشاء منشور على standby.
+  إذا كنت تُجري replication من replica للقراءة/hot standby في Postgres، فستحتاج إلى إنشاء الـ منشور الخاصة بك على primary instance، وستنتشر تلقائيًا إلى الـ standby. ولن يتمكن ClickPipe من إدارة الـ منشور في هذه الحالة، لأنك لا تستطيع إنشاء منشور على standby.
 </Warning>
 
 <div id="recommended-max_slot_wal_keep_size-settings">
@@ -371,6 +403,14 @@ SELECT pg_xlog_location_diff(pg_current_xlog_insert_location(), '0/0') / 1024 / 
 max_slot_wal_keep_size = 200GB
 ```
 
+### هل أحتاج إلى ضبط `wal_sender_timeout` على `0`؟ {#wal-sender-timeout}
+
+لا. تضبط ClickPipes قيمة [`wal_sender_timeout`](https://www.postgresql.org/docs/current/runtime-config-replication.html#GUC-WAL-SENDER-TIMEOUT) على 120 ثانية في اتصال replication الخاص بها، وهذه القيمة تتجاوز القيمة المضبوطة على خادم Postgres لديك، لذا يمكنك ترك إعداد الخادم كما هو.
+
+يرسل ClickPipe قيد التشغيل تحديثات الحالة إلى Postgres على فترات تقل عن 120 ثانية، لذا لا تؤثر هذه المهلة في مسار استيعاب البيانات السليم.
+
+تبرز أهمية المهلة بعد انقطاع الشبكة، إذ يُنهي Postgres عندئذٍ الاتصال المعطوب الذي لا يزال يحتجز فتحة النسخ المتماثل، فيتمكن ClickPipe من إعادة الاتصال. أما لو كانت المهلة `0`، فقد يُبقي الاتصال المعطوب الفتحة مشغولة لعدة دقائق، ولن يتمكن ClickPipe من الاستئناف حتى يحررها Postgres.
+
 <div id="im-seeing-a-receivemessage-eof-error-in-the-logs-what-does-it-mean">
   ### أرى خطأ ReceiveMessage EOF في السجلات. ماذا يعني ذلك؟ {#im-seeing-a-receivemessage-eof-error-in-the-logs-what-does-it-mean}
 </div>
@@ -415,6 +455,21 @@ max_slot_wal_keep_size = 200GB
 يُوصى بألّا تُجري أي عمليات قد تسبب انقطاعًا، مثل الترقيات أو إعادة التشغيل، على قاعدة بيانات Postgres أثناء تقدّم التحميل الأولي، مع التأكد من أن اتصال الشبكة بقاعدة البيانات مستقر.
 
 لحل هذه المشكلة، يمكنك تشغيل إعادة المزامنة من واجهة مستخدم ClickPipes. سيؤدي ذلك إلى إعادة بدء عملية التحميل الأولي من البداية.
+
+### فشل ClickPipe الخاص بي بسبب انتهاء مهلة التقدم في التحميل الأولي. ماذا أفعل؟ {#initial-load-progress-timeout}
+
+يفشل التحميل الأولي بهذا الخطأ إذا لم يكتمل أي تقسيم خلال 72 ساعة.
+
+يقسّم Postgres ClickPipe افتراضيًا الجدول حسب [CTID](/ar/integrations/clickpipes/postgres/parallel-initial-load#ctid-pg-snapshot) أثناء التحميل الأولي المتوازي، فيجزّئه إلى نطاقات كتل متساوية الحجم. إذا انتهت مهلة التقدم في التحميل الأولي، فتحقّق من الأسباب التالية:
+
+* بطء قاعدة البيانات المصدر في إرجاع الصفوف. تحقّق من أن عمليات القراءة ليست محدودة المعدل.
+* احتواء الجدول على عدد كبير من الصفوف الميتة، مما يجعل تقسيمات CTID غير متساوية.
+* تشغيل المصدر لإصدار Postgres 13 أو أقدم، أو كون الجدول hypertable مضغوطًا في TimescaleDB. لا تستطيع ClickPipes تقسيم هذه الجداول حسب CTID، لذا تلجأ بدلًا من ذلك إلى لقطة بتقسيم واحد.
+* استخدام الجدول مفتاح تقسيم مخصصًا غير مفهرس.
+
+لمعالجة الأسباب الثلاثة الأخيرة، اختر عمود مفتاح تقسيم مخصصًا في منتقي الجداول، على أن يكون عمودًا مفهرسًا من نوع عدد صحيح أو طابع زمني.
+
+بعد معالجة السبب، [أعد مزامنة ClickPipe](/ar/integrations/clickpipes/postgres/resync). سيؤدي ذلك إلى إعادة تشغيل عملية التحميل الأولي من البداية.
 
 <div id="what-happens-if-i-drop-a-publication-in-postgres">
   ### ماذا يحدث إذا حذفتُ `منشور` في Postgres؟ {#what-happens-if-i-drop-a-publication-in-postgres}

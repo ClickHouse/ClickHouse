@@ -12,9 +12,7 @@ Backup 数据库引擎允许以只读模式从[备份](/zh/concepts/features/bac
 
 Backup 数据库引擎同时支持增量备份和非增量备份。
 
-<div id="creating-a-database">
-  ## 创建数据库
-</div>
+## 创建数据库 {#creating-a-database}
 
 ```sql
 CREATE DATABASE backup_database
@@ -28,9 +26,11 @@ ENGINE = Backup('database_name_inside_backup', Disk('disk_name', 'backup_name'))
 * `database_name_inside_backup` — 备份中数据库的名称。
 * `backup_destination` — 备份目标。
 
-<div id="usage-example">
-  ## 使用示例
-</div>
+## 设置 {#settings}
+
+* `backup_metadata_sha256` — 该备份及其各个基础备份的元数据文件 (`.backup`) 的 SHA-256 值，以小写十六进制表示，该备份本身排在最前，各值之间以逗号分隔。该设置由服务器在创建数据库时设定，取值来自服务器以创建该数据库的用户权限打开的备份，并会显示在 `SHOW CREATE DATABASE` 的输出中。此后，该数据库只会打开这些备份：如果其目标端中存放的是其他备份 (例如目标端中的命名集合被修改、在同一路径下重新创建了备份，或其元数据文件被覆盖) ，则附加该数据库会失败并报错 `BACKUP_METADATA_MISMATCH`；在服务器启动时，该数据库则会以不含任何表的状态加载。如需读取新的备份，请重新创建该数据库。如果在 `CREATE DATABASE` 中指定了此设置，则其值必须与目标端中存放的备份相匹配。由不支持此设置的服务器创建的数据库不带有该设置，会直接打开其目标端中存放的任何备份。
+
+## 使用示例 {#usage-example}
 
 下面以 `Disk` 备份目标为例。首先在 `storage.xml` 中配置用于备份的磁盘：
 

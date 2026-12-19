@@ -29,7 +29,7 @@ picture-in-picture"
 구문:
 
 ```sql
-EXPLAIN [AST | SYNTAX | QUERY TREE | PLAN | PIPELINE | ANALYZE | ESTIMATE | TABLE OVERRIDE | WHATIF] [setting = value, ...]
+EXPLAIN [AST | SYNTAX | QUERY TREE | PLAN | PIPELINE | ANALYZE | ESTIMATE | TABLE OVERRIDE | WHATIF | SUBSTRAIT] [setting = value, ...]
     [
       SELECT ... |
       tableFunction(...) [COLUMNS (...)] [ORDER BY ...] [PARTITION BY ...] [PRIMARY KEY] [SAMPLE BY ...] [TTL ...]
@@ -75,6 +75,7 @@ Union
 * `ANALYZE` — 쿼리를 실행하고 측정된 런타임 메트릭을 실행 계획에 덧붙입니다.
 * `ESTIMATE` — 쿼리 처리 중 테이블에서 읽을 것으로 예상되는 행 수, 마크 수 및 파트 수입니다.
 * `TABLE OVERRIDE` — 테이블 함수 스키마에 적용된 테이블 재정의의 유효성이 검증된 결과입니다.
+* `SUBSTRAIT` — [Substrait](https://substrait.io/) 포맷으로 직렬화된 쿼리 실행 계획(query plan)입니다.
 * `CURRENT TRANSACTION` - 현재 세션(current session)의 트랜잭션(transaction)입니다.
 
 ### EXPLAIN AST {#explain-ast}
@@ -1336,7 +1337,7 @@ EXPLAIN ESTIMATE SELECT * FROM ttt;
 
 ### EXPLAIN WHATIF {#explain-whatif}
 
-가상 스킵 인덱스를 디스크에 구체화하지 *않고* 해당 인덱스가 `SELECT` 쿼리에 얼마나 도움이 될지 추정합니다. [`CREATE HYPOTHETICAL INDEX`](/ko/reference/statements/hypothetical-index#create-hypothetical-index)로 후보를 하나 이상 정의한 다음 `EXPLAIN WHATIF SELECT ...`를 실행하면 후보별 적용 가능 여부, 예상 읽기 마크 수, 예상 바이트 수, 스킵 비율을 확인할 수 있습니다.
+가상 스킵 인덱스를 디스크에 구체화하지 *않고* 해당 인덱스가 `SELECT` 쿼리에 얼마나 도움이 될지 추정합니다. [`CREATE HYPOTHETICAL INDEX`](/ko/reference/statements/hypothetical-index#create-hypothetical-index)로 후보를 하나 이상 정의한 다음 `EXPLAIN WHATIF SELECT ...`를 실행하면 후보별 적용 가능 여부를 확인할 수 있습니다. 그래뉼을 읽는 추정에서는 예상 읽기 마크 수, 예상 바이트 수, 스킵 비율도 함께 표시됩니다. 컬럼 통계(Column Statistics)를 기반으로 한 추정에서는 대신 `row_selectivity`가 표시됩니다.
 
 대용량 테이블에서는 인덱스 윈도우의 표본(sample)을 읽어 인덱스 효과를 추정합니다(`index_scan_budget_rows` 참고). 윈도우는 인덱스 그래뉼(index granule) 하나가 포괄하는 `GRANULARITY`개의 그래뉼입니다. 추정 시에는 표본(sample)에서 얻은 수를 기준값에 맞춰 환산하며, `marks_span`에는 샘플링 오차를 감안한 범위가 표시됩니다.
 
@@ -1360,6 +1361,8 @@ EXPLAIN WHATIF [empirical = 0] SELECT ...
 * `projection_scan_budget_rows` — 프로젝션을 추정할 때 그래뉼 샘플링으로 전환하기 전까지 읽을 수 있는 최대 행 수입니다. 기본값: `10000000`. `0`은 제한이 없음을 의미하며, `max_rows_to_read`로 이 값을 낮출 수 있습니다. 샘플링 시에는 최소 약 30개의 그래뉼과 파트당 1개의 그래뉼을 읽으며, `max_rows_to_read`가 이를 허용하지 않으면 추정 결과는 `unsupported`가 됩니다.
 * `empirical` — `1`(기본값)은 기본 가지치기 후 남은 그래뉼(Granule)에 인덱스를 메모리상에서 적용해 스킵 비율의 상한을 측정합니다. `0`은 이 단계를 건너뜁니다. 어느 쪽이든 경험적 평가로 결과를 얻지 못하면(비활성화되었거나 인덱스를 메모리에서 평가할 수 없는 경우) 추정기는 컬럼 [통계](/ko/reference/engines/table-engines/mergetree-family/mergetree#column-statistics)로 폴백합니다. 컬럼 통계도 사용할 수 없으면 적용 가능 여부만 요약합니다.
 
+버전 27.1부터 `max_rows_to_read`와 `max_bytes_to_read`는 `EXPLAIN WHATIF` SQL 문 전체에 적용됩니다. 즉, 해당 SQL 문이 서브쿼리와 모든 추정에서 읽는 행(rows)과 바이트를 모두 합산하여 계산합니다. SQL 문이 이 제한 중 하나에 도달하면 나머지 추정은 테이블을 스캔(Scan)하지 않습니다. 스캔을 수행하는 후보들은 행 제한을 나누어 사용합니다. 각 후보는 `max_rows_to_read`에서 추정 전에 SQL 문의 서브쿼리가 읽은 행을 뺀 값을 스캔을 수행하는 후보 수로 나눈 값을 기준으로 스캔 계획을 세웁니다. 해당 없음 상태인 후보, 또는 유일한 후보이더라도 추정 과정에서 테이블을 스캔하지 않는 후보는 할당을 받지 않습니다. `index_scan_budget_rows`와 `projection_scan_budget_rows`는 기존과 같이 단일 추정에 대한 제한으로 적용됩니다.
+
 **출력**
 
 ```text
@@ -1379,6 +1382,7 @@ With idx_b (minmax, hypothetical):
 
 Estimation:
   source:           empirical | statistical | applicability_only
+  row_selectivity:  0.1%            (only when source = statistical)
   empirical_status: ok | unsupported | disabled
   empirical_reason: <reason>        (only when empirical_status = unsupported)
   sampled_parts:    50 / 100        (only when source = empirical)
@@ -1387,12 +1391,13 @@ Estimation:
 ```
 
 * `source` — 추정치가 산출된 방식입니다.
-  * `empirical`: 기준값 프루닝이 적용된 그래뉼을 기준으로 메모리에서 인덱스를 구축한 뒤, 해당 인덱스가 건너뛸 그래뉼 수를 계산했습니다. 이는 상한값입니다. 자세한 내용은 [`CREATE HYPOTHETICAL INDEX`](/ko/reference/statements/hypothetical-index#limitations)의 제한 사항을 참조하십시오.
-  * `statistical`: 컬럼 통계를 바탕으로 도출됩니다. empirical이 비활성화된 경우(`empirical = 0`) 또는 empirical이 결과를 산출하지 못했고 관련 컬럼에 컬럼 통계가 정의되어 있을 때 사용됩니다.
-  * `applicability_only`: 인덱스는 프레디케이트에 적용할 수 있지만 경험적 추정과 statistical 추정 모두 결과를 산출하지 못한 경우입니다(예: `empirical = 0`이고 컬럼 통계가 정의되지 않은 경우). 보수적인 상한값으로 `skip_ratio: 0.0%`를 보고합니다.
-* `empirical_reason` — 경험적 추정을 실행할 수 없는 이유입니다. `empirical_status: unsupported`일 때만 표시됩니다. 예를 들어 `merge_tree_min_rows_for_seek` 또는 `merge_tree_min_bytes_for_seek`가 0이 아니면 실제 읽기에서 마크 범위가 병합되지만, 그래뉼별 개수는 이를 모델링하지 않으므로 추정치는 `statistical` 또는 `applicability_only`로 대체됩니다.
+  * `empirical`: 기본 가지치기 후 남은 그래뉼(Granule)을 기준으로 메모리에서 인덱스를 구축한 뒤, 해당 인덱스가 건너뛸 그래뉼 수를 계산했습니다. 이는 상한값입니다. 자세한 내용은 [`CREATE HYPOTHETICAL INDEX`](/ko/reference/statements/hypothetical-index#limitations)의 제한 사항을 참조하십시오.
+  * `statistical`: 컬럼 통계를 바탕으로 도출됩니다. empirical이 비활성화된 경우(`empirical = 0`) 또는 empirical이 결과를 산출하지 못했고 관련 컬럼에 컬럼 통계가 정의되어 있을 때 사용됩니다. `row_selectivity`를 보고하며 `marks`, `est_bytes`, `skip_ratio`는 보고하지 않습니다.
+  * `applicability_only`: 인덱스는 프레디케이트에 적용할 수 있지만 경험적 추정과 statistical 추정 모두 결과를 산출하지 못한 경우입니다(예: `empirical = 0`이고 컬럼 통계가 정의되지 않은 경우). 버전 26.12부터는 측정된 값이 없으므로 `marks`, `est_bytes`, `skip_ratio`를 보고하지 않습니다.
+* `empirical_reason` — 경험적 추정을 실행할 수 없는 이유입니다. `empirical_status: unsupported`일 때만 표시됩니다. 예를 들어 `merge_tree_min_rows_for_seek` 또는 `merge_tree_min_bytes_for_seek`가 0이 아니면 실제 읽기에서 마크 범위가 병합되지만, 그래뉼별 개수는 이를 모델링하지 않으므로 추정치는 `statistical` 또는 `applicability_only`로 폴백합니다.
+* `row_selectivity`: 선택된 파트의 행 중 필터를 통과하는 행의 비율로, 컬럼 통계를 바탕으로 산출됩니다. 그래뉼의 비율이 아니며, 필터를 통과하는 행은 여러 그래뉼에 걸쳐 임의로 분포할 수 있습니다. `source: statistical`일 때만 표시됩니다. 버전 26.12부터 `statistical` 소스는 `marks`, `est_bytes`, `skip_ratio` 대신 `row_selectivity`를 보고합니다.
 * `sampled_parts` / `sampled_marks` — `<baseline-pruned> / <total in the table>`. 테이블에서 PK, 파티션, 기존 인덱스 프루닝을 거친 뒤 남은 비율, 즉 가상 인덱스의 입력이 되는 범위를 보여줍니다. 표본(sample)을 기반으로 한 인덱스 추정의 경우 `sampled_marks`의 첫 번째 숫자는 샘플링된 윈도우에 포함된 기준값 마크만 계산합니다. 따라서 이 값은 기준값 `marks`보다 작습니다. 프로젝션의 경우 `sampled_marks`는 `<marks read> / <marks in the parts the query reads>`이며, 첫 번째 숫자가 두 번째 숫자보다 작으면 추정에 표본(sample)을 사용했음을 의미합니다.
-* `est_bytes` — 읽기 바이트 수의 추정치입니다. 테이블의 평균 행 크기를 바탕으로 계산하므로 근사치이며, 스토리지와 압축에 따라 달라집니다. 기준값 행은 쿼리가 행을 읽을 때만 표시되며, 각 후보 행은 기준값 바이트 추정치를 알 수 있을 때만 표시됩니다.
+* `est_bytes`: 읽기 바이트 수의 추정치입니다. 테이블의 평균 행 크기를 바탕으로 계산하므로 근사치이며, 스토리지와 압축에 따라 달라집니다. 기준값 행은 쿼리가 행을 읽을 때만 표시되며, 각 후보 행은 해당 후보에 `marks`가 있고 기준값 바이트 추정치를 알 수 있을 때만 표시됩니다.
 
 이 설정은 `WHATIF`와 `SELECT` 사이에 인라인으로 작성하며, `SETTINGS` keyword는 없습니다(다른 `EXPLAIN` 변형이 옵션을 받는 방식과 동일합니다).
 
@@ -1449,7 +1454,7 @@ ALTER TABLE t ADD STATISTICS b TYPE tdigest;
 ALTER TABLE t MATERIALIZE STATISTICS b SETTINGS mutations_sync = 1;
 ```
 
-그런 다음 추정기가 컬럼 통계를 사용하도록 경험적 경로를 비활성화합니다:
+그런 다음 추정기가 컬럼 통계로 폴백하도록 경험적 경로를 비활성화합니다:
 
 ```sql
 EXPLAIN WHATIF empirical = 0 SELECT * FROM t WHERE b < 10;
@@ -1458,18 +1463,16 @@ EXPLAIN WHATIF empirical = 0 SELECT * FROM t WHERE b < 10;
 ```text
 With idx_b (minmax, hypothetical):
   status:       applicable
-  marks:        1
-  est_bytes:    1.66 KiB
-  skip_ratio:   99.9%
 
 Estimation:
   source:           statistical
+  row_selectivity:  0.1%
   empirical_status: disabled
 ```
 
-이 값은 `b < 10`의 컬럼 통계 선택도(selectivity)에서 나오며(10000개 행 중 약 10개 행), `skip_ratio`의 상한값으로 보고됩니다. `sampled_parts` / `sampled_marks`는 없으며, 데이터를 읽지 않았습니다.
+이 값은 `b < 10`의 컬럼 통계 선택도(selectivity)에서 나옵니다(10000개 행 중 약 10개 행). 이는 그래뉼이 아닌 행의 비율이므로 보고서에는 `marks`나 `skip_ratio`가 표시되지 않습니다. 데이터를 읽지 않았으므로 `sampled_parts` / `sampled_marks`도 없습니다.
 
-두 경로 모두 사용할 수 없으면(예: `empirical = 0`이고 컬럼 통계가 정의되지 않은 경우), 추정기는 `source: applicability_only`와 보수적인 `skip_ratio: 0.0%`를 보고합니다.
+두 경로 모두 사용할 수 없으면(예: `empirical = 0`이고 컬럼 통계가 정의되지 않은 경우), 추정기는 `source: applicability_only`를 보고하며 `marks`, `est_bytes`, `skip_ratio`는 표시되지 않습니다.
 
 **가상 프로젝션**
 
@@ -1579,7 +1582,64 @@ PARTITION BY toYYYYMM(assumeNotNull(created))
 ```
 
 <Note>
-  검증이 완전하지 않으므로, 쿼리가 성공하더라도 재정의로 인해 문제가 발생하지 않는다고 보장할 수는 없습니다.
+  유효성 검사가 완전하지 않으므로, 쿼리가 성공하더라도 재정의로 인해 문제가 발생하지 않는다고 보장할 수는 없습니다.
 </Note>
+
+### EXPLAIN SUBSTRAIT {#explain-substrait}
+
+<Note>
+  이 기능은 실험적 기능입니다. 사용하려면 `enable_substrait = 1`로 설정하십시오.
+</Note>
+
+`SELECT` 쿼리(`SELECT` query)의 최적화된 쿼리 실행 계획(query plan)을 [Substrait](https://substrait.io/) 계획으로 직렬화하여 JSON으로 출력합니다. 이 JSON은 `substrait.Plan` 메시지의 표준 protobuf JSON 형식이므로, JSON 형식의 Substrait 계획을 읽는 도구에서 그대로 사용할 수 있습니다.
+계획의 단계 중 Substrait로 표현할 수 없는 단계가 있으면 SQL 문은 `NOT_IMPLEMENTED` 예외와 함께 실패합니다. 이때 메시지에는 실행을 가로막는 단계(계획의 각 분기에서 지원되지 않는 가장 하위 단계)와 그 사유가 표시됩니다.
+
+**예시**
+
+```sql title="Query"
+CREATE TABLE t (id Int64, value Float64) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t VALUES (1, 1.5), (2, 2.5);
+
+SET enable_substrait = 1;
+EXPLAIN SUBSTRAIT SELECT id FROM t WHERE value > 2 FORMAT TSVRaw;
+```
+
+```text title="Response"
+{
+ "extensions": [
+  {
+   "extensionFunction": {
+    "functionAnchor": 1,
+    "name": "gt:any_any",
+    "extensionUrnReference": 1
+   }
+  }
+ ],
+ "relations": [
+...
+}
+```
+
+계획을 간결한 텍스트 형식으로 보려면 [`substrait-explain`](https://github.com/DataDog/substrait-explain)을 사용하여 JSON을 변환하십시오.
+
+```bash
+clickhouse-client --enable_substrait 1 --query "EXPLAIN SUBSTRAIT SELECT id FROM t WHERE value > 2 FORMAT TSVRaw" | substrait-explain convert -f json -t text
+```
+
+```text title="Response"
+=== Version 0.102.0
+  producer: ClickHouse
+=== Extensions
+URNs:
+  @  1: extension:io.substrait:functions_comparison
+Functions:
+  #  1 @  1: gt:any_any
+
+=== Plan
+Root[id]
+  Project[$0]
+    Filter[gt($1, 2):boolean => $0, $1]
+      Read[default.t => id:i64, value:fp64]
+```
 
 {/*AUTOGENERATED_END*/}

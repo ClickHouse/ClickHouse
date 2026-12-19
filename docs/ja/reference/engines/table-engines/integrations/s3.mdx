@@ -94,7 +94,7 @@ SETTINGS filesystem_cache_name = 'cache_for_s3', enable_filesystem_cache = 1;
 
 `wildcard`: ファイルパス内の `{_partition_id}` ワイルドカードを実際のパーティションキーに置き換えます。読み取りはサポートされていません。パスに `{_partition_id}` が含まれる場合にデフォルトで選択されます。
 
-`partition_strategy` が設定されていない場合、別の glob を含むパスではパーティション方式は使用されず、`PARTITION BY` は無視されます。glob を含まないパスでは、`file_like_engine_default_partition_strategy` が `hive` の場合は `hive` を使用し、それ以外の場合はパーティション方式を使用しません。
+`partition_strategy` が設定されていない場合、別の glob を含むパスではパーティション方式は使用されず、`PARTITION BY` は無視されます。glob を含まないパスでは、`file_like_engine_default_partition_strategy` が `hive` の場合は `hive` を使用し、それ以外の場合はパーティション方式を使用しません。ロード時には、`partition_strategy` を持たず、glob を含まないパスを持つ保存済みの定義が、バージョン 26.6 より前のバージョンでしか作成できなかったものである場合 (たとえばパーティションキーが `Nullable` カラムである場合)、バージョン 26.6 より前に作成されたテーブルと同様にパーティション方式を使用しません。それ以外の場合は `hive` を使用します。
 
 `hive` は、読み取りと書き込みに hive スタイルのパーティション化を実装します。読み取りは再帰的な glob パターンを使って実装され、`SELECT * FROM s3('table_root/**.parquet')` と同等ですが、Hive エコシステムの慣例に従い、隠しパス (テーブルルート以下で `_` または `.` で始まるセグメント。例: `_temporary/`、`.spark-staging-<id>/`、`_SUCCESS`) はスキップされます。パーティション方式を使用しない通常の glob パスでは、`s3_skip_hidden_files` / `azure_skip_hidden_files` / `hdfs_skip_hidden_files` 設定によって同じフィルタリングを利用できます。
 書き込みでは、次のフォーマットでファイルが生成されます: `<prefix>/<key1=val1/key2=val2...>/<snowflakeid>.<toLower(file_format)>`。

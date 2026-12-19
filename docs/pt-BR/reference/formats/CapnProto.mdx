@@ -57,6 +57,17 @@ A tabela abaixo mostra os tipos de dados suportados e como eles correspondem aos
 * Para trabalhar com `Enum` no formato CapnProto, use o setting [format&#95;capn&#95;proto&#95;enum&#95;comparising&#95;mode](/pt-BR/reference/settings/formats/format-capn#format_capn_proto_enum_comparising_mode).
 * Arrays podem ser aninhados e podem ter um argumento do tipo `Nullable`. Os tipos `Tuple` e `Map` também podem ser aninhados.
 
+## Schema {#schema-capnproto}
+
+O schema é um arquivo na [linguagem de schema do Cap&#39;n Proto](https://capnproto.org/language.html), e `format_schema` indica o arquivo e uma struct declarada no nível superior dele (ou um alias `using` de uma struct).
+O ClickHouse analisa o schema e calcula o layout das structs por conta própria, da mesma forma que o compilador `capnp`, de modo que os dados são compatíveis com outras implementações do Cap&#39;n Proto.
+
+* Há suporte a tipos aninhados, grupos, uniões, tipos genéricos, aliases de tipo (`using`) e imports de outros arquivos de esquema.
+* O caminho de um `import` é relativo ao diretório do arquivo que faz a importação, e um caminho que começa com `/` é relativo ao diretório dos esquemas. Não é possível importar arquivos fora do diretório dos esquemas.
+* Um arquivo não precisa ter um ID (`@0x...;`).
+* Constantes, anotações e interfaces podem estar presentes no schema, mas não são utilizadas. Um campo de tipo interface ou do tipo `AnyPointer` não pode ser lido nem gravado.
+* Os valores default dos campos não são aplicados: um campo é lido e gravado como se seu valor default fosse zero (um valor vazio para `Text`, `Data`, listas e structs).
+
 ## Exemplo de uso {#example-usage}
 
 ### Inserindo e selecionando dados {#inserting-and-selecting-data-capnproto}

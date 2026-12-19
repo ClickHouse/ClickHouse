@@ -50,6 +50,7 @@ import SystemTableCloud from '/snippets/ko/_system_table_cloud.mdx';
 * `read_rows` ([UInt64](/ko/reference/data-types/int-uint)) — 테이블에서 읽은 행 수입니다. 분산 처리 시 요청 서버에서는 모든 원격 서버의 합계입니다.
 * `read_bytes` ([UInt64](/ko/reference/data-types/int-uint)) — 테이블에서 읽은 비압축 바이트 수입니다. 분산 처리 시 요청 서버에서는 모든 원격 서버의 합계입니다.
 * `total_rows_approx` ([UInt64](/ko/reference/data-types/int-uint)) — 읽어야 할 총 행 수의 추정치입니다. 분산 처리 시 요청 서버에서는 모든 원격 서버의 합계입니다. 처리할 새 소스가 확인되면 요청 처리 중에 업데이트될 수 있습니다.
+* `total_bytes_approx` ([UInt64](/ko/reference/data-types/int-uint)) — 읽어야 할 데이터의 총 크기(바이트) 추정치로, 저장된 상태를 기준으로 합니다(객체 스토리지에 있는 테이블 데이터 파일의 크기). 쿼리의 소스가 이 값을 보고하지 않으면 0입니다. Delta Lake 테이블 읽기는 이 값을 보고하며(`delta_lake_report_scan_totals_upfront` 설정 참조), 분산 처리 시 원격 서버도 이 값을 보고합니다. `total_rows_approx`를 알 수 없을 때 쿼리 진행 상황을 파악하는 데 사용하십시오. 이 값은 파일 전체를 계산하는 반면 `read_bytes`는 읽은 컬럼의 데이터만 계산하므로, 쿼리가 읽기를 완료한 파일의 크기인 `ProfileEvents['ObjectStorageFinishedObjectsBytes']`와 비교하십시오.
 * `written_rows` ([UInt64](/ko/reference/data-types/int-uint)) — 스토리지에 기록된 행 수입니다.
 * `written_bytes` ([UInt64](/ko/reference/data-types/int-uint)) — 스토리지에 기록된 바이트 수입니다.
 * `memory_usage` ([Int64](/ko/reference/data-types/int-uint)) — 쿼리가 사용하는 RAM 크기입니다. 일부 유형의 전용 메모리는 포함되지 않을 수 있습니다.
@@ -62,7 +63,7 @@ import SystemTableCloud from '/snippets/ko/_system_table_cloud.mdx';
 * `peak_threads_usage` ([UInt64](/ko/reference/data-types/int-uint)) — 쿼리를 실행한 동시 스레드의 최대 수입니다.
 * `ProfileEvents` ([Map(LowCardinality(String), UInt64)](/ko/reference/data-types/map)) — 이 쿼리에 대해 계산된 ProfileEvents입니다.
 * `Settings` ([Map(LowCardinality(String), LowCardinality(String))](/ko/reference/data-types/map)) — 수정된 사용자 수준 설정 목록입니다.
-* `current_database` ([String](/ko/reference/data-types/string)) — 현재 데이터베이스의 이름입니다.
+* `current_database` ([String](/ko/reference/data-types/string)) — 현재 데이터베이스(current database)의 이름입니다.
 * `is_internal` ([UInt8](/ko/reference/data-types/int-uint)) — 내부적으로 실행되는 보조 쿼리인지 여부를 나타냅니다.
 
 **별칭:**

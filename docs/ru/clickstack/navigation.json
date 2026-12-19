@@ -8,12 +8,12 @@
         "ru/clickstack/observability/index",
         {
           "expanded": true,
-          "group": "Introduction",
+          "group": "Введение",
           "pages": [
             "ru/clickstack/observability/overview",
             "ru/clickstack/observability/getting-started/index",
             {
-              "group": "Sample datasets",
+              "group": "Демонстрационные наборы данных",
               "root": "ru/clickstack/observability/example-datasets/index",
               "pages": [
                 "ru/clickstack/observability/example-datasets/sample-data",
@@ -31,11 +31,11 @@
           ]
         },
         {
-          "group": "Features",
+          "group": "Возможности",
           "pages": [
             "ru/clickstack/observability/features/search",
             {
-              "group": "Dashboards",
+              "group": "Панели мониторинга",
               "pages": [
                 "ru/clickstack/observability/features/dashboards/overview",
                 "ru/clickstack/observability/features/dashboards/dashboard-templates",
@@ -47,6 +47,13 @@
             "ru/clickstack/observability/notebooks",
             "ru/clickstack/observability/text-to-chart",
             "ru/clickstack/observability/text-to-dashboard",
+            {
+              "group": "Apps",
+              "pages": [
+                "ru/clickstack/observability/features/apps/overview",
+                "ru/clickstack/observability/features/apps/sdk"
+              ]
+            },
             "ru/clickstack/observability/features/event-patterns",
             "ru/clickstack/observability/features/event-deltas",
             "ru/clickstack/observability/features/alerts",
@@ -56,21 +63,27 @@
             "ru/clickstack/observability/mcp",
             "ru/clickstack/observability/url-parameters",
             {
-              "group": "Demo days",
+              "group": "Демонстрационные дни",
               "root": "ru/clickstack/observability/demo-days/index",
               "pages": [
                 {
                   "group": "2026",
                   "pages": [
                     {
-                      "group": "November",
+                      "group": "Декабрь",
+                      "pages": [
+                        "ru/clickstack/observability/demo-days/2026/2026-12-04"
+                      ]
+                    },
+                    {
+                      "group": "Ноябрь",
                       "pages": [
                         "ru/clickstack/observability/demo-days/2026/2026-11-20",
                         "ru/clickstack/observability/demo-days/2026/2026-11-12"
                       ]
                     },
                     {
-                      "group": "October",
+                      "group": "Октябрь",
                       "pages": [
                         "ru/clickstack/observability/demo-days/2026/2026-10-22",
                         "ru/clickstack/observability/demo-days/2026/2026-10-15",
@@ -79,7 +92,7 @@
                       ]
                     },
                     {
-                      "group": "September",
+                      "group": "Сентябрь",
                       "pages": [
                         "ru/clickstack/observability/demo-days/2026/2026-09-24",
                         "ru/clickstack/observability/demo-days/2026/2026-09-17",
@@ -88,7 +101,7 @@
                       ]
                     },
                     {
-                      "group": "August",
+                      "group": "Август",
                       "pages": [
                         "ru/clickstack/observability/demo-days/2026/2026-08-28",
                         "ru/clickstack/observability/demo-days/2026/2026-08-21",
@@ -97,7 +110,7 @@
                       ]
                     },
                     {
-                      "group": "July",
+                      "group": "Июль",
                       "pages": [
                         "ru/clickstack/observability/demo-days/2026/2026-07-31",
                         "ru/clickstack/observability/demo-days/2026/2026-07-24",
@@ -107,7 +120,7 @@
                       ]
                     },
                     {
-                      "group": "June",
+                      "group": "Июнь",
                       "pages": [
                         "ru/clickstack/observability/demo-days/2026/2026-06-26",
                         "ru/clickstack/observability/demo-days/2026/2026-06-18",
@@ -116,7 +129,7 @@
                       ]
                     },
                     {
-                      "group": "May",
+                      "group": "Май",
                       "pages": [
                         "ru/clickstack/observability/demo-days/2026/2026-05-29",
                         "ru/clickstack/observability/demo-days/2026/2026-05-22",
@@ -125,7 +138,7 @@
                       ]
                     },
                     {
-                      "group": "April",
+                      "group": "Апрель",
                       "pages": [
                         "ru/clickstack/observability/demo-days/2026/2026-04-17",
                         "ru/clickstack/observability/demo-days/2026/2026-04-10",
@@ -140,7 +153,7 @@
         },
         {
           "expanded": true,
-          "group": "Administration",
+          "group": "Администрирование",
           "pages": [
             "ru/clickstack/observability/managing/overview",
             "ru/clickstack/observability/managing/config",
@@ -148,17 +161,17 @@
           ]
         },
         {
-          "group": "Guides",
+          "group": "Руководства",
           "pages": [
             {
               "expanded": true,
-              "group": "Ingesting data",
+              "group": "Ингестия данных",
               "pages": [
                 "ru/clickstack/observability/ingesting-data/overview",
                 "ru/clickstack/observability/ingesting-data/opentelemetry",
                 "ru/clickstack/observability/ingesting-data/vector",
                 {
-                  "group": "Integrations",
+                  "group": "Интеграция",
                   "pages": [
                     "ru/clickstack/observability/integration-examples/index",
                     "ru/clickstack/observability/integration-examples/nginx-logs",
@@ -168,7 +181,7 @@
                     "ru/clickstack/observability/integration-examples/cloudwatch",
                     "ru/clickstack/observability/integration-examples/aws-lambda",
                     {
-                      "group": "Host logs",
+                      "group": "Журналы хостов",
                       "pages": [
                         "ru/clickstack/observability/integration-examples/host-logs",
                         "ru/clickstack/observability/integration-examples/host-logs/ec2"
@@ -189,7 +202,7 @@
                   ]
                 },
                 {
-                  "group": "Language SDKs",
+                  "group": "SDK для языков программирования",
                   "pages": [
                     "ru/clickstack/observability/ingesting-data/sdks/index",
                     "ru/clickstack/observability/ingesting-data/sdks/instrument-with-ai",
@@ -211,11 +224,11 @@
             },
             {
               "expanded": true,
-              "group": "Migration guides",
+              "group": "Руководства по миграции",
               "pages": [
                 "ru/clickstack/observability/migration/index",
                 {
-                  "group": "Migrating from Elastic",
+                  "group": "Миграция с Elastic",
                   "pages": [
                     "ru/clickstack/observability/migration/elastic/index",
                     "ru/clickstack/observability/migration/elastic/intro",
@@ -232,7 +245,7 @@
         },
         {
           "expanded": true,
-          "group": "Integration partners",
+          "group": "Партнёры по интеграции",
           "pages": [
             "ru/clickstack/observability/integration-partners/index",
             "ru/clickstack/observability/integration-partners/bindplane",
@@ -243,14 +256,14 @@
           ]
         },
         {
-          "group": "Self-managed",
+          "group": "Самостоятельное управление",
           "pages": [
             "ru/clickstack/self-configured/overview",
             "ru/clickstack/self-configured/getting-started/managed",
             "ru/clickstack/self-configured/architecture",
             "ru/clickstack/self-configured/deployment/managed",
             {
-              "group": "Configuration and schemas",
+              "group": "Конфигурация и схемы",
               "pages": [
                 "ru/clickstack/self-configured/ingesting-data/collector",
                 "ru/clickstack/self-configured/managing/config",
@@ -260,7 +273,7 @@
               ]
             },
             {
-              "group": "Administration",
+              "group": "Администрирование",
               "pages": [
                 "ru/clickstack/self-configured/managing/overview",
                 "ru/clickstack/self-configured/managing/estimating-resources",
@@ -272,7 +285,7 @@
               ]
             },
             {
-              "group": "Migration reference",
+              "group": "Справочник по миграции",
               "pages": [
                 {
                   "group": "Elasticsearch",
@@ -286,10 +299,10 @@
           ]
         },
         {
-          "group": "API reference",
+          "group": "Справочник API",
           "pages": [
             {
-              "group": "Dashboards",
+              "group": "Панели мониторинга",
               "pages": [
                 "GET /v1/organizations/{organizationId}/services/{serviceId}/clickstack/dashboards",
                 "POST /v1/organizations/{organizationId}/services/{serviceId}/clickstack/dashboards",
@@ -300,7 +313,18 @@
               ]
             },
             {
-              "group": "Alerts",
+              "group": "Apps",
+              "pages": [
+                "GET /v1/organizations/{organizationId}/services/{serviceId}/clickstack/apps",
+                "POST /v1/organizations/{organizationId}/services/{serviceId}/clickstack/apps",
+                "GET /v1/organizations/{organizationId}/services/{serviceId}/clickstack/apps/{clickStackAppId}",
+                "PUT /v1/organizations/{organizationId}/services/{serviceId}/clickstack/apps/{clickStackAppId}",
+                "DELETE /v1/organizations/{organizationId}/services/{serviceId}/clickstack/apps/{clickStackAppId}",
+                "POST /v1/organizations/{organizationId}/services/{serviceId}/clickstack/apps/validate"
+              ]
+            },
+            {
+              "group": "Оповещения",
               "pages": [
                 "GET /v1/organizations/{organizationId}/services/{serviceId}/clickstack/alerts",
                 "POST /v1/organizations/{organizationId}/services/{serviceId}/clickstack/alerts",
@@ -310,7 +334,7 @@
               ]
             },
             {
-              "group": "Sources",
+              "group": "Источники",
               "pages": [
                 "GET /v1/organizations/{organizationId}/services/{serviceId}/clickstack/sources",
                 "POST /v1/organizations/{organizationId}/services/{serviceId}/clickstack/sources",
@@ -320,7 +344,7 @@
               ]
             },
             {
-              "group": "Webhooks",
+              "group": "Вебхуки",
               "pages": [
                 "GET /v1/organizations/{organizationId}/services/{serviceId}/clickstack/webhooks",
                 "POST /v1/organizations/{organizationId}/services/{serviceId}/clickstack/webhooks",
@@ -330,7 +354,7 @@
               ]
             },
             {
-              "group": "Roles",
+              "group": "Роли",
               "pages": [
                 "GET /v1/organizations/{organizationId}/services/{serviceId}/clickstack/roles",
                 "POST /v1/organizations/{organizationId}/services/{serviceId}/clickstack/roles",
@@ -340,7 +364,7 @@
               ]
             },
             {
-              "group": "Saved searches",
+              "group": "Сохранённые поиски",
               "pages": [
                 "GET /v1/organizations/{organizationId}/services/{serviceId}/clickstack/saved-searches",
                 "POST /v1/organizations/{organizationId}/services/{serviceId}/clickstack/saved-searches",
@@ -358,7 +382,7 @@
           }
         },
         {
-          "group": "Onboarding guides",
+          "group": "Руководства по началу работы",
           "hidden": true,
           "pages": [
             "ru/clickstack/managed-onboarding/generating-a-dashboard-with-ai-serverless",
@@ -395,12 +419,12 @@
         "ru/clickstack",
         {
           "expanded": true,
-          "group": "Introduction",
+          "group": "Введение",
           "pages": [
             "ru/clickstack/overview",
             "ru/clickstack/getting-started/oss",
             {
-              "group": "Sample datasets",
+              "group": "Демонстрационные наборы данных",
               "pages": [
                 "ru/clickstack/example-datasets/index",
                 "ru/clickstack/example-datasets/sample-data",
@@ -419,10 +443,10 @@
           ]
         },
         {
-          "group": "Features",
+          "group": "Возможности",
           "pages": [
             {
-              "group": "Deployment",
+              "group": "Развёртывание",
               "pages": [
                 "ru/clickstack/deployment/oss",
                 "ru/clickstack/deployment/all-in-one",
@@ -441,7 +465,7 @@
                       ]
                     },
                     {
-                      "group": "v1.x (deprecated)",
+                      "group": "v1.x (устаревшая версия)",
                       "pages": [
                         "ru/clickstack/deployment/helm-v1",
                         "ru/clickstack/deployment/helm-configuration-v1",
@@ -459,7 +483,7 @@
             },
             "ru/clickstack/features/search",
             {
-              "group": "Dashboards",
+              "group": "Панели мониторинга",
               "pages": [
                 "ru/clickstack/features/dashboards/overview",
                 "ru/clickstack/features/dashboards/dashboard-templates",
@@ -477,21 +501,27 @@
             "ru/clickstack/mcp",
             "ru/clickstack/url-parameters",
             {
-              "group": "Demo days",
+              "group": "Демонстрационные дни",
               "pages": [
                 "ru/clickstack/demo-days/index",
                 {
                   "group": "2026",
                   "pages": [
                     {
-                      "group": "November",
+                      "group": "Декабрь",
+                      "pages": [
+                        "ru/clickstack/demo-days/2026/2026-12-04"
+                      ]
+                    },
+                    {
+                      "group": "Ноябрь",
                       "pages": [
                         "ru/clickstack/demo-days/2026/2026-11-20",
                         "ru/clickstack/demo-days/2026/2026-11-12"
                       ]
                     },
                     {
-                      "group": "October",
+                      "group": "Октябрь",
                       "pages": [
                         "ru/clickstack/demo-days/2026/2026-10-22",
                         "ru/clickstack/demo-days/2026/2026-10-15",
@@ -500,7 +530,7 @@
                       ]
                     },
                     {
-                      "group": "September",
+                      "group": "Сентябрь",
                       "pages": [
                         "ru/clickstack/demo-days/2026/2026-09-24",
                         "ru/clickstack/demo-days/2026/2026-09-17",
@@ -509,7 +539,7 @@
                       ]
                     },
                     {
-                      "group": "August",
+                      "group": "Август",
                       "pages": [
                         "ru/clickstack/demo-days/2026/2026-08-28",
                         "ru/clickstack/demo-days/2026/2026-08-21",
@@ -518,7 +548,7 @@
                       ]
                     },
                     {
-                      "group": "July",
+                      "group": "Июль",
                       "pages": [
                         "ru/clickstack/demo-days/2026/2026-07-31",
                         "ru/clickstack/demo-days/2026/2026-07-24",
@@ -528,7 +558,7 @@
                       ]
                     },
                     {
-                      "group": "June",
+                      "group": "Июнь",
                       "pages": [
                         "ru/clickstack/demo-days/2026/2026-06-26",
                         "ru/clickstack/demo-days/2026/2026-06-18",
@@ -537,7 +567,7 @@
                       ]
                     },
                     {
-                      "group": "May",
+                      "group": "Май",
                       "pages": [
                         "ru/clickstack/demo-days/2026/2026-05-29",
                         "ru/clickstack/demo-days/2026/2026-05-22",
@@ -546,7 +576,7 @@
                       ]
                     },
                     {
-                      "group": "April",
+                      "group": "Апрель",
                       "pages": [
                         "ru/clickstack/demo-days/2026/2026-04-17",
                         "ru/clickstack/demo-days/2026/2026-04-10",
@@ -561,7 +591,7 @@
         },
         {
           "expanded": true,
-          "group": "Administration",
+          "group": "Администрирование",
           "pages": [
             "ru/clickstack/managing/overview",
             "ru/clickstack/managing/config",
@@ -573,11 +603,11 @@
           ]
         },
         {
-          "group": "Guides",
+          "group": "Руководства",
           "pages": [
             {
               "expanded": true,
-              "group": "Ingesting data",
+              "group": "Ингестия данных",
               "pages": [
                 "ru/clickstack/ingesting-data/overview",
                 "ru/clickstack/ingesting-data/opentelemetry",
@@ -587,7 +617,7 @@
                 "ru/clickstack/ingesting-data/schema/map-vs-json",
                 "ru/clickstack/ingesting-data/trace-sampling",
                 {
-                  "group": "Integrations",
+                  "group": "Интеграции",
                   "pages": [
                     "ru/clickstack/integration-examples/index",
                     "ru/clickstack/integration-examples/nginx-logs",
@@ -597,7 +627,7 @@
                     "ru/clickstack/integration-examples/cloudwatch",
                     "ru/clickstack/integration-examples/aws-lambda",
                     {
-                      "group": "Host logs",
+                      "group": "Журналы хоста",
                       "pages": [
                         "ru/clickstack/integration-examples/host-logs",
                         "ru/clickstack/integration-examples/host-logs/ec2"
@@ -619,7 +649,7 @@
                   ]
                 },
                 {
-                  "group": "Language SDKs",
+                  "group": "SDK для языков программирования",
                   "pages": [
                     "ru/clickstack/ingesting-data/sdks/index",
                     "ru/clickstack/ingesting-data/sdks/browser",
@@ -640,11 +670,11 @@
             },
             {
               "expanded": true,
-              "group": "Migration guides",
+              "group": "Руководства по миграции",
               "pages": [
                 "ru/clickstack/migration/index",
                 {
-                  "group": "Migrating from Elastic",
+                  "group": "Миграция с Elastic",
                   "pages": [
                     "ru/clickstack/migration/elastic/index",
                     "ru/clickstack/migration/elastic/intro",
@@ -663,7 +693,7 @@
         },
         {
           "expanded": true,
-          "group": "Integration partners",
+          "group": "Партнёры по интеграции",
           "pages": [
             "ru/clickstack/integration-partners/index",
             "ru/clickstack/integration-partners/bindplane",
@@ -674,7 +704,7 @@
         },
         {
           "expanded": true,
-          "group": "API reference",
+          "group": "Справочник API",
           "openapi": {
             "source": "https://raw.githubusercontent.com/hyperdxio/hyperdx/refs/heads/main/packages/api/openapi.json",
             "directory": "ru/clickstack/api-reference"

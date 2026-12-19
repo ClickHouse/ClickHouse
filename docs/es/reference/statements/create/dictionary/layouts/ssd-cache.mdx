@@ -48,6 +48,8 @@ La clave del diccionario es de tipo [UInt64](/es/reference/data-types/int-uint).
 
 <br />
 
+Cuando el diccionario se crea mediante una consulta, `PATH` debe estar dentro del directorio `user_files`. Desde la versión 26.12, el usuario también necesita el privilegio `WRITE ON FILE`: el diccionario crea los directorios de `PATH` y reemplaza el archivo `PATH.bin`.
+
 ## complex_key_ssd_cache {#complex_key_ssd_cache}
 
 Este tipo de almacenamiento está diseñado para usarse con [claves](/es/reference/statements/create/dictionary/attributes#composite-key) compuestas. Similar a `ssd_cache`.

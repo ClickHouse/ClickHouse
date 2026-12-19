@@ -1,0 +1,132 @@
+---
+title: 'كيفية تنسيق رقم باستخدام فاصل الآلاف'
+sidebarTitle: 'تنسيق رقم باستخدام فاصل الآلاف'
+slug: /resources/support-center/knowledge-base/queries-sql/format-number-with-thousands-separator
+description: 'لا يوفّر ClickHouse دالة مدمجة تضيف فاصل الآلاف إلى الرقم. تعرّف على كيفية تجميع الأرقام باستخدام دوال string، مع أي فاصل تختاره وعدد ثابت من المنازل العشرية.'
+doc_type: 'guide'
+date: 2026-12-10
+tags: ['Functions']
+keywords: ['فاصل الآلاف', 'تجميع الأرقام', 'تنسيق الأرقام', 'المنازل العشرية', 'الإعدادات المحلية', 'toDecimalString', 'printf', 'formatReadableQuantity']
+---
+
+لا يوفّر ClickHouse دالة مدمجة تضيف فاصل الآلاف إلى الرقم. بدلًا من ذلك، كوّن السلسلة النصية باستخدام دوال string كما هو موضح أدناه، أو نسّق الرقم داخل تطبيقك.
+
+لا تُجمّع الدوال ذات الأسماء المشابهة الأرقام:
+
+* لا توفّر [`printf`](/ar/reference/functions/regular-functions/string-replace-functions#printf) خيارًا للتجميع، إذ يفشل `printf('%\'d', 1234567)` بالخطأ `BAD_ARGUMENTS`.
+* تعوّض [`format`](/ar/reference/functions/regular-functions/string-replace-functions#format) القيم في العناصر النائبة `{}`، ولا تدعم محددات الصيغة.
+* تُقرّب [`formatReadableQuantity`](/ar/reference/functions/regular-functions/other-functions#formatReadableQuantity) الرقم وتضيف إليه كلمة، إذ تُعيد `formatReadableQuantity(1234567)` القيمة `1.23 million`.
+
+## تجميع أرقام العدد الصحيح {#group-the-digits-of-an-integer}
+
+```sql
+SELECT
+    n,
+    concat(
+        if(n < 0, '-', ''),
+        reverse(arrayStringConcat(extractAll(reverse(toString(n)), '\\d{1,3}'), ','))
+    ) AS formatted
+FROM values('n Int64', 7, 1234, -1234567, 9876543210);
+```
+
+```text
+   ┌──────────n─┬─formatted─────┐
+1. │          7 │ 7             │
+2. │       1234 │ 1,234         │
+3. │   -1234567 │ -1,234,567    │
+4. │ 9876543210 │ 9,876,543,210 │
+   └────────────┴───────────────┘
+```
+
+يعمل هذا التعبير على أربع خطوات:
+
+1. تكتب `reverse(toString(n))` الأرقام بترتيب معكوس، بحيث تبدأ المجموعات الثلاثية من الرقم الأخير.
+2. تقتطع [`extractAll`](/ar/reference/functions/regular-functions/string-search-functions#extractAll) باستخدام النمط `\d{1,3}` الأرقامَ إلى مجموعات لا يتجاوز كل منها ثلاثة أرقام. ولأن إشارة السالب لا تتطابق مع النمط، فإنها تُحذف.
+3. تربط [`arrayStringConcat`](/ar/reference/functions/regular-functions/splitting-merging-functions#arrayStringConcat) المجموعات باستخدام `,`، ثم تستعيد `reverse` الخارجية الترتيب الأصلي.
+4. تعيد `if(n < 0, '-', '')` إضافة إشارة السالب.
+
+لا يعمل التعبير النمطي الشائع `\B(?=(\d{3})+(?!\d))` مع `replaceRegexpAll`، إذ تستخدم التعبيرات النمطية في ClickHouse صيغة RE2 التي لا تدعم التحقق الأمامي (lookahead).
+
+## إضافة منازل عشرية واستخدام فاصل مختلف {#add-decimal-places-and-use-another-separator}
+
+تستخدم الأمثلة التالية جدولًا لأرصدة الحسابات:
+
+```sql
+CREATE TABLE accounts
+(
+    id UInt32,
+    balance Decimal(18, 2)
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO accounts VALUES (1, 1234567.89), (2, -98765.4), (3, 1000), (4, 0.5);
+```
+
+تُقرّب الدالة [`round`](/ar/reference/functions/regular-functions/rounding-functions#round) العددَ إلى عدد ثابت من المنازل العشرية، وتكتبه الدالة [`toDecimalString`](/ar/reference/functions/regular-functions/type-conversion-functions#toDecimalString) بهذا العدد نفسه من الأرقام تمامًا. قسّم النتيجة عند الفاصلة العشرية، وجمّع أرقام الجزء الصحيح في مجموعات. ثم اربط الجزأين بالفاصل العشري الذي تريده:
+
+```sql
+WITH
+    splitByChar('.', toDecimalString(round(balance, 2), 2)) AS parts,
+    concat(if(balance < 0, '-', ''), reverse(arrayStringConcat(extractAll(reverse(parts[1]), '\\d{1,3}'), ','))) AS integer_part
+SELECT
+    balance,
+    concat(integer_part, '.', parts[2]) AS en,
+    concat(replaceAll(integer_part, ',', ' '), ',', parts[2]) AS ru,
+    concat(replaceAll(integer_part, ',', '.'), ',', parts[2]) AS de
+FROM accounts
+ORDER BY id;
+```
+
+```text
+   ┌────balance─┬─en───────────┬─ru───────────┬─de───────────┐
+1. │ 1234567.89 │ 1,234,567.89 │ 1 234 567,89 │ 1.234.567,89 │
+2. │   -98765.4 │ -98,765.40   │ -98 765,40   │ -98.765,40   │
+3. │       1000 │ 1,000.00     │ 1 000,00     │ 1.000,00     │
+4. │        0.5 │ 0.50         │ 0,50         │ 0,50         │
+   └────────────┴──────────────┴──────────────┴──────────────┘
+```
+
+تتبع الأعمدة `en` و`ru` و`de` الأعراف المتّبعة في اللغات الإنجليزية والروسية والألمانية.
+
+استدعِ `round` قبل `toDecimalString`. ففي الإصدار 26.3، تُهمل `toDecimalString` وحدها الحمل (carry) في قيمة `Decimal`: إذ تصبح `9.995` بمنزلتين عشريتين `9.00` بدلًا من `10.00`.
+
+تغيّر الدالة [`replaceAll`](/ar/reference/functions/regular-functions/string-replace-functions#replaceAll) فاصل المجموعات بعد تجميع الأرقام. ويصلح ذلك أيضًا مع فاصل متعدد البايتات، مثل المسافة غير القابلة للكسر `'\xC2\xA0'`. أما تمرير فاصل كهذا إلى `arrayStringConcat` مباشرةً فسيُفسده، لأن `reverse` تعمل على مستوى البايتات.
+
+## إعادة استخدامه كدالة {#reuse-it-as-a-function}
+
+لإعادة استخدام التعبير، ضمِّنه في [دالة SQL معرّفة من قبل المستخدم](/ar/reference/statements/create/function):
+
+```sql
+CREATE FUNCTION formatThousands AS (x, scale, group_separator, decimal_separator) ->
+    concat(
+        if(x < 0, '-', ''),
+        replaceAll(reverse(arrayStringConcat(extractAll(reverse(splitByChar('.', toDecimalString(round(x, scale), scale))[1]), '\\d{1,3}'), ',')), ',', group_separator),
+        if(scale = 0, '', concat(decimal_separator, splitByChar('.', toDecimalString(round(x, scale), scale))[2])));
+```
+
+```sql
+SELECT
+    balance,
+    formatThousands(balance, 2, ',', '.') AS two_decimals,
+    formatThousands(balance, 0, '\'', '') AS no_decimals
+FROM accounts
+ORDER BY id;
+```
+
+```text
+   ┌────balance─┬─two_decimals─┬─no_decimals─┐
+1. │ 1234567.89 │ 1,234,567.89 │ 1'234'568   │
+2. │   -98765.4 │ -98,765.40   │ -98'765     │
+3. │       1000 │ 1,000.00     │ 1'000       │
+4. │        0.5 │ 0.50         │ 1           │
+   └────────────┴──────────────┴─────────────┘
+```
+
+عند تعيين `scale` إلى `0`، تُقرِّب الدالة القيمة إلى عدد صحيح وتتجاهل `decimal_separator`. وتتوقع الدالة عددًا منتهيًا، لذا تحقَّق أولًا من القيم `nan` و`inf` باستخدام `isFinite`. أما إذا كانت القيمة من النوع `Float64` وبلغت قيمتها المطلقة `1e60` أو أكثر، فإن `toDecimalString` يُطلق استثناءً.
+
+## تنسيق الرقم في العميل {#format-the-number-in-the-client}
+
+إذا كنت تكتفي بعرض الرقم، فيمكنك تنسيقه في تطبيقك بدلاً من ذلك. فمعظم لغات البرمجة تدعم تجميع الأرقام، ومن ذلك مثلاً `format(x, ',.2f')` في بايثون أو `Intl.NumberFormat` في JavaScript.
+
+في الطرفية، يضع `clickhouse-client` خطاً تحت مجموعات الأرقام في صيغ `Pretty`. ويتحكم في ذلك الإعداد [`output_format_pretty_highlight_digit_groups`](/ar/reference/settings/formats/output-format#output_format_pretty_highlight_digit_groups)، وهو مفعّل افتراضياً. ولا يغيّر هذا الإعداد سوى طريقة عرض الرقم، أما القيمة نفسها فتبقى كما هي.

@@ -1071,6 +1071,22 @@ GeoParquet 파일을 읽을 때 WHERE 절의 공간 프레디케이트와 Parque
 
 Parquet 파일을 읽을 때 페이지 체크섬을 검증합니다.
 
+## input_format_pcap_max_block_size {#input_format_pcap_max_block_size}
+
+<SettingsInfoBlock type="NonZeroUInt64" default_value="65409" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "65409"},{"label": "새로운 설정: `PCAP` 입력 형식이 생성하는 블록 하나에 포함되는 최대 패킷 수입니다."}]}]} />
+
+`PCAP` 입력 형식이 생성하는 블록 하나에 포함되는 최대 패킷(행) 수입니다.
+
+## input_format_pcap_prefer_block_bytes {#input_format_pcap_prefer_block_bytes}
+
+<SettingsInfoBlock type="UInt64" default_value="16744704" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "16744704"},{"label": "새로운 설정: `PCAP` 입력 형식은 저장한 패킷 바이트(`raw` 및 복사된 `payload`)가 이 값에 도달하면 블록 채우기를 중단합니다."}]}]} />
+
+`PCAP` 입력 형식은 저장한 패킷 바이트가 이 값에 도달하면, 블록의 행 수가 `input_format_pcap_max_block_size`보다 적더라도 블록 채우기를 중단합니다. 이 바이트 수에는 `raw` 컬럼을 읽는 경우 모든 패킷의 캡처된 바이트가, `payload` 컬럼을 읽는 경우 해당 컬럼으로 복사된 payload 바이트가 포함됩니다. 따라서 패킷 크기가 큰 캡처 데이터에서 블록 하나에 담기는 문자열 데이터의 크기를 제한할 수 있습니다. 그 밖의 컬럼만 읽을 때는 바이트 기준 제한이 적용되지 않습니다. 0으로 설정하면 바이트 제한이 없습니다.
+
 ## input_format_protobuf_flatten_google_wrappers {#input_format_protobuf_flatten_google_wrappers}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
@@ -1117,7 +1133,12 @@ Protobuf 포맷의 스키마 추론 시 지원되지 않는 타입의 필드를 
 
 ## input_format_record_errors_file_path {#input_format_record_errors_file_path}
 
-텍스트 형식(CSV, TSV)을 읽는 동안 발생하는 오류를 기록하는 데 사용하는 파일 경로입니다.
+형식(CSV, TSV)을 읽는 동안 발생하는 오류를 기록하는 데 사용하는 파일 경로입니다.
+
+서버에서는 이 파일이 `user_files` 디렉터리 안에 있어야 하며, 상대 경로는 이 디렉터리를 기준으로 해석됩니다.
+
+버전 26.12부터 이 파일에 쓰는 쿼리를 실행하려면 `WRITE ON FILE` 권한 부여가 필요하며, `rename_files_after_processing`과 마찬가지로 읽기 전용 모드
+(`readonly`가 0보다 큰 경우이며, 모든 HTTP GET 요청이 이에 해당)에서는 실행이 거부됩니다.
 
 ## input_format_skip_duplicated_fields {#input_format_skip_duplicated_fields}
 

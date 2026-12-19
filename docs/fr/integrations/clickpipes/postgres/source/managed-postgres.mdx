@@ -26,9 +26,9 @@ Si vous préférez partir de la destination, ouvrez votre service ClickHouse, ac
 
 ### Informations de connexion {#connection-details}
 
-Ouvrez votre service ClickHouse Managed Postgres et cliquez sur **Connect** pour afficher l&#39;hôte, le port, la base de données, l&#39;utilisateur et le mot de passe. Utilisez la connexion Postgres directe, et non le toggle **via PgBouncer** : ClickPipes ne prend pas en charge la réplication via PgBouncer ni via aucun autre connection pooler. Consultez [Connection](/fr/products/managed-postgres/connection) pour plus de détails.
+Ouvrez votre service ClickHouse Managed Postgres et cliquez sur **Connect** pour afficher l&#39;hôte, le port, la base de données, l&#39;utilisateur et le mot de passe. Utilisez la connexion Postgres directe, et non le toggle **via PgBouncer** : ClickPipes ne prend pas en charge la réplication via PgBouncer ni via aucun autre pooler de connexions. Consultez [Connexion](/fr/products/managed-postgres/connection) pour plus de détails.
 
-Avec [clickhousectl](/fr/concepts/features/interfaces/cli), la commande `clickhousectl cloud postgres get <postgres-id>` affiche le nom d’hôte et le nom d’utilisateur. Elle ne renvoie jamais le mot de passe : celui-ci n’est affiché qu’une seule fois, par `cloud postgres create`, et la commande `clickhousectl cloud postgres reset-password <postgres-id> --generate` permet d’en définir un nouveau.
+Avec [clickhousectl](/fr/concepts/features/interfaces/cli), la commande `clickhousectl cloud postgres get --postgres <ID_OR_NAME>` affiche le nom d’hôte et le nom d’utilisateur. Elle ne renvoie jamais le mot de passe : celui-ci n’est affiché qu’une seule fois, par `cloud postgres create`, et la commande `clickhousectl cloud postgres reset-password --postgres <ID_OR_NAME> --generate` permet d’en définir un nouveau.
 
 ### Création d&#39;un utilisateur avec des permissions {#creating-a-user-with-permissions}
 
@@ -82,10 +82,10 @@ SHOW wal_level; -- should be logical
 
 ### Accès réseau {#network-access}
 
-ClickHouse Managed Postgres accepte par défaut les connexions provenant de ClickPipes. Si vous avez configuré des [IP filters](/fr/products/managed-postgres/security#ip-whitelisting) sur votre service postgres, ajoutez à la liste des adresses autorisées les [adresses IP statiques de ClickPipes](/fr/integrations/clickpipes/networking/static-ips) correspondant à la région de votre **service ClickHouse**. Avec clickhousectl, ajoutez une règle par adresse sur le port direct de Postgres, puis exécutez `clickhousectl cloud postgres get <postgres-id>` pour vérifier le résultat :
+ClickHouse Managed Postgres accepte par défaut les connexions provenant de ClickPipes. Si vous avez configuré des [IP filters](/fr/products/managed-postgres/security#ip-whitelisting) sur votre service postgres, ajoutez à la liste des adresses autorisées les [adresses IP statiques de ClickPipes](/fr/integrations/clickpipes/networking/static-ips) correspondant à la région de votre **service ClickHouse**. Avec clickhousectl, ajoutez une règle par adresse sur le port direct de Postgres, puis exécutez `clickhousectl cloud postgres get --postgres <ID_OR_NAME>` pour vérifier le résultat :
 
 ```bash
-clickhousectl cloud postgres update <postgres-id> \
+clickhousectl cloud postgres update --postgres <ID_OR_NAME> \
   --add-ip-allow '<clickpipes-ip>:5432=clickpipes'
 ```
 
@@ -100,19 +100,20 @@ Si vous créez le pipeline d’ingestion avec clickhousectl, récupérez le bund
 
 ## Option 3 : Créer le pipeline d’ingestion avec clickhousectl {#clickhousectl}
 
-[clickhousectl](/fr/concepts/features/interfaces/cli) permet de créer le même pipeline d’ingestion depuis la ligne de commande. Configurez d’abord l’utilisateur et la publication `clickpipes` comme indiqué dans l’[option 2](#clickpipes-source). Si vous utilisez plutôt l’utilisateur `postgres` par défaut, omettez `--publication-name` : la CLI crée alors une publication pour les tables mappées. La création d’un pipeline d’ingestion nécessite une [API key](/fr/products/cloud/features/admin-features/api/openapi) ; la connexion via OAuth n’offre qu’un accès en lecture seule.
+[clickhousectl](/fr/concepts/features/interfaces/cli) permet de créer le même pipeline d’ingestion depuis la ligne de commande. Configurez d’abord l’utilisateur et la publication `clickpipes` comme indiqué dans l’[option 2](#clickpipes-source). Si vous utilisez plutôt l’utilisateur `postgres` par défaut, omettez `--publication-name` : la CLI crée alors une publication pour les tables mappées. La création d’un pipeline d’ingestion nécessite une [API key](/fr/products/cloud/features/admin-features/api/openapi) : demandez une clé temporaire à portée limitée avec `clickhousectl cloud access request --purpose "Create Postgres ClickPipe"` ou configurez une API key, car la connexion via OAuth n’offre qu’un accès en lecture seule. Les commandes Cloud nécessitent également une organisation : définissez-en une pour votre projet avec `clickhousectl cloud use --org <org-id-or-name>` (retrouvez la vôtre avec `clickhousectl cloud org list`) ou passez `--org <org-id-or-name>` à chaque commande.
 
-Récupérez le nom d’hôte, puis enregistrez l’ensemble de certificats d’AC de l’instance :
+Définissez votre organisation, récupérez le nom d’hôte, puis enregistrez l’ensemble de certificats d’AC de l’instance :
 
 ```bash
-clickhousectl cloud postgres get <postgres-id>
-clickhousectl cloud postgres certs get <postgres-id> --output pg-ca.pem
+clickhousectl cloud use --org <org-id-or-name>
+clickhousectl cloud postgres get --postgres <postgres-id-or-name>
+clickhousectl cloud postgres certs get --postgres <postgres-id-or-name> --output pg-ca.pem
 ```
 
 Créez le pipeline d’ingestion sur le service ClickHouse de destination, en fournissant l’ensemble de certificats d’AC via `--ca-certificate` :
 
 ```bash
-clickhousectl cloud clickpipe create postgres <clickhouse-service-id> \
+clickhousectl cloud clickpipe create postgres --clickhouse <clickhouse-id-or-name> \
   --name events-sync \
   --host <postgres-hostname> \
   --pg-database postgres \

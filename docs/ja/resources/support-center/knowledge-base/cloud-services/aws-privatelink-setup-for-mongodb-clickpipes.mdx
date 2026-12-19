@@ -1,0 +1,165 @@
+---
+title: 'MongoDB ClickPipes 向け AWS PrivateLink のセットアップ'
+sidebarTitle: 'MongoDB ClickPipes 向け AWS PrivateLink'
+slug: /resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-mongodb-clickpipes
+description: 'AWS PrivateLink を使用して、ClickPipes を MongoDB Atlas、Amazon DocumentDB、または AWS 上のセルフホスト MongoDB にプライベート接続する方法。'
+doc_type: 'guide'
+date: 2026-12-09
+tags: ['Security and Authentication', 'Managing Cloud']
+keywords: ['ClickPipes', 'MongoDB', 'MongoDB Atlas', 'DocumentDB', 'AWS PrivateLink', 'reverse private endpoint']
+---
+
+ClickPipes は、AWS 上でホストされている MongoDB デプロイメント向けに [AWS PrivateLink](/ja/integrations/clickpipes/networking/aws-privatelink) をサポートしています。これにより、レプリケーションのトラフィックがパブリックインターネットを経由しないようにできます。
+
+セットアップ手順は、クラスターの実行環境によって異なります。
+
+* [MongoDB Atlas](#mongodb-atlas): VPC エンドポイントサービスは Atlas によって作成・管理されます。単一リージョンのクラスターであれば、1 つのリバースプライベートエンドポイントですべてのノードに接続できます。
+* [Amazon DocumentDB および AWS 上のセルフホスト MongoDB](#documentdb-and-self-hosted): クラスターはお客様自身の AWS VPC 内で実行されるため、ClickPipes の接続先となる VPC リソースまたは VPC エンドポイントサービスをお客様自身で作成する必要があります。
+
+## MongoDB Atlas {#mongodb-atlas}
+
+### セットアップの仕組み {#how-atlas-privatelink-works}
+
+ClickPipes と MongoDB Atlas 間の AWS PrivateLink 接続は、Atlas VPC 内の VPC エンドポイントサービスと、ClickPipes VPC 内のインターフェイス VPC エンドポイントの 2 つで構成されます。
+
+* Atlas クラスターは MongoDB が管理する VPC 内で稼働するため、Network Load Balancer と VPC エンドポイントサービスは Atlas が作成します。
+* インターフェイス VPC エンドポイントは、ClickPipes が ClickPipes VPC 内に作成します。
+
+この 2 つを接続するには、まず Atlas のエンドポイントサービス名を ClickHouse Cloud に指定し、ClickPipes がリバースプライベートエンドポイントを作成できるようにします。次に、作成された VPC エンドポイント ID を Atlas に登録し、Atlas がその接続を受け入れるようにします。
+
+### 接続を設定する {#atlas-setup}
+
+<Steps>
+  <Step title="MongoDB Atlas でエンドポイントサービスを作成する" id="create-atlas-endpoint-service">
+    1. MongoDB Atlas コンソールでプロジェクトを開き、`Security` の下にある `Database & Network Access` に移動します。
+    2. `Private Endpoint` を選択し、続いて `Dedicated Cluster` を選択します。
+    3. `Create Endpoint Service` をクリックし、`AWS` を選択して、Atlas クラスターが稼働している AWS リージョンを選択します。ClickPipes のリージョン (通常は ClickHouse Cloud サービスのリージョンと同じです。例外については [ClickPipes のリージョン](/ja/integrations/clickpipes/networking/static-ips) を参照してください) が Atlas クラスターのリージョンと異なる場合は、`Accepted Endpoint Regions` で ClickPipes のリージョンも選択してください。cross-region のレイテンシーやデータ転送コストを避けるため、同一リージョンでのデプロイを推奨します。
+    4. `Create Endpoint Service` をクリックし、`Atlas Endpoint Service Status` が `Available` になるまで待ちます。
+    5. 作成されたエンドポイントサービス名 (例: `com.amazonaws.vpce.us-east-2.vpce-svc-065xxxxx`) をコピーします。
+  </Step>
+
+  <Step title="ClickHouse Cloud でリバースプライベートエンドポイントを作成する" id="create-clickpipes-rpe">
+    1. ClickHouse Cloud でサービスを開き、[MongoDB ClickPipe の作成](/ja/integrations/clickpipes/mongodb/index)を開始して、`Use secure connection` を有効にし、`Reverse private endpoint` を選択してから `+ Reverse private endpoint` をクリックします。エンドポイントは [OpenAPI](/ja/products/cloud/api-reference/clickpipes/create-reverse-private-endpoint) または Terraform で作成することもできます。
+    2. `Create a new reverse private endpoint` フォームに入力します。
+
+       * `Description` を入力します。
+       * `VPC endpoint type` を `VPC Endpoint Service` に設定します。
+       * 前のステップでコピーした Atlas のエンドポイントサービス名を `Service name` に貼り付けます。
+       * `Custom private DNS names (optional)` は空欄のままにします (Atlas がプライベートエンドポイントのホスト名を VPC エンドポイントに自動的にマッピングします) 。
+       * `Create` をクリックします。
+
+       エンドポイントは `Pending Acceptance` ステータスになります。
+    3. ClickHouse Cloud サービスの `Settings` を開き (ClickPipe の設定画面を開いたままにしておく場合は別のタブで開きます) 、`ClickPipe reverse private endpoints` セクションで `Reverse private endpoints` をクリックして、新しいエンドポイントの `Endpoint ID` (例: `vpce-07cxxxxxx`) をコピーします。
+  </Step>
+
+  <Step title="MongoDB Atlas でエンドポイントを承認して確認する" id="accept-atlas-endpoint">
+    1. Atlas コンソールの `Database & Network Access` → `Private Endpoint` → `Dedicated Cluster` に戻ります。
+    2. `Add Endpoint` をクリックし、`Connect Existing Endpoint` を選択して、前のステップでコピーした `Endpoint ID` を `Your VPC Endpoint ID` に貼り付け、`Add Endpoint` をクリックします。
+    3. 数分待ってから、双方の状態を確認します。
+       * Atlas で、`Atlas Endpoint Service Status` と `Endpoint Status` の両方が `Available` になっていること。
+       * ClickHouse Cloud で、リバースプライベートエンドポイントが `Ready` になっていること。
+  </Step>
+
+  <Step title="ClickPipes でプライベートエンドポイントの接続文字列を使用する" id="use-atlas-private-connection-string">
+    Atlas でクラスターを開き、`Connect` をクリックして `Private Endpoint` を選択し、対象のエンドポイントを選んでプライベートエンドポイントの接続文字列をコピーします。このホスト名には `-pl-` が含まれます (例: `mongodb+srv://cluster0-pl-0.k45tp.mongodb.net`) 。MongoDB ClickPipe を設定する際は、通常のパブリック接続文字列ではなく、この接続文字列を使用してください。
+  </Step>
+</Steps>
+
+<Note>
+  1 つのリバースプライベートエンドポイントで、単一リージョンのクラスターのすべてのノード、および同じ Atlas プロジェクト・同じリージョン内のすべての Dedicated クラスターに到達できます。同じ ClickHouse Cloud サービス内であれば、複数の ClickPipes で同じエンドポイントを再利用できます。
+</Note>
+
+<Note>
+  1 日以内に Atlas で `Endpoint ID` を登録しない場合、ClickPipes は[エンドポイントを自動的に削除します](/ja/integrations/clickpipes/networking/aws-privatelink#automatic-cleanup)。その場合は、新しいリバースプライベートエンドポイントを作成し、Atlas での承認ステップをやり直してください。
+</Note>
+
+## AWS 上の Amazon DocumentDB およびセルフホストの MongoDB {#documentdb-and-self-hosted}
+
+Amazon DocumentDB およびセルフホストの MongoDB クラスターはお客様自身の AWS VPC 内で稼働するため、次のいずれかの方法で ClickPipes に公開します。
+
+* [VPC リソース](#documentdb-vpc-resource): 同一リージョン内のデプロイメントに推奨されます (Network Load Balancer は不要ですが、cross-region はサポートされていません) 。
+* [VPC エンドポイントサービス](#documentdb-vpc-endpoint-service): 同一リージョン内と cross-region のどちらのデプロイメントにも対応します (Network Load Balancer を使用します) 。
+
+### 単一ノードとレプリカセットの比較 {#single-node-vs-replica-set}
+
+AWS PrivateLink をセットアップする前に、ClickPipes の接続先を単一ノードにするか、レプリカセット全体にするかを決めてください。
+
+* **単一ノード (最もシンプル)&#x20;**: 1 つのノードを公開し、接続文字列の末尾に `/?directConnection=true` を追記して、MongoDB ドライバーがレプリカセットのディスカバリーを行わないようにします。この構成では、そのノードがダウンしても ClickPipe はフェイルオーバーしません。
+* **レプリカセット (本番環境に推奨)&#x20;**: クラスター内のすべてのノードを公開します。これにより、MongoDB ドライバーがすべてのメンバーを自動検出し、ノードがダウンした場合には自動的にフェイルオーバーできます。
+
+### VPC リソースを設定する {#documentdb-vpc-resource}
+
+[VPC リソースのセットアップガイド](/ja/integrations/clickpipes/networking/aws-privatelink#vpc-resource)の手順に従い、MongoDB および DocumentDB 向けに以下の点を変更してください。
+
+* **単一ノード**の場合は、そのノード用に `SINGLE` リソース設定を 1 つ作成します (ドメイン名またはプライベートIP で指定) 。
+* **レプリカセット**の場合は、リソースゲートウェイにアタッチした `GROUP` リソース設定を 1 つ作成し、さらにノードごとに `CHILD` リソース設定を 1 つずつ作成します。
+  * 各 `CHILD` の移行先には、パブリックに名前解決可能なドメイン名 (DocumentDB インスタンスのエンドポイントなど) 、または VPC 内のプライベートIP を指定し、MongoDB のポート (通常は `27017`) を使用します。
+  * AWS RAM のリソース共有では `GROUP` リソース設定の ARN を共有し、ClickPipes のリバースプライベートエンドポイントを作成する際には `GROUP` リソース設定の ID を指定します。
+  * 各ノードがアドバタイズするホスト名をそれぞれの `CHILD` リソース設定に振り分けるには (レプリカセットのディスカバリーおよび TLS のホスト名検証に必要) 、[OpenAPI](/ja/products/cloud/api-reference/clickpipes/create-reverse-private-endpoint) を使用してリバースプライベートエンドポイントを作成または更新し、`customPrivateDnsMappings` 内の `targetId` に各ノードの `CHILD` リソース設定 ID を設定します。`targetId` を省略すると (コンソールのフォームから作成した場合も含む) 、すべてのホスト名が個々の `CHILD` リソースではなくデフォルトの移行先に振り分けられます。
+
+    ```json
+    {
+      "description": "MongoDB replica set",
+      "type": "VPC_RESOURCE",
+      "vpcResourceConfigurationId": "rcfg-<group-id>",
+      "vpcResourceShareArn": "arn:aws:ram:<region>:<account-id>:resource-share/<share-id>",
+      "customPrivateDnsMappings": [
+        { "privateDnsName": "node-0.example.com", "targetId": "rcfg-<child-0-id>" },
+        { "privateDnsName": "node-1.example.com", "targetId": "rcfg-<child-1-id>" },
+        { "privateDnsName": "node-2.example.com", "targetId": "rcfg-<child-2-id>" }
+      ]
+    }
+    ```
+
+    カスタムプライベート DNS の命名規則については、[カスタムプライベート DNS](/ja/integrations/clickpipes/networking/aws-privatelink#custom-private-dns) を参照してください。
+
+### VPC エンドポイントサービスを設定する {#documentdb-vpc-endpoint-service}
+
+以下の手順に従ってノードを公開します。レプリカセットに接続する場合は、クラスター内の各ノードについてステップ 1 から 3 を繰り返してください。
+
+<Steps>
+  <Step title="内部 NLB、ターゲットグループ、TCP リスナーを作成する" id="documentdb-create-nlb">
+    1. AWS VPC 内のプライベートサブネットに、内部 [Network Load Balancer (NLB)](https://docs.aws.amazon.com/elasticloadbalancing/latest/network/create-network-load-balancer.html) を作成します。NLB にセキュリティグループをアタッチする場合は、[PrivateLink トラフィックに対するインバウンドルールの適用](/ja/resources/support-center/knowledge-base/cloud-services/clickpipes-privatelink-nlb-security-group-inbound-rules)を無効にしてください。
+    2. ノード用のターゲットグループを作成します。
+       * ターゲットタイプ: `IP` (DocumentDB の場合は必須) または `Instance` (セルフホストの EC2 インスタンスの場合)
+       * プロトコル: `TCP`
+       * ポート: MongoDB のポート (通常は `27017`)
+       * ターゲット: 対象となる単一ノードのプライベートIP またはインスタンス (ヘルスチェックはトラフィックポートに対する TCP で実施)
+    3. NLB に同じポートの `TCP` リスナーを追加し、そのターゲットグループへトラフィックを転送するよう設定します。MongoDB ドライバーがノードとの間で TLS ハンドシェイクと証明書の検証を直接行えるよう、TLS 終端ではなく TCP パススルーを使用してください。また、ノードのセキュリティグループで、NLB からそのポートへの受信トラフィックが許可されていることを確認してください。
+
+    <Note>
+      NLB のターゲットグループでは、ドメイン名をターゲットとして指定できません。また、Amazon DocumentDB インスタンスのプライベート IP アドレスは、再起動、メンテナンス、フェイルオーバーの際に変わる可能性があります。IP が変わった場合は NLB のターゲットグループを更新するか (AWS Lambda による自動化など) 、同一リージョンの [VPC リソース](#documentdb-vpc-resource)を使用して、IP ではなくドメイン名でターゲットを設定できるようにしてください。
+    </Note>
+  </Step>
+
+  <Step title="VPC エンドポイントサービスを作成する" id="documentdb-create-endpoint-service">
+    1. AWS VPC コンソールで、NLB をバックエンドとする VPC エンドポイントサービスを作成し、エンドポイント接続の承認を必須に設定します。
+
+    2. 許可するプリンシパルに ClickPipes の AWS プリンシパルを追加します。
+
+       ```text
+       arn:aws:iam::072088201116:root
+       ```
+
+    3. ClickPipes のリージョンがクラスターの AWS リージョンと異なる場合 (通常は ClickHouse Cloud サービスのリージョンと同じです。例外については [ClickPipes のリージョン](/ja/integrations/clickpipes/networking/static-ips)を参照してください) 、サポートされるリージョンに ClickPipes のリージョンを追加して、cross-regionアクセスを有効にします。
+
+    4. エンドポイントサービス名 (例: `com.amazonaws.vpce.us-east-2.vpce-svc-0123456789abcdef0`) をコピーします。
+  </Step>
+
+  <Step title="ClickPipes のリバースプライベートエンドポイントを作成して承認する" id="documentdb-create-rpe">
+    1. ClickHouse Cloud で、`VPC endpoint type` を `VPC Endpoint Service` に設定してリバースプライベートエンドポイントを作成し、エンドポイントサービス名を `Service name` に貼り付けます。
+    2. レプリカセットの場合は、ノードがアドバタイズするホスト名を `Custom private DNS names (optional)` に入力します (レプリカセットのディスカバリーと TLS ホスト名の検証に必要です。詳しくは [カスタムプライベート DNS](/ja/integrations/clickpipes/networking/aws-privatelink#custom-private-dns) を参照してください) 。単一ノード構成の場合は、空欄のままで構いません。
+    3. `Create` をクリックします。
+    4. AWS VPC コンソールの `Endpoint services` → `Endpoint connections` で保留中の接続リクエストを承認し、ClickHouse Cloud でリバースプライベートエンドポイントが `Ready` と表示されるまで待ちます。
+  </Step>
+
+  <Step title="MongoDB ClickPipe を作成する" id="documentdb-create-clickpipe">
+    MongoDB ClickPipe を作成する際は、次のように設定します。
+
+    * `Use secure connection` を有効にし、`Reverse private endpoint` を選択します。
+    * レプリカセットの場合は、リバースプライベートエンドポイントに設定したカスタムプライベートDNS名と一致するノードのホスト名を使用します。
+    * 単一ノード構成の場合は、エンドポイントの DNS名で接続し、接続文字列の末尾に `/?directConnection=true` を追記したうえで、[TLS 設定](/ja/integrations/clickpipes/mongodb/index#optional-changing-tls-settings)の `TLS Host` にデータベース証明書のホスト名を設定します。
+  </Step>
+</Steps>
+
+ご不明な点がある場合は、ClickHouse サポートまでお問い合わせください。

@@ -11,7 +11,7 @@ serem usadas na configuração de integrações com fontes externas. Você pode 
 dicionários, tabelas, funções de tabela e armazenamento de objetos.
 
 <Note>
-  Coleções nomeadas criadas por DDL estão em prévia privada no ClickHouse Cloud. Entre em contato com o Suporte para habilitá-las no seu serviço. Coleções nomeadas definidas em arquivos de configuração não estão disponíveis porque os usuários não podem modificar arquivos de configuração do servidor no ClickHouse Cloud.
+  Coleções nomeadas criadas por DDL estão em prévia privada no ClickHouse Cloud. Entre em contato com o Suporte para habilitá-las no seu serviço. A habilitação é feita por serviço: todo novo serviço começa com as coleções nomeadas criadas por DDL desabilitadas, mesmo que outros serviços da mesma organização já as tenham habilitado, portanto entre em contato com o Suporte para cada serviço que precisar delas. Coleções nomeadas definidas em arquivos de configuração não estão disponíveis porque os usuários não podem modificar arquivos de configuração do servidor no ClickHouse Cloud.
 
   Os backups do ClickHouse Cloud ainda não oferecem suporte a coleções nomeadas, portanto a restauração de tabelas ou dicionários que as utilizam falhará. Consulte [Compatibilidade do Cloud](/pt-BR/products/cloud/guides/cloud-compatibility#named-collections) para saber o que fazer se precisar restaurar um backup.
 </Note>
@@ -24,7 +24,9 @@ As chaves em uma coleção nomeada devem corresponder aos nomes dos parâmetros 
 função, motor de tabela, banco de dados etc. correspondentes. Nos exemplos abaixo, há um link para
 a lista de parâmetros de cada tipo.
 
-Sobrescrever um parâmetro armazenado em uma coleção nomeada exige o privilégio `SHOW NAMED COLLECTIONS SECRETS` nessa coleção, mesmo quando o parâmetro estiver marcado como `OVERRIDABLE`. Chaves marcadas como `NOT OVERRIDABLE` em SQL ou `overridable="false"` em XML não podem ser sobrescritas. Adicionar um parâmetro que não esteja armazenado na coleção não exige esse privilégio adicional. Aliases, como `addresses_expr` para `host`, contam como substituições do parâmetro armazenado.
+Sobrescrever um parâmetro armazenado em uma coleção nomeada exige o privilégio `SHOW NAMED COLLECTIONS SECRETS` nessa coleção, a menos que o parâmetro esteja explicitamente marcado como `OVERRIDABLE` em SQL ou `overridable="true"` em XML. Chaves marcadas como `NOT OVERRIDABLE` em SQL ou `overridable="false"` em XML não podem ser sobrescritas. Adicionar um parâmetro que não esteja armazenado na coleção não exige esse privilégio adicional, a menos que o parâmetro determine para onde as credenciais armazenadas são enviadas, como `url` para `url` e `s3`, ou `host` e `port` para `remote` e os bancos de dados externos. Aliases, como `addresses_expr` para `host`, contam como substituições do parâmetro armazenado.
+
+Uma fonte de dicionário baseada em uma coleção que armazena quais dados devem ser lidos (`table`, `query`, `db` ou `database`, `schema`, `where`) também precisa desse privilégio para adicionar SQL às suas consultas: `where`, `query`, `invalidate_query`, `update_field` ou uma `EXPRESSION` de um atributo. Para a fonte `clickhouse`, uma configuração na cláusula `SETTINGS` do dicionário também é considerada, exceto `dictionary_lazy_load`. O privilégio não é necessário se todas essas chaves armazenadas estiverem explicitamente marcadas como `OVERRIDABLE`.
 
 ```sql
 GRANT SHOW NAMED COLLECTIONS SECRETS ON my_collection TO my_user;
@@ -47,7 +49,7 @@ url = 'https://connection.url/'
 
 No exemplo acima:
 
-* `key_1` pode ser sobrescrita por usuários com `SHOW NAMED COLLECTIONS SECRETS` na coleção.
+* `key_1` pode ser sobrescrita por qualquer usuário que possa usar a coleção.
 * `key_2` nunca pode ser sobrescrita.
 * `url` pode ser sobrescrita por usuários com `SHOW NAMED COLLECTIONS SECRETS` na coleção.
 
@@ -160,7 +162,7 @@ Alterar o tipo de armazenamento exige um restart do servidor; `SYSTEM RELOAD CON
 
 No exemplo acima:
 
-* `key_1` pode ser sobrescrito por usuários com `SHOW NAMED COLLECTIONS SECRETS` na coleção.
+* `key_1` pode ser sobrescrito por qualquer usuário que possa usar a coleção.
 * `key_2` nunca pode ser sobrescrito.
 * `url` pode ser sobrescrito por usuários com `SHOW NAMED COLLECTIONS SECRETS` na coleção.
 
@@ -490,8 +492,7 @@ host = 'remote_host',
 port = 9000,
 database = 'system',
 user = 'foo',
-password = 'secret',
-secure = 1
+password = 'secret'
 ```
 
 ```xml
@@ -503,13 +504,12 @@ secure = 1
             <database>system</database>
             <user>foo</user>
             <password>secret</password>
-            <secure>1</secure>
         </remote1>
     </named_collections>
 </clickhouse>
 ```
 
-`secure` não é necessário na conexão por causa de `remoteSecure`, mas pode ser usado para dicionários.
+As funções `remote`/`remoteSecure` e os motores `Remote`/`RemoteSecure` rejeitam uma chave `secure` na coleção (`Unexpected key secure in named collection`); para usar TLS, utilize a variante segura (`remoteSecure` / `RemoteSecure`). A chave `secure` é aceita apenas pela fonte de dicionário do ClickHouse.
 
 ### Exemplo de uso de coleções nomeadas com as funções `remote`/`remoteSecure` {#example-of-using-named-collections-with-the-remoteremotesecure-functions}
 
@@ -531,6 +531,40 @@ SELECT * FROM remote(remote1, database = default, table = test);
 │ 1 │ a │
 └───┴───┘
 ```
+
+### Exemplo de uso de coleções nomeadas com os motores de tabela `Remote`/`RemoteSecure` {#example-of-using-named-collections-with-the-remoteremotesecure-table-engines}
+
+Os motores de tabela [`Remote` e `RemoteSecure`](/pt-BR/reference/engines/table-engines/special/remote) criam uma tabela persistente sobre um ou mais servidores ClickHouse remotos. Armazene as chaves de conexão e de banco de dados na coleção e informe `table` na definição do motor. A coleção não deve conter a chave `secure`, pois os motores a rejeitam (`Unexpected key secure in named collection`). Para usar TLS, utilize o nome de motor `RemoteSecure`.
+
+```sql
+CREATE NAMED COLLECTION app_remote AS
+    host = '<remote-host>',
+    port = 9440,
+    database = 'analytics',
+    user = 'app_reader' NOT OVERRIDABLE,
+    password = '<remote-password>' NOT OVERRIDABLE;
+
+CREATE TABLE app_events
+ENGINE = RemoteSecure(app_remote, table = 'events');
+```
+
+Para distribuir a tabela entre shards e réplicas, defina a topologia no `host` (ou `addresses_expr`) da coleção usando os [padrões de endereço](/pt-BR/reference/functions/table-functions/remote#globs-in-addresses) da função de tabela `remote`: `,`, `{a,b,c}` e `{N..M}` para **shards** (servidores que armazenam dados diferentes, lidos em paralelo) e `{a|b}` para as **réplicas** de um shard. A `sharding_key`, que distribui as linhas inseridas, é passada na definição do motor, e não armazenada na coleção. Uma única chave `port` é anexada apenas ao último endereço de uma lista separada por vírgulas; portanto, use padrões com chaves (o sufixo de porta é copiado para cada expansão) ou escreva cada `host:port` na expressão.
+
+```sql
+CREATE NAMED COLLECTION events_cluster AS
+    host = 'shard-{01,02}-{a|b}.clickhouse.example.com',
+    port = 9440,
+    database = 'analytics',
+    user = 'app_reader' NOT OVERRIDABLE,
+    password = '<remote-password>' NOT OVERRIDABLE;
+
+CREATE TABLE app_events_sharded
+ENGINE = RemoteSecure(events_cluster, table = 'events', sharding_key = cityHash64(user_id));
+```
+
+O `host` acima descreve dois shards (`shard-01`, `shard-02`) com duas réplicas cada (`-a`, `-b`): `{01,02}` se expande nos shards e `{a|b}` nas réplicas de cada shard.
+
+Qualquer uma das coleções pode ser compartilhada com os [motores de banco de dados `Remote` e `RemoteSecure`](/pt-BR/reference/engines/database-engines/remote) na forma `ENGINE = RemoteSecure(app_remote)`, pois `table` e `sharding_key` ficam na definição do motor de tabela, e não na coleção (o analisador sintático de coleções do motor de banco de dados rejeita essas chaves específicas de tabela).
 
 ### Exemplo de uso de coleções nomeadas com um dicionário com fonte de dados no ClickHouse {#example-of-using-named-collections-with-a-dictionary-with-source-clickhouse}
 

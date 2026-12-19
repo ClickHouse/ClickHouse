@@ -193,7 +193,7 @@ Teste a restauração de backups pelo menos trimestralmente para serviços crít
 
 Documente seus objetivos de tempo de recuperação (RTO) e de ponto de recuperação (RPO) para validar que sua configuração atual de backup atende aos requisitos do negócio. Estabeleça cronogramas regulares de testes de restauração de backups e mantenha a documentação de recuperação atualizada.
 
-**Armazenamento de backups entre regiões**: Organizações com requisitos geográficos de recuperação de desastres podem configurar o ClickHouse Cloud para exportar backups para buckets de armazenamento de propriedade do cliente em regiões alternativas. Isso oferece proteção contra indisponibilidades regionais, mas exige procedimentos manuais de restauração. Entre em contato com o suporte do ClickHouse para implementar exportações de backups entre regiões. Futuros lançamentos da plataforma oferecerão recursos automatizados de replicação multirregional.
+**Armazenamento de backups cross-region**: Organizações com requisitos geográficos de recuperação de desastres podem configurar o ClickHouse Cloud para exportar backups para buckets de armazenamento de propriedade do cliente em regiões alternativas. Isso oferece proteção contra indisponibilidades regionais, mas exige procedimentos manuais de restauração. Entre em contato com o suporte do ClickHouse para implementar exportações de backups cross-region. Para serviços AWS elegíveis que precisam de RTO e RPO menores, a [replicação cross-region](/pt-BR/products/cloud/features/infrastructure/cross-region-replication) está em prévia privada e replica os dados do serviço de forma síncrona para uma segunda região, com failover manual.
 
 ### Defina os contatos de segurança {#designate-security-contacts}
 

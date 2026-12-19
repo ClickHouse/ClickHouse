@@ -52,7 +52,7 @@ Pub/Sub ClickPipes は、ClickPipes UI を使用して手動でデプロイお�
   </Frame>
 </div>
 
-4. ClickPipe 名、**GCP Project ID**、および Pub/Sub へのアクセス権が付与されたサービスアカウントの **サービスアカウント JSON ファイル** を指定して、フォームに入力します。Project ID は 6～30 文字で、小文字、数字、ハイフンを使用でき、英字で始まり、ハイフンで終わることはできません。
+4. ClickPipe 名、**GCP Project ID**、および Pub/Sub へのアクセス権が付与された service account の **service account JSON ファイル** を指定して、フォームに入力します。Project ID は 6～30 文字で、小文字、数字、ハイフンを使用でき、英字で始まり、ハイフンで終わることはできません。
 
 <div className="ch-image-lg">
   <Frame>
@@ -104,6 +104,8 @@ Pub/Sub ClickPipes は、ClickPipes UI を使用して手動でデプロイお�
 * `Full access`: クラスターへのフルアクセス権です。書き込み先テーブル で materialized view や Dictionary を使用する場合に役立つことがあります。
 * `Only destination table`: 書き込み先テーブル に対する `INSERT` アクセス許可のみです。
 
+**exactly-once 配信:** 組織で exactly-once 配信が有効になっている場合、このステップには **Enable exactly-once delivery** オプションも表示されます。このオプションは ClickPipe の作成時にしか設定できません。保証される内容とコストについては、[exactly-once 配信](#exactly-once-delivery)を参照してください。
+
 <div className="ch-image-lg">
   <Frame>
     ![アクセス許可](/images/integrations/data-ingestion/clickpipes/cp_step5.webp)
@@ -149,12 +151,13 @@ Pub/Sub ClickPipes は、ClickPipes UI を使用して手動でデプロイお�
 Pub/Sub メッセージはトピックから直接ではなく、サブスクリプション経由で消費されます。ClickPipes は各パイプ専用のサブスクリプションを作成・管理するため、ユーザーが選択するのは常にトピックだけです。
 
 * 管理対象サブスクリプションの名前は `clickpipes-{pipeID}` で、パイプの起動時にそのトピック上に作成されます。
-* このサブスクリプションには、ack deadline 60 秒、メッセージ保持期間 7 日、メッセージ順序指定 enabled が設定されます。
+* このサブスクリプションには、確認応答期限 60 秒、メッセージ保持期間 7 日、メッセージの順序保証 enabled が設定されます。
+* [exactly-once 配信](#exactly-once-delivery)を使用するパイプの場合は、代わりに Pub/Sub の exactly-once 配信を有効にし、メッセージの順序保証を無効にした状態でサブスクリプションが作成されます。
 * サブスクリプションの作成は冪等です。パイプの再起動やレプリカの再スケジュール時には、設定されたトピックを参照する既存のサブスクリプションがあればそれが再利用されます。
 * トピック discovery とメッセージ sampling の際には、ClickPipes は短命な ephemeral サブスクリプション (`clickpipes-discovery-{uuid}`) も作成し、sampling が完了するとすぐに削除します。
 * パイプが削除されると、ClickPipes はクリーンアップの一環として管理対象サブスクリプションを削除します。
 
-そのため、指定するサービスアカウントには、サブスクリプションからの消費に加えて、プロジェクト内でサブスクリプションを作成・削除する permission も必要です。完全な一覧については、[Pub/Sub IAM 権限ガイド](/ja/integrations/clickpipes/pubsub/auth)を参照してください。
+そのため、指定する service account には、サブスクリプションからの消費に加えて、プロジェクト内でサブスクリプションを作成・削除する permission も必要です。完全な一覧については、[Pub/Sub IAM 権限ガイド](/ja/integrations/clickpipes/pubsub/auth)を参照してください。
 
 <div id="supported-data-formats">
   ## 対応データフォーマット {#supported-data-formats}
@@ -252,6 +255,7 @@ ClickPipes では使用する適切な Variant のサブタイプを判定する
 * 最小の (XS) レプリカサイズで実行している場合、個々のメッセージの上限はデフォルトで 16MB (非圧縮) で、より大きいレプリカでは 32MB (非圧縮) です。この上限を超えるメッセージはエラーとなり拒否されます。より大きなメッセージが必要な場合は、サポートまでお問い合わせください。
 * Pub/Sub subscription filter は変更できません。フィルタ式を変更するには、パイプを再作成する必要があります。
 * フィルタはメッセージ属性にのみ適用され、payload には適用されません。
+* [exactly-once 配信](#exactly-once-delivery) はパイプの作成時にしか選択できず、メッセージの順序保証とは併用できません。また、at-least-once 配信に比べて大幅に低速です。
 
 <div id="performance">
   ## パフォーマンス {#performance}
@@ -280,7 +284,7 @@ ClickPipes は、データをバッチ単位で ClickHouse に挿入します。
   ### 順序キー {#ordering-keys}
 </div>
 
-Pub/Sub は、同じ [順序キー](https://cloud.google.com/pubsub/docs/ordering) を持つメッセージが、単一のサブスクライバーへ公開順に配信されることを保証します。ClickPipes では、管理対象サブスクリプションでこの順序付けがデフォルトで有効です。メッセージに順序キーが設定されている場合、サブスクライバーはそれらを順番どおりに受信します。順序キーが設定されていない場合の動作は変わりません。
+Pub/Sub は、同じ [順序キー](https://cloud.google.com/pubsub/docs/ordering) を持つメッセージが、単一のサブスクライバーへ公開順に配信されることを保証します。ClickPipes では、管理対象サブスクリプションでこの順序付けがデフォルトで有効です。メッセージに順序キーが設定されている場合、サブスクライバーはそれらを順番どおりに受信します。順序キーが設定されていない場合の動作は変わりません。ただし、[exactly-once 配信](#exactly-once-delivery) を使用するパイプは例外で、その管理対象サブスクリプションでは順序付けが無効になっています。
 
 プロデューサーがすべてのメッセージを少数の順序キー (または 1 つのキー) だけで公開している場合、Pub/Sub はそれらのメッセージを少数のサブスクライバーに集約するため、水平方向のスループットが制限されることがあります。順序付けが不要であれば順序キーを付けないか、カーディナリティの高い順序キーを使用することを推奨します。
 
@@ -294,11 +298,64 @@ ClickPipes は、アベイラビリティゾーンに分散したアーキテク
 
 実行中のコンシューマー数にかかわらず、耐障害性は設計上確保されています。コンシューマーまたはその基盤となるインフラストラクチャで障害が発生した場合、ClickPipes は自動的にそのコンシューマーを再起動し、メッセージ処理を継続します。
 
-<div id="delivery-semantics">
-  ### 配信セマンティクス {#delivery-semantics}
-</div>
+### 配信セマンティクス {#delivery-semantics}
 
-Pub/Sub 向け ClickPipes は **at-least-once** 配信を提供します。Pub/Sub メッセージが確認応答されるのは、対応する行が ClickHouse に挿入された後 (または不正なレコードの場合は error table に書き込まれた後) のみです。無限に再配信されるのを防ぐため、error table に振り分けられた不正なレコードも含め、処理されたメッセージはすべて確認応答されます。レプリカが挿入後、ack が Pub/Sub に届く前にクラッシュすると、メッセージは ack deadline 経過後に再配信され、再度挿入されるため、下流のコンシューマーは重複を許容する必要があります。exactly-once セマンティクスが必要な場合は、`_message_id` 仮想カラムを使って下流で重複排除を行ってください (各 Pub/Sub メッセージ ID はトピック内で一意です) 。
+ClickPipes for Pub/Sub は、デフォルトで **at-least-once** 配信を提供し、オプションで **exactly-once** 配信にも対応しています。いずれのモードでも、Pub/Sub メッセージが確認応答されるのは、対応する行が ClickHouse に挿入された後 (不正な形式のレコードの場合はエラーテーブルに書き込まれた後) に限られます。無限に再配信されるのを防ぐため、エラーテーブルに振り分けられた不正なレコードも含め、処理済みのメッセージはすべて確認応答されます。
+
+|            | At-least-once (デフォルト)                | Exactly-once                                                            |
+| ---------- | ------------------------------------ | ----------------------------------------------------------------------- |
+| 重複         | ベストエフォートで重複排除されますが、まれに重複が発生する場合があります | 書き込み先テーブルの[重複排除ウィンドウ](#exactly-once-delivery)の範囲内で、各メッセージは厳密に1回だけ挿入されます |
+| スループット     | 最も高い                                 | 大幅に低い                                                                   |
+| メッセージの順序保証 | サポート済み                               | 非対応                                                                     |
+| 設定可能なタイミング | すべての ClickPipe でデフォルト                | ClickPipe の作成時のみ                                                        |
+
+#### At-least-once 配信 {#at-least-once-delivery}
+
+at-least-once 配信では、Pub/Sub が同じメッセージを複数回配信することがあります。たとえば、挿入後、受信確認が Pub/Sub に届く前にレプリカが再起動した場合、そのメッセージは確認応答期限の経過後に再配信されます。
+
+ClickPipes はこうした再配信の重複を排除するため、exactly-once 配信を使用しなくても、ほとんどの重複は回避できます。
+
+* **各挿入ブロックのメッセージ ID を内部のステートストアに記録します。** 直近のブロックにすでに含まれているメッセージが再配信された場合、そのメッセージは再度挿入されずに確認応答されます。
+* **各ブロックには、そのメッセージ ID から導出された決定論的な[重複排除トークン](/ja/concepts/features/operations/insert/deduplicating-inserts-on-retries)が付与されます。** 障害の発生後、ClickPipes は未確認のブロックを同じトークンで再度挿入するため、最初の試行が成功していた場合は ClickHouse がそのブロックを拒否します。
+
+この重複排除はベストエフォートです。ClickPipes がブロックのメッセージ ID を保持するのは、そのメッセージが確認応答されてから短時間のみであるため、それ以降に Pub/Sub が配信したコピーは再度挿入されます。また、複数のレプリカで実行される ClickPipe では、2 つのレプリカが同じメッセージのコピーを同時に受信した場合、そのメッセージが 2 回挿入されることがあります。パブリッシャー側で 2 回送信されたメッセージはメッセージ ID が異なるため、重複排除の対象にはなりません。
+
+ワークロードがまれな重複も許容できない場合は、`_message_id` 仮想カラム (各 Pub/Sub メッセージ ID はトピック内で一意です) を使用して下流で重複を排除するか、exactly-once 配信を有効にしてください。
+
+#### exactly-once配信 {#exactly-once-delivery}
+
+exactly-once配信では、再試行された挿入が書き込み先テーブルの重複排除ウィンドウ内に収まる限り (下記の注記を参照) 、再起動や再配信が発生しても、各Pub/SubメッセージはClickHouseにちょうど1回だけ挿入されます。この配信方式はClickPipeの作成時に選択します。ClickPipes UIの最後のステップで **Enable exactly-once delivery** を選択するか、[OpenAPI](/ja/integrations/clickpipes/programmatic-access/openapi)でPub/Subソースに `exactlyOnce` を設定してください。
+
+<Note>
+  exactly-once配信はデフォルトでは有効になっていません。組織で有効にするには、サポートにお問い合わせください。
+</Note>
+
+exactly-once配信を実現するために、ClickPipesは次の2つの処理を行います。
+
+* **Pub/Subの[exactly-once配信](https://cloud.google.com/pubsub/docs/exactly-once-delivery)を有効にした[管理対象サブスクリプション](#managed-subscriptions)を作成します**。これにより、Pub/Subは受信確認を受け付けたメッセージを再配信しません。
+* **ブロックを挿入する前に、各挿入ブロックのメッセージIDを内部ステートストアに記録し**、挿入が確認された後にのみメッセージに確認応答します。これは[at-least-once](#at-least-once-delivery)のClickPipesで重複を排除する仕組みと同じです。障害発生後、ClickPipesは未確認のブロックを同じ重複排除トークンで再度挿入するため、最初の試行が成功していた場合はClickHouseがそのブロックを拒否します。
+
+<Note>
+  **重複排除ウィンドウ**
+
+  この保証は書き込み先テーブルの重複排除ウィンドウに依存します。ClickHouseがブロックの重複排除トークンを記憶するのは、直近の挿入 ([`replicated_deduplication_window`](/ja/reference/settings/merge-tree-settings/replicated-deduplication-window#replicated_deduplication_window)、デフォルトは10,000ブロック) かつ一定時間内 ([`replicated_deduplication_window_seconds`](/ja/reference/settings/merge-tree-settings/replicated-deduplication-window#replicated_deduplication_window_seconds)、デフォルトは1時間) に限られます。最初の挿入が成功していたブロックを、トークンがウィンドウから外れた後にClickPipesが再試行すると、そのブロックは2回挿入されます。長時間の障害後など、再試行にこれより長い時間がかかる可能性がある場合は、書き込み先テーブルで両方の設定値を引き上げてください。Kafka ClickPipes向けの[重複排除ウィンドウに関する注記](/ja/integrations/clickpipes/kafka/best-practices#delivery-semantics)はここでも当てはまります。
+</Note>
+
+**スループット**
+
+exactly-once配信はat-least-once配信に比べて大幅に低速です。exactly-once配信が有効なサブスクリプションでは、Pub/Subは未確認メッセージの払い出し数を制限し、先行メッセージの確認応答の速さに応じて配信ペースを調整します。ClickPipesは挿入が確認された後にのみメッセージに確認応答するため、バッチが挿入されるまでの待機時間によって、Pub/Subが次のメッセージを配信する速度が制約されます。
+
+exactly-onceのClickPipeがトピックの流量に追いつけない場合は、次の対策を検討してください。
+
+* **[詳細設定](/ja/integrations/clickpipes/home#clickpipes-advanced-settings-streaming)の `Streaming max insert wait time` を短くします** (デフォルトは5秒) 。待機時間が短いほどメッセージの確認応答が早まり、その分Pub/Subの配信も速くなります。ただし、挿入が小さく頻繁になるため、書き込み先テーブルに作成されるパーツが増えるというトレードオフがあります。
+* **Pub/Subのクォータを確認します。** Pub/Subはexactly-once配信にリージョン単位のクォータを適用します。クォータが計上されるプロジェクトはClickPipeが使用する認証情報によって決まり、トピックを所有するプロジェクトとは異なる場合があります。制限値およびクォータ使用状況の計上方法については、[Pub/Subのクォータ](https://cloud.google.com/pubsub/quotas)を参照してください。
+* **at-least-once配信を検討します。** ワークロードがまれな重複を許容できる場合、at-least-once配信の方がはるかに高速で、再配信による重複も排除されます。
+
+**制限事項**
+
+* この設定はClickPipeの作成時にのみ指定できます。変更するには、ClickPipeを作成し直してください。
+* メッセージの順序保証とは併用できません。管理対象サブスクリプションは順序保証が無効な状態で作成されます。
+* Pub/Subがexactly-once配信を提供するのは単一のクラウドリージョン内に限られます。条件については[Pub/Subのドキュメント](https://cloud.google.com/pubsub/docs/exactly-once-delivery)を参照してください。
 
 ## 認証 {#authentication}
 

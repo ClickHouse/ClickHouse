@@ -13,17 +13,13 @@ import { VersionHistory } from "/snippets/fr/components/VersionHistory/VersionHi
 
 Ces paramètres sont disponibles dans [system.settings](/fr/reference/system-tables/settings) et sont générés automatiquement à partir du [code source](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
-<div id="default_format">
-  ## default_format
-</div>
+## default_format {#default_format}
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": ""},{"label": "Nouveau paramètre définissant le format par défaut lorsqu’une requête ne comporte pas de clause FORMAT."}]}]} />
 
 Spécifie le format du résultat de la requête lorsque celle-ci ne comporte pas de clause `FORMAT` et qu’aucune autre substitution de format n’est appliquée.
 
-<div id="default_materialized_view_sql_security">
-  ## default_materialized_view_sql_security
-</div>
+## default_materialized_view_sql_security {#default_materialized_view_sql_security}
 
 <SettingsInfoBlock type="SQLSecurityType" default_value="DEFINER" />
 
@@ -33,17 +29,13 @@ Permet de définir la valeur par défaut de l’option SQL SECURITY lors de la c
 
 La valeur par défaut est `DEFINER`.
 
-<div id="default_max_bytes_in_join">
-  ## default_max_bytes_in_join
-</div>
+## default_max_bytes_in_join {#default_max_bytes_in_join}
 
 <SettingsInfoBlock type="UInt64" default_value="1000000000" />
 
 Taille maximale de la table de droite si une limite est requise mais que `max_bytes_in_join` n&#39;est pas défini.
 
-<div id="default_normal_view_sql_security">
-  ## default_normal_view_sql_security
-</div>
+## default_normal_view_sql_security {#default_normal_view_sql_security}
 
 <SettingsInfoBlock type="SQLSecurityType" default_value="INVOKER" />
 
@@ -53,9 +45,25 @@ Permet de définir l’option `SQL SECURITY` par défaut lors de la création d�
 
 La valeur par défaut est `INVOKER`.
 
-<div id="default_table_engine">
-  ## default_table_engine
-</div>
+## default_streaming_table_sql_security {#default_streaming_table_sql_security}
+
+<SettingsInfoBlock type="SQLSecurityType" default_value="DEFINER" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "DEFINER"},{"label": "Nouveau paramètre."}]}]} />
+
+Valeur par défaut de SQL SECURITY pour une nouvelle table utilisant un moteur de traitement en continu (`Kafka`, `RabbitMQ`, `NATS`, `Pulsar`, `FileLog`, `S3Queue`, `AzureQueue`), qui analyse en arrière-plan les données qu’elle consomme avec les droits de son définisseur. Ce paramètre ne s’applique que si le paramètre du serveur [`apply_default_sql_security_to_streaming_tables`](/fr/reference/settings/server-settings/settings/other#apply_default_sql_security_to_streaming_tables) est activé ; dans le cas contraire, une table créée sans cette clause se comporte comme avec `INVOKER`. [En savoir plus sur la sécurité SQL](/fr/reference/statements/create/view#sql_security).
+
+Une table ne peut pas avoir de définisseur si elle tire la source des données ou le format d’une [collection nommée](/fr/reference/statements/create/named-collection). Avec la valeur par défaut `DEFINER`, le `CREATE TABLE` d’une telle table échoue ; pour la créer, définissez ce paramètre sur `INVOKER`, ou indiquez la source et le format dans la définition de table plutôt que dans la collection nommée.
+
+Valeurs possibles :
+
+* `DEFINER` — la table reçoit `DEFINER = CURRENT_USER SQL SECURITY DEFINER`.
+* `INVOKER` — la table reçoit `SQL SECURITY INVOKER` et analyse les données sans utilisateur, puisque personne n’invoque la consommation en arrière-plan.
+* `NONE` — la table ne reçoit aucune clause `SQL SECURITY`. Elle analyse les données comme avec `INVOKER`, à l’instar des tables créées avant l’introduction de cette clause, et peut être chargée par des serveurs de versions antérieures. La clause `SQL SECURITY NONE` elle-même n’est pas prise en charge par ces moteurs.
+
+Avec `ON CLUSTER`, chaque hôte vérifie que le définisseur de la nouvelle table existe ; la requête échoue donc avec `UNKNOWN_USER` sur tout hôte où cet utilisateur n’existe pas. C’est le cas, par exemple, lorsque l’utilisateur n’est défini que dans le fichier `users.xml` de l’hôte qui exécute la requête. Pour éviter ce problème, conservez les utilisateurs dans un stockage d’accès répliqué ou définissez-les sur chaque hôte, spécifiez un `DEFINER` présent sur chaque hôte, ou définissez le paramètre sur `INVOKER` ou `NONE`.
+
+## default_table_engine {#default_table_engine}
 
 <SettingsInfoBlock type="DefaultTableEngine" default_value="MergeTree" />
 
@@ -113,9 +121,7 @@ ENGINE = Log
 └──────────────────────────────────────────────────────────────────────────┘
 ```
 
-<div id="default_temporary_table_engine">
-  ## default_temporary_table_engine
-</div>
+## default_temporary_table_engine {#default_temporary_table_engine}
 
 <SettingsInfoBlock type="DefaultTableEngine" default_value="Memory" />
 
@@ -149,9 +155,7 @@ ENGINE = Log
 └──────────────────────────────────────────────────────────────────────────┘
 ```
 
-<div id="default_view_definer">
-  ## default_view_definer
-</div>
+## default_view_definer {#default_view_definer}
 
 <SettingsInfoBlock type="String" default_value="CURRENT_USER" />
 

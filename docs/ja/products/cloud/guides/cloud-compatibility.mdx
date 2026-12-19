@@ -53,6 +53,7 @@ ClickHouse Cloud は、[SharedMergeTree](/ja/products/cloud/features/infrastruct
 * Null
 * Buffer
 * Memory
+* [RemoteSecure](/ja/reference/engines/table-engines/special/remote)
 * `IcebergS3` および `IcebergAzure`
 * Deltalake
 * Hudi
@@ -80,6 +81,7 @@ ClickHouse テーブルからデータを読み取る Dictionary を作成する
 
 クラウド内でのクラスター間通信、および外部のセルフマネージド ClickHouse クラスターとの通信向けに、フェデレーテッド ClickHouse クエリをサポートしています。現在、ClickHouse Cloud では、以下のインテグレーションエンジンを使用したフェデレーテッドクエリをサポートしています。
 
+* [`RemoteSecure`](/ja/reference/engines/table-engines/special/remote) テーブルエンジン (分片を持つリモートの ClickHouse サービスまたはクラスターへのクエリ用)
 * `IcebergS3` および `IcebergAzure`
 * `PaimonS3` および `PaimonAzure` (実験的。利用可否についてはサポートにお問い合わせください)
 * Deltalake
@@ -117,7 +119,7 @@ SQL ユーザー定義関数と実行可能ユーザー定義関数は、ClickHo
 
 ### 名前付きコレクション {#named-collections}
 
-DDL で作成された[名前付きコレクション](/ja/concepts/features/configuration/server-config/named-collections)は、ClickHouse Cloud でプライベートプレビューとして提供されています。サービスで有効にするには、サポートにお問い合わせください。ClickHouse Cloud ではユーザーがサーバー設定ファイルを変更できないため、設定ファイルで定義された名前付きコレクションは利用できません。
+DDL で作成された[名前付きコレクション](/ja/concepts/features/configuration/server-config/named-collections)は、ClickHouse Cloud でプライベートプレビューとして提供されています。有効化はサービス単位で行われます。同じ組織内の他のサービスですでに有効になっている場合でも、新しく作成したサービスでは、DDL で作成された名前付きコレクションは無効の状態で開始されます。必要なサービスごとに有効化するには、サポートにお問い合わせください。ClickHouse Cloud ではユーザーがサーバー設定ファイルを変更できないため、設定ファイルで定義された名前付きコレクションは利用できません。
 
 バックアップは現時点で名前付きコレクションに対応していないため、名前付きコレクションを使用するテーブルやDictionaryを含むバックアップは復元に失敗します。サービスで名前付きコレクションが使用されているかどうかを確認するには、すべての名前付きコレクションを参照できるユーザー (例: 管理者) として `SELECT name FROM system.named_collections` を実行してください。クエリが行を返した場合は、バックアップを復元する前にサポートにお問い合わせください。スコープが限定された `SHOW NAMED COLLECTIONS` 権限によって 1 つ以上のコレクションが非表示になっている場合は、結果が空でも名前付きコレクションが使用されていないとは断定できません。この問題は ClickHouse 26.12 で解決される予定です。
 

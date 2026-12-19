@@ -13,9 +13,7 @@ import { VersionHistory } from "/snippets/fr/components/VersionHistory/VersionHi
 
 Ces paramètres sont disponibles dans [system.merge&#95;tree&#95;settings](/fr/reference/system-tables/merge_tree_settings) et sont générés automatiquement à partir des sources de ClickHouse.
 
-<div id="escape_index_filenames">
-  ## escape_index_filenames
-</div>
+## escape_index_filenames {#escape_index_filenames}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
@@ -23,11 +21,12 @@ Ces paramètres sont disponibles dans [system.merge&#95;tree&#95;settings](/fr/r
 
 Avant la version 26.1, nous n&#39;échappions pas les caractères spéciaux dans les noms de fichiers créés pour les index secondaires, ce qui pouvait poser problème lorsque certains
 caractères dans les noms d&#39;index entraînaient la création de parts corrompues. Ce paramètre a été ajouté uniquement pour des raisons de compatibilité. Il ne doit pas être modifié, sauf si vous
-lisez d&#39;anciennes parts avec des index dont le nom contient des caractères non ASCII.
+lisez d&#39;anciennes parts avec des index dont le nom contient des caractères autres que des lettres ASCII, des chiffres et des traits de soulignement.
 
-<div id="escape_variant_subcolumn_filenames">
-  ## escape_variant_subcolumn_filenames
-</div>
+Depuis la version 26.12, ce paramètre est en lecture seule : il ne peut être modifié ni avec `ALTER TABLE ... MODIFY SETTING`, ni avec `ALTER TABLE ... RESET SETTING`.
+Pour réutiliser un index ancien de ce type, reconstruisez-le avec `ALTER TABLE ... MATERIALIZE INDEX`.
+
+## escape_variant_subcolumn_filenames {#escape_variant_subcolumn_filenames}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 

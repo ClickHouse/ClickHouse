@@ -16,23 +16,42 @@ Le script installe `~/.local/bin/clickhousectl` ainsi qu’un alias `chctl`. Ass
 
 Vous aurez également besoin de `jq`.
 
-Les opérations d’écriture nécessitent une [API key](/fr/products/cloud/features/admin-features/api/openapi) dont le rôle permet de gérer les points de terminaison de l’API de requêtes ; la connexion via le navigateur (`clickhousectl cloud auth login`) n’offre qu’un accès en lecture seule. La commande `clickhousectl cloud clickhouse query --help` indique les autorisations requises. Connectez-vous avec la clé ; l’option `--interactive` vous invite à saisir la clé et le secret, ce qui évite que le secret ne se retrouve dans l’historique de votre interpréteur de commandes :
+Les opérations d’écriture nécessitent une [API key](/fr/products/cloud/features/admin-features/api/openapi) dont le rôle permet de gérer les points de terminaison de l’API de requêtes ; la connexion via le navigateur (`clickhousectl cloud auth login`) n’offre qu’un accès en lecture seule. La commande `clickhousectl cloud clickhouse query --help` indique les autorisations requises. Vous pouvez obtenir des identifiants de deux manières :
+
+* **Clé API à portée limitée de courte durée (via OAuth) :** connectez-vous avec `clickhousectl cloud auth login`, épinglez votre organisation comme indiqué ci-dessous, puis demandez un accès en écriture, à approuver dans le navigateur, avec :
+
+  ```bash
+  clickhousectl cloud access request --purpose "Upload CSV data"
+  ```
+
+* **API key existante :** connectez-vous avec `clickhousectl cloud auth login --interactive`, qui vous invite à saisir la clé et le secret, ce qui évite que le secret ne se retrouve dans l’historique de votre interpréteur de commandes :
+
+  ```bash
+  clickhousectl cloud auth login --interactive
+  ```
+
+  Vous pouvez également passer `--api-key` et `--api-secret`, ou définir les variables d’environnement `CLICKHOUSE_CLOUD_API_KEY` et `CLICKHOUSE_CLOUD_API_SECRET` (méthode recommandée pour les agents de code et les scripts).
+
+La connexion vérifie les identifiants et affiche l’identité associée ; vous pouvez vérifier à tout moment les identifiants actifs avec `clickhousectl cloud auth whoami`.
+
+Chaque commande Cloud nécessite une organisation : `clickhousectl` ne la détecte jamais automatiquement, même lorsque vos identifiants ne donnent accès qu’à une seule organisation. Listez vos organisations et épinglez-en une pour ce projet :
 
 ```bash
-clickhousectl cloud auth login --interactive
+clickhousectl cloud org list
+clickhousectl cloud use --org <org-id-or-name>
 ```
 
-Vous pouvez également passer `--api-key` et `--api-secret`, ou définir les variables d’environnement `CLICKHOUSE_CLOUD_API_KEY` et `CLICKHOUSE_CLOUD_API_SECRET` ; un agent de codage ou un script doit privilégier les variables d’environnement. La connexion vérifie la clé et affiche l’identité associée ; vous pouvez vérifier à tout moment les identifiants actifs avec `clickhousectl cloud auth whoami`. Si vous appartenez à plusieurs organisations, ajoutez `--org-id <org-id>` (ou `--org-name <name>`) à chaque commande `cloud clickhouse` de ce guide.
+Les commandes exécutées ensuite dans ce répertoire utilisent l’organisation épinglée (et affichent une brève remarque sur stderr, sans modifier stdout ni la sortie JSON). Vous pouvez également passer `--org <org-id-or-name>` à chaque commande plutôt que d’épingler l’organisation.
 
 ## Choisir un service {#pick-a-service}
 
 Ce guide suppose que vous disposez déjà d&#39;un service. Si ce n&#39;est pas le cas, consultez le [Quick Start Cloud](/fr/get-started/setup/cloud) pour en créer un depuis la CLI. Récupérez l&#39;ID de votre service à partir de son nom :
 
 ```bash
-CH_ID=$(clickhousectl cloud clickhouse get --name my-service --json | jq -r .id)
+CH_ID=$(clickhousectl cloud clickhouse get --clickhouse my-service --json | jq -r .id)
 ```
 
-Un service inactif se réveille dès la première requête. Ce n&#39;est pas le cas d&#39;un service arrêté : démarrez-le avec `clickhousectl cloud clickhouse start "$CH_ID"`, puis attendez que `clickhousectl cloud clickhouse get "$CH_ID" --json | jq -r .state` renvoie `running`.
+Un service inactif se réveille dès la première requête. Ce n&#39;est pas le cas d&#39;un service arrêté : démarrez-le avec `clickhousectl cloud clickhouse start --clickhouse "$CH_ID" --wait`.
 
 ## Préparer le fichier {#prepare-the-file}
 
@@ -52,7 +71,7 @@ user_id,url,visited_at,duration_ms
 Là où l&#39;assistant de la console affiche le type inféré de chaque champ de la source, l&#39;équivalent en CLI consiste à exécuter `DESCRIBE` sur la fonction de table [`format`](/fr/reference/functions/table-functions/format) avec un échantillon du fichier intégré :
 
 ```bash
-clickhousectl cloud clickhouse query "$CH_ID" --format PrettyCompact \
+clickhousectl cloud clickhouse query --clickhouse "$CH_ID" --format PrettyCompact \
   --query "DESCRIBE format(CSVWithNames, '$(head -n 3 data.csv)')"
 ```
 
@@ -75,7 +94,7 @@ L&#39;échantillon est inséré dans un littéral de chaîne SQL : il ne doit do
 Tout ce que propose l&#39;étape « Configure table » de l&#39;assistant — ajuster les types inférés, la nullabilité, les valeurs par défaut, les champs exclus, le table engine, ainsi que les expressions de sorting, de partitioning et de primary key — revient ici à un simple [`CREATE TABLE`](/fr/reference/statements/create/table). Par exemple, pour affiner les types inférés et choisir une sorting key :
 
 ```bash
-clickhousectl cloud clickhouse query "$CH_ID" \
+clickhousectl cloud clickhouse query --clickhouse "$CH_ID" \
   --query "CREATE TABLE default.website_visits (
     user_id UInt32,
     url String,
@@ -93,7 +112,7 @@ La commande affiche `OK` sur stderr. Si vous préférez charger les données dan
 
 ```bash
 printf 'INSERT INTO default.website_visits FORMAT CSVWithNames\n' | cat - data.csv \
-  | clickhousectl cloud clickhouse query "$CH_ID"
+  | clickhousectl cloud clickhouse query --clickhouse "$CH_ID"
 ```
 
 La commande affiche `OK`.
@@ -104,7 +123,7 @@ La commande affiche `OK`.
   Passer l&#39;`INSERT` via `--query` puis rediriger ou piper le fichier vers stdin (`--query "INSERT ..." < data.csv`) ne fonctionne pas : `--query` ne lit jamais stdin, les données ne vont donc nulle part. La CLI refuse d&#39;emblée cette combinaison plutôt que de n&#39;insérer silencieusement aucune donnée — elle se termine avec le code `2`, n&#39;envoie rien et affiche :
 
   ```text
-  error: --query cannot be combined with SQL or data on stdin. The Query API sends one request body, so redirected data is never read. Pipe the statement and its data together on stdin instead: printf 'INSERT INTO t FORMAT CSV\n' | cat - data.csv | clickhousectl cloud clickhouse query <service-id>. Or read a whole statement from stdin with --queries-file -.
+  error: --query cannot be combined with SQL or data on stdin. The Query API sends one request body, so redirected data is never read. Pipe the statement and its data together on stdin instead: printf 'INSERT INTO t FORMAT CSV\n' | cat - data.csv | clickhousectl cloud clickhouse query --clickhouse <ID_OR_NAME>. Or read a whole statement from stdin with --queries-file -.
   ```
 
   Envoyez toujours la requête et les données via stdin en un seul flux, comme illustré ci-dessus. Seul un stdin transportant effectivement des données entre en conflit avec `--query` : `--query` seul continue donc de fonctionner dans les scripts et les pipelines où stdin n&#39;est pas un terminal.
@@ -113,7 +132,7 @@ La commande affiche `OK`.
 Vérifiez que les lignes ont bien été insérées :
 
 ```bash
-clickhousectl cloud clickhouse query "$CH_ID" --json \
+clickhousectl cloud clickhouse query --clickhouse "$CH_ID" --json \
   --query "SELECT count() FROM default.website_visits"
 ```
 
@@ -122,7 +141,7 @@ clickhousectl cloud clickhouse query "$CH_ID" --json \
 ```
 
 ```bash
-clickhousectl cloud clickhouse query "$CH_ID" --format PrettyCompact \
+clickhousectl cloud clickhouse query --clickhouse "$CH_ID" --format PrettyCompact \
   --query "SELECT * FROM default.website_visits ORDER BY visited_at"
 ```
 
@@ -142,7 +161,7 @@ L&#39;API de requête cesse d&#39;attendre au bout d&#39;environ 30 secondes. Un
 
 ```bash
 clickhousectl local use latest
-clickhousectl cloud clickhouse client "$CH_ID" \
+clickhousectl cloud clickhouse client --clickhouse "$CH_ID" \
   --query "INSERT INTO default.website_visits FROM INFILE 'data.csv' FORMAT CSVWithNames"
 ```
 
@@ -154,7 +173,7 @@ Le même principe s&#39;applique à tout [format d&#39;entrée](/fr/reference/fo
 
 ```bash
 printf 'INSERT INTO default.website_visits FORMAT TabSeparatedWithNames\n' | cat - data.tsv \
-  | clickhousectl cloud clickhouse query "$CH_ID"
+  | clickhousectl cloud clickhouse query --clickhouse "$CH_ID"
 ```
 
 ## Nettoyage {#cleanup}
@@ -162,6 +181,6 @@ printf 'INSERT INTO default.website_visits FORMAT TabSeparatedWithNames\n' | cat
 S&#39;il s&#39;agissait d&#39;un simple essai, supprimez la table pour effacer les données importées :
 
 ```bash
-clickhousectl cloud clickhouse query "$CH_ID" \
+clickhousectl cloud clickhouse query --clickhouse "$CH_ID" \
   --query "DROP TABLE default.website_visits"
 ```

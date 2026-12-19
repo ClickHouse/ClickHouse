@@ -12,9 +12,7 @@ import SettingsInfoBlock from "/snippets/pt-BR/components/SettingsInfoBlock/Sett
 
 Essas configurações estão disponíveis em [system.settings](/pt-BR/reference/system-tables/settings) e são geradas automaticamente a partir do [código-fonte](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
-<div id="max_ast_depth">
-  ## max_ast_depth
-</div>
+## max_ast_depth {#max_ast_depth}
 
 <SettingsInfoBlock type="UInt64" default_value="1000" />
 
@@ -26,9 +24,9 @@ A profundidade máxima de aninhamento da árvore de sintaxe de uma consulta. Se 
   mas a consulta falhará.
 </Note>
 
-<div id="max_ast_elements">
-  ## max_ast_elements
-</div>
+O mesmo limite se aplica depois que as chamadas de funções SQL definidas pelo usuário são substituídas pelos corpos dessas funções. Isso acontece nas consultas que armazenam uma expressão, como `CREATE TABLE`, `CREATE VIEW`, `ALTER TABLE`, `UPDATE` e `DELETE`. A substituição pode tornar uma expressão muito mais profunda do que no texto da consulta.
+
+## max_ast_elements {#max_ast_elements}
 
 <SettingsInfoBlock type="UInt64" default_value="50000" />
 

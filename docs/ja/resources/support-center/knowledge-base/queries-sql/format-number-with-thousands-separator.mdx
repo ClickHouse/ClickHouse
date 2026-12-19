@@ -1,0 +1,132 @@
+---
+title: '数値に3桁区切りを付けてフォーマットする方法'
+sidebarTitle: '数値に3桁区切りを付けてフォーマットする'
+slug: /resources/support-center/knowledge-base/queries-sql/format-number-with-thousands-separator
+description: 'ClickHouse には、数値に3桁区切りを付ける組み込み関数はありません。文字列関数を使って、任意の区切り文字と固定の小数点以下の桁数で桁をグループ化する方法を説明します。'
+doc_type: 'guide'
+date: 2026-12-10
+tags: ['Functions']
+keywords: ['thousands separator', 'digit grouping', 'number formatting', 'decimal places', 'locale', 'toDecimalString', 'printf', 'formatReadableQuantity']
+---
+
+ClickHouse には、数値に3桁区切りを付ける組み込み関数はありません。代わりに、以下のように文字列関数で文字列を組み立てるか、アプリケーション側で数値をフォーマットしてください。
+
+名前が似た関数はありますが、いずれも桁のグループ化は行いません。
+
+* [`printf`](/ja/reference/functions/regular-functions/string-replace-functions#printf) には桁グループ化のフラグがありません。`printf('%\'d', 1234567)` は `BAD_ARGUMENTS` エラーになります。
+* [`format`](/ja/reference/functions/regular-functions/string-replace-functions#format) は `{}` プレースホルダーに値を代入するだけで、書式指定子はありません。
+* [`formatReadableQuantity`](/ja/reference/functions/regular-functions/other-functions#formatReadableQuantity) は数値を丸めて単位を表す単語を付加します。`formatReadableQuantity(1234567)` は `1.23 million` を返します。
+
+## 整数の桁をグループ化する {#group-the-digits-of-an-integer}
+
+```sql
+SELECT
+    n,
+    concat(
+        if(n < 0, '-', ''),
+        reverse(arrayStringConcat(extractAll(reverse(toString(n)), '\\d{1,3}'), ','))
+    ) AS formatted
+FROM values('n Int64', 7, 1234, -1234567, 9876543210);
+```
+
+```text
+   ┌──────────n─┬─formatted─────┐
+1. │          7 │ 7             │
+2. │       1234 │ 1,234         │
+3. │   -1234567 │ -1,234,567    │
+4. │ 9876543210 │ 9,876,543,210 │
+   └────────────┴───────────────┘
+```
+
+この式は 4 つのステップで処理を行います。
+
+1. `reverse(toString(n))` は桁を逆順に並べます。これにより、3 桁ずつのグループが末尾の桁から始まるようになります。
+2. パターン `\d{1,3}` を指定した [`extractAll`](/ja/reference/functions/regular-functions/string-search-functions#extractAll) は、桁を最大 3 桁ずつのグループに切り分けます。マイナス記号はパターンに一致しないため、ここで削除されます。
+3. [`arrayStringConcat`](/ja/reference/functions/regular-functions/splitting-merging-functions#arrayStringConcat) がグループを `,` で結合し、外側の `reverse` が順序を元に戻します。
+4. `if(n < 0, '-', '')` がマイナス記号を付け直します。
+
+よく使われる正規表現 `\B(?=(\d{3})+(?!\d))` は、`replaceRegexpAll` では機能しません。ClickHouse の正規表現は RE2 構文を使用しており、先読みをサポートしていないためです。
+
+## 小数点以下の桁数を追加し、別の区切り文字を使用する {#add-decimal-places-and-use-another-separator}
+
+以下の例では、口座残高を格納したテーブルを使用します。
+
+```sql
+CREATE TABLE accounts
+(
+    id UInt32,
+    balance Decimal(18, 2)
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO accounts VALUES (1, 1234567.89), (2, -98765.4), (3, 1000), (4, 0.5);
+```
+
+[`round`](/ja/reference/functions/regular-functions/rounding-functions#round) は数値を指定した小数点以下の桁数に丸め、[`toDecimalString`](/ja/reference/functions/regular-functions/type-conversion-functions#toDecimalString) はちょうどその桁数で数値を文字列として出力します。結果を小数点で分割し、整数部の桁をグループ化します。その後、必要な小数点の区切り文字で 2 つの部分を結合します。
+
+```sql
+WITH
+    splitByChar('.', toDecimalString(round(balance, 2), 2)) AS parts,
+    concat(if(balance < 0, '-', ''), reverse(arrayStringConcat(extractAll(reverse(parts[1]), '\\d{1,3}'), ','))) AS integer_part
+SELECT
+    balance,
+    concat(integer_part, '.', parts[2]) AS en,
+    concat(replaceAll(integer_part, ',', ' '), ',', parts[2]) AS ru,
+    concat(replaceAll(integer_part, ',', '.'), ',', parts[2]) AS de
+FROM accounts
+ORDER BY id;
+```
+
+```text
+   ┌────balance─┬─en───────────┬─ru───────────┬─de───────────┐
+1. │ 1234567.89 │ 1,234,567.89 │ 1 234 567,89 │ 1.234.567,89 │
+2. │   -98765.4 │ -98,765.40   │ -98 765,40   │ -98.765,40   │
+3. │       1000 │ 1,000.00     │ 1 000,00     │ 1.000,00     │
+4. │        0.5 │ 0.50         │ 0,50         │ 0,50         │
+   └────────────┴──────────────┴──────────────┴──────────────┘
+```
+
+`en`、`ru`、`de` の各カラムは、それぞれ英語、ロシア語、ドイツ語の表記規則に従います。
+
+`toDecimalString` の前に `round` を呼び出してください。26.3 では、`toDecimalString` を単独で使用すると `Decimal` の繰り上がりが破棄されます。たとえば、小数点以下の桁数を 2 桁とした場合、`9.995` は `10.00` ではなく `9.00` になります。
+
+[`replaceAll`](/ja/reference/functions/regular-functions/string-replace-functions#replaceAll) は、桁をグループ化した後で桁区切り文字を置き換えます。この方法は、ノーブレークスペース `'\xC2\xA0'` のようなマルチバイトの区切り文字にも使用できます。`reverse` はバイト単位で動作するため、このような区切り文字を `arrayStringConcat` に直接渡すと、区切り文字が壊れてしまいます。
+
+## 関数として再利用する {#reuse-it-as-a-function}
+
+式を再利用するには、[SQL ユーザー定義関数](/ja/reference/statements/create/function)でラップします。
+
+```sql
+CREATE FUNCTION formatThousands AS (x, scale, group_separator, decimal_separator) ->
+    concat(
+        if(x < 0, '-', ''),
+        replaceAll(reverse(arrayStringConcat(extractAll(reverse(splitByChar('.', toDecimalString(round(x, scale), scale))[1]), '\\d{1,3}'), ',')), ',', group_separator),
+        if(scale = 0, '', concat(decimal_separator, splitByChar('.', toDecimalString(round(x, scale), scale))[2])));
+```
+
+```sql
+SELECT
+    balance,
+    formatThousands(balance, 2, ',', '.') AS two_decimals,
+    formatThousands(balance, 0, '\'', '') AS no_decimals
+FROM accounts
+ORDER BY id;
+```
+
+```text
+   ┌────balance─┬─two_decimals─┬─no_decimals─┐
+1. │ 1234567.89 │ 1,234,567.89 │ 1'234'568   │
+2. │   -98765.4 │ -98,765.40   │ -98'765     │
+3. │       1000 │ 1,000.00     │ 1'000       │
+4. │        0.5 │ 0.50         │ 1           │
+   └────────────┴──────────────┴─────────────┘
+```
+
+`scale` を `0` に設定すると、この関数は整数に丸められ、`decimal_separator` は無視されます。この関数は有限の数値を前提としているため、事前に `isFinite` で `nan` や `inf` の値をチェックしてください。絶対値が `1e60` 以上の `Float64` を渡すと、`toDecimalString` は例外をスローします。
+
+## クライアント側で数値をフォーマットする {#format-the-number-in-the-client}
+
+数値を表示するだけであれば、代わりにアプリケーション側でフォーマットすることもできます。ほとんどの言語には桁区切りの機能があり、たとえば Python では `format(x, ',.2f')`、JavaScript では `Intl.NumberFormat` を使用できます。
+
+端末では、`clickhouse-client` は `Pretty` フォーマットで出力する数値の桁グループに下線を付けて表示します。この動作は [`output_format_pretty_highlight_digit_groups`](/ja/reference/settings/formats/output-format#output_format_pretty_highlight_digit_groups) 設定で制御され、デフォルトで有効になっています。この設定が変えるのは数値の表示方法だけで、値そのものは変わりません。

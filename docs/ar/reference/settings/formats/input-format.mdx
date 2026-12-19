@@ -1072,6 +1072,22 @@ curl -sS --globoff -H 'Accept: application/json' --no-buffer \
 
 التحقق من قيم التحقق للصفحات عند قراءة ملفات Parquet.
 
+## input_format_pcap_max_block_size {#input_format_pcap_max_block_size}
+
+<SettingsInfoBlock type="NonZeroUInt64" default_value="65409" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "65409"},{"label": "إعداد جديد: الحد الأقصى لعدد الحزم في الكتلة الواحدة التي ينتجها تنسيق الإدخال `PCAP`."}]}]} />
+
+الحد الأقصى لعدد الحزم (الصفوف) في الكتلة الواحدة التي ينتجها تنسيق الإدخال `PCAP`.
+
+## input_format_pcap_prefer_block_bytes {#input_format_pcap_prefer_block_bytes}
+
+<SettingsInfoBlock type="UInt64" default_value="16744704" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "16744704"},{"label": "إعداد جديد: يتوقف تنسيق الإدخال `PCAP` عن ملء الكتلة بمجرد أن تبلغ بايتات الحزم التي يخزنها (`raw` و`payload` المنسوخ) هذا المقدار."}]}]} />
+
+يتوقف تنسيق الإدخال `PCAP` عن ملء الكتلة بمجرد أن تبلغ بايتات الحزم التي يخزنها هذا المقدار، حتى لو كان عدد الصفوف في الكتلة أقل من `input_format_pcap_max_block_size`. ويشمل هذا العدد البايتات الملتقطة لكل حزمة عند قراءة العمود `raw`، وبايتات الحمولة المنسوخة إلى العمود `payload` عند قراءته، ومن ثَمّ فهو يحدّ من حجم بيانات string في الكتلة الواحدة عند التعامل مع ملفات التقاط تحتوي على حزم كبيرة. أما عمليات القراءة التي تقتصر على أعمدة أخرى فلا تخضع لحدّ البايتات. وتعني القيمة 0 عدم وجود حدّ للبايتات.
+
 ## input_format_protobuf_flatten_google_wrappers {#input_format_protobuf_flatten_google_wrappers}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
@@ -1120,6 +1136,11 @@ curl -sS --globoff -H 'Accept: application/json' --no-buffer \
 ## input_format_record_errors_file_path {#input_format_record_errors_file_path}
 
 مسار الملف المستخدَم لتسجيل الأخطاء أثناء قراءة تنسيقات النص (CSV، TSV).
+
+على الخادم، يجب أن يقع الملف داخل الدليل `user_files`، ويُحدَّد المسار النسبي انطلاقًا منه.
+
+بدءًا من الإصدار 26.12، يتطلب الاستعلام الذي يكتب إلى الملف أذونات `WRITE ON FILE`، ويُرفض في وضع readonly
+(أي عندما تكون قيمة `readonly` أكبر من 0، وهو ما يقتضيه كل طلب HTTP GET)، كما هو الحال مع `rename_files_after_processing`.
 
 ## input_format_skip_duplicated_fields {#input_format_skip_duplicated_fields}
 

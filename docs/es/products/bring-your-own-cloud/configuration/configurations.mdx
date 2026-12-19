@@ -30,7 +30,17 @@ Las implementaciones de BYOC utilizan **Network Load Balancers (NLB)** para gest
 * Normalmente está habilitado de forma predeterminada cuando se usa una VPC gestionada por el cliente.
 * Está deshabilitado de forma predeterminada cuando se usa una VPC dedicada gestionada por ClickHouse.
 
-Puede habilitar el balanceador de carga privado para su infraestructura BYOC directamente en la consola de ClickHouse Cloud. Para otros ajustes de *endpoints* (por ejemplo, eliminar el balanceador de carga público), trabaje con **ClickHouse Cloud Support**.
+Puede habilitar o deshabilitar usted mismo tanto el balanceador de carga público como el privado desde la consola de ClickHouse Cloud.
+
+<div className="ch-image-md">
+  <Frame>
+    ![Toggles de los balanceadores de carga de BYOC en la consola de ClickHouse Cloud](/images/cloud/reference/byoc-private-load-balancer.webp)
+  </Frame>
+</div>
+
+<Note>
+  Al deshabilitar el balanceador de carga público, se elimina el *endpoint* expuesto a Internet de todos los servicios de la infraestructura. Antes de desactivarlo, asegúrese de que sus clientes se conecten a través del balanceador de carga privado o de un *endpoint* privado (AWS PrivateLink, GCP Private Service Connect o Azure Private Link).
+</Note>
 
 ### Security Group del balanceador de carga privado para AWS {#private-load-balancer-security-group}
 

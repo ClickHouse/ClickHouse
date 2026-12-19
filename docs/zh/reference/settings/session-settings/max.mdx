@@ -104,6 +104,10 @@ import { ExperimentalBadge } from "/snippets/zh/components/ExperimentalBadge/Exp
 
 该限制同样约束将 `WITH` 元素 (公用表表达式和带别名的表达式) 代入查询时所生成的节点数。凡是涉及 `WITH` 元素代入的场景均适用此限制，包括 `SELECT` 查询、`CREATE VIEW` 和 `CREATE MATERIALIZED VIEW`、带完整定义的 `ATTACH`、`ALTER TABLE ... MODIFY QUERY`、`ALTER TABLE ... UPDATE/DELETE` 中的变更表达式和轻量级 `UPDATE`、分布式 `INSERT ... SELECT`，以及将 `WITH` 元素传播到 `UNION` 的各个部分。如果超出该限制，查询将失败并返回 `TOO_BIG_AST` 错误。
 
+该限制同样约束将 SQL 用户自定义函数的调用替换为函数体时所复制的节点数。这种替换发生在需要存储表达式的查询中，例如 `CREATE TABLE`、`CREATE VIEW`、`ALTER TABLE`、`UPDATE` 和 `DELETE`。查询自身的节点，以及函数体或参数的每一份副本都会计入，其中也包括在后续替换中被丢弃的副本。
+
+在分析查询或已存储的表达式时，该限制适用于每个表达式。对于查询，该限制还适用于整个查询及其子查询的节点总数。此外，分析过程在替换 lambda 函数和 SQL 用户自定义函数的调用时会生成它们的副本，该限制同样适用于这些副本的节点总数，其中也包括之后被丢弃的副本。如果超出其中任一限制，查询将失败并返回 `BAD_ARGUMENTS` 错误。
+
 ## max_external_merge_fan_in {#max_external_merge_fan_in}
 
 <SettingsInfoBlock type="UInt64ZeroOrAtLeastTwo" default_value="64" />
@@ -145,7 +149,7 @@ import { ExperimentalBadge } from "/snippets/zh/components/ExperimentalBadge/Exp
 
 可选值：
 
-* 0 或 `auto` - CPU 核心数 (默认) 。对于由 `clickhouse-client` 和 `clickhouse-local` 自行压缩的 `INTO OUTFILE`，该值为客户端机器的 CPU 核心数。
+* 0 或 `auto` - CPU 核心数 (默认) 。对于由 `clickhouse-client` 和 `clickhouse-local` 自行压缩的 `INTO OUTFILE`，该值为客户端机器的 CPU 核心数。通过 HTTP 访问时，`INTO OUTFILE` 文件由服务器压缩。
 * 1 - 单线程压缩。
 * 大于 1 的正整数 - 最多使用该数量的线程进行压缩。
 

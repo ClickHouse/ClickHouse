@@ -75,7 +75,7 @@ FROM bits
 
 引入版本：v20.3.0
 
-计算一个数字的二进制表示中值为 1 的位数。
+计算一个数字的二进制表示中值为 1 的位数，或 `String`、`FixedString` 值所有字节中值为 1 的位数。
 
 **语法**
 
@@ -85,11 +85,16 @@ bitCount(x)
 
 **参数**
 
-* `x` — 整数或浮点数。[`(U)Int*`](/zh/reference/data-types/int-uint) 或 [`Float*`](/zh/reference/data-types/float)
+* `x` — 整数、浮点数、`String` 或 `FixedString` 值。[`(U)Int*`](/zh/reference/data-types/int-uint) 或 [`Float*`](/zh/reference/data-types/float) 或 [`String`](/zh/reference/data-types/string) 或 [`FixedString`](/zh/reference/data-types/fixedstring)
 
 **返回值**
 
-返回 `x` 中值为 1 的位数。[`UInt8`](/zh/reference/data-types/int-uint)。
+返回 `x` 中值为 1 的位数：
+
+* 对于浮点数或最多 128 位的整数，返回 [`UInt8`](/zh/reference/data-types/int-uint)。
+* 对于 256 位或 512 位整数，返回 [`UInt16`](/zh/reference/data-types/int-uint)。
+* 对于 `String`，返回 [`UInt64`](/zh/reference/data-types/int-uint)。
+* 对于 `FixedString`，返回 [`UInt32`](/zh/reference/data-types/int-uint) (自 27.1 版本起；更早的版本返回 `UInt16`) 。
 
 <Note>
   该函数不会将输入值转换为更大的类型 ([符号扩展](https://en.wikipedia.org/wiki/Sign_extension)) 。
@@ -131,7 +136,7 @@ bitHammingDistance(x, y)
 
 **返回值**
 
-返回 `x` 和 `y` 之间的 Hamming 距离。[`UInt8`](/zh/reference/data-types/int-uint)
+返回 `x` 和 `y` 之间的 Hamming 距离：若 `x` 或 `y` 的位数不少于 256，则返回 `UInt16`，否则返回 `UInt8`。[`UInt8`](/zh/reference/data-types/int-uint) 或 [`UInt16`](/zh/reference/data-types/int-uint)
 
 **示例**
 

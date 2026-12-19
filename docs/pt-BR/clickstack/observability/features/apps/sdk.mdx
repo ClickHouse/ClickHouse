@@ -1,0 +1,338 @@
+---
+slug: /clickstack/observability/features/apps/sdk
+title: 'SDK e tempo de execução de apps'
+sidebarTitle: 'SDK e tempo de execução'
+description: 'Referência para escrever código de apps do ClickHouse Observability: o contrato do app, os módulos disponíveis, o SDK @hdx/app, os limites de consultas e as restrições do sandbox.'
+doc_type: 'reference'
+keywords: ['ClickStack', 'observability', 'apps', 'SDK', '@hdx/app', 'useQuery', 'React', 'TSX', 'sandbox', 'Terraform']
+---
+
+import { BetaBadge } from "/snippets/pt-BR/components/BetaBadge/BetaBadge.jsx";
+
+<BetaBadge />
+
+Esta página descreve a interface disponível para o código de apps. Use-a para ler ou revisar o código de um app ou para escrever o seu próprio, por exemplo, ao [gerenciar apps com Terraform](/pt-BR/clickstack/observability/features/apps/overview#manage-apps-with-terraform). Ela descreve a versão 1 do tempo de execução, exibida como **Runtime v1** na página About de um app.
+
+## Estrutura do app {#app-structure}
+
+Um app é um único arquivo TSX, `App.tsx`, que exporta um componente React como exportação padrão (default export). O ClickStack compila o arquivo ao salvá-lo e renderiza o componente em um sandbox. O arquivo só pode importar os [módulos fornecidos pelo tempo de execução](#available-modules).
+
+```tsx
+import { Stack, Title, Text } from '@mantine/core';
+import { useQuery } from '@hdx/app';
+
+export default function App() {
+  const { data, loading, error } = useQuery<{ total: number }>(
+    `SELECT count() AS total
+     FROM otel_logs
+     WHERE Timestamp >= fromUnixTimestamp64Milli({startDateMilliseconds:Int64})
+       AND Timestamp < fromUnixTimestamp64Milli({endDateMilliseconds:Int64})`,
+    { sourceId: 'your-log-source-id', title: 'Total log events' },
+  );
+  if (loading) return <Text>Loading…</Text>;
+  if (error) return <Text c="red">{error}</Text>;
+  return (
+    <Stack p="md">
+      <Title order={3}>Log events</Title>
+      <Text size="xl">{data[0]?.total}</Text>
+    </Stack>
+  );
+}
+```
+
+Um arquivo sem exportação padrão falha com o erro &quot;The app must `export default` a React component&quot;. A importação de um módulo que o tempo de execução não fornece falha quando o app é salvo ou quando o `terraform plan` o valida.
+
+## Módulos disponíveis {#available-modules}
+
+| Módulo                                                                                                                                                                                      | Versão principal | Notas                                                                                                  |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------- | ------------------------------------------------------------------------------------------------------ |
+| `react`                                                                                                                                                                                     | 19               |                                                                                                        |
+| `react-dom`                                                                                                                                                                                 | 19               | Somente `createPortal` e `flushSync`. `react-dom/client` não está disponível.                          |
+| `@mantine/core`, `@mantine/hooks`                                                                                                                                                           | 9                | O tema acompanha o modo claro ou escuro do ClickStack.                                                 |
+| `recharts`                                                                                                                                                                                  | 3                |                                                                                                        |
+| `dayjs`                                                                                                                                                                                     | 1                |                                                                                                        |
+| `@tabler/icons-react`                                                                                                                                                                       | 3                | Um conjunto fixo de ícones, listados abaixo. Os demais ícones são renderizados como um ponto genérico. |
+| `d3`                                                                                                                                                                                        |                  | Reúne os pacotes `d3-*` abaixo.                                                                        |
+| `d3-array`, `d3-axis`, `d3-brush`, `d3-color`, `d3-drag`, `d3-force`, `d3-format`, `d3-hierarchy`, `d3-interpolate`, `d3-scale-chromatic`, `d3-selection`, `d3-shape`, `d3-time`, `d3-zoom` | 3                | Outros pacotes do D3, como `d3-geo` e `d3-sankey`, não estão disponíveis.                              |
+| `d3-scale`, `d3-time-format`                                                                                                                                                                | 4                |                                                                                                        |
+| `@hdx/app`                                                                                                                                                                                  |                  | O [SDK do app](#hdx-app-sdk).                                                                          |
+
+<Accordion title="Ícones disponíveis">
+  `IconActivity`, `IconAlertCircle`, `IconAlertTriangle`, `IconArrowDown`, `IconArrowLeft`, `IconArrowRight`, `IconArrowUp`, `IconBell`, `IconBolt`, `IconBug`, `IconChartBar`, `IconChartLine`, `IconChartPie`, `IconCheck`, `IconChevronDown`, `IconChevronLeft`, `IconChevronRight`, `IconChevronUp`, `IconCircleCheck`, `IconCircleX`, `IconClock`, `IconCloud`, `IconCode`, `IconCpu`, `IconCreditCard`, `IconDatabase`, `IconDots`, `IconExternalLink`, `IconEye`, `IconFileText`, `IconFilter`, `IconFlame`, `IconGauge`, `IconHeartbeat`, `IconHourglass`, `IconInfoCircle`, `IconLink`, `IconList`, `IconMail`, `IconMapPin`, `IconMaximize`, `IconNetwork`, `IconPackage`, `IconPlayerPause`, `IconPlayerPlay`, `IconPoint`, `IconRefresh`, `IconRocket`, `IconRoute`, `IconSearch`, `IconServer`, `IconSettings`, `IconShoppingCart`, `IconStack2`, `IconStar`, `IconTable`, `IconTarget`, `IconTerminal`, `IconTimeline`, `IconTrendingDown`, `IconTrendingUp`, `IconTruck`, `IconUser`, `IconUsers`, `IconWorld`, `IconX`
+</Accordion>
+
+## O SDK @hdx/app {#hdx-app-sdk}
+
+O `@hdx/app` conecta o aplicativo ao ClickStack: ele executa consultas, lê e define o intervalo de tempo, lista as fontes de dados e abre visualizações do ClickStack.
+
+### Tipos {#types}
+
+```ts
+// Every query targets exactly one of sourceId or connectionId.
+type QueryTarget =
+  | { sourceId: string; connectionId?: never }
+  | { connectionId: string; sourceId?: never };
+
+type QueryOptions = QueryTarget & {
+  title?: string; // a string literal; listed with the query on the About page
+  params?: Record<string, string | number | boolean | string[] | number[]>;
+  maxRows?: number; // default 5000, at most 10000
+};
+
+type Row = Record<string, unknown>;
+
+type QueryResult<T = Row> = {
+  rows: T[];
+  columns: { name: string; type: string }[]; // ClickHouse name and type
+  truncated: boolean; // true when the result reached maxRows
+};
+
+type UseQueryResult<T = Row> = {
+  data: T[];
+  columns: { name: string; type: string }[];
+  loading: boolean;
+  error: string | null;
+  truncated: boolean;
+  refetch(): void;
+};
+
+type TimeInput = Date | number; // a Date or epoch milliseconds
+
+type OpenOptions = {
+  sourceId: string;
+  where?: string; // up to 20,000 characters
+  whereLanguage?: 'sql' | 'lucene'; // default 'sql'
+  start?: TimeInput; // defaults to the app's time range
+  end?: TimeInput;
+  title?: string; // up to 300 characters
+};
+
+type Source = {
+  id: string;
+  name: string;
+  kind: 'log' | 'trace' | 'session' | 'metric';
+  connection: string; // usable as connectionId
+  from: { databaseName: string; tableName: string };
+  timestampValueExpression: string;
+  serviceNameExpression?: string;
+  bodyExpression?: string;
+  traceIdExpression?: string;
+  durationExpression?: string;
+  // ...other *Expression fields, which are SQL expressions on the table
+  traceSourceId?: string;
+  logSourceId?: string | null;
+  durationPrecision?: number;
+  metricTables?: Record<string, string | undefined>;
+  filterSettings?: {
+    databaseName: string;
+    tableName: string;
+    columns: { name: string; label: string; valueExpression?: string; allowAll?: boolean }[];
+  };
+};
+```
+
+`Source` tem os mesmos campos que uma fonte de dados retornada pela [API de Observabilidade](/pt-BR/clickstack/observability/api-reference).
+
+### useQuery {#usequery}
+
+```ts
+function useQuery<T = Row>(
+  sql: string,
+  options: QueryOptions & { enabled?: boolean },
+): UseQueryResult<T>;
+```
+
+Um hook do React que executa uma consulta SQL do ClickHouse em uma fonte de dados ou conexão.
+
+* Ele é executado novamente quando `sql`, `options` ou o intervalo de tempo mudam, e cancela qualquer execução que tenha sido substituída por uma mais recente.
+* Consultas idênticas (mesmo SQL, params e intervalo de tempo) são armazenadas em cache por 20 segundos. `refetch` executa a consulta novamente, ignorando o cache.
+* Enquanto `enabled` for `false`, nada é executado, e `data`, `columns` e `truncated` mantêm seus últimos valores (vazios antes da primeira execução).
+* `T` descreve a estrutura da linha. Essa estrutura não é verificada em relação ao SQL.
+* Quando `truncated` é `true`, o resultado atingiu `maxRows` e algumas linhas podem estar ausentes. Agregue mais os dados ou restrinja a consulta.
+
+```tsx
+const [service] = useUrlState('service', 'checkout');
+const latency = useQuery<{ ts: string; p99: number }>(
+  `SELECT toStartOfInterval(Timestamp, INTERVAL {intervalSeconds:Int64} SECOND) AS ts,
+          quantile(0.99)(Duration) AS p99
+   FROM otel_traces
+   WHERE ServiceName = {service:String}
+     AND Timestamp >= fromUnixTimestamp64Milli({startDateMilliseconds:Int64})
+     AND Timestamp < fromUnixTimestamp64Milli({endDateMilliseconds:Int64})
+   GROUP BY ts ORDER BY ts`,
+  { sourceId: TRACES_SOURCE_ID, params: { service }, title: 'p99 latency' },
+);
+```
+
+### query {#query}
+
+```ts
+function query<T = Row>(sql: string, options: QueryOptions): Promise<QueryResult<T>>;
+```
+
+Executa uma consulta uma única vez no intervalo de tempo atual, por exemplo, em um handler de eventos. Em caso de falha, a promise é rejeitada com um `Error` cuja propriedade `sql` contém a consulta que falhou.
+
+### Parâmetros de consulta {#query-parameters}
+
+O ClickStack adiciona estes parâmetros a todas as consultas para o intervalo de tempo atual:
+
+| Parameter                       | Valor                                                                                     |
+| ------------------------------- | ----------------------------------------------------------------------------------------- |
+| `{startDateMilliseconds:Int64}` | Início do intervalo, em milissegundos desde a época Unix.                                 |
+| `{endDateMilliseconds:Int64}`   | Fim do intervalo, em milissegundos desde a época Unix.                                    |
+| `{intervalSeconds:Int64}`       | Tamanho de bucket definido automaticamente pelo ClickStack para o intervalo, em segundos. |
+| `{intervalMilliseconds:Int64}`  | O mesmo tamanho de bucket, em milissegundos.                                              |
+
+Use-os para filtrar todas as consultas pela coluna de timestamp da fonte de dados, de modo que o app acompanhe o seletor de tempo:
+
+```sql
+WHERE Timestamp >= fromUnixTimestamp64Milli({startDateMilliseconds:Int64})
+  AND Timestamp < fromUnixTimestamp64Milli({endDateMilliseconds:Int64})
+```
+
+Passar qualquer um desses nomes em `params` gera um erro. Passe seus próprios valores em `params` e referencie-os como [parâmetros de consulta](/pt-BR/reference/syntax#defining-and-using-query-parameters), como `{service:String}`. Use parâmetros em vez de inserir valores diretamente na string SQL.
+
+### useTimeRange e setTimeRange {#usetimerange}
+
+```ts
+function useTimeRange(): {
+  start: Date;
+  end: Date;
+  startMs: number;
+  endMs: number;
+  intervalSeconds: number;
+  intervalMilliseconds: number;
+  setTimeRange(start: TimeInput, end: TimeInput): void;
+};
+
+function setTimeRange(start: TimeInput, end: TimeInput): void;
+```
+
+`useTimeRange` retorna o intervalo de tempo atual do app e o tamanho do bucket, sendo atualizado sempre que o usuário altera o seletor de tempo. `setTimeRange` altera o seletor de tempo, por exemplo, para dar zoom em um intervalo selecionado em um gráfico.
+
+### useColorScheme {#usecolorscheme}
+
+```ts
+function useColorScheme(): 'dark' | 'light';
+```
+
+Retorna o esquema de cores atual do ClickStack. Use-o para cores que o Mantine não estiliza pelo tema, como as séries de gráficos.
+
+### useSources {#usesources}
+
+```ts
+function useSources(): Source[];
+```
+
+Retorna as fontes de dados da equipe, para apps que permitem ao usuário escolher uma delas. Fontes de dados desabilitadas e fontes de dados PromQL não são incluídas.
+
+### openEvents, openTrace e openSearch {#drill-downs}
+
+```ts
+function openEvents(opts: OpenOptions): void;
+function openTrace(opts: { traceId: string; sourceId: string; timestamp?: TimeInput }): void;
+function openSearch(opts: OpenOptions): void;
+```
+
+Essas funções abrem as visualizações nativas do ClickStack, de modo que os apps não precisam criar suas próprias visualizações de detalhes.
+
+* `openEvents` abre a lista de eventos de uma fonte de dados, filtro e janela de tempo em um painel deslizante sobre o app. Cada linha abre o painel lateral completo do evento.
+* `openTrace` abre a visualização de trace em cascata em um painel deslizante. `sourceId` deve ser uma fonte de traces.
+* `openSearch` abre a página **Busca** em uma nova aba, depois que o usuário confirma o filtro.
+
+Com `whereLanguage: 'sql'` (o padrão), `where` é uma expressão booleana em SQL do ClickHouse sobre as colunas da fonte de dados; coloque os valores entre aspas com [`sqlString`](#sqlstring). Com `'lucene'`, `where` usa a sintaxe de pesquisa do ClickStack, como `service:"api" level:error`.
+
+Se o ClickStack rejeitar uma chamada, por exemplo, devido a um `sourceId` desconhecido, a chamada será reportada como um [erro do app](#errors).
+
+```tsx
+<Button
+  onClick={() =>
+    openEvents({
+      sourceId: LOGS_SOURCE_ID,
+      where: `ServiceName = ${sqlString(row.ServiceName)} AND SeverityText = 'error'`,
+      title: `Errors in ${row.ServiceName}`,
+    })
+  }
+>
+  Show errors
+</Button>
+```
+
+### useUrlState {#useurlstate}
+
+```ts
+type UrlStateValue = string | number | boolean | string[];
+// The type a default stands for, e.g. string for 'overview', so any string can be set.
+type UrlStateType<T extends UrlStateValue> = T extends string
+  ? string
+  : T extends number
+    ? number
+    : T extends boolean
+      ? boolean
+      : string[];
+type UrlStateSetter<T> = (value: T | null | ((prev: T) => T | null)) => void;
+
+function useUrlState<T extends UrlStateValue>(
+  key: string,
+  defaultValue: T,
+): [UrlStateType<T>, UrlStateSetter<UrlStateType<T>>];
+```
+
+Funciona como `React.useState`, mas armazena o valor na URL da página como o parâmetro `app_<key>`. Estados como a aba ou o filtro selecionado são preservados quando o usuário copia o link ou recarrega a página.
+
+* `defaultValue` define o tipo (string, número, booleano ou array de strings) e é lido apenas na primeira renderização. Ele é retornado enquanto a URL não tiver valor para a chave ou tiver um valor que não possa ser interpretado como esse tipo.
+* O setter aceita um valor ou uma função de atualização. Definir `null` remove o parâmetro.
+* As chaves começam com uma letra, seguida de até 39 letras, dígitos ou sublinhados.
+* Um app pode usar até 20 chaves, 100 valores por chave e cerca de 2,000 caracteres no total. Gravações maiores que isso lançam uma exceção.
+* As gravações substituem a entrada atual do histórico do navegador em vez de adicionar uma nova.
+
+### sqlString {#sqlstring}
+
+```ts
+function sqlString(value: unknown): string;
+```
+
+Coloca um valor entre aspas como um literal de string do SQL do ClickHouse, para uso em filtros `where` passados para `openEvents` e `openSearch`. Em consultas, use `params` em vez disso.
+
+### Área de transferência {#clipboard}
+
+`navigator.clipboard.writeText` funciona em apps. Ele aceita apenas texto, com até 1,000,000 caracteres, e rejeita caracteres invisíveis ou de controle. O ClickStack exibe uma notificação com uma prévia do texto copiado. A leitura da área de transferência e o `navigator.clipboard.write` não estão disponíveis.
+
+## Consultas {#queries}
+
+As consultas do app são executadas no navegador de quem o visualiza e em nome dessa pessoa: elas usam as credenciais do ClickHouse e o acesso a dados do visualizador, e não o acesso de quem criou o app.
+
+* Cada consulta tem como destino exatamente um entre `sourceId`, uma fonte de dados da equipe, ou `connectionId`, uma conexão da equipe. Não é possível consultar fontes de dados PromQL.
+* As consultas são read-only (`readonly = 1`). Instruções que gravam ou alteram dados falham, assim como funções de tabela que acessam outros sistemas.
+* Cada consulta pode ser executada por no máximo 60 segundos (`max_execution_time`).
+* Uma consulta retorna no máximo `maxRows` linhas: 5,000 por padrão e, no máximo, 10,000. As linhas excedentes são descartadas e `truncated` é definido.
+* Inteiros de 64 bits são retornados como números JSON, e não como strings.
+* O SQL pode ter até 100,000 caracteres.
+* Após um erro de rede transitório, a consulta é tentada novamente uma única vez. Em caso de outros erros, não há nova tentativa.
+* Toda consulta com falha é reportada como um [erro do app](#errors), junto com seu SQL.
+
+A página **About this app** lista todas as chamadas `useQuery` e `query` no código, com o respectivo `title`, número da linha e fonte de dados. Essas informações são extraídas do código quando ele é salvo. Passe `title` como um literal de string para que ele possa ser lido. Para SQL construído em tempo de execução, é exibida a indicação &quot;construído em tempo de execução&quot; em vez da consulta completa.
+
+## Sandbox e restrições {#sandbox}
+
+O ClickStack renderiza cada app dentro de iframes aninhados com `sandbox="allow-scripts"` e uma Content Security Policy rigorosa. O app é executado com uma origem opaca, isolada do ClickStack e dos outros apps. Por isso, o código do app não pode:
+
+* Fazer requisições de rede: nada de `fetch`, `XMLHttpRequest`, WebSockets ou `EventSource`. Todos os dados chegam por meio de `@hdx/app`.
+* Carregar scripts, folhas de estilo, imagens ou fontes externos. Imagens e fontes funcionam apenas como URLs `data:` ou `blob:`.
+* Usar cookies, `localStorage`, `sessionStorage` ou IndexedDB. Use [`useUrlState`](#useurlstate) para estados que precisam persistir.
+* Usar `eval` ou `new Function`, nem iniciar web workers.
+* Abrir janelas ou abas, navegar pela página ou incorporar frames. Em vez disso, use as [funções de drill-down](#drill-downs).
+* Enviar formulários: envios de `<form>` são bloqueados, portanto `onSubmit` nunca dispara. Em vez disso, trate `onClick` ou `onKeyDown`.
+* Usar WebRTC, que é removido pelo tempo de execução.
+
+Os apps também não podem gravar dados, enviar notificações, ler dashboards ou buscas salvas, nem chamar modelos de IA.
+
+## Erros {#errors}
+
+Se um app falhar, o ClickStack exibirá uma das seguintes mensagens no lugar dele:
+
+* **This app failed to load**: o código lançou um erro ao ser carregado ou não tem uma exportação padrão.
+* **This app crashed while rendering**: o componente lançou um erro durante a renderização.
+* **The app runtime failed to load** ou **The app runtime doesn&#39;t match this app**: o ambiente de tempo de execução em sandbox não foi iniciado ou não corresponde à versão com que o app foi salvo. Esses erros não são causados pelo código do app.
+
+Erros de tempo de execução, erros de renderização e consultas que falharam são reunidos em **The app reported errors** no painel do construtor, onde a opção **Ask the builder to fix it** os envia ao construtor. Exiba também os erros de consulta na UI do app, usando o `error` retornado por `useQuery` ou a rejeição de `query`. Não é preciso registrá-los em log nem reportá-los manualmente.

@@ -54,16 +54,16 @@ https://mcp.clickhouse.cloud/mcp
 إذا كان عميل MCP يعمل على مضيف بعيد أو غير تفاعلي، بحيث يتعذّر عمليًا استخدام تدفق OAuth عبر المتصفح، فاستخدم [مفتاح API لـ ClickHouse Cloud](/ar/cloud/manage/openapi) للمصادقة بدلًا من ذلك.
 
 1. في وحدة تحكم ClickHouse Cloud، افتح مؤسستك واختر **API Keys**.
-2. أنشئ مفتاحًا يتضمن الحد الأدنى من الأدوار والأذونات اللازمة للمؤسسات والخدمات التي يحتاج عميل MCP إلى الوصول إليها، ثم نزّل معرّف المفتاح والـ Secret الخاص به.
+2. أنشئ مفتاحًا يتضمن الحد الأدنى من الأدوار والصلاحيات اللازمة للمؤسسات والخدمات التي يحتاج عميل MCP إلى الوصول إليها، ثم نزّل معرّف المفتاح والـ Secret الخاص به.
 
-   لإنشاء المفتاح باستخدام [`clickhousectl`](/ar/concepts/features/interfaces/cli) بدلًا من ذلك، اعثر على معرّف دور، ثم أنشئ المفتاح مع قائمة سماح لعناوين IP خاصة بمضيف MCP. يحتاج `clickhousectl` إلى مفتاح API موجود يملك صلاحية إنشاء المفاتيح:
+   لإنشاء المفتاح باستخدام [`clickhousectl`](/ar/concepts/features/interfaces/cli) بدلًا من ذلك، اعثر على معرّف دور، ثم أنشئ المفتاح مع قائمة سماح لعناوين IP خاصة بمضيف MCP. يحتاج `clickhousectl` إلى مفتاح API يملك صلاحية إنشاء المفاتيح (إما مفتاح موجود أو مفتاح محدود النطاق تحصل عليه من `clickhousectl cloud access request --purpose "Create MCP API key"`):
 
    ```bash
-   clickhousectl cloud org role list
-   clickhousectl cloud key create --name mcp-headless --role-id <role_id> --ip-allow <host_ip>/32
+   clickhousectl cloud org role list --org <org_id_or_name>
+   clickhousectl cloud key create --org <org_id_or_name> --name mcp-headless --role-id <role_id> --ip-allow <host_ip>/32
    ```
 
-   يطبع الأمر معرّف المفتاح الجديد والـ Secret الخاص به مرة واحدة فقط؛ احفظهما في مدير الأسرار لديك. بدون `--ip-allow`، تكون قائمة السماح لعناوين IP الخاصة بالمفتاح فارغة وتمنع أي وصول.
+   إذا كنت قد ثبّتّ مؤسسة للمشروع مسبقًا باستخدام `clickhousectl cloud use --org <org_id_or_name>`، فيمكنك حذف `--org`. يطبع الأمر معرّف المفتاح الجديد والـ Secret الخاص به مرة واحدة فقط؛ احفظهما في مدير الأسرار لديك. بدون `--ip-allow`، تكون قائمة السماح لعناوين IP الخاصة بالمفتاح فارغة وتمنع أي وصول.
 3. لكل خدمة ClickHouse يحتاج عميل MCP إلى الاستعلام منها، هيّئ نقطة نهاية API عامة للاستعلام:
 
    * تأكد من أن الخدمة نشطة، ثم افتح **Settings** &gt; **Query API Endpoints**.

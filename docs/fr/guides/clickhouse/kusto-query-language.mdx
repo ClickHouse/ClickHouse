@@ -154,28 +154,28 @@ Les éléments suivants sont rejetés avec une erreur d’analyse plutôt que tr
 * **Les durées sont des valeurs `Interval`.** `1d` devient `toIntervalNanosecond(86400000000000)`.
   Définissez `interval_output_format = 'kusto'` pour les afficher au format Kusto (`1.00:00:00`) plutôt
   que sous forme de nombre.
-* **La division suit les règles de Kusto** : `7 / 2` donne `3`, car les deux opérandes sont des entiers, et une
+* **La division suit les règles de Kusto** : `7 / 2` donne `3`, car les deux opérandes sont des entiers, et une
   durée divisée par une durée donne leur rapport réel (`15ms / 10ms` donne `1.5`). Ce comportement est
   implémenté par `kqlDivide`, qui se base sur les types d&#39;arguments.
 * **La soustraction de deux valeurs date-heure donne un nombre de secondes**, alors que Kusto renvoie une durée.
   L&#39;ajout ou la soustraction d&#39;une durée fonctionne comme prévu.
 * **`sort` trie par défaut par ordre décroissant**, contrairement à SQL, et place les valeurs nulles à l&#39;extrémité inférieure.
 * **`project-rename` déplace la colonne renommée à la fin** de la ligne. Kusto conserve sa
-  position d&#39;origine ; reproduire ce comportement nécessiterait de connaître le schéma lors de l&#39;analyse.
+  position d&#39;origine ; reproduire ce comportement nécessiterait de connaître le schéma lors de l&#39;analyse.
 * **`union` exige que les opérandes aient des schémas compatibles.** Kusto étend le résultat à l&#39;union de
-  toutes les colonnes et complète avec des valeurs nulles ; `UNION ALL` de ClickHouse ne le fait pas.
+  toutes les colonnes et complète avec des valeurs nulles ; `UNION ALL` de ClickHouse ne le fait pas.
 * **Les opérateurs sur les chaînes sont des fonctions de correspondance, et non des motifs `LIKE`.** `contains '50%'` recherche
   un signe pour cent littéral.
 * **`geo_*` prend la longitude avant la latitude**, comme Kusto. `geo_distance_2points` utilise
   `greatCircleDistance` de ClickHouse, une approximation rapide qui diffère de Kusto au
-  quatrième chiffre significatif — environ 600 m sur 1 500 km — et `use_spheroid = true` sélectionne
-  `geoDistance`, la formule ellipsoïdale, comme dans Kusto. Une correspondance exacte n&#39;est pas l&#39;objectif :
+  quatrième chiffre significatif — environ 600 m sur 1 500 km — et `use_spheroid = true` sélectionne
+  `geoDistance`, la formule ellipsoïdale, comme dans Kusto. Une correspondance exacte n&#39;est pas l&#39;objectif :
   ces fonctions servent généralement au filtrage plutôt qu&#39;à la génération de rapports. Notez qu&#39;une coordonnée hors de
-  [-180, 180] ou [-90, 90] produit un nombre dénué de sens plutôt que la valeur nulle renvoyée par Kusto :
+  [-180, 180] ou [-90, 90] produit un nombre dénué de sens plutôt que la valeur nulle renvoyée par Kusto :
   aucune fonction ClickHouse ne vérifie la plage de ses arguments, et cette vérification coûterait huit
   comparaisons par ligne.
-* **`dayofweek()` renvoie une durée**, et non un nombre : un lundi vaut `1.00:00:00`.
-* **`tohex()` affiche une valeur négative sur 64 bits.** Kusto l&#39;affiche selon la largeur du
+* **`dayofweek()` renvoie une durée**, et non un nombre : un lundi vaut `1.00:00:00`.
+* **`tohex()` affiche une valeur négative sur 64 bits.** Kusto l&#39;affiche selon la largeur du
   propre type de l&#39;argument, ce qui n&#39;est pas visible lors de l&#39;analyse.
 * **Les valeurs date-heure sont de véritables valeurs `DateTime64`**, elles s&#39;affichent donc au format ClickHouse
   (`2017-01-01 00:00:00`) plutôt qu&#39;au format Kusto (`2017-01-01T00:00:00.0000000`). L&#39;implémentation précédente
@@ -183,6 +183,10 @@ Les éléments suivants sont rejetés avec une erreur d’analyse plutôt que tr
   ou triée comme une valeur date-heure.
 * **Les agrégats paramétriques de ClickHouse** (`quantileExact(0.5)(x)`) n&#39;ont pas d&#39;équivalent en KQL.
   Utilisez une alternative nommée telle que `medianExact(x)`.
+* **Les noms de colonnes commençant par `__kql_` sont réservés.** Le traducteur génère de tels noms
+  pour ses propres colonnes : `__kql_groupkey_N` pour une clé `summarize` calculée, et
+  `__kql_join_key_N` pour le côté supprimé par une semi-jointure ou une anti-jointure. Une requête portant sur l&#39;une de vos
+  colonnes portant l&#39;un de ces noms peut échouer, ou renvoyer un résultat sans cette colonne.
 
 ## Signaler un problème {#reporting-a-problem}
 

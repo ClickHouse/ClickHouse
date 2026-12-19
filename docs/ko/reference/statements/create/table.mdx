@@ -64,20 +64,20 @@ CREATE TABLE [IF NOT EXISTS] [db2.]table_clone CLONE AS [db.]table [ENGINE = eng
 기존 테이블과 동일한 스키마(schema)와 데이터를 가진 테이블을 생성합니다. 새 테이블이 생성된 후 `db.table`의 모든 파티션이 이 테이블에 ATTACH됩니다. 즉, 생성과 동시에 `db.table`의 데이터가 `db2.table_clone`으로 복제됩니다.
 
 <Note>
-  대상 데이터베이스가 [Replicated](/ko/reference/engines/database-engines/replicated) 데이터베이스 엔진을 사용하는 경우 `CLONE AS`는 지원되지 않습니다.
+  `ON CLUSTER`와 함께 사용하거나 대상 데이터베이스가 [Replicated](/ko/reference/engines/database-engines/replicated) 데이터베이스 엔진을 사용하는 경우 `CLONE AS`는 지원되지 않습니다.
 
   대신 다음을 사용하십시오.
 
   ```sql
-  CREATE TABLE [IF NOT EXISTS] [db2.]table_clone AS [db.]table [ENGINE = engine];
-  ALTER TABLE [db2.]table_clone ATTACH PARTITION ALL FROM [db.]table;
+  CREATE TABLE [IF NOT EXISTS] [db2.]table_clone [ON CLUSTER cluster] AS [db.]table [ENGINE = engine];
+  ALTER TABLE [db2.]table_clone [ON CLUSTER cluster] ATTACH PARTITION ALL FROM [db.]table;
   ```
 </Note>
 
 두 기능 모두에서 테이블에 다른 엔진을 지정할 수 있습니다.
 엔진을 지정하지 않으면 원본 테이블(`db.table`)과 동일한 엔진이 사용됩니다.
 
-스키마를 복사하려면 `db.table`에 대한 `SHOW COLUMNS` 권한(privilege)이 필요합니다. 상속받는 정의에 `SHOW CREATE TABLE`에서 마스킹되는 자격 증명이 포함된 경우에는 새 테이블이 해당 자격 증명으로 데이터를 읽을 수 있으므로 `SELECT` 권한도 함께 필요합니다.
+스키마를 복사하려면 `db.table`에 대한 `SHOW COLUMNS` 권한(privilege)이 필요합니다. 상속받는 정의에 `SHOW CREATE TABLE`에서 마스킹되는 자격 증명이 포함된 경우에는 새 테이블이 해당 자격 증명으로 데이터를 읽을 수 있으므로 `SELECT` 권한도 함께 필요합니다. 버전 26.12부터는 `db.table`에 대해 사용자에게 행 정책(row policy)이 적용되는 경우에도 이러한 복사가 거부됩니다. 정책이 숨기는 행을 새 테이블이 읽게 되기 때문입니다. [`inherit_table_secrets_requires_grant`](/ko/reference/settings/server-settings/settings/access-control#access_control_improvements) 서버 설정이 활성화되어 있으면, 이러한 복사에는 `SELECT` 권한과 행 정책이 없어야 한다는 조건 대신 `db.table`에 대한 [`INHERIT TABLE SECRETS`](/ko/reference/statements/grant#inherit-table-secrets) 권한이 필요합니다.
 
 ### 테이블 함수를 사용하여 테이블 생성 {#from-a-table-function}
 

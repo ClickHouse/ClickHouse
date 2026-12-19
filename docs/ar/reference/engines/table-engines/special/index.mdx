@@ -12,7 +12,9 @@ doc_type: 'reference'
 * [عائلة محركات Log](/ar/reference/engines/table-engines/log-family/index) للبيانات المؤقتة الصغيرة.
 * [محركات الجداول للتكاملات](/ar/reference/engines/table-engines/integrations/index).
 
-أما المحركات المتبقية، فهي فريدة من حيث الغرض ولم تُصنَّف ضمن عائلات بعد، لذا أُدرجت ضمن هذه الفئة &quot;الخاصة&quot;.
+أما المحركات المتبقية، فهي فريدة من حيث الغرض ولم تُصنَّف ضمن عائلات بعد، لذا أُدرجت ضمن هذه الفئة &quot;الخاصة&quot;.
+
+على غرار المحرك [`Distributed`](/ar/reference/engines/table-engines/special/distributed)، لا يخزّن محركا الجداول [`Remote`](/ar/reference/engines/table-engines/special/remote) و`RemoteSecure` أي بيانات خاصة بهما، لكنهما يتيحان معالجة الاستعلامات الموزعة عبر خادم ClickHouse بعيد واحد أو أكثر، مع تنفيذ عمليات القراءة بالتوازي تلقائيًا. وبخلاف `Distributed`، يُنشئان العنقود من تعبير عنوان (أو من مجموعة مسمّاة) بدلًا من تكوين الخادم، لذا يعملان في الحالات التي يتعذّر فيها تحرير ذلك التكوين، بما في ذلك ClickHouse Cloud حيث يكون `Distributed` غير متاح.
 
 {/* يُولَّد جدول المحتويات لهذه الصفحة تلقائيًا بواسطة 
   https://github.com/ClickHouse/clickhouse-docs/blob/main/scripts/autogenerate-table-of-contents.sh

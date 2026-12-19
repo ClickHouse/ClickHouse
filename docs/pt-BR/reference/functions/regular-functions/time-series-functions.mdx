@@ -60,6 +60,8 @@ Introduzido em: v24.2.0
 
 Detecta valores atípicos em dados de série temporal usando [Tukey Fences](https://en.wikipedia.org/wiki/Outlier#Tukey%27s_fences).
 
+Valores `NaN` são ignorados no cálculo dos quartis, e sua pontuação é `NaN`. A série precisa ter pelo menos quatro elementos. Se tiver menos de quatro valores diferentes de `NaN`, todas as pontuações serão `NaN`.
+
 **Sintaxe**
 
 ```sql
@@ -153,9 +155,11 @@ SELECT seriesPeriodDetectFFT(arrayMap(x -> abs((x % 6) - 3), range(1000))) AS pr
 
 Introduzido em: v26.1.0
 
-Copia uma tag específica de um grupo de tags (`src_group`) para outro (`dest_group`).
-A função substitui todos os valores anteriores da tag copiada em `dest_group`.
-Se a tag copiada não estiver presente em `src_group`, a função também a removerá de `dest_group`.
+Copia um rótulo específico de um conjunto de rótulos (`src_tags`) para outro (`dest_tags`).
+A função substitui qualquer valor anterior do rótulo copiado em `dest_tags`.
+Se o rótulo copiado não estiver presente em `src_tags`, a função também o removerá de `dest_tags`.
+Os rótulos também podem ser passados como grupos de rótulos (consulte [timeSeriesTagsToGroup](/pt-BR/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup)); nesse caso, a função também retorna um grupo.
+Tanto `dest_tags` quanto `src_tags` devem ser passados da mesma forma: ambos como rótulos ou ambos como grupos.
 A função imita a lógica de cópia dos modificadores
 [group left/group right](https://prometheus.io/docs/prometheus/latest/querying/operators/#group-modifiers) do Prometheus.
 
@@ -166,22 +170,36 @@ A função imita a lógica de cópia dos modificadores
 **Sintaxe**
 
 ```sql
-timeSeriesCopyTag(dest_group, src_group, tag_to_copy)
+timeSeriesCopyTag(dest_tags, src_tags, tag_to_copy)
 ```
 
 **Argumentos**
 
-* `dest_group` — O grupo de tags de destino. [`UInt64`](/pt-BR/reference/data-types/int-uint)
-* `src_group` — O grupo de tags de origem. [`UInt64`](/pt-BR/reference/data-types/int-uint)
-* `tag_to_copy` — O nome da tag a ser copiada. [`String`](/pt-BR/reference/data-types/string)
+* `dest_tags` — O conjunto de rótulos de destino: um mapa de nomes de rótulos para valores de rótulos ou um array de pares (tag&#95;name, tag&#95;value). Um grupo de rótulos também é aceito. [`Map(String, String)`](/pt-BR/reference/data-types/map) ou [`Array(Tuple(String, String))`](/pt-BR/reference/data-types/array) ou [`UInt64`](/pt-BR/reference/data-types/int-uint)
+* `src_tags` — O conjunto de rótulos de origem, passado da mesma forma que `dest_tags`. [`Map(String, String)`](/pt-BR/reference/data-types/map) ou [`Array(Tuple(String, String))`](/pt-BR/reference/data-types/array) ou [`UInt64`](/pt-BR/reference/data-types/int-uint)
+* `tag_to_copy` — O nome do rótulo a ser copiado. [`String`](/pt-BR/reference/data-types/string)
 
 **Valor retornado**
 
-Retorna um grupo de tags que contém as tags de `dest_group`, junto com as tags copiadas de `src_group`. [`UInt64`](/pt-BR/reference/data-types/int-uint)
+Os rótulos de `dest_tags`, junto com o rótulo copiado de `src_tags`. Se forem passados grupos, um grupo será retornado. [`Map(String, String)`](/pt-BR/reference/data-types/map) ou [`UInt64`](/pt-BR/reference/data-types/int-uint)
 
 **Exemplos**
 
 **Exemplo**
+
+```sql title=Query
+SELECT timeSeriesCopyTag(map('__name__', 'http_requests_count', 'env', 'dev'),
+                         map('__name__', 'http_codes', 'code', '404'),
+                         '__name__') AS tags
+```
+
+```response title=Response
+┌─tags──────────────────────────────────┐
+│ {'__name__':'http_codes','env':'dev'} │
+└───────────────────────────────────────┘
+```
+
+**Rótulos passados como grupo**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS dest_group,
@@ -200,9 +218,11 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 
 Introduzido em: v26.1.0
 
-Copia as tags especificadas de um grupo de tags (`src_group`) para outro (`dest_group`).
-A função substitui quaisquer valores anteriores das tags copiadas em `dest_group`.
-Se algumas das tags copiadas não estiverem presentes em `src_group`, a função também as removerá de `dest_group`.
+Copia os rótulos especificados de um conjunto de rótulos (`src_tags`) para outro (`dest_tags`).
+A função substitui quaisquer valores anteriores dos rótulos copiados em `dest_tags`.
+Se alguns dos rótulos copiados não estiverem presentes em `src_tags`, a função também os removerá de `dest_tags`.
+Os rótulos também podem ser passados como grupos de rótulos (consulte [timeSeriesTagsToGroup](/pt-BR/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup)); nesse caso, a função também retorna um grupo.
+Tanto `dest_tags` quanto `src_tags` devem ser passados da mesma forma: ambos como rótulos ou ambos como grupos.
 A função reproduz a lógica de cópia dos modificadores
 [group left/group right](https://prometheus.io/docs/prometheus/latest/querying/operators/#group-modifiers) do Prometheus.
 
@@ -213,22 +233,36 @@ A função reproduz a lógica de cópia dos modificadores
 **Sintaxe**
 
 ```sql
-timeSeriesCopyTags(dest_group, src_group, tags_to_copy)
+timeSeriesCopyTags(dest_tags, src_tags, tags_to_copy)
 ```
 
 **Argumentos**
 
-* `dest_group` — O grupo de tags de destino. [`UInt64`](/pt-BR/reference/data-types/int-uint)
-* `src_group` — O grupo de tags de origem. [`UInt64`](/pt-BR/reference/data-types/int-uint)
-* `tags_to_copy` — Os nomes das tags a copiar. [`Array(String)`](/pt-BR/reference/data-types/array)
+* `dest_tags` — O conjunto de rótulos de destino: um mapa que associa nomes de rótulos a valores de rótulos ou um array de pares (tag&#95;name, tag&#95;value). Um grupo de rótulos também é aceito. [`Map(String, String)`](/pt-BR/reference/data-types/map) ou [`Array(Tuple(String, String))`](/pt-BR/reference/data-types/array) ou [`UInt64`](/pt-BR/reference/data-types/int-uint)
+* `src_tags` — O conjunto de rótulos de origem, passado da mesma forma que `dest_tags`. [`Map(String, String)`](/pt-BR/reference/data-types/map) ou [`Array(Tuple(String, String))`](/pt-BR/reference/data-types/array) ou [`UInt64`](/pt-BR/reference/data-types/int-uint)
+* `tags_to_copy` — Os nomes dos rótulos a copiar. [`Array(String)`](/pt-BR/reference/data-types/array)
 
 **Valor retornado**
 
-Retorna um grupo de tags que contém as tags de `dest_group` junto com as tags copiadas de `src_group`. [`UInt64`](/pt-BR/reference/data-types/int-uint)
+Os rótulos de `dest_tags` junto com os rótulos copiados de `src_tags`. Se forem passados grupos, será retornado um grupo. [`Map(String, String)`](/pt-BR/reference/data-types/map) ou [`UInt64`](/pt-BR/reference/data-types/int-uint)
 
 **Exemplos**
 
 **Exemplo**
+
+```sql title=Query
+SELECT timeSeriesCopyTags(map('__name__', 'http_requests_count', 'env', 'dev', 'region', 'eu'),
+                          map('__name__', 'http_codes', 'code', '404'),
+                          ['__name__', 'code', 'env']) AS tags
+```
+
+```response title=Response
+┌─tags─────────────────────────────────────────────────┐
+│ {'__name__':'http_codes','code':'404','region':'eu'} │
+└──────────────────────────────────────────────────────┘
+```
+
+**Rótulos passados como um grupo**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS dest_group,
@@ -243,11 +277,52 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 └────────────┴───────────┴──────────────┴──────────────────────────────────────────────────────┘
 ```
 
+## timeSeriesDownsampleSortedArray {#timeSeriesDownsampleSortedArray}
+
+Introduzido em: v26.12.0
+
+Mantém a última amostra de cada intervalo `(k * interval, (k + 1) * interval]`, contado a partir da época Unix, e remove as demais amostras.
+
+As amostras são tuplas ordenadas por timestamp, cujo primeiro elemento é o timestamp. Para as tuplas da coluna `histograms`
+de uma tabela `TimeSeries`, a indicação de redefinição de contador de uma amostra cuja amostra anterior foi removida é detectada novamente.
+
+As regras de `TTL` geradas para a configuração `samples_downsampling_periods` de uma tabela `TimeSeries` usam esta função.
+
+**Sintaxe**
+
+```sql
+timeSeriesDownsampleSortedArray(sorted_samples, interval)
+```
+
+**Argumentos**
+
+* `sorted_samples` — Amostras ordenadas por timestamp, como tuplas cujo primeiro elemento é o timestamp. [`Array(Tuple(DateTime64, ...))`](/pt-BR/reference/data-types/array) ou [`Array(Tuple(DateTime, ...))`](/pt-BR/reference/data-types/array) ou [`Array(Tuple(UInt32, ...))`](/pt-BR/reference/data-types/array)
+* `interval` — Duração dos intervalos em segundos; deve ser uma constante positiva. [`(U)Int8/16/32/64`](/pt-BR/reference/data-types/int-uint)
+
+**Valor retornado**
+
+A última amostra de cada intervalo, com o mesmo tipo de `sorted_samples`. [`Array(Tuple(T1, ...))`](/pt-BR/reference/data-types/array)
+
+**Exemplos**
+
+**Exemplo de uso**
+
+```sql title=Query
+SELECT timeSeriesDownsampleSortedArray([(1501, 66.), (1502, 67.), (1508, 68.), (1512, 69.)]::Array(Tuple(UInt32, Float64)), 6) AS result
+```
+
+```response title=Response
+┌─result────────────────┐
+│ [(1502,67),(1512,69)] │
+└───────────────────────┘
+```
+
 ## timeSeriesExtractTag {#timeSeriesExtractTag}
 
-Introduzida na versão: v26.1.0
+Introduzido em: v26.1.0
 
-Extrai o valor de uma tag específica do grupo. Retorna NULL se não for encontrada.
+Extrai o valor de um rótulo específico de um conjunto de rótulos. Retorna NULL se não for encontrado.
+Os rótulos também podem ser passados como um grupo de rótulos (veja [timeSeriesTagsToGroup](/pt-BR/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup)).
 Veja também a função [timeSeriesGroupToTags()](/pt-BR/reference/functions/regular-functions/time-series-functions#timeSeriesGroupToTags).
 
 <Note>
@@ -257,21 +332,35 @@ Veja também a função [timeSeriesGroupToTags()](/pt-BR/reference/functions/reg
 **Sintaxe**
 
 ```sql
-timeSeriesExtractTag(group)
+timeSeriesExtractTag(tags, tag_to_extract)
 ```
 
 **Argumentos**
 
-* `group` — Um grupo de tags. [`UInt64`](/pt-BR/reference/data-types/int-uint)
-* `tag_to_extract` — O nome de uma tag a ser extraída do grupo [`String`](/pt-BR/reference/data-types/string)
+* `tags` — Um conjunto de rótulos: um mapa de nomes de rótulos para valores de rótulos ou um array de pares (tag&#95;name, tag&#95;value). Um grupo de rótulos também é aceito. [`Map(String, String)`](/pt-BR/reference/data-types/map) ou [`Array(Tuple(String, String))`](/pt-BR/reference/data-types/array) ou [`UInt64`](/pt-BR/reference/data-types/int-uint)
+* `tag_to_extract` — O nome de um rótulo a ser extraído. [`String`](/pt-BR/reference/data-types/string)
 
 **Valor retornado**
 
-Retorna o valor da tag especificada. [`Nullable(String)`](/pt-BR/reference/data-types/nullable)
+Retorna o valor do rótulo especificado. [`Nullable(String)`](/pt-BR/reference/data-types/nullable)
 
 **Exemplos**
 
 **Exemplo**
+
+```sql title=Query
+SELECT map('__name__', 'http_requests_count', 'env', 'dev') AS tags,
+       timeSeriesExtractTag(tags, 'env') AS env,
+       timeSeriesExtractTag(tags, 'instance') AS instance
+```
+
+```response title=Response
+┌─tags───────────────────────────────────────────┬─env─┬─instance─┐
+│ {'__name__':'http_requests_count','env':'dev'} │ dev │ ᴺᵁᴸᴸ     │
+└────────────────────────────────────────────────┴─────┴──────────┘
+```
+
+**Rótulos passados como grupo**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS group,
@@ -334,10 +423,12 @@ SELECT timeSeriesFromGrid('2025-06-01 00:00:00'::DateTime64(3), '2025-06-01 00:0
 
 Introduzido em: v26.4.0
 
-Retorna uma chave de amostragem `UInt64` estável derivada das tags de um grupo especificado.
+Retorna uma chave de amostragem `UInt64` estável derivada dos rótulos de um grupo especificado.
 
-O valor é determinístico: tags de entrada idênticas sempre produzem a mesma chave.
-Ela foi projetada para ser usada como chave de ordenação para operadores de amostragem como `limitk` e `limit_ratio`.
+O valor é determinístico: rótulos de entrada idênticos sempre produzem a mesma chave.
+Ela foi projetada para ser usada como chave de ordenação em operadores de amostragem como `limitk` e `limit_ratio`.
+
+A função [timeSeriesTagsToSamplingKey](/pt-BR/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToSamplingKey) retorna a mesma chave de amostragem para os próprios rótulos.
 
 <Note>
   Esta função é não determinística: ela pode retornar resultados diferentes para os mesmos argumentos.
@@ -351,11 +442,11 @@ timeSeriesGroupToSamplingKey(group)
 
 **Argumentos**
 
-* `group` — Um grupo de tags. [`UInt64`](/pt-BR/reference/data-types/int-uint)
+* `group` — Um grupo de rótulos; consulte [timeSeriesTagsToGroup](/pt-BR/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup). [`UInt64`](/pt-BR/reference/data-types/int-uint)
 
 **Valor retornado**
 
-Um hash `UInt64` estável derivado das tags associadas ao grupo. [`UInt64`](/pt-BR/reference/data-types/int-uint)
+Um hash `UInt64` estável derivado dos rótulos do grupo. [`UInt64`](/pt-BR/reference/data-types/int-uint)
 
 **Exemplos**
 
@@ -511,9 +602,10 @@ SELECT 8374283493092 AS id,
 
 Introduzido em: v26.1.0
 
-Une os valores das tags especificadas extraídas de um grupo de tags.
-A função insere um separador entre os valores concatenados e retorna um novo grupo de tags
-com a tag `dest_tag` definida como o valor concatenado.
+Une os valores dos rótulos especificados de um conjunto de rótulos.
+A função insere um separador entre os valores concatenados e retorna os rótulos
+com o rótulo `dest_tag` definido como o valor concatenado.
+Os rótulos também podem ser passados como um grupo de rótulos (veja [timeSeriesTagsToGroup](/pt-BR/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup)); nesse caso, a função também retorna um grupo.
 Esta função reproduz a lógica da função do Prometheus
 [label&#95;join()](https://prometheus.io/docs/prometheus/latest/querying/functions/#label_join).
 
@@ -524,23 +616,35 @@ Esta função reproduz a lógica da função do Prometheus
 **Sintaxe**
 
 ```sql
-timeSeriesJoinTags(group, dest_tag, separator, src_tags)
+timeSeriesJoinTags(tags, dest_tag, separator, src_tags)
 ```
 
 **Argumentos**
 
-* `group` — Um grupo de tags. [`UInt64`](/pt-BR/reference/data-types/int-uint)
-* `dest_tag` — O nome de uma tag com o resultado concatenado que será adicionada ao `group`. [`String`](/pt-BR/reference/data-types/string)
+* `tags` — Um conjunto de rótulos: um mapa de nomes de rótulos para valores de rótulos ou um array de pares (tag&#95;name, tag&#95;value). Um grupo de rótulos também é aceito. [`Map(String, String)`](/pt-BR/reference/data-types/map) ou [`Array(Tuple(String, String))`](/pt-BR/reference/data-types/array) ou [`UInt64`](/pt-BR/reference/data-types/int-uint)
+* `dest_tag` — O nome de um rótulo que será definido como o resultado concatenado. [`String`](/pt-BR/reference/data-types/string)
 * `separator` — Um separador a ser inserido entre os valores concatenados. [`String`](/pt-BR/reference/data-types/string)
-* `src_tags` — Os nomes das tags de origem com valores que serão concatenados. [`Array(String)`](/pt-BR/reference/data-types/array)
+* `src_tags` — Os nomes dos rótulos de origem com valores que serão concatenados. [`Array(String)`](/pt-BR/reference/data-types/array)
 
 **Valor retornado**
 
-Retorna um novo grupo de tags com a tag `dest_tag` definida como o resultado concatenado. [`UInt64`](/pt-BR/reference/data-types/int-uint)
+Os rótulos com o rótulo `dest_tag` definido como o resultado concatenado. Se um grupo for passado, será retornado um grupo. [`Map(String, String)`](/pt-BR/reference/data-types/map) ou [`UInt64`](/pt-BR/reference/data-types/int-uint)
 
 **Exemplos**
 
 **Exemplo**
+
+```sql title=Query
+SELECT timeSeriesJoinTags(map('__name__', 'up', 'src1', 'a', 'src2', 'b'), 'foo', ',', ['src1', 'src2']) AS tags
+```
+
+```response title=Response
+┌─tags────────────────────────────────────────────────┐
+│ {'__name__':'up','foo':'a,b','src1':'a','src2':'b'} │
+└─────────────────────────────────────────────────────┘
+```
+
+**Rótulos passados como grupo**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('__name__', 'up'), ('job', 'api-server'), ('src1', 'a'), ('src2', 'b'), ('src3', 'c')]) AS group,
@@ -670,7 +774,8 @@ SELECT timeSeriesRange('2025-06-01 00:00:00'::DateTime64(3), '2025-06-01 00:01:0
 
 Introduzido em: v26.1.0
 
-Remove todas as tags, exceto as especificadas, de um grupo de tags.
+Remove todos os rótulos, exceto os especificados, de um conjunto de rótulos.
+Os rótulos também podem ser passados como um grupo de rótulos (veja [timeSeriesTagsToGroup](/pt-BR/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup)); nesse caso, a função também retorna um grupo.
 Veja também a função [timeSeriesRemoveTag()](/pt-BR/reference/functions/regular-functions/time-series-functions#timeSeriesRemoveTag),
 [timeSeriesRemoveTags()](/pt-BR/reference/functions/regular-functions/time-series-functions#timeSeriesRemoveTags).
 
@@ -681,21 +786,33 @@ Veja também a função [timeSeriesRemoveTag()](/pt-BR/reference/functions/regul
 **Sintaxe**
 
 ```sql
-timeSeriesRemoveAllTagsExcept(group, tags_to_keep)
+timeSeriesRemoveAllTagsExcept(tags, tags_to_keep)
 ```
 
 **Argumentos**
 
-* `group` — Um grupo de tags. [`UInt64`](/pt-BR/reference/data-types/int-uint)
-* `tags_to_keep` — Os nomes das tags a serem mantidas no grupo. [`Array(String)`](/pt-BR/reference/data-types/array)
+* `tags` — Um conjunto de rótulos: um mapa de nomes de rótulos para valores de rótulos ou um array de pares (tag&#95;name, tag&#95;value). Um grupo de rótulos também é aceito. [`Map(String, String)`](/pt-BR/reference/data-types/map) ou [`Array(Tuple(String, String))`](/pt-BR/reference/data-types/array) ou [`UInt64`](/pt-BR/reference/data-types/int-uint)
+* `tags_to_keep` — Os nomes dos rótulos a serem mantidos. [`Array(String)`](/pt-BR/reference/data-types/array)
 
 **Valor retornado**
 
-Um novo grupo de tags contendo apenas as tags especificadas. [`UInt64`](/pt-BR/reference/data-types/int-uint)
+Os rótulos contendo apenas os rótulos especificados. Se um grupo for passado, será retornado um grupo. [`Map(String, String)`](/pt-BR/reference/data-types/map) ou [`UInt64`](/pt-BR/reference/data-types/int-uint)
 
 **Exemplos**
 
 **Exemplo**
+
+```sql title=Query
+SELECT timeSeriesRemoveAllTagsExcept(map('__name__', 'http_requests_count', 'env', 'dev', 'region', 'eu'), ['env']) AS tags
+```
+
+```response title=Response
+┌─tags──────────┐
+│ {'env':'dev'} │
+└───────────────┘
+```
+
+**Rótulos passados como grupo**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS group,
@@ -713,8 +830,9 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 
 Introduzido em: v26.1.0
 
-Remove uma tag específica de um grupo de tags.
-Se essa tag não existir no grupo, ele será retornado sem alterações.
+Remove um rótulo específico de um conjunto de rótulos.
+Se esse rótulo não existir, os rótulos serão retornados sem alterações.
+Os rótulos também podem ser passados como um grupo de rótulos (veja [timeSeriesTagsToGroup](/pt-BR/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup)); nesse caso, a função também retorna um grupo.
 Veja também as funções [timeSeriesRemoveTags()](/pt-BR/reference/functions/regular-functions/time-series-functions#timeSeriesRemoveTags),
 [timeSeriesRemoveAllTagsExcept()](/pt-BR/reference/functions/regular-functions/time-series-functions#timeSeriesRemoveAllTagsExcept).
 
@@ -725,21 +843,33 @@ Veja também as funções [timeSeriesRemoveTags()](/pt-BR/reference/functions/re
 **Sintaxe**
 
 ```sql
-timeSeriesRemoveTag(group, tag_to_remove)
+timeSeriesRemoveTag(tags, tag_to_remove)
 ```
 
 **Argumentos**
 
-* `group` — Um grupo de tags. [`UInt64`](/pt-BR/reference/data-types/int-uint)
-* `tag_to_remove` — O nome de uma tag a ser removida do grupo. [`String`](/pt-BR/reference/data-types/string)
+* `tags` — Um conjunto de rótulos: um mapa de nomes de rótulos para valores de rótulos ou um array de pares (tag&#95;name, tag&#95;value). Um grupo de rótulos também é aceito. [`Map(String, String)`](/pt-BR/reference/data-types/map) ou [`Array(Tuple(String, String))`](/pt-BR/reference/data-types/array) ou [`UInt64`](/pt-BR/reference/data-types/int-uint)
+* `tag_to_remove` — O nome de um rótulo a ser removido. [`String`](/pt-BR/reference/data-types/string)
 
 **Valor retornado**
 
-Um novo grupo de tags sem a tag especificada. [`UInt64`](/pt-BR/reference/data-types/int-uint)
+Os rótulos sem o rótulo especificado. Se um grupo for passado, um grupo será retornado. [`Map(String, String)`](/pt-BR/reference/data-types/map) ou [`UInt64`](/pt-BR/reference/data-types/int-uint)
 
 **Exemplos**
 
 **Exemplo**
+
+```sql title=Query
+SELECT timeSeriesRemoveTag(map('__name__', 'http_requests_count', 'env', 'dev', 'region', 'eu'), 'env') AS tags
+```
+
+```response title=Response
+┌─tags─────────────────────────────────────────────┐
+│ {'__name__':'http_requests_count','region':'eu'} │
+└──────────────────────────────────────────────────┘
+```
+
+**Rótulos passados como grupo**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS group_of_3,
@@ -761,8 +891,9 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 
 Introduzido em: v26.1.0
 
-Remove as tags especificadas de um grupo de tags.
-Se algumas das tags especificadas não estiverem no grupo, a função as ignorará.
+Remove os rótulos especificados de um conjunto de rótulos.
+Se alguns dos rótulos especificados não estiverem no conjunto, a função os ignorará.
+Os rótulos também podem ser passados como um grupo de rótulos (veja [timeSeriesTagsToGroup](/pt-BR/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup)); nesse caso, a função também retorna um grupo.
 Veja também a função [timeSeriesRemoveTag()](/pt-BR/reference/functions/regular-functions/time-series-functions#timeSeriesRemoveTag),
 [timeSeriesRemoveAllTagsExcept()](/pt-BR/reference/functions/regular-functions/time-series-functions#timeSeriesRemoveAllTagsExcept).
 
@@ -773,21 +904,33 @@ Veja também a função [timeSeriesRemoveTag()](/pt-BR/reference/functions/regul
 **Sintaxe**
 
 ```sql
-timeSeriesRemoveTags(group, tags_to_remove)
+timeSeriesRemoveTags(tags, tags_to_remove)
 ```
 
 **Argumentos**
 
-* `group` — Um grupo de tags. [`UInt64`](/pt-BR/reference/data-types/int-uint)
-* `tags_to_remove` — Os nomes das tags a serem removidas do grupo. [`Array(String)`](/pt-BR/reference/data-types/array)
+* `tags` — Um conjunto de rótulos: um mapa de nomes de rótulos para valores de rótulos ou um array de pares (tag&#95;name, tag&#95;value). Um grupo de rótulos também é aceito. [`Map(String, String)`](/pt-BR/reference/data-types/map) ou [`Array(Tuple(String, String))`](/pt-BR/reference/data-types/array) ou [`UInt64`](/pt-BR/reference/data-types/int-uint)
+* `tags_to_remove` — Os nomes dos rótulos a serem removidos. [`Array(String)`](/pt-BR/reference/data-types/array)
 
 **Valor retornado**
 
-Um novo grupo de tags sem as tags especificadas. [`UInt64`](/pt-BR/reference/data-types/int-uint)
+Os rótulos sem os rótulos especificados. Se um grupo for passado, um grupo será retornado. [`Map(String, String)`](/pt-BR/reference/data-types/map) ou [`UInt64`](/pt-BR/reference/data-types/int-uint)
 
 **Exemplos**
 
 **Exemplo**
+
+```sql title=Query
+SELECT timeSeriesRemoveTags(map('__name__', 'http_requests_count', 'env', 'dev', 'region', 'eu'), ['env', 'region']) AS tags
+```
+
+```response title=Response
+┌─tags───────────────────────────────┐
+│ {'__name__':'http_requests_count'} │
+└────────────────────────────────────┘
+```
+
+**Rótulos passados como grupo**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS group_of_3,
@@ -807,37 +950,50 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 
 Introduzido em: v26.1.0
 
-Compara a expressão regular `regex` com o valor da tag `src_tag`.
-Se houver correspondência, o valor da tag `dest_tag` no grupo retornado será a expansão de `replacement`,
-junto com as tags originais da entrada.
-Esta função reproduz a lógica da função do Prometheus
+Compara a expressão regular `regex` com o valor do rótulo `src_tag`.
+Se houver correspondência, o valor do rótulo `dest_tag` nos rótulos retornados será a expansão de `replacement`,
+juntamente com os rótulos originais da entrada.
+Os rótulos também podem ser passados como um grupo de rótulos (consulte [timeSeriesTagsToGroup](/pt-BR/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup)); nesse caso, a função também retorna um grupo.
+Esta função reproduz a lógica da função do prometheus
 [label&#95;replace()](https://prometheus.io/docs/prometheus/latest/querying/functions/#label_replace).
 
 <Note>
-  Esta função é não determinística: pode retornar resultados diferentes para os mesmos argumentos.
+  Esta função é não determinística: ela pode retornar resultados diferentes para os mesmos argumentos.
 </Note>
 
 **Sintaxe**
 
 ```sql
-timeSeriesReplaceTag(group, dest_tag, replacement, src_tag, regex)
+timeSeriesReplaceTag(tags, dest_tag, replacement, src_tag, regex)
 ```
 
 **Argumentos**
 
-* `group` — Um grupo de tags. [`UInt64`](/pt-BR/reference/data-types/int-uint)
-* `dest_tag` — O nome de uma tag de destino para receber o grupo resultante. [`String`](/pt-BR/reference/data-types/string)
-* `replacement` — Um padrão de substituição; pode conter $1, $2 ou $name para se referir a grupos de captura na expressão regular &#39;regex&#39;. [`String`](/pt-BR/reference/data-types/string)
-* `src_tag` — O nome de uma tag cujo valor é usado para fazer a correspondência com a expressão regular &#39;regex&#39;. [`String`](/pt-BR/reference/data-types/string)
+* `tags` — Um conjunto de rótulos: um mapa de nomes de rótulos para valores de rótulos ou um array de pares (tag&#95;name, tag&#95;value). Um grupo de rótulos também é aceito. [`Map(String, String)`](/pt-BR/reference/data-types/map) ou [`Array(Tuple(String, String))`](/pt-BR/reference/data-types/array) ou [`UInt64`](/pt-BR/reference/data-types/int-uint)
+* `dest_tag` — O nome de um rótulo de destino. [`String`](/pt-BR/reference/data-types/string)
+* `replacement` — Um pattern de substituição, que pode conter $1, $2 ou $name para referenciar grupos de captura na expressão regular &#39;regex&#39;. [`String`](/pt-BR/reference/data-types/string)
+* `src_tag` — O nome de um rótulo cujo valor é comparado com a expressão regular &#39;regex&#39;. [`String`](/pt-BR/reference/data-types/string)
 * `regex` — Uma expressão regular. [`String`](/pt-BR/reference/data-types/string)
 
 **Valor retornado**
 
-Um novo grupo de tags, possivelmente com `dest_tag` adicionada. [`UInt64`](/pt-BR/reference/data-types/int-uint)
+Os rótulos, possivelmente com `dest_tag` adicionado. Se um grupo for passado, será retornado um grupo. [`Map(String, String)`](/pt-BR/reference/data-types/map) ou [`UInt64`](/pt-BR/reference/data-types/int-uint)
 
 **Exemplos**
 
 **Exemplo**
+
+```sql title=Query
+SELECT timeSeriesReplaceTag(map('__name__', 'up', 'service', 'a:c'), 'foo', '$1', 'service', '(.*):.*') AS tags
+```
+
+```response title=Response
+┌─tags────────────────────────────────────────┐
+│ {'__name__':'up','foo':'a','service':'a:c'} │
+└─────────────────────────────────────────────┘
+```
+
+**Rótulos passados em grupo**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('__name__', 'up'), ('job', 'api-server'), ('service', 'a:c')]) AS group,
@@ -1045,6 +1201,61 @@ SELECT timeSeriesTagsToMap([('region', 'eu'), ('env', 'dev')], '__name__', 'http
 └──────────────────────────────────────────────────────────────┘
 ```
 
+## timeSeriesTagsToSamplingKey {#timeSeriesTagsToSamplingKey}
+
+Introduzido em: v27.1.0
+
+Retorna uma chave de amostragem `UInt64` estável derivada de um conjunto de rótulos.
+Os rótulos são especificados como um array de pares `(tag_name, tag_value)` ou um Map, opcionalmente seguidos por argumentos separados de nome/valor de rótulo.
+Rótulos com valores vazios são ignorados.
+
+O valor é determinístico: rótulos de entrada idênticos sempre produzem a mesma chave.
+Ele foi projetado para ser usado como chave de ordenação em operadores de amostragem como `limitk` e `limit_ratio`.
+
+A função [timeSeriesGroupToSamplingKey](/pt-BR/reference/functions/regular-functions/time-series-functions#timeSeriesGroupToSamplingKey) retorna a mesma chave de amostragem para um grupo de rótulos.
+
+**Sintaxe**
+
+```sql
+timeSeriesTagsToSamplingKey(tags, tag_name_1, tag_value_1, tag_name_2, tag_value_2, ...)
+```
+
+**Argumentos**
+
+* `tags` — Um conjunto de rótulos: um Map que associa nomes de rótulos a valores de rótulos ou um array de pares (tag&#95;name, tag&#95;value). [`Map(String, String)`](/pt-BR/reference/data-types/map) ou [`Array(Tuple(String, String))`](/pt-BR/reference/data-types/array) ou [`NULL`](/pt-BR/reference/syntax#null)
+* `tag_name_i` — O nome de um rótulo. [`String`](/pt-BR/reference/data-types/string) ou [`FixedString`](/pt-BR/reference/data-types/fixedstring)
+* `tag_value_i` — O valor de um rótulo. [`String`](/pt-BR/reference/data-types/string) ou [`FixedString`](/pt-BR/reference/data-types/fixedstring) ou [`Nullable(String)`](/pt-BR/reference/data-types/nullable)
+
+**Valor retornado**
+
+Um hash `UInt64` estável derivado dos rótulos. [`UInt64`](/pt-BR/reference/data-types/int-uint)
+
+**Exemplos**
+
+**Exemplo**
+
+```sql title=Query
+SELECT timeSeriesTagsToSamplingKey(map('__name__', 'http_requests_count', 'env', 'dev', 'region', 'eu')) AS sampling_key
+```
+
+```response title=Response
+┌─────────sampling_key─┐
+│ 15511321834549144507 │
+└──────────────────────┘
+```
+
+**Rótulos passados como argumentos separados**
+
+```sql title=Query
+SELECT timeSeriesTagsToSamplingKey([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS sampling_key
+```
+
+```response title=Response
+┌─────────sampling_key─┐
+│ 15511321834549144507 │
+└──────────────────────┘
+```
+
 ## timeSeriesThrowDuplicateSeriesIf {#timeSeriesThrowDuplicateSeriesIf}
 
 Introduzido em: v26.2.0
@@ -1054,6 +1265,7 @@ Verifica a `condition` e, se ela for verdadeira, lança uma exceção com a segu
 Se a `condition` for falsa, a função retorna `0`.
 Esta função é semelhante a [throwIf()](/pt-BR/reference/functions/regular-functions/other-functions#throwIf),
 mas usa um código de erro diferente e formata a mensagem de erro de outra maneira.
+Os rótulos também podem ser passados como um grupo de rótulos (veja [timeSeriesTagsToGroup](/pt-BR/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup)).
 
 <Note>
   Esta função é não determinística: pode retornar resultados diferentes para os mesmos argumentos.
@@ -1062,13 +1274,13 @@ mas usa um código de erro diferente e formata a mensagem de erro de outra manei
 **Sintaxe**
 
 ```sql
-timeSeriesThrowDuplicateSeriesIf(condition, group)
+timeSeriesThrowDuplicateSeriesIf(condition, tags)
 ```
 
 **Argumentos**
 
 * `condition` — Condição a ser verificada, geralmente contém a função [count()](/pt-BR/reference/functions/aggregate-functions/count#count) [`UInt8`](/pt-BR/reference/data-types/int-uint)
-* `group` — Grupo de tags. [`UInt64`](/pt-BR/reference/data-types/int-uint)
+* `tags` — Um conjunto de rótulos: um mapa de nomes de rótulos para valores de rótulos ou um array de pares (tag&#95;name, tag&#95;value). Um grupo de rótulos também é aceito. [`Map(String, String)`](/pt-BR/reference/data-types/map) ou [`Array(Tuple(String, String))`](/pt-BR/reference/data-types/array) ou [`UInt64`](/pt-BR/reference/data-types/int-uint)
 
 **Valor retornado**
 
@@ -1076,30 +1288,30 @@ Retorna `0`. [`UInt8`](/pt-BR/reference/data-types/int-uint)
 
 **Exemplos**
 
-**Uma série por grupo**
+**Uma série por conjunto de rótulos**
 
 ```sql title=Query
 CREATE TABLE test(tags Array(Tuple(String, String))) engine=Memory;
 
 INSERT INTO test VALUES ([('__name__', 'up')]);
 
-SELECT timeSeriesThrowDuplicateSeriesIf(count() > 1, timeSeriesTagsToGroup(tags))
+SELECT timeSeriesThrowDuplicateSeriesIf(count() > 1, tags)
 FROM test
-GROUP BY timeSeriesTagsToGroup(tags);
+GROUP BY tags;
 ```
 
 ```response title=Response
 0
 ```
 
-**Duas séries com as mesmas tags**
+**Duas séries com os mesmos rótulos**
 
 ```sql title=Query
 INSERT INTO test VALUES ([('__name__', 'up')]);
 
-SELECT timeSeriesThrowDuplicateSeriesIf(count() > 1, timeSeriesTagsToGroup(tags))
+SELECT timeSeriesThrowDuplicateSeriesIf(count() > 1, tags)
 FROM test
-GROUP BY timeSeriesTagsToGroup(tags);
+GROUP BY tags;
 ```
 
 ```response title=Response

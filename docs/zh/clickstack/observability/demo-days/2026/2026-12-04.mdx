@@ -1,0 +1,127 @@
+---
+slug: /clickstack/observability/demo-days/2026/2026-12-04
+title: '演示日 - 2026-12-04'
+sidebarTitle: '2026-12-04'
+description: 'ClickStack 演示日（2026-12-04）'
+doc_type: 'guide'
+keywords: ['ClickStack', '演示日']
+canonical: "https://clickhouse.com/docs/clickstack/demo-days/2026/2026-12-04"
+---
+
+## 从数据源出发的探索原型 {#explore-prototype-starting-from-the-data-source}
+
+*演示者：[@elizabetdev](https://github.com/elizabetdev)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/VNja6oHWuKs" title="YouTube 视频播放器" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+**这是一项探索性工作，不承诺一定会发布。**
+
+在 Chart Explorer 中，您需要先选择可视化方式，再编写查询。该原型反其道而行之，从数据入手：先选择一个 source (例如日志) ，再用类似搜索的过滤器缩小范围，比如 `ServiceName` equals 某个服务，最后才决定如何查看结果——以事件模式、表格，或条形图的形式呈现 (条形图默认按 `SeverityText` 分组，也可按其他任意列分组) 。这样一来，即使不熟悉查询构建器的用户，也无需编写查询就能得到有用的图表。
+
+对于指标，原型提供的是浏览视图，而不是空白查询。该视图会列出 source 中的所有指标 (演示中显示了 3,000 多个指标中的 24 个) ，并提供高层级过滤器来缩小列表范围，例如按名称筛选。点击某个指标即可以图表形式打开。这一部分沿用了 Alex 以 Observability App 形式构建的概念，原型将其复现到了 ClickStack 中。
+
+最终得到的任何图表都可以在图表编辑器中打开并添加到仪表盘，这也是该原型的目标之一。此外还有一个 **Charts** 模式，用法与现有的 Chart Explorer 基本相同；页面顶部还提供了高级模式，供希望直接编写查询的用户使用。
+
+该功能仍处于早期探索阶段，尤其是指标部分尚未完善。欢迎您就这一行为提供反馈。
+
+**相关 PR：** 暂无，这是一个原型，而非已发布的功能
+
+## 重新组织 Chart Explorer 控件 {#reorganising-the-chart-explorer-controls}
+
+*演示者 [@elizabetdev](https://github.com/elizabetdev)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/VNja6oHWuKs?start=176" title="YouTube 视频播放器" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+**这是一项探索性工作，不承诺会正式发布。**
+
+Chart Explorer 中的控件已经堆叠了好几行。顶部的图表名称字段在图表保存到仪表盘之前不起任何作用。图表类型选项卡栏独占一行。运行按钮和时间选择器位于编辑器下方，**Display Settings** 会打开一个覆盖整个页面的抽屉面板，而告警编辑器则在右侧打开。此外，当编辑器切换到 SQL 时，在数据系列上编写的 Lucene 过滤器会从界面上消失，但实际上仍然生效，因此用户很难判断当前实际运行的是什么，也容易忍不住重新输入一遍查询。
+
+[#3864](https://github.com/ClickHouse/ClickStack/pull/3864) 是一个更紧凑布局的原型。Builder/SQL/PromQL 开关、数据源控件、图表类型、运行按钮以及时间选择器全部移入同一个标题行。图表类型由选项卡栏改为下拉选择框，所用组件与探索原型相同。**Display Settings** 与告警编辑器停靠在同一个右侧面板中，因此修改设置时预览始终可见，且两者同一时间只会打开一个。AI 助手在可调整大小的右侧面板中打开，并支持撤销其最近一次更改。
+
+名称字段已移除，通过带文字标签的 **Save to dashboard** 按钮保存时，Chart Explorer 中的图表会自动命名。每个数据系列显示在一张卡片中，卡片上的色块与图表中该线条的颜色一致；由于颜色是在按数据系列键排序之后才分配的，该颜色需从已渲染的图表中读取。Chart Explorer 中不再提供 Markdown，但仪表板面板仍保留该功能。
+
+图表类型下拉选择框不如选项卡直观，最初几次需要将鼠标悬停在图标上才能弄清各自代表什么。撤销 AI 助手的更改会覆盖此后所做的所有编辑；而打开侧边面板时，编辑器会变窄，数据系列过滤器输入框也会显得局促。该 PR 已标记为不合并：其目的在于探索这些控件应放在何处，效果良好的部分将拆分为独立的 PR。欢迎大家就这一行为提供反馈。
+
+**相关 PRs：** [#3864](https://github.com/ClickHouse/ClickStack/pull/3864) 刷新 Chart Explorer UI 并明确 AI 助手控件 (开放中)
+
+## 通过 MCP 构建 Observability Apps {#building-observability-apps-through-mcp}
+
+*演示者：[@pulpdrew](https://github.com/pulpdrew)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/VNja6oHWuKs?start=438" title="YouTube 视频播放器" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+Observability Apps 是 ClickHouse Observability 的一部分。您只需描述团队所需的工作流，即可获得一个基于实时数据的交互式应用程序，其中包含自定义可视化、控件和相互关联的视图，全部由 SQL 驱动。Apps 目前处于 Beta 阶段，而 MCP 支持正是推出 Beta 的前置条件之一：您在 UI 中能用 Apps 完成的所有操作，agent 也都可以通过 ClickStack MCP 服务器完成。[Beta 发布公告](https://clickhouse.com/blog/announcing-observability-apps-in-beta)更详细地介绍了 Apps 背后的设计思路。
+
+在演示中，我们通过 MCP 让 Claude 创建一个用于监控 MCP 用量的应用。Claude 构建好应用后返回了对应链接。随后我们又要求按用户进行细分，它便直接在原应用上做了修改。
+
+在应用内，聊天面板会记录 MCP 所做的每一项更改，而且每项更改都对应一个版本，因此您可以随时回退到之前的版本。由于这些编辑都保存在聊天历史记录和版本列表中，如果您接着通过应用内聊天继续编辑，它们也会作为上下文发挥作用。
+
+MCP 服务器可以列出和获取应用，因此 agent 在构建新应用时可以参考现有应用，以及仪表盘和 MCP 服务器有权访问的其他任何内容。共享应用同样可以通过 MCP 完成。
+
+agent 做的第一件事是调用应用编写指南。与仪表盘编写指南类似，该指南介绍了什么是应用、如何构建应用、SDK 的基本形态以及有哪些接口。不同之处在于，它以 MCP 工具的形式提供，因此 agent 每次构建应用时都会自行拉取，无需有人事先调用斜杠命令。这种做法同样适用于仪表盘：仪表盘提示词目前以斜杠命令的形式提供，并且仍可使用，但如果不调用该命令，被要求构建仪表盘的 agent 无法自行读取这一提示词。
+
+**相关 PR：** 开源仓库中暂无。Observability Apps 及其 MCP 工具属于 Cloud 中 ClickHouse Observability 的一部分。
+
+## 在文本中引用数据源和连接变量 {#referencing-data-source-and-connection-variables-in-text}
+
+*演示者 [@pulpdrew](https://github.com/pulpdrew)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/VNja6oHWuKs?start=594" title="YouTube 视频播放器" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+此前，类型为数据源或连接的仪表盘变量只能用于卡片的 source 和连接输入项，查询构建器卡片和原始 SQL 卡片均是如此，无法在文本中引用。现在，`$src` 可以在 SQL、构建器字段和 Markdown 磁贴中展开，其各个字段同样可以展开：`${src.id}`、`${src.name}`、`${src.table}` 和 `${src.database}`。指标 source 还会按类型公开其各个表，例如 `${src.table.gauge}` 或 `${src.table.histogram}`。连接变量则提供 `$conn`、`${conn.name}` 和 `${conn.id}`。
+
+新增的 `sqlidentifier` 变量格式会用反引号括起每个值；当数据库名或表名包含空格或其他需要引号引用的字符时，必须使用该格式。在 SQL 中，它是 source 的表字段和数据库字段的默认格式，因此 `FROM $src` 会展开为用引号括起的数据库名和表名，二者之间的点号不加引号。名称和 ID 默认使用 `sqlstring`。你也可以将 `sqlidentifier` 用于普通的值变量，该格式还会出现在 SQL 补全以及 MCP 提示词的格式表中。
+
+如果卡片的文本引用了上述变量，则无法为其创建告警。告警运行时所有变量均处于未选中状态，因此这类卡片会针对空的 `FROM` 触发告警。图表编辑器中的告警按钮会显示为已禁用并附带工具提示，API 和 MCP 的保存路径会拒绝创建此类告警，保存仪表盘时也会移除已有的此类告警。这与此前对从变量中选取 source 的卡片的处理方式一致。
+
+这些引用同样适用于依赖型筛选条件，因此其他筛选条件的选项查询可以使用 `${logs.name}` 或任何其他字段。SQL 和 PromQL 补全会列出每个变量的字段及其当前展开结果，引用了未选中变量的卡片会等待用户选择。在 MCP 中，`clickstack_query_tile` 和 `clickstack_query_tiles` 会基于 `variableValues` 或仪表盘已保存的选择来展开相同的引用。如果引用的变量未选择任何值、选择了多个值，或选择了该变量不提供的值，将返回指明该变量名称的错误；而此前，格式错误的 SQL 会被直接发送到 ClickHouse。
+
+**相关 PR：** [#3889](https://github.com/ClickHouse/ClickStack/pull/3889) 为数据源和连接变量添加字段引用，[#3890](https://github.com/ClickHouse/ClickStack/pull/3890) 禁止在文本引用了数据源或连接变量的卡片上创建告警，[#3892](https://github.com/ClickHouse/ClickStack/pull/3892) 在卡片文本中展开数据源和连接变量引用，[#3893](https://github.com/ClickHouse/ClickStack/pull/3893) 在文本中引用数据源和连接仪表盘变量
+
+## 支持 All 选项和依赖筛选条件的 SQL 查询变量 {#sql-query-variables-all-option-and-dependent-filters}
+
+*演示者：[@karl-power](https://github.com/karl-power)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/VNja6oHWuKs?start=733" title="YouTube 视频播放器" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+几周前新增的 SQL 查询筛选条件可以用任意 ClickHouse 查询的第一列来填充仪表盘下拉列表。该查询可以使用时间宏和连接；当筛选条件配置了 source 时，还可以使用 `$__sourceTable` 和 `$__filters`；此外还能通过 `$__filter(column, $var)` 引用其他筛选条件的选中值。筛选条件编辑器现在会在 **Preview values** 下显示生成的 SQL，其中的变量和宏均已填入实际值。查询会被包装在针对第一列的 `SELECT DISTINCT` 中，因此您无需在自己的查询中使用 `DISTINCT`，重复值也不会出现在下拉列表中。
+
+静态列表和 SQL 查询筛选条件现在可以提供 “All” 选项，只需在多选筛选条件上勾选 **Include &quot;All&quot; option** 复选框即可启用。选择 All 会选中该筛选条件查询返回的所有选项。在卡片中，`$var` 和 `$__filter(col, $var)` 会展开为完整的选项列表，而 `$__conditionalAll(cond, $var)` 会变为 `1=1`，即卡片完全不做过滤。这与 Grafana 的 ClickHouse 插件行为一致。
+
+当某个筛选条件的选项本身受另一个筛选条件限制时，这两个宏的行为有所不同。在演示中，服务筛选器的查询引用了严重级别筛选条件，因此选定某个严重级别后，可选服务从五个减少到三个。在选中 All 的情况下，使用 `$__filter` 的图表只查询了这三个服务，而使用 `$__conditionalAll` 的相同图表则返回了全部五个服务，因为其生成的 SQL 中不含任何服务条件。
+
+当被引用的筛选条件设为 All 时，依赖它的下拉列表现在会获取其完整的选项列表。此前，它们会将 All 视为不受约束，因此依赖的下拉列表可能会列出与列表之外的值相对应的选项。依赖的下拉列表会等待选项加载完成；如果选项加载失败或超过 1,000 个，则会显示错误，而不会执行查询。设为 All 的筛选条件还会在每次刷新仪表盘时重新获取选项，因此新增的服务或区域无需重新加载页面即可体现在卡片中。
+
+如果两个筛选条件的选项查询相互引用，它们将无限期地互相等待。当此类循环中包含提供 All 的筛选条件时，这两个筛选条件以及使用它们的卡片都会被禁用，并显示一条指明相关筛选条件的警告，这与 Grafana 的做法一致。筛选条件编辑器会拒绝保存可能造成循环的引用，因此只有通过导入仪表盘 JSON 才会出现这种状态；删除其中任一引用即可消除警告。MCP `clickstack_save_dashboard` 会对此类循环发出警告；当向处于循环中的筛选条件传入 All 时，`query_tile` 和 `query_tiles` 会执行失败。
+
+此外还有一些限制。选项查询会在 30 秒后停止并返回部分结果，同时在该筛选条件及使用它的卡片上显示警告。查询表达式筛选条件和 PromQL 标签筛选条件不提供 All 选项，因为它们的选项列表有数量上限，且受时间范围限制，All 可能会遗漏部分值。
+
+**相关 PRs：** [#3672](https://github.com/ClickHouse/ClickStack/pull/3672) 在 schema 中新增 SQL&#95;QUERY 仪表盘筛选条件类型，[#3674](https://github.com/ClickHouse/ClickStack/pull/3674) 在 API、External API 和 MCP 中支持 SQL&#95;QUERY 仪表盘筛选条件，[#3678](https://github.com/ClickHouse/ClickStack/pull/3678) 创建 SQL 查询仪表盘筛选条件并填充其下拉菜单，[#3691](https://github.com/ClickHouse/ClickStack/pull/3691) 允许 SQL 查询仪表盘筛选条件使用可选的 source，[#3714](https://github.com/ClickHouse/ClickStack/pull/3714) 允许 SQL 筛选条件引用 source 变量，[#3719](https://github.com/ClickHouse/ClickStack/pull/3719) SQL 查询筛选条件后续改进：表名自动补全、类型重命名、类型切换修复、E2E 测试，[#3823](https://github.com/ClickHouse/ClickStack/pull/3823) 在 SQL 查询筛选条件预览中显示生成的 SQL，[#3830](https://github.com/ClickHouse/ClickStack/pull/3830) 为仪表盘筛选条件的“All”选项做好前期准备，[#3847](https://github.com/ClickHouse/ClickStack/pull/3847) 为静态列表仪表盘筛选条件添加“All”选项，[#3861](https://github.com/ClickHouse/ClickStack/pull/3861) 为 SQL 查询仪表盘筛选条件添加“All”选项，[#3862](https://github.com/ClickHouse/ClickStack/pull/3862) 每次刷新仪表盘时重新拉取 SQL 查询的“All”选项，[#3896](https://github.com/ClickHouse/ClickStack/pull/3896) 在依赖筛选条件中展开 SQL 查询筛选条件的“All”，并禁用循环依赖
+
+## 将组织 API 密钥限制为仅用于 MCP 或 External API {#restricting-organization-api-keys-to-mcp-or-the-external-api}
+
+*演示者：[@brandon-pereira](https://github.com/brandon-pereira)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/VNja6oHWuKs?start=1033" title="YouTube 视频播放器" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+组织 API 密钥是 Jordan 几周前新增的功能，归团队而非个人所有，因此即使最初配置密钥的人离职，Terraform、CI 及其他自动化流程也能照常运行。此前，此类密钥在个人密钥可用的任何地方都能使用，既能访问 `/api/v2` 上的 External API，也能访问 MCP 服务器。这意味着交给 MCP 客户端的密钥同样可以调用 External API，并读取 MCP 工具有意隐藏的连接。
+
+现在，创建密钥时可以通过团队设置中的 **Restrict where this key can be used** 复选框，将其限制为仅用于单一入口。例如，供 Terraform 使用的密钥可限定为仅用于 External API；供 agent 使用的密钥可限定为仅用于 MCP，使该 agent 无法访问 External API。该限制在创建后不可更改；未设限制的密钥仍可在两个入口上使用；密钥列表中新增了 **Access** 列，显示 All、MCP 或 API。这项功能源自一项治理与合规方面的需求。
+
+密钥会存储 `allowedSurfaces: ['mcp']` 或 `['api']`。`requireOrgKeySurface` 中间件会在所有 `/api/v2` 路由以及 `POST /mcp` 上、密钥校验之后运行。若请求发往了错误的入口，将返回 403 而非 401，并附带简短原因 (例如 `This API key is limited to MCP`) ，以便客户端区分是入口错误还是密钥无效。个人访问密钥不受此检查约束。
+
+**相关 PR：** [#3435](https://github.com/ClickHouse/ClickStack/pull/3435) 团队所有的 API 密钥，[#3869](https://github.com/ClickHouse/ClickStack/pull/3869) 允许将组织 API 密钥限制为仅用于 MCP 或 External API
+
+## ClickHouse Cloud 中 MCP 服务器的 API key 身份验证 {#api-key-authentication-for-the-mcp-server-in-clickhouse-cloud}
+
+*演示者 [@brandon-pereira](https://github.com/brandon-pereira)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/VNja6oHWuKs?start=1083" title="YouTube 视频播放器" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+此前，ClickHouse Cloud 中的 ClickStack MCP 服务器仅支持 OAuth，必须由人通过浏览器登录。这意味着无头客户端无法使用，例如 CI 作业、远程主机上的 agent，或由告警触发的 agent。现在，它也支持 ClickHouse Cloud API 密钥。
+
+在 ClickHouse Cloud 控制台中或通过 `clickhousectl cloud key create` 创建 API key，在服务上为该密钥启用通用查询 API 端点，然后将密钥 ID 和密钥 secret 进行 base64 编码，放入 HTTP Basic `Authorization` 请求头中，做法与其他 ClickHouse MCP 服务器相同。之后，按常规方式将 ClickStack MCP 服务器添加到您的客户端即可。[远程 MCP 文档](https://clickhouse.com/docs/products/cloud/features/ai-ml/mcp/remote-mcp#headless-mcp-client-authentication)介绍了针对 ClickHouse Cloud 服务器的相同步骤。
+
+[使用 ClickStack MCP 和 API 密钥构建无头 AI SRE agent](https://clickhouse.com/blog/building-headless-ai-sre-agents-with-clickstack-mcp-api-keys)一文介绍了这一功能带来的新可能：告警触发后，agent 使用 API key 完成身份验证，通过 MCP 服务器排查问题，并基于排查结果构建应用，全程无需人工介入完成 OAuth 流程。
+
+**相关 PR：** 开源仓库中没有相关 PR，此功能是 ClickHouse Cloud MCP 端点上的身份验证

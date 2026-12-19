@@ -2,7 +2,7 @@
 title: Sauvegardes configurables en CLI
 ---
 
-Cette page explique comment consulter et modifier la planification des sauvegardes d&#39;un service ClickHouse Cloud depuis la ligne de commande, à l&#39;aide de l&#39;[Interface en ligne de commande de ClickHouse](/fr/concepts/features/interfaces/cli) (`clickhousectl`). Hormis la connexion facultative avec `--interactive`, les commandes sont non interactives. `clickhousectl` produit du JSON avec l&#39;option `--json`, et le fait automatiquement lorsqu&#39;il est exécuté par un agent de programmation.
+Cette page explique comment consulter et modifier la planification des sauvegardes d&#39;un service ClickHouse Cloud depuis la ligne de commande, à l&#39;aide de l&#39;[Interface en ligne de commande de ClickHouse](/fr/concepts/features/interfaces/cli) (`clickhousectl`). Hormis la connexion facultative avec `--interactive` et l&#39;approbation dans le navigateur pour un accès à portée limitée, les commandes sont non interactives. `clickhousectl` produit du JSON avec l&#39;option `--json`, et le fait automatiquement lorsqu&#39;il est exécuté par un agent de code.
 
 Les sauvegardes configurables sont disponibles dans les plans Scale et Enterprise.
 
@@ -18,28 +18,51 @@ Le script installe `~/.local/bin/clickhousectl` ainsi qu&#39;un alias `chctl`. A
 
 Vous aurez également besoin de `jq`.
 
-Modifier la configuration de sauvegarde est une opération d&#39;écriture qui nécessite une [API key](/fr/products/cloud/features/admin-features/api/openapi) ; la connexion via le navigateur (`clickhousectl cloud auth login`) ne donne qu&#39;un accès en lecture seule. Connectez-vous avec la clé ; l&#39;option `--interactive` vous invite à saisir la clé et le secret, ce qui évite que le secret ne soit enregistré dans l&#39;historique de votre interpréteur de commandes :
+Modifier la configuration de sauvegarde est une opération d&#39;écriture qui nécessite une [API key](/fr/products/cloud/features/admin-features/api/openapi) ; la connexion via le navigateur (`clickhousectl cloud auth login`) ne donne qu&#39;un accès en lecture seule. Vous pouvez obtenir des identifiants de deux manières :
+
+* **Clé API à portée limitée de courte durée (via OAuth) :** connectez-vous avec `clickhousectl cloud auth login`, épinglez votre organisation comme indiqué ci-dessous, puis demandez un accès en écriture, à approuver dans le navigateur, avec :
+
+  ```bash
+  clickhousectl cloud access request --purpose "Configure service backups"
+  ```
+
+* **API key existante :** connectez-vous avec `clickhousectl cloud auth login --interactive`, qui vous invite à saisir la clé et le secret, ce qui évite que le secret ne soit enregistré dans l&#39;historique de votre interpréteur de commandes :
+
+  ```bash
+  clickhousectl cloud auth login --interactive
+  ```
+
+  Vous pouvez également passer `--api-key` et `--api-secret`, ou définir les variables d’environnement `CLICKHOUSE_CLOUD_API_KEY` et `CLICKHOUSE_CLOUD_API_SECRET` (recommandé pour les agents de code et les scripts).
+
+La connexion vérifie les identifiants et affiche l’identité associée ; vous pouvez vérifier à tout moment les identifiants actifs avec `clickhousectl cloud auth whoami`. Les identifiants enregistrés lors d’un précédent `auth login` ou `cloud access request` sont prioritaires sur les variables d’environnement : si `clickhousectl cloud auth status` indique que vos variables d’environnement sont inactives, ce sont les identifiants enregistrés qui sont utilisés ; exécutez alors `clickhousectl cloud auth logout --api-keys` pour utiliser les variables.
+
+Chaque commande Cloud nécessite une organisation : `clickhousectl` n’en détecte jamais automatiquement, même lorsque vos identifiants ne donnent accès qu’à une seule organisation. Listez vos organisations et épinglez-en une pour ce projet :
 
 ```bash
-clickhousectl cloud auth login --interactive
+clickhousectl cloud org list
+clickhousectl cloud use --org <org-id-or-name>
 ```
 
-Vous pouvez également passer `--api-key` et `--api-secret`, ou définir les variables d’environnement `CLICKHOUSE_CLOUD_API_KEY` et `CLICKHOUSE_CLOUD_API_SECRET` ; un agent de programmation ou un script doit utiliser les variables d’environnement. La connexion vérifie la clé et affiche l’identité qui lui est associée ; vous pouvez vérifier à tout moment les identifiants actifs avec `clickhousectl cloud auth whoami`. Les identifiants enregistrés lors d’un précédent `auth login` sont prioritaires sur les variables d’environnement : si `clickhousectl cloud auth status` indique que vos variables d’environnement sont inactives, ce sont les identifiants enregistrés qui sont utilisés ; exécutez alors `clickhousectl cloud auth logout --api-keys` pour utiliser les variables.
+Les commandes exécutées ensuite dans ce répertoire utilisent l&#39;organisation épinglée (en affichant une brève remarque sur stderr, sans modifier stdout ni la sortie JSON). Vous pouvez également passer `--org <org-id-or-name>` à chaque commande au lieu d&#39;épingler l&#39;organisation.
 
 ## Trouver l&#39;ID du service {#find-the-service-id}
 
 La configuration de sauvegarde se définit par service. Recherchez l&#39;ID du service à partir de son nom :
 
 ```bash
-CH_ID=$(clickhousectl cloud clickhouse get --name "<service-name>" --json | jq -r .id)
+CH_ID=$(clickhousectl cloud clickhouse get --clickhouse "<service-name>" --json | jq -r .id)
 ```
 
-Si vous appartenez à plusieurs organisations, l&#39;organisation ne peut pas être détectée automatiquement et cette commande se termine avec le code `2` et une erreur indiquant que les identifiants ont accès à plusieurs organisations, suivie de l&#39;ID et du nom de chacune d&#39;elles. Vous pouvez également les lister avec `clickhousectl cloud org list`. Passez `--org-id <org-id>` (ou `--org-name <name>`) à cette commande ainsi qu&#39;à chacune des commandes `backup-config` ci-dessous.
+Chaque commande Cloud nécessite une organisation : passez `--org <org-id-or-name>` à chaque commande ou fixez-en une pour le projet avec `clickhousectl cloud use --org <org-id-or-name>`. À défaut, `clickhousectl` se termine avec le code `2` avant d&#39;envoyer la moindre requête (même si vos identifiants n&#39;ont accès qu&#39;à une seule organisation) et affiche :
+
+```text
+error: no organization selected: pass --org <ID_OR_NAME>, or pin one for this project with `clickhousectl cloud use --org <ID_OR_NAME>`; `clickhousectl cloud org list` shows the organizations you can use
+```
 
 ## Lire la configuration de sauvegarde actuelle {#read-the-current-backup-configuration}
 
 ```bash
-clickhousectl cloud clickhouse backup-config get "$CH_ID" --json
+clickhousectl cloud clickhouse backup-config get --clickhouse "$CH_ID" --json
 ```
 
 Un service qui utilise encore le schedule par défaut renvoie :
@@ -58,7 +81,7 @@ Un service qui utilise encore le schedule par défaut renvoie :
 `backup-config update` accepte les mêmes paramètres que le formulaire de la console — la rétention (`--backup-retention-period-hours`), la fréquence (`--backup-period-hours`) et l&#39;horodatage de début (`--backup-start-time`) — et affiche la configuration obtenue. L&#39;API accepte une rétention comprise entre 24 et 1080 heures, exprimée en jours entiers (multiples de 24), et une fréquence de 6, 8, 12, 16, 20, 24, 36 ou 48 heures. Les options que vous omettez conservent leurs valeurs actuelles :
 
 ```bash
-clickhousectl cloud clickhouse backup-config update "$CH_ID" \
+clickhousectl cloud clickhouse backup-config update --clickhouse "$CH_ID" \
   --backup-period-hours 12 \
   --backup-retention-period-hours 48 \
   --json
@@ -76,7 +99,7 @@ La fréquence détermine l&#39;ancienneté maximale du point de restauration le 
 La modification prend effet immédiatement ; relisez la configuration pour vous en assurer :
 
 ```bash
-clickhousectl cloud clickhouse backup-config get "$CH_ID" --json
+clickhousectl cloud clickhouse backup-config get --clickhouse "$CH_ID" --json
 ```
 
 ```json
@@ -91,7 +114,7 @@ clickhousectl cloud clickhouse backup-config get "$CH_ID" --json
 `--backup-start-time` attend un horodatage de début quotidien en UTC, à l&#39;heure pile (`HH:00`). Un horodatage de début contraint la fréquence : la période de sauvegarde doit être de `24` ou `48` heures, qu&#39;elle soit passée dans la même commande ou déjà enregistrée sur le service. clickhousectl vérifie à la fois le format et la règle de période avant d&#39;envoyer la mise à jour. Une heure qui ne tombe pas pile — ou qui n&#39;est pas complétée par un zéro, comme `2:00` — est rejetée par le parser d&#39;arguments avec le code de sortie `2` :
 
 ```bash
-clickhousectl cloud clickhouse backup-config update "$CH_ID" --backup-start-time 02:30 --json
+clickhousectl cloud clickhouse backup-config update --clickhouse "$CH_ID" --backup-start-time 02:30 --json
 ```
 
 ```text
@@ -107,17 +130,22 @@ error: --backup-period-hours must be 24 or 48 when --backup-start-time is set
 `--backup-period-hours` peut être omis ; dans ce cas, le service conserve la période dont il dispose déjà — mais cette période stockée doit elle-même être de `24` ou `48`. Sur un service utilisant encore le schedule par défaut, la période est de `24` : un horodatage de début suffit donc à lui seul. Le service ci-dessus a été défini à `12` à l&#39;étape précédente ; omettre la période échoue donc : `clickhousectl` lit d&#39;abord la configuration stockée et refuse avec le code de sortie `1`, là encore avant d&#39;envoyer la mise à jour :
 
 ```bash
-clickhousectl cloud clickhouse backup-config update "$CH_ID" --backup-start-time 03:00 --json
+clickhousectl cloud clickhouse backup-config update --clickhouse "$CH_ID" --backup-start-time 03:00 --json
 ```
 
-```text
-Error: the stored backup period is 12 hours, but --backup-start-time requires 24 or 48. Pass --backup-period-hours 24 or --backup-period-hours 48 in the same call.
+```json
+{
+  "error": {
+    "code": "other",
+    "message": "the stored backup period is 12 hours, but --backup-start-time requires 24 or 48. Pass --backup-period-hours 24 or --backup-period-hours 48 in the same call."
+  }
+}
 ```
 
 Passer explicitement la période constitue la combinaison valide :
 
 ```bash
-clickhousectl cloud clickhouse backup-config update "$CH_ID" \
+clickhousectl cloud clickhouse backup-config update --clickhouse "$CH_ID" \
   --backup-start-time 02:00 \
   --backup-period-hours 24 \
   --json
@@ -134,11 +162,16 @@ clickhousectl cloud clickhouse backup-config update "$CH_ID" \
 Le cas inverse n&#39;est pas détecté côté client : si un horodatage de début est déjà enregistré, une mise à jour qui modifie uniquement `--backup-period-hours` en lui donnant une valeur autre que `24` ou `48` parvient jusqu&#39;à l&#39;API et y échoue, avec le code de sortie `1` :
 
 ```bash
-clickhousectl cloud clickhouse backup-config update "$CH_ID" --backup-period-hours 12 --json
+clickhousectl cloud clickhouse backup-config update --clickhouse "$CH_ID" --backup-period-hours 12 --json
 ```
 
-```text
-Error: BAD_REQUEST: customBackupPeriod must be 24 or 48 hours when customBackupStartTime is set
+```json
+{
+  "error": {
+    "code": "http_4xx",
+    "message": "BAD_REQUEST: customBackupPeriod must be 24 or 48 hours when customBackupStartTime is set"
+  }
+}
 ```
 
 Effacer l&#39;horodatage de début dans la même commande permet d&#39;éviter ce problème, comme illustré ci-dessous.
@@ -148,7 +181,7 @@ Effacer l&#39;horodatage de début dans la même commande permet d&#39;éviter c
 `--clear-backup-start-time` supprime l&#39;horodatage de début stocké et lève la restriction de `24`/`48` heures sur la période :
 
 ```bash
-clickhousectl cloud clickhouse backup-config update "$CH_ID" \
+clickhousectl cloud clickhouse backup-config update --clickhouse "$CH_ID" \
   --clear-backup-start-time \
   --json
 ```
@@ -165,7 +198,7 @@ clickhousectl cloud clickhouse backup-config update "$CH_ID" \
 Combinez cette option avec `--backup-period-hours` pour effacer l&#39;horodatage de début et définir une période en une seule commande — c&#39;est ainsi que l&#39;on contourne l&#39;erreur d&#39;API évoquée ci-dessus :
 
 ```bash
-clickhousectl cloud clickhouse backup-config update "$CH_ID" \
+clickhousectl cloud clickhouse backup-config update --clickhouse "$CH_ID" \
   --clear-backup-start-time \
   --backup-period-hours 12 \
   --json

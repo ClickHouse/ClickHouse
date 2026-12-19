@@ -125,6 +125,24 @@ app.log.2.gz    older files, compressed
 
 注: `_raw_record` と `_error` の仮想カラムに値が入るのは、パース中に例外が発生した場合のみです。メッセージが正常にパースされた場合、これらは常に `NULL` になります。
 
+## SQLセキュリティ {#sql-security}
+
+このテーブルは、[materialized view](/ja/reference/statements/create/view#sql_security) がクエリを実行する場合と同様に、消費したデータをバックグラウンドで定義者の権限でパースします。これは、`Values` のように式を評価するフォーマットで重要になります。この句は、エンジンとその設定の後に記述します:
+
+```sql
+CREATE TABLE t (...) ENGINE = FileLog('path_to_logs', 'format') [SETTINGS ...] [DEFINER = { user | CURRENT_USER }] [SQL SECURITY { DEFINER | INVOKER }]
+```
+
+* `SQL SECURITY DEFINER` — データは定義者のアクセス権限でパースされます。フォーマット設定は定義者の設定プロファイルではなく、テーブルとサーバーから取得されるため、定義者が誰であっても同じデータは同じようにパースされます。
+* `SQL SECURITY INVOKER` — バックグラウンドでのデータ利用を呼び出すユーザーは存在しないため、データはユーザーなしでパースされます。そのため、`Values` 形式などに含まれるSQL式は解釈されず、リテラルのみが受け付けられます。
+* `SQL SECURITY NONE` はサポートされていません。
+
+この句を持たないテーブル (バージョン 26.12 より前に作成されたテーブルなど) は、`SQL SECURITY INVOKER` と同様に、ユーザーなしでデータをパースします。新しいテーブルにデフォルトでこの句が付与されるのは、[`apply_default_sql_security_to_streaming_tables`](/ja/reference/settings/server-settings/settings/other#apply_default_sql_security_to_streaming_tables) サーバー設定が有効な場合のみです。その場合、[`default_streaming_table_sql_security`](/ja/reference/settings/session-settings/default#default_streaming_table_sql_security) の値である `DEFINER = CURRENT_USER SQL SECURITY DEFINER` が付与されます。
+
+テーブルに対して直接 `SELECT` を実行した場合、データは実行したユーザーの権限でパースされます。句を変更するには `ALTER TABLE ... MODIFY SQL SECURITY` を使用します。テーブルの定義者になっているユーザーは削除できません。ただし、`Ordinary` データベース内のテーブルは例外で、その場合テーブルは消費を停止します。バージョン 26.11 以前のサーバーでは、この句を持つテーブルを読み込めません。
+
+データのソース (アドレス、トピック、パスなど)、フォーマット、またはスキーマを[名前付きコレクション](/ja/reference/statements/create/named-collection)から取得するテーブルには、定義者を設定できません。これらはテーブル定義内で指定してください。これにより、定義者の権限でパースされる内容が `ALTER NAMED COLLECTION` によって変更されるのを防げます。定義者を持ち、これらを名前付きコレクションから取得する保存済みのテーブルは読み込まれますが、データはユーザーなしでパースされます。
+
 ## データの永続性 {#data-durability}
 
 `FileLog` エンジンは、チャンクに対応する挿入がコミットされる前に、そのチャンクまで読み取ったオフセットを記録します。そのため、サーバーが中断されると、記録されたオフセットがターゲットテーブルに到達したデータより先に進む可能性があります。再起動時には、各ログファイルはメタデータディレクトリに記録されたオフセットから読み取りを再開するため、それらの行が再読み込みされることはありません。エラーは発生せずにデータが失われ、`count()` が単に小さくなります。通常のプロセス障害だけでもこの問題は発生し、電源断は必要ありません。これは、ターゲットパートの書き込みがまだ完了していない間にオフセットがメタデータファイルへ記録され、そのファイルが所定の場所へリネームされるためです。

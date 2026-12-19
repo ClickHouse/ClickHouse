@@ -75,7 +75,7 @@ FROM bits
 
 Introducido en: v20.3.0
 
-Calcula la cantidad de bits con valor uno en la representación binaria de un número.
+Calcula la cantidad de bits con valor uno en la representación binaria de un número, o en todos los bytes de un valor `String` o `FixedString`.
 
 **Sintaxis**
 
@@ -85,11 +85,16 @@ bitCount(x)
 
 **Argumentos**
 
-* `x` — Un valor entero o de punto flotante. [`(U)Int*`](/es/reference/data-types/int-uint) o [`Float*`](/es/reference/data-types/float)
+* `x` — Un valor entero, de punto flotante, `String` o `FixedString`. [`(U)Int*`](/es/reference/data-types/int-uint) o [`Float*`](/es/reference/data-types/float) o [`String`](/es/reference/data-types/string) o [`FixedString`](/es/reference/data-types/fixedstring)
 
 **Valor devuelto**
 
-Devuelve el número de bits establecidos en uno en `x`. [`UInt8`](/es/reference/data-types/int-uint).
+Devuelve el número de bits establecidos en uno en `x`:
+
+* [`UInt8`](/es/reference/data-types/int-uint) para un valor de punto flotante o un entero de hasta 128 bits.
+* [`UInt16`](/es/reference/data-types/int-uint) para un entero de 256 o 512 bits.
+* [`UInt64`](/es/reference/data-types/int-uint) para un `String`.
+* [`UInt32`](/es/reference/data-types/int-uint) para un `FixedString` (desde la versión 27.1; las versiones anteriores devuelven `UInt16`).
 
 <Note>
   La función no convierte el valor de entrada a un tipo de mayor tamaño ([extensión de signo](https://en.wikipedia.org/wiki/Sign_extension)).
@@ -131,7 +136,7 @@ bitHammingDistance(x, y)
 
 **Valor devuelto**
 
-Devuelve la distancia de Hamming entre `x` e `y` [`UInt8`](/es/reference/data-types/int-uint)
+Devuelve la distancia de Hamming entre `x` e `y`: `UInt16` si `x` o `y` tiene 256 o más bits; en caso contrario, `UInt8` [`UInt8`](/es/reference/data-types/int-uint) o [`UInt16`](/es/reference/data-types/int-uint)
 
 **Ejemplos**
 

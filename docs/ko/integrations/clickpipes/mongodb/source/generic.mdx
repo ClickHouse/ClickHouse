@@ -14,9 +14,7 @@ integration:
   MongoDB Atlas를 사용하는 경우 [여기](/ko/integrations/clickpipes/mongodb/source/atlas)의 전용 가이드를 참조하십시오.
 </Info>
 
-<div id="enable-oplog-retention">
-  ## oplog retention 활성화
-</div>
+## oplog retention 활성화 {#enable-oplog-retention}
 
 복제를 위해서는 최소 24시간의 oplog retention이 필요합니다. 초기 snapshot이 완료되기 전에 oplog가 잘리지 않도록 oplog retention을 72시간 이상으로 설정하는 것이 좋습니다.
 
@@ -37,9 +35,7 @@ db.adminCommand({
 
 `replSetResizeOplog` 명령과 oplog 보존 설정에 대한 자세한 내용은 [MongoDB 문서](https://www.mongodb.com/docs/manual/reference/command/replSetResizeOplog/)를 참조하십시오.
 
-<div id="configure-database-user">
-  ## 데이터베이스 사용자 구성
-</div>
+## 데이터베이스 사용자 구성 {#configure-database-user}
 
 관리자 권한 사용자로 MongoDB 인스턴스에 연결한 다음, MongoDB CDC ClickPipes용 사용자를 생성하려면 다음 명령을 실행하십시오:
 
@@ -55,9 +51,11 @@ db.getSiblingDB("admin").createUser({
   `clickpipes_user` 및 `some_secure_password`를 원하는 사용자 이름과 비밀번호로 바꾸었는지 확인하세요.
 </Note>
 
-<div id="whats-next">
-  ## 다음 단계
-</div>
+## (선택 사항) AWS PrivateLink를 통한 프라이빗 액세스 {#aws-privatelink}
+
+AWS PrivateLink를 사용하면 AWS에 있는 MongoDB 클러스터에 프라이빗 네트워크로 연결할 수 있습니다. [MongoDB ClickPipes용 AWS PrivateLink 설정 가이드](/ko/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-mongodb-clickpipes#documentdb-and-self-hosted)에 따라 연결을 설정하십시오.
+
+## 다음 단계 {#whats-next}
 
 이제 [ClickPipe를 생성](/ko/integrations/clickpipes/mongodb/index)하고 MongoDB 인스턴스의 데이터를 ClickHouse Cloud로 수집하기 시작할 수 있습니다.
 ClickPipe 생성 과정에서 이 정보가 필요하므로 MongoDB 인스턴스를 설정할 때 사용한 연결 정보를 반드시 기록해 두십시오.

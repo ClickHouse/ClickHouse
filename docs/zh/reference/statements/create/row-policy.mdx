@@ -188,6 +188,10 @@ CREATE ROW POLICY filter ON mydb.local_table USING a < 1000 TO john;
 
 [Join](/zh/reference/engines/table-engines/special/join) 表是预先构建好的哈希表，`JOIN` 或 `joinGet` 会直接按原样读取，因此无法在此过程中对其中的行进行过滤。作用于此类表的策略 (包括数据库级别的 `ON db.*` 策略) 会对该表的普通 `SELECT` 查询生效并过滤结果；但只要该策略处于生效状态，针对该表的 `JOIN` 和 `joinGet` 查询都会失败，并返回 `ACCESS_DENIED` 错误。
 
+## 修改带有行策略的表 {#altering-a-table-that-has-row-policies}
+
+从 27.1 版本起，只要表上的某个行策略仍然存在，该策略读取的列就无法删除或重命名：`ALTER TABLE ... DROP COLUMN` 和 `ALTER TABLE ... RENAME COLUMN` 会失败并报错 `ALTER_OF_COLUMN_IS_FORBIDDEN`。请先修改或删除该策略。如需重命名某列，请先将策略的过滤器改为使用新列名，然后再重命名该列。该检查仅读取过滤器中位于子查询之外的名称，不会检查其他修改操作 (例如 `MODIFY COLUMN`) 、SQL 用户自定义函数的函数体，也不会检查读取此表的其他表 (例如 [Alias](/zh/reference/engines/table-engines/special/alias) 表) 上的行策略。该检查依据的是执行 `ALTER` 的服务器上的行策略；[Replicated](/zh/reference/engines/database-engines/replicated) 数据库的副本在应用该变更时不会执行此检查。
+
 ## ON CLUSTER 子句 {#on-cluster-clause}
 
 允许在集群中创建行策略，参见 [Distributed DDL](/zh/reference/statements/distributed-ddl)。这也是在集群中每台服务器的本地表上创建策略的便捷方式。

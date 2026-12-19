@@ -129,9 +129,9 @@ SELECT * FROM t WHERE (a = 1 AND b >= 1) OR (a = 2 AND b > 10) OR (a = 3 AND b >
 
 ## use_datalake_metadata_statistics {#use_datalake_metadata_statistics}
 
-<SettingsInfoBlock type="Bool" default_value="0" />
+<SettingsInfoBlock type="Bool" default_value="1" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "JOIN 재정렬을 위해 테이블 메타데이터를 기반으로 데이터 레이크 읽기(현재는 Iceberg만 해당)의 행 수와 컬럼 통계를 추정하는 새로운 설정입니다."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "기본적으로 활성화됩니다."}]}, {"id": "row-2","items": [{"label": "26.11"},{"label": "0"},{"label": "JOIN 재정렬을 위해 테이블 메타데이터를 기반으로 데이터 레이크 읽기(현재는 Iceberg만 해당)의 행 수와 컬럼 통계를 추정하는 새로운 설정입니다."}]}]} />
 
 [`use_statistics`](/ko/reference/settings/session-settings/use-statistics#use_statistics)가 활성화되어 있으면, 데이터를 읽지 않고 테이블 메타데이터만으로 JOIN 재정렬에 사용할 데이터 레이크 읽기를 추정합니다. 현재는 Iceberg만 지원됩니다. 추정값은 쿼리 필터(filter)에 따른 파티션 프루닝과 min-max 프루닝 후 남은 데이터 파일의 매니페스트 파일에서 산출됩니다. 행 수는 해당 파일의 `record_count`에서, 반환되는 컬럼의 고유 값(distinct values) 수, 최솟값/최댓값, NULL 비율은 각각 아이덴티티 파티션 값, 값의 최솟값과 최댓값, NULL 개수에서 가져옵니다. 읽기에 적용되는 필터, `PREWHERE`, 행 정책(row policy)은 컬럼 통계(Column Statistics)가 있는 MergeTree 테이블(MergeTree tables)과 마찬가지로 이 통계를 기반으로 추정됩니다. 요청된 컬럼 중 통계가 있는 컬럼이 하나도 없으면, 통계가 없는 MergeTree 테이블과 마찬가지로 어떤 파일도 프루닝하지 않는 필터에 대해서는 추정값이 제공되지 않습니다. 필터와 삭제 파일(delete file)이 모두 없으면 행 추정값은 정확합니다. 필터에 의한 프루닝을 사용하려면 [use&#95;iceberg&#95;partition&#95;pruning](/ko/reference/settings/session-settings/use-iceberg#use_iceberg_partition_pruning)이 활성화되어 있어야 합니다.
 

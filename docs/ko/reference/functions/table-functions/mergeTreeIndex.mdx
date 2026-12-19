@@ -27,6 +27,7 @@ mergeTreeIndex(database, table [, with_marks = true] [, with_minmax = true])
 | `with_minmax` | 결과에 MinMax 인덱스를 포함할지 여부입니다. |
 
 `DESCRIBE` 등으로 결과(result)의 structure를 확인하려면 원본 테이블에 대한 `SHOW COLUMNS` 권한(privilege)이 필요하며, 데이터를 읽으려면 읽으려는 컬럼에 대한 `SELECT` 권한이 필요합니다.
+키 표현식(key expression) 컬럼을 읽으려면 해당 컬럼의 계산에 사용되는 컬럼에 대한 `SELECT` 권한이 필요하며, 마크 컬럼을 읽으려면 테이블의 모든 물리적 컬럼에 대한 `SELECT` 권한이 필요합니다.
 
 ## 반환 값 {#returned-value}
 

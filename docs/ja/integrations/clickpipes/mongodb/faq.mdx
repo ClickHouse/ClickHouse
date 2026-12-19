@@ -72,6 +72,17 @@ ClickPipe は変更ストリームを読み取るためにカーソルを使用�
 2. 他のワークロードがオープンしたままにしているカーソルの数を減らします。たとえば、アプリケーション側で不要になったカーソルは確実にクローズするようにします。
 3. ワークロードにより多くのカーソルが必要な場合は、インスタンスをより大きなインスタンスクラスにスケールアップします。
 
+### 初期ロードの進捗タイムアウトにはどのように対処すればよいですか？ {#initial-load-progress-timeout}
+
+72 時間以内に完了したパーティションが 1 つもない場合、初期ロードはこのエラーで失敗します。
+
+MongoDB ClickPipe は、並列初期ロードの際、常に `_id` フィールドでコレクションをパーティション分割します。デフォルトでは、ClickPipes はコレクションをサンプリングし、サンプリングされた `_id` 値の分布に基づいてコレクションをパーティションに分割します。初期ロードの進捗がタイムアウトした場合は、次の原因に該当しないか確認してください。
+
+* ソースデータベースからのドキュメントの返却が遅い。読み取りがスロットリングされていないことを確認してください。
+* `_id` フィールドの型を ClickPipes がパーティション分割できないため、ClickPipes が単一パーティションでのスナップショットにフォールバックしている。サポートチーム ([db-integrations-support@clickhouse.com](mailto:db-integrations-support@clickhouse.com)) までお問い合わせください。
+
+原因を解消したら、[ClickPipe を再同期](/ja/integrations/clickpipes/mongodb/resync)してください。これにより、初期ロード処理が最初からやり直されます。
+
 ### レプリケーションはどのように管理されますか？ {#how-is-replication-managed}
 
 データベース内の変更を追跡するために、MongoDB ネイティブの Change Streams API を使用します。Change Streams API は、MongoDB の oplog (operations log) を活用して、再開可能なデータベース変更のストリームを提供します。ClickPipe は MongoDB の resume token を使用して oplog 内の位置を追跡し、すべての変更が ClickHouse にレプリケートされるようにします。
@@ -90,15 +101,7 @@ ClickPipe は変更ストリームを読み取るためにカーソルを使用�
 
 ### MongoDB ClickPipe は PrivateLink をサポートしていますか？ {#privatelink-support}
 
-AWS 上の MongoDB (および DocumentDB) クラスターに対してのみ、PrivateLink をサポートしています。
-
-単一ノードのリレーショナルデータベースとは異なり、MongoDB クライアントでは、設定された `ReadPreference` に従うために、Replica Set の検出が正常に完了している必要があります。そのため、MongoDB クライアントが Replica Set 接続を正常に確立し、接続先ノードがダウンした場合に別のノードへ切り替えられるよう、クラスター内のすべてのノードに対して PrivateLink を設定する必要があります。
-
-クラスター内の単一ノードに接続したい場合は、ClickPipes の設定時に接続文字列に `/?directConnection=true` を指定することで、Replica Set の検出をスキップできます。この場合の PrivateLink の設定は、単一ノードのリレーショナルデータベースの場合と同様で、PrivateLink を利用する最も簡単な方法です。
-
-Replica Set 接続の場合、MongoDB 向け PrivateLink は VPC リソース または VPC エンドポイントサービス のいずれかで設定できます。VPC リソースを使用する場合は、`GROUP` リソース構成に加えて、クラスター内の各ノードごとに `CHILD` リソース構成を作成する必要があります。VPC エンドポイントサービスを使用する場合は、クラスター内の各ノードごとに個別の Endpoint Service (および個別の NLB) を作成する必要があります。
-
-詳細については、[AWS PrivateLink](/ja/integrations/clickpipes/networking/aws-privatelink) のドキュメントを参照してください。サポートが必要な場合は、ClickHouse Support までお問い合わせください。
+はい、AWS 上でホストされている MongoDB クラスター (MongoDB Atlas、Amazon DocumentDB、AWS 上のセルフホスト MongoDB) であればサポートしています。手順については、[MongoDB ClickPipes 向け AWS PrivateLink セットアップガイド](/ja/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-mongodb-clickpipes)を参照してください。
 
 ### `_peerdb_raw_mirror_*` テーブルが肥大化するのはなぜですか？また、そのサイズを抑えるにはどうすればよいですか？ {#raw-mirror-table-retention}
 

@@ -794,7 +794,7 @@ SELECT concatWithSeparator('a', '1', '2', '3', '4')
 
 ## concatWithSeparatorAssumeInjective {#concatWithSeparatorAssumeInjective}
 
-Introduit dans : v22.12.0
+Introduit dans : v22.12.0
 
 Semblable à [`concatWithSeparator`](#concatWithSeparator), mais suppose que `concatWithSeparator(sep[,exp1, exp2, ... ]) → result` est injective.
 Une fonction est dite injective si elle renvoie des résultats différents pour des arguments distincts.
@@ -840,7 +840,8 @@ SELECT
     concatWithSeparatorAssumeInjective('-', first_name, last_name) as full_name,
     sum(score) as total_score
 FROM user_data
-GROUP BY concatWithSeparatorAssumeInjective('-', first_name, last_name);
+GROUP BY concatWithSeparatorAssumeInjective('-', first_name, last_name)
+ORDER BY full_name;
 ```
 
 ```response title=Response
@@ -955,7 +956,7 @@ SELECT conv('1010', 2, 8)
 
 ## convertCharset {#convertCharset}
 
-Introduit dans : v1.1.0
+Introduit dans : v1.1.0
 
 Renvoie la chaîne `s` convertie de l’encodage `from` vers l’encodage `to`.
 
@@ -985,7 +986,7 @@ SELECT convertCharset('Café', 'UTF-8', 'ISO-8859-1');
 
 ```response title=Response
 ┌─convertCharset('Café', 'UTF-8', 'ISO-8859-1')─┐
-│ Caf�                                           │
+│ Caf�                                          │
 └───────────────────────────────────────────────┘
 ```
 
@@ -1629,7 +1630,7 @@ SELECT extractTextFromHTML('
 
 ## firstLine {#firstLine}
 
-Introduit dans : v23.7.0
+Introduit dans : v23.7.0
 
 Renvoie la première ligne d’une chaîne multiligne.
 
@@ -1652,13 +1653,13 @@ Renvoie la première ligne de la chaîne d&#39;entrée, ou la chaîne entière s
 **Exemple d&#39;utilisation**
 
 ```sql title=Query
-SELECT firstLine('foo\\nbar\\nbaz')
+SELECT firstLine('foo\nbar\nbaz')
 ```
 
 ```response title=Response
-┌─firstLine('foo\\nbar\\nbaz')─┐
-│ foo\nbar\nbaz                │
-└──────────────────────────────┘
+┌─firstLine('foo\nbar\nbaz')─┐
+│ foo                        │
+└────────────────────────────┘
 ```
 
 ## idnaDecode {#idnaDecode}
@@ -1865,7 +1866,7 @@ SELECT isValidASCII('hello') AS is_ascii, isValidASCII('你好') AS is_not_ascii
 
 ## isValidUTF8 {#isValidUTF8}
 
-Introduit dans : v20.1.0
+Introduit dans : v20.1.0
 
 Vérifie si la séquence d’octets constitue un texte valide encodé en UTF-8.
 
@@ -1888,12 +1889,12 @@ Renvoie `1` si la suite d’octets constitue un texte valide encodé en UTF-8, s
 **Exemple d’utilisation**
 
 ```sql title=Query
-SELECT isValidUTF8('\\xc3\\xb1') AS valid, isValidUTF8('\\xc3\\x28') AS invalid
+SELECT isValidUTF8('\xc3\xb1') AS valid, isValidUTF8('\xc3\x28') AS invalid
 ```
 
 ```response title=Response
 ┌─valid─┬─invalid─┐
-│     1 │       1 │
+│     1 │       0 │
 └───────┴─────────┘
 ```
 
@@ -3700,7 +3701,7 @@ Täglich grüßt das Murmeltier.	grüßt das Murmeltier.	grüßt
 
 ## toValidUTF8 {#toValidUTF8}
 
-Introduite dans : v20.1.0
+Introduite dans : v20.1.0
 
 Convertit une chaîne en UTF-8 valide en remplaçant tout caractère UTF-8 non valide par le caractère de remplacement `�` (U+FFFD).
 Lorsque plusieurs caractères non valides consécutifs sont détectés, ils sont remplacés par un seul caractère de remplacement.
@@ -3724,11 +3725,11 @@ Renvoie une chaîne UTF-8 valide. [`String`](/fr/reference/data-types/string)
 **Exemple d’utilisation**
 
 ```sql title=Query
-SELECT toValidUTF8('\\x61\\xF0\\x80\\x80\\x80b')
+SELECT toValidUTF8('\x61\xF0\x80\x80\x80b')
 ```
 
 ```response title=Response
-\\x61\\xF0\\x80\\x80\\x80b
+a�b
 ```
 
 ## trimBoth {#trimBoth}

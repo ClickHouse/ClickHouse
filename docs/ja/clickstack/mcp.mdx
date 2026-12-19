@@ -30,17 +30,7 @@ Open Source および BYOC のデプロイメントでは、ClickStack インス
 ### 前提条件 {#oss-prerequisites}
 
 * 稼働中の ClickStack インスタンス (セットアップ方法については [デプロイメント](/ja/clickstack/deployment/oss) を参照してください)
-* **Personal API Access Key** — ClickStack UI の **Team Settings → API Keys → Personal API Access Key** で確認できます
-
-<div className="ch-image-md">
-  <Frame>
-    ![Team Settings 内の Personal API Access Key](/images/clickstack/api-key-personal.webp)
-  </Frame>
-</div>
-
-<Note>
-  Personal API Access Key は、Team Settings にある **インジェスト API key** とは異なります。インジェスト API key は、OpenTelemetry Collector に送信されるテレメトリー データの認証に使用されます。
-</Note>
+* **Team settings → APIキー** で取得した **Personal access key**。ClickStack Open Source で共有クライアントを使用する場合は、代わりに **MCPサーバー** へのアクセス権を持つ[組織 APIキーを作成](/ja/clickstack/api-reference#create-organization-api-key)することもできます。
 
 <div id="managed-endpoint">
   <a id="oss-endpoint" />
@@ -59,10 +49,10 @@ MCPサーバーは、**Bearer token** 認証で **Streamable HTTP** トランス
 <div id="managed-connecting-a-client">
   <a id="oss-connecting-a-client" />
 
-  ### MCP client の接続 {#oss-connecting-a-client}
+  ### MCPクライアント の接続 {#oss-connecting-a-client}
 </div>
 
-`<YOUR_CLICKSTACK_URL>` はインスタンス URL (例: `http://localhost:8080`) に、`<YOUR_API_KEY>` は Personal API Access Key に置き換えてください。
+`<YOUR_CLICKSTACK_URL>` はインスタンス URL (例: `http://localhost:8080`) に、`<YOUR_API_KEY>` は個人用または組織の APIキーに置き換えてください。
 
 <Tabs>
   <Tab title="Claude Code">
@@ -140,7 +130,7 @@ MCPサーバーは、**Bearer token** 認証で **Streamable HTTP** トランス
   </Tab>
 
   <Tab title="その他">
-    **Streamable HTTP** をサポートする任意の MCP client で接続できます。次のように設定してください。
+    **Streamable HTTP** をサポートする任意の MCPクライアント で接続できます。次のように設定してください。
 
     * **URL:** `<YOUR_CLICKSTACK_URL>/api/mcp`
     * **ヘッダー:** `Authorization: Bearer <YOUR_API_KEY>`
@@ -178,7 +168,8 @@ MCPサーバーは、**Bearer token** 認証で **Streamable HTTP** トランス
 ## トラブルシューティング {#troubleshooting}
 
 <Accordion title="403 の 認証 エラー が発生する">
-  * **Personal API Access Key** を使用していることを確認してください (インジェスト API key ではありません) 。
+  * 組織のAPIキーを使用している場合は、そのキーで **MCPサーバー** へのアクセスが許可されていることを確認してください。**External API** に限定されたキーでは、MCP リクエストに対して `403` が返されます。
+  * インジェスト API key ではなく、個人用または組織のAPIキーを使用してください。
   * `Authorization` ヘッダーに、`Bearer`トークンとしてキーが含まれていることを確認してください。
   * ClickStack インスタンスが稼働中で、設定した URL でアクセス可能であることを確認してください。
 </Accordion>
@@ -192,7 +183,7 @@ MCPサーバーは、**Bearer token** 認証で **Streamable HTTP** トランス
 </Accordion>
 
 <Accordion title="MCPサーバーに接続できない">
-  * 使用している MCP client が **Streamable HTTP** トランスポートをサポートしていることを確認してください。stdio トランスポートのみをサポートする古いクライアントは動作しません。
+  * 使用している MCPクライアント が **Streamable HTTP** トランスポートをサポートしていることを確認してください。stdio トランスポートのみをサポートする古いクライアントは動作しません。
   * ClickStack をローカルで実行している場合は、設定した URL でアプリにアクセスできることを確認してください (デフォルトは `http://localhost:8080` です) 。
   * ロードバランサーまたはリバースプロキシの背後で BYOC デプロイメントを実行している場合は、`/api/mcp` パスがブロックまたは書き換えされていないことを確認してください。
 </Accordion>

@@ -28,24 +28,71 @@ ClickStack Open Source では、完全な API 仕様は [ClickStack UI リポジ
 
 ## 認証 {#authentication}
 
-ClickStack Open Source では、**Personal API Access Key** を使用した **Bearer token** による認証を使用します。
+ClickStack Open Source では、APIキーを Bearer トークンとして `Authorization` ヘッダーに含めて送信します。インテグレーションの所有者に応じて、使用するキーを選択してください。
 
-API key を取得するには、次の手順を実行します。
+* **個人アクセスキー**: 対話型のリクエストやローカルスクリプトには、自分のアカウントのキーを使用します。
+* **組織 APIキー**: CI ジョブ、サービス、共有の MCPクライアントには、チームが所有するキーを使用します。各キーは独自のアイデンティティを持ち、作成者がチームを離れても引き続き有効です。インテグレーションごとに個別のキーを作成しておけば、他のインテグレーションに影響を与えることなく、特定のキーだけを取り消せます。
 
-1. ClickStack の URL で ClickStack UI を開きます (例: http://localhost:8080)
-2. 必要に応じてアカウントを作成するか、ログインします
-3. **Team Settings → API Keys** に移動します
-4. **Personal API Access Key** をコピーします
+**インジェスト API key** は、OpenTelemetry collector に送信されるテレメトリーの認証に使用します。REST API や MCP のリクエストの認証には使用できません。
 
-<div className="ch-image-lg">
-  <Frame>
-    ![ClickStack API Key](/images/clickstack/api-key-personal.webp)
-  </Frame>
-</div>
+### APIキーを取得する {#create-organization-api-key}
 
-<Note>
-  これは Team Settings にある **インジェスト API key** とは異なります。インジェスト API key は、OpenTelemetry collector に送信されるテレメトリーデータの認証に使用されます。
-</Note>
+<Tabs>
+  <Tab title="組織のAPIキー">
+    1. ClickStackで **Team settings** を開き、**Developer** の下にある **API keys** を選択します。
+    2. **Organization API keys** の下にある **Create API key** をクリックします。
+
+    <div className="ch-image-lg">
+      <Frame>
+        ![Team settings の API keys。組織のAPIキーを作成する場所を示しています](/images/clickstack/api-keys.webp)
+      </Frame>
+    </div>
+
+    3. インテグレーションを識別できる **Description**(例: `Dashboard deployment`)を入力します。
+    4. **Expires** を **30 days**(デフォルト)、**1 year**(365日)、**Never** のいずれかに設定します。
+    5. デフォルトでは、キーはREST APIとMCPサーバーの両方で使用できます。いずれか一方に限定するには、**Restrict where this key can be used** を選択し、不要なインターフェイスのチェックボックスをオフにします。
+
+    <div className="ch-image-md">
+      <Frame>
+        ![有効期限が30日で、アクセスが External API に制限された Create API key ダイアログ](/images/clickstack/create-organization-api-key.webp)
+      </Frame>
+    </div>
+
+    6. **Create** をクリックし、キーをシークレットマネージャーにコピーしてから **Done** をクリックします。**キーは後から再表示できません。**
+
+    **アクセススコープを選択する**
+
+    | スコープ             | 選択するケース                                                                                    |
+    | ---------------- | ------------------------------------------------------------------------------------------ |
+    | **External API** | インテグレーションがOpenAPI仕様のRESTエンドポイント(`GET /api/v2/dashboards` など)を呼び出す場合。このページの例ではこちらを選択してください。 |
+    | **MCPサーバー**   | クライアントがフロントエンドの `/api/mcp` で [ClickStack MCPサーバー](/ja/clickstack/mcp) に接続する場合。                |
+
+    スコープは、キーをどこで使用できるかを制御するものです。個々の操作を制限したり、キーを読み取り専用にしたりするものではありません。例えば、MCP専用のキーでも、MCPツール経由でダッシュボードを作成できます。なお、組織のキーではチームメンバーを招待できません。
+
+    スコープ外のインターフェイスでキーを使用すると、ClickStackは `403 Forbidden` を返します。有効期限切れのキーや取り消されたキーを使用すると、`401 Unauthorized` が返されます。
+
+    **組織のAPIキーをローテーションする・取り消す**
+
+    **Team settings → API keys** で、各キーの **Access**、**Last used**、**Expires** カラムを確認します。**Last used** が更新されるのは最大でも5分に1回です。
+
+    キーをローテーションする場合や、スコープまたは有効期限を変更する場合は、新しいキーを作成してインテグレーションを更新し、正常に動作することを確認します。その後、古いキーの横にある **Revoke** をクリックして確定します。取り消しは即座に反映されます。
+  </Tab>
+
+  <Tab title="個人アクセスキー">
+    ClickStackはアカウントごとに個人アクセスキーを自動で作成します。このキーはいつでもコピーでき、REST APIと [MCPサーバー](/ja/clickstack/mcp) の両方で使用できます。
+
+    1. ClickStackで **Team settings** を開き、**Developer** の下にある **API keys** を選択します。
+    2. **個人アクセスキー** の行で、マスクされたキーの横にあるコピーアイコンをクリックします。
+
+    <Frame>
+      ![インジェスト API key の下に 個人アクセスキー とそのコピーアイコンが表示された Team settings](/images/clickstack/api-keys.webp)
+    </Frame>
+
+    個人キーを再発行するには、**個人アクセスキー** の行で **Rotate key** をクリックして確定します。古いキーは即座に無効になります。新しいキーをコピーし、そのキーを使用しているスクリプトやクライアントを更新してください。
+  </Tab>
+</Tabs>
+
+### REST リクエストを認証する {#authenticate-rest-request}
 
 API server はデフォルトでポート `8000` で動作します (ポート `8080` で動作する UI とは別です) 。all-in-one Docker image を使用する場合は、このポートを明示的にマッピングしてください。
 
@@ -53,7 +100,7 @@ API server はデフォルトでポート `8000` で動作します (ポート `
 docker run -p 8080:8080 -p 8000:8000 -p 4317:4317 -p 4318:4318 clickhouse/clickstack-all-in-one
 ```
 
-`Authorization` header に key を含めます。
+`Authorization` ヘッダー に key を含めます。
 
 ```bash
 curl -H "Authorization: Bearer <YOUR_API_KEY>" \

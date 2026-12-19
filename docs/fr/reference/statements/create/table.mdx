@@ -64,20 +64,20 @@ CREATE TABLE [IF NOT EXISTS] [db2.]table_clone CLONE AS [db.]table [ENGINE = eng
 Cette instruction crée une table avec le même schéma et les mêmes données qu’une table existante.  Une fois la nouvelle table créée, toutes les partitions de `db.table` lui sont attachées. En d’autres termes, les données de `db.table` sont clonées dans `db2.table_clone` lors de sa création.
 
 <Note>
-  `CLONE AS` n’est pas pris en charge lorsque la base de données de destination utilise le moteur de base de données [Replicated](/fr/reference/engines/database-engines/replicated).
+  `CLONE AS` n’est pas pris en charge avec `ON CLUSTER`, ni lorsque la base de données de destination utilise le moteur de base de données [Replicated](/fr/reference/engines/database-engines/replicated).
 
   Utilisez plutôt :
 
   ```sql
-  CREATE TABLE [IF NOT EXISTS] [db2.]table_clone AS [db.]table [ENGINE = engine];
-  ALTER TABLE [db2.]table_clone ATTACH PARTITION ALL FROM [db.]table;
+  CREATE TABLE [IF NOT EXISTS] [db2.]table_clone [ON CLUSTER cluster] AS [db.]table [ENGINE = engine];
+  ALTER TABLE [db2.]table_clone [ON CLUSTER cluster] ATTACH PARTITION ALL FROM [db.]table;
   ```
 </Note>
 
 Pour ces deux fonctionnalités, vous pouvez spécifier un moteur différent pour la table.
 Si le moteur n&#39;est pas spécifié, le même moteur que pour la table d&#39;origine (`db.table`) sera utilisé.
 
-Copier le schéma nécessite le privilège `SHOW COLUMNS` sur `db.table`. Si la définition héritée contient des identifiants, masqués par `SHOW CREATE TABLE`, la copie nécessite également le privilège `SELECT`, car la nouvelle table peut lire les données à l’aide de ces identifiants.
+Copier le schéma nécessite le privilège `SHOW COLUMNS` sur `db.table`. Si la définition héritée contient des identifiants, masqués par `SHOW CREATE TABLE`, la copie nécessite également le privilège `SELECT`, car la nouvelle table peut lire les données à l’aide de ces identifiants. Depuis la version 26.12, une telle copie est également refusée lorsqu’une politique de ligne s’applique à l’utilisateur sur `db.table`, car la nouvelle table lirait les lignes que cette politique masque. Si le paramètre du serveur [`inherit_table_secrets_requires_grant`](/fr/reference/settings/server-settings/settings/access-control#access_control_improvements) est activé, une telle copie nécessite le privilège [`INHERIT TABLE SECRETS`](/fr/reference/statements/grant#inherit-table-secrets) sur `db.table`, plutôt que le privilège `SELECT` et l’absence de politique de ligne.
 
 ### Créer une table avec une fonction de table {#from-a-table-function}
 

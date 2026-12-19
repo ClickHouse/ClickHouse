@@ -49,7 +49,7 @@ import { BetaBadge } from "/snippets/zh/components/BetaBadge/BetaBadge.jsx";
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "新增设置"}]}]} />
 
-对于以分布式查询计划 (`make_distributed_plan`) 运行、且持有或可以租用工作线程的初始查询，在无状态工作线程上执行分布式索引分析。该设置独立于 `distributed_index_analysis` 生效。工作线程负责分析共享表位于对象存储上的表。目前，启用此设置会关闭副本上的索引分析 (`distributed_index_analysis`) ，因此未由工作线程承担的读取以及其他查询的读取，均在本地进行分析。工作线程依赖流式数据交换：若使用 `Persisted` 类型的交换 (由 `distributed_plan_force_exchange_kind` 指定，或未配置流式监听器) ，读取将在本地进行分析。MergeTree 设置 `distributed_index_analysis_min_parts_to_activate` 和 `distributed_index_analysis_min_indexes_bytes_to_activate` 同样适用。
+对于以分布式查询计划 (`make_distributed_plan`) 运行、且持有或可以租用工作线程的初始查询，在无状态工作线程上执行分布式索引分析。该设置独立于 `distributed_index_analysis` 生效。工作线程负责分析共享表位于对象存储上的表中、可通过主键条件或跳过索引进行裁剪的读取，但带有 `FINAL`、`SAMPLE`、`_part_offset` 条件、向量搜索、top-k 或无法传输的 `IN` 集合的读取除外。工作线程既不会将分区值折叠进条件 (`use_constant_folding_in_index_analysis`) ，也不会借助分区 minmax 索引限定键列的取值范围，因此选出的粒度可能多于本地分析。目前，启用此设置会关闭副本上的索引分析 (`distributed_index_analysis`) ，因此未由工作线程承担的读取以及其他查询的读取，均在本地进行分析。工作线程依赖流式数据交换：若使用 `Persisted` 类型的交换 (由 `distributed_plan_force_exchange_kind` 指定，或未配置流式监听器) ，读取将在本地进行分析。MergeTree 设置 `distributed_index_analysis_min_parts_to_activate` 和 `distributed_index_analysis_min_indexes_bytes_to_activate` 同样适用。
 
 ## distributed_index_analysis_only_on_coordinator {#distributed_index_analysis_only_on_coordinator}
 

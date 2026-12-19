@@ -75,6 +75,10 @@ doc_type: 'reference'
 * **身份**：管理订阅中的用户分配托管标识及其联合身份凭据。
 * **授权**：管理自定义角色定义和角色分配。所有权限均限定在目标订阅作用域内——该角色无法操作其他订阅或租户中的资源。
 
+此外，该服务主体还会在你的租户中获得一项 Microsoft Graph 应用程序权限：`Application.ReadWrite.OwnedBy`。ClickHouse 借助该权限为 BYOC AKS 集群创建 workload identity。该权限允许服务主体创建应用程序并管理其自身拥有的应用程序，但不能修改你租户中的其他任何应用程序、用户或组。此外，它还能列出你租户中的应用程序和服务主体。
+
+创建此服务主体并为其授予上述权限，需要具备租户和订阅的管理员权限，但仅限运行 onboarding 的身份，且只需执行一次。请参阅[应用 Azure 模块所需的权限](/zh/products/bring-your-own-cloud/onboarding/standard#azure-module-permissions)。
+
 ### 控制器创建的其他托管标识 {#additional-managed-identities-created-by-the-controller}
 
 预配 BYOC 服务时，ClickHouse 控制平面会在您的订阅中创建用户分配的托管标识。每个标识都与特定的 Kubernetes 服务账号 (Workload Identity) 建立联合，并仅具有范围有限、用途单一的权限集：

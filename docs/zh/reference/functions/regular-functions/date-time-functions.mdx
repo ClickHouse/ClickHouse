@@ -3334,7 +3334,7 @@ SELECT timezone()
 
 ## timezoneOf {#timezoneOf}
 
-首次引入于：v21.4.0
+引入版本：v21.4.0
 
 返回 [`DateTime`](/zh/reference/data-types/datetime) 或 [`DateTime64`](/zh/reference/data-types/datetime64) 值的时区名称。
 
@@ -3348,8 +3348,7 @@ timezoneOf(datetime)
 
 **参数**
 
-* `datetime` — 类型为 [`DateTime`](/zh/reference/data-types/datetime) 或 [`DateTime64`](/zh/reference/data-types/datetime64) 的值
-* `timezone` — 可选。要将 `datetime` 值转换为的时区名称。[`String`](/zh/reference/data-types/string)
+* `datetime` — 要返回其时区名称的日期时间值。[`DateTime`](/zh/reference/data-types/datetime) 或 [`DateTime64`](/zh/reference/data-types/datetime64)
 
 **返回值**
 

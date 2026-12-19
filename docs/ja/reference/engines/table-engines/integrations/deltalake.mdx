@@ -167,6 +167,22 @@ Delta Lake への書き込みは、既定では無効になっているベータ
 
 `Delta Lake` テーブルエンジンおよびテーブル関数は、`S3`、`AzureBlobStorage`、`HDFS` ストレージと同様に、データキャッシュをサポートしています。詳細は [&quot;S3テーブルエンジン&quot;](/ja/reference/engines/table-engines/integrations/s3#data-cache) を参照してください。
 
+## クエリの進捗と推定実行時間 {#query-progress}
+
+Delta Lakeテーブルを読み取るクエリは、データファイルを読み取る前に、読み取る必要のある量を Delta ログから把握します。その合計値はクエリの開始直後に、`system.processes` の `total_rows_approx` および `total_bytes_approx` カラムと、クライアントに送信される進捗に反映されます。そのため、クエリの実行時間は `elapsed * total_rows_approx / read_rows` で推定できます。`max_estimated_execution_time` および `max_rows_to_read` 設定も、これと同じ合計行数に基づいてチェックを行います。
+
+合計値は、クエリの対象となるすべてのデータファイルが確定した時点で一度だけ報告され、以下の処理を経て残ったデータファイルが対象となります。
+
+* パーティション列の値による枝刈り
+* Delta ログに記録されたデータファイルの統計情報 (`minValues`、`maxValues`、`nullCount`) による枝刈り
+
+データファイルの読み取り中に後からスキップされる分は、合計値に含まれたままです。具体的には、Parquet ファイルの統計情報およびブルームフィルタによってスキップされる行グループとページ、`PREWHERE` によって除外される行、クエリ条件キャッシュによってスキップされる行グループが該当します。そのため、選択性の高いフィルターを使用すると `read_rows` が `total_rows_approx` に達しないまま終わることがあり、その場合、実行時間の推定値は上限となります。
+
+* `total_rows_approx` はデータファイルの `numRecords` の合計で、削除ベクトルによって削除された行も含まれます。この値は、すべてのデータファイルについて Delta ログに `numRecords` がある場合にのみ報告されます。それ以外の場合はクエリの行数が不明となるため、一部のファイルのみの合計を報告するのではなく、値自体が報告されません。
+* `total_bytes_approx` はデータファイルの合計サイズで、この情報は Delta ログに常に含まれています。`total_rows_approx` が不明な場合はこちらを使用してください。この値はファイル全体を対象としますが、`read_bytes` はクエリが読み取るカラムのみを対象とします。そのため、比較にはクエリが読み取りを完了したデータファイルのサイズである `ProfileEvents['ObjectStorageFinishedObjectsBytes']` を使用してください: `elapsed * total_bytes_approx / ProfileEvents['ObjectStorageFinishedObjectsBytes']`。
+
+クエリが読み取るデータファイルの数が 1 回の一覧表示バッチに収まる数 (S3 の場合はデフォルトで 1000、`s3_list_object_keys_size` を参照) を超える場合、合計値を算出するために Delta ログをもう一度走査します。`delta_lake_report_scan_totals_upfront` 設定でこの動作を無効にできます。その場合、`total_rows_approx` はデータファイルが開かれるにつれて増加していきます。クエリに `_path` または `_file` 仮想カラムに対するフィルタがある場合や、読み取りがクラスター全体に分散される場合も、同様の動作になります。
+
 ## 関連項目 {#see-also}
 
 * [deltaLake テーブル関数](/ja/reference/functions/table-functions/deltalake)

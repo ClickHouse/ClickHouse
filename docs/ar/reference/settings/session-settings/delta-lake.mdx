@@ -13,7 +13,7 @@ import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHi
 
 هذه الإعدادات متاحة في [system.settings](/ar/reference/system-tables/settings)، وهي مُولَّدة تلقائيًا من [المصدر](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
-## delta_lake_accurate_write_cast
+## delta_lake_accurate_write_cast {#delta_lake_accurate_write_cast}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
@@ -21,7 +21,7 @@ import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHi
 
 عند الكتابة إلى table من نوع DeltaLake، تُحوَّل كل قيمة إلى نوع المخطط الكتابة في Delta باستخدام CAST دقيق يطرح استثناءً عندما لا تتسع القيمة في النوع الهدف، بدلًا من CAST عادي يقتطعها بصمت (مثل كتابة `300` في column من نوع `byte` في Delta). اضبط الإعداد على `false`، أو استخدم إعداد `compatibility` أقل من 26.9، للحصول على CAST العادي الذي لا يطرح استثناءً.
 
-## delta_lake_enable_engine_predicate
+## delta_lake_enable_engine_predicate {#delta_lake_enable_engine_predicate}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
@@ -29,7 +29,7 @@ import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHi
 
 يُمكّن ميزة استبعاد البيانات الداخلية في delta-kernel.
 
-## delta_lake_enable_expression_visitor_logging
+## delta_lake_enable_expression_visitor_logging {#delta_lake_enable_expression_visitor_logging}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
@@ -37,7 +37,7 @@ import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHi
 
 يُفعّل السجلات بمستوى Test لزائر تعبيرات DeltaLake. وقد تكون هذه السجلات مطوّلة جدًا حتى بالنسبة إلى تسجيلات الاختبار.
 
-## delta_lake_insert_max_bytes_in_data_file
+## delta_lake_insert_max_bytes_in_data_file {#delta_lake_insert_max_bytes_in_data_file}
 
 <SettingsInfoBlock type="NonZeroUInt64" default_value="1073741824" />
 
@@ -45,7 +45,7 @@ import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHi
 
 يحدّد الحد الأقصى، بالبايت، لملف بيانات واحد مُدرَج في Delta Lake.
 
-## delta_lake_insert_max_rows_in_data_file
+## delta_lake_insert_max_rows_in_data_file {#delta_lake_insert_max_rows_in_data_file}
 
 <SettingsInfoBlock type="NonZeroUInt64" default_value="1000000" />
 
@@ -53,7 +53,7 @@ import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHi
 
 يحدّد الحد الأقصى لعدد الصفوف في ملف بيانات واحد يتم إدراجه في Delta Lake.
 
-## delta_lake_log_metadata
+## delta_lake_log_metadata {#delta_lake_log_metadata}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
@@ -61,7 +61,7 @@ import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHi
 
 يُفعّل تسجيل ملفات البيانات الوصفية لـ Delta Lake في جدول النظام.
 
-## delta_lake_reload_schema_for_consistency
+## delta_lake_reload_schema_for_consistency {#delta_lake_reload_schema_for_consistency}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
@@ -70,7 +70,21 @@ import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHi
 إذا كان مُمكّنًا، يُعاد تحميل المخطط من البيانات الوصفية الخاصة بـ DeltaLake قبل كل عملية تنفيذ استعلام لضمان
 الاتساق بين المخطط المستخدم أثناء تحليل الاستعلام والمخطط المستخدم أثناء التنفيذ.
 
-## delta_lake_snapshot_end_version
+## delta_lake_report_scan_totals_upfront {#delta_lake_report_scan_totals_upfront}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "إعداد جديد للإبلاغ عن إجماليات قراءة جدول Delta Lake (الصفوف والبايتات) انطلاقًا من بياناته الوصفية قبل قراءة ملفات البيانات. في السابق، كان العدد الإجمالي للصفوف يتزايد مع فتح ملفات البيانات."}]}]} />
+
+عند قراءة جدول Delta Lake، يُحدَّد من البيانات الوصفية للجدول حجم ما يتعيّن على الاستعلام قراءته قبل أن يبدأ بقراءة ملفات البيانات، بحيث تُعرف الإجماليات بعد وقت قصير من بدء الاستعلام، وذلك في: `total_rows_approx` و`total_bytes_approx` ضمن `system.processes`، والإجماليات ضمن معلومات التقدم المُرسلة إلى العميل، والتقدير الذي يتحقق منه كلٌّ من `max_estimated_execution_time` و`max_rows_to_read`.
+
+تخص الإجماليات ملفات البيانات المتبقية بعد الاستبعاد وفق الأقسام ووفق الإحصاءات الموجودة في سجل Delta. ويُبلَّغ عنها مرة واحدة، حين تصبح جميع هذه الملفات معروفة. ويساوي عدد الصفوف مجموع قيم `numRecords` للملفات (مع احتساب الصفوف المحذوفة بواسطة متجهات الحذف)، ولا يُبلَّغ عنه إلا إذا توفرت هذه القيمة في كل ملف؛ أما عدد البايتات فهو الحجم الإجمالي للملفات. وتبقى الصفوف التي تُتجاهَل لاحقًا أثناء قراءة ملف ما (بواسطة إحصاءات ملف Parquet، أو `PREWHERE`، أو ذاكرة التخزين المؤقت لشروط الاستعلام) محتسبةً ضمن الإجماليات، لذا قد يظل عدد الصفوف المقروءة أقل من الإجمالي.
+
+إذا قرأ الاستعلام عددًا من ملفات البيانات يتجاوز ما تتسع له دفعة سرد واحدة (`s3_list_object_keys_size` وما شابهه)، فإن حساب الإجماليات يتطلب مرورًا إضافيًا على سجل Delta، ما يعني قراءة ملفاته مرة أخرى.
+
+عند تعطيل هذا الإعداد، يتزايد عدد الصفوف مع فتح ملفات البيانات. ويحدث الأمر نفسه عند تطبيق عامل تصفية على الأعمدة الافتراضية `_path` أو `_file`، وعندما تكون القراءة موزّعة على عنقود.
+
+## delta_lake_snapshot_end_version {#delta_lake_snapshot_end_version}
 
 <SettingsInfoBlock type="Int64" default_value="-1" />
 
@@ -78,7 +92,7 @@ import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHi
 
 إصدار النهاية للقطة Delta Lake المراد قراءتها. تعني القيمة -1 قراءة أحدث إصدار (القيمة 0 هي إصدار لقطة صالح).
 
-## delta_lake_snapshot_start_version
+## delta_lake_snapshot_start_version {#delta_lake_snapshot_start_version}
 
 <SettingsInfoBlock type="Int64" default_value="-1" />
 
@@ -86,7 +100,7 @@ import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHi
 
 إصدار البداية للقطة Delta Lake المطلوب قراءتها. تعني القيمة -1 قراءة أحدث إصدار (والقيمة 0 إصدار لقطة صالح).
 
-## delta_lake_snapshot_version
+## delta_lake_snapshot_version {#delta_lake_snapshot_version}
 
 <SettingsInfoBlock type="Int64" default_value="-1" />
 
@@ -94,7 +108,7 @@ import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHi
 
 إصدار لقطة delta lake المراد قراءته. تعني القيمة -1 قراءة أحدث إصدار (والقيمة 0 إصدار صالح للقطة).
 
-## delta_lake_throw_on_engine_predicate_error
+## delta_lake_throw_on_engine_predicate_error {#delta_lake_throw_on_engine_predicate_error}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 

@@ -2,7 +2,7 @@
 title: Postgres ClickPipe CLI
 ---
 
-このページでは、Postgres CDC ClickPipe の作成、レプリケーションが開始されるまでの監視、ClickHouse 上のデータの検証を、すべて [clickhousectl](/ja/concepts/features/interfaces/cli) によるコマンドラインから行う方法を説明します。任意で使用できる `--interactive` ログインを除き、コマンドは非対話型です。`clickhousectl` は `--json` を指定すると JSON を出力し、コーディングエージェントを検出した場合は自動的に JSON を出力します。プレーンな値を取得するには、`cloud clickhouse query` に `--format` を指定してください。
+このページでは、Postgres CDC ClickPipe の作成、レプリケーションが開始されるまでの監視、ClickHouse 上のデータの検証を、すべて [clickhousectl](/ja/concepts/features/interfaces/cli) によるコマンドラインから行う方法を説明します。ブラウザでの承認 (`cloud auth login` / `cloud access request`) と、任意で使用できる `--interactive` ログインを除き、コマンドは非対話型です。`clickhousectl` は `--json` を指定すると JSON を出力し、コーディングエージェントを検出した場合は自動的に JSON を出力します。プレーンな値を取得するには、`cloud clickhouse query` に `--format` を指定してください。
 
 ## 前提条件 {#cli-prerequisites}
 
@@ -16,20 +16,33 @@ curl -fsSL https://clickhouse.com/cli | sh
 
 検証ステップでは `jq` と `psql` も必要です。
 
-書き込み操作 (作成、削除) には [APIキー](/ja/products/cloud/features/admin-features/api/openapi)が必要です。OAuth ログイン (フラグを指定しない `clickhousectl cloud auth login`) は読み取り専用です。キーを使用してログインしてください。`--interactive` を指定するとキーとシークレットの入力を求められるため、シークレットがシェルの履歴に残りません:
+書き込み操作 (作成、削除) には [APIキー](/ja/products/cloud/features/admin-features/api/openapi)が必要です。OAuth ログイン (フラグを指定しない `clickhousectl cloud auth login`) は読み取り専用です。`--interactive` を指定して APIキーでログインしてください (キーとシークレットの入力を求められるため、シークレットがシェルの履歴に残りません):
 
 ```bash
 clickhousectl cloud auth login --interactive
 ```
 
-あるいは、`clickhousectl cloud auth login` に `--api-key` と `--api-secret` でキーとシークレットを渡すか、環境変数 `CLICKHOUSE_CLOUD_API_KEY` と `CLICKHOUSE_CLOUD_API_SECRET` を設定します。ログイン時に認証情報が検証され、認証されたアイデンティティが表示されます。後から改めて確認するには `clickhousectl cloud auth whoami` を使用します。複数の組織に所属している場合は、各コマンドに `--org-id <id>` (または `--org-name <name>`) を追加してください。
+あるいは、`clickhousectl cloud auth login` に `--api-key` と `--api-secret` でキーとシークレットを渡すか、環境変数 `CLICKHOUSE_CLOUD_API_KEY` と `CLICKHOUSE_CLOUD_API_SECRET` を設定します。ログイン時に認証情報が検証され、認証されたアイデンティティが表示されます。後から改めて確認するには `clickhousectl cloud auth whoami` を使用します。
 
-ソースとなる Postgres データベースは、あらかじめ CDC (変更データキャプチャ) 向けに準備しておく必要があります。具体的には、logical replication の有効化、レプリケーション用 USER の作成、そして ClickPipes の IP アドレスをファイアウォールで許可することです。ご利用のプロバイダーに応じたセットアップガイドに従ってください。たとえば [Amazon RDS](/ja/integrations/clickpipes/postgres/source/rds)、[Supabase](/ja/integrations/clickpipes/postgres/source/supabase)、[Neon](/ja/integrations/clickpipes/postgres/source/neon-postgres)、セルフホストやその他のプロバイダーの場合は [汎用 Postgres ソースガイド](/ja/integrations/clickpipes/postgres/source/generic) を参照してください。接続先には実際の Postgres ホストを指定してください。PgBouncer、RDS Proxy、Supabase Pooler などのプロキシやプーラーは CDC ではサポートされていません。
+Cloud コマンドは、認証情報でアクセスできる組織が 1 つだけの場合でも、組織を自動検出しません。組織の一覧を取得し、現在のプロジェクトで使用する組織を 1 つ固定してください (または、各コマンドで `--org <org-id-or-name>` を指定します):
+
+```bash
+clickhousectl cloud org list
+clickhousectl cloud use --org <org-id-or-name>
+```
+
+あるいは、OAuth でログイン (`clickhousectl cloud auth login`) し、`cloud use --org` で組織を固定しておけば、長期間有効なシークレットを管理しなくても、ブラウザ上で承認する有効期間の短いスコープ付きAPIキーをリクエストできます:
+
+```bash
+clickhousectl cloud access request --purpose "Create Postgres CDC ClickPipe"
+```
+
+ソースとなる Postgres データベースは、あらかじめ CDC (変更データキャプチャ)  向けに準備しておく必要があります。具体的には、logical replication の有効化、レプリケーション用 USER の作成、そして ClickPipes の IP アドレスをファイアウォールで許可することです。ご利用のプロバイダーに応じたセットアップガイドに従ってください。たとえば [Amazon RDS](/ja/integrations/clickpipes/postgres/source/rds)、[Supabase](/ja/integrations/clickpipes/postgres/source/supabase)、[Neon](/ja/integrations/clickpipes/postgres/source/neon-postgres)、セルフホストやその他のプロバイダーの場合は [汎用 Postgres ソースガイド](/ja/integrations/clickpipes/postgres/source/generic) を参照してください。接続先には実際の Postgres ホストを指定してください。PgBouncer、RDS Proxy、Supabase Pooler などのプロキシやプーラーは CDC (変更データキャプチャ)  ではサポートされていません。
 
 さらに、宛先となる稼働中の ClickHouse Cloud サービスも必要です。その ID は `clickhousectl cloud clickhouse list --json` で取得できます。まだない場合は、[Cloud クイックスタート](/ja/get-started/setup/cloud) に従って先に作成してください。
 
 ```bash
-CH_ID=$(clickhousectl cloud clickhouse get --name my-service --json | jq -r .id)
+CH_ID=$(clickhousectl cloud clickhouse get --clickhouse my-service --json | jq -r .id)
 ```
 
 前提条件のステップで確認したソース接続情報を変数に設定します。このチュートリアルでは、単一のテーブル `public.orders` をレプリケーションします。このテーブル名と、それ以降のすべての参照箇所 (検証ステップのカラム名を含む) は、ご自身のテーブルに合わせて置き換えてください:
@@ -47,7 +60,8 @@ PG_PASSWORD='<your-password>'
 宛先サービスでパイプを作成し、レスポンスを保存します:
 
 ```bash
-clickhousectl cloud clickpipe create postgres "$CH_ID" \
+clickhousectl cloud clickpipe create postgres \
+  --clickhouse "$CH_ID" \
   --name orders-sync \
   --host "$PG_HOST" \
   --port "$PG_PORT" \
@@ -96,7 +110,7 @@ PIPE_ID=$(jq -r .id pipe.json)
 }
 ```
 
-補足事項:
+注記:
 
 * `--table-mapping` または `--table-mapping-json` のいずれかが必須です。`--table-mapping` は繰り返し指定でき、ソーステーブルごとに `schema.table:target_table` を 1 つずつ指定します。この場合、テーブル単位のその他のオプションはすべてデフォルト値のままになります。`ReplacingMergeTree` テーブルが作成され、マッピングで指定したターゲット名が付けられます。別のターゲット名にマッピングすることで、レプリケーション中にテーブルをリネームできます
 * テーブルは ClickHouse サービス上の、`--destination-database` で指定したデータベース (デフォルトは `default`) に作成されます
@@ -111,7 +125,8 @@ PIPE_ID=$(jq -r .id pipe.json)
 `--table-mapping` はリネームのみを行います。書き込み先テーブルの構成を制御するテーブルごとのオプションを指定するには、`--table-mapping-json` でマッピングを JSON オブジェクトとして渡します。このオプションは API のテーブルマッピングオブジェクトをそのまま受け取ります。`sourceSchemaName`、`sourceTable`、`targetTable` は必須で、`excludedColumns`、`sortingKeys`、`useCustomSortingKey`、`partitionByExpr`、`partitionKey`、`tableEngine` は任意です。どちらのフラグも繰り返し指定でき、1 つのコマンド内で組み合わせることもできます:
 
 ```bash
-clickhousectl cloud clickpipe create postgres "$CH_ID" \
+clickhousectl cloud clickpipe create postgres \
+  --clickhouse "$CH_ID" \
   --name orders-sync \
   --host "$PG_HOST" \
   --port "$PG_PORT" \
@@ -127,7 +142,7 @@ clickhousectl cloud clickpipe create postgres "$CH_ID" \
 このマッピングでは、`ssn` を宛先から完全に除外し、`customers` をソースの主キーではなく `(created_at, customer_id)` で並べ替えます:
 
 ```bash
-clickhousectl cloud clickhouse query "$CH_ID" \
+clickhousectl cloud clickhouse query --clickhouse "$CH_ID" \
   --query "SHOW CREATE TABLE customers" --format TSVRaw
 ```
 
@@ -153,16 +168,16 @@ SETTINGS index_granularity = 8192
 * `partitionKey` は並列度を高めるために初期スナップショットを分割するためのもので、書き込み先テーブルの `PARTITION BY` (こちらは `partitionByExpr`) とは無関係です
 * `tableEngine` には `ReplacingMergeTree` (デフォルトであり、簡易形式で作成されるエンジン) 、`MergeTree`、`Null` のいずれかを指定します。`MergeTree` はすべての行バージョンを保持し、`FINAL` をサポートしません
 
-### CDC settings {#cdc-settings}
+### CDC (変更データキャプチャ)  settings {#cdc-settings}
 
 レプリケーション設定は作成時に指定するフラグです。`--sync-interval-seconds`、`--pull-batch-size`、`--initial-load-parallelism`、`--snapshot-rows-per-partition`、`--snapshot-parallel-tables`、`--allow-nullable-columns`、`--enable-failover-slots`、`--delete-on-merge`、`--use-json-native-format` の9つです。パイプの作成後に変更できるのは `syncIntervalSeconds` と `pullBatchSize` のみで、スナップショット および初期ロードに関する設定は作成時に固定されるため、この時点で決めておいてください。
 
 `--use-json-native-format true` を指定すると、`json` および `jsonb` カラムは `String` ではなく ClickHouse ネイティブの `JSON` 型として保存されます。この機能を使うには ClickHouse 25.3 以降であること、かつ組織でこの機能が有効になっていることが必要です。いずれかの条件を満たさない場合、JSON は `String` として保存されます。
 
-Postgres CDC (変更データキャプチャ) のパイプは設定をパイプ自体に保持しているため、`clickpipe get` で読み出せます。
+Postgres CDC (変更データキャプチャ)  のパイプは設定をパイプ自体に保持しているため、`clickpipe get` で読み出せます。
 
 ```bash
-clickhousectl cloud clickpipe get "$CH_ID" "$PIPE_ID" --json \
+clickhousectl cloud clickpipe get --clickhouse "$CH_ID" --clickpipe "$PIPE_ID" --json \
   | jq .source.postgres.settings
 ```
 
@@ -207,7 +222,7 @@ Hint: The source certificate chain is not publicly trusted. For a private or sel
 ソースの CA bundle は PEM 形式で `--ca-certificate` に渡します。ClickHouse Managed Postgres の場合は、`clickhousectl` が bundle を自動で取得します:
 
 ```bash
-clickhousectl cloud postgres certs get <postgres-service-id> --output pg-ca.pem
+clickhousectl cloud postgres certs get --postgres <ID_OR_NAME> --output pg-ca.pem
 ```
 
 その後、`--ca-certificate pg-ca.pem` を追加して create コマンドを再実行してください。
@@ -216,11 +231,11 @@ clickhousectl cloud postgres certs get <postgres-service-id> --output pg-ca.pem
 
 ## パイプが Running になるまで待つ {#wait-for-running}
 
-パイプは `Provisioning`、`Setup`、 (大きなテーブルの場合は) `Snapshot` を経て `Running` に到達します。サービス 上で最初のパイプの場合は数分かかると考えてください。`Failed` と `InternalError` は終了状態です:
+パイプは `Provisioning`、`Setup`、 (大きなテーブルの場合は) `Snapshot` を経て `Running` に到達します。サービス 上で最初のパイプの場合は数分かかると考えてください。`Failed` と `InternalError` は終了状態です。 (`create` で `--wait` を指定すると、パイプが `Snapshot`、`Running`、または `Completed` に移行した時点でコマンドが返ります。そのため、行をクエリする前に初期ロードを完了させたい場合は、`Running` になるまで `clickpipe get` をポーリングしてください。)
 
 ```bash
 while :; do
-  STATE=$(clickhousectl cloud clickpipe get "$CH_ID" "$PIPE_ID" --json | jq -r .state)
+  STATE=$(clickhousectl cloud clickpipe get --clickhouse "$CH_ID" --clickpipe "$PIPE_ID" --json | jq -r .state)
   case "$STATE" in
     Running) break ;;
     Failed|InternalError) echo "ClickPipe entered terminal state: $STATE" >&2; break ;;
@@ -234,7 +249,7 @@ done
 `clickpipe list` はサービス上のすべてのパイプを一覧表示し、`clickpipe get` は指定した 1 つのパイプを完全な設定とともに返します。
 
 ```bash
-clickhousectl cloud clickpipe list "$CH_ID" --json \
+clickhousectl cloud clickpipe list --clickhouse "$CH_ID" --json \
   | jq -r '.[] | [.id, .name, .state] | @tsv'
 ```
 
@@ -249,7 +264,7 @@ CLI から宛先サービスに直接クエリを実行します。最初の呼�
 書き込み先テーブルは `ReplacingMergeTree` であるため、ソースでの更新や削除は新しいバージョンの行として届きます。`FINAL` を使用して現在のステートを読み取り、`WHERE _peerdb_is_deleted = 0` で削除済みの行を除外してください:
 
 ```bash
-clickhousectl cloud clickhouse query "$CH_ID" --json \
+clickhousectl cloud clickhouse query --clickhouse "$CH_ID" --json \
   --query "SELECT order_id, customer, amount FROM orders FINAL WHERE _peerdb_is_deleted = 0 ORDER BY order_id"
 ```
 
@@ -272,7 +287,7 @@ Binding the authenticated API key to the Query API endpoint for service 'my-serv
 PGPASSWORD="$PG_PASSWORD" psql -h "$PG_HOST" -p "$PG_PORT" -U "$PG_USERNAME" -d "$PG_DATABASE" \
   -c "INSERT INTO orders (customer, amount) VALUES ('Frank', 12.34);"
 
-while [ "$(clickhousectl cloud clickhouse query "$CH_ID" --format TabSeparated \
+while [ "$(clickhousectl cloud clickhouse query --clickhouse "$CH_ID" --format TabSeparated \
   --query "SELECT count() FROM orders FINAL WHERE _peerdb_is_deleted = 0")" != "6" ]; do
   sleep 10
 done
@@ -280,33 +295,30 @@ done
 
 ## パイプを管理する {#manage-the-pipe}
 
-パイプのライフサイクルは `clickhousectl cloud clickpipe stop`、`clickhousectl cloud clickpipe start`、`clickhousectl cloud clickpipe resync` (書き込み先テーブルをドロップして再スナップショットします) で管理し、いずれも同じ `"$CH_ID" "$PIPE_ID"` 引数を取ります。
+パイプのライフサイクルは `clickhousectl cloud clickpipe stop`、`clickhousectl cloud clickpipe start`、`clickhousectl cloud clickpipe resync` (書き込み先テーブルをドロップして再スナップショットします) で管理し、いずれも `--clickhouse "$CH_ID" --clickpipe "$PIPE_ID"` を指定します。
 
-パイプを変更する場合は、先に一時停止してください。Postgres CDC パイプを更新するには、`Paused` 状態になっている必要があります。`clickpipe update` には JSON パッチファイルを渡します。指定しなかったフィールドは変更されません。たとえば、`{"name":"orders-sync-v2"}` を `patch.json` として保存し、次のコマンドを実行します。
+パイプを変更する場合は、先に一時停止してください。Postgres CDC (変更データキャプチャ)  パイプを更新するには、`Paused` 状態になっている必要があります。`clickpipe update` には JSON パッチファイルを渡します。指定しなかったフィールドは変更されません。たとえば、`{"name":"orders-sync-v2"}` を `patch.json` として保存し、次のコマンドを実行します。
 
 ```bash
-clickhousectl cloud clickpipe stop "$CH_ID" "$PIPE_ID" &&
-until [ "$(clickhousectl cloud clickpipe get "$CH_ID" "$PIPE_ID" --json | jq -r .state)" = "Paused" ]; do
-  sleep 10
-done
+clickhousectl cloud clickpipe stop --clickhouse "$CH_ID" --clickpipe "$PIPE_ID" --wait
 
 STATE=""
-clickhousectl cloud clickpipe update "$CH_ID" "$PIPE_ID" --file patch.json &&
+clickhousectl cloud clickpipe update --clickhouse "$CH_ID" --clickpipe "$PIPE_ID" --file patch.json &&
 while :; do
-  STATE=$(clickhousectl cloud clickpipe get "$CH_ID" "$PIPE_ID" --json | jq -r .state)
+  STATE=$(clickhousectl cloud clickpipe get --clickhouse "$CH_ID" --clickpipe "$PIPE_ID" --json | jq -r .state)
   case "$STATE" in Paused|Running|Failed) break ;; esac
   sleep 10
 done
-[ "$STATE" = "Paused" ] && clickhousectl cloud clickpipe start "$CH_ID" "$PIPE_ID"
+[ "$STATE" = "Paused" ] && clickhousectl cloud clickpipe start --clickhouse "$CH_ID" --clickpipe "$PIPE_ID"
 ```
 
-更新が成功すると、その過程でサービスがパイプを再開することがあります。また、実行中のパイプに対して `start` を実行すると `ClickPipe is already running` と表示されて終了コード 1 で終了するため、パイプがまだ `Paused` の場合にのみ開始してください。更新が失敗した場合は、エラーを確認するまでパイプを一時停止したままにしておいてください。CDC (変更データキャプチャ) の設定のうち、作成後に変更できるのは `syncIntervalSeconds` と `pullBatchSize` のみです。テーブルの追加や削除を含め、パッチで指定できるフィールドについては [ClickPipe 設定リファレンス](https://github.com/ClickHouse/clickhousectl/blob/main/docs/reference/clickpipe-configuration.md#update-a-pipe) を参照してください。
+更新が成功すると、その過程でサービスがパイプを再開することがあります。また、実行中のパイプに対して `start` を実行すると `ClickPipe is already running` と表示されて終了コード 1 で終了するため、パイプがまだ `Paused` の場合にのみ開始してください。更新が失敗した場合は、エラーを確認するまでパイプを一時停止したままにしておいてください。CDC (変更データキャプチャ)  の設定のうち、作成後に変更できるのは `syncIntervalSeconds` と `pullBatchSize` のみです。テーブルの追加や削除を含め、パッチで指定できるフィールドについては [ClickPipe 設定リファレンス](https://github.com/ClickHouse/clickhousectl/blob/main/docs/reference/clickpipe-configuration.md#update-a-pipe) を参照してください。
 
-CDC のコンピュートはパイプ単位ではなくサービス単位で設定され、そのサービス上のすべてのデータベース CDC パイプで共有されます。現在の値を確認してから、レプリカあたりの CPU またはメモリを変更します。
+CDC (変更データキャプチャ)  のコンピュートはパイプ単位ではなくサービス単位で設定され、そのサービス上のすべてのデータベース CDC (変更データキャプチャ)  パイプで共有されます。現在の値を確認してから、レプリカあたりの CPU またはメモリを変更します (`--wait` を指定すると、新しい割り当てが適用されるまで待機します)。
 
 ```bash
-clickhousectl cloud clickpipe cdc-scaling get "$CH_ID"
-clickhousectl cloud clickpipe cdc-scaling update "$CH_ID" --cpu-millicores 4000 --memory-gb 16
+clickhousectl cloud clickpipe cdc-scaling get --clickhouse "$CH_ID"
+clickhousectl cloud clickpipe cdc-scaling update --clickhouse "$CH_ID" --cpu-millicores 4000 --memory-gb 16 --wait
 ```
 
 ソースにプライベートネットワーク経由でしか到達できない場合は、`clickhousectl cloud clickpipe reverse-private-endpoint` で AWS PrivateLink または Google Private Service Connect のエンドポイントを管理します。パイプを作成する際は、このコマンドが出力する DNS 名のいずれかを `--host` に指定してください。SSH トンネル経由の Postgres ソースは現時点では UI からのみ設定できます。CLI は直接接続とリバースプライベートエンドポイントに対応していますが、SSH トンネリングは設定できません。サブコマンドの一覧については `clickhousectl cloud clickpipe --help` を参照してください。
@@ -316,7 +328,7 @@ clickhousectl cloud clickpipe cdc-scaling update "$CH_ID" --cpu-millicores 4000 
 パイプを削除すると、レプリケーションが停止します:
 
 ```bash
-clickhousectl cloud clickpipe delete "$CH_ID" "$PIPE_ID"
+clickhousectl cloud clickpipe delete --clickhouse "$CH_ID" --clickpipe "$PIPE_ID"
 ```
 
 clickhousectl は、パイプの名前または ID を含む `ClickPipe ... deleted` という行を出力します。JSON モード (`--json` を指定した場合、またはコーディングエージェントから実行された場合) では、代わりにパイプ ID を出力します:

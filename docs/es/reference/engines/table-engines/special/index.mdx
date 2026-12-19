@@ -14,6 +14,8 @@ Hay tres categorías principales de motores de tabla:
 
 Los demás motores tienen propósitos específicos y aún no están agrupados en familias, por lo que se incluyen en esta categoría &quot;especial&quot;.
 
+Al igual que el motor [`Distributed`](/es/reference/engines/table-engines/special/distributed), los motores de tabla [`Remote`](/es/reference/engines/table-engines/special/remote) y `RemoteSecure` no almacenan datos propios, pero permiten el procesamiento distribuido de consultas en uno o más servidores de ClickHouse remotos, con lecturas paralelizadas automáticamente. A diferencia de `Distributed`, construyen el cluster a partir de una expresión de direcciones (o de una colección con nombre) en lugar de la configuración del servidor, por lo que funcionan en entornos donde editar esa configuración no resulta práctico, incluido ClickHouse Cloud, donde `Distributed` no está disponible.
+
 {/* La tabla de contenidos de esta página se genera automáticamente mediante 
   https://github.com/ClickHouse/clickhouse-docs/blob/main/scripts/autogenerate-table-of-contents.sh
   a partir de los campos del front matter de YAML: slug, description, title.

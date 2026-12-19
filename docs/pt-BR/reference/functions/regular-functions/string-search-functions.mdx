@@ -2701,9 +2701,11 @@ SELECT ngramDistanceUTF8('abcde','cde')
 
 Introduzido em: v20.1.0
 
-Verifica se a distância de 4-gramas entre duas strings é menor ou igual a um determinado limiar.
+Semelhante a [`ngramDistance`](#ngramDistance), mas calcula a diferença não simétrica entre uma string `needle` e uma string `haystack`: o resultado é a proporção dos 4-gramas da needle que também estão presentes na haystack.
+Quanto maior o valor retornado, maior a probabilidade de a needle estar na haystack.
+Esta função é útil para busca aproximada (fuzzy) de strings.
 
-Para busca sem distinção entre maiúsculas e minúsculas e/ou no formato UTF-8, use as funções `ngramSearchCaseInsensitive`, `ngramSearchUTF8`, `ngramSearchCaseInsensitiveUTF8`.
+Para busca sem diferenciar maiúsculas de minúsculas e/ou no formato UTF-8, use as funções `ngramSearchCaseInsensitive`, `ngramSearchUTF8`, `ngramSearchCaseInsensitiveUTF8`.
 
 **Sintaxe**
 
@@ -2713,12 +2715,12 @@ ngramSearch(haystack, needle)
 
 **Argumentos**
 
-* `haystack` — String a ser comparada. [`String`](/pt-BR/reference/data-types/string)
-* `needle` — String a ser comparada. [`String`](/pt-BR/reference/data-types/string)
+* `haystack` — String para comparação. [`String`](/pt-BR/reference/data-types/string)
+* `needle` — String para comparação. [`String`](/pt-BR/reference/data-types/string)
 
 **Valor retornado**
 
-Retorna `1` se a distância de 4-gramas entre as strings for menor ou igual a um limiar (`1.0` por padrão); caso contrário, retorna `0`. [`UInt8`](/pt-BR/reference/data-types/int-uint)
+Retorna um número `Float32` entre `0` e `1`. Quanto maior o valor retornado, maior a probabilidade de o needle estar no haystack. [`Float32`](/pt-BR/reference/data-types/float)
 
 **Exemplos**
 
@@ -2738,9 +2740,9 @@ SELECT ngramSearch('ClickHouse', 'Click')
 
 Introduzido em: v20.1.0
 
-Fornece uma variante de [`ngramSearch`](#ngramSearch) que não diferencia maiúsculas de minúsculas.
-Calcula a diferença não simétrica entre as strings needle e haystack, ou seja, o número de n-gramas da needle menos o número de n-gramas em comum, normalizado pelo número de n-gramas da needle.
-Verifica se a distância de 4-gramas entre duas strings é menor ou igual a um determinado limiar, ignorando maiúsculas e minúsculas.
+Fornece uma variante de [`ngramSearch`](#ngramSearch) sem diferenciar maiúsculas de minúsculas.
+Calcula a diferença não simétrica entre as strings needle e haystack, ignorando diferenças entre maiúsculas e minúsculas: o resultado é a proporção de 4-gramas da needle que também estão presentes na haystack.
+Quanto maior o valor retornado, maior a probabilidade de a needle estar na haystack.
 
 **Sintaxe**
 
@@ -2750,16 +2752,16 @@ ngramSearchCaseInsensitive(haystack, needle)
 
 **Argumentos**
 
-* `haystack` — String de comparação. [`String`](/pt-BR/reference/data-types/string)
-* `needle` — String de comparação. [`String`](/pt-BR/reference/data-types/string)
+* `haystack` — String para comparação. [`String`](/pt-BR/reference/data-types/string)
+* `needle` — String para comparação. [`String`](/pt-BR/reference/data-types/string)
 
 **Valor retornado**
 
-Retorna `1` se a distância de 4-gramas entre as strings for menor ou igual ao limiar (`1.0` por padrão); caso contrário, retorna `0`. [`UInt8`](/pt-BR/reference/data-types/int-uint)
+Retorna um número `Float32` entre `0` e `1`. Quanto maior o valor retornado, maior a probabilidade de a needle estar contida no haystack. [`Float32`](/pt-BR/reference/data-types/float)
 
 **Exemplos**
 
-**Busca sem distinção entre maiúsculas e minúsculas usando 4-gramas**
+**Busca sem diferenciar maiúsculas de minúsculas usando 4-gramas**
 
 ```sql title=Query
 SELECT ngramSearchCaseInsensitive('Hello World','hello')
@@ -2777,7 +2779,10 @@ Introduzido em: v20.1.0
 
 Fornece uma variante UTF-8 de [`ngramSearch`](#ngramSearch) sem diferenciar maiúsculas de minúsculas.
 Pressupõe que `haystack` e `needle` sejam strings UTF-8 e ignora diferenças entre maiúsculas e minúsculas.
-Verifica se a distância de 3-gramas entre duas strings UTF-8 é menor ou igual a um determinado limite, sem diferenciar maiúsculas de minúsculas.
+Calcula a proporção dos 3-gramas do needle que também estão presentes no haystack.
+Quanto maior o valor retornado, maior a probabilidade de o needle estar no haystack.
+
+A normalização de maiúsculas e minúsculas de caracteres não ASCII é aproximada: funciona para a maioria das letras cirílicas, mas, por exemplo, `ё` e `Ё` são tratadas como letras diferentes.
 
 **Sintaxe**
 
@@ -2792,19 +2797,19 @@ ngramSearchCaseInsensitiveUTF8(haystack, needle)
 
 **Valor retornado**
 
-Retorna `1` se a distância de 3-gramas entre as strings for menor ou igual a um limiar (`1.0` por padrão), `0` caso contrário. [`UInt8`](/pt-BR/reference/data-types/int-uint)
+Retorna um número `Float32` entre `0` e `1`. Quanto maior o valor retornado, maior a probabilidade de que o needle esteja no haystack. [`Float32`](/pt-BR/reference/data-types/float)
 
 **Exemplos**
 
 **Busca UTF-8 sem diferenciar maiúsculas de minúsculas usando 3-gramas**
 
 ```sql title=Query
-SELECT ngramSearchCaseInsensitiveUTF8('абвГДЕёжз', 'АбвгдЕЁжз')
+SELECT ngramSearchCaseInsensitiveUTF8('абвГДЕёжз', 'АбвгдЕёжз')
 ```
 
 ```response title=Response
-┌─ngramSearchCaseInsensitiveUTF8('абвГДЕёжз', 'АбвгдЕЁжз')─┐
-│                                               0.57142854 │
+┌─ngramSearchCaseInsensitiveUTF8('абвГДЕёжз', 'АбвгдЕёжз')─┐
+│                                                        1 │
 └──────────────────────────────────────────────────────────┘
 ```
 
@@ -2814,7 +2819,8 @@ Introduzido em: v20.1.0
 
 Fornece uma variante UTF-8 de `ngramSearch`.
 Pressupõe que `haystack` e `needle` sejam strings em UTF-8.
-Verifica se a distância de 3-gramas entre duas strings em UTF-8 é menor ou igual a um determinado limiar.
+Calcula a proporção dos 3-gramas do needle que também estão presentes no haystack.
+Quanto maior o valor retornado, maior a probabilidade de o needle estar no haystack.
 
 **Sintaxe**
 
@@ -2829,7 +2835,7 @@ ngramSearchUTF8(haystack, needle)
 
 **Valor retornado**
 
-Retorna `1` se a distância de 3-gramas entre as strings for menor ou igual a um limiar (`1.0` por padrão); caso contrário, `0`. [`UInt8`](/pt-BR/reference/data-types/int-uint)
+Retorna um número `Float32` entre `0` e `1`. Quanto maior o valor retornado, maior a probabilidade de o needle estar no haystack. [`Float32`](/pt-BR/reference/data-types/float)
 
 **Exemplos**
 

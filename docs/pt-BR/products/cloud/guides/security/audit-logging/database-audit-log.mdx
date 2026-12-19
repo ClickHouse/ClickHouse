@@ -12,57 +12,119 @@ O ClickHouse fornece logs de auditoria do banco de dados por padrão. Esta pági
 <Tip>
   **Retenção de logs**
 
-  As informações são registradas diretamente nas tabelas de sistema e, por padrão, ficam retidas por até 30 dias. Esse período pode ser maior ou menor, dependendo da frequência dos merges no sistema. Os clientes podem adotar medidas adicionais para armazenar logs por mais tempo ou exportá-los para um sistema de gerenciamento de informações e eventos de segurança (SIEM) para armazenamento de longo prazo. Veja os detalhes abaixo.
+  As informações são registradas diretamente nas tabelas de sistema e, por padrão, ficam retidas por até 30 dias. Dados mais antigos que o período de retenção deixam de estar disponíveis no serviço; portanto, se você estiver investigando um incidente, [exporte a janela de tempo relevante](#exporting-logs) o quanto antes. Os clientes podem adotar medidas adicionais para armazenar logs por mais tempo ou exportá-los para um sistema de gerenciamento de informações e eventos de segurança (SIEM) para armazenamento de longo prazo. Veja os detalhes abaixo.
 </Tip>
 
-<div id="security-relevant-logs">
-  ## Logs relevantes para a segurança
-</div>
+## Execução de consultas no histórico completo de logs {#querying-full-log-history}
 
-O ClickHouse registra eventos do banco de dados relevantes para a segurança principalmente nos logs de sessão e de consulta.
+Tabelas de logs do sistema, como `system.query_log` e `system.session_log`, são específicas de cada réplica. Além disso, upgrades e alterações de esquema renomeiam a tabela atual com um sufixo numérico, por exemplo `query_log_1`, e criam uma nova. Uma consulta feita apenas em `system.query_log` retorna somente dados da réplica à qual você está conectado, gravados desde a renomeação mais recente. Isso pode corresponder a apenas um dia de dados.
 
-O [system.session&#95;log](/pt-BR/reference/system-tables/session_log) registra tentativas de login bem-sucedidas e malsucedidas, bem como a origem da tentativa de autenticação. Essas informações podem ser usadas para identificar ataques de preenchimento de credenciais ou de força bruta contra uma instância do ClickHouse.
-
-Exemplo de consulta que mostra falhas de login
+Para pesquisar todo o histórico retido, combine [`clusterAllReplicas`](/pt-BR/reference/functions/table-functions/cluster) com a função de tabela [`merge`](/pt-BR/reference/functions/table-functions/merge). Por exemplo, para verificar até quando retrocede o seu log de consultas:
 
 ```sql
-select event_time
-    ,type
-    ,user
-    ,auth_type
-    ,client_address 
-FROM clusterAllReplicas('default',system.session_log) 
-WHERE type='LoginFailure' 
+SELECT min(event_time) AS oldest, max(event_time) AS newest
+FROM clusterAllReplicas('default', merge('system', '^query_log'))
+```
+
+Ao buscar dados em uma janela de tempo específica, filtre por `event_date`, além de quaisquer outras condições. O filtro permite que o ClickHouse ignore os dados fora da janela, o que mantém as consultas rápidas mesmo com muitas versões da tabela.
+
+O cluster `default` contém as réplicas do serviço ao qual você está conectado. Se o serviço fizer parte de um [warehouse](/pt-BR/products/cloud/features/infrastructure/warehouses#changes-in-behavior), use `all_groups.default` para incluir todos os serviços do warehouse. Para mais detalhes, consulte [execução de consultas entre nós e versões](/pt-BR/reference/system-tables/overview#querying-across-nodes-and-versions).
+
+## Logs relevantes para a segurança {#security-relevant-logs}
+
+O ClickHouse registra eventos de banco de dados relevantes para a segurança principalmente nos logs de sessão e de consultas. As consultas de exemplo abaixo usam datas fictícias, o endereço IP fictício `203.0.113.10` e o usuário fictício `compromised_account`. Substitua-os pelos valores da sua investigação.
+
+O [system.session&#95;log](/pt-BR/reference/system-tables/session_log) registra as tentativas de login bem-sucedidas e malsucedidas, além da localização de cada tentativa de autenticação. Essas informações podem ser usadas para identificar ataques de credential stuffing ou de força bruta contra uma instância do ClickHouse.
+
+Consulta de exemplo que mostra falhas de login
+
+```sql
+SELECT event_time, type, user, auth_type, client_address AS ip, failure_reason
+FROM clusterAllReplicas('default', merge('system', '^session_log'))
+WHERE event_date BETWEEN '2025-11-01' AND '2025-11-07'
+  AND type = 'LoginFailure'
+ORDER BY event_time DESC
 LIMIT 100
 ```
 
-O [system.query&#95;log](/pt-BR/reference/system-tables/query_log) registra a atividade de consultas executadas em uma instância do ClickHouse. Essas informações podem ser úteis para determinar quais consultas um agente malicioso executou.
-
-Exemplo de consulta para buscar atividades do usuário &quot;compromised&#95;account&quot;
+Exemplo de consulta que mostra logins, logouts e tentativas malsucedidas a partir de um endereço IP específico
 
 ```sql
-SELECT event_time
-    ,address
-    ,initial_user
-    ,initial_address
-    ,forwarded_for
-    ,query 
-FROM clusterAllReplicas('default', system.query_log) 
-WHERE user=’compromised_account’
+SELECT event_time, type, user, interface, client_address AS ip,
+       client_port, client_name, auth_type, failure_reason
+FROM clusterAllReplicas('default', merge('system', '^session_log'))
+WHERE event_date BETWEEN '2025-11-01' AND '2025-11-07'
+  AND client_address = toIPv6('203.0.113.10')
+ORDER BY event_time
 ```
 
-<div id="reatining-log-data-within-services">
-  ## Retenção de dados de log nos serviços
-</div>
+A tabela [system.query&#95;log](/pt-BR/reference/system-tables/query_log) registra a atividade de consultas executadas em uma instância do ClickHouse. Essas informações podem ser úteis para determinar quais consultas um agente malicioso executou, quais bancos de dados e tabelas ele acessou e quantos dados leu.
+
+Exemplo de consulta para buscar as atividades de um usuário `compromised_account`
+
+```sql
+SELECT event_time, type, address AS ip, client_name, query_kind,
+       databases, tables, read_rows, result_rows, query
+FROM clusterAllReplicas('default', merge('system', '^query_log'))
+WHERE event_date BETWEEN '2025-11-01' AND '2025-11-07'
+  AND user = 'compromised_account'
+  AND is_initial_query
+  AND type != 'QueryStart'
+ORDER BY event_time
+```
+
+Exemplo de consulta que resume a atividade por endereço IP e usuário
+
+```sql
+SELECT address AS ip, user,
+       min(event_time) AS first_seen, max(event_time) AS last_seen,
+       count() AS queries,
+       sum(ProfileEvents['NetworkSendBytes']) AS bytes_sent,
+       sum(ProfileEvents['NetworkReceiveBytes']) AS bytes_received,
+       groupUniqArray(http_user_agent) AS user_agents,
+       groupUniqArray(client_name) AS clients
+FROM clusterAllReplicas('default', merge('system', '^query_log'))
+WHERE event_date BETWEEN '2025-11-01' AND '2025-11-07'
+  AND is_initial_query
+  AND type != 'QueryStart'
+GROUP BY ip, user
+ORDER BY bytes_sent DESC
+```
+
+Os resultados podem incluir atividades de usuários internos que o ClickHouse Cloud gerencia para operar o serviço, por exemplo, para monitoramento, coleta de métricas e o Console do Cloud. Esses usuários se conectam pela rede interna do ClickHouse Cloud, portanto o endereço deles é interno, e não um endereço IP público.
+
+Exemplo de consulta que lista as gravações, as alterações de esquema e as alterações de acesso feitas por um usuário `compromised_account`
+
+```sql
+SELECT event_time, type, address AS ip, query_kind, query
+FROM clusterAllReplicas('default', merge('system', '^query_log'))
+WHERE event_date BETWEEN '2025-11-01' AND '2025-11-07'
+  AND user = 'compromised_account'
+  AND is_initial_query
+  AND type != 'QueryStart'
+  AND query_kind IN ('Insert', 'Create', 'Alter', 'Drop', 'Rename', 'Delete', 'Update', 'Grant', 'Revoke', 'Backup')
+ORDER BY event_time
+```
+
+## Retenção de dados de log nos serviços {#reatining-log-data-within-services}
 
 Clientes que precisam de retenção por mais tempo ou de maior durabilidade dos logs podem usar visões materializadas para alcançar esses objetivos. Para mais informações sobre visões materializadas — o que são, seus benefícios e como implementá-las — consulte nossos vídeos e a documentação sobre [visões materializadas](/pt-BR/concepts/features/materialized-views/index).
 
-<div id="exporting-logs">
-  ## Exportando logs
-</div>
+## Exportando logs {#exporting-logs}
 
 Os logs do sistema podem ser gravados ou exportados para um local de armazenamento em vários formatos compatíveis com sistemas SIEM. Para mais informações, consulte a documentação sobre [funções de tabela](/pt-BR/reference/functions/table-functions/index). Os métodos mais comuns são:
 
 * [Gravar no S3](/pt-BR/reference/functions/table-functions/s3)
 * [Gravar no GCS](/pt-BR/reference/functions/table-functions/gcs)
 * [Gravar no Azure Blob Storage](/pt-BR/reference/functions/table-functions/azureBlobStorage)
+
+Por exemplo, para exportar uma semana de dados do log de consultas de todas as réplicas e versões de tabela para um bucket do S3 no formato Parquet:
+
+```sql
+INSERT INTO FUNCTION s3(
+    'https://<bucket>.s3.amazonaws.com/audit/query_log_2025-11-01_2025-11-07.parquet',
+    '<aws_access_key_id>', '<aws_secret_access_key>', 'Parquet')
+SELECT *
+FROM clusterAllReplicas('default', merge('system', '^query_log'))
+WHERE event_date BETWEEN '2025-11-01' AND '2025-11-07'
+```

@@ -459,7 +459,7 @@ SELECT mapContainsKeyLike(a, 'a%') FROM tab;
 
 ## mapContainsKeyValue {#mapContainsKeyValue}
 
-Добавлено в: v26.9.0
+Добавлено в: v26.10.0
 
 Проверяет, содержит ли map запись с заданными ключом и значением.
 
@@ -502,7 +502,7 @@ SELECT mapContainsKeyValue(map('k1', 'v1', 'k2', 'v2'), 'k1', 'v1')
 1
 ```
 
-**Ключ и значение из разных элементов**
+**Ключ и значение из разных записей**
 
 ```sql title=Query
 SELECT mapContainsKeyValue(map('k1', 'v1', 'k2', 'v2'), 'k1', 'v2')

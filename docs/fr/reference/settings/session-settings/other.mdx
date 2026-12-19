@@ -658,12 +658,12 @@ Cela s&#39;applique également aux fusions et aux mutations.
 
 Ajoute une clause `WHERE` à la requête en l’enveloppant dans une sous-requête. Plusieurs filtres sont combinés avec AND. L’interface HTTP autorise plusieurs paramètres d’URL `filter`, combinés avec AND dans l’ordre, ainsi qu’avec la valeur de ce paramètre.
 
-Il s’agit d’un paramètre de construction de requête appliqué par le moteur à la requête analysée (en l’enveloppant dans une table dérivée). Il se combine donc avec la requête existante et fonctionne avec tous les protocoles : il peut être fourni via le paramètre d’URL HTTP, une clause `SETTINGS` dans la requête ou un profil utilisateur.
+Il s’agit d’un paramètre de construction de requête appliqué par le moteur à la requête analysée (en l’enveloppant dans une table dérivée). Il se combine donc avec la requête existante et fonctionne avec tous les protocoles : il peut être fourni via le paramètre d’URL HTTP, une clause `SETTINGS` dans la requête ou un profil utilisateur.
 
-Il s’applique aux requêtes `SELECT` / `UNION` qui produisent des résultats. Pour une requête d’écriture (`INSERT … SELECT`, `CREATE … AS SELECT`), il ne prend effet que si le `SELECT` source l’inclut dans sa propre clause `SETTINGS` ; une valeur héritée d’un profil ou d’une session, ou définie sur l’instruction `INSERT` / `CREATE` elle-même, ne se propage pas au `SELECT` source — comme pour tout autre paramètre.
+Il s’applique aux requêtes `SELECT` / `UNION` qui produisent des résultats. Pour une requête d’écriture (`INSERT … SELECT`, `CREATE … AS SELECT`), il ne prend effet que si le `SELECT` source l’inclut dans sa propre clause `SETTINGS` ; une valeur héritée d’un profil ou d’une session, ou définie sur l’instruction `INSERT` / `CREATE` elle-même, ne se propage pas au `SELECT` source — comme pour tout autre paramètre.
 
 <Danger>
-  `filter` n’est **pas** un mécanisme de contrôle d’accès et ne doit pas être utilisé à la place des [politiques de sécurité au niveau des lignes](/fr/concepts/features/security/access-rights#row-policy-management) ou du paramètre `additional_table_filters`. Il ajoute uniquement une clause `WHERE` à la sous-requête enveloppante ; les données sous-jacentes sont donc toujours lues et traitées avant l’application du filtre — une requête peut observer les lignes exclues par le filtre pendant leur traitement (par exemple, avec `throwIf` afin de divulguer des informations par le biais du chemin d’erreur). Utilisez la sécurité au niveau des lignes ou `additional_table_filters` pour restreindre les lignes auxquelles un utilisateur peut accéder.
+  `filter` n’est **pas** un mécanisme de contrôle d’accès et ne doit pas être utilisé à la place des [politiques de sécurité au niveau des lignes](/fr/concepts/features/security/access-rights#row-policy-management). Il ajoute uniquement une clause `WHERE` à la sous-requête enveloppante ; les données sous-jacentes sont donc toujours lues et traitées avant l’application du filtre : une requête peut observer les lignes exclues par le filtre pendant leur traitement (par exemple, avec `throwIf` afin de divulguer des informations par le biais du chemin d’erreur). Utilisez la sécurité au niveau des lignes pour restreindre les lignes auxquelles un utilisateur peut accéder.
 </Danger>
 
 ## final {#final}
@@ -799,23 +799,25 @@ Remplace le `FORMAT` de la requête, tant en entrée qu&#39;en sortie. Prévaut 
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "None"},{"label": "Nouveau paramètre permettant de sélectionner un format de tramage qui multiplexe les paquets de données, de totaux, d’extrêmes, de progression, de journaux et d’événements de profilage dans un flux de sortie unique via HTTP."}]}]} />
 
-Permet de multiplexer différentes parties de la réponse à une requête dans un flux unique : fragments de données, totaux et extrêmes, paquets de progression, événements de profilage (métriques) et journaux du serveur — tout ce que prend en charge le protocole natif.
+Permet de multiplexer différentes parties de la réponse à une requête dans un flux unique : fragments de données, totaux et extrêmes, paquets de progression, événements de profilage (métriques) et journaux du serveur — tout ce que prend en charge le protocole natif.
 
-Les formats de tramage sont indépendants des formats de sortie : ils encapsulent les octets produits par n’importe quel format de sortie, en séparant et, éventuellement, en encodant ces fragments d’octets. La concaténation des charges utiles de tous les paquets `data`, `totals` et `extremes` correspond exactement à ce que le format de sortie aurait produit sans tramage. Les paquets auxiliaires (progression, journaux, événements de profilage, exceptions) sont représentés en JSON.
+Les formats de tramage sont indépendants des formats de sortie : ils encapsulent les octets produits par n’importe quel format de sortie, en séparant et, éventuellement, en encodant ces fragments d’octets. La concaténation des charges utiles de tous les paquets `data`, `totals` et `extremes` correspond exactement à ce que le format de sortie aurait produit sans tramage. Les paquets auxiliaires (progression, journaux, événements de profilage, exceptions) sont représentés en JSON.
 
-Une exception délibérée : un format de sortie qui omet les totaux et les extrêmes de sa sortie brute parce qu’il ne peut pas les représenter (la famille `JSONCompactEachRow`) les émet malgré tout avec le tramage, dans les paquets `totals` et `extremes`. Pour ces formats, la concaténation des seuls paquets `data` correspond exactement à la sortie sans tramage, tandis que les paquets `totals` et `extremes` contiennent des lignes supplémentaires absentes de cette sortie.
+Une exception délibérée : un format de sortie qui omet les totaux et les extrêmes de sa sortie brute parce qu’il ne peut pas les représenter (la famille `JSONCompactEachRow`) les émet malgré tout avec le tramage, dans les paquets `totals` et `extremes`. Pour ces formats, la concaténation des seuls paquets `data` correspond exactement à la sortie sans tramage, tandis que les paquets `totals` et `extremes` contiennent des lignes supplémentaires absentes de cette sortie.
 
 Les journaux du serveur sont inclus si le paramètre `send_logs_level` est défini, et les événements de profilage si le paramètre `send_profile_events` est activé (ils sont envoyés au plus une fois toutes les `interactive_delay` microsecondes, et les paquets de progression sont également limités par `interactive_delay`).
 
-Un flux réussi se termine par un paquet `progress` final contenant les compteurs finaux (`result_rows`, `result_bytes`, `memory_usage`), écrit après les paquets `log` et `profile_events` de fin émis par la journalisation de fin de requête, à l’instar du paquet de progression final du protocole natif. En cas d’échec, le paquet `exception` est le dernier paquet — à une exception près : lorsque l’échec survient après qu’une partie du flux de paquets a déjà été produite dans la réponse et ne peut plus être supprimée (l’écriture d’un paquet échoue en cours de route, la transmission du paquet `exception` lui-même échoue, ou le flux de réponse échoue lors de son vidage ou de sa fermeture), le tramage échoue de manière sécurisée : le flux est interrompu sans paquet `exception` terminal, et le client observe une réponse tronquée ainsi qu’une connexion HTTP interrompue au lieu d’un paquet terminal analysable. Rien n’est jamais ajouté après un flux de paquets partiel ; un corps d’erreur HTTP brut n’y est donc jamais mélangé.
+Un flux réussi se termine par un paquet `progress` final contenant les compteurs finaux (`result_rows`, `result_bytes`, `memory_usage`), écrit après les paquets `log` et `profile_events` de fin émis par la journalisation de fin de requête, à l’instar du paquet de progression final du protocole natif. En cas d’échec, le paquet `exception` est le dernier paquet — à une exception près : lorsque l’échec survient après qu’une partie du flux de paquets a déjà été produite dans la réponse et ne peut plus être supprimée (l’écriture d’un paquet échoue en cours de route, la transmission du paquet `exception` lui-même échoue, ou le flux de réponse échoue lors de son vidage ou de sa fermeture), le tramage échoue de manière sécurisée : le flux est interrompu sans paquet `exception` terminal, et le client observe une réponse tronquée ainsi qu’une connexion HTTP interrompue au lieu d’un paquet terminal analysable. Rien n’est jamais ajouté après un flux de paquets partiel ; un corps d’erreur HTTP brut n’y est donc jamais mélangé.
 
-Tout ce qu’une requête active uniquement via sa propre clause `SETTINGS` — un format de tramage, `send_logs_level` ou `send_profile_events` — n’est connu qu’après l’analyse de la requête ; les journaux et événements de profilage correspondants ne sont donc capturés qu’à partir de l’exécution de la requête. Les journaux et événements de profilage des phases d’analyse syntaxique, de planification et d’analyse sont capturés uniquement lorsque le paramètre provient de la session ou de l’URL. Par exemple, une requête qui échoue pendant l’analyse (par exemple, en raison d’une référence à une table inconnue) et n’active `send_logs_level` que dans sa clause `SETTINGS` ne transmet que le paquet `exception`, et non les journaux de la phase d’analyse ; définissez `send_logs_level` dans la session ou l’URL pour les capturer.
+Tout ce qu’une requête active uniquement via sa propre clause `SETTINGS` — un format de tramage, `send_logs_level` ou `send_profile_events` — n’est connu qu’après l’analyse de la requête ; les journaux et événements de profilage correspondants ne sont donc capturés qu’à partir de l’exécution de la requête. Les journaux et événements de profilage des phases d’analyse syntaxique, de planification et d’analyse sont capturés uniquement lorsque le paramètre provient de la session ou de l’URL. Par exemple, une requête qui échoue pendant l’analyse (par exemple, en raison d’une référence à une table inconnue) et n’active `send_logs_level` que dans sa clause `SETTINGS` ne transmet que le paquet `exception`, et non les journaux de la phase d’analyse ; définissez `send_logs_level` dans la session ou l’URL pour les capturer.
 
-La même réserve liée à la découverte tardive s’applique à `send_logs_source_regexp` : la file de journaux filtre les entrées par source au moment où chacune est capturée, de sorte qu’une expression régulière définie uniquement dans la clause `SETTINGS` de la requête ne prend effet qu’à partir de l’exécution de la requête. Les paquets `log` des phases d’analyse syntaxique, de planification et d’analyse sont filtrés selon la valeur du paramètre définie dans la session ou l’URL (ils ne sont pas filtrés si elle n’y est pas définie) ; ils peuvent donc inclure des sources qui ne correspondent pas à l’expression régulière définie au niveau de la requête. Inversement, les entrées ignorées par une expression régulière plus restrictive définie dans la session ou l’URL ne sont pas récupérées par une expression régulière plus large définie au niveau de la requête. Définissez `send_logs_source_regexp` dans la session ou l’URL pour filtrer l’ensemble du cycle de vie de la requête.
+La même réserve liée à la découverte tardive s’applique à `send_logs_source_regexp` : la file de journaux filtre les entrées par source au moment où chacune est capturée, de sorte qu’une expression régulière définie uniquement dans la clause `SETTINGS` de la requête ne prend effet qu’à partir de l’exécution de la requête. Les paquets `log` des phases d’analyse syntaxique, de planification et d’analyse sont filtrés selon la valeur du paramètre définie dans la session ou l’URL (ils ne sont pas filtrés si elle n’y est pas définie) ; ils peuvent donc inclure des sources qui ne correspondent pas à l’expression régulière définie au niveau de la requête. Inversement, les entrées ignorées par une expression régulière plus restrictive définie dans la session ou l’URL ne sont pas récupérées par une expression régulière plus large définie au niveau de la requête. Définissez `send_logs_source_regexp` dans la session ou l’URL pour filtrer l’ensemble du cycle de vie de la requête.
 
 Le paramètre s’applique actuellement au protocole HTTP et est ignoré par les autres interfaces.
 
-Valeurs possibles :
+Une requête avec `INTO OUTFILE` n’est jamais encapsulée en trames : sa réponse est le fichier.
+
+Valeurs possibles :
 
 * `None` - achemine de manière transparente tous les éléments applicables (données, totaux, extrêmes, progression) vers le format de sortie et ignore ceux qui ne le sont pas (métriques, journaux), de sorte que tout fonctionne comme par défaut.
 * `EventStream` - encapsule les paquets sous forme d’événements HTTP envoyés par le serveur (`text/event-stream`). Chaque paquet est envoyé comme un événement portant le nom correspondant : `data`, `totals`, `extremes`, `progress`, `log`, `profile_events`, `exception`. La progression et les autres paquets auxiliaires sont envoyés au format JSON. Comme les événements envoyés par le serveur constituent un protocole texte qui traite les sauts de ligne (y compris les retours chariot, `\r`) comme des délimiteurs, un bloc de données formatées est encodé en base64 dans un unique champ `data` de l’événement. Ce champ se décode en payload entièrement formaté, avec tous ses sauts de ligne ; le `Content-Type` contient un paramètre `payload=base64` pour l’indiquer. Tout format de sortie peut ainsi être transporté exactement octet pour octet, qu’il soit textuel ou binaire.
@@ -1152,7 +1154,7 @@ Lorsque le mécanisme de priorisation des requêtes est utilisé (voir le param�
 
 ## make_distributed_plan {#make_distributed_plan}
 
-<PrivatePreviewBadge />
+<BetaBadge />
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
@@ -1554,7 +1556,7 @@ Valeurs possibles :
 
 ## reserve_memory {#reserve_memory}
 
-<ExperimentalBadge />
+<BetaBadge />
 
 <SettingsInfoBlock type="UInt64" default_value="0" />
 
@@ -1924,18 +1926,45 @@ Les définitions existantes et les requêtes `ATTACH` conservent leur sémantiqu
 
 <SettingsInfoBlock type="SQLSecurityViewIsolation" default_value="opaque" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "opaque"},{"label": "Nouveau paramètre"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "opaque"},{"label": "Ajout de la valeur `transparent`, qui lit les vues comme avant la version 26.10. Le paramètre lui-même est disponible depuis les versions 26.10.26 et 26.11.14."}]}, {"id": "row-2","items": [{"label": "26.10"},{"label": "opaque"},{"label": "Les vues avec `SQL SECURITY DEFINER` ou `NONE` qui masquent des lignes sont scellées depuis la version 26.10. Lorsque `compatibility` est défini sur une version antérieure à 26.10, elles sont lues comme auparavant, afin que les déploiements existants conservent leurs performances."}]}]} />
 
-Détermine ce qu&#39;une vue `SQL SECURITY DEFINER` ou `NONE`, qui masque des lignes à l&#39;utilisateur qui la lit, reprend de la requête de cet utilisateur.
+Contrôle la manière dont ClickHouse lit une vue `SQL SECURITY DEFINER` ou `SQL SECURITY NONE` qui masque des lignes à l&#39;utilisateur qui l&#39;interroge.
+
+Disponible depuis les versions 26.10.26, 26.11.14 et 26.12.
 
 Valeurs possibles :
 
-* `opaque` — Rien. La vue est lue en entier, puis les conditions de la requête sont appliquées à son ensemble de résultats.
-* `key_lookup` — Les conditions de la forme `column = constant` et `column IN (constants)`, si `column` est une colonne de la clé primaire ou de la clé de partition de la table `MergeTree` lue par la vue. Ces conditions sont appliquées à l&#39;intérieur de la vue.
+* `opaque` : ClickHouse lit l&#39;intégralité de la vue, puis applique les conditions de votre requête au résultat.
+* `key_lookup` : ClickHouse applique en amont, dans la vue, les conditions de la forme `column = constant` ou `column IN (constants)`, si `column` fait partie de la clé primaire ou de la clé de partition de la table `MergeTree` sous-jacente.
+* `transparent` : la vue est lue comme avant la version 26.10 : les conditions de votre requête, `ORDER BY ... LIMIT` et les autres optimisations s&#39;appliquent à l&#39;intérieur de la vue, et `EXPLAIN` affiche son plan. C&#39;est la valeur utilisée lorsque `compatibility` est défini sur une version antérieure à 26.10, de sorte qu&#39;un serveur qui fixe `compatibility` conserve les performances qu&#39;il avait avant la mise à niveau.
 
-`key_lookup` sacrifie l&#39;isolation au profit des performances. À partir de la quantité de données lue par une requête, l&#39;utilisateur peut déduire si les lignes masquées par la vue contiennent une valeur donnée d&#39;une colonne de clé. N&#39;utilisez pas cette valeur si les valeurs des colonnes de clé sont confidentielles.
+<Warning>
+  Avec `transparent`, une expression figurant dans les conditions de votre requête peut être évaluée sur les lignes que la vue masque, et les révéler, par exemple via un message d&#39;exception. Ne l&#39;utilisez pas pour des vues qui masquent des lignes à des utilisateurs capables d&#39;écrire leurs propres requêtes.
+</Warning>
 
-La valeur définie par l&#39;utilisateur qui lit la vue est ignorée. Le paramètre n&#39;est pris en compte que dans les paramètres du créateur (definer) de la vue, ou dans le profil par défaut pour une vue `SQL SECURITY NONE`.
+Avec `opaque`, `max_rows_to_read` et `max_bytes_to_read` comptabilisent tout ce que lit la vue. Les expressions de la vue sont également calculées pour les lignes que votre requête exclurait, si bien qu&#39;un `CAST` de `NULL` vers un type non `Nullable` peut échouer.
+
+`key_lookup` ne fonctionne qu&#39;avec les vues qui lisent une seule table `MergeTree` et se contentent de filtrer des lignes ou de calculer des colonnes, par exemple avec `WHERE`, `FINAL` ou `CAST`. Il ne fonctionne pas avec `GROUP BY`, `DISTINCT`, `ORDER BY`, `LIMIT`, `LIMIT BY`, `ARRAY JOIN`, `JOIN`, `UNION` ni avec les fonctions de fenêtrage. Seules les conditions combinées avec `AND` sont appliquées en amont : utilisez `k IN (1, 2)` plutôt que `k = 1 OR k = 2`. Les conditions de plage telles que `key > constant` ne sont pas appliquées en amont.
+
+<Warning>
+  `key_lookup` sacrifie l&#39;isolation au profit de la performance. En comparant la quantité de données lues par ses requêtes, un utilisateur peut déterminer si des lignes masquées contiennent une valeur de clé donnée. Ne l&#39;utilisez pas si vos valeurs de clé sont confidentielles.
+</Warning>
+
+Définissez ce paramètre dans les paramètres du définisseur. Pour une vue `SQL SECURITY NONE`, définissez-le dans le profil par défaut ou, si le paramètre du serveur `system_profile` est défini, dans le profil qu&#39;il désigne. La valeur définie par l&#39;utilisateur qui lit la vue est ignorée, tout comme son paramètre `compatibility` : seul le paramètre `compatibility` du définisseur (ou du profil, pour une vue `SQL SECURITY NONE`) peut sélectionner `transparent`. Une valeur définie explicitement à cet endroit l&#39;emporte sur `compatibility` : avec `compatibility = '26.8'` et `sql_security_view_isolation = 'opaque'`, les vues restent scellées.
+
+### Quelles vues masquent des lignes {#which-views-hide-rows}
+
+Depuis la version 26.10, ClickHouse considère que toute vue ordinaire `DEFINER` ou `NONE` masque des lignes, sauf si elle :
+
+* sélectionne uniquement des colonnes stockées d&#39;une seule table `MergeTree` par leur nom simple (`k`, et non `t.k`), ou avec un simple `*` ou `t.*` si la table ne comporte aucune colonne `ALIAS`,
+* ne comporte aucune autre clause, telle que `WHERE`, `FINAL`, `SAMPLE`, `GROUP BY` ou `LIMIT`, ni aucune colonne calculée, et
+* n&#39;est soumise à aucune politique de ligne définie par le définisseur sur la table ou par le lecteur sur la vue.
+
+Depuis la version 26.10.5, une vue `DEFINER` n&#39;est pas non plus considérée comme masquant des lignes lorsque le définisseur l&#39;interroge directement, avec exactement ses rôles par défaut, dans une requête initiale (et non dans une requête envoyée par un autre serveur), en l&#39;absence de politique de ligne sur la vue et de limite `GRANTS` liée à la méthode d&#39;authentification.
+
+Les vues `SQL SECURITY INVOKER` ne sont jamais interprétées de cette manière, mais le lecteur doit disposer du privilège `SELECT` sur les tables sous-jacentes.
+
+Avec `transparent`, aucune vue n&#39;est considérée comme masquant des lignes.
 
 ## statistics_max_set_size_for_exact_selectivity_estimation {#statistics_max_set_size_for_exact_selectivity_estimation}
 

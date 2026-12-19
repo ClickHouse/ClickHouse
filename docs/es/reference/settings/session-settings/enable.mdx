@@ -35,6 +35,31 @@ Se respetan las configuraciones de agregación externa (`max_bytes_before_extern
 Habilita `DISTINCT` en las subconsultas `IN`. Esta configuración implica una compensación: al habilitarla, puede reducir considerablemente el tamaño de las tablas temporales transferidas en las subconsultas `IN` distribuidas y acelerar de forma significativa la transferencia de datos entre segmentos, ya que garantiza que solo se envíen valores únicos.
 Sin embargo, habilitar esta configuración añade trabajo adicional de merging en cada nodo, ya que debe realizarse la deduplicación (`DISTINCT`). Use esta configuración cuando la transferencia de red sea un cuello de botella y el costo adicional de merging sea aceptable.
 
+## enable_amac_in_hash_join {#enable_amac_in_hash_join}
+
+<SettingsInfoBlock type="HashJoinAmacMode" default_value="auto" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "auto"},{"label": "Nueva configuración para controlar AMAC en las búsquedas de Unión hash."}]}]} />
+
+Controla el encadenamiento asíncrono de accesos a memoria (AMAC) en las búsquedas de Unión hash. AMAC mantiene en curso varias búsquedas de filas de la tabla izquierda y precarga la siguiente celda de la tabla hash de cada búsqueda para ocultar la latencia de memoria.
+
+Valores posibles:
+
+* `auto` usa AMAC cuando la tabla hash supera el tamaño de la caché L2.
+* `on` usa AMAC con cualquier tamaño de tabla.
+* `off` usa la búsqueda ordinaria.
+
+No se aplica a:
+
+* una única clave numérica de 1 o 2 bytes;
+* tablas de array plano (`enable_join_fixed_hash_table_conversion`);
+* una única clave `LowCardinality(String)` o `LowCardinality(FixedString)` en la disposición `serial`;
+* tablas con motor `Join` y `joinGet`;
+* joins con varios disyuntos `ON`.
+
+AMAC realiza lecturas anticipadas de las celdas de la tabla hash independientemente de `enable_software_prefetch_in_join`.
+Para `INNER ANY JOIN` con un filtro `ON` adicional, `enable_software_prefetch_in_join` sigue determinando si se precargan los indicadores de coincidencia tras el filtrado.
+
 ## enable_automatic_decision_for_merging_across_partitions_for_final {#enable_automatic_decision_for_merging_across_partitions_for_final}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -124,13 +149,13 @@ Habilita la optimización de consultas mediante la cual se analizan los resultad
 
 ## enable_elasticsearch {#enable_elasticsearch}
 
-<ExperimentalBadge />
+<BetaBadge />
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "Nueva configuración para controlar la habilitación de la integración experimental con Elasticsearch (el motor de tabla `Elasticsearch` y la función de tabla `elasticsearch`)."}]}, {"id": "row-2","items": [{"label": "26.10"},{"label": "0"},{"label": "Nueva configuración para controlar la habilitación de la integración experimental con Elasticsearch (el motor de tabla `Elasticsearch` y la función de tabla `elasticsearch`)."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "La integración con Elasticsearch pasó a Beta."}]}, {"id": "row-2","items": [{"label": "26.11"},{"label": "0"},{"label": "Nueva configuración para controlar la habilitación de la integración experimental con Elasticsearch (el motor de tabla `Elasticsearch` y la función de tabla `elasticsearch`)."}]}, {"id": "row-3","items": [{"label": "26.10"},{"label": "0"},{"label": "Nueva configuración para controlar la habilitación de la integración experimental con Elasticsearch (el motor de tabla `Elasticsearch` y la función de tabla `elasticsearch`)."}]}]} />
 
-Activa la integración experimental con Elasticsearch: el motor de tabla `Elasticsearch` y la función de tabla `elasticsearch`.
+Activa la integración con Elasticsearch: el motor de tabla `Elasticsearch` y la función de tabla `elasticsearch`.
 
 ## enable_eval_table_function {#enable_eval_table_function}
 
@@ -364,6 +389,16 @@ Habilita las indicaciones de tipo diferidas para el tipo [JSON](/es/reference/da
 Con este SETTING habilitado, `ALTER TABLE ... MODIFY COLUMN json JSON(path TypeName)` que solo añade o cambia
 indicaciones de tipo es una operación de solo metadatos: las indicaciones de tipo se aplican en el momento de la consulta para las partes existentes y
 se materializan durante los inserts y las fusiones en segundo plano, en lugar de reescribir los datos históricos.
+
+## enable_keyed_recursive_cte {#enable_keyed_recursive_cte}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "El parámetro de configuración se aplicó mediante backport a la versión 26.12."}]}, {"id": "row-2","items": [{"label": "26.12"},{"label": "0"},{"label": "Nueva configuración para controlar la habilitación del modificador experimental `USING KEY` de una CTE recursiva."}]}]} />
+
+Habilita el modificador experimental `USING KEY` de una expresión de tabla común recursiva (`WITH RECURSIVE name USING KEY (columns) AS (...)`), que hace que la recursión utilice una evaluación por clave (semi-naive).
 
 ## enable_kusto_dialect {#enable_kusto_dialect}
 
@@ -832,6 +867,16 @@ Permite declarar códecs de compresión para las subcolumnas de una columna, com
 mediante entradas `CODEC name (...)` en `CREATE TABLE` y con `ALTER TABLE ... MODIFY COLUMN name CODEC(...)`.
 Las tablas que ya contienen estas declaraciones funcionan independientemente de este parámetro de configuración, y las declaraciones siempre pueden eliminarse.
 Un servidor de una versión anterior no puede adjuntar una tabla con códecs de subcolumnas.
+
+## enable_substrait {#enable_substrait}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "Nueva configuración para habilitar la sentencia experimental `EXPLAIN SUBSTRAIT`."}]}]} />
+
+Habilita la sentencia experimental `EXPLAIN SUBSTRAIT`, que serializa el plan de consulta en formato Substrait.
 
 ## enable_sz3_codec {#enable_sz3_codec}
 

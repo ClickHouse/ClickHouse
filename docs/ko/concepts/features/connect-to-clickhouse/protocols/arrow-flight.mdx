@@ -113,12 +113,12 @@ options = flight.FlightCallOptions(headers=[token_pair])
 
 Arrow Flight 인터페이스는 사용자 정의 gRPC 메타데이터 헤더를 통해 ClickHouse 세션을 지원합니다.
 
-| 헤더                             | 설명                                                                                     |
-| ------------------------------ | -------------------------------------------------------------------------------------- |
-| `x-clickhouse-session-id`      | 세션 식별자입니다. 지정하면 여러 요청이 동일한 세션 상태(session state)(임시 테이블, 설정)를 공유합니다.                    |
-| `x-clickhouse-session-timeout` | 세션 타임아웃(초 단위)입니다. `max_session_timeout`을 초과할 수 없습니다.                                   |
-| `x-clickhouse-session-check`   | `1`로 설정하면 세션을 새로 생성하지 않고 세션 존재 여부만 검사합니다.                                              |
-| `x-clickhouse-session-close`   | `1`로 설정하면 요청이 완료된 후 세션을 종료합니다. 서버 설정에서 `enable_arrow_close_session`을 `true`로 설정해야 합니다. |
+| 헤더                             | 설명                                                                                                                       |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------ |
+| `x-clickhouse-session-id`      | 세션 식별자입니다. 지정하면 여러 요청이 동일한 세션 상태(session state)(임시 테이블, 설정)를 공유합니다.                                                      |
+| `x-clickhouse-session-timeout` | 세션 타임아웃(초 단위)입니다. `max_session_timeout`을 초과할 수 없습니다.                                                                     |
+| `x-clickhouse-session-check`   | `1`로 설정하면 세션을 새로 생성하지 않고 세션 존재 여부만 검사합니다.                                                                                |
+| `x-clickhouse-session-close`   | `1`로 설정하면 요청이 완료된 후 세션을 종료합니다. 서버 설정에서 `enable_arrow_close_session`을 `true`로 설정해야 합니다([CloseSession](#closesession) 참조). |
 
 <Note>
   Arrow Flight는 HTTP/2 기반 gRPC를 사용하므로 메타데이터 헤더 이름은 case-sensitive이며, 위에 표시된 대로 정확히 소문자로 지정해야 합니다(예: `X-ClickHouse-Session-Id`가 아닌 `x-clickhouse-session-id`). 이는 HTTP/2 필드 이름에 소문자만 사용하도록 규정한 [RFC 9113, Section 8.2](https://www.rfc-editor.org/rfc/rfc9113#section-8.2)에 따른 요구 사항입니다. 헤더 이름의 대소문자를 구분하지 않는 HTTP/1.1과는 이 점이 다릅니다.
@@ -140,7 +140,7 @@ Arrow Flight 인터페이스는 사용자 정의 gRPC 메타데이터 헤더를 
 | `arrowflight.cancel_flight_descriptor_after_poll_flight_info` | `false` | `true`이면 `PollFlightInfo`가 폴링 설명자를 소비한 후 해당 설명자를 취소합니다.                                                                                                                                              |
 | `arrowflight.max_prepared_statements_per_user`                | `100`   | 사용자당 열어 둘 수 있는 준비된 문(prepared statements)의 최대 개수입니다. 제한을 비활성화하려면 `0`으로 설정하십시오.                                                                                                                       |
 | `arrowflight.prepared_statements_lifetime_seconds`            | `-1`    | prepared statement 수명 모드입니다. `> 0`: 이 값을 수명으로 사용하며, 세션 종속 문과 세션에 연결되지 않은 문 모두 요청마다 만료 시간을 갱신합니다. `0`: 자동 만료를 비활성화합니다. `-1`: 세션 종속 문은 세션 타임아웃을 수명으로 사용하고 요청마다 이를 갱신하며, 세션에 연결되지 않은 문은 자동으로 만료되지 않습니다. |
-| `enable_arrow_close_session`                                  | `true`  | 클라이언트가 `x-clickhouse-session-close` 헤더로 세션을 종료할 수 있도록 허용합니다.                                                                                                                                         |
+| `enable_arrow_close_session`                                  | `true`  | 클라이언트가 `x-clickhouse-session-close` 헤더와 [CloseSession](#closesession) `DoAction`으로 세션을 종료할 수 있도록 허용합니다. `false`로 설정하면 헤더는 무시되며, `CloseSession`은 세션을 해제하지 않고 `NOT_CLOSEABLE`을 반환합니다.                  |
 | `default_session_timeout`                                     | `60`    | 기본 세션 타임아웃(초)입니다. Bearer 토큰 만료 시간도 이 값으로 제어됩니다.                                                                                                                                                      |
 | `max_session_timeout`                                         | `3600`  | 허용되는 최대 세션 타임아웃(초)입니다.                                                                                                                                                                               |
 
@@ -291,6 +291,23 @@ result = client.cancel_flight_info(cancel_request, options)
 #### GetSessionOptions {#getsessionoptions}
 
 현재 세션의 모든 ClickHouse 설정과 그 값을 반환합니다. 설정 이름을 키로, 문자열 값을 값으로 하는 맵(Map)을 반환합니다(내부적으로 `system.settings`를 쿼리합니다).
+
+#### CloseSession {#closesession}
+
+Flight SQL `CloseSession` 작업을 통해 `x-clickhouse-session-id` 헤더로 식별되는 세션을 닫습니다. 작업 body는 비어 있는 직렬화된 `CloseSessionRequest`입니다.
+
+응답은 다음 상태 중 하나를 갖는 `CloseSessionResult`입니다.
+
+* `CLOSED`: 세션이 닫혔거나 사용 중인 명명된 세션이 없는 경우입니다(이 경우 작업은 no-op으로 성공합니다).
+* `NOT_CLOSEABLE`: 서버 설정에서 `enable_arrow_close_session`이 `false`로 지정되어 있어 세션 닫기가 비활성화된 경우입니다.
+
+명명된 세션은 `CloseSession` RPC가 완료되면 `x-clickhouse-session-close`와 동일한 방식으로 해제됩니다. 세션이 닫히면 해당 세션에서 생성된 준비된 문(prepared statements)도 함께 해제됩니다([ClosePreparedStatement](#closepreparedstatement) 참조). 이후 동일한 `x-clickhouse-session-id`를 다시 사용하는 요청은 새로운 명명된 세션을 생성합니다.
+
+```python
+# Close the session from the current Flight call context
+results = list(client.do_action(flight.Action("CloseSession", b""), options))
+# results[0].body encodes CloseSessionResult; b"\x08\x01" means status=CLOSED
+```
 
 #### CreatePreparedStatement {#createpreparedstatement}
 

@@ -43,6 +43,9 @@ import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHi
 (`ATTACH`/`MOVE`/`DROP`/`DROP DETACHED`/`FETCH`/`REPLACE PARTITION`，以及以此表为目标的 `MOVE PARTITION ... TO TABLE`) 。不修改表数据的操作，
 例如 `FREEZE`/`UNFREEZE` 和 `FORGET PARTITION`，仍可执行。
 
+自 26.12 版本起，向该表 `RESTORE` 数据的操作也会被拒绝。只有带有设置
+`create_table = 'create'` 的 `RESTORE` 才被允许，因为它会创建该表。如需恢复只读表的备份，请使用该设置。
+
 系统不会再调度修改表数据的后台任务：常规合并、TTL 合并 (`DELETE`/`MOVE`/重新压缩) 、重新压缩合并、后台变更，
 以及后台 parts 移动都会停止。因此，启用此设置后，带有 TTL 的表不再清理或移动过期数据。
 清理工作会停止，但会等待当前正在执行的清理任务完成。如果可写表启动后对过期 (非活动) parts 的异步加载仍未完成，

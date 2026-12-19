@@ -50,6 +50,7 @@ import SystemTableCloud from '/snippets/zh/_system_table_cloud.mdx';
 * `read_rows` ([UInt64](/zh/reference/data-types/int-uint)) — 从表中读取的行数。对于分布式处理，在请求方服务器上，该值为所有远程服务器的总和。
 * `read_bytes` ([UInt64](/zh/reference/data-types/int-uint)) — 从表中读取的未压缩字节数。对于分布式处理，在请求方服务器上，该值为所有远程服务器的总和。
 * `total_rows_approx` ([UInt64](/zh/reference/data-types/int-uint)) — 预计需要读取的总行数。对于分布式处理，在请求方服务器上，该值为所有远程服务器的总和。请求处理过程中发现新的数据源时，该值可能会更新。
+* `total_bytes_approx` ([UInt64](/zh/reference/data-types/int-uint)) — 预计需要读取的数据按存储时大小计算的总字节数 (即表在对象存储中的数据文件大小) 。只有当查询的某个数据源报告该值时才会填充，否则为 0：读取 Delta Lake 表时会报告该值 (参见设置 `delta_lake_report_scan_totals_upfront`) ，分布式处理中的远程服务器也会报告该值。当 `total_rows_approx` 未知时，可使用该值衡量查询进度。该值按整个文件计算，而 `read_bytes` 仅计算所读取列的数据，因此应将其与 `ProfileEvents['ObjectStorageFinishedObjectsBytes']` (即查询已读取完毕的文件大小) 进行比较。
 * `written_rows` ([UInt64](/zh/reference/data-types/int-uint)) — 写入存储的行数。
 * `written_bytes` ([UInt64](/zh/reference/data-types/int-uint)) — 写入存储的字节数。
 * `memory_usage` ([Int64](/zh/reference/data-types/int-uint)) — 查询使用的 RAM 量，可能不包括某些类型的专用内存。

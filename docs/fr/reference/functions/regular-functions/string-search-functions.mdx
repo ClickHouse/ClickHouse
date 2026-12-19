@@ -2700,9 +2700,11 @@ SELECT ngramDistanceUTF8('abcde','cde')
 
 ## ngramSearch {#ngramSearch}
 
-Introduit dans : v20.1.0
+Introduit dans : v20.1.0
 
-Vérifie si la distance de 4-grammes entre deux chaînes est inférieure ou égale à un seuil donné.
+Comme [`ngramDistance`](#ngramDistance), mais calcule la différence non symétrique entre une chaîne `needle` et une chaîne `haystack` : le résultat correspond à la proportion des 4-grammes de la sous-chaîne recherchée qui sont également présents dans la chaîne dans laquelle effectuer la recherche.
+Plus la valeur renvoyée est élevée, plus il est probable que la sous-chaîne recherchée figure dans la chaîne dans laquelle effectuer la recherche.
+Cette fonction est utile pour la recherche approximative de chaînes.
 
 Pour une recherche insensible à la casse et/ou au format UTF8, utilisez les fonctions `ngramSearchCaseInsensitive`, `ngramSearchUTF8`, `ngramSearchCaseInsensitiveUTF8`.
 
@@ -2719,7 +2721,7 @@ ngramSearch(haystack, needle)
 
 **Valeur renvoyée**
 
-Renvoie `1` si la distance de 4-grammes entre les chaînes est inférieure ou égale à un seuil (`1.0` par défaut), sinon `0`. [`UInt8`](/fr/reference/data-types/int-uint)
+Renvoie un nombre `Float32` compris entre `0` et `1`. Plus la valeur renvoyée est élevée, plus il est probable que la sous-chaîne recherchée figure dans la chaîne dans laquelle s&#39;effectue la recherche. [`Float32`](/fr/reference/data-types/float)
 
 **Exemples**
 
@@ -2737,11 +2739,11 @@ SELECT ngramSearch('ClickHouse', 'Click')
 
 ## ngramSearchCaseInsensitive {#ngramSearchCaseInsensitive}
 
-Introduite dans : v20.1.0
+Introduite dans : v20.1.0
 
 Fournit une variante insensible à la casse de [`ngramSearch`](#ngramSearch).
-Calcule la différence non symétrique entre la chaîne needle et la chaîne haystack, c’est-à-dire le nombre de n-grammes de needle moins le nombre de n-grammes communs, normalisé par le nombre de n-grammes de needle.
-Vérifie si la distance de 4-grammes entre deux chaînes est inférieure ou égale à un seuil donné, sans tenir compte de la casse.
+Calcule la différence non symétrique entre la sous-chaîne recherchée et la chaîne dans laquelle effectuer la recherche, sans tenir compte de la casse : le résultat correspond à la proportion des 4-grammes de la sous-chaîne recherchée qui figurent également dans la chaîne dans laquelle effectuer la recherche.
+Plus la valeur renvoyée est élevée, plus il est probable que la sous-chaîne recherchée se trouve dans la chaîne dans laquelle effectuer la recherche.
 
 **Syntaxe**
 
@@ -2756,7 +2758,7 @@ ngramSearchCaseInsensitive(haystack, needle)
 
 **Valeur renvoyée**
 
-Renvoie `1` si la distance en 4-grammes entre les chaînes est inférieure ou égale à un seuil (`1.0` par défaut), sinon `0`. [`UInt8`](/fr/reference/data-types/int-uint)
+Renvoie un nombre `Float32` compris entre `0` et `1`. Plus la valeur renvoyée est élevée, plus il est probable que la sous-chaîne recherchée se trouve dans la chaîne dans laquelle effectuer la recherche. [`Float32`](/fr/reference/data-types/float)
 
 **Exemples**
 
@@ -2774,11 +2776,14 @@ SELECT ngramSearchCaseInsensitive('Hello World','hello')
 
 ## ngramSearchCaseInsensitiveUTF8 {#ngramSearchCaseInsensitiveUTF8}
 
-Introduit dans : v20.1.0
+Introduit dans : v20.1.0
 
 Fournit une variante UTF-8 insensible à la casse de [`ngramSearch`](#ngramSearch).
 Considère que `haystack` et `needle` sont des chaînes UTF-8 et ignore la casse.
-Vérifie si la distance de 3-grammes entre deux chaînes UTF-8 est inférieure ou égale à un seuil donné, sans tenir compte de la casse.
+Calcule la proportion des trigrammes de la sous-chaîne recherchée qui sont également présents dans la chaîne dans laquelle effectuer la recherche.
+Plus la valeur renvoyée est élevée, plus il est probable que la sous-chaîne recherchée figure dans la chaîne dans laquelle effectuer la recherche.
+
+Le repliement de casse des caractères non ASCII est approximatif : il fonctionne pour la plupart des lettres cyrilliques, mais, par exemple, `ё` et `Ё` sont considérées comme des lettres différentes.
 
 **Syntaxe**
 
@@ -2793,29 +2798,30 @@ ngramSearchCaseInsensitiveUTF8(haystack, needle)
 
 **Valeur renvoyée**
 
-Renvoie `1` si la distance de 3-grammes entre les chaînes est inférieure ou égale à un seuil (`1.0` par défaut), sinon `0`. [`UInt8`](/fr/reference/data-types/int-uint)
+Renvoie un nombre `Float32` compris entre `0` et `1`. Plus la valeur renvoyée est élevée, plus il est probable que la sous-chaîne recherchée figure dans la chaîne dans laquelle s’effectue la recherche. [`Float32`](/fr/reference/data-types/float)
 
 **Exemples**
 
-**Recherche UTF-8 insensible à la casse à l’aide de 3-grammes**
+**Recherche UTF-8 insensible à la casse à l’aide de trigrammes**
 
 ```sql title=Query
-SELECT ngramSearchCaseInsensitiveUTF8('абвГДЕёжз', 'АбвгдЕЁжз')
+SELECT ngramSearchCaseInsensitiveUTF8('абвГДЕёжз', 'АбвгдЕёжз')
 ```
 
 ```response title=Response
-┌─ngramSearchCaseInsensitiveUTF8('абвГДЕёжз', 'АбвгдЕЁжз')─┐
-│                                               0.57142854 │
+┌─ngramSearchCaseInsensitiveUTF8('абвГДЕёжз', 'АбвгдЕёжз')─┐
+│                                                        1 │
 └──────────────────────────────────────────────────────────┘
 ```
 
 ## ngramSearchUTF8 {#ngramSearchUTF8}
 
-Introduit dans : v20.1.0
+Introduit dans : v20.1.0
 
 Fournit une variante UTF-8 de `ngramSearch`.
 Suppose que `haystack` et `needle` sont des chaînes en UTF-8.
-Vérifie si la distance 3-grammes entre deux chaînes en UTF-8 est inférieure ou égale à un seuil donné.
+Calcule la proportion des trigrammes de la sous-chaîne recherchée qui figurent également dans la chaîne dans laquelle effectuer la recherche.
+Plus la valeur renvoyée est élevée, plus il est probable que la sous-chaîne recherchée se trouve dans la chaîne dans laquelle effectuer la recherche.
 
 **Syntaxe**
 
@@ -2825,16 +2831,16 @@ ngramSearchUTF8(haystack, needle)
 
 **Arguments**
 
-* `haystack` — chaîne UTF-8 de comparaison. [`String`](/fr/reference/data-types/string)
-* `needle` — chaîne UTF-8 de comparaison. [`String`](/fr/reference/data-types/string)
+* `haystack` — chaîne UTF-8 à comparer. [`String`](/fr/reference/data-types/string)
+* `needle` — chaîne UTF-8 à comparer. [`String`](/fr/reference/data-types/string)
 
 **Valeur renvoyée**
 
-Renvoie `1` si la distance de 3-grammes entre les chaînes est inférieure ou égale à un seuil (`1.0` par défaut), sinon `0`. [`UInt8`](/fr/reference/data-types/int-uint)
+Renvoie un nombre `Float32` compris entre `0` et `1`. Plus la valeur renvoyée est élevée, plus il est probable que la sous-chaîne recherchée se trouve dans la chaîne dans laquelle s&#39;effectue la recherche. [`Float32`](/fr/reference/data-types/float)
 
 **Exemples**
 
-**Recherche UTF-8 avec des 3-grammes**
+**Recherche UTF-8 avec des trigrammes**
 
 ```sql title=Query
 SELECT ngramSearchUTF8('абвгдеёжз', 'гдеёзд')

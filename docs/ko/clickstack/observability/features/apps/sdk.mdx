@@ -1,0 +1,338 @@
+---
+slug: /clickstack/observability/features/apps/sdk
+title: '앱 SDK 및 런타임'
+sidebarTitle: 'SDK 및 런타임'
+description: 'ClickHouse Observability 앱 코드 작성을 위한 참고 문서입니다. 앱 계약, 사용 가능한 모듈, @hdx/app SDK, 쿼리 수 제한(query limit), 샌드박스 제한 사항을 다룹니다.'
+doc_type: 'reference'
+keywords: ['ClickStack', 'observability', 'apps', 'SDK', '@hdx/app', 'useQuery', 'React', 'TSX', 'sandbox', 'Terraform']
+---
+
+import { BetaBadge } from "/snippets/ko/components/BetaBadge/BetaBadge.jsx";
+
+<BetaBadge />
+
+이 페이지에서는 앱 코드에서 사용할 수 있는 인터페이스를 설명합니다. 앱 코드를 읽거나 검토할 때, 또는 [Terraform으로 앱을 관리](/ko/clickstack/observability/features/apps/overview#manage-apps-with-terraform)할 때처럼 앱 코드를 직접 작성할 때 참고하십시오. 이 문서는 런타임 버전 1을 기준으로 하며, 런타임 버전 1은 앱의 About 페이지에 **Runtime v1**로 표시됩니다.
+
+## 앱 구조 {#app-structure}
+
+앱은 React 컴포넌트를 default export하는 단일 TSX 파일인 `App.tsx`입니다. ClickStack은 파일이 저장되면 이를 컴파일하고 샌드박스에서 컴포넌트를 렌더링합니다. 이 파일에서는 [런타임이 제공하는 모듈](#available-modules)만 가져올 수 있습니다.
+
+```tsx
+import { Stack, Title, Text } from '@mantine/core';
+import { useQuery } from '@hdx/app';
+
+export default function App() {
+  const { data, loading, error } = useQuery<{ total: number }>(
+    `SELECT count() AS total
+     FROM otel_logs
+     WHERE Timestamp >= fromUnixTimestamp64Milli({startDateMilliseconds:Int64})
+       AND Timestamp < fromUnixTimestamp64Milli({endDateMilliseconds:Int64})`,
+    { sourceId: 'your-log-source-id', title: 'Total log events' },
+  );
+  if (loading) return <Text>Loading…</Text>;
+  if (error) return <Text c="red">{error}</Text>;
+  return (
+    <Stack p="md">
+      <Title order={3}>Log events</Title>
+      <Text size="xl">{data[0]?.total}</Text>
+    </Stack>
+  );
+}
+```
+
+기본 내보내기(default export)가 없는 파일은 &quot;The app must `export default` a React component&quot; 오류와 함께 실패합니다. 런타임에서 제공하지 않는 모듈을 가져오면 앱을 저장할 때나 `terraform plan`이 앱을 검사할 때 실패합니다.
+
+## 사용 가능한 모듈 {#available-modules}
+
+| 모듈                                                                                                                                                                                          | 주 버전 | 참고                                                                  |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---- | ------------------------------------------------------------------- |
+| `react`                                                                                                                                                                                     | 19   |                                                                     |
+| `react-dom`                                                                                                                                                                                 | 19   | `createPortal`과 `flushSync`만 제공됩니다. `react-dom/client`는 사용할 수 없습니다. |
+| `@mantine/core`, `@mantine/hooks`                                                                                                                                                           | 9    | 테마는 ClickStack의 라이트 또는 다크 모드를 따릅니다.                                 |
+| `recharts`                                                                                                                                                                                  | 3    |                                                                     |
+| `dayjs`                                                                                                                                                                                     | 1    |                                                                     |
+| `@tabler/icons-react`                                                                                                                                                                       | 3    | 아래에 나열된 일부 아이콘만 제공됩니다. 그 외의 아이콘은 플레이스홀더 점으로 렌더링됩니다.                 |
+| `d3`                                                                                                                                                                                        |      | 아래의 `d3-*` 패키지를 하나로 묶은 패키지입니다.                                      |
+| `d3-array`, `d3-axis`, `d3-brush`, `d3-color`, `d3-drag`, `d3-force`, `d3-format`, `d3-hierarchy`, `d3-interpolate`, `d3-scale-chromatic`, `d3-selection`, `d3-shape`, `d3-time`, `d3-zoom` | 3    | `d3-geo`, `d3-sankey` 등 그 외의 D3 패키지는 사용할 수 없습니다.                    |
+| `d3-scale`, `d3-time-format`                                                                                                                                                                | 4    |                                                                     |
+| `@hdx/app`                                                                                                                                                                                  |      | [앱 SDK](#hdx-app-sdk)입니다.                                           |
+
+<Accordion title="사용 가능한 아이콘">
+  `IconActivity`, `IconAlertCircle`, `IconAlertTriangle`, `IconArrowDown`, `IconArrowLeft`, `IconArrowRight`, `IconArrowUp`, `IconBell`, `IconBolt`, `IconBug`, `IconChartBar`, `IconChartLine`, `IconChartPie`, `IconCheck`, `IconChevronDown`, `IconChevronLeft`, `IconChevronRight`, `IconChevronUp`, `IconCircleCheck`, `IconCircleX`, `IconClock`, `IconCloud`, `IconCode`, `IconCpu`, `IconCreditCard`, `IconDatabase`, `IconDots`, `IconExternalLink`, `IconEye`, `IconFileText`, `IconFilter`, `IconFlame`, `IconGauge`, `IconHeartbeat`, `IconHourglass`, `IconInfoCircle`, `IconLink`, `IconList`, `IconMail`, `IconMapPin`, `IconMaximize`, `IconNetwork`, `IconPackage`, `IconPlayerPause`, `IconPlayerPlay`, `IconPoint`, `IconRefresh`, `IconRocket`, `IconRoute`, `IconSearch`, `IconServer`, `IconSettings`, `IconShoppingCart`, `IconStack2`, `IconStar`, `IconTable`, `IconTarget`, `IconTerminal`, `IconTimeline`, `IconTrendingDown`, `IconTrendingUp`, `IconTruck`, `IconUser`, `IconUsers`, `IconWorld`, `IconX`
+</Accordion>
+
+## @hdx/app SDK {#hdx-app-sdk}
+
+`@hdx/app`은 앱을 ClickStack에 연결하는 SDK입니다. 이 SDK로 쿼리를 실행하고, 시간 범위를 읽거나 설정하고, 소스 목록을 조회하고, ClickStack 뷰를 열 수 있습니다.
+
+### 타입 {#types}
+
+```ts
+// Every query targets exactly one of sourceId or connectionId.
+type QueryTarget =
+  | { sourceId: string; connectionId?: never }
+  | { connectionId: string; sourceId?: never };
+
+type QueryOptions = QueryTarget & {
+  title?: string; // a string literal; listed with the query on the About page
+  params?: Record<string, string | number | boolean | string[] | number[]>;
+  maxRows?: number; // default 5000, at most 10000
+};
+
+type Row = Record<string, unknown>;
+
+type QueryResult<T = Row> = {
+  rows: T[];
+  columns: { name: string; type: string }[]; // ClickHouse name and type
+  truncated: boolean; // true when the result reached maxRows
+};
+
+type UseQueryResult<T = Row> = {
+  data: T[];
+  columns: { name: string; type: string }[];
+  loading: boolean;
+  error: string | null;
+  truncated: boolean;
+  refetch(): void;
+};
+
+type TimeInput = Date | number; // a Date or epoch milliseconds
+
+type OpenOptions = {
+  sourceId: string;
+  where?: string; // up to 20,000 characters
+  whereLanguage?: 'sql' | 'lucene'; // default 'sql'
+  start?: TimeInput; // defaults to the app's time range
+  end?: TimeInput;
+  title?: string; // up to 300 characters
+};
+
+type Source = {
+  id: string;
+  name: string;
+  kind: 'log' | 'trace' | 'session' | 'metric';
+  connection: string; // usable as connectionId
+  from: { databaseName: string; tableName: string };
+  timestampValueExpression: string;
+  serviceNameExpression?: string;
+  bodyExpression?: string;
+  traceIdExpression?: string;
+  durationExpression?: string;
+  // ...other *Expression fields, which are SQL expressions on the table
+  traceSourceId?: string;
+  logSourceId?: string | null;
+  durationPrecision?: number;
+  metricTables?: Record<string, string | undefined>;
+  filterSettings?: {
+    databaseName: string;
+    tableName: string;
+    columns: { name: string; label: string; valueExpression?: string; allowAll?: boolean }[];
+  };
+};
+```
+
+`Source`는 [Observability API](/ko/clickstack/observability/api-reference)가 반환하는 소스와 동일한 필드를 가집니다.
+
+### useQuery {#usequery}
+
+```ts
+function useQuery<T = Row>(
+  sql: string,
+  options: QueryOptions & { enabled?: boolean },
+): UseQueryResult<T>;
+```
+
+소스 또는 연결을 대상으로 ClickHouse SQL 쿼리를 실행하는 React 후크입니다.
+
+* `sql`, `options` 또는 시간 범위가 변경되면 다시 실행되며, 새 실행으로 대체된 이전 실행은 취소됩니다.
+* 동일한 쿼리(SQL, 파라미터, 시간 범위가 모두 같은 쿼리)는 20초 동안 캐시됩니다. `refetch`는 캐시를 거치지 않고 쿼리를 다시 실행합니다.
+* `enabled`가 `false`인 동안에는 아무것도 실행되지 않으며, `data`, `columns`, `truncated`는 마지막 값을 유지합니다(첫 실행 전에는 비어 있음).
+* `T`는 행의 구조를 나타냅니다. SQL과 일치하는지는 검사하지 않습니다.
+* `truncated`가 `true`이면 결과가 `maxRows`에 도달했다는 의미이며, 일부 행이 누락되었을 수 있습니다. 집계 수준을 높이거나 쿼리 범위를 좁히십시오.
+
+```tsx
+const [service] = useUrlState('service', 'checkout');
+const latency = useQuery<{ ts: string; p99: number }>(
+  `SELECT toStartOfInterval(Timestamp, INTERVAL {intervalSeconds:Int64} SECOND) AS ts,
+          quantile(0.99)(Duration) AS p99
+   FROM otel_traces
+   WHERE ServiceName = {service:String}
+     AND Timestamp >= fromUnixTimestamp64Milli({startDateMilliseconds:Int64})
+     AND Timestamp < fromUnixTimestamp64Milli({endDateMilliseconds:Int64})
+   GROUP BY ts ORDER BY ts`,
+  { sourceId: TRACES_SOURCE_ID, params: { service }, title: 'p99 latency' },
+);
+```
+
+### query {#query}
+
+```ts
+function query<T = Row>(sql: string, options: QueryOptions): Promise<QueryResult<T>>;
+```
+
+현재 시간 범위를 대상으로 쿼리를 한 번 실행합니다. 이벤트 핸들러 내부 등에서 사용할 수 있습니다. 실패하면 `Error`와 함께 reject되며, 이 `Error`의 `sql` 속성에 실패한 쿼리가 담깁니다.
+
+### 쿼리 매개변수 {#query-parameters}
+
+ClickStack은 현재 시간 범위를 기준으로 모든 쿼리에 다음 매개변수를 추가합니다.
+
+| 매개변수(Parameter)                 | 값                                           |
+| ------------------------------- | ------------------------------------------- |
+| `{startDateMilliseconds:Int64}` | 범위의 시작 시점(에포크 기준 밀리초).                      |
+| `{endDateMilliseconds:Int64}`   | 범위의 종료 시점(에포크 기준 밀리초).                      |
+| `{intervalSeconds:Int64}`       | 해당 범위에 맞춰 ClickStack이 자동으로 정하는 버킷 크기(초 단위). |
+| `{intervalMilliseconds:Int64}`  | 동일한 버킷 크기(밀리초 단위).                          |
+
+앱이 시간 선택기의 설정을 따르도록 모든 쿼리에서 이 매개변수를 사용해 소스의 타임스탬프 컬럼을 필터링하십시오.
+
+```sql
+WHERE Timestamp >= fromUnixTimestamp64Milli({startDateMilliseconds:Int64})
+  AND Timestamp < fromUnixTimestamp64Milli({endDateMilliseconds:Int64})
+```
+
+`params`에 이러한 이름을 전달하면 오류가 발생합니다. 직접 정의한 값은 `params`에 전달하고, `{service:String}`과 같이 [쿼리 매개변수](/ko/reference/syntax#defining-and-using-query-parameters)로 참조하십시오. 값을 SQL 문자열에 직접 포함하지 말고 매개변수를 사용하십시오.
+
+### useTimeRange 및 setTimeRange {#usetimerange}
+
+```ts
+function useTimeRange(): {
+  start: Date;
+  end: Date;
+  startMs: number;
+  endMs: number;
+  intervalSeconds: number;
+  intervalMilliseconds: number;
+  setTimeRange(start: TimeInput, end: TimeInput): void;
+};
+
+function setTimeRange(start: TimeInput, end: TimeInput): void;
+```
+
+`useTimeRange`는 앱의 현재 시간 범위와 버킷 크기를 반환하며, 사용자가 시간 선택기를 변경하면 함께 갱신됩니다. `setTimeRange`는 시간 선택기 값을 변경하며, 예를 들어 차트에서 선택한 범위를 확대해서 볼 때 사용합니다.
+
+### useColorScheme {#usecolorscheme}
+
+```ts
+function useColorScheme(): 'dark' | 'light';
+```
+
+ClickStack의 현재 색 구성표를 반환합니다. 차트 시계열처럼 Mantine 테마가 적용되지 않는 색상에 사용하십시오.
+
+### useSources {#usesources}
+
+```ts
+function useSources(): Source[];
+```
+
+사용자가 소스를 선택할 수 있는 앱에서 사용할 수 있도록 팀의 소스 목록을 반환합니다. 비활성화된 소스와 PromQL 소스는 포함되지 않습니다.
+
+### openEvents, openTrace 및 openSearch {#drill-downs}
+
+```ts
+function openEvents(opts: OpenOptions): void;
+function openTrace(opts: { traceId: string; sourceId: string; timestamp?: TimeInput }): void;
+function openSearch(opts: OpenOptions): void;
+```
+
+이 함수들은 ClickStack 자체 화면을 열기 때문에 앱에서 상세 보기를 직접 빌드할 필요가 없습니다.
+
+* `openEvents`는 소스, 필터(filter), 시간 윈도우(time window)에 해당하는 이벤트 목록을 앱 위의 드로어로 엽니다. 각 행을 선택하면 전체 이벤트 플라이아웃이 열립니다.
+* `openTrace`는 트레이스 워터폴을 드로어로 엽니다. `sourceId`는 트레이스 소스여야 합니다.
+* `openSearch`는 사용자가 필터를 확인하면 **검색** 페이지를 새 탭에서 엽니다.
+
+`whereLanguage: 'sql'`(기본값)을 사용하면 `where`는 소스의 컬럼을 대상으로 하는 ClickHouse SQL 불리언 표현식입니다. 값은 [`sqlString`](#sqlstring)으로 따옴표 처리하십시오. `'lucene'`을 사용하면 `where`에 `service:"api" level:error`와 같은 ClickStack 검색 구문을 사용합니다.
+
+알 수 없는 `sourceId` 등의 이유로 ClickStack이 호출을 거부하면 해당 호출은 [앱 오류](#errors)로 보고됩니다.
+
+```tsx
+<Button
+  onClick={() =>
+    openEvents({
+      sourceId: LOGS_SOURCE_ID,
+      where: `ServiceName = ${sqlString(row.ServiceName)} AND SeverityText = 'error'`,
+      title: `Errors in ${row.ServiceName}`,
+    })
+  }
+>
+  Show errors
+</Button>
+```
+
+### useUrlState {#useurlstate}
+
+```ts
+type UrlStateValue = string | number | boolean | string[];
+// The type a default stands for, e.g. string for 'overview', so any string can be set.
+type UrlStateType<T extends UrlStateValue> = T extends string
+  ? string
+  : T extends number
+    ? number
+    : T extends boolean
+      ? boolean
+      : string[];
+type UrlStateSetter<T> = (value: T | null | ((prev: T) => T | null)) => void;
+
+function useUrlState<T extends UrlStateValue>(
+  key: string,
+  defaultValue: T,
+): [UrlStateType<T>, UrlStateSetter<UrlStateType<T>>];
+```
+
+`React.useState`와 동일하게 동작하지만, 값을 페이지 URL의 `app_<key>` 매개변수에 저장합니다. 따라서 선택한 탭이나 필터(filter) 같은 상태는 사용자가 링크를 복사하거나 페이지를 다시 로드해도 유지됩니다.
+
+* `defaultValue`는 유형(문자열, 숫자, 불리언 또는 문자열 배열)을 결정하며, 첫 렌더링 시에만 읽힙니다. URL에 해당 키의 값이 없거나 값을 해당 유형으로 파싱할 수 없으면 이 값이 반환됩니다.
+* setter는 값 또는 업데이터 함수를 인수로 받습니다. `null`로 설정하면 매개변수가 제거됩니다.
+* 키는 영문자로 시작해야 하며, 그 뒤에 영문자, 숫자 또는 밑줄을 최대 39개까지 붙일 수 있습니다.
+* 앱 하나당 최대 20개의 키, 키당 100개의 값, 전체 약 2,000자까지 사용할 수 있습니다. 이 한도를 넘는 쓰기 작업은 예외를 발생시킵니다(throw).
+* 쓰기 작업은 브라우저 이력에 새 엔트리를 추가하지 않고 현재 엔트리를 대체합니다.
+
+### sqlString {#sqlstring}
+
+```ts
+function sqlString(value: unknown): string;
+```
+
+`openEvents` 및 `openSearch`에 전달하는 `where` 필터에 사용할 수 있도록 값을 ClickHouse SQL 문자열 리터럴(Literal)로 인용 처리합니다. 쿼리에서는 이 함수 대신 `params`를 사용하십시오.
+
+### 클립보드 {#clipboard}
+
+앱에서는 `navigator.clipboard.writeText`를 사용할 수 있습니다. 텍스트만 허용되며 최대 1,000,000자까지 지원하고, 보이지 않는 문자나 제어 문자는 허용되지 않습니다. ClickStack은 복사된 텍스트의 미리보기가 포함된 알림을 표시합니다. 클립보드 읽기와 `navigator.clipboard.write`는 지원되지 않습니다.
+
+## 쿼리 {#queries}
+
+앱 쿼리는 뷰어의 브라우저에서 뷰어 권한으로 실행됩니다. 즉, 앱을 만든 사람의 액세스 권한이 아니라 뷰어의 ClickHouse 자격 증명과 데이터 액세스 권한을 사용합니다.
+
+* 각 쿼리는 팀의 소스를 가리키는 `sourceId`와 팀의 연결을 가리키는 `connectionId` 중 정확히 하나만 대상으로 지정합니다. PromQL 소스는 쿼리할 수 없습니다.
+* 쿼리는 읽기 전용(`readonly = 1`)입니다. 데이터를 쓰거나 변경하는 SQL 문과 다른 시스템에 액세스하는 테이블 함수는 실패합니다.
+* 각 쿼리는 최대 60초 동안 실행할 수 있습니다(`max_execution_time`).
+* 쿼리는 최대 `maxRows`개의 행을 반환합니다. 기본값은 5,000이며 최대 10,000까지 설정할 수 있습니다. 초과된 행은 삭제되고 `truncated`가 설정됩니다.
+* 64비트 정수는 문자열이 아닌 JSON 숫자로 반환됩니다.
+* SQL은 최대 100,000자까지 작성할 수 있습니다.
+* 일시적인 네트워크 오류가 발생하면 쿼리를 한 번 재시도합니다. 그 밖의 오류에는 재시도하지 않습니다.
+* 실패한 모든 쿼리는 해당 SQL과 함께 [앱 오류](#errors)로 보고됩니다.
+
+**About this app** 페이지에는 코드에 있는 모든 `useQuery` 및 `query` 호출이 `title`, 줄 번호, 소스와 함께 나열됩니다. 이 정보는 코드를 저장할 때 코드에서 읽어 옵니다. `title`을 읽을 수 있도록 문자열 리터럴로 전달하십시오. 런타임에 구성되는 SQL은 전체 쿼리 대신 &quot;런타임에 구성됨&quot;으로 표시됩니다.
+
+## 샌드박스 및 제한 사항 {#sandbox}
+
+ClickStack은 각 앱을 `sandbox="allow-scripts"`와 엄격한 콘텐츠 보안 정책(Content Security Policy)이 적용된 중첩 iframe 안에서 렌더링합니다. 앱은 ClickStack 및 다른 앱과 분리된 불투명 출처(opaque origin)로 실행됩니다. 따라서 앱 코드에서는 다음 작업을 수행할 수 없습니다.
+
+* 네트워크 요청 전송: `fetch`, `XMLHttpRequest`, WebSockets, `EventSource`를 사용할 수 없습니다. 모든 데이터는 `@hdx/app`을 통해 제공됩니다.
+* 외부 스크립트, 스타일시트, 이미지, 폰트 로드: 이미지와 폰트는 `data:` 또는 `blob:` URL 형태로만 사용할 수 있습니다.
+* 쿠키, `localStorage`, `sessionStorage`, IndexedDB 사용: 유지해야 하는 상태에는 [`useUrlState`](#useurlstate)를 사용하십시오.
+* `eval` 또는 `new Function` 사용, 웹 워커 시작
+* 창이나 탭 열기, 페이지 이동, 프레임 삽입: 대신 [드릴다운 함수](#drill-downs)를 사용하십시오.
+* 폼 제출: `<form>` 제출이 차단되므로 `onSubmit`은 발생하지 않습니다. 대신 `onClick` 또는 `onKeyDown`을 처리하십시오.
+* WebRTC 사용: 런타임에서 제거됩니다.
+
+또한 앱은 데이터 쓰기, 알림 전송, 대시보드나 저장된 검색 읽기, AI 모델 호출도 할 수 없습니다.
+
+## 오류 {#errors}
+
+앱이 실패하면 ClickStack은 앱 대신 다음 메시지 중 하나를 표시합니다.
+
+* **This app failed to load**: 코드를 로드하는 중에 오류가 발생했거나 default export가 없습니다.
+* **This app crashed while rendering**: 컴포넌트가 렌더링 중에 오류를 발생시켰습니다.
+* **The app runtime failed to load** 또는 **The app runtime doesn&#39;t match this app**: 샌드박스 런타임이 시작되지 않았거나, 앱을 저장할 때 사용한 버전과 일치하지 않습니다. 이러한 오류는 앱 코드 때문에 발생하는 것이 아닙니다.
+
+런타임 오류, 렌더링 오류, 실패한 쿼리는 빌더 패널의 **The app reported errors** 아래에 수집되며, **Ask the builder to fix it**을 클릭하면 이를 빌더로 보낼 수 있습니다. 쿼리 오류는 `useQuery`의 `error` 또는 `query`의 rejection을 사용하여 앱 UI에도 표시하세요. 오류를 직접 로그로 기록하거나 보고할 필요는 없습니다.

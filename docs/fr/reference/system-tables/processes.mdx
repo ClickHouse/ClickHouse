@@ -32,7 +32,7 @@ Cette table système sert à implémenter la requête `SHOW PROCESSLIST`.
 * `os_user` ([String](/fr/reference/data-types/string)) — Nom d’utilisateur du système d’exploitation exécutant clickhouse-client.
 * `client_hostname` ([String](/fr/reference/data-types/string)) — Nom d’hôte de la machine cliente sur laquelle clickhouse-client ou un autre client TCP est exécuté.
 * `client_name` ([String](/fr/reference/data-types/string)) — Nom de clickhouse-client ou d’un autre client TCP.
-* `client_agent` ([LowCardinality(String)](/fr/reference/data-types/lowcardinality)) — L’agent de codage IA qui a appelé le client (par exemple, `claude-code`, `cursor`), détecté à partir des variables d’environnement. Vide si aucun agent n’a été détecté.
+* `client_agent` ([LowCardinality(String)](/fr/reference/data-types/lowcardinality)) — L’agent de code IA qui a appelé le client (par exemple, `claude-code`, `cursor`), détecté à partir des variables d’environnement. Vide si aucun agent n’a été détecté.
 * `client_revision` ([UInt64](/fr/reference/data-types/int-uint)) — Révision de clickhouse-client ou d’un autre client TCP.
 * `client_version_major` ([UInt64](/fr/reference/data-types/int-uint)) — Version majeure de clickhouse-client ou d’un autre client TCP.
 * `client_version_minor` ([UInt64](/fr/reference/data-types/int-uint)) — Version mineure de clickhouse-client ou d’un autre client TCP.
@@ -50,6 +50,7 @@ Cette table système sert à implémenter la requête `SHOW PROCESSLIST`.
 * `read_rows` ([UInt64](/fr/reference/data-types/int-uint)) — Nombre de lignes lues dans la table. En traitement distribué, sur le serveur demandeur, il s’agit du total de tous les serveurs distants.
 * `read_bytes` ([UInt64](/fr/reference/data-types/int-uint)) — Nombre d’octets non compressés lus dans la table. En traitement distribué, sur le serveur demandeur, il s’agit du total de tous les serveurs distants.
 * `total_rows_approx` ([UInt64](/fr/reference/data-types/int-uint)) — Estimation du nombre total de lignes à lire. En traitement distribué, sur le serveur demandeur, il s’agit du total de tous les serveurs distants. Cette valeur peut être mise à jour pendant le traitement de la requête, lorsque de nouvelles sources à traiter sont identifiées.
+* `total_bytes_approx` ([UInt64](/fr/reference/data-types/int-uint)) — Estimation de la taille totale, en octets, des données à lire, telles qu’elles sont stockées (la taille des fichiers de données d’une table dans le stockage objet). Elle vaut 0, sauf si une source de la requête la communique : c’est le cas des lectures de tables Delta Lake (voir le paramètre `delta_lake_report_scan_totals_upfront`), ainsi que des serveurs distants en traitement distribué. Utilisez-la pour suivre la progression d’une requête lorsque `total_rows_approx` n’est pas connu. Elle porte sur des fichiers entiers, alors que `read_bytes` ne compte que les données des colonnes lues ; comparez-la donc plutôt avec `ProfileEvents['ObjectStorageFinishedObjectsBytes']`, la taille des fichiers que la requête a fini de lire.
 * `written_rows` ([UInt64](/fr/reference/data-types/int-uint)) — Nombre de lignes écrites dans le stockage.
 * `written_bytes` ([UInt64](/fr/reference/data-types/int-uint)) — Nombre d’octets écrits dans le stockage.
 * `memory_usage` ([Int64](/fr/reference/data-types/int-uint)) — Quantité de RAM utilisée par la requête. Elle peut ne pas inclure certains types de mémoire dédiée.
@@ -62,7 +63,7 @@ Cette table système sert à implémenter la requête `SHOW PROCESSLIST`.
 * `peak_threads_usage` ([UInt64](/fr/reference/data-types/int-uint)) — Nombre maximal de threads exécutant simultanément la requête.
 * `ProfileEvents` ([Map(LowCardinality(String), UInt64)](/fr/reference/data-types/map)) — ProfileEvents calculés pour cette requête.
 * `Settings` ([Map(LowCardinality(String), LowCardinality(String))](/fr/reference/data-types/map)) — Liste des paramètres au niveau utilisateur modifiés.
-* `current_database` ([String](/fr/reference/data-types/string)) — Nom de la base de données courante.
+* `current_database` ([String](/fr/reference/data-types/string)) — Le nom de la base de données courante.
 * `is_internal` ([UInt8](/fr/reference/data-types/int-uint)) — Indique s’il s’agit d’une requête auxiliaire exécutée en interne.
 
 **Alias :**

@@ -185,10 +185,10 @@ import ConnectionDetails from '/snippets/ar/_gather_your_details_http.mdx';
   </Step>
 
   <Step title="تحقق من البيانات في ClickHouse" id="7-verify-the-data">
-    يمكنك استخدام واجهة مستخدم الويب أو واجهة سطر الأوامر [`clickhousectl`](/ar/concepts/features/connect-to-clickhouse/native-tools/clickhousectl) للتحقق من البيانات المحمّلة. تحقّق من هويتك مرة واحدة باستخدام الأمر `clickhousectl cloud auth login`، ثم اعرض قائمة الجداول:
+    يمكنك استخدام واجهة مستخدم الويب أو واجهة سطر الأوامر [`clickhousectl`](/ar/concepts/features/connect-to-clickhouse/native-tools/clickhousectl) للتحقق من البيانات المحمّلة. تحقّق من هويتك مرة واحدة باستخدام الأمر `clickhousectl cloud auth login`، ثم حدّد مؤسستك باستخدام `clickhousectl cloud use --org <org-id-or-name>` (يمكنك معرفة مؤسستك باستخدام `clickhousectl cloud org list`)، ثم اعرض قائمة الجداول:
 
     ```bash
-    clickhousectl cloud clickhouse query --name "<your-service-name>" -q "SHOW TABLES FROM dlt"
+    clickhousectl cloud clickhouse query --clickhouse "<your-service-name>" -q "SHOW TABLES FROM dlt"
     ```
 
     ```response
@@ -208,9 +208,9 @@ import ConnectionDetails from '/snippets/ar/_gather_your_details_http.mdx';
     تحقّق من حالة عمليات التحميل وعدد الصفوف:
 
     ```bash
-    clickhousectl cloud clickhouse query --name "<your-service-name>" -q "SELECT load_id, status FROM dlt.github_data____dlt_loads"
-    clickhousectl cloud clickhouse query --name "<your-service-name>" -q "SELECT count() FROM dlt.github_data___issues"
-    clickhousectl cloud clickhouse query --name "<your-service-name>" -q "SELECT number, state, title, user__login FROM dlt.github_data___issues ORDER BY created_at DESC LIMIT 5"
+    clickhousectl cloud clickhouse query --clickhouse "<your-service-name>" -q "SELECT load_id, status FROM dlt.github_data____dlt_loads"
+    clickhousectl cloud clickhouse query --clickhouse "<your-service-name>" -q "SELECT count() FROM dlt.github_data___issues"
+    clickhousectl cloud clickhouse query --clickhouse "<your-service-name>" -q "SELECT number, state, title, user__login FROM dlt.github_data___issues ORDER BY created_at DESC LIMIT 5"
     ```
 
     تعني القيمة `0` للحقل `status` أن عملية التحميل اكتملت بنجاح.

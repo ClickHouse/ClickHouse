@@ -113,12 +113,12 @@ options = flight.FlightCallOptions(headers=[token_pair])
 
 La interfaz Arrow Flight admite sesiones de ClickHouse mediante encabezados de metadata gRPC personalizados:
 
-| Encabezado                     | Descripción                                                                                                                                                       |
-| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `x-clickhouse-session-id`      | Identificador de sesión. Si se proporciona, varias solicitudes comparten el mismo estado de sesión (tablas temporales, ajustes).                                  |
-| `x-clickhouse-session-timeout` | Tiempo de espera de la sesión en segundos. No debe superar `max_session_timeout`.                                                                                 |
-| `x-clickhouse-session-check`   | Establézcalo en `1` para comprobar si la sesión existe sin crear una nueva.                                                                                       |
-| `x-clickhouse-session-close`   | Establézcalo en `1` para cerrar la sesión una vez completada la solicitud. Requiere que `enable_arrow_close_session` sea `true` en la configuración del servidor. |
+| Encabezado                     | Descripción                                                                                                                                                                                             |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `x-clickhouse-session-id`      | Identificador de sesión. Si se proporciona, varias solicitudes comparten el mismo estado de sesión (tablas temporales, ajustes).                                                                        |
+| `x-clickhouse-session-timeout` | Tiempo de espera de la sesión en segundos. No debe superar `max_session_timeout`.                                                                                                                       |
+| `x-clickhouse-session-check`   | Establézcalo en `1` para comprobar si la sesión existe sin crear una nueva.                                                                                                                             |
+| `x-clickhouse-session-close`   | Establézcalo en `1` para cerrar la sesión una vez completada la solicitud. Requiere que `enable_arrow_close_session` sea `true` en la configuración del servidor (véase [CloseSession](#closesession)). |
 
 <Note>
   Dado que Arrow Flight utiliza gRPC sobre HTTP/2, los nombres de los encabezados de metadata son sensibles a mayúsculas y minúsculas y deben especificarse en minúsculas exactamente como se muestran (por ejemplo, `x-clickhouse-session-id`, no `X-ClickHouse-Session-Id`). Así lo exige el [RFC 9113, sección 8.2](https://www.rfc-editor.org/rfc/rfc9113#section-8.2), que establece que los nombres de los campos de HTTP/2 solo pueden contener caracteres en minúsculas. En cambio, en HTTP/1.1 los nombres de los encabezados se comparan sin distinguir entre mayúsculas y minúsculas.
@@ -139,8 +139,8 @@ Las sesiones permiten establecer ajustes de ClickHouse persistentes mediante la 
 | `arrowflight.poll_descriptors_lifetime_seconds`               | `600`                | Tiempo en segundos que transcurre hasta que caducan los descriptores de sondeo. Establézcalo en `0` para desactivar la caducidad automática.                                                                                                                                                                                                                                                                                                                       |
 | `arrowflight.cancel_flight_descriptor_after_poll_flight_info` | `false`              | Si es `true`, los descriptores de sondeo se cancelan después de que `PollFlightInfo` los consuma.                                                                                                                                                                                                                                                                                                                                                                  |
 | `arrowflight.max_prepared_statements_per_user`                | `100`                | Número máximo de sentencias preparadas abiertas por usuario. Establézcalo en `0` para desactivar el límite.                                                                                                                                                                                                                                                                                                                                                        |
-| `arrowflight.prepared_statements_lifetime_seconds`            | `-1`                 | Modo de duración de las sentencias preparadas. `> 0`: usar este valor como duración y renovar el plazo de caducidad con cada solicitud, tanto para las sentencias asociadas a una sesión como para las sentencias sin sesión. `0`: desactivar la caducidad automática. `-1`: para las sentencias asociadas a una sesión, usar el tiempo de espera de la sesión como duración y renovarlo con cada solicitud; las sentencias sin sesión no caducan automáticamente. |
-| `enable_arrow_close_session`                                  | `true`               | Permitir que los Clients cierren sesiones mediante el encabezado `x-clickhouse-session-close`.                                                                                                                                                                                                                                                                                                                                                                     |
+| `arrowflight.prepared_statements_lifetime_seconds`            | `-1`                 | Modo de duración de las sentencias preparadas. `> 0`: usar este valor como duración y renovar el plazo de caducidad con cada solicitud, tanto para las sentencias asociadas a una sesión como para las sentencias session-less. `0`: desactivar la caducidad automática. `-1`: para las sentencias asociadas a una sesión, usar el tiempo de espera de la sesión como duración y renovarlo con cada solicitud; las sentencias session-less no caducan automáticamente. |
+| `enable_arrow_close_session`                                  | `true`               | Permitir que los Clients cierren sesiones mediante el encabezado `x-clickhouse-session-close` y la `DoAction` [CloseSession](#closesession). Si se establece en `false`, el encabezado se ignora y `CloseSession` devuelve `NOT_CLOSEABLE` sin liberar la sesión.                                                                                                                                                                                                  |
 | `default_session_timeout`                                     | `60`                 | Tiempo de espera predeterminado de la sesión en segundos. También controla la caducidad del token Bearer.                                                                                                                                                                                                                                                                                                                                                          |
 | `max_session_timeout`                                         | `3600`               | Tiempo de espera máximo permitido de la sesión en segundos.                                                                                                                                                                                                                                                                                                                                                                                                        |
 
@@ -291,6 +291,23 @@ Si el nombre del ajuste no se reconoce, se devuelve el error `INVALID_NAME`. Si 
 #### GetSessionOptions {#getsessionoptions}
 
 Devuelve todos los ajustes de ClickHouse actuales de la sesión y sus valores. Devuelve un mapa que asocia los nombres de los ajustes con sus valores como cadenas (internamente consulta `system.settings`).
+
+#### CloseSession {#closesession}
+
+Cierra la sesión identificada por el encabezado `x-clickhouse-session-id` mediante la acción `CloseSession` de Flight SQL. El cuerpo de la acción es un `CloseSessionRequest` serializado vacío.
+
+La respuesta es un `CloseSessionResult` con uno de estos estados:
+
+* `CLOSED`: la sesión se cerró o no había ninguna sesión con nombre en uso (en cuyo caso la acción se completa correctamente, pero no tiene efecto).
+* `NOT_CLOSEABLE`: el cierre de sesiones está deshabilitado porque `enable_arrow_close_session` es `false` en la configuración del servidor.
+
+La sesión con nombre se libera al finalizar la RPC `CloseSession`, del mismo modo que con `x-clickhouse-session-close`. Al cerrarse una sesión, se liberan las sentencias preparadas creadas en ella (consulte [ClosePreparedStatement](#closepreparedstatement)). Si una solicitud posterior reutiliza el mismo `x-clickhouse-session-id`, se crea una nueva sesión con nombre.
+
+```python
+# Close the session from the current Flight call context
+results = list(client.do_action(flight.Action("CloseSession", b""), options))
+# results[0].body encodes CloseSessionResult; b"\x08\x01" means status=CLOSED
+```
 
 #### CreatePreparedStatement {#createpreparedstatement}
 

@@ -874,9 +874,11 @@ TTL d + INTERVAL 1 MONTH GROUP BY k1, k2 SET x = max(x), y = min(y);
 
 ### 删除过期数据 {#mergetree-removing-expired-data}
 
-带有已过期 `TTL` (生存时间 (TTL)) 的数据会在 ClickHouse 合并数据 parts 时被删除。
+带有已过期 `TTL` (生存时间 (TTL)) 的数据会在 ClickHouse 合并数据分区片段时被删除。
 
 当 ClickHouse 检测到数据已过期时，会执行一次计划外合并。要控制此类合并的频率，可以设置 `merge_with_ttl_timeout`。如果该值过低，系统会执行大量计划外合并，可能消耗大量资源。
+
+如果一个数据分区片段中的行陆续过期，那么只要该数据分区片段中同时存在已过期的行和未过期的行，它就会每隔 `merge_with_ttl_timeout` 被重写一次。为避免这种情况，`ttl_only_drop_parts` 会等到数据分区片段中的所有行都已过期后才删除该数据分区片段；而 `ttl_group_by_only_fully_expired_parts` 会等到数据分区片段中的所有行针对某条 `GROUP BY` 规则都已过期后，才对该数据分区片段应用该规则。
 
 如果你在两次合并之间执行 `SELECT` 查询，可能会读到已过期的数据。为避免这种情况，请在执行 `SELECT` 之前先使用 [OPTIMIZE](/zh/reference/statements/optimize) 查询。
 

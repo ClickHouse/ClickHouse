@@ -1,0 +1,165 @@
+---
+title: 'Настройка AWS PrivateLink для MongoDB ClickPipes'
+sidebarTitle: 'AWS PrivateLink для MongoDB ClickPipes'
+slug: /resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-mongodb-clickpipes
+description: 'Как установить частное подключение ClickPipes к MongoDB Atlas, Amazon DocumentDB или самоуправляемому MongoDB в AWS с помощью AWS PrivateLink.'
+doc_type: 'guide'
+date: 2026-12-09
+tags: ['Security and Authentication', 'Managing Cloud']
+keywords: ['ClickPipes', 'MongoDB', 'MongoDB Atlas', 'DocumentDB', 'AWS PrivateLink', 'reverse private endpoint']
+---
+
+ClickPipes поддерживает [AWS PrivateLink](/ru/integrations/clickpipes/networking/aws-privatelink) для развертываний MongoDB, размещенных в AWS, благодаря чему трафик репликации не проходит через общедоступный интернет.
+
+Порядок настройки зависит от того, где работает ваш кластер:
+
+* [MongoDB Atlas](#mongodb-atlas): Atlas сам создает сервис конечной точки VPC и управляет им, а одной обратной частной конечной точки достаточно для доступа ко всем узлам кластера, развернутого в одном регионе.
+* [Amazon DocumentDB и самоуправляемый MongoDB в AWS](#documentdb-and-self-hosted): кластер работает в вашем собственном AWS VPC, поэтому ресурс VPC или сервис конечной точки VPC, к которому подключается ClickPipes, вы создаете самостоятельно.
+
+## MongoDB Atlas {#mongodb-atlas}
+
+### Как устроена эта схема {#how-atlas-privatelink-works}
+
+Соединение AWS PrivateLink между ClickPipes и MongoDB Atlas состоит из двух частей: сервиса конечной точки VPC в VPC Atlas и интерфейсной конечной точки VPC в VPC ClickPipes.
+
+* Кластер Atlas работает в VPC, которым управляет MongoDB, поэтому Atlas сам создаёт Network Load Balancer и сервис конечной точки VPC.
+* ClickPipes создаёт интерфейсную конечную точку VPC в VPC ClickPipes.
+
+Чтобы связать их, укажите в ClickHouse Cloud имя сервиса конечной точки Atlas — это позволит ClickPipes создать обратную частную конечную точку. Затем зарегистрируйте полученный ID конечной точки VPC в Atlas, чтобы Atlas принял соединение.
+
+### Настройка подключения {#atlas-setup}
+
+<Steps>
+  <Step title="Создайте сервис конечной точки в MongoDB Atlas" id="create-atlas-endpoint-service">
+    1. В консоли MongoDB Atlas откройте свой проект и перейдите в раздел `Database & Network Access` в группе `Security`.
+    2. Выберите `Private Endpoint`, затем — `Dedicated Cluster`.
+    3. Нажмите `Create Endpoint Service`, выберите `AWS` и укажите регион AWS, в котором работает ваш кластер Atlas. Если регион ClickPipes отличается от региона кластера Atlas (обычно он совпадает с регионом вашего сервиса ClickHouse Cloud; исключения см. в разделе [Регионы ClickPipes](/ru/integrations/clickpipes/networking/static-ips)), также выберите регион ClickPipes в поле `Accepted Endpoint Regions`. Рекомендуется размещать ресурсы в одном регионе, чтобы избежать межрегиональных задержек и расходов на передачу данных.
+    4. Нажмите `Create Endpoint Service` и дождитесь, пока в поле `Atlas Endpoint Service Status` отобразится `Available`.
+    5. Скопируйте имя созданного сервиса конечной точки, например `com.amazonaws.vpce.us-east-2.vpce-svc-065xxxxx`.
+  </Step>
+
+  <Step title="Создайте обратную частную конечную точку в ClickHouse Cloud" id="create-clickpipes-rpe">
+    1. Откройте свой сервис в ClickHouse Cloud, начните [создание MongoDB ClickPipe](/ru/integrations/clickpipes/mongodb/index), включите `Use secure connection`, выберите `Reverse private endpoint` и нажмите `+ Reverse private endpoint`. Конечную точку также можно создать с помощью [OpenAPI](/ru/products/cloud/api-reference/clickpipes/create-reverse-private-endpoint) или Terraform.
+    2. Заполните форму `Create a new reverse private endpoint`:
+
+       * Введите значение в поле `Description`.
+       * В поле `VPC endpoint type` выберите `VPC Endpoint Service`.
+       * Вставьте имя сервиса конечной точки Atlas, полученное на предыдущем шаге, в поле `Service name`.
+       * Оставьте поле `Custom private DNS names (optional)` пустым (Atlas автоматически сопоставляет имя хоста своей частной конечной точки с конечной точкой VPC).
+       * Нажмите `Create`.
+
+       Конечная точка перейдёт в статус `Pending Acceptance`.
+    3. Откройте `Settings` вашего сервиса ClickHouse Cloud (в другой вкладке, если хотите не закрывать настройку ClickPipe), нажмите `Reverse private endpoints` в разделе `ClickPipe reverse private endpoints` и скопируйте `Endpoint ID` новой конечной точки, например `vpce-07cxxxxxx`.
+  </Step>
+
+  <Step title="Подтвердите конечную точку в MongoDB Atlas и проверьте подключение" id="accept-atlas-endpoint">
+    1. Вернитесь в консоль Atlas: `Database & Network Access` → `Private Endpoint` → `Dedicated Cluster`.
+    2. Нажмите `Add Endpoint`, выберите `Connect Existing Endpoint`, вставьте `Endpoint ID`, полученный на предыдущем шаге, в поле `Your VPC Endpoint ID` и нажмите `Add Endpoint`.
+    3. Подождите несколько минут, затем проверьте состояние с обеих сторон:
+       * В Atlas поля `Atlas Endpoint Service Status` и `Endpoint Status` показывают `Available`.
+       * В ClickHouse Cloud обратная частная конечная точка находится в статусе `Ready`.
+  </Step>
+
+  <Step title="Используйте строку подключения частной конечной точки в ClickPipes" id="use-atlas-private-connection-string">
+    В Atlas откройте свой кластер, нажмите `Connect`, выберите `Private Endpoint`, укажите свою конечную точку и скопируйте строку подключения частной конечной точки. Имя хоста в ней содержит `-pl-`, например `mongodb+srv://cluster0-pl-0.k45tp.mongodb.net`. При настройке MongoDB ClickPipe используйте эту строку подключения вместо стандартной публичной.
+  </Step>
+</Steps>
+
+<Note>
+  Одна обратная частная конечная точка обеспечивает доступ ко всем узлам однорегионального кластера и ко всем выделенным кластерам в том же проекте и регионе Atlas. Одну и ту же конечную точку можно использовать для нескольких ClickPipes в рамках одного сервиса ClickHouse Cloud.
+</Note>
+
+<Note>
+  Если вы не зарегистрируете `Endpoint ID` в Atlas в течение 1 дня, ClickPipes [автоматически удалит конечную точку](/ru/integrations/clickpipes/networking/aws-privatelink#automatic-cleanup). В этом случае создайте новую обратную частную конечную точку и повторите шаг подтверждения в Atlas.
+</Note>
+
+## Amazon DocumentDB и самоуправляемый MongoDB в AWS {#documentdb-and-self-hosted}
+
+Поскольку кластеры Amazon DocumentDB и самоуправляемые кластеры MongoDB работают в вашем собственном AWS VPC, открыть к ним доступ для ClickPipes можно одним из следующих способов:
+
+* [Ресурс VPC](#documentdb-vpc-resource): рекомендуется для развертываний в пределах одного региона (Network Load Balancer не требуется; межрегиональное подключение не поддерживается).
+* [Сервис конечной точки VPC](#documentdb-vpc-endpoint-service): подходит как для развертываний в пределах одного региона, так и для межрегиональных (работает через Network Load Balancer).
+
+### Один узел или набор реплик {#single-node-vs-replica-set}
+
+Перед настройкой AWS PrivateLink определите, должен ли ClickPipes подключаться к одному узлу или ко всему набору реплик:
+
+* **Один узел (самый простой вариант)**: откройте доступ к одному узлу и добавьте `/?directConnection=true` в конец строки подключения, чтобы драйвер MongoDB пропускал автоматическое обнаружение набора реплик. В этом случае при выходе узла из строя ClickPipe не сможет переключиться на другой узел.
+* **Набор реплик (рекомендуется для продакшна)**: откройте доступ ко всем узлам кластера, чтобы драйвер MongoDB мог обнаружить всех участников набора и автоматически переключиться на другой узел, если один из узлов выйдет из строя.
+
+### Настройка ресурса VPC {#documentdb-vpc-resource}
+
+Следуйте [руководству по настройке ресурса VPC](/ru/integrations/clickpipes/networking/aws-privatelink#vpc-resource) со следующими изменениями для MongoDB и DocumentDB:
+
+* Для **одного узла** создайте одну конфигурацию ресурса `SINGLE` для этого узла (по доменному имени или частному IP-адресу).
+* Для **набора реплик** создайте одну конфигурацию ресурса `GROUP`, подключённую к вашему шлюзу ресурсов, а также по одной конфигурации ресурса `CHILD` на каждый узел:
+  * Задайте цель для каждого `CHILD` по публично разрешаемому доменному имени (например, по конечной точке инстанса DocumentDB) или по его частному IP-адресу в вашем VPC на порту MongoDB (обычно `27017`).
+  * Откройте доступ к ARN конфигурации ресурса `GROUP` через общий ресурс AWS RAM и передайте ID конфигурации ресурса `GROUP` при создании обратной частной конечной точки ClickPipes.
+  * Чтобы направлять анонсируемое имя хоста каждого узла на соответствующую ему конфигурацию ресурса `CHILD` (для автоматического обнаружения набора реплик и проверки имени хоста при TLS), создайте или обновите обратную частную конечную точку с помощью [OpenAPI](/ru/products/cloud/api-reference/clickpipes/create-reverse-private-endpoint) и укажите в `customPrivateDnsMappings` в качестве `targetId` ID конфигурации ресурса `CHILD` каждого узла. Если `targetId` не указан (в том числе при использовании формы в консоли), все имена хостов направляются на цель по умолчанию, а не на отдельные ресурсы `CHILD`:
+
+    ```json
+    {
+      "description": "MongoDB replica set",
+      "type": "VPC_RESOURCE",
+      "vpcResourceConfigurationId": "rcfg-<group-id>",
+      "vpcResourceShareArn": "arn:aws:ram:<region>:<account-id>:resource-share/<share-id>",
+      "customPrivateDnsMappings": [
+        { "privateDnsName": "node-0.example.com", "targetId": "rcfg-<child-0-id>" },
+        { "privateDnsName": "node-1.example.com", "targetId": "rcfg-<child-1-id>" },
+        { "privateDnsName": "node-2.example.com", "targetId": "rcfg-<child-2-id>" }
+      ]
+    }
+    ```
+
+    Правила именования для пользовательского частного DNS см. в разделе [Пользовательский частный DNS](/ru/integrations/clickpipes/networking/aws-privatelink#custom-private-dns).
+
+### Настройка сервиса конечной точки VPC {#documentdb-vpc-endpoint-service}
+
+Выполните следующие шаги, чтобы открыть доступ к узлу. Если вы подключаетесь к набору реплик, повторите шаги 1–3 для каждого узла кластера.
+
+<Steps>
+  <Step title="Создайте внутренний NLB, целевую группу и TCP-прослушивающий обработчик" id="documentdb-create-nlb">
+    1. В вашем AWS VPC создайте внутренний [Network Load Balancer (NLB)](https://docs.aws.amazon.com/elasticloadbalancing/latest/network/create-network-load-balancer.html) в частных подсетях. Если вы привязываете к NLB группу безопасности, отключите [применение входящих правил к трафику PrivateLink](/ru/resources/support-center/knowledge-base/cloud-services/clickpipes-privatelink-nlb-security-group-inbound-rules).
+    2. Создайте целевую группу для узла:
+       * Тип цели: `IP` (обязательно для DocumentDB) или `Instance` (для самоуправляемых инстансов EC2)
+       * Протокол: `TCP`
+       * Порт: порт MongoDB (обычно `27017`)
+       * Цель: частный IP-адрес или инстанс этого узла с проверками работоспособности по TCP на порту трафика
+    3. Добавьте к NLB прослушивающий обработчик `TCP` на том же порту, перенаправляющий трафик в эту целевую группу. Используйте сквозную передачу TCP вместо терминирования TLS, чтобы драйвер MongoDB выполнял TLS-рукопожатие и проверку сертификата напрямую с узлом. Убедитесь, что группа безопасности узла разрешает входящий трафик от NLB на этот порт.
+
+    <Note>
+      Целевые группы NLB не поддерживают доменные имена в качестве целей, а частные IP-адреса инстансов Amazon DocumentDB могут меняться при перезапуске, обслуживании или переключении при отказе. Если IP-адрес изменился, обновите целевую группу NLB (например, с помощью автоматизации на AWS Lambda) или используйте [ресурс VPC](#documentdb-vpc-resource) в том же регионе, чтобы настраивать цели по доменному имени, а не по IP-адресу.
+    </Note>
+  </Step>
+
+  <Step title="Создайте сервис конечной точки VPC" id="documentdb-create-endpoint-service">
+    1. В консоли AWS VPC создайте сервис конечной точки VPC на базе NLB и включите обязательное подтверждение соединений с конечными точками.
+
+    2. Добавьте AWS-субъект ClickPipes в список разрешённых субъектов:
+
+       ```text
+       arn:aws:iam::072088201116:root
+       ```
+
+    3. Если регион ClickPipes отличается от региона AWS вашего кластера (обычно он совпадает с регионом вашего сервиса ClickHouse Cloud; исключения см. в разделе [регионы ClickPipes](/ru/integrations/clickpipes/networking/static-ips)), включите межрегиональный доступ, добавив регион ClickPipes в список поддерживаемых регионов.
+
+    4. Скопируйте имя сервиса конечной точки, например `com.amazonaws.vpce.us-east-2.vpce-svc-0123456789abcdef0`.
+  </Step>
+
+  <Step title="Создайте обратную частную конечную точку ClickPipes и подтвердите её" id="documentdb-create-rpe">
+    1. В ClickHouse Cloud создайте обратную частную конечную точку, задав для `VPC endpoint type` значение `VPC Endpoint Service`, и вставьте имя сервиса конечной точки в поле `Service name`.
+    2. Для набора реплик укажите анонсируемое имя хоста узла в поле `Custom private DNS names (optional)` (это необходимо для автоматического обнаружения набора реплик и проверки имени хоста при TLS; см. [Пользовательский частный DNS](/ru/integrations/clickpipes/networking/aws-privatelink#custom-private-dns)). Для конфигурации с одним узлом это поле можно оставить пустым.
+    3. Нажмите `Create`.
+    4. В консоли AWS VPC в разделе `Endpoint services` → `Endpoint connections` подтвердите ожидающий запрос на соединение и дождитесь, пока обратная частная конечная точка получит статус `Ready` в ClickHouse Cloud.
+  </Step>
+
+  <Step title="Создайте MongoDB ClickPipe" id="documentdb-create-clickpipe">
+    При создании MongoDB ClickPipe:
+
+    * Включите `Use secure connection` и выберите `Reverse private endpoint`.
+    * Для набора реплик используйте имена хостов узлов, совпадающие с пользовательскими частными DNS-именами, настроенными на ваших обратных частных конечных точках.
+    * Для конфигурации с одним узлом подключайтесь по DNS-имени конечной точки, добавьте `/?directConnection=true` к строке подключения и в [настройках TLS](/ru/integrations/clickpipes/mongodb/index#optional-changing-tls-settings) укажите в параметре `TLS Host` имя хоста из сертификата базы данных.
+  </Step>
+</Steps>
+
+Если вам нужна помощь, обратитесь в службу поддержки ClickHouse.

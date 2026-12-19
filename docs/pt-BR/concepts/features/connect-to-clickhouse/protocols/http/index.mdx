@@ -77,7 +77,8 @@ Há três opções para executar consultas via HTTP/HTTPS:
 </Note>
 
 Em caso de sucesso, você recebe o código de resposta 200 e o resultado no corpo da resposta.
-Se ocorrer um erro, você recebe o código de resposta 500 e um texto descrevendo o erro no corpo da resposta.
+Se ocorrer um erro, você recebe um texto descrevendo o erro no corpo da resposta.
+O código de resposta depende do erro; consulte [Códigos de resposta HTTP para erros](#http-error-response-codes).
 
 Requisições GET são &#39;readonly&#39;. Ou seja, para consultas que modificam dados, só é possível usar o método POST.
 Você pode enviar a consulta propriamente dita no corpo do POST ou no parâmetro de URL. Vejamos alguns exemplos.
@@ -115,7 +116,7 @@ X-ClickHouse-Summary: {"read_rows":"1","read_bytes":"1","written_rows":"0","writ
 Date: Tue, 11 Nov 2025 18:16:01 GMT
 Connection: Close
 Content-Type: text/tab-separated-values; charset=UTF-8
-Access-Control-Expose-Headers: X-ClickHouse-Query-Id,X-ClickHouse-Summary,X-ClickHouse-Server-Display-Name,X-ClickHouse-Format,X-ClickHouse-Timezone,X-ClickHouse-Exception-Code,X-ClickHouse-Exception-Tag
+Access-Control-Expose-Headers: X-ClickHouse-Query-Id,X-ClickHouse-Summary,X-ClickHouse-Server-Display-Name,X-ClickHouse-Format,X-ClickHouse-Format-Content-Type,X-ClickHouse-Timezone,X-ClickHouse-Exception-Code,X-ClickHouse-Exception-Tag,Content-Disposition
 X-ClickHouse-Server-Display-Name: MacBook-Pro.local
 X-ClickHouse-Query-Id: ec0d8ec6-efc4-4e1d-a14f-b748e01f5294
 X-ClickHouse-Format: TabSeparated
@@ -318,7 +319,7 @@ INSERT INTO t SELECT number FROM numbers(10) SETTINGS limit = 2;
 ```
 
 <Warning>
-  `filter` não é um mecanismo de controle de acesso. Ele adiciona uma cláusula `WHERE` a uma subconsulta que encapsula a consulta original, de modo que os dados subjacentes podem ser lidos e processados antes da aplicação do filtro. Para restringir quais linhas um usuário pode acessar, use [row policies](/pt-BR/concepts/features/security/access-rights#row-policy-management) ou [`additional_table_filters`](/pt-BR/reference/settings/session-settings/additional#additional_table_filters).
+  `filter` não é um mecanismo de controle de acesso. Ele adiciona uma cláusula `WHERE` a uma subconsulta que encapsula a consulta original, de modo que os dados subjacentes podem ser lidos e processados antes da aplicação do filtro. Para restringir quais linhas um usuário pode acessar, use [row policies](/pt-BR/concepts/features/security/access-rights#row-policy-management).
 </Warning>
 
 ### Substituição de formatos e compressão {#format-and-compression-overrides}
@@ -336,6 +337,28 @@ As configurações de formato também funcionam com outros protocolos, incluindo
 `compression` é específica da modelagem de respostas HTTP e é consumida antes da execução da consulta. Forneça-a por meio de um parâmetro de URL HTTP, de uma extensão de caminho ou de um perfil de usuário. Ela é rejeitada quando usada em uma cláusula `SETTINGS` dentro da consulta.
 
 Respostas HTTP binárias e comprimidas incluem um cabeçalho `Content-Disposition: attachment; filename=…`. O nome do arquivo é derivado do caminho da URL ou, quando o caminho não fornece um, assume o padrão `result.<format>.<compression>`.
+
+### Baixar o resultado de uma consulta como arquivo {#into-outfile}
+
+Uma consulta com [`INTO OUTFILE`](/pt-BR/reference/statements/select/into-outfile) retorna o arquivo como resposta. O servidor não grava nenhum arquivo. Uma consulta escrita para o cliente de linha de comando pode ser colada em uma UI no navegador, e o navegador baixa o resultado.
+
+* A resposta tem um cabeçalho `Content-Disposition: attachment` com o nome do arquivo, sem diretórios.
+* O formato e a compressão são determinados pelo nome do arquivo, como no cliente de linha de comando.
+* A cláusula `FORMAT` e as configurações `format` e `output_format` têm precedência sobre a extensão do arquivo. `default_format` se aplica somente a nomes de arquivo sem uma extensão conhecida.
+* A resposta nunca é enquadrada, mesmo que `framing_output_format` esteja definido.
+* Se a consulta falhar antes do início da resposta, a resposta será a mensagem de erro em texto simples, sem `Content-Disposition`, para que o navegador exiba o erro em vez de salvá-lo como o arquivo. Isso vale para toda resposta que seria um anexo, a menos que a mensagem seja comprimida junto com o arquivo: pela configuração `compression`, pela compressão no caminho da URL ou por `compress=1`.
+* Se a consulta falhar após o início da resposta, a transferência será interrompida. Descarte o arquivo incompleto.
+
+```bash
+curl -OJ 'http://localhost:8123/' --data-binary "SELECT number FROM numbers(3) INTO OUTFILE 'numbers.csv.gz'"
+zcat numbers.csv.gz
+```
+
+```response
+0
+1
+2
+```
 
 ### Usar uma tabela no caminho com uma consulta {#implicit-table}
 
@@ -672,7 +695,13 @@ echo 'SELECT 1' | curl 'http://user:password@localhost:8123/' -d @-
 2. Nos parâmetros de URL `user` e `password`
 
 <Warning>
-  Não recomendamos este método, pois o parâmetro pode ser registrado por um proxy web e armazenado em cache no navegador
+  Não recomendamos este método. Como a senha faz parte da URL, ela pode ser:
+
+  * registrada por um proxy web e armazenada em cache no navegador;
+  * retornada por [`currentRequestURL`](/pt-BR/reference/functions/regular-functions/other-functions#currentRequestURL), inclusive em um handler [`CREATE HANDLER`](/pt-BR/reference/statements/create/handler) definido por outro usuário;
+  * enviada aos servidores remotos aos quais a consulta se conecta.
+
+  Em vez disso, use a autenticação básica HTTP ou os cabeçalhos `X-ClickHouse-User` e `X-ClickHouse-Key`.
 </Warning>
 
 Por exemplo:
@@ -818,6 +847,31 @@ curl -sS "http://localhost:8123?role=my_role&role=my_other_role" --data-binary "
 Nesse caso, `?role=my_role&role=my_other_role` funciona de forma semelhante a executar `SET ROLE my_role, my_other_role` antes da instrução.
 
 O parâmetro de consulta `role` não é afetado pela configuração do servidor `access_control_improvements.readonly_restricts_set_role`, que bloqueia apenas as instruções `SET ROLE` e `SET DEFAULT ROLE`.
+
+## Códigos de resposta HTTP de erros {#http-error-response-codes}
+
+O código de resposta de um erro depende do seu código de erro do ClickHouse.
+Se o erro ocorrer antes de o ClickHouse terminar de enviar os cabeçalhos de resposta, o cabeçalho de resposta `X-ClickHouse-Exception-Code` conterá o código de erro do ClickHouse.
+O código de resposta só é definido quando o erro ocorre antes do início da resposta; consulte [Ressalvas sobre códigos de resposta HTTP](#http_response_codes_caveats).
+
+| Código de resposta             | Erros                                                                                                                                                                                                                                                                                                                                              |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `400 Bad Request`              | Um erro na consulta: erro de sintaxe, tipo ou número incorreto de argumentos, uso incorreto de uma função de agregação, valor que não pode ser analisado ou convertido, divisão por zero ou valor de configuração incorreto. Por exemplo, `SYNTAX_ERROR`, `ILLEGAL_TYPE_OF_ARGUMENT`, `NOT_AN_AGGREGATE`, `CANNOT_PARSE_TEXT`, `ILLEGAL_DIVISION`. |
+| `401 Unauthorized`             | O usuário precisa fornecer uma senha: `REQUIRED_PASSWORD`.                                                                                                                                                                                                                                                                                         |
+| `403 Forbidden`                | O usuário é desconhecido, a senha está incorreta ou o acesso foi negado. Por exemplo, `AUTHENTICATION_FAILED`, `ACCESS_DENIED`.                                                                                                                                                                                                                    |
+| `404 Not Found`                | A consulta faz referência a um objeto que não existe, como uma tabela, um banco de dados, uma função ou uma configuração. Por exemplo, `UNKNOWN_TABLE`, `UNKNOWN_FUNCTION`.                                                                                                                                                                        |
+| `408 Request Time-out`         | A execução da consulta excedeu o limite de tempo: `TIMEOUT_EXCEEDED`.                                                                                                                                                                                                                                                                              |
+| `409 Conflict`                 | A tabela, o banco de dados, o dicionário, a entidade de acesso (como um usuário ou uma função) ou o Manipulador HTTP que se deseja criar já existe. Por exemplo, `TABLE_ALREADY_EXISTS`.                                                                                                                                                             |
+| `411 Length Required`          | A requisição não informa o comprimento: `HTTP_LENGTH_REQUIRED`.                                                                                                                                                                                                                                                                                    |
+| `413 Request Entity Too Large` | Um `ALTER` tornaria os metadados de uma tabela maiores que `max_query_size`, ou uma consulta Kusto é maior que `max_query_size`: `QUERY_IS_TOO_LARGE`. Uma consulta SQL maior que `max_query_size` gera um `SYNTAX_ERROR` e retorna `400`.                                                                                                         |
+| `415 Unsupported Media Type`   | O servidor não aceita o tipo de conteúdo ou a codificação do corpo da requisição: `UNSUPPORTED_MEDIA_TYPE`.                                                                                                                                                                                                                                        |
+| `500 Internal Server Error`    | Qualquer outro erro.                                                                                                                                                                                                                                                                                                                               |
+| `501 Not Implemented`          | A consulta usa uma funcionalidade não suportada: `NOT_IMPLEMENTED`.                                                                                                                                                                                                                                                                                |
+| `503 Service Unavailable`      | Uma condição temporária no servidor, como um tempo limite de rede. Uma nova tentativa pode ser bem-sucedida. Por exemplo, `SOCKET_TIMEOUT`, `CANNOT_SCHEDULE_TASK`.                                                                                                                                                                                |
+
+A partir da versão 27.1, mais erros na consulta retornam `400`, por exemplo, `ILLEGAL_TYPE_OF_ARGUMENT` e `NOT_AN_AGGREGATE`.
+O código de resposta `409` também passou a ser usado a partir da versão 27.1.
+Antes disso, esses erros retornavam `500`.
 
 ## Ressalvas sobre códigos de resposta HTTP {#http_response_codes_caveats}
 
@@ -1085,6 +1139,10 @@ Os métodos de configuração para os diferentes valores de `type` são apresent
 `predefined_query_handler` permite definir os valores de `Settings` e `query_params`. Você pode configurar `query` para o tipo `predefined_query_handler`.
 
 O valor de `query` é uma consulta predefinida de `predefined_query_handler`, que o ClickHouse executa quando uma requisição HTTP corresponde à regra, retornando o resultado da consulta. Essa configuração é obrigatória.
+
+O corpo da requisição é anexado à consulta apenas como os dados de um `INSERT` (ou da função de tabela `input`). Ele nunca estende nenhuma outra consulta configurada.
+
+O corpo de uma consulta `INSERT` consiste em seus dados, exatamente como foram enviados. Espaços em branco no início do corpo, como um espaço ou uma quebra de linha, fazem parte dos dados e não são ignorados.
 
 O exemplo a seguir define os valores das configurações [`max_threads`](/pt-BR/reference/settings/session-settings/max-threads#max_threads) e [`max_final_threads`](/pt-BR/reference/settings/session-settings/max#max_final_threads) e, em seguida, consulta a tabela de sistema para verificar se essas configurações foram aplicadas corretamente.
 

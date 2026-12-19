@@ -24,13 +24,35 @@ Las funciones de IA son funciones integradas de ClickHouse que puedes usar para 
   El texto de entrada se envía al modelo y puede orientar su salida (inyección de prompts). El texto procedente de fuentes externas, no verificadas o no depuradas puede contener instrucciones que hagan que el modelo devuelva contenido controlado por un atacante, ignore el formato solicitado o emita payloads maliciosos. Trata la salida de las funciones de IA como no confiable: valídala o depúrala antes de usarla en pasos posteriores, como la creación de SQL, comandos de shell, consultas adicionales o decisiones de control de acceso.
 </Warning>
 
-Todas las funciones comparten una infraestructura común que proporciona:
+Todas las funciones de IA comparten una infraestructura común que proporciona:
 
 * **Aplicación de cuotas**: Límites por consulta de tokens ([`ai_function_max_input_tokens_per_query`](/es/reference/settings/session-settings/ai-function#ai_function_max_input_tokens_per_query), [`ai_function_max_output_tokens_per_query`](/es/reference/settings/session-settings/ai-function#ai_function_max_output_tokens_per_query)) y llamadas a la API ([`ai_function_max_api_calls_per_query`](/es/reference/settings/session-settings/ai-function#ai_function_max_api_calls_per_query)).
 * **Reintentos con backoff**: Los fallos transitorios se reintentan ([`ai_function_max_retries`](/es/reference/settings/session-settings/ai-function#ai_function_max_retries)) con backoff exponencial ([`ai_function_retry_initial_delay_ms`](/es/reference/settings/session-settings/ai-function#ai_function_retry_initial_delay_ms)).
 * **Solicitudes concurrentes**: Las solicitudes se envían desde un pool de hilos compartido por todo el servidor, varias a la vez (controladas mediante [`ai_function_max_concurrent_requests_per_thread`](/es/reference/settings/session-settings/ai-function#ai_function_max_concurrent_requests_per_thread)).
 * **Eliminación de espacios en blanco**: `aiClassify`, `aiExtract` y `aiFilter` solicitan una salida estructurada y eliminan los espacios en blanco iniciales y finales de la respuesta del modelo, de modo que una respuesta como `\n\nbug` se convierte en `bug`.
-* **Caché de resultados**: Si el servidor ya envió una solicitud, se reutiliza la respuesta recibida en lugar de volver a enviarla (consulta [Caché de resultados de llamadas de IA](#ai-call-result-cache)).
+* **Caché de resultados**: Si el servidor ya envió una solicitud, se reutiliza la respuesta recibida en lugar de volver a enviarla (consulta [caché de resultados de llamadas a IA](#ai-call-result-cache)).
+
+## Operaciones en segundo plano {#background-operations}
+
+Las funciones de IA solo se ejecutan en consultas lanzadas por un usuario. En las operaciones en segundo plano generan una excepción: las fusiones y mutaciones se reintentan, y un vaciado de `Buffer` descarta las filas almacenadas temporalmente en el búfer. Las columnas `DEFAULT` y `MATERIALIZED` se evalúan durante la inserción, por lo que se pueden usar funciones de IA en ellas. No haga lo siguiente:
+
+* Usar funciones de IA en mutaciones (`ALTER TABLE ... UPDATE`, `ALTER TABLE ... DELETE`) ni en las claves, el TTL, los índices de omisión y las proyecciones de una tabla. Estos usos se rechazan.
+* Insertar a través de una tabla `Buffer` en una tabla con una función de IA en una columna `MATERIALIZED`, en una columna `DEFAULT` que la tabla `Buffer` no tenga o en una vista materializada. Las filas insertadas se pierden.
+* Añadir partes que no contengan una columna con una función de IA en su expresión `DEFAULT` o `MATERIALIZED`: `ALTER TABLE ... ADD COLUMN`, también cuando la expresión llama a la función de IA a través de una columna `ALIAS` o `EPHEMERAL`, y `ATTACH PARTITION ... FROM`, `REPLACE PARTITION`, `MOVE PARTITION ... TO TABLE`, `ATTACH PART`.
+
+Para rellenar una columna en filas existentes, utilice un [`UPDATE`](/es/reference/statements/update) ligero, que se ejecuta como parte de la consulta y escribe solo la columna actualizada:
+
+```sql
+UPDATE t SET y = aiEmbed(x, 'model') WHERE empty(y) SETTINGS enable_lightweight_update = 1;
+```
+
+Para una tabla que no cumpla los [requisitos de la actualización ligera](/es/reference/statements/update#lightweight-update-requirements), utilice `INSERT ... SELECT`, por ejemplo, partición por partición:
+
+```sql
+CREATE TABLE t_tmp AS t;
+INSERT INTO t_tmp SELECT x, aiEmbed(x, 'model') AS y FROM t WHERE _partition_id = '202610';
+ALTER TABLE t REPLACE PARTITION ID '202610' FROM t_tmp;
+```
 
 ## Configuración {#configuration}
 
@@ -73,36 +95,50 @@ El parámetro de configuración [`allow_ai_functions`](/es/reference/settings/se
 CREATE SETTINGS PROFILE no_ai SETTINGS allow_ai_functions = 0 CONST TO ai_restricted_role;
 ```
 
-Las funciones de IA solo se ejecutan en consultas lanzadas por un usuario. Se rechazan en las mutaciones (`ALTER TABLE ... UPDATE`, `ALTER TABLE ... DELETE`) y en las claves, el TTL, los índices de omisión y las proyecciones de una tabla, que se ejecutan en segundo plano; además, los vaciados de `Buffer` lanzan una excepción cuando evalúan una función de IA. Las columnas `DEFAULT` y `MATERIALIZED` se evalúan durante la inserción; cuando se añade una columna de este tipo con `ALTER TABLE`, las partes existentes la calculan en segundo plano, donde las funciones de IA no se ejecutan.
+### Parámetros de la colección con nombre {#named-collection-parameters}
 
-Para rellenar una columna en filas existentes, utilice un [`UPDATE`](/es/reference/statements/update) ligero, que se ejecuta como parte de la consulta y escribe solo la columna actualizada:
-
-```sql
-UPDATE t SET y = aiEmbed(x, 'model') WHERE empty(y) SETTINGS enable_lightweight_update = 1;
-```
-
-Para una tabla que no cumpla los [requisitos de la actualización ligera](/es/reference/statements/update#lightweight-update-requirements), utilice `INSERT ... SELECT`, por ejemplo, partición por partición:
-
-```sql
-CREATE TABLE t_tmp AS t;
-INSERT INTO t_tmp SELECT x, aiEmbed(x, 'model') AS y FROM t WHERE _partition_id = '202610';
-ALTER TABLE t REPLACE PARTITION ID '202610' FROM t_tmp;
-```
-
-### Parámetros de la colección nombrada {#named-collection-parameters}
-
-| Parámetro     | Tipo   | Predeterminado | Descripción                                                                                                                                                                                                                                              |
-| ------------- | ------ | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `provider`    | String | —              | Proveedor del modelo. Admitidos: `'openai'`, `'anthropic'`. Consulte la nota a continuación.                                                                                                                                                             |
-| `endpoint`    | String | —              | URL del endpoint de la API.                                                                                                                                                                                                                              |
-| `model`       | String | —              | Nombre del modelo (p. ej. `'gpt-4o-mini'`). Lo utilizan las funciones de texto; las funciones de embedding (`aiEmbed`, `aiSimilarity`) requieren `model` como argumento posicional y generan un error si `model` se especifica en la colección nombrada. |
-| `api_key`     | String | —              | Clave de autenticación del proveedor. Opcional: cuando se omite, no se envía el `header` de autenticación, lo que permite usar servidores compatibles con OpenAI que no requieren autenticación.                                                         |
-| `max_tokens`  | UInt64 | `1024`         | Número máximo de tokens de salida por llamada a la API.                                                                                                                                                                                                  |
-| `api_version` | String | —              | Cadena de versión de la API. La utiliza Anthropic (`'2023-06-01'`).                                                                                                                                                                                      |
+| Parámetro                 | Tipo   | Predeterminado | Descripción                                                                                                                                                                                                                                                |
+| ------------------------- | ------ | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `provider`                | String | —              | Provider del modelo. Admitidos: `'openai'`, `'anthropic'`. Consulte la nota a continuación.                                                                                                                                                                |
+| `endpoint`                | String | —              | URL del endpoint de la API.                                                                                                                                                                                                                                |
+| `model`                   | String | —              | Nombre del modelo (p. ej. `'gpt-4o-mini'`). Lo utilizan las funciones de texto; las funciones de embedding (`aiEmbed`, `aiSimilarity`) requieren `model` como argumento posicional y generan un error si `model` se especifica en la colección con nombre. |
+| `api_key`                 | String | —              | Clave de autenticación del provider. Opcional: cuando se omite, no se envía el `header` de autenticación, lo que permite usar servidores compatibles con OpenAI que no requieren autenticación.                                                            |
+| `max_tokens`              | UInt64 | `1024`         | Número máximo de tokens de salida por llamada a la API.                                                                                                                                                                                                    |
+| `api_version`             | String | —              | Cadena de versión de la API. La utiliza Anthropic (`'2023-06-01'`).                                                                                                                                                                                        |
+| `headers.<label>.name`    | String | —              | Nombre del encabezado HTTP personalizado. Use una etiqueta distinta para cada encabezado.                                                                                                                                                                    |
+| `headers.<label>.value`   | String | —              | Valor del encabezado HTTP personalizado correspondiente.                                                                                                                                                                                                   |
+| `allow_insecure_endpoint` | Bool   | `0`            | Permite usar un `endpoint` `http://` en texto sin cifrar en un host remoto. Consulte [Seguridad del transporte](#transport-security).                                                                                                                      |
 
 <Note>
   Se puede usar cualquier API compatible con OpenAI (p. ej. vLLM, Ollama, LiteLLM) configurando `provider = 'openai'` y apuntando `endpoint` a su servicio.
 </Note>
+
+### Cabeceras HTTP personalizadas {#custom-http-headers}
+
+Si la puerta de enlace se autentica con un encabezado personalizado (p. ej., `x-api-key`) en lugar de con autenticación Bearer,
+omita `api_key` e indique el encabezado en la colección con nombre. Los encabezados personalizados
+se envían tanto en las solicitudes de texto como en las de embedding:
+
+```sql
+CREATE NAMED COLLECTION ai_gateway AS
+    provider = 'openai',
+    endpoint = 'https://gateway.example/v1/chat/completions',
+    model = 'gateway-model',
+    `headers.api_key.name` = 'x-api-key',
+    `headers.api_key.value` = 'gateway-key',
+    `headers.tenant.name` = 'X-Tenant',
+    `headers.tenant.value` = 'analytics-team';
+
+SELECT aiGenerate('Summarize the order status.', map('credentials', 'ai_gateway'));
+
+ALTER NAMED COLLECTION ai_gateway SET `headers.api_key.value` = 'replacement-key';
+```
+
+El mismo subárbol `headers` puede definirse en una colección con nombre configurada en el servidor.
+Los nombres de los encabezados no distinguen entre mayúsculas y minúsculas. Los encabezados personalizados no pueden duplicar otro
+encabezado personalizado ni un encabezado de autenticación o de versión de API generado por el provider.
+Todos los encabezados se validan mediante la política `http_forbid_headers` del servidor, incluidas
+las comprobaciones de nombres de encabezado no válidos y de caracteres CR/LF en los valores.
 
 ### Selección de credenciales {#selecting-credentials}
 
@@ -188,12 +224,12 @@ Ten en cuenta que esta configuración es global para el servidor y se aplica a t
 
 El transporte se determina únicamente por el esquema de la URL del `endpoint`. No hay cifrado del payload de la solicitud a nivel de la aplicación; la protección de los datos en tránsito depende por completo del esquema:
 
-* `https://` — la conexión usa TLS. El cuerpo de la solicitud (texto de entrada, prompts) y la `api_key` en el encabezado de la solicitud se cifran en tránsito, y se valida el certificado del proveedor. Use esto para cualquier proveedor remoto.
-* `http://` — la conexión **no está cifrada**. El cuerpo de la solicitud y la `api_key` se envían en texto sin formato. Use esto solo para un proveedor de confianza en una red privada (p. ej., una instancia local de `vLLM` o `Ollama`).
+* `https://` — la conexión usa TLS. El cuerpo de la solicitud (texto de entrada, prompts) y la `api_key` en el encabezado de la solicitud se cifran en tránsito, y se valida el certificado del provider. Use esto para cualquier provider remoto.
+* `http://` — la conexión **no está cifrada**. El cuerpo de la solicitud y la `api_key` se envían en texto sin formato. Use esto solo para un provider de confianza en una red privada (p. ej., una instancia local de `vLLM` o `Ollama`).
 
-De forma predeterminada, las funciones de IA rechazan un `endpoint` que enviaría datos en texto sin formato a un host remoto: cualquier endpoint que no sea HTTPS cuyo host no sea de bucle local genera una excepción. Los hosts de bucle local (`localhost`, `127.0.0.0/8`, `::1`) están exentos, por lo que un servidor de modelos local en `http://localhost` funciona de forma predeterminada. Para permitir un endpoint `http://` en texto sin formato en un host remoto, establezca [`ai_function_allow_insecure_endpoint`](/es/reference/settings/session-settings/ai-function#ai_function_allow_insecure_endpoint) en `1`. Esta comprobación es independiente de [`remote_url_allow_hosts`](/es/reference/settings/server-settings/settings/remote#remote_url_allow_hosts): esa configuración es una lista de permitidos de hosts y no inspecciona el esquema de la URL, por lo que un `endpoint` `http://` dirigido a un host permitido igualmente la supera.
+De forma predeterminada, las funciones de IA rechazan un `endpoint` que enviaría datos en texto sin formato a un host remoto: cualquier endpoint que no sea HTTPS cuyo host no sea de bucle local genera una excepción. Los hosts de bucle local (`localhost`, `127.0.0.0/8`, `::1`) están exentos, por lo que un servidor de modelos local en `http://localhost` funciona de forma predeterminada. Para permitir un endpoint `http://` en texto sin cifrar en un host remoto, establezca `allow_insecure_endpoint = 1` en la colección con nombre. Esta comprobación es independiente de [`remote_url_allow_hosts`](/es/reference/settings/server-settings/settings/remote#remote_url_allow_hosts): esa configuración es una lista de permitidos de hosts y no inspecciona el esquema de la URL, por lo que un `endpoint` `http://` dirigido a un host permitido igualmente la supera.
 
-Tenga en cuenta que, en cualquiera de los dos casos, el proveedor recibe los datos de entrada en texto sin formato después de la terminación de TLS; TLS protege los datos solo en la ruta de red entre el servidor y el proveedor.
+Tenga en cuenta que, en cualquiera de los dos casos, el provider recibe los datos de entrada en texto sin formato después de la terminación de TLS; TLS protege los datos solo en la ruta de red entre el servidor y el provider.
 
 ### Caché de resultados de llamadas de IA {#ai-call-result-cache}
 

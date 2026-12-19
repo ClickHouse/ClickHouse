@@ -9,7 +9,7 @@ import SelfManaged from '/snippets/ar/_self_managed_only_no_roadmap.mdx';
 
 <SelfManaged />
 
-يُفعِّل [خيار SSL &#39;strict&#39;](/ar/reference/settings/server-settings/settings/other#openssl) التحقق الإلزامي من الشهادات للاتصالات الواردة. في هذه الحالة، لا يمكن إنشاء إلا الاتصالات التي تستخدم شهادات موثوقة. وستُرفَض الاتصالات التي تستخدم شهادات غير موثوقة. وبذلك، يتيح التحقق من الشهادات المصادقة الفريدة على الاتصال الوارد. ويُستخدَم الحقل `Common Name` أو `subjectAltName extension` في الشهادة لتحديد هوية المستخدم المتصل. كما يدعم `subjectAltName extension` استخدام محرف بديل واحد &#39;*&#39; في تكوين الخادم. وهذا يتيح ربط عدة شهادات بالمستخدم نفسه. بالإضافة إلى ذلك، فإن إعادة إصدار الشهادات وإبطالها لا يؤثران في تكوين ClickHouse.
+يُفعِّل [خيار SSL &#39;strict&#39;](/ar/reference/settings/server-settings/settings/other#openssl) التحقق الإلزامي من الشهادات للاتصالات الواردة. في هذه الحالة، لا يمكن إنشاء إلا الاتصالات التي تستخدم شهادات موثوقة. وستُرفَض الاتصالات التي تستخدم شهادات غير موثوقة. وبذلك، يتيح التحقق من الشهادات المصادقة الفريدة على الاتصال الوارد. ويُستخدَم الحقل `Common Name` أو `subjectAltName extension` في الشهادة لتحديد هوية المستخدم المتصل. يدعم `subjectAltName extension` الأنواع DNS وURI وEMAIL. وتُعامَل بادئة النوع (`DNS:` و`URI:` و`EMAIL:`) دون حساسية لحالة الأحرف، لذا فإن الكتابة بالأحرف الصغيرة التي يطبعها `openssl x509 -text` (مثل `email:user@example.com`) مقبولة، وتُخزَّن بالصيغة القياسية بالأحرف الكبيرة. كما تدعم الإضافة استخدام حرف بدل واحد &#39;*&#39; في تكوين الخادم لكلٍّ من `Common Name` وقيم SAN من نوعي `DNS:` و`URI:`. وهذا يتيح ربط عدة شهادات بالمستخدم نفسه. أما قيم SAN من نوع `EMAIL:` فتُطابَق بوصفها `rfc822Name`: إذ يُقارَن الجزء المحلي (قبل `@`) مقارنةً تامة، في حين يُعدّ جزء المضيف (بعد `@`) اسم DNS ويُقارَن دون اعتبار لحالة الأحرف، ولذلك فإن `EMAIL:user@example.com` يطابق أيضًا شهادةً تحمل `EMAIL:user@EXAMPLE.COM`. ويُعامَل المحرف &#39;*&#39; في قيمة SAN من نوع `EMAIL:` على أنه قيمة حرفية (إذ يُعدّ صالحًا داخل عنوان البريد الإلكتروني وفقًا لـ RFC 5321)، لذا فإن نمطًا مثل `EMAIL:*@example.com` لا يطابق إلا هذا العنوان بعينه، ولا يُوسَّع بوصفه حرف بدل. بالإضافة إلى ذلك، فإن إعادة إصدار الشهادات وإبطالها لا يؤثران في تكوين ClickHouse.
 
 لتمكين المصادقة باستخدام شهادة SSL، يجب تحديد قائمة من قيم `Common Name` أو `Subject Alt Name` لكل مستخدم في ClickHouse في ملف الإعدادات `users.xml `:
 
@@ -40,6 +40,12 @@ import SelfManaged from '/snippets/ar/_self_managed_only_no_roadmap.mdx';
                 <subject_alt_name>URI:spiffe://foo.com/*/bar</subject_alt_name>
             </ssl_certificates>
         </user_name_3>
+        <user_name_4>
+            <ssl_certificates>
+                <!-- Email address in SAN -->
+                <subject_alt_name>EMAIL:user@example.com</subject_alt_name>
+            </ssl_certificates>
+        </user_name_4>
     </users>
 </clickhouse>
 ```

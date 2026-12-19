@@ -50,6 +50,7 @@ Esta tabla del sistema se utiliza para implementar la consulta `SHOW PROCESSLIST
 * `read_rows` ([UInt64](/es/reference/data-types/int-uint)) — Número de filas leídas de la tabla. En el procesamiento distribuido, en el servidor solicitante, es el total de todos los servidores remotos.
 * `read_bytes` ([UInt64](/es/reference/data-types/int-uint)) — Número de bytes sin comprimir leídos de la tabla. En el procesamiento distribuido, en el servidor solicitante, es el total de todos los servidores remotos.
 * `total_rows_approx` ([UInt64](/es/reference/data-types/int-uint)) — Estimación del número total de filas que se deben leer. En el procesamiento distribuido, en el servidor solicitante, es el total de todos los servidores remotos. Puede actualizarse durante el procesamiento de la solicitud, a medida que se identifican nuevas fuentes que procesar.
+* `total_bytes_approx` ([UInt64](/es/reference/data-types/int-uint)) — Estimación del tamaño total, en bytes, de los datos que se deben leer, tal como están almacenados (el tamaño de los archivos de datos de una tabla en el almacenamiento de objetos). Es 0 a menos que una fuente de la consulta lo informe: las lecturas de tablas de Delta Lake lo hacen (consulte el parámetro de configuración `delta_lake_report_scan_totals_upfront`), al igual que los servidores remotos en el procesamiento distribuido. Utilícelo para conocer el progreso de una consulta cuando no se conoce `total_rows_approx`. Cuenta archivos completos, mientras que `read_bytes` cuenta solo los datos de las columnas que se leen, por lo que debe compararse con `ProfileEvents['ObjectStorageFinishedObjectsBytes']`, el tamaño de los archivos que la consulta ha terminado de leer.
 * `written_rows` ([UInt64](/es/reference/data-types/int-uint)) — Número de filas escritas en el almacenamiento.
 * `written_bytes` ([UInt64](/es/reference/data-types/int-uint)) — Número de bytes escritos en el almacenamiento.
 * `memory_usage` ([Int64](/es/reference/data-types/int-uint)) — Cantidad de RAM utilizada por la consulta. Es posible que no incluya algunos tipos de memoria dedicada.
@@ -62,7 +63,7 @@ Esta tabla del sistema se utiliza para implementar la consulta `SHOW PROCESSLIST
 * `peak_threads_usage` ([UInt64](/es/reference/data-types/int-uint)) — Número máximo de hilos simultáneos que ejecutan la consulta.
 * `ProfileEvents` ([Map(LowCardinality(String), UInt64)](/es/reference/data-types/map)) — ProfileEvents calculados para esta consulta.
 * `Settings` ([Map(LowCardinality(String), LowCardinality(String))](/es/reference/data-types/map)) — Lista de ajustes de nivel de usuario modificados.
-* `current_database` ([String](/es/reference/data-types/string)) — Nombre de la base de datos actual.
+* `current_database` ([String](/es/reference/data-types/string)) — El nombre de la base de datos actual.
 * `is_internal` ([UInt8](/es/reference/data-types/int-uint)) — Indica si se trata de una consulta auxiliar ejecutada internamente.
 
 **Alias:**

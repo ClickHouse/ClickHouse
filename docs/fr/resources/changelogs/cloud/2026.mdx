@@ -10,6 +10,26 @@ rss: true
 
 En complément de ce journal des modifications de ClickHouse Cloud, consultez la page [Compatibilité Cloud](/fr/products/cloud/guides/cloud-compatibility).
 
+<Update label="2026-12-14">
+  Cette semaine marque l’arrivée de la capacité de calcul Gen 2 en aperçu privé, d’un nouvel outil de migration de Heroku Postgres vers ClickHouse Managed Postgres, ainsi que de tableaux de bord plus flexibles dans Langfuse.
+
+  ## Nouvelles fonctionnalités {#2026-12-14-new-features}
+
+  ### La capacité de calcul Gen 2 est disponible en aperçu privé {#gen-2-compute-is-available-in-private-preview}
+
+  Vous pouvez désormais créer de nouveaux services ClickHouse Cloud sur la capacité de calcul Gen 2, qui offre des performances supérieures d’environ 30–50% à celles de Gen 1 pour une même empreinte CPU et mémoire, selon votre charge de travail. Gen 2 est disponible sur demande pour les niveaux Scale et Enterprise sur AWS dans les régions `us-east-1`, `us-east-2`, `us-west-2` et `eu-central-1`. La mise à l’échelle manuelle et la mise à l’échelle planifiée sont prises en charge ; la mise à l’échelle automatique et la mise en veille arriveront prochainement. Gen 2 est proposé à un tarif plus élevé que Gen 1, et les services existants restent sur Gen 1 à leur tarif actuel. Contactez votre équipe chargée du compte pour demander l’accès et consultez la [documentation sur les générations de capacité de calcul](/fr/products/cloud/features/compute-generations) pour plus de détails.
+
+  ### Migrer de Heroku Postgres vers ClickHouse Managed Postgres {#migrate-from-heroku-postgres-to-clickhouse-managed-postgres}
+
+  Le nouvel outil open-source [chmig](https://github.com/ClickHouse/chmig) vous aide à migrer de Heroku Postgres vers ClickHouse Managed Postgres avec un temps d’indisponibilité minimal, y compris depuis des environnements où l’accès à la base de données est restreint. Consultez le README du projet pour les instructions de configuration et le flux de travail de migration.
+
+  ## Intégrations {#2026-12-14-integrations}
+
+  ### Des tableaux de bord Langfuse plus flexibles {#more-flexible-langfuse-dashboards}
+
+  Les widgets de tableau de bord Langfuse peuvent désormais combiner des requêtes filtrées avec des formules, ce qui vous permet de suivre des metrics telles que le coût par trace et le taux d’erreur directement dans un tableau de bord. Demandez à Halo de créer et de maintenir des tableaux de bord en langage naturel, ou utilisez un agent de code via le serveur MCP de Langfuse. Consultez l’[annonce de Langfuse](https://langfuse.com/changelog/2026-12-09-dashboard-widgets-and-agents) pour découvrir des exemples.
+</Update>
+
 <Update label="2026-12-07">
   Cette semaine marque la disponibilité générale du routage tenant compte des répliques pour les déploiements ClickHouse Cloud et BYOC éligibles, ainsi que la prise en charge d&#39;Everpure FlashBlade pour ClickHouse Private et ClickHouse Government. Les ClickPipes CDC Postgres et MySQL prennent désormais en charge la correspondance native vers le type JSON. Nous mettons également en avant une nouvelle formation à la demande consacrée à l&#39;utilisation de dbt avec ClickHouse.
 

@@ -119,6 +119,17 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "cloud-services/aws-privatelink-setup-for-mongodb-clickpipes",
+      "title": "MongoDB ClickPipes 向け AWS PrivateLink の設定",
+      "description": "AWS PrivateLink を使用して、ClickPipes を MongoDB Atlas、Amazon DocumentDB、または AWS 上でセルフホストする MongoDB にプライベート接続する方法。",
+      "href": "/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-mongodb-clickpipes",
+      "category": "Cloud",
+      "tags": [
+        "Security and Authentication",
+        "Managing Cloud"
+      ]
+    },
+    {
       "id": "cloud-services/aws-privatelink-setup-for-msk-clickpipes",
       "title": "AWS PrivateLink setup to expose MSK for ClickPipes",
       "description": "Setup steps to expose a private MSK via MSK multi-VPC connectivity to ClickPipes.",
@@ -949,6 +960,16 @@ export const kbIndex = {
         "System Tables",
         "Troubleshooting",
         "Managing Data"
+      ]
+    },
+    {
+      "id": "queries-sql/format-number-with-thousands-separator",
+      "title": "数値を3桁区切りで表示する方法",
+      "description": "ClickHouseには、数値に3桁ごとの区切り文字を追加する組み込み関数はありません。文字列関数を使って、任意の区切り文字で数値を3桁ごとに区切り、小数点以下の桁数を固定する方法を説明します。",
+      "href": "/resources/support-center/knowledge-base/queries-sql/format-number-with-thousands-separator",
+      "category": "Queries & SQL",
+      "tags": [
+        "Functions"
       ]
     },
     {

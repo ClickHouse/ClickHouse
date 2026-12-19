@@ -75,7 +75,7 @@ Campos de configuración:
 
 Cuando la fuente es el propio servidor al que pertenece el diccionario (`host` se omite o es una dirección local, y `port` se omite o es el puerto del servidor), las consultas de la fuente se ejecutan dentro del servidor, sin conexión de red.
 
-Si se especifica `user` o `password`, el servidor sigue autenticando a dicho usuario y las consultas se ejecutan con sus privilegios.
+Si se especifica `user` o `password`, el servidor sigue autenticando a dicho usuario y las consultas se ejecutan con sus privilegios. Los `SETTINGS` del diccionario se aplican dentro de las restricciones de este usuario: un valor que el usuario no tiene permitido establecer se ajusta al valor permitido más cercano o se ignora. La excepción es `additional_table_filters`: si el usuario no tiene permitido cambiar este ajuste, el diccionario no se carga, en lugar de cargar las filas que sus filtros excluyen.
 
 Si no se especifica ninguno de los dos, las consultas se ejecutan según lo que establezca el `SQL SECURITY` del diccionario, igual que las consultas de una [vista materializada actualizable](/es/reference/statements/create/view#refreshable-materialized-view):
 
@@ -96,20 +96,20 @@ DEFINER = dict_reader SQL SECURITY DEFINER;
 
 `SQL SECURITY INVOKER` no es compatible: los datos de un diccionario se cargan una sola vez y se comparten entre todos sus lectores. Use `CREATE OR REPLACE DICTIONARY` para cambiar la cláusula.
 
-Los `SETTINGS` del diccionario se aplican sobre los ajustes del definer, dentro de sus restricciones: un valor que el definer no tiene permitido establecer se ajusta al valor permitido más cercano o se ignora. La excepción es `additional_table_filters`: si el definer no tiene permitido cambiar este ajuste, el diccionario no se carga, en lugar de cargar las filas que sus filtros excluyen.
+Los `SETTINGS` del diccionario se aplican sobre los ajustes del definer, dentro de sus restricciones: un valor que el definer no tiene permitido establecer se ajusta al valor permitido más cercano o se ignora. Las excepciones son `additional_table_filters`, `url_base` y `s3_base`. Si el definer no tiene permitido cambiar alguno de ellos, el diccionario no se carga. De lo contrario, cargaría filas que sus filtros excluyen o leería de una fuente distinta de la que indica su definición.
 
 Si se omite la cláusula, el resultado depende del parámetro de configuración [`dictionaries_without_credentials_use_sql_security`](/es/reference/settings/server-settings/settings/access-control#access_control_improvements) de la sección `access_control_improvements` de la configuración del servidor:
 
 * Habilitado: la cláusula `DEFINER = CURRENT_USER SQL SECURITY DEFINER` se escribe en la definición del diccionario, de modo que este lee la fuente con los privilegios del usuario que lo creó. Un diccionario definido en un archivo de configuración no tiene creador y lee la fuente sin usuario, como con `SQL SECURITY NONE`.
-* Deshabilitado (predeterminado): la fuente se autentica como el usuario `default` con una contraseña vacía, por lo que el diccionario solo puede cargarse si existe dicho usuario.
+* Deshabilitado (predeterminado): la fuente se autentica como el usuario `default` con una contraseña vacía, por lo que el diccionario solo puede cargarse si existe dicho usuario. Sus `SETTINGS` se aplican dentro de las restricciones de `default`, igual que con un usuario especificado.
 
 Un diccionario creado sin la cláusula sigue leyendo como el usuario `default` después de habilitar el parámetro de configuración, hasta que se vuelva a crear. `RESTORE` vuelve a crear el diccionario: con el parámetro habilitado, el usuario que lo ejecuta pasa a ser el definer de cualquier diccionario que no tenga cláusula en la copia de seguridad. Si el diccionario ya existe, `RESTORE` lo acepta con esta cláusula, pero no con otro definer ni con `SQL SECURITY NONE`, a menos que se establezca `allow_different_table_def`.
 
 La excepción es `RESTORE ... ON CLUSTER`. Sus anfitriones ejecutan la consulta sin ese usuario, salvo que las consultas `ON CLUSTER` se ejecuten como su initiator (el ajuste del servidor `distributed_ddl_use_initial_user_and_roles` con `distributed_ddl_entry_format_version` 8 o superior), por lo que restauran dicho diccionario tal como está en la copia de seguridad: sin la cláusula y leyendo como el usuario `default`.
 
-La cláusula solo puede especificarse para una fuente de ClickHouse que lea del mismo servidor y no tenga `user` ni `password`, ni en la definición ni en su colección con nombre. De lo contrario, `CREATE DICTIONARY` falla con un error `BAD_ARGUMENTS`, y el parámetro de configuración no añade la cláusula: dicha fuente se autentica como antes.
+La cláusula solo puede especificarse para una fuente de ClickHouse que lea del mismo servidor y no tenga `user` ni `password`, ni en la definición ni en su colección con nombre. En caso contrario, `CREATE DICTIONARY` falla con un error `BAD_ARGUMENTS`, y el parámetro de configuración no añade la cláusula: dicha fuente se autentica como antes.
 
-Un diccionario con la cláusula nunca lee su fuente como otro usuario. Si su fuente resulta ser otro servidor (por ejemplo, en una réplica donde el `host` de la definición no es una dirección local), o si más adelante se añade `user` o `password` a la colección con nombre de la fuente, el diccionario no se carga.
+Un diccionario con la cláusula nunca lee su fuente con la identidad de otro usuario. Si su fuente resulta estar en otro servidor (por ejemplo, en una réplica donde el `host` de la definición no es una dirección local), o si la colección con nombre de la fuente adquiere posteriormente `user` o `password`, el diccionario no se carga.
 
 Con `ON CLUSTER`, el initiator comprueba la cláusula y resuelve el definer antes de enviar la consulta a los anfitriones. Al igual que ocurre con una vista, el definer debe existir en todos los anfitriones: si no existe en alguno de ellos, la consulta falla con un error `UNKNOWN_USER`. Esto incluye la copia persistente `<user>:definer` de un definer procedente del directorio de usuarios `memory`, que se crea en el initiator.
 

@@ -22,7 +22,7 @@ import SettingsInfoBlock from "/snippets/zh/components/SettingsInfoBlock/Setting
 
 ## enable_iceberg_rest_catalog {#enable_iceberg_rest_catalog}
 
-<SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />启用实验性的 Iceberg REST 目录服务端，该服务端在 `iceberg_rest_catalog` 部分中进行配置。更改此设置后需重启服务端才能生效。
+<SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />启用实验性的 Iceberg REST 目录。该目录供以下两类对象使用：(a) 设置了 `catalog_type = 'clickhouse'` 的数据库；(b) 通过 `iceberg_rest_catalog` 部分中配置的监听器进行访问的外部客户端。更改此设置后需重启服务端才能生效。
 
 ## enable_read_through_distributed_cache {#enable_read_through_distributed_cache}
 

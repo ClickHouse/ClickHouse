@@ -30,17 +30,7 @@ As implantações Open Source e BYOC usam o endpoint MCP integrado da sua instâ
 ### Pré-requisitos {#oss-prerequisites}
 
 * Uma instância do ClickStack em execução (consulte [Implantação](/pt-BR/clickstack/deployment/oss) para ver as opções de configuração)
-* Uma **Personal API Access Key** — encontre a sua na Interface do ClickStack em **Team Settings → API Keys → Personal API Access Key**
-
-<div className="ch-image-md">
-  <Frame>
-    ![Personal API Access Key em Team Settings](/images/clickstack/api-key-personal.webp)
-  </Frame>
-</div>
-
-<Note>
-  A Personal API Access Key é diferente da **API key de ingestão** encontrada em Team Settings, que é usada para autenticar dados de telemetria enviados ao coletor OpenTelemetry.
-</Note>
+* Uma **Personal access key** em **Team settings → chaves de API**. Para um cliente compartilhado no ClickStack Open Source, você também pode [criar uma chave de API da organização](/pt-BR/clickstack/api-reference#create-organization-api-key) com acesso ao **servidor MCP**.
 
 <div id="managed-endpoint">
   <a id="oss-endpoint" />
@@ -62,7 +52,7 @@ O servidor MCP usa o transporte **Streamable HTTP** com autenticação por **tok
   ### Conectar um cliente MCP {#oss-connecting-a-client}
 </div>
 
-Substitua `<YOUR_CLICKSTACK_URL>` pela URL da sua instância (por exemplo, `http://localhost:8080`) e `<YOUR_API_KEY>` pela sua Personal API Access Key.
+Substitua `<YOUR_CLICKSTACK_URL>` pela URL da sua instância (por exemplo, `http://localhost:8080`) e `<YOUR_API_KEY>` pela sua chave de API pessoal ou da organização.
 
 <Tabs>
   <Tab title="Claude Code">
@@ -180,7 +170,8 @@ Use a ferramenta de listagem de equipes do seu cliente MCP para descobrir a quai
 ## Solução de problemas {#troubleshooting}
 
 <Accordion title="Estou recebendo um erro 403 de autenticação">
-  * Verifique se você está usando a **Personal API Access Key** (não a API key de ingestão).
+  * Se você estiver usando uma chave de API da organização, verifique se ela permite acesso ao **servidor MCP**. Uma chave limitada a **External API** retorna `403` em requisições MCP.
+  * Use uma chave de API pessoal ou da organização, e não a API key de ingestão.
   * Confirme se a chave está incluída como um token `Bearer` no cabeçalho `Authorization`.
   * Verifique se sua instância do ClickStack está em execução e acessível na URL que você configurou.
 </Accordion>

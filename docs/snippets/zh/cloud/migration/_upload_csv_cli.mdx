@@ -16,23 +16,42 @@ curl -fsSL https://clickhouse.com/cli | sh
 
 此外，还需要安装 `jq`。
 
-执行写操作需要使用 [API key](/zh/products/cloud/features/admin-features/api/openapi)，且该 key 所属的角色必须具备管理查询 API 端点的权限；通过浏览器登录 (`clickhousectl cloud auth login`) 仅具有只读权限。运行 `clickhousectl cloud clickhouse query --help` 可查看所需的权限。请使用该 key 登录；使用 `--interactive` 时，系统会提示您输入 key 和 secret，从而避免 secret 被记录到 shell 历史记录中：
+执行写操作需要使用 [API key](/zh/products/cloud/features/admin-features/api/openapi)，且该 key 所属的角色必须具备管理查询 API 端点的权限；通过浏览器登录 (`clickhousectl cloud auth login`) 仅具有只读权限。运行 `clickhousectl cloud clickhouse query --help` 可查看所需的权限。您可以通过以下任一方式获取凭证：
+
+* **短期有效的限定作用域的 API 密钥 (通过 OAuth)：** 使用 `clickhousectl cloud auth login` 登录，按下文所述固定您的组织，然后运行以下命令，申请经浏览器批准的写入权限：
+
+  ```bash
+  clickhousectl cloud access request --purpose "Upload CSV data"
+  ```
+
+* **现有 API key：** 使用 `clickhousectl cloud auth login --interactive` 登录，系统会提示您输入 key 和 secret，从而避免 secret 被记录到 shell 历史记录中：
+
+  ```bash
+  clickhousectl cloud auth login --interactive
+  ```
+
+  或者，也可以传入 `--api-key` 和 `--api-secret`，或设置 `CLICKHOUSE_CLOUD_API_KEY` 和 `CLICKHOUSE_CLOUD_API_SECRET` 环境变量 (推荐编程智能体和脚本使用此方式) 。
+
+登录时会验证凭证并输出对应的身份；可随时运行 `clickhousectl cloud auth whoami` 查看当前生效的凭证。
+
+每条 Cloud 命令都需要指定一个组织——即使您的凭证只能访问一个组织，`clickhousectl` 也不会自动识别。请列出您的组织，并为此项目固定其中一个：
 
 ```bash
-clickhousectl cloud auth login --interactive
+clickhousectl cloud org list
+clickhousectl cloud use --org <org-id-or-name>
 ```
 
-或者，也可以传入 `--api-key` 和 `--api-secret`，或设置 `CLICKHOUSE_CLOUD_API_KEY` 和 `CLICKHOUSE_CLOUD_API_SECRET` 环境变量；编码 agent 或脚本应使用环境变量方式。登录时会验证该密钥并输出其对应的身份；可随时运行 `clickhousectl cloud auth whoami` 查看当前生效的凭证。如果您属于多个组织，请在本指南中的每条 `cloud clickhouse` 命令中添加 `--org-id <org-id>` (或 `--org-name <name>`) 。
+此后在该目录中运行的命令都会使用已固定的组织 (会向 stderr 输出一条简短提示，但不会改变 stdout 或 JSON 输出) 。您也可以不固定组织，而是在每条命令中传入 `--org <org-id-or-name>`。
 
 ## 选择一个 服务 {#pick-a-service}
 
 本指南假设你已有一个 服务。如果还没有，请参阅 [Cloud 快速入门](/zh/get-started/setup/cloud)，了解如何通过命令行客户端创建。按名称查找 服务 的 ID：
 
 ```bash
-CH_ID=$(clickhousectl cloud clickhouse get --name my-service --json | jq -r .id)
+CH_ID=$(clickhousectl cloud clickhouse get --clickhouse my-service --json | jq -r .id)
 ```
 
-空闲的服务会在收到第一个查询时自动唤醒，但已停止的服务不会：需要先运行 `clickhousectl cloud clickhouse start "$CH_ID"` 启动服务，然后等待 `clickhousectl cloud clickhouse get "$CH_ID" --json | jq -r .state` 返回 `running`。
+空闲的服务会在收到第一个查询时自动唤醒，但已停止的服务不会：需要运行 `clickhousectl cloud clickhouse start --clickhouse "$CH_ID" --wait` 启动服务。
 
 ## 准备文件 {#prepare-the-file}
 
@@ -52,7 +71,7 @@ user_id,url,visited_at,duration_ms
 控制台向导会显示每个源字段的推断类型；在命令行客户端中，等价的做法是将文件的一段示例内容以内联方式传给 [`format`](/zh/reference/functions/table-functions/format) 表函数，并对其执行 `DESCRIBE`：
 
 ```bash
-clickhousectl cloud clickhouse query "$CH_ID" --format PrettyCompact \
+clickhousectl cloud clickhouse query --clickhouse "$CH_ID" --format PrettyCompact \
   --query "DESCRIBE format(CSVWithNames, '$(head -n 3 data.csv)')"
 ```
 
@@ -75,7 +94,7 @@ Binding the authenticated API key to the Query API endpoint for service 'my-serv
 向导「Configure table」步骤中提供的一切功能——调整推断类型、可空性、默认值、排除字段、表引擎，以及排序、分区和主键表达式——在这里都只是一条普通的 [`CREATE TABLE`](/zh/reference/statements/create/table)。例如，收紧推断类型并指定排序键：
 
 ```bash
-clickhousectl cloud clickhouse query "$CH_ID" \
+clickhousectl cloud clickhouse query --clickhouse "$CH_ID" \
   --query "CREATE TABLE default.website_visits (
     user_id UInt32,
     url String,
@@ -93,7 +112,7 @@ clickhousectl cloud clickhouse query "$CH_ID" \
 
 ```bash
 printf 'INSERT INTO default.website_visits FORMAT CSVWithNames\n' | cat - data.csv \
-  | clickhousectl cloud clickhouse query "$CH_ID"
+  | clickhousectl cloud clickhouse query --clickhouse "$CH_ID"
 ```
 
 该命令会输出 `OK`。
@@ -104,7 +123,7 @@ printf 'INSERT INTO default.website_visits FORMAT CSVWithNames\n' | cat - data.c
   通过 `--query` 传入 `INSERT`，同时把文件重定向或通过管道送入 stdin (`--query "INSERT ..." < data.csv`) 是行不通的：`--query` 从不读取 stdin，因此这些数据无处可去。命令行客户端不会悄无声息地什么都不插入，而是直接拒绝这种组合——它会以 `2` 退出，不发送任何内容，并输出：
 
   ```text
-  error: --query cannot be combined with SQL or data on stdin. The Query API sends one request body, so redirected data is never read. Pipe the statement and its data together on stdin instead: printf 'INSERT INTO t FORMAT CSV\n' | cat - data.csv | clickhousectl cloud clickhouse query <service-id>. Or read a whole statement from stdin with --queries-file -.
+  error: --query cannot be combined with SQL or data on stdin. The Query API sends one request body, so redirected data is never read. Pipe the statement and its data together on stdin instead: printf 'INSERT INTO t FORMAT CSV\n' | cat - data.csv | clickhousectl cloud clickhouse query --clickhouse <ID_OR_NAME>. Or read a whole statement from stdin with --queries-file -.
   ```
 
   请始终按上文所示，将查询和数据作为同一个数据流通过 stdin 发送。只有真正携带数据的 stdin 才会与 `--query` 冲突，因此在 stdin 并非 terminal 的脚本和管道中，单独使用 `--query` 仍然有效。
@@ -113,7 +132,7 @@ printf 'INSERT INTO default.website_visits FORMAT CSVWithNames\n' | cat - data.c
 验证行已成功写入：
 
 ```bash
-clickhousectl cloud clickhouse query "$CH_ID" --json \
+clickhousectl cloud clickhouse query --clickhouse "$CH_ID" --json \
   --query "SELECT count() FROM default.website_visits"
 ```
 
@@ -122,7 +141,7 @@ clickhousectl cloud clickhouse query "$CH_ID" --json \
 ```
 
 ```bash
-clickhousectl cloud clickhouse query "$CH_ID" --format PrettyCompact \
+clickhousectl cloud clickhouse query --clickhouse "$CH_ID" --format PrettyCompact \
   --query "SELECT * FROM default.website_visits ORDER BY visited_at"
 ```
 
@@ -142,7 +161,7 @@ clickhousectl cloud clickhouse query "$CH_ID" --format PrettyCompact \
 
 ```bash
 clickhousectl local use latest
-clickhousectl cloud clickhouse client "$CH_ID" \
+clickhousectl cloud clickhouse client --clickhouse "$CH_ID" \
   --query "INSERT INTO default.website_visits FROM INFILE 'data.csv' FORMAT CSVWithNames"
 ```
 
@@ -154,7 +173,7 @@ clickhousectl cloud clickhouse client "$CH_ID" \
 
 ```bash
 printf 'INSERT INTO default.website_visits FORMAT TabSeparatedWithNames\n' | cat - data.tsv \
-  | clickhousectl cloud clickhouse query "$CH_ID"
+  | clickhousectl cloud clickhouse query --clickhouse "$CH_ID"
 ```
 
 ## 清理 {#cleanup}
@@ -162,6 +181,6 @@ printf 'INSERT INTO default.website_visits FORMAT TabSeparatedWithNames\n' | cat
 如果这只是一次试运行，可以删除该表以清除导入的数据：
 
 ```bash
-clickhousectl cloud clickhouse query "$CH_ID" \
+clickhousectl cloud clickhouse query --clickhouse "$CH_ID" \
   --query "DROP TABLE default.website_visits"
 ```

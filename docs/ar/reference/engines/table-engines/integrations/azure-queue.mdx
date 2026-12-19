@@ -130,6 +130,24 @@ SELECT * FROM stats ORDER BY key;
 
 لمزيد من المعلومات عن الأعمدة الافتراضية، راجع [هنا](/ar/reference/engines/table-engines/index#table_engines-virtual_columns).
 
+## أمان SQL {#sql-security}
+
+يحلّل الجدول البيانات التي يستهلكها في الخلفية بصلاحيات المُعرِّف الخاص به، على غرار تشغيل [العرض المُجسَّد](/ar/reference/statements/create/view#sql_security) لاستعلامه. وتبرز أهمية ذلك في الصيغ التي تُقيِّم التعبيرات، مثل `Values`. وتأتي العبارة بعد المحرك وإعداداته:
+
+```sql
+CREATE TABLE t (...) ENGINE = AzureQueue(...) [SETTINGS ...] [DEFINER = { user | CURRENT_USER }] [SQL SECURITY { DEFINER | INVOKER }]
+```
+
+* `SQL SECURITY DEFINER` — تُحلَّل البيانات بصلاحيات الوصول الخاصة بالمُعرِّف. وتُستمد إعدادات الصيغة من الجدول والخادم، لا من ملف تعريف الإعدادات الخاص بالمُعرِّف، ولذلك تُحلَّل البيانات نفسها بالطريقة نفسها أيًّا كان المُعرِّف.
+* `SQL SECURITY INVOKER` — تُحلَّل البيانات دون مستخدم، إذ لا يوجد من يستدعي عملية الاستهلاك التي تجري في الخلفية، ولذلك لا تُفسَّر تعبيرات SQL الواردة فيها، كما في صيغة `Values`، ولا تُقبل إلا القيم الحرفية.
+* `SQL SECURITY NONE` غير مدعوم.
+
+الجدول الذي لا يتضمن هذه العبارة، كالجدول الذي أُنشئ قبل الإصدار 26.12، يحلّل البيانات دون مستخدم، كما في `SQL SECURITY INVOKER`. ولا يحصل الجدول الجديد على هذه العبارة افتراضيًا إلا إذا كان إعداد الخادم [`apply_default_sql_security_to_streaming_tables`](/ar/reference/settings/server-settings/settings/other#apply_default_sql_security_to_streaming_tables) مفعّلًا، وحينها يحصل على [`default_streaming_table_sql_security`](/ar/reference/settings/session-settings/default#default_streaming_table_sql_security)، وقيمته `DEFINER = CURRENT_USER SQL SECURITY DEFINER`.
+
+يحلّل استعلام `SELECT` المباشر من الجدول البيانات بصلاحيات المستخدم الذي ينفّذه. ويمكن تغيير هذه العبارة باستخدام `ALTER TABLE ... MODIFY SQL SECURITY`. ولا يمكن حذف مستخدم ما دام مُعرِّفًا لجدول، إلا إذا كان الجدول في قاعدة بيانات من نوع `Ordinary`، وعندها يتوقف الجدول عن استهلاك البيانات. ولا يستطيع خادم من الإصدار 26.11 أو أقدم تحميل جدول يتضمن هذه العبارة.
+
+لا يمكن أن يكون للجدول مُعرِّف إذا كان يأخذ مصدر البيانات (كالعنوان أو الموضوع أو المسار) أو الصيغة أو المخطط من [مجموعة مسمّاة](/ar/reference/statements/create/named-collection)، بل يجب تحديدها في تعريف الجدول، حتى لا يتمكن `ALTER NAMED COLLECTION` من تغيير ما يُحلَّل بصلاحيات المُعرِّف. أما الجدول المخزَّن الذي له مُعرِّف ويأخذها من المجموعة، فيُحمَّل، لكنه يحلّل البيانات دون مستخدم.
+
 ## الاستقصاء الداخلي {#introspection}
 
 فعِّل التسجيل للجدول عبر إعداد الجدول `enable_logging_to_queue_log=1`.

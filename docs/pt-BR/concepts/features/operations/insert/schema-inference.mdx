@@ -1533,6 +1533,7 @@ DESC format(TSV, 'Hello, World!    42    [1, 2, 3]') settings column_names_for_s
 
 Lista de nomes de colunas e tipos a serem usados na inferência de esquema em vez dos tipos determinados automaticamente. Formato: &#39;column&#95;name1 column&#95;type1, column&#95;name2 column&#95;type2, ...&#39;.
 Esta configuração pode ser usada para especificar os tipos de colunas que não puderam ser determinados automaticamente ou para otimizar o schema.
+Ela também funciona com os [formatos autodescritivos](#self-describing-formats) `Parquet`, `ORC`, `Arrow`, `ArrowStream`, `Avro` e `Native`: os tipos informados nas indicações substituem os tipos armazenados nos dados.
 
 **Exemplo**
 
@@ -1846,6 +1847,32 @@ Formatos autodescritivos contêm, nos próprios dados, informações sobre a est
 que podem ser um cabeçalho com uma descrição, uma árvore binária de tipos ou algum tipo de tabela.
 Para inferir automaticamente um schema a partir de arquivos nesses formatos, o ClickHouse lê uma parte dos dados que contém
 informações sobre os tipos e as converte em um schema da tabela do ClickHouse.
+
+Para ler dados `Parquet`, `ORC`, `Arrow`, `ArrowStream`, `Avro` ou `Native` com tipos diferentes daqueles armazenados neles, use a configuração [`schema_inference_hints`](#schema-inference-hints).
+
+**Exemplo**
+
+```sql
+DESC file('data.parquet')
+```
+
+```response
+┌─name─┬─type───┬─default_type─┬─default_expression─┬─comment─┬─codec_expression─┬─ttl_expression─┐
+│ id   │ UInt64 │              │                    │         │                  │                │
+│ name │ String │              │                    │         │                  │                │
+└──────┴────────┴──────────────┴────────────────────┴─────────┴──────────────────┴────────────────┘
+```
+
+```sql
+DESC file('data.parquet') SETTINGS schema_inference_hints = 'id UInt8, name LowCardinality(String)'
+```
+
+```response
+┌─name─┬─type───────────────────┬─default_type─┬─default_expression─┬─comment─┬─codec_expression─┬─ttl_expression─┐
+│ id   │ UInt8                  │              │                    │         │                  │                │
+│ name │ LowCardinality(String) │              │                    │         │                  │                │
+└──────┴────────────────────────┴──────────────┴────────────────────┴─────────┴──────────────────┴────────────────┘
+```
 
 ### Formatos com o sufixo -WithNamesAndTypes {#formats-with-names-and-types}
 

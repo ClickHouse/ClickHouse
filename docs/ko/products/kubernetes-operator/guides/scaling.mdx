@@ -29,7 +29,7 @@ spec:
 ```
 
 확장 시 연산자는 레플리카별 새 StatefulSets를 생성하고, 새 레플리카에 스키마(schema)를 동기화한 다음([Automatic schema sync](#automatic-schema-sync) 참조), 그 후에야 각 새 파드가 클라이언트 트래픽을 받을 수 있는 준비 상태가 되도록 합니다.
-축소 시에는 초과 StatefulSets를 제거하고, 제거된 레플리카가 남긴 오래된 복제된 데이터베이스의 레플리카 등록 정보를 정리합니다. 단, [0으로 스케일링](#scaling-to-zero)하는 경우는 예외입니다.
+축소 시에는 초과 StatefulSets를 제거하고, 제거된 레플리카의 Keeper 등록 정보, 즉 `Replicated` 데이터베이스 엔트리와 해당 데이터베이스에 속한 `ReplicatedMergeTree` 테이블의 엔트리를 삭제합니다. 따라서 이후 확장 시 동일한 레플리카 이름을 다시 사용할 수 있습니다. 단, [0으로 스케일링](#scaling-to-zero)하는 경우는 예외입니다. 세그먼트가 제거된 경우에는 데이터베이스 엔트리만 삭제됩니다.
 
 ## 세그먼트 스케일링 {#scaling-shards}
 
@@ -60,7 +60,10 @@ ClickHouse와 Keeper를 함께 중지하려면 먼저 `ClickHouseCluster`를 0�
 
 * **확장 시** — 연산자는 이미 클라이언트 트래픽을 처리 중인 레플리카의 데이터베이스 정의를 새로 생성된 레플리카로 복제합니다. 따라서 새 레플리카는 클러스터의 나머지 레플리카와 동일한 `Replicated` 데이터베이스 및 통합 데이터베이스를 갖춘 상태로 합류합니다. 클러스터 생성 시처럼 아직 트래픽을 처리하는 레플리카가 없으면 연결할 수 있는 모든 레플리카의 정의가 머지됩니다. 이미 트래픽을 처리 중인 레플리카는 변경되지 않으므로, 모든 레플리카에 데이터베이스가 생성되도록 하려면 `ON CLUSTER`를 사용하여 생성하십시오.
   트래픽을 처리한 적이 있는 레플리카가 있지만 그중 어디에도 연결할 수 없으면 새 레플리카는 대기합니다.
-* **축소 시** — 레플리카가 제거되면 연산자는 `SYSTEM DROP DATABASE REPLICA`로 각 `Replicated` 데이터베이스에서 해당 레플리카의 등록을 삭제합니다. 따라서 축소된 클러스터는 더 이상 존재하지 않는 `Replicated` 데이터베이스 레플리카를 기다리지 않습니다. [0으로 스케일링](#scaling-to-zero)할 때는 재개에 대비해 등록이 유지됩니다.
+  합류하는 레플리카는 복제된 스키마를 따라잡을 때까지 클라이언트 트래픽에서 제외되며, 테이블 데이터는 그 이후에도 계속 복제됩니다. 이전 볼륨을 가지고 다시 합류하는 레플리카는 `SYSTEM RESTORE DATABASE REPLICA` 및 `SYSTEM RESTORE REPLICA`를 통해 다시 등록되며, 그 사이에 해당 데이터베이스나 테이블이 클러스터에서 삭제되지 않았다면 이미 보유한 데이터를 재사용합니다. 이렇게 클러스터에서 삭제된 뒤 남아 있는 객체는 해당 레플리카에서 읽기 전용 상태로 유지되며(레플리카는 계속 클라이언트 트래픽을 처리합니다), 연산자는 해당 객체의 이름을 명시한 경고를 로그로 남깁니다. 이러한 객체는 축소 전에 수행되는 세그먼트 동기화를 실패하게 만들므로 해당 레플리카에서 삭제하십시오.
+  해당 레플리카의 로컬 파트 중 다른 레플리카에는 더 이상 없는 파트(예: 머지되었거나, 삭제되었거나, 복제된 적이 없는 파트)는 테이블의 `detached` 디렉터리에 남습니다. 이 파트에는 복제된 적이 없는 행의 유일한 사본이 담겨 있을 수 있으므로 연산자는 이를 절대 삭제하지 않습니다. `system.detached_parts`에서 확인하고, 더 이상 필요하지 않으면 `ALTER TABLE ... DROP DETACHED PART`로 제거하십시오.
+* **축소 시** — 레플리카가 제거되면 연산자는 `SYSTEM DROP DATABASE REPLICA ... WITH TABLES`로 각 `Replicated` 데이터베이스와 그 안의 `ReplicatedMergeTree` 테이블에서 해당 레플리카의 등록을 삭제합니다. 따라서 축소된 클러스터는 더 이상 존재하지 않는 레플리카를 기다리지 않으며, 오래된 항목 때문에 같은 이름의 레플리카가 다시 등록되지 못하는 일도 없습니다. [0으로 스케일링](#scaling-to-zero)할 때는 재개에 대비해 등록이 유지됩니다.
+  `Atomic` 데이터베이스 등 다른 데이터베이스에 있는 `ReplicatedMergeTree` 테이블에는 제거된 레플리카의 Keeper 엔트리가 남습니다. 필요한 경우 `SYSTEM DROP REPLICA`로 삭제하십시오.
 
 이 기능은 `Replicated` 데이터베이스와 통합 데이터베이스 엔진에 적용됩니다. 테이블 데이터는 이동하지 않습니다. 행 데이터는 `ReplicatedMergeTree` 테이블에 저장되며, 이 스키마 동기화와 별개로 Keeper를 통해 복제됩니다. 레플리카가 하나뿐이면 복제할 대상이 없습니다.
 
@@ -68,25 +71,26 @@ ClickHouse와 Keeper를 함께 중지하려면 먼저 `ClickHouseCluster`를 0�
 
 ## 확인할 조건 {#scaling-conditions}
 
-스케일 작업이 진행되는 동안 사용자 지정 리소스의 진행 상태를 확인하십시오:
+스케일 작업이 진행되는 동안 사용자 지정 리소스의 진행 상황을 확인하십시오:
 
 ```bash
 kubectl get clickhousecluster sample -o yaml | sed -n '/conditions:/,/^[^ ]/p'
 ```
 
-| 조건                   | 사유                     | 의미                                              |
-| -------------------- | ---------------------- | ----------------------------------------------- |
-| `ClusterSizeAligned` | `UpToDate`             | 실행 중인 레플리카 수가 요청된 토폴로지와 일치합니다                   |
-| `ClusterSizeAligned` | `ScalingUp`            | 연산자가 레플리카를 추가하고 있습니다                            |
-| `ClusterSizeAligned` | `ScalingDown`          | 연산자가 레플리카를 제거하고 있습니다                            |
-| `SchemaInSync`       | `ReplicasInSync`       | 모든 레플리카에 데이터베이스가 존재하며 오래된 메타데이터가 정리되었습니다     |
-| `SchemaInSync`       | `DatabasesNotCreated`  | 연산자가 새 레플리카에 데이터베이스를 생성하는 작업을 아직 완료하지 않았습니다     |
-| `SchemaInSync`       | `ReplicasNotCleanedUp` | 축소로 인해 남은 오래된 레플리카 메타데이터가 아직 제거되지 않았습니다 |
-| `SchemaInSync`       | `SchemaSyncDisabled`   | `enableDatabaseSync`가 `false`로 설정되어 있습니다        |
-| `Ready`              | `AllShardsReady`       | 모든 세그먼트에 준비된 레플리카가 있습니다                         |
-| `Ready`              | `SomeShardsNotReady`   | 하나 이상의 세그먼트에 준비된 레플리카가 없습니다                     |
-| `Ready`              | `ScalingDown`          | 클러스터가 0으로 스케일링되었지만 레플리카가 아직 중지되는 중입니다           |
-| `Ready`              | `ScaledToZero`         | 클러스터가 0으로 스케일링되었으며 남아 있는 레플리카 파드가 없습니다          |
+| 조건                   | 사유                      | 의미                                                                                         |
+| -------------------- | ----------------------- | ------------------------------------------------------------------------------------------ |
+| `ClusterSizeAligned` | `UpToDate`              | 실행 중인 레플리카 수가 요청된 토폴로지와 일치합니다                                                              |
+| `ClusterSizeAligned` | `ScalingUp`             | 연산자가 레플리카를 추가하고 있습니다                                                                       |
+| `ClusterSizeAligned` | `ScalingDown`           | 연산자가 레플리카를 제거하고 있습니다                                                                       |
+| `SchemaInSync`       | `ReplicasInSync`        | 모든 레플리카에 데이터베이스가 존재하며 오래된 메타데이터가 정리되었습니다                                                   |
+| `SchemaInSync`       | `DatabasesNotCreated`   | 연산자가 새 레플리카에 데이터베이스를 생성하는 작업을 아직 완료하지 않았습니다                                                |
+| `SchemaInSync`       | `ReplicasNotCleanedUp`  | 축소로 인해 남은 오래된 레플리카 메타데이터가 아직 제거되지 않았습니다                                                    |
+| `SchemaInSync`       | `ReplicaRestorePending` | 새로 합류하는 레플리카를 Keeper에 다시 등록하는 중이거나 해당 레플리카가 복제된 스키마를 따라잡는 중입니다. 복원에 실패하면 메시지에 해당 오류가 표시됩니다 |
+| `SchemaInSync`       | `SchemaSyncDisabled`    | `enableDatabaseSync`가 `false`로 설정되어 있습니다                                                   |
+| `Ready`              | `AllShardsReady`        | 모든 세그먼트에 준비된 레플리카가 있습니다                                                                    |
+| `Ready`              | `SomeShardsNotReady`    | 하나 이상의 세그먼트에 준비된 레플리카가 없습니다                                                                |
+| `Ready`              | `ScalingDown`           | 클러스터가 0으로 스케일링되었지만 레플리카가 아직 중지되는 중입니다                                                      |
+| `Ready`              | `ScaledToZero`          | 클러스터가 0으로 스케일링되었으며 남아 있는 레플리카 파드가 없습니다                                                     |
 
 `ClusterSizeAligned`가 `UpToDate`이고, `SchemaInSync`가 `ReplicasInSync`이며, `Ready`가 `AllShardsReady`를 보고하거나 0으로 스케일링한 후에는 `ScaledToZero`를 보고하면 스케일 작업이 완료된 것입니다.
 

@@ -75,7 +75,7 @@ WINDOW window_name as ([
 | [`row_number()`](/zh/reference/functions/window-functions/row_number)                                                                          | 从 1 开始对当前行在其分区内进行编号。                                                 |
 | [`first_value(x)`](/zh/reference/functions/window-functions/first_value)                                                                       | 返回其有序窗口帧中计算出的第一个值。                                                   |
 | [`last_value(x)`](/zh/reference/functions/window-functions/last_value)                                                                         | 返回其有序窗口帧中计算出的最后一个值。                                                  |
-| [`nth_value(x, offset)`](/zh/reference/functions/window-functions/nth_value)                                                                   | 返回其有序窗口帧中第 n 行 (偏移量) 对应计算结果里的第一个非 NULL 值。                            |
+| [`nth_value(x, offset)`](/zh/reference/functions/window-functions/nth_value)                                                                   | 返回其有序窗口帧中第 n 行 (偏移量) 处计算出的值。                                         |
 | [`rank()`](/zh/reference/functions/window-functions/rank)                                                                                      | 对当前行在其分区内进行排名，排名中会有空缺。                                               |
 | [`dense_rank()`](/zh/reference/functions/window-functions/dense_rank)                                                                          | 对当前行在其分区内进行排名，排名中没有空缺。                                               |
 | [`percent_rank()`](/zh/reference/functions/window-functions/percent_rank)                                                                      | 计算当前行在其分区内的相对排名，结果是介于 0 和 1 之间的值。                                    |

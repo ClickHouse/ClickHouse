@@ -78,13 +78,13 @@ Les exigences de complexité des mots de passe peuvent être modifiées dans [co
 
 ## Exemples {#examples}
 
-1. Le nom d&#39;utilisateur suivant est `name1` et ne nécessite pas de mot de passe, ce qui n&#39;offre évidemment guère de sécurité :
+1. Le nom d&#39;utilisateur suivant est `name1` et ne nécessite pas de mot de passe, ce qui n&#39;offre évidemment guère de sécurité :
 
    ```sql
    CREATE USER name1 NOT IDENTIFIED
    ```
 
-2. Pour spécifier un mot de passe en clair :
+2. Pour spécifier un mot de passe en clair :
 
    ```sql
    CREATE USER name2 IDENTIFIED WITH plaintext_password BY 'my_password'
@@ -94,13 +94,13 @@ Les exigences de complexité des mots de passe peuvent être modifiées dans [co
   Le mot de passe est stocké dans un fichier texte SQL dans `/var/lib/clickhouse/access`. Il n&#39;est donc pas recommandé d&#39;utiliser `plaintext_password`. Préférez plutôt `sha256_password`, comme indiqué ci-dessous...
 </Tip>
 
-3. L&#39;option la plus courante consiste à utiliser un mot de passe haché avec SHA-256. ClickHouse hachera le mot de passe pour vous lorsque vous spécifiez `IDENTIFIED WITH sha256_password`. Par exemple :
+3. L&#39;option la plus courante consiste à utiliser un mot de passe haché avec SHA-256. ClickHouse hachera le mot de passe pour vous lorsque vous spécifiez `IDENTIFIED WITH sha256_password`. Par exemple :
 
    ```sql
    CREATE USER name3 IDENTIFIED WITH sha256_password BY 'my_password'
    ```
 
-   L&#39;utilisateur `name3` peut désormais se connecter avec `my_password`, mais le mot de passe est stocké sous la forme de la valeur de hachage ci-dessus. Le fichier SQL suivant a été créé dans `/var/lib/clickhouse/access` et est exécuté au démarrage du serveur :
+   L&#39;utilisateur `name3` peut désormais se connecter avec `my_password`, mais le mot de passe est stocké sous la forme de la valeur de hachage ci-dessus. Le fichier SQL suivant a été créé dans `/var/lib/clickhouse/access` et est exécuté au démarrage du serveur :
 
    ```bash
    /var/lib/clickhouse/access $ cat 3843f510-6ebd-a52d-72ac-e021686d8a93.sql
@@ -111,13 +111,13 @@ Les exigences de complexité des mots de passe peuvent être modifiées dans [co
   Si vous avez déjà créé une valeur de hachage et la valeur de sel correspondante pour un nom d&#39;utilisateur, vous pouvez utiliser `IDENTIFIED WITH sha256_hash BY 'hash'` ou `IDENTIFIED WITH sha256_hash BY 'hash' SALT 'salt'`. Pour l&#39;identification avec `sha256_hash` à l&#39;aide de `SALT`, le hachage doit être calculé à partir de la concaténation de &#39;password&#39; et de &#39;salt&#39;.
 </Tip>
 
-4. `double_sha1_password` n&#39;est généralement pas nécessaire, mais s&#39;avère pratique lorsque vous travaillez avec des clients qui l&#39;exigent (comme l&#39;interface MySQL) :
+4. `double_sha1_password` n&#39;est généralement pas nécessaire, mais s&#39;avère pratique lorsque vous travaillez avec des clients qui l&#39;exigent (comme l&#39;interface MySQL) :
 
    ```sql
    CREATE USER name4 IDENTIFIED WITH double_sha1_password BY 'my_password'
    ```
 
-   ClickHouse génère et exécute la requête suivante :
+   ClickHouse génère et exécute la requête suivante :
 
    ```response
    CREATE USER name4 IDENTIFIED WITH double_sha1_hash BY 'CCD3A959D6A004B9C3807B728BC2E55B67E10518'
@@ -130,13 +130,14 @@ Les exigences de complexité des mots de passe peuvent être modifiées dans [co
    ```
 
    La longueur du mot de passe est limitée à 72 caractères avec cette méthode.
-   Le paramètre de facteur de coût de bcrypt, qui définit la quantité de calculs et le temps nécessaires pour calculer le hachage et vérifier le mot de passe, peut être modifié dans la configuration du serveur :
+   Le mot de passe ne peut pas contenir d&#39;octet nul.
+   Le paramètre de facteur de coût de bcrypt, qui définit la quantité de calculs et le temps nécessaires pour calculer le hachage et vérifier le mot de passe, peut être modifié dans la configuration du serveur :
 
    ```xml
    <bcrypt_workfactor>12</bcrypt_workfactor>
    ```
 
-   Le facteur de coût doit être compris entre 4 et 31, avec une valeur par défaut de 12.
+   Le facteur de coût doit être compris entre 4 et 31, avec une valeur par défaut de 12. Il ne doit pas dépasser la valeur du paramètre du serveur `max_bcrypt_workfactor` (16 par défaut), qui limite également le facteur de coût des hachages fournis avec `bcrypt_hash`.
 
 <Warning>
   Pour les applications avec une authentification à haute fréquence,
@@ -144,27 +145,27 @@ Les exigences de complexité des mots de passe peuvent être modifiées dans [co
   coût de calcul de bcrypt avec des facteurs de coût élevés.
 </Warning>
 
-6. Le type de mot de passe peut également être omis :
+6. Le type de mot de passe peut également être omis :
 
    ```sql
    CREATE USER name6 IDENTIFIED BY 'my_password'
    ```
 
-   Dans ce cas, ClickHouse utilisera le type de mot de passe par défaut spécifié dans la configuration du serveur :
+   Dans ce cas, ClickHouse utilisera le type de mot de passe par défaut spécifié dans la configuration du serveur :
 
    ```xml
    <default_password_type>sha256_password</default_password_type>
    ```
 
-   Les types de mot de passe disponibles sont : `plaintext_password`, `sha256_password`, `double_sha1_password`.
+   Les types de mot de passe disponibles sont : `plaintext_password`, `sha256_password`, `double_sha1_password`.
 
-7. Plusieurs méthodes d&#39;authentification peuvent être spécifiées :
+7. Plusieurs méthodes d&#39;authentification peuvent être spécifiées :
 
    ```sql
    CREATE USER user1 IDENTIFIED WITH plaintext_password by '1', bcrypt_password by '2', plaintext_password by '3''
    ```
 
-Remarques :
+Remarques :
 
 1. Les anciennes versions de ClickHouse peuvent ne pas prendre en charge la syntaxe associée à plusieurs méthodes d’authentification. Par conséquent, si le serveur ClickHouse contient de tels utilisateurs et qu’il est rétrogradé vers une version qui ne la prend pas en charge, ces utilisateurs deviendront inutilisables et certaines opérations liées aux utilisateurs ne fonctionneront plus. Pour effectuer une rétrogradation proprement, il faut configurer tous les utilisateurs pour qu’ils n’utilisent qu’une seule méthode d’authentification avant la rétrogradation. Sinon, si le serveur a été rétrogradé sans suivre la procédure appropriée, les utilisateurs défectueux doivent être supprimés.
 2. `no_password` ne peut pas coexister avec d’autres méthodes d’authentification pour des raisons de sécurité. Par conséquent, vous ne pouvez spécifier
@@ -193,39 +194,47 @@ Une autre façon de spécifier l’hôte consiste à utiliser la syntaxe `@` apr
 
 ## Clause VALID UNTIL {#valid-until-clause}
 
-Permet de spécifier la date d&#39;expiration et, éventuellement, l&#39;heure d&#39;une méthode d&#39;authentification. Accepte une chaîne de caractères comme paramètre. Il est recommandé d&#39;utiliser le format `YYYY-MM-DD [hh:mm:ss] [timezone]` pour la date et l&#39;heure, où `[timezone]` doit être un décalage numérique tel que `+09:00` ou l&#39;un des suivants : `UTC`, `GMT`, `Z`, `MSK`, `MSD` ; les zones IANA nommées telles que `Asia/Tokyo` ne sont pas reconnues (voir la remarque ci-dessous). Par défaut, ce paramètre est défini sur `'infinity'`. La plage d&#39;échéances acceptée s&#39;étend de `1900-01-01 00:00:00 UTC` à `9999-12-31 09:59:59 UTC` — le dernier instant restant dans l&#39;année 9999 dans tous les fuseaux horaires, afin que l&#39;instant stocké ne soit jamais tronqué lors de son affichage. Une échéance dans le passé signifie que les identifiants ont déjà expiré. Les échéances antérieures à `1970-01-01 00:00:01 UTC` ne sont acceptées que comme marqueur « déjà expiré » : elles sont normalisées au plus ancien instant expiré, soit une seconde après l&#39;époque Unix (`1970-01-01 00:00:01 UTC`), de sorte que `SHOW CREATE USER` affiche cet instant plutôt que l&#39;échéance que vous avez indiquée. Les échéances à partir de cet instant sont stockées telles quelles.
+Permet de spécifier la date d&#39;expiration et, éventuellement, l&#39;heure d&#39;une méthode d&#39;authentification. Accepte une chaîne de caractères comme paramètre. Par défaut, ce paramètre est défini sur `'infinity'`.
 
-Une échéance est stockée sous forme d&#39;instant absolu, mais `SHOW CREATE USER` et [`system.users`](/fr/reference/system-tables/users) l&#39;affichent dans le fuseau horaire du serveur ou de la session. Ainsi, un même instant stocké apparaît sous la forme d&#39;heures locales différentes sur des serveurs configurés différemment : l&#39;instant expiré normalisé ci-dessus, par exemple, s&#39;affiche sous la forme `1970-01-01 00:00:01` sur un serveur en `UTC` et sous la forme `1970-01-01 14:00:01` sur un serveur en `Pacific/Kiritimati`. La vérification utilise toujours l&#39;instant stocké, et non son affichage.
+* Il est recommandé d&#39;utiliser le format `YYYY-MM-DD [hh:mm:ss] [timezone]` pour la date et l&#39;heure, où `[timezone]` doit être un décalage numérique tel que `+09:00` ou l&#39;un des suivants : `UTC`, `GMT`, `Z`, `MSK`, `MSD` ; les zones IANA nommées telles que `Asia/Tokyo` ne sont pas reconnues (voir la remarque ci-dessous).
+* La plage d&#39;échéances acceptée s&#39;étend de `1900-01-01 00:00:00 UTC` à `9999-12-31 09:59:59 UTC` — le dernier instant restant dans l&#39;année 9999 dans tous les fuseaux horaires, afin que l&#39;instant stocké ne soit jamais tronqué lors de son affichage.
+* Une échéance dans le passé signifie que les identifiants ont déjà expiré. Les échéances antérieures à `1970-01-01 00:00:01 UTC` ne sont acceptées que comme marqueur « déjà expiré » : elles sont normalisées au plus ancien instant expiré, soit une seconde après l&#39;époque Unix (`1970-01-01 00:00:01 UTC`), de sorte que `SHOW CREATE USER` affiche cet instant plutôt que l&#39;échéance que vous avez indiquée. Les échéances à partir de cet instant sont stockées telles quelles.
 
-L&#39;emplacement de la clause détermine les méthodes d&#39;authentification auxquelles elle s&#39;applique :
+Une échéance est stockée sous forme d&#39;instant absolu, mais `SHOW CREATE USER` et [`system.users`](/fr/reference/system-tables/users) l&#39;affichent dans le fuseau horaire du serveur ou de la session. Ainsi, un même instant stocké apparaît sous la forme d&#39;heures locales différentes sur des serveurs configurés différemment : l&#39;instant expiré normalisé ci-dessus, par exemple, s&#39;affiche sous la forme `1970-01-01 00:00:01` sur un serveur en `UTC` et sous la forme `1970-01-01 14:00:01` sur un serveur en `Pacific/Kiritimati`. La vérification utilise toujours l&#39;instant stocké, et non son affichage.
 
-* Avant la clause `IDENTIFIED` (ou lorsque la requête ne spécifie aucune méthode d&#39;authentification) : l&#39;échéance est définie au niveau de l&#39;utilisateur et s&#39;applique à toutes ses méthodes d&#39;authentification.
-* Après une méthode d&#39;authentification : l&#39;échéance s&#39;applique uniquement à cette méthode. Une clause écrite après l&#39;ensemble de la liste `IDENTIFIED` ne s&#39;applique donc qu&#39;à la dernière méthode, les méthodes précédentes n&#39;ayant pas d&#39;expiration.
+L&#39;emplacement de la clause détermine les méthodes d&#39;authentification auxquelles elle s&#39;applique :
 
-Exemples :
+* Avant la clause `IDENTIFIED` (ou lorsque la requête ne spécifie aucune méthode d&#39;authentification) : l&#39;échéance est définie au niveau de l&#39;utilisateur et s&#39;applique à toutes ses méthodes d&#39;authentification.
+* Après une méthode d&#39;authentification : l&#39;échéance s&#39;applique uniquement à cette méthode. Une clause écrite après l&#39;ensemble de la liste `IDENTIFIED` ne s&#39;applique donc qu&#39;à la dernière méthode, les méthodes précédentes n&#39;ayant pas d&#39;expiration.
+
+Exemples :
 
 * `CREATE USER name1 VALID UNTIL '2025-01-01'`
 * `CREATE USER name1 VALID UNTIL '2025-01-01 12:00:00 UTC'`
 * `CREATE USER name1 VALID UNTIL '2025-01-01 12:00:00 +09:00'`
 * `CREATE USER name1 VALID UNTIL 'infinity'`
 * `CREATE USER name1 VALID UNTIL '2025-01-01' IDENTIFIED WITH plaintext_password BY 'password_1', bcrypt_password BY 'password_2'` — l&#39;échéance définie au niveau de l&#39;utilisateur s&#39;applique aux deux méthodes.
-* `CREATE USER name1 IDENTIFIED WITH plaintext_password BY 'no_expiration', bcrypt_password BY 'expiration_set' VALID UNTIL '2025-01-01'` — l&#39;échéance s&#39;applique uniquement à la méthode `bcrypt_password` ; `plaintext_password` n&#39;expire jamais.
+* `CREATE USER name1 IDENTIFIED WITH plaintext_password BY 'no_expiration', bcrypt_password BY 'expiration_set' VALID UNTIL '2025-01-01'` — l&#39;échéance s&#39;applique uniquement à la méthode `bcrypt_password` ; `plaintext_password` n&#39;expire jamais.
 
 <Note>
-  La chaîne de date et d&#39;heure est analysée par `parseDateTimeBestEffort`, qui reconnaît uniquement les jetons de fuseau horaire `UTC`, `GMT`, `Z`, `MSK`, `MSD` et les décalages numériques tels que `+09:00` ou `-05:00`. Les fuseaux horaires IANA nommés tels que `Asia/Tokyo` ou `Europe/London` ne sont pas pris en charge, et un décalage fixe n&#39;est pas équivalent à une zone IANA pour les régions qui observent l&#39;heure d&#39;été ; vous devez donc calculer le décalage correct pour la date précise que vous encodez.
+  La chaîne de date et d&#39;heure est analysée par `parseDateTimeBestEffort`, qui reconnaît uniquement les jetons de fuseau horaire `UTC`, `GMT`, `Z`, `MSK`, `MSD` et les décalages numériques tels que `+09:00` ou `-05:00`. Les fuseaux horaires IANA nommés tels que `Asia/Tokyo` ou `Europe/London` ne sont pas pris en charge, et un décalage fixe n&#39;est pas équivalent à une zone IANA pour les régions qui observent l&#39;heure d&#39;été ; vous devez donc calculer le décalage correct pour la date précise que vous encodez.
 </Note>
 
 ## Clause VALID FOR {#valid-for-clause}
 
-La clause `VALID FOR` est une forme abrégée pratique de `VALID UNTIL`. Au lieu d&#39;une date et d&#39;une heure absolues, elle accepte un [intervalle](/fr/reference/data-types/special-data-types/interval), et l&#39;échéance d&#39;expiration est calculée en ajoutant cet intervalle à l&#39;heure actuelle au moment de l&#39;exécution de la requête. Le résultat est ensuite stocké au format `VALID UNTIL`, de sorte que `SHOW CREATE USER` affiche toujours l&#39;échéance absolue résolue. Elle peut être utilisée partout où `VALID UNTIL` est autorisé et obéit aux mêmes règles de positionnement : avant `IDENTIFIED` (ou en l&#39;absence de méthode d&#39;authentification), elle définit une échéance au niveau de l&#39;utilisateur qui s&#39;applique à toutes les méthodes, tandis qu&#39;après une méthode d&#39;authentification, elle ne s&#39;applique qu&#39;à cette méthode. L&#39;échéance est stockée et appliquée avec une précision à la seconde ; les intervalles inférieurs à la seconde (`NANOSECOND`, `MICROSECOND`, `MILLISECOND`) sont donc rejetés, et la plus petite unité acceptée est `SECOND`. Un intervalle négatif est accepté pour indiquer que les identifiants ont déjà expiré ; si l&#39;échéance obtenue est antérieure à `1970-01-01 00:00:01 UTC`, elle est normalisée à cet instant expiré minimal, que `SHOW CREATE USER` affiche ensuite dans le fuseau horaire du serveur ou de la session, comme décrit pour [`VALID UNTIL`](#valid-until-clause).
+La clause `VALID FOR` est une forme abrégée pratique de `VALID UNTIL`. Au lieu d&#39;une date et d&#39;une heure absolues, elle accepte un [intervalle](/fr/reference/data-types/special-data-types/interval), et l&#39;échéance d&#39;expiration est calculée en ajoutant cet intervalle à l&#39;heure actuelle au moment de l&#39;exécution de la requête. Le résultat est ensuite stocké au format `VALID UNTIL`, de sorte que `SHOW CREATE USER` affiche toujours l&#39;échéance absolue résolue.
 
-Exemples :
+* Elle peut être utilisée partout où `VALID UNTIL` est autorisé et obéit aux mêmes règles d&#39;emplacement : avant `IDENTIFIED` (ou en l&#39;absence de méthode d&#39;authentification), elle définit une échéance au niveau de l&#39;utilisateur qui s&#39;applique à toutes les méthodes, tandis qu&#39;après une méthode d&#39;authentification, elle ne s&#39;applique qu&#39;à cette méthode.
+* L&#39;échéance est stockée et appliquée avec une précision à la seconde ; les intervalles inférieurs à la seconde (`NANOSECOND`, `MICROSECOND`, `MILLISECOND`) sont donc rejetés, et la plus petite unité acceptée est `SECOND`.
+* Un intervalle négatif est accepté pour indiquer que les identifiants ont déjà expiré. Si l&#39;échéance obtenue est antérieure à `1970-01-01 00:00:01 UTC`, elle est normalisée à cet instant expiré minimal, que `SHOW CREATE USER` affiche ensuite dans le fuseau horaire du serveur ou de la session, comme décrit pour [`VALID UNTIL`](#valid-until-clause).
+
+Exemples :
 
 * `CREATE USER name1 VALID FOR INTERVAL 1 DAY`
 * `CREATE USER name1 VALID FOR INTERVAL 3 MONTH`
 * `CREATE USER name1 VALID FOR INTERVAL 1 DAY + INTERVAL 12 HOUR`
 * `CREATE USER name1 VALID FOR INTERVAL 30 DAY IDENTIFIED WITH plaintext_password BY 'password_1', bcrypt_password BY 'password_2'` — l&#39;échéance au niveau de l&#39;utilisateur s&#39;applique aux deux méthodes.
-* `CREATE USER name1 IDENTIFIED WITH plaintext_password BY 'no_expiration', bcrypt_password BY 'expiration_set' VALID FOR INTERVAL 30 DAY` — l&#39;échéance ne s&#39;applique qu&#39;à la méthode `bcrypt_password` ; `plaintext_password` n&#39;expire jamais.
+* `CREATE USER name1 IDENTIFIED WITH plaintext_password BY 'no_expiration', bcrypt_password BY 'expiration_set' VALID FOR INTERVAL 30 DAY` — l&#39;échéance ne s&#39;applique qu&#39;à la méthode `bcrypt_password` ; `plaintext_password` n&#39;expire jamais.
 
 ## Clause GRANTS {#grants-clause}
 

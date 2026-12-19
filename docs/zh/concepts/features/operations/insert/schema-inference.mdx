@@ -1531,6 +1531,7 @@ DESC format(TSV, 'Hello, World!    42    [1, 2, 3]') settings column_names_for_s
 
 在 schema 推断中使用的列名和类型列表，用于替代自动推断的类型。格式：&#39;column&#95;name1 column&#95;type1, column&#95;name2 column&#95;type2, ...&#39;。
 此设置可用于为无法自动推断类型的列指定类型，也可用于优化 schema。
+该设置同样适用于[自描述格式](#self-describing-formats) `Parquet`、`ORC`、`Arrow`、`ArrowStream`、`Avro` 和 `Native`：提示中的类型将替换数据中已存储的类型。
 
 **示例**
 
@@ -1844,6 +1845,32 @@ $$)
 这些信息可以采用带有描述信息的头部、二进制类型树或某种表的形式。
 为了从此类格式的文件中自动推断 schema，ClickHouse 会读取数据中包含
 类型信息的部分，并将其转换为 ClickHouse 表的 schema。
+
+如需将 `Parquet`、`ORC`、`Arrow`、`ArrowStream`、`Avro` 或 `Native` 数据按与其已存储类型不同的类型读取，请使用设置 [`schema_inference_hints`](#schema-inference-hints)。
+
+**示例**
+
+```sql
+DESC file('data.parquet')
+```
+
+```response
+┌─name─┬─type───┬─default_type─┬─default_expression─┬─comment─┬─codec_expression─┬─ttl_expression─┐
+│ id   │ UInt64 │              │                    │         │                  │                │
+│ name │ String │              │                    │         │                  │                │
+└──────┴────────┴──────────────┴────────────────────┴─────────┴──────────────────┴────────────────┘
+```
+
+```sql
+DESC file('data.parquet') SETTINGS schema_inference_hints = 'id UInt8, name LowCardinality(String)'
+```
+
+```response
+┌─name─┬─type───────────────────┬─default_type─┬─default_expression─┬─comment─┬─codec_expression─┬─ttl_expression─┐
+│ id   │ UInt8                  │              │                    │         │                  │                │
+│ name │ LowCardinality(String) │              │                    │         │                  │                │
+└──────┴────────────────────────┴──────────────┴────────────────────┴─────────┴──────────────────┴────────────────┘
+```
 
 ### 带有 -WithNamesAndTypes 后缀的格式 {#formats-with-names-and-types}
 

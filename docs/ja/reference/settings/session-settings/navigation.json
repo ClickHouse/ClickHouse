@@ -1,5 +1,5 @@
 {
-  "group": "Session Settings",
+  "group": "セッション設定",
   "root": "ja/reference/settings/session-settings",
   "directory": "none",
   "pages": [
@@ -61,7 +61,6 @@
     "ja/reference/settings/session-settings/distributed-index-analysis",
     "ja/reference/settings/session-settings/distributed-plan",
     "ja/reference/settings/session-settings/distributed-replica",
-    "ja/reference/settings/session-settings/dynamic-disk",
     "ja/reference/settings/session-settings/empty-result",
     "ja/reference/settings/session-settings/enable",
     "ja/reference/settings/session-settings/enable-blob-storage-log",
@@ -83,6 +82,7 @@
     "ja/reference/settings/session-settings/formatdatetime-f",
     "ja/reference/settings/session-settings/function",
     "ja/reference/settings/session-settings/function-json",
+    "ja/reference/settings/session-settings/gpu-aggregation",
     "ja/reference/settings/session-settings/grace-hash",
     "ja/reference/settings/session-settings/group-by",
     "ja/reference/settings/session-settings/hdfs",

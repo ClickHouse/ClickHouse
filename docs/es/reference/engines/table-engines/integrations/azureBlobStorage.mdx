@@ -77,6 +77,34 @@ Actualmente, hay 3 formas de autenticarse:
 * `SAS Token` - Se puede usar proporcionando un `endpoint`, `connection_string` o `storage_account_url`. Se identifica por la presencia de `?` en la URL. Consulta [azureBlobStorage](/es/reference/functions/table-functions/azureBlobStorage#using-shared-access-signatures-sas-sas-tokens) para ver ejemplos.
 * `Workload Identity` - Se puede usar proporcionando un `endpoint` o `storage_account_url`. Si el parámetro `use_workload_identity` está establecido en la configuración, se usa [workload identity](https://github.com/Azure/azure-sdk-for-cpp/tree/main/sdk/identity/azure-identity#authenticate-azure-hosted-applications) para la autenticación.
 
+## Metadata de blobs {#blob-metadata}
+
+A partir de la versión 26.12, una [colección con nombre](/es/concepts/features/configuration/server-config/named-collections) puede incluir metadata definida por el usuario, que se adjunta a cada blob que el motor de tabla `AzureBlobStorage` y la función de tabla `azureBlobStorage` escriben a través de ella. Las copias de seguridad en Azure no la utilizan. Cada clave anidada en `metadata` se convierte en una entrada de metadata del blob:
+
+```xml
+<clickhouse>
+    <named_collections>
+        <azure_with_metadata>
+            <storage_account_url>https://{account}.blob.core.windows.net</storage_account_url>
+            <container>mycontainer</container>
+            <blob_path>data.csv</blob_path>
+            <metadata>
+                <cluster_name>my_cluster</cluster_name>
+                <shard_id>1</shard_id>
+            </metadata>
+        </azure_with_metadata>
+    </named_collections>
+</clickhouse>
+```
+
+Las entradas también pueden añadirse o sobrescribirse en los argumentos del motor o de la función de tabla. Si la colección ya define `metadata`, cualquier argumento `metadata.*` modifica una clave almacenada y requiere el privilegio `SHOW NAMED COLLECTIONS SECRETS`, igual que ocurre al sobrescribir otras claves almacenadas:
+
+```sql
+INSERT INTO TABLE FUNCTION azureBlobStorage(azure_with_metadata, `metadata.shard_id` = '2', structure = 'x UInt64') VALUES (1)
+```
+
+Los nombres de metadata deben ser identificadores válidos de C#: empiezan por una letra o un guion bajo y contienen únicamente letras, dígitos y guiones bajos. Los nombres no distinguen entre mayúsculas y minúsculas y se envían en minúsculas, por lo que se rechazan dos nombres que solo se diferencien en el uso de mayúsculas y minúsculas. Los valores no pueden estar vacíos y solo pueden contener caracteres ASCII imprimibles.
+
 ### Caché de datos {#data-cache}
 
 El motor de tabla `Azure` admite el almacenamiento en caché de datos en disco local.
@@ -116,7 +144,7 @@ Con la estrategia de particionamiento `hive`, la predeterminada según `file_lik
 
 `wildcard`: sustituye el comodín `{_partition_id}` en la ruta del archivo por la clave de partición real. No admite lectura. Se selecciona por defecto cuando la ruta contiene `{_partition_id}`.
 
-Cuando no se establece `partition_strategy`, una ruta con otro glob no usa ninguna estrategia de particionamiento e ignora `PARTITION BY`. Una ruta sin glob usa `hive` cuando `file_like_engine_default_partition_strategy` es `hive`; de lo contrario, no usa ninguna estrategia de particionamiento.
+Cuando no se establece `partition_strategy`, una ruta con otro glob no usa ninguna estrategia de particionamiento e ignora `PARTITION BY`. Una ruta sin glob usa `hive` cuando `file_like_engine_default_partition_strategy` es `hive`; de lo contrario, no usa ninguna estrategia de particionamiento. Al cargarse, una definición almacenada sin `partition_strategy` y con una ruta sin glob no usa ninguna estrategia de particionamiento, al igual que las tablas creadas antes de la versión 26.6, siempre que solo una de esas versiones haya podido crearla; por ejemplo, cuando su clave de partición es una columna `Nullable`. En caso contrario, usa `hive`.
 
 `hive` implementa el particionado de estilo Hive para lectura y escritura. La lectura se implementa mediante un patrón glob recursivo que omite las rutas ocultas (segmentos que empiezan por `_` o `.`, p. ej. `_temporary/`, `.spark-staging-<id>/`, `_SUCCESS`), siguiendo la convención del ecosistema Hive. La escritura genera archivos con el siguiente formato: `<prefix>/<key1=val1/key2=val2...>/<snowflakeid>.<toLower(file_format)>`.
 

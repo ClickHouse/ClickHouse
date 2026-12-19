@@ -13,13 +13,12 @@ doc_type: 'reference'
 * [دوال التجميع المعلَّمية](/ar/reference/functions/aggregate-functions/parametric-functions)، التي تقبل معلمات أخرى بالإضافة إلى الأعمدة.
 * [المُركِّبات](/ar/reference/functions/aggregate-functions/combinators)، التي تغيّر سلوك دوال التجميع.
 
-<div id="null-processing">
-  ## معالجة NULL
-</div>
+## معالجة NULL {#null-processing}
 
 أثناء التجميع، يتم تجاهل جميع الوسيطات `NULL`. وإذا كان للتجميع عدة وسيطات، فسيتجاهل أي صف تكون فيه واحدة أو أكثر منها NULL.
 
-هناك استثناء لهذه القاعدة، وهو الدالتان [`first_value`](/ar/reference/functions/aggregate-functions/first_value) و[`last_value`](/ar/reference/functions/aggregate-functions/last_value) وأسماؤهما المستعارة (`any` و`anyLast` على الترتيب) عند إلحاقهما بالمُعدِّل `RESPECT NULLS`. على سبيل المثال، `FIRST_VALUE(b) RESPECT NULLS`.
+هناك استثناء لهذه القاعدة، وهو الدالتان [`first_value`](/ar/reference/functions/aggregate-functions/first_value) و[`last_value`](/ar/reference/functions/aggregate-functions/last_value) وأسماؤهما المستعارة (`any` و`anyLast` على الترتيب) عند إلحاقهما بالمُعدِّل `RESPECT NULLS`. على سبيل المثال، `FIRST_VALUE(b) RESPECT NULLS`.
+بدءًا من الإصدار 27.1، تدعم الدالة [`groupArray`](/ar/reference/functions/aggregate-functions/groupArray) واسمها البديل `array_agg` المُعدِّل `RESPECT NULLS` أيضًا، ومثال ذلك `array_agg(b) RESPECT NULLS`.
 
 **أمثلة:**
 
@@ -89,7 +88,7 @@ FROM t_null_big;
 └───────────────┴───────────────────────────────────────┘
 ```
 
-لاحظ أن عمليات التجميع يتم تجاهلها عندما تُستخدم الأعمدة كوسائط لدالة التجميع. على سبيل المثال، فإن [`count`](/ar/reference/functions/aggregate-functions/count) بدون وسائط (`count()`) أو مع وسائط ثابتة (`count(1)`) سيحسب جميع الصفوف في الكتلة (بغض النظر عن قيمة عمود GROUP BY لأنه ليس وسيطًا)، بينما `count(column)` لن يعيد إلا عدد الصفوف التي لا تكون فيها قيمة `column` هي NULL.
+لاحظ أن عمليات التجميع يتم تجاهلها عندما تُستخدم الأعمدة كوسائط لدالة التجميع. على سبيل المثال، فإن [`count`](/ar/reference/functions/aggregate-functions/count) بدون معلمات (`count()`) أو مع معلمات ثابتة (`count(1)`) سيحسب جميع الصفوف في الكتلة (بغض النظر عن قيمة عمود GROUP BY لأنه ليس وسيطًا)، بينما `count(column)` لن يعيد إلا عدد الصفوف التي لا تكون فيها قيمة `column` هي NULL.
 
 ```sql
 SELECT

@@ -879,6 +879,10 @@ Número de veces que el almacenamiento en caché de escritura directa (write-thr
 
 Número de veces que el almacenamiento en caché de escritura directa (write-through) redujo un file segment que lo abarcaba y que quedaba por detrás del offset en el que se estaba escribiendo (los rangos intermedios se enviaron a otro servidor de distributed cache), con el fin de continuar el almacenamiento en caché en un nuevo file segment
 
+### CachedWriteBufferIgnoredBytes {#cachedwritebufferignoredbytes}
+
+Bytes que el almacenamiento en caché de escritura directa en la Distributed Cache no escribió porque el segmento de archivo ya los contenía (una solicitud reintentada vuelve a enviarlos)
+
 ### CacheWarmerBytesDownloaded {#cachewarmerbytesdownloaded}
 
 Cantidad de datos descargados a la caché del sistema de archivos por hilos dedicados en segundo plano.
@@ -1438,10 +1442,6 @@ Tiempo total que una consulta permaneció en suspensión temporal para respetar 
 
 Número de llamadas a la API de GCS para cargas reanudables (WriteObject) en un disco de GCS.
 
-### DiskObjectStorageWaitBlobRemovalMicroseconds {#diskobjectstoragewaitblobremovalmicroseconds}
-
-Tiempo de espera hasta que se complete la eliminación pendiente del blob tras confirmar la transacción de metadatos
-
 ### DiskPlainRewritableAzureDirectoryCreated {#diskplainrewritableazuredirectorycreated}
 
 Número de directorios creados por el almacenamiento de metadatos &#39;plain&#95;rewritable&#39; de AzureObjectStorage.
@@ -1636,7 +1636,7 @@ Cuántas transformadas preliminares de `DISTINCT` liberaron su hash table y come
 
 ### DistrCacheBackgroundWrites {#distrcachebackgroundwrites}
 
-Evento del búfer de escritura de Distributed Cache. Número de escrituras en cache que se ejecutaron en un background thread (se adquirió un slot de escritura en segundo plano)
+Evento del búfer de escritura de Distributed Cache. Número de bloques entregados a un hilo en segundo plano para escribirlos en Distributed Cache
 
 ### DistrCacheConnectAttempts {#distrcacheconnectattempts}
 
@@ -1680,7 +1680,7 @@ Evento del registro de Distributed Cache. Número de reconstrucciones del hash r
 
 ### DistrCacheInlineWrites {#distrcacheinlinewrites}
 
-Evento del búfer de escritura de Distributed Cache. Número de escrituras en caché que se ejecutaron de forma inline en el thread que las invocó (escrituras de temporary data, que no tienen ninguna escritura en almacenamiento de objetos con la que solaparse)
+Evento del búfer de escritura de Distributed Cache. Número de bloques escritos en Distributed Cache en el thread de la consulta (escrituras de datos temporales, que no tienen ninguna escritura en almacenamiento de objetos con la que ejecutarse en paralelo)
 
 ### DistrCacheKeptConnectionsInflightBytes {#distrcachekeptconnectionsinflightbytes}
 
@@ -2032,7 +2032,7 @@ Evento de Distributed Cache. Número de cambios de servidor durante la lectura o
 
 ### DistrCacheSkippedWrites {#distrcacheskippedwrites}
 
-Evento del búfer de escritura de Distributed Cache. Número de búferes de escritura que omitieron la escritura en la caché con lectura/escritura directa porque no había ningún slot de escritura en segundo plano disponible (se alcanzó el límite establecido por el server setting `distributed_cache_write_pool_size`) o porque no se pudo iniciar una escritura en segundo plano. Los datos se escriben igualmente en el almacenamiento de objetos
+Evento del búfer de escritura de Distributed Cache. Número de veces que un búfer de escritura omitió la escritura en la caché con lectura/escritura directa porque no había ningún slot de escritura en segundo plano disponible (se alcanzó el límite establecido por el server setting `distributed_cache_write_pool_size`) o porque no se pudo iniciar una escritura en segundo plano. Los datos se escriben igualmente en el almacenamiento de objetos
 
 ### DistrCacheSlowedDownServerSkipped {#distrcachesloweddownserverskipped}
 
@@ -2056,7 +2056,7 @@ Evento del registro de Distributed Cache. Número de actualizaciones exitosas en
 
 ### DistrCacheSystemTablesErrors {#distrcachesystemtableserrors}
 
-Evento de Client de Distributed Cache. Número de errores de distributed cache en las solicitudes a las tablas del sistema de introspección (system.distributed&#95;cache, system.distributed&#95;cache&#95;metrics, system.distributed&#95;cache&#95;events). Estas solicitudes no se reintentan, por lo que los errores reintentables y no reintentables se contabilizan conjuntamente
+Evento del cliente de la caché distribuida. Número de errores de distributed cache en las solicitudes a las tablas del sistema de introspección (`system.distributed_cache`, `system.distributed_cache_metrics`, `system.distributed_cache_events`, `system.distributed_cache_usage`). Estas solicitudes no se reintentan, por lo que los errores reintentables y no reintentables se contabilizan conjuntamente
 
 ### DistrCacheTemporaryDataRegistryCallbackFailures {#distrcachetemporarydataregistrycallbackfailures}
 
@@ -2190,6 +2190,18 @@ Bytes que pasaron por el limitador &#39;max&#95;distributed&#95;cache&#95;write&
 
 Tiempo total durante el que una consulta permaneció en espera para cumplir con la limitación de velocidad de &#39;max&#95;distributed&#95;cache&#95;write&#95;bandwidth&#95;for&#95;server&#39;.
 
+### DistrCacheWriteThroughChunksWritten {#distrcachewritethroughchunkswritten}
+
+Evento del búfer de escritura de la caché distribuida. Número de bloques escritos por completo en la Distributed Cache, ya sea por un background thread o en el thread de la consulta
+
+### DistrCacheWriteThroughSegmentResumes {#distrcachewritethroughsegmentresumes}
+
+Evento del búfer de escritura de la caché distribuida. Número de veces que el almacenamiento en caché se reanudó con un segmento de archivo posterior tras abandonarse uno anterior
+
+### DistrCacheWriteThroughSegmentSuspends {#distrcachewritethroughsegmentsuspends}
+
+Evento del búfer de escritura de la caché distribuida. Número de veces que se abandonó la escritura de un segmento de archivo en la caché (un servidor de caché envió `Stop` o `SlowDown`, o bien, con un valor distinto de cero en `distributed_cache_retry_range`, no había ningún cupo de escritura en segundo plano libre o falló una escritura en el lado del cliente). El almacenamiento en caché se reanuda más adelante en el archivo
+
 ### DistributedAsyncInsertionFailures {#distributedasyncinsertionfailures}
 
 Número de fallos de la inserción asíncrona en una tabla distribuida (con &#39;distributed&#95;foreground&#95;insert&#39; = 0)
@@ -2246,6 +2258,10 @@ Tiempo total empleado durante el análisis distribuido de índices
 
 Número de partes faltantes durante el análisis distribuido de índices que se resolverán de forma local
 
+### DistributedIndexAnalysisOnWorkersAnalysisThreads {#distributedindexanalysisonworkersanalysisthreads}
+
+Threads en los que un trabajador stateless puede analizar las partes de una tarea de análisis de índices: el valor efectivo de `max_threads`, no los threads que utilizó realmente
+
 ### DistributedIndexAnalysisOnWorkersAnalyzedParts {#distributedindexanalysisonworkersanalyzedparts}
 
 Número de partes analizadas por un stateless worker durante el análisis de índices
@@ -2278,9 +2294,33 @@ Número de hosts distintos a los que se asignó al menos una tarea al ejecutar u
 
 Se establece en 1 cuando una consulta `make_distributed_plan` se ejecuta en el mismo proceso mediante el ejecutor local (`distributed_plan_execute_locally`), en lugar de enviarse a workers remotos.
 
+### DistributedPlanQueryCancelRequests {#distributedplanquerycancelrequests}
+
+Número de solicitudes `cancel_query` que una consulta distribuida envió a los trabajadores sin estado al interrumpirse mientras aún quedaban tareas sin completar en ellos.
+
+### DistributedPlanQueryCleanupRequests {#distributedplanquerycleanuprequests}
+
+Número de solicitudes `cleanup_query` que una consulta distribuida envió a los trabajadores sin estado en los que se abrió.
+
+### DistributedPlanQueryOpenRequests {#distributedplanqueryopenrequests}
+
+Número de trabajadores sin estado en los que se abrió una consulta distribuida (`open_query`) antes de su primer `start_tasks` en cada uno de ellos.
+
 ### DistributedPlanRemoteTasks {#distributedplanremotetasks}
 
-Número de tareas enviadas a workers remotos al ejecutar una consulta con make&#95;distributed&#95;plan. Un valor distinto de cero indica que la consulta se ejecutó realmente de forma distribuida.
+Número de tareas puestas en cola para trabajadores remotos, que se envían en lotes de `start_tasks`, al ejecutar una consulta con make&#95;distributed&#95;plan. Un valor distinto de cero indica que la consulta se ejecutó realmente de forma distribuida.
+
+### DistributedPlanRemoteTasksSent {#distributedplanremotetaskssent}
+
+Número de tareas de una consulta incluidas en los lotes `start_tasks` que los trabajadores sin estado aceptaron. Es inferior a `DistributedPlanRemoteTasks` cuando la consulta finaliza antes de que se envíen todos sus lotes.
+
+### DistributedPlanTaskBatches {#distributedplantaskbatches}
+
+Número de lotes de `start_tasks` de una consulta aceptados por los trabajadores sin estado, cada uno con las tareas de un único trabajador.
+
+### DistributedPlanTaskStatusRequests {#distributedplantaskstatusrequests}
+
+Número de solicitudes `get_statuses` que una consulta distribuida envió a trabajadores sin estado; cada una sondea las tareas de la consulta en un trabajador.
 
 ### DistributedPlanWorkerPartsPruned {#distributedplanworkerpartspruned}
 
@@ -2293,6 +2333,22 @@ Número de partes de datos que el coordinator asignó a un worker de un distribu
 ### DistributedPlanWorkerPartsScanned {#distributedplanworkerpartsscanned}
 
 Número de partes de datos asignadas que el worker conserva para leer.
+
+### DistributedQueryTemporaryFilesNotRemovedAtShutdown {#distributedquerytemporaryfilesnotremovedatshutdown}
+
+Número de archivos temporales de consultas distribuidas que estaban pendientes de eliminación cuando se detuvo el servidor.
+
+### DistributedQueryTemporaryFilesRemoved {#distributedquerytemporaryfilesremoved}
+
+Número de archivos temporales de consultas distribuidas eliminados.
+
+### DistributedQueryTemporaryFilesRemovedByQuery {#distributedquerytemporaryfilesremovedbyquery}
+
+Número de archivos temporales de consultas distribuidas que la propia consulta eliminó, porque la eliminación en segundo plano estaba desactivada o tenía demasiados archivos pendientes de eliminar.
+
+### DistributedQueryTemporaryFilesRemoveFailed {#distributedquerytemporaryfilesremovefailed}
+
+Número de archivos temporales de consultas distribuidas que no se pudieron eliminar.
 
 ### DistributedRejectedInserts {#distributedrejectedinserts}
 
@@ -3046,6 +3102,14 @@ Tiempo total empleado en transferir lotes de filas a una GPU y agregarlos en ell
 
 Número de filas agregadas en una GPU por la agregación experimental en GPU.
 
+### GPUDecompressionBytes {#gpudecompressionbytes}
+
+Bytes comprimidos enviados a una GPU para que la agregación en GPU experimental los descomprima allí.
+
+### GPUDecompressionHostBytes {#gpudecompressionhostbytes}
+
+Bytes que el host expandió para la agregación en GPU experimental, procedentes de bloques con un códec que la GPU no expande, como los que contiene una parte escrita antes de un `ALTER` del códec de una columna.
+
 ### GranulesDroppedByPartitionKey {#granulesdroppedbypartitionkey}
 
 Número de marcas (gránulos de índice) que la clave de partición y su índice min-max excluyen de la lectura de una tabla MergeTree durante el análisis de índices.
@@ -3266,6 +3330,10 @@ Número de manifest files de Iceberg omitidos sin llegar a leerse, a partir de l
 
 Número de archivos de datos de Iceberg omitidos porque los límites de su manifiesto no pueden contener ninguna clave de un filtro en tiempo de ejecución de JOIN
 
+### IcebergTopKPrunedFiles {#icebergtopkprunedfiles}
+
+Número de archivos de datos de Iceberg de una lectura ORDER BY ... LIMIT que se omitieron sin abrirse porque el límite de la columna de ordenación indicado en su manifiesto quedaba fuera del umbral top-K
+
 ### IcebergTrivialCountOptimizationApplied {#icebergtrivialcountoptimizationapplied}
 
 Optimización de recuento trivial aplicada al leer desde Iceberg
@@ -3466,6 +3534,10 @@ Número de claves de join `String` individuales de 16 bytes o más que las union
 
 Número de claves de join `String` individuales de hasta 15 bytes que las uniones hash insertaron en línea en sus tablas hash (consulte `enable_packed_string_keys_in_hash_join`). Una unión con `OR` inserta una clave por cada condición. Una fila se vuelve a contar cada vez que se inserta de nuevo: después de que una unión `grace_hash` divida sus cubetas o después de que una unión con volcado a disco pase a `grace_hash`.
 
+### JoinProbeAmacRows {#joinprobeamacrows}
+
+Número de filas de la fase de sondeo de la unión hash procesadas por AMAC, incluidas las filas omitidas (consulte `enable_amac_in_hash_join`).
+
 ### JoinProbeTableRowCount {#joinprobetablerowcount}
 
 Número total de filas de la tabla de búsqueda para una operación JOIN.
@@ -3598,6 +3670,14 @@ Tiempo dedicado a fsync para el changelog de Keeper (solo logs sin comprimir)
 
 Tiempo de espera para adquirir el bloqueo del changelog de Keeper
 
+### KeeperChangelogPrefilledFileNotReady {#keeperchangelogprefilledfilenotready}
+
+Número de rotaciones del registro de cambios de Keeper que necesitaban un archivo prerrellenado y no encontraron ninguno listo
+
+### KeeperChangelogPrefilledFiles {#keeperchangelogprefilledfiles}
+
+Número de nuevos archivos de changelog de Keeper que ya estaban prerrellenados en el momento de la rotación
+
 ### KeeperChangelogStartupReadBytes {#keeperchangelogstartupreadbytes}
 
 Número de bytes físicos (suma de comprobación + encabezado + blob) leídos de los archivos changelog por el lector paralelo de arranque de Keeper
@@ -3617,6 +3697,18 @@ Wall time empleado en combinar los resultados de las lecturas paralelas por arch
 ### KeeperChangelogWrittenBytes {#keeperchangelogwrittenbytes}
 
 Número de bytes escritos en el changelog de Keeper
+
+### KeeperChangelogZeroFillBytes {#keeperchangelogzerofillbytes}
+
+Número de bytes a cero que el thread de Keeper escribió en los archivos de changelog prerrellenados
+
+### KeeperChangelogZeroFillMicroseconds {#keeperchangelogzerofillmicroseconds}
+
+Tiempo que el thread de Keeper dedicó a preparar archivos de changelog prerrellenados (preasignación, relleno con ceros, sincronización)
+
+### KeeperChangelogZeroTailTruncations {#keeperchangelogzerotailtruncations}
+
+Número de archivos de changelog de Keeper truncados durante el inicio porque terminaban con bytes a cero después del último registro (restos de una terminación inesperada en un archivo prerrellenado; consulte changelog&#95;prefill&#95;next&#95;file)
 
 ### KeeperCheckRequest {#keepercheckrequest}
 
@@ -3649,6 +3741,10 @@ Número de solicitudes de comprobación de existencia
 ### KeeperGetRequest {#keepergetrequest}
 
 Número de solicitudes de tipo get
+
+### KeeperHandlerBufferedRequests {#keeperhandlerbufferedrequests}
+
+Solicitudes que el handler de conexión de Keeper leyó de una conexión con canalización sin sondear el socket entre una y otra, porque ya estaban almacenadas temporalmente en el búfer
 
 ### KeeperLatency {#keeperlatency}
 
@@ -4102,6 +4198,14 @@ Número de archivos de marcas cargados.
 
 Tamaño de las representaciones en memoria de las marcas cargadas.
 
+### LoadedPartStatistics {#loadedpartstatistics}
+
+Número de cargas de estadísticas por parte y por columna
+
+### LoadedPartStatisticsMicroseconds {#loadedpartstatisticsmicroseconds}
+
+Tiempo transcurrido en la carga de estadísticas por parte y por columna
+
 ### LoadedPrimaryIndexBytes {#loadedprimaryindexbytes}
 
 Número de filas de la clave primaria que se han cargado.
@@ -4349,6 +4453,10 @@ Número de proyecciones fusionadas (no reconstruidas) durante las operaciones de
 ### MergedRows {#mergedrows}
 
 Filas leídas durante las fusiones en segundo plano. Es el número de filas antes de la fusión.
+
+### MergedTextIndexes {#mergedtextindexes}
+
+Número de índices de texto fusionados (no reconstruidos) durante las fusiones de MergeTree.
 
 ### MergedUncompressedBytes {#mergeduncompressedbytes}
 
@@ -4750,6 +4858,10 @@ La entrada del log para fusionar partes en ReplicatedMergeTree no se crea debido
 
 No se crea la entrada de registro para aplicar una mutación a las partes en ReplicatedMergeTree debido a una actualización concurrente del registro por otra réplica.
 
+### NullableNullMapMaterializations {#nullablenullmapmaterializations}
+
+Número de veces que se creó un mapa de valores nulos rellenado con ceros para una columna `Nullable` que no tenía mapa de valores nulos, porque la columna fue modificada por código que necesita dicho mapa.
+
 ### ObjectStorageExclusiveLeasesAcquired {#objectstorageexclusiveleasesacquired}
 
 Número de arrendamientos exclusivos de claves (por ejemplo, para la compactación de una tabla Iceberg) que este servidor ha adquirido en el almacenamiento de objetos.
@@ -4761,6 +4873,10 @@ Número de intentos de adquirir un arrendamiento exclusivo en el almacenamiento 
 ### ObjectStorageExpiredLeasesRemoved {#objectstorageexpiredleasesremoved}
 
 Número de objetos de arrendamiento expirados y de marcadores marcados para eliminación que se han retirado del almacenamiento de objetos.
+
+### ObjectStorageFinishedObjectsBytes {#objectstoragefinishedobjectsbytes}
+
+Tamaño total de los objetos que el origen de almacenamiento de objetos ya ha terminado de procesar, ya sea porque se leyeron hasta el final o porque se omitieron sin leerse (p. ej., por la caché de condiciones de consulta). Corresponde al tamaño de los objetos completos tal como están almacenados, independientemente de qué parte de ellos se haya leído, por lo que crece hasta alcanzar el tamaño total de los objetos de la consulta. Compárelo con `total_bytes_approx` de `system.processes` para conocer el progreso de una consulta cuyo número total de filas se desconoce.
 
 ### ObjectStorageGlobFilteredObjects {#objectstorageglobfilteredobjects}
 
@@ -5246,6 +5362,10 @@ Número de páginas de Parquet omitidas porque su índice de páginas no puede c
 
 Número de grupos de filas de Parquet omitidos porque sus estadísticas de columna no pueden contener ninguna clave de un filtro en tiempo de ejecución de JOIN
 
+### ParquetTopKPrunedPages {#parquettopkprunedpages}
+
+Número de páginas de Parquet omitidas porque el índice de columna indicó que los valores de la columna de ordenación de `ORDER BY ... LIMIT` en la página quedan fuera del umbral top-K (consulte `use_top_k_dynamic_filtering`). Disponible desde la versión 26.12.
+
 ### ParquetTopKRowGroupsBoundedByDictionary {#parquettopkrowgroupsboundedbydictionary}
 
 Número de grupos de filas de Parquet cuyo rango de la columna de ordenación de `ORDER BY ... LIMIT` se obtuvo a partir de los valores de su diccionario que pueden pasar el filtro, porque sus estadísticas min/max no permitían acotarlo (consulte `use_top_k_dynamic_filtering`)
@@ -5590,6 +5710,10 @@ Tiempo total que una consulta permaneció en espera para cumplir con la limitaci
 
 Tiempo total de todas las consultas.
 
+### QueryTreeHashedNodes {#querytreehashednodes}
+
+Número de nodos del árbol de consulta visitados para calcular los hash de los árboles de consulta durante el análisis y la planificación de una consulta. El analizador y el planificador calculan el hash de las expresiones para identificar las que son iguales. Si el valor es mucho mayor que el tamaño del árbol de consulta, el hash de los mismos subárboles se calcula muchas veces.
+
 ### QuorumFailedInserts {#quorumfailedinserts}
 
 Número de inserciones fallidas porque no se alcanzó el quórum.
@@ -5806,6 +5930,10 @@ Tiempo total transcurrido (de reloj de pared) invertido en los hilos de procesam
 
 Número de proyecciones reconstruidas desde cero durante las operaciones de merge de MergeTree.
 
+### RebuiltTextIndexes {#rebuilttextindexes}
+
+Número de índices de texto reconstruidos desde cero durante las fusiones de MergeTree.
+
 ### RefreshableViewLockTableRetry {#refreshableviewlocktableretry}
 
 Cuántas veces un SELECT de una vista materializada actualizable tuvo que cambiar a una tabla nueva porque se había eliminado la tabla anterior
@@ -5933,6 +6061,10 @@ Tiempo total dedicado al reemplazo de columnas ordenadas
 ### ReplicaPartialShutdown {#replicapartialshutdown}
 
 Cuántas veces la tabla Replicated debe desinicializar su estado debido al vencimiento de la sesión en ZooKeeper. El estado se reinicializa cada vez que ZooKeeper vuelve a estar disponible.
+
+### ReplicatedColumnsRepeatedRowsSkipped {#replicatedcolumnsrepeatedrowsskipped}
+
+Número de filas que no procesaron `GROUP BY` sin funciones de agregación, `DISTINCT`, `LIMIT BY` ni las funciones de agregación que ignoran valores repetidos, porque dichas filas hacían referencia a los mismos valores de columnas replicadas que otras filas del bloque.
 
 ### ReplicatedCoveredPartsInZooKeeperOnStart {#replicatedcoveredpartsinzookeeperonstart}
 
@@ -6328,7 +6460,7 @@ Número de veces que se encuentra el número de filas en la caché de esquemas d
 
 ### SchemaInferenceCacheNumRowsMisses {#schemainferencecachenumrowsmisses}
 
-Número de veces que la fuente solicitada está en caché, pero la cantidad de filas no lo está al contar desde archivos
+Número de veces que la fuente solicitada está en caché, pero la cantidad de filas no lo está o se contó con otros nombres de columnas al contar desde archivos
 
 ### SchemaInferenceCacheSchemaHits {#schemainferencecacheschemahits}
 
@@ -6377,6 +6509,10 @@ Número de condiciones `IN` cuya selectividad se estimó a partir del tamaño y 
 ### SelectivityEstimatorInSetNotBuilt {#selectivityestimatorinsetnotbuilt}
 
 Cantidad de condiciones `IN` que el estimador de selectividad no pudo analizar porque el Set aún no estaba construido y no debe ejecutar la subconsulta para rellenarlo
+
+### SelectivityEstimatorMergedStatistics {#selectivityestimatormergedstatistics}
+
+Número de estadísticas de una columna de una parte de datos o de un archivo de lago de datos que se han fusionado en un estimador de selectividad. Disponible desde la versión 26.12.
 
 ### SelectQueriesWithPrimaryKeyUsage {#selectquerieswithprimarykeyusage}
 
@@ -6738,6 +6874,10 @@ Número de veces que se ha adquirido el bloqueo de partes de datos compartidas p
 
 Tiempo total invertido en esperar el bloqueo de partes de datos compartidos en tablas MergeTree
 
+### SharedStorageSnapshotReused {#sharedstoragesnapshotreused}
+
+Número de veces que una tabla MergeTree obtuvo la instantánea de almacenamiento que la consulta ya había creado para ella; consulte `enable_shared_storage_snapshot_in_query`.
+
 ### ShortCircuitArgumentsReordered {#shortcircuitargumentsreordered}
 
 Número de bloques en los que la función `and` u `or` evaluó sus argumentos en un orden distinto al de la consulta: un argumento barato antes que uno costoso, o según las estadísticas recopiladas en los bloques anteriores (parámetro de configuración `short_circuit_function_evaluation_reorder_arguments`). No se contabiliza la reordenación de los átomos de la cadena AND en `WHERE` / `HAVING`, que se decide una sola vez cuando `FilterStep` construye su canalización.
@@ -7092,11 +7232,11 @@ Número de veces que una fuente de streaming exchange indicó a su emisor que se
 
 ### StreamingExchangePacketsReceived {#streamingexchangepacketsreceived}
 
-Paquetes de datos leídos de los streaming exchanges: uno por cada fragmento, más un paquete de fin de stream por cada stream.
+Paquetes de datos leídos de los streaming exchanges: uno o más por cada fragmento, más un paquete de fin de stream por cada stream.
 
 ### StreamingExchangePacketsSent {#streamingexchangepacketssent}
 
-Paquetes de datos escritos por completo en los sockets de los streaming exchanges, uno por cada fragmento más un paquete de fin de stream por cada stream. Los paquetes que se envían en un mismo búfer se contabilizan cuando el último de ellos se escribe por completo; los paquetes de un búfer que no se escribe por completo, porque el receptor ya no necesitaba más datos, no se contabilizan.
+Paquetes de datos escritos por completo en los sockets de los streaming exchanges, uno o más por cada fragmento más un paquete de fin de stream por cada stream. Los paquetes que se envían en un mismo búfer se contabilizan cuando el último de ellos se escribe por completo; los paquetes de un búfer que no se escribe por completo, porque el receptor ya no necesitaba más datos, no se contabilizan.
 
 ### StreamingExchangeReceiveBytes {#streamingexchangereceivebytes}
 
@@ -7264,7 +7404,7 @@ Número de veces que se omitió el escaneo del diccionario para un patrón de í
 
 ### TextIndexPatternScanSkippedByCost {#textindexpatternscanskippedbycost}
 
-Número de veces que se omitió una exploración del diccionario de un índice de texto para buscar un patrón en una parte porque los bloques de diccionario que se debían escanear ocupaban más bytes que las filas que aún podían leerse en las columnas indexadas tras aplicar la clave primaria y los índices de omisión anteriores.
+Número de veces que se omitió una exploración del diccionario de un índice de texto para buscar un patrón en una parte, o que se detuvo una vez que los tokens decodificados superaron el presupuesto, porque comparar los tokens de los bloques de diccionario que se debían escanear costaba más que filtrar las filas de las columnas indexadas que aún podían leerse tras aplicar la clave primaria y los índices de omisión anteriores.
 
 ### TextIndexPhraseCandidates {#textindexphrasecandidates}
 
@@ -7730,6 +7870,10 @@ Tiempo que la canalización ha pasado esperando a que un escaneo de Vortex entre
 
 Número de divisiones de escaneo de Vortex cuyas filas fueron eliminadas en su totalidad por el filtro trasladado al escaneo (pushed-down). Una división de este tipo solo se entrega, y por tanto se contabiliza, cuando el escaneo conserva el orden del archivo (`input_format_vortex_preserve_order`); ese es el único lector al que le afecta
 
+### VortexScanSkippedBuckets {#vortexscanskippedbuckets}
+
+Número de buckets (rangos de 65536 filas) de archivos Vortex que el lector no leyó porque la caché de condiciones de consulta sabe que no contienen ninguna fila que cumpla la condición
+
 ### VortexScanSplits {#vortexscansplits}
 
 Número de divisiones generadas por los escaneos de Vortex
@@ -7837,6 +7981,10 @@ Número de solicitudes &#39;check&#39; a ZooKeeper. Por lo general, no tienen se
 ### ZooKeeperClose {#zookeeperclose}
 
 Número de veces que la conexión con ZooKeeper se ha cerrado de forma voluntaria.
+
+### ZooKeeperCoalescedRequests {#zookeepercoalescedrequests}
+
+Número de solicitudes de ZooKeeper enviadas en el mismo vaciado del socket que una solicitud anterior, en una conexión con solicitudes canalizadas.
 
 ### ZooKeeperCreate {#zookeepercreate}
 

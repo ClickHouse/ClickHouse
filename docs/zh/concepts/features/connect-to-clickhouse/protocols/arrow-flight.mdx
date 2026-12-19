@@ -113,12 +113,12 @@ options = flight.FlightCallOptions(headers=[token_pair])
 
 Arrow Flight 接口通过自定义 gRPC 元数据请求头支持 ClickHouse 会话：
 
-| 请求头                            | 描述                                                                       |
-| ------------------------------ | ------------------------------------------------------------------------ |
-| `x-clickhouse-session-id`      | 会话标识符。若提供该值，多个请求将共享同一会话状态 (临时表、设置) 。                                     |
-| `x-clickhouse-session-timeout` | 会话超时时间，单位为秒。不得超过 `max_session_timeout`。                                  |
-| `x-clickhouse-session-check`   | 设置为 `1` 时，仅检查会话是否存在，而不创建新会话。                                             |
-| `x-clickhouse-session-close`   | 设置为 `1` 时，在请求完成后关闭会话。需要在服务器配置中将 `enable_arrow_close_session` 设置为 `true`。 |
+| 请求头                            | 描述                                                                                                           |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------ |
+| `x-clickhouse-session-id`      | 会话标识符。若提供该值，多个请求将共享同一会话状态 (临时表、设置) 。                                                                         |
+| `x-clickhouse-session-timeout` | 会话超时时间，单位为秒。不得超过 `max_session_timeout`。                                                                      |
+| `x-clickhouse-session-check`   | 设置为 `1` 时，仅检查会话是否存在，而不创建新会话。                                                                                 |
+| `x-clickhouse-session-close`   | 设置为 `1` 时，在请求完成后关闭会话。需要在服务器配置中将 `enable_arrow_close_session` 设置为 `true` (参见 [CloseSession](#closesession)) 。 |
 
 <Note>
   由于 Arrow Flight 使用基于 HTTP/2 的 gRPC，元数据请求头名称区分大小写，必须严格按照所示以小写形式指定 (例如，应使用 `x-clickhouse-session-id`，而非 `X-ClickHouse-Session-Id`) 。这是 [RFC 9113 第 8.2 节](https://www.rfc-editor.org/rfc/rfc9113#section-8.2)的要求，该规范规定 HTTP/2 字段名称只能包含小写字符。这一点与 HTTP/1.1 不同，在 HTTP/1.1 中请求头名称不区分大小写。
@@ -126,23 +126,23 @@ Arrow Flight 接口通过自定义 gRPC 元数据请求头支持 ClickHouse 会�
 
 在会话中，可以通过 `SetSessionOptions` 操作 设置持久化的 ClickHouse 设置 (参见 [DoAction](#doaction)) 。
 
-## 服务器配置参考文档 {#configuration-reference}
+## 服务端配置参考文档 {#configuration-reference}
 
-| 设置项                                                           | 默认值     | 描述                                                                                                                      |
-| ------------------------------------------------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `arrowflight_port`                                            | —       | Arrow Flight 服务器的端口。仅在指定此设置时才会启动该服务器。                                                                                   |
-| `arrowflight.enable_ssl`                                      | `false` | 启用 TLS 加密。                                                                                                              |
-| `arrowflight.ssl_cert_file`                                   | —       | TLS 证书文件的路径。启用 TLS 时必填。                                                                                                 |
-| `arrowflight.ssl_key_file`                                    | —       | TLS 私钥文件的路径。启用 TLS 时必填。                                                                                                 |
-| `arrowflight.tickets_lifetime_seconds`                        | `600`   | Flight 票据过期并被清理前的时长 (秒) 。设置为 `0` 可禁用票据自动过期。                                                                             |
-| `arrowflight.cancel_ticket_after_do_get`                      | `false` | 若为 `true`，票据被 `DoGet` 消费后会立即取消，以释放内存。                                                                                   |
-| `arrowflight.poll_descriptors_lifetime_seconds`               | `600`   | 轮询描述符过期前的时长 (秒) 。设置为 `0` 可禁用自动过期。                                                                                       |
-| `arrowflight.cancel_flight_descriptor_after_poll_flight_info` | `false` | 若为 `true`，轮询描述符被 `PollFlightInfo` 消费后即被取消。                                                                              |
-| `arrowflight.max_prepared_statements_per_user`                | `100`   | 每个用户可同时打开的预处理语句数量上限。设置为 `0` 可取消该限制。                                                                                     |
-| `arrowflight.prepared_statements_lifetime_seconds`            | `-1`    | 预处理语句的生命周期模式。`> 0`：以该值作为生命周期，会话绑定语句和无会话关联的语句均在每次请求时刷新过期时间。`0`：禁用自动过期。`-1`：会话绑定语句以会话超时时间作为生命周期，并在每次请求时刷新；无会话关联的语句不会自动过期。 |
-| `enable_arrow_close_session`                                  | `true`  | 允许客户端通过 `x-clickhouse-session-close` 请求头关闭会话。                                                                           |
-| `default_session_timeout`                                     | `60`    | 默认会话超时时间 (秒) 。同时决定 Bearer 令牌的过期时间。                                                                                      |
-| `max_session_timeout`                                         | `3600`  | 允许的最大会话超时时间 (秒) 。                                                                                                       |
+| 设置项                                                           | 默认值     | 描述                                                                                                                                                          |
+| ------------------------------------------------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `arrowflight_port`                                            | —       | Arrow Flight 服务端的端口。仅在指定此设置时才会启动该服务端。                                                                                                                       |
+| `arrowflight.enable_ssl`                                      | `false` | 启用 TLS 加密。                                                                                                                                                  |
+| `arrowflight.ssl_cert_file`                                   | —       | TLS 证书文件的路径。启用 TLS 时必填。                                                                                                                                     |
+| `arrowflight.ssl_key_file`                                    | —       | TLS 私钥文件的路径。启用 TLS 时必填。                                                                                                                                     |
+| `arrowflight.tickets_lifetime_seconds`                        | `600`   | Flight 票据过期并被清理前的时长 (秒) 。设置为 `0` 可禁用票据自动过期。                                                                                                                 |
+| `arrowflight.cancel_ticket_after_do_get`                      | `false` | 若为 `true`，票据被 `DoGet` 消费后会立即取消，以释放内存。                                                                                                                       |
+| `arrowflight.poll_descriptors_lifetime_seconds`               | `600`   | 轮询描述符过期前的时长 (秒) 。设置为 `0` 可禁用自动过期。                                                                                                                           |
+| `arrowflight.cancel_flight_descriptor_after_poll_flight_info` | `false` | 若为 `true`，轮询描述符被 `PollFlightInfo` 消费后即被取消。                                                                                                                  |
+| `arrowflight.max_prepared_statements_per_user`                | `100`   | 每个用户可同时打开的预处理语句数量上限。设置为 `0` 可取消该限制。                                                                                                                         |
+| `arrowflight.prepared_statements_lifetime_seconds`            | `-1`    | 预处理语句的生命周期模式。`> 0`：以该值作为生命周期，会话绑定语句和无会话关联的语句均在每次请求时刷新过期时间。`0`：禁用自动过期。`-1`：会话绑定语句以会话超时时间作为生命周期，并在每次请求时刷新；无会话关联的语句不会自动过期。                                     |
+| `enable_arrow_close_session`                                  | `true`  | 允许客户端通过 `x-clickhouse-session-close` 请求头以及 [CloseSession](#closesession) `DoAction` 关闭会话。设置为 `false` 时，将忽略该请求头，且 `CloseSession` 会返回 `NOT_CLOSEABLE`，而不释放会话。 |
+| `default_session_timeout`                                     | `60`    | 默认会话超时时间 (秒) 。同时决定 Bearer 令牌的过期时间。                                                                                                                          |
+| `max_session_timeout`                                         | `3600`  | 允许的最大会话超时时间 (秒) 。                                                                                                                                           |
 
 ## 支持的 RPC 方法 {#rpc-methods}
 
@@ -291,6 +291,23 @@ result = client.cancel_flight_info(cancel_request, options)
 #### GetSessionOptions {#getsessionoptions}
 
 返回当前会话中所有 ClickHouse 设置及其值。返回一个将设置名称映射到字符串值的映射 (内部通过查询 `system.settings` 实现) 。
+
+#### CloseSession {#closesession}
+
+通过 Flight SQL 的 `CloseSession` 操作关闭由 `x-clickhouse-session-id` 请求头标识的会话。该操作的请求正文为一个空的、已序列化的 `CloseSessionRequest`。
+
+响应为一个 `CloseSessionResult`，其状态为以下之一：
+
+* `CLOSED`：会话已关闭，或当前未使用任何命名会话 (此时该操作作为空操作成功返回) 。
+* `NOT_CLOSEABLE`：服务器配置中 `enable_arrow_close_session` 为 `false`，因此会话关闭功能已禁用。
+
+`CloseSession` RPC 完成时会释放该命名会话，效果与 `x-clickhouse-session-close` 相同。会话关闭后，在该会话中创建的预处理语句也会随之释放 (参见 [ClosePreparedStatement](#closepreparedstatement)) 。此后若有请求复用同一 `x-clickhouse-session-id`，将会创建一个新的命名会话。
+
+```python
+# Close the session from the current Flight call context
+results = list(client.do_action(flight.Action("CloseSession", b""), options))
+# results[0].body encodes CloseSessionResult; b"\x08\x01" means status=CLOSED
+```
 
 #### CreatePreparedStatement {#createpreparedstatement}
 

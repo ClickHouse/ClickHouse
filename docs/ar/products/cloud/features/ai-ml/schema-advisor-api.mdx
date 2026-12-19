@@ -1,0 +1,470 @@
+---
+description: 'نفّذ تغييرًا من Schema Advisor عبر API السحابة: أنشئ خطة، وقِس أثرها، ولا تطبّقها إلا بعد موافقتك على كل خطوة.'
+sidebarTitle: 'استخدام واجهة برمجة التطبيقات'
+slug: /cloud/features/ai-ml/schema-advisor-api
+title: 'استخدام Schema Advisor عبر واجهة برمجة التطبيقات'
+doc_type: 'guide'
+keywords: ['Schema Advisor', 'API السحابة', 'OpenAPI', 'تحليل الأثر', 'تغيير المخطط', 'المعاينة الخاصة']
+---
+
+import { PrivatePreviewBadge } from '/snippets/ar/components/PrivatePreviewBadge/PrivatePreviewBadge.jsx';
+
+<PrivatePreviewBadge />
+
+كل ما يمكنك فعله باستخدام [Schema Advisor](/ar/products/cloud/features/ai-ml/schema-advisor) في وحدة تحكم ClickHouse Cloud، يمكنك فعله أيضًا عبر API السحابة.
+يرشدك هذا الدليل إلى الاستدعاءات وفق ترتيب [مسار عمل Schema Advisor](#how-to-make-a-schema-change).
+لا ينتقل سير العمل إلى الخطوة التالية تلقائيًا، لذا لن يطرأ أي تغيير على جدول بيئة الإنتاج لديك ما لم تستدعِ `apply` صراحةً.
+
+إذا كنت تستخدم Schema Advisor لأول مرة، فنوصيك بقراءة [دليل وحدة التحكم](/ar/products/cloud/features/ai-ml/schema-advisor) أولًا لفهم دور كل خطوة. تركّز هذه الصفحة على كيفية تنفيذ هذه الخطوات عبر برنامج نصي أو وكيل.
+
+<Warning>
+  يتوفر Schema Advisor في مرحلة المعاينة الخاصة، ونقاط النهاية هذه في المرحلة التجريبية، لذا قد تتغير واجهة برمجة التطبيقات. ولا تشمل اتفاقية مستوى الخدمة القياسية لـ ClickHouse Cloud هذه الميزة.
+  تذكّر أن `apply` يُجري تغييرات على جدول بيئة الإنتاج لديك.
+</Warning>
+
+## قبل أن تبدأ {#before-you-start}
+
+ستحتاج إلى ما يلي:
+
+* **الوصول إلى Schema Advisor.** يجب أن تكون مؤسستك قد [طلبت الوصول](/ar/products/cloud/features/ai-ml/schema-advisor#request-access). لن تعمل نقاط النهاية قبل تفعيل الوصول.
+* **تفعيل ميزات الذكاء الاصطناعي لمؤسستك.** يُعد Schema Advisor إحدى ميزات الذكاء الاصطناعي، لذا تُرجع نقاط النهاية الرمز `403` إذا كانت ميزات الذكاء الاصطناعي معطّلة.
+* **[مفتاح API](/ar/cloud/manage/openapi) ضمن المؤسسة نفسها التي تتبع لها الخدمة المراد تعديلها**، مع الصلاحيات الواردة في الجدول أدناه. يمتلك دورا مسؤول المؤسسة ومسؤول الخدمة كلتا الصلاحيتين افتراضيًا، بينما يقتصر دور قارئ الخدمة على العرض فقط.
+* **صلاحيتان إضافيتان إذا أردت تشغيل [تحليل الأثر](#run-impact-analysis) على خدمة `ephemeral`:** وهما `control-plane:organization:create-service` و`control-plane:service:manage-backups`، لأن Schema Advisor ينشئ خدمة مؤقتة من أحدث نسخة احتياطية لديك. أما تشغيله على خدمة `source` فلا يتطلب هاتين الصلاحيتين.
+* **أن يكون عنوان إرسال الطلبات مُدرجًا في قائمة عناوين IP المسموح بها الخاصة بالمفتاح**، إن كنت قد أعددت هذه القائمة. إذ تتلقى الطلبات الواردة من عناوين أخرى الرمز `403`.
+
+| الاستدعاءات     | الصلاحية                                      |
+| --------------- | --------------------------------------------- |
+| `GET`           | `control-plane:service:view-schema-advisor`   |
+| `POST` و`PATCH` | `control-plane:service:manage-schema-advisor` |
+
+تُرسَل جميع الطلبات إلى `https://api.clickhouse.cloud` وتستخدم [المصادقة الأساسية عبر HTTP](/ar/cloud/manage/openapi)، بحيث يكون معرّف المفتاح هو اسم المستخدم وSecret المفتاح هو كلمة المرور.
+تأتي الاستجابات داخل غلاف، وتجد البيانات التي تهمك في `result`. وعند حدوث خطأ، ستتلقى بدلًا من ذلك رسالة `error`، إضافةً إلى قائمة `issues` إذا كان أحد الحقول في طلبك غير صالح.
+احتفظ بقيمة `requestId` من أي استجابة لديك استفسار بشأنها، فهي تساعد فريق الدعم على العثور على طلبك.
+
+للاطلاع على جميع حقول كل نقطة نهاية، راجع [مرجع API الخاص بـ Schema Advisor](/products/cloud/api-reference/schema-advisor/schema-advisor-list-plans).
+
+## كيفية إجراء تغيير على المخطط {#how-to-make-a-schema-change}
+
+```mermaid
+flowchart TD
+    Start["Recommendation or prompt"]
+    Plan["Generate a plan and poll"]
+    Review["Approve unresolved issues, if asked"]
+    Bench["Impact analysis, optional"]
+    Mode{"finalization.mode"}
+    Promote["Copy the table, full table rebuild only"]
+    Apply["Apply the SQL from the latest GET"]
+    Materialize["Materialize existing data"]
+    Cleanup["Drop the sandbox tables"]
+
+    Start --> Plan --> Review --> Bench --> Mode
+    Review --> Mode
+    Mode -->|"cutover (full table rebuild)"| Promote --> Apply
+    Mode -->|"in_place (ALTER TABLE)"| Apply
+    Apply -->|"adds an index or a projection"| Materialize --> Cleanup
+    Apply --> Cleanup
+```
+
+تحليل الأثر اختياري، لكننا نوصي به: فهو يقارن أداء استعلاماتك الأكثر تكرارًا على عينة من البيانات قبل إجراء أي تغيير في بيئة الإنتاج.
+
+تعتمد طريقة نشر التغيير على الخطة، تمامًا كما هو الحال في [وحدة التحكم](/ar/products/cloud/features/ai-ml/schema-advisor#deploy-a-change). وتُبيّن واجهة برمجة التطبيقات ذلك في قيمة `mode` الخاصة بمرحلة إنهاء الخطة:
+
+* **إعادة بناء الجدول بالكامل** (قيمة `mode` هي `cutover`): ينشئ Schema Advisor جدولًا جديدًا بالمخطط الجديد، وينسخ بياناتك إليه، ثم يُبدّله ليحل محل الجدول الأصلي باستخدام [`EXCHANGE TABLES`](/ar/sql-reference/statements/exchange). وبهذه الطريقة يجري تغيير ترتيب الفرز أو المفتاح الأساسي.
+* **`ALTER TABLE`** (قيمة `mode` هي `in_place`): يُعدّل Schema Advisor الجدول القائم مباشرةً دون إعادة بنائه. وبهذه الطريقة تجري إضافة فهرس أو إسقاط.
+
+لا يمكن نشر التغييرات على بعض الجداول خلال مرحلة المعاينة. راجع [القيود](/ar/products/cloud/features/ai-ml/schema-advisor#limitations) للاطلاع على القائمة.
+
+### الاستدعاءات بالترتيب {#the-calls-in-order}
+
+إليك التسلسل الكامل بنظرة سريعة. يُشير `$SA` إلى `https://api.clickhouse.cloud/v1/organizations/{organizationId}/services/{serviceId}/schemaAdvisor`.
+
+```plaintext
+# 1. Start. 202. Save result.planId.
+#    To start from a recommendation, list them first. tableName is optional.
+GET   $SA/recommendations[?tableName=<table>]
+POST  $SA/recommendations/{recommendationId}/plans
+POST  $SA/plans                                          {"prompt","table","database"}
+
+# 2. Poll until ready, plan_waiting_for_approval, or plan_failed.
+GET   $SA/plans/{planId}
+
+# 3. Only when the status is plan_waiting_for_approval.
+PATCH $SA/plans/{planId}/status                          {"command":"approve"}
+
+# 4. Optional. 202. Poll the benchmark until completed. ephemeral needs create-service and manage-backups.
+#    The plain list shows the plan's runs, if you lose a benchmarkId.
+POST  $SA/plans/{planId}/benchmarks                      {"target":"source"|"ephemeral"}
+GET   $SA/plans/{planId}/benchmarks/{benchmarkId}
+GET   $SA/plans/{planId}/benchmarks
+
+# 5. Full table rebuild (cutover) only. Poll until the promotion is completed.
+POST  $SA/plans/{planId}/promotion                       {}
+GET   $SA/plans/{planId}/promotion
+
+# 6. Read applySql, then send that exact string back.
+GET   $SA/plans/{planId}/finalization
+PATCH $SA/plans/{planId}/finalization/status             {"command":"apply","expectedSql":"<applySql>"}
+
+# 7. ALTER TABLE (in_place) plans that add an index or a projection. Poll materialization.
+PATCH $SA/plans/{planId}/finalization/status             {"command":"materialize","expectedSql":"<materializeSql>"}
+
+# 8. After the new schema has proven itself.
+PATCH $SA/plans/{planId}/finalization/status             {"command":"cleanup","expectedSql":"<cleanupSql>"}
+```
+
+إذا لم تعد تتذكّر ID إحدى الخطط، فإن `GET $SA/plans` يستعرض خطط الخدمة مرتّبةً من الأحدث إلى الأقدم. ويُقسَّم الناتج إلى صفحات باستخدام `cursor` و`limit`، تمامًا كما في قائمة التوصيات.
+راجع [استعراض خطط Schema Advisor](/products/cloud/api-reference/schema-advisor/schema-advisor-list-plans) في المرجع.
+
+## تعيين المتغيرات {#set-your-variables}
+
+تستخدم الأمثلة أدناه هذه المتغيرات، كما تستعين بالأداة `jq` لاستخراج القيم من `result`.
+
+```shell
+export KEY_ID="<key id>"
+export KEY_SECRET="<key secret>"
+export ORG_ID="<organization uuid>"
+export SERVICE_ID="<service uuid>"
+
+SA="https://api.clickhouse.cloud/v1/organizations/$ORG_ID/services/$SERVICE_ID/schemaAdvisor"
+```
+
+## بدء خطة {#start-a-plan}
+
+يمكنك الانطلاق من إحدى توصيات Schema Advisor، أو وصف التغيير بنفسك إن كنت تعرف مسبقًا ما تريده.
+
+### البدء من توصية {#from-a-recommendation}
+
+لا داعي لأن تعرف مسبقًا الجدول الذي تبدأ بفحصه. لعرض جميع التوصيات النشطة على الخدمة، استدعِ القائمة دون أي معلمات:
+
+```shell
+curl -sS --user "$KEY_ID:$KEY_SECRET" \
+  "$SA/recommendations"
+```
+
+تُعاد القائمة مقسّمةً إلى صفحات يضم كلٌّ منها 100 عنصر كحد أقصى. إذا تضمّنت الاستجابة `nextCursor`، فمرّر قيمته في `cursor` للحصول على الصفحة التالية.
+
+لحصر القائمة في جدول واحد، مرّر اسمه الدقيق في `tableName`:
+
+```shell
+curl -sS --user "$KEY_ID:$KEY_SECRET" \
+  "$SA/recommendations?tableName=sales_analysis"
+```
+
+تتضمن كل توصية حقل `id`، و`tableName` الذي تنطبق عليه، و`kind` (مثل `change_pk`)، و`message` يوضّحها، و`queries` التي تستند إليها.
+عندما تجد توصية تودّ تطبيقها، أنشئ منها خطة:
+
+```shell
+curl -sS -X POST --user "$KEY_ID:$KEY_SECRET" \
+  "$SA/recommendations/$RECOMMENDATION_ID/plans"
+```
+
+إذا لم تكن إحدى التوصيات مفيدة، يمكنك تجاهلها بإرسال `{"command":"dismiss"}` إلى `PATCH .../recommendations/{recommendationId}/status`.
+ستختفي التوصية من القائمة، لكن يظل بإمكانك جلبها عبر ID الخاص بها، وستظهر قيمة `status` فيها على أنها `dismissed`.
+راجع [الحصول على توصية جدول](/products/cloud/api-reference/schema-advisor/schema-advisor-get-table-recommendation) و[تحديث حالة توصية جدول](/products/cloud/api-reference/schema-advisor/schema-advisor-recommendation-status-update) في المرجع.
+
+### انطلاقًا من موجّه {#from-a-prompt}
+
+لوصف التغيير بنفسك، أرسل `prompt` مع `table` الذي ينطبق عليه التغيير. كلاهما مطلوب، أما `database` فتكون قيمتها الافتراضية `default` إذا لم تحددها.
+
+```shell
+curl -sS -X POST --user "$KEY_ID:$KEY_SECRET" \
+  -H "Content-Type: application/json" \
+  "$SA/plans" \
+  -d '{
+    "database": "default",
+    "table": "sales_analysis",
+    "prompt": "Change the primary key to match the filters we run most often"
+  }'
+```
+
+في كلتا الحالتين، ستتلقى استجابة `202` تتضمن `result.planId`. احفظ هذه القيمة باسم `PLAN_ID`، إذ تعتمد عليها جميع الاستدعاءات التالية.
+راجع [إنشاء خطة Schema Advisor](/products/cloud/api-reference/schema-advisor/schema-advisor-generate-plan) و[إنشاء خطة من توصية](/products/cloud/api-reference/schema-advisor/schema-advisor-generate-plan-from-recommendation) في المرجع.
+
+## انتظار الخطة {#poll-until-the-plan-is-ready}
+
+يستغرق إنشاء الخطة بعض الوقت، لذا استقصِ الخطة دوريًا إلى أن تُبيّن لك حالتها (status) الخطوة التالية:
+
+```shell
+for attempt in $(seq 1 120); do
+  BODY=$(curl -sS --user "$KEY_ID:$KEY_SECRET" "$SA/plans/$PLAN_ID")
+  STATUS=$(printf '%s' "$BODY" | jq -r '.result.status // empty')
+  echo "${STATUS:-NO_STATUS}"
+  case "$STATUS" in
+    planning)
+      sleep 5
+      ;;
+    ready|plan_waiting_for_approval|plan_failed|cancelled|dismissed)
+      printf '%s\n' "$BODY" | jq '.result | {status, title, errorMessage, errorCode, unresolvedIssues, support}'
+      break
+      ;;
+    *)
+      printf '%s\n' "$BODY"
+      break
+      ;;
+  esac
+done
+```
+
+| `status`                    | الإجراء المطلوب                                                                                     |
+| --------------------------- | --------------------------------------------------------------------------------------------------- |
+| `planning`                  | لا يزال توليد الخطة جارياً. تابع الاستقصاء الدوري.                                                  |
+| `ready`                     | لا تتضمن الخطة أي مشكلات مانعة. شغّل تحليل الأثر، أو انتقل مباشرةً إلى النشر.                       |
+| `plan_waiting_for_approval` | رصدت المراجعة مشكلات تعذّر عليها حلها. اقرأ `unresolvedIssues`، ثم وافق على الخطة أو تجاهلها.       |
+| `plan_failed`               | حدث خطأ ما. تحقق من `errorMessage` و`errorCode`، ثم ابدأ خطة جديدة.                                 |
+| `cancelled`                 | أُلغي توليد الخطة. ابدأ خطة جديدة.                                                                  |
+| `dismissed`                 | تجاهل أحد المستخدمين الخطة، من وحدة التحكم مثلاً. ابدأ خطة جديدة إن كنت لا تزال تريد إجراء التغيير. |
+
+لا تواصل حلقة التكرار الاستقصاء الدوري إلا ما دامت الحالة `planning`، وتُجري الفحص 120 مرة كحد أقصى بفاصل خمس ثوانٍ بين كل مرة. وإذا ظلت الخطة في الحالة `planning` بعد نحو 10 دقائق، تتوقف حلقة التكرار، لذا تحقق من الخطة مرة أخرى لاحقاً.
+إذا طبعت حلقة التكرار `NO_STATUS`، فهذا يعني أن الاستجابة كانت خطأً وليست خطة. وفي هذه الحالة تطبع حلقة التكرار المتن الكامل للاستجابة ثم تتوقف، لتتمكن من فحص `error`، وكذلك `issues` إذا كان أحد الحقول غير صالح.
+
+بعد توليد الخطة، يعرض `recommendedSchema` تعريف الجدول المقترح.
+ويُخبرك الحقل `support` مسبقاً بما إذا كان من الممكن إجراء اختبار الأداء لهذه الخطة ونشرها. فإذا كانت قيمة أيٍّ منهما `false`، يوضح الحقل `reasons` الخاص بها السبب، فتعرف ذلك قبل أن يفشل أي استدعاء لاحق.
+راجع [Get a Schema Advisor plan](/products/cloud/api-reference/schema-advisor/schema-advisor-get-plan) في المرجع.
+
+## الموافقة على الخطة أو تجاهلها {#approve-or-dismiss}
+
+لا تحتاج إلى الموافقة على الخطة إلا عندما تكون حالتها `plan_waiting_for_approval`. وتعني موافقتك عليها أنك اطّلعت على `unresolvedIssues` وأنك مطمئن إلى المتابعة رغم ذلك.
+لكل مشكلة قيمة `severity` تكون إحدى القيم `critical` أو `warning` أو `info`. تعامل بجدية مع المشكلات ذات المستوى `critical`، إذ تعني أن المراجعة ليست واثقة من أن التغيير آمن لهذا الجدول.
+
+```shell
+curl -sS -X PATCH --user "$KEY_ID:$KEY_SECRET" \
+  -H "Content-Type: application/json" \
+  "$SA/plans/$PLAN_ID/status" \
+  -d '{"command":"approve"}'
+```
+
+إذا قررت عدم المضي قدماً، فتجاهل الخطة بدلاً من ذلك. يؤدي ذلك إلى إزالتها من قائمة الخطط وحذف أي جداول أنشأتها في البيئة المعزولة.
+
+```shell
+curl -sS -X PATCH --user "$KEY_ID:$KEY_SECRET" \
+  -H "Content-Type: application/json" \
+  "$SA/plans/$PLAN_ID/status" \
+  -d '{"command":"dismiss"}'
+```
+
+راجع [تحديث حالة خطة Schema Advisor](/products/cloud/api-reference/schema-advisor/schema-advisor-plan-status-update) في المرجع.
+
+## إجراء تحليل الأثر {#run-impact-analysis}
+
+يأخذ تحليل الأثر عينة من جدولك ويعيد تنفيذ استعلاماتك الأكثر تكرارًا على نسختين منه: إحداهما بالمخطط الأصلي والأخرى بالمخطط المُوصى به.
+هذه الخطوة اختيارية. فإذا كنت واثقًا من الخطة، يمكنك الانتقال مباشرةً إلى النشر، إذ لا تتطلب الترقية اكتمال اختبار الأداء.
+
+عند بدء اختبار الأداء، حدِّد مكان تشغيله باستخدام `target`:
+
+* `source`: يُشغّله على الخدمة التي تُجري عليها التغيير.
+* `ephemeral`: يُشغّله على خدمة مؤقتة مُستعادة من أحدث نسخة احتياطية لديك، فلا يقع أي عبء على خدمة بيئة الإنتاج. ويتطلب هذا الخيار وجود نسخة احتياطية لخدمتك.
+
+<Note>
+  لاستخدام `ephemeral`، يحتاج مفتاح API الخاص بك إلى صلاحية إنشاء خدمة، لأن Schema Advisor ينشئ الخدمة المؤقتة نيابةً عنك. ويعني ذلك الصلاحية `control-plane:organization:create-service` على مستوى المؤسسة والصلاحية `control-plane:service:manage-backups` على مستوى الخدمة، بالإضافة إلى `control-plane:service:manage-schema-advisor`.
+  يمتلك دور مسؤول المؤسسة (Organization Admin) الصلاحيات الثلاث جميعها. أما المفتاح الذي لا يملك سوى دور مسؤول الخدمة (Service Admin) فلا يمكنه إنشاء خدمات، لذا استخدم `source` بدلًا من ذلك، أو أضف دورًا على مستوى المؤسسة يملك هذه الصلاحية.
+</Note>
+
+```shell
+RESP=$(curl -sS -X POST --user "$KEY_ID:$KEY_SECRET" \
+  -H "Content-Type: application/json" \
+  "$SA/plans/$PLAN_ID/benchmarks" \
+  -d '{"target":"ephemeral"}')
+
+BENCHMARK_ID=$(printf '%s' "$RESP" | jq -r '.result.benchmarkId // empty')
+if [ -z "$BENCHMARK_ID" ]; then
+  printf '%s\n' "$RESP"
+else
+  echo "$BENCHMARK_ID"
+fi
+```
+
+ستتلقى الاستجابة `202` بمجرد بدء التشغيل. بعد ذلك، استعلم دوريًا عن حالة اختبار الأداء حتى يكتمل:
+
+```shell
+for attempt in $(seq 1 120); do
+  [ -n "$BENCHMARK_ID" ] || break
+  BODY=$(curl -sS --user "$KEY_ID:$KEY_SECRET" \
+    "$SA/plans/$PLAN_ID/benchmarks/$BENCHMARK_ID")
+  STATUS=$(printf '%s' "$BODY" | jq -r '.result.status // empty')
+  echo "${STATUS:-NO_STATUS}"
+  case "$STATUS" in
+    queued|creating_ephemeral_service|extracting_workload|materializing_data|tables_ready|running)
+      sleep 5
+      ;;
+    completed|failed|cancelled)
+      break
+      ;;
+    *)
+      printf '%s\n' "$BODY"
+      break
+      ;;
+  esac
+done
+```
+
+تستمر حلقة التكرار في الاستقصاء الدوري ما دام اختبار الأداء في حالة التشغيل فقط، وتُجري الفحص 120 مرة على الأكثر، بفاصل خمس ثوانٍ بين كل مرة وأخرى.
+
+عندما تكون الحالة `completed`، يقارن `summaries` بين المخططين جنبًا إلى جنب من حيث: زمن الانتقال، والصفوف المقروءة، والبايتات المقروءة، وما إذا كانت الاستعلامات قد أعادت النتائج نفسها.
+إذا كانت نتيجة التشغيل `failed`، يوضح `errorMessage` سبب الفشل. يمكنك بدء تشغيل جديد بعد الفشل أو الإلغاء، ولكن لا يمكنك ذلك بعد اكتمال التشغيل.
+
+لإيقاف اختبار أداء لا يزال قيد التشغيل، أرسل `{"command":"cancel"}` إلى `PATCH .../benchmarks/{benchmarkId}/status`. قد يستغرق تغيّر الحالة إلى `cancelled` بعض الوقت.
+
+يستعرض `GET .../plans/{planId}/benchmarks` عمليات تشغيل اختبار الأداء الخاصة بخطة معيّنة، مقسّمةً إلى صفحات باستخدام `cursor` و`limit` كما هو الحال في القوائم الأخرى. ويفيدك ذلك إذا فقدت `benchmarkId`، أو أردت مراجعة عمليات التشغيل السابقة قبل بدء تشغيل جديد إثر فشل أو إلغاء.
+
+راجع [اختبار أداء خطة Schema Advisor](/products/cloud/api-reference/schema-advisor/schema-advisor-start-benchmark)، و[استعراض اختبارات أداء Schema Advisor](/products/cloud/api-reference/schema-advisor/schema-advisor-list-benchmarks)، و[تحديث حالة اختبار أداء Schema Advisor](/products/cloud/api-reference/schema-advisor/schema-advisor-update-benchmark-status) في المرجع.
+
+## نشر التغيير {#deploy-the-change}
+
+قبل إجراء أي تعديل على بيئة الإنتاج، اجلب تفاصيل إنهاء الخطة:
+
+```shell
+curl -sS --user "$KEY_ID:$KEY_SECRET" \
+  "$SA/plans/$PLAN_ID/finalization" | jq '.result | {mode, status, availability, sourceTable, applySql}'
+```
+
+يكشف لك هذا عن بعض الأمور المهمة:
+
+* يحدّد `mode` الخطوة التالية: تعني القيمة `cutover` إعادة بناء الجدول بالكامل، بينما تعني القيمة `in_place` إجراء تغيير عبر `ALTER TABLE`.
+* يبيّن `availability.apply.allowed` ما إذا كان بإمكانك تطبيق التغيير الآن. وإن لم يكن ذلك ممكنًا، فإن `availability.apply.reason` يوضّح السبب.
+* يمثّل `sourceTable` الجدول الذي سيطرأ عليه التغيير. تأكّد من أنه الجدول الذي تقصده.
+
+### نسخ الجدول (في حالة إعادة بناء الجدول بالكامل فقط) {#copy-the-table}
+
+عند إعادة بناء الجدول بالكامل، يتعيّن على Schema Advisor نسخ جميع بياناتك إلى جدول جديد بالمخطط الجديد قبل أن يتمكن من تبديل الجداول. وتُطلق واجهة برمجة التطبيقات على هذه الخطوة اسم الترقية (promotion).
+إذا كانت خطتك تغييرًا من نوع `ALTER TABLE`، فانتقل مباشرةً إلى [تطبيق التغيير](#apply-the-sql)، إذ تفشل ترقية هذا النوع من الخطط بالخطأ `PROMOTION_NOT_APPLICABLE`.
+
+يمكنك بدء الترقية بمتن فارغ (`{}`)، أو تعيين أيٍّ من الخيارين التاليين:
+
+* يحدّد `candidate` الجدول الذي تُنسخ إليه البيانات. فالقيمة `auto` تعيد استخدام الجدول الناتج عن اختبار الأداء إذا كان لا يزال يطابق الخطة، وإلا فتنشئ جدولًا جديدًا. أما `reuseBenchmark` فتعيد استخدامه دائمًا وتفشل إن تعذّر ذلك، بينما تبدأ `create` دائمًا بجدول جديد.
+* يحدّد `verification` طريقة التحقق من النسخ. فالقيمة `rowCount` تقارن أعداد الصفوف، بينما تقارن `checksum` أيضًا قيمة التحقق لكل صف. وقيمة التحقق أكثر شمولًا، لكنها تتطلب فحص كلا الجدولين.
+
+```shell
+curl -sS -X POST --user "$KEY_ID:$KEY_SECRET" \
+  -H "Content-Type: application/json" \
+  "$SA/plans/$PLAN_ID/promotion" \
+  -d '{"candidate":"auto","verification":"rowCount"}'
+```
+
+تعني الاستجابة `202` أن عملية النسخ قد بدأت، بينما تعني `200` أن هناك عملية ترقية قيد التشغيل بالفعل لهذه الخطة. وفي كلتا الحالتين، استطلع `GET $SA/plans/$PLAN_ID/promotion` إلى أن تصبح قيمة `status` هي `completed` أو `failed` أو `cancelled`.
+عندما تصبح القيمة `completed`، يكون الجدول الجديد قد احتوى جميع بياناتك، وتكون قيمة `verification.result` هي `matched`. ولا يكون جدولك القائم قد تغيّر حتى هذه المرحلة.
+
+لإيقاف عملية ترقية لا تزال قيد التشغيل، أرسل `{"command":"cancel"}` إلى `PATCH .../promotion/status`.
+يُحتفَظ بالجدول الجديد، فيمكنك بدء الترقية مجددًا لاحقًا، أو تجاهل الخطة لحذفه.
+
+راجع [ترقية خطة Schema Advisor](/products/cloud/api-reference/schema-advisor/schema-advisor-start-promotion) و[الحصول على ترقية Schema Advisor](/products/cloud/api-reference/schema-advisor/schema-advisor-get-promotion) و[تحديث حالة ترقية Schema Advisor](/products/cloud/api-reference/schema-advisor/schema-advisor-promotion-status-update) في المرجع.
+
+### تطبيق التغيير {#apply-the-sql}
+
+لتطبيق التغيير، أعِد إرسال قيمة `applySql` كما هي تمامًا من أحدث استجابة للإنهاء، وذلك في الحقل `expectedSql`.
+يُعدّ هذا فحص أمان يضمن أن استعلام SQL الذي يُنفَّذ هو نفسه الذي راجعته. فإذا تغيّرت الخطة منذ آخر مرة جلبتها فيها،
+يفشل الاستدعاء ويُعيد الخطأ `FINALIZATION_SQL_CHANGED`، وعندها ستحتاج إلى جلب الإنهاء مرة أخرى ومراجعة استعلام SQL الجديد.
+
+```shell
+FINAL=$(curl -sS --user "$KEY_ID:$KEY_SECRET" "$SA/plans/$PLAN_ID/finalization")
+APPLY_SQL=$(printf '%s' "$FINAL" | jq -r '.result.applySql')
+
+curl -sS -X PATCH --user "$KEY_ID:$KEY_SECRET" \
+  -H "Content-Type: application/json" \
+  "$SA/plans/$PLAN_ID/finalization/status" \
+  -d "$(jq -n --arg sql "$APPLY_SQL" '{command:"apply", expectedSql:$sql}')"
+```
+
+<Warning>
+  تُجري هذه الخطوة تغييرات على بيئة الإنتاج.
+  في حالة إعادة بناء الجدول بالكامل، يصبح اسم الجدول مشيرًا إلى الجدول ذي المخطط الجديد، ويُنقل الجدول الأصلي إلى البيئة المعزولة.
+  أما في حالة التغيير عبر `ALTER TABLE`، فتُنفَّذ عبارة `ALTER` على جدول بيئة الإنتاج. ولا تسري هذه العبارة إلا على البيانات الجديدة، لذا إذا كانت الخطة تضيف فهرسًا أو إسقاطًا، فستحتاج أيضًا إلى [تجسيده للبيانات الموجودة](#materialize-existing-data).
+</Warning>
+
+إذا لم تعمل إعادة بناء الجدول بالكامل على النحو المتوقع، يمكنك التراجع عنها باستدعاء `apply` مرة أخرى. يؤدي ذلك إلى إعادة تبديل الجداول، وتعود حالة الإنهاء إلى `not_applied`.
+اجلب بيانات الإنهاء أولًا، لأن قيمة `applySql` تتغير بعد التبديل الأول، ولن تتطابق عبارة SQL القديمة.
+لا يمكن التراجع إلا قبل إجراء التنظيف.
+
+راجع [تحديث حالة إنهاء Schema Advisor](/products/cloud/api-reference/schema-advisor/schema-advisor-finalization-status-update) في المرجع.
+
+### تجسيد البيانات الموجودة {#materialize-existing-data}
+
+عندما يضيف تغيير `ALTER TABLE` فهرسًا أو إسقاطًا، فإن تطبيقه لا يشمل إلا الصفوف المُدرَجة من تلك اللحظة فصاعدًا.
+ولإنشائه للصفوف الموجودة لديك مسبقًا، شغّل أمر التجسيد بعد `apply`.
+يحتوي `materializeSql` على عبارة `MATERIALIZE INDEX` أو `MATERIALIZE PROJECTION` واحدة لكل فهرس أو إسقاط تضيفه الخطة.
+أرسلها بوصفها `expectedSql` مع تعيين `command` إلى `materialize`، تمامًا كما فعلت عند التطبيق.
+
+```shell
+FINAL=$(curl -sS --user "$KEY_ID:$KEY_SECRET" "$SA/plans/$PLAN_ID/finalization")
+MATERIALIZE_SQL=$(printf '%s' "$FINAL" | jq -r '.result.materializeSql')
+
+curl -sS -X PATCH --user "$KEY_ID:$KEY_SECRET" \
+  -H "Content-Type: application/json" \
+  "$SA/plans/$PLAN_ID/finalization/status" \
+  -d "$(jq -n --arg sql "$MATERIALIZE_SQL" '{command:"materialize", expectedSql:$sql}')"
+```
+
+يعود الاستدعاء فور إضافة ClickHouse للعمل إلى قائمة الانتظار. لمتابعة التقدم، اجلب عملية الإنهاء وافحص قيمة `materialization.status`، التي تمر بالحالات `not_started` ثم `running`، ثم `complete` أو `failed`.
+وفي حال الفشل، يتضمن `materialization.error` أحدث سبب لذلك.
+
+```shell
+for attempt in $(seq 1 120); do
+  BODY=$(curl -sS --user "$KEY_ID:$KEY_SECRET" "$SA/plans/$PLAN_ID/finalization")
+  STATUS=$(printf '%s' "$BODY" | jq -r '.result.materialization.status // empty')
+  echo "${STATUS:-NO_STATUS}"
+  case "$STATUS" in
+    not_started|running)
+      sleep 5
+      ;;
+    complete|failed)
+      printf '%s\n' "$BODY" | jq '.result.materialization'
+      break
+      ;;
+    *)
+      printf '%s\n' "$BODY"
+      break
+      ;;
+  esac
+done
+```
+
+## التنظيف {#clean-up}
+
+تحذف عملية التنظيف جداول البيئة المعزولة التي أنشأها Schema Advisor أثناء سير العملية.
+وفي حالة إعادة بناء الجدول بالكامل، تكون البيئة المعزولة هي المكان الذي استقر فيه جدولك الأصلي بعد التبديل، ولذلك فإن التنظيف يُفقدك أيضًا
+القدرة على التراجع. لذا نوصي بالانتظار حتى يتعامل المخطط الجديد مع حركة مرور فعلية لبعض الوقت قبل القيام بذلك.
+تحقق من أن قيمة `availability.cleanup.allowed` هي `true`، ثم أعِد إرسال `cleanupSql`:
+
+```shell
+FINAL=$(curl -sS --user "$KEY_ID:$KEY_SECRET" "$SA/plans/$PLAN_ID/finalization")
+CLEANUP_SQL=$(printf '%s' "$FINAL" | jq -r '.result.cleanupSql')
+
+curl -sS -X PATCH --user "$KEY_ID:$KEY_SECRET" \
+  -H "Content-Type: application/json" \
+  "$SA/plans/$PLAN_ID/finalization/status" \
+  -d "$(jq -n --arg sql "$CLEANUP_SQL" '{command:"cleanup", expectedSql:$sql}')"
+```
+
+بعد التنظيف، تصبح حالة الإنهاء `cleaned_up` وحالة الخطة `complete`.
+إذا كنت تتخلى عن الخطة بدلاً من إكمالها، فـ[تجاهلها](#approve-or-dismiss) عوضاً عن ذلك، وسيؤدي هذا أيضاً إلى حذف جداول البيئة المعزولة التابعة لها.
+
+## استكشاف الأخطاء وإصلاحها {#when-a-call-fails}
+
+| الحالة | ما تعنيه عادةً                                                                                                                                                                                                           |
+| ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `400`  | يحتوي جسم الطلب على قيمة غير صالحة، ويشير `issues` إلى الحقل المعني. وإذا ظهر `code` بدلًا من ذلك، فهذا يعني أن الخطة لا تقبل هذا الاستدعاء، مثل `PROMOTION_NOT_APPLICABLE` عند محاولة ترقية تغيير من نوع `ALTER TABLE`. |
+| `401`  | لا يتطابق معرّف المفتاح والـ Secret مع أي مفتاح. تحقّق من أنك لم تبدّل أحدهما بالآخر، ومن أن المفتاح لم يُحذف.                                                                                                           |
+| `403`  | المفتاح يتبع مؤسسة أخرى أو لا يملك الصلاحية المناسبة، أو أن Schema Advisor غير مفعّل لمؤسستك، أو أن ميزات الذكاء الاصطناعي معطّلة لمؤسستك، أو أن عنوان IP الخاص بك غير مدرج في قائمة السماح الخاصة بالمفتاح.             |
+| `404`  | أحد المعرّفات في عنوان URL غير صحيح: الخدمة أو الخطة أو اختبار الأداء أو التوصية.                                                                                                                                        |
+| `409`  | الخطة ليست في الحالة المناسبة لهذا الاستدعاء. ويوضّح `code` السبب، مثل `PLAN_NOT_READY` أو `FINALIZATION_SQL_CHANGED`.                                                                                                   |
+| `429`  | لقد تجاوزت [حدّ المعدّل](/ar/cloud/manage/api/api-overview#rate-limits). انتظر عدد الثواني المحدّد في `Retry-After`، ثم أعد المحاولة.                                                                                       |
+
+تحدث بعض حالات الفشل بعد نجاح الطلب نفسه، فتتلقى الرمز `200` بينما تظهر الخطة أو اختبار الأداء أو
+الترقية بحالة فشل. وفي هذه الحالة، يوضّح كلٌّ من `errorMessage` و`errorCode` سبب المشكلة.
+
+## استخدام هذا الدليل مع وكيل ذكاء اصطناعي {#give-this-flow-to-an-agent}
+
+يمكنك تسليم هذا الدليل مباشرةً إلى وكيل ذكاء اصطناعي ليتولى تنفيذ الخطوات نيابةً عنك.
+لكل صفحة من صفحات الوثائق نسخة بتنسيق Markdown متاحة على عنوان URL نفسه مع إضافة `.md` في نهايته، ويسهل على الوكلاء قراءتها:
+
+```shell
+curl -fsSL https://clickhouse.com/docs/products/cloud/features/ai-ml/schema-advisor-api.md
+```
+
+## صفحات ذات صلة {#related-pages}
+
+* [Schema Advisor](/ar/products/cloud/features/ai-ml/schema-advisor)
+* [واجهة برمجة تطبيقات ClickHouse Cloud](/ar/cloud/manage/api/api-overview)
+* [إدارة مفاتيح API](/ar/cloud/manage/openapi)
+* [مرجع API الخاص بـ Schema Advisor](/products/cloud/api-reference/schema-advisor/schema-advisor-list-plans)
+* [مرجع API الخاص بـ Query Advisor](/products/cloud/api-reference/query-advisor/query-advisor-list-recommendations)، للاطلاع على التوصيات الخاصة بكل استعلام
+* [`EXCHANGE`](/ar/sql-reference/statements/exchange)

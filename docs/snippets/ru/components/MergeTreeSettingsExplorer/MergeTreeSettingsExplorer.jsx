@@ -38,10 +38,11 @@ const MergeTreeSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "allow_experimental_*",
-      count: 2,
+      count: 3,
       settings: [
         { name: "allow_experimental_replacing_merge_with_cleanup", path: "/allow-experimental#allow_experimental_replacing_merge_with_cleanup", default: "0" },
-        { name: "allow_experimental_reverse_key", path: "/allow-experimental#allow_experimental_reverse_key", default: "0" }
+        { name: "allow_experimental_reverse_key", path: "/allow-experimental#allow_experimental_reverse_key", default: "0" },
+        { name: "allow_experimental_text_index_scoring", path: "/allow-experimental#allow_experimental_text_index_scoring", default: "0" }
       ],
       children: []
     },
@@ -323,7 +324,7 @@ const MergeTreeSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "max_*",
-      count: 18,
+      count: 19,
       settings: [
         { name: "max_avg_part_size_for_too_many_parts", path: "/max#max_avg_part_size_for_too_many_parts", default: "1073741824" },
         { name: "max_buckets_in_map", path: "/max#max_buckets_in_map", default: "32" },
@@ -339,6 +340,7 @@ const MergeTreeSettingsExplorer = ({ href: baseRoute }) => {
         { name: "max_row_mask_update_coalescing_commands", path: "/max#max_row_mask_update_coalescing_commands", default: "4096" },
         { name: "max_row_mask_update_coalescing_key_bytes", path: "/max#max_row_mask_update_coalescing_key_bytes", default: "65536" },
         { name: "max_row_mask_update_coalescing_keys", path: "/max#max_row_mask_update_coalescing_keys", default: "256" },
+        { name: "max_shared_typed_paths_to_store_separately_in_compact_parts", path: "/max#max_shared_typed_paths_to_store_separately_in_compact_parts", default: "256" },
         { name: "max_table_size_bytes_compressed", path: "/max#max_table_size_bytes_compressed", default: "0" },
         { name: "max_table_size_bytes_uncompressed", path: "/max#max_table_size_bytes_uncompressed", default: "0" },
         { name: "max_table_size_rows", path: "/max#max_table_size_rows", default: "0" },
@@ -445,11 +447,12 @@ const MergeTreeSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "merge_*",
-      count: 6,
+      count: 7,
       settings: [
         { name: "merge_checkpoints_min_bytes", path: "/merge#merge_checkpoints_min_bytes", default: "10737418240" },
         { name: "merge_checkpoints_min_interval_seconds", path: "/merge#merge_checkpoints_min_interval_seconds", default: "60" },
         { name: "merge_memory_estimate_per_source_part_column", path: "/merge#merge_memory_estimate_per_source_part_column", default: "4096" },
+        { name: "merge_text_indexes_and_projections_on_delete_only_merges", path: "/merge#merge_text_indexes_and_projections_on_delete_only_merges", default: "1" },
         { name: "merge_total_max_bytes_to_prewarm_cache", path: "/merge#merge_total_max_bytes_to_prewarm_cache", default: "16106127360" },
         { name: "merge_use_batch_sorting_queue", path: "/merge#merge_use_batch_sorting_queue", default: "0" },
         { name: "merge_workload", path: "/merge#merge_workload", default: '""' }
@@ -926,7 +929,7 @@ const MergeTreeSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "Другое",
-      count: 64,
+      count: 65,
       settings: [
         { name: "adaptive_codec_selection_period", path: "/other#adaptive_codec_selection_period", default: "8" },
         { name: "adaptive_write_buffer_initial_size", path: "/other#adaptive_write_buffer_initial_size", default: "16384" },
@@ -988,6 +991,7 @@ const MergeTreeSettingsExplorer = ({ href: baseRoute }) => {
         { name: "string_serialization_version", path: "/other#string_serialization_version", default: "with_size_stream" },
         { name: "temporary_directories_lifetime", path: "/other#temporary_directories_lifetime", default: "86400" },
         { name: "try_fetch_recompressed_part_timeout", path: "/other#try_fetch_recompressed_part_timeout", default: "7200" },
+        { name: "ttl_group_by_only_fully_expired_parts", path: "/other#ttl_group_by_only_fully_expired_parts", default: "0" },
         { name: "ttl_only_drop_parts", path: "/other#ttl_only_drop_parts", default: "0" },
         { name: "unique_key_conflict_action", path: "/other#unique_key_conflict_action", default: "overwrite" },
         { name: "wait_for_unique_parts_send_before_shutdown_ms", path: "/other#wait_for_unique_parts_send_before_shutdown_ms", default: "0" },

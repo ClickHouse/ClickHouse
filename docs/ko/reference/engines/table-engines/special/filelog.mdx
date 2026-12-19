@@ -126,6 +126,24 @@ app.log.2.gz    older files, compressed
 
 참고: `_raw_record` 및 `_error` 가상 컬럼은 파싱 중 예외가 발생한 경우에만 채워지며, 메시지가 성공적으로 파싱된 경우에는 항상 `NULL`입니다.
 
+## SQL 보안 {#sql-security}
+
+이 테이블은 [materialized view](/ko/reference/statements/create/view#sql_security)가 쿼리를 실행할 때와 마찬가지로, 소비한 데이터를 백그라운드에서 정의자(Definer)의 권한으로 파싱합니다. 이는 `Values`처럼 표현식을 평가하는 포맷에서 중요합니다. 이 절은 엔진과 엔진 설정 뒤에 지정합니다:
+
+```sql
+CREATE TABLE t (...) ENGINE = FileLog('path_to_logs', 'format') [SETTINGS ...] [DEFINER = { user | CURRENT_USER }] [SQL SECURITY { DEFINER | INVOKER }]
+```
+
+* `SQL SECURITY DEFINER` — 데이터는 정의자(Definer)의 액세스 권한으로 파싱됩니다. 형식 설정은 정의자의 설정 프로파일(Settings Profile)이 아니라 테이블과 서버에서 가져오므로, 어떤 정의자를 사용하더라도 동일한 데이터는 동일하게 파싱됩니다.
+* `SQL SECURITY INVOKER` — 백그라운드 활용은 호출하는 사용자가 없으므로 데이터는 사용자 없이 파싱됩니다. 따라서 `Values` 형식 등에 포함된 SQL 표현식(SQL expression)은 해석되지 않으며 리터럴(literals)만 허용됩니다.
+* `SQL SECURITY NONE`은 지원되지 않습니다.
+
+버전 26.12 이전에 생성된 테이블처럼 이 절이 없는 테이블은 `SQL SECURITY INVOKER`와 마찬가지로 사용자 없이 데이터를 파싱합니다. 새 테이블에는 [`apply_default_sql_security_to_streaming_tables`](/ko/reference/settings/server-settings/settings/other#apply_default_sql_security_to_streaming_tables) 서버 설정이 활성화된 경우에만 기본적으로 이 절이 추가되며, 이때 [`default_streaming_table_sql_security`](/ko/reference/settings/session-settings/default#default_streaming_table_sql_security) 값인 `DEFINER = CURRENT_USER SQL SECURITY DEFINER`가 적용됩니다.
+
+테이블에서 직접 `SELECT`를 실행하면 해당 쿼리를 실행하는 사용자의 권한으로 데이터가 파싱됩니다. 이 절은 `ALTER TABLE ... MODIFY SQL SECURITY`로 변경할 수 있습니다. 테이블의 정의자로 지정된 사용자는 삭제할 수 없습니다. 단, `Ordinary` 데이터베이스의 테이블은 예외이며, 이 경우 해당 테이블은 데이터 소비를 중단합니다. 버전 26.11 이하의 서버는 이 절이 있는 테이블을 로드할 수 없습니다.
+
+주소, 토픽 또는 경로, 포맷, 스키마(schema) 등 데이터의 소스를 [명명된 컬렉션](/ko/reference/statements/create/named-collection)에서 가져오는 테이블에는 정의자를 지정할 수 없습니다. `ALTER NAMED COLLECTION`으로 정의자 권한으로 파싱되는 대상을 변경할 수 없도록 이러한 항목은 테이블 정의(table definition)에 직접 지정하십시오. 정의자가 지정되어 있으면서 이러한 항목을 컬렉션에서 가져오는 기존 테이블은 로드는 되지만, 데이터는 사용자 없이 파싱됩니다.
+
 ## 데이터 내구성 {#data-durability}
 
 `FileLog` 엔진은 청크가 포함된 삽입이 커밋되기 전에 해당 청크를 소비한 오프셋을 먼저 기록하므로, 서버가 비정상 종료되면 기록된 오프셋이 실제로 대상 테이블에 반영된 데이터보다 앞서 있을 수 있습니다. 재시작하면 각 로그 파일은 메타데이터 디렉터리에 기록된 오프셋부터 이어서 읽기 때문에 그 사이의 행들은 다시 읽히지 않습니다. 즉, 아무런 오류 없이 유실되고 `count()` 값만 줄어듭니다. 전원 손실이 아니라 일반적인 프로세스 장애만으로도 이 문제가 발생하는데, 대상 파트가 아직 기록되는 중에 메타데이터 파일이 제자리로 이름이 변경되면서 오프셋이 기록되기 때문입니다.

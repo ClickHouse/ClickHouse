@@ -51,6 +51,8 @@ CREATE DATABASE database_name ENGINE = Replicated('zookeeper_name_configured_in_
 
 [`ALTER TABLE FREEZE|ATTACH|FETCH|DROP|DROP DETACHED|DETACH PARTITION|PART`](/ja/reference/statements/alter/partition) クエリは許可されていますが、レプリケートはされません。データベースエンジンは、現在のレプリカに対してのみパーティションまたはパートの追加、fetch、削除を行います。ただし、テーブル自体が Replicated テーブルエンジンを使用している場合は、`ATTACH` 実行後にデータがレプリケートされます。
 
+クエリがレプリケートされる場合、[`MOVE PARTITION ... TO TABLE`](/ja/reference/statements/alter/partition#move-partition-to-table) および [`REPLACE PARTITION ... FROM`](/ja/reference/statements/alter/partition#replace-partition) の相手側のテーブルは同じデータベース内に存在する必要があります。別のデータベースのテーブルは各レプリカ上でそれぞれ異なるテーブルとなるため、そのようなクエリは拒否されます。
+
 テーブルのレプリケーションを維持せずにクラスターだけを構成したい場合は、[Cluster Discovery](/ja/guides/oss/deployment-and-scaling/cluster-discovery) 機能を参照してください。
 
 ## 使用例 {#usage-example}

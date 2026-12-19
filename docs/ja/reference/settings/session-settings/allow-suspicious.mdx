@@ -13,6 +13,14 @@ import { VersionHistory } from "/snippets/ja/components/VersionHistory/VersionHi
 
 これらの設定は [system.settings](/ja/reference/system-tables/settings) に掲載されており、[ソースコード](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp) から自動生成されています。
 
+## allow_suspicious_aggregate_function_version_0 {#allow_suspicious_aggregate_function_version_0}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "新しい設定。デフォルトのステートバージョンが 0 ではない集約関数に対して明示的にステートバージョン 0 を指定すると、型名にそのバージョンが保持されないため、デフォルトでは拒否されます。"}]}]} />
+
+デフォルトのステートバージョンが 0 ではない集約関数について、明示的にステートバージョン 0 を指定した `AggregateFunction` 型 (例: `AggregateFunction(0, sumMap, Array(UInt8), Array(UInt8))`) を、`CREATE TABLE`、`ALTER TABLE ... ADD/MODIFY COLUMN`、`CAST`、およびテーブル関数の structure 引数で宣言できるようにします。このようなバージョンは型名には保持されません。型名はバージョンを含まずに出力され、読み戻すとデフォルトバージョンとして解釈されます。そのため、たとえば `Variant` 内などで型名を介したラウンドトリップを行うと、元の型は維持されません。
+
 ## allow_suspicious_codecs {#allow_suspicious_codecs}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
@@ -71,6 +79,8 @@ MergeTree で問題のある `PRIMARY KEY`/`ORDER BY` (つまり SimpleAggregate
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "23.12"},{"label": "0"},{"label": "これは新しい設定で、以前のバージョンでは許可するのと同等の動作でした。"}]}]} />
 
 テーブルのいずれのカラムにも依存しない有効期限 (TTL) 式を拒否します。多くの場合、これはユーザーの誤りを示します。
+
+バージョン 26.12 以降では、保存されるカラムと同じ名前の部分を含む TTL も拒否します。たとえば、`a = b` という名前のカラムが存在する場合の `DELETE WHERE a = b` がこれに該当します。このような TTL では、その部分の代わりにカラムが使用されるか、あるいはその逆になります。
 
 ## allow_suspicious_types_in_group_by {#allow_suspicious_types_in_group_by}
 

@@ -72,6 +72,17 @@ Pour résoudre ce problème :
 2. Réduisez le nombre de curseurs que les autres charges de travail maintiennent ouverts. Par exemple, fermez les curseurs dès que l’application n’en a plus besoin.
 3. Si votre charge de travail nécessite davantage de curseurs, passez l’instance à une classe d’instance supérieure.
 
+### Comment gérer un délai d’attente dépassé pour la progression du chargement initial ? {#initial-load-progress-timeout}
+
+Le chargement initial échoue avec cette erreur si aucune partition ne se termine dans un délai de 72 heures.
+
+Le MongoDB ClickPipe partitionne toujours une collection selon le champ `_id` lors du chargement initial parallèle. Par défaut, ClickPipes échantillonne la collection et la divise en partitions en fonction de la distribution des valeurs `_id` échantillonnées. Si la progression du chargement initial expire, vérifiez les causes possibles suivantes :
+
+* La base de données source renvoie lentement les documents. Vérifiez que les lectures ne sont pas bridées.
+* Le champ `_id` est d’un type que ClickPipes ne peut pas partitionner ; ClickPipes se rabat donc sur un snapshot à partition unique. Contactez notre équipe d’assistance à l’adresse [db-integrations-support@clickhouse.com](mailto:db-integrations-support@clickhouse.com).
+
+Une fois la cause corrigée, [lancez une resynchronisation du ClickPipe](/fr/integrations/clickpipes/mongodb/resync). Le processus de chargement initial reprendra alors depuis le début.
+
 ### Comment la réplication est-elle gérée ? {#how-is-replication-managed}
 
 Nous utilisons l’API native Change Streams de MongoDB pour suivre les modifications de la base de données. L’API Change Streams fournit un flux reprenable de modifications de la base de données en s’appuyant sur l’oplog (journal des opérations) de MongoDB. ClickPipe utilise les jetons de reprise de MongoDB pour suivre la position dans l’oplog et garantir que chaque modification est répliquée dans ClickHouse.
@@ -88,17 +99,9 @@ Oui, le ClickPipe pour MongoDB prend en charge à la fois les Replica Sets et le
 
 Oui, MongoDB ClickPipe prend en charge Amazon DocumentDB 5.0. Consultez le [guide de configuration de la source pour Amazon DocumentDB](/fr/integrations/clickpipes/mongodb/source/documentdb) pour en savoir plus.
 
-### MongoDB ClickPipe prend-il en charge PrivateLink ? {#privatelink-support}
+### Le MongoDB ClickPipe prend-il en charge PrivateLink ? {#privatelink-support}
 
-Nous prenons en charge PrivateLink pour les clusters MongoDB (et DocumentDB) sur AWS uniquement.
-
-Notez que, contrairement à une base de données relationnelle à nœud unique, le client MongoDB doit effectuer correctement la découverte du Replica Set pour pouvoir respecter le `ReadPreference` configuré. Cela implique de configurer PrivateLink avec tous les nœuds du cluster afin que le client MongoDB puisse établir correctement une connexion au Replica Set, ainsi que basculer vers un autre nœud si le nœud auquel il est connecté devient indisponible.
-
-Si vous préférez vous connecter à un seul nœud de votre cluster, vous pouvez contourner la découverte du Replica Set en spécifiant `/?directConnection=true` dans la chaîne de connexion lors de la configuration de ClickPipes. Dans ce cas, la configuration de PrivateLink sera similaire à celle d&#39;une base de données relationnelle à nœud unique, et constitue l&#39;option la plus simple pour bénéficier de PrivateLink.
-
-Pour une connexion au Replica Set, vous pouvez configurer PrivateLink pour MongoDB avec soit VPC Resource, soit VPC Endpoint Service. Si vous choisissez VPC Resource, vous devrez créer une configuration de ressource `GROUP`, ainsi qu&#39;une configuration de ressource `CHILD` pour chaque nœud du cluster. Si vous choisissez VPC Endpoint Service, vous devrez créer un endpoint service distinct (et un NLB distinct) pour chaque nœud du cluster.
-
-Consultez la documentation [AWS PrivateLink](/fr/integrations/clickpipes/networking/aws-privatelink) pour plus de détails. Veuillez contacter ClickHouse Support pour obtenir de l&#39;aide.
+Oui, pour les clusters MongoDB hébergés sur AWS (MongoDB Atlas, Amazon DocumentDB et MongoDB auto-hébergé sur AWS). Pour la marche à suivre, consultez le [guide de configuration d&#39;AWS PrivateLink pour les MongoDB ClickPipes](/fr/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-mongodb-clickpipes).
 
 ### Pourquoi la table `_peerdb_raw_mirror_*` est-elle si volumineuse, et comment en limiter la taille ? {#raw-mirror-table-retention}
 

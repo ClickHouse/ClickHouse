@@ -34,13 +34,15 @@ import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHi
 
 <SettingsInfoBlock type="UInt64" default_value="161061273600" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "161061273600"},{"label": "新增设置。限制单次合并整理（compaction）合并中文件的总大小，作用方式与 `max_bytes_to_merge_at_max_space_in_pool` 之于 `MergeTree` 相同。"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "161061273600"},{"label": "新增设置。限制单次压缩合并中文件的总大小，作用方式与 `max_bytes_to_merge_at_max_space_in_pool` 之于 `MergeTree` 相同。"}]}]} />
 
-Iceberg 表单次合并整理合并所涉及数据文件的最大总大小，按这些文件在对象存储中的大小总和计算。
+Iceberg 表单次压缩合并所涉及数据文件的最大总大小，按这些文件在对象存储中的大小总和计算。
 其行为与 `MergeTree` 的 `max_bytes_to_merge_at_max_space_in_pool` 相同：当后台线程池中的空闲槽位少于
 `number_of_free_entries_in_pool_to_lower_max_size_of_merge` 时，该限制会降低为 `max_bytes_to_merge_at_min_space_in_pool`
 (两者均位于 config 的 `merge_tree` 部分) 。
 分区中超出该限制的文件将留待后续合并处理。此设置不适用于应用位置删除文件的合并。
+对于定义了排序顺序的表，该设置还会限制参与合并的已排序连续序列的总大小；此类合并会按排序键范围拆分为多个部分，每部分大小约为
+`iceberg_data_file_size_lower_threshold_compaction` 的两倍，各部分分别写入一个文件，并行执行且独立提交。
 
 ## iceberg_compaction_max_rows_to_merge {#iceberg_compaction_max_rows_to_merge}
 

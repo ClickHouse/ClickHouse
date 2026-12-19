@@ -2,7 +2,7 @@
 title: البدء السريع مع واجهة سطر أوامر Cloud
 ---
 
-تغطي هذه الصفحة تجهيز خدمة ClickHouse Cloud والاتصال بها وتحميل البيانات، وكل ذلك من سطر الأوامر باستخدام [واجهة سطر الأوامر لـ ClickHouse](/ar/concepts/features/interfaces/cli) (`clickhousectl`). الأوامر غير تفاعلية، باستثناء تسجيل الدخول الاختياري عبر `--interactive` وتسجيل الدخول عبر المتصفح في `clickhouse client`. ويُخرج `clickhousectl` بيانات JSON عند استخدام `--json`، كما يُخرجها تلقائيًا عندما يشغّله وكيل برمجة.
+تغطي هذه الصفحة تجهيز خدمة ClickHouse Cloud والاتصال بها وتحميل البيانات، وكل ذلك من سطر الأوامر باستخدام [واجهة سطر الأوامر لـ ClickHouse](/ar/concepts/features/interfaces/cli) (`clickhousectl`). الأوامر غير تفاعلية، باستثناء تسجيل الدخول الاختياري عبر `--interactive`، والموافقة عبر المتصفح على الوصول محدود النطاق، وتسجيل الدخول عبر المتصفح في `clickhouse client`. ويُخرج `clickhousectl` بيانات JSON عند استخدام `--json`، كما يُخرجها تلقائيًا عندما يشغّله وكيل برمجة.
 
 ## المتطلبات المسبقة {#prerequisites}
 
@@ -12,29 +12,49 @@ title: البدء السريع مع واجهة سطر أوامر Cloud
 curl -fsSL https://clickhouse.com/cli | sh
 ```
 
-يثبّت البرنامج النصي `~/.local/bin/clickhousectl` واسمًا بديلًا له هو `chctl`. تأكّد من إضافة `~/.local/bin` إلى متغير `PATH` لديك.
+يثبّت النص البرمجي `~/.local/bin/clickhousectl` واسمًا بديلًا له هو `chctl`. تأكّد من إضافة `~/.local/bin` إلى متغير `PATH` لديك.
 
 ستحتاج أيضًا إلى `jq`.
 
 ستحتاج كذلك إلى حساب ClickHouse Cloud. وإن لم يكن لديك حساب بعد، فإن الأمر `clickhousectl cloud auth signup` يفتح صفحة التسجيل في متصفحك.
 
-يمنح تسجيل الدخول عبر المتصفح (`clickhousectl cloud auth login`) صلاحية القراءة فقط. أما إنشاء خدمة وحذفها، وتشغيل استعلامات SQL عبر واجهة برمجة تطبيقات الاستعلام، فيتطلّب [مفتاح API](/ar/products/cloud/features/admin-features/api/openapi) يملك دوره صلاحية إنشاء الخدمات وإدارة نقاط نهاية API للاستعلامات؛ ويعرض الخيار `--help` لكل أمر الصلاحيات التي يحتاجها. سجّل الدخول باستخدام المفتاح؛ إذ يطالبك الخيار `--interactive` بإدخال المفتاح والـ secret، فلا يُحفَظ الـ secret في سجل الـ shell لديك:
+يمنح تسجيل الدخول عبر المتصفح (`clickhousectl cloud auth login`) صلاحية القراءة فقط. أما إنشاء خدمة وحذفها، وتشغيل استعلامات SQL للكتابة عبر واجهة برمجة تطبيقات الاستعلام، فيتطلّب [مفتاح API](/ar/products/cloud/features/admin-features/api/openapi) يملك دوره صلاحية إنشاء الخدمات وإدارة نقاط نهاية API للاستعلامات؛ ويعرض الخيار `--help` لكل أمر الصلاحيات التي يحتاجها. يمكنك الحصول على بيانات الاعتماد بإحدى طريقتين:
+
+* **مفتاح API محدود النطاق وقصير الأجل (عبر OAuth):** سجّل الدخول باستخدام `clickhousectl cloud auth login`، وثبّت مؤسستك كما هو موضّح أدناه، ثم اطلب صلاحية كتابة تتم الموافقة عليها عبر المتصفح باستخدام:
+
+  ```bash
+  clickhousectl cloud access request --purpose "Run Cloud quickstart"
+  ```
+
+* **مفتاح API موجود:** سجّل الدخول باستخدام `clickhousectl cloud auth login --interactive`، الذي يطالبك بإدخال المفتاح والـ secret، فلا يُحفَظ الـ secret في سجل الـ shell لديك:
+
+  ```bash
+  clickhousectl cloud auth login --interactive
+  ```
+
+  بدلاً من ذلك، يمكنك تمرير `--api-key` و`--api-secret`، أو ضبط متغيرات البيئة `CLICKHOUSE_CLOUD_API_KEY` و`CLICKHOUSE_CLOUD_API_SECRET` (يُوصى بذلك لوكلاء البرمجة والنصوص البرمجية).
+
+يتحقق تسجيل الدخول من صحة بيانات الاعتماد ويعرض الهوية المرتبطة بها، ويمكنك التحقق من بيانات الاعتماد النشطة في أي وقت باستخدام `clickhousectl cloud auth whoami`.
+
+يتطلّب كل أمر من أوامر Cloud تحديد مؤسسة — إذ لا يكتشف `clickhousectl` المؤسسة تلقائيًا أبدًا، حتى عندما لا تتيح بيانات اعتمادك الوصول إلا إلى مؤسسة واحدة. اعرض قائمة مؤسساتك وثبّت إحداها لهذا المشروع:
 
 ```bash
-clickhousectl cloud auth login --interactive
+clickhousectl cloud org list
+clickhousectl cloud use --org <org-id-or-name>
 ```
 
-بدلاً من ذلك، يمكنك تمرير `--api-key` و`--api-secret`، أو ضبط متغيرات البيئة `CLICKHOUSE_CLOUD_API_KEY` و`CLICKHOUSE_CLOUD_API_SECRET`. ويُفضَّل أن يعتمد وكيل البرمجة أو البرنامج النصي على متغيرات البيئة. يتحقق تسجيل الدخول من صحة المفتاح ويعرض الهوية المرتبطة به، ويمكنك التحقق من بيانات الاعتماد النشطة في أي وقت باستخدام `clickhousectl cloud auth whoami`. إذا كنت تنتمي إلى أكثر من مؤسسة، فأضف `--org-id <org-id>` (أو `--org-name <name>`) إلى كل أمر `cloud` في هذا الدليل.
+تستخدم الأوامر التي تُنفَّذ لاحقًا في هذا الدليل المؤسسةَ المثبّتة (مع طباعة ملاحظة موجزة إلى stderr دون تغيير stdout أو مخرجات JSON). ويمكنك أيضًا تمرير `--org <org-id-or-name>` مع كل أمر بدلاً من تثبيت المؤسسة.
 
 ## أنشئ خدمة ClickHouse {#create-service}
 
-أنشئ الخدمة واحفظ الاستجابة. لا تُعرض كلمة مرور المستخدم `default` إلا مرة واحدة، لذا يكتبها الخيار `--dotenv` مع إعدادات الاتصال في الملف `.env` ضمن الدليل الحالي بدلًا من طباعتها:
+أنشئ الخدمة واحفظ الاستجابة. لا تُعرض كلمة مرور المستخدم `default` إلا مرة واحدة، لذا يكتبها الخيار `--dotenv` مع إعدادات الاتصال في الملف `.env` ضمن الدليل الحالي بدلًا من طباعتها (قبل بدء الانتظار). يُبقي الخيار `--wait` الأمر في حالة انتظار حتى يكتمل التجهيز (أي حين تصبح قيمة `state` هي `running`)، مع إرسال معلومات التقدم إلى stderr وإخراج JSON النهائي للخدمة إلى stdout:
 
 ```bash
 clickhousectl cloud clickhouse create \
   --name quickstart-ch \
   --region us-east-1 \
   --dotenv \
+  --wait \
   --json > ch.json
 ```
 
@@ -51,7 +71,7 @@ clickhousectl cloud clickhouse create \
     "name": "quickstart-ch",
     "provider": "aws",
     "region": "us-east-1",
-    "state": "provisioning",
+    "state": "running",
     "endpoints": [
       {
         "host": "quickstart-abc123.us-east-1.aws.clickhouse.cloud",
@@ -71,24 +91,26 @@ clickhousectl cloud clickhouse create \
 }
 ```
 
-استخرج معرّف الخدمة، إذ تحتاج إليه جميع الأوامر اللاحقة:
+استخرج معرّف الخدمة، إذ تحتاج إليه جميع الأوامر اللاحقة عبر `--clickhouse`:
 
 ```bash
 CH_ID=$(jq -r .service.id ch.json)
 ```
 
-لا تحتاج بقية هذا الدليل إلى كلمة المرور؛ إذ يقرؤها تطبيقك من `.env` بوصفها `CLICKHOUSE_PASSWORD`. يحتوي الملف على بيانات اعتماد، لذا احرص على إبقائه خارج نظام التحكم في الإصدارات. إذا فقدت كلمة المرور، أنشئ كلمة مرور جديدة باستخدام `clickhousectl cloud clickhouse reset-password "$CH_ID"`.
+يقبل `--clickhouse` إما معرّف الخدمة أو اسمها الدقيق. يعمل تمرير `--clickhouse "$CH_ID"` بشكل متسق مع جميع الأوامر أدناه، بما في ذلك الأوامر الهدّامة (`stop` و`reset-password` و`delete`) التي تتجاهل الخدمة المثبّتة عبر `cloud use`.
+
+لا تحتاج بقية هذا الدليل إلى كلمة المرور؛ إذ يقرؤها تطبيقك من `.env` بوصفها `CLICKHOUSE_PASSWORD`. يحتوي الملف على بيانات اعتماد، لذا احرص على إبقائه خارج نظام التحكم في الإصدارات. إذا فقدت كلمة المرور، أنشئ كلمة مرور جديدة باستخدام `clickhousectl cloud clickhouse reset-password --clickhouse "$CH_ID"`.
 
 تُنشأ الخدمات باستخدام `clickhousectl` افتراضيًا مع قائمة وصول لعناوين IP تسمح بالوصول من جميع العناوين (`0.0.0.0/0`). لتقييد الوصول، مرّر `--ip-allow` عند إنشاء الخدمة؛ راجع [&quot;إعداد عوامل تصفية IP&quot;](/ar/products/cloud/guides/security/connectivity/setting-ip-filters).
 
 ## انتظر حتى يكتمل تجهيز الخدمة {#wait-for-provisioning}
 
-يستغرق التجهيز نحو دقيقة. تحقّق دوريًا حتى تصبح الحالة `running`:
+يستغرق التجهيز نحو دقيقة واحدة. وعند تمرير `--wait` إلى الأمر `cloud clickhouse create` أعلاه، ينتظر الأمر تلقائيًا حتى تصبح قيمة `state` هي `running` (بحدٍّ أقصى يحدده `--wait-timeout <seconds>`، وقيمته الافتراضية `600`).
+
+إذا حذفت `--wait` ليعود `create` فورًا، فستتضمن استجابة JSON كائن `next` يحتوي على أمر الاستطلاع المطلوب بالضبط، ويمكنك حينها استطلاع حالة الخدمة إلى أن تصبح `running`:
 
 ```bash
-while [ "$(clickhousectl cloud clickhouse get "$CH_ID" --json | jq -r .state)" != "running" ]; do
-  sleep 15
-done
+clickhousectl cloud clickhouse get --clickhouse "$CH_ID" --json | jq -r .state
 ```
 
 ## تشغيل SQL باستخدام واجهة برمجة تطبيقات الاستعلام {#run-sql}
@@ -96,7 +118,7 @@ done
 يُشغّل الأمر `clickhousectl cloud clickhouse query` استعلامات SQL عبر HTTP، دون الحاجة إلى ملف تنفيذي محلي لـ `clickhouse` أو إلى كلمة مرور الخدمة. عند الاستدعاء الأول، يضيف clickhousectl مفتاح API الخاص بك إلى نقطة نهاية API للاستعلام الخاصة بالخدمة، وينشئ نقطة النهاية إن لم تكن موجودة، دون إنشاء أي مفتاح جديد. ولجعل الأمر يفشل بدلاً من ذلك، مرّر الخيار `--no-auto-enable`:
 
 ```bash
-clickhousectl cloud clickhouse query "$CH_ID" --json --query "SHOW databases"
+clickhousectl cloud clickhouse query --clickhouse "$CH_ID" --json --query "SHOW databases"
 ```
 
 يُوجَّه السطر الأول من الإخراج أدناه إلى stderr، ولا يظهر إلا عندما تُغيّر واجهة سطر الأوامر نقطة النهاية:
@@ -109,15 +131,15 @@ Binding the authenticated API key to the Query API endpoint for service 'quickst
 {"name":"system"}
 ```
 
-يكون الإخراج افتراضيًا بصيغة `PrettyCompact` عند العرض في طرفية، وبصيغة `TabSeparated` عند توجيهه عبر أنبوب (pipe)، وبصيغة `JSONEachRow` عندما يشغّل وكيل برمجة الأمر. يختار الخيار `--json` المستخدم أعلاه صيغة `JSONEachRow`؛ أما لأي صيغة أخرى، فمرّر `--format` بدلًا منه (لا يمكن الجمع بين `--json` و`--format`). ولذلك ينبغي لأي برنامج نصي يحلّل الإخراج أن يمرّر أحدهما دائمًا.
+يكون الإخراج افتراضيًا بصيغة `PrettyCompact` عند العرض في طرفية، وبصيغة `TabSeparated` عند توجيهه عبر مسار استيعاب البيانات (pipe)، وبصيغة `JSONEachRow` عندما يشغّل وكيل برمجة الأمر. يختار الخيار `--json` المستخدم أعلاه صيغة `JSONEachRow`؛ أما لأي صيغة أخرى، فمرّر `--format` بدلًا منه (لا يمكن الجمع بين `--json` و`--format`). ولذلك ينبغي لأي برنامج نصي يحلّل الإخراج أن يمرّر أحدهما دائمًا.
 
 ## إنشاء قاعدة بيانات وجدول {#create-database-and-table}
 
 ```bash
-clickhousectl cloud clickhouse query "$CH_ID" \
+clickhousectl cloud clickhouse query --clickhouse "$CH_ID" \
   --query "CREATE DATABASE IF NOT EXISTS helloworld"
 
-clickhousectl cloud clickhouse query "$CH_ID" \
+clickhousectl cloud clickhouse query --clickhouse "$CH_ID" \
   --query "CREATE TABLE helloworld.my_first_table (
     user_id UInt32,
     message String,
@@ -130,7 +152,7 @@ clickhousectl cloud clickhouse query "$CH_ID" \
 يطبع كل أمر `OK` على stderr. أدرج بضعة صفوف:
 
 ```bash
-clickhousectl cloud clickhouse query "$CH_ID" <<'SQL'
+clickhousectl cloud clickhouse query --clickhouse "$CH_ID" <<'SQL'
 INSERT INTO helloworld.my_first_table (user_id, message, timestamp, metric) VALUES
   (101, 'Hello, ClickHouse!', now(), -1.0),
   (102, 'Insert a lot of rows per batch', yesterday(), 1.41421),
@@ -142,7 +164,7 @@ SQL
 تحقّق من نجاح العملية:
 
 ```bash
-clickhousectl cloud clickhouse query "$CH_ID" --json \
+clickhousectl cloud clickhouse query --clickhouse "$CH_ID" --json \
   --query "SELECT * FROM helloworld.my_first_table ORDER BY timestamp"
 ```
 
@@ -165,11 +187,11 @@ clickhousectl cloud clickhouse query "$CH_ID" --json \
 103,Use FORMAT to specify the format,2022-02-21 10:43:30,678.90
 ```
 
-تقرأ `INSERT ... FORMAT` البيانات من stdin، لذا مرّر الاستعلام والملف معًا عبر pipe:
+تقرأ `INSERT ... FORMAT` البيانات من stdin، لذا مرّر الاستعلام والملف معًا عبر مسار استيعاب البيانات:
 
 ```bash
 printf 'INSERT INTO helloworld.my_first_table FORMAT CSV\n' | cat - data.csv \
-  | clickhousectl cloud clickhouse query "$CH_ID"
+  | clickhousectl cloud clickhouse query --clickhouse "$CH_ID"
 ```
 
 تتوقف واجهة برمجة تطبيقات الاستعلام عن الانتظار بعد نحو 30 ثانية، وقد يكون أمر `INSERT` الذي انتهت مهلته قد نُفِّذ فعلًا، لذا افحص عدد الصفوف قبل إعادة المحاولة. أما الملفات الكبيرة، فاستخدم لها [`clickhouse client`](#native-client) بدلًا من ذلك.
@@ -177,7 +199,7 @@ printf 'INSERT INTO helloworld.my_first_table FORMAT CSV\n' | cat - data.csv \
 تحقّق من إدراج الصفوف الجديدة:
 
 ```bash
-clickhousectl cloud clickhouse query "$CH_ID" --json \
+clickhousectl cloud clickhouse query --clickhouse "$CH_ID" --json \
   --query "SELECT count() FROM helloworld.my_first_table"
 ```
 
@@ -196,7 +218,7 @@ clickhousectl local use latest
 يبحث `cloud clickhouse client` عن المضيف والمنفذ الخاصين بالخدمة، ثم يفتح `clickhouse client` عبر TLS الأصلي. يتولى العميل تسجيل دخولك عبر المتصفح بصفتك مستخدم Cloud، فلا حاجة إلى كلمة مرور، لكن لا بد أن يُكمل شخصٌ ما عملية تسجيل الدخول بنفسه؛ لذا ينبغي للنصوص البرمجية ووكلاء البرمجة استخدام `cloud clickhouse query` بدلًا من ذلك. عند استخدام `--query`، تُطبع النتيجة ثم ينهي العميل عمله؛ أما بدونه، فستظهر لك موجّه الأوامر التفاعلي (`:)`) الذي يمكنك الخروج منه باستخدام `exit`:
 
 ```bash
-clickhousectl cloud clickhouse client "$CH_ID" \
+clickhousectl cloud clickhouse client --clickhouse "$CH_ID" \
   --query "SELECT * FROM helloworld.my_first_table ORDER BY timestamp FORMAT TabSeparated"
 ```
 
@@ -213,7 +235,7 @@ clickhousectl cloud clickhouse client "$CH_ID" \
 يتيح الأمر نفسه تحميل الملفات التي يقرؤها العميل من جهازك باستخدام `FROM INFILE`. ولا يخضع لمهلة واجهة برمجة تطبيقات الاستعلام، لذا استخدمه مع الملفات الكبيرة:
 
 ```bash
-clickhousectl cloud clickhouse client "$CH_ID" \
+clickhousectl cloud clickhouse client --clickhouse "$CH_ID" \
   --query "INSERT INTO helloworld.my_first_table FROM INFILE 'data.csv' FORMAT CSV"
 ```
 
@@ -221,10 +243,10 @@ clickhousectl cloud clickhouse client "$CH_ID" \
 
 ## التنظيف {#cleanup}
 
-يؤدي حذف الخدمة إلى إزالة جميع بياناتها نهائيًا. يوقف الخيار `--force` الخدمة قيد التشغيل أولًا وينتظر اكتمال إيقافها، وقد يستغرق ذلك عدة دقائق:
+يؤدي حذف الخدمة إلى إزالة جميع بياناتها نهائيًا. يوقف الخيار `--force` الخدمة قيد التشغيل أولًا وينتظر اكتمال إيقافها قبل الحذف؛ أما إضافة `--wait` فتجعله ينتظر أيضًا حتى يكتمل الحذف (تشترك المرحلتان في الخيار `--wait-timeout`، وقيمته الافتراضية `600` ثانية):
 
 ```bash
-clickhousectl cloud clickhouse delete "$CH_ID" --force
+clickhousectl cloud clickhouse delete --clickhouse "$CH_ID" --force --wait
 ```
 
-للاحتفاظ بالبيانات مع إيقاف تكاليف الحوسبة، أوقف الخدمة باستخدام `clickhousectl cloud clickhouse stop "$CH_ID"` بدلًا من ذلك.
+للاحتفاظ بالبيانات مع إيقاف تكاليف الحوسبة، أوقف الخدمة باستخدام `clickhousectl cloud clickhouse stop --clickhouse "$CH_ID"` بدلًا من ذلك (أضف `--wait` للانتظار حتى يكتمل إيقافها).

@@ -63,6 +63,54 @@ $reader.Close()
 $conn.Close()
 ```
 
+## Linux へのインストール {#installation-on-linux}
+
+[https://github.com/ClickHouse/clickhouse-odbc/releases/latest](https://github.com/ClickHouse/clickhouse-odbc/releases/latest)
+で公開されている各リリースには、x86&#95;64 Linux 向けのビルド済みドライバー `clickhouse-odbc-linux-Clang-UnixODBC-Release.zip` が含まれています。このドライバーは
+[unixODBC](https://www.unixodbc.org/) ドライバーマネージャーを介して使用するため、事前に unixODBC をインストールしておいてください。たとえば Debian や Ubuntu では
+`sudo apt install unixodbc` でインストールできます。
+
+アーカイブをダウンロードし、`/opt/clickhouse-odbc` などの任意のディレクトリにドライバーを展開します:
+
+```bash
+curl -LO https://github.com/ClickHouse/clickhouse-odbc/releases/latest/download/clickhouse-odbc-linux-Clang-UnixODBC-Release.zip
+unzip clickhouse-odbc-linux-Clang-UnixODBC-Release.zip
+sudo mkdir -p /opt/clickhouse-odbc
+sudo tar -xzf clickhouse-odbc-*-Linux.tar.gz -C /opt/clickhouse-odbc --strip-components=1
+```
+
+アーカイブには、ANSI ドライバー `lib/libclickhouseodbc.so`、Unicode ドライバー `lib/libclickhouseodbcw.so`、および
+`share/doc/clickhouse-odbc/config` 内のサンプル設定ファイルが含まれています。
+
+`/etc/odbcinst.ini` に以下の内容を追加して、ドライバーを登録します。
+
+```ini
+[ClickHouse ODBC Driver (ANSI)]
+Description = ODBC Driver (ANSI) for ClickHouse
+Driver      = /opt/clickhouse-odbc/lib/libclickhouseodbc.so
+
+[ClickHouse ODBC Driver (Unicode)]
+Description = ODBC Driver (Unicode) for ClickHouse
+Driver      = /opt/clickhouse-odbc/lib/libclickhouseodbcw.so
+```
+
+次に、`~/.odbc.ini` でデータソースを定義し、URL、ユーザー、パスワードを設定します:
+
+```ini
+[ClickHouse]
+Driver   = ClickHouse ODBC Driver (Unicode)
+Url      = http://127.0.0.1:8123/
+Username = default
+Password =
+```
+
+ドライバーの動作を確認するには、unixODBC に付属の `isql` ツールでクエリを実行します。ClickHouseサーバーの
+バージョンが表示されるはずです:
+
+```bash
+echo "select version()" | isql -b ClickHouse
+```
+
 ## 設定パラメーター {#configuration-parameters}
 
 以下のパラメータは、ClickHouse ODBC
@@ -101,6 +149,63 @@ Driver={ClickHouse ODBC Driver (Unicode)};Url=http://localhost:8123/;Username=de
 ```plaintext
 Driver={ClickHouse ODBC Driver (Unicode)};Url=https://you-instance-url.gcp.clickhouse.cloud:8443/;Username=default;Password=your-password
 ```
+
+## ポスト量子 TLS {#post-quantum-tls}
+
+ドライバーには TLS の鍵交換に関する設定はありません。ドライバーが提示する鍵交換グループは TLS ライブラリによって決まり、
+サーバーはその中から 1 つを選択します。ポスト量子鍵交換を利用できるのは、TLS 1.3 による HTTPS 接続の場合に限られます。
+デフォルト設定の ClickHouse 25.11 以降、および 25.8.23 以降の 25.8 LTS (長期サポート) リリースでは、
+クライアントが提示していればハイブリッドグループ `X25519MLKEM768` が選択されます。
+プロキシまたはロードバランサーが TLS を終端する場合、ドライバーは ClickHouse ではなく、そのコンポーネントとの間でグループをネゴシエートします。
+サーバー側の設定や、サーバーのエンドポイントでネゴシエートされる内容の確認方法については、
+[ClickHouse はポスト量子暗号を使用していますか？](/ja/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography)
+を参照してください。
+
+* **Linux:** ドライバーは独自の OpenSSL を静的リンクで同梱しているため、システムの OpenSSL のバージョンは
+  影響しません。バージョン 1.6.0 以降では、これは OpenSSL 3.5 です。それ以前のバージョンには、ポスト量子グループに対応していない古い OpenSSL が
+  同梱されています。`OPENSSL_CONF` 環境変数が設定されている場合、ドライバーはその変数が指す OpenSSL 設定ファイルを
+  読み込みます。設定されていない場合は、`/etc/ssl/openssl.cnf` を読み込みます。そのファイルに `Groups` 設定がない場合、ドライバーは
+  `X25519MLKEM768` を最優先で提示します。古典的グループには対応しているものの `X25519MLKEM768` には対応していないサーバーに対しては、その
+  古典的グループを使用します。ハイブリッドグループのうち、ドライバーがデフォルトで提示するのは `X25519MLKEM768` のみです。
+  `SecP256r1MLKEM768` や `SecP384r1MLKEM1024` など、他のハイブリッドグループのみに対応するサーバーに対しては、TLS ハンドシェイクが
+  失敗します。
+
+  `Groups` 設定は、ドライバーが提示するグループを置き換えます。この設定は Linux ディストリビューションのファイルで指定されている場合があります。
+  例えば、Rocky Linux 9.9 ではデフォルトの暗号ポリシーにより古典的グループのみが設定されます。
+  [How to require it](/ja/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography#how-to-require-it)
+  のファイルで、この設定を記述する場所を確認できます。`Groups` 設定における `DEFAULT` は、`Groups` 設定がない場合にドライバーが提示する
+  グループの一覧を表します。`Groups = DEFAULT` の場合、ドライバーは `X25519MLKEM768` とデフォルトの古典的グループを提示します。
+  グループを追加するには、`DEFAULT` の後に記述します。例えば、`SecP384r1MLKEM1024` のみに対応するサーバー向けには、
+  `Groups = DEFAULT:SecP384r1MLKEM1024` を設定します。デフォルト設定の ClickHouseサーバーとポスト量子鍵交換を行うには、
+  `DEFAULT` を含まない一覧に `X25519MLKEM768` を含める必要があります。古典的グループのみに対応するサーバーにも接続するには、
+  一覧にそのいずれか (例えば `X25519`、`P-256`、`P-384`) を含める必要があります。一覧が
+  `X25519MLKEM768:X25519` の場合、TLS 1.3 に対応し、かつ `P-256` または `P-384` のみに対応するサーバーは接続を拒否します。
+  `Groups` 設定に同梱の OpenSSL が認識しないグループが指定されている場合、ドライバーはその設定を無視し、エラーも
+  出しません。その場合はデフォルトのグループを提示します。そのため、&quot;How to require it&quot; のファイルでグループ名のスペルを誤ると、
+  ドライバーが古典的グループで接続してしまう可能性があります。
+
+  `OPENSSL_CONF` が
+  [How to require it](/ja/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography#how-to-require-it)
+  のファイルを指している場合、ドライバーは `X25519MLKEM768` 以外のグループを提示しません。この場合、TLS 1.3 には対応しているものの
+  `X25519MLKEM768` には対応していないサーバーへの接続は、SQLSTATE `HY000` とメッセージ `TLS connect error: ... handshake failure` で失敗します。
+  ドライバーはファイルの `MinProtocol` 行を無視し、TLS 1.2 も受け入れます。そのため、TLS 1.2 のみに対応するサーバーに対しては、
+  ポスト量子ではない RSA または DHE 鍵交換で接続する可能性があります。`OPENSSL_CONF` はドライバーだけでなく、
+  アプリケーション内の他の OpenSSL ライブラリにも適用されます。
+
+  デフォルトでは、`SQLConnect` と `SQLDriverConnect` の時点ではサーバーへの接続は確立されません。TLS エラーは、クエリを送信する最初の
+  呼び出しで返されます。例えば、`SQLExecDirect`、`SQLExecute`、`SQLPrepare` 後の `SQLNumResultCols`、
+  `SQLTables`、`SQLColumns`、`SQL_DBMS_VER` を指定した `SQLGetInfo` などです。DSN または接続文字列で
+  `VerifyConnectionEarly=on` が設定されている場合は、`SQLConnect` または `SQLDriverConnect` がエラーを返します。
+* **macOS:** ドライバーは macOS の TLSスタックではなく、Linux と同じ同梱の OpenSSL を使用します。Linux についての記述が
+  そのまま当てはまります。
+* **Windows:** ドライバーは Windows の TLS スタック (Schannel) を使用するため、グループは Windows 側の設定によって決まります。
+  Schannel がハイブリッドグループをサポートするのは、Microsoft が公開している Windows 11 および Windows Server 2025 Insider Preview のビルド以降に限られます。
+  `X25519MLKEM768` の Windows での名前は `x25519_mlkem768` です。ハイブリッドグループは TLS 1.3 でのみ動作し、
+  デフォルトでは無効になっています。有効にするには、マシンの管理者がグループ ポリシーまたは TLS
+  PowerShell コマンドレットを使用します。詳しくは
+  [TLS supported groups in Windows](https://learn.microsoft.com/windows/win32/secauthn/tls-supported-groups-in-windows-11-24h2-and-later) を参照してください。
+  リストには従来のグループも残しておいてください。Windows はリスト内のグループのみを使用するため、
+  ハイブリッドグループに対応していないサーバーと接続するには従来のグループが必要です。
 
 ## Microsoft Power BI との連携 {#powerbi-integration}
 

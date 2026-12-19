@@ -1,0 +1,128 @@
+---
+slug: /use-cases/observability/clickstack/demo-days/2026/2026-12-04
+title: 'デモデイズ - 2026-12-04'
+sidebarTitle: '2026-12-04'
+description: '2026-12-04 の ClickStack デモデー'
+doc_type: 'guide'
+keywords: ['ClickStack', 'Demo days']
+---
+
+## データソースから始める探索プロトタイプ {#explore-prototype-starting-from-the-data-source}
+
+*デモ担当者: [@elizabetdev](https://github.com/elizabetdev)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/VNja6oHWuKs" title="YouTube ビデオプレーヤー" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+**これは探索的な取り組みであり、リリースを確約するものではありません。**
+
+現在の Chart Explorer では、クエリを作成する前に可視化を選択する必要があります。このプロトタイプでは、データを起点にします。ログなどのログソースを選択し、検索形式のフィルタで絞り込みます (たとえば `ServiceName` が特定のサービスと等しい、といった条件) 。次に、結果の表示方法を選びます。イベントパターン、テーブル、または棒グラフで表示でき、棒グラフはデフォルトで `SeverityText` ごとにグループ化されますが、別のカラムでグループ化することもできます。クエリビルダーの使い方を知らなくても、役立つチャートを手軽に作成できるようにすることが狙いです。
+
+メトリクスについては、ログソース内のすべてのメトリクスを一覧表示するブラウズビューを用意しています。デモでは、3,000 強のメトリクスのうち 24 件が一度に表示されていました。メトリクス名などで一覧を絞り込み、メトリクスをクリックするとチャートとして開けます。
+
+いずれのチャートもチャートエディタで開いて、ダッシュボードに追加できます。さらに、現在の Chart Explorer とほぼ同じように動作する **Charts** モードや、ページ上部からクエリを直接記述できる詳細設定モードも備えています。
+
+まだ初期段階の探索であり、特にメトリクス周りの機能は未完成です。使い勝手についてのフィードバックをぜひお寄せください。
+
+**関連 プルリクエスト:** まだありません (リリース済みの機能ではなく、プロトタイプのため)
+
+## Chart Explorer のコントロールの再編成 {#reorganising-the-chart-explorer-controls}
+
+*デモ担当者: [@elizabetdev](https://github.com/elizabetdev)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/VNja6oHWuKs?start=176" title="YouTube ビデオプレーヤー" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+**これは探索的な取り組みであり、リリースを約束するものではありません。**
+
+Chart Explorer には、コントロールが何行にもわたって積み重なっています。チャート名フィールドは上部にありますが、使用されるのはダッシュボードへの保存時だけです。また、チャートタイプのタブは単独で 1 行を占めています。実行ボタンと時間選択はエディタの下にあり、**表示設定** はページの上にドロワーとして開き、アラートエディタは右側に開きます。さらに、系列に適用した Lucene フィルタは、SQL に切り替えると、引き続き適用されているにもかかわらず表示されなくなります。そのため、何が実行されているのかを把握しにくく、クエリを再入力してしまいがちです。
+
+[#3864](https://github.com/ClickHouse/ClickStack/pull/3864) では、よりコンパクトなレイアウトをプロトタイプとして実装しています。Builder・SQL・PromQL の切り替えスイッチ、データソースのコントロール、チャートタイプ、実行ボタン、時間選択は、すべて 1 つのヘッダー行にまとめられます。チャートタイプのタブは、探索のプロトタイプと同じコンポーネントを使ったセレクトに置き換えられます。**表示設定** はアラートエディタと同じ右側のパネルに移動するため、変更中もプレビューを確認できます。両者は同時には開けず、どちらか一方のみ表示されます。AIアシスタントもサイズ変更可能な右側のパネルで開き、直前の変更を元に戻すこともできます。
+
+チャート名フィールドは削除され、Explorer のチャートは、ラベル付きの **Save to dashboard** ボタンで保存すると自動的に名前が付けられます。各系列はカードに表示され、チャート内の線の色と一致するスウォッチが付きます。色は系列キーでソートした後に割り当てられるため、レンダリングされたチャートから色を読み取っています。Markdown は Explorer では使用できなくなりますが、ダッシュボードのタイルでは引き続き使用できます。
+
+いくつかのトレードオフもあります。チャートタイプのセレクトはタブほど分かりやすくないため、慣れるまでは各アイコンにカーソルを合わせて、それぞれが何を表すかを確認する必要があるかもしれません。また、アシスタントによる変更を元に戻すと、それ以降に行った編集も上書きされます。サイドパネルを開くとエディタの幅が狭くなり、系列フィルタのスペースも少なくなります。この PR は do not merge とマークされています。目的はコントロールの最適な配置を探ることであり、有効な変更は個別の プルリクエスト に分割される予定です。レイアウトについて、ぜひフィードバックをお寄せください。
+
+**関連するプルリクエスト:** [#3864](https://github.com/ClickHouse/ClickStack/pull/3864) Chart Explorer の UI をリフレッシュし、AIアシスタントのコントロールを明確化 (オープン)
+
+## MCP を通じた Observability アプリ の構築 {#building-observability-apps-through-mcp}
+
+*デモ担当者: [@pulpdrew](https://github.com/pulpdrew)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/VNja6oHWuKs?start=438" title="YouTube ビデオプレーヤー" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+Observability アプリ は ClickHouse オブザーバビリティの機能の一つです。チームに必要なワークフローを説明するだけで、ライブデータを扱う対話型アプリケーションが作成されます。カスタム可視化、コントロール、相互に連動するビューを備え、すべて SQL で動作します。アプリ は現在ベータ版で、ClickStack MCPサーバーに対応しています。UI 上で アプリ に対して行える操作は、すべて MCP を通じてエージェントからも実行できます。アプリ の背景にある考え方については、[ベータ版の発表](https://clickhouse.com/blog/announcing-observability-apps-in-beta)で詳しく説明しています。
+
+デモでは、Claude に MCP を使って MCP の使用量を監視するアプリを作成するよう依頼しました。Claude はアプリを構築し、そのリンクを返しました。続けてユーザー別の内訳を追加するよう依頼すると、Claude は既存のアプリをその場で編集しました。
+
+アプリ内のチャットパネルには、MCP を通じて行われた変更がすべて記録されます。また、変更のたびにバージョンが作成されるため、以前のバージョンに戻すこともできます。アプリ内チャットで編集を続ける場合は、チャット履歴とバージョン一覧がコンテキストとして使われます。
+
+MCPサーバーはアプリの一覧取得と個別の取得に対応しているため、エージェントは新しいアプリを構築する際に、アクセス可能なダッシュボードやその他のリソースとあわせて既存のアプリを参照できます。アプリは MCP を通じて共有することもできます。
+
+デモでエージェントが最初に行ったのは、アプリ作成ガイドの呼び出しでした。このガイドにはダッシュボード作成ガイドと同様に、SDK や利用可能なインターフェイスを含むアプリの構築方法が記載されています。アプリガイドは MCP ツールとして公開されているため、エージェントはアプリを構築するたびに、スラッシュコマンドを手動で実行しなくてもこのガイドを取得できます。
+
+**関連 プルリクエスト:** オープンソースのリポジトリにはありません。Observability アプリ とその MCP ツールは、Cloud の ClickHouse オブザーバビリティの一部として提供されています
+
+## テキストでのデータソース変数と接続変数の参照 {#referencing-data-source-and-connection-variables-in-text}
+
+*デモ担当者: [@pulpdrew](https://github.com/pulpdrew)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/VNja6oHWuKs?start=594" title="YouTube ビデオプレーヤー" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+これまで、データソース型または接続型のダッシュボード変数は、クエリビルダーと生のSQLのどちらを使う場合でも、タイルのログソースおよび接続の入力欄でしか使用できず、テキスト内で参照することはできませんでした。今回の変更により、`$src` はSQL、ビルダーのフィールド、Markdownタイル内で展開されるようになりました。個別のフィールドである `${src.id}`、`${src.name}`、`${src.table}`、`${src.database}` も同様に展開されます。メトリクスのログソースでは、`${src.table.gauge}` や `${src.table.histogram}` のように、種類ごとのテーブルも参照できます。接続変数では `$conn`、`${conn.name}`、`${conn.id}` を利用できます。
+
+新しい `sqlidentifier` 変数フォーマットは、各値をバッククォートで囲みます。これにより、スペースなど引用符で囲む必要がある文字を含むデータベース名やテーブル名もSQLで使用できます。ログソースのテーブルフィールドとデータベースフィールドではこれがデフォルトのため、`FROM $src` は引用符で囲まれたデータベース名とテーブル名に展開され、両者の間のドットは引用符で囲まれません。名前とIDのデフォルトは `sqlstring` です。`sqlidentifier` は通常の値の変数にも適用できます。このフォーマットはSQLの補完候補と、MCPプロンプトのフォーマット表に表示されます。
+
+テキストでこれらの変数のいずれかを参照しているタイルでは、アラートが無効になります。アラートはすべての変数が未選択の状態で実行されるため、クエリの `FROM` が空になってしまうからです。チャートエディタではアラートボタンが無効化され、その理由を説明するツールチップが表示されます。また、APIおよびMCPの保存処理では、こうしたアラートの作成が拒否されます。ダッシュボードを保存すると、該当するタイルの既存のアラートも削除されます。これは、変数を使用してログソースを選択するタイルの既存の動作と同じです。
+
+これらの参照は依存フィルタでも機能するため、フィルタのオプションを取得するクエリで `${logs.name}` などのフィールドを使用できます。SQLとPromQLの補完候補には各変数のフィールドと現在の展開結果が表示され、未選択の変数を参照するタイルは選択されるまで待機します。
+
+MCPでは、`clickstack_query_tile` と `clickstack_query_tiles` が、`variableValues` またはダッシュボードに保存された選択内容を使用して同じ参照を展開します。変数が未選択の場合、複数の値が選択されている場合、または変数の選択肢にない値が指定されている場合、ツールは該当する変数名を示すエラーを返します。以前は、こうした場合に生成された不正なSQLがそのままClickHouseに送信されていました。
+
+**関連プルリクエスト:** [#3889](https://github.com/ClickHouse/ClickStack/pull/3889) データソース変数と接続変数へのフィールド参照を追加、[#3890](https://github.com/ClickHouse/ClickStack/pull/3890) テキストでデータソース変数または接続変数を参照するタイルでのアラートをブロック、[#3892](https://github.com/ClickHouse/ClickStack/pull/3892) タイルのテキスト内のデータソース変数と接続変数の参照を展開、[#3893](https://github.com/ClickHouse/ClickStack/pull/3893) テキストでデータソースおよび接続のダッシュボード変数を参照
+
+## All オプションと依存フィルタを備えた SQL クエリ変数 {#sql-query-variables-all-option-and-dependent-filters}
+
+*デモ担当者: [@karl-power](https://github.com/karl-power)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/VNja6oHWuKs?start=733" title="YouTube ビデオプレーヤー" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+数週間前に追加された SQL クエリフィルタは、ClickHouse クエリの最初のカラムの値をダッシュボードのドロップダウンに投入します。このクエリでは、時間マクロ、接続、フィルタにログソースが設定されている場合の `$__sourceTable` と `$__filters`、さらに `$__filter(column, $var)` による他のフィルタの選択内容を使用できます。フィルタエディタでは、変数とマクロを展開した生成された SQL が **Preview values** の下に表示されるようになりました。クエリは最初のカラムに対する `SELECT DISTINCT` でラップされるため、自分で `DISTINCT` を追加する必要はなく、ドロップダウンに重複が表示されることもありません。
+
+静的リストフィルタと SQL クエリフィルタで「All」オプションを提供できるようになりました。複数選択フィルタの **Include &quot;All&quot; option** チェックボックスで有効にできます。All を選択すると、フィルタが返すすべてのオプションが選択されます。タイル内では、`$var` と `$__filter(col, $var)` はオプションの全一覧に展開され、`$__conditionalAll(cond, $var)` は `1=1` となってタイルにフィルタが適用されません。この動作は Grafana の ClickHouse プラグインと同じです。
+
+この違いが重要になるのは、あるフィルタが別のフィルタの選択肢を絞り込む場合です。デモでは、サービスフィルタのクエリが重大度フィルタを参照していました。重大度を選択すると、選択可能なサービスは 5 つから 3 つに減りました。サービスフィルタで All を選択した状態では、`$__filter` を使用するチャートはその 3 つのサービスをクエリしました。一方、`$__conditionalAll` を使用する同一のチャートは、生成された SQL にサービスの条件が含まれていないため、5 つすべてを返しました。
+
+参照先のフィルタが All に設定されている場合、依存するドロップダウンはそのオプションの全一覧を受け取るようになりました。以前は All を制約なしとして扱っていたため、その一覧に含まれない値がオプションとして表示されることがありました。依存するドロップダウンはオプションの読み込み完了を待ち、読み込みに失敗した場合や一覧が 1,000 件を超えた場合は、クエリを実行せずにエラーを表示します。また、All に設定されたフィルタはダッシュボードのリフレッシュのたびにオプションを再取得するため、ページを再読み込みしなくても新しいサービスやリージョンがタイルに反映されます。
+
+オプションクエリが互いを参照し合う 2 つのフィルタは、いつまでも待機し続けてしまいます。All を提供するフィルタがループに含まれる場合、Grafana と同様に、両方のフィルタとそれらを使用するタイルが無効化され、該当するフィルタ名を示す警告が表示されます。フィルタエディタではループを生じる参照を保存できないため、この状態になるのはダッシュボードの JSON をインポートした場合のみです。参照を削除すると警告は解消されます。MCP の `clickstack_save_dashboard` はこうしたループについて警告し、`query_tile` と `query_tiles` はループしているフィルタに All が渡されると失敗します。
+
+オプションクエリは 30 秒で停止して部分的な結果を返し、フィルタと影響を受けるタイルに警告が表示されます。クエリ式フィルタと PromQL ラベルフィルタでは、オプション一覧に上限があり、時間範囲にスコープされているため、All では値が漏れる可能性があります。そのため、これらのフィルタでは All を使用できません。
+
+**関連 プルリクエスト:** [#3672](https://github.com/ClickHouse/ClickStack/pull/3672) SQL&#95;QUERY ダッシュボードフィルタ型をスキーマに追加、[#3674](https://github.com/ClickHouse/ClickStack/pull/3674) API、外部 API、MCP で SQL&#95;QUERY ダッシュボードフィルタを受け付けるよう対応、[#3678](https://github.com/ClickHouse/ClickStack/pull/3678) SQLクエリによるダッシュボードフィルタを作成し、そのドロップダウンに値を補完、[#3691](https://github.com/ClickHouse/ClickStack/pull/3691) SQLクエリによるダッシュボードフィルタでログソースを任意で指定可能に、[#3714](https://github.com/ClickHouse/ClickStack/pull/3714) SQL フィルタからログソース変数を参照可能に、[#3719](https://github.com/ClickHouse/ClickStack/pull/3719) SQLクエリフィルタのフォローアップ: テーブルの自動補完、型のリネーム、型切り替えの修正、E2E テスト、[#3823](https://github.com/ClickHouse/ClickStack/pull/3823) SQLクエリフィルタのプレビューに生成された SQL を表示、[#3830](https://github.com/ClickHouse/ClickStack/pull/3830) ダッシュボードフィルタの「All」オプションに向けた基盤を追加、[#3847](https://github.com/ClickHouse/ClickStack/pull/3847) 静的リストのダッシュボードフィルタに「All」オプションを追加、[#3861](https://github.com/ClickHouse/ClickStack/pull/3861) SQLクエリによるダッシュボードフィルタに「All」オプションを追加、[#3862](https://github.com/ClickHouse/ClickStack/pull/3862) ダッシュボードのリフレッシュごとに SQLクエリの「All」オプションを再フェッチ、[#3896](https://github.com/ClickHouse/ClickStack/pull/3896) 依存フィルタ内で SQLクエリフィルタの「All」を展開し、ループを無効化
+
+## 組織APIキーの利用先を MCP または External API に制限する {#restricting-organization-api-keys-to-mcp-or-the-external-api}
+
+*デモ担当者: [@brandon-pereira](https://github.com/brandon-pereira)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/VNja6oHWuKs?start=1033" title="YouTube ビデオプレーヤー" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+数週間前に Jordan が追加した組織APIキーは、個人ではなくチームが所有するキーです。そのため、キーを設定した担当者がチームを離れても、Terraform、CI などの自動化処理は引き続き動作します。これまで、これらのキーは個人キーと同じく、`/api/v2` の External API と MCPサーバーのどちらでも使用できました。つまり、MCPクライアントに渡したキーで External API を呼び出し、MCP ツールが意図的に非表示にしている接続まで閲覧できてしまう状態でした。
+
+今後は、組織APIキーの作成時にチーム設定の **Restrict where this key can be used** チェックボックスを使用して、利用先を 1 つに制限できます。例えば、Terraform 用のキーは External API に、エージェント用のキーは MCP に限定できます。この制限は作成後に変更できません。制限のないキーは引き続き両方の利用先で使用でき、キー一覧に新たに追加された **Access** カラムには All、MCP、API のいずれかが表示されます。この変更は、ガバナンスとコンプライアンスに関する要望を受けて行われたものです。
+
+キーには `allowedSurfaces: ['mcp']` または `['api']` が保存されます。`requireOrgKeySurface` ミドルウェアは、すべての `/api/v2` ルートと `POST /mcp` で、キーの検証後に実行されます。許可されていない利用先へのリクエストには、`This API key is limited to MCP` のような短い説明とともに 403 が返されます。これにより、クライアントは利用先の制限によるエラーと、401 が返される無効なキーとを区別できます。個人アクセスキーはこのチェックの対象外です。
+
+**関連 プルリクエスト:** [#3435](https://github.com/ClickHouse/ClickStack/pull/3435) Team-owned API keys、[#3869](https://github.com/ClickHouse/ClickStack/pull/3869) Let org API keys be restricted to MCP or the External API
+
+## ClickHouse Cloud における MCPサーバーの APIキー認証 {#api-key-authentication-for-the-mcp-server-in-clickhouse-cloud}
+
+*デモ担当者: [@brandon-pereira](https://github.com/brandon-pereira)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/VNja6oHWuKs?start=1083" title="YouTube ビデオプレーヤー" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+これまで、ClickHouse Cloud の ClickStack MCPサーバーは OAuth のみに対応しており、ブラウザでのサインインが必要でした。そのため、CI ジョブ、リモートホスト上で動作するエージェント、アラートによってトリガーされたエージェントといったヘッドレスクライアントからは利用できませんでした。今回、このサーバーで ClickHouse Cloud APIキーも使用できるようになりました。
+
+まず、ClickHouse Cloud コンソールまたは `clickhousectl cloud key create` で APIキーを作成し、そのキーに対してサービスの汎用クエリ API エンドポイントを有効化します。次に、他の ClickHouse MCP サーバーの場合と同様に、キー ID とシークレットを Base64 エンコードして HTTP Basic の `Authorization` ヘッダーに設定し、ClickStack MCPサーバーをクライアントに追加します。ClickHouse Cloud サーバーにおける同様の手順は、[リモートMCPのドキュメント](https://clickhouse.com/docs/products/cloud/features/ai-ml/mcp/remote-mcp#headless-mcp-client-authentication)で解説しています。
+
+[Building headless AI SRE agents with ClickStack MCP and API keys](https://clickhouse.com/blog/building-headless-ai-sre-agents-with-clickstack-mcp-api-keys) では、この機能で実現できることを紹介しています。アラートが発火すると、エージェントが APIキーで認証し、MCPサーバーを介して調査を行い、その結果をもとにアプリを構築します。この一連の流れで、誰かが OAuth フローを完了する必要は一切ありません。
+
+**関連 プルリクエスト:** オープンソースリポジトリには該当なし (ClickHouse Cloud の MCP エンドポイントにおける認証機能のため)

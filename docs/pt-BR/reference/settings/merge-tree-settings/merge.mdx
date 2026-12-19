@@ -65,6 +65,17 @@ a `OPTIMIZE ... FINAL`. Uma partição com mais partes do que o limite reduzido 
 
 Defina como `0` para desativar esse comportamento e selecionar mesclagens apenas com base em `max_parts_to_merge_at_once`.
 
+## merge_text_indexes_and_projections_on_delete_only_merges {#merge_text_indexes_and_projections_on_delete_only_merges}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Nova configuração para mesclar índices de texto e projeções com a coluna `_part_offset` em vez de reconstruí-los em mesclagens que só podem excluir linhas"}]}]} />
+
+Quando habilitada, as mesclagens que só podem excluir linhas de origem (por exemplo, mesclagens em `ReplacingMergeTree` e `CollapsingMergeTree`,
+ou mesclagens que aplicam exclusões leves ou `TTL ... DELETE`) mesclam os índices de texto e as projeções usando a coluna `_part_offset`
+em vez de reconstruí-los para a parte resultante. Ainda assim, o índice de texto de uma coluna é construído para a parte resultante
+quando uma mesclagem vertical mantém no máximo um décimo das linhas de origem.
+
 ## merge_total_max_bytes_to_prewarm_cache {#merge_total_max_bytes_to_prewarm_cache}
 
 <SettingsInfoBlock type="UInt64" default_value="16106127360" />

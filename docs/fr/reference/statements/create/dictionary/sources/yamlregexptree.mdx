@@ -22,9 +22,7 @@ et fournit des correspondances hiérarchiques entre regex et attributs pour des 
   Voir [Using regexp&#95;tree dictionaries in ClickHouse Cloud](/fr/reference/statements/create/dictionary/layouts/regexp-tree#use-regular-expression-tree-dictionary-in-clickhouse-cloud) pour en savoir plus.
 </Note>
 
-<div id="configuration">
-  ## Configuration
-</div>
+## Configuration {#configuration}
 
 ```sql
 CREATE DICTIONARY regexp_dict
@@ -39,15 +37,13 @@ LAYOUT(regexp_tree)
 LIFETIME(0);
 ```
 
-Champs des paramètres :
+Champs des paramètres :
 
-| Paramètre | Description                                                                                                                                                                   |
-| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `PATH`    | Chemin absolu vers le fichier YAML contenant l’arbre d’expression régulière. Lorsqu’il est créé via DDL, le fichier doit se trouver dans le répertoire `user_files`. |
+| Paramètre | Description                                                                                                                                                                                                                                           |
+| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PATH`    | Chemin absolu vers le fichier YAML contenant l’arbre d’expression régulière. Lorsqu’il est créé via DDL, le fichier doit se trouver dans le répertoire `user_files`. Depuis la version 26.12, sa création requiert également le grant `READ ON FILE`. |
 
-<div id="yaml-file-structure">
-  ## Structure du fichier YAML
-</div>
+## Structure du fichier YAML {#yaml-file-structure}
 
 Le fichier YAML contient une liste de nœuds d’un arbre d’expressions régulières. Chaque nœud peut comporter des attributs et des nœuds enfants, formant une hiérarchie :
 
@@ -75,9 +71,7 @@ Chaque nœud a la structure suivante :
 * **attributes**: Attributs de dictionnaire définis par l’utilisateur (par ex. `name`, `version`). Les valeurs des attributs peuvent contenir des **références arrière** à des groupes de capture dans l’expression régulière, notées `\1` ou `$1` (nombres de 1 à 9). Elles sont remplacées par le groupe de capture correspondant au moment de l’exécution de la requête.
 * **child nodes**: Une liste de nœuds enfants, chacun avec ses propres attributs et, éventuellement, d’autres enfants. Le nom de la liste des enfants est arbitraire (par ex. `versions` ci-dessus). La correspondance des chaînes s’effectue par parcours en profondeur : si une chaîne correspond à un nœud, ses enfants sont eux aussi vérifiés. Les attributs du nœud correspondant le plus profond ont priorité et remplacent les attributs du parent portant le même nom.
 
-<div id="related-pages">
-  ## Pages connexes
-</div>
+## Pages connexes {#related-pages}
 
 * [layout du dictionnaire regexp&#95;tree](/fr/reference/statements/create/dictionary/layouts/regexp-tree) — configuration du layout, exemples de requêtes et modes de correspondance
 * [dictGet](/fr/reference/functions/regular-functions/ext-dict-functions#dictGet), [dictGetAll](/fr/reference/functions/regular-functions/ext-dict-functions#dictGetAll) — fonctions pour interroger les dictionnaires regexp tree

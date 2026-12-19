@@ -30,17 +30,7 @@ keywords: ['ClickStack', 'MCP', 'Model Context Protocol', 'الذكاء الاص
 ### المتطلبات الأساسية {#oss-prerequisites}
 
 * مثيل ClickStack قيد التشغيل (راجع [النشر](/ar/clickstack/deployment/oss) للاطّلاع على خيارات الإعداد)
-* **مفتاح الوصول الشخصي إلى API** — يمكنك العثور على مفتاحك في واجهة مستخدم ClickStack ضمن **إعدادات الفريق → مفاتيح API → مفتاح الوصول الشخصي إلى API**
-
-<div className="ch-image-md">
-  <Frame>
-    ![مفتاح الوصول الشخصي إلى API في إعدادات الفريق](/images/clickstack/api-key-personal.webp)
-  </Frame>
-</div>
-
-<Note>
-  يختلف مفتاح الوصول الشخصي إلى API عن **مفتاح API للإدخال** الموجود في إعدادات الفريق، والذي يُستخدم لمصادقة بيانات القياس عن بُعد المُرسلة إلى جامع OpenTelemetry.
-</Note>
+* **مفتاح وصول شخصي** من **إعدادات الفريق → مفاتيح API**. أما للعميل المشترك على ClickStack Open Source، فيمكنك بدلاً من ذلك [إنشاء مفتاح API للمؤسسة](/ar/clickstack/api-reference#create-organization-api-key) يتمتع بصلاحية الوصول إلى **خادم MCP**.
 
 <div id="managed-endpoint">
   <a id="oss-endpoint" />
@@ -60,7 +50,7 @@ keywords: ['ClickStack', 'MCP', 'Model Context Protocol', 'الذكاء الاص
   ### الاتصال بعميل MCP {#oss-connecting-a-client}
 </div>
 
-استبدل `<YOUR_CLICKSTACK_URL>` بعنوان URL الخاص بالمثيل لديك (على سبيل المثال: `http://localhost:8080`) واستبدل `<YOUR_API_KEY>` بمفتاح مفتاح الوصول الشخصي إلى API الخاص بك.
+استبدل `<YOUR_CLICKSTACK_URL>` بعنوان URL الخاص بالمثيل لديك (على سبيل المثال: `http://localhost:8080`) واستبدل `<YOUR_API_KEY>` بمفتاح API الشخصي أو الخاص بمؤسستك.
 
 <Tabs>
   <Tab title="Claude Code">
@@ -178,7 +168,8 @@ keywords: ['ClickStack', 'MCP', 'Model Context Protocol', 'الذكاء الاص
 ## استكشاف الأخطاء وإصلاحها {#troubleshooting}
 
 <Accordion title="أتلقى خطأ مصادقة 403">
-  * تحقّق من أنك تستخدم **مفتاح الوصول الشخصي إلى API** (وليس مفتاح API للإدخال).
+  * إذا كنت تستخدم مفتاح API خاصًا بالمؤسسة، فتحقّق من أنه يسمح بالوصول إلى **خادم MCP**. فالمفتاح المقتصر على **External API** يُعيد الرمز `403` عند إرسال طلبات MCP.
+  * استخدم مفتاح API شخصيًا أو خاصًا بالمؤسسة، وليس API key لاستيعاب البيانات.
   * تأكّد من تضمين المفتاح كرمز `Bearer` في ترويسة `Authorization`.
   * تحقّق من أن مثيل ClickStack لديك قيد التشغيل ويمكن الوصول إليه عبر عنوان URL الذي قمت بتكوينه.
 </Accordion>

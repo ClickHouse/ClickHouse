@@ -10,6 +10,26 @@ rss: true
 
 Además de este registro de cambios de ClickHouse Cloud, consulte la página [Compatibilidad de Cloud](/es/products/cloud/guides/cloud-compatibility).
 
+<Update label="2026-12-14">
+  Esta semana llega la capacidad de cómputo Gen 2 en vista previa privada, una nueva herramienta para migrar de Heroku Postgres a ClickHouse Managed Postgres y dashboards más flexibles en Langfuse.
+
+  ## Nuevas características {#2026-12-14-new-features}
+
+  ### La capacidad de cómputo Gen 2 ya está disponible en vista previa privada {#gen-2-compute-is-available-in-private-preview}
+
+  Ahora puede crear nuevos servicios de ClickHouse Cloud con capacidad de cómputo Gen 2, que ofrece aproximadamente entre un 30 y un 50 % más de rendimiento que Gen 1 con la misma huella de CPU y memoria, según su workload. Gen 2 está disponible bajo solicitud para los Niveles Scale y Enterprise en AWS, en `us-east-1`, `us-east-2`, `us-west-2` y `eu-central-1`. Se admiten el escalado manual y el escalado programado; el escalado automático y la suspensión por inactividad estarán disponibles próximamente. Gen 2 tiene un precio más alto que Gen 1, y los servicios existentes se mantienen en Gen 1 con su precio actual. Póngase en contacto con su account team para solicitar acceso y consulte la [documentación sobre las generaciones de capacidad de cómputo](/es/products/cloud/features/compute-generations) para obtener más detalles.
+
+  ### Migración de Heroku Postgres a ClickHouse Managed Postgres {#migrate-from-heroku-postgres-to-clickhouse-managed-postgres}
+
+  La nueva herramienta de código abierto [chmig](https://github.com/ClickHouse/chmig) le ayuda a migrar de Heroku Postgres a ClickHouse Managed Postgres con un tiempo de inactividad mínimo, incluso desde entornos con acceso restringido a la base de datos. Consulte el README del proyecto para ver las instrucciones de configuración y el flujo de trabajo de la migración.
+
+  ## Integraciones {#2026-12-14-integrations}
+
+  ### Dashboards de Langfuse más flexibles {#more-flexible-langfuse-dashboards}
+
+  Los widgets de los dashboards de Langfuse ahora pueden combinar consultas filtradas con fórmulas, lo que le permite hacer el seguimiento de métricas como el costo por traza y la tasa de errores directamente en un dashboard. Pida a Halo que cree y mantenga dashboards en lenguaje natural, o utilice un agente de programación a través del servidor MCP de Langfuse. Consulte el [anuncio de Langfuse](https://langfuse.com/changelog/2026-12-09-dashboard-widgets-and-agents) para ver ejemplos.
+</Update>
+
 <Update label="2026-12-07">
   Esta semana llega la disponibilidad general del enrutamiento con reconocimiento de réplicas para las implementaciones elegibles de ClickHouse Cloud y BYOC, además de la compatibilidad con Everpure FlashBlade para ClickHouse Private y ClickHouse Government. Los ClickPipes de CDC de Postgres y MySQL ahora admiten la correspondencia nativa con el tipo JSON. También destacamos un nuevo curso bajo demanda sobre el uso de dbt con ClickHouse.
 

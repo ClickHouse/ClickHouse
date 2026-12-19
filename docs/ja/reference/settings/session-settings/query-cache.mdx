@@ -43,6 +43,8 @@ import { VersionHistory } from "/snippets/ja/components/VersionHistory/VersionHi
 
 現在のユーザーがインメモリの [query cache](/ja/concepts/features/performance/caches/query-cache) に保存できるクエリ結果の最大件数です。0 は無制限を意味します。
 
+新しいクエリ結果の保存によってこの上限を超える場合は、そのユーザーのクエリ結果のうち、まず古くなったものが、次に最も長く使用されていないものが query cache から追い出されます。
+
 この制限は、ディスク上のquery cache (設定 `query_cache_on_disk_cache_name`) には適用されません。ディスク上のquery cacheのエントリは、この設定ではなく、基盤となるファイルシステムキャッシュのサイズによって制限されます。
 
 設定可能な値:
@@ -54,6 +56,8 @@ import { VersionHistory } from "/snippets/ja/components/VersionHistory/VersionHi
 <SettingsInfoBlock type="UInt64" default_value="0" />
 
 現在のユーザーがインメモリの [query cache](/ja/concepts/features/performance/caches/query-cache) に割り当てられるメモリの最大量 (バイト単位) 。0 は無制限を意味します。
+
+新しいクエリ結果によってこの上限を超える場合、そのユーザーのクエリ結果のうち、まず古くなったものが、次に最も長く使用されていないものが query cache から追い出されます。上限より大きいクエリ結果はキャッシュされません。
 
 この制限は、ディスク上のquery cache (設定 `query_cache_on_disk_cache_name`) には適用されません。ディスク上のquery cacheのエントリは、基盤となるファイルシステムキャッシュのサイズによって上限が決まります。
 

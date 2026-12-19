@@ -13,17 +13,13 @@ import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHi
 
 这些设置可在 [system.settings](/zh/reference/system-tables/settings) 中查看，并由 [源文件](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp) 自动生成。
 
-<div id="default_format">
-  ## default_format
-</div>
+## default_format {#default_format}
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": ""},{"label": "新增设置：当查询不含 FORMAT 子句时使用的默认格式。"}]}]} />
 
 指定查询不含 `FORMAT` 子句且未应用其他格式覆盖时的查询结果格式。
 
-<div id="default_materialized_view_sql_security">
-  ## default_materialized_view_sql_security
-</div>
+## default_materialized_view_sql_security {#default_materialized_view_sql_security}
 
 <SettingsInfoBlock type="SQLSecurityType" default_value="DEFINER" />
 
@@ -33,17 +29,13 @@ import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHi
 
 默认值为 `DEFINER`。
 
-<div id="default_max_bytes_in_join">
-  ## default_max_bytes_in_join
-</div>
+## default_max_bytes_in_join {#default_max_bytes_in_join}
 
 <SettingsInfoBlock type="UInt64" default_value="1000000000" />
 
 当需要此限制但未设置 `max_bytes_in_join` 时，右侧表的最大大小。
 
-<div id="default_normal_view_sql_security">
-  ## default_normal_view_sql_security
-</div>
+## default_normal_view_sql_security {#default_normal_view_sql_security}
 
 <SettingsInfoBlock type="SQLSecurityType" default_value="INVOKER" />
 
@@ -53,9 +45,25 @@ import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHi
 
 默认值为 `INVOKER`。
 
-<div id="default_table_engine">
-  ## default_table_engine
-</div>
+## default_streaming_table_sql_security {#default_streaming_table_sql_security}
+
+<SettingsInfoBlock type="SQLSecurityType" default_value="DEFINER" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "DEFINER"},{"label": "新增设置。"}]}]} />
+
+使用流式引擎 (`Kafka`、`RabbitMQ`、`NATS`、`Pulsar`、`FileLog`、`S3Queue`、`AzureQueue`) 新建的表的默认 SQL SECURITY。此类表会在后台以其 definer 的权限解析所消费的数据。仅当启用了 [`apply_default_sql_security_to_streaming_tables`](/zh/reference/settings/server-settings/settings/other#apply_default_sql_security_to_streaming_tables) 服务器设置时，此设置才会生效；否则，未指定该子句而创建的表，其行为与 `INVOKER` 相同。[详细了解 SQL 安全性](/zh/reference/statements/create/view#sql_security)。
+
+如果表从[命名集合](/zh/reference/statements/create/named-collection)中获取数据源或格式，则该表不能设置 definer。在默认值 `DEFINER` 下，对此类表执行 `CREATE TABLE` 会失败；若要创建该表，可将此设置设为 `INVOKER`，或者改为在表定义中 (而非命名集合中) 指定数据源和格式。
+
+可选值：
+
+* `DEFINER` — 为表设置 `DEFINER = CURRENT_USER SQL SECURITY DEFINER`。
+* `INVOKER` — 为表设置 `SQL SECURITY INVOKER`，并且表会在没有用户身份的情况下解析数据，因为后台数据消费并非由任何用户调用。
+* `NONE` — 表不带 `SQL SECURITY` 子句。其解析数据的方式与 `INVOKER` 相同 (与该子句引入之前创建的表一致) ，并且旧版本的服务器也能加载该表。这些引擎本身不支持 `SQL SECURITY NONE` 子句。
+
+使用 `ON CLUSTER` 时，每个主机都会检查新表的 definer 是否存在，因此在没有该用户的主机上，查询会因 `UNKNOWN_USER` 而失败。例如，当该用户仅定义在执行查询的主机的 `users.xml` 中时，就会出现这种情况。为避免此问题，可以将用户保存在副本形式的访问存储中，或在每个主机上定义这些用户；也可以指定一个在所有主机上都存在的 `DEFINER`，或者将此设置设为 `INVOKER` 或 `NONE`。
+
+## default_table_engine {#default_table_engine}
 
 <SettingsInfoBlock type="DefaultTableEngine" default_value="MergeTree" />
 
@@ -113,9 +121,7 @@ ENGINE = Log
 └──────────────────────────────────────────────────────────────────────────┘
 ```
 
-<div id="default_temporary_table_engine">
-  ## default_temporary_table_engine
-</div>
+## default_temporary_table_engine {#default_temporary_table_engine}
 
 <SettingsInfoBlock type="DefaultTableEngine" default_value="Memory" />
 
@@ -149,9 +155,7 @@ ENGINE = Log
 └──────────────────────────────────────────────────────────────────────────┘
 ```
 
-<div id="default_view_definer">
-  ## default_view_definer
-</div>
+## default_view_definer {#default_view_definer}
 
 <SettingsInfoBlock type="String" default_value="CURRENT_USER" />
 

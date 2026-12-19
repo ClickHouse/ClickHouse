@@ -22,7 +22,7 @@ import SettingsInfoBlock from "/snippets/ko/components/SettingsInfoBlock/Setting
 
 ## enable_iceberg_rest_catalog {#enable_iceberg_rest_catalog}
 
-<SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />`iceberg_rest_catalog` 섹션에서 구성하는 Experimental Iceberg REST 카탈로그(REST catalog) 서버를 활성화합니다. 변경 사항은 서버를 재시작해야 적용됩니다.
+<SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />Experimental Iceberg REST 카탈로그(REST catalog)를 활성화합니다. 이 카탈로그는 (a) `catalog_type = 'clickhouse'`인 데이터베이스와 (b) `iceberg_rest_catalog` 섹션에 구성된 리스너를 통해 접속하는 외부 클라이언트에서 사용됩니다. 변경 사항은 서버를 재시작해야 적용됩니다.
 
 ## enable_read_through_distributed_cache {#enable_read_through_distributed_cache}
 

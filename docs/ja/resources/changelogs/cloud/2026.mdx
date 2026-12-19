@@ -10,8 +10,28 @@ rss: true
 
 この ClickHouse Cloud の変更ログに加えて、[Cloud 互換性](/ja/products/cloud/guides/cloud-compatibility)ページも参照してください。
 
+<Update label="2026-12-14">
+  今週は、Gen 2 コンピュートのプライベートプレビュー提供開始、Heroku Postgres から ClickHouse Managed Postgres へ移行するための新しいツール、そして Langfuse のより柔軟なダッシュボードをお届けします。
+
+  ## 新機能 {#2026-12-14-new-features}
+
+  ### Gen 2 コンピュートをプライベートプレビューで提供開始 {#gen-2-compute-is-available-in-private-preview}
+
+  Gen 2 コンピュート上で新しい ClickHouse Cloud サービスを作成できるようになりました。Gen 2 は、同じ CPU およびメモリ構成で、ワークロードに応じて Gen 1 より約 30–50% 高いパフォーマンスを発揮します。Gen 2 は、AWS の `us-east-1`、`us-east-2`、`us-west-2`、`eu-central-1` で、Scale および Enterprise ティア向けにリクエストに応じて提供されます。手動スケーリングとスケジュールに基づくスケーリングに対応しており、オートスケーリングとアイドリングは近日対応予定です。Gen 2 は Gen 1 より価格が高く、既存のサービスは現在の価格のまま Gen 1 で稼働し続けます。アクセスをご希望の場合はアカウントチームにお問い合わせください。詳細は[コンピュート世代のドキュメント](/ja/products/cloud/features/compute-generations)を参照してください。
+
+  ### Heroku Postgres から ClickHouse Managed Postgres への移行 {#migrate-from-heroku-postgres-to-clickhouse-managed-postgres}
+
+  新しいオープンソースツール [chmig](https://github.com/ClickHouse/chmig) を使用すると、データベースへのアクセスが制限された環境からでも、最小限のダウンタイムで Heroku Postgres から ClickHouse Managed Postgres へ移行できます。セットアップ手順と移行ワークフローについては、プロジェクトの README を参照してください。
+
+  ## インテグレーション {#2026-12-14-integrations}
+
+  ### より柔軟になった Langfuse ダッシュボード {#more-flexible-langfuse-dashboards}
+
+  Langfuse のダッシュボードウィジェットで、フィルター付きクエリと数式を組み合わせられるようになりました。これにより、トレースあたりのコストやエラー率などのメトリクスをダッシュボード上で直接追跡できます。Halo に自然言語でダッシュボードの構築・保守を依頼することも、Langfuse MCPサーバー経由でコーディングエージェントを使用することもできます。例については [Langfuse の発表](https://langfuse.com/changelog/2026-12-09-dashboard-widgets-and-agents)を参照してください。
+</Update>
+
 <Update label="2026-12-07">
-  今週は、対象となる ClickHouse Cloud および BYOC デプロイメントでレプリカを考慮したルーティングの一般提供を開始したほか、ClickHouse Private と ClickHouse Government で Everpure FlashBlade をサポートしました。また、Postgres および MySQL の CDC ClickPipes がネイティブ JSON 型へのマッピングに対応しました。あわせて、ClickHouse で dbt を活用する新しいオンデマンドコースもご紹介します。
+  今週は、対象となる ClickHouse Cloud および BYOC デプロイメントでレプリカを考慮したルーティングの一般提供を開始したほか、ClickHouse Private と ClickHouse Government で Everpure FlashBlade をサポートしました。また、Postgres および MySQL の CDC (変更データキャプチャ)  ClickPipes がネイティブ JSON 型へのマッピングに対応しました。あわせて、ClickHouse で dbt を活用する新しいオンデマンドコースもご紹介します。
 
   ## 新機能 {#2026-12-07-new-features}
 
@@ -25,7 +45,7 @@ rss: true
 
   ## ClickPipes {#2026-12-07-clickpipes}
 
-  ### Postgres および MySQL CDC ClickPipes でのネイティブ JSON マッピング {#native-json-mapping-for-postgres-and-mysql-cdc-clickpipes}
+  ### Postgres および MySQL CDC (変更データキャプチャ)  ClickPipes でのネイティブ JSON マッピング {#native-json-mapping-for-postgres-and-mysql-cdc-clickpipes}
 
   Postgres の `json` および `jsonb`、ならびに MySQL/MariaDB の `JSON` のソースカラムを、`String` ではなくネイティブな ClickHouse の `JSON` としてレプリケートできるようになりました。これにより、JSON 文字列から値を繰り返し抽出しなくても、型付きサブカラムを直接クエリできます。ネイティブ JSON マッピングは、ClickPipes UI、OpenAPI、または Terraform で新しいパイプを作成する際に有効化してください。既存のパイプには再作成が必要です。ClickHouse の `JSON` はトップレベルでオブジェクトを受け付けるため、スカラー値および配列値は `_value` 配下にラップされます。詳細は [Postgres](https://clickhouse.com/docs/integrations/clickpipes/postgres/faq#postgres-native-json) および [MySQL/MariaDB](https://clickhouse.com/docs/integrations/clickpipes/mysql/datatypes#native-json) のドキュメントを参照してください。
 

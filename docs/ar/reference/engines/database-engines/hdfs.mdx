@@ -10,27 +10,27 @@ doc_type: 'reference'
 
 يعرض محرك قاعدة بيانات `HDFS` الملفات الموجودة في HDFS كجداول للقراءة فقط. ويُحلّ اسم الجدول عبر دالة الجدول [`hdfs`](/ar/reference/functions/table-functions/hdfs).
 
-## إنشاء قاعدة بيانات
+## إنشاء قاعدة بيانات {#creating-a-database}
 
 ```sql
 CREATE DATABASE hdfs_data
-ENGINE = HDFS([hdfs_host_and_root_path]);
+ENGINE = HDFS([hdfs_host]);
 ```
 
-`hdfs_host_and_root_path` يحدّد اختياريًا عنوان URL أساسيًا لـ HDFS. وفي حال تحديده، تُعدّ أسماء الجداول مسارات نسبية إلى ذلك العنوان. وبدونه، يجب أن تكون أسماء الجداول عناوين `hdfs://` كاملة.
+`hdfs_host` يحدّد اختياريًا المضيف الخاص بـ HDFS بالصيغة `hdfs://<host_name>:<port>`، دون مسار. وفي حال تحديده، تُعدّ أسماء الجداول مسارات على ذلك المضيف. وبدونه، يجب أن تكون أسماء الجداول عناوين `hdfs://` كاملة.
 
-## Usage
+## Usage {#usage}
 
 ```sql
 CREATE DATABASE hdfs_data
-ENGINE = HDFS('hdfs://namenode:9000/data');
+ENGINE = HDFS('hdfs://namenode:9000');
 
-SELECT * FROM hdfs_data.`events.parquet`;
+SELECT * FROM hdfs_data.`data/events.parquet`;
 ```
 
-يُستنتج الـ schema والـ format بالطريقة نفسها المتّبعة في الـ دالة الجدول `hdfs`. ولا تحتوي الـ database على أي table definitions، كما أنها لا تدعم DDL الخاص بالـ table ولا الـ writes.
+يُستنتج الـ schema والـ format بالطريقة نفسها المتّبعة في الـ دالة الجدول `hdfs`. ولا تحتوي قاعدة البيانات على أي definitions للجدول، كما أنها لا تدعم DDL الخاص بالجدول ولا الـ writes.
 
-## التحكم في الوصول
+## التحكم في الوصول {#access-control}
 
 يتم التحقق من عناوين URL الخاصة بـ HDFS مقابل فلتر المضيفات البعيدة في الخادم. ويتطلب إنشاء قاعدة البيانات هذه امتلاك صلاحيتي `READ` و`WRITE` على المصدر `HDFS`، بغض النظر عن [`table_engines_require_grant`](/ar/reference/settings/server-settings/settings/other#table_engines_require_grant)، على سبيل المثال:
 
@@ -40,7 +40,7 @@ GRANT READ, WRITE ON HDFS TO user_name;
 
 راجع [امتيازات `SOURCES`](/ar/reference/statements/grant#sources) للاطلاع على تفاصيل الإصدار والتوافق.
 
-## انظر أيضًا
+## انظر أيضًا {#see-also}
 
 * [دالة الجدول `hdfs`](/ar/reference/functions/table-functions/hdfs)
 * [محرك قاعدة بيانات Filesystem](/ar/reference/engines/database-engines/filesystem)
