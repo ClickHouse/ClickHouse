@@ -74,6 +74,7 @@ public:
     std::unique_ptr<DelimitedTextBatchReader> createBatchReader(const DataTypes & data_types, const Serializations & serializations, const ColumnMapping & column_mapping) override;
 
     void skipRow() override;
+    size_t skipRows(size_t max_rows) override;
 
     void skipField(size_t /*file_column*/) override { skipField(); }
     void skipField() { skipFieldFrom(*buf); }

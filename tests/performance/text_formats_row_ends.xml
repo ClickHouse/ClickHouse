@@ -1,0 +1,30 @@
+<test>
+
+<!-- Rows of a few short fields, one of them quoted in `CSV`. Where the rows end is all of the work when the rows are
+     only counted (`count` without columns), and it is what one thread does for all the parsing threads
+     when `CSV` data is split into segments for parallel parsing. -->
+
+<settings>
+    <use_cache_for_count_from_files>0</use_cache_for_count_from_files>
+</settings>
+
+<substitutions>
+    <substitution>
+        <name>format</name>
+        <values>
+            <value>TabSeparated</value>
+            <value>CSV</value>
+        </values>
+    </substitution>
+</substitutions>
+
+<create_query>CREATE TABLE IF NOT EXISTS table_row_ends_{format} (a UInt64, s String, b UInt64) ENGINE = File({format})</create_query>
+
+<fill_query>INSERT INTO table_row_ends_{format} SELECT number, concat('value ', toString(number % 1000)), number * 3 FROM numbers(20000000)</fill_query>
+
+<query>SELECT count() FROM table_row_ends_{format}</query>
+<query>SELECT sum(a) FROM table_row_ends_CSV SETTINGS input_format_parallel_parsing = 1</query>
+
+<drop_query>DROP TABLE IF EXISTS table_row_ends_{format}</drop_query>
+
+</test>
