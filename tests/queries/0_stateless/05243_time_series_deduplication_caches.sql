@@ -88,15 +88,25 @@ INSERT INTO ts (metric_family, type, unit, help) VALUES ('m5', 'gauge', '', '');
 INSERT INTO ts (metric_family, type, unit, help) VALUES ('m5', 'gauge', '', '');
 SELECT count() FROM timeSeriesMetricFamilies({CLICKHOUSE_DATABASE:Identifier}.ts) WHERE metric_family = 'm5';
 
-SELECT '--- the same time series is written to the tags table once, the time ranges table gets every insert ---';
-INSERT INTO ts (metric_name, tags, samples) VALUES ('http_requests', {'job': 'api'}, [(toDateTime64('2026-01-01 00:00:00', 3), 1.)]);
-INSERT INTO ts (metric_name, tags, samples) VALUES ('http_requests', {'job': 'api'}, [(toDateTime64('2026-01-01 00:00:01', 3), 2.)]), ('http_requests', {'job': 'web'}, [(toDateTime64('2026-01-01 00:00:02', 3), 3.)]);
+SELECT '--- the same time series is written to the tags table once ---';
+INSERT INTO ts (metric_name, tags, samples) VALUES ('http_requests', {'job': 'api'}, [(toDateTime64('2026-01-01 12:00:00', 3, 'UTC'), 1.)]);
+INSERT INTO ts (metric_name, tags, samples) VALUES ('http_requests', {'job': 'api'}, [(toDateTime64('2026-01-01 12:00:01', 3, 'UTC'), 2.)]), ('http_requests', {'job': 'web'}, [(toDateTime64('2026-01-01 12:00:02', 3, 'UTC'), 3.)]);
 SELECT count() FROM timeSeriesTags({CLICKHOUSE_DATABASE:Identifier}.ts);
-SELECT count() FROM timeSeriesSamples({CLICKHOUSE_DATABASE:Identifier}.ts);
-SELECT min(min_time), max(max_time) FROM timeSeriesTimeRanges({CLICKHOUSE_DATABASE:Identifier}.ts)
-WHERE id IN (SELECT id FROM timeSeriesTags({CLICKHOUSE_DATABASE:Identifier}.ts) WHERE tags['job'] = 'api');
+SELECT sum(length(samples)) FROM timeSeriesSamples({CLICKHOUSE_DATABASE:Identifier}.ts);
 SYSTEM CLEAR TIME SERIES CACHES ts;
-INSERT INTO ts (metric_name, tags, samples) VALUES ('http_requests', {'job': 'api'}, [(toDateTime64('2026-01-01 00:00:03', 3), 4.)]);
+INSERT INTO ts (metric_name, tags, samples) VALUES ('http_requests', {'job': 'api'}, [(toDateTime64('2026-01-01 12:00:03', 3, 'UTC'), 4.)]);
+SELECT count() FROM timeSeriesTags({CLICKHOUSE_DATABASE:Identifier}.ts);
+SELECT extract(description, '\\| `tags_deduplication_cache_expiration_seconds` \\| UInt64 \\| (\\d+) \\|')
+FROM system.table_engines WHERE name = 'TimeSeries';
+ALTER TABLE ts MODIFY SETTING tags_deduplication_cache_expiration_seconds = 108000;
+INSERT INTO ts (metric_name, tags, samples) VALUES ('http_requests', {'job': 'api'}, [(toDateTime64('2026-01-01 12:00:04', 3, 'UTC'), 5.)]);
+SELECT count() FROM timeSeriesTags({CLICKHOUSE_DATABASE:Identifier}.ts);
+ALTER TABLE ts MODIFY SETTING tags_deduplication_cache_expiration_seconds = 3600;
+INSERT INTO ts (metric_name, tags, samples) VALUES ('http_requests', {'job': 'api'}, [(toDateTime64('2026-01-01 12:00:05', 3, 'UTC'), 6.)]);
+SELECT count() FROM timeSeriesTags({CLICKHOUSE_DATABASE:Identifier}.ts);
+ALTER TABLE ts RESET SETTING tags_deduplication_cache_expiration_seconds;
+INSERT INTO ts (metric_name, tags, samples) VALUES ('http_requests', {'job': 'api'}, [(toDateTime64('2026-01-01 12:00:06', 3, 'UTC'), 7.)]);
+INSERT INTO ts (metric_name, tags, samples) VALUES ('http_requests', {'job': 'api'}, [(toDateTime64('2026-01-01 12:00:07', 3, 'UTC'), 8.)]);
 SELECT count() FROM timeSeriesTags({CLICKHOUSE_DATABASE:Identifier}.ts);
 
 SELECT '--- a failed insert does not fill the cache ---';

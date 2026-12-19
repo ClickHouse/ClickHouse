@@ -1,0 +1,136 @@
+---
+title: 'max_execution_time を設定すると、クエリがエラーを出さずに 0 行を返すのはなぜですか？'
+sidebarTitle: 'max_execution_time と break による 0 行の結果'
+slug: /resources/support-center/knowledge-base/troubleshooting/zero-rows-max-execution-time-timeout-overflow-mode-break
+description: 'timeout_overflow_mode = break の状態で max_execution_time によって停止されたクエリは、エラーなしで終了し、空の結果を返すことがあります。system.query_log での確認方法と対処法を説明します。'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Troubleshooting', 'Settings', 'System Tables']
+keywords: ['max_execution_time', 'timeout_overflow_mode', 'break', 'zero rows', 'empty result', 'OverflowBreak', 'query_log']
+---
+
+クエリの実行時間が [`max_execution_time`](/ja/reference/settings/session-settings/max-execution#max_execution_time) を超え、かつ [`timeout_overflow_mode`](/ja/reference/settings/session-settings/timeout-overflow-mode#timeout_overflow_mode) が `break` に設定されている場合、ClickHouse はエラーを出さずにクエリを停止し、その時点までに生成された結果を返します。集約やソートを行うクエリは、その時点ではまだ何も出力していないため、結果は空になります。一方、同じクエリでも制限時間内に完了した場合や、制限値がより高い session、またはデフォルトのモードである `throw` が設定された session で実行した場合は行が返されます。このため、動作に一貫性がないように見えるのです。
+
+## 動作を再現する {#reproduce-the-behaviour}
+
+次のクエリでは、`sleepEachRow(0.3)` によって各行の処理に 0.3 秒かかり、`max_block_size = 1` によって各行が個別のブロックに格納されるため、クエリの実行には約 3 秒かかります。
+
+```sql
+SELECT count()
+FROM numbers(10)
+WHERE sleepEachRow(0.3) = 0
+SETTINGS max_block_size = 1;
+```
+
+```text
+10
+```
+
+制限を1秒、モードを `break` に設定すると、クエリは約1秒後に停止します。`GROUP BY` を伴わない `count` は通常であれば必ず1行を返しますが、この場合は行を1つも返さず、エラーも報告されません。
+
+```sql
+SELECT count()
+FROM numbers(10)
+WHERE sleepEachRow(0.3) = 0
+SETTINGS max_block_size = 1, max_execution_time = 1, timeout_overflow_mode = 'break';
+```
+
+集約では、最初の行を返す前にすべての入力が揃っている必要があるため、クエリが停止された時点では返せる結果がありません。`ORDER BY` を含むクエリも同じ挙動になります。一方、データを読み取りながら行をクライアントへストリーミングするクエリでは、上限に達するまでに用意できていた行が返されます。
+
+```sql
+SELECT number
+FROM numbers(10)
+WHERE sleepEachRow(0.3) = 0
+SETTINGS max_block_size = 1, max_execution_time = 1, timeout_overflow_mode = 'break';
+```
+
+```text
+0
+1
+2
+```
+
+いずれの場合も結果は不完全ですが、応答にはそのことをクライアントに伝える情報が何も含まれていません。
+
+## クエリログで確認する {#confirm-it-in-the-query-log}
+
+[`system.query_log`](/ja/reference/system-tables/query_log) には、クエリで変更された設定と、停止された実行のカウンターが記録されます。エントリは数秒遅れて書き込まれますが、`SYSTEM FLUSH LOGS` を実行すると即座に書き込まれます。
+
+```sql
+SYSTEM FLUSH LOGS;
+
+SELECT
+    query_duration_ms,
+    result_rows,
+    exception_code,
+    Settings['max_execution_time'] AS max_execution_time,
+    Settings['timeout_overflow_mode'] AS timeout_overflow_mode,
+    ProfileEvents['OverflowBreak'] AS overflow_break
+FROM system.query_log
+WHERE event_date >= today() - 1
+    AND type = 'QueryFinish'
+    AND Settings['timeout_overflow_mode'] = 'break'
+    AND ProfileEvents['OverflowBreak'] > 0
+ORDER BY event_time;
+```
+
+上記の2つのクエリでは、次の結果が返されます (所要時間とカウンターの正確な値は、実行ごとに多少異なります) ：
+
+```text
+   ┌─query_duration_ms─┬─result_rows─┬─exception_code─┬─max_execution_time─┬─timeout_overflow_mode─┬─overflow_break─┐
+1. │              1212 │           0 │              0 │ 1                  │ break                 │              8 │
+2. │              1204 │           3 │              0 │ 1                  │ break                 │              8 │
+   └───────────────────┴─────────────┴────────────────┴────────────────────┴───────────────────────┴────────────────┘
+```
+
+`break` モードで時間制限によって停止されたクエリには、次のような特徴があります。
+
+* `type` が `QueryFinish`、`exception_code` が `0` です。つまり、クエリは成功として記録されます。
+* `query_duration_ms` は `max_execution_time` と等しいか、それをわずかに上回ります。制限はデータ処理の特定の時点でのみチェックされるため、クエリは制限をわずかに超過します。
+* `Settings['timeout_overflow_mode']` が `break` です。`Settings` Map にはそのクエリで変更された設定のみが含まれるため、値が空の場合はデフォルトの `throw` を意味します。
+* `ProfileEvents['OverflowBreak']` が `1` 以上です。このカウンターは、オーバーフローモードが `break` の制限によってデータ処理が停止されるたびにインクリメントされます。このカウンターは他の制限でも使用されるため (例: `read_overflow_mode = 'break'` を指定した `max_rows_to_read`)、クエリでは `timeout_overflow_mode` でもフィルタしています。
+
+特定のクエリの実行履歴を調べるには、select リストに `event_time`、`query_id`、`user`、`query` を追加し、`normalized_query_hash` またはクエリテキストの一部でフィルタします。
+
+クエリログはレプリカごとに個別に存在します。ClickHouse Cloud またはセルフマネージドのクラスターでは、[ノードおよびバージョンをまたいだクエリの実行](/ja/products/cloud/features/monitoring/system-tables#querying-across-nodes)で説明されているように、`clusterAllReplicas` を使用してすべてのレプリカのログを読み取ります。
+
+## 解決方法 {#how-to-fix-it}
+
+まず、2 つの設定がどこで指定されているかを確認します。影響を受けているアプリケーションやツールと同じ種類の接続で、次のクエリを実行します:
+
+```sql
+SELECT name, value, changed
+FROM system.settings
+WHERE name IN ('max_execution_time', 'timeout_overflow_mode');
+```
+
+デフォルトでは時間制限はなく、モードは `throw` です。
+
+```text
+   ┌─name──────────────────┬─value─┬─changed─┐
+1. │ max_execution_time    │ 0     │       0 │
+2. │ timeout_overflow_mode │ throw │       0 │
+   └───────────────────────┴───────┴─────────┘
+```
+
+変更された値は、ユーザーまたは設定プロファイルの設定、セッション内の `SET` 文、クエリの `SETTINGS` 句、あるいはクライアント、ドライバー、BI ツールの接続オプションのいずれかに由来している可能性があります。優先順位については [クエリレベルのセッション設定](/ja/concepts/features/configuration/settings/settings-query-level) を参照してください。
+
+そのうえで、次のいずれかを選択します。
+
+* **不完全な結果を返すのではなく、エラーにする。** 空の結果や部分的な結果が誤解を招くクエリ、ユーザー、ツールに対して `timeout_overflow_mode = 'throw'` を設定します。これにより、クエリは `TIMEOUT_EXCEEDED`(コード 159)で失敗するため、クライアント側でエラーを報告したり再試行したりできます。ユーザーに設定する場合の例:
+
+  ```sql
+  ALTER USER report_user SETTINGS timeout_overflow_mode = 'throw';
+  ```
+
+* **クエリの実行時間を延ばす。** このワークロードの `max_execution_time` を、現在の値が設定されているのと同じ場所で引き上げます。
+
+* **クエリが上限時間内に完了するようにする。** 時間範囲を狭める、主キーのカラムでフィルタする、または事前集約されたテーブルから読み取るようにします。
+
+* **`break` は不完全な結果が許容される場合にのみ使用する。** たとえば、時間内に届いたデータだけを表示するツールに行をストリーミングするクエリなどが該当します。
+
+## 関連する設定 {#related-settings}
+
+* [`max_execution_time_leaf`](/ja/reference/settings/session-settings/max-execution#max_execution_time_leaf) と [`timeout_overflow_mode_leaf`](/ja/reference/settings/session-settings/timeout-overflow-mode#timeout_overflow_mode_leaf) は、分散クエリのリーフノードに適用される、これと同じ組み合わせの設定です。
+* [クエリの複雑さに関する制限](/ja/concepts/features/configuration/settings/query-complexity) では、その他の制限とそれぞれのオーバーフローモードについて説明しています。
+* [クエリ実行時間の上限を設定する](/ja/resources/support-center/knowledge-base/performance-optimization/query-max-execution-time) では、クエリが `TIMEOUT_EXCEEDED` で失敗するデフォルトの動作を説明しています。
