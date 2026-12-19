@@ -1,0 +1,66 @@
+RE2
+a.ru|bc.ru|.ru	4751	23839584
+a.74.ru|x.74.ru|chel.ru|m.ru	239	1166004
+ab|cb|db	2391	11804418
+(?:a|b)c.d|x.d	90	473108
+a.ru$|b.ru$	373	1960890
+^a.b|x.b	156	757255
+(?i:x.a)|y.a	390	1920323
+(?i)x.a|y.a	431	2119432
+(?i)ak|bk	510	2501026
+é.b|ж.b|.b	3442	17055785
+a.é|b.é	81	425017
+é|aé|bé	2255	11492515
+[a-c].b|1.b	489	2439080
+[^a].ru|b[^a].ru	4548	22804397
+(?:ab|ba).ru|c.ru	2249	11076244
+a(?:b|c).d|x(?:b|c).d	4	16593
+x(?:a.ru|b.ru)	3	19166
+(?:a.ru|b.ru)+$	373	1960890
+a.*ru|b.*ru	3028	15045400
+\n.ru|y\n.ru	35	141350
+ru|a.ru	5096	25508717
+chelyabinsk.74.ru|...|text	2399	12008710
+chelfin|chelyabinsk|cheldoctor	83	434216
+chel|chelx|chely.ru	2211	11158193
+a.bcx|a.bdy|zz	1	8299
+ab.ru|ac.ru|b.ru	2244	11083205
+x(?:a|b(?:c|d.ru))	190	896166
+(?i)abx|aby|(?i)abk	11	66938
+ab|abc|abcd	2258	11138957
+//74.ru/|...|transport.74.ru	2399	12008710
+bit streams
+a.ru|bc.ru|.ru	4751	23839584
+a.74.ru|x.74.ru|chel.ru|m.ru	239	1166004
+ab|cb|db	2391	11804418
+(?:a|b)c.d|x.d	90	473108
+a.ru$|b.ru$	373	1960890
+^a.b|x.b	156	757255
+(?i:x.a)|y.a	390	1920323
+(?i)x.a|y.a	431	2119432
+(?i)ak|bk	510	2501026
+é.b|ж.b|.b	3442	17055785
+a.é|b.é	81	425017
+é|aé|bé	2255	11492515
+[a-c].b|1.b	489	2439080
+[^a].ru|b[^a].ru	4548	22804397
+(?:ab|ba).ru|c.ru	2249	11076244
+a(?:b|c).d|x(?:b|c).d	4	16593
+x(?:a.ru|b.ru)	3	19166
+(?:a.ru|b.ru)+$	373	1960890
+a.*ru|b.*ru	3028	15045400
+\n.ru|y\n.ru	35	141350
+ru|a.ru	5096	25508717
+chelyabinsk.74.ru|...|text	2399	12008710
+chelfin|chelyabinsk|cheldoctor	83	434216
+chel|chelx|chely.ru	2211	11158193
+a.bcx|a.bdy|zz	1	8299
+ab.ru|ac.ru|b.ru	2244	11083205
+x(?:a|b(?:c|d.ru))	190	896166
+(?i)abx|aby|(?i)abk	11	66938
+ab|abc|abcd	2258	11138957
+//74.ru/|...|transport.74.ru	2399	12008710
+30	10000
+1
+0
+1
