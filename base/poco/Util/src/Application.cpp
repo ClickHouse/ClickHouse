@@ -93,9 +93,11 @@ void Application::setup()
 
 #if defined(POCO_OS_FAMILY_UNIX) && !defined(POCO_VXWORKS)
 	_workingDirAtLaunch = Path::current();
-#else
-	setUnixOptions(false);
 #endif
+	// Upstream switches to the options of the Windows style (/option) here on the platforms that
+	// are not Unix. The programs of ClickHouse take the same options (--option) on every platform:
+	// with the Windows style, --config-file, --help and the others were not options on Windows,
+	// and were silently taken for arguments.
 
 	_pInstance = this;
 
