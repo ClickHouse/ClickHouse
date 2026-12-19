@@ -21,7 +21,6 @@
 
 #include <Poco/Util/AbstractConfiguration.h>
 
-#include <aws/core/auth/AWSCredentials.h>
 
 #include <boost/algorithm/string/predicate.hpp>
 
@@ -177,7 +176,7 @@ private:
         const bool gcp_oauth_supplied_by_query = named_collection_auth
             && boost::iequals(String((*named_collection_auth)[S3AuthSetting::http_client]), "gcp_oauth");
 
-        Aws::Auth::AWSCredentials credentials{Aws::String(access_key_id), Aws::String(secret_access_key)};
+        AWS::Credentials credentials{access_key_id, secret_access_key};
         NormalizedHTTPHeaderEntries headers;
         SecretString session_token = settings.auth_settings[S3AuthSetting::session_token];
         SecretString sse_customer_key = settings.auth_settings[S3AuthSetting::server_side_encryption_customer_key_base64];
@@ -186,7 +185,7 @@ private:
         const bool base_keys_supplied_by_query = !access_key_id.empty();
         if (access_key_id.empty())
         {
-            credentials = Aws::Auth::AWSCredentials(Aws::String(settings.auth_settings[S3AuthSetting::access_key_id].value), Aws::String(settings.auth_settings[S3AuthSetting::secret_access_key].value));
+            credentials = AWS::Credentials(settings.auth_settings[S3AuthSetting::access_key_id].value, settings.auth_settings[S3AuthSetting::secret_access_key].value);
             headers = settings.auth_settings.headers;
         }
 
@@ -244,7 +243,7 @@ private:
             }
             else if (!from_named_collection && role_arn_supplied_by_query && !base_keys_supplied_by_query)
             {
-                credentials = Aws::Auth::AWSCredentials();
+                credentials = AWS::Credentials();
                 session_token.clear();
             }
         }
@@ -268,12 +267,12 @@ private:
             request_settings.request_throttler,
             s3_uri.uri.getScheme());
 
-        client_configuration.endpointOverride = s3_uri.endpoint;
+        client_configuration.endpoint_override = s3_uri.endpoint;
         client_configuration.expired_token_retry_timeout_ms = local_settings[Setting::backup_s3_expired_token_retry_timeout_ms];
         /// Increase connect timeout
-        client_configuration.connectTimeoutMs = 10 * 1000;
+        client_configuration.connect_timeout_ms = 10 * 1000;
         /// Requests in backups can be extremely long, set to one hour
-        client_configuration.requestTimeoutMs = 60 * 60 * 1000;
+        client_configuration.request_timeout_ms = 60 * 60 * 1000;
         client_configuration.http_keep_alive_timeout = S3::DEFAULT_KEEP_ALIVE_TIMEOUT;
         client_configuration.http_keep_alive_max_requests = S3::DEFAULT_KEEP_ALIVE_MAX_REQUESTS;
         client_configuration.http_max_fields = request_settings[S3RequestSetting::http_max_fields];
@@ -343,8 +342,8 @@ private:
         return S3::ClientFactory::instance().create(
             client_configuration,
             client_settings,
-            credentials.GetAWSAccessKeyId(),
-            credentials.GetAWSSecretKey(),
+            credentials.access_key_id,
+            credentials.secret_access_key,
             sse_customer_key,
             sse_kms_config,
             std::move(headers),
@@ -373,7 +372,7 @@ private:
         res["retry_initial_delay_ms"] = std::to_string(client_config.retry_strategy.initial_delay_ms);
         res["retry_max_delay_ms"] = std::to_string(client_config.retry_strategy.max_delay_ms);
         res["max_redirects"] = std::to_string(client_config.s3_max_redirects);
-        res["request_timeout_ms"] = std::to_string(client_config.requestTimeoutMs);
+        res["request_timeout_ms"] = std::to_string(client_config.request_timeout_ms);
         res["slow_all_threads_after_network_error"] = client_config.s3_slow_all_threads_after_network_error ? "1" : "0";
         res["slow_all_threads_after_retryable_error"] = client_config.s3_slow_all_threads_after_retryable_error ? "1" : "0";
         res["enable_request_logging"] = client_config.enable_s3_requests_logging ? "1" : "0";

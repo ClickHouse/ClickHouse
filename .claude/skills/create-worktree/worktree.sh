@@ -41,7 +41,7 @@
 set -euo pipefail
 
 # Submodules with the largest trees start first, so that they do not finish last.
-HEAVY="contrib/llvm-project contrib/google-cloud-cpp contrib/aws contrib/openssl contrib/icu contrib/boost
+HEAVY="contrib/llvm-project contrib/google-cloud-cpp contrib/openssl contrib/icu contrib/boost
 contrib/rust_vendor contrib/sysroot contrib/grpc contrib/arrow contrib/curl contrib/rocksdb contrib/postgres
 contrib/wasmtime"
 

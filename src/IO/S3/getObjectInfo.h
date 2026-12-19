@@ -64,8 +64,8 @@ void checkObjectExists(
     const String & version_id = {},
     std::string_view description = {});
 
-bool isNotFoundError(Aws::S3::S3Errors error);
-bool isAuthenticationError(Aws::S3::S3Errors error);
+bool isNotFoundError(S3::ErrorType error);
+bool isAuthenticationError(S3::ErrorType error);
 
 }
 

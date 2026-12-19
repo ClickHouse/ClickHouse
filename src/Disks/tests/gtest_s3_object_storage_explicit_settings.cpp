@@ -57,7 +57,7 @@ std::unique_ptr<S3::Client> createClient(const S3::URI & uri)
         /* opt_disk_name= */ {},
         /* request_throttler= */ {},
         uri.uri.getScheme());
-    client_configuration.endpointOverride = uri.endpoint;
+    client_configuration.endpoint_override = uri.endpoint;
 
     S3::ClientSettings client_settings{
         .use_virtual_addressing = uri.is_virtual_hosted_style,

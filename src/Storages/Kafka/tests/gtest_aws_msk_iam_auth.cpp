@@ -4,7 +4,8 @@
 #if USE_AWS_S3 && USE_KAFKA
 
 #include <Storages/Kafka/AWSMSKIAMAuth.h>
-#include <IO/S3/Client.h>
+#include <IO/AWS/Credentials.h>
+#include <IO/AWS/ProfileConfig.h>
 #include <IO/S3/Credentials.h>
 #include <Common/Exception.h>
 #include <Common/tests/gtest_unset_environment_variable.h>
@@ -12,8 +13,6 @@
 #include <base/scope_guard.h>
 #include <IO/S3Defines.h>
 #include <Poco/Util/MapConfiguration.h>
-#include <aws/core/auth/AWSCredentials.h>
-#include <aws/core/config/ConfigAndCredentialsCacheManager.h>
 #include <algorithm>
 #include <chrono>
 #include <tuple>
@@ -146,14 +145,20 @@ TEST(AWSMSKIAMAuth, RemainingValidityOfExpiredCredentialsIsNotPositive)
 TEST(AWSMSKIAMAuth, CredentialsWithoutExpiryDoNotOverflow)
 {
     /// Static credentials, e.g. from AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY, carry no
-    /// expiration. The AWS SDK spells that as `time_point::max()`, so the subtraction against
-    /// `now` must stay representable and the cap must not shorten the lifetime.
-    const Aws::Auth::AWSCredentials never_expiring{"key", "secret"};
+    /// expiration, and `AWS::Credentials` leaves `expiration` unset for them.
+    /// The cap must not shorten the lifetime of a token signed with them.
+    const AWS::Credentials never_expiring{"key", "secret"};
     const auto now = std::chrono::system_clock::now();
 
-    const auto remaining = credentialsRemainingValidity(never_expiring.GetExpiration().UnderlyingTimestamp(), now);
+    ASSERT_FALSE(never_expiring.expiration.has_value());
+    const auto remaining = credentialsRemainingValidity(never_expiring.expiration, now);
     EXPECT_GT(remaining, std::chrono::seconds::zero());
     EXPECT_EQ(advertisedTokenLifetime(remaining), TOKEN_LIFETIME);
+
+    /// An expiration as far as a time point can be must stay representable in the subtraction against `now`.
+    const auto far = credentialsRemainingValidity(std::chrono::system_clock::time_point::max(), now);
+    EXPECT_GT(far, std::chrono::seconds::zero());
+    EXPECT_EQ(advertisedTokenLifetime(far), TOKEN_LIFETIME);
 }
 
 TEST(AWSMSKIAMAuth, FreshCredentialsGetTheFullTokenLifetime)
@@ -173,7 +178,7 @@ TEST(AWSMSKIAMAuth, NextRefreshFallsInsideTheProviderRefreshWindow)
 {
     /// The credentials provider reloads once the credentials are within
     /// DEFAULT_EXPIRATION_WINDOW_SECONDS of expiring, so that is the least validity
-    /// GetAWSCredentials can hand back. The Kafka client authenticates a connection again
+    /// `getCredentials` can hand back. The Kafka client authenticates a connection again
     /// shortly before the end of its session (see `BrokerConnection`): when a tenth of the
     /// session is left, but not more than ten seconds. The session is not longer than the
     /// lifetime of the token, and the next token has to be asked for before the credentials
@@ -202,7 +207,7 @@ TEST(AWSMSKIAMAuth, NextRefreshFallsInsideTheProviderRefreshWindow)
 }
 
 // ---------------------------------------------------------------------------
-// createTokenProvider failure paths (no AWS SDK calls needed: both throw
+// createTokenProvider failure paths (no requests to AWS needed: both throw
 // before the credentials provider is created)
 // ---------------------------------------------------------------------------
 
@@ -213,7 +218,7 @@ static Poco::AutoPtr<Poco::Util::MapConfiguration> emptyConfig()
 
 /// Holds one process-wide AWS variable and puts back exactly what it found. `hide` clears the
 /// variable for the test's duration: S3CredentialsProviderChain consults web-identity and profile
-/// entries before EnvironmentAWSCredentialsProvider, so an IRSA-configured runner would resolve
+/// entries before the credentials of the environment variables, so an IRSA-configured runner would resolve
 /// those instead and the environment-provider assertion would stop proving what it says.
 /// NOLINT(concurrency-mt-unsafe): single-threaded gtest, no concurrent getenv/setenv.
 class AwsEnvironmentVariableScope
@@ -249,16 +254,12 @@ TEST(AWSMSKIAMAuth, SetupResolvesEnvironmentCredentials)
     // `kafka.use_environment_credentials` config (documented as unsafe). The S3 credential restriction
     // (`forbid_implicit_credentials`, default true) must not apply here: with
     // `kafka.use_environment_credentials = 1` the provider chain must still resolve the environment credentials.
-    // The profile cache exists only after the AWS SDK is initialized, which the factory does. Without it
-    // the test would work only when another test of the binary has used S3 before.
-    std::ignore = DB::S3::ClientFactory::instance();
 
     // Declared before the variable scopes so it runs after their restores: the profile cache is read
     // once process-wide, so it has to be re-read after the original files are reachable again.
     SCOPE_EXIT(
     {
-        Aws::Config::ReloadCachedConfigFile();
-        Aws::Config::ReloadCachedCredentialsFile();
+        AWS::reloadCachedProfileFiles();
     });
     AwsEnvironmentVariableScope access_key("AWS_ACCESS_KEY_ID", /*hide=*/false);
     AwsEnvironmentVariableScope secret_key("AWS_SECRET_ACCESS_KEY", /*hide=*/false);
@@ -268,7 +269,7 @@ TEST(AWSMSKIAMAuth, SetupResolvesEnvironmentCredentials)
     AwsEnvironmentVariableScope profile("AWS_PROFILE", /*hide=*/true);
     AwsEnvironmentVariableScope default_profile("AWS_DEFAULT_PROFILE", /*hide=*/true);
     // Hiding the two variables above only seals the environment side. The web-identity resolver falls
-    // back to the cached config-file profile, so a runner whose ~/.aws/config carries web-identity
+    // back to the cached config-file profile, so a runner whose AWS config file carries web-identity
     // settings would still insert the provider ahead of the environment one. Point both files at
     // /dev/null for the test duration: an empty profile cannot source a role_arn or a token file.
     AwsEnvironmentVariableScope config_file("AWS_CONFIG_FILE", /*hide=*/false);
@@ -283,8 +284,7 @@ TEST(AWSMSKIAMAuth, SetupResolvesEnvironmentCredentials)
     /// NOLINTEND(concurrency-mt-unsafe)
 
     // The cache would otherwise keep serving whatever profile an earlier test in this binary loaded.
-    Aws::Config::ReloadCachedConfigFile();
-    Aws::Config::ReloadCachedCredentialsFile();
+    AWS::reloadCachedProfileFiles();
 
     auto config = emptyConfig();
     config->setString("kafka.use_environment_credentials", "1");
@@ -295,7 +295,7 @@ TEST(AWSMSKIAMAuth, SetupResolvesEnvironmentCredentials)
     ASSERT_NE(ctx, nullptr);
     ASSERT_NE(ctx->provider, nullptr);
     /// With the restriction wrongly applied, the chain adds no environment provider and this is empty.
-    EXPECT_EQ(ctx->provider->GetAWSCredentials().GetAWSAccessKeyId(), "AKID_MSK_ENV_TEST");
+    EXPECT_EQ(ctx->provider->getCredentials().access_key_id, "AKID_MSK_ENV_TEST");
 }
 
 TEST(AWSMSKIAMAuth, SetupThrowsOnRegionMismatchWithCachedContext)
@@ -370,8 +370,8 @@ TEST(AWSMSKIAMAuth, SetupAutoDetectsRegionFromBrokerList)
     auto config = emptyConfig();
     std::shared_ptr<OAuthBearerTokenRefreshContext> ctx;
 
-    // Should not throw on region detection — will throw later inside the AWS SDK
-    // if credentials are unavailable, but region parsing itself must succeed.
+    // Should not throw on region detection — will throw later, while the credentials are looked for,
+    // if they are unavailable, but region parsing itself must succeed.
     // We verify by catching only BAD_ARGUMENTS (region errors) and letting anything
     // else propagate so the test would fail loudly if region detection regressed.
     try
@@ -392,7 +392,7 @@ TEST(AWSMSKIAMAuth, SetupAutoDetectsRegionFromBrokerList)
 TEST(AWSMSKIAMAuth, SetupAutoDetectsRegionFromBrokerListWithProtocols)
 {
     /// The broker list as the engine keeps it: every entry can have its protocol. The context is there
-    /// already, so nothing of the AWS SDK is needed: the region that is detected has to be the one of the context.
+    /// already, so no credentials are needed: the region that is detected has to be the one of the context.
     auto cached_ctx = std::make_shared<OAuthBearerTokenRefreshContext>();
     cached_ctx->region = "eu-west-2";
 

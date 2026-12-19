@@ -6,7 +6,7 @@
 #include <IO/BufferWithOwnMemory.h>
 #include <IO/HTTP/HTTPClientIO.h>
 #include <IO/ReadBuffer.h>
-#include <aws/s3/model/GetObjectResult.h>
+#include <IO/S3/Requests.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <Common/Stopwatch.h>
 
@@ -21,8 +21,8 @@ namespace DB::S3
 /// Tracks per-connection metrics: duration and bytes read.
 class ReadBufferFromGetObjectResult : public BufferWithOwnMemory<ReadBuffer>
 {
-    std::optional<Aws::S3::Model::GetObjectResult> result;
-    /// The body of the response, owned by the stream inside `result`.
+    std::optional<GetObjectResult> result;
+    /// The body of the response, owned by `result`.
     ReadBuffer * body = nullptr;
     /// The same buffer, when it is one that knows the framing of the response and can tell that
     /// the body has been read to the end without one more read.
@@ -38,7 +38,7 @@ class ReadBufferFromGetObjectResult : public BufferWithOwnMemory<ReadBuffer>
     bool nextImpl() override;
 
 public:
-    ReadBufferFromGetObjectResult(Aws::S3::Model::GetObjectResult && result_, size_t size_, Stopwatch && watch_);
+    ReadBufferFromGetObjectResult(GetObjectResult && result_, size_t size_, Stopwatch && watch_);
     ~ReadBufferFromGetObjectResult() override;
 
     [[nodiscard]] bool supportsExternalBufferMode() const override { return true; }

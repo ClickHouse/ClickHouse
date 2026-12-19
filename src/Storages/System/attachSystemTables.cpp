@@ -2063,7 +2063,7 @@ SELECT library_name, license_type, license_path FROM system.licenses LIMIT 15
 
 ```text
 ┌─library_name───────┬─license_type─┬─license_path────────────────────────┐
-│ aws-c-common       │ Apache       │ /contrib/aws-c-common/LICENSE       │
+│ abseil-cpp         │ Apache       │ /contrib/abseil-cpp/LICENSE         │
 │ boost              │ Boost        │ /contrib/boost/LICENSE_1_0.txt      │
 │ brotli             │ MIT          │ /contrib/brotli/LICENSE             │
 │ [...]              │ [...]        │ [...]                               │

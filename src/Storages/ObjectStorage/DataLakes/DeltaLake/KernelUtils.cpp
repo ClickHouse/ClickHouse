@@ -72,7 +72,9 @@ DB::Chunk castChunkToDeltaWriteSchema(const DB::Chunk & chunk, const DB::Block &
 
 ::KernelStringSlice KernelUtils::toDeltaString(std::string_view string)
 {
-    return ::KernelStringSlice{ .ptr = string.data(), .len = string.size() };
+    /// An empty `std::string_view` can have a null pointer, such as the one of an empty `SecretString`,
+    /// and a slice of Rust must not have one even when it is empty: the kernel aborts on it.
+    return ::KernelStringSlice{ .ptr = string.empty() ? "" : string.data(), .len = string.size() };
 }
 
 std::string KernelUtils::fromDeltaString(::KernelStringSlice slice)
