@@ -1,21 +1,15 @@
 #pragma once
 
 #include <AggregateFunctions/IAggregateFunction.h>
-#include <AggregateFunctions/TimeSeries/timeseriesMaxValueForDuplicateTimestamp.h>
+#include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesSamples.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypeTuple.h>
+#include <Columns/ColumnArray.h>
 #include <Columns/ColumnVector.h>
 #include <Columns/ColumnTuple.h>
-#include <Common/Arena.h>
-#include <Common/ArenaAllocator.h>
-#include <Common/PODArray.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
-
-#include <base/sort.h>
-
-#include <algorithm>
 
 
 namespace DB
@@ -30,7 +24,8 @@ namespace ErrorCodes
 
 /// Aggregate function sorting pairs (timestamp, values) by timestamp.
 /// If there are pairs with the same timestamp then the function keeps only a pair with the biggest value,
-/// where a NaN value loses to any other value (see `timeseriesMaxValueForDuplicateTimestamp`).
+/// where a NaN value loses to any number and the stale marker to any quiet NaN
+/// (see `TimeSeriesDuplicateTimestampRule::floatSampleWinner`).
 /// Samples can be passed in three ways: as two scalar arguments (timestamp, value),
 /// as two arrays (Array(timestamp), Array(value)), or as a single array of pairs Array(Tuple(timestamp, value)).
 template <typename TimestampType, typename ValueType>
@@ -48,131 +43,10 @@ public:
         return "timeSeriesGroupArray";
     }
 
-    struct Element
-    {
-        TimestampType timestamp;
-        ValueType value;
-    };
-
-    /// Small states are kept in the aggregation arena; bigger ones move to the general allocator, which,
-    /// unlike the arena, reclaims the previous buffer while the array grows.
-    using ElementsAllocator = MixedAlignedArenaAllocator<alignof(Element), 4096>;
-    using Elements = PODArray<Element, 32, ElementsAllocator>;
-
-    /// Stores all samples.
-    struct Data
-    {
-        /// The samples, sorted by timestamp and deduplicated whenever `sorted` is true.
-        Elements elements;
-        /// Cleared by an out-of-order `add`; while set, timestamps in `elements` are strictly increasing.
-        bool sorted = true;
-
-        void add(TimestampType timestamp, ValueType value, Arena * arena)
-        {
-            /// Samples usually arrive in timestamp order, hence `[[unlikely]]`.
-            if (!elements.empty() && timestamp <= elements.back().timestamp) [[unlikely]]
-            {
-                Element & last = elements.back();
-                if (timestamp == last.timestamp)
-                {
-                    last.value = timeseriesMaxValueForDuplicateTimestamp(last.value, value);
-                    return;
-                }
-                sorted = false;
-            }
-            elements.push_back(Element{.timestamp = timestamp, .value = value}, arena);
-        }
-
-        void merge(const Data & rhs, Arena * arena)
-        {
-            if (rhs.elements.empty())
-                return;
-
-            if (elements.empty())
-            {
-                elements.assign(rhs.elements.begin(), rhs.elements.end(), arena);
-                sorted = rhs.sorted;
-                sort(arena);
-                return;
-            }
-
-            sort(arena);
-
-            /// A rare unsorted argument is sorted into a copy: `rhs` belongs to another state and is kept intact.
-            const Elements * rhs_elements = &rhs.elements;
-            Elements sorted_rhs_elements;
-            if (!rhs.sorted) [[unlikely]]
-            {
-                sorted_rhs_elements.assign(rhs.elements.begin(), rhs.elements.end(), arena);
-                sorted_rhs_elements.resize_exact(
-                    sortElements(sorted_rhs_elements.data(), sorted_rhs_elements.size()), arena);
-                rhs_elements = &sorted_rhs_elements;
-            }
-
-            /// Partial states often cover disjoint time ranges - then the merge is a plain append or prepend.
-            if (elements.back().timestamp < rhs_elements->front().timestamp)
-            {
-                elements.insert(rhs_elements->begin(), rhs_elements->end(), arena);
-                return;
-            }
-
-            if (rhs_elements->back().timestamp < elements.front().timestamp)
-            {
-                Elements prepended;
-                prepended.reserve_exact(rhs_elements->size() + elements.size(), arena);
-                prepended.insert_assume_reserved(rhs_elements->begin(), rhs_elements->end());
-                prepended.insert_assume_reserved(elements.begin(), elements.end());
-                elements.swap(prepended, arena);
-                return;
-            }
-
-            Elements merged;
-            merged.resize_exact(elements.size() + rhs_elements->size(), arena);
-            std::merge(
-                elements.begin(), elements.end(), rhs_elements->begin(), rhs_elements->end(), merged.begin(), lessByTimestamp);
-            merged.resize_exact(deduplicateSorted(merged.data(), merged.size()), arena);
-            elements.swap(merged, arena);
-        }
-
-        /// Restores the invariant in place after out-of-order `add`s; no-op in the common (already sorted) case.
-        void sort(Arena * arena)
-        {
-            if (sorted)
-                return;
-            elements.resize_exact(sortElements(elements.data(), elements.size()), arena);
-            sorted = true;
-        }
-
-        static bool lessByTimestamp(const Element & lhs, const Element & rhs)
-        {
-            return lhs.timestamp < rhs.timestamp;
-        }
-
-        /// Collapses each equal-timestamp run of a sorted range into one element and returns how many elements
-        /// are left at the beginning of the range.
-        static size_t deduplicateSorted(Element * elements, size_t size)
-        {
-            if (size == 0)
-                return 0;
-
-            size_t last_unique = 0;
-            for (size_t i = 1; i < size; ++i)
-            {
-                if (elements[i].timestamp == elements[last_unique].timestamp)
-                    elements[last_unique].value
-                        = timeseriesMaxValueForDuplicateTimestamp(elements[last_unique].value, elements[i].value);
-                else
-                    elements[++last_unique] = elements[i];
-            }
-            return last_unique + 1;
-        }
-
-        static size_t sortElements(Element * elements, size_t size)
-        {
-            ::sort(elements, elements + size, lessByTimestamp);
-            return deduplicateSorted(elements, size);
-        }
-    };
+    /// The state keeps all the samples. It sorts them by timestamp and keeps one sample per timestamp.
+    using Samples = AggregateFunctionTimeseriesSamples<TimestampType, ValueType>;
+    using Sample = typename Samples::Sample;
+    using Data = Samples;
 
     explicit AggregateFunctionTimeSeriesGroupArray(const DataTypes & argument_types_)
         : Base(argument_types_, {}, createResultType(argument_types_))
@@ -190,17 +64,17 @@ public:
             const auto & array_type = typeid_cast<const DataTypeArray &>(*argument_types_[0]);
             const auto & tuple_type = typeid_cast<const DataTypeTuple &>(*array_type.getNestedType());
             if (tuple_type.hasExplicitNames())
-                return std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(tuple_type.getElements(), tuple_type.getElementNames()));
-            return std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(tuple_type.getElements()));
+                return make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(tuple_type.getElements(), tuple_type.getElementNames()));
+            return make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(tuple_type.getElements()));
         }
 
         const bool arrays_passed = (argument_types_[1]->getTypeId() == TypeIndex::Array);
         const auto & timestamp_type = arrays_passed ? typeid_cast<const DataTypeArray *>(argument_types_[0].get())->getNestedType() : argument_types_[0];
         const auto & value_type = arrays_passed ? typeid_cast<const DataTypeArray *>(argument_types_[1].get())->getNestedType() : argument_types_[1];
-        return std::make_shared<DataTypeArray>(make_shared<DataTypeTuple>(DataTypes{timestamp_type, value_type}));
+        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(DataTypes{timestamp_type, value_type}));
     }
 
-    [[nodiscard]] bool allocatesMemoryInArena() const override { return true; }
+    [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
 
     [[nodiscard]] bool hasTrivialDestructor() const override
     {
@@ -224,7 +98,7 @@ public:
 
     void destroy(AggregateDataPtr __restrict place) const noexcept override
     {
-        data(place).~Data();
+        std::destroy_at(&data(place));
     }
 
     static Data & data(AggregateDataPtr __restrict place)   /// NOLINT(readability-non-const-parameter)
@@ -237,18 +111,6 @@ public:
         return *reinterpret_cast<const Data *>(place);
     }
 
-    void NO_SANITIZE_UNDEFINED ALWAYS_INLINE add(AggregateDataPtr __restrict place, TimestampType timestamp, ValueType value, Arena * arena) const
-    {
-        Data & data = this->data(place);
-        data.add(timestamp, value, arena);
-    }
-
-    void NO_SANITIZE_UNDEFINED ALWAYS_INLINE reserveAdd(AggregateDataPtr __restrict place, size_t num_elements_to_add, Arena * arena) const
-    {
-        Data & data = this->data(place);
-        data.elements.reserve(data.elements.size() + num_elements_to_add, arena);
-    }
-
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena * arena) const override
     {
         if (array_of_pairs_argument || array_arguments)
@@ -259,31 +121,8 @@ public:
         {
             const auto & timestamp_column = typeid_cast<const TimestampColumnType &>(*columns[0]);
             const auto & value_column = typeid_cast<const ValueColumnType &>(*columns[1]);
-            add(place, timestamp_column.getData()[row_num], value_column.getData()[row_num], arena);
+            data(place).add(timestamp_column.getData()[row_num], value_column.getData()[row_num]);
         }
-    }
-
-    void addMany(AggregateDataPtr __restrict place, const TimestampType * __restrict timestamp_ptr, const ValueType * __restrict value_ptr, size_t start, size_t end, Arena * arena) const
-    {
-        reserveAdd(place, end - start, arena);
-        for (size_t i = start; i < end; ++i)
-            add(place, timestamp_ptr[i], value_ptr[i], arena);
-    }
-
-    void addManyNotNull(AggregateDataPtr __restrict place, const TimestampType * __restrict timestamp_ptr, const ValueType * __restrict value_ptr, const UInt8 * __restrict null_map, size_t start, size_t end, Arena * arena) const
-    {
-        reserveAdd(place, end - start, arena);
-        for (size_t i = start; i < end; ++i)
-            if (!null_map[i])
-                add(place, timestamp_ptr[i], value_ptr[i], arena);
-    }
-
-    void addManyConditional(AggregateDataPtr __restrict place, const TimestampType * __restrict timestamp_ptr, const ValueType * __restrict value_ptr, const UInt8 * __restrict condition_map, size_t start, size_t end, Arena * arena) const
-    {
-        reserveAdd(place, end - start, arena);
-        for (size_t i = start; i < end; ++i)
-            if (condition_map[i])
-                add(place, timestamp_ptr[i], value_ptr[i], arena);
     }
 
     void addBatchSinglePlace(
@@ -291,7 +130,7 @@ public:
         size_t row_end,
         AggregateDataPtr __restrict place,
         const IColumn ** columns,
-        Arena * arena,
+        Arena * /*arena*/,
         ssize_t if_argument_pos) const override
     {
         const UInt8 * include_flags_data = nullptr;
@@ -304,7 +143,7 @@ public:
             include_flags_data = flags.data();
         }
 
-        addBatchSinglePlaceWithFlags<true>(row_begin, row_end, place, columns, arena, include_flags_data);
+        addBatchSinglePlaceWithFlags<true>(row_begin, row_end, place, columns, include_flags_data);
     }
 
     /// `flag_value_to_include` parameter determines which rows are included into result.
@@ -316,9 +155,10 @@ public:
         size_t row_end,
         AggregateDataPtr __restrict place,
         const IColumn ** columns,
-        Arena * arena,
         const UInt8 * flags_data) const
     {
+        Samples & samples = data(place);
+
         if (!array_of_pairs_argument && !array_arguments)
         {
             /// Each row holds a single sample.
@@ -326,12 +166,16 @@ public:
             const ValueType * value_data = typeid_cast<const ValueColumnType &>(*columns[1]).getData().data();
 
             if (!flags_data)
-                addMany(place, timestamp_data, value_data, row_begin, row_end, arena);
-            else if constexpr (flag_value_to_include)
-                addManyConditional(place, timestamp_data, value_data, flags_data, row_begin, row_end, arena);
-            else
-                addManyNotNull(place, timestamp_data, value_data, flags_data, row_begin, row_end, arena);
+            {
+                samples.addMany(timestamp_data + row_begin, value_data + row_begin, row_end - row_begin);
+                return;
+            }
 
+            for (size_t i = row_begin; i < row_end; ++i)
+            {
+                if ((flags_data[i] != 0) == flag_value_to_include)
+                    samples.add(timestamp_data[i], value_data[i]);
+            }
             return;
         }
 
@@ -363,12 +207,8 @@ public:
             value_data = typeid_cast<const ValueColumnType &>(value_array_column.getData()).getData().data();
         }
 
-        size_t previous_timestamp_offset = (row_begin == 0 ? 0 : timestamp_offsets[row_begin - 1]);
-        size_t previous_value_offset = (row_begin == 0 ? 0 : value_offsets[row_begin - 1]);
-
-        /// Reserve memory for all the samples at once if no rows are skipped.
-        if (!flags_data && row_end > row_begin)
-            reserveAdd(place, timestamp_offsets[row_end - 1] - previous_timestamp_offset, arena);
+        size_t previous_timestamp_offset = (row_begin == 0 ? 0 : timestamp_offsets[static_cast<ssize_t>(row_begin) - 1]);
+        size_t previous_value_offset = (row_begin == 0 ? 0 : value_offsets[static_cast<ssize_t>(row_begin) - 1]);
 
         for (size_t i = row_begin; i < row_end; ++i)
         {
@@ -383,7 +223,7 @@ public:
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Timestamp and value arrays have different sizes at row {} : {} and {}",
                         i, timestamp_array_size, value_array_size);
 
-                addMany(place, timestamp_data + previous_timestamp_offset, value_data + previous_value_offset, 0, timestamp_array_size, arena);
+                samples.addMany(timestamp_data + previous_timestamp_offset, value_data + previous_value_offset, timestamp_array_size);
             }
 
             previous_timestamp_offset = timestamp_offsets[i];
@@ -397,7 +237,7 @@ public:
         AggregateDataPtr __restrict place,
         const IColumn ** columns,
         const UInt8 * null_map,
-        Arena * arena,
+        Arena * /*arena*/,
         ssize_t if_argument_pos)
         const override
     {
@@ -415,7 +255,7 @@ public:
             exclude_flags_data = combined_exclude_flags.get();
         }
 
-        addBatchSinglePlaceWithFlags<false>(row_begin, row_end, place, columns, arena, exclude_flags_data);
+        addBatchSinglePlaceWithFlags<false>(row_begin, row_end, place, columns, exclude_flags_data);
     }
 
     void addManyDefaults(
@@ -426,43 +266,18 @@ public:
     {
     }
 
-    void mergeImpl(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const override
+    void mergeImpl(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * /*arena*/) const override
     {
-        data(place).merge(data(rhs), arena);
+        data(place).merge(data(rhs));
     }
 
     void serialize(ConstAggregateDataPtr __restrict place, WriteBuffer & buf, std::optional<size_t> /* version */) const override
     {
-        const Data & data = this->data(place);
-
-        /// A rare unsorted state is serialized from a sorted copy, so the state is not mutated behind `const`.
-        /// The copy cannot live in the arena because `serialize` gets no arena.
-        if (!data.sorted) [[unlikely]]
-        {
-            PODArray<Element> sorted_elements;
-            sorted_elements.assign(data.elements.begin(), data.elements.end());
-            sorted_elements.resize_exact(Data::sortElements(sorted_elements.data(), sorted_elements.size()));
-            writeElements(sorted_elements, buf);
-            return;
-        }
-
-        writeElements(data.elements, buf);
-    }
-
-    template <typename Container>
-    static void writeElements(const Container & elements, WriteBuffer & buf)
-    {
         writeBinaryLittleEndian(FORMAT_VERSION, buf);
-        writeBinaryLittleEndian(elements.size(), buf);
-
-        for (const Element & element : elements)
-            writeBinaryLittleEndian(element.timestamp, buf);
-
-        for (const Element & element : elements)
-            writeBinaryLittleEndian(element.value, buf);
+        data(place).serialize(buf);
     }
 
-    void deserialize(AggregateDataPtr __restrict place, ReadBuffer & buf, std::optional<size_t> /* version */, Arena * arena) const override
+    void deserialize(AggregateDataPtr __restrict place, ReadBuffer & buf, std::optional<size_t> /* version */, Arena * /*arena*/) const override
     {
         UInt16 format_version = 0;
         readBinaryLittleEndian(format_version, buf);
@@ -473,40 +288,10 @@ public:
                 "Cannot deserialize data with different format version, expected {}, got {}",
                 FORMAT_VERSION, format_version);
 
-        Data & data = this->data(place);
-
-        /// Deserialize replaces any previous contents.
-        data.elements.clear();
-        data.sorted = true;
-
-        size_t size = 0;
-        readBinaryLittleEndian(size, buf);
-
-        /// The number of elements is read from the state and cannot be trusted, so only a bounded amount is
-        /// reserved upfront and the array grows while the timestamps are read. That way a corrupted size fails
-        /// with an end-of-buffer error instead of allocating memory for the claimed number of elements.
-        data.elements.reserve(std::min(size, MAX_ELEMENTS_TO_RESERVE), arena);
-
-        for (size_t i = 0; i < size; ++i)
-        {
-            TimestampType timestamp{};
-            readBinaryLittleEndian(timestamp, buf);
-
-            /// Peers running older versions write the samples in the order they were added, so the order is
-            /// checked here instead of assumed.
-            if (i > 0 && !(data.elements.back().timestamp < timestamp))
-                data.sorted = false;
-
-            data.elements.push_back(Element{.timestamp = timestamp, .value = ValueType{}}, arena);
-        }
-
-        for (size_t i = 0; i < size; ++i)
-            readBinaryLittleEndian(data.elements[i].value, buf);
-
-        data.sort(arena);
+        data(place).deserialize(buf);
     }
 
-    void insertResultInto(AggregateDataPtr __restrict place, IColumn & to, Arena * arena) const override
+    void insertResultInto(AggregateDataPtr __restrict place, IColumn & to, Arena * /*arena*/) const override
     {
         ColumnArray & array_to = typeid_cast<ColumnArray &>(to);
         ColumnArray::Offsets & offsets_to = array_to.getOffsets();
@@ -522,22 +307,26 @@ public:
         auto & timestamps_to = typeid_cast<TimestampColumnType &>(tuple.getColumn(0)).getData();
         auto & values_to = typeid_cast<ValueColumnType &>(tuple.getColumn(1)).getData();
 
-        Data & data = this->data(place);
+        const auto sorted_samples = data(place).getSortedSamples();
 
-        data.sort(arena);
-
-        const size_t num_elements = data.elements.size();
+        const size_t num_samples = sorted_samples.size();
         const size_t timestamps_offset = timestamps_to.size();
         const size_t values_offset = values_to.size();
-        timestamps_to.resize(timestamps_offset + num_elements);
-        values_to.resize(values_offset + num_elements);
-        for (size_t i = 0; i != num_elements; ++i)
-        {
-            timestamps_to[timestamps_offset + i] = data.elements[i].timestamp;
-            values_to[values_offset + i] = data.elements[i].value;
-        }
+        timestamps_to.resize(timestamps_offset + num_samples);
+        values_to.resize(values_offset + num_samples);
 
-        offsets_to.push_back(offsets_to.back() + num_elements);
+        TimestampType * timestamps_out = timestamps_to.data() + timestamps_offset;
+        ValueType * values_out = values_to.data() + values_offset;
+        sorted_samples.forEachChunk([&](std::span<const Sample> samples)
+        {
+            for (const auto & [timestamp, value] : samples)
+            {
+                *timestamps_out++ = timestamp;
+                *values_out++ = value;
+            }
+        });
+
+        offsets_to.push_back(offsets_to.back() + num_samples);
     }
 
 private:
@@ -547,10 +336,8 @@ private:
     /// Whether timestamp/value arguments are arrays (one row holds a whole series) or scalars.
     const bool array_arguments;
 
-    static constexpr UInt16 FORMAT_VERSION = 1;
-
-    /// How many elements `deserialize` reserves before reading the data. Bigger states grow while they are read.
-    static constexpr size_t MAX_ELEMENTS_TO_RESERVE = 4096;
+    /// A serialized state is the format version, the number of samples, then the samples: a timestamp and its value.
+    static constexpr UInt16 FORMAT_VERSION = 2;
 };
 
 }
