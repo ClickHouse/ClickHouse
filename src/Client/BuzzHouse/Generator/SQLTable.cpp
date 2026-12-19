@@ -948,7 +948,7 @@ String StatementGenerator::setMergeTableParameter(RandomGenerator & rg, const St
 template <typename T>
 void StatementGenerator::randomEngineParams(RandomGenerator & rg, std::optional<SQLRelation> & rel, T * te)
 {
-    const uint32_t nparams = std::min(this->fc.max_width - this->width, rg.nextSmallNumber() - 1);
+    const uint32_t nparams = std::min(this->remainingWidth(), rg.nextSmallNumber() - 1);
 
     te->clear_params();
     for (uint32_t i = 0; i < nparams; i++)
@@ -1560,6 +1560,14 @@ bool StatementGenerator::generateEngineDetails(
     }
     else if (te->has_engine() && b.isFileLogEngine())
     {
+        if (b.integration == IntegrationCall::Dolor)
+        {
+            /// Ask dolor to create the directory or the file before ClickHouse creates the table over it
+            if (SQLTable * t = dynamic_cast<SQLTable *>(&b))
+            {
+                connections.createExternalDatabaseTable(rg, *t, entries, te);
+            }
+        }
         te->add_params()->set_svalue(b.getTablePath(rg, false));
         te->add_params()->set_svalue(b.file_format.value());
     }
@@ -2484,6 +2492,13 @@ void StatementGenerator::addTableIndex(RandomGenerator & rg, SQLTable & t, const
             {
                 idef->add_params()->set_unescaped_sval("dictionary_block_size = " + std::to_string(rg.randomInt<uint32_t>(1, 512)));
             }
+            if (rg.nextSmallNumber() < 4)
+            {
+                /// Free positions between the elements of an `Array` row, 1 to 127; sometimes out of range
+                idef->add_params()->set_unescaped_sval(
+                    "position_increment_gap = "
+                    + std::to_string(rg.nextMediumNumber() < 91 ? rg.randomInt<uint32_t>(1, 127) : rg.randomInt<uint32_t>(0, 1000)));
+            }
             if (rg.nextBool())
             {
                 idef->add_params()->set_unescaped_sval(
@@ -3201,6 +3216,20 @@ void StatementGenerator::generateNextCreateTable(RandomGenerator & rg, const boo
     }
     /// For catalog tables, they are already created in the catalog
     ct->set_if_not_exists(next.getLakeCatalog() != LakeCatalog::None);
+    /// ATTACH with a full definition takes it as stored, so the server skips the checks of a fresh CREATE.
+    /// `Ordinary` rejects a UUID and the others require one; get it wrong sometimes too
+    if (rg.nextMediumNumber() < 8)
+    {
+        ct->set_is_attach(true);
+        if ((next.db && next.db->isOrdinaryDatabase()) == (rg.nextMediumNumber() < 91))
+        {
+            ct->clear_uuid();
+        }
+        else
+        {
+            ct->set_uuid(rg.nextUUID());
+        }
+    }
     if (next.hasDatabasePeer())
     {
         flatTableColumnPath(0, next.cols, [](const SQLColumn & c) { return c.canBeInserted(); });

@@ -225,7 +225,9 @@ struct common_type<Arithmetic, wide::integer<Bits, Signed>> : common_type<wide::
 
 }
 
-#pragma clang attribute push (__attribute__((no_sanitize("undefined"))), apply_to=function)
+/// Both the signed and the unsigned overflow checks have to be off: every operation on a wide
+/// integer is a chain of wrapping additions and multiplications of 64-bit limbs.
+#pragma clang attribute push (__attribute__((no_sanitize("undefined", "unsigned-integer-overflow"))), apply_to=function)
 namespace wide
 {
 
@@ -841,7 +843,7 @@ private:
     /// which branch on the sign of the right-hand side and propagate the carry in a second pass. The right-hand side is
     /// a wide integer of at most `Bits` bits or a native integer of up to 64 bits, which is sign- or zero-extended first.
     template <typename T>
-    static constexpr bool use_add_sub = (Bits == 128 || Bits == 256)
+    static constexpr bool use_add_sub = (Bits == 128 || Bits == 256 || Bits == 512)
         && (IsWideInteger<T>::value || (std::is_integral_v<T> && sizeof(T) <= sizeof(base_type)));
 
     /// Two's-complement addition and subtraction are the same for signed and unsigned values, so add_sub needs no
