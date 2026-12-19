@@ -272,7 +272,17 @@ QueryPipelineBuilderPtr QueryPlan::buildQueryPipeline(
     /// capturing the plan change the work the query does.
     PrettyNamesPerPlan pretty_names;
     if (log_capture)
-        pretty_names = QueryPlanFormat::buildPrettyNamesPerPlan(*this, /*only_built_child_plans=*/ true);
+    {
+        try
+        {
+            pretty_names = QueryPlanFormat::buildPrettyNamesPerPlan(*this, /*only_built_child_plans=*/ true);
+        }
+        catch (...)
+        {
+            tryLogCurrentException(__PRETTY_FUNCTION__);
+            log_capture = nullptr;
+        }
+    }
 
     struct Frame
     {
@@ -1028,7 +1038,8 @@ bool QueryPlan::applyDistributedPlanFallbackToLocal(QueryPlanOptimizationSetting
         return false;
     }
 
-    if (!settings.distributed_plan_fallback_to_local_execution)
+    /// A plan built outside of a query (e.g. a TTL subquery at table load) is not the user's query, so it always runs locally.
+    if (!settings.distributed_plan_fallback_to_local_execution && CurrentThread::tryGetQueryContext())
         throw Exception(*reason, ErrorCodes::SUPPORT_IS_DISABLED);
 
     LOG_INFO(
@@ -1049,6 +1060,11 @@ void QueryPlan::takeContextsFrom(const QueryPlan & kept_aside_plan)
         addDistributedPlanDecisionContext(context);
 }
 
+
+bool QueryPlan::tryMoveRootFilterToPrewhere()
+{
+    return QueryPlanOptimizations::tryMoveFilterToPrewhere(*root, nodes);
+}
 
 void QueryPlan::optimize(const QueryPlanOptimizationSettings & optimization_settings)
 {
@@ -1260,6 +1276,11 @@ void QueryPlan::convertToDistributed(const QueryPlanOptimizationSettings & optim
         /// In case of persisted exchange use ConcatProcessor to first execute the whole distributed plan and after that read the result from the file.
         if (final_result_exchange.kind == ExchangeDescription::Kind::Persisted)
             inputs.addTransform(std::make_shared<ConcatProcessor>(inputs.getSharedHeader(), inputs.numOutputPorts()));
+        else
+        {
+            /// The driving source outputs no rows, so a single output keeps the order of the result.
+            inputs.resize(1);
+        }
 
         /// Plan stub that will be used if distributed plan is enabled
         QueryPlan read_from_distributed;
@@ -1366,36 +1387,6 @@ void QueryPlan::explainEstimate(MutableColumns & columns) const
     }
 }
 
-// static void validatePlan(QueryPlan::Node * root, QueryPlan::Nodes & nodes)
-// {
-//     std::unordered_set<const QueryPlan::Node *> used;
-//     std::stack<const QueryPlan::Node *> stack;
-
-//     std::unordered_set<const QueryPlan::Node *> known;
-//     for (const auto & node : nodes)
-//         known.emplace(&node);
-
-//     stack.push(root);
-//     while (!stack.empty())
-//     {
-//         const auto * node = stack.top();
-//         used.insert(node);
-//         stack.pop();
-
-//         if (!known.contains(node))
-//             throw Exception(ErrorCodes::LOGICAL_ERROR, "Node {} {} is not known", node->step->getName(), reinterpret_cast<const void *>(node));
-
-//         for (auto * child : node->children)
-//         {
-//             stack.push(child);
-//         }
-//     }
-
-//     for (const auto * node : known)
-//         if (!used.contains(node))
-//             throw Exception(ErrorCodes::LOGICAL_ERROR, "Node {} {} is not used", node->step->getName(), reinterpret_cast<const void *>(node));
-// }
-
 QueryPlan QueryPlan::extractSubplan(Node * root, Nodes & nodes, const QueryPlan & source_plan)
 {
     auto new_plan = extractSubplan(root, nodes);
@@ -1441,14 +1432,6 @@ QueryPlan QueryPlan::extractSubplan(Node * root, Nodes & nodes)
         if (used.contains(&*curr))
             new_plan.nodes.splice(new_plan.nodes.end(), nodes, curr);
     }
-
-    // {
-    //     WriteBufferFromOwnString buf;
-    //     new_plan.explainPlan(buf, {.header=true, .actions=true});
-    //     std::cerr << buf.stringView() << std::endl;
-    // }
-
-    // validatePlan(new_plan.root, new_plan.nodes);
 
     return new_plan;
 }

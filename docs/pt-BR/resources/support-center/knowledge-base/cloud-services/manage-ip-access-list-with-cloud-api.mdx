@@ -1,0 +1,100 @@
+---
+title: 'Como adicionar ou remover entradas da lista de acesso por IP de um serviço do ClickHouse Cloud com a API'
+sidebarTitle: 'Gerenciar a lista de acesso por IP com a API'
+slug: /resources/support-center/knowledge-base/cloud-services/manage-ip-access-list-with-cloud-api
+description: 'Use a API do ClickHouse Cloud para adicionar e remover endereços da lista de acesso por IP de um serviço com uma única requisição PATCH e para verificar a lista resultante.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Managing Cloud', 'Security and Authentication', 'Tools and Utilities']
+keywords: ['lista de acesso por IP', 'filtro de IP', 'lista de permissões', 'Cloud API', 'ipAccessList', 'curl']
+---
+
+Para alterar a [lista de acesso por IP](/pt-BR/products/cloud/guides/security/connectivity/setting-ip-filters) de um serviço do ClickHouse Cloud sem usar o console, envie à [API do ClickHouse Cloud](/pt-BR/products/cloud/features/admin-features/api/api-overview) uma requisição `PATCH` para o serviço com um objeto `ipAccessList`. Os arrays `add` e `remove` desse objeto listam as entradas a serem adicionadas e removidas, então não é necessário enviar a lista completa.
+
+## Antes de começar {#before-you-start}
+
+Você precisa de:
+
+* Uma [chave de API](/pt-BR/products/cloud/features/admin-features/api/openapi) com permissão para ler e alterar o serviço. Na Referência da API, a requisição `GET` de um serviço (&quot;Get service details&quot;) exige a permissão `control-plane:service:view`, e a requisição `PATCH` (&quot;Update service basic details&quot;) exige `control-plane:service:manage`. Uma chave com o papel de administrador tem permissões completas de leitura e gravação. Uma chave com permissões read-only não é suficiente para a requisição `PATCH`. A lista de [permissões do console](/pt-BR/products/cloud/reference/security/console-roles#console-permissions) também inclui uma permissão específica, `control-plane:service:manage-ip-access-list`, para listas de acesso por IP: se a requisição `PATCH` feita com uma chave de permissões mais restritas for rejeitada, verifique se a chave tem essa permissão.
+* O ID da sua organização e o ID do serviço.
+* `curl` e, opcionalmente, `jq` para exibir partes da resposta.
+
+Armazene a chave e os IDs em variáveis de ambiente:
+
+```bash
+export KEY_ID='<key-id>'
+export KEY_SECRET='<key-secret>'
+export ORG_ID='<organization-id>'
+export SERVICE_ID='<service-id>'
+```
+
+Se você não souber os IDs, consulte a API. A primeira requisição retorna a organização da chave, e a segunda lista os serviços dessa organização:
+
+```bash
+curl --silent --user "$KEY_ID:$KEY_SECRET" \
+    https://api.clickhouse.cloud/v1/organizations | jq '.result[] | {id, name}'
+
+curl --silent --user "$KEY_ID:$KEY_SECRET" \
+    "https://api.clickhouse.cloud/v1/organizations/$ORG_ID/services" | jq '.result[] | {id, name}'
+```
+
+## Ver a lista atual {#see-the-current-list}
+
+Faça uma requisição ao serviço e exiba o `ipAccessList` dele:
+
+```bash
+curl --silent --user "$KEY_ID:$KEY_SECRET" \
+    "https://api.clickhouse.cloud/v1/organizations/$ORG_ID/services/$SERVICE_ID" | jq '.result.ipAccessList'
+```
+
+Cada entrada tem um campo `source`, que é um endereço IPv4 ou um intervalo IPv4 em notação CIDR, e um campo `description` opcional.
+
+## Adicionar e remover entradas {#add-and-remove-entries}
+
+Grave as alterações em um arquivo. Este exemplo adiciona um endereço e um intervalo e remove um endereço:
+
+```bash
+cat > ip-access-list.json <<'EOF'
+{
+  "ipAccessList": {
+    "add": [
+      { "source": "203.0.113.10", "description": "Office" },
+      { "source": "198.51.100.0/24", "description": "Application servers" }
+    ],
+    "remove": [
+      { "source": "203.0.113.77", "description": "Old office" }
+    ]
+  }
+}
+EOF
+```
+
+Envie-o ao serviço com uma requisição `PATCH`:
+
+```bash
+curl --silent --request PATCH \
+    --user "$KEY_ID:$KEY_SECRET" \
+    --header 'Content-Type: application/json' \
+    --data @ip-access-list.json \
+    "https://api.clickhouse.cloud/v1/organizations/$ORG_ID/services/$SERVICE_ID" | jq '.result.ipAccessList'
+```
+
+Uma resposta bem-sucedida contém `"status": 200` e retorna o serviço em `result`, de modo que o comando exibe a lista de acesso por IP dele. Se a requisição for rejeitada, a resposta não terá `result` e o comando exibirá `null`; execute-o sem a parte do `jq` para ler o campo `error` da resposta. Para confirmar a alteração, execute novamente o comando da seção anterior.
+
+Os dois arrays são opcionais: envie apenas `add` para adicionar entradas ou apenas `remove` para removê-las.
+
+## O que você precisa saber {#things-to-know}
+
+* A API processa `remove` antes de `add`. Para alterar a descrição de uma entrada, coloque a entrada em `remove` e a nova versão em `add` na mesma requisição.
+* Em `remove`, copie as entradas da lista atual exatamente como estão.
+* Um serviço que permite acesso de qualquer lugar tem uma entrada com a origem `0.0.0.0/0`. Enquanto essa entrada estiver na lista, adicionar endereços específicos não restringe nada; portanto, remova-a na mesma requisição. Antes disso, certifique-se de que `add` contém todos os endereços a partir dos quais suas aplicações se conectam.
+* As listas de acesso por IP oferecem suporte apenas a IPv4.
+* A chave de API tem sua própria lista de acesso por IP. Se a chave estiver restrita a localizações específicas, a requisição deve partir de uma delas.
+* A lista se aplica apenas a conexões pela internet pública, e não a conexões via PrivateLink; consulte [configuração de filtros de IP](/pt-BR/products/cloud/guides/security/connectivity/setting-ip-filters#create-or-modify-an-ip-access-list).
+
+## Páginas relacionadas {#related-pages}
+
+* [Configuração de filtros de IP](/pt-BR/products/cloud/guides/security/connectivity/setting-ip-filters)
+* [Gerenciamento de chaves de API](/pt-BR/products/cloud/features/admin-features/api/openapi)
+* [API do ClickHouse Cloud](/pt-BR/products/cloud/features/admin-features/api/api-overview)
+* [Gerenciamento do serviço do ClickHouse Cloud com API e cURL](/pt-BR/resources/support-center/knowledge-base/cloud-services/clickhouse-cloud-api-usage)
