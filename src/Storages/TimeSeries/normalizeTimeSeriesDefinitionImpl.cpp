@@ -36,7 +36,7 @@
 #include <Parsers/ExpressionElementParsers.h>
 #include <Parsers/parseQuery.h>
 #include <Storages/TimeSeries/TimeSeriesColumnNames.h>
-#include <DataTypes/TimeSeries/TimeSeriesHistogramsColumns.h>
+#include <Core/TimeSeries/TimeSeriesHistogramsColumns.h>
 #include <Parsers/Prometheus/CreateQueryTimeSeriesSettings.h>
 #include <Parsers/Prometheus/TimeSeriesVersion.h>
 #include <Storages/TimeSeries/TimeSeriesDownsamplingPeriods.h>

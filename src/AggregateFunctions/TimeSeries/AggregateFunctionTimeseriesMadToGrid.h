@@ -39,6 +39,8 @@ struct AggregateFunctionTimeseriesMadToGridTraits
     using Bucket = typename Samples::Bucket;
     using Sample = typename Samples::Sample;
 
+    using GridBucketHistograms = void;
+
     /// The sorted values of the window, so the median is read from them without sorting.
     using Summary = AggregateFunctionTimeseriesSortedValues<ValueType>;
 

@@ -40,6 +40,8 @@ struct AggregateFunctionTimeseriesQuantileToGridTraits
     using Bucket = typename Samples::Bucket;
     using Sample = typename Samples::Sample;
 
+    using GridBucketHistograms = void;
+
     /// The sorted values of the window, so every quantile is read from them without sorting.
     using Summary = AggregateFunctionTimeseriesSortedValues<ValueType>;
 
@@ -129,9 +131,6 @@ public:
 
     using Base = AggregateFunctionTimeseriesBase<AggregateFunctionTimeseriesQuantileToGrid, Traits>;
     using Base::Base;
-
-    /// The quantile level `phi` is one more argument after the samples, kept in the state.
-    static constexpr size_t num_extra_arguments = 1;
 
     struct State : Base::State
     {

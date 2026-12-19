@@ -8,6 +8,7 @@
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnVector.h>
 #include <Columns/ColumnTuple.h>
+#include <Core/TimeSeries/TimeSeriesDuplicateTimestampRule.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 

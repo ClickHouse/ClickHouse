@@ -1,0 +1,42 @@
+-- the newest sample decides: a histogram at 115 and 135, a float sample at 125
+{'job':'api'}	3
+{'job':'api'}	0.5
+{'job':'api'}	4
+{'job':'api'}	0.75
+{'__name__':'m','job':'api'}	1
+-- a float histogram, custom buckets, a large integer count
+2.5
+5
+15
+4.2
+9007199254740992
+-- a stale marker is absence
+1
+-- the float samples are skipped: a float-only series, and a float sample at the same timestamp as a histogram
+{'__name__':'tie','job':'api'}	7
+-- modifiers of the selector, and expressions over the result
+3
+3
+{'job':'api'}	6
+{}	3
+{}	30
+{'job':'a'}	10
+{'job':'b'}	10
+-- only an instant selector comes with the histograms of its series: over a table storing them any other argument is rejected
+-- a wrong number of arguments: the selector with a fixed `@` is repeated with its histograms before the arguments are checked
+-- a table storing no histograms: nothing
+-- range queries
+{'job':'api'}	[('1970-01-01 00:01:50.000',3),('1970-01-01 00:02:10.000',4)]
+{'job':'api'}	[('1970-01-01 00:01:40.000',3),('1970-01-01 00:01:50.000',3),('1970-01-01 00:02:00.000',3),('1970-01-01 00:02:10.000',3)]
+{'job':'api'}	[('1970-01-01 00:01:50.000',0.5),('1970-01-01 00:02:10.000',0.75)]
+{'job':'api'}	[('1970-01-01 00:01:40.000',1)]
+{'__name__':'m','job':'api'}	[('1970-01-01 00:01:40.000',1),('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:00.000',2),('1970-01-01 00:02:10.000',2)]
+-- histogram_avg: the mean of the newest histogram; without observations nan, or inf if their sum is not 0
+{'job':'api'}	0.16666666666666666
+{'job':'api'}	0.1875
+2
+nan
+inf
+{'job':'a'}	10
+{'job':'b'}	10
+{'job':'api'}	[('1970-01-01 00:01:50.000',0.16666666666666666),('1970-01-01 00:02:10.000',0.1875)]

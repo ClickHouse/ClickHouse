@@ -1,6 +1,6 @@
 #pragma once
 
-#include <DataTypes/TimeSeries/TimeSeriesHistogramsColumnsView.h>
+#include <Core/TimeSeries/TimeSeriesHistogramsColumnsView.h>
 
 #include <limits>
 

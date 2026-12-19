@@ -14,6 +14,12 @@
 #include <Storages/TimeSeries/timeSeriesTypesToAST.h>
 
 
+namespace DB::ErrorCodes
+{
+    extern const int LOGICAL_ERROR;
+}
+
+
 namespace DB::PrometheusQueryToSQL
 {
 
@@ -27,6 +33,10 @@ namespace
         /// The aggregate function returns a sample's value (can be Float32), a sample's timestamp (a DateTime type) or a count (UInt64)
         /// instead of Float64, so the result must be cast.
         bool needs_cast_to_float64 = false;
+
+        /// The aggregate function has the argument form `(samples, histograms)` returning the tuple of the float grid and the histogram
+        /// grid (see applyFunctionOverRangeWithHistograms); a range vector with histograms can reach only such functions.
+        bool supports_histograms = false;
     };
 
     /// Returns information about how the specified prometheus function is implemented.
@@ -83,6 +93,7 @@ namespace
                  "timeSeriesLastToGrid",
                  /* drop_metric_name = */ false,
                  /* needs_cast_to_float64 = */ true,
+                 /* supports_histograms = */ true,
              }},
 
             {"ts_of_last_over_time",
@@ -191,6 +202,104 @@ namespace
 
         return &it->second;
     }
+
+    /// A range function over a range vector reading the histogram samples too (StoreMethod::SAMPLES_WITH_HISTOGRAMS, see
+    /// selectorRequestsHistograms): the aggregate function's form `(samples, histograms)` returns the float grid and the histogram
+    /// grid in one tuple, which the second step unpacks into the columns of StoreMethod::VECTOR_GRID_WITH_HISTOGRAMS. Only functions
+    /// with `ImplInfo::supports_histograms` have that form; today `last_over_time` of an instant selector, `rate` and the others follow.
+    SQLQueryPiece applyFunctionOverRangeWithHistograms(
+        const Node * node,
+        std::string_view function_name,
+        const ImplInfo & impl_info,
+        SQLQueryPiece && argument,
+        const NodeEvaluationRange & node_range,
+        std::optional<bool> drop_metric_name,
+        ConverterContext & context)
+    {
+        chassert(argument.store_method == StoreMethod::SAMPLES_WITH_HISTOGRAMS);
+        if (!impl_info.supports_histograms)
+        {
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Function {} can't be applied to expression {} with histogram samples",
+                            function_name, getPromQLText(argument, context));
+        }
+
+        /// Range selectors don't request histograms yet, so no fixed `@` can arrive here; its handling comes with `rate`.
+        chassert(!getFixedAtModifier(argument));
+        const auto aggregation_range = getRangeAggregationRange(argument, node_range, context);
+
+        /// Step 1:
+        /// SELECT group,
+        ///        <aggregate_function>(<start_time>, <end_time>, <step>, <window>)(samples, histograms) AS values_and_histograms
+        /// FROM <range_vector>
+        /// GROUP BY group
+        ASTPtr aggregation_query;
+        {
+            SelectQueryBuilder builder;
+            builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
+
+            builder.select_list.push_back(addParametersToAggregateFunction(
+                makeASTFunction(impl_info.ch_function_name, getGridAggregateFunctionSampleArguments(argument, context)),
+                timeSeriesTimestampToAST(aggregation_range.start_time, context.result_timestamp_type),
+                timeSeriesTimestampToAST(aggregation_range.end_time, context.result_timestamp_type),
+                timeSeriesDurationToAST(aggregation_range.step, context.result_timestamp_type),
+                timeSeriesDurationToAST(node_range.window, context.result_timestamp_type)));
+            builder.select_list.back()->setAlias(ColumnNames::ValuesAndHistograms);
+
+            builder.group_by.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
+
+            context.subqueries.emplace_back(context.subqueries.size(), std::move(argument.select_query), SQLSubqueryType::TABLE);
+            builder.from_table = context.subqueries.back().name;
+
+            aggregation_query = builder.getSelectQuery();
+        }
+
+        /// Step 2:
+        /// SELECT group,
+        ///        CAST(tupleElement(values_and_histograms, 'values'), 'Array(Nullable(Float64))') AS values,
+        ///        tupleElement(values_and_histograms, 'histograms') AS histograms
+        /// FROM <step1>
+        ASTPtr unpacking_query;
+        {
+            SelectQueryBuilder builder;
+            builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
+
+            for (const char * const grid_name : {ColumnNames::Values, ColumnNames::Histograms})
+            {
+                ASTPtr grid = makeASTFunction(
+                    "tupleElement", make_intrusive<ASTIdentifier>(ColumnNames::ValuesAndHistograms), make_intrusive<ASTLiteral>(String{grid_name}));
+
+                /// The float grid of the tuple has the type the float form of the function returns, so it gets the cast of
+                /// the float form (see `needs_cast_to_float64`).
+                const bool is_float_grid = (std::string_view{grid_name} == ColumnNames::Values);
+                if (is_float_grid && impl_info.needs_cast_to_float64)
+                    grid = makeASTFunction("CAST", std::move(grid), make_intrusive<ASTLiteral>("Array(Nullable(Float64))"));
+
+                grid->setAlias(grid_name);
+                builder.select_list.push_back(std::move(grid));
+            }
+
+            context.subqueries.emplace_back(context.subqueries.size(), std::move(aggregation_query), SQLSubqueryType::TABLE);
+            builder.from_table = context.subqueries.back().name;
+
+            unpacking_query = builder.getSelectQuery();
+        }
+
+        SQLQueryPiece res = argument;
+        res.node = node;
+        res.scalar_value = {};
+        res.select_query = std::move(unpacking_query);
+        res.type = ResultType::INSTANT_VECTOR;
+        res.store_method = StoreMethod::VECTOR_GRID_WITH_HISTOGRAMS;
+        res.start_time = node_range.start_time;
+        res.end_time = node_range.end_time;
+        res.step = node_range.step;
+
+        /// The same metric-name policy as for the float grid; `last_over_time` keeps the name, so dropMetricName doesn't see this
+        /// store method yet (it throws a logical error for it until a function dropping the name supports histograms).
+        if (drop_metric_name.value_or(impl_info.drop_metric_name))
+            res = dropMetricName(std::move(res), context);
+        return res;
+    }
 }
 
 
@@ -233,6 +342,9 @@ SQLQueryPiece applyFunctionOverRange(
 
     if (argument.store_method == StoreMethod::EMPTY)
         return SQLQueryPiece{node, ResultType::INSTANT_VECTOR, StoreMethod::EMPTY}; /// The range vector is empty, so is the result.
+
+    if (argument.store_method == StoreMethod::SAMPLES_WITH_HISTOGRAMS)
+        return applyFunctionOverRangeWithHistograms(node, function_name, *impl_info, std::move(argument), node_range, drop_metric_name, context);
 
     ASTs aggregate_function_arguments = getGridAggregateFunctionSampleArguments(argument, context);
 

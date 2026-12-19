@@ -1,6 +1,6 @@
-#include <DataTypes/TimeSeries/TimeSeriesHistogramCounterResetRule.h>
+#include <Core/TimeSeries/TimeSeriesHistogramCounterResetRule.h>
 
-#include <DataTypes/TimeSeries/PrometheusStaleMarker.h>
+#include <Core/TimeSeries/PrometheusStaleMarker.h>
 
 #include <algorithm>
 

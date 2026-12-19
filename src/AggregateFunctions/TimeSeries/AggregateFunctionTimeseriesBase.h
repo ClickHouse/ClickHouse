@@ -26,11 +26,16 @@
 #include <DataTypes/DataTypesDecimal.h>
 
 #include <AggregateFunctions/IAggregateFunction.h>
+#include <AggregateFunctions/TimeSeries/AggregateFunctionTimeSeriesHistogramGridWriter.h>
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeSeriesResultWriter.h>
+#include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesHelpers.h>
+#include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesHistogramSource.h>
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesSamples.h>
 #include <Common/HashTable/HashMap.h>
 #include <Common/TargetSpecific.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Core/TimeSeries/TimeSeriesHistogramsColumns.h>
+#include <Core/TimeSeries/TimeSeriesHistogramsColumnsView.h>
 #include <Core/TimeSeries/TimeSeriesTimestampLimits.h>
 
 
@@ -73,6 +78,31 @@ struct TimeSeriesBucketsHashTableGrower : public HashTableGrower<4>
 template <typename Bucket>
 using TimeSeriesBucketsMap = HashMap<UInt64, Bucket, TrivialHash, TimeSeriesBucketsHashTableGrower>;
 
+/// The aggregation state of a `timeSeries*ToGrid` function: its float samples and, for a function taking histograms, the grid
+/// buckets of its histogram samples. `GridBucketsSamples` is a map of grid buckets, or all the samples of the state together for
+/// a function with raw samples. `GridBucketsHistograms` is the map of the histogram grid buckets, or `void` for a function over
+/// float samples only, whose state has no map of histograms.
+template <typename GridBucketsSamples, typename GridBucketsHistograms>
+struct AggregateFunctionTimeseriesState
+{
+    static_assert(GridBucketsHistograms::mapped_type::is_position_independent,
+        "A histogram grid bucket must be position independent (memmove-able) to be stored in a HashMap");
+
+    /// The float samples: a map from bucket index to the bucket, or all the samples of the state.
+    GridBucketsSamples samples;
+
+    /// Maps bucket index to its histogram samples. Null until the first histogram is added: a map allocates when it is
+    /// created, and a state without histograms must not pay for it.
+    std::unique_ptr<GridBucketsHistograms> histograms;
+};
+
+template <typename GridBucketsSamples>
+struct AggregateFunctionTimeseriesState<GridBucketsSamples, void>
+{
+    /// The float samples: a map from bucket index to the bucket, or all the samples of the state.
+    GridBucketsSamples samples;
+};
+
 /// Base class for time series aggregate functions that map values to a grid specified by start timestamp, end timestamp, step and window.
 /// It implements the common logic for handling input data as either scalar timestamps and values or vectors of timestamps and values of
 /// equal sizes and adding the data to the grid buckets. The actual aggregation logic within buckets is implemented in derived classes.
@@ -95,55 +125,73 @@ public:
     using TimestampColumnType = ColumnVectorOrDecimal<TimestampType>;
     using ValueColumnType = ColumnVectorOrDecimal<ValueType>;
 
-    /// The result for one grid point: a number, `TimestampType` (ts_of_min, ts_of_max) or a `std::pair` of numbers.
+    /// The result for one grid point: a number, `TimestampType` (ts_of_min, ts_of_max), a `std::pair` of numbers, or the float
+    /// value or the histogram of a sample (`AggregateFunctionTimeSeriesFloatOrHistogramResult`).
     using ResultType = typename Traits::ResultType;
-
-    /// Writes the result column: one array of `ResultType` per aggregation state.
-    using ResultWriter = AggregateFunctionTimeSeriesResultWriter<ResultType>;
 
     using Bucket = typename Traits::Bucket;
     using Samples = AggregateFunctionTimeseriesSamples<TimestampType, ValueType>;
+
+    /// The grid bucket of the histogram samples of a function taking histograms, `void` for a function over float samples only.
+    /// The state keeps such grid buckets in a second map.
+    /// The contract is the one of `Bucket`, but for the samples it takes:
+    /// - `addMany(source, run_begin, count)`: the samples `[run_begin, run_begin + count)` of `source`, the `histograms` argument;
+    /// - `merge(other)`, `serialize(buf)`, `deserialize(buf)`;
+    /// - `checkTimestampsInRange(range)`: throws INCORRECT_DATA if a sample is outside `range`;
+    /// - `is_position_independent`: the map relocates its grid buckets with `memcpy`.
+    /// `Traits::HISTOGRAMS_FORMAT_VERSION` is the version of their serialized form. `Traits::Aggregator` takes one by
+    /// `add(histograms, bucket_end)`, or together with the float samples of the same grid bucket by
+    /// `add(bucket, histograms, bucket_end)`.
+    using GridBucketHistograms = typename Traits::GridBucketHistograms;
+    static constexpr bool takes_histograms = !std::is_void_v<GridBucketHistograms>;
+    using GridBucketsHistograms = TimeSeriesBucketsMap<GridBucketHistograms>;
+
+    /// Writes the result column, one row per aggregation state.
+    using ResultWriter = AggregateFunctionTimeSeriesResultWriter<ResultType>;
+
+    /// The grid points of the function can hold histograms; its result column then depends on the form of the arguments:
+    /// `ResultWriter` writes the column of the form `(samples, histograms)`, `ResultWriter::FloatFormWriter` the one of a float form.
+    static constexpr bool returns_histograms = returnsTimeSeriesHistograms<ResultType>;
+    static_assert(!returns_histograms || takes_histograms, "Only a function taking histograms returns them");
+
+    using HistogramsSource = AggregateFunctionTimeseriesHistogramSource<TimestampType>;
 
     /// Traits whose `Bucket` is a range of samples keep all samples of a state together instead of a map of buckets:
     /// after sorting each bucket is a range of consecutive samples, and their aggregator takes these ranges.
     static constexpr bool raw_samples = std::is_same_v<Bucket, typename Samples::Bucket>;
 
-    struct BucketsState
-    {
-        /// Maps bucket index to the set of all timestamps and values
-        TimeSeriesBucketsMap<Bucket> buckets;
-    };
+    using GridBucketsSamples = std::conditional_t<raw_samples, Samples, TimeSeriesBucketsMap<Bucket>>;
 
-    struct RawSamplesState
-    {
-        /// All samples of the state.
-        Samples samples;
-    };
-
-    using State = std::conditional_t<raw_samples, RawSamplesState, BucketsState>;
+    static_assert(!(raw_samples && takes_histograms), "Combining raw samples with histogram samples is not implemented.");
+    using State = AggregateFunctionTimeseriesState<GridBucketsSamples, std::conditional_t<takes_histograms, GridBucketsHistograms, void>>;
 
     /// Types of timestamps and intervals with the scale of the grid: grid points, bucket bounds, windows, cut-offs
     /// and sample timestamps converted to the scale of the grid.
     using GridScaleTimestampType = DateTime64;
     using GridScaleIntervalType = Decimal64;
 
-    /// Number of arguments after the samples (e.g. the quantile level of `timeSeriesQuantileToGrid`). A derived class
-    /// taking such arguments shadows this constant, `State` and the hooks `addExtraArguments` and `getGridPointResult`.
-    static constexpr size_t num_extra_arguments = 0;
-
     [[nodiscard]] String getName() const override
     {
         return Traits::getName();
     }
 
-    explicit AggregateFunctionTimeseriesBase(const DataTypes & argument_types_, const Array & parameters_,
-        GridScaleTimestampType grid_start_, GridScaleTimestampType grid_end_, GridScaleIntervalType grid_step_, GridScaleIntervalType window_, UInt32 grid_scale_,
-        UInt32 column_timestamp_scale_)
-        : Base(
-            argument_types_,
-            parameters_,
-            createResultType(argument_types_))
-        , array_of_pairs_argument(argument_types_.size() == 1 + FunctionImpl::num_extra_arguments)
+    /// The type of the result column of a function taking histograms, by the form of its arguments.
+    static DataTypePtr createResultType(bool with_histograms_argument)
+    {
+        if constexpr (returns_histograms)
+            return with_histograms_argument ? ResultWriter::createResultType() : ResultWriter::FloatFormWriter::createResultType();
+        else
+            return ResultWriter::createResultType();
+    }
+
+    /// `result_type_` is the type of the column `ResultWriter` writes. `arguments_` is the form of `argument_types_` as it was validated
+    /// (see `ResolvedTimeseriesArguments`): the columns of the arguments after the samples go to `addExtraArguments`, except
+    /// `histograms`, which goes to the histogram grid buckets.
+    explicit AggregateFunctionTimeseriesBase(const DataTypes & argument_types_, const Array & parameters_, const DataTypePtr & result_type_,
+        const ResolvedTimeseriesArguments & arguments_, GridScaleTimestampType grid_start_, GridScaleTimestampType grid_end_,
+        GridScaleIntervalType grid_step_, GridScaleIntervalType window_, UInt32 grid_scale_, UInt32 column_timestamp_scale_)
+        : Base(argument_types_, parameters_, result_type_)
+        , array_of_pairs_argument(argument_types_.size() == 1 + arguments_.num_extra_arguments)
         , array_arguments(!array_of_pairs_argument && (argument_types_[1]->getTypeId() == TypeIndex::Array))
         , grid_step(checkStep(grid_start_, grid_end_, grid_step_))
         , window(checkWindow(window_))
@@ -168,7 +216,10 @@ public:
         , bucket_count(bucketCount(grid_size, buckets_per_first_window, buckets_per_step, all_buckets_time_range))
         , has_gaps_between_windows(window < grid_step && grid_size > 1)
         , grid_step_divider(grid_step > 0 ? static_cast<UInt64>(grid_step) : 1)
+        , has_histograms_argument(arguments_.with_histograms)
     {
+        /// Only a function declaring `Traits::GridBucketHistograms` has histogram grid buckets to put the `histograms` argument into.
+        chassert(takes_histograms || !arguments_.with_histograms);
     }
 
     [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
@@ -354,14 +405,14 @@ public:
         }
         else
         {
-            auto & buckets = data(place)->buckets;
-            const auto & rhs_buckets = data(rhs)->buckets;
-            buckets.reserve(rhs_buckets.size());
-            for (const auto & rhs_bucket : rhs_buckets)
-            {
-                auto & bucket = buckets[rhs_bucket.getKey()];
-                bucket.merge(rhs_bucket.getMapped());
-            }
+            mergeGridBuckets(data(place)->samples, data(rhs)->samples);
+        }
+
+        if constexpr (takes_histograms)
+        {
+            const auto & rhs_histograms = data(rhs)->histograms;
+            if (rhs_histograms && !rhs_histograms->empty())
+                mergeGridBuckets(getOrCreateHistograms(*data(place)), *rhs_histograms);
         }
     }
 
@@ -376,12 +427,23 @@ public:
         }
         else
         {
-            writeBinaryLittleEndian(data(place)->buckets.size(), buf);
+            writeBinaryLittleEndian(data(place)->samples.size(), buf);
+            serializeGridBuckets(data(place)->samples, buf);
+        }
 
-            for (const auto & entry : data(place)->buckets)
+        if constexpr (takes_histograms)
+        {
+            /// Only the form `(samples, histograms)` has histogram grid buckets, so the states of the float forms keep their format.
+            if (has_histograms_argument)
             {
-                writeBinaryLittleEndian(entry.getKey(), buf);
-                entry.getMapped().serialize(buf);
+                const UInt16 histograms_format_version = Traits::HISTOGRAMS_FORMAT_VERSION;
+                writeBinaryLittleEndian(histograms_format_version, buf);
+
+                const auto & histograms = data(place)->histograms;
+                const size_t histograms_size = histograms ? histograms->size() : 0;
+                writeBinaryLittleEndian(histograms_size, buf);
+                if (histograms_size)
+                    serializeGridBuckets(*histograms, buf);
             }
         }
     }
@@ -407,38 +469,45 @@ public:
         }
         else
         {
-            size_t buckets_size = 0;
-            readBinaryLittleEndian(buckets_size, buf);
+            deserializeGridBuckets(data(place)->samples, readGridBucketsSize(buf), buf);
+        }
 
-            if (buckets_size > bucket_count)
-                throw Exception(ErrorCodes::INCORRECT_DATA, "Cannot deserialize data with more buckets than expected");
-
-            /// `bucket_count` is derived from the function parameters and a huge window makes it enormous, so the
-            /// number of buckets is only reserved up to a bound and the map grows while the buckets are read. That way
-            /// a corrupted count fails with an end-of-buffer error instead of allocating memory for the claimed number.
-            data(place)->buckets.reserve(std::min(buckets_size, MAX_BUCKETS_TO_RESERVE));
-
-            for (size_t i = 0; i < buckets_size; ++i)
+        if constexpr (takes_histograms)
+        {
+            if (has_histograms_argument)
             {
-                size_t bucket_index = 0;
-                readBinaryLittleEndian(bucket_index, buf);
+                UInt16 histograms_format_version = 0;
+                readBinaryLittleEndian(histograms_format_version, buf);
 
-                if (bucket_index >= bucket_count)
-                    throw Exception(ErrorCodes::INCORRECT_DATA, "Cannot deserialize data with index {} greater than bucket count {}", bucket_index, bucket_count);
+                if (histograms_format_version != Traits::HISTOGRAMS_FORMAT_VERSION)
+                    throw Exception(ErrorCodes::INCORRECT_DATA, "Cannot deserialize data with different format version of histograms");
 
-                auto & bucket = data(place)->buckets[bucket_index];
-                bucket.deserialize(buf);
-
-                /// Validate that each deserialized sample falls into this bucket's timestamp range.
-                bucket.checkTimestampsInRange(bucketTimeRange(bucket_index));
+                if (const size_t histograms_size = readGridBucketsSize(buf))
+                    deserializeGridBuckets(getOrCreateHistograms(*data(place)), histograms_size, buf);
             }
         }
     }
 
     void insertResultInto(AggregateDataPtr __restrict place, IColumn & to, Arena *) const override
     {
-        ResultWriter writer(to, grid_size);
-        derived().doInsertResultInto(place, writer);
+        if constexpr (returns_histograms)
+        {
+            if (has_histograms_argument)
+            {
+                ResultWriter writer(to, grid_size);
+                doInsertTupleResultInto(place, writer);
+            }
+            else
+            {
+                typename ResultWriter::FloatFormWriter writer(to, grid_size);
+                derived().doInsertResultInto(place, writer);
+            }
+        }
+        else
+        {
+            ResultWriter writer(to, grid_size);
+            derived().doInsertResultInto(place, writer);
+        }
     }
 
     void insertResultIntoBatch(
@@ -449,16 +518,50 @@ public:
         IColumn & to,
         Arena *) const override
     {
+        if constexpr (returns_histograms)
+        {
+            if (has_histograms_argument)
+            {
+                /// An array of a row is empty unless the series has samples of its kind, so space reserved for every row
+                /// would be taken for nothing: e.g. for all the arrays `values` of a batch of histogram series.
+                const TupleRowsCount rows_count = countTupleRows(row_begin, row_end, places, place_offset);
+                insertRowsIntoBatch<ResultWriter>(row_begin, row_end, places, place_offset, to,
+                    [&](ResultWriter & writer) { writer.reserve(row_end - row_begin, rows_count.with_values, rows_count.with_histograms); },
+                    [this](AggregateDataPtr place, ResultWriter & writer) { doInsertTupleResultInto(place, writer); });
+            }
+            else
+            {
+                using FloatFormWriter = typename ResultWriter::FloatFormWriter;
+                insertRowsIntoBatch<FloatFormWriter>(row_begin, row_end, places, place_offset, to,
+                    [&](FloatFormWriter & writer) { writer.reserve(row_end - row_begin); },
+                    [this](AggregateDataPtr place, FloatFormWriter & writer) { derived().doInsertResultInto(place, writer); });
+            }
+        }
+        else
+        {
+            insertRowsIntoBatch<ResultWriter>(row_begin, row_end, places, place_offset, to,
+                [&](ResultWriter & writer) { writer.reserve(row_end - row_begin); },
+                [this](AggregateDataPtr place, ResultWriter & writer) { derived().doInsertResultInto(place, writer); });
+        }
+    }
+
+protected:
+    /// `insertResultIntoBatch` with `Writer` writing the column `to`: `reserve_rows(writer)` reserves space for the rows of the
+    /// batch, `insert_row(place, writer)` writes the row of a state.
+    template <typename Writer, typename ReserveRows, typename InsertRow>
+    void insertRowsIntoBatch(size_t row_begin, size_t row_end, AggregateDataPtr * places, size_t place_offset,
+        IColumn & to, const ReserveRows & reserve_rows, const InsertRow & insert_row) const
+    {
         size_t batch_index = row_begin;
 
         try
         {
-            ResultWriter writer(to, grid_size);
-            writer.reserve(row_end - row_begin);
+            Writer writer(to, grid_size);
+            reserve_rows(writer);
 
             for (; batch_index < row_end; ++batch_index)
             {
-                derived().doInsertResultInto(places[batch_index] + place_offset, writer);
+                insert_row(places[batch_index] + place_offset, writer);
                 /// For State AggregateFunction ownership of aggregate place is passed to result column after insert,
                 /// so we need to destroy all states up to state of -State combinator.
                 Base::destroyUpToState(places[batch_index] + place_offset);
@@ -473,119 +576,235 @@ public:
         }
     }
 
-protected:
+    /// How many states of a batch of the form `(samples, histograms)` can have float values in their rows, and how many histograms.
+    struct TupleRowsCount
+    {
+        size_t with_values = 0;
+        size_t with_histograms = 0;
+    };
+
+    TupleRowsCount countTupleRows(size_t row_begin, size_t row_end, AggregateDataPtr * places, size_t place_offset) const
+    {
+        TupleRowsCount count;
+        for (size_t i = row_begin; i < row_end; ++i)
+        {
+            const State & state = *data(places[i] + place_offset);
+            count.with_values += !state.samples.empty();
+            count.with_histograms += state.histograms && !state.histograms->empty();
+        }
+        return count;
+    }
+
+    /// The row of a state of the form `(samples, histograms)` of a function returning histograms.
+    template <typename Writer>
+    void doInsertTupleResultInto(AggregateDataPtr __restrict place, Writer & writer) const
+    {
+        const State & state = *data(place);
+
+        if (state.histograms && !state.histograms->empty())
+        {
+            derived().doInsertResultInto(place, writer);
+        }
+        else if (state.samples.empty() || !grid_size)
+        {
+            writer.addEmptyRow();
+        }
+        else
+        {
+            /// A float grid bucket holds a sample of some window (see `classifySample`), so the row has a float value and
+            /// is written in full. Float-only series are the common case, and their loop over the grid points is much
+            /// shorter without the histograms on its way.
+            derived().doInsertResultInto(place, writer.addRowWithoutHistograms());
+        }
+    }
+
     /// Constructs the result array for one grid (one aggregate state). For each grid point the window's value is
     /// computed by a per-function sliding `Aggregator` (built by `createAggregator` in the derived class): as the
     /// grid advances, buckets leaving the window are dropped by `removeBefore`, then buckets entering it are fed to
-    /// `Aggregator::add` (which preaggregates them into a `Summary` where needed), and `getResult` reads off the window's
-    /// value. The aggregator keeps only the window's worth of data, so there is no materialization of all buckets and
-    /// no global sort in the dense case.
-    void doInsertResultInto(AggregateDataPtr __restrict place, ResultWriter & writer) const
+    /// `Aggregator::add` (which preaggregates them into a `Summary` where needed), and `getResult` reads off the
+    /// window's value. The aggregator keeps only the window's worth of data, so there is no materialization of all
+    /// buckets and no global sort in the dense case. The grid buckets of the histogram samples, if the state has any,
+    /// are fed the same way, by the overloads of `add` taking them. `addRow` of `writer` opens the state's row, `store`
+    /// takes every grid point, `finishRow` completes the row.
+    template <typename Writer>
+    void doInsertResultInto(AggregateDataPtr __restrict place, Writer & writer) const
     {
         writer.addRow();
 
         if (!grid_size)
-            return;
-
-        if constexpr (raw_samples)
         {
-            /// A state with raw samples keeps them in sorted chunks instead of buckets: they are walked once, and each bucket's
-            /// range of them is fed to the aggregator.
-            const auto sorted_chunks = data(place)->samples.getSortedChunks();
-            auto aggregator = derived().createAggregator(getStackSizeForTwoStacksForRawSamples(sorted_chunks));
+            writer.finishRow();
+            return;
+        }
 
-            /// The grid point whose window takes the buckets now.
-            size_t grid_index = 0;
-
-            /// The first bucket which is after the window of the grid point `grid_index`: the window of grid point #0 ends at
-            /// `buckets_per_first_window`, and every next window ends `buckets_per_step` buckets later.
-            size_t window_end = buckets_per_first_window;
-
-            /// Stores the result of the grid point `grid_index` and moves to the next grid point. The buckets that left the window of
-            /// the next grid point are dropped right after the result is stored, before any bucket enters that window, as in the bucket
-            /// map path: a bucket that left a window is never merged with one that entered it, which `unmerge` could not undo exactly.
-            auto store_result_and_move_to_next_grid_point = [&]
-            {
-                chassert(grid_index < grid_size);
-                writer.store(grid_index, derived().getGridPointResult(aggregator, place, grid_index));
-                ++grid_index;
-                if (grid_index < grid_size)
-                    removeOutOfWindow(aggregator, grid_index);
-            };
-
-            /// The samples come in runs, one bucket's samples or one range of rejected timestamps (`NO_BUCKET`) in a row:
-            /// the first sample of a run is classified, and the run goes on to the end of its time range.
-            typename Samples::BucketSplitter splitter{sorted_chunks};
-            while (!splitter.isFinished())
-            {
-                const SampleClass sample_class = classifySample(splitter.getNextTimestamp());
-                const size_t bucket_index = sample_class.bucket_index;
-                const Bucket bucket = splitter.nextBucket(static_cast<Int64>(sample_class.time_range.end_time));
-
-                if (bucket_index != NO_BUCKET)
-                {
-                    /// While the bucket is after the window of the current grid point, the aggregator already holds every sample
-                    /// that grid point can see: its result is stored first, and the bucket is added after.
-                    /// The buckets come in ascending order, so the bucket is only compared with the end of the current window.
-                    while (bucket_index >= window_end)
-                    {
-                        store_result_and_move_to_next_grid_point();
-                        window_end += buckets_per_step;
-                    }
-                    aggregator.add(bucket, bucketEnd(bucket_index));
-                }
-            }
-            while (grid_index < grid_size)
-                store_result_and_move_to_next_grid_point();
+        State & state = *data(place);
+        if constexpr (takes_histograms)
+        {
+            const bool has_histograms = state.histograms && !state.histograms->empty();
+            if (!has_histograms)
+                insertResultFromGridBuckets(state.samples, place, writer);
+            else if (state.samples.empty())
+                insertResultFromGridBuckets(*state.histograms, place, writer);
+            else
+                insertResultFromGridBucketsOfBothKinds(state.samples, *state.histograms, place, writer);
         }
         else
         {
-            const auto & buckets = data(place)->buckets;
-            auto aggregator = derived().createAggregator(getStackSizeForTwoStacks(buckets));
+            insertResultFromGridBuckets(state.samples, place, writer);
+        }
 
-            /// Visit the populated buckets in ascending index order, feeding each into the sliding window when its
-            /// grid point's window reaches it. When most bucket slots are populated (`use_range_scan`) looking each
-            /// index up in the hash map is cheaper than sorting; otherwise collect the populated buckets and sort them once.
-            /// A map with fewer cells than `bucket_count` wraps the keys into clusters, and looking up an absent key walks one.
-            const size_t num_cells = buckets.getBufferSizeInBytes() / sizeof(typename std::remove_cvref_t<decltype(buckets)>::cell_type);
-            const bool use_range_scan = (buckets.size() != 0) && num_cells >= bucket_count
-                && (static_cast<double>(buckets.size()) >= static_cast<double>(bucket_count) * BUCKET_DENSITY_TO_ENABLE_RANGE_SCAN);
-            if (use_range_scan)
-            {
-                size_t next_bucket = 0;
-                for (size_t grid_index = 0; grid_index < grid_size; ++grid_index)
-                {
-                    removeOutOfWindow(aggregator, grid_index);
-                    const size_t window_end = bucketRangeInWindow(grid_index).second;
-                    for (; next_bucket < window_end; ++next_bucket)
-                    {
-                        const auto * it = buckets.find(next_bucket);
-                        if (it)
-                            aggregator.add(it->getMapped(), bucketEnd(next_bucket));
-                    }
-                    writer.store(grid_index, derived().getGridPointResult(aggregator, place, grid_index));
-                }
-            }
-            else
-            {
-                VectorWithMemoryTracking<std::pair<size_t, const Bucket *>> ordered_buckets;
-                ordered_buckets.reserve(buckets.size());
-                for (const auto & entry : buckets)
-                    ordered_buckets.emplace_back(entry.getKey(), &entry.getMapped());
-                ::sort(ordered_buckets.begin(), ordered_buckets.end(),
-                    [](const auto & lhs, const auto & rhs) { return lhs.first < rhs.first; });
+        writer.finishRow();
+    }
 
-                size_t pos = 0;
-                for (size_t grid_index = 0; grid_index < grid_size; ++grid_index)
+    /// The grid points of one state computed from its grid buckets of one kind, `buckets`: the float ones or the histogram ones.
+    template <typename GridBucket, typename Writer>
+    void insertResultFromGridBuckets(const TimeSeriesBucketsMap<GridBucket> & buckets, ConstAggregateDataPtr place, Writer & writer) const
+    {
+        using GridBuckets = TimeSeriesBucketsMap<GridBucket>;
+        auto aggregator = derived().createAggregator(getStackSizeForTwoStacks(buckets.size()));
+
+        /// Visit the populated buckets in ascending index order, feeding each into the sliding window when its
+        /// grid point's window reaches it. When most bucket slots are populated (`use_range_scan`) looking each
+        /// index up in the hash map is cheaper than sorting; otherwise collect the populated buckets and sort them once.
+        /// A map with fewer cells than `bucket_count` wraps the keys into clusters, and looking up an absent key walks one.
+        const size_t num_cells = buckets.getBufferSizeInBytes() / sizeof(typename GridBuckets::cell_type);
+        const bool use_range_scan = (buckets.size() != 0) && num_cells >= bucket_count
+            && (static_cast<double>(buckets.size()) >= static_cast<double>(bucket_count) * BUCKET_DENSITY_TO_ENABLE_RANGE_SCAN);
+        if (use_range_scan)
+        {
+            size_t next_bucket = 0;
+            for (size_t grid_index = 0; grid_index < grid_size; ++grid_index)
+            {
+                removeOutOfWindow(aggregator, grid_index);
+                const size_t window_end = bucketRangeInWindow(grid_index).second;
+                for (; next_bucket < window_end; ++next_bucket)
                 {
-                    removeOutOfWindow(aggregator, grid_index);
-                    const size_t window_end = bucketRangeInWindow(grid_index).second;
-                    for (; pos < ordered_buckets.size() && ordered_buckets[pos].first < window_end; ++pos)
-                        aggregator.add(*ordered_buckets[pos].second, bucketEnd(ordered_buckets[pos].first));
-                    writer.store(grid_index, derived().getGridPointResult(aggregator, place, grid_index));
+                    const auto * it = buckets.find(next_bucket);
+                    if (it)
+                        aggregator.add(it->getMapped(), bucketEnd(next_bucket));
                 }
+                writer.store(grid_index, derived().getGridPointResult(aggregator, place, grid_index));
             }
         }
+        else
+        {
+            const auto ordered_buckets = getGridBucketsOrderedByIndex(buckets);
+
+            size_t pos = 0;
+            for (size_t grid_index = 0; grid_index < grid_size; ++grid_index)
+            {
+                removeOutOfWindow(aggregator, grid_index);
+                const size_t window_end = bucketRangeInWindow(grid_index).second;
+                for (; pos < ordered_buckets.size() && ordered_buckets[pos].first < window_end; ++pos)
+                    aggregator.add(*ordered_buckets[pos].second, bucketEnd(ordered_buckets[pos].first));
+                writer.store(grid_index, derived().getGridPointResult(aggregator, place, grid_index));
+            }
+        }
+    }
+
+    template <typename Writer>
+    void insertResultFromGridBuckets(Samples & samples, ConstAggregateDataPtr place, Writer & writer) const requires raw_samples
+    {
+        /// A state with raw samples keeps them in sorted chunks instead of buckets: they are walked once, and each bucket's
+        /// range of them is fed to the aggregator.
+        const auto sorted_chunks = samples.getSortedChunks();
+        auto aggregator = derived().createAggregator(getStackSizeForTwoStacksForRawSamples(sorted_chunks));
+
+        /// The grid point whose window takes the buckets now.
+        size_t grid_index = 0;
+
+        /// The first bucket which is after the window of the grid point `grid_index`: the window of grid point #0 ends at
+        /// `buckets_per_first_window`, and every next window ends `buckets_per_step` buckets later.
+        size_t window_end = buckets_per_first_window;
+
+        /// Stores the result of the grid point `grid_index` and moves to the next grid point. The buckets that left the window of
+        /// the next grid point are dropped right after the result is stored, before any bucket enters that window, as in the bucket
+        /// map path: a bucket that left a window is never merged with one that entered it, which `unmerge` could not undo exactly.
+        auto store_result_and_move_to_next_grid_point = [&]
+        {
+            chassert(grid_index < grid_size);
+            writer.store(grid_index, derived().getGridPointResult(aggregator, place, grid_index));
+            ++grid_index;
+            if (grid_index < grid_size)
+                removeOutOfWindow(aggregator, grid_index);
+        };
+
+        /// The samples come in runs, one bucket's samples or one range of rejected timestamps (`NO_BUCKET`) in a row:
+        /// the first sample of a run is classified, and the run goes on to the end of its time range.
+        typename Samples::BucketSplitter splitter{sorted_chunks};
+        while (!splitter.isFinished())
+        {
+            const SampleClass sample_class = classifySample(splitter.getNextTimestamp());
+            const size_t bucket_index = sample_class.bucket_index;
+            const Bucket bucket = splitter.nextBucket(static_cast<Int64>(sample_class.time_range.end_time));
+
+            if (bucket_index != NO_BUCKET)
+            {
+                /// While the bucket is after the window of the current grid point, the aggregator already holds every sample
+                /// that grid point can see: its result is stored first, and the bucket is added after.
+                /// The buckets come in ascending order, so the bucket is only compared with the end of the current window.
+                while (bucket_index >= window_end)
+                {
+                    store_result_and_move_to_next_grid_point();
+                    window_end += buckets_per_step;
+                }
+                aggregator.add(bucket, bucketEnd(bucket_index));
+            }
+        }
+        while (grid_index < grid_size)
+            store_result_and_move_to_next_grid_point();
+    }
+
+    /// The grid points of one state having grid buckets of both kinds. The aggregator gets the grid buckets in the order of their
+    /// indices, the two kinds of one grid bucket in one call.
+    template <typename Writer>
+    void insertResultFromGridBucketsOfBothKinds(const GridBucketsSamples & buckets, const GridBucketsHistograms & histograms,
+        ConstAggregateDataPtr place, Writer & writer) const
+    {
+        auto aggregator = derived().createAggregator(getStackSizeForTwoStacks(buckets.size() + histograms.size()));
+
+        const auto ordered_buckets = getGridBucketsOrderedByIndex(buckets);
+        const auto ordered_histograms = getGridBucketsOrderedByIndex(histograms);
+
+        size_t pos = 0;
+        size_t histograms_pos = 0;
+        for (size_t grid_index = 0; grid_index < grid_size; ++grid_index)
+        {
+            removeOutOfWindow(aggregator, grid_index);
+            const size_t window_end = bucketRangeInWindow(grid_index).second;
+            while (true)
+            {
+                /// `NO_BUCKET` is greater than any index, so an exhausted kind never comes first and ends the window when both are.
+                const size_t bucket_index = (pos < ordered_buckets.size()) ? ordered_buckets[pos].first : NO_BUCKET;
+                const size_t histograms_index
+                    = (histograms_pos < ordered_histograms.size()) ? ordered_histograms[histograms_pos].first : NO_BUCKET;
+                const size_t next_index = std::min(bucket_index, histograms_index);
+                if (next_index >= window_end)
+                    break;
+
+                const GridScaleTimestampType bucket_end = bucketEnd(next_index);
+                if (bucket_index == histograms_index)
+                    aggregator.add(*ordered_buckets[pos++].second, *ordered_histograms[histograms_pos++].second, bucket_end);
+                else if (bucket_index < histograms_index)
+                    aggregator.add(*ordered_buckets[pos++].second, bucket_end);
+                else
+                    aggregator.add(*ordered_histograms[histograms_pos++].second, bucket_end);
+            }
+            writer.store(grid_index, derived().getGridPointResult(aggregator, place, grid_index));
+        }
+    }
+
+    /// The populated grid buckets of `buckets` with their indices, in the order of the indices.
+    template <typename GridBuckets>
+    static auto getGridBucketsOrderedByIndex(const GridBuckets & buckets)
+    {
+        VectorWithMemoryTracking<std::pair<size_t, const typename GridBuckets::mapped_type *>> ordered_buckets;
+        ordered_buckets.reserve(buckets.size());
+        for (const auto & entry : buckets)
+            ordered_buckets.emplace_back(entry.getKey(), &entry.getMapped());
+        ::sort(ordered_buckets.begin(), ordered_buckets.end(),
+            [](const auto & lhs, const auto & rhs) { return lhs.first < rhs.first; });
+        return ordered_buckets;
     }
 
     /// Closed range `[start_time, end_time]` of timestamps with the scale of the input columns.
@@ -644,6 +863,9 @@ protected:
     /// Reciprocal of `grid_step` for `classifySample` (`grid_step` is fixed at construction).
     const libdivide::divider<UInt64> grid_step_divider{1};
 
+    /// Whether the function was created with the form `(samples, histograms)`: with a float form no state gets a histogram.
+    const bool has_histograms_argument{};
+
     /// Compute the grid timestamp for a given grid index, i.e. `grid_start + grid_index * grid_step`.
     /// Uses unsigned 64-bit arithmetic internally to avoid signed overflow on extreme inputs
     /// (`grid_start` near `INT64_MIN` together with a `grid_step` near `INT64_MAX`). The final
@@ -674,7 +896,7 @@ protected:
         return columns + (array_of_pairs_argument ? 1 : 2);
     }
 
-    /// Hooks for a derived class with extra arguments and state (see `num_extra_arguments`); `extra_columns` points to
+    /// Hooks for a derived class with extra arguments and state (see the constructor); `extra_columns` points to
     /// the argument columns after the samples. A row is included if its flag is non-zero and `flag_value_to_include` is
     /// true, or its flag is zero and `flag_value_to_include` is false (`flags` is nullptr when every row is included).
     void addExtraArguments(
@@ -683,37 +905,19 @@ protected:
     {
     }
 
+    static constexpr size_t NO_BUCKET = -1;
+
+    /// Returns the index of the bucket a sample at `timestamp` contributes to.
+    /// The function returns NO_BUCKET if the specified timestamp can't contribute to any buckets
+    /// because it's too early, or too late, or already out of window.
+    size_t ALWAYS_INLINE bucketIndexForTimestamp(const TimestampType timestamp) const
+    {
+        return classifySample<size_t>(timestamp);
+    }
+
 private:
     /// `HashMap` relocates cells with `memcpy`, so it requires trivially copyable buckets.
     static_assert(std::is_trivially_copyable_v<Bucket>, "Bucket must be trivially copyable to be stored in a HashMap");
-
-    static DataTypePtr createResultType(const DataTypes & argument_types_)
-    {
-        if constexpr (std::is_same_v<ResultType, TimestampType>)
-        {
-            /// The timestamps of samples are returned with the type of the timestamp argument (ts_of_min, ts_of_max).
-            return ResultWriter::createResultType(getTimestampArgumentType(argument_types_));
-        }
-        else if constexpr (requires { Traits::getResultTupleElementNames(); })
-            return ResultWriter::createResultType(Traits::getResultTupleElementNames());
-        else
-            return ResultWriter::createResultType();
-    }
-
-    /// Returns the data type of the timestamp argument: a timestamp column, an array of timestamps, or the first element of Array(Tuple(timestamp, value)).
-    static DataTypePtr getTimestampArgumentType(const DataTypes & argument_types_)
-    {
-        const size_t num_sample_arguments = argument_types_.size() - FunctionImpl::num_extra_arguments;
-        if (num_sample_arguments == 1)
-        {
-            /// Array(Tuple(timestamp, value))
-            const auto & array_type = typeid_cast<const DataTypeArray &>(*argument_types_[0]);
-            return typeid_cast<const DataTypeTuple &>(*array_type.getNestedType()).getElement(0);
-        }
-        if (argument_types_[0]->getTypeId() == TypeIndex::Array)
-            return typeid_cast<const DataTypeArray &>(*argument_types_[0]).getNestedType();
-        return argument_types_[0];
-    }
 
     /// Upper bound on the number of grid points (the output array length) for a single grid.
     /// This prevents absurdly large grids (e.g. from adversarial input that passes extreme
@@ -740,6 +944,9 @@ private:
 
     /// How many buckets `deserialize` reserves before reading the data. Bigger states grow while they are read.
     static constexpr size_t MAX_BUCKETS_TO_RESERVE = 4096;
+
+    /// The position of the `histograms` argument among the arguments after the samples (see `extraArgumentColumns`).
+    static constexpr size_t HISTOGRAMS_ARGUMENT = 0;
 
     /// Validates and normalizes the grid step. For a single-point grid (`start == end`) the step is irrelevant, so it
     /// is normalized to 0 (making each window a single bucket); otherwise it must be positive.
@@ -991,8 +1198,6 @@ private:
         return ((value % divisor) > 0) ? quotient + 1 : quotient;
     }
 
-    static constexpr size_t NO_BUCKET = -1;
-
     /// What the batch bucketing kernel (`addSamplesToBucketsImpl`) does with a sample: add it to bucket
     /// `bucket_index`, or skip it (`bucket_index == NO_BUCKET`). Either way `time_range` is a timestamp
     /// range whose samples all share this fate - the bucket's time range for an accepted sample, a range
@@ -1147,14 +1352,6 @@ private:
         return from_bucket_index(static_cast<size_t>(bucket_index), bucketTimeRange(static_cast<size_t>(bucket_index)));
     }
 
-    /// Returns the index of the bucket a sample at `timestamp` contributes to.
-    /// The function returns NO_BUCKET if the specified timestamp can't contribute to any buckets
-    /// because it's too early, or too late, or already out of window.
-    size_t ALWAYS_INLINE bucketIndexForTimestamp(const TimestampType timestamp) const
-    {
-        return classifySample<size_t>(timestamp);
-    }
-
     /// Returns whether a sample at `timestamp` contributes to some bucket, which is all a state with raw samples needs to know to keep it.
     bool ALWAYS_INLINE isTimestampAccepted(const TimestampType timestamp) const
     {
@@ -1197,18 +1394,11 @@ private:
         return bucketTimeRangeFromGridScale(end_time - (bucket_width - 1), end_time);
     }
 
-    /// Chooses the two-stacks queue size for a sliding aggregator with a non-invertible `SlidingSum`, 0 for the recompute strategy.
-    [[nodiscard]] size_t getStackSizeForTwoStacks(const TimeSeriesBucketsMap<Bucket> & buckets) const requires (!raw_samples)
-    {
-        /// The populated buckets of a bucket map are its entries.
-        return getStackSizeForTwoStacksImpl(buckets.size());
-    }
-
-    /// The same for a state with raw samples.
+    /// The two-stacks queue size (see `getStackSizeForTwoStacks`) for a state with raw samples.
     [[nodiscard]] size_t getStackSizeForTwoStacksForRawSamples(std::span<const typename Samples::ChunkPtr> sorted_chunks) const requires raw_samples
     {
         if (sorted_chunks.empty())
-            return getStackSizeForTwoStacksImpl(0);
+            return getStackSizeForTwoStacks(0);
 
         /// A state with raw samples does not count its populated buckets, because that takes a pass over all the samples.
         /// There are at most as many of them as samples, and they lie between the buckets of the first and the last samples.
@@ -1223,7 +1413,7 @@ private:
         chassert(first_bucket_index != NO_BUCKET && last_bucket_index != NO_BUCKET && first_bucket_index <= last_bucket_index);
         max_populated_buckets = std::min(max_populated_buckets, last_bucket_index - first_bucket_index + 1);
 
-        return getStackSizeForTwoStacksImpl(max_populated_buckets);
+        return getStackSizeForTwoStacks(max_populated_buckets);
     }
 
     /// Throws if the sorted samples of a deserialized state are outside the buckets: `add` skips such samples, so a valid state has none.
@@ -1245,10 +1435,11 @@ private:
         check_sample_belongs_to_bucket(sorted_chunks.back()->back().first);
     }
 
+    /// Chooses the two-stacks queue size for a sliding aggregator with a non-invertible `SlidingSum`, 0 for the recompute strategy.
     /// The enable threshold is compared to the average number of populated buckets per window (not the dense
     /// maximum), so sparse data stays on the cheaper recompute path; the hard cap still forces two-stacks
     /// for large windows, where a low average can hide a locally dense window.
-    [[nodiscard]] size_t getStackSizeForTwoStacksImpl(size_t num_populated_buckets) const
+    [[nodiscard]] size_t getStackSizeForTwoStacks(size_t num_populated_buckets) const
     {
         if constexpr (requires { Traits::AVG_POPULATED_BPW_TO_ENABLE_TWO_STACKS; Traits::BPW_TO_FORCE_TWO_STACKS; })
         {
@@ -1278,6 +1469,109 @@ private:
         return reinterpret_cast<State *>(place);
     }
 
+    /// The loops below serve the grid buckets of both kinds (see the contract of `GridBucketHistograms`).
+
+    template <typename GridBuckets>
+    static void mergeGridBuckets(GridBuckets & buckets, const GridBuckets & rhs_buckets)
+    {
+        buckets.reserve(rhs_buckets.size());
+        for (const auto & rhs_bucket : rhs_buckets)
+        {
+            auto & bucket = buckets[rhs_bucket.getKey()];
+            bucket.merge(rhs_bucket.getMapped());
+        }
+    }
+
+    template <typename GridBuckets>
+    static void serializeGridBuckets(const GridBuckets & buckets, WriteBuffer & buf)
+    {
+        for (const auto & entry : buckets)
+        {
+            writeBinaryLittleEndian(entry.getKey(), buf);
+            entry.getMapped().serialize(buf);
+        }
+    }
+
+    /// Reads the number of the grid buckets of one kind in a serialized state.
+    size_t readGridBucketsSize(ReadBuffer & buf) const
+    {
+        size_t buckets_size = 0;
+        readBinaryLittleEndian(buckets_size, buf);
+
+        if (buckets_size > bucket_count)
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Cannot deserialize data with more buckets than expected");
+
+        return buckets_size;
+    }
+
+    template <typename GridBuckets>
+    void deserializeGridBuckets(GridBuckets & buckets, size_t buckets_size, ReadBuffer & buf) const
+    {
+        /// `bucket_count` is derived from the function parameters and a huge window makes it enormous, so the
+        /// number of buckets is only reserved up to a bound and the map grows while the buckets are read. That way
+        /// a corrupted count fails with an end-of-buffer error instead of allocating memory for the claimed number.
+        buckets.reserve(std::min(buckets_size, MAX_BUCKETS_TO_RESERVE));
+
+        for (size_t i = 0; i < buckets_size; ++i)
+        {
+            size_t bucket_index = 0;
+            readBinaryLittleEndian(bucket_index, buf);
+
+            if (bucket_index >= bucket_count)
+                throw Exception(ErrorCodes::INCORRECT_DATA, "Cannot deserialize data with index {} greater than bucket count {}", bucket_index, bucket_count);
+
+            auto & bucket = buckets[bucket_index];
+            bucket.deserialize(buf);
+
+            /// Validate that each deserialized sample falls into this bucket's timestamp range.
+            bucket.checkTimestampsInRange(bucketTimeRange(bucket_index));
+        }
+    }
+
+    static auto & getOrCreateHistograms(State & state)
+    {
+        if (!state.histograms)
+            state.histograms = std::make_unique<GridBucketsHistograms>();
+        return *state.histograms;
+    }
+
+    /// Adds the histogram samples of the rows `[row_begin, row_end)` of the `histograms` argument to their grid buckets. The rows
+    /// are selected by the flags, as in `addExtraArguments`.
+    void addHistograms(State & state, const ColumnArray & histograms, size_t row_begin, size_t row_end,
+        const UInt8 * flags, bool flag_value_to_include) const
+    {
+        const auto & tuple = typeid_cast<const ColumnTuple &>(histograms.getData());
+        const TimestampType * const timestamps = typeid_cast<const TimestampColumnType &>(
+            tuple.getColumn(TimeSeriesHistogramsColumns::getTimestampPosition())).getData().data();
+        /// Built at the first sample of a grid bucket: the view checks the types of the elements, needless for rows without such samples.
+        std::optional<TimeSeriesHistogramPayloadColumnsView> payloads;
+
+        for (size_t row = row_begin; row < row_end; ++row)
+        {
+            if (flags && ((flags[row] != 0) != flag_value_to_include))
+                continue;
+
+            const size_t samples_begin = histograms.getOffset(row);
+            const size_t samples_end = histograms.getOffsets()[row];
+            size_t pos = samples_begin;
+            while (pos < samples_end)
+            {
+                const SampleClass sample_class = classifySample(timestamps[pos]);
+                const size_t run = scanSamplesInRange(timestamps + pos, samples_end - pos, sample_class.time_range);
+                /// The classified sample is inside its own range, so `run >= 1`; `max` only guards against an infinite loop.
+                const size_t count = std::max<size_t>(run, static_cast<size_t>(1));
+                if (sample_class.bucket_index != NO_BUCKET)
+                {
+                    if (!payloads)
+                        payloads.emplace(makeTimeSeriesHistogramPayloadColumnsViewFromStoredTuple(tuple));
+                    const HistogramsSource source{.payloads = *payloads, .timestamps = timestamps};
+                    getOrCreateHistograms(state)[sample_class.bucket_index].addMany(source, pos, count);
+                }
+                pos += count;
+            }
+        }
+    }
+
     void ALWAYS_INLINE add(AggregateDataPtr __restrict place, TimestampType timestamp, ValueType value) const
     {
         if constexpr (raw_samples)
@@ -1289,7 +1583,7 @@ private:
         {
             const size_t bucket_index = bucketIndexForTimestamp(timestamp);
             if (bucket_index != NO_BUCKET)
-                data(place)->buckets[bucket_index].add(timestamp, value);
+                data(place)->samples[bucket_index].add(timestamp, value);
         }
     }
 
@@ -1391,7 +1685,7 @@ private:
                     state->samples.addMany(timestamps + i, values + i, count);
             }
             else if (sample_class.bucket_index != NO_BUCKET)
-                state->buckets[sample_class.bucket_index].addMany(timestamps + i, values + i, count);
+                state->samples[sample_class.bucket_index].addMany(timestamps + i, values + i, count);
             i += count;
         }
     })
@@ -1455,6 +1749,14 @@ private:
         const UInt8 * flags_data) const
     {
         derived().addExtraArguments(row_begin, row_end, place, extraArgumentColumns(columns), flags_data, flag_value_to_include);
+
+        if constexpr (takes_histograms)
+        {
+            /// The form `(samples, histograms)` passes the float samples as one array of pairs, so only this add path gets histograms.
+            if (has_histograms_argument)
+                addHistograms(*data(place), typeid_cast<const ColumnArray &>(*extraArgumentColumns(columns)[HISTOGRAMS_ARGUMENT]),
+                    row_begin, row_end, flags_data, flag_value_to_include);
+        }
 
         if (!array_of_pairs_argument && !array_arguments)
         {

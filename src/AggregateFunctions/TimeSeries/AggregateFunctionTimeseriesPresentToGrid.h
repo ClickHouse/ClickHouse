@@ -95,6 +95,8 @@ struct AggregateFunctionTimeseriesPresentToGridTraits
 
     using Bucket = Summary;
 
+    using GridBucketHistograms = void;
+
     static constexpr UInt16 FORMAT_VERSION = 2;
 };
 

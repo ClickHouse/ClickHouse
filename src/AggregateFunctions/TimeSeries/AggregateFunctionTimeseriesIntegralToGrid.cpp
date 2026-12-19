@@ -124,16 +124,20 @@ SELECT
         {[](const String & name, const DataTypes & argument_types, const Array & parameters, const Settings * settings) -> AggregateFunctionPtr
         {
             assertTimeseriesParametersCount(name, parameters, 4, "start_timestamp, end_timestamp, step, window");
-            auto make_function = [&]<typename TimestampType, typename ValueType>(DateTime64 start, DateTime64 end, Decimal64 step, Decimal64 window, UInt32 grid_scale, UInt32 column_timestamp_scale) -> AggregateFunctionPtr
+
+            /// The strategy is one more argument after the samples, kept in the state.
+            constexpr size_t num_extra_arguments = 1;
+
+            auto make_function = [&]<typename TimestampType, typename ValueType>(const ResolvedTimeseriesArguments & resolved_arguments, DateTime64 start, DateTime64 end, Decimal64 step, Decimal64 window, UInt32 grid_scale, UInt32 column_timestamp_scale) -> AggregateFunctionPtr
             {
                 /// The strategy follows the samples: it is a number for the whole grid, or an array with a number for each grid point.
                 using Function = AggregateFunctionTimeseriesIntegralToGrid<TimestampType, ValueType>;
                 AggregateFunctionTimeseriesConstantArgument::checkType(Function::strategy_name, argument_types.back());
 
-                return std::make_shared<Function>(argument_types, parameters, start, end, step, window, grid_scale, column_timestamp_scale);
+                return std::make_shared<Function>(argument_types, parameters, Function::ResultWriter::createResultType(),
+                    resolved_arguments, start, end, step, window, grid_scale, column_timestamp_scale);
             };
-            return createAggregateFunctionTimeseries(name, argument_types, parameters, settings, make_function,
-                AggregateFunctionTimeseriesIntegralToGrid<DateTime64, Float64>::num_extra_arguments);
+            return createAggregateFunctionTimeseries(name, argument_types, parameters, settings, make_function, num_extra_arguments);
         },
         documentation});
 }

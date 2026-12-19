@@ -1,7 +1,7 @@
 #include <Storages/TimeSeries/makeASTSelectLatestSamples.h>
 
 #include <DataTypes/DataTypeDateTime64.h>
-#include <DataTypes/TimeSeries/PrometheusStaleMarker.h>
+#include <Core/TimeSeries/PrometheusStaleMarker.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>

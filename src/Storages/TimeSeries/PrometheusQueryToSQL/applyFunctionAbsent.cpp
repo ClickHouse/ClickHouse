@@ -140,7 +140,9 @@ SQLQueryPiece applyFunctionAbsent(const PrometheusQueryTree::Function * function
             }
 
             case StoreMethod::CONST_STRING:
+            case StoreMethod::VECTOR_GRID_WITH_HISTOGRAMS:
             case StoreMethod::SAMPLES:
+            case StoreMethod::SAMPLES_WITH_HISTOGRAMS:
             case StoreMethod::TIMESTAMP_AND_VALUE:
             {
                 /// Can't get in here because these store methods are incompatible with an instant vector.

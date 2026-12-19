@@ -13,7 +13,7 @@
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 
-#include <DataTypes/TimeSeries/TimeSeriesDuplicateTimestampRule.h>
+#include <Core/TimeSeries/TimeSeriesDuplicateTimestampRule.h>
 
 
 namespace DB
@@ -346,6 +346,8 @@ public:
         }
         return bucket;
     }
+
+    [[nodiscard]] bool empty() const { return sorted_chunks.chunks.empty() && growing_chunk.samples.empty(); }
 
 private:
     /// The most samples in a sorted chunk made straight from samples which come in order: from a run of new samples
@@ -1069,8 +1071,6 @@ private:
             return true;
         return growing_chunk.is_sorted && (sorted_chunks.chunks.empty() || sorted_chunks.chunks.back()->back().first < samples.front().first);
     }
-
-    [[nodiscard]] bool empty() const { return sorted_chunks.chunks.empty() && growing_chunk.samples.empty(); }
 
     SortedChunks sorted_chunks;
     GrowingChunk growing_chunk;

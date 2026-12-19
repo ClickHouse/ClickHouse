@@ -4,7 +4,8 @@
 -- `timeSeriesSelector` over a TimeSeries table storing native histogram samples: `return_columns` names the returned columns,
 -- 'samples' (the float samples), 'histograms' (the histogram samples, the stored tuples of a row of the samples table cut to the
 -- time range) or 'samples_and_histograms' (both, of the same rows), one row per series and bucket. 'timestamp_and_value' returns
--- the float samples only. PromQL reads the float samples only, with 'samples', and ignores the histogram samples.
+-- the float samples only. PromQL reads the float samples only, with 'samples', and ignores the histogram samples, unless every
+-- consumer of the selector handles them (see selectorRequestsHistograms in fromSelector.cpp).
 
 SET allow_experimental_time_series_table = 1;
 SET session_timezone = 'UTC';
@@ -96,7 +97,7 @@ SELECT timestamp, value FROM timeSeriesSelector(ts, 'm_mixed', 0, 1000, 'timesta
 -- A histogram-only series makes no rows.
 SELECT count() FROM timeSeriesSelector(ts, 'm_hist', 0, 1000, 'timestamp_and_value');
 
-SELECT '-- PromQL reads the float samples only: the histogram of m_mixed at 110 is ignored, a histogram-only series gives nothing';
+SELECT '-- PromQL without a function over histograms reads the float samples only: the histogram of m_mixed at 110 is ignored, a histogram-only series gives nothing';
 SELECT position(plan, 'histograms') = 0
 FROM
 (

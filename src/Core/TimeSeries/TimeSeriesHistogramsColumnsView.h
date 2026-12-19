@@ -3,7 +3,7 @@
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsNumber.h>
-#include <DataTypes/TimeSeries/TimeSeriesHistogramsColumns.h>
+#include <Core/TimeSeries/TimeSeriesHistogramsColumns.h>
 
 #include <array>
 #include <optional>
@@ -50,9 +50,6 @@ public:
     using Columns = std::array<MutableColumnPtr, NUM_PAYLOAD_COLUMNS>;
 
     static Columns createPayloadColumns() requires (!is_const);
-
-    /// Over a tuple of the stored shape (see `TimeSeriesHistogramsColumns::getTuplePosition`), e.g. the data of a `histograms` column.
-    explicit TimeSeriesHistogramPayloadColumnsViewImpl(Ref<ColumnTuple> tuple);
 
     /// Over the payload columns being built, all of them non-null.
     explicit TimeSeriesHistogramPayloadColumnsViewImpl(const Columns & payload) requires (!is_const);
@@ -123,6 +120,12 @@ protected:
     /// `Source` gives the columns: `element(TimeSeriesHistogramsColumn)`.
     template <typename Source>
     TimeSeriesHistogramPayloadColumnsViewImpl(FromSource, const Source & source);
+
+    /// The views over a tuple are made by functions: both shapes of the tuple have the same type, so a constructor can't tell them apart.
+    friend TimeSeriesHistogramPayloadColumnsViewImpl<true> makeTimeSeriesHistogramPayloadColumnsViewFromStoredTuple(
+        const ColumnTuple & tuple);
+    friend TimeSeriesHistogramPayloadColumnsViewImpl<false> makeTimeSeriesHistogramPayloadColumnsViewFromPayloadTuple(
+        ColumnTuple & tuple);
 };
 
 
@@ -172,5 +175,14 @@ using TimeSeriesHistogramPayloadColumnsView = TimeSeriesHistogramPayloadColumnsV
 using TimeSeriesHistogramPayloadColumnsMutableView = TimeSeriesHistogramPayloadColumnsViewImpl<false>;
 using TimeSeriesHistogramsColumnsView = TimeSeriesHistogramsColumnsViewImpl<true>;
 using TimeSeriesHistogramsColumnsMutableView = TimeSeriesHistogramsColumnsViewImpl<false>;
+
+
+/// The payload view over a tuple of the stored shape (see `TimeSeriesHistogramsColumns::getTuplePosition`), e.g. the data of
+/// a `histograms` column. Throws ILLEGAL_COLUMN on a tuple of another type.
+TimeSeriesHistogramPayloadColumnsView makeTimeSeriesHistogramPayloadColumnsViewFromStoredTuple(const ColumnTuple & tuple);
+
+/// The payload view over a tuple of the payload elements only (see `TimeSeriesHistogramsColumns::getPayloadTupleType`), e.g. the nested
+/// column of the elements of a histogram grid. Throws ILLEGAL_COLUMN on a tuple of another type.
+TimeSeriesHistogramPayloadColumnsMutableView makeTimeSeriesHistogramPayloadColumnsViewFromPayloadTuple(ColumnTuple & tuple);
 
 }

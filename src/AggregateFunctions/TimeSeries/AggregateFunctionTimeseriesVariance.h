@@ -37,6 +37,8 @@ struct AggregateFunctionTimeseriesVarianceTraits
     using Bucket = typename Samples::Bucket;
     using Sample = typename Samples::Sample;
 
+    using GridBucketHistograms = void;
+
     /// Welford/Chan centered moments, as in `varPopStable`: no cancellation like in the naive `sum2 - sum * sum / n`
     /// formula, and `merge` is commutative and associative up to rounding. There is no `unmerge` because subtracting
     /// a bucket back out would lose precision, so the sliding sum uses its two-stacks or recompute strategy.

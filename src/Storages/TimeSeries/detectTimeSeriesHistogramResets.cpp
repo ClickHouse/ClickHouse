@@ -1,7 +1,7 @@
 #include <Storages/TimeSeries/detectTimeSeriesHistogramResets.h>
 
-#include <DataTypes/TimeSeries/TimeSeriesHistogramCounterResetRule.h>
-#include <DataTypes/TimeSeries/TimeSeriesHistogramsColumnsView.h>
+#include <Core/TimeSeries/TimeSeriesHistogramCounterResetRule.h>
+#include <Core/TimeSeries/TimeSeriesHistogramsColumnsView.h>
 
 
 namespace DB

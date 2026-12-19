@@ -1,7 +1,7 @@
 #pragma once
 
 #include <Common/NaNUtils.h>
-#include <DataTypes/TimeSeries/TimeSeriesHistogramsColumnsView.h>
+#include <Core/TimeSeries/TimeSeriesHistogramsColumnsView.h>
 #include <base/bit_cast.h>
 #include <base/types.h>
 
@@ -12,8 +12,9 @@ namespace DB
 {
 
 /// The rules deciding which of two samples of one time series with the same timestamp is kept. TimeSeriesSink applies them within
-/// one INSERT, the aggregate function `timeSeriesGroupArray` across the rows of the samples tables, when parts are merged or read.
-/// Both must apply the same rule, or the stored result would depend on whether the duplicates arrived in one block or in two.
+/// one INSERT, `timeSeriesGroupArray` across the rows of the samples tables, when parts are merged or read. Both must apply the
+/// same rule, or the stored result would depend on whether the duplicates arrived in one block or in two. The grid functions
+/// compare histograms as float ones and can keep another duplicate than a merge (see `AggregateFunctionTimeseriesNewestHistogram`).
 /// The histogram rule ignores the counter hints, which merging changes, and compares only the gauge marker, which merging keeps.
 /// Which of two samples equal under the rule is kept doesn't change the stored hints either: a sample with a predecessor has the hint
 /// detected against it, the first sample of an array an unknown one unless it is a gauge (see TimeSeriesHistogramCounterResetRule).
@@ -54,6 +55,12 @@ namespace TimeSeriesDuplicateTimestampRule
     {
         return (compareFloats(candidate, kept) > 0) ? candidate : kept;
     }
+
+    /// Whether the histogram sample `candidate` of `candidate_view` replaces the sample `kept` of `kept_view` with the same timestamp,
+    /// e.g. a payload kept by an aggregation state and a sample being added to it; of samples equal under `compareHistogramSamples`
+    /// `kept` stays.
+    bool histogramSampleWins(
+        const TimeSeriesHistogramPayloadColumnsView & kept_view, size_t kept, const TimeSeriesHistogramPayloadColumnsView & candidate_view, size_t candidate);
 
     /// An order over the payload (every element but `timestamp`) of the histogram samples `lhs` and `rhs` of `view`: the greater
     /// sample is preferred. Returns a negative number, 0 or a positive number. The first differing key decides:

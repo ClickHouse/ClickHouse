@@ -16,12 +16,15 @@ Aggregate function that takes time series data as pairs of timestamps and values
 
 Alias: `timeSeriesResampleToGridWithStaleness`.
 
-The samples can be passed in one of three forms:
+The samples can be passed in one of four forms:
 - as two arguments `timestamp` and `value`, where each row holds a single sample;
 - as two arrays of timestamps and values, where each row holds a whole time series;
-- as a single array of `(timestamp, value)` tuples, where each row holds a whole time series.
+- as a single array of `(timestamp, value)` tuples, where each row holds a whole time series;
+- as two arrays `samples` and `histograms`, where each row holds the float samples and the native histogram samples of a whole time series, as the [timeSeriesSelector](/reference/functions/table-functions/timeSeriesSelector) table function returns them for a `TimeSeries` table storing native histograms.
 
 If several samples have the same timestamp, only one of them is used: the sample with the greatest value. A NaN value loses to any other value, so a NaN value is used only if all samples at this timestamp are NaN.
+
+With the `(samples, histograms)` form the most recent sample of either kind within the window is chosen for each grid point; a float sample beats a histogram sample at the same timestamp. A grid point never gets both kinds: where a histogram is the most recent sample, the older float samples within the window are not used, and where a float sample is the most recent one, the older histograms are not used. Of several histograms at one timestamp one is used: they are compared by the rule of `timeSeriesGroupArray`, but as float histograms, an integer histogram is converted first. So the chosen histogram can differ from the one `timeSeriesGroupArray` keeps in two rare cases: an integer and a float histogram with equal `count` and `sum` but different buckets, and integer counts above 2^53 that become equal after the conversion. In these cases the result of the same query can change after the parts with these histograms are merged. If the histograms differ only in the counter reset hint, the hint of the chosen histogram is `unknown`. The result is a tuple of two arrays: `values` with the float values of the grid points where a float sample was chosen and NULL elsewhere, and `histograms` with the chosen histograms: per grid point a tuple of the elements of the histogram except `timestamp`, or NULL where no histogram was chosen. A chosen histogram is always returned as a float one, also when it is stored as an integer one: `is_float` is true and the counts are in `count_float`, `zero_count_float`, `positive_float` and `negative_float`. An array is empty when samples of its kind were chosen at no grid point. A chosen histogram whose `sum` is Prometheus's stale marker is written as NULL, like a stale float value becomes absence in PromQL.
 
 <Warning>
 This function is in private preview, enable it by setting `enable_time_series_aggregate_functions=true`.
@@ -30,6 +33,7 @@ This function is in private preview, enable it by setting `enable_time_series_ag
     FunctionDocumentation::Syntax syntax_timeSeriesLastToGrid = R"(
 timeSeriesLastToGrid(start_timestamp, end_timestamp, grid_step, staleness_window)(timestamp, value)
 timeSeriesLastToGrid(start_timestamp, end_timestamp, grid_step, staleness_window)(samples)
+timeSeriesLastToGrid(start_timestamp, end_timestamp, grid_step, staleness_window)(samples, histograms)
     )";
     FunctionDocumentation::Parameters parameters_timeSeriesLastToGrid = {
         {"start_timestamp", "Specifies start of the grid. It can also be a fractional number, or a string containing a number or a date-time text.", {"UInt32", "DateTime", "DateTime64", "Float*", "Decimal*", "String"}},
@@ -40,9 +44,10 @@ timeSeriesLastToGrid(start_timestamp, end_timestamp, grid_step, staleness_window
     FunctionDocumentation::Arguments arguments_timeSeriesLastToGrid = {
         {"timestamp", "Timestamp of the sample. Can be individual values or arrays.", {"UInt32", "DateTime", "DateTime64", "Array(UInt32)", "Array(DateTime)", "Array(DateTime64)"}},
         {"value", "Value of the time series corresponding to the timestamp. Can be individual values or arrays.", {"Float*", "Array(Float*)"}},
-        {"samples", "Samples of the time series passed as an array of tuples `(timestamp, value)`, where the tuple elements have the timestamp and value types listed above. An alternative to passing the timestamps and the values as two separate arguments.", {"Array(Tuple(T1, T2))"}}
+        {"samples", "Samples of the time series passed as an array of tuples `(timestamp, value)`, where the tuple elements have the timestamp and value types listed above. An alternative to passing the timestamps and the values as two separate arguments.", {"Array(Tuple(T1, T2))"}},
+        {"histograms", "Native histogram samples of the time series with the type of the `histograms` column of a `TimeSeries` table: `Array(Tuple(timestamp, is_float, counter_reset_hint, schema, zero_threshold, sum, count_int, zero_count_int, count_float, zero_count_float, positive_int, negative_int, positive_float, negative_float, custom_values))`, where `timestamp` has the type of the timestamps in `samples`. Optional, only together with `samples`.", {"Array(Tuple(T1, ...))"}}
     };
-    FunctionDocumentation::ReturnedValue returned_value_timeSeriesLastToGrid = {"Returns time series values re-sampled to the specified grid, of the same type as `value`. The returned array contains one value for each time grid point. The value is NULL if there is no sample for a particular grid point.", {"Array(Nullable(Float*))"}};
+    FunctionDocumentation::ReturnedValue returned_value_timeSeriesLastToGrid = {"Returns time series values re-sampled to the specified grid, of the same type as `value`. The returned array contains one value for each time grid point. The value is NULL if there is no sample for a particular grid point. With the `(samples, histograms)` form returns a tuple of the arrays `values` (of the same type as without `histograms`) and `histograms` (`Array(Nullable(Tuple(is_float Bool, ...)))`) described above.", {"Array(Nullable(Float*))", "Tuple(values Array(Nullable(Float*)), histograms Array(Nullable(Tuple(...))))"}};
     FunctionDocumentation::Examples examples_timeSeriesLastToGrid = {
     {
         "Basic usage with individual timestamp-value pairs",
@@ -100,11 +105,16 @@ SELECT timeSeriesLastToGrid(start_ts, end_ts, step_seconds, window_seconds)(time
         {[](const String & name, const DataTypes & argument_types, const Array & parameters, const Settings * settings) -> AggregateFunctionPtr
         {
             assertTimeseriesParametersCount(name, parameters, 4, "start_timestamp, end_timestamp, step, window");
-            auto make_function = [&]<typename TimestampType, typename ValueType>(DateTime64 start, DateTime64 end, Decimal64 step, Decimal64 window, UInt32 grid_scale, UInt32 column_timestamp_scale) -> AggregateFunctionPtr
+            checkTimeseriesAggregateFunctionsEnabled(name, settings);
+            const auto resolved = resolveTimeseriesArguments(name, argument_types);
+
+            const auto make_function = [&]<typename TimestampType, typename ValueType>(const ResolvedTimeseriesArguments & resolved_arguments, DateTime64 start, DateTime64 end, Decimal64 step, Decimal64 window, UInt32 grid_scale, UInt32 column_timestamp_scale) -> AggregateFunctionPtr
             {
-                return std::make_shared<AggregateFunctionTimeseriesLastToGrid<TimestampType, ValueType, /* return_timestamp = */ false>>(argument_types, parameters, start, end, step, window, grid_scale, column_timestamp_scale);
+                using Function = AggregateFunctionTimeseriesLastToGrid<TimestampType, ValueType, /* return_timestamp = */ false>;
+                return std::make_shared<Function>(argument_types, parameters, Function::createResultType(resolved_arguments.with_histograms),
+                    resolved_arguments, start, end, step, window, grid_scale, column_timestamp_scale);
             };
-            return createAggregateFunctionTimeseries(name, argument_types, parameters, settings, make_function);
+            return createAggregateFunctionTimeseriesWithResolvedArguments(name, parameters, resolved, make_function);
         },
         documentation_timeSeriesLastToGrid});
     factory.registerAlias("timeSeriesResampleToGridWithStaleness", "timeSeriesLastToGrid");
@@ -197,9 +207,12 @@ SELECT timeSeriesTimestampOfLastToGrid(start_ts, end_ts, step_seconds, window_se
         {[](const String & name, const DataTypes & argument_types, const Array & parameters, const Settings * settings) -> AggregateFunctionPtr
         {
             assertTimeseriesParametersCount(name, parameters, 4, "start_timestamp, end_timestamp, step, window");
-            auto make_function = [&]<typename TimestampType, typename ValueType>(DateTime64 start, DateTime64 end, Decimal64 step, Decimal64 window, UInt32 grid_scale, UInt32 column_timestamp_scale) -> AggregateFunctionPtr
+            auto make_function = [&]<typename TimestampType, typename ValueType>(const ResolvedTimeseriesArguments & resolved_arguments, DateTime64 start, DateTime64 end, Decimal64 step, Decimal64 window, UInt32 grid_scale, UInt32 column_timestamp_scale) -> AggregateFunctionPtr
             {
-                return std::make_shared<AggregateFunctionTimeseriesLastToGrid<TimestampType, ValueType, /* return_timestamp = */ true>>(argument_types, parameters, start, end, step, window, grid_scale, column_timestamp_scale);
+                using Function = AggregateFunctionTimeseriesLastToGrid<TimestampType, ValueType, /* return_timestamp = */ true>;
+                /// The timestamps of the samples are returned with the type of the timestamp argument, e.g. DateTime64 with its scale.
+                return std::make_shared<Function>(argument_types, parameters, Function::ResultWriter::createResultType(resolved_arguments.timestamp_type),
+                    resolved_arguments, start, end, step, window, grid_scale, column_timestamp_scale);
             };
             return createAggregateFunctionTimeseries(name, argument_types, parameters, settings, make_function);
         },

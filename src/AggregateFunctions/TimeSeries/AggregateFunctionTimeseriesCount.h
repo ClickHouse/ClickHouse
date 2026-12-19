@@ -26,6 +26,8 @@ struct AggregateFunctionTimeseriesCountTraits
     using Bucket = typename Samples::Bucket;
     using Sample = typename Samples::Sample;
 
+    using GridBucketHistograms = void;
+
     using ResultType = UInt64;
 
     static String getName() { return "timeSeriesCountToGrid"; }

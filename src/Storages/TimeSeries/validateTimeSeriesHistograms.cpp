@@ -5,7 +5,7 @@
 #include <DataTypes/Serializations/ISerialization.h>
 #include <Formats/FormatSettings.h>
 #include <IO/WriteBufferFromString.h>
-#include <DataTypes/TimeSeries/TimeSeriesHistogramsColumnsView.h>
+#include <Core/TimeSeries/TimeSeriesHistogramsColumnsView.h>
 
 #include <algorithm>
 #include <cmath>

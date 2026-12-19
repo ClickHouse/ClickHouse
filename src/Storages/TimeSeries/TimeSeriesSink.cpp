@@ -30,9 +30,9 @@
 #include <Storages/ColumnsDescription.h>
 #include <Storages/StorageTimeSeries.h>
 #include <Storages/TimeSeries/TimeSeriesColumnNames.h>
-#include <DataTypes/TimeSeries/TimeSeriesDuplicateTimestampRule.h>
-#include <DataTypes/TimeSeries/TimeSeriesHistogramsColumns.h>
-#include <DataTypes/TimeSeries/TimeSeriesHistogramsColumnsView.h>
+#include <Core/TimeSeries/TimeSeriesDuplicateTimestampRule.h>
+#include <Core/TimeSeries/TimeSeriesHistogramsColumns.h>
+#include <Core/TimeSeries/TimeSeriesHistogramsColumnsView.h>
 #include <Storages/TimeSeries/TimeSeriesSettings.h>
 #include <Storages/TimeSeries/detectTimeSeriesHistogramResets.h>
 #include <Storages/TimeSeries/getTimeSeriesBucket.h>

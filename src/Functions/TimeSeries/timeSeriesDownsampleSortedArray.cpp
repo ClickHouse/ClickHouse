@@ -6,12 +6,12 @@
 #include <Common/DateLUTImpl.h>
 #include <Common/assert_cast.h>
 #include <Core/DecimalFunctions.h>
+#include <Core/TimeSeries/TimeSeriesHistogramCounterResetRule.h>
+#include <Core/TimeSeries/TimeSeriesHistogramsColumns.h>
+#include <Core/TimeSeries/TimeSeriesHistogramsColumnsView.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesDecimal.h>
-#include <DataTypes/TimeSeries/TimeSeriesHistogramCounterResetRule.h>
-#include <DataTypes/TimeSeries/TimeSeriesHistogramsColumns.h>
-#include <DataTypes/TimeSeries/TimeSeriesHistogramsColumnsView.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>

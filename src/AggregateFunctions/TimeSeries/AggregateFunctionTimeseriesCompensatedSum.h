@@ -30,6 +30,8 @@ struct AggregateFunctionTimeseriesCompensatedSumTraits
     using Bucket = typename Samples::Bucket;
     using Sample = typename Samples::Sample;
 
+    using GridBucketHistograms = void;
+
     using ResultType = Float64;
 
     static String getName()

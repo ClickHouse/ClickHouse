@@ -40,6 +40,8 @@ struct AggregateFunctionTimeseriesChangesTraits
     using Bucket = typename Samples::Bucket;
     using Sample = typename Samples::Sample;
 
+    using GridBucketHistograms = void;
+
     /// Per-bucket summary for changes/resets and, once combined over a window, the window summary too: the first
     /// and last value, the sample count, and the transition count. `merge` adds a summary at the back of the window
     /// and `unmerge` drops one from the front, each accounting for the transition across the boundary between

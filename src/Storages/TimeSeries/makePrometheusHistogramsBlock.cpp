@@ -14,7 +14,7 @@
 #include <Storages/StorageTimeSeries.h>
 #include <Storages/TimeSeries/timeSeriesTimestampToMilliseconds.h>
 #include <Storages/TimeSeries/TimeSeriesColumnNames.h>
-#include <DataTypes/TimeSeries/TimeSeriesHistogramsColumnsView.h>
+#include <Core/TimeSeries/TimeSeriesHistogramsColumnsView.h>
 
 #include <limits>
 #include <type_traits>

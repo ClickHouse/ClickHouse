@@ -1,10 +1,11 @@
-#include <DataTypes/TimeSeries/TimeSeriesHistogramsColumns.h>
+#include <Core/TimeSeries/TimeSeriesHistogramsColumns.h>
 
 #include <Columns/IColumn.h>
 
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
 
 #include <fmt/format.h>
@@ -218,6 +219,12 @@ const DataTypePtr & getPayloadTupleType()
         }
         return make_intrusive<DataTypeTuple>(std::move(element_types), std::move(element_names));
     }();
+    return type;
+}
+
+const DataTypePtr & getHistogramGridType()
+{
+    static const DataTypePtr type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeNullable>(getPayloadTupleType()));
     return type;
 }
 

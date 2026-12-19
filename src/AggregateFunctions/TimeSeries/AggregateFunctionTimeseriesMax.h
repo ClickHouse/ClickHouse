@@ -13,7 +13,7 @@
 
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesBase.h>
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesSlidingSum.h>
-#include <DataTypes/TimeSeries/TimeSeriesDuplicateTimestampRule.h>
+#include <Core/TimeSeries/TimeSeriesDuplicateTimestampRule.h>
 
 
 namespace DB
@@ -159,6 +159,8 @@ struct AggregateFunctionTimeseriesMaxTraits
 
     /// The summary itself, see above.
     using Bucket = Summary;
+
+    using GridBucketHistograms = void;
 
     static constexpr UInt16 FORMAT_VERSION = 2;
 

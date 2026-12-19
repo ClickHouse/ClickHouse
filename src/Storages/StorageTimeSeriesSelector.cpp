@@ -13,6 +13,7 @@
 #include <Core/DecimalFunctions.h>
 #include <Core/Joins.h>
 #include <Core/Settings.h>
+#include <Core/TimeSeries/TimeSeriesHistogramsColumns.h>
 #include <Core/TimeSeries/TimeSeriesTimestampLimits.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <Interpreters/Context.h>
@@ -38,7 +39,6 @@
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/StorageTimeSeries.h>
 #include <Storages/TimeSeries/TimeSeriesColumnNames.h>
-#include <DataTypes/TimeSeries/TimeSeriesHistogramsColumns.h>
 #include <Storages/TimeSeries/TimeSeriesID.h>
 #include <Storages/TimeSeries/TimeSeriesIDRange.h>
 #include <Storages/TimeSeries/TimeSeriesSettings.h>

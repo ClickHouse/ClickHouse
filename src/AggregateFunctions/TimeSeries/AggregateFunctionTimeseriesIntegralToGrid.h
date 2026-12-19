@@ -30,6 +30,8 @@ struct AggregateFunctionTimeseriesIntegralToGridTraits
     using Bucket = typename Samples::Bucket;
     using Sample = typename Samples::Sample;
 
+    using GridBucketHistograms = void;
+
     using ResultType = Float64;
 
     static constexpr std::string_view name = "timeSeriesIntegralToGrid";
@@ -285,8 +287,6 @@ public:
     using Base = AggregateFunctionTimeseriesBase<AggregateFunctionTimeseriesIntegralToGrid, Traits>;
     using Base::Base;
 
-    /// The strategy is one more argument after the samples, kept in the state.
-    static constexpr size_t num_extra_arguments = 1;
     struct State : Base::State
     {
         /// The strategy of each grid point, as the query gives it: any number.

@@ -42,6 +42,8 @@ struct AggregateFunctionTimeseriesMinTraits
     using Bucket = typename Samples::Bucket;
     using Sample = typename Samples::Sample;
 
+    using GridBucketHistograms = void;
+
     /// The minimum and the timestamp of the sample holding it. It only sees samples at distinct timestamps (buckets
     /// are deduplicated and cover disjoint time ranges). A real value beats a NaN, and among equal values (or NaNs)
     /// the latest timestamp wins, like in Prometheus. The order is total, so `merge` is commutative and associative.

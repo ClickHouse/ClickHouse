@@ -15,10 +15,10 @@
 #include <Formats/FormatSettings.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
-#include <DataTypes/TimeSeries/TimeSeriesDuplicateTimestampRule.h>
-#include <DataTypes/TimeSeries/TimeSeriesHistogramCounterResetRule.h>
-#include <DataTypes/TimeSeries/TimeSeriesHistogramsColumns.h>
-#include <DataTypes/TimeSeries/TimeSeriesHistogramsColumnsView.h>
+#include <Core/TimeSeries/TimeSeriesDuplicateTimestampRule.h>
+#include <Core/TimeSeries/TimeSeriesHistogramCounterResetRule.h>
+#include <Core/TimeSeries/TimeSeriesHistogramsColumns.h>
+#include <Core/TimeSeries/TimeSeriesHistogramsColumnsView.h>
 #include <base/sort.h>
 
 #include <algorithm>
@@ -208,7 +208,7 @@ private:
         for (size_t member = 0; member != group.size(); ++member)
         {
             const Range & range = group[member];
-            views.emplace_back(*range.source);
+            views.push_back(makeTimeSeriesHistogramPayloadColumnsViewFromStoredTuple(*range.source));
             const auto & timestamps = getTimestamps(*range.source);
             for (size_t row = range.offset; row != range.offset + range.size; ++row)
                 samples.push_back(Sample{timestamps[row], member, row});

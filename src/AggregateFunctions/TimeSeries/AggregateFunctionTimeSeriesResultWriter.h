@@ -49,9 +49,16 @@ public:
     /// Reserves space for `rows_count` more rows.
     void reserve(size_t rows_count)
     {
+        reserve(rows_count, rows_count);
+    }
+
+    /// Reserves space for `rows_count` more rows, of which only `filled_rows_count` have elements: the other ones are added
+    /// by `addEmptyRow`.
+    void reserve(size_t rows_count, size_t filled_rows_count)
+    {
         offsets.reserve(offsets.size() + rows_count);
-        data.reserve(data.size() + rows_count * grid_size);
-        null_map.reserve(null_map.size() + rows_count * grid_size);
+        data.reserve(data.size() + filled_rows_count * grid_size);
+        null_map.reserve(null_map.size() + filled_rows_count * grid_size);
     }
 
     /// Adds a row of `grid_size` elements, which are then filled by `store`.
@@ -63,6 +70,12 @@ public:
         null_map.resize(row_begin + grid_size);
     }
 
+    /// Adds a row without elements.
+    void addEmptyRow()
+    {
+        offsets.push_back(offsets.empty() ? 0 : offsets.back());
+    }
+
     /// Stores the result for the grid point `grid_index` of the current row.
     void store(size_t grid_index, const std::optional<ResultType> & result)
     {
@@ -70,6 +83,10 @@ public:
         data[row_begin + grid_index] = result ? *result : ResultType{};
         null_map[row_begin + grid_index] = !result;
     }
+
+    /// Completes the current row after its grid points were stored: nothing to do for an array of values, a step of
+    /// the interface for writers with more to write (see `AggregateFunctionTimeseriesBase::ResultWriter`).
+    void finishRow() { }
 
 private:
     const size_t grid_size;
@@ -134,6 +151,8 @@ public:
         first_null_map[row_begin + grid_index] = !result;
         second_null_map[row_begin + grid_index] = !result;
     }
+
+    void finishRow() { }
 
 private:
     /// The Nullable column of the tuple element `index`.

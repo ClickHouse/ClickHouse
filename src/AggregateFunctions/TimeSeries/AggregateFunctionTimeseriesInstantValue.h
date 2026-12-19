@@ -90,6 +90,8 @@ struct AggregateFunctionTimeseriesInstantValueTraits
     /// InstantValue keeps no preaggregated summary - the bucket (its two newest samples) is fed to the aggregator as-is.
     using Bucket = Summary;
 
+    using GridBucketHistograms = void;
+
     static constexpr UInt16 FORMAT_VERSION = 5;
 };
 

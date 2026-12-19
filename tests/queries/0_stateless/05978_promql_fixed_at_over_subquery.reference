@@ -1,0 +1,8 @@
+instant queries
+rate	{}	0.046666667
+quantile_over_time	{}	4
+predict_linear	{}	19
+last_over_time	{'__name__':'test'}	13
+instant query, a fixed window with one point of the subquery: no result
+range query: the same result at every step
+{}	[(130,0.046666667),(190,0.046666667),(250,0.046666667)]
