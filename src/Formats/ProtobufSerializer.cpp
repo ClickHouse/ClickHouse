@@ -1276,6 +1276,17 @@ namespace
                 string_to_protobuf_enum_value_seq.emplace_back(enum_descriptor.value(i)->name(), enum_descriptor.value(i)->number());
             string_to_protobuf_enum_value_map.adopt_sequence(std::move(string_to_protobuf_enum_value_seq));
 
+            /// Multiple column names may match the same protobuf value ignoring case.
+            /// Reserve exact matches first because add_to_mapping keeps the first entry for each key.
+            if (!this->writer)
+            {
+                for (const auto & [name, value] : enum_data_type->getValues())
+                {
+                    if (const auto * exact = enum_descriptor.FindValueByName(name))
+                        add_to_mapping(value, exact->number());
+                }
+            }
+
             VectorWithMemoryTracking<NumberType> not_found_by_name_values;
             not_found_by_name_values.reserve(enum_data_type->getValues().size());
 
