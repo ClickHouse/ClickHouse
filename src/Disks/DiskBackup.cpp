@@ -2,8 +2,6 @@
 
 #include <Common/logger_useful.h>
 
-#include <Core/UUID.h>
-
 #include <IO/ReadHelpers.h>
 #include <IO/ReadPipeline.h>
 #include <IO/WriteHelpers.h>
@@ -34,14 +32,14 @@ public:
 
     void next() override { ++index; }
 
-    [[nodiscard]] bool isValid() const override { return index < files.size(); }
+    bool isValid() const override { return index < files.size(); }
 
-    [[nodiscard]] String path() const override
+    String path() const override
     {
         return fmt::format("{}/{}", dir_path, files[index]);
     }
 
-    [[nodiscard]] String name() const override { return files[index]; }
+    String name() const override { return files[index]; }
 
 private:
     std::string dir_path;
@@ -59,7 +57,6 @@ DiskBackup::DiskBackup(std::shared_ptr<IBackup> backup_,
     , backup(std::move(backup_))
     , path_prefix_replacement(std::move(path_prefix_replacement_))
     , logger(getLogger("DiskBackup"))
-    , root_path("backup_" + toString(UUIDHelpers::generateV4()) + "/")
 {
 }
 

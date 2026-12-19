@@ -14,6 +14,7 @@ set(LLVMCODEGEN_SOURCES
     ${LLVM_SOURCE_DIR}/lib/CodeGen/BranchRelaxation.cpp
     ${LLVM_SOURCE_DIR}/lib/CodeGen/BreakFalseDeps.cpp
     ${LLVM_SOURCE_DIR}/lib/CodeGen/CalcSpillWeights.cpp
+    ${LLVM_SOURCE_DIR}/lib/CodeGen/CallBrPrepare.cpp
     ${LLVM_SOURCE_DIR}/lib/CodeGen/CallingConvLower.cpp
     ${LLVM_SOURCE_DIR}/lib/CodeGen/CFGuardLongjmp.cpp
     ${LLVM_SOURCE_DIR}/lib/CodeGen/CFIFixup.cpp
@@ -22,6 +23,7 @@ set(LLVMCODEGEN_SOURCES
     ${LLVM_SOURCE_DIR}/lib/CodeGen/CodeGen.cpp
     ${LLVM_SOURCE_DIR}/lib/CodeGen/CodeGenPrepare.cpp
     ${LLVM_SOURCE_DIR}/lib/CodeGen/CodeGenTargetMachineImpl.cpp
+    ${LLVM_SOURCE_DIR}/lib/CodeGen/CommandFlags.cpp
     ${LLVM_SOURCE_DIR}/lib/CodeGen/ComplexDeinterleavingPass.cpp
     ${LLVM_SOURCE_DIR}/lib/CodeGen/CriticalAntiDepBreaker.cpp
     ${LLVM_SOURCE_DIR}/lib/CodeGen/DeadMachineInstructionElim.cpp
@@ -34,6 +36,7 @@ set(LLVMCODEGEN_SOURCES
     ${LLVM_SOURCE_DIR}/lib/CodeGen/EHContGuardTargets.cpp
     ${LLVM_SOURCE_DIR}/lib/CodeGen/ExecutionDomainFix.cpp
     ${LLVM_SOURCE_DIR}/lib/CodeGen/ExpandIRInsts.cpp
+    ${LLVM_SOURCE_DIR}/lib/CodeGen/ExpandMemCmp.cpp
     ${LLVM_SOURCE_DIR}/lib/CodeGen/ExpandPostRAPseudos.cpp
     ${LLVM_SOURCE_DIR}/lib/CodeGen/ExpandReductions.cpp
     ${LLVM_SOURCE_DIR}/lib/CodeGen/ExpandVectorPredication.cpp
@@ -53,12 +56,12 @@ set(LLVMCODEGEN_SOURCES
     ${LLVM_SOURCE_DIR}/lib/CodeGen/ImplicitNullChecks.cpp
     ${LLVM_SOURCE_DIR}/lib/CodeGen/IndirectBrExpandPass.cpp
     ${LLVM_SOURCE_DIR}/lib/CodeGen/InitUndef.cpp
-    ${LLVM_SOURCE_DIR}/lib/CodeGen/InlineAsmPrepare.cpp
     ${LLVM_SOURCE_DIR}/lib/CodeGen/InsertCodePrefetch.cpp
     ${LLVM_SOURCE_DIR}/lib/CodeGen/InlineSpiller.cpp
     ${LLVM_SOURCE_DIR}/lib/CodeGen/InterferenceCache.cpp
     ${LLVM_SOURCE_DIR}/lib/CodeGen/InterleavedAccessPass.cpp
     ${LLVM_SOURCE_DIR}/lib/CodeGen/InterleavedLoadCombinePass.cpp
+    ${LLVM_SOURCE_DIR}/lib/CodeGen/IntrinsicLowering.cpp
     ${LLVM_SOURCE_DIR}/lib/CodeGen/JMCInstrumenter.cpp
     ${LLVM_SOURCE_DIR}/lib/CodeGen/KCFI.cpp
     ${LLVM_SOURCE_DIR}/lib/CodeGen/LatencyPriorityQueue.cpp
@@ -144,9 +147,12 @@ set(LLVMCODEGEN_SOURCES
     ${LLVM_SOURCE_DIR}/lib/CodeGen/MIRPrintingPass.cpp
     ${LLVM_SOURCE_DIR}/lib/CodeGen/MIRSampleProfile.cpp
     ${LLVM_SOURCE_DIR}/lib/CodeGen/MIRVRegNamerUtils.cpp
+    ${LLVM_SOURCE_DIR}/lib/CodeGen/MIRYamlMapping.cpp
     ${LLVM_SOURCE_DIR}/lib/CodeGen/MLRegAllocEvictAdvisor.cpp
     ${LLVM_SOURCE_DIR}/lib/CodeGen/MLRegAllocPriorityAdvisor.cpp
     ${LLVM_SOURCE_DIR}/lib/CodeGen/ModuloSchedule.cpp
+    ${LLVM_SOURCE_DIR}/lib/CodeGen/MultiHazardRecognizer.cpp
+    ${LLVM_SOURCE_DIR}/lib/CodeGen/NonRelocatableStringpool.cpp
     ${LLVM_SOURCE_DIR}/lib/CodeGen/OptimizePHIs.cpp
     ${LLVM_SOURCE_DIR}/lib/CodeGen/PatchableFunction.cpp
     ${LLVM_SOURCE_DIR}/lib/CodeGen/PeepholeOptimizer.cpp
@@ -170,6 +176,7 @@ set(LLVMCODEGEN_SOURCES
     ${LLVM_SOURCE_DIR}/lib/CodeGen/RegAllocGreedy.cpp
     ${LLVM_SOURCE_DIR}/lib/CodeGen/RegAllocPBQP.cpp
     ${LLVM_SOURCE_DIR}/lib/CodeGen/RegAllocPriorityAdvisor.cpp
+    ${LLVM_SOURCE_DIR}/lib/CodeGen/RegAllocScore.cpp
     ${LLVM_SOURCE_DIR}/lib/CodeGen/RegisterBank.cpp
     ${LLVM_SOURCE_DIR}/lib/CodeGen/RegisterBankInfo.cpp
     ${LLVM_SOURCE_DIR}/lib/CodeGen/RegisterClassInfo.cpp
@@ -224,6 +231,7 @@ set(LLVMCODEGEN_SOURCES
     ${LLVM_SOURCE_DIR}/lib/CodeGen/UnreachableBlockElim.cpp
     ${LLVM_SOURCE_DIR}/lib/CodeGen/ValueTypes.cpp
     ${LLVM_SOURCE_DIR}/lib/CodeGen/VirtRegMap.cpp
+    ${LLVM_SOURCE_DIR}/lib/CodeGen/VLIWMachineScheduler.cpp
     ${LLVM_SOURCE_DIR}/lib/CodeGen/WasmEHPrepare.cpp
     ${LLVM_SOURCE_DIR}/lib/CodeGen/WindowScheduler.cpp
     ${LLVM_SOURCE_DIR}/lib/CodeGen/WindowsSecureHotPatching.cpp

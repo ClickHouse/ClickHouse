@@ -125,14 +125,14 @@ ClickHouse 便可只读取所需的字节范围，从而减少内存使用。
 
 <SettingsInfoBlock type="InputFormatColumnMatchingCaseSensitivity" default_value="auto" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.5"},{"label": "auto"},{"label": "先按区分大小写的方式匹配输入列名，若失败则回退为不区分大小写的匹配，而不是要求大小写必须完全一致。"}]}, {"id": "row-2","items": [{"label": "26.4"},{"label": "match_case"},{"label": "新增设置。"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.5"},{"label": "auto"},{"label": "先按区分大小写的方式匹配输入列名，若失败则回退为不区分大小写的匹配，而不是要求大小写必须完全一致。"}]}, {"id": "row-2","items": [{"label": "26.4"},{"label": "match_case"},{"label": "新设置。"}]}]} />
 
 定义通过各种格式 (包括但不限于 JSONEachRow、CSVWithNames、JSONColumns、BSONEachRow、RowBinaryWithNames) 摄取数据时的列名匹配模式。
 支持的模式：
 
 * match&#95;case：区分大小写匹配
-* ignore&#95;case：不区分大小写匹配
-* auto：先尝试区分大小写匹配；如果失败，再尝试不区分大小写匹配。
+  * ignore&#95;case：不区分大小写匹配
+  * auto：先尝试区分大小写匹配；如果失败，再尝试不区分大小写匹配。
 
 ## input_format_connection_handling {#input_format_connection_handling}
 
@@ -293,34 +293,6 @@ ClickHouse 便可只读取所需的字节范围，从而减少内存使用。
 
 * 0 — 禁用。
 * 1 — 启用。
-
-## input_format_excel_header {#input_format_excel_header}
-
-<SettingsInfoBlock type="UInt64Auto" default_value="auto" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "auto"},{"label": "`XLSX` 和 `XLS` 输入格式的新增设置：指定第一行是否为请求头。"}]}]} />
-
-指定 `XLSX` 和 `XLS` 输入中数据范围的第一行是否为包含列名的请求头。可选值：`1`、`0` 或 `auto`——若第一行中所有非空单元格均为字符串，则将其视为请求头。
-
-## input_format_excel_range {#input_format_excel_range}
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": ""},{"label": "为 `XLSX` 和 `XLS` 输入格式新增设置：要读取的单元格范围。"}]}]} />
-
-从 `XLSX` 和 `XLS` 输入中读取的单元格范围，例如 `B2:D10`。范围可以是开放式的：`B2:D` (从第 2 行读取到数据末尾) 、`A:C` (整列) 、`3:10` (整行) ，也可以只指定左上角单元格，例如 `B2`。如果为空，则读取工作表的已用区域。若范围指定了末列，则会包含其中的所有列，即使最后几列为空也是如此。
-
-## input_format_excel_sheet {#input_format_excel_sheet}
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": ""},{"label": "为 `XLSX` 和 `XLS` 输入格式新增的设置：指定要读取的工作表。"}]}]} />
-
-指定从 `XLSX` 和 `XLS` 输入中读取的工作表：可以是工作表名称；若不存在该名称的工作表，则将其视为从 1 开始的索引。若为空，则读取第一个可见的工作表。
-
-## input_format_excel_skip_empty_rows {#input_format_excel_skip_empty_rows}
-
-<SettingsInfoBlock type="Bool" default_value="1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "为 `XLSX` 和 `XLS` 输入格式新增设置：跳过空行。"}]}]} />
-
-跳过 `XLSX` 和 `XLS` 输入中位于数据内部的空行。如果禁用此设置，空行将被读取为所有值均为空 (`NULL` 或默认值) 的行。数据前后的空行始终会被跳过，除非通过 `input_format_excel_range` 指定了范围：此时，从该范围第一行到最后一行之间的空行也会被读取。
 
 ## input_format_force_null_for_omitted_fields {#input_format_force_null_for_omitted_fields}
 
@@ -883,7 +855,7 @@ ORC 行读取器使用的时区名称，默认时区为 GMT。
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.5"},{"label": "1"},{"label": "用于在 Parquet 文件中启用 geo 列的新设置"}]}]} />
 
-读取 Parquet 文件时，将几何列解码为 ClickHouse 地理空间类型 (`Point`、`MultiPoint`、`LineString`、`Polygon`、`MultiLineString`、`MultiPolygon` 或 `Geometry`) 。该设置适用于由 GeoParquet `geo` 元数据描述的列，以及标注了 Parquet `GEOMETRY` 或 `GEOGRAPHY` 逻辑类型的列。若禁用此设置，则除非显式指定地理数据类型，否则此类列将以 `String` 类型读取，内容为原始 WKB (或 WKT) 字节。此时，采用 GeoParquet 1.1 原生 (GeoArrow) 编码的列将按其底层的嵌套 `Array` 和 `Tuple` 类型读取。
+使用 geo 列解析器将 Array(UInt8) 转换为 Point/MultiPoint/Linestring/Polygon/MultiLineString/MultiPolygon 类型
 
 ## input_format_parquet_allow_missing_columns {#input_format_parquet_allow_missing_columns}
 
@@ -907,23 +879,13 @@ ORC 行读取器使用的时区名称，默认时区为 GMT。
 
 匹配 Parquet 列和 CH columns 时忽略大小写。
 
-## input_format_parquet_detect_variant_by_structure {#input_format_parquet_detect_variant_by_structure}
-
-<SettingsInfoBlock type="Bool" default_value="1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "1"},{"label": "新增设置，用于将不带 `VARIANT` 逻辑类型的 Spark variant 列读取为 `Dynamic`，而非 `Tuple`"}]}]} />
-
-如果某个 Parquet group 不带 `VARIANT` 逻辑类型，但具有未分解 (unshredded) variant 的布局 (即包含类型均为 `BYTE_ARRAY` 的 `metadata` 字段和 `value` 字段) ，则将其作为 variant 读取，即读取为 `Dynamic` 而非 `Tuple`。Spark 4.0 就是以这种方式写入 variant 列的。带有 `VARIANT` 逻辑类型注解的 group 始终会作为 variant 读取。
-
 ## input_format_parquet_dictionary_filter_push_down {#input_format_parquet_dictionary_filter_push_down}
 
 <SettingsInfoBlock type="UInt64" default_value="1048576" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "1048576"},{"label": "新增设置：根据字典页内容启用 Parquet 行组裁剪（读取器 v3）。该值指定应用此优化时字典页允许的最大大小（字节）；设为 0（此前行为）则禁用此优化。"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "1048576"},{"label": "新增设置：根据字典页内容启用 Parquet 行组裁剪（reader v3）。该值指定应用此优化时字典页允许的最大大小（字节）；设为 0（此前行为）则禁用此优化。"}]}]} />
 
-读取 Parquet 文件 (使用读取器 v3) 时，如果某个列块的所有数据页均采用字典编码，则会根据 WHERE/PREWHERE 表达式和字典页内容跳过整个行组。该值指定应用此优化时字典页允许的最大大小 (字节) ；设为 0 可禁用此优化。
-
-自 26.10 版本起，如果同时使用了布隆过滤器 (参见 `input_format_parquet_bloom_filter_push_down`) ，则会先检查布隆过滤器，随后字典过滤器仅作用于未被布隆过滤器排除的行组。
+读取 Parquet 文件 (使用 reader v3) 时，如果某个列块的所有数据页均采用字典编码，则会根据 WHERE/PREWHERE 表达式和字典页内容跳过整个行组。该值指定应用此优化时字典页允许的最大大小 (字节) ；设为 0 可禁用此优化。两者均可用时，此设置的优先级高于 布隆过滤器。
 
 ## input_format_parquet_enable_json_parsing {#input_format_parquet_enable_json_parsing}
 
@@ -941,22 +903,6 @@ ORC 行读取器使用的时区名称，默认时区为 GMT。
 
 在解析 Parquet 时启用行组预取。当前仅单线程解析支持预取。
 
-## input_format_parquet_filesystem_cache_min_bytes_for_seek {#input_format_parquet_filesystem_cache_min_bytes_for_seek}
-
-<SettingsInfoBlock type="UInt64" default_value="8192" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "8192"},{"label": "新增设置：所有范围均已位于文件系统缓存中的 Parquet 文件的寻道阈值；若设为 `remote_read_min_bytes_for_seek` 的值（默认 4 MiB），则此类文件的读取方式与以前相同。"}]}]} />
-
-在 Parquet 输入格式 (读取器 v3) 下读取对象存储中的文件时，如果读取器按此阈值需要读取的全部内容均已位于文件系统缓存中，则此设置指定执行寻道 (而非读取并忽略) 所需的最小字节数。由于每次从缓存读取都存在固定开销，所需范围之间较短的空缺会直接从缓存中读取，而不会被跳过。若该值不低于 `remote_read_min_bytes_for_seek`，则此类文件中的空缺将按未缓存的情况处理并跳过。列块会根据 `input_format_parquet_filesystem_cache_min_column_chunk_bytes_for_page_read` 拆分为数据页。
-
-## input_format_parquet_filesystem_cache_min_column_chunk_bytes_for_page_read {#input_format_parquet_filesystem_cache_min_column_chunk_bytes_for_page_read}
-
-<SettingsInfoBlock type="UInt64" default_value="4194304" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "4194304"},{"label": "新增设置：对于所有待读取范围均已在文件系统缓存中的 Parquet 文件，长度达到该值的列块将按页读取；默认值与 `remote_read_min_bytes_for_seek` 的默认值相同，即仍按原有方式拆分此类文件。"}]}]} />
-
-对于位于对象存储中、且所有待读取范围均已在文件系统缓存中的文件 (参见 `input_format_parquet_filesystem_cache_min_bytes_for_seek`) ，Parquet 输入格式 (读取器 v3) 按页 (逐块) 读取而非整体读取的列块 (或布隆过滤器) 的最小长度。每次从缓存读取都有固定开销，因此较短的块只需读取一次，而无需按每个行子组分别读取。当该值不低于 `remote_read_min_bytes_for_seek` 时，此类文件将按未缓存的方式拆分。
-
 ## input_format_parquet_filter_push_down {#input_format_parquet_filter_push_down}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -967,9 +913,9 @@ ORC 行读取器使用的时区名称，默认时区为 GMT。
 
 <SettingsInfoBlock type="UInt64" default_value="0" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "0"},{"label": "新增设置，用于指定 Parquet footer 初始读取大小；设为 0 时，对本地文件读取 64 KiB，对其他数据源则自适应地确定读取大小。"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "0"},{"label": "新增设置，用于以固定字节数覆盖自适应的 Parquet footer 初始读取大小；设为 0 时保持自适应行为。"}]}]} />
 
-使用读取器 v3 打开文件时，用于拉取 Parquet footer (`FileMetaData`) 的初始尾部读取大小 (以字节为单位) 。`0` (默认值) 表示：直接从本地文件系统读取文件时，或自适应尾部数据已存在于文件系统缓存中时，读取 64 KiB 的尾部数据；否则 (对象存储、URL、HDFS) ，则根据文件大小自适应地确定读取大小：取文件大小的 1%，并限制在 `[128 KiB, 2 MiB]` 范围内。因此，即使是包含数百列的宽文件，通常也只需一次读取即可获取完整的 footer。设置为非零值时，将强制使用固定的初始读取大小，而不再自适应调整；对于延迟极高的对象存储，这一设置非常有用，因为预先读取更大的尾部数据可以省去第二次往返。该值不会超过文件大小。
+使用 v3 读取器打开文件时，用于拉取 Parquet footer (`FileMetaData`) 的初始尾部读取大小 (以字节为单位) 。`0` (默认值) 表示根据文件大小自适应地确定读取大小：取文件大小的 1%，并限制在 `[128 KiB, 2 MiB]` 范围内。因此，即使是包含数百列的宽文件，通常也只需一次读取即可获取完整的 footer。设置为非零值时，将强制使用固定的初始读取大小，而不再自适应调整；对于延迟极高的对象存储，这一设置非常有用，因为预先读取更大的尾部数据可以省去第二次往返。该值不会超过文件大小。
 
 ## input_format_parquet_local_file_min_bytes_for_seek {#input_format_parquet_local_file_min_bytes_for_seek}
 
@@ -1038,14 +984,6 @@ Parquet 读取器 输出的平均块字节数
 <SettingsInfoBlock type="Bool" default_value="0" />
 
 在对 Parquet 进行 schema 推断 时，跳过具有 unsupported types 的列
-
-## input_format_parquet_skip_prewhere_for_matching_row_groups {#input_format_parquet_skip_prewhere_for_matching_row_groups}
-
-<SettingsInfoBlock type="Bool" default_value="1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "新增设置。"}]}]} />
-
-读取 Parquet 文件时，如果 Parquet 元数据中的 min/max 统计信息表明某些行组中的所有行都满足 PREWHERE 条件，则跳过这些行组中的 PREWHERE 计算，也不读取其中仅被 PREWHERE 使用的列。当查询受行策略约束时，此设置不生效。需要启用 `input_format_parquet_filter_push_down`。
 
 ## input_format_parquet_spatial_filter_push_down {#input_format_parquet_spatial_filter_push_down}
 
@@ -1119,23 +1057,6 @@ Parquet 读取器 输出的平均块字节数
 ## input_format_record_errors_file_path {#input_format_record_errors_file_path}
 
 读取文本格式 (CSV、TSV) 时，用于记录错误的文件路径。
-
-## input_format_skip_duplicated_fields {#input_format_skip_duplicated_fields}
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "新增设置，用于跳过输入数据同一行中重复出现的字段，而不是抛出异常。"}]}]} />
-
-启用或禁用跳过输入数据同一行中重复出现的字段。
-
-启用后，如果某个字段在同一行中出现多次，将保留其第一个值并跳过其余匹配项，而不会抛出 `Duplicate field found` 异常。此时，schema 推断会根据该字段的第一个值推断其类型。
-
-支持的格式：
-
-* `JSONEachRow` 以及以相同方式读取 JSON 对象的格式 (`JSONStringsEachRow`、`JSONObjectEachRow`、`JSON` 中的行) ，包括通过 `input_format_import_nested_json` 读取的嵌套字段
-* `BSONEachRow`
-* `TSKV`
-* `Form`
 
 ## input_format_skip_unknown_fields {#input_format_skip_unknown_fields}
 
@@ -1289,30 +1210,6 @@ Parquet 读取器 输出的平均块字节数
 <SettingsInfoBlock type="Bool" default_value="1" />
 
 对于 Values format，如果字段无法通过流式解析器解析，则运行 SQL 解析器，并尝试将其作为 SQL 表达式进行解释。
-
-## input_format_vortex_filter_push_down {#input_format_vortex_filter_push_down}
-
-<SettingsInfoBlock type="Bool" default_value="1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "1"},{"label": "新增设置：将 WHERE 条件中作用于顶层整数、浮点、字符串\/二进制、`Bool`、`Date`、`Date32` 和 `DateTime64` 列的可转换部分下推到 Vortex 格式扫描中，从而可能减少需解码的行数；仅部分可转换的条件会被放宽为至少保留所有匹配行的条件，ClickHouse 会在扫描后重新应用完整的过滤器。"}]}]} />
-
-读取 Vortex 文件时，将 WHERE 条件中作用于顶层整数、浮点、字符串/二进制、`Bool`、`Date`、`Date32` 和 `DateTime64` 列的可转换部分下推到扫描中，使选择性较高的查询读取和解码更少的数据。扫描中仅执行条件中已转换的部分：仅部分可转换的条件会被放宽为至少保留所有匹配行的条件，因此不匹配的行仍可能被读取和解码。ClickHouse 会在扫描后重新应用完整的过滤器。
-
-## input_format_vortex_max_block_size {#input_format_vortex_max_block_size}
-
-<SettingsInfoBlock type="NonZeroUInt64" default_value="65409" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "65409"},{"label": "新增设置，用于指定 Vortex 读取器返回的每个块的最大行数。"}]}]} />
-
-Vortex 读取器返回的每个块的最大行数。读取器会将文件的每个拆分转换为若干块，每块最多包含该数量的行。如果查询读取的某列类型为 `IPv6`、`Int128`、`UInt128`、`Int256` 或 `UInt256` (包括嵌套在其他类型中的情况) ，则每个拆分只生成一个块，因为读取器需要根据块中的全部值来判断字符串是这些类型的原始字节还是文本。
-
-## input_format_vortex_preserve_order {#input_format_vortex_preserve_order}
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "新增设置，用于按文件顺序返回 Vortex 文件中的行；默认情况下，文件会被并行解码，不保证行的顺序。"}]}]} />
-
-按文件顺序返回 Vortex 文件中的行。默认情况下，文件的各个行拆分块会被并行解码 (参见 `max_parsing_threads`) ，并在就绪后立即返回，因此不保证行的顺序；启用此设置后，较慢的拆分块会阻塞其后的拆分块。不建议启用此设置，因为行的顺序通常本就无法保证，且查询管道的其他环节也可能打乱该顺序。
 
 ## input_format_with_names_use_header {#input_format_with_names_use_header}
 
