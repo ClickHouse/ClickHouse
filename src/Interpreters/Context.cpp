@@ -4096,12 +4096,15 @@ void Context::setSettings(const Settings & settings_)
 {
     std::lock_guard lock(mutex);
     *settings = settings_;
+    parallelism_assigned_settings.reset();
+    parallelism_replaced_settings.reset();
     need_recalculate_access = true;
     contextSanityClampSettings(*this, *settings);
 }
 
 void Context::setSettingWithLock(std::string_view name, const String & value, const std::lock_guard<ContextSharedMutex> & lock)
 {
+    forgetSettingLimitingParallelismWithLock(name, lock);
     if (name == "profile")
     {
         setCurrentProfileWithLock(value, true /*check_constraints*/, lock);
@@ -4117,6 +4120,7 @@ void Context::setSettingWithLock(std::string_view name, const String & value, co
 
 void Context::setSettingWithLock(std::string_view name, const Field & value, const std::lock_guard<ContextSharedMutex> & lock)
 {
+    forgetSettingLimitingParallelismWithLock(name, lock);
     if (name == "profile")
     {
         setCurrentProfileWithLock(value.safeGet<String>(), true /*check_constraints*/, lock);
@@ -4214,6 +4218,79 @@ void Context::setSetting(std::string_view name, const Field & value)
     std::lock_guard lock(mutex);
     setSettingWithLock(name, value, lock);
     contextSanityClampSettingsWithLock(*this, *settings, lock);
+}
+
+void Context::forgetSettingLimitingParallelismWithLock(std::string_view name, const std::lock_guard<ContextSharedMutex> &)
+{
+    if (!parallelism_assigned_settings)
+        return;
+
+    /// The value assigned now is not a limit of the parallelism, even if it equals the one assigned before,
+    /// for example `SETTINGS max_threads = 1` of a view read by a `Merge` table that limits it to 1.
+    std::string_view resolved_name = Settings::resolveName(name);
+    auto assigned_settings = std::make_shared<SettingsChanges>();
+    auto replaced_settings = std::make_shared<SettingsChanges>();
+    for (size_t i = 0; i < parallelism_assigned_settings->size(); ++i)
+    {
+        const auto & assigned = (*parallelism_assigned_settings)[i];
+        if (assigned.name == resolved_name)
+            continue;
+        assigned_settings->push_back(assigned);
+        replaced_settings->push_back((*parallelism_replaced_settings)[i]);
+    }
+    if (assigned_settings->size() == parallelism_assigned_settings->size())
+        return;
+
+    if (assigned_settings->empty())
+    {
+        parallelism_assigned_settings.reset();
+        parallelism_replaced_settings.reset();
+    }
+    else
+    {
+        parallelism_assigned_settings = std::move(assigned_settings);
+        parallelism_replaced_settings = std::move(replaced_settings);
+    }
+}
+
+void Context::setSettingLimitingParallelism(std::string_view name, const Field & value)
+{
+    std::lock_guard lock(mutex);
+    std::string_view resolved_name = Settings::resolveName(name);
+    Field replaced = settings->get(resolved_name);
+    /// `setSettingWithLock` forgets the earlier assignments of this setting, but they are still limits
+    /// of the parallelism: this one only limits it further, as for a `Merge` table read by a child of another one.
+    auto assigned_settings = parallelism_assigned_settings ? std::make_shared<SettingsChanges>(*parallelism_assigned_settings) : std::make_shared<SettingsChanges>();
+    auto replaced_settings = parallelism_replaced_settings ? std::make_shared<SettingsChanges>(*parallelism_replaced_settings) : std::make_shared<SettingsChanges>();
+    setSettingWithLock(resolved_name, value, lock);
+    contextSanityClampSettingsWithLock(*this, *settings, lock);
+
+    assigned_settings->emplace_back(resolved_name, settings->get(resolved_name));
+    replaced_settings->emplace_back(name, std::move(replaced));
+    parallelism_assigned_settings = std::move(assigned_settings);
+    parallelism_replaced_settings = std::move(replaced_settings);
+}
+
+void Context::undoSettingsLimitingParallelism(Settings & settings_to_restore) const
+{
+    std::shared_ptr<const SettingsChanges> assigned_settings;
+    std::shared_ptr<const SettingsChanges> replaced_settings;
+    {
+        SharedLockGuard lock(mutex);
+        assigned_settings = parallelism_assigned_settings;
+        replaced_settings = parallelism_replaced_settings;
+    }
+    if (!assigned_settings)
+        return;
+
+    /// In the reverse order, so that the nested assignments, as of a `Merge` table read by a child of another one,
+    /// are undone before the ones they replaced.
+    for (size_t i = assigned_settings->size(); i > 0; --i)
+    {
+        const auto & assigned = (*assigned_settings)[i - 1];
+        if (settings_to_restore.get(assigned.name) == assigned.value)
+            settings_to_restore.set(assigned.name, (*replaced_settings)[i - 1].value);
+    }
 }
 
 void Context::setServerSetting(std::string_view name, const Field & value)
@@ -4514,6 +4591,7 @@ void Context::resetSettingsToDefaultValue(const std::vector<String> & names)
     std::lock_guard lock(mutex);
     for (const String & name : names)
     {
+        forgetSettingLimitingParallelismWithLock(name, lock);
         settings->setDefaultValue(name);
         /// `Settings` stores a `merge_tree_`-prefixed name as a custom setting, under the exact name that
         /// wrote it. Resetting one name of a setting therefore has to clear what its other names wrote.
@@ -4556,6 +4634,18 @@ String Context::getCurrentDatabase() const
 {
     SharedLockGuard lock(mutex);
     return current_database;
+}
+
+String Context::getDatabaseOfAdditionalTableFilters() const
+{
+    SharedLockGuard lock(mutex);
+    return additional_table_filters_database.empty() ? current_database : additional_table_filters_database;
+}
+
+void Context::setDatabaseOfAdditionalTableFilters(const String & name)
+{
+    std::lock_guard lock(mutex);
+    additional_table_filters_database = name;
 }
 
 

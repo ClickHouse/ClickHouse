@@ -162,9 +162,16 @@ public:
     [[nodiscard]] const RangesInDataPartReadHints & getReadHints() const { return read_hints; }
 
 protected:
-    /// Creates a context copy with experimental settings enabled.
-    /// Used when compiling default or virtual-column expressions at read time.
+    /// Creates the context to evaluate the default or virtual-column expressions with at read time.
     [[nodiscard]] ContextPtr createContextForDefaultExpressions() const;
+
+    /// Whether the defaults are evaluated on behalf of the reading query (`settings.read_context`), because some of
+    /// them may read a table (`x IN table`). Otherwise they are evaluated with the context of the storage, which is
+    /// much cheaper, and must not read tables.
+    [[nodiscard]] bool evaluatesDefaultsOnBehalfOfReader() const;
+
+    /// The sets of the defaults shared by the readers, if the defaults are evaluated on behalf of the reading query.
+    [[nodiscard]] DefaultExpressionsSets * getDefaultExpressionsSets() const;
 
     /// Builds a ColumnsDescription that includes both the storage metadata columns and any virtual
     /// columns that carry a default expression. Required by evaluateMissingDefaults so that it can
@@ -408,6 +415,7 @@ private:
     VectorWithMemoryTracking<FrozenColumn> frozen_columns;
 
     mutable std::optional<bool> may_evaluate_missing_defaults;
+    mutable std::optional<bool> defaults_may_read_tables;
 
     /// String value filters from `settings.string_value_filters` for the columns that pass all
     /// the applicability checks, keyed by the column name in the part. Filled in the constructor.

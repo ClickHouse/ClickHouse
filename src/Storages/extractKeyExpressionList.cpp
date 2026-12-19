@@ -17,33 +17,52 @@ namespace DB
         extern const int BAD_ARGUMENTS;
     }
 
+    namespace
+    {
+        /// Returns the reason why `ast` cannot be a part of a key expression, or nullptr.
+        const char * findSubqueryInExpression(
+            const IAST & ast, const std::function<bool(const ASTIdentifier &)> & is_allowed_in_rhs_identifier)
+        {
+            checkStackSize();
+
+            if (ast.as<ASTSubquery>())
+                return "Key expressions cannot contain subqueries";
+
+            /// An `IN` operator whose right-hand side is a table reference (e.g. `x IN table`) builds a
+            /// FutureSet that nobody fills outside of a SELECT pipeline, so evaluating the key during INSERT
+            /// aborts with a "Not-ready Set" LOGICAL_ERROR. The subquery form above is already rejected;
+            /// the table-identifier form has the same defect and no practical use case, so forbid it too.
+            if (const auto * func = ast.as<ASTFunction>(); func && functionIsInOrGlobalInOperator(func->name))
+            {
+                const auto * args = func->arguments ? func->arguments->as<ASTExpressionList>() : nullptr;
+                if (args && args->children.size() == 2)
+                {
+                    const auto & rhs = args->children[1];
+                    const auto * rhs_identifier = rhs->as<ASTIdentifier>();
+                    if (rhs->as<ASTTableIdentifier>()
+                        || (rhs_identifier && !(is_allowed_in_rhs_identifier && is_allowed_in_rhs_identifier(*rhs_identifier))))
+                        return "Key expressions cannot contain a table in the 'IN' operator";
+                }
+            }
+
+            for (const auto & child : ast.children)
+                if (const char * reason = findSubqueryInExpression(*child, is_allowed_in_rhs_identifier))
+                    return reason;
+
+            return nullptr;
+        }
+    }
+
     void checkExpressionDoesntContainSubqueries(
         const IAST & ast, const std::function<bool(const ASTIdentifier &)> & is_allowed_in_rhs_identifier)
     {
-        checkStackSize();
+        if (const char * reason = findSubqueryInExpression(ast, is_allowed_in_rhs_identifier))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "{}", reason);
+    }
 
-        if (ast.as<ASTSubquery>())
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Key expressions cannot contain subqueries");
-
-        /// An `IN` operator whose right-hand side is a table reference (e.g. `x IN table`) builds a
-        /// FutureSet that nobody fills outside of a SELECT pipeline, so evaluating the key during INSERT
-        /// aborts with a "Not-ready Set" LOGICAL_ERROR. The subquery form above is already rejected;
-        /// the table-identifier form has the same defect and no practical use case, so forbid it too.
-        if (const auto * func = ast.as<ASTFunction>(); func && functionIsInOrGlobalInOperator(func->name))
-        {
-            const auto * args = func->arguments ? func->arguments->as<ASTExpressionList>() : nullptr;
-            if (args && args->children.size() == 2)
-            {
-                const auto & rhs = args->children[1];
-                const auto * rhs_identifier = rhs->as<ASTIdentifier>();
-                if (rhs->as<ASTTableIdentifier>()
-                    || (rhs_identifier && !(is_allowed_in_rhs_identifier && is_allowed_in_rhs_identifier(*rhs_identifier))))
-                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Key expressions cannot contain a table in the 'IN' operator");
-            }
-        }
-
-        for (const auto & child : ast.children)
-            checkExpressionDoesntContainSubqueries(*child, is_allowed_in_rhs_identifier);
+    bool expressionContainsSubqueries(const IAST & ast)
+    {
+        return findSubqueryInExpression(ast, {}) != nullptr;
     }
 
     /// The Analyzer expands wildcards and column matchers into the columns of the table,

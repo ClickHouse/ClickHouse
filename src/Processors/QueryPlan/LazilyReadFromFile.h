@@ -10,6 +10,8 @@ namespace DB
 {
 
 class StorageFile;
+class DefaultExpressionsSets;
+using DefaultExpressionsSetsPtr = std::shared_ptr<DefaultExpressionsSets>;
 
 /// Runtime registry of the local files read by the main branch of lazy materialization
 /// (the counterpart of `LazyObjectStorageFileRegistry` for the `File` engine and the `file`
@@ -36,6 +38,11 @@ struct LazyFileRegistry
         /// the path produces a different token.
         String version_token;
     };
+
+    /// The sets of the column defaults that read a table (`x IN table`) shared with the main branch, so that the lazy
+    /// reread evaluates the defaults with the same sets, from the same snapshot of the table, instead of building them
+    /// again. Assigned when the lazy branch is planned, and not changed after that.
+    DefaultExpressionsSetsPtr default_expressions_sets;
 
     std::mutex mutex;
     VectorWithMemoryTracking<FileEntry> files;

@@ -19,6 +19,7 @@
 #include <Formats/FormatParserSharedResources.h>
 #include <IO/ReadBufferFromString.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/inplaceBlockConversions.h>
 #include <Interpreters/Cache/QueryConditionCache.h>
 #include <IO/WriteBufferFromString.h>
 #include <Storages/prepareReadingFromFormat.h>
@@ -190,6 +191,8 @@ Pipe ReadFromObjectStorageStep::buildInOrderPipe(
     const size_t num_files = read_in_order_files.size();
 
     auto parser_shared_resources = std::make_shared<FormatParserSharedResources>(settings, num_files);
+    if (shared_default_expressions_sets)
+        parser_shared_resources->default_expressions_sets = shared_default_expressions_sets;
 
     /// Shared by every source of this read. Unlimited queue: scheduling must not be refused.
     auto shared_reader_pool = std::make_shared<ThreadPool>(
@@ -326,6 +329,8 @@ void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeli
 
     // here create for node -> query -> level thread pool
     auto parser_shared_resources = std::make_shared<FormatParserSharedResources>(context->getSettingsRef(), num_streams);
+    if (shared_default_expressions_sets)
+        parser_shared_resources->default_expressions_sets = shared_default_expressions_sets;
 
     auto format_filter_actions_dag = info.getFormatFilter(filter_actions_dag);
     auto make_format_filter_info = [&]
@@ -813,6 +818,19 @@ NameSet ReadFromObjectStorageStep::getLazilyReadColumns(const NameSet & required
     return lazy_names;
 }
 
+void ReadFromObjectStorageStep::setDefaultExpressionsSets(DefaultExpressionsSetsPtr sets)
+{
+    shared_default_expressions_sets = std::move(sets);
+    /// The lazy read takes the sets from the registry it shares with this read when it creates its readers,
+    /// so the sets assigned after it was split off, as by a `Merge` read for all its children, reach it too.
+    if (lazy_row_index_registry)
+    {
+        if (!shared_default_expressions_sets)
+            shared_default_expressions_sets = createDefaultExpressionsSets();
+        lazy_row_index_registry->default_expressions_sets = shared_default_expressions_sets;
+    }
+}
+
 std::unique_ptr<LazilyReadFromObjectStorage> ReadFromObjectStorageStep::keepOnlyRequiredColumnsAndCreateLazyReadStep(const NameSet & required_names)
 {
     auto lazy_info = splitLazilyReadColumnsFromFormatInfo(info, getNamesToKeepInMainRead(required_names));
@@ -827,6 +845,10 @@ std::unique_ptr<LazilyReadFromObjectStorage> ReadFromObjectStorageStep::keepOnly
     std::erase_if(required_source_columns, [&](const String & name) { return lazy_names.contains(name); });
 
     lazy_row_index_registry = std::make_shared<LazyObjectStorageFileRegistry>();
+    /// The lazy branch evaluates the defaults of its columns with the sets of the main branch.
+    if (!shared_default_expressions_sets)
+        shared_default_expressions_sets = createDefaultExpressionsSets();
+    lazy_row_index_registry->default_expressions_sets = shared_default_expressions_sets;
 
     auto lazy_source_header = std::make_shared<const Block>(lazy_info->source_header);
     auto lazy_step = std::make_unique<LazilyReadFromObjectStorage>(
