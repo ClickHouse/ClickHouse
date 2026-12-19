@@ -1020,6 +1020,25 @@ void ClientBase::sendExternalTables(ASTPtr parsed_query)
 }
 
 
+/// The output format reads each column with the type of the same column of its header.
+static void checkResultBlockStructure(const Block & block, const Block & header, std::string_view kind)
+{
+    bool matches = block.columns() == header.columns();
+    for (size_t i = 0; matches && i < header.columns(); ++i)
+    {
+        const auto & column = block.getByPosition(i);
+        const auto & expected = header.getByPosition(i);
+        matches = column.name == expected.name && column.type->equals(*expected.type);
+    }
+
+    if (!matches)
+        throw Exception(
+            ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER,
+            "Unexpected structure of a block of {} from the server: {}, expected: {}",
+            kind, block.dumpStructure(), header.cloneEmpty().dumpStructure());
+}
+
+
 void ClientBase::onData(Block & block, ASTPtr parsed_query)
 {
     if (block.empty() || local_format_error_happened)
@@ -1028,6 +1047,7 @@ void ClientBase::onData(Block & block, ASTPtr parsed_query)
     processed_rows_from_blocks += block.rows();
     /// Even if all blocks are empty, we still need to initialize the output stream to write empty resultset.
     initOutputFormat(block, parsed_query);
+    checkResultBlockStructure(block, output_format->getPort(IOutputFormat::PortKind::Main).getHeader(), "data");
 
 #if USE_CLIENT_AI
     /// Sample the result for the context buffer of the AI agent (blocks without rows contribute the header).
@@ -1115,6 +1135,10 @@ void ClientBase::onTotals(Block & block, ASTPtr parsed_query)
     if (local_format_error_happened)
         return;
     initOutputFormat(block, parsed_query);
+    checkResultBlockStructure(block, output_format->getPort(IOutputFormat::PortKind::Main).getHeader(), "totals");
+    if (block.rows() != 1)
+        throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER,
+            "Received totals with {} rows instead of 1 from the server", block.rows());
     output_format->setTotals(materializeBlock(block, !output_format->supportsSpecialSerializationKinds()));
 }
 
@@ -1124,6 +1148,10 @@ void ClientBase::onExtremes(Block & block, ASTPtr parsed_query)
     if (local_format_error_happened)
         return;
     initOutputFormat(block, parsed_query);
+    checkResultBlockStructure(block, output_format->getPort(IOutputFormat::PortKind::Main).getHeader(), "extremes");
+    if (block.rows() != 2)
+        throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER,
+            "Received extremes with {} rows instead of 2 from the server", block.rows());
     output_format->setExtremes(materializeBlock(block, !output_format->supportsSpecialSerializationKinds()));
 }
 
@@ -3617,6 +3645,7 @@ void ClientBase::processParsedSingleQuery(
         for (const auto name : parse_dialect_setting_names)
             parse_dialect_settings.emplace_back(name, client_context->getSettingsRef().get(name));
         current_query_parsed_as_json_dialect = client_context->getSettingsRef()[Setting::dialect] == Dialect::clickhouse_json;
+        const bool query_parsed_as_trino = client_context->getSettingsRef()[Setting::dialect] == Dialect::trino;
         current_query_is_set_escape = !current_query_parsed_as_json_dialect
             && client_context->getSettingsRef()[Setting::dialect] != Dialect::clickhouse
             && client_context->getSettingsRef()[Setting::dialect] != Dialect::trino
@@ -3682,7 +3711,9 @@ void ClientBase::processParsedSingleQuery(
         /// `send_table_structure_on_insert_with_inline_data = 0`), it takes precedence over `async_insert`
         /// on the client side: both paths send the data inline with the query, and the explicit user choice
         /// determines which client-side flow (and rejection message) applies.
-        bool is_inline_insert_data = (inline_insert_data || !client_context->getSettingsRef()[Setting::send_table_structure_on_insert_with_inline_data])
+        /// The server applies the `trino` dialect semantics, so it must parse the inline data of such a query itself.
+        bool is_inline_insert_data = (inline_insert_data || !client_context->getSettingsRef()[Setting::send_table_structure_on_insert_with_inline_data]
+                || query_parsed_as_trino)
             && insert && insert->hasInlinedData() && !insert->select;
 
         /// Update async_insert after applying settings from server
@@ -6570,7 +6601,9 @@ void ClientBase::checkNamedTablesForAIReadOnlyTool(
 String ClientBase::queryTextForAIContext(std::string_view query, const ASTPtr & parsed_query)
 {
     /// `formatForLogging` hides the secret parts and then applies `wipeSensitiveDataAndCutToLength`.
-    if (parsed_query && parsed_query->hasSecretParts())
+    /// The inline data of an INSERT is outside the AST, so its secrets can't be hidden: it is left out,
+    /// as in `queryTextForErrorMessage`.
+    if (parsed_query && (parsed_query->hasSecretParts() || getInsertData(parsed_query)))
         return parsed_query->formatForLogging();
     return wipeSensitiveDataAndCutToLength(String(query), /*max_length=*/ 0, /*wipe_sensitive=*/ true);
 }
@@ -7193,12 +7226,19 @@ Block ClientBase::fetchInternalQueryResult(
     }, settings_always_sent);
 
     Blocks blocks;
+    Block header;
     while (true)
     {
         Packet packet = connection->receivePacket();
         switch (packet.type)
         {
             case Protocol::Server::Data:
+                if (packet.block.empty())
+                    continue;
+                if (header.empty())
+                    header = packet.block.cloneEmpty();
+                else
+                    checkResultBlockStructure(packet.block, header, "data");
                 /// The first data block is the empty header; only blocks with rows carry results.
                 /// The blocks are concatenated below, and the server may send the same column in a
                 /// different representation in each block (constant, sparse, replicated), while
