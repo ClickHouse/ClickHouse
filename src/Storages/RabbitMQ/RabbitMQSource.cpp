@@ -173,7 +173,17 @@ bool RabbitMQSource::waitUntilMessage()
 
 Chunk RabbitMQSource::generate()
 {
-    auto chunk = generateImpl();
+    if (!consumer)
+    {
+        auto timeout = std::chrono::milliseconds(context->getSettingsRef()[Setting::rabbitmq_max_wait_ms].totalMilliseconds());
+        consumer = storage.popConsumer(timeout);
+    }
+
+    std::unique_lock<std::mutex> consumer_lock;
+    if (consumer)
+        consumer_lock = consumer->lockForUse();
+
+    auto chunk = generateImpl(consumer_lock);
     if (!chunk && ack_in_suffix)
     {
         if (consumption_aborted)
@@ -191,14 +201,8 @@ Chunk RabbitMQSource::generate()
     return chunk;
 }
 
-Chunk RabbitMQSource::generateImpl()
+Chunk RabbitMQSource::generateImpl(std::unique_lock<std::mutex> & consumer_lock)
 {
-    if (!consumer)
-    {
-        auto timeout = std::chrono::milliseconds(context->getSettingsRef()[Setting::rabbitmq_max_wait_ms].totalMilliseconds());
-        consumer = storage.popConsumer(timeout);
-    }
-
     /// The connection failed or was closed by the broker.
     if (consumer && !consumer->isConsumerStopped() && consumer->needChannelUpdate())
         consumer->updateChannel();
@@ -302,12 +306,15 @@ Chunk RabbitMQSource::generateImpl()
             if (auto buf = consumer->consume())
             {
                 consumed = true;
+                /// The parsing uses only the message that `consume` returned, so `keepAlive` can send heartbeats meanwhile.
+                consumer_lock.unlock();
                 try
                 {
                     new_rows = executor.execute(*buf);
                 }
                 catch (...)
                 {
+                    consumer_lock.lock();
                     /// The message was already dequeued by `consume`. Record its
                     /// delivery tag so that `nackMessages` in `streamToViews`
                     /// can properly reject it. Without this, the tag is lost and
@@ -318,6 +325,7 @@ Chunk RabbitMQSource::generateImpl()
                     commit_info.delivery_tag = std::max(commit_info.delivery_tag, message.delivery_tag);
                     throw;
                 }
+                consumer_lock.lock();
             }
         }
 

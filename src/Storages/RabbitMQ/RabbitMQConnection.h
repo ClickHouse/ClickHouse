@@ -39,7 +39,7 @@ struct RabbitMQConfiguration
 class RabbitMQConnection
 {
 public:
-    RabbitMQConnection(const RabbitMQConfiguration & configuration_, LoggerPtr log_);
+    RabbitMQConnection(const RabbitMQConfiguration & configuration_, LoggerPtr log_, bool heartbeats_ = false);
     ~RabbitMQConnection();
 
     /// Whether there is a connection, and it has not failed and was not closed by the broker.
@@ -59,6 +59,7 @@ public:
 private:
     const RabbitMQConfiguration configuration;
     LoggerPtr log;
+    const bool heartbeats;
 
     std::unique_ptr<AMQP::Connection> connection;
 };
