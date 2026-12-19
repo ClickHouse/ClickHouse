@@ -28,6 +28,7 @@
 #include <Processors/QueryPlan/LimitRangeStep.h>
 #include <Processors/QueryPlan/LimitStep.h>
 #include <Processors/QueryPlan/LogicalExchangeStep.h>
+#include <Processors/QueryPlan/MaterializingCTEStep.h>
 #include <Processors/QueryPlan/MergingAggregatedStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/RelationStatisticsEstimator.h>
@@ -808,6 +809,26 @@ static QueryPlanStepPtr makeMergeOfPartialStates(
     return merge_step;
 }
 
+/// True if a sorting step produces the input of `node`, through steps with one main input and no aggregation.
+static bool hasSortedInput(const QueryPlan::Node & node)
+{
+    const QueryPlan::Node * current = &node;
+    while (true)
+    {
+        const IQueryPlanStep * step = current->step.get();
+        const bool builds_beside_main_input = typeid_cast<const CreatingSetsStep *>(step) || typeid_cast<const MaterializingCTEsStep *>(step);
+        if (current->children.empty() || (current->children.size() > 1 && !builds_beside_main_input))
+            return false;
+
+        current = current->children.front();
+        step = current->step.get();
+        if (typeid_cast<const SortingStep *>(step))
+            return true;
+        if (typeid_cast<const AggregatingStep *>(step) || typeid_cast<const MergingAggregatedStep *>(step))
+            return false;
+    }
+}
+
 void tryMakeDistributedAggregation(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings)
 {
     /// Is this an aggregating step?
@@ -819,6 +840,10 @@ void tryMakeDistributedAggregation(QueryPlan::Node & node, QueryPlan::Nodes & no
     if (node.children.size() != 1)
         return;
     QueryPlan::Node * source = node.children[0];
+
+    /// The sorted gather below merges the sorted streams into one, so the aggregation stays above it and reads its input in order.
+    if (aggregationDependsOnInputOrder(*aggregating_step) && hasSortedInput(node))
+        return;
 
     Names aggregation_keys = aggregating_step->getParams().keys;
 

@@ -106,6 +106,12 @@ void SerializationArray::serializeBinary(const IColumn & column, size_t row_num,
 
     writeVarUInt(size, ostr);
 
+    if (size > 1 && nested_has_fast_binary_range)
+    {
+        nested->serializeBinaryRange(column_array.getData(), offset, next_offset, ostr, settings);
+        return;
+    }
+
     const IColumn & nested_column = column_array.getData();
     for (size_t i = offset; i < next_offset; ++i)
         nested->serializeBinary(nested_column, i, ostr, settings);
