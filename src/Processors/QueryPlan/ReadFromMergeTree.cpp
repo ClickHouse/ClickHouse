@@ -425,6 +425,8 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool allow_asynchronous_read_from_io_pool_for_merge_tree;
+    extern const SettingsBool apply_mutations_on_fly;
+    extern const SettingsBool apply_patch_parts;
     extern const SettingsBool parallel_replicas_plan_based;
     extern const SettingsUInt64 max_rows_to_transfer;
     extern const SettingsUInt64 max_bytes_to_transfer;
@@ -3499,6 +3501,22 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToReadForEst
         /*report_index_usage=*/false,
         /*stop_at_first_match=*/false);
     return analyzed_result_for_estimation_ptr;
+}
+
+MergeTreeData::MutationsSnapshotPtr ReadFromMergeTree::getMutationsSnapshotForProjections() const
+{
+    /// The snapshot of the read has the pending alter mutations if the read applies them or patch parts, see
+    /// `MergeTreeData::getStorageSnapshot`.
+    const auto & settings = getContext()->getSettingsRef();
+    if (settings[Setting::apply_mutations_on_fly] || settings[Setting::apply_patch_parts])
+        return mutations_snapshot;
+
+    if (!mutations_snapshot_for_projections)
+        mutations_snapshot_for_projections = data.getMutationsSnapshot({
+            .metadata_version = storage_snapshot->metadata->getMetadataVersion(),
+            .need_alter_mutations = true,
+        });
+    return mutations_snapshot_for_projections;
 }
 
 ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToReadApplyingSkipIndexes() const

@@ -6463,7 +6463,8 @@ namespace
 /// NOTE: The list is not complete.
 bool isSafeForKeyConversion(const IDataType * from, const IDataType * to)
 {
-    if (from->getName() == to->getName())
+    /// Equal types, as `DateTime` with another time zone, keep the stored values and their order.
+    if (from->equals(*to))
         return true;
 
     /// Enums are serialized in partition key as numbers - so conversion from Enum to number is Ok.
@@ -8079,6 +8080,14 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                     lazy_settings_description);
             }
 
+            /// Whether an active part does not store the column. The parts of other replicas are not seen here: a replica that has
+            /// not merged an old part yet may still have one that does not store it.
+            const auto active_parts = getDataPartsVectorForInternalUsage();
+            auto is_missing_in_some_part = [&](const String & name)
+            {
+                return std::ranges::any_of(active_parts, [&](const DataPartPtr & part) { return !part->getColumns().contains(name); });
+            };
+
             /// A subcolumn can feed a projection's sort key (positionally persisted) or a filtered
             /// projection's WHERE (which fixes the stored row set); both go stale on a lazy change.
             const auto & new_projections = new_metadata.getProjections();
@@ -8102,12 +8111,31 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                 if (!uses_changed)
                     uses_changed = ast_uses_changed_subcolumn(projection.where_clause_ast);
 
-                if (!uses_changed)
+                /// A column of the projection computed from the changed (sub)column, as `sum(length(toJSONString(j)))` when a type
+                /// hint of `j` changes, keeps the old values. A part that does not store a column, written before the column was
+                /// added, computes it from its default with the new type when read: `h` of `h UInt64 DEFAULT length(toJSONString(j))`,
+                /// or `j` itself, as `{"a":null}` of `JSON(a Nullable(String))`, while a projection that reads it keeps what it
+                /// computed with the old type, as `{"a":""}`, even if it stores it as is. A full mutation rebuilds the projection.
+                const bool computes_from_changed = !uses_changed
+                    && MutationsInterpreter::projectionComputesFromColumn(
+                        projection, command.column_name, old_columns_desc, is_missing_in_some_part);
+
+                if (!uses_changed && !computes_from_changed)
                     continue;
 
                 /// Dropped in the same ALTER: nothing to corrupt.
                 if (!new_projections.has(projection.name))
                     continue;
+
+                if (computes_from_changed)
+                    throw Exception(
+                        ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
+                        "ALTER of column {} changes the on-disk type of a (sub)column that projection '{}' computes from; "
+                        "a metadata-only ALTER cannot rebuild the projection. Disable {} to run this change as a full mutation "
+                        "that rebuilds the projection, or drop the projection first",
+                        backQuoteIfNeed(command.column_name),
+                        projection.name,
+                        lazy_settings_description);
 
                 throw Exception(
                     ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
