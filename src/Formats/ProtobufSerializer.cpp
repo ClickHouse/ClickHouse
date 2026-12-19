@@ -597,7 +597,7 @@ namespace
             {
                 case FieldTypeId::TYPE_INT32:
                 {
-                    write_function = [this](NumberType value) { writeInt(value); };
+                    write_function = [this](NumberType value) { writeInt(castNumber<Int32>(castNumber<Int64>(value))); };
                     read_function = [this]() -> NumberType { return castNumber<NumberType>(readInt()); };
                     default_function = [this]() -> NumberType { return castNumber<NumberType>(field_descriptor.default_value_int32()); };
                     break;
@@ -605,7 +605,7 @@ namespace
 
                 case FieldTypeId::TYPE_SINT32:
                 {
-                    write_function = [this](NumberType value) { writeSInt(value); };
+                    write_function = [this](NumberType value) { writeSInt(castNumber<Int32>(castNumber<Int64>(value))); };
                     read_function = [this]() -> NumberType { return castNumber<NumberType>(readSInt()); };
                     default_function = [this]() -> NumberType { return castNumber<NumberType>(field_descriptor.default_value_int32()); };
                     break;
@@ -613,7 +613,7 @@ namespace
 
                 case FieldTypeId::TYPE_UINT32:
                 {
-                    write_function = [this](NumberType value) { writeUInt(value); };
+                    write_function = [this](NumberType value) { writeUInt(castNumber<UInt32>(castNumber<UInt64>(value))); };
                     read_function = [this]() -> NumberType { return castNumber<NumberType>(readUInt()); };
                     default_function = [this]() -> NumberType { return castNumber<NumberType>(field_descriptor.default_value_uint32()); };
                     break;
@@ -1784,14 +1784,24 @@ namespace
         {
             switch (field_typeid)
             {
+                /// An address is written to a signed 32-bit field as the `Int32` with the same bits, and read back from it.
                 case FieldTypeId::TYPE_INT32:
+                    setSigned32BitFunctions([this](Int32 value) { writeInt(value); }, [this] { return readInt(); });
+                    break;
+
                 case FieldTypeId::TYPE_SINT32:
+                    setSigned32BitFunctions([this](Int32 value) { writeSInt(value); }, [this] { return readSInt(); });
+                    break;
+
+                case FieldTypeId::TYPE_SFIXED32:
+                    setSigned32BitFunctions([this](Int32 value) { writeFixed<Int32>(value); }, [this] { return readFixed<Int32>(); });
+                    break;
+
                 case FieldTypeId::TYPE_UINT32:
                 case FieldTypeId::TYPE_INT64:
                 case FieldTypeId::TYPE_SINT64:
                 case FieldTypeId::TYPE_UINT64:
                 case FieldTypeId::TYPE_FIXED32:
-                case FieldTypeId::TYPE_SFIXED32:
                 case FieldTypeId::TYPE_FIXED64:
                 case FieldTypeId::TYPE_SFIXED64:
                 case FieldTypeId::TYPE_FLOAT:
@@ -1820,6 +1830,14 @@ namespace
                 default:
                     incompatibleColumnType("IPv4");
             }
+        }
+
+        template <typename WriteFunction, typename ReadFunction>
+        void setSigned32BitFunctions(WriteFunction write, ReadFunction read)
+        {
+            write_function = [write](IPv4 value) { write(static_cast<Int32>(value.toUnderType())); };
+            read_function = [read]() -> IPv4 { return IPv4(static_cast<UInt32>(static_cast<Int32>(read()))); };
+            default_function = [this]() -> IPv4 { return IPv4(static_cast<UInt32>(field_descriptor.default_value_int32())); };
         }
 
         static void ipv4ToString(IPv4 value, String & str)
@@ -3703,6 +3721,34 @@ namespace
         }
 
 
+        /// Checks if the column's name starts with the field's name in the same case, with '.' taken for '_'.
+        static bool startsWithSameCase(std::string_view column_name, std::string_view field_name)
+        {
+            return column_name.size() >= field_name.size()
+                && std::equal(field_name.begin(), field_name.end(), column_name.begin(),
+                    [](char f, char c) { return f == c || ((f == '.' || f == '_') && (c == '.' || c == '_')); });
+        }
+
+        /// Checks if the column's name starts with the name of `field_descriptor` only case-insensitively,
+        /// while another field of the message with the same name in another case starts it in the same case.
+        static bool otherFieldMatchesWithSameCase(
+            std::string_view column_name, const FieldDescriptor & field_descriptor, const MessageDescriptor & message_descriptor)
+        {
+            if (startsWithSameCase(column_name, std::string_view{field_descriptor.name()}))
+                return false;
+
+            for (int i : collections::range(message_descriptor.field_count()))
+            {
+                const auto & other_field_descriptor = *message_descriptor.field(i);
+                std::string_view suffix;
+                if (&other_field_descriptor != &field_descriptor && other_field_descriptor.name().length() == field_descriptor.name().length()
+                    && startsWithSameCase(column_name, std::string_view{other_field_descriptor.name()})
+                    && columnNameStartsWithFieldName(column_name, other_field_descriptor, suffix))
+                    return true;
+            }
+            return false;
+        }
+
         /// Finds fields in the protobuf message which can be considered as matching
         /// for a specified column's name. The found fields can be nested messages,
         /// for that case suffixes are also returned.
@@ -3715,19 +3761,25 @@ namespace
         {
             out_field_descriptors_with_suffixes.clear();
 
-            /// Find all fields which have the same name as column's name (case-insensitively); i.e. we're checking
-            /// field_name == column_name.
+            /// Find a field which has the same name as column's name (case-insensitively, a field with the same case wins);
+            /// i.e. we're checking field_name == column_name.
             for (int i : collections::range(message_descriptor.field_count()))
             {
                 const auto & field_descriptor = *message_descriptor.field(i);
                 if (columnNameEqualsToFieldName(column_name, field_descriptor))
                 {
+                    bool same_case = column_name.size() == field_descriptor.name().size()
+                        && startsWithSameCase(column_name, std::string_view{field_descriptor.name()});
+                    if (!same_case && !out_field_descriptors_with_suffixes.empty())
+                        continue;
                     std::string_view suffix =
                         google_wrappers_special_treatment && isGoogleWrapperField(field_descriptor)
                         ? googleWrapperColumnName(field_descriptor)
                         : "";
+                    out_field_descriptors_with_suffixes.clear();
                     out_field_descriptors_with_suffixes.emplace_back(&field_descriptor, suffix);
-                    break;
+                    if (same_case)
+                        break;
                 }
             }
 
@@ -3740,7 +3792,8 @@ namespace
             {
                 const auto & field_descriptor = *message_descriptor.field(i);
                 std::string_view suffix;
-                if (columnNameStartsWithFieldName(column_name, field_descriptor, suffix))
+                if (columnNameStartsWithFieldName(column_name, field_descriptor, suffix)
+                    && !otherFieldMatchesWithSameCase(column_name, field_descriptor, message_descriptor))
                 {
                     out_field_descriptors_with_suffixes.emplace_back(&field_descriptor, suffix);
                 }
@@ -4071,7 +4124,8 @@ namespace
                         if (used_column_indices_sorted.contains(j))
                             continue;
                         std::string_view other_suffix;
-                        if (!columnNameStartsWithFieldName(column_names[j], *field_descriptor, other_suffix))
+                        if (!columnNameStartsWithFieldName(column_names[j], *field_descriptor, other_suffix)
+                            || otherFieldMatchesWithSameCase(column_names[j], *field_descriptor, message_descriptor))
                             continue;
                         nested_column_indices.push_back(j);
                         nested_column_names.push_back(other_suffix);

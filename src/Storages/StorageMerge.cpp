@@ -311,7 +311,11 @@ ColumnsDescription StorageMerge::getColumnsDescriptionFromSourceTables(
     size_t max_tables_to_look)
 {
     DatabaseNameOrRegexp database_name_or_regexp(source_database_name_or_regexp, database_is_regexp, source_database_name_or_regexp, source_table_regexp, {});
-    return getColumnsDescriptionFromSourceTablesImpl(query_context, database_name_or_regexp, max_tables_to_look, nullptr, nullptr);
+    auto res = getColumnsDescriptionFromSourceTablesImpl(query_context, database_name_or_regexp, max_tables_to_look, nullptr, nullptr);
+    /// Merge does not support TTL or subcolumn codecs.
+    res.clearColumnTTLs();
+    res.clearSubcolumnCodecs();
+    return res;
 }
 
 ColumnsDescription StorageMerge::getColumnsDescriptionFromSourceTables(const ContextPtr & query_context, SourceMetadata * source_metadata) const
@@ -1204,10 +1208,15 @@ static bool queryHasSubquerySets(const SelectQueryInfo & query_info)
 ///     call 1 would be built as pass-throughs. The verdict has to be applied in both directions, and
 ///     that is what the branches below do.
 static QueryPlanOptimizationSettings getChildPlanOptimizationSettings(
-    const ContextPtr & context, const SelectQueryInfo & query_info, QueryPlan & child_plan)
+    const ContextPtr & context,
+    const SelectQueryInfo & query_info,
+    QueryPlan & child_plan,
+    const std::shared_ptr<const DistributedPlanLocalObject> & child_local_object)
 {
     QueryPlanOptimizationSettings optimization_settings(context);
     optimization_settings.enable_parallel_replicas = false;
+    /// What this child resolved is in its own record, not in the one of the outer query.
+    optimization_settings.distributed_plan_local_object = child_local_object;
 
     /// A child referencing an outer subquery set cannot ship it, so it is never asked to decide and
     /// runs locally. This must come first: a decision taken here would insert the logical exchanges
@@ -1258,7 +1267,7 @@ void ReadFromMerge::addFilter(FilterDAGInfo filter)
             child.plan.addStep(std::move(filter_step));
 
             /// Push down this newly added filter if possible
-            child.plan.optimize(getChildPlanOptimizationSettings(context, query_info, child.plan));
+            child.plan.optimize(getChildPlanOptimizationSettings(context, query_info, child.plan, child.distributed_plan_local_object));
         }
     }
 
@@ -1591,6 +1600,8 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
         try
         {
             auto modified_context = Context::createCopy(context);
+            /// The child decides `make_distributed_plan` for itself, see `getChildPlanOptimizationSettings`.
+            modified_context->forkDistributedPlanLocalObject();
             /// A child is read by its bound identity: names generated for it and its stored definitions are read as written.
             modified_context->setAllowCompoundTableIdentifierQualification(false);
             /// See `getChildPlanOptimizationSettings`: a child plan must never use parallel
@@ -1873,6 +1884,7 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
                 current_streams);
 
             child.plan.addInterpreterContext(modified_context);
+            child.distributed_plan_local_object = modified_context->getDistributedPlanLocalObject();
 
             /// Bucket numbers depend on the aggregation key types, and the merging step merges the children's buckets as they are.
             if (child.plan.isInitialized() && common_processed_stage == QueryProcessingStage::WithMergeableState && query_info.need_aggregate)
@@ -1880,6 +1892,12 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
 
             if (child.plan.isInitialized())
             {
+                /// The `ALIAS` columns and the row policy of the child are analyzed in the query's context, but what they
+                /// resolve is used by the child.
+                auto conversion_context = Context::createCopy(context);
+                conversion_context->shareDistributedPlanLocalObject(*modified_context);
+                child.plan.addInterpreterContext(conversion_context);
+
                 /// Source tables could have different but convertible types, like numeric types of different width.
                 /// We must return streams with structure equals to structure of Merge table.
                 convertAndFilterSourceStream(
@@ -1890,7 +1908,7 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
                     merge_storage_snapshot->metadata->getColumns(),
                     aliases,
                     row_policy_data_opt,
-                    context,
+                    conversion_context,
                     child,
                     is_smallest_column_requested,
                     column_names_to_read);
@@ -1908,7 +1926,7 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
 
                 removeDelayedMaterializingCTEsStepFor(child.plan, outer_materialized_ctes);
 
-                child.plan.optimize(getChildPlanOptimizationSettings(modified_context, query_info, child.plan));
+                child.plan.optimize(getChildPlanOptimizationSettings(modified_context, query_info, child.plan, child.distributed_plan_local_object));
             }
 
             res.emplace_back(std::move(child));
@@ -2492,7 +2510,7 @@ QueryPipelineBuilderPtr ReadFromMerge::buildPipeline(
     /// this is the run that materializes the logical exchanges inserted into the child plan when
     /// it was optimized at creation. See `getChildPlanOptimizationSettings` for why a child plan
     /// referencing a subquery set must not be distributed.
-    auto optimization_settings = getChildPlanOptimizationSettings(context, query_info, child.plan);
+    auto optimization_settings = getChildPlanOptimizationSettings(context, query_info, child.plan, child.distributed_plan_local_object);
     /// All optimizations will be done at plans creation
     optimization_settings.optimize_plan = false;
     auto builder = child.plan.buildQueryPipeline(optimization_settings, BuildQueryPipelineSettings(context));
