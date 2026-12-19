@@ -6841,13 +6841,11 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
             table_name,
             view_params);
 
-        /// A view not found as written is the only one with this name ignoring case; its parameters are named as written.
-        /// Only look it up when its database is known (as written or ignoring case): otherwise an unknown qualified
-        /// table function must fall through to "Unknown table function", as with the setting off, not `UNKNOWN_DATABASE`.
-        const bool database_known = !table_function_node_typed.isCompoundName()
-            || DatabaseCatalog::instance().isDatabaseExist(database_name)
-            || !DatabaseCatalog::instance().getDatabaseNamesCaseInsensitive(database_name).empty();
-        if (!parameterized_view_storage && database_known && isCaseInsensitiveFallbackEnabled(scope))
+        /// Gate first (no catalog work when off), then fall back to a view found only ignoring case, but only in a known database so an unknown name stays `UNKNOWN_FUNCTION`.
+        if (!parameterized_view_storage && isCaseInsensitiveFallbackEnabled(scope)
+            && (!table_function_node_typed.isCompoundName()
+                || DatabaseCatalog::instance().isDatabaseExist(database_name)
+                || !DatabaseCatalog::instance().getDatabaseNamesCaseInsensitive(database_name).empty()))
         {
             auto view_identifier = table_function_node_typed.isCompoundName()
                 ? Identifier(std::vector<std::string>{database_name, table_name})

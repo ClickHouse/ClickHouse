@@ -9,13 +9,6 @@
 namespace DB
 {
 
-/** Build query tree from AST.
-  * AST that represent query ASTSelectWithUnionQuery, ASTSelectIntersectExceptQuery, ASTSelectQuery.
-  * AST that represent a list of expressions ASTExpressionList.
-  * AST that represent expression ASTIdentifier, ASTAsterisk, ASTLiteral, ASTFunction.
-  *
-  * For QUERY and UNION nodes contexts are created with respect to specified SETTINGS.
-  */
 /// Whether `enable_case_insensitive_identifiers` applies to the built tree: only for text written by the user of the query.
 enum class IdentifierCaseFolding : uint8_t
 {
@@ -23,6 +16,13 @@ enum class IdentifierCaseFolding : uint8_t
     Allowed,    /// They are lower-cased if the setting is active for the context.
 };
 
+/** Build query tree from AST.
+  * AST that represent query ASTSelectWithUnionQuery, ASTSelectIntersectExceptQuery, ASTSelectQuery.
+  * AST that represent a list of expressions ASTExpressionList.
+  * AST that represent expression ASTIdentifier, ASTAsterisk, ASTLiteral, ASTFunction.
+  *
+  * For QUERY and UNION nodes contexts are created with respect to specified SETTINGS.
+  */
 QueryTreeNodePtr buildQueryTree(
     ASTPtr query, ContextPtr context, IdentifierCaseFolding identifier_case_folding = IdentifierCaseFolding::Disallowed);
 
