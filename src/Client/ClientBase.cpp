@@ -3645,7 +3645,7 @@ void ClientBase::processParsedSingleQuery(
         for (const auto name : parse_dialect_setting_names)
             parse_dialect_settings.emplace_back(name, client_context->getSettingsRef().get(name));
         current_query_parsed_as_json_dialect = client_context->getSettingsRef()[Setting::dialect] == Dialect::clickhouse_json;
-        const bool query_parsed_as_trino = client_context->getSettingsRef()[Setting::dialect] == Dialect::trino;
+        const Dialect parse_dialect = client_context->getSettingsRef()[Setting::dialect];
         current_query_is_set_escape = !current_query_parsed_as_json_dialect
             && client_context->getSettingsRef()[Setting::dialect] != Dialect::clickhouse
             && client_context->getSettingsRef()[Setting::dialect] != Dialect::trino
@@ -3711,10 +3711,18 @@ void ClientBase::processParsedSingleQuery(
         /// `send_table_structure_on_insert_with_inline_data = 0`), it takes precedence over `async_insert`
         /// on the client side: both paths send the data inline with the query, and the explicit user choice
         /// determines which client-side flow (and rejection message) applies.
-        /// The server applies the `trino` dialect semantics, so it must parse the inline data of such a query itself.
-        bool is_inline_insert_data = (inline_insert_data || !client_context->getSettingsRef()[Setting::send_table_structure_on_insert_with_inline_data]
-                || query_parsed_as_trino)
-            && insert && insert->hasInlinedData() && !insert->select;
+        /// Match `pinOutboundDialect`: ignore a query-local dialect change, but include settings from the handshake.
+        const bool pins_dialect = std::any_of(
+            current_query_parse_settings_changed_by_query.begin(), current_query_parse_settings_changed_by_query.end(),
+            [](const auto & change) { return change.name == "dialect"; });
+        const Dialect outbound_dialect = pins_dialect ? parse_dialect : static_cast<Dialect>(query_settings[Setting::dialect]);
+
+        /// Only the server can apply Trino division to `Values` expressions. The handshake settings are
+        /// not refreshed after `SET profile`, so the session dialect can be unknown to the client.
+        const bool unknown_dialect = settings_may_be_changed_by_profile || !query_settings[Setting::apply_settings_from_server];
+        bool is_inline_insert_data = insert && insert->hasInlinedData() && !insert->select
+            && (inline_insert_data || !query_settings[Setting::send_table_structure_on_insert_with_inline_data]
+                || outbound_dialect == Dialect::trino || (unknown_dialect && insert->format == "Values"));
 
         /// Update async_insert after applying settings from server
         is_async_insert_with_inlined_data = client_context->getSettingsRef()[Setting::async_insert]
