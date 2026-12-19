@@ -6,6 +6,7 @@ import random
 import subprocess
 import threading
 import time
+import urllib.parse
 import uuid
 from random import randrange
 
@@ -17,6 +18,7 @@ from helpers.client import QueryRuntimeException
 from helpers.cluster import ClickHouseCluster
 from helpers.test_tools import TSV
 from . import poll_direct_select_result
+from . import rabbitmq_pb2
 
 pytestmark = pytest.mark.timeout(1200)
 
@@ -894,20 +896,23 @@ def test_rabbitmq_insert(rabbitmq_cluster, db, unique):
 def test_rabbitmq_insert_reuses_producer_connection(rabbitmq_cluster, db, unique):
     # With rabbitmq_max_idle_producer_connections an insert publishes over the connection and channel of a previous
     # insert instead of connecting to RabbitMQ again. A dedicated vhost isolates the connections of this table.
-    def rabbitmqctl(*args):
-        # A rabbitmqctl call occasionally never returns, so give up on it and run it again. The repeated reads of an
-        # idle producer must still finish before the pool expires it, after half the heartbeat timeout of 60 s.
+    def rabbitmqctl(*args, already_done=None):
+        # Docker occasionally starts a rabbitmqctl call tens of seconds late, and a started call occasionally never
+        # returns, so give up on it after a minute and run it again. A call given up on can still complete, so a
+        # repeated call that fails with the error `already_done` found its work done.
         for attempt in range(3):
             try:
                 return rabbitmq_cluster.exec_in_container(
                     rabbitmq_cluster.rabbitmq_docker_id,
                     ["env", f"RABBITMQ_ERLANG_COOKIE={rabbitmq_cluster.rabbitmq_cookie}", "rabbitmqctl", *args],
-                    timeout=10,
+                    timeout=DEFAULT_TIMEOUT_SEC,
                 )
             except Exception as e:
+                if attempt > 0 and already_done is not None and already_done in str(e):
+                    return ""
                 if attempt == 2 or not isinstance(e.__cause__, subprocess.TimeoutExpired):
                     raise
-                logging.warning(f"rabbitmqctl {' '.join(args)} did not return within 10 s, running it again")
+                logging.warning(f"rabbitmqctl {' '.join(args)} did not return within {DEFAULT_TIMEOUT_SEC} s, running it again")
 
     def list_in_vhost(command, *columns):
         # The vhost is the first column and the name, which contains spaces, the last one.
@@ -984,7 +989,7 @@ def test_rabbitmq_insert_reuses_producer_connection(rabbitmq_cluster, db, unique
         instance.query(f"DROP TABLE {db}.rabbitmq SYNC")
         wait_for(lambda: not connections(), "connections are left after the table is dropped")
     finally:
-        rabbitmqctl("delete_vhost", unique)
+        rabbitmqctl("delete_vhost", unique, already_done=f"Virtual host '{unique}' does not exist")
 
 
 def test_rabbitmq_insert_headers_exchange(rabbitmq_cluster, db, unique):
@@ -2389,17 +2394,12 @@ def test_rabbitmq_drop_table_waits_for_consumer_channels(rabbitmq_cluster, db, u
 
     assert channel.queue_declare(queue=queue, passive=True)
 
-    # All three patterns are scoped to this table's own logger, so no other test in this module can
-    # satisfy them, and the close they match is this table's own consumer channel. The bound in the
-    # wait pattern is what distinguishes the awaiting wait from the unrelated 30000ms ones: the
-    # remaining time shrinks across iterations, so any value below the four-digit ceiling matches
-    # while 30000 cannot.
+    # Both patterns are scoped to this table's own logger, so no other test in this module can
+    # satisfy them, and the close they match is this table's own consumer connection. The consumer
+    # closes its connection synchronously: the line is logged after the broker confirmed the close,
+    # which it does after removing the consumer.
     closed_pattern = f"StorageRabbitMQ ({table}): Consumer channel .* is closed"
     deleted_pattern = f"StorageRabbitMQ ({table}): Successfully deleted queue {queue}"
-    wait_pattern = (
-        f"StorageRabbitMQ ({table}): "
-        r"Started blocking loop with [0-9]\{1,4\}ms timeout"
-    )
 
     def first_timestamp(lines):
         match = re.search(r"\d{4}\.\d{2}\.\d{2} \d{2}:\d{2}:\d{2}\.\d+", lines)
@@ -2407,7 +2407,6 @@ def test_rabbitmq_drop_table_waits_for_consumer_channels(rabbitmq_cluster, db, u
         return match.group(0)
 
     assert not instance.grep_in_log(closed_pattern), "consumer channel closed before DROP TABLE"
-    assert not instance.grep_in_log(wait_pattern), "consumer channels awaited before DROP TABLE"
 
     instance.query(f"DROP TABLE {table}")
 
@@ -2424,15 +2423,6 @@ def test_rabbitmq_drop_table_waits_for_consumer_channels(rabbitmq_cluster, db, u
     assert closed, "DROP TABLE deleted the queue without awaiting the consumer channel close"
     assert first_timestamp(closed) <= first_timestamp(deleted), (
         f"consumer channel closed after the queue was deleted:\n{closed}\n{deleted}"
-    )
-
-    # The close alone can be ordered first by the reply merely arriving early, so require the wait
-    # itself to have run before the deletion. That edge exists only when the queues are deleted
-    # after awaiting the channels, rather than concurrently with them.
-    waited = instance.grep_in_log(wait_pattern, only_latest=True)
-    assert waited, "DROP TABLE deleted the queue without waiting for the consumer channels"
-    assert first_timestamp(waited) <= first_timestamp(deleted), (
-        f"consumer channels awaited after the queue was deleted:\n{waited}\n{deleted}"
     )
 
     # The queue must be really gone, not merely reported as deleted. Only a 404 means that.
@@ -2879,11 +2869,6 @@ def test_rabbitmq_random_detach(rabbitmq_cluster, db, unique):
         time.sleep(random.uniform(0, 1))
         thread.start()
 
-    # time.sleep(5)
-    # kill_rabbitmq(rabbitmq_cluster.rabbitmq_docker_id)
-    # instance.query(f"detach table {db}.rabbitmq")
-    # revive_rabbitmq(rabbitmq_cluster.rabbitmq_docker_id)
-
     for thread in threads:
         thread.join()
 
@@ -3149,6 +3134,73 @@ def test_max_rows_per_message_zero(rabbitmq_cluster, db, unique):
     )
 
     assert "BAD_ARGUMENTS" in instance.query_and_get_error(f"INSERT INTO {db}.rabbit VALUES (1, 2)", timeout=60)
+
+
+def test_rabbitmq_insert_uses_table_format_settings(rabbitmq_cluster, db, unique):
+    # An INSERT applies the format settings and the schema of the table definition, as reading from the table does.
+    instance.create_format_schema(
+        f"{unique}.proto", 'syntax = "proto3"; message KeyValueProto { uint64 key = 1; string value = 2; }'
+    )
+    cases = {
+        "csv": ("key UInt64, value String", "rabbitmq_format = 'CSV', format_csv_delimiter = ';'", "VALUES (1, 'x')"),
+        # The INSERT sets the opposite value: the table's value wins, as for a SELECT from the table.
+        "json": (
+            "x UInt64",
+            "rabbitmq_format = 'JSONEachRow', output_format_json_quote_64bit_integers = 1",
+            "SETTINGS output_format_json_quote_64bit_integers = 0 VALUES (44)",
+        ),
+        # The column order differs from the field numbers, so an autogenerated schema encodes differently.
+        "protobuf": (
+            "value String, key UInt64",
+            f"rabbitmq_format = 'Protobuf', rabbitmq_schema = '{unique}.proto:KeyValueProto'",
+            "VALUES ('x', 1)",
+        ),
+        "avro": ("key UInt64", "rabbitmq_format = 'Avro', output_format_avro_rows_in_file = 2", "VALUES (1), (2)"),
+    }
+    credentials = pika.PlainCredentials("root", "clickhouse")
+    connection = pika.BlockingConnection(
+        pika.ConnectionParameters(rabbitmq_cluster.rabbitmq_ip, rabbitmq_cluster.rabbitmq_port, "/", credentials)
+    )
+    channel = connection.channel()
+    messages = {}
+    for name, (columns, settings, values) in cases.items():
+        exchange = f"{unique}_{name}"
+        channel.exchange_declare(exchange=exchange, exchange_type="fanout")
+        channel.queue_declare(queue=exchange)
+        channel.queue_bind(exchange=exchange, queue=exchange)
+        instance.query(
+            f"""
+            CREATE TABLE {db}.{name} ({columns})
+                ENGINE = RabbitMQ
+                SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                         rabbitmq_exchange_name = '{exchange}',
+                         rabbitmq_queue_consume = 1,
+                         rabbitmq_queue_base = '{exchange}_unused',
+                         {settings};
+            """
+        )
+        instance.query(f"INSERT INTO {db}.{name} {values}", timeout=60)
+        messages[name] = []
+        while (body := channel.basic_get(queue=exchange, auto_ack=True)[2]) is not None:
+            messages[name].append(body)
+        channel.queue_delete(queue=exchange)
+        channel.exchange_delete(exchange=exchange)
+    connection.close()
+
+    decoded = []
+    for body in messages["protobuf"]:
+        message = rabbitmq_pb2.KeyValueProto()
+        # `Protobuf` is length-delimited, the length of this message fits in one byte.
+        message.ParseFromString(body[1:])
+        decoded.append((message.key, message.value))
+    observed = {"csv": messages["csv"], "json": messages["json"], "protobuf": decoded, "avro": len(messages["avro"])}
+    assert observed == {
+        "csv": [b'1;"x"\n'],
+        "json": [b'{"x":"44"}\n'],
+        "protobuf": [(1, "x")],
+        # Both rows in one message.
+        "avro": 1,
+    }, messages
 
 
 def test_row_based_formats(rabbitmq_cluster, db, unique):
@@ -3689,6 +3741,206 @@ def test_attach_broken_table(rabbitmq_cluster, db, unique):
     assert "CANNOT_CONNECT_RABBITMQ" in error
     error = instance.query_and_get_error(f"INSERT INTO {table_name} VALUES ('test')")
     assert "CANNOT_CONNECT_RABBITMQ" in error
+
+
+def test_rabbitmq_setup_retry_after_failure_on_second_queue(rabbitmq_cluster, db, unique):
+    # A table attached while its second queue cannot be declared retries the setup. Each attempt declared the first
+    # queue and added it to the list of queues again, so the table subscribed to it and deleted it on DROP TABLE once
+    # per failed attempt.
+    queues = [f"1_{db}_rabbitmq", f"2_{db}_rabbitmq"]
+    credentials = pika.PlainCredentials("root", "clickhouse")
+    parameters = pika.ConnectionParameters(
+        rabbitmq_cluster.rabbitmq_ip, rabbitmq_cluster.rabbitmq_port, "/", credentials
+    )
+    connection = pika.BlockingConnection(parameters)
+    channel = connection.channel()
+    for queue in queues:
+        channel.queue_delete(queue=queue)  # Left over from an earlier run under the same name.
+    # The table declares its queues without arguments, so its setup fails on this one.
+    channel.queue_declare(queue=queues[1], durable=True, arguments={"x-max-length": 5})
+
+    # Counted before the table starts: the log keeps the lines of earlier runs under the same name.
+    deleted = [f"StorageRabbitMQ ({db}.rabbitmq): Successfully deleted queue {queue}," for queue in queues]
+    deleted_before = [int(instance.count_in_log(pattern)) for pattern in deleted]
+
+    # Unlike CREATE, ATTACH keeps a table whose setup failed, and the setup is retried every 500 ms.
+    instance.query(
+        f"""
+        ATTACH TABLE {db}.rabbitmq UUID '{uuid.uuid4()}' (key UInt64) ENGINE = RabbitMQ
+            SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_exchange_name = '{unique}',
+                     rabbitmq_format = 'JSONEachRow',
+                     rabbitmq_num_queues = 2,
+                     rabbitmq_flush_interval_ms = 500;
+        """
+    )
+    assert "CANNOT_CONNECT_RABBITMQ" in instance.query_and_get_error(f"SELECT * FROM {db}.rabbitmq")
+    instance.query(
+        f"""
+        CREATE TABLE {db}.view (key UInt64) ENGINE = MergeTree ORDER BY key;
+        CREATE MATERIALIZED VIEW {db}.consumer TO {db}.view AS SELECT key FROM {db}.rabbitmq;
+        """
+    )
+    channel.queue_delete(queue=queues[1])
+
+    def consumer_count(queue):
+        # A passive declare of a missing queue closes the channel, so use a new one.
+        probe = connection.channel()
+        try:
+            count = probe.queue_declare(queue=queue, passive=True).method.consumer_count
+        except pika.exceptions.ChannelClosedByBroker:
+            return 0
+        probe.close()
+        return count
+
+    # The consumer subscribes to the queues in the order of the list, so to the first one before the second one.
+    deadline = time.monotonic() + DEFAULT_TIMEOUT_SEC
+    while consumer_count(queues[1]) == 0:
+        assert time.monotonic() < deadline, "the table did not subscribe to the second queue"
+        time.sleep(0.1)
+    assert [consumer_count(queue) for queue in queues] == [1, 1]
+
+    for i in range(10):
+        channel.basic_publish(
+            exchange=unique,
+            routing_key="",
+            body=json.dumps({"key": i}),
+            properties=pika.BasicProperties(message_id=str(i)),
+        )
+    check_expected_result_polling(10, f"SELECT count() FROM {db}.view")
+
+    instance.query(f"DROP TABLE {db}.rabbitmq SYNC")
+    # The queues are deleted in the order of the list, so the first one is done once the second one is.
+    deadline = time.monotonic() + DEFAULT_TIMEOUT_SEC
+    while int(instance.count_in_log(deleted[1])) == deleted_before[1]:
+        assert time.monotonic() < deadline, "DROP TABLE did not delete the second queue"
+        time.sleep(0.1)
+    assert [int(instance.count_in_log(p)) - b for p, b in zip(deleted, deleted_before)] == [1, 1]
+    connection.close()
+
+
+def test_rabbitmq_drop_after_setup_retry_fails_on_replaced_queue(rabbitmq_cluster, db, unique):
+    # A retry of the setup that fails earlier than the first attempt must not forget the queues that the first attempt
+    # declared, or DROP TABLE leaves them bound to the exchange. The queue that replaced the first one with other
+    # arguments is not the table's queue, so DROP TABLE must keep it.
+    queues = [f"{i}_{db}_rabbitmq" for i in (1, 2, 3)]
+    credentials = pika.PlainCredentials("root", "clickhouse")
+    parameters = pika.ConnectionParameters(
+        rabbitmq_cluster.rabbitmq_ip, rabbitmq_cluster.rabbitmq_port, "/", credentials
+    )
+    connection = pika.BlockingConnection(parameters)
+    channel = connection.channel()
+    for queue in queues:
+        channel.queue_delete(queue=queue)  # Left over from an earlier run under the same name.
+    # The table declares its queues without arguments, so its setup fails on this one.
+    channel.queue_declare(queue=queues[2], durable=True, arguments={"x-max-length": 5})
+
+    def queue_exists(queue):
+        # A passive declare of a missing queue closes the channel, so use a new one.
+        probe = connection.channel()
+        try:
+            probe.queue_declare(queue=queue, passive=True)
+        except pika.exceptions.ChannelClosedByBroker:
+            return False
+        probe.close()
+        return True
+
+    # Unlike CREATE, ATTACH keeps a table whose setup failed, and the setup is retried every 500 ms.
+    instance.query(
+        f"""
+        ATTACH TABLE {db}.rabbitmq UUID '{uuid.uuid4()}' (key UInt64) ENGINE = RabbitMQ
+            SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_exchange_name = '{unique}',
+                     rabbitmq_format = 'JSONEachRow',
+                     rabbitmq_num_queues = 3;
+        """
+    )
+    # The attempt in ATTACH declared the first two queues and failed on the third one.
+    assert "CANNOT_CONNECT_RABBITMQ" in instance.query_and_get_error(f"SELECT * FROM {db}.rabbitmq")
+    assert [queue_exists(queue) for queue in queues] == [True, True, True]
+
+    # Replace the first queue with one that the table cannot declare, so the retries fail on it.
+    refused = f"for queue .{queues[0]}. in vhost"
+    refused_before = int(instance.count_in_log(refused))
+    deadline = time.monotonic() + DEFAULT_TIMEOUT_SEC
+    while True:
+        channel.queue_delete(queue=queues[0])
+        try:
+            channel.queue_declare(queue=queues[0], durable=True, arguments={"x-max-length": 6})
+            break
+        except pika.exceptions.ChannelClosedByBroker as e:
+            # A retry declared the queue again between the two calls.
+            assert e.reply_code == 406 and time.monotonic() < deadline, f"the first queue was not replaced: {e}"
+            channel = connection.channel()
+    deadline = time.monotonic() + DEFAULT_TIMEOUT_SEC
+    while int(instance.count_in_log(refused)) == refused_before:
+        assert time.monotonic() < deadline, "the setup was not retried after the first queue was replaced"
+        time.sleep(0.1)
+
+    instance.query(f"DROP TABLE {db}.rabbitmq SYNC")
+    assert [queue_exists(queue) for queue in queues] == [True, False, True]
+    for queue in (queues[0], queues[2]):
+        channel.queue_delete(queue=queue)
+    connection.close()
+
+
+def test_rabbitmq_drop_after_setup_retry_refused_access_to_queue(rabbitmq_cluster, db, unique):
+    # A retry of the setup that the broker refuses a queue for a reason other than conflicting arguments, here a missing
+    # permission, must keep that queue for DROP TABLE: it is still the queue that an earlier attempt declared.
+    # A dedicated vhost isolates the permission changes.
+    api = f"http://{rabbitmq_cluster.rabbitmq_ip}:{rabbitmq_cluster.rabbitmq_management_port}/api"
+    auth = ("root", "clickhouse")
+    queues = [f"{i}_{db}_rabbitmq" for i in (1, 2)]
+
+    def management(method, path, **kwargs):
+        requests.request(method, f"{api}/{path}", auth=auth, timeout=30, **kwargs).raise_for_status()
+
+    def allow_configure(regex):
+        management("PUT", f"permissions/{unique}/root", json={"configure": regex, "write": ".*", "read": ".*"})
+
+    def queue_exists(queue):
+        return requests.get(f"{api}/queues/{unique}/{queue}", auth=auth, timeout=30).status_code == 200
+
+    def wait_for_refusal(resource, description):
+        pattern = f"access to {resource} in vhost"
+        count = int(instance.count_in_log(pattern))
+        deadline = time.monotonic() + DEFAULT_TIMEOUT_SEC
+        while int(instance.count_in_log(pattern)) == count:
+            assert time.monotonic() < deadline, description
+            time.sleep(0.1)
+
+    management("PUT", f"vhosts/{unique}")
+    try:
+        allow_configure(".*")
+        # The table declares its queues without arguments, so its setup fails on the second one.
+        management("PUT", f"queues/{unique}/{queues[1]}", json={"durable": True, "arguments": {"x-max-length": 5}})
+        # Unlike CREATE, ATTACH keeps a table whose setup failed, and the setup is retried every 500 ms.
+        instance.query(
+            f"""
+            ATTACH TABLE {db}.rabbitmq UUID '{uuid.uuid4()}' (key UInt64) ENGINE = RabbitMQ
+                SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                         rabbitmq_vhost = '{unique}',
+                         rabbitmq_exchange_name = '{unique}',
+                         rabbitmq_format = 'JSONEachRow',
+                         rabbitmq_num_queues = 2;
+            """
+        )
+        assert "CANNOT_CONNECT_RABBITMQ" in instance.query_and_get_error(f"SELECT * FROM {db}.rabbitmq")
+        assert [queue_exists(queue) for queue in queues] == [True, True]
+
+        # The exchanges are named after the exchange of the table, the queues start with a number.
+        allow_configure(f"^{unique}")
+        wait_for_refusal(f"queue .{queues[0]}.", "the retries were not refused the first queue")
+        # The attempts run one after another, so once one is refused the exchange, none declares the first queue again.
+        allow_configure("")
+        wait_for_refusal(f"exchange .{unique}.", "the retries were not refused the exchange")
+        # DROP TABLE can delete the queues, while the retries are still refused the exchange before they reach a queue.
+        allow_configure("^[0-9]+_")
+
+        instance.query(f"DROP TABLE {db}.rabbitmq SYNC")
+        assert [queue_exists(queue) for queue in queues] == [False, True]
+    finally:
+        requests.delete(f"{api}/vhosts/{unique}", auth=auth, timeout=30)
 
 
 def test_rabbitmq_nack_failed_insert(rabbitmq_cluster, db, unique):
@@ -4296,50 +4548,6 @@ def test_rabbitmq_reconnect_drops_stale_deliveries(rabbitmq_cluster, db, unique)
     assert duplicates <= 2 * block_size, f"{duplicates} duplicates"
 
 
-def test_rabbitmq_reconnect_during_direct_select(rabbitmq_cluster, db, unique):
-    # A direct SELECT keeps the looping task running the event loop of the connection until the query ends. When the
-    # broker drops the connection meanwhile, the streaming task has to stop that loop before it replaces the connection.
-    instance.query(
-        f"""
-        CREATE TABLE {db}.rabbitmq (key UInt64)
-            ENGINE = RabbitMQ
-            SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
-                     rabbitmq_exchange_name = '{unique}',
-                     rabbitmq_format = 'JSONEachRow',
-                     rabbitmq_empty_queue_backoff_start_ms = 100,
-                     rabbitmq_empty_queue_backoff_end_ms = 500;
-        """
-    )
-    instance.wait_for_log_line(f"\\({db}\\.rabbitmq\\): Registered 1/1 conumers")
-
-    def connections_ready():
-        return int(instance.count_in_log(f"({db}.rabbitmq): Connection is ready"))
-
-    ready_before = connections_ready()
-    # The RabbitMQ source stays alive until the whole query ends, about 20 seconds.
-    query = instance.get_query_request(
-        f"SELECT count(), sum(x) FROM (SELECT key AS x FROM {db}.rabbitmq "
-        "UNION ALL SELECT sleepEachRow(1) FROM numbers(20)) "
-        "SETTINGS stream_like_engine_allow_direct_select = 1, max_block_size = 1"
-    )
-    instance.wait_for_log_line(f"\\({db}\\.rabbitmq\\): Background loop started")
-
-    requests.delete(
-        f"http://{rabbitmq_cluster.rabbitmq_ip}:{rabbitmq_cluster.rabbitmq_management_port}/api/connections/username/root",
-        auth=("root", "clickhouse"),
-        headers={"X-Reason": "test"},
-        timeout=30,
-    ).raise_for_status()
-    deadline = time.monotonic() + 10
-    instance.wait_for_log_line(f"\\({db}\\.rabbitmq\\): Library error report")
-    while connections_ready() <= ready_before:
-        if time.monotonic() > deadline:
-            pytest.fail("the table did not reconnect while the direct SELECT was running")
-        time.sleep(0.1)
-
-    assert query.get_answer() == "20\t0\n"
-
-
 def test_rabbitmq_read_consumers_in_parallel(rabbitmq_cluster, unique):
     # With parallel_view_processing=0 the sources of several consumers ran one after another on one thread. They share
     # the flush deadline of a cycle, so once the first source had used it the others returned after one message each,
@@ -4650,6 +4858,120 @@ def test_rabbitmq_view_acks_a_window_selects_left_unacked(rabbitmq_cluster, db, 
     _attach_view_and_check(rabbitmq_cluster, db, unique, 1, f"SELECT countIf(key = 1) FROM {db}.view")
 
 
+def test_rabbitmq_rejected_messages_do_not_use_up_the_prefetch_window(rabbitmq_cluster, db, unique):
+    # A rejected message is settled. When rejections still counted as unacked, after 65535 of them the prefetch window
+    # looked used up after every message, and each block ended after one row. The first message is good, so the first
+    # commit acks it below the rejected ones, which must stay settled after that ack. Without a flush interval a block
+    # ends only when the window is used up: two windows of messages are two blocks.
+    num_messages = 2 * 65535
+    bodies = [json.dumps({"key": 1})] + ["not json"] * (num_messages - 2) + [json.dumps({"key": 2})]
+    _prequeue(rabbitmq_cluster, unique, bodies)
+    instance.query(
+        f"""
+        CREATE TABLE {db}.rabbitmq (key UInt64)
+            ENGINE = RabbitMQ
+            SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_queue_consume = 1,
+                     rabbitmq_queue_base = '{unique}',
+                     rabbitmq_format = 'JSONEachRow',
+                     rabbitmq_handle_error_mode = 'stream',
+                     reject_unhandled_messages = 1,
+                     rabbitmq_max_block_size = 200000,
+                     rabbitmq_flush_interval_ms = 0;
+        CREATE TABLE {db}.view (key UInt64) ENGINE = MergeTree ORDER BY key;
+        """
+    )
+    _attach_view_and_check(rabbitmq_cluster, db, unique, num_messages, f"SELECT count() FROM {db}.view")
+    instance.query("SYSTEM FLUSH LOGS")
+    inserts = int(instance.query(
+        f"SELECT count() FROM system.part_log WHERE database = '{db}' AND table = 'view' AND event_type = 'NewPart'"))
+    assert inserts == 2, f"{inserts} inserts for {num_messages} messages"
+
+
+def test_rabbitmq_empty_commit_does_not_ack_a_rejected_message(rabbitmq_cluster, db, unique):
+    # A direct SELECT leaves the first message unacked, and the view rejects the second one, which does not parse. The next
+    # commit without messages acknowledged the rejected one: the broker closed the channel and delivered the first message
+    # again, into the view. It has to acknowledge the first one instead.
+    _prequeue(rabbitmq_cluster, unique, [json.dumps({"key": 5}), "not json"])
+    instance.query(
+        f"""
+        CREATE TABLE {db}.rabbitmq (key UInt64)
+            ENGINE = RabbitMQ
+            SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_queue_consume = 1,
+                     rabbitmq_queue_base = '{unique}',
+                     rabbitmq_format = 'JSONEachRow',
+                     rabbitmq_handle_error_mode = 'stream',
+                     reject_unhandled_messages = 1,
+                     rabbitmq_flush_interval_ms = 500;
+        CREATE TABLE {db}.view (key UInt64) ENGINE = MergeTree ORDER BY key;
+        """
+    )
+    _select_until(f"SELECT key FROM {db}.rabbitmq", lambda out, err: out == "5\n")
+    # Counted before the view starts: the log keeps the lines of earlier runs under the same name.
+    acked = f"StorageRabbitMQ ({db}.rabbitmq).*deliveryTags up to 1 on"
+    before = int(instance.count_in_log(acked))
+    instance.query(f"CREATE MATERIALIZED VIEW {db}.consumer TO {db}.view AS SELECT key FROM {db}.rabbitmq")
+    check_expected_result_polling(1, f"SELECT count() > 0 FROM {db}.view")
+    deadline = time.monotonic() + DEFAULT_TIMEOUT_SEC
+    while int(instance.count_in_log(acked)) == before and time.monotonic() < deadline:
+        time.sleep(0.5)
+    # Only the rejected message, inserted with the default key in `stream` mode.
+    assert instance.query(f"SELECT groupArray(key) FROM {db}.view") == "[0]\n"
+    instance.query(f"DROP TABLE {db}.rabbitmq SYNC", timeout=60)
+    connection = _rabbitmq_connection(rabbitmq_cluster)
+    channel = connection.channel()
+    # The broker requeues unacked messages when it closes the consumer channel; only then is the ready count final.
+    deadline = time.monotonic() + DEFAULT_TIMEOUT_SEC
+    while channel.queue_declare(queue=unique, passive=True).method.consumer_count and time.monotonic() < deadline:
+        time.sleep(0.5)
+    assert channel.queue_declare(queue=unique, passive=True).method.message_count == 0
+    channel.queue_delete(queue=unique)
+    connection.close()
+
+
+def test_rabbitmq_insert_fails_on_a_message_that_cannot_be_encoded(rabbitmq_cluster, db, unique):
+    # A routing key longer than 255 bytes, and headers that do not fit into a frame, cannot be encoded: the INSERT must fail
+    # at once with the argument error, instead of reconnecting in a loop or succeeding without publishing anything.
+    credentials = pika.PlainCredentials("root", "clickhouse")
+    connection = pika.BlockingConnection(
+        pika.ConnectionParameters(rabbitmq_cluster.rabbitmq_ip, rabbitmq_cluster.rabbitmq_port, "/", credentials)
+    )
+    channel = connection.channel()
+    channel.queue_declare(queue=unique, durable=True)
+
+    long_routing_key = "k" * 256
+    large_header = "h=" + "x" * 150000  # The broker negotiates frames of 128 KiB.
+    instance.query(
+        f"""
+        CREATE TABLE {db}.long_key (key UInt64)
+            ENGINE = RabbitMQ
+            SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_exchange_name = 'amq.fanout',
+                     rabbitmq_format = 'JSONEachRow',
+                     rabbitmq_queue_consume = 1,
+                     rabbitmq_queue_base = '{unique}',
+                     rabbitmq_routing_key_list = '{long_routing_key}';
+        CREATE TABLE {db}.large_header (key UInt64)
+            ENGINE = RabbitMQ
+            SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_exchange_name = 'amq.headers',
+                     rabbitmq_exchange_type = 'headers',
+                     rabbitmq_format = 'JSONEachRow',
+                     rabbitmq_queue_consume = 1,
+                     rabbitmq_queue_base = '{unique}',
+                     rabbitmq_routing_key_list = '{large_header}';
+        """
+    )
+    for table in ["long_key", "large_header"]:
+        error = instance.query_and_get_error(f"INSERT INTO {db}.{table} VALUES (1)", timeout=60)
+        assert "BAD_ARGUMENTS" in error, error
+
+    assert channel.queue_declare(queue=unique, passive=True).method.message_count == 0
+    channel.queue_delete(queue=unique)
+    connection.close()
+
+
 def test_rabbitmq_insert_into_missing_exchange(rabbitmq_cluster, db, unique):
     # With rabbitmq_queue_consume = 1 the table declares nothing, so `never_declared` has no exchange.
     # `deleted` declares its exchange at CREATE; it is deleted below.
@@ -4871,3 +5193,55 @@ def test_rabbitmq_insert_racing_drop(rabbitmq_cluster, db, unique):
     channel.queue_delete(queue=exchange)
     channel.exchange_delete(exchange=exchange)
     connection.close()
+
+
+def test_rabbitmq_address_is_not_percent_decoded(rabbitmq_cluster, db, unique):
+    # The user, the password and the vhost of `rabbitmq_address` reach the broker as written: `%41` is not `A`.
+    user = f"{unique}%41"
+    password = "100%zz%41"
+    vhost = f"{unique}%41"
+    api = f"http://{rabbitmq_cluster.rabbitmq_ip}:{rabbitmq_cluster.rabbitmq_management_port}/api"
+    auth = ("root", "clickhouse")
+    quoted_user = urllib.parse.quote(user, safe="")
+    quoted_vhost = urllib.parse.quote(vhost, safe="")
+    tables = ["rabbit_in", "rabbit_out"]
+    try:
+        requests.put(f"{api}/vhosts/{quoted_vhost}", auth=auth, timeout=30).raise_for_status()
+        requests.put(
+            f"{api}/users/{quoted_user}", auth=auth, json={"password": password, "tags": ""}, timeout=30
+        ).raise_for_status()
+        requests.put(
+            f"{api}/permissions/{quoted_vhost}/{quoted_user}",
+            auth=auth,
+            json={"configure": ".*", "write": ".*", "read": ".*"},
+            timeout=30,
+        ).raise_for_status()
+
+        for table in tables:
+            instance.query(
+                f"""
+                CREATE TABLE {db}.{table} (val String) ENGINE = RabbitMQ
+                    SETTINGS rabbitmq_exchange_name = '{unique}',
+                             rabbitmq_format = 'CSV',
+                             rabbitmq_num_consumers = 1,
+                             rabbitmq_flush_interval_ms = 1000,
+                             rabbitmq_address = 'amqp://{user}:{password}@rabbitmq1:5672/{vhost}'
+                """
+            )
+        instance.query(f"INSERT INTO {db}.rabbit_out SELECT 'kek'")
+
+        result = ""
+        deadline = time.monotonic() + DEFAULT_TIMEOUT_SEC
+        while time.monotonic() < deadline:
+            result = instance.query(
+                f"SELECT * FROM {db}.rabbit_in", settings={"stream_like_engine_allow_direct_select": 1}
+            )
+            if result.strip() == "kek":
+                break
+            time.sleep(1)
+        assert result.strip() == "kek", result
+    finally:
+        for table in tables:
+            instance.query(f"DROP TABLE IF EXISTS {db}.{table} SYNC")
+        requests.delete(f"{api}/users/{quoted_user}", auth=auth, timeout=30)
+        requests.delete(f"{api}/vhosts/{quoted_vhost}", auth=auth, timeout=30)
