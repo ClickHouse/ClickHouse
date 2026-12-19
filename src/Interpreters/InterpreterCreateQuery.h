@@ -135,7 +135,12 @@ public:
     /// The grants that the stated `SQL SECURITY` of a view, or of a table of a streaming engine, requires, checked where the
     /// query is not executed by the user (`ON CLUSTER`, `RESTORE ... ON CLUSTER`). `processSQLSecurityOption` checks them where it is.
     /// `created_without_user`: the hosts create the object without a user, as for `RESTORE ... ON CLUSTER`.
-    static AccessRightsElements getSQLSecurityAccess(const ASTCreateQuery & create, const ContextPtr & context_, bool created_without_user = false);
+    /// `on_any_host`: the hosts of `ON CLUSTER` create it; otherwise a dictionary without the clause is checked where it is created.
+    static AccessRightsElements getSQLSecurityAccess(
+        const ASTCreateQuery & create, const ContextPtr & context_, bool created_without_user = false, bool on_any_host = true);
+
+    /// `SET DEFINER` is needed for any other user, and for the session's own user if `type` is `DEFINER` and `GRANTS` limit the session.
+    static bool isSetDefinerRequired(const String & definer, SQLSecurityType type, const ContextPtr & context_);
 
     /// Check access right, validate definer statement and replace `CURRENT USER` with actual name.
     static void processSQLSecurityOption(ContextMutablePtr context_, ASTSQLSecurity & sql_security, bool is_materialized_view = false, LoadingStrictnessLevel mode = LoadingStrictnessLevel::CREATE);

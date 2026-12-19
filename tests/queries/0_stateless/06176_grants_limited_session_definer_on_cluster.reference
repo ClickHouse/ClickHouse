@@ -1,0 +1,12 @@
+-- The unlimited credential makes its own user the definer of a view on the cluster without any grant
+hidden
+-- A limited session cannot make its own user the definer of a view on the cluster without SET DEFINER
+SET DEFINER
+SET DEFINER
+-- A limited session cannot restore such a view on the cluster without SET DEFINER
+SET DEFINER
+-- The refused statements created nothing
+v_full
+-- A limited session that lists SET DEFINER on its own user can do both
+v_current	1
+v_restored	1

@@ -1149,7 +1149,7 @@ void InterpreterAlterQuery::addRequiredAccessForModifyQuerySQLSecurity(
             definer_name = std::move(base_name);
     }
 
-    if (definer_name != getContext()->getUserName())
+    if (InterpreterCreateQuery::isSetDefinerRequired(definer_name, SQLSecurityType::DEFINER, getContext()))
         required_access.emplace_back(AccessType::SET_DEFINER, definer_name);
 }
 

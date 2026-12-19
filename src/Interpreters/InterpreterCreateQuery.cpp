@@ -2249,6 +2249,16 @@ namespace
         create_query.reset(create_query.sql_security);
     }
 
+    bool dictionaryGetsDefaultSQLSecurity(
+        const ASTCreateQuery & create, const ContextPtr & context, const String & database_name, bool on_any_host = false)
+    {
+        if (!isClickHouseDictionarySourceWithoutCredentials(create) || !context->getUserID()
+            || !context->getAccessControl().doDictionariesWithoutCredentialsUseSQLSecurity())
+            return false;
+        return on_any_host
+            || getClickHouseDictionarySourceEndpoint(create, context, database_name).readsFromThisServerWithoutCredentials();
+    }
+
     /// The SQL security of a dictionary says who runs the queries of its `ClickHouse` source when the source is
     /// this server and names no credentials: then there is no user to authenticate as. It is like a refreshable
     /// materialized view: the data is loaded in the background and is shared by everyone who reads the dictionary.
@@ -2262,19 +2272,12 @@ namespace
         if (!isFreshDefinition(mode))
             return;
 
-        const bool without_credentials = isClickHouseDictionarySourceWithoutCredentials(create);
-
         if (!create.sql_security)
         {
             /// Without a user there is nobody to be the definer (a query of the server itself, or a host of
-            /// an `ON CLUSTER` query that does not run as the initiator's user).
-            if (!without_credentials || !context->getUserID()
-                || !context->getAccessControl().doDictionariesWithoutCredentialsUseSQLSecurity())
-                return;
-
-            /// A source that is another server, or that takes credentials from its named collection,
-            /// authenticates there as before.
-            if (!getClickHouseDictionarySourceEndpoint(create, context, database_name).readsFromThisServerWithoutCredentials())
+            /// an `ON CLUSTER` query that does not run as the initiator's user). A source that is another server,
+            /// or that takes credentials from its named collection, authenticates there as before.
+            if (!dictionaryGetsDefaultSQLSecurity(create, context, database_name))
                 return;
 
             create.set(create.sql_security, make_intrusive<ASTSQLSecurity>());
@@ -2285,6 +2288,7 @@ namespace
         {
             static constexpr auto what_it_does = "it sets the user who runs the queries of the source on this server";
 
+            const bool without_credentials = isClickHouseDictionarySourceWithoutCredentials(create);
             if (!without_credentials)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
                     "SQL SECURITY can be specified only for a dictionary with the ClickHouse source without `user` and `password`: {}",
@@ -4851,13 +4855,18 @@ BlockIO InterpreterCreateQuery::executeQueryOnCluster(ASTCreateQuery & create)
     prepareOnClusterQuery(create, getContext(), create.cluster);
     DDLQueryOnClusterParams params;
     params.access_to_check = getRequiredAccess();
-    params.additional_access_check = [captured_query_ptr = query_ptr](const String &, bool throw_if_unresolved)
+    params.additional_access_check = [captured_query_ptr = query_ptr, context = getContext()](const String &, bool throw_if_unresolved)
     {
+        const auto & captured_create = captured_query_ptr->as<const ASTCreateQuery &>();
+
+        /// Hosts that run the query as this user drop the limit of its credential and may make it the definer of such a dictionary.
+        if (!throw_if_unresolved && captured_create.is_dictionary && !captured_create.sql_security)
+            context->checkAccess(getSQLSecurityAccess(captured_create, context));
+
         /// `throw_if_unresolved` means the hosts do not run the query as this user.
         if (!throw_if_unresolved)
             return;
 
-        const auto & captured_create = captured_query_ptr->as<const ASTCreateQuery &>();
         if (!captured_create.columns_list || !captured_create.columns_list->indices)
             return;
 
@@ -5155,19 +5164,24 @@ void InterpreterCreateQuery::addColumnsDescriptionToCreateQueryIfNecessary(ASTCr
     }
 }
 
-AccessRightsElements InterpreterCreateQuery::getSQLSecurityAccess(const ASTCreateQuery & create, const ContextPtr & context_, bool created_without_user)
+AccessRightsElements InterpreterCreateQuery::getSQLSecurityAccess(
+    const ASTCreateQuery & create, const ContextPtr & context_, bool created_without_user, bool on_any_host)
 {
     AccessRightsElements required_access;
 
     /// The same defaults as `execute` and `processSQLSecurityOption` apply where the view is created.
     const auto * sql_security = create.sql_security ? &create.sql_security->as<const ASTSQLSecurity &>() : nullptr;
-    if (!sql_security
+    const bool dictionary_gets_default = on_any_host && !sql_security && create.is_dictionary && !created_without_user
+        && context_->getAuthenticationGrants()
+        && dictionaryGetsDefaultSQLSecurity(create, context_, create.getDatabase(), /* on_any_host= */ true);
+    if (!sql_security && !dictionary_gets_default
         && (!create.supportSQLSecurity()
             || (!create.refresh_strategy && context_->getServerSettings()[ServerSetting::ignore_empty_sql_security_in_create_view_query])))
         return required_access;
 
-    std::optional<SQLSecurityType> type = sql_security ? sql_security->type : std::nullopt;
-    bool definer_is_current_user = sql_security && sql_security->is_definer_current_user;
+    std::optional<SQLSecurityType> type = dictionary_gets_default ? std::optional{SQLSecurityType::DEFINER}
+                                                                  : (sql_security ? sql_security->type : std::nullopt);
+    bool definer_is_current_user = (sql_security && sql_security->is_definer_current_user) || dictionary_gets_default;
     String definer = sql_security && sql_security->definer ? sql_security->definer->toString() : "";
 
     const auto & settings = context_->getSettingsRef();
@@ -5186,12 +5200,19 @@ AccessRightsElements InterpreterCreateQuery::getSQLSecurityAccess(const ASTCreat
     /// Without a user, `processSQLSecurityOption` resolves `CURRENT_USER` to `NONE` for a materialized view.
     if (*type == SQLSecurityType::NONE || (created_without_user && definer_is_current_user && create.is_materialized_view))
         required_access.emplace_back(AccessType::ALLOW_SQL_SECURITY_NONE);
-    if (!definer.empty() && !definer_is_current_user && definer != context_->getUserName())
-        required_access.emplace_back(AccessType::SET_DEFINER, definer);
+    const String definer_to_check = definer_is_current_user ? (created_without_user ? "" : context_->getUserName()) : definer;
+    if (!definer_to_check.empty() && isSetDefinerRequired(definer_to_check, *type, context_))
+        required_access.emplace_back(AccessType::SET_DEFINER, definer_to_check);
     return required_access;
 }
 
-void InterpreterCreateQuery::processSQLSecurityOption(ContextMutablePtr context_, ASTSQLSecurity & sql_security, bool is_materialized_view, LoadingStrictnessLevel mode)
+bool InterpreterCreateQuery::isSetDefinerRequired(const String & definer, SQLSecurityType type, const ContextPtr & context_)
+{
+    return definer != context_->getUserName() || (type == SQLSecurityType::DEFINER && context_->getAuthenticationGrants());
+}
+
+void InterpreterCreateQuery::processSQLSecurityOption(
+    ContextMutablePtr context_, ASTSQLSecurity & sql_security, bool is_materialized_view, LoadingStrictnessLevel mode)
 {
     /// If no SQL security is specified, apply default from default_*_view_sql_security setting.
     if (!sql_security.type)
@@ -5235,7 +5256,7 @@ void InterpreterCreateQuery::processSQLSecurityOption(ContextMutablePtr context_
     if (sql_security.definer)
     {
         auto definer_name = sql_security.definer->toString();
-        if (definer_name != current_user_name)
+        if (isSetDefinerRequired(definer_name, *sql_security.type, context_))
             context_->checkAccess(AccessType::SET_DEFINER, definer_name);
 
         /// Not on `RESTORE`: users are restored after the tables, so the definer may not exist yet.

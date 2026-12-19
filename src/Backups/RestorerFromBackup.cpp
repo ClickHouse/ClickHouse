@@ -654,7 +654,8 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                 /// A table of a streaming engine parses the data it consumes with the rights of its definer, see
                 /// `StreamingSQLSecurity`. `Null` does not support `SQL SECURITY`, so such an engine replaced by it drops the clause.
                 if (!(engine_replaced_to_null && StreamingSQLSecurity::parsesBackgroundDataAsDefiner(create)))
-                    required_access.append_range(InterpreterCreateQuery::getSQLSecurityAccess(create, context, hosts_run_without_user));
+                    required_access.append_range(InterpreterCreateQuery::getSQLSecurityAccess(
+                        create, context, hosts_run_without_user, /* on_any_host= */ mode == Mode::CHECK_ACCESS_ONLY));
             }
 
             /// A skipped database creates none of its tables, so their targets are never written to. Only a value in the
