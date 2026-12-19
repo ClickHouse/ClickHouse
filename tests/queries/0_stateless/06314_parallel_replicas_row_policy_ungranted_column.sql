@@ -7,9 +7,10 @@ INSERT INTO t VALUES (1, 'a', 'x1'), (2, 'b', 'y2');
 GRANT SELECT(id, name) ON t TO {CLICKHOUSE_DATABASE:Identifier};
 -- `TO {param}` does not parse in CREATE ROW POLICY; the policy is per table, so TO ALL is per test database
 CREATE ROW POLICY p ON t USING startsWith(secret, 'x') TO ALL;
+-- serialize_query_plan = 0: custom key does not support it, and a replica of a shipped plan checks the policy's columns too
 SET enable_parallel_replicas = 1, cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost',
     max_parallel_replicas = 3, parallel_replicas_for_non_replicated_merge_tree = 1,
-    parallel_replicas_min_number_of_rows_per_replica = 0, automatic_parallel_replicas_mode = 0;
+    parallel_replicas_min_number_of_rows_per_replica = 0, automatic_parallel_replicas_mode = 0, serialize_query_plan = 0;
 -- query-based, both local plan modes
 EXECUTE AS {CLICKHOUSE_DATABASE:Identifier} SELECT id, name FROM t ORDER BY id SETTINGS parallel_replicas_plan_based = 0, parallel_replicas_local_plan = 0;
 EXECUTE AS {CLICKHOUSE_DATABASE:Identifier} SELECT id, name FROM t ORDER BY id SETTINGS parallel_replicas_plan_based = 0, parallel_replicas_local_plan = 1;
