@@ -7,3 +7,8 @@
 1	{'x.y':11}	44	44
 2	{'x.y':12}	55	55
 3	{'x.y':13}	55	55
+-- the inserted EPHEMERAL column is Nullable
+1	{'x.y':11}	44	44
+-- the element has another type than the values of the Map
+1	{'x.y':11}	44
+2	{'x.y':12}	45
