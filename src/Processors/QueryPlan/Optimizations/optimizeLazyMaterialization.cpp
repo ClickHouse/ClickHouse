@@ -432,7 +432,7 @@ static ActionsDAG calculateGlobalOffset(ReadFromMergeTree & reading_step)
     const bool added_part_starting_offset = part_offset_columns.added_part_starting_offset;
     const bool added_part_offset = part_offset_columns.added_part_offset;
     ActionsDAG dag;
-    DataTypePtr uint64_type = std::make_shared<DataTypeUInt64>();
+    DataTypePtr uint64_type = make_intrusive<DataTypeUInt64>();
     dag.addInput("_part_starting_offset", uint64_type);
     dag.addInput("_part_offset", uint64_type);
 
