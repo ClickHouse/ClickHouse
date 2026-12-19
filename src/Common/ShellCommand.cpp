@@ -1,3 +1,78 @@
+/// `ShellCommand` runs a child process and talks to it over pipes. Every part of that is a
+/// distinct POSIX call here - `vfork`, `execvp`, `pipe` per stream, `wait4` for the exit status
+/// and the child's resource usage, a signal to terminate - and Windows has no counterpart to any
+/// of them individually: it has `CreateProcess`, which subsumes the lot and takes a command line
+/// rather than an `argv`, plus anonymous pipe handles that are inherited rather than `dup2`-ed.
+/// So this is a rewrite rather than a port, and nothing `clickhouse-client` or `clickhouse-local`
+/// needs on Windows yet depends on it - the executable table function, executable dictionaries
+/// and UDFs are server-side, and the client's pager is a Unix convention. Until it is written,
+/// the entry points say so rather than silently doing nothing.
+#if defined(OS_WINDOWS)
+
+#include <Common/Exception.h>
+#include <Common/ShellCommand.h>
+
+namespace DB
+{
+
+namespace ErrorCodes
+{
+    extern const int NOT_IMPLEMENTED;
+}
+
+ShellCommand::~ShellCommand() = default;
+
+std::unique_ptr<ShellCommand> ShellCommand::execute(const ShellCommand::Config & config)
+{
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Running external commands is not implemented on Windows (command: {})", config.command);
+}
+
+std::unique_ptr<ShellCommand> ShellCommand::executeDirect(const ShellCommand::Config & config)
+{
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Running external commands is not implemented on Windows (command: {})", config.command);
+}
+
+/// Unreachable: no `ShellCommand` can be constructed on Windows. Defined because the class is
+/// used across translation units and every non-inline member has to resolve at link time.
+void ShellCommand::wait()
+{
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Running external commands is not implemented on Windows");
+}
+
+int ShellCommand::tryWait()
+{
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Running external commands is not implemented on Windows");
+}
+
+bool ShellCommand::waitIfProccesTerminated()
+{
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Running external commands is not implemented on Windows");
+}
+
+bool ShellCommand::tryWaitWithoutStatusCheck()
+{
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Running external commands is not implemented on Windows");
+}
+
+bool ShellCommand::wasChildResourceUsageCaptured() const noexcept
+{
+    return false;
+}
+
+UInt64 ShellCommand::getChildUserTimeMicroseconds() const noexcept
+{
+    return 0;
+}
+
+UInt64 ShellCommand::getChildSystemTimeMicroseconds() const noexcept
+{
+    return 0;
+}
+
+}
+
+#else
+
 /// `wait4` is declared under `_DEFAULT_SOURCE` on Linux glibc, which the
 /// `-std=c++23` strict mode otherwise hides. Define it before the first system
 /// header that guards it. It is a libc feature-test macro, hence the reserved
@@ -11,13 +86,17 @@
 #endif
 
 #include <fcntl.h>
+#if !defined(OS_WINDOWS)
 #include <sys/resource.h>
+#endif
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #if defined(OS_DARWIN)
-#    include <dlfcn.h>
+#    include <spawn.h>
+#    include <base/scope_guard.h>
+extern char ** environ;
 #endif
 
 #include <algorithm>
@@ -38,6 +117,7 @@
 #include <Common/Stopwatch.h>
 
 
+#if !defined(OS_DARWIN)
 namespace
 {
     /// What the child writes to the parent if it cannot run the program.
@@ -55,6 +135,7 @@ namespace
         _exit(127);
     }
 }
+#endif
 
 namespace ProfileEvents
 {
@@ -67,7 +148,6 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int CANNOT_FORK;
-    extern const int CANNOT_DLSYM;
     extern const int CANNOT_WAITPID;
     extern const int CHILD_WAS_NOT_EXITED_NORMALLY;
     extern const int CANNOT_CREATE_CHILD_PROCESS;
@@ -256,6 +336,57 @@ std::unique_ptr<ShellCommand> ShellCommand::executeImpl(
         res->write_fds.emplace(fd, fds.fds_rw[1]);
     }
 
+#if defined(OS_DARWIN)
+    /// macOS has no `SOCK_CLOEXEC`, so another thread may hold a descriptor whose `FD_CLOEXEC` is not set yet.
+    /// `POSIX_SPAWN_CLOEXEC_DEFAULT` closes in the child every descriptor the file actions do not set up.
+    auto check_spawn_setup = [&](int error)
+    {
+        if (error)
+            ErrnoException::throwWithErrno(
+                ErrorCodes::CANNOT_CREATE_CHILD_PROCESS, error, "Cannot set up child process for {}", filename);
+    };
+
+    posix_spawn_file_actions_t file_actions;
+    check_spawn_setup(posix_spawn_file_actions_init(&file_actions));
+    SCOPE_EXIT({ posix_spawn_file_actions_destroy(&file_actions); });
+
+    posix_spawnattr_t attributes;
+    check_spawn_setup(posix_spawnattr_init(&attributes));
+    SCOPE_EXIT({ posix_spawnattr_destroy(&attributes); });
+
+    check_spawn_setup(posix_spawn_file_actions_adddup2(&file_actions, pipe_stdin.fds_rw[0], STDIN_FILENO));
+    if (!config.pipe_stdin_only)
+    {
+        check_spawn_setup(posix_spawn_file_actions_adddup2(&file_actions, pipe_stdout.fds_rw[1], STDOUT_FILENO));
+        check_spawn_setup(posix_spawn_file_actions_adddup2(&file_actions, pipe_stderr.fds_rw[1], STDERR_FILENO));
+    }
+    else
+    {
+        for (int fd : {STDOUT_FILENO, STDERR_FILENO})
+        {
+            if (fcntl(fd, F_GETFD) != -1)
+                check_spawn_setup(posix_spawn_file_actions_addinherit_np(&file_actions, fd));
+        }
+    }
+
+    for (size_t i = 0; i < config.read_fds.size(); ++i)
+        check_spawn_setup(posix_spawn_file_actions_adddup2(&file_actions, read_pipe_fds[i]->fds_rw[1], config.read_fds[i]));
+
+    for (size_t i = 0; i < config.write_fds.size(); ++i)
+        check_spawn_setup(posix_spawn_file_actions_adddup2(&file_actions, write_pipe_fds[i]->fds_rw[0], config.write_fds[i]));
+
+    /// The signal mask may be non-empty, and the child might not expect it.
+    sigset_t empty_mask;
+    sigemptyset(&empty_mask);
+    check_spawn_setup(posix_spawnattr_setsigmask(&attributes, &empty_mask));
+    check_spawn_setup(posix_spawnattr_setflags(&attributes, POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGMASK));
+
+    pid_t pid = -1;
+    if (int error = posix_spawn(&pid, filename, &file_actions, &attributes, argv, environ))
+        ErrnoException::throwWithErrno(ErrorCodes::CANNOT_CREATE_CHILD_PROCESS, error, "Cannot execute {}", filename);
+
+    res->pid = pid;
+#else
     /// The child reports through this pipe why it could not run the program; no `dup2` in the child may replace its write end.
     PipeFDs pipe_child_failure;
     int lowest_fd = STDERR_FILENO + 1;
@@ -272,16 +403,7 @@ std::unique_ptr<ShellCommand> ShellCommand::executeImpl(
         pipe_child_failure.fds_rw[1] = fd;
     }
 
-#if defined(OS_DARWIN)
-    /// x86_64 macOS binds library symbols lazily (there is no `-z now` there), and binding `vfork` in the call itself
-    /// can deadlock in a multithreaded program. So resolve it before the call. Elsewhere everything is bound at startup.
-    static void * real_vfork = dlsym(RTLD_DEFAULT, "vfork");
-    if (!real_vfork)
-        throw ErrnoException(ErrorCodes::CANNOT_DLSYM, "Cannot find symbol vfork in myself");
-    pid_t pid = reinterpret_cast<pid_t (*)()>(real_vfork)();
-#else
     pid_t pid = vfork(); // NOLINT(bugprone-unsafe-functions,cert-msc24-c,cert-msc33-c,clang-analyzer-security.insecureAPI.vfork)
-#endif
 
     if (pid == -1)
         throw ErrnoException(ErrorCodes::CANNOT_FORK, "Cannot vfork");
@@ -364,6 +486,7 @@ std::unique_ptr<ShellCommand> ShellCommand::executeImpl(
         ErrnoException::throwWithErrno(
             ErrorCodes::CANNOT_CREATE_CHILD_PROCESS, failure.error, "Cannot set up file descriptor {} of child process", failure.fd);
     }
+#endif
 
     if (config.register_in_udf_process_registry)
         res->udf_registry_generation = UDFProcessRegistry::instance().add(pid);
@@ -586,3 +709,5 @@ UInt64 ShellCommand::getChildSystemTimeMicroseconds() const noexcept
 
 }
 
+
+#endif
