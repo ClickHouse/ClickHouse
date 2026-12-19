@@ -15,8 +15,10 @@
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/PartitionCommands.h>
 #include <Common/CurrentThread.h>
+#include <Common/OptimizedRegularExpression.h>
 #include <Common/ThreadGroupSwitcher.h>
 #include <Common/ThreadPool.h>
+#include <Common/likePatternToRegexp.h>
 #include <Common/setThreadName.h>
 #include <Common/threadPoolCallbackRunner.h>
 
@@ -189,6 +191,7 @@
 #include <Common/LocalDateTime.h>
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/ProfileEventsScope.h>
+#include <Common/SetWithMemoryTracking.h>
 #include <Common/SharedLockGuard.h>
 #include <Common/StackTrace.h>
 #include <Common/Stopwatch.h>
@@ -11541,7 +11544,7 @@ Pipe MergeTreeData::alterPartition(
             break;
 
             case PartitionCommand::DROP_DETACHED_PARTITION:
-                dropDetached(command.partition, command.part, query_context);
+                dropDetached(command.partition, command.part, command.part_like, query_context);
                 break;
 
             case PartitionCommand::FORGET_PARTITION:
@@ -13546,11 +13549,28 @@ void MergeTreeData::validateDetachedPartName(const String & name)
                             "most likely it is used by another DROP or ATTACH query.", name);
 }
 
-void MergeTreeData::dropDetached(const ASTPtr & partition, bool part, ContextPtr local_context)
+void MergeTreeData::dropDetached(const ASTPtr & partition, bool part, bool part_like, ContextPtr local_context)
 {
     PartsTemporaryRename renamed_parts(*this, DETACHED_DIR_NAME);
 
-    if (part)
+    if (part_like)
+    {
+        const auto pattern = getPartNameFromAST(partition);
+        const OptimizedRegularExpression regexp(
+            likePatternToRegexp(pattern), OptimizedRegularExpression::RE_NO_CAPTURE | OptimizedRegularExpression::RE_DOT_NL);
+        for (const auto & part_info : getDetachedParts())
+        {
+            /// Do not interfere with concurrent ATTACH or DROP operations, even for LIKE '%'.
+            if (startsWith(part_info.dir_name, "attaching_") || startsWith(part_info.dir_name, "deleting_"))
+                continue;
+            if (regexp.match(part_info.dir_name))
+            {
+                validateDetachedPartName(part_info.dir_name);
+                renamed_parts.addPart(part_info.dir_name, part_info.dir_name, "deleting_" + part_info.dir_name, part_info.disk);
+            }
+        }
+    }
+    else if (part)
     {
         String part_name = getPartNameFromAST(partition);
         validateDetachedPartName(part_name);
@@ -13795,6 +13815,8 @@ MergeTreeData::MutableDataPartsVector MergeTreeData::tryLoadPartsToAttach(const 
         }
 
         ActiveDataPartSet active_parts(format_version);
+        /// (disk name, directory name): the same directory name can exist on several disks.
+        SetWithMemoryTracking<std::pair<String, String>> ignored_parts;
 
         auto detached_parts = getDetachedParts();
         std::erase_if(detached_parts, [&partition_id](const DetachedPartInfo & part_info)
@@ -13820,6 +13842,7 @@ MergeTreeData::MutableDataPartsVector MergeTreeData::tryLoadPartsToAttach(const 
             if (outcome == ActiveDataPartSet::AddPartOutcome::HasIntersectingPart)
             {
                 LOG_WARNING(log, "Ignoring detached part {} because it intersects another detached part: {}", part_info.dir_name, reason);
+                ignored_parts.emplace(part_info.disk->getName(), part_info.dir_name);
                 part_info.disk->moveDirectory(pathToGenericString(fs::path(relative_data_path) / source_dir / part_info.dir_name),
                     pathToGenericString(fs::path(relative_data_path) / source_dir / ("ignored_" + part_info.dir_name)));
             }
@@ -13830,6 +13853,8 @@ MergeTreeData::MutableDataPartsVector MergeTreeData::tryLoadPartsToAttach(const 
         /// Take care to process parts in the correct order. This is needed for Replacing and other special MergeTree variants.
         std::erase_if(detached_parts, [&](const auto & part_info)
         {
+            if (ignored_parts.contains({part_info.disk->getName(), part_info.dir_name}))
+                return true;
             String containing_part = active_parts.getContainingPart(part_info.dir_name);
             return containing_part.empty();
         });
@@ -16162,6 +16187,12 @@ MergeTreeData::CurrentlyMovingPartsTaggerPtr MergeTreeData::selectPartsForMove()
             *reason = "part is already moving.";
             return false;
         }
+        /// The commit stamps the part that the transaction holds: a copy that replaced it before would stay unstamped
+        if (!part->version->getInfo().isCreated())
+        {
+            *reason = "part is created by a transaction that has not committed yet.";
+            return false;
+        }
 
         return true;
     };
@@ -16192,6 +16223,11 @@ MergeTreeData::CurrentlyMovingPartsTaggerPtr MergeTreeData::checkPartsForMove(co
         if (currently_moving_parts.contains(part) || partIsAssignedToBackgroundOperation(part))
             throw Exception(ErrorCodes::PART_IS_TEMPORARILY_LOCKED,
                             "Cannot move part '{}' because it's participating in background process", part->name);
+
+        if (!part->version->getInfo().isCreated())
+            throw Exception(ErrorCodes::SERIALIZATION_ERROR,
+                            "Cannot move part '{}' whose creation_tid {} has not committed yet",
+                            part->name, part->version->getInfo().creation_tid);
 
         parts_to_move.emplace_back(part, std::move(reservation));
     }
