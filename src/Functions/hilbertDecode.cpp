@@ -85,18 +85,17 @@ As with the `hilbertEncode` function, this function has two modes of operation:
 
 **Simple mode**
 
-Accepts up to 2 unsigned integers as arguments and produces a `UInt64` code.
+Accepts a resulting tuple size (up to 2) as the first argument and the code as the second argument.
 
 **Expanded mode**
 
-Accepts a range mask (tuple) as a first argument and up to 2 unsigned integers as
-other arguments. Each number in the mask configures the number of bits by which
-the corresponding argument will be shifted left, effectively scaling the argument
-within its range.
+Accepts a range mask (tuple) as the first argument and the code as the second argument.
+Each number in the mask configures the number of bits by which the corresponding
+decoded coordinate will be shifted right, reversing the left shift done by `hilbertEncode`.
 
 Range expansion can be beneficial when you need a similar distribution for
-arguments with wildly different ranges (or cardinality) For example: 'IP Address' `(0...FFFFFFFF)`
-and 'Country code' `(0...FF)`. As with the encode function, this is limited to 8
+arguments with wildly different ranges (or cardinality). For example: 'IP Address' `(0...FFFFFFFF)`
+and 'Country code' `(0...FF)`. As with the encode function, this is limited to 2
 numbers at most.
     )";
     FunctionDocumentation::Syntax syntax = R"(
