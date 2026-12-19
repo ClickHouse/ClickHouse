@@ -139,6 +139,8 @@ NameSet StorageAlias::filterColumnsGrantedThroughChain(
         /// reach, and every name in the chain is authorized.
         if (!authorized.emplace(alias->target_database, alias->target_table).second)
             break;
+        if (alias->isTargetInExternalDatabase())
+            break;
 
         alias_holder = alias->tryGetTargetTable();
         alias = alias_holder ? alias_holder->as<StorageAlias>() : nullptr;
@@ -713,6 +715,15 @@ std::optional<CheckResult> StorageAlias::checkDataNext(DataValidationTasksPtr & 
 {
     auto * tasks = assert_cast<AliasCheckTasks *>(check_task_list.get());
     return tasks->target->checkDataNext(tasks->inner);
+}
+
+bool StorageAlias::isTargetInExternalDatabase() const
+{
+    /// A definition may name an empty database, which `tryGetDatabase` does not accept.
+    if (target_database.empty())
+        return false;
+    auto database = DatabaseCatalog::instance().tryGetDatabase(target_database);
+    return database && database->isExternal() && database->ownsTables();
 }
 
 CancellationCode StorageAlias::killPartMoveToShard(const UUID & task_uuid)

@@ -295,8 +295,14 @@ public:
         return target->getSerializationHints(metadata_snapshot);
     }
 
+    /// Whether the target is in an external database that owns its tables (`PostgreSQL`, `MySQL`, `Remote`, ...).
+    /// Such a table is never an `Alias`, and looking it up may contact another server.
+    bool isTargetInExternalDatabase() const;
+
     ActionLock getActionLock(StorageActionBlockType type) override
     {
+        if (isTargetInExternalDatabase())
+            return {};
         auto target = tryGetTargetTable();
         if (!target)
             return {};
