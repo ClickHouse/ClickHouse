@@ -52,6 +52,7 @@ DROP TABLE IF EXISTS t_alias_pending_view;
 DROP TABLE IF EXISTS t_alias_pending_update_ttl;
 DROP TABLE IF EXISTS t_alias_pending_update_no_ttl;
 DROP TABLE IF EXISTS t_alias_pending_dict;
+DROP TABLE IF EXISTS t_alias_pending_dict_recalc;
 DROP DICTIONARY IF EXISTS d_alias_pending_dict;
 
 CREATE TABLE t_alias_type (a Int32, b Int32) ENGINE = MergeTree ORDER BY a;
@@ -427,6 +428,20 @@ ALTER TABLE t_alias_pending_dict DELETE WHERE a = 0;
 ALTER TABLE t_alias_pending_dict MODIFY COLUMN b Int32 ALIAS toInt32(a) + 100;
 SELECT a, b, y, c, m FROM t_alias_pending_dict ORDER BY a;
 
+CREATE TABLE t_alias_pending_dict_recalc (a UInt64, b Int32, y UInt8) ENGINE = MergeTree ORDER BY a;
+INSERT INTO t_alias_pending_dict_recalc VALUES (1, 42, 0), (2, 101, 0);
+ALTER TABLE t_alias_pending_dict_recalc
+    ADD COLUMN c UInt8 ALIAS dictHas({CLICKHOUSE_DATABASE:String} || '.d_alias_pending_dict', a),
+    ADD COLUMN m UInt8 MATERIALIZED c + y;
+ALTER TABLE t_alias_pending_dict_recalc MATERIALIZE COLUMN m;
+SYSTEM STOP MERGES t_alias_pending_dict_recalc;
+ALTER TABLE t_alias_pending_dict_recalc UPDATE y = 1 WHERE 1 SETTINGS mutations_sync = 0, alter_update_mode = 'heavy';
+ALTER TABLE t_alias_pending_dict_recalc MODIFY COLUMN b Int32 ALIAS toInt32(a) + 100; -- { serverError BAD_ARGUMENTS }
+SYSTEM START MERGES t_alias_pending_dict_recalc;
+ALTER TABLE t_alias_pending_dict_recalc DELETE WHERE a = 0;
+ALTER TABLE t_alias_pending_dict_recalc MODIFY COLUMN b Int32 ALIAS toInt32(a) + 100;
+SELECT a, b, m FROM t_alias_pending_dict_recalc ORDER BY a;
+
 CREATE TABLE t_alias_projection_lambda (a Int32, b Int32, c Array(Int32) DEFAULT arrayMap(b -> b + a, [1]), PROJECTION p (SELECT a, c ORDER BY c)) ENGINE = MergeTree ORDER BY a;
 INSERT INTO t_alias_projection_lambda (a, b) VALUES (1, 10);
 ALTER TABLE t_alias_projection_lambda MODIFY COLUMN b Int64 ALIAS a + 100;
@@ -482,4 +497,5 @@ DROP TABLE t_alias_pending_view;
 DROP TABLE t_alias_pending_update_ttl;
 DROP TABLE t_alias_pending_update_no_ttl;
 DROP TABLE t_alias_pending_dict;
+DROP TABLE t_alias_pending_dict_recalc;
 DROP DICTIONARY d_alias_pending_dict;

@@ -16665,7 +16665,7 @@ void MergeTreeData::checkDropOrRenameCommandDoesntAffectInProgressMutations(
                             if (recalculated_from.empty())
                                 continue;
                             identifiers.insert(recalculated_from.begin(), recalculated_from.end());
-                            evaluates_table_read = evaluates_table_read || readsTable(columns.get(column.name).default_desc.expression);
+                            add_reads(columns.get(column.name).default_desc.expression);
                             recalculated.insert(column.name);
                         }
                         written_columns.insert(recalculated.begin(), recalculated.end());
