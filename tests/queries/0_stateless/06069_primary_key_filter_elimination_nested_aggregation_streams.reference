@@ -1,0 +1,4 @@
+rewritten	1
+disabled	Resize 2 → 12, AggregatingTransform × 2, Resize 2 → 2, AggregatingTransform × 2
+enabled	Resize 2 → 12, AggregatingTransform × 2, Resize 2 → 2, AggregatingTransform × 2
+result	512	8191
