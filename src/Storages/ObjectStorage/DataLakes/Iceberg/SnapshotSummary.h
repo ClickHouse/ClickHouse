@@ -40,6 +40,9 @@ struct SnapshotSummaryUpdateOverwrite
     UInt64 deleted_data_files = 0;
     UInt64 removed_records = 0;
     UInt64 removed_files_size = 0;
+    UInt64 removed_delete_files = 0;
+    UInt64 removed_position_delete_files = 0;
+    UInt64 removed_position_deletes = 0;
     UInt64 num_partitions = 0;
 };
 
@@ -84,12 +87,12 @@ using SnapshotSummaryUpdate = std::variant<
 
 struct SnapshotSummaryTotals
 {
-    UInt64 records = 0;
-    UInt64 files_size = 0;
-    UInt64 data_files = 0;
-    UInt64 delete_files = 0;
-    UInt64 position_deletes = 0;
-    UInt64 equality_deletes = 0;
+    std::optional<UInt64> records;
+    std::optional<UInt64> files_size;
+    std::optional<UInt64> data_files;
+    std::optional<UInt64> delete_files;
+    std::optional<UInt64> position_deletes;
+    std::optional<UInt64> equality_deletes;
 };
 
 enum class SnapshotSummaryOperation : int8_t
@@ -132,6 +135,9 @@ public:
 
     [[nodiscard]] Poco::JSON::Object::Ptr toJSON() const;
     [[nodiscard]] Map toMap() const;
+
+    /// The summary of a `delete` snapshot which removes everything the parent snapshot holds, e.g. `TRUNCATE`.
+    static SnapshotSummary createTruncate(const std::optional<SnapshotSummaryTotals> & parent_totals);
 
     using Expected = std::expected<SnapshotSummary, std::string>;
     static Expected fromJSON(
