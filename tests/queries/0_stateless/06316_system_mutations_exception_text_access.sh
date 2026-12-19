@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# Tags: zookeeper, no-shared-merge-tree
+# no-shared-merge-tree: the test reads the MUTATE_PART entry of the replication queue.
+
+# The exception message of a failed mutation can quote the table's values, so `latest_fail_reason` of system.mutations
+# and `last_exception` of system.replication_queue need SELECT on the table, and are hidden under a row policy.
+
+CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=../shell_config.sh
+. "$CUR_DIR"/../shell_config.sh
+
+u_show="u_show_${CLICKHOUSE_DATABASE}"
+u_col="u_col_${CLICKHOUSE_DATABASE}"
+u_pol="u_pol_${CLICKHOUSE_DATABASE}"
+u_true="u_true_${CLICKHOUSE_DATABASE}"
+u_sel="u_sel_${CLICKHOUSE_DATABASE}"
+users=("$u_show" "$u_col" "$u_pol" "$u_true" "$u_sel")
+
+cleanup()
+{
+    $CLICKHOUSE_CLIENT --kill_throw_if_noop 0 -q "KILL MUTATION WHERE database = '${CLICKHOUSE_DATABASE}' SYNC" > /dev/null
+    for table in t t_r; do
+        $CLICKHOUSE_CLIENT -q "DROP ROW POLICY IF EXISTS p_pol ON ${CLICKHOUSE_DATABASE}.${table}"
+        $CLICKHOUSE_CLIENT -q "DROP ROW POLICY IF EXISTS p_true ON ${CLICKHOUSE_DATABASE}.${table}"
+    done
+    for user in "${users[@]}"; do
+        $CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS ${user}"
+    done
+}
+
+trap cleanup EXIT
+
+cleanup
+
+$CLICKHOUSE_CLIENT -m -q "
+    CREATE TABLE t (id UInt64, n UInt64, secret String) ENGINE = MergeTree ORDER BY id;
+    CREATE TABLE t_r (id UInt64, n UInt64, secret String) ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t_r', '1') ORDER BY id;
+    INSERT INTO t VALUES (1, 0, 'TOPSECRET-3');
+    INSERT INTO t_r VALUES (1, 0, 'TOPSECRET-3');
+    ALTER TABLE t UPDATE n = toUInt64(secret) WHERE 1 SETTINGS mutations_sync = 0, alter_update_mode = 'heavy';
+    ALTER TABLE t_r UPDATE n = toUInt64(secret) WHERE 1 SETTINGS mutations_sync = 0, alter_update_mode = 'heavy';
+"
+
+for user in "${users[@]}"; do
+    $CLICKHOUSE_CLIENT -m -q "
+        CREATE USER ${user} IDENTIFIED WITH no_password;
+        GRANT SELECT ON system.mutations TO ${user};
+        GRANT SELECT ON system.replication_queue TO ${user};
+    "
+done
+
+for table in t t_r; do
+    $CLICKHOUSE_CLIENT -m -q "
+        GRANT SHOW TABLES ON ${CLICKHOUSE_DATABASE}.${table} TO ${u_show};
+        GRANT SELECT(id, n) ON ${CLICKHOUSE_DATABASE}.${table} TO ${u_col};
+        GRANT SELECT ON ${CLICKHOUSE_DATABASE}.${table} TO ${u_pol}, ${u_true}, ${u_sel};
+        CREATE ROW POLICY p_pol ON ${CLICKHOUSE_DATABASE}.${table} USING id != 1 TO ${u_pol};
+        CREATE ROW POLICY p_true ON ${CLICKHOUSE_DATABASE}.${table} USING 1 TO ${u_true};
+    "
+done
+
+# Wait until both mutations have failed, and the queue entry of the replicated one too.
+for _ in {1..600}; do
+    failed=$($CLICKHOUSE_CLIENT -q "
+        SELECT (SELECT countIf(latest_fail_reason != '') FROM system.mutations WHERE database = '${CLICKHOUSE_DATABASE}')
+            + (SELECT countIf(last_exception != '') FROM system.replication_queue WHERE database = '${CLICKHOUSE_DATABASE}' AND type = 'MUTATE_PART')")
+    [ "$failed" = 3 ] && break
+    sleep 0.2
+done
+[ "$failed" = 3 ] || echo "The mutations have not failed: ${failed}"
+
+# The values are never printed, only whether the message is shown and whether it quotes the value.
+probe()
+{
+    local label=$1
+    shift
+    $CLICKHOUSE_CLIENT "$@" -q "
+        SELECT '${label}', table, latest_fail_reason != '', position(latest_fail_reason, 'TOPSECRET') > 0, latest_fail_error_code_name
+        FROM system.mutations
+        WHERE database = '${CLICKHOUSE_DATABASE}'
+        ORDER BY table"
+    $CLICKHOUSE_CLIENT "$@" -q "
+        SELECT '${label}', table, countIf(last_exception != ''), countIf(position(last_exception, 'TOPSECRET') > 0)
+        FROM system.replication_queue
+        WHERE database = '${CLICKHOUSE_DATABASE}'
+        GROUP BY table"
+    # `KILL MUTATION ... TEST` selects from system.mutations with the user's rights, so it cannot test the message either.
+    $CLICKHOUSE_CLIENT "$@" -q "
+        KILL MUTATION WHERE database = '${CLICKHOUSE_DATABASE}' AND latest_fail_reason LIKE '%TOPSECRET%' TEST" | wc -l
+}
+
+probe 'admin'
+probe 'SHOW TABLES' --user "${u_show}"
+probe 'SELECT(id, n)' --user "${u_col}"
+probe 'row policy' --user "${u_pol}"
+probe 'always true row policy' --user "${u_true}"
+probe 'SELECT' --user "${u_sel}"
