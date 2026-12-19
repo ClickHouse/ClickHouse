@@ -59,12 +59,11 @@ public:
     static const char * getDefaultTTL() { return "event_date + INTERVAL 30 DAY DELETE"; }
 };
 
-VectorWithMemoryTracking<ProcessorsProfileLogInfo> getProcessorsProfileLogInfo(const Processors & processors);
-
 /// Writes the pipeline dump to the test-level log; the dump is built only if that message is written.
 void logProcessorsPipeline(const ContextPtr & context, const Processors & processors);
 
-void logProcessorProfile(ContextPtr context, const Processors & processors, Int32 exception_code = 0, const String & exception = {});
+/// Logs the profiles of processors. The executor calls it for the processors that it removes from the
+/// pipeline and, at the end of the execution, for those left in it.
 void logProcessorProfile(
     ContextPtr context,
     const VectorWithMemoryTracking<ProcessorsProfileLogInfo> & profile_infos,

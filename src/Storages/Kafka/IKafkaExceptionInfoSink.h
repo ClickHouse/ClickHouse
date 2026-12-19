@@ -1,17 +1,13 @@
 #pragma once
 
 #include <memory>
+#include <string>
 
-namespace cppkafka
-{
-class Error;
-}
 namespace DB
 {
 class IKafkaExceptionInfoSink
 {
 public:
-    virtual void setExceptionInfo(const cppkafka::Error & err, bool with_stacktrace);
     virtual void setExceptionInfo(const std::string & text, bool with_stacktrace);
     virtual ~IKafkaExceptionInfoSink();
 };
