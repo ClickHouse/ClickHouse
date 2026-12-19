@@ -1,5 +1,12 @@
 -- two reference sites: aliased self-join plus IN, scalar subquery in the outer WHERE
 1	1
+-- the recursive CTE read by IN in the outer WHERE, with and without the local plan
+2
+3
+4
+2
+3
+4
 -- the recursion terminates and yields the same rows with and without parallel replicas
 1
 2

@@ -2,6 +2,9 @@
 -- `enable_analyzer` may not differ between a subquery and its top-level query, so the analyzer is
 -- pinned once for the file rather than per query.
 SET enable_analyzer = 1;
+-- The bug is in query-based parallel replicas. Plan-based ones, the default, plan these queries differently
+-- and take their settings only from the top-level query.
+SET parallel_replicas_plan_based = 0;
 
 DROP TABLE IF EXISTS rcte_pr;
 
@@ -23,6 +26,37 @@ SETTINGS allow_experimental_parallel_reading_from_replicas = 1,
          cluster_for_parallel_replicas = 'parallel_replicas',
          parallel_replicas_for_non_replicated_merge_tree = 1,
          automatic_parallel_replicas_mode = 0,
+         max_recursive_cte_evaluation_depth = 10;
+
+SELECT '-- the recursive CTE read by IN in the outer WHERE, with and without the local plan';
+WITH RECURSIVE d AS
+(
+    SELECT span_id FROM rcte_pr WHERE parent_span_id = 0
+    UNION ALL
+    SELECT l.span_id FROM rcte_pr AS l INNER JOIN d AS dd ON l.parent_span_id = dd.span_id
+)
+SELECT span_id FROM rcte_pr WHERE parent_span_id IN (SELECT span_id FROM d) ORDER BY span_id
+SETTINGS allow_experimental_parallel_reading_from_replicas = 1,
+         max_parallel_replicas = 3,
+         cluster_for_parallel_replicas = 'parallel_replicas',
+         parallel_replicas_for_non_replicated_merge_tree = 1,
+         automatic_parallel_replicas_mode = 0,
+         parallel_replicas_local_plan = 0,
+         max_recursive_cte_evaluation_depth = 10;
+
+WITH RECURSIVE d AS
+(
+    SELECT span_id FROM rcte_pr WHERE parent_span_id = 0
+    UNION ALL
+    SELECT l.span_id FROM rcte_pr AS l INNER JOIN d AS dd ON l.parent_span_id = dd.span_id
+)
+SELECT span_id FROM rcte_pr WHERE parent_span_id IN (SELECT span_id FROM d) ORDER BY span_id
+SETTINGS allow_experimental_parallel_reading_from_replicas = 1,
+         max_parallel_replicas = 3,
+         cluster_for_parallel_replicas = 'parallel_replicas',
+         parallel_replicas_for_non_replicated_merge_tree = 1,
+         automatic_parallel_replicas_mode = 0,
+         parallel_replicas_local_plan = 1,
          max_recursive_cte_evaluation_depth = 10;
 
 SELECT '-- the recursion terminates and yields the same rows with and without parallel replicas';
