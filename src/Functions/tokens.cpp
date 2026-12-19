@@ -184,7 +184,6 @@ private:
                 size_t cur = 0;
                 const char * data = input.data();
                 size_t length = input.size();
-                /// Holds a LIKE-pattern token that is not a slice of the input.
                 String token_buffer;
                 std::string_view token;
 

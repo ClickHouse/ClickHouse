@@ -85,8 +85,7 @@ public:
     /// It skips unescaped `%` and `_` and supports escaping symbols, but it is less lightweight.
     virtual bool nextInStringLike(const char * data, size_t length, size_t & pos, String & out) const = 0;
 
-    /// The same as `nextInStringLike`, but the token is returned as `token`: a slice of `data` where the tokenizer
-    /// can return one, a view of `buffer` otherwise. By default, every token is copied into `buffer`.
+    /// The same as `nextInStringLike`, but `token` is a slice of `data` where possible, a view of `buffer` otherwise.
     virtual bool nextInStringLikeView(const char * data, size_t length, size_t & pos, String & buffer, std::string_view & token) const
     {
         if (!nextInStringLike(data, length, pos, buffer))

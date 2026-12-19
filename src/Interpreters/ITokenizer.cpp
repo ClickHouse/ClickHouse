@@ -165,7 +165,6 @@ bool SplitByNonAlphaTokenizer::nextInStringLikeView(const char * data, size_t le
     bool escaped = false;
 
     /// The token is `buffer` followed by the last run of token bytes `[run_begin, run_end)` of `data`.
-    /// A token without escaped bytes is that run alone, returned without a copy. Copying every byte is slow.
     size_t run_begin = 0;
     size_t run_end = 0;
 
