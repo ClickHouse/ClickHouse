@@ -114,7 +114,7 @@ void resolveSchemaAndFormat(
     {
         if (configuration->isDataLakeConfiguration())
         {
-            auto table_structure = configuration->tryGetTableStructureFromMetadata(context);
+            auto table_structure = configuration->tryGetTableStructureFromMetadata(context, format_settings);
             if (table_structure)
                 columns = table_structure.value();
         }

@@ -90,6 +90,14 @@ public:
     /// Table schema from data lake metadata.
     [[nodiscard]] virtual NamesAndTypesList getTableSchema(ContextPtr local_context) const = 0;
 
+    /// The same for a table that reads its files with `format_settings`, when the types of the schema depend on them. A
+    /// table function reads with the settings of the query and a table engine with its own.
+    [[nodiscard]] virtual NamesAndTypesList
+    getTableSchemaForFormatSettings(ContextPtr local_context, const std::optional<FormatSettings> & /*format_settings*/) const
+    {
+        return getTableSchema(local_context);
+    }
+
     /// Returns the current table state snapshot (snapshot version, schema id, etc.)
     /// Used to pin the exact state for both analysis and execution phases of a query,
     /// preventing logical races when the datalake is updated mid-query.
