@@ -3709,9 +3709,10 @@ class QueryResultElement extends HTMLElement
                 }
 
                 /* A vector image (the SVG of the Chart format) is drawn by the server for the width
-                   of the result, with texts of a fixed size. It keeps its size when the window becomes
-                   wider, as its texts would grow along with it, and it becomes smaller with the window,
-                   keeping its proportions, so that it is seen whole.
+                   of the result, with texts of a fixed size, and drawn again when that width changes
+                   (see redrawPicture). It is never made larger, as its texts would grow along with it.
+                   It is made smaller with the window, keeping its proportions, so that it is seen
+                   whole until it is drawn again, or if it cannot be drawn again.
                    (No backticks here: this style sheet is inside a template literal.) */
                 #image.vector
                 {
@@ -3721,6 +3722,19 @@ class QueryResultElement extends HTMLElement
                 /* The picture of the Chart format that is built out of elements of the page
                    instead of being shown as an image (see renderImage). Its elements and its
                    style rules are in a shadow tree of this element. */
+                /* Why the picture is not drawn again for the new width of the result, if it is not. */
+                #picture-error
+                {
+                    margin-top: 1rem;
+                    padding: 0.5rem 1rem;
+                    white-space: pre-wrap;
+                    background: var(--error-color);
+                }
+                #picture-error:empty
+                {
+                    display: none;
+                }
+
                 #vector-image
                 {
                     display: none;
@@ -4968,6 +4982,7 @@ class QueryResultElement extends HTMLElement
                 </div>
                 <img id="image" class="shadow" alt="Query result image">
                 <div id="vector-image" class="shadow"></div>
+                <div id="picture-error"></div>
                 <div id="chart"></div>
                 <div id="graph"></div>
                 <p id="error" class="monospace shadow"></p>
@@ -5067,6 +5082,7 @@ class QueryResultElement extends HTMLElement
         /// rules like `text` and `.title`, which would otherwise apply to the whole result.
         this._vectorImage = this.shadowRoot.getElementById('vector-image');
         this._vectorImageRoot = this._vectorImage.attachShadow({ mode: 'open' });
+        this._pictureError = this.shadowRoot.getElementById('picture-error');
         this._chart = this.shadowRoot.getElementById('chart');
         this._graph = this.shadowRoot.getElementById('graph');
         this._error = this.shadowRoot.getElementById('error');
@@ -5161,6 +5177,11 @@ class QueryResultElement extends HTMLElement
         this._imageObjectURL = null;
         /// The two style sheets of the displayed picture (see `applyThemeToImage`), or null.
         this._vectorImageStyleSheets = null;
+        /// The request that draws the picture of the `Chart` format again for another size, and the
+        /// size it was drawn for, set by `postImpl` (see `redrawPicture`), or null.
+        this._pictureRequest = null;
+        this._pictureRequestNum = 0;
+        this._pictureResizeTimer = null;
 
         this._max_rows = 1_000;
         this._max_cells = 100_000;
@@ -5181,6 +5202,16 @@ class QueryResultElement extends HTMLElement
         this.shadowRoot.addEventListener('scroll', () => hideImagePreview(), true);
 
         new ResizeObserver(() => this._resizeChart()).observe(this._chart);
+
+        /// The picture of the `Chart` format is drawn again when the result changes its width, after
+        /// the resizing stops. So the area of the chart follows the window, and the texts, the lines
+        /// and the legend keep their size.
+        new ResizeObserver(() =>
+        {
+            if (!this._pictureRequest) return;
+            clearTimeout(this._pictureResizeTimer);
+            this._pictureResizeTimer = setTimeout(() => this.redrawPicture(), 200);
+        }).observe(this);
     }
 
     connectedCallback()
@@ -8070,6 +8101,56 @@ class QueryResultElement extends HTMLElement
         this._image.classList.toggle('vector', is_vector);
         this._image.src = this._imageObjectURL;
         this._image.style.display = 'block';
+    }
+
+    /// See `postImpl`. The request is kept until the next query of this result.
+    setPictureRequest(request)
+    {
+        this._pictureRequest = request;
+        ++this._pictureRequestNum;
+        clearTimeout(this._pictureResizeTimer);
+        this._pictureError.textContent = '';
+    }
+
+    /// Draws the picture of the `Chart` format again for the given size, by default for the width of
+    /// the result, if it is not drawn for it already. The result of the query is read from the query
+    /// cache, where the query has put it, so the query is not run again while the result is there
+    /// (`query_cache_ttl`). Until the new picture comes, the old one is shown, made smaller if it does
+    /// not fit. If it cannot be drawn, the reason is shown under the picture. A result restored from a
+    /// saved tab has no request, and its picture is not drawn again.
+    async redrawPicture(width = 0, height = 0)
+    {
+        const request = this._pictureRequest;
+        if (!request || !this._vectorImageStyleSheets) return;
+        if (!width)
+        {
+            /// A hidden result (another tab) has no width; it is drawn when it is shown.
+            if (!(this.getBoundingClientRect().width > 0)) return;
+            width = chartImageWidth(this);
+        }
+        if (width === request.width && height === (request.height || 0)) return;
+        request.width = width;
+        request.height = height;
+        const request_num = ++this._pictureRequestNum;
+
+        let url = request.url + '&chart_image_width=' + width;
+        if (height) url += '&chart_image_height=' + height;
+        const response = await fetch(url, { method: 'POST', body: request.query, headers: { 'Authorization': 'never' } });
+        const text = await response.text();
+        /// A newer request, or another query.
+        if (request_num !== this._pictureRequestNum) return;
+
+        const picture = response.ok ? buildSVGPicture(text) : null;
+        if (!picture)
+        {
+            this._pictureError.textContent = 'The chart cannot be drawn again for the new size: '
+                + (response.ok ? 'the response is not the picture of the Chart format' : text);
+            return;
+        }
+        this._pictureError.textContent = '';
+        this._vectorImageStyleSheets = [picture.style_sheet, picture.dark_style_sheet];
+        this.applyThemeToImage();
+        this._vectorImageRoot.replaceChildren(picture.svg);
     }
 
     /// The picture built by `buildSVGPicture` has the colors of the dark theme in a style sheet of
@@ -12110,9 +12191,15 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
         return postIntoOutfile(cell, posted_request_num, query, targetResultEl, url, paramValuesSnapshot, query_database);
 
     url += '&enable_http_compression=1';
+    /// The request that draws the picture of the `Chart` format again, for another size (see
+    /// `redrawPicture`). It reads the result from the query cache, as the download does, and has no
+    /// framing, so the response is the picture itself. The parameters that follow are added to both
+    /// requests.
+    let picture_url = url + '&use_query_cache=1&enable_reads_from_query_cache=1&enable_writes_to_query_cache=0&query_cache_ttl=600&query_cache_nondeterministic_function_handling=save&query_cache_system_table_handling=ignore&framing_output_format=None';
     /// We will put the result in the query cache, so it can be used when download is initiated later.
     /// But we don't use cached results, so the results that we get here, are always fresh.
     url += '&use_query_cache=1&enable_reads_from_query_cache=0&enable_writes_to_query_cache=1&query_cache_ttl=600&query_cache_nondeterministic_function_handling=save&query_cache_system_table_handling=ignore';
+    const url_without_common_parameters = url;
 
     /// If the user selected a database in the panel, use it as the default database.
     if (query_database) url += '&database=' + encodeURIComponent(query_database);
@@ -12131,6 +12218,7 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
     {
         url += '&param_' + encodeURIComponent(name) + '=' + encodeURIComponent(value);
     }
+    picture_url += url.slice(url_without_common_parameters.length);
 
     /// The default JSON-based format applies only when the query has no explicit `FORMAT` clause.
     /// This is the same condition under which we request extremes. The clause is detected with the
@@ -12144,12 +12232,21 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
 
     /// The `Chart` format draws a picture of a fixed size in pixels. Ask for the width of the result
     /// area, so the picture is drawn for this window, with the text and the lines of their natural
-    /// size; after that it is only scaled along with the window (see `#image.vector`). The
-    /// setting is sent only when the query names the format, so a server that does not have it
-    /// never gets a setting it does not know. A `SETTINGS` clause of the query has priority over
-    /// it, and the text output (`chart_output = 'unicode'`) does not use it.
-    if (explicit_format && explicit_format.toLowerCase() === 'chart')
-        url += '&chart_image_width=' + chartImageWidth(targetResultEl);
+    /// size; when the result area changes its width, the picture is drawn again for it (see
+    /// `redrawPicture`). The setting is sent only when the query names the format, so a server that
+    /// does not have it never gets a setting it does not know. A `SETTINGS` clause of the query has
+    /// priority over it, and the text output (`chart_output = 'unicode'`) does not use it.
+    const is_chart_format = explicit_format && explicit_format.toLowerCase() === 'chart';
+    if (is_chart_format)
+    {
+        const width = chartImageWidth(targetResultEl);
+        url += '&chart_image_width=' + width;
+        targetResultEl.setPictureRequest({ url: picture_url, query, width });
+    }
+    else
+    {
+        targetResultEl.setPictureRequest(null);
+    }
 
     /// Always stream progress, server logs, and profile events (metrics), regardless of the output
     /// format, by multiplexing them with the formatted data in a single response stream (the

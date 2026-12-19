@@ -77,8 +77,11 @@ echo "$page" | grep -A4 -E '^ *#image$' | grep -oE 'max-width: 100%;$'
 echo "$page" | grep -A4 -E '^ *#image\.vector$' | grep -oE '(width: [^;]*|height: auto);$'
 
 echo '--- the page asks for the width of the result when the query names the format'
-echo "$page" | grep -o -F "if (explicit_format && explicit_format.toLowerCase() === 'chart')" | head -n1
-echo "$page" | grep -o -F "url += '&chart_image_width=' + chartImageWidth(targetResultEl);" | head -n1
+echo "$page" | grep -o -F "const is_chart_format = explicit_format && explicit_format.toLowerCase() === 'chart';" | head -n1
+echo "$page" | grep -o -F "url += '&chart_image_width=' + width;" | head -n1
+echo "--- and draws the picture again for a new width of the result, reading the result from the query cache"
+echo "$page" | grep -o -F "let picture_url = url + '&use_query_cache=1&enable_reads_from_query_cache=1&enable_writes_to_query_cache=0" | head -n1
+echo "$page" | grep -o -F "this._pictureResizeTimer = setTimeout(() => this.redrawPicture(), 200);" | head -n1
 
 echo '--- and the server accepts the least and the greatest width that the page can ask for'
 limits="$(echo "$page" | sed -n 's/^ *return Math\.min(\([0-9]*\), Math\.max(\([0-9]*\), Math\.round(width)));$/\2 \1/p')"

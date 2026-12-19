@@ -35,8 +35,11 @@ this._image.classList.toggle('vector', is_vector);
 max-width: 100%;
 height: auto;
 --- the page asks for the width of the result when the query names the format
-if (explicit_format && explicit_format.toLowerCase() === 'chart')
-url += '&chart_image_width=' + chartImageWidth(targetResultEl);
+const is_chart_format = explicit_format && explicit_format.toLowerCase() === 'chart';
+url += '&chart_image_width=' + width;
+--- and draws the picture again for a new width of the result, reading the result from the query cache
+let picture_url = url + '&use_query_cache=1&enable_reads_from_query_cache=1&enable_writes_to_query_cache=0
+this._pictureResizeTimer = setTimeout(() => this.redrawPicture(), 200);
 --- and the server accepts the least and the greatest width that the page can ask for
 <svg xmlns="http://www.w3.org/2000/svg" width="300" height="400"
 <svg xmlns="http://www.w3.org/2000/svg" width="8192" height="400"
