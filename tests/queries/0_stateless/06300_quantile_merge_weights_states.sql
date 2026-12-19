@@ -20,14 +20,14 @@ FROM
 )
 SETTINGS max_threads = 1;
 -- Unequal states merged in pairs, sized so that merging the pairs could repeat the choices made inside the second pair:
--- batches 0, 1 hold half of the values and batch 2 a quarter, so the answer is 2.
-SELECT quantileMerge(0.6)(m)
+-- batches 0, 1 hold half of the values and batches 2, 3 a quarter each, so the answers are 1, 2, 3.
+SELECT quantilesMerge(0.4, 0.6, 0.9)(m)
 FROM
 (
-    SELECT intDiv(batch, 2) AS g, quantileMergeState(0.6)(s) AS m
+    SELECT intDiv(batch, 2) AS g, quantilesMergeState(0.4, 0.6, 0.9)(s) AS m
     FROM
     (
-        SELECT multiIf(number < 91032, 0, number < 200000, 1, number < 300000, 2, 3) AS batch, quantileState(0.6)(batch) AS s
+        SELECT multiIf(number < 91032, 0, number < 200000, 1, number < 300000, 2, 3) AS batch, quantilesState(0.4, 0.6, 0.9)(batch) AS s
         FROM numbers(400000) GROUP BY batch ORDER BY batch
     )
     GROUP BY g ORDER BY g
@@ -54,12 +54,12 @@ FROM (SELECT quantilesStateIf(0.35, 0.45)(0, number < 10000) AS s0, quantilesSta
 ARRAY JOIN [s1, s0] AS s
 SETTINGS max_threads = 1;
 -- A full state merged with one 512 times larger, in both orders: the 16 or so samples of the smaller one survive.
-SELECT quantilesMerge(0.9997)(s)
-FROM (SELECT quantilesStateIf(0.9997)(1, number < 10000) AS s1, quantilesStateIf(0.9997)(0, number >= 10000) AS s0 FROM numbers(5130000))
+SELECT quantilesMerge(0.5, 0.9997)(s)
+FROM (SELECT quantilesStateIf(0.5, 0.9997)(1, number < 10000) AS s1, quantilesStateIf(0.5, 0.9997)(0, number >= 10000) AS s0 FROM numbers(5130000))
 ARRAY JOIN [s1, s0] AS s
 SETTINGS max_threads = 1;
-SELECT quantilesMerge(0.9997)(s)
-FROM (SELECT quantilesStateIf(0.9997)(1, number < 10000) AS s1, quantilesStateIf(0.9997)(0, number >= 10000) AS s0 FROM numbers(5130000))
+SELECT quantilesMerge(0.5, 0.9997)(s)
+FROM (SELECT quantilesStateIf(0.5, 0.9997)(1, number < 10000) AS s1, quantilesStateIf(0.5, 0.9997)(0, number >= 10000) AS s0 FROM numbers(5130000))
 ARRAY JOIN [s0, s1] AS s
 SETTINGS max_threads = 1;
 -- Two states whose value counts add up past the UInt64 maximum weigh the same, in both orders.
