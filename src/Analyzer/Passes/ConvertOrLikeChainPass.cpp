@@ -31,8 +31,6 @@
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/HashUtils.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
-#include <Analyzer/Passes/OptimizeKeyExpressionsUtils.h>
-#include <Analyzer/QueryNode.h>
 #include <Analyzer/Utils.h>
 
 #include <Core/Settings.h>
@@ -314,9 +312,7 @@ public:
         : Base(std::move(context))
         , or_function_resolver(std::move(or_function_resolver_))
         , and_function_resolver(std::move(and_function_resolver_))
-    {
-        group_by_keys_stack.emplace_back();
-    }
+    {}
 
     bool needChildVisit(VisitQueryTreeNodeType & parent, VisitQueryTreeNodeType &)
     {
@@ -337,20 +333,11 @@ public:
     void enterImpl(QueryTreeNodePtr & node)
     {
         visit_stack.push_back(node.get());
-
-        if (const auto * query_node = node->as<QueryNode>())
-            group_by_keys_stack.push_back(getGroupByKeys(*query_node));
     }
 
     void leaveImpl(QueryTreeNodePtr & node)
     {
         visit_stack.pop_back();
-
-        if (node->getNodeType() == QueryTreeNodeType::QUERY)
-        {
-            group_by_keys_stack.pop_back();
-            return;
-        }
 
         auto * function_node = node->as<FunctionNode>();
         if (!function_node || function_node->getFunctionName() != "or")
@@ -710,19 +697,16 @@ private:
                 return false;
         }
 
-        /// After `GROUP BY` a key is read from the aggregation result, so a tree that is or contains a key keeps its shape.
-        const auto & keys = group_by_keys_stack.back();
-        if (keys.empty())
-            return true;
+        /// After `GROUP BY` a key is read from the aggregation result, so a tree with an `or` that reads a key keeps its shape.
         VectorWithMemoryTracking<QueryTreeNodePtr> nodes{or_node};
         while (!nodes.empty())
         {
             auto current = std::move(nodes.back());
             nodes.pop_back();
-            if (isGroupByKeyAfterAggregation(current, keys))
+            if (readsGroupByKey(current))
                 return false;
-            if (isOrFunction(current))
-                for (const auto & argument : current->as<FunctionNode &>().getArguments())
+            for (const auto & argument : current->as<FunctionNode &>().getArguments())
+                if (isOrFunction(argument))
                     nodes.push_back(argument);
         }
         return true;
@@ -740,7 +724,6 @@ private:
     std::unordered_set<const FunctionNode *> processed_nodes;
     std::vector<Rewrite> rewrites;
     VectorWithMemoryTracking<const IQueryTreeNode *> visit_stack;
-    VectorWithMemoryTracking<QueryTreeNodes> group_by_keys_stack;
 };
 
 }
