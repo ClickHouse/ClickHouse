@@ -98,7 +98,7 @@ void enableMemoryBoundMerging(QueryPlan::Node & node)
     {
         reading->enableMemoryBoundMerging();
         if (enforce_aggregation_in_order)
-            reading->enforceAggregationInOrder(use_explicit_sorting);
+            reading->enforceAggregationInOrder(sort_description);
     }
 
     root_mergine_aggeregated->applyOrder(sort_description);
