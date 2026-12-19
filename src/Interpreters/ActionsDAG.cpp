@@ -4339,12 +4339,12 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
         {
             const auto expression_it = equivalent_expression_nodes.find(leaf);
             const auto & key_name = expression_it != equivalent_expression_nodes.end() ? expression_it->second : leaf->result_name;
-            if (isNullableOrLowCardinalityNullable(leaf->result_type) && null_rejecting_equivalent_columns.contains(key_name))
-                values.emplace(leaf, OnNullKey::None);
-            else if (isNullableOrLowCardinalityNullable(leaf->result_type))
+            if (hasTypeThatCanContainNulls(removeLowCardinalityAndNullable(leaf->result_type)))
+                values.emplace(leaf, OnNullKey::Other);
+            else if (isNullableOrLowCardinalityNullable(leaf->result_type) && !null_rejecting_equivalent_columns.contains(key_name))
                 values.emplace(leaf, OnNullKey::Null);
             else
-                values.emplace(leaf, hasTypeThatCanContainNulls(leaf->result_type) ? OnNullKey::Other : OnNullKey::None);
+                values.emplace(leaf, OnNullKey::None);
         }
 
         bool may_throw = false;

@@ -7,6 +7,8 @@ DROP TABLE IF EXISTS t_lhs1;
 DROP TABLE IF EXISTS t_rhs1;
 DROP TABLE IF EXISTS t_lhs2;
 DROP TABLE IF EXISTS t_rhs2;
+DROP TABLE IF EXISTS t_lhs3;
+DROP TABLE IF EXISTS t_rhs3;
 DROP TABLE IF EXISTS t1_138816;
 DROP TABLE IF EXISTS t2_138816;
 
@@ -37,6 +39,14 @@ INSERT INTO t_lhs2 SELECT tuple(toNullable(toUInt64(6)));
 INSERT INTO t_rhs2 SELECT tuple(x) FROM (SELECT arrayJoin([6, NULL]::Array(Nullable(UInt64))) AS x);
 SELECT count() FROM t_lhs2 AS a INNER JOIN t_rhs2 AS b ON a.k = b.k WHERE CAST(a.k.1, 'UInt64') > 5
     SETTINGS optimize_functions_to_subcolumns = 0;
+-- The NULL check of a `Nullable(Tuple)` key of `=` does not look inside the tuple.
+CREATE TABLE t_lhs3 (k Nullable(Tuple(Nullable(UInt64)))) ENGINE = Memory;
+CREATE TABLE t_rhs3 (k Nullable(Tuple(Nullable(UInt64)))) ENGINE = Memory;
+INSERT INTO t_lhs3 VALUES (tuple(6));
+INSERT INTO t_rhs3 VALUES (tuple(6)), (tuple(NULL));
+SELECT count() FROM t_lhs3 AS a INNER JOIN t_rhs3 AS b ON a.k = b.k WHERE CAST(a.k.1, 'UInt64') > 5
+    SETTINGS optimize_functions_to_subcolumns = 0;
+SELECT count() FROM t_lhs3 AS a INNER JOIN t_rhs3 AS b ON a.k <=> b.k WHERE CAST(a.k, 'Nullable(Tuple(UInt64))') = tuple(6);
 
 -- `IN` passes the NULL through, so it is still pushed down to both tables (the copy may be guarded by `k IS NOT NULL`).
 SELECT countIf(explain ILIKE '%filter column: %k IN (1, 2, 3)%') FROM (EXPLAIN actions = 1
@@ -78,5 +88,7 @@ DROP TABLE t_lhs1;
 DROP TABLE t_rhs1;
 DROP TABLE t_lhs2;
 DROP TABLE t_rhs2;
+DROP TABLE t_lhs3;
+DROP TABLE t_rhs3;
 DROP TABLE t1_138816;
 DROP TABLE t2_138816;
