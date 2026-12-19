@@ -52,7 +52,8 @@ bool checkCanWriteQueryResultCache(ASTPtr ast, ContextPtr context, QueryResultCa
 /// when data is inserted/deleted into/from tables referenced by queries in the cache. In such situations, incorrect results may be
 /// returned. In order to still obtain sufficiently up-to-date query results, a expiry time (TTL) must be specified for each cache entry
 /// after which it becomes stale and is ignored. Stale entries are removed opportunistically from the cache, they are only evicted when a
-/// new entry is inserted and the cache has insufficient capacity.
+/// new entry is inserted and the cache has insufficient capacity. If the capacity is still insufficient after that, the least recently
+/// used non-stale entries are evicted (see `TTLCachePolicy`).
 class QueryResultCache
 {
 public:
@@ -172,6 +173,13 @@ private:
         bool operator()(const Key & key) const;
     };
 
+    /// May the user who looks up `key` read the entry which was written with `entry_key`? The keys are equal (same query), but
+    /// an entry which is not shared belongs to the user and the roles it was written with.
+    struct IsAccessible
+    {
+        bool operator()(const Key & key, const Key & entry_key) const;
+    };
+
 public:
     /// query --> query result
     using Cache = CacheBase<Key, Entry, KeyHasher, EntryWeight>;
@@ -201,6 +209,8 @@ public:
     bool entrySizeLimitsAllowEntries() const;
 
     size_t maxSizeInBytes() const;
+    size_t maxCount() const;
+    size_t maxEntrySizeInBytes() const;
     size_t sizeInBytes() const;
     size_t count() const;
 
@@ -307,7 +317,7 @@ public:
         OnDisk
     };
 
-    bool hasCacheEntryForKey(bool update_profile_events = true) const;
+    [[nodiscard]] bool hasCacheEntryForKey(bool update_profile_events = true) const;
 
     /// Records the overall outcome of the query result cache lookup in `QueryCacheHits` / `QueryCacheMisses`. Must be called
     /// exactly once per query that probes the cache, after every enabled backend has been probed, so that these events keep
@@ -323,8 +333,8 @@ public:
     /// Must only be called if hasCacheEntryForKey is true
     std::chrono::time_point<std::chrono::system_clock> entryCreatedAt();
     std::chrono::time_point<std::chrono::system_clock> entryExpiresAt();
-    bool entryIgnoresQuota() const;
-    const ResultColumnOrigins & entryResultColumnOrigins() const;
+    [[nodiscard]] bool entryIgnoresQuota() const;
+    [[nodiscard]] const ResultColumnOrigins & entryResultColumnOrigins() const;
 
     /// getSource*() moves source processors out of the Reader. Call each of these method just once.
     std::unique_ptr<SourceFromChunks> getSource();

@@ -1,4 +1,3 @@
-#include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <Columns/ColumnsNumber.h>
 #include <Core/DecimalFunctions.h>
 #include <DataTypes/DataTypeDateTime64.h>
@@ -8,9 +7,10 @@
 #include <WindowFunctions/Common/WindowArguments.h>
 #include <WindowFunctions/Common/WindowBounds.h>
 #include <WindowFunctions/IGeneralWindowFunction.h>
-#include <WindowFunctions/WindowFunction.h>
+#include <WindowFunctions/WindowFunctionFactory.h>
 #include <Common/Exception.h>
 #include <Common/assert_cast.h>
+#include <base/arithmeticOverflow.h>
 
 namespace DB
 {
@@ -28,7 +28,7 @@ namespace
 struct NonNegativeDerivativeState
 {
     Float64 previous_metric = 0;
-    Float64 previous_timestamp = 0;
+    Int64 previous_timestamp = 0;
 };
 
 struct NonNegativeDerivativeParams
@@ -80,18 +80,18 @@ class WindowFunctionNonNegativeDerivative final : public IGeneralWindowFunction
 {
 public:
     WindowFunctionNonNegativeDerivative(const String & name_, const DataTypes & argument_types_, const Array & parameters_)
-        : IGeneralWindowFunction(name_, argument_types_, parameters_, std::make_shared<DataTypeFloat64>())
+        : IGeneralWindowFunction(name_, argument_types_, parameters_, make_intrusive<DataTypeFloat64>())
         , params(name_, argument_types_, parameters_)
     {
     }
 
-    WindowFunctionRequirements getRequirements(const WindowDescription &) const override
+    [[nodiscard]] WindowFunctionRequirements getRequirements(const WindowDescription &) const override
     {
         return WindowFunctionRequirements{.frame_start = true, .frame_end = true};
     }
 
-    size_t sizeOfState() const override { return sizeof(NonNegativeDerivativeState); }
-    size_t alignOfState() const override { return alignof(NonNegativeDerivativeState); }
+    [[nodiscard]] size_t sizeOfState() const override { return sizeof(NonNegativeDerivativeState); }
+    [[nodiscard]] size_t alignOfState() const override { return alignof(NonNegativeDerivativeState); }
     void createState(char * place) const override { new (place) NonNegativeDerivativeState(); }
     void resetPartition(char * place) const override { new (place) NonNegativeDerivativeState(); }
 
@@ -107,10 +107,15 @@ public:
                 ? params.interval_length * arguments.at(NonNegativeDerivativeParams::ARGUMENT_INTERVAL, row).getFloat64()
                 : 1;
             const Float64 metric = arguments.at(NonNegativeDerivativeParams::ARGUMENT_METRIC, row).getFloat64();
-            const ArgumentValue timestamp_value = arguments.at(NonNegativeDerivativeParams::ARGUMENT_TIMESTAMP, row);
-            const Float64 timestamp = params.ts_scale_multiplier ? static_cast<Float64>(timestamp_value.getInt()) : timestamp_value.getFloat64();
-            const Float64 time_elapsed = timestamp - state.previous_timestamp;
-            Float64 derivative = time_elapsed > 0 ? (metric - state.previous_metric) * timestamp_scale / time_elapsed * interval_duration : 0;
+            const Int64 timestamp = arguments.at(NonNegativeDerivativeParams::ARGUMENT_TIMESTAMP, row).getInt();
+            Float64 derivative = 0;
+            if (timestamp > state.previous_timestamp)
+            {
+                /// The positive difference of two Int64 values is exact in UInt64.
+                const Float64 time_elapsed = static_cast<Float64>(
+                    common::subIgnoreOverflow(static_cast<UInt64>(timestamp), static_cast<UInt64>(state.previous_timestamp)));
+                derivative = (metric - state.previous_metric) * timestamp_scale / time_elapsed * interval_duration;
+            }
             if (row == 0)
                 derivative = 0;
             state.previous_metric = metric;
@@ -126,13 +131,13 @@ private:
 
 }
 
-void registerWindowFunctionNonNegativeDerivative(AggregateFunctionFactory & factory, const AggregateFunctionProperties & properties);
-void registerWindowFunctionNonNegativeDerivative(AggregateFunctionFactory & factory, const AggregateFunctionProperties & properties)
+void registerWindowFunctionNonNegativeDerivative(WindowFunctionFactory & factory);
+void registerWindowFunctionNonNegativeDerivative(WindowFunctionFactory & factory)
 {
     factory.registerFunction("nonNegativeDerivative", {[](const std::string & name,
            const DataTypes & argument_types, const Array & parameters, const Settings *)
         {
-            return std::make_shared<WindowFunction>(std::make_shared<WindowFunctionNonNegativeDerivative>(name, argument_types, parameters));
+            return std::make_shared<WindowFunctionNonNegativeDerivative>(name, argument_types, parameters);
         }, {.description = R"DOCS_MD(
 Computes the non-negative derivative of `metric_column` with respect to `timestamp_column`.
 This is a ClickHouse-specific window function, not part of standard SQL.
@@ -215,7 +220,7 @@ ORDER BY ts ASC;
 4. │ 2024-01-01 00:00:30 │     130 │              2.5 │
    └─────────────────────┴─────────┴──────────────────┘
 ```
-)DOCS_MD", .category = FunctionDocumentation::Category::AggregateFunction}, properties});
+)DOCS_MD", .category = FunctionDocumentation::Category::WindowFunction}});
 }
 
 }
