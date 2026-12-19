@@ -265,8 +265,7 @@ TEST(Identifier, LowerCaseIdentifierParts)
         ASSERT_EQ(lowered[1], "c");
     }
     {
-        /// Bytes with the high bit set (non-ASCII, e.g. UTF-8 "\xC3\x89\xC3\x80") are not ASCII letters and are
-        /// left untouched; ASCII letters next to them are still lower-cased. The source stays ASCII (hex escapes).
+        /// Bytes with the high bit set are not ASCII letters and stay as they are.
         Identifier identifier(std::vector<std::string>{"\xC3\x89\xC3\x80", "MiXeD\xC3\x89"});
         Identifier lowered = lowerCaseIdentifierParts(identifier);
 

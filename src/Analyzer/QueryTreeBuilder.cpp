@@ -172,8 +172,7 @@ private:
 
     [[nodiscard]] ColumnTransformersNodes buildColumnTransformers(const ASTPtr & matcher_expression, const ContextPtr & context, BuildState state) const;
 
-    /// Column names from the `name (col1, col2, ...)` alias list of a CTE/table expression.
-    /// Duplicates are rejected, they would collapse columns during identifier resolution.
+    /// Column names from the alias list `name (col1, col2, ...)` of a CTE or table expression; duplicates are rejected.
     [[nodiscard]] static Names getColumnAliasNames(const ASTPtr & column_aliases, BuildState state);
 
     /// The state for the (sub)query of `context`: lower-casing was asked for and the setting is active there.

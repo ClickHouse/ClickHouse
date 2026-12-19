@@ -1206,8 +1206,7 @@ VectorWithMemoryTracking<String> DatabaseCatalog::getTableNamesCaseInsensitive(
     if (!database)
         return {};
 
-    /// The table list of a remote or data lake catalog engine is a remote (possibly billed) call: do not scan it.
-    /// The exact name is still resolved by the caller through the normal lookup.
+    /// Listing the tables of a remote or data lake catalog is a remote call: only the name as written is tried.
     if (database->isExternal())
         return {table_name};
 
@@ -1215,8 +1214,7 @@ VectorWithMemoryTracking<String> DatabaseCatalog::getTableNamesCaseInsensitive(
         return {table_name};
 
     VectorWithMemoryTracking<String> result;
-    /// `getAllTableNames` lists names from memory, including tables still loading asynchronously, so a table the
-    /// exact lookup would find is never missed, and no table is loaded just to read its name.
+    /// Names are listed from memory, including tables that are still loading; no table is loaded.
     for (const auto & name : database->getAllTableNames(local_context))
         if (equalsCaseInsensitive(name, table_name))
             result.push_back(name);

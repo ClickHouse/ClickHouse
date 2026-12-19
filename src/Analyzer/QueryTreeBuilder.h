@@ -16,8 +16,7 @@ namespace DB
   *
   * For QUERY and UNION nodes contexts are created with respect to specified SETTINGS.
   */
-/// Whether `enable_case_insensitive_identifiers` applies to the built tree.
-/// Only an entry point that builds text written by the user of the current query asks for it.
+/// Whether `enable_case_insensitive_identifiers` applies to the built tree: only for text written by the user of the query.
 enum class IdentifierCaseFolding : uint8_t
 {
     Disallowed, /// Identifiers and aliases are read as written.

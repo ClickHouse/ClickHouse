@@ -167,8 +167,7 @@ inline bool operator!=(const Identifier & lhs, const Identifier & rhs)
     return !(lhs == rhs);
 }
 
-/// Copy of `identifier` with every part ASCII-lower-cased.
-/// Built from a lowered vector of parts so a quoted part containing a dot is not re-split.
+/// The identifier with every part lower-cased (ASCII); the parts are kept, so a quoted part with a dot is not split again.
 inline Identifier lowerCaseIdentifierParts(const Identifier & identifier)
 {
     std::vector<std::string> lowered_parts;
