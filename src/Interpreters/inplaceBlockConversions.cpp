@@ -452,6 +452,13 @@ void replaceIdentifierWithSubcolumnExtraction(
         replaceIdentifierWithSubcolumnExtraction(child, name, column_name, subcolumn_name, lambda_parameters, callable_names);
 }
 
+/// Whether the NULLs of the column `name` of the block are replaced by the default of the column of type `type`.
+bool convertsNullToDefault(const Block & block, const String & name, const DataTypePtr & type, bool null_as_default)
+{
+    const auto * column = block.findByName(name);
+    return null_as_default && column && isNullableOrLowCardinalityNullable(column->type) && !isNullableOrLowCardinalityNullable(type);
+}
+
 /// Add all required expressions for missing columns calculation
 void addDefaultRequiredExpressionsRecursively(
     const Block & block,
@@ -465,10 +472,7 @@ void addDefaultRequiredExpressionsRecursively(
     checkStackSize();
 
     bool is_column_in_query = block.has(required_column_name);
-    bool convert_null_to_default = false;
-
-    if (is_column_in_query)
-        convert_null_to_default = null_as_default && isNullableOrLowCardinalityNullable(block.findByName(required_column_name)->type) && !isNullableOrLowCardinalityNullable(required_column_type);
+    bool convert_null_to_default = convertsNullToDefault(block, required_column_name, required_column_type, null_as_default);
 
     if ((is_column_in_query && !convert_null_to_default) || added_columns.contains(required_column_name))
         return;
@@ -487,7 +491,8 @@ void addDefaultRequiredExpressionsRecursively(
         NameSet required_columns_names = columns_context.requiredColumns();
 
         /// The expression may read a subcolumn of a column that is not in the block and is calculated here as well
-        /// (`d DEFAULT a.x.y` next to an omitted `a.x`). The subcolumn is taken from that calculated column:
+        /// (`d DEFAULT a.x.y` next to an omitted `a.x`), or of a column of the block whose NULLs are replaced by its
+        /// default here. The subcolumn is taken from that calculated column:
         /// left as it is, the name would be looked up in the block, where another column may offer a subcolumn with
         /// the same name (the path `x.y` of a `JSON` column `a`).
         for (const auto & name : columns_context.requiredColumns())
@@ -501,7 +506,7 @@ void addDefaultRequiredExpressionsRecursively(
                 continue;
 
             auto column_name = subcolumn->getNameInStorage();
-            if (block.has(column_name))
+            if (block.has(column_name) && !convertsNullToDefault(block, column_name, subcolumn->getTypeInStorage(), null_as_default))
                 continue;
 
             /// An alias with this name in the expression (`plus(p.size0, 9 AS p.size0)`) is found before the columns,
@@ -553,23 +558,13 @@ void addDefaultRequiredExpressionsRecursively(
 
         for (const auto & next_required_column_name : required_columns_names)
         {
-            /// Required columns of the default expression should not be converted to NULL,
-            /// since this map value to default and MATERIALIZED values will not work.
-            ///
-            /// Consider the following structure:
-            /// - A Nullable(Int64)
-            /// - X Int64 materialized coalesce(A, -1)
-            ///
-            /// With recursive_null_as_default=true you will get:
-            ///
-            ///     _CAST(coalesce(A, -1), 'Int64') AS X, NULL AS A
-            ///
-            /// And this will ignore default expression.
-            bool recursive_null_as_default = false;
+            /// Checked against its own type, so a `Nullable` column keeps its NULLs. An `EPHEMERAL` column is converted
+            /// only here: it is never among the required columns of the caller.
+            const auto * next_column = columns.tryGet(next_required_column_name);
             addDefaultRequiredExpressionsRecursively(block,
-                next_required_column_name, required_column_type,
+                next_required_column_name, next_column ? next_column->type : required_column_type,
                 columns, default_expr_list_accum, added_columns,
-                recursive_null_as_default);
+                null_as_default && next_column);
         }
     }
     else if (columns.has(required_column_name))
