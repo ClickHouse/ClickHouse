@@ -1,4 +1,5 @@
 #include <Common/Exception.h>
+#include <Common/OptimizedRegularExpression.h>
 #include <Common/SensitiveDataMasker.h>
 #include <Common/logger_useful.h>
 #include <Common/maskURIPassword.h>
@@ -35,6 +36,7 @@ extern const SettingsBool log_query_plans;
 extern const SettingsBool log_query_plans_join_matches;
 extern const SettingsBool log_query_plans_time;
 extern const SettingsFloat log_query_plans_probability;
+extern const SettingsString log_query_plans_query_regexp;
 extern const SettingsBool make_distributed_plan;
 }
 
@@ -59,6 +61,28 @@ ExplainPlanOptions planExplainOptions()
         .compact = true,
         .pretty = true,
     };
+}
+
+/// Whether `query` matches setting `log_query_plans_query_regexp`, as function `match` would match
+/// it against the `query` column of `system.query_log`. An empty expression matches any query.
+bool matchesQueryRegexp(const Settings & settings, std::string_view query)
+{
+    const String & regexp = settings[Setting::log_query_plans_query_regexp];
+    if (regexp.empty())
+        return true;
+
+    try
+    {
+        /// The options function `match` compiles with: `.` matches a line break, and nothing is captured.
+        const OptimizedRegularExpression compiled(
+            regexp, OptimizedRegularExpression::RE_DOT_NL | OptimizedRegularExpression::RE_NO_CAPTURE);
+        return compiled.match(query.data(), query.size());
+    }
+    catch (Exception & e)
+    {
+        e.addMessage("While compiling the regular expression of setting `log_query_plans_query_regexp`");
+        throw;
+    }
 }
 
 void maskMetrics(MetricList & metrics, const SensitiveDataMasker * masker)
@@ -151,6 +175,11 @@ bool QueryPlanLogCapture::canCapturePlan(const ContextPtr & context, const ASTPt
             if (masker->hasSensitiveData(value))
                 return declined("`query_masking_rules` matched a query parameter, and the plan could show its value");
     }
+
+    /// Matched once the masking rules are known not to match, so that the text is the one the
+    /// `query` column holds, and before the sampling, so that only matching queries take part.
+    if (!matchesQueryRegexp(settings, query))
+        return declined("the query does not match the regular expression of setting `log_query_plans_query_regexp`");
 
     /// Sampled last, so that only queries which could be captured take part. The comparison,
     /// unlike `std::bernoulli_distribution`, is defined for a probability outside of [0, 1].
