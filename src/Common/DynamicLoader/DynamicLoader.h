@@ -43,6 +43,11 @@ public:
 
         /// Extra directories searched for dependencies, tried before the default system directories.
         std::vector<std::string> search_paths;
+
+        /// Names of libraries (as written in DT_NEEDED, e.g. "libc.so.6") that are not loaded at all, because the host
+        /// provides their symbols itself (see provideSymbol). This lets a library built against a system C runtime be
+        /// linked against the C runtime of the host, so that there is only one C runtime in the process.
+        std::vector<std::string> libraries_provided_by_host;
     };
 
     DynamicLoader() : DynamicLoader(Options{}) {}

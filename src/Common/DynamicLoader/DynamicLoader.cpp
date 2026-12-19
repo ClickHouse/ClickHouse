@@ -2,6 +2,7 @@
 #include <Common/DynamicLoader/ThreadLocalStorage.h>
 
 #include <Common/Exception.h>
+#include <base/clickhouseGetEnv.h>
 #include <base/scope_guard.h>
 
 #include <algorithm>
@@ -184,7 +185,7 @@ DynamicLoader::DynamicLoader(Options options_)
     extra_search_paths = options.search_paths;
 
     /// Read once, here: the environment is not safe to read while other threads may be modifying it.
-    environment_search_paths = splitPathList(::getenv("LD_LIBRARY_PATH")); // NOLINT(concurrency-mt-unsafe)
+    environment_search_paths = splitPathList(clickhouseGetEnv("LD_LIBRARY_PATH"));
 
     if (options.provide_host_memory_functions)
     {
@@ -316,6 +317,10 @@ void DynamicLoader::buildDependencyClosure(std::vector<LoadedLibrary *> & newly_
 
         for (const std::string & needed : library->neededLibraries())
         {
+            if (std::find(options.libraries_provided_by_host.begin(), options.libraries_provided_by_host.end(), needed)
+                != options.libraries_provided_by_host.end())
+                continue;
+
             /// Resolve the name through the search path of the referring object first, and deduplicate by the
             /// canonical path only then. A name alone does not identify an object: two plugins may each ship a
             /// different library under the same name, and each must get its own.
