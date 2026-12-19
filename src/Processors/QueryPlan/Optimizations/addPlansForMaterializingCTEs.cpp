@@ -2,10 +2,28 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Processors/QueryPlan/MaterializingCTEStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
+#include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 
 namespace DB::QueryPlanOptimizations
 {
+
+MaterializedCTESet collectOuterMaterializedCTEs(const QueryPlan & plan, const Stack & stack)
+{
+    MaterializedCTESet result;
+    for (const auto & weak_cte : plan.getOuterMaterializedCTEs())
+        if (auto cte = weak_cte.lock())
+            result.insert(std::move(cte));
+
+    /// Only ancestors gate the whole subplan. In particular, a CTE writer runs in
+    /// parallel with the other writers at its own level, not after them.
+    for (size_t i = 0; i + 1 < stack.size(); ++i)
+    {
+        if (const auto * delayed = typeid_cast<const DelayedMaterializingCTEsStep *>(stack[i].node->step.get()))
+            result.insert(delayed->getCTEs().begin(), delayed->getCTEs().end());
+    }
+    return result;
+}
 
 namespace
 {
@@ -65,33 +83,19 @@ void addPlansForMaterializingCTEs(
 /// inplace before this function returns.
 bool optimizeMaterializedCTEPlans(
     const QueryPlanOptimizationSettings & optimization_settings,
+    const QueryPlan & root_plan,
     QueryPlan::Node & root)
 {
     bool found_delayed = false;
     Stack stack;
-    stack.push_back({.node = &root});
-
-    while (!stack.empty())
+    traverseQueryPlan(stack, root, [&](QueryPlan::Node & node)
     {
-        auto & frame = stack.back();
-
-        if (auto * delayed = typeid_cast<DelayedMaterializingCTEsStep *>(frame.node->step.get()))
+        if (auto * delayed = typeid_cast<DelayedMaterializingCTEsStep *>(node.step.get()))
         {
             found_delayed = true;
-            delayed->optimizePlans(optimization_settings);
+            delayed->optimizePlans(optimization_settings, collectOuterMaterializedCTEs(root_plan, stack));
         }
-
-        if (frame.next_child < frame.node->children.size())
-        {
-            auto next_frame = Frame{.node = frame.node->children[frame.next_child]};
-            ++frame.next_child;
-            stack.push_back(next_frame);
-            continue;
-        }
-
-        stack.pop_back();
-    }
-
+    });
     return found_delayed;
 }
 
@@ -111,7 +115,7 @@ void resolveMaterializingCTEs(const QueryPlanOptimizationSettings & optimization
     /// not mutate the main plan tree — only the CTEs' own plans — so the set
     /// of DelayedMaterializingCTEsStep nodes that traversal 2 would visit is
     /// exactly the set traversal 1 already saw.
-    if (!optimizeMaterializedCTEPlans(optimization_settings, root))
+    if (!optimizeMaterializedCTEPlans(optimization_settings, root_plan, root))
         return;
 
     /// Second traversal: replace every remaining `DelayedMaterializingCTEsStep`

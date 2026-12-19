@@ -18,6 +18,12 @@ class ExpandedASTBudget;
 class ApplyWithSubqueryVisitor
 {
 public:
+    enum class Mode
+    {
+        Normal,
+        ViewDefinition, /// Also record the origin of materialized CTEs on `ASTSubquery`.
+    };
+
     struct Data
     {
         std::map<String, ASTPtr> subqueries;
@@ -30,6 +36,7 @@ public:
         /// element is not substituted into a subquery whose settings hide it.
         ContextPtr context;
         ExpandedASTBudget * budget = nullptr;
+        Mode mode = Mode::Normal;
         /// The name of a recursive common table expression with `USING KEY`, set on the way from its
         /// `WITH` element down to the operands of its body. Its recursive members, which are the operands
         /// after the first one, read two tables that the analyzer puts into their scopes: the working
@@ -48,8 +55,8 @@ public:
     static void visit(ASTPtr & ast, size_t max_expanded_ast_elements);
     static void visit(ASTPtr & ast, ContextPtr context, ExpandedASTBudget & budget);
     static void visit(ASTSelectQuery & select, size_t max_expanded_ast_elements);
-    static void visit(ASTSelectWithUnionQuery & select, size_t max_expanded_ast_elements);
-    static void visit(ASTSelectWithUnionQuery & select, ExpandedASTBudget & budget);
+    static void visit(ASTSelectWithUnionQuery & select, size_t max_expanded_ast_elements, Mode mode = Mode::Normal);
+    static void visit(ASTSelectWithUnionQuery & select, ExpandedASTBudget & budget, Mode mode = Mode::Normal);
 
 private:
     static void visit(ASTPtr & ast, const Data & data);

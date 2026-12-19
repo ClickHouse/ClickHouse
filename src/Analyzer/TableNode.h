@@ -50,8 +50,8 @@ public:
         QueryTreeNodePtr materialized_cte_subquery_,
         const ContextPtr & context_);
 
-    /// Replace the placeholder storage with the real StorageMemory from the temporary table holder.
-    void finalizeMaterializedCTE(TemporaryTableHolder temporary_table_holder_, const ContextPtr & context_);
+    /// Create a temporary `Memory` table matching the resolved subquery and replace the placeholder.
+    void finalizeMaterializedCTE(const ContextPtr & context_);
 
     /// Adopt another (canonical) MaterializedCTE for this node, replacing its own.
     /// Used to merge duplicate materialized CTEs created for cloned WITH definitions

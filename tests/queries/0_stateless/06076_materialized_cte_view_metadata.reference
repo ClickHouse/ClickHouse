@@ -1,0 +1,43 @@
+ATTACH MATERIALIZED VIEW _ UUID '<uuid>' TO INNER UUID '<uuid>'
+(
+    `k` UInt8,
+    `hit` UInt8
+)
+ENGINE = Memory
+DEFINER = default SQL SECURITY DEFINER
+AS WITH
+    m AS MATERIALIZED
+    (
+        SELECT 2 AS x
+    )
+SELECT
+    a.x AS k,
+    a.x IN m AS hit
+FROM
+m AS a
+
+ATTACH VIEW _ UUID '<uuid>'
+(
+    `bare` UInt8,
+    `wrapped` UInt8
+)
+SQL SECURITY INVOKER
+AS WITH
+    `my m` AS MATERIALIZED
+    (
+        SELECT generateUUIDv4() AS u
+    ),
+    d AS
+    (
+        SELECT u
+        FROM
+        `my m`
+    )
+SELECT
+    a.x IN `my m` AS bare,
+    a.x IN `my m` AS wrapped
+FROM
+d AS a(x)
+
+1	1
+0

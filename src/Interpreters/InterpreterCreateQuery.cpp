@@ -3061,7 +3061,8 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
             *create.select,
             isFreshDefinition(mode) || is_fresh_secondary_create
                 ? getContext()->getSettingsRef()[Setting::max_expanded_ast_elements].value
-                : 0);
+                : 0,
+            ApplyWithSubqueryVisitor::Mode::ViewDefinition);
         AddDefaultDatabaseVisitor visitor(getContext(), current_database);
         visitor.visit(*create.select);
     }

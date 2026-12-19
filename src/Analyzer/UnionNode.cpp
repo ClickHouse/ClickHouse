@@ -336,6 +336,7 @@ QueryTreeNodePtr UnionNode::cloneImpl() const
     result_union_node->recursive_cte_table = recursive_cte_table;
     result_union_node->recursive_cte_key_columns = recursive_cte_key_columns;
     result_union_node->cte_name = cte_name;
+    result_union_node->expanded_cte = expanded_cte;
 
     return result_union_node;
 }

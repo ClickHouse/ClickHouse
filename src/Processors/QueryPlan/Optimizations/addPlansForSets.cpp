@@ -15,13 +15,15 @@
 namespace DB::QueryPlanOptimizations
 {
 
-bool addPlansForSets(const QueryPlanOptimizationSettings & optimization_settings, QueryPlan & root_plan, QueryPlan::Node & node, QueryPlan::Nodes & nodes)
+bool addPlansForSets(const QueryPlanOptimizationSettings & optimization_settings, QueryPlan & root_plan, const Stack & stack, QueryPlan::Nodes & nodes)
 {
+    auto & node = *stack.back().node;
     auto * delayed = typeid_cast<DelayedCreatingSetsStep *>(node.step.get());
     if (!delayed)
         return false;
 
-    auto plans = DelayedCreatingSetsStep::makePlansForSets(std::move(*delayed), optimization_settings);
+    auto plans = DelayedCreatingSetsStep::makePlansForSets(
+        std::move(*delayed), optimization_settings, collectOuterMaterializedCTEs(root_plan, stack));
     node.children.reserve(1 + plans.size());
 
     SharedHeaders input_headers;

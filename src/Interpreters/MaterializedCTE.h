@@ -78,6 +78,8 @@ struct MaterializedCTE
     const std::string cte_name;
     /// Temporary table name
     const std::string temporary_table_name;
+    /// `materializeExpandedCTEs` already established sharing within one invocation of a stored view.
+    bool is_view_expansion = false;
     /// The CTE is referenced from a recursive member of a recursive CTE, so it is never inlined.
     bool is_referenced_from_recursive_cte_member = false;
     /// Query Plan for the CTE

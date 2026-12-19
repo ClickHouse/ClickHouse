@@ -6,6 +6,7 @@
 
 #include <Parsers/SelectUnionMode.h>
 
+#include <Analyzer/ExpandedCTE.h>
 #include <Analyzer/IQueryTreeNode.h>
 #include <Analyzer/ListNode.h>
 #include <Analyzer/RecursiveCTE.h>
@@ -207,6 +208,9 @@ public:
     {
         cte_name = std::move(cte_name_value);
     }
+
+    /// See `QueryNode::expanded_cte`.
+    ExpandedCTEPtr expanded_cte;
 
     /// Get union mode
     [[nodiscard]] SelectUnionMode getUnionMode() const

@@ -220,7 +220,7 @@ struct CTEsToMaterialize
                 for (const auto & cte : collectMaterializedCTEsFromQueryTree(replicas->getQueryTree()))
                     addCTE(cte);
             }
-            /// A deferred build of these sets strips the gates of their own plans.
+            /// A deferred build of these sets can rely on gates outside the extracted subtree.
             else if (const auto * delayed = typeid_cast<const DelayedCreatingSetsStep *>(step))
             {
                 for (const auto & set : delayed->getSets())
@@ -383,7 +383,7 @@ size_t tryConvertJoinToIn(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
     auto in_source = std::make_unique<QueryPlan>(QueryPlan::extractSubplan(rhs_in_node, nodes));
     in_source->setMaxThreads(settings.source_plan->getMaxThreads());
     in_source->setConcurrencyControl(settings.source_plan->getConcurrencyControl());
-    /// An in-place build of the set materializes these CTEs first; a deferred build strips the steps and uses the outer gate.
+    /// An in-place build needs all these gates. A deferred build drops only those covered by an enclosing gate.
     for (auto it = right_ctes.ctes.rbegin(); it != right_ctes.ctes.rend(); ++it)
         in_source->addStep(std::make_unique<DelayedMaterializingCTEsStep>(
             in_source->getCurrentHeader(), VectorWithMemoryTracking<MaterializedCTEPtr>{*it}));

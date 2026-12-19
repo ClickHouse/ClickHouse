@@ -1,4 +1,6 @@
 #include <Analyzer/TableNode.h>
+#include <Analyzer/QueryNode.h>
+#include <Analyzer/UnionNode.h>
 
 #include <IO/WriteBuffer.h>
 #include <IO/WriteHelpers.h>
@@ -127,11 +129,24 @@ TableNode::TableNode(
     setTemporaryTableName(materialized_cte->temporary_table_name);
 }
 
-void TableNode::finalizeMaterializedCTE(TemporaryTableHolder temporary_table_holder_, const ContextPtr & context_)
+void TableNode::finalizeMaterializedCTE(const ContextPtr & context_)
 {
-    auto real_storage = temporary_table_holder_.getTable();
+    const auto & subquery = getMaterializedCTESubquery();
+    const auto & projection = subquery->as<QueryNode>()
+        ? subquery->as<QueryNode>()->getProjectionColumns()
+        : subquery->as<UnionNode &>().computeProjectionColumns();
+
+    NamesAndTypesList columns;
+    for (const auto & column : projection)
+        columns.emplace_back(column.name, column.type);
+
+    TemporaryTableHolder holder(
+        context_->getQueryContext(), ColumnsDescription(std::move(columns), false), ConstraintsDescription{},
+        nullptr /*query*/, true /*create_for_global_subquery*/);
+
+    auto real_storage = holder.getTable();
     materialized_cte->storage = real_storage;
-    materialized_cte->table_holder = std::move(temporary_table_holder_);
+    materialized_cte->table_holder = std::move(holder);
     typeid_cast<StorageMemory *>(real_storage.get())->setMaterializedCTE(materialized_cte);
     updateStorage(std::move(real_storage), context_);
 }

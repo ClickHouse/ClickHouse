@@ -5,6 +5,7 @@
 
 #include <Core/NamesAndTypes.h>
 
+#include <Analyzer/ExpandedCTE.h>
 #include <Analyzer/HashUtils.h>
 #include <Analyzer/IQueryTreeNode.h>
 #include <Analyzer/ListNode.h>
@@ -161,6 +162,9 @@ public:
     {
         cte_name = std::move(cte_name_value);
     }
+
+    /// Only on expanded references, independent of the flags used for identifier resolution.
+    ExpandedCTEPtr expanded_cte;
 
     /// Returns true if query node is a MATERIALIZED CTE, false otherwise
     [[nodiscard]] bool isMaterialized() const noexcept

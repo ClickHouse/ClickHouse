@@ -96,16 +96,17 @@ void ApplyWithSubqueryVisitor::visit(ASTSelectQuery & select, size_t max_expande
     visit(select, data);
 }
 
-void ApplyWithSubqueryVisitor::visit(ASTSelectWithUnionQuery & select, size_t max_expanded_ast_elements)
+void ApplyWithSubqueryVisitor::visit(ASTSelectWithUnionQuery & select, size_t max_expanded_ast_elements, Mode mode)
 {
     ExpandedASTBudget budget(max_expanded_ast_elements, select);
-    visit(select, budget);
+    visit(select, budget, mode);
 }
 
-void ApplyWithSubqueryVisitor::visit(ASTSelectWithUnionQuery & select, ExpandedASTBudget & budget)
+void ApplyWithSubqueryVisitor::visit(ASTSelectWithUnionQuery & select, ExpandedASTBudget & budget, Mode mode)
 {
     Data data;
     data.budget = &budget;
+    data.mode = mode;
     visit(select, data);
 }
 
@@ -203,6 +204,13 @@ void ApplyWithSubqueryVisitor::visitSelectQuery(ASTSelectQuery & ast, const Data
                 /// the name hide a common table expression of the same name of an enclosing query.
                 if (ast_with_elem)
                 {
+                    if (new_data->mode == Mode::ViewDefinition && ast_with_elem->is_materialized)
+                    {
+                        /// A second traversal must keep the origin shared with already expanded references.
+                        auto & subquery = ast_with_elem->subquery->as<ASTSubquery &>();
+                        if (subquery.cte_name.empty() && !subquery.materialized_cte_origin)
+                            subquery.materialized_cte_origin = std::make_shared<const MaterializedCTEOrigin>();
+                    }
                     /// In the scope of a recursive member the two tables it reads have priority over what the
                     /// member declares itself, so such a declaration is not reachable by its name.
                     if (!isTableOfKeyedRecursiveCTE(keyed_recursive_member_of, ast_with_elem->name))

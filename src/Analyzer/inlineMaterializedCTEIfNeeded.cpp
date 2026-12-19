@@ -83,6 +83,13 @@ MaterializedCTEUseCount mergeDuplicateMaterializedCTEs(const QueryTreeNodePtr & 
         if (!table_node->isMaterializedCTE())
             return;
 
+        /// Do not undo declaration and invocation boundaries established by `materializeExpandedCTEs`.
+        if (table_node->getMaterializedCTE()->is_view_expansion)
+        {
+            ++use_count[table_node->getMaterializedCTE()];
+            return;
+        }
+
         const auto & subquery = table_node->getMaterializedCTESubquery();
         MergeKey key{table_node->getMaterializedCTE()->cte_name, subquery->getTreeHash(compare_options)};
 
