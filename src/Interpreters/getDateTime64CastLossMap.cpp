@@ -4,6 +4,7 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeDateTime64.h>
+#include <DataTypes/DataTypeFixedArray.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -14,6 +15,7 @@
 #include <DataTypes/NullableUtils.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnDecimal.h>
+#include <Columns/ColumnFixedArray.h>
 #include <Columns/ColumnMap.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnTuple.h>
@@ -189,6 +191,20 @@ ColumnPtr getDateTime64CastLossMap(
         }
         return result;
     }
+
+    /// A `FixedArray` converts element by element, as an `Array` of the same elements does, so its timestamps are
+    /// checked through the `Array` representation. A `FixedArray` target differs from an `Array` target only in
+    /// the array sizes, and the rows of the wrong sizes are handled by the caller, see `Set::castToKeyType`.
+    if (const auto * from_fixed_array = typeid_cast<const DataTypeFixedArray *>(from_type.get()))
+        return getDateTime64CastLossMap(
+            {assert_cast<const ColumnFixedArray &>(*column).convertToArray(),
+             make_intrusive<DataTypeArray>(from_fixed_array->getNestedType()),
+             source.name},
+            to_type, cache);
+
+    if (const auto * to_fixed_array = typeid_cast<const DataTypeFixedArray *>(to_type.get()))
+        return getDateTime64CastLossMap(
+            {column, from_type, source.name}, make_intrusive<DataTypeArray>(to_fixed_array->getNestedType()), cache);
 
     if (const auto * from_map = typeid_cast<const DataTypeMap *>(from_type.get()))
         return getDateTime64CastLossMap(

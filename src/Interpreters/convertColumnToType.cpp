@@ -21,6 +21,7 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeFixedArray.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -339,7 +340,7 @@ std::optional<ColumnPtr> tryConvertBetweenDateAndDateTimeColumnNative(
 /// round-trip the `Field` tag for `Bool`: a `DataTypeBool` column is a plain `ColumnUInt8`, so `get`
 /// yields a `UInt64` `Field`. `convertFieldToType` keys on that tag (e.g. `Bool -> String` gives
 /// 'true'/'false' for a `Bool` field but '1'/'0' for a `UInt64` one), so re-tag `Bool` values in the
-/// reconstructed field - recursing through `Array`/`Tuple`/`Map` and unwrapping `Nullable`/
+/// reconstructed field - recursing through `Array`/`FixedArray`/`Tuple`/`Map` and unwrapping `Nullable`/
 /// `LowCardinality` - so the delegated `convertFieldToType` sees what it would for a genuine value of
 /// `from`. Verified by `gtest_convert_column_to_type`.
 ///
@@ -363,6 +364,13 @@ void retagBoolInField(Field & field, const DataTypePtr & type)
     {
         for (auto & element : field.safeGet<Array>())
             retagBoolInField(element, array_type->getNestedType());
+        return;
+    }
+
+    if (const auto * fixed_array_type = typeid_cast<const DataTypeFixedArray *>(unwrapped.get()))
+    {
+        for (auto & element : field.safeGet<Array>())
+            retagBoolInField(element, fixed_array_type->getNestedType());
         return;
     }
 
@@ -395,9 +403,23 @@ void retagBoolInField(Field & field, const DataTypePtr & type)
 /// that range, and inserting it into a `DateTime` column would truncate it modulo 2^32, so such a value is not
 /// representable. This guards the `Field` fallback whatever wraps the source (`Nullable`, `LowCardinality`, the
 /// active alternative of `Dynamic`/`Variant`) or the target; the plain types take the same check in
-/// `tryConvertBetweenDateAndDateTimeColumnNative`. Composites are not covered: inside `Array`/`Tuple`/`Map`,
-/// `convertFieldToType` does not convert `Date` -> `DateTime` at all (pre-existing; the composite step of
-/// closing B3).
+/// `tryConvertBetweenDateAndDateTimeColumnNative`. The elements of `Array`, `FixedArray`, `Tuple` and `Map`
+/// are checked as well: `convertFieldToType` forwards the element type of the source to their conversion, so
+/// a `Date` element converted to `DateTime` keeps its exact timestamp as well, and a wrapped timestamp would
+/// make a literal set match a different value.
+bool dateTimeValueFitsStorage(const Field & field, const IDataType & type);
+
+/// `dateTimeValueFitsStorage` for every element of an `Array` `field` of elements of `element_type`.
+bool dateTimeValuesFitStorage(const Field & field, const IDataType & element_type)
+{
+    if (field.getType() != Field::Types::Array)
+        return true;
+    for (const auto & element : field.safeGet<Array>())
+        if (!dateTimeValueFitsStorage(element, element_type))
+            return false;
+    return true;
+}
+
 bool dateTimeValueFitsStorage(const Field & field, const IDataType & type)
 {
     if (field.isNull())
@@ -407,6 +429,39 @@ bool dateTimeValueFitsStorage(const Field & field, const IDataType & type)
         return dateTimeValueFitsStorage(field, *nullable->getNestedType());
     if (const auto * low_cardinality = typeid_cast<const DataTypeLowCardinality *>(&type))
         return dateTimeValueFitsStorage(field, *low_cardinality->getDictionaryType());
+
+    if (const auto * array = typeid_cast<const DataTypeArray *>(&type))
+        return dateTimeValuesFitStorage(field, *array->getNestedType());
+    if (const auto * fixed_array = typeid_cast<const DataTypeFixedArray *>(&type))
+        return dateTimeValuesFitStorage(field, *fixed_array->getNestedType());
+    if (const auto * map = typeid_cast<const DataTypeMap *>(&type))
+    {
+        if (field.getType() != Field::Types::Map)
+            return true;
+        for (const auto & entry : field.safeGet<Map>())
+        {
+            const auto & key_value = entry.safeGet<Tuple>();
+            if (key_value.size() != 2)
+                continue;
+            if (!dateTimeValueFitsStorage(key_value[0], *map->getKeyType())
+                || !dateTimeValueFitsStorage(key_value[1], *map->getValueType()))
+                return false;
+        }
+        return true;
+    }
+    if (const auto * tuple = typeid_cast<const DataTypeTuple *>(&type))
+    {
+        if (field.getType() != Field::Types::Tuple)
+            return true;
+        const auto & values = field.safeGet<Tuple>();
+        const auto & elements = tuple->getElements();
+        if (values.size() != elements.size())
+            return true;
+        for (size_t i = 0; i < values.size(); ++i)
+            if (!dateTimeValueFitsStorage(values[i], *elements[i]))
+                return false;
+        return true;
+    }
 
     if (!WhichDataType(type).isDateTime())
         return true;

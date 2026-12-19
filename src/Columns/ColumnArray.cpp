@@ -968,7 +968,8 @@ void ColumnArray::getExtremes(Field & min, Field & max, size_t start, size_t end
     {
         if (compareAt(i, min_idx, *this, /* nan_direction_hint = */ 1) < 0)
             min_idx = i;
-        else if (compareAt(i, max_idx, *this, /* nan_direction_hint = */ -1) > 0)
+        /// Not `else`: with NaNs, a new minimum can be a new maximum as well, like `[1]` after `[NaN]`.
+        if (compareAt(i, max_idx, *this, /* nan_direction_hint = */ -1) > 0)
             max_idx = i;
     }
 

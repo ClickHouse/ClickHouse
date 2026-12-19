@@ -269,6 +269,10 @@ private:
     /// not hold exactly.
     ColumnPtr castToKeyType(const ColumnWithTypeAndName & column, size_t key, ColumnPtr & non_member_rows) const;
 
+    /// The same for an already materialized `probe` without `LowCardinality` and a `key_type` without `FixedArray`.
+    /// `castToKeyType` converts to a key type with a `FixedArray` through it, see there.
+    ColumnPtr castToType(const ColumnWithTypeAndName & probe, const DataTypePtr & key_type, ColumnPtr & non_member_rows) const;
+
     template <typename Method>
     size_t insertFromBlockImpl(
         Method & method,
