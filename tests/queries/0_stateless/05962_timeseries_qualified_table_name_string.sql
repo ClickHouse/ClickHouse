@@ -12,7 +12,9 @@ CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.ts ENGINE = TimeSeries;
 INSERT INTO ts (metric_name, tags, samples) VALUES ('m_current', map(), [(toDateTime64(1, 3), 11.)]);
 INSERT INTO {CLICKHOUSE_DATABASE_1:Identifier}.ts (metric_name, tags, samples) VALUES ('m_other', map(), [(toDateTime64(1, 3), 22.)]);
 
-SELECT 'unqualified', sum(arraySum(x -> x.2, samples)) FROM timeSeriesSamples('ts');
+-- Parallel replicas are disabled for this query: the initiator sends the argument of `timeSeriesSamples` to the
+-- replicas unqualified, so they look the table up in the `default` database, see https://github.com/ClickHouse/ClickHouse/issues/118130.
+SELECT 'unqualified', sum(arraySum(x -> x.2, samples)) FROM timeSeriesSamples('ts') SETTINGS enable_parallel_replicas = 0;
 SELECT 'two_strings', sum(arraySum(x -> x.2, samples)) FROM timeSeriesSamples({CLICKHOUSE_DATABASE_1:String}, 'ts');
 SELECT 'one_qualified_string', sum(arraySum(x -> x.2, samples)) FROM timeSeriesSamples({CLICKHOUSE_DATABASE_1:String} || '.ts');
 SELECT 'tags', metric_name FROM timeSeriesTags({CLICKHOUSE_DATABASE_1:String} || '.ts');
