@@ -9,7 +9,9 @@
 #include <Common/Exception.h>
 #include <Common/ProfileEvents.h>
 
+#include <optional>
 #include <shared_mutex>
+#include <utility>
 #include <base/arithmeticOverflow.h>
 
 namespace DB::ErrorCodes
@@ -44,6 +46,9 @@ void Prefetcher::init(
     const std::atomic<int> * is_cancelled)
 {
     min_bytes_for_seek = options.min_bytes_for_seek;
+    min_bytes_for_page_read = min_bytes_for_seek;
+    cache_min_bytes_for_seek = std::min(options.format.parquet.filesystem_cache_min_bytes_for_seek, min_bytes_for_seek);
+    cache_min_bytes_for_page_read = std::min(options.format.parquet.filesystem_cache_min_column_chunk_bytes_for_page_read, min_bytes_for_seek);
     bytes_per_read_task = options.bytes_per_read_task;
     parser_shared_resources = parser_shared_resources_;
     determineReadModeAndFileSize(reader_, options, is_cancelled);
@@ -121,6 +126,11 @@ bool Prefetcher::readsInBackground() const
 bool Prefetcher::readsThroughPageCache() const
 {
     return read_mode == ReadMode::RandomRead && reader->readsThroughPageCache();
+}
+
+bool Prefetcher::isRangeCachedLocally(size_t offset, size_t size) const
+{
+    return read_mode == ReadMode::RandomRead && reader->isRangeCachedLocally(offset, size);
 }
 
 void Prefetcher::readSync(char * to, size_t n, size_t offset)
@@ -248,6 +258,35 @@ void Prefetcher::finalizeRanges()
             }
         }
         tail = {};
+    }
+
+    /// If everything the reads cover with the cache seek threshold is in a local cache, the cache thresholds replace the file's.
+    if ((cache_min_bytes_for_seek < min_bytes_for_seek || cache_min_bytes_for_page_read < min_bytes_for_page_read)
+        && read_mode == ReadMode::RandomRead)
+    {
+        bool all_cached = true;
+        std::optional<std::pair<size_t, size_t>> run;
+        for (const RangeState & range : ranges)
+        {
+            if (range.request->state.load(std::memory_order_relaxed) != RequestState::State::HasRange)
+                continue;
+            if (run && !gapAtLeast(run->second, range.start, cache_min_bytes_for_seek))
+            {
+                run->second = std::max(run->second, range.end);
+                continue;
+            }
+            if (run && !reader->isRangeCachedLocally(run->first, run->second - run->first))
+            {
+                all_cached = false;
+                break;
+            }
+            run.emplace(range.start, range.end);
+        }
+        if (all_cached && run && reader->isRangeCachedLocally(run->first, run->second - run->first))
+        {
+            min_bytes_for_seek = cache_min_bytes_for_seek;
+            min_bytes_for_page_read = cache_min_bytes_for_page_read;
+        }
     }
 }
 
@@ -472,7 +511,7 @@ VectorWithMemoryTracking<PrefetchHandle> Prefetcher::splitRange(
             }
 
             /// If the request is already short, don't split it, and try to coalesce with other ranges.
-            if (range.length() < min_bytes_for_seek)
+            if (range.length() < min_bytes_for_page_read)
             {
                 pickRangesAndCreateTaskIfNotExists(parent_req, request, /*splitting=*/ true, subrange_start, subrange_end, std::move(lock));
             }

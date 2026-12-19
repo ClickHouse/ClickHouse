@@ -32,7 +32,7 @@ L&#39;analyseur est l&#39;infrastructure d&#39;analyse et de planification des r
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
-Active les fonctions de hachage expérimentales
+N&#39;a aucun effet. Aucune fonction de hachage ne nécessite actuellement ce paramètre. Il est conservé afin que les requêtes et les settings profiles qui le définissent continuent de fonctionner.
 
 ## allow_experimental_iceberg_compaction {#allow_experimental_iceberg_compaction}
 
@@ -54,13 +54,15 @@ Active les fonctions expérimentales de traitement du langage naturel.
 
 ## allow_experimental_parallel_reading_from_replicas {#allow_experimental_parallel_reading_from_replicas}
 
-**Alias** : `enable_parallel_replicas`
+**alias** : `enable_parallel_replicas`
 
 <SettingsInfoBlock type="UInt64" default_value="0" />
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "24.10"},{"label": "0"},{"label": "Les répliques parallèles avec tâches de lecture sont passées au niveau bêta. Ce paramètre est également connu sous son alias `enable_parallel_replicas`."}]}]} />
 
 Utilise jusqu’à `max_parallel_replicas` répliques de chaque shard pour exécuter les requêtes SELECT. La lecture est parallélisée et coordonnée dynamiquement. 0 - désactivé, 1 - activé, avec désactivation silencieuse en cas d’échec, 2 - activé, avec levée d’une exception en cas d’échec
+
+Avec [parallel&#95;replicas&#95;plan&#95;based](/fr/reference/settings/session-settings/parallel-replicas#parallel_replicas_plan_based), les répliques n’acceptent les fragments de plan de l’initiateur que si le cluster défini dans [cluster&#95;for&#95;parallel&#95;replicas](/fr/reference/settings/session-settings/cluster#cluster_for_parallel_replicas) possède un `secret`, identique sur tous ses serveurs, ou si le paramètre du serveur `process_query_plan_packet` est activé sur les répliques. Sinon, toute requête utilisant les répliques parallèles échoue. Pour une table `Distributed` ou pour les fonctions de table `cluster` et `remote` appliquées à un cluster nommé, les répliques sont celles de ce cluster, et c’est ce cluster qui doit disposer du `secret`.
 
 ## allow_experimental_shuffle_query {#allow_experimental_shuffle_query}
 
