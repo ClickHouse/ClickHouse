@@ -330,9 +330,7 @@ spec:
     unhealthyPodEvictionPolicy: AlwaysAllow
 ```
 
-<div id="pdb-policies">
-  ### Políticas {#pdb-policies}
-</div>
+### Políticas {#pdb-policies}
 
 `spec.podDisruptionBudget.policy` permite escolher **com que nível de rigor** o operador gerencia os PDBs:
 
@@ -341,6 +339,8 @@ spec:
 | `Enabled` (default) | O operador cria e atualiza o PDB em toda reconciliação. Esse é o padrão seguro para produção.                                                                                                                  |
 | `Disabled`          | O operador **não** cria PDBs e **exclui** quaisquer PDBs existentes com rótulos correspondentes. Útil para clusters de desenvolvimento em que toda interrupção voluntária deve ser permitida.                  |
 | `Ignored`           | O operador não cria nem exclui PDBs. Os PDBs existentes são mantidos como estão. Use esta opção quando outro sistema (por exemplo, admissão de políticas ou uma ferramenta GitOps) gerencia os PDBs para você. |
+
+Com `Enabled`, o operador exclui os PDBs enquanto o cluster estiver [escalonado para zero](/pt-BR/products/kubernetes-operator/guides/scaling#scaling-to-zero), já que não resta nenhum pod a proteger.
 
 Exemplo — desative completamente o gerenciamento de PDBs em um cluster de desenvolvimento:
 
@@ -890,26 +890,23 @@ Defina `--disable-version-update-checks=true` em ambientes isolados da internet 
   ## Configurações do ClickHouse {#clickhouse-settings}
 </div>
 
-<div id="default-user-password">
-  ### Senha do usuário `default` {#default-user-password}
-</div>
+### Senha do usuário `default` {#default-user-password}
 
 `spec.settings.defaultUserPassword` define a senha do usuário `default` integrado.
-Forneça o valor de uma chave em um Secret (recomendado) ou em um ConfigMap que
-você criar, em vez de inseri-lo diretamente no CR:
+Forneça o valor de uma chave em um Secret que você criar, em vez de
+inseri-lo diretamente no CR:
 
 ```yaml
 spec:
   settings:
     defaultUserPassword:
       passwordType: password   # default; see "Password types" below
-      secret:                  # exactly one of secret or configMap
-        name: clickhouse-password   # name of the Secret/ConfigMap
+      secret:
+        name: clickhouse-password   # name of the Secret
         key: password               # the key inside it, not the password value
 ```
 
-Forneça exatamente um entre `secret` e `configMap`, cada opção com `name` (o objeto)
-e `key` (a entrada que contém a senha).
+Defina tanto `name` (o Secret) quanto `key` (a entrada que contém a senha).
 
 <div id="password-types">
   #### Tipos de senha {#password-types}
@@ -970,13 +967,15 @@ spec:
         key: password
 ```
 
-<div id="using-configmap-for-user-passwords">
-  #### Usando um ConfigMap {#using-configmap-for-user-passwords}
-</div>
+#### Usando um ConfigMap (obsoleto) {#using-configmap-for-user-passwords}
 
-Um ConfigMap funciona da mesma forma, mas seu conteúdo não é protegido como o de um Secret.
-Use-o apenas para valores não sensíveis ou já hasheados, como um
-digest `password_sha256_hex`:
+<Warning>
+  A fonte `configMap` está obsoleta e foi removida na `v1alpha2`. Os ConfigMaps
+  não são protegidos como os Secrets, e hashes de senha sem salt podem ser quebrados por força bruta.
+  Em vez disso, armazene a senha, em texto simples ou já hashed, em um Secret.
+</Warning>
+
+Um ConfigMap funciona da mesma forma que um Secret, mas seu conteúdo não é protegido:
 
 ```yaml
 spec:
@@ -1046,9 +1045,7 @@ spec:
         readOnly: true
 ```
 
-<div id="database-sync">
-  ### Sincronização do banco de dados {#database-sync}
-</div>
+### Sincronização do banco de dados {#database-sync}
 
 Ative a sincronização automática do banco de dados para novas réplicas:
 
@@ -1060,11 +1057,11 @@ spec:
 
 Quando ativado, o operador sincroniza as tabelas Replicated e de integração para novas réplicas.
 
-Cada pod do Kubernetes de réplica tem a gate de readiness `clickhouse.com/ReplicaInitialized`; portanto, uma nova réplica é publicada pelo Service headless público somente depois que o operador conclui sua inicialização: o banco de dados `default` é convertido para o engine Replicated e o schema é sincronizado. Até então, o operador e as outras réplicas a acessam por meio de seu Service interno. Com `enableDatabaseSync: false`, o operador marca as réplicas como inicializadas imediatamente; portanto, a readiness depende apenas das probes do contêiner.
+Cada pod do Kubernetes de réplica tem a gate de readiness `clickhouse.com/ReplicaInitialized`; portanto, uma nova réplica é publicada pelo Service headless público somente depois que o operador conclui sua inicialização: o banco de dados `default` é convertido para o engine Replicated e o schema é sincronizado. Até então, o operador e as outras réplicas a acessam por meio de seu Service interno. Com `enableDatabaseSync: false`, o operador marca as réplicas como inicializadas imediatamente; portanto, a readiness depende apenas das sondas do contêiner.
 
 O operador nunca exclui um banco de dados `default` não Replicated que contém dados. Essa réplica ainda começa a atender ao tráfego de clientes após a preparação do schema, mas o cluster informa `SchemaInSync=False` com o motivo `DefaultDatabaseNotReplicated` até que você resolva esse banco de dados por conta própria.
 
-Antes de remover uma réplica durante a redução de escala, o operador primeiro remove o tráfego de clientes dela, aguarda até que ela deixe de ser publicada, replica os dados restantes para as réplicas sobreviventes e só então a exclui.
+Antes de remover uma réplica durante o scale-down, o operador descarrega o tráfego de clientes dela, replica os dados restantes para as réplicas sobreviventes e só então a exclui. Ao ser desligada, a réplica aguarda até um minuto para que as réplicas sobreviventes obtenham as partes de dados que existem apenas nela. O [escalonamento para zero](/pt-BR/products/kubernetes-operator/guides/scaling#scaling-to-zero) não deixa réplicas sobreviventes; portanto, cada réplica mantém seus dados em seu volume.
 
 ### Logging do servidor {#server-logging}
 

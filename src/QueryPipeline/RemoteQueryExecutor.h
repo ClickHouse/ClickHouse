@@ -63,10 +63,11 @@ public:
         std::shared_ptr<TaskIterator> task_iterator = nullptr;
         std::shared_ptr<ParallelReplicasReadingCoordinator> parallel_reading_coordinator = nullptr;
         std::optional<IConnections::ReplicaInfo> replica_info = {};
-        /// Exclude a parallel replica that does not have a table of the query, if it fails on it before it is given ranges,
-        /// instead of failing the query. For a read of plan-based parallel replicas, whose connection checks no table, and for
-        /// a distributed `INSERT SELECT`, whose replicas need the source and the target table.
-        bool skip_replica_without_table = false;
+        /// Exclude a parallel replica that does not have a table of the query, or whose table differs from the one in the
+        /// shipped plan, if it fails on it before it is given ranges, instead of failing the query. For a read of plan-based
+        /// parallel replicas, whose connection checks no table, and for a distributed `INSERT SELECT`, whose replicas need
+        /// the source and the target table.
+        bool skip_replica_that_cannot_read_table = false;
     };
 
     /// Identifies the shard this executor reads for, for introspection (OpenTelemetry span
@@ -394,7 +395,7 @@ private:
     bool shouldIgnoreShardException(int exception_code) const;
 
     /// Excludes a parallel replica that does not have a table of the query, if it failed on it before it was given ranges.
-    bool skipParallelReplicaWithoutTable(const Exception & exception) TSA_REQUIRES(was_cancelled_mutex);
+    bool skipParallelReplicaThatCannotReadTable(const Exception & exception) TSA_REQUIRES(was_cancelled_mutex);
 
     /** Unknown packet was received from replica. No need in receiving more packets or
       * requesting to cancel query execution
@@ -440,8 +441,8 @@ private:
 
     /// If wasn't sent yet, send request to cancel all connections to replicas
     void cancelUnlocked() TSA_REQUIRES(was_cancelled_mutex);
-    /// `reason` goes to the log
-    void tryCancel(const char * reason) TSA_REQUIRES(was_cancelled_mutex);
+    /// `reason` goes to the log. `wait_for_packet_in_flight` keeps the connections on a packet boundary, for `finish` to drain.
+    void tryCancel(const char * reason, bool wait_for_packet_in_flight) TSA_REQUIRES(was_cancelled_mutex);
 
     /// Returns true if query was sent
     bool isQueryPending() const;
