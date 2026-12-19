@@ -6,25 +6,13 @@
 1
 -- additional_result_filter
 1
--- query_plan_lower_array_join_function = 0 keeps the function
-0
--- same rows with and without the step
+-- the rows
 1	1	0
 1	1	0
 2	1	0
 2	1	1
 2	2	0
 2	2	1
-1	1	0
-1	1	0
-2	1	0
-2	1	1
-2	2	0
-2	2	1
-0
-1
-1
-2
 0
 1
 1

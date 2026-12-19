@@ -114,7 +114,6 @@ struct Optimization
         /// sequential filters. fuseFilterIntoArrayJoin can't reproduce that, so it won't fuse a multi-atom
         /// AND in this mode.
         bool short_circuit_function_evaluation_disabled = false;
-        bool lower_array_join_function = false;
         bool enable_lazy_columns_replication = false;
         bool filter_push_down_below_limit_by = true;
     };
@@ -317,7 +316,7 @@ inline const auto & getOptimizations()
          &QueryPlanOptimizationSettings::short_circuit_constant_false_join},
         {tryRemoveUnusedJoin, "removeUnusedJoin", &QueryPlanOptimizationSettings::remove_unused_joins},
         /// the steps that other optimizations create after `lowerArrayJoinFunctions`
-        {tryLowerArrayJoinFunction, "lowerArrayJoinFunction", &QueryPlanOptimizationSettings::lower_array_join_function},
+        {tryLowerArrayJoinFunction, "lowerArrayJoinFunction", &QueryPlanOptimizationSettings::optimize_plan},
         {tryLiftUpArrayJoin, "liftUpArrayJoin", &QueryPlanOptimizationSettings::lift_up_array_join},
         {tryPushDownLimit, "pushDownLimit", &QueryPlanOptimizationSettings::push_down_limit},
         {tryPushBucketTopKIntoAggregation, "aggregationBucketTopK", &QueryPlanOptimizationSettings::aggregation_bucket_top_k},

@@ -697,7 +697,6 @@ std::unordered_map<String, CHSetting> performanceSettings
        {"query_plan_lazy_materialization_for_join", trueOrFalseSetting},
        {"query_plan_lift_up_array_join", trueOrFalseSetting},
        {"query_plan_lift_up_union", trueOrFalseSetting},
-       {"query_plan_lower_array_join_function", trueOrFalseSetting},
        {"query_plan_max_limit_for_join_lazy_indexing", CHSetting(highRange, {}, false)},
        {"query_plan_max_set_size_for_projection_match",
         CHSetting(
@@ -1576,7 +1575,6 @@ std::unordered_map<String, CHSetting> serverSettings = {
     {"keeper_map_strict_mode", trueOrFalseSettingNoOracle},
     {"kill_throw_if_noop", trueOrFalseSettingNoOracle},
     {"least_greatest_legacy_null_behavior", trueOrFalseSettingNoOracle},
-    {"legacy_array_join_function_nondeterministic_evaluation", trueOrFalseSettingNoOracle},
     {"legacy_column_name_of_tuple_literal", trueOrFalseSettingNoOracle},
     /// No oracle: it restores the old meaning of `max_rows_in_join` / `max_bytes_in_join` (both
     /// fuzzed below), so reaching one spills further instead of failing the query.

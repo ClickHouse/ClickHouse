@@ -128,11 +128,10 @@ SELECT 'side-effecting conjunct pushed below the aggregation', count() FROM (EXP
     SELECT a, count() AS cnt FROM having_prefilter GROUP BY a HAVING cnt > 3 AND sleep(0.001) = 0
 ) WHERE explain LIKE '%HAVING pre-filter: count() > 3%';
 
--- `query_plan_lower_array_join_function` moves the arrayJoin into its own step above an arrayJoin-free
+-- the lowering moves the arrayJoin into its own step above an arrayJoin-free
 -- filter that holds the bound, so the annotation is applied to that filter.
 SELECT 'array join lowered out of the having', count() FROM (EXPLAIN actions = 1
     SELECT a, count() AS cnt FROM having_prefilter GROUP BY a HAVING cnt > 3 AND arrayJoin([1, 2, 2]) = 2
-    SETTINGS query_plan_lower_array_join_function = 1
 ) WHERE explain LIKE '%HAVING pre-filter: count() > 3%';
 
 -- A stateful outer condition is not merged into the HAVING filter, so it sees only the groups the HAVING
@@ -240,12 +239,6 @@ SELECT 'non-deterministic conjunct over the aggregate', count() FROM (EXPLAIN ac
     SELECT a, count() AS cnt FROM having_prefilter GROUP BY a HAVING cnt > 3 AND rand(cnt) % 2 = 0
 ) WHERE explain LIKE '%HAVING pre-filter%';
 
--- Lowering would move the arrayJoin out of this filter, as in the applied cell above, so pin it off.
-SELECT 'array join in having', count() FROM (EXPLAIN actions = 1
-    SELECT a, count() AS cnt FROM having_prefilter GROUP BY a HAVING cnt > 3 AND arrayJoin([1, 1]) = 1
-    SETTINGS query_plan_lower_array_join_function = 0
-) WHERE explain LIKE '%HAVING pre-filter%';
-
 -- These fields are not serialized, so a follower would run without them and EXPLAIN on the
 -- initiator would advertise an optimization that does not happen.
 SELECT 'serialized plan', count() FROM (EXPLAIN actions = 1
@@ -292,9 +285,9 @@ SELECT count(), sum(cnt) FROM (SELECT a, count() AS cnt FROM having_prefilter GR
 -- An arrayJoin lowered out of the HAVING leaves the bound in its own filter directly above the
 -- aggregation; each surviving group is expanded into two rows above it.
 SELECT count(), sum(cnt) FROM (SELECT a, count() AS cnt FROM having_prefilter GROUP BY a HAVING cnt > 3 AND arrayJoin([1, 2, 2]) = 2)
-    SETTINGS query_plan_aggregation_having_prefilter = 0, query_plan_lower_array_join_function = 1, log_comment = '05218hp_gt_arrayjoin_off';
+    SETTINGS query_plan_aggregation_having_prefilter = 0, log_comment = '05218hp_gt_arrayjoin_off';
 SELECT count(), sum(cnt) FROM (SELECT a, count() AS cnt FROM having_prefilter GROUP BY a HAVING cnt > 3 AND arrayJoin([1, 2, 2]) = 2)
-    SETTINGS query_plan_aggregation_having_prefilter = 1, query_plan_lower_array_join_function = 1, log_comment = '05218hp_gt_arrayjoin_on';
+    SETTINGS query_plan_aggregation_having_prefilter = 1, log_comment = '05218hp_gt_arrayjoin_on';
 
 SYSTEM FLUSH LOGS query_log;
 
