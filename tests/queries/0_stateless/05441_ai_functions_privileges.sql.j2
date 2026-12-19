@@ -101,6 +101,24 @@ CREATE MATERIALIZED VIEW mv_05441 TO t_05441 DEFINER = definer_05441 SQL SECURIT
 SELECT JSONHas(explain, 1, 'fragments'), replace(JSONExtractString(explain, 1, 'fallbackReason'), currentDatabase(), 'db')
 FROM (EXPLAIN fragments = 1, json = 1 SELECT d FROM mv_05441 SETTINGS make_distributed_plan = 1);
 SELECT d FROM mv_05441 SETTINGS make_distributed_plan = 1;
+-- A child of a `Merge` read decides for itself, so the default of a later child does not fail the distributed read of an earlier one.
+CREATE TABLE s_05441 (x String, d String) ENGINE = MergeTree ORDER BY x;
+INSERT INTO s_05441 VALUES ('a', 'a');
+{% set merge_settings = " SETTINGS make_distributed_plan = 1, distributed_plan_execute_locally = 1, distributed_plan_max_rows_to_broadcast = 0, distributed_plan_default_reader_bucket_count = 3, enable_parallel_replicas = 0, explain_query_plan_default = 'legacy'" %}
+SELECT sum(explain LIKE '%Exchange%') > 0 FROM (EXPLAIN SELECT d FROM merge(currentDatabase(), '^[st]_05441$'){{ merge_settings }});
+SELECT d FROM merge(currentDatabase(), '^[st]_05441$') ORDER BY d{{ merge_settings }};
+-- Children with the same `ALIAS` column share its analysis, and each of them runs the AI function on the initiator.
+-- The child after them is distributed.
+CREATE TABLE q_05441 (x String, e Array(Float32) ALIAS aiEmbed(x, 'm', {{ embed_params }})) ENGINE = MergeTree ORDER BY x;
+CREATE TABLE r_05441 (x String, e Array(Float32) ALIAS aiEmbed(x, 'm', {{ embed_params }})) ENGINE = MergeTree ORDER BY x;
+CREATE TABLE w_05441 (x String, e Array(Float32)) ENGINE = MergeTree ORDER BY x;
+INSERT INTO q_05441 (x) VALUES ('q');
+INSERT INTO r_05441 (x) VALUES ('r');
+INSERT INTO w_05441 VALUES ('w', []);
+CREATE TABLE mqr_05441 (x String, e Array(Float32)) ENGINE = Merge(currentDatabase(), '^[qr]_05441$');
+CREATE TABLE mqrw_05441 (x String, e Array(Float32)) ENGINE = Merge(currentDatabase(), '^[qrw]_05441$');
+SELECT countIf(explain LIKE '%Exchange%') FROM (EXPLAIN SELECT e FROM mqr_05441{{ merge_settings }});
+SELECT countIf(explain LIKE '%Exchange%') > 0 FROM (EXPLAIN SELECT e FROM mqrw_05441{{ merge_settings }});
 
 DROP VIEW v_definer;
 DROP VIEW v_invoker;
@@ -108,6 +126,12 @@ DROP VIEW v_table;
 DROP VIEW mv_05441;
 DROP TABLE src_05441;
 DROP TABLE t_05441;
+DROP TABLE mqr_05441;
+DROP TABLE mqrw_05441;
+DROP TABLE q_05441;
+DROP TABLE r_05441;
+DROP TABLE w_05441;
+DROP TABLE s_05441;
 DROP FUNCTION udf_05441;
 DROP USER u_05441, definer_05441;
 DROP NAMED COLLECTION nc_05441;
