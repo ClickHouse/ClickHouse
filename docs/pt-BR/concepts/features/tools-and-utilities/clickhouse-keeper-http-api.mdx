@@ -88,6 +88,8 @@ Parâmetros de consulta:
 * `command` - O comando a ser executado
 * `cwd` - Diretório de trabalho atual para comandos baseados em caminho; deve ser um caminho absoluto (padrão: `/`)
 
+Um comando Four-Letter Word só é executado se estiver em `four_letter_word_allow_list`; caso contrário, a requisição retorna `403`.
+
 Exemplos:
 
 ```bash

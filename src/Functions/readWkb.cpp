@@ -254,10 +254,10 @@ Parses a Well-Known Binary (WKB) representation of a Point geometry and returns 
     {
         "Usage example",
         R"(
-SELECT toTypeName(readWKBPoint(unhex('0101000000333333333333f33f3333333333330b40')));
+SELECT readWKBPoint(unhex('0101000000333333333333f33f3333333333330b40'));
         )",
         R"(
-Point
+(1.2,3.4)
         )"
     }
     };
@@ -394,12 +394,12 @@ readWKBMultiPolygon(unhex('01060000000200000001030000000200000005000000000000000
 
     factory.registerFunction<FunctionReadWKB<DataTypeMultiPolygonName, Geo::MultiPolygon, MultiPolygonSerializer, ReadWKBMultiPolygonNameHolder>>(function_documentation_multipolygon);
 
-    factory.registerAlias("ST_PointFromWKB", ReadWKBPointNameHolder::name);
-    factory.registerAlias("ST_LineFromWKB", ReadWKBLineStringNameHolder::name);
-    factory.registerAlias("ST_MPointFromWKB", ReadWKBMultiPointNameHolder::name);
-    factory.registerAlias("ST_MLineFromWKB", ReadWKBMultiLineStringNameHolder::name);
-    factory.registerAlias("ST_PolyFromWKB", ReadWKBPolygonNameHolder::name);
-    factory.registerAlias("ST_MPolyFromWKB", ReadWKBMultiPolygonNameHolder::name);
+    factory.registerAlias("ST_PointFromWKB", ReadWKBPointNameHolder::name, FunctionFactory::Case::Insensitive);
+    factory.registerAlias("ST_LineFromWKB", ReadWKBLineStringNameHolder::name, FunctionFactory::Case::Insensitive);
+    factory.registerAlias("ST_MPointFromWKB", ReadWKBMultiPointNameHolder::name, FunctionFactory::Case::Insensitive);
+    factory.registerAlias("ST_MLineFromWKB", ReadWKBMultiLineStringNameHolder::name, FunctionFactory::Case::Insensitive);
+    factory.registerAlias("ST_PolyFromWKB", ReadWKBPolygonNameHolder::name, FunctionFactory::Case::Insensitive);
+    factory.registerAlias("ST_MPolyFromWKB", ReadWKBMultiPolygonNameHolder::name, FunctionFactory::Case::Insensitive);
 
     FunctionDocumentation::Description description_common = R"(
 Parses a Well-Known Binary (WKB) representation of a Geometry and returns it in the internal ClickHouse format.
