@@ -8083,6 +8083,12 @@ Rewrite `tupleElement(dictGet('dict', ('a', 'b', 'c'), key), 2)` into `dictGet('
 Rewrite LIKE expressions with perfect prefix or suffix (e.g. `col LIKE 'ClickHouse%'`) to startsWith or endsWith functions (e.g. `startsWith(col, 'ClickHouse')`).
 )", 0, \
         {"25.10", false, true, "New setting"}) \
+    DECLARE(Bool, optimize_redundant_in_subquery, true, R"(
+Remove a condition `k IN (SELECT k FROM t)` from `WHERE` and `PREWHERE` of a query that reads only from the table `t`, because every row of `t` passes it. The condition is removed only if it is a conjunct of the filter, the subquery has no other clauses besides `DISTINCT`, both reads of `t` use the same `FINAL` and `SAMPLE` modifiers, `t` is a table of the `MergeTree` family, and `k` is an ordinary column of `t` without a default expression whose type is a non-`Nullable` comparable scalar type, such as a number, a string or a date (`LowCardinality` of it is allowed).
+
+For example, `SELECT * FROM t WHERE k IN (SELECT k FROM t) AND x > 0` is rewritten to `SELECT * FROM t WHERE x > 0`.
+)", 0, \
+        {"27.1", false, true, "New setting"}) \
 DECLARE(Bool, execute_exists_as_scalar_subquery, true, R"(
 Execute non-correlated EXISTS subqueries as scalar subqueries. As for scalar subqueries, the cache is used, and the constant folding applies to the result.
 

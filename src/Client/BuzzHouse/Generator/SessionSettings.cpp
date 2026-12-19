@@ -621,6 +621,7 @@ std::unordered_map<String, CHSetting> performanceSettings
        {"optimize_redundant_comparisons", trueOrFalseSetting},
        {"optimize_redundant_distinct_in_aggregate_functions", trueOrFalseSetting},
        {"optimize_redundant_functions_in_order_by", trueOrFalseSetting},
+       {"optimize_redundant_in_subquery", trueOrFalseSetting},
        {"optimize_respect_aliases", trueOrFalseSetting},
        {"optimize_rewrite_aggregate_function_with_if", trueOrFalseSetting},
        {"optimize_rewrite_array_exists_to_has", trueOrFalseSetting},
