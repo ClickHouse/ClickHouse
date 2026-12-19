@@ -49,7 +49,8 @@ $CLICKHOUSE_CLIENT -q "INSERT INTO tab SELECT number FROM numbers(1000)"
 query tab
 
 # ATTACH with a full definition creates a new table too. It runs in one clickhouse-local process,
-# which keeps its caches between the queries.
+# which keeps its caches between the queries. Its query condition cache is always empty, so the check
+# relies on the uncompressed cache, enabled here.
 uuid=$($CLICKHOUSE_CLIENT -q "SELECT generateUUIDv4()")
 definition="tab UUID '$uuid' (a UInt64) ENGINE = MergeTree ORDER BY tuple()
     SETTINGS index_granularity = 8, index_granularity_bytes = '10Mi'"
@@ -67,7 +68,7 @@ $CLICKHOUSE_LOCAL --send_logs_level=error -q "
     ATTACH TABLE $definition;
     INSERT INTO tab SELECT number FROM numbers(100);
     $select, optimize_move_to_prewhere = 0;
-    $select, optimize_move_to_prewhere = 1;"
+    $select, optimize_move_to_prewhere = 1;" -- --uncompressed_cache_size=100000000
 
 # A table moved to a database without UUIDs keeps its parts, and its UUID can be used again.
 uuid=$($CLICKHOUSE_CLIENT -q "SELECT generateUUIDv4()")
