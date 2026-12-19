@@ -32,6 +32,7 @@
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <Common/isLocalAddress.h>
 #include <Common/logger_useful.h>
+#include <Common/quoteString.h>
 
 #if CLICKHOUSE_CLOUD
 #include <Interpreters/SharedDatabaseCatalog.h>
@@ -66,6 +67,7 @@ namespace ErrorCodes
     extern const int DNS_ERROR;
     extern const int UNKNOWN_USER;
     extern const int UNKNOWN_ROLE;
+    extern const int NOT_IMPLEMENTED;
 }
 
 
@@ -156,12 +158,23 @@ void DDLLogEntry::setSettingsIfRequired(ContextPtr context)
         settings->removeSetting(name);
 }
 
-void DDLLogEntry::setInitiatorUserIfRequired(ContextPtr context)
+void DDLLogEntry::setInitiatorUserIfRequired(ContextPtr context, bool raise_version)
 {
     if (!context->getServerSettings()[ServerSetting::distributed_ddl_use_initial_user_and_roles] || !context->getUserID())
         return;
 
-    initiator_user = context->getUserName();
+    if (raise_version)
+        version = std::max(version, INITIATOR_USER_VERSION);
+
+    auto user_name = context->getUserName();
+    /// `toString` writes the name as is from this version on, and `parse` reads it up to a tab or a line feed.
+    if (version >= INITIATOR_USER_VERSION && user_name.find_first_of("\t\n") != String::npos)
+        throw Exception(
+            ErrorCodes::NOT_IMPLEMENTED,
+            "Cannot run a distributed DDL query as user {} with distributed_ddl_use_initial_user_and_roles: the name contains a tab or a line feed",
+            backQuote(user_name));
+
+    initiator_user = std::move(user_name);
     initiator_user_roles = context->getAccessControl().tryReadNames(context->getCurrentRoles());
 }
 

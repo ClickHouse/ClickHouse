@@ -225,6 +225,34 @@ def test_replicated_database_runs_as_initiator_user(started_cluster):
         copied = {(node.name, t): node.query(f"SELECT x FROM r.{t} ORDER BY x") for node in all_nodes for t in ["t9", "t10"]}
         assert copied == {key: expected for key in copied}
 
+        # The entry cannot store a user name with a tab or a line feed. The native client refuses such a name, HTTP does not.
+        node1.query("CREATE USER 'tab\\tuser'")
+        node1.query("GRANT CREATE TABLE, INSERT, SELECT ON r.* TO 'tab\\tuser'")
+        node1.query("GRANT CREATE TABLE, INSERT, SELECT ON default.t12 TO 'tab\\tuser'")
+        node1.query("GRANT CREATE TABLE, INSERT, SELECT ON default.t13 TO 'tab\\tuser'")
+        node1.query("GRANT CLUSTER ON *.* TO 'tab\\tuser'")
+        node1.query("GRANT TABLE ENGINE ON Memory TO 'tab\\tuser'")
+        assert_eq_with_retry(node2, "SHOW GRANTS FOR 'tab\\tuser'", node1.query("SHOW GRANTS FOR 'tab\\tuser'"))
+        error = node1.http_query_and_get_error(
+            "CREATE TABLE r.t11 ENGINE = Memory AS SELECT 1 AS x", method="POST", user="tab\tuser"
+        )
+        assert "NOT_IMPLEMENTED" in error
+        node2.query("SYSTEM SYNC DATABASE REPLICA r")
+        for node in all_nodes:
+            assert node.query("EXISTS TABLE r.t11") == "0\n"
+        # An ON CLUSTER entry stores the user only from version 8.
+        error = node1.http_query_and_get_error(
+            "CREATE TABLE default.t12 ON CLUSTER node1_only ENGINE = Memory AS SELECT 1 AS x",
+            method="POST",
+            params={"distributed_ddl_entry_format_version": 8},
+            user="tab\tuser",
+        )
+        assert "NOT_IMPLEMENTED" in error
+        node1.http_query(
+            "CREATE TABLE default.t13 ON CLUSTER node1_only ENGINE = Memory AS SELECT 1 AS x", method="POST", user="tab\tuser"
+        )
+        assert node1.query("SELECT x FROM default.t13") == "1\n"
+
         for table, query, user in [
             ("t1", "CREATE TABLE r.t1 ENGINE = Memory AS SELECT x FROM a.v", "u"),
             ("t2", "CREATE TABLE r.t2 (x UInt8) ENGINE = Memory AS SELECT x FROM r.secret", "u"),
@@ -248,6 +276,8 @@ def test_replicated_database_runs_as_initiator_user(started_cluster):
         node1.query("DROP ROW POLICY IF EXISTS rc ON r.owned")
         node1.query("DROP ROW POLICY IF EXISTS ra ON r.owned_a")
         node1.query("DROP USER IF EXISTS u, p, n, q, c, d")
+        node1.query("DROP USER IF EXISTS 'tab\\tuser'")
+        node1.query("DROP TABLE IF EXISTS default.t13 SYNC")
         node1.query("DROP ROLE IF EXISTS rq")
         for node in all_nodes:
             node.query("DROP DATABASE IF EXISTS r SYNC")

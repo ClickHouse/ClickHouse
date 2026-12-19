@@ -1778,10 +1778,8 @@ BlockIO DatabaseReplicated::tryEnqueueReplicatedDDL(const ASTPtr & query, Contex
     entry.tracing_context = OpenTelemetry::CurrentContext();
     entry.initial_query_id = query_context->getClientInfo().initial_query_id;
     entry.is_backup_restore = flags.distributed_backup_restore;
-    entry.setInitiatorUserIfRequired(query_context);
-    /// The replicas run the entry as the user only if the entry carries it.
-    if (!entry.initiator_user.empty())
-        entry.version = std::max(entry.version, DDLLogEntry::INITIATOR_USER_VERSION);
+    /// The replicas run the entry as the user only if the entry stores it.
+    entry.setInitiatorUserIfRequired(query_context, /* raise_version = */ true);
     String node_path = worker->tryEnqueueAndExecuteEntry(entry, query_context, flags);
 
     Strings hosts_to_wait;
