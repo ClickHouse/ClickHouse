@@ -31,7 +31,9 @@ ${CLICKHOUSE_CLIENT} --multiquery --query "
     PARTITION BY id % 2
     ORDER BY id
     SAMPLE BY id
-    SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+    -- The test asserts the exact count of the table's skip indices in system.data_skipping_indices,
+    -- which an implicit min-max index on the numeric column `id` would inflate.
+    SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, add_minmax_index_for_numeric_columns = 0;
     ALTER TABLE test_table_access MODIFY COMMENT 'target table comment';
     INSERT INTO test_table_access SELECT number + 1, randomString(4096) FROM numbers(2);
 
@@ -83,7 +85,7 @@ echo "Test count without target SELECT permission"
 ${CLICKHOUSE_CLIENT} --user="${access_username}" --query "SELECT count() FROM test_alias_access SETTINGS optimize_trivial_count_query = 1;" 2>&1 | grep -o "ACCESS_DENIED" | uniq
 
 echo "Test count without target SELECT permission using the read path"
-${CLICKHOUSE_CLIENT} --user="${access_username}" --query "SELECT count() FROM test_alias_access SETTINGS optimize_trivial_count_query = 0, enable_analyzer = 1;" 2>&1 | grep -o "ACCESS_DENIED" | uniq
+${CLICKHOUSE_CLIENT} --user="${access_username}" --query "SELECT count() FROM test_alias_access SETTINGS optimize_trivial_count_query = 0;" 2>&1 | grep -o "ACCESS_DENIED" | uniq
 
 echo "Test DESCRIBE without target permission"
 ${CLICKHOUSE_CLIENT} --user="${access_username}" --query "DESCRIBE TABLE test_alias_access;" 2>&1 | grep -o "ACCESS_DENIED" | head -1
@@ -187,7 +189,7 @@ ${CLICKHOUSE_CLIENT} --user="${access_username}" --query "
     SELECT
         (SELECT count() FROM test_table_access),
         (SELECT count() FROM test_alias_access)
-    SETTINGS optimize_trivial_count_query = 1, enable_analyzer = 1;
+    SETTINGS optimize_trivial_count_query = 1;
 "
 
 echo "Test direct and Alias count with column-scoped target SELECT permission using the read path"
@@ -195,7 +197,7 @@ ${CLICKHOUSE_CLIENT} --user="${access_username}" --query "
     SELECT
         (SELECT count() FROM test_table_access),
         (SELECT count() FROM test_alias_access)
-    SETTINGS optimize_trivial_count_query = 0, enable_analyzer = 1;
+    SETTINGS optimize_trivial_count_query = 0;
 "
 
 echo "Test table statistics with target permission"

@@ -15,7 +15,8 @@ struct ConverterContext;
 /// For example, `rate(v[5m] @ 1600000000)[1h:10m]` evaluated at 1700003600 is a
 /// subquery with six steps at 1700000600, 1700001200, ..., 1700003600, and each of them gets the rate calculated over
 /// the same window (1599999700, 1600000000], not over a window ending at the step's own timestamp.
-/// The functions below implement that for the translators of the range functions. The exception is `predict_linear`:
+/// The functions below give the translators of the range functions that frozen window, and `repeatExpressionResult` repeats
+/// the result of such a function (see `StepInvariantSubtreesFinder`). The exception is `predict_linear`:
 /// its result depends on the evaluation time, so PromQL evaluates it at every step even with a fixed @ (see
 /// AtModifierUnsafeFunctions in Prometheus); its translator uses the frozen window but shifts the prediction per step.
 
@@ -23,13 +24,17 @@ struct ConverterContext;
 /// vector or has no fixed @ modifier. This relies on `applyOffset` keeping the `Offset` node as the node of a range-vector piece.
 const PrometheusQueryTree::Offset * getFixedAtModifier(const SQLQueryPiece & argument);
 
-/// Returns the grid a range function is aggregated on: its own evaluation range, or - when the range-vector argument
-/// carries a fixed @ modifier - the single point (step 0) at the fixed timestamp, where PromQL freezes the window.
+/// Throws `NOT_IMPLEMENTED` if `scalar_argument` varies with the evaluation time and the range vector has a fixed @
+/// modifier. `function_node` and `scalar_argument_description` are named in the message.
+void checkNoTimeVaryingArgumentWithFixedAt(
+    const PrometheusQueryTree::Node * function_node,
+    const SQLQueryPiece & scalar_argument,
+    std::string_view scalar_argument_description,
+    const SQLQueryPiece & range_argument,
+    const ConverterContext & context);
+
+/// Returns the grid a range function is aggregated on: its own evaluation range, the single point at a fixed @ timestamp,
+/// or its own evaluation range shifted back by an offset, because an offset keeps the timestamps of the samples.
 NodeEvaluationRange getRangeAggregationRange(
-    const PrometheusQueryTree::Offset * fixed_at_node, const NodeEvaluationRange & node_range, ConverterContext & context);
-
-/// Repeats the single value aggregated on a fixed @ grid over the `result_grid_size` points of the outer query grid.
-ASTPtr repeatFixedAtResultOverGrid(
-    ASTPtr && aggregate_values, const NodeEvaluationRange & aggregation_range, size_t result_grid_size);
-
+    const SQLQueryPiece & range_argument, const NodeEvaluationRange & node_range, ConverterContext & context);
 }

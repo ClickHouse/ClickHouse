@@ -29,7 +29,6 @@ SET max_bytes_before_external_group_by=0, max_bytes_ratio_before_external_group_
 SET max_block_size=65409;
 
 -- For runs with the old analyzer
-SET enable_analyzer=1;
 
 DROP TABLE IF EXISTS t_agg_in_order;
 
@@ -73,7 +72,7 @@ FROM (
         ProfileEvents['RuntimeDataflowStatisticsInputBytes'] AS statistics_input_bytes,
         greatest(compressed_bytes, statistics_input_bytes) / least(compressed_bytes, statistics_input_bytes) AS ratio
     FROM system.query_log
-    WHERE (event_date >= yesterday()) AND (event_time >= NOW() - INTERVAL '15 MINUTES')
+    WHERE (event_date >= yesterday()) AND (event_time >= NOW() - INTERVAL '10 MINUTES')
       AND (current_database = currentDatabase()) AND (log_comment LIKE 'agg_in_order_%') AND (type = 'QueryFinish')
     ORDER BY event_time_microseconds
 )
@@ -101,7 +100,7 @@ FROM (
             0) AS expected,
         greatest(expected, statistics_output_bytes) / least(expected, statistics_output_bytes) AS ratio
     FROM system.query_log
-    WHERE (event_date >= yesterday()) AND (event_time >= NOW() - INTERVAL '15 MINUTES')
+    WHERE (event_date >= yesterday()) AND (event_time >= NOW() - INTERVAL '10 MINUTES')
       AND (current_database = currentDatabase()) AND (log_comment LIKE 'agg_in_order_%') AND (type = 'QueryFinish')
     ORDER BY event_time_microseconds
 )
