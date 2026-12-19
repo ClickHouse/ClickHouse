@@ -121,6 +121,61 @@ Poco::AutoPtr<OwnPatternFormatter> getFormatForChannel(Poco::Util::AbstractConfi
         return new OwnPatternFormatter(color);
 }
 
+namespace
+{
+/// Counts capturing groups in a PCRE pattern. A conservative count is fine: over-counting only
+/// rejects a rare exotic pattern up front, whereas under-counting would let a pattern through that
+/// later fails open at runtime. `(` opens a capturing group unless it is escaped, inside a
+/// character class, or part of a non-capturing `(?...)` construct; `(?<name>` and `(?P<name>` are
+/// named capturing groups and DO count.
+size_t countCaptureGroups(const std::string & pattern)
+{
+    size_t count = 0;
+    bool in_class = false;
+    for (size_t i = 0; i < pattern.size(); ++i)
+    {
+        const char c = pattern[i];
+        if (c == '\\')
+        {
+            ++i; /// skip the escaped character
+            continue;
+        }
+        if (in_class)
+        {
+            if (c == ']')
+                in_class = false;
+            continue;
+        }
+        if (c == '[')
+        {
+            in_class = true;
+            continue;
+        }
+        if (c == '(')
+        {
+            if (i + 1 < pattern.size() && pattern[i + 1] == '?')
+            {
+                /// `(?...)` is usually non-capturing, except named groups `(?<name>...)` and `(?P<name>...)`.
+                if (i + 2 < pattern.size() && pattern[i + 2] == '<')
+                {
+                    /// `(?<=...` and `(?<!...` are lookbehind (non-capturing); otherwise it is a named group.
+                    if (i + 3 < pattern.size() && (pattern[i + 3] == '=' || pattern[i + 3] == '!'))
+                        continue;
+                    ++count;
+                }
+                else if (i + 2 < pattern.size() && pattern[i + 2] == 'P')
+                {
+                    ++count;
+                }
+                continue;
+            }
+            ++count;
+        }
+    }
+    return count;
+}
+}
+
 std::shared_ptr<const DB::RegexpFilterRules> Loggers::buildFilterRules(const Poco::Util::AbstractConfiguration & config)
 {
     const std::string global_pos = config.getString("logger.log_line_regexp", "");
@@ -130,6 +185,14 @@ std::shared_ptr<const DB::RegexpFilterRules> Loggers::buildFilterRules(const Poc
     {
         if (pattern.empty())
             return nullptr;
+        /// Poco's `RegularExpression::Match` has a fixed 63-int ovector, which fits at most 20
+        /// capturing groups (`3 * (20 + 1) == 63`). A larger pattern would fail at match time and
+        /// silently disable the filter, so reject it up front.
+        if (countCaptureGroups(pattern) > 20)
+            throw DB::Exception(
+                DB::ErrorCodes::BAD_ARGUMENTS,
+                "Regexp log filter pattern has more than 20 capturing groups: {}",
+                pattern);
         return std::make_shared<const Poco::RegularExpression>(pattern, /*options=*/0, /*study=*/true);
     };
 

@@ -7,7 +7,10 @@
 
 #include <Poco/Message.h>
 #include <Poco/RegularExpression.h>
+#include <Poco/Util/MapConfiguration.h>
 
+#include <Common/Exception.h>
+#include <Loggers/Loggers.h>
 #include <Loggers/OwnPatternFormatter.h>
 #include <Loggers/OwnSplitChannel.h>
 
@@ -132,4 +135,25 @@ TEST(RegexpFilterChannel, ConcurrentPublishAndRead)
 
     stop.store(true, std::memory_order_relaxed);
     reader.join();
+}
+
+TEST(RegexpFilterChannel, RejectMoreThan20CapturingGroups)
+{
+    auto make_pattern = [](size_t groups)
+    {
+        std::string pattern;
+        for (size_t i = 0; i < groups; ++i)
+            pattern += "(a)";
+        return pattern;
+    };
+
+    /// Poco's `RegularExpression::Match` fits 20 capturing groups (63-int ovector); 20 must still work.
+    Poco::Util::MapConfiguration config_ok;
+    config_ok.setString("logger.log_line_regexp", make_pattern(20));
+    EXPECT_NE(Loggers::buildFilterRules(config_ok), nullptr);
+
+    /// 21 capturing groups would fail at match time and silently disable the filter, so reject at load time.
+    Poco::Util::MapConfiguration config_too_many;
+    config_too_many.setString("logger.log_line_regexp", make_pattern(21));
+    EXPECT_THROW(Loggers::buildFilterRules(config_too_many), DB::Exception);
 }
