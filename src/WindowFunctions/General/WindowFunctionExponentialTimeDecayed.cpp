@@ -162,7 +162,7 @@ public:
             Float64 max = std::numeric_limits<Float64>::quiet_NaN();
             if (start < end)
             {
-                max = std::numeric_limits<Float64>::lowest();
+                max = -std::numeric_limits<Float64>::infinity();
                 const Float64 back_time = argumentAt(arguments, ARGUMENT_TIME, end - 1);
                 for (Int64 row = start; row < end; ++row)
                 {

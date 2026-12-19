@@ -14,6 +14,7 @@
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTInsertQuery.h>
+#include <Parsers/ASTSetQuery.h>
 #include <Storages/RabbitMQ/RabbitMQ_fwd.h>
 #include <Processors/Executors/CompletedPipelineExecutor.h>
 #include <Processors/Executors/PushingPipelineExecutor.h>
@@ -29,6 +30,7 @@
 #include <Storages/RabbitMQ/StorageRabbitMQ.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageMaterializedView.h>
+#include <Storages/StreamingSQLSecurity.h>
 #include <Storages/StreamingStorageRegistry.h>
 #include <boost/algorithm/string/split.hpp>
 #include <boost/algorithm/string/trim.hpp>
@@ -59,6 +61,12 @@ namespace Setting
 namespace RabbitMQSetting
 {
     extern const RabbitMQSettingsSecretString rabbitmq_address;
+    extern const RabbitMQSettingsString rabbitmq_ca_file;
+    extern const RabbitMQSettingsString rabbitmq_client_cert_file;
+    extern const RabbitMQSettingsString rabbitmq_client_key_file;
+    extern const RabbitMQSettingsSecretString rabbitmq_ca_pem;
+    extern const RabbitMQSettingsSecretString rabbitmq_client_cert_pem;
+    extern const RabbitMQSettingsSecretString rabbitmq_client_key_pem;
     extern const RabbitMQSettingsBool rabbitmq_commit_on_select;
     extern const RabbitMQSettingsUInt64 rabbitmq_empty_queue_backoff_end_ms;
     extern const RabbitMQSettingsUInt64 rabbitmq_empty_queue_backoff_start_ms;
@@ -168,7 +176,7 @@ StorageRabbitMQ::StorageRabbitMQ(
         }
     }
 
-    const auto & config = getContext()->getConfigRef();
+    const auto & config = getContext()->getConfigRefSlow();
 
     std::pair<String, UInt16> parsed_address;
     auto setting_rabbitmq_username = (*rabbitmq_settings)[RabbitMQSetting::rabbitmq_username].value;
@@ -232,6 +240,40 @@ StorageRabbitMQ::StorageRabbitMQ(
     else
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "RabbitMQ requires either `rabbitmq_host_port` or `rabbitmq_address` setting");
 
+    const AMQP::TLSSettings tls{
+        .ca_file = getContext()->getMacros()->expand((*rabbitmq_settings)[RabbitMQSetting::rabbitmq_ca_file]),
+        .client_cert_file = getContext()->getMacros()->expand((*rabbitmq_settings)[RabbitMQSetting::rabbitmq_client_cert_file]),
+        .client_key_file = getContext()->getMacros()->expand((*rabbitmq_settings)[RabbitMQSetting::rabbitmq_client_key_file]),
+        .ca_pem = String((*rabbitmq_settings)[RabbitMQSetting::rabbitmq_ca_pem].value),
+        .client_cert_pem = String((*rabbitmq_settings)[RabbitMQSetting::rabbitmq_client_cert_pem].value),
+        .client_key_pem = String((*rabbitmq_settings)[RabbitMQSetting::rabbitmq_client_key_pem].value),
+    };
+
+    auto check_single_form = [](const String & file, const String & pem, std::string_view file_name, std::string_view pem_name)
+    {
+        if (!file.empty() && !pem.empty())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Settings `{}` and `{}` cannot be specified together", file_name, pem_name);
+    };
+    check_single_form(tls.ca_file, tls.ca_pem, "rabbitmq_ca_file", "rabbitmq_ca_pem");
+    check_single_form(tls.client_cert_file, tls.client_cert_pem, "rabbitmq_client_cert_file", "rabbitmq_client_cert_pem");
+    check_single_form(tls.client_key_file, tls.client_key_pem, "rabbitmq_client_key_file", "rabbitmq_client_key_pem");
+
+    if (tls.hasClientCertificate() != tls.hasClientKey())
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "A client certificate (`rabbitmq_client_cert_file` or `rabbitmq_client_cert_pem`) and its key "
+            "(`rabbitmq_client_key_file` or `rabbitmq_client_key_pem`) must be specified together");
+
+    const bool has_certificates = tls.hasCA() || tls.hasClientCertificate();
+    if (!secure_connection && has_certificates)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "TLS certificates are specified for a RabbitMQ table without a TLS connection: "
+            "set `rabbitmq_secure = 1` or use an `amqps://` address");
+
+    if (isFreshDefinition(mode) && has_certificates)
+        AMQP::validateTLSSettings(tls);
+
     configuration =
     {
         .host = parsed_address.first,
@@ -240,6 +282,7 @@ StorageRabbitMQ::StorageRabbitMQ(
         .password = password,
         .vhost = config.getString("rabbitmq.vhost", getContext()->getMacros()->expand((*rabbitmq_settings)[RabbitMQSetting::rabbitmq_vhost])),
         .secure = secure_connection,
+        .tls = tls,
         .connection_string = SecretString(address_string)
     };
 
@@ -459,7 +502,7 @@ void StorageRabbitMQ::initRabbitMQ()
 
     if (use_user_setup)
     {
-        queues.emplace_back(queue_base);
+        queues = {queue_base};
     }
     else
     {
@@ -469,6 +512,7 @@ void StorageRabbitMQ::initRabbitMQ()
         /// Main exchange -> Bridge exchange -> ( Sharding exchange ) -> Queues -> Consumers
 
         bindExchange(setup_connection.get());
+
         for (const auto i : collections::range(0, num_queues))
             bindQueue(i + 1, setup_connection.get());
 
@@ -649,6 +693,11 @@ void StorageRabbitMQ::bindQueue(size_t queue_id, AMQP::Connection & rabbit_chann
     }
     catch (const Exception & e)
     {
+        /// The broker refuses to declare a queue that exists with other arguments: it is not the queue this table declared,
+        /// so `DROP TABLE` must not delete it. A queue refused for another reason (e.g. `403 ACCESS_REFUSED`) is still the table's.
+        if (rabbit_channel.getChannelCloseCode() == AMQP::PRECONDITION_FAILED)
+            std::erase(queues, queue_name);
+
         /* This error is most likely a result of an attempt to declare queue with different settings if it was declared before. So for a
          * given queue name either deadletter_exchange parameter changed or queue_size changed, i.e. table was declared with different
          * max_block_size parameter. Solution: client should specify a different queue_base parameter or manually delete previously
@@ -661,7 +710,10 @@ void StorageRabbitMQ::bindQueue(size_t queue_id, AMQP::Connection & rabbit_chann
             "which were declared with the same names. ERROR reason: {}", e.message());
     }
 
-    queues.emplace_back(queue.name);
+    /// A failed setup is retried and declares the queues again. The list keeps each queue once, including the ones that
+    /// an earlier attempt declared and the retry has not reached yet, which `DROP TABLE` deletes.
+    if (std::ranges::find(queues, queue.name) == queues.end())
+        queues.emplace_back(queue.name);
     LOG_DEBUG(log, "Queue {} is declared", queue.name);
 
     if (queue.message_count)
@@ -759,11 +811,12 @@ void StorageRabbitMQ::read(
 
 SinkToStoragePtr StorageRabbitMQ::write(const ASTPtr &, const StorageMetadataPtr & metadata_snapshot, ContextPtr local_context, bool /*async_insert*/)
 {
+    auto modified_context = addSettings(local_context);
     auto producer = std::make_unique<RabbitMQProducer>(publisher_pool, shutdown_called, log);
     size_t max_rows = max_rows_per_message;
     /// Need for backward compatibility.
-    if (format_name == "Avro" && local_context->getSettingsRef()[Setting::output_format_avro_rows_in_file].changed)
-        max_rows = local_context->getSettingsRef()[Setting::output_format_avro_rows_in_file].value;
+    if (format_name == "Avro" && modified_context->getSettingsRef()[Setting::output_format_avro_rows_in_file].changed)
+        max_rows = modified_context->getSettingsRef()[Setting::output_format_avro_rows_in_file].value;
     return std::make_shared<MessageQueueSink>(
         std::make_shared<const Block>(metadata_snapshot->getSampleBlock()),
         std::make_shared<const Block>(metadata_snapshot->getSampleBlockNonMaterialized()),
@@ -771,7 +824,7 @@ SinkToStoragePtr StorageRabbitMQ::write(const ASTPtr &, const StorageMetadataPtr
         max_rows,
         std::move(producer),
         getName(),
-        local_context);
+        modified_context);
 }
 
 
@@ -1100,13 +1153,19 @@ bool StorageRabbitMQ::streamToViews(UInt64 cycle_epoch, bool wait_on_worker)
     /// ensure no stale state is reused.
     new_context->makeQueryContext();
 
+    /// Parse the messages with the rights of the table's `SQL SECURITY`; the insert into the views keeps using `new_context`.
+    auto parsing_context = makeParsingContext(new_context, *metadata_snapshot);
+    /// Pin the format settings to the engine context, so the definer's profile cannot change how the data is parsed.
+    const auto parsing_format_settings = makeParsingFormatSettings(new_context, *metadata_snapshot);
+
     for (size_t i = 0; i < num_created_consumers; ++i)
     {
         auto source = std::make_shared<RabbitMQSource>(
-            *this, storage_snapshot, new_context, Names{}, block_size,
+            *this, storage_snapshot, parsing_context, Names{}, block_size,
             max_execution_time_ms, (*rabbitmq_settings)[RabbitMQSetting::rabbitmq_handle_error_mode],
             reject_unhandled_messages, /* ack_in_suffix */false, log, cycle_epoch,
             /* wait_on_worker */wait_on_worker);
+        source->setParsingFormatSettings(parsing_format_settings);
 
         sources.emplace_back(source);
         pipes.emplace_back(source);
@@ -1133,6 +1192,10 @@ bool StorageRabbitMQ::streamToViews(UInt64 cycle_epoch, bool wait_on_worker)
         /* no_destination */ true,
         /* async_isnert */ false);
     auto block_io = interpreter.execute();
+
+    /// The sources are created before the insert, which sets the insertion table that the input formats report errors for.
+    parsing_context->setInsertionTable(
+        new_context->getInsertionTable(), new_context->getInsertionTableColumnNames(), new_context->getInsertionTableColumnsDescription());
 
     block_io.pipeline.complete(Pipe::unitePipes(std::move(pipes)));
     /// Read all consumers in parallel, as Kafka does: with `parallel_view_processing = 0` the pipeline has one thread, and
@@ -1230,6 +1293,51 @@ bool StorageRabbitMQ::streamToViews(UInt64 cycle_epoch, bool wait_on_worker)
 namespace
 {
 
+/// The server opens these files with its own privileges and presents the client certificate to the table's destination,
+/// so the paths come only from a named collection in the server configuration whose destination the query keeps.
+void checkCertificateSource(const RabbitMQSettings & settings, const NamedCollection * collection, const ASTSetQuery * query_settings)
+{
+    auto assigned_by_query = [&](const String & key)
+    { return (collection && collection->isQueryOverridden(key)) || (query_settings && query_settings->changes.tryGet(key)); };
+    const bool from_config = collection && collection->getSourceId() == NamedCollection::SourceId::CONFIG;
+
+    const std::pair<String, String> paths[] = {
+        {"rabbitmq_ca_file", settings[RabbitMQSetting::rabbitmq_ca_file].value},
+        {"rabbitmq_client_cert_file", settings[RabbitMQSetting::rabbitmq_client_cert_file].value},
+        {"rabbitmq_client_key_file", settings[RabbitMQSetting::rabbitmq_client_key_file].value},
+    };
+
+    bool has_certificates = false;
+    for (const auto & [name, value] : paths)
+    {
+        /// An assignment of the empty string is refused too: it drops the path of the operator.
+        if (assigned_by_query(name) || (!value.empty() && !from_config))
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS, "`{}` can only be specified in a named collection defined in the server configuration file", name);
+        has_certificates |= !value.empty();
+    }
+
+    if (has_certificates && (assigned_by_query("rabbitmq_host_port") || assigned_by_query("rabbitmq_address")))
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS, "The destination of a named collection which carries TLS certificates cannot be overridden by the query");
+
+    /// The contents are accepted from anywhere, but an empty one cannot drop what the collection carries.
+    const std::pair<String, String> contents[] = {
+        {"rabbitmq_ca_pem", String(settings[RabbitMQSetting::rabbitmq_ca_pem].value)},
+        {"rabbitmq_client_cert_pem", String(settings[RabbitMQSetting::rabbitmq_client_cert_pem].value)},
+        {"rabbitmq_client_key_pem", String(settings[RabbitMQSetting::rabbitmq_client_key_pem].value)},
+    };
+    for (const auto & [name, value] : contents)
+    {
+        if (!collection || !value.empty() || !assigned_by_query(name))
+            continue;
+        const auto stored = collection->isQueryOverridden(name) ? collection->getValueBeforeQueryOverride(name).value_or("")
+                                                                : collection->getOrDefault<String>(name, "");
+        if (!stored.empty())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "`{}` of the named collection cannot be dropped by an empty value", name);
+    }
+}
+
 SecretArgumentsSpec rabbitMQSecretArguments()
 {
     return {
@@ -1249,21 +1357,34 @@ void registerStorageRabbitMQ(StorageFactory & factory)
     auto creator_fn = [](const StorageFactory::Arguments & args)
     {
         auto rabbitmq_settings = std::make_unique<RabbitMQSettings>();
+        String named_collection_name;
+        String definer_key_from_named_collection;
 
-        if (auto named_collection = tryGetNamedCollectionWithOverrides(
+        auto named_collection = tryGetNamedCollectionWithOverrides(
             args.engine_args,
             args.getLocalContext(),
             rabbitMQSecretArguments(),
             /*throw_unknown_collection=*/ true,
             /*complex_args=*/ nullptr,
             &args.table_id,
-            args.storage_def->settings))
+            args.storage_def->settings);
+        if (named_collection)
+        {
             rabbitmq_settings->loadFromNamedCollection(named_collection);
+            named_collection_name = named_collection->getName();
+            definer_key_from_named_collection = StreamingSQLSecurity::findKeyFromNamedCollection(
+                *named_collection,
+                *args.storage_def,
+                {"rabbitmq_host_port", "rabbitmq_address", "rabbitmq_vhost", "rabbitmq_exchange_name", "rabbitmq_routing_key_list",
+                 "rabbitmq_queue_base", "rabbitmq_format"});
+        }
         else if (!args.storage_def->settings)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "RabbitMQ engine must have settings");
 
         if (args.storage_def->settings)
             rabbitmq_settings->loadFromQuery(*args.storage_def);
+
+        checkCertificateSource(*rabbitmq_settings, named_collection.get(), args.storage_def->settings);
 
         if (!(*rabbitmq_settings)[RabbitMQSetting::rabbitmq_host_port].changed
            && !(*rabbitmq_settings)[RabbitMQSetting::rabbitmq_address].changed)
@@ -1284,7 +1405,17 @@ void registerStorageRabbitMQ(StorageFactory & factory)
                 std::numeric_limits<int>::max(),
                 num_consumers);
 
-        return std::make_shared<StorageRabbitMQ>(args.table_id, args.getContext(), args.columns, args.comment, std::move(rabbitmq_settings), args.mode);
+        /// A schema query of `format_schema_source = 'query'` runs as the definer; block it when it comes from the collection.
+        if (named_collection && definer_key_from_named_collection.empty())
+            definer_key_from_named_collection = StreamingSQLSecurity::findSchemaKeyFromNamedCollection(
+                *named_collection, *args.storage_def, "rabbitmq_schema");
+
+        StreamingSQLSecurity::checkDefinerNotFromNamedCollection(
+            args.query, args.mode, named_collection_name, definer_key_from_named_collection);
+        auto storage = std::make_shared<StorageRabbitMQ>(
+            args.table_id, args.getContext(), args.columns, args.comment, std::move(rabbitmq_settings), args.mode);
+        storage->setDefinerKeyFromNamedCollection(named_collection_name, definer_key_from_named_collection);
+        return storage;
     };
 
     factory.registerStorage(
@@ -1293,6 +1424,7 @@ void registerStorageRabbitMQ(StorageFactory & factory)
         rabbitMQSecretArguments(),
         StorageFactory::StorageFeatures{
             .supports_settings = true,
+            .parses_background_data_as_definer = true,
             .source_access_type = AccessTypeObjects::Source::RABBITMQ,
             .named_collection_argument = true,
             .has_builtin_setting_fn = RabbitMQSettings::hasBuiltin,
@@ -1321,6 +1453,12 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name [ON CLUSTER cluster]
     [rabbitmq_exchange_type = 'exchange_type',]
     [rabbitmq_routing_key_list = 'key1,key2,...',]
     [rabbitmq_secure = 0,]
+    [rabbitmq_ca_file = '',]
+    [rabbitmq_client_cert_file = '',]
+    [rabbitmq_client_key_file = '',]
+    [rabbitmq_ca_pem = '',]
+    [rabbitmq_client_cert_pem = '',]
+    [rabbitmq_client_key_pem = '',]
     [rabbitmq_schema = '',]
     [rabbitmq_num_consumers = N,]
     [rabbitmq_num_queues = N,]
@@ -1362,6 +1500,12 @@ Optional parameters:
 - `rabbitmq_queue_settings_list` - allows to set RabbitMQ settings when creating a queue. Available settings: `x-max-length`, `x-max-length-bytes`, `x-message-ttl`, `x-expires`, `x-priority`, `x-max-priority`, `x-overflow`, `x-dead-letter-exchange`, `x-queue-type`. The `durable` setting is enabled automatically for the queue.
 - `rabbitmq_address` - Address for connection: `amqp(s)://user:password@host:port/vhost`. Use either this setting or `rabbitmq_host_port`; if both are set, `rabbitmq_address` is the one used. Its host and port are checked against [remote_url_allow_hosts](/reference/settings/server-settings/settings/remote#remote_url_allow_hosts).
 - `rabbitmq_vhost` - RabbitMQ vhost. Default: `'/'`.
+- `rabbitmq_ca_file` - Path to a file with the trusted CA certificates. With it, the certificate of the server is verified. See [SSL connection](#ssl-connection). Available since version 27.1.
+- `rabbitmq_client_cert_file` - Path to the client certificate presented to the server. Requires `rabbitmq_client_key_file`. See [SSL connection](#ssl-connection). Available since version 27.1.
+- `rabbitmq_client_key_file` - Path to the private key of `rabbitmq_client_cert_file`. See [SSL connection](#ssl-connection). Available since version 27.1.
+- `rabbitmq_ca_pem` - The trusted CA certificates in the PEM format, instead of `rabbitmq_ca_file`. See [SSL connection](#ssl-connection). Available since version 27.1.
+- `rabbitmq_client_cert_pem` - The client certificate in the PEM format, instead of `rabbitmq_client_cert_file`. See [SSL connection](#ssl-connection). Available since version 27.1.
+- `rabbitmq_client_key_pem` - The private key of the client certificate in the PEM format, instead of `rabbitmq_client_key_file`. See [SSL connection](#ssl-connection). Available since version 27.1.
 - `rabbitmq_queue_consume` - Use user-defined queues and do not make any RabbitMQ setup: declaring exchanges, queues, bindings. Default: `false`.
 - `rabbitmq_username` - RabbitMQ username.
 - `rabbitmq_password` - RabbitMQ password.
@@ -1378,7 +1522,52 @@ Optional parameters:
 
 With the `rabbitmq_host_port` form, set `rabbitmq_secure = 1` to use TLS.
 With the `rabbitmq_address` form the transport comes from the URI scheme, so use `amqps`: `rabbitmq_address = 'amqps://guest:guest@localhost/vhost'`. `rabbitmq_secure` is ignored for the address form, and `rabbitmq_secure = 1` together with a plaintext `amqp://` address is rejected rather than silently connecting in cleartext.
-The certificate of the server is not verified. Whether the certificate is expired, self-signed, missing or invalid: the connection is simply permitted. More strict checking of certificates can possibly be implemented in the future.
+
+Since version 27.1, a CA makes the table verify the certificate of the server against that CA.
+Its host name is verified too.
+Without a CA, the certificate of the server is not verified.
+
+A client certificate and its key are given to a server that requires one (`ssl_options.fail_if_no_peer_cert = true`).
+The login still uses `rabbitmq_username` and `rabbitmq_password`.
+
+The CA, the client certificate and its key can each be given in one of two forms:
+
+- A path to a PEM file: `rabbitmq_ca_file`, `rabbitmq_client_cert_file` and `rabbitmq_client_key_file`.
+  They are accepted only from a [named collection](/concepts/features/configuration/server-config/named-collections) defined in the server configuration file.
+  The query must not override `rabbitmq_host_port` or `rabbitmq_address` of that collection.
+- The PEM contents: `rabbitmq_ca_pem`, `rabbitmq_client_cert_pem` and `rabbitmq_client_key_pem`.
+  They are accepted anywhere, also in the `SETTINGS` of the query, and are hidden like `rabbitmq_password`.
+
+```xml
+<named_collections>
+    <rabbitmq_tls>
+        <rabbitmq_host_port>rabbitmq.example.com:5671</rabbitmq_host_port>
+        <rabbitmq_secure>1</rabbitmq_secure>
+        <rabbitmq_username>root</rabbitmq_username>
+        <rabbitmq_password>clickhouse</rabbitmq_password>
+        <rabbitmq_ca_file>/etc/clickhouse-server/rabbitmq_ca.pem</rabbitmq_ca_file>
+        <rabbitmq_client_cert_file>/etc/clickhouse-server/rabbitmq_client.pem</rabbitmq_client_cert_file>
+        <rabbitmq_client_key_file>/etc/clickhouse-server/rabbitmq_client.key</rabbitmq_client_key_file>
+    </rabbitmq_tls>
+</named_collections>
+```
+
+```sql
+CREATE TABLE queue (key UInt64, value UInt64)
+ENGINE = RabbitMQ(rabbitmq_tls, rabbitmq_exchange_name = 'exchange1', rabbitmq_format = 'JSONEachRow');
+```
+
+```sql
+CREATE TABLE queue (key UInt64, value UInt64)
+ENGINE = RabbitMQ SETTINGS
+    rabbitmq_host_port = 'rabbitmq.example.com:5671',
+    rabbitmq_secure = 1,
+    rabbitmq_username = 'root',
+    rabbitmq_password = 'clickhouse',
+    rabbitmq_exchange_name = 'exchange1',
+    rabbitmq_format = 'JSONEachRow',
+    rabbitmq_ca_pem = '-----BEGIN CERTIFICATE-----\nMIIB...\n-----END CERTIFICATE-----\n';
+```
 
 Also format settings can be added along with rabbitmq-related settings.
 
@@ -1504,7 +1693,7 @@ The number of rows in one RabbitMQ message depends on whether the format is row-
 - For row-based formats the number of rows in one RabbitMQ message can be controlled by setting `rabbitmq_max_rows_per_message`.
 - For block-based formats we cannot divide block into smaller parts, but the number of rows in one block can be controlled by general setting [max_block_size](/reference/settings/session-settings/max#max_block_size).
 
-## Data durability on power loss {#data-durability}
+)DOCS_MD" + StreamingSQLSecurity::documentation("RabbitMQ(...)") + R"DOCS_MD(## Data durability on power loss {#data-durability}
 
 The `RabbitMQ` engine can silently lose already-consumed rows if the OS page cache is discarded before the inserted data is written to disk. After a batch is pushed to the dependent materialized views, the consumer sends `basic.ack` to the broker, which lets the broker delete those messages. The inserted rows, however, are only durable once the target part is fsynced, which does not happen synchronously by default (`fsync_after_insert = 0`). If the page cache is lost after the acknowledgement but before the target part is fsynced, the broker has already dropped the messages and the consumer resumes past them on reconnect, so the rows are lost with no error and `count()` is simply smaller. A plain process kill does not expose this, because the kernel keeps the page cache and eventually writes it back. A loss of the page cache does expose it; examples are a device-level power loss and an unclean host or kernel reset.
 
