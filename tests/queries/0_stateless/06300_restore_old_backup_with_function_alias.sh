@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+
+CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=../shell_config.sh
+. "$CUR_DIR"/../shell_config.sh
+
+# Servers before 27.1 did not normalize the `ST_*` aliases, so they wrote them into backups as is.
+# Such a backup is emulated by putting the aliases back into the definitions of a new backup, and it is still restored.
+
+dir="${CLICKHOUSE_TMP:?}/06300"
+rm -rf "${dir:?}"
+mkdir -p "${dir}"
+local_args=(--path="${dir}/data" -- --backups.allowed_path="${dir}/backup")
+
+$CLICKHOUSE_LOCAL -q "
+    CREATE TABLE pts (id UInt32, wkb String, s String, p Point MATERIALIZED ST_PointFromWKB(wkb), l String MATERIALIZED LCASE(s))
+        ENGINE = MergeTree ORDER BY id;
+    INSERT INTO pts (id, wkb, s) VALUES (1, unhex('0101000000000000000000F03F0000000000000040'), 'AbC');
+    CREATE VIEW v AS SELECT id, ST_PointFromWKB(wkb) AS q FROM pts;
+    BACKUP TABLE pts, TABLE v TO File('${dir}/backup/') FORMAT Null;
+    DROP TABLE v;
+    DROP TABLE pts" "${local_args[@]}"
+
+for table in pts v; do
+    $CLICKHOUSE_LOCAL --param_metadata="${dir}/backup/metadata/default/${table}.sql" --param_copy="${dir}/${table}.sql" -q "
+        SET engine_file_truncate_on_insert = 1;
+        INSERT INTO FUNCTION file({copy:String}, 'RawBLOB')
+            SELECT replaceAll(replaceAll(raw_blob, 'readWKBPoint(', 'ST_PointFromWKB('), 'lower(s)', 'LCASE(s)')
+            FROM file({metadata:String}, 'RawBLOB');
+        INSERT INTO FUNCTION file({metadata:String}, 'RawBLOB') SELECT * FROM file({copy:String}, 'RawBLOB')"
+done
+grep -c 'ST_PointFromWKB(wkb).*LCASE(s)' "${dir}/backup/metadata/default/pts.sql"
+grep -c 'ST_PointFromWKB(wkb)' "${dir}/backup/metadata/default/v.sql"
+
+$CLICKHOUSE_LOCAL -q "
+    RESTORE TABLE pts, TABLE v FROM File('${dir}/backup/') FORMAT Null;
+    SELECT id, p, l FROM pts;
+    SELECT id, q FROM v" "${local_args[@]}"
+
+rm -rf "${dir:?}"
