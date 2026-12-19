@@ -57,6 +57,26 @@ On ClickHouse Managed Postgres:
     LOAD 'chdb_hook';
     ```
 
+* Explicitly via the [CREATE EXTENSION] command:
+
+    ```sql
+    CREATE EXTENSION chdb_hook;
+    ```
+
+    However, this command loads the module only in the session in which it
+    executes. In subsequent sessions, one must either use `LOAD` or
+    [chdb_hook_version](#chdb_hook_version) to load the module into memory.
+
+* Implicitly via the [chdb_hook_version](#chdb_hook_version) function,
+  available once `CREATE EXTENSION` has created the extension:
+
+    ```sql
+    SELECT chdb_hook_version();
+    ```
+
+    This is effectively identical to `LOAD`, except that it returns the module
+    version.
+
 * For all sessions, via the [session_preload_libraries] setting, via
   `postgresql.conf`:
 
@@ -82,6 +102,8 @@ On ClickHouse Managed Postgres:
     ALTER ROLE name SET session_preload_libraries = 'chdb_hook';
     ```
 
+    We recommend using this pattern with a user dedicated to using chdb_hook.
+
 * At server start via the [shared_preload_libraries] setting, so it's always
   available to all sessions and databases:
 
@@ -94,6 +116,26 @@ Be aware that loading chdb_hook allows users in the `pg_read_server_files`
 or `pg_write_server_files` roles to `COPY` data to and from files on the
 Postgres server, as well as cloud storage.
 </Warning>
+
+## Functions {#functions}
+
+### `chdb_hook_version` {#chdb_hook_version}
+
+```sql
+SELECT chdb_hook_version();
+```
+
+Returns the current [semantic version][semver] of the chdb_hook module. While
+the chdb_hook extension version uses only the `x.y` part of the version, the
+library provides the full `x.y.z` [semantic version][semver]. This value will
+be the same as that returned by the Postgres 18 and later
+[`pg_get_loaded_modules()`] function:
+
+```sql
+SELECT version
+  FROM pg_get_loaded_modules()
+ WHERE module_name = 'chdb_hook';
+```
 
 ## COPY Overloading {#copy-overloading}
 
@@ -304,6 +346,25 @@ AWS session token to use with the `access_key` and `access_secret`, often
 defined by the environment variable `AWS_SESSION_TOKEN`. Used only for S3
 URLs.
 
+#### `role_arn` {#role_arn}
+
+The ARN of an AWS IAM role for chDB to assume, using the cloud credentials of
+the PostgreSQL host. Typically a role in another AWS account that grants
+access to its bucket and trusts the host to assume it:
+
+```sql
+COPY events FROM 's3://acme-data/events/*.parquet' (
+    role_arn 'arn:aws:iam::111122223333:role/pg-load'
+);
+```
+
+Use of this option requires the privileges of a role named by
+[`chdb_hook.host_credentials_roles`](#chdb_hookhost_credentials_roles).
+Without `role_arn`, no role assumed and requests are signed with the host
+credentials.
+
+Currently used only for S3 URLs without `access_key`, and ignored otherwise.
+
 #### `compression` {#compression}
 
 File compression format. Use if the compression cannot be inferred from the
@@ -504,7 +565,7 @@ those you need.
 | bytea            | String                                 |                                                                        |
 | date             | Date32                                 |                                                                        |
 | time             | Time64(6)                              | Override with `String` for formats that don't support times.           |
-| timestamp        | DateTime64(6, 'UTC')                   | Converted from session time zone.                                      |
+| timestamp        | DateTime64(6)                          | Converted from session time zone.                                      |
 | timestamptz      | DateTime64(6, 'UTC')                   |                                                                        |
 | interval         | String                                 | Override with an `Interval` unit such as `IntervalDay`.                |
 | uuid             | UUID                                   |                                                                        |
@@ -518,6 +579,7 @@ those you need.
 | box              | Tuple(high Point, low Point)           | The two corners, sorted as Postgres sorts.                             |
 | circle           | Tuple(center Point, radius Float64)    |                                                                        |
 | line             | Tuple(a Float64, b Float64, c Float64) | The equation `Ax + By + C = 0`.                                        |
+| vector           | Array(Float32)                         |                                                                        |
 
 Types absent from this table, such as `name`, `varchar`, `char`, `bit`,
 `timetz`, `money`, and enums, map to `String`.
@@ -634,6 +696,7 @@ writes follow separate conversion rules.
 | Nullable(T)                  | T                           |                                           | Sets nullable on the column                          |
 | Point                        | point                       |                                           |                                                      |
 | Polygon                      | polygon[]                   |                                           |                                                      |
+| QBit(T,N)                    | T[]                         |                                           | Transposes N elements to and from bit planes         |
 | Ring                         | polygon                     | lseg                                      | lseg requires two points                             |
 | SimpleAggregateFunction(f,T) | T                           |                                           | Stores values as T                                   |
 | String                       | text                        | bytea; input-compatible types             | bytea keeps raw bytes                                |
@@ -735,6 +798,37 @@ trailing NULs, while `bytea` keeps all N bytes.
 
 ## Settings {#settings}
 
+### `chdb_hook.host_credentials_roles` {#chdb_hookhost_credentials_roles}
+
+```sql
+SET chdb_hook.host_credentials_roles = 'loaders, "S3 Users"';
+```
+
+A comma-separated list of roles whose members may use the cloud credentials of
+the PostgreSQL host, rather than pass `access_key` and `access_secret`. Quote
+names as SQL identifiers where they need it. Requires superuser privileges,
+and every role named must exist. Defaults to an empty list, in which case all
+`COPY` commands without key parameters result in anonymous requests for every
+role.
+
+chDB currently uses only AWS credentials on the host, so the setting applies
+to S3 URLs alone.
+
+For a `host_credentials_roles` member, a `COPY` or `CREATE TABLE` command to
+or from an S3 URL without `access_key`, chDB uses the same credentials as the
+AWS SDK: environment variables like `AWS_ACCESS_KEY_ID`, the files named by
+`AWS_SHARED_CREDENTIALS_FILE` and `AWS_CONFIG_FILE`, a web identity token, or
+the instance or container metadata service. chDB runs in the same environment
+as the PostgreSQL server, so set such variables where the server starts.
+
+When chDB finds credentials it signs the request with them, even where
+anonymous access would be acceptable. If it finds no credentials, it sends an
+anonymous request. A role dropped since it was included in the list will be
+considered anonymous in subsequent queries.
+
+Grant the listed roles with care: their members act with whatever the host's
+credentials allow.
+
 ### `chdb_hook.max_memory` {#chdb_hookmax_memory}
 
 ```sql
@@ -751,7 +845,8 @@ for the number of megabytes or one of the following memory units:
 * `GB` (gigabytes)
 * `TB` (terabytes)
 
-Defaults to `0`, which does not limit the memory.
+Defaults to `4 GB`. Set to `0` to allow unlimited memory usage (up to the
+available RAM). The maximum is `2147483647`.
 
 ### `chdb_hook.max_threads` {#chdb_hookmax_threads}
 
@@ -760,8 +855,9 @@ SET chdb_hook.max_threads = 4;
 ```
 
 The maximum number of query processing threads for a chDB query, used to set
-the chDB [`max_threads`] setting. Requires superuser privileges. Defaults to
-`0`, which allows chDB to determine the value.
+the chDB [`max_threads`] setting. Requires superuser privileges. Use `0` to
+allow chDB to use the vCPU size of your service. Defaults to `0`; the maximum
+is `65535`.
 
 We strongly encourage setting `chdb_hook.max_threads` before executing a major
 `COPY` in order to prevent chDB from maxing out CPU usage at the expense of
@@ -776,7 +872,7 @@ SET chdb_hook.max_parsing_threads = 2;
 The maximum number of threads chDB can use to parse data in input formats that
 support parallel parsing, used to set the chDB [`max_parsing_threads`]
 setting. Requires superuser privileges. Defaults to `0`, which allows chDB to
-determine the value.
+determine the value. The maximum is `65535`.
 
 We encourage setting `chdb_hook.max_parsing_threads` before `COPY`ing a lot of
 data in order to prevent chDB from maxing out CPU usage at the expense of
@@ -826,6 +922,7 @@ Copyright (c) 2026, ClickHouse
     "Postgres Docs: Row Security Policies"
   [JSON type]: /reference/data-types/newjson "ClickHouse Docs: JSON Data Type"
   [LOAD]: https://www.postgresql.org/docs/current/sql-load.html "Postgres Docs: LOAD"
+  [CREATE EXTENSION]: https://www.postgresql.org/docs/current/sql-createextension.html "Postgres Docs: CREATE EXTENSION"
   [session_preload_libraries]:https://www.postgresql.org/docs/18/runtime-config-client.html#GUC-SESSION-PRELOAD-LIBRARIES
     "Postgres Docs: `session_preload_libraries`"
   [shared_preload_libraries]:https://www.postgresql.org/docs/18/runtime-config-client.html#GUC-SESSION-PRELOAD-LIBRARIES
@@ -868,3 +965,4 @@ Copyright (c) 2026, ClickHouse
     "ClickHouse Docs: max_parsing_threads session setting"
   [database encoding]: https://www.postgresql.org/docs/current/multibyte.html
     "PostgreSQL Docs: Character Set Support"
+  [semver]: https://semver.org/spec/v2.0.0.html "Semantic Versioning 2.0.0"
