@@ -46,6 +46,9 @@ public:
     void adjustRightMark(size_t right_mark);
     void prefetchBeginOfRange(size_t from_mark, Priority priority);
     const StreamMap & getStreams() { return streams; }
+    /// The granule the last read of a kept reader deserialized into, reused by the next task of the part instead of creating
+    /// one per task. Every read deserializes into it before it is used, as the marks of one call already did.
+    MergeTreeIndexGranulePtr & getReusableGranule() { return reusable_granule; }
 
 private:
     MergeTreeIndexPtr index;
@@ -64,6 +67,7 @@ private:
 
     uint8_t version = 0;
     size_t stream_mark = 0;
+    MergeTreeIndexGranulePtr reusable_granule;
 
     void initStreamIfNeeded();
 };

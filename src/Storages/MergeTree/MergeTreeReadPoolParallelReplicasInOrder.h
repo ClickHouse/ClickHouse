@@ -36,6 +36,8 @@ public:
 
     CoordinationMode getCoordinationMode() const { return mode; }
     size_t getMinMarksPerRequest() const { return min_marks_per_request; }
+    /// The size of a task of a part after its first ones, which start from 1 mark and double up to it.
+    size_t getMinMarksPerTask() const { return min_marks_per_task; }
 
 private:
     /// Cuts the next portion of marks assigned by the coordinator (requesting a new assignment
