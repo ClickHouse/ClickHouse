@@ -74,10 +74,66 @@ ASTPtr asteriskExcept(const VectorWithMemoryTracking<String> & names)
     return asterisk;
 }
 
+/// `startofweek`, `startofmonth` and `startofyear` keep their argument once in the tree, as
+/// `arrayElement(arrayMap(lambda(tuple(kql_toStartOfMonth), ...), array(argument)), 1)`. For default names,
+/// returns the `toStartOfMonth(argument)` this stands for.
+ASTPtr unwrapPeriodFunction(const ASTPtr & expression)
+{
+    /// A constant argument is repeated in the tree instead of going through the lambda, giving
+    /// `if(isNull(m), NULL, toDateTime64(toStartOfInterval(plus(plus(plus(m, toIntervalDay(dateDiff('day',
+    /// toDate32(m), date))), ...), ...), ...), 7))`, where `date` is `toDate32(toStartOfMonth(m))`, optionally
+    /// plus an interval. Follow that path to the `toStartOfMonth(m)`.
+    const auto step = [](const IAST * node, const char * name, size_t index) -> const IAST *
+    {
+        const auto * function = node ? node->as<ASTFunction>() : nullptr;
+        if (!function || function->name != name || !function->arguments || function->arguments->children.size() <= index)
+            return nullptr;
+        return function->arguments->children[index].get();
+    };
+    if (const auto * outer = expression->as<ASTFunction>(); outer && outer->name == "if")
+    {
+        const IAST * node = step(expression.get(), "if", 2);
+        node = step(node, "toDateTime64", 0);
+        node = step(node, "toStartOfInterval", 0);
+        node = step(node, "plus", 0);
+        node = step(node, "plus", 0);
+        node = step(node, "plus", 1);
+        node = step(node, "toIntervalDay", 0);
+        node = step(node, "dateDiff", 2);
+        if (const auto * next = step(node, "plus", 0))
+            node = next;
+        node = step(node, "toDate32", 0);
+        const auto * start = node ? node->as<ASTFunction>() : nullptr;
+        if (start && start->name.starts_with("toStartOf") && start->arguments && !start->arguments->children.empty())
+            return makeASTFunction(start->name, start->arguments->children[0]);
+        return expression;
+    }
+
+    const auto * element = expression->as<ASTFunction>();
+    if (!element || element->name != "arrayElement" || !element->arguments || element->arguments->children.size() != 2)
+        return expression;
+    const auto * map = element->arguments->children[0]->as<ASTFunction>();
+    if (!map || map->name != "arrayMap" || !map->arguments || map->arguments->children.size() != 2)
+        return expression;
+    const auto * lambda = map->arguments->children[0]->as<ASTFunction>();
+    const auto * array = map->arguments->children[1]->as<ASTFunction>();
+    if (!lambda || lambda->name != "lambda" || !lambda->arguments || lambda->arguments->children.size() != 2 || !array || array->name != "array" || !array->arguments
+        || array->arguments->children.size() != 1)
+        return expression;
+    const auto * parameters = lambda->arguments->children[0]->as<ASTFunction>();
+    if (!parameters || !parameters->arguments || parameters->arguments->children.size() != 1)
+        return expression;
+    const auto * parameter = parameters->arguments->children[0]->as<ASTIdentifier>();
+    if (!parameter || !parameter->name().starts_with("kql_toStartOf"))
+        return expression;
+    return makeASTFunction(parameter->name().substr(4), array->arguments->children[0]);
+}
+
 /// Kusto's default name for an aggregate result: `count()` becomes `count_`,
 /// `sum(Damage)` becomes `sum_Damage`.
-String defaultAggregateName(const ASTPtr & expression)
+String defaultAggregateName(const ASTPtr & original)
 {
+    const ASTPtr expression = unwrapPeriodFunction(original);
     const auto * function = expression->as<ASTFunction>();
     if (!function)
         return {};
@@ -106,8 +162,9 @@ String defaultAggregateName(const ASTPtr & expression)
 
 /// Kusto names a `by` key after the column it is derived from: `bin(Timestamp, 1d)` stays
 /// `Timestamp`.
-String defaultGroupKeyName(const ASTPtr & expression, size_t ordinal)
+String defaultGroupKeyName(const ASTPtr & original, size_t ordinal)
 {
+    const ASTPtr expression = unwrapPeriodFunction(original);
     if (const auto * identifier = expression->as<ASTIdentifier>())
         return identifier->shortName();
 
