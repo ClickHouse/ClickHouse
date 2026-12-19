@@ -4,6 +4,10 @@ ACCESS_DENIED SELECT(secret) ON t
 OK
 -- no type
 OK
+-- add enum values
+OK
+-- enum type change
+ACCESS_DENIED SELECT(e) ON t
 -- rename
 ACCESS_DENIED SELECT(secret) ON t
 -- rename, readable column
@@ -25,10 +29,11 @@ t	id	UInt64
 t	secret	String
 t	other2	LowCardinality(String)
 t	p	Tuple(secret String, pub String)
+t	e	Enum8(\'a\' = 1, \'b\' = 2)
 ta	id	UInt64
 ta	secret	String
 ta	other2	String
 ta	p	Tuple(secret String, pub String)
 -- data
-1	S1	o1	('PS1','P1')
+1	S1	o1	('PS1','P1')	a
 1	S1	o1	('PS1','P1')

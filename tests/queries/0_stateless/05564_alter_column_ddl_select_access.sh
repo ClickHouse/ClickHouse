@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 
-# ALTER RENAME COLUMN needs SELECT on the renamed column, and ALTER MODIFY COLUMN that changes the type of a column needs
-# SELECT on that column. Through an Alias table they also need it on the column of the target table.
+# ALTER RENAME COLUMN needs SELECT on the renamed column, and ALTER MODIFY COLUMN that changes the type of a column
+# needs SELECT on that column. `ADD ENUM VALUES` needs nothing new. Through an Alias table they also need it on the
+# column of the target table.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -15,8 +16,8 @@ U_ALIAS="u_alias_${DB}"
 ${CLICKHOUSE_CLIENT} -m --query "
     DROP USER IF EXISTS ${U_PARTIAL}, ${U_SUB}, ${U_ALIAS};
 
-    CREATE TABLE t (id UInt64, secret String, other String, p Tuple(secret String, pub String)) ENGINE = MergeTree ORDER BY id;
-    INSERT INTO t VALUES (1, 'S1', 'o1', ('PS1', 'P1'));
+    CREATE TABLE t (id UInt64, secret String, other String, p Tuple(secret String, pub String), e Enum8('a' = 1)) ENGINE = MergeTree ORDER BY id;
+    INSERT INTO t VALUES (1, 'S1', 'o1', ('PS1', 'P1'), 'a');
     CREATE TABLE ta (id UInt64, secret String, other String, p Tuple(secret String, pub String)) ENGINE = MergeTree ORDER BY id;
     INSERT INTO ta VALUES (1, 'S1', 'o1', ('PS1', 'P1'));
 
@@ -27,7 +28,7 @@ ${CLICKHOUSE_CLIENT} -m --query "
 
     CREATE USER ${U_PARTIAL};
     GRANT SELECT, ALTER RENAME COLUMN, ALTER MODIFY COLUMN ON ${DB}.t TO ${U_PARTIAL};
-    REVOKE SELECT(secret) ON ${DB}.t FROM ${U_PARTIAL};
+    REVOKE SELECT(secret, e) ON ${DB}.t FROM ${U_PARTIAL};
     CREATE USER ${U_SUB};
     GRANT SELECT(id, \`p.pub\`), ALTER MODIFY COLUMN ON ${DB}.t TO ${U_SUB};
     CREATE USER ${U_ALIAS};
@@ -59,6 +60,8 @@ check()
 check "${U_PARTIAL}" "type change" "ALTER TABLE t MODIFY COLUMN secret LowCardinality(String)"
 check "${U_PARTIAL}" "same type" "ALTER TABLE t MODIFY COLUMN secret String CODEC(ZSTD(1))"
 check "${U_PARTIAL}" "no type" "ALTER TABLE t MODIFY COLUMN secret CODEC(LZ4)"
+check "${U_PARTIAL}" "add enum values" "ALTER TABLE t MODIFY COLUMN e ADD ENUM VALUES ('b' = 2)"
+check "${U_PARTIAL}" "enum type change" "ALTER TABLE t MODIFY COLUMN e Enum8('a' = 1, 'b' = 2, 'c' = 3)"
 check "${U_PARTIAL}" "rename" "ALTER TABLE t RENAME COLUMN secret TO s2"
 check "${U_PARTIAL}" "rename, readable column" "ALTER TABLE t RENAME COLUMN other TO other2"
 check "${U_PARTIAL}" "type change, readable column" "ALTER TABLE t MODIFY COLUMN other2 LowCardinality(String)"
