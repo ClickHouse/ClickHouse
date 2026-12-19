@@ -202,6 +202,9 @@ void DistinctTransform::deduplicate(Chunk & chunk)
         return;
     }
 
+    /// Before the chunk is prepared: the preparation drops the rows that repeat the rows of the chunk itself.
+    const size_t num_rows = chunk.getNumRows();
+
     if (max_bytes_before_pass_through)
     {
         distinct_set->prepareForInsert(chunk);
@@ -233,7 +236,6 @@ void DistinctTransform::deduplicate(Chunk & chunk)
         }
     }
 
-    const size_t num_rows = chunk.getNumRows();
     chunk = distinct_set->filter(std::move(chunk));
 
     set_memory.report(chunk, getOutputPort().getHeader(), distinct_set->getTotalByteCount());
