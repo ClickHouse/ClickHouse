@@ -1,4 +1,5 @@
 #include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
+#include <Common/Exception.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
@@ -6,6 +7,11 @@
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int INCORRECT_DATA;
+}
 
 namespace Setting
 {
@@ -17,6 +23,11 @@ namespace Setting
     extern const SettingsUInt64 max_streams_for_union_step;
     extern const SettingsFloat max_streams_for_union_step_to_max_threads_ratio;
     extern const SettingsNonZeroUInt64 max_block_size;
+}
+
+void throwMissingDistributedPlanTaskLookup()
+{
+    throw Exception(ErrorCodes::INCORRECT_DATA, "The query plan has a step that only a task of a distributed query plan can execute");
 }
 
 BuildQueryPipelineSettings::BuildQueryPipelineSettings(ContextPtr from)

@@ -5,6 +5,7 @@
 #include <Interpreters/ExpressionActionsSettings.h>
 
 #include <cstddef>
+#include <memory>
 
 
 namespace DB
@@ -27,6 +28,31 @@ using QuerySnapshotParticipantPtr = std::shared_ptr<IQuerySnapshotParticipant>;
 class IQueryConditionCacheSink;
 using QueryConditionCacheSinkPtr = std::shared_ptr<IQueryConditionCacheSink>;
 
+[[noreturn]] void throwMissingDistributedPlanTaskLookup();
+
+/// A lookup that only the pipeline of a task of a distributed query plan has. The steps that use it can also
+/// be in a query plan from a client, so using a missing lookup throws instead of dereferencing null.
+template <typename Lookup>
+class CheckedLookupPtr
+{
+public:
+    CheckedLookupPtr() = default;
+    template <typename T>
+    CheckedLookupPtr(std::shared_ptr<T> ptr_) : ptr(std::move(ptr_)) {} /// NOLINT(google-explicit-constructor)
+
+    explicit operator bool() const { return ptr != nullptr; }
+
+    Lookup * operator->() const
+    {
+        if (!ptr)
+            throwMissingDistributedPlanTaskLookup();
+        return ptr.get();
+    }
+
+private:
+    std::shared_ptr<Lookup> ptr;
+};
+
 struct BuildQueryPipelineSettings
 {
     explicit BuildQueryPipelineSettings(ContextPtr from);
@@ -42,8 +68,8 @@ struct BuildQueryPipelineSettings
     TemporaryFileLookupPtr temporary_file_lookup;
     BlockMarshallingCallback block_marshalling_callback;
     QuerySnapshotParticipantPtr query_snapshot_participant;
-    ParameterLookupPtr parameter_lookup;
-    ExchangeLookupPtr exchange_lookup;
+    CheckedLookupPtr<IParameterLookup> parameter_lookup;
+    CheckedLookupPtr<IExchangeLookup> exchange_lookup;
     QueryConditionCacheSinkPtr query_condition_cache_sink; /// Set on stateless workers (a delta).
 
     size_t max_threads;
