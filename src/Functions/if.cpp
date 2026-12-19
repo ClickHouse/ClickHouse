@@ -1767,11 +1767,19 @@ public:
         if (!arg_cond.column || !isColumnConst(*arg_cond.column))
             return {};
 
-        const ColumnConst * cond_const_col = checkAndGetColumnConst<ColumnVector<UInt8>>(arg_cond.column.get());
-        if (!cond_const_col)
+        /// Like executeForConstAndNullableCondition: a NULL condition selects the else branch.
+        const IColumn & cond_data = assert_cast<const ColumnConst &>(*arg_cond.column).getDataColumn();
+        bool condition_value = false;
+        if (const auto * cond_nullable = checkAndGetColumn<ColumnNullable>(&cond_data))
+        {
+            if (!checkAndGetColumn<ColumnUInt8>(&cond_nullable->getNestedColumn()))
+                return {};
+            condition_value = !cond_nullable->isNullAt(0) && cond_nullable->getNestedColumn().getBool(0);
+        }
+        else if (const auto * cond_uint8 = checkAndGetColumn<ColumnUInt8>(&cond_data))
+            condition_value = cond_uint8->getBool(0);
+        else
             return {};
-
-        bool condition_value = cond_const_col->getValue<UInt8>();
 
         const ColumnWithTypeAndName & arg_then = arguments[1];
         const ColumnWithTypeAndName & arg_else = arguments[2];

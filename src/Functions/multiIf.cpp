@@ -18,6 +18,7 @@
 
 #include <array>
 #include <limits>
+#include <optional>
 #include <Interpreters/Context.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -192,45 +193,6 @@ public:
         size_t nullable_string_branches_count = 0;
         size_t non_null_string_value_branches_count = 0;
         size_t only_null_branches_count = 0;
-        /// Whether a constant prefix of the conditions already determines which branch is selected,
-        /// mirroring the way `executeImpl` walks the conditions: it skips the always-false ones and
-        /// stops at the first always-true one. It is not enough for *all* conditions to be constant -
-        /// a constant prefix is already sufficient, e.g. in `multiIf(1, 'max', number = 1, 'sum', 'avg')`
-        /// the first branch is always selected. If no condition is left to evaluate at runtime, the whole
-        /// expression (with all branches constant) folds into a single constant value.
-        auto is_selected_branch_decided_by_constants = [&args]()
-        {
-            size_t conditions_end = args.size() - 1;
-            for (size_t i = 0; i < conditions_end; i += 2)
-            {
-                const auto & condition = args[i];
-                /// A condition whose type is `Nullable(Nothing)` is always NULL and never true -
-                /// `executeImpl` skips it - even when it is not a constant (e.g. `materialize(NULL)`),
-                /// so it can be skipped from the type alone, without a column.
-                if (condition.type->onlyNull())
-                    continue;
-
-                if (!condition.column)
-                    return false;
-
-                const auto condition_column = condition.column->convertToFullColumnIfLowCardinality();
-                /// An always-NULL condition is never true - `executeImpl` skips it.
-                if (condition_column->onlyNull())
-                    continue;
-
-                const auto * condition_const_column = checkAndGetColumn<ColumnConst>(&*condition_column);
-                if (!condition_const_column)
-                    return false;
-
-                const Field value = condition_const_column->getField();
-                /// A constant false or NULL condition is skipped, a constant true one selects its branch.
-                if (value.isNull() || value.safeGet<UInt64>() == 0)
-                    continue;
-                return true;
-            }
-            /// Every condition is constant and false - the `else` branch is selected.
-            return true;
-        };
 
         /// Whether every branch is the same constant value. Then the result is that value regardless of the
         /// conditions, which `if` also recognises (see the identical-branch fast path in `if.cpp` returning a
@@ -326,7 +288,7 @@ public:
         /// (possibly nullable) strings or NULLs: materializing other constants, e.g. large arrays, as `Field`
         /// is expensive and may even throw.
         if (optimize_if_transform_const_strings_to_lowcardinality && const_branches_count == num_branches
-            && !is_selected_branch_decided_by_constants())
+            && !getBranchSelectedByConstants(args))
         {
             DataTypePtr low_cardinality_type;
             if (string_branches_count == num_branches)
@@ -355,6 +317,24 @@ public:
         return getLeastSupertype(types_of_branches, allow_lossy_numeric_supertype);
     }
 
+    [[nodiscard]] ColumnPtr getConstantResultForNonConstArguments(const ColumnsWithTypeAndName & args, const DataTypePtr & result_type) const override
+    {
+        const auto selected_branch = getBranchSelectedByConstants(args);
+        if (!selected_branch)
+            return {};
+
+        const ColumnWithTypeAndName & branch = args[*selected_branch];
+        if (!branch.column || !isColumnConst(*branch.column))
+            return {};
+
+        CastColumnToType cast_to_result_type(result_type);
+        auto result = castBranchToResultType(branch, result_type, cast_to_result_type);
+        if (!isColumnConst(*result))
+            return {};
+
+        return makeConstantResult(*result, result_type);
+    }
+
     struct Instruction
     {
         IColumn::Ptr condition = nullptr;
@@ -375,9 +355,6 @@ public:
 
         VectorWithMemoryTracking<Instruction> instructions;
         instructions.reserve(arguments.size() / 2 + 1);
-
-        Columns converted_columns_holder;
-        converted_columns_holder.reserve(instructions.capacity());
 
         const DataTypePtr & return_type = result_type;
         CastColumnToType cast_to_return_type(return_type);
@@ -423,32 +400,7 @@ public:
                 }
             }
 
-            ColumnWithTypeAndName source_col = arguments[source_idx];
-            /// The common type is computed on LowCardinality-stripped branch types (see getReturnTypeImpl).
-            /// When it is not LowCardinality itself, convert a LowCardinality branch to its full column -
-            /// as the default LowCardinality implementation did before this function opted out of it -
-            /// since castColumn cannot cast e.g. LowCardinality(String) to a Variant that only
-            /// contains String. The check and the strip are recursive so that nested carriers like
-            /// `Map(String, LowCardinality(String))` are normalized too, matching getReturnTypeImpl.
-            if (!return_type->lowCardinality())
-            {
-                auto full_type = recursiveRemoveLowCardinality(source_col.type);
-                if (full_type.get() != source_col.type.get())
-                {
-                    source_col.column = recursiveRemoveLowCardinality(source_col.column);
-                    source_col.type = std::move(full_type);
-                }
-            }
-            if (source_col.type->equals(*return_type))
-            {
-                instruction.source = source_col.column;
-            }
-            else
-            {
-                /// Cast all columns to result type.
-                converted_columns_holder.emplace_back(cast_to_return_type(source_col));
-                instruction.source = converted_columns_holder.back();
-            }
+            instruction.source = castBranchToResultType(arguments[source_idx], return_type, cast_to_return_type);
 
             if (instruction.source && isColumnConst(*instruction.source))
                 instruction.source_is_constant = true;
@@ -461,12 +413,7 @@ public:
 
         /// Special case if first instruction condition is always true and source is constant
         if (instructions.size() == 1 && instructions.front().source_is_constant && instructions.front().condition_always_true)
-        {
-            MutableColumnPtr res = return_type->createColumn();
-            auto & instruction = instructions.front();
-            res->insertFrom(assert_cast<const ColumnConst &>(*instruction.source).getDataColumn(), 0);
-            return ColumnConst::create(std::move(res), instruction.source->size());
-        }
+            return makeConstantResult(*instructions.front().source, return_type);
 
         /// Fast path when data is empty.
         /// We should account for the above case when the result is constant, otherwise we might produce a full column instead of a
@@ -552,6 +499,78 @@ public:
 #undef EXECUTE_INSTRUCTIONS_COLUMNAR
 
 private:
+
+    /// The index of the branch argument selected by a constant prefix of the conditions, if any,
+    /// mirroring the way `executeImpl` walks the conditions: it skips the always-false ones and
+    /// stops at the first always-true one. It is not enough for *all* conditions to be constant -
+    /// a constant prefix is already sufficient, e.g. in `multiIf(1, 'max', number = 1, 'sum', 'avg')`
+    /// the first branch is always selected. If no condition is left to evaluate at runtime, the whole
+    /// expression (with the selected branch constant) folds into a single constant value.
+    static std::optional<size_t> getBranchSelectedByConstants(const ColumnsWithTypeAndName & args)
+    {
+        size_t conditions_end = args.size() - 1;
+        for (size_t i = 0; i < conditions_end; i += 2)
+        {
+            const auto & condition = args[i];
+            /// A condition whose type is `Nullable(Nothing)` is always NULL and never true -
+            /// `executeImpl` skips it - even when it is not a constant (e.g. `materialize(NULL)`),
+            /// so it can be skipped from the type alone, without a column.
+            if (condition.type->onlyNull())
+                continue;
+
+            if (!condition.column)
+                return {};
+
+            const auto condition_column = condition.column->convertToFullColumnIfLowCardinality();
+            /// An always-NULL condition is never true - `executeImpl` skips it.
+            if (condition_column->onlyNull())
+                continue;
+
+            const auto * condition_const_column = checkAndGetColumn<ColumnConst>(&*condition_column);
+            if (!condition_const_column)
+                return {};
+
+            const Field value = condition_const_column->getField();
+            /// A constant false or NULL condition is skipped, a constant true one selects its branch.
+            if (value.isNull() || value.safeGet<UInt64>() == 0)
+                continue;
+            return i + 1;
+        }
+        /// Every condition is constant and false - the `else` branch is selected.
+        return args.size() - 1;
+    }
+
+    static ColumnPtr castBranchToResultType(ColumnWithTypeAndName branch, const DataTypePtr & result_type, CastColumnToType & cast_to_result_type)
+    {
+        /// The common type is computed on LowCardinality-stripped branch types (see getReturnTypeImpl).
+        /// When it is not LowCardinality itself, convert a LowCardinality branch to its full column -
+        /// as the default LowCardinality implementation did before this function opted out of it -
+        /// since castColumn cannot cast e.g. LowCardinality(String) to a Variant that only
+        /// contains String. The check and the strip are recursive so that nested carriers like
+        /// `Map(String, LowCardinality(String))` are normalized too, matching getReturnTypeImpl.
+        if (!result_type->lowCardinality())
+        {
+            auto full_type = recursiveRemoveLowCardinality(branch.type);
+            if (full_type.get() != branch.type.get())
+            {
+                branch.column = recursiveRemoveLowCardinality(branch.column);
+                branch.type = std::move(full_type);
+            }
+        }
+
+        if (branch.type->equals(*result_type))
+            return branch.column;
+
+        return cast_to_result_type(branch);
+    }
+
+    /// Built from result_type, so the column has its aggregate state versions.
+    static ColumnPtr makeConstantResult(const IColumn & source, const DataTypePtr & result_type)
+    {
+        MutableColumnPtr res = result_type->createColumn();
+        res->insertFrom(assert_cast<const ColumnConst &>(source).getDataColumn(), 0);
+        return ColumnConst::create(std::move(res), source.size());
+    }
 
     /// The `LowCardinality` result for constant branches (see `optimize_if_transform_const_strings_to_lowcardinality`):
     /// the dictionary holds the branches, and the index of each row is the one of the first branch whose condition holds.
