@@ -1,6 +1,6 @@
 from praktika import Job, Secret, Workflow
 
-from ci.defs.defs import SECRETS, RunnerLabels
+from ci.defs.defs import GH_AUTH_WRITE_LAMBDA_NAME, SECRETS, RunnerLabels
 
 robot_token_secret = Secret.Config(
     name="ROBOT_CLICKHOUSE_COMMIT_TOKEN",
@@ -15,10 +15,8 @@ release_branch_job = Job.Config(
     runs_on=RunnerLabels.ARM_SMALL,
     command="PYTHONPATH=. python3 ./ci/jobs/release_branch_job.py",
     timeout=2 * 3600,
-    # Push the release tag/branch/version-bump PR with the robot PAT (the App
-    # token lacks the `workflow` scope). release_branch_job.py exports it as
-    # GH_TOKEN.
-    secrets=[robot_token_secret],
+    enable_gh_auth=True,
+    gh_auth_lambda_name=GH_AUTH_WRITE_LAMBDA_NAME,
 )
 
 workflow = Workflow.Config(
@@ -39,7 +37,7 @@ workflow = Workflow.Config(
             name="dry-run",
             description="Dry run — show what would be done without making changes",
             is_required=False,
-            default_value="false",
+            default_value="true",
             is_boolean=True,
         ),
     ],
