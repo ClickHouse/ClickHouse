@@ -45,7 +45,7 @@ struct ChunkInfoRowNumbers : public ChunkInfo
 {
     explicit ChunkInfoRowNumbers(size_t row_num_offset_, std::optional<IColumnFilter> applied_filter_ = std::nullopt);
 
-    Ptr clone() const override;
+    [[nodiscard]] Ptr clone() const override;
 
     const size_t row_num_offset;
     /// If nullopt, row numbers are consecutive.
@@ -67,9 +67,9 @@ struct FileBucketInfo
 
     virtual void serialize(WriteBuffer & buffer, size_t protocol_version) const = 0;
     virtual void deserialize(ReadBuffer & buffer, size_t protocol_version) = 0;
-    virtual String getIdentifier() const = 0;
-    virtual String getFormatName() const = 0;
-    virtual std::shared_ptr<FileBucketInfo> filterByMatchingRowGroups(const RowGroupIndices & matching_row_groups) const = 0;
+    [[nodiscard]] virtual String getIdentifier() const = 0;
+    [[nodiscard]] virtual String getFormatName() const = 0;
+    [[nodiscard]] virtual std::shared_ptr<FileBucketInfo> filterByMatchingRowGroups(const RowGroupIndices & matching_row_groups) const = 0;
 
     virtual ~FileBucketInfo() = default;
 };
@@ -145,6 +145,10 @@ public:
 
     virtual const BlockMissingValues * getMissingValues() const { return nullptr; }
 
+    /// The values that the input did not have. Unlike `getMissingValues`, which marks the values that take the `DEFAULT` expression
+    /// of their column, also when the format does not report them for that because `input_format_defaults_for_omitted_fields` is disabled.
+    virtual const BlockMissingValues * getOmittedValues() const { return getMissingValues(); }
+
     /// Must be called from ParallelParsingInputFormat after readSuffix
     ColumnMappingPtr getColumnMapping() const { return column_mapping; }
     /// Must be called from ParallelParsingInputFormat before readPrefix
@@ -158,6 +162,14 @@ public:
     /// in custom serializations (e.g. Sparse) for parsing and avoid extra conversion.
     virtual void setSerializationHints(const SerializationInfoByName & /*hints*/) {}
 
+    /// See ReadFromFormatInfo::map_columns_read_by_keys. A format may ignore it and read the whole maps.
+    virtual void setMapColumnsReadByOneSide(const NameSet & /*by_keys*/, const NameSet & /*by_values*/) {}
+
+    /// The approximate number of bytes per row that the caller adds to every chunk of this format after reading it, e.g. the
+    /// constant columns that the schema transform of a data lake materializes. A format that bounds the size of its chunks
+    /// by the memory limit counts them too. Must be called before the first read.
+    virtual void setBytesPerRowAddedAfterReading(size_t /*bytes*/) {}
+
     /// `FormatFilterInfo::column_mapper`, for a format whose creator does not receive the `FormatFilterInfo`.
     virtual void setColumnMapper(const ColumnMapperPtr & /*column_mapper*/) {}
 
@@ -168,6 +180,15 @@ public:
     void setErrorsLogger(const InputFormatErrorsLoggerPtr & errors_logger_) { errors_logger = errors_logger_; }
 
     virtual size_t getApproxBytesReadForChunk() const { return 0; }
+
+    /// The approximate number of rows that the format read to produce the last chunk, including the rows that it
+    /// filtered out, e.g. by `PREWHERE`. 0 if the format does not count them: then the rows of the chunk count.
+    virtual size_t getApproxRowsReadForChunk() const { return 0; }
+
+    /// The approximate numbers of rows and bytes that the format read after its last chunk, but returned in no
+    /// chunk, e.g. the last row groups of a Parquet file, if `PREWHERE` filtered out all their rows. They count as
+    /// read once the format has returned all its chunks.
+    virtual std::pair<size_t, size_t> getApproxRowsAndBytesReadAfterLastChunk() const { return {0, 0}; }
 
     /// Query parameters make sense only for the Values format, where the data may contain expressions.
     virtual void setQueryParameters(const NameToNameMap & /*parameters*/) {}
@@ -186,7 +207,7 @@ public:
     /// rows it read. A format can decline it per file, e.g. when the file does not store the sort column.
     virtual bool isTopKFilterApplied() const { return false; }
     /// The format skipped row groups or pages of the file by a JOIN runtime filter (`FormatFilterInfo::join_runtime_filter_predicate`).
-    virtual bool isJoinRuntimeFilterApplied() const { return false; }
+    [[nodiscard]] virtual bool isJoinRuntimeFilterApplied() const { return false; }
     /// Whether the rows returned for this file were built from statistics (`FormatFilterInfo::min_max_from_statistics`).
     virtual bool isMinMaxFromStatisticsApplied() const { return false; }
     /// Called after the file was read, if its version provably did not change during the read.

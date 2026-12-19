@@ -5,6 +5,7 @@
 #include <Storages/ColumnsDescription.h>
 #include <Storages/IStorage.h>
 #include <Storages/StorageSnapshot.h>
+#include <Storages/StorageView.h>
 
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/FunctionNode.h>
@@ -21,6 +22,8 @@
 #include <Planner/PlannerContext.h>
 #include <Planner/PlannerCorrelatedSubqueries.h>
 #include <Planner/Utils.h>
+
+#include <Interpreters/Streaming/Utils.h>
 
 
 namespace DB
@@ -132,7 +135,7 @@ public:
                 collectSets(column_node->getExpression(), *planner_context);
 
                 ActionsDAG alias_column_actions_dag;
-                ColumnNodePtrWithHashSet empty_correlated_columns_set;
+                ColumnNodePtrWithLocalHashSet empty_correlated_columns_set;
                 PlannerActionsVisitor actions_visitor(planner_context, empty_correlated_columns_set, false);
                 auto [outputs, correlated_subtrees] = actions_visitor.visit(alias_column_actions_dag, column_node->getExpression());
                 if (outputs.size() != 1)
@@ -292,7 +295,7 @@ public:
         : query_node(query_node_)
     {}
 
-    const QueryTreeNodePtr & getPrewhereTableExpression() const
+    [[nodiscard]] const QueryTreeNodePtr & getPrewhereTableExpression() const
     {
         return table_expression;
     }
@@ -331,7 +334,8 @@ public:
         if (!table_expression)
         {
             const auto & storage = table_column_source ? table_column_source->getStorage() : table_function_column_source->getStorage();
-            if (!storage->supportsPrewhere())
+            /// A view does not execute `PREWHERE` itself. The planner moves it into the read of the table of the view.
+            if (!storage->supportsPrewhere() && !typeid_cast<const StorageView *>(storage.get()))
                 throw Exception(ErrorCodes::ILLEGAL_PREWHERE,
                     "Storage {} (table {}) does not support PREWHERE",
                     storage->getName(),
@@ -379,7 +383,7 @@ void checkStorageSupportPrewhere(const QueryTreeNodePtr & table_expression)
     if (auto * table_node = table_expression->as<TableNode>())
     {
         auto storage = table_node->getStorage();
-        if (!storage->supportsPrewhere())
+        if (!storage->supportsPrewhere() && !typeid_cast<const StorageView *>(storage.get()))
             throw Exception(ErrorCodes::ILLEGAL_PREWHERE,
                 "Storage {} (table {}) does not support PREWHERE",
                 storage->getName(),
@@ -388,7 +392,7 @@ void checkStorageSupportPrewhere(const QueryTreeNodePtr & table_expression)
     else if (auto * table_function_node = table_expression->as<TableFunctionNode>())
     {
         auto storage = table_function_node->getStorage();
-        if (!storage->supportsPrewhere())
+        if (!storage->supportsPrewhere() && !typeid_cast<const StorageView *>(storage.get()))
             throw Exception(ErrorCodes::ILLEGAL_PREWHERE,
                 "Table function storage {} (table {}) does not support PREWHERE",
                 storage->getName(),
@@ -402,6 +406,20 @@ void checkStorageSupportPrewhere(const QueryTreeNodePtr & table_expression)
     }
 }
 
+void markWatermarkColumnsForAccessCheck(const TableNode & table_node, TableExpressionData & table_expression_data, const ContextPtr & context)
+{
+    const auto & modifiers = table_node.getTableExpressionModifiers();
+    if (!modifiers || !modifiers->hasStream() || !modifiers->getStreamSettings()->watermark)
+        return;
+
+    const auto & watermark = *modifiers->getStreamSettings()->watermark;
+    const auto & columns = table_node.getStorageSnapshot()->metadata->getColumns();
+
+    table_expression_data.markColumnForAccessCheck(watermark.time_attribute_column);
+    for (const auto & column_name : collectWatermarkSourceColumns(watermark.expression, columns.getAllPhysical(), context))
+        table_expression_data.markColumnForAccessCheck(column_name);
+}
+
 }
 
 void collectTableExpressionData(QueryTreeNodePtr & query_node, PlannerContextPtr & planner_context)
@@ -409,23 +427,26 @@ void collectTableExpressionData(QueryTreeNodePtr & query_node, PlannerContextPtr
     auto & query_node_typed = query_node->as<QueryNode &>();
     auto table_expressions_nodes = extractTableExpressions(query_node_typed.getJoinTreeNodeTyped());
 
+    const auto query_context = planner_context->getQueryContext();
+
     for (auto & table_expression_node : table_expressions_nodes)
     {
         auto & table_expression_data = planner_context->getOrCreateTableExpressionData(table_expression_node);
 
+        StoragePtr storage;
         if (auto * table_node = table_expression_node->as<TableNode>())
         {
-            bool storage_is_remote = table_node->getStorage()->isRemote();
-            bool storage_is_merge_tree = table_node->getStorage()->isMergeTree();
-            table_expression_data.setIsRemote(storage_is_remote);
-            table_expression_data.setIsMergeTree(storage_is_merge_tree);
+            storage = table_node->getStorage();
+            markWatermarkColumnsForAccessCheck(*table_node, table_expression_data, query_context);
         }
         else if (auto * table_function_node = table_expression_node->as<TableFunctionNode>())
+            storage = table_function_node->getStorage();
+
+        if (storage)
         {
-            bool storage_is_remote = table_function_node->getStorage()->isRemote();
-            bool storage_is_merge_tree = table_function_node->getStorage()->isMergeTree();
-            table_expression_data.setIsRemote(storage_is_remote);
-            table_expression_data.setIsMergeTree(storage_is_merge_tree);
+            table_expression_data.setIsRemote(storage->isRemote());
+            table_expression_data.setIsMergeTree(storage->isMergeTree());
+            table_expression_data.setProducesMergeableState(storage->producesMergeableState(query_context));
         }
     }
 

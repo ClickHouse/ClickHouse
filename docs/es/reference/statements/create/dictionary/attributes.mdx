@@ -53,7 +53,7 @@ Los atributos se describen en el cuerpo de la consulta:
 * `AttrName AttrType` — Columna de datos. Puede haber múltiples atributos.
 
 <div id="key">
-  ## Clave
+  ## Clave {#key}
 </div>
 
 ClickHouse admite los siguientes tipos de claves:
@@ -68,7 +68,7 @@ Una estructura XML puede contener `<id>` o `<key>`. La sentencia DDL debe conten
 </Note>
 
 <div id="numeric-key">
-  ### Clave numérica
+  ### Clave numérica {#numeric-key}
 </div>
 
 Tipo: `UInt64`.
@@ -100,13 +100,13 @@ PRIMARY KEY Id
 
 ### Clave compuesta {#composite-key}
 
-La clave puede ser una `tuple` formada por campos de cualquier tipo. El [layout](/es/reference/statements/create/dictionary/layouts/overview) en este caso debe ser `complex_key_hashed` o `complex_key_cache`.
+La clave puede ser una `tuple` formada por Campos de cualquier tipo. Para claves compuestas en general, elija una [disposición](/es/reference/statements/create/dictionary/layouts/overview) `complex_key_*`.
 
 <Tip>
   Una clave compuesta puede constar de un solo elemento. Esto permite, por ejemplo, usar una cadena como clave.
 </Tip>
 
-La estructura de la clave se define en el elemento `<key>`. Los campos de la clave se especifican en el mismo formato que los [atributos](#attributes) del diccionario. Ejemplo:
+La estructura de la clave se define en el elemento `<key>`. Los Campos de la clave se especifican en el mismo formato que los [atributos](#attributes) del diccionario. Ejemplo:
 
 ```xml
 <structure>
@@ -141,8 +141,14 @@ En una consulta a la función `dictGet*`, se pasa una tupla como clave. Ejemplo:
 
 Cuando la clave compuesta consta de un solo atributo, el valor de la clave puede pasarse directamente, sin necesidad de envolverlo en `tuple`. Por ejemplo, tanto `dictGetString('dict_name', 'attr_name', 'key')` como `dictGetString('dict_name', 'attr_name', tuple('key'))` son válidos.
 
+Las claves compuestas se comparan por sus bytes serializados, no mediante la igualdad de coma flotante de SQL. En los componentes de clave `Float32` y `Float64`, el cero positivo y el cero negativo son claves distintas, al igual que los NaN con distintos patrones de bits. Por ejemplo, si un diccionario almacena solo `0.0`, `dictHas` para `tuple(-0.0)` devuelve `0`, y `dictGetOrDefault` devuelve el valor predeterminado proporcionado. Esto se aplica a las disposiciones `complex_key_*`, incluida `complex_key_direct`.
+
+Una unión con el algoritmo `direct` compara las claves del mismo modo que el diccionario. Es la primera opción del [`join_algorithm`](/es/reference/settings/session-settings/join#join_algorithm) predeterminado cuando la tabla derecha es un diccionario y la unión se realiza por su clave. Los demás algoritmos de join leen el diccionario completo y comparan las claves de coma flotante según sus propias reglas: por ejemplo, los algoritmos hash-based tratan `0.0` y `-0.0` como la misma clave.
+
+Si no se desean estas distinciones, normalice las claves de forma coherente tanto en el origen del diccionario como en las expresiones de búsqueda, o utilice una clave que no sea de coma flotante. En las disposiciones `direct` y `cache`, las comparaciones y conversiones en el lado del origen también influyen en qué filas se pueden recuperar.
+
 <div id="attributes">
-  ## Atributos
+  ## Atributos {#attributes}
 </div>
 
 Ejemplo de configuración:

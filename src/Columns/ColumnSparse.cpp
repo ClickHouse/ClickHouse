@@ -35,19 +35,27 @@ ColumnSparse::ColumnSparse(MutableColumnPtr && values_)
 ColumnSparse::ColumnSparse(MutableColumnPtr && values_, MutableColumnPtr && offsets_, size_t size_)
     : values(std::move(values_)), offsets(std::move(offsets_)), _size(size_)
 {
-    const ColumnUInt64 * offsets_concrete = typeid_cast<const ColumnUInt64 *>(offsets.get());
+    /// Use `std::as_const` for read-only validation: a non-const `WrappedPtr::get`/
+    /// `operator->` goes through `assumeMutableRef`, which `chassert(use_count() == 1)`.
+    /// This constructor is reached from `ColumnSparse::create(const ColumnPtr &, ...)`
+    /// where the caller may keep a reference to `values_`/`offsets_`, so `use_count()`
+    /// is `> 1` and the assertion would fire.
+    const auto & const_offsets = std::as_const(offsets);
+    const auto & const_values = std::as_const(values);
+
+    const ColumnUInt64 * offsets_concrete = typeid_cast<const ColumnUInt64 *>(const_offsets.get());
 
     if (!offsets_concrete)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "'offsets' column must be a ColumnUInt64, got: {}", offsets->getName());
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "'offsets' column must be a ColumnUInt64, got: {}", const_offsets->getName());
 
     /// 'values' should contain one extra element: default value at 0 position.
-    if (offsets->size() + 1 != values->size())
+    if (const_offsets->size() + 1 != const_values->size())
         throw Exception(ErrorCodes::LOGICAL_ERROR,
-            "Values size ({}) is inconsistent with offsets size ({})", values->size(), offsets->size());
+            "Values size ({}) is inconsistent with offsets size ({})", const_values->size(), const_offsets->size());
 
-    if (_size < offsets->size())
+    if (_size < const_offsets->size())
         throw Exception(ErrorCodes::LOGICAL_ERROR,
-            "Size of sparse column ({}) cannot be lower than number of non-default values ({})", _size, offsets->size());
+            "Size of sparse column ({}) cannot be lower than number of non-default values ({})", _size, const_offsets->size());
 
     if (!offsets_concrete->empty() && _size <= offsets_concrete->getData().back())
         throw Exception(ErrorCodes::LOGICAL_ERROR,
@@ -55,7 +63,11 @@ ColumnSparse::ColumnSparse(MutableColumnPtr && values_, MutableColumnPtr && offs
                 _size, offsets_concrete->getData().back());
 
 #ifdef DEBUG_OR_SANITIZER_BUILD
-    const auto & offsets_data = getOffsetsData();
+    /// Use the `const` overload of `getOffsetsData` (via `std::as_const(*this)`) so the
+    /// internal `*offsets` deref goes through `WrappedPtr::operator*` const, avoiding
+    /// `assumeMutableRef` and its `chassert(use_count() == 1)`. This constructor is
+    /// reached from `ColumnSparse::create(const ColumnPtr &, ...)` with shared inputs.
+    const auto & offsets_data = std::as_const(*this).getOffsetsData();
     const auto * it = std::adjacent_find(offsets_data.begin(), offsets_data.end(), std::greater_equal<>());
     if (it != offsets_data.end())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Offsets of ColumnSparse must be strictly sorted");
@@ -204,7 +216,7 @@ void ColumnSparse::doInsertRangeFrom(const IColumn & src, size_t start, size_t l
     size_t end = start + length;
     if (const auto * src_sparse = typeid_cast<const ColumnSparse *>(&src))
     {
-        const auto & src_offsets = src_sparse->getOffsetsData();
+        auto src_offsets = src_sparse->getOffsetsData();
         const auto & src_values = src_sparse->getValuesColumn();
 
         size_t offset_start = std::lower_bound(src_offsets.begin(), src_offsets.end(), start) - src_offsets.begin();
@@ -214,13 +226,15 @@ void ColumnSparse::doInsertRangeFrom(const IColumn & src, size_t start, size_t l
         if (offset_start != offset_end)
         {
             offsets_data.reserve(offsets_data.size() + offset_end - offset_start);
+            /// The source can be this column, and then the reservation has moved its offsets.
+            src_offsets = src_sparse->getOffsetsData();
             insertManyDefaults(src_offsets[offset_start] - start);
             offsets_data.push_back(_size);
             ++_size;
 
             for (size_t i = offset_start + 1; i < offset_end; ++i)
             {
-                size_t current_diff = src_offsets[i] - src_offsets[i - 1];
+                size_t current_diff = src_offsets[i] - src_offsets[static_cast<ssize_t>(i) - 1];
                 insertManyDefaults(current_diff - 1);
                 offsets_data.push_back(_size);
                 ++_size;
@@ -228,7 +242,7 @@ void ColumnSparse::doInsertRangeFrom(const IColumn & src, size_t start, size_t l
 
             /// 'end' <= 'src_offsets[offsets_end]', but end is excluded, so index is 'offsets_end' - 1.
             /// Since 'end' is excluded, need to subtract one more row from result.
-            insertManyDefaults(end - src_offsets[offset_end - 1] - 1);
+            insertManyDefaults(end - src_offsets[static_cast<ssize_t>(offset_end) - 1] - 1);
             values->insertRangeFrom(src_values, offset_start + 1, offset_end - offset_start);
         }
         else
@@ -370,7 +384,7 @@ public:
     }
 
     /// The number of rows the whole filter keeps.
-    size_t countAll() const
+    [[nodiscard]] size_t countAll() const
     {
         size_t res = kept_before_word + std::popcount(bits);
         const size_t next_word_begin = (word + 1) * 64;
@@ -380,7 +394,7 @@ public:
     }
 
 private:
-    UInt64 loadWord(size_t w) const
+    [[nodiscard]] UInt64 loadWord(size_t w) const
     {
         const size_t begin = w * 64;
         if (begin + 64 <= size)
@@ -401,7 +415,7 @@ private:
 
 }
 
-ColumnPtr ColumnSparse::filter(const Filter & filt, ssize_t) const
+ColumnPtr ColumnSparse::filter(FilterView filt, ssize_t) const
 {
     if (_size != filt.size())
         throw Exception(ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH, "Size of filter ({}) doesn't match size of column ({})", filt.size(), _size);
@@ -446,7 +460,7 @@ ColumnPtr ColumnSparse::filter(const Filter & filt, ssize_t) const
     return create(res_values, std::move(res_offsets), res_offset);
 }
 
-void ColumnSparse::filter(const Filter & filt)
+void ColumnSparse::filter(FilterView filt)
 {
     if (_size != filt.size())
         throw Exception(ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH, "Size of filter ({}) doesn't match size of column ({})", filt.size(), _size);
@@ -488,7 +502,7 @@ void ColumnSparse::filter(const Filter & filt)
     _size = res_offset;
 }
 
-void ColumnSparse::expand(const Filter & mask, bool inverted)
+void ColumnSparse::expand(FilterView mask, bool inverted)
 {
     if (mask.size() < _size)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Mask size should be no less than data size.");
@@ -520,7 +534,7 @@ void ColumnSparse::expand(const Filter & mask, bool inverted)
     _size = mask.size();
 }
 
-ColumnPtr ColumnSparse::permute(const Permutation & perm, size_t limit) const
+ColumnPtr ColumnSparse::permute(PermutationView perm, size_t limit) const
 {
     return permuteImpl(*this, perm, limit);
 }
@@ -531,7 +545,7 @@ ColumnPtr ColumnSparse::index(const IColumn & indexes, size_t limit) const
 }
 
 template <typename Type>
-ColumnPtr ColumnSparse::indexImpl(const PaddedPODArray<Type> & indexes, size_t limit) const
+ColumnPtr ColumnSparse::indexImpl(PaddedSpan<const Type> indexes, size_t limit) const
 {
     chassert(limit <= indexes.size());
     if (limit == 0)
@@ -690,28 +704,29 @@ void ColumnSparse::compareColumn(const IColumn & rhs, size_t rhs_row_num,
                     PaddedPODArray<UInt64> * row_indexes, PaddedPODArray<Int8> & compare_results,
                     int direction, int nan_direction_hint) const
 {
-    if (row_indexes || !typeid_cast<const ColumnSparse *>(&rhs))
+    if (row_indexes)
     {
         /// TODO: implement without conversion to full column.
         auto this_full = convertToFullColumnIfSparse();
         auto rhs_full = rhs.convertToFullColumnIfSparse();
         this_full->compareColumn(*rhs_full, rhs_row_num, row_indexes, compare_results, direction, nan_direction_hint);
+        return;
     }
-    else
-    {
-        const auto & rhs_sparse = assert_cast<const ColumnSparse &>(rhs);
-        PaddedPODArray<Int8> nested_result;
-        values->compareColumn(
-            rhs_sparse.getValuesColumn(),
-            rhs_sparse.getValueIndex(rhs_row_num),
-            nullptr, nested_result, direction, nan_direction_hint);
 
-        const auto & offsets_data = getOffsetsData();
-        compare_results.resize(size());
-        std::fill(compare_results.begin(), compare_results.end(), nested_result[0]);
-        for (size_t i = 0; i < offsets_data.size(); ++i)
-            compare_results[offsets_data[i]] = nested_result[i + 1];
-    }
+    /// Only the values are compared with the row of `rhs`, which is a row of a sparse column or of a full one.
+    /// The first of the values is the default one, and its result is the result of every row that is not in `offsets`.
+    const auto * rhs_sparse = typeid_cast<const ColumnSparse *>(&rhs);
+    PaddedPODArray<Int8> nested_result;
+    values->compareColumn(
+        rhs_sparse ? rhs_sparse->getValuesColumn() : rhs,
+        rhs_sparse ? rhs_sparse->getValueIndex(rhs_row_num) : rhs_row_num,
+        nullptr, nested_result, direction, nan_direction_hint);
+
+    const auto & offsets_data = getOffsetsData();
+    compare_results.resize(size());
+    std::fill(compare_results.begin(), compare_results.end(), nested_result[0]);
+    for (size_t i = 0; i < offsets_data.size(); ++i)
+        compare_results[offsets_data[i]] = nested_result[i + 1];
 }
 
 int ColumnSparse::compareAtWithCollation(size_t n, size_t m, const IColumn & rhs, int null_direction_hint, const Collator & collator) const
@@ -861,7 +876,7 @@ void ColumnSparse::protect()
     offsets->protect();
 }
 
-ColumnPtr ColumnSparse::replicate(const Offsets & replicate_offsets) const
+ColumnPtr ColumnSparse::replicate(OffsetsView replicate_offsets) const
 {
     /// TODO: implement specializations.
     if (_size != replicate_offsets.size())
@@ -883,7 +898,7 @@ ColumnPtr ColumnSparse::replicate(const Offsets & replicate_offsets) const
         {
             if (!offset_it.isDefault())
             {
-                size_t replicate_size = replicate_offsets[i] - replicate_offsets[i - 1];
+                size_t replicate_size = replicate_offsets[i] - replicate_offsets[static_cast<ssize_t>(i) - 1];
                 total_offsets_size += replicate_size;
             }
         }
@@ -895,8 +910,8 @@ ColumnPtr ColumnSparse::replicate(const Offsets & replicate_offsets) const
     {
         if (!offset_it.isDefault())
         {
-            size_t replicate_size = replicate_offsets[i] - replicate_offsets[i - 1];
-            for (size_t row = replicate_offsets[i - 1]; row < replicate_offsets[i]; ++row)
+            size_t replicate_size = replicate_offsets[i] - replicate_offsets[static_cast<ssize_t>(i) - 1];
+            for (size_t row = replicate_offsets[static_cast<ssize_t>(i) - 1]; row < replicate_offsets[i]; ++row)
             {
                 res_offsets_data.push_back(row);
             }
@@ -1043,7 +1058,7 @@ void ColumnSparse::forEachSubcolumnRecursively(RecursiveColumnCallback callback)
     offsets->forEachSubcolumnRecursively(callback);
 }
 
-const IColumn::Offsets & ColumnSparse::getOffsetsData() const
+IColumn::OffsetsView ColumnSparse::getOffsetsData() const
 {
     return assert_cast<const ColumnUInt64 &>(*offsets).getData();
 }
