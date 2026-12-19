@@ -218,6 +218,7 @@ public:
     /// S3 auth settings contain temporary credentials from ClickHouse client, not the
     /// original Auth settings.
     std::unique_ptr<S3Settings> getS3SettingsForExternalClients() const;
+    [[nodiscard]] std::shared_ptr<const S3Settings> tryGetS3StorageSettings() const override { return std::make_shared<const S3Settings>(*s3_settings.get()); }
 
     ObjectStoragePtr cloneImpl() const override;
 
