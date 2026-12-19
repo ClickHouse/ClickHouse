@@ -468,7 +468,7 @@ bool DiskCacheWriter::tryWriteToSegment(FileSegment & file_segment, char * data,
     catch (ErrnoException & e)
     {
         const int code = e.getErrno();
-        const bool is_no_space_left = code == 28 || code == 122;
+        const bool is_no_space_left = isNoSpaceLeftOnDevice(code);
         chassert(file_segment.state() == FileSegmentState::PARTIALLY_DOWNLOADED_NO_CONTINUATION);
         if (is_no_space_left)
         {

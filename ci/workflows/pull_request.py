@@ -112,6 +112,12 @@ workflow = Workflow.Config(
     jobs=[
         JobConfigs.style_check,
         JobConfigs.code_review.set_run_after(CODE_REVIEW_BLOCKING_JOBS),
+        # Only PRs are synced to the private repository, so the `CH Inc sync` awaiting
+        # marker is posted in this workflow only. It runs after `Style check` and
+        # `Code Review` so it fires only once both passed (a red dependency drops it).
+        JobConfigs.set_sync_status_job.set_run_after(
+            [JobNames.STYLE_CHECK, JobNames.CODE_REVIEW]
+        ),
         JobConfigs.docs_job_mintlify,
         JobConfigs.fast_test,
         *JobConfigs.darwin_fast_test_jobs,
@@ -295,7 +301,7 @@ workflow = Workflow.Config(
         JobConfigs.build_profile_diff_job.set_allow_failure(),
         JobConfigs.docs_examples_job.set_run_after(CORE_BLOCKING_JOB_NAMES),
         # Keeper stress (PR): 3 no-fault scenarios (prod-mix, read-multi, write-multi),
-        # default backend only, 15 min each. Runs when src/Coordination or stress test files change.
+        # default backend only, 15 min each. Runs when `KEEPER_STRESS_PATHS` (filter_job.py) change.
         JobConfigs.keeper_stress_job.set_name("Keeper Stress Tests (PR)").set_timeout(
             3 * 3600
         ),

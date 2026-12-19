@@ -16,6 +16,12 @@
 
 namespace Poco {
 
+namespace
+{
+/// The end mark of an LZ4 frame without a content checksum.
+constexpr char END_MARK[4] = {};
+}
+
 
 CompressedLogFile::CompressedLogFile(const std::string& path): 
 	LogFile(path + ".lz4"),
@@ -39,7 +45,7 @@ CompressedLogFile::CompressedLogFile(const std::string& path):
 		if (LZ4F_isError(header_size))
 			throw IOException(LZ4F_getErrorName(header_size));
 
-		writeBinary(_buffer.begin(), header_size, true);
+		writeBlocks(_buffer.begin(), header_size);
 	}
 	catch (...)
 	{
@@ -50,25 +56,54 @@ CompressedLogFile::CompressedLogFile(const std::string& path):
 
 CompressedLogFile::~CompressedLogFile()
 {
-	/// Compression end
-	size_t end_size = LZ4F_compressEnd(_ctx, static_cast<void *>(_buffer.begin()), _buffer.capacity(), nullptr);
-
-	if (!LZ4F_isError(end_size))
+	try
 	{
-		try
+		if (isBroken())
 		{
-			writeBinary(_buffer.begin(), end_size, true);
+			/// The data buffered in the context may reference the lost blocks, so it is dropped.
+			truncateImpl(_goodSize);
+			writeBinary(END_MARK, sizeof(END_MARK), true);
 		}
-		catch (...)
+		else
 		{
-			/// The file cannot be written (e.g. the disk is full): it is left without the end mark, as after a crash.
+			size_t end_size = LZ4F_compressEnd(_ctx, static_cast<void *>(_buffer.begin()), _buffer.capacity(), nullptr);
+			if (!LZ4F_isError(end_size))
+				writeBinary(_buffer.begin(), end_size, true);
 		}
 	}
-	
+	catch (...)
+	{
+		/// The file cannot be written (e.g. the disk is full): it is left without the end mark, as after a crash.
+	}
+
 	LZ4F_freeCompressionContext(_ctx);
 }
 
-void CompressedLogFile::write(const std::string& text, bool flush)
+void CompressedLogFile::writeBlocks(const char * data, size_t length)
+{
+	/// Flushed, so that the file on disk ends exactly at `_goodSize`. It is called once per LZ4 block, not per message.
+	writeBinary(data, length, true);
+	_goodSize = size();
+}
+
+void CompressedLogFile::recover()
+{
+	/// Nothing written after a partial block could be decoded.
+	truncateImpl(_goodSize);
+
+	size_t header_size = LZ4F_compressBegin(_ctx, static_cast<void *>(_buffer.begin()), _buffer.capacity(), &_kPrefs);
+	if (LZ4F_isError(header_size))
+		throw IOException(LZ4F_getErrorName(header_size));
+
+	/// Concatenated frames are decoded as one stream.
+	writeBinary(END_MARK, sizeof(END_MARK), false);
+	writeBlocks(_buffer.begin(), header_size);
+
+	/// The last line may have been cut at the block boundary.
+	writeMessage({}, false);
+}
+
+void CompressedLogFile::writeMessage(const std::string& text, bool flush)
 {
 	size_t in_capacity = text.size();
 	const char * in_data = text.data();
@@ -93,7 +128,7 @@ void CompressedLogFile::write(const std::string& text, bool flush)
 			throw IOException(LZ4F_getErrorName(compressed_size));
 		
 		if (compressed_size > 0)
-			writeBinary(_buffer.begin(), compressed_size, false);
+			writeBlocks(_buffer.begin(), compressed_size);
 
 		in_capacity -= cur_buffer_size;
 		in_data += cur_buffer_size;
@@ -122,7 +157,7 @@ void CompressedLogFile::write(const std::string& text, bool flush)
 		
 
 	if (compressed_size > 0)
-		writeBinary(_buffer.begin(), compressed_size, flush);
+		writeBlocks(_buffer.begin(), compressed_size);
 }
 
 
