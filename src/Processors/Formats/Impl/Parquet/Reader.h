@@ -473,6 +473,11 @@ struct Reader
 
         /// Initially `filter` is based only on column index, then it's updated after running prewhere.
         RowSet filter;
+        /// `filter.rows_pass` before the filter steps (the TopN filter, the row-level filter and `PREWHERE`): the rows
+        /// that are read, reported as read even if these steps filter them out (see
+        /// `ReadManager::ReadResult::virtual_rows_read`). Fewer than `filter.rows_total` with lazy materialization,
+        /// which reads only the requested rows.
+        size_t rows_pass_before_prewhere = 0;
 
         VectorWithMemoryTracking<ColumnSubchunk> columns;
         BlockMissingValues block_missing_values;
@@ -481,6 +486,14 @@ struct Reader
 
         std::atomic<ReadStage> stage {ReadStage::NotStarted};
         std::atomic<size_t> stage_tasks_remaining {0};
+
+        /// A delivered subgroup stays in `RowGroup::subgroups` until the end of the read: free its storage, `clear` keeps it.
+        void freeStorage()
+        {
+            output = decltype(output)();
+            columns = decltype(columns)();
+            block_missing_values = BlockMissingValues();
+        }
     };
 
     struct RowGroup
@@ -651,6 +664,7 @@ struct Reader
     /// TopN dynamic filtering: index in `primitive_columns` of the sort column, when eligible for
     /// row-group skipping by min/max statistics (see FormatFilterInfo::top_k_filter).
     std::optional<size_t> top_k_primitive_idx;
+    bool top_k_page_skip = false;
     bool top_k_dictionary_bound = false;
     /// TopN dynamic filtering: whether this file physically stores the sort column. If it doesn't,
     /// the reader only produces type defaults for it while the threshold comes from the values the
@@ -692,7 +706,15 @@ struct Reader
         VectorWithMemoryTracking<FileColumnChunksPtr> cached_column_chunks_ = {},
         SharedFileColumnChunksPtr shared_column_chunks_ = nullptr,
         KeptOffsetIndexesPtr kept_offset_indexes_ = nullptr);
-    void prefilterAndInitRowGroups(const RowGroupSelection & row_group_selection);
+    /// `only_by_statistics` prunes by footer statistics only, without counting the row groups pruned, and does not
+    /// prepare the conditions on bloom filters and dictionaries.
+    void prefilterAndInitRowGroups(const RowGroupSelection & row_group_selection, bool only_by_statistics = false);
+    /// Whether the column index (the min/max of the pages) of some row group to read can leave only a part of its
+    /// rows: a condition of the query on a column that has the index can be false within the range of the column in
+    /// the row group. The conditions of a JOIN runtime filter do not count.
+    /// Called after `prefilterAndInitRowGroups`, by a reader that would not read the index, see
+    /// `ParquetFullyCachedInputFormat`.
+    bool columnIndexCanPruneRows() const;
     /// Takes or parses the column chunks of `primitive_columns`; called by prefilterAndInitRowGroups.
     void parseColumnChunks();
     /// Takes from the cache, from `shared_column_chunks`, or parses those of `column_indices` (sorted, unique)
@@ -812,6 +834,10 @@ struct Reader
     /// top-K heap, so the row group can be skipped without reading its column data. The threshold
     /// only ever tightens, so a `false` result is safely revisited by the row filter later.
     bool topKShouldSkipRowGroup(const RowGroup & row_group) const;
+    /// TopN dynamic filtering: the position of the sort column in `extended_sample_block`, if the filter by the
+    /// running threshold is a step of this reader (the first one, see `preparePrewhere`). It is known as soon as
+    /// `prefilterAndInitRowGroups` has found whether the file stores the column, before the steps are made.
+    std::optional<size_t> topKFilterStepColumn() const;
     bool topKRowGroupMayBeBoundedByDictionary(size_t row_group_idx, const std::optional<Range> & statistics_range) const;
     void refineTopKRangeFromDictionary(RowGroup & row_group) const;
     /// Folds the sort column of a chunk delivered from the row group into RowGroup::top_k_best_value.
@@ -846,6 +872,24 @@ struct Reader
     /// is not called again for the moved-out columns.
     MutableColumnPtr formOutputColumn(RowSubgroup & row_subgroup, size_t output_column_idx, size_t num_rows);
     ColumnPtr & getOrFormOutputColumn(const RowGroup & row_group, RowSubgroup & row_subgroup, size_t idx_in_output_block);
+    /// Whether `getOrFormOutputColumn` would copy rows out of a chunk of the columns cache to form the column:
+    /// the column is served from the cache, is not formed yet, and the rows of the subgroup that passed the
+    /// filters are not a whole chunk, which is shared with the cache instead.
+    bool copiesOutputColumnFromColumnsCache(const RowGroup & row_group, const RowSubgroup & row_subgroup, size_t idx_in_output_block) const;
+    /// How much memory the rows of the subgroup that passed the filters take in a column served from the columns
+    /// cache: by the size of the cached chunk that holds them, which, unlike `estimateColumnMemoryBytesPerRow`,
+    /// does not depend on what the metadata of the file tells.
+    double estimateCachedColumnMemoryBytes(const RowGroup & row_group, const RowSubgroup & row_subgroup, size_t idx_in_output_block) const;
+    /// The columns of `sample_block` for the rows of the subgroup that passed.
+    Chunk formChunk(const RowGroup & row_group, RowSubgroup & row_subgroup);
+    /// The compressed bytes of the columns read, for `num_rows` rows of the row group.
+    size_t approxBytesRead(const RowGroup & row_group, size_t num_rows) const;
+    /// The same, but only for the columns that the filter steps up to `last_step` (counted from 1) read: what a row
+    /// subgroup in which these steps dropped every row has read.
+    size_t approxBytesReadByFilterSteps(const RowGroup & row_group, size_t num_rows, size_t last_step) const;
+
+    /// Serves every column of `sample_block` read from the file from the columns cache in every row group; false if a chunk is missing.
+    bool serveFromColumnsCacheOnly();
 
     /// Finish the writes of the row group to the columns cache, once all its row subgroups are read:
     /// take back out the columns that were not written in full.
@@ -900,6 +944,9 @@ private:
     void prepareBloomFilterCondition();
     /// Look up the row groups in the columns cache and decide which columns to write to it.
     void initColumnsCache();
+    /// Fills `columns_cache_identities`; false (and empty) if no column uses the cache.
+    bool initColumnsCacheIdentities();
+    void serveFromColumnsCache(RowGroup & row_group, size_t idx_in_output_block, VectorWithMemoryTracking<ColumnPtr> chunks);
     bool canWriteToColumnsCache() const;
     void addToColumnsCacheWrite(
         RowGroup & row_group, const RowSubgroup & row_subgroup, size_t idx_in_output_block, ColumnPtr & column, bool has_substituted_defaults);

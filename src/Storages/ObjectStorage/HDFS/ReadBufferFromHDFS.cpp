@@ -19,6 +19,7 @@ extern const int CANNOT_OPEN_FILE;
 extern const int CANNOT_SEEK_THROUGH_FILE;
 extern const int SEEK_POSITION_OUT_OF_BOUND;
 extern const int LOGICAL_ERROR;
+extern const int UNACCEPTABLE_URL;
 }
 
 
@@ -54,8 +55,14 @@ struct ReadBufferFromHDFS::ReadBufferFromHDFSImpl : public BufferWithOwnMemory<S
         {
             stream = client->open(hdfs_file_path);
         }
-        catch (const Exception & e)
+        catch (Exception & e)
         {
+            /// A datanode that `remote_url_allow_hosts` does not allow: the refusal keeps its code.
+            if (e.code() == ErrorCodes::UNACCEPTABLE_URL)
+            {
+                e.addMessage("While opening the HDFS file {}", hdfs_uri + hdfs_file_path);
+                throw;
+            }
             throw Exception(ErrorCodes::CANNOT_OPEN_FILE, "Unable to open HDFS file: {}. Error: {}", hdfs_uri + hdfs_file_path, e.message());
         }
 

@@ -121,9 +121,17 @@ public:
 
     void * realloc(void * buf, size_t old_size, size_t new_size)
     {
-        /// Was in stack_memory, will remain there.
         if (new_size <= initial_bytes)
-            return buf;
+        {
+            /// Was in stack_memory, will remain there.
+            if (old_size <= initial_bytes)
+                return buf;
+
+            /// Was on the heap, will move to stack_memory: `free` would not free the heap memory for this size.
+            memcpy(stack_memory, buf, new_size);
+            Base::free(buf, old_size, Alignment);
+            return stack_memory;
+        }
 
         /// Already was big enough to not fit in stack_memory.
         if (old_size > initial_bytes)
