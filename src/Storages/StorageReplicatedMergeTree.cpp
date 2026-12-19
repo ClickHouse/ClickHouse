@@ -10634,6 +10634,8 @@ std::unique_ptr<ReplicatedMergeTreeLogEntryData> StorageReplicatedMergeTree::rep
 
 bool StorageReplicatedMergeTree::canMovePartitionsToTableByTTL(const TTLDescription & rule)
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageReplicatedMergeTree::canMovePartitionsToTableByTTL");
+
     /// `movePartitionToTable` can copy a partition twice when two replicas move it at once, so only the holder of the
     /// ephemeral node runs the rule. It keeps the node until `shutdown`, so no other replica moves a partition it blocked.
     if (!is_leader || is_readonly || shutdown_called || partial_shutdown_called)
@@ -10668,6 +10670,7 @@ bool StorageReplicatedMergeTree::canMovePartitionsToTableByTTL(const TTLDescript
 
 void StorageReplicatedMergeTree::releaseTTLToTableExecutor()
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageReplicatedMergeTree::releaseTTLToTableExecutor");
     std::lock_guard lock(ttl_to_table_executor_mutex);
     ttl_to_table_executor_node.reset();
     ttl_to_table_executor_zookeeper.reset();

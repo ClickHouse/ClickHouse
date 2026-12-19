@@ -216,7 +216,7 @@ struct TTLTableDescription
         TTLValidationMode validation_mode);
 
     /// The `TO TABLE` rule, nullptr if there is none. A table has at most one.
-    const TTLDescription * getTTLToTable() const;
+    [[nodiscard]] const TTLDescription * getTTLToTable() const;
 };
 
 bool hasTTLToTable(const IAST & ttl_list);
