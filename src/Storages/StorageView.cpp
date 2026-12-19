@@ -73,7 +73,6 @@
 #include <Analyzer/Utils.h>
 #include <Analyzer/WindowFunctionsUtils.h>
 #include <Planner/CollectSets.h>
-#include <Planner/PlannerContext.h>
 #include <Planner/findQueryForParallelReplicas.h>
 #include <Databases/IDatabase.h>
 
@@ -183,13 +182,14 @@ bool disablesParallelReplicasForInWithSubquery(const QueryNode & query_node)
     if (context->getSettingsRef()[Setting::parallel_replicas_allow_in_with_subquery])
         return false;
 
-    auto global_planner_context = std::make_shared<GlobalPlannerContext>(nullptr, nullptr, nullptr, FiltersForTableExpressionMap{});
-    auto planner_context = std::make_shared<PlannerContext>(Context::createCopy(context), std::move(global_planner_context), SelectQueryOptions{});
     /// As `collectSets` on the query node itself: its subqueries have sets of their own.
     for (const auto & child : query_node.getChildren())
-        if (child && child->getNodeType() != QueryTreeNodeType::QUERY && child->getNodeType() != QueryTreeNodeType::UNION)
-            collectSets(child, *planner_context);
-    return planner_context->getPreparedSets().hasSubqueries();
+    {
+        if (child && child->getNodeType() != QueryTreeNodeType::QUERY && child->getNodeType() != QueryTreeNodeType::UNION
+            && hasSetsFromSubqueries(child))
+            return true;
+    }
+    return false;
 }
 
 /// Returns true if the expression contains an aggregate function anywhere in its tree.

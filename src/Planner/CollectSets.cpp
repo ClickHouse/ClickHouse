@@ -13,6 +13,8 @@
 #include <Analyzer/SetUtils.h>
 #include <Analyzer/TableNode.h>
 #include <Analyzer/Utils.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/Settings.h>
 #include <Interpreters/misc.h>
 #include <DataTypes/DataTypeTuple.h>
@@ -186,6 +188,50 @@ private:
     std::vector<QueryTreeNodePtr> & pending_source_expressions;
 };
 
+class FindSetsFromSubqueriesVisitor : public ConstInDepthQueryTreeVisitor<FindSetsFromSubqueriesVisitor>
+{
+public:
+    explicit FindSetsFromSubqueriesVisitor(VectorWithMemoryTracking<QueryTreeNodePtr> & pending_source_expressions_)
+        : pending_source_expressions(pending_source_expressions_)
+    {}
+
+    bool found = false;
+
+    void visitImpl(const QueryTreeNodePtr & node)
+    {
+        if (found)
+            return;
+
+        if (const auto * constant_node = node->as<ConstantNode>(); constant_node && constant_node->hasSourceExpression())
+            pending_source_expressions.push_back(constant_node->getSourceExpression());
+
+        const auto * function_node = node->as<FunctionNode>();
+        if (!function_node)
+            return;
+
+        const auto & function_name = function_node->getFunctionName();
+        const auto & arguments = function_node->getArguments().getNodes();
+        if (!isNameOfInFunction(function_name) || function_name.ends_with("IgnoreSet") || arguments.size() < 2)
+            return;
+
+        const auto & in_second_argument = arguments[1];
+        const auto in_second_argument_node_type = in_second_argument->getNodeType();
+        if (in_second_argument_node_type == QueryTreeNodeType::QUERY || in_second_argument_node_type == QueryTreeNodeType::UNION)
+            found = true;
+        else if (const auto * table_node = in_second_argument->as<TableNode>())
+            found = !castStorage<StorageSet>(table_node->getStorage(), DeferredTable::Load);
+    }
+
+    bool needChildVisit(const QueryTreeNodePtr &, const QueryTreeNodePtr & child_node) const
+    {
+        auto child_node_type = child_node->getNodeType();
+        return !found && !(child_node_type == QueryTreeNodeType::QUERY || child_node_type == QueryTreeNodeType::UNION);
+    }
+
+private:
+    VectorWithMemoryTracking<QueryTreeNodePtr> & pending_source_expressions;
+};
+
 }
 
 void collectSets(const QueryTreeNodePtr & node, PlannerContext & planner_context)
@@ -210,6 +256,24 @@ void collectSets(const QueryTreeNodePtr & node, PlannerContext & planner_context
         CollectSetsVisitor visitor(planner_context, pending_source_expressions);
         visitor.visit(node_to_visit);
     }
+}
+
+bool hasSetsFromSubqueries(const QueryTreeNodePtr & node)
+{
+    VectorWithMemoryTracking<QueryTreeNodePtr> pending_source_expressions{node};
+    UnorderedSetWithMemoryTracking<QueryTreeNodePtr> visited_source_expressions;
+    FindSetsFromSubqueriesVisitor visitor(pending_source_expressions);
+
+    while (!visitor.found && !pending_source_expressions.empty())
+    {
+        auto node_to_visit = pending_source_expressions.back();
+        pending_source_expressions.pop_back();
+
+        if (visited_source_expressions.insert(node_to_visit).second)
+            visitor.visit(node_to_visit);
+    }
+
+    return visitor.found;
 }
 
 }
