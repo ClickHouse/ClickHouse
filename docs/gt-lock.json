@@ -41682,47 +41682,47 @@
     },
     {
       "fileId": "ffeb8b93b92a1bdd964cf391ce450e9a1bff2e72c82e03bf946a6832bc32d2cf",
-      "versionId": "69e74d2704fcfd61c4a881ab87047aae4188d385a35dbb57c642981b7597caac",
+      "versionId": "88ef2eff8af08a12939ff57197666888ca7e3184752b36b40819a09b601aa2d8",
       "translations": {
-        "es": {
-          "updatedAt": "2026-12-19T06:37:27.352Z",
-          "fileName": "es/integrations/language-clients/third-party/client-libraries.mdx",
-          "postProcessHash": "5fac1bb4d9cc096986b6825bf09302eff2b2d017edb6476ad2f2beabad056a50"
+        "ru": {
+          "updatedAt": "2026-12-19T09:02:39.953Z",
+          "fileName": "ru/integrations/language-clients/third-party/client-libraries.mdx",
+          "postProcessHash": "60bd03a50a65ff3aa05ad7ea014f33bb9dd6861cebedec0bc9241574d8d1aa19"
         },
         "ja": {
-          "updatedAt": "2026-12-19T06:37:27.352Z",
+          "updatedAt": "2026-12-19T09:02:39.953Z",
           "fileName": "ja/integrations/language-clients/third-party/client-libraries.mdx",
-          "postProcessHash": "9c883222f78a07b4f124aa8d773ad258f882c7359c2276ac9148b0bfb306f8f8"
-        },
-        "ko": {
-          "updatedAt": "2026-12-19T06:37:27.352Z",
-          "fileName": "ko/integrations/language-clients/third-party/client-libraries.mdx",
-          "postProcessHash": "51b37f63051ee383e9367a7105eb71419ad2a09c4723cdad60007f8a5fed96d7"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-12-19T06:37:27.352Z",
-          "fileName": "pt-BR/integrations/language-clients/third-party/client-libraries.mdx",
-          "postProcessHash": "b402617a1bc984dfee927b2cb01d81e6bbe4477f8f8da0ab58fbe17001168298"
-        },
-        "ru": {
-          "updatedAt": "2026-12-19T06:37:27.352Z",
-          "fileName": "ru/integrations/language-clients/third-party/client-libraries.mdx",
-          "postProcessHash": "736e28ad92329172468b54e68201ae5e13f1e84baf5306d745f8ad5a76fa438c"
+          "postProcessHash": "dd003c16cdba2151032374c5e60a3640c5b8a917b7303bb0851b9700f283f1db"
         },
         "zh": {
-          "updatedAt": "2026-12-19T06:37:27.352Z",
+          "updatedAt": "2026-12-19T09:02:39.954Z",
           "fileName": "zh/integrations/language-clients/third-party/client-libraries.mdx",
-          "postProcessHash": "cbed44dd62f2ed0a49a85f4f4b7a4deac186e6fbedb377395a87764de2aa3a1e"
-        },
-        "ar": {
-          "updatedAt": "2026-12-19T06:37:27.353Z",
-          "fileName": "ar/integrations/language-clients/third-party/client-libraries.mdx",
-          "postProcessHash": "c666f901cb1b3fbdbe3f00bd4099d1f461be40bc4ee625fe9c3c7be1cf73b867"
+          "postProcessHash": "081f4f7c6993cc99703b903a17330900cf3047960111eecd3660f2013304e054"
         },
         "fr": {
-          "updatedAt": "2026-12-19T06:37:27.353Z",
+          "updatedAt": "2026-12-19T09:02:39.954Z",
           "fileName": "fr/integrations/language-clients/third-party/client-libraries.mdx",
-          "postProcessHash": "2f0c1529e241150144b4fd34c3c3a8b56524f1824577ba8a5ad8c8897eee964e"
+          "postProcessHash": "a73418aaece0fd5f9d0f69005921593c29d29a943abb73394901cd34edcd3c27"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-19T09:02:39.954Z",
+          "fileName": "pt-BR/integrations/language-clients/third-party/client-libraries.mdx",
+          "postProcessHash": "08d3aa87dd04476a0fa3b83f692fc75de50ac4f934405bbca46979691217fda0"
+        },
+        "ko": {
+          "updatedAt": "2026-12-19T09:02:39.955Z",
+          "fileName": "ko/integrations/language-clients/third-party/client-libraries.mdx",
+          "postProcessHash": "7670e605ccbf84893bb265d1229cbd7ea1973c2ebd332a48f0387d86c6ff5059"
+        },
+        "ar": {
+          "updatedAt": "2026-12-19T09:02:39.955Z",
+          "fileName": "ar/integrations/language-clients/third-party/client-libraries.mdx",
+          "postProcessHash": "7d279215e93348b15e5a5ec3c5a0f3805f150dbc0b5c0387cc7ef9251c02d08b"
+        },
+        "es": {
+          "updatedAt": "2026-12-19T09:02:39.956Z",
+          "fileName": "es/integrations/language-clients/third-party/client-libraries.mdx",
+          "postProcessHash": "eedc48b1a26ab5b6913c015a956107a417fc02287f83181da8d42a3dd288b700"
         }
       },
       "fileName": "integrations/language-clients/third-party/client-libraries.mdx"
