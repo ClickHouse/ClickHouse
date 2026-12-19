@@ -1,4 +1,4 @@
--- Tags: no-fasttest
+-- Tags: no-fasttest, use-vectorscan
 -- no-fasttest: the `multiMatchAny` row needs Vectorscan
 -- Random settings limits: optimize_or_like_chain=(1, None)
 
