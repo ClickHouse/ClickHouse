@@ -155,6 +155,8 @@ void MergingSortedAlgorithm::initialize(Inputs inputs)
     /// are, the per-row wrapping check in `insertRow` / `insertRows` is pure overhead. This is
     /// only ever raised back to `true` in `consume` (before those rows can reach `insertRow`).
     merged_data.setMayHaveReplicatedColumns(MergedData::hasReplicatedColumns(inputs));
+    if (!merged_data.mayHaveReplicatedColumns())
+        merged_data.enableFixedSizeByteCount();
 
     current_inputs = std::move(inputs);
     virtual_row_boundary.assign(current_inputs.size(), {});
