@@ -7137,8 +7137,8 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                         /// neither the names under the name nor the name itself, if it has a dot, can be a key, and the
                         /// name is resolved only if it parses as a key (`key_label` and `key_5.label` are no keys of a
                         /// `Map(UInt64, ...)`). The keys of an `Enum` are its names, which may contain dots, but can be
-                        /// listed. The keys of other types may contain dots (`key_127.0.0.1` of a `Map(IPv4, ...)`), so
-                        /// any name is assumed.
+                        /// listed. The keys of other types may contain dots (`key_127.0.0.1` of a `Map(IPv4, ...)`,
+                        /// `key_2020.01.01` of a `Map(Date, ...)`), so any name is assumed.
                         DataTypePtr key_type = removeLowCardinalityAndNullable(map->getKeyType());
                         auto may_be_key_name = [&](const String & key_name)
                         {
@@ -7150,7 +7150,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                         if (const auto * enum16 = typeid_cast<const DataTypeEnum16 *>(key_type.get()))
                             return std::ranges::any_of(enum16->getValues(), [&](const auto & value) { return may_be_key_name(value.first); });
                         WhichDataType which(key_type);
-                        if (!which.isInteger() && !which.isUUID() && !which.isDate() && !which.isDate32())
+                        if (!which.isInteger() && !which.isUUID())
                             return true;
                         return !only_deeper && map->tryGetSubcolumnType(rest) != nullptr;
                     }
