@@ -171,6 +171,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsSeconds temporary_directories_lifetime;
     extern const MergeTreeSettingsString auto_statistics_types;
     extern const MergeTreeSettingsBool table_readonly;
+    extern const MergeTreeSettingsBool table_disk;
     extern const MergeTreeSettingsBool share_nested_offsets;
 }
 
@@ -245,7 +246,8 @@ StorageMergeTree::StorageMergeTree(
     ContextMutablePtr context_,
     const String & date_column_name,
     const MergingParams & merging_params_,
-    std::unique_ptr<MergeTreeSettings> storage_settings_)
+    std::unique_ptr<MergeTreeSettings> storage_settings_,
+    bool defer_data_load)
     : MergeTreeData(
           table_id_,
           metadata_,
@@ -265,9 +267,29 @@ StorageMergeTree::StorageMergeTree(
             "UNIQUE KEY is not supported for table {}: a disk of its storage policy does not support transactions",
             getStorageID().getNameForLogs());
 
-    initializeDirectoriesAndFormatVersion(relative_data_path_, expectsExistingState(mode), date_column_name);
+    initializeDataPath(relative_data_path_);
+    /// A `table_disk` can own its entire writable disk root. Keep it eager so that a failed
+    /// deferred open cannot release the root while the table is still attached.
+    if (defer_data_load && !(*getSettings())[MergeTreeSetting::table_disk])
+    {
+        chassert(mode == LoadingStrictnessLevel::ATTACH_FULL_DEFINITION);
+        deferred_date_column = date_column_name;
+    }
+    else
+        loadData(mode, date_column_name);
+}
 
-    loadDataParts(mode == LoadingStrictnessLevel::FORCE_RESTORE, std::nullopt);
+void StorageMergeTree::loadDeferredData()
+{
+    chassert(deferred_date_column);
+    auto date_column = std::exchange(deferred_date_column, std::nullopt);
+    loadData(LoadingStrictnessLevel::ATTACH_FULL_DEFINITION, *date_column);
+}
+
+void StorageMergeTree::loadData(LoadingStrictnessLevel mode, const String & date_column_name)
+{
+    initializeDirectoriesAndFormatVersion(expectsExistingState(mode), date_column_name);
+    loadDataParts(isForceRestore(mode), std::nullopt);
 
     if (!expectsExistingState(mode) && !getDataPartsForInternalUsage().empty() && !isTableReadonly())
         throw Exception(ErrorCodes::INCORRECT_DATA,

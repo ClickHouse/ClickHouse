@@ -51,7 +51,13 @@ public:
         ContextMutablePtr context_,
         const String & date_column_name,
         const MergingParams & merging_params_,
-        std::unique_ptr<MergeTreeSettings> settings_);
+        std::unique_ptr<MergeTreeSettings> settings_,
+        bool defer_data_load = false);
+
+    bool hasDeferredData() const { return deferred_date_column.has_value(); }
+
+    /// Open a validated full-definition `ATTACH` before exposing this storage to queries.
+    void loadDeferredData();
 
     void startup() override;
     void flushAndPrepareForShutdown() override;
@@ -137,6 +143,8 @@ public:
     void detachPartAfterFailedFsync(const DataPartPtr & part);
 
 private:
+    void loadData(LoadingStrictnessLevel mode, const String & date_column_name);
+    std::optional<String> deferred_date_column;
 
     /// Mutex and condvar for synchronous mutations wait
     std::mutex mutation_wait_mutex;

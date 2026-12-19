@@ -1307,6 +1307,15 @@ Asynchronous loading of system tables. Helpful if there is a high amount of log 
 <async_load_system_database>true</async_load_system_database>
 ```
 )", 0) \
+    DECLARE(Bool, lazy_load_system_database, false, R"(
+Defers loading non-replicated `MergeTree` tables with `table_readonly = 1` in the `system` database until first access. This includes rolled system logs that were marked read-only after a schema change. Writable live logs and archives that need to run TTL remain eager. Explicit recovery with the `force_restore_data` flag also loads tables eagerly.
+
+Unlike `async_load_system_database`, which schedules loading in the background, this setting does not schedule a load until the table is accessed. It is disabled by default and takes effect at server startup.
+
+```xml
+<lazy_load_system_database>true</lazy_load_system_database>
+```
+)", 0) \
     DECLARE(Bool, display_secrets_in_show_and_select, false, R"(
 Enables or disables showing secrets in `SHOW` and `SELECT` queries for tables, databases, table functions, and dictionaries.
 

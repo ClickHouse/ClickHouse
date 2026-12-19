@@ -22,6 +22,7 @@
 #include <Storages/StorageMaterializedView.h>
 
 
+#include <Core/ServerSettings.h>
 #include <Core/Settings.h>
 #include <Core/UUID.h>
 #include <Common/escapeForFileName.h>
@@ -40,6 +41,11 @@ namespace fs = std::filesystem;
 
 namespace DB
 {
+namespace ServerSetting
+{
+    extern const ServerSettingsBool lazy_load_system_database;
+}
+
 namespace Setting
 {
     extern const SettingsBool allow_deprecated_database_ordinary;
@@ -630,7 +636,9 @@ LoadTaskPtrs loadMetadataSystem(ContextMutablePtr context, bool async_load_syste
         {DatabaseCatalog::INFORMATION_SCHEMA, DatabaseCatalog::instance().getDatabase(DatabaseCatalog::INFORMATION_SCHEMA)},
         {DatabaseCatalog::INFORMATION_SCHEMA_UPPERCASE, DatabaseCatalog::instance().getDatabase(DatabaseCatalog::INFORMATION_SCHEMA_UPPERCASE)},
     };
-    TablesLoader loader{context, databases, LoadingStrictnessLevel::FORCE_RESTORE};
+    const bool lazy_load = context->getServerSettings()[ServerSetting::lazy_load_system_database]
+        && !fs::exists(pathFromString(context->getFlagsPath()) / "force_restore_data");
+    TablesLoader loader{context, databases, lazy_load ? LoadingStrictnessLevel::FORCE_RESTORE_SYSTEM : LoadingStrictnessLevel::FORCE_RESTORE};
 
     auto load_tasks = loader.loadTablesAsync();
     auto startup_tasks = loader.startupTablesAsync();
