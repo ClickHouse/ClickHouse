@@ -59,7 +59,8 @@ void OpenAIProvider::call(const AIChatRequest & ai_request, const ConnectionTime
     Poco::JSON::Object::Ptr root = new Poco::JSON::Object;
     root->set("model", ai_request.model);
     root->set("temperature", ai_request.temperature);
-    root->set("max_tokens", static_cast<Int64>(ai_request.max_tokens)); /// Poco doesn't have UInt type
+    /// Poco doesn't have UInt type
+    root->set(ai_request.use_max_completion_tokens ? "max_completion_tokens" : "max_tokens", static_cast<Int64>(ai_request.max_tokens));
 
     Poco::JSON::Array::Ptr messages = new Poco::JSON::Array;
 

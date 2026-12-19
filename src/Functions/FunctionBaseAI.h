@@ -22,7 +22,7 @@ class SipHash;
 namespace DB
 {
 
-static constexpr UInt64 DEFAULT_AI_MAX_TOKENS = 1024;
+static constexpr UInt64 DEFAULT_AI_MAX_TOKENS = 4096;
 
 /// Logical type of an AI-function parameter. The parameter map is `Map(String, String)`, so every
 /// value arrives as a `String`; the kind tells the resolver how to parse each one into its real type
@@ -106,6 +106,8 @@ public:
         SecretString api_key;
         String api_version;
         HTTPHeaderEntries headers;
+        /// The `openai` provider sends the output limit as `max_completion_tokens` instead of `max_tokens`.
+        bool use_max_completion_tokens = false;
 
         /// Adds the fields that decide where a request goes and on whose behalf: provider, endpoint, API version
         /// API key and request headers. The collection name is left out, so collections with the same connection share responses.
