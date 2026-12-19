@@ -269,11 +269,10 @@ Field dynamicValueAt(size_t row)
 
 Field typedObjectAt(size_t row)
 {
+    /// A JSON `Field` has all typed paths, so rows without a value get the defaults.
     Object object;
-    if (row % 4 != 0)
-        object["a"] = Field(integerAt<UInt32>(row));
-    if (row % 3 != 0)
-        object["b.c"] = Field(stringAt(row));
+    object["a"] = row % 4 != 0 ? Field(integerAt<UInt32>(row)) : Field(UInt32(0));
+    object["b.c"] = row % 3 != 0 ? Field(stringAt(row)) : Field(String());
     return object;
 }
 

@@ -126,6 +126,15 @@ void FieldVisitorHash::operator() (const Object & x) const
     }
 }
 
+void FieldVisitorHash::operator() (const ObjectWithSource & x) const
+{
+    checkStackSize();
+    UInt8 type = Field::Types::ObjectWithSource;
+    hash.update(type);
+    (*this)(x.getObject());
+    hash.update(x.getSource());
+}
+
 void FieldVisitorHash::operator() (const DecimalField<Decimal32> & x) const
 {
     UInt8 type = Field::Types::Decimal32;
