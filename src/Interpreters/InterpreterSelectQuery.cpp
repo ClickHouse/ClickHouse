@@ -190,6 +190,8 @@ namespace Setting
     extern const SettingsBool adaptive_aggregator_disable_thaw;
     extern const SettingsBool adaptive_aggregator_combine_rows;
     extern const SettingsBool use_aggregation_memory_tracker;
+    extern const SettingsBool use_block_hints_for_aggregation_key_ranges;
+    extern const SettingsBool use_block_hints_for_aggregation_key_runs;
     extern const SettingsBool optimize_uniq_to_count;
     extern const SettingsUInt64 parallel_replicas_count;
     extern const SettingsString parallel_replicas_custom_key;
@@ -2871,7 +2873,7 @@ static Aggregator::Params getAggregatorParams(
         context.getServerSettings()[ServerSetting::max_entries_for_hash_table_stats],
         settings[Setting::max_size_to_preallocate_for_aggregation]);
 
-    return Aggregator::Params{
+    Aggregator::Params params{
         keys,
         aggregates,
         overflow_row,
@@ -2907,6 +2909,10 @@ static Aggregator::Params getAggregatorParams(
         settings[Setting::adaptive_aggregator_disable_thaw],
         settings[Setting::adaptive_aggregator_combine_rows],
         settings[Setting::use_aggregation_memory_tracker]};
+
+    params.use_key_range_hints = settings[Setting::use_block_hints_for_aggregation_key_ranges];
+    params.use_key_run_hints = settings[Setting::use_block_hints_for_aggregation_key_runs];
+    return params;
 }
 
 void InterpreterSelectQuery::executeAggregation(

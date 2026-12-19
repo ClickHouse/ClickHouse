@@ -13,7 +13,9 @@
 #include <Common/CurrentThread.h>
 #include <Core/ProtocolDefines.h>
 #include <Formats/NativeReader.h>
+#include <Interpreters/AggregationKeyHints.h>
 #include <Processors/Chunk.h>
+#include <Processors/ChunkHints.h>
 #include <Processors/ISource.h>
 #include <Processors/Transforms/MergingAggregatedMemoryEfficientTransform.h>
 #include <Processors/Transforms/SquashingTransform.h>
@@ -1928,6 +1930,23 @@ void AggregatingTransform::consume(Chunk chunk)
     }
     else
     {
+        /// What the chunk tells about its keys (see `ChunkHints`).
+        AggregationKeyHints key_hints;
+        const AggregationKeyHints * key_hints_ptr = nullptr;
+        if (params->aggregator.mayUseNarrowKeys())
+        {
+            if (const auto hints = chunk.getChunkInfos().get<ChunkHints>())
+            {
+                const auto & columns = chunk.getColumns();
+                const auto & keys_positions = params->aggregator.getKeysPositions();
+                key_hints.ranges.resize(keys_positions.size());
+                for (size_t i = 0; i < keys_positions.size(); ++i)
+                    if (const auto * column_hints = hints->tryGet(*columns[keys_positions[i]]))
+                        key_hints.ranges[i] = column_hints->range;
+                key_hints_ptr = &key_hints;
+            }
+        }
+
         if (!params->aggregator.executeOnBlock(
                 chunk.detachColumns(),
                 0,
@@ -1937,7 +1956,8 @@ void AggregatingTransform::consume(Chunk chunk)
                 aggregate_columns,
                 no_more_keys,
                 adaptive_context.get(),
-                &is_cancelled))
+                &is_cancelled,
+                key_hints_ptr))
             is_consume_finished = true;
     }
 
@@ -2066,6 +2086,10 @@ void AggregatingTransform::initGenerate()
 {
     if (is_generate_initialized.test_and_set())
         return;
+
+    /// The table may be a lookup table of packed keys (see `AggregationNarrowKeys`): everything below
+    /// expects the table of the chosen method.
+    params->aggregator.finishNarrowKeys(variants);
 
     /// If there was no data, and we aggregate without keys, and we must return single row with the result of empty aggregation.
     /// To do this, we pass a block with zero rows to aggregate.

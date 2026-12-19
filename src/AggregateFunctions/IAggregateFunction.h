@@ -926,7 +926,10 @@ public:
         }
         else
         {
-            for (size_t i = row_begin; i < row_end; ++i)
+            /// This is a main loop of aggregation too: without keys, for a block of one key, and for a run of equal
+            /// keys. The hint is the same as in `addBatchWithNonNullPlaces`: without it `add` of a medium size
+            /// (`groupArraySorted`) is not inlined here.
+            for (size_t i = row_begin; likely(i < row_end); ++i)
                 static_cast<const Derived *>(this)->add(place, columns, i, arena);
         }
     }

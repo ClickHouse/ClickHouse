@@ -1169,6 +1169,9 @@ void optimizeTreeSecondPass(
     if (optimization_settings.aggregation_in_order && !optimization_settings.make_distributed_plan)
         traverseQueryPlan(stack, root, [&](auto & frame_node) { optimizeAggregationInOrderLayers(frame_node); });
 
+    /// After every optimization that can replace the reading step or put a step between it and the aggregation.
+    traverseQueryPlan(stack, root, [&](auto & frame_node) { requestBlockHintsForAggregation(frame_node); });
+
     /// Run after every optimization that works with `SortingStep`, so that it only changes how the sorting is executed.
     /// Keep `SortingStep` while building distributed fragments; replace it only when optimizing a local executable plan.
     if (optimization_settings.use_shuffle_for_order_by_rand && !optimization_settings.make_distributed_plan)

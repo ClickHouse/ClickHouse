@@ -76,6 +76,9 @@ struct MergeTreeReaderSettings
     /// positions) use a userspace page cache lookahead of one block instead of
     /// `page_cache_lookahead_blocks`, see `makeTextIndexReaderSettings`.
     bool use_page_cache_lookahead_for_text_index = false;
+    /// Attach the bounds of the column values from the statistics of a data part to the chunks read from it
+    /// (see `ChunkHints`). Set if an operator of the query asks for the hints (see `ReadFromMergeTree::requestBlockHints`).
+    bool attach_block_hints = false;
     /// If we should write/read to/from the query condition cache.
     bool use_query_condition_cache = false;
     /// If the query condition cache should serve conditions involving the current time by deriving

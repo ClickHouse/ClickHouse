@@ -24,6 +24,7 @@ struct HashMethodContextSettings;
 
 class Arena;
 class Aggregator;
+struct AggregationSpeculation;
 
 struct AggregatedDataVariants : private boost::noncopyable
 {
@@ -66,6 +67,11 @@ struct AggregatedDataVariants : private boost::noncopyable
     /// Stats of a cache for consecutive keys optimization.
     /// Stats can be used to disable the cache in case of a lot of misses.
     ColumnsHashing::LastElementCacheStats consecutive_keys_cache_stats;
+
+    /// The state of the choices of the algorithm that are made for each block by the properties of its data
+    /// (see `AggregationKeyHints.h`). While `speculation->narrow_keys` is set, the table is a lookup table
+    /// (`key8` or `key16`) of the packed keys instead of the table of the method chosen by the types of the keys.
+    std::shared_ptr<AggregationSpeculation> speculation;
 
     // Disable consecutive key optimization for Uint8/16, because they use a FixedHashMap
     // and the lookup there is almost free, so we don't need to cache the last lookup result

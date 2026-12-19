@@ -485,6 +485,7 @@ namespace Setting
     extern const SettingsBool use_primary_key;
     extern const SettingsBool use_partition_pruning;
     extern const SettingsBool use_statistics;
+    extern const SettingsBool use_statistics_for_block_hints;
     extern const SettingsBool use_skip_indexes;
     extern const SettingsBool use_skip_indexes_if_final;
     extern const SettingsBool use_skip_indexes_for_disjunctions;
@@ -3536,6 +3537,12 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToReadApplyi
         uk_read_snapshot->dropFullyDeadGranules(result->parts_with_ranges);
 
     return result;
+}
+
+void ReadFromMergeTree::requestBlockHints()
+{
+    /// The rows of `FINAL` are merged into new columns, and the hints would only hold the columns of the parts.
+    reader_settings.attach_block_hints = !query_info.isFinal() && context->getSettingsRef()[Setting::use_statistics_for_block_hints];
 }
 
 bool ReadFromMergeTree::hasThrowingReadRowLimit() const
@@ -7071,6 +7078,8 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
         /// The projection parts are not covered by `canReadPrewhereColumnsAhead`.
         auto projection_reader_settings = reader_settings;
         projection_reader_settings.read_ahead_prewhere_columns = false;
+        /// The chunks of a projection index are the offsets of rows for a bitmap, not blocks of the result.
+        projection_reader_settings.attach_block_hints = false;
 
         /// Create a reader for each projection index based on its metadata and prewhere info.
         for (const auto & read_info : projection_index_read_desc.read_infos)

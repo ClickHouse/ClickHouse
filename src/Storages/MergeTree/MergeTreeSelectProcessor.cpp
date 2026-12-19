@@ -14,9 +14,11 @@
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/PredicateStatisticsLog.h>
 #include <Processors/Chunk.h>
+#include <Processors/ChunkHints.h>
 #include <Processors/Merges/Algorithms/MergeTreeReadInfo.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Processors/Transforms/AggregatingTransform.h>
+#include <Storages/MergeTree/AlterConversions.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/IMergeTreeReader.h>
 #include <Storages/MergeTree/MergeTreeBlockReadUtils.h>
@@ -81,6 +83,7 @@ namespace ProfileEvents
 {
 extern const Event ParallelReplicasAnnouncementMicroseconds;
 extern const Event ParallelReplicasReadRequestMicroseconds;
+extern const Event BlockHintsFromStatistics;
 }
 
 namespace DB
@@ -497,6 +500,84 @@ PrewhereExprInfo MergeTreeSelectProcessor::getPrewhereActions(
     return prewhere_actions;
 }
 
+const ChunkHints::Bounds & MergeTreeSelectProcessor::getBoundsFromStatistics(const MergeTreeReadTask & read_task)
+{
+    static const ChunkHints::Bounds nothing;
+
+    const auto & info = read_task.getInfo();
+    const auto part = info.data_part_info->getDataPart();
+    if (!part)
+        return nothing;
+
+    auto [it, inserted] = bounds_of_parts.try_emplace(part.get());
+    auto & bounds = it->second;
+    if (!inserted)
+        return bounds;
+
+    /// The statistics describe the columns as they are stored in the part, so they are used only if the part is
+    /// read as it is. Mutations on the fly and patch parts change the values. A pending `MODIFY COLUMN` converts
+    /// them. After a pending `DROP COLUMN` or `RENAME COLUMN`, a name reads another column, while the part still
+    /// has the statistics of the old one under this name: `DROP COLUMN b, ADD COLUMN b` reads the default of
+    /// the new column, and a name freed by a drop can be taken by a rename. The type of the column in the part
+    /// tells nothing about it. What only removes rows (`PREWHERE`, lightweight deletes, sampling) keeps the bounds.
+    if (read_task.appliesMutationsBeforePrewhere())
+        return bounds;
+    if (const auto & conversions = info.alter_conversions; conversions
+        && (conversions->hasMutations() || conversions->hasPatches() || !conversions->getColumnsInvalidatingIndexes().empty()))
+        return bounds;
+
+    /// The integer-like columns of the result that the part stores with the same type.
+    NameSet names;
+    for (const auto & column : result_header)
+    {
+        /// The header can have had two columns of one name, one of them removed: a row-level filter by a column
+        /// itself (`CREATE ROW POLICY ... USING a`). Then the name does not find the column that is left,
+        /// and it does not tell what this column is.
+        if (result_header.findByName(column.name) != &column)
+            continue;
+
+        const WhichDataType which(column.type);
+        if (!(which.isNativeInteger() || which.isDate() || which.isDate32() || which.isDateTime() || which.isEnum()))
+            continue;
+        const auto part_column = part->tryGetColumn(column.name);
+        if (part_column && part_column->type->equals(*column.type))
+            names.insert(column.name);
+    }
+    if (names.empty())
+        return bounds;
+
+    for (const auto & [name, estimate] : part->getEstimates(names))
+    {
+        /// Statistics that describe a different number of rows than the part cannot be trusted.
+        if (!names.contains(name) || estimate.rows_count != part->rows_count || !estimate.min_max_covers_all_values
+            || !estimate.estimated_min || !estimate.estimated_max)
+            continue;
+
+        /// Statistics written by old versions keep the bounds as `Float64`, which is not exact.
+        const auto & min = *estimate.estimated_min;
+        const auto & max = *estimate.estimated_max;
+        IntegerRangeHint range;
+        if (min.getType() == Field::Types::UInt64 && max.getType() == Field::Types::UInt64)
+        {
+            range.is_signed = false;
+            range.min = min.safeGet<UInt64>();
+            range.max = max.safeGet<UInt64>();
+        }
+        else if (min.getType() == Field::Types::Int64 && max.getType() == Field::Types::Int64)
+        {
+            range.is_signed = true;
+            range.min = static_cast<UInt64>(min.safeGet<Int64>());
+            range.max = static_cast<UInt64>(max.safeGet<Int64>());
+        }
+        else
+            continue;
+
+        bounds.push_back({.position = result_header.getPositionByName(name), .range = range});
+    }
+
+    return bounds;
+}
+
 ChunkAndProgress
 MergeTreeSelectProcessor::readCurrentTask(MergeTreeReadTask & current_task, IMergeTreeSelectAlgorithm & task_algorithm) const
 {
@@ -725,6 +806,17 @@ ChunkAndProgress MergeTreeSelectProcessor::read()
         }
 
         auto result = readCurrentTask(*task, *algorithm);
+
+        /// The hints are attached here and not in `readCurrentTask`: that one is called concurrently on one
+        /// processor (see `SingleProjectionIndexReader`), while the bounds of the parts are cached in the processor.
+        if (reader_settings.attach_block_hints && result.chunk.hasRows())
+        {
+            if (const auto & bounds = getBoundsFromStatistics(*task); !bounds.empty())
+            {
+                ChunkHints::attachBounds(result.chunk, bounds, result.chunk.getColumns());
+                ProfileEvents::increment(ProfileEvents::BlockHintsFromStatistics);
+            }
+        }
 
         /// Emit a virtual row update after each block, carrying the next mark's PK boundary.
         /// This allows MergingSortedTransform to reprioritize sources when:

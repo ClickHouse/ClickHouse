@@ -8531,6 +8531,20 @@ Example: `LIMIT 5 BY toString(x)` becomes `LIMIT 5 BY x`.
 Optimize GROUP BY when all keys in block are constant
 )", 0, \
         {"23.9", false, true, "Optimize group by constant keys by default"}) \
+    DECLARE(Bool, use_block_hints_for_aggregation_key_ranges, true, R"(
+Aggregate in a lookup table instead of a hash table while the values of the `GROUP BY` keys are in narrow ranges.
+
+If all the keys are integers (numbers, dates, enums, decimals of up to 64 bits) and their values in the blocks processed so far span at most 16 bits in total, the keys of a row are packed into one 8-bit or 16-bit number, which is the index in a lookup table. The ranges are taken from the hints of a block if it has them (see `use_statistics_for_block_hints`), and are calculated from its values otherwise. When the keys of a block do not fit, the table is converted to the hash table that is used without this setting, and the aggregation continues in it. With `enable_adaptive_aggregator`, the same happens when the lookup table gets `adaptive_aggregator_freeze_threshold` keys, so the tables of the threads are as bounded as without this setting. The result does not depend on the setting.
+)", 0, \
+        {"27.1", false, true, "New setting to aggregate in a lookup table of packed keys while the ranges of the integer `GROUP BY` keys are narrow."}) \
+    DECLARE(Bool, use_block_hints_for_aggregation_key_runs, true, R"(
+Aggregate a block by runs of rows with equal `GROUP BY` keys if the block consists of long runs, as it does when the table is sorted by the keys or by columns that correlate with them: one lookup in the hash table and one call of every aggregate function for a run instead of a lookup for every row. The result does not depend on the setting.
+)", 0, \
+        {"27.1", false, true, "New setting to aggregate a block by runs of rows with equal `GROUP BY` keys if the block consists of long runs."}) \
+    DECLARE(Bool, use_statistics_for_block_hints, false, R"(
+Attach the bounds of the column values to the blocks read from a `MergeTree` table, taken from the statistics of the data part, if an operator of the query can choose a faster algorithm by them (see `use_block_hints_for_aggregation_key_ranges`). The bounds of a column reach the operator through the expressions that pass the column as it is and through the filters. The result does not depend on the setting.
+)", 0, \
+        {"27.1", false, false, "New setting to attach the bounds of the column values from the statistics of a data part to the blocks read from it."}) \
     DECLARE(Bool, optimize_constant_columns_after_filter, true, R"(
 Replace filtered columns with `ColumnConst` when an equality predicate proves that all passed values are equal to a constant.
 )", 0, \

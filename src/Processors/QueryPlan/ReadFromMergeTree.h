@@ -528,6 +528,9 @@ public:
 
     const MergeTreeData & getMergeTreeData() const { return data; }
     const MergeTreeReaderSettings & getReaderSettings() const { return reader_settings; }
+    /// An operator of the query can use the hints of the chunks of this read (see `ChunkHints`), and the steps
+    /// in between pass the columns as they are or only remove rows.
+    void requestBlockHints();
     size_t getMaxBlockSize() const { return block_size.max_block_size_rows; }
     size_t getNumStreams() const { return requested_num_streams; }
     /// The number of the output ports of the read: its streams may be merged into fewer ports (see `output_streams_limit`).
