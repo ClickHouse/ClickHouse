@@ -1,0 +1,8 @@
+-- a mutation queued while merges are stopped
+UNFINISHED
+-- a mutation paused after taking its version, before it is registered
+UNFINISHED
+-- after the mutations finish
+SUPPORT_IS_DISABLED
+CollapsingMergeTree
+1	200	1

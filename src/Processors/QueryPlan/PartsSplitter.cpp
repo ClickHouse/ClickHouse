@@ -23,6 +23,7 @@
 #include <Processors/Transforms/ExpressionTransform.h>
 #include <Processors/Transforms/FilterSortedStreamByRange.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
+#include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/RangesInDataPart.h>
 #include <Common/FieldAccurateComparison.h>
 
@@ -443,6 +444,13 @@ String toString(const VectorWithMemoryTracking<PartsRangesIterator> & ranges_ite
     return buffer.str();
 }
 
+/// Whether the level of the part proves that the engine of the table has merged the rows of the part.
+/// Otherwise the whole part must be processed, because it can contain duplicate primary keys.
+bool isMergedByCurrentEngine(const RangesInDataPart & part)
+{
+    return part.data_part->storage.getLevelMergedByCurrentEngine(part.data_part->info.level) > 0;
+}
+
 SplitPartsRangesResult splitPartsRangesImpl(RangesInDataParts ranges_in_data_parts, bool in_reverse_order, const LoggerPtr & logger)
 {
     /** Split ranges in data parts into intersecting ranges in data parts and non intersecting ranges in data parts.
@@ -588,7 +596,7 @@ SplitPartsRangesResult splitPartsRangesImpl(RangesInDataParts ranges_in_data_par
             if (previous_part_range.event == PartsRangesIterator::EventType::RangeStart)
             {
                 /// If part level is 0, we must process whole previous part because it can contain duplicate primary keys
-                if (ranges_in_data_parts[previous_part_range.part_index].data_part->info.level == 0)
+                if (!isMergedByCurrentEngine(ranges_in_data_parts[previous_part_range.part_index]))
                     continue;
 
                 /// Case 1 Range Start after Range Start
@@ -624,7 +632,7 @@ SplitPartsRangesResult splitPartsRangesImpl(RangesInDataParts ranges_in_data_par
             MarkRange other_interval_range = other_interval_it->second;
 
             /// If part level is 0, we must process whole other intersecting part because it can contain duplicate primary keys
-            if (ranges_in_data_parts[other_interval_part_index].data_part->info.level == 0)
+            if (!isMergedByCurrentEngine(ranges_in_data_parts[other_interval_part_index]))
                 continue;
 
             /// Case 2 Range Start after Range End
@@ -658,7 +666,7 @@ SplitPartsRangesResult splitPartsRangesImpl(RangesInDataParts ranges_in_data_par
           *
           * If part level is 0, we must process whole part because it can contain duplicate primary keys.
           */
-        if (intersecting_parts != 1 || ranges_in_data_parts[current_part_range.part_index].data_part->info.level == 0)
+        if (intersecting_parts != 1 || !isMergedByCurrentEngine(ranges_in_data_parts[current_part_range.part_index]))
         {
             add_intersecting_range(current_part_range.part_index, part_index_start_to_range[current_part_range_index]);
             part_index_start_to_range.erase(current_part_range_index);

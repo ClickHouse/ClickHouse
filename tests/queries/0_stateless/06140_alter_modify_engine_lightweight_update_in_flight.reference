@@ -1,0 +1,9 @@
+the engine change while the update is running:
+UNFINISHED
+UNFINISHED
+the definition is not changed	MergeTree	0
+the update is applied	10
+the update after the engine change:
+SUPPORT_IS_DISABLED
+the definition is changed	1	1
+rows	1000	10

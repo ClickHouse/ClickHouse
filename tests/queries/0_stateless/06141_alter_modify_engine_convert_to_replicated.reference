@@ -1,0 +1,23 @@
+ReplacingMergeTree	1_1_1_1	2
+ReplacingMergeTree	2_2_2_2	1
+FINAL	2
+not restored	1_1_1_1	2
+not restored	2_2_2_2	1
+FINAL	2
+restored	1_0_0_0	2
+restored	2_0_0_1	1
+FINAL	2
+merged	1_0_0_1	1
+merged	2_0_0_1	1
+merged on the other replica	1_0_0_1	1
+merged on the other replica	2_0_0_1	1
+queue of the other replica	0
+rows	1	200
+rows	2	200
+rows of the other replica	1	200
+rows of the other replica	2	200
+loaded again	1_0_0_1	1
+loaded again	2_0_0_1	1
+the other replica	1_0_0_1	1
+the other replica	2_0_0_1	1
+FINAL	2

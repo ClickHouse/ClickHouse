@@ -1,0 +1,20 @@
+-- A part detached before the change and attached after it
+final	2	700
+final, no merge across partitions	2	700
+merged	2	700
+skipped	1
+-- A backup of a table whose engine was changed
+restored, pending	ReplacingMergeTree
+restored, pending, plain	2	300
+restored, pending, final	1	200
+restored, pending, merged	1	200
+restored, plain	2	300
+restored, final	1	200
+restored, merged	1	200
+-- A part attached from a table whose engine was changed
+engines	ReplacingMergeTree	ReplacingMergeTree
+adopted, plain	2	300
+adopted, final	1	200
+adopted, merged	1	200
+adopted merged, skipped	1
+adopted merged, final	1	200
