@@ -7,7 +7,7 @@
 
 #include <Storages/Kafka/Clients/BrokerConnection.h>
 #include <Storages/Kafka/Clients/Client.h>
-#include <Storages/Kafka/Clients/Config.h>
+#include <Storages/Kafka/Clients/ClientConfig.h>
 #include <Storages/Kafka/Clients/Net/Transport.h>
 #include <Storages/Kafka/Clients/Protocol/Messages/Metadata.h>
 
