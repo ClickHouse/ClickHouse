@@ -53,6 +53,7 @@
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/FunctionNode.h>
+#include <Analyzer/Resolve/CaseInsensitiveResolution.h>
 #include <Analyzer/TableNode.h>
 #include <Analyzer/TableFunctionNode.h>
 #include <Analyzer/QueryNode.h>
@@ -1255,15 +1256,23 @@ void parseAdditionalFilterAstIfNeeded(const StoragePtr & storage,
 
     auto const & storage_id = storage->getStorageID();
 
+    /// With `enable_case_insensitive_identifiers` the alias and the table name of the query are lower-cased, so the key of the
+    /// setting is matched ignoring case too; otherwise the filter would silently not apply to a mixed-case table or alias.
+    const bool ignore_case = isCaseInsensitiveIdentifiersSettingActive(query_context);
+    auto names_equal = [ignore_case](std::string_view a, std::string_view b)
+    {
+        return ignore_case ? equalsCaseInsensitive(a, b) : a == b;
+    };
+
     for (const auto & additional_filter : additional_filters)
     {
         const auto & tuple = additional_filter.safeGet<Tuple>();
         auto const & table = tuple.at(0).safeGet<String>();
         auto const & filter = tuple.at(1).safeGet<String>();
 
-        if (table == table_expression_alias ||
-            (table == storage_id.getTableName() && query_context->getCurrentDatabase() == storage_id.getDatabaseName()) ||
-            (table == storage_id.getFullNameNotQuoted()))
+        if (names_equal(table, table_expression_alias) ||
+            (names_equal(table, storage_id.getTableName()) && names_equal(query_context->getCurrentDatabase(), storage_id.getDatabaseName())) ||
+            (names_equal(table, storage_id.getFullNameNotQuoted())))
         {
             ParserExpression parser;
             table_expression_query_info.additional_filter_ast = parseQuery(
@@ -1803,6 +1812,8 @@ void pushOrderByIntoView(
 
         /// As in `getViewContext`: only the query of a table function such as `view` is not a stored definition.
         view_context->setAllowCompoundTableIdentifierQualification(view && view->isQueryTableFunctionArgument());
+        /// A stored body is read as written; a `view(...)` argument inherits what its caller is.
+        view_context->setIdentifiersReadAsWritten(!(view && view->isQueryTableFunctionArgument()) || query_context->areIdentifiersReadAsWritten());
 
         /// The injected inner `ORDER BY`/`LIMIT` is analyzed and executed under the
         /// view's effective context (`getSQLSecurityOverriddenContext`), not the outer

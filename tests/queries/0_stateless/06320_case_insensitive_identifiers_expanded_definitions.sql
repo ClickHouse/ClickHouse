@@ -1,5 +1,5 @@
 -- Text expanded into a running query under `enable_case_insensitive_identifiers` (ALIAS columns, row policy filters,
--- CHECK constraints used by the optimizer) is lower-cased and resolves through the case-insensitive fallback, including
+-- CHECK constraints used by the optimizer) is lower-cased and resolves ignoring case, including
 -- a subquery inside the expanded text. DDL, mutations and view output names stay as written.
 -- SQL UDF bodies are covered in the `.sh` companion test because UDF names are global objects.
 
@@ -27,7 +27,7 @@ CREATE ROW POLICY 06320_pol ON al USING Mixed = 5 AS permissive TO ALL;
 SELECT mixed FROM al;
 DROP ROW POLICY 06320_pol ON al;
 
-SELECT '-- a row policy whose filter has a subquery over a mixed-case table resolves through the fallback';
+SELECT '-- a row policy whose filter has a subquery over a mixed-case table resolves ignoring case';
 CREATE TABLE rp (Mixed UInt32) ENGINE = Memory;
 INSERT INTO rp VALUES (5), (7);
 CREATE TABLE Allowed (Id UInt32) ENGINE = Memory;
@@ -57,6 +57,19 @@ CREATE TABLE MixedT (Id UInt32) ENGINE = Memory;
 INSERT INTO MixedT VALUES (3);
 CREATE VIEW v AS SELECT Id AS X FROM MixedT;
 SELECT x FROM v;
+
+SELECT '-- a stored view inside a row policy subquery is read as written';
+CREATE TABLE rp_view (Mixed UInt32) ENGINE = Memory;
+INSERT INTO rp_view VALUES (3), (5);
+CREATE ROW POLICY 06320_view_sub ON rp_view USING Mixed IN (SELECT X FROM v) AS permissive TO ALL;
+SELECT mixed FROM rp_view ORDER BY mixed;
+DROP ROW POLICY 06320_view_sub ON rp_view;
+DROP TABLE rp_view;
+
+SELECT '-- a stored view body that reads a view(...) subquery keeps it as written';
+CREATE VIEW w AS SELECT * FROM view(SELECT Id AS X FROM MixedT);
+SELECT x FROM w ORDER BY 1;
+DROP VIEW w;
 
 DROP VIEW v;
 DROP TABLE m;

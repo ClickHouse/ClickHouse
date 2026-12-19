@@ -3,11 +3,15 @@
 -- an ALIAS column and a row policy over a mixed-case column, queried in lower case
 10
 5
--- a row policy whose filter has a subquery over a mixed-case table resolves through the fallback
+-- a row policy whose filter has a subquery over a mixed-case table resolves ignoring case
 5
 -- a stored DEFAULT is read as written over columns that differ only in case
 11
 -- DROP COLUMN under an unfinished mutation still fails
 -- ALTER stays case-sensitive
 -- a view keeps its output column names as written
+3
+-- a stored view inside a row policy subquery is read as written
+3
+-- a stored view body that reads a view(...) subquery keeps it as written
 3

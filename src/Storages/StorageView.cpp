@@ -67,6 +67,7 @@
 
 #include <Analyzer/QueryTreeBuilder.h>
 #include <Analyzer/QueryTreePassManager.h>
+#include <Analyzer/Resolve/CaseInsensitiveResolution.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/TableNode.h>
 #include <Analyzer/UnionNode.h>
@@ -420,6 +421,8 @@ ContextPtr getViewContext(
     view_context->setIsViewInnerQuery(true);
     /// The query of a table function such as `view` is a part of the query that calls it, not a stored definition.
     view_context->setAllowCompoundTableIdentifierQualification(view->isQueryTableFunctionArgument());
+    /// A stored body is read as written; a `view(...)` argument inherits what its caller is.
+    view_context->setIdentifiersReadAsWritten(!view->isQueryTableFunctionArgument() || context->areIdentifiersReadAsWritten());
     return view_context;
 }
 
@@ -803,13 +806,7 @@ StoragePtr StorageView::getUnderlyingMergeTreeStorageForParallelReplicas(const C
     auto inner_query_ast = metadata_snapshot->getSelectQuery().inner_query;
 
     /// A stored view body reads its names as written; only the query of a table function such as `view` is query text.
-    ContextPtr build_context = context;
-    if (!query_is_table_function_argument)
-    {
-        auto mutable_context = Context::createCopy(context);
-        mutable_context->setIdentifiersReadAsWritten(true);
-        build_context = mutable_context;
-    }
+    ContextPtr build_context = query_is_table_function_argument ? context : copyContextReadingIdentifiersAsWritten(context);
 
     QueryTreeNodePtr inner_query_tree;
     try

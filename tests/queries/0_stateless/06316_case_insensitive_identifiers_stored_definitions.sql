@@ -1,6 +1,6 @@
 -- Stored definitions under `enable_case_insensitive_identifiers`.
 -- Stored SQL (view bodies, ALIAS/DEFAULT expressions, Distributed definitions) is read exactly as written;
--- only the identifiers of the running query get the case-insensitive fallback.
+-- only the identifiers of the running query are matched ignoring case.
 
 DROP TABLE IF EXISTS t_as;
 DROP TABLE IF EXISTS t_base;
@@ -12,6 +12,8 @@ DROP TABLE IF EXISTS t_mut;
 DROP TABLE IF EXISTS t_ins;
 DROP TABLE IF EXISTS t_dist;
 DROP TABLE IF EXISTS t_rp;
+DROP TABLE IF EXISTS TbMixed;
+DROP TABLE IF EXISTS tbmixed_l;
 DROP TABLE IF EXISTS t_chk;
 DROP TABLE IF EXISTS t_chk_mixed;
 DROP TABLE IF EXISTS t_drop;
@@ -32,7 +34,7 @@ CREATE VIEW v_ci AS SELECT Id, UserName AS MyName FROM t_base;
 -- The recorded structure keeps the written case and equals what selecting the view yields.
 SELECT name FROM system.columns WHERE database = currentDatabase() AND table = 'v_ci' ORDER BY position;
 SELECT * FROM v_ci FORMAT TSVWithNames;
--- Querying the view with identifiers in another case uses the fallback; the header reflects the written names.
+-- Querying the view with identifiers in another case matches ignoring case; the header reflects the written names.
 SELECT id, myname FROM v_ci FORMAT TSVWithNames;
 -- The view definition does not depend on the setting state at query time.
 SET enable_case_insensitive_identifiers = 0;
@@ -71,7 +73,7 @@ INSERT INTO t_ins (Id, UserName) VALUES (1, 'a');
 INSERT INTO t_ins SELECT 2 AS whatever, 'b' AS anything;
 SELECT * FROM t_ins ORDER BY Id FORMAT TSVWithNames;
 
-SELECT '-- a row policy USING expression is user text: lower-cased, with the fallback';
+SELECT '-- a row policy USING expression is user text: lower-cased, matched ignoring case';
 CREATE TABLE t_rp (Id UInt64, Flag UInt64, FLAG UInt64) ENGINE = MergeTree ORDER BY Id;
 INSERT INTO t_rp VALUES (1, 1, 0), (2, 0, 1);
 CREATE ROW POLICY t_rp_pol ON t_rp USING Flag = 1 AS permissive TO ALL;
@@ -79,11 +81,22 @@ CREATE ROW POLICY t_rp_pol ON t_rp USING Flag = 1 AS permissive TO ALL;
 SELECT * FROM t_rp ORDER BY Id FORMAT TSVWithNames; -- { serverError AMBIGUOUS_IDENTIFIER }
 DROP ROW POLICY t_rp_pol ON t_rp;
 
-SELECT '-- additional_table_filters is user query text: lower-cased, with the fallback';
--- `id` in the filter binds to the real column `Id` through the fallback, so only the matching row survives.
+SELECT '-- additional_table_filters is user query text: lower-cased, matched ignoring case';
+-- `id` in the filter binds to the real column `Id` ignoring case, so only the matching row survives.
 -- (`flag` here would be ambiguous between `Flag` and `FLAG`, exactly like a column in the query text.)
 SELECT Id FROM t_rp ORDER BY Id SETTINGS additional_table_filters = {'t_rp' : 'id = 1'};
 SELECT Id FROM t_rp ORDER BY Id SETTINGS additional_table_filters = {'t_rp' : 'flag = 1'}; -- { serverError AMBIGUOUS_IDENTIFIER }
+
+SELECT '-- additional_table_filters matches a mixed-case table name and an upper-case alias ignoring case';
+CREATE TABLE TbMixed (Id UInt64) ENGINE = MergeTree ORDER BY Id;
+INSERT INTO TbMixed VALUES (1), (2), (3);
+SELECT Id FROM TbMixed ORDER BY Id SETTINGS additional_table_filters = {'tbmixed' : 'id = 1'};
+SELECT Id FROM TbMixed AS E ORDER BY Id SETTINGS additional_table_filters = {'E' : 'id = 1'};
+-- twin: the all-lower-case schema with the setting off keeps the filter.
+CREATE TABLE tbmixed_l (id UInt64) ENGINE = MergeTree ORDER BY id;
+INSERT INTO tbmixed_l VALUES (1), (2), (3);
+SELECT id FROM tbmixed_l ORDER BY id SETTINGS additional_table_filters = {'tbmixed_l' : 'id = 1'}, enable_case_insensitive_identifiers = 0;
+SELECT id FROM tbmixed_l AS e ORDER BY id SETTINGS additional_table_filters = {'e' : 'id = 1'}, enable_case_insensitive_identifiers = 0;
 
 SELECT '-- Distributed / remote over a mixed-case table';
 -- A shard / replica query is read as written: the initiator resolves the names and the real ones reach the
@@ -129,3 +142,5 @@ DROP TABLE t_mut;
 DROP TABLE t_ins;
 DROP TABLE t_dist;
 DROP TABLE t_rp;
+DROP TABLE TbMixed;
+DROP TABLE tbmixed_l;

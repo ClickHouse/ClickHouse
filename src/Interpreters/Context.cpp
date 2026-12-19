@@ -3956,6 +3956,10 @@ StoragePtr Context::executeTableFunction(
             applyVisitor(FieldVisitorHash(settings_hash), change.value);
         }
         key += '/' + toString(settings_hash.get128());
+        /// A table function resolved as a stored definition (`view(...)` in a view body) reads its names as written, so its
+        /// structure can differ from the same text resolved in a running query; keep the two apart in the cache.
+        if (execution_context->areIdentifiersReadAsWritten())
+            key += "/raw";
     }
 
     StoragePtr res;
