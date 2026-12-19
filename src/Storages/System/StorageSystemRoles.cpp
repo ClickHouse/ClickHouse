@@ -19,9 +19,9 @@ ColumnsDescription StorageSystemRoles::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"name", make_intrusive<DataTypeString>(), "Role name."},
-        {"id", make_intrusive<DataTypeUUID>(), "Role ID."},
-        {"storage", make_intrusive<DataTypeString>(), "Path to the storage of roles. Configured in the `access_control_path` parameter."},
+        {"name", std::make_shared<DataTypeString>(), "Role name."},
+        {"id", std::make_shared<DataTypeUUID>(), "Role ID."},
+        {"storage", std::make_shared<DataTypeString>(), "Path to the storage of roles. Configured in the `access_control_path` parameter."},
     };
 }
 

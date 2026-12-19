@@ -34,10 +34,9 @@ CREATE DATABASE ${view} ENGINE = Backup('${db}', ${dest});
 # nested S3 function so that only its secret_access_key is replaced by [HIDDEN]: the url and the
 # access key id must remain visible, and the two surfaces must agree.
 echo '-- SHOW CREATE DATABASE'
-# The pin of the backups is the SHA-256 of their metadata, which has a random UUID.
-${CLICKHOUSE_CLIENT} "${client_opts[@]}" -q "SHOW CREATE DATABASE ${view}" | sed -E 's/[0-9a-f]{64}/<sha256>/g'
+${CLICKHOUSE_CLIENT} "${client_opts[@]}" -q "SHOW CREATE DATABASE ${view}"
 echo '-- system.databases.engine_full'
-${CLICKHOUSE_CLIENT} "${client_opts[@]}" -q "SELECT engine_full FROM system.databases WHERE name = '${view}'" | sed -E 's/[0-9a-f]{64}/<sha256>/g'
+${CLICKHOUSE_CLIENT} "${client_opts[@]}" -q "SELECT engine_full FROM system.databases WHERE name = '${view}'"
 
 # Explicit counters, so a regression is visible on its own line rather than buried in a long one.
 echo '-- secret occurrences in SHOW CREATE (must be 0)'

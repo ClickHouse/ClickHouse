@@ -3,10 +3,7 @@
 #include <Poco/UTF8Encoding.h>
 
 #include <widechar_width.h>
-#include <algorithm>
 #include <bit>
-#include <cstring>
-#include <type_traits>
 
 namespace DB
 {
@@ -75,93 +72,27 @@ struct UTF8Decoder
     UInt32 codepoint {0};
 };
 
-namespace
+static int wcwidth(wchar_t wc)
 {
-
-/// The terminal columns of a `widechar_wcwidth` result, as in terminals with Unicode 9 or newer widths: most emoji take two.
-size_t terminalWidth(int width)
-{
+    int width = widechar_wcwidth(wc);
     switch (width)
     {
         case widechar_nonprint:
         case widechar_combining:
         case widechar_unassigned:
-        case widechar_non_character:
             return 0;
         case widechar_ambiguous:
         case widechar_private_use:
-            return 1;
         case widechar_widened_in_9:
-            return 2;
+            return 1;
         default:
-            return static_cast<size_t>(width);
+            return width;
     }
 }
 
-/// The width of a code point and the interval of code points around it that have the same width,
-/// so that the next code point of the same script usually needs no binary search over the tables.
-struct CodePointWidthCache
+
+namespace
 {
-    UInt32 lo = 1;
-    UInt32 hi = 0;
-    size_t width = 0;
-
-    size_t get(UInt32 code_point)
-    {
-        if (code_point < lo || code_point > hi)
-            lookUp(code_point);
-        return width;
-    }
-
-private:
-    /// Like `widechar_in_table`, and narrows the interval to the range or the gap around `code_point`.
-    template <typename Table>
-    bool inTable(const Table & table, UInt32 code_point)
-    {
-        const auto * where = std::lower_bound(std::begin(table), std::end(table), code_point,
-            [](widechar_range range, UInt32 value) { return range.hi < value; });
-        if (where != std::end(table) && where->lo <= code_point)
-        {
-            lo = std::max(lo, where->lo);
-            hi = std::min(hi, where->hi);
-            return true;
-        }
-        if (where != std::begin(table))
-            lo = std::max(lo, std::prev(where)->hi + 1);
-        if (where != std::end(table))
-            hi = std::min(hi, where->lo - 1);
-        return false;
-    }
-
-    /// The same checks in the same order as `widechar_wcwidth`: every code point of the interval
-    /// is in the same table and in none of the tables checked before it.
-    void lookUp(UInt32 code_point)
-    {
-        lo = 0;
-        hi = 0x10FFFF;
-        int res = 1;
-        if (inTable(widechar_ascii_table, code_point))
-            res = 1;
-        else if (inTable(widechar_private_table, code_point))
-            res = widechar_private_use;
-        else if (inTable(widechar_nonprint_table, code_point))
-            res = widechar_nonprint;
-        else if (inTable(widechar_nonchar_table, code_point))
-            res = widechar_non_character;
-        else if (inTable(widechar_combining_table, code_point) || inTable(widechar_combiningletters_table, code_point))
-            res = widechar_combining;
-        else if (inTable(widechar_doublewide_table, code_point))
-            res = 2;
-        else if (inTable(widechar_ambiguous_table, code_point))
-            res = widechar_ambiguous;
-        else if (inTable(widechar_unassigned_table, code_point))
-            res = widechar_unassigned;
-        else if (inTable(widechar_widened_table, code_point))
-            res = widechar_widened_in_9;
-        width = terminalWidth(res);
-    }
-};
-
 
 enum ComputeWidthMode
 {
@@ -169,65 +100,62 @@ enum ComputeWidthMode
     BytesBeforeLimit    /// Calculate and return the maximum number of bytes when substring fits in visible width.
 };
 
-/// One bit per byte of a block of `block_size` bytes that is not printable ASCII (32 to 126), lowest bit first.
-template <size_t block_size>
-ALWAYS_INLINE UInt32 nonPrintableASCIIMask(const UInt8 * data)
-{
-    using Bytes = UInt8VectorType<block_size>;
-
-    Bytes bytes;
-    SIMD::load(bytes, data);
-    /// A byte is printable iff `bytes - 32` is in [0, 94] (unsigned lanes, so the wraparound is well defined).
-    /// The high bit of `x` is set for x >= 128 and that of `x + 33` for x in [95, 127], so the union is x > 94.
-    const Bytes x = bytes - static_cast<UInt8>(32);
-    return SIMD::bitMask<block_size>(SIMD::highBit(Bytes(x | (x + static_cast<UInt8>(33)))));
-}
-
 template <ComputeWidthMode mode>
 size_t computeWidthImpl(const UInt8 * data, size_t size, size_t prefix, size_t limit) noexcept
 {
     UTF8Decoder decoder;
-    CodePointWidthCache width_cache;
+    bool is_escape_sequence = false;
     size_t width = 0;
     size_t rollback = 0;
     for (size_t i = 0; i < size; ++i)
     {
         /// Quickly skip regular ASCII
-        if constexpr (std::endian::native == std::endian::little)
+
+#if defined(__SSE2__)
+        const auto lower_bound = _mm_set1_epi8(32);
+        const auto upper_bound = _mm_set1_epi8(126);
+
+        while (i + 15 < size)
         {
-            /// At a byte that is not printable ASCII, e.g. every byte of a multi-byte character, the blocks
-            /// cannot skip anything, and the mask is expensive to build on ARM, which has no `movemask`.
-            if (isPrintableASCII(data[i]))
+            if (is_escape_sequence)
+                break;
+
+            __m128i bytes = _mm_loadu_si128(reinterpret_cast<const __m128i *>(&data[i]));
+
+            const uint16_t non_regular_width_mask = static_cast<uint16_t>(_mm_movemask_epi8(
+                _mm_or_si128(
+                    _mm_cmplt_epi8(bytes, lower_bound),
+                    _mm_cmpgt_epi8(bytes, upper_bound))));
+
+            if (non_regular_width_mask)
             {
-                /// Advance by whole blocks until one has a byte to stop at, so that the next load does not
-                /// wait for the position of that byte.
-                UInt32 non_printable = 0;
-                for (; i + 32 <= size; i += 32, width += 32)
-                    if ((non_printable = nonPrintableASCIIMask<32>(&data[i])))
-                        break;
-
-                if (!non_printable && i + 16 <= size)
-                {
-                    non_printable = nonPrintableASCIIMask<16>(&data[i]);
-                    if (!non_printable)
-                    {
-                        i += 16;
-                        width += 16;
-                    }
-                }
-
-                if (non_printable)
-                {
-                    const size_t printable = std::countr_zero(non_printable);
-                    i += printable;
-                    width += printable;
-                }
+                auto num_regular_chars = std::countr_zero(non_regular_width_mask);
+                width += num_regular_chars;
+                i += num_regular_chars;
+                break;
             }
+
+            i += 16;
+            width += 16;
         }
+#endif
 
         while (i < size && isPrintableASCII(data[i]))
         {
-            ++width;
+            bool ignore_width = is_escape_sequence && (isCSIParameterByte(data[i]) || isCSIIntermediateByte(data[i]));
+
+            if (ignore_width || (data[i] == '[' && is_escape_sequence))
+            {
+                /// don't count the width
+            }
+            else if (is_escape_sequence && isCSIFinalByte(data[i]))
+            {
+                is_escape_sequence = false;
+            }
+            else
+            {
+                ++width;
+            }
             ++i;
         }
 
@@ -254,15 +182,14 @@ size_t computeWidthImpl(const UInt8 * data, size_t size, size_t prefix, size_t l
                 {
                     // TODO: multiline support for '\n'
 
-                    // special treatment for '\t' and for an SGR sequence
+                    // special treatment for '\t' and for ESC
                     size_t next_width = width;
-                    size_t sgr_size = 0;
-                    if (decoder.codepoint == '\x1b' && matchSGRSequence(data + i, size - i, sgr_size) == SGRSequence::Complete)
-                        i += sgr_size - 1;
+                    if (decoder.codepoint == '\x1b')
+                        is_escape_sequence = true;
                     else if (decoder.codepoint == '\t')
                         next_width += 8 - (prefix + width) % 8;
                     else
-                        next_width += width_cache.get(decoder.codepoint);
+                        next_width += wcwidth(decoder.codepoint);
 
                     if (mode == BytesBeforeLimit && next_width > limit)
                         return i - rollback;
@@ -284,39 +211,9 @@ size_t computeWidthImpl(const UInt8 * data, size_t size, size_t prefix, size_t l
 
 }
 
-SGRSequence matchSGRSequence(const UInt8 * data, size_t size, size_t & sequence_size) noexcept
-{
-    if (size == 0 || data[0] != '\x1b')
-        return SGRSequence::None;
-    if (size == 1)
-        return SGRSequence::Incomplete;
-    if (data[1] != '[')
-        return SGRSequence::None;
-
-    const size_t checked_size = std::min(size, max_sgr_sequence_size);
-    for (size_t i = 2; i < checked_size; ++i)
-    {
-        if (data[i] == 'm')
-        {
-            sequence_size = i + 1;
-            return SGRSequence::Complete;
-        }
-        if (!isNumericASCII(data[i]) && data[i] != ';' && data[i] != ':')
-            return SGRSequence::None;
-    }
-    return size < max_sgr_sequence_size ? SGRSequence::Incomplete : SGRSequence::None;
-}
-
 size_t computeWidth(const UInt8 * data, size_t size, size_t prefix) noexcept
 {
     return computeWidthImpl<Width>(data, size, prefix, 0);
-}
-
-size_t codePointWidth(UInt32 code_point) noexcept
-{
-    /// A text is usually in one script, so the code point is most often in the interval of the previous one.
-    static thread_local CodePointWidthCache width_cache;
-    return width_cache.get(code_point);
 }
 
 size_t computeBytesBeforeWidth(const UInt8 * data, size_t size, size_t prefix, size_t limit) noexcept
@@ -361,78 +258,6 @@ std::optional<uint32_t> convertUTF8ToCodePoint(const char * in_bytes, size_t in_
     if (res >= 0)
         return res;
     return {};
-}
-
-namespace
-{
-
-struct UTF8Character
-{
-    size_t start;
-    UInt32 code_point;
-};
-
-/// The last character of the string, if it is a valid UTF-8 sequence.
-std::optional<UTF8Character> lastUTF8Character(const std::string & s)
-{
-    const auto * begin = reinterpret_cast<const UInt8 *>(s.data());
-    const UInt8 * last = begin + s.size() - 1;
-    UTF8::syncBackward(last, begin);
-    const size_t start = last - begin;
-    const size_t length = s.size() - start;
-    if (UTF8::seqLength(*last) != length)
-        return std::nullopt;
-    /// Rejects the overlong encodings, which do not keep the order of the code points.
-    auto code_point = UTF8::convertUTF8ToCodePoint(s.data() + start, length);
-    if (!code_point)
-        return std::nullopt;
-    return UTF8Character{start, *code_point};
-}
-
-}
-
-std::string_view truncateStringLowerBound(std::string_view value, size_t max_size)
-{
-    if (value.size() <= max_size)
-        return value;
-    size_t length = max_size;
-    /// The first byte after the prefix must not continue a character, which takes at most 4 bytes.
-    for (size_t i = 0; i < 3 && length > 0 && UTF8::isContinuationOctet(static_cast<UInt8>(value[length])); ++i)
-        --length;
-    return value.substr(0, length);
-}
-
-std::optional<std::string> truncateStringUpperBound(std::string_view value, size_t max_size)
-{
-    std::string result(truncateStringLowerBound(value, max_size));
-    /// Any string greater than the prefix and not starting with it is greater than all strings that start with it.
-    while (!result.empty())
-    {
-        if (auto last = lastUTF8Character(result))
-        {
-            /// Increment the last character, which keeps valid UTF-8 valid for the readers that decode the bounds.
-            result.resize(last->start);
-            /// The largest code point cannot be incremented. U+FFFF is incremented to U+10000, which the readers
-            /// comparing UTF-16 (Java) order before it. Increment the previous character instead.
-            if (last->code_point >= 0x10FFFF || last->code_point == 0xFFFF)
-                continue;
-            UInt32 next = last->code_point + 1;
-            if (UTF8::isSurrogateCodePoint(next))
-                next = 0xE000;
-            char encoded[4];
-            const size_t encoded_size = UTF8::convertCodePointToUTF8(static_cast<int>(next), encoded, sizeof(encoded));
-            result.append(encoded, encoded_size);
-            return result;
-        }
-        /// Not valid UTF-8: increment the last byte.
-        if (static_cast<UInt8>(result.back()) != 0xFF)
-        {
-            result.back() = static_cast<char>(static_cast<UInt8>(result.back()) + 1);
-            return result;
-        }
-        result.pop_back();
-    }
-    return std::nullopt;
 }
 
 }
