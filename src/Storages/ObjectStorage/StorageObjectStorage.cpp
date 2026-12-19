@@ -1068,7 +1068,7 @@ StorageWriteSessionPtr StorageObjectStorage::beginWrite(
     ContextPtr local_context,
     bool async_insert)
 {
-    if (auto session = createWriteSession(configuration, object_storage, storage_id, format_settings, catalog, metadata_snapshot, local_context))
+    if (auto session = createWriteSession(configuration, object_storage, getStorageID(), format_settings, catalog, metadata_snapshot, local_context))
         return session;
     return IStorage::beginWrite(query, metadata_snapshot, local_context, async_insert);
 }
