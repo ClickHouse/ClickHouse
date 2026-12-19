@@ -1,0 +1,60 @@
+Prewhere filter column: and(greaterOrEquals(__table1.d, 0_UInt8), lessOrEquals(__table1.d, 60_UInt8)) (removed)
+Prewhere filter column: and(greaterOrEquals(__table1.d, 10.5_Float64), lessOrEquals(__table1.d, 30.75_Float64)) (removed)
+Prewhere filter column: or(and(greaterOrEquals(__table1.d, 0_UInt8), lessOrEquals(__table1.d, 10_UInt8)), and(greaterOrEquals(__table1.d, 20_UInt8), lessOrEquals(__table1.d, 30_UInt8))) (removed)
+Prewhere filter column: or(greater(__table1.d, 30000000_UInt32), greater(__table1.d, 0_UInt8)) (removed)
+overlap	642	50400
+overlap	642	50400
+touching closed	164	8740
+touching closed	164	8740
+touching half open	164	8740
+touching half open	164	8740
+touching open	148	7780
+touching open	148	7780
+gap	157	10136
+gap	157	10136
+gap closed by a third range	313	20102
+gap closed by a third range	313	20102
+one side unbounded	870	78410
+one side unbounded	870	78410
+both sides unbounded	3152	308679
+both sides unbounded	3152	308679
+two bounds on one side	219	11934
+two bounds on one side	219	11934
+empty disjunct	156	9339
+empty disjunct	156	9339
+constant on the left	340	38488
+constant on the left	340	38488
+signed and unsigned constants	4474	448808.5
+signed and unsigned constants	4474	448808.5
+expression	3256	323107.5
+expression	3256	323107.5
+float constants	165	12754
+float constants	165	12754
+mixed constant types	165	13474
+mixed constant types	165	13474
+decimal constants	188	11005
+decimal constants	188	11005
+float column with NaN	924	55440
+float column with NaN	924	55440
+NaN constant	462	32109
+NaN constant	462	32109
+Float32 column	897	56052
+Float32 column	897	56052
+strings	3066	299910
+strings	3066	299910
+low cardinality strings	3066	299910
+low cardinality strings	3066	299910
+fixed strings	1734	145310
+fixed strings	1734	145310
+dates	2337	213194
+dates	2337	213194
+two columns in a disjunct	269	23004
+two columns in a disjunct	269	23004
+two disjunctions	269	29980
+two disjunctions	269	29980
+float column, decimal lower bounds	10	141
+float column, decimal lower bounds	10	141
+float column, decimal upper bounds	6	83
+float column, decimal upper bounds	6	83
+integer out of the decimal range	4286	21431665
+integer out of the decimal range	4286	21431665

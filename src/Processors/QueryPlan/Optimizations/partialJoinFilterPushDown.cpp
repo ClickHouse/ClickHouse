@@ -1,13 +1,21 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/FilterDescription.h>
+#include <Core/DecimalFunctions.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypesDecimal.h>
 #include <Interpreters/ActionsDAG.h>
+#include <Common/FieldAccurateComparison.h>
 #include <Common/MapWithMemoryTracking.h>
+#include <Common/NaNUtils.h>
 #include <Functions/FunctionsLogical.h>
 #include <Functions/FunctionsMiscellaneous.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/FilterStep.h>
+#include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 #include <base/types.h>
+#include <algorithm>
 #include <vector>
 
 
@@ -131,6 +139,207 @@ bool isUsefulToPreFilterWith(const ActionsDAG::Node & node)
     return constant_filter.always_false;
 }
 
+/// One side of an interval: an existing comparison node of the expression with a constant, and the constant.
+struct RangeBound
+{
+    const ActionsDAG::Node * node = nullptr;
+    Field value;
+    bool inclusive = false;
+};
+
+/// The interval a disjunct allows for one expression. A missing bound is unbounded.
+struct RangeInterval
+{
+    std::optional<RangeBound> lower;
+    std::optional<RangeBound> upper;
+};
+
+/// Whether the comparisons of an expression of `expression_type` with constants of `constant_type` order the expression
+/// against the constants the way `accurateLess` orders the constants: a number with an integer or a float, a string with
+/// a string. A decimal constant is not supported: an integer expression is compared with it at the decimal's scale, in a
+/// common type that depends on the order of the arguments, so without `decimal_check_overflow` the comparisons can wrap.
+bool isRangeConstantSupported(const DataTypePtr & expression_type, const DataTypePtr & constant_type, const Field & value)
+{
+    /// NULL compares as NULL and NaN as false with everything, so neither bounds an interval.
+    if (value.isNull() || (value.getType() == Field::Types::Float64 && isNaN(value.safeGet<Float64>())))
+        return false;
+
+    const auto expression = removeNullable(removeLowCardinality(expression_type));
+    const WhichDataType expression_which(expression);
+    const WhichDataType constant_which(removeNullable(constant_type));
+
+    /// Not `FixedString`: it compares with a string padded with zero bytes, which can order two constants differently.
+    if (expression_which.isString())
+        return constant_which.isString();
+
+    if (!expression_which.isNumber() || !(constant_which.isInteger() || constant_which.isFloat()))
+        return false;
+
+    /// An integer compared with a decimal is brought to the decimal's scale, which wraps without `decimal_check_overflow`
+    /// unless the integer is within the decimal's range.
+    if (expression_which.isDecimal() && constant_which.isInteger())
+    {
+        const Int512 limit = DecimalUtils::scaleMultiplier<Int512>(getDecimalPrecision(*expression) - getDecimalScale(*expression));
+        return accurateLess(Field(Int512(-limit)), value) && accurateLess(value, Field(limit));
+    }
+
+    return true;
+}
+
+/// Constants of different integer types are ordered by `accurateLess` exactly. Other constants must have the same type,
+/// so that every comparison of the group converts the expression in the same way.
+bool areRangeConstantTypesCompatible(const DataTypePtr & lhs, const DataTypePtr & rhs)
+{
+    const auto lhs_type = removeNullable(lhs);
+    const auto rhs_type = removeNullable(rhs);
+    if (WhichDataType(lhs_type).isInteger() && WhichDataType(rhs_type).isInteger())
+        return true;
+    return lhs_type->equals(*rhs_type);
+}
+
+/// Adds the bound that the comparison `node` puts on its non-constant argument to `interval`. Returns false if the node is
+/// not a range comparison of `expression` (set on the first call) with a supported constant, or if `interval` already has
+/// a bound on that side.
+bool addRangeBound(const ActionsDAG::Node & node, const ActionsDAG::Node *& expression, DataTypePtr & constant_type, RangeInterval & interval)
+{
+    if (node.type != ActionsDAG::ActionType::FUNCTION || !node.function_base || node.children.size() != 2)
+        return false;
+
+    const auto & name = node.function_base->getName();
+    const bool is_greater = name == "greater" || name == "greaterOrEquals";
+    const bool is_less = name == "less" || name == "lessOrEquals";
+    if (!is_greater && !is_less)
+        return false;
+
+    auto is_constant = [](const ActionsDAG::Node * arg)
+    {
+        return arg->type == ActionsDAG::ActionType::COLUMN && arg->column && isColumnConst(*arg->column);
+    };
+
+    const auto * lhs = skipAliases(node.children[0]);
+    const auto * rhs = skipAliases(node.children[1]);
+    const bool constant_on_right = is_constant(rhs) && !is_constant(lhs);
+    const bool constant_on_left = is_constant(lhs) && !is_constant(rhs);
+    if (!constant_on_right && !constant_on_left)
+        return false;
+
+    const auto * constant = constant_on_right ? rhs : lhs;
+    const auto * argument = constant_on_right ? lhs : rhs;
+    if (expression && argument != expression)
+        return false;
+
+    Field value = (*constant->column)[0];
+    if (!isRangeConstantSupported(argument->result_type, constant->result_type, value))
+        return false;
+    if (constant_type && !areRangeConstantTypesCompatible(constant_type, constant->result_type))
+        return false;
+
+    /// `constant < expression` bounds the expression from below, like `expression > constant`.
+    const bool is_lower = constant_on_right ? is_greater : is_less;
+    auto & current = is_lower ? interval.lower : interval.upper;
+    if (current)
+        return false;
+
+    current = RangeBound{.node = &node, .value = std::move(value), .inclusive = name == "greaterOrEquals" || name == "lessOrEquals"};
+    expression = argument;
+    if (!constant_type)
+        constant_type = constant->result_type;
+    return true;
+}
+
+/// Collects the comparisons of a disjunct, a single condition or a conjunction of them (possibly nested).
+bool collectRangeBounds(const ConditionList & condition, const ActionsDAG::Node *& expression, DataTypePtr & constant_type, RangeInterval & interval)
+{
+    if (condition.condition_type == ConditionList::Or)
+        return false;
+
+    for (const auto * node : condition.existing_nodes)
+        if (!addRangeBound(*node, expression, constant_type, interval))
+            return false;
+
+    for (const auto & subcondition : condition.subconditions)
+        if (!collectRangeBounds(subcondition, expression, constant_type, interval))
+            return false;
+
+    return true;
+}
+
+/// For a disjunction whose every disjunct only bounds the same expression with constants, e.g. the partial predicate
+/// `x >= 0 AND x <= 2000 OR x >= 150 AND x <= 3000 OR x >= 50 AND x <= 25000` extracted from TPC-DS query 48, returns the
+/// single interval `x >= 0 AND x <= 25000` when the union of the intervals has no gap. Both bounds are existing comparison
+/// nodes of the disjuncts. Returns nothing if the union has a gap or is unbounded on both sides, or if anything else is
+/// involved. Each comparison yields NULL for a NULL expression, so the result is NULL exactly where the disjunction is.
+std::optional<ConditionList> tryMergeRangeDisjunction(const ConditionList & disjunction)
+{
+    if (disjunction.condition_type != ConditionList::Or || !disjunction.existing_nodes.empty() || disjunction.subconditions.size() < 2)
+        return {};
+
+    const ActionsDAG::Node * expression = nullptr;
+    DataTypePtr constant_type;
+    VectorWithMemoryTracking<RangeInterval> intervals;
+    intervals.reserve(disjunction.subconditions.size());
+
+    for (const auto & disjunct : disjunction.subconditions)
+    {
+        RangeInterval interval;
+        if (!collectRangeBounds(disjunct, expression, constant_type, interval) || (!interval.lower && !interval.upper))
+            return {};
+
+        /// An empty interval (e.g. `x >= 5 AND x <= 3`) is not merged.
+        if (interval.lower && interval.upper)
+        {
+            if (accurateLess(interval.upper->value, interval.lower->value))
+                return {};
+            if (accurateEquals(interval.lower->value, interval.upper->value) && !(interval.lower->inclusive && interval.upper->inclusive))
+                return {};
+        }
+
+        intervals.push_back(std::move(interval));
+    }
+
+    /// Order by lower bound: unbounded first, then by value, inclusive before exclusive.
+    std::sort(intervals.begin(), intervals.end(), [](const RangeInterval & lhs, const RangeInterval & rhs)
+    {
+        if (!lhs.lower || !rhs.lower)
+            return !lhs.lower && rhs.lower;
+        if (accurateLess(lhs.lower->value, rhs.lower->value))
+            return true;
+        if (accurateLess(rhs.lower->value, lhs.lower->value))
+            return false;
+        return lhs.lower->inclusive && !rhs.lower->inclusive;
+    });
+
+    const std::optional<RangeBound> lower = intervals.front().lower;
+    std::optional<RangeBound> upper = intervals.front().upper;
+    for (size_t i = 1; i < intervals.size() && upper; ++i)
+    {
+        const auto & next = intervals[i];
+        if (next.lower)
+        {
+            /// A gap between the intervals: their union is not one interval.
+            if (accurateLess(upper->value, next.lower->value))
+                return {};
+            if (accurateEquals(upper->value, next.lower->value) && !upper->inclusive && !next.lower->inclusive)
+                return {};
+        }
+
+        if (!next.upper)
+            upper.reset();
+        else if (accurateLess(upper->value, next.upper->value) || (accurateEquals(upper->value, next.upper->value) && next.upper->inclusive))
+            upper = next.upper;
+    }
+
+    if (!lower && !upper)
+        return {};
+
+    ConditionList merged;
+    merged.condition_type = ConditionList::And;
+    for (const auto & bound : {lower, upper})
+        if (bound)
+            merged.subconditions.push_back(ConditionList{.condition_type = ConditionList::SingleCondition, .existing_nodes = {bound->node}, .subconditions = {}});
+    return merged;
+}
+
 /// Extract all conditions from the filter that use only columns from the list.
 /// The resulting condition is broader then the full filter but can be used to early pre-filtering of the data
 ConditionList extractPartialPredicate(const ActionsDAG::Node & node, const NameSet & available_columns, bool only_conditions_safe_on_more_rows)
@@ -161,6 +370,12 @@ ConditionList extractPartialPredicate(const ActionsDAG::Node & node, const NameS
 
             disjuction_template.subconditions.emplace_back(std::move(child_condition_template));
         }
+
+        /// The disjuncts often keep only ranges of one column from the original condition, which can overlap:
+        /// one interval is cheaper to evaluate for every row than the disjunction of all of them.
+        if (auto merged = tryMergeRangeDisjunction(disjuction_template))
+            return std::move(*merged);
+
         return disjuction_template;
     }
     else if (node.type == ActionsDAG::ActionType::ALIAS)
