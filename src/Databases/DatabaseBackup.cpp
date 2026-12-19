@@ -1038,6 +1038,13 @@ void registerDatabaseBackup(DatabaseFactory & factory)
                     "or a backup made by an older server). Create the database as a user",
                     backup_metadata_sha256_setting);
         }
+        else if (has_real_user && args.create_query.attach_short_syntax && !isLoadingFromExistingMetadata(args.mode))
+        {
+            /// A short `ATTACH DATABASE db` re-attaches an already authorized definition, so the `SOURCES` grant is not demanded again.
+            /// But the user brings the stored locator back into use, so the restriction of remote sources applies,
+            /// like to the engine of a short `ATTACH TABLE`, see `ContextAccess::checkRemoteSourcesAllowed`.
+            BackupFactory::instance().checkRemoteSourcesAllowed(BackupInfo::fromString(config.backup_info), args.context, IBackup::OpenMode::READ);
+        }
 
         return std::make_shared<DatabaseBackup>(args.database_name, args.metadata_path, config, args.context);
     };

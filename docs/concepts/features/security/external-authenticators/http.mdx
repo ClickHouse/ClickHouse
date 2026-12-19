@@ -58,6 +58,8 @@ Forward headers:
 
 The part defines which headers will be forwarded from client request headers to external HTTP authenticator. Note that headers will be matched against config ones in case-insensitive way, but forwarded as-is i.e. unmodified.
 
+A login with an empty password is rejected without a request to the HTTP authentication server, unless the client request has one of the forwarded headers with a non-empty value.
+
 ### Enabling HTTP authentication in `users.xml` {#enabling-http-auth-in-users-xml}
 
 In order to enable HTTP authentication for the user, specify `http_authentication` section instead of `password` or similar sections in the user definition.

@@ -105,6 +105,11 @@ public:
     /// database is created.
     void checkSourceAccess(const BackupInfo & backup_info, ContextPtr context, OpenMode open_mode) const;
 
+    /// Throws if `backup_info` is a remote source and the current user may not use remote sources,
+    /// see `ContextAccess::checkRemoteSourcesAllowed`. Unlike `checkSourceAccess`, it does not require the `SOURCES` grant.
+    /// Performs no I/O.
+    void checkRemoteSourcesAllowed(const BackupInfo & backup_info, ContextPtr context, OpenMode open_mode) const;
+
     /// A location named by a backup's metadata and read with the backup's credentials is authorized on the whole `source`,
     /// and as an override of `location_keys` under the engine's `spec` when the backup is opened through a named collection.
     /// A context with no user (a host of `ON CLUSTER`) checks only the override lock: the initiator checked the grants as the user.

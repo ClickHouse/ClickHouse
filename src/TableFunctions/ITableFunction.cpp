@@ -373,8 +373,19 @@ String ITableFunction::getAzureURIForAccessCheck(const String & container_url, c
 void ITableFunction::checkSourceAccessForURI(
     const ContextPtr & context, const AccessFlags & flags, AccessTypeObjects::Source source, const String & uri)
 {
-    if (!isSourceAccessGrantedForURI(context, flags, source, uri))
-        context->getAccess()->checkAccess(flags, toStringSource(source));
+    if (isSourceAccessGrantedForURI(context, flags, source, uri))
+        return;
+
+    /// Not granted: repeat the check with the throwing counterparts to get the proper message. A grant with a filter
+    /// that matches is refused by `checkAccessWithFilter` if remote sources are restricted (see
+    /// `ContextAccess::checkRemoteSourcesAllowed`); otherwise `checkAccess` reports the missing grant.
+    const auto access = context->getAccess();
+    const auto source_name = toStringSource(source);
+    const auto [subject, escaped_subject] = getSourceAccessSubjects(source, uri);
+    if (subject != escaped_subject)
+        access->checkAccessWithFilter(flags, source_name, escaped_subject);
+    access->checkAccessWithFilter(flags, source_name, subject);
+    access->checkAccess(flags, source_name);
 }
 
 bool ITableFunction::isSourceAccessGranted(ContextPtr context, bool is_insert_query) const
