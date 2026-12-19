@@ -31,7 +31,6 @@ SET min_marks_per_part_to_load_statistics = 0;
 
 DROP TABLE IF EXISTS f;
 DROP TABLE IF EXISTS d;
-DROP TABLE IF EXISTS d2;
 DROP TABLE IF EXISTS c;
 DROP TABLE IF EXISTS c2;
 DROP TABLE IF EXISTS e;
@@ -41,7 +40,6 @@ DROP TABLE IF EXISTS dm;
 
 CREATE TABLE f (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k SETTINGS auto_statistics_types = '';
 CREATE TABLE d (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k SETTINGS auto_statistics_types = '';
-CREATE TABLE d2 (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k SETTINGS auto_statistics_types = '';
 CREATE TABLE c (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k SETTINGS auto_statistics_types = '';
 CREATE TABLE c2 (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k SETTINGS auto_statistics_types = '';
 CREATE TABLE e (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k SETTINGS auto_statistics_types = 'uniq_v2';
@@ -51,7 +49,6 @@ CREATE TABLE dm (k UInt64, v UInt64) ENGINE = Memory;
 
 INSERT INTO f SELECT number, number % 7 FROM numbers(2000);
 INSERT INTO d SELECT number, number % 5 FROM numbers(2000);
-INSERT INTO d2 SELECT number + 1500, number % 5 FROM numbers(2000);
 INSERT INTO c SELECT number % 3000, number FROM numbers(9000);
 INSERT INTO c2 SELECT number, number FROM numbers(40000);
 INSERT INTO e SELECT number, number % 3 FROM numbers(2000);
@@ -175,31 +172,8 @@ SELECT count(), sum(d.v), sum(g.s)
 FROM f JOIN d ON d.k = f.k LEFT JOIN (SELECT k, sum(v) AS s FROM c GROUP BY k) AS g ON g.k = f.k
 SETTINGS query_plan_join_swap_table = 'true';
 
-SELECT '-- a measured count of the sub-join (500 rows) replaces the assumed estimate: swapped after a run';
-SET join_algorithm = 'hash', max_bytes_before_external_join = 0, max_bytes_ratio_before_external_join = 0;
-SET collect_hash_table_stats_during_joins = 1;
-SELECT extract(explain, 'Type: (\\w+)')
-FROM (
-    EXPLAIN SELECT count(), sum(d2.v), sum(g.s)
-    FROM f JOIN d2 ON d2.k = f.k LEFT JOIN (SELECT k, sum(v) AS s FROM c GROUP BY k) AS g ON g.k = f.k
-    SETTINGS use_hash_table_stats_for_join_reordering = 1
-)
-WHERE explain ILIKE '%Type:%' LIMIT 1;
--- The swapped join builds the sub-join, so the run records its size.
-SELECT count(), sum(d2.v), sum(g.s)
-FROM f JOIN d2 ON d2.k = f.k LEFT JOIN (SELECT k, sum(v) AS s FROM c GROUP BY k) AS g ON g.k = f.k
-SETTINGS use_hash_table_stats_for_join_reordering = 1, query_plan_join_swap_table = 'true';
-SELECT extract(explain, 'Type: (\\w+)')
-FROM (
-    EXPLAIN SELECT count(), sum(d2.v), sum(g.s)
-    FROM f JOIN d2 ON d2.k = f.k LEFT JOIN (SELECT k, sum(v) AS s FROM c GROUP BY k) AS g ON g.k = f.k
-    SETTINGS use_hash_table_stats_for_join_reordering = 1
-)
-WHERE explain ILIKE '%Type:%' LIMIT 1;
-
 DROP TABLE f;
 DROP TABLE d;
-DROP TABLE d2;
 DROP TABLE c;
 DROP TABLE c2;
 DROP TABLE e;

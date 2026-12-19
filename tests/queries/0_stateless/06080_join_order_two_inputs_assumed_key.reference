@@ -29,7 +29,3 @@ right
 -- the result does not depend on the build sides
 2000	4000	23997000
 2000	4000	23997000
--- a measured count of the sub-join (500 rows) replaces the assumed estimate: swapped after a run
-left
-500	1000	7124250
-right

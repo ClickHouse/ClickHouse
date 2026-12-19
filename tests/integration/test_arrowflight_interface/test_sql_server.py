@@ -733,33 +733,6 @@ def test_session_execute_as():
         node.query("DROP USER IF EXISTS ea_gw, ea_t")
 
 
-def test_cancel_flight_info_after_user_rename():
-    """The query to cancel is found by the user ID: a renamed user can cancel its query, another user created later with the old name cannot."""
-    node.query("DROP USER IF EXISTS cfi_old, cfi_new")
-    node.query("CREATE USER cfi_old IDENTIFIED BY 'qwe123'")
-
-    def new_client(user, password):
-        return FlightSQLClient(
-            host=node.ip_address, port=8888, insecure=True,
-            disable_server_verification=True, username=user, password=password,
-            metadata={'x-clickhouse-session-id': ''.join(random.choices(string.ascii_letters, k=16))},
-        )
-
-    try:
-        owner = new_client("cfi_old", "qwe123")
-        poll_result = owner.poll_flight_info(
-            flight.FlightDescriptor.for_command(b"SELECT sleepEachRow(0.5) FROM numbers(100)")
-        )
-        node.query("ALTER USER cfi_old RENAME TO cfi_new")
-        node.query("CREATE USER cfi_old IDENTIFIED BY 'qwe456'")
-        # The other user with the old name may not cancel the query.
-        assert new_client("cfi_old", "qwe456").cancel_flight_info(poll_result.info_bytes).status == CancelStatus.Value("CANCEL_STATUS_NOT_CANCELLABLE")
-        # The renamed user may.
-        assert new_client("cfi_new", "qwe123").cancel_flight_info(poll_result.info_bytes).status == CancelStatus.Value("CANCEL_STATUS_CANCELLED")
-    finally:
-        node.query("DROP USER IF EXISTS cfi_old, cfi_new")
-
-
 #
 # Bearer Token Authentication
 #

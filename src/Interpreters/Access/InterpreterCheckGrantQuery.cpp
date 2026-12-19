@@ -21,14 +21,13 @@ BlockIO InterpreterCheckGrantQuery::execute()
     elements_to_check_grant.throwIfFilterIsNotCompilable();
     String current_database = getContext()->getCurrentDatabase();
     elements_to_check_grant.replaceEmptyDatabase(current_database);
-    elements_to_check_grant.eraseNotGrantable();
 
     auto current_user_access = getContext()->getAccess();
     bool is_granted = current_user_access->isGranted(elements_to_check_grant);
 
     BlockIO res;
     res.pipeline = QueryPipeline(
-        std::make_shared<SourceFromSingleChunk>(std::make_shared<const Block>(Block{{ColumnUInt8::create(1, is_granted), make_intrusive<DataTypeUInt8>(), "result"}})));
+        std::make_shared<SourceFromSingleChunk>(std::make_shared<const Block>(Block{{ColumnUInt8::create(1, is_granted), std::make_shared<DataTypeUInt8>(), "result"}})));
 
     return res;
 }

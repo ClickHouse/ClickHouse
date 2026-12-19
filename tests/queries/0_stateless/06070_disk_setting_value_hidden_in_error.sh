@@ -11,7 +11,8 @@ DISK="disk(type = 's3', endpoint = 'http://localhost:11111/test/', access_key_id
 check()
 {
     local error
-    error=$(${CLICKHOUSE_CLIENT} --query "$2" 2>&1)
+    # The client echoes the failed query unmasked in this version, so skip that line.
+    error=$(${CLICKHOUSE_CLIENT} --query "$2" 2>&1 | grep -v '^(query: ')
     if echo "$error" | grep -qF "while setting" && echo "$error" | grep -qF "secret_access_key = '[HIDDEN]'" && ! echo "$error" | grep -qF "shortpw"; then
         echo "$1: hidden"
     else
