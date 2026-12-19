@@ -2419,6 +2419,11 @@ void TCPHandler::receiveHello()
                 throw Exception(ErrorCodes::AUTHENTICATION_FAILED,
                     "Interserver authentication failed: the initiator uses the secret hash of protocol revision {}, but declares revision {}",
                     DBMS_MIN_REVISION_WITH_INTERSERVER_SECRET_V3, client_tcp_protocol_version);
+
+            if (client_tcp_protocol_version < DBMS_MIN_REVISION_WITH_INTERSERVER_SECRET_V4 && salt.starts_with(INTERSERVER_SALT_MARKER_V4))
+                throw Exception(ErrorCodes::AUTHENTICATION_FAILED,
+                    "Interserver authentication failed: the initiator uses the secret hash of protocol revision {}, but declares revision {}",
+                    DBMS_MIN_REVISION_WITH_INTERSERVER_SECRET_V4, client_tcp_protocol_version);
         }
         catch (const Exception & e)
         {
@@ -2896,7 +2901,8 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
 
         std::string calculated_hash = calculateInterserverQueryHash(
             client_tcp_protocol_version, salt, nonce.value(), cluster_secret, state->query, state->query_id,
-            client_info.initial_user, received_extra_roles, client_info.current_roles);
+            client_info.initial_user, received_extra_roles, client_info.current_roles,
+            client_info.initial_address ? client_info.initial_address->toString() : "");
         chassert(calculated_hash.size() == 32);
 
         /// TODO maybe also check that peer address actually belongs to the cluster?
