@@ -79,6 +79,14 @@ public:
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
+    [[nodiscard]] std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & arguments) const override
+    {
+        if constexpr (requires(const DataTypesWithConstInfo & a) { Generator::canThrowIfKnown(a); })
+            return Generator::canThrowIfKnown(arguments);
+        else
+            return {};
+    }
+
     [[nodiscard]] bool isVariadic() const override { return Generator::isVariadic(); }
 
     [[nodiscard]] size_t getNumberOfArguments() const override { return Generator::getNumberOfArguments(); }
