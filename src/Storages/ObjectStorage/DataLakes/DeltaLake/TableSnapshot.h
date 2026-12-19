@@ -129,13 +129,14 @@ private:
 
     size_t getVersionUnlocked() const TSA_REQUIRES(mutex);
 
-    void initOrUpdateSnapshot() const TSA_REQUIRES(mutex);
+    /// `force_rebuild` rebuilds the cached engine even if the credentials fingerprint did not change.
+    void initOrUpdateSnapshot(bool force_rebuild = false) const TSA_REQUIRES(mutex);
     void initOrUpdateSchemaIfChanged() const TSA_REQUIRES(mutex);
 
     SnapshotStats getSnapshotStats() const TSA_REQUIRES(mutex);
     SnapshotStats getSnapshotStatsImpl() const TSA_REQUIRES(mutex);
 
-    /// One-shot recovery from `DELTA_KERNEL_ERROR` with `ExpiredToken`/`InvalidToken`:
+    /// One-shot recovery from a stale-credentials `DELTA_KERNEL_ERROR` (see `KernelUtils::isStaleCredentialsError`):
     /// invokes the catalog refresh callback and compares pre/post credentials fingerprint
     /// to also catch SDK-side rotation of assume-role/web-identity/IMDS providers.
     /// Returns true when fresh credentials were produced; the caller should then rebuild

@@ -958,4 +958,136 @@ TEST(AzureReadBigAt, RejectsReplacedBlobThroughIfMatch)
     ASSERT_EQ(transport->getDownloadCount(), static_cast<size_t>(1));
 }
 
+namespace
+{
+
+/// Rejects the requests signed with the expired SAS token and answers the others as `RangeResponseTransport`.
+class ExpiredSasTransport : public Azure::Core::Http::HttpTransport
+{
+public:
+    explicit ExpiredSasTransport(size_t size) : accepted(size, size) {}
+
+    std::unique_ptr<Azure::Core::Http::RawResponse> Send(
+        Azure::Core::Http::Request & request, const Azure::Core::Context & context) override
+    {
+        if (!request.GetUrl().GetAbsoluteUrl().contains("sig=expired"))
+            return accepted.Send(request, context);
+
+        ++rejected_requests;
+        auto response = std::make_unique<Azure::Core::Http::RawResponse>(
+            1, 1, Azure::Core::Http::HttpStatusCode::Forbidden, "Server failed to authenticate the request");
+        response->SetHeader("x-ms-error-code", "AuthenticationFailed");
+        response->SetHeader("Content-Length", "0");
+        response->SetBodyStream(std::make_unique<FixedBodyStream>(std::vector<uint8_t>{}, 0));
+        return response;
+    }
+
+    size_t rejected_requests = 0;
+
+private:
+    RangeResponseTransport accepted;
+};
+
+}
+
+/// Credentials that a buffer refreshes after the old ones were rejected are published to the storage, so the other
+/// consumers of its connection parameters (the Delta kernel engine that commits an `INSERT`) do not keep the expired ones.
+TEST(AzureReadObject, RefreshedCredentialsArePublishedToTheStorage)
+{
+    auto transport = std::make_shared<ExpiredSasTransport>(/* size */ 100);
+
+    DB::AzureBlobStorage::ConnectionParams connection_params;
+    connection_params.endpoint.storage_account_url = "http://azure.invalid";
+    connection_params.endpoint.container_name = "container";
+    connection_params.endpoint.sas_auth = "sig=expired";
+    connection_params.client_options.Retry.MaxRetries = 0;
+    connection_params.client_options.Transport.Transport = transport;
+
+    size_t refreshes = 0;
+    auto refresh = [connection_params, &refreshes]() -> std::optional<DB::AzureBlobStorage::ConnectionParams>
+    {
+        ++refreshes;
+        auto new_params = connection_params;
+        new_params.endpoint.sas_auth = "sig=fresh";
+        return new_params;
+    };
+
+    auto object_storage = std::make_unique<DB::AzureObjectStorage>(
+        "azure",
+        connection_params.createForContainer(),
+        std::make_unique<DB::AzureBlobStorage::RequestSettings>(),
+        connection_params,
+        /* object_namespace */ "container",
+        /* description */ "azure",
+        /* common_key_prefix */ "",
+        refresh);
+
+    DB::StoredObject object("blob", /* local_path */ "", /* bytes_size */ 100);
+    auto buffer = object_storage->readObject(object, DB::ReadSettings{});
+
+    std::string data;
+    ASSERT_NO_THROW(DB::readStringUntilEOF(data, *buffer));
+    ASSERT_EQ(data.size(), static_cast<size_t>(100));
+
+    ASSERT_GE(transport->rejected_requests, 1u);
+    ASSERT_EQ(refreshes, 1u);
+    ASSERT_EQ(object_storage->getAzureBlobStorageConnectionParams()->endpoint.sas_auth, "sig=fresh");
+
+    /// The client built from the refreshed credentials is published to the storage too: a later read does not send
+    /// the rejected SAS token again and does not refresh again.
+    const size_t rejected_after_first_read = transport->rejected_requests;
+    auto second_buffer = object_storage->readObject(object, DB::ReadSettings{});
+    std::string second_data;
+    ASSERT_NO_THROW(DB::readStringUntilEOF(second_data, *second_buffer));
+    ASSERT_EQ(second_data.size(), static_cast<size_t>(100));
+    ASSERT_EQ(transport->rejected_requests, rejected_after_first_read);
+    ASSERT_EQ(refreshes, 1u);
+}
+
+/// A client refreshed by `readBigAt` is reused by the later positional reads of the same buffer.
+TEST(AzureReadBigAt, ReusesRefreshedClient)
+{
+    auto transport = std::make_shared<ExpiredSasTransport>(/* size */ 100);
+
+    DB::AzureBlobStorage::ConnectionParams connection_params;
+    connection_params.endpoint.storage_account_url = "http://azure.invalid";
+    connection_params.endpoint.container_name = "container";
+    connection_params.endpoint.sas_auth = "sig=expired";
+    connection_params.client_options.Retry.MaxRetries = 0;
+    connection_params.client_options.Transport.Transport = transport;
+
+    size_t refreshes = 0;
+    auto refresh = [connection_params, &refreshes]() -> std::unique_ptr<const DB::AzureBlobStorage::ContainerClient>
+    {
+        ++refreshes;
+        auto new_params = connection_params;
+        new_params.endpoint.sas_auth = "sig=fresh";
+        return new_params.createForContainer();
+    };
+
+    DB::ReadBufferFromAzureBlobStorage buffer(
+        connection_params.createForContainer(),
+        "blob",
+        DB::ReadSettings{},
+        /* max_single_read_retries */ 1,
+        /* max_single_download_retries */ 3,
+        /* use_external_buffer */ false,
+        /* restricted_seek */ false,
+        /* read_until_position */ std::nullopt,
+        /* blob_storage_log */ nullptr,
+        /* container_for_logging */ "",
+        /* expected_etag */ "",
+        /* file_size */ std::nullopt,
+        refresh);
+
+    std::array<char, 10> out{};
+    ASSERT_EQ(buffer.readBigAt(out.data(), out.size(), /* range_begin */ 0, nullptr), out.size());
+    ASSERT_EQ(transport->rejected_requests, 1u);
+    ASSERT_EQ(refreshes, 1u);
+
+    ASSERT_EQ(buffer.readBigAt(out.data(), out.size(), /* range_begin */ 0, nullptr), out.size());
+    ASSERT_EQ(transport->rejected_requests, 1u);
+    ASSERT_EQ(refreshes, 1u);
+}
+
 #endif

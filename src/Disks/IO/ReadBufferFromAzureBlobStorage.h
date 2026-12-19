@@ -1,11 +1,13 @@
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <mutex>
 #include "config.h"
 
 #if USE_AZURE_BLOB_STORAGE
 
+#include <base/defines.h>
 #include <Common/MultiVersion.h>
 #include <IO/BufferWithOwnMemory.h>
 #include <IO/HTTPCommon.h>
@@ -42,7 +44,8 @@ public:
         /// `tryGetFileSize` instead of the size a live `GetProperties` request would return, so that
         /// a wrapper that sizes itself by `getFileSize` (the page cache, for one) sees the very size
         /// the read is bounded by, rather than that of a generation the caller has never seen.
-        std::optional<size_t> file_size_ = {});
+        std::optional<size_t> file_size_ = {},
+        AzureBlobStorage::ContainerClientRefreshCallback credentials_refresh_callback_ = {});
 
     /// The `ETag` of one generation of a blob arrives in two spellings: quoted in HTTP headers
     /// (`ETag: "0x8DA..."`), as RFC 9110 requires, and unquoted in the XML body of a blob listing
@@ -108,10 +111,36 @@ private:
     /// Creates the client on first use. Thread-safe.
     const AzureBlobStorage::BlobClient & getBlobClient() const;
 
+    std::pair<ContainerClientPtr, BlobClientPtr> tryGetRefreshedClient(const Azure::Core::RequestFailedException & e) const;
+
+    /// A client that `readBigAt` or `getRemoteFileMetadata` built after the credentials were refreshed.
+    /// The container client is kept with the blob client, which it outlives.
+    struct PositionalClient
+    {
+        ContainerClientPtr container_client;
+        BlobClientPtr blob_client;
+    };
+    using PositionalClientPtr = std::shared_ptr<const PositionalClient>;
+
+    /// The positional reads (`readBigAt`, `getRemoteFileMetadata`) may run concurrently and do not touch the sequential
+    /// cursor (`blob_client`), so they share the refreshed client through this snapshot. Each call holds its own
+    /// reference, so a replacement never invalidates a client used by an in-flight request.
+    PositionalClientPtr getPositionalClient() const;
+    /// Returns the client to use after an authentication failure of `failed_client` (null for the initial client):
+    /// a client already refreshed by a concurrent call, or a freshly refreshed one. Returns null if the credentials
+    /// cannot be refreshed.
+    PositionalClientPtr tryRefreshPositionalClient(const Azure::Core::RequestFailedException & e, const PositionalClientPtr & failed_client) const;
+
+    /// Sequential reads only; `refreshed_in_request` bounds refreshes to one per request retry loop.
+    bool tryRefreshCredentials(const Azure::Core::RequestFailedException & e, bool & refreshed_in_request);
+
     std::unique_ptr<Azure::Core::IO::BodyStream> data_stream;
     ContainerClientPtr blob_container_client;
     mutable BlobClientPtr blob_client;
     mutable std::once_flag blob_client_created;
+    const AzureBlobStorage::ContainerClientRefreshCallback credentials_refresh_callback;
+    mutable std::mutex positional_client_mutex;
+    mutable PositionalClientPtr positional_client TSA_GUARDED_BY(positional_client_mutex);
 
     const String path;
     size_t max_single_read_retries;

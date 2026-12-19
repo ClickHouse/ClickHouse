@@ -29,6 +29,15 @@ namespace DB::ErrorCodes
 namespace DeltaLake
 {
 
+bool KernelUtils::isStaleCredentialsError(std::string_view message)
+{
+    return message.contains("ExpiredToken")
+        || message.contains("InvalidToken")
+        || message.contains("TokenRefreshRequired")
+        || message.contains("AuthenticationFailed")
+        || message.contains("403 Forbidden");
+}
+
 std::string generateWritePath(const std::string & prefix, const std::string & format_str)
 {
     return std::filesystem::path(prefix) / (DB::toString(DB::UUIDHelpers::generateV4()) + "." + Poco::toLower(format_str));
