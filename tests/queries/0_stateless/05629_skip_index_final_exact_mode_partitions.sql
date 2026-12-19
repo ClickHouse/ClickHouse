@@ -132,7 +132,7 @@ INSERT INTO t_lazy SELECT number, 2, number = 0, 2 FROM numbers(1000);
 INSERT INTO t_lazy SELECT 0, 3, 0, 3 FROM numbers(10000);
 
 SELECT 'lazy FINAL';
-SELECT arraySort(groupArray((p, ver))) FROM t_lazy FINAL WHERE v = 1 SETTINGS do_not_merge_across_partitions_select_final = 1, query_plan_optimize_lazy_final = 1, min_filtered_ratio_for_lazy_final = 0.5, optimize_move_to_prewhere = 0;
+SELECT arraySort(groupArray((p, ver))) FROM t_lazy FINAL WHERE v = 1 SETTINGS do_not_merge_across_partitions_select_final = 1, query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0, min_filtered_ratio_for_lazy_final = 0.5, optimize_move_to_prewhere = 0;
 SELECT arraySort(groupArray((p, ver))) FROM t_lazy FINAL WHERE v = 1 SETTINGS do_not_merge_across_partitions_select_final = 1, optimize_move_to_prewhere = 0;
 
 DROP TABLE t_lazy;

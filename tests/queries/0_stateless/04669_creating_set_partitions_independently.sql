@@ -217,7 +217,7 @@ CREATE TABLE test_in_lazy_final (a UInt64, v UInt64, ver UInt64) ENGINE = Replac
 SYSTEM STOP MERGES test_in_lazy_final;
 INSERT INTO test_in_lazy_final SELECT number % 64, number, 1 FROM numbers_mt(400);
 INSERT INTO test_in_lazy_final SELECT number % 32, number, 2 FROM numbers_mt(200);
-SELECT replaceRegexpOne(explain, '^[ ]*(.*)', '\\1') FROM (EXPLAIN actions = 1 SELECT sum(v) FROM test_in_lazy_final FINAL WHERE v != 3 SETTINGS allow_creating_set_partitions_independently = 1, query_plan_optimize_lazy_final = 1) WHERE explain LIKE '%LazyFinalKeyAnalysis%' OR explain LIKE '%Pre-distinct%' OR explain LIKE '%Read each partition through separate port%';
+SELECT replaceRegexpOne(explain, '^[ ]*(.*)', '\\1') FROM (EXPLAIN actions = 1 SELECT sum(v) FROM test_in_lazy_final FINAL WHERE v != 3 SETTINGS allow_creating_set_partitions_independently = 1, query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0) WHERE explain LIKE '%LazyFinalKeyAnalysis%' OR explain LIKE '%Pre-distinct%' OR explain LIKE '%Read each partition through separate port%';
 DROP TABLE test_in_lazy_final;
 
 -- NEGATIVE: GLOBAL IN fills an external temporary table alongside the set, so the optimization does not apply

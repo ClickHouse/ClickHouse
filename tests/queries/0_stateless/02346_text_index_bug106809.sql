@@ -4,7 +4,7 @@
 -- virtual column the rewritten filter relies on. With the optimization enabled the
 -- counts below must stay correct.
 
-SET query_plan_optimize_lazy_final = 1;        -- off by default; bug needs it on
+SET query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0;        -- off by default; bug needs it on
 SET min_filtered_ratio_for_lazy_final = 0;     -- avoid fallback to regular FINAL
 SET query_plan_direct_read_from_text_index = 1; -- exercise the direct read (randomized in CI)
 SET use_skip_indexes_if_final = 1;             -- the direct read needs skip indexes under FINAL

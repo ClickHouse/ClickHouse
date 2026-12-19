@@ -70,7 +70,7 @@ $CLICKHOUSE_CLIENT -q "
 $CLICKHOUSE_CLIENT -q "
     SELECT count(), sum(value) FROM t_lazy_final_del FINAL
     WHERE category = 'target'
-    SETTINGS query_plan_optimize_lazy_final = 1,
+    SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0,
              max_rows_for_lazy_final = 10000000,
              min_filtered_ratio_for_lazy_final = 0
 "
@@ -92,7 +92,7 @@ $CLICKHOUSE_CLIENT -q "
 $CLICKHOUSE_CLIENT -q "
     SELECT count() FROM t_lazy_final_del FINAL
     WHERE key >= 200 AND key < 250
-    SETTINGS query_plan_optimize_lazy_final = 1,
+    SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0,
              max_rows_for_lazy_final = 10000000,
              min_filtered_ratio_for_lazy_final = 0
 "
@@ -107,7 +107,7 @@ $CLICKHOUSE_CLIENT -q "
 $CLICKHOUSE_CLIENT -q "
     SELECT count() FROM t_lazy_final_del FINAL
     WHERE key >= 1400 AND key < 1500
-    SETTINGS query_plan_optimize_lazy_final = 1,
+    SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0,
              max_rows_for_lazy_final = 10000000,
              min_filtered_ratio_for_lazy_final = 0
 "
@@ -117,7 +117,7 @@ echo "=== True path: optimization enabled ==="
 $CLICKHOUSE_CLIENT -q "
     SELECT count() FROM t_lazy_final_del FINAL
     WHERE category = 'target'
-    SETTINGS query_plan_optimize_lazy_final = 1,
+    SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0,
              max_rows_for_lazy_final = 10000000,
              min_filtered_ratio_for_lazy_final = 0
 " --send_logs_level='trace' 2>&1 \
@@ -128,14 +128,14 @@ echo "=== False path: set truncated ==="
 $CLICKHOUSE_CLIENT -q "
     SELECT count(), sum(value) FROM t_lazy_final_del FINAL
     WHERE category = 'target'
-    SETTINGS query_plan_optimize_lazy_final = 1,
+    SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0,
              max_rows_for_lazy_final = 10
 "
 # Verify it logged "disabled: set was truncated"
 $CLICKHOUSE_CLIENT -q "
     SELECT count() FROM t_lazy_final_del FINAL
     WHERE category = 'target'
-    SETTINGS query_plan_optimize_lazy_final = 1,
+    SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0,
              max_rows_for_lazy_final = 10
 " --send_logs_level='trace' 2>&1 \
     | grep -c 'LazyFinalKeyAnalysisTransform.*truncated'
@@ -146,7 +146,7 @@ $CLICKHOUSE_CLIENT -q "
     EXPLAIN actions = 0
     SELECT count(), sum(value) FROM t_lazy_final_del FINAL
     WHERE category = 'target'
-    SETTINGS query_plan_optimize_lazy_final = 1,
+    SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0,
              max_rows_for_lazy_final = 10000000,
              min_filtered_ratio_for_lazy_final = 0
 " | grep -c 'InputSelector'
@@ -155,7 +155,7 @@ $CLICKHOUSE_CLIENT -q "
     EXPLAIN actions = 0
     SELECT count(), sum(value) FROM t_lazy_final_del FINAL
     WHERE category = 'target'
-    SETTINGS query_plan_optimize_lazy_final = 1,
+    SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0,
              max_rows_for_lazy_final = 10000000,
              min_filtered_ratio_for_lazy_final = 0
 " | grep -c 'Union'
@@ -202,7 +202,7 @@ $CLICKHOUSE_CLIENT -q "
 $CLICKHOUSE_CLIENT -q "
     SELECT count(), sum(value) FROM t_lazy_final_del_nooverlap FINAL
     WHERE value > 0
-    SETTINGS query_plan_optimize_lazy_final = 1,
+    SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0,
              max_rows_for_lazy_final = 10000000,
              min_filtered_ratio_for_lazy_final = 0
 "
@@ -211,7 +211,7 @@ $CLICKHOUSE_CLIENT -q "
     EXPLAIN actions = 0
     SELECT count(), sum(value) FROM t_lazy_final_del_nooverlap FINAL
     WHERE value > 0
-    SETTINGS query_plan_optimize_lazy_final = 1,
+    SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0,
              max_rows_for_lazy_final = 10000000,
              min_filtered_ratio_for_lazy_final = 0
 " | grep -c 'InputSelector'
@@ -229,7 +229,7 @@ $CLICKHOUSE_CLIENT -q "
 $CLICKHOUSE_CLIENT -q "
     SELECT key, is_deleted FROM t_lazy_final_del FINAL
     WHERE key IN (200, 250, 1000, 1400) ORDER BY key
-    SETTINGS query_plan_optimize_lazy_final = 1,
+    SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0,
              max_rows_for_lazy_final = 10000000,
              min_filtered_ratio_for_lazy_final = 0
 "

@@ -59,7 +59,7 @@ SETTINGS log_comment = '05873_expr_key';
 SELECT 'expr_key_lazy', count(), sum(f.id)
 FROM rf_final_expr_key AS f FINAL INNER JOIN rf_final_variants_dim AS d ON f.id = d.id
 WHERE d.tag = 'hot'
-SETTINGS query_plan_optimize_lazy_final = 1, log_comment = '05873_expr_key_lazy';
+SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0, log_comment = '05873_expr_key_lazy';
 
 -- The join key is the sorting key expression: only a join key that is a column prunes, with or without `FINAL`.
 SELECT 'expr_key_same_expr', count(), sum(f.id)

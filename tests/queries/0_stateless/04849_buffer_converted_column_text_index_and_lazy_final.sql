@@ -102,7 +102,7 @@ SETTINGS use_skip_indexes = 0;
 -- `index_granularity` can otherwise trigger.
 SELECT 'L lazy FINAL, PREWHERE and WHERE on the converted column';
 SELECT count() FROM t04849_lf_buf FINAL PREWHERE has(str, 'bar') WHERE has(str, 'bar')
-SETTINGS query_plan_optimize_lazy_final = 1, min_filtered_ratio_for_lazy_final = 0;
+SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0, min_filtered_ratio_for_lazy_final = 0;
 
 -- Lazy FINAL is in the plan, so the arm above cannot pass by falling back to ordinary FINAL.
 SELECT 'L plan, lazy FINAL is in the plan';
@@ -110,7 +110,7 @@ SELECT count() > 0 FROM
 (
     EXPLAIN actions = 0
     SELECT count() FROM t04849_lf_buf FINAL PREWHERE has(str, 'bar') WHERE has(str, 'bar')
-    SETTINGS query_plan_optimize_lazy_final = 1, min_filtered_ratio_for_lazy_final = 0
+    SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0, min_filtered_ratio_for_lazy_final = 0
 ) WHERE explain LIKE '%InputSelector%';
 
 SELECT 'L control, lazy FINAL off';
@@ -119,7 +119,7 @@ SETTINGS query_plan_optimize_lazy_final = 0;
 
 SELECT 'M lazy FINAL, single predicate';
 SELECT count() FROM t04849_lf_buf FINAL PREWHERE has(str, 'bar')
-SETTINGS query_plan_optimize_lazy_final = 1, min_filtered_ratio_for_lazy_final = 0;
+SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0, min_filtered_ratio_for_lazy_final = 0;
 
 SELECT 'M control, lazy FINAL off';
 SELECT count() FROM t04849_lf_buf FINAL PREWHERE has(str, 'bar')

@@ -76,7 +76,7 @@ $CLICKHOUSE_CLIENT -q "
 $CLICKHOUSE_CLIENT -q "
     SELECT count(), sum(value) FROM t_lazy_final_combined FINAL
     WHERE key >= 500 AND key < 5500 AND status = 'active'
-    SETTINGS query_plan_optimize_lazy_final = 1,
+    SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0,
              max_rows_for_lazy_final = 10000000,
              min_filtered_ratio_for_lazy_final = 0
 "
@@ -87,7 +87,7 @@ $CLICKHOUSE_CLIENT -q "
     EXPLAIN actions = 0
     SELECT count(), sum(value) FROM t_lazy_final_combined FINAL
     WHERE key >= 500 AND key < 5500 AND status = 'active'
-    SETTINGS query_plan_optimize_lazy_final = 1,
+    SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0,
              max_rows_for_lazy_final = 10000000,
              min_filtered_ratio_for_lazy_final = 0
 " | grep -c 'Union'
@@ -96,7 +96,7 @@ $CLICKHOUSE_CLIENT -q "
     EXPLAIN actions = 0
     SELECT count(), sum(value) FROM t_lazy_final_combined FINAL
     WHERE key >= 500 AND key < 5500 AND status = 'active'
-    SETTINGS query_plan_optimize_lazy_final = 1,
+    SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0,
              max_rows_for_lazy_final = 10000000,
              min_filtered_ratio_for_lazy_final = 0
 " | grep -c 'InputSelector'
@@ -108,7 +108,7 @@ echo "=== PK and IN-set pruning ==="
 $CLICKHOUSE_CLIENT -q "
     SELECT count() FROM t_lazy_final_combined FINAL
     WHERE key >= 500 AND key < 5500 AND status = 'active'
-    SETTINGS query_plan_optimize_lazy_final = 1,
+    SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0,
              max_rows_for_lazy_final = 10000000,
              min_filtered_ratio_for_lazy_final = 0
 " --send_logs_level='trace' 2>&1 \
@@ -122,7 +122,7 @@ echo "=== Selected after index ==="
 $CLICKHOUSE_CLIENT -q "
     SELECT count() FROM t_lazy_final_combined FINAL
     WHERE key >= 500 AND key < 5500 AND status = 'active'
-    SETTINGS query_plan_optimize_lazy_final = 1,
+    SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0,
              max_rows_for_lazy_final = 10000000,
              min_filtered_ratio_for_lazy_final = 0
 " --send_logs_level='debug' 2>&1 \
@@ -135,7 +135,7 @@ echo "=== Fallback (set truncated) ==="
 $CLICKHOUSE_CLIENT -q "
     SELECT count(), sum(value) FROM t_lazy_final_combined FINAL
     WHERE key >= 500 AND key < 5500 AND status = 'active'
-    SETTINGS query_plan_optimize_lazy_final = 1,
+    SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0,
              max_rows_for_lazy_final = 10
 "
 
@@ -145,7 +145,7 @@ $CLICKHOUSE_CLIENT -q "
     EXPLAIN indexes=1
     SELECT count(), sum(value) FROM t_lazy_final_combined FINAL
     WHERE key >= 500 AND key < 5500 AND status = 'active'
-    SETTINGS query_plan_optimize_lazy_final = 1,
+    SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0,
              max_rows_for_lazy_final = 10000000,
              min_filtered_ratio_for_lazy_final = 0
 "
@@ -157,7 +157,7 @@ $CLICKHOUSE_CLIENT -q "
     EXPLAIN header=1
     SELECT count(), sum(value) FROM t_lazy_final_combined FINAL
     WHERE key >= 500 AND key < 5500 AND status = 'active'
-    SETTINGS query_plan_optimize_lazy_final = 1,
+    SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0,
              max_rows_for_lazy_final = 10000000,
              min_filtered_ratio_for_lazy_final = 0
 " | sed -n '/CreatingSet/{n; :a; /ReadFromMergeTree/{n; p; q}; n; ba}'

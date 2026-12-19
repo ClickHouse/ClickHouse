@@ -21,7 +21,7 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 settings="--optimize_on_insert=1"
 
 # Settings that select the lazy branch, shared by every cell that must take it.
-lazy="query_plan_optimize_lazy_final = 1, min_filtered_ratio_for_lazy_final = 0.0"
+lazy="query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0, min_filtered_ratio_for_lazy_final = 0.0"
 
 $CLICKHOUSE_CLIENT $settings -q "
     DROP TABLE IF EXISTS t_null_u64;
