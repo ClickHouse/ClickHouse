@@ -594,6 +594,9 @@ public:
 
     bool isMergeTree() const override { return true; }
 
+    /// True when parallel replicas are used.
+    bool producesMergeableState(const ContextPtr & query_context) const override;
+
     bool supportsPrewhere() const override { return true; }
 
     /// The contract is std::nullopt here, so this only matters when a wrapper (`Merge`,
@@ -956,7 +959,7 @@ public:
 
     static void validateDetachedPartName(const String & name);
 
-    void dropDetached(const ASTPtr & partition, bool part, ContextPtr context);
+    void dropDetached(const ASTPtr & partition, bool part, bool part_like, ContextPtr context);
 
     /// Execute a merge of the specified parts to a temporary directory without committing.
     /// Used by OPTIMIZE ... DRY RUN PARTS.
