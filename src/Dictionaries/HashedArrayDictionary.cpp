@@ -2,12 +2,15 @@
 #include <Dictionaries/HashedArrayDictionary.h>
 
 #include <Common/ArenaUtils.h>
+#include <Common/HashTable/HashTableKeyHolder.h>
 #include <QueryPipeline/QueryPipeline.h>
 #include <Core/Defines.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypesDecimal.h>
+#include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnsNumber.h>
 #include <Columns/ColumnNullable.h>
+#include <Columns/ColumnString.h>
 #include <Functions/FunctionHelpers.h>
 #include <Interpreters/Context.h>
 
@@ -711,6 +714,34 @@ void HashedArrayDictionary<dictionary_key_type, sharded>::updateData()
     }
 }
 
+namespace
+{
+
+/// A NULL gets the default value of the type, as when the value is read through `Field`.
+template <typename Value>
+NO_INLINE void insertValuesOfRows(
+    PaddedPODArray<Value> & values, const Value * data, const UInt8 * null_map, const UInt64 * rows, size_t rows_size)
+{
+    if (null_map)
+    {
+        for (size_t i = 0; i < rows_size; ++i)
+            values.push_back(null_map[rows[i]] ? Value{} : data[rows[i]]);
+    }
+    else
+    {
+        for (size_t i = 0; i < rows_size; ++i)
+            values.push_back(data[rows[i]]);
+    }
+}
+
+NO_INLINE void insertNullFlagsOfRows(VectorWithMemoryTracking<bool> & is_null, const UInt8 * null_map, const UInt64 * rows, size_t rows_size)
+{
+    for (size_t i = 0; i < rows_size; ++i)
+        is_null.push_back(null_map && null_map[rows[i]]);
+}
+
+}
+
 template <DictionaryKeyType dictionary_key_type, bool sharded>
 void HashedArrayDictionary<dictionary_key_type, sharded>::blockToAttributes(const Block & block, DictionaryKeysArenaHolder<dictionary_key_type> & arena_holder, size_t shard)
 {
@@ -729,32 +760,127 @@ void HashedArrayDictionary<dictionary_key_type, sharded>::blockToAttributes(cons
     DictionaryKeysExtractor<dictionary_key_type> keys_extractor(key_columns, arena_holder.getComplexKeyArena());
     const size_t keys_size = keys_extractor.getKeysSize();
 
-    Field column_value_to_insert;
+    auto & keys_container = key_attribute.containers[shard];
+    Arena & arena = *string_arenas[shard];
+    const size_t attributes_size = attributes.size();
 
-    for (size_t key_index = 0; key_index < keys_size; ++key_index)
+    auto get_values_column = [](const Attribute & attribute, const IColumn & attribute_column, const UInt8 *& null_map) -> const IColumn *
     {
-        auto key = keys_extractor.extractCurrentKey();
+        null_map = nullptr;
 
-        auto it = key_attribute.containers[shard].find(key);
-
-        if (it != key_attribute.containers[shard].end())
+        if (attribute.is_index_null.has_value())
         {
-            keys_extractor.rollbackCurrentKey();
-            continue;
+            if (const auto * nullable_column = checkAndGetColumn<ColumnNullable>(&attribute_column))
+            {
+                if (auto map = nullable_column->tryGetNullMapData())
+                    null_map = map->data();
+                return &nullable_column->getNestedColumn();
+            }
         }
 
-        if constexpr (std::is_same_v<KeyType, std::string_view>)
-            key = copyStringInArena(*string_arenas[shard], key);
+        return &attribute_column;
+    };
 
-        key_attribute.containers[shard].insert({key, element_counts[shard]});
+    /// `String` values are copied to the arena in the key loop, so they follow the key of their row.
+    struct StringAttributeToInsert
+    {
+        PaddedPODArray<std::string_view> * values;
+        typename Attribute::RowsMask * is_null;
+        const IColumn * column;
+        const ColumnString * string_column;
+        const UInt8 * null_map;
+    };
 
-        for (size_t attribute_index = 0; attribute_index < attributes.size(); ++attribute_index)
+    VectorWithMemoryTracking<StringAttributeToInsert> string_attributes;
+    for (size_t attribute_index = 0; attribute_index < attributes_size; ++attribute_index)
+    {
+        auto & attribute = attributes[attribute_index];
+        if (attribute.type != AttributeUnderlyingType::String)
+            continue;
+
+        const IColumn & attribute_column = *block.safeGetByPosition(skip_keys_size_offset + attribute_index).column;
+        const UInt8 * null_map = nullptr;
+        const auto * string_column = typeid_cast<const ColumnString *>(get_values_column(attribute, attribute_column, null_map));
+
+        string_attributes.push_back(StringAttributeToInsert{
+            .values = &std::get<AttributeContainerShardsType<std::string_view>>(attribute.containers)[shard],
+            .is_null = attribute.is_index_null.has_value() ? &(*attribute.is_index_null)[shard] : nullptr,
+            .column = &attribute_column,
+            .string_column = string_column,
+            .null_map = string_column ? null_map : nullptr});
+    }
+
+    Field column_value_to_insert;
+
+    /// The first row of a key wins. Batches bound this list: the block of an `update_field` dictionary has all rows.
+    static constexpr size_t max_batch_rows = 65536;
+    PaddedPODArray<UInt64> inserted_rows;
+    inserted_rows.reserve(std::min(keys_size, max_batch_rows));
+
+    for (size_t batch_begin = 0; batch_begin < keys_size; batch_begin += max_batch_rows)
+    {
+        const size_t batch_end = std::min(keys_size, batch_begin + max_batch_rows);
+        const size_t element_count_before_batch = element_counts[shard];
+        inserted_rows.clear();
+
+        for (size_t key_index = batch_begin; key_index < batch_end; ++key_index)
         {
-            const IColumn & attribute_column = *block.safeGetByPosition(skip_keys_size_offset + attribute_index).column;
-            auto & attribute = attributes[attribute_index];
-            bool attribute_is_nullable = attribute.is_index_null.has_value();
+            auto key = keys_extractor.extractCurrentKey();
 
-            attribute_column.get(key_index, column_value_to_insert);
+            /// A complex key is copied to the arena only when it is inserted.
+            typename KeyContainerType::LookupResult it;
+            bool inserted = false;
+
+            if constexpr (std::is_same_v<KeyType, std::string_view>)
+                keys_container.emplace(ArenaKeyHolder{key, arena}, it, inserted);
+            else
+                keys_container.emplace(key, it, inserted);
+
+            if (inserted)
+            {
+                it->getMapped() = element_count_before_batch + inserted_rows.size();
+                inserted_rows.push_back(key_index);
+
+                for (const auto & string_attribute : string_attributes)
+                {
+                    bool value_is_null = false;
+                    std::string_view value;
+
+                    if (string_attribute.string_column)
+                    {
+                        value_is_null = string_attribute.null_map && string_attribute.null_map[key_index];
+                        if (!value_is_null)
+                            value = string_attribute.string_column->getDataAt(key_index);
+                    }
+                    else
+                    {
+                        string_attribute.column->get(key_index, column_value_to_insert);
+                        value_is_null = column_value_to_insert.isNull();
+                        if (!value_is_null)
+                            value = column_value_to_insert.safeGet<String>();
+                    }
+
+                    if (string_attribute.is_null)
+                        string_attribute.is_null->push_back(value_is_null);
+
+                    string_attribute.values->push_back(value_is_null ? std::string_view{} : copyStringInArena(arena, value));
+                }
+            }
+
+            keys_extractor.rollbackCurrentKey();
+        }
+
+        const UInt64 * rows = inserted_rows.data();
+        const size_t rows_size = inserted_rows.size();
+
+        for (size_t attribute_index = 0; attribute_index < attributes_size; ++attribute_index)
+        {
+            auto & attribute = attributes[attribute_index];
+            if (attribute.type == AttributeUnderlyingType::String)
+                continue;
+
+            const IColumn & attribute_column = *block.safeGetByPosition(skip_keys_size_offset + attribute_index).column;
+            auto * is_null = attribute.is_index_null.has_value() ? &(*attribute.is_index_null)[shard] : nullptr;
 
             auto type_call = [&](const auto & dictionary_attribute_type)
             {
@@ -762,36 +888,52 @@ void HashedArrayDictionary<dictionary_key_type, sharded>::blockToAttributes(cons
                 using AttributeType = typename Type::AttributeType;
                 using AttributeValueType = DictionaryValueType<AttributeType>;
 
-                auto & attribute_container = std::get<AttributeContainerShardsType<AttributeValueType>>(attribute.containers)[shard];
-
-                bool value_is_null = column_value_to_insert.isNull();
-                if (attribute_is_nullable)
-                    (*attribute.is_index_null)[shard].emplace_back(value_is_null);
-
-                if constexpr (is_column_attribute_value<AttributeValueType>)
+                if constexpr (!std::is_same_v<AttributeValueType, std::string_view>)
                 {
-                    attribute_container.insert(column_value_to_insert);
-                }
-                else
-                {
-                    attribute_container.emplace_back();
+                    auto & attribute_container = std::get<AttributeContainerShardsType<AttributeValueType>>(attribute.containers)[shard];
 
-                    if (value_is_null)
-                        return;
+                    if constexpr (!is_column_attribute_value<AttributeValueType>)
+                    {
+                        const UInt8 * null_map = nullptr;
+                        if (const auto * typed_column = typeid_cast<const ColumnVectorOrDecimal<AttributeValueType> *>(
+                                get_values_column(attribute, attribute_column, null_map)))
+                        {
+                            if (is_null)
+                                insertNullFlagsOfRows(*is_null, null_map, rows, rows_size);
+                            insertValuesOfRows(attribute_container, typed_column->getData().data(), null_map, rows, rows_size);
+                            return;
+                        }
+                    }
 
-                    if constexpr (std::is_same_v<AttributeValueType, std::string_view>)
-                        attribute_container.back() = copyStringInArena(*string_arenas[shard], column_value_to_insert.safeGet<String>());
-                    else
-                        attribute_container.back() = static_cast<AttributeValueType>(column_value_to_insert.safeGet<AttributeValueType>());
+                    /// `Array`, `Map` and `Object` values, and the columns of another type than the attribute's
+                    /// (e.g. `UInt16` for a `UInt64` attribute), are read through `Field`, which converts them.
+                    for (size_t i = 0; i < rows_size; ++i)
+                    {
+                        attribute_column.get(rows[i], column_value_to_insert);
+
+                        bool value_is_null = column_value_to_insert.isNull();
+                        if (is_null)
+                            is_null->push_back(value_is_null);
+
+                        if constexpr (is_column_attribute_value<AttributeValueType>)
+                        {
+                            attribute_container.insert(column_value_to_insert);
+                        }
+                        else
+                        {
+                            attribute_container.emplace_back();
+                            if (!value_is_null)
+                                attribute_container.back() = static_cast<AttributeValueType>(column_value_to_insert.safeGet<AttributeValueType>());
+                        }
+                    }
                 }
             };
 
             callOnDictionaryAttributeType(attribute.type, type_call);
         }
 
-        ++element_counts[shard];
-        ++total_element_count;
-        keys_extractor.rollbackCurrentKey();
+        element_counts[shard] += rows_size;
+        total_element_count += rows_size;
     }
 }
 
