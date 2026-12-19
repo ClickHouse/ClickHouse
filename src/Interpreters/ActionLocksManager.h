@@ -15,7 +15,7 @@ namespace DB
 {
 
 /// Holds ActionLocks for tables
-/// Does not store pointers to tables
+/// Does not keep the tables alive
 class ActionLocksManager : WithContext
 {
 public:
@@ -35,8 +35,8 @@ public:
     /// Returns the types of the non-expired locks for a table
     VectorWithMemoryTracking<StorageActionBlockType> getActionTypes(const StoragePtr & table) const;
 
-    /// Returns true if there is a non-expired lock of any type for any table
-    bool hasAny() const;
+    /// Returns the storages with a non-expired lock of any type
+    [[nodiscard]] VectorWithMemoryTracking<StoragePtr> getStoragesWithLocks() const;
 
     /// Removes all locks of non-existing tables
     void cleanExpired();
@@ -44,7 +44,13 @@ public:
 private:
     using StorageRawPtr = const IStorage *;
     using Locks = std::unordered_map<size_t, ActionLock>;
-    using StorageLocks = std::unordered_map<StorageRawPtr, Locks>;
+
+    struct StorageEntry
+    {
+        std::weak_ptr<IStorage> storage;
+        Locks locks;
+    };
+    using StorageLocks = std::unordered_map<StorageRawPtr, StorageEntry>;
 
     mutable std::mutex mutex;
     StorageLocks storage_locks;
