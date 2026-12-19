@@ -12,13 +12,13 @@
     <create_query>CREATE TABLE rh_spill_probe (k UInt64) ENGINE = Memory</create_query>
     <create_query>CREATE TABLE rh_spill_build (k UInt64, v UInt64) ENGINE = Memory</create_query>
 
-    <fill_query>INSERT INTO rh_spill_probe SELECT intHash64(number) FROM numbers_mt(10000000)</fill_query>
-    <fill_query>INSERT INTO rh_spill_build SELECT intHash64(number * 2), number FROM numbers_mt(10000000)</fill_query>
+    <fill_query>INSERT INTO rh_spill_probe SELECT intHash64(number) FROM numbers_mt(14000000)</fill_query>
+    <fill_query>INSERT INTO rh_spill_build SELECT intHash64(number * 2), number FROM numbers_mt(14000000)</fill_query>
 
-    <!-- The join ends with 697 MB when its hash tables only grow, and with 429 MB when they are in the Robin Hood mode.
-         Before each block it switches to `GraceHashJoin` at half of `max_bytes_before_external_join`, here 550 MB, between
-         the two, so a join that only grows its hash tables spills, and one that switches them stays in memory. -->
-    <query>SELECT sum(r.v) FROM rh_spill_probe AS l LEFT JOIN rh_spill_build AS r ON l.k = r.k SETTINGS max_bytes_before_external_join = 1100000000 FORMAT Null</query>
+    <!-- The join ends with 761 MB when its hash tables are in the usual mode, and with 493 MB when they are in the Robin Hood
+         mode. `max_bytes_before_external_join` is between the two, so a join without the Robin Hood mode spills, and one that
+         sizes its hash tables in that mode stays in memory. -->
+    <query>SELECT sum(r.v) FROM rh_spill_probe AS l LEFT JOIN rh_spill_build AS r ON l.k = r.k SETTINGS max_bytes_before_external_join = 650000000 FORMAT Null</query>
     <query>SELECT sum(r.v) FROM rh_spill_probe AS l LEFT JOIN rh_spill_build AS r ON l.k = r.k SETTINGS max_bytes_before_external_join = 0 FORMAT Null</query>
 
     <drop_query>DROP TABLE IF EXISTS rh_spill_probe</drop_query>

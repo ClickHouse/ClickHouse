@@ -1,0 +1,13 @@
+all NULL	4000000	7999998000000
+all NULL, rehashes	0
+all NULL, parallel load	4000000	7999998000000
+all NULL, parallel load, rehashes	0
+one key and NULL keys	4000000	7999998000000	2000000
+one key and NULL keys, split	1
+NULL and a constant key part	1000001	499999500000
+NULL and a constant key part, rehashes	0
+one key, rows rejected by the ON filter	1000000	499999500000
+one key, rows rejected by the ON filter, rehashes	0
+NULL and distinct key parts	1000001	499999500000
+NULL and distinct key parts, split	1
+parallel layout	1
