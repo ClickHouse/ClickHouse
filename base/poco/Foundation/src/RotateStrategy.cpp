@@ -117,7 +117,11 @@ bool RotateByIntervalStrategy::mustRotate(LogFile* pFile)
 		}
 	}
 	Timestamp now;
-	return _span <= now - _lastRotate;
+	if (_span > now - _lastRotate)
+		return false;
+	/// The period restarts here as well: a new compressed file is not empty, it starts with the header of its frame.
+	_lastRotate = now;
+	return true;
 }
 
 
