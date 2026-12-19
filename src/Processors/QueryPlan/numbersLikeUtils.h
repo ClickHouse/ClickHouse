@@ -3,7 +3,6 @@
 #include <Core/Block_fwd.h>
 #include <Core/Range.h>
 #include <Interpreters/Context_fwd.h>
-#include <Storages/SelectQueryInfo.h>
 
 #include <cstddef>
 #include <optional>
@@ -44,9 +43,6 @@ ExtractedRanges extractRanges(const KeyCondition & condition);
 void applyQueryLimit(std::optional<UInt64> & effective_limit, const std::optional<size_t> & query_limit);
 
 void addNullSource(Pipe & pipe, SharedHeader header);
-
-/// TODO: This is ideologically wrong. We should only get it from the query plan optimization.
-std::optional<size_t> getLimitFromQueryInfo(const SelectQueryInfo & query_info, const ContextPtr & context);
 
 /// Fail fast if estimated number of rows to read exceeds the limit.
 void checkLimits(const Context & context, size_t rows);

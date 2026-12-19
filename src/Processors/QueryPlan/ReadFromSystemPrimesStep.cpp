@@ -138,11 +138,6 @@ ReadFromSystemPrimesStep::ReadFromSystemPrimesStep(
 
     if (storage->as<StorageSystemPrimes>() == nullptr)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "ReadFromSystemPrimesStep expects StorageSystemPrimes");
-
-    /// In case we are able to push the limit down, we store it now. We can only safely push the limit down in the following two cases:
-    ///     - No filter
-    ///     - Filter only contains plain ranges. Like, (1 < x < 10) and (5 <= x < 50) or (x < 200)
-    limit = NumbersLikeUtils::getLimitFromQueryInfo(query_info_, context_);
 }
 
 void ReadFromSystemPrimesStep::initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &)
@@ -168,8 +163,8 @@ void ReadFromSystemPrimesStep::initializePipeline(QueryPipelineBuilder & pipelin
 
 QueryPlanStepPtr ReadFromSystemPrimesStep::clone() const
 {
-    return std::make_unique<ReadFromSystemPrimesStep>(
-        column_names, getQueryInfo(), getStorageSnapshot(), getContext(), storage, max_block_size);
+    /// A copy keeps the filters and the `LIMIT` that the plan optimization pushed down, a clone is not optimized again.
+    return std::make_unique<ReadFromSystemPrimesStep>(*this);
 }
 
 Pipe ReadFromSystemPrimesStep::makePipe()

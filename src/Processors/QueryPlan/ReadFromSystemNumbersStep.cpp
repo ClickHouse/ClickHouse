@@ -462,8 +462,6 @@ ReadFromSystemNumbersStep::ReadFromSystemNumbersStep(
     storage_snapshot->check(column_names);
     chassert(column_names.size() == 1);
     chassert(storage->as<StorageSystemNumbers>() != nullptr);
-
-    limit = NumbersLikeUtils::getLimitFromQueryInfo(query_info_, context);
 }
 
 
@@ -490,7 +488,8 @@ void ReadFromSystemNumbersStep::initializePipeline(QueryPipelineBuilder & pipeli
 
 QueryPlanStepPtr ReadFromSystemNumbersStep::clone() const
 {
-    return std::make_unique<ReadFromSystemNumbersStep>(column_names, getQueryInfo(), getStorageSnapshot(), getContext(), storage, max_block_size, num_streams);
+    /// A copy keeps the filters and the `LIMIT` that the plan optimization pushed down, a clone is not optimized again.
+    return std::make_unique<ReadFromSystemNumbersStep>(*this);
 }
 
 
