@@ -61,10 +61,32 @@ void updateJoinKeyDistinctCounts(
     }
 
     const UInt64 minimum = std::min(left_stats.num_distinct_values, right_stats.num_distinct_values);
+    /// A minimum that is not known - estimated from metadata or guessed (`ColumnStatsOrigin::SyntheticFallback`) -
+    /// stays marked as such on the updated side, so that the estimate of a join on this key still takes the row count
+    /// of the relation along with it, see `KeyDistinctValues`. When both are equal, either may be the one not known;
+    /// its origin is taken then, as it only makes that estimate more conservative. An estimate from metadata takes
+    /// precedence, as it is the one that makes `KeyDistinctValues` take the row counts.
+    const auto has_minimum_of_origin = [&](const ColumnStats & stats, ColumnStatsOrigin origin)
+    {
+        return minimum > 0 && stats.num_distinct_values == minimum && stats.ndv_provenance.origin == origin;
+    };
+    const bool minimum_from_metadata = has_minimum_of_origin(left_stats, ColumnStatsOrigin::EstimatedFromMetadata)
+        || has_minimum_of_origin(right_stats, ColumnStatsOrigin::EstimatedFromMetadata);
+    const bool minimum_guessed = has_minimum_of_origin(left_stats, ColumnStatsOrigin::SyntheticFallback)
+        || has_minimum_of_origin(right_stats, ColumnStatsOrigin::SyntheticFallback);
+
+    const auto update = [&](ColumnStats & stats)
+    {
+        stats.num_distinct_values = minimum;
+        if (minimum_from_metadata)
+            stats.ndv_provenance.origin = ColumnStatsOrigin::EstimatedFromMetadata;
+        else if (minimum_guessed && stats.ndv_provenance.origin != ColumnStatsOrigin::EstimatedFromMetadata)
+            stats.ndv_provenance.origin = ColumnStatsOrigin::SyntheticFallback;
+    };
     if (update_left)
-        left_stats.num_distinct_values = minimum;
+        update(left_stats);
     if (update_right)
-        right_stats.num_distinct_values = minimum;
+        update(right_stats);
 }
 
 void remapColumnStats(UnorderedMapWithMemoryTracking<String, ColumnStats> & mapped, const ActionsDAG & actions)
