@@ -49,6 +49,27 @@ SETTINGS enable_parallel_replicas = 1, max_parallel_replicas = 3,
     cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost',
     parallel_replicas_for_non_replicated_merge_tree = 1;
 
+SELECT '-- parallel_replicas_custom_key: the exact-case key works; another case fails on the replica';
+-- The custom key becomes part of the per-replica query, read as written, so it must be in the real case.
+-- Replicas return partial counts, so aggregate on top for a deterministic total.
+CREATE TABLE t_pr (Key UInt64, Val UInt64) ENGINE = MergeTree ORDER BY Key;
+INSERT INTO t_pr SELECT number, number * 2 FROM numbers(1000);
+SELECT sum(c) FROM (SELECT count() AS c FROM t_pr)
+SETTINGS enable_parallel_replicas = 1, max_parallel_replicas = 3,
+    cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost',
+    parallel_replicas_for_non_replicated_merge_tree = 1, serialize_query_plan = 0,
+    parallel_replicas_custom_key = 'Key', parallel_replicas_mode = 'custom_key_sampling';
+SELECT sum(c) FROM (SELECT count() AS c FROM t_pr)
+SETTINGS enable_parallel_replicas = 1, max_parallel_replicas = 3,
+    cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost',
+    parallel_replicas_for_non_replicated_merge_tree = 1, serialize_query_plan = 0,
+    parallel_replicas_custom_key = 'Key', parallel_replicas_mode = 'custom_key_range';
+SELECT sum(c) FROM (SELECT count() AS c FROM t_pr)
+SETTINGS enable_parallel_replicas = 1, max_parallel_replicas = 3,
+    cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost',
+    parallel_replicas_for_non_replicated_merge_tree = 1, serialize_query_plan = 0,
+    parallel_replicas_custom_key = 'key', parallel_replicas_mode = 'custom_key_sampling'; -- { serverError UNKNOWN_IDENTIFIER }
+
 SELECT '-- a view() subquery inside cluster() is lower-cased on the initiator, then read as written on the shard';
 -- The initiator lower-cases the body before shipping it, so a mixed-case column cannot be read on the shard
 -- whatever case it is written in (a clear error, never a wrong result).
@@ -70,6 +91,7 @@ DROP TABLE t_dst_dist;
 DROP TABLE t_dst;
 DROP TABLE t_src_dist;
 DROP TABLE t_src;
+DROP TABLE t_pr;
 DROP VIEW v_base;
 DROP TABLE t_dist2;
 DROP TABLE t_dist;

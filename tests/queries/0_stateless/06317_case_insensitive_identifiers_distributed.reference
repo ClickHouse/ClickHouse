@@ -32,6 +32,9 @@ Id	UserName
 -- parallel replicas: select-list alias in GROUP BY over a view
 alice	1
 bob	1
+-- parallel_replicas_custom_key: the exact-case key works; another case fails on the replica
+1000
+1000
 -- a view() subquery inside cluster() is lower-cased on the initiator, then read as written on the shard
 -- distributed INSERT ... SELECT ships the original query text: real-case identifiers work, a different case fails on the shard
 2

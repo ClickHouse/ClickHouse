@@ -95,7 +95,11 @@ echo "-- SQL SECURITY DEFINER view body is read as written; the view resolves th
 ${CLICKHOUSE_CLIENT} -q "CREATE VIEW ${mixed_db}.DefView DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT Id FROM ${mixed_db}.Src"
 ${CLICKHOUSE_CLIENT} -q "${set_ci} SELECT id FROM ${mixed_db_lower}.defview"
 
-# A lower-case database hides a mixed-case sibling even when only the sibling holds the table.
+# USE stays case-sensitive: a mixed-case database is not reached by its lower-case name.
+echo "-- USE does not match a database ignoring case"
+${CLICKHOUSE_CLIENT} -q "${set_ci} USE ${mixed_db_lower}" 2>&1 | grep -o -m1 "UNKNOWN_DATABASE"
+
+# Two mixed-case sibling databases that both hold the table make the lower-case name ambiguous.
 mixed_db2="${db}_MYDB"
 ${CLICKHOUSE_CLIENT} -q "DROP DATABASE IF EXISTS ${mixed_db2}"
 ${CLICKHOUSE_CLIENT} -q "CREATE DATABASE ${mixed_db2}"
@@ -131,6 +135,12 @@ ${CLICKHOUSE_CLIENT} -q "${set_ci} SELECT c1 FROM ${db}_fs.\`lower.tsv\`"
 ${CLICKHOUSE_CLIENT} -q "${set_ci} SELECT c1 FROM ${db}_fs.\`Mixed.tsv\`" 2>&1 | grep -o -m1 "UNKNOWN_TABLE"
 ${CLICKHOUSE_CLIENT} -q "DROP DATABASE ${db}_fs"
 rm -rf "${fs_root}"
+
+# An empty lower-case database, found exactly, hides a mixed-case sibling that holds the table.
+${CLICKHOUSE_CLIENT} -q "CREATE DATABASE ${mixed_db_lower}"
+echo "-- the exact lower-case database (empty) hides the mixed-case sibling that holds the table"
+${CLICKHOUSE_CLIENT} -q "${set_ci} SELECT count() FROM ${mixed_db_lower}.mixedtab" 2>&1 | grep -o -m1 "UNKNOWN_TABLE"
+${CLICKHOUSE_CLIENT} -q "DROP DATABASE ${mixed_db_lower}"
 
 ${CLICKHOUSE_CLIENT} -q "DROP FUNCTION ${fn_in}"
 ${CLICKHOUSE_CLIENT} -q "DROP FUNCTION ${fn_args}"

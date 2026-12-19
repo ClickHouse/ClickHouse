@@ -1,4 +1,4 @@
--- DDL object names stay case-sensitive: EXISTS / DESCRIBE / SHOW / USE / DROP
+-- DDL object names stay case-sensitive: EXISTS / DESCRIBE / SHOW / DROP
 1
 0
 -- EXPLAIN SYNTAX shows the lower-cased names
@@ -23,3 +23,17 @@ j.abc
 1
 -- additional_result_filter is query text: lower-cased, with the fallback
 1
+-- a lower-case column hides a mixed-case one in a joined table (qualify to avoid it)
+1
+2
+-- aliases are folded everywhere: duplicates differing only in case are rejected
+-- a lambda bound to an alias takes over an aggregate function of the same name ignoring case
+2
+3
+-- a dotted column name takes an exactly spelled Tuple element
+1	1
+-- a subquery folds only its own identifiers; the spelling across the boundary must match the inner result
+1
+2
+1
+2
