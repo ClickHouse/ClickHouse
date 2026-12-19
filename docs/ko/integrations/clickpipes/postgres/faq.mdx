@@ -196,16 +196,41 @@ ClickPipes for Postgres는 ClickHouse 측에서 Postgres 데이터 타입을 가
 
 현재는 파이프의 일부로 사용자 정의 데이터 타입 매핑을 정의하는 기능을 지원하지 않습니다. 다만 ClickPipes에서 사용하는 기본 데이터 타입 매핑은 네이티브 타입에 매우 가깝다는 점에 유의하십시오. Postgres의 대부분의 컬럼 타입은 ClickHouse의 해당 네이티브 타입에 최대한 가깝게 복제됩니다. 예를 들어 Postgres의 정수 배열 타입은 ClickHouse에서도 정수 배열 타입으로 복제됩니다.
 
-<div id="how-are-json-and-jsonb-columns-replicated-from-postgres">
-  ### Postgres에서 `json` 및 `jsonb` 컬럼은 어떻게 복제되나요? {#how-are-json-and-jsonb-columns-replicated-from-postgres}
-</div>
+### Postgres에서 `json` 및 `jsonb` 컬럼은 어떻게 복제되나요? {#how-are-json-and-jsonb-columns-replicated-from-postgres}
 
-`json` 및 `jsonb` 컬럼은 [네이티브 JSON 타입](/ko/reference/data-types/newjson)과 호환되지 않기 때문에 ClickHouse에서는 String 타입으로 복제됩니다. 예를 들면 다음과 같습니다.
+기본적으로 `json` 및 `jsonb` 컬럼은 ClickHouse에서 `String`으로 복제됩니다. 다운스트림에서 이를 처리하려면 컬럼에 [JSON 함수](/ko/reference/functions/regular-functions/json-functions)를 직접 사용할 수 있습니다. 쿼리 성능을 높이려면 materialized view를 사용해 특정 필드를 타입이 지정된 컬럼으로 추출할 수도 있습니다.
 
-* PostgreSQL은 최상위 레벨에서 모든 유효한 JSON 값(문자열, 숫자, 배열)을 허용하지만, ClickHouse의 JSON 타입은 객체만 지원합니다.
-* 점이 포함된 키(예: &quot;app.kubernetes.io/name&quot;)는 ClickHouse의 JSON 타입에서 중첩 경로로 해석되므로 데이터 구조가 달라질 수 있습니다.
+또는 이 컬럼들을 ClickHouse의 [네이티브 JSON 타입](/ko/reference/data-types/newjson)으로 복제하여 필드를 서브컬럼으로 쿼리할 수도 있습니다.
 
-Postgres CDC ClickPipe 다운스트림에서 JSON 문자열을 처리하려면 컬럼에 [JSON 함수](/ko/reference/functions/regular-functions/json-functions)를 직접 사용해 데이터를 추출하고 활용할 수 있습니다. 쿼리 성능을 높이려면 materialized view를 사용해 특정 필드를 타입이 지정된 컬럼으로 추출하거나, 컬럼을 네이티브 JSON 타입으로 캐스팅할 수도 있습니다(단, 플랫폼 간 타입 비호환성이 있으면 캐스트가 실패할 수 있다는 점에 유의하십시오).
+#### 네이티브 JSON {#postgres-native-json}
+
+<Note>
+  네이티브 JSON 타입 매핑(type mapping)은 ClickPipe를 생성할 때만 구성할 수 있습니다. 기존 ClickPipe의 설정을 변경하려면 ClickPipe를 재생성해야 합니다.
+</Note>
+
+네이티브 JSON 타입 매핑을 활성화하려면 새 ClickPipe의 테이블을 구성할 때 **Sync JSON values in native JSON format**을 켜십시오. [OpenAPI](/ko/integrations/clickpipes/programmatic-access/openapi)를 사용하는 경우 Postgres 소스 설정에서 `useJsonNativeFormat`을 `true`로 설정하십시오. [Terraform](/ko/integrations/clickpipes/programmatic-access/terraform)을 사용하는 경우 `source.postgres.settings`에서 `use_json_native_format`을 `true`로 설정하십시오(provider 3.45.0 이상).
+
+| Postgres 타입         | 네이티브 JSON 꺼짐(기본값) | 네이티브 JSON 켜짐  | 네이티브 JSON 켜짐, 널 허용 컬럼 활성화됨 |
+| ------------------- | ----------------- | ------------- | -------------------------- |
+| `json`, `jsonb`     | `String`          | `JSON`        | `Nullable(JSON)`           |
+| `json[]`, `jsonb[]` | `String`          | `Array(JSON)` | `Array(Nullable(JSON))`    |
+
+ClickHouse의 JSON 타입은 최상위 수준에서 객체만 허용하지만, Postgres는 모든 JSON 값을 허용합니다. 따라서 ClickPipes는 객체가 아닌 값을 `{"_value": ...}` 형태로 감쌉니다. 이는 `json[]` 또는 `jsonb[]` 배열의 각 원소에도 동일하게 적용됩니다.
+
+| 소스 값                         | `JSON`                                                           | `Nullable(JSON)`    |
+| ---------------------------- | ---------------------------------------------------------------- | ------------------- |
+| `{"theme": "dark"}`          | `{"theme": "dark"}`                                              | `{"theme": "dark"}` |
+| `"dark"`, `42`, `["a", "b"]` | `{"_value": "dark"}`, `{"_value": 42}`, `{"_value": ["a", "b"]}` | `JSON`과 동일          |
+| JSON `null`                  | `{}`                                                             | `{}`                |
+| SQL `NULL`                   | `{}`                                                             | `NULL`              |
+
+SQL `NULL` 배열은 `[]`로 복제됩니다. `Array(JSON)` 컬럼에서 null 원소는 `{}`로 복제되므로 `[null, null]`은 `[{}, {}]`가 됩니다.
+
+예를 들어 `jsonb` 컬럼 `preferences`와 `jsonb[]` 컬럼 `tags`가 있으면, 객체 필드는 서브컬럼이 되고 감싼 값은 `_value` 아래에 저장됩니다.
+
+```sql
+SELECT preferences.theme, preferences._value, tags[1].name FROM users;
+```
 
 <div id="what-happens-to-inserts-when-a-mirror-is-paused">
   ### 미러가 일시 중지되면 삽입은 어떻게 됩니까? {#what-happens-to-inserts-when-a-mirror-is-paused}

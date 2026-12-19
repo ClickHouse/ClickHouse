@@ -34,7 +34,7 @@ public:
 
     /// Records the nested map `name(..)` (e.g. `headers(..)`), written at any position, so its values are
     /// hidden with the keys kept, except the values of `visible_keys`.
-    void maskNestedSecretMap(std::string_view name, std::vector<std::string> visible_keys = {});
+    void maskNestedSecretMap(std::string_view name, VectorWithMemoryTracking<std::string> visible_keys = {});
 
     /// The raw indexes of the arguments from `start` on that are not `key = value` pairs, in order. A
     /// positional argument after the first named one is hidden instead of listed: its slot is unknowable.
