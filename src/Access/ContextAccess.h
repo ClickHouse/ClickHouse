@@ -323,6 +323,10 @@ public:
     ALWAYS_INLINE void checkAccess(const AccessRightsElement & element) const { access->checkAccess(context, element); }
     ALWAYS_INLINE void checkAccess(const AccessRightsElements & elements) const { access->checkAccess(context, elements); }
 
+    /// Throws the `SELECT` denial unless there is a grant on the table or on one of its columns (any of them implies `SHOW TABLES`).
+    /// Needs no table structure, so it can run before the table is resolved. Adds nothing to `used_privileges`.
+    void checkAnyAccessToTable(std::string_view database, std::string_view table) const;
+
     ALWAYS_INLINE void checkGrantOption(const AccessFlags & flags) const { access->checkGrantOption(context, flags); }
     ALWAYS_INLINE void checkGrantOption(const AccessFlags & flags, std::string_view database) const { access->checkGrantOption(context, flags, database); }
     ALWAYS_INLINE void checkGrantOption(const AccessFlags & flags, std::string_view database, std::string_view table) const { access->checkGrantOption(context, flags, database, table); }

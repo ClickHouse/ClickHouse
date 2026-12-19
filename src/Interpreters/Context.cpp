@@ -3692,13 +3692,6 @@ static bool findIdentifier(const ASTFunction * function)
     return false;
 }
 
-/// Substituting the parameters and analyzing the body report parts of the definition in their errors.
-static void checkAccessToParameterizedView(const Context & context, const String & database_name, const String & table_name, const StorageID & view_id)
-{
-    if (!context.getAccess()->getAccessRightsWithImplicit()->isGranted(AccessType::SHOW_TABLES, database_name, table_name))
-        context.checkAccess(AccessType::SELECT, view_id);
-}
-
 StoragePtr Context::executeTableFunction(const ASTPtr & table_expression, const ASTSelectQuery * select_query_hint)
 {
     ASTFunction * function = assert_cast<ASTFunction *>(table_expression.get());
@@ -3713,7 +3706,8 @@ StoragePtr Context::executeTableFunction(const ASTPtr & table_expression, const 
     {
         if (table.get()->isView() && table->as<StorageView>() && table->as<StorageView>()->isParameterizedView())
         {
-            checkAccessToParameterizedView(*this, database_name, table_name, table->getStorageID());
+            /// Substituting the parameters and analyzing the body report parts of the definition in their errors.
+            getAccess()->checkAnyAccessToTable(database_name, table_name);
             auto view_metadata = table->getInMemoryMetadataPtr(getQueryContext(), false);
             auto query = view_metadata->getSelectQuery().inner_query->clone();
             NameToNameMap parameterized_view_values = analyzeFunctionParamValues(table_expression, getQueryContext());
@@ -4011,7 +4005,7 @@ StoragePtr Context::buildParameterizedViewStorage(const String & database_name, 
     if (!storage_view || !storage_view->isParameterizedView())
         return nullptr;
 
-    checkAccessToParameterizedView(*this, database_name, table_name, original_view->getStorageID());
+    getAccess()->checkAnyAccessToTable(database_name, table_name);
 
     auto original_view_metadata = original_view->getInMemoryMetadataPtr(getQueryContext(), false);
     auto query = original_view_metadata->getSelectQuery().inner_query->clone();
