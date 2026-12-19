@@ -43,10 +43,11 @@ void ParseMemo::startNextText(size_t unchanged_tokens_)
 }
 
 
-TokensWithMemo::TokensWithMemo(const char * begin, const char * end)
-    : tokens(begin, end)
+TokensWithMemo::TokensWithMemo(const char * begin_, const char * end)
+    : begin(begin_)
 {
-    tokens.setMemo(&memo);
+    tokens.emplace(begin, end);
+    tokens->setMemo(&memo);
 }
 
 bool TokensWithMemo::replaceEnd(const char * new_end)
@@ -54,32 +55,29 @@ bool TokensWithMemo::replaceEnd(const char * new_end)
     if (!first_text_is_parsed)
     {
         first_text_is_parsed = true;
-        max_pos_of_first_text = tokens.getMaxPos();
 
-        /// The parser may have stopped before the end of the text: the rest of it is lexed to know its tokens.
-        size_t index = tokens.size() ? tokens.size() - 1 : 0;
-        while (!tokens[index].isEnd())
-            ++index;
-        tokens_of_first_text = index;
-        if (tokens_of_first_text)
-            last_token_of_first_text = tokens[tokens_of_first_text - 1];
+        const size_t max_pos = tokens->getMaxPos();
+        tokens_of_first_text.reserve(max_pos + 1);
+        for (size_t index = 0; index <= max_pos; ++index)
+            tokens_of_first_text.push_back((*tokens)[index]);
     }
 
-    const size_t kept_tokens = tokens_of_first_text ? tokens_of_first_text - 1 : 0;
-    tokens.truncate(kept_tokens, new_end);
+    tokens.emplace(begin, new_end);
+    tokens->setMemo(&memo);
 
-    size_t unchanged_tokens = kept_tokens;
-    if (tokens_of_first_text)
+    size_t unchanged_tokens = 0;
+    for (; unchanged_tokens < tokens_of_first_text.size(); ++unchanged_tokens)
     {
-        const Token & token = tokens[kept_tokens];
-        if (token.type == last_token_of_first_text.type && token.begin == last_token_of_first_text.begin && token.end == last_token_of_first_text.end)
-            unchanged_tokens = tokens_of_first_text;
+        const Token & token = (*tokens)[unchanged_tokens];
+        const Token & token_of_first_text = tokens_of_first_text[unchanged_tokens];
+        if (token.type != token_of_first_text.type || token.begin != token_of_first_text.begin || token.end != token_of_first_text.end)
+            break;
     }
     /// The parser has not looked at anything yet.
-    tokens.setMaxPos(0);
+    tokens->setMaxPos(0);
 
     memo.startNextText(unchanged_tokens);
-    return max_pos_of_first_text >= unchanged_tokens;
+    return unchanged_tokens < tokens_of_first_text.size();
 }
 
 }

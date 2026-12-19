@@ -1,12 +1,14 @@
 #pragma once
 
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Parsers/IAST_fwd.h>
 #include <Parsers/TokenIterator.h>
 #include <base/types.h>
 
 #include <boost/noncopyable.hpp>
 
+#include <optional>
 #include <typeindex>
 
 
@@ -125,34 +127,37 @@ class TokensWithMemo : boost::noncopyable
 {
 public:
     /// The first text is in `[begin, end)`.
-    TokensWithMemo(const char * begin, const char * end);
+    TokensWithMemo(const char * begin_, const char * end);
 
     /// The tokens to give to the parser: of the first text, or of the text after the last `replaceEnd`.
-    [[nodiscard]] Tokens & get() { return tokens; }
+    [[nodiscard]] Tokens & get() { return *tokens; }
 
     /** The first text is parsed, and what was after it in the buffer is another text now, up to `new_end`,
       * or there is nothing after it. The tokens are of this text from now on, to parse it from its beginning.
       *
-      * The last token of the first text is lexed again: with the next text right after it, it can be another
-      * token (`1.` and `5`, `|` and `|`).
+      * The text is lexed again from its beginning, and its tokens are compared with the tokens of the first text
+      * that the parser has looked at. The lexer looks ahead of what it reads, so with other text after it, a token
+      * can be another token, and not only the last one of the text: `1e`, `+` and `3` are one number, `x`, `'` and
+      * `1'` are one string, and `$tag$` is the beginning of a heredoc if there is `$tag$` anywhere after it.
+      * The results of the first text are used up to the first token that is not the same.
       *
-      * Returns false if there is no need to parse: the parser of the first text has stopped at a token that is the
-      * same here, or has thrown an exception there, without a look at what is after it, so it does the same here.
+      * Returns false if there is no need to parse: all the tokens that the parser of the first text has looked at
+      * are the same here, so it does the same here. It stops at the same token with the same result, or throws
+      * the same exception.
       */
     [[nodiscard]] bool replaceEnd(const char * new_end);
 
 private:
-    Tokens tokens;
+    const char * const begin;
+
+    /// Of the first text, or of the text after the last `replaceEnd`.
+    std::optional<Tokens> tokens;
     ParseMemo memo;
 
-    /// Whether the first text is parsed, and these are about it.
+    /// Whether the first text is parsed, and these are known: its tokens up to the rightmost one that its parser
+    /// has looked at. The ones after it do not matter to the parser.
     bool first_text_is_parsed = false;
-    /// The rightmost token that its parser has looked at.
-    size_t max_pos_of_first_text = 0;
-    /// The number of its tokens, without the end of the stream.
-    size_t tokens_of_first_text = 0;
-    /// The last one of them.
-    Token last_token_of_first_text{TokenType::EndOfStream, nullptr, nullptr};
+    VectorWithMemoryTracking<Token> tokens_of_first_text;
 };
 
 }

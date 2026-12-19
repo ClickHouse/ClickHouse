@@ -325,6 +325,10 @@ std::optional<bool> isQueryOrItsBeginningWithoutMemo(const String & text, const 
 /// The text is parsed once as it is, and its last query is parsed again with every continuation. The results of
 /// the parsers are remembered the first time and used again (see `ParseMemo`), so only the parsers that have looked
 /// at the end of the text are run for a continuation: in a long query, most of it is not read again.
+///
+/// The queries before the last one are read again with every continuation, without the memo: the text is usually
+/// one query, and a continuation can change where a query before the last one ends (`$tag$` in it is the beginning
+/// of a heredoc if the continuation has `$tag$`).
 class ContinuationsOfText
 {
 public:
@@ -337,20 +341,20 @@ public:
         text.reserve(text_size + max_continuation_size);
         text = text_;
 
-        const char * pos = text.data();
+        last_query = text.data();
         const char * end = text.data() + text.size();
         try
         {
             while (true)
             {
-                tokens_of_last_query.emplace(pos, end);
+                tokens_of_last_query.emplace(last_query, end);
                 const EndOfQuery end_of_query = readQuery(tokens_of_last_query->get(), end, settings);
                 if (!end_of_query.next_query)
                 {
-                    last_query_is_insert_with_data = end_of_query.inside_insert_data;
+                    end_of_last_query = end_of_query;
                     break;
                 }
-                pos = end_of_query.next_query;
+                last_query = end_of_query.next_query;
             }
         }
         catch (const Exception &) // NOLINT(bugprone-empty-catch)
@@ -379,24 +383,36 @@ public:
 private:
     [[nodiscard]] bool isQueryOrItsBeginningImpl()
     {
+        const char * pos = text.data();
         const char * end = text.data() + text.size();
         try
         {
-            /// If the parser has stopped inside the text, at a token that the continuation does not change, or
-            /// has thrown an exception there, it does the same again. It stops at the data of an `INSERT` as well,
-            /// but there the data is looked at after the parser, to find its end: a semicolon can end the rows
-            /// of `VALUES`.
-            if (!tokens_of_last_query->replaceEnd(end) && !last_query_is_insert_with_data)
-                return false;
-
-            EndOfQuery end_of_query = readQuery(tokens_of_last_query->get(), end, settings);
-            while (end_of_query.next_query)
+            while (true)
             {
-                /// The continuation has ended the last query of the text and has begun another one.
-                Tokens tokens(end_of_query.next_query, end);
-                end_of_query = readQuery(tokens, end, settings);
+                EndOfQuery end_of_query;
+                if (pos == last_query)
+                {
+                    /// If the parser has looked only at the tokens that the continuation does not change, it does
+                    /// the same again: it has stopped inside the text, or has thrown an exception. The data of
+                    /// an `INSERT` is another matter: it is looked at after the parser, to find its end
+                    /// (a semicolon can end the rows of `VALUES`).
+                    if (!tokens_of_last_query->replaceEnd(end) && !end_of_last_query.inside_insert_data)
+                        return end_of_last_query.parser_reached_end;
+
+                    end_of_query = readQuery(tokens_of_last_query->get(), end, settings);
+                }
+                else
+                {
+                    /// A query before the last one of the text, or after it: the continuation has ended the last
+                    /// query and has begun another one.
+                    Tokens tokens(pos, end);
+                    end_of_query = readQuery(tokens, end, settings);
+                }
+
+                if (!end_of_query.next_query)
+                    return end_of_query.parser_reached_end;
+                pos = end_of_query.next_query;
             }
-            return end_of_query.parser_reached_end;
         }
         catch (const Exception &)
         {
@@ -409,12 +425,11 @@ private:
     String text;
     const size_t text_size;
 
-    /// The tokens of the last query of the text, where the continuations are, or of the query that the parser
-    /// refuses with an exception.
+    /// Where the last query of the text begins, or the query that the parser refuses with an exception,
+    /// its tokens, and what the parser has found at its end, if it has not thrown.
+    const char * last_query = nullptr;
     std::optional<TokensWithMemo> tokens_of_last_query;
-
-    /// The text ends inside the data of an `INSERT`.
-    bool last_query_is_insert_with_data = false;
+    EndOfQuery end_of_last_query;
 };
 
 /// The history is unavailable for a reason that needs no message: the model stays empty and still

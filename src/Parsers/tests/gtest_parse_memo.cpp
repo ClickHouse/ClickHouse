@@ -142,6 +142,44 @@ const std::vector<std::string> queries = {
     "CREATE TABLE t (a UInt64,, b String) ENGINE = Memory",
 };
 
+/// Parses a text with the memo, and then the text with every continuation after it, and checks that it is parsed
+/// the same way as without the memo.
+void checkContinuations(
+    const std::string & beginning, const std::vector<std::string> & continuations_of_text, bool with_space, size_t & checked, size_t & not_parsed_again)
+{
+    std::string text;
+    text.reserve(beginning.size() + 100);
+    text = beginning;
+
+    TokensWithMemo tokens(text.data(), text.data() + text.size());
+    const Parsed first = parse(tokens.get(), text.data() + text.size());
+
+    {
+        Tokens tokens_without_memo(text.data(), text.data() + text.size());
+        ASSERT_EQ(first, parse(tokens_without_memo, text.data() + text.size())) << "First text: " << text;
+    }
+
+    for (const auto & continuation : continuations_of_text)
+    {
+        text.resize(beginning.size());
+        if (with_space)
+            text += ' ';
+        text += continuation;
+        const char * end = text.data() + text.size();
+
+        Tokens tokens_without_memo(text.data(), end);
+        const Parsed expected = parse(tokens_without_memo, end);
+
+        /// Without it, the parser does the same as in the first text.
+        const bool parse_again = tokens.replaceEnd(end);
+        const Parsed with_memo = parse_again ? parse(tokens.get(), end) : first;
+        not_parsed_again += !parse_again;
+
+        ASSERT_EQ(expected, with_memo) << "Text: " << text << "\nIt continues: " << beginning;
+        ++checked;
+    }
+}
+
 }
 
 /// A text that is parsed with the memo of a text with the same beginning is parsed the same way as without it:
@@ -154,45 +192,11 @@ TEST(ParseMemo, SameAsWithoutMemo)
 
     for (const auto & query : queries)
     {
-        const auto query_tokens = tokenize(query);
-        for (const auto & last_token : query_tokens)
+        for (const auto & last_token : tokenize(query))
         {
             const std::string beginning(query.data(), last_token.end);
-
-            std::string text;
-            text.reserve(beginning.size() + 100);
-            text = beginning;
-
-            TokensWithMemo tokens(text.data(), text.data() + text.size());
-            const Parsed first = parse(tokens.get(), text.data() + text.size());
-
-            {
-                Tokens tokens_without_memo(text.data(), text.data() + text.size());
-                ASSERT_EQ(first, parse(tokens_without_memo, text.data() + text.size())) << "First text: " << text;
-            }
-
-            for (const bool with_space : {true, false})
-            {
-                for (const auto & continuation : with_space ? continuations : continuations_without_space)
-                {
-                    text.resize(beginning.size());
-                    if (with_space)
-                        text += ' ';
-                    text += continuation;
-                    const char * end = text.data() + text.size();
-
-                    Tokens tokens_without_memo(text.data(), end);
-                    const Parsed expected = parse(tokens_without_memo, end);
-
-                    /// Without it, the parser does the same as in the first text.
-                    const bool parse_again = tokens.replaceEnd(end);
-                    const Parsed with_memo = parse_again ? parse(tokens.get(), end) : first;
-                    not_parsed_again += !parse_again;
-
-                    ASSERT_EQ(expected, with_memo) << "Text: " << text << "\nIt continues: " << beginning;
-                    ++checked;
-                }
-            }
+            ASSERT_NO_FATAL_FAILURE(checkContinuations(beginning, continuations, true, checked, not_parsed_again));
+            ASSERT_NO_FATAL_FAILURE(checkContinuations(beginning, continuations_without_space, false, checked, not_parsed_again));
         }
     }
 
@@ -201,24 +205,62 @@ TEST(ParseMemo, SameAsWithoutMemo)
     EXPECT_GT(not_parsed_again, 100);
 }
 
-/// The last token of the first text is another token when the next text is right after it.
-TEST(ParseMemo, LastTokenIsLexedAgain)
+/// The lexer looks ahead of what it reads, so with other text after it, a token can be another token, and not only
+/// the last one of the text: `1e`, `+` and `3` are one number, `x`, `'` and `1'` are one string, and `$tag$` is the
+/// beginning of a heredoc if there is `$tag$` anywhere after it. The texts are cut at every byte here.
+TEST(ParseMemo, TokensDependOnWhatIsAfterThem)
 {
+    const std::vector<std::string> texts = {
+        "SELECT 1e+3, 1.5e-3 + 0x1F, 0b11, .5, 1.e5, 1_000, 2e",
+        R"(SELECT x'1F', b'01', 'a''b', "c", `d`, 'e\'f')",
+        "SELECT $tag$ text, 1 $tag$, $a$ AS x, b$c$ FROM t WHERE $tag$ = 1",
+        "SELECT a <=> b, c::d, e -> f, g || h, i != j, k >= l, m == n, o <> p",
+        "SELECT 1 /* comment */ + 2 -- comment\n, 3 - -4, [5, 6].1, t.*, (7).1",
+    };
+
+    const std::vector<std::string> continuations_of_text = {
+        "3", "+3", "-3", "e+3", "e", ".", ".5", "1", "1'", "'", "''", "\"", "`", "x", "x'", "F'", "$", "$tag$", " $tag$", "tag$", "$a$", "a$",
+        ">", "=", "=>", "-", "--", "*", "/", "*/", "/*", "|", ":", "!", "<", "\n", " ", "_1", " AS y", ", 2", ")", "]",
+    };
+
+    size_t checked = 0;
+    size_t not_parsed_again = 0;
+
+    for (const auto & text : texts)
+    {
+        for (size_t size = 1; size <= text.size(); ++size)
+        {
+            const std::string beginning = text.substr(0, size);
+            ASSERT_NO_FATAL_FAILURE(checkContinuations(beginning, continuations_of_text, false, checked, not_parsed_again));
+        }
+    }
+
+    EXPECT_GT(checked, 10000);
+}
+
+/// The text is lexed again with what is after it.
+TEST(ParseMemo, TextIsLexedAgain)
+{
+    auto token_text = [](const Token & token) { return std::string_view(token.begin, token.end); };
+
     std::string text;
     text.reserve(100);
-    text = "SELECT 1.";
+    text = "SELECT 1e+";
 
     TokensWithMemo tokens(text.data(), text.data() + text.size());
-    EXPECT_TRUE(parse(tokens.get(), text.data() + text.size()).parsed);
-    EXPECT_EQ(tokens.get().size(), 3);
+    EXPECT_FALSE(parse(tokens.get(), text.data() + text.size()).parsed);
+    EXPECT_EQ(token_text(tokens.get()[1]), "1e");
+    EXPECT_EQ(token_text(tokens.get()[2]), "+");
 
-    text += "5 AS x";
+    /// The token before the last one of the first text is another token here.
+    text += "3 AS x";
     ASSERT_TRUE(tokens.replaceEnd(text.data() + text.size()));
     const Parsed parsed = parse(tokens.get(), text.data() + text.size());
     EXPECT_TRUE(parsed.parsed);
-    /// `SELECT`, `1.5`, `AS`, `x`, and the end.
-    EXPECT_EQ(tokens.get().size(), 5);
-    EXPECT_EQ(std::string_view(tokens.get()[1].begin, tokens.get()[1].end), "1.5");
+    EXPECT_EQ(parsed.text, "SELECT 1000. AS x");
+    EXPECT_EQ(token_text(tokens.get()[1]), "1e+3");
+    EXPECT_EQ(token_text(tokens.get()[2]), "AS");
+    EXPECT_TRUE(tokens.get()[4].isEnd());
 }
 
 /// The parser stops at a token that is the same in the next text, so the next text is not parsed.
@@ -256,7 +298,7 @@ TEST(ParseMemo, Exception)
     EXPECT_THROW(parser.parse(pos, node, expected), Exception);
     EXPECT_EQ(tokens.get().getMaxPos(), 4);
 
-    /// The sixth token is the last one that is the same in the next text, and it was not looked at.
+    /// The tokens that were looked at are the same in the next text.
     text += " g";
     EXPECT_FALSE(tokens.replaceEnd(text.data() + text.size()));
 }
