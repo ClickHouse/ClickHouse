@@ -66,3 +66,46 @@ $CLICKHOUSE_CLIENT -q "EXPLAIN WHATIF empirical = 2 SELECT * FROM t_hypo_stat WH
 
 $CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS t_hypo_stat"
 $CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS t_hypo_no_stat"
+
+# A condition that no statistic estimates gets a default selectivity, which is not printed as `row_selectivity`.
+$CLICKHOUSE_CLIENT -n -q "
+    SET allow_experimental_statistics = 1;
+    SET materialize_statistics_on_insert = 1;
+
+    DROP TABLE IF EXISTS t_hypo_tok_all;
+    DROP TABLE IF EXISTS t_hypo_tok_none;
+    DROP TABLE IF EXISTS t_hypo_tok_null;
+    CREATE TABLE t_hypo_tok_all (a UInt64, s String STATISTICS(uniq))
+    ENGINE = MergeTree ORDER BY a
+    SETTINGS index_granularity = 10, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, auto_statistics_types = '';
+    CREATE TABLE t_hypo_tok_none AS t_hypo_tok_all;
+    CREATE TABLE t_hypo_tok_null (a UInt64, s Nullable(String) STATISTICS(basic, uniq))
+    ENGINE = MergeTree ORDER BY a
+    SETTINGS index_granularity = 10, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, auto_statistics_types = '';
+
+    INSERT INTO t_hypo_tok_all SELECT number, 'error-1' FROM numbers(100);
+    INSERT INTO t_hypo_tok_none SELECT number, 'info-1' FROM numbers(100);
+    INSERT INTO t_hypo_tok_null SELECT number, if(number % 2 = 0, 'error-1', NULL) FROM numbers(100);
+"
+
+function explain_whatif()
+{
+    local table=$1 index_type=$2 predicate=$3
+    echo "--- ${table}: ${predicate} ---"
+    $CLICKHOUSE_CLIENT -n -q "
+        CREATE HYPOTHETICAL INDEX idx_s ON ${table} (s) TYPE ${index_type} GRANULARITY 1;
+        EXPLAIN WHATIF empirical = 0 SELECT * FROM ${table} WHERE ${predicate};
+    " | grep -E '^\s+status:|^\s+source:|^\s+row_selectivity:'
+}
+
+explain_whatif t_hypo_tok_all "tokenbf_v1(512, 3, 0)" "s = 'error-1'"
+explain_whatif t_hypo_tok_all "tokenbf_v1(512, 3, 0)" "hasToken(s, 'error')"
+explain_whatif t_hypo_tok_none "tokenbf_v1(512, 3, 0)" "hasToken(s, 'error')"
+explain_whatif t_hypo_tok_all "ngrambf_v1(3, 512, 3, 0)" "s LIKE '%error%'"
+explain_whatif t_hypo_tok_all "tokenbf_v1(512, 3, 0)" "s = 'error-1' AND hasToken(s, 'error')"
+explain_whatif t_hypo_tok_all "minmax" "s > 'a'"
+explain_whatif t_hypo_tok_null "minmax" "s > 'a' OR s IS NULL"
+
+$CLICKHOUSE_CLIENT -q "DROP TABLE t_hypo_tok_all"
+$CLICKHOUSE_CLIENT -q "DROP TABLE t_hypo_tok_none"
+$CLICKHOUSE_CLIENT -q "DROP TABLE t_hypo_tok_null"

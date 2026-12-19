@@ -29,10 +29,14 @@ class ConditionSelectivityEstimator : public WithContext
     {
         Float64 true_sel;
         Float64 null_sel;
+        /// A default factor stood in for statistics somewhere in this selectivity.
+        bool uses_default = false;
 
         Selectivity() : true_sel(0), null_sel(0) {}
         explicit Selectivity(Float64 true_sel_) : true_sel(true_sel_), null_sel(0) {}
-        Selectivity(Float64 true_sel_, Float64 null_sel_) : true_sel(true_sel_), null_sel(null_sel_) {}
+        Selectivity(Float64 true_sel_, Float64 null_sel_, bool uses_default_ = false)
+            : true_sel(true_sel_), null_sel(null_sel_), uses_default(uses_default_) {}
+        [[nodiscard]] static Selectivity fromDefaultFactor(Float64 true_sel_) { return {true_sel_, 0, true}; }
         [[nodiscard]] Selectivity applyNot() const;
         [[nodiscard]] Selectivity applyOr(const Selectivity & other) const;
         [[nodiscard]] Selectivity applyAnd(const Selectivity & other) const;

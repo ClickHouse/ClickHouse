@@ -18,3 +18,25 @@ Estimation:
 UNKNOWN_SETTING
 --- invalid value for empirical is rejected ---
 INVALID_SETTING_VALUE
+--- t_hypo_tok_all: s = 'error-1' ---
+  status:       applicable
+  source:           statistical
+  row_selectivity:  100.0%
+--- t_hypo_tok_all: hasToken(s, 'error') ---
+  status:       applicable
+  source:           applicability_only
+--- t_hypo_tok_none: hasToken(s, 'error') ---
+  status:       applicable
+  source:           applicability_only
+--- t_hypo_tok_all: s LIKE '%error%' ---
+  status:       applicable
+  source:           applicability_only
+--- t_hypo_tok_all: s = 'error-1' AND hasToken(s, 'error') ---
+  status:       applicable
+  source:           applicability_only
+--- t_hypo_tok_all: s > 'a' ---
+  status:       applicable
+  source:           applicability_only
+--- t_hypo_tok_null: s > 'a' OR s IS NULL ---
+  status:       applicable
+  source:           applicability_only

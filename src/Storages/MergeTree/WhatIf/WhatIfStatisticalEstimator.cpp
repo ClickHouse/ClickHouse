@@ -64,6 +64,9 @@ bool tryEstimateWithStatistics(
         return false;
 
     auto profile = estimator->estimateRelationProfile(metadata, filter_node);
+    if (profile.selectivity_uses_default)
+        return false;
+
     auto unfiltered = estimator->estimateRelationProfile(metadata);
     if (unfiltered.rows == 0)
         return false;
