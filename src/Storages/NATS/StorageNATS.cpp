@@ -76,6 +76,7 @@ extern const NATSSettingsStreamingHandleErrorMode nats_handle_error_mode;
 extern const NATSSettingsUInt64 nats_max_block_size;
 extern const NATSSettingsUInt64 nats_max_rows_per_message;
 extern const NATSSettingsString nats_consumer_name;
+extern const NATSSettingsString nats_inbox_prefix;
 extern const NATSSettingsNonZeroUInt64 nats_num_consumers;
 extern const NATSSettingsSecretString nats_password;
 extern const NATSSettingsString nats_queue_group;
@@ -208,6 +209,12 @@ StorageNATS::StorageNATS(
             ErrorCodes::BAD_ARGUMENTS,
             "Setting `nats_subjects` must contain at least one subject, and subjects must not be empty");
     }
+
+    const auto inbox_prefix = getContext()->getMacros()->expand((*nats_settings)[NATSSetting::nats_inbox_prefix]);
+    if (inbox_prefix.starts_with('.') || inbox_prefix.ends_with('.') || inbox_prefix.contains("..")
+        || std::any_of(inbox_prefix.begin(), inbox_prefix.end(), [](unsigned char c) { return c <= ' ' || c == 0x7F || c == '*' || c == '>'; }))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Setting `nats_inbox_prefix` must be empty or a NATS subject without wildcards");
+
     auto nats_username = getContext()->getMacros()->expand((*nats_settings)[NATSSetting::nats_username]);
     auto nats_password = getContext()->getMacros()->expand(String((*nats_settings)[NATSSetting::nats_password].value));
     auto nats_token = getContext()->getMacros()->expand(String((*nats_settings)[NATSSetting::nats_token].value));
@@ -240,6 +247,7 @@ StorageNATS::StorageNATS(
     configuration
         = {.url = getContext()->getMacros()->expand((*nats_settings)[NATSSetting::nats_url]),
            .servers = parseList(getContext()->getMacros()->expand((*nats_settings)[NATSSetting::nats_server_list]), ','),
+           .inbox_prefix = inbox_prefix,
            .username = nats_username.empty() ? global_username : nats_username,
            .password = SecretString(nats_password.empty() ? global_password : nats_password),
            .token = SecretString(nats_token.empty() ? global_token : nats_token),
@@ -1540,6 +1548,7 @@ void registerStorageNATS(StorageFactory & factory)
                  "nats_server_list",
                  "nats_subjects",
                  "nats_stream",
+                 "nats_inbox_prefix",
                  "nats_format",
                  "nats_username",
                  "nats_password",
@@ -1601,6 +1610,7 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name [ON CLUSTER cluster]
     [nats_schema = '',]
     [nats_num_consumers = N,]
     [nats_queue_group = 'group_name',]
+    [nats_inbox_prefix = '_INBOX.tenant_a',]
     [nats_secure = false,]
     [nats_max_reconnect = N,]
     [nats_reconnect_wait = N,]
@@ -1629,6 +1639,7 @@ Optional parameters:
 - `nats_schema` – Parameter that must be used if the format requires a schema definition. For example, [Cap'n Proto](https://capnproto.org/) requires the path to the schema file and the name of the root `schema.capnp:Message` object.
 - `nats_stream` – The name of an existing stream in NATS JetStream.
 - `nats_consumer_name` – The name of an existing durable pull consumer in NATS JetStream.
+- `nats_inbox_prefix` – Prefix for reply subjects, including JetStream requests and pull deliveries. If omitted or empty, ClickHouse uses `_INBOX`. For example, set `nats_inbox_prefix = '_INBOX.tenant_a'` when the server allows subscriptions to `_INBOX.tenant_a.>`. Omit the trailing dot and wildcard from the setting.
 - `nats_num_consumers` – The number of consumers per table. Default: `1`. Specify more consumers if the throughput of one consumer is insufficient for NATS core only.
 - `nats_queue_group` – Name for queue group of NATS subscribers. Default is the table name.
 - `nats_max_reconnect` – Deprecated and has no effect, reconnect is performed permanently with nats_reconnect_wait timeout.
