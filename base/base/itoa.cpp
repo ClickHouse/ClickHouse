@@ -4,16 +4,13 @@
 #include <base/defines.h>
 #include <base/extended_types.h>
 #include <base/itoa.h>
+#include <base/simd_intrinsics.h>
 
 #include <array>
 
 #if defined(__x86_64__)
 #    include <cpuid.h>
 #    include <immintrin.h>
-#endif
-
-#if defined(__aarch64__)
-#    include <arm_neon.h>
 #endif
 
 namespace
@@ -619,17 +616,19 @@ ALWAYS_INLINE inline unsigned __int128 divmod_1e18(unsigned __int128 n, uint64_t
     return q;
 }
 
-/// Divide a 256-bit value by 10^18 in place and return the remainder, one limb at a time from the
+/// Divide a 256-bit or a 512-bit value by 10^18 in place and return the remainder, one limb at a time from the
 /// most significant one down. `wide::integer` divides bit by bit, which is ~70 times slower.
 /// The quotient of every step fits into a limb because the previous remainder is below 10^18.
-ALWAYS_INLINE inline uint64_t divmod_1e18(UInt256 & value)
+template <size_t Bits>
+ALWAYS_INLINE inline uint64_t divmod_1e18(wide::integer<Bits, unsigned> & value)
 {
+    using Integer = wide::integer<Bits, unsigned>;
     uint64_t remainder = 0;
-    for (unsigned i = 4; i > 0; --i)
+    for (unsigned i = Bits / 64; i > 0; --i)
     {
         unsigned __int128 current
-            = (static_cast<unsigned __int128>(remainder) << 64) | value.items[UInt256::_impl::little(i - 1)];
-        value.items[UInt256::_impl::little(i - 1)] = static_cast<uint64_t>(divmod_1e18(current, remainder));
+            = (static_cast<unsigned __int128>(remainder) << 64) | value.items[Integer::_impl::little(i - 1)];
+        value.items[Integer::_impl::little(i - 1)] = static_cast<uint64_t>(divmod_1e18(current, remainder));
     }
     return remainder;
 }
@@ -638,27 +637,6 @@ ALWAYS_INLINE inline uint64_t divmod_1e18(UInt256 & value)
 /// 128 and 256 bits above 64 bits: as zmij (https://github.com/vitaut/zmij) does, 16 digits at a time, each chunk of 16
 /// converted in the lanes of one vector.
 /// ----------------------------------------------------------------------------------------------------
-
-using UInt8x16 = uint8_t __attribute__((vector_size(16)));
-using UInt32x8 = UInt32 __attribute__((vector_size(32)));
-using UInt8x32 = uint8_t __attribute__((vector_size(32)));
-
-/// `result[i] = bytes[order[i]]` with every `order[i]` below 16: a byte shuffle with a runtime mask, the one operation
-/// without a vector operator. Elsewhere than x86 and ARM, it is done one byte at a time.
-ALWAYS_INLINE inline UInt8x16 shuffleBytes(UInt8x16 bytes, UInt8x16 order)
-{
-#if defined(__SSSE3__)
-    using Int8x16 = char __attribute__((vector_size(16)));
-    return std::bit_cast<UInt8x16>(__builtin_ia32_pshufb128(std::bit_cast<Int8x16>(bytes), std::bit_cast<Int8x16>(order)));
-#elif defined(__aarch64__)
-    return std::bit_cast<UInt8x16>(vqtbl1q_u8(std::bit_cast<uint8x16_t>(bytes), std::bit_cast<uint8x16_t>(order)));
-#else
-    UInt8x16 result{};
-    for (size_t i = 0; i < 16; ++i)
-        result[i] = bytes[order[i]];
-    return result;
-#endif
-}
 
 /// Together in one object, so that one register holds the address of all of them. C arrays, not `std::array`: an
 /// index loaded from a table cannot be proven in range, and the libc++ hardening would check it on every call.
@@ -713,40 +691,36 @@ ALWAYS_INLINE inline UInt32 digitCount(UInt64 value)
 /// Groups of 4 digits to their characters, each lane with the first in the highest byte, whatever the endianness.
 /// 32-byte vectors use `__builtin_bit_cast`: `std::bit_cast` is a call that returns them in AVX registers, an ABI change
 /// without AVX.
-ALWAYS_INLINE inline UInt8x32 textOfGroups(UInt32x8 groups)
+ALWAYS_INLINE inline UInt8x32 textOfGroups(const UInt32x8 & groups)
 {
-    using UInt16x16 = UInt16 __attribute__((vector_size(32)));
-    using UInt32x16 = UInt32 __attribute__((vector_size(64)));
     UInt32x8 pairs = groups + ((groups * 5243) >> 19) * (65536 - 100);
     UInt16x16 pair_lanes = __builtin_bit_cast(UInt16x16, pairs);
     UInt16x16 tens = __builtin_convertvector((__builtin_convertvector(pair_lanes, UInt32x16) * 6554) >> 16, UInt16x16);
     return __builtin_bit_cast(UInt8x32, pair_lanes + 0x3030 + tens * UInt16(256 - 10));
 }
 
-ALWAYS_INLINE inline UInt8x16 lowHalf(UInt8x32 text)
+ALWAYS_INLINE inline UInt8x16 lowHalf(const UInt8x32 & text)
 {
     return __builtin_shufflevector(text, text, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
 }
 
-ALWAYS_INLINE inline UInt8x16 highHalf(UInt8x32 text)
+ALWAYS_INLINE inline UInt8x16 highHalf(const UInt8x32 & text)
 {
     return __builtin_shufflevector(text, text, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31);
 }
 
 /// Writes the last `length` of the 16 digits in `text`, which are in the order of `order_table`.
-ALWAYS_INLINE inline void writeLastDigits(UInt8x16 text, UInt32 length, const uint8_t * order_table, char * p)
+ALWAYS_INLINE inline void writeLastDigits(const UInt8x16 & text, UInt32 length, const uint8_t * order_table, char * p)
 {
     UInt8x16 order;
-    memcpy(&order, order_table + wide_tables.order_offset[length], 16);
-    text = shuffleBytes(text, order);
-    memcpy(p, &text, 16);
+    SIMD::load(order, order_table + wide_tables.order_offset[length]);
+    SIMD::store(p, SIMD::shuffleBytes(text, order));
 }
 
 /// The digits of `head` and `tail`, both below 10^16, in the two halves of one vector, in the order of `chunk_order`.
 /// As zmij does: each chunk is split into two halves of 8 digits, and all four halves into groups of 4 at once.
 ALWAYS_INLINE inline UInt8x32 textOfTwo(UInt64 head, UInt64 tail)
 {
-    using UInt64x4 = UInt64 __attribute__((vector_size(32)));
     auto head_first = static_cast<UInt32>(head / 100000000);
     auto tail_first = static_cast<UInt32>(tail / 100000000);
     auto head_last = static_cast<UInt32>(head % 100000000);
@@ -766,7 +740,7 @@ ALWAYS_INLINE inline UInt8x32 textOfTwo(UInt64 head, UInt64 tail)
 }
 
 /// All the 32 digits of `textOfTwo` in reading order: on little-endian each 64-bit lane is reversed, as `chunk_order`.
-ALWAYS_INLINE inline UInt8x32 chunksInReadingOrder(UInt8x32 text)
+ALWAYS_INLINE inline UInt8x32 chunksInReadingOrder(const UInt8x32 & text)
 {
     if constexpr (std::endian::native == std::endian::little)
         return __builtin_shufflevector(
@@ -779,15 +753,13 @@ ALWAYS_INLINE inline UInt8x32 chunksInReadingOrder(UInt8x32 text)
 /// Exactly 16 digits of `value` below 10^16, with leading zeros.
 ALWAYS_INLINE inline void writeSixteenDigits(UInt64 value, char * p)
 {
-    UInt8x16 text = lowHalf(chunksInReadingOrder(textOfTwo(value, 0)));
-    memcpy(p, &text, 16);
+    SIMD::store(p, lowHalf(chunksInReadingOrder(textOfTwo(value, 0))));
 }
 
 /// Exactly 32 digits: those of `head` then those of `tail`, both below 10^16, with leading zeros.
 ALWAYS_INLINE inline void writeThirtyTwoDigits(UInt64 head, UInt64 tail, char * p)
 {
-    UInt8x32 text = chunksInReadingOrder(textOfTwo(head, tail));
-    memcpy(p, &text, 32);
+    SIMD::store(p, chunksInReadingOrder(textOfTwo(head, tail)));
 }
 
 /// `head` without leading zeros, then the 16 digits of `tail`, both below 10^16, converted in the two halves of one vector.
@@ -796,8 +768,7 @@ ALWAYS_INLINE inline char * writeHeadAndSixteenDigits(UInt64 head, UInt64 tail, 
     UInt32 length = digitCount(head);
     UInt8x32 text = textOfTwo(head, tail);
     writeLastDigits(lowHalf(text), length, wide_tables.chunk_order, p);
-    UInt8x16 tail_text = highHalf(chunksInReadingOrder(text));
-    memcpy(p + length, &tail_text, 16);
+    SIMD::store(p + length, highHalf(chunksInReadingOrder(text)));
     return p + length + 16;
 }
 
@@ -1005,6 +976,37 @@ ALWAYS_INLINE inline char * writeSIntText(const T & x, char * pos)
         return writeUIntText(UnsignedT(value), pos);
     }
 }
+
+/// The 512-bit integers are rarely used, so their writers are small rather than fast: they call the writer
+/// of the 256-bit integers instead of having it inlined, and there is one copy of them.
+/// Groups of 18 digits are split off from the low end until the rest fits into 256 bits. Every division
+/// by 10^18 removes almost 60 bits, so five of them bring any 512-bit value below 2^256.
+NO_INLINE char * writeUInt512Text(UInt512 x, char * p)
+{
+    uint64_t groups[5];
+    size_t num_groups = 0;
+
+    while (x.items[UInt512::_impl::little(7)] || x.items[UInt512::_impl::little(6)]
+        || x.items[UInt512::_impl::little(5)] || x.items[UInt512::_impl::little(4)])
+    {
+        groups[num_groups] = divmod_1e18(x);
+        ++num_groups;
+    }
+
+    p = itoa(
+        UInt256{x.items[UInt512::_impl::little(0)], x.items[UInt512::_impl::little(1)],
+                x.items[UInt512::_impl::little(2)], x.items[UInt512::_impl::little(3)]},
+        p);
+
+    while (num_groups)
+    {
+        --num_groups;
+        writeFixedDigits(groups[num_groups], 18, p);
+        p += 18;
+    }
+
+    return p;
+}
 }
 
 using itoa_impl::byteShift;
@@ -1053,9 +1055,24 @@ char * itoa(const Int256 & i, char * p)
     return writeSIntText(i, p);
 }
 
+char * itoa(const UInt512 & i, char * p)
+{
+    return writeUInt512Text(i, p);
+}
+
+char * itoa(const Int512 & i, char * p)
+{
+    /// The negation is done on the unsigned value, so that the minimal number, which has no positive
+    /// counterpart, gives its absolute value 2^511 as well.
+    if (i < 0)
+        return writeUInt512Text(-static_cast<UInt512>(i), writeLeadingMinus(p));
+
+    return writeUInt512Text(static_cast<UInt512>(i), p);
+}
+
 char * writeFixedDigits(UInt64 value, UInt32 width, char * p)
 {
-    chassert(width <= std::numeric_limits<UInt256>::digits10);
+    chassert(width <= std::numeric_limits<UInt512>::digits10);
 #if defined(__x86_64__)
     if (has_avx512_ifma && width >= 1 && width <= 19)
         return avx512ifma::fixedDigits(p, value, width);
@@ -1143,6 +1160,42 @@ char * writeFixedDigits(const UInt256 & value, UInt32 width, char * p)
     }
 
     return writeFixedDigitsAbove128(value, width, p);
+}
+
+char * writeFixedDigits(const UInt512 & value, UInt32 width, char * p)
+{
+    char * const end = p + width;
+    UInt512 rest = value;
+
+    const auto fits_into_256_bits = [&]
+    {
+        return rest.items[UInt512::_impl::little(7)] == 0 && rest.items[UInt512::_impl::little(6)] == 0
+            && rest.items[UInt512::_impl::little(5)] == 0 && rest.items[UInt512::_impl::little(4)] == 0;
+    };
+
+    /// Groups of 18 digits are split off from the low end while the rest does not fit into 256 bits.
+    while (width > 18 && !fits_into_256_bits())
+    {
+        uint64_t block = divmod_1e18(rest);
+        writeFixedDigits(block, 18, p + width - 18);
+        width -= 18;
+    }
+
+    if (fits_into_256_bits())
+    {
+        writeFixedDigits(
+            UInt256{rest.items[UInt512::_impl::little(0)], rest.items[UInt512::_impl::little(1)],
+                    rest.items[UInt512::_impl::little(2)], rest.items[UInt512::_impl::little(3)]},
+            width, p);
+    }
+    else
+    {
+        /// At most 18 digits are left, and they are the remainder of one more division.
+        uint64_t block = divmod_1e18(rest);
+        writeFixedDigits(block, width, p);
+    }
+
+    return end;
 }
 
 void setUseAVX512ItoaForTests([[maybe_unused]] bool value)
