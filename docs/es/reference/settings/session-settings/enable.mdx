@@ -463,6 +463,36 @@ Habilita la estrategia de fusión con límite de memoria para los resultados par
 
 Si la agregación en los servidores remotos se realiza en el orden de las claves de `GROUP BY` (consulte `optimize_aggregation_in_order`), los servidores remotos envían los resultados parciales ordenados por dichas claves y el initiator los fusiona en orden, por lo que solo mantiene en memoria una pequeña parte del estado de agregación en cada momento.
 
+## enable_minlz_codec {#enable_minlz_codec}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nueva configuración para habilitar el códec de compresión experimental `MinLZ`."}]}]} />
+
+Habilita el códec de compresión `MinLZ`.
+
+## enable_misa77_codec {#enable_misa77_codec}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nueva configuración para habilitar el códec de compresión experimental `MISA77`."}]}]} />
+
+Habilita el códec de compresión `MISA77`.
+
+## enable_mssql {#enable_mssql}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nuevo ajuste."}]}]} />
+
+Habilita el motor de tabla `MSSQL` y la función de tabla `mssql` para la integración con Microsoft SQL Server.
+
 ## enable_multiple_prewhere_read_steps {#enable_multiple_prewhere_read_steps}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -501,6 +531,16 @@ Utilice `allow_nullable_tuple_in_extracted_subcolumns` para controlar si las sub
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "Se añadió un alias para la configuración `allow_experimental_object_storage_queue_hive_partitioning`."}]}, {"id": "row-2","items": [{"label": "26.1"},{"label": "0"},{"label": "Nuevo ajuste."}]}]} />
 
 Permite usar la partición de estilo Hive con los motores `S3Queue`/`AzureQueue`
+
+## enable_oracle {#enable_oracle}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nuevo ajuste."}]}]} />
+
+Habilita el motor de tabla `Oracle` y la función de tabla `oracle` para la integración con Oracle Database.
 
 ## enable_order_by_all {#enable_order_by_all}
 
@@ -686,7 +726,7 @@ Valores posibles:
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "Nuevo ajuste. En 26.10, las tablas hash de la unión `parallel_hash` usaban el modo Robin Hood cuando crecían, lo que ahorra memoria pero puede ralentizar las uniones grandes."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "Nuevo ajuste. Ninguna versión usaba de forma predeterminada el modo Robin Hood para las tablas hash de las uniones, salvo las 26.10 anteriores a la 26.10.15."}]}]} />
 
 Hace que las tablas hash de una unión hash que divide su tabla hash en partes (consulte `hash_join_layout`) pasen al modo Robin Hood cuando crecen, tal como hacen las tablas hash de agregación. Así, una tabla derecha con más de unos 8 millones de claves ocupa hasta la mitad de memoria para su tabla hash, aunque las búsquedas de la unión pueden ser más lentas, según las claves.
 
@@ -736,6 +776,10 @@ Ten en cuenta que esta es una configuración de compatibilidad del analizador pa
 
 Si está habilitado, todas las subconsultas dentro de una misma consulta compartirán la misma StorageSnapshot para cada tabla.
 Esto garantiza una vista coherente de los datos en toda la consulta, incluso si se accede varias veces a la misma tabla.
+
+Esta configuración solo se aplica a las tablas de la familia `MergeTree`.
+Las tablas de otros motores, como `Iceberg`, no comparten instantánea.
+Una consulta que lea una de estas tablas más de una vez puede ver datos diferentes en cada lectura.
 
 Esto es necesario para consultas en las que la consistencia interna de las partes de datos es importante. Ejemplo:
 
@@ -798,6 +842,16 @@ Un servidor de una versión anterior no puede adjuntar una tabla con códecs de 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "0"},{"label": "Nueva configuración para habilitar de forma individual el códec de compresión experimental `SZ3`, sin `allow_experimental_codecs`."}]}]} />
 
 Habilita el códec de compresión `SZ3`.
+
+## enable_t64_codec_mask_variants {#enable_t64_codec_mask_variants}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nueva configuración para habilitar las variantes experimentales `byte_mask` y `bit_mask` del códec de compresión `T64`."}]}]} />
+
+Permite usar las variantes experimentales `byte_mask` y `bit_mask` del códec de compresión `T64`.
 
 ## enable_table_namespaces {#enable_table_namespaces}
 

@@ -16,5 +16,8 @@ add_library(_sqlite ${SRCS})
 if (NOT OS_WINDOWS)
     target_compile_definitions(_sqlite PRIVATE HAVE_LOCALTIME_R=1 HAVE_GMTIME_R=1)
 endif ()
+# SQLite database files are not trusted (see `hardenSQLiteConnection`): their schema may not call functions with side
+# effects, extensions cannot be loaded, and no file is memory-mapped (a file truncated by another process is a SIGBUS).
+target_compile_definitions(_sqlite PRIVATE SQLITE_TRUSTED_SCHEMA=0 SQLITE_OMIT_LOAD_EXTENSION=1 SQLITE_MAX_MMAP_SIZE=0)
 target_include_directories(_sqlite SYSTEM PUBLIC "${LIBRARY_DIR}")
 add_library(ch_contrib::sqlite ALIAS _sqlite)

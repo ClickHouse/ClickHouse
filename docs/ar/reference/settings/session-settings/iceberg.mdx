@@ -38,11 +38,16 @@ import { ExperimentalBadge } from "/snippets/ar/components/ExperimentalBadge/Exp
 
 <SettingsInfoBlock type="UInt64" default_value="100" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "100"},{"label": "مُوائَم مع القيمة الافتراضية الموثّقة لخاصية جدول Iceberg ‏`commit.manifest.min-count-to-merge` (100)، انظر https:\/\/iceberg.apache.org\/docs\/1.5.2\/configuration\/."}]}, {"id": "row-2","items": [{"label": "26.7"},{"label": "30"},{"label": "إعداد جديد للتحكم في دمج ملفات manifest لجداول Iceberg."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "100"},{"label": "مُوائَم مع القيمة الافتراضية الموثّقة لخاصية جدول Iceberg ‏`commit.manifest.min-count-to-merge` (100)، انظر https:\/\/iceberg.apache.org\/docs\/1.5.2\/configuration\/."}]}, {"id": "row-2","items": [{"label": "26.7"},{"label": "30"},{"label": "إعداد جديد للتحكم في دمج ملفات البيان لجداول Iceberg."}]}]} />
 
-الحد الأدنى لعدد ملفات manifest المطلوب لبدء دمج يقتصر على ملفات manifest عبر OPTIMIZE TABLE ... MANIFEST.
-إذا كان العدد الحالي لملفات manifest أقل من هذه العتبة أو مساويًا لها، فسيتم تخطي الدمج.
-يتطلب تفعيل allow&#95;experimental&#95;iceberg&#95;compaction.
+الحد الأدنى لعدد ملفات البيان المطلوب لبدء دمج يقتصر على ملفات البيان عبر `OPTIMIZE TABLE ... MANIFEST`.
+إذا كان العدد الحالي لملفات البيان أقل من هذه العتبة أو مساويًا لها، فسيتم تخطي الدمج.
+يتطلب `OPTIMIZE TABLE ... MANIFEST` تفعيل `allow_experimental_iceberg_compaction`.
+
+عند تنفيذ `INSERT` في جدول Iceberg، تُدمَج ملفات بيان البيانات الصغيرة الخاصة باللقطة الحالية ضمن عملية التثبيت نفسها إذا كان
+عددها في اللقطة الجديدة سيتجاوز هذه العتبة، ما لم يكن
+[iceberg&#95;insert&#95;merge&#95;manifests](/ar/reference/settings/session-settings/iceberg-insert#iceberg_insert_merge_manifests) معطّلًا. وتكون لخاصية جدول Iceberg
+‏`commit.manifest.min-count-to-merge` الأسبقية على هذا الإعداد في عمليات `INSERT`.
 
 القيمة الافتراضية تعكس القيمة الافتراضية الموثّقة لخاصية جدول Iceberg ‏`commit.manifest.min-count-to-merge` (100)،
 انظر https://iceberg.apache.org/docs/1.5.2/configuration/.
