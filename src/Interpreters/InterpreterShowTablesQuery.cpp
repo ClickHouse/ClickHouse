@@ -194,6 +194,9 @@ String InterpreterShowTablesQuery::getRewrittenQuery()
     else
         rewritten_query << "database = " << DB::quote << database;
 
+    if (query.views)
+        rewritten_query << (query.materialized ? " AND engine = 'MaterializedView'" : " AND engine IN ('View', 'MaterializedView')");
+
     if (query.has_like)
         rewritten_query
             << " AND name "
