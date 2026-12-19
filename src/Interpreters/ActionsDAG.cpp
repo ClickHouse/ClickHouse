@@ -4324,53 +4324,47 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
     auto is_runtime_filter = [](const Node * conjunct)
     { return anyReachableNode({conjunct}, [](const Node * node) { return node->is_runtime_filter_id; }); };
 
-    /// A copy also runs on the other side's rows that cannot match, among them the rows with a NULL key or a NULL in it,
-    /// so it is not copied if a function in it that is executed on a value computed from such a NULL can throw.
+    /// A copy also runs on the other side's rows that cannot match, among them the rows with a NULL key or a NULL in it.
+    /// A function is executed on the value behind a NULL as well, so the conjunct is not copied if a function in it that
+    /// reads a value computed from such a key can throw.
     /// A NULL key of a plain equality is skipped by the copy itself (see `skipNullKeysBeforeThrowingAtoms`),
     /// so only a NULL key of `<=>` and a NULL inside a `Tuple`, `Array` or `Map` key are considered here.
-    enum class OnNullKey : uint8_t { None, Null, Other };
     auto may_throw_on_null_key = [&](const Node * conjunct)
     {
         if (is_runtime_filter(conjunct))
             return false;
 
-        std::unordered_map<const Node *, OnNullKey> values;
+        std::unordered_map<const Node *, bool> reads_null_key;
         for (const auto * leaf : both_streams_allowed_nodes)
         {
             const auto expression_it = equivalent_expression_nodes.find(leaf);
             const auto & key_name = expression_it != equivalent_expression_nodes.end() ? expression_it->second : leaf->result_name;
-            if (hasTypeThatCanContainNulls(removeLowCardinalityAndNullable(leaf->result_type)))
-                values.emplace(leaf, OnNullKey::Other);
-            else if (isNullableOrLowCardinalityNullable(leaf->result_type) && !null_rejecting_equivalent_columns.contains(key_name))
-                values.emplace(leaf, OnNullKey::Null);
-            else
-                values.emplace(leaf, OnNullKey::None);
+            reads_null_key.emplace(
+                leaf,
+                hasTypeThatCanContainNulls(removeLowCardinalityAndNullable(leaf->result_type))
+                    || (isNullableOrLowCardinalityNullable(leaf->result_type) && !null_rejecting_equivalent_columns.contains(key_name)));
         }
 
         bool may_throw = false;
-        computeForNodes<OnNullKey>({conjunct}, values, [&](const Node * node)
+        computeForNodes<bool>({conjunct}, reads_null_key, [&](const Node * node)
         {
             if (node->type == ActionType::ALIAS)
-                return values.at(node->children.front());
+                return reads_null_key.at(node->children.front());
             if (node->type != ActionType::FUNCTION || node->column)
-                return OnNullKey::None;
+                return false;
 
-            bool reads_null = false;
-            bool reads_other = false;
+            bool reads = false;
             DataTypesWithConstInfo arguments;
             arguments.reserve(node->children.size());
             for (const auto * child : node->children)
             {
                 arguments.push_back({child->result_type, child->column != nullptr, child->column.get()});
-                reads_null |= values.at(child) == OnNullKey::Null;
-                reads_other |= values.at(child) == OnNullKey::Other;
+                reads |= reads_null_key.at(child);
             }
-            if (!reads_null && !reads_other)
-                return OnNullKey::None;
-            if (!reads_other && node->function && node->function->isNullPropagating(node->result_type))
-                return OnNullKey::Null;
+            if (!reads)
+                return false;
             may_throw |= node->function_base->canThrow(arguments);
-            return OnNullKey::Other;
+            return true;
         });
         return may_throw;
     };
