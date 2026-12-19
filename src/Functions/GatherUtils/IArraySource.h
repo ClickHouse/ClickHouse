@@ -1,7 +1,11 @@
 #pragma once
 
 #include <Columns/ColumnArray.h>
+#include <Common/Exception.h>
 #include <Functions/GatherUtils/ArraySourceVisitor.h>
+#include <base/demangle.h>
+
+#include <typeinfo>
 
 namespace DB
 {
@@ -19,7 +23,7 @@ struct IArraySource
     virtual ~IArraySource() = default;
 
     [[nodiscard]] virtual size_t getSizeForReserve() const = 0;
-    [[nodiscard]] virtual const typename ColumnArray::Offsets & getOffsets() const = 0;
+    [[nodiscard]] virtual ColumnArray::OffsetsView getOffsets() const = 0;
     [[nodiscard]] virtual size_t getColumnSize() const = 0;
     [[nodiscard]] virtual bool isConst() const { return false; }
     [[nodiscard]] virtual bool isNullable() const { return false; }

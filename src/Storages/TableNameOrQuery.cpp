@@ -103,7 +103,7 @@ std::optional<String> tryGetQueryFunctionArgument(const ASTPtr & argument, const
 
 static String quoteExternalIdentifier(const String & name, IdentifierQuotingStyle identifier_quoting_style)
 {
-    if (identifier_quoting_style == IdentifierQuotingStyle::BackticksMySQL)
+    if (identifier_quoting_style == IdentifierQuotingStyle::BackticksMySQL || identifier_quoting_style == IdentifierQuotingStyle::BackticksMySQLRemote)
         return backQuoteMySQL(name);
     if (identifier_quoting_style == IdentifierQuotingStyle::DoubleQuotes)
         return doubleQuoteString(name);
@@ -134,7 +134,8 @@ String buildQueryForExternalDatabaseSubquery(
             out << quoteExternalIdentifier(column, identifier_quoting_style);
         }
     }
-    out << " FROM (" << query << ") AS __subquery";
+    /// The parenthesis is on a new line, so that a comment at the end of the query does not hide it.
+    out << " FROM (" << query << "\n) AS __subquery";
     return out.str();
 }
 
