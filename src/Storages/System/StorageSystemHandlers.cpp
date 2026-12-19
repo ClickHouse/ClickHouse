@@ -12,6 +12,7 @@
 #include <Parsers/ParserCreateHandlerQuery.h>
 #include <Parsers/parseQuery.h>
 #include <Common/SQLDefinedHandlers/SQLDefinedHandler.h>
+#include <Common/SQLDefinedHandlers/SQLDefinedHandlersBackup.h>
 #include <Common/SQLDefinedHandlers/SQLDefinedHandlersFactory.h>
 
 
@@ -22,14 +23,14 @@ ColumnsDescription StorageSystemHandlers::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"name", std::make_shared<DataTypeString>(), "Name of the handler."},
-        {"protocol", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "Composable protocol the handler is restricted to, or NULL if the handler is active on all HTTP endpoints (the built-in `http`/`https` ports and every HTTP-type composable protocol listener)."},
-        {"url_match_type", std::make_shared<DataTypeString>(), "How the URL is matched: exact, prefix or regexp."},
-        {"url", std::make_shared<DataTypeString>(), "The URL pattern that the handler matches."},
-        {"methods", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "Allowed HTTP methods."},
-        {"type", std::make_shared<DataTypeString>(), "The handler type (only `query` is supported)."},
-        {"query", std::make_shared<DataTypeString>(), "The SQL query executed by the handler. Secrets are hidden unless the user is allowed to see them."},
-        {"create_query", std::make_shared<DataTypeString>(), "The CREATE HANDLER statement. Secrets are hidden unless the user is allowed to see them."},
+        {"name", make_intrusive<DataTypeString>(), "Name of the handler."},
+        {"protocol", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "Composable protocol the handler is restricted to, or NULL if the handler is active on all HTTP endpoints (the built-in `http`/`https` ports and every HTTP-type composable protocol listener)."},
+        {"url_match_type", make_intrusive<DataTypeString>(), "How the URL is matched: exact, prefix or regexp."},
+        {"url", make_intrusive<DataTypeString>(), "The URL pattern that the handler matches."},
+        {"methods", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "Allowed HTTP methods."},
+        {"type", make_intrusive<DataTypeString>(), "The handler type (only `query` is supported)."},
+        {"query", make_intrusive<DataTypeString>(), "The SQL query executed by the handler. Secrets are hidden unless the user is allowed to see them."},
+        {"create_query", make_intrusive<DataTypeString>(), "The CREATE HANDLER statement. Secrets are hidden unless the user is allowed to see them."},
     };
 }
 
@@ -99,6 +100,18 @@ void StorageSystemHandlers::fillData(MutableColumns & res_columns, ContextPtr co
         res_columns[col++]->insert(format({context, *create_query.query}));
         res_columns[col++]->insert(format({context, *ast}));
     }
+}
+
+void StorageSystemHandlers::backupData(
+    BackupEntriesCollector & backup_entries_collector, const String & data_path_in_backup, const std::optional<ASTs> & /* partitions */)
+{
+    backupSQLDefinedHandlers(backup_entries_collector, data_path_in_backup);
+}
+
+void StorageSystemHandlers::restoreDataFromBackup(
+    RestorerFromBackup & restorer, const String & data_path_in_backup, const std::optional<ASTs> & /* partitions */)
+{
+    restoreSQLDefinedHandlers(restorer, data_path_in_backup);
 }
 
 }
