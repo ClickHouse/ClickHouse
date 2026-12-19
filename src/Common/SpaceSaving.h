@@ -366,6 +366,9 @@ public:
         return new_list;
     }
 
+    /// All counters, in no particular order.
+    [[nodiscard]] const auto & getCounters() const { return counter_list; }
+
     void write(WriteBuffer & wb) const
     {
         std::vector<Counter> new_list;
