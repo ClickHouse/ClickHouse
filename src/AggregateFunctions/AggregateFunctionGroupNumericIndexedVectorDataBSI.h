@@ -2177,6 +2177,12 @@ public:
     /// return origin_vector(this)[index]
     [[nodiscard]] ValueType getValue(IndexType index) const
     {
+        if constexpr (std::is_integral_v<ValueType>)
+        {
+            if (this->fraction_bit_num > 0)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "fraction_bit_num should be zero when value type is Int/UInt");
+        }
+
         UInt64 scaled_value = this->getScaledValue(index);
         if (!this->isValueTypeSigned())
             return static_cast<ValueType>(scaled_value);

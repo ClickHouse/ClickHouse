@@ -26,3 +26,13 @@ FROM (SELECT numericIndexedVectorPointwiseSubtract(
 
 SELECT 'non-constant index', i, numericIndexedVectorGetValue(v, i)
 FROM (SELECT numericIndexedVectorBuild(map(1::UInt32, -1::Float64, 2::UInt32, 2.5::Float64)) AS v, arrayJoin([1, 2, 3])::UInt32 AS i);
+
+WITH
+    (SELECT groupNumericIndexedVectorState('BSI', 33, 1)(1::UInt32, 2147483648::Float64)) AS source,
+    CAST(CAST(source AS String) AS AggregateFunction(groupNumericIndexedVector, UInt32, Int32)) AS v
+SELECT numericIndexedVectorGetValue(v, 1); -- { serverError BAD_ARGUMENTS }
+
+WITH
+    (SELECT groupNumericIndexedVectorState('BSI', 33, 1)(1::UInt32, 1.5::Float64)) AS source,
+    CAST(CAST(source AS String) AS AggregateFunction(groupNumericIndexedVector, UInt32, UInt32)) AS v
+SELECT numericIndexedVectorGetValue(v, 1); -- { serverError BAD_ARGUMENTS }
