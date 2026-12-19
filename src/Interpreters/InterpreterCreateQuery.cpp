@@ -76,6 +76,7 @@
 #include <Storages/StorageReplicatedMergeTree.h>
 #include <Storages/TimeSeries/normalizeTimeSeriesDefinition.h>
 
+#include <Disks/IDisk.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ExternalDictionariesLoader.h>
@@ -465,6 +466,10 @@ BlockIO InterpreterCreateQuery::createDatabase(ASTCreateQuery & create)
 
     bool added = false;
     bool renamed = false;
+    /// Held across both the commit rename and its rollback below; tmp and final share one directory.
+    SyncGuardPtr metadata_dir_sync_guard;
+    if (need_write_metadata && getContext()->getSettingsRef()[Setting::fsync_metadata])
+        metadata_dir_sync_guard = default_db_disk->getDirectorySyncGuard(pathToGenericString(metadata_file_path.parent_path()));
     try
     {
         /// TODO Attach db only after it was loaded. Now it's not possible because of view dependencies
