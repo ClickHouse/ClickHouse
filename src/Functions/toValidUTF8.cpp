@@ -3,20 +3,10 @@
 #include <Functions/FunctionStringToString.h>
 #include <IO/WriteBufferFromVector.h>
 #include <IO/WriteHelpers.h>
-#include <Poco/UTF8Encoding.h>
+#include <IO/writeValidUTF8.h>
+#include <Common/isValidUTF8.h>
 
-#include <string_view>
-
-#include <base/simd.h>
-
-#ifdef __SSE2__
-#    include <emmintrin.h>
-#endif
-
-#if defined(__aarch64__) && defined(__ARM_NEON)
-#    include <arm_neon.h>
-#      pragma clang diagnostic ignored "-Wreserved-identifier"
-#endif
+#include <cstring>
 
 namespace DB
 {
@@ -26,107 +16,14 @@ namespace ErrorCodes
     extern const int ILLEGAL_COLUMN;
 }
 
-extern const UInt8 length_of_utf8_sequence[256];
-
 namespace
 {
 
 struct ToValidUTF8Impl
 {
-    static void toValidUTF8One(const char * begin, const char * end, WriteBuffer & write_buffer)
-    {
-        static constexpr std::string_view replacement = "\xEF\xBF\xBD";
-
-        const char * p = begin;
-        const char * valid_start = begin;
-
-        /// The last recorded character was `replacement`.
-        bool just_put_replacement = false;
-
-        auto put_valid = [&write_buffer, &just_put_replacement](const char * data, size_t len)
-        {
-            if (len == 0)
-                return;
-            just_put_replacement = false;
-            write_buffer.write(data, len);
-        };
-
-        auto put_replacement = [&write_buffer, &just_put_replacement]()
-        {
-            if (just_put_replacement)
-                return;
-            just_put_replacement = true;
-            write_buffer.write(replacement.data(), replacement.size());
-        };
-
-        while (p < end)
-        {
-#ifdef __SSE2__
-            /// Fast skip of ASCII
-            static constexpr size_t SIMD_BYTES = 16;
-            const char * simd_end = p + (end - p) / SIMD_BYTES * SIMD_BYTES;
-
-            while (p < simd_end && !_mm_movemask_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i *>(p))))
-                p += SIMD_BYTES;
-
-            if (!(p < end))
-                break;
-#elif defined(__aarch64__) && defined(__ARM_NEON)
-            /// Fast skip of ASCII for aarch64.
-            static constexpr size_t SIMD_BYTES = 16;
-            const char * simd_end = p + (end - p) / SIMD_BYTES * SIMD_BYTES;
-            /// Other options include
-            /// vmaxvq_u8(input) < 0b10000000;
-            /// Used by SIMDJSON, has latency 3 for M1, 6 for everything else
-            /// SIMDJSON uses it for 64 byte masks, so it's a little different.
-            /// vmaxvq_u32(vandq_u32(input, vdupq_n_u32(0x80808080))) // u32 version has latency 3
-            /// shrn version has universally <=3 cycles, on servers 2 cycles.
-            while (p < simd_end && getNibbleMask(vcgeq_u8(vld1q_u8(reinterpret_cast<const uint8_t *>(p)), vdupq_n_u8(0x80))) == 0)
-                p += SIMD_BYTES;
-
-            if (!(p < end))
-                break;
-#endif
-
-            size_t len = length_of_utf8_sequence[static_cast<unsigned char>(*p)];
-
-            if (len > 4)
-            {
-                /// Invalid start of sequence. Skip one byte.
-                put_valid(valid_start, p - valid_start);
-                put_replacement();
-                ++p;
-                valid_start = p;
-            }
-            else if (p + len > end)
-            {
-                /// Sequence was not fully written to this buffer.
-                break;
-            }
-            else if (Poco::UTF8Encoding::isLegal(reinterpret_cast<const unsigned char *>(p), static_cast<int>(len)))
-            {
-                /// Valid sequence.
-                p += len;
-            }
-            else
-            {
-                /// Invalid sequence. Skip just first byte.
-                put_valid(valid_start, p - valid_start);
-                put_replacement();
-                ++p;
-                valid_start = p;
-            }
-        }
-
-        put_valid(valid_start, p - valid_start);
-
-        if (p != end)
-            put_replacement();
-    }
-
     static void vector(
-        const ColumnString::Chars & data,
-        const ColumnString::Offsets & offsets,
+        ColumnString::CharsView data,
+        ColumnString::OffsetsView offsets,
         ColumnString::Chars & res_data,
         ColumnString::Offsets & res_offsets,
         size_t input_rows_count)
@@ -135,20 +32,77 @@ struct ToValidUTF8Impl
         res_data.resize(data.size());
         res_offsets.resize(input_rows_count);
 
-        size_t prev_offset = 0;
         WriteBufferFromVector<ColumnString::Chars> write_buffer(res_data);
-        for (size_t i = 0; i < input_rows_count; ++i)
+        const auto * chars = reinterpret_cast<const char *>(data.data());
+        auto * res = res_offsets.data();
+        auto row_begin = [&](size_t i) { return offsets[static_cast<ssize_t>(i) - 1]; };
+        /// Whether each row of a block is valid, from one pass over its bytes, which also copies the valid rows at its
+        /// start. A later run of valid rows is copied at once, and only the other rows are converted one by one. The
+        /// first block is small, in case most rows are invalid, and each block with few invalid rows doubles the next
+        /// one.
+        static constexpr size_t min_block_rows = 256;
+        static constexpr size_t max_block_rows = 4096;
+        /// The bytes of an invalid row are scanned twice, so after a block with many of them this many rows are
+        /// converted one at a time, which scans each row once.
+        static constexpr size_t rows_by_row_after_invalid = 16384;
+        size_t block_rows = min_block_rows;
+        UInt8 valid[max_block_rows];
+        size_t row = 0;
+        while (row < input_rows_count)
         {
-            const char * haystack_data = reinterpret_cast<const char *>(&data[prev_offset]);
-            const size_t haystack_size = offsets[i] - prev_offset;
-            toValidUTF8One(haystack_data, haystack_data + haystack_size, write_buffer);
-            res_offsets[i] = write_buffer.count();
-            prev_offset = offsets[i];
+            const size_t block = row;
+            const size_t block_end = std::min(input_rows_count, block + block_rows);
+            bool copied = write_buffer.available() >= offsets[block_end - 1] - row_begin(block);
+            if (copied)
+                UTF8::isValidUTF8RowsCopy(data.data(), offsets.data() + block, block_end - block, valid, reinterpret_cast<UInt8 *>(write_buffer.position()));
+            else
+                UTF8::isValidUTF8Rows(data.data(), offsets.data() + block, 0, block_end - block, valid);
+            size_t invalid_rows = 0;
+            while (row < block_end)
+            {
+                const auto * invalid = static_cast<const UInt8 *>(memchr(valid + (row - block), 0, block_end - row));
+                const size_t run_end = invalid ? block + (invalid - valid) : block_end;
+                if (run_end != row)
+                {
+                    const size_t in_begin = row_begin(row);
+                    const size_t out_begin = write_buffer.count();
+                    const size_t size = offsets[run_end - 1] - in_begin;
+                    if (copied)
+                        write_buffer.position() += size;
+                    else
+                        write_buffer.write(chars + in_begin, size);
+                    for (size_t i = row; i < run_end; ++i)
+                        res[i] = out_begin + (offsets[i] - in_begin);
+                    row = run_end;
+                }
+                copied = false;
+                if (row < block_end)
+                {
+                    writeValidUTF8(chars + row_begin(row), chars + offsets[row], write_buffer);
+                    res[row] = write_buffer.count();
+                    ++row;
+                    ++invalid_rows;
+                }
+            }
+            if (invalid_rows > (block_end - block) / 4)
+            {
+                block_rows = min_block_rows;
+                const size_t by_row_end = std::min(input_rows_count, row + rows_by_row_after_invalid);
+                for (; row < by_row_end; ++row)
+                {
+                    writeValidUTF8(chars + row_begin(row), chars + offsets[row], write_buffer);
+                    res[row] = write_buffer.count();
+                }
+            }
+            else
+            {
+                block_rows = std::min(block_rows * 2, max_block_rows);
+            }
         }
         write_buffer.finalize();
     }
 
-    [[noreturn]] static void vectorFixed(const ColumnString::Chars &, size_t, ColumnString::Chars &, size_t)
+    [[noreturn]] static void vectorFixed(ColumnString::CharsView, size_t, ColumnString::Chars &, size_t)
     {
         throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Column of type FixedString is not supported by toValidUTF8 function");
     }
@@ -176,8 +130,8 @@ When multiple consecutive invalid characters are found, they are collapsed into 
     FunctionDocumentation::Examples examples = {
     {
         "Usage example",
-        R"(SELECT toValidUTF8('\\x61\\xF0\\x80\\x80\\x80b'))",
-        R"(\\x61\\xF0\\x80\\x80\\x80b
+        R"(SELECT toValidUTF8('\x61\xF0\x80\x80\x80b'))",
+        R"(a�b
         )"
     }
     };
