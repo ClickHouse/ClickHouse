@@ -193,11 +193,14 @@ ALTER TABLE t_memory_add_default_row_set ADD COLUMN r UInt64 DEFAULT rowNumberIn
 ALTER TABLE t_memory_add_default_row_set ADD COLUMN s UInt64 DEFAULT r * 10;
 ALTER TABLE t_memory_add_default_row_set ADD COLUMN t Tuple(a UInt64) DEFAULT tuple(rowNumberInBlock());
 ALTER TABLE t_memory_add_default_row_set ADD COLUMN c UInt64 DEFAULT t.a;
+ALTER TABLE t_memory_add_default_row_set ADD COLUMN e Tuple(a UInt64) EPHEMERAL tuple(rowNumberInBlock());
+ALTER TABLE t_memory_add_default_row_set ADD COLUMN ce UInt64 DEFAULT e.a;
 SELECT count() FROM (EXPLAIN actions = 1 SELECT k FROM t_memory_add_default_row_set WHERE r = 1 ORDER BY k LIMIT 1 SETTINGS use_query_condition_cache = 0)
 WHERE explain LIKE '%TopN filter column: k%';
 SELECT k FROM t_memory_add_default_row_set WHERE r = 1 ORDER BY k LIMIT 1 SETTINGS use_query_condition_cache = 0;
 SELECT k FROM t_memory_add_default_row_set WHERE s = 10 ORDER BY k LIMIT 1 SETTINGS use_query_condition_cache = 0;
 SELECT k FROM t_memory_add_default_row_set WHERE c = 1 ORDER BY k LIMIT 1 SETTINGS use_query_condition_cache = 0;
+SELECT k FROM t_memory_add_default_row_set WHERE ce = 1 ORDER BY k LIMIT 1 SETTINGS use_query_condition_cache = 0;
 DROP TABLE t_memory_add_default_row_set;
 
 DROP TABLE IF EXISTS t_memory_add_default_row_set_qcc;
@@ -206,9 +209,12 @@ INSERT INTO t_memory_add_default_row_set_qcc SELECT number FROM numbers(10000) S
 ALTER TABLE t_memory_add_default_row_set_qcc ADD COLUMN r UInt64 DEFAULT rowNumberInBlock();
 ALTER TABLE t_memory_add_default_row_set_qcc ADD COLUMN t Tuple(a UInt64) DEFAULT tuple(rowNumberInBlock());
 ALTER TABLE t_memory_add_default_row_set_qcc ADD COLUMN c UInt64 DEFAULT t.a;
+ALTER TABLE t_memory_add_default_row_set_qcc ADD COLUMN e Tuple(a UInt64) EPHEMERAL tuple(rowNumberInBlock());
+ALTER TABLE t_memory_add_default_row_set_qcc ADD COLUMN ce UInt64 DEFAULT e.a;
 SELECT count() FROM t_memory_add_default_row_set_qcc WHERE k >= 8192 SETTINGS use_query_condition_cache = 1, log_comment = '05297_row_set_qcc_1';
 SELECT min(r) FROM t_memory_add_default_row_set_qcc WHERE k >= 8192 SETTINGS use_query_condition_cache = 1, log_comment = '05297_row_set_qcc_2';
 SELECT min(c) FROM t_memory_add_default_row_set_qcc WHERE k >= 8192 SETTINGS use_query_condition_cache = 1;
+SELECT min(ce) FROM t_memory_add_default_row_set_qcc WHERE k >= 8192 SETTINGS use_query_condition_cache = 1;
 SYSTEM FLUSH LOGS query_log;
 -- The first read looks the block up in the cache, the second one, which evaluates `r` for it, does not.
 SELECT log_comment, ProfileEvents['QueryConditionCacheHits'], ProfileEvents['QueryConditionCacheMisses']
