@@ -17,11 +17,16 @@
 #include "Poco/Exception.h"
 #include <algorithm>
 #include <cerrno>
+#if defined(POCO_OS_FAMILY_WINDOWS)
+#include <windows.h>
+#include <bcrypt.h>
+#else
 #include <unistd.h>
 #if defined(__linux__)
 #include <sys/syscall.h>
 #else
 #include <sys/random.h>
+#endif
 #endif
 #if defined(__has_feature)
 #if __has_feature(memory_sanitizer)
@@ -46,6 +51,12 @@ RandomBuf::~RandomBuf()
 
 int RandomBuf::readFromDevice(char* buffer, std::streamsize length)
 {
+#if defined(POCO_OS_FAMILY_WINDOWS)
+	// The operating system's generator, as `getrandom` below.
+	if (BCryptGenRandom(nullptr, reinterpret_cast<PUCHAR>(buffer), static_cast<ULONG>(length), BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0)
+		throw SystemException("BCryptGenRandom failed");
+	return static_cast<int>(length);
+#else
 	std::size_t n = 0;
 	const std::size_t size = static_cast<std::size_t>(length);
 	while (n < size)
@@ -77,6 +88,7 @@ int RandomBuf::readFromDevice(char* buffer, std::streamsize length)
 #endif
 	}
 	return static_cast<int>(n);
+#endif
 }
 
 

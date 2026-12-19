@@ -16,7 +16,7 @@ ClickHouse Cloud のバックアップの仕組み (「フル」バックアッ�
 <Warning>
   **規制対象のサービスでは利用できません**
 
-  **HIPAA 準拠** または **PCI準拠** のリージョンの種類で作成されたサービスでは、お客様所有のバケットにバックアップをエクスポートできません。規制環境では環境外のストレージへの書き込みが許可されていないため、これらのサービスではコンソールの **Set up external backup** オプションが無効化されており、以下で説明する `BACKUP` 権限も付与されません。設定可能なスケジュールを含め、ClickHouse が管理するバックアップは引き続き利用できます。詳しくは [HIPAA オンボーディング](/ja/products/cloud/guides/security/compliance/hipaa-onboarding#backups) および [PCI オンボーディング](/ja/products/cloud/guides/security/compliance/pci-onboarding#backups) を参照してください。
+  コンプライアンスタイプが **HIPAA** または **PCI** のサービスでは、お客様所有のバケットにバックアップをエクスポートできません。規制環境では環境外のストレージへの書き込みが許可されていないため、これらのサービスではコンソールの **Set up external backup** オプションが無効化されており、以下で説明する `BACKUP` 権限も付与されません。設定可能なスケジュールを含め、ClickHouse が管理するバックアップは引き続き利用できます。詳しくは [HIPAA オンボーディング](/ja/products/cloud/guides/security/compliance/hipaa-onboarding#backups) および [PCI オンボーディング](/ja/products/cloud/guides/security/compliance/pci-onboarding#backups) を参照してください。
 </Warning>
 
 <Note>
