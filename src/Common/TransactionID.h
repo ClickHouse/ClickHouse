@@ -2,7 +2,6 @@
 
 #include <Core/Types.h>
 #include <Core/UUID.h>
-#include <DataTypes/DataTypePtr_fwd.h>
 #include <IO/WriteHelpers.h>
 #include <fmt/format.h>
 
@@ -11,6 +10,7 @@ namespace DB
 {
 
 class IDataType;
+using DataTypePtr = std::shared_ptr<const IDataType>;
 class MergeTreeTransaction;
 class ReadBuffer;
 class WriteBuffer;

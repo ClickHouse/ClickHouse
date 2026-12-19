@@ -717,14 +717,10 @@ StorageInfo PostgreSQLReplicationHandler::loadFromSnapshot(postgres::Connection 
     {
         table_structure = fetchTableStructure(*tx, table_name);
     }
-    catch (const Exception &)
-    {
-        throw;
-    }
     catch (...)
     {
-        throw Exception(ErrorCodes::POSTGRESQL_REPLICATION_INTERNAL_ERROR,
-                        "Cannot fetch structure of table {}: {}", table_name, getCurrentExceptionMessage(false));
+        tryLogCurrentException(log);
+        table_structure = std::make_unique<PostgreSQLTableStructure>();
     }
     if (!table_structure->physical_columns)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "No table attributes");
@@ -1551,15 +1547,15 @@ namespace
     DataTypePtr narrowDateAndTimeType(const DataTypePtr & type)
     {
         if (const auto * nullable = typeid_cast<const DataTypeNullable *>(type.get()))
-            return make_intrusive<DataTypeNullable>(narrowDateAndTimeType(nullable->getNestedType()));
+            return std::make_shared<DataTypeNullable>(narrowDateAndTimeType(nullable->getNestedType()));
         if (const auto * array = typeid_cast<const DataTypeArray *>(type.get()))
-            return make_intrusive<DataTypeArray>(narrowDateAndTimeType(array->getNestedType()));
+            return std::make_shared<DataTypeArray>(narrowDateAndTimeType(array->getNestedType()));
 
         WhichDataType which(type);
         if (which.isDate32())
-            return make_intrusive<DataTypeDate>();
+            return std::make_shared<DataTypeDate>();
         if (which.isDateTime64())
-            return make_intrusive<DataTypeDateTime>();
+            return std::make_shared<DataTypeDateTime>();
         return type;
     }
 

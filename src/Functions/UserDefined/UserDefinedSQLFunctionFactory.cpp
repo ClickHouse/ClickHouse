@@ -5,8 +5,6 @@
 #include <Common/ThreadStatus.h>
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
-#include <Analyzer/Resolve/FunctionCompositionRewrite.h>
-#include <WindowFunctions/WindowFunctionFactory.h>
 #include <Backups/RestorerFromBackup.h>
 #include <Core/Settings.h>
 #include <Functions/FunctionFactory.h>
@@ -94,8 +92,7 @@ namespace
         for (const auto & child : node.children)
         {
             auto function_name_opt = tryGetFunctionName(child);
-            if (function_name_opt && function_name_opt.value() == function_to_create
-                && !isFunctionComposition(child->as<ASTFunction &>()))
+            if (function_name_opt && function_name_opt.value() == function_to_create)
                 throw Exception(ErrorCodes::CANNOT_CREATE_RECURSIVE_FUNCTION, "You cannot create recursive function");
 
             validateSQLFunctionRecursiveness(*child, function_to_create);
@@ -208,16 +205,12 @@ static void checkIsNotBuiltIn(const String & function_name)
 
     if (AggregateFunctionFactory::instance().hasNameOrAlias(function_name))
         throw Exception(ErrorCodes::FUNCTION_ALREADY_EXISTS, "The aggregate function '{}' already exists", function_name);
-
-    if (WindowFunctionFactory::instance().hasNameOrAlias(function_name))
-        throw Exception(ErrorCodes::FUNCTION_ALREADY_EXISTS, "The window function '{}' already exists", function_name);
 }
 
 static bool isBuiltInFunctionName(const String & function_name)
 {
     return FunctionFactory::instance().hasNameOrAlias(function_name)
-        || AggregateFunctionFactory::instance().hasNameOrAlias(function_name)
-        || WindowFunctionFactory::instance().hasNameOrAlias(function_name);
+        || AggregateFunctionFactory::instance().hasNameOrAlias(function_name);
 }
 
 /// Checks that a specified function can be registered, throws an exception if not.

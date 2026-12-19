@@ -8,6 +8,10 @@ show_related_blogs: true
 doc_type: 'guide'
 ---
 
+import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
+
+<BetaBadge />
+
 <Note>
 Integration with the SeaweedFS catalog works with Iceberg tables only.
 </Note>
@@ -20,7 +24,7 @@ SeaweedFS is an open-source distributed file and object store with an S3-compati
 - **Server-side maintenance** - automatic Parquet compaction and snapshot expiration, with no external maintenance service
 
 <Note>
-This catalog is enabled by default from version 26.12. On earlier versions, or when the `compatibility` setting is set to a version older than 26.12, enable it with:
+This feature is in beta. Enable it with:
 `SET allow_database_iceberg = 1;`
 
 On versions before 25.8, where the feature is experimental, use `SET allow_experimental_database_iceberg = 1;` instead.
@@ -144,6 +148,8 @@ docker exec -it seaweedfs-clickhouse clickhouse-client
 Then create the database connection to the SeaweedFS catalog:
 
 ```sql
+SET allow_database_iceberg = 1;
+
 CREATE DATABASE lake
 ENGINE = DataLakeCatalog('http://seaweedfs:8181/v1', 'tutorialkey', 'tutorialsecret')
 SETTINGS catalog_type = 'rest',
@@ -199,6 +205,7 @@ ORDER BY total DESC;
 You can also create tables in the SeaweedFS catalog and write to them directly from ClickHouse:
 
 ```sql
+SET allow_database_iceberg = 1;
 SET allow_insert_into_iceberg = 1;
 SET write_full_path_in_iceberg_metadata = 1;
 

@@ -50,34 +50,6 @@ Aggregator スレッドプール内のスレッド数。
 
 Aggregator スレッドプール内でキューに入っている、または実行中のジョブ数。
 
-### AICallResultCacheBytes {#aicallresultcachebytes}
-
-AI 呼び出し結果キャッシュの合計サイズ (バイト単位)
-
-### AICallResultCacheCells {#aicallresultcachecells}
-
-AI 呼び出し結果キャッシュ内のエントリの総数
-
-### AIRequestThreads {#airequestthreads}
-
-AI リクエスト用スレッドプール内のスレッド数。
-
-### AIRequestThreadsActive {#airequestthreadsactive}
-
-タスクを実行中の AI リクエスト用スレッドプール内のスレッド数。
-
-### AIRequestThreadsScheduled {#airequestthreadsscheduled}
-
-AI リクエスト用のスレッドプールで、キューに入っているジョブまたは実行中のジョブの数。
-
-### AmberConnectionsStored {#amberconnectionsstored}
-
-Amber の セッションプール に保存されているセッションの総数
-
-### AmberConnectionsTotal {#amberconnectionstotal}
-
-Amber のすべてのセッションの合計数 (pool に保存済みのセッションと、現在使用中のセッションの合計)
-
 ### ASTFuzzerAccumulatedFragments {#astfuzzeraccumulatedfragments}
 
 今後のミューテーションで使用するために、サーバー側のAST fuzzerが蓄積したASTフラグメント数。
@@ -121,10 +93,6 @@ cache 内の非同期 INSERT の hash ID 数
 ### AttachedReplicatedTable {#attachedreplicatedtable}
 
 有効なレプリケートテーブル。
-
-### AttachedSharedTable {#attachedsharedtable}
-
-アクティブな SharedMergeTree テーブルの数。
 
 ### AttachedTable {#attachedtable}
 
@@ -414,6 +382,18 @@ CPUスロット待機中のプリエンプトされたスレッドの総数
 
 CPU slots 数のソフト制限値
 
+### ConcurrentHashJoinPoolThreads {#concurrenthashjoinpoolthreads}
+
+同時実行ハッシュ結合用スレッドプール内のスレッド数。
+
+### ConcurrentHashJoinPoolThreadsActive {#concurrenthashjoinpoolthreadsactive}
+
+タスクを実行中の同時実行ハッシュ結合用スレッドプール内のスレッド数。
+
+### ConcurrentHashJoinPoolThreadsScheduled {#concurrenthashjoinpoolthreadsscheduled}
+
+同時実行ハッシュ結合用のスレッドプールで、キューに入っているジョブまたは実行中のジョブの数。
+
 ### ConcurrentQueryAcquired {#concurrentqueryacquired}
 
 取得済みのクエリスロットの総数
@@ -626,49 +606,21 @@ ClickHouse のディスク経由で S3 の cloud storage からデータを読�
 
 現在のAZに登録されている分散キャッシュサーバーの数
 
-### DistrCacheServerClientsSlowingDown {#distrcacheserverclientsslowingdown}
-
-直近の停滞リクエストのスキャン時点で、スローダウンウィンドウが開いている分散キャッシュクライアントの数
-
-### DistrCacheServerCommittedTemporaryFiles {#distrcacheservercommittedtemporaryfiles}
-
-この分散キャッシュサーバープロセスが所有するコミット済み一時ファイルの数
-
-### DistrCacheServerCommittedTemporaryFilesBytes {#distrcacheservercommittedtemporaryfilesbytes}
-
-この分散キャッシュサーバープロセスが所有する、コミット済み一時ファイルの合計サイズ (バイト単位)
-
 ### DistrCacheServerConnections {#distrcacheserverconnections}
 
 分散キャッシュ から ClickHouse server への確立済み接続数
 
 ### DistrCacheServerRegistryConnections {#distrcacheserverregistryconnections}
 
-分散キャッシュサーバーのレジストリに登録されているクライアント接続数 (クローズ対象としてマークされたものを含む)
+分散キャッシュから ClickHouse server へのアクティブな接続数 (制限によるキャンセルとしてはマークされていないもの)
 
 ### DistrCacheServerS3CachedClients {#distrcacheservers3cachedclients}
 
 分散キャッシュの S3 キャッシュ済みクライアント数
 
-### DistrCacheServerStuckRequests {#distrcacheserverstuckrequests}
-
-直近の停滞リクエストのスキャン時点で、転送中の分散キャッシュサーバーリクエストのうち、`distributed_cache_stuck_request_no_progress_timeout_ms` 以上にわたって進捗がなかったもの、または `distributed_cache_max_request_processing_time_ms` を超えて実行され、1 回のスキャン間隔内に自ら終了しなかったものの数
-
 ### DistrCacheSharedLimitCount {#distrcachesharedlimitcount}
 
 DistributedCache::ConnectionPool::SharedLimit に基づく、オープン中の接続数
-
-### DistrCacheTemporaryDataActiveIds {#distrcachetemporarydataactiveids}
-
-有効なコミット済み一時データ ID の数
-
-### DistrCacheTemporaryDataConnectionsBypassingPool {#distrcachetemporarydataconnectionsbypassingpool}
-
-分散キャッシュ クライアントのメトリクス。一時データ用に接続プールを経由せずに開かれた接続の数
-
-### DistrCacheTemporaryDataServers {#distrcachetemporarydataservers}
-
-コミット済みの一時データを保持しているサーバー数
 
 ### DistrCacheUsedConnections {#distrcacheusedconnections}
 
@@ -786,18 +738,6 @@ distributed exchange server のハンドシェイク用スレッドプールで�
 
 現在割り当てられているファイバースタックの数 (ファイバーはリモートレプリカとの非同期通信に使用されます) 。
 
-### FilesystemCacheCleanupHelperThreads {#filesystemcachecleanuphelperthreads}
-
-ファイルシステムキャッシュのバックグラウンドクリーンアップで使用されるヘルパースレッドの数。このクリーンアップでは、ファイルセグメントを持たないキーをキャッシュのメタデータおよびディスクから削除し、起動時に検出された空のキーディレクトリも削除します
-
-### FilesystemCacheCleanupHelperThreadsActive {#filesystemcachecleanuphelperthreadsactive}
-
-ファイルシステムキャッシュのバックグラウンドクリーンアップにおいて、タスクを実行中のヘルパースレッドの数
-
-### FilesystemCacheCleanupHelperThreadsScheduled {#filesystemcachecleanuphelperthreadsscheduled}
-
-ファイルシステムキャッシュのバックグラウンドクリーンアップを行うヘルパースレッドにおける、キュー内または実行中のジョブの数
-
 ### FilesystemCacheDelayedCleanupElements {#filesystemcachedelayedcleanupelements}
 
 バックグラウンドのクリーンアップキュー内にあるファイルシステムキャッシュ要素
@@ -914,13 +854,13 @@ cache 内の領域確保を試みているスレッド数
 
 グローバルスレッドプールでキューに入っている、または実行中のジョブ数。
 
-### GPUExpressionKernelCacheBytes {#gpuexpressionkernelcachebytes}
+### GlueCatalogSchemaCacheBytes {#gluecatalogschemacachebytes}
 
-GPU エンジンが式用にコンパイルし、デバイス上に読み込んだまま保持しているカーネルの PTX のサイズ (バイト単位)。
+Glue カタログにおける現在の Iceberg スキーマのフィールド型を保持するキャッシュのサイズ (バイト単位)
 
-### GPUExpressionKernelCacheCount {#gpuexpressionkernelcachecount}
+### GlueCatalogSchemaCacheEntries {#gluecatalogschemacacheentries}
 
-GPU エンジンが式向けにコンパイルし、デバイス上に読み込んだまま保持しているカーネルの数。
+Glue カタログ内の現在の Iceberg スキーマのフィールド型を保持するキャッシュのエントリ数
 
 ### HashedDictionaryThreads {#hasheddictionarythreads}
 
@@ -933,18 +873,6 @@ HashedDictionary のスレッドプールでタスクを実行中のスレッド
 ### HashedDictionaryThreadsScheduled {#hasheddictionarythreadsscheduled}
 
 HashedDictionary の thread pool でキューに入っている、または実行中のジョブ数。
-
-### HashJoinDestroyThreads {#hashjoindestroythreads}
-
-ハッシュ結合の右テーブル破棄用スレッドプール内のスレッド数。
-
-### HashJoinDestroyThreadsActive {#hashjoindestroythreadsactive}
-
-タスクを実行中の、ハッシュ結合の右テーブル破棄用スレッドプール内のスレッド数。
-
-### HashJoinDestroyThreadsScheduled {#hashjoindestroythreadsscheduled}
-
-ハッシュ結合の右テーブルを破棄するためのスレッドプールで、キューに入っているジョブまたは実行中のジョブの数。
 
 ### HiveFilesCacheBytes {#hivefilescachebytes}
 
@@ -988,7 +916,7 @@ IcebergCatalog のスレッドプールで、キューに入っている、ま�
 
 ### IcebergCompactionCleanupTasks {#icebergcompactioncleanuptasks}
 
-`enable_cleanup_old_data_files_compaction` によって、古いスナップショットを期限切れにし、それらのスナップショットからのみ参照されているファイルを削除するバックグラウンドタスクが有効化されている Iceberg テーブルの数。
+Iceberg のコンパクションによって不要になったデータファイルを削除するバックグラウンドタスクのうち、スケジュール済み、または Iceberg テーブルによってまだ保持されているものの数。
 
 ### IcebergCompactionMerge {#icebergcompactionmerge}
 
@@ -1014,6 +942,18 @@ IcebergCompaction スレッドプールでタスクを実行しているスレ�
 
 IcebergCompaction スレッドプール内でキューに入っている、または実行中のジョブ数。
 
+### IcebergManifestDecodeThreads {#icebergmanifestdecodethreads}
+
+Iceberg のデータマニフェストファイルのデコードに使用されるスレッドプール内のスレッド数。
+
+### IcebergManifestDecodeThreadsActive {#icebergmanifestdecodethreadsactive}
+
+Iceberg のデータマニフェストファイルのデコードに使用されるスレッドプールで、タスクを実行中のスレッド数。
+
+### IcebergManifestDecodeThreadsScheduled {#icebergmanifestdecodethreadsscheduled}
+
+Iceberg のデータマニフェストファイルのデコードに使用されるスレッドプールにおいて、キューに入っている、または実行中の job の数。
+
 ### IcebergMetadataFilesCacheBytes {#icebergmetadatafilescachebytes}
 
 Iceberg メタデータキャッシュのサイズ (バイト単位)
@@ -1021,14 +961,6 @@ Iceberg メタデータキャッシュのサイズ (バイト単位)
 ### IcebergMetadataFilesCacheFiles {#icebergmetadatafilescachefiles}
 
 Iceberg のメタデータキャッシュに保存されているファイル数
-
-### IcebergRESTCatalogWarehouseCacheEntries {#icebergrestcatalogwarehousecacheentries}
-
-Iceberg REST カタログサーバーのウェアハウスキャッシュ内にあるウェアハウスの数
-
-### IcebergRESTCatalogWarehouseCacheSize {#icebergrestcatalogwarehousecachesize}
-
-Iceberg REST カタログサーバーの warehouse キャッシュのサイズ。warehouse 1 つにつき 1 としてカウントされます
 
 ### IcebergSchedulePoolSize {#icebergschedulepoolsize}
 
@@ -1137,6 +1069,10 @@ I/O ライターのスレッドプールでキューに入っている、また�
 ### KafkaConsumersWithAssignment {#kafkaconsumerswithassignment}
 
 パーティションが割り当てられているアクティブなKafkaコンシューマーの数。
+
+### KafkaLibrdkafkaThreads {#kafkalibrdkafkathreads}
+
+稼働中の librdkafka スレッド数
 
 ### Kafkaプロデューサー {#kafkaproducers}
 
@@ -1390,18 +1326,6 @@ MergeTree パーツローダー用スレッドプールで、キュー待ちま�
 
 スナップショットのコミットに使用される、スケジュールされているスレッド数
 
-### MergeTreeStatisticsLoaderThreads {#mergetreestatisticsloaderthreads}
-
-パーツの統計情報を読み込むためのスレッドプール内のスレッド数。
-
-### MergeTreeStatisticsLoaderThreadsActive {#mergetreestatisticsloaderthreadsactive}
-
-タスクを実行中の、パーツの統計情報読み込み用スレッドプール内のスレッド数。
-
-### MergeTreeStatisticsLoaderThreadsScheduled {#mergetreestatisticsloaderthreadsscheduled}
-
-パーツの統計情報を読み込むためのスレッドプールで、キューに入っているジョブまたは実行中のジョブの数。
-
 ### MergeTreeSubcolumnsReaderThreads {#mergetreesubcolumnsreaderthreads}
 
 MergeTree でサブカラムの読み取りに使用されるスレッドプール内のスレッド数。
@@ -1477,30 +1401,6 @@ AzureObjectStorage のスレッドプールでキューに入っている、ま�
 ### ObjectStorageExclusiveLeases {#objectstorageexclusiveleases}
 
 このサーバーがオブジェクトストレージ上で現在保持している排他リース (Icebergテーブルのコンパクションなど) の数。
-
-### ObjectStorageGCSThreads {#objectstoragegcsthreads}
-
-GCSObjectStorage スレッドプール内のスレッド数。
-
-### ObjectStorageGCSThreadsActive {#objectstoragegcsthreadsactive}
-
-GCSObjectStorage スレッドプール内でタスクを実行中のスレッド数。
-
-### ObjectStorageGCSThreadsScheduled {#objectstoragegcsthreadsscheduled}
-
-GCSObjectStorage スレッドプール内でキューに入っているジョブ、または実行中のジョブの数。
-
-### ObjectStorageParallelListingThreads {#objectstorageparallellistingthreads}
-
-オブジェクトストレージの並列一覧表示用スレッドプールに含まれるスレッドの数。
-
-### ObjectStorageParallelListingThreadsActive {#objectstorageparallellistingthreadsactive}
-
-オブジェクトストレージの並列一覧表示用スレッドプール内で、タスクを実行しているスレッドの数。
-
-### ObjectStorageParallelListingThreadsScheduled {#objectstorageparallellistingthreadsscheduled}
-
-オブジェクトストレージの並列一覧表示用スレッドプールで、キュー内にあるジョブまたは実行中のジョブの数。
 
 ### ObjectStorageQueueMetadataCacheSizeBytes {#objectstoragequeuemetadatacachesizebytes}
 
@@ -1982,18 +1882,6 @@ Shared Catalog における、ローカルで drop または detach するため
 
 Keeper に保存されている、破損した廃棄対象パーツのレコード数
 
-### SharedMergeTreeCacheHintsThreads {#sharedmergetreecachehintsthreads}
-
-テーブル起動時に SharedMergeTree パーツのディスクメタデータキャッシュへデータを投入するスレッドプール内のスレッド数。
-
-### SharedMergeTreeCacheHintsThreadsActive {#sharedmergetreecachehintsthreadsactive}
-
-SharedMergeTree のメタデータキャッシュヒント用スレッドプール内で、タスクを実行中のスレッド数。
-
-### SharedMergeTreeCacheHintsThreadsScheduled {#sharedmergetreecachehintsthreadsscheduled}
-
-SharedMergeTree のメタデータキャッシュヒント用スレッドプールで、キューに入っているジョブまたは実行中のジョブの数。
-
 ### SharedMergeTreeCondemnedPartsInKeeper {#sharedmergetreecondemnedpartsinkeeper}
 
 Keeper に保存されている廃棄対象のパーツレコード数
@@ -2037,10 +1925,6 @@ Keeper に登録されている非アクティブなレプリカの最小数
 ### SharedMergeTreeOutdatedPartsInKeeper {#sharedmergetreeoutdatedpartsinkeeper}
 
 Keeper に保存されている outdated パーツレコードの数
-
-### SharedMergeTreePartsUpdateLeaderLocksHeld {#sharedmergetreepartsupdateleaderlocksheld}
-
-このレプリカが保持中または取得中のパーツ更新リーダーロック。このレプリカがリーダーを務める SharedMergeTree テーブルごとに 1 つずつ存在します
 
 ### SharedMergeTreeThreads {#sharedmergetreethreads}
 
@@ -2086,18 +1970,6 @@ StartupSystemTables スレッドプール内のスレッドの数。
 
 StartupSystemTables のスレッドプール内でキューに入っている、または実行中のjobの数。
 
-### StatelessWorkerDiscoveryClientThreads {#statelessworkerdiscoveryclientthreads}
-
-stateless worker discovery サービスへリースリクエストを送信するpool内のスレッド数。
-
-### StatelessWorkerDiscoveryClientThreadsActive {#statelessworkerdiscoveryclientthreadsactive}
-
-stateless worker discovery サービスへリースリクエストを送信する pool 内で、リクエストを実行中のスレッドの数。
-
-### StatelessWorkerDiscoveryClientThreadsScheduled {#statelessworkerdiscoveryclientthreadsscheduled}
-
-stateless worker discovery サービスへのリースリクエストのうち、キューで待機中または実行中のものの数。
-
 ### StatelessWorkerDiscoveryDyingWorkers {#statelessworkerdiscoverydyingworkers}
 
 ステートレスワーカー discovery サービスが追跡している、追い出されて削除待ちの状態にあるステートレスワーカーの数。
@@ -2121,18 +1993,6 @@ stateless worker discovery サービスへのリースリクエストのうち�
 ### StatelessWorkerInUse {#statelessworkerinuse}
 
 実行中のクエリが現在使用しているステートレスワーカーの数。
-
-### StatelessWorkerProbeThreads {#statelessworkerprobethreads}
-
-新たにリースされたステートレスワーカーが接続可能かどうかを確認するpool内のスレッド数。
-
-### StatelessWorkerProbeThreadsActive {#statelessworkerprobethreadsactive}
-
-新たにリースされたステートレスワーカーが接続可能かどうかをチェックする pool 内で、チェックを実行中のスレッド数。
-
-### StatelessWorkerProbeThreadsScheduled {#statelessworkerprobethreadsscheduled}
-
-新たにリースされたステートレスワーカーに対する到達性チェックのうち、キュー内で待機中または実行中のものの数。
 
 ### StatelessWorkerServerActiveTasks {#statelessworkerserveractivetasks}
 
@@ -2306,25 +2166,9 @@ system.replicas のスレッドプール内でキューに入っている、ま�
 
 TCPサーバーへの接続数 (ネイティブインターフェイスを使用するクライアントからの接続) 。サーバー間の分散クエリ接続も含みます
 
-### TCPServerThreads {#tcpserverthreads}
-
-TCP ベースのリスナー (ネイティブ、HTTP、MySQL、PostgreSQL、サーバー間、Keeper、および `TCPServer` 上に構築されたその他のサーバー) の接続を処理するスレッドプール内のスレッド数。
-
-### TCPServerThreadsActive {#tcpserverthreadsactive}
-
-TCP ベースのリスナーのスレッドプールにおいて、接続を処理中のスレッド数。
-
-### TCPServerThreadsScheduled {#tcpserverthreadsscheduled}
-
-TCPベースのリスナーのスレッドプール内で、キューに入っているジョブまたは実行中のジョブの数。各ジョブは1つの接続を処理します。ただし、ジョブの開始前にリスナーが停止していた場合、そのジョブは直ちに終了します。
-
 ### TemporaryFilesForAggregation {#temporaryfilesforaggregation}
 
 外部集約時に作成される一時ファイル数
-
-### TemporaryFilesForBackupPacks {#temporaryfilesforbackuppacks}
-
-RESTORE によってダウンロードされた、packed バックアップのパックオブジェクトを格納する一時ファイルの数
 
 ### TemporaryFilesForDistinct {#temporaryfilesfordistinct}
 
@@ -2333,10 +2177,6 @@ RESTORE によってダウンロードされた、packed バックアップの�
 ### TemporaryFilesForJoin {#temporaryfilesforjoin}
 
 JOIN 用に作成された一時ファイル数
-
-### TemporaryFilesForLimitBy {#temporaryfilesforlimitby}
-
-外部 LIMIT BY 処理のために作成された一時ファイルの数
 
 ### TemporaryFilesForMerge {#temporaryfilesformerge}
 
@@ -2430,18 +2270,6 @@ TimeSeries テーブルの tags テーブルが持つ重複排除キャッシュ
 
 作成された一時ファイル数
 
-### TransactionLogEntries {#transactionlogentries}
-
-最後に一覧表示した時点でのトランザクションログ (`/log`) 内のエントリ数
-
-### TransactionsRunning {#transactionsrunning}
-
-このレプリカで開始され、現在実行中のトランザクションの数
-
-### TransactionWatermarkLag {#transactionwatermarklag}
-
-最新のトランザクションスナップショットからグローバルウォーターマークを差し引いた値です。新しいトランザクションは、この値の分だけ CSN が遅れた状態で読み取りを行います
-
 ### UDFDriverInvokerThreads {#udfdriverinvokerthreads}
 
 実行可能なUDFドライバーコマンドのパイプを処理するスレッドプール内のスレッド数。
@@ -2469,14 +2297,6 @@ UNIQUE KEY 索引キャッシュの総サイズ (バイト)
 ### UniqueKeyIndexCacheEntries {#uniquekeyindexcacheentries}
 
 キャッシュされているUNIQUE KEY索引ブロックの総数
-
-### UniqueKeySSTReaderCacheBytes {#uniquekeysstreadercachebytes}
-
-UNIQUE KEY SST リーダーキャッシュの合計サイズ (バイト単位)
-
-### UniqueKeySSTReaderCacheEntries {#uniquekeysstreadercacheentries}
-
-キャッシュされた UNIQUE KEY SST リーダーの総数
 
 ### VectorSimilarityIndexCacheBytes {#vectorsimilarityindexcachebytes}
 

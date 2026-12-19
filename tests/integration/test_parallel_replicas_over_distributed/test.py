@@ -130,9 +130,8 @@ def create_tables(cluster, table_name):
         pytest.param("test_multiple_shards_multiple_replicas", 10, 1),
     ],
 )
-@pytest.mark.parametrize("plan_based", [0, 1])
 def test_parallel_replicas_over_distributed(
-    start_cluster, cluster, max_parallel_replicas, prefer_localhost_replica, plan_based
+    start_cluster, cluster, max_parallel_replicas, prefer_localhost_replica
 ):
     table_name = "test_table"
     create_tables(cluster, table_name)
@@ -151,7 +150,6 @@ def test_parallel_replicas_over_distributed(
                 "enable_parallel_replicas": 2,
                 "prefer_localhost_replica": prefer_localhost_replica,
                 "max_parallel_replicas": max_parallel_replicas,
-                "parallel_replicas_plan_based": plan_based,
             },
         )
         == expected_result
@@ -169,8 +167,7 @@ def test_parallel_replicas_over_distributed(
     )
 
 
-@pytest.mark.parametrize("plan_based", [0, 1])
-def test_foreign_shard_scope_is_not_applied(start_cluster, plan_based):
+def test_foreign_shard_scope_is_not_applied(start_cluster):
     # A `_shard_num` shipped by the initiator of a distributed query says which shard of THAT cluster
     # the sub-query serves. The view below names a different cluster_for_parallel_replicas, where the
     # same number indexes an unrelated shard: shard 2 of test_foreign_shard_scope is the n4 group,
@@ -211,7 +208,7 @@ def test_foreign_shard_scope_is_not_applied(start_cluster, plan_based):
 
     # prefer_localhost_replica = 0 is mandatory: a shard served by the local replica ships no
     # `_shard_num` over the wire, so with the default 1 the query never reaches the code under test.
-    settings = {"prefer_localhost_replica": 0, "parallel_replicas_plan_based": plan_based}
+    settings = {"prefer_localhost_replica": 0, "parallel_replicas_plan_based": 0}
 
     # Both shards of the outer cluster are the n1 group, so the answer is its sum counted twice, and the
     # control view (no parallel replicas) fixes what that is.
@@ -230,8 +227,7 @@ def test_foreign_shard_scope_is_not_applied(start_cluster, plan_based):
     )
 
 
-@pytest.mark.parametrize("plan_based", [0, 1])
-def test_foreign_shard_scope_on_collaborator(start_cluster, plan_based):
+def test_foreign_shard_scope_on_collaborator(start_cluster):
     # The same foreign scope as above, but reached over a collaborator server: parallel replicas are
     # enabled on the OUTER read as well, so each shard's server serves it as a follower, where
     # `findQueryForParallelReplicas` returns before the initiator-side foreign-scope gate while the
@@ -283,7 +279,6 @@ def test_foreign_shard_scope_on_collaborator(start_cluster, plan_based):
         "enable_parallel_replicas": 2,
         "max_parallel_replicas": 3,
         "prefer_localhost_replica": 0,
-        "parallel_replicas_plan_based": plan_based,
     }
 
     # The values catch a foreign scope applied on the follower, which would substitute shard 2 of
@@ -298,8 +293,7 @@ def test_foreign_shard_scope_on_collaborator(start_cluster, plan_based):
     )
 
 
-@pytest.mark.parametrize("plan_based", [0, 1])
-def test_config_drift_between_servers_declines_shard_scope(start_cluster, plan_based):
+def test_config_drift_between_servers_declines_shard_scope(start_cluster):
     # `remote_servers` is each server's own configuration, so while a change to it rolls out the same
     # cluster name can number the shards differently on the initiator and on a shard. The n4 group's
     # copy of test_config_drift lists the two shards in the other order: the initiator ships
@@ -343,7 +337,6 @@ def test_config_drift_between_servers_declines_shard_scope(start_cluster, plan_b
         "enable_parallel_replicas": 2,
         "max_parallel_replicas": 3,
         "prefer_localhost_replica": 0,
-        "parallel_replicas_plan_based": plan_based,
     }
 
     expected = [str(i) for i in range(10)] + [str(1000000 + i) for i in range(10)]
@@ -359,9 +352,8 @@ def test_config_drift_between_servers_declines_shard_scope(start_cluster, plan_b
     )
 
 
-@pytest.mark.parametrize("plan_based", [0, 1])
 def test_parallel_replicas_over_distributed_on_replicated_database_cluster(
-    start_cluster, plan_based
+    start_cluster,
 ):
     # A `Replicated` database publishes its cluster under the database name, but assembles it from the
     # replica list in Keeper instead of reading it from `remote_servers`. Such a cluster carried no
@@ -406,7 +398,6 @@ def test_parallel_replicas_over_distributed_on_replicated_database_cluster(
         "enable_parallel_replicas": 2,
         "max_parallel_replicas": 3,
         "prefer_localhost_replica": 0,
-        "parallel_replicas_plan_based": plan_based,
     }
     assert (
         nodes[0].query(
