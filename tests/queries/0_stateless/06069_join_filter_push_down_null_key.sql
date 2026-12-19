@@ -38,18 +38,22 @@ INSERT INTO t_rhs2 SELECT tuple(x) FROM (SELECT arrayJoin([6, NULL]::Array(Nulla
 SELECT count() FROM t_lhs2 AS a INNER JOIN t_rhs2 AS b ON a.k = b.k WHERE CAST(a.k.1, 'UInt64') > 5
     SETTINGS optimize_functions_to_subcolumns = 0;
 
--- `IN` passes the NULL through, so it is still pushed down to both tables.
-SELECT countIf(explain ILIKE '%filter column: k IN (1, 2, 3)%') FROM (EXPLAIN actions = 1
+-- `IN` passes the NULL through, so it is still pushed down to both tables (the copy may be guarded by `k IS NOT NULL`).
+SELECT countIf(explain ILIKE '%filter column: %k IN (1, 2, 3)%') FROM (EXPLAIN actions = 1
     SELECT count() FROM t_lhs1 AS a INNER JOIN t_rhs1 AS b ON a.k = b.k WHERE a.k IN (1, 2, 3)
     SETTINGS query_plan_join_swap_table = 'false', enable_join_runtime_filters = 0);
 -- A comparison is NULL on a NULL key, so it is still pushed down to both tables.
 SELECT countIf(explain ILIKE '%filter column: k > 5%') FROM (EXPLAIN actions = 1
     SELECT count() FROM t_lhs AS a INNER JOIN t_rhs AS b ON a.k = b.k WHERE a.k > 5
     SETTINGS query_plan_join_swap_table = 'false', enable_join_runtime_filters = 0);
--- The CAST stays on its own table only.
-SELECT countIf(explain ILIKE '%filter column: CAST(k AS UInt64) > 5%') FROM (EXPLAIN actions = 1
+-- Over a key of `=`, the CAST is copied behind a NULL check of the key (06070_join_filter_copy_null_key).
+SELECT countIf(explain ILIKE '%filter column: %CAST(k AS UInt64) > 5%') FROM (EXPLAIN actions = 1
     SELECT count() FROM t_lhs AS a INNER JOIN t_rhs AS b ON a.k = b.k WHERE CAST(a.k, 'UInt64') > 5
-    SETTINGS query_plan_join_swap_table = 'false', enable_join_runtime_filters = 0);
+    SETTINGS query_plan_join_swap_table = 'false', enable_join_runtime_filters = 0, optimize_move_to_prewhere = 0);
+-- A NULL key of `<=>` matches the other NULL key, so there is no such check, and the CAST stays on its own table only.
+SELECT countIf(explain ILIKE '%filter column: %CAST(k AS UInt64) > 5%') FROM (EXPLAIN actions = 1
+    SELECT count() FROM t_lhs AS a INNER JOIN t_rhs AS b ON a.k <=> b.k WHERE CAST(a.k, 'UInt64') > 5
+    SETTINGS query_plan_join_swap_table = 'false', enable_join_runtime_filters = 0, optimize_move_to_prewhere = 0);
 
 -- The reproducer from #138816.
 CREATE TABLE t1_138816 (c1 Nullable(UUID), c2 Nullable(Date32)) ENGINE = MergeTree ORDER BY tuple();

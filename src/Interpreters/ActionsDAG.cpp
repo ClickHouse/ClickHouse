@@ -4326,6 +4326,8 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
 
     /// A copy also runs on the other side's rows that cannot match, among them the rows with a NULL key or a NULL in it,
     /// so it is not copied if a function in it that is executed on a value computed from such a NULL can throw.
+    /// A NULL key of a plain equality is skipped by the copy itself (see `skipNullKeysBeforeThrowingAtoms`),
+    /// so only a NULL key of `<=>` and a NULL inside a `Tuple`, `Array` or `Map` key are considered here.
     enum class OnNullKey : uint8_t { None, Null, Other };
     auto may_throw_on_null_key = [&](const Node * conjunct)
     {
@@ -4335,7 +4337,11 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
         std::unordered_map<const Node *, OnNullKey> values;
         for (const auto * leaf : both_streams_allowed_nodes)
         {
-            if (isNullableOrLowCardinalityNullable(leaf->result_type))
+            const auto expression_it = equivalent_expression_nodes.find(leaf);
+            const auto & key_name = expression_it != equivalent_expression_nodes.end() ? expression_it->second : leaf->result_name;
+            if (isNullableOrLowCardinalityNullable(leaf->result_type) && null_rejecting_equivalent_columns.contains(key_name))
+                values.emplace(leaf, OnNullKey::None);
+            else if (isNullableOrLowCardinalityNullable(leaf->result_type))
                 values.emplace(leaf, OnNullKey::Null);
             else
                 values.emplace(leaf, hasTypeThatCanContainNulls(leaf->result_type) ? OnNullKey::Other : OnNullKey::None);
