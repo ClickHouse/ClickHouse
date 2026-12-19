@@ -45,7 +45,7 @@ namespace
 
 SharedHeader makeHeader(const String & name)
 {
-    auto type = std::make_shared<DataTypeUInt64>();
+    auto type = make_intrusive<DataTypeUInt64>();
     return std::make_shared<const Block>(Block{ColumnWithTypeAndName(type->createColumn(), type, name)});
 }
 
@@ -118,9 +118,7 @@ protected:
         WriteBufferFromOwnString out;
         settings.write(out);
         SerializedSetsRegistry sets;
-        IQueryPlanStep::Serialization ctx{out, sets};
-        ctx.version = plan_version;
-        ctx.step_version = step_version;
+        IQueryPlanStep::Serialization ctx(out, sets, QueryPlanSerializationVersion(plan_version), step_version);
         step.serialize(ctx);
         return out.str();
     }
@@ -133,9 +131,9 @@ protected:
         QueryPlanSerializationSettings settings;
         settings.read(in);
         DeserializedSetsRegistry sets;
-        IQueryPlanStep::Deserialization ctx{
-            in, sets, {}, getContext().context, original.getInputHeaders(), original.getOutputHeader(), settings,
-            /*max_type_complexity=*/ 0, plan_version, step_version, /*skipping=*/ false};
+        IQueryPlanStep::Deserialization ctx(
+            in, sets, getContext().context, original.getInputHeaders(), original.getOutputHeader(), settings,
+            QueryPlanSerializationVersion(plan_version), step_version);
         auto step = registry.createStep(GetParam(), ctx);
         EXPECT_TRUE(in.eof());
         return step;

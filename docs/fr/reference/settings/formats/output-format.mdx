@@ -1284,6 +1284,25 @@ Si ce paramètre est défini sur true, la fin de ligne au format TSV sera \r\n a
 
 Si true, échappe &#39; par &#39;&#39;, sinon avec \&#39;
 
+## output_format_vortex_compression {#output_format_vortex_compression}
+
+<SettingsInfoBlock type="VortexCompression" default_value="default" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "default"},{"label": "Nouveau paramètre permettant d'écrire des fichiers `Vortex` avec le préréglage compact du compresseur, qui utilise également Zstd pour les chaînes de caractères et Pco pour les nombres."}]}]} />
+
+Préréglage du compresseur utilisé pour écrire les fichiers `Vortex`. Valeurs possibles :
+
+* `default` — le préréglage par défaut de Vortex : uniquement des encodages légers, rapides à écrire et à décoder.
+* `compact` — essaie également Zstd pour les chaînes de caractères et les données binaires, et Pco pour les entiers et les nombres à virgule flottante. Les fichiers sont plus petits, mais plus lents à écrire et à décoder. Un filtre ou une lecture ponctuelle sur une telle colonne commence par décompresser le bloc : ce préréglage convient donc aux fichiers conservés longtemps ou lus via le réseau.
+
+## output_format_vortex_compression_by_column {#output_format_vortex_compression_by_column}
+
+<SettingsInfoBlock type="Map" default_value="{}" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "{}"},{"label": "Nouveau paramètre permettant de sélectionner le préréglage du compresseur `Vortex` colonne par colonne."}]}]} />
+
+Surcharge le préréglage de compression `Vortex` pour certaines colonnes de sortie de premier niveau. Les clés correspondent exactement aux noms des colonnes de sortie, alias compris. Les valeurs possibles sont `default` ou `compact`. Les colonnes absentes de la map utilisent [output&#95;format&#95;vortex&#95;compression](/fr/reference/settings/formats/output-format#output_format_vortex_compression).
+
 ## output_format_vortex_string_as_string {#output_format_vortex_string_as_string}
 
 <SettingsInfoBlock type="Bool" default_value="1" />

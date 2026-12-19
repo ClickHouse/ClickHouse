@@ -300,6 +300,11 @@ SYSTEM DROP DATABASE REPLICA 'replica_name' [FROM SHARD 'shard_name'] FROM ZKPAT
 
 クエリ条件キャッシュをクリアします。
 
+## SYSTEM CLEAR|DROP AI CALL RESULT CACHE {#drop-ai-call-result-cache}
+
+AIプロバイダーからの応答を保持するキャッシュである [AI呼び出し結果キャッシュ](/ja/reference/functions/regular-functions/ai-functions#ai-call-result-cache) をクリアします。
+このキャッシュのサイズは、サーバー設定 `ai_call_result_cache_size` で設定します。
+
 ## SYSTEM CLEAR|DROP ENCRYPTION HEADERS CACHE {#drop-encryption-headers-cache}
 
 暗号化ヘッダー cache をクリアします。この cache には暗号化ファイルの先頭から読み取った暗号化ヘッダーが保持されており、それらを再度読み込まずに済むよう使用されます。サイズは `encryption_header_cache_size` サーバー設定で構成されます。
@@ -1055,10 +1060,9 @@ readonly の `ReplicatedMergeTree` テーブルでのみ動作します。
 * [ページ](#drop-page-cache)
 * [カラム](#drop-columns-cache)
 * [クエリ条件](#drop-query-condition-cache)
-* [暗号化ヘッダー](#drop-encryption-headers-cache)
 * `UNIQUE KEY` の削除ビットマップキャッシュ
 
-[query cache](#drop-query-cache) と [ファイルシステムキャッシュ](#drop-filesystem-cache) は保持されます。
+[query cache](#drop-query-cache)、[ファイルシステムキャッシュ](#drop-filesystem-cache)、[暗号化ヘッダーキャッシュ](#drop-encryption-headers-cache)は保持されます。
 
 ### SYSTEM RESTORE DATABASE REPLICA {#restore-database-replica}
 

@@ -194,7 +194,15 @@ private:
 
     void checkDuplicateTableNamesOrAliasForPasteJoin(const JoinNode & join_node, IdentifierResolveScope & scope) const;
 
-    static std::pair<bool, UInt64> recursivelyCollectMaxOrdinaryExpressions(QueryTreeNodePtr & node, QueryTreeNodes & into);
+    /// `referenced_lambda_arguments`: arguments of the lambdas outside the sub-expression whose
+    /// parameters it references. While it is non-empty, the sub-expression is not a valid GROUP BY key.
+    struct MaxOrdinaryExpressionsResult
+    {
+        bool has_aggregate = false;
+        std::unordered_set<const IQueryTreeNode *> referenced_lambda_arguments;
+        UInt64 pushed_children = 0;
+    };
+    static MaxOrdinaryExpressionsResult recursivelyCollectMaxOrdinaryExpressions(QueryTreeNodePtr & node, QueryTreeNodes & into);
 
     static void expandGroupByAll(QueryNode & query_tree_node_typed);
 
@@ -415,6 +423,9 @@ private:
 
     /// Global resolve expression node to tree size
     std::unordered_map<QueryTreeNodePtr, size_t> node_to_tree_size;
+
+    /// The number of nodes in all the copies of lambdas made by the analysis, including the copies that were dropped
+    size_t lambda_copies_tree_size = 0;
 
     /// Global scalar subquery to scalar value map
     std::unordered_map<QueryTreeNodePtrWithHash, Block> scalar_subquery_to_scalar_value_local;

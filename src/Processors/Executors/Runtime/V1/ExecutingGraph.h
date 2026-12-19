@@ -7,6 +7,7 @@
 #include <Common/ListWithMemoryTracking.h>
 #include <Processors/Port.h>
 #include <Processors/IProcessor.h>
+#include <Interpreters/Context_fwd.h>
 #include <absl/container/inlined_vector.h>
 #include <Common/SharedMutex.h>
 #include <atomic>
@@ -19,6 +20,7 @@ namespace DB
 {
 
 struct MemoryReservation;
+class StepProfiler;
 
 namespace Runtime::V1
 {
@@ -163,18 +165,13 @@ public:
     ExecutingGraph(std::shared_ptr<Processors> processors_, bool profile_processors_, MemoryReservation * memory_reservation_);
     ~ExecutingGraph();
 
-    /// Sets the list to which the graph adds the profiles of the processors that it removes from
-    /// `processors`. The caller sets it before the execution starts.
-    void setRemovedProcessorProfiles(RemovedProcessorProfilesPtr profiles) { removed_processor_profiles = std::move(profiles); }
-
     /// Called after workers stop, including cancellation and exception paths.
     void detachSpillables();
     /// `thread_num` is the number of the calling thread, as in `updateNode`.
     void scheduleSpills(Queue & queue, size_t thread_num);
 
     /// Traverse graph the first time to update all the childless nodes.
-    /// `num_threads` is the maximum number of threads that will update the graph.
-    void initializeExecution(Queue & queue, Queue & async_queue, size_t num_threads);
+    void initializeExecution(Queue & queue, Queue & async_queue, size_t num_threads, ContextPtr query_context_, StepProfiler * step_profiler_);
 
     enum class UpdateNodeStatus
     {
@@ -266,10 +263,9 @@ private:
 
     /// Shared with QueryPipeline.
     std::shared_ptr<Processors> processors;
-    /// Shared with `QueryPipeline`. Null if `setRemovedProcessorProfiles` was not called: the graph then
-    /// keeps no profiles of the processors that it removes. `processors_mutex` guards it as well.
-    RemovedProcessorProfilesPtr removed_processor_profiles;
     std::mutex processors_mutex;
+    ContextPtr query_context;
+    StepProfiler * step_profiler = nullptr;
 
     struct PendingRemovalGroup
     {
