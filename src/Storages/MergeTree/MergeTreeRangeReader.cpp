@@ -684,6 +684,13 @@ void MergeTreeRangeReader::ReadResult::applyFilter(const FilterWithCachedCount &
     filterBlock(columns_for_patches, filter);
     filterBlock(patch_versions_block, filter);
 
+    if (part_offsets_for_patches)
+    {
+        Columns part_offsets{part_offsets_for_patches};
+        filterColumns(part_offsets, filter);
+        part_offsets_for_patches = part_offsets.front();
+    }
+
     num_rows = filter.countBytesInFilter();
 
     LOG_TEST(log, "ReadResult::applyFilter() num_rows after: {}", num_rows);
@@ -772,6 +779,13 @@ void MergeTreeRangeReader::ReadResult::optimize(const FilterWithCachedCount & cu
             shrink(additional_columns, rows_per_granule_previous);
             shrink(columns_for_patches, rows_per_granule_previous);
             shrink(patch_versions_block, rows_per_granule_previous);
+
+            if (part_offsets_for_patches)
+            {
+                Columns part_offsets{part_offsets_for_patches};
+                shrink(part_offsets, rows_per_granule_previous);
+                part_offsets_for_patches = part_offsets.front();
+            }
 
             num_rows = total_rows_per_granule;
 
