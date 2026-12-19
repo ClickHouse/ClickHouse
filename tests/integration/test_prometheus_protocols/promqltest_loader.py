@@ -992,7 +992,7 @@ def parse_test_file(path: Path) -> list[Scenario]:
                         block.series[repeated_index] = series
 
                     if series.start_timestamp:
-                        current.start_ts_metric_names.add(series.metric)
+                        current.start_ts_metric_names.add(series.label_map().get("__name__", ""))
                     i += 1
                 # Collected after the block is read, so that an overwritten line does not mark its series.
                 for series in block.series:
@@ -1188,8 +1188,8 @@ def _format_series_row_sql(
     hist_points: list[str],
 ) -> str:
     tags = dict(labels)
+    metric_name = metric or tags.get("__name__", "")
     tags.pop("__name__", None)
-    metric_name = metric or tags.pop("__name__", "")
     tag_items = ", ".join(
         f"{sql_literal(k)}: {sql_literal(v)}" for k, v in tags.items()
     )
