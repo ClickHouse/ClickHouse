@@ -1279,8 +1279,16 @@ std::shared_ptr<IObjectIterator> StorageObjectStorageSource::createFileIterator(
         /// outer glob happens to match the full entry string). Archives keep `GlobIterator`, and the
         /// entry-level predicate is applied after `ArchiveIterator` has created entry object infos.
         std::optional<Strings> paths;
+
+        /// Not for a storage with real directories under a path that makes it walk the whole tree (see `GlobIterator`):
+        /// that walk does not go through the symbolic links to directories, while a key can name a file behind
+        /// such a link. The filter must not find a file that the listing does not give, so the listing decides.
+        const bool listing_passes_over_directory_links = object_storage->supportsIterationWithDirectoryFilter()
+            && (globPathHasRecursiveWildcard(reading_path.path) || globSelectorSpansPathComponents(reading_path.path));
+
         /// Not when a data column named `_path` shadows the virtual one.
-        if (!match_web_paths_only && !is_archive && filter_actions_dag && virtual_columns.contains("_path")
+        if (!match_web_paths_only && !is_archive && !listing_passes_over_directory_links
+            && filter_actions_dag && virtual_columns.contains("_path")
             && local_context->getSettingsRef()[Setting::s3_path_filter_limit])
             paths = VirtualColumnUtils::extractPathValuesFromFilter(
                 filter_actions_dag, local_context, local_context->getSettingsRef()[Setting::s3_path_filter_limit]);
@@ -1965,7 +1973,8 @@ Chunk StorageObjectStorageSource::generate()
             && !reader.getInputFormat()->isJoinRuntimeFilterApplied()
             && !hasAttachedDeletes(*reader.getObjectInfo())
             && !reader.getObjectInfo()->rows_to_read
-            && !reader.getObjectInfo()->file_bucket_info)
+            && !reader.getObjectInfo()->file_bucket_info
+            && !reader.getObjectInfo()->read_bounded_by_listed_size)
             addNumRowsToCache(*reader.getObjectInfo(), total_rows_in_file);
 
         total_rows_in_file = 0;
@@ -2214,7 +2223,24 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                 object_info->setObjectMetadata(getObjectMetadataForRead(*object_storage, metadata_object, with_tags));
                 object_read_authorized = true;
             }
+
+            /// A file of `sftpCluster` is read up to the size that the listing on the initiator has given, as `sftp`
+            /// reads it, even if the file has changed since (see `StorageObjectStorageCluster::getTaskIteratorExtension`).
+            if (object_storage->getType() == ObjectStorageType::SFTP && !object_info->isArchive() && !metadata_from_table)
+            {
+                if (auto listed_size = object_info->getFileSizeHint())
+                {
+                    auto metadata = *object_info->getObjectMetadata();
+                    metadata.size_bytes = *listed_size;
+                    metadata.is_size_known = true;
+                    object_info->setObjectMetadata(metadata);
+                }
+            }
         }
+
+        /// `SFTPObjectStorage::readObject` reads a file only up to its size in the metadata, see `read_bounded_by_listed_size`.
+        if (object_storage->getType() == ObjectStorageType::SFTP)
+            object_info->read_bounded_by_listed_size = true;
 
         if (query_settings.skip_empty_files && object_info->getObjectMetadata()->size_bytes == 0
             && object_info->getObjectMetadata()->is_size_known)
@@ -2400,6 +2426,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
 
     std::optional<size_t> num_rows_from_cache
         = need_only_count && !headers_requested && !object_info->file_bucket_info
+            && !object_info->read_bounded_by_listed_size
             && context_->getSettingsRef()[Setting::use_cache_for_count_from_files]
         ? try_get_num_rows_from_cache() : std::nullopt;
 
@@ -3842,6 +3869,14 @@ StorageObjectStorageSource::GlobIterator::GlobIterator(
                 /// listing does not list that prefix.
                 /* start_as_serial_listing */ walk_starts_from_fixed_prefix);
         }
+        else if (object_storage->supportsIterationWithDirectoryFilter()
+            && !globPathHasRecursiveWildcard(key_with_globs.path)
+            && !globSelectorSpansPathComponents(key_with_globs.path))
+        {
+            /// A storage with real directories walks the directory tree, and it skips the directories
+            /// where nothing matches the glob. It is possible if the glob can be checked per path component.
+            object_storage_iterator = object_storage->iterateWithDirectoryFilter(key_prefix, makeShouldDescendPredicate(key_with_globs.path));
+        }
         else
         {
             object_storage_iterator = object_storage->iterate(key_prefix, list_object_keys_size, with_tags, std::nullopt);
@@ -4304,19 +4339,31 @@ ObjectInfoPtr StorageObjectStorageSource::ReadTaskIterator::next(size_t)
         path_to_archive,
         path_in_archive.value(),
         object_info->relative_path_with_metadata.read_source_index,
-        object_info->archive_entry_index);
+        object_info->archive_entry_index,
+        object_info->getFileSizeHint());
 }
 
 ObjectInfoPtr StorageObjectStorageSource::ReadTaskIterator::createObjectInfoInArchive(
     const std::string & path_to_archive,
     const std::string & path_in_archive,
     std::optional<size_t> read_source_index,
-    std::optional<size_t> archive_entry_index)
+    std::optional<size_t> archive_entry_index,
+    std::optional<size_t> listed_archive_size)
 {
     auto archive_object = std::make_shared<ObjectInfo>(RelativePathWithMetadata{path_to_archive, std::optional<ObjectMetadata>{}});
     archive_object->relative_path_with_metadata.read_source_index = read_source_index;
     if (!archive_object->getObjectMetadata())
         archive_object->setObjectMetadata(getObjectMetadataForRead(*object_storage, archive_object->relative_path_with_metadata, /*with_tags=*/ false));
+
+    /// The archive of `sftpCluster` is read up to the size that the listing on the initiator has given, as `sftp` reads it,
+    /// even if the file has changed since (see `StorageObjectStorageCluster::getTaskIteratorExtension`).
+    if (object_storage->getType() == ObjectStorageType::SFTP && listed_archive_size)
+    {
+        auto metadata = *archive_object->getObjectMetadata();
+        metadata.size_bytes = *listed_archive_size;
+        metadata.is_size_known = true;
+        archive_object->setObjectMetadata(metadata);
+    }
 
     std::shared_ptr<IArchiveReader> archive_reader;
     {
