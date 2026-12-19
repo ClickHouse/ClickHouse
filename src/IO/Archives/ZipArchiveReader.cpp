@@ -15,12 +15,12 @@
 #include <Common/Exception.h>
 #include <Common/LockMemoryExceptionInThread.h>
 #include <Common/assert_cast.h>
+#include <Common/iota.h>
 #include <Common/quoteString.h>
 #include <base/unaligned.h>
 
 #include <algorithm>
 #include <limits>
-#include <numeric>
 
 
 namespace DB
@@ -851,7 +851,7 @@ std::optional<size_t> ZipArchiveReader::findEntry(std::string_view filename)
     {
         /// Of the files with the same name, the first one in the central directory is found.
         entries_by_name.resize(entries.size());
-        std::iota(entries_by_name.begin(), entries_by_name.end(), 0);
+        iota(entries_by_name.data(), entries_by_name.size(), UInt64{0});
         std::sort(entries_by_name.begin(), entries_by_name.end(), [this](UInt64 lhs, UInt64 rhs)
         {
             const int res = compareNames(getEntryName(lhs), getEntryName(rhs));

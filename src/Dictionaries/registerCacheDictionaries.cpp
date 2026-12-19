@@ -249,7 +249,8 @@ DictionaryPtr createCacheDictionaryLayout(
     {
         auto storage_configuration = parseSSDCacheStorageConfiguration(config, full_name, layout_type, dictionary_layout_prefix, dict_lifetime);
         auto user_files_path = global_context->getUserFilesPath();
-        if (created_from_ddl && !pathStartsWith(storage_configuration.file_path, user_files_path))
+        if (created_from_ddl && global_context->getApplicationType() != Context::ApplicationType::LOCAL
+            && !pathStartsWith(storage_configuration.file_path, user_files_path))
             throw Exception(ErrorCodes::PATH_ACCESS_DENIED, "File path {} is not inside {}", storage_configuration.file_path, user_files_path);
 
         storage = std::make_shared<SSDCacheDictionaryStorage<dictionary_key_type>>(storage_configuration);
@@ -464,6 +465,8 @@ LAYOUT(SSD_CACHE(BLOCK_SIZE 4096 FILE_SIZE 16777216 READ_BUFFER_SIZE 1048576
 </Tab>
 </Tabs>
 <br/>
+
+When the dictionary is created by a query, `PATH` must be inside the `user_files` directory. Since version 26.12, the user also needs the `WRITE ON FILE` grant: the dictionary creates the directories of `PATH` and replaces the file `PATH.bin`.
 
 ## complex_key_ssd_cache {#complex_key_ssd_cache}
 
