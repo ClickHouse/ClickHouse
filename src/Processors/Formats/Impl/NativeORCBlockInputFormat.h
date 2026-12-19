@@ -166,7 +166,8 @@ public:
         UnorderedMapWithMemoryTracking<String, Field> absent_column_defaults_ = {},
         UnorderedMapWithMemoryTracking<String, DataTypePtr> nested_table_type_hints_ = {},
         UnorderedSetWithMemoryTracking<UInt64> structs_without_field_ids_ = {},
-        std::optional<UnorderedMapWithMemoryTracking<UInt64, String>> top_level_read_names_ = {});
+        std::optional<UnorderedMapWithMemoryTracking<UInt64, String>> top_level_read_names_ = {},
+        NameSet columns_missing_below_lists_ = {});
 
     void orcTableToCHChunk(
         Chunk & res,
@@ -220,6 +221,8 @@ private:
     const UnorderedSetWithMemoryTracking<UInt64> structs_without_field_ids;
     /// If set, the names the top-level fields are read as, by ORC column id; a field without an entry is not read.
     const std::optional<UnorderedMapWithMemoryTracking<UInt64, String>> top_level_read_names;
+    /// Requested columns below a list of structs that the file lacks: they are left out of the type hint of their table.
+    const NameSet columns_missing_below_lists;
 };
 }
 #endif
