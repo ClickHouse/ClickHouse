@@ -14,12 +14,22 @@ doc_type: 'reference'
 * المصادقة؛
 * الجلسات؛
 * الضغط؛
+* معلمات الاستعلام؛
 * تنفيذ الاستعلامات بالتوازي عبر القناة نفسها؛
 * إلغاء الاستعلامات؛
 * الحصول على معلومات التقدم والسجلات؛
 * الجداول الخارجية.
 
 ترد مواصفات الواجهة في [clickhouse&#95;grpc.proto](https://github.com/ClickHouse/ClickHouse/blob/master/src/Server/grpc_protos/clickhouse_grpc.proto).
+
+يمكن تعيين معلمات الاستعلام في حقول Metadata ضمن Context الخاص بـ Client، على أن يبدأ المفتاح بالبادئة `param_`، على سبيل المثال:
+
+```py
+[
+    ("param_table", "my_table"),
+    ("param_column", "my_column"),
+]
+```
 
 ## تهيئة gRPC {#grpc-interface-configuration}
 
@@ -80,6 +90,7 @@ doc_type: 'reference'
 * `--query QUERY, -q QUERY` – الاستعلام المراد معالجته عند استخدام الوضع غير التفاعلي.
 * `--database DATABASE, -d DATABASE` – قاعدة البيانات الافتراضية. إذا لم تُحدَّد، فستُستخدم قاعدة البيانات الحالية المعيّنة في إعدادات الخادم (`default` افتراضيًا).
 * `--format OUTPUT_FORMAT, -f OUTPUT_FORMAT` – [صيغة](/ar/reference/formats/index) إخراج النتيجة. القيمة الافتراضية في الوضع التفاعلي: `PrettyCompact`.
+* `--param PARAM` – معلمات الاستعلام بالصيغة `key=value`. يمكن تمرير هذه الوسيطة أكثر من مرة.
 * `--debug` – يفعّل عرض معلومات التصحيح.
 
 لتشغيل العميل في الوضع التفاعلي، استدعِه دون الوسيطة `--query`.

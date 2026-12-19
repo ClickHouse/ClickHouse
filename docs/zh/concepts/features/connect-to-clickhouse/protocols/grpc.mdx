@@ -14,12 +14,22 @@ ClickHouse 支持 [gRPC](https://grpc.io/) 接口。gRPC 是一个开源的远�
 * 身份验证；
 * 会话；
 * 压缩；
+* 查询参数；
 * 通过同一通道并行执行查询；
 * 取消查询；
 * 获取进度和日志；
 * 外部表。
 
 该接口的规范定义见 [clickhouse&#95;grpc.proto](https://github.com/ClickHouse/ClickHouse/blob/master/src/Server/grpc_protos/clickhouse_grpc.proto)。
+
+查询参数可在 Client 上下文的 Metadata 字段中设置，键需带有 `param_` 前缀，例如：
+
+```py
+[
+    ("param_table", "my_table"),
+    ("param_column", "my_column"),
+]
+```
 
 ## gRPC 配置 {#grpc-interface-configuration}
 
@@ -80,6 +90,7 @@ ClickHouse 支持 [gRPC](https://grpc.io/) 接口。gRPC 是一个开源的远�
 * `--query QUERY, -q QUERY` – 非交互式模式下要执行的查询。
 * `--database DATABASE, -d DATABASE` – 默认数据库。若未指定，则使用服务器设置中配置的当前数据库 (默认为 `default`) 。
 * `--format OUTPUT_FORMAT, -f OUTPUT_FORMAT` – 结果输出[格式](/zh/reference/formats/index)。交互模式下的默认值：`PrettyCompact`。
+* `--param PARAM` – 以 `key=value` 格式指定的查询参数，可多次使用。
 * `--debug` – 启用调试信息显示。
 
 如需以交互模式运行客户端，调用时不要指定 `--query` 参数。

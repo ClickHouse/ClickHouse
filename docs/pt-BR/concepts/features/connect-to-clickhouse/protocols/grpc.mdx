@@ -14,12 +14,22 @@ O ClickHouse oferece suporte à interface [gRPC](https://grpc.io/), um sistema d
 * autenticação;
 * sessões;
 * compressão;
+* parâmetros de consulta;
 * consultas paralelas pelo mesmo canal;
 * cancelamento de consultas;
 * obtenção de progresso e logs;
 * tabelas externas.
 
 A especificação da interface está descrita em [clickhouse&#95;grpc.proto](https://github.com/ClickHouse/ClickHouse/blob/master/src/Server/grpc_protos/clickhouse_grpc.proto).
+
+Os parâmetros de consulta podem ser definidos nos campos de metadados do Contexto do Client, usando o prefixo `param_` na chave. Por exemplo:
+
+```py
+[
+    ("param_table", "my_table"),
+    ("param_column", "my_column"),
+]
+```
 
 ## Configuração do gRPC {#grpc-interface-configuration}
 
@@ -80,6 +90,7 @@ O cliente aceita os seguintes argumentos:
 * `--query QUERY, -q QUERY` – Consulta a ser processada no modo não interativo.
 * `--database DATABASE, -d DATABASE` – Banco de dados padrão. Se não for especificado, será usado o banco de dados atual definido nas configurações do servidor (`default` por padrão).
 * `--format OUTPUT_FORMAT, -f OUTPUT_FORMAT` – [Formato](/pt-BR/reference/formats/index) de saída do resultado. Valor default para o modo interativo: `PrettyCompact`.
+* `--param PARAM` – Parâmetros de consulta no formato `key=value`. Pode ser usado várias vezes.
 * `--debug` – Habilita a exibição de informações de depuração.
 
 Para executar o cliente no modo interativo, chame-o sem o argumento `--query`.

@@ -14,12 +14,22 @@ ClickHouse는 [gRPC](https://grpc.io/) 인터페이스를 지원합니다. gRPC�
 * 인증
 * 세션(Sessions)
 * 압축
+* 쿼리 매개변수
 * 동일한 채널을 통한 병렬 쿼리
 * 쿼리 취소
 * 진행 상황 및 로그 조회
 * 외부 테이블(external tables)
 
 인터페이스 명세는 [clickhouse&#95;grpc.proto](https://github.com/ClickHouse/ClickHouse/blob/master/src/Server/grpc_protos/clickhouse_grpc.proto)에 정의되어 있습니다.
+
+쿼리 매개변수는 Client Context의 메타데이터 필드에서 키에 `param_` 접두사를 붙여 설정할 수 있습니다. 예를 들면 다음과 같습니다.
+
+```py
+[
+    ("param_table", "my_table"),
+    ("param_column", "my_column"),
+]
+```
 
 ## gRPC 구성 {#grpc-interface-configuration}
 
@@ -80,6 +90,7 @@ gRPC 인터페이스를 사용하려면 기본 [서버 구성](/ko/concepts/feat
 * `--query QUERY, -q QUERY` – 비대화형 모드에서 처리할 쿼리입니다.
 * `--database DATABASE, -d DATABASE` – 기본 데이터베이스(Default Database)입니다. 지정하지 않으면 서버 설정(server settings)에 지정된 현재 데이터베이스(current database)가 사용됩니다(기본값은 `default`).
 * `--format OUTPUT_FORMAT, -f OUTPUT_FORMAT` – 결과(result) 출력 [포맷](/ko/reference/formats/index)입니다. interactive mode의 기본값: `PrettyCompact`.
+* `--param PARAM` – `key=value` 형식의 쿼리 매개변수입니다. 여러 번 지정할 수 있습니다.
 * `--debug` – 디버그 정보를 표시합니다.
 
 클라이언트를 interactive mode로 실행하려면 `--query` 인수 없이 호출하십시오.

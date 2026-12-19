@@ -8,18 +8,28 @@ doc_type: 'reference'
 
 ## Introduction {#grpc-interface-introduction}
 
-ClickHouse prend en charge l’interface [gRPC](https://grpc.io/). gRPC est un système open source d’appel de procédures à distance qui utilise HTTP/2 et [Protocol Buffers](https://en.wikipedia.org/wiki/Protocol_Buffers). L’implémentation de gRPC dans ClickHouse prend en charge :
+ClickHouse prend en charge l’interface [gRPC](https://grpc.io/). gRPC est un système open source d’appel de procédures à distance qui utilise HTTP/2 et [Protocol Buffers](https://en.wikipedia.org/wiki/Protocol_Buffers). L’implémentation de gRPC dans ClickHouse prend en charge :
 
-* SSL ;
-* l’authentification ;
-* les sessions ;
-* la compression ;
-* l’exécution de requêtes en parallèle sur un même canal ;
-* l’annulation des requêtes ;
-* la récupération des informations de progression et des logs ;
+* SSL ;
+* l’authentification ;
+* les sessions ;
+* la compression ;
+* les paramètres de requête ;
+* l’exécution de requêtes en parallèle sur un même canal ;
+* l’annulation des requêtes ;
+* la récupération des informations de progression et des logs ;
 * les tables externes.
 
 La spécification de l’interface est décrite dans [clickhouse&#95;grpc.proto](https://github.com/ClickHouse/ClickHouse/blob/master/src/Server/grpc_protos/clickhouse_grpc.proto).
+
+Les paramètres de requête peuvent être définis dans les champs Metadata du Contexte du Client, en préfixant la clé par `param_`, par exemple :
+
+```py
+[
+    ("param_table", "my_table"),
+    ("param_column", "my_column"),
+]
+```
 
 ## Configuration gRPC {#grpc-interface-configuration}
 
@@ -80,6 +90,7 @@ Le client prend en charge les arguments suivants :
 * `--query QUERY, -q QUERY` – Requête à exécuter en mode non interactif.
 * `--database DATABASE, -d DATABASE` – Base de données par défaut. Si elle n&#39;est pas spécifiée, la base de données courante définie dans les paramètres du serveur est utilisée (`default` par défaut).
 * `--format OUTPUT_FORMAT, -f OUTPUT_FORMAT` – [Format](/fr/reference/formats/index) de sortie du résultat. Valeur par défaut en mode interactif : `PrettyCompact`.
+* `--param PARAM` – Paramètres de requête au format `key=value`. Peut être spécifié plusieurs fois.
 * `--debug` – Active l&#39;affichage des informations de débogage.
 
 Pour exécuter le client en mode interactif, lancez-le sans l&#39;argument `--query`.

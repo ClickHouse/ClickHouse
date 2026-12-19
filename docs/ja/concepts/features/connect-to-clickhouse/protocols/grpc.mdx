@@ -14,12 +14,22 @@ ClickHouse は [gRPC](https://grpc.io/) インターフェースをサポート�
 * 認証
 * セッション
 * 圧縮
+* クエリパラメータ
 * 同一チャネル上での並列クエリ
 * クエリのキャンセル
 * 進捗およびログの取得
 * 外部テーブル
 
 インターフェースの仕様は [clickhouse&#95;grpc.proto](https://github.com/ClickHouse/ClickHouse/blob/master/src/Server/grpc_protos/clickhouse_grpc.proto) に記載されています。
+
+クエリパラメータは、Client Context の Metadata フィールドで、キーに `param_` プレフィックスを付けて設定できます。例:
+
+```py
+[
+    ("param_table", "my_table"),
+    ("param_column", "my_column"),
+]
+```
 
 ## gRPC の設定 {#grpc-interface-configuration}
 
@@ -80,6 +90,7 @@ gRPC インターフェースを使用するには、メインの[サーバー�
 * `--query QUERY, -q QUERY` – 非対話型モードで処理するクエリ。
 * `--database DATABASE, -d DATABASE` – デフォルトデータベース。指定しない場合は、サーバー設定で指定された現在のデータベース (デフォルトは `default`) が使用されます。
 * `--format OUTPUT_FORMAT, -f OUTPUT_FORMAT` – 結果の出力[フォーマット](/ja/reference/formats/index)。対話型モードでのデフォルト値: `PrettyCompact`。
+* `--param PARAM` – `key=value` 形式のクエリパラメータ。複数回指定できます。
 * `--debug` – デバッグ情報の表示を有効にします。
 
 クライアントを対話型モードで実行するには、`--query` 引数を指定せずに起動します。
