@@ -12,6 +12,7 @@ namespace DB
 {
 namespace ErrorCodes
 {
+    extern const int BAD_ARGUMENTS;
     extern const int ILLEGAL_COLUMN;
 }
 
@@ -31,26 +32,30 @@ public:
         return std::make_shared<FunctionIsZeroOrNull>();
     }
 
-    [[nodiscard]] std::string getName() const override
+    std::string getName() const override
     {
         return name;
     }
 
-    [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
-    [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
+    size_t getNumberOfArguments() const override { return 1; }
+    bool useDefaultImplementationForNulls() const override { return false; }
     /// A Nothing argument is handled explicitly (returns const UInt8), so the default
     /// Nothing-dispatch must not rewrite the declared return type to Nothing.
-    [[nodiscard]] bool useDefaultImplementationForNothing() const override { return false; }
-    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
-    [[nodiscard]] ColumnNumbers getArgumentsThatDontImplyNullableReturnType(size_t /*number_of_arguments*/) const override { return {0}; }
+    bool useDefaultImplementationForNothing() const override { return false; }
+    bool useDefaultImplementationForConstants() const override { return true; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+    ColumnNumbers getArgumentsThatDontImplyNullableReturnType(size_t /*number_of_arguments*/) const override { return {0}; }
 
-    [[nodiscard]] String getSignatureString() const override
+    DataTypePtr getReturnTypeImpl(const DataTypes & types) const override
     {
-        return "(MaybeNullable(Number | IsNothing)) -> UInt8";
+        if (!isNumber(removeNullable(types.at(0))) && !isNothing(removeNullable(types.at(0))))
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS, "The argument of function {} must have simple numeric type, possibly Nullable or Null", name);
+
+        return std::make_shared<DataTypeUInt8>();
     }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         if (isNothing(removeNullable(arguments[0].type)))
             return DataTypeUInt8{}.createColumnConst(input_rows_count, 1);
@@ -60,7 +65,7 @@ public:
         ColumnPtr res;
         if (const ColumnNullable * input_column_nullable = checkAndGetColumn<ColumnNullable>(input_column.get()))
         {
-            std::optional<NullMapView> null_map = input_column_nullable->tryGetNullMapData();
+            const NullMap & null_map = input_column_nullable->getNullMapData();
             const IColumn * nested_column = &input_column_nullable->getNestedColumn();
 
             if (!castTypeToEither<
@@ -70,10 +75,7 @@ public:
                 nested_column, [&](const auto & column)
                 {
                     auto col = ColumnUInt8::create(input_rows_count);
-                    if (null_map)
-                        processNullable(column.getData(), *null_map, col->getData(), input_rows_count);
-                    else
-                        processNotNullable(column.getData(), col->getData(), input_rows_count);
+                    processNullable(column.getData(), null_map, col->getData(), input_rows_count);
                     res = std::move(col);
                     return true;
                 }))
@@ -117,7 +119,7 @@ private:
     }
 
     template <typename InputData>
-    void processNullable(const InputData & input_data, NullMapView input_null_map,
+    void processNullable(const InputData & input_data, const NullMap & input_null_map,
         ColumnUInt8::Container & result_data, size_t input_rows_count) const
     {
         for (size_t i = 0; i < input_rows_count; ++i)

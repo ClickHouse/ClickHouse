@@ -4,7 +4,6 @@
 #include <Parsers/MySQL/ASTDeclareIndex.h>
 #include <Parsers/MySQL/ASTDeclareColumn.h>
 #include <Parsers/MySQL/ASTDeclareTableOptions.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -36,7 +35,7 @@ public:
         String shortName;
     };
 
-    using QualifiedNames = VectorWithMemoryTracking<QualifiedName>;
+    using QualifiedNames = std::vector<QualifiedName>;
     QualifiedNames names;
     bool if_exists{false};
     //drop or truncate
@@ -55,7 +54,7 @@ protected:
 class ParserDropQuery : public IParserBase
 {
 protected:
-    [[nodiscard]] const char * getName() const override { return "DROP query"; }
+    const char * getName() const override { return "DROP query"; }
 
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };

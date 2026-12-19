@@ -4,7 +4,6 @@
 
 #include <atomic>
 #include <memory>
-#include <optional>
 #include <unordered_map>
 #include <vector>
 #include <base/types.h>
@@ -36,8 +35,6 @@ public:
 
     static String toName(int32_t code);
     static int32_t toCode(std::string_view name);
-    /// nullopt unless `name` is exactly four characters after trimming whitespace.
-    static std::optional<int32_t> tryToCode(std::string_view name);
 
 protected:
     KeeperDispatcher & keeper_dispatcher;
@@ -425,36 +422,6 @@ struct FeatureFlagsCommand : public IFourLetterCommand
     String name() override { return "ftfl"; }
     String run() override;
     ~FeatureFlagsCommand() override = default;
-};
-
-/// Ask the leader to wait for replicas that cannot keep up: while on, it does
-/// not advance the commit index past any replica it can reach, so a replica
-/// that fell behind can close the gap instead of drifting until it needs a
-/// snapshot. Writes then go at the speed of the slowest voting replica; a
-/// replica with `can_become_leader` off does not vote and is not waited for.
-struct SlowMemberBackpressureOnCommand : public IFourLetterCommand
-{
-    explicit SlowMemberBackpressureOnCommand(KeeperDispatcher & keeper_dispatcher_)
-        : IFourLetterCommand(keeper_dispatcher_)
-    {
-    }
-
-    String name() override { return "bpon"; }
-    String run() override;
-    ~SlowMemberBackpressureOnCommand() override = default;
-};
-
-/// Ask the leader to stop waiting for replicas that cannot keep up.
-struct SlowMemberBackpressureOffCommand : public IFourLetterCommand
-{
-    explicit SlowMemberBackpressureOffCommand(KeeperDispatcher & keeper_dispatcher_)
-        : IFourLetterCommand(keeper_dispatcher_)
-    {
-    }
-
-    String name() override { return "bpof"; }
-    String run() override;
-    ~SlowMemberBackpressureOffCommand() override = default;
 };
 
 /// Yield leadership and become follower.

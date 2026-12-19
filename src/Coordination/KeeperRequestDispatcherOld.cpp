@@ -9,11 +9,10 @@
 #include <Poco/Path.h>
 #include <Poco/Util/AbstractConfiguration.h>
 
-#include <Common/Hex.h>
+#include <base/hex.h>
 #include <Common/OpenTelemetryTraceContext.h>
 #include <Common/OpenTelemetryTracingContext.h>
 #include <Common/HistogramMetrics.h>
-#include <Common/saturatedWaitDuration.h>
 #include <Common/MemoryTracker.h>
 #include <Common/MemoryTrackerBlockerInThread.h>
 #include <Common/ZooKeeper/IKeeper.h>
@@ -41,7 +40,6 @@
 #include <chrono>
 #include <limits>
 #include <string>
-#include <thread>
 
 #include <fmt/ranges.h>
 
@@ -197,16 +195,22 @@ void KeeperRequestDispatcherOld::onCommit(const KeeperRequestForSession & reques
                 });
         }
 
-        /// The committed write shows this node is up to date, so its reads need no live leader, as in the new dispatcher.
-        ProfileEvents::increment(ProfileEvents::KeeperReadBatchCount);
-        ProfileEvents::increment(ProfileEvents::KeeperReadBatchTotalRequests, pending_reads.size());
+        if (server->isLeaderAlive())
+        {
+            ProfileEvents::increment(ProfileEvents::KeeperReadBatchCount);
+            ProfileEvents::increment(ProfileEvents::KeeperReadBatchTotalRequests, pending_reads.size());
 
-        using namespace std::chrono;
-        auto now_ms = duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
-        for (auto & r : pending_reads)
-            r.time = now_ms;
+            using namespace std::chrono;
+            auto now_ms = duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
+            for (auto & r : pending_reads)
+                r.time = now_ms;
 
-        server->putLocalReadRequests(pending_reads);
+            server->putLocalReadRequests(pending_reads);
+        }
+        else
+        {
+            addErrorResponses(pending_reads, Coordination::Error::ZCONNECTIONLOSS, /*may_have_dependent_reads=*/ false);
+        }
     }
 
     /// When Close commits, remove the session from `live_sessions` so that
@@ -353,7 +357,7 @@ void KeeperRequestDispatcherOld::requestThread()
                 ProfileEvents::increment(ProfileEvents::KeeperRequestRejectedDueToSoftMemoryLimitCount, 1);
                 LOG_WARNING(
                     log,
-                    "Processing requests refused because of max_memory_usage_soft_limit {}, the total tracked memory is {}, RSS is {}, request type "
+                    "Processing requests refused because of max_memory_usage_soft_limit {}, the total allocated memory is {}, RSS is {}, request type "
                     "is {}",
                     ReadableSize(mem_soft_limit),
                     ReadableSize(total_memory_tracker.get()),
@@ -561,9 +565,7 @@ void KeeperRequestDispatcherOld::requestThread()
             /// Dispatch batched read requests
             if (!read_batch.empty())
             {
-                /// A leader change leaves no known leader for a moment; wait for it instead of
-                /// failing the reads, as the new dispatcher does.
-                if (waitForLeaderAlive())
+                if (server->isLeaderAlive())
                 {
                     ProfileEvents::increment(ProfileEvents::KeeperReadBatchCount);
                     ProfileEvents::increment(ProfileEvents::KeeperReadBatchTotalRequests, read_batch.size());
@@ -592,20 +594,6 @@ void KeeperRequestDispatcherOld::requestThread()
             tryLogCurrentException(__PRETTY_FUNCTION__);
         }
     }
-}
-
-bool KeeperRequestDispatcherOld::waitForLeaderAlive() const
-{
-    const auto & shutdown_called = keeper_context->isShutdownCalled();
-    const auto deadline = std::chrono::steady_clock::now() + saturatedWaitMilliseconds(
-        keeper_context->getCoordinationSettings()[CoordinationSetting::operation_timeout_ms].totalMilliseconds());
-    while (!server->isLeaderAlive())
-    {
-        if (shutdown_called || std::chrono::steady_clock::now() >= deadline)
-            return false;
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    }
-    return true;
 }
 
 void KeeperRequestDispatcherOld::responseThread()
@@ -724,16 +712,9 @@ bool KeeperRequestDispatcherOld::putRequest(const Coordination::ZooKeeperRequest
 
     request->spans.maybeInitialize(KeeperSpan::DispatcherRequestsQueue, request->tracing_context.get());
 
-    const auto operation_timeout = keeper_context->getCoordinationSettings()[CoordinationSetting::operation_timeout_ms].totalMilliseconds();
-    if (!requests_queue->tryPush(std::move(request_info), operation_timeout))
+    if (!requests_queue->tryPush(std::move(request_info), keeper_context->getCoordinationSettings()[CoordinationSetting::operation_timeout_ms].totalMilliseconds()))
     {
-        throw Exception(
-            ErrorCodes::TIMEOUT_EXCEEDED,
-            "Cannot push request to queue within operation timeout ({} ms). "
-            "The request queue may be full or keeper is overloaded: "
-            "consider increasing operation_timeout_ms in keeper_server.coordination_settings "
-            "or checking keeper load",
-            operation_timeout);
+        throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Cannot push request to queue within operation timeout");
     }
     CurrentMetrics::add(CurrentMetrics::KeeperOutstandingRequests);
     return true;
@@ -780,6 +761,7 @@ void KeeperRequestDispatcherOld::shutdown()
                     .session_id = session,
                     .time = duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count(),
                     .request = std::move(request),
+                    .digest = std::nullopt
                 };
 
                 close_requests.push_back(std::move(request_info));
@@ -803,7 +785,7 @@ void KeeperRequestDispatcherOld::shutdown()
                                         nuraft::ptr<std::exception> & /*exception*/) { my_sessions_closing_done_promise->set_value(); });
 
             auto session_shutdown_timeout = keeper_context->getCoordinationSettings()[CoordinationSetting::session_shutdown_timeout].totalMilliseconds();
-            if (sessions_closing_done.wait_for(saturatedWaitMilliseconds(session_shutdown_timeout)) != std::future_status::ready)
+            if (sessions_closing_done.wait_for(std::chrono::milliseconds(session_shutdown_timeout)) != std::future_status::ready)
                 LOG_WARNING(
                     log,
                     "Failed to close sessions in {}ms. If they are not closed, they will be closed after session timeout.",
