@@ -1,4 +1,3 @@
-#include <base/memmem.h>
 #include <Columns/ColumnConst.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionTokens.h>
@@ -37,7 +36,6 @@ private:
 
 public:
     static constexpr auto name = "splitByString";
-    static constexpr auto signature = "(const String, String, [const NativeInteger]) -> Array(String)";
     static bool isVariadic() { return true; }
     static size_t getNumberOfArguments() { return 0; }
 

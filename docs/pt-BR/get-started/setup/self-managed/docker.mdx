@@ -18,18 +18,19 @@ Comando `docker pull`:
 docker pull clickhouse/clickhouse-server
 ```
 
-## Versões {#versions}
+<div id="versions">
+  ## Versões
+</div>
 
 * A tag `latest` aponta para o lançamento mais recente da branch estável mais recente.
 * Tags de branch como `22.2` apontam para o lançamento mais recente da branch correspondente.
 * Tags de versão completa como `22.2.3` e `22.2.3.5` apontam para o lançamento correspondente.
 * A tag `head` é gerada a partir do commit mais recente na branch padrão.
-* As tags sem sufixo apontam para a imagem construída `FROM scratch`: ela contém apenas o ClickHouse e os poucos arquivos de sistema de que ele precisa, sem shell, gerenciador de pacotes ou coreutils. Consulte [Imagem sem shell](#image-without-a-shell) abaixo.
-* Cada tag tem um sufixo opcional `-ubuntu` para a imagem construída com base em `ubuntu`, que inclui shell e as ferramentas habituais e executa o script de shell `entrypoint.sh`.
 * Cada tag tem um sufixo opcional `-alpine` para indicar que foi construída com base em `alpine`.
-* Cada tag tem um sufixo opcional `-distroless` para a imagem construída com base em uma imagem base distroless, que é executada como o usuário `clickhouse` (uid 101) desde o início.
 
-### Compatibilidade {#compatibility}
+<div id="compatibility">
+  ### Compatibilidade
+</div>
 
 * A imagem amd64 requer suporte ao [nível de microarquitetura x86-64-v3](https://en.wikipedia.org/wiki/X86-64#Microarchitecture_levels) (AVX2, BMI1, BMI2, F16C, FMA, LZCNT, MOVBE, XSAVE).
   Praticamente todas as CPUs x86 posteriores a 2015 oferecem suporte a x86-64-v3.
@@ -41,9 +42,13 @@ docker pull clickhouse/clickhouse-server
   contendo o [patch](https://github.com/moby/moby/commit/977283509f75303bc6612665a04abf76ff1d2468). Como alternativa, você pode
   usar `docker run --security-opt seccomp=unconfined`, porém isso tem implicações de segurança.
 
-## Como usar esta imagem {#how-to-use-image}
+<div id="how-to-use-image">
+  ## Como usar esta imagem
+</div>
 
-### Iniciar a instância do servidor {#start-server-instance}
+<div id="start-server-instance">
+  ### Iniciar a instância do servidor
+</div>
 
 ```bash
 docker run -d --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
@@ -53,7 +58,9 @@ Por padrão, o ClickHouse ficará acessível apenas pela rede do Docker. Consult
 
 Por padrão, a instância do servidor acima será executada como o usuário `default`, sem senha.
 
-### Conecte-se usando um cliente nativo {#connect-to-it-from-native-client}
+<div id="connect-to-it-from-native-client">
+  ### Conecte-se usando um cliente nativo
+</div>
 
 ```bash
 docker run -it --rm --network=container:some-clickhouse-server --entrypoint clickhouse-client clickhouse/clickhouse-server
@@ -63,7 +70,9 @@ docker exec -it some-clickhouse-server clickhouse-client
 
 Consulte [cliente ClickHouse](/pt-BR/concepts/features/interfaces/client) para mais informações sobre o cliente ClickHouse.
 
-### Conecte-se a ele com curl {#connect-to-it-using-curl}
+<div id="connect-to-it-using-curl">
+  ### Conecte-se a ele com curl
+</div>
 
 ```bash
 echo "SELECT 'Hello, ClickHouse!'" | docker run -i --rm --network=container:some-clickhouse-server buildpack-deps:curl curl 'http://localhost:8123/?query=' -s --data-binary @-
@@ -71,14 +80,18 @@ echo "SELECT 'Hello, ClickHouse!'" | docker run -i --rm --network=container:some
 
 Consulte a [ClickHouse HTTP Interface](/pt-BR/concepts/features/interfaces/http) para obter mais informações sobre a interface HTTP.
 
-### Parar / remover o contêiner {#stopping-removing-container}
+<div id="stopping-removing-container">
+  ### Parar / remover o contêiner
+</div>
 
 ```bash
 docker stop some-clickhouse-server
 docker rm some-clickhouse-server
 ```
 
-### Rede {#networking}
+<div id="networking">
+  ### Rede
+</div>
 
 <Note>
   o usuário predefinido `default` não tem acesso à rede, a menos que uma senha seja definida.
@@ -105,7 +118,9 @@ echo 'SELECT version()' | curl 'http://localhost:8123/' --data-binary @-
   O usuário default no exemplo acima está disponível apenas para requisições feitas a partir de localhost
 </Note>
 
-### Volumes {#volumes}
+<div id="volumes">
+  ### Volumes
+</div>
 
 Em geral, convém montar as seguintes pastas dentro do seu contêiner para garantir a persistência:
 
@@ -125,7 +140,9 @@ Talvez você também queira montar:
 * `/etc/clickhouse-server/users.d/*.xml` - arquivos com ajustes na configuração do usuário
 * `/docker-entrypoint-initdb.d/` - pasta com scripts de inicialização do banco de dados (veja abaixo).
 
-## Capacidades do Linux {#linear-capabilities}
+<div id="linear-capabilities">
+  ## Capacidades do Linux
+</div>
 
 O ClickHouse tem algumas funcionalidades avançadas que exigem a habilitação de várias [capacidades do Linux](https://man7.org/linux/man-pages/man7/capabilities.7.html)
 
@@ -139,44 +156,25 @@ docker run -d \
 
 Para mais informações, consulte [&quot;Como configurar as capacidades CAP&#95;IPC&#95;LOCK e CAP&#95;SYS&#95;NICE no Docker&quot;](/pt-BR/resources/support-center/knowledge-base/troubleshooting/configure-cap-ipc-lock-and-cap-sys-nice-in-docker)
 
-## Limites de recursos {#resource-limits}
-
-Na inicialização, o servidor ajusta vários dos seus limites de recursos (`ulimit`). Como ele é executado com o usuário sem privilégios `clickhouse`, só pode aumentá-los até os limites rígidos do contêiner:
-
-* Sinais pendentes (`ulimit -i`). O [analisador de consultas por amostragem](/pt-BR/concepts/features/performance/troubleshoot/sampling-query-profiler) mantém alguns temporizadores para cada thread do servidor, e cada temporizador conta para esse limite. Quando ele é atingido, o servidor registra avisos com `CANNOT_CREATE_TIMER` e não faz o profiling das threads afetadas.
-* Threads (`ulimit -u`). O servidor emite um aviso se o limite for inferior a 30000.
-* Arquivos abertos (`ulimit -n`). O servidor usa `max_open_files` da sua configuração ou, se essa opção não estiver definida, o limite rígido.
-* Tamanho do core dump (`ulimit -c`). O servidor usa `core_dump.size_limit` da sua configuração.
-
-Os limites de sinais pendentes e de threads contabilizam todos os processos do mesmo usuário no host, incluindo os de outros contêineres.
-
-Se um limite rígido do contêiner for baixo demais, há duas opções. Uma delas é definir os limites do contêiner:
-
-```bash
-docker run -d --ulimit sigpending=-1 --ulimit nproc=-1 --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
-```
-
-ou adicione a capability `SYS_RESOURCE`, e o entrypoint elevará os limites rígidos por conta própria antes de alternar para o usuário sem privilégios `clickhouse`:
-
-```bash
-docker run -d --cap-add=SYS_RESOURCE --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
-```
-
-Mesmo sem a capability, o entrypoint ainda eleva o limite flexível de sinais pendentes até o limite rígido.
-
-## Configuração {#configuration}
+<div id="configuration">
+  ## Configuração
+</div>
 
 O contêiner expõe a porta 8123 para a [interface HTTP](/pt-BR/concepts/features/interfaces/http) e a porta 9000 para o [cliente nativo](/pt-BR/concepts/features/interfaces/tcp).
 
 A configuração do ClickHouse é definida em um arquivo &quot;config.xml&quot; ([documentação](/pt-BR/concepts/features/configuration/server-config/configuration-files))
 
-### Iniciar instância do servidor com configuração personalizada {#start-server-instance-with-custom-config}
+<div id="start-server-instance-with-custom-config">
+  ### Iniciar instância do servidor com configuração personalizada
+</div>
 
 ```bash
 docker run -d --name some-clickhouse-server --ulimit nofile=262144:262144 -v /path/to/your/config.xml:/etc/clickhouse-server/config.xml clickhouse/clickhouse-server
 ```
 
-### Iniciar o servidor como um usuário personalizado {#start-server-custom-user}
+<div id="start-server-custom-user">
+  ### Iniciar o servidor como um usuário personalizado
+</div>
 
 ```bash
 # $PWD/data/clickhouse should exist and be owned by current user
@@ -185,7 +183,9 @@ docker run --rm --user "${UID}:${GID}" --name some-clickhouse-server --ulimit no
 
 Ao usar a imagem com diretórios locais montados, provavelmente você vai querer especificar o usuário para manter a propriedade correta dos arquivos. Use o argumento `--user` e monte `/var/lib/clickhouse` e `/var/log/clickhouse-server` dentro do contêiner. Caso contrário, a imagem apresentará erro e não iniciará.
 
-### Iniciar o servidor como root {#start-server-from-root}
+<div id="start-server-from-root">
+  ### Iniciar o servidor como root
+</div>
 
 Iniciar o servidor como root é útil quando o namespace de usuário está habilitado.
 Para fazer isso, execute:
@@ -194,27 +194,31 @@ Para fazer isso, execute:
 docker run --rm -e CLICKHOUSE_RUN_AS_ROOT=1 --name clickhouse-server-userns -v "$PWD/logs/clickhouse:/var/log/clickhouse-server" -v "$PWD/data/clickhouse:/var/lib/clickhouse" clickhouse/clickhouse-server
 ```
 
-### Como criar o banco de dados padrão e o usuário na inicialização {#how-to-create-default-db-and-user}
+<div id="how-to-create-default-db-and-user">
+  ### Como criar o banco de dados padrão e o usuário na inicialização
+</div>
 
-Defina `CLICKHOUSE_DB` para criar um banco de dados quando o contêiner inicializar o diretório de dados pela primeira vez. Defina `CLICKHOUSE_USER` e `CLICKHOUSE_PASSWORD` para configurar um usuário. Se você omitir `CLICKHOUSE_USER`, a imagem usará o usuário `default`.
-
-`CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1` permite que o usuário configurado crie usuários e conceda privilégios. No exemplo abaixo, esse usuário é `username`. Ao definir um nome de usuário diferente do padrão ou uma senha, o gerenciamento de acesso via SQL fica desabilitado se você omitir essa variável ou defini-la como `0`.
+Às vezes, pode ser necessário criar um usuário (o usuário chamado `default` é usado por padrão) e um banco de dados ao iniciar um contêiner. Você pode fazer isso usando as variáveis de ambiente `CLICKHOUSE_DB`, `CLICKHOUSE_USER`, `CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT` e `CLICKHOUSE_PASSWORD`:
 
 ```bash
 docker run --rm -e CLICKHOUSE_DB=my_database -e CLICKHOUSE_USER=username -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1 -e CLICKHOUSE_PASSWORD=password -p 9000:9000/tcp clickhouse/clickhouse-server
 ```
 
-#### Gerenciando o usuário `default` {#managing-default-user}
+<div id="managing-default-user">
+  #### Gerenciando o usuário `default`
+</div>
 
-Com a configuração padrão, se você usar o usuário `default` sem senha e deixar `CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT` sem definir ou defini-la como `0`, o usuário mantém o gerenciamento de acesso via SQL e só poderá se conectar a partir do localhost.
+O usuário `default` tem o acesso à rede desabilitado por padrão caso nenhuma das variáveis `CLICKHOUSE_USER`, `CLICKHOUSE_PASSWORD` ou `CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT` esteja definida.
 
-`CLICKHOUSE_SKIP_USER_SETUP=1` ignora a configuração de usuários mesmo que você defina um nome de usuário, uma senha ou a opção de gerenciamento de acesso. Com a configuração padrão, isso permite conexões de rede com o usuário `default` sem senha.
+Há uma forma de disponibilizar o usuário `default` de maneira insegura definindo a variável de ambiente `CLICKHOUSE_SKIP_USER_SETUP` como 1:
 
 ```bash
 docker run --rm -e CLICKHOUSE_SKIP_USER_SETUP=1 -p 9000:9000/tcp clickhouse/clickhouse-server
 ```
 
-## Como estender esta imagem {#how-to-extend-image}
+<div id="how-to-extend-image">
+  ## Como estender esta imagem
+</div>
 
 Para realizar uma inicialização adicional em uma imagem derivada desta, adicione um ou mais scripts `*.sql`, `*.sql.gz` ou `*.sh` em `/docker-entrypoint-initdb.d`. Depois que o entrypoint chamar `initdb`, ele executará todos os arquivos `*.sql`, executará todos os scripts `*.sh` executáveis e carregará todos os scripts `*.sh` não executáveis encontrados nesse diretório para realizar etapas adicionais de inicialização antes de iniciar o serviço.
 
@@ -236,45 +240,3 @@ clickhouse client -n <<-EOSQL
     ORDER BY ();
 EOSQL
 ```
-
-## Imagem sem shell {#image-without-a-shell}
-
-A imagem padrão (as tags sem sufixo) é construída `FROM scratch`. Ela contém o binário `clickhouse` vinculado estaticamente, sua configuração e os poucos arquivos de sistema de que ele precisa: certificados de CA e `/etc/passwd`. Não há shell, gerenciador de pacotes, biblioteca C nem outros programas, portanto o único software que precisa receber patches é o ClickHouse.
-
-A lógica do entrypoint (preparar os diretórios, criar o usuário a partir de `CLICKHOUSE_USER` e `CLICKHOUSE_PASSWORD`, criar `CLICKHOUSE_DB`, executar os scripts de `/docker-entrypoint-initdb.d`) está incorporada ao binário como `clickhouse docker-init` e é configurada com as mesmas variáveis de ambiente. As diferenças em relação à imagem `-ubuntu` são:
-
-* Os scripts de inicialização `*.sql` e `*.sql.gz` funcionam normalmente. Um script `*.sh` precisa de um shell: um script executável é executado diretamente, e um não executável é executado por `sh -e` (em vez de ser carregado com `source`), de modo que a execução é interrompida no primeiro comando que falhar, como acontece com `set -e` no `entrypoint.sh`. Se não houver shell, o contêiner é encerrado com um erro, em vez de iniciar sem a inicialização.
-* `docker run clickhouse/clickhouse-server <command>` e `docker exec` só conseguem executar as ferramentas do ClickHouse, como `clickhouse-client` ou `clickhouse-local`.
-
-Quando precisar de um shell, por exemplo para solução de problemas, monte um no contêiner. Ele precisa ser vinculado estaticamente, como o `busybox` do pacote `busybox-static` do Debian e do Ubuntu:
-
-```bash
-docker run --rm -it -v /bin/busybox:/bin/sh:ro --entrypoint /bin/sh clickhouse/clickhouse-server
-# Or, to add a shell to a running server, for `docker exec` and the `*.sh` init scripts:
-docker run -d -v /bin/busybox:/bin/sh:ro --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
-docker exec -it some-clickhouse-server /bin/sh
-```
-
-Como alternativa, use a imagem com o sufixo `-ubuntu`.
-
-### Funções definidas pelo usuário e scripts executáveis {#user-defined-functions-and-executable-scripts}
-
-[Funções definidas pelo usuário executáveis](/pt-BR/reference/functions/regular-functions/udf#executable-user-defined-functions), a função de tabela [`executable`](/pt-BR/reference/functions/table-functions/executable), o motor de tabela [`Executable`](/pt-BR/reference/engines/table-engines/special/executable) e os dicionários executáveis iniciam programas a partir de `user_scripts_path` (`/var/lib/clickhouse/user_scripts/`). A imagem sem shell só consegue executar programas com vinculação estática, pois não tem shell, interpretador (como Python) nem biblioteca C. Monte no contêiner os programas e a configuração das funções (um arquivo que corresponda a `*_function.*ml`):
-
-```bash
-docker run -d \
-    -v "$PWD/user_scripts:/var/lib/clickhouse/user_scripts:ro" \
-    -v "$PWD/my_function.xml:/etc/clickhouse-server/my_function.xml:ro" \
-    --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
-```
-
-Para scripts, crie uma imagem a partir da imagem com o sufixo `-ubuntu` e instale o interpretador:
-
-```dockerfile
-FROM clickhouse/clickhouse-server:latest-ubuntu
-RUN apt-get update \
-    && apt-get install --yes --no-install-recommends python3 \
-    && rm -rf /var/lib/apt/lists/*
-```
-
-A configuração do servidor define [`filesystem_isolation`](/pt-BR/reference/settings/server-settings/settings/other#filesystem_isolation) como `best_effort`. O Docker não permite que o servidor crie os namespaces de que precisa, a menos que o contêiner tenha `CAP_SYS_ADMIN`; por isso, por padrão, o servidor é executado sem o isolamento e registra um aviso no log. Se o contêiner tiver `CAP_SYS_ADMIN` e seu perfil de segurança permitir montar sistemas de arquivos, o servidor se isola, e os interpretadores, as bibliotecas e os dados dos scripts precisam ser listados em `filesystem_isolation_paths`. [Funções definidas pelo usuário baseadas em driver](/pt-BR/reference/functions/regular-functions/udf#driver-based-executable-user-defined-functions) exigem que `dynamic_user_defined_executable_functions_path` seja declarado como `<read_write_executable>` quando o isolamento estiver ativo, além das ferramentas executadas pelos drivers. Consulte [UDFs executáveis com isolamento do sistema de arquivos](/pt-BR/reference/functions/regular-functions/udf#filesystem-isolation).

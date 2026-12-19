@@ -1,5 +1,6 @@
 import logging
 import re
+import traceback
 import random
 from pyspark.sql import SparkSession
 from pyspark.sql.types import (
@@ -25,17 +26,8 @@ try:
 except ImportError:
     _TEMPORAL_NTZ_TYPES = ()
 
-try:
-    from pyspark.sql.types import VariantType
-
-    # ClickHouse `JSON` maps to VARIANT, and the engines print it differently: e.g. Spark keeps
-    # null object fields (`{"k0":null}`) while ClickHouse drops them (`{}`)
-    _VARIANT_TYPES = (VariantType,)
-except ImportError:
-    _VARIANT_TYPES = ()
-
 from .laketables import SparkTable, LakeFormat, LakeCatalogs
-from tests.integration.helpers.client import Client
+from integration.helpers.client import Client
 
 # Row-hash placeholder for SQL NULL, so rows with a NULL in a compared column are
 # still compared instead of silently dropped (Spark CONCAT/COLLECT_LIST and ClickHouse
@@ -44,10 +36,10 @@ from tests.integration.helpers.client import Client
 # this literal, so it cannot collide with a real value.
 _NULL_SENTINEL = "<NULL>"
 
-# ClickHouse unsigned and 128/256/512-bit integers have no Spark equivalent: they are clamped
+# ClickHouse unsigned and 128/256-bit integers have no Spark equivalent: they are clamped
 # to BIGINT/DECIMAL on the lake side, so out-of-range values wrap and the engines print
 # different strings for the same stored bytes. Matched anywhere in the type (Array, Nullable...).
-_LOSSY_CH_INT_RE = re.compile(r"\b(?:UInt(?:64|128|256|512)|Int(?:128|256|512))\b")
+_LOSSY_CH_INT_RE = re.compile(r"\b(?:UInt(?:64|128|256)|Int128|Int256)\b")
 
 
 class SparkAndClickHouseCheck:
@@ -74,8 +66,7 @@ class SparkAndClickHouseCheck:
                 TimestampType,
                 DateType,
             )
-            + _TEMPORAL_NTZ_TYPES
-            + _VARIANT_TYPES,
+            + _TEMPORAL_NTZ_TYPES,
         ):
             # Map type is not comparable in Spark, Struct is complicated.
             # TIMESTAMP_NTZ is excluded like TimestampType: its string form differs
@@ -161,7 +152,6 @@ class SparkAndClickHouseCheck:
         spark: SparkSession,
         table: SparkTable,
         extra_ch_settings: str = "",
-        ch_where: str = "",
     ) -> bool:
         try:
             clickhouse_predicate = ""
@@ -220,7 +210,6 @@ class SparkAndClickHouseCheck:
                 spark_predicate = f" TIMESTAMP AS OF '{next_time}'"
                 extra_predicate = f" on timestamp {next_time}"
 
-            # `ch_where` restricts the ClickHouse side to the rows Spark has, e.g. to one data file
             # Fold in caller-supplied ClickHouse settings (e.g. the File-table reader's
             # engine_file_skip_empty_files / missing-column pins) so the count and hash queries
             # below run under the same settings as the caller's probe, not the randomized defaults
@@ -237,7 +226,7 @@ class SparkAndClickHouseCheck:
             ).collect()
             spark_count = spark_query[0]["c"]
             ch_count_str = client.query(
-                f"SELECT count(*) FROM {table.get_clickhouse_path()}{ch_where}{clickhouse_predicate};"
+                f"SELECT count(*) FROM {table.get_clickhouse_path()}{clickhouse_predicate};"
             )
             if not isinstance(ch_count_str, str) or ch_count_str == "":
                 self.logger.error(
@@ -252,7 +241,7 @@ class SparkAndClickHouseCheck:
                 self._log_time_travel_context(client, spark, table, next_time)
                 return False
 
-            # Big-int CH types (UInt64/128/256/512, Int128/256/512) map to Spark Long or an under-precision
+            # Big-int CH types (UInt64/128/256, Int128/256) map to Spark Long or an under-precision
             # Decimal, so they are not losslessly representable in the lake. Exclude only those
             # columns from the hash and keep comparing the rest; falling back to a count-only check
             # for the whole table would let a divergence in any other column slip through.
@@ -358,7 +347,7 @@ class SparkAndClickHouseCheck:
             FROM (
                 SELECT lower(hex(MD5({concat_cols}))) as row_hash
                 FROM (SELECT {', '.join([f'{v} AS {k}' for k, v in clickhouse_strings.items()])}
-                      FROM {table.get_clickhouse_path()}{ch_where}) x
+                      FROM {table.get_clickhouse_path()}) x
                 ORDER BY {', '.join([f'{k} ASC NULLS FIRST' for k in clickhouse_strings.keys()])}
             ){clickhouse_predicate};
             """)
@@ -373,5 +362,6 @@ class SparkAndClickHouseCheck:
                 return False
         except Exception as e:
             # If an error happens, ignore it, but log it
+            traceback.print_exc()
             self.logger.exception(e)
         return True
