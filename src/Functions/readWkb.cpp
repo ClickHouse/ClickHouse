@@ -164,11 +164,12 @@ public:
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t input_rows_count) const override
     {
         auto column = arguments[0].column;
-        const NullMap * null_map = nullptr;
+        const UInt8 * null_map = nullptr;
         if (const auto * column_nullable = checkAndGetColumn<ColumnNullable>(column.get()))
         {
             column = column_nullable->getNestedColumnPtr();
-            null_map = &column_nullable->getNullMapData();
+            if (const auto * null_map_column = column_nullable->tryGetNullMapColumn())
+                null_map = null_map_column->getData().data();
         }
 
         PointSerializer point_serializer;
@@ -183,7 +184,7 @@ public:
 
         for (size_t i = 0; i < input_rows_count; ++i)
         {
-            if (null_map && (*null_map)[i])
+            if (null_map && null_map[i])
             {
                 discriminators_column->insertValue(ColumnVariant::NULL_DISCRIMINATOR);
                 continue;
