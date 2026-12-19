@@ -101,7 +101,10 @@ use_query_cache = true`) ，但需要注意的是，这样一来，所有 `SELEC
 使匹配更加自然，所有与查询缓存和[输出格式化](/zh/reference/settings/formats))相关的查询级别设置
 都会从 AST 中移除。
 
-如果查询因异常或用户取消而中止，则不会向查询缓存写入任何条目。
+如果查询引发异常或被用户取消，ClickHouse 不会缓存其结果。
+在 `read_overflow_mode = 'break'` 时触及限制的查询可以成功完成，并缓存部分结果。
+缓存键包含会影响结果的设置。对于子查询，缓存键还包含外层查询所施加的读取和执行限制，
+因此未施加这些限制的执行无法复用该部分结果。
 
 查询缓存的大小 (以字节为单位) 、缓存条目的最大数量以及单个缓存条目的最大大小 (以字节和
 记录数计) 均可通过相应的[服务器配置选项](/zh/reference/settings/server-settings/settings/query#query_cache)进行配置。
@@ -115,7 +118,7 @@ use_query_cache = true`) ，但需要注意的是，这样一来，所有 `SELEC
 </query_cache>
 ```
 
-也可以使用 [profile](/zh/concepts/features/configuration/settings/settings-profiles) 和 [设置约束](/zh/concepts/features/configuration/settings/constraints-on-settings) 来限制单个用户的缓存使用量。更具体地说，你可以限制用户在内存查询缓存中可
+也可以使用 [设置配置文件](/zh/concepts/features/configuration/settings/settings-profiles) 和 [设置约束](/zh/concepts/features/configuration/settings/constraints-on-settings) 来限制单个用户的缓存使用量。更具体地说，你可以限制用户在内存查询缓存中可
 分配的最大内存量 (以字节为单位) ，以及可存储的查询结果的最大数量 (这些限制不适用于[磁盘查询
 缓存](#query-cache-on-disk)) 。为此，首先在 `users.xml` 的用户 profile 中配置
 [query&#95;cache&#95;max&#95;size&#95;in&#95;bytes](/zh/reference/settings/session-settings/query-cache#query_cache_max_size_in_bytes) 和
@@ -154,14 +157,15 @@ SETTINGS use_query_cache = true, query_cache_min_query_duration = 5000;
 仅当查询运行时间超过 5 秒时，其结果才会被缓存。还可以指定查询需要运行多少次后，其结果才会被
 缓存——为此请使用设置 [query&#95;cache&#95;min&#95;query&#95;runs](/zh/reference/settings/session-settings/query-cache#query_cache_min_query_runs)。
 
-查询缓存条目会在一定时间后变为过时 (生存时间 (TTL)) 。默认情况下，这个时间为 60 秒，但也可以在会话、profile 或查询级别
-使用设置 [query&#95;cache&#95;ttl](/zh/reference/settings/session-settings/query-cache#query_cache_ttl) 指定其他值。查询
-缓存会&quot;惰性&quot;淘汰条目，也就是说，当某个条目过时后，它不会立即从缓存中移除。相反，当一个新条目
-准备插入查询缓存时，数据库会检查缓存是否有足够的可用空间容纳该新条目。如果
-没有，数据库会移除所有已过时的条目。如果缓存仍然没有足够的可用空间，数据库会从最近最少使用的条目 (即最长时间未被写入或读取的条目) 开始，
-淘汰尚未过时的条目，直到新条目能够放入为止。换言之，生存时间决定条目何时失效，而最近使用情况决定缓存已满时删除哪些有效
-条目。因此，生存时间较长的缓存会保留真正被重复执行的查询的结果，而不再运行的查询的结果最终会被
-淘汰。
+查询缓存中的条目会在一定时间范围 (生存时间) 后变为过时。默认情况下，该周期为 60 秒，但也可以使用设置 [query&#95;cache&#95;ttl](/zh/reference/settings/session-settings/query-cache#query_cache_ttl) 在会话、profile 或查询级别指定不同的
+值。查询
+缓存以“惰性”方式淘汰条目，即条目变为过时后，并不会立即从缓存中移除。而是在要向查询缓存中插入新条目时，
+数据库才会检查缓存是否有足够的可用空间容纳新条目。如果空间不足，
+数据库会移除所有过时条目。如果缓存仍然没有足够的可用空间，数据库会淘汰尚未过时的条目，
+从最近最少使用的条目 (即最长时间既未被写入也未被读取的条目) 开始，直到新
+条目能够放入为止。换句话说，生存时间决定条目何时失效，而最近使用情况决定缓存已满时删除哪些有效条目。
+因此，生存时间较长的缓存会保留那些实际被
+重复执行的查询结果，而不再运行的查询结果最终会被淘汰。
 
 per-user 限制 [query&#95;cache&#95;max&#95;size&#95;in&#95;bytes](/zh/reference/settings/session-settings/query-cache#query_cache_max_size_in_bytes) 和
 [query&#95;cache&#95;max&#95;entries](/zh/reference/settings/session-settings/query-cache#query_cache_max_entries) 的工作方式相同：如果新条目
@@ -354,14 +358,14 @@ SELECT count() FROM db.table;
 共享查询结果，可通过约束禁止修改该设置，例如在
 设置配置文件中使用 `query_cache_share_between_users = false CONST`。与所有约束一样，它仅对分配该约束之后开始的会话生效。
 
-## 磁盘上的查询缓存 {#query-cache-on-disk}
+## 磁盘查询缓存 {#query-cache-on-disk}
 
 默认情况下，查询缓存将其条目保存在内存中。此外，查询结果也可以缓存到磁盘上，并由
-[文件系统缓存](/zh/concepts/features/configuration/server-config/storing-data#using-local-cache)提供存储支持。与内存中的查询缓存相比，磁盘上的
-查询缓存空间更大，且在服务器重启后依然保留。条目只能由写入它的同一服务器构建版本读取：
+[文件系统缓存](/zh/concepts/features/configuration/server-config/storing-data#using-local-cache)提供存储支持。与内存查询缓存相比，磁盘查询缓存
+空间更大，且在服务器重启后依然保留。条目只能由写入它的同一服务器构建版本读取：
 升级或降级后，先前构建版本写入的条目均视为缓存未命中，并最终被覆盖或淘汰。
 
-要使用磁盘上的查询缓存，需先在服务器配置的 `filesystem_caches` 部分中配置文件系统缓存：
+要使用磁盘查询缓存，需先在服务器配置的 `filesystem_caches` 部分中配置文件系统缓存：
 
 ```xml
 <filesystem_caches>
@@ -384,7 +388,7 @@ SETTINGS use_query_cache = true, query_cache_on_disk_cache_name = 'query_results
 ) 分别启用读取和/或写入。如果两种缓存都启用了读取，则会先在内存中查找，仅在未命中时才查找磁盘。如果两种缓存
 都启用了写入，则结果会同时存储到两者中。如果没有任何缓存可以存储结果 (例如在 `clickhouse-local` 中，它没有
 内存查询缓存，且 `enable_writes_to_query_cache_on_disk = false`) ，查询不会因为包含非确定性
-函数、系统表或非 `throw` 溢出模式而被拒绝：这些检查仅用于防止存储错误的结果。磁盘上的条目使用设置
+函数或系统表而被拒绝。磁盘上的条目使用设置
 `query_cache_on_disk_codec` 指定的编解码器进行压缩 (默认为 `ZSTD(3)`) 。查询缓存的服务器设置 `max_entry_size_in_bytes` 和 `max_entry_size_in_rows`
 同时限制两种后端的条目；每种后端都按照自身的存储方式来衡量条目大小，因此在磁盘上，字节限制针对的是
 序列化并压缩后的条目。将其中任一设置设为 0 会禁止向两种后端写入。除下述两个例外，所有
@@ -393,7 +397,7 @@ SETTINGS use_query_cache = true, query_cache_on_disk_cache_name = 'query_results
 
 设置 `query_cache_max_size_in_bytes` 和 `query_cache_max_entries` 仅是内存查询缓存的按用户限制，
 对磁盘查询缓存不生效：磁盘上的条目受所配置的文件系统缓存大小限制，并按其规则淘汰
-(见下文) ，因此即使用户的 SETTINGS PROFILE 限制较严，其在磁盘上存储的结果仍可能超过这些设置在
+(见下文) ，因此即使用户的设置配置文件限制较严，其在磁盘上存储的结果仍可能超过这些设置在
 内存中允许的数量。这是有意设计的——文件系统缓存是一种共享且有大小上限的资源，磁盘查询缓存不会在其中预留
 空间。
 
@@ -402,7 +406,7 @@ SETTINGS use_query_cache = true, query_cache_on_disk_cache_name = 'query_results
 因此用户 A 的非共享条目会遮蔽用户 B 的写入，直到该条目过期或被
 淘汰。而磁盘查询缓存则将用户及其当前启用的角色集合纳入非共享条目的键中，因此
 用户 B 不会命中用户 A 的条目，而是存储自己的一份结果副本。同一用户在不同的当前启用的角色集合下也是如此，
-例如执行 `SET ROLE` 之后：角色附带特权和 ROW POLICY，因此在不同角色下计算出的结果会分别
+例如执行 `SET ROLE` 之后：角色附带特权和行策略，因此在不同角色下计算出的结果会分别
 缓存。
 
 磁盘上的查询缓存条目是文件系统缓存中的普通条目，与同一

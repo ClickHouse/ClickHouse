@@ -93,7 +93,10 @@ query cacheは ClickHouseサーバープロセスごとに 1 つ存在します�
 マッチングをより自然にするため、query cacheおよび[出力フォーマット](/ja/reference/settings/formats))に関連するクエリレベルの設定はすべて
 AST から除去されます。
 
-例外またはユーザーによるキャンセルによってクエリが中断された場合、query cacheにエントリは書き込まれません。
+クエリが例外を送出した場合、またはユーザーがクエリをキャンセルした場合、ClickHouse は結果をキャッシュしません。
+`read_overflow_mode = 'break'` で制限に達したクエリは正常に終了し、部分的な結果がキャッシュされることがあります。
+cacheキーには結果に影響する設定が含まれます。サブクエリの場合は、外側のクエリによって適用される読み取りおよび実行の制限も含まれるため、
+それらの制限なしで実行した場合に部分的な結果が再利用されることはありません。
 
 query cacheのサイズ (バイト単位)、cache エントリの最大数、および個々の cache エントリの最大サイズ (バイト単位および
 レコード数) は、各種[サーバー設定オプション](/ja/reference/settings/server-settings/settings/query#query_cache)で設定できます。
@@ -109,8 +112,8 @@ query cacheのサイズ (バイト単位)、cache エントリの最大数、お
 
 [設定プロファイル](/ja/concepts/features/configuration/settings/settings-profiles) と [設定の
 制約](/ja/concepts/features/configuration/settings/constraints-on-settings) を使用して、個々のユーザーによる cache の使用量を制限することもできます。具体的には、ユーザーが
-インメモリのquery cache内で割り当て可能なメモリの最大量 (バイト単位) と、保存できるクエリ結果の最大数を制限できます (これらの制限は [ディスク上の
-query cache](#query-cache-on-disk) には適用されません)。そのためには、まず
+インメモリのクエリキャッシュ内で割り当て可能なメモリの最大量 (バイト単位) と、保存できるクエリ結果の最大数を制限できます (これらの制限は [ディスク上の
+クエリキャッシュ](#query-cache-on-disk) には適用されません)。そのためには、まず
 `users.xml` のユーザープロファイルに
 [query&#95;cache&#95;max&#95;size&#95;in&#95;bytes](/ja/reference/settings/session-settings/query-cache#query_cache_max_size_in_bytes) と
 [query&#95;cache&#95;max&#95;entries](/ja/reference/settings/session-settings/query-cache#query_cache_max_entries) の設定を追加し、その後、両方の設定を
@@ -148,14 +151,15 @@ SETTINGS use_query_cache = true, query_cache_min_query_duration = 5000;
 クエリの実行時間が 5 秒を超えた場合にのみキャッシュされます。また、結果が
 キャッシュされるまでにクエリを何回実行する必要があるかを指定することもできます。その場合は設定 [query&#95;cache&#95;min&#95;query&#95;runs](/ja/reference/settings/session-settings/query-cache#query_cache_min_query_runs) を使用します。
 
-query cache内のエントリは、一定時間 (time-to-live) が経過すると古くなります。デフォルトでは、この期間は 60 秒ですが、設定 [query&#95;cache&#95;ttl](/ja/reference/settings/session-settings/query-cache#query_cache_ttl) を使用して、セッション、プロファイル、またはクエリのレベルで別の
-値を指定できます。query
-cacheではエントリは「遅延的に」削除されます。つまり、エントリが古くなっても、すぐにキャッシュから削除されるわけではありません。代わりに、新しいエントリを
-query cacheに挿入しようとすると、データベースは新しいエントリのためにキャッシュに十分な空き領域があるかどうかを確認します。そうでない
-場合、データベースは古くなったすべてのエントリを削除します。それでもキャッシュに十分な空き領域がない場合、データベースは新しいエントリが収まるまで、まだ古くなっていない
-エントリを、最も長い間使用されていないもの (書き込みも読み取りも最も長い間行われていないエントリ) から順に追い出します。つまり、time-to-live はエントリがいつ無効になるかを決め、使用の新しさはキャッシュが満杯になったときにどの有効なエントリを
-削除するかを決めます。その結果、time-to-live の長いキャッシュでは、実際に繰り返し実行されるクエリの結果が保持され、
-再実行されないクエリの結果はいずれ追い出されます。
+query cache内のエントリは、一定の期間 (time-to-live) が経過すると古くなります。デフォルトではこの期間は 60 秒ですが、
+設定 [query&#95;cache&#95;ttl](/ja/reference/settings/session-settings/query-cache#query_cache_ttl) を使用して、session、プロファイル、またはクエリのレベルで別の値を指定できます。query
+cacheはエントリを「遅延的に」追い出します。つまり、エントリが古くなっても、すぐにキャッシュから削除されるわけではありません。代わりに、新しいエントリを
+query cacheに挿入しようとする際に、データベースはキャッシュに新しいエントリのための十分な空き容量があるかどうかをチェックします。空き容量が
+不足している場合、データベースは古くなったエントリをすべて削除します。それでもキャッシュの空き容量が不足している場合、データベースはまだ
+古くなっていないエントリを、最も長く使われていないもの (最も長い間書き込みも読み取りもされていないエントリ) から順に、新しい
+エントリが収まるまで追い出します。言い換えると、time-to-live はエントリがいつ無効になるかを決め、最近使用されたかどうかは、キャッシュが満杯のときにどの有効なエントリが
+削除されるかを決めます。その結果、time-to-live が長いキャッシュでは、実際に繰り返し実行されるクエリの結果が保持され、
+再度実行されないクエリの結果は最終的に追い出されます。
 
 ユーザーごとの制限である [query&#95;cache&#95;max&#95;size&#95;in&#95;bytes](/ja/reference/settings/session-settings/query-cache#query_cache_max_size_in_bytes) と
 [query&#95;cache&#95;max&#95;entries](/ja/reference/settings/session-settings/query-cache#query_cache_max_entries) も同様に機能します。新しいエントリが
@@ -384,7 +388,7 @@ SETTINGS use_query_cache = true, query_cache_on_disk_cache_name = 'query_results
 ) により、読み取りと書き込みをそれぞれ個別に有効化できます。両方のキャッシュで読み取りが有効な場合、ルックアップはまずメモリで行われ、ミスした場合にのみディスクで行われます。両方のキャッシュで書き込み
 が有効な場合、結果は両方に保存されます。結果を保存できるキャッシュが存在しない場合 (例：インメモリのクエリキャッシュを持たない `clickhouse-local` で
 `enable_writes_to_query_cache_on_disk = false` とした場合) でも、非決定論的
-関数、システムテーブル、または `throw` 以外のオーバーフローモードを理由にクエリが拒否されることはありません。これらのチェックは、誤った結果の保存を防ぐためだけのものだからです。ディスク上のエントリは、設定
+関数またはシステムテーブルを理由にクエリが拒否されることはありません。ディスク上のエントリは、設定
 `query_cache_on_disk_codec` (デフォルトは `ZSTD(3)`) で指定されたコーデックで圧縮されます。クエリキャッシュのサーバー設定 `max_entry_size_in_bytes` および `max_entry_size_in_rows` は、
 両方のバックエンドのエントリを制限します。各バックエンドはエントリを自身の保存形式に基づいて計測するため、ディスク上ではバイト数の上限は
 シリアル化・圧縮後のエントリに適用されます。いずれかを 0 に設定すると、両方のバックエンドへの書き込みが無効になります。その他の

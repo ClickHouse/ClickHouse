@@ -101,7 +101,10 @@ su consulta. Esto significa que el almacenamiento en caché no distingue entre m
 que la coincidencia sea más natural, todos los ajustes de consulta relacionados con la caché de consultas y con el [formato de salida](/es/reference/settings/formats))
 se eliminan del AST.
 
-Si la consulta se interrumpe debido a una excepción o a una cancelación por parte del usuario, no se escribe ninguna entrada en la caché de consultas.
+Si una consulta lanza una excepción o el usuario la cancela, ClickHouse no almacena el resultado en caché.
+Una consulta que alcanza un límite con `read_overflow_mode = 'break'` puede finalizar correctamente y almacenar en caché un resultado parcial.
+La clave de caché incluye los ajustes que afectan al resultado. En el caso de las subconsultas, también incluye los límites de lectura y de ejecución
+impuestos por las consultas que las contienen, de modo que una ejecución sin esos límites no puede reutilizar el resultado parcial.
 
 El tamaño de la caché de consultas en bytes, el número máximo de entradas de la caché y el tamaño máximo de cada entrada individual de la caché (en bytes y en
 registros) se pueden configurar mediante distintas [opciones de configuración del servidor](/es/reference/settings/server-settings/settings/query#query_cache).
@@ -115,7 +118,7 @@ registros) se pueden configurar mediante distintas [opciones de configuración d
 </query_cache>
 ```
 
-También es posible limitar el uso de la caché por usuario mediante [perfiles de ajustes](/es/concepts/features/configuration/settings/settings-profiles) y [restricciones de
+También es posible limitar el uso de la caché por usuario mediante [perfiles de configuración](/es/concepts/features/configuration/settings/settings-profiles) y [restricciones de
 ajustes](/es/concepts/features/configuration/settings/constraints-on-settings). Más concretamente, puede restringir la cantidad máxima de memoria (en bytes) que un usuario puede
 asignar a la caché de consultas en memoria y el número máximo de resultados de consultas almacenados (estos límites no se aplican a la [caché de consultas en
 disco](#query-cache-on-disk)). Para ello, primero defina las configuraciones
@@ -155,15 +158,15 @@ SETTINGS use_query_cache = true, query_cache_min_query_duration = 5000;
 solo se almacena en caché si la consulta tarda más de 5 segundos en ejecutarse. También es posible especificar cuántas veces debe ejecutarse una consulta antes de que su resultado se
 almacene en caché; para ello, use el parámetro de configuración [query&#95;cache&#95;min&#95;query&#95;runs](/es/reference/settings/session-settings/query-cache#query_cache_min_query_runs).
 
-Las entradas de la caché de consultas se vuelven desactualizadas tras un determinado período de tiempo (time-to-live). De forma predeterminada, este período es de 60 segundos, pero se puede especificar un
-valor diferente a nivel de sesión, perfil o consulta mediante el parámetro de configuración [query&#95;cache&#95;ttl](/es/reference/settings/session-settings/query-cache#query_cache_ttl). La caché de
-consultas desaloja las entradas &quot;de forma diferida&quot;, es decir, cuando una entrada se vuelve desactualizada, no se elimina inmediatamente de la caché. En su lugar, cuando se va a insertar una nueva entrada
-en la caché de consultas, la base de datos comprueba si la caché tiene suficiente espacio libre para ella. Si no es
+Las entradas en la caché de consultas pasan a estar desactualizadas tras un determinado período de tiempo (time-to-live). De forma predeterminada, este período es de 60 segundos, pero se puede especificar un
+valor diferente a nivel de sesión, perfil o consulta mediante el parámetro de configuración [query&#95;cache&#95;ttl](/es/reference/settings/session-settings/query-cache#query_cache_ttl). La caché
+de consultas desaloja las entradas «de forma diferida», es decir, cuando una entrada pasa a estar desactualizada, no se elimina inmediatamente de la caché. En su lugar, cuando se va a insertar una nueva entrada
+en la caché de consultas, la base de datos comprueba si la caché tiene suficiente espacio libre para la nueva entrada. Si no es
 así, la base de datos elimina todas las entradas desactualizadas. Si la caché sigue sin tener suficiente espacio libre, la base de datos desaloja entradas que aún no están
-desactualizadas, empezando por la usada menos recientemente (la entrada que lleva más tiempo sin escribirse ni leerse), hasta que quepa la nueva
-entrada. En otras palabras, el time-to-live determina cuándo una entrada deja de ser válida, y lo reciente de su último uso determina qué entradas válidas
-se eliminan cuando la caché está llena. Por ello, una caché con un time-to-live largo conserva los resultados de las consultas que realmente
-se repiten, mientras que los resultados de las consultas que no se vuelven a ejecutar acaban siendo desalojados.
+desactualizadas, empezando por la usada menos recientemente (la entrada que lleva más tiempo sin escribirse ni leerse), hasta que la nueva
+entrada quepa. En otras palabras, el time-to-live determina cuándo una entrada deja de ser válida, y la antigüedad de su último uso determina qué entradas válidas
+se eliminan cuando la caché está llena. Así, una caché con un time-to-live largo conserva los resultados de las consultas que realmente se
+repiten, mientras que los resultados de las consultas que no se vuelven a ejecutar acaban siendo desalojados.
 
 Los límites por usuario [query&#95;cache&#95;max&#95;size&#95;in&#95;bytes](/es/reference/settings/session-settings/query-cache#query_cache_max_size_in_bytes) y
 [query&#95;cache&#95;max&#95;entries](/es/reference/settings/session-settings/query-cache#query_cache_max_entries) funcionan de la misma manera: si una nueva entrada
@@ -382,7 +385,7 @@ Para usar la caché de consultas en disco, primero configure una caché del sist
 </filesystem_caches>
 ```
 
-luego especifique su nombre en la configuración `query_cache_on_disk_cache_name`:
+luego especifique su nombre en el parámetro de configuración `query_cache_on_disk_cache_name`:
 
 ```sql
 SELECT some_expensive_calculation(column_1, column_2)
@@ -391,24 +394,24 @@ SETTINGS use_query_cache = true, query_cache_on_disk_cache_name = 'query_results
 ```
 
 La caché de consultas en disco funciona de forma independiente de la caché de consultas en memoria y puede habilitarse por separado para lecturas y/o escrituras mediante
-las configuraciones `enable_reads_from_query_cache_on_disk` y `enable_writes_to_query_cache_on_disk` (ambas `true`
+los ajustes `enable_reads_from_query_cache_on_disk` y `enable_writes_to_query_cache_on_disk` (ambos `true`
 de forma predeterminada). Si las lecturas están habilitadas para ambas cachés, la búsqueda se intenta primero en memoria y, solo si falla, en disco. Si las escrituras
 están habilitadas para ambas cachés, el resultado se almacena en las dos. Si ninguna caché puede almacenar el resultado (p. ej., en `clickhouse-local`, que no tiene
-caché de consultas en memoria, con `enable_writes_to_query_cache_on_disk = false`), la consulta no se rechaza por funciones no deterministas,
-tablas del sistema o un modo de desbordamiento distinto de `throw`: estas comprobaciones solo sirven para evitar que se almacenen resultados incorrectos. Las entradas en disco se comprimen con el códec especificado en la configuración
-`query_cache_on_disk_codec` (`ZSTD(3)` de forma predeterminada). Las configuraciones del servidor `max_entry_size_in_bytes` y `max_entry_size_in_rows` de la
+caché de consultas en memoria, con `enable_writes_to_query_cache_on_disk = false`), la consulta no se rechaza por funciones no deterministas
+o tablas del sistema. Las entradas en disco se comprimen con el códec especificado en el parámetro de configuración
+`query_cache_on_disk_codec` (`ZSTD(3)` de forma predeterminada). Los ajustes del servidor `max_entry_size_in_bytes` y `max_entry_size_in_rows` de la
 caché de consultas limitan las entradas de ambos backends; cada backend mide una entrada según la forma en que la almacena, por lo que en disco el límite de bytes se aplica a
-la entrada serializada y comprimida. Si se establece cualquiera de ellas en 0, se deshabilitan las escrituras en ambos backends. Todas
-las demás configuraciones de la caché de consultas (p. ej., `query_cache_ttl`, `query_cache_min_query_duration`) se aplican a la caché de consultas en disco igual que
+la entrada serializada y comprimida. Si se establece cualquiera de ellos en 0, se deshabilitan las escrituras en ambos backends. Todos
+los demás ajustes de la caché de consultas (p. ej., `query_cache_ttl`, `query_cache_min_query_duration`) se aplican a la caché de consultas en disco igual que
 a la caché de consultas en memoria, con las dos excepciones que se indican a continuación.
 
-Las configuraciones `query_cache_max_size_in_bytes` y `query_cache_max_entries` son límites por usuario que solo afectan a la caché de consultas en memoria. No
+Los ajustes `query_cache_max_size_in_bytes` y `query_cache_max_entries` son límites por usuario que solo afectan a la caché de consultas en memoria. No
 se aplican a la caché de consultas en disco: las entradas en disco están limitadas por el tamaño de la caché del sistema de archivos configurada y se desalojan según sus
-reglas (véase más abajo), por lo que un usuario con un perfil de configuración restrictivo puede almacenar en disco más resultados de los que estas configuraciones permiten en
+reglas (véase más abajo), por lo que un usuario con un perfil de configuración restrictivo puede almacenar en disco más resultados de los que estos ajustes permiten en
 memoria. Esto es intencionado: la caché del sistema de archivos es un recurso compartido y de tamaño limitado en el que la caché de consultas en disco no reserva
 espacio.
 
-La configuración `query_cache_share_between_users` es otra excepción: tiene el mismo significado para ambos backends (una entrada escrita con ella se sirve
+El parámetro de configuración `query_cache_share_between_users` es otra excepción: tiene el mismo significado para ambos backends (una entrada escrita con él se sirve
 a todos los usuarios), pero las entradas no compartidas se aíslan de forma diferente. La caché de consultas en memoria mantiene una única entrada por consulta y la rechaza
 al leerla si pertenece a otro usuario, por lo que una entrada no compartida del usuario A oculta las escrituras del usuario B hasta que la entrada caduca o es
 desalojada. En cambio, la caché de consultas en disco incluye el usuario y el conjunto de sus roles actuales en la clave de una entrada no compartida, de modo que

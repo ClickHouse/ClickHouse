@@ -101,7 +101,10 @@ leur requête. La mise en cache est donc insensible à la casse : par exemple, `
 que la correspondance soit plus naturelle, tous les paramètres au niveau de la requête liés au cache de requêtes et au [formatage de sortie](/fr/reference/settings/formats))
 sont supprimés de l’AST.
 
-Si la requête a été interrompue en raison d’une exception ou d’une annulation par l’utilisateur, aucune entrée n’est écrite dans le cache de requêtes.
+Si une requête lève une exception ou si l’utilisateur l’annule, ClickHouse ne met pas le résultat en cache.
+Une requête qui atteint une limite avec `read_overflow_mode = 'break'` peut se terminer avec succès et mettre en cache un résultat partiel.
+La clé de cache inclut les paramètres qui influent sur le résultat. Pour les sous-requêtes, elle inclut également les limites de lecture et d’exécution
+imposées par les requêtes englobantes, de sorte qu’une exécution sans ces limites ne peut pas réutiliser le résultat partiel.
 
 La taille du cache de requêtes en octets, le nombre maximal d’entrées du cache et la taille maximale de chaque entrée du cache (en octets et en
 enregistrements) peuvent être configurés à l’aide de différentes [options de configuration du serveur](/fr/reference/settings/server-settings/settings/query#query_cache).
@@ -155,14 +158,14 @@ SETTINGS use_query_cache = true, query_cache_min_query_duration = 5000;
 n&#39;est mis en cache que si la requête s&#39;exécute pendant plus de 5 secondes. Il est également possible de spécifier à quelle fréquence une requête doit s&#39;exécuter pour que son résultat soit
 mis en cache — pour cela, utilisez le paramètre [query&#95;cache&#95;min&#95;query&#95;runs](/fr/reference/settings/session-settings/query-cache#query_cache_min_query_runs).
 
-Les entrées du cache de requêtes deviennent obsolètes après une certaine période (time-to-live). Par défaut, cette période est de 60 secondes, mais une autre
-valeur peut être spécifiée au niveau de la session, du profil ou de la requête à l&#39;aide du paramètre [query&#95;cache&#95;ttl](/fr/reference/settings/session-settings/query-cache#query_cache_ttl). Le cache de
-requêtes évince les entrées de manière &quot;paresseuse&quot;, c.-à-d. que lorsqu&#39;une entrée devient obsolète, elle n&#39;est pas immédiatement supprimée du cache. Au lieu de cela, lorsqu&#39;une nouvelle entrée
+Les entrées dans le cache de requêtes deviennent obsolètes après une certaine période (time-to-live). Par défaut, cette période est de 60 secondes, mais une autre
+valeur peut être spécifiée au niveau de la session, du profil ou de la requête à l&#39;aide du paramètre [query&#95;cache&#95;ttl](/fr/reference/settings/session-settings/query-cache#query_cache_ttl). Le cache de requêtes
+évince les entrées de manière « paresseuse », c&#39;est-à-dire que lorsqu&#39;une entrée devient obsolète, elle n&#39;est pas immédiatement supprimée du cache. En revanche, lorsqu&#39;une nouvelle entrée
 doit être insérée dans le cache de requêtes, la base de données vérifie si le cache dispose de suffisamment d&#39;espace libre pour la nouvelle entrée. Si ce n&#39;est pas le
-cas, la base de données supprime toutes les entrées obsolètes. Si le cache ne dispose toujours pas d&#39;assez d&#39;espace libre, la base de données évince des entrées qui ne sont pas
-encore obsolètes, en commençant par la moins récemment utilisée (celle qui n&#39;a été ni écrite ni lue depuis le plus longtemps), jusqu&#39;à ce que la nouvelle
-entrée puisse y trouver place. Autrement dit, le time-to-live détermine quand une entrée devient invalide, et la date de dernière utilisation détermine quelles entrées valides
-sont supprimées lorsque le cache est plein. Ainsi, un cache avec un time-to-live long conserve les résultats des requêtes réellement
+cas, la base de données supprime toutes les entrées obsolètes. Si le cache ne dispose toujours pas de suffisamment d&#39;espace libre, la base de données évince des entrées qui ne sont pas
+encore obsolètes, en commençant par la moins récemment utilisée (l&#39;entrée qui n&#39;a été ni écrite ni lue depuis le plus longtemps), jusqu&#39;à ce que la nouvelle
+entrée puisse y tenir. Autrement dit, le time-to-live détermine quand une entrée devient invalide, et l&#39;ancienneté de la dernière utilisation détermine quelles entrées valides
+sont supprimées lorsque le cache est plein. Ainsi, un cache doté d&#39;un time-to-live long conserve les résultats des requêtes réellement
 répétées, tandis que les résultats des requêtes qui ne sont pas réexécutées finissent par être évincés.
 
 Les limites par utilisateur [query&#95;cache&#95;max&#95;size&#95;in&#95;bytes](/fr/reference/settings/session-settings/query-cache#query_cache_max_size_in_bytes) et
@@ -394,8 +397,8 @@ Le cache de requêtes sur disque fonctionne indépendamment du cache de requête
 des paramètres `enable_reads_from_query_cache_on_disk` et `enable_writes_to_query_cache_on_disk` (tous deux à `true`
 par défaut). Si les lectures sont activées pour les deux caches, le lookup est d&#39;abord tenté en mémoire, puis sur disque uniquement en cas d&#39;échec. Si les écritures
 sont activées pour les deux caches, le résultat est stocké dans les deux. Si aucun cache ne peut stocker le résultat (par ex. dans `clickhouse-local`, qui ne dispose pas
-de cache de requêtes en mémoire, avec `enable_writes_to_query_cache_on_disk = false`), la requête n&#39;est pas rejetée en raison de fonctions non déterministes,
-de tables système ou d&#39;un mode de dépassement de capacité autre que `throw` : ces vérifications servent uniquement à empêcher le stockage de résultats erronés. Les entrées sur disque sont compressées avec le codec spécifié par le paramètre
+de cache de requêtes en mémoire, avec `enable_writes_to_query_cache_on_disk = false`), la requête n&#39;est pas rejetée en raison de fonctions non déterministes
+ou de tables système. Les entrées sur disque sont compressées avec le codec spécifié par le paramètre
 `query_cache_on_disk_codec` (`ZSTD(3)` par défaut). Les paramètres serveur `max_entry_size_in_bytes` et `max_entry_size_in_rows` du
 cache de requêtes limitent les entrées des deux backends ; chaque backend mesure une entrée selon la manière dont il la stocke, de sorte que, sur disque, la limite en octets s&#39;applique
 à l&#39;entrée sérialisée et compressée. Définir l&#39;un ou l&#39;autre à 0 désactive les écritures dans les deux backends. Tous
@@ -411,9 +414,9 @@ pas d&#39;espace.
 Le paramètre `query_cache_share_between_users` constitue une autre exception : il a la même signification pour les deux backends (une entrée écrite avec ce paramètre est servie
 à tous les utilisateurs), mais les entrées non partagées sont isolées différemment. Le cache de requêtes en mémoire conserve une seule entrée par requête et la rejette
 à la lecture si elle appartient à un autre utilisateur ; ainsi, une entrée non partagée de l&#39;utilisateur A masque les écritures de l&#39;utilisateur B jusqu&#39;à ce que l&#39;entrée expire ou soit
-évincée. Le cache de requêtes sur disque, en revanche, intègre l&#39;utilisateur et l&#39;ensemble de ses rôles actifs dans la clé d&#39;une entrée non partagée, de sorte que
+évincée. Le cache de requêtes sur disque, en revanche, intègre l&#39;utilisateur et l&#39;ensemble de ses rôles actuels dans la clé d&#39;une entrée non partagée, de sorte que
 l&#39;utilisateur B enregistre un échec sur l&#39;entrée de l&#39;utilisateur A et stocke sa propre copie du résultat. Il en va de même pour un même utilisateur avec différents ensembles de rôles
-actifs, par ex. après `SET ROLE` : les rôles sont porteurs de privilèges et de politiques de ligne, si bien que les résultats calculés avec des rôles différents sont mis en cache
+actuels, par ex. après `SET ROLE` : les rôles sont porteurs de privilèges et de politiques de ligne, si bien que les résultats calculés avec des rôles différents sont mis en cache
 séparément.
 
 Les entrées du cache de requêtes sur disque sont des entrées ordinaires du cache du système de fichiers, impossibles à distinguer des autres données mises en cache dans le

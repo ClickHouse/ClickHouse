@@ -72811,47 +72811,47 @@
     },
     {
       "fileId": "318c223e4ebaa07418c1168d9465fe68c2c3df4f5a62cdae9cda2096ebfa1a8b",
-      "versionId": "a30f099e2082467fdcb1cf25bb6953a4a49fb171673e42461bf06d28648a5467",
+      "versionId": "572ae4d135684fc0dd6e366607b9f4c17641f3b67d066383eb52ee6bda18451e",
       "translations": {
-        "es": {
-          "updatedAt": "2026-12-19T06:37:28.393Z",
-          "fileName": "es/concepts/features/performance/caches/query-cache.mdx",
-          "postProcessHash": "3bf1e16658a909abb1e4fa126b1f960365f018900bede0ff6eca5eb8ef87f26a"
-        },
-        "ja": {
-          "updatedAt": "2026-12-19T06:37:28.393Z",
-          "fileName": "ja/concepts/features/performance/caches/query-cache.mdx",
-          "postProcessHash": "7c64595332ba124bccbb534c898ced263244303086727f08ab76551a1f1d96d0"
-        },
         "ko": {
-          "updatedAt": "2026-12-19T06:37:28.393Z",
+          "updatedAt": "2026-12-19T12:00:52.536Z",
           "fileName": "ko/concepts/features/performance/caches/query-cache.mdx",
-          "postProcessHash": "a879f4b7cc23ea08ef6183d831ed1165a0c6fa5c8f83fa7b07e05c99024ef57b"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-12-19T06:37:28.394Z",
-          "fileName": "pt-BR/concepts/features/performance/caches/query-cache.mdx",
-          "postProcessHash": "6940d8ffb09aeb62581c235880d71c4646de7936b81d893657c63d8c4d8a9e26"
-        },
-        "ru": {
-          "updatedAt": "2026-12-19T06:37:28.394Z",
-          "fileName": "ru/concepts/features/performance/caches/query-cache.mdx",
-          "postProcessHash": "dff22a32151e629701b0f11f89fcbbb70853f19a48eee0a32f199cfa6f5e85d1"
+          "postProcessHash": "f329490f2f07bed7050f837f02c6aec770abca7f3f45c3b4cd160d34063fd894"
         },
         "zh": {
-          "updatedAt": "2026-12-19T06:37:28.394Z",
+          "updatedAt": "2026-12-19T12:00:52.537Z",
           "fileName": "zh/concepts/features/performance/caches/query-cache.mdx",
-          "postProcessHash": "14501c8c3a8125a5f7ee202444199158459a80b5e54f60fef301944536351db4"
+          "postProcessHash": "0ae4affa55378f8b8703e2449c567759799be1b0456ce1698aa38d78d2e2aa0a"
         },
-        "ar": {
-          "updatedAt": "2026-12-19T06:37:28.394Z",
-          "fileName": "ar/concepts/features/performance/caches/query-cache.mdx",
-          "postProcessHash": "40b72917e1d240bf9bb653dfd18e2422993e2fcca0e78b5726a5069744b9d1ce"
+        "pt-BR": {
+          "updatedAt": "2026-12-19T12:00:52.537Z",
+          "fileName": "pt-BR/concepts/features/performance/caches/query-cache.mdx",
+          "postProcessHash": "e48ae42d1684a05aa0b731694eca3932c15690706d50b2777e1366463235a610"
+        },
+        "es": {
+          "updatedAt": "2026-12-19T12:00:52.538Z",
+          "fileName": "es/concepts/features/performance/caches/query-cache.mdx",
+          "postProcessHash": "012b80e0beecfe803685d5908c1c558c7a60e9973e7e087b9a6136cd22c8e8ea"
         },
         "fr": {
-          "updatedAt": "2026-12-19T06:37:28.394Z",
+          "updatedAt": "2026-12-19T12:00:52.538Z",
           "fileName": "fr/concepts/features/performance/caches/query-cache.mdx",
-          "postProcessHash": "9229570aec9a8ed59fe99e0eb396d4dd5bb830e383e6c3730f99878e570f1a13"
+          "postProcessHash": "7b77bc7197110a1e57574bc292b6a47380571cec8a255e8c5112e72d81d13dd2"
+        },
+        "ru": {
+          "updatedAt": "2026-12-19T12:00:52.539Z",
+          "fileName": "ru/concepts/features/performance/caches/query-cache.mdx",
+          "postProcessHash": "841796c012e6a6b5fe51ab52e32407828951337b3926be15ceba9b19537a29c9"
+        },
+        "ja": {
+          "updatedAt": "2026-12-19T12:00:52.539Z",
+          "fileName": "ja/concepts/features/performance/caches/query-cache.mdx",
+          "postProcessHash": "b0c0df8ea90e937743769be2a8d8e3a5bb3b6b5ead9b379647c1507d4cb7b567"
+        },
+        "ar": {
+          "updatedAt": "2026-12-19T12:00:52.540Z",
+          "fileName": "ar/concepts/features/performance/caches/query-cache.mdx",
+          "postProcessHash": "8ef4c3909c39b0857ef98a66943e1617571e5c2c67683009eb35236587dfce2c"
         }
       },
       "fileName": "concepts/features/performance/caches/query-cache.mdx"
