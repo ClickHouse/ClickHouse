@@ -36,11 +36,14 @@ functions, and other builds name and inline functions differently:
 
 ## Tracing
 
-`generate.py` traces two runs of the binary and merges them: `clickhouse local --query 'SELECT 1'`, and
+`generate.py` traces three runs of the binary at the same time and merges them: `clickhouse local --query 'SELECT 1'`,
 `clickhouse server` with the packaged configuration from `programs/server` up to accepting connections, one
 query over HTTP, a few common queries over a small MergeTree table (`TRAINING_QUERIES`, over HTTP and the
-native protocol), and the shutdown. The functions of these queries follow the startup functions in the list,
-so that the first queries after a cold start do not read their code from all over the executable.
+native protocol), and the shutdown, and `clickhouse keeper` with one node under a short load of reads, writes,
+lists and multi requests from `keeper-bench` (`KEEPER_BENCH`). The functions of these queries follow the startup
+functions in the list, so that the first queries after a cold start do not read their code from all over the
+executable. The functions that only Keeper runs come last: they are its request path, which is then compact too. A
+binary without `clickhouse keeper` or `clickhouse keeper-bench` skips the Keeper run.
 
 To see the list of a binary by hand, use a build of the current source that has a symbol table (not stripped):
 
