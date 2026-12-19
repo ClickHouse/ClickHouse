@@ -1807,10 +1807,10 @@ try
                 LOG_INFO(log, "Closed Keeper TCP connections.");
         }
 
-        global_context->shutdownKeeperDispatcherAfterConnectionsFinish(keeper_tcp_connections == 0);
-
-        /// Wait server pool to avoid use-after-free of destroyed context in the handlers
+        /// The handlers can read the RAFT state and the context, so wait for them before the dispatcher stops RAFT.
         server_pool.wait();
+
+        global_context->shutdownKeeperDispatcherAfterConnectionsFinish(keeper_tcp_connections == 0);
 
         /** Explicitly destroy Context. It is more convenient than in destructor of Server, because logger is still available.
           * At this moment, no one could own shared part of Context.
