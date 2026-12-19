@@ -64962,47 +64962,47 @@
     },
     {
       "fileId": "83eaa447a5e784eb31255d90e8be7215283c9026f5faa8be67aed9bb008b5839",
-      "versionId": "0a8f0b0247389fdb3b9f6bbc64e9a53cd7478f9d89d0edb8e7d9bc4e29188d5b",
+      "versionId": "aeb74f0b163e4b2a9537f6739e26833943ee7b98b0d399186a12bd5e0f912f26",
       "translations": {
-        "ja": {
-          "updatedAt": "2026-12-02T02:30:59.188Z",
-          "fileName": "ja/reference/functions/window-functions/index.mdx",
-          "postProcessHash": "f802b39a54694270bf71ca62403cf6f386275d0a32ace24d42e88ea77ca39bcc"
-        },
-        "zh": {
-          "updatedAt": "2026-12-02T02:30:59.189Z",
-          "fileName": "zh/reference/functions/window-functions/index.mdx",
-          "postProcessHash": "6bd5beaa2faba05e5b833e60f6a29b26248e19a09204364f2effec25fc3bcfd6"
-        },
-        "fr": {
-          "updatedAt": "2026-12-02T02:30:59.190Z",
-          "fileName": "fr/reference/functions/window-functions/index.mdx",
-          "postProcessHash": "9392f86a1585485b66b8938bbda83a206e4c34919cb498b458e3da4e0e1093f0"
+        "ko": {
+          "updatedAt": "2026-12-19T10:52:54.665Z",
+          "fileName": "ko/reference/functions/window-functions/index.mdx",
+          "postProcessHash": "6eceba625991421f8586aa3a7f931218a3c74335b159fd349cd0c2c9cca699f8"
         },
         "ru": {
-          "updatedAt": "2026-12-02T02:30:59.191Z",
+          "updatedAt": "2026-12-19T10:52:54.666Z",
           "fileName": "ru/reference/functions/window-functions/index.mdx",
-          "postProcessHash": "f67405d2b318ca423b9eca4f131a8dd0c01d5dd860c6c6924db38f4b3d0be921"
-        },
-        "ko": {
-          "updatedAt": "2026-12-02T02:30:59.191Z",
-          "fileName": "ko/reference/functions/window-functions/index.mdx",
-          "postProcessHash": "8d500a35511e5ed9fe19922a6ae012b99ce472fbc2346800c307aa6d2412ee48"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-12-02T02:30:59.191Z",
-          "fileName": "pt-BR/reference/functions/window-functions/index.mdx",
-          "postProcessHash": "c1109173bca40039c15d9c7c11fd3c525ff1d6c16fe2cc4b7e8b7fda71c54bde"
+          "postProcessHash": "27c2709653c959170a331002290abd129060529ee3369b99ef74c3488929cbf1"
         },
         "es": {
-          "updatedAt": "2026-12-02T02:30:59.192Z",
+          "updatedAt": "2026-12-19T10:52:54.666Z",
           "fileName": "es/reference/functions/window-functions/index.mdx",
-          "postProcessHash": "fcd020ce1c69ffff6b1c5c7093c68136c9481a44298e8c2b9d82a70538e90963"
+          "postProcessHash": "188bafc58a911b1c7e9096bf39fdbb128fee6670d2005744e6b93f90cfe2dfa1"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-19T10:52:54.666Z",
+          "fileName": "pt-BR/reference/functions/window-functions/index.mdx",
+          "postProcessHash": "4dad95beb98e1efeb0037d3d3c31f841c6ff70380a4dccb3ba544549bf40ebdf"
+        },
+        "fr": {
+          "updatedAt": "2026-12-19T10:52:54.667Z",
+          "fileName": "fr/reference/functions/window-functions/index.mdx",
+          "postProcessHash": "7fc1756bb17ffa8ca5397c41b8249354b711c3172fccb7f49dfb9d7ade1ac8de"
         },
         "ar": {
-          "updatedAt": "2026-12-02T02:30:59.193Z",
+          "updatedAt": "2026-12-19T10:52:54.667Z",
           "fileName": "ar/reference/functions/window-functions/index.mdx",
-          "postProcessHash": "74847eb7e21a82d1c19a99f1d9f30a510fd68c992df80b4a2e16397fe647c84f"
+          "postProcessHash": "9ede986e625ef122ed15d4a232ebc3dd0837b2dc623a84d9d6c6994b8e44fa6c"
+        },
+        "ja": {
+          "updatedAt": "2026-12-19T10:52:54.668Z",
+          "fileName": "ja/reference/functions/window-functions/index.mdx",
+          "postProcessHash": "8f6715c3834ee6157d506e1f7718d8c133443fadc4aaa3559910f8f94432fff9"
+        },
+        "zh": {
+          "updatedAt": "2026-12-19T10:52:54.668Z",
+          "fileName": "zh/reference/functions/window-functions/index.mdx",
+          "postProcessHash": "54ac7841df3204a86e469505329add562e4f088ca259a71d959edfa6e2cb79f5"
         }
       },
       "fileName": "reference/functions/window-functions/index.mdx"
