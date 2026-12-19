@@ -49,6 +49,7 @@ import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHi
 
 * `file` — 每个任务处理整个文件。
 * `bucket` — 按文件内部的数据块创建任务 (例如 Parquet 行组) 。
+  对于没有内部块的格式 (例如 `CSV`) ，仍为每个文件一个任务。
 
 处理少量大文件时，选择更细的粒度 (如 `bucket`) 可以提高并行度。
 例如，如果一个 Parquet 文件包含多个行组，启用 `bucket` 粒度后，每个行组都可以由不同的工作线程独立处理。
