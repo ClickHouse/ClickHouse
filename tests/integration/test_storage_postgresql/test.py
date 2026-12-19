@@ -91,6 +91,10 @@ def test_postgres_select_insert(started_cluster):
     assert (node1.query(check3)).rstrip() == "5000"
     assert (node1.query(check4)).rstrip() == "1"
 
+    # Triggers issue https://github.com/ClickHouse/ClickHouse/issues/26088
+    # for i in range(1, 1000):
+    #     assert (node1.query(check1)).rstrip() == '10000', f"Failed on {i}"
+
     node1.query(
         f"""
         INSERT INTO TABLE FUNCTION {table}
@@ -988,15 +992,6 @@ def test_limit_pushdown(started_cluster):
     assert result == "99"
     assert len(queries) == 1 and "LIMIT" not in queries[0]
 
-    # A `LIMIT` above the signed 64-bit range is valid in ClickHouse, while the `LIMIT` of PostgreSQL
-    # is a `bigint`. Such a limit cuts off nothing, so it is not sent, instead of failing the query
-    # with `bigint out of range`.
-    result, queries = run(
-        "SELECT count() FROM (SELECT * FROM pg_limit_pushdown LIMIT 9223372036854775808)"
-    )
-    assert result == "100"
-    assert len(queries) == 1 and "LIMIT" not in queries[0]
-
     # A real `LIMIT 0` returns nothing and never asks PostgreSQL for a single row.
     result, _ = run("SELECT count() FROM (SELECT * FROM pg_limit_pushdown LIMIT 0)")
     assert result == "0"
@@ -1821,13 +1816,6 @@ def test_postgres_query_passing(started_cluster):
     )
     assert node1.query(f"SELECT big FROM {q_wide}").rstrip() == big_value
     assert node1.query(f"SELECT arr2 FROM {q_wide}").rstrip() == "[[1,2],[3,4]]"
-
-    # A query that ends with a comment: the structure, the array dimensions and the data are all read through it.
-    q_comment = (
-        f"postgresql('{host}', 'postgres', query('SELECT arr2 FROM {wide_name} -- the arrays'), "
-        f"'postgres', '{pg_pass}')"
-    )
-    assert node1.query(f"SELECT arr2 FROM {q_comment}").rstrip() == "[[1,2],[3,4]]"
 
     # When the first sampled row of an array column is NULL or an empty array, the number of dimensions
     # cannot be inferred. The query path must fail early during schema inference with a clear error (as the

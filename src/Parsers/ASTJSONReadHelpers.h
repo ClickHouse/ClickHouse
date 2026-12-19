@@ -11,7 +11,6 @@
 #include <Poco/JSON/Array.h>
 
 #include <algorithm>
-#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -265,9 +264,6 @@ public:
     void readAlias(ASTWithAlias & node) const
     {
         String alias = getString("alias");
-        if (!alias.empty() && has("parametrised_alias"))
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "Only one of 'alias' and 'parametrised_alias' may be specified during AST JSON deserialization");
         if (!alias.empty())
             node.setAlias(alias);
         if (getBool("prefer_alias_to_column_name"))
@@ -291,9 +287,9 @@ public:
     /// valid AST. Each element must be a JSON string; otherwise a `BAD_ARGUMENTS`
     /// exception is thrown (Poco's `getElement<String>` would otherwise silently
     /// stringify numbers, bools, etc.).
-    Strings readStringArray(const char * key) const
+    std::vector<String> readStringArray(const char * key) const
     {
-        Strings result;
+        std::vector<String> result;
         if (!obj.has(key))
             return result;
         auto arr = obj.getArray(key);

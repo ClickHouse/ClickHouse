@@ -69,7 +69,6 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 * `authenticated_user` ([LowCardinality(String)](/ar/reference/data-types/lowcardinality)) — اسم المستخدم الذي تمت المصادقة عليه في الجلسة.
 * `interface` ([Enum8(&#39;Unknown&#39; = 0, &#39;TCP&#39; = 1, &#39;HTTP&#39; = 2, &#39;gRPC&#39; = 3, &#39;MySQL&#39; = 4, &#39;PostgreSQL&#39; = 5, &#39;Local&#39; = 6, &#39;TCP&#95;Interserver&#39; = 7, &#39;Prometheus&#39; = 8, &#39;Background&#39; = 9, &#39;ArrowFlight&#39; = 10, &#39;IcebergRESTCatalog&#39; = 11)](/ar/reference/data-types/enum)) — الواجهة التي بدأ منها الاستعلام، وفقًا لما يبلّغ عنه العميل. تكون القيمة `Unknown` إذا لم تكن الواجهة المُبلَّغ عنها من الواجهات التي يتعرّف عليها هذا الخادم.
 * `is_secure` ([UInt8](/ar/reference/data-types/int-uint)) — علامة توضّح ما إذا كان الاتصال آمنًا.
-* `tls_sni` ([LowCardinality(String)](/ar/reference/data-types/lowcardinality)) — اسم الخادم الذي طلبه العميل في إضافة Server Name Indication ‏(SNI) ضمن مصافحة TLS، ويدل على اسم المضيف الذي استخدمه العميل للوصول إلى الخادم. في الاستعلام الموزّع، تكون القيمة هي قيمة الاستعلام الأولي. تكون القيمة فارغة إذا لم يكن الاتصال آمنًا أو لم يرسل العميل أي SNI.
 * `os_user` ([LowCardinality(String)](/ar/reference/data-types/lowcardinality)) — اسم مستخدم نظام التشغيل الذي يشغّل clickhouse-client.
 * `client_hostname` ([LowCardinality(String)](/ar/reference/data-types/lowcardinality)) — اسم مضيف جهاز العميل الذي يعمل عليه clickhouse-client أو أي عميل TCP آخر.
 * `client_name` ([LowCardinality(String)](/ar/reference/data-types/lowcardinality)) — اسم clickhouse-client أو أي عميل TCP آخر.
@@ -81,14 +80,13 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 * `script_query_number` ([UInt32](/ar/reference/data-types/int-uint)) — رقم استعلام تسلسلي ضمن برنامج نصي متعدد الاستعلامات.
 * `script_line_number` ([UInt32](/ar/reference/data-types/int-uint)) — رقم السطر في برنامج نصي متعدد الاستعلامات الذي يبدأ عنده الاستعلام الحالي.
 * `http_method` ([Enum8(&#39;UNKNOWN&#39; = 0, &#39;GET&#39; = 1, &#39;POST&#39; = 2, &#39;OPTIONS&#39; = 3, &#39;PUT&#39; = 4, &#39;DELETE&#39; = 5, &#39;HEAD&#39; = 6)](/ar/reference/data-types/enum)) — طريقة HTTP التي بدأ بها الاستعلام. تكون `UNKNOWN` إذا لم يصل الاستعلام عبر HTTP، أو إذا كانت الطريقة المُبلَّغ عنها غير معروفة لهذا الخادم.
-* `http_host` ([LowCardinality(String)](/ar/reference/data-types/lowcardinality)) — ترويسة HTTP `Host` المُمرَّرة في استعلام HTTP، وتوضّح اسم المضيف (وربما المنفذ) الذي استخدمه العميل للاتصال بالخادم. تكون فارغة إذا لم يصل الاستعلام عبر HTTP.
 * `http_user_agent` ([LowCardinality(String)](/ar/reference/data-types/lowcardinality)) — ترويسة UserAgent المُمرَّرة في طلب HTTP.
-* `http_referer` ([String](/ar/reference/data-types/string)) — ترويسة HTTP `Referer` المُمرَّرة في استعلام HTTP (وتتضمّن العنوان الكامل أو الجزئي للصفحة التي أرسلت الاستعلام).
-* `forwarded_for` ([String](/ar/reference/data-types/string)) — ترويسة HTTP `X-Forwarded-For` المُمرَّرة في استعلام HTTP.
-* `quota_key` ([String](/ar/reference/data-types/string)) — «مفتاح الحصة» المحدَّد في إعداد الحصص.
-* `distributed_depth` ([UInt64](/ar/reference/data-types/int-uint)) — عدد المرات التي مُرِّر فيها الاستعلام بين الخوادم.
-* `revision` ([UInt32](/ar/reference/data-types/int-uint)) — رقم revision الخاص بـ ClickHouse.
-* `ProfileEvents` ([Map(LowCardinality(String), UInt64)](/ar/reference/data-types/map)) — أحداث ProfileEvents التي تقيس مقاييس مختلفة لخيط التنفيذ هذا. يمكن الاطلاع على وصفها في الجدول system.events.
+* `http_referer` ([String](/ar/reference/data-types/string)) — ترويسة HTTP ‏`Referer` المُمرَّرة في طلب HTTP (وتحتوي على عنوان كامل أو جزئي للصفحة التي تُجري الاستعلام).
+* `forwarded_for` ([String](/ar/reference/data-types/string)) — ترويسة HTTP ‏`X-Forwarded-For` المُمرَّرة في طلب HTTP.
+* `quota_key` ([String](/ar/reference/data-types/string)) — &#39;مفتاح الحصة&#39; المحدد في إعداد quotas.
+* `distributed_depth` ([UInt64](/ar/reference/data-types/int-uint)) — عدد المرات التي جرى فيها تمرير الاستعلام بين الخوادم.
+* `revision` ([UInt32](/ar/reference/data-types/int-uint)) — مراجعة ClickHouse.
+* `ProfileEvents` ([Map(LowCardinality(String), UInt64)](/ar/reference/data-types/map)) — أحداث ProfileEvents التي تقيس مقاييس مختلفة لخيط التنفيذ هذا. يمكن العثور على وصفها في الجدول system.events.
 
 **الأسماء المستعارة:**
 

@@ -45,3 +45,5 @@ idx min	1
 idx anf nodyn	0
 idx anf	0
 idx dnl	0
+prdist dnf	1
+prdist anl	0

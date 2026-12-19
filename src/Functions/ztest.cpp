@@ -41,12 +41,12 @@ public:
 
     static DataTypePtr getReturnType()
     {
-        auto float_data_type = make_intrusive<DataTypeNumber<Float64>>();
+        auto float_data_type = std::make_shared<DataTypeNumber<Float64>>();
         DataTypes types(4, float_data_type);
 
         Strings names{"z_statistic", "p_value", "confidence_interval_low", "confidence_interval_high"};
 
-        return make_intrusive<DataTypeTuple>(std::move(types), std::move(names));
+        return std::make_shared<DataTypeTuple>(std::move(types), std::move(names));
     }
 
     [[nodiscard]] String getSignatureString() const override
@@ -64,7 +64,7 @@ public:
         for (size_t i = 0; i < 5; ++i)
             arguments[i].column = arguments[i].column->convertToFullColumnIfConst();
 
-        static const auto uint64_data_type = make_intrusive<DataTypeNumber<UInt64>>();
+        static const auto uint64_data_type = std::make_shared<DataTypeNumber<UInt64>>();
 
         auto column_successes_x = castColumnAccurate(arguments[0], uint64_data_type);
         const auto & data_successes_x = checkAndGetColumn<ColumnVector<UInt64>>(*column_successes_x).getData();
@@ -78,7 +78,7 @@ public:
         auto column_trials_y = castColumnAccurate(arguments[3], uint64_data_type);
         const auto & data_trials_y = checkAndGetColumn<ColumnVector<UInt64>>(*column_trials_y).getData();
 
-        static const auto float64_data_type = make_intrusive<DataTypeNumber<Float64>>();
+        static const auto float64_data_type = std::make_shared<DataTypeNumber<Float64>>();
 
         auto column_confidence_level = castColumnAccurate(arguments[4], float64_data_type);
         const auto & data_confidence_level = checkAndGetColumn<ColumnVector<Float64>>(*column_confidence_level).getData();
@@ -133,8 +133,7 @@ public:
             const Float64 props_x = static_cast<Float64>(successes_x) / static_cast<Float64>(trials_x);
             const Float64 props_y = static_cast<Float64>(successes_y) / static_cast<Float64>(trials_y);
             const Float64 diff = props_x - props_y;
-            /// The sums are in `Float64`, because the sums of `UInt64` counts can overflow.
-            const Float64 trials_total = static_cast<Float64>(trials_x) + static_cast<Float64>(trials_y);
+            const UInt64 trials_total = trials_x + trials_y;
 
             if (successes_x == 0 || successes_y == 0 || successes_x > trials_x || successes_y > trials_y || trials_total == 0
                 || !std::isfinite(confidence_level) || confidence_level < 0.0 || confidence_level > 1.0)
@@ -154,8 +153,8 @@ public:
             }
             else
             {
-                Float64 successes_total = static_cast<Float64>(successes_x) + static_cast<Float64>(successes_y);
-                Float64 p_pooled = successes_total / trials_total;
+                UInt64 successes_total = successes_x + successes_y;
+                Float64 p_pooled = static_cast<Float64>(successes_total) / static_cast<Float64>(trials_total);
                 Float64 trials_fact = 1.0 / static_cast<Float64>(trials_x) + 1.0 / static_cast<Float64>(trials_y);
                 zstat = diff / std::sqrt(p_pooled * (1.0 - p_pooled) * trials_fact);
             }

@@ -1,3 +1,0 @@
-syntax = "proto3";
-message A { B b = 1; int32 x = 2; }
-message B { A a = 1; repeated A list = 2; }

@@ -14,9 +14,6 @@
 namespace DB
 {
 
-class FutureSetFromSubquery;
-using FutureSetFromSubqueryPtr = std::shared_ptr<FutureSetFromSubquery>;
-
 struct QueryPlanResourceHolder;
 
 class ReadFromMergeTree;
@@ -68,7 +65,6 @@ public:
     bool supportsOptimizationToTupleElementSubcolumns() const override;
     bool hasBucketedMapSerialization() const override;
     bool supportsColumnsWithDynamicStructure() const override { return true; }
-    bool supportsQuantizedCodec() const override { return true; }
     bool supportsPrewhere() const override;
     std::optional<NameSet> supportedPrewhereColumns() const override;
     bool supportedPrewhereColumnsIncludeSubcolumns() const override;
@@ -238,14 +234,6 @@ public:
     bool canReadInOrder(const InputOrderInfo & order_info_, bool allow_shorter_read_key = false);
     [[nodiscard]] const InputOrderInfoPtr & getInputOrder() const { return order_info; }
 
-    /// Makes every table whose plan gives consecutive ranges of one data part (`givesConsecutiveRangesOfOnePart`)
-    /// concatenate its streams. The sorting above then merges one stream of that table. See `useConcatForReadInOrderOfSinglePart`.
-    void concatStreamsOfSinglePartReads(size_t max_bytes_to_prefetch, size_t max_bytes_per_stream)
-    {
-        concat_max_bytes_to_prefetch = max_bytes_to_prefetch;
-        concat_max_bytes_per_stream = max_bytes_per_stream;
-    }
-
     /// Whether the child plans have been created (`filterTablesAndCreateChildrenPlans`).
     [[nodiscard]] bool hasChildPlans() const { return child_plans.has_value(); }
     /// Drops the child plans, so that they are created again when they are needed next. For a first-pass
@@ -255,7 +243,6 @@ public:
     void resetChildPlans();
 
     void applyFilters(ActionDAGNodes added_filter_nodes) override;
-    void updatePrewhereInfo(const PrewhereInfoPtr & prewhere_info_value) override;
 
     QueryPlanRawPtrs getChildPlans(bool /*for_explain*/) override;
     QueryPlanRawPtrs getBuiltChildPlans() override;
@@ -299,10 +286,6 @@ private:
 
     InputOrderInfoPtr order_info;
 
-    /// See `concatStreamsOfSinglePartReads`. 0 means that the tables do not concatenate their streams.
-    size_t concat_max_bytes_to_prefetch = 0;
-    size_t concat_max_bytes_per_stream = 0;
-
     struct AliasData
     {
         String name;       /// "size" in  "size String Alias formatReadableSize(size_bytes)"
@@ -318,9 +301,7 @@ private:
         Names required_column_names,
         Names & column_names_as_aliases,
         bool & is_smallest_column_requested,
-        Aliases & aliases,
-        bool cast_drifted_columns,
-        const NameSet & child_dependency_names) const;
+        Aliases & aliases) const;
 
     /// An object of this helper class is created
     ///  when processing a Merge table data source (subordinary table)
@@ -335,9 +316,6 @@ private:
         ///  SELECT x from T  if  T has row policy  y=42
         ///  required y in data pipeline
         void extendNames(Names &) const;
-
-        /// The columns of the source table that the row policy reads.
-        [[nodiscard]] Names getRequiredColumnsNames() const;
 
         /// Use storage facilities to filter data
         ///  optimization
@@ -358,8 +336,8 @@ private:
         ActionsDAG actions_dag;
         ExpressionActionsPtr filter_actions;
         StorageMetadataPtr storage_metadata_snapshot;
-        /// The policy predicate's IN-subqueries, which stay unbuilt until a set-building step is planted.
-        std::vector<FutureSetFromSubqueryPtr> subquery_sets;
+        /// Owns the policy predicate's IN-subqueries, which stay unbuilt until a set-building step is planted.
+        PreparedSetsPtr prepared_sets;
     };
 
     using RowPolicyDataOpt = std::optional<RowPolicyData>;

@@ -1,6 +1,5 @@
 #pragma once
 
-#include <Core/Types_fwd.h>
 #include <Parsers/IAST.h>
 #include <Parsers/ASTQueryWithOnCluster.h>
 
@@ -47,7 +46,7 @@ public:
     String url;
 
     /// Optional METHODS clause. std::nullopt - not specified (defaults to GET on CREATE).
-    std::optional<Strings> methods;
+    std::optional<std::vector<String>> methods;
 
     /// Optional TYPE clause. Only "query" is supported. std::nullopt - not specified.
     std::optional<String> handler_type;
