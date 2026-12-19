@@ -953,10 +953,23 @@ private:
         else
             size = a.size();
 
+        /// Both arguments are already in the native type of the result, so the overflow can be checked once per block.
+        constexpr bool once_per_block = check_overflow_once_per_block
+            && std::is_same_v<decltype(unwrap<op_case, OpCase::LeftConstant>(a, 0)), NativeResultType>
+            && std::is_same_v<decltype(unwrap<op_case, OpCase::RightConstant>(b, 0)), NativeResultType>;
+
         if constexpr (is_plus_minus_compare)
         {
             if (scale_a != 1)
             {
+                /// A constant argument (`1` in `1 - x`) is scaled once, not in every row.
+                if constexpr (once_per_block && op_case == OpCase::LeftConstant)
+                {
+                    if (size)
+                        processAccumulatingOverflow<op_case>(scaleConstant(unwrap<op_case, OpCase::LeftConstant>(a, 0), scale_a), b, c, size);
+                    return;
+                }
+
                 for (size_t i = 0; i < size; ++i)
                     c[i] = applyScaled<true>(
                         castToNative(unwrap<op_case, OpCase::LeftConstant>(a, i)),
@@ -966,11 +979,24 @@ private:
             }
             if (scale_b != 1)
             {
+                if constexpr (once_per_block && op_case == OpCase::RightConstant)
+                {
+                    if (size)
+                        processAccumulatingOverflow<op_case>(a, scaleConstant(unwrap<op_case, OpCase::RightConstant>(b, 0), scale_b), c, size);
+                    return;
+                }
+
                 for (size_t i = 0; i < size; ++i)
                     c[i] = applyScaled<false>(
                         castToNative(unwrap<op_case, OpCase::LeftConstant>(a, i)),
                         castToNative(unwrap<op_case, OpCase::RightConstant>(b, i)),
                         scale_b);
+                return;
+            }
+
+            if constexpr (once_per_block)
+            {
+                processAccumulatingOverflow<op_case>(a, b, c, size);
                 return;
             }
         }
@@ -1065,6 +1091,47 @@ private:
                 c[i] = apply_func(unwrap<op_case, OpCase::LeftConstant>(a, i), unwrap<op_case, OpCase::RightConstant>(b, i));
     }
 
+    /// `plus` and `minus` of the native integers: the overflow of every row is accumulated and checked once after the
+    /// loop. The result of a block with an overflow is not used, as it throws.
+    template <OpCase op_case>
+    static void processAccumulatingOverflow(const auto & a, const auto & b, auto & c, size_t size)
+    {
+        const auto & left = loopArgument<op_case, OpCase::LeftConstant>(a);
+        const auto & right = loopArgument<op_case, OpCase::RightConstant>(b);
+
+        bool overflow = false;
+        for (size_t i = 0; i < size; ++i)
+        {
+            NativeResultType res;
+            overflow |= Op::template apply<NativeResultType>(
+                unwrap<op_case, OpCase::LeftConstant>(left, i), unwrap<op_case, OpCase::RightConstant>(right, i), res);
+            c[i] = res;
+        }
+
+        if (overflow)
+            throw Exception(ErrorCodes::DECIMAL_OVERFLOW, "Decimal math overflow");
+    }
+
+    /// An argument of the loop above: a copy of a constant, which the loop does not read again from the memory that
+    /// the result could alias (that would prevent the vectorization), or a reference to the array.
+    template <OpCase op_case, OpCase target>
+    static decltype(auto) loopArgument(const auto & x)
+    {
+        if constexpr (op_case == target)
+            return NativeResultType(undec(x));
+        else
+            return (x);
+    }
+
+    /// A constant argument of `plus` or `minus` multiplied by its scale factor, as `applyScaled` does in every row.
+    static NativeResultType scaleConstant(NativeResultType value, NativeResultType scale)
+    {
+        NativeResultType res;
+        if (common::mulOverflow(value, scale, res))
+            throw Exception(ErrorCodes::DECIMAL_OVERFLOW, "Decimal math overflow");
+        return res;
+    }
+
     static constexpr bool is_plus_minus =   IsOperation<Operation>::plus ||
                                             IsOperation<Operation>::minus;
     static constexpr bool is_multiply =     IsOperation<Operation>::multiply;
@@ -1077,6 +1144,11 @@ private:
     static constexpr bool is_plus_minus_compare = is_plus_minus || is_compare;
     static constexpr bool can_overflow = is_plus_minus || is_multiply;
     static constexpr bool can_have_division_by_nullable = IsOperation<Operation>::can_have_division_by_nullable;
+
+    /// `plus` and `minus` of `Decimal32`, `Decimal64` and `DateTime64`, whose native types are the integers of the
+    /// processor, check for an overflow once per block.
+    static constexpr bool check_overflow_once_per_block = check_overflow && is_plus_minus
+        && std::is_integral_v<NativeResultType> && std::is_signed_v<NativeResultType>;
 
     using Op = std::conditional_t<is_float_division,
         DivideIntegralImpl<NativeResultType, NativeResultType>, /// substitute divide by intDiv (throw on division by zero)
