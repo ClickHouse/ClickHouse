@@ -185,6 +185,10 @@ auto getSslContextProvider(const Poco::Util::AbstractConfiguration & config, std
     if (config.has(dh_params_file_property))
         params.dhParamsFile = config.getString(dh_params_file_property);
 
+    const String ecdh_curve_property = config_prefix + "ecdhCurve";
+    if (config.has(ecdh_curve_property))
+        params.ecdhCurve = config.getString(ecdh_curve_property);
+
     std::string disabled_protocols_list = config.getString(config_prefix + "disableProtocols", "");
     Poco::StringTokenizer dp_tok(disabled_protocols_list, ";,", Poco::StringTokenizer::TOK_TRIM | Poco::StringTokenizer::TOK_IGNORE_EMPTY);
     int disabled_protocols = 0;
