@@ -1692,6 +1692,8 @@ static const ActionsDAG::Node & addKeyExpression(ActionsDAG & dag, const Actions
                 | std::ranges::to<ActionsDAG::NodeRawConstPtrs>();
             return dag.addFunction(node.function_base, std::move(children), node.result_name);
         }
+        case ARRAY_JOIN:
+            return dag.addArrayJoin(addKeyExpression(dag, *node.children.front()), node.result_name);
         default:
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected node {} in the key of a runtime filter", node.result_name);
     }
