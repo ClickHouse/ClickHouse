@@ -27,6 +27,7 @@ namespace DB
     ONCE(transaction_metadata_store_fail) \
     ONCE(transaction_mutation_csn_store_fail) \
     REGULAR(executing_graph_build_fail) \
+    REGULAR(time_series_inner_table_fail_after_create) \
     PAUSEABLE_ONCE(polling_queue_before_try_poll) \
     PAUSEABLE(replicated_queue_pause_before_selecting_entry) \
     PAUSEABLE_ONCE(reattach_tables_pause_before_detach) \
