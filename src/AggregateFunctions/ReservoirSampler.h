@@ -290,9 +290,7 @@ public:
             /// Every slot takes `b`'s sample with probability `b.total_values / (total_values + b.total_values)`.
             const double total = static_cast<double>(total_values) + static_cast<double>(b.total_values);
             const double scaled = static_cast<double>(b.total_values) * static_cast<double>(sample_count);
-            const bool equal = total_values == b.total_values;
-            const bool b_heavier = b.total_values > total_values;
-            const double lighter = static_cast<double>(b_heavier ? total_values : b.total_values) / total;
+            const double share = static_cast<double>(b.total_values) / total;
 
             /// `total_values` can overflow when an aggregate state is multiplied by a huge constant
             /// (`executeAggregateMultiply` self-merges the reservoir), so saturate it.
@@ -316,36 +314,34 @@ public:
             }
 
             UInt64 counter = genRandom64();
-            if (equal)
+            if (share < 0.5)
             {
-                /// One random bit per slot.
-                takeSlots(b.samples.data(), [&](size_t) { return nextHash(counter); });
-                return;
-            }
+                /// `b`'s sample goes to `draws` slots drawn with replacement, which leave a slot untouched with probability
+                /// `(1 - 1 / sample_count) ^ draws = 1 - share`.
+                const double log_untouched = std::log1p(-1.0 / static_cast<double>(sample_count));
+                const double exact = std::log1p(-share) / log_untouched;
+                size_t draws = static_cast<size_t>(exact);
+                /// One more draw with the probability that keeps the expected untouched share exact.
+                const double up = -static_cast<double>(sample_count) * std::expm1((exact - static_cast<double>(draws)) * log_untouched);
+                draws += static_cast<double>(rng()) < up * 0x1p32;
 
-            /// The lighter state's sample goes to `draws` slots drawn with replacement, which leave a slot
-            /// untouched with probability `(1 - 1 / sample_count) ^ draws = 1 - lighter`.
-            const double log_untouched = std::log1p(-1.0 / static_cast<double>(sample_count));
-            const double exact = std::log1p(-lighter) / log_untouched;
-            size_t draws = static_cast<size_t>(exact);
-            /// One more draw with the probability that keeps the expected untouched share exact.
-            const double up = -static_cast<double>(sample_count) * std::expm1((exact - static_cast<double>(draws)) * log_untouched);
-            draws += static_cast<double>(rng()) < up * 0x1p32;
-
-            if (!b_heavier)
-            {
                 T * dst = samples.data();
                 const T * src = b.samples.data();
                 forRandomSlots(draws, counter, [dst, src](size_t i) { dst[i] = src[i]; });
                 return;
             }
 
-            /// Mark the slots that keep our sample, then take `b`'s sample at all the others.
-            DB::PODArrayWithStackMemory<UInt64, 1024> keep;
-            keep.resize_fill((sample_count + 63) / 64, 0);
-            UInt64 * keep_bits = keep.data();
-            forRandomSlots(draws, counter, [keep_bits](size_t i) { keep_bits[i / 64] |= 1ULL << (i % 64); });
-            takeSlots(b.samples.data(), [keep_bits](size_t block) { return ~keep_bits[block]; });
+            /// Otherwise one pass over all slots: each takes `b`'s sample with probability `share`, rounded at random to
+            /// 8 binary digits for every 64 slots, so that the expectation stays exact.
+            const double scaled_share = share * 256;
+            const UInt64 low = static_cast<UInt64>(scaled_share);
+            const UInt64 up = static_cast<UInt64>((scaled_share - static_cast<double>(low)) * 0x1p32);
+            const int first = up ? 0 : std::countr_zero(low | 256);
+            takeSlots(b.samples.data(), [&](size_t)
+            {
+                const UInt64 digits = low + (up && (nextHash(counter) >> 32) < up);
+                return bitsWithProbability(digits, first, counter);
+            });
         }
     }
 
@@ -415,6 +411,19 @@ private:
     size_t genSlot() { return static_cast<size_t>((static_cast<UInt64>(rng()) * sample_count) >> 32); }
 
     static UInt64 NO_SANITIZE_UNSIGNED_OVERFLOW nextHash(UInt64 & counter) { return intHash64(counter += 0x9E3779B97F4A7C15ULL); }
+
+    /// 64 bits, each set with probability `digits / 256`: one hash per binary digit from `first` (the digits below it are 0),
+    /// OR for a 1, AND for a 0.
+    static UInt64 bitsWithProbability(UInt64 digits, int first, UInt64 & counter)
+    {
+        UInt64 bits = 0;
+        for (int digit = first; digit < 8; ++digit)
+        {
+            const UInt64 h = nextHash(counter);
+            bits = ((digits >> digit) & 1) ? (bits | h) : (bits & h);
+        }
+        return digits >= 256 ? ~0ULL : bits;
+    }
 
     /// Calls `visit` for `draws` slots drawn with replacement.
     template <typename Visit>

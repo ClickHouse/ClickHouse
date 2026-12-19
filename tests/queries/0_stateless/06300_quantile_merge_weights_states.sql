@@ -48,6 +48,15 @@ SELECT quantilesMerge(0.2, 0.4)(s)
 FROM (SELECT quantilesStateIf(0.2, 0.4)(0, number < 10000) AS s0, quantilesStateIf(0.2, 0.4)(1, number >= 10000) AS s1 FROM numbers(30000))
 ARRAY JOIN [s1, s0] AS s
 SETTINGS max_threads = 1;
+-- A full state merged with one 512 times larger, in both orders: the 16 or so samples of the smaller one survive.
+SELECT quantilesMerge(0.9997)(s)
+FROM (SELECT quantilesStateIf(0.9997)(1, number < 10000) AS s1, quantilesStateIf(0.9997)(0, number >= 10000) AS s0 FROM numbers(5130000))
+ARRAY JOIN [s1, s0] AS s
+SETTINGS max_threads = 1;
+SELECT quantilesMerge(0.9997)(s)
+FROM (SELECT quantilesStateIf(0.9997)(1, number < 10000) AS s1, quantilesStateIf(0.9997)(0, number >= 10000) AS s0 FROM numbers(5130000))
+ARRAY JOIN [s0, s1] AS s
+SETTINGS max_threads = 1;
 -- Two states whose value counts add up past the UInt64 maximum weigh the same, in both orders.
 SELECT finalizeAggregation((18446744073709551615 * (SELECT quantilesState(0.4, 0.6)(number * 0) FROM numbers(100000))) + (18446744073709551615 * (SELECT quantilesState(0.4, 0.6)(number * 0 + 1) FROM numbers(100000))));
 SELECT finalizeAggregation((18446744073709551615 * (SELECT quantilesState(0.4, 0.6)(number * 0 + 1) FROM numbers(100000))) + (18446744073709551615 * (SELECT quantilesState(0.4, 0.6)(number * 0) FROM numbers(100000))));
