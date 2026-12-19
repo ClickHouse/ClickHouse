@@ -4,6 +4,8 @@
 #include <boost/smart_ptr/intrusive_ref_counter.hpp>
 #include <initializer_list>
 
+#include <base/defines.h>
+
 
 /** Copy-on-write shared ptr.
   * Allows to work with shared immutable objects and sometimes unshare and mutate you own unique copy.
@@ -182,11 +184,13 @@ public:
 
     MutablePtr assumeMutable() const
     {
+        chassert(this->use_count() == 1);
         return const_cast<COW*>(this)->getPtr();
     }
 
     Derived & assumeMutableRef() const
     {
+        chassert(this->use_count() == 1);
         return const_cast<Derived &>(*derived());
     }
 
@@ -206,13 +210,17 @@ protected:
         chameleon_ptr(std::initializer_list<U> && arg) : value(std::forward<std::initializer_list<U>>(arg)) {}
 
         [[nodiscard]] const T * get() const { return value.get(); }
-        T * get() { return &value->assumeMutableRef(); }
+        T * get()
+        {
+            chassert(!value || value->use_count() == 1);
+            return const_cast<T *>(value.get());
+        }
 
         const T * operator->() const { return get(); }
         T * operator->() { return get(); }
 
         const T & operator*() const { return *value; }
-        T & operator*() { return value->assumeMutableRef(); }
+        T & operator*() { return *get(); }
 
         operator const immutable_ptr<T> & () const { return value; } /// NOLINT
         operator immutable_ptr<T> & () { return value; } /// NOLINT
