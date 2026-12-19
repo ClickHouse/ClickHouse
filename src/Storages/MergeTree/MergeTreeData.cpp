@@ -39,6 +39,7 @@
 #include <Backups/BackupEntryWrappedWith.h>
 #include <Backups/IBackup.h>
 #include <Backups/RestorerFromBackup.h>
+#include <Backups/BackupUtils.h>
 #include <Columns/ColumnAggregateFunction.h>
 #include <Columns/ColumnConst.h>
 #include <Compression/CompressedReadBuffer.h>
@@ -67,6 +68,7 @@
 #include <DataTypes/TypeTree.h>
 #include <DataTypes/hasNullable.h>
 #include <Databases/DDLDependencyVisitor.h>
+#include <Databases/DatabaseBackup.h>
 #include <Databases/LoadingStrictnessLevel.h>
 #include <Disks/SingleDiskVolume.h>
 #include <Disks/TemporaryFileOnDisk.h>
@@ -94,6 +96,7 @@
 #include <Interpreters/MergeTreeTransaction/VersionMetadataOnDisk.h>
 #include <Interpreters/MutationsInterpreter.h>
 #include <Interpreters/PartLog.h>
+#include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Interpreters/TransactionManager.h>
 #include <Interpreters/TreeRewriter.h>
 #include <Interpreters/SelectQueryOptions.h>
@@ -1198,6 +1201,8 @@ MergeTreeData::MergeTreeData(
         LOG_WARNING(log, "Table settings did not pass the sanity check: {}. Since this is a stored definition (e.g. ATTACH or RESTORE), the table is loaded anyway. Fix the settings with ALTER TABLE ... MODIFY SETTING.", getCurrentExceptionMessage(false));
     }
 
+    DatabaseBackup::checkStoragePolicyOwner(*getStoragePolicy(), table_id_);
+
     if (!date_column_name.empty())
     {
         try
@@ -1862,6 +1867,7 @@ void MergeTreeData::checkProperties(
                                 old_index = &candidate;
 
                     bloomFilterIndexTextCheckTotalSize(index, old_index);
+                    textIndexCheckScoringAllowed(index, old_index, effective_settings);
                 }
 
                 /// An index the server generates from a setting is not the user's declaration, so it
@@ -2665,6 +2671,8 @@ void checkSpecialColumnWithDataType(const std::string_view column_meta_name, con
 
 void MergeTreeData::checkStoragePolicy(const StoragePolicyPtr & new_storage_policy) const
 {
+    DatabaseBackup::checkStoragePolicyOwner(*new_storage_policy, getStorageID());
+
     const auto old_storage_policy = getStoragePolicy();
     old_storage_policy->checkCompatibleWith(new_storage_policy);
 
@@ -4423,10 +4431,6 @@ void MergeTreeData::refreshDataPartsOnce(UInt64 interval_milliseconds)
         loading_tree.traverse(/*recursive=*/ false, [&](const auto & node) { seed(node); });
     }
 
-    bool have_non_adaptive_parts = false;
-    bool have_lightweight_in_parts = false;
-    bool have_parts_with_version_metadata = false;
-
     /// `seed` appends to `parts_to_add` inside the loop, so iterators and references into it do not stay valid.
     /// NOLINTNEXTLINE(modernize-loop-convert)
     for (size_t i = 0; i < parts_to_add.size(); ++i)
@@ -4535,24 +4539,28 @@ void MergeTreeData::refreshDataPartsOnce(UInt64 interval_milliseconds)
                 });
                 transaction.commit(part_lock);
             }
-
-            bool is_adaptive = res.part->index_granularity_info.mark_type.adaptive;
-            have_non_adaptive_parts |= !is_adaptive;
-            have_lightweight_in_parts |= res.part->hasLightweightDelete();
-            have_parts_with_version_metadata |= res.part->wasInvolvedInTransaction();
         }
     }
 
-    /// Only the new parts were inspected, so the flags of the whole part set can only be set here.
-    if (have_non_adaptive_parts)
-        has_non_adaptive_index_granularity_parts = true;
-    if (have_lightweight_in_parts)
-        has_lightweight_delete_parts.store(true);
-    if (have_parts_with_version_metadata)
-        transactions_enabled.store(true);
-
     /// The rest are covered by a listed part. Forgotten only after it is committed, so their rows stay visible meanwhile.
     forget_unlisted_parts([](const IMergeTreeDataPart &) { return true; });
+
+    {
+        /// Over the whole active set, as on a full load: the writer may have merged away the last part with a property.
+        bool have_non_adaptive_parts = false;
+        bool have_lightweight_in_parts = false;
+        bool have_parts_with_version_metadata = false;
+        auto part_lock = lockParts();
+        for (const auto & part : getDataPartsStateRange(DataPartState::Active))
+        {
+            have_non_adaptive_parts |= !part->index_granularity_info.mark_type.adaptive;
+            have_lightweight_in_parts |= part->hasLightweightDelete();
+            have_parts_with_version_metadata |= part->wasInvolvedInTransaction();
+        }
+        has_non_adaptive_index_granularity_parts.store(have_non_adaptive_parts);
+        has_lightweight_delete_parts.store(have_lightweight_in_parts);
+        transactions_enabled.store(have_parts_with_version_metadata);
+    }
 
     auto old_parts = grabOldParts(true);
 
@@ -6564,47 +6572,6 @@ Names expressionSourceColumns(const ASTPtr & ast, const ColumnsDescription & col
 
 }
 
-void MergeTreeData::checkStoredExpressions(const StorageInMemoryMetadata & metadata, const ContextPtr & local_context, bool analyze_ttl_defaults)
-{
-    auto context = Context::createCopy(local_context);
-    context->setAnalyzingBackgroundExpressions(true);
-
-    const auto & columns = metadata.columns;
-    const auto & virtuals = metadata.virtuals;
-
-    for (const auto * key : {&metadata.partition_key, &metadata.sorting_key, &metadata.sampling_key, &metadata.unique_key})
-    {
-        if (key->definition_ast)
-            KeyDescription::getKeyFromAST(key->definition_ast, columns, virtuals, context);
-    }
-    if (metadata.primary_key.definition_ast)
-        KeyDescription::getPrimaryKeyFromAST(metadata.primary_key.definition_ast, metadata.sorting_key, columns, virtuals, context);
-
-    for (const auto & index : metadata.secondary_indices)
-    {
-        if (!index.isImplicitlyCreated())
-            IndexDescription::getIndexFromAST(index.definition_ast, columns, false, index.escape_filenames, context, /* validate_expressions = */ false);
-    }
-
-    for (const auto & projection : metadata.projections)
-        ProjectionDescription::getProjectionFromAST(projection.definition_ast, columns, &metadata.partition_key, context);
-
-    /// A column TTL resets the column to its `DEFAULT` or `MATERIALIZED` expression in merges.
-    ASTPtr ttl_default_expr_list = make_intrusive<ASTExpressionList>();
-    for (const auto & [name, ttl_ast] : columns.getColumnTTLs())
-    {
-        TTLDescription::getTTLFromAST(ttl_ast, columns, context, metadata.primary_key, TTLValidationMode::SkipValidation);
-        const auto & default_desc = columns.get(name).default_desc;
-        if (analyze_ttl_defaults && default_desc.expression && (default_desc.kind == ColumnDefaultKind::Default || default_desc.kind == ColumnDefaultKind::Materialized))
-            ttl_default_expr_list->children.emplace_back(setAlias(default_desc.expression->clone(), name + "_tmp_ttl_default"));
-    }
-    if (!ttl_default_expr_list->children.empty())
-        validateColumnsDefaultsAndGetSampleBlock(ttl_default_expr_list, columns.getAll(), context);
-    if (metadata.table_ttl.definition_ast)
-        TTLTableDescription::getTTLForTableFromAST(
-            metadata.table_ttl.definition_ast, columns, context, metadata.primary_key, TTLValidationMode::SkipValidation);
-}
-
 void MergeTreeData::checkAlterIsPossible(const AlterCommands & commands, ContextPtr local_context) const
 {
     /// Reject schema-changing ALTER while a streaming query holds a subscription on this storage.
@@ -6630,22 +6597,86 @@ void MergeTreeData::checkAlterIsPossible(const AlterCommands & commands, Context
     checkAlterEligibility(commands, local_context);
 }
 
-/// TODO(unique-key): allow the mutations that keep every row.
-static void checkUniqueKeyMutationCommands(const MutationCommands & commands)
+static NameSet getUniqueKeyDependencies(const StorageInMemoryMetadata & metadata)
 {
+    const auto & columns = metadata.getColumns();
+    NameSet dependencies;
+    Names to_visit = metadata.unique_key.column_names;
+    while (!to_visit.empty())
+    {
+        String column = std::move(to_visit.back());
+        to_visit.pop_back();
+        if (!dependencies.insert(column).second)
+            continue;
+
+        const auto column_default = columns.getDefault(column);
+        if (!column_default
+            || (column_default->kind != ColumnDefaultKind::Materialized && column_default->kind != ColumnDefaultKind::Alias))
+            continue;
+        RequiredSourceColumnsVisitor::Data required_columns;
+        RequiredSourceColumnsVisitor(required_columns).visit(column_default->expression);
+        for (const auto & name : required_columns.requiredColumns())
+            if (const auto source = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name))
+                to_visit.push_back(source->getNameInStorage());
+    }
+
+    for (const auto & column : Names(dependencies.begin(), dependencies.end()))
+        for (size_t dot = column.find('.'); dot != String::npos; dot = column.find('.', dot + 1))
+            dependencies.insert(column.substr(0, dot));
+    return dependencies;
+}
+
+/// Only mutations that keep every row in place are allowed.
+static void checkUniqueKeyMutationCommands(const MutationCommands & commands, const StorageInMemoryMetadata & metadata)
+{
+    const NameSet key_dependencies = getUniqueKeyDependencies(metadata);
     for (const auto & command : commands)
     {
+        /// Only an attached table has TTL. A rewritten part applies it, which can change a key the copied index still holds.
+        if (metadata.hasAnyTTL() && command.type != MutationCommand::ALTER_WITHOUT_MUTATION && command.type != MutationCommand::EMPTY)
+            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                "Mutations are not supported on UNIQUE KEY tables with TTL: REMOVE TTL first");
+
         switch (command.type)
         {
+            /// `READ_COLUMN` comes from MODIFY COLUMN, `DROP_COLUMN` also from CLEAR COLUMN.
+            case MutationCommand::RENAME_COLUMN:
+            case MutationCommand::READ_COLUMN:
+            case MutationCommand::DROP_COLUMN:
+            case MutationCommand::DROP_INDEX:
+            case MutationCommand::DROP_PROJECTION:
+            case MutationCommand::DROP_STATISTICS:
+            case MutationCommand::MATERIALIZE_INDEX:
+            case MutationCommand::MATERIALIZE_STATISTICS:
+            case MutationCommand::REWRITE_PARTS:
             /// Metadata only, no part is written.
             case MutationCommand::ALTER_WITHOUT_MUTATION:
             case MutationCommand::EMPTY:
                 continue;
 
-            case MutationCommand::DELETE:
+            case MutationCommand::MATERIALIZE_COLUMN:
+                if (key_dependencies.contains(command.column_name))
+                    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                        "MATERIALIZE COLUMN {} is not supported on a UNIQUE KEY table: the key depends on it",
+                        backQuoteIfNeed(command.column_name));
+                continue;
+
             case MutationCommand::UPDATE:
+                for (const auto & [column, _] : getColumnToUpdateExpression(*command.ast()))
+                {
+                    if (column == RowExistsColumn::name)
+                        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                            "ALTER UPDATE of {} is not supported on a UNIQUE KEY table: use DELETE FROM", RowExistsColumn::name);
+                    if (key_dependencies.contains(column))
+                        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                            "ALTER UPDATE of column {} is not supported on a UNIQUE KEY table: the key depends on it",
+                            backQuoteIfNeed(column));
+                }
+                continue;
+
+            case MutationCommand::DELETE:
                 throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                    "ALTER DELETE / ALTER UPDATE is not supported on tables with UNIQUE KEY. "
+                    "ALTER DELETE is not supported on tables with UNIQUE KEY. "
                     "Use DELETE FROM, which the unique key implements through its delete bitmaps.");
 
             default:
@@ -6655,7 +6686,7 @@ static void checkUniqueKeyMutationCommands(const MutationCommands & commands)
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
             "Mutation {} is not supported on tables with UNIQUE KEY yet: only mutation kinds verified "
             "to keep every row of the part they rewrite are allowed.",
-            command.type == MutationCommand::DROP_COLUMN && command.clear ? std::string_view{"CLEAR COLUMN"} : magic_enum::enum_name(command.type));
+            magic_enum::enum_name(command.type));
     }
 }
 
@@ -6695,13 +6726,13 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                 "ADD PROJECTION is not supported on tables with UNIQUE KEY");
     }
 
-    /// Reject DROP/RENAME/MODIFY of UK columns and MODIFY ORDER BY. Must run
+    /// Reject DROP/RENAME/MODIFY of the columns the UK depends on and MODIFY ORDER BY. Must run
     /// before `columns_alter_type_forbidden` so error 524 with the UK message
     /// fires instead of error 47 from the sort-key re-check.
     if (old_metadata.hasUniqueKey())
     {
         const auto & uk_columns = old_metadata.unique_key.column_names;
-        NameSet uk_set(uk_columns.begin(), uk_columns.end());
+        const NameSet uk_dependencies = getUniqueKeyDependencies(old_metadata);
 
         auto uk_list_str = [&uk_columns]()
         {
@@ -6740,15 +6771,15 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
             if (!affects_column)
                 continue;
 
-            if (!uk_set.contains(command.column_name))
+            if (!uk_dependencies.contains(command.column_name))
                 continue;
 
-            const char * action_str = (command.type == AlterCommand::DROP_COLUMN) ? "DROP"
+            const char * action_str = (command.type == AlterCommand::DROP_COLUMN) ? (command.clear ? "CLEAR" : "DROP")
                 : (command.type == AlterCommand::RENAME_COLUMN) ? "RENAME"
                 : "MODIFY";
 
             throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
-                "ALTER {} COLUMN {} is forbidden: the column is part of the table's UNIQUE KEY ({}).",
+                "ALTER {} COLUMN {} is forbidden: the table's UNIQUE KEY ({}) depends on it.",
                 action_str,
                 backQuoteIfNeed(command.column_name),
                 uk_list_str());
@@ -6758,7 +6789,8 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
         checkUniqueKeyMutationCommands(
             commands.getMutationCommands(
                 old_metadata, settings[Setting::materialize_ttl_after_modify], local_context,
-                /*with_alters*/ false, (*settings_from_storage)[MergeTreeSetting::share_nested_offsets]));
+                /*with_alters*/ false, (*settings_from_storage)[MergeTreeSetting::share_nested_offsets]),
+            old_metadata);
     }
 
     /// Must be collected before the commands are applied below: dropping a column used in a key has to
@@ -7300,9 +7332,11 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                             /// other, so they must stay the same. The keys of a `Map` cannot be listed, and which names
                             /// are keys depends on the key type: `a.key_1.key_foo` is the key `1.key_foo` of a
                             /// `Map(String, ...)` column `a`, but no key of a `Map(Float64, ...)` one, so it would be read
-                            /// from a column `a.key_1` after such a change. So the key types must stay the same as well.
+                            /// from a column `a.key_1` after such a change. So the key types must stay the same as well
+                            /// when either type may resolve such names.
                             if (old_shadowing_subcolumns == shadowing_subcolumns
-                                && (!may_resolve_dynamically(other_column->type, subcolumn, false)
+                                && ((!may_resolve_dynamically(old_other_column->type, subcolumn, false)
+                                        && !may_resolve_dynamically(other_column->type, subcolumn, false))
                                     || get_map_key_types(old_other_column->type, subcolumn) == get_map_key_types(other_column->type, subcolumn))
                                 && (!resolves_deeper_names(other_column->type, subcolumn)
                                     || get_own_subcolumns(old_column->type) == get_own_subcolumns(column.type)))
@@ -8458,7 +8492,7 @@ void MergeTreeData::checkMutationIsPossible(const MutationCommands & commands, c
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Mutations are not supported for immutable disk '{}'", disk->getName());
 
     if (auto uk_metadata = getInMemoryMetadataPtr(getContext(), false); uk_metadata->hasUniqueKey())
-        checkUniqueKeyMutationCommands(commands);
+        checkUniqueKeyMutationCommands(commands, *uk_metadata);
 
     const auto index_mode = (*getSettings())[MergeTreeSetting::alter_column_secondary_index_mode];
     auto secondary_indices_metadata = getInMemoryMetadataPtr(getContext(), false);
@@ -11636,6 +11670,8 @@ MergeTreeData::PartsBackupEntries MergeTreeData::backupParts(
     std::map<DiskPtr, std::shared_ptr<TemporaryFileOnDisk>> temp_dirs;
     TableLockHolder table_lock;
 
+    size_t num_entries = 0;
+
     for (const auto & part : data_parts)
     {
         /// Hard links is the default way to ensure that we'll be keeping access to the files of parts.
@@ -11740,6 +11776,8 @@ MergeTreeData::PartsBackupEntries MergeTreeData::backupParts(
                 wrapBackupEntriesWith(backup_entries_from_part, storage_and_part);
         }
 
+        BackupUtils::checkMemoryLimitPeriodically(num_entries, num_entries + backup_entries_from_part.size());
+        num_entries += backup_entries_from_part.size();
         auto & part_backup_entries = res.emplace_back();
         part_backup_entries.part_name = part->name;
         part_backup_entries.part_checksum = part->checksums.getTotalChecksumUInt128();
@@ -15039,7 +15077,8 @@ std::optional<StreamFileNameCollision> findStreamFileNameCollision(
     const NamesAndTypesList & columns_list,
     const MergeTreeSettings & settings,
     MergeTreeMapSerializationVersion map_serialization_version,
-    MergeTreeObjectSharedDataSerializationVersion object_shared_data_serialization_version)
+    MergeTreeObjectSharedDataSerializationVersion object_shared_data_serialization_version,
+    MergeTreeDataPartType data_part_type)
 {
     SerializationInfo::Settings serialization_settings
     {
@@ -15056,6 +15095,10 @@ std::optional<StreamFileNameCollision> findStreamFileNameCollision(
     ISerialization::EnumerateStreamsSettings enumerate_settings;
     enumerate_settings.object_serialization_version = settings[MergeTreeSetting::object_serialization_version];
     enumerate_settings.object_shared_data_serialization_version = object_shared_data_serialization_version;
+    /// The SHARED typed paths of JSON are checked stored separately whatever the table's limit, so that the type stays
+    /// valid in every layout, as ordinary typed paths are.
+    enumerate_settings.max_shared_typed_paths_to_store_separately_in_compact_parts = std::numeric_limits<size_t>::max();
+    enumerate_settings.data_part_type = data_part_type;
     /// Dynamic streams stay enumerated (the default), so the typed paths and the typed shared data of JSON take part in
     /// the check.
 
@@ -15076,8 +15119,9 @@ std::optional<StreamFileNameCollision> findStreamFileNameCollision(
                 collision = StreamFileNameCollision{stream_name, full_stream_name, it->second, column, {}};
         };
 
+        /// With a column the streams are enumerated as a writer chooses them.
         auto serialization = column.type->getSerialization(serialization_settings);
-        auto substream_data = ISerialization::SubstreamData(serialization);
+        auto substream_data = ISerialization::SubstreamData(serialization).withType(column.type).withColumn(column.type->createColumn(*serialization));
         serialization->enumerateStreams(enumerate_settings, callback, substream_data);
 
         if (collision)
@@ -15148,12 +15192,20 @@ void MergeTreeData::checkColumnFilenamesForCollision(const ColumnsDescription & 
         settings[MergeTreeSetting::object_shared_data_serialization_version],
         settings[MergeTreeSetting::object_shared_data_serialization_version_for_small_parts]};
 
+    /// Some types have different streams in Wide and Compact parts.
+    std::vector<MergeTreeDataPartType> part_types{MergeTreeDataPartType::Wide, MergeTreeDataPartType::Compact};
+
     std::optional<StreamFileNameCollision> collision;
     for (auto map_version : map_versions)
     {
         for (auto shared_data_version : shared_data_versions)
         {
-            collision = findStreamFileNameCollision(columns_list, settings, map_version, shared_data_version);
+            for (auto part_type : part_types)
+            {
+                collision = findStreamFileNameCollision(columns_list, settings, map_version, shared_data_version, part_type);
+                if (collision)
+                    break;
+            }
             if (collision)
                 break;
         }
@@ -16114,6 +16166,7 @@ MergeTreeData::CurrentlyMovingPartsTaggerPtr MergeTreeData::checkPartsForMove(co
 
         parts_to_move.emplace_back(part, std::move(reservation));
     }
+    MergeTreePartsMover::countPartsMovingOffDisks(parts_to_move);
     return std::make_shared<CurrentlyMovingPartsTagger>(std::move(parts_to_move), *this);
 }
 
@@ -17191,13 +17244,17 @@ StorageMetadataHandle MergeTreeData::getInMemoryMetadataPtr(ContextPtr query_con
     if (bypass_metadata_cache)
         return IStorage::getInMemoryMetadataPtr(query_context, bypass_metadata_cache);
 
-    if (!query_context || !query_context->hasQueryContext() || !query_context->getQueryMetadataCache())
+    if (!query_context || !query_context->hasQueryContext())
         return IStorage::getInMemoryMetadataPtr(query_context, bypass_metadata_cache);
 
     if (!query_context->getSettingsRef()[Setting::enable_shared_storage_snapshot_in_query])
         return IStorage::getInMemoryMetadataPtr(query_context, bypass_metadata_cache);
 
-    auto [cache, lock] = query_context->getQueryMetadataCache()->getStorageMetadataCache();
+    auto query_metadata_cache = query_context->getQueryMetadataCache();
+    if (!query_metadata_cache)
+        return IStorage::getInMemoryMetadataPtr(query_context, bypass_metadata_cache);
+
+    auto [cache, lock] = query_metadata_cache->getStorageMetadataCache();
     auto it = cache->find(this);
     if (it != cache->end())
         return it->second;
@@ -17481,7 +17538,7 @@ std::pair<MergeTreeData::MutableDataPartPtr, scope_guard> MergeTreeData::createE
 
 bool MergeTreeData::allowRemoveStaleMovingParts() const
 {
-    return ConfigHelper::getBool(getContext()->getConfigRef(), "allow_remove_stale_moving_parts", /* default_ = */ true);
+    return ConfigHelper::getBool(getContext()->getConfigRefSlow(), "allow_remove_stale_moving_parts", /* default_ = */ true);
 }
 
 void MergeTreeData::triggerStreamingSubscriptionEnrichment() const
