@@ -686,6 +686,8 @@ void registerStorageMySQL(StorageFactory & factory)
         .source_access_type = AccessTypeObjects::Source::MYSQL,
         .named_collection_argument = true,
         .has_builtin_setting_fn = MySQLSettings::hasBuiltin,
+        .enumerate_engine_settings_fn = enumerateCompiledDefaults<MySQLSettings>,
+        .is_inherited_setting_fn = MySQLSettings::isLoadedFromQueryContext,
     },
     Documentation{
         .description = R"DOCS_MD(

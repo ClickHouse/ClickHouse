@@ -12,6 +12,7 @@
 #include <Storages/ObjectStorageQueue/ObjectStorageQueueSettings.h>
 #include <Storages/ObjectStorageQueue/StorageObjectStorageQueue.h>
 #include <Storages/System/MutableColumnsAndConstraints.h>
+#include <Storages/enumerateSettingsFromImpl.h>
 #include <Common/CurrentThread.h>
 #include <Common/HiddenSecret.h>
 #include <Common/Exception.h>
@@ -297,4 +298,6 @@ SettingsChanges ObjectStorageQueueSettings::getFormatSettingsChanges(const Setti
     }
     return changes;
 }
+
+IMPLEMENT_SETTINGS_ENUMERATION(ObjectStorageQueueSettings)
 }

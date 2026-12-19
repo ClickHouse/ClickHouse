@@ -1,4 +1,5 @@
 #include <Storages/MSSQL/MSSQLSettings.h>
+#include <Storages/enumerateSettingsFromImpl.h>
 
 #include <Core/BaseSettings.h>
 #include <Core/BaseSettingsFwdMacrosImpl.h>
@@ -89,4 +90,5 @@ bool MSSQLSettings::hasBuiltin(std::string_view name)
     return MSSQLSettingsImpl::hasBuiltin(name);
 }
 
+IMPLEMENT_SETTINGS_ENUMERATION(MSSQLSettings)
 }
