@@ -11,6 +11,7 @@
 #include <Common/XDGBaseDirectories.h>
 #include <Common/getRandomASCIIString.h>
 #include <IO/Ask.h>
+#include <IO/HTTP/HTTPClientIO.h>
 #include <IO/ReadBuffer.h>
 #include <IO/ReadBufferFromFile.h>
 #include <IO/ReadHelpers.h>
@@ -36,7 +37,6 @@
 #include <algorithm>
 #include <charconv>
 #include <cstdlib>
-#include <istream>
 
 #include <fcntl.h>
 #include <spawn.h>
@@ -66,6 +66,9 @@ namespace
 constexpr auto ANTHROPIC_KEYS_URL = "https://platform.claude.com/settings/keys";
 constexpr auto OPENAI_KEYS_URL = "https://platform.openai.com/api-keys";
 constexpr auto GOOGLE_KEYS_URL = "https://aistudio.google.com/apikey";
+
+constexpr auto ANTHROPIC_BASE_URL_VARIABLE = "ANTHROPIC_BASE_URL";
+constexpr auto OPENAI_BASE_URL_VARIABLE = "OPENAI_BASE_URL";
 
 constexpr auto OLLAMA_DEFAULT_HOST = "127.0.0.1";
 constexpr UInt16 OLLAMA_DEFAULT_PORT = 11434;
@@ -114,19 +117,22 @@ std::optional<AIProviderSetup::ModelList> listModelsOfServer(const String & base
         session.setTimeout(Poco::Timespan(timeout_microseconds));
 
         Poco::Net::HTTPRequest request(Poco::Net::HTTPRequest::HTTP_GET, uri.getPath() + "/models", Poco::Net::HTTPRequest::HTTP_1_1);
-        session.sendRequest(request);
+        sendHTTPRequest(session, request)->finalize();
 
         Poco::Net::HTTPResponse response;
-        std::istream & body = session.receiveResponse(response);
+        auto body = receiveHTTPResponse(session, response);
         if (response.getStatus() != Poco::Net::HTTPResponse::HTTP_OK)
             return {};
 
         String text;
         char buffer[4096];
-        while (body.good() && text.size() <= MAX_MODEL_LIST_BYTES)
+        while (text.size() <= MAX_MODEL_LIST_BYTES)
         {
-            body.read(buffer, sizeof(buffer));
-            text.append(buffer, body.gcount());
+            const size_t size = body->readBig(buffer, sizeof(buffer));
+            text.append(buffer, size);
+            /// A short read is the end of the body.
+            if (size < sizeof(buffer))
+                break;
         }
 
         if (text.size() > MAX_MODEL_LIST_BYTES)
@@ -607,7 +613,8 @@ VectorWithMemoryTracking<AIProviderSetup::Option> AIProviderSetup::findOptions()
             .label = "Anthropic: the sign-in of the `ant` command-line tool",
             .description = fmt::format("A Claude Console account, billed as API usage. The tool is {}", toLineOfMenu(*path)),
             .path = *path,
-            .server = {}});
+            .server = {},
+            .base_url = {}});
 
     VectorWithMemoryTracking<std::pair<String, String>> servers;
     if (const auto ollama_url = getOllamaURL(getFromEnvironment("OLLAMA_HOST")); !ollama_url.empty())
@@ -642,29 +649,58 @@ VectorWithMemoryTracking<AIProviderSetup::Option> AIProviderSetup::findOptions()
             .label = fmt::format("{} at {}", name, toLineOfMenu(url)),
             .description = std::move(description),
             .path = {},
-            .server = ModelServer{.name = name, .base_url = base_url, .models = std::move(models)}});
+            .server = ModelServer{.name = name, .base_url = base_url, .models = std::move(models)},
+            .base_url = {}});
     }
 
-    options.push_back(Option{
-        .kind = Option::Kind::AnthropicKey,
-        .label = "Anthropic: an API key",
-        .description = fmt::format("A key is created at {}", ANTHROPIC_KEYS_URL),
-        .path = {},
-        .server = {}});
+    /// A key of Anthropic or of OpenAI that is typed here goes where the `ANTHROPIC_BASE_URL` or
+    /// the `OPENAI_BASE_URL` environment variable says, as it does when the key itself is in the
+    /// environment (see `AIClientFactory::createClient`). The SDKs of these providers and the
+    /// tools made with them follow the variable, so the one who has set it types a key of a
+    /// gateway or of a compatible service, which the provider is not to see. The option names
+    /// that address instead of the page where a key of the provider is created, so that the user
+    /// sees where the key is sent before typing it.
+    const auto add_key_option = [&](Option::Kind kind, std::string_view title, std::string_view keys_url, const char * variable, String base_url)
+    {
+        if (base_url.empty())
+        {
+            options.push_back(Option{
+                .kind = kind,
+                .label = fmt::format("{}: an API key", title),
+                .description = fmt::format("A key is created at {}", keys_url),
+                .path = {},
+                .server = {},
+                .base_url = {}});
+            return;
+        }
 
-    options.push_back(Option{
-        .kind = Option::Kind::OpenAIKey,
-        .label = "OpenAI: an API key",
-        .description = fmt::format("A key is created at {}", OPENAI_KEYS_URL),
-        .path = {},
-        .server = {}});
+        options.push_back(Option{
+            .kind = kind,
+            .label = fmt::format("{} API at {}: an API key", title, toLineOfMenu(base_url)),
+            .description = fmt::format(
+                "The address is of the {} environment variable: the key and everything the agent sends go there", variable),
+            .path = {},
+            .server = {},
+            .base_url = std::move(base_url)});
+    };
+
+    add_key_option(
+        Option::Kind::AnthropicKey, "Anthropic", ANTHROPIC_KEYS_URL,
+        ANTHROPIC_BASE_URL_VARIABLE, AIClientFactory::getBaseURLFromEnvironment(ANTHROPIC_BASE_URL_VARIABLE));
+
+    /// The variable may as well name OpenAI itself.
+    String openai_base_url = AIClientFactory::getBaseURLFromEnvironment(OPENAI_BASE_URL_VARIABLE);
+    if (AIClientFactory::isOpenAIItself(openai_base_url))
+        openai_base_url.clear();
+    add_key_option(Option::Kind::OpenAIKey, "OpenAI", OPENAI_KEYS_URL, OPENAI_BASE_URL_VARIABLE, std::move(openai_base_url));
 
     options.push_back(Option{
         .kind = Option::Kind::GoogleKey,
         .label = "Google: an API key",
         .description = fmt::format("A key of the Gemini API is created at {}", GOOGLE_KEYS_URL),
         .path = {},
-        .server = {}});
+        .server = {},
+        .base_url = {}});
 
     if (AIClientFactory::hasBedrock())
         options.push_back(Option{
@@ -672,7 +708,8 @@ VectorWithMemoryTracking<AIProviderSetup::Option> AIProviderSetup::findOptions()
             .label = "Amazon Bedrock: the credentials of AWS",
             .description = "The credentials that the AWS tools use on this machine, or an API key of Amazon Bedrock in AWS_BEARER_TOKEN_BEDROCK",
             .path = {},
-            .server = {}});
+            .server = {},
+            .base_url = {}});
 
     return options;
 }
@@ -731,11 +768,11 @@ std::optional<AIConfiguration> AIProviderSetup::setUp(const Option & option)
         case Option::Kind::ModelServer:
             return setUpModelServer(option.server);
         case Option::Kind::AnthropicKey:
-            return setUpAPIKey("anthropic", "Anthropic", ANTHROPIC_KEYS_URL);
+            return setUpAPIKey("anthropic", "Anthropic", ANTHROPIC_KEYS_URL, option);
         case Option::Kind::OpenAIKey:
-            return setUpAPIKey("openai", "OpenAI", OPENAI_KEYS_URL);
+            return setUpAPIKey("openai", "OpenAI", OPENAI_KEYS_URL, option);
         case Option::Kind::GoogleKey:
-            return setUpAPIKey("google", "Gemini", GOOGLE_KEYS_URL);
+            return setUpAPIKey("google", "Gemini", GOOGLE_KEYS_URL, option);
         case Option::Kind::Bedrock:
             return setUpBedrock();
     }
@@ -885,10 +922,15 @@ void AIProviderSetup::keepModelsWithNamePart(ModelList & models, std::string_vie
     std::erase_if(models, [&](const String & model) { return std::ranges::search(model, name_part, same_letter).empty(); });
 }
 
-std::optional<AIConfiguration> AIProviderSetup::setUpAPIKey(const String & provider_name, const String & key_title, std::string_view keys_url)
+std::optional<AIConfiguration> AIProviderSetup::setUpAPIKey(
+    const String & provider_name, const String & key_title, std::string_view keys_url, const Option & option)
 {
-    /// The menu, where the address was shown, is not on the screen anymore.
-    writeString(fmt::format("\nA key is created at {}\n\n", keys_url), out);
+    /// The menu, where this was said under the option, is not on the screen anymore: where a key
+    /// is created, or - when it is not the provider itself - where the key is sent.
+    if (option.base_url.empty())
+        writeString(fmt::format("\nA key is created at {}\n\n", keys_url), out);
+    else
+        writeString(fmt::format("\n{}\n\n", option.description), out);
 
     /// The key is not shown: a bullet is echoed for every character of it.
     const auto typed = readSecretInTerminal(terminal_fd, out, fmt::format("{} API key: ", key_title));
@@ -902,9 +944,12 @@ std::optional<AIConfiguration> AIProviderSetup::setUpAPIKey(const String & provi
         return {};
     }
 
+    /// The address is kept with the key: the key is of that address, in this session and - if it
+    /// is saved - in the next ones, whatever the environment says then.
     AIConfiguration provider;
     provider.provider = provider_name;
     provider.api_key = key;
+    provider.base_url = option.base_url;
     return provider;
 }
 
@@ -1031,7 +1076,10 @@ bool AIProviderSetup::askToSave(const Option & option)
         case Option::Kind::AnthropicKey:
         case Option::Kind::OpenAIKey:
         case Option::Kind::GoogleKey:
-            question = fmt::format("Save the key for future sessions in {}? Only you can read the file. [Y/n] ", path.string());
+            question = fmt::format(
+                "Save the key{} for future sessions in {}? Only you can read the file. [Y/n] ",
+                option.base_url.empty() ? "" : " and the address",
+                path.string());
             break;
         case Option::Kind::Bedrock:
             question = fmt::format(
