@@ -2658,6 +2658,11 @@ ColumnPtr FunctionArrayElement<mode>::executeWithArrayIndex(
     auto result_offsets_col = ColumnArray::ColumnOffsets::create();
     auto & result_offsets = result_offsets_col->getData();
     result_offsets.assign(index_offsets.begin(), index_offsets.begin() + input_rows_count);
+    /// `Nullable(Nothing)` holds only NULL.
+    if (nullable_index && result_element_type->onlyNull())
+        return ColumnArray::create(
+            result_element_type->createColumnConstWithDefaultValue(total_indices)->convertToFullColumnIfConst(),
+            std::move(result_offsets_col));
 
     /// Index resolution: converts 1-based/negative index to 0-based offset within the row's array slice.
     /// Returns array_size (sentinel) for out-of-bounds.
@@ -3558,6 +3563,9 @@ ColumnPtr FunctionArrayElement<mode>::executeImpl(
             auto nested_arguments = arguments;
             nested_arguments[1] = columnGetNested(arguments[1]);
             auto result = executeImpl(nested_arguments, removeNullableOrLowCardinalityNullable(result_type), input_rows_count);
+            /// `Nullable(Nothing)` holds only NULL.
+            if (result_type->onlyNull())
+                return result_type->createColumnConstWithDefaultValue(input_rows_count)->convertToFullColumnIfConst();
             /// `Nullable` inside `LowCardinality` lives in the dictionary, so the promotion is a dictionary
             /// rewrite, not an added null map. The only source that declares such a result here is a JSON
             /// path, and its key must be a constant `String`, so no NULL index row needs merging.
