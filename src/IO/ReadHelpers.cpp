@@ -12,6 +12,7 @@
 #include <IO/readFloatText.h>
 #include <IO/readDecimalText.h>
 #include <IO/Operators.h>
+#include <Common/DateLUTImpl.h>
 #include <cstdint>
 #include <cstdlib>
 #include <bit>
@@ -22,11 +23,6 @@
 
 #ifdef __SSE2__
     #include <emmintrin.h>
-#endif
-
-#if defined(__aarch64__) && defined(__ARM_NEON)
-#    include <arm_neon.h>
-#      pragma clang diagnostic ignored "-Wreserved-identifier"
 #endif
 
 namespace DB
@@ -229,7 +225,7 @@ void assertStringCaseInsensitive(const char * s, ReadBuffer & buf)
 }
 
 
-bool checkStringByFirstCharacterAndAssertTheRest(const char * s, ReadBuffer & buf)
+bool checkStringByFirstCharacterAndAssertTheRestSlow(const char * s, ReadBuffer & buf)
 {
     if (buf.eof() || *buf.position() != *s)
         return false;
@@ -238,7 +234,7 @@ bool checkStringByFirstCharacterAndAssertTheRest(const char * s, ReadBuffer & bu
     return true;
 }
 
-bool checkStringByFirstCharacterAndAssertTheRestCaseInsensitive(const char * s, ReadBuffer & buf)
+bool checkStringByFirstCharacterAndAssertTheRestCaseInsensitiveSlow(const char * s, ReadBuffer & buf)
 {
     if (buf.eof())
         return false;
@@ -475,7 +471,7 @@ template void readStringUntilEOFInto<PaddedPODArray<UInt8>>(PaddedPODArray<UInt8
   * It is assumed that the cursor is located on the `\` symbol
   */
 template <typename Vector, typename ReturnType = void>
-static ReturnType parseComplexEscapeSequence(Vector & s, ReadBuffer & buf)
+static ALWAYS_INLINE ReturnType parseComplexEscapeSequence(Vector & s, ReadBuffer & buf)
 {
     static constexpr bool throw_exception = std::is_same_v<ReturnType, void>;
 
@@ -1152,6 +1148,12 @@ void readCSVStringInto(Vector & s, ReadBuffer & buf, const FormatSettings::CSV &
             return;
         }
 
+        /// The vector can already have other values, as the characters of a `ColumnString` do:
+        /// the trailing whitespace is trimmed only from what is appended here.
+        [[maybe_unused]] size_t size_before = 0;
+        if constexpr (WithResize<Vector>)
+            size_before = s.size();
+
         /// Unquoted case. Look for delimiter or \r (followed by '\n') or \n.
         while (!buf.eof())
         {
@@ -1174,14 +1176,14 @@ void readCSVStringInto(Vector & s, ReadBuffer & buf, const FormatSettings::CSV &
                         return;
                     }
                 }
-#elif defined(__aarch64__) && defined(__ARM_NEON)
-                auto rc = vdupq_n_u8('\r');
-                auto nc = vdupq_n_u8('\n');
-                auto dc = vdupq_n_u8(delimiter);
+#elif CH_SIMD_ARM
+                const UInt8x16 rc = UInt8x16{} + static_cast<uint8_t>('\r');
+                const UInt8x16 nc = UInt8x16{} + static_cast<uint8_t>('\n');
+                const UInt8x16 dc = UInt8x16{} + static_cast<uint8_t>(delimiter);
                 for (; next_pos + 15 < buf.buffer().end(); next_pos += 16)
                 {
-                    uint8x16_t bytes = vld1q_u8(reinterpret_cast<const uint8_t *>(next_pos));
-                    auto eq = vorrq_u8(vorrq_u8(vceqq_u8(bytes, rc), vceqq_u8(bytes, nc)), vceqq_u8(bytes, dc));
+                    UInt8x16 bytes = simdLoad16(next_pos);
+                    UInt8x16 eq = simdEqual(bytes, rc) | simdEqual(bytes, nc) | simdEqual(bytes, dc);
                     uint64_t bit_mask = getNibbleMask(eq);
                     if (bit_mask)
                     {
@@ -1222,7 +1224,7 @@ void readCSVStringInto(Vector & s, ReadBuffer & buf, const FormatSettings::CSV &
                     * But in this case, it will be difficult to do this, so remove the trailing whitespace by ourself.
                     */
                     size_t size = s.size();
-                    while (size > 0 && (s[size - 1] == ' ' || s[size - 1] == '\t'))
+                    while (size > size_before && (s[size - 1] == ' ' || s[size - 1] == '\t'))
                         --size;
 
                     s.resize(size);
@@ -1818,7 +1820,9 @@ ReturnType readDateTimeTextFallback(
         }
         datetime *= negative_multiplier;
 
-        if (too_short && negative_multiplier != -1)
+        /// A fractional part makes a short number a DT64 timestamp, see above.
+        const bool has_fractional_part = dt64_mode && !buf.eof() && *buf.position() == '.';
+        if (too_short && negative_multiplier != -1 && !has_fractional_part)
         {
             if constexpr (throw_exception)
                 throw Exception(ErrorCodes::CANNOT_PARSE_DATETIME, "Cannot parse DateTime");
@@ -2237,6 +2241,29 @@ void skipToCarriageReturnOrEOF(ReadBuffer & buf)
 }
 
 
+void skipBOMIfExists(ReadBuffer & buf)
+{
+    static constexpr std::string_view bom = "\xEF\xBB\xBF";
+
+    if (buf.eof())
+        return;
+
+    if (buf.available() >= bom.size())
+    {
+        if (std::string_view(buf.position(), bom.size()) == bom)
+            buf.position() += bom.size();
+        return;
+    }
+
+    if (auto * peekable_buf = dynamic_cast<PeekableReadBuffer *>(&buf))
+    {
+        PeekableReadBufferCheckpoint checkpoint(*peekable_buf);
+        if (!checkString(bom.data(), *peekable_buf)) // NOLINT(bugprone-suspicious-stringview-data-usage)
+            peekable_buf->rollbackToCheckpoint();
+    }
+}
+
+
 void skipToNextLineOrEOF(ReadBuffer & buf)
 {
     while (!buf.eof())
@@ -2365,13 +2392,8 @@ void saveUpToPosition(ReadBuffer & in, Memory<> & memory, char * current)
     in.position() = current;
 }
 
-bool loadAtPosition(ReadBuffer & in, Memory<> & memory, char * & current)
+bool loadAtPositionSlow(ReadBuffer & in, Memory<> & memory, char * & current)
 {
-    chassert(current <= in.buffer().end());
-
-    if (current < in.buffer().end())
-        return true;
-
     saveUpToPosition(in, memory, current);
 
     bool loaded_more = !in.eof();

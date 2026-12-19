@@ -30,6 +30,8 @@ EXPLAIN SELECT k, sum(v) FROM t_shuffle_states GROUP BY k
 SETTINGS enable_cascades_optimizer = 0, distributed_plan_force_shuffle_aggregation = 1;
 
 SET param__internal_cascades_cluster_node_count = 4;
+-- The expected plans depend on the cost model, so the test sets its values.
+SET param__internal_cascades_cost_config = '{"row_cost":1,"network_weight":1,"hash_table_build_factor":2,"filter_column_read_weight":0,"exchange_fixed_overhead":3000,"task_start_overhead":0}';
 SET param__internal_join_table_stat_hints = '{"t_shuffle_states": {"cardinality": 100000000, "avg_row_bytes": 16, "distinct_keys": {"k": 10000000}}}';
 
 SELECT '-- Cascades, many groups: the merge runs per bucket over shuffled states';

@@ -1080,7 +1080,7 @@ static auto keyViewGetter()
             column->insertData(buffer, str_len);
         }
         return ColumnsWithTypeAndName{
-            ColumnWithTypeAndName(std::move(column), std::make_shared<DataTypeString>(), key_attribute.name)};
+            ColumnWithTypeAndName(std::move(column), make_intrusive<DataTypeString>(), key_attribute.name)};
     };
 }
 
@@ -1090,16 +1090,16 @@ Pipe IPAddressDictionary::read(const Names & column_names, size_t max_block_size
 
     auto key_columns = getKeyColumns();
 
-    std::shared_ptr<const IDataType> key_type;
+    DataTypePtr key_type;
     if (is_ipv4)
-        key_type = std::make_shared<DataTypeUInt32>();
+        key_type = make_intrusive<DataTypeUInt32>();
     else
-        key_type = std::make_shared<DataTypeFixedString>(IPV6_BINARY_LENGTH);
+        key_type = make_intrusive<DataTypeFixedString>(IPV6_BINARY_LENGTH);
 
     ColumnsWithTypeAndName key_columns_with_type =
     {
         ColumnWithTypeAndName(key_columns.front(), key_type, ""),
-        ColumnWithTypeAndName(key_columns.back(), std::make_shared<DataTypeUInt8>(), "")
+        ColumnWithTypeAndName(key_columns.back(), make_intrusive<DataTypeUInt8>(), "")
     };
 
     ColumnsWithTypeAndName view_columns;
