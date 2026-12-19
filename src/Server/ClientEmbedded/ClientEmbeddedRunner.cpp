@@ -69,8 +69,7 @@ void ClientEmbeddedRunner::clientRoutine(NameToNameMap envs, String starting_que
     try
     {
         auto descr = client_descriptors->getDescriptorsForClient();
-        auto stre = client_descriptors->getStreamsForClient();
-        ClientEmbedded client(std::move(db_session), descr.in, descr.out, descr.err, stre.in, stre.out, stre.err);
+        ClientEmbedded client(std::move(db_session), descr.in, descr.out, descr.err);
         client.setWaitingForQueryInputCallback([this](bool waiting)
         {
             if (waiting)
