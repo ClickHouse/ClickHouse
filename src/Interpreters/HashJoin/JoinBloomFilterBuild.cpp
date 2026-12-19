@@ -73,12 +73,6 @@ double unmatchedProbeCost(size_t key_bytes, size_t table_bytes)
 constexpr size_t FILTER_BYTES_GRANULARITY = JoinBloomFilterOfKeyColumn::PARTITIONS * sizeof(SplitBlockBloomFilter::Block);
 
 static_assert(std::has_single_bit(JoinBloomFilterOfKeyColumn::PARTITIONS));
-constexpr int PARTITION_SHIFT = 64 - std::countr_zero(JoinBloomFilterOfKeyColumn::PARTITIONS);
-
-size_t partitionOfHash(UInt64 hash)
-{
-    return hash >> PARTITION_SHIFT;
-}
 
 /// `starts` includes the end of the last run.
 /// Count locally to avoid false sharing with threads filling neighboring slots.
@@ -87,14 +81,14 @@ void partitionHashes(std::span<const UInt64> hashes, UInt64 * grouped, size_t * 
     constexpr size_t partitions = JoinBloomFilterOfKeyColumn::PARTITIONS;
     std::array<size_t, partitions + 1> local_starts{};
     for (UInt64 hash : hashes)
-        ++local_starts[partitionOfHash(hash) + 1];
+        ++local_starts[SplitBlockBloomFilter::partitionOf(hash, partitions) + 1];
     for (size_t partition = 0; partition < partitions; ++partition)
         local_starts[partition + 1] += local_starts[partition];
 
     std::array<size_t, partitions> next{};
     std::copy_n(local_starts.begin(), partitions, next.begin());
     for (UInt64 hash : hashes)
-        grouped[next[partitionOfHash(hash)]++] = hash;
+        grouped[next[SplitBlockBloomFilter::partitionOf(hash, partitions)]++] = hash;
     std::ranges::copy(local_starts, starts);
 }
 
@@ -178,12 +172,6 @@ Float64 maxRatioOfSetBits(std::span<const JoinBloomFilterOfKeyColumn::Target> ta
     for (const auto & target : targets)
         limit = std::min(limit, target.registered_filter->maxRatioOfSetBitsInBloomFilter());
     return limit;
-}
-
-/// A bit stays clear with probability about `exp(-keys / (32 * blocks))`.
-double estimateKeys(double ratio, size_t blocks)
-{
-    return -32 * static_cast<double>(blocks) * std::log1p(-ratio);
 }
 
 bool isDirectAddressed(HashJoin::Type type)
@@ -569,8 +557,9 @@ void HashJoinBloomFilter::runTask(Task & task)
     if (group.clear_blocks)
     {
         /// Clear partitions even when this round has no hashes for them.
-        const size_t blocks_per_partition = filter.getBlockCount() / PARTITIONS;
-        filter.clearBlocks(group.first_partition * blocks_per_partition, group.end_partition * blocks_per_partition);
+        filter.clearBlocks(
+            filter.blockRangeOfPartition(group.first_partition, PARTITIONS).first,
+            filter.blockRangeOfPartition(group.end_partition - 1, PARTITIONS).second);
     }
     for (size_t partition = group.first_partition; partition < group.end_partition; ++partition)
     {
@@ -672,10 +661,7 @@ void GraceJoinBloomFilter::publish()
     std::call_once(allocated, [&] { key_column_filter.allocate(FILTER_BYTES_GRANULARITY); });
     auto & bloom_filter = key_column_filter.getFilter();
     const Float64 limit = maxRatioOfSetBits(targets);
-    auto ratio_of_set_bits = [](const SplitBlockBloomFilter & filter)
-    { return static_cast<double>(filter.countSetBits()) / static_cast<double>(filter.getFilterSizeBytes() * 8); };
-
-    const double ratio = ratio_of_set_bits(bloom_filter);
+    const double ratio = bloom_filter.ratioOfSetBits();
     /// With every bit set, the occupancy estimate is infinite.
     if (ratio > limit || ratio >= 1)
     {
@@ -683,13 +669,13 @@ void GraceJoinBloomFilter::publish()
         ProfileEvents::increment(ProfileEvents::RuntimeFilterJoinBloomFilterBuildMicroseconds, watch.elapsedMicroseconds());
         return;
     }
-    const auto keys = static_cast<size_t>(std::llround(estimateKeys(ratio, bloom_filter.getBlockCount())));
+    const auto keys = static_cast<size_t>(std::llround(bloom_filter.estimateInsertedKeys(ratio)));
 
     const size_t wanted_bytes = filterBytesForKeys(keys, limit);
     while (wanted_bytes && bloom_filter.getBlockCount() % 2 == 0 && bloom_filter.getFilterSizeBytes() / 2 >= wanted_bytes)
     {
         auto half = bloom_filter.halved();
-        if (ratio_of_set_bits(half) > limit)
+        if (half.ratioOfSetBits() > limit)
             break;
         bloom_filter = std::move(half);
     }

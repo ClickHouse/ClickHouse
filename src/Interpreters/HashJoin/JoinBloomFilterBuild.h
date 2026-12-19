@@ -46,7 +46,7 @@ public:
         size_t key_position;
     };
 
-    /// With a multiple of `PARTITIONS` blocks, the top hash bits give each partition a disjoint range of blocks.
+    /// Builders insert each `SplitBlockBloomFilter::partitionOf` partition from one thread at a time.
     static constexpr size_t PARTITIONS = 256;
 
     explicit JoinBloomFilterOfKeyColumn(RuntimeFilterLookupPtr lookup_) : lookup(std::move(lookup_)) { }

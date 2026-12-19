@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <cmath>
 
 namespace DB
 {
@@ -29,8 +30,8 @@ constexpr UInt32x8 SALTS = {0x47b6137bU, 0x44974d91U, 0x8824ad5bU, 0xa2b7289dU, 
 
 constexpr size_t PREFETCH_DISTANCE = 32;
 
-/// Scales the hash to the block count without a division. The product is 128-bit so that it cannot wrap:
-/// `JoinBloomFilterOfKeyColumn` relies on the index rising with the hash to give each partition its own blocks.
+/// Scales the hash to the block count without a division. The product is 128-bit so that it cannot wrap, as the class
+/// guarantee requires.
 ALWAYS_INLINE size_t blockIndex(UInt64 hash, size_t num_blocks)
 {
     return static_cast<size_t>((static_cast<unsigned __int128>(hash) * num_blocks) >> 64);
@@ -137,6 +138,17 @@ size_t SplitBlockBloomFilter::countSetBits() const
         for (UInt32 word : block.words)
             bits += std::popcount(word);
     return bits;
+}
+
+double SplitBlockBloomFilter::ratioOfSetBits() const
+{
+    return static_cast<double>(countSetBits()) / static_cast<double>(getFilterSizeBytes() * 8);
+}
+
+/// A key sets 8 of the 256 bits of one block, so a bit stays clear with probability about `exp(-keys / (32 * blocks))`.
+double SplitBlockBloomFilter::estimateInsertedKeys(double ratio_of_set_bits) const
+{
+    return -32 * static_cast<double>(blocks.size()) * std::log1p(-ratio_of_set_bits);
 }
 
 void SplitBlockBloomFilter::mergeFrom(const SplitBlockBloomFilter & source)
