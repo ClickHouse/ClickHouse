@@ -20,7 +20,6 @@ struct StorageParsedArguments
     /// Set when a base-URL setting (e.g. `s3_base`) rewrote a relative URL coming from a named
     /// collection, so that the resolved URL can be materialized back into the persisted engine args.
     String url_overridden_by_base_setting;
-    /// `s3_base` resolved a relative URL.
     bool url_resolved_by_base_setting = false;
     /// Set by `fromAST` of a table function whose `structure` is a positional argument: its position. The table engine takes
     /// the same arguments without it, or with a `compression_method` in its place when the function has none before the next one.

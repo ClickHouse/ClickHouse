@@ -492,7 +492,6 @@ public:
     /// collection. `initialize` materializes it back into the engine args so that the persisted
     /// DDL does not depend on the setting at attach time.
     String url_overridden_by_base_setting;
-    /// `s3_base` resolved a relative URL.
     bool url_resolved_by_base_setting = false;
 
     std::optional<String> source_disk_name;
