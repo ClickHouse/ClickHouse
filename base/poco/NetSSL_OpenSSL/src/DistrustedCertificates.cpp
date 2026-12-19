@@ -108,16 +108,8 @@ static void seedDistrustedPublicKeys()
 	}
 
 	/// Without an application (library use) only an explicit load applies.
-	Poco::Util::AbstractConfiguration * config = nullptr;
-	try
-	{
-		config = &Poco::Util::Application::instance().config();
-	}
-	catch (Poco::NullPointerException &) // NOLINT(bugprone-empty-catch)
-	{
-	}
-	if (config)
-		loadDistrustedPublicKeys(*config, /* only_if_not_loaded = */ true);
+	if (Poco::Util::Application * application = Poco::Util::Application::instanceRawPtr())
+		loadDistrustedPublicKeys(application->config(), /* only_if_not_loaded = */ true);
 }
 
 

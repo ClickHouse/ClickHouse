@@ -1005,10 +1005,7 @@ def set_distrusted_keys(*keys):
     node.query("SYSTEM RELOAD CONFIG")
 
 
-def test_distrusted_public_keys(started_cluster):
-    # libpq verifies the certificate of PostgreSQL itself, in its own TLS context, so this checks that the list
-    # applies to every verification of the process, not only to the connections of Poco.
-    query = f"SELECT count() FROM postgresql(pg_ssl, sslmode='verify-full', sslrootcert_pem='{quote_pem(ca_pem)}')"
+def ca_spki_sha256():
     ca_key = node.exec_in_container(
         [
             "bash",
@@ -1017,6 +1014,14 @@ def test_distrusted_public_keys(started_cluster):
         ]
     ).strip()
     assert len(ca_key) == 64
+    return ca_key
+
+
+def test_distrusted_public_keys(started_cluster):
+    # libpq verifies the certificate of PostgreSQL itself, in its own TLS context, so this checks that the list
+    # applies to every verification of the process, not only to the connections of Poco.
+    query = f"SELECT count() FROM postgresql(pg_ssl, sslmode='verify-full', sslrootcert_pem='{quote_pem(ca_pem)}')"
+    ca_key = ca_spki_sha256()
 
     try:
         set_distrusted_keys(ca_key)
@@ -1036,3 +1041,27 @@ def test_distrusted_public_keys(started_cluster):
         assert node.query(query).strip() == "10"
     finally:
         set_distrusted_keys()
+
+
+def test_distrusted_public_keys_in_clickhouse_local(started_cluster):
+    # `clickhouse local` creates no Poco TLS context before this query, so its list is loaded on the first verification.
+    node_write_file(
+        "/tmp/distrusted_query.sql",
+        f"SELECT count() FROM postgresql('{PG_HOST}:5432', 'postgres', 'test_table', 'postgres', '{pg_pass}', "
+        f"sslmode='verify-full', sslrootcert_pem='{quote_pem(ca_pem)}')",
+    )
+
+    def run_local(key):
+        node_write_file(
+            "/tmp/distrusted_local.xml",
+            f"<clickhouse><openSSL><distrustedPublicKeys><sha256>{key}</sha256></distrustedPublicKeys></openSSL></clickhouse>",
+        )
+        return node.exec_in_container(
+            ["bash", "-c", "clickhouse local --config-file /tmp/distrusted_local.xml --queries-file /tmp/distrusted_query.sql 2>&1; echo rc=$?"]
+        ).strip().splitlines()
+
+    listed = run_local(ca_spki_sha256())
+    assert listed[-1] != "rc=0" and any("certificate verify failed" in line for line in listed), listed
+
+    unrelated = run_local("0" * 64)
+    assert unrelated[-2:] == ["10", "rc=0"], unrelated

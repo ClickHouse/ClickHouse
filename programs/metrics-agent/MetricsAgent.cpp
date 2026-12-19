@@ -6,6 +6,7 @@
 /// The rows have the same shape as `system.asynchronous_metric_log`.
 
 #include <Common/AsynchronousMetrics.h>
+#include <Common/Crypto/OpenSSLInitializer.h>
 #include <Common/ErrnoException.h>
 #include <Common/Exception.h>
 #include <Common/logger_useful.h>
@@ -607,6 +608,7 @@ int main(int argc, char ** argv)
 {
     try
     {
+        DB::OpenSSLInitializer::instance();
         return run(argc, argv);
     }
     catch (...)
