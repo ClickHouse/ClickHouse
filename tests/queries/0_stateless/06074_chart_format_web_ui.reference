@@ -29,10 +29,10 @@ both single-query saves persist it: OK
 the multi-statement save persists it: OK
 the tab snapshot round-trips it: OK
 both restore sites replay it: OK
---- a vector picture takes the whole width and keeps its proportions
+--- a vector picture keeps the size it is drawn for and its proportions: it is only made smaller, with the window
 const is_vector = mime.startsWith('image/svg+xml');
 this._image.classList.toggle('vector', is_vector);
-width: 100%;
+max-width: 100%;
 height: auto;
 --- the page asks for the width of the result when the query names the format
 if (explicit_format && explicit_format.toLowerCase() === 'chart')

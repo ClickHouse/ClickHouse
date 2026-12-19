@@ -3708,12 +3708,13 @@ class QueryResultElement extends HTMLElement
                     background-color: var(--element-background-color);
                 }
 
-                /* A vector image (the SVG of the Chart format) takes the whole width of the result
-                   and keeps its proportions, so it is resized along with the window.
+                /* A vector image (the SVG of the Chart format) is drawn by the server for the width
+                   of the result, with texts of a fixed size. It keeps its size when the window becomes
+                   wider, as its texts would grow along with it, and it becomes smaller with the window,
+                   keeping its proportions, so that it is seen whole.
                    (No backticks here: this style sheet is inside a template literal.) */
                 #image.vector
                 {
-                    width: 100%;
                     height: auto;
                 }
 
@@ -3723,6 +3724,8 @@ class QueryResultElement extends HTMLElement
                 #vector-image
                 {
                     display: none;
+                    width: fit-content; /* As wide as the picture, see buildSVGPicture. */
+                    max-width: 100%;
                     margin-top: 1rem;
                     background-color: var(--element-background-color);
                 }
@@ -11171,10 +11174,12 @@ function buildSVGPicture(text)
     const style_sheets = svg ? buildSVGPictureStyleSheets(css) : null;
     if (!style_sheets) return null;
 
-    /// The picture takes the whole width of the result and keeps its proportions, so it is resized
-    /// along with the window, as the image is (see `#image.vector`).
+    /// The picture has the size that the format has drawn it for (the width of the result, see
+    /// `chartImageWidth`), and it is only made smaller, keeping its proportions, if the window becomes
+    /// narrower, as the image is (see `#image.vector`). It is not made larger: its texts would grow
+    /// along with it.
     svg.style.display = 'block';
-    svg.style.width = '100%';
+    svg.style.maxWidth = '100%';
     svg.style.height = 'auto';
     return { svg, ...style_sheets };
 }
