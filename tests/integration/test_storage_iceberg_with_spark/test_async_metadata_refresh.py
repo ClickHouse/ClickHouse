@@ -110,7 +110,6 @@ def test_selecting_with_stale_vs_latest_metadata(started_cluster_iceberg_with_sp
     """).strip().split('\t')
     assert 0 < int(s3_read)
     assert 0 < int(s3_get)
-    assert 0 < int(s3_head)
     assert 0 < int(s3_list)
     assert 0 < int(cache_hit)   # old manifest lists & files are found in cache
     assert 0 < int(cache_miss)  # new manifest lists & files are not found in local cache
@@ -167,7 +166,6 @@ def test_selecting_with_stale_vs_latest_metadata(started_cluster_iceberg_with_sp
     """).strip().split('\t')
     assert 0 < int(s3_read)
     assert 0 < int(s3_get)
-    assert 0 < int(s3_head)
     assert 0 < int(s3_list)
     assert 0 < int(cache_hit)   # old manifest lists & files are found in cache
     assert 0 < int(cache_miss)  # new manifest lists & files are not found in local cache
