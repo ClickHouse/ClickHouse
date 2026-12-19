@@ -59,6 +59,14 @@
     <query>SELECT * FROM map_1000_keys WHERE m['key1'] = 1 FORMAT Null</query>
     <query>SELECT * FROM map_10000_keys WHERE m['key1'] = 1 FORMAT Null</query>
 
+    <!-- Query 4: selective WHERE predicate through a Distributed table (remote() over localhost).
+         The initiator cannot rewrite m['key1'] to a subcolumn (it does not know shard metadata),
+         so the rewrite runs on the shard (`optimize_functions_to_subcolumns_on_shards`), reading
+         only the bucket for 'key1' instead of the whole Map. See #114174. -->
+    <query>SELECT count() FROM remote('127.0.0.1', currentDatabase(), map_100_keys) WHERE m['key1'] = 1 SETTINGS optimize_functions_to_subcolumns = 1, prefer_localhost_replica = 1, serialize_query_plan = 0</query>
+    <query>SELECT count() FROM remote('127.0.0.1', currentDatabase(), map_100_keys) WHERE m['key1'] = 1 SETTINGS optimize_functions_to_subcolumns = 1, prefer_localhost_replica = 0, serialize_query_plan = 0</query>
+    <query>SELECT count() FROM remote('127.0.0.1', currentDatabase(), map_1000_keys) WHERE m['key1'] = 1 SETTINGS optimize_functions_to_subcolumns = 1, prefer_localhost_replica = 0, serialize_query_plan = 0</query>
+
     <drop_query>DROP TABLE IF EXISTS map_100_keys</drop_query>
     <drop_query>DROP TABLE IF EXISTS map_1000_keys</drop_query>
     <drop_query>DROP TABLE IF EXISTS map_10000_keys</drop_query>

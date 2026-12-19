@@ -6719,6 +6719,15 @@ Possible values:
 - 1 — Optimization enabled.
 )", 0, \
         {"24.8", false, true, "Enabled settings by default"}) \
+    DECLARE(Bool, optimize_functions_to_subcolumns_on_shards, true, R"(
+Enables or disables [optimize_functions_to_subcolumns](#optimize_functions_to_subcolumns) inside `WHERE` and `PREWHERE` on shards of distributed queries. Requires `optimize_functions_to_subcolumns` to be enabled.
+
+Possible values:
+
+- 0 — Disabled.
+- 1 — Enabled.
+)", 0, \
+        {"27.1", false, true, "New setting to apply `optimize_functions_to_subcolumns` in `WHERE` and `PREWHERE` on shards of distributed queries."}) \
     DECLARE(Bool, optimize_using_constraints, false, R"(
 Use [constraints](/reference/statements/create/table#constraints) for query optimization. The default is `false`.
 
