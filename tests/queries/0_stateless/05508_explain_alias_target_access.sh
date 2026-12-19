@@ -181,6 +181,7 @@ ${CLICKHOUSE_CLIENT} -m --query "
 
 echo "-- a materialized view over the alias, defined by a user granted on the alias only"
 ${CLICKHOUSE_CLIENT} --query "CREATE MATERIALIZED VIEW ${db_atomic}.mv TO ${db_atomic}.mv_dst DEFINER = ${u_mvdef} SQL SECURITY DEFINER AS SELECT secret_column_1 FROM ${db_atomic}.alias_t"
+${CLICKHOUSE_CLIENT} --query "CREATE MATERIALIZED VIEW ${db_atomic}.mv_short_circuit TO ${db_atomic}.mv_dst DEFINER = ${u_mvdef} SQL SECURITY DEFINER AS SELECT secret_column_1 FROM ${db_atomic}.alias_t WHERE 1 OR (SELECT count() FROM ${db_atomic}.alias_t) > 0 SETTINGS enable_function_early_short_circuit = 1"
 ${CLICKHOUSE_CLIENT} --query "INSERT INTO ${db_atomic}.alias_t SETTINGS async_insert = 0 VALUES (7, 'x')"
 ${CLICKHOUSE_CLIENT} --query "SELECT secret_column_1 FROM ${db_atomic}.mv_dst"
 

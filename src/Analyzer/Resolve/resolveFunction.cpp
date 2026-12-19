@@ -445,16 +445,18 @@ bool isFunctionAliasInScope(const String & name, const IdentifierResolveScope & 
 
 bool isSafeCountScalarSubqueryForEarlyShortCircuit(
     const QueryNode & query,
-    const IdentifierResolveScope & scope);
+    const IdentifierResolveScope & scope,
+    const StoragePtr & replaced_storage);
 
 bool hasUnsafeFunctionForEarlyShortCircuit(
     const QueryTreeNodePtr & node,
     const ContextPtr & context,
     const IdentifierResolveScope & scope,
+    const StoragePtr & replaced_storage,
     bool inside_safe_count_scalar_subquery = false)
 {
     if (const auto * query = node->as<QueryNode>())
-        inside_safe_count_scalar_subquery = isSafeCountScalarSubqueryForEarlyShortCircuit(*query, scope);
+        inside_safe_count_scalar_subquery = isSafeCountScalarSubqueryForEarlyShortCircuit(*query, scope, replaced_storage);
 
     if (const auto * function = node->as<FunctionNode>())
     {
@@ -480,7 +482,7 @@ bool hasUnsafeFunctionForEarlyShortCircuit(
     }
 
     for (const auto & child : node->getChildren())
-        if (child && hasUnsafeFunctionForEarlyShortCircuit(child, context, scope, inside_safe_count_scalar_subquery))
+        if (child && hasUnsafeFunctionForEarlyShortCircuit(child, context, scope, replaced_storage, inside_safe_count_scalar_subquery))
             return true;
 
     return false;
@@ -658,13 +660,16 @@ bool isTableIdentifierShadowedInScope(const IdentifierNode & identifier_node, co
     return false;
 }
 
-bool isUnsafeCountScalarSource(const QueryTreeNodePtr & join_tree, const IdentifierResolveScope & scope)
+bool isUnsafeCountScalarSource(
+    const QueryTreeNodePtr & join_tree,
+    const IdentifierResolveScope & scope,
+    const StoragePtr & replaced_storage)
 {
     QueryTreeNodePtr resolved_table = join_tree;
     if (const auto * identifier = join_tree->as<IdentifierNode>())
     {
         auto resolve_result = IdentifierResolver::tryResolveTableIdentifierFromDatabaseCatalog(
-            identifier->getIdentifier(), scope.context, scope.allow_compound_table_identifier_qualification);
+            identifier->getIdentifier(), scope.context, scope.allow_compound_table_identifier_qualification, replaced_storage);
         resolved_table = std::move(resolve_result.resolved_identifier);
     }
 
@@ -687,7 +692,8 @@ bool isUnsafeCountScalarSource(const QueryTreeNodePtr & join_tree, const Identif
 bool hasLateAttachedTableFilter(
     const QueryTreeNodePtr & join_tree,
     const ContextPtr & query_context,
-    const IdentifierResolveScope & scope)
+    const IdentifierResolveScope & scope,
+    const StoragePtr & replaced_storage)
 {
     /// Additional filters are parsed only by the planner, after the speculative type-only
     /// analysis. They can be configured by either the outer query or the scalar subquery.
@@ -700,7 +706,7 @@ bool hasLateAttachedTableFilter(
     if (const auto * identifier = join_tree->as<IdentifierNode>())
     {
         auto resolve_result = IdentifierResolver::tryResolveTableIdentifierFromDatabaseCatalog(
-            identifier->getIdentifier(), scope.context, scope.allow_compound_table_identifier_qualification);
+            identifier->getIdentifier(), scope.context, scope.allow_compound_table_identifier_qualification, replaced_storage);
         resolved_table = std::move(resolve_result.resolved_identifier);
     }
 
@@ -725,7 +731,8 @@ bool hasLateAttachedTableFilter(
 
 bool isSafeCountScalarSubqueryForEarlyShortCircuit(
     const QueryNode & query,
-    const IdentifierResolveScope & scope)
+    const IdentifierResolveScope & scope,
+    const StoragePtr & replaced_storage)
 {
     const auto & join_tree = query.getJoinTreeNode();
     if (!join_tree
@@ -733,8 +740,8 @@ bool isSafeCountScalarSubqueryForEarlyShortCircuit(
             && join_tree->getNodeType() != QueryTreeNodeType::IDENTIFIER)
         || (join_tree->getNodeType() == QueryTreeNodeType::IDENTIFIER
             && isTableIdentifierShadowedInScope(join_tree->as<IdentifierNode &>(), scope))
-        || isUnsafeCountScalarSource(join_tree, scope)
-        || hasLateAttachedTableFilter(join_tree, query.getContext(), scope)
+        || isUnsafeCountScalarSource(join_tree, scope, replaced_storage)
+        || hasLateAttachedTableFilter(join_tree, query.getContext(), scope, replaced_storage)
         || hasNestedQueryOrUnion(query)
         || query.hasWith()
         || query.hasPrewhere()
@@ -829,7 +836,8 @@ bool comparisonWithScalarHasNonLiteralOtherSide(const FunctionNode & function)
 
 bool isStrictSafeLogicalTree(
     const QueryTreeNodePtr & node,
-    const IdentifierResolveScope & scope)
+    const IdentifierResolveScope & scope,
+    const StoragePtr & replaced_storage)
 {
     if (const auto * constant = node->as<ConstantNode>())
         return constant->isDeterministic() && !constant->hasSourceExpression()
@@ -843,7 +851,7 @@ bool isStrictSafeLogicalTree(
     if (name == "and" || name == "or")
     {
         for (const auto & argument : function->getArguments().getNodes())
-            if (!isStrictSafeLogicalTree(argument, scope))
+            if (!isStrictSafeLogicalTree(argument, scope, replaced_storage))
                 return false;
         return true;
     }
@@ -866,19 +874,20 @@ bool isStrictSafeLogicalTree(
     const auto * scalar_query = first_query ? first_query : second_query;
     const auto & other_argument = arguments[first_query ? 1 : 0];
     const auto * other_constant = other_argument->as<ConstantNode>();
-    return isSafeCountScalarSubqueryForEarlyShortCircuit(*scalar_query, scope)
+    return isSafeCountScalarSubqueryForEarlyShortCircuit(*scalar_query, scope, replaced_storage)
         && other_constant && other_constant->isDeterministic() && !other_constant->hasSourceExpression();
 }
 
 bool hasScopeDependentNodesForEarlyShortCircuit(
     const QueryTreeNodePtr & node,
-    const IdentifierResolveScope & scope)
+    const IdentifierResolveScope & scope,
+    const StoragePtr & replaced_storage)
 {
     checkStackSize();
 
     const auto node_type = node->getNodeType();
     if (node_type == QueryTreeNodeType::QUERY)
-        return !isSafeCountScalarSubqueryForEarlyShortCircuit(node->as<QueryNode &>(), scope);
+        return !isSafeCountScalarSubqueryForEarlyShortCircuit(node->as<QueryNode &>(), scope, replaced_storage);
     if (node_type == QueryTreeNodeType::UNION)
         return true;
 
@@ -892,7 +901,7 @@ bool hasScopeDependentNodesForEarlyShortCircuit(
         return true;
 
     for (const auto & child : node->getChildren())
-        if (child && hasScopeDependentNodesForEarlyShortCircuit(child, scope))
+        if (child && hasScopeDependentNodesForEarlyShortCircuit(child, scope, replaced_storage))
             return true;
 
     return false;
@@ -1723,10 +1732,10 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         && !UserDefinedExecutableFunctionFactory::instance().tryGet(function_name, scope.context, parameters)) /// NOLINT(readability-static-accessed-through-instance)
     {
         auto short_circuit_result = getEarlyShortCircuitResultForAndOr(node, function_name);
-        const bool is_strict_safe_logical_tree = isStrictSafeLogicalTree(node, scope);
+        const bool is_strict_safe_logical_tree = isStrictSafeLogicalTree(node, scope, replaced_storage);
         if (short_circuit_result
-            && !hasScopeDependentNodesForEarlyShortCircuit(node, scope)
-            && !hasUnsafeFunctionForEarlyShortCircuit(node, scope.context, scope))
+            && !hasScopeDependentNodesForEarlyShortCircuit(node, scope, replaced_storage)
+            && !hasUnsafeFunctionForEarlyShortCircuit(node, scope.context, scope, replaced_storage))
         {
             /// Resolve a clone in type-only mode. Scalar subqueries are analyzed but not executed,
             /// which gives the logical expression its real Nullable/Bool result type. It also

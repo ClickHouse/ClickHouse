@@ -24,6 +24,7 @@ denied
 8
 -- a materialized view over the alias, defined by a user granted on the alias only
 7
+7
 -- a view and a materialized view over the alias, created by a user granted on the alias only
 denied
 denied
