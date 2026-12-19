@@ -36,16 +36,18 @@ enum class AIParamKind
 
 /// Declarative description of one parameter an AI function accepts in its trailing
 /// `Map(String, String)` argument. Each function declares its own params; `FunctionBaseAI`
-/// contributes the common ones (`credentials`, `model`, `max_tokens`).
+/// contributes the common ones (`credentials`, `model`, `max_tokens`, `temperature`).
 struct AIParamSpec
 {
     std::string_view name;
     AIParamKind kind;
-    /// `std::nullopt` => required: the resolver throws if the key is absent everywhere.
+    /// `std::nullopt` => required unless `optional`: the resolver throws if the key is absent everywhere.
     std::optional<Field> default_value;
     /// When true, a missing map key falls back to the same-named field of the named collection
     /// before falling back to `default_value` (e.g. `model`, `max_tokens`).
     bool inherit_from_collection = false;
+    /// When true and `default_value` is `std::nullopt`, an absent key stays absent in the resolved params.
+    bool optional = false;
 };
 
 /// Small, short-lived config containers (a handful of entries, not user-data-scaled), so the

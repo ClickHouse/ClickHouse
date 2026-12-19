@@ -58,13 +58,11 @@ public:
     }
 
 private:
-    static constexpr float default_temp = 0.3f;
     static constexpr size_t target_language_arg_index = 1;
 
     [[nodiscard]] AIParamSpecs functionParams() const override
     {
         return {
-            {"temperature", AIParamKind::Float, Field(static_cast<Float64>(default_temp))},
             {"instructions", AIParamKind::String, Field(String(""))},
         };
     }
@@ -109,7 +107,7 @@ are taken from the `credentials` key of the optional parameter map, or from the
         .arguments = {
             {"text", "Text to translate.", {"String"}},
             {"target_language", "Target language name or BCP-47 code (e.g. `'French'`, `'es-MX'`).", {"String"}},
-            {"params", "Optional constant `Map(String, String)` of parameters. Function-specific keys: `temperature` (sampling temperature controlling randomness; default `0.3`), `max_tokens` (maximum output tokens per call; default `1024`), `instructions` (additional style or dialect instructions for the translator). The common parameters `credentials` and `model` also apply (see [AI Functions](/reference/functions/regular-functions/ai-functions)).", {"Map(String, String)"}},
+            {"params", "Optional constant `Map(String, String)` of parameters. Function-specific keys: `temperature` (sampling temperature controlling randomness; not sent by default, the provider default applies), `max_tokens` (maximum output tokens per call; default `1024`), `instructions` (additional style or dialect instructions for the translator). The common parameters `credentials` and `model` also apply (see [AI Functions](/reference/functions/regular-functions/ai-functions)).", {"Map(String, String)"}},
         },
         .returned_value = {"The translated text, or the default value for the column type (empty string) if the request failed and `ai_function_throw_on_error` is disabled.", {"String"}},
         .examples = {
