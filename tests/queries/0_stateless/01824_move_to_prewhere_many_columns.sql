@@ -23,9 +23,7 @@ SELECT replaceRegexpAll(explain, '__table1\.', '') FROM (EXPLAIN actions=1 SELEC
 
 DROP TABLE IF EXISTS t_move_to_prewhere;
 
--- With only compact parts, we cannot move 3 conditions to PREWHERE,
--- because we don't know sizes and we can use only number of columns in conditions.
--- Sometimes moving a lot of columns to prewhere may be harmful.
+-- Compact parts know the compressed sizes of their columns as well, so the same 3 conditions are moved to PREWHERE.
 
 CREATE TABLE t_move_to_prewhere (id UInt32, a UInt8, b UInt8, c UInt8, fat_string String)
 ENGINE = MergeTree ORDER BY id PARTITION BY id

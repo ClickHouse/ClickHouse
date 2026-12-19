@@ -31,8 +31,8 @@ CREATE TABLE test_basic_prewhere
     range_probe Int64 STATISTICS(tdigest)
 ) ENGINE = MergeTree()
 ORDER BY id
--- Pin compact parts (per-column sizes = 0) so PREWHERE ordering is by selectivity alone, stable under CI-randomized part-type/serialization settings.
-SETTINGS auto_statistics_types = '', min_bytes_for_wide_part = 1000000000000, min_rows_for_wide_part = 1000000000000;
+-- Pin compact parts whose columns share compressed blocks (no per-column sizes) so PREWHERE ordering is by selectivity alone, stable under CI-randomized part-type/serialization settings.
+SETTINGS auto_statistics_types = '', min_bytes_for_wide_part = 1000000000000, min_rows_for_wide_part = 1000000000000, compress_per_column_in_compact_parts = 0, enable_adaptive_codec_selection = 0;
 
 INSERT INTO test_basic_prewhere SELECT
     number,

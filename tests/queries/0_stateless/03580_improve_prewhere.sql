@@ -20,9 +20,9 @@ CREATE TABLE test_improve_prewhere (
     date Date STATISTICS(CountMin),
 ) ENGINE = MergeTree()
 ORDER BY primary_key
--- Pin compact parts (per-column sizes = 0) so PREWHERE ordering is by selectivity alone, stable under CI-randomized part-type/serialization settings.
+-- Pin compact parts whose columns share compressed blocks (no per-column sizes) so PREWHERE ordering is by selectivity alone, stable under CI-randomized part-type/serialization settings.
 -- Pin the granularity: inserting 100000 rows into a compact part with a randomized `index_granularity = 1` can take minutes.
-SETTINGS min_bytes_for_wide_part = 1000000000000, min_rows_for_wide_part = 1000000000000, index_granularity = 8192;
+SETTINGS min_bytes_for_wide_part = 1000000000000, min_rows_for_wide_part = 1000000000000, compress_per_column_in_compact_parts = 0, enable_adaptive_codec_selection = 0, index_granularity = 8192;
 
 INSERT INTO test_improve_prewhere
 SELECT
