@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Formats/FormatSettings.h>
 #include <Processors/ISource.h>
 #include <Storages/Pulsar/StoragePulsar.h>
 
@@ -34,10 +35,15 @@ public:
     /// Acknowledge all messages polled by this source. Must be called only after
     /// the blocks built from them have been durably written.
     void commit();
-    /// Request redelivery of all polled but unacknowledged messages.
+    /// Give up all polled but unacknowledged messages, so that they are delivered again.
     void rollback();
 
     bool isStalled() const { return !consumer || consumer->isStalled(); }
+
+    /// The format settings for parsing the data consumed in the background, pinned to the engine context so the definer's
+    /// profile cannot change how the data is parsed (see `StreamingSQLSecurity::makeParsingFormatSettings`). A background
+    /// streaming source must set this; a direct `SELECT` leaves it empty, so the format uses `context`'s settings.
+    void setParsingFormatSettings(std::optional<FormatSettings> value) { parsing_format_settings = std::move(value); }
 
 private:
     StoragePulsar & storage;
@@ -53,7 +59,7 @@ private:
     bool commit_in_suffix;
     const bool direct_reader;
     /// SYSTEM STOP/CANCEL STREAMING advances the epoch; the source snapshots it at creation
-    /// and stops polling (requesting redelivery) once it moves.
+    /// and stops polling (giving up its messages) once it moves.
     const UInt64 cancel_epoch;
     /// Set by a streaming cycle: whether the views that the cycle inserts into have changed since it was
     /// prepared. The source then stops reading and returns the block it has, so the cycle ends and stops
@@ -61,12 +67,13 @@ private:
     const std::function<bool()> views_changed;
 
     bool is_finished = false;
-    /// Whether `generate` returned the end of the stream, i.e. the read was not aborted.
-    bool reached_end = false;
     PulsarConsumerPtr consumer{nullptr};
 
     const Block non_virtual_header;
     const Block virtual_header;
+    /// Pinned to the engine context when parsing as the definer, so the definer's profile cannot change how the data is
+    /// parsed. Empty for a direct `SELECT` and for parsing without a definer: then the format uses `context`'s settings.
+    std::optional<FormatSettings> parsing_format_settings;
 
     Chunk generateImpl();
 };

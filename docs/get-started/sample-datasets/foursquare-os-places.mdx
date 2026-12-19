@@ -35,8 +35,6 @@ Keep your access token private. Start your ClickHouse client, then replace
 `<YOUR_ACCESS_TOKEN>` in the following query with your token:
 
 ```sql title="Query"
-SET allow_database_iceberg = 1;
-
 CREATE DATABASE places
 ENGINE = DataLakeCatalog('https://catalog.h3-hub.foursquare.com/iceberg')
 SETTINGS
@@ -45,6 +43,12 @@ SETTINGS
     auth_header = 'Authorization: Bearer <YOUR_ACCESS_TOKEN>',
     vended_credentials = 1;
 ```
+
+<Note>
+In versions 25.8 to 26.11, or when the [`compatibility`](/reference/settings/session-settings/compatibility#compatibility)
+setting is set to a version older than 26.12, enable Iceberg catalogs with
+`SET allow_database_iceberg = 1;` before creating the database.
+</Note>
 
 The catalog database is read-only. The `places_os` table reflects Foursquare's current
 published release rather than a date-pinned Parquet release, so its rows and schema can

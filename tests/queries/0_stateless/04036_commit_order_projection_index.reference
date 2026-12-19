@@ -8,7 +8,7 @@ Expression (((Project names + Projection) + (WHERE + Change column names to colu
     Ranges: 1
 
 reading indexed columns
-Expression (((Project names + Projection) + ))
+Expression (((Project names + Projection) + (WHERE + Change column names to column identifiers)))
   ReadFromMergeTree (commit_order)
   Indexes:
     PrimaryKey

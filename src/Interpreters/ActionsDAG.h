@@ -10,8 +10,10 @@
 #include <Core/ColumnsWithTypeAndName.h>
 #include <Core/NamesAndTypes.h>
 #include <Core/Names.h>
+#include <Core/SerializationVersions.h>
 #include <Common/ListWithMemoryTracking.h>
 #include <Common/SipHash.h>
+#include <DataTypes/DataTypePtr_fwd.h>
 #include <Interpreters/Context_fwd.h>
 
 #include "config.h"
@@ -31,7 +33,6 @@ using FunctionOverloadResolverPtr = std::shared_ptr<IFunctionOverloadResolver>;
 class FunctionNode;
 
 class IDataType;
-using DataTypePtr = std::shared_ptr<const IDataType>;
 
 class ColumnConst;
 using ColumnConstPtr = COW<IColumn>::immutable_ptr<ColumnConst>;
@@ -52,6 +53,7 @@ namespace JSONBuilder
 class SortDescription;
 
 struct SerializedSetsRegistry;
+class QueryFoldedConstantsCache;
 struct DeserializedSetsRegistry;
 
 struct PartialEvaluationParameters
@@ -133,15 +135,23 @@ public:
         /// `input_header`, when given, is the header the DAG reads: an INPUT is then identified by where
         /// it sits in it as well as by its normalized name, which tells `__table1.id` and `__table2.id`
         /// apart after the qualifier index is erased. See `writeCacheKeyColumnName`.
-        /// See `ActionsDAG::updateHash` for `with_variable_size_constant_values`.
+        /// See `ActionsDAG::updateHash` for `with_variable_size_constant_values`, `for_autopr_plan_matching` and
+        /// `folded_constants`.
         void updateHash(
             SipHash & hash_state,
             bool build_independent = false,
             const Block * input_header = nullptr,
-            bool with_variable_size_constant_values = true) const;
+            bool with_variable_size_constant_values = true,
+            bool for_autopr_plan_matching = false,
+            const QueryFoldedConstantsCache * folded_constants = nullptr) const;
         /// What `updateHash` mixes in for this node itself, without its children.
         void updateOwnHash(
-            SipHash & hash_state, bool build_independent, const Block * input_header, bool with_variable_size_constant_values) const;
+            SipHash & hash_state,
+            bool build_independent,
+            const Block * input_header,
+            bool with_variable_size_constant_values,
+            bool for_autopr_plan_matching = false,
+            const QueryFoldedConstantsCache * folded_constants = nullptr) const;
     };
 
     /// NOTE: the list is an implementation detail.
@@ -176,10 +186,20 @@ public:
     /// serializing for a cache key: the name reads `greater(__table1.x, 5_UInt8)` in a shipped fragment
     /// and `greater(__table2.x, 5_UInt8)` in the plan enclosing it, while this is equal in both. Output
     /// position is not usable here - the same expression can sit at a different index in the two builds.
-    UInt64 getOutputIdentity(const std::string & name, const Block * input_header = nullptr) const;
+    /// `for_autopr_plan_matching` is as for `updateHash`, and `folded_constants` is that serialization's
+    /// (`SerializedSetsRegistry::folded_constants`).
+    UInt64 getOutputIdentity(
+        const std::string & name,
+        const Block * input_header = nullptr,
+        bool for_autopr_plan_matching = false,
+        const QueryFoldedConstantsCache * folded_constants = nullptr) const;
     /// Build-independent hash of what the outputs compute, in order: `ALIAS` nodes are looked through, and an `INPUT` is
-    /// identified as `writeCacheKeyColumnName` identifies a column of `input_header`.
-    [[nodiscard]] UInt64 getComputedOutputsHash(const Block & input_header) const;
+    /// identified as `writeCacheKeyColumnName` identifies a column of `input_header`. `for_autopr_plan_matching` and
+    /// `folded_constants` are as for `updateHash`.
+    [[nodiscard]] UInt64 getComputedOutputsHash(
+        const Block & input_header,
+        bool for_autopr_plan_matching = false,
+        const QueryFoldedConstantsCache * folded_constants = nullptr) const;
     /// Output nodes can contain any column returned from DAG. You may manually change it if needed.
     NodeRawConstPtrs & getOutputs() { return outputs; }
 
@@ -195,17 +215,31 @@ public:
     [[nodiscard]] std::vector<const Node *> getIdToNode() const;
     [[nodiscard]] UnorderedMapWithMemoryTracking<const Node *, size_t> getNodeToIdMap() const;
 
-    void serialize(WriteBuffer & out, SerializedSetsRegistry & registry, const Block * input_header = nullptr) const;
+    /// The version 0 means unversioned: the version is not written. Other versions are written at the start of the stream.
+    void serialize(
+        WriteBuffer & out, ActionsDAGSerializationVersion version, SerializedSetsRegistry & registry, const Block * input_header = nullptr) const;
+    /// The version 0 means unversioned: the version is not read. Else the version in the stream is from 1 to `version`.
     /// max_type_complexity guards binary type decoding (0 == unlimited). Callers pass the effective
     /// input_format_binary_max_type_complexity for client-reachable QueryPlan packets, or leave it at the
     /// default 0 for trusted internal metadata (e.g. data-lake schema transforms).
-    /// `nesting_depth` is the depth of lambda captures, it is used internally to limit the recursion.
     static ActionsDAG deserialize(
         ReadBuffer & in,
+        ActionsDAGSerializationVersion version,
         DeserializedSetsRegistry & registry,
         const ContextPtr & context,
-        size_t max_type_complexity = 0,
-        size_t nesting_depth = 0);
+        size_t max_type_complexity = 0);
+
+    /// The nodes of a DAG without the version: for a DAG inside another DAG (a lambda), which has the version of the
+    /// outer DAG. `nesting_depth` is the depth of lambda captures, it is used to limit the recursion.
+    void serializeNodes(
+        WriteBuffer & out, ActionsDAGSerializationVersion version, SerializedSetsRegistry & registry, const Block * input_header) const;
+    static ActionsDAG deserializeNodes(
+        ReadBuffer & in,
+        ActionsDAGSerializationVersion version,
+        DeserializedSetsRegistry & registry,
+        const ContextPtr & context,
+        size_t max_type_complexity,
+        size_t nesting_depth);
 
     static Node createAlias(const Node & child, std::string alias);
 
@@ -382,8 +416,9 @@ public:
         std::shared_ptr<const ActionsDAG> * uncompiled_actions_dag = nullptr);
     /// The functions `compileExpressions` compiled into `function`, or nullptr if it is not a compiled expression.
     static const std::vector<FunctionBasePtr> * getCompiledFunctions(const IFunctionBase & function);
-    /// For a node compiled from an `and` chain: its children that are conjuncts of that chain. Empty for any other node.
-    static NodeRawConstPtrs getCompiledConjuncts(const Node & node);
+    /// For a node compiled by `compileExpressions`: whether its compiled `and`/`or` make it always false, given `is_always_false`
+    /// for its children (`and` needs one argument, `or` all). Any other compiled function is not always false.
+    static bool isCompiledAlwaysFalse(const Node & node, const std::function<bool(const Node *)> & is_always_false);
 #endif
 
     using NodeMapping = UnorderedMapWithMemoryTracking<const Node *, const Node *>;
@@ -395,6 +430,9 @@ public:
 
     /// Replace each node listed in `substitutions` (a node of this DAG) with a constant COLUMN node.
     void substitute(const std::unordered_map<const Node *, ColumnWithTypeAndName> & substitutions);
+
+    /// turns node into an alias of source in place, so its readers read source
+    void replaceWithAlias(const Node * node, const Node & source);
 
     /// Rewire consumers of the input named `input_name` to a constant. The input node and the output
     /// list are unchanged, so an output that IS that input keeps the value supplied for it; an output
@@ -522,9 +560,7 @@ public:
     struct SplitArrayJoinResult;
 
     /// Split out the first `arrayJoin` so it can become an ArrayJoinStep between `before` and `after`, nullopt if none.
-    /// With `nondeterministic_before_expansion`, a non-deterministic node that does not depend on the join
-    /// goes to `before` too, so it is drawn once per source row.
-    [[nodiscard]] std::optional<SplitArrayJoinResult> extractFirstArrayJoin(bool nondeterministic_before_expansion = false) const;
+    [[nodiscard]] std::optional<SplitArrayJoinResult> extractFirstArrayJoin() const;
 
     /// Splits actions into two parts. First part has minimal size sufficient for calculation of
     /// column_name and additional_split_nodes. Outputs of initial actions must contain column_name.
@@ -610,6 +646,7 @@ public:
       * @param equivalent_right_stream_column_to_left_stream_column - equivalent right stream column name to left stream column map.
       * @param cross_type_equivalent_columns - the equivalent columns whose replacement is a cast of the opposite side's
       * key rather than a rename of an equal-typed column.
+      * @param null_rejecting_equivalent_columns - equivalent columns that are never null in a matched row
       * @param equivalent_expression_nodes - a JOIN key can be an expression that this DAG computes again, so no input
       * has its name. The map key is a node of this DAG that computes such a JOIN key. The map value is the name
       * that the JOIN key has in the two maps above, which go by name.
@@ -628,6 +665,7 @@ public:
         const UnorderedMapWithMemoryTracking<std::string, ColumnWithTypeAndName> & equivalent_left_stream_column_to_right_stream_column,
         const UnorderedMapWithMemoryTracking<std::string, ColumnWithTypeAndName> & equivalent_right_stream_column_to_left_stream_column,
         const NameSet & cross_type_equivalent_columns,
+        const NameSet & null_rejecting_equivalent_columns,
         const UnorderedMapWithMemoryTracking<const Node *, String> & equivalent_expression_nodes,
         bool keep_runtime_filters_out_of_left_stream,
         bool keep_runtime_filters_out_of_right_stream,
@@ -674,11 +712,27 @@ public:
     /// which hashes no names of constants: e.g. a heavy scalar subquery over changed data (named
     /// `__getScalar('<hash of the subquery>')`). Meant for keys where a wrong match only costs a worse
     /// estimate, such as the hash-table-stats key.
+    ///
+    /// With `folded_constants` (only with `build_independent`), a constant that the query folded from a non-deterministic
+    /// expression is hashed as that expression rather than by its value (see
+    /// `QueryFoldedConstantsCache::recordSource`), and the names that spell the value of a constant are left out. The
+    /// key is then the same in the next execution of a query filtering on `now()`, but it no longer tells apart the
+    /// values the two builds of one query read, so it is not for matching them.
+    ///
+    /// `for_autopr_plan_matching` is only for automatic parallel replicas matching their single-node plan with their plan
+    /// with parallel replicas, two plans of one query. Such a value is then identified by the column holding it, which
+    /// costs nothing to hash however large the value is. Two DAGs then hash alike only if they share that column, which
+    /// the two plans do for the result of a scalar subquery and not for a value each computes on its own. The address
+    /// means nothing once the query is over, so a key that outlives the query, such as the statistics key, must not use
+    /// it. A lambda is the exception: each plan builds its own, so one is identified by its body and by what it captures,
+    /// each captured value as a constant.
     void updateHash(
         SipHash & hash_state,
         bool build_independent = false,
         const Block * input_header = nullptr,
-        bool with_variable_size_constant_values = true) const;
+        bool with_variable_size_constant_values = true,
+        bool for_autopr_plan_matching = false,
+        const QueryFoldedConstantsCache * folded_constants = nullptr) const;
 
     friend class QueryPlanOptimizations::TextIndexDAGReplacer;
 
