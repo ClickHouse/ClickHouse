@@ -20,6 +20,8 @@
 #include <Common/maskSensitiveQueryParameters.h>
 #include <Common/SensitiveDataMasker.h>
 #include <Common/setThreadName.h>
+#include <initializer_list>
+
 #include "config.h"
 
 #include <Access/Credentials.h>
@@ -519,8 +521,8 @@ public:
     }
 };
 
-/// Handles the read-only query and metadata endpoints of the Prometheus HTTP API
-/// (/api/v1/query, /api/v1/query_range, /api/v1/series, /api/v1/labels, /api/v1/label/<name>/values, /api/v1/metadata).
+/// Handles the read-only query, metadata, and capability endpoints of the Prometheus HTTP API
+/// (/api/v1/query, /api/v1/query_range, /api/v1/series, /api/v1/labels, /api/v1/label/<name>/values, /api/v1/metadata, /api/v1/features).
 class PrometheusRequestHandler::QueryImpl : public ImplWithContext
 {
 public:
@@ -602,7 +604,10 @@ public:
 
         /// A failed table lookup goes to the outer handler, which keeps its HTTP status (e.g. 404 for an unknown table).
         StoragePtr table;
-        if (!Poco::URI(uri).getPath().ends_with("/format_query"))
+        /// Decode once for both table lookup and suffix-based endpoint dispatch.
+        /// Decoding also handles percent-encoded label names in /label/<name>/values.
+        const String uri_path = Poco::URI(uri).getPath();
+        if (!uri_path.ends_with("/format_query") && !uri_path.ends_with("/features"))
             table = DatabaseCatalog::instance().getTable(getTimeSeriesTableID(), context);
 
         try
@@ -617,12 +622,6 @@ public:
             if (hasParamValue("partial_response", true))
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The 'partial_response=true' parameter is not supported");
 
-            /// Dispatch by the trailing path segment only (e.g. "/query_range", "/query"), so the same
-            /// endpoint works both bare ("/api/v1/query") and behind a configured prefix ("/prefix/api/v1/query").
-            /// Use the decoded path without the query string (matching APIv1Impl::getImpl) so a
-            /// percent-encoded label name in ".../label/<name>/values" is read correctly.
-            const String uri_path = Poco::URI(uri).getPath();
-
             setResponseCompression(request, response);
 
             if (uri_path.ends_with("/format_query"))
@@ -630,6 +629,12 @@ public:
                 /// The format_query endpoint only parses and reformats the given PromQL expression,
                 /// so it doesn't need the TimeSeries table.
                 formatQuery(getOutputStream(response), params->get("query", ""));
+                return;
+            }
+
+            if (uri_path.ends_with("/features"))
+            {
+                writeFeatures(getOutputStream(response));
                 return;
             }
 
@@ -856,6 +861,63 @@ private:
         writeChar('}', out);
     }
 
+    /// Serialize capability names as JSON booleans, without manually escaping names or managing commas.
+    static void writeFeatureGroup(WriteBuffer & out, std::string_view category, std::initializer_list<std::string_view> capabilities)
+    {
+        const auto & format_settings = getDefaultFormatSettings();
+        writeJSONString(category, out, format_settings);
+        writeChar(':', out);
+        writeChar('{', out);
+        bool first = true;
+        for (const auto capability : capabilities)
+        {
+            if (!first)
+                writeChar(',', out);
+            first = false;
+            writeJSONString(capability, out, format_settings);
+            writeString(":true", out);
+        }
+        writeChar('}', out);
+    }
+
+    static void writeFeatures(WriteBuffer & out)
+    {
+        /// Keep this list aligned with the documented PromQL support in
+        /// src/TableFunctions/TableFunctionTimeSeries.cpp and its evaluator tests.
+        /// Prometheus treats omitted capability entries as unsupported. Do not advertise constructs
+        /// with known unsupported argument forms: histogram_quantile requires a constant phi,
+        /// quantile rejects a scalar grid, and quantile_over_time rejects a varying phi with a fixed @.
+        writeString(R"({"status":"success","data":{)", out);
+        writeFeatureGroup(out, "api", {
+            "label_values_match", "time_range_labels", "time_range_series",
+        });
+        writeChar(',', out);
+        writeFeatureGroup(out, "promql", {
+            "at_modifier", "bool", "by", "group_left", "group_right", "ignoring", "negative_offset", "offset",
+            "on", "per_query_lookback_delta", "subqueries", "without",
+        });
+        writeChar(',', out);
+        writeFeatureGroup(out, "promql_functions", {
+            "abs", "absent", "absent_over_time", "acos", "acosh", "asin", "asinh", "atan", "atanh",
+            "avg_over_time", "ceil", "changes", "clamp", "clamp_max", "clamp_min", "cos", "cosh",
+            "count_over_time", "day_of_month", "day_of_week", "day_of_year", "days_in_month", "deg", "delta",
+            "deriv", "end", "exp", "first_over_time", "floor", "hour", "idelta", "increase", "irate", "label_join",
+            "label_replace", "last_over_time", "ln", "log10", "log2", "mad_over_time", "max_of", "max_over_time",
+            "min_of", "min_over_time", "minute", "month", "pi", "predict_linear", "present_over_time", "rad",
+            "range", "rate", "resets", "round", "scalar", "sgn", "sin", "sinh", "sqrt", "start",
+            "stddev_over_time", "stdvar_over_time", "step", "sum_over_time", "tan", "tanh", "time", "timestamp",
+            "ts_of_first_over_time", "ts_of_last_over_time", "ts_of_max_over_time", "ts_of_min_over_time",
+            "vector", "year",
+        });
+        writeChar(',', out);
+        writeFeatureGroup(out, "promql_operators", {
+            "!=", "!~", "%", "*", "+", "-", "/", "<", "<=", "==", "=~", ">", ">=", "@", "^", "and", "atan2", "avg",
+            "bottomk", "count", "count_values", "group", "limitk", "max", "min", "or", "stddev", "stdvar", "sum",
+            "topk", "unless",
+        });
+        writeString("}}", out);
+    }
+
     /// Parses an optional integer parameter of the metadata endpoint; an absent parameter defaults to -1 (no limit).
     [[nodiscard]] Int64 getMetadataLimitParam(const String & name) const
     {
@@ -954,7 +1016,7 @@ private:
         if (path.ends_with("/read"))
             return read_impl;
 
-        /// All other /api/v1/* endpoints (query, query_range, series, labels, label/<name>/values, metadata)
+        /// All other /api/v1/* endpoints (query, query_range, series, labels, label/<name>/values, metadata, features)
         /// are served by the Query implementation, which itself returns 404 for unknown paths.
         return query_impl;
     }
