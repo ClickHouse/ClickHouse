@@ -1,0 +1,8 @@
+0
+0
+-- cold: the first query after ATTACH loads the primary index (1 file, timed) and reads the 4 granules of idx_v, which drops them;
+-- warm: the primary index is already loaded (0 files, no time), idx_v is read again. Both time the analysis.
+   ┌─log_comment─┬─analysis_timed─┬─pk_files─┬─pk_timed─┬─skip_files─┬─skip_granules─┬─skip_timed─┬─dropped_by_skip─┐
+1. │ 06300_cold  │              1 │        1 │        1 │          1 │             4 │          1 │               4 │
+2. │ 06300_warm  │              1 │        0 │        0 │          1 │             4 │          1 │               4 │
+   └─────────────┴────────────────┴──────────┴──────────┴────────────┴───────────────┴────────────┴─────────────────┘

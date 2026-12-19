@@ -102,6 +102,7 @@
 #include <Storages/VirtualColumnUtils.h>
 #include <Common/CurrentThread.h>
 #include <Common/DateLUT.h>
+#include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/JSONBuilder.h>
 #include <Common/Logger.h>
 #include <Common/SipHash.h>
@@ -407,6 +408,7 @@ namespace ProfileEvents
 {
     extern const Event RuntimeFilterIndexAnalysisReads;
     extern const Event IndexAnalysisRounds;
+    extern const Event IndexAnalysisMicroseconds;
     extern const Event SelectedParts;
     extern const Event SelectedPartsTotal;
     extern const Event GranulesDroppedByPartitionKey;
@@ -4318,6 +4320,7 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
     bool index_analysis_already_done)
 {
     ProfileEvents::increment(ProfileEvents::IndexAnalysisRounds);
+    ProfileEventTimeIncrement<Microseconds> index_analysis_watch(ProfileEvents::IndexAnalysisMicroseconds);
 
     AnalysisResult result;
     RangesInDataParts res_parts;

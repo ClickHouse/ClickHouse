@@ -617,6 +617,7 @@
     M(ReplicaPartialShutdown, "How many times Replicated table has to deinitialize its state due to session expiration in ZooKeeper. The state is reinitialized every time when ZooKeeper is available again.", ValueType::Number) \
     \
     M(IndexAnalysisRounds, "Number of times index analysis was performed within the query.", ValueType::Number) \
+    M(IndexAnalysisMicroseconds, "Wall time of the index analysis of the reads of MergeTree tables, on the node that ran it: partition pruning, the primary key and the skip indexes, and the round trip when the replicas analyze it (`distributed_index_analysis`).", ValueType::Microseconds) \
     M(UniqueKeyIndexCacheLookupMicroseconds, "Wall-clock time inside `UniqueKeyIndexCache::Lookup` + `UniqueKeyIndexCache::Insert` (ClickHouse-side `CacheBase` adapter for the RocksDB block cache).", ValueType::Microseconds) \
     M(UniqueKeyIndexCacheHits, "Number of times an entry has been found in the UNIQUE KEY index cache, so we didn't have to load an SST block.", ValueType::Number) \
     M(UniqueKeyIndexCacheMisses, "Number of times an entry has not been found in the UNIQUE KEY index cache, so we had to load an SST block from disk.", ValueType::Number) \
@@ -675,6 +676,10 @@
     M(LoadedPrimaryIndexFiles, "Number of primary index files loaded.", ValueType::Number) \
     M(LoadedPrimaryIndexRows, "Number of rows of primary key loaded.", ValueType::Number) \
     M(LoadedPrimaryIndexBytes, "Number of rows of primary key loaded.", ValueType::Bytes) \
+    M(LoadedPrimaryIndexMicroseconds, "Time spent reading and decoding primary index files.", ValueType::Microseconds) \
+    M(LoadedSecondaryIndexFiles, "Number of skip index files opened for reading, one per skip index of a part and reader.", ValueType::Number) \
+    M(LoadedSecondaryIndexGranules, "Number of skip index granules read and decoded; granules served by the vector similarity index cache are not counted.", ValueType::Number) \
+    M(LoadedSecondaryIndexMicroseconds, "Time spent opening skip index files and reading and decoding their granules.", ValueType::Microseconds) \
     \
     M(Merge, "Number of launched background merges.", ValueType::Number) \
     M(MergeSourceParts, "Number of source parts scheduled for merges.", ValueType::Number) \
