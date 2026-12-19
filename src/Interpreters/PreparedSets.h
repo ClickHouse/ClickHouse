@@ -209,7 +209,6 @@ public:
     /// `DelayedCreatingSetStep` to another in automatic parallel replicas optimization.
     /// The `hash`, `ast` and other fields should be the identical for both `FutureSetFromSubquery` objects.
     void replaceSetAndKey(SetAndKeyPtr set);
-    SetAndKeyPtr detachSetAndKey();
     [[nodiscard]] const SetAndKeyPtr & getSetAndKey() const { return set_and_key; }
 
     [[nodiscard]] SetPtr get() const override;
@@ -234,7 +233,9 @@ public:
     /// it. The following `build` call must skip the cache: a cached set has no values.
     void prepareForDistributedPlan(const ContextPtr & context);
 
-    void buildSetInplace(const ContextPtr & context);
+    /// `keep_elements_within_limits`: if set, the set keeps its elements, up to these limits: the caller needs them after the set is
+    /// built, see `Set::fillSetElements`.
+    void buildSetInplace(const ContextPtr & context, const std::optional<SizeLimits> & keep_elements_within_limits = {});
 
     [[nodiscard]] const QueryTreeNodePtr & getQueryTree() const { return query_tree; }
     QueryTreeNodePtr detachQueryTree() { return std::move(query_tree); }
@@ -246,6 +247,11 @@ public:
 
     [[nodiscard]] const QueryPlan * getQueryPlan() const { return source.get(); }
     QueryPlan * getQueryPlan() { return source.get(); }
+
+    /// A parallel replicas fragment ships this set as its values, because the set is already built with them, instead of
+    /// its plan. Set before the fragment is serialized.
+    void markShippedAsValues() { shipped_as_values = true; }
+    [[nodiscard]] bool isShippedAsValues() const { return shipped_as_values; }
 
     /// The set is backed by a `GLOBAL IN` / `GLOBAL JOIN` external table, either through the
     /// set that fills that table or through the table stored next to the set itself.
@@ -260,6 +266,8 @@ private:
     std::shared_ptr<FutureSetFromSubquery> external_table_set;
 
     std::unique_ptr<QueryPlan> source;
+    /// See `markShippedAsValues`.
+    bool shipped_as_values = false;
     QueryTreeNodePtr query_tree;
 
     /// Why the destructive in-place build in `buildOrderedSetInplace` failed after it consumed `source`.
@@ -330,8 +338,6 @@ public:
     [[nodiscard]] bool hasSubqueries() const { return !sets_from_subqueries.empty(); }
 
     [[nodiscard]] const SetsFromTuple & getSetsFromTuple() const { return sets_from_tuple; }
-    // const SetsFromStorage & getSetsFromStorage() const { return sets_from_storage; }
-    // const SetsFromSubqueries & getSetsFromSubquery() const { return sets_from_subqueries; }
 
     static String toString(const Hash & key, const DataTypes & types);
 
@@ -353,9 +359,22 @@ using SharedSet = std::shared_future<SetPtr>;
 class PreparedSetsCache
 {
 public:
+    PreparedSetsCache() = default;
+
+    /// A cache for the sets of one task that shares them through `shared_cache_` with the other tasks,
+    /// e.g. a mutation of one part: see `findOrPromiseToBuild`.
+    explicit PreparedSetsCache(std::shared_ptr<PreparedSetsCache> shared_cache_);
+
     /// Lookup for set in the cache.
     /// If it is found, get the future to be able to wait for the set to be built.
     /// Otherwise create a promise, build the set and set the promise value.
+    ///
+    /// A mutation task runs its pipeline with one thread, so while it waits for a set, the sets it has promised
+    /// to build are not built. It could wait for a set that it builds itself (the same `IN` subquery inside two
+    /// set subqueries gives two sets with the same key), or two tasks could wait for each other (each builds
+    /// one set and waits for the set the other builds). So a task that has an unfinished build of its own does
+    /// not wait for a set that is not built yet: it gets a promise that is not in the cache, and builds the set
+    /// once more. A task waits only when it builds nothing, so the task it waits for is not waiting.
     std::variant<std::promise<SetPtr>, SharedSet> findOrPromiseToBuild(const String & key);
 
 private:
@@ -364,8 +383,16 @@ private:
         SharedSet future; /// Other tasks can wait for the set to be built.
     };
 
+    /// The same as `findOrPromiseToBuild` of a cache without `shared_cache`; with a promise,
+    /// `promised_future` is the future that the other tasks wait for.
+    std::variant<std::promise<SetPtr>, SharedSet> findOrPromiseToBuildImpl(const String & key, SharedSet & promised_future);
+
     std::mutex cache_mutex;
     std::unordered_map<String, Entry> cache;
+
+    /// If set, the sets are looked up there, and `own_builds` are the futures of the sets this task promised to build.
+    const std::shared_ptr<PreparedSetsCache> shared_cache;
+    std::vector<SharedSet> own_builds;
 };
 
 using PreparedSetsCachePtr = std::shared_ptr<PreparedSetsCache>;

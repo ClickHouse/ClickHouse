@@ -1,8 +1,8 @@
 #include <gtest/gtest.h>
 
-#include <sstream>
 
 #include <Columns/ColumnString.h>
+#include <Common/Config/ConfigHelper.h>
 #include <Common/Exception.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/QualifiedTableName.h>
@@ -34,8 +34,7 @@ static DictionaryStructure makeSingleStringKeyStructure()
     </structure>
   </dictionary>
 </dictionaries>)";
-    std::istringstream stream(xml);            // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    auto config = Poco::AutoPtr<Poco::Util::XMLConfiguration>(new Poco::Util::XMLConfiguration(stream));
+    auto config = ConfigHelper::createFromXMLString(xml);
     return DictionaryStructure(*config, "dictionary");
 }
 
