@@ -139,6 +139,17 @@ static bool checkShouldReplaceQuery(const String & query, const String & prefix)
         && std::equal(prefix.begin(), prefix.end(), query.begin(), [](char a, char b) { return std::tolower(a) == std::tolower(b); });
 }
 
+static constexpr auto MYSQL_SETUP_SESSION_SCOPE = R"((?:@@(?:(?:SESSION|LOCAL)\.)?|(?:SESSION|LOCAL)[[:space:]]+)?)";
+static constexpr auto MYSQL_SETUP_ASSIGNMENT = R"((?:autocommit|character_set_results|foreign_key_checks|sql_mode|wait_timeout))";
+
+static bool mentionsClientCharset(re2::StringPiece text)
+{
+    /// Check raw text, including comments. MySQL executes the text inside version comments.
+    static const re2::RE2 expr(R"((?i)^SET[[:space:]]+NAMES|character_set_client|\b(?:NAMES|CHARACTER|CHARSET)\b)");
+    chassert(expr.ok());
+    return re2::RE2::PartialMatch(text, expr);
+}
+
 static bool isFederatedServerSetupSetCommand(const String & query)
 {
     re2::RE2::Options regexp_options;
@@ -155,7 +166,19 @@ static bool isFederatedServerSetupSetCommand(const String & query)
     return re2::RE2::FullMatch(query, expr);
 }
 
-static void validateAndTrimSetupStatement(String & query)
+static bool isCharsetSetupSetCommand(const String & query)
+{
+    /// Keep other forms of `SET` on the normal execution path unless they declare a client charset.
+    static const re2::RE2 charset_setup_prefix(
+        fmt::format(
+            R"((?i)^SET[[:space:]]+(?:NAMES\b|CHARACTER[[:space:]]+SET\b|CHARSET\b|{}(?:character_set_client|{})[[:space:]]*=))",
+            MYSQL_SETUP_SESSION_SCOPE,
+            MYSQL_SETUP_ASSIGNMENT));
+    chassert(charset_setup_prefix.ok());
+    return re2::RE2::PartialMatch(query, charset_setup_prefix) && mentionsClientCharset(query);
+}
+
+static void validateSetupStatement(const String & query)
 {
     Tokens tokens(query.data(), query.data() + query.size());
     IParser::Pos pos(tokens, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
@@ -167,40 +190,6 @@ static void validateAndTrimSetupStatement(String & query)
     ParserToken(TokenType::Semicolon).ignore(pos);
     if (begin == end || !pos->isEnd())
         throw Exception(ErrorCodes::SYNTAX_ERROR, "Expected a single MySQL setup statement");
-
-    query = textBetween(begin, end);
-}
-
-/// The character set that a federated `SET` statement declares for the text of the next queries:
-/// `SET NAMES <charset> [COLLATE <collation>]` or `SET @@[SESSION.]character_set_client = <charset>`.
-/// `DEFAULT` is the character set of the server. Returns nothing if the statement declares no character set.
-/// A statement that mentions a declaration in another form (`SET @@autocommit = 1, NAMES gbk`, for example) is refused,
-/// so that each character set of the client is checked (see `ClientCharsets.h`). The search looks for whole words in
-/// the whole text with its comments, so separators do not matter: MySQL runs the text of `/*! ... */`, and reads `/**/`
-/// or a vertical tab as a space.
-static std::optional<String> getDeclaredClientCharset(const String & query)
-{
-    re2::RE2::Options regexp_options;
-    regexp_options.set_case_sensitive(false);
-    static const re2::RE2 set_names(
-        R"(SET\s+NAMES\s*=?\s*['"`]?(\w+)['"`]?(?:\s+COLLATE\s+['"`]?\w+['"`]?)?\s*;?\s*)", regexp_options);
-    static const re2::RE2 set_character_set_client(
-        R"(SET\s+@@(?:SESSION\.|LOCAL\.)?character_set_client\s*=\s*['"`]?(\w+)['"`]?\s*;?\s*)", regexp_options);
-    static const re2::RE2 declares_charset(
-        R"((?s)SET\s+NAMES.*|.*character_set_client.*|.*\b(?:NAMES|CHARACTER|CHARSET)\b.*)", regexp_options);
-    chassert(set_names.ok() && set_character_set_client.ok() && declares_charset.ok());
-
-    String charset;
-    if (re2::RE2::FullMatch(query, set_names, &charset) || re2::RE2::FullMatch(query, set_character_set_client, &charset))
-        return equalsCaseInsensitive(charset, "DEFAULT") ? "utf8mb4" : charset;
-
-    if (re2::RE2::FullMatch(query, declares_charset))
-        throw Exception(
-            ErrorCodes::UNSUPPORTED_PARAMETER,
-            "The MySQL interface accepts the character set of the client only in the forms "
-            "`SET NAMES <charset> [COLLATE <collation>]` and `SET @@character_set_client = <charset>`");
-
-    return {};
 }
 
 static Exception unsupportedClientCharsetException(std::string_view charset)
@@ -209,6 +198,87 @@ static Exception unsupportedClientCharsetException(std::string_view charset)
         ErrorCodes::UNSUPPORTED_PARAMETER,
         "The MySQL interface does not support the character set '{}' of the client. Use utf8mb4",
         charset);
+}
+
+static bool validateCharsetSetupAssignment(re2::StringPiece assignment)
+{
+    /// Restrict charset names to a bare word or a word enclosed in matching quotes.
+    static constexpr auto name = R"((?:\w+|'\w+'|"\w+"|`\w+`))";
+    static const re2::RE2 set_names(
+        fmt::format(
+            R"((?i)[[:space:]]*NAMES(?:[[:space:]]*=[[:space:]]*|[[:space:]]+)({0}))"
+            R"((?:[[:space:]]+COLLATE[[:space:]]+{0})?[[:space:]]*)",
+            name));
+    static const re2::RE2 set_charset(
+        fmt::format(
+            R"((?i)[[:space:]]*(?:(?:CHARACTER[[:space:]]+SET|CHARSET)[[:space:]]+)"
+            R"(|{}character_set_client[[:space:]]*=[[:space:]]*)({})[[:space:]]*)",
+            MYSQL_SETUP_SESSION_SCOPE,
+            name));
+    static const re2::RE2 setup_assignment(
+        fmt::format(R"((?is)[[:space:]]*{}{}[[:space:]]*=(.*))", MYSQL_SETUP_SESSION_SCOPE, MYSQL_SETUP_ASSIGNMENT));
+    chassert(set_names.ok() && set_charset.ok() && setup_assignment.ok());
+
+    String value;
+    if (re2::RE2::FullMatch(assignment, set_names, &value) || re2::RE2::FullMatch(assignment, set_charset, &value))
+    {
+        std::string_view charset = value;
+        if (!isWordCharASCII(charset.front()))
+            charset = charset.substr(1, charset.size() - 2);
+        if (!equalsCaseInsensitive(charset, "DEFAULT") && !isClientCharsetSupported(charset))
+            throw unsupportedClientCharsetException(charset);
+        return true;
+    }
+
+    /// Validate companion setup assignments before acknowledging the entire statement.
+    if (mentionsClientCharset(assignment) || !re2::RE2::FullMatch(assignment, setup_assignment, &value))
+        return false;
+
+    Tokens tokens(value.data(), value.data() + value.size());
+    IParser::Pos pos(tokens, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
+    return ParserExpression().ignore(pos) && pos->isEnd();
+}
+
+static bool validateSetupStatementClientCharsets(const String & query, bool require_charset)
+{
+    if (!mentionsClientCharset(query))
+        /// The initial routing check can see only part of the packet. A word boundary in that
+        /// fragment may disappear after the rest of the query is read.
+        return !require_charset;
+
+    Lexer lexer(query.data(), query.data() + query.size());
+    const char * begin = lexer.nextToken().end; /// Skip `SET`.
+    size_t depth = 0;
+    for (auto token = lexer.nextToken(); !token.isEnd(); token = lexer.nextToken())
+    {
+        if (token.isError() || token.type == TokenType::Comment)
+            return false;
+        if (token.type == TokenType::OpeningRoundBracket)
+            ++depth;
+        else if (token.type == TokenType::ClosingRoundBracket)
+        {
+            if (!depth)
+                return false;
+            --depth;
+        }
+        else if (token.type == TokenType::Comma && depth == 0)
+        {
+            if (!validateCharsetSetupAssignment({begin, static_cast<size_t>(token.begin - begin)}))
+                return false;
+            begin = token.end;
+        }
+        else if (token.type == TokenType::Semicolon)
+        {
+            /// A single statement was already checked by `validateSetupStatement`. Keep rejecting comments
+            /// on charset statements, including after the optional trailing semicolon.
+            const auto tail = lexer.nextToken();
+            return depth == 0
+                && (tail.isEnd() || (tail.type == TokenType::Whitespace && lexer.nextToken().isEnd()))
+                && validateCharsetSetupAssignment({begin, static_cast<size_t>(token.begin - begin)});
+        }
+    }
+    return depth == 0
+        && validateCharsetSetupAssignment({begin, static_cast<size_t>(query.data() + query.size() - begin)});
 }
 
 /// Always return an empty set with appropriate column definitions for SHOW WARNINGS queries
@@ -975,7 +1045,8 @@ void MySQLHandler::comQuery(ReadBuffer & payload, bool binary_protocol)
 
     // This is a workaround in order to support adding ClickHouse to MySQL using federated server.
     // As ClickHouse doesn't support these statements, we just send OK packet in response.
-    if (isFederatedServerSetupSetCommand(query))
+    const bool is_federated_setup = isFederatedServerSetupSetCommand(query);
+    if (is_federated_setup || isCharsetSetupSetCommand(query))
     {
         const size_t max_query_size = session->sessionContext()->getSettingsRef()[Setting::max_query_size];
         LimitReadBuffer setup_payload(payload,
@@ -986,13 +1057,9 @@ void MySQLHandler::comQuery(ReadBuffer & payload, bool binary_protocol)
         });
         readStringUntilEOF(query, setup_payload);
 
-        /// The check of the character set reads the comments, which `validateAndTrimSetupStatement` removes at the end.
-        const String setup_statement = query;
-        validateAndTrimSetupStatement(query);
-
-        /// See `ClientCharsets.h`.
-        if (const auto charset = getDeclaredClientCharset(setup_statement); charset && !isClientCharsetSupported(*charset))
-            throw unsupportedClientCharsetException(*charset);
+        validateSetupStatement(query);
+        if (!validateSetupStatementClientCharsets(query, /*require_charset=*/ !is_federated_setup))
+            throw Exception(ErrorCodes::UNSUPPORTED_PARAMETER, "Unsupported character set declaration or assignment in MySQL setup statement");
 
         packet_endpoint->sendPacket(OKPacket(0x00, client_capabilities, 0, 0, 0));
     }
@@ -1077,7 +1144,7 @@ std::optional<String> MySQLHandler::getReplacementQuery(const String & query) co
 Block MySQLHandler::describePreparedStatement(const String & statement, ResultColumnOrigins & result_column_origins)
 {
     /// Answered with an OK packet by `comQuery`.
-    if (isFederatedServerSetupSetCommand(statement))
+    if (isFederatedServerSetupSetCommand(statement) || isCharsetSetupSetCommand(statement))
         return {};
 
     std::optional<String> replacement_query = getReplacementQuery(statement);
