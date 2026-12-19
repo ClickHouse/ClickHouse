@@ -186,7 +186,7 @@
 #include <filesystem>
 #include <Storages/StorageView.h>
 #include <Parsers/ASTFunction.h>
-#include <Parsers/FunctionParameterValuesVisitor.h>
+#include <Interpreters/FunctionParameterValuesVisitor.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <base/defines.h>
 

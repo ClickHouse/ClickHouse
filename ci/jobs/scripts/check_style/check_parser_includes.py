@@ -67,9 +67,7 @@ EXCEPTIONS = {
 
     ("src/Parsers/Kusto/KQLFunctions.cpp", "AggregateFunctions/AggregateFunctionFactory.h"),
 
-    ("src/Parsers/FunctionParameterValuesVisitor.cpp", "Columns/IColumn.h"),
 
-    ("src/Parsers/FunctionParameterValuesVisitor.cpp", "Core/ConstantValue.h"),
     ("src/Parsers/Prometheus/parseTimeSeriesTypes.cpp", "Core/ConstantValue.h"),
 
 
@@ -85,9 +83,7 @@ EXCEPTIONS = {
     ("src/Parsers/Prometheus/parseTimeSeriesTypes.cpp", "DataTypes/DataTypesDecimal.h"),
 
     ("src/Parsers/ASTCreateWasmFunctionQuery.h", "DataTypes/IDataType.h"),
-    ("src/Parsers/FunctionParameterValuesVisitor.cpp", "DataTypes/IDataType.h"),
 
-    ("src/Parsers/FunctionParameterValuesVisitor.cpp", "DataTypes/Serializations/ISerialization.h"),
 
     ("src/Parsers/parseFieldFromCastedLiteral.cpp", "DataTypes/Serializations/SerializationDecimal.h"),
 
@@ -95,7 +91,6 @@ EXCEPTIONS = {
     ("src/Parsers/ASTCreateIcebergWarehouseQuery.cpp", "Databases/DataLake/DataLakeConstants.h"),
 
     ("src/Parsers/ASTJSONHelpers.h", "Formats/FormatSettings.h"),
-    ("src/Parsers/FunctionParameterValuesVisitor.cpp", "Formats/FormatSettings.h"),
     ("src/Parsers/IAST.cpp", "Formats/FormatSettings.h"),
 
     ("src/Parsers/ASTCreateWasmFunctionQuery.cpp", "Functions/UserDefined/UserDefinedWebAssembly.h"),
@@ -103,7 +98,6 @@ EXCEPTIONS = {
 
 
     ("src/Parsers/Access/ASTUserNameWithHost.cpp", "Interpreters/Context_fwd.h"),
-    ("src/Parsers/FunctionParameterValuesVisitor.h", "Interpreters/Context_fwd.h"),
 
     ("src/Parsers/ASTIdentifier.cpp", "Interpreters/IdentifierSemantic.h"),
 
@@ -129,7 +123,6 @@ EXCEPTIONS = {
 
     ("src/Parsers/ASTWindowDefinition.h", "Interpreters/WindowDescription.h"),
 
-    ("src/Parsers/FunctionParameterValuesVisitor.cpp", "Interpreters/evaluateConstantExpression.h"),
 
     ("src/Parsers/ASTSystemQuery.h", "Server/ServerType.h"),
 
