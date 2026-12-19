@@ -122,7 +122,7 @@ The merged part `all_1_2_1` has its own codecs. The new part `all_3_3_0` still u
 These are limitations of the [`mergeTreeCodecBlockCounts`](/reference/functions/table-functions/mergeTreeCodecBlockCounts) table function, not of ACS itself:
 
 - It returns one row for every stream of a column in every part. A `Nullable` or `String` column has more than one stream. For one row per column, group by `column` and use `sumMap(codec_block_counts)`.
-- It names a codec without its level, so `ZSTD(3)` shows as `ZSTD(1)`.
+- It names codecs by family, without arguments such as the level, so `ZSTD(3)` shows as `ZSTD`. Before 27.1 it shows as `ZSTD(1)`.
 - It returns no counts for `Compact` parts.
 - It does not list projections. ACS works inside them too. The sizes of their columns are in [`system.projection_parts_columns`](/reference/system-tables/projection_parts_columns) (for `Wide` parts only).
 - Selecting `codec_block_counts` reads the data files, so it takes time on a large table.
@@ -203,7 +203,7 @@ ORDER BY name, table;
    └─────────┴─────────────────┴─────────────────┘
 ```
 
-`samples` is 30% smaller. `created`, `lat` and `lon` are each about 20% smaller. `mergeTreeCodecBlockCounts` shows what was chosen for them. It prints `ZSTD(3)` as `ZSTD(1)`, as noted in [its limitations](#limitations-of-mergetreecodecblockcounts).
+`samples` is 30% smaller. `created`, `lat` and `lon` are each about 20% smaller. `mergeTreeCodecBlockCounts` shows what was chosen for them. It prints `ZSTD(3)` as `ZSTD`, as noted in [its limitations](#limitations-of-mergetreecodecblockcounts).
 
 ```sql
 SELECT column, codec_block_counts
@@ -213,12 +213,12 @@ ORDER BY column;
 ```
 
 ```text
-   ┌─column──┬─codec_block_counts─────────────────────────────┐
-1. │ created │ {'T64, ZSTD(1)':2131,'ZSTD(1)':511}            │
-2. │ lat     │ {'ALP':721,'ALP, ZSTD(1)':2230,'ZSTD(1)':2332} │
-3. │ lon     │ {'ALP':771,'ALP, ZSTD(1)':2146,'ZSTD(1)':2366} │
-4. │ samples │ {'T64':1,'T64, ZSTD(1)':2627,'ZSTD(1)':14}     │
-   └─────────┴────────────────────────────────────────────────┘
+   ┌─column──┬─codec_block_counts───────────────────────┐
+1. │ created │ {'T64, ZSTD':2131,'ZSTD':511}            │
+2. │ lat     │ {'ALP':721,'ALP, ZSTD':2230,'ZSTD':2332} │
+3. │ lon     │ {'ALP':771,'ALP, ZSTD':2146,'ZSTD':2366} │
+4. │ samples │ {'T64':1,'T64, ZSTD':2627,'ZSTD':14}     │
+   └─────────┴──────────────────────────────────────────┘
 ```
 
 - `samples` holds small counts and `created` is part of the ordering key. The values within a block need few bits, which is what `T64` stores.
