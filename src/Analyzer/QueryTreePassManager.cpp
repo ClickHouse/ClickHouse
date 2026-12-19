@@ -40,7 +40,6 @@
 #include <Analyzer/Passes/DistanceTransposedPartialReadsPass.h>
 #include <Analyzer/Passes/LikePerfectAffixRewritePass.h>
 #include <Analyzer/Passes/LogicalExpressionOptimizerPass.h>
-#include <Analyzer/Passes/MaterializedColumnSubstitutionPass.h>
 #include <Analyzer/Passes/MultiIfToIfPass.h>
 #include <Analyzer/Passes/NormalizeCountVariantsPass.h>
 #include <Analyzer/Passes/OptimizeDateOrDateTimeConverterWithPreimagePass.h>
@@ -308,7 +307,6 @@ void addQueryTreePasses(
     manager.addPass(std::make_unique<PruneArrayJoinColumnsPass>());
 
     manager.addPass(std::make_unique<AliasMapPushdownPass>());
-    manager.addPass(std::make_unique<MaterializedColumnSubstitutionPass>());
 
     manager.addPass(std::make_unique<DictGetTupleElementPass>());
     manager.addPass(std::make_unique<ConvertEmptyStringComparisonToFunctionPass>());

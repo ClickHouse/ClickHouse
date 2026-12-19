@@ -106,29 +106,26 @@ public:
         {
             /// Column is an ALIAS column with expression
             const String * access_check_col = column_node->getAccessCheckColumnName();
-            bool column_already_exists = table_expression_data.hasColumn(column_node->getColumnName());
-            if (!column_already_exists)
+            if (access_check_col && select_added_columns)
+                table_expression_data.markColumnForAccessCheck(*access_check_col);
+
+            const bool column_already_exists = table_expression_data.hasColumn(column_node->getColumnName());
+            if (column_already_exists && select_added_columns && !access_check_col)
+                table_expression_data.markSelectedColumn(column_node->getColumn().name);
+
+            if (!column_already_exists || !keep_alias_columns)
             {
                 CollectSourceColumnsVisitor visitor_for_alias_column(planner_context);
-                /// While we are processing expression of ALIAS columns we should not add source columns to selected.
-                /// See also comment for `select_added_columns`
+                /// The user selects the alias, not the columns in its expression.
                 visitor_for_alias_column.select_added_columns = false;
                 visitor_for_alias_column.keep_alias_columns = keep_alias_columns;
 
                 if (!keep_alias_columns)
                 {
-                    if (access_check_col && select_added_columns)
-                        table_expression_data.markColumnForAccessCheck(*access_check_col);
-
-                    /// For PREWHERE we can just replace ALIAS column with its expression,
-                    /// because ActionsDAG for PREWHERE is applied right on top of table expression
-                    /// and cannot affect subqueries or other table expressions.
-                    /// Clone before visiting so `keep_alias_columns = false` does not mutate shared ALIAS expressions.
+                    /// Inline a private copy for `PREWHERE` so other uses of the alias keep their expression.
                     QueryTreeNodePtr inlined_expression = column_node->getExpression()->clone();
                     visitor_for_alias_column.visit(inlined_expression);
                     node = std::move(inlined_expression);
-                    /// The visitor above has registered the expression's source columns as read but not selected, and the
-                    /// children walk that follows must not select them either: a grant on the ALIAS name is sufficient.
                     inlined_alias_expressions.insert(node.get());
                     return;
                 }
@@ -162,36 +159,8 @@ public:
                 alias_node = &alias_column_actions_dag.addAlias(*alias_node, column_name);
 
                 alias_column_actions_dag.getOutputs() = std::move(outputs);
-                if (access_check_col)
-                {
-                    table_expression_data.addAliasColumn(column_node->getColumn(), column_identifier, std::move(alias_column_actions_dag), false);
-                    if (select_added_columns)
-                        table_expression_data.markColumnForAccessCheck(*access_check_col);
-                }
-                else
-                {
-                    table_expression_data.addAliasColumn(column_node->getColumn(), column_identifier, std::move(alias_column_actions_dag), select_added_columns);
-                }
-            }
-            else
-            {
-                if (select_added_columns)
-                {
-                    if (access_check_col)
-                        table_expression_data.markColumnForAccessCheck(*access_check_col);
-                    else
-                        table_expression_data.markSelectedColumn(column_node->getColumn().name);
-                }
-                if (!keep_alias_columns)
-                {
-                    CollectSourceColumnsVisitor visitor_for_alias_column(planner_context);
-                    visitor_for_alias_column.select_added_columns = false;
-                    visitor_for_alias_column.keep_alias_columns = false;
-                    QueryTreeNodePtr inlined_expression = column_node->getExpression()->clone();
-                    visitor_for_alias_column.visit(inlined_expression);
-                    node = std::move(inlined_expression);
-                    inlined_alias_expressions.insert(node.get());
-                }
+                table_expression_data.addAliasColumn(
+                    column_node->getColumn(), column_identifier, std::move(alias_column_actions_dag), select_added_columns && !access_check_col);
             }
 
             return;

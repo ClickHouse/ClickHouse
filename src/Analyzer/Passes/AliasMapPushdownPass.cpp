@@ -21,7 +21,6 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
-#include <DataTypes/DataTypeString.h>
 #include <DataTypes/IDataType.h>
 #include <Functions/FunctionFactory.h>
 #include <Interpreters/Context.h>
@@ -120,12 +119,12 @@ QueryTreeNodePtr makeConstUInt8(
 {
     if (!is_deterministic && source_expression)
     {
-        auto dt = std::make_shared<DataTypeUInt8>();
+        auto dt = make_intrusive<DataTypeUInt8>();
         auto col = dt->createColumnConst(1, Field(static_cast<UInt64>(value ? 1 : 0)));
         const auto * col_const = typeid_cast<const ColumnConst *>(col.get());
         return std::make_shared<ConstantNode>(ConstantValue{col_const->getPtr(), std::move(dt)}, source_expression, false);
     }
-    return std::make_shared<ConstantNode>(Field(static_cast<UInt64>(value ? 1 : 0)), std::make_shared<DataTypeUInt8>());
+    return std::make_shared<ConstantNode>(Field(static_cast<UInt64>(value ? 1 : 0)), make_intrusive<DataTypeUInt8>());
 }
 
 QueryTreeNodePtr makeConstBoolLike(
@@ -209,7 +208,7 @@ bool hasDisallowedRewriteBodyNodes(const QueryTreeNodePtr & node)
     {
         if (!fn->isResolved() || !fn->isOrdinaryCall() || fn->getFunctionName() == "arrayJoin")
             return true;
-        if (auto func = fn->getFunction(); func && func->isStateful())
+        if (auto func = fn->getFunction(); func && (func->isStateful() || !func->isDeterministicInScopeOfQuery()))
             return true;
     }
 
@@ -829,93 +828,6 @@ QueryTreeNodePtr buildBaseMapAccess(
     return res;
 }
 
-QueryTreeNodePtr tryMatchPrefixExtract(
-    const QueryTreeNodePtr & out_k,
-    const IQueryTreeNode * k_source,
-    const String & k_name,
-    const QueryTreeNodePtr & inner_map,
-    const QueryTreeNodePtr & key_expr,
-    String & out_prefix)
-{
-    if (!out_k || !key_expr)
-        return nullptr;
-
-    /// FixedString prefix slicing pads trailing NUL bytes; restrict to variable-length String keys.
-    if (!isString(removeLowCardinality(out_k->getResultType())) || !isString(removeLowCardinality(key_expr->getResultType())))
-        return nullptr;
-
-    const auto * sub_fn = out_k->as<FunctionNode>();
-    if (!sub_fn || !sub_fn->isResolved() || !sub_fn->isOrdinaryCall())
-        return nullptr;
-
-    const String & sub_name = sub_fn->getFunctionName();
-    if (sub_name != "substring" && sub_name != "substr" && sub_name != "substringUTF8")
-        return nullptr;
-
-    const auto & sub_args = sub_fn->getArguments().getNodes();
-    if (sub_args.size() != 2 || !isLambdaParamNode(sub_args[0], k_source, k_name))
-        return nullptr;
-    if (!isString(removeLowCardinality(sub_args[0]->getResultType())))
-        return nullptr;
-
-    const auto * offset_const = sub_args[1]->as<ConstantNode>();
-    if (!offset_const || offset_const->isNull())
-        return nullptr;
-
-    Int64 offset_val = 0;
-    const auto & offset_field = offset_const->getValue();
-    if (offset_field.getType() == Field::Types::UInt64)
-        offset_val = static_cast<Int64>(offset_field.safeGet<UInt64>());
-    else if (offset_field.getType() == Field::Types::Int64)
-        offset_val = offset_field.safeGet<Int64>();
-    else
-        return nullptr;
-
-    const auto * filter_fn = inner_map ? inner_map->as<FunctionNode>() : nullptr;
-    if (!filter_fn || !filter_fn->isResolved() || !filter_fn->isOrdinaryCall() || filter_fn->getFunctionName() != "mapFilter")
-        return nullptr;
-
-    const auto & filter_args = filter_fn->getArguments().getNodes();
-    if (filter_args.size() != 2)
-        return nullptr;
-
-    const auto * filter_lambda = filter_args[0]->as<LambdaNode>();
-    if (!filter_lambda || filter_lambda->getArguments().getNames().size() != 2 || !filter_lambda->getExpression())
-        return nullptr;
-
-    const auto * sw_fn = filter_lambda->getExpression()->as<FunctionNode>();
-    if (!sw_fn || !sw_fn->isResolved() || !sw_fn->isOrdinaryCall() || sw_fn->getFunctionName() != "startsWith")
-        return nullptr;
-
-    const auto & sw_args = sw_fn->getArguments().getNodes();
-    if (sw_args.size() != 2)
-        return nullptr;
-
-    const auto * f_lambda_args = &filter_lambda->getArguments();
-    const String & fk_name = filter_lambda->getArguments().getNames()[0];
-    if (!isLambdaParamNode(sw_args[0], f_lambda_args, fk_name))
-        return nullptr;
-    if (!isString(removeLowCardinality(sw_args[0]->getResultType())))
-        return nullptr;
-
-    const auto * prefix_const = sw_args[1]->as<ConstantNode>();
-    if (!prefix_const || prefix_const->isNull() || prefix_const->getValue().getType() != Field::Types::String)
-        return nullptr;
-
-    const String & prefix = prefix_const->getValue().safeGet<String>();
-    if (prefix.empty() || offset_val != static_cast<Int64>(prefix.size() + 1))
-        return nullptr;
-
-    for (unsigned char ch : prefix)
-    {
-        if (ch >= 0x80)
-            return nullptr;
-    }
-
-    out_prefix = prefix;
-    return filter_args[1];
-}
-
 QueryTreeNodePtr tryPushMapAccess(
     const QueryTreeNodePtr & map_expr,
     const QueryTreeNodePtr & key_expr,
@@ -1053,90 +965,41 @@ QueryTreeNodePtr tryPushMapAccess(
             if (!key_arg)
                 return nullptr;
 
-            const bool uses_v = referencesLambdaParam(pred, lambda_args_ptr, v_name);
-            if (uses_v && !ctx.short_circuit_enabled)
+            /// With duplicate keys a value predicate can discard the first match and keep a later one.
+            if (referencesLambdaParam(pred, lambda_args_ptr, v_name))
                 return nullptr;
 
             ctx.applied_rule = true;
+            QueryTreeNodePtr pred_k = substituteAndFoldExpr(
+                pred, lambda_args_ptr, k_name, key_arg, nullptr, {}, nullptr, ctx.query_context, ctx.fold_cfg);
+            pred_k = convertConditionToNonNullableUInt8(std::move(pred_k), ctx.query_context, ctx.fold_cfg);
+            const bool pred_det = isExprDeterministic(pred_k);
 
-            if (!uses_v)
+            if (auto b = tryCollapseCondition(pred_k, ctx.fold_cfg))
             {
-                QueryTreeNodePtr pred_k = substituteAndFoldExpr(
-                    pred, lambda_args_ptr, k_name, key_arg, nullptr, {}, nullptr, ctx.query_context, ctx.fold_cfg);
-                pred_k = convertConditionToNonNullableUInt8(std::move(pred_k), ctx.query_context, ctx.fold_cfg);
-                const bool pred_det = isExprDeterministic(pred_k);
-
-                if (auto b = tryCollapseCondition(pred_k, ctx.fold_cfg))
-                {
-                    if (!*b)
-                    {
-                        if (kind == MapAccessKind::ContainsKey)
-                            return makeConstUInt8(false, pred_det, pred_k);
-                        return makeMapDefaultConstant(value_type, pred_det, pred_k);
-                    }
-                    return preserveNonDeterminismIfConstant(
-                        tryPushMapAccess(inner_map, key_arg, kind, ctx, depth + 1), pred_det, pred_k);
-                }
-
-                QueryTreeNodePtr inner_res = tryPushMapAccess(inner_map, key_arg, kind, ctx, depth + 1);
-                if (!inner_res)
-                    return nullptr;
-
-                if (kind == MapAccessKind::ContainsKey)
-                    return localFoldOnly(
-                        createResolvedFunction(ctx.query_context, "and", {pred_k, inner_res}),
-                        ctx.query_context,
-                        ctx.fold_cfg);
-
-                inner_res = castResultIfNeeded(std::move(inner_res), value_type, ctx.query_context, ctx.fold_cfg);
-                return localFoldOnly(
-                    createResolvedFunction(ctx.query_context, "if", {pred_k, inner_res, makeMapDefaultConstant(value_type)}),
-                    ctx.query_context,
-                    ctx.fold_cfg);
-            }
-
-            QueryTreeNodePtr inner_has = tryPushMapAccess(inner_map, key_arg, MapAccessKind::ContainsKey, ctx, depth + 1);
-            if (!inner_has)
-                return nullptr;
-            if (auto has_const = tryCollapseCondition(inner_has, ctx.fold_cfg); has_const && !*has_const)
-            {
-                const bool has_det = isExprDeterministic(inner_has);
-                return (kind == MapAccessKind::ContainsKey)
-                    ? makeConstUInt8(false, has_det, inner_has)
-                    : makeMapDefaultConstant(value_type, has_det, inner_has);
-            }
-
-            QueryTreeNodePtr inner_val = tryPushMapAccess(inner_map, key_arg, MapAccessKind::ArrayElement, ctx, depth + 1);
-            if (!inner_val)
-                return nullptr;
-            inner_val = castResultIfNeeded(std::move(inner_val), value_type, ctx.query_context, ctx.fold_cfg);
-
-            QueryTreeNodePtr pred_kv = substituteAndFoldExpr(
-                pred, lambda_args_ptr, k_name, key_arg, lambda_args_ptr, v_name, inner_val, ctx.query_context, ctx.fold_cfg);
-            pred_kv = convertConditionToNonNullableUInt8(std::move(pred_kv), ctx.query_context, ctx.fold_cfg);
-
-            QueryTreeNodePtr keep_cond = localFoldOnly(
-                createResolvedFunction(ctx.query_context, "and", {inner_has, pred_kv}),
-                ctx.query_context,
-                ctx.fold_cfg);
-
-            if (auto b = tryCollapseCondition(keep_cond, ctx.fold_cfg))
-            {
-                const bool cond_det = isExprDeterministic(keep_cond);
                 if (!*b)
-                    return (kind == MapAccessKind::ContainsKey)
-                        ? makeConstUInt8(false, cond_det, keep_cond)
-                        : makeMapDefaultConstant(value_type, cond_det, keep_cond);
-                return (kind == MapAccessKind::ContainsKey)
-                    ? makeConstUInt8(true, cond_det, keep_cond)
-                    : preserveNonDeterminismIfConstant(std::move(inner_val), cond_det, keep_cond);
+                {
+                    if (kind == MapAccessKind::ContainsKey)
+                        return makeConstUInt8(false, pred_det, pred_k);
+                    return makeMapDefaultConstant(value_type, pred_det, pred_k);
+                }
+                return preserveNonDeterminismIfConstant(
+                    tryPushMapAccess(inner_map, key_arg, kind, ctx, depth + 1), pred_det, pred_k);
             }
+
+            QueryTreeNodePtr inner_res = tryPushMapAccess(inner_map, key_arg, kind, ctx, depth + 1);
+            if (!inner_res)
+                return nullptr;
 
             if (kind == MapAccessKind::ContainsKey)
-                return keep_cond;
+                return localFoldOnly(
+                    createResolvedFunction(ctx.query_context, "and", {pred_k, inner_res}),
+                    ctx.query_context,
+                    ctx.fold_cfg);
 
+            inner_res = castResultIfNeeded(std::move(inner_res), value_type, ctx.query_context, ctx.fold_cfg);
             return localFoldOnly(
-                createResolvedFunction(ctx.query_context, "if", {keep_cond, inner_val, makeMapDefaultConstant(value_type)}),
+                createResolvedFunction(ctx.query_context, "if", {pred_k, inner_res, makeMapDefaultConstant(value_type)}),
                 ctx.query_context,
                 ctx.fold_cfg);
         }
@@ -1164,35 +1027,8 @@ QueryTreeNodePtr tryPushMapAccess(
             if (!key_arg)
                 return nullptr;
 
-            QueryTreeNodePtr effective_map = inner_map;
-            QueryTreeNodePtr effective_key = key_arg;
-            bool matched_shape = false;
-
-            if (isLambdaParamNode(out_k, lambda_args_ptr, k_name))
-            {
-                auto inner_key_type = getMapKeyTypeOrNull(inner_map);
-                if (inner_key_type && inner_key_type->equals(*map_key_type))
-                    matched_shape = true;
-            }
-            else
-            {
-                String prefix;
-                if (QueryTreeNodePtr base_map = tryMatchPrefixExtract(out_k, lambda_args_ptr, k_name, inner_map, key_arg, prefix))
-                {
-                    if (!referencesLambdaParam(out_v, lambda_args_ptr, k_name))
-                    {
-                        auto prefix_node = std::make_shared<ConstantNode>(Field(prefix), std::make_shared<DataTypeString>());
-                        effective_key = localFoldOnly(
-                            createResolvedFunction(ctx.query_context, "concat", {std::move(prefix_node), key_arg->clone()}),
-                            ctx.query_context,
-                            ctx.fold_cfg);
-                        effective_map = std::move(base_map);
-                        matched_shape = true;
-                    }
-                }
-            }
-
-            if (matched_shape)
+            auto inner_key_type = getMapKeyTypeOrNull(inner_map);
+            if (isLambdaParamNode(out_k, lambda_args_ptr, k_name) && inner_key_type && inner_key_type->equals(*map_key_type))
             {
                 const bool uses_v = referencesLambdaParam(out_v, lambda_args_ptr, v_name);
                 if (kind == MapAccessKind::ArrayElement && uses_v && !ctx.short_circuit_enabled)
@@ -1200,23 +1036,23 @@ QueryTreeNodePtr tryPushMapAccess(
 
                 ctx.applied_rule = true;
                 if (kind == MapAccessKind::ContainsKey)
-                    return tryPushMapAccess(effective_map, effective_key, MapAccessKind::ContainsKey, ctx, depth + 1);
+                    return tryPushMapAccess(inner_map, key_arg, MapAccessKind::ContainsKey, ctx, depth + 1);
 
                 QueryTreeNodePtr out_v_k = substituteAndFoldExpr(
-                    out_v, lambda_args_ptr, k_name, effective_key, nullptr, {}, nullptr, ctx.query_context, ctx.fold_cfg);
+                    out_v, lambda_args_ptr, k_name, key_arg, nullptr, {}, nullptr, ctx.query_context, ctx.fold_cfg);
 
                 if (isLambdaParamNode(out_v_k, lambda_args_ptr, v_name))
                 {
-                    auto eff_val_type = getMapValueTypeOrNull(effective_map);
+                    auto eff_val_type = getMapValueTypeOrNull(inner_map);
                     if (!eff_val_type || !eff_val_type->equals(*value_type))
                         return buildBaseMapAccess(map_expr, key_expr, kind, ctx);
-                    return tryPushMapAccess(effective_map, effective_key, MapAccessKind::ArrayElement, ctx, depth + 1);
+                    return tryPushMapAccess(inner_map, key_arg, MapAccessKind::ArrayElement, ctx, depth + 1);
                 }
 
                 if (isDefaultConstantForType(out_v_k, value_type))
                     return out_v_k;
 
-                QueryTreeNodePtr inner_has = tryPushMapAccess(effective_map, effective_key, MapAccessKind::ContainsKey, ctx, depth + 1);
+                QueryTreeNodePtr inner_has = tryPushMapAccess(inner_map, key_arg, MapAccessKind::ContainsKey, ctx, depth + 1);
                 if (!inner_has)
                     return nullptr;
                 if (auto has_const = tryCollapseCondition(inner_has, ctx.fold_cfg); has_const && !*has_const)
@@ -1226,7 +1062,7 @@ QueryTreeNodePtr tryPushMapAccess(
                 if (referencesLambdaParam(out_v_k, lambda_args_ptr, v_name))
                 {
                     QueryTreeNodePtr inner_val = tryPushMapAccess(
-                        effective_map, effective_key, MapAccessKind::ArrayElement, ctx, depth + 1);
+                        inner_map, key_arg, MapAccessKind::ArrayElement, ctx, depth + 1);
                     if (!inner_val)
                         return nullptr;
                     out_v_final = substituteAndFoldExpr(
@@ -1605,9 +1441,9 @@ public:
             return;
 
         /// Constant keys only: guarantees pushdown stays table-local, wraps cleanly for RBAC
-        /// without tagging physical columns, and allows subcolumn / materialized-column passes.
+        /// without tagging physical columns, and allows subcolumn optimization.
         const auto * key_const = args[1]->as<ConstantNode>();
-        if (!key_const
+        if (!key_const || !key_const->isDeterministic()
             || key_const->isNull()
             || isNullableOrLowCardinalityNullable(key_const->getResultType())
             || isNothingOrNullableNothing(key_const->getResultType()))

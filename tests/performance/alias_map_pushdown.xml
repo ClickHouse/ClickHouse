@@ -1,0 +1,22 @@
+<test>
+    <create_query>
+        CREATE TABLE perf_alias_routes
+        (
+            service String,
+            raw Map(String, String),
+            attrs ALIAS mapFilter((k, v) -> k != 'hidden', mapUpdate(raw, map('service', service)))
+        ) ENGINE = MergeTree ORDER BY service
+    </create_query>
+    <fill_query>
+        INSERT INTO perf_alias_routes
+        SELECT toString(number % 100) AS service,
+               map('service', service, 'hidden', 'secret', 'host', toString(number), 'env', 'prod')
+        FROM numbers(200000)
+    </fill_query>
+    <query>SELECT count() FROM perf_alias_routes WHERE service = '7'</query>
+    <query>SELECT count() FROM perf_alias_routes WHERE raw['service'] = '7'</query>
+    <query>SELECT count() FROM perf_alias_routes WHERE attrs['service'] = '7' SETTINGS optimize_map_alias_pushdown = 0</query>
+    <query>SELECT count() FROM perf_alias_routes WHERE attrs['service'] = '7' SETTINGS optimize_map_alias_pushdown = 1</query>
+    <query>SELECT count() FROM perf_alias_routes WHERE attrs['hidden'] = 'secret' SETTINGS optimize_map_alias_pushdown = 1</query>
+    <drop_query>DROP TABLE IF EXISTS perf_alias_routes</drop_query>
+</test>

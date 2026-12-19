@@ -4818,7 +4818,6 @@ void Context::makeQueryContext()
     runtime_filter_lookup = createRuntimeFilterLookup();
     columns_cache_write_budget = std::make_shared<ColumnsCacheWriteBudget>();
     query_max_threads_snapshot = std::make_shared<QueryMaxThreadsSnapshot>();
-    query_has_non_deterministic_alias = std::make_shared<std::atomic<bool>>(false);
     /// A new query gets its own scheduling group on first use; its parts join it with `setParentSchedulingGroup`.
     scheduling_group.reset();
     parent_scheduling_group.reset();
@@ -6736,17 +6735,6 @@ void Context::setCanUseQueryResultCache(bool can_use_query_result_cache_)
 bool Context::getCanUseQueryResultCache() const
 {
     return can_use_query_result_cache;
-}
-
-bool Context::queryHasNonDeterministicAlias() const
-{
-    return query_has_non_deterministic_alias && query_has_non_deterministic_alias->load(std::memory_order_relaxed);
-}
-
-void Context::markQueryHasNonDeterministicAlias() const
-{
-    if (query_has_non_deterministic_alias)
-        query_has_non_deterministic_alias->store(true, std::memory_order_relaxed);
 }
 
 void Context::setAsynchronousMetrics(AsynchronousMetrics * asynchronous_metrics_)
@@ -11094,12 +11082,6 @@ void Context::shareQueryMaxThreadsSnapshot(const Context & from)
 {
     if (from.query_max_threads_snapshot)
         query_max_threads_snapshot = from.query_max_threads_snapshot;
-}
-
-void Context::shareQueryNonDeterministicAliasFlag(const Context & from)
-{
-    if (from.query_has_non_deterministic_alias)
-        query_has_non_deterministic_alias = from.query_has_non_deterministic_alias;
 }
 
 UInt64 Context::getClientProtocolVersion() const
