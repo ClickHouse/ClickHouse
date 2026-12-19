@@ -166,6 +166,10 @@ public:
     /// its memory settings. Re-calling it on config reload keeps both values in sync.
     void setDynamicHardLimitSettings(Int64 ceiling, double ratio);
 
+    /// On a system with 3 to 4 GiB of memory, purge the pages that jemalloc keeps after a free and correct the global memory
+    /// tracker, which counts them as used. Call it before planning a query from the free memory (threads, spill thresholds).
+    static void releaseFreedPagesOnLowMemorySystem();
+
     ~MemoryWorker();
 private:
     struct MemoryUsage
@@ -318,6 +322,10 @@ private:
     void purgeDirtyPagesThread();
     void setDirtyDecayForAllArenas(size_t decay_ms);
 
+    /// Purges the dirty pages if they take more than a few MiB; returns the dirty bytes left.
+    size_t purgeFreedPagesOnLowMemorySystem();
+    void releaseFreedPages();
+
     ThreadFromGlobalPool purge_dirty_pages_thread;
 
     /// State machine for dynamic dirty pages decay control
@@ -331,6 +339,18 @@ private:
 
     /// Used to notify the purging thread about actions to take
     std::atomic<bool> purge_dirty_pages = false;
+
+    /// More than one query is running, so the freed pages are not kept. Set by the update thread, applied by the purging thread.
+    std::atomic<bool> concurrent_queries = false;
+
+    /// Guarded by `rss_update_mutex`: a purge-before-measure tick requested by `releaseFreedPages`, and its outcome.
+    bool release_freed_pages_requested = false;
+    UInt64 completed_ticks = 0;
+    bool last_tick_failed = false;
+    size_t last_tick_dirty_bytes_left = 0;
+    /// The dirty pages that the tracker counted as used at the last successful correction.
+    size_t dirty_bytes_at_correction = 0;
+    std::condition_variable tick_done_cv;
 
     /// Current state of the decay control state machine
     std::atomic<DecayState> decay_state{DecayState::Enabled};
