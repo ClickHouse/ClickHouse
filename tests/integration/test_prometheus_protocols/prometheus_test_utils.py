@@ -15,6 +15,11 @@ PRESETS_DIR = os.path.join(os.path.dirname(os.path.realpath(__file__)), "presets
 sys.path.insert(1, os.path.join(os.path.dirname(os.path.realpath(__file__)), "pb2"))
 import prompb.remote_pb2 as remote_pb2
 import prompb.types_pb2 as types_pb2
+import prompb.io.prometheus.write.v2.types_pb2 as write_v2_pb2
+
+
+WRITE_V1_CONTENT_TYPE = "application/x-protobuf;proto=prometheus.WriteRequest"
+WRITE_V2_CONTENT_TYPE = "application/x-protobuf;proto=io.prometheus.write.v2.Request"
 
 
 # Converts time series data
@@ -35,6 +40,34 @@ def convert_time_series_to_protobuf(time_series):
                 types_pb2.Sample(timestamp=timestamp_ms, value=value)
             )
         write_request.timeseries.append(dest_timeseries)
+    return write_request
+
+
+# Converts time series data
+# [ ({'label_name1': 'label_value1', ...}, {timestamp1: value1, ...} ), ... ]
+# to a protobuf message of type write_v2_pb2.Request.
+def convert_time_series_to_write_v2_protobuf(time_series):
+    write_request = write_v2_pb2.Request()
+    symbols = {"": 0}
+    write_request.symbols.append("")
+
+    def symbolize(text):
+        ref = symbols.get(text)
+        if ref is None:
+            ref = len(write_request.symbols)
+            symbols[text] = ref
+            write_request.symbols.append(text)
+        return ref
+
+    for src_timeseries in time_series:
+        (src_labels, src_samples) = src_timeseries
+        dest_timeseries = write_request.timeseries.add()
+        for label_name, label_value in src_labels.items():
+            dest_timeseries.labels_refs.append(symbolize(label_name))
+            dest_timeseries.labels_refs.append(symbolize(label_value))
+        for timestamp, value in src_samples.items():
+            timestamp_ms = int(round(timestamp * 1000))
+            dest_timeseries.samples.add(timestamp=timestamp_ms, value=value)
     return write_request
 
 
@@ -153,11 +186,46 @@ def get_response_to_remote_write(
     return response
 
 
+# Sends a protobuf message of type write_v2_pb2.Request to specified host and port via the RemoteWrite 2.0 protocol
+# and returns the response without checking it.
+def get_response_to_remote_write_v2(
+    host, port, path, write_request_proto, content_encoding="snappy"
+):
+    return get_response_to_remote_write(
+        host,
+        port,
+        path,
+        write_request_proto,
+        content_encoding=content_encoding,
+        content_type=WRITE_V2_CONTENT_TYPE,
+        headers={"X-Prometheus-Remote-Write-Version": "2.0.0"},
+    )
+
+
 def check_remote_write_response(response):
     # The status code SHOULD be 204 HTTP No Content. (https://prometheus.io/docs/specs/prw/remote_write_spec_2_0/#response)
     if response.status_code != requests.codes.no_content:
         print(f"Response: {response.text}")
         raise Exception(f"Got unexpected status code {response.status_code}")
+
+
+# Checks the headers of a response to a RemoteWrite 2.0 request which tell how much of the request was written.
+def assert_remote_write_v2_written_headers(
+    response, samples_written, histograms_written=0
+):
+    assert response.headers.get("X-Prometheus-Remote-Write-Samples-Written") == str(
+        samples_written
+    )
+    assert response.headers.get("X-Prometheus-Remote-Write-Histograms-Written") == str(
+        histograms_written
+    )
+    assert response.headers.get("X-Prometheus-Remote-Write-Exemplars-Written") == "0"
+
+
+# Checks that a response has none of those headers.
+def assert_no_remote_write_v2_written_headers(response):
+    for kind in ("Samples", "Histograms", "Exemplars"):
+        assert f"X-Prometheus-Remote-Write-{kind}-Written" not in response.headers
 
 
 # Prepares a protobuf of type remote_pb2.ReadRequest to read time series via the RemoteRead protocol.
