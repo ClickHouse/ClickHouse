@@ -50,8 +50,6 @@ protected:
     /// See `refuseGatedCodecs`.
     bool refuse_gated_codecs = false;
 
-    UInt64 statistics_hint = 0;
-
     /// Read compressed data into compressed_buffer. Get size of decompressed data from block header. Checksum if need.
     ///
     /// If always_copy is true then even if the compressed block is already stored in compressed_in.buffer()
@@ -137,9 +135,6 @@ public:
     /// Makes the buffer append the range in the file, [offset, offset + compressed size with the header and the checksum),
     /// of every block it decompresses or takes decompressed from a cache, every time it loads it. `nullptr` stops it.
     void setRangesReadSink(CompressedBlockRanges * ranges_read_) { ranges_read = ranges_read_; }
-
-    /// Identifies the column this buffer reads, see LZ4StatisticsHint.h.
-    void setStatisticsHint(UInt64 hint) { statistics_hint = hint; }
 
     /// Some compressed read buffer can do useful seek operation
     virtual void seek(size_t /* offset_in_compressed_file */, size_t /* offset_in_decompressed_block */);
