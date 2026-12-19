@@ -6,7 +6,7 @@
 
 namespace Poco::JSON { class Object; }
 #include <Parsers/SyncReplicaMode.h>
-#include <Server/ServerType.h>
+#include <Common/ServerType.h>
 #include <base/EnumReflection.h>
 
 #include "config.h"

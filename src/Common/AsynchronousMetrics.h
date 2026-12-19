@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Server/ServerType.h>
+#include <Common/ServerType.h>
 #include <Common/AsynchronousMetricsKeyValuesMode.h>
 #include <Common/CgroupsMemoryUsageObserver.h>
 #include <Common/MemoryStatisticsOS.h>

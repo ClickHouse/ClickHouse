@@ -120,7 +120,6 @@ EXCEPTIONS = {
     ("src/Parsers/ASTWindowDefinition.h", "Interpreters/WindowDescription.h"),
 
 
-    ("src/Parsers/ASTSystemQuery.h", "Server/ServerType.h"),
 
 
 

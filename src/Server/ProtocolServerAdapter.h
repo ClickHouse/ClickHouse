@@ -2,7 +2,7 @@
 
 #include "config.h"
 
-#include <Server/ServerType.h>
+#include <Common/ServerType.h>
 
 #include <base/types.h>
 #include <memory>
