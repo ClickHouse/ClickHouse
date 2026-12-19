@@ -1,0 +1,7 @@
+policy on a view of a keyed recursive cte, by a user who can see only the view
+ok
+policy on a view of a keyed recursive cte, with a blending table named as its accumulated state
+ok
+1
+2
+3

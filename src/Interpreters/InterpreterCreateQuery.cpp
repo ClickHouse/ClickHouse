@@ -12,6 +12,7 @@
 #include <Disks/DiskFromAST.h>
 
 #include <Core/Settings.h>
+#include <Interpreters/Access/checkRowPolicyForBlendingEngine.h>
 #include <Interpreters/InterpreterAlterQuery.h>
 #include <Parsers/ASTOrderByElement.h>
 #include <Interpreters/MergeTreeTransaction/VersionMetadata.h>
@@ -3466,6 +3467,9 @@ try
 {
     validateVirtualColumns(storage, create, mode, context);
     checkForUnsupportedColumns(storage, create, mode, context, is_temporary);
+    /// A policy can be created before its table, and then nobody was told that a merge undoes it
+    if (isFreshDefinition(mode))
+        checkNoRowPolicyForBlendingEngine(storage, storage.getStorageID(), /*include_database_policies=*/ true, context);
 }
 catch (...)
 {
