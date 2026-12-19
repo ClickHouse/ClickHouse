@@ -7,7 +7,8 @@
 /** Reading of geometries in the Well-Known Text format (WKT).
   *
   * The accepted syntax is the one of the reader of Boost.Geometry (`boost::geometry::read_wkt`) for the same kind
-  * of geometry, with its liberties, and the result is the same geometry. In short:
+  * of geometry, with its liberties, and the result is the same geometry, except that every subnormal coordinate is read.
+  * In short:
   *
   * - The text is split into tokens by spaces, tabs, line feeds and carriage returns (no other whitespace);
   *   a comma and a parenthesis is a token by itself.
@@ -24,7 +25,7 @@
   * - A coordinate is a decimal number with an optional sign, fraction and exponent (`-1`, `+.5`, `1.`, `1e-3`),
   *   a hexadecimal floating-point number (`0x1.8p1`), or `inf`, `infinity`, `nan` with an optional sign in any letter case.
   *   A decimal number is converted to the nearest `Float64`. A decimal number is rejected if it is too large for `Float64`,
-  *   or if the nearest `Float64` is subnormal or zero and is not equal to the number exactly (so `1e-310` is rejected).
+  *   or if it is not zero and the nearest `Float64` is zero (so `1e-400` is rejected).
   *
   * A text that is not accepted is reported by the exception `CANNOT_PARSE_TEXT`
   * with the same description of the error as the one of Boost.Geometry.
