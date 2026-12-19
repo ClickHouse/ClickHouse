@@ -90,7 +90,7 @@ public:
         {
             row_output_format->writePrefixIfNeeded();
             row_output_format->writeRow(columns, i);
-            row_output_format->finalize();
+            row_output_format->finalizeUnlocked();
             if (no_newline)
             {
                 /// Strip a single trailing newline, but only when this row actually emitted at least one byte.

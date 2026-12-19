@@ -81,6 +81,7 @@ The service includes three system roles. You can't edit or delete these. See [In
 | Manage alerts | ✓ | ✓ | |
 | Manage webhooks | ✓ | ✓ | |
 | Manage notebooks | ✓ | ✓ | |
+| Manage apps | ✓ | ✓ | |
 | Update team settings | ✓ | ✓ | |
 | Create/delete teams | ✓ | | |
 | Manage users and invitations | ✓ | | |
@@ -156,6 +157,7 @@ The resource types you can control are:
 - **[Alerts](/clickstack/observability/features/alerts)** — alert rules and their notification settings.
 - **Webhooks** — outbound notification destinations (such as Slack, PagerDuty, and generic HTTP endpoints) that [alerts](/clickstack/observability/features/alerts) deliver to. This doesn't refer to the observability API.
 - **Notebooks** — collaborative investigation notebooks.
+- **[Apps](/clickstack/observability/features/apps/overview)** — interactive apps built on your observability data. Shown only when Apps are enabled for the service.
 
 ### Administrative permissions {#administrative-permissions}
 
@@ -166,7 +168,7 @@ In addition to resource permissions, each role includes two administrative setti
 
 ### Fine-grained access rules {#fine-grained-access-rules}
 
-Dashboards, Saved Searches, Sources, and Notebooks support fine-grained controls that restrict access to individual resources within a category. Use these when you need to limit a role to specific resources rather than granting blanket access to the entire resource type.
+Dashboards, Saved Searches, Sources, Notebooks, and Apps support fine-grained controls that restrict access to individual resources within a category. Use these when you need to limit a role to specific resources rather than granting blanket access to the entire resource type.
 
 #### Default access vs. fine-grained controls {#access-control-modes}
 
