@@ -368,4 +368,6 @@ private:
 static constexpr std::string_view TEXT_INDEX_VIRTUAL_COLUMN_PREFIX = "__text_index_";
 bool isTextIndexVirtualColumn(const String & column_name);
 
+bool prepareSetsForDefaultValueEvaluation(const ActionsDAG & subdag, const ContextPtr & context);
+
 }

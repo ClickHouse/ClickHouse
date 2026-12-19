@@ -2177,7 +2177,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
 /// Whether the sub-DAG may be evaluated on a default value to decide if a missing map key or JSON path
 /// makes the predicate false. That evaluation runs `FunctionIn`, which needs every `IN` set in the
 /// sub-DAG to exist, so build them here - but only sets index analysis is allowed to consult at all.
-static bool prepareSetsForDefaultValueEvaluation(const ActionsDAG & subdag, const ContextPtr & context)
+bool prepareSetsForDefaultValueEvaluation(const ActionsDAG & subdag, const ContextPtr & context)
 {
     for (const auto & node : subdag.getNodes())
     {
