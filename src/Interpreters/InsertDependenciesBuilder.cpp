@@ -724,7 +724,11 @@ private:
             /// - convert types of columns that are present in input header
             /// - extract subcolumns that are require for adding defaults
             /// - add missing defaults for columns that are present in result header but not in input header
-            auto to_convert = construct_columns_to_convert(input.getColumnsWithTypeAndName(), result_metadata->getSampleBlock().getColumnsWithTypeAndName());
+            /// The defaults below read the `EPHEMERAL` columns too, so they are converted to their declared types as well.
+            ColumnsWithTypeAndName target_columns;
+            for (const auto & column : result_metadata->getColumns().get(GetColumnsOptions::AllPhysicalAndEphemeral))
+                target_columns.emplace_back(column.type->createColumn(), column.type, column.name);
+            auto to_convert = construct_columns_to_convert(input.getColumnsWithTypeAndName(), target_columns);
 
             auto converting_types_dag = ActionsDAG::makeConvertingActions(
                 input.getColumnsWithTypeAndName(),
@@ -2204,6 +2208,7 @@ Chain InsertDependenciesBuilder::createSinkImpl(StorageIDMaybeEmpty view_id) con
         auto sink = getWriteSession(view_id)->createSink();
         sink->setRuntimeData(thread_groups.at(view_id));
         sink->setHasDependentMaterializedViews(has_dependent_materialized_views);
+        sink->setCheckPreconditionsOnStart(view_id != root_view);
         result.addSink(std::move(sink));
     }
 

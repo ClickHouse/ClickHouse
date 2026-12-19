@@ -129,6 +129,8 @@ public:
 
     void logQueryView(StorageID view_id, std::exception_ptr exception, bool before_start = false) const;
     StorageIDMaybeEmpty getRootViewID() const { return root_view; }
+    /// The metadata of the destination table the chains are built with.
+    StorageMetadataPtr getDestinationMetadata() const { return metadata_snapshots.at(init_table_id); }
 
     const auto & getSquashingProcessors() const { return squashing_processors; }
 
