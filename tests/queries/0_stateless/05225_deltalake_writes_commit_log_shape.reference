@@ -43,3 +43,17 @@ rows in file: 4
 10
 versions after a 0-row INSERT: 00000000000000000000.json 00000000000000000001.json 
 data files: 3
+==== checkpoints: one every delta.checkpointInterval commits (10 by default)
+checkpoints after 25 INSERTs: 10 20 
+_last_checkpoint version: 20
+-- the table reads back from the checkpoint once commits 0 to 20 are removed
+25	325
+-- delta.checkpointInterval = 4
+checkpoints after 9 INSERTs: 4 8 
+9	45
+-- a failed checkpoint is logged and the INSERT still succeeds (a directory occupies the checkpoint path of version 2)
+Failed to write the checkpoint at version 2
+versions: 00000000000000000000.json 00000000000000000001.json 00000000000000000002.json 00000000000000000003.json 00000000000000000004.json 
+checkpoint files: 00000000000000000004.checkpoint.parquet 
+data files: 4
+4	10
