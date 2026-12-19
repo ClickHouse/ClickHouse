@@ -34,6 +34,8 @@ If you use a [Shared VPC](/products/bring-your-own-cloud/onboarding/customizatio
 
 For the exact role definitions, see the [Terraform module](https://github.com/ClickHouse/terraform-google-byoc-onboarding/blob/main/roles.tf).
 
+With [customer-managed IAM](/products/bring-your-own-cloud/onboarding/customization-gcp#customer-managed-iam-gcp), ClickHouse Cloud does not get the IAM write permissions. `clickhouseIamRole` keeps only its read permissions. The module also removes `iam.serviceAccounts.actAs` from `clickhouseCommonRole`, `storage.buckets.setIamPolicy` from `clickhouseStorageRole`, `compute.subnetworks.setIamPolicy` from `clickhouseVPCWriteRole` and `cloudkms.cryptoKeys.setIamPolicy` from `clickhouseTdeRole`. You create the service accounts of the next section yourself, with the per-infra module. For the exact roles and grants, see the [per-infra module](https://github.com/ClickHouse/terraform-google-byoc-onboarding/tree/main/modules/per-infra-iam).
+
 ## Additional service accounts created by the controller {#additional-service-accounts-created-by-the-controller}
 
 In addition to the `clickhouse-management` service account created via Terraform, the controller creates several additional service accounts and roles for each BYOC infrastructure.
