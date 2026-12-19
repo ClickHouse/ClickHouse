@@ -33,7 +33,8 @@ std::optional<bool> deriveReverseOrder(const KeyDescription & primary_key, const
 
 /// Split ranges in data parts into non-intersecting (unique key ranges) and
 /// intersecting (overlapping key ranges that need FINAL merge).
-SplitPartsRangesResult splitPartsRanges(RangesInDataParts ranges_in_data_parts, bool in_reverse_order, const LoggerPtr & logger);
+SplitPartsRangesResult splitPartsRanges(
+    RangesInDataParts ranges_in_data_parts, bool in_reverse_order, const Context & context, const LoggerPtr & logger);
 
 struct SplitPartsWithRangesByPrimaryKeyResult
 {
@@ -69,12 +70,15 @@ SplitPartsWithRangesByPrimaryKeyResult splitPartsWithRangesByPrimaryKey(
   * the initial set of granules returned from the skip index by
   * looking for that initial set of PK ranges across all other newer parts.
   * If within_partition is true (all versions of a row are in one partition), granules are only added back from parts of the same partition.
+  * If can_stop_on_timeout is true, a timeout with `timeout_overflow_mode = 'break'` selects all ranges selected by the primary key.
   */
 RangesInDataParts findPKRangesForFinalAfterSkipIndex(
     const KeyDescription & primary_key,
     const KeyDescription & sorting_key,
     RangesInDataParts & ranges_in_data_parts,
     bool within_partition,
+    bool can_stop_on_timeout,
+    const Context & context,
     const LoggerPtr & logger);
 
 struct SplitPartsByRanges
@@ -95,17 +99,28 @@ struct SplitPartsByRanges
     [[nodiscard]] size_t numStreams() const;
 };
 
+/// The values of the primary indexes that `canSplitIntoLayersLikeStreams` leaves for the split, so that they are not loaded again.
+struct LoadedPartIndexes;
+using LoadedPartIndexesPtr = std::shared_ptr<LoadedPartIndexes>;
+
 SplitPartsByRanges splitIntersectingPartsRangesIntoLayers(
     RangesInDataParts ranges_in_data_parts,
     size_t max_layers,
     size_t max_columns_in_index,
     bool in_reverse_order,
-    const LoggerPtr & logger);
+    const Context & context,
+    const LoggerPtr & logger,
+    LoadedPartIndexesPtr loaded_indexes = nullptr);
 
 /// Whether `splitIntersectingPartsRangesIntoLayers` would likely read the parts like the streams of a plain read in order:
 /// parts overlap by at most a granule, and the key changes at the layer borders and between most neighbouring marks.
 bool canSplitIntoLayersLikeStreams(
-    const RangesInDataParts & ranges_in_data_parts, size_t max_layers, size_t max_columns_in_index, bool in_reverse_order);
+    const RangesInDataParts & ranges_in_data_parts,
+    size_t max_layers,
+    size_t max_columns_in_index,
+    bool in_reverse_order,
+    const Context & context,
+    LoadedPartIndexesPtr & loaded_indexes);
 
 Pipes readByLayers(
     SplitPartsByRanges split_ranges,
