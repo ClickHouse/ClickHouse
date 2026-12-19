@@ -130,6 +130,7 @@ $CLICKHOUSE_CLIENT -q "
 explain_whatif t_hypo_tok_null_uniq "minmax" "s = 'error-1'"
 explain_whatif t_hypo_rng "minmax" "(s <= 10 OR s >= 10) AND t = 'x'" "s, t"
 explain_whatif t_hypo_rng_null "minmax" "(s <= 10 OR s >= 10) AND t = 'x'" "s, t"
+explain_whatif t_hypo_rng_null "minmax" "t = 'x'" "s, t"
 
 $CLICKHOUSE_CLIENT -q "DROP TABLE t_hypo_tok_all"
 $CLICKHOUSE_CLIENT -q "DROP TABLE t_hypo_tok_none"
