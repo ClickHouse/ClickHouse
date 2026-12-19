@@ -9,8 +9,8 @@ python3 "$CUR_DIR"/06314_native_client_zero_version_distributed.python
 
 $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS query_log"
 
-# The `Insert` row is the query the crafted client sent; the `Select` rows of the same `log_comment`
-# are the queries this server sent to `127.0.0.2`.
+# The `Insert` row is the query the crafted client sent; the `Select` and `Describe` rows of the same
+# `log_comment` are the queries this server sent to `127.0.0.2`.
 $CLICKHOUSE_CLIENT -q "
     SELECT log_comment, client_version_major, client_version_minor, client_version_patch, client_revision
     FROM system.query_log
@@ -37,13 +37,13 @@ $CLICKHOUSE_CLIENT -q "
     ORDER BY log_comment
 "
 
-# The queries this server sent to `127.0.0.2` for each case: at least one, and all of them carry the
-# version that the initiator forwarded.
+# The queries this server sent to `127.0.0.2` for each case: a `Select` that returned the one row of
+# `system.one`, and all of them carry the version that the initiator forwarded.
 $CLICKHOUSE_CLIENT -q "
     WITH splitByChar('.', version()) AS server_version
     SELECT
         log_comment,
-        count() > 0,
+        maxIf(result_rows, query_kind = 'Select') = 1,
         countIf(
             (client_version_major, client_version_minor, client_version_patch, client_revision)
             != if(log_comment = 'client_version_24_9_1',
