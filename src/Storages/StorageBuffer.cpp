@@ -5,6 +5,8 @@
 #include <Access/ContextAccess.h>
 #include <Columns/ColumnConst.h>
 #include <Common/CurrentThread.h>
+#include <Analyzer/QueryTreeBuilder.h>
+#include <Analyzer/Resolve/QueryAnalyzer.h>
 #include <Analyzer/TableNode.h>
 #include <Analyzer/Utils.h>
 #include <Interpreters/Context.h>
@@ -19,9 +21,11 @@
 #include <Interpreters/ExpressionActions.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTExpressionList.h>
+#include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTInsertQuery.h>
 #include <Parsers/ASTLiteral.h>
+#include <Planner/CollectTableExpressionData.h>
 #include <Planner/PlannerContext.h>
 #include <Planner/Utils.h>
 #include <Processors/Executors/PushingPipelineExecutor.h>
@@ -39,6 +43,7 @@
 #include <Processors/Transforms/ReverseTransform.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
+#include <DataTypes/NestedUtils.h>
 #include <Storages/AlterCommands.h>
 #include <Storages/ColumnDefault.h>
 #include <Storages/StorageAlias.h>
@@ -224,6 +229,59 @@ void restoreWriteIdentity(const ContextMutablePtr & insert_context, const Buffer
         insert_context->setForwardedFor(identity.forwarded_for);
     if (identity.normalized_query_hash != 0)
         insert_context->setNormalizedQueryHash(identity.normalized_query_hash);
+}
+
+/// Actions calculating `expression_list` from the destination's columns, `ALIAS` columns from their expressions.
+struct DestinationExpressions
+{
+    ActionsDAG actions;
+    NamesAndTypes inputs;
+};
+
+DestinationExpressions buildDestinationExpressions(
+    const ASTPtr & expression_list,
+    const StoragePtr & destination,
+    const TableLockHolder & destination_lock,
+    const StorageSnapshotPtr & destination_snapshot,
+    const ContextPtr & context)
+{
+    auto execution_context = Context::createCopy(context);
+    /// Column defaults are stored SQL: read table names in them as written.
+    execution_context->setAllowCompoundTableIdentifierQualification(false);
+    auto expression = buildQueryTree(expression_list, execution_context);
+
+    auto table = std::make_shared<TableNode>(destination, destination_lock, destination_snapshot);
+    QueryAnalyzer(false).resolve(expression, table, execution_context);
+
+    auto global_planner_context = std::make_shared<GlobalPlannerContext>(nullptr, nullptr, nullptr, FiltersForTableExpressionMap{});
+    auto planner_context = std::make_shared<PlannerContext>(execution_context, global_planner_context, SelectQueryOptions{});
+    collectSetsAndSourceColumns(expression, planner_context, /*keep_alias_columns=*/ false);
+
+    NamesAndTypes inputs;
+    if (const auto * table_expression_data = planner_context->getTableExpressionDataOrNull(table))
+        inputs = table_expression_data->getColumns();
+
+    ColumnsWithTypeAndName input_columns;
+    input_columns.reserve(inputs.size());
+    for (const auto & input : inputs)
+        input_columns.emplace_back(input.type, input.name);
+
+    auto actions = buildActionsDAGFromExpressionNode(expression, input_columns, planner_context, {}).first;
+    chassert(expression->getChildren().size() == actions.getOutputs().size());
+
+    NamesWithAliases result_columns;
+    for (size_t i = 0; i < expression->getChildren().size(); ++i)
+        result_columns.emplace_back(actions.getOutputs()[i]->result_name, expression_list->children[i]->getAliasOrColumnName());
+    actions.project(result_columns);
+
+    NameSet outputs;
+    for (const auto * output : actions.getOutputs())
+        outputs.insert(output->result_name);
+    for (const auto * input : actions.getInputs())
+        if (!outputs.contains(input->result_name))
+            actions.getOutputs().push_back(input);
+
+    return {std::move(actions), std::move(inputs)};
 }
 
 }
@@ -510,8 +568,42 @@ void StorageBuffer::read(
             return get_column(destination_snapshot, destination_columns, column_name);
         };
 
+        const auto & destination_columns_description = destination_metadata_snapshot->getColumns();
+        const bool reads_by_column_names = processed_stage <= QueryProcessingStage::FetchColumns && !destination->isRemote();
+
+        /// The destination column that serves a requested name the destination has as `ALIAS`, or as a subcolumn of one.
+        auto get_destination_owner = [&](const String & column_name) -> std::optional<NameAndTypePair>
+        {
+            if (!reads_by_column_names)
+                return {};
+
+            if (const auto * column = destination_columns_description.tryGet(column_name))
+            {
+                auto our_column = get_our_column(column_name);
+                if (column->default_desc.kind != ColumnDefaultKind::Alias || !our_column || our_column->isSubcolumn())
+                    return {};
+                return NameAndTypePair(column_name, column->type);
+            }
+
+            if (destination_columns_description.hasSubcolumn(GetColumnsOptions::AllPhysical, column_name))
+                return {};
+
+            for (const auto & [owner_name, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(column_name))
+            {
+                const auto * owner = destination_columns_description.tryGet(String(owner_name));
+                if (!owner || owner->default_desc.kind != ColumnDefaultKind::Alias)
+                    continue;
+                if (auto subcolumn_type = owner->type->tryGetSubcolumnType(subcolumn_name))
+                    return NameAndTypePair(String(owner_name), String(subcolumn_name), owner->type, subcolumn_type);
+            }
+
+            return {};
+        };
+
         const bool dst_has_same_structure = std::all_of(column_names.begin(), column_names.end(), [&](const String & column_name)
         {
+            if (get_destination_owner(column_name))
+                return false;
             auto dest_column = get_destination_column(column_name);
             if (!dest_column)
                 return false;
@@ -542,8 +634,26 @@ void StorageBuffer::read(
 
             Names columns_intersection = column_names;
             Block header_after_adding_defaults = header;
+            auto served_expressions = make_intrusive<ASTExpressionList>();
+            Names served_names;
             for (const String & column_name : column_names)
             {
+                if (auto owner = get_destination_owner(column_name))
+                {
+                    std::erase(columns_intersection, column_name);
+                    /// One name part: the exact column, also when its name has dots.
+                    ASTPtr value = make_intrusive<ASTIdentifier>(owner->getNameInStorage());
+                    if (owner->isSubcolumn())
+                        value = makeASTFunction("getSubcolumn", value, make_intrusive<ASTLiteral>(owner->getSubcolumnName()));
+                    auto cast = makeASTFunction("_CAST", value, make_intrusive<ASTLiteral>(owner->type->getName()));
+                    cast->setAlias(column_name);
+                    served_expressions->children.push_back(std::move(cast));
+                    served_names.push_back(column_name);
+                    if (auto our_column = get_our_column(column_name); our_column && !owner->type->equals(*our_column->type))
+                        header_after_adding_defaults.getByName(column_name) = ColumnWithTypeAndName(owner->type, column_name);
+                    continue;
+                }
+
                 auto dest_column = get_destination_column(column_name);
                 if (!dest_column)
                 {
@@ -557,6 +667,19 @@ void StorageBuffer::read(
                     LOG_WARNING(log, "Destination table {} has different type of column {} ({} != {}). Data from destination table are converted.", destination_id.getNameForLogs(), backQuoteIfNeed(column_name), dest_column->type->getName(), our_column->type->getName());
                     header_after_adding_defaults.getByName(column_name) = ColumnWithTypeAndName(dest_column->type, column_name);
                 }
+            }
+
+            Names columns_to_keep = columns_intersection;
+            std::optional<DestinationExpressions> served;
+            if (!served_names.empty())
+            {
+                served = buildDestinationExpressions(served_expressions, destination, destination_lock, destination_snapshot, local_context);
+                for (const auto & input : served->inputs)
+                    if (std::ranges::find(columns_intersection, input.name) == columns_intersection.end())
+                        columns_intersection.push_back(input.name);
+                /// Expressions without inputs still need the rows.
+                if (columns_intersection.empty())
+                    columns_intersection.push_back(ExpressionActions::getSmallestColumn(destination_columns_description.getAllPhysical()).name);
             }
 
             if (columns_intersection.empty())
@@ -617,6 +740,13 @@ void StorageBuffer::read(
                         filter_column_name = alias_name;
                         remove_filter_column = true;
                     }
+
+                    /// The destination `ALIAS` columns are calculated after the read, so the filter keeps their inputs.
+                    if (served)
+                        for (const auto & served_input : served->inputs)
+                            for (const auto * input : filter_dag.getInputs())
+                                if (input->result_name == served_input.name && !filter_dag.tryFindInOutputs(input->result_name))
+                                    filter_dag.getOutputs().push_back(input);
 
                     Names filter_outputs;
                     std::vector<size_t> passthrough_positions;
@@ -687,6 +817,20 @@ void StorageBuffer::read(
                       * This conversion is not applicable for processed_stage > FetchColumns.
                       * Instead, we rely on the converting actions at the end of this function.
                       */
+                    if (served)
+                    {
+                        ActionsDAG served_actions(query_plan.getCurrentHeader()->getColumnsWithTypeAndName());
+                        served_actions = ActionsDAG::merge(std::move(served_actions), std::move(served->actions));
+                        /// A filter forwarded into the read drops the requested columns only it uses.
+                        std::erase_if(columns_to_keep, [&](const String & name) { return !query_plan.getCurrentHeader()->has(name); });
+                        columns_to_keep.insert(columns_to_keep.end(), served_names.begin(), served_names.end());
+                        served_actions.removeUnusedActions(columns_to_keep, /*allow_remove_inputs=*/ false);
+
+                        auto calculating = std::make_unique<ExpressionStep>(query_plan.getCurrentHeader(), std::move(served_actions));
+                        calculating->setStepDescription("Calculate ALIAS columns of destination table");
+                        query_plan.addStep(std::move(calculating));
+                    }
+
                     auto actions = addMissingDefaults(
                             *query_plan.getCurrentHeader(),
                             header_after_adding_defaults.getNamesAndTypesList(),
