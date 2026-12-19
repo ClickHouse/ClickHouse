@@ -1,1 +1,10 @@
 LOADED	0
+d_04146_load_complex_shards	LOADED	150000
+d_04146_load_complex_upd	LOADED	150000
+d_04146_load_shards	LOADED	150000
+d_04146_load_upd	LOADED	150000
+upd	200000
+shards	200000
+complex_upd	200000
+complex_shards	200000
+scan	1	1	1	1
