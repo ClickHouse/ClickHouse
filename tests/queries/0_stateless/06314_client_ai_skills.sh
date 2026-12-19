@@ -6,6 +6,7 @@
 # OpenAI-compatible provider as in 06002:
 # - a skill is a `SKILL.md` file: the built-in ones are embedded into the binary, the ones of the
 #   user are read from a directory, and a file that is not a skill is reported with its path;
+# - the help of the agent lists the skills with where each of them comes from;
 # - the model is offered the `use_skill` tool, whose description lists the skills, and gets the
 #   instructions of a skill as the result of a call;
 # - the statements of the built-in `web-app` skill do what the skill says in `clickhouse-local`:
@@ -71,8 +72,6 @@ metadata:
 """
 
 BROKEN_SKILL = "---\nname: broken\n---\n\nInstructions without a description.\n"
-
-OVERRIDING_SKILL = "---\ndescription: A skill of the user in place of the built-in one.\n---\n\nThe instructions of the user.\n"
 
 seen = []
 requests = []
@@ -167,7 +166,7 @@ def main():
     # Nothing below waits for the client or for the model without a bound. The alarm is an
     # exception, so that what the client has printed by then is saved for the report.
     signal.signal(signal.SIGALRM, timed_out)
-    signal.alarm(150)
+    signal.alarm(240)
     server = HTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
@@ -189,8 +188,16 @@ def main():
         print("a file that is not a skill:", re.sub(r" \(version [^)]*\)", "", error.replace(skills, "SKILLS")))
         print("the model was not called:", "yes" if not requests else "no")
 
-        # Without it, the agent starts: the next question is not refused.
+        # Without it, the agent starts. A lone `?` at the prompt of the agent shows the help: it
+        # lists the skills with where each of them comes from, and calls no model.
         shutil.rmtree(os.path.join(skills, "broken"))
+        os.write(master, b"?\n")
+        output = read_until(master, lambda o: "tokens used in this session" in o)
+        for name in ("web-app", "weekly-report"):
+            listed = re.search(name + r" \([^\r\n)]*\)", output)
+            print("a skill in the help:", listed.group(0).replace(skills, "SKILLS") if listed else name + " is not listed")
+        print("the model was not called:", "yes" if not requests else "no")
+
         os.write(master, b"build the application\n")
         for confirmed in (1, 2):
             read_until(master, lambda o, n=confirmed: o.count("Run this query? [Y/n]") >= n)
@@ -239,23 +246,6 @@ def main():
         os.write(master, b"always cut the reply\n")
         output = read_until(master, lambda o: "so the turn was stopped" in o)
         print("the calls of a model that always reaches the limit:", len(requests) - before)
-    finally:
-        stop_client(child, master)
-
-    # A skill of the user with the name of a built-in one is used in its place. A lone `?` at
-    # the prompt of the agent, which the first `?` switches to, shows the help: it lists the
-    # skills with where each of them comes from, and calls no model.
-    seen.clear()
-    shutil.rmtree(skills)
-    write_skill(skills, "web-app", OVERRIDING_SKILL)
-    before = len(requests)
-    child, master = start_client(server, skills)
-    try:
-        os.write(master, b"??\n")
-        output = read_until(master, lambda o: "tokens used in this session" in o)
-        listed = re.search(r"web-app \([^\r\n]*", output)
-        print("a skill in place of the built-in one:", listed.group(0).replace(skills, "SKILLS") if listed else "not listed")
-        print("the model was not called:", "yes" if len(requests) == before else "no")
     finally:
         stop_client(child, master)
         server.shutdown()

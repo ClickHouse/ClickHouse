@@ -5,6 +5,11 @@
 
 #include <Client/AI/AISkills.h>
 #include <Common/Exception.h>
+#include <IO/WriteBufferFromFile.h>
+#include <IO/WriteHelpers.h>
+
+#include <chrono>
+#include <filesystem>
 
 using namespace DB;
 
@@ -15,6 +20,31 @@ AISkill parse(const String & text, const String & directory_name = "from-directo
 {
     return AISkills::parse(text, directory_name, "test");
 }
+
+/// A directory of skills for a test, removed with it.
+struct SkillsDirectory
+{
+    std::filesystem::path path;
+
+    explicit SkillsDirectory(const String & name)
+        : path(std::filesystem::temp_directory_path()
+            / ("gtest_ai_skills_" + name + "_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())))
+    {
+        std::filesystem::remove_all(path);
+        std::filesystem::create_directories(path);
+    }
+
+    ~SkillsDirectory() { std::filesystem::remove_all(path); }
+
+    void write(const String & relative_path, const String & text) const
+    {
+        const auto file = path / relative_path;
+        std::filesystem::create_directories(file.parent_path());
+        WriteBufferFromFile out(file.string());
+        writeString(text, out);
+        out.finalize();
+    }
+};
 
 /// The reason a text is not a skill, or an empty string if it is one.
 String whyNotASkill(const String & text, const String & directory_name = "from-directory")
@@ -146,6 +176,71 @@ TEST(AISkills, SkillOfTheSameNameIsReplaced)
 
     EXPECT_EQ(skills.describe(), "- a: first\n- b: replaced");
     EXPECT_EQ(skills.find("b")->instructions, "other");
+}
+
+TEST(AISkills, SkillsOfADirectory)
+{
+    SkillsDirectory directory("directory");
+    directory.write("weekly-report/SKILL.md", "---\ndescription: The report of the week.\n---\nDo it.\n");
+    /// A skill of the user with the name of a built-in one is used in its place.
+    directory.write("web-app/SKILL.md", "---\ndescription: In place of the built-in one.\n---\nThe instructions of the user.\n");
+    /// What is not a directory with a `SKILL.md` file is not looked at.
+    directory.write("README.md", "Not a skill.\n");
+    directory.write("notes/other.md", "Not a skill either.\n");
+    directory.write(".hidden/SKILL.md", "Not looked at.\n");
+
+    AISkills skills = AISkills::builtin();
+    const size_t builtin_skills = skills.all().size();
+    skills.addFromDirectory(directory.path);
+
+    EXPECT_EQ(skills.all().size(), builtin_skills + 1);
+    EXPECT_EQ(skills.find("weekly-report")->origin, (directory.path / "weekly-report" / "SKILL.md").string());
+    EXPECT_EQ(skills.find("web-app")->description, "In place of the built-in one.");
+    EXPECT_EQ(skills.find("web-app")->instructions, "The instructions of the user.");
+    EXPECT_EQ(skills.find("web-app")->origin, (directory.path / "web-app" / "SKILL.md").string());
+
+    /// A directory that is not there has no skills.
+    AISkills none;
+    none.addFromDirectory(directory.path / "no-such-directory");
+    EXPECT_TRUE(none.empty());
+}
+
+TEST(AISkills, FileOfADirectoryThatIsNotASkill)
+{
+    SkillsDirectory directory("broken");
+    directory.write("good/SKILL.md", "---\ndescription: d\n---\nbody\n");
+    directory.write("broken/SKILL.md", "---\nname: broken\n---\nbody\n");
+
+    /// The error names the file: a skill that is left out without a word is one the user keeps waiting for.
+    AISkills skills;
+    try
+    {
+        skills.addFromDirectory(directory.path);
+        FAIL() << "a file without a description was loaded";
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_NE(e.message().find((directory.path / "broken" / "SKILL.md").string()), String::npos) << e.message();
+        EXPECT_NE(e.message().find("has no `description`"), String::npos) << e.message();
+    }
+}
+
+TEST(AISkills, TwoSkillsOfADirectoryWithOneName)
+{
+    SkillsDirectory directory("duplicate");
+    directory.write("one/SKILL.md", "---\nname: same\ndescription: d\n---\nbody\n");
+    directory.write("two/SKILL.md", "---\nname: same\ndescription: d\n---\nbody\n");
+
+    AISkills skills;
+    try
+    {
+        skills.addFromDirectory(directory.path);
+        FAIL() << "two skills of one name were loaded";
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_NE(e.message().find("are both named `same`"), String::npos) << e.message();
+    }
 }
 
 #endif
