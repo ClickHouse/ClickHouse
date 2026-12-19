@@ -1,0 +1,71 @@
+-- A part that does not store a column computes it from its default expression, and so does a projection built for the part:
+-- a change of the expression of a column that a projection computes from is rejected, as the projection would keep the old values.
+
+DROP TABLE IF EXISTS t_projection_default;
+
+CREATE TABLE t_projection_default (id UInt64, dt DateTime('UTC'))
+ENGINE = MergeTree ORDER BY id
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
+INSERT INTO t_projection_default SELECT number, toDateTime('2026-01-01 00:00:00', 'UTC') + INTERVAL number HOUR FROM numbers(5);
+ALTER TABLE t_projection_default ADD COLUMN d DateTime('UTC') DEFAULT dt;
+ALTER TABLE t_projection_default ADD COLUMN h UInt8 DEFAULT toHour(d);
+ALTER TABLE t_projection_default ADD COLUMN m UInt8 MATERIALIZED toMinute(dt);
+ALTER TABLE t_projection_default ADD COLUMN other UInt8 DEFAULT 1;
+ALTER TABLE t_projection_default ADD PROJECTION p (SELECT h, m, count() GROUP BY h, m);
+ALTER TABLE t_projection_default MATERIALIZE PROJECTION p SETTINGS mutations_sync = 2;
+
+SELECT '--- the default of a column the projection computes from';
+ALTER TABLE t_projection_default MODIFY COLUMN h UInt8 DEFAULT toHour(d) + 10; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_projection_default MODIFY COLUMN h REMOVE DEFAULT; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_projection_default MODIFY COLUMN m UInt8 MATERIALIZED toMinute(dt) + 1; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+
+SELECT '--- the default of a column that the default of such a column reads';
+ALTER TABLE t_projection_default MODIFY COLUMN d DateTime('UTC') DEFAULT dt + INTERVAL 10 HOUR; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+
+SELECT '--- the same results with and without the projection';
+SELECT groupArray(h) FROM (SELECT h, count() FROM t_projection_default GROUP BY h ORDER BY h) SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+SELECT groupArray(h) FROM (SELECT h, count() FROM t_projection_default GROUP BY h ORDER BY h) SETTINGS optimize_use_projections = 0;
+
+SELECT '--- other changes are allowed';
+ALTER TABLE t_projection_default MODIFY COLUMN other UInt8 DEFAULT 2;
+ALTER TABLE t_projection_default MODIFY COLUMN h COMMENT 'hour';
+ALTER TABLE t_projection_default MODIFY COLUMN h UInt8 DEFAULT toHour(d);
+-- A rename renames the column in the expressions that read it, which keeps the values.
+ALTER TABLE t_projection_default RENAME COLUMN d TO d2;
+ALTER TABLE t_projection_default RENAME COLUMN dt TO dt2;
+SELECT name, default_expression FROM system.columns WHERE database = currentDatabase() AND table = 't_projection_default' AND name IN ('d2', 'h') ORDER BY name;
+ALTER TABLE t_projection_default DROP PROJECTION p, MODIFY COLUMN h UInt8 DEFAULT toHour(d2) + 10;
+SELECT groupArray(h) FROM (SELECT h FROM t_projection_default ORDER BY h);
+
+DROP TABLE t_projection_default;
+
+SELECT '--- an ignored rename does not rename the column in the expression';
+DROP TABLE IF EXISTS t_projection_default_rename;
+CREATE TABLE t_projection_default_rename (id UInt64, x Tuple(v UInt64), c UInt64)
+ENGINE = MergeTree ORDER BY id
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
+INSERT INTO t_projection_default_rename VALUES (1, tuple(10), 20);
+ALTER TABLE t_projection_default_rename ADD COLUMN y UInt64 DEFAULT x.v;
+ALTER TABLE t_projection_default_rename ADD PROJECTION p (SELECT y, count() GROUP BY y);
+ALTER TABLE t_projection_default_rename MATERIALIZE PROJECTION p SETTINGS mutations_sync = 2;
+-- `x.v` is not a column but a subcolumn, so the rename is ignored, and the new expression reads another column.
+ALTER TABLE t_projection_default_rename RENAME COLUMN IF EXISTS x.v TO c, MODIFY COLUMN y UInt64 DEFAULT c; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+SELECT y FROM t_projection_default_rename GROUP BY y SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+SELECT y FROM t_projection_default_rename GROUP BY y SETTINGS optimize_use_projections = 0;
+DROP TABLE t_projection_default_rename;
+
+SELECT '--- a parameter of a lambda is not the column with its name';
+DROP TABLE IF EXISTS t_projection_default_lambda;
+CREATE TABLE t_projection_default_lambda
+(
+    id UInt64,
+    x UInt64 DEFAULT 1,
+    k UInt64 DEFAULT 1,
+    a Array(UInt64) DEFAULT arrayMap(x -> x + k, [1, 2]),
+    PROJECTION p (SELECT id, a ORDER BY id)
+)
+ENGINE = MergeTree ORDER BY id;
+ALTER TABLE t_projection_default_lambda MODIFY COLUMN x UInt64 DEFAULT 2;
+ALTER TABLE t_projection_default_lambda MODIFY COLUMN k UInt64 DEFAULT 2; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+SELECT name, default_expression FROM system.columns WHERE database = currentDatabase() AND table = 't_projection_default_lambda' AND name IN ('x', 'k') ORDER BY name;
+DROP TABLE t_projection_default_lambda;

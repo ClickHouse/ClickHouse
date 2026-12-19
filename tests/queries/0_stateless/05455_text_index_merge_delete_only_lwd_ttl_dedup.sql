@@ -228,8 +228,7 @@ CREATE TABLE t_text_missing_dependency
 (
     id UInt64,
     text String,
-    INDEX idx_text (text) TYPE text(tokenizer = 'splitByNonAlpha') GRANULARITY 1,
-    PROJECTION p (SELECT id, text, _part_offset ORDER BY text)
+    INDEX idx_text (text) TYPE text(tokenizer = 'splitByNonAlpha') GRANULARITY 1
 )
 ENGINE = ReplacingMergeTree ORDER BY id
 SETTINGS index_granularity = 128, max_bytes_to_merge_at_max_space_in_pool = 1, merge_text_indexes_and_projections_on_delete_only_merges = 1,
@@ -241,6 +240,9 @@ INSERT INTO t_text_missing_dependency VALUES (2, 'old');
 -- No TTL: the TTL step that the missing column `a` adds to the merge only fills `a` and does not recompute `text`.
 ALTER TABLE t_text_missing_dependency ADD COLUMN a UInt64;
 ALTER TABLE t_text_missing_dependency MODIFY COLUMN text String MATERIALIZED if(a = 0, 'fresh', 'old');
+-- Added after the change of the expression of `text`, which a projection that reads `text` forbids.
+ALTER TABLE t_text_missing_dependency ADD PROJECTION p (SELECT id, text, _part_offset ORDER BY text);
+ALTER TABLE t_text_missing_dependency MATERIALIZE PROJECTION p SETTINGS mutations_sync = 2;
 
 OPTIMIZE TABLE t_text_missing_dependency FINAL;
 
@@ -267,8 +269,7 @@ CREATE TABLE t_text_missing_dependency_ttl
     id UInt64,
     d DateTime,
     text String,
-    INDEX idx_text (text) TYPE text(tokenizer = 'splitByNonAlpha') GRANULARITY 1,
-    PROJECTION p (SELECT id, text, _part_offset ORDER BY text)
+    INDEX idx_text (text) TYPE text(tokenizer = 'splitByNonAlpha') GRANULARITY 1
 )
 ENGINE = ReplacingMergeTree ORDER BY id
 TTL d
@@ -281,6 +282,9 @@ INSERT INTO t_text_missing_dependency_ttl VALUES (2, '2101-01-01 00:00:00', 'old
 -- The TTL step that deletes the expired row 3 also recomputes `text` from the missing column `a`.
 ALTER TABLE t_text_missing_dependency_ttl ADD COLUMN a UInt64;
 ALTER TABLE t_text_missing_dependency_ttl MODIFY COLUMN text String MATERIALIZED if(a = 0, 'fresh', 'old');
+-- Added after the change of the expression of `text`, which a projection that reads `text` forbids.
+ALTER TABLE t_text_missing_dependency_ttl ADD PROJECTION p (SELECT id, text, _part_offset ORDER BY text);
+ALTER TABLE t_text_missing_dependency_ttl MATERIALIZE PROJECTION p SETTINGS mutations_sync = 2;
 
 OPTIMIZE TABLE t_text_missing_dependency_ttl FINAL;
 
