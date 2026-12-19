@@ -575,6 +575,8 @@ namespace DB
     ONCE(distributed_plan_cancel_query_lost) \
     REGULAR(distributed_plan_runtime_filter_receive_branch_fails_before_connect) \
     PAUSEABLE_ONCE(distributed_plan_runtime_filter_merge_pause_before_finalize) \
+    PAUSEABLE_ONCE(distributed_plan_runtime_filter_pause_after_register) \
+    PAUSEABLE_ONCE(index_read_result_pause_before_runtime_filters) \
     REGULAR(distributed_plan_runtime_filter_merge_fails_before_finalize) \
     ONCE(distributed_plan_task_fail_before_start) \
     ONCE(zk_send_thread_request_window_throw) \
