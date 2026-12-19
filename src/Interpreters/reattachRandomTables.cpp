@@ -20,6 +20,7 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InterpreterDropQuery.h>
 #include <Interpreters/ProcessList.h>
+#include <Interpreters/TemporaryReplaceTableName.h>
 #include <Interpreters/executeQuery.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTDropQuery.h>
@@ -153,7 +154,7 @@ bool canBeReattached(const StoragePtr & table, const std::unordered_set<const IS
 /// `NAMED COLLECTION` on the collection of the engine, the grants on the targets of a materialized view,
 /// the access to the tables read by its query, and the access of a table function. Instead of mirroring all of these
 /// checks, require full access: `ALL ON *.*` in the grants of the user (independently of the settings of the query,
-/// e.g. `allow_introspection_functions` does not matter). Only `ACCESS MANAGEMENT` is not required: `ATTACH` does not check it.
+/// e.g. `allow_introspection_functions` does not matter). Only `ACCESS MANAGEMENT` and `IMPERSONATE` are not required: `ATTACH` does not check them.
 /// `SHOW NAMED COLLECTIONS SECRETS` is required: `ATTACH` checks it for an engine definition which overrides
 /// the parameters of a named collection.
 /// The grants for `DROP` and `CREATE` on the table are also checked with the settings of the query,
@@ -165,7 +166,7 @@ bool isGrantedToReattach(const DatabasePtr & database, const String & table_name
     const auto access = query_context->getAccess();
 
     const auto access_rights = access->getAccessRights();
-    const AccessFlags full_access = AccessFlags::allFlags() - AccessType::ACCESS_MANAGEMENT;
+    const AccessFlags full_access = AccessFlags::allFlags() - AccessType::ACCESS_MANAGEMENT - AccessType::IMPERSONATE;
     if (!access_rights || !access_rights->isGranted(full_access))
         return false;
 
@@ -428,8 +429,14 @@ void reattachRandomTablesInCurrentDatabase(const ContextPtr & context)
     std::bernoulli_distribution distribution(std::min(probability, 1.0));
     std::vector<String> table_names;
     for (auto it = database->getTablesIterator(global_context, {}, /* skip_not_loaded= */ true); it->isValid(); it->next())
+    {
+        /// The temporary table of a running `CREATE ... AS SELECT` or `CREATE OR REPLACE`: the query renames it
+        /// to the final name later and holds no lock on it in between, so it looks idle.
+        if (TemporaryReplaceTableName::fromString(it->name()))
+            continue;
         if (distribution(thread_local_rng))
             table_names.push_back(it->name());
+    }
 
     if (table_names.empty())
         return;
