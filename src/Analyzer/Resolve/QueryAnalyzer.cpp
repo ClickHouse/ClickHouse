@@ -740,6 +740,11 @@ ProjectionName QueryAnalyzer::calculateFunctionProjectionName(const QueryTreeNod
 
     buffer << close_bracket;
 
+    if (function_node_typed.getNullsAction() == NullsAction::RESPECT_NULLS)
+        buffer << " RESPECT NULLS";
+    else if (function_node_typed.getNullsAction() == NullsAction::IGNORE_NULLS)
+        buffer << " IGNORE NULLS";
+
     return buffer.str();
 }
 
