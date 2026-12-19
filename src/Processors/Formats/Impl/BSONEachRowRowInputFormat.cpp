@@ -623,7 +623,7 @@ bool BSONEachRowRowInputFormat::readField(IColumn & column, const DataTypePtr & 
 {
     if (bson_type == BSONType::NULL_VALUE)
     {
-        if (data_type->isNullable())
+        if (isNullableOrLowCardinalityNullable(data_type))
         {
             column.insertDefault();
             return true;
