@@ -1,3 +1,5 @@
+-- The test checks the conversion of a tuple to a string by concat.
+SET function_concat_appends_elements_to_arrays_and_tuples = 0;
 SET short_circuit_function_evaluation_for_nulls = 0;
 
 -- Unmatched rows contain invalid enum codes under the `NULL` map.
