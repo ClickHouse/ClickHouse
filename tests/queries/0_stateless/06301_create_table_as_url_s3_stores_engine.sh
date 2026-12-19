@@ -6,7 +6,8 @@
 # A new `CREATE TABLE ... AS f(...)` without a column list, where `f` is `url`, `s3`, `gcs`, `cosn`, `oss` or `hdfs`,
 # is stored as a table of the engine of the function (`URL`, `S3`, `GCS`, `COSN`, `OSS`, `HDFS`), with the same
 # arguments without `structure`.
-# A query with a column list, a call with `SETTINGS`, a relative URL and a `url` of another backend keep the function.
+# A query with a column list, a call with `SETTINGS`, a relative URL (also one from a named collection) and a `url`
+# of another backend keep the function.
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -31,13 +32,15 @@ function cleanup()
         SET ignore_drop_queries_probability = 0;
         DROP TABLE IF EXISTS t_url_relative;
         DROP TABLE IF EXISTS t_s3_relative;
+        DROP TABLE IF EXISTS t_s3_collection_relative;
         DROP TABLE IF EXISTS t_url_collection" \
-        && $CLICKHOUSE_CLIENT -q "DROP NAMED COLLECTION IF EXISTS ${collection}"
+        && $CLICKHOUSE_CLIENT -q "DROP NAMED COLLECTION IF EXISTS ${collection}; DROP NAMED COLLECTION IF EXISTS ${collection}_relative"
     rm -rf "${CLICKHOUSE_USER_FILES_UNIQUE}"
 }
 trap cleanup EXIT
 
 $CLICKHOUSE_CLIENT -q "CREATE NAMED COLLECTION ${collection} AS url = 'http://127.0.0.1:1/', format = 'TSV'"
+$CLICKHOUSE_CLIENT -q "CREATE NAMED COLLECTION ${collection}_relative AS url = 'a.csv', format = 'CSV'"
 
 $CLICKHOUSE_CLIENT --s3_truncate_on_insert 1 -q "
     INSERT INTO FUNCTION s3(s3_conn, filename = '${CLICKHOUSE_DATABASE}/a.csv', format = 'CSV', structure = 'x UInt32, s String')
@@ -72,6 +75,7 @@ $CLICKHOUSE_CLIENT -q "
 "
 $CLICKHOUSE_CLIENT --url_base 'http://127.0.0.1:1/' -q "CREATE TABLE t_url_relative AS url('data.csv', 'CSV', 'x UInt32')"
 $CLICKHOUSE_CLIENT --s3_base "${s3_dir}/" -q "CREATE TABLE t_s3_relative AS s3('a.csv', 'CSV', 'x UInt32, s String')"
+$CLICKHOUSE_CLIENT --s3_base "${s3_dir}/" -q "CREATE TABLE t_s3_collection_relative AS s3(${collection}_relative, structure = 'x UInt32, s String')"
 
 function show_tables()
 {
