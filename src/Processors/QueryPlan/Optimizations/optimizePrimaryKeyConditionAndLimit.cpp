@@ -1,8 +1,12 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
+#include <Processors/QueryPlan/Optimizations/optimizePrewhere.h>
+#include <Common/VectorWithMemoryTracking.h>
+#include <Common/ListWithMemoryTracking.h>
 #include <Processors/QueryPlan/ArrayJoinStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/LimitStep.h>
+#include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Processors/QueryPlan/ObjectFilterStep.h>
 
@@ -27,9 +31,9 @@ void optimizePrimaryKeyConditionAndLimit(const Stack & stack)
     /// resolved to physical columns. This is essential for correct index
     /// analysis when plan optimizations like mergeExpressions have not
     /// merged these steps into the filter.
-    std::vector<const ActionsDAG *> expression_dags;
+    VectorWithMemoryTracking<const ActionsDAG *> expression_dags;
     /// A list, `expression_dags` keeps pointers into it.
-    std::list<ActionsDAG> array_join_dags;
+    ListWithMemoryTracking<ActionsDAG> array_join_dags;
 
     /// Resolve the filter's columns down to the source through the steps below it.
     auto compose = [&](ActionsDAG filter_dag)
@@ -41,11 +45,15 @@ void optimizePrimaryKeyConditionAndLimit(const Stack & stack)
 
     const auto & storage_prewhere_info = source_step_with_filter->getPrewhereInfo();
     const auto & storage_row_level_filter = source_step_with_filter->getRowLevelFilter();
-    if (storage_row_level_filter)
+
+    /// The index must not skip the rows that a stateful function sees before a filter or in the filter's own expression.
+    bool has_stateful_below = hasRowDependentFilters(*source_step_with_filter);
+    if (storage_row_level_filter && !has_stateful_below)
         source_step_with_filter->addFilter(storage_row_level_filter->actions.clone(), storage_row_level_filter->column_name);
     if (storage_prewhere_info)
     {
-        source_step_with_filter->addFilter(storage_prewhere_info->prewhere_actions.clone(), storage_prewhere_info->prewhere_column_name);
+        if (!has_stateful_below)
+            source_step_with_filter->addFilter(storage_prewhere_info->prewhere_actions.clone(), storage_prewhere_info->prewhere_column_name);
         /// Prewhere and filters may also compute columns that the steps above refer to.
         expression_dags.push_back(&storage_prewhere_info->prewhere_actions);
     }
@@ -54,6 +62,8 @@ void optimizePrimaryKeyConditionAndLimit(const Stack & stack)
     {
         if (auto * filter_step = typeid_cast<FilterStep *>(iter->node->step.get()))
         {
+            if (has_stateful_below || hasRowDependentFunctions(filter_step->getExpression()))
+                break;
             source_step_with_filter->addFilter(compose(filter_step->getExpression().clone()), filter_step->getFilterColumnName());
             expression_dags.push_back(&filter_step->getExpression());
         }
@@ -64,6 +74,11 @@ void optimizePrimaryKeyConditionAndLimit(const Stack & stack)
             {
                 if (auto rows_to_read = limit_step->getLimitWithOffset())
                     source_step_with_filter->setLimit(*rows_to_read);
+
+                /// `LIMIT 0` takes no row unless it reads till end, for totals or `exact_rows_before_limit`.
+                if (limit_step->getLimitWithOffset() == 0 && !limit_step->alwaysReadTillEnd())
+                    if (auto * read_from_merge_tree = typeid_cast<ReadFromMergeTree *>(source_step_with_filter))
+                        read_from_merge_tree->setNoRowsNeeded();
             }
             break;
         }
@@ -80,32 +95,29 @@ void optimizePrimaryKeyConditionAndLimit(const Stack & stack)
             /// `topKThroughJoin`, and `pushLimitByIntoSort`.
             if (expression_step->getExpression().hasArrayJoin())
                 break;
+            has_stateful_below = has_stateful_below || hasRowDependentFunctions(expression_step->getExpression());
             expression_dags.push_back(&expression_step->getExpression());
             continue;
         }
         else if (auto * array_join_step = typeid_cast<ArrayJoinStep *>(iter->node->step.get()))
         {
-            /// A plain ARRAY JOIN emits real elements only, so a condition on the element is one on the array too.
-            /// LEFT and unaligned joins pad empty or short arrays with defaults, so theirs is not.
-            if (array_join_step->isLeft() || array_join_step->isUnaligned())
+            auto dag = array_join_step->toActionsDAG();
+            if (!dag)
                 break;
-
-            auto & dag = array_join_dags.emplace_back(array_join_step->getInputHeaders().front()->getNamesAndTypesList());
-            for (const auto & name : array_join_step->getColumns())
-            {
-                /// The atom must be `arrayJoin(col)`, not something named like the array column; the alias just keeps the name.
-                dag.addOrReplaceInOutputs(dag.addAlias(dag.addArrayJoin(dag.findInOutputs(name), {}), name));
-            }
-            expression_dags.push_back(&dag);
+            expression_dags.push_back(&array_join_dags.emplace_back(std::move(*dag)));
 
             /// The fused element filter is just a filter right above the join.
             if (const auto & element_filter = array_join_step->getElementFilter())
+            {
+                if (has_stateful_below || hasRowDependentFunctions(*element_filter))
+                    break;
                 source_step_with_filter->addFilter(compose(element_filter->clone()), array_join_step->getElementFilterColumnName());
+            }
         }
         else if (auto * object_filter_step = typeid_cast<ObjectFilterStep *>(iter->node->step.get()))
         {
             /// Not composed, so above an ARRAY JOIN its names would mean the elements.
-            if (!array_join_dags.empty())
+            if (!array_join_dags.empty() || has_stateful_below || hasRowDependentFunctions(object_filter_step->getExpression()))
                 break;
             source_step_with_filter->addFilter(object_filter_step->getExpression().clone(), object_filter_step->getFilterColumnName());
         }

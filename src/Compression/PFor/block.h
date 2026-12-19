@@ -18,6 +18,8 @@
 #include <Compression/PFor/vertical.h>
 
 #include <algorithm>
+#include <bit>
+#include <cstring>
 
 namespace DB::PFor::detail
 {
@@ -50,44 +52,26 @@ inline ALWAYS_INLINE void unpackBase(const uint8_t * p, unsigned cnt, unsigned b
     unpackBits<T>(p, cnt, b, out);
 }
 
-template <typename T>
-inline size_t blockEncode(const T * residuals, unsigned cnt, uint8_t * out) noexcept
+/// The base width of a normal block, its number of exceptions, and the width of its widest value.
+struct BaseWidthChoice
 {
-    bool all_equal = true;
-    for (unsigned i = 1; i < cnt; ++i)
-        if (residuals[i] != residuals[0])
-        {
-            all_equal = false;
-            break;
-        }
-    if (all_equal)
-    {
-        const T constant = residuals[0];
-        const unsigned num_bytes = (bitWidth(constant) + 7u) / 8u; // 0..sizeof(T)
-        out[0] = static_cast<uint8_t>(0x80u | num_bytes);
-        storeLE(out + 1, static_cast<uint64_t>(constant), num_bytes);
-        return 1u + num_bytes;
-    }
+    unsigned max_width;
+    unsigned base_width;
+    unsigned num_exceptions;
+};
 
-    // Bit-width histogram; the count of values needing more than `width` bits is a suffix sum over it.
-    unsigned histogram[typeBits<T> + 1] = {0};
-    unsigned max_width = 0;
-    for (unsigned i = 0; i < cnt; ++i)
-    {
-        const unsigned value_width = bitWidth(residuals[i]);
-        ++histogram[value_width];
-        max_width = std::max(value_width, max_width);
-    }
-
-    // A value is an exception exactly when its width exceeds the base, so the suffix sum is already
-    // the winning width's exception count and is recorded here rather than recounted over the block.
+/// Picks the base width that minimises the block. `count_wider_than(width)` is the number of values needing more than
+/// `width` bits, the exceptions of base width `width`; it is called with decreasing widths. The exception count of the
+/// winning width is recorded here rather than recounted over the block.
+template <typename CountWiderThan>
+inline ALWAYS_INLINE BaseWidthChoice chooseBaseWidth(unsigned cnt, unsigned max_width, CountWiderThan && count_wider_than) noexcept
+{
     size_t best_cost = 2 + packedBytes(cnt, max_width);
     unsigned best_width = max_width;
     unsigned best_num_exceptions = 0;
-    unsigned num_exceptions_at_width = 0;
     for (int width = static_cast<int>(max_width) - 1; width >= 0; --width)
     {
-        num_exceptions_at_width += histogram[width + 1];
+        const unsigned num_exceptions_at_width = count_wider_than(static_cast<unsigned>(width));
         const unsigned patch_width = max_width - static_cast<unsigned>(width);
         const size_t cost = 3 + packedBytes(cnt, static_cast<unsigned>(width))
             + num_exceptions_at_width + packedBytes(num_exceptions_at_width, patch_width);
@@ -98,9 +82,104 @@ inline size_t blockEncode(const T * residuals, unsigned cnt, uint8_t * out) noex
             best_num_exceptions = num_exceptions_at_width;
         }
     }
+    return {max_width, best_width, best_num_exceptions};
+}
 
-    const unsigned base_width = best_width;
-    const unsigned num_exceptions = best_num_exceptions;
+/// Chooses the base width with a bit-width histogram; `value_width(i)` is the bit width of value `i`.
+template <typename T, typename ValueWidth>
+inline ALWAYS_INLINE BaseWidthChoice chooseBaseWidthWithHistogram(unsigned cnt, ValueWidth && value_width) noexcept
+{
+    unsigned histogram[typeBits<T> + 1] = {0};
+    unsigned max_width = 0;
+    for (unsigned i = 0; i < cnt; ++i)
+    {
+        const unsigned width = value_width(i);
+        ++histogram[width];
+        max_width = std::max(width, max_width);
+    }
+
+    // The count of values needing more than `width` bits is a suffix sum over the histogram.
+    unsigned num_exceptions = 0;
+    return chooseBaseWidth(cnt, max_width, [&](unsigned width)
+    {
+        num_exceptions += histogram[width + 1];
+        return num_exceptions;
+    });
+}
+
+/// PowerPC uses the histogram: the SIMD exception count is not tested there.
+#if PFOR_HAS_VERTICAL && !defined(__ALTIVEC__)
+#    define PFOR_HAS_SIMD_EXCEPTION_COUNT 1
+#else
+#    define PFOR_HAS_SIMD_EXCEPTION_COUNT 0
+#endif
+
+#if PFOR_HAS_SIMD_EXCEPTION_COUNT
+/// Chooses the base width by counting the exceptions of every candidate width with SIMD over the values' bit widths,
+/// zero-padded to `padded_cnt`: a zero width is never an exception.
+inline ALWAYS_INLINE BaseWidthChoice chooseBaseWidthWithSimd(const uint8_t * widths, unsigned cnt, unsigned padded_cnt, unsigned max_width) noexcept
+{
+    return chooseBaseWidth(cnt, max_width, [&](unsigned width)
+    {
+        const UInt8x16 width_vector = UInt8x16{} + static_cast<uint8_t>(width);
+        // A mask has -1 in every true lane, so subtracting it counts. A lane counts at most BLOCK / 16.
+        // `char` lanes, as a comparison gives, keep the extension of the lane sum below as it was on every target.
+        VectorType<char, 16> counts{};
+        for (unsigned i = 0; i < padded_cnt; i += 16)
+        {
+            UInt8x16 chunk;
+            SIMD::load(chunk, widths + i);
+            VectorType<char, 16> exceptions;
+            SIMD::maskToLanes(SIMD::less(width_vector, chunk), exceptions);
+            counts -= exceptions;
+        }
+        unsigned total = 0;
+        for (unsigned lane = 0; lane < 16; ++lane)
+            total += static_cast<unsigned>(counts[lane]);
+        return total;
+    });
+}
+#endif
+
+/// The SIMD count costs a step per 16-value chunk and a reduction for every candidate width, while the increments of
+/// a histogram serialise on the counter most values share. So 32-bit blocks of at least one chunk use the SIMD count
+/// while they have at most 16 candidate widths per chunk, and other blocks and 64-bit values use the histogram.
+template <typename T>
+inline ALWAYS_INLINE BaseWidthChoice chooseBlockBaseWidth(const T * residuals, unsigned cnt) noexcept
+{
+#if PFOR_HAS_SIMD_EXCEPTION_COUNT
+    if constexpr (sizeof(T) == 4)
+    {
+        if (cnt >= 16)
+        {
+            alignas(16) uint8_t widths[BLOCK];
+            T all_bits = 0;
+            for (unsigned i = 0; i < cnt; ++i)
+            {
+                widths[i] = static_cast<uint8_t>(std::bit_width(residuals[i]));
+                all_bits |= residuals[i];
+            }
+            const unsigned padded_cnt = (cnt + 15) / 16 * 16;
+            std::fill(widths + cnt, widths + padded_cnt, uint8_t{0});
+            const auto max_width = static_cast<unsigned>(std::bit_width(all_bits));
+            if (max_width <= padded_cnt)
+                return chooseBaseWidthWithSimd(widths, cnt, padded_cnt, max_width);
+            return chooseBaseWidthWithHistogram<T>(cnt, [&](unsigned i) -> unsigned { return widths[i]; });
+        }
+    }
+#endif
+    return chooseBaseWidthWithHistogram<T>(cnt, [&](unsigned i) { return bitWidth(residuals[i]); });
+}
+
+/// Encodes a block whose values are not all equal. Not inlined into `blockEncode`, so that its larger stack frame does
+/// not slow down constant blocks.
+template <typename T>
+NO_INLINE size_t normalBlockEncode(const T * residuals, unsigned cnt, uint8_t * out) noexcept
+{
+    const BaseWidthChoice choice = chooseBlockBaseWidth(residuals, cnt);
+    const unsigned max_width = choice.max_width;
+    const unsigned base_width = choice.base_width;
+    const unsigned num_exceptions = choice.num_exceptions;
 
     out[0] = static_cast<uint8_t>(base_width);
     out[1] = static_cast<uint8_t>(num_exceptions);
@@ -136,6 +215,21 @@ inline size_t blockEncode(const T * residuals, unsigned cnt, uint8_t * out) noex
         p += packedBytes(num_exceptions, patch_width);
     }
     return static_cast<size_t>(p - out);
+}
+
+template <typename T>
+inline size_t blockEncode(const T * residuals, unsigned cnt, uint8_t * out) noexcept
+{
+    const bool all_equal = std::ranges::all_of(residuals + 1, residuals + cnt, [first = residuals[0]](T value) { return value == first; });
+    if (all_equal)
+    {
+        const T constant = residuals[0];
+        const unsigned num_bytes = (bitWidth(constant) + 7u) / 8u; // 0..sizeof(T)
+        out[0] = static_cast<uint8_t>(0x80u | num_bytes);
+        storeLE(out + 1, static_cast<uint64_t>(constant), num_bytes);
+        return 1u + num_bytes;
+    }
+    return normalBlockEncode(residuals, cnt, out);
 }
 
 // Reconstruct values from residuals in `out` (prefix sum + carry). SIMD for uint32, scalar for uint64; `plus` is 0 for d0, 1 for d1.
@@ -252,6 +346,52 @@ inline size_t blockDecode(const uint8_t * in, unsigned cnt, T * out, Delta mode,
     else if (mode == Delta::d0)
         deltaApply<T, 0>(out, cnt, prev);
     return static_cast<size_t>(p - in);
+}
+
+// Returns the byte size of the block of `cnt` values at `in`, read from its header without decoding. Returns 0 where
+// `blockDecode` would, except that exception positions are not checked: they do not affect the size.
+template <typename T>
+inline size_t blockSkip(const uint8_t * in, unsigned cnt, const uint8_t * end = nullptr) noexcept
+{
+    const auto need = [end](const uint8_t * from, size_t bytes) noexcept
+    {
+        return !end || (from <= end && static_cast<size_t>(end - from) >= bytes);
+    };
+
+    if (!need(in, 1))
+        return 0;
+
+    const uint8_t b0 = in[0];
+    if (b0 & 0x80u)
+    {
+        const unsigned k = b0 & 0x7Fu;
+        if (k > sizeof(T) || !need(in + 1, k))
+            return 0;
+        return 1u + k;
+    }
+
+    const unsigned b = b0;
+    if (b > typeBits<T> || !need(in, 2))
+        return 0;
+
+    const unsigned e = in[1];
+    if (e > cnt || (e && b >= typeBits<T>))
+        return 0;
+
+    size_t bytes = 2 + packedBytes(cnt, b);
+    if (e)
+    {
+        if (!need(in + 2, 1))
+            return 0;
+
+        const unsigned hb = in[2];
+        if (hb == 0 || hb > typeBits<T> - b)
+            return 0;
+
+        bytes += 1 + e + packedBytes(e, hb);
+    }
+
+    return !need(in, bytes) ? 0 : bytes;
 }
 
 }

@@ -29,7 +29,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # Defense-in-depth: an early failure (e.g. a `SYSTEM WAIT FAILPOINT ... PAUSE` timeout) must not
 # leave a server-wide failpoint active for later tests. Disabling a disabled failpoint is a no-op.
 trap '
-    $CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT transaction_commit_pause_before_mutation_csn" 2>/dev/null || true
+    $CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT transaction_pause_before_mutation_csn_store" 2>/dev/null || true
     $CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT transaction_commit_pause_before_csn_cas" 2>/dev/null || true
     $CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT kill_mutation_pause_after_transaction_resolve" 2>/dev/null || true
     $CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT transaction_force_unknown_state_after_commit" 2>/dev/null || true
@@ -45,14 +45,14 @@ $CLICKHOUSE_CLIENT -q "
     INSERT INTO t_kill_race VALUES (1, 1);
 "
 
-$CLICKHOUSE_CLIENT -q "SYSTEM ENABLE FAILPOINT transaction_commit_pause_before_mutation_csn"
+$CLICKHOUSE_CLIENT -q "SYSTEM ENABLE FAILPOINT transaction_pause_before_mutation_csn_store"
 
 tx_async 1 "BEGIN TRANSACTION"
 tx_async 1 "ALTER TABLE t_kill_race UPDATE v = v + 100 WHERE 1"
 tx_async 1 "COMMIT"
 
 # The commit is now past the ZK commit point, parked right before `setMutationCSN`.
-$CLICKHOUSE_CLIENT -q "SYSTEM WAIT FAILPOINT transaction_commit_pause_before_mutation_csn PAUSE"
+$CLICKHOUSE_CLIENT -q "SYSTEM WAIT FAILPOINT transaction_pause_before_mutation_csn_store PAUSE"
 
 MUTATION_ID=$($CLICKHOUSE_CLIENT -q "
     SELECT mutation_id FROM system.mutations
@@ -72,7 +72,7 @@ $CLICKHOUSE_CLIENT -q "
     WHERE database = currentDatabase() AND table = 't_kill_race' AND mutation_id = '$MUTATION_ID'
 "
 
-$CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT transaction_commit_pause_before_mutation_csn"
+$CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT transaction_pause_before_mutation_csn_store"
 tx_wait 1
 
 # The commit must have succeeded: the row is updated and the mutation is still listed.
@@ -168,9 +168,9 @@ KILL_PID=$!
 $CLICKHOUSE_CLIENT -q "SYSTEM WAIT FAILPOINT kill_mutation_pause_after_transaction_resolve PAUSE"
 
 # Step 3: arm the next commit stop before releasing this one, so the commit cannot run past it.
-$CLICKHOUSE_CLIENT -q "SYSTEM ENABLE FAILPOINT transaction_commit_pause_before_mutation_csn"
+$CLICKHOUSE_CLIENT -q "SYSTEM ENABLE FAILPOINT transaction_pause_before_mutation_csn_store"
 $CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT transaction_commit_pause_before_csn_cas"
-$CLICKHOUSE_CLIENT -q "SYSTEM WAIT FAILPOINT transaction_commit_pause_before_mutation_csn PAUSE"
+$CLICKHOUSE_CLIENT -q "SYSTEM WAIT FAILPOINT transaction_pause_before_mutation_csn_store PAUSE"
 
 # Step 4: release the killer. Its resolve-time read of the CSN is now stale.
 $CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT kill_mutation_pause_after_transaction_resolve"
@@ -183,7 +183,7 @@ $CLICKHOUSE_CLIENT -q "
 "
 
 # Step 5: release the commit into `setMutationCSN`, which needs the entry the killer saw as killable.
-$CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT transaction_commit_pause_before_mutation_csn"
+$CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT transaction_pause_before_mutation_csn_store"
 tx_wait 3
 
 $CLICKHOUSE_CLIENT -q "SELECT 'data_after_commit_arm3', n, v FROM t_kill_race_3 ORDER BY n"
@@ -198,14 +198,14 @@ $CLICKHOUSE_CLIENT -q "
 "
 
 $CLICKHOUSE_CLIENT -q "SYSTEM ENABLE FAILPOINT transaction_force_unknown_state_after_commit"
-$CLICKHOUSE_CLIENT -q "SYSTEM ENABLE FAILPOINT transaction_commit_pause_before_mutation_csn"
+$CLICKHOUSE_CLIENT -q "SYSTEM ENABLE FAILPOINT transaction_pause_before_mutation_csn_store"
 
 ARM4_START=$($CLICKHOUSE_CLIENT -q "SELECT toUnixTimestamp64Micro(now64(6))")
 tx_async 4 "BEGIN TRANSACTION"
 tx_async 4 "ALTER TABLE t_kill_race_4 UPDATE v = v + 100 WHERE 1"
 tx_async 4 "COMMIT"
 
-$CLICKHOUSE_CLIENT -q "SYSTEM WAIT FAILPOINT transaction_commit_pause_before_mutation_csn PAUSE"
+$CLICKHOUSE_CLIENT -q "SYSTEM WAIT FAILPOINT transaction_pause_before_mutation_csn_store PAUSE"
 $CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT transaction_force_unknown_state_after_commit"
 
 MUTATION_ID_4=$($CLICKHOUSE_CLIENT -q "
@@ -224,7 +224,7 @@ $CLICKHOUSE_CLIENT -q "
     WHERE database = currentDatabase() AND table = 't_kill_race_4' AND mutation_id = '$MUTATION_ID_4'
 "
 
-$CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT transaction_commit_pause_before_mutation_csn"
+$CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT transaction_pause_before_mutation_csn_store"
 tx_wait 4
 
 # Pins the route: the commit's own query logged that its finalization was deferred.
@@ -233,6 +233,7 @@ $CLICKHOUSE_CLIENT -q "
     SELECT 'commit_finalization_deferred', count() > 0
     FROM system.text_log
     WHERE event_date >= yesterday()
+        AND event_time >= now() - 600
         AND toUnixTimestamp64Micro(event_time_microseconds) >= $ARM4_START
         AND startsWith(query_id, '${CLICKHOUSE_TEST_ZOOKEEPER_PREFIX}_tx4_')
         AND message LIKE 'Connection lost on attempt to commit transaction%will finalize it later%'
