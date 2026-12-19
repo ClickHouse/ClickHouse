@@ -146,8 +146,10 @@ n&#39;importe quel texte JSON.
 
 Certains aspects de la sémantique de Trino ne peuvent pas être exprimés dans le texte de la requête traduite ; ils sont alors appliqués
 au contexte de la requête : les jointures externes produisent `NULL` (`join_use_nulls`), les opérations ensemblistes utilisent le supertype numérique plutôt que
-`Variant` (`use_variant_as_common_type`), et l&#39;analyseur de requêtes est requis (`enable_analyzer`). Une clause
-`SETTINGS` explicite dans la requête garde toutefois la préséance sur ces réglages.
+`Variant` (`use_variant_as_common_type`), et l&#39;analyseur de requêtes est requis (`enable_analyzer`). Depuis la version
+26.12, les lignes de sous-totaux de `ROLLUP`, `CUBE` et `GROUPING SETS` contiennent `NULL`, et non la valeur par défaut du type, dans les clés
+sur lesquelles elles ne sont pas regroupées (`group_by_use_nulls`). Les clés d&#39;un type qui ne peut pas être `Nullable`, comme `Array`, conservent la valeur
+par défaut du type. Une clause `SETTINGS` explicite dans la requête garde toutefois la préséance sur ces paramètres.
 
 Depuis la version 27.1, le dialecte active également `sql_compatible_division_for_integers`. L&#39;opérateur de division `/`
 appliqué à deux opérandes entiers renvoie alors le quotient tronqué vers zéro, comme dans Trino : `SELECT 5 / 2, -7 / 2`

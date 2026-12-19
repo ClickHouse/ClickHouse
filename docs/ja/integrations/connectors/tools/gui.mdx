@@ -728,3 +728,18 @@ doc_type: 'reference'
 
   7 日間の無料トライアルが用意されており、その後は買い切りライセンスで利用できます。
 </Accordion>
+
+<Accordion title="Termalin">
+  [Termalin](https://termal.in/database-client/) は、Windows、macOS、Linux 向けの SSH クライアントで、データベースクライアントを組み込みで備えています。ClickHouse は、PostgreSQL、MySQL、MongoDB、Redis などと並び、同クライアントがサポートする 13 種類のエンジンの 1 つです。
+
+  機能:
+
+  * HTTP インターフェース(デフォルトではポート `8123`)経由で接続し、TLS が必要な場合は HTTPS を使用します。
+  * データベース、`system.tables` から取得したエンジンと行数を含むテーブル、および `system.columns` から取得したカラムを一覧表示します。
+  * 結果をグリッド形式で表示する SQL エディタを備えています。
+  * 1.0 未満のソフトウェアです(バージョン 0.1.x)。
+  * リモートマシン上で localhost にバインドされた ClickHouseサーバーには、アプリ自身が開く SSHトンネル経由、または受信ポートを開放する必要のない Termalin の Connector エージェント経由で接続できます。
+  * Claude Code、Codex、Cursor などの AIアシスタント向けに、MCPサーバーを任意で利用できます。デフォルトでは、AIアシスタントのクエリは `readonly=2` で実行され、`SELECT`、`WITH`、`SHOW`、`DESCRIBE`、`EXISTS`、`EXPLAIN` 文のみが許可されます。書き込みは、所有者がそのサーバーへのフルアクセスをアシスタントに付与している場合に限り可能です。
+
+  デスクトップアプリはデータベースクライアントも含めて無料です。Termalin の Web キャビネットを使ってブラウザから同じ接続を開くには、有料プランが必要です。
+</Accordion>

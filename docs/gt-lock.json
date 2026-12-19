@@ -40548,47 +40548,47 @@
     },
     {
       "fileId": "d056a0b322fd52145842a4140d2c36435ec8e09af128cb0ac942514e54763d91",
-      "versionId": "0f8b0999433f61ea5c7bf58ebdc125d8b678cfea18ba10a2cbd77080f763d8ee",
+      "versionId": "490381445fa09e672afa145e3a0f19000b1b7e423dd9295768c4d4814a500896",
       "translations": {
-        "es": {
-          "updatedAt": "2026-11-17T19:23:08.009Z",
-          "fileName": "es/integrations/connectors/tools/gui.mdx",
-          "postProcessHash": "9f441bccf0dc906b04653a6f9ceb211fc2b180fbf0ab595bd120ec73d5d1cdd4"
-        },
-        "ja": {
-          "updatedAt": "2026-11-17T19:23:08.009Z",
-          "fileName": "ja/integrations/connectors/tools/gui.mdx",
-          "postProcessHash": "294cbc8e7ccad3a55e794946c8d9824f11311636957ced80c472e3660a7bdd2c"
-        },
-        "ko": {
-          "updatedAt": "2026-11-17T19:23:08.009Z",
-          "fileName": "ko/integrations/connectors/tools/gui.mdx",
-          "postProcessHash": "72017e8279b9f6bfe7d49c36700f431b762b6ba1fe562a8acf6a67b9b9b4d926"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-11-17T19:23:08.010Z",
-          "fileName": "pt-BR/integrations/connectors/tools/gui.mdx",
-          "postProcessHash": "2336d8dee74812d1d65f96ae53b7e5cbdc7c295d2c088e305452e9399d339cad"
-        },
-        "ru": {
-          "updatedAt": "2026-11-17T19:23:08.010Z",
-          "fileName": "ru/integrations/connectors/tools/gui.mdx",
-          "postProcessHash": "1cbdb07327ce6258b81545864771ea0171dc0d4f9b232b526e2b08f010c5c005"
-        },
-        "zh": {
-          "updatedAt": "2026-11-17T19:23:08.011Z",
-          "fileName": "zh/integrations/connectors/tools/gui.mdx",
-          "postProcessHash": "7d4cc8995727da2c34b112eaa5ace056f1e681700898d84880238d2f74e0a17a"
+        "fr": {
+          "updatedAt": "2026-12-19T12:04:18.907Z",
+          "fileName": "fr/integrations/connectors/tools/gui.mdx",
+          "postProcessHash": "1044df8bd023c1b822c30b5bf91ee8cbf1d844be89f00d91214ed595bc80d9d4"
         },
         "ar": {
-          "updatedAt": "2026-11-17T19:23:08.011Z",
+          "updatedAt": "2026-12-19T12:04:18.907Z",
           "fileName": "ar/integrations/connectors/tools/gui.mdx",
-          "postProcessHash": "31018d1bd02948ecb677184589bdcfbaa9112d8e57097b4d24c18aabf9f8756d"
+          "postProcessHash": "6b3e0783b4b3bc3dd32cc7a24d62f44a013129361d190604528d0ae6fbe2182b"
         },
-        "fr": {
-          "updatedAt": "2026-11-17T19:23:08.012Z",
-          "fileName": "fr/integrations/connectors/tools/gui.mdx",
-          "postProcessHash": "c1a459a6890bbb3adbbf7497555ccc4d812bc24996a06894da98cceed61b99a4"
+        "ja": {
+          "updatedAt": "2026-12-19T12:04:18.908Z",
+          "fileName": "ja/integrations/connectors/tools/gui.mdx",
+          "postProcessHash": "fe63f60690d09c7728b4e283f50a89a239af66082ba09b53ab157fd8b42626f6"
+        },
+        "es": {
+          "updatedAt": "2026-12-19T12:04:18.908Z",
+          "fileName": "es/integrations/connectors/tools/gui.mdx",
+          "postProcessHash": "3035d1f0947f91a89c4bed5d95a20ad18e7860e079bae220b4103f8af969adc6"
+        },
+        "ko": {
+          "updatedAt": "2026-12-19T12:04:18.909Z",
+          "fileName": "ko/integrations/connectors/tools/gui.mdx",
+          "postProcessHash": "a3018416c3bb75cba4c15bcc41811e7cea44af53e0cb3c78693a2139994c9ebf"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-19T12:04:18.909Z",
+          "fileName": "pt-BR/integrations/connectors/tools/gui.mdx",
+          "postProcessHash": "b9b4e64e073545a16328c38177ff9f5a2d92bbaf48c40d331e3446323788dc8f"
+        },
+        "zh": {
+          "updatedAt": "2026-12-19T12:04:18.911Z",
+          "fileName": "zh/integrations/connectors/tools/gui.mdx",
+          "postProcessHash": "be5cf1df9a1ebb5bee04f2bfe0720db78ee736c03248e4c72f12274c8c79f8ad"
+        },
+        "ru": {
+          "updatedAt": "2026-12-19T12:04:18.911Z",
+          "fileName": "ru/integrations/connectors/tools/gui.mdx",
+          "postProcessHash": "3d24861080fff240e0bef641a508c40cb4d3200a9d9f3b874f4b35af54c5eea6"
         }
       },
       "fileName": "integrations/connectors/tools/gui.mdx"
@@ -71337,47 +71337,47 @@
     },
     {
       "fileId": "e7479f386bb46108d1f1b396c95250670a45e33912a88dcdc9957b559f704186",
-      "versionId": "c08e4e5561b89f542cd3e709b5a3f1ac2c2b8bfed745d8178120bf747043698d",
+      "versionId": "d8d28ddd1832b0562cbf486b9ea9179f4f4ec83e4f92da2e9956c01930293fd8",
       "translations": {
-        "es": {
-          "updatedAt": "2026-12-19T06:37:28.353Z",
-          "fileName": "es/concepts/features/configuration/settings/alternative-query-languages.mdx",
-          "postProcessHash": "8bbd79e2f1e46da84acbc1a5e89f8e9c34058835ffcdcfc3e4d7dbada4186e4b"
-        },
-        "ja": {
-          "updatedAt": "2026-12-19T06:37:28.353Z",
-          "fileName": "ja/concepts/features/configuration/settings/alternative-query-languages.mdx",
-          "postProcessHash": "aae5095004f4060f06a38c5230044ad62bac7e1ec33ce19bb5c421bd7c360b27"
-        },
-        "ko": {
-          "updatedAt": "2026-12-19T06:37:28.353Z",
-          "fileName": "ko/concepts/features/configuration/settings/alternative-query-languages.mdx",
-          "postProcessHash": "372a0c23be6e661c4cbf2dc1d817a6426f7d5efe208c29a87a9fd6154ebe2975"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-12-19T06:37:28.353Z",
-          "fileName": "pt-BR/concepts/features/configuration/settings/alternative-query-languages.mdx",
-          "postProcessHash": "18be457fd9fd3270488e355dd2f76bbb3fd24db2d07f6edf4e57bcda555e5731"
+        "zh": {
+          "updatedAt": "2026-12-19T12:04:18.906Z",
+          "fileName": "zh/concepts/features/configuration/settings/alternative-query-languages.mdx",
+          "postProcessHash": "1995bf222e1d0e07c582b6828a58fe4742211b29c9d3f3ac35ab465d89835f65"
         },
         "ru": {
-          "updatedAt": "2026-12-19T06:37:28.353Z",
+          "updatedAt": "2026-12-19T12:04:18.908Z",
           "fileName": "ru/concepts/features/configuration/settings/alternative-query-languages.mdx",
-          "postProcessHash": "9724e10b8025fe65e20152361d7be691c0f4225df93aeb33dba8b371cae5a9f9"
+          "postProcessHash": "ec06ae756001f62928893b6a404743481024b2aafe771176e5097a050cb9f172"
         },
-        "zh": {
-          "updatedAt": "2026-12-19T06:37:28.353Z",
-          "fileName": "zh/concepts/features/configuration/settings/alternative-query-languages.mdx",
-          "postProcessHash": "491c7ef5f27fbddba67916f26a5fd11af6d964fcc63798bb3a44df6cb15dc00d"
-        },
-        "ar": {
-          "updatedAt": "2026-12-19T06:37:28.353Z",
-          "fileName": "ar/concepts/features/configuration/settings/alternative-query-languages.mdx",
-          "postProcessHash": "56ce99252d085caa655eaf562cb84b3961beb148516fcb27680fc28c4c8b6caa"
+        "es": {
+          "updatedAt": "2026-12-19T12:04:18.909Z",
+          "fileName": "es/concepts/features/configuration/settings/alternative-query-languages.mdx",
+          "postProcessHash": "1275773a73005c82a07e69193455beeb29aabdcb5e8ff92ab1847579850ba93b"
         },
         "fr": {
-          "updatedAt": "2026-12-19T06:37:28.353Z",
+          "updatedAt": "2026-12-19T12:04:18.909Z",
           "fileName": "fr/concepts/features/configuration/settings/alternative-query-languages.mdx",
-          "postProcessHash": "bdedc29426647ba834098870fc5398e1d364b65022d6960833e15bac3b715555"
+          "postProcessHash": "c33f90803d20da501e257fd7ef32f0025ecdf04a1b289b06d24582b0c5fbde2c"
+        },
+        "ar": {
+          "updatedAt": "2026-12-19T12:04:18.910Z",
+          "fileName": "ar/concepts/features/configuration/settings/alternative-query-languages.mdx",
+          "postProcessHash": "b5df6caf18061c6e6f98db3f511bff8d02fc2d9cff251d34145bc1beecdf62c9"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-19T12:04:18.910Z",
+          "fileName": "pt-BR/concepts/features/configuration/settings/alternative-query-languages.mdx",
+          "postProcessHash": "2caae55a6ebbcf82553fac2489fd747ea839e31e9f46c907133cd040306676e3"
+        },
+        "ja": {
+          "updatedAt": "2026-12-19T12:04:18.910Z",
+          "fileName": "ja/concepts/features/configuration/settings/alternative-query-languages.mdx",
+          "postProcessHash": "9b90dfeebc9e1fa3bd6ecb16e420d10e49100162e0640b1633ee25d6fdcc5d30"
+        },
+        "ko": {
+          "updatedAt": "2026-12-19T12:04:18.912Z",
+          "fileName": "ko/concepts/features/configuration/settings/alternative-query-languages.mdx",
+          "postProcessHash": "9434e177616bf6f8ba6ef820fc22ad7edaffc5e9ad1e99b8f78c26555da63514"
         }
       },
       "fileName": "concepts/features/configuration/settings/alternative-query-languages.mdx"

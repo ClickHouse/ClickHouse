@@ -146,8 +146,10 @@ Trino の `JSON` 値は ClickHouse の [`JSON`](/ja/reference/data-types/newjson
 
 Trino の意味の一部は変換後のクエリテキストでは表現できないため、代わりにクエリのコンテキストに
 適用されます。すなわち、外部結合は `NULL` を生成し (`join_use_nulls`) 、集合演算は `Variant` ではなく数値のスーパータイプを
-使用し (`use_variant_as_common_type`) 、クエリアナライザが必須となります (`enable_analyzer`) 。ただし、クエリ内で明示的に指定された
-`SETTINGS` 句は、これらよりも優先されます。
+使用し (`use_variant_as_common_type`) 、クエリアナライザが必須となります (`enable_analyzer`) 。バージョン
+26.12 以降、`ROLLUP`、`CUBE`、`GROUPING SETS` の小計行では、グループ化の対象外となるキーに型のデフォルト値ではなく
+`NULL` が入ります (`group_by_use_nulls`) 。`Array` など `Nullable` にできない型のキーは、型のデフォルト値のままとなります。ただし、クエリ内で明示的に指定された
+`SETTINGS` 句は、これらの設定よりも優先されます。
 
 バージョン 27.1 以降、このダイアレクトでは `sql_compatible_division_for_integers` も有効になります。これにより、整数同士の除算演算子 `/`
 は、Trino と同様にゼロ方向へ切り捨てた商を返します。例えば `SELECT 5 / 2, -7 / 2`

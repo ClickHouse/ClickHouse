@@ -146,8 +146,10 @@ Trino 的 `JSON` 值会映射为 ClickHouse 的 [`JSON`](/zh/reference/data-type
 
 部分 Trino 语义无法在转换后的查询文本中表达，转而应用于查询上下文：
 OUTER JOIN 产生 `NULL` (`join_use_nulls`) 、set operations 使用数值 supertype 而非
-`Variant` (`use_variant_as_common_type`) 、并且必须启用查询分析器 (`enable_analyzer`) 。查询中显式书写的
-`SETTINGS` 子句仍会覆盖这些设置。
+`Variant` (`use_variant_as_common_type`) 、并且必须启用查询分析器 (`enable_analyzer`) 。自
+26.12 版本起，`ROLLUP`、`CUBE` 和 `GROUPING SETS` 的小计行中，未参与分组的键为 `NULL`，而不是该类型的默认值
+(`group_by_use_nulls`) 。对于类型无法设为 `Nullable` 的键 (例如 `Array`) ，仍保留该类型的
+默认值。查询中显式书写的 `SETTINGS` 子句仍会覆盖这些设置。
 
 自 27.1 版本起，该方言还会启用 `sql_compatible_division_for_integers`。此时，对两个整数操作数使用除法运算符 `/`
 会像 Trino 一样返回向零截断的商：`SELECT 5 / 2, -7 / 2`
