@@ -43,6 +43,7 @@ namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
     extern const int INCORRECT_DATA;
+    extern const int NOT_IMPLEMENTED;
 }
 
 static ITransformingStep::Traits getTraits(bool should_produce_results_in_order_of_bucket_number)
@@ -284,7 +285,7 @@ const SortDescription & MergingAggregatedStep::getSortDescription() const
     return IQueryPlanStep::getSortDescription();
 }
 
-void MergingAggregatedStep::serializeSettings(QueryPlanSerializationSettings & settings, UInt64 version) const
+void MergingAggregatedStep::serializeSettings(QueryPlanSerializationSettings & settings, UInt64 /*version*/) const
 {
     settings[QueryPlanSerializationSetting::max_block_size] = max_block_size;
     settings[QueryPlanSerializationSetting::aggregation_in_order_max_block_bytes] = memory_bound_merging_max_block_bytes;
@@ -293,24 +294,11 @@ void MergingAggregatedStep::serializeSettings(QueryPlanSerializationSettings & s
     settings[QueryPlanSerializationSetting::max_entries_for_hash_table_stats] = params.stats_collecting_params.max_entries_for_hash_table_stats;
     settings[QueryPlanSerializationSetting::max_size_to_preallocate_for_aggregation] = params.stats_collecting_params.max_size_to_preallocate;
     settings[QueryPlanSerializationSetting::distributed_aggregation_memory_efficient] = memory_efficient_aggregation;
-    settings[QueryPlanSerializationSetting::serialize_string_in_memory_with_zero_byte] = params.serialize_string_with_zero_byte;
+    /// Always `false`, for every peer: see `AggregatingStep::serializeSettings`.
+    settings[QueryPlanSerializationSetting::serialize_string_in_memory_with_zero_byte] = false;
 
-    /// A peer whose query-plan serialization version knows the name receives the value whenever the legacy method is
-    /// requested; towards an older peer it is written only when this step can actually choose the single-`String`
-    /// method - see the corresponding condition in `AggregatingStep::serializeSettings`.
-    ///
-    /// Unlike there, no two-level-threshold narrowing applies to the old-peer condition, not even for
-    /// `memory_efficient_aggregation = false`. This step's method choice is not local to the server that merges:
-    /// `Aggregator::mergeBlocks` inserts a bucketed input chunk into `impls[bucket]` under the *producer's* bucket
-    /// number, but re-buckets the single-level (`bucket_num = -1`) chunks by the *local* method's hash. Sources
-    /// sharing one plan can still legitimately mix the two (only the sources whose state grew past the threshold
-    /// converted), and then a merging peer on the other method splits one key across two sub-tables and returns it
-    /// twice. Whether the inputs can be two-level is a property of the producing steps' thresholds, which this step's
-    /// merge `params` does not carry, so there is no sound local condition to narrow on - the old-peer gate stays
-    /// keyed on the method choice alone.
-    if (!params.enable_packed_string_keys
-        && (version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PACKED_STRING_KEYS_SETTING
-            || aggregationCanUsePackedStringKeys(*input_headers.front(), params.keys, grouping_sets_params)))
+    /// Every supported peer knows the name, so it receives the value whenever the legacy method is requested.
+    if (!params.enable_packed_string_keys)
         settings[QueryPlanSerializationSetting::enable_packed_string_keys_in_aggregation] = false;
 
     /// The same for `enable_fixed_and_packed_string_keys_in_aggregation`, whose plan default `false` is the
@@ -357,7 +345,7 @@ void MergingAggregatedStep::serialize(Serialization & ctx) const
         }
     }
 
-    serializeAggregateDescriptions(params.aggregates, ctx.out, ctx.for_cache_key, ctx.input_header);
+    serializeAggregateDescriptions(params.aggregates, ctx.out, ctx.data_type_encoding_version, ctx.for_cache_key, ctx.input_header);
 
     serializeSortDescription(group_by_sort_description, ctx.out, ctx.version, ctx.for_cache_key, ctx.input_header);
 
@@ -483,7 +471,7 @@ QueryPlanStepPtr MergingAggregatedStep::deserialize(Deserialization & ctx)
     checkMergedAggregatesLayout(keys, grouping_sets_params, aggregates, *ctx.input_headers.front());
 
     SortDescription group_by_sort_description;
-    deserializeSortDescription(group_by_sort_description, ctx.in, ctx.version, ctx.max_type_complexity);
+    deserializeSortDescription(group_by_sort_description, ctx.in, ctx.max_type_complexity);
 
     /// The memory-bound merge is used with a non-empty sort description, and it does not support grouping sets.
     if (memory_bound_merging_of_aggregation_results_enabled && !group_by_sort_description.empty() && !grouping_sets_params.empty())
@@ -506,6 +494,19 @@ QueryPlanStepPtr MergingAggregatedStep::deserialize(Deserialization & ctx)
         throw Exception(ErrorCodes::INCORRECT_DATA,
             "The memory-efficient merging of aggregated results with grouping sets in a serialized query plan");
 
+    /// A plan with `serialize_string_in_memory_with_zero_byte` on comes from an initiator that serializes the `String`
+    /// values inside the keys with a zero byte at the end, which this server does not do anymore. The servers that
+    /// follow the plan send two-level buckets numbered by the hash of such a key, while this server would split the
+    /// single-level blocks into buckets by the hash of a key without the byte (see `serializeSettings`), and return a
+    /// group once per numbering. Unlike `AggregatingStep`, this step cannot avoid the buckets of its input.
+    if (ctx.settings[QueryPlanSerializationSetting::serialize_string_in_memory_with_zero_byte]
+        && aggregationCanUseSerializedKeys(*ctx.input_headers.front(), keys, grouping_sets_params))
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "The query plan requires merging of aggregated data whose keys with `String` values are serialized with a zero byte "
+            "at the end (`serialize_string_in_memory_with_zero_byte = 1`), which this server does not support. "
+            "The plan comes from a server of an older version. Set `serialize_string_in_memory_with_zero_byte = 0` "
+            "on the servers of the older version until all servers of the cluster are updated");
+
     const auto & settings = ctx.context->getSettingsRef();
 
     Aggregator::Params params(
@@ -515,7 +516,6 @@ QueryPlanStepPtr MergingAggregatedStep::deserialize(Deserialization & ctx)
         settings[Setting::max_threads],
         ctx.settings[QueryPlanSerializationSetting::max_block_size],
         ctx.settings[QueryPlanSerializationSetting::min_hit_rate_to_use_consecutive_keys_optimization],
-        ctx.settings[QueryPlanSerializationSetting::serialize_string_in_memory_with_zero_byte],
         ctx.settings[QueryPlanSerializationSetting::enable_packed_string_keys_in_aggregation],
         ctx.settings[QueryPlanSerializationSetting::enable_fixed_and_packed_string_keys_in_aggregation]);
 

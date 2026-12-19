@@ -5,6 +5,7 @@
 #include <IO/ReadBufferFromMemory.h>
 #include <Interpreters/TemporaryFileFrameReader.h>
 #include <Common/CacheLine.h>
+#include <Common/Exception.h>
 #include <Common/ProfileEvents.h>
 
 #include <algorithm>
@@ -22,6 +23,11 @@ extern const Event ExternalSetCacheHits;
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+extern const int CORRUPTED_DATA;
+}
 
 /// Reads the blocks that one lookup call needs: it takes the blocks that the cache of the set holds from the
 /// cache, and reads the others from the file. Each lookup call creates its own reader, so concurrent calls
@@ -112,12 +118,17 @@ public:
         const std::string_view block_bytes = frame_reader->read(set.directory.getOffset(block));
         ReadBufferFromMemory block_in(block_bytes.data(), block_bytes.size());
         const DiskSetBlockHeader header = BlockFormat::Decoder::readHeader(block_in);
+        if (block_in.available() != header.body_bytes) /// A frame holds one block
+            throw Exception(
+                ErrorCodes::CORRUPTED_DATA,
+                "Corrupted block of a set on disk: its frame holds {} bytes after the header, the header declares {}",
+                block_in.available(),
+                header.body_bytes);
 
         /// After `readHeader`, the rest of the block is its body. If the cache admitted the block, the reader
         /// keeps the header and a copy of the body for `addReadBlocksToCache`.
         if (admitted_blocks[position])
         {
-            chassert(block_in.available() == header.body_bytes); /// A frame holds one block
             auto read_block = std::make_shared<DiskSetCachedBlock>();
             read_block->header = header;
             read_block->body.assign(block_in.position(), block_in.position() + header.body_bytes); /// Allocates the exact size

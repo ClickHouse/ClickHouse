@@ -5,6 +5,7 @@
 #include <Interpreters/StorageID.h>
 #include <Common/SystemLogBase.h>
 #include <Common/Exception.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Parsers/IAST.h>
 #include <Parsers/IParserBase.h>
 #include <Parsers/ParserCreateQuery.h>
@@ -1761,7 +1762,7 @@ public:
     SystemLogs(ContextPtr global_context, const Poco::Util::AbstractConfiguration & config);
     SystemLogs(const SystemLogs & other) = default;
 
-    void flush(const std::vector<std::pair<String, String>> & names);
+    void flush(const VectorWithMemoryTracking<std::pair<String, String>> & names);
     void flushAndShutdown();
     void shutdown();
     void handleCrash();
@@ -1778,7 +1779,7 @@ public:
 private:
     [[nodiscard]] std::vector<ISystemLog *> getAllLogs() const;
 
-    void flushImpl(const std::vector<std::pair<String, String>>  & names, bool should_prepare_tables_anyway, bool ignore_errors);
+    void flushImpl(const VectorWithMemoryTracking<std::pair<String, String>> & names, bool should_prepare_tables_anyway, bool ignore_errors);
 };
 
 #if CLICKHOUSE_CLOUD
@@ -1807,36 +1808,38 @@ struct SystemLogSettings
     String union_table_cluster;
 };
 
-template <typename LogElement>
-class SystemLog : public SystemLogBase<LogElement>, private boost::noncopyable, public WithContext
+class ColumnsDescription;
+class NameAndAliasPair;
+using NamesAndAliases = VectorWithMemoryTracking<NameAndAliasPair>;
+
+/// What the code of a system log needs from the type of the log element (see the example above).
+/// With it that code does not depend on the type, so it is compiled once and not for every system log.
+struct SystemLogElementInfo
+{
+    String (*name)() = nullptr;
+    ColumnsDescription (*getColumnsDescription)() = nullptr;
+    NamesAndAliases (*getNamesAndAliases)() = nullptr;
+    /// `LogElement::alias_columns_are_required`: the table cannot be created without the alias columns.
+    bool alias_columns_are_required = false;
+    /// The element of the `bucketed` schema of `system.metric_log`: its union table has other columns.
+    bool is_bucketed_metric_log = false;
+};
+
+/// A system log without the type of the log element: see `SystemLog` below.
+class SystemLogImpl : public SystemLogBase, private boost::noncopyable, public WithContext
 {
 public:
-    using Self = SystemLog;
-    using Base = SystemLogBase<LogElement>;
-    using Element = LogElement;
-
-    /** Parameter: table name where to write log.
-      * If table is not exists, then it get created with specified engine.
-      * If it already exists, then its structure is checked to be compatible with structure of log record.
-      *  If it is compatible, then existing table will be used.
-      *  If not - then existing table will be renamed to same name but with suffix '_N' at end,
-      *   where N - is a minimal number from 1, for that table with corresponding name doesn't exist yet;
-      *   and new table get created - as if previous table was not exist.
-      */
-    SystemLog(ContextPtr context_,
-              const SystemLogSettings & settings_,
-              std::shared_ptr<SystemLogQueue<LogElement>> queue_ = nullptr);
+    using Self = SystemLogImpl;
+    using Base = SystemLogBase;
 
     /// Join the saving thread before any derived state (`log`, `flush_policy`, `table_id`, ...)
     /// is destroyed. `savingThreadFunction` is overridden here and reads those members, so the
     /// join must happen at this level rather than in `~SystemLogBase`. Required for paths that
     /// bypass `shutdown` (for example, when an exception escaped `flushAndShutdown` and left
     /// the saving threads running until `~ContextSharedPart`).
-    ~SystemLog() override;
+    ~SystemLogImpl() override;
 
-    /** Append a record into log.
-      * Writing to table will be done asynchronously and in case of failure, record could be lost.
-      */
+    [[nodiscard]] String getName() const override { return log_element.name(); }
 
     void shutdown() override;
 
@@ -1861,6 +1864,11 @@ public:
     }
 
 protected:
+    SystemLogImpl(ContextPtr context_,
+                  const SystemLogSettings & settings_,
+                  std::shared_ptr<SystemLogQueueBase> queue_,
+                  const SystemLogElementInfo & log_element_);
+
     LoggerPtr log;
 
     using Base::queue;
@@ -1871,6 +1879,8 @@ protected:
     virtual void addSettingsForQuery(ContextMutablePtr & mutable_context, IAST::QueryKind query_kind) const;
 
 private:
+    const SystemLogElementInfo log_element;
+
     /* Saving thread data */
     const StorageID table_id;
     /// The `all_...` table over the log table, its rotated versions and/or the same tables
@@ -1920,7 +1930,7 @@ private:
     void savingThreadFunction() override;
 
     /// flushImpl can be executed only in saving_thread.
-    void flushImpl(const std::vector<LogElement> & to_flush, uint64_t to_flush_end);
+    void flushImpl(const SystemLogQueueBase::Batch & to_flush, uint64_t to_flush_end);
     ASTPtr getCreateTableQuery();
     ASTPtr getCreateUnionTableQuery();
 
@@ -1929,6 +1939,43 @@ private:
     /// so it is recreated with an atomic exchange whenever its definition differs from the
     /// expected one. Failures are logged and never interfere with flushing the log itself.
     void prepareUnionTable();
+};
+
+template <typename LogElement>
+class SystemLog : public SystemLogImpl
+{
+public:
+    using Self = SystemLog;
+    using Base = SystemLogImpl;
+    using Element = LogElement;
+
+    /** Parameter: table name where to write log.
+      * If table is not exists, then it get created with specified engine.
+      * If it already exists, then its structure is checked to be compatible with structure of log record.
+      *  If it is compatible, then existing table will be used.
+      *  If not - then existing table will be renamed to same name but with suffix '_N' at end,
+      *   where N - is a minimal number from 1, for that table with corresponding name doesn't exist yet;
+      *   and new table get created - as if previous table was not exist.
+      */
+    SystemLog(ContextPtr context_,
+              const SystemLogSettings & settings_,
+              std::shared_ptr<SystemLogQueue<LogElement>> queue_ = nullptr);
+
+    /** Append a record into log (asynchronous; may be lost on failure).
+      * Writing to table will be done asynchronously and in case of failure, record could be lost.
+      *
+      * The callback fills the element in place: it is built under a memory-tracker blocker and moved into
+      * the queue, so its allocations are charged to the global tracker only (the flush thread frees them
+      * later and cannot credit the query/user tracker). Build or copy the fields inside the callback; do not
+      * std::move() in buffers allocated before the call - that keeps their charge on the query/user tracker.
+      */
+    template <typename FillElement>
+    requires std::is_invocable_r_v<void, FillElement, LogElement &>
+    void add(FillElement && fill)
+    {
+        /// The queue is created by the constructor or passed to it, with this type in both cases.
+        static_cast<SystemLogQueue<LogElement> &>(*queue).add(std::forward<FillElement>(fill));
+    }
 };
 
 }
