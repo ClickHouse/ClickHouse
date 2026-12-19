@@ -108,10 +108,13 @@ private:
     template <bool reverse>
     static Int8 normalComparison(const char * str1, size_t str1_length, const char * str2, size_t str2_length)
     {
+        /// Compare bytes as unsigned, like String comparison does: plain char is signed on x86.
+        const auto * s1 = reinterpret_cast<const UInt8 *>(str1);
+        const auto * s2 = reinterpret_cast<const UInt8 *>(str2);
         if constexpr (reverse)
-            return static_cast<Int8>(memcmpSmallLikeZeroPaddedAllowOverflow15(str2, str2_length, str1, str1_length));
+            return static_cast<Int8>(memcmpSmallLikeZeroPaddedAllowOverflow15(s2, str2_length, s1, str1_length));
         else
-            return static_cast<Int8>(memcmpSmallLikeZeroPaddedAllowOverflow15(str1, str1_length, str2, str2_length));
+            return static_cast<Int8>(memcmpSmallLikeZeroPaddedAllowOverflow15(s1, str1_length, s2, str2_length));
     }
 
     /// If offset is beyond end of input string(s), compute result and return true, else return false.
