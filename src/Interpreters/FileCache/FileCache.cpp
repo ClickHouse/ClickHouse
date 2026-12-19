@@ -105,6 +105,7 @@ namespace FailPoints
     extern const char file_cache_pause_before_do_eviction[];
     extern const char file_cache_simulate_evicting_segment[];
     extern const char file_cache_background_eviction_push_fail[];
+    extern const char file_cache_background_eviction_pause_after_push[];
 }
 
 namespace FileCacheSetting
@@ -1939,6 +1940,8 @@ size_t FileCache::freeSpaceRatioImpl(size_t & reschedule_ms)
             ProfileEvents::increment(ProfileEvents::FilesystemCacheFreeSpaceKeepingThreadCollectedBatches);
             in_flight_size += batch_bytes;
             in_flight_elements += batch_size;
+
+            FailPointInjection::pauseFailPoint(FailPoints::file_cache_background_eviction_pause_after_push);
         }
     }
     catch (...)
