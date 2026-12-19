@@ -1,0 +1,6 @@
+=== SELECT(id, t) authorizes t.a ===
+2	2
+=== SELECT(id, `t.a`) does not ===
+ACCESS_DENIED
+=== SELECT(id, t) on a Distributed child does not read its t.a ===
+2	2
