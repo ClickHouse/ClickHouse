@@ -70,7 +70,6 @@ EXCEPTIONS = {
 
 
 
-    ("src/Parsers/parseFieldFromCastedLiteral.cpp", "DataTypes/Serializations/SerializationDecimal.h"),
 
     ("src/Parsers/ASTAlterQuery.cpp", "Databases/DataLake/DataLakeConstants.h"),
     ("src/Parsers/ASTCreateIcebergWarehouseQuery.cpp", "Databases/DataLake/DataLakeConstants.h"),
