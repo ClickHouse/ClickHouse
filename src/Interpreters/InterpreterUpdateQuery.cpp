@@ -25,6 +25,7 @@
 #include <Core/Settings.h>
 #include <Core/ServerSettings.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
+#include <Interpreters/checkQueryFunctionsAccess.h>
 
 
 namespace DB
@@ -145,6 +146,9 @@ BlockIO InterpreterUpdateQuery::execute()
 
     if (!update_query.cluster.empty())
     {
+        /// Check the functions of the query before the handoff: the hosts run it without the user.
+        checkQueryFunctionsAccess(update_query, getContext());
+
         /// Substitute the database into table functions that use the current database implicitly, e.g.
         /// `merge('tables_regexp')`, before `executeDDLQueryOnCluster` replaces `currentDatabase()` with the
         /// database of the session. The table identifiers are qualified on each host instead.

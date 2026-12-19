@@ -506,7 +506,8 @@ public:
     /// The second argument holds the centroids when it is an array, otherwise it names a dictionary.
     void checkArgumentsAccessOnBuild(const ColumnsWithTypeAndName & arguments) const override
     {
-        if (arguments.size() != 2 || isArray(arguments[1].type))
+        /// Skip an argument of type `Nothing`: `checkQueryFunctionsAccess` passes it for an argument that is not a literal.
+        if (arguments.size() != 2 || isArray(arguments[1].type) || isNothing(arguments[1].type))
             return;
 
         /// The framework requires a constant name only at execution, where the default of another column can stand for it.
