@@ -261,7 +261,7 @@ def test_predefined_query_handler():
         assert res3.status_code == 200
         assert cluster.instance.query("SELECT * FROM test_table") == "100\tTEST\n"
 
-        # HTTP QUERY method (RFC 10008): parameters from a urlencoded body, the raw body,
+        # HTTP QUERY method: parameters from a urlencoded body, the raw body,
         # and readonly execution even when the predefined query is an INSERT.
         res_query_form = cluster.instance.http_request(
             "test_predefined_handler_query_form?max_threads=1",

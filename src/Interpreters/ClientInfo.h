@@ -67,7 +67,7 @@ public:
         PUT     = 4,
         DELETE  = 5,
         HEAD    = 6,
-        QUERY   = 7, /// RFC 10008
+        QUERY   = 7,
     };
 
     enum class QueryKind : uint8_t

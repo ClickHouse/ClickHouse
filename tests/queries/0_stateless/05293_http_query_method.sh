@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# HTTP QUERY method (RFC 10008): the query is sent in the body like POST and always runs readonly like GET.
+# HTTP `QUERY` method: the query is sent in the body like POST and always runs readonly like GET.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -36,8 +36,14 @@ q "${CLICKHOUSE_URL}" --data-binary "SELECT 'INSERT'"
 
 echo "--- query_log records the method as QUERY"
 q "${CLICKHOUSE_URL}&query_id=${CLICKHOUSE_DATABASE}_query_method_log" --data-binary 'SELECT 1 FORMAT Null'
-$CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS query_log"
-$CLICKHOUSE_CLIENT -q "SELECT http_method FROM system.query_log WHERE query_id = '${CLICKHOUSE_DATABASE}_query_method_log' AND type = 'QueryFinish' AND current_database = currentDatabase()"
+# The `query_log` entry may be written after the HTTP response, see https://github.com/ClickHouse/ClickHouse/issues/84364
+for _ in {1..60}; do
+    $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS query_log"
+    method=$($CLICKHOUSE_CLIENT -q "SELECT http_method FROM system.query_log WHERE query_id = '${CLICKHOUSE_DATABASE}_query_method_log' AND type = 'QueryFinish' AND current_database = currentDatabase()")
+    [ -n "$method" ] && break
+    sleep 0.5
+done
+echo "$method"
 
 echo "--- external data (multipart)"
 printf '1\n2\n3\n' | q -F 'ext=@-' "${CLICKHOUSE_URL}&query=SELECT+sum(x)+FROM+ext&ext_structure=x+UInt32"

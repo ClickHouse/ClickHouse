@@ -13,7 +13,7 @@ ${CLICKHOUSE_CURL} -X GET -sS "${CLICKHOUSE_URL}&session_id=${SESSION_ID}&query=
 # This should fail
 ${CLICKHOUSE_CURL} --head -sS "${CLICKHOUSE_URL}&session_id=${SESSION_ID}&query=CREATE+DATABASE+${TEST_DB}" | grep -o "Internal Server Error"
 
-# This should fail: QUERY (RFC 10008) is a safe method, so it is readonly like GET
+# This should fail: QUERY is a safe method, so it is readonly like GET
 ${CLICKHOUSE_CURL} -X QUERY -sS "${CLICKHOUSE_URL}&session_id=${SESSION_ID}" --data-binary "CREATE DATABASE ${TEST_DB}" | grep -o "methods GET and QUERY imply readonly"
 
 # This should pass - but will throw error "non_post_request_test already exists" if the database was created by any of the above requests.
