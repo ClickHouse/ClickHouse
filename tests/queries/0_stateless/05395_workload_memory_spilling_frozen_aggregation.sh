@@ -33,7 +33,6 @@ $CLICKHOUSE_CLIENT -q "CREATE WORKLOAD $workload SETTINGS max_memory = '1Gi', ma
 settings=(
     --workload "$workload"
     --enable_adaptive_aggregator 1
-    --enable_adaptive_memory_spill_scheduler 0
     --adaptive_aggregator_freeze_threshold_bytes 0
     --collect_hash_table_stats_during_aggregation 0
     --use_aggregation_memory_tracker 1
