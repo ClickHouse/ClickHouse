@@ -182,11 +182,19 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 /// Version 23 also writes the plan format (`QueryPlanSerializationFormat`) right after the version at the start of the
 /// plan, and the version of every top-level `ActionsDAG` (`DBMS_ACTIONS_DAG_SERIALIZATION_VERSION`) at its start. A peer
 /// below it reads neither.
+/// Version 23 is also the version of release 26.12, with the backport of the plan format and the `ActionsDAG` version
+/// (https://github.com/ClickHouse/ClickHouse/pull/141455), but without `enable_amac_in_hash_join`. So the bytes of
+/// version 23 do not change anymore.
+/// Version 24 is the version of release 27.1. It renames the `adaptive_aggregator_combine_arg_min_max` plan setting to
+/// `adaptive_aggregator_combine_rows`, written only towards a peer at this version or above. The old name is an alias
+/// of the new one, so a worker at this version takes the value that an initiator of release 26.12 sends.
 ///
 /// Rules for this version:
-/// - Bump it once in every release, on master right after the previous release is cut: 27.1 is 23, the next release 24.
+/// - Bump it once in every release, on master right after the previous release is cut: 27.1 is 24, the next release 25.
 ///   Every change of the release cycle uses that value. Whoever bumps it also updates the "Last bumped for release" line
-///   below. A release branch never changes it, so the formats of a released version never change.
+///   below. A release branch never changes it, so the formats of a released version never change. The only exception
+///   is a backport that brings a release branch to a version which master already has, with the same bytes (26.12 at
+///   version 23). Then master bumps the version at once, so the version of the release branch does not change on master.
 /// - It is the version of everything an initiator and its stateless workers exchange: the plan, the task and the data of
 ///   the tasks. The initiator writes at this constant. A worker reads every version from
 ///   `DBMS_MIN_SUPPORTED_QUERY_PLAN_SERIALIZATION_VERSION` up to its own, and writes the data that others read in the
@@ -209,7 +217,7 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 ///   after it. A change of behaviour needs a setting whose history record keeps the old value.
 ///
 /// Last bumped for release 27.1.
-static constexpr auto DBMS_QUERY_PLAN_SERIALIZATION_VERSION = 23;
+static constexpr auto DBMS_QUERY_PLAN_SERIALIZATION_VERSION = 24;
 /// The oldest query-plan serialization version that can be written or read. Below it, the step settings were
 /// encoded in a binary form that is not supported anymore. A plan is not serialized for such a peer, and a plan
 /// from such a peer is not deserialized. Raise it only when the releases that write a lower version are end of life,
@@ -249,9 +257,9 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PARALLEL_SI
 /// First query-plan serialization version that knows the `enable_fixed_and_packed_string_keys_in_aggregation`
 /// plan setting name. Gates writing it in the `serializeSettings` of the aggregation steps.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FIXED_AND_PACKED_STRING_KEYS_SETTING = 21;
-/// First query-plan serialization version that knows the `adaptive_aggregator_combine_arg_min_max` plan setting
+/// First query-plan serialization version that knows the `adaptive_aggregator_combine_rows` plan setting
 /// name. Gates writing it in `AggregatingStep::serializeSettings`.
-static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ADAPTIVE_AGGREGATOR_COMBINE_ARG_MIN_MAX = 22;
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ADAPTIVE_AGGREGATOR_COMBINE_ROWS = 24;
 /// First global query-plan version that writes version 2 of `Distinct` and `PreDistinct`, adding the limit hint.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_DISTINCT_LIMIT_HINT = 21;
 /// First query-plan serialization version that knows `max_external_merge_fan_in`. Below it, the name is not written,
@@ -282,6 +290,7 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_SET_OPERATI
 /// actions DAG. Below it, a join whose two inputs share a column name is not sent.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_INPUT_SIDES = 22;
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_HASH_JOIN_AMAC = 23;
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_MIN_BYTES_BEFORE_EXTERNAL_SORT = 24;
 /// Version 1 added the initiator's settings changes to the task.
 /// Version 2 added per-stream streaming-exchange ports to exchange_stream_sources.
 /// Version 3 added the error code of a failed task to its status reply.
@@ -441,7 +450,7 @@ static constexpr auto DBMS_MIN_REVISION_WITH_QUERY_PLAN_SERIALIZATION_RANGE = 54
 static constexpr auto DBMS_MIN_REVISION_WITH_INTERSERVER_SECRET_V3 = 54503;
 /// Send the null maps of Nullable columns in the native protocol in the compact form,
 /// in which a column without NULLs has no null map data (see `SerializationCompactNullMap`).
-static constexpr auto DBMS_MIN_REVISION_WITH_COMPACT_NULL_MAP_SERIALIZATION = 54504;
+static constexpr auto DBMS_MIN_REVISION_WITH_COMPACT_NULL_MAP_SERIALIZATION = 54506;
 
 /// Version of ClickHouse TCP protocol.
 ///
@@ -450,7 +459,7 @@ static constexpr auto DBMS_MIN_REVISION_WITH_COMPACT_NULL_MAP_SERIALIZATION = 54
 /// NOTE: DBMS_TCP_PROTOCOL_VERSION has nothing common with VERSION_REVISION,
 /// later is just a number for server version (one number instead of commit SHA)
 /// for simplicity (sometimes it may be more convenient in some use cases).
-static constexpr auto DBMS_TCP_PROTOCOL_VERSION = 54504;
+static constexpr auto DBMS_TCP_PROTOCOL_VERSION = 54506;
 
 /// The `Native` revision of exchange data, its temporary files and runtime filter sets in a distributed plan. Fixed, so a bump of
 /// `DBMS_TCP_PROTOCOL_VERSION` does not change them. Before raising it, see the rules above

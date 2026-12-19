@@ -88,7 +88,8 @@ ColumnsDescription QueryLogElement::getColumnsDescription()
         {"memory_usage", make_intrusive<DataTypeUInt64>(), "Memory consumption by the query."},
 
         {"current_database", low_cardinality_string, "Name of the current database."},
-        {"query", make_intrusive<DataTypeString>(), " Query string."},
+        {"query", make_intrusive<DataTypeString>(), "Query string. The secrets of the query, such as passwords and the credentials in the arguments of table functions and table engines, "
+            "are replaced with `[HIDDEN]`. In a query with a syntax error this is best effort and must not be relied on."},
         {"formatted_query", make_intrusive<DataTypeString>(), "Formatted query string."},
         {"normalized_query_hash", make_intrusive<DataTypeUInt64>(), "A numeric hash value, such as it is identical for queries differ only by values of literals."},
         {"query_kind", low_cardinality_string, "Type of the query."},
@@ -120,6 +121,9 @@ ColumnsDescription QueryLogElement::getColumnsDescription()
         {"interface", getReportedClientInterfaceEnum(), "Interface that the query was initiated from, as reported by the client. `Unknown` if the reported interface is not one this server recognizes."},
         {"is_secure", make_intrusive<DataTypeUInt8>(), "The flag whether a query was executed over a secure interface"},
         {"tls_sni", low_cardinality_string, "The server name that the client asked for in the Server Name Indication (SNI) extension of the TLS handshake. It shows which host name the client used to address the server. For a distributed query, it is the value of the initial query. Empty if the connection was not secure or the client sent no SNI."},
+        {"tls_version", low_cardinality_string, "The TLS protocol version negotiated on the connection that this server received the query through, for example `TLSv1.3`. Empty if the connection was not secure or did not come through the native TCP or HTTP interface. Unlike `tls_sni`, it is not forwarded with a distributed query: for a secondary query it describes the connection from the initiator."},
+        {"tls_cipher", low_cardinality_string, "The TLS cipher suite negotiated on the connection that this server received the query through, in the notation of OpenSSL, for example `TLS_AES_128_GCM_SHA256` for TLS 1.3 or `ECDHE-RSA-AES128-GCM-SHA256` for TLS 1.2. Empty if the connection was not secure or did not come through the native TCP or HTTP interface. Like `tls_version`, it is not forwarded with a distributed query: for a secondary query it describes the connection from the initiator."},
+        {"tls_group", low_cardinality_string, "The group used for the key exchange of the TLS handshake on the connection that this server received the query through, in the notation of OpenSSL, for example `X25519MLKEM768` or `secp384r1`. Empty if the connection was not secure, did not come through the native TCP or HTTP interface, or used a key exchange without a group, such as the RSA key exchange of TLS 1.2. Like `tls_version`, it is not forwarded with a distributed query: for a secondary query it describes the connection from the initiator."},
         {"os_user", low_cardinality_string, "Operating system username who runs clickhouse-client."},
         {"client_hostname", low_cardinality_string, "Hostname of the client machine where the clickhouse-client or another TCP client is run."},
         {"client_name", low_cardinality_string, "The clickhouse-client or another TCP client name."},
@@ -467,6 +471,9 @@ void QueryLogElement::appendClientInfo(const ClientInfo & client_info, MutableCo
     typeid_cast<ColumnInt8 &>(*columns[i++]).getData().push_back(reportedClientInterfaceEnumValue(client_info.interface));
     typeid_cast<ColumnUInt8 &>(*columns[i++]).getData().push_back(static_cast<UInt8>(client_info.is_secure));
     typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(client_info.tls_sni.data(), client_info.tls_sni.size());
+    typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(client_info.tls_version.data(), client_info.tls_version.size());
+    typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(client_info.tls_cipher.data(), client_info.tls_cipher.size());
+    typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(client_info.tls_group.data(), client_info.tls_group.size());
 
     typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(client_info.os_user.data(), client_info.os_user.size());
     typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(client_info.getClientHostName().data(), client_info.getClientHostName().size());
