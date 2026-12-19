@@ -37,9 +37,6 @@ void TabSeparatedRowOutputFormat::writeLine(std::span<const String> values)
 
 void TabSeparatedRowOutputFormat::writePrefix()
 {
-    if (!with_names && !with_types)
-        return;
-
     const auto & header = getPort(PortKind::Main).getHeader();
 
     if (with_names)
@@ -53,6 +50,8 @@ void TabSeparatedRowOutputFormat::writePrefix()
 /// The body of `IRowOutputFormat::write`: in a final class the calls below are direct, without a virtual call per value.
 void TabSeparatedRowOutputFormat::write(const Columns & columns, size_t row_num)
 {
+    writeRowStartDelimiter();
+
     for (size_t i = 0; i < num_columns; ++i)
     {
         if (i != 0)

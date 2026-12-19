@@ -1245,10 +1245,6 @@ MergeMutateSelectedEntry::~MergeMutateSelectedEntry()
 StorageMergeTree::PreparedMutationEntry StorageMergeTree::prepareMutationEntry(
     const MutationCommands & commands, ContextPtr query_context)
 {
-    /// Before the entry is written: the background task would refuse it and leave it queued.
-    if (hasUniqueKey())
-        throwIfInsideTransaction(query_context->getCurrentTransaction(), "A mutation");
-
     /// Choose any disk, because when we load mutations we search them at each disk
     /// where storage can be placed. See `loadMutations`.
     auto disk = getStoragePolicy()->getAnyDisk();
@@ -2166,11 +2162,17 @@ std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure> StorageMergeTree:
     bool optimize_skip_merged_partitions,
     const std::function<void()> & on_wait_for_running_merges)
 {
-    /// TODO(unique-key): support TTL; see `MergeTreeData::checkProperties`.
-    if (metadata_snapshot->hasUniqueKey() && metadata_snapshot->hasAnyTTL())
+    /// Merges are disabled for UNIQUE KEY tables: a background merge can outdate
+    /// a DELETE's target part between part-resolution and marker publish (the
+    /// per-partition UK mutex guards DELETE but not merges), silently dropping the
+    /// delete. Until merge-side bitmap forwarding + late-kill lands, gate every
+    /// merge here — the single chokepoint for both background selection and the
+    /// OPTIMIZE -> merge() path. Marker + data parts simply accumulate for now.
+    /// TODO(unique-key): remove when merge-side bitmap forwarding + late-kill (PR-14) lands.
+    if (metadata_snapshot->hasUniqueKey())
         return std::unexpected(SelectMergeFailure{
             .reason = SelectMergeFailure::Reason::CANNOT_SELECT,
-            .explanation = PreformattedMessage::create("Merges are disabled for UNIQUE KEY tables with TTL"),
+            .explanation = PreformattedMessage::create("Merges are disabled for UNIQUE KEY tables"),
         });
 
     auto merge_predicate = std::make_shared<MergeTreeMergePredicate>(*this, txn, lock);
@@ -3408,7 +3410,14 @@ bool StorageMergeTree::optimize(
 
     auto metadata_snapshot = getInMemoryMetadataPtr(local_context, false);
 
-    checkUniqueKeyOptimizeIsPossible(*metadata_snapshot, deduplicate);
+    /// Merges are disabled for UNIQUE KEY tables (see selectPartsToMerge). Reject
+    /// explicit OPTIMIZE up front with an actionable message rather than letting it
+    /// fall through to a no-op merge.
+    /// TODO(unique-key): remove when merge-side bitmap forwarding + late-kill (PR-14) lands.
+    if (metadata_snapshot->hasUniqueKey())
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                        "OPTIMIZE is not supported for UNIQUE KEY tables: merges are currently disabled "
+                        "to preserve DELETE correctness. Parts will not be compacted.");
 
     const auto mode = (*getSettings())[MergeTreeSetting::deduplicate_merge_projection_mode];
     if (deduplicate && metadata_snapshot->hasProjections()
@@ -4014,12 +4023,6 @@ void StorageMergeTree::clonePartsToDetached(const DataPartsVector & parts, Conte
     }
 }
 
-void StorageMergeTree::checkPartsCanBeClonedToDetached(const DataPartsVector & parts)
-{
-    for (const auto & part : parts)
-        part->checkCanPickNameInDetached("");
-}
-
 void StorageMergeTree::truncate(const ASTPtr &, const StorageMetadataPtr &, ContextPtr query_context, TableExclusiveLockHolder &)
 {
     auto component_guard = Coordination::setCurrentComponent("StorageMergeTree::truncate");
@@ -4132,8 +4135,6 @@ void StorageMergeTree::dropPart(const String & part_name, bool detach, ContextPt
             /// It is only a fast path, not a reservation: the removal itself is what decides, so the
             /// clone to `detached/` is made after it, out of `covered_parts`.
             checkPartsCanBeRemovedNonTransactionally({part}, NonTransactionalRemovalKind::Discard);
-            if (detach)
-                checkPartsCanBeClonedToDetached({part});
 
             {
                 auto future_parts = initCoverageWithNewEmptyParts({part});
@@ -4260,8 +4261,6 @@ void StorageMergeTree::dropPartition(const ASTPtr & partition, bool detach, Cont
             /// Same as in `dropPart`: refuse before anything is written, and clone to `detached/`
             /// only once the removal has gone through.
             checkPartsCanBeRemovedNonTransactionally(parts, NonTransactionalRemovalKind::Discard);
-            if (detach)
-                checkPartsCanBeClonedToDetached(parts);
 
             auto future_parts = initCoverageWithNewEmptyParts(parts);
 

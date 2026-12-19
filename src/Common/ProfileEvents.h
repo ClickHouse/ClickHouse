@@ -218,10 +218,10 @@ namespace ProfileEvents
     void incrementSignalSafe(Event event, Count amount = 1);
 
     /// Get name of event by identifier. Returns statically allocated string.
-    std::string_view getName(Event event);
+    const std::string_view & getName(Event event);
 
     /// Get description of event by identifier. Returns statically allocated string.
-    std::string_view getDocumentation(Event event);
+    const std::string_view & getDocumentation(Event event);
 
     /// Get ProfileEvent by its name
     Event getByName(std::string_view name);

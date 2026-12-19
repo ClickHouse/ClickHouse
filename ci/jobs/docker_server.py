@@ -23,10 +23,8 @@ from ci.jobs.scripts.docker_server.docker_library import (
 )
 from ci.jobs.scripts.workflow_hooks.pr_labels_and_category import Labels
 from ci.praktika import Secret
-from ci.praktika.docker import Docker
 from ci.praktika.info import Info
 from ci.praktika.result import Result
-from ci.praktika.settings import Settings
 from ci.praktika.utils import Shell, Utils
 
 ARCH = ("amd64", "arm64")
@@ -76,14 +74,16 @@ def docker_login(relogin: bool = True) -> None:
     if relogin or not Shell.check(
         "docker system info | grep --quiet -E 'Username|Registry'"
     ):
-        creds = json.loads(
-            Secret.Config(
-                Settings.SECRET_DOCKER_REGISTRY,
+        Shell.check(
+            "docker login --username 'robotclickhouse' --password-stdin",
+            strict=True,
+            stdin_str=Secret.Config(
+                "dockerhub_robot_password",
                 type=Secret.Type.AWS_SSM_PARAMETER,
                 region="us-east-1",
-            ).get_value()
+            ).get_value(),
+            encoding="utf-8",
         )
-        Docker.login(creds["username"], user_password=creds["password"])
 
 
 def parse_args() -> argparse.Namespace:

@@ -15,7 +15,6 @@
 #define Foundation_Base64_INCLUDED
 
 
-#include <optional>
 #include <string>
 #include <string_view>
 #include "Poco/Foundation.h"
@@ -31,13 +30,8 @@ enum Base64EncodingOptions
     /// Use the URL and filename-safe alphabet,
     /// replacing '+' with '-' and '/' with '_'.
 
-    BASE64_NO_PADDING = 0x02,
+    BASE64_NO_PADDING = 0x02
     /// Do not append padding characters ('=') at end.
-
-    BASE64_STRICT = 0x04
-    /// Require canonical input. Reject whitespace, misplaced or incomplete padding,
-    /// a one-character trailing group, and nonzero unused bits.
-    /// With BASE64_NO_PADDING either canonical padded or unpadded input is accepted.
 };
 
 
@@ -56,10 +50,6 @@ Foundation_API std::string base64Decode(std::string_view encoded, int options = 
 ///
 /// Throws a DataFormatException for a character that is not in the alphabet,
 /// and for an incomplete trailing group without BASE64_NO_PADDING.
-/// With BASE64_STRICT, throws a DataFormatException for noncanonical input.
-
-Foundation_API std::optional<std::string> tryBase64Decode(std::string_view encoded, int options = 0);
-/// Like base64Decode, but returns an empty optional for malformed input.
 
 
 } // namespace Poco

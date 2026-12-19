@@ -283,7 +283,6 @@ StoragesInfoStream::StoragesInfoStream(std::optional<ActionsDAG> filter_by_datab
 
     const auto access = context->getAccess();
     const bool check_access_for_tables = !access->isGranted(AccessType::SHOW_TABLES);
-    const bool need_to_check_access_for_databases = !access->isGranted(AccessType::SHOW_DATABASES);
 
     {
         Databases databases = DatabaseCatalog::instance().getDatabases(GetDatabasesOptions{.with_datalake_catalogs = false});
@@ -297,9 +296,6 @@ StoragesInfoStream::StoragesInfoStream(std::optional<ActionsDAG> filter_by_datab
             if (database.second->isExternal())
                 continue;
             if (database_name_filter && !database_name_filter(database.first))
-                continue;
-            /// Names the user may not SHOW never reach the query's condition.
-            if (need_to_check_access_for_databases && !access->isGranted(AccessType::SHOW_DATABASES, database.first))
                 continue;
             database_column_mut->insert(database.first);
         }
@@ -712,7 +708,7 @@ void ReadFromSystemPartsBase::initializePipeline(QueryPipelineBuilder & pipeline
 }
 
 
-StorageSystemPartsBase::StorageSystemPartsBase(const StorageID & table_id_, ColumnsDescription && columns, bool with_state_column)
+StorageSystemPartsBase::StorageSystemPartsBase(const StorageID & table_id_, ColumnsDescription && columns)
     : StorageWithCommonVirtualColumns(table_id_)
 {
     auto add_alias = [&](const String & alias_name, const String & column_name)
@@ -732,7 +728,7 @@ StorageSystemPartsBase::StorageSystemPartsBase(const StorageID & table_id_, Colu
 
     StorageInMemoryMetadata storage_metadata;
     storage_metadata.setColumns(columns);
-    storage_metadata.setVirtuals(createVirtuals(with_state_column));
+    storage_metadata.setVirtuals(createVirtuals());
     setInMemoryMetadata(storage_metadata);
 }
 
@@ -759,11 +755,10 @@ void StorageSystemPartsBase::processStorage(
     throw Exception(ErrorCodes::LOGICAL_ERROR, "Table {} lists parts, not the rows of a whole storage", getName());
 }
 
-VirtualColumnsDescription StorageSystemPartsBase::createVirtuals(bool with_state_column)
+VirtualColumnsDescription StorageSystemPartsBase::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    if (with_state_column)
-        desc.addEphemeral("_state", make_intrusive<DataTypeString>(), "", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_state", make_intrusive<DataTypeString>(), "", VirtualsMaterializationPlace::Reader);
     desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;

@@ -61,13 +61,6 @@ EXCLUDE=(
     # Fixtures for 05446 with long strings and no `size_statistics`; they blow up the output.
     dictionary_short_strings_without_size_statistics.parquet
     dictionary_strings_without_size_statistics.parquet
-    # The same for 06175.
-    dictionary_medium_strings_without_size_statistics.parquet
-    # Fixtures for 06196 with unknown column orders; the values depend on pruning.
-    06196_missing_column_order_page_index.parquet
-    06196_missing_column_order_row_group_stats.parquet
-    06196_unknown_column_order_page_index.parquet
-    06196_unknown_column_order_row_group_stats.parquet
     # Hand-crafted DELTA_BYTE_ARRAY files for the 05035 malformed-input test. The first one is
     # malformed on purpose, so loading it here would print an exception.
     05035_delta_byte_array_zero_values.parquet

@@ -97,7 +97,6 @@ ASTPtr ASTStreamSettings::clone() const
 
     cloned_stream_settings->setSubscribeForUpdates(subscribe_for_updates);
     cloned_stream_settings->setUnordered(unordered);
-    cloned_stream_settings->setTail(tail);
     if (cursor)
         cloned_stream_settings->setCursor(cursor->clone());
     if (watermark)
@@ -112,7 +111,6 @@ void ASTStreamSettings::updateTreeHashImpl(SipHash & hash_state, bool ignore_ali
 {
     hash_state.update(subscribe_for_updates);
     hash_state.update(unordered);
-    hash_state.update(tail);
     hash_state.update(cursor != nullptr);
     if (cursor)
         updateCursorTreeHash(hash_state, *cursor);
@@ -136,7 +134,7 @@ void ASTStreamSettings::updateTreeHashImpl(SipHash & hash_state, bool ignore_ali
 
 bool ASTStreamSettings::hasTweaks() const
 {
-    return !subscribe_for_updates || unordered || tail || cursor != nullptr || watermark != nullptr || window != nullptr;
+    return !subscribe_for_updates || unordered || cursor != nullptr || watermark != nullptr || window != nullptr;
 }
 
 void ASTStreamSettings::setSubscribeForUpdates(bool subscribe_for_updates_)
@@ -147,11 +145,6 @@ void ASTStreamSettings::setSubscribeForUpdates(bool subscribe_for_updates_)
 void ASTStreamSettings::setUnordered(bool unordered_)
 {
     unordered = unordered_;
-}
-
-void ASTStreamSettings::setTail(bool tail_)
-{
-    tail = tail_;
 }
 
 void ASTStreamSettings::setCursor(CursorTreeNodePtr cursor_)
@@ -197,14 +190,6 @@ void ASTStreamSettings::formatImpl(WriteBuffer & ostr, const FormatSettings & fo
         need_space = true;
     }
 
-    if (tail)
-    {
-        if (need_space)
-            ostr << ' ';
-        ostr << "TAIL";
-        need_space = true;
-    }
-
     if (watermark)
     {
         if (need_space)
@@ -238,9 +223,6 @@ void ASTStreamSettings::writeJSON(WriteBuffer & out) const
     if (unordered)
         w.writeInt("unordered", 1);
 
-    if (tail)
-        w.writeInt("tail", 1);
-
     if (cursor)
         w.writeFieldValue("cursor_tree", Field(cursorTreeToMap(cursor)));
 
@@ -270,13 +252,6 @@ void ASTStreamSettings::readJSON(const Poco::JSON::Object & json)
     if (r.has("unordered"))
         setUnordered(r.getInt("unordered") != 0);
 
-    if (r.has("tail") && r.has("cursor_tree"))
-        throw Exception(ErrorCodes::BAD_ARGUMENTS,
-            "`StreamSettings` 'tail' and 'cursor_tree' cannot be set together during AST JSON deserialization");
-
-    if (r.has("tail"))
-        setTail(r.getInt("tail") != 0);
-
     if (r.has("cursor_tree"))
     {
         Field field = r.readField("cursor_tree");
@@ -304,9 +279,6 @@ void ASTStreamSettings::readJSON(const Poco::JSON::Object & json)
             if (value.getType() == Field::Types::UInt64 && value.safeGet<UInt64>() > static_cast<UInt64>(std::numeric_limits<Int64>::max()))
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
                     "`StreamSettings` 'cursor_tree' value is out of Int64 range during AST JSON deserialization");
-            if (value.getType() == Field::Types::Int64 && value.safeGet<Int64>() < 0)
-                throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                    "`StreamSettings` 'cursor_tree' value must be non-negative during AST JSON deserialization");
         }
 
         setCursor(buildCursorTree(map));

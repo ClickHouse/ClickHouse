@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <Columns/ColumnConst.h>
 #include <Core/Block.h>
+#include <Core/DistributedPlanFormats.h>
 #include <Core/Settings.h>
 #include <DataTypes/getLeastSupertype.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
@@ -28,7 +29,6 @@
 #include <Processors/QueryPlan/LimitRangeStep.h>
 #include <Processors/QueryPlan/LimitStep.h>
 #include <Processors/QueryPlan/LogicalExchangeStep.h>
-#include <Processors/QueryPlan/MaterializingCTEStep.h>
 #include <Processors/QueryPlan/MergingAggregatedStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/RelationStatisticsEstimator.h>
@@ -48,7 +48,6 @@
 #include <Processors/QueryPlan/UnionStep.h>
 #include <Processors/QueryPlan/WindowStep.h>
 #include <DataTypes/IDataType.h>
-#include <Interpreters/Context.h>
 #include <Interpreters/DistributedPlanLocalObject.h>
 #include <Interpreters/JoinUtils.h>
 #include <Interpreters/inplaceBlockConversions.h>
@@ -56,18 +55,12 @@
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <fmt/ranges.h>
-#include <Poco/Util/AbstractConfiguration.h>
 #include <Common/CurrentThread.h>
 #include <Common/logger_useful.h>
 
 
 namespace DB
 {
-
-namespace Setting
-{
-    extern const SettingsString distributed_plan_worker_cluster;
-}
 
 namespace ErrorCodes
 {
@@ -451,17 +444,8 @@ std::optional<PreformattedMessage>
 getReasonPlanCannotBeDistributed(QueryPlan::Node & root, const QueryPlanOptimizationSettings & optimization_settings)
 {
     /// The distributed executor takes the query context from the current thread.
-    const auto query_context = CurrentThread::tryGetQueryContext();
-    if (!query_context)
+    if (!CurrentThread::tryGetQueryContext())
         return PreformattedMessage::create("make_distributed_plan requires a query context, and the plan is built outside of a query");
-
-    /// A process without an enabled stateless worker client (e.g. `clickhouse-client`) has no workers for the default cluster.
-    /// An explicitly named cluster is refused later, when its workers are resolved.
-    if (!optimization_settings.distributed_plan_execute_locally
-        && query_context->getSettingsRef()[Setting::distributed_plan_worker_cluster].value.empty()
-        && !query_context->getConfigRefSlow().getBool("stateless_worker_client.enabled", false))
-        return PreformattedMessage::create(
-            "make_distributed_plan requires stateless workers, and the stateless worker client is not enabled in the configuration");
 
     /// A distributed read is bucketed and pinned to the coordinator's part list, so it cannot be
     /// served from a projection (`ReadFromMergeTree::serialize` refuses it) and
@@ -825,26 +809,6 @@ static QueryPlanStepPtr makeMergeOfPartialStates(
     return merge_step;
 }
 
-/// True if a sorting step produces the input of `node`, through steps with one main input and no aggregation.
-static bool hasSortedInput(const QueryPlan::Node & node)
-{
-    const QueryPlan::Node * current = &node;
-    while (true)
-    {
-        const IQueryPlanStep * step = current->step.get();
-        const bool builds_beside_main_input = typeid_cast<const CreatingSetsStep *>(step) || typeid_cast<const MaterializingCTEsStep *>(step);
-        if (current->children.empty() || (current->children.size() > 1 && !builds_beside_main_input))
-            return false;
-
-        current = current->children.front();
-        step = current->step.get();
-        if (typeid_cast<const SortingStep *>(step))
-            return true;
-        if (typeid_cast<const AggregatingStep *>(step) || typeid_cast<const MergingAggregatedStep *>(step))
-            return false;
-    }
-}
-
 void tryMakeDistributedAggregation(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings)
 {
     /// Is this an aggregating step?
@@ -856,10 +820,6 @@ void tryMakeDistributedAggregation(QueryPlan::Node & node, QueryPlan::Nodes & no
     if (node.children.size() != 1)
         return;
     QueryPlan::Node * source = node.children[0];
-
-    /// The sorted gather below merges the sorted streams into one, so the aggregation stays above it and reads its input in order.
-    if (aggregationDependsOnInputOrder(*aggregating_step) && hasSortedInput(node))
-        return;
 
     Names aggregation_keys = aggregating_step->getParams().keys;
 
@@ -1080,10 +1040,6 @@ void tryMakeDistributedSorting(const Stack & stack, QueryPlan::Node & node, Quer
     auto & new_sorting_node = nodes.emplace_back();
     new_sorting_node.step = std::move(node.step);
     new_sorting_node.children = {&exchange_scatter_node};
-
-    /// The gather merges the sort's streams, so a split by the window's partitions would only stall that merge.
-    if (sorting_step->hasPartitions())
-        sorting_step->setPartitionByDescription({});
 
     QueryPlan::Node * gather_input = &new_sorting_node;
 
@@ -1339,8 +1295,6 @@ static void tryPushWindowBelowSortedGather(QueryPlan::Node & subtree_root, const
         window_step->getSortSettings(), window_step->getFunctionSettings());
     bucket_window->setStepDescription(*window_step);
     gather_step->updateInputHeader(bucket_window->getOutputHeader());
-
-    sorting_step->setPartitionByDescription(partition_by);
 
     /// Move the gather above the window; the children links already form the target chain.
     subtree_root.step = std::move(gather_source.step);
@@ -1610,6 +1564,8 @@ DistributedQueryPlan makeDistributedPlan(QueryPlan::Nodes /*nodes*/, QueryPlan::
     size_t exchange_id = 0;
 
     DistributedQueryPlan distributed_plan;
+    distributed_plan.formats_version = resolveDistributedPlanFormatsVersion(optimization_settings.distributed_plan_formats_version);
+    const DistributedPlanFormats formats = getDistributedPlanFormats(distributed_plan.formats_version);
     DistributedQueryTask main_task;
 
     QueryPlan plan_fragment;
@@ -1897,7 +1853,7 @@ DistributedQueryPlan makeDistributedPlan(QueryPlan::Nodes /*nodes*/, QueryPlan::
                 {
                     /// Ship each bucket's authoritative marks (and FINAL borders + index) the same way the
                     /// replica path does, so the worker reads exactly its slice and does FINAL per-lane.
-                    VectorWithMemoryTracking<String> read_buckets = read_merge_tree->serializeDistributedReadBuckets();
+                    VectorWithMemoryTracking<String> read_buckets = read_merge_tree->serializeDistributedReadBuckets(formats);
                     String read_bucket_param_name = read_merge_tree->getDistributedReadParamName();
 
                     auto worker_step = ReadFromMergeTreeAtWorker::createFrom(*read_merge_tree);
@@ -1919,7 +1875,7 @@ DistributedQueryPlan makeDistributedPlan(QueryPlan::Nodes /*nodes*/, QueryPlan::
                     String read_bucket_param_name;
                     if (auto * read_merge_tree_step = typeid_cast<ReadFromMergeTree *>(frame.node->step.get()))
                     {
-                        read_buckets = read_merge_tree_step->serializeDistributedReadBuckets();
+                        read_buckets = read_merge_tree_step->serializeDistributedReadBuckets(formats);
                         read_bucket_param_name = read_merge_tree_step->getDistributedReadParamName();
                     }
 

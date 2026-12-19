@@ -19,7 +19,6 @@ namespace DB
     ONCE(ldap_access_storage_fail_role_reconciliation) \
     ONCE(nats_fail_resubscribe_within_query) \
     ONCE(reverse_index_build_index_throw) \
-    ONCE(parquet_read_manager_throw_after_row_group_read) \
     ONCE(reattach_tables_throw_after_detach) \
     REGULAR(replicated_queue_unfail_entries) \
     REGULAR(ldap_access_storage_fail_role_reconciliation_after_first_user) \
@@ -148,9 +147,7 @@ namespace DB
     REGULAR(file_cache_stall_free_space_ratio_keeping_thread) \
     PAUSEABLE(file_cache_pause_before_do_eviction) \
     PAUSEABLE(file_cache_pause_eviction_with_locked_key) \
-    PAUSEABLE_ONCE(file_cache_background_eviction_pause_after_push) \
     PAUSEABLE_ONCE(file_cache_slru_pause_promotion_before_downgrade) \
-    PAUSEABLE_ONCE(file_cache_pause_free_space_keeping_after_size_read) \
     PAUSEABLE(file_segment_pause_before_write) \
     PAUSEABLE(remote_fs_gather_pause_in_read) \
     PAUSEABLE(plain_object_storage_pause_on_file_copy) \
@@ -183,7 +180,6 @@ namespace DB
     REGULAR(check_table_query_delay_for_part) \
     ONCE(check_table_inject_retryable_zk_error) \
     ONCE(check_table_inject_shutdown_abort) \
-    ONCE(check_table_inject_no_keeper) \
     ONCE(check_table_inject_part_check_cancelled) \
     REGULAR(database_catalog_throw_on_table_shutdown) \
     REGULAR(database_catalog_throw_on_table_prepare_shutdown) \
@@ -223,7 +219,6 @@ namespace DB
     PAUSEABLE_ONCE(rmt_mutation_prune_pause_before_block_allocation) \
     PAUSEABLE_ONCE(smt_mutation_prune_pause_before_block_allocation) \
     PAUSEABLE_ONCE(rmt_mutation_prune_pause_before_zk_partition_list) \
-    PAUSEABLE_ONCE(rmt_commit_part_pause_before_multi) \
     PAUSEABLE_ONCE(rmt_mutate_pause_before_wait) \
     PAUSEABLE_ONCE(kafka2_remove_zk_before_get_children) \
     PAUSEABLE_ONCE(kafka2_remove_zk_before_final_multi) \
@@ -351,7 +346,6 @@ namespace DB
     PAUSEABLE_ONCE(iceberg_writes_pause_before_commit) \
     ONCE(iceberg_writes_lose_metadata_commit_response) \
     ONCE(iceberg_writes_lose_metadata_commit_request) \
-    ONCE(iceberg_writes_lose_statistics_write_response) \
     ONCE(iceberg_mutation_lose_metadata_commit_response) \
     ONCE(iceberg_mutation_lose_metadata_commit_request) \
     PAUSEABLE_ONCE(glue_catalog_pause_before_update_table) \
@@ -365,13 +359,11 @@ namespace DB
     REGULAR(s3_slow_response) \
     REGULAR(local_object_storage_slow_response) \
     ONCE(backup_add_empty_memory_table) \
-    ONCE(backup_coordination_fail_reading_file_infos) \
     ONCE(backup_from_snapshot_fail_after_batch) \
     ONCE(backup_from_snapshot_fail_after_lock_file_creation) \
     ONCE(backup_from_snapshot_fail_before_batch_checkpoint) \
     ONCE(backup_from_snapshot_fail_before_manifest_init) \
     ONCE(backup_from_snapshot_fail_before_progress_cleanup) \
-    ONCE(backup_fail_writing_file) \
     ONCE(backup_fail_before_writing_metadata) \
     ONCE(backup_fail_after_writing_encryption_config) \
     ONCE(backup_fail_lock_file_check_after_creation) \
@@ -380,7 +372,6 @@ namespace DB
     ONCE(backup_fail_lock_file_write_after_open) \
     ONCE(backup_fail_reading_archive_size) \
     ONCE(backup_coordination_finish_zk_fail_before_op) \
-    REGULAR(backup_coordination_prepare_memory_limit_exceeded) \
     PAUSEABLE_ONCE(backup_pause_before_lock_file_creation) \
     PAUSEABLE_ONCE(backup_pause_after_lock_file_creation) \
     PAUSEABLE(backup_pause_before_reading_file_contents) \
@@ -389,7 +380,6 @@ namespace DB
     PAUSEABLE(backup_from_snapshot_pause_before_holder_multi) \
     PAUSEABLE(backup_from_snapshot_pause_before_mount_parent_removal) \
     PAUSEABLE(backup_from_snapshot_pause_before_collecting_snapshot_file) \
-    PAUSEABLE_ONCE(backup_pause_before_writing_file) \
     PAUSEABLE_ONCE(backup_pause_on_start) \
     PAUSEABLE_ONCE(restore_pause_on_start) \
     PAUSEABLE_ONCE(restore_pause_before_data_restore_tasks) \
@@ -518,7 +508,6 @@ namespace DB
     REGULAR(transaction_hold_unknown_state) \
     PAUSEABLE_ONCE(unique_key_delete_pause_before_commit) \
     PAUSEABLE_ONCE(unique_key_insert_pause_before_commit) \
-    PAUSEABLE_ONCE(unique_key_merge_pause_before_commit) \
     ONCE(attach_to_group_failure) \
     ONCE(thread_group_switcher_post_attach_failure) \
     REGULAR(tx_log_abort_cleanup_multi) \
@@ -577,8 +566,6 @@ namespace DB
     ONCE(distributed_plan_cancel_query_lost) \
     REGULAR(distributed_plan_runtime_filter_receive_branch_fails_before_connect) \
     PAUSEABLE_ONCE(distributed_plan_runtime_filter_merge_pause_before_finalize) \
-    PAUSEABLE_ONCE(distributed_plan_runtime_filter_pause_after_register) \
-    PAUSEABLE_ONCE(index_read_result_pause_before_runtime_filters) \
     REGULAR(distributed_plan_runtime_filter_merge_fails_before_finalize) \
     ONCE(distributed_plan_task_fail_before_start) \
     ONCE(zk_send_thread_request_window_throw) \

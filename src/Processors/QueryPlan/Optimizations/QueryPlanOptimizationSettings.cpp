@@ -2,6 +2,8 @@
 
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
+#include <Common/getMultipleKeysFromConfig.h>
+#include <Poco/Util/AbstractConfiguration.h>
 
 #include <Interpreters/Cluster.h>
 #include <Interpreters/ClusterProxy/executeQuery.h>
@@ -54,6 +56,7 @@ namespace Setting
     extern const SettingsBool group_by_top_k_optimization_shared_boundary;
     extern const SettingsBool distributed_plan_fallback_to_local_execution;
     extern const SettingsBool distributed_plan_execute_locally;
+    extern const SettingsUInt64 distributed_plan_formats_version;
     extern const SettingsBool optimize_aggregation_in_order;
     extern const SettingsBool allow_experimental_gpu_aggregation;
     extern const SettingsBool optimize_distinct_in_order;
@@ -403,6 +406,7 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(
     /// the decision on whether the plan is distributed at all.
     distributed_plan_fallback_to_local_execution = from[Setting::distributed_plan_fallback_to_local_execution];
     distributed_plan_execute_locally = from[Setting::distributed_plan_execute_locally];
+    distributed_plan_formats_version = from[Setting::distributed_plan_formats_version];
     distributed_plan_default_shuffle_join_bucket_count = from[Setting::distributed_plan_default_shuffle_join_bucket_count];
     distributed_plan_default_reader_bucket_count = from[Setting::distributed_plan_default_reader_bucket_count];
     distributed_plan_min_rows_per_reader = from[Setting::distributed_plan_min_rows_per_reader];
@@ -544,12 +548,18 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(ContextPtr from)
     }
 
 #if defined(OS_LINUX) || defined(OS_DARWIN)
-    /// Auto-select the exchange kind when it is not forced: use Streaming only when its listener is
-    /// running (both the port and a listen host are configured), otherwise Persisted. This avoids planning
+    /// Auto-select the exchange kind when it is not forced: use Streaming only when its listener will
+    /// run (both the port and a listen host are configured), otherwise Persisted. This avoids planning
     /// Streaming exchanges that would connect to a listener that was never started. A forced kind and
     /// local execution (which routes exchanges through in-memory queues) are left untouched.
     if (distributed_plan_force_exchange_kind.empty() && !distributed_plan_execute_locally)
-        distributed_plan_force_exchange_kind = from->getStreamingExchangeListenerPort() != 0 ? "Streaming" : "Persisted";
+    {
+        const auto & config = from->getConfigRef();
+        const bool streaming_listener_configured =
+            config.getUInt("distributed_query.streaming_exchange_port", 0) != 0
+            && !getMultipleValuesFromConfig(config, "distributed_query", "streaming_exchange_listen_host").empty();
+        distributed_plan_force_exchange_kind = streaming_listener_configured ? "Streaming" : "Persisted";
+    }
 #endif
 
     if (make_distributed_plan && !enable_cascades_optimizer && distributed_plan_default_reader_bucket_count == 0)

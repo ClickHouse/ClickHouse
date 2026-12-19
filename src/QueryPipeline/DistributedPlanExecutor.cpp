@@ -45,13 +45,16 @@
 #include <Processors/Sources/NativeCompressedSource.h>
 #include <Planner/Utils.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/ObjectStorageFactory.h>
+#include <Core/DistributedPlanFormats.h>
 #include <Core/ProtocolDefines.h>
 #include <Common/ClickHouseVersion.h>
 #include <Common/config_version.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteBufferFromFileBase.h>
 #include <IO/ReadBufferFromString.h>
+#include <IO/VarInt.h>
 #include <Server/DistributedQuery/StreamingExchangeLookup.h>
+#include <Server/DistributedQuery/StreamingExchangeProtocol.h>
 #include <Processors/Transforms/MergeRuntimeFiltersTransform.h>
 #include <Interpreters/Cluster.h>
 #include <Access/ContextAccess.h>
@@ -85,9 +88,11 @@ namespace ProfileEvents
 namespace DB
 {
 
+/// The comment at `MAX_TRANSPORTED_RUNTIME_FILTER_STATE_BYTES` explains why the two limits are equal.
+static_assert(MAX_TRANSPORTED_RUNTIME_FILTER_STATE_BYTES == StreamingExchangeProtocol::MAX_DATA_PACKET_BODY_BYTES);
+
 namespace Setting
 {
-    extern const SettingsNonZeroUInt64 distributed_plan_exchange_max_packet_bytes;
     extern const SettingsBool distributed_plan_execute_locally;
     extern const SettingsBool enable_join_runtime_filters_index_analysis;
     extern const SettingsUInt64 distributed_plan_workers_num;
@@ -187,8 +192,9 @@ private:
 class ExchangeViaTemporaryFiles : public IExchangeLookup
 {
 public:
-    explicit ExchangeViaTemporaryFiles(TemporaryFileLookupPtr temporary_files_)
+    ExchangeViaTemporaryFiles(TemporaryFileLookupPtr temporary_files_, UInt64 native_revision_)
         : temporary_files(std::move(temporary_files_))
+        , native_revision(native_revision_)
     {
     }
 
@@ -202,7 +208,8 @@ public:
                 "Object storage for Persisted exchanges is not configured, exchange stream id: {}",
                 exchange_stream_id.toString());
         auto file_name = exchange_stream_id.toString();
-        return std::make_shared<NativeCompressedSink>(input_header, temporary_files->getTemporaryFileForWriting(file_name), file_name);
+        return std::make_shared<NativeCompressedSink>(
+            input_header, temporary_files->getTemporaryFileForWriting(file_name), file_name, native_revision);
     }
 
     /// `advisory` is ignored: a persisted stream is read only after its producer finished, and a
@@ -220,11 +227,13 @@ public:
 
         auto file_name = exchange_stream_id.toString();
         std::unique_ptr<QueryPipelineBuilder> pipeline_ptr = std::make_unique<QueryPipelineBuilder>();
-        return std::make_shared<NativeCompressedSource>(output_header, temporary_files->getTemporaryFileForReading(file_name), file_name);
+        return std::make_shared<NativeCompressedSource>(
+            output_header, temporary_files->getTemporaryFileForReading(file_name), file_name, native_revision);
     }
 
 private:
     TemporaryFileLookupPtr temporary_files;
+    const UInt64 native_revision;
 };
 
 /// Simple implementation of streaming exchange for local execution.
@@ -595,9 +604,9 @@ public:
             .createSource(std::move(output_header), exchange_stream_id, output_is_serialized, advisory);
     }
 
-    std::shared_ptr<IProcessor> createSerializer(SharedHeader input_header, const String & exchange_id, bool advisory) override
+    std::shared_ptr<IProcessor> createSerializer(SharedHeader input_header, const String & exchange_id) override
     {
-        return lookupFor(exchange_id).createSerializer(std::move(input_header), exchange_id, advisory);
+        return lookupFor(exchange_id).createSerializer(std::move(input_header), exchange_id);
     }
 
     std::shared_ptr<IProcessor> createDeserializer(SharedHeader output_header, const String & exchange_id) override
@@ -708,6 +717,7 @@ ExchangeLookupPtr createExchangeLookup(
     const ExchangeDescriptions & exchanges_,
     const ExchangeStreamSources & exchange_stream_sources,
     TemporaryFileLookupPtr temporary_files_,
+    const DistributedPlanFormats & formats,
     ContextPtr context,
     bool execute_locally,
     DistributedQueryCancellationPtr cancellation)
@@ -718,7 +728,7 @@ ExchangeLookupPtr createExchangeLookup(
         return std::make_shared<ExchangeViaChunks>(query_id);
     }
 
-    auto persisted_exchanges = std::make_shared<ExchangeViaTemporaryFiles>(temporary_files_);
+    auto persisted_exchanges = std::make_shared<ExchangeViaTemporaryFiles>(temporary_files_, formats.native_revision);
 
     bool has_streaming_exchange = false;
     for (const auto & [exchange_id, exchange] : exchanges_)
@@ -738,14 +748,22 @@ ExchangeLookupPtr createExchangeLookup(
     }
 
 #if defined(OS_LINUX) || defined(OS_DARWIN)
-    /// The listener starts at server startup, and only when both the port and a listen host are configured.
-    /// Reject here instead of connecting to a listener that never started.
-    const UInt16 streaming_exchange_port = context->getStreamingExchangeListenerPort();
+    auto streaming_exchange_port = context->getConfigRef().getUInt("distributed_query.streaming_exchange_port", 0);
     if (streaming_exchange_port == 0)
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-            "Streaming exchange requires `distributed_query.streaming_exchange_port` and "
-            "`distributed_query.streaming_exchange_listen_host` to be configured at server startup; "
-            "set them, force `distributed_plan_force_exchange_kind = 'Persisted'`, or enable "
+            "Streaming exchange requires `distributed_query.streaming_exchange_port` to be configured; "
+            "set the port, force `distributed_plan_force_exchange_kind = 'Persisted'`, or enable "
+            "`distributed_plan_execute_locally` for in-process testing");
+    if (streaming_exchange_port > 65535)
+        throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER,
+            "`distributed_query.streaming_exchange_port` must be in range 1..65535, got {}", streaming_exchange_port);
+
+    /// The listener starts only when a listen host is also configured, so streaming peers are
+    /// unreachable without one. Reject here instead of connecting to a listener that never started.
+    if (getMultipleValuesFromConfig(context->getConfigRef(), "distributed_query", "streaming_exchange_listen_host").empty())
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+            "Streaming exchange requires `distributed_query.streaming_exchange_listen_host` to be configured; "
+            "set it, force `distributed_plan_force_exchange_kind = 'Persisted'`, or enable "
             "`distributed_plan_execute_locally` for in-process testing");
 
     /// A task from an older initiator (version 1) ships no per-stream ports; fall back to this
@@ -753,14 +771,13 @@ ExchangeLookupPtr createExchangeLookup(
     ExchangeStreamSources sources_with_ports = exchange_stream_sources;
     for (auto & [stream, address] : sources_with_ports.stream_hosts)
         if (address.port == 0)
-            address.port = streaming_exchange_port;
+            address.port = static_cast<UInt16>(streaming_exchange_port);
 
     /// The auth token this node presents when opening an outbound exchange connection, taken from
     /// the query context (empty when connection authentication is not configured).
     auto streaming_exchanges = createStreamingExchangeLookup(
         query_id, ExchangeConnections::instance(), sources_with_ports, std::move(cancellation), /*auth_token=*/ String{},
-        streamingExchangeCompressionCodec(context->getSettingsRef()),
-        streamingExchangeMaxPacketBytes(context->getSettingsRef()),
+        streamingExchangeCompressionCodec(context->getSettingsRef()), formats,
         context->getSettingsRef()[Setting::distributed_plan_exchange_max_held_state_packet_bytes]);
     return std::make_shared<AllKindsExchangeLookup>(exchanges_, persisted_exchanges, streaming_exchanges);
 #else
@@ -783,6 +800,24 @@ static String serializeQueryPlan(const QueryPlan & query_plan, const ContextPtr 
     WriteBufferFromOwnString out;
     query_plan.serializeForDistributedTask(out, QueryPlanSerializationVersion(), sets_transfer_limits);
     return out.str();
+}
+
+/// Reads the version that a serialized plan starts with; `QueryPlan::deserialize` checks it.
+static UInt64 readQueryPlanVersion(const String & serialized_query_plan)
+{
+    ReadBufferFromString in(serialized_query_plan);
+    UInt64 version = 0;
+    readVarUInt(version, in);
+    return version;
+}
+
+/// The formats version the initiator sent, or for an initiator that sends none, the one of its plan version.
+static UInt64 getTaskFormatsVersion(const DistributedQueryTaskDescription & task_description)
+{
+    for (const auto & change : task_description.settings_changes)
+        if (change.name == "distributed_plan_formats_version")
+            return change.value.safeGet<UInt64>();
+    return distributedPlanFormatsVersionOfPlanVersion(readQueryPlanVersion(*task_description.serialized_query_plan));
 }
 
 static QueryPlan deserializeQueryPlan(const String & serialized_query_plan, ContextPtr context)
@@ -911,8 +946,7 @@ void doExecuteTask(const DistributedQueryTaskDescription & task_description, Obj
     auto logger = Poco::Logger::getShared("executeDistributedQuery");
 
     /// Disable the query condition cache: its per-worker state could make workers read inconsistent
-    /// data for the same fragment. Skippable marks are instead collected into the query condition cache
-    /// delta installed on the context by the task executor, and shipped back to the coordinator.
+    /// data for the same fragment.
     context->setSetting("use_query_condition_cache", false);
 
     Strings input_exchange_streams;
@@ -945,11 +979,15 @@ void doExecuteTask(const DistributedQueryTaskDescription & task_description, Obj
     auto pipeline_settings = BuildQueryPipelineSettings(context);
     pipeline_settings.temporary_file_lookup = temporary_files;
     pipeline_settings.parameter_lookup = std::make_shared<TaskParameters>(task.parameters);
+    const UInt64 formats_version = getTaskFormatsVersion(task_description);
+    LOG_DEBUG(logger, "Task '{}' reads and writes the exchanged data in formats version {}", task.task_id, formats_version);
+    pipeline_settings.distributed_plan_formats = getDistributedPlanFormats(formats_version);
     pipeline_settings.exchange_lookup = createExchangeLookup(
         distributed_query_id,
         task_description.exchanges,
         task_description.exchange_stream_sources,
         temporary_files,
+        pipeline_settings.distributed_plan_formats,
         context,
         execute_locally,
         /*cancellation=*/ nullptr);
@@ -1016,7 +1054,8 @@ void doExecuteTask(const DistributedQueryTaskDescription & task_description, Obj
             descriptor.filter_key,
             descriptor.key_column_type,
             descriptor.geometry,
-            context->getRuntimeFilterLookup());
+            context->getRuntimeFilterLookup(),
+            pipeline_settings.distributed_plan_formats.native_revision);
         if (context->getSettingsRef()[Setting::enable_join_runtime_filters_index_analysis])
             merge->enableIndexAnalysis();
         partials.addTransform(std::move(merge));
@@ -1096,7 +1135,7 @@ void doExecuteTask(const DistributedQueryTaskDescription & task_description, Obj
 /// from object-storage creation so it can be recomputed cheaply (e.g. for cleanup).
 static String getTemporaryFilesPath(const String & unique_temp_file_path, ContextPtr context)
 {
-    const auto & config = context->getConfigRefSlow();
+    const auto & config = context->getConfigRef();
     String config_prefix = "distributed_query.temporary_files_storage";
     if (config.has(config_prefix))
         return config.getString(config_prefix + ".endpoint_subpath") + unique_temp_file_path;
@@ -1109,7 +1148,7 @@ static String getTemporaryFilesPath(const String & unique_temp_file_path, Contex
 /// is shut down, and the storage can be S3.
 std::pair<ObjectStoragePtr, String> getObjectStorageForTemporaryFiles(const String & unique_temp_file_path, ContextPtr context)
 {
-    const auto & config = context->getConfigRefSlow();
+    const auto & config = context->getConfigRef();
     String config_prefix = "distributed_query.temporary_files_storage";
     String object_storage_path = getTemporaryFilesPath(unique_temp_file_path, context);
     if (!config.has(config_prefix))
@@ -1129,7 +1168,7 @@ std::pair<ObjectStoragePtr, String> getObjectStorageForTemporaryFiles(const Stri
 /// The settings a task runs with on a worker. `max_threads` describes the initiator's machine when it is `auto` or
 /// comes from the user's settings profile, so then the worker uses its own; only a value the user set over the
 /// profile caps the worker.
-static SettingsChanges getTaskSettingsChanges(const ContextPtr & context)
+static SettingsChanges getTaskSettingsChanges(const ContextPtr & context, UInt64 formats_version)
 {
     SettingsChanges changes = context->getSettingsRef().changes();
     const auto & max_threads = context->getSettingsRef()[Setting::max_threads];
@@ -1145,12 +1184,6 @@ static SettingsChanges getTaskSettingsChanges(const ContextPtr & context)
     if (!user_capped_max_threads)
         std::erase_if(changes, [](const SettingChange & change) { return change.name == "max_threads"; });
 
-    /// The sender and the receiver of a packet must use the same limit, also when a worker's profile
-    /// has another default.
-    std::erase_if(changes, [](const SettingChange & change) { return change.name == "distributed_plan_exchange_max_packet_bytes"; });
-    changes.emplace_back("distributed_plan_exchange_max_packet_bytes",
-        context->getSettingsRef()[Setting::distributed_plan_exchange_max_packet_bytes].value);
-
     /// A newer worker resets the defaults changed after this release, so it runs the task with this server's defaults. A
     /// `compatibility` of the user that is empty or newer than this release resets nothing there, so this release replaces it.
     const String release = fmt::format("{}.{}", VERSION_MAJOR, VERSION_MINOR);
@@ -1165,6 +1198,10 @@ static SettingsChanges getTaskSettingsChanges(const ContextPtr & context)
         if (user_value.empty() || ClickHouseVersion(user_value) > ClickHouseVersion(release))
             compatibility->value = release;
     }
+
+    /// Every task carries the formats version, so the workers write and read the data in the initiator's formats.
+    std::erase_if(changes, [](const SettingChange & change) { return change.name == "distributed_plan_formats_version"; });
+    changes.emplace_back("distributed_plan_formats_version", formats_version);
     return changes;
 }
 
@@ -1293,6 +1330,8 @@ protected:
         DistributedQueryTaskDescription task_description;
         task_description.serialized_query_plan = std::make_shared<const String>(serializeQueryPlan(stage.query_plan_fragment, context));
         task_description.exchanges = distributed_query_plan.exchange_descriptions; /// TODO: add only exchanges for this stage
+        /// The tasks take the formats of their data from the task, as on a worker.
+        task_description.settings_changes = {SettingChange("distributed_plan_formats_version", distributed_query_plan.formats_version)};
 
         /// Owned by the members before the first thread starts, so `cleanup` joins it if anything below throws.
         auto & started_tasks = stage_tasks[stage_name];
@@ -1398,7 +1437,7 @@ static WorkerAddress resolveWorkerAddress(
     WorkerAddress address;
     address.host = host;
 
-    auto server_level_exchange_port = context->getConfigRefSlow().getUInt("distributed_query.streaming_exchange_port", 0);
+    auto server_level_exchange_port = context->getConfigRef().getUInt("distributed_query.streaming_exchange_port", 0);
     /// Reject out-of-range values instead of silently narrowing them to a different or unset port.
     if (server_level_exchange_port > 65535)
         throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER,
@@ -1411,7 +1450,7 @@ static WorkerAddress resolveWorkerAddress(
     /// getInterserverIOAddress throws when unconfigured, so an explicit per-node port avoids it).
     UInt64 dispatch_port = cluster_stateless_worker_port;
     if (dispatch_port == 0)
-        dispatch_port = context->getConfigRefSlow().getUInt("stateless_worker_client.port", 0);
+        dispatch_port = context->getConfigRef().getUInt("stateless_worker_client.port", 0);
     if (dispatch_port == 0)
         dispatch_port = context->getInterserverIOAddress().second;
     if (dispatch_port == 0 || dispatch_port > 65535)
@@ -1450,7 +1489,7 @@ size_t getCascadesPlanningNodeCount(ContextPtr context)
     /// With the client disabled the default cluster plans no distributed nodes, but an explicitly named
     /// cluster cannot be served, so reject it instead of silently running locally.
     const String worker_cluster = settings[Setting::distributed_plan_worker_cluster];
-    if (!context->getConfigRefSlow().getBool("stateless_worker_client.enabled", false))
+    if (!context->getConfigRef().getBool("stateless_worker_client.enabled", false))
     {
         if (!worker_cluster.empty())
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
@@ -1523,7 +1562,8 @@ public:
         chassert(task_to_host_map);
         dispatcher.emplace(unique_query_id, task_to_host_map->getWorkerAddresses(), logicalQueryId(context->getClientInfo()),
             distributed_query_plan.exchange_descriptions, /// TODO: add only exchanges for this stage
-            getTaskSettingsChanges(context), context, cancellation, stage_wakeup, logger);
+            getTaskSettingsChanges(context, distributed_query_plan.formats_version), distributed_query_plan.formats_version, context,
+            cancellation, stage_wakeup, logger);
         QueryStatusPtr query_status = context->getProcessListElement();
         Strings worker_hosts;
         for (const auto & worker : task_to_host_map->getWorkerAddresses())

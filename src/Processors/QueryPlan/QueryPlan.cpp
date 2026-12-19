@@ -3,6 +3,7 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/DequeWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Core/DistributedPlanFormats.h>
 #include <memory>
 #include <ranges>
 #include <stack>
@@ -1229,6 +1230,8 @@ void QueryPlan::convertToDistributed(const QueryPlanOptimizationSettings & optim
         auto cancellation = std::make_shared<DistributedQueryCancellation>();
 
         /// Make plan stub that reads from the executor that executes the distributed plan
+        /// Read before the plan moves into its source.
+        const DistributedPlanFormats result_formats = getDistributedPlanFormats(distributed_plan.formats_version);
         Pipe run_distributed_plan(std::make_shared<ReadFromDistributedPlanSource>(
             result_header, unique_query_id, std::move(distributed_plan), task_to_host_map, cancellation));
         Pipes pipes;
@@ -1247,6 +1250,7 @@ void QueryPlan::convertToDistributed(const QueryPlanOptimizationSettings & optim
             exchange_descriptions,
             task_to_host_map ? ExchangeStreamSources{task_to_host_map->getExchangeStreamSourceHosts()} : ExchangeStreamSources{},
             temporary_files,
+            result_formats,
             context,
             execute_locally,
             cancellation);
@@ -1276,11 +1280,6 @@ void QueryPlan::convertToDistributed(const QueryPlanOptimizationSettings & optim
         /// In case of persisted exchange use ConcatProcessor to first execute the whole distributed plan and after that read the result from the file.
         if (final_result_exchange.kind == ExchangeDescription::Kind::Persisted)
             inputs.addTransform(std::make_shared<ConcatProcessor>(inputs.getSharedHeader(), inputs.numOutputPorts()));
-        else
-        {
-            /// The driving source outputs no rows, so a single output keeps the order of the result.
-            inputs.resize(1);
-        }
 
         /// Plan stub that will be used if distributed plan is enabled
         QueryPlan read_from_distributed;

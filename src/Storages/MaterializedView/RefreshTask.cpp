@@ -18,9 +18,6 @@
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
 
 #include <Core/Streaming/CursorTree.h>
-#include <Core/Streaming/QuerySnapshots/Local/LocalQuerySnapshotCoordinator.h>
-#include <Core/Streaming/QuerySnapshots/Local/LocalQuerySnapshotParticipant.h>
-#include <Core/Streaming/QuerySnapshots/Local/LocalQuerySnapshotStore.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/ReadHelpers.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -34,7 +31,6 @@
 #include <Parsers/queryNormalization.h>
 #include <Processors/Executors/CompletedPipelineExecutor.h>
 #include <QueryPipeline/ReadProgressCallback.h>
-#include <Storages/MergeTree/StreamFromMergeTreeSnapshot.h>
 #include <Storages/StorageMaterializedView.h>
 #include <Storages/StorageProxy.h>
 #include <base/EnumReflection.h>
@@ -93,7 +89,6 @@ namespace RefreshSetting
 
 namespace ErrorCodes
 {
-    extern const int BAD_ARGUMENTS;
     extern const int INCORRECT_DATA;
     extern const int LOGICAL_ERROR;
     extern const int QUERY_WAS_CANCELLED;
@@ -433,8 +428,7 @@ void RefreshTask::startup(std::optional<bool> target_keeps_data_only_in_memory)
             /// Neither load the state nor refresh without it: `doScheduling` retries the decision.
             scheduling.target_durability_pending = true;
             LOG_INFO(getLogger(), "Whether the target table keeps its data across a restart is not known yet, "
-                "because a cluster of a Distributed table is not known yet or a table is not loaded yet. "
-                "Refreshes wait until it is.");
+                "because a cluster of a Distributed table is not known yet. Refreshes wait until it is.");
         }
         else
         {
@@ -684,8 +678,7 @@ RefreshTask::Info RefreshTask::getInfo() const
     return Info {.view_id = set_handle.getID(), .state = state, .next_refresh_time = next_refresh_time, .znode = coordination.root_znode, .replica_name = coordination.replica_name, .refresh_running = coordination.root_znode.refresh_running, .progress = execution.progress.getValues(),
         .unexpected_error = scheduling.unexpected_error || !scheduling.target_durability_pending
             ? scheduling.unexpected_error
-            : std::make_optional<String>("Refreshes wait until every table that the view writes to can be loaded "
-                "and the cluster of each Distributed one is known.")};
+            : std::make_optional<String>("Refreshes wait until a cluster of a Distributed table that the view writes to is known.")};
 }
 
 void RefreshTask::start()
@@ -1049,7 +1042,6 @@ void RefreshTask::doScheduling(bool is_shutdown)
             /// The cluster of a `Distributed` table in the target was not known when the view started up,
             /// which is the case for a cluster from cluster discovery. A refresh cannot insert into such a
             /// table either, so wait for the cluster instead of refreshing without the persisted state.
-            /// The same holds for a table in the target that is not loaded yet.
             /// `shutdown` waits for this task before the view is destroyed, so `view_ptr` stays valid
             /// while `mutex` is released.
             const StorageMaterializedView * view_ptr = view;
@@ -1057,7 +1049,7 @@ void RefreshTask::doScheduling(bool is_shutdown)
             const StorageID view_id = view->getStorageID();
             lock.unlock();
             /// These read the database catalog and the disk, so `mutex` is released.
-            const std::optional<bool> keeps_data_only_in_memory = view_ptr->refreshTargetKeepsDataOnlyInMemory(DeferredTable::Load);
+            const std::optional<bool> keeps_data_only_in_memory = view_ptr->refreshTargetKeepsDataOnlyInMemory();
             LocalStateLocation location;
             LoadedLocalState loaded;
             if (keeps_data_only_in_memory.has_value() && !*keeps_data_only_in_memory)
@@ -1701,9 +1693,6 @@ std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_versi
     /// Set for a transactional target (e.g. Iceberg) that commits the cursor with its data; the refresh
     /// then resumes from that cursor and does not also persist it in the Keeper znode.
     bool cursor_persisted_by_target = false;
-    std::shared_ptr<LocalQuerySnapshotStore> query_snapshot_store;
-    std::shared_ptr<LocalQuerySnapshotCoordinator> query_snapshot_coordinator;
-    std::shared_ptr<LocalQuerySnapshotParticipant> query_snapshot_participant;
 
     try
     {
@@ -1711,11 +1700,13 @@ std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_versi
 
         const bool incremental = isIncremental();
 
-        /// For incremental refresh, resume the source stream from the last persisted cursor.
+        /// For incremental refresh, resume the source stream from the last persisted cursor and attach a
+        /// holder that the reading source fills with the new cursor (read back after the query succeeds).
         CursorTreeNodePtr stream_cursor;
         if (incremental)
         {
-            /// A transactional target commits the cursor with its data and is the source of truth on resume.
+            /// A transactional target (e.g. Iceberg) commits the cursor with its data and is the source of
+            /// truth on resume; otherwise resume from the cursor in the Keeper coordination znode.
             stream_cursor = execution.znode.cursor;
             StoragePtr target_table = view->getTargetTable();
             if (auto * object_storage = castStorage<StorageObjectStorage>(target_table, DeferredTable::Load).get();
@@ -1725,10 +1716,9 @@ std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_versi
                 stream_cursor = object_storage->loadRefreshCursor(refresh_context);
             }
 
-            query_snapshot_store = std::make_shared<LocalQuerySnapshotStore>();
-            query_snapshot_coordinator = std::make_shared<LocalQuerySnapshotCoordinator>(query_snapshot_store);
-            query_snapshot_participant = std::make_shared<LocalQuerySnapshotParticipant>(query_snapshot_coordinator);
-            query_snapshot_coordinator->setParticipant(query_snapshot_participant);
+            auto cursor = std::make_shared<StreamingCursor>();
+            cursor->tree = std::make_shared<CursorTreeNode>();
+            refresh_context->setStreamingCursor(std::move(cursor));
         }
 
         syncDependenciesForRefresh(deps, refresh_context);
@@ -1789,17 +1779,11 @@ std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_versi
                 /* allow_materialized */ false,
                 /* no_squash */ false,
                 /* no_destination */ false,
-                /* async_isnert */ false,
-                /* is_initial_insert */ false,
-                /* positional_arguments_already_resolved */ false,
-                query_snapshot_store,
-                query_snapshot_participant);
+                /* async_isnert */ false);
             BlockIO block_io = interpreter.execute();
             QueryPipeline & pipeline = block_io.pipeline;
-
+            /// The read progress, the read limits and the read quota are accounted through the process-list element.
             pipeline.setProcessListElement(process_list_entry->getQueryStatus());
-            if (query_snapshot_coordinator)
-                query_snapshot_coordinator->startSnapshot();
 
             /// We log the refresh as one INSERT SELECT query, but the timespan and exceptions also
             /// cover the surrounding CREATE, EXCHANGE, and DROP queries.
@@ -1839,9 +1823,6 @@ std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_versi
                 ///    (specifically, the assert in ~WriteBuffer()).
                 if (execution.interrupt_execution.load())
                     throw Exception(ErrorCodes::QUERY_WAS_CANCELLED, "Refresh for view {} cancelled", view_storage_id.getFullTableName());
-
-                if (query_snapshot_store && !query_snapshot_store->getLastCommittedSnapshot())
-                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Refresh for view {} has no query snapshot, because the read of its source did not come to its end", view_storage_id.getFullTableName());
 
                 /// `executor` must be destroyed before `pipeline`!
             }
@@ -1920,9 +1901,11 @@ std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_versi
     if (table_to_drop.has_value())
         view->dropTempTable(table_to_drop.value(), refresh_context, out_error_message);
 
-    /// Persist the cursor the streaming source advanced to.
-    if (query_snapshot_store && !cursor_persisted_by_target)
-        out_cursor = getStreamCursor(*query_snapshot_store->getLastCommittedSnapshot());
+    /// Persist the cursor the streaming source advanced to. A transactional target already committed it
+    /// with its data, so the znode cursor stays empty for it.
+    if (!cursor_persisted_by_target)
+        if (auto cursor = refresh_context->getStreamingCursor())
+            out_cursor = cursor->tree;
 
     return new_table_id.uuid;
 }

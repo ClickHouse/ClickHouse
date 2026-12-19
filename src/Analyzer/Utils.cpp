@@ -344,10 +344,9 @@ bool containsCorrelatedSubquery(const QueryTreeNodePtr & node)
 namespace
 {
 
-/// The nodes of the trees rooted at `nodes_to_process`, not descending into subqueries. If `kept` is set, the subqueries and the
-/// lambda arguments are added to it.
+/// The nodes of the trees rooted at `nodes_to_process`, not descending into subqueries, which are added to `subqueries` if it is set.
 UnorderedSetWithMemoryTracking<const IQueryTreeNode *> collectNodes(
-    VectorWithMemoryTracking<const QueryTreeNodePtr *> nodes_to_process, IQueryTreeNode::ReplacementMap * kept = nullptr)
+    VectorWithMemoryTracking<const QueryTreeNodePtr *> nodes_to_process, IQueryTreeNode::ReplacementMap * subqueries = nullptr)
 {
     UnorderedSetWithMemoryTracking<const IQueryTreeNode *> nodes;
     while (!nodes_to_process.empty())
@@ -356,11 +355,12 @@ UnorderedSetWithMemoryTracking<const IQueryTreeNode *> collectNodes(
         nodes_to_process.pop_back();
         if (!nodes.insert(node.get()).second)
             continue;
-        /// A subquery inside a lambda can read its arguments.
-        if (kept && (isQueryOrUnionNode(node) || node->getNodeType() == QueryTreeNodeType::LAMBDA_ARGS))
-            kept->emplace(node->asTableExpression(), std::static_pointer_cast<ITableExpressionNode>(node));
         if (isQueryOrUnionNode(node))
+        {
+            if (subqueries)
+                subqueries->emplace(node->asTableExpression(), std::static_pointer_cast<ITableExpressionNode>(node));
             continue;
+        }
         for (const auto & child : node->getChildren())
             if (child)
                 nodes_to_process.push_back(&child);
@@ -383,11 +383,10 @@ UnorderedSetWithMemoryTracking<const IQueryTreeNode *> copyFiltersSharingNodes(Q
     {
         if (!*filter)
             continue;
-        IQueryTreeNode::ReplacementMap kept;
-        auto filter_nodes = collectNodes({filter}, keep_subqueries ? &kept : nullptr);
-        auto is_shared = [&](const auto * node) { return node->getNodeType() != QueryTreeNodeType::LAMBDA_ARGS && nodes.contains(node); };
-        if (std::ranges::any_of(filter_nodes, is_shared))
-            *filter = (*filter)->cloneAndReplace(kept);
+        IQueryTreeNode::ReplacementMap subqueries;
+        auto filter_nodes = collectNodes({filter}, keep_subqueries ? &subqueries : nullptr);
+        if (std::ranges::any_of(filter_nodes, [&](const auto * node) { return nodes.contains(node); }))
+            *filter = (*filter)->cloneAndReplace(subqueries);
     }
     return nodes;
 }
@@ -632,7 +631,6 @@ static ASTPtr convertIntoTableExpressionAST(
             auto ast_stream_settings = make_intrusive<ASTStreamSettings>();
             ast_stream_settings->setSubscribeForUpdates(stream_settings->subscribe_for_updates);
             ast_stream_settings->setUnordered(stream_settings->unordered);
-            ast_stream_settings->setTail(stream_settings->tail);
             if (stream_settings->cursor)
                 ast_stream_settings->setCursor(stream_settings->cursor->clone());
             if (stream_settings->watermark)

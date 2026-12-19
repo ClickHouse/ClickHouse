@@ -43,7 +43,6 @@
 #include <Poco/UnWindows.h>
 #include <winsock2.h>
 #else
-#include <fcntl.h>
 #include <poll.h>
 #endif
 #include <unistd.h>
@@ -496,7 +495,7 @@ void Transport::renegotiateTLS()
     if (!old_impl)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected type of a TLS socket");
 
-    const int new_fd = ::fcntl(old_impl->sockfd(), F_DUPFD_CLOEXEC, 0);
+    const int new_fd = ::dup(old_impl->sockfd());
     if (new_fd < 0)
         throw ErrnoException(ErrorCodes::NETWORK_ERROR, "Cannot duplicate a socket");
 

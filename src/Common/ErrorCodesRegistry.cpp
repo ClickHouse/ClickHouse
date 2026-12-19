@@ -132,19 +132,17 @@ ErrorPairHolder & ErrorValues::operator[](ErrorCode error_code)
 std::string_view getName(ErrorCode error_code)
 {
     if (const auto index = findIndex(error_code))
-        return List::name(*index);
+        return List::names()[*index];
     return {};
 }
 
 ErrorCode getErrorCodeByName(std::string_view error_name)
 {
-    const auto codes = List::codes();
-    for (size_t i = 0; i < codes.size(); ++i)
-    {
-        if (List::name(i) == error_name)
-            return codes[i];
-    }
-    throw Exception(ErrorCodes::NO_SUCH_ERROR_CODE, "No error code with name: '{}'", error_name);
+    const auto names = List::names();
+    const auto it = std::ranges::find(names, error_name);
+    if (it == names.end())
+        throw Exception(ErrorCodes::NO_SUCH_ERROR_CODE, "No error code with name: '{}'", error_name);
+    return List::codes()[static_cast<size_t>(std::distance(names.begin(), it))];
 }
 
 std::vector<ErrorCode> getCodes()

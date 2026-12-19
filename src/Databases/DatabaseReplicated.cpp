@@ -48,7 +48,6 @@
 #include <Parsers/ASTRenameQuery.h>
 #include <Parsers/ASTUpdateQuery.h>
 #include <Parsers/ParserCreateQuery.h>
-#include <Parsers/Prometheus/CreateQueryTimeSeriesSettings.h>
 #include <Parsers/parseQuery.h>
 #include <Processors/Sinks/EmptySink.h>
 #include <Storages/AlterCommands.h>
@@ -247,7 +246,7 @@ DatabaseReplicated::DatabaseReplicated(
     if (!db_settings[DatabaseReplicatedSetting::collection_name].value.empty())
         fillClusterAuthInfo(db_settings[DatabaseReplicatedSetting::collection_name].value, context_, loading_from_existing_metadata);
 
-    replica_group_name = context_->getConfigRefSlow().getString("replica_group_name", "");
+    replica_group_name = context_->getConfigRef().getString("replica_group_name", "");
 
     if (!replica_group_name.empty() && database_name.starts_with(DatabaseReplicated::ALL_GROUPS_CLUSTER_PREFIX))
     {
@@ -1374,11 +1373,7 @@ ASTPtr DatabaseReplicated::tryGetCreateOrAttachTableQuery(const String & name, C
     if (create.is_materialized_view_with_inner_table())
         create.attach = true;
     if (create.storage && create.storage->engine && (create.storage->engine->name == "TimeSeries"))
-    {
-        /// The stored form.
         create.attach = true;
-        removeTimeSeriesVersionIfZero(create);
-    }
     return res;
 }
 
@@ -1502,7 +1497,7 @@ void DatabaseReplicated::checkTableEngine(const ASTCreateQuery & query, ASTStora
     info.expanded_other = false;
     query_context->getMacros()->expand(maybe_replica, info);
     bool maybe_replica_macros = info.expanded_other;
-    bool enable_functional_tests_helper = getContext()->getConfigRefSlow().has("_functional_tests_helper_database_replicated_replace_args_macros");
+    bool enable_functional_tests_helper = getContext()->getConfigRef().has("_functional_tests_helper_database_replicated_replace_args_macros");
 
     if (maybe_shard_macros && maybe_replica_macros)
         return;

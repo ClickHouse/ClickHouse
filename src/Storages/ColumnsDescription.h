@@ -64,7 +64,6 @@ struct GetColumnsOptions
         OrdinaryAndAliases = Ordinary | Aliases,
         AllPhysical = Ordinary | Materialized,
         AllPhysicalAndAliases = AllPhysical | Aliases,
-        AllPhysicalAndEphemeral = AllPhysical | Ephemeral,
         All = AllPhysical | Aliases | Ephemeral,
     };
 
@@ -195,7 +194,6 @@ public:
     ColumnTTLs getColumnTTLs() const;
     /// Drops every column TTL, leaving the rest of each column as it is.
     void clearColumnTTLs();
-    void clearSubcolumnCodecs();
     /// Drops every column TTL and puts each column back through the checks that `add` runs.
     void resetColumnTTLs();
 
@@ -271,12 +269,6 @@ public:
     std::optional<NameAndTypePair> tryGetPhysical(const String & column_name) const;
     std::optional<NameAndTypePair> tryGetColumnOrSubcolumn(GetColumnsOptions::Kind kind, const String & column_name) const;
     std::optional<NameAndTypePair> tryGetColumn(const GetColumnsOptions & options, const String & column_name) const;
-
-    /// A subcolumn that an expression over the columns of the table requires, extracted from a block of these columns.
-    /// The name is resolved as the table resolves it, not by the first column of the block that offers such a
-    /// subcolumn: next to a `JSON` column `a` and a `Tuple` column `a.x`, the subcolumn `a.x.y` is the element of
-    /// `a.x`, not the path `x.y` of `a`. A name that the table does not resolve is looked up in the block.
-    ColumnWithTypeAndName getSubcolumnFromBlock(const Block & block, const String & subcolumn_name) const;
 
     /// A subcolumn of any column by its full name (`payload.ts`). Nothing for the name of a column or for an unknown name.
     std::optional<NameAndTypePair> tryGetSubcolumn(const String & subcolumn_name) const;

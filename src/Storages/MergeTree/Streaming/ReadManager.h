@@ -1,0 +1,35 @@
+#pragma once
+
+#include <Storages/MergeTree/Streaming/ReadingPlan/ReadRoundContext.h>
+#include <Storages/MergeTree/Streaming/ReadingPlan/buildReadRoundPipeline.h>
+#include <Storages/MergeTree/Streaming/PartitionsClassification.h>
+#include <Storages/MergeTree/Streaming/ReadBudget.h>
+#include <Storages/MergeTree/Streaming/ReadState.h>
+
+#include <map>
+#include <optional>
+#include <string>
+
+namespace DB
+{
+
+struct ReadRound
+{
+    std::optional<ReadRoundPipeline> pipeline;
+    std::map<std::string, int64_t> end_block_numbers;
+    ClassifiedPartitions partitions;
+};
+
+class ReadManager
+{
+public:
+    ReadManager(const ReadRoundContext & context_, ReadBudget & budget_);
+
+    [[nodiscard]] ReadRound buildReadRound(const ReadState & state, const ClassifiedPartitions & partitions, const std::map<std::string, int64_t> & safe_block_numbers) const;
+
+private:
+    const ReadRoundContext & context;
+    ReadBudget & budget;
+};
+
+}

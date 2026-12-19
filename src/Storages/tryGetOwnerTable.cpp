@@ -30,12 +30,12 @@ bool ownsInnerTable(const IStorage & owner, const StorageID & table_id, const Co
 
 }
 
-StoragePtr tryGetOwnerStorage(const DatabasePtr & database, const String & table_name, const ContextPtr & context)
+String tryGetOwnerTable(const DatabasePtr & database, const String & table_name, const ContextPtr & context)
 {
     /// An external database (e.g. `Remote`, `MySQL`) cannot own inner tables, and resolving a candidate in it
     /// could fetch a remote schema the user is not allowed to see.
     if (database->isExternal())
-        return nullptr;
+        return {};
 
     std::string_view name = table_name;
     StoragePtr candidates[2];
@@ -64,15 +64,8 @@ StoragePtr tryGetOwnerStorage(const DatabasePtr & database, const String & table
     for (const auto & candidate : candidates)
     {
         if (candidate && ownsInnerTable(*candidate, table_id, context))
-            return candidate;
+            return candidate->getStorageID().table_name;
     }
-    return nullptr;
-}
-
-String tryGetOwnerTable(const DatabasePtr & database, const String & table_name, const ContextPtr & context)
-{
-    if (auto owner = tryGetOwnerStorage(database, table_name, context))
-        return owner->getStorageID().table_name;
     return {};
 }
 

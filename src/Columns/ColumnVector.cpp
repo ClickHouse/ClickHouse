@@ -3,8 +3,6 @@
 #include <base/defines.h>
 #include <base/bit_cast.h>
 #include <base/scope_guard.h>
-#include <base/simd.h>
-#include <base/simd_intrinsics.h>
 #include <base/sort.h>
 #include <base/unaligned.h>
 #include <Columns/ColumnCompressed.h>
@@ -40,8 +38,12 @@
 
 #include "config.h"
 
-#if USE_X86_64_MULTITARGET_CODE
+#if USE_X86_64_MULTITARGET_CODE || defined(__SSSE3__)
 #    include <immintrin.h>
+#endif
+
+#if defined(__aarch64__) && defined(__ARM_NEON)
+#    include <arm_neon.h>
 #endif
 
 #if USE_EMBEDDED_COMPILER
@@ -76,15 +78,7 @@ void ColumnVector<T>::updateHashWithValue(size_t n, SipHash & hash) const
 template <typename T>
 void ColumnVector<T>::updateHashWithValueRange(size_t begin, size_t end, SipHash & hash) const
 {
-    /// Value by value on big-endian platforms, so that the hash is the same as on little-endian ones.
-    /// `IPv6` is in network order on every platform.
-    if constexpr (std::endian::native == std::endian::big && sizeof(T) > 1 && !std::is_same_v<T, IPv6>)
-    {
-        for (size_t i = begin; i < end; ++i)
-            updateHashWithValue(i, hash);
-    }
-    else
-        hash.update(reinterpret_cast<const char *>(&data[begin]), (end - begin) * sizeof(T));
+    hash.update(reinterpret_cast<const char *>(&data[begin]), (end - begin) * sizeof(T));
 }
 
 /// Finalized per-row CRC32C hash of a value of type T (seeded with `WEAK_HASH32_INITIAL_VALUE`).
@@ -820,9 +814,21 @@ inline void doFilterAligned(const UInt8 *& filt_pos, const UInt8 *& filt_end_ali
 }
 )
 
-#if defined(__SSSE3__) || CH_SIMD_ARM
+#if defined(__SSSE3__) || (defined(__aarch64__) && defined(__ARM_NEON))
 namespace
 {
+using UInt8x16 = UInt8 __attribute__((vector_size(16)));
+
+/// Returns `source[control[i]]` in lane `i`; every index must be less than 16.
+ALWAYS_INLINE UInt8x16 shuffleBytes(UInt8x16 source, UInt8x16 control)
+{
+#if defined(__SSSE3__)
+    return std::bit_cast<UInt8x16>(_mm_shuffle_epi8(std::bit_cast<__m128i>(source), std::bit_cast<__m128i>(control)));
+#else
+    return std::bit_cast<UInt8x16>(vqtbl1q_u8(std::bit_cast<uint8x16_t>(source), std::bit_cast<uint8x16_t>(control)));
+#endif
+}
+
 /// One shuffle stores a whole vector of `COMPRESS_ROWS` elements from the current count, which can be past all selected rows.
 template <size_t ELEMENT_WIDTH>
 constexpr size_t COMPRESS_MAX_OVERWRITE = COMPRESS_ROWS<ELEMENT_WIDTH> * ELEMENT_WIDTH;
@@ -863,11 +869,11 @@ ALWAYS_INLINE size_t compressBlock(UInt64 mask, const T * data_pos, T * res)
         if constexpr (COMPRESS_DWORDS<ELEMENT_WIDTH>)
         {
             UInt32x8 source;
-            SIMD::load(source, data_pos + i);
+            memcpy(&source, data_pos + i, sizeof(source));
             UInt8x8 control_bytes;
-            SIMD::load(control_bytes, compress_table<ELEMENT_WIDTH>[rows_mask].data());
+            memcpy(&control_bytes, compress_table<ELEMENT_WIDTH>[rows_mask].data(), sizeof(control_bytes));
             const UInt32x8 compressed = permute(source, __builtin_convertvector(control_bytes, UInt32x8));
-            SIMD::store(res + count, compressed);
+            memcpy(res + count, &compressed, sizeof(compressed));
             count += std::popcount(rows_mask);
             continue;
         }
@@ -875,8 +881,8 @@ ALWAYS_INLINE size_t compressBlock(UInt64 mask, const T * data_pos, T * res)
         UInt8x16 source{};
         memcpy(&source, data_pos + i, BYTES);
         UInt8x16 control;
-        SIMD::load(control, compress_table<ELEMENT_WIDTH>[rows_mask].data());
-        const UInt8x16 compressed = SIMD::shuffleBytes(source, control);
+        memcpy(&control, compress_table<ELEMENT_WIDTH>[rows_mask].data(), sizeof(control));
+        UInt8x16 compressed = shuffleBytes(source, control);
         memcpy(res + count, &compressed, BYTES);
         count += std::popcount(rows_mask);
     }
@@ -961,7 +967,7 @@ ColumnPtr ColumnVector<T>::filter(IColumn::FilterView filt, ssize_t result_size_
     static constexpr size_t SIMD_ELEMENTS = 64;
     const UInt8 * filt_end_aligned = filt_pos + size / SIMD_ELEMENTS * SIMD_ELEMENTS;
 
-#if defined(__SSSE3__) || CH_SIMD_ARM
+#if defined(__SSSE3__) || (defined(__aarch64__) && defined(__ARM_NEON))
     if constexpr (sizeof(T) == 1 || sizeof(T) == 2 || sizeof(T) == 4 || sizeof(T) == 8)
         doFilterAlignedShuffle<T, Container, SIMD_ELEMENTS>(filt_pos, filt_end_aligned, data_pos, res_data);
     else
@@ -1006,7 +1012,7 @@ void ColumnVector<T>::filter(IColumn::FilterView filt)
     static constexpr size_t SIMD_ELEMENTS = 64;
     const UInt8 * filt_end_aligned = filt_pos + size / SIMD_ELEMENTS * SIMD_ELEMENTS;
 
-#if defined(__SSSE3__) || CH_SIMD_ARM
+#if defined(__SSSE3__) || (defined(__aarch64__) && defined(__ARM_NEON))
     if constexpr (sizeof(T) == 1 || sizeof(T) == 2 || sizeof(T) == 4 || sizeof(T) == 8)
     {
         for (; filt_pos < filt_end_aligned; filt_pos += SIMD_ELEMENTS, data_pos += SIMD_ELEMENTS)

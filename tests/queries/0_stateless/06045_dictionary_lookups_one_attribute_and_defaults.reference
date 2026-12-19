@@ -18,13 +18,3 @@ HASHED(SHARDS 3)	the keys alone are read	1000
 HASHED(SHARDS 3)	queries of the keys	0
 HASHED(SHARDS 3)	all keys are found	0	0
 HASHED(SHARDS 3)	a half of the keys are missing	0	0
-HASHED()	strings around 16 bytes	disable	0	0	0	0	0	0	0	0	0	0	0	0
-HASHED()	strings around 16 bytes	force_enable	0	0	0	0	0	0	0	0	0	0	0	0
-SPARSE_HASHED()	strings around 16 bytes	disable	0	0	0	0	0	0	0	0	0	0	0	0
-SPARSE_HASHED()	strings around 16 bytes	force_enable	0	0	0	0	0	0	0	0	0	0	0	0
-HASHED(SHARDS 2)	strings around 16 bytes	disable	0	0	0	0	0	0	0	0	0	0	0	0
-HASHED(SHARDS 2)	strings around 16 bytes	force_enable	0	0	0	0	0	0	0	0	0	0	0	0
-HASHED_ARRAY()	strings around 16 bytes	disable	0	0	0	0	0	0	0	0	0	0	0	0
-HASHED_ARRAY()	strings around 16 bytes	force_enable	0	0	0	0	0	0	0	0	0	0	0	0
-COMPLEX_KEY_HASHED()	strings around 16 bytes	disable	0	0	0	0	0	0	0	0	0	0	0	0
-COMPLEX_KEY_HASHED()	strings around 16 bytes	force_enable	0	0	0	0	0	0	0	0	0	0	0	0

@@ -22,6 +22,7 @@ from ci.jobs.scripts.integration_coverage_export import IntegrationCoverageExpor
 from ci.jobs.scripts.integration_tests_configs import (
     IMAGES_ENV,
     LLVM_COVERAGE_SKIP_PREFIXES,
+    PER_TEST_COVERAGE_KEEP_PREFIXES,
     PER_TEST_COVERAGE_SKIP_PREFIXES,
     force_exclusive_modules_sequential,
     get_optimal_test_batch,
@@ -1355,11 +1356,18 @@ def get_parallel_sequential_tests_to_run(
     ]
 
     if "amd_llvm_coverage" in (job_options or ""):
+        skip_prefixes = LLVM_COVERAGE_SKIP_PREFIXES
+        if "per_test_coverage" in (job_options or ""):
+            # The targeted jobs need the per-module coverage of these modules, see
+            # `PER_TEST_COVERAGE_KEEP_PREFIXES`.
+            skip_prefixes = [
+                p for p in skip_prefixes if p not in PER_TEST_COVERAGE_KEEP_PREFIXES
+            ]
         before = len(test_files)
         test_files = [
             f
             for f in test_files
-            if not any(f.startswith(prefix) for prefix in LLVM_COVERAGE_SKIP_PREFIXES)
+            if not any(f.startswith(prefix) for prefix in skip_prefixes)
         ]
         print(
             f"LLVM coverage: skipped {before - len(test_files)} test files matching LLVM_COVERAGE_SKIP_PREFIXES"
@@ -1631,14 +1639,6 @@ def finalize_llvm_coverage_status(R: Result, has_error: bool) -> bool:
     else:
         R.set_success()
     return has_error
-
-
-def sequential_session_timeout(
-    session_timeout_sequential: int, session_timeout_parallel: int, parallel_elapsed_s: float
-) -> int:
-    # `get_optimal_test_batch` balances `sequential + parallel / workers` across the batches, so the
-    # batch with the most sequential work has the least parallel work.
-    return session_timeout_sequential + max(session_timeout_parallel - int(parallel_elapsed_s), 0)
 
 
 def main():
@@ -2305,7 +2305,6 @@ tar -czf ./ci/tmp/logs.tar.gz \
         parallel_workers = workers
         sequential_repeat_cnt = 1
 
-    parallel_start_s = sw.duration
     if parallel_test_modules:
         log_file = f"{temp_path}/pytest_parallel.log"
         (
@@ -2363,12 +2362,6 @@ tar -czf ./ci/tmp/logs.tar.gz \
                     break
                 iter_session_timeout_sequential = min(
                     session_timeout_sequential, remaining_s
-                )
-            elif total_batches > 1 and parallel_test_modules:
-                iter_session_timeout_sequential = sequential_session_timeout(
-                    session_timeout_sequential,
-                    session_timeout_parallel,
-                    sw.duration - parallel_start_s,
                 )
             (
                 test_result_sequential,

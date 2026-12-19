@@ -56,7 +56,6 @@
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/RowsSourcesTemporaryFile.h>
 #include <Storages/MergeTree/TextIndexUtils.h>
-#include <Storages/MergeTree/UniqueKey/UniqueKeyMergedIndex.h>
 #include <fmt/ranges.h>
 #include <Common/DimensionalMetrics.h>
 #include <Common/ErrorCodes.h>
@@ -180,7 +179,6 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsMergeTreeStringSerializationVersion string_serialization_version;
     extern const MergeTreeSettingsMergeTreeNullableSerializationVersion nullable_serialization_version;
     extern const MergeTreeSettingsBool materialize_statistics_on_merge;
-    extern const MergeTreeSettingsString exclude_materialize_statistics_on_merge;
     extern const MergeTreeSettingsBool propagate_types_serialization_versions_to_nested_types;
     extern const MergeTreeSettingsMergeTreeMapSerializationVersion map_serialization_version;
     extern const MergeTreeSettingsBool merge_text_indexes_and_projections_on_delete_only_merges;
@@ -402,20 +400,13 @@ void MergeTask::GlobalRuntimeContext::checkOperationIsNotCanceled() const
     }
 }
 
-static String getColumnNameInStorage(
-    const String & column_name, const NameSet & storage_columns, const NameSet & virtual_columns, const ColumnsDescription & table_columns)
+static String getColumnNameInStorage(const String & column_name, const NameSet & storage_columns, const NameSet & virtual_columns)
 {
     if (storage_columns.contains(column_name))
         return column_name;
 
     if (virtual_columns.contains(column_name))
         return column_name;
-
-    /// A subcolumn belongs to the column that the table gives the name: next to a `JSON` column `a` and a `Tuple`
-    /// column `a.x`, the subcolumn `a.x.y` is the element of `a.x`, not the path `x.y` of `a`.
-    if (auto column_in_table = table_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column_name);
-        column_in_table && column_in_table->isSubcolumn() && storage_columns.contains(column_in_table->getNameInStorage()))
-        return column_in_table->getNameInStorage();
 
     /// If we don't have this column in storage columns, it must be a subcolumn of one of the storage columns.
     return String(Nested::getColumnFromSubcolumn(column_name, storage_columns));
@@ -432,7 +423,7 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::extractMergingAndGatheringColu
     const auto storage_columns = global_ctx->storage_columns.getNameSet();
     const auto virtual_columns = global_ctx->virtual_columns.getNameSet();
     for (const auto & name : sort_key_columns_vec)
-        key_columns.insert(getColumnNameInStorage(name, storage_columns, virtual_columns, global_ctx->metadata_snapshot->getColumns()));
+        key_columns.insert(getColumnNameInStorage(name, storage_columns, virtual_columns));
 
     /// Force the sign, is_deleted and version columns. A subcolumn is read on its own,
     /// so that its column can still be gathered in a vertical merge.
@@ -463,10 +454,8 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::extractMergingAndGatheringColu
         key_columns.emplace(global_ctx->storage_columns.front().name);
 
     /// Recalculate the min-max index for partition columns if the merge might reduce rows.
-    /// The partition key may be calculated from a subcolumn (`PARTITION BY t.y`), which is taken from its column.
     if (global_ctx->rows_reduction != RowsReduction::None)
-        for (const auto & name : global_ctx->minmax_idx_columns.getNames())
-            key_columns.insert(getColumnNameInStorage(name, storage_columns, virtual_columns, global_ctx->metadata_snapshot->getColumns()));
+        key_columns.insert_range(global_ctx->minmax_idx_columns.getNames());
 
     key_columns.insert(global_ctx->deduplicate_by_columns.begin(), global_ctx->deduplicate_by_columns.end());
 
@@ -514,7 +503,7 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::extractMergingAndGatheringColu
 
             for (const auto & index_column : index_columns)
             {
-                auto column_name = getColumnNameInStorage(index_column, storage_columns, virtual_columns, global_ctx->metadata_snapshot->getColumns());
+                auto column_name = getColumnNameInStorage(index_column, storage_columns, virtual_columns);
                 /// Expired inputs must be handled in the horizontal stage because they are not gathered vertically.
                 /// They are needed to build the index, but must not become required physical output columns.
                 if (index_columns.size() > 1 || global_ctx->new_data_part->expired_columns.contains(column_name))
@@ -523,7 +512,7 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::extractMergingAndGatheringColu
         }
         else if (index_columns.size() == 1)
         {
-            auto column_name = getColumnNameInStorage(index_columns.front(), storage_columns, virtual_columns, global_ctx->metadata_snapshot->getColumns());
+            auto column_name = getColumnNameInStorage(index_columns.front(), storage_columns, virtual_columns);
             global_ctx->skip_indexes_by_column[column_name].push_back(index);
         }
         else
@@ -531,13 +520,13 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::extractMergingAndGatheringColu
             global_ctx->merging_skip_indexes.push_back(index);
 
             for (const auto & index_column : index_columns)
-                key_columns.insert(getColumnNameInStorage(index_column, storage_columns, virtual_columns, global_ctx->metadata_snapshot->getColumns()));
+                key_columns.insert(getColumnNameInStorage(index_column, storage_columns, virtual_columns));
         }
     }
 
     for (const auto * projection : global_ctx->projections_to_rebuild)
         for (const auto & column : projection->getRequiredColumns())
-            key_columns.insert(getColumnNameInStorage(column, storage_columns, virtual_columns, global_ctx->metadata_snapshot->getColumns()));
+            key_columns.insert(getColumnNameInStorage(column, storage_columns, virtual_columns));
 
     /// The TTL step runs over the merged stream, so every TTL expression it evaluates must read
     /// from a merged column - a gathered one is missing from the block and the expression throws.
@@ -547,9 +536,9 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::extractMergingAndGatheringColu
         auto add_ttl_expression_columns = [&](const TTLDescription & ttl_descr)
         {
             for (const auto & col : ttl_descr.expression_columns)
-                key_columns.insert(getColumnNameInStorage(col.name, storage_columns, virtual_columns, global_ctx->metadata_snapshot->getColumns()));
+                key_columns.insert(getColumnNameInStorage(col.name, storage_columns, virtual_columns));
             for (const auto & col : ttl_descr.where_expression_columns)
-                key_columns.insert(getColumnNameInStorage(col.name, storage_columns, virtual_columns, global_ctx->metadata_snapshot->getColumns()));
+                key_columns.insert(getColumnNameInStorage(col.name, storage_columns, virtual_columns));
         };
 
         if (global_ctx->metadata_snapshot->hasRowsTTL())
@@ -696,8 +685,6 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
                 getReadSettings(),
                 PartDirIntent::OpenExisting);
             builder->withPartStorageType(global_ctx->future_part->part_format.storage_type);
-            /// The checkpoint directory has no `tmp_` prefix, but the part is not committed yet.
-            builder->withoutPersistedVersionMetadata();
         }
         else
         {
@@ -734,18 +721,6 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
     global_ctx->storage_snapshot = std::make_shared<StorageSnapshot>(*global_ctx->data, global_ctx->metadata_snapshot);
     global_ctx->storage_columns = global_ctx->metadata_snapshot->getColumns().getAllPhysical();
     global_ctx->virtual_columns = global_ctx->metadata_snapshot->virtuals.getSampleBlock(VirtualsKind::All, VirtualsMaterializationPlace::Reader).getNamesAndTypesList();
-
-    /// The input filter, the row map and the commit's late-kill diff read the sources' bitmaps at
-    /// the merge transaction's snapshot, so a kill committed after it began is a late kill. A projection
-    /// sub-merge's metadata has no unique key.
-    global_ctx->is_unique_key_merge = global_ctx->metadata_snapshot->hasUniqueKey();
-
-    if (global_ctx->is_unique_key_merge)
-    {
-        if (!global_ctx->txn)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "UNIQUE KEY merge into {} has no transaction", global_ctx->future_part->name);
-        global_ctx->delete_bitmap_snapshot = global_ctx->data->makeDeleteBitmapSnapshot(global_ctx->txn);
-    }
 
     ctx->need_remove_expired_values = false;
     ctx->force_ttl = false;
@@ -1111,14 +1086,9 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
             addGatheringColumn(global_ctx, BlockOffsetColumn::name, BlockOffsetColumn::type);
     }
 
-    if ((*merge_tree_settings)[MergeTreeSetting::materialize_statistics_on_merge] && global_ctx->metadata_snapshot->hasStatistics())
+    if ((*merge_tree_settings)[MergeTreeSetting::materialize_statistics_on_merge])
     {
-        NameSet exclude_column_names;
-        const auto & exclude_columns_string = (*merge_tree_settings)[MergeTreeSetting::exclude_materialize_statistics_on_merge].value;
-        if (!exclude_columns_string.empty())
-            exclude_column_names = parseIdentifiersOrStringLiteralsToSet(exclude_columns_string, global_ctx->context->getSettingsRef());
-
-        global_ctx->gathered_data.statistics = ColumnsStatistics(global_ctx->metadata_snapshot->getColumns(), exclude_column_names);
+        global_ctx->gathered_data.statistics = ColumnsStatistics(global_ctx->metadata_snapshot->getColumns());
     }
 
     if (global_ctx->rows_reduction != RowsReduction::None)
@@ -1129,10 +1099,6 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
     }
     else
     {
-        NameSet statistics_to_load;
-        for (const auto & [column_name, _] : global_ctx->gathered_data.statistics)
-            statistics_to_load.insert(column_name);
-
         for (const auto & part : global_ctx->future_part->parts)
         {
             /// Skip empty parts,
@@ -1163,7 +1129,7 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
             if (result_statistics.empty())
                 continue;
 
-            auto part_statistics = part->loadStatistics(statistics_to_load);
+            auto part_statistics = part->loadStatistics();
 
             for (const auto & [column_name, column_stats] : result_statistics)
             {
@@ -1412,12 +1378,8 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
                     ctx->ttl_skip_flags = std::make_shared<TemporaryDataBuffer>(
                         global_ctx->context->getTempDataOnDisk()->childScope({CurrentMetrics::TemporaryFilesForMerge}));
 
-                const bool has_bitmap_dead_rows = global_ctx->is_unique_key_merge
-                    && std::ranges::any_of(global_ctx->future_part->parts,
-                        [&](const auto & part) { return !global_ctx->delete_bitmap_snapshot->bitmapAt(part->info)->empty(); });
-
                 /// The merging algorithm writes `merged_rows_sources`; `finalizeRowsSources` rewrites it into the final file.
-                if (global_ctx->vertical_lightweight_delete || ctx->ttl_skip_flags || has_bitmap_dead_rows)
+                if (global_ctx->vertical_lightweight_delete || ctx->ttl_skip_flags)
                     ctx->merged_rows_sources = std::make_shared<RowsSourcesOnTemporaryDisk>(global_ctx->context->getTempDataOnDisk());
             }
 
@@ -1679,11 +1641,6 @@ MergeTask::RowsReduction MergeTask::getRowsReduction(const GlobalRuntimeContext 
     const auto & metadata = *global_ctx.metadata_snapshot;
     const auto mode = global_ctx.merging_params.mode;
 
-    /// The UNIQUE KEY input filter skips bitmap-dead rows, so projections and
-    /// minmax indexes must be rebuilt from the merge output, not inherited.
-    if (global_ctx.is_unique_key_merge)
-        return RowsReduction::Any;
-
     /// Rows are reduced in cases such as TTL expiration, cleanup merges, deduplication,
     /// or special merge modes like Collapsing/Replacing. Then projections and minmax indexes need to be updated.
     if (!ctx.need_remove_expired_values
@@ -1752,8 +1709,7 @@ static bool readsAliasColumn(const IAST & ast, const ColumnsDescription & column
 }
 
 /// Whether the source part's copy of the text index exists and contains every substream the merged index writes.
-/// An older copy (e.g. no `.pos` while the index now has `support_phrase_search = 1`, or no `.dl` while it has
-/// `scoring = 'bm25'`) is rebuilt from the rows instead.
+/// An older copy (e.g. no `.pos` while the index now has `support_phrase_search = 1`) is rebuilt from the rows instead.
 static bool canMergeTextIndexFromIndexFiles(const IMergeTreeIndex & index, const IMergeTreeDataPart & part)
 {
     auto format = index.getDeserializedFormat(part, index.getFileName());
@@ -1762,7 +1718,7 @@ static bool canMergeTextIndexFromIndexFiles(const IMergeTreeIndex & index, const
 
     for (const auto & substream : index.getSubstreams())
     {
-        if (!format.hasSubstream(substream.type))
+        if (!std::ranges::contains(format.substreams, substream.type, &MergeTreeIndexSubstream::type))
             return false;
     }
 
@@ -1790,10 +1746,6 @@ bool MergeTask::needRebuildTextIndexes(const GlobalRuntimeContext & global_ctx)
             return true;
 
         auto index_ptr = MergeTreeIndexFactory::instance().get(global_ctx.metadata_snapshot, index, *global_ctx.data_settings);
-
-        /// The merge of a scoring index cannot derive the sum of document lengths of the surviving rows.
-        if (typeid_cast<const MergeTreeIndexText &>(*index_ptr).getParams().hasScoring())
-            return true;
 
         /// A part without a compatible index would build it from all of its rows, dropped ones included.
         for (const auto & part : global_ctx.future_part->parts)
@@ -1964,8 +1916,8 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::prepareProjectionsToMergeAndRe
             {
                 for (const auto & column : projection_columns)
                 {
-                    if (!it->second->tryGetColumnForTable(column.name, parent_table_columns)
-                        && (part->tryGetColumnForTable(column.name, parent_table_columns)
+                    if (!it->second->tryGetColumn(column.name)
+                        && (part->tryGetColumn(column.name)
                             || !parent_table_columns.hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column.name)))
                     {
                         projection_part_misses_column = true;
@@ -2369,7 +2321,7 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::executeImpl() const
             /// Same rationale as the horizontal-stage `merge` above: keep the row-reducing merge's
             /// incrementally-built minmax index in the parts arena.
             ScopedJemallocThreadArena mergetree_arena_scope(JemallocMergeTreeArena::getArenaIndex());
-            global_ctx->new_data_part->getMinMaxIndex()->update(block, global_ctx->minmax_idx_columns, global_ctx->metadata_snapshot->getColumns());
+            global_ctx->new_data_part->getMinMaxIndex()->update(block, global_ctx->minmax_idx_columns);
         }
 
         calculateProjections(block, starting_offset);
@@ -2430,7 +2382,7 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::finalizeRowsSources() const
         return false;
 
     /// `rows_sources` gets the rows dropped outside the merging algorithm that the gather stage still reads: lightweight-deleted
-    /// rows when it reads without the mask, the rows a delete bitmap kills, and the rows `TTLTransform` drops.
+    /// rows when it reads without the mask, and the rows `TTLTransform` drops.
     Stopwatch watch;
     const size_t num_kept_row_sources = rewriteRowsSources(
         *ctx->merged_rows_sources->getTemporaryFileForReading(RowsSourcesTemporaryFile::FILE_ID),
@@ -3077,8 +3029,7 @@ bool MergeTask::MergeProjectionsStage::executeProjections() const
     }
 
     /// Release offset mapping when all projections with _part_offset has been merged.
-    if (global_ctx->merged_part_offsets && !(*ctx->projections_iterator)->global_ctx->merged_part_offsets
-        && !global_ctx->is_unique_key_merge)
+    if (global_ctx->merged_part_offsets && !(*ctx->projections_iterator)->global_ctx->merged_part_offsets)
         global_ctx->merged_part_offsets->clear();
 
     const auto & projection_name = (*ctx->projections_iterator)->global_ctx->future_part->name;
@@ -3138,20 +3089,6 @@ bool MergeTask::MergeProjectionsStage::finalizeProjectionsAndWholeMerge() const
         auto part = task->takeResultPart();
         part->getDataPartStorage().commitTransaction();
         global_ctx->new_data_part->addProjectionPart(part->name, std::move(part));
-    }
-
-    /// Before `finalizePart`, so the dense index's checksum lands in `checksums.txt`, as on INSERT.
-    if (global_ctx->is_unique_key_merge && global_ctx->rows_written > 0)
-    {
-        writeDenseIndexOnMerge(
-            global_ctx->future_part->parts,
-            *global_ctx->delete_bitmap_snapshot,
-            assert_cast<const MergedPartOffsets &>(*global_ctx->merged_part_offsets),
-            global_ctx->new_data_part->getDataPartStorage(),
-            global_ctx->data->getContext(),
-            *global_ctx->data_settings,
-            global_ctx->gathered_data.checksums,
-            ctx->need_sync);
     }
 
     if (global_ctx->chosen_merge_algorithm != MergeAlgorithm::Vertical)
@@ -3367,7 +3304,6 @@ bool MergeTask::MergeTextIndexStage::prepare() const
         auto task = std::make_unique<MergeTextIndexesTask>(
             std::move(segments),
             global_ctx->new_data_part,
-            global_ctx->to->getIndexGranularity(),
             global_ctx->rows_written,
             index_ptr,
             built_for_result ? nullptr : global_ctx->merged_part_offsets,
@@ -3403,8 +3339,7 @@ bool MergeTask::MergeTextIndexStage::finalize() const
     if (global_ctx->parent_part)
         return false;
 
-    /// A unique-key merge still needs the mapping at its commit.
-    if (global_ctx->merged_part_offsets && global_ctx->projections_to_merge.empty() && !global_ctx->is_unique_key_merge)
+    if (global_ctx->merged_part_offsets && global_ctx->projections_to_merge.empty())
         global_ctx->merged_part_offsets->clear();
 
     if (global_ctx->temporary_text_index_storage)
@@ -3547,12 +3482,6 @@ void MergeTask::cancel() noexcept
         tryUndoTransaction(part->getDataPartStorage());
         part->removeIfNeeded();
     }
-}
-
-const MergedPartOffsets & MergeTask::getUniqueKeyMergedPartOffsets() const
-{
-    chassert(global_ctx->merged_part_offsets);
-    return assert_cast<const MergedPartOffsets &>(*global_ctx->merged_part_offsets);
 }
 
 void tryUndoTransaction(IDataPartStorage & storage) noexcept
@@ -3877,8 +3806,7 @@ void MergeTask::addSkipIndexesExpressionSteps(QueryPlan & plan, const IndicesDes
 
     auto indices_expression = indices_description.getSingleExpressionForIndices(columns_for_indices, global_ctx->data->getContext());
     auto indices_expression_dag = indices_expression->getActionsDAG().clone();
-    auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(
-        *plan.getCurrentHeader(), indices_expression_dag.getRequiredColumnsNames(), global_ctx->data->getContext(), &global_ctx->metadata_snapshot->getColumns());
+    auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(*plan.getCurrentHeader(), indices_expression_dag.getRequiredColumnsNames(), global_ctx->data->getContext());
     indices_expression_dag.addMaterializingOutputActions(/*materialize_sparse=*/ true); /// Const columns cannot be written without materialization.
 
     auto calculate_indices_expression_step = std::make_unique<ExpressionStep>(
@@ -3908,7 +3836,7 @@ void MergeTask::addBuildTextIndexesStep(QueryPlan & plan, const IMergeTreeDataPa
 
         bool read_any_required_column = std::ranges::any_of(required_columns, [&](const auto & column_name)
         {
-            return read_column_names.contains(getColumnNameInStorage(column_name, storage_columns, virtual_columns, global_ctx->metadata_snapshot->getColumns()));
+            return read_column_names.contains(getColumnNameInStorage(column_name, storage_columns, virtual_columns));
         });
 
         if (!read_any_required_column)
@@ -4070,7 +3998,7 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::createMergedStream() const
         {
             for (const auto & column : index.expression->getRequiredColumns())
             {
-                auto column_name = getColumnNameInStorage(column, storage_columns, virtual_columns, global_ctx->metadata_snapshot->getColumns());
+                auto column_name = getColumnNameInStorage(column, storage_columns, virtual_columns);
                 if (global_ctx->new_data_part->expired_columns.contains(column_name) && read_columns.insert(column_name).second)
                     merging_column_names.push_back(std::move(column_name));
             }
@@ -4101,16 +4029,6 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::createMergedStream() const
         }
     }
 
-    /// A unique-key merge maps the rows killed after its snapshot onto the merged part through it.
-    /// Its reader drops the rows dead at the snapshot, so every row it reads survives the merge.
-    if (global_ctx->is_unique_key_merge)
-    {
-        chassert(global_ctx->merged_part_offsets == nullptr);
-        chassert(std::find(merging_column_names.begin(), merging_column_names.end(), "_part_index") == merging_column_names.end());
-        global_ctx->merged_part_offsets = std::make_shared<MergedPartOffsets>(global_ctx->future_part->parts.size());
-        merging_column_names.push_back("_part_index");
-    }
-
     /// Text indexes need the recorded mapping, which also serves projections of a merge without a sorting key.
     if (!global_ctx->rebuild_text_indexes
         && !global_ctx->text_indexes_to_merge.empty()
@@ -4136,20 +4054,12 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::createMergedStream() const
         if (part->getMarksCount() == 0)
             LOG_TRACE(ctx->log, "Part {} is empty", part->name);
 
-        RangesInDataPart part_ranges(part, nullptr, i, part_starting_offset);
-        if (global_ctx->is_unique_key_merge)
-        {
-            part_ranges.delete_bitmap = global_ctx->delete_bitmap_snapshot->bitmapAt(part->info);
-            /// The reader drops these rows, so the merging algorithm writes no row source for them.
-            *global_ctx->input_rows_filtered += part_ranges.delete_bitmap->cardinality();
-        }
-
         createReadFromPartStep(
             MergeTreeSequentialSourceType::Merge,
             *plan_for_part,
             *global_ctx->data,
             global_ctx->storage_snapshot,
-            std::move(part_ranges),
+            RangesInDataPart(part, nullptr, i, part_starting_offset),
             global_ctx->alter_conversions[i],
             global_ctx->merged_part_offsets,
             merging_column_names,
@@ -4198,9 +4108,7 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::createMergedStream() const
         /// Calculate sorting key expressions so that they are available for merge sorting.
         const auto & sorting_key_expression = global_ctx->metadata_snapshot->getSortingKey().expression;
         auto sorting_key_expression_dag = sorting_key_expression->getActionsDAG().clone();
-        auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(
-            *merge_parts_query_plan.getCurrentHeader(), sorting_key_expression_dag.getRequiredColumnsNames(), global_ctx->data->getContext(),
-            &global_ctx->metadata_snapshot->getColumns());
+        auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(*merge_parts_query_plan.getCurrentHeader(), sorting_key_expression_dag.getRequiredColumnsNames(), global_ctx->data->getContext());
         auto calculate_sorting_key_expression_step = std::make_unique<ExpressionStep>(
             merge_parts_query_plan.getCurrentHeader(),
             ActionsDAG::merge(std::move(extracting_subcolumns_dag), std::move(sorting_key_expression_dag)));

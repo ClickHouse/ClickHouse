@@ -541,17 +541,10 @@ void KeeperRequestDispatcher::recreateStreamWithBackoff()
             return current_stream_is_suspect.load() && slept < saturatedWaitMilliseconds(
                 keeper_context->getCoordinationSettings()[CoordinationSetting::stream_suspect_retry_delay_ms].totalMilliseconds());
         };
-        /// The leader stamps a stream's entries with the stream's term, and entries are applied in log order,
-        /// so once an entry of a newer term is applied, every in-flight write either committed or never will.
-        auto in_flight_requests_cannot_commit = [&]
-        {
-            return server->raft_instance->get_log_term(keeper_context->lastCommittedIndex()) > stream_term;
-        };
         auto is_waiting_for_in_flight_requests = [&]
         {
             return head_idx.load() < tail_idx.load() && slept < saturatedWaitMilliseconds(
-                keeper_context->getCoordinationSettings()[CoordinationSetting::stream_in_flight_drain_timeout_ms].totalMilliseconds())
-                && !in_flight_requests_cannot_commit();
+                keeper_context->getCoordinationSettings()[CoordinationSetting::stream_in_flight_drain_timeout_ms].totalMilliseconds());
         };
         if (server->isLeaderAlive() && !is_delaying_reconnect() && !is_waiting_for_in_flight_requests())
             break;
@@ -560,7 +553,7 @@ void KeeperRequestDispatcher::recreateStreamWithBackoff()
     }
 
     /// Currently we drop all in-flight appends (that weren't committed within
-    /// stream_in_flight_drain_timeout_ms, or before an entry of a newer term was applied).
+    /// stream_in_flight_drain_timeout_ms).
     ///
     /// TODO: We could do better: if some batches were cleanly rejected by the leader (e.g. because
     ///       of term mismatch), we can re-send them into the new stream. I imagine it would look
@@ -597,10 +590,7 @@ void KeeperRequestDispatcher::recreateStreamWithBackoff()
         keeper_context->getCoordinationSettings()[CoordinationSetting::operation_timeout_ms].totalMilliseconds()));
 
     if (stream)
-    {
-        stream_term = stream->get_term();
-        LOG_INFO(log, "Created append stream for term {}", stream_term);
-    }
+        LOG_INFO(log, "Created append stream");
     else
         LOG_DEBUG(log, "Failed to create append stream");
 }

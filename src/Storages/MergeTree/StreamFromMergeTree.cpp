@@ -1,14 +1,11 @@
 #include <Storages/MergeTree/StreamFromMergeTree.h>
 
-#include <Storages/MergeTree/Streaming/Cursors/CursorUtils.h>
 #include <Storages/MergeTree/Streaming/Subscription/MergeTreeBoundsSubscription.h>
-#include <Storages/MergeTree/Streaming/MergeTreeBoundedStream.h>
-#include <Storages/MergeTree/Streaming/MergeTreeUnboundedStream.h>
+#include <Storages/MergeTree/Streaming/MergeTreeCommitOrderSource.h>
 #include <Storages/MergeTree/MergeTreeData.h>
-#include <Storages/MergeTree/StreamFromMergeTreeSnapshot.h>
 #include <Storages/StorageSnapshot.h>
 
-#include <Processors/Streaming/Watermarks/AssignTimeAttributeTransform.h>
+#include <Processors/Streaming/AssignTimeAttributeTransform.h>
 
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
@@ -16,10 +13,8 @@
 #include <Interpreters/Context.h>
 
 #include <Core/Settings.h>
-#include <Core/Streaming/QuerySnapshots/IQuerySnapshotParticipant.h>
 #include <Core/Streaming/Settings.h>
 
-#include <Common/assert_cast.h>
 #include <Common/Exception.h>
 #include <Common/getNumberOfCPUCoresToUse.h>
 
@@ -45,11 +40,6 @@ namespace
 bool hasTimeAttribute(const SelectQueryInfo & query_info)
 {
     return query_info.table_expression_modifiers->getStreamSettings()->watermark != nullptr;
-}
-
-bool isBoundedRead(const SelectQueryInfo & query_info)
-{
-    return !query_info.table_expression_modifiers->getStreamSettings()->subscribe_for_updates;
 }
 
 const String & getTimeAttributeColumn(const SelectQueryInfo & query_info)
@@ -99,28 +89,6 @@ size_t limitNumStreams(size_t num_streams, const ContextPtr & context)
     return std::clamp<size_t>(num_streams, 1, 256 * getNumberOfCPUCoresToUse());
 }
 
-SelectQueryInfo makeSelectQueryInfo(SelectQueryInfo query_info, const StorageSnapshotPtr & storage_snapshot)
-{
-    const auto modifiers = *query_info.table_expression_modifiers;
-    auto stream_settings = *modifiers.getStreamSettings();
-
-    if (stream_settings.tail)
-    {
-        const auto & snapshot_data = assert_cast<const MergeTreeData::SnapshotData &>(*storage_snapshot->data);
-
-        stream_settings.tail = false;
-        stream_settings.cursor = buildTailCursor(*snapshot_data.parts);
-
-        query_info.table_expression_modifiers = TableExpressionModifiers(
-            modifiers.hasFinal(),
-            modifiers.getSampleSizeRatio(),
-            modifiers.getSampleOffsetRatio(),
-            std::move(stream_settings));
-    }
-
-    return query_info;
-}
-
 }
 
 StreamFromMergeTree::StreamFromMergeTree(
@@ -134,7 +102,7 @@ StreamFromMergeTree::StreamFromMergeTree(
     : SourceStepWithFilter(
         std::make_shared<const Block>(makeOutputHeader(storage_snapshot_, column_names_, query_info_)),
         column_names_,
-        makeSelectQueryInfo(query_info_, storage_snapshot_),
+        query_info_,
         storage_snapshot_,
         context_)
     , data(data_)
@@ -159,32 +127,19 @@ QueryPlanStepPtr StreamFromMergeTree::clone() const
     return std::make_unique<StreamFromMergeTree>(data, required_source_columns, query_info, storage_snapshot, context, max_block_size, num_streams);
 }
 
-void StreamFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings)
+void StreamFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & /*settings*/)
 {
     const auto source_header = std::make_shared<const Block>(makeSourceHeader(storage_snapshot, required_source_columns, query_info));
     const auto source_columns = makeSourceColumns(required_source_columns, query_info);
-
-    const auto & query_snapshot_participant = settings.query_snapshot_participant;
-    const auto step_id = getUniqID();
-
-    if (query_snapshot_participant)
-        query_snapshot_participant->registerStep(step_id, std::make_shared<StreamFromMergeTreeSnapshotFactory>());
 
     Pipes pipes;
     pipes.reserve(num_streams);
 
     for (size_t i = 0; i < num_streams; ++i)
     {
-        if (query_snapshot_participant)
-            query_snapshot_participant->registerProcessor(step_id);
-
         auto subscription = std::make_shared<MergeTreeBoundsSubscription>(num_streams, i);
         data.subscription_manager.registerSubscription(subscription);
-
-        if (isBoundedRead(query_info))
-            pipes.emplace_back(makeMergeTreeBoundedStream(source_header, data, query_info, context, source_columns, num_streams, max_block_size, std::move(subscription), query_snapshot_participant, step_id));
-        else
-            pipes.emplace_back(makeMergeTreeUnboundedStream(source_header, data, query_info, context, source_columns, num_streams, max_block_size, std::move(subscription)));
+        pipes.emplace_back(makeMergeTreeCommitOrderSource(source_header, data, query_info, context, source_columns, num_streams, max_block_size, std::move(subscription)));
     }
 
     data.triggerStreamingSubscriptionEnrichment();

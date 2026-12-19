@@ -336,8 +336,6 @@ public:
     std::string_view getQueryId() const;
 
     ContextPtr tryGetQueryContext() const;
-    /// Whether the query context of the thread and `context` have the same owner. Locks neither.
-    [[nodiscard]] bool isQueryContext(const ContextWeakPtr & context) const;
     ContextPtr getGlobalContext() const;
 
     /// Attaches slave thread to existing thread group

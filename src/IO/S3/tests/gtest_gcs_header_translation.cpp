@@ -17,6 +17,7 @@
 
 #include <aws/core/utils/memory/stl/AWSStringStream.h>
 
+#include <Poco/StreamCopier.h>
 
 #include <chrono>
 #include <functional>
@@ -180,7 +181,7 @@ namespace
 /// A stand-in for GCS on localhost: it records the headers of the last request and answers in the
 /// `x-goog-` spelling, the way GCS does. Metadata is echoed back as `x-goog-meta-*`; `x-goog-hash`
 /// and `x-goog-generation` are GCS-only names we do not translate, so they must not confuse the SDK.
-class MockGCSHandler : public DB::HTTPRequestHandler
+class MockGCSHandler : public Poco::Net::HTTPRequestHandler
 {
 public:
     MockGCSHandler(std::mutex & mutex_, Poco::Net::MessageHeader & last_request_header_)
@@ -188,7 +189,7 @@ public:
     {
     }
 
-    void handleRequest(DB::HTTPServerRequest & request, DB::HTTPServerResponse & response, const ProfileEvents::Event &) override
+    void handleRequest(Poco::Net::HTTPServerRequest & request, Poco::Net::HTTPServerResponse & response) override
     {
         {
             std::lock_guard lock(mutex);
@@ -202,7 +203,7 @@ public:
         response.setContentType("binary/octet-stream");
         response.setContentLength(0);
         response.setStatus(Poco::Net::HTTPResponse::HTTP_OK);
-        DB::sendResponse(response);
+        response.send().flush();
     }
 
 private:
@@ -210,7 +211,7 @@ private:
     Poco::Net::MessageHeader & last_request_header;
 };
 
-class MockGCSHandlerFactory : public DB::HTTPRequestHandlerFactory
+class MockGCSHandlerFactory : public Poco::Net::HTTPRequestHandlerFactory
 {
 public:
     MockGCSHandlerFactory(std::mutex & mutex_, Poco::Net::MessageHeader & last_request_header_)
@@ -218,9 +219,9 @@ public:
     {
     }
 
-    std::unique_ptr<DB::HTTPRequestHandler> createRequestHandler(const DB::HTTPServerRequest &) override
+    Poco::Net::HTTPRequestHandler * createRequestHandler(const Poco::Net::HTTPServerRequest &) override
     {
-        return std::make_unique<MockGCSHandler>(mutex, last_request_header);
+        return new MockGCSHandler(mutex, last_request_header);
     }
 
 private:
@@ -234,7 +235,7 @@ public:
     MockGCSServer()
         : server_socket(std::make_unique<Poco::Net::ServerSocket>(0))
         , server(std::make_unique<DB::TestHTTPServer>(
-              std::make_shared<MockGCSHandlerFactory>(mutex, last_request_header), *server_socket, makeMockServerParams()))
+              new MockGCSHandlerFactory(mutex, last_request_header), *server_socket, makeMockServerParams()))
     {
         server->start();
     }
@@ -266,12 +267,12 @@ struct ScriptedGCSRequest
 class ScriptedGCSServer
 {
 public:
-    using Script = std::function<void(size_t, const DB::HTTPServerRequest &, DB::HTTPServerResponse &)>;
+    using Script = std::function<void(size_t, const Poco::Net::HTTPServerRequest &, Poco::Net::HTTPServerResponse &)>;
 
     explicit ScriptedGCSServer(Script script_)
         : script(std::move(script_))
         , server_socket(std::make_unique<Poco::Net::ServerSocket>(0))
-        , server(std::make_unique<DB::TestHTTPServer>(std::make_shared<Factory>(*this), *server_socket, makeMockServerParams()))
+        , server(std::make_unique<DB::TestHTTPServer>(new Factory(*this), *server_socket, makeMockServerParams()))
     {
         server->start();
     }
@@ -287,14 +288,15 @@ public:
     }
 
 private:
-    class Handler : public DB::HTTPRequestHandler
+    class Handler : public Poco::Net::HTTPRequestHandler
     {
     public:
         explicit Handler(ScriptedGCSServer & server_) : server(server_) {}
 
-        void handleRequest(DB::HTTPServerRequest & request, DB::HTTPServerResponse & response, const ProfileEvents::Event &) override
+        void handleRequest(Poco::Net::HTTPServerRequest & request, Poco::Net::HTTPServerResponse & response) override
         {
-            request.getStream()->ignoreAll();
+            std::string body;
+            Poco::StreamCopier::copyToString(request.stream(), body);
 
             size_t number = 0;
             {
@@ -309,11 +311,11 @@ private:
         ScriptedGCSServer & server;
     };
 
-    class Factory : public DB::HTTPRequestHandlerFactory
+    class Factory : public Poco::Net::HTTPRequestHandlerFactory
     {
     public:
         explicit Factory(ScriptedGCSServer & server_) : server(server_) {}
-        std::unique_ptr<DB::HTTPRequestHandler> createRequestHandler(const DB::HTTPServerRequest &) override { return std::make_unique<Handler>(server); }
+        Poco::Net::HTTPRequestHandler * createRequestHandler(const Poco::Net::HTTPServerRequest &) override { return new Handler(server); }
 
     private:
         ScriptedGCSServer & server;
@@ -326,13 +328,13 @@ private:
     std::unique_ptr<DB::TestHTTPServer> server;
 };
 
-void respond(DB::HTTPServerResponse & response, Poco::Net::HTTPResponse::HTTPStatus status, const std::string & body = "")
+void respond(Poco::Net::HTTPServerResponse & response, Poco::Net::HTTPResponse::HTTPStatus status, const std::string & body = "")
 {
     response.setStatus(status);
     response.setContentLength(body.size());
     if (!body.empty())
         response.setContentType("application/xml");
-    DB::sendResponse(response, body);
+    response.send() << body;
 }
 
 const std::string PRECONDITION_FAILED_BODY
@@ -508,7 +510,7 @@ TEST(GCSHeaderTranslation, CreateIfAbsentWithoutHMACCarriesGenerationZero)
 /// With HMAC the create is signed with GOOG4 and carries the condition, the metadata and the configured ACL, all signed.
 TEST(GCSHeaderTranslation, CreateIfAbsentWithHMACIsSignedWithGOOG4)
 {
-    ScriptedGCSServer server([](size_t, const DB::HTTPServerRequest &, DB::HTTPServerResponse & response)
+    ScriptedGCSServer server([](size_t, const Poco::Net::HTTPServerRequest &, Poco::Net::HTTPServerResponse & response)
         { respond(response, Poco::Net::HTTPResponse::HTTP_OK); });
     DB::RemoteHostFilter remote_host_filter;
     auto client = makeClientTalkingToMockGCS(
@@ -544,7 +546,7 @@ TEST(GCSHeaderTranslation, CreateIfAbsentWithHMACRetriesAndProvesAReplay)
 {
     std::mutex mutex;
     std::string stored_id;
-    ScriptedGCSServer server([&](size_t number, const DB::HTTPServerRequest & request, DB::HTTPServerResponse & response)
+    ScriptedGCSServer server([&](size_t number, const Poco::Net::HTTPServerRequest & request, Poco::Net::HTTPServerResponse & response)
     {
         if (number == 0)
         {
@@ -579,7 +581,7 @@ TEST(GCSHeaderTranslation, CreateIfAbsentWithHMACRetriesAndProvesAReplay)
 /// Another writer's object fails the condition and is not mistaken for this write.
 TEST(GCSHeaderTranslation, CreateIfAbsentWithHMACReportsALostRace)
 {
-    ScriptedGCSServer server([](size_t, const DB::HTTPServerRequest & request, DB::HTTPServerResponse & response)
+    ScriptedGCSServer server([](size_t, const Poco::Net::HTTPServerRequest & request, Poco::Net::HTTPServerResponse & response)
     {
         if (request.getMethod() == "PUT")
             respond(response, Poco::Net::HTTPResponse::HTTP_PRECONDITION_FAILED, PRECONDITION_FAILED_BODY);
@@ -603,7 +605,7 @@ TEST(GCSHeaderTranslation, CreateIfAbsentWithHMACReportsALostRace)
 /// GCS gets a server-side copy as `x-goog-copy-source` and answers it only after copying the data.
 TEST(GCSHeaderTranslation, CopyObjectIsNotRetriedAfterTheAdaptiveTimeout)
 {
-    ScriptedGCSServer server([](size_t, const DB::HTTPServerRequest & request, DB::HTTPServerResponse & response)
+    ScriptedGCSServer server([](size_t, const Poco::Net::HTTPServerRequest & request, Poco::Net::HTTPServerResponse & response)
     {
         if (request.has("x-goog-copy-source"))
             std::this_thread::sleep_for(std::chrono::milliseconds(3500));
