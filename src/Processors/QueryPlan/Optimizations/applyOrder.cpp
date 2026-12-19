@@ -4,6 +4,7 @@
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/DistinctStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
+#include <Processors/QueryPlan/FillingStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/ISourceStep.h>
 #include <Processors/QueryPlan/JoinStep.h>
@@ -241,6 +242,14 @@ static SortingProperty applyOrder(QueryPlan::Node * parent, SortingProperty * pr
                 sorting_step->convertToFinishSorting(common_prefix, /*use_buffering*/ false, false);
         }
 
+        /// A partitioned `FinishSorting` scatters its merged stream into the window partitions and streams the
+        /// rows out of every shard as soon as their prefix group is complete (see `SortingStep::transformPipeline`).
+        /// A `MergingSortedTransform` above it would pull from the shards selectively, while the scatter has to
+        /// push to all of them, which can deadlock. So do not advertise this order: the sorting above stays a full
+        /// sort, which consumes every shard independently.
+        if (sorting_step->hasPartitions() && sorting_step->getType() == SortingStep::Type::FinishSorting)
+            return {};
+
         auto scope = sorting_step->hasPartitions() ? SortingProperty::SortScope::Stream : SortingProperty::SortScope::Global;
         return {sorting_step->getSortDescription(), scope};
     }
@@ -254,6 +263,14 @@ static SortingProperty applyOrder(QueryPlan::Node * parent, SortingProperty * pr
             properties->sort_description, limit_by_step->getColumns(), *limit_by_step->getInputHeaders().front());
         if (prefix.size() == limit_by_step->getColumns().size())
             limit_by_step->applyOrder(prefix);
+
+        /// `LIMIT BY` never breaks global order: the steps above may rely on it, so a spilling `LIMIT BY` has to
+        /// restore the order after the spill (see `LimitByStep::preserveInputOrder`). An empty description
+        /// carries no order to preserve. An order that the planner recorded for the `ORDER BY` of the query
+        /// is kept: this description lacks the columns that the steps below drop, so restoring by it alone
+        /// could break the requested order, while restoring the recorded order also keeps this one.
+        if (!properties->sort_description.empty() && !limit_by_step->preservesInputOrder())
+            limit_by_step->preserveInputOrder(properties->sort_description);
 
         return std::move(*properties);
     }
@@ -288,6 +305,25 @@ static SortingProperty applyOrder(QueryPlan::Node * parent, SortingProperty * pr
     {
         if (transforming->getDataStreamTraits().preserves_sorting)
             return std::move(*properties);
+
+        /// Propagate the leading keys that `FillingStep` keeps sorted. Collated keys stay in: consumers that need
+        /// equal values to be adjacent (`DISTINCT`, `LIMIT BY`) drop them themselves.
+        if (const auto * filling_step = typeid_cast<const FillingStep *>(transforming))
+        {
+            const auto & filling_description = filling_step->getSortDescription();
+            const size_t preserved = std::min(filling_step->getPreservedSortPrefixSize(), properties->sort_description.size());
+
+            SortDescription prefix;
+            for (size_t i = 0; i < preserved; ++i)
+            {
+                if (properties->sort_description[i].column_name != filling_description[i].column_name)
+                    break;
+                prefix.push_back(properties->sort_description[i]);
+            }
+
+            if (!prefix.empty())
+                return {std::move(prefix), properties->sort_scope};
+        }
     }
 
     if (auto * union_step = typeid_cast<UnionStep *>(parent->step.get()))
@@ -320,7 +356,7 @@ void applyOrder(const QueryPlanOptimizationSettings & optimization_settings, Que
     Stack stack;
     stack.push_back({.node = &root});
 
-    using SortingPropertyStack = std::vector<SortingProperty>;
+    using SortingPropertyStack = VectorWithMemoryTracking<SortingProperty>;
     SortingPropertyStack properties;
 
     while (!stack.empty())

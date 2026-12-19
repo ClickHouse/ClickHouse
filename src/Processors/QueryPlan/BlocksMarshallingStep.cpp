@@ -12,6 +12,11 @@
 namespace DB
 {
 
+namespace ErrorCodes
+{
+    extern const int INCORRECT_DATA;
+}
+
 namespace Setting
 {
     extern const SettingsBool enable_parallel_blocks_marshalling;
@@ -90,7 +95,8 @@ void BlocksMarshallingStep::transformPipeline(QueryPipelineBuilder & pipeline, c
 
 QueryPlanStepPtr BlocksMarshallingStep::deserialize(Deserialization & ctx)
 {
-    chassert(ctx.input_headers.size() == 1);
+    if (ctx.input_headers.size() != 1)
+        throw Exception(ErrorCodes::INCORRECT_DATA, "BlocksMarshallingStep must have exactly one input, got {}", ctx.input_headers.size());
     return std::make_unique<BlocksMarshallingStep>(ctx.input_headers.front());
 }
 
@@ -101,14 +107,7 @@ void BlocksMarshallingStep::updateOutputHeader()
 void registerBlocksMarshallingStep(QueryPlanStepRegistry & registry);
 void registerBlocksMarshallingStep(QueryPlanStepRegistry & registry)
 {
-    /// Declared with the version that introduced it, not the default "since version 0": unlike the
-    /// steps that only `make_distributed_plan` ships, this one is put on an ordinary shard plan by
-    /// the planner, so without an introduction version it could be written into a stream an older
-    /// peer accepts and then fails to parse.
-    registry.registerStep(
-        "BlocksMarshalling",
-        BlocksMarshallingStep::deserialize,
-        {{0, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_BLOCKS_MARSHALLING_STEP}});
+    registry.registerStep("BlocksMarshalling", BlocksMarshallingStep::deserialize);
 }
 
 }
