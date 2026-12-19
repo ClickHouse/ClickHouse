@@ -251,6 +251,11 @@ public:
 
     void addCorrelatedColumn(const QueryTreeNodePtr & correlated_column);
 
+    [[nodiscard]] QueryTreeNodeType getNodeType() const override
+    {
+        return QueryTreeNodeType::UNION;
+    }
+
     void dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state, size_t indent) const override;
 
 protected:

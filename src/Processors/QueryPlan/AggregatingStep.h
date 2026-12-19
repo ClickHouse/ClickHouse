@@ -30,12 +30,6 @@ bool aggregationCanUsePackedStringKeys(const Block & header, const Names & keys,
 bool aggregationCanUseFixedAndPackedStringKeys(
     const Block & header, const Names & keys, const GroupingSetsParamsList & grouping_sets_params);
 
-/// The same for the serialized methods (see `AggregatedDataVariants::isSerialized`), whose key is the concatenation
-/// of the values serialized by `IColumn::serializeValueIntoArena`. The methods of fixed-width keys and one `String`
-/// key count as well, because the aggregation takes a serialized method instead of them when
-/// `enable_fixed_and_packed_string_keys_in_aggregation` is off.
-bool aggregationCanUseSerializedKeys(const Block & header, const Names & keys, const GroupingSetsParamsList & grouping_sets_params);
-
 /// Whether `dag` forwards the column `name` unchanged (possibly through aliases). Guards the GROUP BY top-K
 /// optimization: the heap ranks the aggregation keys, so every expression between the aggregation and the sort
 /// must hand the sorted key through untouched. If such an expression computed a new value and published it under
@@ -111,19 +105,7 @@ public:
         params.bucket_top_k_rank_index = rank_index;
     }
 
-    void enableResultBucketTopK(size_t n, int direction, int nulls_direction, size_t rank_index)
-    {
-        params.result_bucket_top_k = n;
-        params.result_bucket_top_k_direction = direction;
-        params.result_bucket_top_k_nulls_direction = nulls_direction;
-        params.result_bucket_top_k_rank_index = rank_index;
-    }
-
-    void disableBucketTopK()
-    {
-        params.bucket_top_k = 0;
-        params.result_bucket_top_k = 0;
-    }
+    void disableBucketTopK() { params.bucket_top_k = 0; }
 
     /// See `Aggregator::Params::having_prefilter_op`; called by the plan optimization.
     void enableHavingPrefilter(Aggregator::Params::HavingPrefilterOp op, UInt64 threshold, size_t count_index)
@@ -160,16 +142,6 @@ public:
     [[nodiscard]] size_t getUniqExactInOrderLayerPrefix() const { return uniq_exact_in_order_layer_prefix; }
     /// Set when the read is split into layers by the key, so that no value of the argument is in two streams.
     void setUniqExactInOrderDisjointStreams() { uniq_exact_in_order_disjoint_streams = true; }
-    /// The kept-keys cutoff of a trivial `GROUP BY ... LIMIT` (`shared_kept_keys_for_overflow_any`) keeps the values
-    /// of the kept keys exact only when this aggregation runs both stages. A partial aggregation whose states are merged
-    /// with those of other nodes drops it, the same way `serializeSettings` drops it from a plan shipped to them.
-    void disableKeptKeysCutoff()
-    {
-        if (!params.shared_kept_keys_for_overflow_any)
-            return;
-        params.shared_kept_keys_for_overflow_any = false;
-        params.max_rows_to_group_by = 0;
-    }
     void applyTopKOptimization(Aggregator::Params::TopKParams top_k);
     void setTopKThresholdTracker(TopKThresholdTrackerPtr threshold_tracker);
     [[nodiscard]] bool memoryBoundMergingWillBeUsed() const;
@@ -250,8 +222,6 @@ public:
 
 private:
     void updateOutputHeader() override;
-
-    void transformPipelineImpl(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings);
 
     /// Replaces the aggregation by the radix partitioned `uniqExact` (see `RadixUniqExactTransform.h`), if `canUseRadixUniqExact`.
     void buildRadixUniqExact(

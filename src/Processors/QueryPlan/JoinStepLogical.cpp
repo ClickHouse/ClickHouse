@@ -48,7 +48,7 @@
 #include <Interpreters/FullSortingMergeJoin.h>
 #include <Interpreters/HashJoin/HashJoin.h>
 #include <Processors/QueryPlan/BlockNestedLoopJoinStep.h>
-#include <Processors/QueryPlan/InequalityJoinStep.h>
+#include <Processors/QueryPlan/IEJoinStep.h>
 #include <Interpreters/IJoin.h>
 #include <Interpreters/JoinExpressionActions.h>
 #include <Interpreters/JoinUtils.h>
@@ -102,7 +102,6 @@ namespace ErrorCodes
     extern const int INVALID_JOIN_ON_EXPRESSION;
     extern const int INCORRECT_DATA;
     extern const int ILLEGAL_COLUMN;
-    extern const int SUPPORT_IS_DISABLED;
 }
 
 static std::optional<ASOFJoinInequality> operatorToAsofInequality(JoinConditionOperator op)
@@ -162,7 +161,7 @@ static void addToNullableIfNeeded(
 
     if (outputs.empty())
     {
-        auto column_type = make_intrusive<DataTypeUInt8>();
+        auto column_type = std::make_shared<DataTypeUInt8>();
         auto column = column_type->createColumnConst(0, 0);
         const auto * node = &actions_dag->addColumn(std::move(column), column_type, String(join_dummy_result_name));
         actions_after_join.push_back(node);
@@ -349,8 +348,6 @@ VectorWithMemoryTracking<std::pair<String, String>> JoinStepLogical::describeJoi
 
     description.emplace_back("Type", toString(join_operator.kind));
     description.emplace_back("Strictness", toString(join_operator.strictness));
-    if (join_operator.set_operation != JoinSetOperation::None)
-        description.emplace_back("Set operation", String(toString(join_operator.set_operation)));
     description.emplace_back("Locality", toString(join_operator.locality));
     description.emplace_back("Expression", formatJoinCondition(join_operator.expression));
     return description;
@@ -641,7 +638,7 @@ JoinStepLogical::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & un
 
     if (plan.adds_dummy_output)
     {
-        auto column_type = make_intrusive<DataTypeUInt8>();
+        auto column_type = std::make_shared<DataTypeUInt8>();
         auto column = column_type->createColumnConst(0, 0);
         const auto * node = &actions_dag.addColumn(std::move(column), column_type, String(join_dummy_result_name));
         new_actions_after_join.push_back(node);
@@ -829,7 +826,7 @@ static JoinActionRef toBoolIfNeeded(JoinActionRef condition)
     if (WhichDataType(removeNullable(condition_type)).isUInt8())
         return condition;
 
-    DataTypePtr bool_type = make_intrusive<DataTypeUInt8>();
+    DataTypePtr bool_type = std::make_shared<DataTypeUInt8>();
     if (isNullableOrLowCardinalityNullable(condition_type))
         bool_type = makeNullable(bool_type);
 
@@ -887,7 +884,7 @@ struct JoinPlanningContext
     NameViewToNodeMapping actions_after_join_map;
     bool is_storage_join{};
     /// Per-side column statistics of the join inputs, keyed by input header column name.
-    /// Filled only when the InequalityJoin key condition choice needs them; empty otherwise.
+    /// Filled only when the IEJoin key condition choice needs them; empty otherwise.
     UnorderedMapWithMemoryTracking<String, ColumnStats> left_column_stats;
     UnorderedMapWithMemoryTracking<String, ColumnStats> right_column_stats;
     bool is_prebuilt_hash_join{};
@@ -907,7 +904,7 @@ static const ActionsDAG::Node * addTrimZeroBytes(ActionsDAG & dag, const Actions
     const auto & factory = FunctionFactory::instance();
     if (!isTuple(removeNullable(node->result_type)))
     {
-        auto string_type = make_intrusive<DataTypeString>();
+        auto string_type = std::make_shared<DataTypeString>();
         const auto & zero_byte = dag.addColumn(string_type->createColumnConst(1, String(1, '\0')), string_type, "'\\0'_String");
         return &dag.addFunction(factory.get("trimRight", nullptr), {node, &zero_byte}, {});
     }
@@ -917,7 +914,7 @@ static const ActionsDAG::Node * addTrimZeroBytes(ActionsDAG & dag, const Actions
 
     const auto other_tuple_type = removeLowCardinalityAndNullable(other_type);
     const auto & other_elements = assert_cast<const DataTypeTuple &>(*other_tuple_type).getElements();
-    auto index_type = make_intrusive<DataTypeUInt64>();
+    auto index_type = std::make_shared<DataTypeUInt64>();
     ActionsDAG::NodeRawConstPtrs elements;
     for (size_t i = 0; i < other_elements.size(); ++i)
     {
@@ -1296,10 +1293,10 @@ static std::optional<std::tuple<JoinConditionOperator, JoinActionRef, JoinAction
     return {{predicate_op, std::move(lhs), std::move(rhs)}};
 }
 
-/// Two inequality conditions extracted from the JOIN ON expression for the InequalityJoin algorithm,
+/// Two inequality conditions extracted from the JOIN ON expression for the IEJoin algorithm,
 /// in the query orientation. Key names refer to the outputs of the pre-join actions; they are
-/// used only inside the planner to resolve the key positions for `InequalityJoinStep`.
-struct InequalityJoinPlanDescription
+/// used only inside the planner to resolve the key positions for `IEJoinStep`.
+struct IEJoinPlanDescription
 {
     Names key_names_left;
     Names key_names_right;
@@ -1307,34 +1304,34 @@ struct InequalityJoinPlanDescription
 };
 
 /// Whether SQL comparison of the type diverges from the `IColumn::compareAt` total order the
-/// InequalityJoin operator matches by: comparison of `Tuple` decomposes elementwise (IEEE NaN, NULL
+/// IEJoin operator matches by: comparison of `Tuple` decomposes elementwise (IEEE NaN, NULL
 /// propagation), and comparison of `Dynamic` and `Variant` unwraps the underlying values
 /// (NULL values and mismatched alternatives yield NULL or throw, while `compareAt` orders them).
 /// Other types (including `Array`) compare via `compareAt` itself; the operator handles the
 /// top-level NULL/NaN divergence by excluding such rows from matching.
-static bool hasInequalityJoinIncompatibleComparison(const DataTypePtr & type)
+static bool hasIEJoinIncompatibleComparison(const DataTypePtr & type)
 {
     return anyInTypeTree(*type, [](const IDataType & t) { return isTuple(t) || isDynamic(t) || isVariant(t); });
 }
 
-/// An inequality between the two tables that the InequalityJoin operator can use as one of its two key
+/// An inequality between the two tables that the IEJoin operator can use as one of its two key
 /// conditions, or std::nullopt when the condition has a different shape or compares operands the
 /// operator cannot handle. Pure: the caller commits the condition by casting its operands.
 static std::optional<std::tuple<JoinConditionOperator, JoinActionRef, JoinActionRef>>
-tryGetInequalityJoinKeyCondition(const JoinActionRef & condition)
+tryGetIEJoinKeyCondition(const JoinActionRef & condition)
 {
     auto inequality = tryGetInequalityBetweenTables(condition);
     if (!inequality)
         return {};
 
-    /// The commit in `tryExtractInequalityJoinDescription` casts both sides of the condition to a common
+    /// The commit in `tryExtractIEJoinDescription` casts both sides of the condition to a common
     /// type; probe that here, so that a combination `predicateOperandsToCommonType` cannot handle
     /// makes the caller fall back to the generic handling (which compares such operands in a
     /// filter) instead of throwing.
     const auto & [predicate_op, lhs, rhs] = *inequality;
     const auto & lhs_type = lhs.getType();
     const auto & rhs_type = rhs.getType();
-    if (hasInequalityJoinIncompatibleComparison(lhs_type) || hasInequalityJoinIncompatibleComparison(rhs_type))
+    if (hasIEJoinIncompatibleComparison(lhs_type) || hasIEJoinIncompatibleComparison(rhs_type))
         return {};
     if (!lhs_type->equals(*rhs_type) && !tryGetLeastSupertype(DataTypes{lhs_type, rhs_type}))
         return {};
@@ -1342,7 +1339,7 @@ tryGetInequalityJoinKeyCondition(const JoinActionRef & condition)
     return inequality;
 }
 
-using InequalityJoinKeyCandidate = std::tuple<JoinConditionOperator, JoinActionRef, JoinActionRef>;
+using IEJoinKeyCandidate = std::tuple<JoinConditionOperator, JoinActionRef, JoinActionRef>;
 
 /// P(x < y) (strict) or P(x <= y) for independent x ~ U[min_x, max_x] and y ~ U[min_y, max_y].
 /// Under the continuous model boundary ties have measure zero and strictness is ignored, except
@@ -1378,7 +1375,7 @@ static Float64 uniformLessProbability(Float64 min_x, Float64 max_x, Float64 min_
 }
 
 /// The statistics min/max of a key operand as raw numbers, with the fraction of NULL values.
-struct InequalityJoinOperandRange
+struct IEJoinOperandRange
 {
     Float64 min;
     Float64 max;
@@ -1405,7 +1402,7 @@ static std::optional<Float64> statisticsFieldToFloat64(const Field & value)
 
 /// The statistics range of a key operand, or std::nullopt when it is missing, not numeric, or
 /// does not give `guarantee`.
-static std::optional<InequalityJoinOperandRange> getInequalityJoinOperandRange(
+static std::optional<IEJoinOperandRange> getIEJoinOperandRange(
     const UnorderedMapWithMemoryTracking<String, ColumnStats> & column_stats, const JoinActionRef & operand, ValueRangeGuarantee guarantee)
 {
     auto it = column_stats.find(operand.getColumnName());
@@ -1418,13 +1415,13 @@ static std::optional<InequalityJoinOperandRange> getInequalityJoinOperandRange(
     auto max_value = statisticsFieldToFloat64(range->max);
     if (!min_value || !max_value || !std::isfinite(*min_value) || !std::isfinite(*max_value))
         return {};
-    return InequalityJoinOperandRange{.min = *min_value, .max = *max_value, .null_fraction = range->null_fraction};
+    return IEJoinOperandRange{.min = *min_value, .max = *max_value, .null_fraction = range->null_fraction};
 }
 
 /// The fraction of row pairs satisfying the condition, estimated from per-column min/max
 /// statistics under a uniformity assumption, or std::nullopt when the statistics do not cover
 /// the operands.
-static std::optional<Float64> estimateInequalityJoinConditionSelectivity(
+static std::optional<Float64> estimateIEJoinConditionSelectivity(
     JoinConditionOperator predicate_op,
     const JoinActionRef & lhs,
     const JoinActionRef & rhs,
@@ -1438,8 +1435,8 @@ static std::optional<Float64> estimateInequalityJoinConditionSelectivity(
         return {};
 
     /// Uniform interpolation tolerates inexact endpoints, but the values must be spread over the range.
-    auto left_range = getInequalityJoinOperandRange(planning_context.left_column_stats, lhs, ValueRangeGuarantee::Representative);
-    auto right_range = getInequalityJoinOperandRange(planning_context.right_column_stats, rhs, ValueRangeGuarantee::Representative);
+    auto left_range = getIEJoinOperandRange(planning_context.left_column_stats, lhs, ValueRangeGuarantee::Representative);
+    auto right_range = getIEJoinOperandRange(planning_context.right_column_stats, rhs, ValueRangeGuarantee::Representative);
     if (!left_range || !right_range)
         return {};
 
@@ -1469,9 +1466,9 @@ static bool isLessFamily(JoinConditionOperator op)
 /// conditions twice and can reach 0 for a pair that passes plenty. Statistics cannot prove
 /// `lo <= hi`, but they refute it when the marginals sum to at most 1 or when the min or max
 /// of `lo` exceeds that of `hi`; a refuted pair is scored as independent.
-static Float64 estimateInequalityJoinKeyPairSelectivity(
-    const InequalityJoinKeyCandidate & first, Float64 first_selectivity,
-    const InequalityJoinKeyCandidate & second, Float64 second_selectivity,
+static Float64 estimateIEJoinKeyPairSelectivity(
+    const IEJoinKeyCandidate & first, Float64 first_selectivity,
+    const IEJoinKeyCandidate & second, Float64 second_selectivity,
     const JoinPlanningContext & planning_context)
 {
     const auto & [first_op, first_lhs, first_rhs] = first;
@@ -1496,8 +1493,8 @@ static Float64 estimateInequalityJoinKeyPairSelectivity(
     const auto & upper_bound = first_bound_is_upper ? first_bound : second_bound;
     /// Refuting `lo <= hi` from min/max needs the true extremes of the joined rows; without them the
     /// pair is scored as independent.
-    auto lower_bound_range = getInequalityJoinOperandRange(bounds_stats, lower_bound, ValueRangeGuarantee::Exact);
-    auto upper_bound_range = getInequalityJoinOperandRange(bounds_stats, upper_bound, ValueRangeGuarantee::Exact);
+    auto lower_bound_range = getIEJoinOperandRange(bounds_stats, lower_bound, ValueRangeGuarantee::Exact);
+    auto upper_bound_range = getIEJoinOperandRange(bounds_stats, upper_bound, ValueRangeGuarantee::Exact);
     bool bounds_ordered = lower_bound_range && upper_bound_range
         && lower_bound_range->min <= upper_bound_range->min && lower_bound_range->max <= upper_bound_range->max;
 
@@ -1512,14 +1509,14 @@ static Float64 estimateInequalityJoinKeyPairSelectivity(
 /// Positions of the two eligible conditions with the smallest estimated joint selectivity,
 /// or std::nullopt when an estimate is unavailable for any candidate (the caller keeps the
 /// syntax order then).
-static std::optional<std::pair<size_t, size_t>> chooseInequalityJoinKeyConditions(
-    const VectorWithMemoryTracking<InequalityJoinKeyCandidate> & candidates, const JoinPlanningContext & planning_context)
+static std::optional<std::pair<size_t, size_t>> chooseIEJoinKeyConditions(
+    const VectorWithMemoryTracking<IEJoinKeyCandidate> & candidates, const JoinPlanningContext & planning_context)
 {
     VectorWithMemoryTracking<Float64> selectivities(candidates.size());
     for (size_t i = 0; i < candidates.size(); ++i)
     {
         const auto & [predicate_op, lhs, rhs] = candidates[i];
-        auto selectivity = estimateInequalityJoinConditionSelectivity(predicate_op, lhs, rhs, planning_context);
+        auto selectivity = estimateIEJoinConditionSelectivity(predicate_op, lhs, rhs, planning_context);
         if (!selectivity)
             return {};
         selectivities[i] = *selectivity;
@@ -1554,7 +1551,7 @@ static std::optional<std::pair<size_t, size_t>> chooseInequalityJoinKeyCondition
             for (size_t j = i + 1; j < candidates.size(); ++j)
             {
                 Float64 pair_selectivity
-                    = estimateInequalityJoinKeyPairSelectivity(candidates[i], selectivities[i], candidates[j], selectivities[j], planning_context);
+                    = estimateIEJoinKeyPairSelectivity(candidates[i], selectivities[i], candidates[j], selectivities[j], planning_context);
                 if (pair_selectivity < best_selectivity)
                 {
                     best = {i, j};
@@ -1564,37 +1561,37 @@ static std::optional<std::pair<size_t, size_t>> chooseInequalityJoinKeyCondition
         }
     }
 
-    LOG_TRACE(getLogger("JoinStepLogical"), "Selected InequalityJoin key conditions {} and {} of {} eligible, estimated joint selectivity {}",
+    LOG_TRACE(getLogger("JoinStepLogical"), "Selected IEJoin key conditions {} and {} of {} eligible, estimated joint selectivity {}",
         best.first, best.second, candidates.size(), best_selectivity);
     return best;
 }
 
 /// Try to interpret the JOIN ON expression as two inequality conditions between the two tables
-/// to execute the join with the InequalityJoin algorithm. Returns std::nullopt when the join has a different shape.
+/// to execute the join with the IEJoin algorithm. Returns std::nullopt when the join has a different shape.
 /// On success the conditions are consumed from `join_expression`: key expressions are casted
 /// to common types and registered in `used_expressions`. Extra conjuncts (including equalities)
 /// are left in `join_expression`; the caller has to apply them as a filter over the join result when
 /// that is equivalent (ALL INNER), and as a residual condition inside the operator otherwise
 /// (the ON conditions of the other kinds affect matching: unmatched rows are emitted padded,
 /// not dropped).
-static std::optional<InequalityJoinPlanDescription> tryExtractInequalityJoinDescription(
+static std::optional<IEJoinPlanDescription> tryExtractIEJoinDescription(
     VectorWithMemoryTracking<JoinActionRef> & join_expression,
     JoinOperator & join_operator,
     VectorWithMemoryTracking<JoinActionRef> & used_expressions,
     const JoinSettings & join_settings,
     const JoinPlanningContext & planning_context)
 {
-    if (!InequalityJoinStep::isSupportedJoinType(join_operator.kind, join_operator.strictness))
+    if (!IEJoinStep::isSupportedJoinType(join_operator.kind, join_operator.strictness))
         return {};
 
     if (planning_context.is_storage_join)
         return {};
 
-    VectorWithMemoryTracking<InequalityJoinKeyCandidate> candidates;
+    VectorWithMemoryTracking<IEJoinKeyCandidate> candidates;
     VectorWithMemoryTracking<size_t> candidate_positions;
     for (size_t i = 0; i < join_expression.size(); ++i)
     {
-        if (auto inequality = tryGetInequalityJoinKeyCondition(join_expression[i]))
+        if (auto inequality = tryGetIEJoinKeyCondition(join_expression[i]))
         {
             candidates.push_back(std::move(*inequality));
             candidate_positions.push_back(i);
@@ -1604,18 +1601,18 @@ static std::optional<InequalityJoinPlanDescription> tryExtractInequalityJoinDesc
     if (candidates.size() < 2)
         return {};
 
-    /// Which two of the eligible conditions become the InequalityJoin conditions is a planner degree
+    /// Which two of the eligible conditions become the IEJoin conditions is a planner degree
     /// of freedom: the conditions not chosen as keys are evaluated per pair of rows passing both
     /// key conditions, so the pair with the smallest estimated joint selectivity minimizes that
     /// work. Without an estimate for every candidate, the first two in syntax order are used.
     std::pair<size_t, size_t> chosen{0, 1};
     if (candidates.size() > 2)
     {
-        if (auto best = chooseInequalityJoinKeyConditions(candidates, planning_context))
+        if (auto best = chooseIEJoinKeyConditions(candidates, planning_context))
             chosen = *best;
     }
 
-    std::array<InequalityJoinKeyCandidate, 2> keys{std::move(candidates[chosen.first]), std::move(candidates[chosen.second])};
+    std::array<IEJoinKeyCandidate, 2> keys{std::move(candidates[chosen.first]), std::move(candidates[chosen.second])};
     VectorWithMemoryTracking<JoinActionRef> residual_conditions;
     for (size_t i = 0; i < join_expression.size(); ++i)
     {
@@ -1624,11 +1621,11 @@ static std::optional<InequalityJoinPlanDescription> tryExtractInequalityJoinDesc
     }
 
     /// Both conditions are validated, commit: mutate the DAG.
-    InequalityJoinPlanDescription description;
+    IEJoinPlanDescription description;
     for (size_t i = 0; i < keys.size(); ++i)
     {
         auto & [predicate_op, lhs, rhs] = keys[i];
-        /// The subtype fallback is not applicable: the InequalityJoin key conditions are inequalities,
+        /// The subtype fallback is not applicable: the IEJoin key conditions are inequalities,
         /// where the order of the values matters, not only their equality.
         predicateOperandsToCommonType(
             lhs, rhs, join_settings, planning_context, join_operator.shared_runtime_filter_descriptors,
@@ -1646,19 +1643,19 @@ static std::optional<InequalityJoinPlanDescription> tryExtractInequalityJoinDesc
     return description;
 }
 
-bool isInequalityJoinPreferred(const JoinOperator & join_operator, const JoinSettings & join_settings)
+bool isIEJoinPreferred(const JoinOperator & join_operator, const JoinSettings & join_settings)
 {
     const auto & join_algorithms = join_settings.join_algorithms;
-    if (join_algorithms.empty() || join_algorithms.front() != JoinAlgorithm::INEQUALITY)
+    if (join_algorithms.empty() || join_algorithms.front() != JoinAlgorithm::IE_JOIN)
         return false;
 
-    if (!InequalityJoinStep::isSupportedJoinType(join_operator.kind, join_operator.strictness))
+    if (!IEJoinStep::isSupportedJoinType(join_operator.kind, join_operator.strictness))
         return false;
 
     size_t inequality_conditions = 0;
     for (const auto & condition : join_operator.expression)
     {
-        if (tryGetInequalityJoinKeyCondition(condition))
+        if (tryGetIEJoinKeyCondition(condition))
             ++inequality_conditions;
     }
     return inequality_conditions >= 2;
@@ -1943,13 +1940,13 @@ static void constructPhysicalStep(
         nodes, makeDescription("Post Join Actions"));
 }
 
-static void constructInequalityJoinStep(
+static void constructIEJoinStep(
     QueryPlanNode & node,
     ActionsDAG left_pre_join_actions,
     ActionsDAG right_pre_join_actions,
     ActionsDAG post_join_actions,
     std::pair<String, bool> residual_filter_condition,
-    InequalityJoinPlanDescription description,
+    IEJoinPlanDescription description,
     ExpressionActionsPtr residual_condition,
     JoinKind kind,
     JoinStrictness strictness,
@@ -1991,7 +1988,7 @@ static void constructInequalityJoinStep(
     const auto & left_header = join_left_node->step->getOutputHeader();
     const auto & right_header = join_right_node->step->getOutputHeader();
 
-    InequalityJoinConditions conditions;
+    IEJoinConditions conditions;
     for (size_t i = 0; i < 2; ++i)
     {
         conditions[i].op = description.operators[i];
@@ -2005,7 +2002,7 @@ static void constructInequalityJoinStep(
         : join_settings.max_block_size;
 
     SizeLimits size_limits(join_settings.max_rows_in_join, join_settings.max_bytes_in_join, join_settings.join_overflow_mode);
-    node.step = std::make_unique<InequalityJoinStep>(
+    node.step = std::make_unique<IEJoinStep>(
         left_header, right_header, conditions, std::move(residual_condition), kind, strictness,
         /*inputs_sorted_by_first_key=*/ true, size_limits, max_block_size, join_settings.max_joined_block_size_bytes);
 
@@ -2076,47 +2073,6 @@ static void constructBlockNestedLoopJoinStep(
         nodes, makeDescription("Post Join Actions"));
 }
 
-/// `INTERSECT` compares all columns, so a joined row has the same values on both sides. Outputs the probe side columns
-/// under the names of the build side ones, so nothing after the join changes.
-static void outputFromProbe(
-    const JoinOperator & join_operator, JoinExpressionActions & expression_actions, ActionsDAG::NodeRawConstPtrs & actions_after_join)
-{
-    /// For each build side column, find the probe side column that its key compares it with.
-    UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, const ActionsDAG::Node *> probe_column_for;
-    for (const auto & key : join_operator.expression)
-    {
-        auto [op, left, right] = key.asBinaryPredicate();
-        if (left.fromRight())
-            std::swap(left, right);
-        const bool input_columns
-            = left.getNode()->type == ActionsDAG::ActionType::INPUT && right.getNode()->type == ActionsDAG::ActionType::INPUT;
-        if (op != JoinConditionOperator::NullSafeEquals || !left.fromLeft() || !right.fromRight() || !input_columns)
-            throw Exception(ErrorCodes::LOGICAL_ERROR,
-                "A key of the join that executes `INTERSECT` does not compare a column of each side: {}", key.dump());
-        probe_column_for[right.getNode()] = left.getNode();
-    }
-
-    /// Replace each build side output by the probe side column with the same values. Other outputs, such as a constant
-    /// left when nothing of the result is used, stay.
-    auto dag = expression_actions.getActionsDAG();
-    for (auto & output : actions_after_join)
-    {
-        if (!JoinActionRef(output, expression_actions).fromRight())
-            continue;
-
-        const auto * column = output->type == ActionsDAG::ActionType::ALIAS ? output->children.front() : output;
-        auto it = probe_column_for.find(column);
-        if (it == probe_column_for.end() || !it->second->result_type->equals(*output->result_type))
-            throw Exception(ErrorCodes::LOGICAL_ERROR,
-                "The output {} of the join that executes `INTERSECT` has no key with a probe side column of the same type",
-                output->result_name);
-
-        const auto * from_probe = &dag->addAlias(*it->second, output->result_name);
-        std::ranges::replace(dag->getOutputs(), output, from_probe);
-        output = from_probe;
-    }
-}
-
 static QueryPlanNode buildPhysicalJoinImpl(
     VectorWithMemoryTracking<QueryPlanNode *> children,
     JoinOperator join_operator,
@@ -2124,7 +2080,7 @@ static QueryPlanNode buildPhysicalJoinImpl(
     JoinSettings join_settings,
     JoinAlgorithmParams join_algorithm_params,
     SortingStep::Settings sorting_settings,
-    ActionsDAG::NodeRawConstPtrs actions_after_join,
+    const ActionsDAG::NodeRawConstPtrs & actions_after_join,
     const QueryPlanOptimizationSettings & optimization_settings,
     QueryPlan::Nodes & nodes,
     LogicalJoinInfo && logical_join_info,
@@ -2132,16 +2088,6 @@ static QueryPlanNode buildPhysicalJoinImpl(
     const UnorderedMapWithMemoryTracking<String, ColumnStats> & right_relation_column_stats)
 {
     auto * logical_lookup = typeid_cast<JoinStepLogicalLookup *>(children.back()->step.get());
-
-    /// The size limits of a join would truncate the result of a set operation. `Dynamic` keys are hashed the same way as
-    /// in the set operation.
-    if (join_operator.set_operation != JoinSetOperation::None)
-    {
-        join_settings.join_algorithms = {JoinAlgorithm::HASH};
-        join_settings.allow_dynamic_type_in_join_keys = true;
-        join_settings.max_rows_in_join = 0;
-        join_settings.max_bytes_in_join = 0;
-    }
 
     auto table_join = std::make_shared<TableJoin>(join_settings, logical_lookup && logical_lookup->useNulls(),
         Context::getGlobalContextInstance()->getGlobalTemporaryVolume(),
@@ -2195,28 +2141,17 @@ static QueryPlanNode buildPhysicalJoinImpl(
         planning_context.actions_after_join_map[node->result_name] = node->children.at(0);
     }
 
-    if (join_operator.set_operation == JoinSetOperation::IntersectDistinct)
-    {
-        /// The outputs are columns of the first arm, or only a constant when nothing of the result is used.
-        const bool first_arm_is_left = std::ranges::none_of(
-            actions_after_join, [&](const auto * output) { return JoinActionRef(output, expression_actions).fromRight(); });
-
-        /// The build side of `INTERSECT` is needed only for the keys if the rows come from the probe side.
-        if (!first_arm_is_left)
-            outputFromProbe(join_operator, expression_actions, actions_after_join);
-    }
-
-    /// Selectivity estimates for the InequalityJoin key condition choice; only needed when the choice is
+    /// Selectivity estimates for the IEJoin key condition choice; only needed when the choice is
     /// not forced, i.e. there are more eligible inequality conditions than the two the operator
     /// uses as keys.
     if (!planning_context.is_storage_join
         && children.size() == 2
-        && TableJoin::isEnabledAlgorithm(join_settings.join_algorithms, JoinAlgorithm::INEQUALITY)
-        && InequalityJoinStep::isSupportedJoinType(join_operator.kind, join_operator.strictness))
+        && TableJoin::isEnabledAlgorithm(join_settings.join_algorithms, JoinAlgorithm::IE_JOIN)
+        && IEJoinStep::isSupportedJoinType(join_operator.kind, join_operator.strictness))
     {
         size_t eligible_conditions = 0;
         for (const auto & condition : join_operator.expression)
-            eligible_conditions += tryGetInequalityJoinKeyCondition(condition).has_value();
+            eligible_conditions += tryGetIEJoinKeyCondition(condition).has_value();
         if (eligible_conditions > 2)
         {
             const QueryPlanOptimizations::RelationStatsOptions stats_options{
@@ -2229,35 +2164,35 @@ static QueryPlanNode buildPhysicalJoinImpl(
 
     bool is_disjunctive_condition = false;
     bool use_block_nested_loop = false;
-    std::optional<InequalityJoinPlanDescription> inequality_join_description;
+    std::optional<IEJoinPlanDescription> ie_join_description;
     auto & table_join_clauses = table_join->getClauses();
     if (!is_join_without_expression && !table_join->isJoinWithConstant())
     {
-        /// The position of `inequality` in the `join_algorithm` list sets its priority: listed first,
+        /// The position of `ie_join` in the `join_algorithm` list sets its priority: listed first,
         /// it claims the join before the equality conditions are claimed as hash join keys
         /// (they become a filter over the join result for ALL INNER, or a residual condition
         /// inside the operator for the other kinds); listed after other algorithms, it is used
         /// only when no equality conditions are found.
-        if (isInequalityJoinPreferred(join_operator, join_settings))
-            inequality_join_description = tryExtractInequalityJoinDescription(
+        if (isIEJoinPreferred(join_operator, join_settings))
+            ie_join_description = tryExtractIEJoinDescription(
                 join_expression, join_operator, used_expressions, join_settings, planning_context);
 
-        bool has_keys = !inequality_join_description
+        bool has_keys = !ie_join_description
             && addJoinPredicatesToTableJoin(
                 join_expression, table_join_clauses.emplace_back(), used_expressions, join_settings, planning_context,
                 join_operator.shared_runtime_filter_descriptors);
 
-        if (!inequality_join_description && !has_keys && join_operator.strictness != JoinStrictness::Asof)
+        if (!ie_join_description && !has_keys && join_operator.strictness != JoinStrictness::Asof)
         {
             /// No equality keys were found: drop the empty clause added above; the disjunctive
-            /// path below builds its own clauses, InequalityJoin does not use them at all.
+            /// path below builds its own clauses, IEJoin does not use them at all.
             table_join_clauses.pop_back();
 
-            if (TableJoin::isEnabledAlgorithm(join_settings.join_algorithms, JoinAlgorithm::INEQUALITY))
-                inequality_join_description = tryExtractInequalityJoinDescription(
+            if (TableJoin::isEnabledAlgorithm(join_settings.join_algorithms, JoinAlgorithm::IE_JOIN))
+                ie_join_description = tryExtractIEJoinDescription(
                     join_expression, join_operator, used_expressions, join_settings, planning_context);
 
-            if (!inequality_join_description)
+            if (!ie_join_description)
             {
                 bool can_convert_to_cross = (isInner(join_operator.kind) || isCrossOrComma(join_operator.kind))
                     && TableJoin::isEnabledAlgorithm(join_settings.join_algorithms, JoinAlgorithm::HASH)
@@ -2269,7 +2204,7 @@ static QueryPlanNode buildPhysicalJoinImpl(
                 /// product with a filter on top, and the disjunction of equi-clauses - both of which
                 /// it subsumes. Both work today, so taking them over needs perf validation first.
                 /// TODO: build the smaller side rather than always the right one, which means
-                /// swapping the inputs here as `InequalityJoinStep::swap_inputs` does.
+                /// swapping the inputs here as `IEJoinStep::swap_inputs` does.
                 const bool is_supported_by_block_nested_loop = BlockNestedLoopJoinStep::isSupportedJoinType(
                     join_operator.kind, join_operator.strictness);
                 bool can_use_block_nested_loop = is_supported_by_block_nested_loop && join_settings.allow_block_nested_loop_join;
@@ -2362,11 +2297,11 @@ static QueryPlanNode buildPhysicalJoinImpl(
         join_expression.erase(found_asof_predicate_it);
     }
 
-    /// For InequalityJoin and the block nested loop join there is no join clause to attach single-side
+    /// For IEJoin and the block nested loop join there is no join clause to attach single-side
     /// conditions to; conditions remaining in `join_expression` become a filter over the join
     /// result (ALL INNER) or the operator's own condition (the other kinds) below. Attaching
     /// eligible single-side conditions as pre-join filters is a possible follow-up optimization.
-    if (!inequality_join_description && !use_block_nested_loop)
+    if (!ie_join_description && !use_block_nested_loop)
     {
         if (auto left_pre_filter_condition = concatConditions(join_expression, JoinTableSide::Left))
         {
@@ -2446,8 +2381,6 @@ static QueryPlanNode buildPhysicalJoinImpl(
     }
 
     VectorWithMemoryTracking<const ActionsDAG::Node *> required_residual_nodes;
-    /// A condition can share nodes (`x + x` in a chain), so each node is visited once: the number of paths is exponential.
-    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> visited_condition_nodes;
     auto collect_required_input_nodes = [&](const JoinActionRef & condition)
     {
         if (!condition)
@@ -2458,8 +2391,6 @@ static QueryPlanNode buildPhysicalJoinImpl(
         {
             const auto * node = stack.top();
             stack.pop();
-            if (!visited_condition_nodes.insert(node).second)
-                continue;
             if (node->type == ActionsDAG::ActionType::INPUT)
             {
                 if (actions_after_join_fold.contains(node))
@@ -2474,17 +2405,17 @@ static QueryPlanNode buildPhysicalJoinImpl(
     collect_required_input_nodes(on_clause_condition);
     collect_required_input_nodes(residual_filter_condition);
 
-    ExpressionActionsPtr inequality_join_residual_condition;
+    ExpressionActionsPtr ie_join_residual_condition;
     ExpressionActionsPtr block_nested_loop_condition;
     if (build_mixed_join_expression)
     {
         auto on_clause_dag = JoinExpressionActions::getSubDAG(std::views::single(on_clause_condition));
         auto on_clause_expression = std::make_shared<ExpressionActions>(std::move(on_clause_dag), optimization_settings.actions_settings);
-        /// For InequalityJoin the condition gates candidate pairs inside the operator; TableJoin's
+        /// For IEJoin the condition gates candidate pairs inside the operator; TableJoin's
         /// mixed join expression is consumed only by the hash-family algorithms.
-        if (inequality_join_description)
+        if (ie_join_description)
         {
-            /// InequalityJoin evaluates this condition per batch of candidate pairs and indexes the result by
+            /// IEJoin evaluates this condition per batch of candidate pairs and indexes the result by
             /// a pair's position in that batch, so it must preserve the number of rows.
             if (on_clause_expression->hasArrayJoin())
             {
@@ -2494,7 +2425,7 @@ static QueryPlanNode buildPhysicalJoinImpl(
                     "If the expansion depends on one side only, use ARRAY JOIN in a subquery before the JOIN",
                     on_clause_condition.getColumnName());
             }
-            inequality_join_residual_condition = std::move(on_clause_expression);
+            ie_join_residual_condition = std::move(on_clause_expression);
         }
         else if (use_block_nested_loop)
             block_nested_loop_condition = std::move(on_clause_expression);
@@ -2522,15 +2453,12 @@ static QueryPlanNode buildPhysicalJoinImpl(
                 if (prepared_join_storage.storage_key_value)
                 {
                     /// The whole action is merged into the right-side DAG below, so the DAG gets only its inputs.
-                    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> visited;
                     StackWithMemoryTracking<const ActionsDAG::Node *> stack;
                     stack.push(action);
                     while (!stack.empty())
                     {
                         const auto * node = stack.top();
                         stack.pop();
-                        if (!visited.insert(node).second)
-                            continue;
                         if (node->type == ActionsDAG::ActionType::INPUT)
                             used_expressions.emplace_back(node, expression_actions);
                         for (const auto * child : node->children)
@@ -2569,9 +2497,6 @@ static QueryPlanNode buildPhysicalJoinImpl(
         for (const auto & expression : used_expressions)
             used_nodes.insert(expression.getNode());
 
-        /// The used expressions can share nodes (`p1 = p0 AND p0` chains), so each node is visited once,
-        /// not once per path: otherwise the walk takes exponential time in the depth of such a chain.
-        UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> visited;
         StackWithMemoryTracking<const ActionsDAG::Node *> stack;
         for (const auto * node : used_nodes)
             for (const auto * child : node->children)
@@ -2580,8 +2505,6 @@ static QueryPlanNode buildPhysicalJoinImpl(
         {
             const auto * node = stack.top();
             stack.pop();
-            if (!visited.insert(node).second)
-                continue;
             if (node->type == ActionsDAG::ActionType::INPUT)
             {
                 if (!used_nodes.contains(node))
@@ -2644,7 +2567,7 @@ static QueryPlanNode buildPhysicalJoinImpl(
 
     ActionsDAG residual_dag = ActionsDAG::foldActionsByProjection(actions_after_join_fold, required_output_nodes);
 
-    /// Neither the InequalityJoin nor the block nested loop path reaches chooseJoinAlgorithm, so
+    /// Neither the IEJoin nor the block nested loop path reaches chooseJoinAlgorithm, so
     /// `table_join` (consumed only there) is left untouched.
     if (use_block_nested_loop)
     {
@@ -2660,15 +2583,15 @@ static QueryPlanNode buildPhysicalJoinImpl(
         return node;
     }
 
-    if (inequality_join_description)
+    if (ie_join_description)
     {
         QueryPlanNode node;
         node.children = std::move(children);
         String ie_residual_filter_condition_name = residual_filter_condition ? residual_filter_condition.getColumnName() : "";
-        constructInequalityJoinStep(
+        constructIEJoinStep(
             node, std::move(left_dag), std::move(right_dag), std::move(residual_dag),
             std::make_pair(ie_residual_filter_condition_name, can_remove_residual_filter),
-            std::move(*inequality_join_description), std::move(inequality_join_residual_condition),
+            std::move(*ie_join_description), std::move(ie_join_residual_condition),
             join_operator.kind, join_operator.strictness,
             join_settings, sorting_settings,
             optimization_settings.max_step_description_length, nodes);
@@ -2813,11 +2736,8 @@ void JoinStepLogical::buildPhysicalJoin(
         join_settings.join_algorithms.insert(join_settings.join_algorithms.begin(), *planned);
     }
 
-    /// A subquery can disable the statistics of its joins: the setting of the query is not enough.
-    const bool collect_hash_table_stats
-        = optimization_settings.collect_hash_table_stats_during_joins && join_settings.collect_hash_table_stats_during_joins;
-    UInt64 hash_table_key_hash = collect_hash_table_stats ? join_step->getRightHashTableCacheKey() : 0;
-    UInt64 join_output_key_hash = collect_hash_table_stats ? join_step->getJoinOutputCacheKey() : 0;
+    UInt64 hash_table_key_hash = optimization_settings.collect_hash_table_stats_during_joins ? join_step->getRightHashTableCacheKey() : 0;
+    UInt64 join_output_key_hash = optimization_settings.collect_hash_table_stats_during_joins ? join_step->getJoinOutputCacheKey() : 0;
 
     if (!join_step->join_algorithm_params)
     {
@@ -2833,40 +2753,11 @@ void JoinStepLogical::buildPhysicalJoin(
         if (join_step->right_relation.estimated_rows)
             join_step->join_algorithm_params->rhs_size_estimation = join_step->right_relation.estimated_rows;
 
-        if (join_output_key_hash)
-            join_step->join_algorithm_params->previous_run = getHashJoinMatchHint(StatsCollectingParams{
-                /*key_=*/join_output_key_hash,
-                /*enable=*/optimization_settings.collect_hash_table_stats_during_joins,
-                optimization_settings.max_entries_for_hash_table_stats,
-                optimization_settings.max_size_to_preallocate_for_joins});
-
-        const auto & probe = join_step->left_relation;
-        const auto & build = join_step->right_relation;
-        const auto & op = join_step->getJoinOperator();
-        const auto & previous_run = join_step->join_algorithm_params->previous_run;
-        size_t & probe_streams_cutoff = join_step->join_algorithm_params->probe_streams_cutoff;
-        if (build.rows_exact && build.estimated_rows == 0 && isEmptyForEmptyRightSide(op.kind, op.strictness))
-            probe_streams_cutoff = 0;
-        else if (previous_run)
-            probe_streams_cutoff
-                = previous_run->probe_rows > join_settings.max_block_size ? optimization_settings.max_threads : previous_run->probe_blocks;
-        /// An exact or index-derived count bounds the rows read; a statistics estimate does not. An estimate of
-        /// at most one row is trusted anyway: if it is wrong, the probe only keeps its single stream.
-        else if (probe.estimated_rows
-                 && (*probe.estimated_rows <= 1
-                     || ((probe.rows_exact || probe.source == RowEstimateSource::PrimaryIndex)
-                         && *probe.estimated_rows <= join_settings.max_block_size)))
-            probe_streams_cutoff = 0;
-        else
-            probe_streams_cutoff = 2;
-
         join_step->join_algorithm_params->sender_estimated_small_right_side = join_step->sender_estimated_small_right_side;
         join_step->join_algorithm_params->runtime_filter_keeps_matching_rows = join_step->runtime_filter_keeps_matching_rows;
 
         if (join_step->result_rows_estimation)
             join_step->join_algorithm_params->result_rows_estimation = join_step->result_rows_estimation;
-
-        join_step->join_algorithm_params->inputs_sorted_by_join_key = join_step->inputs_sorted_by_key;
 
         if (hash_table_key_hash)
         {
@@ -2885,8 +2776,7 @@ void JoinStepLogical::buildPhysicalJoin(
         .readable_relation_name = join_step->getReadableRelationName(),
         .estimation = join_step->getEstimation(),
         .locality = join_step->join_operator.locality,
-        .cluster_id = join_step->getClusterId(),
-        .has_runtime_filters = join_step->hasRuntimeFilters(),
+        .cluster_id = join_step->getClusterId()
     };
 
     auto new_node = buildPhysicalJoinImpl(
@@ -3197,7 +3087,7 @@ VectorWithMemoryTracking<JoinActionRef> JoinStepLogical::getOutputActions() cons
 void JoinStepLogical::serializeSettings(QueryPlanSerializationSettings & settings, UInt64 version) const
 {
     join_settings.updatePlanSettings(settings, version, join_operator);
-    sorting_settings.updatePlanSettings(settings, version);
+    sorting_settings.updatePlanSettings(settings);
 }
 
 static void serializeNodeList(
@@ -3215,11 +3105,6 @@ static void serializeNodeList(
     }
 }
 
-static bool inputsShareColumnName(const Block & left_header, const Block & right_header)
-{
-    return std::ranges::any_of(left_header, [&right_header](const auto & column) { return right_header.has(column.name); });
-}
-
 /// Bits of the flags byte written by `JoinStepLogical::serialize`. A reader that does not know a bit
 /// ignores it, so adding one keeps both directions of the wire compatible.
 static constexpr UInt8 JOIN_LOGICAL_FLAG_DISJUNCTIONS_OPTIMIZATION_APPLIED = 1 << 0;
@@ -3235,27 +3120,7 @@ void JoinStepLogical::serialize(Serialization & ctx) const
     auto actions_dag = expression_actions.getActionsDAG();
     actions_dag->serialize(ctx.out, ctx.registry);
 
-    /// Inputs of both sides can share a name (`__join_result_dummy`), so the side cannot be inferred from it.
-    if (ctx.step_version >= 2)
-    {
-        for (const auto * input : actions_dag->getInputs())
-        {
-            JoinActionRef input_ref(input, expression_actions);
-            if (input_ref.fromLeft())
-                writeIntBinary(UInt8(0), ctx.out);
-            else if (input_ref.fromRight())
-                writeIntBinary(UInt8(1), ctx.out);
-            else
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "Input {} of the join has no single source side", input->result_name);
-        }
-    }
-    else if (inputsShareColumnName(*input_headers.front(), *input_headers.back()))
-        throw Exception(
-            ErrorCodes::SUPPORT_IS_DISABLED,
-            "Serializing a join whose two inputs share a column name requires query plan serialization version >= {}",
-            DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_INPUT_SIDES);
-
-    join_operator.serialize(ctx.out, actions_dag.get(), ctx.step_version);
+    join_operator.serialize(ctx.out, actions_dag.get());
     serializeNodeList(ctx.out, actions_dag->getNodeToIdMap(), actions_after_join);
 
     /// A step that crosses the wire tells the receiver which decisions were already taken on it, so
@@ -3283,10 +3148,6 @@ void JoinStepLogical::serialize(Serialization & ctx) const
                 || (right_relation.estimated_rows
                     && *right_relation.estimated_rows < join_settings.min_rows_for_packed_string_keys_in_hash_join)))
             optimizer_flags |= 8;
-        if (has_runtime_filters)
-            optimizer_flags |= 16;
-        if (inputs_sorted_by_key)
-            optimizer_flags |= 32;
         writeIntBinary(optimizer_flags, ctx.out);
     }
 }
@@ -3333,35 +3194,9 @@ QueryPlanStepPtr JoinStepLogical::deserialize(Deserialization & ctx)
 
     auto left_header = ctx.input_headers.front();
     auto right_header = ctx.input_headers.back();
-    JoinExpressionActions expression_actions;
-    if (ctx.step_version >= 2)
-    {
-        const auto & inputs = actions_dag.getInputs();
-        VectorWithMemoryTracking<JoinTableSide> input_sides(inputs.size());
-        for (size_t i = 0; i < inputs.size(); ++i)
-        {
-            UInt8 value = 0;
-            readIntBinary(value, ctx.in);
-            if (value > 1)
-                throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid side {} of a join input", UInt32(value));
-            input_sides[i] = value == 0 ? JoinTableSide::Left : JoinTableSide::Right;
-            if (!(value == 0 ? *left_header : *right_header).has(inputs[i]->result_name))
-                throw Exception(ErrorCodes::INCORRECT_DATA, "Input {} of a join is not in the header of the {} side",
-                                inputs[i]->result_name, toString(input_sides[i]));
-        }
-        expression_actions = JoinExpressionActions(*left_header, *right_header, std::move(actions_dag), input_sides);
-    }
-    else
-    {
-        if (inputsShareColumnName(*left_header, *right_header))
-            throw Exception(
-                ErrorCodes::SUPPORT_IS_DISABLED,
-                "Deserializing a join whose two inputs share a column name requires query plan serialization version >= {}",
-                DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_INPUT_SIDES);
-        expression_actions = JoinExpressionActions(*left_header, *right_header, std::move(actions_dag));
-    }
+    JoinExpressionActions expression_actions(*left_header, *right_header, std::move(actions_dag));
 
-    auto join_operator = JoinOperator::deserialize(ctx.in, expression_actions, ctx.step_version);
+    auto join_operator = JoinOperator::deserialize(ctx.in, expression_actions);
     auto actions_after_join = deserializeNodeList(ctx.in, id_to_node);
 
     SortingStep::Settings sort_settings(ctx.settings);
@@ -3390,8 +3225,6 @@ QueryPlanStepPtr JoinStepLogical::deserialize(Deserialization & ctx)
         if (optimizer_flags & 4)
             step->planned_algorithm = JoinAlgorithm::FULL_SORTING_MERGE;
         step->sender_estimated_small_right_side = bool(optimizer_flags & 8);
-        step->has_runtime_filters = bool(optimizer_flags & 16);
-        step->inputs_sorted_by_key = bool(optimizer_flags & 32);
     }
     return step;
 }
@@ -3438,7 +3271,6 @@ QueryPlanStepPtr JoinStepLogical::clone() const
     result_step->runtime_filter_declined_small_probe = runtime_filter_declined_small_probe;
     result_step->sender_estimated_small_right_side = sender_estimated_small_right_side;
     result_step->runtime_filter_keeps_matching_rows = runtime_filter_keeps_matching_rows;
-    result_step->has_runtime_filters = has_runtime_filters;
     result_step->result_rows_estimation = result_rows_estimation;
     result_step->estimated_cost = estimated_cost;
     result_step->estimated_selectivity = estimated_selectivity;
@@ -3452,8 +3284,6 @@ QueryPlanStepPtr JoinStepLogical::clone() const
     result_step->table_stats_hint = table_stats_hint;
     result_step->disjunctions_optimization_applied = disjunctions_optimization_applied;
     result_step->planned_algorithm = planned_algorithm;
-    result_step->inputs_sorted_by_key = inputs_sorted_by_key;
-    result_step->planned_merge_order = planned_merge_order;
 
     return result_step;
 }
@@ -3478,12 +3308,7 @@ void registerJoinStep(QueryPlanStepRegistry & registry);
 
 void registerJoinStep(QueryPlanStepRegistry & registry)
 {
-    /// Version 1 adds the set operation of the join. Version 2 adds the side of every input of the join.
-    const QueryPlanStepRegistry::StepVersions versions{
-        {0, 0},
-        {1, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_SET_OPERATION_AS_JOIN},
-        {2, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_INPUT_SIDES}};
-    registry.registerStep("Join", JoinStepLogical::deserialize, versions);
+    registry.registerStep("Join", JoinStepLogical::deserialize);
 }
 
 

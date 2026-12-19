@@ -7,6 +7,7 @@
 
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/assert_cast.h>
+#include <Common/checkStackSize.h>
 #include <Formats/FormatFactory.h>
 
 #include <Columns/ColumnFixedString.h>
@@ -115,6 +116,8 @@ ORCBlockOutputFormat::ORCBlockOutputFormat(WriteBuffer & out_, SharedHeader head
 
 std::unique_ptr<ORC::Type> ORCBlockOutputFormat::getORCType(const DataTypePtr & type, const String & column_path)
 {
+    checkStackSize();
+
     /// Nullable(T) maps to the same ORC node as T; only the Iceberg `required` flag differs.
     /// A complex container (list/map/struct) is never wrapped in Nullable, so its Iceberg
     /// optionality is not recoverable from the type: consult the per-path Iceberg metadata when
@@ -187,10 +190,7 @@ std::unique_ptr<ORC::Type> ORCBlockOutputFormat::getORCType(const DataTypePtr & 
         case TypeIndex::UInt128: [[fallthrough]];
         case TypeIndex::Int256: [[fallthrough]];
         case TypeIndex::UInt256: [[fallthrough]];
-        case TypeIndex::Int512: [[fallthrough]];
-        case TypeIndex::UInt512: [[fallthrough]];
         case TypeIndex::Decimal256:
-        case TypeIndex::Decimal512:
             result = ORC::Type::createPrimitiveType(ORC::TypeKind::BINARY);
             break;
         case TypeIndex::String:

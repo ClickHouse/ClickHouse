@@ -86,7 +86,7 @@ public:
         for (auto & argument : nested_arguments)
         {
             if (argument.type && argument.type->onlyNull())
-                return make_intrusive<DataTypeNullable>(make_intrusive<DataTypeNothing>());
+                return std::make_shared<DataTypeNullable>(std::make_shared<DataTypeNothing>());
             if (argument.type && argument.type->isNullable())
             {
                 has_nullable = true;
@@ -103,8 +103,8 @@ public:
                 "(U)Int* (0 or 1) or String/FixedString (MGRS band letter)"}};
         validateFunctionArguments(*this, nested_arguments, mandatory_args);
 
-        DataTypePtr result = make_intrusive<DataTypeTuple>(
-            DataTypes{make_intrusive<DataTypeFloat64>(), make_intrusive<DataTypeFloat64>()},
+        DataTypePtr result = std::make_shared<DataTypeTuple>(
+            DataTypes{std::make_shared<DataTypeFloat64>(), std::make_shared<DataTypeFloat64>()},
             Strings{"longitude", "latitude"});
         return has_nullable ? makeNullable(result) : result;
     }
@@ -128,12 +128,10 @@ public:
                 columns[arg] = &nullable->getNestedColumn();
                 if (!result_null_map)
                     result_null_map = ColumnUInt8::create(input_rows_count, UInt8(0));
-                if (auto null_map = nullable->tryGetNullMapData())
-                {
-                    auto & result_null_map_data = result_null_map->getData();
-                    for (size_t i = 0; i < input_rows_count; ++i)
-                        result_null_map_data[i] |= (*null_map)[i];
-                }
+                auto & result_null_map_data = result_null_map->getData();
+                const auto & null_map = nullable->getNullMapData();
+                for (size_t i = 0; i < input_rows_count; ++i)
+                    result_null_map_data[i] |= null_map[i];
             }
         }
 

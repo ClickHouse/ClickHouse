@@ -172,7 +172,7 @@ namespace
 
         [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
         {
-            return make_intrusive<DataTypeString>();
+            return std::make_shared<DataTypeString>();
         }
 
         [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
@@ -214,7 +214,7 @@ namespace
 
     private:
         template <typename SourceStrings>
-        ALWAYS_INLINE void executeForSource(SourceStrings && strings, const ColumnPtr & column_length, const String & pad_string, StringSink & res_sink) const
+        void executeForSource(SourceStrings && strings, const ColumnPtr & column_length, const String & pad_string, StringSink & res_sink) const
         {
             const auto & chars = strings.getElements();
             bool is_actually_utf8 = is_utf8

@@ -57,7 +57,7 @@ UnionNode::UnionNode(
     SettingsChanges settings_changes_,
     std::vector<String> default_settings_,
     NameToNameVector query_parameters_)
-    : ITableExpressionNode(QueryTreeNodeType::UNION, children_size)
+    : ITableExpressionNode(children_size)
     , context(std::move(context_))
     , union_mode(union_mode_)
     , settings_changes(std::move(settings_changes_))

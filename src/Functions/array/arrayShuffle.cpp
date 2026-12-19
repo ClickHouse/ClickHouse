@@ -152,7 +152,7 @@ ColumnPtr FunctionArrayShuffleImpl<Traits>::executeImpl(const ColumnsWithTypeAnd
 template <typename Traits>
 ColumnPtr FunctionArrayShuffleImpl<Traits>::executeGeneric(const ColumnArray & array, pcg64_fast & rng, size_t limit [[maybe_unused]])
 {
-    ColumnArray::OffsetsView offsets = array.getOffsets();
+    const ColumnArray::Offsets & offsets = array.getOffsets();
 
     size_t size = offsets.size();
     size_t nested_size = array.getData().size();

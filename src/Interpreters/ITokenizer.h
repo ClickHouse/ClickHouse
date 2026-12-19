@@ -14,7 +14,6 @@
 #include <Interpreters/BloomFilter.h>
 #include <base/FnTraits.h>
 #include <base/types.h>
-#include <base/unaligned.h>
 #include <fmt/format.h>
 
 #if USE_JIEBA
@@ -57,9 +56,6 @@ public:
 
     /// Mutable state across calls: callers must clone per thread rather than share.
     [[nodiscard]] virtual bool isStateful() const { return false; }
-
-    /// Tokens are made of whole UTF-8 code points, so a needle that is not valid UTF-8 does not tokenize like the data containing it.
-    [[nodiscard]] virtual bool requiresValidUTF8() const { return false; }
 
     virtual ~ITokenizer() = default;
     [[nodiscard]] virtual std::unique_ptr<ITokenizer> clone() const = 0;
@@ -198,7 +194,6 @@ struct NgramsTokenizer final : public ITokenizerHelper<NgramsTokenizer>
     [[nodiscard]] size_t getN() const { return n; }
 
     [[nodiscard]] bool supportsStringLike() const override { return true; }
-    [[nodiscard]] bool requiresValidUTF8() const override { return true; }
     void substringToBloomFilter(const char * data, size_t length, BloomFilter & bloom_filter, bool is_prefix, bool is_suffix) const override;
     void substringToTokens(const char * data, size_t length, VectorWithMemoryTracking<String> & tokens, bool is_prefix, bool is_suffix) const override;
 
@@ -380,7 +375,7 @@ private:
                 if (candidate < resume)
                     continue;
 
-                const size_t separator_length = short_separators.empty() ? matchSeparator(data, length, candidate - data) : matchShortSeparator(candidate, end);
+                size_t separator_length = matchSeparator(data, length, candidate - data);
                 if (separator_length == 0)
                     continue;
 
@@ -398,32 +393,11 @@ private:
             callback(token_start, end - token_start);
     }
 
-    /// Reads 8 bytes at `pos`, which the padding of the data allows.
-    ALWAYS_INLINE size_t matchShortSeparator(const char * pos, const char * end) const
-    {
-        const UInt64 word = unalignedLoadLittleEndian<UInt64>(pos);
-        for (const auto & separator : short_separators)
-        {
-            if (separator.length <= static_cast<size_t>(end - pos) && (word & separator.mask) == separator.bytes)
-                return separator.length;
-        }
-        return 0;
-    }
-
     std::vector<String> separators;
     /// The first bytes of all separators. Only positions holding one of them can start a separator.
     ByteSetLookup separator_first_bytes;
     /// If every separator is a single byte, `separator_first_bytes` is exactly the set of separators.
     bool all_separators_single_byte = false;
-
-    struct ShortSeparator
-    {
-        UInt64 bytes;
-        UInt64 mask;
-        size_t length;
-    };
-    /// Filled only when every separator is at most 8 bytes and not all of them are single bytes.
-    std::vector<ShortSeparator> short_separators;
 };
 
 /// Parser extracting tokens separated by a regular expression, or - in `match_tokens` mode - tokens
@@ -567,7 +541,6 @@ struct SparseGramsTokenizer final : public ITokenizerHelper<SparseGramsTokenizer
 
     bool nextInStringLike(const char * data, size_t length, size_t & pos, String & token) const override;
     bool supportsStringLike() const override { return true; }
-    bool requiresValidUTF8() const override { return true; }
     bool isStateful() const override { return true; }
     void substringToBloomFilter(const char * data, size_t length, BloomFilter & bloom_filter, bool is_prefix, bool is_suffix) const override;
     void substringToTokens(const char * data, size_t length, VectorWithMemoryTracking<String> & tokens, bool is_prefix, bool is_suffix) const override;
@@ -668,7 +641,6 @@ struct AsciiCJKTokenizer final : public ITokenizerHelper<AsciiCJKTokenizer>
     void substringToTokens(const char * data, size_t length, VectorWithMemoryTracking<String> & tokens, bool is_prefix, bool is_suffix) const override;
 
     [[nodiscard]] bool supportsStringLike() const override { return true; }
-    [[nodiscard]] bool requiresValidUTF8() const override { return true; }
 };
 
 #if USE_JIEBA
@@ -854,12 +826,6 @@ void forEachToken(const ITokenizer & tokenizer, const char * __restrict data, si
 void forEachTokenToBloomFilter(const ITokenizer & tokenizer, const char * data, size_t length, BloomFilter & bloom_filter);
 
 /// Tokenizes `rows`-many rows of `input`, starting at offset `from`. Returns a ColumnArray(String) with one array per row, containing the tokens.
-/// For an Array `input`, `element_token_offsets` receives where the tokens of each non-NULL element end.
-ColumnPtr tokenizeToArray(
-    const ITokenizer & tokenizer,
-    const IColumn & input,
-    size_t from,
-    size_t rows,
-    PaddedPODArray<UInt64> * element_token_offsets = nullptr);
+ColumnPtr tokenizeToArray(const ITokenizer & tokenizer, const IColumn & input, size_t from, size_t rows);
 
 }

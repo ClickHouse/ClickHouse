@@ -3,14 +3,10 @@ title: '자가 관리형 설치'
 sidebarTitle: '개요'
 description: '직접 운영하는 인프라에 ClickHouse를 설치합니다.'
 doc_type: 'landing-page'
-keywords: ['설치', '자가 관리형', 'linux', 'macos', 'windows', 'docker', 'kubernetes']
+keywords: ['설치', '자가 관리형', 'linux', 'macos', 'windows', 'docker']
 ---
 
 운영하는 플랫폼에 ClickHouse를 설치합니다.
-
-<Note>
-  `amd64` 및 `aarch64`용 Linux 바이너리는 `musl` C 라이브러리와 정적으로 링크되어 있습니다. 호스트 이름은 `/etc/hosts`와 `/etc/resolv.conf`에 지정된 DNS 서버를 통해서만 해석됩니다. Name Service Switch(`/etc/nsswitch.conf`)는 사용되지 않으므로 `sss`, `mdns`, `ldap` 등의 NSS 모듈에서만 제공되는 호스트 이름은 해석할 수 없습니다.
-</Note>
 
 ## 로컬 개발 {#local-development}
 
@@ -53,27 +49,5 @@ keywords: ['설치', '자가 관리형', 'linux', 'macos', 'windows', 'docker', 
 
   <Card title="기타 Linux" href="/ko/get-started/setup/self-managed/other-linux" icon="linux">
     tarball을 사용해 일반적인 Linux 배포판에 설치합니다.
-  </Card>
-</CardGroup>
-
-## Kubernetes {#kubernetes}
-
-공식 ClickHouse Operator를 사용하여 Kubernetes에서 ClickHouse 및 ClickHouse Keeper 클러스터를 실행합니다.
-
-<CardGroup cols={2}>
-  <Card title="ClickHouse Operator" href="/ko/products/kubernetes-operator/overview" icon="/images/kubernetes-logo.svg">
-    오퍼레이터의 역할과 `ClickHouseCluster` 및 `KeeperCluster` 리소스를 관리하는 방식을 설명합니다.
-  </Card>
-
-  <Card title="Helm" href="/ko/products/kubernetes-operator/install/helm" icon="box-archive">
-    공식 Helm 차트로 오퍼레이터를 설치합니다.
-  </Card>
-
-  <Card title="kubectl" href="/ko/products/kubernetes-operator/install/kubectl" icon="terminal">
-    릴리스 매니페스트로 오퍼레이터를 설치합니다.
-  </Card>
-
-  <Card title="OLM" href="/ko/products/kubernetes-operator/install/olm" icon="layer-group">
-    Operator Lifecycle Manager로 오퍼레이터를 설치합니다.
   </Card>
 </CardGroup>

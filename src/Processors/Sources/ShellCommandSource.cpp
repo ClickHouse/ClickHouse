@@ -1,43 +1,3 @@
-/// Reads a child process's stdout and stderr and writes its stdin, multiplexing the three with
-/// `poll`. Windows has no `poll` for pipes - the nearest thing is `WaitForMultipleObjects` on
-/// handles - and, more to the point, `ShellCommand` cannot start a child there at all, so nothing
-/// can reach this. The two out-of-line members are defined so that the executable table function
-/// and dictionaries, which do get built, still link.
-#if defined(OS_WINDOWS)
-
-#include <Processors/Sources/ShellCommandSource.h>
-
-#include <Common/Exception.h>
-
-namespace DB
-{
-
-namespace ErrorCodes
-{
-    extern const int NOT_IMPLEMENTED;
-}
-
-ShellCommandSourceCoordinator::ShellCommandSourceCoordinator(const Configuration & configuration_)
-    : configuration(configuration_)
-{
-}
-
-Pipe ShellCommandSourceCoordinator::createPipe(
-    const std::string & command,
-    const VectorWithMemoryTracking<std::string> & arguments,
-    Pipes && input_pipes,
-    Block sample_block,
-    ContextPtr context,
-    const ShellCommandSourceConfiguration & source_configuration)
-{
-    UNUSED(arguments, input_pipes, sample_block, context, source_configuration);
-    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Running external commands is not implemented on Windows (command: {})", command);
-}
-
-}
-
-#else
-
 #include <Processors/Sources/ShellCommandSource.h>
 
 #include <poll.h>
@@ -573,10 +533,14 @@ namespace
                 context_for_reading->setSetting("input_format_custom_detect_header", false);
                 context = context_for_reading;
 
+                auto thread_group = CurrentThread::getGroup();
+
                 for (auto && send_data_task : send_data_tasks)
                 {
-                    send_data_threads.emplace_back(attachedJob(ThreadName::SEND_TO_SHELL_CMD, [task = std::move(send_data_task), this]() mutable
+                    send_data_threads.emplace_back([thread_group, task = std::move(send_data_task), this]() mutable
                     {
+                        ThreadGroupSwitcher switcher(thread_group, ThreadName::SEND_TO_SHELL_CMD);
+
                         try
                         {
                             task();
@@ -594,7 +558,7 @@ namespace
                         // For completed execution, the task reset allows to account
                         // memory deallocation in sending data thread group.
                         task = {};
-                    }));
+                    });
                 }
                 size_t max_block_size = configuration.max_block_size;
 
@@ -1066,5 +1030,3 @@ Pipe ShellCommandSourceCoordinator::createPipe(
 }
 
 }
-
-#endif

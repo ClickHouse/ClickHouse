@@ -15,10 +15,6 @@ import { CloudNotSupportedBadge } from "/snippets/es/components/CloudNotSupporte
 
 Para revocar privilegios, use la sentencia [REVOKE](/es/reference/statements/revoke). También puede enumerar los privilegios otorgados con la sentencia [SHOW GRANTS](/es/reference/statements/show#show-grants).
 
-<Note>
-  ClickHouse Cloud no admite `GRANT ALL` ni `GRANT TABLE ENGINE`. Consulte [GRANT en ClickHouse Cloud](#grant-in-clickhouse-cloud) para conocer otras formas de conceder acceso amplio a un servicio o a una base de datos.
-</Note>
-
 ## Sintaxis para otorgar privilegios {#granting-privilege-syntax}
 
 ```sql
@@ -75,28 +71,16 @@ Esto significa que `john` tiene permiso para ejecutar:
 
 `john` no puede ejecutar `SELECT z FROM db.table`. `SELECT * FROM db.table` tampoco está disponible. Al procesar esta consulta, ClickHouse no devuelve ningún dato, ni siquiera `x` e `y`. La única excepción es cuando una tabla contiene solo las columnas `x` e `y`. En ese caso, ClickHouse devuelve todos los datos.
 
-Además, `john` tiene el privilegio `GRANT OPTION`, por lo que puede conceder a otros usuarios privilegios del mismo alcance o de uno más reducido.
+Además, `john` tiene el privilegio `GRANT OPTION`, por lo que puede conceder a otros usuarios privilegios del mismo ámbito o de uno más reducido.
 
 El acceso a la base de datos `system` siempre está permitido (ya que esta base de datos se utiliza para procesar consultas).
 
 <Note>
-  Aunque hay muchas tablas del sistema a las que los usuarios nuevos pueden acceder de forma predeterminada, es posible que no puedan acceder a todas las tablas del sistema por defecto sin que se les concedan permisos. Algunas tablas del sistema están restringidas en ClickHouse Cloud; consulte [GRANT en ClickHouse Cloud](#grant-in-clickhouse-cloud).
+  Aunque hay muchas tablas del sistema a las que los usuarios nuevos pueden acceder de forma predeterminada, es posible que no puedan acceder a todas las tablas del sistema por defecto sin que se les concedan privilegios.
+  Además, el acceso a determinadas tablas del sistema, como `system.zookeeper`, está restringido para los usuarios de Cloud por motivos de seguridad.
 </Note>
 
 Puede conceder varios privilegios a varias cuentas en una sola consulta. La consulta `GRANT SELECT, INSERT ON *.* TO john, robin` permite que las cuentas `john` y `robin` ejecuten las consultas `INSERT` y `SELECT` sobre todas las tablas de todas las bases de datos del servidor.
-
-## GRANT en ClickHouse Cloud {#grant-in-clickhouse-cloud}
-
-Todo lo demás en esta página se aplica tanto a ClickHouse Cloud como a ClickHouse autogestionado. Las [diferencias en ClickHouse Cloud](/es/products/cloud/guides/cloud-compatibility) que afectan a `GRANT` son:
-
-* Los privilegios [`ALL`](#all) y [`TABLE ENGINE`](#table-engine) no son compatibles. `GRANT ALL` y `GRANT TABLE ENGINE` fallan para todos los usuarios, incluido `default`.
-* El acceso a determinadas tablas del sistema, como `system.zookeeper`, está restringido por motivos de seguridad.
-
-En lugar de `GRANT ALL`:
-
-* Para dar a un usuario acceso administrativo completo al servicio, otórguele `default_role`. Consulte [Administrar usuarios de la base de datos](/es/products/cloud/guides/security/cloud-access-management/manage-database-users#database-permissions).
-* Para dar a un rol todos los privilegios que usted puede otorgar sobre una base de datos, use `GRANT CURRENT GRANTS ON db.* TO role`. Esta sentencia copia los privilegios que usted tiene en el momento de ejecutarla. Consulte [Cómo crear un usuario y un rol con acceso completo a una única base de datos en ClickHouse Cloud](/es/resources/support-center/knowledge-base/security/cloud-user-and-role-with-full-access-to-one-database).
-* Para un acceso más restringido, cree un rol con [`CREATE ROLE`](/es/reference/statements/create/role) y otórguele solo los [privilegios](#privileges) que necesite. En la consola de ClickHouse Cloud, también puede administrar el acceso a la base de datos mediante [roles personalizados](/es/products/cloud/guides/security/cloud-access-management/manage-custom-roles#manage-database-roles).
 
 ## Privilegios con comodines {#wildcard-grants}
 
@@ -183,15 +167,6 @@ A continuación se muestra la jerarquía de privilegios en ClickHouse:
       * `SHOW ROW POLICIES`
       * `SHOW SETTINGS PROFILES`
       * `SHOW USERS`
-  * [`AI FUNCTIONS`](#ai-functions)
-    * `aiClassify`
-    * `aiEmbed`
-    * `aiExtract`
-    * `aiFilter`
-    * `aiGenerate`
-    * `aiRedact`
-    * `aiSimilarity`
-    * `aiTranslate`
   * [`ALTER`](#alter)
     * `ALTER DATABASE`
       * `ALTER DATABASE SETTINGS`
@@ -243,25 +218,20 @@ A continuación se muestra la jerarquía de privilegios en ClickHouse:
     * `CREATE DATABASE`
     * `CREATE DICTIONARY`
     * `CREATE FUNCTION`
+    * `CREATE RESOURCE`
     * `CREATE TABLE`
     * `CREATE VIEW`
-  * `CREATE RESOURCE`
-  * `CREATE WORKLOAD`
+    * `CREATE WORKLOAD`
   * [`dictGet`](#dictget)
   * [`displaySecretsInShowAndSelect`](#displaysecretsinshowandselect)
   * [`DROP`](#drop)
     * `DROP DATABASE`
     * `DROP DICTIONARY`
     * `DROP FUNCTION`
+    * `DROP RESOURCE`
     * `DROP TABLE`
     * `DROP VIEW`
-  * `DROP RESOURCE`
-  * `DROP WORKLOAD`
-  * `HANDLER ADMIN`
-    * `ALTER HANDLER`
-    * `CREATE HANDLER`
-    * `DROP HANDLER`
-    * `SHOW HANDLERS`
+    * `DROP WORKLOAD`
   * [`INSERT`](#insert)
   * [`INTROSPECTION`](#introspection)
     * `addressToLine`
@@ -297,11 +267,9 @@ A continuación se muestra la jerarquía de privilegios en ClickHouse:
     * `JDBC`
     * `KAFKA`
     * `MONGO`
-    * `MSSQL`
     * `MYSQL`
     * `NATS`
     * `ODBC`
-    * `ORACLE`
     * `POSTGRES`
     * `RABBITMQ`
     * `REDIS`
@@ -648,7 +616,7 @@ Permite a un usuario ejecutar consultas [SYSTEM](/es/reference/statements/system
   * `SYSTEM RESTART REPLICA`. Nivel: `TABLE`. Alias: `RESTART REPLICA`
   * `SYSTEM BACKGROUND`. Nivel: `GROUP`
     * `SYSTEM STREAMING ENGINES`. Nivel: `TABLE`
-    * `SYSTEM VIEWS`. Nivel: `VIEW`. Alias: `SYSTEM REFRESH VIEW`, `SYSTEM START VIEWS`, `SYSTEM STOP VIEWS`, `SYSTEM START VIEW`, `SYSTEM STOP VIEW`, `SYSTEM PAUSE VIEWS`, `SYSTEM PAUSE VIEW`, `SYSTEM CANCEL VIEW`, `SYSTEM WAIT VIEW`, `SYSTEM START REPLICATED VIEW`, `SYSTEM STOP REPLICATED VIEW`, `SYSTEM TEST VIEW`, `REFRESH VIEW`, `START VIEWS`, `STOP VIEWS`, `START VIEW`, `STOP VIEW`, `PAUSE VIEWS`, `PAUSE VIEW`, `CANCEL VIEW`, `WAIT VIEW`, `START REPLICATED VIEW`, `STOP REPLICATED VIEW`, `TEST VIEW`
+    * `SYSTEM VIEWS`. Nivel: `VIEW`. Alias: `SYSTEM REFRESH VIEW`, `SYSTEM START VIEWS`, `SYSTEM STOP VIEWS`, `SYSTEM START VIEW`, `SYSTEM STOP VIEW`, `SYSTEM PAUSE VIEWS`, `SYSTEM PAUSE VIEW`, `SYSTEM CANCEL VIEW`, `REFRESH VIEW`, `START VIEWS`, `STOP VIEWS`, `START VIEW`, `STOP VIEW`, `PAUSE VIEWS`, `PAUSE VIEW`, `CANCEL VIEW`
   * `SYSTEM FLUSH`. Nivel: `GROUP`
     * `SYSTEM FLUSH DISTRIBUTED`. Nivel: `TABLE`. Alias: `FLUSH DISTRIBUTED`
     * `SYSTEM FLUSH LOGS`. Nivel: `GLOBAL`. Alias: `FLUSH LOGS`
@@ -667,29 +635,10 @@ Permite utilizar funciones de [introspección](/es/concepts/features/performance
   * `addressToSymbol`. Nivel: `GLOBAL`
   * `demangle`. Nivel: `GLOBAL`
 
-### AI FUNCTIONS {#ai-functions}
-
-Permite usar [funciones de IA](/es/reference/functions/regular-functions/ai-functions). Para llamar a una función de IA también se requiere el privilegio `NAMED COLLECTION` sobre las credenciales seleccionadas.
-
-* `AI FUNCTIONS`. Nivel: `GROUP`
-  * `aiClassify`. Nivel: `GLOBAL`
-  * `aiEmbed`. Nivel: `GLOBAL`
-  * `aiExtract`. Nivel: `GLOBAL`
-  * `aiFilter`. Nivel: `GLOBAL`
-  * `aiGenerate`. Nivel: `GLOBAL`
-  * `aiRedact`. Nivel: `GLOBAL`
-  * `aiSimilarity`. Nivel: `GLOBAL`
-  * `aiTranslate`. Nivel: `GLOBAL`
-
-Ejemplos:
-
-* `GRANT AI FUNCTIONS ON *.* TO john`
-* `GRANT aiGenerate, aiClassify ON *.* TO john`
-
 ### fuentes {#sources}
 
 Permite usar fuentes de datos externas. Se aplica a los [motores de base de datos](/es/reference/engines/database-engines/index) respaldados por fuentes, a los [motores de tabla](/es/reference/engines/table-engines/index) y a las [funciones de tabla](/es/reference/functions/table-functions/index).
-También se requiere para las ubicaciones de copias de seguridad: `BACKUP`/`RESTORE` y `ENGINE = Backup` autorizan su ubicación mediante estos permisos.
+También se requiere para las ubicaciones de copias de seguridad: `BACKUP`/`RESTORE` y `ENGINE = Backup` autorizan su ubicación mediante estos privilegios.
 
 * `READ`. Nivel: `GLOBAL_WITH_PARAMETER`
 * `WRITE`. Nivel: `GLOBAL_WITH_PARAMETER`
@@ -706,11 +655,9 @@ Parámetros posibles:
 * `JDBC`
 * `KAFKA`
 * `MONGO`
-* `MSSQL`
 * `MYSQL`
 * `NATS`
 * `ODBC`
-* `ORACLE`
 * `POSTGRES`
 * `RABBITMQ`
 * `REDIS`
@@ -720,7 +667,7 @@ Parámetros posibles:
 * `URL`
 
 <Note>
-  La separación de los permisos READ/WRITE para fuentes está disponible a partir de la versión 25.7 y solo con la configuración del servidor
+  La separación de los privilegios READ/WRITE para fuentes está disponible a partir de la versión 25.7 y solo con la configuración del servidor
   `access_control_improvements.enable_read_write_grants`
 
   De lo contrario, debe usar la sintaxis `GRANT AZURE ON *.* TO user`, que equivale al nuevo `GRANT READ, WRITE ON AZURE TO user`
@@ -731,14 +678,14 @@ Ejemplos:
 * Para crear una tabla con el [motor de tabla MySQL](/es/reference/engines/table-engines/integrations/mysql), se necesitan los privilegios `CREATE TABLE (ON db.table_name)` y `MYSQL`.
 * Para usar la [función de tabla MySQL](/es/reference/functions/table-functions/mysql), se necesitan los privilegios `CREATE TEMPORARY TABLE` y `MYSQL`.
 
-### Permisos con filtro por fuente {#source-filter-grants}
+### Privilegios con filtro por origen {#source-filter-grants}
 
 <Note>
   Esta función está disponible a partir de la versión 25.8 y solo con la configuración del servidor
   `access_control_improvements.enable_read_write_grants`
 </Note>
 
-Puede conceder acceso a URI de fuente específicas mediante filtros de expresiones regulares. Esto permite un control más preciso sobre las fuentes de datos externas a las que pueden acceder los usuarios.
+Puede conceder acceso a URI de origen específicas mediante filtros de expresiones regulares. Esto permite un control más preciso sobre las fuentes de datos externas a las que pueden acceder los usuarios.
 
 **Sintaxis:**
 
@@ -746,7 +693,7 @@ Puede conceder acceso a URI de fuente específicas mediante filtros de expresion
 GRANT READ ON S3('regexp_pattern') TO user
 ```
 
-Este permiso permitirá al usuario leer únicamente desde URI de S3 que coincidan con el patrón de expresión regular especificado.
+Este privilegio permitirá al usuario leer únicamente desde URI de S3 que coincidan con el patrón de expresión regular especificado.
 
 **Ejemplos:**
 
@@ -765,7 +712,7 @@ GRANT READ ON S3('s3://bar/.*') TO john
 ```
 
 <Warning>
-  El filtro de fuente usa **regexp** como parámetro, por lo que un permiso
+  El filtro de origen usa **regexp** como parámetro, por lo que un privilegio
   `GRANT READ ON URL('http://www.google.com') TO john;`
 
   permitirá consultas como
@@ -776,7 +723,7 @@ GRANT READ ON S3('s3://bar/.*') TO john
   ```
 
   porque `.` se interpreta como `cualquier carácter individual` en las expresiones regulares.
-  Esto puede dar lugar a una posible vulnerabilidad. El permiso correcto debería ser
+  Esto puede dar lugar a una posible vulnerabilidad. El privilegio correcto debería ser
 
   ```sql
   GRANT READ ON URL('https://www\.google\.com') TO john;
@@ -785,7 +732,7 @@ GRANT READ ON S3('s3://bar/.*') TO john
 
 **Volver a conceder con GRANT OPTION:**
 
-Si el permiso original incluye `WITH GRANT OPTION`, puede volver a concederse con `GRANT CURRENT GRANTS`:
+Si el privilegio original incluye `WITH GRANT OPTION`, puede volver a concederse con `GRANT CURRENT GRANTS`:
 
 ```sql
 -- Original grant with GRANT OPTION
@@ -795,21 +742,10 @@ GRANT READ ON S3('s3://foo/.*') TO john WITH GRANT OPTION
 GRANT CURRENT GRANTS(READ ON S3) TO alice
 ```
 
-**Revocación:**
-
-```sql
--- Revokes only this filter, other filters on S3 are kept
-REVOKE READ ON S3('s3://foo/.*') FROM john
-
--- Revokes READ on S3, including all filters
-REVOKE READ ON S3 FROM john
-```
-
 **Limitaciones importantes:**
 
-* **Los filtros se comparan como cadenas:** `REVOKE` elimina únicamente el filtro que coincide exactamente con el concedido. Revocar `S3('s3://foo/bar/.*')` lanza una excepción en lugar de restringir un permiso sobre `S3('s3://foo/.*')`.
-* **No se permiten revocaciones parciales:** No puede revocar solo un subconjunto de un patrón de filtro ya concedido. Debe revocar el permiso completo y volver a concederlo con nuevos patrones si es necesario.
-* **No se permiten permisos con comodines:** No puede usar `GRANT READ ON *('regexp')` ni patrones similares basados únicamente en comodines. Debe proporcionarse una fuente específica.
+* **No se permiten revocaciones parciales:** No puede revocar solo un subconjunto de un patrón de filtro ya concedido. Debe revocar el privilegio completo y volver a concederlo con nuevos patrones si es necesario.
+* **No se permiten privilegios con comodines:** No puede usar `GRANT READ ON *('regexp')` ni patrones similares basados únicamente en comodines. Debe proporcionarse una source específica.
 
 ### dictGet {#dictget}
 
@@ -856,8 +792,6 @@ Suponiendo que una colección con nombre se llama abc, otorgamos el privilegio C
 
 <CloudNotSupportedBadge />
 
-`GRANT TABLE ENGINE` no es compatible con ClickHouse Cloud. Consulte [GRANT en ClickHouse Cloud](#grant-in-clickhouse-cloud) para conocer otras diferencias en Cloud.
-
 Permite usar un motor de tabla específico al crear una tabla. Se aplica a los [motores de tabla](/es/reference/engines/table-engines/index).
 
 **Ejemplos**
@@ -866,14 +800,14 @@ Permite usar un motor de tabla específico al crear una tabla. Se aplica a los [
 * `GRANT TABLE ENGINE ON TinyLog TO john`
 
 <Note>
-  De forma predeterminada, por motivos de compatibilidad con versiones anteriores, al crear una tabla con un motor de tabla específico se ignoran los permisos;
+  De forma predeterminada, por motivos de compatibilidad con versiones anteriores, al crear una tabla con un motor de tabla específico se ignoran los privilegios;
   sin embargo, puede cambiar este comportamiento estableciendo [`table_engines_require_grant` en true](https://github.com/ClickHouse/ClickHouse/blob/df970ed64eaf472de1e7af44c21ec95956607ebb/programs/server/config.xml#L853-L855)
   en config.xml.
 </Note>
 
-Algunos motores de tabla con fuentes externas pueden requerir permisos `READ`/`WRITE` sobre la fuente correspondiente. Consulte [fuentes](#sources).
+Algunos motores de tabla con fuentes externas pueden requerir permisos `READ`/`WRITE` sobre la fuente correspondiente. Consulte [Sources](#sources).
 
-Por ejemplo, para el motor de tabla AzureBlobStorage, puede ser necesario el siguiente permiso.
+Por ejemplo, para el motor de tabla AzureBlobStorage, puede ser necesario el siguiente privilegio.
 
 * `GRANT READ, WRITE ON AZURE TO john`
 
@@ -884,7 +818,8 @@ Por ejemplo, para el motor de tabla AzureBlobStorage, puede ser necesario el sig
 Otorga todos los privilegios sobre una entidad a una cuenta de usuario o a un rol.
 
 <Note>
-  `GRANT ALL` no es compatible con ClickHouse Cloud. Para conocer las alternativas, consulta [GRANT en ClickHouse Cloud](#grant-in-clickhouse-cloud).
+  El privilegio `ALL` no es compatible con ClickHouse Cloud, donde el usuario `default` tiene permisos limitados. Los usuarios pueden otorgar los permisos máximos a otro usuario concediéndole `default_role`. Consulta [aquí](/es/products/cloud/guides/security/cloud-access-management/manage-cloud-users) para obtener más detalles.
+  Los usuarios también pueden usar `GRANT CURRENT GRANTS` con el usuario `default` para lograr un efecto similar a `ALL`.
 </Note>
 
 ### NONE {#none}

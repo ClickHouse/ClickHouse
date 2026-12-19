@@ -97,9 +97,8 @@ public:
     void setReadBuffer(ReadBuffer & in_) override;
 
     [[nodiscard]] FormatSettings::EscapingRule getEscapingRule() const override { return FormatSettings::EscapingRule::CSV; }
-    bool readFieldImpl(
-        ReadBuffer & istr, DB::IColumn & column, const DB::DataTypePtr & type, const DB::SerializationPtr & serialization, bool null_as_default);
-    bool readFieldOrDefault(DB::IColumn & column, const DB::DataTypePtr & type, const DB::SerializationPtr & serialization, bool null_as_default);
+    bool readFieldImpl(ReadBuffer & istr, DB::IColumn & column, const DB::DataTypePtr & type, const DB::SerializationPtr & serialization);
+    bool readFieldOrDefault(DB::IColumn & column, const DB::DataTypePtr & type, const DB::SerializationPtr & serialization);
 
 protected:
     PeekableReadBuffer * buf;
@@ -114,13 +113,6 @@ protected:
     /// The answer depends on nothing but the column type and never changes while a file is read, so it is worked out
     /// once in `setDataTypes` rather than for every empty field of every row.
     VectorWithMemoryTracking<UInt8> keep_empty_value_for_field;
-
-    /// Whether a `NULL` is read as the default value of the type (`input_format_null_as_default` for a column that is not
-    /// `Nullable` and not a tuple read from separate columns), for every column of the header.
-    VectorWithMemoryTracking<UInt8> null_as_default_for_field;
-
-    /// Whether `IDataType::insertDefaultInto` of the column type only calls `IColumn::insertDefault`, for every column of the header.
-    VectorWithMemoryTracking<UInt8> default_insert_trivial_for_field;
 };
 
 class CSVSchemaReader final : public FormatWithNamesAndTypesSchemaReader

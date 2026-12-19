@@ -37,8 +37,8 @@ ${CLICKHOUSE_CURL} -sS -H "Accept-Encoding: zstd" "${BASE_URL}/play" | zstd -d |
 echo "--- test 9: gzip response is valid and decompressable ---"
 ${CLICKHOUSE_CURL} -sS -H "Accept-Encoding: gzip" "${BASE_URL}/play" | gzip -d | grep -o -F 'clickhouse.com'
 
-echo "--- test 10: ClickStack is not compressed without Accept-Encoding ---"
-${CLICKHOUSE_CURL} -sS -I "${BASE_URL}/clickstack" | grep -oF 'Content-Encoding:' || echo "no Content-Encoding (expected)"
+echo "--- test 10: ClickStack still pre-gzipped ---"
+${CLICKHOUSE_CURL} -sS -I "${BASE_URL}/clickstack" | grep -oF 'Content-Encoding: gzip'
 
 echo "--- test 11: Vary: Accept-Encoding advertised on negotiated response ---"
 ${CLICKHOUSE_CURL} -sS -I -H "Accept-Encoding: zstd" "${BASE_URL}/play" | grep -oF 'Vary: Accept-Encoding'
@@ -46,8 +46,8 @@ ${CLICKHOUSE_CURL} -sS -I -H "Accept-Encoding: zstd" "${BASE_URL}/play" | grep -
 echo "--- test 12: Vary: Accept-Encoding advertised even without Accept-Encoding ---"
 ${CLICKHOUSE_CURL} -sS -I "${BASE_URL}/play" | grep -oF 'Vary: Accept-Encoding'
 
-echo "--- test 13: Vary: Accept-Encoding advertised for ClickStack ---"
-${CLICKHOUSE_CURL} -sS -I "${BASE_URL}/clickstack" | grep -oF 'Vary: Accept-Encoding'
+echo "--- test 13: pre-encoded response does not advertise Vary: Accept-Encoding ---"
+${CLICKHOUSE_CURL} -sS -I "${BASE_URL}/clickstack" | grep -oF 'Vary: Accept-Encoding' || echo "no Vary (expected)"
 
 echo "--- test 14: Accept-Encoding: zstd on / with Mozilla UA ---"
 ${CLICKHOUSE_CURL} -sS -I -H "Accept-Encoding: zstd" -H "User-Agent: Mozilla/5.0" "${BASE_URL}/" | grep -oF 'Content-Encoding: zstd'

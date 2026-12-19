@@ -48,7 +48,7 @@ void insertUInt64Column(Block & block, std::string_view name, UInt64 value)
 {
     auto column = ColumnUInt64::create();
     column->insertValue(value);
-    block.insert({std::move(column), make_intrusive<DataTypeUInt64>(), String(name)});
+    block.insert({std::move(column), std::make_shared<DataTypeUInt64>(), String(name)});
 }
 
 /// A one-row meta block is read by column name: absent means "the writer predates this field".
@@ -86,14 +86,23 @@ String TaskCollectors::toString() const
     return logs ? String(COLLECTOR_LOGS) : String();
 }
 
-void DistributedQueryTaskStatus::write(WriteBuffer & out) const
+void DistributedQueryTaskStatus::write(WriteBuffer & out, const TaskCollectors & collectors) const
 {
     writeStringBinary(status, out);
     writeStringBinary(error_message, out);
     progress.write(out, DBMS_MIN_PROTOCOL_VERSION_WITH_SERVER_QUERY_TIME_IN_PROGRESS);
     writeIntBinary(error_code, out);
-    if (logs)
-        writeTaskLogsPayloadFrame(out, *logs);
+
+    /// A coordinator that asked for nothing may predate payloads and reads the body up to here.
+    if (!collectors.any())
+        return;
+
+    if (collectors.logs)
+    {
+        /// Present on every reply while logs are collected, also when the task has nothing to send.
+        writeTaskLogsPayloadFrame(out, logs.value_or(TaskLogsPayload{}));
+    }
+
     writeVarUInt(TASK_STATUS_PAYLOAD_END, out);
 }
 
@@ -103,6 +112,11 @@ void DistributedQueryTaskStatus::read(ReadBuffer & in, UInt64 version)
     readStringBinary(error_message, in);
     progress.read(in, version);
     readIntBinary(error_code, in);
+
+    /// A worker that appended nothing: older than payloads, or not asked to collect anything.
+    if (in.eof())
+        return;
+
     forEachTaskStatusPayload(in);
 }
 
@@ -173,67 +187,6 @@ TaskLogsPayload readTaskLogsPayload(ReadBuffer & in)
 
     result.rows = readNativeBlock(in);
     return result;
-}
-
-namespace
-{
-
-/// More than any query has tasks on one worker; bounds what a malformed body makes the reader allocate.
-constexpr UInt64 MAX_TASKS_IN_STATUSES_MESSAGE = 100000;
-
-constexpr std::string_view STATUSES_QUERY_KNOWN = "Ok";
-constexpr std::string_view STATUSES_QUERY_LOST = "Query lost";
-
-UInt64 readTaskCount(ReadBuffer & in)
-{
-    UInt64 count = 0;
-    readVarUInt(count, in);
-    if (count > MAX_TASKS_IN_STATUSES_MESSAGE)
-        throw Exception(ErrorCodes::INCORRECT_DATA, "Too many tasks in a stateless worker status message: {}", count);
-    return count;
-}
-
-}
-
-void writeTaskIds(const Strings & task_ids, WriteBuffer & out)
-{
-    writeVarUInt(task_ids.size(), out);
-    for (const auto & task_id : task_ids)
-        writeStringBinary(task_id, out);
-}
-
-Strings readTaskIds(ReadBuffer & in)
-{
-    Strings task_ids(readTaskCount(in));
-    for (auto & task_id : task_ids)
-        readStringBinary(task_id, in);
-    return task_ids;
-}
-
-void DistributedQueryTaskStatuses::write(WriteBuffer & out) const
-{
-    writeStringBinary(query_known ? STATUSES_QUERY_KNOWN : STATUSES_QUERY_LOST, out);
-    writeVarUInt(entries.size(), out);
-    for (const auto & entry : entries)
-    {
-        writeStringBinary(entry.task_id, out);
-        entry.status.write(out);
-    }
-}
-
-void DistributedQueryTaskStatuses::read(ReadBuffer & in)
-{
-    String state;
-    readStringBinary(state, in);
-    if (state != STATUSES_QUERY_KNOWN && state != STATUSES_QUERY_LOST)
-        throw Exception(ErrorCodes::INCORRECT_DATA, "Unknown state of a stateless worker statuses reply: {}", state);
-    query_known = state == STATUSES_QUERY_KNOWN;
-    entries.resize(readTaskCount(in));
-    for (auto & entry : entries)
-    {
-        readStringBinary(entry.task_id, in);
-        entry.status.read(in, DBMS_MIN_PROTOCOL_VERSION_WITH_SERVER_QUERY_TIME_IN_PROGRESS);
-    }
 }
 
 }
