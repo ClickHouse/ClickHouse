@@ -20,6 +20,10 @@ SET optimize_read_in_order = 1, read_in_order_use_buffering = 1, read_in_order_u
 DROP TABLE IF EXISTS tab_desc;
 DROP TABLE IF EXISTS tab_asc;
 DROP TABLE IF EXISTS tab_ovl;
+DROP TABLE IF EXISTS test_start;
+
+-- The reads of `system.processors_profile_log` start at this time, so that they do not scan the rows of other tests.
+CREATE TABLE test_start ENGINE = Memory AS SELECT now() - 1 AS t;
 
 -- Eight parts of 512 granules: seven sparse (1 matching row per 64), one dense, which is read first.
 CREATE TABLE tab_desc (k UInt8, x UInt64, v UInt8) ENGINE = MergeTree ORDER BY (k, x)
@@ -102,7 +106,7 @@ SELECT
     (
         SELECT (countIf(name = 'BufferChunks'), countIf(name LIKE '%VirtualRow%'), countIf(name = 'BufferChunks' AND input_rows >= q.lim))
         FROM system.processors_profile_log
-        WHERE event_date >= today() - 1 AND query_id = q.query_id
+        WHERE event_date >= today() - 1 AND event_time >= (SELECT t FROM test_start) AND query_id = q.query_id
     )
 FROM
 (
@@ -130,3 +134,4 @@ SELECT 'ovl', sum(x), count() FROM (SELECT x FROM tab_ovl WHERE k = 1 AND (x < 5
 DROP TABLE tab_desc;
 DROP TABLE tab_asc;
 DROP TABLE tab_ovl;
+DROP TABLE test_start;

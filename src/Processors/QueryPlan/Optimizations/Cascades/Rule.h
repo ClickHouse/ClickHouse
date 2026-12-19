@@ -56,6 +56,7 @@ OptimizationRulePtr createTwoStageAggregationTransformation();
 OptimizationRulePtr createMergingAggregationImplementation();
 OptimizationRulePtr createAggregationPushdown();
 OptimizationRulePtr createLocalReadImplementation();
+OptimizationRulePtr createSubqueryResultFilesImplementation();
 OptimizationRulePtr createParallelReadImplementation();
 OptimizationRulePtr createReplicatedReadImplementation();
 OptimizationRulePtr createReplicatedSubplanImplementation();

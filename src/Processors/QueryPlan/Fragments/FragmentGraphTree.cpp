@@ -182,8 +182,9 @@ private:
 
     VectorWithMemoryTracking<StepBox> boxes;
     VectorWithMemoryTracking<FragmentFrame> frames;
-    /// (fragment index, exchange name) -> the receive step box of that exchange.
-    MapWithMemoryTracking<std::pair<size_t, String>, size_t> receive_boxes;
+    /// (fragment index, exchange name) -> the receive step boxes of that exchange.
+    /// A fragment can read the result of a common subplan in several places, so an exchange can end at several boxes.
+    MapWithMemoryTracking<std::pair<size_t, String>, VectorWithMemoryTracking<size_t>> receive_boxes;
 
     [[nodiscard]] size_t fragmentIndex(UInt32 id) const
     {
@@ -292,7 +293,7 @@ private:
         const auto & node = skipExpressions(plan_node);
         size_t index = addBox(stepText(*node.step), stepDetails(*node.step, names), fragment);
         if (const auto * exchange_id = PreparedFragmentGraph::tryGetReceiveExchangeId(*node.step))
-            receive_boxes[{fragment, *exchange_id}] = index;
+            receive_boxes[{fragment, *exchange_id}].push_back(index);
         for (const auto * child : node.children)
         {
             size_t child_index = addPlanBoxes(*child, fragment, names);
@@ -335,8 +336,8 @@ private:
         return depth;
     }
 
-    /// The box of `consumer` that an exchange ends at: the receive step of the exchange.
-    [[nodiscard]] size_t findReceiveBox(size_t consumer, const FragmentExchange & exchange) const
+    /// The boxes of `consumer` that an exchange ends at: the receive steps of the exchange.
+    [[nodiscard]] const VectorWithMemoryTracking<size_t> & findReceiveBoxes(size_t consumer, const FragmentExchange & exchange) const
     {
         auto it = receive_boxes.find({consumer, exchange.name});
         if (it == receive_boxes.end())
@@ -374,19 +375,24 @@ private:
             const auto & exchange = graph.exchanges[i];
             size_t producer = fragmentIndex(exchange.from);
             size_t consumer = fragmentIndex(exchange.to);
-            const size_t receive_box = findReceiveBox(consumer, exchange);
+            const auto & receive_boxes_of_exchange = findReceiveBoxes(consumer, exchange);
 
-            if (primary_exchange[producer] == i)
+            /// The producer is drawn once, under the first receive step of its primary consumer. The other
+            /// receive steps get a note.
+            for (size_t box_index = 0; box_index < receive_boxes_of_exchange.size(); ++box_index)
             {
-                boxes[receive_box].children.push_back(frames[producer].root_box);
-                boxes[frames[producer].root_box].incoming_exchange = i;
-            }
-            else
-            {
+                const size_t receive_box = receive_boxes_of_exchange[box_index];
+                if (primary_exchange[producer] == i && box_index == 0)
+                {
+                    boxes[receive_box].children.push_back(frames[producer].root_box);
+                    boxes[frames[producer].root_box].incoming_exchange = i;
+                    continue;
+                }
                 auto & step_box = boxes[receive_box];
                 step_box.setText(fmt::format("{} ← F{}", step_box.text, exchange.from));
-                frames[producer].title += fmt::format(" · also read by F{}", exchange.to);
             }
+            if (primary_exchange[producer] != i)
+                frames[producer].title += fmt::format(" · also read by F{}", exchange.to);
         }
     }
 

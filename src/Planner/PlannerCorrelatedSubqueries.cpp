@@ -30,8 +30,10 @@
 
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
+#include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Interpreters/JoinOperator.h>
 #include <Interpreters/JoinUtils.h>
+#include <Interpreters/TableJoin.h>
 #include <Interpreters/PreparedSets.h>
 
 #include <Parsers/SelectUnionMode.h>
@@ -92,6 +94,7 @@ extern const SettingsBool join_use_nulls;
 extern const SettingsBool make_distributed_plan;
 extern const SettingsBool use_variant_as_common_type;
 extern const SettingsDecorrelationJoinKind correlated_subqueries_default_join_kind;
+extern const SettingsJoinAlgorithm join_algorithm;
 extern const SettingsMaxThreads max_threads;
 extern const SettingsNonZeroUInt64 max_block_size;
 
@@ -200,9 +203,9 @@ struct DecorrelationContext
     /// Scope stack for subqueries. Equivalence classes should not be propagated
     /// to the subqueries of the JOIN or UNION steps.
     std::vector<DecorrelationScope> scope_stack;
-    /// Whether the optimizer will turn the referenced input subplan into an in-memory ChunkBuffer.
-    /// Decided once here (see decorrelateQueryPlan); buildLogicalJoin uses it to pick the join kind.
-    bool uses_in_memory_buffer = false;
+    /// Where the optimizer will keep the result of the referenced input subplan. Decided once here (see
+    /// decorrelateQueryPlan); buildLogicalJoin uses it to pick the join kind and the join algorithms.
+    CommonSubplanResult input_result = CommonSubplanResult::Copies;
     /// Whether the correlated columns of the decorrelated plan may come from the distinct outer values, where `NULL`
     /// is a value. Otherwise they are equal inner columns, which the retained `equals` filter never lets be `NULL`.
     bool uses_correlated_domain = false;
@@ -407,18 +410,29 @@ std::optional<ColumnWithType> traceUnionColumnIntoArm(
 /// This function builds a query plan to evaluate correlated subquery by
 /// pushing dependent join down and replacing it with CROSS JOIN.
 /// Either context can be the one that builds the QueryPlanOptimizationSettings and creates the
-/// buffer, so neither alone is authoritative: keep the protection when either would buffer.
-bool referencedInputUsesInMemoryBuffer(const DecorrelationContext & context)
+/// buffer, so neither alone is authoritative: keep the stronger layout of the two. A layout for the memory
+/// buffer also fits files.
+CommonSubplanResult referencedInputResult(const DecorrelationContext & context)
 {
-    auto would_buffer = [](const Settings & settings_to_check)
+    auto result_for = [](const ContextPtr & context_to_check)
     {
-        return settings_to_check[Setting::correlated_subqueries_use_in_memory_buffer]
-            && settings_to_check[Setting::correlated_subqueries_default_join_kind] == DecorrelationJoinKind::RIGHT;
+        return QueryPlanOptimizationSettings::correlatedSubqueriesResult(context_to_check->getSettingsRef(), context_to_check->getConfigRefSlow());
     };
-    const auto & settings = context.planner_context->getQueryContext()->getSettingsRef();
     const auto top_level_context = context.planner_context->getQueryContext();
-    return would_buffer(settings)
-        || (top_level_context->hasQueryContext() && would_buffer(top_level_context->getQueryContext()->getSettingsRef()));
+    auto result = result_for(top_level_context);
+    if (top_level_context->hasQueryContext())
+    {
+        const auto query_result = result_for(top_level_context->getQueryContext());
+        if (query_result == CommonSubplanResult::MemoryBuffer || result == CommonSubplanResult::Copies)
+            result = query_result;
+    }
+    /// The layout for the memory buffer also fits files, and after a fallback of a distributed plan to local
+    /// execution it lets the result stay in memory. It needs a hash join, so only an explicit choice of other join
+    /// algorithms gets the layout for files, and the copies after a fallback.
+    const auto & settings = top_level_context->getSettingsRef();
+    if (result == CommonSubplanResult::Files && TableJoin::isEnabledAlgorithm(settings[Setting::join_algorithm], JoinAlgorithm::HASH))
+        result = CommonSubplanResult::MemoryBuffer;
+    return result;
 }
 
 /// Whether the referenced outer input is certainly read once from an in-memory buffer by every reference, in either
@@ -443,9 +457,9 @@ bool referencedInputAlwaysUsesInMemoryBuffer(const DecorrelationContext & contex
 /// `distinct_overflow_mode` can never truncate the domain, and no external `DISTINCT`.
 QueryPlan buildCorrelatedDomainPlan(DecorrelationContext & context)
 {
-    context.uses_in_memory_buffer = referencedInputUsesInMemoryBuffer(context);
+    context.input_result = referencedInputResult(context);
     context.uses_correlated_domain = true;
-    context.query_plan.addStep(std::make_unique<CommonSubplanStep>(context.query_plan.getCurrentHeader()));
+    context.query_plan.addStep(std::make_unique<CommonSubplanStep>(context.query_plan.getCurrentHeader(), context.input_result));
 
     auto buffer_header = std::make_shared<Block>();
     const auto & input_header = context.query_plan.getCurrentHeader();
@@ -538,7 +552,7 @@ QueryPlan addMissingCorrelatedGroupsToAggregateInput(
     /// Every domain row is kept, so the domain side is the preserved side of the outer join. A buffered
     /// referenced input has to stay on the right side of a join (see buildLogicalJoin).
     JoinKind join_kind = JoinKind::Right;
-    if (settings[Setting::correlated_subqueries_default_join_kind] == DecorrelationJoinKind::LEFT && !context.uses_in_memory_buffer)
+    if (settings[Setting::correlated_subqueries_default_join_kind] == DecorrelationJoinKind::LEFT && context.input_result == CommonSubplanResult::Copies)
     {
         std::swap(lhs_plan, rhs_plan);
         std::swap(get_lhs_column_name, get_rhs_column_name);
@@ -1684,7 +1698,7 @@ QueryPlan buildLogicalJoinForLateral(
     QueryPlan input_stream_plan,
     QueryPlan decorrelated_plan,
     const CorrelatedSubquery & correlated_subquery,
-    bool uses_in_memory_buffer,
+    CommonSubplanResult input_result,
     JoinKind lateral_join_kind
 )
 {
@@ -1725,8 +1739,9 @@ QueryPlan buildLogicalJoinForLateral(
 
     /// A buffered referenced input (SaveSubqueryResultToBuffer / ReadFromCommonBuffer) requires the
     /// reader to run after the writer finished, which is only guaranteed when the input stream stays
-    /// on the right side of the join, so keep that layout when a buffer is created.
-    if (settings[Setting::correlated_subqueries_default_join_kind] == DecorrelationJoinKind::LEFT && !uses_in_memory_buffer)
+    /// on the right side of the join, so keep that layout when a buffer is created. A result in files
+    /// gets the same layout.
+    if (settings[Setting::correlated_subqueries_default_join_kind] == DecorrelationJoinKind::LEFT && input_result == CommonSubplanResult::Copies)
     {
         std::swap(lhs_plan, rhs_plan);
         std::swap(lhs_plan_header, rhs_plan_header);
@@ -1755,7 +1770,7 @@ QueryPlan buildLogicalJoinForLateral(
     /// - LEFT LATERAL: use LEFT or RIGHT based on decorrelation direction (preserve all outer rows)
     JoinKind join_kind_to_use = JoinKind::Inner;
     if (lateral_join_kind != JoinKind::Inner && lateral_join_kind != JoinKind::Cross)
-        join_kind_to_use = (uses_in_memory_buffer || settings[Setting::correlated_subqueries_default_join_kind] == DecorrelationJoinKind::RIGHT)
+        join_kind_to_use = (input_result != CommonSubplanResult::Copies || settings[Setting::correlated_subqueries_default_join_kind] == DecorrelationJoinKind::RIGHT)
             ? JoinKind::Right : JoinKind::Left;
 
     /// Respect the join_use_nulls setting: when enabled (default), unmatched columns
@@ -1783,19 +1798,21 @@ QueryPlan buildLogicalJoinForLateral(
     /// its writer finished. Enforce the limits with THROW instead.
     result_join->getJoinSettings().join_overflow_mode = OverflowMode::THROW;
 
-    /// Reordering protection for the buffered case whose layout was pinned above.
-    if (uses_in_memory_buffer)
+    /// Reordering protection for the shared input whose layout was pinned above.
+    if (input_result == CommonSubplanResult::MemoryBuffer)
     {
         auto & join_algorithms = result_join->getJoinSettings().join_algorithms;
         /// Remove algorithms that are not compatible with in-memory buffering
         /// of correlated subquery input: the input stream must be fully evaluated
-        /// before the lateral subquery side is executed.
+        /// before the lateral subquery side is executed. Files need no such order: the distributed
+        /// plan starts their readers after the writer has finished.
         std::erase_if(join_algorithms, [](auto join_algorithm) { return join_algorithm != JoinAlgorithm::HASH; });
         if (join_algorithms.empty())
             join_algorithms = {JoinAlgorithm::HASH};
-        /// Forbid reordering of this JOIN step. Child subplans still can be reordered and optimized.
-        result_join->setOptimized();
     }
+    /// Forbid reordering of this JOIN step. Child subplans still can be reordered and optimized.
+    if (input_result != CommonSubplanResult::Copies)
+        result_join->setOptimized();
 
     QueryPlan result_plan;
 
@@ -1812,7 +1829,7 @@ QueryPlan buildLogicalJoin(
     QueryPlan input_stream_plan,
     QueryPlan decorrelated_plan,
     const CorrelatedSubquery & correlated_subquery,
-    bool uses_in_memory_buffer,
+    CommonSubplanResult input_result,
     bool uses_correlated_domain
 )
 {
@@ -1858,8 +1875,8 @@ QueryPlan buildLogicalJoin(
     /// reader to run after the writer finished, which only JoinKind::Right guarantees, so force it when
     /// a buffer is created (the join kind does not change the result). Whether a buffer is created is
     /// decided in decorrelateQueryPlan and passed in here, so the layout always matches the actual
-    /// buffer decision (issue #108521).
-    if (settings[Setting::correlated_subqueries_default_join_kind] == DecorrelationJoinKind::LEFT && !uses_in_memory_buffer)
+    /// buffer decision (issue #108521). A result in files gets the same layout.
+    if (settings[Setting::correlated_subqueries_default_join_kind] == DecorrelationJoinKind::LEFT && input_result == CommonSubplanResult::Copies)
     {
         std::swap(lhs_plan, rhs_plan);
         std::swap(lhs_plan_header, rhs_plan_header);
@@ -1884,7 +1901,7 @@ QueryPlan buildLogicalJoin(
         predicates.push_back(std::move(eq_node));
     }
 
-    auto join_kind_to_use = (uses_in_memory_buffer || settings[Setting::correlated_subqueries_default_join_kind] == DecorrelationJoinKind::RIGHT) ? JoinKind::Right : JoinKind::Left;
+    auto join_kind_to_use = (input_result != CommonSubplanResult::Copies || settings[Setting::correlated_subqueries_default_join_kind] == DecorrelationJoinKind::RIGHT) ? JoinKind::Right : JoinKind::Left;
 
     /// The sorts of a merge join must not drop rows: an outer row would lose its subquery result, and a dropped group
     /// of a counting aggregate would be filled as an empty one (see fillEmptyGroupAfterResultJoin).
@@ -1905,34 +1922,33 @@ QueryPlan buildLogicalJoin(
     result_join->setStepDescription("JOIN to generate result stream");
     makeInternalDecorrelationJoinUnbounded(*result_join);
 
-    /// Reordering protection for the buffered case whose layout was forced to JoinKind::Right above.
-    if (uses_in_memory_buffer)
+    auto & join_settings = result_join->getJoinSettings();
+    if (input_result == CommonSubplanResult::MemoryBuffer)
     {
-        auto & join_algorithms = result_join->getJoinSettings().join_algorithms;
         /// Remove algorithms that are not compatible with in-memory buffering
         /// of correlated subquery input.
         /// We must be sure that the input stream is fully evaluated
-        /// before the correlated subquery is executed.
-        std::erase_if(join_algorithms, [](auto join_algorithm) { return join_algorithm != JoinAlgorithm::HASH; });
+        /// before the correlated subquery is executed. Files need no such order: the distributed
+        /// plan starts their readers after the writer has finished.
+        std::erase_if(join_settings.join_algorithms, [](auto join_algorithm) { return join_algorithm != JoinAlgorithm::HASH; });
         /// This JOIN is an internal decorrelation detail, so the user-facing `join_algorithm` list must not
         /// decide whether it can run at all: with `auto` or a merge-only list nothing would survive the filter
         /// and `chooseJoinAlgorithm` would throw `NOT_IMPLEMENTED`. Force the compatible algorithms instead.
-        if (join_algorithms.empty())
-            join_algorithms = {JoinAlgorithm::HASH};
-        /// Forbid reordering of this JOIN step. Child subplans still can be reordered and optimized.
-        result_join->setOptimized();
-    }
-    else
-    {
-        /// For the same reason, the user-facing `join_algorithm` list must not decide whether this
-        /// internal join can run at all: the sort-merge algorithms cannot execute an `ANY RIGHT` join,
-        /// and `partial_merge` does not do `ANY` beyond `INNER`/`LEFT`, so a correlated subquery under
-        /// `join_algorithm = 'partial_merge'` used to fail with `NOT_IMPLEMENTED`. Add the algorithms
-        /// that can execute the join the decorrelation just built.
-        auto & join_settings = result_join->getJoinSettings();
-        if (!JoinCommon::canBeExecutedByEnabledAlgorithm(join_settings, join_kind_to_use, JoinStrictness::Any))
+        if (join_settings.join_algorithms.empty())
             join_settings.join_algorithms = {JoinAlgorithm::HASH};
     }
+    /// For the same reason, the user-facing `join_algorithm` list must not decide whether this
+    /// internal join can run at all: the sort-merge algorithms cannot execute an `ANY RIGHT` join,
+    /// and `partial_merge` does not do `ANY` beyond `INNER`/`LEFT`, so a correlated subquery under
+    /// `join_algorithm = 'partial_merge'` used to fail with `NOT_IMPLEMENTED`. Add the algorithms
+    /// that can execute the join the decorrelation just built.
+    else if (!JoinCommon::canBeExecutedByEnabledAlgorithm(join_settings, join_kind_to_use, JoinStrictness::Any))
+        join_settings.join_algorithms = {JoinAlgorithm::HASH};
+
+    /// Reordering protection for the shared input whose layout was forced to JoinKind::Right above.
+    /// Child subplans still can be reordered and optimized.
+    if (input_result != CommonSubplanResult::Copies)
+        result_join->setOptimized();
 
     QueryPlan result_plan;
 
@@ -2080,7 +2096,7 @@ void buildQueryPlanForCorrelatedSubquery(
                 std::move(context.query_plan),
                 std::move(decorrelated_plan),
                 correlated_subquery,
-                context.uses_in_memory_buffer,
+                context.input_result,
                 context.uses_correlated_domain);
             if (context.aggregate_filled_after_result_join)
                 fillEmptyGroupAfterResultJoin(query_plan, correlated_subquery, planner_context->getQueryContext());
@@ -2133,7 +2149,7 @@ void buildQueryPlanForCorrelatedSubquery(
                 std::move(context.query_plan),
                 std::move(decorrelated_plan),
                 correlated_subquery,
-                context.uses_in_memory_buffer,
+                context.input_result,
                 context.uses_correlated_domain);
             break;
         }
@@ -2170,7 +2186,7 @@ void buildQueryPlanForCorrelatedSubquery(
                 std::move(context.query_plan),
                 std::move(decorrelated_plan),
                 correlated_subquery,
-                context.uses_in_memory_buffer,
+                context.input_result,
                 correlated_subquery.lateral_join_kind);
             break;
         }
