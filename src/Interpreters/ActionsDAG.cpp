@@ -17,6 +17,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
+#include <DataTypes/hasNullable.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnSet.h>
 #include <Columns/validateColumnType.h>
@@ -4323,6 +4324,64 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
         both_streams_push_down_conjunctions.allowed = std::move(both_streams_value_only_conjunctions);
     }
 
+    auto is_runtime_filter = [](const Node * conjunct)
+    { return anyReachableNode({conjunct}, [](const Node * node) { return node->is_runtime_filter_id; }); };
+
+    /// A copy also runs on the other side's rows that cannot match, among them the rows with a NULL key or a NULL in it.
+    /// A function is executed on the value behind a NULL as well, so the conjunct is not copied if a function in it that
+    /// reads a value computed from such a key can throw.
+    /// A NULL key of a plain equality is skipped by the copy itself (see `skipNullKeysBeforeThrowingAtoms`),
+    /// so only a NULL key of `<=>` and a NULL inside a `Tuple`, `Array` or `Map` key are considered here.
+    auto may_throw_on_null_key = [&](const Node * conjunct)
+    {
+        if (is_runtime_filter(conjunct))
+            return false;
+
+        std::unordered_map<const Node *, bool> reads_null_key;
+        for (const auto * leaf : both_streams_allowed_nodes)
+        {
+            const auto expression_it = equivalent_expression_nodes.find(leaf);
+            const auto & key_name = expression_it != equivalent_expression_nodes.end() ? expression_it->second : leaf->result_name;
+            reads_null_key.emplace(
+                leaf,
+                hasTypeThatCanContainNulls(removeLowCardinalityAndNullable(leaf->result_type))
+                    || (isNullableOrLowCardinalityNullable(leaf->result_type) && !null_rejecting_equivalent_columns.contains(key_name)));
+        }
+
+        bool may_throw = false;
+        computeForNodes<bool>({conjunct}, reads_null_key, [&](const Node * node)
+        {
+            if (node->type == ActionType::ALIAS)
+                return reads_null_key.at(node->children.front());
+            if (node->type != ActionType::FUNCTION || node->column)
+                return false;
+
+            bool reads = false;
+            DataTypesWithConstInfo arguments;
+            arguments.reserve(node->children.size());
+            for (const auto * child : node->children)
+            {
+                arguments.push_back({child->result_type, child->column != nullptr, child->column.get()});
+                reads |= reads_null_key.at(child);
+            }
+            if (!reads)
+                return false;
+            may_throw |= node->function_base->canThrow(arguments);
+            return true;
+        });
+        return may_throw;
+    };
+
+    NodeRawConstPtrs both_streams_null_safe_conjunctions;
+    for (const auto * conjunct : both_streams_push_down_conjunctions.allowed)
+    {
+        if (may_throw_on_null_key(conjunct))
+            both_streams_push_down_conjunctions.rejected.push_back(conjunct);
+        else
+            both_streams_null_safe_conjunctions.push_back(conjunct);
+    }
+    both_streams_push_down_conjunctions.allowed = std::move(both_streams_null_safe_conjunctions);
+
     /// getConjunctionNodes() classifies a conjunct as pushable to a side when all of its inputs are
     /// allowed inputs of that side. A conjunct with no inputs (a pure constant such as a literal `1`
     /// or a folded `NULL`) satisfies this trivially, so it is classified as pushable to EVERY side,
@@ -4369,9 +4428,6 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
 
     /// Two copies of a runtime filter may pass different rows, and a match removed from the side an OUTER or ANTI
     /// join only matches against makes that join emit a row it would not, so no equivalent copy is pushed there.
-    auto is_runtime_filter = [](const Node * conjunct)
-    { return anyReachableNode({conjunct}, [](const Node * node) { return node->is_runtime_filter_id; }); };
-
     auto collect_side_conjunctions_in_written_order = [&](const NodeRawConstPtrs & side_allowed_conjunctions, bool keep_runtime_filters_out)
     {
         std::unordered_set<const Node *> remaining(side_allowed_conjunctions.begin(), side_allowed_conjunctions.end());

@@ -1003,10 +1003,10 @@ public:
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method fetchColumnsForKeys is not supported for complex key storage");
     }
 
-    void insertColumnsForKeys(PaddedSpan<const UInt64> keys, Columns columns) override
+    void insertColumnsForKeys(PaddedSpan<const UInt64> keys, Columns columns, const std::function<void()> & check_cancellation) override
     {
         if constexpr (dictionary_key_type == DictionaryKeyType::Simple)
-            insertColumnsForKeysImpl(keys, columns);
+            insertColumnsForKeysImpl(keys, columns, check_cancellation);
         else
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method insertColumnsForKeys is not supported for complex key storage");
     }
@@ -1040,10 +1040,10 @@ public:
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method fetchColumnsForKeys is not supported for simple key storage");
     }
 
-    void insertColumnsForKeys(PaddedSpan<const std::string_view> keys, Columns columns) override
+    void insertColumnsForKeys(PaddedSpan<const std::string_view> keys, Columns columns, const std::function<void()> & check_cancellation) override
     {
         if constexpr (dictionary_key_type == DictionaryKeyType::Complex)
-            insertColumnsForKeysImpl(keys, columns);
+            insertColumnsForKeysImpl(keys, columns, check_cancellation);
         else
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method insertColumnsForKeys is not supported for simple key storage");
     }
@@ -1258,7 +1258,7 @@ private:
         return result;
     }
 
-    void insertColumnsForKeysImpl(PaddedSpan<const KeyType> keys, Columns columns)
+    void insertColumnsForKeysImpl(PaddedSpan<const KeyType> keys, Columns columns, const std::function<void()> & check_cancellation)
     {
         size_t columns_to_serialize_size = columns.size();
         PaddedPODArray<std::string_view> temporary_column_data(columns_to_serialize_size);
@@ -1323,7 +1323,7 @@ private:
                 ssd_cache_key.key = updated_key;
             }
 
-            insertCell(ssd_cache_key, cell);
+            insertCell(ssd_cache_key, cell, check_cancellation);
 
             temporary_values_pool.rollback(allocated_size_for_columns);
         }
@@ -1377,7 +1377,7 @@ private:
         return result;
     }
 
-    void insertCell(SSDCacheKeyType & ssd_cache_key, Cell & cell)
+    void insertCell(SSDCacheKeyType & ssd_cache_key, Cell & cell, const std::function<void()> & check_cancellation)
     {
         /** InsertCell has following flow
 
@@ -1415,6 +1415,7 @@ private:
             else
             {
                 /// Partition memory write buffer if full flush it to disk and retry
+                check_cancellation();
                 size_t block_index_in_file_before_write = file_buffer.getCurrentBlockIndex();
 
                 if (started_reusing_old_partitions)
