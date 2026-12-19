@@ -96,7 +96,8 @@ ColumnsDescription ITableFunction::getActualTableStructureWithAccess(ContextPtr 
 }
 
 StoragePtr ITableFunction::execute(const ASTPtr & ast_function, ContextPtr context, const std::string & table_name,
-                                   ColumnsDescription cached_columns, bool use_global_context, bool is_insert_query, bool check_create_temporary_table, bool check_source_access) const
+                                   ColumnsDescription cached_columns, bool use_global_context, bool is_insert_query, bool check_create_temporary_table, bool check_source_access,
+                                   bool force_lazy_init) const
 {
     ProfileEvents::increment(ProfileEvents::TableFunctionExecute);
 
@@ -113,11 +114,11 @@ StoragePtr ITableFunction::execute(const ASTPtr & ast_function, ContextPtr conte
     auto context_to_use = use_global_context ? context->getGlobalContext() : context;
 
     StoragePtr storage;
-    if (!isTableDefinition(cached_columns))
+    if (!force_lazy_init && !isTableDefinition(cached_columns))
     {
         storage = executeImpl(ast_function, context, table_name, std::move(cached_columns), is_insert_query);
     }
-    else if (hasStaticStructure() && cached_columns == getActualTableStructure(context_to_use, is_insert_query))
+    else if (!force_lazy_init && hasStaticStructure() && cached_columns == getActualTableStructure(context_to_use, is_insert_query))
     {
         storage = executeImpl(ast_function, context_to_use, table_name, std::move(cached_columns), is_insert_query);
     }
