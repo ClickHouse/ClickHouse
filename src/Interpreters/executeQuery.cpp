@@ -3856,7 +3856,9 @@ static BlockIO executeQueryImpl(
                 }
 
                 if (QueryPlanLogCapture::canCapturePlan(context, out_ast, query, internal))
-                    context->enablePlanLogCapture(QueryPlanLogCapture::collectedStatisticsFromSettings(settings));
+                    context->enablePlanLogCapture(
+                        QueryPlanLogCapture::collectedStatisticsFromSettings(settings),
+                        QueryPlanLogCapture::stepsToCaptureFromSettings(settings));
 
                 /// The fuzzer starts from the statement as sent, before the interpreter rewrites it in place
                 if (out_ast && !internal && static_cast<double>(settings[Setting::ast_fuzzer_runs]) > 0)
