@@ -68,9 +68,14 @@ public:
         size_t max_block_size,
         size_t num_streams) override;
 
-    static void processNamedCollectionResult(Configuration & configuration, const NamedCollection & collection);
+    static void processNamedCollectionResult(Configuration & configuration, const NamedCollection & collection, bool is_replayed_definition = false);
 
-    static StorageFuzzJSON::Configuration getConfiguration(ASTs & engine_args, ContextPtr local_context, const StorageID * table_id = nullptr, String * used_named_collection_name = nullptr);
+    static StorageFuzzJSON::Configuration getConfiguration(
+        ASTs & engine_args,
+        ContextPtr local_context,
+        const StorageID * table_id = nullptr,
+        bool is_replayed_definition = false,
+        String * used_named_collection_name = nullptr);
 
 private:
     const Configuration config;
