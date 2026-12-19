@@ -126,6 +126,7 @@
 #include <Interpreters/QueryMetadataCache.h>
 #include <Interpreters/FunctionNameNormalizer.h>
 #include <Interpreters/ApplyWithSubqueryVisitor.h>
+#include <Interpreters/ExpandedASTBudget.h>
 
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Common/NamedCollections/NamedCollectionsFactory.h>
@@ -3081,6 +3082,27 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     // substitute possible UDFs with their definitions
     if (!UserDefinedSQLFunctionFactory::instance().empty())
         UserDefinedSQLFunctionVisitor::visit(query_ptr, getContext());
+
+    /// A merge evaluates the table `TTL` outside the session. Qualify its table names after expanding
+    /// SQL functions, which can introduce `IN table`, and before queuing the definition for other replicas.
+    /// A bare name in a stored definition already used the server's default database. Keep it on replay.
+    if (isFreshDefinition(mode) && mode != LoadingStrictnessLevel::RESTORE)
+    {
+        ExpandedASTBudget expansion_budget(getContext()->getSettingsRef()[Setting::max_expanded_ast_elements].value, create);
+        auto qualify_ttl = [&](const ASTStorage * storage)
+        {
+            if (!storage || !storage->ttl_table)
+                return;
+
+            ASTPtr ttl_table = storage->ttl_table->ptr();
+            AddDefaultDatabaseVisitor::visitTableTTL(ttl_table, getContext(), current_database, expansion_budget);
+        };
+
+        qualify_ttl(create.storage);
+        if (create.targets)
+            for (const auto * inner_engine : create.targets->getInnerEngines())
+                qualify_ttl(inner_engine);
+    }
 
     /// Set and retrieve list of columns, indices and constraints. Set table engine if needed. Rewrite query in canonical way.
     TableProperties properties = getTablePropertiesAndNormalizeCreateQuery(create, mode);

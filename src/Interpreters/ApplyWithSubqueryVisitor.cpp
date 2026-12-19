@@ -24,6 +24,9 @@ namespace DB
 
 namespace Setting
 {
+    extern const SettingsBool asterisk_include_alias_columns;
+    extern const SettingsBool asterisk_include_materialized_columns;
+    extern const SettingsBool asterisk_include_virtual_columns;
     extern const SettingsBool enable_global_with_statement;
     extern const SettingsBool enable_scopes_for_with_statement;
     extern const SettingsUInt64 max_expanded_ast_elements;
@@ -80,11 +83,12 @@ void ApplyWithSubqueryVisitor::visit(ASTPtr & ast, size_t max_expanded_ast_eleme
     visit(ast, data);
 }
 
-void ApplyWithSubqueryVisitor::visit(ASTPtr & ast, ContextPtr context, ExpandedASTBudget & budget)
+void ApplyWithSubqueryVisitor::visit(ASTPtr & ast, ContextPtr context, ExpandedASTBudget & budget, UnexpandedWith * unexpanded_with)
 {
     Data data;
     data.context = std::move(context);
     data.budget = &budget;
+    data.unexpanded_with = unexpanded_with;
     visit(ast, data);
 }
 
@@ -128,6 +132,8 @@ void ApplyWithSubqueryVisitor::visit(ASTPtr & ast, const Data & data)
     {
         for (auto & child : ast->children)
             visit(child, data);
+        if (data.unexpanded_with)
+            return;
         if (auto * node_func = ast->as<ASTFunction>())
             visit(*node_func, data);
         else if (auto * node_table = ast->as<ASTTableExpression>())
@@ -160,6 +166,21 @@ void ApplyWithSubqueryVisitor::visitSelectQuery(ASTSelectQuery & ast, const Data
         scope_data = data;
         scope_data->context = getSubqueryContext(ast.settings(), data.context);
         const auto & scope_settings = scope_data->context->getSettingsRef();
+        if (data.unexpanded_with)
+        {
+            /// Collect only the settings. `AddDefaultDatabaseVisitor` resolves names after
+            /// seeing the complete scope, including later aliases that hide outer declarations.
+            data.unexpanded_with->scopes.emplace(&ast, UnexpandedWith::Scope{
+                .isolated = !scope_settings[Setting::enable_global_with_statement],
+                .copy_with_aliases = !scope_settings[Setting::enable_scopes_for_with_statement],
+                .include_alias_columns = scope_settings[Setting::asterisk_include_alias_columns],
+                .include_materialized_columns = scope_settings[Setting::asterisk_include_materialized_columns],
+                .include_virtual_columns = scope_settings[Setting::asterisk_include_virtual_columns],
+            });
+            for (auto & child : ast.children)
+                visit(child, *scope_data);
+            return;
+        }
         /// A common table expression is reached by looking into an enclosing scope, so a select that does
         /// not look there cannot name one. An expression alias declared with scopes disabled is instead
         /// copied down, and a select reads that copy when it disables them too.
