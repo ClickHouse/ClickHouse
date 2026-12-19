@@ -1607,10 +1607,14 @@ std::unique_ptr<PlainLightweightUpdateLock> StorageMergeTree::getLockForLightwei
         ProfileEvents::increment(ProfileEvents::PatchesAcquireLockTries);
         ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::PatchesAcquireLockMicroseconds);
 
+        /// The metadata the column names refer to.
+        auto metadata_handle = getInMemoryMetadataPtr(local_context, /*bypass_metadata_cache=*/ false);
+        StorageMetadataPtr metadata = metadata_handle;
         auto affected_columns = getUpdateAffectedColumns(commands, local_context);
-        lightweight_updates_sync.lockColumns(local_context, affected_columns, timeout_ms);
+        lightweight_updates_sync.lockColumns(local_context, affected_columns, metadata, timeout_ms);
 
         update_lock->affected_columns = std::move(affected_columns);
+        update_lock->metadata = std::move(metadata);
         update_lock->lightweight_updates_sync = &lightweight_updates_sync;
 
         LOG_TRACE(log, "Got lock for lightweight update in auto mode");
