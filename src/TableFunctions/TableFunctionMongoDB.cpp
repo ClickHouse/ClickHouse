@@ -80,7 +80,7 @@ void TableFunctionMongoDB::parseArguments(const ASTPtr & ast_function, ContextPt
 
     ASTs & args = func_args.arguments->children;
 
-    if (auto named_collection = tryGetNamedCollectionWithOverrides(args, context, mongoDBSecretArguments()))
+    if (auto named_collection = tryGetNamedCollectionWithOverrides(args, context, {"uri", "host", "port"}))
     {
         if (!named_collection->has("structure"))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Required key (structure) is not specified.");
@@ -306,7 +306,7 @@ SELECT * FROM mongodb(
 
 - [The `MongoDB` table engine](/reference/engines/table-engines/integrations/mongodb)
 - [Using MongoDB as a dictionary source](/reference/statements/create/dictionary/sources/mongodb)
-)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, mongoDBSecretArguments(), {.named_collection_argument = 0});
+)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction});
 }
 
 }

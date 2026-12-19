@@ -8,13 +8,11 @@
 #include <Storages/MergeTree/MergeAlgorithm.h>
 #include <Storages/MergeTree/MergeTreePartInfo.h>
 #include <Storages/MergeTree/BackgroundProcessList.h>
-#include <Interpreters/Context_fwd.h>
 #include <Interpreters/StorageID.h>
 #include <boost/noncopyable.hpp>
 #include <memory>
 #include <mutex>
 #include <atomic>
-#include <utility>
 
 
 namespace CurrentMetrics
@@ -52,8 +50,6 @@ struct MergeInfo
     UInt64 columns_written{};
     UInt64 memory_usage{};
     UInt64 thread_id{};
-    bool is_waiting_for_pool_slot{};
-    bool is_execution_started{};
     std::string merge_type;
     std::string merge_algorithm;
 
@@ -95,14 +91,9 @@ struct MergeListElement : boost::noncopyable
     Names source_part_paths;
     Int64 source_data_version{};
 
-    /// Restarted when the execution starts (see `onExecutionStart`), while `system.merges` may be reading it.
-    AtomicStopwatch watch;
+    Stopwatch watch;
     std::atomic<Float64> progress{};
     std::atomic<bool> is_cancelled{};
-
-    /// Set once `MergeTask::prepare` has settled it: a regular merge that removes expired values is
-    /// cancellable by `SYSTEM STOP TTL MERGES`, one that had removal disabled up front is not.
-    std::atomic<bool> is_removing_expired_values{};
 
     UInt64 total_size_bytes_compressed{};
     UInt64 total_size_bytes_uncompressed{};
@@ -118,20 +109,7 @@ struct MergeListElement : boost::noncopyable
     /// Updated only for Vertical algorithm
     std::atomic<UInt64> columns_written{};
 
-    /// The thread that executes the merge or mutation. Zero while it waits for a free slot of the background pool.
-    std::atomic<UInt64> thread_id;
-
-    /// The merge or mutation is not being executed at the moment, because it waits for a free slot of the background pool:
-    /// - it has been assigned and waits in the queue of the pool for a free thread, before its first step or between
-    ///   its steps (the pool accepts more tasks than it has threads, see `background_merges_mutations_concurrency_ratio`);
-    /// - or an `OPTIMIZE` query is going to execute it and waits for the pool to have a free slot.
-    /// Shown as `state` in `system.merges`.
-    std::atomic<bool> is_waiting_for_pool_slot{false};
-
-    /// False for a merge or mutation that is listed from the moment it is assigned (see `setAssigned`),
-    /// until a thread starts to execute it (see `onExecutionStart`).
-    std::atomic<bool> is_execution_started{true};
-
+    UInt64 thread_id;
     MergeType merge_type;
     /// Detected after merge already started
     std::atomic<MergeAlgorithm> merge_algorithm;
@@ -155,28 +133,14 @@ struct MergeListElement : boost::noncopyable
     std::atomic<Float64> * parent_progress{nullptr};
 
     ThreadGroupPtr thread_group;
+    CurrentMetrics::Increment num_parts_metric_increment;
 
-    /// `thread_group_` is the group of the task that runs the merge or mutation. If it is null, a new group is created.
     MergeListElement(
         const StorageID & table_id_,
         FutureMergedMutatedPartPtr future_part,
-        const ContextPtr & context,
-        ThreadGroupPtr thread_group_ = nullptr);
+        const ContextPtr & context);
 
     MergeInfo getInfo() const;
-
-    /// Called by the task of the merge or mutation when the background pool puts it into its queue (`true`)
-    /// and when a thread of the pool takes it from there to execute its next step (`false`).
-    /// Does not allocate memory: the pool calls it where allocations are denied.
-    void setWaitingForPoolSlot(bool waiting) noexcept;
-
-    /// Called for a merge or mutation that is listed when it is assigned, before a thread starts to execute it.
-    /// No thread executes it yet, and `elapsed` in `system.merges` is the time since it was assigned.
-    void setAssigned() noexcept;
-
-    /// Called by the thread that starts to execute a merge or mutation that was listed when it was assigned:
-    /// `elapsed` in `system.merges` is counted from this moment.
-    void onExecutionStart() noexcept;
 
     const MemoryTracker & getMemoryTracker() const;
 
@@ -195,12 +159,16 @@ class MergeList final : public BackgroundProcessList<MergeListElement, MergeInfo
 private:
     using Parent = BackgroundProcessList<MergeListElement, MergeInfo>;
     std::atomic<size_t> merges_with_ttl_counter = 0;
-    /// Set by cancelAll (on server shutdown): entries inserted after it are cancelled at birth.
-    std::atomic<bool> all_cancelled = false;
 public:
     MergeList()
         : Parent(CurrentMetrics::Merge)
     {}
+
+    void onEntryDestroy(const Parent::Entry & entry) override
+    {
+        if (isTTLMergeType(entry->merge_type))
+            --merges_with_ttl_counter;
+    }
 
     void cancelPartMutations(const StorageID & table_id, const String & partition_id, Int64 mutation_version)
     {
@@ -215,37 +183,12 @@ public:
         }
     }
 
-    /// Cancel all current and future merges and mutations.
-    /// Used on server shutdown, when their results would be discarded anyway.
     void cancelAll()
-    {
-        /// The flag is set before cancelCurrent(); insert checks it after linking
-        /// a new entry, so none can escape.
-        all_cancelled = true;
-        cancelCurrent();
-    }
-
-    /// Cancel all current merges and mutations.
-    /// Used by the OOM canary to free resources (does not reject future merges).
-    void cancelCurrent()
     {
         std::lock_guard lock{mutex};
         for (auto & merge_element : entries)
             merge_element.is_cancelled = true;
     }
-
-    template <typename... Args>
-    EntryPtr insert(Args &&... args)
-    {
-        auto entry = Parent::insert(std::forward<Args>(args)...);
-        if (all_cancelled)
-            (*entry)->is_cancelled = true;
-        return entry;
-    }
-
-    /// The `MergeParts` metric counts the source parts of the listed merges only (those shown in `system.merges`).
-    void onEntryCreate(const Entry & entry) override;
-    void onEntryDestroy(const Entry & entry) override;
 
     void cancelInPartition(const StorageID & table_id, const String & partition_id, Int64 delimiting_block_number)
     {
@@ -259,59 +202,23 @@ public:
         }
     }
 
-    /// A merge consists of two parts: assignment and execution, and only the execution puts an entry
-    /// into this list. Counting the entries at assignment time would therefore let more merges with
-    /// TTL be assigned than `max_number_of_merges_with_ttl_in_pool` allows, so a slot is taken as
-    /// soon as the merge is selected, by this token.
+    /// Merge consists of two parts: assignment and execution. We add merge to
+    /// merge list on execution, but checking merge list during merge
+    /// assignment. This lead to the logical race condition (we can assign more
+    /// merges with TTL than allowed). So we "book" merge with ttl during
+    /// assignment, and remove from list after merge execution.
     ///
-    /// The token owns the slot for the whole life of the selected merge, which is what makes the
-    /// count exact: the slot comes back however that merge ends, including when it is dropped
-    /// without ever being executed - the background pool discards a queued task when its table goes
-    /// away, and then no entry is ever inserted here to account for it.
-    class TTLMergeSlot
+    /// NOTE: Not important for replicated merge tree, we check count of merges twice:
+    /// in assignment and in queue before execution.
+    void bookMergeWithTTL()
     {
-    public:
-        TTLMergeSlot() = default;
+        ++merges_with_ttl_counter;
+    }
 
-        explicit TTLMergeSlot(MergeList & merge_list_)
-            : merge_list(&merge_list_)
-        {
-            ++merge_list->merges_with_ttl_counter;
-        }
-
-        TTLMergeSlot(TTLMergeSlot && other) noexcept
-            : merge_list(std::exchange(other.merge_list, nullptr))
-        {
-        }
-
-        TTLMergeSlot & operator=(TTLMergeSlot && other) noexcept
-        {
-            if (this != &other)
-            {
-                release();
-                merge_list = std::exchange(other.merge_list, nullptr);
-            }
-            return *this;
-        }
-
-        TTLMergeSlot(const TTLMergeSlot &) = delete;
-        TTLMergeSlot & operator=(const TTLMergeSlot &) = delete;
-
-        ~TTLMergeSlot()
-        {
-            release();
-        }
-
-    private:
-        void release() noexcept
-        {
-            if (merge_list)
-                --merge_list->merges_with_ttl_counter;
-            merge_list = nullptr;
-        }
-
-        MergeList * merge_list = nullptr;
-    };
+    void cancelMergeWithTTL()
+    {
+        --merges_with_ttl_counter;
+    }
 
     size_t getMergesWithTTLCount() const
     {

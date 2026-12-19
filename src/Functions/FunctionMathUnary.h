@@ -36,29 +36,12 @@ public:
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionMathUnary>(); }
 
 private:
-    [[nodiscard]] String getName() const override { return name; }
-    [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
+    String getName() const override { return name; }
+    size_t getNumberOfArguments() const override { return 1; }
 
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
 
-    [[nodiscard]] String getSignatureString() const override
-    {
-        /// `Float32`/`Float64` keep their precision unless `always_returns_float64`; other `Number` types, including `BFloat16`, become `Float64`.
-        if constexpr (Impl::always_returns_float64)
-            return "(Number) -> Float64";
-        else
-            return R"sig(("Float32") -> "Float32" OR ("Float64") -> "Float64" OR (Number) -> Float64)sig";
-    }
-
-    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
-    {
-        DataTypes data_types(arguments.size());
-        for (size_t i = 0; i < arguments.size(); ++i)
-            data_types[i] = arguments[i].type;
-        return getReturnTypeImpl(data_types);
-    }
-
-    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
         const auto & argument = arguments.front();
 
@@ -69,14 +52,14 @@ private:
                 getName());
 
         /// Integers are converted to Float64.
-        if (Impl::always_returns_float64 || !isNativeFloat(argument))
-            return make_intrusive<DataTypeFloat64>();
+        if (Impl::always_returns_float64 || !isFloat(argument))
+            return std::make_shared<DataTypeFloat64>();
         return argument;
     }
 
-    [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
+    DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return Impl::always_returns_float64 ? make_intrusive<DataTypeFloat64>() : nullptr;
+        return Impl::always_returns_float64 ? std::make_shared<DataTypeFloat64>() : nullptr;
     }
 
     template <typename T, typename ReturnType>
@@ -105,11 +88,10 @@ private:
             const size_t rows_remaining = size % Impl::rows_per_iteration;
             const size_t rows_size = size - rows_remaining;
 
-            /// When rows_per_iteration == 1, the loop body is a scalar libm call (or an inlined
-            /// implementation like `preciseExp10` that itself calls libm), so unrolling cannot
-            /// overlap iterations and only bloats the code. Removing this pragma made `exp10`
-            /// 19-23% slower in the CI performance tests on m7i (Sapphire Rapids) with clang 22,
-            /// while a Zen 5 machine showed no difference with the same binaries.
+            /// When rows_per_iteration == 1, the loop body is a scalar function
+            /// call (e.g. exp2, sin). The compiler may aggressively unroll this
+            /// on higher march targets, bloating i-cache for zero throughput
+            /// gain since the bottleneck is the call itself.
 #pragma clang loop unroll(disable)
             for (size_t i = 0; i < rows_size; i += Impl::rows_per_iteration)
                 Impl::execute(&src_data[i], &dst_data[i]);
@@ -123,23 +105,13 @@ private:
 
                 Impl::execute(src_remaining, dst_remaining);
 
-                if constexpr (is_big_int_v<T> || std::is_same_v<T, Decimal256> || std::is_same_v<T, Decimal512>)
+                if constexpr (is_big_int_v<T> || std::is_same_v<T, Decimal256>)
                     for (size_t i = 0; i < rows_remaining; ++i)
                         dst_data[rows_size + i] = dst_remaining[i];
                 else
                     memcpy(&dst_data[rows_size], dst_remaining, rows_remaining * sizeof(ReturnType));
             }
         }
-    }
-
-    template <typename T, typename ReturnType>
-    static constexpr bool convertArgumentsFirst()
-    {
-        if constexpr (requires { Impl::convert_arguments_first; })
-            return Impl::convert_arguments_first && std::is_same_v<ReturnType, Float64> && !std::is_same_v<T, Float64>
-                && std::is_arithmetic_v<T>;
-        else
-            return false;
     }
 
     template <typename T, typename ReturnType>
@@ -151,20 +123,7 @@ private:
         auto & dst_data = dst->getData();
         dst_data.resize(input_rows_count);
 
-        if constexpr (convertArgumentsFirst<T, ReturnType>())
-        {
-            /// Convert the whole column first and call the function in place. Converting in the loop around the
-            /// call leaves the conversion of every row on the path into the call, because clang 23 does not
-            /// vectorize that loop (clang 22 did): `tan(number)` became 9-20% slower on x86.
-            for (size_t i = 0; i < input_rows_count; ++i)
-                dst_data[i] = static_cast<Float64>(src_data[i]);
-
-            executeInIterations(dst_data.data(), dst_data.data(), input_rows_count);
-        }
-        else
-        {
-            executeInIterations(src_data.data(), dst_data.data(), input_rows_count);
-        }
+        executeInIterations(src_data.data(), dst_data.data(), input_rows_count);
 
         return dst;
     }
@@ -187,54 +146,12 @@ private:
         return dst;
     }
 
-    template <typename T>
-    static constexpr bool is_512_bit = std::is_same_v<T, UInt512> || std::is_same_v<T, Int512> || std::is_same_v<T, Decimal512>;
+    bool useDefaultImplementationForConstants() const override { return true; }
 
-    /// The arguments of the 512-bit types are converted to `Float64` (the type of the result for them anyway) and
-    /// processed apart from the dispatch over the other argument types in `executeImpl`. This keeps the loops of the
-    /// other types in `executeImpl` as they are without the 512-bit types: when it held three more loops, the loops
-    /// of the other types moved, and `exp10(number)` became 1.4 times slower on x86 with the same instructions.
-    [[gnu::noinline]] static ColumnPtr executeOn512BitArgument(const IColumn & column, size_t input_rows_count)
-    {
-        auto dst = ColumnVector<Float64>::create(input_rows_count);
-        auto & dst_data = dst->getData();
-
-        if (const auto * col_uint = checkAndGetColumn<ColumnVector<UInt512>>(&column))
-        {
-            const auto & src_data = col_uint->getData();
-            for (size_t i = 0; i < input_rows_count; ++i)
-                dst_data[i] = static_cast<Float64>(src_data[i]);
-        }
-        else if (const auto * col_int = checkAndGetColumn<ColumnVector<Int512>>(&column))
-        {
-            const auto & src_data = col_int->getData();
-            for (size_t i = 0; i < input_rows_count; ++i)
-                dst_data[i] = static_cast<Float64>(src_data[i]);
-        }
-        else if (const auto * col_decimal = checkAndGetColumn<ColumnDecimal<Decimal512>>(&column))
-        {
-            const auto & src_data = col_decimal->getData();
-            UInt32 scale = col_decimal->getScale();
-            for (size_t i = 0; i < input_rows_count; ++i)
-                dst_data[i] = DecimalUtils::convertTo<Float64>(src_data[i], scale);
-        }
-        else
-            return nullptr;
-
-        executeInIterations(dst_data.data(), dst_data.data(), input_rows_count);
-        return dst;
-    }
-
-    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
-
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         const ColumnWithTypeAndName & col = arguments[0];
         ColumnPtr res;
-
-        WhichDataType which(col.type);
-        if (which.isUInt512() || which.isInt512() || which.isDecimal512())
-            res = executeOn512BitArgument(*col.column, input_rows_count);
 
         auto call = [&](const auto & types) -> bool
         {
@@ -243,18 +160,13 @@ private:
             using ReturnType = std::conditional_t<Impl::always_returns_float64 || !is_floating_point<Type>, Float64, Type>;
             using ColVecType = ColumnVectorOrDecimal<Type>;
 
-            if constexpr (is_512_bit<Type>)
+            const auto col_vec = checkAndGetColumn<ColVecType>(col.column.get());
+            if (col_vec == nullptr)
                 return false;
-            else
-            {
-                const auto col_vec = checkAndGetColumn<ColVecType>(col.column.get());
-                if (col_vec == nullptr)
-                    return false;
-                return (res = execute<Type, ReturnType>(col_vec, input_rows_count)) != nullptr;
-            }
+            return (res = execute<Type, ReturnType>(col_vec, input_rows_count)) != nullptr;
         };
 
-        if (!res && !callOnBasicType<void, true, true, true, false>(col.type->getTypeId(), call))
+        if (!callOnBasicType<void, true, true, true, false>(col.type->getTypeId(), call))
             throw Exception(ErrorCodes::ILLEGAL_COLUMN,
                 "Illegal column {} of argument of function {}",
                 col.column->getName(),
@@ -265,19 +177,15 @@ private:
 };
 
 
-/// `inline_function` is for functions whose body the compiler sees (`preciseExp10`, `sqrt`, `degrees`, `radians`):
-/// their loops vectorize or fold on integer arguments (`exp10` of a `UInt64` is a comparison with 308), so the
-/// arguments must not be converted to `Float64` beforehand.
-template <typename Name, Float64(Function)(Float64), bool inline_function = false>
+template <typename Name, Float64(Function)(Float64)>
 struct UnaryFunctionVectorized
 {
     static constexpr auto name = Name::name;
     static constexpr auto rows_per_iteration = 1;
     static constexpr bool always_returns_float64 = true;
-    static constexpr bool convert_arguments_first = !inline_function;
 
     template <typename T>
-    static void execute(const T * src, Float64 * dst)
+    static void execute(const T * __restrict src, Float64 * __restrict dst)
     {
         *dst = Function(static_cast<Float64>(*src));
     }
