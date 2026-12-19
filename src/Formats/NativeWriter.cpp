@@ -13,16 +13,14 @@
 #include <Formats/FormatSettings.h>
 
 #include <Common/typeid_cast.h>
-#include <Columns/ColumnArray.h>
-#include <Columns/ColumnObject.h>
-#include <Columns/ColumnNullable.h>
 #include <Columns/ColumnSparse.h>
 #include <Columns/ColumnReplicated.h>
-#include <Columns/ColumnTuple.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
 #include <Common/logger_useful.h>
+
+#include <algorithm>
 
 namespace DB
 {
@@ -30,61 +28,18 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
+    extern const int NOT_IMPLEMENTED;
 }
 
-namespace
-{
 
-ColumnPtr materializeObjectTypedPaths(const ColumnPtr & column)
-{
-    if (const auto * replicated = typeid_cast<const ColumnReplicated *>(column.get()))
-    {
-        return ColumnReplicated::create(
-            materializeObjectTypedPaths(replicated->getNestedColumn()),
-            replicated->getIndexesColumn());
-    }
-
-    if (const auto * array = typeid_cast<const ColumnArray *>(column.get()))
-    {
-        auto nested = materializeObjectTypedPaths(array->getDataPtr());
-        if (nested.get() == array->getDataPtr().get())
-            return column;
-        return ColumnArray::create(nested, array->getOffsetsPtr());
-    }
-
-    if (const auto * tuple = typeid_cast<const ColumnTuple *>(column.get()))
-    {
-        if (tuple->tupleSize() == 0)
-            return column;
-
-        auto columns = tuple->getColumnsCopy();
-        bool changed = false;
-        for (auto & element : columns)
-        {
-            auto materialized = materializeObjectTypedPaths(element);
-            changed |= materialized.get() != element.get();
-            element = std::move(materialized);
-        }
-        if (!changed)
-            return column;
-        return ColumnTuple::create(columns);
-    }
-
-    if (const auto * nullable = typeid_cast<const ColumnNullable *>(column.get()))
-    {
-        auto nested = materializeObjectTypedPaths(nullable->getNestedColumnPtr());
-        if (nested.get() == nullable->getNestedColumnPtr().get())
-            return column;
-        return ColumnNullable::create(nested, nullable->getNullMapColumnPtr());
-    }
-
-    if (typeid_cast<const ColumnObject *>(column.get()))
-        return recursiveRemoveSparse(column);
-
-    return column;
-}
-
-}
+/// The newest revision check that writes through a type cache skip: those of `getSerializationAndColumn` and of the
+/// `DateTime` time zone. A new check there goes into this list.
+static constexpr UInt64 min_revision_with_type_cache = std::max<UInt64>({
+    DBMS_MIN_REVISION_WITH_TIME_ZONE_PARAMETER_IN_DATETIME_DATA_TYPE,
+    DBMS_MIN_REVISION_WITH_CUSTOM_SERIALIZATION,
+    DBMS_MIN_REVISION_WITH_SPARSE_SERIALIZATION,
+    DBMS_MIN_REVISION_WITH_REPLICATED_SERIALIZATION,
+    DBMS_MIN_REVISION_WITH_NULLABLE_SPARSE_SERIALIZATION});
 
 NativeWriter::NativeWriter(WriteBuffer & ostr_, UInt64 client_revision_, SharedHeader header_)
     : NativeWriter(ostr_, client_revision_, std::move(header_), std::nullopt)
@@ -109,11 +64,18 @@ NativeWriter::NativeWriter(
     , format_settings(format_settings_ ? std::make_shared<const FormatSettings>(std::move(*format_settings_)) : nullptr)
     , type_cache(type_cache_)
 {
-    /// The map keeps what the current protocol writes. Old revisions and these settings change the type name or the serialization.
-    if (type_cache
-        && (remove_low_cardinality || client_revision < DBMS_TCP_PROTOCOL_VERSION
-            || (format_settings && format_settings->native.encode_types_in_binary_format)))
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "NativeWriter got a type cache with revision {} or with settings that change the types it writes", client_revision);
+    /// The map keeps what one revision writes. These settings change the type name or the serialization.
+    if (type_cache)
+    {
+        if (remove_low_cardinality || client_revision < min_revision_with_type_cache
+            || (format_settings && format_settings->native.encode_types_in_binary_format)
+            || (type_cache->revision != 0 && type_cache->revision != client_revision))
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "NativeWriter got a type cache with revision {} or with settings that change the types it writes (the map was made at "
+                "revision {})",
+                client_revision, type_cache->revision);
+        type_cache->revision = client_revision;
+    }
 
     if (index)
     {
@@ -169,12 +131,11 @@ void NativeWriter::flush()
 
 std::tuple<SerializationPtr, SerializationInfoPtr, ColumnPtr> NativeWriter::getSerializationAndColumn(UInt64 client_revision, const ColumnWithTypeAndName & column)
 {
-    ColumnPtr result_column = column.column->convertToFullColumnIfConst()->decompress();
-    if (client_revision < DBMS_MIN_REVISION_WITH_REPLICATED_SERIALIZATION)
-        result_column = result_column->convertToFullColumnIfReplicated();
-
     if (client_revision >= DBMS_MIN_REVISION_WITH_CUSTOM_SERIALIZATION)
     {
+        ColumnPtr result_column = column.column;
+        if (client_revision < DBMS_MIN_REVISION_WITH_REPLICATED_SERIALIZATION)
+            result_column = result_column->convertToFullColumnIfReplicated();
         if (client_revision < DBMS_MIN_REVISION_WITH_SPARSE_SERIALIZATION)
             result_column = recursiveRemoveSparse(result_column);
         if (client_revision < DBMS_MIN_REVISION_WITH_NULLABLE_SPARSE_SERIALIZATION)
@@ -183,15 +144,11 @@ std::tuple<SerializationPtr, SerializationInfoPtr, ColumnPtr> NativeWriter::getS
                 result_column = recursiveRemoveSparse(result_column);
         }
 
-        /// Typed paths in `JSON` are materialized because the `Native` wire format has no
-        /// recursive serialization-info entry for them.
-        result_column = materializeObjectTypedPaths(result_column);
-
         auto info = column.type->getSerializationInfo(*result_column, getSerializationInfoSettings(client_revision));
         return {column.type->getSerialization(*info), info, result_column};
     }
 
-    return {column.type->getDefaultSerialization(), nullptr, removeSpecialRepresentations(result_column)};
+    return {column.type->getDefaultSerialization(), nullptr, removeSpecialRepresentations(column.column)};
 }
 
 SerializationInfoSettings NativeWriter::getSerializationInfoSettings(UInt64 client_revision)
@@ -245,6 +202,16 @@ size_t NativeWriter::write(const Block & block)
     /// Dimensions
     size_t columns = block.columns();
     size_t rows = block.rows();
+
+    /// A block with no columns can still carry rows. A receiver below the revision rejects such a block,
+    /// and sending zero rows instead would lose them.
+    if (columns == 0 && rows > 0 && client_revision < DBMS_MIN_REVISION_WITH_COLUMN_LESS_BLOCK_ROW_COUNT)
+        throw Exception(
+            ErrorCodes::NOT_IMPLEMENTED,
+            "Cannot write {} rows that carry no columns at protocol revision {}: it requires revision {}",
+            rows,
+            client_revision,
+            DBMS_MIN_REVISION_WITH_COLUMN_LESS_BLOCK_ROW_COUNT);
 
     writeVarUInt(columns, ostr);
     writeVarUInt(rows, ostr);
@@ -336,10 +303,6 @@ size_t NativeWriter::write(const Block & block)
             SerializationInfoPtr info;
             if (cached_type)
             {
-                /// Typed paths in `JSON` are materialized, as in `getSerializationAndColumn`. The column is
-                /// made full first, as `writeData` does: a constant or compressed column hides the `JSON`
-                /// column, so its typed paths would stay sparse and the kinds would not match the data.
-                column.column = materializeObjectTypedPaths(column.column->convertToFullColumnIfConst()->decompress());
                 info = column.type->getSerializationInfo(*column.column, getSerializationInfoSettings(client_revision));
                 serialization = getCachedSerialization(*cached_type, *info);
             }

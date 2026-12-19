@@ -22,6 +22,8 @@ struct IParameterLookup;
 using ParameterLookupPtr = std::shared_ptr<IParameterLookup>;
 struct IExchangeLookup;
 using ExchangeLookupPtr = std::shared_ptr<IExchangeLookup>;
+class IQueryConditionCacheSink;
+using QueryConditionCacheSinkPtr = std::shared_ptr<IQueryConditionCacheSink>;
 
 struct BuildQueryPipelineSettings
 {
@@ -39,6 +41,7 @@ struct BuildQueryPipelineSettings
     BlockMarshallingCallback block_marshalling_callback;
     ParameterLookupPtr parameter_lookup;
     ExchangeLookupPtr exchange_lookup;
+    QueryConditionCacheSinkPtr query_condition_cache_sink; /// Set on stateless workers (a delta).
 
 
     size_t max_threads;
@@ -49,6 +52,10 @@ struct BuildQueryPipelineSettings
     size_t max_block_size;
 
     const ExpressionActionsSettings & getActionsSettings() const { return actions_settings; }
+
+    /// Whether a memory scheduler can ask the processors of the query to spill: the query runs under a workload
+    /// memory reservation, and it has temporary storage.
+    [[nodiscard]] bool isSchedulerSpillingEnabled() const;
 };
 
 }
