@@ -39,6 +39,7 @@
 #include <Backups/BackupEntryWrappedWith.h>
 #include <Backups/IBackup.h>
 #include <Backups/RestorerFromBackup.h>
+#include <Backups/BackupUtils.h>
 #include <Columns/ColumnAggregateFunction.h>
 #include <Columns/ColumnConst.h>
 #include <Compression/CompressedReadBuffer.h>
@@ -67,6 +68,7 @@
 #include <DataTypes/TypeTree.h>
 #include <DataTypes/hasNullable.h>
 #include <Databases/DDLDependencyVisitor.h>
+#include <Databases/DatabaseBackup.h>
 #include <Databases/LoadingStrictnessLevel.h>
 #include <Disks/SingleDiskVolume.h>
 #include <Disks/TemporaryFileOnDisk.h>
@@ -1198,6 +1200,8 @@ MergeTreeData::MergeTreeData(
         }
         LOG_WARNING(log, "Table settings did not pass the sanity check: {}. Since this is a stored definition (e.g. ATTACH or RESTORE), the table is loaded anyway. Fix the settings with ALTER TABLE ... MODIFY SETTING.", getCurrentExceptionMessage(false));
     }
+
+    DatabaseBackup::checkStoragePolicyOwner(*getStoragePolicy(), table_id_);
 
     if (!date_column_name.empty())
     {
@@ -2667,6 +2671,8 @@ void checkSpecialColumnWithDataType(const std::string_view column_meta_name, con
 
 void MergeTreeData::checkStoragePolicy(const StoragePolicyPtr & new_storage_policy) const
 {
+    DatabaseBackup::checkStoragePolicyOwner(*new_storage_policy, getStorageID());
+
     const auto old_storage_policy = getStoragePolicy();
     old_storage_policy->checkCompatibleWith(new_storage_policy);
 
@@ -4425,10 +4431,6 @@ void MergeTreeData::refreshDataPartsOnce(UInt64 interval_milliseconds)
         loading_tree.traverse(/*recursive=*/ false, [&](const auto & node) { seed(node); });
     }
 
-    bool have_non_adaptive_parts = false;
-    bool have_lightweight_in_parts = false;
-    bool have_parts_with_version_metadata = false;
-
     /// `seed` appends to `parts_to_add` inside the loop, so iterators and references into it do not stay valid.
     /// NOLINTNEXTLINE(modernize-loop-convert)
     for (size_t i = 0; i < parts_to_add.size(); ++i)
@@ -4537,24 +4539,28 @@ void MergeTreeData::refreshDataPartsOnce(UInt64 interval_milliseconds)
                 });
                 transaction.commit(part_lock);
             }
-
-            bool is_adaptive = res.part->index_granularity_info.mark_type.adaptive;
-            have_non_adaptive_parts |= !is_adaptive;
-            have_lightweight_in_parts |= res.part->hasLightweightDelete();
-            have_parts_with_version_metadata |= res.part->wasInvolvedInTransaction();
         }
     }
 
-    /// Only the new parts were inspected, so the flags of the whole part set can only be set here.
-    if (have_non_adaptive_parts)
-        has_non_adaptive_index_granularity_parts = true;
-    if (have_lightweight_in_parts)
-        has_lightweight_delete_parts.store(true);
-    if (have_parts_with_version_metadata)
-        transactions_enabled.store(true);
-
     /// The rest are covered by a listed part. Forgotten only after it is committed, so their rows stay visible meanwhile.
     forget_unlisted_parts([](const IMergeTreeDataPart &) { return true; });
+
+    {
+        /// Over the whole active set, as on a full load: the writer may have merged away the last part with a property.
+        bool have_non_adaptive_parts = false;
+        bool have_lightweight_in_parts = false;
+        bool have_parts_with_version_metadata = false;
+        auto part_lock = lockParts();
+        for (const auto & part : getDataPartsStateRange(DataPartState::Active))
+        {
+            have_non_adaptive_parts |= !part->index_granularity_info.mark_type.adaptive;
+            have_lightweight_in_parts |= part->hasLightweightDelete();
+            have_parts_with_version_metadata |= part->wasInvolvedInTransaction();
+        }
+        has_non_adaptive_index_granularity_parts.store(have_non_adaptive_parts);
+        has_lightweight_delete_parts.store(have_lightweight_in_parts);
+        transactions_enabled.store(have_parts_with_version_metadata);
+    }
 
     auto old_parts = grabOldParts(true);
 
@@ -7326,9 +7332,11 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                             /// other, so they must stay the same. The keys of a `Map` cannot be listed, and which names
                             /// are keys depends on the key type: `a.key_1.key_foo` is the key `1.key_foo` of a
                             /// `Map(String, ...)` column `a`, but no key of a `Map(Float64, ...)` one, so it would be read
-                            /// from a column `a.key_1` after such a change. So the key types must stay the same as well.
+                            /// from a column `a.key_1` after such a change. So the key types must stay the same as well
+                            /// when either type may resolve such names.
                             if (old_shadowing_subcolumns == shadowing_subcolumns
-                                && (!may_resolve_dynamically(other_column->type, subcolumn, false)
+                                && ((!may_resolve_dynamically(old_other_column->type, subcolumn, false)
+                                        && !may_resolve_dynamically(other_column->type, subcolumn, false))
                                     || get_map_key_types(old_other_column->type, subcolumn) == get_map_key_types(other_column->type, subcolumn))
                                 && (!resolves_deeper_names(other_column->type, subcolumn)
                                     || get_own_subcolumns(old_column->type) == get_own_subcolumns(column.type)))
@@ -11662,6 +11670,8 @@ MergeTreeData::PartsBackupEntries MergeTreeData::backupParts(
     std::map<DiskPtr, std::shared_ptr<TemporaryFileOnDisk>> temp_dirs;
     TableLockHolder table_lock;
 
+    size_t num_entries = 0;
+
     for (const auto & part : data_parts)
     {
         /// Hard links is the default way to ensure that we'll be keeping access to the files of parts.
@@ -11766,6 +11776,8 @@ MergeTreeData::PartsBackupEntries MergeTreeData::backupParts(
                 wrapBackupEntriesWith(backup_entries_from_part, storage_and_part);
         }
 
+        BackupUtils::checkMemoryLimitPeriodically(num_entries, num_entries + backup_entries_from_part.size());
+        num_entries += backup_entries_from_part.size();
         auto & part_backup_entries = res.emplace_back();
         part_backup_entries.part_name = part->name;
         part_backup_entries.part_checksum = part->checksums.getTotalChecksumUInt128();
@@ -15065,7 +15077,8 @@ std::optional<StreamFileNameCollision> findStreamFileNameCollision(
     const NamesAndTypesList & columns_list,
     const MergeTreeSettings & settings,
     MergeTreeMapSerializationVersion map_serialization_version,
-    MergeTreeObjectSharedDataSerializationVersion object_shared_data_serialization_version)
+    MergeTreeObjectSharedDataSerializationVersion object_shared_data_serialization_version,
+    MergeTreeDataPartType data_part_type)
 {
     SerializationInfo::Settings serialization_settings
     {
@@ -15082,6 +15095,10 @@ std::optional<StreamFileNameCollision> findStreamFileNameCollision(
     ISerialization::EnumerateStreamsSettings enumerate_settings;
     enumerate_settings.object_serialization_version = settings[MergeTreeSetting::object_serialization_version];
     enumerate_settings.object_shared_data_serialization_version = object_shared_data_serialization_version;
+    /// The SHARED typed paths of JSON are checked stored separately whatever the table's limit, so that the type stays
+    /// valid in every layout, as ordinary typed paths are.
+    enumerate_settings.max_shared_typed_paths_to_store_separately_in_compact_parts = std::numeric_limits<size_t>::max();
+    enumerate_settings.data_part_type = data_part_type;
     /// Dynamic streams stay enumerated (the default), so the typed paths and the typed shared data of JSON take part in
     /// the check.
 
@@ -15102,8 +15119,9 @@ std::optional<StreamFileNameCollision> findStreamFileNameCollision(
                 collision = StreamFileNameCollision{stream_name, full_stream_name, it->second, column, {}};
         };
 
+        /// With a column the streams are enumerated as a writer chooses them.
         auto serialization = column.type->getSerialization(serialization_settings);
-        auto substream_data = ISerialization::SubstreamData(serialization);
+        auto substream_data = ISerialization::SubstreamData(serialization).withType(column.type).withColumn(column.type->createColumn(*serialization));
         serialization->enumerateStreams(enumerate_settings, callback, substream_data);
 
         if (collision)
@@ -15174,12 +15192,20 @@ void MergeTreeData::checkColumnFilenamesForCollision(const ColumnsDescription & 
         settings[MergeTreeSetting::object_shared_data_serialization_version],
         settings[MergeTreeSetting::object_shared_data_serialization_version_for_small_parts]};
 
+    /// Some types have different streams in Wide and Compact parts.
+    std::vector<MergeTreeDataPartType> part_types{MergeTreeDataPartType::Wide, MergeTreeDataPartType::Compact};
+
     std::optional<StreamFileNameCollision> collision;
     for (auto map_version : map_versions)
     {
         for (auto shared_data_version : shared_data_versions)
         {
-            collision = findStreamFileNameCollision(columns_list, settings, map_version, shared_data_version);
+            for (auto part_type : part_types)
+            {
+                collision = findStreamFileNameCollision(columns_list, settings, map_version, shared_data_version, part_type);
+                if (collision)
+                    break;
+            }
             if (collision)
                 break;
         }
@@ -16140,6 +16166,7 @@ MergeTreeData::CurrentlyMovingPartsTaggerPtr MergeTreeData::checkPartsForMove(co
 
         parts_to_move.emplace_back(part, std::move(reservation));
     }
+    MergeTreePartsMover::countPartsMovingOffDisks(parts_to_move);
     return std::make_shared<CurrentlyMovingPartsTagger>(std::move(parts_to_move), *this);
 }
 
@@ -17217,13 +17244,17 @@ StorageMetadataHandle MergeTreeData::getInMemoryMetadataPtr(ContextPtr query_con
     if (bypass_metadata_cache)
         return IStorage::getInMemoryMetadataPtr(query_context, bypass_metadata_cache);
 
-    if (!query_context || !query_context->hasQueryContext() || !query_context->getQueryMetadataCache())
+    if (!query_context || !query_context->hasQueryContext())
         return IStorage::getInMemoryMetadataPtr(query_context, bypass_metadata_cache);
 
     if (!query_context->getSettingsRef()[Setting::enable_shared_storage_snapshot_in_query])
         return IStorage::getInMemoryMetadataPtr(query_context, bypass_metadata_cache);
 
-    auto [cache, lock] = query_context->getQueryMetadataCache()->getStorageMetadataCache();
+    auto query_metadata_cache = query_context->getQueryMetadataCache();
+    if (!query_metadata_cache)
+        return IStorage::getInMemoryMetadataPtr(query_context, bypass_metadata_cache);
+
+    auto [cache, lock] = query_metadata_cache->getStorageMetadataCache();
     auto it = cache->find(this);
     if (it != cache->end())
         return it->second;
@@ -17507,7 +17538,7 @@ std::pair<MergeTreeData::MutableDataPartPtr, scope_guard> MergeTreeData::createE
 
 bool MergeTreeData::allowRemoveStaleMovingParts() const
 {
-    return ConfigHelper::getBool(getContext()->getConfigRef(), "allow_remove_stale_moving_parts", /* default_ = */ true);
+    return ConfigHelper::getBool(getContext()->getConfigRefSlow(), "allow_remove_stale_moving_parts", /* default_ = */ true);
 }
 
 void MergeTreeData::triggerStreamingSubscriptionEnrichment() const
