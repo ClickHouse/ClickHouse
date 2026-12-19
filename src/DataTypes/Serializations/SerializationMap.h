@@ -3,6 +3,8 @@
 #include <DataTypes/Serializations/SimpleTextSerialization.h>
 #include <Columns/ColumnMap.h>
 
+#include <absl/functional/function_ref.h>
+
 namespace DB
 {
 
@@ -113,7 +115,7 @@ public:
         DeserializeBinaryBulkStatePtr & state,
         SubstreamsCache * cache) const override;
 
-    static void readMapSafe(DB::IColumn & column, std::function<void()> && read_func);
+    static void readMapSafe(DB::IColumn & column, absl::FunctionRef<void()> read_func);
 
     SerializationPtr getNestedSerialization() const { return nested_serialization; }
     SerializationPtr getValueSerialization() const { return value_serialization; }
