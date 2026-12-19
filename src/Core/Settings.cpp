@@ -1817,6 +1817,15 @@ Possible values:
 - 1 — Function `locate` accepts arguments `(needle, haystack, [, start_pos])` (MySQL-compatible behavior)
 )", 0, \
         {"24.3", false, true, "Increase compatibility with MySQL's locate function."}) \
+    DECLARE(Bool, function_concat_appends_elements_to_arrays_and_tuples, true, R"(
+Controls the function [concat](/reference/functions/regular-functions/string-functions#concat) and the `||` operator when the first argument is an array or a tuple and the other arguments are not all of that kind.
+
+Possible values:
+
+- 0 — All arguments are converted to strings and concatenated, as in versions before 27.1: `[1, 2] || 3` returns `'[1,2]3'`.
+- 1 — The other values are added as elements: `[1, 2] || 3` returns `[1, 2, 3]`, and `(1, 2) || 3` returns `(1, 2, 3)`.
+)", 0, \
+        {"27.1", false, true, "`concat` and `||` add a value to a leading array or tuple as an element, instead of converting all arguments to strings."}) \
     \
     DECLARE(Bool, group_by_use_nulls, false, R"(
 Changes the way the [GROUP BY clause](/reference/statements/select/group-by) treats the types of aggregation keys.
@@ -9719,6 +9728,8 @@ SETTINGS additional_table_filters = {'table_1': 'x != 2'}
 └───┴──────┘
 ```
 
+Since version 27.1, filters are not applied inside a view whose query contains a table function with credentials, which `SHOW CREATE` shows as `[HIDDEN]`.
+
 Filters keyed on a table read through a view with `SQL SECURITY DEFINER` or `NONE` are not applied inside the view.
 
 <Warning>
@@ -10756,7 +10767,7 @@ Simple expressions using primary keys are preferred.
 If the setting is used on a cluster that consists of a single shard with multiple replicas, those replicas will be converted into virtual shards.
 Otherwise, it will behave same as for `SAMPLE` key, it will use multiple replicas of each shard.
 
-The expression is checked against the column-level `SELECT` grants of the user. For a view with `SQL SECURITY DEFINER` or `NONE` it is applied to the columns of the view; the body of the view is read without it.
+The expression is checked against the column-level `SELECT` grants of the user. For a view with `SQL SECURITY DEFINER` or `NONE` it is applied to the columns of the view; the body of the view is read without it. Since version 27.1, the same holds for a view whose query contains a table function with credentials, which `SHOW CREATE` shows as `[HIDDEN]`.
 )", BETA) \
     DECLARE(UInt64, parallel_replicas_custom_key_range_lower, 0, R"(
 Allows the filter type `range` to split the work evenly between replicas based on the custom range `[parallel_replicas_custom_key_range_lower, INT_MAX]`.
