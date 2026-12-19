@@ -389,6 +389,22 @@ def test_path_filter_pushdown(started_cluster):
         == "2\n"
     )
 
+    # A value of the filter is read as a file only if a listing of the glob can give it: a wildcard matches
+    # `..` and `.` as text, while HDFS resolves them, and `..` leads out of the directory of the glob.
+    hdfs_api.write_data("/pushdown_dir/inside", "3\n")
+    query = (
+        "select id from hdfs('hdfs://hdfs1:9000/pushdown_dir/**', 'TSV', 'id UInt32') "
+        "where _path {} settings s3_path_filter_limit = 10"
+    )
+    assert node1.query(query.format("= '/pushdown_dir/inside'")) == "3\n"
+    assert node1.query(query.format("= '/pushdown_dir/../pushdown2'")) == ""
+    assert (
+        node1.query(
+            query.format("in ('/pushdown_dir/./inside', '/pushdown_dir/inside')")
+        )
+        == "3\n"
+    )
+
 
 def test_read_files_with_spaces(started_cluster):
     hdfs_api = started_cluster.hdfs_api

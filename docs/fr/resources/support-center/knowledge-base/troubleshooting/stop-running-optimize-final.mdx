@@ -1,0 +1,135 @@
+---
+title: 'Comment arrêter un OPTIMIZE FINAL en cours d’exécution ?'
+sidebarTitle: 'Arrêter un OPTIMIZE FINAL en cours d’exécution'
+slug: /resources/support-center/knowledge-base/troubleshooting/stop-running-optimize-final
+description: 'Comment interrompre la fusion lancée par OPTIMIZE TABLE ... FINAL avec SYSTEM STOP MERGES, pourquoi l’annulation de la requête ne l’arrête pas, et ce qui change pour les tables répliquées.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Troubleshooting', 'Managing Data', 'Server Admin']
+keywords: ['OPTIMIZE FINAL', 'SYSTEM STOP MERGES', 'SYSTEM START MERGES', 'system.merges', 'cancel merge', 'KILL QUERY']
+---
+
+Sur une table `MergeTree` non répliquée, exécutez `SYSTEM STOP MERGES` pour cette table. Cette commande interrompt les fusions en cours sur la table, y compris celle lancée par `OPTIMIZE TABLE ... FINAL`. Une fois que la requête `OPTIMIZE` a renvoyé son erreur, exécutez `SYSTEM START MERGES` pour réautoriser les fusions en arrière-plan. Annuler la requête `OPTIMIZE` elle-même n’arrête pas la fusion.
+
+```sql
+SYSTEM STOP MERGES db.events;
+
+-- after the OPTIMIZE query has returned "Cancelled merging parts":
+SYSTEM START MERGES db.events;
+```
+
+Sur une table répliquée, la fusion ne peut être mise en pause que de cette manière (voir [Tables Replicated](#replicated-tables)).
+
+## Identifier la fusion en cours {#find-the-running-merge}
+
+La fusion lancée par `OPTIMIZE` figure dans [`system.merges`](/fr/reference/system-tables/merges), aux côtés des fusions en arrière-plan :
+
+```sql
+SELECT
+    database,
+    table,
+    round(elapsed) AS elapsed_s,
+    round(progress, 2) AS progress,
+    num_parts,
+    result_part_name,
+    formatReadableSize(total_size_bytes_compressed) AS size
+FROM system.merges
+WHERE NOT is_mutation;
+```
+
+`progress` va de 0 à 1, et `num_parts` correspond au nombre de parties de données sources. La fusion d&#39;une partition entière déclenchée par `OPTIMIZE ... FINAL` est généralement celle dont la `size` est la plus élevée.
+
+## Tables MergeTree non répliquées {#non-replicated-mergetree-tables}
+
+Depuis une autre session, arrêtez les fusions de la table :
+
+```sql
+SYSTEM STOP MERGES db.events;
+```
+
+La session qui exécute `OPTIMIZE` reçoit cette erreur, et la fusion n&#39;apparaît plus dans `system.merges` :
+
+```text
+Code: 236. DB::Exception: Cancelled merging parts: While executing MergeTreeSequentialSource. (ABORTED)
+```
+
+Les parties de données sources restent actives : aucune donnée n&#39;est donc perdue et la table se retrouve dans le même état qu&#39;avant l&#39;`OPTIMIZE`. Si [`system.part_log`](/fr/reference/system-tables/part_log) est activé, la fusion interrompue y est consignée :
+
+```sql
+SELECT
+    event_type,
+    part_name,
+    length(merged_from) AS source_parts,
+    errorCodeToName(error) AS error_name
+FROM system.part_log
+WHERE database = 'db' AND table = 'events' AND event_type = 'MergeParts'
+ORDER BY event_time_microseconds DESC
+LIMIT 1;
+```
+
+```text
+   ┌─event_type─┬─part_name──┬─source_parts─┬─error_name─┐
+1. │ MergeParts │ all_1_12_1 │           12 │ ABORTED    │
+   └────────────┴────────────┴──────────────┴────────────┘
+```
+
+Réactivez ensuite les fusions :
+
+```sql
+SYSTEM START MERGES db.events;
+```
+
+Les fusions en arrière-plan reprennent et sélectionnent les parties de données selon les règles habituelles. L&#39;`OPTIMIZE ... FINAL` interrompu n&#39;est pas repris.
+
+<Warning>
+  Ne laissez pas les fusions à l&#39;arrêt. Tant qu&#39;elles sont arrêtées pour une table :
+
+  * aucune fusion en arrière-plan ne s&#39;exécute, si bien que chaque `INSERT` ajoute des parties de données qui restent non fusionnées ;
+  * les mutations de la table (`ALTER TABLE ... UPDATE`, `ALTER TABLE ... DELETE`) restent en attente ;
+  * tout nouvel `OPTIMIZE` sur la table échoue immédiatement avec `Cancelled merging parts. (ABORTED)`.
+
+  `SYSTEM STOP MERGES` sans nom de table arrête les fusions de toutes les tables `MergeTree`. L&#39;état d&#39;arrêt n&#39;est conservé qu&#39;en mémoire : après un restart du serveur, les fusions reprennent.
+</Warning>
+
+## Pourquoi annuler la requête ne suffit pas {#why-cancelling-the-query-is-not-enough}
+
+Une fusion en cours n’est pas interrompue lorsque la requête `OPTIMIZE` est annulée. La fusion va jusqu’à son terme, la partie de données fusionnée remplace les parties de données sources, et ce n’est qu’ensuite que le statement renvoie une erreur. Vous pouvez le constater en définissant une limite de durée d’exécution de requête sur une table dont la fusion dure plus longtemps que cette limite :
+
+```sql
+OPTIMIZE TABLE db.events FINAL SETTINGS max_execution_time = 1;
+```
+
+```text
+Code: 159. DB::Exception: Timeout exceeded: maximum: 1000.000 ms. (TIMEOUT_EXCEEDED)
+```
+
+Le statement échoue, mais seulement une fois la fusion terminée : `system.part_log` affiche un événement `MergeParts` sans erreur dont la durée a dépassé la limite, et la partition ne contient plus qu&#39;une seule partie de données. [`KILL QUERY`](/fr/reference/statements/kill#kill-query) se comporte de la même manière : la fusion se poursuit et, une fois celle-ci terminée, le statement `OPTIMIZE` renvoie l&#39;erreur `QUERY_WAS_CANCELLED`. Utilisez `SYSTEM STOP MERGES` lorsque vous devez interrompre la fusion elle-même.
+
+## Tables Replicated {#replicated-tables}
+
+Pour les tables `ReplicatedMergeTree`, `OPTIMIZE` n&#39;effectue lui-même aucune fusion. Il inscrit une task de fusion dans le journal de réplication ; chaque réplique place cette task dans sa file d’attente de réplication et l&#39;exécute en arrière-plan, tandis que la requête `OPTIMIZE` attend le résultat selon la valeur de [`alter_sync`](/fr/reference/settings/session-settings/alter#alter_sync). Arrêter de force la requête `OPTIMIZE` ne fait donc que mettre fin à l&#39;attente.
+
+`SYSTEM STOP MERGES` interrompt la fusion en cours sur la réplique où vous l&#39;exécutez (ajoutez `ON CLUSTER` pour l&#39;exécuter sur toutes les répliques), mais la task reste dans la file d’attente et reprend depuis le début après `SYSTEM START MERGES`. Tant que les fusions sont arrêtées, la task en attente est visible dans [`system.replication_queue`](/fr/reference/system-tables/replication_queue) :
+
+```sql
+SELECT
+    database,
+    table,
+    type,
+    new_part_name,
+    is_currently_executing,
+    num_postponed,
+    postpone_reason
+FROM system.replication_queue
+WHERE type = 'MERGE_PARTS';
+```
+
+Le `postpone_reason` d&#39;une tâche en pause indique que l&#39;entrée n&#39;est pas exécutée `because merges and mutations are cancelled now`. Sur une table répliquée, vous pouvez donc reporter la fusion à une période moins chargée, mais pas l&#39;annuler.
+
+## ClickHouse Cloud {#clickhouse-cloud}
+
+La référence indique que [`SYSTEM STOP MERGES`](/fr/reference/statements/system#stop-merges) et `SYSTEM START MERGES` ne sont pas pris en charge dans ClickHouse Cloud. Si l&#39;exécution manuelle d&#39;un `OPTIMIZE ... FINAL` pose problème sur un service ClickHouse Cloud, contactez le ClickHouse Support.
+
+## Éviter cette situation {#avoid-the-situation}
+
+`OPTIMIZE ... FINAL` réécrit toutes les parties de données de la table, quelle que soit leur taille. Si vous devez vraiment y recourir, limitez-le à une seule partition avec `OPTIMIZE TABLE db.events PARTITION ... FINAL`. Consultez [Éviter `OPTIMIZE FINAL`](/fr/concepts/best-practices/avoid-optimize-final) et [Quelle est la différence entre `OPTIMIZE FINAL` et `FINAL` ?](/fr/resources/support-center/knowledge-base/performance-optimization/optimize-final-vs-final).
