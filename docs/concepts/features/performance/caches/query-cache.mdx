@@ -99,7 +99,10 @@ their query. This means that caching is agnostic to upper/lowercase, for example
 make the matching more natural, all query-level settings related to the query cache and [output formatting](/reference/settings/formats))
 are removed from the AST.
 
-If the query was aborted due to an exception or user cancellation, no entry is written into the query cache.
+If a query raises an exception or the user cancels it, ClickHouse does not cache the result.
+A query that reaches a limit with `read_overflow_mode = 'break'` can finish successfully and cache a partial result.
+The cache key includes settings that affect the result. For subqueries it also includes the read and execution limits
+enforced by enclosing queries, so a run without those limits cannot reuse the partial result.
 
 The size of the query cache in bytes, the maximum number of cache entries and the maximum size of individual cache entries (in bytes and in
 records) can be configured using different [server configuration options](/reference/settings/server-settings/settings/query#query_cache).
@@ -392,7 +395,7 @@ settings `enable_reads_from_query_cache_on_disk` and `enable_writes_to_query_cac
 by default). If reads are enabled for both caches, the lookup is attempted first from memory and only on a miss from disk. If writes
 are enabled for both caches, the result is stored in both. If no cache can store the result (e.g. in `clickhouse-local`, which has no
 in-memory query cache, with `enable_writes_to_query_cache_on_disk = false`), the query is not rejected because of non-deterministic
-functions, system tables, or a non-`throw` overflow mode: these checks only protect against storing wrong results. Entries on disk are compressed with the codec specified by setting
+functions or system tables. Entries on disk are compressed with the codec specified by setting
 `query_cache_on_disk_codec` (`ZSTD(3)` by default). The server settings `max_entry_size_in_bytes` and `max_entry_size_in_rows` of the
 query cache limit the entries of both backends; each backend measures an entry the way it stores it, so on disk the byte limit applies to
 the serialized, compressed entry. Setting either of them to 0 disables writes to both backends. All
