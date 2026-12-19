@@ -14,10 +14,12 @@
 #include <IO/WriteBuffer.h>
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <numbers>
 #include <string>
 #include <type_traits>
 
@@ -134,13 +136,13 @@ public:
 
     void update(UInt8 cur_rank, UInt8 new_rank)
     {
-        denominator -= static_cast<T>(1.0) / (1ULL << cur_rank);
-        denominator += static_cast<T>(1.0) / (1ULL << new_rank);
+        denominator -= static_cast<T>(1.0) / static_cast<T>(1ULL << cur_rank);
+        denominator += static_cast<T>(1.0) / static_cast<T>(1ULL << new_rank);
     }
 
     void update(UInt8 rank)
     {
-        denominator += static_cast<T>(1.0) / (1ULL << rank);
+        denominator += static_cast<T>(1.0) / static_cast<T>(1ULL << rank);
     }
 
     void clear()
@@ -148,7 +150,7 @@ public:
         denominator = 0;
     }
 
-    DenominatorType get() const
+    [[nodiscard]] DenominatorType get() const
     {
         return denominator;
     }
@@ -212,6 +214,8 @@ public:
     {
         memcpy(rank_count, counts, size * sizeof(UInt32));
     }
+
+    [[nodiscard]] UInt32 getRankCount(size_t rank) const { return rank_count[rank]; }
 
     [[nodiscard]] DenominatorType get() const
     {
@@ -325,6 +329,36 @@ NO_SANITIZE_UNSIGNED_OVERFLOW UInt64 maxOfGroups(UInt64 lhs, UInt64 rhs, UInt64 
 
 
 /// Sets behavior of HyperLogLog class.
+namespace details
+{
+
+/// The last result of `HyperLogLogCounter::size`, so that a counter whose registers did not change since the last call (for
+/// example, an aggregate function that is finalized for every row of a running window) does not compute its estimate again.
+/// It is atomic, because const methods of one counter may be called from several threads. Copies take the cached value.
+class EstimateCache
+{
+public:
+    static constexpr UInt64 invalid = std::numeric_limits<UInt64>::max();
+
+    EstimateCache() = default;
+    EstimateCache(const EstimateCache & other) noexcept : value(other.value.load(std::memory_order_relaxed)) {}
+    EstimateCache & operator=(const EstimateCache & other) noexcept
+    {
+        if (this != &other)
+            value.store(other.value.load(std::memory_order_relaxed), std::memory_order_relaxed);
+        return *this;
+    }
+
+    [[nodiscard]] UInt64 get() const noexcept { return value.load(std::memory_order_relaxed); }
+    void set(UInt64 new_value) const noexcept { value.store(new_value, std::memory_order_relaxed); }
+    void reset() const noexcept { value.store(invalid, std::memory_order_relaxed); }
+
+private:
+    mutable std::atomic<UInt64> value{invalid};
+};
+
+}
+
 enum class HyperLogLogMode : uint8_t
 {
     Raw,            /// No error correction.
@@ -390,6 +424,17 @@ public:
 
     [[nodiscard]] UInt64 size() const
     {
+        UInt64 estimate = estimate_cache.get();
+        if (estimate == details::EstimateCache::invalid)
+        {
+            estimate = computeSize();
+            estimate_cache.set(estimate);
+        }
+        return estimate;
+    }
+
+    [[nodiscard]] UInt64 computeSize() const
+    {
         /// Normalizing factor for harmonic mean.
         static constexpr double alpha_m =
             bucket_count == 2 ? 0.351 :
@@ -402,9 +447,11 @@ public:
         /// Harmonic mean for all buckets of 2^rank values is: bucket_count / ∑ 2^-rank_i,
         /// where ∑ 2^-rank_i - is denominator.
 
-        double raw_estimate = alpha_m * bucket_count * bucket_count / denominator.get();
-
-        double final_estimate = fixRawEstimate(raw_estimate);
+        double final_estimate = 0;
+        if constexpr (mode == HyperLogLogMode::FullFeatured)
+            final_estimate = improvedEstimate();
+        else
+            final_estimate = fixRawEstimate(alpha_m * bucket_count * bucket_count / denominator.get());
 
         if (final_estimate < 0)
             throw DB::Exception(DB::ErrorCodes::INCORRECT_DATA, "Corrupted HyperLogLog state: the estimate {} is negative", final_estimate);
@@ -416,6 +463,7 @@ public:
 
     void merge(const HyperLogLogCounter & rhs)
     {
+        estimate_cache.reset();
         if constexpr (details::isBigRankStore(precision) && denominator_mode == DenominatorMode::StableIfBig)
             mergeGroups(rhs);
         else
@@ -428,6 +476,7 @@ public:
 
     void read(DB::ReadBuffer & in)
     {
+        estimate_cache.reset();
         auto rank_state = rank_store.getSerializableState();
         in.readStrict(reinterpret_cast<char *>(rank_state.data()), rank_state.size());
 
@@ -501,6 +550,7 @@ public:
     /// Read and write in text mode is suboptimal (but compatible with OLAPServer and Metrage).
     void readText(DB::ReadBuffer & in)
     {
+        estimate_cache.reset();
         rank_store.readText(in);
 
         zeros = 0;
@@ -575,6 +625,7 @@ private:
                     throwRankAboveMax(rank);
             }
 
+            estimate_cache.reset();
             if (cur_rank == 0)
                 --zeros;
             denominator.update(cur_rank, rank);
@@ -710,46 +761,175 @@ private:
             return applyLinearCorrection(raw_estimate);
         if ((mode == HyperLogLogMode::BiasCorrected) && !BiasEstimator::isTrivial())
             return applyBiasCorrection(raw_estimate);
-        if (mode == HyperLogLogMode::FullFeatured)
-        {
-            static constexpr double pow2_32 = 4294967296.0;
-
-            double fixed_estimate = 0;
-
-            if (raw_estimate > (pow2_32 / 30.0))
-                fixed_estimate = raw_estimate;
-            else
-                fixed_estimate = applyCorrection(raw_estimate);
-
-            return fixed_estimate;
-        }
         throw Poco::Exception("Internal error", DB::ErrorCodes::LOGICAL_ERROR);
     }
 
-    [[nodiscard]] double applyCorrection(double raw_estimate) const
+    /// Improved estimator from "New cardinality estimation algorithms for HyperLogLog sketches"
+    /// (O. Ertl, 2017, https://arxiv.org/abs/1702.01284, section 4). It depends only on the histogram of the registers and has
+    /// no empirical constants: `sigma` accounts for empty registers, `tau` for registers at `max_rank`, which the finite hash
+    /// saturates. So there is no switch to LinearCounting, no bias table, and 32-bit hashes stay accurate beyond 2^32 values.
+    [[nodiscard]] double improvedEstimate() const
     {
-        double fixed_estimate = 0;
-
-        if (BiasEstimator::isTrivial())
-        {
-            if (raw_estimate <= (2.5 * bucket_count))
-            {
-                /// Correction in case of small estimate.
-                fixed_estimate = applyLinearCorrection(raw_estimate);
-            }
-            else
-                fixed_estimate = raw_estimate;
-        }
+        if constexpr (details::isBigRankStore(precision) && denominator_mode == DenominatorMode::StableIfBig)
+            return improvedEstimate([this](int rank) { return denominator.getRankCount(rank); });
         else
         {
-            fixed_estimate = applyBiasCorrection(raw_estimate);
-            double linear_estimate = applyLinearCorrection(fixed_estimate);
+            UInt32 counts[max_rank + 1] = {};
+            for (HashValueType bucket = 0; bucket < bucket_count; ++bucket)
+            {
+                UInt8 rank = rank_store[bucket];
+                if (unlikely(rank > max_rank))
+                    throwRankAboveMax(rank);
+                ++counts[rank];
+            }
+            return improvedEstimate([&counts](int rank) { return counts[rank]; });
+        }
+    }
 
-            if (linear_estimate < BiasEstimator::getThreshold())
-                fixed_estimate = linear_estimate;
+    /// `rank_count(rank)` is the number of registers at `rank`.
+    template <typename RankCount>
+    [[nodiscard]] static double improvedEstimate(RankCount && rank_count)
+    {
+        /// `sum` is the sum of `rank_count(rank) * 2^(max_rank - 1 - rank)` for `rank` in [1, max_rank), modulo 2^64.
+        UInt64 total = static_cast<UInt64>(rank_count(0)) + rank_count(max_rank);
+        UInt64 sum = 0;
+        for (int rank = 1; rank < max_rank; ++rank)
+        {
+            const UInt32 count = rank_count(rank);
+            total += count;
+            sum = 2 * sum + count;
         }
 
-        return fixed_estimate;
+        /// The counts of a corrupted state can wrap below zero (see `Denominator::update`); then they no longer add up.
+        if (unlikely(total != bucket_count))
+            throw DB::Exception(
+                DB::ErrorCodes::INCORRECT_DATA,
+                "Corrupted HyperLogLog state: the rank counts add up to {}, not to the number of buckets {}",
+                total,
+                bucket_count);
+
+        /// With no register above `max_exact_rank` and none at `max_rank`, `sumWithTau` adds integers and none of its partial sums rounds,
+        /// so it gives `sum`. This is the case unless the number of distinct values is far beyond 2^32.
+        double z = 0;
+        bool exact = rank_count(max_rank) == 0;
+        for (int rank = max_exact_rank + 1; rank < max_rank; ++rank)
+            exact &= rank_count(rank) == 0;
+        if (likely(exact))
+            z = static_cast<double>(sum);
+        else
+        {
+            UInt32 counts[max_rank + 1];
+            for (int rank = 0; rank <= max_rank; ++rank)
+                counts[rank] = rank_count(rank);
+            z = sumWithTau(counts);
+        }
+        static constexpr double unscale = 1.0 / static_cast<double>(1ULL << (max_rank - 1));
+        z *= unscale;
+
+        z += sigmaTerm(rank_count(0));
+        const double m = bucket_count;
+        /// alpha_inf = 1 / (2 ln 2). An empty counter gives z = inf and the estimate 0.
+        return (m / (2 * std::numbers::ln2)) * m / z;
+    }
+
+    /// The sum of `counts[rank] * 2^(max_rank - 1 - rank)` for `rank` in [1, max_rank) plus `m * tau((m - counts[max_rank]) / m) * 2^(max_rank - 1)`.
+    /// Same result as the reference implementation and Redis (hyperloglog.c, hllCount), whose loop is
+    /// z = m * tau(...); for rank from max_rank - 1 to 1: z = (z + counts[rank]) * 0.5. Here z is scaled by 2^(max_rank - 1)
+    /// instead, which is exact, so every addition rounds as there, without the multiplications. Adding a zero count changes nothing.
+    static double sumWithTau(UInt32 * counts)
+    {
+        /// When every register is at `max_rank`, the state only bounds the count from below (for a 32-bit hash and K = 17, at
+        /// about 2^32 * ln(2^17) = 5 * 10^10) and the formula gives infinity. Take one register as one rank lower instead.
+        if (unlikely(counts[max_rank] == bucket_count))
+        {
+            --counts[max_rank];
+            ++counts[max_rank - 1];
+        }
+
+        double z = tauTerm(counts[max_rank]);
+        double weight = 1.0;
+        for (int rank = max_rank - 1; rank >= 1; --rank)
+        {
+            if (counts[rank] != 0)
+                z += counts[rank] * weight;
+            weight += weight;
+        }
+        return z;
+    }
+
+    /// m * tau((m - count) / m) for `count` registers at `max_rank`. `tau` takes a square root per iteration, but the count changes
+    /// only when a register reaches `max_rank`, which is rare, so the last value is kept, per thread.
+    static double tauTerm(UInt32 count)
+    {
+        static thread_local UInt32 last_count = 0;
+        static thread_local double last_term = 0; /// tau(1) = 0
+        if (count != last_count)
+        {
+            const double m = bucket_count;
+            last_term = m * tau((m - count) / m);
+            last_count = count;
+        }
+        return last_term;
+    }
+
+    /// m * sigma(count / m) for `count` empty registers. When the estimate is taken after every insert, as a running window does, the
+    /// registers that change are mostly empty ones, one at a time, and the iterations of `sigma` for a count close to m are many and
+    /// serial. So the term for one empty register fewer is computed too, by a chain of operations this call does not wait for, and
+    /// both terms are kept, per thread.
+    static double sigmaTerm(UInt32 count)
+    {
+        struct Term
+        {
+            UInt32 count = 0;
+            double value = 0; /// sigma(0) = 0
+        };
+        static thread_local Term current;
+        static thread_local Term next;
+
+        const double m = bucket_count;
+        if (count == next.count)
+            current = next;
+        else if (count != current.count)
+            current = {count, m * sigma(count / m)};
+        if (count != 0 && next.count != count - 1)
+            next = {count - 1, m * sigma((count - 1) / m)};
+        return current.value;
+    }
+
+    /// sigma(x) = x + sum_{k >= 1} x^(2^k) * 2^(k - 1)
+    static double sigma(double x)
+    {
+        if (x == 1.0)
+            return std::numeric_limits<double>::infinity();
+        double y = 1.0;
+        double z = x;
+        double z_prev = 0;
+        do
+        {
+            x *= x;
+            z_prev = z;
+            z += x * y;
+            y += y;
+        } while (z != z_prev);
+        return z;
+    }
+
+    /// tau(x) = (1 - x - sum_{k >= 1} (1 - x^(2^-k))^2 * 2^-k) / 3
+    static double tau(double x)
+    {
+        if (x == 0.0 || x == 1.0)
+            return 0.0;
+        double y = 1.0;
+        double z = 1.0 - x;
+        double z_prev = 0;
+        do
+        {
+            x = std::sqrt(x);
+            z_prev = z;
+            y *= 0.5;
+            z -= (1.0 - x) * (1.0 - x) * y;
+        } while (z != z_prev);
+        return z / 3;
     }
 
     /// Correction used in HyperLogLog++ algorithm.
@@ -784,6 +964,10 @@ private:
 
     static constexpr int max_rank = sizeof(HashValueType) * 8 - precision + 1;
     static constexpr UInt64 max_valid_rank = max_rank;
+    /// The highest rank below `max_rank` up to which the scaled rank sum in `improvedEstimate` is exact in a double: with no register
+    /// above it, its partial sums are multiples of 2^(max_rank - 1 - max_exact_rank), at most 2^(precision + max_rank - 2), so at
+    /// most 2^53 times that power of two.
+    static constexpr int max_exact_rank = std::min(max_rank - 1, 54 - static_cast<int>(precision));
 
     RankStore rank_store;
 
@@ -794,6 +978,9 @@ private:
     /// Number of zeros in rank storage.
     using ZerosCounterType = typename details::MinCounterType<bucket_count>::Type;
     ZerosCounterType zeros = bucket_count;
+
+    /// The result of the last `size`, valid until the registers change.
+    details::EstimateCache estimate_cache;
 
     /// Built on first use rather than by a static initializer per instantiation.
     static const details::LogLUT<precision> & getLogLUT()
