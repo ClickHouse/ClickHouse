@@ -229,7 +229,7 @@ ORDER BY column;
 ![The codec of each compressed block of the lat column, with the blocks whose codec is not the smallest in black](/images/data-compression/adaptive_codec_selection_lat_vs_smallest.svg)
 </Frame>
 
-Each box is one compressed block, read left to right and top to bottom. ACS samples one block in eight, so it does not always write the smallest result. The 447 black blocks, 8.5% of the column, are the ones where a period of 1 would have chosen differently. They make `lat` 1.4% larger than it could be and the whole table 1.2% larger. The default gets 94% of the possible saving. A period of 1 gets the rest. The merge of this table then takes about one and a half times as long.
+Each box is one compressed block, read left to right and top to bottom. ACS samples one block in eight, so it does not always write the smallest result. The 447 black blocks, 8.5% of the column, are the ones where a period of 1 would have chosen differently. They make `lat` 1.4% larger than it could be. Over all columns, sampling makes the whole table 1.2% larger than a period of 1 would. The default gets 94% of the possible saving. A period of 1 gets the rest. The merge of this table then takes about one and a half times as long.
 
 ## FAQ {#faq}
 
