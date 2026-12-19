@@ -174,6 +174,9 @@ protected:
     std::optional<ZooKeeperRetriesInfo> keeper_retries_info;
 
     bool is_async_insert = true;
+
+    /// If set, the commit fails unless `pinned_part_uuids` still has this version.
+    std::optional<int32_t> expected_pinned_part_uuids_version;
 };
 
 }
