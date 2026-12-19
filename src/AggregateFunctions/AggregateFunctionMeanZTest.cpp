@@ -33,6 +33,7 @@ class AggregateFunctionMeanZTest final:
     public IAggregateFunctionDataHelper<Data, AggregateFunctionMeanZTest<Data>>
 {
 private:
+    SampleIndexReader sample_index;
     Float64 pop_var_x;
     Float64 pop_var_y;
     Float64 confidence_level;
@@ -40,6 +41,7 @@ private:
 public:
     AggregateFunctionMeanZTest(const DataTypes & arguments, const Array & params)
         : IAggregateFunctionDataHelper<Data, AggregateFunctionMeanZTest<Data>>({arguments}, params, createResultType())
+        , sample_index(arguments[1])
     {
         pop_var_x = getStatisticalTestParameter(params, 0, Data::name, "population_variance_x");
         pop_var_y = getStatisticalTestParameter(params, 1, Data::name, "population_variance_y");
@@ -97,7 +99,7 @@ public:
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena *) const override
     {
         Float64 value = columns[0]->getFloat64(row_num);
-        bool is_second = columns[1]->getUInt(row_num);
+        const bool is_second = sample_index.isSecondSample(*columns[1], row_num);
 
         if (is_second)
             this->data(place).addY(value);

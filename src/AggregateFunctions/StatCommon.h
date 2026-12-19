@@ -7,11 +7,13 @@
 #include <base/arithmeticOverflow.h>
 #include <base/sort.h>
 
+#include <Columns/IColumn.h>
 #include <Common/ArenaAllocator.h>
 #include <Common/Exception.h>
 #include <Common/FieldVisitorConvertToNumber.h>
 #include <Common/iota.h>
 #include <Core/Field.h>
+#include <DataTypes/IDataType.h>
 
 #include <IO/ReadHelpers.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -28,6 +30,22 @@ namespace ErrorCodes
     extern const int INCORRECT_DATA;
     extern const int BAD_ARGUMENTS;
 }
+
+/// Test all bits of integer indices while preserving the existing conversion for fractional indices.
+class SampleIndexReader
+{
+    const bool is_integer;
+
+public:
+    explicit SampleIndexReader(const DataTypePtr & type) : is_integer(isInteger(type))
+    {
+    }
+
+    bool isSecondSample(const IColumn & column, size_t row) const
+    {
+        return is_integer ? column.getBool(row) : column.getUInt(row) != 0;
+    }
+};
 
 /// Reads a numeric parameter of a statistical test, such as a population variance or a confidence level.
 /// Integer and decimal literals are converted, so `meanZTest(1, 1, 0.95)` works like `meanZTest(1., 1., 0.95)`.
