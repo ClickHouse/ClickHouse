@@ -52,7 +52,7 @@ SYSTEM FLUSH LOGS query_log;
 SELECT log_comment, ProfileEvents['RuntimeFiltersCreated'],
     ProfileEvents['RuntimeFiltersLeftToJoinBloomFilter'] > 0,
     ProfileEvents['RuntimeFilterJoinBloomFiltersBuilt'],
-    if(log_comment = 'join_bloom_pushed_at_input', ProfileEvents['RuntimeFilterJoinBloomFiltersNotBuilt'], NULL)
+    if(log_comment = 'join_bloom_pushed_at_input', ProfileEvents['RuntimeFilterJoinBloomFiltersDeclinedByCost'], NULL)
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND event_date >= yesterday() AND log_comment LIKE 'join_bloom_pushed%'
 ORDER BY log_comment;

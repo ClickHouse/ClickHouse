@@ -36,7 +36,7 @@ SYSTEM FLUSH LOGS query_log;
 SELECT '-- profile events of the joins: queries, left to the join, built, not built';
 SELECT log_comment, count(), countIf(ProfileEvents['RuntimeFiltersLeftToJoinBloomFilter'] > 0),
     sum(ProfileEvents['RuntimeFilterJoinBloomFiltersBuilt']),
-    sum(ProfileEvents['RuntimeFilterJoinBloomFiltersNotBuilt'])
+    sum(ProfileEvents['RuntimeFilterJoinBloomFiltersDeclinedByFillLimit'])
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND event_date >= yesterday() AND log_comment = '06062_join_1'
 GROUP BY log_comment;

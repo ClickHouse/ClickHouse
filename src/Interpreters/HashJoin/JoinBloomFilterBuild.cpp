@@ -25,7 +25,9 @@
 namespace ProfileEvents
 {
     extern const Event RuntimeFilterJoinBloomFiltersBuilt;
-    extern const Event RuntimeFilterJoinBloomFiltersNotBuilt;
+    extern const Event RuntimeFilterJoinBloomFiltersNotBuiltForTable;
+    extern const Event RuntimeFilterJoinBloomFiltersDeclinedByCost;
+    extern const Event RuntimeFilterJoinBloomFiltersDeclinedByFillLimit;
     extern const Event RuntimeFilterJoinBloomFilterBuildMicroseconds;
 }
 
@@ -266,7 +268,7 @@ HashJoinBloomFilter::create(const HashJoinTable & table, std::span<const JoinBlo
     /// A direct-addressed lookup checks the key range and at most one cell without hashing the key.
     if (isDirectAddressed(table.type()))
     {
-        ProfileEvents::increment(ProfileEvents::RuntimeFilterJoinBloomFiltersNotBuilt, targets.size());
+        ProfileEvents::increment(ProfileEvents::RuntimeFilterJoinBloomFiltersNotBuiltForTable, targets.size());
         return {};
     }
 
@@ -467,7 +469,7 @@ void HashJoinBloomFilter::decide(size_t rows_so_far, size_t found_so_far)
     if (!build)
     {
         if (first_decision)
-            ProfileEvents::increment(ProfileEvents::RuntimeFilterJoinBloomFiltersNotBuilt, targets.size());
+            ProfileEvents::increment(ProfileEvents::RuntimeFilterJoinBloomFiltersDeclinedByCost, targets.size());
         return;
     }
 
@@ -677,7 +679,7 @@ void GraceJoinBloomFilter::publish()
     /// With every bit set, the occupancy estimate is infinite.
     if (ratio > limit || ratio >= 1)
     {
-        ProfileEvents::increment(ProfileEvents::RuntimeFilterJoinBloomFiltersNotBuilt, targets.size());
+        ProfileEvents::increment(ProfileEvents::RuntimeFilterJoinBloomFiltersDeclinedByFillLimit, targets.size());
         ProfileEvents::increment(ProfileEvents::RuntimeFilterJoinBloomFilterBuildMicroseconds, watch.elapsedMicroseconds());
         return;
     }

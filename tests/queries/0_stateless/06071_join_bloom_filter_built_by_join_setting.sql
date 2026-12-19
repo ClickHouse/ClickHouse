@@ -48,7 +48,7 @@ SETTINGS join_runtime_bloom_filter_built_by_join = 'off', log_comment = 'join_bl
 SELECT '-- filters left to the join, built, declined';
 SYSTEM FLUSH LOGS query_log;
 SELECT log_comment, ProfileEvents['RuntimeFiltersLeftToJoinBloomFilter'] > 0, ProfileEvents['RuntimeFilterJoinBloomFiltersBuilt'],
-    ProfileEvents['RuntimeFilterJoinBloomFiltersNotBuilt'] > 0
+    ProfileEvents['RuntimeFilterJoinBloomFiltersDeclinedByCost'] > 0
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND event_date >= yesterday() AND log_comment LIKE 'join_bloom_setting_%'
 ORDER BY log_comment;

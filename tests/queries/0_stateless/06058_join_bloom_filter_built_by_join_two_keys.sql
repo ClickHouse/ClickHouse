@@ -80,7 +80,7 @@ SELECT '-- profile events: queries, left to the join, built one filter, never bu
 SYSTEM FLUSH LOGS query_log;
 SELECT log_comment, count(), countIf(ProfileEvents['RuntimeFiltersLeftToJoinBloomFilter'] > 0),
     countIf(ProfileEvents['RuntimeFilterJoinBloomFiltersBuilt'] = 1),
-    countIf(ProfileEvents['RuntimeFilterJoinBloomFiltersNotBuilt'] > 0 AND ProfileEvents['RuntimeFilterJoinBloomFiltersBuilt'] = 0)
+    countIf(ProfileEvents['RuntimeFilterJoinBloomFiltersDeclinedByCost'] > 0 AND ProfileEvents['RuntimeFilterJoinBloomFiltersBuilt'] = 0)
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND event_date >= yesterday() AND log_comment LIKE 'join_bloom2%'
 GROUP BY log_comment

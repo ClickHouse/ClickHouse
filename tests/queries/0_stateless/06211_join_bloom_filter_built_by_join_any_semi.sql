@@ -36,7 +36,7 @@ SETTINGS enable_amac_in_hash_join = 'on', log_comment = 'join_bloom_any_semi_rig
 SELECT '-- profile events: AMAC used, left to the join, built, declined';
 SYSTEM FLUSH LOGS query_log;
 SELECT log_comment, ProfileEvents['JoinProbeAmacRows'] > 0, ProfileEvents['RuntimeFiltersLeftToJoinBloomFilter'] > 0,
-    ProfileEvents['RuntimeFilterJoinBloomFiltersBuilt'], ProfileEvents['RuntimeFilterJoinBloomFiltersNotBuilt'] > 0
+    ProfileEvents['RuntimeFilterJoinBloomFiltersBuilt'], ProfileEvents['RuntimeFilterJoinBloomFiltersDeclinedByCost'] > 0
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND event_date >= yesterday() AND log_comment LIKE 'join_bloom_any_semi_%'
 ORDER BY log_comment;
