@@ -1472,10 +1472,10 @@ void registerStorageLog(StorageFactory & factory)
             throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Engine {} doesn't support any arguments ({} given)",
                 args.engine_name, args.engine_args.size());
 
-        String disk_name = getDiskName(*args.storage_def, args.getContext());
-        DiskPtr disk = args.getDisk(disk_name);
+        /// A custom disk referred to by name is kept registered for as long as the table uses it.
+        auto [disk, custom_disk_registration] = getLogFamilyDiskWithCustomDiskRegistration(args);
 
-        return std::make_shared<StorageLog>(
+        auto storage = std::make_shared<StorageLog>(
             args.engine_name,
             disk,
             args.relative_data_path,
@@ -1485,6 +1485,8 @@ void registerStorageLog(StorageFactory & factory)
             args.comment,
             args.mode,
             args.getContext());
+        storage->setCustomDiskRegistration(std::move(custom_disk_registration));
+        return storage;
     };
 
     factory.registerStorage("Log", create_fn, SecretArgumentsSpec{}, features, Documentation{

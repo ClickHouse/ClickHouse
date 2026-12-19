@@ -9,6 +9,7 @@
 #include <Common/SettingsChanges.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Columns/IColumn_fwd.h>
+#include <Disks/CustomDiskRegistration.h>
 
 #include <optional>
 
@@ -114,7 +115,8 @@ struct MergeTreeSettings
     void applyCompatibilitySetting(const String & compatibility_value);
 
     /// NOTE: will rewrite the AST to add immutable settings.
-    void loadFromQuery(
+    /// Returns the registration of a disk defined inline with `disk = disk(...)`, see `resolveDiskSetting`.
+    CustomDiskRegistrationPtr loadFromQuery(
         ASTStorage & storage_def, ContextPtr context, bool is_loading_from_existing_metadata, bool for_system_database = false,
         bool stored_definition = false);
     void loadFromConfig(const String & config_elem, const Poco::Util::AbstractConfiguration & config);
@@ -138,12 +140,23 @@ struct MergeTreeSettings
     static bool isPartFormatSetting(const String & name);
 
     static bool isDiskSettingChanged(const SettingsChanges & old_changes, const SettingsChanges & new_changes);
-    static void resolveDiskSetting(
+    /// Replaces an inline `disk(...)` definition with the name of the disk it describes, creating
+    /// that disk if needed. The returned registration has to be kept for as long as the disk is
+    /// used, which is done by the table (see `MergeTreeData::setCustomDiskRegistration`). A
+    /// `storage_policy` naming the implicit storage policy of a custom disk yields a registration as well.
+    static CustomDiskRegistrationPtr resolveDiskSetting(
         SettingsChanges & changes, ContextPtr context, bool is_loading_from_existing_metadata, bool for_system_database = false,
         bool stored_definition = false);
-    static void resolveDiskSetting(
+    static CustomDiskRegistrationPtr resolveDiskSetting(
         SettingChange & change, ContextPtr context, bool is_loading_from_existing_metadata, bool for_system_database = false,
         bool stored_definition = false);
+    /// The registration of the custom disk that a table uses while `changes` (the settings of the table's definition) do not
+    /// name `disk`, i.e. the disk comes from the server's `merge_tree` defaults: the custom disk `effective_disk` (the effective
+    /// `disk` of the table if it is set, empty otherwise; it takes precedence even over an explicit `storage_policy`), or, if
+    /// `changes` do not name `storage_policy` either, the custom disk whose implicit storage policy (`__<disk>`) is
+    /// `effective_storage_policy`, the effective `storage_policy` of the table. nullptr otherwise.
+    static CustomDiskRegistrationPtr getRegistrationOfDefaultDisk(
+        const String & effective_disk, const String & effective_storage_policy, const SettingsChanges & changes, ContextPtr context);
     /// Whether the tables of the database are server-internal, see `s3_allow_server_credentials_for_system_table_disks`.
     static bool isSystemDatabaseForDisks(const String & database_name);
 

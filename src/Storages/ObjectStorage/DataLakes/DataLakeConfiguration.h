@@ -535,11 +535,21 @@ public:
         if (!Context::getGlobalContextInstance()->getAllowedDisksForTableEngines().contains(disk_name))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Disk '{}' is not allowed for usage in storage engines. The list of allowed disks is defined by server setting `allowed_disks_for_table_engines`", disk_name);
 
-        auto disk = context->getDisk(disk_name);
+        /// A custom disk is kept registered for as long as the table uses it: the copy of its object storage below
+        /// still refers to the disk's resources, e.g. a `CachedObjectStorage` looks its cache up by the disk's name.
+        auto [disk, disk_registration] = context->getDiskWithCustomDiskRegistration(disk_name);
         /// The setting allows a disk by name, which may be a custom disk built for another session or against an older
         /// `remote_url_allow_hosts`. A replayed definition uses the disk of its own stored definition, so it is exempt.
         if (!this->is_replayed_definition)
             DiskFromAST::ensureDiskIsAllowed(disk, context, /* check_remote_hosts */ true);
+
+        /// The type of this configuration was chosen by the type of the disk looked up earlier, without holding it
+        /// registered. A custom disk with this name may have been released and defined again with another backend since then.
+        if (const auto disk_type = disk->getObjectStorage()->getType(); disk_type != this->getType())
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "The object storage type of disk '{}' changed from {} to {} while the table was being created",
+                disk_name, this->getType(), disk_type);
 
         BaseStorageConfiguration::fromDisk(disk_name, args, context, with_structure);
         this->source_disk_name = disk_name;
@@ -548,6 +558,7 @@ public:
         /// stay in effect for the table, while per-table setting updates (see `update`) cannot
         /// corrupt the disk's own storage.
         ready_object_storage = disk->getObjectStorage()->clone();
+        source_disk_registration = std::move(disk_registration);
     }
 
     bool supportsPrewhere() const override
@@ -580,6 +591,9 @@ public:
 private:
     mutable std::mutex settings_mutex;
     DataLakeStorageSettingsPtr settings TSA_GUARDED_BY(settings_mutex);
+    /// Keeps the custom disk named by the `disk` setting registered, see `fromDisk`. Declared before
+    /// `ready_object_storage`, so it is destroyed after it.
+    CustomDiskRegistrationPtr source_disk_registration;
     ObjectStoragePtr ready_object_storage;
     mutable std::mutex metadata_mutex;
     /// Readers take a copy of this pointer under the lock and use that copy, so a concurrent

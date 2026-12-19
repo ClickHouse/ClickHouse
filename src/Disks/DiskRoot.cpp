@@ -45,6 +45,16 @@ std::filesystem::path getPathAddedByLayers(const DiskPtr & disk)
 
 }
 
+DiskRoot getPlainObjectStorageRoot(const ObjectStoragePtr & object_storage, const std::filesystem::path & path_added_by_layers)
+{
+    const auto path = std::filesystem::path(object_storage->getCommonKeyPrefix()) / path_added_by_layers;
+
+    if (object_storage->getType() == ObjectStorageType::Local)
+        return DiskRoot{.filesystem = LOCAL_FILESYSTEM, .path = normalizeDirectory(path)};
+    else
+        return DiskRoot{.filesystem = object_storage->getDescription() + "/" + object_storage->getObjectsNamespace(), .path = normalizeKeyPrefix(path)};
+}
+
 std::optional<DiskRoot> getDiskRoot(const DiskPtr & disk)
 {
     const auto description = disk->getDataSourceDescription();
@@ -67,13 +77,7 @@ std::optional<DiskRoot> getDiskRoot(const DiskPtr & disk)
                 case MetadataStorageType::Plain:
                 case MetadataStorageType::PlainRewritable:
                 {
-                    const auto object_storage = disk->getObjectStorage();
-                    const auto path = std::filesystem::path(object_storage->getCommonKeyPrefix()) / getPathAddedByLayers(disk);
-
-                    if (description.object_storage_type == ObjectStorageType::Local)
-                        return DiskRoot{.filesystem = LOCAL_FILESYSTEM, .path = normalizeDirectory(path)};
-                    else
-                        return DiskRoot{.filesystem = object_storage->getDescription() + "/" + object_storage->getObjectsNamespace(), .path = normalizeKeyPrefix(path)};
+                    return getPlainObjectStorageRoot(disk->getObjectStorage(), getPathAddedByLayers(disk));
                 }
 
                 case MetadataStorageType::Keeper:

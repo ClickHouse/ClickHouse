@@ -1,0 +1,12 @@
+disks after the ALTERs	1
+rows after RESET SETTING	2
+rows after MODIFY SETTING	2
+disks after dropping all tables	0
+lazy_load_tables = 0, disks after DETACH DATABASE	0
+lazy_load_tables = 0, rows in the dependent table	2
+lazy_load_tables = 0, rows in the defining table	1
+lazy_load_tables = 0, disks after DROP DATABASE	0
+lazy_load_tables = 1, disks after DETACH DATABASE	0
+lazy_load_tables = 1, rows in the dependent table	2
+lazy_load_tables = 1, rows in the defining table	1
+lazy_load_tables = 1, disks after DROP DATABASE	0

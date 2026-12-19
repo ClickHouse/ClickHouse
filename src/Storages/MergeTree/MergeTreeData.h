@@ -18,6 +18,7 @@
 #include <Interpreters/ExpressionActionsSettings.h>
 #include <IO/WriteBufferFromFile.h>
 #include <IO/ReadBufferFromFile.h>
+#include <Disks/CustomDiskRegistration.h>
 #include <Disks/StoragePolicy.h>
 #include <Processors/Merges/Algorithms/Graphite.h>
 #include <Storages/MergeTree/ActiveDataPartSet.h>
@@ -1307,6 +1308,15 @@ public:
         AlterLockHolder & table_lock_holder,
         bool run_sanity_checks = true);
 
+    /// Takes over the registration returned by `MergeTreeSettings::loadFromQuery` for the settings the
+    /// table was created with. Called right after the table is constructed.
+    void setCustomDiskRegistration(CustomDiskRegistrationPtr registration) { custom_disk_registrations->current = std::move(registration); }
+
+    /// Releases the registrations kept for the duration of an `ALTER`: the disk kept by `checkAlterEligibility`
+    /// if `changeSettings` did not take it over, and the registration of the settings replaced by `changeSettings`.
+    /// Called when the `ALTER` is finished, whether it succeeded or failed.
+    void releaseAlterDiskRegistrations() const;
+
     /// Settings applied on top of the definition settings at runtime only, never stored in the metadata.
     /// Engaged also when empty for a storage that has such settings, so that removed ones are reverted.
     virtual std::optional<SettingsChanges> getRuntimeSettingsOverrides() const { return {}; }
@@ -2004,6 +2014,28 @@ protected:
     /// Storage settings.
     /// Use get and set to receive readonly versions.
     MultiVersion<MergeTreeSettings> storage_settings;
+
+    /// The registrations of disks defined inline with `disk = disk(...)` that the table keeps. They are
+    /// held through a pointer, so that the table object, allocated for every table, grows by a pointer only.
+    struct CustomDiskRegistrations
+    {
+        /// Keeps a disk defined inline with `disk = disk(...)` in the settings registered for as long as
+        /// the table exists, so that it is released on `DROP` or `DETACH TABLE`. Replaced on `ALTER`.
+        CustomDiskRegistrationPtr current;
+
+        /// The registration of the new disk of an `ALTER TABLE ... MODIFY SETTING disk = ...` that passed
+        /// `checkAlterEligibility`, kept until `changeSettings` takes the disk over. If the `ALTER` fails
+        /// after the check, it is released by `releaseAlterDiskRegistrations`. Also kept for a changed `storage_policy`
+        /// that names the implicit storage policy of a custom disk.
+        std::mutex alter_mutex;
+        CustomDiskRegistrationPtr pending_alter TSA_GUARDED_BY(alter_mutex);
+
+        /// The registration that `current` held before the last `changeSettings`. Kept until the
+        /// `ALTER` is finished (`releaseAlterDiskRegistrations`), so that the rollback of an `ALTER` that failed to
+        /// commit its metadata still finds the old disk and its implicit storage policy.
+        CustomDiskRegistrationPtr previous TSA_GUARDED_BY(alter_mutex);
+    };
+    const std::unique_ptr<CustomDiskRegistrations> custom_disk_registrations = std::make_unique<CustomDiskRegistrations>();
 
     /// Used to determine which UUIDs to send to root query executor for deduplication.
     mutable SharedMutex pinned_part_uuids_mutex;

@@ -4,6 +4,7 @@
 #include <Interpreters/SecretArgumentsSpec.h>
 #include <Common/NamePrompter.h>
 #include <Databases/LoadingStrictnessLevel.h>
+#include <Disks/CustomDiskRegistration.h>
 #include <Parsers/IAST_fwd.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/IStorage_fwd.h>
@@ -77,6 +78,12 @@ public:
         /// query may not use it (see `DiskFromAST::ensureDiskIsAllowed`).
         [[nodiscard]] DiskPtr getDisk(const String & name) const;
         [[nodiscard]] StoragePolicyPtr getStoragePolicy(const String & name) const;
+        /// The same as `getDisk`, together with a registration that keeps a custom disk registered for as long as the
+        /// table uses it (see `Context::getDiskWithCustomDiskRegistration`).
+        [[nodiscard]] std::pair<DiskPtr, CustomDiskRegistrationPtr> getDiskWithCustomDiskRegistration(const String & name) const;
+        /// The same for the first disk of the storage policy `policy_name`, looked up together with the policy
+        /// (see `Context::getFirstDiskOfStoragePolicyWithCustomDiskRegistration`).
+        [[nodiscard]] std::pair<DiskPtr, CustomDiskRegistrationPtr> getFirstDiskOfStoragePolicyWithCustomDiskRegistration(const String & policy_name) const;
     };
 
     /// Analog of the IStorage::supports*() helpers
