@@ -220,7 +220,7 @@ std::string_view ColumnNullable::getDataAt(size_t n) const
 void ColumnNullable::updateHashWithValue(size_t n, SipHash & hash) const
 {
     const auto arr = tryGetNullMapData();
-    const UInt8 is_null = arr ? (*arr)[n] : 0;
+    const UInt8 is_null = arr && (*arr)[n] != 0;
     hash.update(is_null);
     if (is_null == 0)
         nested_column->updateHashWithValue(n, hash);
@@ -385,7 +385,7 @@ void ColumnNullable::insertData(const char * pos, size_t length)
 std::string_view ColumnNullable::serializeValueIntoArena(size_t n, Arena & arena, char const *& begin, const IColumn::SerializationSettings * settings) const
 {
     const auto arr = tryGetNullMapData();
-    const UInt8 is_null = arr ? (*arr)[n] : 0;
+    const UInt8 is_null = arr && (*arr)[n] != 0;
 
     /// First serialize the NULL map byte.
     auto * pos = arena.allocContinue(1, begin);
@@ -405,7 +405,7 @@ std::string_view ColumnNullable::serializeValueIntoArena(size_t n, Arena & arena
 char * ColumnNullable::serializeValueIntoMemory(size_t n, char * memory, const IColumn::SerializationSettings * settings) const
 {
     const auto arr = tryGetNullMapData();
-    const UInt8 is_null = arr ? (*arr)[n] : 0;
+    const UInt8 is_null = arr && (*arr)[n] != 0;
 
     *memory = is_null;
     ++memory;
@@ -436,7 +436,7 @@ void ColumnNullable::deserializeAndInsertFromArena(ReadBuffer & in, const IColum
         materializeNullMap();
 
     if (hasNullMap())
-        getNullMapData().push_back(val);
+        getNullMapData().push_back(val != 0);
 
     if (val == 0)
         nested_column->deserializeAndInsertFromArena(in, settings);
@@ -1709,7 +1709,8 @@ bool ColumnNullable::hasOnlyTypeDefaults() const
         return empty();
     if (data->empty())
         return true;
-    return memoryIsByte(data->data(), 0, data->size(), 1);
+    /// Every row is NULL, the type default here, exactly when no null-map byte is zero.
+    return memchr(data->data(), 0, data->size()) == nullptr;
 }
 
 ColumnPlanes ColumnNullable::getPlanes() const
