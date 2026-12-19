@@ -32,7 +32,7 @@ SELECT '-- lambda parameters are case-folded, so a nested parameter can shadow a
 SELECT arrayMap(X -> arrayMap(x -> X + 1, [10]), [100]) SETTINGS enable_case_insensitive_identifiers = 0;
 SELECT arrayMap(X -> arrayMap(x -> X + 1, [10]), [100]);
 
-SELECT '-- Map: a string key is read as written, static subcolumns get the fallback';
+SELECT '-- Map: a string key is read as written, static subcolumns are matched ignoring case';
 CREATE TABLE t_map (M Map(String, UInt8)) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO t_map VALUES ({'Key' : 5});
 SELECT m['Key'] FROM t_map;
@@ -59,7 +59,7 @@ INSERT INTO Foo VALUES (2);
 SELECT id FROM foo;
 SELECT id FROM FOO;
 
-SELECT '-- additional_result_filter is query text: lower-cased, with the fallback';
+SELECT '-- additional_result_filter is query text: lower-cased, matched ignoring case';
 SELECT Id FROM t_lim ORDER BY Id SETTINGS additional_result_filter = 'id = 1';
 
 SELECT '-- a name of both joined tables ignoring case reads the left one (qualify to avoid it)';

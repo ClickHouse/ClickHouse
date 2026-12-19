@@ -780,8 +780,9 @@ QueryTreeNodePtr IdentifierResolver::tryResolveIdentifierFromCompoundExpression(
         {
             nested_path_name = std::move(*dynamic_path);
         }
-        else if (!expression_type->hasSubcolumn(nested_path_name))
+        else
         {
+            /// No exact-first shortcut: the lower-cased path collides with every static subcolumn equal to it ignoring case.
             auto nested_paths = CaseInsensitiveResolution::collectSubcolumnCandidates(expression_type, nested_path_name);
             if (nested_paths.size() > 1)
             {
@@ -3077,7 +3078,8 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromArrayJoin(co
     const auto & from_array_join_node = table_expression_node->as<const ArrayJoinNode &>();
 
     /// The alias of an ARRAY JOIN expression takes the name of columns that differ only in case, as it takes the name of a column.
-    if (identifier_lookup.isExpressionLookup() && !scope.table_expressions_in_resolve_process.contains(table_expression_node.get()))
+    if (scope.isCaseInsensitiveIdentifiersEnabled() && identifier_lookup.isExpressionLookup()
+        && !scope.table_expressions_in_resolve_process.contains(table_expression_node.get()))
     {
         for (const auto & [_, table_expression_data] : scope.table_expression_node_to_data)
         {

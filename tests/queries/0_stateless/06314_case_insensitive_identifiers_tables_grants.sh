@@ -83,11 +83,11 @@ echo "-- a call argument is query text: resolved in the query ignoring case"
 ${CLICKHOUSE_CLIENT} -q "${set_ci} SELECT ${fn_in}(Val - 4) FROM ${mixed_db_lower}.src"
 ${CLICKHOUSE_CLIENT} -q "${set_ci} SELECT ${fn_in}(val - 3) FROM ${mixed_db_lower}.src"
 
-# A column-level grant on the real name is reached through the fallback by a lower-case identifier.
+# A column-level grant on the real name is reached ignoring case by a lower-case identifier.
 ${CLICKHOUSE_CLIENT} -q "CREATE TABLE ${mixed_db}.Grants (Allowed UInt32, Denied UInt32) ENGINE = Memory"
 ${CLICKHOUSE_CLIENT} -q "INSERT INTO ${mixed_db}.Grants VALUES (1, 2)"
 ${CLICKHOUSE_CLIENT} -q "GRANT SELECT(Allowed) ON ${mixed_db}.Grants TO ${user_granted}"
-echo "-- column grant: the granted column resolves through the fallback"
+echo "-- column grant: the granted column resolves ignoring case"
 ${CLICKHOUSE_CLIENT} --user "${user_granted}" -q "${set_ci} SELECT allowed FROM ${mixed_db_lower}.grants"
 echo "-- column grant: a non-granted column is denied"
 ${CLICKHOUSE_CLIENT} --user "${user_granted}" -q "${set_ci} SELECT denied FROM ${mixed_db_lower}.grants" 2>&1 | grep -o -m1 "ACCESS_DENIED"
@@ -99,7 +99,7 @@ ${CLICKHOUSE_CLIENT} -q "GRANT SELECT ON ${mixed_db}.Hidden TO ${user_granted}"
 echo "-- the exact lower-case table (no grant) hides the granted mixed-case sibling"
 ${CLICKHOUSE_CLIENT} --user "${user_granted}" -q "${set_ci} SELECT count() FROM ${mixed_db_lower}.hidden" 2>&1 | grep -o -m1 "ACCESS_DENIED"
 
-echo "-- SQL SECURITY DEFINER view body is read as written; the view resolves through the fallback"
+echo "-- SQL SECURITY DEFINER view body is read as written; the view resolves ignoring case"
 ${CLICKHOUSE_CLIENT} -q "CREATE VIEW ${mixed_db}.DefView DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT Id FROM ${mixed_db}.Src"
 ${CLICKHOUSE_CLIENT} -q "${set_ci} SELECT id FROM ${mixed_db_lower}.defview"
 
@@ -123,7 +123,7 @@ ${CLICKHOUSE_CLIENT} -q "SYSTEM FLUSH LOGS query_log"
 echo "-- the shard query text carries the real table name, not the lower-cased one"
 ${CLICKHOUSE_CLIENT} -q "SELECT countIf(position(query, 'MixedTab') > 0) > 0, countIf(position(query, 'mixedtab') > 0) FROM system.query_log WHERE initial_query_id = '${shard_qid}' AND is_initial_query = 0 AND type = 'QueryFinish'"
 
-# system.query_log.columns holds the real column name reached through the fallback.
+# system.query_log.columns holds the real column name reached ignoring case.
 col_qid="ci_cols_${db}_$RANDOM"
 ${CLICKHOUSE_CLIENT} --query_id "${col_qid}" -q "${set_ci} SELECT val FROM ${mixed_db_lower}.src FORMAT Null"
 ${CLICKHOUSE_CLIENT} -q "SYSTEM FLUSH LOGS query_log"

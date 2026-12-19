@@ -116,6 +116,7 @@ namespace Setting
     extern const SettingsBool analyzer_compatibility_allow_non_aggregate_in_having;
     extern const SettingsBool analyzer_compatibility_prefer_alias_over_subcolumn;
     extern const SettingsBool analyzer_compatibility_allow_cte_redefinition;
+    extern const SettingsBool enable_case_insensitive_identifiers;
     extern const SettingsBool enable_streaming_queries;
     extern const SettingsBool group_by_unwrap_nested_tuples;
     extern const SettingsBool analyzer_compatibility_join_using_top_level_identifier;
@@ -1660,7 +1661,7 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierFromAliases(const Ide
             scope,
             hidden_lambda_arguments,
             identifier_resolve_context.allow_to_resolve_niladic_functions,
-            isCaseInsensitiveFallbackEnabled(*scope_to_resolve_alias_expression) ? it->get() : nullptr);
+            isCaseInsensitiveResolutionEnabled(*scope_to_resolve_alias_expression) ? it->get() : nullptr);
     }
 
     QueryTreeNodePtr alias_node = *it;
@@ -1868,16 +1869,16 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierFromCTE(
     return { .resolved_identifier = cte_node, .resolve_place = IdentifierResolvePlace::CTE };
 }
 
-bool QueryAnalyzer::isCaseInsensitiveFallbackEnabled(const IdentifierResolveScope & scope) const
+bool QueryAnalyzer::isCaseInsensitiveResolutionEnabled(const IdentifierResolveScope & scope) const
 {
-    /// An unknown identifier in a table function argument is not an error, see `resolveTableFunction`.
-    return !table_function_arguments_in_resolve_process && scope.isCaseInsensitiveIdentifiersEnabled();
+    /// Not directly resolving a table function argument name, which is read as written, see `resolveTableFunction`.
+    return !table_function_argument_names_in_resolve_process && scope.isCaseInsensitiveIdentifiersEnabled();
 }
 
 String QueryAnalyzer::getFunctionNameOfIdentifier(const IdentifierLookup & identifier_lookup, const IdentifierResolveScope & scope) const
 {
     /// Function names are case-sensitive, and the identifier is lower-cased.
-    if (isCaseInsensitiveFallbackEnabled(scope))
+    if (isCaseInsensitiveResolutionEnabled(scope))
         return CaseInsensitiveResolution::getWrittenName(identifier_lookup);
     return identifier_lookup.identifier.getFullName();
 }
@@ -1893,7 +1894,7 @@ String QueryAnalyzer::getFunctionNameOfIdentifier(const IdentifierNode & identif
 Identifier QueryAnalyzer::getIdentifierOfFunctionName(const String & function_name, const IdentifierResolveScope & scope) const
 {
     /// A lambda is found by its alias, which is lower-cased.
-    if (isCaseInsensitiveFallbackEnabled(scope))
+    if (isCaseInsensitiveResolutionEnabled(scope))
         return Identifier{toLowerCopyASCII(function_name)};
     return Identifier{function_name};
 }
@@ -2196,7 +2197,7 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifier(const IdentifierLook
     {
         resolve_result = IdentifierResolver::tryResolveTableIdentifierFromDatabaseCatalog(
             identifier_lookup.identifier, scope.context, scope.allow_compound_table_identifier_qualification,
-            isCaseInsensitiveFallbackEnabled(scope), replaced_storage);
+            isCaseInsensitiveResolutionEnabled(scope), replaced_storage);
     }
 
     /// Try to resolve identifier as a niladic function (SQL standard functions that allow omitting parentheses)
@@ -2413,7 +2414,7 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::getMatchedColumnNodesWithN
 
     /// Columns that a name of the `COLUMNS` list matches only ignoring case, see `enable_case_insensitive_identifiers`.
     NameSet columns_matched_ignoring_case;
-    if (matcher_node_typed.getMatcherType() == MatcherNodeType::COLUMNS_LIST && isCaseInsensitiveFallbackEnabled(scope))
+    if (matcher_node_typed.getMatcherType() == MatcherNodeType::COLUMNS_LIST && isCaseInsensitiveResolutionEnabled(scope))
     {
         for (const auto & identifier : matcher_node_typed.getColumnsIdentifiers())
         {
@@ -2504,6 +2505,7 @@ void QueryAnalyzer::updateMatchedColumnsFromJoinUsing(
         if (nearest_query_scope->using_joins_count == 0)
             return;
 
+        const bool case_insensitive = nearest_query_scope->isCaseInsensitiveIdentifiersEnabled();
         for (auto & [matched_column_node, _] : result_matched_column_nodes_with_names)
         {
             auto & matched_column_node_typed = matched_column_node->as<ColumnNode &>();
@@ -2513,11 +2515,14 @@ void QueryAnalyzer::updateMatchedColumnsFromJoinUsing(
             auto explicit_lookup = IdentifierLookup{explicit_identifier, IdentifierLookupContext::EXPRESSION};
 
             /// The column is looked up as an identifier of the query is: lower-cased. One of several that differ only in case is skipped.
-            auto column_source_data_it = nearest_query_scope->table_expression_node_to_data.find(matched_column_node_typed.getColumnSourceOrNull());
-            if (column_source_data_it != nearest_query_scope->table_expression_node_to_data.end() && column_source_data_it->second.lower_case_column_keys)
+            if (case_insensitive)
             {
-                explicit_lookup.identifier.toLowerASCII();
-                explicit_lookup.allow_ambiguous_join_tree_identifier = true;
+                auto column_source_data_it = nearest_query_scope->table_expression_node_to_data.find(matched_column_node_typed.getColumnSourceOrNull());
+                if (column_source_data_it != nearest_query_scope->table_expression_node_to_data.end() && column_source_data_it->second.lower_case_column_keys)
+                {
+                    explicit_lookup.identifier.toLowerASCII();
+                    explicit_lookup.allow_ambiguous_join_tree_identifier = true;
+                }
             }
 
             /// The qualifier is a table expression (the matcher already resolved it to one), so any
@@ -3643,7 +3648,7 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
 
     /// For a transformer: the matched column equal to a name listed in `EXCEPT` or `REPLACE` only ignoring case, and that name.
     UnorderedMapWithMemoryTracking<const IQueryTreeNode *, UnorderedMapWithMemoryTracking<std::string, std::string>> transformer_to_listed_column_names;
-    if (isCaseInsensitiveFallbackEnabled(scope))
+    if (isCaseInsensitiveResolutionEnabled(scope))
     {
         auto get_name = [](const auto & node_with_name) -> const String & { return node_with_name.second; };
 
@@ -6099,7 +6104,7 @@ void QueryAnalyzer::resolveInterpolateColumnsNodeList(
         auto argument_name = interpolate_node_typed.getExpressionName();
 
         /// The target is a projection column, which from `*` has its real name, and the identifier is lower-cased.
-        if (isCaseInsensitiveFallbackEnabled(scope))
+        if (isCaseInsensitiveResolutionEnabled(scope))
         {
             if (auto projection_name = CaseInsensitiveResolution::findUniqueNameIgnoringCase(argument_name, projection_columns, scope, &NameAndTypePair::name))
                 interpolate_node_typed.setExpressionName(*projection_name);
@@ -6753,6 +6758,16 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
         }
     }
 
+    /// A stored body (read as written) resolves the tables of its table functions, including a `view(...)` subquery, as
+    /// written too, but the table function is resolved with the query context, which does not carry that marker.
+    if (scope_context->getSettingsRef()[Setting::enable_case_insensitive_identifiers]
+        && scope_context->areIdentifiersReadAsWritten() && !execution_context->areIdentifiersReadAsWritten())
+    {
+        auto read_as_written_context = Context::createCopy(execution_context);
+        read_as_written_context->setIdentifiersReadAsWritten(true);
+        execution_context = std::move(read_as_written_context);
+    }
+
     TableFunctionPtr table_function_ptr = TableFunctionFactory::instance().tryGet(table_function_name, scope_context);
     if (!table_function_ptr)
     {
@@ -6799,7 +6814,7 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
             view_params);
 
         /// Gate first (no catalog work when off), then fall back to a view found only ignoring case, but only in a known database so an unknown name stays `UNKNOWN_FUNCTION`.
-        if (!parameterized_view_storage && isCaseInsensitiveFallbackEnabled(scope)
+        if (!parameterized_view_storage && isCaseInsensitiveResolutionEnabled(scope)
             && (!table_function_node_typed.isCompoundName()
                 || DatabaseCatalog::instance().isDatabaseExist(database_name)
                 || !DatabaseCatalog::instance().getDatabaseNamesCaseInsensitive(database_name).empty()))
@@ -6843,6 +6858,10 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
     table_function_arguments_in_resolve_process = true;
     SCOPE_EXIT({ table_function_arguments_in_resolve_process = previous_table_function_arguments_in_resolve_process; });
 
+    bool previous_table_function_argument_names_in_resolve_process = table_function_argument_names_in_resolve_process;
+    table_function_argument_names_in_resolve_process = true;
+    SCOPE_EXIT({ table_function_argument_names_in_resolve_process = previous_table_function_argument_names_in_resolve_process; });
+
     auto & table_function_arguments = table_function_node_typed.getArguments().getNodes();
     size_t table_function_arguments_size = table_function_arguments.size();
 
@@ -6861,7 +6880,11 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
 
         if (auto * identifier_node = table_function_argument->as<IdentifierNode>())
         {
-            const auto & unresolved_identifier = identifier_node->getIdentifier();
+            auto unresolved_identifier = identifier_node->getIdentifier();
+            /// An identifier read as written here (table function arguments are) is still an alias of the lower-cased query: a
+            /// single lower-cased lookup finds it, and a name that the table function treats as a table stays as written below.
+            if (scope.isCaseInsensitiveIdentifiersEnabled())
+                unresolved_identifier.toLowerASCII();
             auto identifier_resolve_result = tryResolveIdentifier({unresolved_identifier, IdentifierLookupContext::EXPRESSION}, scope, { .allow_to_resolve_niladic_functions = false });
             auto resolved_identifier = std::move(identifier_resolve_result.resolved_identifier);
 
@@ -8731,6 +8754,12 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
     if (query_node_typed.isResolved())
         return;
 
+    /// A subquery nested in a table function argument is a complete query whose tables and aliases are looked up the way the
+    /// builder lower-cased them, so the enclosing argument's read-as-written flag must not leak into it.
+    bool previous_table_function_argument_names_in_resolve_process = table_function_argument_names_in_resolve_process;
+    table_function_argument_names_in_resolve_process = false;
+    SCOPE_EXIT({ table_function_argument_names_in_resolve_process = previous_table_function_argument_names_in_resolve_process; });
+
     bool is_rollup_or_cube = query_node_typed.isGroupByWithRollup() || query_node_typed.isGroupByWithCube();
 
     if (query_node_typed.isGroupByWithGroupingSets()
@@ -9357,6 +9386,11 @@ void QueryAnalyzer::resolveUnion(const QueryTreeNodePtr & union_node, Identifier
     if (union_node_typed.isResolved())
         return;
 
+    /// As in `resolveQuery`: a nested union does not inherit the read-as-written flag of an enclosing table function argument.
+    bool previous_table_function_argument_names_in_resolve_process = table_function_argument_names_in_resolve_process;
+    table_function_argument_names_in_resolve_process = false;
+    SCOPE_EXIT({ table_function_argument_names_in_resolve_process = previous_table_function_argument_names_in_resolve_process; });
+
     auto & queries_nodes = union_node_typed.getQueries().getNodes();
 
     std::optional<RecursiveCTETable> recursive_cte_table;
@@ -9403,7 +9437,7 @@ void QueryAnalyzer::resolveUnion(const QueryTreeNodePtr & union_node, Identifier
                 key_column_name);
         };
 
-        if (!isCaseInsensitiveFallbackEnabled(scope))
+        if (!isCaseInsensitiveResolutionEnabled(scope))
         {
             for (const auto & key_column_name : union_node_typed.getRecursiveCTEKeyColumns())
                 if (!std::ranges::contains(temporary_table_columns, key_column_name, &NameAndTypePair::name))

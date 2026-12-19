@@ -10,7 +10,7 @@ plus(id, 1)
 -- lambda parameters are case-folded, so a nested parameter can shadow an outer one
 [[101]]
 [[11]]
--- Map: a string key is read as written, static subcolumns get the fallback
+-- Map: a string key is read as written, static subcolumns are matched ignoring case
 5
 ['Key']	[5]
 -- columns that differ only in case with no lower-case sibling are unreachable by name
@@ -21,7 +21,7 @@ j.abc
 -- a database table is found before a temporary table whose name differs only in case
 1
 1
--- additional_result_filter is query text: lower-cased, with the fallback
+-- additional_result_filter is query text: lower-cased, matched ignoring case
 1
 -- a name of both joined tables ignoring case reads the left one (qualify to avoid it)
 1

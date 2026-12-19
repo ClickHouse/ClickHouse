@@ -252,8 +252,9 @@ private:
         const IdentifierLookup & identifier_lookup,
         IdentifierResolveScope & scope);
 
-    /// A name not found as written may be found ignoring case (`enable_case_insensitive_identifiers`). Off in table function arguments.
-    bool isCaseInsensitiveFallbackEnabled(const IdentifierResolveScope & scope) const;
+    /// This lookup matches names ignoring case (`enable_case_insensitive_identifiers`). Off in table function arguments, whose
+    /// unknown identifiers are not errors and whose names (function and table names) are read as written.
+    bool isCaseInsensitiveResolutionEnabled(const IdentifierResolveScope & scope) const;
 
     /// The name to look up a function by: the identifier as the query spells it.
     String getFunctionNameOfIdentifier(const IdentifierLookup & identifier_lookup, const IdentifierResolveScope & scope) const;
@@ -491,6 +492,11 @@ private:
     /// header), so scalar subqueries in their arguments must be executed for real instead of
     /// being replaced with type-only placeholders. See evaluateScalarSubqueryIfNeeded.
     bool table_function_arguments_in_resolve_process = false;
+
+    /// True while the names directly written as a table function argument are resolved (read as written), but cleared for a
+    /// subquery nested in an argument, which is a complete query resolved the way the builder lower-cased it. Gates only the
+    /// case-insensitive rule, not scalar execution, so it never changes behaviour with `enable_case_insensitive_identifiers` off.
+    bool table_function_argument_names_in_resolve_process = false;
 
     /// True while a parameterized view argument value is resolved: a scalar subquery there must
     /// fold to a literal, not a `__getScalar` reference. See `evaluateScalarSubqueryIfNeeded`.

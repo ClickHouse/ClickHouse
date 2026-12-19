@@ -17,6 +17,9 @@ id	Id
 5
 5	6
 5	6
+-- a static subcolumn of a compound expression is ambiguous too, with no exact-first
+-- a compound expression subcolumn that matches a single element reads it
+5
 -- the alias of an ARRAY JOIN expression takes the name
 7
 7
@@ -62,6 +65,10 @@ id	k	i.Id	i.k
 1	1	100	1
 id	i.Id	k
 7	100	1
+-- a subquery in a table function argument sees a mixed-case table
+300
+-- an alias referenced from a table function argument is looked up ignoring case
+3
 -- a name list that matches columns differing only in case is ambiguous in every spelling
 -- a name list that matches a single mixed-case column keeps working
 1
@@ -106,6 +113,9 @@ id	k	il.id	il.k
 1	1	100	1
 id	il.id	k
 7	100	1
+5
+300
+3
 id
 100
 id

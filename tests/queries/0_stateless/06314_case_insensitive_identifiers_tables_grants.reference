@@ -23,13 +23,13 @@ BAD_ARGUMENTS
 -- a call argument is query text: resolved in the query ignoring case
 1
 0
--- column grant: the granted column resolves through the fallback
+-- column grant: the granted column resolves ignoring case
 1
 -- column grant: a non-granted column is denied
 ACCESS_DENIED
 -- the exact lower-case table (no grant) hides the granted mixed-case sibling
 ACCESS_DENIED
--- SQL SECURITY DEFINER view body is read as written; the view resolves through the fallback
+-- SQL SECURITY DEFINER view body is read as written; the view resolves ignoring case
 3
 -- USE does not match a database ignoring case
 UNKNOWN_DATABASE

@@ -52,6 +52,14 @@ SELECT other.y, OTHER.Z FROM t_both_sub_memory;
 SELECT other.y, OTHER.Z FROM t_both_sub_merge_tree;
 SELECT x.a FROM (SELECT CAST(tuple(1), 'Tuple(a UInt8)') AS x, 2 AS `X` SETTINGS enable_case_insensitive_identifiers = 0); -- { serverError AMBIGUOUS_IDENTIFIER }
 
+SELECT '-- a static subcolumn of a compound expression is ambiguous too, with no exact-first';
+SELECT CAST((5, 6), 'Tuple(X UInt8, x UInt8)') AS t, t.X, t.x; -- { serverError AMBIGUOUS_IDENTIFIER }
+SELECT arrayMap(e -> e.X, [CAST((5, 6), 'Tuple(X UInt8, x UInt8)')]); -- { serverError AMBIGUOUS_IDENTIFIER }
+SELECT a.X FROM (SELECT [CAST((5, 6), 'Tuple(X UInt8, x UInt8)')] AS arr) ARRAY JOIN arr AS a; -- { serverError AMBIGUOUS_IDENTIFIER }
+WITH CAST((5, 6), 'Tuple(X UInt8, x UInt8)') AS t SELECT t.X; -- { serverError AMBIGUOUS_IDENTIFIER }
+SELECT '-- a compound expression subcolumn that matches a single element reads it';
+WITH CAST((5, 6), 'Tuple(Y UInt8, z UInt8)') AS t SELECT t.y;
+
 SELECT '-- the alias of an ARRAY JOIN expression takes the name';
 SELECT id FROM t_both ARRAY JOIN [7] AS id;
 SELECT Id FROM t_both ARRAY JOIN [7] AS ID;
@@ -110,6 +118,11 @@ SELECT * FROM (SELECT Id AS K, name FROM t) AS S1 FULL JOIN (SELECT iD AS k, NAM
 SELECT * FROM o JOIN i ON o.k = i.k ORDER BY 1 LIMIT 1 FORMAT TSVWithNames;
 SELECT 7 AS id, * FROM i ORDER BY k LIMIT 1 FORMAT TSVWithNames;
 
+SELECT '-- a subquery in a table function argument sees a mixed-case table';
+SELECT count() FROM numbers(assumeNotNull((SELECT max(Id) FROM i)));
+SELECT '-- an alias referenced from a table function argument is looked up ignoring case';
+WITH 3 AS N SELECT count() FROM numbers(N);
+
 SELECT '-- a name list that matches columns differing only in case is ambiguous in every spelling';
 SELECT * EXCEPT (id) FROM t_both; -- { serverError AMBIGUOUS_IDENTIFIER }
 SELECT * REPLACE (0 AS Id) FROM t_both; -- { serverError AMBIGUOUS_IDENTIFIER }
@@ -150,6 +163,9 @@ SELECT k AS id, id FROM il ORDER BY 2 LIMIT 1 SETTINGS prefer_column_name_to_ali
 SELECT * FROM (SELECT id AS k, name FROM tl) AS s1 FULL JOIN (SELECT id AS k, name AS n2 FROM tl WHERE id = 1) AS s2 USING (k) ORDER BY 1;
 SELECT * FROM ol JOIN il ON ol.k = il.k ORDER BY 1 LIMIT 1 FORMAT TSVWithNames;
 SELECT 7 AS id, * FROM il ORDER BY k LIMIT 1 FORMAT TSVWithNames;
+WITH CAST((5, 6), 'Tuple(y UInt8, z UInt8)') AS t SELECT t.y;
+SELECT count() FROM numbers(assumeNotNull((SELECT max(id) FROM il)));
+WITH 3 AS n SELECT count() FROM numbers(n);
 SELECT x.id FROM il AS x ORDER BY ALL LIMIT 1 FORMAT TSVWithNames;
 SELECT il.id FROM il ORDER BY ALL LIMIT 1 FORMAT TSVWithNames;
 SELECT ol.id, il.id FROM ol JOIN il ON ol.k = il.k ORDER BY ALL LIMIT 1 FORMAT TSVWithNames;
