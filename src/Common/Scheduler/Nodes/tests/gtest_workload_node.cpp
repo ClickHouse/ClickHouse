@@ -10,6 +10,7 @@
 
 #include <Common/Priority.h>
 #include <Common/Scheduler/Nodes/TimeShared/FairPolicy.h>
+#include <Common/Scheduler/Nodes/TimeShared/PriorityPolicy.h>
 #include <Common/Scheduler/Nodes/WorkloadNode.h>
 
 using namespace DB;
@@ -643,6 +644,39 @@ TEST(SchedulerTimeSharedWorkloadNode, UpdatePriorityOfIntermediateNode)
     t.consumed("Y1", 20);
     t.consumed("X2", 0);
     t.consumed("Y2", 20);
+}
+
+TEST(SchedulerTimeSharedWorkloadNode, UpdatePriorityOfLastActiveChildOfFairPolicy)
+{
+    ResourceTest t;
+
+    auto all = t.createUnifiedNode("all");
+    auto a = t.createUnifiedNode("A", all);
+    auto b = t.createUnifiedNode("B", all);
+    auto c = t.createUnifiedNode("C", all);
+    auto h = t.createUnifiedNode("H", all, {.priority = Priority{1}, .precedence = Priority{}});
+
+    PriorityPolicy * prio = nullptr;
+    all->forEachSchedulerNode([&](ISchedulerNode * node)
+    {
+        if (auto * p = dynamic_cast<PriorityPolicy *>(node))
+            prio = p;
+    });
+    ASSERT_NE(prio, nullptr);
+
+    // The fair node of priority 0 loses its only active child A, then it is activated again by B
+    t.enqueue(a, {10});
+    t.updateUnifiedNode(a, all, all, {.priority = Priority{2}, .precedence = Priority{}});
+    t.enqueue(b, {10});
+    ASSERT_EQ(prio->activeChildren(), 2); // The fair node and A
+
+    // The fair node is destroyed
+    t.updateUnifiedNode(c, all, all, {.priority = Priority{3}, .precedence = Priority{}});
+    EXPECT_EQ(prio->activeChildren(), 2); // A and B
+
+    t.dequeue();
+    t.consumed("A", 10);
+    t.consumed("B", 10);
 }
 
 TEST(SchedulerTimeSharedWorkloadNode, UpdateParentOfIntermediateNode)
