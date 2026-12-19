@@ -187,10 +187,10 @@ uv run dlthub show
 </Step>
 <Step title="Verify the data in ClickHouse" id="7-verify-the-data">
 
-You can use the web UI or the [`clickhousectl`](/concepts/features/connect-to-clickhouse/native-tools/clickhousectl) CLI to check the loaded data. Authenticate once with `clickhousectl cloud auth login`, then list the tables:
+You can use the web UI or the [`clickhousectl`](/concepts/features/connect-to-clickhouse/native-tools/clickhousectl) CLI to check the loaded data. Authenticate once with `clickhousectl cloud auth login`, pin your organization with `clickhousectl cloud use --org <org-id-or-name>` (find yours with `clickhousectl cloud org list`), then list the tables:
 
 ```bash
-clickhousectl cloud clickhouse query --name "<your-service-name>" -q "SHOW TABLES FROM dlt"
+clickhousectl cloud clickhouse query --clickhouse "<your-service-name>" -q "SHOW TABLES FROM dlt"
 ```
 
 ```response
@@ -210,9 +210,9 @@ ClickHouse has no concept of a dataset, so dlt prefixes the table names with the
 Check the status of the loads and the row count:
 
 ```bash
-clickhousectl cloud clickhouse query --name "<your-service-name>" -q "SELECT load_id, status FROM dlt.github_data____dlt_loads"
-clickhousectl cloud clickhouse query --name "<your-service-name>" -q "SELECT count() FROM dlt.github_data___issues"
-clickhousectl cloud clickhouse query --name "<your-service-name>" -q "SELECT number, state, title, user__login FROM dlt.github_data___issues ORDER BY created_at DESC LIMIT 5"
+clickhousectl cloud clickhouse query --clickhouse "<your-service-name>" -q "SELECT load_id, status FROM dlt.github_data____dlt_loads"
+clickhousectl cloud clickhouse query --clickhouse "<your-service-name>" -q "SELECT count() FROM dlt.github_data___issues"
+clickhousectl cloud clickhouse query --clickhouse "<your-service-name>" -q "SELECT number, state, title, user__login FROM dlt.github_data___issues ORDER BY created_at DESC LIMIT 5"
 ```
 
 A `status` of `0` means the load completed successfully.
