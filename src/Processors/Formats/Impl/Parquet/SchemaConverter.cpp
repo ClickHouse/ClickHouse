@@ -333,10 +333,13 @@ static void checkSchemaDepth(size_t depth, size_t max_parser_depth)
 /// they take the same schema element for the element of the list.
 static bool listHasMiddleLevel(const parq::SchemaElement & list, const parq::SchemaElement & repeated)
 {
-    if (repeated.num_children != 1 || repeated.logicalType.__isset.FILE)
+    if (repeated.num_children != 1)
         return false;
-    const bool is_two_level_element = !repeated.__isset.logicalType && !repeated.__isset.converted_type
-        && (repeated.name == "array" || repeated.name == list.name + "_tuple");
+    /// An annotated repeated group (like `MAP`, `LIST` or `FILE`) is the element itself (a two-level list), even if
+    /// it has only one field: the middle level of a three-level list has no annotation.
+    /// So is an unannotated one named `array` or `<list name>_tuple` (rule 4 of the LIST backward-compatibility rules).
+    const bool is_two_level_element = repeated.__isset.logicalType || repeated.__isset.converted_type
+        || repeated.name == "array" || repeated.name == list.name + "_tuple";
     return !is_two_level_element;
 }
 
