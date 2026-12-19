@@ -1,0 +1,151 @@
+---
+title: "Pourquoi l'insertion d'un string de date et heure ISO 8601 dans une colonne Date échoue-t-elle ?"
+sidebarTitle: 'Date et heure ISO 8601 dans une colonne Date'
+slug: /resources/support-center/knowledge-base/data-import-export/date-time-input-format-does-not-apply-to-date
+description: "Le paramètre date_time_input_format s'applique uniquement à DateTime et DateTime64. Une colonne Date accepte le format YYYY-MM-DD : une valeur telle que 2018-06-08T01:02:03.000Z doit donc être convertie lors de l'insertion."
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Data Formats', 'Errors and Exceptions', 'Data Ingestion']
+keywords: ['Date', 'DateTime', 'ISO 8601', 'date_time_input_format', 'best_effort', 'CANNOT_PARSE_TEXT', 'CANNOT_PARSE_INPUT_ASSERTION_FAILED', 'toDate']
+---
+
+Le paramètre [`date_time_input_format`](/fr/reference/settings/formats/date-time#date_time_input_format) détermine le parseur de texte utilisé uniquement pour les valeurs `DateTime` et `DateTime64`. Une colonne `Date` ou `Date32` dispose de son propre parseur, qui n&#39;accepte un string de date que sous la forme simple `YYYY-MM-DD` : une date avec heure telle que `2018-06-08T01:02:03.000Z` est donc rejetée, quelle que soit la valeur du paramètre. Pour charger de telles valeurs, lisez-les en tant que `DateTime` puis convertissez-les avec `toDate`, ou stockez le timestamp complet.
+
+## Reproduire l&#39;erreur {#reproducing-the-error}
+
+```sql
+CREATE TABLE events
+(
+    id UInt32,
+    event_date Date
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO events FORMAT JSONEachRow {"id": 1, "event_date": "2018-06-08T01:02:03.000Z"}
+```
+
+```text
+Code: 27. DB::Exception: Cannot parse input: expected '"' before: 'T01:02:03.000Z"}': (while reading the value of key event_date): (at row 1)
+: While executing ParallelParsingBlockInputFormat. (CANNOT_PARSE_INPUT_ASSERTION_FAILED)
+```
+
+Le parseur lit `2018-06-08`, s&#39;attend à ce que la valeur s&#39;arrête là, mais rencontre `T01:02:03.000Z` à la place. Avec `INSERT ... VALUES`, le message diffère, mais la cause est la même :
+
+```sql
+INSERT INTO events VALUES (1, '2018-06-08T01:02:03.000Z');
+```
+
+```text
+Code: 6. DB::Exception: Cannot parse string '2018-06-08T01:02:03.000Z' as Date: syntax error at position 23 (parsed just '2018-06-08T01:02:03.000'): while executing 'FUNCTION if(isNull(-dummy-0) : 3, defaultValueOfTypeName('Date') :: 2, _CAST(-dummy-0, 'Date') :: 4) -> if(isNull(-dummy-0), defaultValueOfTypeName('Date'), _CAST(-dummy-0, 'Date')) Date : 1': While executing ValuesBlockInputFormat. (CANNOT_PARSE_TEXT)
+```
+
+Les deux insertions ont été exécutées avec `date_time_input_format = 'best_effort'`, qui est la valeur par défaut depuis ClickHouse 26.5 (auparavant `basic`). Le parseur `best_effort` prend en charge l&#39;ISO 8601, mais il n&#39;est pas utilisé pour les colonnes `Date` et `Date32`.
+
+## Convertir la valeur lors de l&#39;insertion {#convert-the-value-during-the-insert}
+
+Décrivez les données entrantes à l&#39;aide de la fonction de table [`input`](/fr/reference/functions/table-functions/input). Déclarez le champ en tant que `DateTime` afin qu&#39;il soit lu par le parseur `best_effort`, puis convertissez-le avec `toDate`. Prenons le fichier `events.jsonl` suivant :
+
+```json
+{"id": 1, "event_date": "2018-06-08T01:02:03.000Z"}
+{"id": 2, "event_date": "2018-06-09T23:30:00+02:00"}
+```
+
+```bash
+clickhouse-client --query "
+    INSERT INTO events
+    SELECT
+        id,
+        toDate(event_date)
+    FROM input('id UInt32, event_date DateTime(\'UTC\')')
+    FORMAT JSONEachRow" < events.jsonl
+```
+
+```sql
+SELECT * FROM events ORDER BY id;
+```
+
+```text
+   ┌─id─┬─event_date─┐
+1. │  1 │ 2018-06-08 │
+2. │  2 │ 2018-06-09 │
+   └────┴────────────┘
+```
+
+Si vous ne pouvez pas modifier la requête envoyée par le client, faites pointer celui-ci vers une table de réception utilisant le moteur [`Null`](/fr/reference/engines/table-engines/special/null) et confiez la même conversion à une vue matérialisée :
+
+```sql
+CREATE TABLE events_landing
+(
+    id UInt32,
+    event_date DateTime('UTC')
+)
+ENGINE = Null;
+
+CREATE MATERIALIZED VIEW events_landing_mv TO events AS
+SELECT
+    id,
+    toDate(event_date) AS event_date
+FROM events_landing;
+```
+
+Une instruction `INSERT INTO events_landing FORMAT JSONEachRow` contenant les deux mêmes lignes insère ces deux mêmes lignes dans `events`.
+
+## Ou conserver l&#39;heure {#or-keep-the-time}
+
+Si la source envoie un timestamp, vous pouvez le stocker tel quel et en déduire la date :
+
+```sql
+CREATE TABLE events_with_time
+(
+    id UInt32,
+    event_time DateTime64(3, 'UTC'),
+    event_date Date MATERIALIZED toDate(event_time)
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO events_with_time FORMAT JSONEachRow {"id": 1, "event_time": "2018-06-08T01:02:03.000Z"} {"id": 2, "event_time": "2018-06-09T23:30:00+02:00"}
+
+SELECT
+    id,
+    event_time,
+    event_date
+FROM events_with_time
+ORDER BY id;
+```
+
+```text
+   ┌─id─┬──────────────event_time─┬─event_date─┐
+1. │  1 │ 2018-06-08 01:02:03.000 │ 2018-06-08 │
+2. │  2 │ 2018-06-09 21:30:00.000 │ 2018-06-09 │
+   └────┴─────────────────────────┴────────────┘
+```
+
+## Attention au time zone {#mind-the-time-zone}
+
+Une string contenant `Z` ou un décalage UTC représente un instant donné, et sa date calendaire dépend du time zone dans lequel vous la considérez. `toDate` utilise le time zone de la valeur `DateTime`, c&#39;est-à-dire celui du serveur ou de la session, à moins que vous n&#39;en définissiez un explicitement. Les exemples ci-dessus le fixent à `UTC`. Pour conserver la date exactement telle qu&#39;elle est écrite dans la string, prenez plutôt ses 10 premiers caractères :
+
+```sql
+SELECT
+    toDate(parseDateTimeBestEffort('2018-06-08T01:02:03.000Z', 'UTC')) AS utc_date,
+    toDate(parseDateTimeBestEffort('2018-06-08T01:02:03.000Z', 'America/New_York')) AS new_york_date,
+    toDate(substring('2018-06-08T01:02:03.000Z', 1, 10)) AS date_as_written;
+```
+
+```text
+   ┌───utc_date─┬─new_york_date─┬─date_as_written─┐
+1. │ 2018-06-08 │    2018-06-07 │      2018-06-08 │
+   └────────────┴───────────────┴─────────────────┘
+```
+
+<Note>
+  `INSERT ... VALUES` accepte, pour une colonne `Date`, une date avec heure sans suffixe de time zone, comme `'2018-06-08 01:02:03'` ou `'2018-06-08T01:02:03.000'`, et supprime la partie horaire. Ce comportement est propre au format `Values`, qui évalue comme expression SQL toute valeur qu&#39;il ne peut pas analyser directement. La même valeur est rejetée par les formats `JSONEachRow`, `CSV` et `TSV` : ne vous fiez donc pas à ce comportement.
+</Note>
+
+## Pages connexes {#related-pages}
+
+* [Paramètre `date_time_input_format`](/fr/reference/settings/formats/date-time#date_time_input_format)
+* [Type de données `Date`](/fr/reference/data-types/date)
+* [Type de données `DateTime64`](/fr/reference/data-types/datetime64)
+* [Fonction `parseDateTimeBestEffort`](/fr/reference/functions/regular-functions/type-conversion-functions#parseDateTimeBestEffort)
