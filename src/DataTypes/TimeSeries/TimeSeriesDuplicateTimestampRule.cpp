@@ -179,7 +179,7 @@ int compareHistogramSamples(const View & lhs_view, size_t lhs, const View & rhs_
         return by_sum;
 
     /// The remaining elements in the stored order. The counts and the sum are equal or were decided above.
-    for (const auto element : TimeSeriesHistogramsColumns::getAll())
+    for (const auto element : TimeSeriesHistogramsColumns::getPayloadElements())
     {
         if (const int result = compareByElement(element, lhs_view, lhs, rhs_view, rhs))
             return result;
