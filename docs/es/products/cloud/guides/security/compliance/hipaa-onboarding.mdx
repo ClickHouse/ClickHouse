@@ -76,8 +76,9 @@ Esta página describe el proceso para habilitar el despliegue de servicios confo
   </Step>
 
   <Step title="Despliegue servicios en regiones compatibles con HIPAA" id="deploy-hipaa-services">
-    1. Seleccione **Nuevo servicio** en la esquina superior izquierda de la pantalla de inicio de la consola
-    2. Cambie el **Tipo de región** a **Conforme con HIPAA**
+    1. Seleccione **Nuevo servicio** en la esquina superior izquierda de la pantalla de inicio de la consola.
+    2. Seleccione un proveedor de nube y una región compatible con HIPAA. En la lista de regiones, la columna **Disponibilidad de cumplimiento normativo** indica los tipos de cumplimiento normativo que admite cada región.
+    3. En **Cumplimiento normativo**, seleccione **HIPAA**.
 
     <br />
 
@@ -91,7 +92,7 @@ Esta página describe el proceso para habilitar el despliegue de servicios confo
 
     <br />
 
-    3. Introduzca un nombre para el servicio y complete la información restante
+    4. Introduzca un nombre para el servicio y complete la información restante.
 
     Para obtener una lista completa de los proveedores de nube y servicios conformes con HIPAA, consulte nuestra página de [regiones cloud compatibles](/es/products/cloud/reference/supported-regions).
   </Step>
@@ -101,16 +102,20 @@ Esta página describe el proceso para habilitar el despliegue de servicios confo
   ## Migrar servicios existentes {#migrate-to-hipaa}
 </div>
 
-Se recomienda encarecidamente a los clientes implementar servicios en entornos que cumplan la normativa cuando sea necesario. El proceso de migrar servicios de una región estándar a una región compatible con HIPAA implica restaurarlos a partir de una copia de seguridad y puede requerir cierto tiempo de inactividad.
+Se recomienda encarecidamente a los clientes desplegar servicios en entornos que cumplan la normativa cuando sea necesario. El proceso de migrar servicios de una región estándar a una región conforme con HIPAA implica restaurarlos a partir de una copia de seguridad y puede requerir cierto tiempo de inactividad.
 
-Si necesita migrar de regiones estándar a regiones compatibles con HIPAA, siga estos pasos para realizar migraciones de autoservicio:
+Si necesita migrar de regiones estándar a regiones conformes con HIPAA, siga estos pasos para realizar migraciones de autoservicio:
 
 1. Seleccione el servicio que se va a migrar.
-2. Haga clic en **Backups** en el lado izquierdo.
-3. Seleccione los tres puntos situados a la izquierda de la copia de seguridad que se va a restaurar.
-4. Seleccione **tipo de región** para restaurar la copia de seguridad en una región compatible con HIPAA.
-5. Cuando se complete la restauración, ejecute algunas consultas para verificar que los esquemas y los recuentos de registros sean los esperados.
-6. Elimine el servicio anterior.
+2. Haga clic en **Copias de seguridad** en el lado izquierdo.
+3. Haga primero una prueba: cree una copia de seguridad y restáurela en una región conforme con HIPAA en un servicio desechable, y anote cuánto tarda cada operación. Ese será el tiempo de inactividad previsto.
+4. Detenga todas las inserciones en el servicio: ClickPipes, trabajos de ingestión y procesos de escritura de las aplicaciones. (aquí comienza el tiempo de inactividad)
+5. Cree una copia de seguridad y espere a que se complete.
+6. En la nueva copia de seguridad, seleccione los tres puntos de la izquierda.
+7. Seleccione el **Tipo de región** para restaurar la copia de seguridad en una región conforme con HIPAA.
+8. Cuando se complete la restauración, ejecute algunas consultas para verificar que los esquemas y los recuentos de registros sean los esperados. Compruebe también los usuarios, los permisos, los diccionarios y ClickPipes.
+9. Redirija las aplicaciones y la ingestión al nuevo servicio y reanude las inserciones. (aquí termina el tiempo de inactividad)
+10. Elimine el servicio anterior pasados entre 1 y 7 días, no de inmediato: la eliminación es irreversible y borra también sus copias de seguridad.
 
 <Info>
   **Restricciones**

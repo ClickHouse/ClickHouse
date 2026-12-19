@@ -56,6 +56,7 @@ void closeDescriptor(int fd)
 std::unique_ptr<RPCClient> createDatanodeRPCClient(const BlockReaderContext & context, const DatanodeInfo & datanode, const Token & token, bool use_ip)
 {
     const String & host = context.settings->use_datanode_hostname && !use_ip ? datanode.host_name : datanode.ip_address;
+    context.settings->checkDatanodeAddress(host, datanode.ipc_port);
     return std::make_unique<RPCClient>(host, static_cast<UInt16>(datanode.ipc_port), DATANODE_PROTOCOL, context.credentials,
         context.settings, token, /* connect_attempts= */ 1);
 }
@@ -70,7 +71,7 @@ class RemoteBlockReader : public BlockReader
 {
 public:
     RemoteBlockReader(const BlockReaderContext & context, const DatanodeInfo & datanode, const ExtendedBlock & block, const Token & token, UInt64 offset, UInt64 length)
-        : connection(datanode, context.settings->use_datanode_hostname,
+        : connection(datanode, *context.settings,
             context.settings->input_connect_timeout, context.settings->input_read_timeout, context.settings->input_write_timeout)
         , description(describe(block, datanode))
         , position(offset)
