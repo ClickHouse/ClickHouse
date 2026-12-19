@@ -2216,6 +2216,8 @@ Contains information about parts of [MergeTree](/reference/engines/table-engines
 
 The schema of this table is the same as [system.parts](/reference/system-tables/parts)
 
+Its TTL columns follow the same privilege rules as in `system.parts`.
+
 .see_also
 - [MergeTree family](/reference/engines/table-engines/mergetree-family/mergetree)
 - [system.parts](/reference/system-tables/parts)
@@ -2489,6 +2491,16 @@ Contains a list of all keywords used in ClickHouse parser.
 Contains information about parts of [MergeTree](/reference/engines/table-engines/mergetree-family/mergetree) tables.
 
 Each row describes one data part.
+
+Some TTL columns depend on your privileges on the table:
+
+- `move_ttl_info.expression`, `recompression_ttl_info.expression`, `group_by_ttl_info.expression` and
+  `rows_where_ttl_info.expression` hold empty strings without the `SHOW COLUMNS` privilege, which `DESCRIBE` and
+  `SHOW CREATE TABLE` also require.
+- The `min` and `max` values of these TTL rules, `delete_ttl_info_min` and `delete_ttl_info_max` are zero without
+  the `SELECT` privilege, because they are computed from the table's rows.
+
+Before version 27.1, `SHOW TABLES` was enough.
 
 .examples
 ```sql
