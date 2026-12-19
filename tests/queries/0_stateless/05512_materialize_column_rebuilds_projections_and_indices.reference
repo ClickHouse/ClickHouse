@@ -1,0 +1,23 @@
+wide
+Wide
+100
+100
+100
+100
+compact
+Compact
+100
+100
+100
+100
+index over a subcolumn
+16
+16
+MATERIALIZE COLUMN with MATERIALIZE INDEX
+16
+16
+16
+rows TTL
+16
+column TTL next to a table TTL
+16	16	1
