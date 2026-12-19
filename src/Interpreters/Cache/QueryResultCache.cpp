@@ -352,14 +352,15 @@ bool checkCanWriteQueryResultCache(ASTPtr ast, ContextPtr context, QueryResultCa
 
     if ((skip_context_check || context->getCanUseQueryResultCache()) && hasQueryResultCacheWriteBackend(context, on_disk_cache))
     {
-        const bool ast_contains_nondeterministic_functions = astContainsNonDeterministicFunctions(ast, context);
+        const bool contains_nondeterministic_functions = astContainsNonDeterministicFunctions(ast, context)
+            || context->queryHasNonDeterministicAlias();
         const bool ast_contains_system_tables = astContainsSystemTables(ast, context);
 
         const QueryResultCacheNondeterministicFunctionHandling nondeterministic_function_handling
             = settings[Setting::query_cache_nondeterministic_function_handling];
         const QueryResultCacheSystemTableHandling system_table_handling = settings[Setting::query_cache_system_table_handling];
 
-        if (ast_contains_nondeterministic_functions && nondeterministic_function_handling == QueryResultCacheNondeterministicFunctionHandling::Throw)
+        if (contains_nondeterministic_functions && nondeterministic_function_handling == QueryResultCacheNondeterministicFunctionHandling::Throw)
             throw Exception(ErrorCodes::QUERY_CACHE_USED_WITH_NONDETERMINISTIC_FUNCTIONS,
                 "The query result was not cached because the query contains a non-deterministic function."
                 " Use setting `query_cache_nondeterministic_function_handling = 'save'` or `= 'ignore'` to cache the query result regardless, or omit caching");
@@ -369,7 +370,7 @@ bool checkCanWriteQueryResultCache(ASTPtr ast, ContextPtr context, QueryResultCa
                 "The query result was not cached because the query contains a system table."
                 " Use setting `query_cache_system_table_handling = 'save'` or `= 'ignore'` to cache the query result regardless, or omit caching");
 
-        if ((!ast_contains_nondeterministic_functions || nondeterministic_function_handling == QueryResultCacheNondeterministicFunctionHandling::Save)
+        if ((!contains_nondeterministic_functions || nondeterministic_function_handling == QueryResultCacheNondeterministicFunctionHandling::Save)
             && (!ast_contains_system_tables || system_table_handling == QueryResultCacheSystemTableHandling::Save))
             return true;
     }

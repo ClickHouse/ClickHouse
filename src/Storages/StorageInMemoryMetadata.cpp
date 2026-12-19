@@ -223,6 +223,7 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
     new_context->setProcessListElement(context->getProcessListElement());
     /// A part of the outer query: plan it from the same snapshot.
     new_context->shareQueryMaxThreadsSnapshot(*context);
+    new_context->shareQueryNonDeterministicAliasFlag(*context);
     if (context->isBackgroundContext())
         new_context->setBackgroundOperation();
     /// Carry the outer query's normalized hash so that `NORMALIZED_QUERY_HASH` quotas keep bucketing
