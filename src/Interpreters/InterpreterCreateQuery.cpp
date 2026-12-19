@@ -710,11 +710,23 @@ DataTypePtr InterpreterCreateQuery::getColumnType(
 namespace
 {
 
+/// A stored definition, or one re-created from it for a view (a context with a parent table), had its codecs checked when it was written.
+bool isStoredCodecDefinition(const ContextPtr & context, LoadingStrictnessLevel mode)
+{
+    return !isFreshDefinition(mode) || context->getParentTable();
+}
+
+CodecValidationSettings getCodecValidationSettings(const ContextPtr & context, LoadingStrictnessLevel mode)
+{
+    if (isStoredCodecDefinition(context, mode))
+        return CodecValidationSettings::trusted();
+    return CodecValidationSettings(context->getSettingsRef());
+}
+
 /// The gate guards only new declarations; tables that have them load, are altered and are refreshed without it.
 void checkSubcolumnCodecsAreEnabled(const ContextPtr & context, LoadingStrictnessLevel mode)
 {
-    if (isFreshDefinition(mode) && !context->getParentTable()
-        && !context->getSettingsRef()[Setting::enable_subcolumn_codecs])
+    if (!isStoredCodecDefinition(context, mode) && !context->getSettingsRef()[Setting::enable_subcolumn_codecs])
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Subcolumn codecs are experimental. Set enable_subcolumn_codecs = 1 to use them");
 }
 
@@ -734,9 +746,7 @@ void applyCodecDeclarations(
     const ContextPtr & context,
     LoadingStrictnessLevel mode)
 {
-    const bool skip_checks = !isFreshDefinition(mode);
-    const CodecValidationSettings codec_validation_settings
-        = skip_checks ? CodecValidationSettings::trusted() : CodecValidationSettings(context->getSettingsRef());
+    const CodecValidationSettings codec_validation_settings = getCodecValidationSettings(context, mode);
 
     /// The name is resolved as in a query: a column with this name wins, otherwise it is a subcolumn.
     for (const auto & ast : declarations.children)
@@ -857,7 +867,7 @@ ColumnsDescription InterpreterCreateQuery::getColumnsDescription(
     }
 
     bool skip_checks = !isFreshDefinition(mode);
-    CodecValidationSettings codec_validation_settings = skip_checks ? CodecValidationSettings::trusted() : CodecValidationSettings(context_->getSettingsRef());
+    CodecValidationSettings codec_validation_settings = getCodecValidationSettings(context_, mode);
 
     ColumnsDescription res;
     auto name_type_it = column_names_and_types.begin();
@@ -1257,7 +1267,8 @@ std::optional<AccessRightsElement> InterpreterCreateQuery::getRequiredAccessOfTa
     /// parsed, because parsing may change the arguments, e.g. `mysql` takes out its `SETTINGS`, which the structure
     /// inference of the table still needs.
     const ASTPtr parsed_ast = table_function_ast->clone();
-    const auto table_function = TableFunctionFactory::instance().get(parsed_ast, query_context, is_replayed_definition);
+    /// A stored definition is evaluated as it is built; a fresh one as the query, which checks it.
+    const auto table_function = TableFunctionFactory::instance().get(parsed_ast, query_context, is_replayed_definition, /* creates_table = */ is_replayed_definition);
     /// A definition that cannot be a table is refused the same way whatever the grants of the user.
     throwIfTableFunctionCannotBeUsedToCreateTable(parsed_ast, *table_function, query_context);
     String engine_name = table_function->getEngineNameForAccessCheck();
@@ -1992,6 +2003,29 @@ SharedHeader InterpreterCreateQuery::getMaterializedViewSampleBlock(const ASTCre
         SelectQueryOptions{}.analyze().createView().checkSubqueryTableAccess());
 }
 
+void InterpreterCreateQuery::checkAccessForTablesOfMaterializedView(const ASTCreateQuery & create) const
+{
+    try
+    {
+        (void)getMaterializedViewSampleBlock(create);
+    }
+    catch (Exception & e)
+    {
+        if (e.code() == ErrorCodes::ACCESS_DENIED)
+            throw;
+
+        /// The query cannot be analyzed, for example a table or a named collection is missing. Then the rights are checked
+        /// for every table that it names. A table function checks its rights when the view runs.
+        const auto dependencies = getDependenciesFromCreateQuery(
+            getContext()->getGlobalContext(), {create.getDatabase(), create.getTable()}, query_ptr, getContext()->getCurrentDatabase(),
+            /*can_throw=*/ false, /*validate_current_database=*/ false);
+        for (const auto & table : dependencies.dependencies)
+            getContext()->checkAccess(AccessType::SELECT, table.database, table.table);
+        if (dependencies.mv_from_dependency)
+            getContext()->checkAccess(AccessType::SELECT, *dependencies.mv_from_dependency);
+    }
+}
+
 void InterpreterCreateQuery::validateMaterializedViewColumnsAndEngine(const ASTCreateQuery & create, const TableProperties & properties)
 {
     /// This is not strict validation, just catches common errors that would make the view not work.
@@ -2045,6 +2079,10 @@ void InterpreterCreateQuery::validateMaterializedViewColumnsAndEngine(const ASTC
             check_columns = false;
         }
     }
+
+    /// The analysis above checks the rights for the tables that the query reads; inferring the columns analyzed the query too.
+    if (!check_columns && !properties.columns_inferred_from_select_query)
+        checkAccessForTablesOfMaterializedView(create);
 
     if (check_columns)
     {
@@ -3149,24 +3187,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     else if (create.select && create.is_materialized_view && is_restore_from_backup && !is_secondary_query)
     {
         /// A restore does not validate the view, but checks the rights for the tables that its query reads, as `CREATE` does.
-        try
-        {
-            (void)getMaterializedViewSampleBlock(create);
-        }
-        catch (Exception & e)
-        {
-            if (e.code() == ErrorCodes::ACCESS_DENIED)
-                throw;
-
-            /// The query cannot be analyzed, for example a table or a named collection is missing. Then the rights are checked
-            /// for every table that it names. A table function checks its rights when the view runs.
-            const auto dependencies = getDependenciesFromCreateQuery(
-                getContext()->getGlobalContext(), {create.getDatabase(), create.getTable()}, query_ptr, getContext()->getCurrentDatabase());
-            for (const auto & table : dependencies.dependencies)
-                getContext()->checkAccess(AccessType::SELECT, table.database, table.table);
-            if (dependencies.mv_from_dependency)
-                getContext()->checkAccess(AccessType::SELECT, *dependencies.mv_from_dependency);
-        }
+        checkAccessForTablesOfMaterializedView(create);
     }
 
     bool is_storage_replicated = false;
@@ -5118,6 +5139,19 @@ void InterpreterCreateQuery::addColumnsDescriptionToCreateQueryIfNecessary(ASTCr
         || storage->getName() == "Alias"
         || (create.columns_list && create.columns_list->columns && !create.columns_list->columns->children.empty()))
         return;
+
+    if (storage->isMergeTree() && storage->supportsReplication())
+    {
+        /// A replica took these columns from ZooKeeper, which compares them (codecs included) with the local ones on every load.
+        auto metadata = storage->getInMemoryMetadataPtr(getContext(), false);
+        if (!create.columns_list)
+            create.set(create.columns_list, make_intrusive<ASTColumns>());
+        create.columns_list->setOrReplace(create.columns_list->columns, formatColumns(metadata->columns));
+        auto codec_declarations = formatCodecDeclarations(metadata->columns);
+        if (!codec_declarations->children.empty())
+            create.columns_list->setOrReplace(create.columns_list->codec_declarations, codec_declarations);
+        return;
+    }
 
     auto ast_storage = make_intrusive<ASTStorage>();
     unsigned max_parser_depth_v = static_cast<unsigned>(getContext()->getSettingsRef()[Setting::max_parser_depth]);
