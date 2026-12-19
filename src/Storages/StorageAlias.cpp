@@ -523,6 +523,7 @@ void StorageAlias::forwardAlter(
     /// The row policies of the aliases were checked against the commands as prepared before this lock.
     for (const auto & id : aliases)
         checkRowPoliciesBeforeAlter(id, target_metadata->getColumns(), commands, local_context);
+    checkSelectBeforeAlter(target_storage_id, target_metadata->getColumns(), commands, local_context);
     target_storage->checkAlterIsPossible(commands, local_context);
     if (auto * inner_alias = target_storage->as<StorageAlias>())
         inner_alias->forwardAlter(commands, local_context, target_ddl_guard, std::move(aliases));

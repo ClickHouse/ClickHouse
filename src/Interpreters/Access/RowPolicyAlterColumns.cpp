@@ -166,4 +166,31 @@ void checkRowPoliciesBeforeAlter(const StorageID & table_id, const ColumnsDescri
     }
 }
 
+void checkSelectBeforeAlter(const StorageID & table_id, const ColumnsDescription & columns, const AlterCommands & commands, const ContextPtr & context)
+{
+    /// the submitting replica ran the same commands as the user
+    if (isSecondaryDDLReplay(context))
+        return;
+
+    Names names;
+    for (const auto & command : commands)
+    {
+        if (command.ignore)
+            continue;
+        if (command.type == AlterCommand::RENAME_COLUMN)
+            names.push_back(command.column_name);
+        /// a conversion can move values between subcolumns, e.g. a cast through an unnamed tuple maps elements by position
+        else if (command.type == AlterCommand::MODIFY_COLUMN && command.data_type && !command.add_enum_values)
+        {
+            if (const auto * column = columns.tryGet(command.column_name); !column || !column->type->equals(*command.data_type))
+                names.push_back(command.column_name);
+        }
+    }
+
+    if (!names.empty())
+        context->checkAccess(
+            AccessType::SELECT, table_id.database_name, table_id.table_name,
+            columns.getColumnNamesForSelectAccessCheck(names, context, table_id));
+}
+
 }
