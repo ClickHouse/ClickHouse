@@ -180,7 +180,6 @@ struct AmacFindPolicy
     template <size_t tag, bool present, typename T>
     using RingArray = std::conditional_t<present, std::array<T, amac_ring_size>, Empty<tag>>;
 
-    /// A match whose used flag is being prefetched (see `deferHit`).
     static constexpr bool defers_hits = prefetch_used_flags && !prefetch_asof;
     struct DeferredHit
     {
@@ -277,8 +276,7 @@ struct AmacFindPolicy
     }
 
     /// Prefetches the used flag of a match and frees the slot. The match waits in `ring.deferred` and is handled
-    /// `amac_ring_size` matches later, when the flag has arrived. Parking the slot for another step instead would make
-    /// the slot's next step unpredictable: whether it handles a match or searches.
+    /// `amac_ring_size` matches later, when the flag has arrived.
     ALWAYS_INLINE AmacStepResult deferHit(Ring & ring, size_t s, const Cell * cell, size_t offset)
     {
         __builtin_prefetch(used_flags + offset, 0, 3);
