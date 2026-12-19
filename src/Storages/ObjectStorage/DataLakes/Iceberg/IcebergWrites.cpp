@@ -37,6 +37,7 @@
 #include <Processors/Formats/Impl/AvroRowOutputFormat.h>
 #include <Processors/Transforms/SortingTransform.h>
 #include <Storages/MergeTree/MergeTreeDataWriter.h>
+#include <Storages/MergeTree/StreamFromMergeTreeSnapshot.h>
 #include <Storages/ObjectStorage/DataLakes/Common/AvroForIcebergDeserializer.h>
 #include <Storages/ObjectStorage/DataLakes/DataLakeStorageSettings.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/AvroSchema.h>
@@ -426,7 +427,8 @@ void IcebergWriteSession::readLatestMetadata()
     if (partititon_spec->getArray(Iceberg::f_fields)->size() > 0)
         partitioner = ChunkPartitioner(partititon_spec->getArray(Iceberg::f_fields), current_schema->getArray(Iceberg::f_fields), context, header_with_sort_columns);
 
-    write_column_sketches = shouldWriteIcebergTableStatisticsNdv(context, catalog);
+    write_column_sketches
+        = shouldWriteIcebergTableStatisticsNdv(context, catalog) && canWriteIcebergTableStatisticsNdvOnCurrentSnapshot(metadata);
 }
 
 IcebergWriteSession::~IcebergWriteSession()
@@ -552,12 +554,12 @@ void IcebergStorageSink::consume(Chunk & chunk)
     if (isCancelled() || !chunk.hasRows())
         return;
 
-    if (column_sketches)
-        column_sketches->update(chunk.getColumns());
-
-    /// The partitions and the bounds must describe the stored values.
+    /// The partitions, the bounds and the sketches must describe the stored values.
     if (Poco::toUpper(session->getWriteFormat()) == "ORC")
         ORC::replaceTimestampsStoredAsEpoch(chunk);
+
+    if (column_sketches)
+        column_sketches->update(chunk.getColumns());
 
     size_t start_columns_size = chunk.getNumColumns();
     if (!sort_description.column_names.empty())
@@ -621,10 +623,6 @@ void IcebergStorageSink::consume(Chunk & chunk)
 
 void IcebergStorageSink::commitEarlyIfDue()
 {
-    /// The cursor of an incremental refresh commits atomically with all the data of the refresh.
-    if (context->getStreamingCursor())
-        return;
-
     if (snapshot_interval_ns == 0 || snapshot_watch.elapsedNanoseconds() < snapshot_interval_ns)
         return;
 
@@ -713,8 +711,12 @@ void IcebergStorageSink::finalizeBuffers()
     writer_per_partition_key.clear();
 }
 
-void IcebergWriteSession::commit()
+void IcebergWriteSession::commit(const QuerySnapshotPtr & snapshot)
 {
+    std::optional<String> refresh_cursor;
+    if (snapshot)
+        refresh_cursor = refreshCursorToStorage(getStreamCursor(*snapshot));
+
     std::vector<PartitionWriter *> writers;
     VectorWithMemoryTracking<IcebergColumnSketches::Finished> sketches;
     {
@@ -729,7 +731,7 @@ void IcebergWriteSession::commit()
     }
 
     std::lock_guard lock(commit_mutex);
-    commitWriters(std::move(writers), sketches);
+    commitWriters(std::move(writers), sketches, refresh_cursor);
 }
 
 void IcebergWriteSession::commitEarly(std::vector<PartitionWriter *> writers, IcebergColumnSketches * sketches)
@@ -739,11 +741,11 @@ void IcebergWriteSession::commitEarly(std::vector<PartitionWriter *> writers, Ic
         finished_sketches.push_back(finishColumnSketches(*sketches));
 
     std::lock_guard lock(commit_mutex);
-    commitWriters(std::move(writers), finished_sketches);
+    commitWriters(std::move(writers), finished_sketches, /*refresh_cursor=*/ std::nullopt);
 }
 
 void IcebergWriteSession::commitWriters(
-    std::vector<PartitionWriter *> writers, const VectorWithMemoryTracking<IcebergColumnSketches::Finished> & sketches)
+    std::vector<PartitionWriter *> writers, const VectorWithMemoryTracking<IcebergColumnSketches::Finished> & sketches, const std::optional<String> & refresh_cursor)
 {
     if (writers.empty())
         return;
@@ -802,7 +804,7 @@ void IcebergWriteSession::commitWriters(
                 readLatestMetadata();
             }
 
-            if (initializeMetadata(sketches))
+            if (initializeMetadata(sketches, refresh_cursor))
             {
                 for (auto * partition_writer : writers_to_commit)
                 {
@@ -1090,7 +1092,7 @@ bool mergeManifestsOnAppend(
 
 }
 
-bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<IcebergColumnSketches::Finished> & sketches)
+bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<IcebergColumnSketches::Finished> & sketches, const std::optional<String> & refresh_cursor)
 {
     const auto & resolver = persistent_table_components.path_resolver;
     auto metadata_info = filename_generator.generateMetadataPathWithInfo();
@@ -1107,12 +1109,6 @@ bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<Iceb
         total_data_files += static_cast<Int64>(partition_writer->writer.getDataFiles().size());
         partition_keys.insert(partition_writer->partition_key);
     }
-
-    /// Incremental refreshable-MV write: the streaming source filled the cursor on the query context;
-    /// embed it (as stored) so it commits atomically with these data files. Absent for plain inserts.
-    std::optional<String> refresh_cursor;
-    if (auto streaming_cursor = context->getStreamingCursor())
-        refresh_cursor = refreshCursorToStorage(streaming_cursor->tree);
 
     auto [new_snapshot, manifest_list_path] = MetadataGenerator(metadata, context->getSettingsRef()[Setting::iceberg_metadata_previous_versions_max]).generateNextMetadata(
         filename_generator,
@@ -1163,8 +1159,14 @@ bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<Iceb
             removeWrittenManifests();
     };
 
+    IcebergStatisticsNdvPendingWrite pending_statistics_write;
     try
     {
+        if (write_column_sketches)
+            statistics_file_path = writeIcebergTableStatisticsNdv(
+                sketches, /*union_with_parent=*/ true, metadata, new_snapshot, filename_generator, resolver, object_storage,
+                context, &pending_statistics_write);
+
         ManifestFileCacheKeys parent_manifests;
         std::optional<Iceberg::ManifestCompactionSearcher> compaction_searcher;
         if (auto merge_settings = Iceberg::getManifestMergeSettings(metadata, context->getSettingsRef());
@@ -1304,10 +1306,7 @@ bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<Iceb
             snapshot.writeManifestListToObjectStorage(object_storage, resolver, context);
         }
 
-        if (write_column_sketches)
-            statistics_file_path = writeIcebergTableStatisticsNdv(
-                sketches, /*union_with_parent=*/ true, metadata, new_snapshot, filename_generator, resolver, object_storage,
-                context);
+        pending_statistics_write.wait();
 
         {
             fiu_do_on(FailPoints::iceberg_writes_cleanup,
@@ -1365,6 +1364,7 @@ bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<Iceb
     }
     catch (...)
     {
+        pending_statistics_write.wait();
         /// The snapshot that references the files is published, or may be.
         if (!committed && !commit_outcome_unknown)
             removeDataFilesAndManifests();
