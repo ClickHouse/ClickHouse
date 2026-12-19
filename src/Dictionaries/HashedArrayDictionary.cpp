@@ -848,7 +848,7 @@ void HashedArrayDictionary<dictionary_key_type, sharded>::blockToAttributes(cons
 
                 for (const auto & string_attribute : string_attributes)
                 {
-                    bool value_is_null;
+                    bool value_is_null = false;
                     std::string_view value;
 
                     if (string_attribute.string_column)
