@@ -200,7 +200,7 @@ public:
     {
         allocated -= request.size;
         ++decreases;
-        if (request.removing_allocation)
+        if (request.removing_allocation && request.counted)
         {
             chassert(allocations > 0); // Must have been admitted via `apply(IncreaseRequest)` first
             --allocations;
