@@ -402,10 +402,10 @@ namespace JSONUtils
     {
         try
         {
-            bool as_nullable = format_settings.null_as_default && !isNullableOrLowCardinalityNullable(type);
-
             if (yield_strings)
             {
+                /// Dynamic has no null marker in whole text.
+                const bool as_nullable = format_settings.null_as_default && !isNullableOrLowCardinalityNullable(type) && !isVariant(type);
                 String str;
                 readJSONString(str, in, format_settings.json);
 
@@ -427,6 +427,7 @@ namespace JSONUtils
                 return true;
             }
 
+            const bool as_nullable = format_settings.null_as_default && !canContainNull(*type);
             auto deserialize = [as_nullable, &format_settings, &serialization, &type](IColumn & column_, ReadBuffer & buf) -> bool
             {
                 if (as_nullable)

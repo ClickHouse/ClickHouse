@@ -162,7 +162,7 @@ void TabSeparatedFormatReader::setDataTypes(const DataTypes & types)
 {
     null_as_default_for_field.resize(types.size());
     for (size_t i = 0; i != types.size(); ++i)
-        null_as_default_for_field[i] = format_settings.null_as_default && !isNullableOrLowCardinalityNullable(types[i]);
+        null_as_default_for_field[i] = format_settings.null_as_default && !canContainNull(*types[i]);
 }
 
 template <typename Buffer>

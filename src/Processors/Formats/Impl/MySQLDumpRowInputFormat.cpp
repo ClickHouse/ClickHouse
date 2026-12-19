@@ -640,7 +640,7 @@ bool MySQLDumpRowInputFormat::readField(IColumn & column, size_t column_idx)
         return true;
     }
 
-    if (format_settings.null_as_default && !isNullableOrLowCardinalityNullable(type))
+    if (format_settings.null_as_default && !canContainNull(*type))
         return SerializationNullable::deserializeNullAsDefaultOrNestedTextQuoted(column, *in, format_settings, serialization, type.get());
 
     serialization->deserializeTextQuoted(column, *in, format_settings);

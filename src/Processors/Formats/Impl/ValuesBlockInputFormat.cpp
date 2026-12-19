@@ -73,7 +73,7 @@ ValuesBlockInputFormat::ValuesBlockInputFormat(
 {
     null_as_default_for_column.resize(num_columns);
     for (size_t i = 0; i < num_columns; ++i)
-        null_as_default_for_column[i] = format_settings.null_as_default && !isNullableOrLowCardinalityNullable(types[i]);
+        null_as_default_for_column[i] = format_settings.null_as_default && !canContainNull(*types[i]);
 }
 
 /// Can be used in fileSegmentationEngine for parallel parsing of Values

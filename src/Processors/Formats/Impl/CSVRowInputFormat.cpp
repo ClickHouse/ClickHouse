@@ -374,7 +374,7 @@ void CSVFormatReader::setDataTypes(const DataTypes & types)
         keep_empty_value_for_field[i] = format_settings.csv.missing_nullable_as_empty_string
             && isNullableOrLowCardinalityNullable(types[i]) && isString(removeLowCardinalityAndNullable(types[i]));
 
-        null_as_default_for_field[i] = format_settings.null_as_default && !isNullableOrLowCardinalityNullable(types[i])
+        null_as_default_for_field[i] = format_settings.null_as_default && !canContainNull(*types[i])
             && !isCSVSeparateColumnsTuple(types[i], format_settings);
     }
 }

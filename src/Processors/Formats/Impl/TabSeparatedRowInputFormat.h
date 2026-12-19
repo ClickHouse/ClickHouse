@@ -105,8 +105,8 @@ private:
     bool is_raw;
     bool first_row = true;
 
-    /// Whether a `NULL` is read as the default value of the type (`input_format_null_as_default` for a column that is not
-    /// `Nullable`), for every column of the header.
+    /// Whether a `NULL` is read as the default value of the type (`input_format_null_as_default` for a column whose type
+    /// cannot contain `NULL`), for every column of the header.
     VectorWithMemoryTracking<UInt8> null_as_default_for_field;
 };
 

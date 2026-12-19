@@ -785,7 +785,7 @@ bool FreeformRowInputFormat::readField(unsigned index, MutableColumns & columns)
             /// The remainder of a line was taken verbatim, so it is read as a whole text: a `Raw`
             /// reader would stop at a tab, and an `Escaped` one would decode escape sequences that
             /// were never meant as such.
-            if (format_settings.null_as_default && !isNullableOrLowCardinalityNullable(type))
+            if (format_settings.null_as_default && !isNullableOrLowCardinalityNullable(type) && !isVariant(type))
                 read = SerializationNullable::deserializeNullAsDefaultOrNestedWholeText(*columns[target], field_buf, format_settings, serializations[target], type.get());
             else
                 serializations[target]->deserializeWholeText(*columns[target], field_buf, format_settings);

@@ -123,8 +123,8 @@ protected:
     /// once in `setDataTypes` rather than for every empty field of every row.
     VectorWithMemoryTracking<UInt8> keep_empty_value_for_field;
 
-    /// Whether a `NULL` is read as the default value of the type (`input_format_null_as_default` for a column that is not
-    /// `Nullable` and not a tuple read from separate columns), for every column of the header.
+    /// Whether a `NULL` is read as the default value of the type (`input_format_null_as_default` for a column whose type
+    /// cannot contain `NULL` and that is not a tuple read from separate columns), for every column of the header.
     VectorWithMemoryTracking<UInt8> null_as_default_for_field;
 
     /// Whether `IDataType::insertDefaultInto` of the column type only calls `IColumn::insertDefault`, for every column of the header.
