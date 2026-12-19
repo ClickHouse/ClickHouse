@@ -199,7 +199,6 @@ void ParquetV3BlockInputFormat::prefetch()
     readFileFooterIfNeeded();
 }
 
-/// The thread pools of the readers of `Parquet` of a query, set up by whichever reader comes first.
 static void initParquetRunners(FormatParserSharedResources & parser_shared_resources, const FormatSettings & format_settings)
 {
     parser_shared_resources.initOnce([&]
@@ -778,10 +777,7 @@ Chunk ParquetFullyCachedInputFormat::read()
 namespace
 {
 
-/// The columns of a block to copy out of the columns cache, taken one by one by the thread that reads from the format
-/// and by the tasks of the parsing threads. Shared with the tasks: a task that starts after every column is taken (e.g.
-/// one that waited for a thread of the pool) touches nothing but this and returns, so the thread that reads from the
-/// format waits only for the copies that are being made, not for the tasks.
+/// Shared with the tasks: one that starts after the last column is taken touches only this object, not the block.
 struct ColumnCopiesFromCache
 {
     ColumnCopiesFromCache(
@@ -793,11 +789,9 @@ struct ColumnCopiesFromCache
     {
     }
 
-    /// Not used after the last column is copied, see `wait`.
     Parquet::Reader & reader;
     const Parquet::Reader::RowGroup & row_group;
     Parquet::Reader::RowSubgroup & row_subgroup;
-    /// The positions of the columns in the block.
     const VectorWithMemoryTracking<size_t> columns;
 
     std::atomic<size_t> next_column {0};
@@ -834,7 +828,6 @@ struct ColumnCopiesFromCache
         }
     }
 
-    /// Returns the first exception of a copy.
     std::exception_ptr wait()
     {
         UniqueLock lock(mutex);
@@ -844,7 +837,6 @@ struct ColumnCopiesFromCache
     }
 };
 
-/// A thread copies at least this much, so that a block of a few or small columns is copied by one thread.
 constexpr double min_bytes_to_copy_from_cache_per_thread = 1 << 20;
 
 }
@@ -852,11 +844,6 @@ constexpr double min_bytes_to_copy_from_cache_per_thread = 1 << 20;
 void ParquetFullyCachedInputFormat::copyColumnsFromCacheInParallel(
     const Parquet::Reader::RowGroup & row_group, Parquet::Reader::RowSubgroup & row_subgroup)
 {
-    /// A block that is a whole chunk of the cache shares the columns with the cache and has nothing to copy. A smaller
-    /// block (see `Reader::intersectColumnIndexResultsAndInitSubgroups`) has its rows copied out of the chunks, which
-    /// for a file of many columns takes longer than decoding them by all the parsing threads. But when many files are
-    /// read at the same time (e.g. many small files), the sources already read them in parallel, and the share of the
-    /// parsing threads of each reader is a single thread: then nothing is started, and the copies stay on this thread.
     if (!parser_shared_resources)
         return;
     const size_t threads_per_reader = parser_shared_resources->getParsingThreadsPerReader();
@@ -891,7 +878,6 @@ void ParquetFullyCachedInputFormat::copyColumnsFromCacheInParallel(
 
     /// If this throws, no task has run: `bulkSchedule` removes them all from the queue.
     runner.bulkSchedule(std::move(tasks));
-    /// The tasks that have taken a column use the subgroup until they have copied it, so this thread waits for them.
     copies->run();
     if (auto exception = copies->wait())
         std::rethrow_exception(exception);

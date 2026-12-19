@@ -239,9 +239,7 @@ public:
 private:
     Chunk read() override;
 
-    /// Copies the rows of the block out of the cached chunks of its columns on the parsing threads of the query,
-    /// if there is enough to copy and this reader has a share of the threads. Otherwise `Reader::formChunk`
-    /// copies them on this thread.
+    /// Copies the columns of the block out of the cache on the parsing threads, or leaves them to `Reader::formChunk`.
     void copyColumnsFromCacheInParallel(const Parquet::Reader::RowGroup & row_group, Parquet::Reader::RowSubgroup & row_subgroup);
 
     Parquet::Reader reader;
