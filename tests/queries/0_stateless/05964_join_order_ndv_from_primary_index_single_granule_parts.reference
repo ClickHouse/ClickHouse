@@ -1,0 +1,5 @@
+One part of two granules with a single value and 128 parts of one granule with unique values: no estimate
+1
+24576
+A part with 1000 values in runs longer than a granule and a part of one granule with fewer rows: an estimate
+1
