@@ -354,7 +354,7 @@ void ASTFunction::finishFormatWithWindow(WriteBuffer & ostr, const FormatSetting
     ostr << " OVER ";
     if (!window_name.empty())
     {
-        ostr << backQuoteIfNeed(window_name);
+        settings.writeIdentifier(ostr, window_name, /*ambiguous=*/false);
     }
     else
     {
