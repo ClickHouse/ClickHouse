@@ -328,7 +328,7 @@ private:
 
 
 /// Appends the values as TSV rows in the form of `system.asynchronous_metric_log`.
-/// For `Protocol::OTLP` the rows are `event_time, metric, key_label, key, value` instead: they are converted
+/// For `Protocol::OTLP` the values are not rounded and the rows are `event_time, metric, key_label, key, value` instead: they are converted
 /// to an OTLP request only when they are sent (see `rowsToOTLP`), so that `Sender` keeps, limits and retries
 /// the pending data in the same way for both protocols.
 void formatRows(
@@ -358,7 +358,11 @@ void formatRows(
         writeChar('\t', out);
         writeEscapedString(key, out);
         writeChar('\t', out);
-        writeFloatText(std::round(value * precision) / precision, out);
+        /// An OTLP receiver stores the values as they are, so they are sent in full precision.
+        if (options.protocol == Protocol::OTLP)
+            writeFloatText(value, out);
+        else
+            writeFloatText(std::round(value * precision) / precision, out);
         writeChar('\n', out);
     };
 
@@ -419,7 +423,7 @@ void writeStringAttribute(std::string_view key, std::string_view value, WriteBuf
 /// (`ExportMetricsServiceRequest`): one resource with `service.name` and `host.name`, one gauge per metric,
 /// and one data point per row. The key of a key-value metric becomes an attribute named by its label (`cpu`,
 /// `device`, ...), as in the Prometheus endpoint of the server.
-std::string rowsToOTLP(const std::string & rows, const Options & options)
+std::string rowsToOTLP(std::string_view rows, const Options & options)
 {
     struct DataPoint
     {
@@ -446,9 +450,7 @@ std::string rowsToOTLP(const std::string & rows, const Options & options)
         assertChar('\t', in);
         readFloatTextPrecise(point.value, in);
         assertChar('\n', in);
-        /// The rounding in `formatRows` may overflow, and JSON has no infinity.
-        if (std::isfinite(point.value))
-            metrics[metric].push_back(std::move(point));
+        metrics[metric].push_back(std::move(point));
     }
 
     std::string request;
@@ -592,17 +594,25 @@ private:
             bool stopping = quit;
             lock.unlock();
 
-            bool sent = false;
+            /// The data is sent in one or more requests. The requests before a failed one were accepted,
+            /// so only the rest is kept for the next attempt.
+            size_t sent_bytes = 0;
             try
             {
-                send(data);
-                sent = true;
+                while (sent_bytes < data.size())
+                {
+                    std::string_view request_rows = getRequestRows(data, sent_bytes);
+                    send(request_rows);
+                    sent_bytes += request_rows.size();
+                }
             }
             catch (...)
             {
                 LOG_ERROR(log, "Cannot send metrics, will retry with the next batch: {}", getCurrentExceptionMessage(/* with_stacktrace = */ false));
                 session = nullptr;
             }
+            const bool sent = sent_bytes == data.size();
+            data.erase(0, sent_bytes);
 
             lock.lock();
             if (!sent && !stopping)
@@ -619,6 +629,22 @@ private:
             if (stopping)
                 return;
         }
+    }
+
+    /// The rows of the next request, starting at `offset` of the pending data. A ClickHouse server gets all of it
+    /// in one insert. An OTLP request gets at most `max_otlp_request_rows_bytes` of whole rows, so that the backlog
+    /// after an outage is sent in several requests instead of one that the receiver rejects for its size every time.
+    std::string_view getRequestRows(const std::string & data, size_t offset) const
+    {
+        std::string_view rows = std::string_view(data).substr(offset);
+        if (options.protocol != Protocol::OTLP || rows.size() <= max_otlp_request_rows_bytes)
+            return rows;
+
+        /// Every row ends with a newline. A row longer than the limit is sent alone.
+        size_t end = rows.rfind('\n', max_otlp_request_rows_bytes - 1);
+        if (end == std::string_view::npos)
+            end = rows.find('\n');
+        return rows.substr(0, end + 1);
     }
 
     Poco::Net::HTTPClientSession & getSession()
@@ -642,12 +668,12 @@ private:
         return *session;
     }
 
-    void send(const std::string & data)
+    void send(std::string_view data)
     {
         std::string otlp_request;
         if (options.protocol == Protocol::OTLP)
             otlp_request = rowsToOTLP(data, options);
-        const std::string & payload = options.protocol == Protocol::OTLP ? otlp_request : data;
+        std::string_view payload = options.protocol == Protocol::OTLP ? std::string_view(otlp_request) : data;
 
         compressed.resize(ZSTD_compressBound(payload.size()));
         size_t compressed_size = ZSTD_compress(compressed.data(), compressed.size(), payload.data(), payload.size(), /* compressionLevel = */ 3);
@@ -706,6 +732,10 @@ private:
 
         LOG_DEBUG(log, "Sent {} bytes ({} compressed) in {:.3f} sec", payload.size(), compressed.size(), watch.elapsedSeconds());
     }
+
+    /// The JSON of a row is 2-3 times longer than its TSV, so a request is a few MiB, well below the limit of 20 MiB
+    /// of the decompressed body that the OpenTelemetry Collector has by default (`max_request_body_size`).
+    static constexpr size_t max_otlp_request_rows_bytes = 2 << 20;
 
     const Options & options;
     LoggerPtr log;
