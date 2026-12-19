@@ -24,6 +24,7 @@
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnTuple.h>
 #include <DataTypes/DataTypeFixedString.h>
+#include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
@@ -583,8 +584,8 @@ void Set::recordDynamicFixedStringWidths(const IColumn & column)
     };
 
     const auto & variants = assert_cast<const DataTypeVariant &>(*dynamic.getVariantInfo().variant_type).getVariants();
-    for (ColumnVariant::Discriminator discriminator = 0; discriminator < variants.size(); ++discriminator)
-        if (!dynamic.getVariantColumn().getVariantByGlobalDiscriminator(discriminator).empty())
+    for (size_t discriminator = 0; discriminator < variants.size(); ++discriminator)
+        if (!dynamic.getVariantColumn().getVariantByGlobalDiscriminator(static_cast<ColumnVariant::Discriminator>(discriminator)).empty())
             record_width(variants[discriminator]);
 
     const auto & shared = dynamic.getSharedVariant();
@@ -624,6 +625,8 @@ bool Set::insertFromColumnsImpl(const Columns & columns, SetKeyColumns & holder,
 
     if (keys_size == 1 && isDynamic(data_types.front()))
         recordDynamicFixedStringWidths(*holder.key_columns.front());
+    else if (keys_size > 1 || isTuple(data_types.front()))
+        recordTupleWidths(holder.key_columns);
 
     if (!disk_set_builder && isSpillNeededBeforeInsert(holder.key_columns, rows))
         spillWhileBuilding("the projected growth of the set exceeds the memory left under the spill threshold");
@@ -771,7 +774,7 @@ ColumnPtr Set::castToKeyType(const ColumnWithTypeAndName & column, size_t key, C
     ColumnPtr result;
     /// A literal `Nullable(String)` set can now retain `FixedString` alternatives in `Dynamic`.
     /// Keep its NULL probe when `transform_null_in` is enabled.
-    const bool keep_nullable_string_in_dynamic = transform_null_in && !dynamic_fixed_string_widths.empty()
+    const bool keep_nullable_string_in_dynamic = transform_null_in && isDynamic(key_type) && (!dynamic_fixed_string_widths.empty() || !tuple_widths.empty())
         && isString(removeNullable(probe.type));
     if (canContainNull(*key_type) && !key_type->isNullable() && (!probe.type->isNullable() || keep_nullable_string_in_dynamic))
     {
@@ -887,6 +890,9 @@ ColumnPtr Set::execute(const ColumnsWithTypeAndName & columns, bool negative) co
 
     executeKeyColumns(key_columns, vec_res, negative, null_map);
 
+    if (!tuple_widths.empty())
+        matchTupleKeys(columns, key_columns, vec_res, negative, null_map);
+
     if (!dynamic_fixed_string_widths.empty() && isString(removeLowCardinalityAndNullable(columns.front().type)))
     {
         ColumnPtr probe = columns.front().column->convertToFullColumnIfConst()->convertToFullColumnIfLowCardinality();
@@ -914,6 +920,149 @@ void Set::executeKeyColumns(
         executeDiskSet(key_columns, result, negative, null_map);
     else
         data->callOnMethod([&](auto & method) { executeImpl(method, key_columns, result, negative, result.size(), null_map); });
+}
+
+/// Keep only combinations present in a stored row. Taking the Cartesian product of
+/// independent width sets would make a wide tuple prohibitively expensive to probe.
+void Set::recordTupleWidths(const ColumnRawPtrs & keys)
+{
+    VectorWithMemoryTracking<std::pair<size_t, const ColumnDynamic *>> dynamic_keys;
+    for (size_t i = 0; i < keys.size(); ++i)
+    {
+        const IColumn * field = keys[i];
+        if (keys.size() == 1)
+        {
+            const auto * tuple = typeid_cast<const ColumnTuple *>(field);
+            if (!tuple || tuple->getColumns().size() != 1)
+                return;
+            field = &tuple->getColumn(0);
+        }
+        if (const auto * dynamic = typeid_cast<const ColumnDynamic *>(field))
+            dynamic_keys.emplace_back(i, dynamic);
+    }
+    if (dynamic_keys.empty())
+        return;
+
+    Widths widths(keys.size());
+    for (size_t row = 0; row < keys.front()->size(); ++row)
+    {
+        bool found = false;
+        for (const auto & [i, dynamic] : dynamic_keys)
+        {
+            const auto type = dynamic->getTypeAt(row);
+            const auto * fixed = typeid_cast<const DataTypeFixedString *>(type.get());
+            widths[i] = fixed ? fixed->getN() : 0;
+            found |= fixed != nullptr;
+        }
+        if (found)
+            tuple_widths.insert(widths);
+    }
+}
+
+void Set::matchTupleKeys(
+    const ColumnsWithTypeAndName & columns, const ColumnRawPtrs & keys,
+    ColumnUInt8::Container & result, bool negative, std::optional<NullMapView> null_map) const
+{
+    const bool packed = keys.size() == 1;
+    Columns probes(keys.size());
+    for (size_t i = 0; i < keys.size(); ++i)
+    {
+        auto type = columns[i].type;
+        ColumnPtr probe = columns[i].column->convertToFullColumnIfConst();
+        if (packed)
+        {
+            const auto * tuple = typeid_cast<const DataTypeTuple *>(type.get());
+            if (!tuple || tuple->getElements().size() != 1)
+                return;
+            type = tuple->getElements().front();
+            probe = assert_cast<const ColumnTuple &>(*probe).getColumnPtr(0);
+        }
+        if (isString(removeLowCardinalityAndNullable(type)))
+            probes[i] = probe->convertToFullColumnIfLowCardinality();
+    }
+
+    const auto context = CurrentThread::tryGetQueryContext();
+    const auto status = context ? context->getProcessListElementSafe() : nullptr;
+    for (const auto & widths : tuple_widths)
+    {
+        /// Cast and probe in batches. Only String positions of
+        /// this width pattern need padding. Keep the other keys in the same order.
+        VectorWithMemoryTracking<size_t> padded;
+        size_t bytes_per_row = 0;
+        for (size_t i = 0; i < keys.size(); ++i)
+        {
+            if (widths[i] && probes[i])
+            {
+                padded.push_back(i);
+                bytes_per_row += widths[i];
+            }
+        }
+        if (padded.empty())
+            continue;
+
+        const size_t batch_size = std::clamp<size_t>((1 << 20) / bytes_per_row, 1, 4096);
+        for (size_t begin = 0; begin < result.size(); begin += batch_size)
+        {
+            if (status && !status->checkTimeLimit())
+                throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Timeout exceeded while matching Dynamic tuple keys in IN");
+
+            auto selector = ColumnUInt64::create();
+            auto & rows = selector->getData();
+            const size_t end = std::min(begin + batch_size, result.size());
+            rows.reserve(end - begin);
+            for (size_t row = begin; row < end; ++row)
+            {
+                if (result[row] != negative || (null_map && (*null_map)[row]))
+                    continue;
+
+                if (std::ranges::all_of(padded, [&](size_t i)
+                    {
+                        if (probes[i]->isNullAt(row))
+                            return false;
+                        const auto bytes = probes[i]->getDataAt(row);
+                        return bytes.size() <= widths[i] || bytes.find_first_not_of('\0', widths[i]) == std::string_view::npos;
+                    }))
+                    rows.push_back(row);
+            }
+            if (rows.empty())
+                continue;
+
+            Columns owned(keys.size());
+            ColumnRawPtrs candidate;
+            candidate.reserve(keys.size());
+            for (size_t i = 0; i < keys.size(); ++i)
+            {
+                const size_t width = widths[i];
+                if (width && probes[i])
+                {
+                    auto fixed = ColumnFixedString::create(width);
+                    fixed->reserve(rows.size());
+                    for (const auto row : rows)
+                    {
+                        const auto prefix = probes[i]->getDataAt(row).substr(0, width);
+                        fixed->insertData(prefix.data(), prefix.size());
+                    }
+                    const auto target = packed
+                        ? assert_cast<const DataTypeTuple &>(*data_types[i]).getElements().front()
+                        : data_types[i];
+                    auto value = castColumnAccurate({std::move(fixed), make_intrusive<DataTypeFixedString>(width), ""}, target, cast_cache.get());
+                    if (packed)
+                        owned[i] = ColumnTuple::create(Columns{value});
+                    else
+                        owned[i] = value;
+                }
+                else
+                    owned[i] = keys[i]->index(*selector, 0);
+                candidate.push_back(owned[i].get());
+            }
+
+            ColumnUInt8::Container matches(rows.size());
+            executeKeyColumns(candidate, matches, false, std::nullopt);
+            for (size_t i = 0; i < rows.size(); ++i)
+                if (matches[i])
+                    result[rows[i]] = !negative;
+        }
+    }
 }
 
 void Set::matchDynamicFixedStringKeys(
@@ -957,7 +1106,8 @@ void Set::matchDynamicFixedStringKeys(
                     continue;
                 }
 
-                fixed->insertData(bytes.data(), std::min(bytes.size(), width));
+                const auto prefix = bytes.substr(0, width);
+                fixed->insertData(prefix.data(), prefix.size());
                 candidates.push_back(row);
             }
 
@@ -983,7 +1133,7 @@ void Set::matchDynamicFixedStringKeys(
 bool Set::hasDynamicFixedStringKeys() const
 {
     std::shared_lock lock(rwlock);
-    return !dynamic_fixed_string_widths.empty();
+    return !dynamic_fixed_string_widths.empty() || !tuple_widths.empty();
 }
 
 bool Set::hasNull() const

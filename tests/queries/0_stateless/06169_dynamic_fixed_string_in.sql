@@ -47,3 +47,36 @@ SELECT hex(s) FROM dynamic_fixed_string_in WHERE s IN (x) ORDER BY s;
 WITH CAST(toFixedString('ab', 3) AS Dynamic) AS x
 SELECT hex(s) FROM dynamic_fixed_string_in WHERE s IN (SELECT x) ORDER BY s;
 DROP TABLE dynamic_fixed_string_in;
+
+WITH CAST(toFixedString('ab', 3) AS Dynamic) AS x
+SELECT ('ab', 1) = (x, 1), ('ab', 1) IN ((x, 1)), ('ab', 1) IN (SELECT x, 1),
+       ('ab', 2) NOT IN (SELECT x, 1), tuple('ab') IN (SELECT tuple(x));
+
+WITH CAST(toFixedString('ab', 3) AS Dynamic) AS x, CAST(toFixedString('c', 4) AS Dynamic) AS y
+SELECT ('ab', 'c') IN ((x, y)), ('ab', 'c') IN (SELECT x, y), ('ab', 'd') IN (SELECT x, y);
+
+WITH CAST(toFixedString('ab', 2) AS Dynamic) AS x
+SELECT s IN (x, NULL), n IN (x, NULL)
+FROM (SELECT materialize('ab') AS s, materialize(CAST(NULL AS Nullable(String))) AS n)
+SETTINGS transform_null_in = 1;
+
+-- Packed tuples, mixed alternatives, shared variants and nullable probes.
+WITH CAST(toFixedString('ab', 3) AS Dynamic) AS x
+SELECT tuple('ab') IN (tuple(x)), tuple('ab') NOT IN (tuple(x)), tuple('ab') IN (SELECT tuple(x));
+WITH CAST(toFixedString('ab', 3) AS Dynamic) AS x
+SELECT ('ab', 1) IN ((x, 1),('xy', 2)), ('xy', 2) IN ((x, 1),('xy', 2)), ('xy\0',2) IN ((x, 1),('xy', 2));
+WITH CAST(toFixedString('ab', 3) AS Dynamic(max_types=0)) AS x
+SELECT ('ab', 1) IN ((x, 1)), ('ab', 1) IN (SELECT x, 1);
+WITH CAST(toFixedString('ab', 3) AS Dynamic) AS x
+SELECT (toNullable('ab'), 1) IN ((x, 1)), (toLowCardinality('ab'), 1) IN (SELECT x, 1);
+WITH CAST(toFixedString('ab', 3) AS Dynamic) AS x
+SELECT (toNullable('ab'), 1) IN ((x, 1)), (CAST(NULL AS Nullable(String)), 1) IN ((x, 1),(NULL,1)) SETTINGS transform_null_in=1;
+
+-- Probe across a batch boundary. Compare the fields separately so trailing zeros
+-- are handled by the String / FixedString comparison for each Dynamic value.
+WITH CAST(toFixedString('ab', 3) AS Dynamic) AS x,
+     arrayElement(['ab', 'ab\0', 'ab\0\0', 'ab\0z', 'ac', ''], number % 6 + 1) AS s,
+     number % 5 AS u
+SELECT countIf((s = x AND u = 1) != ((s, u) IN ((x, 1)))),
+       countIf((s = x AND u = 1) = ((s, u) NOT IN (SELECT x, 1)))
+FROM numbers(10000);

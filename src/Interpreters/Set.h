@@ -226,6 +226,12 @@ private:
 
     /// Widths of the `FixedString` alternatives in a single `Dynamic` key.
     SetWithMemoryTracking<size_t> dynamic_fixed_string_widths;
+    using Widths = VectorWithMemoryTracking<size_t>;
+    SetWithMemoryTracking<Widths> tuple_widths;
+    void recordTupleWidths(const ColumnRawPtrs & keys);
+    void matchTupleKeys(
+        const ColumnsWithTypeAndName & columns, const ColumnRawPtrs & keys,
+        ColumnUInt8::Container & result, bool negative, std::optional<NullMapView> null_map) const;
 
     /// Types for set_elements.
     DataTypes set_elements_types;

@@ -161,7 +161,8 @@ FutureSetFromTuple::FutureSetFromTuple(
     set->insertFromColumns(columns, set_key_columns);
     set->finishInsert();
 
-    for (const auto & type : set->getElementsTypes())
+    /// Serialized sets with identical stored Dynamic types may retain different NULL rows.
+    for (const auto & type : getLookupTypes())
     {
         auto name = type->getName();
         hash = CityHash_v1_0_2::CityHash128WithSeed(name.data(), name.size(), hash);

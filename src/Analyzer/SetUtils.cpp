@@ -155,11 +155,11 @@ ColumnsWithTypeAndName buildStringSetWithDynamicFixedStrings(
         auto converted = convertColumnToTypeCheckEnum(*member.column, member.type, lhs_type, params.forbid_unknown_enum_values);
         if (converted && (!(*converted)->isNullAt(0) || (params.transform_null_in && canContainNull(*lhs_type))))
         {
-            auto dynamic = castColumnAccurate({std::move(*converted), lhs_type, ""}, dynamic_type);
+            auto dynamic = castColumnAccurate({*converted, lhs_type, ""}, dynamic_type);
             column->insertFrom(*dynamic, 0);
         }
     }
-    return {{std::move(column), std::move(dynamic_type), ""}};
+    return {{std::move(column), dynamic_type, ""}};
 }
 
 /// Whether a whole `source`-typed column can be converted to `lhs_type` with one accurate batch cast
@@ -289,6 +289,29 @@ ColumnsWithTypeAndName createBlockFromCollection(
         if (isString(removeNullable(lhs_type)) && std::ranges::any_of(members, isDynamicFixedStringMember))
             return buildStringSetWithDynamicFixedStrings(members, lhs_type, params);
 
+        /// A one-field tuple stays a single key. Preserve the wrapper on both sides.
+        if (const auto * tuple = typeid_cast<const DataTypeTuple *>(lhs_type.get());
+            tuple && tuple->getElements().size() == 1 && isString(tuple->getElements().front()))
+        {
+            SetMembers fields;
+            fields.reserve(members.size());
+            for (const auto & member : members)
+            {
+                const auto * rhs = getTupleType(member.type);
+                if (!rhs || rhs->getElements().size() != 1 || member.column->isNullAt(0))
+                    break;
+                ColumnPtr holder;
+                const auto & value = getMemberTuple(member.column, holder);
+                fields.push_back({value.getColumnPtr(0), rhs->getElements().front()});
+            }
+            if (fields.size() == members.size() && std::ranges::any_of(fields, isDynamicFixedStringMember))
+            {
+                auto nested = buildStringSetWithDynamicFixedStrings(fields, tuple->getElements().front(), params);
+                auto type = make_intrusive<DataTypeTuple>(DataTypes{nested.front().type});
+                return {{ColumnTuple::create(Columns{nested.front().column}), type, ""}};
+            }
+        }
+
         /// For `Nullable(Tuple(...))` we process tuple members element-by-element:
         /// - to correctly skip unknown enum literals when `validate_enum_literals_in_operators = 0`
         /// - to skip members with a NULL field that the key's non-nullable field cannot hold; a NULL field
@@ -402,10 +425,25 @@ ColumnsWithTypeAndName createBlockFromCollection(
         return res;
     }
 
+    /// Retain Dynamic alternatives only in positions that require mixed string comparison.
+    DataTypes storage_types = lhs_unpacked_types;
+    for (const auto & member : members)
+    {
+        const auto * tuple = getTupleType(member.type);
+        if (!tuple || tuple->getElements().size() != num_elements || member.column->isNullAt(0))
+            continue;
+        ColumnPtr holder;
+        const auto & fields = getMemberTuple(member.column, holder);
+        for (size_t i = 0; i < num_elements; ++i)
+            if (isString(removeNullable(storage_types[i]))
+                && isDynamicFixedStringMember({fields.getColumnPtr(i), tuple->getElements()[i]}))
+                storage_types[i] = make_intrusive<DataTypeDynamic>();
+    }
+
     MutableColumns columns(num_elements);
     for (size_t i = 0; i < num_elements; ++i)
     {
-        columns[i] = lhs_unpacked_types[i]->createColumn();
+        columns[i] = storage_types[i]->createColumn();
         columns[i]->reserve(members.size());
     }
 
@@ -434,6 +472,13 @@ ColumnsWithTypeAndName createBlockFromCollection(
         size_t i = 0;
         for (; i < num_elements; ++i)
         {
+            if (storage_types[i] != lhs_unpacked_types[i]
+                && isDynamicFixedStringMember({member_tuple.getColumnPtr(i), rhs_element_unpacked_types[i]}))
+            {
+                converted_row[i] = member_tuple.getColumnPtr(i);
+                continue;
+            }
+
             auto converted = convertColumnToTypeCheckEnum(
                 *member_tuple.getColumnPtr(i), rhs_element_unpacked_types[i], lhs_unpacked_types[i], params.forbid_unknown_enum_values);
             if (!converted)
@@ -443,7 +488,9 @@ ColumnsWithTypeAndName createBlockFromCollection(
             if ((*converted)->isNullAt(0) && !need_insert_null)
                 break;
 
-            converted_row[i] = std::move(*converted);
+            converted_row[i] = storage_types[i] == lhs_unpacked_types[i]
+                ? *converted
+                : castColumnAccurate({*converted, lhs_unpacked_types[i], ""}, storage_types[i]);
         }
 
         if (i == num_elements)
@@ -456,7 +503,7 @@ ColumnsWithTypeAndName createBlockFromCollection(
     ColumnsWithTypeAndName res(num_elements);
     for (size_t i = 0; i < num_elements; ++i)
     {
-        res[i].type = lhs_unpacked_types[i];
+        res[i].type = storage_types[i];
         res[i].column = std::move(columns[i]);
     }
 
