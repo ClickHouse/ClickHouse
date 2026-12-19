@@ -1,6 +1,7 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/FilterDescription.h>
 #include <Interpreters/ActionsDAG.h>
+#include <Interpreters/ActionsDAGTraversal.h>
 #include <Common/MapWithMemoryTracking.h>
 #include <Functions/FunctionsLogical.h>
 #include <Functions/FunctionsMiscellaneous.h>
@@ -229,14 +230,20 @@ std::optional<ActionsDAG> tryToExtractPartialPredicate(
     const ActionsDAG & original_dag,
     const std::string & filter_name,
     const Names & available_columns,
+    size_t max_expanded_size,
     bool only_conditions_safe_on_more_rows = false);
 std::optional<ActionsDAG> tryToExtractPartialPredicate(
     const ActionsDAG & original_dag,
     const std::string & filter_name,
     const Names & available_columns,
+    size_t max_expanded_size,
     bool only_conditions_safe_on_more_rows)
 {
     if (!original_dag.tryFindInOutputs(filter_name))
+        return {};
+
+    /// The extraction walks the filter per path.
+    if (isExpandedSizeAbove(original_dag.tryFindInOutputs(filter_name), max_expanded_size))
         return {};
 
     ActionsDAG full_dag = original_dag.clone();
