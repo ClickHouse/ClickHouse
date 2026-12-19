@@ -184,11 +184,21 @@ private:
                 size_t cur = 0;
                 const char * data = input.data();
                 size_t length = input.size();
-                String token;
+                String token_buffer;
+                std::string_view token;
 
-                while (cur < length && tokenizer_.nextInStringLike(data, length, cur, token))
+                while (cur < length && tokenizer_.nextInStringLikeView(data, length, cur, token_buffer, token))
                 {
-                    column_result.insertData(token.data(), token.size());
+                    if (token.size() <= 16 && token.data() != token_buffer.data())
+                    {
+                        /// The token is a slice of the input column, which has 15 bytes of right padding.
+                        const size_t new_size = result_chars.size() + token.size();
+                        result_chars.resize(new_size);
+                        memcpySmallAllowReadWriteOverflow15(result_chars.data() + new_size - token.size(), token.data(), token.size());
+                        result_offsets.push_back(new_size);
+                    }
+                    else
+                        column_result.insertData(token.data(), token.size());
                 }
             }
             else
