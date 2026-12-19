@@ -59,6 +59,9 @@
 #include <Processors/QueryPlan/LimitStep.h>
 #include <Common/VectorWithMemoryTracking.h>
 
+#include <deque>
+#include <unordered_map>
+
 namespace DB
 {
 namespace Setting
@@ -347,7 +350,7 @@ std::pair<ActionsDAG, CorrelatedSubtrees> buildActionsDAGFromExpressionNode(
     const QueryTreeNodePtr & expression_node,
     const ColumnsWithTypeAndName & input_columns,
     const PlannerContextPtr & planner_context,
-    const ColumnNodePtrWithHashSet & correlated_columns_set,
+    const ColumnNodePtrWithLocalHashSet & correlated_columns_set,
     bool use_column_identifier_as_action_node_name)
 {
     ActionsDAG action_dag(input_columns);
@@ -742,7 +745,8 @@ QueryTreeNodePtr buildFilterQueryTree(ASTPtr filter_expression,
         const TableExpressionNodePtr & table_expression,
         const ContextPtr & query_context,
         bool view_source_in_subqueries,
-        bool check_access_rights)
+        bool check_access_rights,
+        bool allow_compound_table_identifier_qualification)
 {
     /// If the filter expression is a standalone subquery (e.g. ROW POLICY
     /// USING (SELECT 1)), wrap it with notEquals(<subquery>, 0) so that
@@ -779,7 +783,8 @@ QueryTreeNodePtr buildFilterQueryTree(ASTPtr filter_expression,
 
     /// The filter reads the source table only in its subqueries, which read the view source iff `view_source_in_subqueries`.
     auto view_source = getViewSourceIfRead(query_context, view_source_in_subqueries);
-    QueryAnalysisPass query_analysis_pass(table_expression, /*only_analyze_=*/ false, view_source, view_source_in_subqueries);
+    QueryAnalysisPass query_analysis_pass(
+        table_expression, /*only_analyze_=*/ false, view_source, view_source_in_subqueries, allow_compound_table_identifier_qualification);
     query_analysis_pass.run(filter_query_tree, query_context);
 
     if (check_access_rights)
@@ -834,7 +839,7 @@ FilterDAGInfo buildFilterInfo(QueryTreeNodePtr filter_query_tree,
 
     ActionsDAG filter_actions_dag;
 
-    ColumnNodePtrWithHashSet empty_correlated_columns_set;
+    ColumnNodePtrWithLocalHashSet empty_correlated_columns_set;
     PlannerActionsVisitor actions_visitor(planner_context, empty_correlated_columns_set, false /*use_column_identifier_as_action_node_name*/);
     auto [expression_nodes, correlated_subtrees] = actions_visitor.visit(filter_actions_dag, filter_query_tree);
     correlated_subtrees.assertEmpty("in row-policy and additional table filters");
@@ -872,6 +877,55 @@ ASTPtr parseAdditionalResultFilter(const Settings & settings)
         settings[Setting::max_parser_depth],
         settings[Setting::max_parser_backtracks]);
     return additional_result_filter_ast;
+}
+
+bool makeFilterKeepHeader(ActionsDAG & dag, const Block & header, const ActionsDAG::Node * filter_node, String & filter_column_name)
+{
+    /// Inputs are matched to the header columns by name and position, as `ActionsDAG::updateHeader` does,
+    /// so a header with duplicate names gets one input per column.
+    std::unordered_map<std::string_view, std::deque<const ActionsDAG::Node *>> inputs_by_name;
+    for (const auto * input : dag.getInputs())
+        inputs_by_name[input->result_name].push_back(input);
+
+    ActionsDAG::NodeRawConstPtrs outputs;
+    outputs.reserve(header.columns() + 1);
+    bool filter_node_is_header_column = false;
+    for (const auto & column : header)
+    {
+        auto & inputs = inputs_by_name[column.name];
+        const ActionsDAG::Node * input = nullptr;
+        if (inputs.empty())
+        {
+            input = &dag.addInput(column.name, column.type);
+        }
+        else
+        {
+            input = inputs.front();
+            inputs.pop_front();
+        }
+
+        filter_node_is_header_column |= input == filter_node;
+        outputs.push_back(input);
+    }
+
+    if (!filter_node_is_header_column)
+    {
+        /// `FilterStep` finds the filter column by name, so a computed filter must not share its name
+        /// with a header column, e.g. a column aliased `greater(a, b)` next to the filter `a > b`.
+        if (header.has(filter_node->result_name))
+        {
+            size_t suffix = 0;
+            String unique_name = "__filter_0";
+            while (header.has(unique_name))
+                unique_name = "__filter_" + std::to_string(++suffix);
+            filter_node = &dag.addAlias(*filter_node, std::move(unique_name));
+        }
+        outputs.push_back(filter_node);
+    }
+
+    filter_column_name = filter_node->result_name;
+    dag.getOutputs() = std::move(outputs);
+    return !filter_node_is_header_column;
 }
 
 void appendSetsFromActionsDAG(const ActionsDAG & dag, UsefulSets & useful_sets)

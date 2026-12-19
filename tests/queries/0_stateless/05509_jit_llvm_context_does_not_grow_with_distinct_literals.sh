@@ -27,5 +27,6 @@ JIT_ARENA_BYTES="SELECT sum(curregs * size) FROM system.jemalloc_arena_bins WHER
     echo "$JIT_ARENA_BYTES"
 } > "${CLICKHOUSE_TMP}/queries.sql"
 
-$CLICKHOUSE_LOCAL --queries-file "${CLICKHOUSE_TMP}/queries.sql" -- --compiled_expression_cache_elements_size=1 < /dev/null \
+# Thread caches keep freed regions counted in `curregs`: disable them to count only live allocations.
+MALLOC_CONF="${MALLOC_CONF:+${MALLOC_CONF},}tcache:false" $CLICKHOUSE_LOCAL --queries-file "${CLICKHOUSE_TMP}/queries.sql" -- --compiled_expression_cache_elements_size=1 < /dev/null \
     | tr '\n' ' ' | awk '{ growth = $2 - $1; print (growth < 2000000 ? "ok" : "JIT arena grew by " growth " bytes") }'

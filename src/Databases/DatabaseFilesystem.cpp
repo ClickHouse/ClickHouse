@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <Databases/DatabaseFactory.h>
 #include <Databases/DatabaseFilesystem.h>
 
@@ -19,6 +20,8 @@
 #include <Storages/IStorage.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Common/filesystemHelpers.h>
+#include <Common/parseGlobs.h>
+#include <Common/StringUtils.h>
 #include <Formats/FormatFactory.h>
 
 #include <filesystem>
@@ -58,6 +61,26 @@ std::pair<String, String> splitToArchiveParts(const String & table_path, const C
     return splitToArchivePathAndPathInArchive(table_path);
 }
 
+/// Whether `table_path`, already normalized, stays inside `directory`. The `file` table function
+/// expands `{a,b}` groups before it walks the filesystem and does not normalize the result, so an
+/// alternative carrying a `..` is refused instead of being resolved against a possible symlink.
+bool isInsideDirectory(const String & table_path, const String & directory)
+{
+    if (!containsGlobs(table_path))
+        return fileOrSymlinkPathStartsWith(table_path, directory);
+
+    for (const auto & expanded_path : expandSelectionGlob(table_path))
+    {
+        for (const auto & component : fs::path(expanded_path))
+            if (component == "..")
+                return false;
+
+        if (!fileOrSymlinkPathStartsWith(expanded_path, directory))
+            return false;
+    }
+    return true;
+}
+
 /// The path to the archive a name resolves to through the archive path syntax, or an empty string
 /// if the name is a plain path in this context.
 String getPathToArchive(const String & table_path, const ContextPtr & context)
@@ -72,25 +95,26 @@ DatabaseFilesystem::DatabaseFilesystem(
     : IDatabase(name_), WithContext(context_->getGlobalContext()), path(path_), log(getLogger("DatabaseFileSystem(" + name_ + ")"))
 {
     bool is_local = context_->getApplicationType() == Context::ApplicationType::LOCAL;
-    fs::path user_files_path = is_local ? "" : fs::canonical(getContext()->getUserFilesPath());
+    fs::path user_files_path = is_local ? fs::path{} : fs::canonical(pathFromString(getContext()->getUserFilesPath()));
+    auto path_as_fs = pathFromString(path_);
 
-    if (fs::path(path).is_relative())
+    if (path_as_fs.is_relative())
     {
-        path = user_files_path / path;
+        path_as_fs = user_files_path / path_as_fs;
     }
 
-    path = fs::absolute(path).lexically_normal();
+    path_as_fs = fs::absolute(path_as_fs).lexically_normal();
 
     /// `ec` is set only if stat fails for a reason other than a missing path, e.g. a symlink loop.
     std::error_code ec;
-    const bool path_exists = fs::exists(path, ec);
+    const bool path_exists = fs::exists(path_as_fs, ec);
 
     /// Where a path stat fails on leads cannot be resolved, so it is not checked here. A user statement over it is
     /// refused below, and each table resolution checks its own path before touching a file.
-    if (!is_local && !ec && !pathStartsWith(fs::path(path), user_files_path))
+    if (!is_local && !ec && !pathStartsWith(path_as_fs, user_files_path))
     {
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                        "Path must be inside user-files path: {}", user_files_path.string());
+                        "Path must be inside user-files path: {}", pathToGenericString(user_files_path));
     }
 
     if (!path_exists)
@@ -101,21 +125,23 @@ DatabaseFilesystem::DatabaseFilesystem(
         if (!is_internal_metadata_replay)
         {
             if (ec)
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot access path {}: {}", path, ec.message());
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Path does not exist: {}", path);
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot access path {}: {}", pathToGenericString(path_as_fs), ec.message());
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Path does not exist: {}", pathToGenericString(path_as_fs));
         }
 
         if (ec)
-            LOG_WARNING(log, "Cannot access path {}: {}. The database has no tables until it becomes accessible", path, ec.message());
+            LOG_WARNING(log, "Cannot access path {}: {}. The database has no tables until it becomes accessible", pathToGenericString(path_as_fs), ec.message());
         else
-            LOG_WARNING(log, "Path does not exist: {}. The database has no tables until it reappears", path);
+            LOG_WARNING(log, "Path does not exist: {}. The database has no tables until it reappears", pathToGenericString(path_as_fs));
     }
+
+    path = pathToGenericString(path_as_fs);
 }
 
 std::string DatabaseFilesystem::getTablePath(const std::string & table_name) const
 {
-    fs::path table_path = fs::path(path) / table_name;
-    return table_path.lexically_normal().string();
+    fs::path table_path = pathFromString(path) / pathFromString(table_name);
+    return pathToGenericString(table_path.lexically_normal());
 }
 
 StoragePtr DatabaseFilesystem::addTable(const std::string & cache_key, StoragePtr table_storage) const
@@ -143,17 +169,21 @@ bool DatabaseFilesystem::checkTableFilePath(const std::string & table_path, Cont
         throw Exception(ErrorCodes::PATH_ACCESS_DENIED, "File is not inside {}", user_files_path);
     }
 
+    /// A table of this database is a file under its own directory, not anywhere in `user_files`.
+    if (check_path && !isInsideDirectory(path_to_probe, path))
+        throw Exception(ErrorCodes::PATH_ACCESS_DENIED, "File is not inside the database directory {}", path);
+
     if (!containsGlobs(path_to_probe))
     {
         /// Check if the corresponding file exists.
-        if (!existsOrFileNameTooLong([&] { return fs::exists(path_to_probe); }))
+        if (!existsOrFileNameTooLong([&] { return fs::exists(pathFromString(path_to_probe)); }))
         {
             if (throw_on_error)
                 throw Exception(ErrorCodes::FILE_DOESNT_EXIST, "File does not exist: {}", path_to_probe);
             return false;
         }
 
-        if (!existsOrFileNameTooLong([&] { return fs::is_regular_file(path_to_probe); }))
+        if (!existsOrFileNameTooLong([&] { return fs::is_regular_file(pathFromString(path_to_probe)); }))
         {
             if (throw_on_error)
                 throw Exception(ErrorCodes::FILE_DOESNT_EXIST, "File is directory, but expected a file: {}", path_to_probe);
@@ -210,7 +240,7 @@ StoragePtr DatabaseFilesystem::tryGetTableFromCache(const std::string & name, co
     /// a cached table would then claim the name and read nothing instead of reporting a missing table.
     const auto [path_to_archive, path_in_archive] = splitToArchiveParts(getTablePath(name), context_);
     const String path_to_probe = path_to_archive.empty() ? path_in_archive : path_to_archive;
-    if (!existsOrFileNameTooLong([&] { return fs::exists(path_to_probe); })
+    if (!existsOrFileNameTooLong([&] { return fs::exists(pathFromString(path_to_probe)); })
         || (!path_to_archive.empty() && !archiveContainsFile(path_to_archive, path_in_archive)))
     {
         std::lock_guard lock(mutex);
@@ -388,7 +418,7 @@ void registerDatabaseFilesystem(DatabaseFactory & factory)
         /// The loader flag, not `internal`, is the discriminator: an internal query is not necessarily the
         /// server's own replay, because wrappers run user statements as internal ones.
         const bool is_internal_metadata_replay
-            = args.is_metadata_replay && args.mode >= LoadingStrictnessLevel::ATTACH;
+            = args.is_metadata_replay && expectsExistingState(args.mode);
 
         return std::make_shared<DatabaseFilesystem>(args.database_name, init_path, args.context, is_internal_metadata_replay);
     };
@@ -425,7 +455,7 @@ The database owns no table definitions: tables are created when their files are 
 
 ## Access control {#access-control}
 
-On ClickHouse server, the database directory and every resolved file must be inside [`user_files_path`](/reference/settings/server-settings/settings#user_files_path); this restriction also applies after following symlinks. `clickhouse-local` is not restricted to `user_files_path`.
+On ClickHouse server, the database directory and every resolved file must be inside [`user_files_path`](/reference/settings/server-settings/settings#user_files_path); this restriction also applies after following symlinks. Every resolved file must also be inside the database directory, so a table name cannot point outside it with `..` or an absolute path. `clickhouse-local` is not restricted to `user_files_path`.
 
 Creating this database requires `READ` and `WRITE` source grants on `FILE`, regardless of [`table_engines_require_grant`](/reference/settings/server-settings/settings/other#table_engines_require_grant). Grant them with, for example:
 
