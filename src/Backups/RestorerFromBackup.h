@@ -20,6 +20,9 @@ class IRestoreCoordination;
 struct StorageID;
 class AccessRestorerFromBackup;
 struct AccessEntitiesToRestore;
+class AccessRights;
+struct IAccessEntity;
+using AccessEntityPtr = std::shared_ptr<const IAccessEntity>;
 
 
 /// Restores the definition of databases and tables and prepares tasks to restore the data of the tables.
@@ -93,6 +96,10 @@ private:
 
     /// Applies the settings constraints check of `CREATE [OR REPLACE] USER/ROLE/SETTINGS PROFILE` to the entities to restore.
     void checkSettingsOfAccessEntitiesToRestore() const;
+
+    /// Checks the access to update the existing access entities which depend on the restored ones (see `update_access_entities_dependents`).
+    void checkAccessToUpdateAccessEntitiesDependents() const;
+    void checkAccessToUpdateAccessEntities(const AccessRights & required_access, const std::vector<std::pair<UUID, AccessEntityPtr>> & role_grantees) const;
 
     /// Returns the data path of the "system.named_collections" table in the backup, or an empty
     /// string when this host's part of the backup holds no named collections.
