@@ -1,13 +1,16 @@
 #include <algorithm>
+#include <cstdint>
+#include <cstring>
 #include <exception>
+#include <limits>
 #include <random>
 #include <string>
 #include <vector>
 
-#include <cstdint>
-
 #include <gtest/gtest.h>
 
+#include <Columns/RadixSortHelper.h>
+#include <Common/RadixSort.h>
 #include <base/sort.h>
 
 /// Regression coverage for the vendored sort engines wired into `base/base/sort.h`:
@@ -311,5 +314,319 @@ TEST(Sort, MoveBasedPartitionExceptionSafety)
         }
 
         ASSERT_EQ(Tracked::live, 0) << "element leaked when the comparator threw at comparison " << limit;
+    }
+}
+
+namespace
+{
+
+const std::vector<size_t> radix_test_sizes = {
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 15, 16, 17, 23, 24, 25, 31, 32, 33, 40, 48, 63, 64, 65, 128, 256, 512, 1024, 4096, 8192,
+};
+
+template <typename T>
+std::vector<T> makeRadixKeys(size_t n, Pattern pattern, std::mt19937_64 & rng)
+{
+    std::vector<T> keys(n);
+    auto fromU64 = [](uint64_t v) -> T
+    {
+        if constexpr (std::is_same_v<T, Int8>)
+            return static_cast<Int8>(static_cast<int8_t>(v & 0xFF));
+        else if constexpr (std::is_same_v<T, UInt8>)
+            return static_cast<UInt8>(v & 0xFF);
+        else
+            return static_cast<T>(v);
+    };
+
+    switch (pattern)
+    {
+        case Pattern::Random:
+            for (auto & k : keys)
+                k = fromU64(rng());
+            break;
+        case Pattern::Sorted:
+            for (auto & k : keys)
+                k = fromU64(rng());
+            std::sort(keys.begin(), keys.end());
+            break;
+        case Pattern::Reverse:
+            for (auto & k : keys)
+                k = fromU64(rng());
+            std::sort(keys.begin(), keys.end(), std::greater<T>{});
+            break;
+        case Pattern::FewUnique:
+            for (auto & k : keys)
+                k = fromU64(rng() % 8);
+            break;
+        case Pattern::OrganPipe:
+            for (size_t i = 0; i < n; ++i)
+                keys[i] = fromU64(i < n / 2 ? i : n - i);
+            break;
+        case Pattern::AllEqual:
+            std::fill(keys.begin(), keys.end(), fromU64(42));
+            break;
+    }
+    return keys;
+}
+
+template <typename T>
+void checkRadixNumericInt(std::mt19937_64 & rng)
+{
+    using Traits = RadixSortNumTraits<T>;
+    for (size_t n : radix_test_sizes)
+    {
+        for (Pattern pattern : test_patterns)
+        {
+            std::vector<T> input = makeRadixKeys<T>(n, pattern, rng);
+            std::vector<T> expected_asc = input;
+            std::sort(expected_asc.begin(), expected_asc.end());
+            std::vector<T> expected_desc(expected_asc.rbegin(), expected_asc.rend());
+
+            std::vector<T> lsd_asc = input;
+            RadixSort<Traits>::executeLSD(lsd_asc.data(), lsd_asc.size());
+            ASSERT_TRUE(lsd_asc == expected_asc) << "LSD asc size=" << n << " pattern=" << static_cast<int>(pattern);
+
+            std::vector<T> lsd_desc = input;
+            RadixSort<Traits>::executeLSD(lsd_desc.data(), lsd_desc.size(), /*reverse=*/true);
+            ASSERT_TRUE(lsd_desc == expected_desc) << "LSD desc size=" << n << " pattern=" << static_cast<int>(pattern);
+
+            std::vector<T> lsd_src = input;
+            std::vector<T> lsd_dst(n);
+            RadixSort<Traits>::executeLSD(lsd_src.data(), lsd_src.size(), /*reverse=*/false, lsd_dst.data());
+            ASSERT_TRUE(lsd_dst == expected_asc) << "LSD direct size=" << n << " pattern=" << static_cast<int>(pattern);
+
+            std::vector<T> msd_full = input;
+            RadixSort<Traits>::executeMSD(msd_full.data(), msd_full.size(), msd_full.size());
+            ASSERT_TRUE(msd_full == expected_asc) << "MSD full size=" << n << " pattern=" << static_cast<int>(pattern);
+
+            const size_t limit = n / 3;
+            std::vector<T> msd_partial = input;
+            RadixSort<Traits>::executeMSD(msd_partial.data(), msd_partial.size(), limit);
+            for (size_t i = 0; i < limit; ++i)
+                ASSERT_TRUE(msd_partial[i] == expected_asc[i]) << "MSD partial size=" << n << " limit=" << limit << " i=" << i;
+            std::sort(msd_partial.begin(), msd_partial.end());
+            ASSERT_TRUE(msd_partial == expected_asc) << "MSD partial permutation size=" << n;
+        }
+    }
+}
+
+template <typename F>
+void checkRadixFloat(std::mt19937_64 & rng)
+{
+    using Traits = RadixSortNumTraits<F>;
+    using Bits = typename Traits::KeyBits;
+
+    std::vector<F> specials;
+    if constexpr (sizeof(F) == 4)
+    {
+        static constexpr uint32_t bit_patterns[] = {
+            0xFFFFFFFFu, 0xFFC00001u, 0xFF800001u, 0xFF800000u,
+            0xFF7FFFFFu, 0xBF800000u, 0x80000001u, 0x80000000u,
+            0x00000000u, 0x00000001u, 0x3F800000u, 0x7F7FFFFFu,
+            0x7F800000u, 0x7F800001u, 0x7FC00001u, 0x7FFFFFFFu,
+        };
+        for (uint32_t bits : bit_patterns)
+            specials.push_back(bit_cast<F>(bits));
+    }
+    else
+    {
+        static constexpr uint64_t bit_patterns[] = {
+            0xFFFFFFFFFFFFFFFFULL, 0xFFF8000000000001ULL, 0xFFF0000000000001ULL, 0xFFF0000000000000ULL,
+            0xFFEFFFFFFFFFFFFFULL, 0xBFF0000000000000ULL, 0x8000000000000001ULL, 0x8000000000000000ULL,
+            0x0000000000000000ULL, 0x0000000000000001ULL, 0x3FF0000000000000ULL, 0x7FEFFFFFFFFFFFFFULL,
+            0x7FF0000000000000ULL, 0x7FF0000000000001ULL, 0x7FF8000000000001ULL, 0x7FFFFFFFFFFFFFFFULL,
+        };
+        for (uint64_t bits : bit_patterns)
+            specials.push_back(bit_cast<F>(bits));
+    }
+
+    for (size_t n : {0uz, 1uz, 2uz, 3uz, 4uz, 7uz, 8uz, 16uz, 23uz, 32uz, 48uz, 64uz, 65uz, 256uz, 4096uz, 8192uz})
+    {
+        std::vector<F> input(n);
+        for (size_t i = 0; i < n; ++i)
+            input[i] = (i % 4 == 0) ? specials[rng() % specials.size()]
+                                    : static_cast<F>(static_cast<int64_t>(rng())) * static_cast<F>(1e-6);
+
+        std::vector<F> expected = input;
+        std::stable_sort(expected.begin(), expected.end(), [](F a, F b)
+        {
+            return Traits::Transform::forward(bit_cast<Bits>(a)) < Traits::Transform::forward(bit_cast<Bits>(b));
+        });
+
+        std::vector<F> actual = input;
+        RadixSort<Traits>::executeLSD(actual.data(), actual.size());
+        for (size_t i = 0; i < n; ++i)
+            ASSERT_EQ(std::memcmp(&actual[i], &expected[i], sizeof(F)), 0) << "Float LSD asc size=" << n << " i=" << i;
+
+        std::vector<F> actual_desc = input;
+        RadixSort<Traits>::executeLSD(actual_desc.data(), actual_desc.size(), /*reverse=*/true);
+        for (size_t i = 0; i < n; ++i)
+            ASSERT_EQ(std::memcmp(&actual_desc[i], &expected[n - 1 - i], sizeof(F)), 0) << "Float LSD desc size=" << n << " i=" << i;
+    }
+}
+
+template <typename T>
+void checkRadixValueWithIndex(std::mt19937_64 & rng)
+{
+    using Pair = DB::ValueWithIndex<T>;
+    using Traits = DB::RadixSortTraits<T>;
+    using Bits = typename Traits::KeyBits;
+
+    for (size_t n : {0uz, 1uz, 2uz, 7uz, 16uz, 32uz, 33uz, 64uz, 256uz, 4096uz, 8192uz})
+    {
+        std::vector<Pair> input(n);
+        for (size_t i = 0; i < n; ++i)
+        {
+            T v;
+            if constexpr (std::is_floating_point_v<T>)
+                v = static_cast<T>(static_cast<int64_t>(rng() % 16) - 8);
+            else if constexpr (std::is_same_v<T, UInt8>)
+                v = static_cast<UInt8>(rng() % 16);
+            else
+                v = static_cast<T>(rng() % 16);
+            input[i] = Pair{v, static_cast<UInt32>(i)};
+        }
+
+        std::vector<Pair> expected = input;
+        std::stable_sort(expected.begin(), expected.end(), [](const Pair & a, const Pair & b)
+        {
+            return Traits::Transform::forward(bit_cast<Bits>(a.value)) < Traits::Transform::forward(bit_cast<Bits>(b.value));
+        });
+
+        std::vector<Pair> inplace = input;
+        RadixSort<Traits>::executeLSD(inplace.data(), inplace.size());
+        for (size_t i = 0; i < n; ++i)
+        {
+            ASSERT_EQ(std::memcmp(&inplace[i].value, &expected[i].value, sizeof(T)), 0);
+            ASSERT_EQ(inplace[i].index, expected[i].index) << "not stable size=" << n << " i=" << i;
+        }
+
+        for (bool reverse : {false, true})
+        {
+            std::vector<Pair> work = input;
+            std::vector<size_t> perm(n);
+            RadixSort<Traits>::executeLSD(work.data(), work.size(), reverse, perm.data());
+            for (size_t i = 0; i < n; ++i)
+            {
+                const size_t expected_idx = reverse ? expected[n - 1 - i].index : expected[i].index;
+                ASSERT_EQ(perm[i], expected_idx) << "direct size=" << n << " reverse=" << reverse << " i=" << i;
+            }
+        }
+    }
+}
+
+struct RadixTestCentroid
+{
+    float mean;
+    float weight;
+};
+
+struct RadixTestCentroidTraits
+{
+    using Element = RadixTestCentroid;
+    using Result = Element;
+    using Key = float;
+    using CountType = UInt32;
+    using KeyBits = UInt32;
+
+    static constexpr size_t PART_SIZE_BITS = 8;
+    using Transform = RadixSortFloatTransform<KeyBits>;
+
+    static Key & extractKey(Element & elem) { return elem.mean; }
+    static Result & extractResult(Element & elem) { return elem; }
+};
+
+struct RadixTestReverseLessTraits : RadixSortUIntTraits<UInt32>
+{
+    static bool less(Key x, Key y) { return x > y; }
+    static bool greater(Key x, Key y) { return x < y; }
+};
+
+template <size_t BITS>
+struct RadixTestCustomBitsTraits : RadixSortNumTraits<UInt64>
+{
+    static constexpr size_t PART_SIZE_BITS = BITS;
+};
+
+}
+
+TEST(RadixSort, NumericLSDAndMSDMatchesStdSort)
+{
+    std::mt19937_64 rng(55555); // NOLINT(bugprone-random-generator-seed,cert-msc51-cpp,cert-msc32-c): deterministic seed for reproducible test failures
+    checkRadixNumericInt<UInt8>(rng);
+    checkRadixNumericInt<Int8>(rng);
+    checkRadixNumericInt<UInt16>(rng);
+    checkRadixNumericInt<Int16>(rng);
+    checkRadixNumericInt<UInt32>(rng);
+    checkRadixNumericInt<Int32>(rng);
+    checkRadixNumericInt<UInt64>(rng);
+    checkRadixNumericInt<Int64>(rng);
+}
+
+TEST(RadixSort, FloatLSDPreservesTotalBitOrder)
+{
+    std::mt19937_64 rng(66666); // NOLINT(bugprone-random-generator-seed,cert-msc51-cpp,cert-msc32-c): deterministic seed for reproducible test failures
+    checkRadixFloat<Float32>(rng);
+    checkRadixFloat<Float64>(rng);
+}
+
+TEST(RadixSort, ValueWithIndexLSDIsStableAndMatchesStd)
+{
+    std::mt19937_64 rng(77777); // NOLINT(bugprone-random-generator-seed,cert-msc51-cpp,cert-msc32-c): deterministic seed for reproducible test failures
+    checkRadixValueWithIndex<UInt8>(rng);
+    checkRadixValueWithIndex<Int16>(rng);
+    checkRadixValueWithIndex<Int32>(rng);
+    checkRadixValueWithIndex<UInt64>(rng);
+    checkRadixValueWithIndex<Float64>(rng);
+}
+
+TEST(RadixSort, CustomTraitsAndPartSizes)
+{
+    std::mt19937_64 rng(88888); // NOLINT(bugprone-random-generator-seed,cert-msc51-cpp,cert-msc32-c): deterministic seed for reproducible test failures
+
+    /// Traits without `less`/`greater` (such as `QuantileTDigest::RadixSortTraits`).
+    for (size_t n : {0uz, 1uz, 8uz, 32uz, 33uz, 256uz, 4096uz})
+    {
+        std::vector<RadixTestCentroid> a(n);
+        for (size_t i = 0; i < n; ++i)
+            a[i] = RadixTestCentroid{static_cast<float>(static_cast<int>(rng() % 32) - 16), static_cast<float>(i)};
+        std::vector<RadixTestCentroid> b = a;
+        std::stable_sort(b.begin(), b.end(), [](const RadixTestCentroid & x, const RadixTestCentroid & y)
+        {
+            return RadixSortFloatTransform<UInt32>::forward(bit_cast<UInt32>(x.mean))
+                < RadixSortFloatTransform<UInt32>::forward(bit_cast<UInt32>(y.mean));
+        });
+        RadixSort<RadixTestCentroidTraits>::executeLSD(a.data(), a.size());
+        for (size_t i = 0; i < n; ++i)
+        {
+            ASSERT_EQ(a[i].mean, b[i].mean);
+            ASSERT_EQ(a[i].weight, b[i].weight);
+        }
+    }
+
+    /// Custom `less` on `Element == Key` must not be bypassed by the SIMD small-sort path in `executeMSD`.
+    for (size_t n : {0uz, 1uz, 4uz, 16uz, 32uz, 64uz})
+    {
+        std::vector<UInt32> a = makeRadixKeys<UInt32>(n, Pattern::Random, rng);
+        std::vector<UInt32> b = a;
+        std::sort(b.begin(), b.end(), std::greater<UInt32>{});
+        RadixSort<RadixTestReverseLessTraits>::executeMSD(a.data(), a.size(), a.size());
+        ASSERT_EQ(a, b) << "custom less size=" << n;
+    }
+
+    /// Custom `PART_SIZE_BITS = 11` (`HISTOGRAM_SIZE = 2048 > 256`) uses the heap-histogram fallback cleanly.
+    for (size_t n : {0uz, 1uz, 64uz, 65uz, 512uz, 4096uz})
+    {
+        std::vector<UInt64> input = makeRadixKeys<UInt64>(n, Pattern::Random, rng);
+        std::vector<UInt64> expected = input;
+        std::sort(expected.begin(), expected.end());
+
+        std::vector<UInt64> lsd = input;
+        RadixSort<RadixTestCustomBitsTraits<11>>::executeLSD(lsd.data(), lsd.size());
+        ASSERT_EQ(lsd, expected);
+
+        std::vector<UInt64> msd = input;
+        RadixSort<RadixTestCustomBitsTraits<11>>::executeMSD(msd.data(), msd.size(), msd.size());
+        ASSERT_EQ(msd, expected);
     }
 }
