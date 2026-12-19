@@ -456,9 +456,6 @@ public:
     /// Sets new configurations for all the objects.
     void setConfiguration(const std::function<ObjectConfigsPtr()> & read_configs)
     {
-        /// Objects removed from the configuration, collected before the removal loop so that the loop does not allocate.
-        /// They are destroyed after `mutex` and `config_mutex` are unlocked.
-        std::vector<std::pair<String, LoadablePtr>> removed;
         std::lock_guard config_lock{config_mutex};
         auto new_configs = read_configs();
 
@@ -474,12 +471,15 @@ public:
         if (configs && (configs->counter >= new_configs->counter))
             return;
 
+        configs = new_configs;
+
+        std::vector<String> removed_names;
         for (auto & [name, info] : infos)
         {
             auto new_config_it = new_configs->configs_by_name.find(name);
             if (new_config_it == new_configs->configs_by_name.end())
             {
-                removed.emplace_back(name, info.object);
+                removed_names.emplace_back(name);
             }
             else
             {
@@ -523,7 +523,7 @@ public:
         }
 
         /// Remove from the map those objects which were removed from the configuration.
-        for (const auto & [name, _] : removed)
+        for (const String & name : removed_names)
         {
             if (auto it = infos.find(name); it != infos.end())
             {
@@ -534,9 +534,6 @@ public:
                 infos.erase(it);
             }
         }
-
-        /// Assigned only after the changes are applied, so a call that threw is not skipped when retried.
-        configs = new_configs;
 
         /// Maybe we have just added new objects which require to be loaded
         /// or maybe we have just removed object which were been loaded,
@@ -707,22 +704,16 @@ public:
 
     bool unload(const String & name)
     {
-        LoadablePtr object; /// Destroyed after `mutex` is unlocked.
         std::lock_guard lock{mutex};
         Info * info = getInfo(name);
-        if (info)
-            object = info->object;
         return unload(info);
     }
 
     void unloadAll()
     {
-        std::vector<LoadablePtr> objects; /// Destroyed after `mutex` is unlocked.
         std::lock_guard lock{mutex};
-        objects.reserve(infos.size());
         for (auto & [_, info] : infos)
         {
-            objects.push_back(info.object);
             unload(&info);
         }
     }
@@ -1182,17 +1173,9 @@ private:
             {
                 LoadingGuardForAsyncLoad lock(async, mutex);
                 saveResultOfLoadingSingleObject(name, loading_id, info->object, new_object, new_exception, info->error_count, lock);
+                finishLoadingSingleObject(name, loading_id, lock);
             }
             event.notify_all();
-
-            /// Destroy the previous version or a discarded result before this thread is reported as finished,
-            /// because startLoading() joins finished threads with `mutex` locked.
-            info.reset();
-            previous_version_as_base_for_loading.reset();
-            new_object.reset();
-
-            LoadingGuardForAsyncLoad lock(async, mutex);
-            finishLoadingSingleObject(name, loading_id, lock);
         }
         catch (...)
         {

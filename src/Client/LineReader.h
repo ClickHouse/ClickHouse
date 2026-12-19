@@ -1,6 +1,7 @@
 #pragma once
 
 #include <functional>
+#include <iostream>
 #include <mutex>
 #include <span>
 #include <string_view>
@@ -116,7 +117,7 @@ public:
         Patterns delimiters;
         std::span<char> word_break_characters;
         Highlighter highlighter;
-        /// When `in_fd` is not a terminal, the lines are read from it as they are.
+        std::istream & input_stream = std::cin;
         int in_fd = STDIN_FILENO;
         int out_fd = STDOUT_FILENO;
         int err_fd = STDERR_FILENO;

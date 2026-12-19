@@ -998,7 +998,7 @@ TEST_P(CoordinationTestWithCompression, TestStorageSnapshotDirectoryFsync)
         EXPECT_EQ(snapshotFilesForIdx("./snapshots", idx, /*include_tmp_markers=*/true).size(), 1);
     };
 
-    /// writeSnapshotBufferToFile: a snapshot received from the leader in one piece.
+    /// writeSnapshotBufferToFile: KeeperStateMachine routes remote snapshot disks here.
     {
         DB::KeeperStorageSnapshot snapshot(&storage, 1, nullptr, this->keeper_context->getWriteSnapshotVersion());
         auto buf = manager.serializeSnapshotToBuffer(snapshot);
@@ -1019,7 +1019,7 @@ TEST_P(CoordinationTestWithCompression, TestStorageSnapshotDirectoryFsync)
         assert_synced_and_complete(2, before);
     }
 
-    /// writeSnapshotFile: every snapshot that KeeperStateMachine creates.
+    /// writeSnapshotFile: KeeperStateMachine routes local snapshot disks here.
     {
         DB::KeeperStorageSnapshot snapshot(&storage, 3, nullptr, this->keeper_context->getWriteSnapshotVersion());
         size_t before = counting_disk->removalLog().size();

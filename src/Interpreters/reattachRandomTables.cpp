@@ -153,7 +153,7 @@ bool canBeReattached(const StoragePtr & table, const std::unordered_set<const IS
 /// `NAMED COLLECTION` on the collection of the engine, the grants on the targets of a materialized view,
 /// the access to the tables read by its query, and the access of a table function. Instead of mirroring all of these
 /// checks, require full access: `ALL ON *.*` in the grants of the user (independently of the settings of the query,
-/// e.g. `allow_introspection_functions` does not matter). Only `ACCESS MANAGEMENT` and `IMPERSONATE` are not required: `ATTACH` does not check them.
+/// e.g. `allow_introspection_functions` does not matter). Only `ACCESS MANAGEMENT` is not required: `ATTACH` does not check it.
 /// `SHOW NAMED COLLECTIONS SECRETS` is required: `ATTACH` checks it for an engine definition which overrides
 /// the parameters of a named collection.
 /// The grants for `DROP` and `CREATE` on the table are also checked with the settings of the query,
@@ -165,7 +165,7 @@ bool isGrantedToReattach(const DatabasePtr & database, const String & table_name
     const auto access = query_context->getAccess();
 
     const auto access_rights = access->getAccessRights();
-    const AccessFlags full_access = AccessFlags::allFlags() - AccessType::ACCESS_MANAGEMENT - AccessType::IMPERSONATE;
+    const AccessFlags full_access = AccessFlags::allFlags() - AccessType::ACCESS_MANAGEMENT;
     if (!access_rights || !access_rights->isGranted(full_access))
         return false;
 

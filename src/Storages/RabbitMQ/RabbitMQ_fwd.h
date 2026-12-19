@@ -19,9 +19,6 @@ inline std::unordered_map<String, ValueMaskingFunc> settingsToHide()
     return
     {
         {"rabbitmq_password", DB::hideSecretValue},
-        {"rabbitmq_ca_pem", DB::hideSecretValue},
-        {"rabbitmq_client_cert_pem", DB::hideSecretValue},
-        {"rabbitmq_client_key_pem", DB::hideSecretValue},
         {"rabbitmq_address", [](const DB::Field & value) -> std::optional<std::string>
         {
             /// Not a String means there is nothing to mask; see the `nats_url` rule for why a rule

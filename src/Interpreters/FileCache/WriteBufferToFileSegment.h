@@ -18,6 +18,9 @@ namespace ErrorCodes
 
 class FileSegment;
 
+/// Whether an `errno` value means that the filesystem has no room for the data: it is full, or a quota is used up.
+bool isNoSpaceLeftOnDevice(int err);
+
 class WriteBufferToFileSegment : public WriteBufferFromFileBase, public IReadableWriteBuffer, public IFilesystemCacheWriteBuffer
 {
 public:

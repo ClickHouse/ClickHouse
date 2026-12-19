@@ -728,8 +728,7 @@ int PrometheusQueryTree::BinaryOperator::getPrecedence() const
         return 3;
     if ((operator_name == "+") || (operator_name == "-"))
         return 4;
-    if ((operator_name == "==") || (operator_name == "!=") || (operator_name == "<") || (operator_name == ">") || (operator_name == "<=") || (operator_name == ">=")
-        || (operator_name == ">/") || (operator_name == "</"))
+    if ((operator_name == "==") || (operator_name == "!=") || (operator_name == "<") || (operator_name == ">") || (operator_name == "<=") || (operator_name == ">="))
         return 5;
     if ((operator_name == "and") || (operator_name == "unless"))
         return 6;

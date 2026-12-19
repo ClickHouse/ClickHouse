@@ -1133,11 +1133,6 @@ escaped/whole-text formats are unaffected: there a large unquoted `DateTime64` n
 
 Path of the file used to record errors while reading text formats (CSV, TSV).
 
-On the server, the file must be inside the `user_files` directory, and a relative path is resolved against it.
-
-Since version 26.12, a query that writes the file requires the `WRITE ON FILE` grant and is refused in readonly mode
-(`readonly` above 0, which every HTTP GET request implies), as for `rename_files_after_processing`.
-
 ## input_format_skip_duplicated_fields {#input_format_skip_duplicated_fields}
 
 <SettingsInfoBlock type="Bool" default_value="0" />

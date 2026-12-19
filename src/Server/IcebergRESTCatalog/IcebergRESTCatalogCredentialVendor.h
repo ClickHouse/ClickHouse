@@ -35,15 +35,10 @@ struct VendedCredentials
 class CredentialVendor
 {
 public:
-    /// The vendor asks STS for temporary keys of `vending_role_`.
-    /// - Credential type `aws_role`: `vending_role_` is the role from the warehouse definition.
-    ///   `sts_client_` signs the request with the AWS credentials of the server. `web_identity_token_file_` is empty.
-    /// - Credential type `server`: `vending_role_` is the role of the server itself.
-    ///   The request is not signed. It has the token from `web_identity_token_file_` instead.
+    /// `sts_client_` contains AWS credentials of server. Needed to assume warehouse role.
     CredentialVendor(
         const std::shared_ptr<S3::AWSAssumeRoleClient> & sts_client_,
-        IcebergRESTCatalogWarehouseCredential vending_role_,
-        String web_identity_token_file_,
+        IcebergRESTCatalogWarehouseCredential warehouse_role_,
         const std::shared_ptr<const S3::Client> & warehouse_s3_client_);
 
     /// Calls STS for new credentials each time.
@@ -55,8 +50,7 @@ private:
     [[nodiscard]] VendedCredentials toVendedCredentials(const String & location, const S3::AssumeRoleResult & sts_result) const;
 
     const std::shared_ptr<S3::AWSAssumeRoleClient> sts_client;
-    const IcebergRESTCatalogWarehouseCredential vending_role;
-    const String web_identity_token_file;
+    const IcebergRESTCatalogWarehouseCredential warehouse_role;
     const std::shared_ptr<const S3::Client> warehouse_s3_client;
 };
 

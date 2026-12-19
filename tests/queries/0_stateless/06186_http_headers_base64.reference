@@ -15,12 +15,6 @@
 {"value":"abcd"}
 -- Encoded words: a long one
 3000	1
--- Encoded words that are not valid Base64 are kept as they are
-{"value":"=?UTF-8?B?YW*j?="}
-{"value":"=?UTF-8?B?YQ?="}
-{"value":"a abc b =?UTF-8?B?YW*j?= c"}
--- Encoded words in the header of a response that the server receives
-1	=?UTF-8?B?YW*j?= abc
 -- Basic authentication: with the padding and without it
 1
 1
@@ -31,9 +25,6 @@
 -- Basic authentication: a wrong password, a password that is only a part of the right one
 403
 403
--- Basic authentication: credentials that are not valid Base64
-BAD_ARGUMENTS
-400
 -- Basic authentication of the requests that the server sends
 1
 1

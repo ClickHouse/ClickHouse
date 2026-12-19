@@ -192,6 +192,22 @@ static FunctionNodePtr wrapExpressionNodeInTupleElement(QueryTreeNodePtr express
     return wrapExpressionNodeInFunctionWithSecondConstantStringArgument(expression, "tupleElement", subcolumn_name, context);
 }
 
+/** Wrap expression node in tuple element function calls for nested paths.
+  * Example: Expression node: compound_expression. Nested path: nested_path_1.nested_path_2.
+  * Result: tupleElement(tupleElement(compound_expression, 'nested_path_1'), 'nested_path_2').
+  */
+QueryTreeNodePtr IdentifierResolver::wrapExpressionNodeInTupleElement(QueryTreeNodePtr expression_node, IdentifierView nested_path, const ContextPtr & context)
+{
+    size_t nested_path_parts_size = nested_path.getPartsSize();
+    for (size_t i = 0; i < nested_path_parts_size; ++i)
+    {
+        std::string nested_path_part(nested_path[i]);
+        expression_node = DB::wrapExpressionNodeInTupleElement(std::move(expression_node), std::move(nested_path_part), context);
+    }
+
+    return expression_node;
+}
+
 QueryTreeNodePtr IdentifierResolver::tryResolveIdentifierAsNestedPrefix(
     const Identifier & identifier,
     const AnalysisTableExpressionData & table_expression_data,
@@ -2715,7 +2731,8 @@ QueryTreeNodePtr IdentifierResolver::tryResolveExpressionFromArrayJoinNestedExpr
                     array_join_column_expression_typed.getColumn(), array_join_column_expression_typed.getColumnSource());
 
                 const auto & nested_key_name = nested_keys_names[i - 1].safeGet<String>();
-                return DB::wrapExpressionNodeInTupleElement(array_join_column, nested_key_name, scope.context);
+                Identifier nested_identifier = Identifier(nested_key_name);
+                return wrapExpressionNodeInTupleElement(array_join_column, nested_identifier, scope.context);
             }
         }
     }

@@ -118,12 +118,7 @@ public:
         String model(arguments[model_arg_index].column->getDataAt(0));
 
         std::shared_ptr<IAIProvider> provider = createAIProvider(
-            getContext(),
-            params.collection.provider,
-            params.collection.endpoint,
-            params.collection.api_key,
-            params.collection.api_version,
-            params.collection.headers);
+            getContext(), params.collection.provider, params.collection.endpoint, params.collection.api_key, params.collection.api_version);
         if (!provider->supportsEmbeddings())
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "AI provider of named collection '{}' does not support embeddings", params.collection.collection_name);

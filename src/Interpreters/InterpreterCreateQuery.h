@@ -132,9 +132,9 @@ public:
 
     void extendQueryLogElemImpl(QueryLogElement & elem, const ASTPtr & ast, ContextPtr) const override;
 
-    /// The grants that the stated `SQL SECURITY` of a view, or of a table of a streaming engine, requires, checked where the
-    /// query is not executed by the user (`ON CLUSTER`, `RESTORE ... ON CLUSTER`). `processSQLSecurityOption` checks them where it is.
-    /// `created_without_user`: the hosts create the object without a user, as for `RESTORE ... ON CLUSTER`.
+    /// The grants that the stated `SQL SECURITY` of a view requires, checked where the query is not executed by the user
+    /// (`ON CLUSTER`, `RESTORE ... ON CLUSTER`). `processSQLSecurityOption` checks them where it is.
+    /// `created_without_user`: the hosts create the view without a user, as for `RESTORE ... ON CLUSTER`.
     static AccessRightsElements getSQLSecurityAccess(const ASTCreateQuery & create, const ContextPtr & context_, bool created_without_user = false);
 
     /// Check access right, validate definer statement and replace `CURRENT USER` with actual name.
@@ -153,7 +153,6 @@ private:
         ConstraintsDescription constraints;
         ProjectionsDescription projections;
         bool columns_inferred_from_select_query = false;
-        bool columns_copied_from_as_table = false;
     };
 
     BlockIO createDatabase(ASTCreateQuery & create);
@@ -170,7 +169,6 @@ private:
     [[nodiscard]] SharedHeader getMaterializedViewSampleBlock(const ASTCreateQuery & create) const;
     void validateMaterializedViewColumnsAndEngine(const ASTCreateQuery & create, const TableProperties & properties);
     void setEngine(ASTCreateQuery & create) const;
-    void rewriteTableFunctionToTableEngine(ASTCreateQuery & create, TableProperties & properties, LoadingStrictnessLevel mode) const;
     [[nodiscard]] AccessRightsElements getRequiredAccess() const;
 
     /// The part of `getRequiredAccess` for engine settings (`getExportAccess`, `getCreateAccess`), checked again once

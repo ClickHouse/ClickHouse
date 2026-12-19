@@ -120,10 +120,10 @@ public:
         auto col_res = ColumnUInt64::create(input_rows_count);
         ColumnUInt64::Container & res_data = col_res->getData();
 
-        const ColumnPtr col_position = arguments.size() >= 3 ? clampIntegerColumnToInt64(arguments[2].column) : nullptr;
-        const ColumnPtr col_occurrence = arguments.size() >= 4 ? clampIntegerColumnToInt64(arguments[3].column) : nullptr;
-        const ColumnPtr col_return_option = arguments.size() >= 5 ? clampIntegerColumnToInt64(arguments[4].column) : nullptr;
-        const ColumnPtr col_subexpression = arguments.size() >= 7 ? clampIntegerColumnToInt64(arguments[6].column) : nullptr;
+        const ColumnPtr col_position = arguments.size() >= 3 ? arguments[2].column : nullptr;
+        const ColumnPtr col_occurrence = arguments.size() >= 4 ? arguments[3].column : nullptr;
+        const ColumnPtr col_return_option = arguments.size() >= 5 ? arguments[4].column : nullptr;
+        const ColumnPtr col_subexpression = arguments.size() >= 7 ? arguments[6].column : nullptr;
 
         OptimizedRegularExpression::MatchVec matches;
         matches.reserve(num_captures + 1);

@@ -131,31 +131,26 @@ ProgressIndication::TempDataOnDiskUsage ProgressIndication::getTempDataOnDiskUsa
     return sumTempDataOnDiskUsage(hosts_data);
 }
 
-void ProgressIndication::writeFinalProgress(WriteBuffer & out)
+void ProgressIndication::writeFinalProgress()
 {
     std::lock_guard lock(progress_mutex);
 
     if (progress.read_rows < 1000)
         return;
 
-    out << "Processed " << formatReadableQuantity(progress.read_rows.load()) << " rows, "
-        << formatReadableSizeWithDecimalSuffix(progress.read_bytes.load());
+    output_stream << "Processed " << formatReadableQuantity(progress.read_rows.load()) << " rows, "
+                  << formatReadableSizeWithDecimalSuffix(progress.read_bytes.load());
 
     UInt64 elapsed_ns = getElapsedNanoseconds();
     if (elapsed_ns)
-        out << " (" << formatReadableQuantity(static_cast<double>(progress.read_rows.load()) * 1000000000.0 / static_cast<double>(elapsed_ns)) << " rows/s., "
-            << formatReadableSizeWithDecimalSuffix(static_cast<double>(progress.read_bytes.load()) * 1000000000.0 / static_cast<double>(elapsed_ns)) << "/s.)";
+        output_stream << " (" << formatReadableQuantity(static_cast<double>(progress.read_rows.load()) * 1000000000.0 / static_cast<double>(elapsed_ns)) << " rows/s., "
+                    << formatReadableSizeWithDecimalSuffix(static_cast<double>(progress.read_bytes.load()) * 1000000000.0 / static_cast<double>(elapsed_ns)) << "/s.)";
     else
-        out << ". ";
+        output_stream << ". ";
 
     auto peak_memory_usage = getMemoryUsage().peak;
     if (peak_memory_usage >= 0)
-    {
-        /// The line is complete: it is flushed, like every line of a message. It was so with `std::cout` on a terminal,
-        /// and what the caller draws before it finishes the next line (the progress table) is below this one.
-        out << "\n" << flush;
-        out << "Peak memory usage: " << formatReadableSizeWithBinarySuffix(peak_memory_usage) << ".";
-    }
+        output_stream << "\nPeak memory usage: " << formatReadableSizeWithBinarySuffix(peak_memory_usage) << ".";
 }
 
 void ProgressIndication::writeProgress(WriteBufferFromFileDescriptor & message, std::unique_lock<std::mutex> &)

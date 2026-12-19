@@ -189,9 +189,7 @@ inline ALWAYS_INLINE void writeSlice(const NumericValueSlice<T> & slice, Generic
 template <typename SourceA, typename SourceB, typename Sink>
 void NO_INLINE concat(SourceA && src_a, SourceB && src_b, Sink && sink)
 {
-    size_t size_to_reserve = 0;
-    if (!common::addOverflow(src_a.getSizeForReserve(), src_b.getSizeForReserve(), size_to_reserve))
-        sink.reserve(size_to_reserve);
+    sink.reserve(src_a.getSizeForReserve() + src_b.getSizeForReserve());
 
     while (!src_a.isEnd())
     {
@@ -220,20 +218,17 @@ void concat(const VectorWithMemoryTracking<std::unique_ptr<IArraySource>> & arra
     };
 
     size_t size_to_reserve = 0;
-    bool size_overflow = false;
     for (size_t i = 0; i < sources_num; ++i)
     {
         const auto & source = array_sources[i];
         is_const[i] = source->isConst();
-        const size_t source_size = is_const[i]
-            ? check_and_get_size_to_reserve(typeid_cast<ConstSource<Source> *>(source.get()), source.get())
-            : check_and_get_size_to_reserve(typeid_cast<Source *>(source.get()), source.get());
-        size_overflow |= common::addOverflow(size_to_reserve, source_size, size_to_reserve);
+        if (is_const[i])
+            size_to_reserve += check_and_get_size_to_reserve(typeid_cast<ConstSource<Source> *>(source.get()), source.get());
+        else
+            size_to_reserve += check_and_get_size_to_reserve(typeid_cast<Source *>(source.get()), source.get());
     }
 
-    /// Only elements that take no memory (`Tuple()`, `Nothing`) can overflow the sum, and their sink refuses such a result.
-    if (!size_overflow)
-        sink.reserve(size_to_reserve);
+    sink.reserve(size_to_reserve);
 
     auto write_next = [& sink] (auto source)
     {

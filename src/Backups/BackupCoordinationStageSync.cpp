@@ -72,19 +72,7 @@ namespace
         /// the handlers.
         kVersionWithSQLDefinedHandlersRestoreRights = 4,
 
-        /// Since this version the initiating host understands a part backed up as its `blobs.list`.
-        /// Only the initiator publishes the manifest, and the version it writes says whether a reader
-        /// must know that form, so a host an older initiator dispatched keeps to the logical files.
-        kVersionWithBlobsListContainer = 5,
-
-        /// Not the newest that exists: the container form, and the manifest version marking it, are
-        /// compiled only under `CLICKHOUSE_CLOUD`. A public initiator advertising 5 would have its hosts
-        /// reduce parts to containers and then publish a manifest that does not say so.
-#if CLICKHOUSE_CLOUD
-        kCurrentVersion = kVersionWithBlobsListContainer,
-#else
-        kCurrentVersion = kVersionWithSQLDefinedHandlersRestoreRights,
-#endif
+        kCurrentVersion = 4,
     };
 }
 
@@ -1219,11 +1207,6 @@ int BackupCoordinationStageSync::getInitiatorVersion() const
 bool BackupCoordinationStageSync::doesInitiatorTakeNamedCollectionsAccessDecisions() const
 {
     return getInitiatorVersion() >= kVersionWithNamedCollectionsAccessDecisions;
-}
-
-bool BackupCoordinationStageSync::doesInitiatorSupportBlobsListContainer() const
-{
-    return getInitiatorVersion() >= kVersionWithBlobsListContainer;
 }
 
 

@@ -66,18 +66,10 @@ public:
 
     bool readField(IColumn & column, const DataTypePtr & type, const SerializationPtr & serialization, bool is_last_file_column, const String & column_name, size_t column_index) override;
 
-    /// Reads a field from `istr`, which is either the buffer of the reader or a buffer with the rest of the row.
-    template <typename Buffer>
-    bool readFieldFrom(Buffer & istr, IColumn & column, const DataTypePtr & type, const SerializationPtr & serialization, size_t column_index);
-
-    [[nodiscard]] bool canReadRowsInBatches() const override;
-    std::unique_ptr<DelimitedTextBatchReader> createBatchReader(const DataTypes & data_types, const Serializations & serializations, const ColumnMapping & column_mapping) override;
-
     void skipRow() override;
 
     void skipField(size_t /*file_column*/) override { skipField(); }
-    void skipField() { skipFieldFrom(*buf); }
-    void skipFieldFrom(ReadBuffer & istr);
+    void skipField();
 
     void skipHeaderRow();
     void skipNames() override { skipHeaderRow(); }
@@ -107,7 +99,7 @@ public:
     [[nodiscard]] FormatSettings::EscapingRule getEscapingRule() const override { return FormatSettings::EscapingRule::CSV; }
     bool readFieldImpl(
         ReadBuffer & istr, DB::IColumn & column, const DB::DataTypePtr & type, const DB::SerializationPtr & serialization, bool null_as_default);
-    bool readFieldOrDefault(ReadBuffer & istr, DB::IColumn & column, const DB::DataTypePtr & type, const DB::SerializationPtr & serialization, bool null_as_default);
+    bool readFieldOrDefault(DB::IColumn & column, const DB::DataTypePtr & type, const DB::SerializationPtr & serialization, bool null_as_default);
 
 protected:
     PeekableReadBuffer * buf;
@@ -126,9 +118,6 @@ protected:
     /// Whether a `NULL` is read as the default value of the type (`input_format_null_as_default` for a column that is not
     /// `Nullable` and not a tuple read from separate columns), for every column of the header.
     VectorWithMemoryTracking<UInt8> null_as_default_for_field;
-
-    /// Whether `IDataType::insertDefaultInto` of the column type only calls `IColumn::insertDefault`, for every column of the header.
-    VectorWithMemoryTracking<UInt8> default_insert_trivial_for_field;
 };
 
 class CSVSchemaReader final : public FormatWithNamesAndTypesSchemaReader

@@ -1,14 +1,15 @@
 #include <gtest/gtest.h>
 
 #include <Common/ZooKeeper/KeeperClientCLI/KeeperClient.h>
-#include <IO/WriteBufferFromString.h>
+
+#include <sstream>
 
 using namespace DB;
 
 TEST(KeeperPathNormalize, GetAbsolutePath)
 {
-    WriteBufferFromOwnString cout;
-    WriteBufferFromOwnString cerr;
+    std::ostringstream cout;
+    std::ostringstream cerr;
     KeeperClientBase client(cout, cerr);
 
     client.cwd = "/a/b";
