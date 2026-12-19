@@ -7,7 +7,7 @@
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Storages/NamedCollectionsHelpers.h>
 #include <Storages/StorageDistributed.h>
-#include <Parsers/ASTIdentifier_fwd.h>
+#include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTSetQuery.h>
@@ -26,6 +26,8 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/Defines.h>
 #include <Core/Settings.h>
+
+#include <algorithm>
 
 
 namespace DB
@@ -204,6 +206,31 @@ ParsedRemoteFunctionArguments parseRemoteFunctionArguments(
                 sharding_key = arg_ast;
             else
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unexpected argument representation for {}", arg_name);
+        }
+
+        /// The overrides keep the values of their expressions, as the positional arguments below do: callers store
+        /// the arguments as the definition of a table, and whoever loads it has to get the same target and the
+        /// same addresses as the ones the user who created the table was checked for.
+        for (size_t i = 1; i < args.size(); ++i)
+        {
+            auto * equals = args[i]->as<ASTFunction>();
+            if (!equals || equals->name != "equals" || !equals->arguments || equals->arguments->children.size() != 2)
+                continue;
+
+            auto & key_ast = equals->arguments->children[0];
+            auto & value_ast = equals->arguments->children[1];
+
+            const String key = checkAndGetLiteralArgument<String>(evaluateConstantExpressionOrIdentifierAsLiteral(key_ast, context), "key");
+            if (!key_ast->as<ASTLiteral>() && !key_ast->as<ASTIdentifier>())
+                key_ast = make_intrusive<ASTLiteral>(key);
+
+            /// A name means the same whenever it is read, and a complex override (a table function, a sharding key)
+            /// is not a value.
+            if (value_ast->as<ASTLiteral>() || value_ast->as<ASTIdentifier>()
+                || std::ranges::any_of(complex_args, [&](const auto & complex_arg) { return complex_arg.second.get() == value_ast.get(); }))
+                continue;
+
+            value_ast = make_intrusive<ASTLiteral>(named_collection->get<String>(key));
         }
 
         /// A `table` key is meaningless when the target is a table function, so it is required only

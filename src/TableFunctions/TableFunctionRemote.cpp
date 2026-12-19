@@ -6,15 +6,28 @@
 #include <Interpreters/Cluster.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/FunctionSecretArgumentsFinder.h>
+#include <Interpreters/InterpreterSelectQueryAnalyzer.h>
+#include <Interpreters/SelectQueryOptions.h>
+#include <Parsers/ASTAsterisk.h>
+#include <Parsers/ASTExpressionList.h>
+#include <Parsers/ASTSelectQuery.h>
+#include <Parsers/ASTSelectWithUnionQuery.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <TableFunctions/registerTableFunctions.h>
 #include <Access/Common/AccessFlags.h>
+#include <Access/EnabledRowPolicies.h>
+#include <Common/quoteString.h>
+#include <Common/typeid_cast.h>
+#include <Common/logger_useful.h>
+
+#include <algorithm>
 
 
 namespace DB
 {
 namespace ErrorCodes
 {
+    extern const int ACCESS_DENIED;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
 }
 
@@ -42,6 +55,163 @@ void TableFunctionRemote::parseArguments(const ASTPtr & ast_function, ContextPtr
     /// Validate the settings early, so that a misspelled setting is reported during parsing
     /// rather than at the first read from the storage.
     DistributedSettings{}.applyChanges(settings_changes);
+}
+
+void TableFunctionRemote::evaluateArgumentsOfTableDefinition(ASTFunction & ast_function, const ContextPtr & context) const
+{
+    /// Parsing the arguments replaces the expressions among them with their values. `checkCanBeUsedToCreateTable` checks
+    /// the access to the target that these values name, so the definition has to keep them: otherwise each host of
+    /// `ON CLUSTER`, each replica of a `Replicated` database, and each load of the table would evaluate the expressions
+    /// again, with nobody to check, and could get another target.
+    if (!ast_function.arguments)
+        return;
+
+    auto parsed = parseRemoteFunctionArguments(
+        ast_function.arguments->children, context, name, is_cluster_function, secure, help_message,
+        /* dependent_table_id = */ nullptr, glob_caller);
+
+    /// So do the arguments of a table function that is the target, and of the functions of the `remote` family anywhere
+    /// in it: in an argument of another function (`loop`) or in a subquery (`view`). The target is analyzed as the user
+    /// by `checkAccessToTargetFunction`, and a nested `remote` evaluates its arguments again each time it is analyzed.
+    if (parsed.remote_table_function_ptr)
+        evaluateArgumentsOfNestedFunctions(parsed.remote_table_function_ptr, context);
+}
+
+void TableFunctionRemote::evaluateArgumentsOfNestedFunctions(const ASTPtr & ast, const ContextPtr & context)
+{
+    if (auto * function = ast->as<ASTFunction>())
+    {
+        if (auto table_function = TableFunctionFactory::instance().tryGet(function->name, context))
+        {
+            /// The target itself, if it is a function that overrides it, and a nested function of the `remote` family,
+            /// which evaluates the functions nested in its own target in its turn.
+            table_function->evaluateArgumentsOfTableDefinition(*function, context);
+            if (typeid_cast<const TableFunctionRemote *>(table_function.get()))
+                return;
+        }
+    }
+
+    for (const auto & child : ast->children)
+        evaluateArgumentsOfNestedFunctions(child, context);
+}
+
+void TableFunctionRemote::checkCanBeUsedToCreateTable(const ContextPtr & context, bool is_restore_with_known_structure) const
+{
+    /// `executeImpl` checks the access to the target on a local shard. But for `CREATE TABLE ... AS remote(...)` it is
+    /// called with the global context, which is allowed everything, and with `ON CLUSTER` or in a `Replicated` database
+    /// it is called by a host that executes the query without the user. So the user who defines the table is checked
+    /// here, for what the `Remote` table engine requires of such a user: the table can be used for both reading and
+    /// writing, and a query to it can come back to this server with the credentials of the function, not with the
+    /// user's (e.g. with `prefer_localhost_replica = 0`).
+    if (arguments_from_stored_definition)
+        return;
+
+    if (!hasLocalShard())
+        return;
+
+    if (remote_table_function_ptr)
+    {
+        /// With a table function as the target, `remote_table_id` names nothing. The function is analyzed as the user,
+        /// also when the columns of the table are given, and executed as the user: see `checkAccessToTargetFunction`.
+        try
+        {
+            getStructureOfRemoteTable(*cluster, remote_table_id, context, remote_table_function_ptr);
+            checkAccessToTargetFunction(remote_table_function_ptr, context);
+        }
+        catch (const Exception & e)
+        {
+            /// The same concession as the `Remote` table engine makes (see `registerStorageRemote`). What the function
+            /// reads may be absent where a table is restored, e.g. the table that `merge` matched has been dropped since
+            /// the backup, and a table whose columns are in the backup is restored anyway: a target that cannot be
+            /// analyzed cannot be read either. A refusal of the access is never forgiven.
+            if (!is_restore_with_known_structure || e.code() == ErrorCodes::ACCESS_DENIED)
+                throw;
+
+            LOG_WARNING(
+                getLogger("TableFunctionRemote"),
+                "Could not analyze the table function that the table function `{}` reads from during RESTORE, "
+                "the table is restored with the columns from the backup. Error: {}",
+                name, getExceptionMessage(e, /* with_stacktrace= */ true));
+        }
+        return;
+    }
+
+    context->checkAccess(AccessType::SELECT, remote_table_id);
+    context->checkAccess(AccessType::INSERT, remote_table_id);
+
+    throwIfRowPolicyFiltersLocalTarget(context);
+}
+
+void TableFunctionRemote::throwIfRowPolicyFiltersLocalTarget(const ContextPtr & context) const
+{
+    /// A query that comes back to this server with the credentials of the function is not filtered by the row policies
+    /// of the user. So the grants are not enough when a row policy hides rows of the target from the user.
+    if (remote_table_function_ptr || !hasLocalShard())
+        return;
+
+    const String & database = remote_table_id.database_name.empty() ? context->getCurrentDatabase() : remote_table_id.database_name;
+    auto row_policy_filter = context->getRowPolicyFilter(database, remote_table_id.table_name, RowPolicyFilterType::SELECT_FILTER);
+    if (row_policy_filter && !row_policy_filter->isAlwaysTrue())
+        throw Exception(
+            ErrorCodes::ACCESS_DENIED,
+            "Cannot create a table over {}.{} with the table function `{}` because a row policy applies to it. "
+            "A query to the table can read with the credentials of the function the rows that the policy hides",
+            backQuoteIfNeed(database), backQuoteIfNeed(remote_table_id.table_name), name);
+}
+
+bool TableFunctionRemote::hasLocalShard() const
+{
+    chassert(cluster);
+    return std::ranges::any_of(cluster->getShardsInfo(), [](const auto & shard) { return shard.isLocal(); });
+}
+
+void TableFunctionRemote::checkAccessToTargetFunction(const ASTPtr & target_function, const ContextPtr & context)
+{
+    /// A query to the table is executed on the local shard as a query to the function, with the credentials of the table.
+    /// So the user has to be allowed to read from the function. The structure of the function does not tell that: e.g.
+    /// the structure of `loop` or of another `remote` over a table requires only SHOW COLUMNS of the table, while a query
+    /// requires SELECT.
+    ///
+    /// A read of the table checks it for the user who reads: `StorageDistributed::read` analyzes the query to the function
+    /// as that user, and this executes the function and what the function is made of, to any depth: a nested `remote`
+    /// analyzes the query to its target in its turn. The user who defines the table is checked in the same way,
+    /// with a query that reads everything from the function.
+    auto select_expression_list = make_intrusive<ASTExpressionList>();
+    select_expression_list->children.push_back(make_intrusive<ASTAsterisk>());
+
+    auto select_query = make_intrusive<ASTSelectQuery>();
+    select_query->setExpression(ASTSelectQuery::Expression::SELECT, std::move(select_expression_list));
+    select_query->addTableFunction(target_function->clone());
+
+    auto select_with_union_query = make_intrusive<ASTSelectWithUnionQuery>();
+    select_with_union_query->list_of_selects = make_intrusive<ASTExpressionList>();
+    select_with_union_query->list_of_selects->children.push_back(std::move(select_query));
+    select_with_union_query->children.push_back(select_with_union_query->list_of_selects);
+
+    InterpreterSelectQueryAnalyzer::getSampleBlock(select_with_union_query, context, SelectQueryOptions().analyze());
+
+    /// The analysis checks the grants, but not the row policies of the user on the table that a nested `remote` reads
+    /// on a local shard: a query to it can come back to this server with the credentials of that `remote`, which no
+    /// row policy of the user filters. So such a table is checked as the direct target of the function is.
+    throwIfRowPolicyFiltersLocalTargetOfNestedFunctions(target_function, context);
+}
+
+void TableFunctionRemote::throwIfRowPolicyFiltersLocalTargetOfNestedFunctions(const ASTPtr & ast, const ContextPtr & context)
+{
+    /// The functions of the `remote` family are found anywhere in the definition: as the target of another `remote`,
+    /// as an argument of another function (`loop`), and in a subquery (`view`).
+    if (const auto * function = ast->as<ASTFunction>())
+    {
+        if (auto table_function = TableFunctionFactory::instance().tryGet(function->name, context);
+            table_function && typeid_cast<const TableFunctionRemote *>(table_function.get()))
+        {
+            auto parsed = TableFunctionFactory::instance().get(ast->clone(), context);
+            typeid_cast<const TableFunctionRemote &>(*parsed).throwIfRowPolicyFiltersLocalTarget(context);
+        }
+    }
+
+    for (const auto & child : ast->children)
+        throwIfRowPolicyFiltersLocalTargetOfNestedFunctions(child, context);
 }
 
 StoragePtr TableFunctionRemote::executeImpl(const ASTPtr & /*ast_function*/, ContextPtr context, const std::string & table_name, ColumnsDescription cached_columns, bool is_insert_query) const

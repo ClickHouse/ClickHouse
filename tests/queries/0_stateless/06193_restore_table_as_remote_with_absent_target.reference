@@ -1,0 +1,11 @@
+BACKUP_CREATED
+--- the table that the function reads is absent
+RESTORED
+RESTORED
+over_merge
+over_view
+--- the user may not read what the function reads
+(ACCESS_DENIED)
+RESTORED
+(CANNOT_EXTRACT_TABLE_STRUCTURE)
+(CANNOT_EXTRACT_TABLE_STRUCTURE)

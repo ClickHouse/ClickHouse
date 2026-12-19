@@ -1,0 +1,10 @@
+--- a table function that reads a table that the user may not read
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+0
+--- a table function that reads a table that the user may read
+mine
+mine

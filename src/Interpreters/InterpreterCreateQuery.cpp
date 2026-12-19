@@ -1145,13 +1145,22 @@ void throwIfNestedTableFunctionDependsOnCurrentUserGrants(const ASTPtr & ast, co
 /// resolution has side effects of its own (`remote(...)` connects to the shards, an `ELSE` arm of
 /// `viewIfPermitted` is analyzed), which would otherwise turn a deterministic `BAD_ARGUMENTS` into
 /// a connection error, or happen at all for a definition that is refused anyway.
-void throwIfTableFunctionCannotBeUsedToCreateTable(const ASTPtr & table_function_ast, const ITableFunction & table_function, const ContextPtr & context)
+void throwIfTableFunctionCannotBeUsedToCreateTable(
+    const ASTPtr & table_function_ast, const ITableFunction & table_function, const ContextPtr & context, bool is_restore_with_known_structure)
 {
     if (!table_function.canBeUsedToCreateTable())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table function '{}' cannot be used to create a table", table_function.getName());
-    table_function.checkCanBeUsedToCreateTable(context);
 
+    /// The nested functions are vetoed before the check of the function itself, which may analyze them (`remote` does).
     throwIfNestedTableFunctionDependsOnCurrentUserGrants(table_function_ast, context);
+
+    table_function.checkCanBeUsedToCreateTable(context, is_restore_with_known_structure);
+}
+
+/// Whether the table is restored from a backup that has its columns, see `ITableFunction::checkCanBeUsedToCreateTable`.
+bool isRestoreWithKnownStructure(const ASTCreateQuery & create, bool is_restore_from_backup)
+{
+    return is_restore_from_backup && create.columns_list && create.columns_list->columns && !create.columns_list->columns->children.empty();
 }
 
 /// Like its column types, the table function structure and the index expressions of an attached table may keep a state version 0.
@@ -1250,7 +1259,7 @@ AccessRightsElements InterpreterCreateQuery::getFileAccessOfDictionary(const AST
 /// Engines without a source, such as `Merge`, are not affected by source grants, so they keep their behavior.
 /// A function with a source but no engine, such as `filesystem`, needs unfiltered `READ` and `WRITE` on its source instead.
 std::optional<AccessRightsElement> InterpreterCreateQuery::getRequiredAccessOfTableFunction(
-    const ASTPtr & table_function_ast, const ContextPtr & query_context, bool is_replayed_definition)
+    const ASTPtr & table_function_ast, const ContextPtr & query_context, bool is_replayed_definition, bool is_restore_with_known_structure)
 {
     /// The arguments are parsed, because `url` takes the engine of the scheme, e.g. `S3` for `url('s3://...')`. A copy is
     /// parsed, because parsing may change the arguments, e.g. `mysql` takes out its `SETTINGS`, which the structure
@@ -1259,7 +1268,7 @@ std::optional<AccessRightsElement> InterpreterCreateQuery::getRequiredAccessOfTa
     /// A stored definition is evaluated as it is built; a fresh one as the query, which checks it.
     const auto table_function = TableFunctionFactory::instance().get(parsed_ast, query_context, is_replayed_definition, /* creates_table = */ is_replayed_definition);
     /// A definition that cannot be a table is refused the same way whatever the grants of the user.
-    throwIfTableFunctionCannotBeUsedToCreateTable(parsed_ast, *table_function, query_context);
+    throwIfTableFunctionCannotBeUsedToCreateTable(parsed_ast, *table_function, query_context, is_restore_with_known_structure);
     String engine_name = table_function->getEngineNameForAccessCheck();
     const auto & storages = StorageFactory::instance().getAllStorages();
     if (auto it = storages.find(engine_name); it != storages.end())
@@ -1435,7 +1444,8 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
         if (auto access = getRequiredAccessOfTableFunction(
                 create.as_table_function->ptr(),
                 getAttachContext(create, getContext()),
-                isReplayedTableDefinition(mode, create, getContext())))
+                isReplayedTableDefinition(mode, create, getContext()),
+                isRestoreWithKnownStructure(create, is_restore_from_backup)))
             getContext()->checkAccess(*access);
 
     /// If this is a TimeSeries table then we need to normalize list of columns (add missing columns and reorder), and also set inner table engines.
@@ -1810,7 +1820,9 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
         auto table_function_ast = create.as_table_function->ptr();
         auto table_function = TableFunctionFactory::instance().get(
             table_function_ast, getContext(), isReplayedTableDefinition(mode, create, getContext()), /* creates_table = */ true);
-        throwIfTableFunctionCannotBeUsedToCreateTable(table_function_ast, *table_function, getContext());
+        /// The structure is taken from the function, so what the function reads is needed.
+        throwIfTableFunctionCannotBeUsedToCreateTable(
+            table_function_ast, *table_function, getContext(), /* is_restore_with_known_structure = */ false);
 
         /// Classify the table function before inferring the structure from it: the inference opens and
         /// reads the source, which would turn a deterministic rejection into a file or access error.
@@ -3705,7 +3717,8 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
         /// Already checked in `getTablePropertiesAndNormalizeCreateQuery` when the structure was inferred
         /// from the function; a definition with an explicit column list skips that inference and is
         /// checked here.
-        throwIfTableFunctionCannotBeUsedToCreateTable(table_function_ast, *table_function, getContext());
+        throwIfTableFunctionCannotBeUsedToCreateTable(
+            table_function_ast, *table_function, getContext(), isRestoreWithKnownStructure(create, is_restore_from_backup));
 
         /// Classify the table function before executing it: with a static structure it returns the final storage
         /// directly, which may not have enough information to decide (e.g. `url` with a relative URL resolved
@@ -4886,6 +4899,15 @@ BlockIO InterpreterCreateQuery::execute()
         NormalizeAndEvaluateConstantsVisitor(visitor_data).visit(create.dictionary->source->ptr());
     }
 
+    /// So are the arguments of the table function that a table is created from: the access to its source is checked for
+    /// the values of this evaluation, and the definition that is stored and sent to other hosts has to keep these values.
+    if (create.as_table_function && !isReplayedTableDefinition(getTableLoadingStrictnessLevel(create), create, getContext()))
+    {
+        auto & function = create.as_table_function->as<ASTFunction &>();
+        if (auto table_function = TableFunctionFactory::instance().tryGet(function.name, getContext()))
+            table_function->evaluateArgumentsOfTableDefinition(function, getContext());
+    }
+
     if (!create.cluster.empty() && !maybeRemoveOnCluster(query_ptr, getContext()))
     {
         if (create.attach_as_replicated.has_value())
@@ -4998,7 +5020,8 @@ AccessRightsElements InterpreterCreateQuery::getRequiredAccess() const
     if (create.as_table_function)
         if (auto access = getRequiredAccessOfTableFunction(
                 create.as_table_function->ptr(), getAttachContext(create, getContext()),
-                isReplayedTableDefinition(getTableLoadingStrictnessLevel(create), create, getContext())))
+                isReplayedTableDefinition(getTableLoadingStrictnessLevel(create), create, getContext()),
+                isRestoreWithKnownStructure(create, is_restore_from_backup)))
             required_access.push_back(std::move(*access));
 
     /// `ATTACH TABLE ... FROM '<path>'` reads a directory in `user_files` as the table data and then moves it to the

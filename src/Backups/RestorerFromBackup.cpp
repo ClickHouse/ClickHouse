@@ -736,7 +736,9 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                         if (hosts_replace_table_function_to_null)
                             required_access.emplace_back(AccessType::TABLE_ENGINE, "Null");
                         else if (auto access = InterpreterCreateQuery::getRequiredAccessOfTableFunction(
-                                     create.as_table_function->ptr(), table_function_context, /*is_replayed_definition=*/ false))
+                                     create.as_table_function->ptr(), table_function_context, /*is_replayed_definition=*/ false,
+                                     /*is_restore_with_known_structure=*/ create.columns_list && create.columns_list->columns
+                                         && !create.columns_list->columns->children.empty()))
                             required_access.push_back(std::move(*access));
                     }
 

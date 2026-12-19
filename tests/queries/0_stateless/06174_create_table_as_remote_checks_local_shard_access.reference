@@ -1,0 +1,45 @@
+--- the function in a query
+ACCESS_DENIED
+--- a table without and with a list of columns
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+--- the table can be written to, so reading the target is not enough
+ACCESS_DENIED
+--- a row policy hides rows of the target from the user, which a query with the credentials of the function would read
+visible
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+--- a table function as the target is analyzed as the user, also when the columns are given
+BAD_ARGUMENTS
+ACCESS_DENIED
+ACCESS_DENIED
+--- a table function as the target is executed as the user: its structure can require less than a query to it
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+--- nothing was created
+0
+--- a target that the user may read and write
+mine
+mine
+--- a table function over what the user may read
+mine
+--- a table over a table function cannot be written to, so reading what a nested function reads is enough
+mine
+0
+--- the definition keeps the target that was checked: an expression is not evaluated again by whoever loads the table
+mine
+0
+mine
+mine
+--- a table that exists is loaded without the check
+mine
