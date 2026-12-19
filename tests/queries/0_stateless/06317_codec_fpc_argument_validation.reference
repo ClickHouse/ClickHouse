@@ -1,0 +1,5 @@
+fpc_default_level	CODEC(FPC(12))
+fpc_max_level	CODEC(FPC(28))
+fpc_min_level	CODEC(FPC(1))
+level 12	100	618.75
+level 1	100	618.75

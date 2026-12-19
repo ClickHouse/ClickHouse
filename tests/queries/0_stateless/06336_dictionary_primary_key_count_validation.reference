@@ -1,0 +1,5 @@
+simple key layout without a composite counterpart
+simple key layout with a composite counterpart
+0
+ComplexKeyHashed	['a','b']	['UInt64','UInt64']
+composite key with more columns than attributes

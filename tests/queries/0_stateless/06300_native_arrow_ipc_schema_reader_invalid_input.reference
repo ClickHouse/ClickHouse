@@ -1,0 +1,27 @@
+-- the fixtures are valid
+3	3	['0','1','2']
+21	210
+-- a stream that holds only the end-of-stream marker has no schema message
+INCORRECT_DATA
+CANNOT_EXTRACT_TABLE_STRUCTURE
+-- a stream whose first message is not the schema
+INCORRECT_DATA
+CANNOT_EXTRACT_TABLE_STRUCTURE
+-- the same file schema and data with seeks allowed and with seeks disabled
+x	Int32
+s	String
+3	3	['0','1','2']
+x	Int32
+s	String
+3	3	['0','1','2']
+-- the magic is checked before the rest of the input is buffered
+INCORRECT_DATA
+CANNOT_EXTRACT_TABLE_STRUCTURE
+MEMORY_LIMIT_EXCEEDED
+CANNOT_EXTRACT_TABLE_STRUCTURE
+-- a file whose record batch declares a negative row count
+INCORRECT_DATA
+CANNOT_EXTRACT_TABLE_STRUCTURE
+-- a file whose record batch row counts do not fit into the total
+INCORRECT_DATA
+CANNOT_EXTRACT_TABLE_STRUCTURE

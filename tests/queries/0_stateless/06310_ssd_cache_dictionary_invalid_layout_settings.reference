@@ -1,0 +1,9 @@
+max_partitions_count is zero
+file_size is negative
+file_size is not a whole number of blocks
+read_buffer_size is not a whole number of blocks
+write_buffer_size is not a whole number of blocks
+write_buffer_size is larger than the cache file
+path is empty
+none of them is loaded
+0

@@ -1,0 +1,15 @@
+=== ALTER TABLE ... ADD INDEX as a JSON AST ===
+name and bare TYPE:   accepted
+empty name:           INCORRECT_QUERY
+no TYPE:              INCORRECT_QUERY
+TYPE with parameters: INCORRECT_QUERY
+=== the indexes of t ===
+ok	minmax	1
+=== index names in plain SQL ===
+slash name, escape_index_filenames = 0: BAD_ARGUMENTS
+slash name, escape_index_filenames = 1: accepted
+x/y
+zero granularity:                       BAD_ARGUMENTS
+=== tables ===
+escaped
+t
