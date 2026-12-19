@@ -78,6 +78,8 @@ SELECT has(materialize([toLowCardinality(toIntervalMinute(1))]), materialize(toI
 SELECT indexOfAssumeSorted([toIntervalWeek(1), toIntervalWeek(2), toIntervalWeek(3)], toIntervalNanosecond(1209600000000000));
 SELECT indexOf(arr, n), indexOfAssumeSorted(arr, n), has([toIntervalNanosecond(-6350744073709551616)], toIntervalWeek(20000))
 FROM (SELECT [toIntervalWeek(10000), toIntervalWeek(16000), toIntervalWeek(20000)] AS arr, toIntervalNanosecond(-8769944073709551616) AS n);
+SELECT number * 30 AS s, toIntervalSecond(s) IN (SELECT arrayJoin([INTERVAL 0 MINUTE, INTERVAL 1 MINUTE])), has([INTERVAL 0 MINUTE, INTERVAL 1 MINUTE], toIntervalSecond(s))
+FROM numbers(4) ORDER BY number SETTINGS optimize_rewrite_has_to_in = 0;
 SELECT has([INTERVAL 1 MONTH], INTERVAL 30 DAY); -- { serverError NO_COMMON_TYPE }
 
 SELECT 'has composite';
