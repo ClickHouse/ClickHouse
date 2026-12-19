@@ -1,5 +1,7 @@
 #pragma once
 
+#include <Common/MapWithMemoryTracking.h>
+#include <DataTypes/Serializations/SerializationInfo.h>
 #include <Storages/MutationCommands.h>
 #include <Storages/MergeTree/MergeTreeRangeReader.h>
 #include <Storages/MergeTree/PatchParts/PatchPartInfo.h>
@@ -13,7 +15,8 @@ using StorageMetadataPtr = std::shared_ptr<const StorageInMemoryMetadata>;
 
 /// Alter conversions which should be applied on-fly for part.
 /// Built from of the most recent mutation commands for part.
-/// Now ALTER RENAME COLUMN, ALTER UPDATE and ALTER DELETE are applied.
+/// Now ALTER RENAME COLUMN, ALTER DROP COLUMN, ALTER UPDATE and ALTER DELETE are applied,
+/// as well as the freezing of the default of a column whose default expression was changed.
 /// Contains patch parts which should be applied for regular part.
 class AlterConversions : private boost::noncopyable
 {
@@ -45,6 +48,29 @@ public:
     /// Column was dropped by a pending mutation (data in part is stale).
     /// `name` is the name the column has in the part, not in the current metadata.
     [[nodiscard]] bool isColumnDropped(const std::string & name, bool share_nested_offsets = true) const;
+
+    /// Whether a drop of the column `dropped_name` drops the column `name`: the column itself, or with
+    /// `share_nested_offsets` a column of the `Nested` data structure `dropped_name` (`n.a` for `n`).
+    /// It is the rule of `isColumnDropped` for one drop.
+    [[nodiscard]] static bool isColumnDroppedBy(const String & name, const String & dropped_name, bool share_nested_offsets);
+
+    /// The default of a column frozen by a pending `FREEZE COLUMN DEFAULT` command (see
+    /// `MutationCommand::FREEZE_COLUMN_DEFAULT`): the values of the column in the rows of a part that does not store it.
+    struct FrozenDefault
+    {
+        DataTypePtr type;
+        String default_expression; /// Empty for the default of `type`.
+    };
+    using FrozenDefaults = MapWithMemoryTracking<String, FrozenDefault>;
+
+    /// The defaults frozen by pending commands, by the name the column has in the part. When several commands freeze
+    /// the default of a column, the first one wins: its default is the one the rows of the part had before all of
+    /// them. A `DROP COLUMN` or `CLEAR COLUMN` discards the defaults frozen before it, so every default here was
+    /// frozen after the last pending drop of the column. What a drop of the column is depends on `share_nested_offsets`,
+    /// the same way as in `isColumnDropped`: a drop of `n` drops `n.a` only when the setting is enabled.
+    /// Use `tryGetFrozenColumnDefault` to find out what applies to a column of a part.
+    [[nodiscard]] FrozenDefaults getFrozenDefaults(bool share_nested_offsets) const;
+    [[nodiscard]] const FrozenDefault * tryGetFrozenDefault(const String & name_in_part, bool share_nested_offsets) const;
 
     static bool isSupportedDataMutation(MutationCommand::Type type);
     static bool isSupportedAlterMutation(MutationCommand::Type type);
@@ -131,6 +157,24 @@ private:
     /// If a column with the same name is re-added, old data in parts should be ignored.
     NameSet dropped_columns;
 
+    /// The defaults frozen for a column by the pending commands (see `getFrozenDefaults`).
+    struct PendingFrozenDefaults
+    {
+        /// The first default frozen after the last pending drop of the column itself.
+        FrozenDefault frozen;
+
+        /// A column with the name of the `Nested` data structure of this column (`n` for `n.a`) was dropped after
+        /// `frozen`. Whether it drops this column as well depends on `share_nested_offsets`, which is known only
+        /// when the default is looked up (see `isColumnDropped`).
+        bool nested_dropped = false;
+
+        /// The first default frozen after the last such drop.
+        std::optional<FrozenDefault> frozen_after_nested_drop;
+    };
+
+    /// By the name the column has in the part.
+    MapWithMemoryTracking<String, PendingFrozenDefaults> frozen_defaults;
+
     /// Every name used by a pending `RENAME COLUMN` (both sides) or `DROP COLUMN` command, as written
     /// in the command, before the normalization done for `rename_map` and `dropped_columns`.
     NameSet columns_touched_by_metadata_mutations;
@@ -161,6 +205,29 @@ private:
 };
 
 using AlterConversionsPtr = std::shared_ptr<const AlterConversions>;
+
+/// The frozen default of a column that a part does not provide: the values of the column in the rows of the part do
+/// not follow the current default expression of the column. The default is either recorded in the part
+/// (`SerializationInfoByName::MissingColumnInfo`) or frozen by a pending mutation that has not recorded it in the part
+/// yet (`AlterConversions::getFrozenDefaults`).
+///
+/// The caller has established that the column is not read from the files of the part: the part does not store it, or
+/// a pending mutation drops what it stores. `name_in_part` is the name the part knows the column under (before the
+/// pending renames). `alter_conversions` may be null.
+///
+/// A pending `DROP COLUMN` or `CLEAR COLUMN` discards the default recorded in the part when it drops `name_in_part`:
+/// `AlterConversions` applies the commands in their order and records a drop under the name the part knows the
+/// dropped column by. A drop of the current name of the column, when the part knows the column under another name,
+/// is a drop of another column, which had the name before this one was renamed to it (`DROP COLUMN r, RENAME COLUMN
+/// m TO r`), and does not discard the default.
+///
+/// With `with_pending_freezes` unset, only a default recorded in the part is returned.
+std::optional<SerializationInfoByName::MissingColumnInfo> tryGetFrozenColumnDefault(
+    const SerializationInfoByName & serialization_infos,
+    const AlterConversions * alter_conversions,
+    const String & name_in_part,
+    bool share_nested_offsets,
+    bool with_pending_freezes = true);
 
 struct MutationCounters
 {

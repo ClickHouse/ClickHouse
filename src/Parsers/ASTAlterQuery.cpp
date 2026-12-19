@@ -471,6 +471,22 @@ void ASTAlterCommand::readJSON(const Poco::JSON::Object & json)
         case ASTAlterCommand::MATERIALIZE_COLUMN:
             require(column, "column");
             break;
+        case ASTAlterCommand::FREEZE_COLUMN_DEFAULT:
+        {
+            require(col_decl, "col_decl");
+            /// The parser produces a declaration of exactly `name type [DEFAULT expr]`, and `MutationCommand::parse`
+            /// relies on the type. Reject the other parts of a column declaration, which the command would ignore.
+            const auto & frozen_column = col_decl->as<ASTColumnDeclaration &>();
+            const bool has_default = frozen_column.getDefaultExpression() != nullptr;
+            if (!frozen_column.getType()
+                || frozen_column.null_modifier || frozen_column.ephemeral_default || frozen_column.primary_key_specifier
+                || frozen_column.default_specifier != (has_default ? ColumnDefaultSpecifier::Default : ColumnDefaultSpecifier::Empty)
+                || frozen_column.getComment() || frozen_column.getCodec() || frozen_column.getStatisticsDesc()
+                || frozen_column.getTTL() || frozen_column.getCollation() || frozen_column.getSettings())
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "`FREEZE COLUMN DEFAULT` takes a column name, a type and an optional `DEFAULT` expression during AST JSON deserialization");
+            break;
+        }
         case ASTAlterCommand::COMMENT_COLUMN:
             require(column, "column");
             require(comment, "comment");
@@ -776,6 +792,11 @@ void ASTAlterCommand::formatImpl(WriteBuffer & ostr, const FormatSettings & sett
             ostr << " IN PARTITION ";
             partition->format(ostr, settings, state, frame);
         }
+    }
+    else if (type == ASTAlterCommand::FREEZE_COLUMN_DEFAULT)
+    {
+        ostr << "FREEZE COLUMN DEFAULT ";
+        col_decl->format(ostr, settings, state, frame);
     }
     else if (type == ASTAlterCommand::COMMENT_COLUMN)
     {

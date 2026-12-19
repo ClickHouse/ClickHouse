@@ -1,0 +1,47 @@
+-- Wide
+1	5	6
+2	6	7
+1	6
+2	7
+6
+7
+PREWHERE	1
+PREWHERE	2
+PREWHERE on the frozen column	1	6
+WHERE	1
+aggregation	13	6	7
+lazy materialization	6
+-- A mutation reads the dependent column
+1	6	5	6
+2	7	6	7
+-- MATERIALIZE COLUMN of the dependent column
+1	6
+2	7
+-- Compact, a transitive dependency and a MATERIALIZED column
+1	60
+2	70
+1	105
+2	106
+1	6	60	105
+2	7	70	106
+1	10	5	6	60	105
+2	20	6	7	70	106
+-- A subcolumn of the frozen column
+1	6
+2	7
+1	(5,'Hello')	6
+2	(6,'World')	7
+-- The frozen default is the default of the type
+1	1
+2	7
+1	0	1
+2	6	7
+-- The mutation that freezes the default is not executed
+1	6
+PREWHERE	1
+1	6	5	6
+-- A vertical merge reads the dependent column alone
+1	6
+2	7
+1	10	5	6
+2	20	6	7

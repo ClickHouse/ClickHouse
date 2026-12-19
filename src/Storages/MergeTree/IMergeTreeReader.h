@@ -257,6 +257,10 @@ protected:
     /// Such columns should not be read from the part; defaults should be used instead.
     [[nodiscard]] bool isColumnDroppedByPendingMutation(size_t pos) const;
 
+    /// Returns true if the column at position @pos in columns_to_read is not read from the part and is filled
+    /// from a frozen default (see `FrozenColumn`). Its values have the frozen type, not the requested one.
+    [[nodiscard]] bool isColumnFilledFromFrozenDefault(size_t pos) const;
+
     /// Returns true if the column at position @pos in columns_to_read is a system column that was invalidated.
     [[nodiscard]] bool isSystemColumnInvalidated(size_t pos) const;
 
@@ -307,6 +311,7 @@ protected:
 
     /// Whether the subcolumn holds the value of a block in its first row and nothing in the other rows, as the
     /// distinct-paths subcolumn does: a frozen default of it is padded with empty rows instead of being replicated.
+    /// Unlike `isDistinctPathsSubcolumn`, it checks the parent type, so a `Tuple` field or a typed path of the same name is excluded.
     static bool isOncePerBlockSubcolumn(const NameAndTypePair & column);
 
     bool columns_cache_reads_possible = false;
@@ -356,7 +361,10 @@ private:
     {
         NameAndTypePair column;
         SerializationPtr serialization;
-        bool frozen = false; /// absent from the part, with a marker of the type whose default the values are
+        bool frozen = false; /// not provided by the part, which has a frozen default for it (see `tryGetFrozenColumnDefault`): the type is the frozen one
+        String frozen_default_expression = {}; /// the frozen default expression, empty for the default of the type
+        ColumnPtr frozen_default_row = {}; /// one row with the frozen default in the type of `column` in storage, when it was calculated to find that type
+        String frozen_leaf_name = {}; /// the current name of the column with the frozen default, when it is not the column in storage of the requested one: an array of a `Nested` data structure that is requested as a subcolumn of the structure
     };
 
     /// Resolves both at once: they share the lookup of the column in the part and, for a subcolumn, the
@@ -394,7 +402,13 @@ private:
     /// because the leaves `x` and `x.y` may both be requested (see `getNestedLeafLength`).
     std::unordered_map<String, String> nested_leaf_of_converted_column;
 
-    /// A requested column that the part omits with a frozen default (see `SerializationInfoByName::MissingColumnInfo`).
+    /// One row with the value of a frozen default expression: a deterministic expression that reads no columns.
+    [[nodiscard]] ColumnPtr evaluateFrozenDefaultExpression(const String & column_name, const DataTypePtr & type, const String & default_expression) const;
+
+    /// One row with the value of a frozen default: of its expression, or the default of the type when there is none.
+    [[nodiscard]] ColumnPtr getFrozenDefaultRow(const String & column_name, const DataTypePtr & type, const String & default_expression) const;
+
+    /// A requested column that the part omits with a frozen default (see `tryGetFrozenColumnDefault`).
     struct FrozenColumn
     {
         size_t index; /// position in `converted_requested_columns`

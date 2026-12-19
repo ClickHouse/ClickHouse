@@ -12,6 +12,9 @@
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <Core/Block.h>
+#include <Core/Defines.h>
+#include <Parsers/ExpressionListParsers.h>
+#include <Parsers/parseQuery.h>
 #include <base/EnumReflection.h>
 
 #include <Poco/JSON/JSON.h>
@@ -48,6 +51,7 @@ constexpr auto KEY_PROPAGATE_DATA_TYPES_SERIALIZATION_VERSIONS_TO_NESTED_TYPES =
 constexpr auto KEY_MISSING_COLUMNS = "missing_columns";
 constexpr auto KEY_MISSING_COL_NAME = "name";
 constexpr auto KEY_MISSING_COL_TYPE = "type";
+constexpr auto KEY_MISSING_COL_DEFAULT_EXPRESSION = "default_expression";
 
 void writeJSONKey(std::string_view key, WriteBuffer & out)
 {
@@ -497,9 +501,22 @@ bool SerializationInfoByName::isMissingColumn(const String & name) const
     return getMissingColumnInfo(name) != nullptr;
 }
 
+MergeTreeSerializationInfoVersion SerializationInfoByName::getVersionForMissingColumns(const MissingColumns & columns)
+{
+    if (columns.empty())
+        return MergeTreeSerializationInfoVersion::BASIC;
+
+    if (std::ranges::any_of(columns, [](const auto & column) { return !column.default_expression.empty(); }))
+        return MergeTreeSerializationInfoVersion::WITH_FROZEN_DEFAULTS;
+
+    return MergeTreeSerializationInfoVersion::WITH_MISSING_COLUMNS;
+}
+
 void SerializationInfoByName::setMissingColumns(MissingColumns columns)
 {
-    chassert(columns.empty() || settings.version >= MergeTreeSerializationInfoVersion::WITH_MISSING_COLUMNS);
+    /// The markers are part of what the columns of the part are, not an optional detail of their encoding, so they
+    /// are never dropped to fit a lower version: the version follows them instead.
+    settings.version = std::max(settings.version, getVersionForMissingColumns(columns));
     std::sort(columns.begin(), columns.end());
     auto duplicate = std::adjacent_find(columns.begin(), columns.end(), [](const auto & lhs, const auto & rhs)
     {
@@ -589,6 +606,11 @@ void SerializationInfoByName::writeJSON(WriteBuffer & out) const
             writeJSONKeyValue(KEY_MISSING_COL_NAME, mc.name, out);
             writeChar(',', out);
             writeJSONKeyValue(KEY_MISSING_COL_TYPE, mc.type_name, out);
+            if (!mc.default_expression.empty())
+            {
+                writeChar(',', out);
+                writeJSONKeyValue(KEY_MISSING_COL_DEFAULT_EXPRESSION, mc.default_expression, out);
+            }
             writeChar('}', out);
         }
         writeChar(']', out);
@@ -761,9 +783,15 @@ SerializationInfoByName SerializationInfoByName::readJSONFromString(const NamesA
         for (const auto & elem : *missing_columns_array)
         {
             const auto & elem_object = elem.extract<Poco::JSON::Object::Ptr>();
+            const bool with_frozen_defaults = version >= MergeTreeSerializationInfoVersion::WITH_FROZEN_DEFAULTS;
             for (const auto & [key, _] : *elem_object)
-                if (key != KEY_MISSING_COL_NAME && key != KEY_MISSING_COL_TYPE)
-                    throw Exception(ErrorCodes::CORRUPTED_DATA, "Unexpected field '{}' in missing_columns entry", key);
+            {
+                if (key == KEY_MISSING_COL_NAME || key == KEY_MISSING_COL_TYPE)
+                    continue;
+                if (with_frozen_defaults && key == KEY_MISSING_COL_DEFAULT_EXPRESSION)
+                    continue;
+                throw Exception(ErrorCodes::CORRUPTED_DATA, "Unexpected field '{}' in missing_columns entry", key);
+            }
 
             MissingColumnInfo mc;
             mc.name = elem_object->getValue<String>(KEY_MISSING_COL_NAME);
@@ -771,6 +799,24 @@ SerializationInfoByName SerializationInfoByName::readJSONFromString(const NamesA
             if (physical_column_names.contains(mc.name))
                 throw Exception(ErrorCodes::CORRUPTED_DATA, "Column '{}' is both physical and missing in serialization infos", mc.name);
             (void)DataTypeFactory::instance().get(mc.type_name);
+
+            if (elem_object->has(KEY_MISSING_COL_DEFAULT_EXPRESSION))
+            {
+                mc.default_expression = elem_object->getValue<String>(KEY_MISSING_COL_DEFAULT_EXPRESSION);
+                if (mc.default_expression.empty())
+                    throw Exception(ErrorCodes::CORRUPTED_DATA, "Empty default expression of missing column '{}' in serialization infos", mc.name);
+
+                /// Only that it is an expression is checked here. What it may refer to is checked where it is evaluated.
+                ParserExpression expression_parser;
+                String error_message;
+                const char * begin = mc.default_expression.data();
+                if (!tryParseQuery(
+                        expression_parser, begin, begin + mc.default_expression.size(), error_message, /*hilite=*/ false,
+                        "default expression of a missing column", /*allow_multi_statements=*/ false,
+                        0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS, /*skip_insignificant=*/ true))
+                    throw Exception(ErrorCodes::CORRUPTED_DATA,
+                        "Cannot parse the default expression of missing column '{}' in serialization infos: {}", mc.name, error_message);
+            }
             missing_columns.push_back(std::move(mc));
         }
         infos.setMissingColumns(std::move(missing_columns));

@@ -1,0 +1,22 @@
+r1	1	Hello
+r1	2	World
+r1	3	Again
+r2	1	Hello
+r2	2	World
+r2	3	Again
+mutation	(FREEZE COLUMN DEFAULT `y` String DEFAULT \'Hello\')	1
+mutation	(FREEZE COLUMN DEFAULT `y` String DEFAULT \'World\')	1
+-- A new replica fetches the parts with the frozen default
+r3	1	Hello
+r3	2	World
+r3	3	Again
+-- A merge writes the frozen values
+r1	1	Hello
+r1	2	World
+r1	3	Again
+r2	1	Hello
+r2	2	World
+r2	3	Again
+r3	1	Hello
+r3	2	World
+r3	3	Again

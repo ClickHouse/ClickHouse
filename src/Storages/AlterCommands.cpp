@@ -24,6 +24,7 @@
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/addTypeConversionToAST.h>
 #include <Interpreters/FunctionNameNormalizer.h>
+#include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Interpreters/TreeRewriter.h>
 #include <Interpreters/RenameColumnVisitor.h>
 #include <Interpreters/inplaceBlockConversions.h>
@@ -48,6 +49,9 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTSQLSecurity.h>
+#include <Parsers/ExpressionListParsers.h>
+#include <Parsers/ParserDataType.h>
+#include <Parsers/parseQuery.h>
 #include <Storages/AlterCommands.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/SubcolumnCodecs.h>
@@ -74,6 +78,7 @@ namespace Setting
     extern const SettingsBool allow_suspicious_ttl_expressions;
     extern const SettingsBool enable_subcolumn_codecs;
     extern const SettingsBool flatten_nested;
+    extern const SettingsBool freeze_column_defaults_on_alter;
     extern const SettingsUInt64 max_parser_depth;
     extern const SettingsUInt64 max_parser_backtracks;
 }
@@ -3003,6 +3008,111 @@ static MutationCommand createMaterializeTTLCommand()
     return command;
 }
 
+/// The values that the rows of a part take for a column the part does not store: an expression for a column with
+/// `DEFAULT` or `MATERIALIZED`, nothing (the default of the type) for a column without a default expression.
+/// An `ALIAS` or `EPHEMERAL` column is not stored in parts at all.
+static bool isStoredInParts(const ColumnDefault & column_default)
+{
+    return !column_default.expression
+        || column_default.kind == ColumnDefaultKind::Default
+        || column_default.kind == ColumnDefaultKind::Materialized;
+}
+
+/// If `MODIFY COLUMN` has changed the default expression of the column, returns the command that records the previous
+/// default in the parts that do not store the column (see `MutationCommand::FREEZE_COLUMN_DEFAULT`).
+static std::optional<MutationCommand> tryCreateFreezeColumnDefaultCommand(
+    const ColumnDescription & column_before, const ColumnDescription * column_after, const ContextPtr & context, bool share_nested_offsets)
+{
+    if (!column_after || !isStoredInParts(column_before.default_desc) || !isStoredInParts(column_after->default_desc))
+        return {};
+
+    /// A column of a `Nested` data structure (`n.a`) shares the offsets of its arrays with the other columns of the
+    /// structure (see `Nested::convertToSubcolumns`). A part that does not store it fills it with arrays of the sizes
+    /// that its siblings have, so its values in the part are not a constant that could be recorded.
+    if (share_nested_offsets && isArray(column_before.type) && !Nested::splitName(column_before.name).second.empty())
+        return {};
+
+    const auto & expression_before = column_before.default_desc.expression;
+    const auto & expression_after = column_after->default_desc.expression;
+
+    String default_before = expression_before ? expression_before->formatWithSecretsOneLine() : String{};
+    String default_after = expression_after ? expression_after->formatWithSecretsOneLine() : String{};
+    if (default_before == default_after)
+        return {};
+
+    if (expression_before)
+    {
+        /// The recorded expression is evaluated when the part is read, long after this `ALTER`, and the columns it
+        /// reads may be dropped, renamed or modified by then. Only an expression that reads no columns can be recorded.
+        auto expression = expression_before->clone();
+        RequiredSourceColumnsVisitor::Data required_columns;
+        RequiredSourceColumnsVisitor(required_columns).visit(expression);
+        if (!required_columns.requiredColumns().empty())
+            return {};
+
+        /// The values of such a default were not determined by the expression in the first place: they are different
+        /// on every read of the part. Recording the expression would not keep them.
+        if (isNonDeterministicDefaultExpression(expression_before, context))
+            return {};
+
+        /// The recorded text is parsed again with the built-in parser limits when the part is loaded and read, not with
+        /// the limits of the session that runs this `ALTER`. An expression that only these raised limits could accept
+        /// would make the rows written before the `ALTER` unreadable, so it is refused here.
+        /// The parser throws when it exceeds the limits, and reports a syntax error otherwise.
+        try
+        {
+            ParserExpression expression_parser;
+            String error_message;
+            const char * begin = default_before.data();
+            if (!tryParseQuery(
+                    expression_parser, begin, begin + default_before.size(), error_message, /*hilite=*/ false,
+                    "default expression", /*allow_multi_statements=*/ false,
+                    0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS, /*skip_insignificant=*/ true))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "{}", error_message);
+        }
+        catch (Exception & e)
+        {
+            e.addMessage(
+                "Cannot keep the values of the existing rows of column {}: its previous default expression cannot be "
+                "recorded in the parts that do not store the column, because they parse it with the built-in limits of "
+                "the parser. Simplify the expression, or disable the setting `freeze_column_defaults_on_alter`",
+                backQuote(column_before.name));
+            throw;
+        }
+    }
+
+    auto column_declaration = make_intrusive<ASTColumnDeclaration>();
+    column_declaration->name = column_before.name;
+
+    String type_name = column_before.type->getName();
+    ParserDataType type_parser;
+    column_declaration->setType(parseQuery(
+        type_parser, type_name.data(), type_name.data() + type_name.size(), "data type", 0,
+        DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS));
+
+    if (expression_before)
+    {
+        column_declaration->default_specifier = ColumnDefaultSpecifier::Default;
+        column_declaration->setDefaultExpression(expression_before->clone());
+    }
+
+    auto ast = make_intrusive<ASTAlterCommand>();
+    ast->type = ASTAlterCommand::FREEZE_COLUMN_DEFAULT;
+    ast->col_decl = ast->children.emplace_back(std::move(column_declaration)).get();
+
+    MutationCommand command;
+    command.type = MutationCommand::Type::FREEZE_COLUMN_DEFAULT;
+    command.column_name = column_before.name;
+    command.data_type = column_before.type;
+    command.default_expression = std::move(default_before);
+    command.ast_text = ast->formatWithSecretsOneLine();
+    /// The text is parsed again with the built-in parser limits, which were checked above, and not with the limits of
+    /// the session: lower limits of the session must not refuse the default that passed the check.
+    command.max_parser_depth = DBMS_DEFAULT_MAX_PARSER_DEPTH;
+    command.max_parser_backtracks = DBMS_DEFAULT_MAX_PARSER_BACKTRACKS;
+    return command;
+}
+
 MutationCommands AlterCommands::getMutationCommands(StorageInMemoryMetadata metadata, bool materialize_ttl, ContextPtr context, bool with_alters, bool share_nested_offsets) const
 {
     /// Save a copy of the original metadata before applying commands.
@@ -3020,10 +3130,30 @@ MutationCommands AlterCommands::getMutationCommands(StorageInMemoryMetadata meta
     const UInt64 max_parser_depth = settings[Setting::max_parser_depth];
     const UInt64 max_parser_backtracks = settings[Setting::max_parser_backtracks];
 
+    const bool freeze_column_defaults = settings[Setting::freeze_column_defaults_on_alter];
+
     MutationCommands result;
     for (const auto & alter_cmd : *this)
     {
-        if (auto mutation_cmd = alter_cmd.tryConvertToMutationCommand(metadata, context, share_nested_offsets); mutation_cmd)
+        /// The conversion below applies the command to `metadata`.
+        std::optional<ColumnDescription> column_before;
+        if (freeze_column_defaults && alter_cmd.type == AlterCommand::MODIFY_COLUMN && !alter_cmd.ignore)
+        {
+            if (const auto * column = metadata.columns.tryGet(alter_cmd.column_name))
+                column_before = *column;
+        }
+
+        auto mutation_cmd = alter_cmd.tryConvertToMutationCommand(metadata, context, share_nested_offsets);
+
+        /// The previous default is frozen before anything else the command does to the column.
+        if (column_before)
+        {
+            if (auto freeze_cmd = tryCreateFreezeColumnDefaultCommand(
+                    *column_before, metadata.columns.tryGet(alter_cmd.column_name), context, share_nested_offsets))
+                result.push_back(std::move(*freeze_cmd));
+        }
+
+        if (mutation_cmd)
         {
             result.push_back(*mutation_cmd);
         }

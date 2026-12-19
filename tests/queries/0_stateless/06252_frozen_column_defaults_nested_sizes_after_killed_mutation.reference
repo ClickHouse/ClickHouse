@@ -1,0 +1,8 @@
+-- The default is longer than the other array
+killed	1	[7,8]	[1,2,3]
+after the merge	1	[7,8]	[1,2,3]
+1
+-- The default is shorter than the other array
+killed	1	[7,8]	[1]
+after the merge	1	[7,8]	[1]
+1

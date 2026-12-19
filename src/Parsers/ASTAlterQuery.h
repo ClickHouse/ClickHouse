@@ -33,6 +33,8 @@ public:
         COMMENT_COLUMN,
         RENAME_COLUMN,
         MATERIALIZE_COLUMN,
+        /// Internal command of the mutation created by `MODIFY COLUMN ... DEFAULT`, see `MutationCommand::FREEZE_COLUMN_DEFAULT`.
+        FREEZE_COLUMN_DEFAULT,
 
         MODIFY_ORDER_BY,
         MODIFY_PROJECTION,
@@ -100,6 +102,7 @@ public:
     /** The ADD COLUMN query stores the name and type of the column to add
      *  This field is not used in the DROP query
      *  In MODIFY query, the column name and the new type are stored here
+     *  FREEZE COLUMN DEFAULT stores the name, the type and the default expression (if any) the column had before the ALTER
      */
     IAST * col_decl = nullptr;
 
