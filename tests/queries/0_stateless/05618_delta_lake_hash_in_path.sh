@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tags: no-fasttest, no-msan
-# Tag no-fasttest: delta-kernel-rs is not in fast test, depends on S3 and Azure
+# Tag no-fasttest: delta-kernel-rs is not in fast test, depends on S3
 # Tag no-msan: delta-kernel-rs is not built with MSan
 
 # A Delta Lake table whose path contains `#` must be read from and committed to its own `_delta_log`, not to the log
@@ -14,23 +14,27 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 DIR="${CLICKHOUSE_USER_FILES_UNIQUE}"
 PREFIX="${CLICKHOUSE_TEST_UNIQUE_NAME}"
 S3="http://localhost:11111/test/${PREFIX}"
-AZURE="DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://localhost:10000/devstoreaccount1;"
 
 rm -rf "$DIR"
 mkdir -p "$DIR"
 
-# `one` is the neighbour, `two` is the table a query names.
+# `one` is the neighbour, `two` is the table a query names. Each starts as an empty table with a v0 `_delta_log`
+# of only protocol and metaData, because ClickHouse cannot initialize a Delta transaction log itself.
+for table in one two; do
+    mkdir -p "$DIR/$table/_delta_log"
+    cat > "$DIR/$table/_delta_log/00000000000000000000.json" <<EOF
+{"protocol":{"minReaderVersion":1,"minWriterVersion":2}}
+{"metaData":{"id":"$PREFIX-$table","format":{"provider":"parquet","options":{}},"schemaString":"{\\"type\\":\\"struct\\",\\"fields\\":[{\\"name\\":\\"id\\",\\"type\\":\\"integer\\",\\"nullable\\":true,\\"metadata\\":{}},{\\"name\\":\\"s\\",\\"type\\":\\"string\\",\\"nullable\\":true,\\"metadata\\":{}}]}","partitionColumns":[],"configuration":{},"createdTime":1700000000000}}
+EOF
+done
+
 $CLICKHOUSE_CLIENT -m -q "
-SET allow_delta_lake_writes = 1, allow_delta_lake_create_table = 1;
-CREATE TABLE t_one (id Int32, s String) ENGINE = DeltaLakeLocal('$DIR/one', Parquet);
-INSERT INTO t_one VALUES (1, 'sibling');
-CREATE TABLE t_two (id Int32, s String) ENGINE = DeltaLakeLocal('$DIR/two', Parquet);
-INSERT INTO t_two VALUES (2, 'intended'), (3, 'intended');
-DROP TABLE t_one;
-DROP TABLE t_two;
+SET allow_experimental_delta_lake_writes = 1;
+INSERT INTO FUNCTION deltaLakeLocal('$DIR/one') VALUES (1, 'sibling');
+INSERT INTO FUNCTION deltaLakeLocal('$DIR/two') VALUES (2, 'intended'), (3, 'intended');
 "
 
-# Print the statements copying template $1 to the S3 key $2 (URL-encoded) or to the Azure blob path $2.
+# Print the statements copying template $1 to the S3 key $2 (URL-encoded).
 function copy_s3()
 {
     (cd "$DIR/$1" && find . -type f -printf '%P\n') | while read -r file; do
@@ -38,17 +42,10 @@ function copy_s3()
     done
 }
 
-function copy_azure()
-{
-    (cd "$DIR/$1" && find . -type f -printf '%P\n') | while read -r file; do
-        echo "INSERT INTO FUNCTION azureBlobStorage('$AZURE', 'cont', '$PREFIX/$2/$file', 'RawBLOB') SELECT * FROM file('$DIR/$1/$file', 'RawBLOB');"
-    done
-}
 
 $CLICKHOUSE_CLIENT -m -q "
 $(copy_s3 one x)
 $(copy_s3 two x/%23t)
-$(copy_azure two 'x#t')
 "
 
 cp -r "$DIR/one" "$DIR/x"
@@ -62,16 +59,13 @@ function check()
 echo '-- s3'
 check "deltaLake('$S3/x/%23t/', 'test', 'testtest')"
 
-echo '-- azure'
-check "deltaLakeAzure('$AZURE', 'cont', '$PREFIX/x#t/')"
-
 echo '-- local'
 check "deltaLakeLocal('$DIR/x#t')"
 
 echo '-- insert'
 $CLICKHOUSE_CLIENT -m -q "
 CREATE TABLE t_insert ENGINE = DeltaLake('$S3/x/%23t/', 'test', 'testtest');
-INSERT INTO t_insert SETTINGS allow_delta_lake_writes = 1 VALUES (4, 'inserted');
+INSERT INTO t_insert SETTINGS allow_experimental_delta_lake_writes = 1 VALUES (4, 'inserted');
 DROP TABLE t_insert;
 "
 check "deltaLake('$S3/x/%23t/', 'test', 'testtest')"
@@ -104,7 +98,7 @@ check "deltaLakeLocal('$DIR/e\\\\f')"
 echo '-- insert percent'
 $CLICKHOUSE_CLIENT -m -q "
 CREATE TABLE t_insert_percent ENGINE = DeltaLake('$S3/p/b%2541/', 'test', 'testtest');
-INSERT INTO t_insert_percent SETTINGS allow_delta_lake_writes = 1 VALUES (4, 'inserted');
+INSERT INTO t_insert_percent SETTINGS allow_experimental_delta_lake_writes = 1 VALUES (4, 'inserted');
 DROP TABLE t_insert_percent;
 "
 check "deltaLake('$S3/p/b%2541/', 'test', 'testtest')"

@@ -3,8 +3,6 @@
 #include <Parsers/ASTQueryWithOutput.h>
 #include <Parsers/SelectUnionMode.h>
 
-namespace Poco::JSON { class Object; }
-
 namespace DB
 {
 /** Single SELECT query or multiple SELECT queries with UNION
@@ -17,15 +15,11 @@ public:
 
     ASTPtr clone() const override;
 
-    void updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const override;
-
     void formatQueryImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const override;
-    void writeJSON(WriteBuffer & out) const override;
-    void readJSON(const Poco::JSON::Object & json) override;
 
     QueryKind getQueryKind() const override { return QueryKind::Select; }
 
-    SelectUnionMode union_mode{};
+    SelectUnionMode union_mode;
     SelectUnionModes list_of_modes;
     bool is_normalized = false;
 
@@ -47,11 +41,5 @@ private:
     mutable std::optional<bool> has_query_parameters;
 
 };
-
-/// Makes a query `<select_1> UNION ALL <select_2> UNION ALL ...`
-/// `selects` must not be empty. Each element of `selects` is either an `ASTSelectQuery` or an `ASTSelectWithUnionQuery`.
-/// An `ASTSelectWithUnionQuery` with a single select is replaced with that select,
-/// and one with more selects is kept as a nested query.
-ASTPtr makeASTUnionAll(ASTs && selects);
 
 }
