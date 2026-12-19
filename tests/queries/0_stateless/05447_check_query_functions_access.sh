@@ -30,6 +30,7 @@ $CLICKHOUSE_CLIENT -q "
     CREATE TABLE $db.j (k UInt64, v UInt64) ENGINE = Join(ANY, LEFT, k);
     REVOKE SELECT ON $db.j FROM $user;
     CREATE FUNCTION ${db}_demangle AS (x) -> demangle(x);
+    CREATE FUNCTION ${db}_self AS (x) -> (SELECT * APPLY(${db}_self) FROM (SELECT x AS v));
 "
 
 function run()
@@ -70,6 +71,10 @@ run "ALTER ON CLUSTER ADD PROJECTION with APPLY" "ALTER TABLE $db.dst ON CLUSTER
 run "ALTER ON CLUSTER ADD PROJECTION INDEX with APPLY" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost ADD PROJECTION p INDEX * APPLY(demangle) TYPE basic()"
 run "ALTER ON CLUSTER ADD PROJECTION with APPLY of a SQL UDF" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost ADD PROJECTION p (SELECT * APPLY(${db}_demangle) ORDER BY s)"
 run "ALTER ON CLUSTER ADD PROJECTION INDEX with APPLY of a SQL UDF" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost ADD PROJECTION p INDEX * APPLY(${db}_demangle) TYPE basic()"
+# A SQL UDF whose body applies itself is rejected, not checked without end.
+run "ALTER ADD PROJECTION with APPLY of a recursive SQL UDF" "ALTER TABLE $db.dst ADD PROJECTION p (SELECT * APPLY(${db}_self) ORDER BY s)"
+# An argument that is not a literal is not known to the check: `assignCentroid` must not take it for the name of a dictionary.
+run "ADD COLUMN with assignCentroid of a constant array" "ALTER TABLE $db.dst ADD COLUMN c UInt32 DEFAULT assignCentroid([1., 2.], CAST([[0.0, 0.0]], 'Array(Array(Float32))'))"
 # The hosts of `ON CLUSTER` run mutations without the user.
 run "ALTER ON CLUSTER UPDATE" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost UPDATE s = demangle(s) WHERE 1"
 run "ALTER ON CLUSTER DELETE" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost DELETE WHERE demangle(s) != ''"
@@ -128,3 +133,4 @@ run "MODIFY QUERY dictGet through WITH with the privilege" "ALTER TABLE $db.mv_d
 
 $CLICKHOUSE_CLIENT -q "DROP USER $user"
 $CLICKHOUSE_CLIENT -q "DROP FUNCTION ${db}_demangle"
+$CLICKHOUSE_CLIENT -q "DROP FUNCTION ${db}_self"

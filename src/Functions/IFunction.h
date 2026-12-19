@@ -507,6 +507,7 @@ public:
 
     /// Checks the privileges that depend on the arguments, for example on the name of a dictionary. `build` calls it before it
     /// validates the arguments and before it chooses an adaptor for `Dynamic`, which resolves the function only at execution.
+    /// `checkQueryFunctionsAccess` also calls it, with no column and type `Nothing` for an argument that is not a literal.
     virtual void checkArgumentsAccessOnBuild(const ColumnsWithTypeAndName & /*arguments*/) const {}
 
     void getLambdaArgumentTypes(DataTypes & arguments) const;

@@ -22,9 +22,17 @@
 #include <Parsers/ASTTableOverrides.h>
 #include <Parsers/ASTUpdateQuery.h>
 #include <Parsers/ASTViewTargets.h>
+#include <base/scope_guard.h>
+
+#include <unordered_set>
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int UNSUPPORTED_METHOD;
+}
 
 namespace
 {
@@ -57,6 +65,12 @@ void checkSQLFunctionBody(const String & name, const ContextPtr & context)
     const auto * create_function_query = definition ? definition->as<ASTCreateSQLFunctionQuery>() : nullptr;
     if (!create_function_query || !create_function_query->function_core)
         return;
+
+    /// Reject a body that applies the function itself with `APPLY`: UDF expansion does not reach it.
+    thread_local std::unordered_set<String> functions_in_check;
+    if (!functions_in_check.insert(name).second)
+        throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "Recursive function call detected during function call {}", name);
+    SCOPE_EXIT(functions_in_check.erase(name));
 
     ASTPtr body = create_function_query->function_core->clone();
     UserDefinedSQLFunctionVisitor::visit(body, context);
