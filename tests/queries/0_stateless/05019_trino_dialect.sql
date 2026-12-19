@@ -76,6 +76,9 @@ SELECT date_add('day', 5, DATE '2020-01-01');
 SELECT date_trunc('month', DATE '2020-02-15');
 SELECT from_unixtime(0, 'UTC');
 SELECT to_unixtime(from_unixtime(998456645, 'UTC'));
+SELECT to_unixtime(from_unixtime(90.5, 'UTC')), to_unixtime(from_unixtime(-0.5, 'UTC')), to_unixtime(from_unixtime_nanos(-9)), toTypeName(to_unixtime(from_unixtime(0, 'UTC')));
+SELECT to_unixtime(DATE '2024-01-02') - to_unixtime(DATE '2024-01-01');
+SELECT to_unixtime(TIMESTAMP '2024-01-01 00:00:00', 'UTC'); -- { clientError BAD_ARGUMENTS }
 SELECT format_datetime(TIMESTAMP '2020-01-02 03:04:05', 'yyyy/MM/dd');
 SELECT date_format(TIMESTAMP '2020-01-02 03:04:05', '%Y/%m/%d');
 SELECT parse_datetime('2020-01-02', 'yyyy-MM-dd');
