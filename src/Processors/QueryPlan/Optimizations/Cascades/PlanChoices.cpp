@@ -273,7 +273,7 @@ std::optional<PlanPins> parsePlanPins(
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown field '{}' in the pins parameter", name);
     if (!object->has("version") || object->getValue<Int64>("version") != 2)
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
-            "The pins parameter needs `\"version\": 2`, the form `{{\"version\": 2, \"pins\": {{\"P1.3f2a\": {{\"D2.7c2e\": \"...\"}}}}}}`");
+            R"(The pins parameter needs `"version": 2`, the form `{{"version": 2, "pins": {{"P1.3f2a": {{"D2.7c2e": "..."}}}}}}`)");
     auto plans_object = object->getObject("pins");
     if (!plans_object)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "The pins parameter needs the field `pins` with an object for each plan");
@@ -433,7 +433,7 @@ void formatCloseCalls(
         if (delta > max_delta)
             continue;
         const String label = DecisionLabels::format(*labels.find(node.key), fingerprints.ofKey(node.key));
-        CloseCall call{delta, fmt::format("  {}  {}  {:+.1f}%  \"{}\": {}",
+        CloseCall call{delta, fmt::format(R"(  {}  {}  {:+.1f}%  "{}": {})",
             label, formatChoicePair(*node.chosen, *runner_up, labels), delta * 100, label, formatPinValue(alternatives, runner_up))};
         (isExchange(*node.chosen) || isExchange(*runner_up) ? exchange_calls : strategy_calls).push_back(std::move(call));
     }
@@ -482,7 +482,7 @@ String formatChoicesReport(
     const size_t node_count = memo.getContext().cluster_node_count;
     out << "plan " << plan_label << "  planned for " << node_count << (node_count == 1 ? " node" : " nodes")
         << "; the parameter `_internal_cascades_cluster_node_count` plans for another node count, 1 gives the one-node plan\n";
-    out << "pins of this plan: {\"version\": 2, \"pins\": {\"" << plan_label << "\": {}}}\n";
+    out << R"(pins of this plan: {"version": 2, "pins": {")" << plan_label << R"(": {}}})" << "\n";
     if (pins)
         out << "pins: " << pins->used_keys.size() << " applied\n";
     if (pins && !nodes.empty())
