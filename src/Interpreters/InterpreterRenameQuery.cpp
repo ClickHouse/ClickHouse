@@ -36,6 +36,7 @@ namespace Setting
 namespace ErrorCodes
 {
     extern const int ACCESS_DENIED;
+    extern const int BAD_ARGUMENTS;
     extern const int NOT_IMPLEMENTED;
     extern const int LOGICAL_ERROR;
     extern const int UNFINISHED;
@@ -243,13 +244,17 @@ void checkNoRowPolicyForRenamedTables(
         {
             /// All the tables of the database get other names. The names to check are taken from the row policies,
             /// not from the tables: the initiator of an `ON CLUSTER` query may have no such database.
-            const String database_name = elem.from.getDatabase();
+            /// `EXCHANGE DATABASES` gives other names to the tables of both databases.
+            Strings database_names{elem.from.getDatabase()};
+            if (rename.exchange)
+                database_names.push_back(elem.to.getDatabase());
+
             const auto & access_control = context->getAccessControl();
             for (const auto & id : access_control.findAll<RowPolicy>())
             {
                 auto policy = access_control.tryRead<RowPolicy>(id);
-                if (policy && policy->getDatabase() == database_name)
-                    check(database_name, policy->getTableName());
+                if (policy && std::ranges::contains(database_names, policy->getDatabase()))
+                    check(policy->getDatabase(), policy->getTableName());
             }
             continue;
         }
@@ -523,7 +528,7 @@ BlockIO InterpreterRenameQuery::executeToTables(const ASTRenameQuery & rename, c
     return {};
 }
 
-BlockIO InterpreterRenameQuery::executeToDatabase(const ASTRenameQuery &, const RenameDescriptions & descriptions)
+BlockIO InterpreterRenameQuery::executeToDatabase(const ASTRenameQuery & rename, const RenameDescriptions & descriptions)
 {
     chassert(descriptions.size() == 1);
     chassert(descriptions.front().from_table_name.empty());
@@ -532,6 +537,24 @@ BlockIO InterpreterRenameQuery::executeToDatabase(const ASTRenameQuery &, const 
     const auto & old_name = descriptions.front().from_database_name;
     const auto & new_name = descriptions.back().to_database_name;
     auto & catalog = DatabaseCatalog::instance();
+
+    if (rename.exchange)
+    {
+        if (old_name == new_name)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot exchange database {} with itself", backQuoteIfNeed(old_name));
+
+        auto db = catalog.getDatabase(old_name);
+        auto other_db = catalog.getDatabase(new_name);
+
+        /// Excludes table-level DDL in both databases.
+        auto db_guards = catalog.getExclusiveDDLGuardsForDatabases(old_name, new_name);
+
+        StorageMaterializedView::checkDatabaseHasNoIncrementalRefreshSources(*db, old_name, getContext(), /*is_drop_database*/ false);
+        StorageMaterializedView::checkDatabaseHasNoIncrementalRefreshSources(*other_db, new_name, getContext(), /*is_drop_database*/ false);
+
+        db->exchangeDatabase(getContext(), *other_db);
+        return {};
+    }
 
     auto db = descriptions.front().if_exists ? catalog.tryGetDatabase(old_name) : catalog.getDatabase(old_name);
 
@@ -576,6 +599,11 @@ AccessRightsElements InterpreterRenameQuery::getRequiredAccess(InterpreterRename
         {
             required_access.emplace_back(AccessType::SELECT | AccessType::DROP_DATABASE, elem.from.getDatabase());
             required_access.emplace_back(AccessType::CREATE_DATABASE | AccessType::INSERT, elem.to.getDatabase());
+            if (rename.exchange)
+            {
+                required_access.emplace_back(AccessType::CREATE_DATABASE | AccessType::INSERT, elem.from.getDatabase());
+                required_access.emplace_back(AccessType::SELECT | AccessType::DROP_DATABASE, elem.to.getDatabase());
+            }
         }
         else
         {

@@ -539,6 +539,9 @@ public:
 
     virtual void renameDatabase(ContextPtr, const String & /*new_name*/);
 
+    /// Atomically swaps the names of this database and `other_database`.
+    virtual void exchangeDatabase(ContextPtr, IDatabase & /*other_database*/);
+
     /// Returns path for persistent data storage if the database supports it, empty string otherwise
     virtual String getDataPath() const { return {}; }
 
