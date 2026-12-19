@@ -9,10 +9,6 @@ show_related_blogs: true
 doc_type: 'guide'
 ---
 
-import { BetaBadge } from "/snippets/ru/components/BetaBadge/BetaBadge.jsx";
-
-<BetaBadge />
-
 <Note>
   Интеграция с каталогом Lakekeeper работает только с таблицами Iceberg.
   Эта интеграция поддерживает как AWS S3, так и других поставщиков облачных хранилищ.
@@ -27,7 +23,7 @@ Lakekeeper — это реализация REST-каталога для Apache I
 * **Интеграцию с облачными хранилищами**, совместимыми с S3
 
 <Note>
-  Эта возможность находится в стадии бета-версии. Включите её командой:
+  Этот каталог включён по умолчанию начиная с версии 26.12. В более ранних версиях, а также если настройка `compatibility` указывает версию старше 26.12, включите его командой:
   `SET allow_database_iceberg = 1;`
 
   В версиях до 25.8, где эта возможность является экспериментальной, используйте вместо неё `SET allow_experimental_database_iceberg = 1;`.
@@ -241,8 +237,6 @@ docker exec -it lakekeeper-clickhouse clickhouse-client
 Затем создайте подключение к каталогу Lakekeeper:
 
 ```sql
-SET allow_database_iceberg = 1;
-
 CREATE DATABASE demo
 ENGINE = DataLakeCatalog('http://lakekeeper:8181/catalog', 'minio', 'ClickHouse_Minio_P@ssw0rd')
 SETTINGS catalog_type = 'rest', storage_endpoint = 'http://minio:9002/warehouse-rest', warehouse = 'demo'
