@@ -50,6 +50,8 @@
 #include <boost/algorithm/string/split.hpp>
 #include <boost/algorithm/string/trim.hpp>
 
+#include <unordered_set>
+
 #include <Databases/IDatabase.h>
 
 #if USE_KRB5
@@ -1121,6 +1123,8 @@ Names parseTopics(String topic_list)
     boost::split(result, topic_list, [](char c) { return c == ','; });
     for (String & topic : result)
         boost::trim(topic);
+    std::unordered_set<String> seen;
+    std::erase_if(result, [&](const String & topic) { return !seen.insert(topic).second; });
     return result;
 }
 
