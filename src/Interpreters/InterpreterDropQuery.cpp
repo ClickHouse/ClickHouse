@@ -1,4 +1,5 @@
 #include <Databases/DatabaseAtomic.h>
+#include <base/scope_guard.h>
 #include <Databases/IDatabase.h>
 #include <Databases/TablesDependencyGraph.h>
 #include <Interpreters/Context.h>
@@ -464,7 +465,18 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
             NamedCollectionFactory::instance().removeDependencies(table_id);
 
             if (shutdown_after_drop)
+            {
+                bool shutdown_succeeded = false;
+                SCOPE_EXIT({
+                    /// Synchronize writes performed by `flushAndShutdown(true)` with
+                    /// `DatabaseCatalog::dropTableFinally` via `tables_marked_dropped_mutex` before
+                    /// releasing our `table` handle, because `getTablesToDrop` checks
+                    /// `isSharedPtrUnique` using relaxed `use_count()`.
+                    DatabaseCatalog::instance().markDroppedTableShutdown(table, shutdown_succeeded);
+                });
                 table->flushAndShutdown(true);
+                shutdown_succeeded = true;
+            }
 
             /// We have to clear mmapio cache when dropping table from Ordinary database
             /// to avoid reading old data if new table with the same name is created

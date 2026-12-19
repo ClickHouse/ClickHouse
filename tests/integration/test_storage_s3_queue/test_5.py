@@ -1579,8 +1579,9 @@ def test_select_after_failed_drop(started_cluster):
         additional_settings={"keeper_path": f"/clickhouse/test_{table_name}"},
     )
 
-    # DROP shuts the table down before the database detaches it, so a failure in
-    # between leaves the table attached with its metadata handle already gone.
+    # In Atomic databases, DROP defers flushAndShutdown until after metadata move
+    # and detach succeed, so a failure before moving metadata leaves the table
+    # attached and still usable.
     node.query(
         "SYSTEM ENABLE FAILPOINT plain_object_storage_write_fail_on_directory_create"
     )
@@ -1601,7 +1602,18 @@ def test_select_after_failed_drop(started_cluster):
         == "1\n"
     )
 
-    assert_reports_table_is_dropped(node, table_name, database_name)
+    qualified = f"{database_name}.{table_name}"
+    assert (
+        node.query(
+            f"SELECT count() FROM {qualified} SETTINGS stream_like_engine_allow_direct_select=1"
+        )
+        == "0\n"
+    )
+    node.query(f"ALTER TABLE {qualified} MODIFY SETTING polling_min_timeout_ms=555")
+    assert node.query("SELECT 1") == "1\n"
+    assert not node.contains_in_log(LOGICAL_ERROR_MARKER)
+    assert not node.contains_in_log("Received signal Segmentation fault")
+    node.query(f"DROP DATABASE {database_name} SYNC")
 
 
 def test_select_racing_drop(started_cluster):

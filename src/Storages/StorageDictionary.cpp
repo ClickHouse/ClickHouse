@@ -329,7 +329,12 @@ void StorageDictionary::startup()
 
 void StorageDictionary::removeDictionaryConfigurationFromRepository()
 {
-    remove_repository_callback.reset();
+    scope_guard callback;
+    {
+        std::lock_guard lock(dictionary_config_mutex);
+        callback = std::move(remove_repository_callback);
+    }
+    callback.reset();
 }
 
 LoadablesConfigurationPtr StorageDictionary::getConfiguration() const
@@ -396,7 +401,11 @@ void StorageDictionary::renameInMemory(const StorageID & new_table_id)
         /// so we cannot change the dictionary name or the database name on the fly (without extra reloading) and have to recreate the config repository.
         removeDictionaryConfigurationFromRepository();
         auto repository = std::make_unique<ExternalLoaderDictionaryStorageConfigRepository>(*this);
-        remove_repository_callback = external_dictionaries_loader.addConfigRepository(std::move(repository));
+        auto new_callback = external_dictionaries_loader.addConfigRepository(std::move(repository));
+        {
+            std::lock_guard lock(dictionary_config_mutex);
+            remove_repository_callback = std::move(new_callback);
+        }
         /// Dictionary will be now reloaded lazily.
     }
     else
