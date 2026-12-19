@@ -7,7 +7,6 @@
 #include <Storages/IStorage_fwd.h>
 #include <Poco/Event.h>
 #include <Common/CurrentMetrics.h>
-#include <Common/CurrentThread.h>
 #include <Common/DNSResolver.h>
 #include <Common/SharedMutex.h>
 #include <Common/ThreadPool_fwd.h>
@@ -63,6 +62,7 @@ public:
         ContextPtr context_,
         const Poco::Util::AbstractConfiguration * config,
         const String & prefix,
+        const String & zookeeper_name_,
         const String & logger_name = "DDLWorker",
         const CurrentMetrics::Metric * max_entry_metric_ = nullptr,
         const CurrentMetrics::Metric * max_pushed_entry_metric_ = nullptr);
@@ -90,6 +90,8 @@ public:
 
     bool isCurrentlyActive() const { return initialized && !stop_flag; }
 
+    /// Return the latest ZooKeeper session.
+    ZooKeeperPtr getZooKeeperFromContext() const;
     /// Returns cached ZooKeeper session (possibly expired).
     ZooKeeperPtr getZooKeeper() const;
     /// If necessary, creates a new session and caches it.
@@ -192,6 +194,7 @@ protected:
     std::string replicas_dir;
 
     mutable std::mutex zookeeper_mutex;
+    const std::string zookeeper_name;
     ZooKeeperPtr current_zookeeper TSA_GUARDED_BY(zookeeper_mutex);
 
     /// Save state of executed task to avoid duplicate execution on ZK error
@@ -230,6 +233,10 @@ protected:
 
     std::atomic_uint64_t subsequent_errors_count = 0;
     String last_unexpected_error;
+
+    /// Failed attempts of the entries being retried after a retriable error; kept when the main thread restarts.
+    std::mutex failed_attempts_mutex;
+    std::unordered_map<String, size_t> failed_attempts TSA_GUARDED_BY(failed_attempts_mutex);
 
     mutable std::mutex checked_host_id_set_mutex;
     NameSet checked_host_id_set TSA_GUARDED_BY(checked_host_id_set_mutex);

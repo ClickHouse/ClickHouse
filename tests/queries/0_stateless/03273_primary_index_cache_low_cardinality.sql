@@ -1,4 +1,8 @@
 -- Tags: no-parallel
+-- Disable force_primary_key_reverse_order: Tests data skipping index behavior sensitive to sort order
+SET force_primary_key_reverse_order = 0;
+
+SET parallel_replicas_local_plan = 1;
 
 DROP TABLE IF EXISTS t_primary_index_cache;
 
@@ -32,7 +36,7 @@ SELECT
     ProfileEvents['LoadedPrimaryIndexRows'],
     ProfileEvents['LoadedPrimaryIndexBytes']
 FROM system.query_log
-WHERE log_comment = '03273_reload_query' AND current_database = currentDatabase() AND type = 'QueryFinish'
+WHERE event_date >= yesterday() AND event_time >= now() - 600 AND log_comment = '03273_reload_query' AND current_database = currentDatabase() AND type = 'QueryFinish'
 ORDER BY event_time_microseconds;
 
 DROP TABLE t_primary_index_cache;

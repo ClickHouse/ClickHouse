@@ -26,11 +26,7 @@ std::shared_ptr<IArchiveReader> createArchiveReader(
 {
     if (hasSupportedZipExtension(path_to_archive))
     {
-#if USE_MINIZIP
         return std::make_shared<ZipArchiveReader>(path_to_archive, archive_read_function, archive_size);
-#else
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "minizip library is disabled");
-#endif
     }
     else if (hasSupportedTarExtension(path_to_archive))
     {
@@ -44,7 +40,7 @@ std::shared_ptr<IArchiveReader> createArchiveReader(
     {
 #if USE_LIBARCHIVE
         if (archive_read_function)
-            throw Exception(ErrorCodes::CANNOT_UNPACK_ARCHIVE, "7z archive supports only local files reading");
+            return std::make_shared<SevenZipArchiveReader>(path_to_archive, archive_read_function, archive_size);
         else
             return std::make_shared<SevenZipArchiveReader>(path_to_archive);
 #else

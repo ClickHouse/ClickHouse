@@ -12,11 +12,11 @@
 #include <IO/ReadBufferFromMemory.h>
 
 #include <algorithm>
-#include <cassert>
 #include <iterator>
 
-#include <boost/algorithm/string.hpp>
 #include <pcg_random.hpp>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -31,11 +31,11 @@ namespace ErrorCodes
 namespace
 {
 
-const std::unordered_set<std::string> & getObfuscateKeywords()
+const UnorderedSetWithMemoryTracking<std::string> & getObfuscateKeywords()
 {
     auto initialize = []()
     {
-        std::unordered_set<std::string> instance = {
+        UnorderedSetWithMemoryTracking<std::string> instance = {
             "!=",
             "",
             "%",
@@ -68,15 +68,19 @@ const std::unordered_set<std::string> & getObfuscateKeywords()
         {
             /// The keyword may consist of several tokens (ORDER BY or GROUP BY)
             /// We will split them and add separately.
-            std::vector<std::string> tokens;
-            boost::split(tokens, keyword, [](char c) { return c == ' '; });
-            for (const auto & token : tokens)
-                instance.insert(token);
+            for (size_t begin = 0; begin <= keyword.size();)
+            {
+                size_t end = keyword.find(' ', begin);
+                if (end == std::string::npos)
+                    end = keyword.size();
+                instance.insert(keyword.substr(begin, end - begin));
+                begin = end + 1;
+            }
         }
 
         /// Additional words used in SYSTEM commands, dictionary definitions, special SQL
         /// constructs, and substitution syntax that are not registered as standalone keywords.
-        const std::vector<std::string> additional_keywords =
+        const VectorWithMemoryTracking<std::string> additional_keywords =
         {
             /// SYSTEM command words
             "FLUSH", "LOGS", "UNCOMPRESSED", "RELOAD", "FETCHES", "MOVES", "SENDS", "REPLICATION",
@@ -89,9 +93,6 @@ const std::unordered_set<std::string> & getObfuscateKeywords()
             "LOADING", "ENABLE", "DISABLE", "NOTIFY", "QUERIES", "SIMILARITY", "VECTOR",
             "POSTINGS", "HEADER", "METADATA", "ALLOCATE", "FREE", "LOAD", "UNLOAD", "UNKNOWN",
             "CLIENT", "MODEL",
-            /// Dictionary layout/source keywords
-            "FLAT", "HASHED", "IP_TRIE", "REGEXP_TREE", "DIRECT", "CLICKHOUSE", "EXECUTABLE",
-            "LIBRARY",
             /// Special SQL functions/types parsed by special rules
             "EXTRACT", "TRIM", "DECIMAL",
             /// Multi-word data type constituents not registered as standalone keywords
@@ -108,13 +109,13 @@ const std::unordered_set<std::string> & getObfuscateKeywords()
         return instance;
     };
 
-    static std::unordered_set<std::string> instance = initialize();
+    static UnorderedSetWithMemoryTracking<std::string> instance = initialize();
     return instance;
 };
 
 /// We want to keep some words inside quotes. For example we want to keep HOUR inside:
 /// Select now() + INTERVAL '1 HOUR'
-const std::unordered_set<std::string_view> keep_words
+[[clang::no_destroy]] const UnorderedSetWithMemoryTracking<std::string_view> keep_words
 {
     "DAY",
     "HOUR",
@@ -135,7 +136,7 @@ const std::unordered_set<std::string_view> keep_words
 
 /// The list of nouns collected from here: http://www.desiquintans.com/nounlist, Public domain.
 /// Removed nouns with spaces, words with non-ascii chars and keywords
-std::initializer_list<std::string_view> nouns
+const char nouns[][18]
 {
 "aardvark", "abacus", "abbey", "abbreviation", "abdomen", "ability", "abnormality", "abolishment", "abortion",
 "abrogation", "absence", "abundance", "abuse", "academics", "academy", "accelerant", "accelerator", "accent", "acceptance",
@@ -686,7 +687,7 @@ std::initializer_list<std::string_view> nouns
 std::string_view obfuscateWord(std::string_view src, WordMap & obfuscate_map, WordSet & used_nouns, SipHash hash_func)
 {
     /// Prevent using too many nouns
-    if (obfuscate_map.size() * 2 > nouns.size())
+    if (obfuscate_map.size() * 2 > std::size(nouns))
         throw Exception(ErrorCodes::TOO_MANY_TEMPORARY_COLUMNS, "Too many unique identifiers in queries");
 
     std::string_view & mapped = obfuscate_map[src];
@@ -694,13 +695,13 @@ std::string_view obfuscateWord(std::string_view src, WordMap & obfuscate_map, Wo
         return mapped;
 
     hash_func.update(src.data(), src.size());
-    std::string_view noun = nouns.begin()[hash_func.get64() % nouns.size()];
+    std::string_view noun = nouns[hash_func.get64() % std::size(nouns)];
 
     /// Prevent collisions
     while (!used_nouns.insert(noun).second)
     {
         hash_func.update('\0');
-        noun = nouns.begin()[hash_func.get64() % nouns.size()];
+        noun = nouns[hash_func.get64() % std::size(nouns)];
     }
 
     mapped = noun;
@@ -761,7 +762,7 @@ void obfuscateIdentifier(std::string_view src, WriteBuffer & result, WordMap & o
             result.write('_');
             ++word_begin;
         }
-        else if (word_has_alphanumerics && isUpperAlphaASCII(src_pos[0]) && isLowerAlphaASCII(src_pos[-1])) /// xX
+        else if (word_has_alphanumerics && src_pos > src.data() && isUpperAlphaASCII(src_pos[0]) && isLowerAlphaASCII(src_pos[-1])) /// xX
         {
             append_word();
         }
@@ -1044,7 +1045,7 @@ void obfuscateLiteral(
                 else
                 {
                     ReadBufferFromMemory in(src_pos, src_end - src_pos);
-                    uint64_t num;
+                    uint64_t num = 0;
                     readIntText(num, in);
                     SipHash hash_func_num = hash_func;
                     hash_func_num.update(src_pos, in.count());
@@ -1053,10 +1054,18 @@ void obfuscateLiteral(
                     /// Obfuscate number but keep it within same power of two range.
 
                     uint64_t obfuscated = hash_func_num.get64();
-                    uint64_t log2 = bitScanReverse(num);
 
-                    obfuscated = (1ULL << log2) + obfuscated % (1ULL << log2);
-                    writeIntText(obfuscated, result);
+                    if (num == 0)
+                    {
+                        /// readIntText may overflow to zero for very large numbers.
+                        writeIntText(obfuscated, result);
+                    }
+                    else
+                    {
+                        uint64_t log2 = bitScanReverse(num);
+                        obfuscated = (1ULL << log2) + obfuscated % (1ULL << log2);
+                        writeIntText(obfuscated, result);
+                    }
                 }
             }
         }
@@ -1071,7 +1080,7 @@ void obfuscateLiteral(
             ++src_pos;
 
             ReadBufferFromMemory in(src_pos, src_end - src_pos);
-            int16_t num;
+            int16_t num = 0;
             readIntText(num, in);
             writeIntText(num, result);
             src_pos += in.count();
@@ -1134,17 +1143,23 @@ void obfuscateLiteral(
 
             if (src_pos[0] < '\xE0')
             {
-                char c = 0xC0 + hash % 32;
+                /// 0xC2..0xDF. 0xC0 and 0xC1 would encode an overlong form.
+                char c = static_cast<char>(0xC2 + hash % (0xE0 - 0xC2));
                 result.write(c);
             }
             else if (src_pos[0] < '\xF0')
             {
-                char c = 0xE0 + hash % 16;
+                /// 0xE1..0xEC and 0xEE..0xEF. 0xE0 and 0xED would impose constraints on the next byte.
+                uint64_t offset = hash % 14;
+                char c = offset < 12
+                    ? static_cast<char>(0xE1 + offset)
+                    : static_cast<char>(0xEE + offset - 12);
                 result.write(c);
             }
             else
             {
-                char c = 0xF0 + hash % 8;
+                /// 0xF1..0xF3. 0xF0 and 0xF4 would impose constraints on the next byte.
+                char c = static_cast<char>(0xF1 + hash % 3);
                 result.write(c);
             }
 
@@ -1178,6 +1193,21 @@ void obfuscateQueries(
     /// After INTERVAL keyword, preserve the next string literal as-is
     /// (it contains interval units like '2 years' that must stay valid).
     bool after_interval = false;
+
+    /// Dictionary SOURCE(...) and LAYOUT(...) context tracking.
+    /// These blocks contain key-value pairs where keys are structural parameter names
+    /// (PORT, HOST, SIZE_IN_CELLS, etc.) that must be preserved, while values may be
+    /// user identifiers that should still be obfuscated.
+    /// Structure: SOURCE( TYPE( KEY1 value1 KEY2 value2 ... ) )
+    ///   depth 1: type name (fall through to known_identifier check)
+    ///   depth 2+: alternating key-value pairs
+    /// Values can contain sub-expressions like function calls: KEY func(arg1, arg2)
+    /// — everything inside value sub-expressions must be obfuscated.
+    bool expect_dict_block_open = false;    /// True after seeing SOURCE or LAYOUT keyword, expecting '('.
+    int dict_block_paren_depth = 0;         /// Parenthesis nesting depth inside the block; 0 = not inside.
+    bool dict_expect_key = true;            /// At depth >= 2, alternates between key (preserve) and value (obfuscate).
+    bool dict_after_value_bareword = false; /// True right after a value BareWord; if '(' follows, it's a function call.
+    int dict_value_paren_depth = 0;         /// Tracks parens opened inside a value; >0 means inside value sub-expression.
 
     auto always_false_func = [](std::string_view) { return false; };
 
@@ -1213,6 +1243,11 @@ void obfuscateQueries(
             in_insert_data = false;
             expect_format_name = false;
             after_interval = false;
+            expect_dict_block_open = false;
+            dict_block_paren_depth = 0;
+            dict_expect_key = true;
+            dict_after_value_bareword = false;
+            dict_value_paren_depth = 0;
             result.write(token.begin, token.size());
             continue;
         }
@@ -1231,14 +1266,14 @@ void obfuscateQueries(
             }
             else if (token.type == TokenType::StringLiteral)
             {
-                assert(token.size() >= 2);
+                chassert(token.size() >= 2);
                 result.write(*token.begin);
                 obfuscateLiteral({token.begin + 1, token.size() - 2}, result, hash_func, always_false_func);
                 result.write(token.end[-1]);
             }
             else if (token.type == TokenType::QuotedIdentifier)
             {
-                assert(token.size() >= 2);
+                chassert(token.size() >= 2);
                 result.write(*token.begin);
                 if (token.size() > 32)
                     writeIntText(sipHash64(token.begin + 1, token.size() - 2), result);
@@ -1333,6 +1368,108 @@ void obfuscateQueries(
             }
         }
 
+        /// ---- Dictionary SOURCE/LAYOUT block tracking. ----
+        /// These blocks use key-value pair grammar: SOURCE(TYPE(KEY1 value1 KEY2 value2 ...)).
+        /// At depth 1: the bare word is the source/layout type name — let it fall through to
+        /// normal keyword/known_identifier processing (factory-registered names handle it).
+        /// At depth >= 2: bare words alternate between structural keys (preserve) and
+        /// user-provided values (obfuscate). Non-BareWord values (literals, numbers) are always
+        /// obfuscated via normal processing.
+        if (expect_dict_block_open)
+        {
+            expect_dict_block_open = false;
+            if (token.type == TokenType::OpeningRoundBracket)
+            {
+                dict_block_paren_depth = 1;
+                result.write(token.begin, token.size());
+                continue;
+            }
+            /// Not an opening paren — fall through to normal processing.
+        }
+        if (dict_block_paren_depth > 0)
+        {
+            /// Resolve deferred value BareWord state: if '(' follows, it's a function call
+            /// and we enter a value sub-expression; otherwise the value is complete.
+            if (dict_after_value_bareword)
+            {
+                dict_after_value_bareword = false;
+                if (token.type == TokenType::OpeningRoundBracket)
+                {
+                    ++dict_block_paren_depth;
+                    dict_value_paren_depth = 1;
+                    result.write(token.begin, token.size());
+                    continue;
+                }
+                else
+                {
+                    dict_expect_key = true;
+                    /// Fall through to process this token normally below.
+                }
+            }
+
+            if (token.type == TokenType::OpeningRoundBracket)
+            {
+                ++dict_block_paren_depth;
+                if (dict_value_paren_depth > 0)
+                {
+                    /// Inside a value sub-expression — track nesting, fall through to obfuscate.
+                    ++dict_value_paren_depth;
+                }
+                else
+                {
+                    /// Structural paren (entering type-name args or key-value block).
+                    dict_expect_key = true;
+                    result.write(token.begin, token.size());
+                    continue;
+                }
+            }
+            else if (token.type == TokenType::ClosingRoundBracket)
+            {
+                --dict_block_paren_depth;
+                if (dict_value_paren_depth > 0)
+                {
+                    --dict_value_paren_depth;
+                    if (dict_value_paren_depth == 0)
+                    {
+                        /// Exiting value sub-expression — next bare word is a key.
+                        dict_expect_key = true;
+                    }
+                    /// Fall through to normal processing for the closing paren.
+                }
+                else
+                {
+                    dict_expect_key = true;
+                    result.write(token.begin, token.size());
+                    continue;
+                }
+            }
+
+            /// Inside a value sub-expression — fall through to normal obfuscation for all tokens.
+            if (dict_value_paren_depth > 0)
+            {
+                /// Fall through to normal processing — everything gets obfuscated.
+            }
+            else if (dict_block_paren_depth >= 2 && token.type == TokenType::BareWord)
+            {
+                if (dict_expect_key)
+                {
+                    /// Structural parameter name — preserve as-is.
+                    result.write(token.begin, token.size());
+                    dict_expect_key = false;
+                    continue;
+                }
+                /// User-provided identifier value — defer key reset in case '(' follows (function call).
+                dict_after_value_bareword = true;
+            }
+            else if (dict_block_paren_depth >= 2 && !dict_expect_key
+                     && (token.type == TokenType::Number || token.type == TokenType::StringLiteral))
+            {
+                /// Non-BareWord value consumed — next bare word is a key again.
+                dict_expect_key = true;
+            }
+            /// Fall through to normal processing for type names (depth 1) and values.
+        }
+
         /// ---- Normal token processing. ----
 
         if (token.type == TokenType::BareWord)
@@ -1373,6 +1510,12 @@ void obfuscateQueries(
                 after_interval = true;
             }
 
+            /// Track dictionary SOURCE/LAYOUT blocks (only at top level, not inside an existing block).
+            if (dict_block_paren_depth == 0 && (whole_token_uppercase == "SOURCE" || whole_token_uppercase == "LAYOUT"))
+            {
+                expect_dict_block_open = true;
+            }
+
             if (getObfuscateKeywords().contains(whole_token_uppercase) || known_identifier_func(whole_token))
             {
                 /// Keep keywords as is.
@@ -1386,7 +1529,7 @@ void obfuscateQueries(
         }
         else if (token.type == TokenType::QuotedIdentifier)
         {
-            assert(token.size() >= 2);
+            chassert(token.size() >= 2);
 
             /// Write quotes and the obfuscated content inside.
             result.write(*token.begin);
@@ -1405,7 +1548,7 @@ void obfuscateQueries(
         }
         else if (token.type == TokenType::StringLiteral)
         {
-            assert(token.size() >= 2);
+            chassert(token.size() >= 2);
 
             /// Hex string literals like x'ABCD' or binary string literals like b'1010'.
             if (token.size() >= 3

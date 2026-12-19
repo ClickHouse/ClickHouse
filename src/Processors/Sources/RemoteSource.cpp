@@ -6,6 +6,7 @@
 #include <QueryPipeline/RemoteQueryExecutor.h>
 #include <QueryPipeline/RemoteQueryExecutorReadContext.h>
 #include <QueryPipeline/StreamLocalLimits.h>
+#include <Common/AsyncTaskExecutor.h>
 #include <Common/Exception.h>
 #include <Common/Logger.h>
 
@@ -23,8 +24,8 @@ RemoteSource::RemoteSource(RemoteQueryExecutorPtr executor, bool add_aggregation
     : ISource(executor->getSharedHeader(), false)
     , add_aggregation_info(add_aggregation_info_)
     , query_executor(std::move(executor))
-    , async_read(async_read_)
-    , async_query_sending(async_query_sending_)
+    , async_read(async_read_ && can_resume_async_tasks_on_another_thread)
+    , async_query_sending(async_query_sending_ && can_resume_async_tasks_on_another_thread)
 {
     /// Add AggregatedChunkInfo if we expect DataTypeAggregateFunction as a result.
     const auto & sample = getPort().getHeader();
@@ -82,7 +83,7 @@ ISource::Status RemoteSource::prepare()
         return Status::Finished;
     }
 
-#if defined(OS_LINUX)
+#if defined(OS_LINUX) || defined(OS_DARWIN)
     if (async_query_sending && !was_query_sent && fd < 0)
     {
         startup_event_fd.write();
@@ -114,7 +115,7 @@ ISource::Status RemoteSource::prepare()
 
 int RemoteSource::schedule()
 {
-#if defined(OS_LINUX)
+#if defined(OS_LINUX) || defined(OS_DARWIN)
     return (fd < 0 ? startup_event_fd.fd : fd);
 #else
     return fd;

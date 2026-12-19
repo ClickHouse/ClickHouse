@@ -6,6 +6,9 @@
 #include <Disks/DiskObjectStorage/Replication/ClusterConfiguration.h>
 #include <Disks/IDiskTransaction.h>
 
+#include <Common/ThreadPool_fwd.h>
+
+#include <atomic>
 #include <memory>
 
 namespace DB
@@ -24,16 +27,45 @@ protected:
     const ClusterConfigurationPtr cluster;
     const MetadataStoragePtr metadata_storage;
     const ObjectStorageRouterPtr object_storages;
+    /// Thread pool used by `copyFile` to dispatch `copyObjectToAnotherObjectStorage`
+    /// calls in parallel. Owned by `DiskObjectStorage` and shared across transactions.
+    const std::shared_ptr<ThreadPool> copy_object_pool;
 
     MetadataTransactionPtr metadata_transaction;
     std::vector<std::function<void(MetadataTransactionPtr tx)>> operations_to_execute;
     std::unordered_map<Location, StoredObjects> written_blobs;
 
+    /// Set from the write buffers of this transaction, which sync on the IO pool, so it is atomic;
+    /// monotonic because a transaction covers one part and one sync intent applies to all of it.
+    std::atomic<bool> sync_metadata = false;
+
+    /// Execute the operation right away if the metadata storage applies operations eagerly,
+    /// otherwise queue it until commit.
+    void addOperation(std::function<void(MetadataTransactionPtr tx)> op);
+
 public:
+    /// Ask for the metadata files this transaction writes to be fsync'ed. Consumed by commit,
+    /// where the queued operations that write them are constructed.
+    void requestMetadataFileSync();
+
+    /// fsync the metadata file for `path`, which must already be committed. For writers that commit
+    /// inside their own finalize callback, where the intent can no longer reach commit.
+    void syncCommittedMetadataFile(const std::string & path);
+
+    /// Record locations still missing the blob, for blobs without a per-file metadata node.
+    void recordBlobReplication(const StoredObject & object, const Locations & missing_locations);
+
+    /// Register a blob for background removal, committed atomically with this transaction.
+    void submitBlobForRemoval(const std::string & remote_path);
+
+    /// The metadata transaction this disk transaction executes against.
+    MetadataTransactionPtr getMetadataTransaction() const { return metadata_transaction; }
+
     DiskObjectStorageTransaction(
         ClusterConfigurationPtr cluster_,
         MetadataStoragePtr metadata_storage_,
-        ObjectStorageRouterPtr object_storages_);
+        ObjectStorageRouterPtr object_storages_,
+        std::shared_ptr<ThreadPool> copy_object_pool_);
 
     void commit() override;
     TransactionCommitOutcomeVariant tryCommit(const TransactionCommitOptionsVariant & options) override;
@@ -52,6 +84,10 @@ public:
     void createFile(const String & path) override;
 
     void truncateFile(const String & path, size_t size) override;
+
+    void incrementBlobRefCount(const std::string & blob) override;
+
+    void decrementBlobRefCount(const std::string & blob) override;
 
     void copyFile(const std::string & from_file_path, const std::string & to_file_path, const ReadSettings & read_settings, const WriteSettings &) override;
 
@@ -84,9 +120,22 @@ public:
     void removeSharedFiles(const RemoveBatchRequest & files, bool keep_all_batch_data, const NameSet & file_names_remove_metadata_only) override;
 
     void setLastModified(const std::string & path, const Poco::Timestamp & timestamp) override;
-    void chmod(const String & path, mode_t mode) override;
     void setReadOnly(const std::string & path) override;
     void createHardLink(const std::string & src_path, const std::string & dst_path) override;
+
+protected:
+    /// Shared between `DiskObjectStorageTransaction::copyFile` and
+    /// `MultipleDisksObjectStorageTransaction::copyFile`. Reads source blobs from the
+    /// passed-in source triple and writes them onto this transaction's destination
+    /// (`metadata_transaction`, `object_storages`, `written_blobs`, `operations_to_execute`).
+    void copyFileImpl(
+        const MetadataStoragePtr & src_metadata_storage,
+        const ClusterConfigurationPtr & src_cluster,
+        const ObjectStorageRouterPtr & src_object_storages,
+        const std::string & from_file_path,
+        const std::string & to_file_path,
+        const ReadSettings & read_settings,
+        const WriteSettings & write_settings);
 
 private:
     std::unique_ptr<WriteBufferFromFileBase> writeFileImpl( /// NOLINT
@@ -98,7 +147,7 @@ private:
 };
 
 /// Only needed for S3 server side object copy
-struct MultipleDisksObjectStorageTransaction final : public DiskObjectStorageTransaction, std::enable_shared_from_this<MultipleDisksObjectStorageTransaction>
+struct MultipleDisksObjectStorageTransaction final : public DiskObjectStorageTransaction
 {
     ClusterConfigurationPtr source_cluster;
     MetadataStoragePtr source_metadata_storage;
@@ -110,7 +159,8 @@ struct MultipleDisksObjectStorageTransaction final : public DiskObjectStorageTra
         ObjectStorageRouterPtr source_object_storages_,
         ClusterConfigurationPtr destination_cluster_,
         MetadataStoragePtr destination_metadata_storage_,
-        ObjectStorageRouterPtr destination_object_storages_);
+        ObjectStorageRouterPtr destination_object_storages_,
+        std::shared_ptr<ThreadPool> copy_object_pool_);
 
     void copyFile(const std::string & from_file_path, const std::string & to_file_path, const ReadSettings & read_settings, const WriteSettings &) override;
 };

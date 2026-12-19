@@ -8,7 +8,7 @@
 #include <base/errnoToString.h>
 #include <unordered_map>
 #include <mutex>
-#include <unistd.h>
+#include <IO/PlatformFileIO.h>
 #include <fcntl.h>
 
 
@@ -39,7 +39,7 @@ namespace ErrorCodes
 std::future<IAsynchronousReader::Result> SynchronousReader::submit(Request request)
 {
     /// If size is zero, then read() cannot be distinguished from EOF
-    assert(request.size);
+    chassert(request.size);
 
 #if defined(POSIX_FADV_WILLNEED)
     int fd = assert_cast<const LocalFileDescriptor &>(*request.descriptor).fd;
@@ -66,7 +66,7 @@ IAsynchronousReader::Result SynchronousReader::execute(Request request)
 
         {
             CurrentMetrics::Increment metric_increment{CurrentMetrics::Read};
-            res = ::pread(fd, request.buf, request.size, request.offset);
+            res = platformPRead(fd, request.buf, request.size, request.offset);
         }
         if (!res)
             break;
@@ -85,8 +85,7 @@ IAsynchronousReader::Result SynchronousReader::execute(Request request)
 
     /// It reports real time spent including the time spent while thread was preempted doing nothing.
     /// And it is Ok for the purpose of this watch (it is used to lower the number of threads to read from tables).
-    /// Sometimes it is better to use taskstats::blkio_delay_total, but it is quite expensive to get it
-    /// (NetlinkMetricsProvider has about 500K RPS).
+    /// Sometimes it is better to use taskstats::blkio_delay_total, but it is quite expensive to get it.
     watch.stop();
     ProfileEvents::increment(ProfileEvents::DiskReadElapsedMicroseconds, watch.elapsedMicroseconds());
 

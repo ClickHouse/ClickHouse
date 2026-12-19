@@ -5,6 +5,9 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CURDIR"/../shell_config.sh
 
+# Disable force_primary_key_reverse_order: creates MergeTree with ORDER BY, tests mutations with part_log
+CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --force_primary_key_reverse_order=0"
+
 # shellcheck source=./mergetree_mutations.lib
 . "$CURDIR"/mergetree_mutations.lib
 
@@ -29,7 +32,7 @@ $CLICKHOUSE_CLIENT --query "SYSTEM FLUSH LOGS part_log;"
 
 $CLICKHOUSE_CLIENT --query "
     SELECT part_name, event_type, merged_from, mutation_ids \
-    FROM system.part_log WHERE database = '$CLICKHOUSE_DATABASE' and table = 'mt' \
+    FROM system.part_log WHERE event_date >= yesterday() AND event_time >= now() - 600 AND database = '$CLICKHOUSE_DATABASE' and table = 'mt' \
     AND event_type IN ('MutatePart', 'MutatePartStart') \
     ORDER BY event_time_microseconds;
 "
@@ -49,7 +52,7 @@ $CLICKHOUSE_CLIENT --query "SYSTEM FLUSH LOGS part_log;"
 
 $CLICKHOUSE_CLIENT --query "
     SELECT part_name, event_type, merged_from, mutation_ids \
-    FROM system.part_log WHERE database = '$CLICKHOUSE_DATABASE' and table = 'mt' \
+    FROM system.part_log WHERE event_date >= yesterday() AND event_time >= now() - 600 AND database = '$CLICKHOUSE_DATABASE' and table = 'mt' \
     AND event_type IN ('MutatePart', 'MutatePartStart') \
     ORDER BY event_time_microseconds;
 "

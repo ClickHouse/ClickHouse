@@ -1,9 +1,12 @@
 #pragma once
 
+#include <Core/Types_fwd.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTIdentifier_fwd.h>
 #include <Parsers/ASTWithAlias.h>
 #include <Parsers/NullsAction.h>
+
+#include <initializer_list>
 
 
 namespace DB
@@ -23,14 +26,13 @@ class ASTFunction : public ASTWithAlias
         UInt32 _parent_reserved : ParentFlags::RESERVED_BITS;
         UInt32 is_operator : 1;
         UInt32 is_window_function : 1;
-        UInt32 compute_after_window_functions : 1;
         UInt32 is_lambda_function : 1;
         UInt32 prefer_subquery_to_function_formatting : 1;
         UInt32 no_empty_args : 1;
         UInt32 is_compound_name : 1;
         UInt32 nulls_action : 2; /// 2 bits for NullsAction (3 values)
-        UInt32 kind : 3; /// 3 bits for Kind (8 values)
-        UInt32 unused : 19;
+        UInt32 kind : 4; /// 4 bits for Kind
+        UInt32 unused : 17;
     };
 
 public:
@@ -47,9 +49,6 @@ public:
 
     bool isWindowFunction() const { return flags<ASTFunctionFlags>().is_window_function; }
     void setIsWindowFunction(bool value) { flags<ASTFunctionFlags>().is_window_function = value; }
-
-    bool computeAfterWindowFunctions() const { return flags<ASTFunctionFlags>().compute_after_window_functions; }
-    void setComputeAfterWindowFunctions(bool value) { flags<ASTFunctionFlags>().compute_after_window_functions = value; }
 
     bool isLambdaFunction() const { return flags<ASTFunctionFlags>().is_lambda_function; }
     void setIsLambdaFunction(bool value) { flags<ASTFunctionFlags>().is_lambda_function = value; }
@@ -77,7 +76,7 @@ public:
 
     /// do not print empty parentheses if there are no args - compatibility with engine names.
     bool noEmptyArgs() const { return flags<ASTFunctionFlags>().no_empty_args; }
-    void setNoEmptyArgs(bool value) { flags<ASTFunctionFlags>().no_empty_args = value; }
+    void setNoEmptyArgs(bool value);
 
     /// Specifies where this function-like expression is used.
     enum class Kind : UInt8
@@ -90,6 +89,7 @@ public:
         BACKUP_NAME,
         CODEC,
         STATISTICS,
+        TABLE_FUNCTION,
     };
     Kind getKind() const { return static_cast<Kind>(flags<ASTFunctionFlags>().kind); }
     void setKind(Kind value) { flags<ASTFunctionFlags>().kind = static_cast<UInt32>(value); }
@@ -98,6 +98,8 @@ public:
     String getID(char delim) const override;
 
     ASTPtr clone() const override;
+    void writeJSON(WriteBuffer & out) const override;
+    void readJSON(const Poco::JSON::Object & json) override;
 
     void updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const override;
 
@@ -142,6 +144,10 @@ boost::intrusive_ptr<ASTFunction> makeASTOperator(const String & name, Args &&..
     function->setIsOperator(true);
     return function;
 }
+
+/// Creates an AST for a lambda: `(param_names...) -> body`.
+boost::intrusive_ptr<ASTFunction> makeASTLambda(const Strings & param_names, ASTPtr && body);
+boost::intrusive_ptr<ASTFunction> makeASTLambda(std::initializer_list<String> param_names, ASTPtr && body);
 
 /// Adds a parameters to aggregate function.
 inline boost::intrusive_ptr<ASTFunction> addParametersToAggregateFunction(boost::intrusive_ptr<ASTFunction> && function) { return std::move(function); }

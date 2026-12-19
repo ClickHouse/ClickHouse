@@ -2,7 +2,6 @@
 
 #include <Functions/IFunction.h>
 #include <Interpreters/Context_fwd.h>
-#include <Interpreters/ITokenizer.h>
 #include <absl/container/flat_hash_map.h>
 
 namespace DB
@@ -29,8 +28,10 @@ struct HasAllTokensTraits
 /// Map needle into a position (for bitmap operations).
 using TokensWithPosition = absl::flat_hash_map<String, UInt64>;
 
+struct ITokenizer;
+
 template <class HasTokensTraits>
-class ExecutableFunctionHasAnyAllTokens : public IExecutableFunction
+class ExecutableFunctionHasAnyAllTokens final : public IExecutableFunction
 {
 public:
     static constexpr auto name = HasTokensTraits::name;
@@ -42,9 +43,9 @@ public:
     {
     }
 
-    String getName() const override { return name; }
-    bool useDefaultImplementationForConstants() const override { return true; }
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override;
+    [[nodiscard]] String getName() const override { return name; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override;
 
 private:
     std::shared_ptr<const ITokenizer> tokenizer;
@@ -52,7 +53,7 @@ private:
 };
 
 template <class HasTokensTraits>
-class FunctionBaseHasAnyAllTokens : public IFunctionBase
+class FunctionBaseHasAnyAllTokens final : public IFunctionBase
 {
 public:
     static constexpr auto name = HasTokensTraits::name;
@@ -73,6 +74,7 @@ public:
     const DataTypes & getArgumentTypes() const override { return argument_types; }
     const DataTypePtr & getResultType() const override { return result_type; }
     bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return true; }
+    bool isBooleanValued() const override { return true; }
 
     ExecutableFunctionPtr prepare(const ColumnsWithTypeAndName &) const override;
 
@@ -84,7 +86,7 @@ private:
 };
 
 template <class HasTokensTraits>
-class FunctionHasAnyAllTokensOverloadResolver : public IFunctionOverloadResolver
+class FunctionHasAnyAllTokensOverloadResolver final : public IFunctionOverloadResolver
 {
 public:
     static constexpr auto name = HasTokensTraits::name;
@@ -99,7 +101,19 @@ public:
     String getName() const override { return name; }
     size_t getNumberOfArguments() const override { return 0; }
     bool isVariadic() const override { return true; }
+    bool isBooleanValued() const override { return true; }
     ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1, 2}; }
+
+    /// `hasAnyTokens(haystack, needles[, tokenizer])` — haystack is a string
+    /// or an array of strings; needles is a const string or const array of
+    /// strings; optional const tokenizer name. Result is `UInt8`; wrapped in
+    /// `Nullable` when the haystack is `Nullable`. The runtime additionally
+    /// enforces the constancy of `needles` and `tokenizer`.
+    String getSignatureString() const override
+    {
+        return "(N : MaybeNullable(StringOrFixedString | Array(StringOrFixedString)), "
+               "const String | Array(String | IsNothing), [const String]) -> selectIf(anyNullable(N), Nullable(UInt8), UInt8)";
+    }
 
     DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override;
 

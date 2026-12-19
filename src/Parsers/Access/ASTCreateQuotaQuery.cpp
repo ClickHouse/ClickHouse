@@ -4,13 +4,24 @@
 #include <Common/IntervalKind.h>
 #include <base/range.h>
 #include <IO/Operators.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
 {
 namespace
 {
-    void formatKeyType(const QuotaKeyType & key_type, WriteBuffer & ostr, const IAST::FormatSettings &)
+    void formatIpPrefixBits(const std::optional<MaskBits> & ipv4_prefix_bits,
+                            const std::optional<MaskBits> & ipv6_prefix_bits, WriteBuffer & ostr)
+    {
+        if (ipv4_prefix_bits)
+            ostr << " IPV4_PREFIX_BITS " << static_cast<UInt64>(*ipv4_prefix_bits);
+        if (ipv6_prefix_bits)
+            ostr << " IPV6_PREFIX_BITS " << static_cast<UInt64>(*ipv6_prefix_bits);
+    }
+
+    void formatKeyType(const QuotaKeyType & key_type, const std::optional<MaskBits> & ipv4_prefix_bits,
+                       const std::optional<MaskBits> & ipv6_prefix_bits, WriteBuffer & ostr, const IAST::FormatSettings &)
     {
         const auto & type_info = QuotaKeyTypeInfo::get(key_type);
         if (key_type == QuotaKeyType::NONE)
@@ -34,6 +45,9 @@ namespace
         }
 
         ostr << type_info.name;
+
+        if (key_type == QuotaKeyType::IP_ADDRESS || key_type == QuotaKeyType::FORWARDED_IP_ADDRESS)
+            formatIpPrefixBits(ipv4_prefix_bits, ipv6_prefix_bits, ostr);
     }
 
 
@@ -52,7 +66,7 @@ namespace
 
     void formatRenameTo(const String & new_name, WriteBuffer & ostr, const IAST::FormatSettings &)
     {
-        ostr << " RENAME TO " << backQuote(new_name);
+        ostr << " RENAME TO " << backQuoteIfNeed(new_name);
     }
 
 
@@ -77,7 +91,7 @@ namespace
         }
         else
         {
-            bool limit_found = false;
+            bool limit_found = !limits.profile_events_max.empty();
             for (auto quota_type : collections::range(QuotaType::MAX))
             {
                 auto quota_type_i = static_cast<size_t>(quota_type);
@@ -98,13 +112,19 @@ namespace
                         formatLimit(quota_type, *limits.max[quota_type_i], ostr);
                     }
                 }
+                for (const auto & [event_name, event_max] : limits.profile_events_max)
+                {
+                    if (std::exchange(need_comma, true))
+                        ostr << ",";
+                    ostr << " " << backQuoteIfNeed(event_name) << " = " << event_max;
+                }
             }
             else
                 ostr << " TRACKING ONLY";
         }
     }
 
-    void formatIntervalsWithLimits(const std::vector<ASTCreateQuotaQuery::Limits> & all_limits, WriteBuffer & ostr, const IAST::FormatSettings & settings)
+    void formatIntervalsWithLimits(const VectorWithMemoryTracking<ASTCreateQuotaQuery::Limits> & all_limits, WriteBuffer & ostr, const IAST::FormatSettings & settings)
     {
         bool need_comma = false;
         for (const auto & limits : all_limits)
@@ -174,7 +194,15 @@ void ASTCreateQuotaQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & 
         formatRenameTo(new_name, ostr, settings);
 
     if (key_type)
-        formatKeyType(*key_type, ostr, settings);
+        formatKeyType(*key_type, ipv4_prefix_bits, ipv6_prefix_bits, ostr, settings);
+    else if (ipv4_prefix_bits || ipv6_prefix_bits)
+    {
+        /// `ALTER QUOTA q IPV4_PREFIX_BITS 16` does not include `KEYED BY`, so
+        /// `key_type` is unset. We still need to format the prefix bits so that
+        /// `ON CLUSTER` distribution (which serializes via `formatWithSecretsOneLine`)
+        /// carries the option to replicas.
+        formatIpPrefixBits(ipv4_prefix_bits, ipv6_prefix_bits, ostr);
+    }
 
     formatIntervalsWithLimits(all_limits, ostr, settings);
 
