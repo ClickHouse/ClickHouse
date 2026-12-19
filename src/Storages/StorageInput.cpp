@@ -33,8 +33,8 @@ StorageInput::StorageInput(const StorageID & table_id, const ColumnsDescription 
 VirtualColumnsDescription StorageInput::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
@@ -72,7 +72,7 @@ void StorageInput::setPipe(Pipe pipe_)
 class ReadFromInput : public ISourceStep
 {
 public:
-    std::string getName() const override { return "ReadFromInput"; }
+    [[nodiscard]] std::string getName() const override { return "ReadFromInput"; }
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override;
 
     ReadFromInput(

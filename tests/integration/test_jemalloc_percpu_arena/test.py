@@ -96,28 +96,34 @@ def test_jemalloc_percpu_arena():
     all_cpus = int(run_with_cpu_limit("getconf _NPROCESSORS_CONF"))
     assert all_cpus == multiprocessing.cpu_count(), all_cpus
 
-    # implicitly disable percpu arena
+    # smoke under the online override
     result = run_with_cpu_limit(
         'clickhouse local --tmp -q "select 1"',
-        # NOTE: explicitly disable, since it is enabled by default in debug build
-        # (and even though debug builds are not in CI let's state this).
         "--env",
         "MALLOC_CONF=abort_conf:false",
     )
     assert int(result) == int(1), result
 
-    # jemalloc compares sysconf(_SC_NPROCESSORS_ONLN) and sysconf(_SC_NPROCESSORS_CONF) to determine the CPU topology info
-    # Apparently sometimes _SC_NPROCESSORS_ONLN SOMETIMES ignores the override of /sys/devices/system/cpu/online and it should be equal to
-    # _SC_NPROCESSORS_CONF
-    # Latter it also checks sched_getaffinity() + CPU_COUNT(&set), so, we rely also on --cpuset-cpus (taskset) in order to trigger the
-    # second condition
-    with pytest.raises(subprocess.CalledProcessError):
-        # should fail because of abort_conf:true but:
-        run_with_cpu_limit(
-            'clickhouse local --tmp -q "select 1"',
-            "--cpuset-cpus", f"{CPU_ID}",
-            "--env", "MALLOC_CONF=abort_conf:true",
-        )
+    # Restricted affinity (cpuset) on top of the online override: percpu arenas
+    # are mapped from the affinity mask at boot, with any other CPU id falling
+    # back to an in-range arena, so this must not abort even with
+    # abort_conf:true.
+    # NOTE: abort:false to make it compatible with debug build
+    result = run_with_cpu_limit(
+        'clickhouse local --tmp -q "select 1"',
+        "--cpuset-cpus", f"{CPU_ID}",
+        "--env", "MALLOC_CONF=abort_conf:true,abort:false",
+    )
+    assert int(result) == int(1), result
+
+    # ... and percpu arena must stay enabled (the old behavior was to disable
+    # it with "Number of CPUs detected is not deterministic").
+    stats = run_with_cpu_limit(
+        '''clickhouse local --tmp -q "select 1" 2>&1 | grep -F "opt.percpu_arena"''',
+        "--cpuset-cpus", f"{CPU_ID}",
+        "--env", "MALLOC_CONF=abort_conf:true,abort:false,stats_print:true",
+    )
+    assert b'"percpu"' in stats, stats
 
     # should not fail even with abort_conf:true, due to explicit narenas
     # NOTE: abort:false to make it compatible with debug build

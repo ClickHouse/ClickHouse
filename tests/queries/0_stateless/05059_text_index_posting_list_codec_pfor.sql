@@ -207,3 +207,40 @@ SELECT count() FROM tab_mixed WHERE hasToken(str, 'foo');
 SELECT count() FROM tab_mixed WHERE hasToken(str, 'baz');
 
 DROP TABLE tab_mixed;
+
+SELECT 'Case-insensitive name';
+
+DROP TABLE IF EXISTS tab_pfor_upper;
+DROP TABLE IF EXISTS tab_pfor_capitalized;
+
+CREATE TABLE tab_pfor_upper (
+    str String,
+    INDEX idx str TYPE text(tokenizer = splitByNonAlpha, posting_list_codec = 'PFOR')
+)
+ENGINE = MergeTree
+ORDER BY tuple();
+
+CREATE TABLE tab_pfor_capitalized (
+    str String,
+    INDEX idx str TYPE text(tokenizer = splitByNonAlpha, posting_list_codec = 'PFor')
+)
+ENGINE = MergeTree
+ORDER BY tuple();
+
+INSERT INTO tab_pfor_upper SELECT if(number % 7 = 0, 'seven', 'other') FROM numbers(10000);
+INSERT INTO tab_pfor_capitalized SELECT if(number % 7 = 0, 'seven', 'other') FROM numbers(10000);
+OPTIMIZE TABLE tab_pfor_upper FINAL;
+OPTIMIZE TABLE tab_pfor_capitalized FINAL;
+
+SELECT has_compressed_postings FROM mergeTreeTextIndex(currentDatabase(), tab_pfor_upper, idx) WHERE token = 'seven';
+SELECT count() FROM tab_pfor_upper WHERE hasToken(str, 'seven');
+
+-- The stored definition with the capitalized name is parsed again on attach.
+DETACH TABLE tab_pfor_capitalized;
+ATTACH TABLE tab_pfor_capitalized;
+
+SELECT has_compressed_postings FROM mergeTreeTextIndex(currentDatabase(), tab_pfor_capitalized, idx) WHERE token = 'seven';
+SELECT count() FROM tab_pfor_capitalized WHERE hasToken(str, 'seven');
+
+DROP TABLE tab_pfor_upper;
+DROP TABLE tab_pfor_capitalized;
