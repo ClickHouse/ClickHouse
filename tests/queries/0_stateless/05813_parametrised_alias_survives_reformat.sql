@@ -133,4 +133,16 @@ SELECT from_session FROM v_alias_execute_as_off;
 DROP VIEW v_alias_execute_as_off;
 DROP VIEW v_alias_execute_as_on;
 DROP VIEW v_alias_execute_as;
+-- The target user's settings decide, also over the caller's.
+ALTER USER {CLICKHOUSE_DATABASE:Identifier} SETTINGS parameterize_view_by_alias_parameter = 1 CONST;
+EXECUTE AS {CLICKHOUSE_DATABASE:Identifier} CREATE VIEW v_alias_execute_as_target_on AS SELECT 13 AS {a:Identifier};
+SELECT parameterized_view_parameters FROM system.tables WHERE database = currentDatabase() AND name = 'v_alias_execute_as_target_on';
+SELECT x FROM v_alias_execute_as_target_on(a = 'x');
+ALTER USER {CLICKHOUSE_DATABASE:Identifier} SETTINGS parameterize_view_by_alias_parameter = 0 CONST;
+SET parameterize_view_by_alias_parameter = 1;
+EXECUTE AS {CLICKHOUSE_DATABASE:Identifier} CREATE VIEW v_alias_execute_as_target_off AS SELECT 14 AS {a:Identifier};
+SELECT parameterized_view_parameters FROM system.tables WHERE database = currentDatabase() AND name = 'v_alias_execute_as_target_off';
+SELECT from_session FROM v_alias_execute_as_target_off;
+DROP VIEW v_alias_execute_as_target_off;
+DROP VIEW v_alias_execute_as_target_on;
 DROP USER {CLICKHOUSE_DATABASE:Identifier};
