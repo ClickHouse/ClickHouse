@@ -1864,12 +1864,17 @@ void QueryFuzzer::fuzzTableStorage(ASTStorage & storage, ASTColumns * columns_li
             const auto type = DataTypeFactory::instance().tryGet(column_type);
             if (!type)
                 continue;
+            /// A query parameter in the name position (`{name:Identifier}`) has an empty name before
+            /// substitution and cannot serve as a sign or version column.
+            const String column_name = column->getName();
+            if (column_name.empty())
+                continue;
             /// `MergeTreeData` requires the sign to be plain `Int8` - `Nullable(Int8)` and `UInt8` are both
             /// rejected - so match the type exactly the way it does.
             if (typeid_cast<const DataTypeInt8 *>(type.get()))
-                sign_candidates.push_back(column->getName());
+                sign_candidates.push_back(column_name);
             if (type->canBeUsedAsVersion())
-                version_candidates.push_back(column->getName());
+                version_candidates.push_back(column_name);
         }
 
         if (!sign_candidates.empty())
@@ -1942,7 +1947,13 @@ void QueryFuzzer::fuzzTableStorage(ASTStorage & storage, ASTColumns * columns_li
                 }
                 if (column->getType() && column->default_specifier != ColumnDefaultSpecifier::Alias
                     && column->default_specifier != ColumnDefaultSpecifier::Ephemeral)
-                    key_candidates.push_back(column->getName());
+                {
+                    /// A query parameter in the name position (`{name:Identifier}`) has an empty name
+                    /// before substitution and cannot serve as a key candidate for a keyed engine.
+                    const String column_name = column->getName();
+                    if (!column_name.empty())
+                        key_candidates.push_back(column_name);
+                }
             }
         }
 
