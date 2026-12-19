@@ -1,0 +1,52 @@
+-- Tags: no-fasttest, no-msan
+-- Tag no-fasttest, no-msan: the Vortex format is not included in the fast test and MSan builds
+
+-- PREWHERE and row policies over a Vortex file give the same rows as a read without them in the scan.
+
+DROP TABLE IF EXISTS t_06316;
+CREATE TABLE t_06316 (id UInt32, s String, n Nullable(Int32), f Float64) ENGINE = File(Vortex);
+INSERT INTO t_06316 SELECT
+    toUInt32(number) AS id,
+    concat(if(number % 4 = 0, 'B', 'a'), toString(number % 10)) AS s,
+    if(number % 5 = 0, NULL, toInt32(number % 7)) AS n,
+    if(number % 9 = 0, -0., number / 11) AS f
+FROM numbers(2000);
+
+-- Each query runs with PREWHERE, then with the condition applied by ClickHouse alone.
+SELECT count(), sum(id) FROM t_06316 WHERE id < 1000 AND lower(s) = 'b4';
+SELECT count(), sum(id) FROM t_06316 WHERE id < 1000 AND lower(s) = 'b4' SETTINGS optimize_move_to_prewhere = 0, input_format_vortex_filter_push_down = 0;
+
+SELECT count(), sum(id) FROM t_06316 PREWHERE n > 3 WHERE f < 50;
+SELECT count(), sum(id) FROM t_06316 WHERE n > 3 AND f < 50 SETTINGS optimize_move_to_prewhere = 0, input_format_vortex_filter_push_down = 0;
+
+SELECT count(), sum(id) FROM t_06316 PREWHERE n;
+SELECT count(), sum(id) FROM t_06316 WHERE n SETTINGS optimize_move_to_prewhere = 0, input_format_vortex_filter_push_down = 0;
+
+SELECT count() FROM t_06316 WHERE s LIKE 'a%' AND id > 10 AND f = 0;
+SELECT count() FROM t_06316 WHERE s LIKE 'a%' AND id > 10 AND f = 0 SETTINGS optimize_move_to_prewhere = 0, input_format_vortex_filter_push_down = 0;
+
+SELECT id % 2 = 0 AS c, count() FROM t_06316 PREWHERE c GROUP BY c;
+SELECT id % 2 = 0 AS c, count() FROM t_06316 WHERE c GROUP BY c SETTINGS optimize_move_to_prewhere = 0, input_format_vortex_filter_push_down = 0;
+
+-- The rows the filter removes are removed from the marks of the omitted values too, which fill the default column.
+SET engine_file_truncate_on_insert = 1;
+INSERT INTO FUNCTION file(currentDatabase() || '_06316.vortex') SELECT id, s FROM t_06316;
+SELECT count(), sum(d) FROM file(currentDatabase() || '_06316.vortex', Vortex, 'id UInt32, s String, d UInt32 DEFAULT id * 2')
+WHERE id >= 100 AND lower(s) = 'a3';
+SELECT count(), sum(d) FROM file(currentDatabase() || '_06316.vortex', Vortex, 'id UInt32, s String, d UInt32 DEFAULT id * 2')
+WHERE id >= 100 AND lower(s) = 'a3' SETTINGS optimize_move_to_prewhere = 0, input_format_vortex_filter_push_down = 0;
+
+-- The condition the scan applies exactly is not evaluated again.
+SELECT count() FROM t_06316 WHERE id < 100 AND s = 'a1' SETTINGS log_comment = '06316_exact' FORMAT Null;
+SYSTEM FLUSH LOGS query_log;
+SELECT ProfileEvents['VortexPrewhereConjunctsPushed'] FROM system.query_log
+WHERE current_database = currentDatabase() AND log_comment = '06316_exact' AND type = 'QueryFinish';
+
+DROP ROW POLICY IF EXISTS p_06316 ON t_06316;
+CREATE ROW POLICY p_06316 ON t_06316 USING id % 3 != 0 AND lower(s) != 'a5' TO ALL;
+SELECT count(), sum(id) FROM t_06316 WHERE n = 2;
+SELECT count(), sum(id) FROM t_06316 WHERE n = 2 SETTINGS optimize_move_to_prewhere = 0, input_format_vortex_filter_push_down = 0;
+DROP ROW POLICY p_06316 ON t_06316;
+SELECT count(), sum(id) FROM t_06316 WHERE id % 3 != 0 AND lower(s) != 'a5' AND n = 2 SETTINGS optimize_move_to_prewhere = 0, input_format_vortex_filter_push_down = 0;
+
+DROP TABLE t_06316;
