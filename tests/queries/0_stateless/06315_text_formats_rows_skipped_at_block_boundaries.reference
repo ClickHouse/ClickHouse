@@ -1,0 +1,92 @@
+crlf: the number of files, the least and the most rows in a file, counted and parsed
+70	9	9
+70	9	9
+crlf: the number of blocks of parallel parsing, the least and the most rows in a block
+210	3	3
+crlf: no block of parallel parsing has more rows than a segment of 100 bytes
+1
+lf_cr: the number of files, the least and the most rows in a file, counted and parsed
+70	9	9
+70	9	9
+lf_cr: the number of blocks of parallel parsing, the least and the most rows in a block
+210	3	3
+lf_cr: no block of parallel parsing has more rows than a segment of 100 bytes
+1
+cr: the number of files, the least and the most rows in a file, counted and parsed
+70	9	9
+70	9	9
+quoted_lf: the number of files, the least and the most rows in a file, counted and parsed
+70	9	9
+70	9	9
+quoted_lf: the number of blocks of parallel parsing, the least and the most rows in a block
+210	3	3
+quoted_lf: no block of parallel parsing has more rows than a segment of 100 bytes
+1
+quoted_blocks: the number of files, the least and the most rows in a file, counted and parsed
+70	9	9
+70	9	9
+quoted_blocks: the number of blocks of parallel parsing, the least and the most rows in a block
+210	3	3
+quoted_blocks: no block of parallel parsing has more rows than a segment of 100 bytes
+1
+quote_last: the number of files, the least and the most rows in a file, counted and parsed
+70	9	9
+70	9	9
+quote_last: the number of blocks of parallel parsing, the least and the most rows in a block
+210	3	3
+quote_last: no block of parallel parsing has more rows than a segment of 100 bytes
+1
+quote_twice: the number of files, the least and the most rows in a file, counted and parsed
+70	9	9
+70	9	9
+quote_twice: the number of blocks of parallel parsing, the least and the most rows in a block
+210	3	3
+quote_twice: no block of parallel parsing has more rows than a segment of 100 bytes
+1
+last_lf_cr: the number of files, the least and the most rows in a file, counted and parsed
+70	1	1
+70	1	1
+last_lf_cr: the number of blocks of parallel parsing, the least and the most rows in a block
+70	1	1
+last_lf_cr: no block of parallel parsing has more rows than a segment of 100 bytes
+1
+quote_after_space: the number of files, the least and the most rows in a file, counted and parsed
+70	18	18
+70	18	18
+quote_after_space: the number of blocks of parallel parsing, the least and the most rows in a block
+420	3	3
+quote_after_space: no block of parallel parsing has more rows than a segment of 100 bytes
+1
+empty_lines: the number of files, the least and the most rows in a file, counted and parsed
+70	9	9
+70	9	9
+empty_lines: the number of blocks of parallel parsing, the least and the most rows in a block
+210	3	3
+empty_lines: no block of parallel parsing has more rows than a segment of 100 bytes
+1
+escape: the number of files, the least and the most rows in a file, counted and parsed
+70	9	9
+70	9	9
+tsv_crlf: the number of files, the least and the most rows in a file, counted and parsed
+70	9	9
+70	9	9
+tsv_lf_cr: the number of files, the least and the most rows in a file, counted and parsed
+70	9	9
+70	9	9
+tsv_empty_lines: the number of files, the least and the most rows in a file, counted and parsed
+70	9	9
+70	9	9
+cr	rows skipped in batches
+crlf	rows skipped in batches
+empty_lines	no rows skipped in batches
+escape	rows skipped in batches
+last_lf_cr	no rows skipped in batches
+lf_cr	rows skipped in batches
+quote_after_space	rows skipped in batches
+quote_last	rows skipped in batches
+quote_twice	rows skipped in batches
+quoted_blocks	rows skipped in batches
+quoted_lf	rows skipped in batches
+tsv_crlf	rows skipped in batches
+tsv_empty_lines	no rows skipped in batches
+tsv_lf_cr	rows skipped in batches
