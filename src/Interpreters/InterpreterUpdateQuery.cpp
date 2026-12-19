@@ -187,7 +187,7 @@ BlockIO InterpreterUpdateQuery::execute()
 
     checkNoRowPolicyForSetOperands(query_ptr, table_id.database_name, getContext());
 
-    DatabasePtr database = DatabaseCatalog::instance().getDatabase(table_id.database_name);
+    DatabasePtr database = DatabaseCatalog::instance().getDatabaseOfTable(table_id);
     if (database->shouldReplicateQuery(getContext(), query_ptr))
     {
         /// The other replicas evaluate a partition value without the user, see `rejectPartitionValuesInReplicatedDatabase`.

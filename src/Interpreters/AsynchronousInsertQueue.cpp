@@ -268,6 +268,7 @@ AsynchronousInsertQueue::InsertQuery::InsertQuery(const InsertQuery & other)
     data_kind = other.data_kind;
     hash = other.hash;
     setting_changes = other.setting_changes;
+    temporary_table = other.temporary_table;
 }
 
 AsynchronousInsertQueue::InsertQuery &
@@ -294,6 +295,7 @@ AsynchronousInsertQueue::InsertQuery::operator=(const InsertQuery & other)
         data_kind = other.data_kind;
         hash = other.hash;
         setting_changes = other.setting_changes;
+        temporary_table = other.temporary_table;
     }
 
     return *this;
@@ -857,6 +859,8 @@ AsynchronousInsertQueue::PushResult AsynchronousInsertQueue::pushDataChunk(
         quota_forwarded_address,
         quota_normalized_query_hash,
         auth_initial_address};
+    if (auto table_id = key.getStorageID(); table_id.database_name == DatabaseCatalog::TEMPORARY_DATABASE)
+        key.temporary_table = query_context->findExternalTableByUUID(table_id.uuid);
     InsertDataPtr data_to_process;
     std::future<ResultProgress> progress_future;
 
@@ -1442,6 +1446,10 @@ try
         insert_context = Context::createCopy(global_context);
         insert_context->makeQueryContext();
     }
+
+    /// The flush works on behalf of the session that queued the insert, so it gets the temporary table from it.
+    if (key.temporary_table)
+        insert_context->addExternalTable(key.getStorageID().table_name, key.temporary_table);
 
     /// Context::setUser only restores the access-control identity, not the ClientInfo user
     /// names. Restore them from the originating query so currentUser()/user()/

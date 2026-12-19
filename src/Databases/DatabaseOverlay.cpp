@@ -847,6 +847,7 @@ void registerDatabaseOverlay(DatabaseFactory & factory)
                 /// `DatabaseCatalog::tryGetDatabase` does not accept an empty name.
                 if (source.empty())
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Engine `Overlay` requires a non-empty source database name");
+                DatabaseCatalog::assertNotTemporaryDatabase(source);
                 if (!tryGetOverlaySource(source))
                     throw Exception(ErrorCodes::UNKNOWN_DATABASE, "Database {} doesn't exist", backQuoteIfNeed(source));
             }

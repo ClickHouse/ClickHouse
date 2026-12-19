@@ -443,8 +443,10 @@ std::vector<HypotheticalObjectStore::ProjectionEntry> HypotheticalObjectStore::g
 
 void HypotheticalObjectStore::forgetObjectsOfGoneTables() const
 {
-    const auto gone = [](const auto & entry)
-    { return entry.table_id.uuid == UUIDHelpers::Nil || !DatabaseCatalog::instance().tryGetByUUID(entry.table_id.uuid).second; };
+    /// A table is found by its UUID alone, because it keeps the UUID when it is renamed. A temporary table is not
+    /// in the map of UUIDs of the catalog, and it is not renamed, so `isTableExist` asks the database of temporary tables.
+    const auto gone = [context = Context::getGlobalContextInstance()](const auto & entry)
+    { return entry.table_id.uuid == UUIDHelpers::Nil || !DatabaseCatalog::instance().isTableExist(entry.table_id, context); };
     std::erase_if(entries, gone);
     std::erase_if(projection_entries, gone);
 }

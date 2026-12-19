@@ -1277,6 +1277,11 @@ void registerDatabaseRemote(DatabaseFactory & factory)
 
         /// A short `ATTACH DATABASE` reads the definition the server stored itself, like loading on startup.
         const bool is_stored_definition = args.isLoadingFromExistingMetadata() || args.create_query.attach_short_syntax;
+
+        /// The database of temporary tables is not a database of the catalog, so a database that refers to it
+        /// finds nothing. A new definition is refused; a stored one is not, so that the server starts.
+        if (!is_stored_definition)
+            DatabaseCatalog::assertNotTemporaryDatabase(remote_database);
         auto clusters = buildClusters(
             addresses_expr, username, password, secure, /* limit_total_addresses = */ !is_stored_definition, args.context);
 
