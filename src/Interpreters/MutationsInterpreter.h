@@ -207,6 +207,16 @@ public:
 
     [[nodiscard]] MutationKind::MutationKindEnum getMutationKind() const { return mutation_kind.mutation_kind; }
 
+    /// Columns the default expressions of `column_names` read, closed transitively through the default expressions
+    /// of those columns, except that the expression of a column for which `is_stored` returns true is not looked into.
+    /// For a subcolumn it also returns the column that stores it (`n.e` for `n.e.size0`), and the names in an expression
+    /// that are no column, such as a flattened `Nested` column `n`.
+    static NameSet getColumnsReadByDefault(
+        const ColumnsDescription & columns,
+        const Names & column_names,
+        const std::function<bool(const String &)> & is_stored,
+        const ContextPtr & context);
+
     /// Returns a chain of actions that can be
     /// applied to block to execute mutation commands.
     [[nodiscard]] std::vector<MutationActions> getMutationActions() const;
@@ -391,6 +401,9 @@ private:
         /// True if columns in column_to_updated are not changed, but they need
         /// to be read (for example to materialize projection).
         bool is_readonly = false;
+
+        /// Unstored ordinary columns whose DEFAULT reads a column an earlier stage changed: the stage computes those it needs.
+        NameSet stale_defaults;
 
         /// Check that stage affects all storage columns
         [[nodiscard]] bool isAffectingAllColumns(const Names & storage_columns) const;
