@@ -1,8 +1,6 @@
 #pragma once
 
-#include <base/clickhouseGetEnv.h>
 #include <base/types.h>
-#include <base/sanitizer_defs.h>
 #include <Common/PODArray.h>
 
 #include <array>
@@ -37,7 +35,7 @@
 namespace DB::HadamardTransform
 {
 
-inline UInt64 NO_SANITIZE_UNSIGNED_OVERFLOW splitmix64Next(UInt64 & state)
+inline UInt64 splitmix64Next(UInt64 & state)
 {
     state += 0x9E3779B97F4A7C15ULL;
     UInt64 z = state;
@@ -437,7 +435,7 @@ inline FwhtKernel selectKernel()
 {
     static const FwhtKernel kernel = []
     {
-        if (const char * env = clickhouseGetEnv("CLICKHOUSE_RHT_KERNEL"))
+        if (const char * env = std::getenv("CLICKHOUSE_RHT_KERNEL"))  /// NOLINT(concurrency-mt-unsafe)
         {
             if (std::string_view(env) == "scalar")
                 return FwhtKernel::Scalar;

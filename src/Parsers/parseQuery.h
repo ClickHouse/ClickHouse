@@ -1,6 +1,5 @@
 #pragma once
 
-#include <Core/Types_fwd.h>
 #include <Parsers/IAST_fwd.h>
 #include <Parsers/IParser.h>
 
@@ -75,8 +74,6 @@ ASTPtr parseQuery(
     size_t max_parser_depth,
     size_t max_parser_backtracks);
 
-ASTPtr parseQueryFromText(IParser & parser, std::string_view query);
-
 
 /** Split queries separated by ; on to list of single queries
   * Returns pointer to the end of last successfully parsed query (first), and true if all queries are successfully parsed (second)
@@ -84,7 +81,7 @@ ASTPtr parseQueryFromText(IParser & parser, std::string_view query);
   */
 std::pair<const char *, bool> splitMultipartQuery(
     const std::string & queries,
-    Strings & queries_list,
+    std::vector<std::string> & queries_list,
     size_t max_query_size,
     size_t max_parser_depth,
     size_t max_parser_backtracks,

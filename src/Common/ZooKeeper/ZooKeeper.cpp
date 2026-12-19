@@ -1,6 +1,5 @@
 #include <Common/OpenTelemetryTracingContext.h>
 #include <Common/OpenTelemetryTraceContext.h>
-#include <Common/ZooKeeper/ZooKeeperPathUtils.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <Common/ZooKeeper/KeeperFeatureFlags.h>
 #include <Common/ZooKeeper/ZooKeeperImpl.h>
@@ -37,6 +36,8 @@
 
 #include <fmt/ranges.h>
 
+
+namespace fs = std::filesystem;
 
 namespace DB
 {
@@ -987,15 +988,18 @@ ZooKeeper::multiImpl(const Coordination::Requests & requests, Coordination::Resp
 
     if (check_session_valid)
     {
-        if (Coordination::isUserError(code) && getFailedOpIndex(code, responses) == requests.size())
+        if (code != Coordination::Error::ZOK && !Coordination::isHardwareError(code)
+            && getFailedOpIndex(code, responses) == requests.size())
         {
             reason = fmt::format("Session was killed: {}", requests_with_check_session.back()->getPath());
             impl->finalize(reason);
             code = Coordination::Error::ZSESSIONMOVED;
         }
         responses.pop_back();
-        /// Only a user error points at a failed operation, the last one is then failed too.
-        chassert(!Coordination::isUserError(code) || responses.back()->error != Coordination::Error::ZOK);
+        /// For some reason, for hardware errors we set ZOK codes for all responses.
+        /// In other cases, if the multi-request status is not ZOK, then the last response status must indicate an error too
+        chassert(
+            code == Coordination::Error::ZOK || Coordination::isHardwareError(code) || responses.back()->error != Coordination::Error::ZOK);
     }
 
     maybeSetSpanStatus(maybe_span, code);
@@ -1087,7 +1091,7 @@ void ZooKeeper::removeChildren(const std::string & path)
         Coordination::Requests ops;
         for (size_t i = 0; i < MULTI_BATCH_SIZE && !children.empty(); ++i)
         {
-            ops.emplace_back(makeRemoveRequest(joinZooKeeperPath(path, children.back()), -1));
+            ops.emplace_back(makeRemoveRequest(fs::path(path) / children.back(), -1));
             children.pop_back();
         }
         multi(ops);
@@ -1105,12 +1109,12 @@ void ZooKeeper::removeChildrenRecursive(const std::string & path, RemoveExceptio
         {
             if (keep_child.path.empty() || keep_child.path != children.back()) [[likely]]
             {
-                removeChildrenRecursive(joinZooKeeperPath(path, children.back()));
-                ops.emplace_back(makeRemoveRequest(joinZooKeeperPath(path, children.back()), -1));
+                removeChildrenRecursive(fs::path(path) / children.back());
+                ops.emplace_back(makeRemoveRequest(fs::path(path) / children.back(), -1));
             }
             else if (keep_child.remove_subtree)
             {
-                removeChildrenRecursive(joinZooKeeperPath(path, children.back()));
+                removeChildrenRecursive(fs::path(path) / children.back());
             }
 
             children.pop_back();
@@ -1134,7 +1138,7 @@ bool ZooKeeper::tryRemoveChildrenRecursive(const std::string & path, bool probab
         batch.reserve(MULTI_BATCH_SIZE);
         for (size_t i = 0; i < MULTI_BATCH_SIZE && !children.empty(); ++i)
         {
-            String child_path = joinZooKeeperPath(path, children.back());
+            String child_path = fs::path(path) / children.back();
 
             if (keep_child.path.empty() || keep_child.path != children.back()) [[likely]]
             {
@@ -1391,9 +1395,9 @@ bool ZooKeeper::waitForDisappear(const std::string & path, const WaitCondition &
             state->event.set();
     };
 
-    /// One callback per call: it captures this call's state.
-    Coordination::WatchCallbackPtrOrEventPtr watch(std::make_shared<Coordination::WatchCallback>(
-        [state](const Coordination::WatchResponse & response)
+    auto watch = createWatchFromRawCallback("ZooKeeper::waitForDisappear::" + path, [&]() -> Coordination::WatchCallback
+    {
+        return [state](const Coordination::WatchResponse & response)
         {
             if (!state->code)
             {
@@ -1402,7 +1406,8 @@ bool ZooKeeper::waitForDisappear(const std::string & path, const WaitCondition &
                     state->event_type = response.type;
                 state->event.set();
             }
-        }));
+        };
+    });
     watch.setTriggeredEvent(triggered_event);
 
     /// do-while control structure to allow using this function in non-blocking
@@ -1415,16 +1420,11 @@ bool ZooKeeper::waitForDisappear(const std::string & path, const WaitCondition &
         if (!state->event.tryWait(1000))
             continue;
 
-        /// Read the code once: every iteration issues a new `get` with the same callback, and a late response
-        /// of an earlier `get` may overwrite the code at any moment, e.g. with `ZNONODE` right after the watch
-        /// reported the deletion. Reading it twice could then pass the `ZNONODE` check and throw on the second read.
-        const auto code = static_cast<Coordination::Error>(state->code.load(std::memory_order_seq_cst));
-
-        if (code == Coordination::Error::ZNONODE)
+        if (state->code == static_cast<int32_t>(Coordination::Error::ZNONODE))
             return true;
 
-        if (code != Coordination::Error::ZOK)
-            throw KeeperException::fromPath(code, path);
+        if (state->code)
+            throw KeeperException::fromPath(static_cast<Coordination::Error>(state->code.load(std::memory_order_seq_cst)), path);
 
         if (state->event_type == Coordination::DELETED)
             return true;
@@ -1553,7 +1553,7 @@ ZooKeeperPtr ZooKeeper::startNewSession() const
 
 void ZooKeeper::initSession()
 {
-    String session_path = joinZooKeeperPath(joinZooKeeperPath(args.sessions_path, args.zookeeper_name), toString(DB::ServerUUID::get()));
+    String session_path = fs::path(args.sessions_path) / args.zookeeper_name / toString(DB::ServerUUID::get());
     Coordination::Stat stat;
     if (trySet(session_path, "", -1, &stat) == Coordination::Error::ZOK)
     {
@@ -1568,7 +1568,7 @@ void ZooKeeper::initSession()
 
 void ZooKeeper::addCheckSessionOp(Coordination::Requests & requests) const
 {
-    String session_path = joinZooKeeperPath(joinZooKeeperPath(args.sessions_path, args.zookeeper_name), toString(DB::ServerUUID::get()));
+    String session_path = fs::path(args.sessions_path) / args.zookeeper_name / toString(DB::ServerUUID::get());
     requests.push_back(zkutil::makeCheckRequest(session_path, session_node_version));
 }
 

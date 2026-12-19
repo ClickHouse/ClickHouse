@@ -47,10 +47,6 @@ DB::Block getProfileEvents(
     DB::InternalProfileEventsQueuePtr profile_queue,
     ThreadIdToCountersSnapshot & last_sent_snapshots);
 
-/// Decreases the increments of `event` in a `ProfileEvents` packet `block` by `amount` in total, never below zero,
-/// and decreases `amount` by what was subtracted, so that it can be spread over several packets.
-void subtractIncrements(DB::Block & block, Event event, UInt64 & amount);
-
 /// This is for ProfileEvents packets.
 enum Type : int8_t
 {
@@ -58,6 +54,6 @@ enum Type : int8_t
     GAUGE     = 2,
 };
 
-extern boost::intrusive_ptr<DB::DataTypeEnum8> TypeEnum;
+extern std::shared_ptr<DB::DataTypeEnum8> TypeEnum;
 
 }

@@ -22,7 +22,7 @@ public:
 
         if (query_node->hasOrderBy())
         {
-            QueryTreeNodeConstRawPtrWithLocalHashSet unique_expressions_nodes_set;
+            QueryTreeNodeConstRawPtrWithHashSet unique_expressions_nodes_set;
             QueryTreeNodes result_nodes;
 
             auto & query_order_by_nodes = query_node->getOrderBy().getNodes();
@@ -53,7 +53,7 @@ public:
 
         if (query_node->hasLimitBy())
         {
-            QueryTreeNodeConstRawPtrWithLocalHashSet unique_expressions_nodes_set;
+            QueryTreeNodeConstRawPtrWithHashSet unique_expressions_nodes_set;
             QueryTreeNodes result_nodes;
 
             auto & query_limit_by_nodes = query_node->getLimitBy().getNodes();
