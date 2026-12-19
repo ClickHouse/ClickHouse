@@ -99,7 +99,7 @@ bool ProjectionDescription::providesColumn(const String & column_name, const Col
     {
         stored = sample_block.findColumnOrSubcolumnByName(column_name).has_value();
     }
-    return stored || metadata->virtuals.has(column_name);
+    return stored || providesVirtualColumn(column_name);
 }
 
 bool ProjectionDescription::isPrimaryKeyColumnPossiblyWrappedInFunctions(const ASTPtr & node) const
@@ -115,6 +115,19 @@ bool ProjectionDescription::isPrimaryKeyColumnPossiblyWrappedInFunctions(const A
             return isPrimaryKeyColumnPossiblyWrappedInFunctions(func->arguments->children.front());
 
     return false;
+}
+
+bool ProjectionDescription::providesVirtualColumn(const String & column_name) const
+{
+    /// A projection part stores the parent's `_part_offset` as `_parent_part_offset`.
+    if (column_name == "_part_offset")
+        return with_parent_part_offset;
+
+    /// A projection part keeps its rows in another order, so it would give its own granule numbers.
+    if (column_name == "_part_granule_offset")
+        return false;
+
+    return metadata->virtuals.has(column_name);
 }
 
 
