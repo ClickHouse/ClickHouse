@@ -156,7 +156,6 @@ ReachableFilesResult collectReachableFiles(
         persistent_table_components.metadata_cache,
         context,
         log,
-        compression_method,
         persistent_table_components.table_uuid);
 
     std::unordered_set<String> reachable;

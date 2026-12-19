@@ -359,7 +359,6 @@ void IcebergWriteSession::readLatestMetadata()
         persistent_table_components.metadata_cache,
         context,
         log,
-        compression_method,
         persistent_table_components.table_uuid));
     metadata_compression_method = compression_method;
 
@@ -1331,7 +1330,7 @@ bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<Iceb
                     /* ignore_metadata_pointer_overrides */ true,
                     [this](const String & path) { path_resolver->checkAccess(path); });
                 path_resolver->checkAccess(latest.path);
-                return getMetadataJSONObject(latest.path, object_storage, nullptr, context, log, latest.compression_method, std::nullopt);
+                return getMetadataJSONObject(latest.path, object_storage, nullptr, context, log, std::nullopt);
             };
 
             if (!commitMetadataFile(
