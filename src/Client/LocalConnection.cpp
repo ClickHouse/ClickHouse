@@ -239,15 +239,19 @@ static QueryPipeline createPipeFromInsertInfile(
     auto metadata = storage->getInMemoryMetadataPtr(context, false);
     SelectQueryInfo query_info;
     QueryPlan plan;
+    /// `FROM INFILE` reads only the files it names, not the numbered files of `engine_file_allow_create_multiple_files`.
+    auto read_context = Context::createCopy(context);
+    read_context->setSetting("engine_file_allow_create_multiple_files", false);
     storage->read(
         plan,
         sample.getNames(),
         storage->getStorageSnapshot(metadata, context),
         query_info,
-        context,
+        read_context,
         {},
         context->getSettingsRef()[Setting::max_block_size],
         getNumberOfCPUCoresToUse());
+    plan.addInterpreterContext(read_context);
 
     auto builder = plan.buildQueryPipeline(QueryPlanOptimizationSettings(context), BuildQueryPipelineSettings(context));
     QueryPlanResourceHolder resources;
