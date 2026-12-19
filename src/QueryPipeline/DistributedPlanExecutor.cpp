@@ -18,6 +18,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <QueryPipeline/receiveExchangeStreams.h>
 #include <QueryPipeline/DistributedPlanExecutor.h>
+#include <QueryPipeline/DistributedPlanSpans.h>
 #include <QueryPipeline/DistributedQueryTemporaryFilesRemover.h>
 #include <QueryPipeline/RemoteTaskDispatcher.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/CascadesParams.h>
@@ -1221,6 +1222,7 @@ public:
     DistributedQueryPlanExecutorLocal(const UUID & unique_query_id_, const DistributedQueryPlan & distributed_query_plan_, ContextPtr context_, DistributedQueryCancellationPtr cancellation_, StageWakeupPtr stage_wakeup_)
         : DistributedQueryPlanExecutor(unique_query_id_, distributed_query_plan_, makeContextForLocalExecution(context_), std::move(cancellation_), std::move(stage_wakeup_))
     {
+        spans->setExecuteLocally(true);
     }
 
     ~DistributedQueryPlanExecutorLocal() override
@@ -1253,14 +1255,14 @@ protected:
         return new_context;
     }
 
-    std::future<void> startTask(const DistributedQueryTaskDescription & task_description, VectorWithMemoryTracking<std::thread> & threads)
+    std::future<void> startTask(const DistributedQueryTaskDescription & task_description, VectorWithMemoryTracking<std::thread> & threads, const String & stage_name)
     {
         std::promise<void> task_promise;
         std::future<void> future = task_promise.get_future();
 
         /// A raw thread inherits no tracing context (unlike a `ThreadPool` job), so hand the initiator's context over explicitly.
         threads.emplace_back([promise = std::move(task_promise), query_id = unique_query_id, task_description, ctx = context, cancellation = this->cancellation, stage_wakeup = this->stage_wakeup,
-            parent_trace_context = OpenTelemetry::CurrentContext()]() mutable
+            parent_trace_context = OpenTelemetry::CurrentContext(), stage_name, stage_progress = spans->getStageProgress()]() mutable
         {
             ThreadStatus thread_status;
             /// A guard, not a `TracingContextHolder`: the holder would log a span of its own for this
@@ -1273,6 +1275,10 @@ protected:
             try
             {
                 executeTask(query_id, task_description, ctx, cancellation);
+                /// Before the promise is fulfilled, so the stage's end is known once `waitForStage` sees it done.
+                /// A cancelled task returns without an exception too, but it did not finish its work.
+                if (stage_progress && !cancellation->isCancelled())
+                    stage_progress->taskSucceeded(stage_name);
                 promise.set_value();
             }
             catch (...)
@@ -1303,7 +1309,7 @@ protected:
         for (const auto & task : stage.tasks)
         {
             task_description.task = task;
-            started_tasks.emplace_back(startTask(task_description, started_threads).share());
+            started_tasks.emplace_back(startTask(task_description, started_threads, stage_name).share());
             /// Fails the stage once its first task has started (05407).
             fiu_do_on(FailPoints::distributed_plan_local_start_stage_fails_after_first_task,
             {
@@ -1523,7 +1529,7 @@ public:
         chassert(task_to_host_map);
         dispatcher.emplace(unique_query_id, task_to_host_map->getWorkerAddresses(), logicalQueryId(context->getClientInfo()),
             distributed_query_plan.exchange_descriptions, /// TODO: add only exchanges for this stage
-            getTaskSettingsChanges(context), context, cancellation, stage_wakeup, logger);
+            getTaskSettingsChanges(context), context, cancellation, stage_wakeup, logger, spans->getStageProgress());
         QueryStatusPtr query_status = context->getProcessListElement();
         Strings worker_hosts;
         for (const auto & worker : task_to_host_map->getWorkerAddresses())
@@ -1533,6 +1539,8 @@ public:
         for (const auto & [task_id, worker_index] : task_to_host_map->getTaskWorkerIndices())
             distinct_hosts.insert(task_to_host_map->getWorkerAddresses()[worker_index].host);
         ProfileEvents::increment(ProfileEvents::DistributedPlanHostsUsed, distinct_hosts.size());
+
+        spans->setExecuteLocally(false, distinct_hosts.size());
     }
 
     void cleanup() override
@@ -1609,6 +1617,7 @@ protected:
     {
         dispatcher->flush();
     }
+
 
     TaskToHostMapPtr task_to_host_map;
     /// Set in the constructor, once the map is checked.
@@ -1726,7 +1735,27 @@ DistributedQueryPlanExecutor::DistributedQueryPlanExecutor(const UUID & unique_q
     , cancellation(std::move(cancellation_))
     , stage_wakeup(std::move(stage_wakeup_))
     , logger(getLogger("DistributedQueryPlanExecutor"))
+    , spans(std::make_unique<DistributedPlanSpans>(unique_query_id, logicalQueryId(context->getClientInfo()), distributed_query_plan, cancellation))
 {
+}
+
+DistributedQueryPlanExecutor::~DistributedQueryPlanExecutor() = default;
+
+void DistributedQueryPlanExecutor::stop()
+{
+    /// Before `cleanup`: it cancels the tasks still running, and a cancelled task can end without an
+    /// exception, so afterwards a stage that finished cannot be told from one that was cancelled.
+    spans->finishSucceededStages();
+    /// After `cleanup`: it can record the failure that the execution span reports. A failure recorded after
+    /// this, e.g. by the reader of the result, is a consequence of the stop and is not on the span.
+    SCOPE_EXIT(spans->finish());
+    cleanup();
+}
+
+void DistributedQueryPlanExecutor::finishSpans() noexcept
+{
+    spans->finishSucceededStages();
+    spans->finish();
 }
 
 void DistributedQueryPlanExecutor::checkCancelled() const
@@ -1777,6 +1806,7 @@ void DistributedQueryPlanExecutor::startStageWithDependencies(const String & sta
         {
             while (!waitForStage(dependency, /*timeout_ms=*/ 100))
                 checkCancelled();
+            spans->stageFinished(dependency);
         }
     }
 
@@ -1786,7 +1816,12 @@ void DistributedQueryPlanExecutor::startStageWithDependencies(const String & sta
         "PLAN:\n{}\nTASKS: {}\n"
         "==========================================================================",
         stage_name, dumpQueryPlan(stage.query_plan_fragment), stage.tasks.size());
-    startStage(stage_name, stage);
+    {
+        /// In-process tasks inherit their stage span. Remote tasks are queued here and dispatched
+        /// outside this guard, because one batch can contain tasks from several stages.
+        const auto stage_span_scope = spans->startStage(stage_name, stage);
+        startStage(stage_name, stage);
+    }
     executed_stages.insert(stage_name);
 
     /// The consumer is running now and can accept connections, so start its streaming producers.
@@ -1797,6 +1832,10 @@ void DistributedQueryPlanExecutor::startStageWithDependencies(const String & sta
 void DistributedQueryPlanExecutor::start()
 {
     LOG_DEBUG(logger, "Starting distributed query, unique id: {}", toString(unique_query_id));
+
+    /// Stage spans and remote batch requests descend from the execution span.
+    /// In-process task threads inherit their respective stage spans.
+    const auto execution_span_scope = spans->executionScope();
 
     /// Start from the root stages (those no other stage depends on) so the recursion can start each
     /// consumer before its streaming producers. Entering at an arbitrary stage could start a producer
@@ -1837,10 +1876,14 @@ bool DistributedQueryPlanExecutor::execute(UInt64 poll_timeout_ms)
             return false;
 
         LOG_DEBUG(logger, "Stage '{}' finished", stage_name);
+        spans->stageFinished(stage_name);
         running_stages.pop_front();
         poll_timeout_ms = 0;
     }
 
+    /// Every stage ended without a failure (`waitForStage` throws on one): the distributed
+    /// execution is complete, whatever happens to the result afterwards.
+    spans->executionSucceeded();
     return true;
 }
 

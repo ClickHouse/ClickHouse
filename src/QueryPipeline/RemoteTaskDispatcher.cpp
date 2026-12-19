@@ -64,7 +64,8 @@ UInt64 getQueryLeaseMs(const ContextPtr & context)
 
 RemoteTaskDispatcher::RemoteTaskDispatcher(const UUID & unique_query_id_, const VectorWithMemoryTracking<WorkerAddress> & worker_addresses,
     String initial_query_id_, ExchangeDescriptions exchanges_, SettingsChanges settings_changes_,
-    ContextPtr context_, DistributedQueryCancellationPtr cancellation_, StageWakeupPtr stage_wakeup_, LoggerPtr logger_)
+    ContextPtr context_, DistributedQueryCancellationPtr cancellation_, StageWakeupPtr stage_wakeup_, LoggerPtr logger_,
+    DistributedPlanStageProgressPtr stage_progress)
     : unique_query_id(toString(unique_query_id_))
     , initial_query_id(std::move(initial_query_id_))
     , exchanges(std::move(exchanges_))
@@ -73,7 +74,7 @@ RemoteTaskDispatcher::RemoteTaskDispatcher(const UUID & unique_query_id_, const 
     , cancellation(std::move(cancellation_))
     , logger(std::move(logger_))
     , query_lease_ms(getQueryLeaseMs(context))
-    , running_tasks(unique_query_id, worker_addresses.size(), query_lease_ms, context, cancellation, std::move(stage_wakeup_), logger)
+    , running_tasks(unique_query_id, worker_addresses.size(), query_lease_ms, context, cancellation, std::move(stage_wakeup_), logger, std::move(stage_progress))
     /// One sender per worker, so all workers get their batches at the same time. No free threads: the batches usually go out at
     /// the start, and an idle sender would hold a global pool thread until the query ends.
     , task_senders(CurrentMetrics::DistributedPlanTaskDispatchThreads, CurrentMetrics::DistributedPlanTaskDispatchThreadsActive,
