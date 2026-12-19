@@ -159,6 +159,7 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 /// `IMPORTANT`, so a peer at this version that does not know the name yet rejects the plan instead of
 /// skipping the name and aggregating with another method.
 /// Version 21 also adds `min_string_column_bytes_for_hash_join_row_store` to the join step settings.
+/// Version 22 records logical emptiness and top-level `NULL` presence for serialized `IN` sets.
 /// Version 22 adds the `window_sliding_aggregation_min_frame_rows` plan setting, written only towards a peer at this
 /// version or above. A peer below it adds the rows of every window frame again, which can change only the speed, the
 /// memory use and the last digits of floating-point results.
@@ -217,7 +218,8 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 ///   after it. A change of behaviour needs a setting whose history record keeps the old value.
 ///
 /// Last bumped for release 27.1.
-static constexpr auto DBMS_QUERY_PLAN_SERIALIZATION_VERSION = 24;
+static constexpr auto DBMS_QUERY_PLAN_SERIALIZATION_VERSION = 25;
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_SET_SOURCE_STATE = 25;
 /// The oldest query-plan serialization version that can be written or read. Below it, the step settings were
 /// encoded in a binary form that is not supported anymore. A plan is not serialized for such a peer, and a plan
 /// from such a peer is not deserialized. Raise it only when the releases that write a lower version are end of life,

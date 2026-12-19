@@ -48,6 +48,7 @@ namespace DB
 
 namespace Setting
 {
+extern const SettingsBool in_null_as_unknown;
 extern const SettingsBool rewrite_in_to_join;
 }
 
@@ -281,7 +282,8 @@ bool limitByAllowsInToJoin(const QueryNode & query_node)
 
 bool mayEvaluateInWithJoin(const QueryNode & query_node)
 {
-    if (!query_node.getContext()->getSettingsRef()[Setting::rewrite_in_to_join])
+    const auto & settings = query_node.getContext()->getSettingsRef();
+    if (!settings[Setting::rewrite_in_to_join] || settings[Setting::in_null_as_unknown])
         return false;
 
     /// The clauses whose steps allow the rewrite.

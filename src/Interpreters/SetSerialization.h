@@ -1,6 +1,7 @@
 #pragma once
 #include <Columns/ColumnSet.h>
 #include <Interpreters/PreparedSets.h>
+#include <Core/ProtocolDefines.h>
 #include <Common/ListWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 
@@ -25,6 +26,9 @@ struct SerializedSetsRegistry
     /// `ActionsDAG::serialize` (skips large constant values), that one drives the step's own
     /// `serialize`. Set both or neither.
     bool for_cache_key = false;
+    /// Standalone DAG serialization uses this binary's format; a transmitted
+    /// query plan overrides it with the negotiated peer version.
+    UInt64 query_plan_version = DBMS_QUERY_PLAN_SERIALIZATION_VERSION;
     /// With `for_cache_key`: identify a constant the query folded from a non-deterministic expression by that
     /// expression (see the `folded_constants` of `ActionsDAG::updateHash`).
     const QueryFoldedConstantsCache * folded_constants = nullptr;

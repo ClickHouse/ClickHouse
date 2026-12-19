@@ -240,6 +240,15 @@ public:
       */
     virtual void updateHash(SipHash &) const {}
 
+    /// Whether an `IN` function was resolved with SQL three-valued `NULL` semantics.
+    /// Analyzer passes can construct resolved functions directly, so the planner uses this
+    /// together with the marker stored on an analyzed `FunctionNode`.
+    [[nodiscard]] virtual bool useNullAsUnknownSemanticsForIn() const { return false; }
+
+    /// Whether the function is one of the `IN` family whose `NULL` semantics
+    /// must be preserved when an `ActionsDAG` is sent to another server.
+    [[nodiscard]] virtual bool isInMembershipFunction() const { return false; }
+
     const Array & getParameters() const final;
 
     /// Do preparations and return executable.
@@ -508,6 +517,11 @@ public:
     /// Checks the privileges that depend on the arguments, for example on the name of a dictionary. `build` calls it before it
     /// validates the arguments and before it chooses an adaptor for `Dynamic`, which resolves the function only at execution.
     virtual void checkArgumentsAccessOnBuild(const ColumnsWithTypeAndName & /*arguments*/) const {}
+    /// Wrappers that build an `IFunctionBase` from this resolver forward the
+    /// captured `IN` mode through these properties.
+    virtual void updateHash(SipHash &) const {}
+    [[nodiscard]] virtual bool useNullAsUnknownSemanticsForIn() const { return false; }
+    [[nodiscard]] virtual bool isInMembershipFunction() const { return false; }
 
     void getLambdaArgumentTypes(DataTypes & arguments) const;
 
@@ -715,6 +729,13 @@ public:
     /// See the comment for the same method in `IFunctionBase`: the adaptor that wraps this interface
     /// into one forwards to this.
     virtual void updateHash(SipHash &) const {}
+
+    /// See the comment for the same method in `IFunctionBase`: the adaptor that wraps this
+    /// interface into one forwards to this.
+    [[nodiscard]] virtual bool useNullAsUnknownSemanticsForIn() const { return false; }
+
+    /// See the comment for the same method in `IFunctionBase`.
+    [[nodiscard]] virtual bool isInMembershipFunction() const { return false; }
 
     /// (Does `result_type` always come from a corresponding `getReturnTypeImpl` call?
     ///  No: FunctionCast::prepareRemoveNullable does something complicated and ends up not respecting

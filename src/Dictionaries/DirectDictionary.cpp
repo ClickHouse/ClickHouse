@@ -284,7 +284,6 @@ ColumnUInt8::Ptr DirectDictionary<dictionary_key_type>::hasKeys(
                 auto block_key = block_keys_extractor.extractCurrentKey();
 
                 const auto * it = requested_key_to_index.find(block_key);
-
                 /// Never trust the answer of the source: it is an independent party, and it can be buggy or malicious.
                 /// It can return a key that was not requested at all, e.g. the whole table instead of the requested keys,
                 /// or a key that is not byte-identical to the requested one, e.g. `0` for `-0.0` or the canonical NaN

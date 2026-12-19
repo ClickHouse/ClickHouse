@@ -60,6 +60,10 @@ struct ExternalQueryBuilder
     enum LoadKeysMethod
     {
         AND_OR_CHAIN,
+        /// Select NaN source keys in ClickHouse; the dictionary filters SQL-equal overfetch by serialized key.
+        CLICKHOUSE_AND_OR_CHAIN,
+        CLICKHOUSE_NULL_IN_WITH_TUPLES,
+        CLICKHOUSE_INDEXED_FLOAT_IN_WITH_TUPLES,
         IN_WITH_TUPLES,
         CASSANDRA_SEPARATE_PARTITION_KEY,
     };
@@ -81,7 +85,7 @@ protected:
     void composeInWithTuples(const Columns & key_columns, const VectorWithMemoryTracking<size_t> & requested_rows, LoadKeysMethod method, WriteBuffer & out, size_t beg, size_t end) const;
 
     /// Expression in form (x, y, ...)
-    void composeKeyTupleDefinition(WriteBuffer & out, size_t beg, size_t end) const;
+    void composeKeyTupleDefinition(WriteBuffer & out, size_t beg, size_t end, bool reinterpret_float_keys = false) const;
 
     /// Expression in form (c1, c2, ...)
     void composeKeyTuple(const Columns & key_columns, size_t row, LoadKeysMethod method, WriteBuffer & out, size_t beg, size_t end) const;
