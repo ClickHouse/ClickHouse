@@ -48,6 +48,7 @@
 #include <Processors/QueryPlan/UnionStep.h>
 #include <Processors/QueryPlan/WindowStep.h>
 #include <DataTypes/IDataType.h>
+#include <Interpreters/Context.h>
 #include <Interpreters/DistributedPlanLocalObject.h>
 #include <Interpreters/JoinUtils.h>
 #include <Interpreters/inplaceBlockConversions.h>
@@ -55,12 +56,18 @@
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <fmt/ranges.h>
+#include <Poco/Util/AbstractConfiguration.h>
 #include <Common/CurrentThread.h>
 #include <Common/logger_useful.h>
 
 
 namespace DB
 {
+
+namespace Setting
+{
+    extern const SettingsString distributed_plan_worker_cluster;
+}
 
 namespace ErrorCodes
 {
@@ -444,8 +451,17 @@ std::optional<PreformattedMessage>
 getReasonPlanCannotBeDistributed(QueryPlan::Node & root, const QueryPlanOptimizationSettings & optimization_settings)
 {
     /// The distributed executor takes the query context from the current thread.
-    if (!CurrentThread::tryGetQueryContext())
+    const auto query_context = CurrentThread::tryGetQueryContext();
+    if (!query_context)
         return PreformattedMessage::create("make_distributed_plan requires a query context, and the plan is built outside of a query");
+
+    /// A process without an enabled stateless worker client (e.g. `clickhouse-client`) has no workers for the default cluster.
+    /// An explicitly named cluster is refused later, when its workers are resolved.
+    if (!optimization_settings.distributed_plan_execute_locally
+        && query_context->getSettingsRef()[Setting::distributed_plan_worker_cluster].value.empty()
+        && !query_context->getConfigRefSlow().getBool("stateless_worker_client.enabled", false))
+        return PreformattedMessage::create(
+            "make_distributed_plan requires stateless workers, and the stateless worker client is not enabled in the configuration");
 
     /// A distributed read is bucketed and pinned to the coordinator's part list, so it cannot be
     /// served from a projection (`ReadFromMergeTree::serialize` refuses it) and
