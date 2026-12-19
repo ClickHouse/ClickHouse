@@ -37,12 +37,14 @@ struct Fields
     std::string initial_user = "alice";
     std::string external_roles = "\x00"s;
     std::optional<std::vector<String>> current_roles;
+    std::optional<std::vector<std::pair<String, String>>> execute_as_settings;
 };
 
 std::string hash(UInt64 revision, const Fields & f)
 {
     return calculateInterserverQueryHash(
-        revision, f.salt, f.nonce, "secret", f.query, f.query_id, f.initial_user, f.external_roles, f.current_roles);
+        revision, f.salt, f.nonce, "secret", f.query, f.query_id, f.initial_user, f.external_roles, f.current_roles,
+        f.execute_as_settings);
 }
 
 /// Pairs of field values whose concatenation is the same, so only a framed hash tells them apart.
@@ -119,6 +121,52 @@ TEST(InterserverSecretHash, FramedHashLayout)
     EXPECT_EQ(
         hash(framed, f),
         encodeSHA256("4:salt" "1:7" "6:secret" "8:SELECT 1" "3:qid" "5:alice" "1:\x00" "3:\x01\x01r"s));
+}
+
+/// From `EXECUTE_AS_SETTINGS`, the `execute_as_settings` field of `ClientInfo` is the last field, its presence byte included.
+TEST(InterserverSecretHash, ExecuteAsSettingsLayout)
+{
+    constexpr UInt64 revision = DBMS_MIN_PROTOCOL_VERSION_WITH_EXECUTE_AS_SETTINGS;
+    const std::string prefix = "4:salt" "1:7" "6:secret" "8:SELECT 1" "3:qid" "5:alice" "1:\x00" "0:"s;
+
+    Fields f;
+    EXPECT_EQ(hash(revision, f), encodeSHA256(prefix + "1:\x00"s));
+
+    f.execute_as_settings = std::vector<std::pair<String, String>>{{"x", "1"}};
+    EXPECT_EQ(hash(revision, f), encodeSHA256(prefix + "6:\x01\x01\x01x\x01" "1"s));
+
+    /// A peer below the revision is not sent the values and does not hash them.
+    EXPECT_EQ(hash(revision - 1, f), encodeSHA256(prefix));
+}
+
+/// A relay on an unencrypted `<secret>` connection must not be able to move bytes between the role and the setting
+/// fields: e.g. turning `current_roles = []` (SET ROLE NONE) into an absent list would restore the default roles.
+TEST(InterserverSecretHash, ExecuteAsSettingsAreSeparated)
+{
+    using ExecuteAsSettings = std::vector<std::pair<String, String>>;
+    auto make = [](std::string external_roles, std::optional<std::vector<String>> roles, std::optional<ExecuteAsSettings> settings)
+    {
+        Fields f;
+        f.external_roles = std::move(external_roles);
+        f.current_roles = std::move(roles);
+        f.execute_as_settings = std::move(settings);
+        return hash(DBMS_MIN_PROTOCOL_VERSION_WITH_EXECUTE_AS_SETTINGS, f);
+    };
+
+    const std::string no_external_roles = "\x00"s;
+    const std::string hashes[] = {
+        make(no_external_roles, std::nullopt, std::nullopt),
+        make(no_external_roles, std::vector<String>{}, std::nullopt),
+        make(no_external_roles, std::nullopt, ExecuteAsSettings{}),
+        make(no_external_roles, std::vector<String>{}, ExecuteAsSettings{}),
+        make(no_external_roles, std::vector<String>{"a"}, ExecuteAsSettings{}),
+        make(no_external_roles, std::nullopt, ExecuteAsSettings{{"a", ""}}),
+        make(no_external_roles + "\x01", std::nullopt, std::nullopt),
+        make(no_external_roles + "\x01\x00"s, std::nullopt, std::nullopt),
+    };
+    for (size_t i = 0; i < std::size(hashes); ++i)
+        for (size_t j = i + 1; j < std::size(hashes); ++j)
+            EXPECT_NE(hashes[i], hashes[j]) << "cases " << i << " and " << j << " hash the same";
 }
 
 /// A real initiator declares a revision that uses the framed hash, and marks its salt so that a lowered revision

@@ -2896,7 +2896,7 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
 
         std::string calculated_hash = calculateInterserverQueryHash(
             client_tcp_protocol_version, salt, nonce.value(), cluster_secret, state->query, state->query_id,
-            client_info.initial_user, received_extra_roles, client_info.current_roles);
+            client_info.initial_user, received_extra_roles, client_info.current_roles, client_info.execute_as_settings);
         chassert(calculated_hash.size() == 32);
 
         /// TODO maybe also check that peer address actually belongs to the cluster?
