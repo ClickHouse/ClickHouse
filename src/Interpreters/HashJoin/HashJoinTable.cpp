@@ -602,23 +602,24 @@ VectorWithMemoryTracking<std::pair<size_t, size_t>> HashJoinTable::getCellRanges
 }
 
 HashJoinTable::KeyHashesWritten
-HashJoinTable::writeKeyHashes(size_t begin, size_t end, size_t key_position, std::span<UInt64> hashes) const
+HashJoinTable::writeRuntimeBloomFilterHashes(size_t begin, size_t end, size_t key_position, std::span<UInt64> hashes) const
 {
     return std::visit(
         [&](const auto & typed_maps)
-        { return dispatchType([&]<Type TYPE>() { return writeKeyHashesTyped<TYPE>(typed_maps, begin, end, key_position, hashes); }); },
+        {
+            return dispatchType([&]<Type TYPE>()
+                                { return writeRuntimeBloomFilterHashesTyped<TYPE>(typed_maps, begin, end, key_position, hashes); });
+        },
         maps);
 }
 
 template <HashJoinTable::Type TYPE, typename Maps>
-HashJoinTable::KeyHashesWritten
-HashJoinTable::writeKeyHashesTyped(const Maps & typed_maps, size_t begin, size_t end, size_t key_position, std::span<UInt64> hashes) const
+HashJoinTable::KeyHashesWritten HashJoinTable::writeRuntimeBloomFilterHashesTyped(
+    const Maps & typed_maps, size_t begin, size_t end, size_t key_position, std::span<UInt64> hashes) const
 {
     using Map = JoinMapOf<TYPE, Maps>;
-    if constexpr (TYPE == Type::hashed || TYPE == Type::two_level_hashed)
-        throwKeysNotRecoverable(TYPE);
-    else if constexpr (is_partitioned_fixed_table<Map>)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "A direct-addressed map of type {} has no bucket tables", TYPE);
+    if constexpr (!canWriteRuntimeBloomFilterHashes(TYPE))
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot write runtime Bloom filter hashes of a join map of type {}", TYPE);
     else
     {
         using KeyGetter = typename KeyGetterForType<TYPE, Map>::Type;

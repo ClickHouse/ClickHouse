@@ -174,14 +174,6 @@ Float64 maxRatioOfSetBits(std::span<const JoinBloomFilterOfKeyColumn::Target> ta
     return limit;
 }
 
-bool isDirectAddressed(HashJoin::Type type)
-{
-    using enum HashJoin::Type;
-    return type == key8 || type == key16 || type == two_level_key8 || type == two_level_key16 || type == range8_key32
-        || type == range16_key32 || type == range17_key32 || type == range18_key32 || type == range8_key64 || type == range16_key64
-        || type == range17_key64 || type == range18_key64;
-}
-
 }
 
 VectorWithMemoryTracking<JoinBloomFilterCandidate>
@@ -253,8 +245,9 @@ HashJoinBloomFilter::create(const HashJoinTable & table, std::span<const JoinBlo
     if (targets.empty())
         return {};
 
-    /// A direct-addressed lookup checks the key range and at most one cell without hashing the key.
-    if (isDirectAddressed(table.type()))
+    /// A hash-only table has no candidates, see `HashJoin::takeOverJoinBloomFilters`, so this declines a direct-addressed one,
+    /// whose lookup is already cheaper than a Bloom filter check.
+    if (!HashJoinTable::canWriteRuntimeBloomFilterHashes(table.type()))
     {
         ProfileEvents::increment(ProfileEvents::RuntimeFilterJoinBloomFiltersNotBuiltForTable, targets.size());
         return {};
@@ -545,8 +538,8 @@ void HashJoinBloomFilter::runTask(Task & task)
     {
         if (chunk->scratch.empty())
             chunk->scratch.resize_exact(chunk_hashes);
-        const auto walked
-            = table.writeKeyHashes(chunk->begin, chunk->end, targets.front().key_position, {chunk->scratch.data(), chunk_hashes});
+        const auto walked = table.writeRuntimeBloomFilterHashes(
+            chunk->begin, chunk->end, targets.front().key_position, {chunk->scratch.data(), chunk_hashes});
         chunk->begin = walked.resume_offset;
         partitionHashes({chunk->scratch.data(), walked.count}, chunk->hashes, chunk->partition_starts);
         return;

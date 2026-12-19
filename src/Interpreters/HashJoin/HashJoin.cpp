@@ -2543,7 +2543,8 @@ void HashJoin::runPostBuildPhase()
 
 void HashJoin::takeOverJoinBloomFilters()
 {
-    /// These tables retain only hashes. The filter needs the original key values.
+    /// These tables retain only hashes, see `HashJoinTable::canWriteRuntimeBloomFilterHashes`. A direct-addressed table is declined
+    /// after the build, in `HashJoinBloomFilter::create`.
     const Type key_type = keyType();
     if (key_type == Type::hashed || key_type == Type::two_level_hashed)
         return;

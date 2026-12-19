@@ -365,11 +365,26 @@ public:
         size_t resume_offset;
     };
 
+    /// A direct-addressed map finds a key by its value: it checks the key range and at most one cell, without hashing the key.
+    static constexpr bool isDirectAddressed(Type type)
+    {
+        using enum HashJoin::Type;
+        return type == key8 || type == key16 || type == two_level_key8 || type == two_level_key16 || type == range8_key32
+            || type == range16_key32 || type == range17_key32 || type == range18_key32 || type == range8_key64 || type == range16_key64
+            || type == range17_key64 || type == range18_key64;
+    }
+
+    /// False for the maps that `writeRuntimeBloomFilterHashes` cannot walk: a direct-addressed map, which has no bucket tables,
+    /// and a hash-only map, which does not store the original keys.
+    static constexpr bool canWriteRuntimeBloomFilterHashes(Type type)
+    {
+        return !isDirectAddressed(type) && type != Type::hashed && type != Type::two_level_hashed;
+    }
+
     /// Writes runtime Bloom filter hashes of `ON` column `key_position` for occupied cells in `[begin, end)`.
     /// The range uses the bucket offsets defined by `getCellRanges`.
-    /// Throws `LOGICAL_ERROR` for a direct-addressed map, and `UNSUPPORTED_JOIN_KEYS` for a hash-only map, which does not store
-    /// the original keys.
-    KeyHashesWritten writeKeyHashes(size_t begin, size_t end, size_t key_position, std::span<UInt64> hashes) const;
+    /// Requires `canWriteRuntimeBloomFilterHashes(type())`, and throws `LOGICAL_ERROR` otherwise.
+    KeyHashesWritten writeRuntimeBloomFilterHashes(size_t begin, size_t end, size_t key_position, std::span<UInt64> hashes) const;
 
     /// The map of the key type `TYPE`, which must be `type()`.
     template <Type TYPE, typename Maps>
@@ -503,7 +518,7 @@ private:
     }
 
     template <Type TYPE, typename Maps>
-    KeyHashesWritten writeKeyHashesTyped(
+    KeyHashesWritten writeRuntimeBloomFilterHashesTyped(
         const Maps & typed_maps, size_t begin, size_t end, size_t key_position, std::span<UInt64> hashes) const;
 
     template <Type TYPE, typename Maps>
