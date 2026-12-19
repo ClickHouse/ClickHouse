@@ -1193,7 +1193,8 @@ private:
 namespace
 {
 
-/// The column that carries the `bm25()` score from the DAG computing it to the DAGs calling the function.
+/// The base name of the column that carries the `bm25()` score from the DAG computing it to the DAGs calling the
+/// function. A table can have a column of that name, so `BM25Rewrite` adds a suffix until no column of the fragment has it.
 const String BM25_SCORE_COLUMN = "__bm25_score";
 
 const ActionsDAG * getStepDAG(const IQueryPlanStep * step)
@@ -1245,9 +1246,9 @@ bool dependsOnBM25(const ActionsDAG::Node * node, BM25Dependencies & cache)
 }
 
 /// Makes `dag` use `score`, its node with the score, in place of its `bm25()` calls, and output it as
-/// `BM25_SCORE_COLUMN` when a DAG above calls the function too.
+/// `score_column_name` when a DAG above calls the function too.
 /// The outputs keep their names: the filter column of the step and the steps above refer to them.
-void replaceBM25Calls(ActionsDAG & dag, const ActionsDAG::Node & score, bool is_used_above)
+void replaceBM25Calls(ActionsDAG & dag, const ActionsDAG::Node & score, const String & score_column_name, bool is_used_above)
 {
     NodesReplacementMap replacements;
     for (const auto * call : collectBM25Calls(dag))
@@ -1258,19 +1259,19 @@ void replaceBM25Calls(ActionsDAG & dag, const ActionsDAG::Node & score, bool is_
         output = replaceNodes(dag, output, replacements, /*keep_names=*/ true);
 
     if (is_used_above)
-        outputs.push_back(score.result_name == BM25_SCORE_COLUMN ? &score : &dag.addAlias(score, BM25_SCORE_COLUMN));
+        outputs.push_back(score.result_name == score_column_name ? &score : &dag.addAlias(score, score_column_name));
 
     dag.removeUnusedActions(/*allow_remove_inputs=*/ false);
 }
 
-/// Makes `dag`, which does not compute the score, take it as the input `BM25_SCORE_COLUMN` in place of its
+/// Makes `dag`, which does not compute the score, take it as the input `score_column_name` in place of its
 /// `bm25()` calls. Returns false if there is no call: the column then passes through the step of the DAG as is.
-bool replaceBM25CallsWithInput(ActionsDAG & dag, bool is_used_above)
+bool replaceBM25CallsWithInput(ActionsDAG & dag, const String & score_column_name, bool is_used_above)
 {
     if (collectBM25Calls(dag).empty())
         return false;
 
-    replaceBM25Calls(dag, dag.addInput(BM25_SCORE_COLUMN, make_intrusive<DataTypeFloat32>()), is_used_above);
+    replaceBM25Calls(dag, dag.addInput(score_column_name, make_intrusive<DataTypeFloat32>()), score_column_name, is_used_above);
     return true;
 }
 
@@ -1452,7 +1453,7 @@ private:
 
 /// Rewrites the `bm25()` calls of the plan fragment of a read step: its PREWHERE and the steps of the walk above it.
 /// The filter rewritten for the direct read (the PREWHERE or the WHERE filter) assembles the score from the score
-/// columns of its scoring predicates and outputs it as `BM25_SCORE_COLUMN`, and the DAGs above take that column as
+/// columns of its scoring predicates and outputs it as `score_column_name`, and the DAGs above take that column as
 /// an input. If the PREWHERE needs the score of the WHERE filter, a copy of the filter condition computes the
 /// score ahead of the PREWHERE instead, and the WHERE filter takes it as an input as well.
 class BM25Rewrite
@@ -1473,9 +1474,21 @@ public:
         BM25Rewrite rewrite;
         std::optional<BM25Params> params;
         BM25Dependencies dependencies;
+        /// The names of the columns of the fragment, which the score column must not take: the DAGs and the steps bind
+        /// their inputs by name, so a stored column of the same name would be read as the score, or the other way round.
+        NameSet used_names;
+
+        auto add_header = [&](const Block & header)
+        {
+            for (const auto & column : header)
+                used_names.insert(column.name);
+        };
 
         auto add_calls = [&](const ActionsDAG & dag, size_t position, const String & filter_column_name)
         {
+            for (const auto & node : dag.getNodes())
+                used_names.insert(node.result_name);
+
             auto calls = collectBM25Calls(dag);
             if (calls.empty())
                 return;
@@ -1505,6 +1518,8 @@ public:
             rewrite.is_needed_in_prewhere = params.has_value();
         }
 
+        add_header(*read_step.getOutputHeader());
+
         size_t position = WHERE;
         for (auto it = walk_begin; it != walk_end; ++it, ++position)
         {
@@ -1512,6 +1527,7 @@ public:
             const auto * filter_step = typeid_cast<const FilterStep *>(step);
             if (const auto * dag = getStepDAG(step))
                 add_calls(*dag, position, filter_step ? filter_step->getFilterColumnName() : String{});
+            add_header(*step->getOutputHeader());
         }
 
         for (auto it = walk_end; it != stack.rend(); ++it)
@@ -1532,6 +1548,10 @@ public:
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Function bm25 is experimental. Enable it with the setting `allow_experimental_bm25_scoring = 1`");
 
         rewrite.params = *params;
+        rewrite.score_column_name = BM25_SCORE_COLUMN;
+        for (size_t i = 1; used_names.contains(rewrite.score_column_name); ++i)
+            rewrite.score_column_name = fmt::format("{}_{}", BM25_SCORE_COLUMN, i);
+
         return rewrite;
     }
 
@@ -1570,7 +1590,7 @@ public:
 
             /// The score columns are consumed, and the columns of the masks pass through to the filters that read them.
             auto & outputs = score_dag.getOutputs();
-            outputs = {&score_dag.addAlias(*score, BM25_SCORE_COLUMN)};
+            outputs = {&score_dag.addAlias(*score, score_column_name)};
             score_dag.removeUnusedActions();
 
             for (const auto * input : score_dag.getInputs())
@@ -1589,7 +1609,7 @@ public:
             if (!score)
                 return;
 
-            replaceBM25Calls(dag, *score, isUsedAbove(position));
+            replaceBM25Calls(dag, *score, score_column_name, isUsedAbove(position));
             index_name = assembler.getIndexName();
         }
     }
@@ -1647,13 +1667,15 @@ public:
             auto * filter_step = typeid_cast<FilterStep *>(step);
             auto * expression_step = typeid_cast<ExpressionStep *>(step);
 
-            if (filter_step && replaceBM25CallsWithInput(filter_step->getExpression(), isUsedAbove(position)))
+            const bool is_used_above = isUsedAbove(position);
+
+            if (filter_step && replaceBM25CallsWithInput(filter_step->getExpression(), score_column_name, is_used_above))
             {
                 auto new_filter_step = std::make_unique<FilterStep>(child_header, filter_step->getExpression().clone(), filter_step->getFilterColumnName(), filter_step->removesFilterColumn());
                 new_filter_step->setOptimizeConstantColumnsAfterFilter(filter_step->getOptimizeConstantColumnsAfterFilter());
                 node->step = std::move(new_filter_step);
             }
-            else if (expression_step && replaceBM25CallsWithInput(expression_step->getExpression(), isUsedAbove(position)))
+            else if (expression_step && replaceBM25CallsWithInput(expression_step->getExpression(), score_column_name, is_used_above))
             {
                 node->step = std::make_unique<ExpressionStep>(child_header, expression_step->getExpression().clone());
             }
@@ -1696,6 +1718,8 @@ private:
     };
 
     BM25Params params;
+    /// The name of the column that carries the score: `BM25_SCORE_COLUMN`, with a suffix if the fragment has a column of that name.
+    String score_column_name;
     /// The result names of the calls.
     NameSet call_names;
     /// The position of the topmost DAG with a call: the score is passed up to it.
@@ -1721,7 +1745,7 @@ private:
         if (auto prewhere_info = read_step.getPrewhereInfo())
         {
             auto new_prewhere_info = prewhere_info->clone();
-            replaceBM25CallsWithInput(new_prewhere_info.prewhere_actions, isUsedAbove(PREWHERE));
+            replaceBM25CallsWithInput(new_prewhere_info.prewhere_actions, score_column_name, isUsedAbove(PREWHERE));
             new_prewhere_info.prewhere_actions = ActionsDAG::merge(std::move(score_dag), std::move(new_prewhere_info.prewhere_actions));
             read_step.updatePrewhereInfo(std::make_shared<PrewhereInfo>(std::move(new_prewhere_info)));
         }
