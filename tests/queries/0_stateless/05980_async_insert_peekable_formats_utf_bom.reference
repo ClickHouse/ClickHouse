@@ -1,0 +1,6 @@
+1	plain_csv
+2	csv_utf16le
+3	csv_names_utf32le
+4	tsv_utf16be
+5	custom_utf16le
+{"id": 6, "data": "json_as_string_utf16le"}

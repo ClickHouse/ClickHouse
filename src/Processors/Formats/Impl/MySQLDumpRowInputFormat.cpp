@@ -712,6 +712,7 @@ void registerInputFormatMySQLDump(FormatFactory & factory)
     {
         return std::make_shared<MySQLDumpRowInputFormat>(buf, std::make_shared<const Block>(header), params, settings);
     });
+    factory.markInputFormatIsText("MySQLDump");
 
     factory.setDocumentation("MySQLDump", Documentation{
         .description = R"DOCS_MD(
