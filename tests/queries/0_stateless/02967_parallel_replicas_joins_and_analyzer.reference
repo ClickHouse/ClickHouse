@@ -342,6 +342,10 @@ Expression
                     CreatingSets
                       Expression
                         ReadFromMergeTree
+                      CreatingSet
+                        Expression
+                          Filter
+                            ReadFromSystemNumbers
                   Expression
                     ReadFromMemoryStorage
               Expression
@@ -390,6 +394,10 @@ Expression
               CreatingSets
                 Expression
                   ReadFromMergeTree
+                CreatingSet
+                  Expression
+                    Filter
+                      ReadFromSystemNumbers
             Expression
               Union
                 Expression
@@ -748,6 +756,10 @@ Expression
                     CreatingSets
                       Expression
                         ReadFromMergeTree
+                      CreatingSet
+                        Expression
+                          Filter
+                            ReadFromSystemNumbers
                   Expression
                     ReadFromMergeTree
               Expression
@@ -796,6 +808,10 @@ Expression
               CreatingSets
                 Expression
                   ReadFromMergeTree
+                CreatingSet
+                  Expression
+                    Filter
+                      ReadFromSystemNumbers
             Expression
               Union
                 Expression
