@@ -169,7 +169,7 @@ void StorageWebConfiguration::addStructureAndFormatToArgsIfNeeded(
     ContextPtr context,
     bool with_structure)
 {
-    if (auto collection = tryGetNamedCollectionWithOverrides(args, context, getSecretArgumentsSpec(), true, nullptr, nullptr, nullptr, is_replayed_definition))
+    if (auto collection = tryGetNamedCollectionWithOverrides(args, context, getSecretArgumentsSpec(), true, nullptr, nullptr, nullptr, nullptr, is_replayed_definition))
     {
         if (collection->getOrDefault<String>("format", "auto") == "auto")
         {

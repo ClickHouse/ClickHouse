@@ -50,10 +50,10 @@ SecretArgumentsSpec arrowFlightSecretArguments()
     return {.positional_secret_slots = {3}, .secret_keys = {"password"}, .destination_keys = {"host", "port"}};
 }
 
-StorageArrowFlight::Configuration StorageArrowFlight::getConfiguration(ASTs & args, ContextPtr context_, const StorageID * table_id)
+StorageArrowFlight::Configuration StorageArrowFlight::getConfiguration(ASTs & args, ContextPtr context_, const StorageID * table_id, String * used_named_collection_name)
 {
     StorageArrowFlight::Configuration configuration;
-    if (auto named_collection = tryGetNamedCollectionWithOverrides(args, context_, arrowFlightSecretArguments(), true, nullptr, table_id))
+    if (auto named_collection = tryGetNamedCollectionWithOverrides(args, context_, arrowFlightSecretArguments(), true, nullptr, table_id, /*settings=*/ nullptr, used_named_collection_name))
     {
         configuration = StorageArrowFlight::processNamedCollectionResult(*named_collection);
     }
@@ -355,6 +355,7 @@ void registerStorageArrowFlight(StorageFactory & factory)
         arrowFlightSecretArguments(),
         {
             .supports_schema_inference = true,
+            .supports_named_collections = true,
             .source_access_type = AccessTypeObjects::Source::ARROW_FLIGHT,
             .named_collection_argument = true,
         },

@@ -1567,6 +1567,7 @@ void registerStorageNATS(StorageFactory & factory)
         natsSecretArguments(),
         StorageFactory::StorageFeatures{
             .supports_settings = true,
+            .supports_named_collections = true,
             .parses_background_data_as_definer = true,
             .source_access_type = AccessTypeObjects::Source::NATS,
             .named_collection_argument = true,

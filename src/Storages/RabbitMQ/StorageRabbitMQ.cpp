@@ -1469,6 +1469,7 @@ void registerStorageRabbitMQ(StorageFactory & factory)
         rabbitMQSecretArguments(),
         StorageFactory::StorageFeatures{
             .supports_settings = true,
+            .supports_named_collections = true,
             .parses_background_data_as_definer = true,
             .source_access_type = AccessTypeObjects::Source::RABBITMQ,
             .named_collection_argument = true,

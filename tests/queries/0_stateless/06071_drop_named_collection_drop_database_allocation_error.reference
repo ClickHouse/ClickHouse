@@ -1,0 +1,8 @@
+--- recording the entries fails: the drop is undone ---
+FAULT_INJECTED
+1
+--- the metadata removal fails: the surviving metadata still holds the collection ---
+FAULT_INJECTED
+0
+--- the database is attached back and the collection is released once it is dropped ---
+0

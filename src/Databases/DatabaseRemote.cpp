@@ -1234,7 +1234,8 @@ void registerDatabaseRemote(DatabaseFactory & factory)
         String username = "default";
         SecretString password;
 
-        if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, args.context, mysqlPostgreSQLSecretArguments(3)))
+        const StorageID database_id = StorageID::createDatabaseOnly(args.database_name);
+        if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, args.context, mysqlPostgreSQLSecretArguments(3), true, nullptr, &database_id))
         {
             validateNamedCollection<ValidateKeysMultiset<ExternalDatabaseEqualKeysSet>>(
                 *named_collection,
