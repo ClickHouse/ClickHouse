@@ -270,13 +270,14 @@ void applyQueryLevelSettings(
     /// `readonly`, `CONST` or `MIN` / `MAX` constraint that the same clause could not escape by writing
     /// the value out. The top-level path throws (`checkSettingsConstraintsForSettingsReset` in
     /// `InterpreterSetQuery`); here a forbidden reset is dropped, and a reset past a bound becomes an
-    /// assignment of the clamped value. The node keeps the resets as written.
+    /// assignment of the clamped value. The node records the resets that are not refused, and a clamped one as the
+    /// assignment it became.
     ///
     /// The sequence is shared with `ApplyWithSubqueryVisitor` and the query result cache check
     /// (`Context::applyNestedQuerySettingsClamped`).
-    auto effective_changes = updated_context->applyNestedQuerySettingsClamped(set_query.changes, set_query.default_settings);
-    settings_changes.insert(settings_changes.end(), effective_changes.begin(), effective_changes.end());
-    default_settings.insert(default_settings.end(), set_query.default_settings.begin(), set_query.default_settings.end());
+    auto effective = updated_context->applyNestedQuerySettingsClamped(set_query.changes, set_query.default_settings);
+    settings_changes.insert(settings_changes.end(), effective.changes.begin(), effective.changes.end());
+    default_settings.insert(default_settings.end(), effective.default_settings.begin(), effective.default_settings.end());
 
     if (!set_query.query_parameters.empty())
     {
@@ -687,7 +688,8 @@ QueryTreeNodePtr QueryTreeBuilder::buildInterpolateList(const ASTPtr & interpola
     for (auto & expression : expression_list_typed.children)
     {
         const auto & interpolate_element = expression->as<const ASTInterpolateElement &>();
-        auto expression_to_interpolate = std::make_shared<IdentifierNode>(Identifier(interpolate_element.column));
+        /// The target is a single identifier, which may contain dots when quoted (`a.b`), so it is not split into parts.
+        auto expression_to_interpolate = std::make_shared<IdentifierNode>(Identifier(std::vector<std::string>{interpolate_element.column}));
         auto interpolate_expression = buildExpression(interpolate_element.expr, context);
         auto interpolate_node = std::make_shared<InterpolateNode>(std::move(expression_to_interpolate), std::move(interpolate_expression));
 
