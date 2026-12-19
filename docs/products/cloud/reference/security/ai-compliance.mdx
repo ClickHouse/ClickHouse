@@ -14,6 +14,14 @@ ClickHouse leverages AI to assist customers and provide increased functionality 
 By default, none of our AI features retain customer data or use customer data to train models.
 </Info>
 
+## Model hosting and processing regions {#model-hosting-and-processing-regions}
+
+See [Applicable model developer terms](/products/cloud/features/ai-ml/model-developer-terms) for models used in ClickHouse Cloud and their terms and policies.
+
+ClickStack uses Claude Opus 5.5 through Amazon Bedrock's global endpoint. With [global cross-Region inference](https://docs.aws.amazon.com/bedrock/latest/userguide/global-cross-region-inference.html), Amazon Bedrock can process model requests in supported commercial AWS Regions worldwide. Processing is not restricted to the region or geography of your ClickHouse Cloud service.
+
+If your organization uses [linked billing with Claude Platform](/products/cloud/features/ai-ml/linked-billing-claude-platform), Claude model requests go to Anthropic instead of Amazon Bedrock. The Bedrock processing regions described above do not apply to those requests.
+
 ## AI Support {#ai-support}
 
 The setting to enable AI support may be reviewed and modified by a user with `organization:manage` permissions. It is available in the organization settings page.

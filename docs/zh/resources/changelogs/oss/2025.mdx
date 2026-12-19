@@ -312,6 +312,7 @@ doc_type: 'changelog'
 * 修复 Kafka 存储 SASL setting 的优先级问题。现在，在 CREATE TABLE queries 中指定的表级 SASL setting 会正确覆盖 configuration files 中针对消费者/生产者的 setting。[#89401](https://github.com/ClickHouse/ClickHouse/pull/89401) ([János Benjamin Antal](https://github.com/antaljanosbenjamin)) 。
 * Parquet 无 timezone 的 timestamp (isAdjustedToUTC=false) 现在会被读取为 DateTime64(..., &#39;UTC&#39;)，而不是 DateTime64(...)。这样虽然不能算完全正确，但相对没那么错，因为将这类 UTC timestamp 转换为字符串时，会生成正确的本地时间表示。使用 `input_format_parquet_local_time_as_utc = 0` 可恢复旧行为。解决了 [#87469](https://github.com/ClickHouse/ClickHouse/issues/87469)。[#87872](https://github.com/ClickHouse/ClickHouse/pull/87872) ([Michael Kolupaev](https://github.com/al13n321)) 。
 * 对 `T64` codec 的一项小改进：它不再接受与压缩元素大小不对齐的数据类型，否则会触发一个 bug。解决了 [#89282](https://github.com/ClickHouse/ClickHouse/issues/89282)。[#89432](https://github.com/ClickHouse/ClickHouse/pull/89432) ([yanglongwei](https://github.com/ylw510)) 。
+* 引入 `TTLDrop` 合并类型，并且在此类合并之后不再更新下一次删除 TTL 合并的调度计划。在 `ReplicatedMergeTree` 表中，删除完全过期 parts 的合并现在会以新的合并类型写入复制日志，而 25.11 之前的版本无法读取该类型。此类副本会因 `Unknown MergeType 4` 异常而停止处理复制日志，并在重启后变为只读。仅当您使用删除 TTL 时，此更改才会破坏与旧版本的兼容性；否则，复制仍将保持兼容。为避免不兼容问题，您可以一次性更新某个分片的所有副本；或者在已升级的副本上，于服务器配置的 `merge_tree` 部分中将 `MergeTree` 设置 `max_replicated_merges_with_ttl_in_queue` 设为 `0`，待所有副本更新完毕后再将其移除。如果复制日志中已存在不兼容的条目，请更新其余副本。只要复制队列中仍存在此类条目，就无法降级到 25.11 之前的版本。[#90077](https://github.com/ClickHouse/ClickHouse/pull/90077) ([Mikhail Artemenko](https://github.com/Michicosun))。
 
 #### 新功能 {#new-feature-2}
 
@@ -403,44 +404,43 @@ doc_type: 'changelog'
 * 新增了 profile events，用于统计因限流器而延迟的 S3 和 AzureBlobStorage 请求数量。修复了与磁盘相关和非磁盘相关的 ThrottlerCount profile events 不一致的问题。现在，AzureBlobStorage 的 HTTP DELETE 请求不再受限流。[#88535](https://github.com/ClickHouse/ClickHouse/pull/88535) ([Sergei Trifonov](https://github.com/serxa)).
 * 缓存表级统计信息，并新增两个设置：MergeTree 设置 `refresh_statistics_interval` 表示统计信息缓存的刷新时间间隔，0 表示不创建缓存。会话设置 `use_statistics_cache` 表示查询时是否使用表级统计信息。有时为了获得更准确的统计信息，我们会选择忽略缓存。[#88670](https://github.com/ClickHouse/ClickHouse/pull/88670) ([Han Fei](https://github.com/hanfei1991)).
 * 已修复 `Array` 和 `Map` 的二进制反序列化：在校验大小限制时，现改为使用 `max_binary_array_size` 设置，而非 `max_binary_string_size`。这可确保在读取 `RowBinary` 格式时应用的是正确的限制。[#88744](https://github.com/ClickHouse/ClickHouse/pull/88744) ([Raufs Dunamalijevs](https://github.com/rienath)).
-* 引入了 `LockGuardWithStopWatch` 类，并将其用于 background pool 中执行 merge 的场景。如果某个 mutex 被持有超过一秒，或某个线程在一秒内仍难以获取该 mutex，就会打印一条警告信息。将 `MergeMutateSelectedEntry` 析构函数中的重量级代码移至 `finalize` 方法，以避免在 `MergeTreeBackground` 执行器中持锁过久。[#88898](https://github.com/ClickHouse/ClickHouse/pull/88898) ([Nikita Mikhaylov](https://github.com/nikitamikhaylov)) 。
-* 当端点中未指定区域时，允许自动为 S3 使用需选择加入的 AWS 区域。参考：[需选择加入的 AWS 区域](https://docs.aws.amazon.com/global-infrastructure/latest/regions/aws-regions.html)。[#88930](https://github.com/ClickHouse/ClickHouse/pull/88930) ([Andrey Zvonov](https://github.com/zvonand)) 。
-* 用户现在可以在分页器运行期间按 Ctrl-C 取消 clickhouse-client 中的查询。已解决 [#80778](https://github.com/ClickHouse/ClickHouse/issues/80778)。[#88935](https://github.com/ClickHouse/ClickHouse/pull/88935) ([Grigorii](https://github.com/GSokol)) 。
-* Web UI 即使在值为负数时，也会在表中显示条形。因此，它可以显示双向条形图，并为负值和正值两侧的条形使用不同的颜色。[#89016](https://github.com/ClickHouse/ClickHouse/pull/89016) ([Alexey Milovidov](https://github.com/alexey-milovidov)) 。
-* 禁用 `shared_merge_tree_create_per_replica_metadata_nodes`，以减少 `SharedMergeTree` 在 Keeper 中存储的元数据量。[#89036](https://github.com/ClickHouse/ClickHouse/pull/89036) ([Alexander Tokmakov](https://github.com/tavplubix)).
-* 使 `S3Queue` 遵循 `disable_insertion_and_mutation` 服务器级设置。[#89048](https://github.com/ClickHouse/ClickHouse/pull/89048) ([Raúl Marín](https://github.com/Algunenano)) 。
-* 将 25.6 中默认的 `s3_retry_attempts` 设置为 500，以确保在 S3 重新分区、且 S3 返回 slow-down 错误持续超过 10 分钟时，备份仍能成功完成。[#89051](https://github.com/ClickHouse/ClickHouse/pull/89051) ([Nikita Mikhaylov](https://github.com/nikitamikhaylov)) 。
-* 现在，`kafka_compression_codec` 和 `kafka_compression_level` 设置可用于在两种 Kafka 引擎中为 Kafka 生产者指定压缩方式。[#89073](https://github.com/ClickHouse/ClickHouse/pull/89073) ([János Benjamin Antal](https://github.com/antaljanosbenjamin)) 。
-* 在 `system.columns` 中新增 `statistics` 列，用于标示该表上已构建的统计信息类型。如果某类统计信息是自动创建的，则会在后缀中显示为 (auto)。[#89086](https://github.com/ClickHouse/ClickHouse/pull/89086) ([Han Fei](https://github.com/hanfei1991)) 。
-* 当向 `*Cluster` 表函数传入通用展开而非集群名称时，改进了错误信息。[#89093](https://github.com/ClickHouse/ClickHouse/pull/89093) ([Konstantin Bogdanov](https://github.com/thevar1able)) 。
-* YTsaurus：允许将 replicated&#95;table 作为数据源使用。[#89107](https://github.com/ClickHouse/ClickHouse/pull/89107) ([MikhailBurdukov](https://github.com/MikhailBurdukov)) 。
-* 在 CLI 中，以空白字符开头的查询不再保存到历史记录中。[#89116](https://github.com/ClickHouse/ClickHouse/pull/89116) ([Konstantin Bogdanov](https://github.com/thevar1able)) 。
-* 支持将 Array(String) 用作 `hasAnyTokens` 或 `hasAllTokens` 函数的输入。[#89124](https://github.com/ClickHouse/ClickHouse/pull/89124) ([Elmi Ahmadov](https://github.com/ahmadov)).
-* 调整纯可重写磁盘在内存中存储元数据的方式，修复了大量与目录嵌套等相关的 bug。[#89125](https://github.com/ClickHouse/ClickHouse/pull/89125) ([Mikhail Artemenko](https://github.com/Michicosun)) 。
-* 查询 Iceberg 表时，IN 表达式中的子查询会在分区裁剪分析之前被正确地预先计算。[#89177](https://github.com/ClickHouse/ClickHouse/pull/89177) ([Daniil Ivanik](https://github.com/divanik)) 。
-* 默认启用 `create_table_empty_primary_key_by_default`。这样可用性更好。[#89333](https://github.com/ClickHouse/ClickHouse/pull/89333) ([Alexey Milovidov](https://github.com/alexey-milovidov)).
-* 修复了 `Backup` 数据库引擎中的错误：在使用 `SHOW CREATE DATABASE` 或查询 `system.databases` 中的 `engine_full` 时，可能会生成无效的查询。关闭 [#89477](https://github.com/ClickHouse/ClickHouse/issues/89477)。[#89341](https://github.com/ClickHouse/ClickHouse/pull/89341) ([Alexey Milovidov](https://github.com/alexey-milovidov)) 。
-* 在早期版本中，如果你在 CREATE TABLE 查询中未指定表引擎，设置 `create_table_empty_primary_key_by_default` 将不会生效。[#89342](https://github.com/ClickHouse/ClickHouse/pull/89342) ([Alexey Milovidov](https://github.com/alexey-milovidov)) 。
-* 将 `chdig` 更新至 v25.11.1——包含对日志功能的重大改进以及其他多项增强 ([25.11 发布说明](https://github.com/azat/chdig/releases/tag/v25.11.1)) 。[#89957](https://github.com/ClickHouse/ClickHouse/pull/89957) ([Azat Khuzhin](https://github.com/azat)) 。 ([25.10 发布说明](https://github.com/azat/chdig/releases/tag/v25.10.1)) 。[#89452](https://github.com/ClickHouse/ClickHouse/pull/89452) ([Azat Khuzhin](https://github.com/azat)) 。
-* 将 Web UI 中查询文本区域的大小调节控件改为全宽，使用起来会稍微方便一些。此外，浏览器原生的大小调节控件在 iPad 上的 Safari 中不可用；此次更改后，至少只要你知道这一点，就可以拖动文本区域底部来调整大小。[#89457](https://github.com/ClickHouse/ClickHouse/pull/89457) ([Alexey Milovidov](https://github.com/alexey-milovidov)).
-* 改进了哈希 JOIN 结果生成中的内存跟踪。此前，生成 JOIN 结果期间的临时分配未被正确跟踪，可能会导致超出内存限制。[#89560](https://github.com/ClickHouse/ClickHouse/pull/89560) ([Azat Khuzhin](https://github.com/azat)).
-* 异步服务器日志：提前刷新并增大默认队列大小。[#89597](https://github.com/ClickHouse/ClickHouse/pull/89597) ([Raúl Marín](https://github.com/Algunenano)) 。
-* 修复 `system.asynchronous_metrics` 中错误的 `FilesystemCacheBytes` (以及其他项) 。对文件系统缓存仅运行一次 `SYSTEM` 查询。为 `system.filesystem_caches` 中指向同一路径的缓存创建原子视图。[#89640](https://github.com/ClickHouse/ClickHouse/pull/89640) ([Azat Khuzhin](https://github.com/azat)) 。
-* 进一步明确了 `system.view_refreshes` 中部分列的说明。[#89701](https://github.com/ClickHouse/ClickHouse/pull/89701) ([Tuan Pham Anh](https://github.com/tuanpach)) 。
-* 与 STS 端点交互时，会缓存 S3 凭证，以便在不同的函数调用中复用。缓存凭证的数量可通过 `s3_credentials_provider_max_cache_size` 控制。[#89734](https://github.com/ClickHouse/ClickHouse/pull/89734) ([Antonio Andelic](https://github.com/antonio2368)) 。
-* 修复了运行时过滤器下推在其下方存在多个表达式步骤时的问题。[#89741](https://github.com/ClickHouse/ClickHouse/pull/89741) ([Alexander Gololobov](https://github.com/davenger)) 。
-* 如果系统内存低于 5GB，默认不对可执行文件执行 mlock。[#89751](https://github.com/ClickHouse/ClickHouse/pull/89751) ([Alexey Milovidov](https://github.com/alexey-milovidov)) 。
-* Web UI 中的类型提示不再溢出到表头。还修复了工具提示的显示问题——它们不再被表头遮挡。[#89753](https://github.com/ClickHouse/ClickHouse/pull/89753) ([Alexey Milovidov](https://github.com/alexey-milovidov)).
-* 在 Web UI 中显示表的属性。点击行数或字节数会显示来自 `system.tables` 的查询。点击表引擎会显示 `SHOW TABLES`。[#89771](https://github.com/ClickHouse/ClickHouse/pull/89771) ([Alexey Milovidov](https://github.com/alexey-milovidov)) 。
-* 支持为使用未实现追加写入的磁盘的表启用 `non_replicated_deduplication_window`。解决了 [#87281](https://github.com/ClickHouse/ClickHouse/issues/87281)。[#89796](https://github.com/ClickHouse/ClickHouse/pull/89796) ([Tuan Pham Anh](https://github.com/tuanpach)) 。
-* 在命令 `SYSTEM FLUSH ASYNC INSERT QUEUE` 中新增了指定要刷新的表列表的功能。[#89915](https://github.com/ClickHouse/ClickHouse/pull/89915) ([Sema Checherinda](https://github.com/CheSema)) 。
-* 在 `system.part_log` 中存储去重块 ID。[#89928](https://github.com/ClickHouse/ClickHouse/pull/89928) ([Sema Checherinda](https://github.com/CheSema)) 。
-* 将文件系统缓存设置 `keep_free_space_remove_batch` 的默认值从 10 调整为 100，因为这样更合理。 [#90030](https://github.com/ClickHouse/ClickHouse/pull/90030) ([Kseniia Sumarokova](https://github.com/kssenii)).
-* 引入生存时间 (TTL) DROP 合并类型，并且在此类合并后，不再更新下一次删除 TTL 合并的计划。[#90077](https://github.com/ClickHouse/ClickHouse/pull/90077) ([Mikhail Artemenko](https://github.com/Michicosun)) 。
-* 在清理 S3Queue 时，为 RemoveRecursive Keeper 请求使用更低的节点限制。[#90201](https://github.com/ClickHouse/ClickHouse/pull/90201) ([Antonio Andelic](https://github.com/antonio2368)) 。
-* 让 `SYSTEM FLUSH LOGS` 查询即使在日志为空时也会等待表创建完成。[#89408](https://github.com/ClickHouse/ClickHouse/pull/89408) ([János Benjamin Antal](https://github.com/antaljanosbenjamin)) 。
-* 修复了以下情况下 `rows_before_limit_at_least` 不正确的问题：分布式合并聚合涉及多个远程分片，或者存在 IN 子查询。此修复解决了 [#63280](https://github.com/ClickHouse/ClickHouse/issues/63280)。[#63511](https://github.com/ClickHouse/ClickHouse/pull/63511) ([Amos Bird](https://github.com/amosbird)) 。
-* 修复了在 `INSERT INTO ... SELECT` 查询后显示 `0 rows in set` 的问题。关闭 [#47800](https://github.com/ClickHouse/ClickHouse/issues/47800)。[#79462](https://github.com/ClickHouse/ClickHouse/pull/79462) ([Engel Danila](https://github.com/aaaengel)).
+* 引入了 `LockGuardWithStopWatch` 类，并将其用于执行合并的后台线程池中。如果某个互斥锁被持有超过一秒，或某个线程在一秒内仍未能获取该锁，将打印一条警告消息。将 `MergeMutateSelectedEntry` 析构函数中的耗时代码移至 `finalize` 方法，以避免在 `MergeTreeBackground` executor 中长时间持有锁。[#88898](https://github.com/ClickHouse/ClickHouse/pull/88898) ([Nikita Mikhaylov](https://github.com/nikitamikhaylov))。
+* 当端点中未指定区域时，允许 S3 自动使用需选择加入 (opt-in) 的 AWS 区域。参考文档：[需选择加入的 AWS 区域](https://docs.aws.amazon.com/global-infrastructure/latest/regions/aws-regions.html)。[#88930](https://github.com/ClickHouse/ClickHouse/pull/88930) ([Andrey Zvonov](https://github.com/zvonand))。
+* 现在，分页器运行期间，用户可以在 ClickHouse 客户端中按 Ctrl-C 取消查询。解决了 [#80778](https://github.com/ClickHouse/ClickHouse/issues/80778)。[#88935](https://github.com/ClickHouse/ClickHouse/pull/88935) ([Grigorii](https://github.com/GSokol))。
+* 即使值为负数，Web UI 也会在表中显示条形图，从而可以呈现正负两侧颜色不同的双向条形图。[#89016](https://github.com/ClickHouse/ClickHouse/pull/89016) ([Alexey Milovidov](https://github.com/alexey-milovidov))。
+* 禁用 `shared_merge_tree_create_per_replica_metadata_nodes`，以减少 `SharedMergeTree` 在 Keeper 中存储的元数据量。[#89036](https://github.com/ClickHouse/ClickHouse/pull/89036) ([Alexander Tokmakov](https://github.com/tavplubix))。
+* 使 `S3Queue` 遵循 `disable_insertion_and_mutation` 服务器设置。[#89048](https://github.com/ClickHouse/ClickHouse/pull/89048) ([Raúl Marín](https://github.com/Algunenano))。
+* 在 25.6 中将 `s3_retry_attempts` 的默认值设为 500，以确保在 S3 重新分区且 S3 持续 10 分钟以上返回降速 (slow-down) 错误时，备份仍能成功。[#89051](https://github.com/ClickHouse/ClickHouse/pull/89051) ([Nikita Mikhaylov](https://github.com/nikitamikhaylov))。
+* 现在可以通过 `kafka_compression_codec` 和 `kafka_compression_level` 设置，为两种 Kafka 引擎中的 Kafka 生产者指定压缩方式。[#89073](https://github.com/ClickHouse/ClickHouse/pull/89073) ([János Benjamin Antal](https://github.com/antaljanosbenjamin))。
+* 在 `system.columns` 中新增 `statistics` 列，用于显示该表上已构建的统计信息类型。自动创建的统计信息类型会带有 (auto) 后缀。[#89086](https://github.com/ClickHouse/ClickHouse/pull/89086) ([Han Fei](https://github.com/hanfei1991))。
+* 改进了向 `*Cluster` 表函数传入通用展开表达式而非集群名称时的错误消息。[#89093](https://github.com/ClickHouse/ClickHouse/pull/89093) ([Konstantin Bogdanov](https://github.com/thevar1able))。
+* YTsaurus：允许将 replicated&#95;table 用作数据源。[#89107](https://github.com/ClickHouse/ClickHouse/pull/89107) ([MikhailBurdukov](https://github.com/MikhailBurdukov))。
+* 以空白字符开头的查询不再保存到命令行客户端的历史记录中。[#89116](https://github.com/ClickHouse/ClickHouse/pull/89116) ([Konstantin Bogdanov](https://github.com/thevar1able))。
+* 支持将 String 数组作为 `hasAnyTokens` 或 `hasAllTokens` 函数的输入。[#89124](https://github.com/ClickHouse/ClickHouse/pull/89124) ([Elmi Ahmadov](https://github.com/ahmadov))。
+* 修改了 plain-rewritable 磁盘在内存中存储元数据的方式，修复了大量与目录嵌套相关的问题。[#89125](https://github.com/ClickHouse/ClickHouse/pull/89125) ([Mikhail Artemenko](https://github.com/Michicosun))。
+* 在查询 Iceberg 表时，IN 表达式中的子查询现在会在分区裁剪分析之前被正确地预先计算。[#89177](https://github.com/ClickHouse/ClickHouse/pull/89177) ([Daniil Ivanik](https://github.com/divanik))。
+* 默认启用 `create_table_empty_primary_key_by_default`，以提升易用性。[#89333](https://github.com/ClickHouse/ClickHouse/pull/89333) ([Alexey Milovidov](https://github.com/alexey-milovidov))。
+* 修复 `Backup` 数据库引擎中的错误代码，该问题可能导致在执行 `SHOW CREATE DATABASE` 或从 `system.databases` 查询 `engine_full` 时生成无效查询。关闭 [#89477](https://github.com/ClickHouse/ClickHouse/issues/89477)。[#89341](https://github.com/ClickHouse/ClickHouse/pull/89341) ([Alexey Milovidov](https://github.com/alexey-milovidov))。
+* 在之前的版本中，如果在 CREATE TABLE 查询中未指定表引擎，设置 `create_table_empty_primary_key_by_default` 将不起作用。[#89342](https://github.com/ClickHouse/ClickHouse/pull/89342) ([Alexey Milovidov](https://github.com/alexey-milovidov))。
+* 将 `chdig` 更新至 v25.11.1，大幅改进了日志功能，并包含其他多项增强 ([25.11 发行说明](https://github.com/azat/chdig/releases/tag/v25.11.1)) 。[#89957](https://github.com/ClickHouse/ClickHouse/pull/89957) ([Azat Khuzhin](https://github.com/azat))。 ([25.10 发行说明](https://github.com/azat/chdig/releases/tag/v25.10.1)) 。[#89452](https://github.com/ClickHouse/ClickHouse/pull/89452) ([Azat Khuzhin](https://github.com/azat))。
+* 将 Web UI 中查询文本框的尺寸调整手柄改为全宽，使用起来更加方便。此外，iPad 上的 Safari 不支持浏览器原生的尺寸调整手柄，此更改后，至少可以通过拖动文本框底部来调整大小。[#89457](https://github.com/ClickHouse/ClickHouse/pull/89457) ([Alexey Milovidov](https://github.com/alexey-milovidov))。
+* 改进哈希连接结果生成过程中的内存跟踪。此前，生成 JOIN 结果时的临时内存分配未被正确跟踪，可能导致超出内存限制。[#89560](https://github.com/ClickHouse/ClickHouse/pull/89560) ([Azat Khuzhin](https://github.com/azat))。
+* 异步服务器日志：提前刷新，并增大默认队列大小。[#89597](https://github.com/ClickHouse/ClickHouse/pull/89597) ([Raúl Marín](https://github.com/Algunenano))。
+* 修复 `system.asynchronous_metrics` 中 `FilesystemCacheBytes` (及其他指标) 的错误值。对文件系统缓存的 `SYSTEM` 查询仅执行一次。对于 `system.filesystem_caches` 中指向同一路径的缓存，提供原子视图。[#89640](https://github.com/ClickHouse/ClickHouse/pull/89640) ([Azat Khuzhin](https://github.com/azat))。
+* 完善了 `system.view_refreshes` 中部分列的描述。[#89701](https://github.com/ClickHouse/ClickHouse/pull/89701) ([Tuan Pham Anh](https://github.com/tuanpach))。
+* 缓存通过 STS 端点获取的 S3 凭证，使其可在不同函数调用之间复用。缓存凭证的数量可通过 `s3_credentials_provider_max_cache_size` 控制。[#89734](https://github.com/ClickHouse/ClickHouse/pull/89734) ([Antonio Andelic](https://github.com/antonio2368))。
+* 修复运行时过滤器下方存在多个表达式步骤时，运行时过滤器下推失效的问题。[#89741](https://github.com/ClickHouse/ClickHouse/pull/89741) ([Alexander Gololobov](https://github.com/davenger))。
+* 如果系统内存低于 5GB，默认不再对可执行程序执行 mlock。[#89751](https://github.com/ClickHouse/ClickHouse/pull/89751) ([Alexey Milovidov](https://github.com/alexey-milovidov))。
+* Web UI 中的类型提示不再溢出到表头区域。同时修正了工具提示的显示问题——它们不再被表头遮挡。[#89753](https://github.com/ClickHouse/ClickHouse/pull/89753) ([Alexey Milovidov](https://github.com/alexey-milovidov))。
+* 在 Web UI 中显示表属性。点击行数或字节数会打开一条针对 `system.tables` 的查询；点击表引擎会打开 `SHOW TABLES`。[#89771](https://github.com/ClickHouse/ClickHouse/pull/89771) ([Alexey Milovidov](https://github.com/alexey-milovidov))。
+* 对于所用磁盘不支持追加写入的表，现已支持 `non_replicated_deduplication_window`。解决了 [#87281](https://github.com/ClickHouse/ClickHouse/issues/87281)。[#89796](https://github.com/ClickHouse/ClickHouse/pull/89796) ([Tuan Pham Anh](https://github.com/tuanpach))。
+* `SYSTEM FLUSH ASYNC INSERT QUEUE` 命令现支持指定需要刷写的表列表。[#89915](https://github.com/ClickHouse/ClickHouse/pull/89915) ([Sema Checherinda](https://github.com/CheSema))。
+* 在 `system.part_log` 中存储去重块 ID。[#89928](https://github.com/ClickHouse/ClickHouse/pull/89928) ([Sema Checherinda](https://github.com/CheSema))。
+* 将文件系统缓存设置 `keep_free_space_remove_batch` 的默认值从 10 调整为 100，该值效果更优。[#90030](https://github.com/ClickHouse/ClickHouse/pull/90030) ([Kseniia Sumarokova](https://github.com/kssenii))。
+* 在 S3Queue 清理过程中，为 RemoveRecursive Keeper 请求设置更低的节点数上限。[#90201](https://github.com/ClickHouse/ClickHouse/pull/90201) ([Antonio Andelic](https://github.com/antonio2368))。
+* `SYSTEM FLUSH LOGS` 查询现在即使在日志为空时也会等待表创建完成。[#89408](https://github.com/ClickHouse/ClickHouse/pull/89408) ([János Benjamin Antal](https://github.com/antaljanosbenjamin))。
+* 修复了当分布式合并聚合涉及多个远程分片，或存在 IN 子查询时，`rows_before_limit_at_least` 不正确的问题。修复了 [#63280](https://github.com/ClickHouse/ClickHouse/issues/63280)。[#63511](https://github.com/ClickHouse/ClickHouse/pull/63511) ([Amos Bird](https://github.com/amosbird))。
+* 修复了执行 `INSERT INTO ... SELECT` 查询后出现 `0 rows in set` 的问题。关闭了 [#47800](https://github.com/ClickHouse/ClickHouse/issues/47800)。[#79462](https://github.com/ClickHouse/ClickHouse/pull/79462) ([Engel Danila](https://github.com/aaaengel))。
 
 #### 缺陷修复 (官方稳定版本中用户可见的异常行为) {#bug-fix-user-visible-misbehavior-in-an-official-stable-release-2}
 
