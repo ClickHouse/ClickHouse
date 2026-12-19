@@ -3,7 +3,6 @@
 #include <unordered_map>
 #include <Common/CurrentMemoryTracker.h>
 #include <Common/ListWithMemoryTracking.h>
-#include <Core/Settings.h>
 #include <IO/NullWriteBuffer.h>
 #include <Poco/Util/Application.h>
 
@@ -39,9 +38,9 @@
 #include <Interpreters/AdaptiveAggregation/AdaptiveAggregationImpl.h>
 #include <Interpreters/AdaptiveAggregation/Combining/AdaptiveRowSelection.h>
 #include <Interpreters/Aggregator.h>
-#include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Interpreters/JIT/CompiledExpressionCache.h>
 #include <Interpreters/JIT/compileFunction.h>
+#include <Interpreters/KeyRunsWindow.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 #include <Common/ThreadPool.h>
 #include <Common/CacheLine.h>
@@ -52,7 +51,6 @@
 #include <Common/ColumnsHashing/LookAheadKeys.h>
 #include <Common/HashTable/HashTableKeyHolder.h>
 #include <Common/HashTable/Prefetching.h>
-#include <Common/JSONBuilder.h>
 #include <Common/MemoryTracker.h>
 #include <Common/MemoryTrackerSwitcher.h>
 #include <Common/MemoryTrackerUtils.h>
@@ -66,6 +64,7 @@
 #include <Common/threadPoolCallbackRunner.h>
 #include <Common/typeid_cast.h>
 
+#include <base/simd.h>
 #include <base/types.h>
 #include <base/wide_integer_to_string.h>
 #include <fmt/ranges.h>
@@ -482,7 +481,7 @@ Aggregator::Params::Params(
     UInt64 adaptive_aggregator_freeze_threshold_,
     UInt64 adaptive_aggregator_freeze_threshold_bytes_,
     bool adaptive_aggregator_disable_thaw_,
-    bool adaptive_aggregator_combine_arg_min_max_,
+    bool adaptive_aggregator_combine_rows_,
     bool use_aggregation_memory_tracker_)
     : keys(keys_)
     , keys_size(keys.size())
@@ -511,7 +510,7 @@ Aggregator::Params::Params(
     , adaptive_aggregator_freeze_threshold(adaptive_aggregator_freeze_threshold_)
     , adaptive_aggregator_freeze_threshold_bytes(adaptive_aggregator_freeze_threshold_bytes_)
     , adaptive_aggregator_disable_thaw(adaptive_aggregator_disable_thaw_)
-    , adaptive_aggregator_combine_arg_min_max(adaptive_aggregator_combine_arg_min_max_)
+    , adaptive_aggregator_combine_rows(adaptive_aggregator_combine_rows_)
     , use_aggregation_memory_tracker(use_aggregation_memory_tracker_)
     , enable_producing_buckets_out_of_order_in_aggregation(enable_producing_buckets_out_of_order_in_aggregation_)
     , enable_parallel_single_level_merge(enable_parallel_single_level_merge_)
@@ -632,84 +631,6 @@ static Aggregator::AggregateColumnsConstData makeAggregateColumnsData(const Colu
     for (size_t i = 0; i < aggregates_size; ++i)
         aggregate_columns.push_back(typeid_cast<const ColumnAggregateFunction &>(*columns[keys_size + i]).getData());
     return aggregate_columns;
-}
-
-void Aggregator::Params::explain(ExplainFormatSettings & settings) const
-{
-    const String & prefix = settings.detail_prefix;
-    auto & out = settings.out;
-
-    out << prefix << "Keys:";
-    bool first = true;
-    for (const auto & key : keys)
-    {
-        out << (first ? " " : ", ");
-        first = false;
-        out << (settings.pretty ? QueryPlanFormat::formatColumnPretty(key, settings.pretty_names) : key);
-    }
-    out << '\n';
-
-    if (!aggregates.empty())
-    {
-        if (settings.pretty)
-        {
-            out << prefix << "Aggregates:";
-            first = true;
-            for (const auto & aggregate : aggregates)
-            {
-                out << (first ? " " : ", ");
-                first = false;
-                aggregate.explainPretty(settings);
-            }
-            out << '\n';
-        }
-        else
-        {
-            out << prefix << "Aggregates:\n";
-            for (const auto & aggregate : aggregates)
-                aggregate.explain(out, prefix, 4);
-        }
-    }
-
-    if (top_k)
-        out << fmt::format(
-            "{}Top-K: limit={}, columns={}, directions=[{}]\n", prefix, top_k->k, top_k->key_columns, fmt::join(top_k->directions, ","));
-}
-
-void Aggregator::Params::explain(JSONBuilder::JSONMap & map) const
-{
-    auto keys_array = std::make_unique<JSONBuilder::JSONArray>();
-
-    for (const auto & key : keys)
-        keys_array->add(key);
-
-    map.add("Keys", std::move(keys_array));
-
-    if (!aggregates.empty())
-    {
-        auto aggregates_array = std::make_unique<JSONBuilder::JSONArray>();
-
-        for (const auto & aggregate : aggregates)
-        {
-            auto aggregate_map = std::make_unique<JSONBuilder::JSONMap>();
-            aggregate.explain(*aggregate_map);
-            aggregates_array->add(std::move(aggregate_map));
-        }
-
-        map.add("Aggregates", std::move(aggregates_array));
-    }
-
-    if (top_k)
-    {
-        auto top_k_map = std::make_unique<JSONBuilder::JSONMap>();
-        top_k_map->add("Limit", top_k->k);
-        top_k_map->add("Columns", top_k->key_columns);
-        auto directions = std::make_unique<JSONBuilder::JSONArray>();
-        for (int direction : top_k->directions)
-            directions->add(direction);
-        top_k_map->add("Directions", std::move(directions));
-        map.add("Top-K", std::move(top_k_map));
-    }
 }
 
 #if USE_EMBEDDED_COMPILER
@@ -1055,12 +976,25 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
 
     if (params.enable_adaptive_aggregator && params.aggregates_size)
     {
-        if (params.adaptive_aggregator_combine_arg_min_max)
+        /// A lone `count` stages count records, which combine without a row selection. Under the bucket
+        /// top-K, the count bins and the count-first units add the rows that each record carries as rows of
+        /// its group, which must bound the group's rank. A rank of `count` makes the selection count rows. A
+        /// rank of `uniqExact` or `uniqExactIf` is compared, so a record carries at most one of its distinct
+        /// values. The other rank, `count` of a `Nullable` argument, depends on every row, so its aggregation
+        /// has no selection.
+        if (params.adaptive_aggregator_combine_rows && !is_simple_count)
             adaptive_row_selection = adaptiveRowSelectionOf(params.aggregates);
-        /// A row selection under the bucket top-K counts rows, because its rank is then a `count` of rows:
-        /// the other ranks, `uniqExact`, `uniqExactIf` and `count` of a `Nullable` argument, depend on every
-        /// row. The count bins and the count-first units add the rows that each record carries.
-        chassert(!adaptive_row_selection || !params.bucket_top_k || adaptive_row_selection->countsRows());
+        chassert(
+            !adaptive_row_selection || !params.bucket_top_k || adaptive_row_selection->countsRows()
+            || adaptive_row_selection->compares(params.bucket_top_k_rank_index));
+        adaptive_aggregates_take_any_row = std::ranges::all_of(
+            aggregate_functions,
+            [](const IAggregateFunction * function)
+            { return function->getRowSelection().kind == AggregateFunctionRowSelection::Kind::AnyRow; });
+        /// A record of several ordering groups keeps a row per group, and the layout gives the arguments that
+        /// the aggregates of the further groups read from theirs. The slot of group 0 is a base, so the slots
+        /// of the other groups fit the bits of the divergence byte.
+        static_assert(adaptive_max_ordering_groups - 1 <= staged_max_sharing_slots);
         /// The records of the method store a fixed-width key unless they stage its bytes (see `visitStagedArgumentRecordFormat`).
         bool key_is_fixed_width = false;
 #define M(NAME) \
@@ -1076,7 +1010,10 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
             keys_positions,
             aggregates_positions,
             /*with_multiplicity=*/adaptive_row_selection && adaptive_row_selection->countsRows(),
-            key_is_fixed_width);
+            key_is_fixed_width,
+            adaptive_row_selection ? std::span<const std::optional<size_t>>(adaptive_row_selection->aggregate_slots)
+                                   : std::span<const std::optional<size_t>>{},
+            adaptive_row_selection ? std::span<const size_t>(adaptive_row_selection->compared_aggregates) : std::span<const size_t>{});
         /// Distinct tuples of the arguments describe one set-valued aggregate. Multiple independent sets
         /// can have different reduction factors, so they cannot share this estimate. The fixed states of
         /// the other aggregates are covered by the per-key state cost.
@@ -1902,39 +1839,12 @@ void NO_INLINE Aggregator::executeImplBatch(
 namespace
 {
 
-/// `runEndsInWindow` marks the run ends of a window in a `UInt64`, one bit per row, so a window has 64 rows.
-constexpr size_t key_runs_window_rows = 64;
-
 /// A window of at most `max_runs_to_count` runs is counted run by run: finding the runs and one lookup per
 /// run cost less than a lookup per row. Near that limit both cost about the same, and measurements showed
 /// that switching between them costs more, so a window of more than `max_runs_to_continue` runs ends the run
 /// path for the rest of the range.
 constexpr size_t max_runs_to_count = 48;
 constexpr size_t max_runs_to_continue = 40;
-
-/// Sets bit `i` when the keys of rows `i` and `i + 1` of a window differ, and always the bit of its last row.
-/// The caller guarantees that `keys` holds 65 keys: the window's rows and the row after it. A `bool` vector's
-/// lanes are its bits in lane order only on little-endian targets, as in `bytes64MaskToBits64Mask`.
-template <typename Key>
-ALWAYS_INLINE UInt64 runEndsInWindow(const Key * keys)
-{
-    static constexpr size_t lanes = 32 / sizeof(Key);
-    using Keys = Key __attribute__((ext_vector_type(lanes)));
-    using Lanes = bool __attribute__((ext_vector_type(lanes)));
-    static_assert(sizeof(Lanes) == 1 && std::endian::native == std::endian::little);
-
-    UInt64 run_ends = 0;
-    for (size_t i = 0; i < key_runs_window_rows; i += lanes)
-    {
-        Keys current;
-        Keys next;
-        memcpy(&current, keys + i, sizeof(current));
-        memcpy(&next, keys + i + 1, sizeof(next));
-        const Lanes differs = __builtin_convertvector(current ^ next, Lanes);
-        run_ends |= static_cast<UInt64>(std::bit_cast<UInt8>(differs) & ((1U << lanes) - 1)) << i;
-    }
-    return run_ends | (1ULL << (key_runs_window_rows - 1));
-}
 
 /// Whether `countRowsByRunsOfEqualKeys` counts correctly for `Method` with `State`:
 /// - It compares the bits of the keys in the array of `getKeyData`, which must be the keys of the rows as the
@@ -2255,8 +2165,7 @@ bool compiledFunctionsAreFasterThanLookupTables8(size_t num_compiled_functions, 
     static constexpr size_t vector_size = 64;
     static constexpr size_t piece = 256;
     static constexpr size_t step = 4096;
-    using Vector = UInt8 __attribute__((ext_vector_type(vector_size)));
-    using Lanes = bool __attribute__((ext_vector_type(vector_size)));
+    using Vector = UInt8VectorType<vector_size>;
 
     size_t num_sampled_rows = 0;
     size_t num_changes = 0;
@@ -2266,11 +2175,9 @@ bool compiledFunctionsAreFasterThanLookupTables8(size_t num_compiled_functions, 
         {
             Vector current;
             Vector previous;
-            memcpy(&current, key + i, vector_size);
-            memcpy(&previous, key + i - 1, vector_size);
-            /// Converting to `bool` lanes is `!= 0`; a comparison of the vectors would depend on `-faltivec-src-compat` on PowerPC.
-            const Lanes differs = __builtin_convertvector(current ^ previous, Lanes);
-            num_changes += __builtin_reduce_add(__builtin_convertvector(differs, Vector));
+            SIMD::load(current, key + i);
+            SIMD::load(previous, key + i - 1);
+            num_changes += __builtin_reduce_add(__builtin_convertvector(SIMD::notEqual(current, previous), Vector));
         }
         num_sampled_rows += piece;
     }
@@ -2917,7 +2824,7 @@ void NO_INLINE Aggregator::executeWithoutKeyImpl(
 #endif
         if (inst->constant_argument_rows)
         {
-            const size_t rows = aggregate_functions[i]->ignoresRepeatedValues() ? 1 : row_end - row_begin;
+            const size_t rows = aggregate_functions[i]->getRowSelection().ignoresRepeatedRows() ? 1 : row_end - row_begin;
             for (size_t added = 0; added < rows; added += inst->constant_argument_rows)
             {
                 if (is_cancelled && is_cancelled->load(std::memory_order_seq_cst))
@@ -3093,7 +3000,7 @@ void Aggregator::prepareAggregateInstructions(
         bool allow_sparse_arguments = aggregate_columns[i].size() == 1;
         bool has_sparse_arguments = false;
         const bool allow_low_cardinality_argument
-            = params.keys_size == 0 && aggregate_columns[i].size() == 1 && aggregate_functions[i]->ignoresRepeatedValues();
+            = params.keys_size == 0 && aggregate_columns[i].size() == 1 && aggregate_functions[i]->getRowSelection().ignoresRepeatedRows();
         bool has_low_cardinality_argument = false;
         /// The values of an array are the arguments of a function with the `-Array` combinator, so the column has to be an array.
         const bool allow_replicated_argument = allow_low_cardinality_argument && !hasArrayCombinator(*aggregate_functions[i]);
@@ -3116,7 +3023,7 @@ void Aggregator::prepareAggregateInstructions(
 
             static constexpr size_t max_bytes_of_constant_copy = 1_MiB;
             if (all_constant)
-                constant_argument_rows = aggregate_functions[i]->ignoresRepeatedValues()
+                constant_argument_rows = aggregate_functions[i]->getRowSelection().ignoresRepeatedRows()
                     ? 1
                     : std::clamp(max_bytes_of_constant_copy / std::max<size_t>(row_bytes, 1), static_cast<size_t>(1), rows);
         }
