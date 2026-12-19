@@ -469,9 +469,13 @@ void QuotaCache::chooseQuotaToConsumeFor(EnabledQuota & enabled)
     if (has_profile_event_limits)
         enabled.has_profile_event_limits = true;
 
+    /// The version changes on both sides of the publication, so a query stops using the targets it resolved from
+    /// another set (see `QuotaQueryTargets`) before the set is replaced, and cannot resolve them from a half-published one.
+    ++enabled.quotas_version;
     bool is_empty = new_quotas->empty();
     enabled.quotas.store(new_quotas);
     enabled.empty = is_empty;
+    ++enabled.quotas_version;
 
     if (!has_profile_event_limits)
         enabled.has_profile_event_limits = false;

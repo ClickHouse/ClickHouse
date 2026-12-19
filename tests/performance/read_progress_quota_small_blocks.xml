@@ -1,0 +1,7 @@
+<test>
+    <!-- Read progress is reported once per block on every thread and accounts the read rows to the user's quota (the
+         stock tracking-only `default` quota here). Small blocks make that per-block accounting the dominant cost when
+         it contends between threads. -->
+    <query>SELECT sum(number) FROM numbers_mt(1000000000) SETTINGS max_block_size = 1024 FORMAT Null</query>
+    <query>SELECT UserID, count() FROM hits_100m_single GROUP BY UserID ORDER BY count() DESC LIMIT 10 SETTINGS max_block_size = 2048 FORMAT Null</query>
+</test>
