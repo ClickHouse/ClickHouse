@@ -2,7 +2,7 @@
 accepted
 --- the user has no SELECT on the source, the TO table does not exist yet
 grant SELECT ON default.secret
-grant SELECT ON default.secret
+SUPPORT_IS_DISABLED
 grant SELECT ON default.secret
 grant SELECT ON default.secret
 --- the source does not exist yet, the grant is checked by its name
