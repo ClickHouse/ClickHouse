@@ -13,3 +13,7 @@ a UDF without a subquery
 1
 2
 3
+a UDF with a scalar subquery and a break limit of the reader
+[1,6,7]
+SET_SIZE_LIMIT_EXCEEDED
+SET_SIZE_LIMIT_EXCEEDED

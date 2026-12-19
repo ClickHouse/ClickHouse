@@ -817,7 +817,8 @@ FilterDAGInfo buildFilterInfo(ASTPtr filter_expression,
 FilterDAGInfo buildFilterInfo(QueryTreeNodePtr filter_query_tree,
         const TableExpressionNodePtr & table_expression,
         PlannerContextPtr & planner_context,
-        NameSet table_expression_required_names_without_filter)
+        NameSet table_expression_required_names_without_filter,
+        const ContextPtr & row_policy_context)
 {
     const auto & query_context = planner_context->getQueryContext();
 
@@ -835,12 +836,16 @@ FilterDAGInfo buildFilterInfo(QueryTreeNodePtr filter_query_tree,
     }
 
     collectSourceColumns(filter_query_tree, planner_context, false /*keep_alias_columns*/);
-    collectSets(filter_query_tree, *planner_context);
+    collectSets(filter_query_tree, *planner_context, row_policy_context);
 
     ActionsDAG filter_actions_dag;
 
     ColumnNodePtrWithLocalHashSet empty_correlated_columns_set;
-    PlannerActionsVisitor actions_visitor(planner_context, empty_correlated_columns_set, false /*use_column_identifier_as_action_node_name*/);
+    PlannerActionsVisitor actions_visitor(
+        planner_context,
+        empty_correlated_columns_set,
+        /*use_column_identifier_as_action_node_name=*/ false,
+        /*row_policy_sets=*/ row_policy_context != nullptr);
     auto [expression_nodes, correlated_subtrees] = actions_visitor.visit(filter_actions_dag, filter_query_tree);
     correlated_subtrees.assertEmpty("in row-policy and additional table filters");
     if (expression_nodes.size() != 1)

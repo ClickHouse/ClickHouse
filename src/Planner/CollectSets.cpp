@@ -44,9 +44,11 @@ namespace
 class CollectSetsVisitor : public InDepthQueryTreeVisitorWithContext<CollectSetsVisitor>
 {
 public:
-    CollectSetsVisitor(PlannerContext & planner_context_, std::vector<QueryTreeNodePtr> & pending_source_expressions_)
+    CollectSetsVisitor(
+        PlannerContext & planner_context_, const ContextPtr & row_policy_context_, std::vector<QueryTreeNodePtr> & pending_source_expressions_)
         : InDepthQueryTreeVisitorWithContext(planner_context_.getQueryContext())
         , planner_context(planner_context_)
+        , row_policy_context(row_policy_context_)
         , pending_source_expressions(pending_source_expressions_)
     {}
 
@@ -80,6 +82,8 @@ public:
         auto in_second_argument_node_type = in_second_argument->getNodeType();
 
         const auto & settings = planner_context.getQueryContext()->getSettingsRef();
+        const bool row_policy_set = row_policy_context != nullptr;
+        const auto & subquery_context = row_policy_set ? row_policy_context : planner_context.getQueryContext();
         auto & sets = planner_context.getPreparedSets();
 
         /// Tables and table functions are replaced with subquery at Analysis stage, except special Set table.
@@ -91,7 +95,7 @@ public:
             storage_set->checkNoRowPolicy(planner_context.getQueryContext());
 
             /// Handle storage_set as ready set.
-            auto set_key = in_second_argument->getTreeHash({.ignore_cte = true});
+            auto set_key = PlannerContext::createSetHash(in_second_argument, row_policy_set);
             if (sets.findStorage(set_key))
                 return;
 
@@ -136,7 +140,7 @@ public:
                 set_element_types.push_back(elem.type);
 
             set_element_types = Set::getElementTypes(std::move(set_element_types), settings[Setting::transform_null_in]);
-            auto set_key = in_second_argument->getTreeHash({.ignore_cte = true});
+            auto set_key = PlannerContext::createSetHash(in_second_argument, row_policy_set);
 
             if (sets.findTuple(set_key, set_element_types))
                 return;
@@ -148,7 +152,7 @@ public:
             in_second_argument_node_type == QueryTreeNodeType::UNION ||
             in_second_argument_node_type == QueryTreeNodeType::TABLE)
         {
-            auto set_key = in_second_argument->getTreeHash({.ignore_cte = true});
+            auto set_key = PlannerContext::createSetHash(in_second_argument, row_policy_set);
             const bool external_table_expected = isNameOfGlobalInFunction(function_node->getFunctionName());
 
             if (auto subquery_set = sets.findSubquery(set_key))
@@ -160,10 +164,10 @@ public:
 
             auto subquery_to_execute = in_second_argument;
             if (in_second_argument->as<TableNode>())
-                subquery_to_execute = buildSubqueryToReadColumnsFromTableExpression(static_pointer_cast<TableNode>(subquery_to_execute), planner_context.getQueryContext());
+                subquery_to_execute = buildSubqueryToReadColumnsFromTableExpression(static_pointer_cast<TableNode>(subquery_to_execute), subquery_context);
 
             auto ast = in_second_argument->toAST({ .set_subquery_cte_name = false });
-            auto subquery_set = sets.addFromSubquery(set_key, std::move(ast), std::move(subquery_to_execute), settings);
+            auto subquery_set = sets.addFromSubquery(set_key, std::move(ast), std::move(subquery_to_execute), subquery_context->getSettingsRef());
             if (external_table_expected)
                 subquery_set->markExternalTableExpected();
         }
@@ -183,12 +187,13 @@ public:
 
 private:
     PlannerContext & planner_context;
+    const ContextPtr & row_policy_context;
     std::vector<QueryTreeNodePtr> & pending_source_expressions;
 };
 
 }
 
-void collectSets(const QueryTreeNodePtr & node, PlannerContext & planner_context)
+void collectSets(const QueryTreeNodePtr & node, PlannerContext & planner_context, const ContextPtr & row_policy_context)
 {
     std::vector<QueryTreeNodePtr> pending_source_expressions{node};
     /// Every link of a `DEFAULT` chain is reachable from each link above it, so without this the
@@ -207,7 +212,7 @@ void collectSets(const QueryTreeNodePtr & node, PlannerContext & planner_context
 
         /// Each pending node is visited as a root: needChildVisit refuses QUERY and UNION
         /// children, so a source expression that is itself a query must start its own visit.
-        CollectSetsVisitor visitor(planner_context, pending_source_expressions);
+        CollectSetsVisitor visitor(planner_context, row_policy_context, pending_source_expressions);
         visitor.visit(node_to_visit);
     }
 }

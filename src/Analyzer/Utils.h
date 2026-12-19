@@ -30,6 +30,7 @@ using TableNodePtr = std::shared_ptr<TableNode>;
 class JoinNode;
 class QueryNode;
 struct Settings;
+class ColumnsDescription;
 
 struct IdentifierResolveScope;
 
@@ -257,6 +258,36 @@ TableExpressionNodePtr getPrewhereTableExpression(const QueryTreeNodePtr & prewh
 
 /// Update mutable context for subquery execution
 void updateContextForSubqueryExecution(ContextMutablePtr & mutable_context);
+
+/// Collect every name an identifier of the expression may resolve through: each dot-joined run of
+/// the parts of a compound identifier, also with leading parts dropped (a `table.column` or
+/// `db.table.column` qualifier). The parts are split on dots again, because an identifier built from
+/// a column name (e.g. `my.json.b` for a subcolumn of the column `my.json`) may keep the dots inside a
+/// single part, while the analyzer resolves it part by part. Returns false if the expression contains
+/// a wildcard, a column matcher, or a parameterized identifier - those may reference columns not
+/// named in the AST.
+bool collectReferencedNames(const IAST & ast, NameSet & prefixes, NameSet & full_names);
+
+/// Make the subqueries of a row policy complete: the overflow modes become `throw`, `skip_unavailable_shards` and the parallel
+/// replicas settings 0, `additional_table_filters` empty, each pinned by a `CONST` constraint. The limits are kept.
+void updateContextForRowPolicySubquery(ContextMutablePtr & mutable_context);
+
+/// A copy of `context` with `updateContextForRowPolicySubquery` applied: the context of the subqueries of a row policy.
+ContextMutablePtr createRowPolicyContext(const ContextPtr & context);
+
+/// True if `context` has the settings and the constraints of `updateContextForRowPolicySubquery`.
+bool isRestrictedForRowPolicySubquery(const Context & context);
+
+/// `_row_policy` if `isRestrictedForRowPolicySubquery`, otherwise empty: the scalars of a row policy are not shared with the query.
+String scalarSubqueryKeySuffix(const Context & context);
+
+/// True if an `ALIAS` column of `columns` that `expression` uses, directly or through other `ALIAS` columns, may read a table
+/// (see `rowPolicyMayReadTables`). An asterisk or a columns matcher in an expression uses every `ALIAS` column.
+bool referencedAliasColumnsMayReadTables(const ASTPtr & expression, const ColumnsDescription & columns);
+
+/// False only if the row policy `filter_expression` cannot read a table: no subquery, no `IN` with a non-literal set and no unknown
+/// function (SQL UDF, executable UDF, table function), also in the `ALIAS` columns it uses. A superset of the policies that read a table.
+bool rowPolicyMayReadTables(const ASTPtr & filter_expression, const ColumnsDescription & columns);
 
 /** Build query to read specified columns from table expression.
   * Specified mutable context will be used as query context.

@@ -39,10 +39,12 @@ using ColumnNodes = std::vector<ColumnNodePtr>;
 class PlannerActionsVisitor
 {
 public:
+    /// `row_policy_sets`: the sets were collected with a row policy context (see `collectSets`).
     explicit PlannerActionsVisitor(
       const PlannerContextPtr & planner_context_,
       const ColumnNodePtrWithLocalHashSet & correlated_columns_set_,
-      bool use_column_identifier_as_action_node_name_ = true);
+      bool use_column_identifier_as_action_node_name_ = true,
+      bool row_policy_sets_ = false);
 
     /** Add actions necessary to calculate expression node into expression dag.
       * Necessary actions are not added in actions dag output.
@@ -54,6 +56,7 @@ private:
     const PlannerContextPtr planner_context;
     const ColumnNodePtrWithLocalHashSet & correlated_columns_set;
     bool use_column_identifier_as_action_node_name = true;
+    bool row_policy_sets = false;
 };
 
 /** Calculate query tree expression node action dag name and add them into node to name map.
