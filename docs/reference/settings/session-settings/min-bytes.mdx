@@ -31,6 +31,23 @@ Possible values:
 - A positive integer, the size in bytes.
 - `0` — no minimum, the state is written as soon as the threshold is reached.
 
+## min_bytes_before_external_sort {#min_bytes_before_external_sort}
+
+<SettingsInfoBlock type="UInt64" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "New setting: the minimum size of the data of one sorting stream before external `ORDER BY` writes it to disk, so that `max_bytes_ratio_before_external_sort` takes effect even with a large `max_bytes_before_external_sort`."}]}]}/>
+
+The minimum size in bytes of the data of one sorting stream before external `ORDER BY` writes it to disk.
+
+If set, a stream writes its data to disk once it is bigger than this value and either it is bigger than `max_bytes_before_external_sort`, or the memory of the query is over `max_bytes_ratio_before_external_sort`. So `max_bytes_ratio_before_external_sort` takes effect even with a large `max_bytes_before_external_sort`, and the query that is over it because of other operators, for example a hash join that holds a large table, does not write every block as a separate small file.
+
+The value is capped by `max_bytes_before_external_sort` and by the threshold of `max_bytes_ratio_before_external_sort`, both divided by the number of streams, so the memory that the streams hold below it is bounded by these thresholds.
+
+Possible values:
+
+- A positive integer, the size in bytes.
+- `0` — a stream writes to disk only once it is bigger than `max_bytes_before_external_sort` and the memory of the query is over `max_bytes_ratio_before_external_sort`.
+
 ## min_bytes_to_spill {#min_bytes_to_spill}
 
 <BetaBadge/>
