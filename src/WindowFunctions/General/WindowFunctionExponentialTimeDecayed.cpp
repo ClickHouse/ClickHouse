@@ -78,6 +78,13 @@ bool framesOverlap(Int64 covered_start, Int64 covered_end, Int64 start, Int64 en
     return covered_start <= start && start < covered_end && covered_end <= end;
 }
 
+/// A running total cannot drop a NaN or an infinity that left the frame, nor be rescaled from an infinite time.
+/// A non-finite last time makes the last row's own term NaN, so recomputing cannot recover the result.
+bool needsRecompute(bool finite, bool departed_finite, Float64 previous_time, Float64 back_time)
+{
+    return !finite && std::isfinite(back_time) && (!departed_finite || std::isinf(previous_time));
+}
+
 /// `decay` is exp() of a time difference, a positive number even when it rounds to 0 or to infinity.
 Float64 applyDecay(Float64 value, Float64 decay)
 {
@@ -119,16 +126,20 @@ public:
             if (start < end)
             {
                 const Float64 back_time = argumentAt(arguments, ARGUMENT_TIME, end - 1);
-                if (framesOverlap(state.covered_start, state.covered_end, start, end))
+                const bool overlap = framesOverlap(state.covered_start, state.covered_end, start, end);
+                bool departed_finite = true;
+                if (overlap)
                 {
                     for (Int64 row = state.covered_start; row < start; ++row)
                         sum -= applyDecay(argumentAt(arguments, ARGUMENT_VALUE, row), std::exp((argumentAt(arguments, ARGUMENT_TIME, row) - back_time) / decay_length));
+                    departed_finite = std::isfinite(sum);
                     sum += applyDecay(state.previous_sum, std::exp((state.previous_time - back_time) / decay_length));
                     for (Int64 row = state.covered_end; row < end; ++row)
                         sum += applyDecay(argumentAt(arguments, ARGUMENT_VALUE, row), std::exp((argumentAt(arguments, ARGUMENT_TIME, row) - back_time) / decay_length));
                 }
-                else
+                if (!overlap || needsRecompute(std::isfinite(sum), departed_finite, state.previous_time, back_time))
                 {
+                    sum = 0;
                     for (Int64 row = start; row < end; ++row)
                         sum += applyDecay(argumentAt(arguments, ARGUMENT_VALUE, row), std::exp((argumentAt(arguments, ARGUMENT_TIME, row) - back_time) / decay_length));
                 }
@@ -225,16 +236,20 @@ public:
             if (start < end)
             {
                 const Float64 back_time = argumentAt(arguments, 0, end - 1);
-                if (framesOverlap(state.covered_start, state.covered_end, start, end))
+                const bool overlap = framesOverlap(state.covered_start, state.covered_end, start, end);
+                bool departed_finite = true;
+                if (overlap)
                 {
                     for (Int64 row = state.covered_start; row < start; ++row)
                         count -= std::exp((argumentAt(arguments, 0, row) - back_time) / decay_length);
+                    departed_finite = std::isfinite(count);
                     count += std::exp((state.previous_time - back_time) / decay_length) * state.previous_sum;
                     for (Int64 row = state.covered_end; row < end; ++row)
                         count += std::exp((argumentAt(arguments, 0, row) - back_time) / decay_length);
                 }
-                else
+                if (!overlap || needsRecompute(std::isfinite(count), departed_finite, state.previous_time, back_time))
                 {
+                    count = 0;
                     for (Int64 row = start; row < end; ++row)
                         count += std::exp((argumentAt(arguments, 0, row) - back_time) / decay_length);
                 }
@@ -286,7 +301,9 @@ public:
                 Float64 sum = 0;
                 Float64 count = 0;
                 const Float64 back_time = argumentAt(arguments, ARGUMENT_TIME, end - 1);
-                if (framesOverlap(state.covered_start, state.covered_end, start, end))
+                const bool overlap = framesOverlap(state.covered_start, state.covered_end, start, end);
+                bool departed_finite = true;
+                if (overlap)
                 {
                     for (Int64 row = state.covered_start; row < start; ++row)
                     {
@@ -294,6 +311,7 @@ public:
                         sum -= applyDecay(argumentAt(arguments, ARGUMENT_VALUE, row), decay);
                         count -= decay;
                     }
+                    departed_finite = std::isfinite(sum) && std::isfinite(count);
                     const Float64 decay = std::exp((state.previous_time - back_time) / decay_length);
                     sum += applyDecay(state.previous_sum, decay);
                     count += decay * state.previous_count;
@@ -304,8 +322,10 @@ public:
                         count += row_decay;
                     }
                 }
-                else
+                if (!overlap || needsRecompute(std::isfinite(sum) && std::isfinite(count), departed_finite, state.previous_time, back_time))
                 {
+                    sum = 0;
+                    count = 0;
                     for (Int64 row = start; row < end; ++row)
                     {
                         const Float64 decay = std::exp((argumentAt(arguments, ARGUMENT_TIME, row) - back_time) / decay_length);
