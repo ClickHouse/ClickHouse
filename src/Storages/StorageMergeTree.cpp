@@ -59,6 +59,7 @@
 #include <Storages/MergeTree/PartitionOfAdoptedParts.h>
 #include <Storages/MergeTree/PatchParts/PatchPartsUtils.h>
 #include <Storages/MergeTree/checkDataPart.h>
+#include <Storages/MergeTree/checkProjectionContents.h>
 #include <Storages/MergeTree/retryTransientStoreError.h>
 #include <Storages/PartitionCommands.h>
 #include <Storages/buildQueryTreeForShard.h>
@@ -131,6 +132,7 @@ namespace FailPoints
 namespace Setting
 {
     extern const SettingsBool allow_replace_partition_from_empty_source;
+    extern const SettingsBool check_query_verify_projection_deleted_rows;
     extern const SettingsBool allow_suspicious_primary_key;
     extern const SettingsUInt64 alter_sync;
     extern const SettingsBool drop_partition_removes_parts_immediately;
@@ -4949,6 +4951,7 @@ std::optional<CheckResult> StorageMergeTree::checkDataNext(DataValidationTasksPt
         /// If the checksums file is not present, calculate the checksums and write them to disk.
         static constexpr auto checksums_path = "checksums.txt";
         bool noop = false;
+        CheckResult result(part->name, true, "");
         if (!part->getDataPartStorage().existsFile(checksums_path))
         {
             try
@@ -4959,7 +4962,7 @@ std::optional<CheckResult> StorageMergeTree::checkDataNext(DataValidationTasksPt
                 auto & part_mutable = const_cast<IMergeTreeDataPart &>(*part);
                 part_mutable.writeChecksums(part->checksums, local_context->getWriteSettings());
 
-                return CheckResult(part->name, true, "Checksums recounted and written to disk.");
+                result = CheckResult(part->name, true, "Checksums recounted and written to disk.");
             }
             catch (...)
             {
@@ -4967,7 +4970,7 @@ std::optional<CheckResult> StorageMergeTree::checkDataNext(DataValidationTasksPt
                     throw;
 
                 tryLogCurrentException(log, __PRETTY_FUNCTION__);
-                return CheckResult(part->name, false, "Check of part finished with error: '" + getCurrentExceptionMessage(false) + "'");
+                result = CheckResult(part->name, false, "Check of part finished with error: '" + getCurrentExceptionMessage(false) + "'");
             }
         }
         else
@@ -4975,16 +4978,20 @@ std::optional<CheckResult> StorageMergeTree::checkDataNext(DataValidationTasksPt
             try
             {
                 checkDataPart(part, true, noop, /* is_cancelled */[]{ return false; }, /* throw_on_broken_projection */true);
-                return CheckResult(part->name, true, "");
             }
             catch (...)
             {
                 if (isRetryableException(std::current_exception()))
                     throw;
 
-                return CheckResult(part->name, false, getCurrentExceptionMessage(false));
+                result = CheckResult(part->name, false, getCurrentExceptionMessage(false));
             }
         }
+
+        /// The checksums say only that the files are the ones that were written, so the projections are verified in both cases.
+        if (local_context->getSettingsRef()[Setting::check_query_verify_projection_deleted_rows])
+            result = addProjectionContentsCheck(part, local_context, std::move(result));
+        return result;
     }
 
     return {};
