@@ -46,7 +46,7 @@ DataTypePtr icebergPartitionFieldType(
     if (!isTruncateOfInt(transform_function_name, source_iceberg_type))
         return transform_result_type;
 
-    DataTypePtr field_type = std::make_shared<DataTypeInt32>();
+    DataTypePtr field_type = make_intrusive<DataTypeInt32>();
     return transform_result_type->isNullable() ? makeNullable(field_type) : field_type;
 }
 
@@ -91,7 +91,7 @@ ChunkPartitioner::ChunkPartitioner(
 
         ColumnsWithTypeAndName columns_for_function;
         if (transform_and_argument->argument)
-            columns_for_function.push_back(ColumnWithTypeAndName(nullptr, std::make_shared<DataTypeUInt64>(), ""));
+            columns_for_function.push_back(ColumnWithTypeAndName(nullptr, make_intrusive<DataTypeUInt64>(), ""));
         columns_for_function.push_back(sample_block_->getByName(column_name));
 
         String source_iceberg_type;
@@ -105,6 +105,7 @@ ChunkPartitioner::ChunkPartitioner(
         functions.push_back(function);
         function_params.push_back(transform_and_argument->argument);
         columns_to_apply.push_back(column_name);
+        partition_field_names.push_back(partition_specification_field->getValue<String>(Iceberg::f_name));
     }
 }
 
@@ -132,7 +133,6 @@ ChunkPartitioner::partitionChunk(const Chunk & chunk)
         name_to_column[column_name] = ColumnWithTypeAndName(column_ptr, sample_block->getDataTypes()[i], column_name);
     }
 
-    std::vector<ChunkPartitioner::PartitionKey> transform_results(chunk.getNumRows());
     ColumnRawPtrs raw_columns;
     Columns functions_columns;
     for (size_t transform_ind = 0; transform_ind < functions.size(); ++transform_ind)
@@ -149,7 +149,7 @@ ChunkPartitioner::partitionChunk(const Chunk & chunk)
         ColumnsWithTypeAndName arguments;
         if (function_params[transform_ind].has_value())
         {
-            auto type = std::make_shared<DataTypeUInt64>();
+            auto type = make_intrusive<DataTypeUInt64>();
             auto column_value = ColumnUInt64::create();
             column_value->insert(*function_params[transform_ind]);
             auto const_column = ColumnConst::create(std::move(column_value), chunk.getNumRows());
@@ -165,18 +165,15 @@ ChunkPartitioner::partitionChunk(const Chunk & chunk)
             result = castColumn(ColumnWithTypeAndName(result, transform_result_type, ""), partition_field_type);
         functions_columns.push_back(result);
         raw_columns.push_back(result.get());
-
-        for (size_t i = 0; i < chunk.getNumRows(); ++i)
-        {
-            Field field;
-            result->get(i, field);
-            transform_results[i].push_back(field);
-        }
     }
 
+    /// Only the first row of each partition is asked for its key.
     auto get_partition = [&](size_t row_num)
     {
-        return transform_results[row_num];
+        ChunkPartitioner::PartitionKey partition_key(functions_columns.size());
+        for (size_t transform_ind = 0; transform_ind < functions_columns.size(); ++transform_ind)
+            functions_columns[transform_ind]->get(row_num, partition_key[transform_ind]);
+        return partition_key;
     };
 
     std::vector<std::pair<ChunkPartitioner::PartitionKey, Chunk>> result;

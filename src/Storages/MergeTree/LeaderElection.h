@@ -1,12 +1,16 @@
 #pragma once
 
-#include <filesystem>
+#include <Common/Exception.h>
 #include <Common/logger_useful.h>
 #include <base/sort.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <Common/ZooKeeper/KeeperException.h>
 
-namespace fs = std::filesystem;
+namespace DB::ErrorCodes
+{
+    extern const int REPLICA_STATUS_CHANGED;
+    extern const int SUPPORT_IS_DISABLED;
+}
 
 namespace zkutil
 {
@@ -46,7 +50,7 @@ inline void checkNoOldLeaders(LoggerPtr log, ZooKeeper & zookeeper, const String
             ops.emplace_back(makeRemoveRequest(path, 0));
             ops.emplace_back(makeCreateRequest(path, "", zkutil::CreateMode::Persistent));
             /// May fail with ZNODEEXISTS
-            ops.emplace_back(makeCreateRequest(fs::path(path) / persistent_multiple_leaders, persistent_identifier, zkutil::CreateMode::Persistent));
+            ops.emplace_back(makeCreateRequest(zkutil::joinZooKeeperPath(path, persistent_multiple_leaders), persistent_identifier, zkutil::CreateMode::Persistent));
         }
         else
         {
@@ -55,7 +59,7 @@ inline void checkNoOldLeaders(LoggerPtr log, ZooKeeper & zookeeper, const String
                 return;
 
             /// Ensure that current leader supports multi-leader mode and make it persistent
-            auto current_leader = fs::path(path) / potential_leaders.front();
+            auto current_leader = zkutil::joinZooKeeperPath(path, potential_leaders.front());
             Coordination::Stat leader_stat;
             String identifier;
             if (!zookeeper.tryGet(current_leader, identifier, &leader_stat))
@@ -65,13 +69,16 @@ inline void checkNoOldLeaders(LoggerPtr log, ZooKeeper & zookeeper, const String
             }
 
             if (!identifier.ends_with(suffix))
-                throw Poco::Exception(fmt::format("Found leader replica ({}) with too old version (< 20.6). Stop it before upgrading", identifier));
+                throw DB::Exception(
+                    DB::ErrorCodes::SUPPORT_IS_DISABLED,
+                    "Found leader replica ({}) with too old version (< 20.6). Stop it before upgrading",
+                    identifier);
 
             /// Version does not matter, just check that it still exists.
             /// May fail with ZNONODE
             ops.emplace_back(makeCheckRequest(current_leader, leader_stat.version));
             /// May fail with ZNODEEXISTS
-            ops.emplace_back(makeCreateRequest(fs::path(path) / persistent_multiple_leaders, persistent_identifier, zkutil::CreateMode::Persistent));
+            ops.emplace_back(makeCreateRequest(zkutil::joinZooKeeperPath(path, persistent_multiple_leaders), persistent_identifier, zkutil::CreateMode::Persistent));
         }
 
         Coordination::Responses res;
@@ -84,7 +91,7 @@ inline void checkNoOldLeaders(LoggerPtr log, ZooKeeper & zookeeper, const String
             KeeperMultiException::check(code, ops, res);
     }
 
-    throw Poco::Exception("Cannot check that no old leaders exist");
+    throw DB::Exception(DB::ErrorCodes::REPLICA_STATUS_CHANGED, "Cannot check that no old leaders exist");
 }
 
 }
