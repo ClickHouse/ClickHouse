@@ -25,7 +25,6 @@ SELECT count() FROM file(currentDatabase() || '_x.parquet') SETTINGS log_comment
 SELECT count() FROM url('http://localhost:11111/test/' || currentDatabase() || '_x.parquet') FORMAT Null;
 SELECT count() FROM url('http://localhost:11111/test/' || currentDatabase() || '_x.parquet') SETTINGS log_comment = 'one_chunk_url';
 
--- Object storage converts the constant columns of every other chunk to full columns.
 SELECT count() FROM s3(s3_conn, filename = currentDatabase() || '_x.parquet') FORMAT Null;
 SELECT count() FROM s3(s3_conn, filename = currentDatabase() || '_x.parquet') SETTINGS max_memory_usage = '3Mi', log_comment = 'one_chunk_s3';
 
