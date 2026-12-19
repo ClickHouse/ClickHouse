@@ -13,3 +13,4 @@ correlated, projection	2	1
 correlated, keyed sets	1
 correlated, suppressed	1
 correlated, arrayJoin above	2
+correlated, arrayJoin above, max_rows_to_group_by	2

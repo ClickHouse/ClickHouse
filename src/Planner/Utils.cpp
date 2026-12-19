@@ -1013,7 +1013,8 @@ bool optimizePlanForExists(QueryPlan & query_plan, bool is_correlated)
                         [](const GroupingSetsParams & grouping_set) { return grouping_set.used_keys.empty(); }));
             /// Decorrelation loses the row of an empty input of a keyless aggregate and applies `max_rows_to_group_by`
             /// to all outer rows at once, so for a correlated subquery the steps above such an aggregate are ignored.
-            if (is_correlated && (keyless_one_row || params.max_rows_to_group_by != 0))
+            /// Grouping sets are never decorrelated, so the steps above a grouping set without keys are kept.
+            if (is_correlated && (always_one_row ? keyless_one_row : params.max_rows_to_group_by != 0))
                 changes_number_of_rows = nullptr;
             if (always_one_row)
             {
