@@ -1,7 +1,11 @@
 #include <gtest/gtest.h>
 
 #include <Server/StatelessWorker/StatelessWorkerProtocol.h>
+#include <Interpreters/ForwardedQueryLog.h>
 #include <Interpreters/InternalTextLogsQueue.h>
+#include <Interpreters/QueryLogElement.h>
+#include <DataTypes/DataTypeEnum.h>
+#include <Common/typeid_cast.h>
 #include <Formats/NativeWriter.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <IO/WriteBufferFromString.h>
@@ -347,4 +351,186 @@ TEST(TaskStatusSerialization, TrailingBytesInsidePayloadAreSkipped)
     ASSERT_TRUE(out.logs.has_value());
     EXPECT_EQ(out.logs->begin_offset, 1u);
     EXPECT_EQ(out.logs->rows.rows(), 1u);
+}
+
+namespace
+{
+
+const String task_query_id = "9f2c::stage_0_0";
+const String initial_query_id = "q1";
+const UUID worker_server_uuid = parseFromString<UUID>("6f4b4f2e-8a39-4b3c-9d6e-0d2b1f7a5c11");
+
+QueryLogElement makeQueryLogElement(QueryLogElementType type, const String & query_id)
+{
+    QueryLogElement elem;
+    elem.type = type;
+    elem.event_time = 1765400000;
+    elem.query_start_time = 1765400000;
+    elem.query_duration_ms = type == QUERY_START ? 0 : 25;
+    elem.read_rows = type == QUERY_START ? 0 : 65536;
+    elem.query = "stage_0_0";
+    elem.client_info.current_query_id = query_id;
+    elem.client_info.initial_query_id = initial_query_id;
+    elem.client_info.query_kind = ClientInfo::QueryKind::SECONDARY_QUERY;
+    elem.query_settings.emplace();
+    elem.query_settings->add("max_threads", "4");
+    elem.profile_counters = ProfileEvents::global_counters.getPartiallyAtomicSnapshot();
+    if (type == EXCEPTION_WHILE_PROCESSING)
+    {
+        elem.exception_code = 33;
+        elem.exception = "Cannot read all data";
+    }
+    return elem;
+}
+
+/// The rows of one task as the worker renders them: a start and a finish.
+Block renderTaskRows()
+{
+    VectorWithMemoryTracking<QueryLogElement> rows;
+    rows.push_back(makeQueryLogElement(QUERY_START, task_query_id));
+    rows.push_back(makeQueryLogElement(QUERY_FINISH, task_query_id));
+    auto block = renderForwardedQueryLogRows(rows);
+    EXPECT_NE(block, nullptr);
+    return *block;
+}
+
+void expectSameRows(const Block & expected, const Block & actual)
+{
+    ASSERT_EQ(expected.columns(), actual.columns());
+    ASSERT_EQ(expected.rows(), actual.rows());
+    for (size_t i = 0; i < expected.columns(); ++i)
+    {
+        const auto & e = expected.getByPosition(i);
+        const auto & a = actual.getByPosition(i);
+        EXPECT_EQ(e.name, a.name);
+        EXPECT_TRUE(e.type->equals(*a.type)) << e.name;
+        for (size_t row = 0; row < expected.rows(); ++row)
+            EXPECT_EQ((*e.column)[row], (*a.column)[row]) << e.name << " row " << row;
+    }
+}
+
+DistributedQueryTaskStatus makeEndedStatus(ConstBlockPtr query_log)
+{
+    DistributedQueryTaskStatus s;
+    s.status = "Finished";
+    s.query_log = std::move(query_log);
+    s.query_log_server_uuid = worker_server_uuid;
+    return s;
+}
+
+}
+
+TEST(TaskCollectors, QueryLogParseAndFormat)
+{
+    auto parsed = TaskCollectors::parse("logs,query_log");
+    EXPECT_TRUE(parsed.logs);
+    EXPECT_TRUE(parsed.query_log);
+    EXPECT_TRUE(TaskCollectors::parse("query_log").any());
+    EXPECT_EQ(parsed.toString(), "logs,query_log");
+    EXPECT_EQ(TaskCollectors::parse("query_log").toString(), "query_log");
+}
+
+/// Real rows of `system.query_log`, with `Settings`, `ProfileEvents` and `transaction_id`, through the payload and the
+/// conversion to the coordinator's layout, come back unchanged.
+TEST(ForwardedQueryLog, RealRowsRoundTrip)
+{
+    Block rendered = renderTaskRows();
+    ASSERT_EQ(rendered.rows(), 2u);
+
+    auto out = deserialize(serialize(makeEndedStatus(std::make_shared<const Block>(rendered))));
+    EXPECT_TRUE(out.query_log_error.empty()) << out.query_log_error;
+    ASSERT_NE(out.query_log, nullptr);
+    /// The coordinator recognizes the rows it logged itself, as the task's worker, by the worker's `ServerUUID`.
+    EXPECT_EQ(out.query_log_server_uuid, worker_server_uuid);
+
+    Block converted = convertForwardedQueryLogRows(*out.query_log, task_query_id, initial_query_id);
+    expectSameRows(rendered, converted);
+    EXPECT_EQ(converted.getByName("query_id").column->getDataAt(1), std::string_view(task_query_id));
+    EXPECT_EQ(converted.getByName("read_rows").column->getUInt(1), 65536u);
+
+    /// The coordinator queues each row as the values of an element, and the flush appends them as they were.
+    Block flushed = rendered.cloneEmpty();
+    MutableColumns columns = flushed.mutateColumns();
+    for (size_t row = 0; row < converted.rows(); ++row)
+    {
+        QueryLogElement elem;
+        for (const auto & column : converted)
+            elem.forwarded_row.push_back((*column.column)[row]);
+        elem.appendToBlock(columns);
+    }
+    flushed.setColumns(std::move(columns));
+    expectSameRows(rendered, flushed);
+}
+
+/// A payload the coordinator cannot read is reported, not thrown, and the payloads after it are still read.
+TEST(ForwardedQueryLog, UnreadablePayloadIsRejectedNotThrown)
+{
+    auto in = makeStatus();
+    in.logs = TaskLogsPayload{.begin_offset = 3, .dropped_total = 0, .rows = makeLogRows(2)};
+
+    WriteBufferFromOwnString wb;
+    writeFixedBody(in, wb);
+    writeTaskStatusPayloadFrame(wb, TASK_STATUS_PAYLOAD_QUERY_LOG, "not a native block");
+    writeTaskLogsPayloadFrame(wb, *in.logs);
+    writeVarUInt(TASK_STATUS_PAYLOAD_END, wb);
+    wb.finalize();
+
+    auto out = deserialize(wb.str());
+    EXPECT_EQ(out.query_log, nullptr);
+    EXPECT_FALSE(out.query_log_error.empty());
+    ASSERT_TRUE(out.logs.has_value());
+    EXPECT_EQ(out.logs->rows.rows(), 2u);
+}
+
+TEST(ForwardedQueryLog, TooManyRowsAreRejected)
+{
+    auto column = ColumnUInt64::create();
+    for (UInt64 i = 0; i <= MAX_FORWARDED_QUERY_LOG_ROWS_PER_TASK; ++i)
+        column->insertValue(i);
+    Block block;
+    block.insert({std::move(column), DB::make_intrusive<DataTypeUInt64>(), "read_rows"});
+
+    auto out = deserialize(serialize(makeEndedStatus(std::make_shared<const Block>(block))));
+    EXPECT_EQ(out.query_log, nullptr);
+    EXPECT_NE(out.query_log_error.find("at most"), String::npos) << out.query_log_error;
+}
+
+/// A worker of another version: a column the coordinator does not have is ignored, a missing one gets its default,
+/// and a column of another type is cast.
+TEST(ForwardedQueryLog, ConvertsByColumnName)
+{
+    Block worker = renderTaskRows();
+    worker.erase("read_rows");
+
+    auto extra = ColumnUInt64::create();
+    extra->insertValue(1);
+    extra->insertValue(2);
+    worker.insert({std::move(extra), DB::make_intrusive<DataTypeUInt64>(), "column_of_a_newer_version"});
+
+    /// An `Enum8` with a value this server does not have: the values the rows use still convert.
+    auto & type_column = worker.getByName("type");
+    auto values = typeid_cast<const DataTypeEnum8 &>(*type_column.type).getValues();
+    values.emplace_back("TypeOfANewerVersion", 100);
+    type_column.type = DB::make_intrusive<DataTypeEnum8>(values);
+
+    Block converted = convertForwardedQueryLogRows(worker, task_query_id, initial_query_id);
+    EXPECT_FALSE(converted.has("column_of_a_newer_version"));
+    EXPECT_EQ(converted.getByName("read_rows").column->getUInt(1), 0u);
+    EXPECT_EQ(converted.getByName("type").column->getInt(1), static_cast<Int64>(QUERY_FINISH));
+    EXPECT_EQ(converted.columns(), QueryLogElement::getColumnsDescription().getAll().size());
+
+    /// A value this server does not know cannot be written.
+    auto type_values = IColumn::mutate(type_column.column);
+    typeid_cast<ColumnInt8 &>(*type_values).getData()[1] = 100;
+    type_column.column = std::move(type_values);
+    EXPECT_ANY_THROW(convertForwardedQueryLogRows(worker, task_query_id, initial_query_id));
+}
+
+/// A row of another query never reaches this query's log.
+TEST(ForwardedQueryLog, RowsOfAnotherQueryAreRejected)
+{
+    Block worker = renderTaskRows();
+    EXPECT_ANY_THROW(convertForwardedQueryLogRows(worker, "9f2c::stage_0_1", initial_query_id));
+    EXPECT_ANY_THROW(convertForwardedQueryLogRows(worker, task_query_id, "another_query"));
+    EXPECT_NO_THROW(convertForwardedQueryLogRows(worker, task_query_id, initial_query_id));
 }

@@ -168,8 +168,11 @@ QueryLogElement logQueryStart(
     bool log_as_internal,
     const String & query_database,
     const String & query_table,
-    bool async_insert);
+    bool async_insert,
+    bool * added_to_query_log = nullptr);
 
+/// If `added_to_query_log` is set, it is set to true when the element is added to `system.query_log`, and the element keeps
+/// its `profile_counters`, so that the caller can take the element as it was logged.
 void logQueryFinish(
     QueryLogElement & elem,
     const ContextMutablePtr & context,
@@ -179,7 +182,8 @@ void logQueryFinish(
     std::shared_ptr<OpenTelemetry::SpanHolder> query_span,
     QueryResultCacheUsage query_result_cache_usage,
     bool internal,
-    bool log_as_internal);
+    bool log_as_internal,
+    bool * added_to_query_log = nullptr);
 
 void logQueryException(
     QueryLogElement & elem,
@@ -190,7 +194,8 @@ void logQueryException(
     bool internal,
     bool log_as_internal,
     bool log_error,
-    bool charge_quota_profile_events = true);
+    bool charge_quota_profile_events = true,
+    bool * added_to_query_log = nullptr);
 
 void logExceptionBeforeStart(
     const String & query_for_logging,
