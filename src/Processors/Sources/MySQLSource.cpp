@@ -108,6 +108,12 @@ MySQLWithFailoverSource::MySQLWithFailoverSource(
 {
 }
 
+MySQLWithFailoverSource::~MySQLWithFailoverSource()
+{
+    /// The entry in `connection` points into `pool`, which is destroyed before the members of `MySQLSource`.
+    connection.reset();
+}
+
 void MySQLWithFailoverSource::onStart()
 {
     size_t count_connect_attempts = 0;

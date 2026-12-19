@@ -10,6 +10,7 @@
 #include <Common/filesystemHelpers.h>
 #include <Core/Settings.h>
 #include <Formats/FormatFactory.h>
+#include <Storages/StorageFile.h>
 
 
 namespace DB
@@ -45,6 +46,7 @@ InputFormatErrorsLogger::InputFormatErrorsLogger(const ContextPtr & context) : m
 
     if (context->getApplicationType() == Context::ApplicationType::SERVER)
     {
+        StorageFile::checkAccessForWritingFiles(context);
         auto user_files_path = context->getUserFilesPath();
         errors_file_path = fs::path(user_files_path) / path_in_setting;
         if (!fileOrSymlinkPathStartsWith(errors_file_path, user_files_path))

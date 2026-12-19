@@ -22,6 +22,7 @@
 #include <Databases/DatabaseFactory.h>
 #include <Databases/DatabasesCommon.h>
 #include <Databases/IDatabase.h>
+#include <Disks/DiskFromAST.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InterpreterCreateQuery.h>
@@ -65,6 +66,7 @@ namespace Setting
     extern const SettingsUInt64 backup_restore_keeper_max_retries;
     extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsBool restore_replicated_merge_tree_to_shared_merge_tree;
+    extern const SettingsBool restore_replace_external_dictionary_source_to_null;
     extern const SettingsBool restore_replace_external_engines_to_null;
     extern const SettingsBool restore_replace_external_table_functions_to_null;
 }
@@ -389,6 +391,9 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                         && create.storage->engine->arguments)
                         DatabaseBackup::parseAndAuthorizeLocator(create.storage->engine->arguments->children, context);
                 }
+                /// The hosts of `RESTORE ... ON CLUSTER` build the disks without the user, as for `CREATE ... ON CLUSTER`.
+                if (mode == Mode::CHECK_ACCESS_ONLY && DiskFromAST::usesCustomDisk(database_info.create_database_query, context))
+                    required_access.emplace_back(AccessType::READ | AccessType::WRITE);
             }
 
             if (!flags)
@@ -465,6 +470,12 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
             const bool database_skipped = (database_it != database_infos.end())
                 && !getSkippedDatabaseEngine(database_it->second.create_database_query, context).empty();
 
+            /// The dictionary is loaded with the global context, so the grants on the files in `user_files` that it reads
+            /// and writes are required here, as for `CREATE`. A source replaced by `Null` reads nothing.
+            if (restore_settings.create_table != RestoreTableCreationMode::kMustExist && !database_skipped)
+                required_access.append_range(InterpreterCreateQuery::getFileAccessOfDictionary(
+                    create, context->getSettingsRef()[Setting::restore_replace_external_dictionary_source_to_null]));
+
             /// The restored `CREATE` runs as internal, so `getRequiredAccess` imposes nothing; targets are authorized here.
             if (restore_settings.create_table != RestoreTableCreationMode::kMustExist && create.targets && !database_skipped)
             {
@@ -534,6 +545,9 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                                      create.as_table_function->ptr(), context))
                             required_access.push_back(std::move(*access));
                     }
+
+                    if (DiskFromAST::usesCustomDisk(table_info.create_table_query, context))
+                        required_access.emplace_back(AccessType::READ | AccessType::WRITE);
                 }
             }
 

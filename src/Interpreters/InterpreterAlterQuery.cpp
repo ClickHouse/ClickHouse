@@ -18,6 +18,7 @@
 #include <Databases/DatabaseReplicated.h>
 #include <Databases/IDatabase.h>
 #include <Interpreters/AddDefaultDatabaseVisitor.h>
+#include <Interpreters/Access/RowPolicyAlterColumns.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ExpandedASTBudget.h>
@@ -25,11 +26,13 @@
 #include <Interpreters/replaceLegacyToTime.h>
 #include <Interpreters/IdentifierSemantic.h>
 #include <Interpreters/InterpreterCreateQuery.h>
+#include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/MutationsInterpreter.h>
 #include <Interpreters/MutationsDateTimeLiteralVisitor.h>
 #include <Interpreters/MutationsNonDeterministicHelpers.h>
 #include <Interpreters/QueryLog.h>
 #include <Interpreters/QueryMetadataCache.h>
+#include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTAssignment.h>
@@ -38,6 +41,7 @@
 #include <Parsers/ASTIdentifier_fwd.h>
 #include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTSetQuery.h>
+#include <Disks/DiskFromAST.h>
 #include <QueryPipeline/QueryPlanResourceHolder.h>
 #include <Storages/AlterCommands.h>
 #include <Storages/IndicesDescription.h>
@@ -45,6 +49,7 @@
 #include <Storages/MutationCommands.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/PartitionCommands.h>
+#include <Storages/SelectQueryDescription.h>
 #include <Storages/ExecuteCommands.h>
 #include <Storages/StorageKeeperMap.h>
 #include <Storages/ColumnsDescription.h>
@@ -105,6 +110,55 @@ namespace ErrorCodes
 
 namespace
 {
+
+/// The storage analyzes the new query of `MODIFY QUERY` in `AlterCommands::apply`, which checks the access of
+/// the user to what the query reads: the view is going to read it without the user. But the statement may
+/// be applied by a host that works without the submitting user (a host of a `Replicated` database, or a host
+/// of `ON CLUSTER` that does not run as the initiating user), and the analysis there checks nothing.
+/// So the query is analyzed here as the submitting user, before the statement is handed over.
+void checkModifiedQueryPermissions(
+    const ASTAlterQuery & alter, const StoragePtr & table, const String & database_name, const ContextPtr & context)
+{
+    /// The steps are the ones of `AlterCommands::apply`, so that a query gets the same answer here and there.
+    bool refreshable = false;
+    if (table)
+    {
+        auto metadata = table->getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ false);
+        refreshable = metadata->refresh != nullptr;
+    }
+
+    /// The names that are left without a database, such as the name of a parameterized view,
+    /// are looked up in the database of the view (see `StorageMaterializedView::alter`).
+    ContextMutablePtr view_database_context;
+
+    for (const auto & child : alter.command_list->children)
+    {
+        const auto & command = child->as<const ASTAlterCommand &>();
+        if (command.type == ASTAlterCommand::MODIFY_REFRESH)
+            refreshable = true;
+        if (command.type != ASTAlterCommand::MODIFY_QUERY || !command.select)
+            continue;
+
+        if (!view_database_context)
+        {
+            view_database_context = Context::createCopy(context);
+            view_database_context->setCurrentDatabase(database_name);
+        }
+
+        /// The query gets to the storage with its CTEs expanded, which is bounded in size, and after that
+        /// with the database of the view added to the names of the tables that have none. The order matters:
+        /// the name of a CTE inside its own body is the name of a table.
+        auto select = command.select->clone();
+        if (auto * select_with_union = select->as<ASTSelectWithUnionQuery>())
+            ApplyWithSubqueryVisitor::visit(*select_with_union, context->getSettingsRef()[Setting::max_expanded_ast_elements]);
+
+        AddDefaultDatabaseVisitor visitor(context, database_name);
+        visitor.visit(select);
+
+        SelectQueryDescription::getSelectQueryFromASTForMatView(select->clone(), refreshable, view_database_context);
+        InterpreterSelectQueryAnalyzer::getSampleBlock(select, view_database_context);
+    }
+}
 
 /// A `Replicated`-database host applies the statement without the submitting user. `ON CLUSTER` does
 /// not reach this: it is refused unless its hosts run as the initiating user.
@@ -170,6 +224,40 @@ void checkAddedIndexPermissions(const ASTAlterQuery & alter, const StoragePtr & 
     removeImplicitStatistics(metadata_copy.columns);
     commands.apply(metadata_copy, context, share_nested);
 
+}
+
+/// `SAMPLE ... OFFSET` filters rows by the sampling key, so the key needs `SELECT` on what it reads; an unbound name may read anything.
+void addRequiredSelectForSamplingKey(
+    AccessRightsElements & required_access,
+    const ASTAlterCommand & command,
+    const String & database,
+    const String & table,
+    const StoragePtr & storage,
+    const ContextPtr & context)
+{
+    RequiredSourceColumnsVisitor::Data data;
+    RequiredSourceColumnsVisitor(data).visit(command.sample_by->ptr());
+    const NameSet names = data.requiredColumns();
+    if (names.empty())
+        return;
+
+    StorageMetadataHandle metadata;
+    if (storage)
+        metadata = storage->getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ false);
+
+    Names columns(names.begin(), names.end());
+    const bool bound = metadata && std::ranges::all_of(columns, [&](const String & name)
+        { return metadata->getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name).has_value(); });
+    if (!bound)
+    {
+        required_access.emplace_back(AccessType::SELECT, database, table);
+        return;
+    }
+
+    std::ranges::sort(columns);
+    required_access.emplace_back(
+        AccessType::SELECT, database, table,
+        metadata->getColumns().getColumnNamesForSelectAccessCheck(columns, context, StorageID(database, table)));
 }
 
 void normalizeLegacyToTimeInAlterMetadataDefinitions(ASTAlterQuery & alter)
@@ -503,6 +591,7 @@ BlockIO runCommandSegments(CommandSegments & segments, const StoragePtr & table,
 
             alter_commands->prepare(*metadata_snapshot, share_nested);
             table->checkAlterIsPossible(*alter_commands, context);
+            checkRowPoliciesBeforeAlter(table->getStorageID(), metadata_snapshot->getColumns(), *alter_commands, context);
             context->onQueryExecutionStarted();
             table->alter(*alter_commands, context, alter_lock, ddl_guard);
             /// The following segments must see the metadata this ALTER committed.
@@ -673,7 +762,7 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
         DDLQueryOnClusterParams params;
         params.access_to_check = getRequiredAccess(table);
 
-        params.additional_access_check = [captured_query_ptr = query_ptr, context = getContext()](const String & cluster_default_database, bool throw_if_unresolved)
+        params.additional_access_check = [captured_query_ptr = query_ptr, table, context = getContext()](const String & cluster_default_database, bool throw_if_unresolved)
         {
             const auto & captured_alter = captured_query_ptr->as<const ASTAlterQuery &>();
             const auto default_database = captured_alter.getDatabase().empty() ? cluster_default_database : captured_alter.getDatabase();
@@ -689,6 +778,7 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
 
             /// `throw_if_unresolved` means the hosts do not run the query as this user.
             if (throw_if_unresolved)
+            {
                 for (const auto & child : captured_alter.command_list->children)
                 {
                     const auto & command = child->as<const ASTAlterCommand &>();
@@ -697,6 +787,10 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
                     if (const auto * declaration = command.index_decl->as<ASTIndexDeclaration>())
                         rejectTextIndexTransformWithoutInitiatorUser(*declaration);
                 }
+
+                /// The hosts would analyze the new query of a view with full access, so it is analyzed here as the user.
+                checkModifiedQueryPermissions(captured_alter, table, default_database, context);
+            }
         };
         return executeDDLQueryOnCluster(query_ptr, getContext(), params);
     }
@@ -721,11 +815,15 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
             checkNoRowPolicyForSetOperands(child, table_id.database_name, getContext());
         }
         else if (command.type == ASTAlterCommand::MODIFY_SETTING && command.settings_changes
-            && !StorageFactory::instance().getExportAccessOfAnyEngine(command.settings_changes->as<ASTSetQuery &>().changes).empty())
+            && (DiskFromAST::usesCustomDisk(command.settings_changes->ptr(), getContext())
+                || !StorageFactory::instance().getExportAccessOfAnyEngine(command.settings_changes->as<ASTSetQuery &>().changes).empty()))
+            run_as_submitting_user = true;
+        else if (command.type == ASTAlterCommand::MODIFY_SAMPLE_BY)
             run_as_submitting_user = true;
     }
 
     checkAddedIndexPermissions(alter, table, getContext());
+    checkModifiedQueryPermissions(alter, table, table_id.database_name, getContext());
 
     if (database->shouldReplicateQuery(getContext(), query_ptr))
     {
@@ -984,7 +1082,19 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
 
         if (command.type == ASTAlterCommand::MODIFY_QUERY && !sql_security_is_being_replaced)
             addRequiredAccessForModifyQuerySQLSecurity(required_access, storage);
+
+        if (command.type == ASTAlterCommand::MODIFY_SAMPLE_BY)
+        {
+            /// The hosts of `ON CLUSTER` may apply the key without the user, depending on their own server settings.
+            if (alter.cluster.empty())
+                addRequiredSelectForSamplingKey(required_access, command, alter.getDatabase(), alter.getTable(), storage, getContext());
+            else
+                required_access.emplace_back(AccessType::SELECT, alter.getDatabase(), alter.getTable());
+        }
     }
+
+    if (!alter.cluster.empty() && DiskFromAST::usesCustomDisk(alter.command_list->ptr(), getContext()))
+        required_access.emplace_back(AccessType::READ | AccessType::WRITE);
 
     return required_access;
 }

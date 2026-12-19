@@ -29,6 +29,7 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
 #include <Storages/ObjectStorage/Utils.h>
+#include <TableFunctions/ITableFunction.h>
 #include <base/scope_guard.h>
 
 namespace DB
@@ -76,6 +77,21 @@ namespace ErrorCodes
     "client_id",
     "tenant_id",
 };
+
+String StorageAzureConfiguration::getRawURI() const
+{
+    /// A disk adds a key prefix that the URL does not name.
+    if (disk)
+        return {};
+    return ITableFunction::getAzureURIForAccessCheck(connection_params.getContainerURLWithoutSAS(), blob_path.path);
+}
+
+String StorageAzureConfiguration::getURIForAccessCheck(const String & write_path) const
+{
+    if (disk)
+        return {};
+    return ITableFunction::getAzureURIForAccessCheck(connection_params.getContainerURLWithoutSAS(), write_path);
+}
 
 SecretArgumentsSpec StorageAzureConfiguration::getSecretArgumentsSpec() const
 {

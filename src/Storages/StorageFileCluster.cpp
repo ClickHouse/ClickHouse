@@ -98,7 +98,7 @@ namespace
 void checkWriteAccessIfFilesAreRenamed(const ContextPtr & context)
 {
     if (!context->getSettingsRef()[Setting::rename_files_after_processing].value.empty())
-        StorageFile::checkAccessForRenamingFiles(context);
+        StorageFile::checkAccessForWritingFiles(context);
 }
 
 }
@@ -146,6 +146,7 @@ RemoteQueryExecutor::Extension StorageFileCluster::getTaskIteratorExtension(
     /// A distributed `INSERT ... SELECT` hands the workers their tasks from here without going
     /// through `IStorageCluster::read`, so this is the one place every path shares.
     checkWriteAccessIfFilesAreRenamed(context);
+    checkWriteAccessIfErrorsAreRecorded(context);
 
     auto iterator = std::make_shared<StorageFileSource::FilesIterator>(paths, std::nullopt, predicate, metadata->virtuals.getSampleBlock(VirtualsKind::All, VirtualsMaterializationPlace::Reader).getNamesAndTypesList(), hive_partition_columns_to_read_from_file_path, context);
     auto next_callback = [iter = std::move(iterator)](size_t) mutable -> ClusterFunctionReadTaskResponsePtr
