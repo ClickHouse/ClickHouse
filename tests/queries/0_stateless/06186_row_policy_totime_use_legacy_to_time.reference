@@ -1,0 +1,15 @@
+stored
+CREATE ROW POLICY rp_totime ON default.t_rp_totime FOR SELECT USING toUInt32(toTimeWithFixedDate(dt)) < 129600 TO ALL
+CREATE ROW POLICY rp_totime_hour ON default.t_rp_totime_hour FOR SELECT USING toHour(toTimeWithFixedDate(dt)) < 12 TO ALL
+legacy reader
+2	morning-public
+2
+default reader
+2	morning-public
+2
+altered
+CREATE ROW POLICY rp_totime_alter ON default.t_rp_totime_alter FOR SELECT USING toUInt32(toTimeWithFixedDate(dt)) < 129600 TO ALL
+2
+created at the default
+CREATE ROW POLICY rp_totime_default ON default.t_rp_totime_default FOR SELECT USING toUInt32(toTime(dt)) < 43200 TO ALL
+2
