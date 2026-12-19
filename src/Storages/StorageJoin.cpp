@@ -313,16 +313,20 @@ HashJoinPtr StorageJoin::getJoinLocked(std::shared_ptr<TableJoin> analyzed_join,
      * In that case right keys should still be (a, b), need to change the order of the left keys to (x, y).
      */
     Names left_key_names_resorted;
+    std::vector<bool> used_positions(key_names_right.size(), false);
     for (const auto & key_name : key_names)
     {
         const auto & renamed_key = analyzed_join->renamedRightColumnNameWithAlias(key_name);
-        /// find position of renamed_key in key_names_right
-        auto it = std::find(key_names_right.begin(), key_names_right.end(), renamed_key);
-        if (it == key_names_right.end())
+        /// A key repeated in the engine arguments takes one position of the ON section per occurrence.
+        size_t key_position = 0;
+        while (key_position < key_names_right.size()
+               && (used_positions[key_position] || key_names_right[key_position] != renamed_key))
+            ++key_position;
+        if (key_position == key_names_right.size())
             throw Exception(ErrorCodes::INCOMPATIBLE_TYPE_OF_JOIN,
                 "Key '{}' not found in JOIN ON section. Join engine key{} '{}' have to be used",
                 key_name, key_names.size() > 1 ? "s" : "", fmt::join(key_names, ", "));
-        const size_t key_position = std::distance(key_names_right.begin(), it);
+        used_positions[key_position] = true;
         left_key_names_resorted.push_back(key_names_left[key_position]);
     }
 

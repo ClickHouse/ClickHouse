@@ -71,3 +71,27 @@ SELECT * FROM t1 ALL INNER JOIN tjj ON t1.key1 = tjj.key1 AND t1.key1 = tjj.key3
 DROP TABLE IF EXISTS t1;
 DROP TABLE IF EXISTS tj;
 DROP TABLE IF EXISTS tjj;
+
+SELECT '--- repeated engine key ---';
+DROP TABLE IF EXISTS t_rk;
+DROP TABLE IF EXISTS tj_rk;
+DROP TABLE IF EXISTS tj_rk3;
+
+CREATE TABLE t_rk (x UInt32, y UInt32, z UInt32) ENGINE = Memory;
+INSERT INTO t_rk VALUES (1, 1, 1), (1, 2, 1), (2, 1, 1), (1, 1, 2);
+
+CREATE TABLE tj_rk (a UInt32, b UInt32) ENGINE = Join(ALL, INNER, a, a);
+INSERT INTO tj_rk VALUES (1, 10);
+SELECT * FROM t_rk ALL INNER JOIN tj_rk ON t_rk.x = tj_rk.a AND t_rk.y = tj_rk.a ORDER BY ALL;
+SELECT * FROM t_rk ALL INNER JOIN tj_rk ON t_rk.y = tj_rk.a AND t_rk.x = tj_rk.a ORDER BY ALL;
+SELECT * FROM t_rk ALL INNER JOIN tj_rk ON t_rk.x = tj_rk.a AND t_rk.y = tj_rk.a ORDER BY ALL SETTINGS enable_join_transitive_predicates = 1;
+SELECT * FROM t_rk ALL INNER JOIN tj_rk ON t_rk.x = tj_rk.a AND t_rk.y = tj_rk.b; -- { serverError INCOMPATIBLE_TYPE_OF_JOIN }
+
+CREATE TABLE tj_rk3 (a UInt32, b UInt32, c UInt32) ENGINE = Join(ALL, INNER, a, b, a);
+INSERT INTO tj_rk3 VALUES (1, 1, 100);
+SELECT * FROM t_rk ALL INNER JOIN tj_rk3 ON t_rk.z = tj_rk3.a AND t_rk.y = tj_rk3.b AND t_rk.x = tj_rk3.a ORDER BY ALL;
+SELECT * FROM t_rk ALL INNER JOIN tj_rk3 ON t_rk.x = tj_rk3.a AND t_rk.y = tj_rk3.b AND t_rk.z = tj_rk3.a ORDER BY ALL;
+
+DROP TABLE t_rk;
+DROP TABLE tj_rk;
+DROP TABLE tj_rk3;
