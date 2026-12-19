@@ -2214,7 +2214,7 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name AS table_function()
 
 Creates a table with the same result as that of the [table function](/reference/functions/table-functions/index) specified. The created table will also work in the same way as the corresponding table function that was specified.
 
-Since version 27.1, a table created `AS merge(...)` is stored as a table of the `Merge` engine. `SHOW CREATE TABLE` shows the `ENGINE` form. The server setting `create_table_as_table_function_with_engine` keeps the old behavior.
+Since version 27.1, a table created `AS merge(...)`, `AS null(...)`, `AS generateRandom(...)` or `AS dictionary(...)` is stored as a table of the engine of the table function: `Merge`, `Null`, `GenerateRandom` or `Dictionary`. `SHOW CREATE TABLE` shows the `ENGINE` form. For `null`, `generateRandom` and `dictionary`, a query with a column list, and a copy `AS` such a table, is stored as written. The server setting `create_table_as_table_function_with_engine` keeps the old behavior.
 
 ### Create a table with a SELECT query {#from-select-query}
 
