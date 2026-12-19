@@ -2,18 +2,21 @@
 
 #include <Storages/MergeTree/Compaction/PartProperties.h>
 
+#include <limits>
+
 namespace DB
 {
 
 struct MergeConstraint
 {
-    MergeConstraint(size_t max_size_bytes_, size_t max_size_rows_)
-      : max_size_bytes(max_size_bytes_), max_size_rows(max_size_rows_)
+    MergeConstraint(size_t max_size_bytes_, size_t max_size_rows_, size_t max_parts_ = std::numeric_limits<size_t>::max())
+      : max_size_bytes(max_size_bytes_), max_size_rows(max_size_rows_), max_parts(max_parts_)
     {
     }
 
     size_t max_size_bytes;
     size_t max_size_rows;
+    size_t max_parts;
 };
 
 using MergeConstraints = std::span<const MergeConstraint>;

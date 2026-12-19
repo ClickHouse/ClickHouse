@@ -32,7 +32,7 @@ ClickHouse integrates with four open table formats: [Apache Iceberg](/reference/
 | Table function | ✅ | ✅ | [`icebergS3()`](/reference/functions/table-functions/iceberg) with variants per backend |
 | Table engine | ✅ | ✅ | [`IcebergS3`](/reference/engines/table-engines/integrations/iceberg) with variants per backend |
 | Cluster-distributed reads | ✅ | ✅ | [`icebergS3Cluster`](/reference/functions/table-functions/icebergCluster), [`icebergAzureCluster`](/reference/functions/table-functions/icebergCluster), [`icebergHDFSCluster`](/reference/functions/table-functions/icebergCluster) |
-| Named collections | <Tooltip tip="Contact Support for availability">⚠️</Tooltip> | ✅ | DDL-created [named collections](/concepts/features/configuration/server-config/named-collections) can be enabled on select ClickHouse Cloud services. Contact Support to confirm availability. |
+| Named collections | <Tooltip tip="Contact Support for availability">⚠️</Tooltip> | ✅ | DDL-created [named collections](/concepts/features/configuration/server-config/named-collections) are in private preview in ClickHouse Cloud. Contact Support to enable them for your service. |
 |  |  |  |  |
 | **Read features** | | | |
 | Read support | ✅ | ✅ | Full `SELECT` support with all ClickHouse SQL functions |
@@ -87,7 +87,7 @@ From version 25.6, ClickHouse reads Delta Lake tables using the Delta Lake Rust 
 | Table function | ✅ | ✅ | [`deltaLake()`](/reference/functions/table-functions/deltalake) with variants per backend |
 | Table engine | ✅ | ✅ | [`DeltaLake`](/reference/engines/table-engines/integrations/deltalake) |
 | Cluster-distributed reads | ✅ | ✅ | [`deltaLakeCluster`](/reference/functions/table-functions/deltalakeCluster), [`deltaLakeAzureCluster`](/reference/functions/table-functions/deltalakeCluster) |
-| Named collections | <Tooltip tip="Contact Support for availability">⚠️</Tooltip> | ✅ | DDL-created [named collections](/concepts/features/configuration/server-config/named-collections) can be enabled on select ClickHouse Cloud services. Contact Support to confirm availability. |
+| Named collections | <Tooltip tip="Contact Support for availability">⚠️</Tooltip> | ✅ | DDL-created [named collections](/concepts/features/configuration/server-config/named-collections) are in private preview in ClickHouse Cloud. Contact Support to enable them for your service. |
 | **Read features** | | | |
 | Read support | ✅ | ✅ | Full `SELECT` support with all ClickHouse SQL functions |
 | Partition pruning | ✅ Beta | ✅ Beta | Requires the Delta Kernel. |
@@ -119,7 +119,7 @@ From version 25.6, ClickHouse reads Delta Lake tables using the Delta Lake Rust 
 | Table function | ✅ | ✅ | [`hudi()`](/reference/functions/table-functions/hudi) |
 | Table engine | ✅ | ✅ | [`Hudi`](/reference/engines/table-engines/integrations/hudi) |
 | Cluster-distributed reads | ✅ | ✅ | [`hudiCluster`](/reference/functions/table-functions/hudiCluster) (S3 only) |
-| Named collections | <Tooltip tip="Contact Support for availability">⚠️</Tooltip> | ✅ | DDL-created [named collections](/concepts/features/configuration/server-config/named-collections) can be enabled on select ClickHouse Cloud services. Contact Support to confirm availability. |
+| Named collections | <Tooltip tip="Contact Support for availability">⚠️</Tooltip> | ✅ | DDL-created [named collections](/concepts/features/configuration/server-config/named-collections) are in private preview in ClickHouse Cloud. Contact Support to enable them for your service. |
 | **Read features** | | | |
 | Read support | ✅ | ✅ | Full `SELECT` support with all ClickHouse SQL functions |
 | Schema evolution | ❌ | ❌ | Not supported |
@@ -145,7 +145,7 @@ From version 25.6, ClickHouse reads Delta Lake tables using the Delta Lake Rust 
 | Table function | <Tooltip tip="Contact Support for availability">⚠️</Tooltip> | ⚠️ | Experimental. [`paimon()`](/reference/functions/table-functions/paimon) with variants per backend |
 | Table engine | <Tooltip tip="Contact Support for availability">⚠️</Tooltip> | ⚠️ | Experimental. [`Paimon`](/reference/engines/table-engines/integrations/paimon) with variants per backend. Requires `enable_paimon_storage_engine = 1`. |
 | Cluster-distributed reads | <Tooltip tip="Contact Support for availability">⚠️</Tooltip> | ⚠️ | Experimental. [`paimonS3Cluster`](/reference/functions/table-functions/paimonCluster), [`paimonAzureCluster`](/reference/functions/table-functions/paimonCluster), [`paimonHDFSCluster`](/reference/functions/table-functions/paimonCluster) |
-| Named collections | <Tooltip tip="Contact Support for availability">⚠️</Tooltip> | ⚠️ | Experimental. DDL-created [named collections](/concepts/features/configuration/server-config/named-collections) can be enabled on select ClickHouse Cloud services. Contact Support to confirm availability. |
+| Named collections | <Tooltip tip="Contact Support for availability">⚠️</Tooltip> | ⚠️ | Experimental. DDL-created [named collections](/concepts/features/configuration/server-config/named-collections) are in private preview in ClickHouse Cloud. Contact Support to enable them for your service. |
 | **Read features** | | | |
 | Read support | <Tooltip tip="Contact Support for availability">⚠️</Tooltip> | ⚠️ | Experimental. Full `SELECT` support with all ClickHouse SQL functions |
 | Schema evolution | ❌ | ❌ | Not supported |
@@ -167,13 +167,13 @@ The following catalogs are currently supported. Refer to each catalog's referenc
 
 | Catalog | Formats | Read | Create table | INSERT | Reference guide |
 |---------|---------|:-:|:-:|:-:|---------|
-| [AWS Glue Catalog](/guides/use-cases/data-warehousing/glue-catalog) | Iceberg | ✅ Beta | ✅ Beta | ✅ Beta | [Glue catalog guide](/guides/use-cases/data-warehousing/glue-catalog) |
-| [BigLake Metastore](/guides/use-cases/data-warehousing/biglake-catalog) | Iceberg | ✅ Beta | ✅ Beta | ✅ Beta | [BigLake Metastore guide](/guides/use-cases/data-warehousing/biglake-catalog) |
-| [Databricks Unity Catalog](/guides/use-cases/data-warehousing/unity-catalog) | Delta, Iceberg | ✅ Beta | ✅ Beta | ✅ Beta | [Unity Catalog guide](/guides/use-cases/data-warehousing/unity-catalog) |
-| [Iceberg REST](/guides/use-cases/data-warehousing/rest-catalog) | Iceberg | ✅ Beta | ✅ Beta | ✅ Beta | [REST catalog guide](/guides/use-cases/data-warehousing/rest-catalog) |
-| [Lakekeeper](/guides/use-cases/data-warehousing/lakekeeper-catalog) | Iceberg | ✅ Beta | ✅ Beta | ✅ Beta | [Lakekeeper catalog guide](/guides/use-cases/data-warehousing/lakekeeper-catalog) |
-| [Project Nessie](/guides/use-cases/data-warehousing/nessie-catalog) | Iceberg | ✅ Beta | ✅ Beta | ✅ Beta | [Nessie catalog guide](/guides/use-cases/data-warehousing/nessie-catalog) |
-| [Microsoft OneLake](/guides/use-cases/data-warehousing/onelake-catalog) | Iceberg | ✅ Beta | ✅ Beta | ✅ Beta | [OneLake catalog guide](/guides/use-cases/data-warehousing/onelake-catalog) |
-| [SeaweedFS](/guides/use-cases/data-warehousing/seaweedfs-catalog) | Iceberg | ✅ Beta | ✅ Beta | ✅ Beta | [SeaweedFS catalog guide](/guides/use-cases/data-warehousing/seaweedfs-catalog) |
+| [AWS Glue Catalog](/guides/use-cases/data-warehousing/glue-catalog) | Iceberg | ✅ | ✅ | ✅ | [Glue catalog guide](/guides/use-cases/data-warehousing/glue-catalog) |
+| [BigLake Metastore](/guides/use-cases/data-warehousing/biglake-catalog) | Iceberg | ✅ | ✅ | ✅ | [BigLake Metastore guide](/guides/use-cases/data-warehousing/biglake-catalog) |
+| [Databricks Unity Catalog](/guides/use-cases/data-warehousing/unity-catalog) | Delta, Iceberg | ✅ | ✅ | ✅ | [Unity Catalog guide](/guides/use-cases/data-warehousing/unity-catalog) |
+| [Iceberg REST](/guides/use-cases/data-warehousing/rest-catalog) | Iceberg | ✅ | ✅ | ✅ | [REST catalog guide](/guides/use-cases/data-warehousing/rest-catalog) |
+| [Lakekeeper](/guides/use-cases/data-warehousing/lakekeeper-catalog) | Iceberg | ✅ | ✅ | ✅ | [Lakekeeper catalog guide](/guides/use-cases/data-warehousing/lakekeeper-catalog) |
+| [Project Nessie](/guides/use-cases/data-warehousing/nessie-catalog) | Iceberg | ✅ | ✅ | ✅ | [Nessie catalog guide](/guides/use-cases/data-warehousing/nessie-catalog) |
+| [Microsoft OneLake](/guides/use-cases/data-warehousing/onelake-catalog) | Iceberg | ✅ | ✅ | ✅ | [OneLake catalog guide](/guides/use-cases/data-warehousing/onelake-catalog) |
+| [SeaweedFS](/guides/use-cases/data-warehousing/seaweedfs-catalog) | Iceberg | ✅ | ✅ | ✅ | [SeaweedFS catalog guide](/guides/use-cases/data-warehousing/seaweedfs-catalog) |
 
-All catalog integrations currently require an experimental or beta setting to be enabled. Writing through a catalog also requires `allow_insert_into_iceberg = 1`. See [Catalogs](/guides/use-cases/data-warehousing/iceberg-feature-support#catalogs) for the full list of catalog types, including Snowflake Horizon, Amazon S3 Tables and Hive Metastore. To load data from a catalog into ClickHouse for faster analytics, use `INSERT INTO SELECT` as described in the [accelerating analytics guide](/guides/use-cases/data-warehousing/getting-started/accelerating-analytics). To write data back to open table formats, create standalone Iceberg tables as described in the [writing data guide](/guides/use-cases/data-warehousing/getting-started/writing-data).
+These catalogs are generally available and enabled by default. The Hive Metastore catalog is experimental and stays behind `enable_database_hms_catalog`. Writing through a catalog also requires `allow_insert_into_iceberg = 1`. See [Catalogs](/guides/use-cases/data-warehousing/iceberg-feature-support#catalogs) for the full list of catalog types, including Snowflake Horizon, Amazon S3 Tables and Hive Metastore. To load data from a catalog into ClickHouse for faster analytics, use `INSERT INTO SELECT` as described in the [accelerating analytics guide](/guides/use-cases/data-warehousing/getting-started/accelerating-analytics). To write data back to open table formats, create standalone Iceberg tables as described in the [writing data guide](/guides/use-cases/data-warehousing/getting-started/writing-data).

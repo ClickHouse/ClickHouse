@@ -69,7 +69,7 @@ public:
     /// `source_ast`, when set, is tokenized instead of `col_name`, so the caller can splice in the preprocessor expression.
     [[nodiscard]] ActionsDAG getOriginalActionsDAG(const String & col_name, const DataTypePtr & col_type, const String & tokenizer_description, const ASTPtr & source_ast = nullptr) const;
 
-    /// arrayExists(e -> hasPhrase(arrayMap(x -> postprocessor(x), tokens(e, '<tokenizer>')), phrase_tokens, 'array'), col).
+    /// __hasPhraseInTokenSequences(arrayMap(e -> arrayMap(x -> postprocessor(x), tokens(e, '<tokenizer>')), col), phrase_tokens).
     [[nodiscard]] ActionsDAG getPhraseActionsDAG(
         const String & col_name,
         const DataTypePtr & col_type,
@@ -80,7 +80,7 @@ public:
 private:
     std::optional<ExpressionActions> actions;
     ASTPtr original_expression_ast;   ///< original AST before token-placeholder substitution
-    String index_column_name;         ///< name of the index column in the original expression
+    Names index_expression_names;     ///< names of the index column in the original expression, see `getIndexExpressionNames`
     /// Cached to avoid repeated make_shared<DataTypeString>() allocations.
     DataTypePtr string_type;
     /// Set when the filter is an `IN`/`NOT IN` over string literals; enables the drop fast path.
