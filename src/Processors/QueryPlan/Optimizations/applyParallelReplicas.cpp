@@ -15,7 +15,7 @@
 #include <Interpreters/IJoin.h>
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/Set.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Interpreters/TableJoin.h>
 #include <Parsers/IAST.h>
 #include <Processors/QueryPlan/AggregatingStep.h>

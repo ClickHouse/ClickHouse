@@ -5,7 +5,7 @@
 #include <Access/User.h>
 #include <Core/BackgroundSchedulePool.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Common/Exception.h>
 #include <Common/StringUtils.h>
 #include <Common/logger_useful.h>

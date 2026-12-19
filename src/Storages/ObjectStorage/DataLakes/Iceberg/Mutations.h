@@ -10,7 +10,7 @@
 #include <Databases/DataLake/ICatalog.h>
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/MutationsInterpreter.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTDropQuery.h>

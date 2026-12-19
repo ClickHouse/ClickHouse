@@ -4,7 +4,7 @@
 #include <Backups/BackupSettings.h>
 #include <Core/QualifiedTableName.h>
 #include <Databases/DDLRenamingVisitor.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Parsers/ASTBackupQuery.h>
 #include <Storages/IStorage_fwd.h>
 #include <Storages/TableLockHolder.h>

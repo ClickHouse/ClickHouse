@@ -5,7 +5,7 @@
 #include <Core/Settings.h>
 
 #include <Interpreters/Context.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>

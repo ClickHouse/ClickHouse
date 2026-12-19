@@ -35,6 +35,7 @@ ALLOWED = (
     "Core/Joins.h",
     "Core/MultiEnum.h",
     "Core/Names.h",
+    "Core/QualifiedTableName.h",
     "Core/SettingsFieldsConversionHelpers.h",
     "Core/Streaming/CursorTree.h",
     "Core/Streaming/Settings.h",
@@ -82,18 +83,6 @@ EXCEPTIONS = {
 
 
 
-    ("src/Parsers/ASTCopyQuery.h", "Interpreters/StorageID.h"),
-    ("src/Parsers/ASTCreateQuery.cpp", "Interpreters/StorageID.h"),
-    ("src/Parsers/ASTCreateQuery.h", "Interpreters/StorageID.h"),
-    ("src/Parsers/ASTIdentifier.cpp", "Interpreters/StorageID.h"),
-    ("src/Parsers/ASTInsertQuery.h", "Interpreters/StorageID.h"),
-    ("src/Parsers/ASTProjectionSelectQuery.cpp", "Interpreters/StorageID.h"),
-    ("src/Parsers/ASTSelectQuery.cpp", "Interpreters/StorageID.h"),
-    ("src/Parsers/ASTViewTargets.h", "Interpreters/StorageID.h"),
-    ("src/Parsers/ExpressionElementParsers.cpp", "Interpreters/StorageID.h"),
-    ("src/Parsers/MySQL/ASTAlterCommand.cpp", "Interpreters/StorageID.h"),
-    ("src/Parsers/MySQL/ASTAlterQuery.cpp", "Interpreters/StorageID.h"),
-    ("src/Parsers/MySQL/ASTCreateQuery.cpp", "Interpreters/StorageID.h"),
 
 
 

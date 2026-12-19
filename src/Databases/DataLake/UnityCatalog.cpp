@@ -1,5 +1,5 @@
 #include <Databases/DataLake/UnityCatalog.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Core/UUID.h>
 
 #if USE_PARQUET

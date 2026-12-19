@@ -6,7 +6,7 @@
 #include <Core/UUID.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <Interpreters/InterpreterCreateQuery.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Common/typeid_cast.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeFactory.h>

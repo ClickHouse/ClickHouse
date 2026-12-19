@@ -11,7 +11,7 @@
 #include <Core/ColumnsWithTypeAndName.h>
 #include <Core/UUID.h>
 #include <Interpreters/IExternalLoadable.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Interpreters/IKeyValueEntity.h>
 #include <Interpreters/castColumn.h>
 #include <Interpreters/JoinUtils.h>

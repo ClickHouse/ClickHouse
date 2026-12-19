@@ -11,7 +11,7 @@
 #include <Common/ThreadPool.h>
 #include <Common/StringWithMemoryTracking.h>
 #include <Interpreters/AsynchronousInsertQueueDataKind.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Interpreters/Context_fwd.h>
 #include <base/defines.h>
 

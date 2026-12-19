@@ -3,7 +3,7 @@
 #include <IO/HTTPHeaderEntries.h>
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/SecretArgumentsSpec.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Common/NamedCollections/NamedCollections.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/quoteString.h>

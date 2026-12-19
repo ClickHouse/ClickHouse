@@ -7,7 +7,7 @@
 #include <Client/IConnections.h>
 #include <Common/GetPriorityForLoadBalancing.h>
 #include <Storages/IStorage_fwd.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Interpreters/ClusterProxy/SelectStreamFactory.h>
 #include <Core/UUID.h>
 #include <Common/VectorWithMemoryTracking.h>

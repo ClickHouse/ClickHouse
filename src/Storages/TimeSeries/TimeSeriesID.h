@@ -1,7 +1,7 @@
 #pragma once
 
 #include <DataTypes/IDataType.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Parsers/IAST_fwd.h>
 
 

@@ -8,7 +8,7 @@
 #include <Parsers/ASTViewTargets.h>
 #include <Parsers/ASTSQLSecurity.h>
 #include <Parsers/ASTRefreshStrategy.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 
 namespace Poco::JSON { class Object; }
 

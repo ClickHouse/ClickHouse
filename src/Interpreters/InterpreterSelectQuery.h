@@ -9,7 +9,7 @@
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/IInterpreterUnionOrSelectQuery.h>
 #include <Interpreters/PreparedSets.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/TableLockHolder.h>

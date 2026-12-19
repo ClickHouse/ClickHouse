@@ -5,7 +5,7 @@
 #include <Core/QueryProcessingStage.h>
 #include <Core/UUID.h>
 #include <Interpreters/ClusterProxy/SelectStreamFactory.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Processors/QueryPlan/ISourceStep.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Storages/IStorage_fwd.h>

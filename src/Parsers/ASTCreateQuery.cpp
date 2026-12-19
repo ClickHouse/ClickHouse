@@ -17,7 +17,7 @@
 #include <Parsers/CommonParsers.h>
 #include <Common/SipHash.h>
 #include <Common/quoteString.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <IO/Operators.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromString.h>

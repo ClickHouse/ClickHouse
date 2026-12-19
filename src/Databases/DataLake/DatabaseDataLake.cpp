@@ -62,7 +62,7 @@
 
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Core/ServerSettings.h>
 #include <Common/logger_useful.h>
 

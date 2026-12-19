@@ -5,7 +5,7 @@
 #include <Core/SettingsEnums.h>
 #include <Common/SettingsChanges.h>
 #include <Common/SecretString.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Databases/DataLake/StorageCredentials.h>
 #include <Storages/ObjectStorage/StorageObjectStorageSettings.h>
 #include <Databases/DataLake/DatabaseDataLakeStorageType.h>

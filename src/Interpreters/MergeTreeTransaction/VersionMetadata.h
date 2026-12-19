@@ -3,7 +3,7 @@
 #include <expected>
 #include <memory>
 #include <Interpreters/MergeTreeTransaction/VersionInfo.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <base/types.h>
 #include <Common/SharedMutex.h>
 #include <Common/TransactionID.h>

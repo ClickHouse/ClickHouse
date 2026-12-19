@@ -6,7 +6,7 @@
 #include <Storages/TableLockHolder.h>
 
 #include <Interpreters/Context_fwd.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Parsers/IASTHash.h>
 
 #include <Analyzer/IQueryTreeNode.h>

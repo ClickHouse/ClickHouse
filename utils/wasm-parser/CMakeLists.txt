@@ -109,7 +109,6 @@ set (SUPPORT_SOURCES
     "${CH}/src/IO/WriteBufferFromString.cpp"
     "${CH}/src/IO/WriteHelpers.cpp"
     "${CH}/src/IO/readFloatText.cpp"
-    "${CH}/src/Interpreters/StorageID.cpp"
     "${CH}/base/base/Decimal.cpp"
     "${CH}/base/base/demangle.cpp"
     "${CH}/base/base/errnoToString.cpp"

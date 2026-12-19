@@ -16,7 +16,7 @@
 #include <Disks/WriteMode.h>
 #include <Core/BackgroundSchedulePool.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 
 #include <cstddef>
 #include <memory>

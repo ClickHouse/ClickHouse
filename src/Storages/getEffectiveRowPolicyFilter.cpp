@@ -3,7 +3,7 @@
 #include <Access/Common/RowPolicyDefs.h>
 #include <Core/Names.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Storages/IStorage.h>
 
 namespace DB

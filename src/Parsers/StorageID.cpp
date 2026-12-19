@@ -1,4 +1,4 @@
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Parsers/ASTQueryWithTableAndOutput.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Common/Exception.h>
@@ -6,7 +6,6 @@
 #include <Common/SipHash.h>
 #include <IO/WriteHelpers.h>
 #include <IO/ReadHelpers.h>
-#include <Interpreters/DatabaseAndTableWithAlias.h>
 #include <Poco/Util/AbstractConfiguration.h>
 
 namespace DB
@@ -28,12 +27,8 @@ StorageID::StorageID(const ASTQueryWithTableAndOutput & query)
 }
 
 StorageID::StorageID(const ASTTableIdentifier & table_identifier_node)
+    : StorageID(table_identifier_node.getTableId())
 {
-    DatabaseAndTableWithAlias database_table(table_identifier_node);
-    database_name = database_table.database;
-    table_name = database_table.table;
-    uuid = database_table.uuid;
-    assertNotEmpty();
 }
 
 StorageID::StorageID(const ASTPtr & node)
