@@ -8093,11 +8093,18 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                     uses_changed = ast_uses_changed_subcolumn(projection.where_clause_ast);
 
                 /// A column of the projection computed from the changed (sub)column, as `sum(length(toJSONString(j)))` when a type
-                /// hint of `j` changes, keeps the old values. A full mutation rebuilds the projection.
+                /// hint of `j` changes, keeps the old values. So does a column that the projection reads and that a part computes
+                /// from its default, as `h` of `h UInt64 DEFAULT length(toJSONString(j))` added after the part was written: the part
+                /// computes it with the new type. The table does not know which parts store which columns, so it assumes a part
+                /// that stores none of them but the changed column, like `AlterCommand::getMutationStageDecision`. A projection
+                /// that stores the changed column as is converts it when read, like the table. A full mutation rebuilds the
+                /// projection.
                 const bool computes_from_changed = !uses_changed
-                    && names_use_changed_subcolumn(projection.required_columns)
                     && MutationsInterpreter::projectionComputesFromColumn(
-                        projection, command.column_name, old_columns_desc, [](const String &) { return false; });
+                        projection,
+                        command.column_name,
+                        old_columns_desc,
+                        [&](const String & name) { return name != command.column_name; });
 
                 if (!uses_changed && !computes_from_changed)
                     continue;
