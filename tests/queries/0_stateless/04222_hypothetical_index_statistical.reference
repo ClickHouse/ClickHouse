@@ -25,6 +25,10 @@ INVALID_SETTING_VALUE
 --- t_hypo_tok_all: hasToken(s, 'error') ---
   status:       applicable
   source:           applicability_only
+--- t_hypo_tok_none: s = 'info-1' ---
+  status:       applicable
+  source:           statistical
+  row_selectivity:  100.0%
 --- t_hypo_tok_none: hasToken(s, 'error') ---
   status:       applicable
   source:           applicability_only
@@ -37,6 +41,13 @@ INVALID_SETTING_VALUE
 --- t_hypo_tok_all: s > 'a' ---
   status:       applicable
   source:           applicability_only
+--- t_hypo_tok_null: s = 'error-1' ---
+  status:       applicable
+  source:           statistical
+  row_selectivity:  50.0%
 --- t_hypo_tok_null: s > 'a' OR s IS NULL ---
+  status:       applicable
+  source:           applicability_only
+--- t_hypo_tok_null_uniq: s = 'error-1' ---
   status:       applicable
   source:           applicability_only

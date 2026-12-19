@@ -130,6 +130,12 @@ static bool isCompatibleStatistics(const StorageMetadataPtr & metadata, const Co
     return column->type->equals(*stats->getDataType());
 }
 
+/// Without a NULL count, the statistics of a Nullable column take none of its rows as NULL.
+static bool assumesNoNulls(const ColumnStatistics & stats)
+{
+    return isNullableOrLowCardinalityNullable(stats.getDataType()) && !stats.hasNullCount();
+}
+
 /// NDV is clamped by the caller to the estimated row count; the value range and NULL fraction
 /// describe the selected parts regardless of the filter. `described_rows` are the rows the statistics
 /// have to count to cover the relation, deleted rows included.
@@ -785,7 +791,7 @@ ConditionSelectivityEstimator::Selectivity ConditionSelectivityEstimator::Column
     if (stats->getNumRows() == 0)
         return {0, 0};
     Float64 result = 0;
-    bool uses_default = false;
+    bool uses_default = assumesNoNulls(*stats);
     for (const Range & range : ranges.ranges)
     {
         if (auto estimate = stats->estimateRange(range))
@@ -871,7 +877,7 @@ ConditionSelectivityEstimator::Selectivity ConditionSelectivityEstimator::estima
         bounded = true;
     }
 
-    if (!bounded)
+    if (!bounded || assumesNoNulls(*it->second.stats))
         selectivity.uses_default = true;
 
     return negative ? selectivity.applyNot() : selectivity;
