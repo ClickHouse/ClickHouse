@@ -1410,6 +1410,11 @@ static StoragePtr create(const StorageFactory::Arguments & args)
             !local_settings[Setting::allow_reserved_column_names] && !isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()),
             args.engine_name);
 
+    /// The columns of a columnless `ReplicatedMergeTree` come from Keeper, after the check in `StorageFactory::get`.
+    /// Must run before the constructor: it takes over the data path, which with `table_disk` may hold another table's data.
+    if (is_fresh_definition && !args.query.isTemporary())
+        checkAllTypesAreAllowedInTable(metadata.columns.getAll());
+
     if (replicated)
     {
         /** `table_readonly` is not supported for `ReplicatedMergeTree`, so a definition that states it
