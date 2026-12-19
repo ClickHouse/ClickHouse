@@ -126,6 +126,10 @@ public:
 
     bool hasReplicationThread() const override { return true; }
 
+    /// Makes the DDL worker reject new initial queries and waits for the admitted ones, which execute and commit on
+    /// the submitting threads. Returns the worker, which keeps running.
+    std::shared_ptr<DatabaseReplicatedDDLWorker> stopAndWaitForInitialQueries();
+
     void stopReplication() override;
 
     String getShardName() const { return shard_name; }

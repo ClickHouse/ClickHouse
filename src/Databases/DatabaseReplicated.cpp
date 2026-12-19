@@ -2690,26 +2690,11 @@ void DatabaseReplicated::restoreDatabaseInKeeper(ContextPtr)
     /// its recovery reads `max_log_ptr_at_creation` and compares the Keeper metadata with the
     /// local table set, which those calls rewrite, and a recovery running against a half-updated
     /// view detaches local tables into `<db>_broken_replicated_tables`.
-    std::shared_ptr<DatabaseReplicatedDDLWorker> old_worker;
-    {
-        std::lock_guard lock{ddl_worker_mutex};
-        old_worker = ddl_worker;
-    }
-
     /// Initial queries admitted by the worker execute and commit on their own threads, and `shutdown` does not wait
     /// for them. Wait for them before rewriting the replication state: otherwise a query could commit its metadata
     /// while the recovery of the new worker compares the Keeper snapshot with the local tables, and the recovery
     /// would move the just created table to `<db>_broken_replicated_tables` (or drop it).
-    /// Stop admitting new initial queries, but keep the worker running while waiting: an admitted query may depend
-    /// on it, e.g. an `ALTER` of a `ReplicatedMergeTree` table with `alter_sync` waits for its `ALTER_METADATA` entry,
-    /// which the table executes only while `canExecuteReplicatedMetadataAlter` is true.
-    /// Not under `ddl_worker_mutex`, because these queries may need it.
-    if (old_worker)
-    {
-        LOG_TRACE(log, "Waiting for initial queries before restoring database metadata in Keeper.");
-        old_worker->stopInitialQueries();
-        old_worker->waitForForegroundTasks();
-    }
+    auto old_worker = stopAndWaitForInitialQueries();
 
     {
         std::lock_guard lock{ddl_worker_mutex};
@@ -2806,6 +2791,26 @@ void DatabaseReplicated::onDatabaseRenamed()
 {
     setClusterLocked(nullptr, false /* all_groups */);
     setClusterLocked(nullptr, true /* all_groups */);
+}
+
+std::shared_ptr<DatabaseReplicatedDDLWorker> DatabaseReplicated::stopAndWaitForInitialQueries()
+{
+    std::shared_ptr<DatabaseReplicatedDDLWorker> worker;
+    {
+        std::lock_guard lock{ddl_worker_mutex};
+        worker = ddl_worker;
+    }
+
+    /// Keep the worker running while waiting: an admitted query may depend on it, e.g. an `ALTER` of a
+    /// `ReplicatedMergeTree` table with `alter_sync` waits for its `ALTER_METADATA` entry, which the table executes
+    /// only while `canExecuteReplicatedMetadataAlter` is true. Not under `ddl_worker_mutex`, because these queries may need it.
+    if (worker)
+    {
+        LOG_TRACE(log, "Waiting for initial queries");
+        worker->stopInitialQueries();
+        worker->waitForForegroundTasks();
+    }
+    return worker;
 }
 
 void DatabaseReplicated::stopReplication()
