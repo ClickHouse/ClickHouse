@@ -1356,21 +1356,33 @@ SETTINGS disk = disk(type = cache,
         node.query(
             "SYSTEM ENABLE FAILPOINT file_cache_pause_eviction_with_locked_key"
         )
+        node.query(
+            "SYSTEM ENABLE FAILPOINT file_cache_background_eviction_pause_after_push"
+        )
     finally:
         node.query(
             "SYSTEM DISABLE FAILPOINT file_cache_stall_free_space_ratio_keeping_thread"
         )
 
     try:
-        # The remover of the first batch stops while it holds the lock of the only key,
-        # so the next collection skips every entry and finds nothing.
+        # The job stops after it hands the first batch to the remover, and the remover stops while it
+        # holds the lock of the only key: so the next collection skips every entry and finds nothing.
+        node.query(
+            "SYSTEM WAIT FAILPOINT file_cache_background_eviction_pause_after_push PAUSE"
+        )
         node.query("SYSTEM WAIT FAILPOINT file_cache_pause_eviction_with_locked_key PAUSE")
+        node.query(
+            "SYSTEM DISABLE FAILPOINT file_cache_background_eviction_pause_after_push"
+        )
         for _ in range(60):
             if event("FilesystemCacheEvictionSkippedLockedKeyFileSegments") > skipped_before:
                 break
             time.sleep(1)
         assert event("FilesystemCacheEvictionSkippedLockedKeyFileSegments") > skipped_before
     finally:
+        node.query(
+            "SYSTEM DISABLE FAILPOINT file_cache_background_eviction_pause_after_push"
+        )
         node.query(
             "SYSTEM DISABLE FAILPOINT file_cache_pause_eviction_with_locked_key"
         )

@@ -75,3 +75,31 @@ DROP VIEW view;
 DROP TABLE test;
 DROP TABLE view_source;
 
+-- An ALTER after EXCHANGE DICTIONARIES must keep the dependencies on the exchanged name.
+CREATE TABLE exchange_source (k UInt64, v String) ENGINE = MergeTree ORDER BY k;
+CREATE DICTIONARY exchanged_a (k UInt64, v String) PRIMARY KEY k SOURCE(CLICKHOUSE(TABLE 'exchange_source')) LAYOUT(FLAT()) LIFETIME(0);
+CREATE DICTIONARY exchanged_b (k UInt64, v String) PRIMARY KEY k SOURCE(CLICKHOUSE(TABLE 'exchange_source')) LAYOUT(FLAT()) LIFETIME(0);
+CREATE DICTIONARY reads_a (k UInt64, v String) PRIMARY KEY k SOURCE(CLICKHOUSE(TABLE 'exchanged_a')) LAYOUT(FLAT()) LIFETIME(0);
+ALTER TABLE exchanged_a MODIFY COMMENT 'before the exchange';
+EXCHANGE DICTIONARIES exchanged_a AND exchanged_b;
+ALTER TABLE exchanged_a MODIFY COMMENT 'after the exchange';
+SELECT loading_dependent_table FROM system.tables WHERE database = currentDatabase() AND name = 'exchanged_a';
+CREATE OR REPLACE DICTIONARY exchanged_a (k UInt64, v String) PRIMARY KEY k SOURCE(CLICKHOUSE(TABLE 'reads_a')) LAYOUT(FLAT()) LIFETIME(0); -- { serverError INFINITE_LOOP }
+DROP DICTIONARY exchanged_a; -- { serverError HAVE_DEPENDENT_OBJECTS }
+SET check_referential_table_dependencies = 1;
+DROP DICTIONARY exchanged_a; -- { serverError HAVE_DEPENDENT_OBJECTS }
+SET check_referential_table_dependencies = 0;
+DROP DICTIONARY reads_a;
+DROP DICTIONARY exchanged_a;
+DROP DICTIONARY exchanged_b;
+
+-- CREATE OR REPLACE of an altered dictionary that another dictionary reads drops the replaced one.
+CREATE DICTIONARY replaced_c (k UInt64, v String) PRIMARY KEY k SOURCE(CLICKHOUSE(TABLE 'exchange_source')) LAYOUT(FLAT()) LIFETIME(0);
+CREATE DICTIONARY reads_c (k UInt64, v String) PRIMARY KEY k SOURCE(CLICKHOUSE(TABLE 'replaced_c')) LAYOUT(FLAT()) LIFETIME(0);
+ALTER TABLE replaced_c MODIFY COMMENT 'altered';
+CREATE OR REPLACE DICTIONARY replaced_c (k UInt64, v String) PRIMARY KEY k SOURCE(CLICKHOUSE(TABLE 'exchange_source')) LAYOUT(FLAT()) LIFETIME(0) COMMENT 'replaced';
+SELECT count() FROM system.tables WHERE database = currentDatabase() AND startsWith(name, '_tmp_replace');
+SELECT comment, loading_dependencies_table, loading_dependent_table FROM system.tables WHERE database = currentDatabase() AND name = 'replaced_c';
+DROP DICTIONARY reads_c;
+DROP DICTIONARY replaced_c;
+DROP TABLE exchange_source;
