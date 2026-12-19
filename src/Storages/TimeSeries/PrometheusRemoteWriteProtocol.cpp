@@ -7,6 +7,7 @@
 #include <Columns/ColumnMap.h>
 #include <Columns/ColumnTuple.h>
 #include <Common/ProfileEvents.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 #include <Common/saturatedDuration.h>
 #include <Core/Settings.h>
@@ -22,6 +23,7 @@
 #include <Parsers/ASTInsertQuery.h>
 #include <Processors/Executors/PushingPipelineExecutor.h>
 #include <Storages/StorageTimeSeries.h>
+#include <Storages/TimeSeries/PrometheusRemoteWriteRequest.h>
 #include <Storages/TimeSeries/TimeSeriesColumnNames.h>
 #include <Storages/TimeSeries/TimeSeriesSettings.h>
 #include <Storages/TimeSeries/TimeSeriesTagNames.h>
@@ -32,7 +34,6 @@
 
 #include <chrono>
 #include <span>
-#include <vector>
 
 
 namespace ProfileEvents
@@ -79,7 +80,7 @@ std::string_view metricTypeToString(prometheus::MetricMetadata::MetricType metri
 }
 
 Block makeTimeSeriesBlock(
-    std::span<const prometheus::TimeSeries * const> time_series,
+    std::span<const PrometheusRemoteWriteRequest::TimeSeries> time_series,
     size_t num_metadata_rows,
     const StorageInMemoryMetadata & metadata,
     const String & samples_column_name)
@@ -108,21 +109,21 @@ Block makeTimeSeriesBlock(
     auto time_series_offsets = ColumnArray::ColumnOffsets::create();
     time_series_offsets->reserve(num_rows);
 
-    for (const auto * element : time_series)
+    for (const auto & element : time_series)
     {
         std::string_view metric_name;
         bool has_metric_name = false;
-        for (const auto & label : element->labels())
+        for (const auto & label : element.labels)
         {
-            if (!has_metric_name && label.name() == TimeSeriesTagNames::MetricName && !label.value().empty())
+            if (!has_metric_name && label.name == TimeSeriesTagNames::MetricName && !label.value.empty())
             {
-                metric_name = label.value();
+                metric_name = label.value;
                 has_metric_name = true;
             }
             else
             {
-                tags_names->insertData(label.name().data(), label.name().size());
-                tags_values->insertData(label.value().data(), label.value().size());
+                tags_names->insertData(label.name.data(), label.name.size());
+                tags_values->insertData(label.value.data(), label.value.size());
             }
         }
         if (metric_name.empty())
@@ -133,10 +134,10 @@ Block makeTimeSeriesBlock(
         metric_name_column->insertData(metric_name.data(), metric_name.size());
         tags_offsets->insert(tags_names->size());
 
-        for (const auto & sample : element->samples())
+        for (const auto & sample : element.samples)
         {
-            insertMillisecondsAsTimeSeriesTimestamp(sample.timestamp(), *timestamps);
-            values->insert(sample.value());
+            insertMillisecondsAsTimeSeriesTimestamp(sample.timestamp, *timestamps);
+            values->insert(sample.value);
         }
         time_series_offsets->insert(timestamps->size());
     }
@@ -216,7 +217,7 @@ void appendBlock(Block & block, Block block_to_append)
 }
 
 Block makeBlock(
-    std::span<const prometheus::TimeSeries * const> time_series,
+    std::span<const PrometheusRemoteWriteRequest::TimeSeries> time_series,
     const google::protobuf::RepeatedPtrField<prometheus::MetricMetadata> & metrics_metadata,
     const StorageInMemoryMetadata & metadata,
     const String & samples_column_name)
@@ -241,17 +242,29 @@ Block makeBlock(
 /// get a row of the "tags" table only - a phantom series discoverable through `timeSeriesTags` and the labels API with
 /// nothing to read. That is a series with histograms only when the table stores no histograms (a version before
 /// `TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS`, see `dropPrometheusHistograms`), or a series sent without any sample.
-std::vector<const prometheus::TimeSeries *> selectTimeSeriesToWrite(
-    const google::protobuf::RepeatedPtrField<prometheus::TimeSeries> & time_series, bool store_histograms)
+VectorWithMemoryTracking<PrometheusRemoteWriteRequest::TimeSeries> selectTimeSeriesToWrite(
+    const PrometheusRemoteWriteRequest & request, bool store_histograms)
 {
-    std::vector<const prometheus::TimeSeries *> selected;
-    selected.reserve(time_series.size());
-    for (const auto & element : time_series)
+    VectorWithMemoryTracking<PrometheusRemoteWriteRequest::TimeSeries> selected;
+    selected.reserve(request.getNumTimeSeries());
+    for (size_t i = 0; i != request.getNumTimeSeries(); ++i)
     {
-        if (element.samples_size() || (store_histograms && element.histograms_size()))
-            selected.push_back(&element);
+        const auto element = request.getTimeSeries(i);
+        if (!element.samples.empty() || (store_histograms && element.histograms->histograms_size()))
+            selected.push_back(element);
     }
     return selected;
+}
+
+/// The histogram samples of the time series, in the form `makePrometheusHistogramsBlock` takes.
+VectorWithMemoryTracking<const prometheus::TimeSeries *> getHistograms(
+    std::span<const PrometheusRemoteWriteRequest::TimeSeries> time_series)
+{
+    VectorWithMemoryTracking<const prometheus::TimeSeries *> histograms;
+    histograms.reserve(time_series.size());
+    for (const auto & element : time_series)
+        histograms.push_back(element.histograms);
+    return histograms;
 }
 
 /// Calls `on_accepted` once the block is stored; for an async insert that is when its flush succeeds.
@@ -336,16 +349,18 @@ PrometheusRemoteWriteProtocol::PrometheusRemoteWriteProtocol(
 PrometheusRemoteWriteProtocol::~PrometheusRemoteWriteProtocol() = default;
 
 
-void PrometheusRemoteWriteProtocol::write(
-    const google::protobuf::RepeatedPtrField<prometheus::TimeSeries> & time_series,
-    const google::protobuf::RepeatedPtrField<prometheus::MetricMetadata> & metrics_metadata)
+void PrometheusRemoteWriteProtocol::write(std::string_view body)
 {
+    /// The request refers to `body`, and the block made of it doesn't.
+    const PrometheusRemoteWriteRequest request{body};
+    const auto & metrics_metadata = request.getMetricsMetadata();
+
     const auto storage_id = time_series_storage->getStorageID();
     LOG_TRACE(
         log,
         "{}: Writing {} time series and {} metrics metadata",
         storage_id.getNameForLogs(),
-        time_series.size(),
+        request.getNumTimeSeries(),
         metrics_metadata.size());
 
     auto metadata = time_series_storage->getInMemoryMetadataPtr(getContext(), false);
@@ -353,18 +368,16 @@ void PrometheusRemoteWriteProtocol::write(
     const auto * samples_column_name = TimeSeriesColumnNames::getOuterSamples(version);
     const bool store_histograms = time_series_storage->getStorageSettings()->hasHistogramsInSamples();
     if (!store_histograms)
-        dropPrometheusHistograms(time_series, *time_series_storage);
+        dropPrometheusHistograms(request.getNumHistograms(), *time_series_storage);
 
-    const auto selected_time_series = selectTimeSeriesToWrite(time_series, store_histograms);
+    const auto selected_time_series = selectTimeSeriesToWrite(request, store_histograms);
     auto block = makeBlock(selected_time_series, metrics_metadata, *metadata, samples_column_name);
     if (store_histograms)
-        appendBlock(block, makePrometheusHistogramsBlock(selected_time_series, metrics_metadata.size(), *metadata));
+        appendBlock(block, makePrometheusHistogramsBlock(getHistograms(selected_time_series), metrics_metadata.size(), *metadata));
 
     /// Exemplars are dropped from every series of the request: Prometheus sends each one in a series of its own without samples,
     /// which is not among the selected ones.
-    size_t num_exemplars = 0;
-    for (const auto & element : time_series)
-        num_exemplars += element.exemplars_size();
+    const size_t num_exemplars = request.getNumExemplars();
 
     insertBlock(std::move(block), *time_series_storage, getContext(), [num_exemplars]
     {
@@ -376,7 +389,7 @@ void PrometheusRemoteWriteProtocol::write(
         log,
         "{}: {} time series and {} metrics metadata written, {} exemplars dropped",
         storage_id.getNameForLogs(),
-        time_series.size(),
+        request.getNumTimeSeries(),
         metrics_metadata.size(),
         num_exemplars);
 }

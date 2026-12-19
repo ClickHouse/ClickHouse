@@ -28,12 +28,10 @@ Block makePrometheusHistogramsBlock(
     size_t num_metadata_rows,
     const StorageInMemoryMetadata & metadata);
 
-/// Drops the histogram samples of a remote-write request to a table storing no histograms (a table of a version older than
-/// `TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS`): counts them in `PrometheusRemoteWriteDroppedHistograms` and logs
+/// Drops `num_histograms` histogram samples of a remote-write request to a table storing no histograms (a table of a version
+/// older than `TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS`): counts them in `PrometheusRemoteWriteDroppedHistograms` and logs
 /// a warning. Rejecting the request would make the sender drop its float samples too, so the rest of the request is written.
-void dropPrometheusHistograms(
-    const google::protobuf::RepeatedPtrField<prometheus::TimeSeries> & time_series,
-    const StorageTimeSeries & time_series_storage);
+void dropPrometheusHistograms(size_t num_histograms, const StorageTimeSeries & time_series_storage);
 
 }
 

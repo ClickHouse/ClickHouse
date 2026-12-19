@@ -6,7 +6,8 @@
 #include <Common/Logger_fwd.h>
 #include <Interpreters/Context_fwd.h>
 #include <Storages/IStorage_fwd.h>
-#include <prompb/remote.pb.h>
+
+#include <string_view>
 
 
 namespace DB
@@ -20,9 +21,9 @@ public:
     PrometheusRemoteWriteProtocol(StoragePtr time_series_storage_, const ContextMutablePtr & context_);
     ~PrometheusRemoteWriteProtocol();
 
-    void write(
-        const google::protobuf::RepeatedPtrField<prometheus::TimeSeries> & time_series,
-        const google::protobuf::RepeatedPtrField<prometheus::MetricMetadata> & metrics_metadata);
+    /// Writes a request: `body` is a serialized message `prometheus.WriteRequest`.
+    /// Throws `BAD_ARGUMENTS` if `body` is not such a message.
+    void write(std::string_view body);
 
 private:
     std::shared_ptr<StorageTimeSeries> time_series_storage;

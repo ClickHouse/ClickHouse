@@ -46,10 +46,6 @@
 #include <Storages/TimeSeries/PrometheusRemoteWriteProtocol.h>
 #include <Storages/TimeSeries/PrometheusHTTPProtocolAPI.h>
 
-#if USE_PROMETHEUS_PROTOBUFS
-#include <google/protobuf/arena.h>
-#endif
-
 
 namespace DB
 {
@@ -390,30 +386,25 @@ public:
         auto table = DatabaseCatalog::instance().getTable(getTimeSeriesTableID(), context);
         PrometheusRemoteWriteProtocol protocol{table, context};
 
-        google::protobuf::Arena arena;
-        prometheus::WriteRequest & write_request = *google::protobuf::Arena::Create<prometheus::WriteRequest>(&arena);
+        /// The request is parsed in place, so its whole body is read first.
+        PaddedPODArray<UInt8> body;
 
+        try
         {
-            ProtobufZeroCopyInputStreamFromReadBuffer zero_copy_input_stream{std::move(decompressing_buf)};
-
-            try
-            {
-                if (!write_request.ParsePartialFromZeroCopyStream(&zero_copy_input_stream))
-                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot parse WriteRequest");
-            }
-            catch (const Exception & e)
-            {
-                /// A body this server cannot decode is the sender's to fix, and a sender resends a 5xx for ever.
-                /// The decoders' own codes also cover reading stored files, so only this request retags them.
-                if (e.code() == ErrorCodes::SNAPPY_UNCOMPRESS_FAILED || e.code() == ErrorCodes::ZSTD_DECODER_FAILED)
-                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot decode the request body: {}", e.message());
-                throw;
-            }
+            readStringUntilEOFInto(body, *decompressing_buf);
+        }
+        catch (const Exception & e)
+        {
+            /// A body this server cannot decode is the sender's to fix, and a sender resends a 5xx for ever.
+            /// The decoders' own codes also cover reading stored files, so only this request retags them.
+            if (e.code() == ErrorCodes::SNAPPY_UNCOMPRESS_FAILED || e.code() == ErrorCodes::ZSTD_DECODER_FAILED)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot decode the request body: {}", e.message());
+            throw;
         }
 
         try
         {
-            protocol.write(write_request.timeseries(), write_request.metadata());
+            protocol.write(std::string_view{reinterpret_cast<const char *>(body.data()), body.size()});
         }
         catch (const Exception & e)
         {
