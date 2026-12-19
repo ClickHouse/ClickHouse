@@ -566,6 +566,9 @@ struct AggregateProjectionCandidate : public ProjectionCandidate
     /// False when a filtered projection's WHERE fully covers the query filter
     /// (residual is empty), so the DAG has no filter column.
     bool has_filter = false;
+
+    /// As `QueryDAG::num_filters`; 1 for a residual of the source filters.
+    size_t num_filters = 0;
 };
 
 struct MinMaxProjectionCandidate
@@ -871,6 +874,7 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
         {
             AggregateProjectionCandidate candidate{.info = std::move(info), .dag = std::move(*proj_dag)};
             candidate.has_filter = (dag.filter_node != nullptr);
+            candidate.num_filters = dag.num_filters;
 
             auto block = reading.getMergeTreeData().getMinMaxCountProjectionBlock(
                 metadata,
@@ -936,6 +940,7 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
                 AggregateProjectionCandidate candidate{.info = std::move(info), .dag = std::move(*proj_dag)};
                 candidate.projection = projection;
                 candidate.has_filter = (dag.filter_node != nullptr);
+                candidate.num_filters = dag.filter_node == original_filter ? dag.num_filters : 1;
                 candidates.real.emplace_back(std::move(candidate));
             }
             else
@@ -1020,6 +1025,7 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
             AggregateProjectionCandidate candidate{.info = std::move(info), .dag = std::move(*proj_dag)};
             candidate.projection = projection;
             candidate.has_filter = (dag.filter_node != nullptr);
+            candidate.num_filters = dag.filter_node == original_filter ? dag.num_filters : 1;
             candidates.real.emplace_back(std::move(candidate));
         }
         else
@@ -1299,6 +1305,58 @@ static Block makeBlockFromStatistics(
     return block;
 }
 
+/// Replaces the conjunction of `num_filters` source filters in the filter of `node` with one FilterStep per filter.
+static void applySourceFiltersOneAfterAnother(QueryPlan::Node & node, size_t num_filters, QueryPlan::Nodes & nodes)
+{
+    auto & filter_step = typeid_cast<FilterStep &>(*node.step);
+    const String filter_column_name = filter_step.getFilterColumnName();
+
+    auto find_conjunction = [&](const ActionsDAG & dag) -> const ActionsDAG::Node *
+    {
+        const auto * conjunction = dag.tryFindInOutputs(filter_column_name);
+        if (!conjunction)
+            return nullptr;
+        conjunction = skipAliases(conjunction);
+        if (conjunction->type != ActionsDAG::ActionType::FUNCTION || conjunction->function_base->getName() != "and"
+            || conjunction->children.size() != num_filters)
+            return nullptr;
+        return conjunction;
+    };
+
+    if (!find_conjunction(filter_step.getExpression()))
+        return;
+
+    ActionsDAG dag = std::move(filter_step.getExpression());
+    const bool remove_filter_column = filter_step.removesFilterColumn();
+    const auto optimize_constant_columns_after_filter = filter_step.getOptimizeConstantColumnsAfterFilter();
+
+    QueryPlan::Node * child = node.children.at(0);
+    NameSet split_names;
+    for (size_t position = 0; position + 1 < num_filters; ++position)
+    {
+        const auto * source_filter = find_conjunction(dag)->children[position];
+
+        /// The same node as a source filter before it, already applied.
+        const auto * source_filter_without_aliases = skipAliases(source_filter);
+        if (source_filter_without_aliases->type == ActionsDAG::ActionType::INPUT
+            && split_names.contains(source_filter_without_aliases->result_name))
+            continue;
+
+        auto split = splitSingleAndFilter(dag, source_filter);
+        split_names.insert(split.name);
+        auto split_step
+            = std::make_unique<FilterStep>(child->step->getOutputHeader(), std::move(split.dag), std::move(split.name), true);
+        split_step->setOptimizeConstantColumnsAfterFilter(optimize_constant_columns_after_filter);
+        child = &nodes.emplace_back(QueryPlan::Node{.step = std::move(split_step), .children = {child}});
+    }
+
+    auto last_step
+        = std::make_unique<FilterStep>(child->step->getOutputHeader(), std::move(dag), filter_column_name, remove_filter_column);
+    last_step->setOptimizeConstantColumnsAfterFilter(optimize_constant_columns_after_filter);
+    node.step = std::move(last_step);
+    node.children = {child};
+}
+
 static QueryPlan::Node * findReadingStep(QueryPlan::Node & node)
 {
     IQueryPlanStep * step = node.step.get();
@@ -1317,7 +1375,8 @@ static QueryPlan::Node * findReadingStep(QueryPlan::Node & node)
 UseProjectionsResult optimizeUseAggregateProjections(
     QueryPlan::Node & node,
     QueryPlan::Nodes & nodes,
-    const QueryPlanOptimizationSettings & optimization_settings)
+    const QueryPlanOptimizationSettings & optimization_settings,
+    const Optimization::ExtraSettings & extra_settings)
 {
     UseProjectionsResult result;
     if (node.children.size() != 1)
@@ -1885,6 +1944,15 @@ UseProjectionsResult optimizeUseAggregateProjections(
                 = std::make_unique<ExpressionStep>(projection_reading_node.step->getOutputHeader(), std::move(best_candidate->dag));
 
         aggregate_projection_node->children.push_back(&projection_reading_node);
+
+        if (candidates.has_filter && best_candidate->has_filter)
+        {
+            QueryPlan::Node * filter_node = splitFilterFromOtherOutputs(aggregate_projection_node, nodes, extra_settings)
+                ? aggregate_projection_node->children.front()
+                : aggregate_projection_node;
+            if (best_candidate->num_filters > 1)
+                applySourceFiltersOneAfterAnother(*filter_node, best_candidate->num_filters, nodes);
+        }
     }
     else /// trivial count optimization
     {
