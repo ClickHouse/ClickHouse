@@ -38,9 +38,8 @@ struct SkipIndexReadResult
     /// Whether every row of the granule lies beyond the running top-K threshold according to the primary index.
     [[nodiscard]] bool isGranuleBeyondTopKThreshold(size_t mark) const;
 
-    /// Whether granules may be dropped by something other than the primary-key top-K check above: skip indexes
-    /// (the `minmax` top-K one included) or JOIN runtime filters.
-    bool may_skip_granules_besides_top_k_primary_key = true;
+    /// Whether granules may be dropped other than for having every row beyond the running top-K threshold.
+    bool may_skip_granules_besides_top_k_threshold = true;
     /// Built while some JOIN runtime filter was not ready yet, so it does not prune by it.
     bool built_before_runtime_filters = false;
     /// Whether `RuntimeFilterGranulesConsidered` counts the granules of the part already: a build without any ready
@@ -326,8 +325,8 @@ struct MergeTreeIndexReadResult
     /// Whether index read result is useful and marks can be skipped.
     [[nodiscard]] bool canSkipAnyMark() const;
 
-    /// Like `canSkipAnyMark`, but leaving out the granules skipped by the primary key against a top-K threshold.
-    [[nodiscard]] bool canSkipAnyMarkBesidesTopKPrimaryKey() const;
+    /// Like `canSkipAnyMark`, but leaving out the granules skipped for having every row beyond a top-K threshold.
+    [[nodiscard]] bool canSkipAnyMarkBesidesTopKThreshold() const;
 
     /// Whether all rows of the granule are filtered out by the present index read results.
     [[nodiscard]] bool canSkipMark(size_t mark, const MergeTreeIndexGranularity & index_granularity) const;
