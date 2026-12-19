@@ -5199,10 +5199,11 @@ void InterpreterCreateQuery::addColumnsDescriptionToCreateQueryIfNecessary(ASTCr
         auto metadata = storage->getInMemoryMetadataPtr(getContext(), false);
         if (!create.columns_list)
             create.set(create.columns_list, make_intrusive<ASTColumns>());
-        create.columns_list->setOrReplace(create.columns_list->columns, formatColumns(metadata->columns));
+        auto & columns_list = create.mutableChild(create.columns_list);
+        columns_list.setOrReplace(columns_list.columns, formatColumns(metadata->columns));
         auto codec_declarations = formatCodecDeclarations(metadata->columns);
         if (!codec_declarations->children.empty())
-            create.columns_list->setOrReplace(create.columns_list->codec_declarations, codec_declarations);
+            columns_list.setOrReplace(columns_list.codec_declarations, codec_declarations);
         return;
     }
 
