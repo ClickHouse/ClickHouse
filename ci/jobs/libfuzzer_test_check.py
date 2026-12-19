@@ -60,6 +60,16 @@ def zipdir(path, ziph):
             )
 
 
+def add_single_binary_fuzzers(path: Path) -> None:
+    """Link each target of `clickhouse-fuzzers` (`FUZZERS_SINGLE_BINARY`), which runs the target named by argv[0]."""
+    targets_list = path / "clickhouse-fuzzers.list"
+    if not targets_list.exists():
+        return
+    for name in targets_list.read_text().split():
+        (path / name).unlink(missing_ok=True)
+        (path / name).symlink_to("clickhouse-fuzzers")
+
+
 def add_format_fuzzer_instances(path: Path) -> None:
     """Link `<format>_format_fuzzer` to `format_fuzzer`, with its options plus `FORMAT_NAME`."""
     if not (path / "format_fuzzer").exists():
@@ -770,6 +780,7 @@ def main():
 
     fuzzers_path = temp_path
     # Before the corpus download, which drops the corpora of targets that do not exist
+    add_single_binary_fuzzers(fuzzers_path)
     add_format_fuzzer_instances(fuzzers_path)
     add_codec_fuzzer_instances(fuzzers_path)
     targets = select_shard(list_fuzzers(fuzzers_path), args.shard)

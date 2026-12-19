@@ -39,18 +39,18 @@
 
 using namespace DB;
 
-extern "C" int LLVMFuzzerInitialize(const int * argc, char *** argv);
+extern "C" int LLVMFuzzerInitialize(int * argc, char *** argv);
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size);
 
-ContextMutablePtr context;
+static ContextMutablePtr context;
 
 #if defined(SANITIZER) || !defined(NDEBUG)
-    size_t max_parser_depth = 150;
+    static size_t max_parser_depth = 150;
 #else
-    size_t max_parser_depth = 300;
+    static size_t max_parser_depth = 300;
 #endif
-size_t max_parser_backtracks = DBMS_DEFAULT_MAX_PARSER_BACKTRACKS;
-size_t max_query_size = DBMS_DEFAULT_MAX_QUERY_SIZE;
+static size_t max_parser_backtracks = DBMS_DEFAULT_MAX_PARSER_BACKTRACKS;
+static size_t max_query_size = DBMS_DEFAULT_MAX_QUERY_SIZE;
 
 // Helper function to check if this is a merge run
 static bool isMerge(int argc, char ** argv)
@@ -107,7 +107,7 @@ static NameToNameMap parseSettingsFromArgs(int argc, char ** argv)
 }
 
 
-extern "C" int LLVMFuzzerInitialize(const int *argc, char ***argv)
+extern "C" int LLVMFuzzerInitialize(int *argc, char ***argv)
 {
     if (context)
         return true;

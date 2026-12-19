@@ -16,14 +16,17 @@ namespace DB
     CompressionCodecPtr getCompressionCodecDoubleDelta(UInt8 data_bytes_size);
 }
 
+namespace
+{
 struct AuxiliaryRandomData
 {
     UInt8 data_bytes_size;
     size_t decompressed_size;
 };
+}
 
 using namespace DB;
-ContextMutablePtr context;
+static ContextMutablePtr context;
 
 extern "C" int LLVMFuzzerInitialize(int *, char ***);
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size);
