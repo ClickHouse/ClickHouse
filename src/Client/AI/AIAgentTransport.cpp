@@ -222,6 +222,7 @@ AIAgentStep AIClientTransport::generate(const String & system_prompt, const ai::
     step.text = result.text;
     step.tool_calls = result.tool_calls;
     step.usage = result.usage;
+    step.truncated = result.finish_reason == ai::kFinishReasonLength;
 
     /// One model call makes one turn of the assistant.
     if (result.response_messages.size() == 1 && result.response_messages.front().role == ai::kMessageRoleAssistant)

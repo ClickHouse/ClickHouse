@@ -1,0 +1,21 @@
+a file that is not a skill: Cannot load the skill of the AI agent from SKILLS/broken/SKILL.md: the frontmatter has no `description`, which says what the skill is for and when to use it: the model chooses the skill by it. (BAD_ARGUMENTS)
+the model was not called: yes
+the tool lists the built-in skill: yes
+the tool lists the skill of the user: yes
+the names of the skills: ['web-app', 'weekly-report']
+the model is told where it runs: yes
+the model is told the limit of a reply: yes
+the instructions of the built-in skill: # Building a web application served by ClickHouse
+they say how the application is served: yes
+the instructions of the skill of the user: "# The weekly report\n\n1. Take the numbers of the last week.\n2. Say `done`."
+a skill that does not exist: {"error": "There is no skill named 'no-such-skill'. The skills are: web-app, weekly-report", "success": false}
+the page: 200 text/html; charset=UTF-8 yes
+the script of the page is as it was written: yes
+the data: 200 [{'total': 5}]
+the calls of the model: 2
+the cut off call was not run: yes
+the user is told: yes
+the cut off reply is not in the conversation: yes
+the calls of a model that always reaches the limit: 4
+a skill in place of the built-in one: web-app (SKILLS/web-app/SKILL.md) - A skill of the user in place of the built-in one.
+the model was not called: yes

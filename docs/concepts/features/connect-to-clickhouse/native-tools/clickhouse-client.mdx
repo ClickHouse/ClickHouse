@@ -519,6 +519,59 @@ Run this query? [Y/n] y
 Electronics led last month with $184,320.50 in revenue, about twice the Home category.
 ```
 
+### Skills {#ai-sql-generation-skills}
+
+A skill is a set of instructions for one kind of task: what works in ClickHouse for it, and in which order to do it. The assistant always knows the names and the descriptions of its skills, and reads the instructions of a skill, with the `use_skill` tool, only when your question asks for that kind of task. A skill adds no abilities to the assistant: what it does still goes through the tools listed above, with the same confirmations.
+
+The client has one built-in skill:
+
+- `web-app` builds a web application that ClickHouse itself serves: a dashboard, a report, or another interactive page with charts, tables and filters over your data. The assistant looks at the data, writes a single HTML page with no external dependencies, and creates [SQL-defined HTTP handlers](/reference/statements/create/handler) for the page and for the queries behind it. In `clickhouse-local` it also starts the HTTP interface with [`SYSTEM START LISTEN HTTP`](/concepts/features/tools-and-utilities/clickhouse-local#starting-listeners). You confirm each of these statements. At the end the assistant gives you the address of the page.
+
+```bash
+:) ? build a dashboard of our orders: revenue by day and by country
+
+⚙ use_skill (name: web-app)
+  ✓ # Building a web application served by ClickHouse  ClickHouse can host a small web application by itself. …
+⚙ show_create_table (database: shop, table: orders)
+  ✓ CREATE TABLE shop.orders (id UInt64, created DateTime, country LowCardinality(String), amount Decimal(10, 2), ...)
+...
+:) CREATE HANDLER orders_api_daily URL '/orders/api/daily' AS SELECT toDate(created) AS day, ...
+
+Run this query? [Y/n] y
+...
+The dashboard is at http://localhost:8123/orders: the revenue by day, the revenue by country, and a filter by country.
+I could not look at the page myself. If something is wrong, tell me what you see.
+```
+
+The assistant cannot open the page that it has built. The page shows its own errors, so if something does not look right, tell the assistant what you see, and it changes the handlers. An application is removed with [`DROP HANDLER`](/reference/statements/create/handler#drop-handler); the [`system.handlers`](/reference/system-tables/handlers) table lists its handlers.
+
+#### Adding skills of your own {#ai-sql-generation-skills-custom}
+
+A skill is a text file named `SKILL.md`, in a directory named after the skill. The client looks for your skills in the `skills` directory of its configuration directory: `~/.config/clickhouse/skills/<name>/SKILL.md`, or `$XDG_CONFIG_HOME/clickhouse/skills/<name>/SKILL.md`. The `skills_path` parameter sets another directory.
+
+The file has the format of the skills of Claude. It starts with a frontmatter block with the name and the description of the skill, and the rest of it is the instructions, in Markdown:
+
+```markdown
+---
+name: weekly-report
+description: Write the weekly report of the sales team. Use it when the user asks for the weekly report or the weekly numbers.
+---
+
+# The weekly report
+
+1. Take the numbers of the last full week from `sales.orders`, by region.
+2. Compare them with the week before, and name the three largest changes.
+```
+
+- `name` has lowercase letters, digits and hyphens, and is at most 64 bytes long. When it is omitted, the name of the directory is used.
+- `description` says what the skill is for and when to use it, in at most 1024 bytes. The assistant chooses a skill by its description, and all the descriptions are sent with every question, so keep it short and specific.
+- The instructions are at most 32 KiB long.
+- Other keys of the frontmatter are ignored. Only `SKILL.md` is read: the assistant has no access to the files of your machine, so the other files of the directory are not available to it.
+- A skill with the name of a built-in one replaces it.
+- A `SKILL.md` file that cannot be loaded, such as one without a description, is reported as an error when the assistant starts, with the path of the file.
+
+A bare `?` lists the skills of the assistant and where each of them comes from. The embedded client (the SSH and WebSocket protocols) has the built-in skills only.
+
 ### Providers {#ai-sql-generation-providers}
 
 The assistant needs a model backend. It picks one in this order:
@@ -682,10 +735,13 @@ The `google` provider has no such variable: the address of a gateway in front of
             <!-- Optional: temperature is only sent to the model when set here.
                  It is omitted by default because some models reject this parameter. -->
             <!-- <temperature>0.0</temperature> -->
-            <max_tokens>4096</max_tokens>
+            <max_tokens>8192</max_tokens>
 
             <!-- Maximum model steps (tool-calling rounds) per question -->
             <max_steps>24</max_steps>
+
+            <!-- Optional: the directory with skills of your own (default: skills in the configuration directory of the client) -->
+            <!-- <skills_path>/home/user/clickhouse-skills</skills_path> -->
 
             <!-- Optional: custom system prompt -->
             <!-- <system_prompt>You are an expert ClickHouse assistant...</system_prompt> -->
@@ -718,8 +774,11 @@ The `google` provider has no such variable: the address of a gateway in front of
       # temperature is only sent to the model when set here; omitted by default
       # because some models reject this parameter.
       # temperature: 0.0    # Controls randomness (0.0 = deterministic)
-      max_tokens: 4096      # Maximum response length per model call
+      max_tokens: 8192      # Maximum response length per model call
       max_steps: 24         # Maximum model steps (tool-calling rounds) per question
+
+      # Optional: the directory with skills of your own
+      # skills_path: /home/user/clickhouse-skills
 
       # Optional: custom system prompt
       # system_prompt: |
@@ -817,7 +876,8 @@ The Region is the `aws_region` setting. When it is not set, it is the `AWS_REGIO
 - `enable_schema_access` - Let the assistant explore database schemas without confirmation. When disabled, the schema tools and the unconfirmed schema metadata queries are unavailable: only `SELECT` and `EXPLAIN` remain - every `SHOW` statement (including `SHOW PROCESSLIST`, `SHOW GRANTS` and `SHOW CREATE USER`), `DESCRIBE` and `EXISTS` are refused, and so is reading the databases the server owns - `system` and both spellings of `information_schema`, which is views over `system` (default: `true`).
 - `max_steps` - Maximum number of model steps (tool-calling rounds) per question (default: `24`).
 - `temperature` - Controls randomness, 0.0 = deterministic, 1.0 = creative. Omitted by default and only sent to the model when explicitly set, because some models reject this parameter.
-- `max_tokens` - Maximum response length in tokens per model call (default: `4096`).
+- `max_tokens` - Maximum response length in tokens per model call (default: `8192`). The text and the tool calls of one step count together, so a statement that the assistant writes, such as the page of a web application, has to fit. The assistant tells the model the limit. A reply that reaches it is cut off: the assistant discards it and asks the model again for a shorter one, up to three times per question. A model call does not stream and has to complete within two minutes, so a much higher limit helps only with a fast model.
+- `skills_path` - The directory with [skills of your own](#ai-sql-generation-skills-custom) (default: `skills` in the configuration directory of the client).
 - `system_prompt` - Custom instructions for the assistant (optional).
 </Accordion>
 
@@ -837,7 +897,9 @@ The Region is the `aws_region` setting. When it is not set, it is the `AWS_REGIO
 - A query of yours that failed to parse is a special case of that context. The server finds the secret parts of a query (the credentials of an external engine or of a user, a presigned URL) in its parsed form, which does not exist here, so the client hides every string literal of such a query instead, and withholds the text of the syntax error whenever it hid something, because the error quotes the query. Everything else is shown, so that the assistant can see what is wrong with the query. In particular, a credential written as an identifier instead of a quoted string, which a few engines such as `MySQL` accept, is not hidden when the statement does not parse.
 - The residual risk is what this check cannot see. It runs on the client and before the query, so it is not bound to the metadata the server resolves when it executes the query: a table swapped by another session between the check and the read (`EXCHANGE TABLES`, `CREATE OR REPLACE`), or a stored expression or a row policy changed in that interval, is not caught, and a name that resolves to nothing is allowed on the grounds that the server will reject it. The check also trusts what the catalog of the server tells it. A row policy placed on `system.tables`, `system.columns`, `system.databases` or `system.row_policies` themselves can hide an object from the check, and its filter is evaluated by the queries of the check, as it is by every other query that reads those tables, such as a `SHOW TABLES` you type yourself. Both cases need another party that can already change the objects of your databases or manage access on the server; the assistant cannot arrange them on its own, because DDL and access management statements go through your confirmation. A confirmation would not close them either: it shows the text of a query, not what its names resolve to when the query is executed. An `Alias` table is a third case: the server opens the target of an alias whenever a catalog table describes it, which `system.tables` and `system.columns` do, also for the lookups of the check itself. If the alias points into a database backed by an external system, the server asks that system for the definition of the table, and the settings that keep `system.tables` from enumerating a remote database do not apply to an alias that lives in a local one. No data is read this way, and nothing but a table definition comes back, as with the schema tools above. The check is a guard against what the model decides to run, not a security boundary against other users of the server. The assistant also acts with your own permissions and cannot read anything you could not read yourself, and every query it runs is echoed in your terminal.
 - With the server-side `aiGenerate` function the model returns only text, so it calls a tool by writing a block in its answer. The tags of such a block carry a random token of the conversation, which the model gets with its instructions and which no other text has. A `<tool_call>` block without the token is shown as text and never run: an example of the syntax, or a block that the model repeats from your message or from a query result. A block inside Markdown code (a code span, a fenced block, an indented line) is not a call either. The model is told to write the token only to call a tool. If it writes a block with the token for another reason, such as repeating one of its own earlier calls outside of code, that is a call. What can run this way is only what the assistant may do on its own anyway: the schema tools and the read-only queries under the limits above; everything else still asks for your confirmation.
-- For the embedded client (the SSH and WebSocket protocols), client-side AI providers are disabled, because they would read API keys from the server process environment; only the server-side `aiGenerate` backend is used there.
+- For the embedded client (the SSH and WebSocket protocols), client-side AI providers are disabled, because they would read API keys from the server process environment; only the server-side `aiGenerate` backend is used there. For the same reason it reads no skills from the files of the server.
+- A [skill](#ai-sql-generation-skills) is text that the model is given as instructions, so a skill of your own is trusted the way the client configuration file is: the client reads it from your configuration directory and from nowhere else. The names and the descriptions of the skills are sent to the provider with every question, and the instructions of a skill when it is used.
+- A web application built with the `web-app` skill consists of [SQL-defined HTTP handlers](/reference/statements/create/handler), which are created by statements that you confirm. A handler runs its query with the privileges of the user who opens its URL, and it stays on the server until it is dropped. In `clickhouse-local` the HTTP interface that serves the application is unauthenticated: see the [security note](/concepts/features/tools-and-utilities/clickhouse-local#starting-listeners) about its listeners.
 
 ## Connection string {#connection_string}
 

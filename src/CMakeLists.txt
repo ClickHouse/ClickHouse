@@ -892,6 +892,16 @@ if (ENABLE_CLIENT_AI AND TARGET ch_contrib::ai-sdk-cpp)
     target_link_libraries(dbms PUBLIC ch_contrib::ai-sdk-cpp)
 endif()
 
+if (ENABLE_CLIENT_AI)
+    # The built-in skills of the AI agent of the client are the files of this directory, embedded into the binary
+    # as they are: see `Client/AI/AISkills.cpp`. A skill is added by adding a directory with a `SKILL.md` file.
+    add_embedded_compressed_resources (client_ai_skills
+        NAMESPACE "DB::AISkillResources"
+        HEADER "AISkillResources.generated.h"
+        SOURCE_DIR "${ClickHouse_SOURCE_DIR}/src/Client/AI/skills")
+    target_link_libraries (dbms PRIVATE client_ai_skills)
+endif()
+
 if (TARGET ch_contrib::ldap)
     target_link_libraries(dbms PRIVATE ch_contrib::ldap ch_contrib::lber)
     target_link_libraries (clickhouse_compression PRIVATE ch_contrib::ldap ch_contrib::lber)

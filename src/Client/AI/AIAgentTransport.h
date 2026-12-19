@@ -32,6 +32,11 @@ struct AIAgentStep
     String error; /// non-empty when the step failed
     ai::Usage usage;
 
+    /// The model stopped because its output reached the limit of a call (`ai.max_tokens`), not
+    /// because it was done. A tool call that the output ends in is incomplete, with whatever of
+    /// its arguments was written by then, so the agent runs no tool of such a step.
+    bool truncated = false;
+
     /// The turn of the model as the client of its provider returned it, when it has parts that
     /// only the provider understands. With the OpenAI Responses API these are the `reasoning`
     /// items, which the API wants back, in their places, with the results of the tool calls they
