@@ -73,13 +73,9 @@ def main():
     step(
         name="Fetch Repository History (treeless)",
         command=[
-            # Treeless unshallow: every commit but no trees/blobs - history is all
-            # the version tweak, changelog and contributors need, not its contents.
-            "git fetch --quiet --filter=tree:0 --unshallow --no-recurse-submodules origin",
-            # checkout fetches only the workflow ref; prepare needs
-            # origin/<release_branch> and origin/master, so fetch all heads.
-            "git fetch --quiet --no-recurse-submodules origin '+refs/heads/*:refs/remotes/origin/*'",
-            "git fetch --quiet --tags --no-recurse-submodules origin",
+            # The default refspec of `origin` is every branch: restrict the history and the tags to master.
+            "git fetch --quiet --filter=tree:0 --unshallow --no-recurse-submodules origin '+refs/heads/master:refs/remotes/origin/master'",
+            "git fetch --quiet --tags --no-recurse-submodules origin '+refs/heads/master:refs/remotes/origin/master'",
         ],
         workdir=REPO_PATH,
     )

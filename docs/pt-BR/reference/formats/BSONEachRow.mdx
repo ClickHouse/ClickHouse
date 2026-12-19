@@ -16,82 +16,84 @@ doc_type: 'reference'
 | ✔       | ✔     |       |
 
 <div id="description">
-  ## Descrição
+  ## Descrição {#description}
 </div>
 
 O formato `BSONEachRow` interpreta os dados como uma sequência de documentos Binary JSON (BSON), sem nenhum separador entre eles.
 Cada linha é formatada como um único documento, e cada coluna é formatada como um único campo do documento BSON, com o nome da coluna como chave.
 
 <div id="data-types-matching">
-  ## Correspondência entre tipos de dados
+  ## Correspondência entre tipos de dados {#data-types-matching}
 </div>
 
-Para a saída, é usada a seguinte correspondência entre os tipos ClickHouse e os tipos BSON:
+Para a saída, é usada a seguinte correspondência entre os tipos do ClickHouse e os tipos BSON:
 
-| Tipo ClickHouse                                                                         | Tipo BSON                                                                                                                                     |
-| --------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| [Bool](/pt-BR/reference/data-types/boolean)                                                   | `\x08` boolean                                                                                                                                |
-| [Int8/UInt8](/pt-BR/reference/data-types/int-uint)/[Enum8](/pt-BR/reference/data-types/enum)        | `\x10` int32                                                                                                                                  |
-| [Int16/UInt16](/pt-BR/reference/data-types/int-uint)/[Enum16](/pt-BR/reference/data-types/enum)     | `\x10` int32                                                                                                                                  |
-| [Int32](/pt-BR/reference/data-types/int-uint)                                                 | `\x10` int32                                                                                                                                  |
-| [UInt32](/pt-BR/reference/data-types/int-uint)                                                | `\x12` int64                                                                                                                                  |
-| [Int64/UInt64](/pt-BR/reference/data-types/int-uint)                                          | `\x12` int64                                                                                                                                  |
-| [Float32/Float64](/pt-BR/reference/data-types/float)                                          | `\x01` double                                                                                                                                 |
-| [Date](/pt-BR/reference/data-types/date)/[Date32](/pt-BR/reference/data-types/date32)               | `\x10` int32                                                                                                                                  |
-| [DateTime](/pt-BR/reference/data-types/datetime)                                              | `\x12` int64                                                                                                                                  |
-| [DateTime64](/pt-BR/reference/data-types/datetime64)                                          | `\x09` datetime                                                                                                                               |
-| [Decimal32](/pt-BR/reference/data-types/decimal)                                              | `\x10` int32                                                                                                                                  |
-| [Decimal64](/pt-BR/reference/data-types/decimal)                                              | `\x12` int64                                                                                                                                  |
-| [Decimal128](/pt-BR/reference/data-types/decimal)                                             | `\x05` binary, `\x00` subtipo binário, tamanho = 16                                                                                          |
-| [Decimal256](/pt-BR/reference/data-types/decimal)                                             | `\x05` binary, `\x00` subtipo binário, tamanho = 32                                                                                          |
-| [Int128/UInt128](/pt-BR/reference/data-types/int-uint)                                        | `\x05` binary, `\x00` subtipo binário, tamanho = 16                                                                                          |
-| [Int256/UInt256](/pt-BR/reference/data-types/int-uint)                                        | `\x05` binary, `\x00` subtipo binário, tamanho = 32                                                                                          |
+| Tipo do ClickHouse                                                                                     | Tipo BSON                                                                                                                                      |
+| --------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Bool](/pt-BR/reference/data-types/boolean)                                                         | `\x08` boolean                                                                                                                                 |
+| [Int8/UInt8](/pt-BR/reference/data-types/int-uint)/[Enum8](/pt-BR/reference/data-types/enum)        | `\x10` int32                                                                                                                                   |
+| [Int16/UInt16](/pt-BR/reference/data-types/int-uint)/[Enum16](/pt-BR/reference/data-types/enum)     | `\x10` int32                                                                                                                                   |
+| [Int32](/pt-BR/reference/data-types/int-uint)                                                       | `\x10` int32                                                                                                                                   |
+| [UInt32](/pt-BR/reference/data-types/int-uint)                                                      | `\x12` int64                                                                                                                                   |
+| [Int64/UInt64](/pt-BR/reference/data-types/int-uint)                                                | `\x12` int64                                                                                                                                   |
+| [Float32/Float64](/pt-BR/reference/data-types/float)                                                | `\x01` double                                                                                                                                  |
+| [Date](/pt-BR/reference/data-types/date)/[Date32](/pt-BR/reference/data-types/date32)               | `\x10` int32                                                                                                                                   |
+| [DateTime](/pt-BR/reference/data-types/datetime)                                                    | `\x12` int64                                                                                                                                   |
+| [DateTime64](/pt-BR/reference/data-types/datetime64)                                                | `\x09` datetime                                                                                                                                |
+| [Decimal32](/pt-BR/reference/data-types/decimal)                                                    | `\x10` int32                                                                                                                                   |
+| [Decimal64](/pt-BR/reference/data-types/decimal)                                                    | `\x12` int64                                                                                                                                   |
+| [Decimal128](/pt-BR/reference/data-types/decimal)                                                   | `\x05` binary, `\x00` subtipo binário, tamanho = 16                                                                                            |
+| [Decimal256](/pt-BR/reference/data-types/decimal)                                                   | `\x05` binary, `\x00` subtipo binário, tamanho = 32                                                                                            |
+| [Decimal512](/pt-BR/reference/data-types/decimal)                                                   | `\x05` binary, `\x00` subtipo binário, tamanho = 64                                                                                            |
+| [Int128/UInt128](/pt-BR/reference/data-types/int-uint)                                              | `\x05` binary, `\x00` subtipo binário, tamanho = 16                                                                                            |
+| [Int256/UInt256](/pt-BR/reference/data-types/int-uint)                                              | `\x05` binary, `\x00` subtipo binário, tamanho = 32                                                                                            |
+| [Int512/UInt512](/pt-BR/reference/data-types/int-uint)                                              | `\x05` binary, `\x00` subtipo binário, tamanho = 64                                                                                            |
 | [String](/pt-BR/reference/data-types/string)/[FixedString](/pt-BR/reference/data-types/fixedstring) | `\x05` binary, `\x00` subtipo binário ou \x02 string se a configuração output&#95;format&#95;bson&#95;string&#95;as&#95;string estiver ativada |
-| [UUID](/pt-BR/reference/data-types/uuid)                                                      | `\x05` binary, `\x04` uuid subtipo binário, tamanho = 16                                                                                     |
-| [Array](/pt-BR/reference/data-types/array)                                                    | `\x04` array                                                                                                                                  |
-| [Tuple](/pt-BR/reference/data-types/tuple)                                                    | `\x04` array                                                                                                                                  |
-| [Named Tuple](/pt-BR/reference/data-types/tuple)                                              | `\x03` documento                                                                                                                              |
-| [Map](/pt-BR/reference/data-types/map)                                                        | `\x03` documento                                                                                                                              |
-| [IPv4](/pt-BR/reference/data-types/ipv4)                                                      | `\x10` int32                                                                                                                                  |
-| [IPv6](/pt-BR/reference/data-types/ipv6)                                                      | `\x05` binary, `\x00` subtipo binário                                                                                                        |
+| [UUID](/pt-BR/reference/data-types/uuid)                                                            | `\x05` binary, `\x04` subtipo uuid, tamanho = 16                                                                                       |
+| [Array](/pt-BR/reference/data-types/array)                                                          | `\x04` array                                                                                                                                   |
+| [Tuple](/pt-BR/reference/data-types/tuple)                                                          | `\x04` array                                                                                                                                   |
+| [Named Tuple](/pt-BR/reference/data-types/tuple)                                                    | `\x03` documento                                                                                                                               |
+| [Map](/pt-BR/reference/data-types/map)                                                              | `\x03` documento                                                                                                                               |
+| [IPv4](/pt-BR/reference/data-types/ipv4)                                                            | `\x10` int32                                                                                                                                   |
+| [IPv6](/pt-BR/reference/data-types/ipv6)                                                            | `\x05` binary, `\x00` subtipo binário                                                                                                          |
 
-Para a entrada, é usada a seguinte correspondência entre os tipos BSON e os tipos ClickHouse:
+Para a entrada, é usada a seguinte correspondência entre os tipos BSON e os tipos do ClickHouse:
 
-| Tipo BSON                                     | Tipo do ClickHouse                                                                                                                                                      |
-| --------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `\x01` double                                 | [Float32/Float64](/pt-BR/reference/data-types/float)                                                                                                                          |
-| `\x02` string                                 | [String](/pt-BR/reference/data-types/string)/[FixedString](/pt-BR/reference/data-types/fixedstring)                                                                                 |
-| `\x03` documento                              | [Map](/pt-BR/reference/data-types/map)/[Named Tuple](/pt-BR/reference/data-types/tuple)                                                                                             |
-| `\x04` array                                  | [Array](/pt-BR/reference/data-types/array)/[Tuple](/pt-BR/reference/data-types/tuple)                                                                                               |
-| `\x05` binário, subtipo binário `\x00`        | [String](/pt-BR/reference/data-types/string)/[FixedString](/pt-BR/reference/data-types/fixedstring)/[IPv6](/pt-BR/reference/data-types/ipv6)                                              |
-| `\x05` binário, subtipo binário antigo `\x02` | [String](/pt-BR/reference/data-types/string)/[FixedString](/pt-BR/reference/data-types/fixedstring)                                                                                 |
-| `\x05` binário, subtipo UUID antigo `\x03`    | [UUID](/pt-BR/reference/data-types/uuid)                                                                                                                                      |
-| `\x05` binário, subtipo UUID `\x04`           | [UUID](/pt-BR/reference/data-types/uuid)                                                                                                                                      |
-| `\x07` ObjectId                               | [String](/pt-BR/reference/data-types/string)/[FixedString](/pt-BR/reference/data-types/fixedstring)                                                                                 |
-| `\x08` boolean                                | [Bool](/pt-BR/reference/data-types/boolean)                                                                                                                                   |
-| `\x09` datetime                               | [DateTime64](/pt-BR/reference/data-types/datetime64)                                                                                                                          |
-| `\x0A` valor NULL                             | [NULL](/pt-BR/reference/data-types/nullable)                                                                                                                                  |
-| `\x0D` código JavaScript                      | [String](/pt-BR/reference/data-types/string)/[FixedString](/pt-BR/reference/data-types/fixedstring)                                                                                 |
-| `\x0E` símbolo                                | [String](/pt-BR/reference/data-types/string)/[FixedString](/pt-BR/reference/data-types/fixedstring)                                                                                 |
+| Tipo BSON                                     | Tipo do ClickHouse                                                                                                                                                                              |
+| --------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `\x01` double                                 | [Float32/Float64](/pt-BR/reference/data-types/float)                                                                                                                                            |
+| `\x02` string                                 | [String](/pt-BR/reference/data-types/string)/[FixedString](/pt-BR/reference/data-types/fixedstring)                                                                                             |
+| `\x03` documento                              | [Map](/pt-BR/reference/data-types/map)/[Named Tuple](/pt-BR/reference/data-types/tuple)                                                                                                         |
+| `\x04` array                                  | [Array](/pt-BR/reference/data-types/array)/[Tuple](/pt-BR/reference/data-types/tuple)                                                                                                           |
+| `\x05` binary, subtipo binary `\x00`        | [String](/pt-BR/reference/data-types/string)/[FixedString](/pt-BR/reference/data-types/fixedstring)/[IPv6](/pt-BR/reference/data-types/ipv6)                                                    |
+| `\x05` binary, subtipo binary antigo `\x02` | [String](/pt-BR/reference/data-types/string)/[FixedString](/pt-BR/reference/data-types/fixedstring)                                                                                             |
+| `\x05` binary, subtipo uuid antigo `\x03`    | [UUID](/pt-BR/reference/data-types/uuid)                                                                                                                                                        |
+| `\x05` binary, subtipo uuid `\x04`           | [UUID](/pt-BR/reference/data-types/uuid)                                                                                                                                                        |
+| `\x07` ObjectId                               | [String](/pt-BR/reference/data-types/string)/[FixedString](/pt-BR/reference/data-types/fixedstring)                                                                                             |
+| `\x08` boolean                                | [Bool](/pt-BR/reference/data-types/boolean)                                                                                                                                                     |
+| `\x09` datetime                               | [DateTime64](/pt-BR/reference/data-types/datetime64)                                                                                                                                            |
+| `\x0A` valor NULL                             | [NULL](/pt-BR/reference/data-types/nullable)                                                                                                                                                    |
+| `\x0D` código JavaScript                      | [String](/pt-BR/reference/data-types/string)/[FixedString](/pt-BR/reference/data-types/fixedstring)                                                                                             |
+| `\x0E` símbolo                                | [String](/pt-BR/reference/data-types/string)/[FixedString](/pt-BR/reference/data-types/fixedstring)                                                                                             |
 | `\x10` int32                                  | [Int32/UInt32](/pt-BR/reference/data-types/int-uint)/[Decimal32](/pt-BR/reference/data-types/decimal)/[IPv4](/pt-BR/reference/data-types/ipv4)/[Enum8/Enum16](/pt-BR/reference/data-types/enum) |
-| `\x12` int64                                  | [Int64/UInt64](/pt-BR/reference/data-types/int-uint)/[Decimal64](/pt-BR/reference/data-types/decimal)/[DateTime64](/pt-BR/reference/data-types/datetime64)                                |
+| `\x12` int64                                  | [Int64/UInt64](/pt-BR/reference/data-types/int-uint)/[Decimal64](/pt-BR/reference/data-types/decimal)/[DateTime64](/pt-BR/reference/data-types/datetime64)                                      |
 
 Outros tipos BSON não são suportados. Além disso, o formato faz conversão entre diferentes tipos inteiros.
 Por exemplo, é possível inserir um valor BSON `int32` no ClickHouse como [`UInt8`](/pt-BR/reference/data-types/int-uint).
 
-Inteiros grandes e decimais, como `Int128`/`UInt128`/`Int256`/`UInt256`/`Decimal128`/`Decimal256`, podem ser convertidos de um valor BSON do tipo Binary com o subtipo binário `\x00`.
-Nesse caso, o formato valida se o tamanho dos dados binários é igual ao tamanho do valor esperado.
+Inteiros grandes e decimais, como `Int128`/`UInt128`/`Int256`/`UInt256`/`Int512`/`UInt512`/`Decimal128`/`Decimal256`/`Decimal512`, podem ser convertidos de um valor BSON do tipo Binary com o subtipo binary `\x00`.
+Nesse caso, o formato valida se o tamanho dos dados binary é igual ao tamanho do valor esperado.
 
 <Note>
   Este formato não funciona corretamente em plataformas Big-Endian.
 </Note>
 
 <div id="example-usage">
-  ## Exemplo de uso
+  ## Exemplo de uso {#example-usage}
 </div>
 
 <div id="inserting-data">
-  ### Inserção de dados
+  ### Inserção de dados {#inserting-data}
 </div>
 
 Usando um arquivo BSON com os dados a seguir, chamado `football.bson`:
@@ -125,7 +127,7 @@ INSERT INTO football FROM INFILE 'football.bson' FORMAT BSONEachRow;
 ```
 
 <div id="reading-data">
-  ### Leitura de dados
+  ### Leitura de dados {#reading-data}
 </div>
 
 Leia os dados usando o formato `BSONEachRow`:
@@ -141,7 +143,7 @@ FORMAT BSONEachRow
 </Tip>
 
 <div id="format-settings">
-  ## Configurações de formato
+  ## Configurações de formato {#format-settings}
 </div>
 
 | Configuração                                                                                                                                                                                    | Descrição                                                                                                 | Padrão  |
