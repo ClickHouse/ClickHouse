@@ -296,21 +296,24 @@ jobs:
               failed_jobs=$(echo "$jobs_raw" | jq -r '
                 .jobs[] | select(.conclusion == "failure") |
                 select(.name != "Config Workflow" and .name != "Finish Workflow") |
-                "\(.id)\t\(.name)"
+                "\(.id)\t\(.name)\t\(.name != "Code Review" and
+                  ([.steps[] | select(.name == "Run")] | length == 0 or .[0].conclusion == "skipped"))"
               ')
 
               real_failure=false
               if [ -n "$result_json" ] && [ -n "$failed_jobs" ]; then
                 consistent=true
-                while IFS=$'\t' read -r job_id job_name; do
+                while IFS=$'\t' read -r job_id job_name never_ran; do
                   [ -z "$job_name" ] && continue
                   # The S3 key names a pull request and a commit but no run, so two runs
                   # at one commit share this file: an entry describes this job only when
                   # its own "run_url" points at it. Anything else is unclassifiable.
-                  verdict=$(echo "$result_json" | jq -r \
+                  # A job that failed before its "Run" step never wrote its entry: its own steps classify it.
+                  verdict=$(echo "$result_json" | jq -r --arg never_ran "$never_ran" \
                     --arg name "$job_name" --arg job_url "$run_url/job/$job_id" '
                     [.results[]? | select(.name == $name)] | .[0] as $r |
-                    if $r == null then "foreign"
+                    if $never_ran == "true" then "infra"
+                    elif $r == null then "foreign"
                     elif ($r.ext.run_url // "") != $job_url then "foreign"
                     elif (["FAIL", "ERROR", "UNKNOWN", "XPASS", "DROPPED"]
                           | index($r.status)) == null then "foreign"
