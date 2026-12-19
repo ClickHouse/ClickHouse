@@ -5069,7 +5069,7 @@ bool InterpreterCreateQuery::isSetDefinerRequired(const String & definer, SQLSec
 }
 
 void InterpreterCreateQuery::processSQLSecurityOption(
-    ContextMutablePtr context_, ASTSQLSecurity & sql_security, bool is_materialized_view, LoadingStrictnessLevel mode, bool query_checked)
+    ContextMutablePtr context_, ASTSQLSecurity & sql_security, bool is_materialized_view, LoadingStrictnessLevel mode)
 {
     /// If no SQL security is specified, apply default from default_*_view_sql_security setting.
     if (!sql_security.type)
@@ -5113,7 +5113,7 @@ void InterpreterCreateQuery::processSQLSecurityOption(
     if (sql_security.definer)
     {
         auto definer_name = sql_security.definer->toString();
-        if (query_checked ? definer_name != current_user_name : isSetDefinerRequired(definer_name, *sql_security.type, context_))
+        if (isSetDefinerRequired(definer_name, *sql_security.type, context_))
             context_->checkAccess(AccessType::SET_DEFINER, definer_name);
 
         /// Not on `RESTORE`: users are restored after the tables, so the definer may not exist yet.

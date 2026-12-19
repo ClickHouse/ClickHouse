@@ -565,7 +565,7 @@ DEFINER = alice SQL SECURITY DEFINER;
 ```
 
 - A query run by a user, such as `INSERT` or a direct `SELECT`, runs the schema query as that user.
-- The definer needs `SELECT` on what the schema query reads. Naming another user requires the `SET DEFINER` privilege, and since version 26.12 so does naming yourself from a session limited by the `GRANTS` clause of its credential.
+- The definer needs `SELECT` on what the schema query reads. Naming another user requires the `SET DEFINER` privilege, and since version 27.1 so does naming yourself from a session limited by the `GRANTS` clause of its credential.
 - Qualify the tables of the schema query with their database: the consumer looks up a table without one in the server's default database.
 - To set the definer of an existing table, use `ALTER TABLE queue MODIFY SQL SECURITY DEFINER DEFINER = alice`. `MODIFY SQL SECURITY INVOKER` removes it.
 - A `format_schema` wins over a `kafka_schema`, and a value in the table definition wins over its named collection.

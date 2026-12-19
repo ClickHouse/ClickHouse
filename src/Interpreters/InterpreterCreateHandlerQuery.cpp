@@ -102,7 +102,7 @@ void checkAccessForStoredSQLSecurity(const ASTCreateHandlerQuery & handler, cons
     if (!sql_security.definer)
         return;
 
-    if (!isDefinerTheCurrentUser(sql_security, context))
+    if (!isDefinerTheCurrentUser(sql_security, context) || context->getAuthenticationGrants())
         context->checkAccess(AccessType::SET_DEFINER, sql_security.definer->toString());
 }
 
@@ -420,11 +420,7 @@ void InterpreterCreateHandlerQuery::checkAccessAndPrepareToStore(
     /// After the validation, so a rejected handler creates no definer clone of an ephemeral user.
     if (create.sql_security)
         InterpreterCreateQuery::processSQLSecurityOption(
-            current_context,
-            create.sql_security->as<ASTSQLSecurity &>(),
-            /* is_materialized_view= */ false,
-            mode,
-            /* query_checked= */ true);
+            current_context, create.sql_security->as<ASTSQLSecurity &>(), /* is_materialized_view= */ false, mode);
 }
 
 BlockIO InterpreterCreateHandlerQuery::execute()
@@ -493,12 +489,7 @@ BlockIO InterpreterCreateHandlerQuery::execute()
             if (!processed_sql_security)
             {
                 processed_sql_security = alter.sql_security->clone();
-                InterpreterCreateQuery::processSQLSecurityOption(
-                    current_context,
-                    processed_sql_security->as<ASTSQLSecurity &>(),
-                    /* is_materialized_view= */ false,
-                    LoadingStrictnessLevel::CREATE,
-                    /* query_checked= */ true);
+                InterpreterCreateQuery::processSQLSecurityOption(current_context, processed_sql_security->as<ASTSQLSecurity &>());
             }
             replaceHandlerSQLSecurity(merged, processed_sql_security->clone());
         }

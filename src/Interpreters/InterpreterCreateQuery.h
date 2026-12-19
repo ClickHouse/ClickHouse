@@ -143,13 +143,7 @@ public:
     static bool isSetDefinerRequired(const String & definer, SQLSecurityType type, const ContextPtr & context_);
 
     /// Check access right, validate definer statement and replace `CURRENT USER` with actual name.
-    /// `query_checked`: the caller checked the definer's query against the session (`CREATE HANDLER`), so it needs no `SET DEFINER`.
-    static void processSQLSecurityOption(
-        ContextMutablePtr context_,
-        ASTSQLSecurity & sql_security,
-        bool is_materialized_view = false,
-        LoadingStrictnessLevel mode = LoadingStrictnessLevel::CREATE,
-        bool query_checked = false);
+    static void processSQLSecurityOption(ContextMutablePtr context_, ASTSQLSecurity & sql_security, bool is_materialized_view = false, LoadingStrictnessLevel mode = LoadingStrictnessLevel::CREATE);
 
     /// Remove transaction metadata files (txn_version.txt and txn_version.txt.tmp) from all parts for a table.
     /// Both routes converting a table to a replicated engine call it: `ATTACH TABLE ... AS REPLICATED` and the

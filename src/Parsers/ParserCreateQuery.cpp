@@ -3622,7 +3622,7 @@ ALTER TABLE MODIFY SQL SECURITY { DEFINER | INVOKER | NONE } [DEFINER = { user |
 ```
 
 A `DEFINER` that is not the current user requires the `SET DEFINER` grant on that user, both when the view is created and with `MODIFY SQL SECURITY`.
-Since version 26.12, a session limited by the [`GRANTS` clause](/reference/statements/create/user#grants-clause) of its credential needs it for the current user too, for `SQL SECURITY DEFINER`.
+Since version 27.1, a session limited by the [`GRANTS` clause](/reference/statements/create/user#grants-clause) of its credential needs it for the current user too, for `SQL SECURITY DEFINER`.
 To change the query of a `SQL SECURITY DEFINER` or `SQL SECURITY NONE` view with [`ALTER TABLE ... MODIFY QUERY`](/reference/statements/alter/view#required-privileges), the same grants are necessary as to declare its SQL security.
 
 Since version 26.10, a normal view with `SQL SECURITY DEFINER` or `SQL SECURITY NONE` is read in full if it does more than select stored columns from one `MergeTree` table.

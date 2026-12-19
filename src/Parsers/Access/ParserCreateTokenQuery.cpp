@@ -179,7 +179,7 @@ what those sessions leave behind:
   expired. A view does this work with the rights of its
   [`DEFINER`](/reference/statements/create/view#sql_security), which is by default the user which created the
   view - the full rights of the user, not the rights which the `GRANTS` clause of the token left it with.
-  Since version 26.12, a session limited by a `GRANTS` clause can make its own user the definer only if
+  Since version 27.1, a session limited by a `GRANTS` clause can make its own user the definer only if
   `SET DEFINER` on that user is granted to the user and listed in the clause.
 
 A token which is allowed to create tables, views or dictionaries can therefore extend both of its limits in

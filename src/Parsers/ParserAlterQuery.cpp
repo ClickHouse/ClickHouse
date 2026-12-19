@@ -3719,7 +3719,7 @@ SELECT * FROM mv;
 `ALTER TABLE ... MODIFY QUERY` requires the `ALTER VIEW MODIFY QUERY` privilege on the view. The new query runs with the [SQL security](/reference/statements/create/view#sql_security) of the view, so the statement also requires the grants that are necessary to create a view with that SQL security:
 
 - `SQL SECURITY DEFINER` with a definer that is not the current user: `SET DEFINER` on that definer.
-- `SQL SECURITY DEFINER` with the current user as the definer, from a session limited by the [`GRANTS` clause](/reference/statements/create/user#grants-clause) of its credential: `SET DEFINER` on that user, since version 26.12.
+- `SQL SECURITY DEFINER` with the current user as the definer, from a session limited by the [`GRANTS` clause](/reference/statements/create/user#grants-clause) of its credential: `SET DEFINER` on that user, since version 27.1.
 - `SQL SECURITY NONE`: `ALLOW SQL SECURITY NONE`.
 
 When the same statement changes the SQL security with `MODIFY SQL SECURITY`, these grants are required for the new SQL security instead of the old one.
