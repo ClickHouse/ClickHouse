@@ -14,6 +14,7 @@
 #include <Processors/QueryPlan/CommonSubplanReferenceStep.h>
 #include <Processors/QueryPlan/LogicalExchangeStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
+#include <Processors/QueryPlan/LimitStep.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/SortingStep.h>
@@ -157,6 +158,7 @@ CascadesOptimizer::CascadesOptimizer(QueryPlan & query_plan_, const QueryPlanOpt
     addRule(createHashJoinImplementation());
     addRule(createDefaultImplementation());
     addRule(createDistributionPassthrough());
+    addRule(createUnionImplementation());
     addRule(createTwoStageAggregationTransformation());
     /// Registered conditionally: the rule can never apply when the setting is off,
     /// and the optimizer is built per query, so the gate belongs here.
@@ -211,6 +213,7 @@ std::pair<GroupId, ExpressionProperties> CascadesOptimizer::addGroup(QueryPlan::
         auto [child_group_id, _] = addGroup(*node.children.front());
         ExpressionProperties stripped_props;
         stripped_props.sorting = sorting_step->getSortDescription();
+        stripped_props.sorting_for_window = sorting_step->isWindowSorting();
         /// The stream layout the sort produced is part of the requirement: a plain sort
         /// merges each node's streams into one, a partitioned sort (the planner builds them
         /// for windows) keeps streams disjoint on the partition keys. A partitioned sort
@@ -416,6 +419,22 @@ static void dropBucketOrderOfPartialAggregationBelow(QueryPlan::Node * node)
         aggregating_step->setShouldProduceResultsInBucketOrder(false);
 }
 
+/// Puts a `LimitStep` above the per-node sort of a two-stage top-N when that sort is the root of the plan.
+/// The step makes the limit of each node explicit in the plan, so the part of the plan for a node has the same
+/// `Limit` over `Sorting` form as `ORDER BY ... LIMIT` on one node. It changes no rows and has the estimate of the sort.
+static void addLocalTopNLimitAbovePartialSort(QueryPlan & plan)
+{
+    const auto * sorting_step = typeid_cast<const SortingStep *>(plan.getRootNode()->step.get());
+    if (!sorting_step || !sorting_step->isPartialTopN())
+        return;
+
+    const auto sort_estimation = plan.getRootNode()->cost_estimation;
+    auto limit_step = std::make_unique<LimitStep>(plan.getCurrentHeader(), sorting_step->getLimit(), /*offset_=*/ 0);
+    limit_step->setStepDescription("local top-N");
+    plan.addStep(std::move(limit_step));
+    plan.getRootNode()->cost_estimation = sort_estimation;
+}
+
 QueryPlanPtr CascadesOptimizer::buildBestPlan(GroupId subtree_root_group_id, ExpressionProperties required_properties)
 {
     const auto & cost_config = memo.getContext().cost_config;
@@ -522,6 +541,7 @@ QueryPlanPtr CascadesOptimizer::buildBestPlan(GroupId subtree_root_group_id, Exp
                 .cost = frame.expression->cost->subtree_cost.total(cost_config),
                 .rows = memo.getGroup(frame.group_id)->statistics->estimated_row_count
             };
+        addLocalTopNLimitAbovePartialSort(*result);
         LOG_TEST(getLogger("buildBestPlan"), "Plan for group #{}:\n{}", frame.group_id, dumpQueryPlanShort(*result));
 
         if (frame.on_active_path)

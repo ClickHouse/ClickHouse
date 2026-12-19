@@ -62,7 +62,7 @@ bool aggregateFunctionPreservesNullPayload(const AggregateFunctionPtr & function
     /// substitution does not change which adapter is returned.
     auto nullable_argument_type = makeNullableSafe(argument_types[0]);
     if (!nullable_argument_type->isNullable())
-        nullable_argument_type = makeNullable(std::make_shared<DataTypeUInt8>());
+        nullable_argument_type = makeNullable(make_intrusive<DataTypeUInt8>());
 
     AggregateFunctionProperties properties;
     return function->getOwnNullAdapter(function, {nullable_argument_type}, function->getParameters(), properties) == function;
@@ -138,7 +138,7 @@ public:
             return;
 
         auto * function_node = node->as<FunctionNode>();
-        if (!function_node || !function_node->isAggregateFunction())
+        if (!function_node || !function_node->isAggregationCall())
             return;
 
         auto lower_name = Poco::toLower(function_node->getFunctionName());
@@ -202,7 +202,7 @@ public:
                 QueryTreeNodes new_arguments{2};
 
                 /// We need to preserve the output type from if(). Notice that the return type of count() is the same either way
-                if (if_arguments_nodes[1]->getResultType()->getName() != if_node->getResultType()->getName() && lower_name != "count")
+                if (!isSameType(*if_arguments_nodes[1]->getResultType(), *if_node->getResultType()) && lower_name != "count")
                 {
                     /// For constant arguments, directly convert to Nullable instead of
                     /// wrapping in _CAST. This avoids column name mismatches in distributed
@@ -251,7 +251,7 @@ public:
                 QueryTreeNodes new_arguments{2};
 
                 /// We need to preserve the output type from if(). Notice that the return type of count() is the same either way
-                if (if_arguments_nodes[2]->getResultType()->getName() != if_node->getResultType()->getName() && lower_name != "count")
+                if (!isSameType(*if_arguments_nodes[2]->getResultType(), *if_node->getResultType()) && lower_name != "count")
                 {
                     if (if_arguments_nodes[2]->as<ConstantNode>())
                     {

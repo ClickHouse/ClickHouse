@@ -23,13 +23,18 @@ from ..test_tools import TSV
 from google.protobuf.internal.encoder import _VarintBytes
 
 
-def get_kafka_producer(port, serializer, retries):
+def get_kafka_producer(port, serializer=None, retries=15, **kwargs):
+    # The constructor of `KafkaProducer` probes the broker version and gives up with
+    # `NoBrokersAvailable` when a single connection attempt does not complete within
+    # `api_version_auto_timeout_ms` (2 seconds). On a loaded machine that happens to a
+    # healthy broker too, so never construct a producer without retries.
     errors = []
     for _ in range(retries):
         try:
             producer = KafkaProducer(
                 bootstrap_servers="localhost:{}".format(port),
                 value_serializer=serializer,
+                **kwargs,
             )
             logging.debug("Kafka Connection establised: localhost:{}".format(port))
             return producer
@@ -78,45 +83,73 @@ def kafka_create_topic(
                 raise
 
 
-def kafka_delete_topic(admin_client, topic, max_retries=50):
-    # Retry the delete RPC on transient broker/controller errors, like kafka_create_topic.
-    # UnknownTopicOrPartitionError means the topic is absent, which is the requested end
-    # state, so it is not retried; the listing loop below is what confirms it.
-    result = None
+def _list_test_topics(admin_client):
+    return [topic for topic in admin_client.list_topics() if not topic.startswith("_")]
+
+
+def kafka_delete_topics(
+    admin_client, topics, max_retries=50, *, wait_retries=None, wait_for_all=False
+):
+    if not topics and not wait_for_all:
+        return
+
+    requested = set(topics)
+
+    def list_remaining():
+        if wait_for_all:
+            return _list_test_topics(admin_client)
+        return requested.intersection(admin_client.list_topics())
+
     retries = 0
-    while True:
+    while topics:
         try:
-            result = admin_client.delete_topics([topic])
+            admin_client.delete_topics(topics)
+            logging.debug(f"Requested deletion of topics {topics}")
             break
-        except kafka.errors.UnknownTopicOrPartitionError as e:
-            logging.debug(f"Topic {topic} is already absent: {e}")
-            break
-        except Exception as e:
-            retries += 1
-            time.sleep(0.5)
-            if retries < max_retries:
-                logging.warning(f"Failed to delete topic {e}")
-            else:
+        except kafka.errors.KafkaError as e:
+            if not (e.retriable or isinstance(e, kafka.errors.UnknownError)):
+                raise
+            if retries + 1 >= max_retries:
+                if isinstance(e, kafka.errors.UnknownTopicOrPartitionError):
+                    break  # Confirm absence below.
                 raise
 
-    if result is not None:
-        for deleted_topic, e in result.topic_error_codes:
-            if e == 0:
-                logging.debug(f"Topic {deleted_topic} deleted")
-            else:
-                logging.error(f"Failed to delete topic {deleted_topic}: {e}")
-
-    retries = 0
-    while True:
-        topics_listed = admin_client.list_topics()
-        logging.debug(f"TOPICS LISTED: {topics_listed}")
-        if topic not in topics_listed:
-            return
-        else:
+            logging.warning(f"Failed to delete topics {topics}: {e}")
             retries += 1
+
+        # kafka-python-ng raises only the first error in a batch. Refresh the
+        # metadata before retrying so we don't resubmit already deleted topics.
+        while True:
+            # During reconnect backoff, `list_topics` can wait forever in `ready(None)`.
             time.sleep(0.5)
-            if retries > max_retries:
-                raise Exception(f"Failed to delete topics {topic}, {result}")
+            try:
+                remaining = list_remaining()
+                break
+            except kafka.errors.KafkaError as e:
+                if not e.retriable or retries + 1 >= max_retries:
+                    raise
+                retries += 1
+
+        if not remaining:
+            return
+        topics = sorted(requested.intersection(remaining))
+
+    # Share the retry budget unless the caller sets a separate wait limit.
+    if wait_retries is None:
+        wait_retries = max_retries - retries
+    while True:
+        remaining = list_remaining()
+        if not remaining:
+            return
+        if wait_retries <= 0:
+            raise Exception(f"Failed to delete topics {sorted(remaining)}")
+        logging.debug(f"Waiting for topics to be deleted: {remaining}")
+        wait_retries -= 1
+        time.sleep(0.5)
+
+
+def kafka_delete_topic(admin_client, topic, max_retries=50):
+    kafka_delete_topics(admin_client, [topic], max_retries)
 
 
 @contextmanager
@@ -207,10 +240,7 @@ def kafka_produce_protobuf_messages(kafka_cluster, topic, start_index, num_messa
         msg.value = str(i)
         serialized_msg = msg.SerializeToString()
         data = data + _VarintBytes(len(serialized_msg)) + serialized_msg
-    producer = KafkaProducer(
-        bootstrap_servers="localhost:{}".format(kafka_cluster.kafka_port),
-        value_serializer=producer_serializer,
-    )
+    producer = get_kafka_producer(kafka_cluster.kafka_port, producer_serializer)
     producer.send(topic=topic, value=data)
     producer.flush()
     logging.debug(("Produced {} messages for topic {}".format(num_messages, topic)))
@@ -264,10 +294,7 @@ def kafka_produce_protobuf_messages_protobuflist(
     # Wrap with the envelope size prefix
     data = _VarintBytes(len(envelope_body)) + envelope_body
 
-    producer = KafkaProducer(
-        bootstrap_servers="localhost:{}".format(kafka_cluster.kafka_port),
-        value_serializer=producer_serializer,
-    )
+    producer = get_kafka_producer(kafka_cluster.kafka_port, producer_serializer)
     producer.send(topic=topic, value=data)
     producer.flush()
     logging.debug("Produced {} ProtobufList messages for topic {}".format(num_messages, topic))
@@ -276,9 +303,7 @@ def kafka_produce_protobuf_messages_protobuflist(
 def kafka_produce_protobuf_messages_no_delimiters(
     kafka_cluster, topic, start_index, num_messages
 ):
-    producer = KafkaProducer(
-        bootstrap_servers="localhost:{}".format(kafka_cluster.kafka_port)
-    )
+    producer = get_kafka_producer(kafka_cluster.kafka_port)
     for i in range(start_index, start_index + num_messages):
         msg = kafka_pb2.KeyValuePair()
         msg.key = i
@@ -297,10 +322,7 @@ def kafka_produce_protobuf_social(kafka_cluster, topic, start_index, num_message
         msg.timestamp = 1000000 + i
         serialized_msg = msg.SerializeToString()
         data = data + _VarintBytes(len(serialized_msg)) + serialized_msg
-    producer = KafkaProducer(
-        bootstrap_servers="localhost:{}".format(kafka_cluster.kafka_port),
-        value_serializer=producer_serializer,
-    )
+    producer = get_kafka_producer(kafka_cluster.kafka_port, producer_serializer)
     producer.send(topic=topic, value=data)
     producer.flush()
     logging.debug(("Produced {} messages for topic {}".format(num_messages, topic)))
@@ -316,10 +338,7 @@ def kafka_produce_protobuf_transaction_oneof(kafka_cluster, topic, start_index, 
         serialized_msg = tbuy.SerializeToString()
         data = data + _VarintBytes(len(serialized_msg)) + serialized_msg
 
-    producer = KafkaProducer(
-        bootstrap_servers="localhost:{}".format(kafka_cluster.kafka_port),
-        value_serializer=producer_serializer,
-    )
+    producer = get_kafka_producer(kafka_cluster.kafka_port, producer_serializer)
     producer.send(topic=topic, value=data)
     producer.flush()
     logging.debug(("Produced {} messages for topic {}".format(num_messages, topic)))
@@ -339,10 +358,6 @@ def avro_message(value):
         }
     )
     bytes_writer = io.BytesIO()
-    # writer = avro.io.DatumWriter(schema)
-    # encoder = avro.io.BinaryEncoder(bytes_writer)
-    # writer.write(value, encoder)
-
     # DataFileWrite seems to be mandatory to get schema encoded
     writer = avro.datafile.DataFileWriter(bytes_writer, avro.io.DatumWriter(), schema)
     if isinstance(value, list):
@@ -376,6 +391,19 @@ def avro_confluent_message(schema_registry_client, value):
         }
     )
     return serializer.encode_record_with_schema("test_subject", schema, value)
+
+
+def row_binary_message(key, value, declared_size=None):
+    """One `(key UInt64, value String)` row in `RowBinary`. `declared_size` replaces the length
+    prefix of `value`; the reader allocates that much before it reads the string."""
+    size = len(value) if declared_size is None else declared_size
+    prefix = bytearray()
+    while True:
+        byte, size = size & 0x7F, size >> 7
+        prefix.append(byte | (0x80 if size else 0))
+        if not size:
+            break
+    return key.to_bytes(8, "little") + bytes(prefix) + value
 
 
 def create_settings_string(settings):
@@ -574,39 +602,9 @@ def describe_consumer_group(kafka_cluster, name):
 def clean_test_database_and_topics(instance, cluster):
     instance.query("DROP DATABASE IF EXISTS test SYNC; CREATE DATABASE test;")
     admin_client = get_admin_client(cluster)
-
-    def get_topics_to_delete():
-        return [t for t in admin_client.list_topics() if not t.startswith("_")]
-
-    topics = get_topics_to_delete()
-    logging.debug(f"Deleting topics: {topics}")
-    # Retry the delete RPC on transient broker/controller errors, like kafka_create_topic.
-    retries = 0
-    while True:
-        try:
-            result = admin_client.delete_topics(topics)
-            break
-        except Exception as e:
-            retries += 1
-            time.sleep(0.5)
-            if retries < 50:
-                logging.warning(f"Failed to delete topics {e}")
-            else:
-                raise
-    for topic, error in result.topic_error_codes:
-        if error != 0:
-            logging.warning(f"Received error {error} while deleting topic {topic}")
-        else:
-            logging.info(f"Deleted topic {topic}")
-
-    retries = 0
-    topics = get_topics_to_delete()
-    while len(topics) != 0:
-        logging.info(f"Existing topics: {topics}")
-        if retries >= 5:
-            raise Exception(f"Failed to delete topics {topics}")
-        retries += 1
-        time.sleep(0.5)
+    kafka_delete_topics(
+        admin_client, _list_test_topics(admin_client), wait_retries=5, wait_for_all=True
+    )
 
 
 KAFKA_TOPIC_OLD = "old_t"
