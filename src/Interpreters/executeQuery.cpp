@@ -43,6 +43,9 @@
 #include <Parsers/ASTInsertQuery.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTCreateQuery.h>
+#include <Parsers/ASTDropQuery.h>
+#include <Parsers/ASTParallelWithQuery.h>
+#include <Interpreters/InterpreterDropQuery.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTShowProcesslistQuery.h>
@@ -1613,7 +1616,7 @@ void normalizeAnalyzerSettings(ASTPtr ast)
     }
 }
 
-/// Remove the resource-limit settings and the stream-like direct-select ban that executeASTFuzzerQueries
+/// Remove the resource-limit settings, the stream-like direct-select ban and the explicit-UUID mode that executeASTFuzzerQueries
 /// pins on the fuzz context, plus `profile` (it would re-apply a whole settings profile over them), from the
 /// query-level SETTINGS carriers of the fuzzed AST. These caps (row/time/memory/result/block-size
 /// limits) keep a single fuzzed query from running away. They are applied to the fuzz context up front, but
@@ -1638,6 +1641,7 @@ static void stripFuzzerSafetyLimitSettings(const ASTPtr & ast)
         "max_block_size",
         "min_insert_block_size_rows",
         "stream_like_engine_allow_direct_select",
+        "database_replicated_allow_explicit_uuid",
         "profile",
     };
 
@@ -2781,6 +2785,7 @@ static BlockIO executeQueryImpl(
     QueryProcessingStage::Enum stage,
     ReadBufferUniquePtr & istr,
     ASTPtr & out_ast,
+    ASTPtr & out_ast_for_fuzzer,
     ImplicitTransactionControlExecutorPtr implicit_tcl_executor,
     HTTPContinueCallback http_continue_callback,
     QueryResultDetails & result_details)
@@ -3877,6 +3882,10 @@ static BlockIO executeQueryImpl(
                 if (QueryPlanLogCapture::canCapturePlan(context, out_ast, query, internal))
                     context->enablePlanLogCapture(QueryPlanLogCapture::collectedStatisticsFromSettings(settings));
 
+                /// The fuzzer starts from the statement as sent, before the interpreter rewrites it in place
+                if (out_ast && !internal && static_cast<double>(settings[Setting::ast_fuzzer_runs]) > 0)
+                    out_ast_for_fuzzer = out_ast->clone();
+
                 if (out_ast)
                     interpreter = InterpreterFactory::instance().get(
                         out_ast,
@@ -4226,14 +4235,20 @@ static BlockIO executeQueryImpl(
 std::pair<std::shared_ptr<QueryFuzzer>, std::unique_lock<std::mutex>> getGlobalASTFuzzer()
 {
     static std::mutex mutex;
+    static std::shared_ptr<QueryFuzzer> fuzzer = []
+    {
 #if WITH_COVERAGE
-    /// Under LLVM coverage builds we use a fixed seed so that the set of AST mutations
-    /// (and therefore the set of branches taken inside `QueryFuzzer`) is stable run-to-run.
-    /// Without this, coverage of `QueryFuzzer.cpp` and friends flickers between coverage runs.
-    static std::shared_ptr<QueryFuzzer> fuzzer = std::make_shared<QueryFuzzer>(pcg64(0xC0FFEEULL));
+        /// Under LLVM coverage builds we use a fixed seed so that the set of AST mutations
+        /// (and therefore the set of branches taken inside `QueryFuzzer`) is stable run-to-run.
+        /// Without this, coverage of `QueryFuzzer.cpp` and friends flickers between coverage runs.
+        auto result = std::make_shared<QueryFuzzer>(pcg64(0xC0FFEEULL));
 #else
-    static std::shared_ptr<QueryFuzzer> fuzzer = std::make_shared<QueryFuzzer>(randomSeed());
+        auto result = std::make_shared<QueryFuzzer>(randomSeed());
 #endif
+        /// Each copy is dropped right after its statement, so later queries must not use its name.
+        result->register_fuzzed_tables = false;
+        return result;
+    }();
     return {fuzzer, std::unique_lock(mutex)};
 }
 
@@ -4273,6 +4288,82 @@ static bool isReadOnlyQuery(const ASTPtr & ast)
         || kind == IAST::QueryKind::Show
         || kind == IAST::QueryKind::Describe
         || kind == IAST::QueryKind::Exists;
+}
+
+/// Nothing else drops the databases and tables the fuzzer creates, so each one gets a UUID chosen here, to be found and dropped
+/// right after its statement. The statements of `PARALLEL WITH` and `EXECUTE AS` run as internal queries, which are not fuzzed
+/// on their own. A temporary table goes with the fuzzed query's session, and an `ATTACH` without a definition brings back an
+/// existing object with its own UUID.
+static VectorWithMemoryTracking<UUID> assignUUIDsToFuzzedCreates(const ASTPtr & ast)
+{
+    VectorWithMemoryTracking<UUID> uuids;
+    VectorWithMemoryTracking<ASTPtr> statements{ast};
+    while (!statements.empty())
+    {
+        auto statement = statements.back();
+        statements.pop_back();
+
+        if (statement->as<ASTParallelWithQuery>())
+            statements.insert(statements.end(), statement->children.rbegin(), statement->children.rend());
+        else if (const auto * execute_as = statement->as<ASTExecuteAsQuery>(); execute_as && execute_as->subquery)
+            statements.push_back(execute_as->subquery);
+        else if (auto * create = statement->as<ASTCreateQuery>(); create && !create->isTemporary())
+        {
+            /// For a database, a `SETTINGS` clause without `ENGINE` defines an `Atomic` one.
+            const bool has_definition = create->columns_list
+                || (create->storage && (create->storage->engine || (!create->table && create->storage->settings)));
+            if (!create->attach || has_definition)
+            {
+                /// A generated name can already belong to the seed or another table or view.
+                create->replace_table = false;
+                create->create_or_replace = false;
+                create->replace_view = false;
+                create->uuid = UUIDHelpers::generateV4();
+                uuids.push_back(create->uuid);
+            }
+        }
+    }
+    return uuids;
+}
+
+/// Drops the database or table the fuzzer created with this UUID, if it still exists, under its current name.
+static void dropFuzzedCopy(const UUID & uuid, const ContextPtr & context)
+{
+    try
+    {
+        auto drop = make_intrusive<ASTDropQuery>();
+        drop->kind = ASTDropQuery::Drop;
+        drop->if_exists = true;
+        drop->sync = true;
+        /// Checked under the DDL guard of the drop, so a later object with the same name is not dropped.
+        drop->uuid = uuid;
+        {
+            /// Released before the drop, which waits until nothing uses the table.
+            auto [database, table] = DatabaseCatalog::instance().tryGetByUUID(uuid);
+            if (!database)
+                return;
+            if (table)
+            {
+                const auto table_id = table->getStorageID();
+                drop->setDatabase(table_id.database_name);
+                drop->setTable(table_id.table_name);
+                drop->is_dictionary = table->isDictionary();
+            }
+            else
+                drop->setDatabase(database->getDatabaseName());
+        }
+
+        /// The server owns the copy, so it drops the copy with its own rights.
+        auto drop_context = Context::createCopy(context->getGlobalContext());
+        drop_context->makeQueryContext();
+        drop_context->setCurrentQueryId("");
+        drop_context->setSetting("ignore_drop_queries_probability", Field(0.0));
+        InterpreterDropQuery(drop, drop_context).execute();
+    }
+    catch (...)
+    {
+        tryLogCurrentException(getLogger("ASTFuzzer"), "Cannot drop a fuzzed copy");
+    }
 }
 
 
@@ -4401,6 +4492,8 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
         /// The DDL worker can run an ON CLUSTER query after the client's next query, so run it on this server only.
         removeOnClusterFromFuzzedQuery(fuzzed_ast);
 
+        const auto created_uuids = assignUUIDsToFuzzedCreates(fuzzed_ast);
+
         /// The fuzzer can produce structurally invalid ASTs (e.g. mismatched children counts)
         /// that cause crashes during formatting. Catch and skip those.
         String fuzzed_query;
@@ -4431,20 +4524,17 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
         ContextMutablePtr fuzz_session_context;
         ContextMutablePtr fuzz_context;
 
-        /// Everything this iteration owes once the query is over, on either outcome: the fuzzer state
-        /// it has to report the result to, and the transactions it has to release.
-        auto finish_iteration = [&](bool succeeded)
+        /// Everything this iteration owes once the query is over, on either outcome: the transactions
+        /// it has to release, and the copies it has to drop.
+        auto finish_iteration = [&]()
         {
             if (fuzz_context)
                 fuzz_context->setCurrentTransaction(NO_TRANSACTION_PTR);
             if (fuzz_session_context)
                 fuzz_session_context->setCurrentTransaction(NO_TRANSACTION_PTR);
 
-            if (!succeeded)
-            {
-                auto [fuzzer, lock] = getGlobalASTFuzzer();
-                fuzzer->notifyQueryFailed(fuzzed_ast);
-            }
+            for (const auto & uuid : created_uuids)
+                dropFuzzedCopy(uuid, context);
         };
 
         try
@@ -4487,6 +4577,8 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
             fuzz_context->setSetting("allow_experimental_parallel_reading_from_replicas", Field(UInt64(0)));
             /// A direct read of a stream-like table (Kafka, FileLog, ...) consumes its messages, which may belong to another session.
             fuzz_context->setSetting("stream_like_engine_allow_direct_select", Field(false));
+            /// A `CREATE` in `PARALLEL WITH` or `EXECUTE AS` keeps the UUID chosen above, so its copy is dropped.
+            fuzz_context->setSetting("database_replicated_allow_explicit_uuid", Field(UInt64(1)));
 
             /// Limit resources for each fuzzed query to prevent runaway execution.
             fuzz_context->setSetting("max_execution_time", Field(UInt64(10)));
@@ -4607,12 +4699,12 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
                 }
             }
 
-            finish_iteration(/*succeeded=*/true);
+            finish_iteration();
             base_ast = fuzzed_ast;
         }
         catch (const Exception & e)
         {
-            finish_iteration(/*succeeded=*/false);
+            finish_iteration();
             if (e.code() == ErrorCodes::AST_FUZZER_ORACLE_MISMATCH)
                 throw; /// Oracle mismatch — abort the fuzzer to make it visible in CI
             LOG_TRACE(logger, "Fuzzed query failed: {}", getCurrentExceptionMessage(/*with_stacktrace=*/false));
@@ -4620,7 +4712,7 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
         catch (...)
         {
             /// E.g. a Poco::Exception from a mutated URI: it must not fail the client's query, whose result is already sent.
-            finish_iteration(/*succeeded=*/false);
+            finish_iteration();
             LOG_TRACE(logger, "Fuzzed query failed: {}", getCurrentExceptionMessage(/*with_stacktrace=*/false));
         }
     }
@@ -4682,13 +4774,14 @@ std::pair<ASTPtr, BlockIO> executeQuery(
             /*should_throw*/ true);
 
     ASTPtr ast;
+    ASTPtr ast_for_fuzzer;
     BlockIO res;
     auto implicit_tcl_executor = std::make_shared<ImplicitTransactionControlExecutor>();
     ReadBufferUniquePtr no_input_buffer;
     QueryResultDetails local_result_details;
     if (!result_details)
         result_details = &local_result_details;
-    res = executeQueryImpl(query.data(), query.data() + query.size(), context, flags, stage, no_input_buffer, ast, implicit_tcl_executor, {}, *result_details);
+    res = executeQueryImpl(query.data(), query.data() + query.size(), context, flags, stage, no_input_buffer, ast, ast_for_fuzzer, implicit_tcl_executor, {}, *result_details);
     if (const auto * ast_query_with_output = dynamic_cast<const ASTQueryWithOutput *>(ast.get()))
     {
         String format_name = resolveOutputFormatName(context, ast_query_with_output);
@@ -4747,7 +4840,7 @@ std::pair<ASTPtr, BlockIO> executeQuery(
         });
     }
 
-    addASTFuzzerFinishCallback(res, ast, context, flags);
+    addASTFuzzerFinishCallback(res, ast_for_fuzzer ? ast_for_fuzzer : ast, context, flags);
 
     return std::make_pair(std::move(ast), std::move(res));
 }
@@ -5191,6 +5284,7 @@ void executeQuery(
     });
 
     ASTPtr ast;
+    ASTPtr ast_for_fuzzer;
     /// Declared before the pipeline and the output format that write into it, so it outlives them.
     std::unique_ptr<WriteBuffer> out_file_buf;
     WriteBuffer * out_file_forwarding_buf = nullptr;
@@ -5316,7 +5410,7 @@ void executeQuery(
 
     try
     {
-        streams = executeQueryImpl(begin, end, context, flags, QueryProcessingStage::Complete, istr, ast, implicit_tcl_executor, http_continue_callback, result_details);
+        streams = executeQueryImpl(begin, end, context, flags, QueryProcessingStage::Complete, istr, ast, ast_for_fuzzer, implicit_tcl_executor, http_continue_callback, result_details);
     }
     catch (...)
     {
@@ -5565,7 +5659,7 @@ void executeQuery(
         if (implicit_tcl_executor->transactionRunning())
             implicit_tcl_executor->commit(context);
 
-        run_ast_fuzzer = makeASTFuzzerRunner(ast, context, flags);
+        run_ast_fuzzer = makeASTFuzzerRunner(ast_for_fuzzer ? ast_for_fuzzer : ast, context, flags);
 
         /// Last, so a failure of anything above leaves the compressed file unfinished.
         if (out_file_buf)
