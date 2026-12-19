@@ -8,6 +8,7 @@
 #include <Columns/FilterDescription.h>
 #include <Common/iota.h>
 #include <Common/quoteString.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Core/Defines.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -23,6 +24,7 @@
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/SortNode.h>
 #include <Interpreters/ExpressionContainsArrayJoin.h>
+#include <Interpreters/ExpressionContainsColumnMatcher.h>
 #include <Planner/PlannerProjection.h>
 #include <Planner/PlannerProjectionAnalysis.h>
 #include <Parsers/ASTFunction.h>
@@ -751,7 +753,39 @@ ProjectionDescription ProjectionDescription::getMinMaxCountProjection(
 
 StoragePtr ProjectionDescription::createQuerySource(const StorageInMemoryMetadata & table_metadata) const
 {
-    return createProjectionQuerySource(table_metadata.getColumns(), MergeTreeData::createVirtuals(&table_metadata.partition_key));
+    const auto & columns = table_metadata.getColumns();
+    auto virtuals = MergeTreeData::createVirtuals(&table_metadata.partition_key);
+
+    if (findColumnMatcherInProjectionQuery(*query_ast))
+        return createProjectionQuerySource(columns, std::move(virtuals));
+
+    /// analysis drops some named columns from `required_columns` (an unused lambda argument, `NULL IN (b, 1)`), so a column is also kept
+    /// when the first piece of its name is a piece of an identifier of the query or of an ALIAS: the analyzer binds identifiers by that piece
+    IdentifierNameSet identifier_names;
+    query_ast->collectIdentifierNames(identifier_names);
+    for (const auto & column : columns)
+        if (column.default_desc.kind == ColumnDefaultKind::Alias && column.default_desc.expression)
+            column.default_desc.expression->collectIdentifierNames(identifier_names);
+    UnorderedSetWithMemoryTracking<String> identifier_pieces;
+    for (const auto & identifier_name : identifier_names)
+        for (const auto piece : std::views::split(identifier_name, '.'))
+            identifier_pieces.emplace(piece.begin(), piece.end());
+
+    UnorderedSetWithMemoryTracking<String> source_column_names;
+    for (const auto & column_name : required_columns)
+        if (auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column_name))
+            source_column_names.insert(column->getNameInStorage());
+
+    ColumnsDescription source_columns;
+    for (const auto & column : columns)
+        if (source_column_names.contains(column.name) || identifier_pieces.contains(column.name.substr(0, column.name.find('.')))
+            || column.default_desc.kind == ColumnDefaultKind::Alias || column.default_desc.kind == ColumnDefaultKind::Ephemeral)
+            source_columns.add(column);
+
+    /// the planner needs a table with a column
+    if (source_columns.getAllPhysical().empty())
+        return createProjectionQuerySource(columns, std::move(virtuals));
+    return createProjectionQuerySource(source_columns, std::move(virtuals));
 }
 
 Block ProjectionDescription::calculate(
