@@ -105,12 +105,13 @@ SELECT k, count() AS c FROM threshold_top_k_events GROUP BY k ORDER BY c DESC LI
 -- runs the aggregation derives them from its own plan (a deserialized plan is optimized again in
 -- `executeQuery` before it is turned into a pipeline). The session pins `serialize_query_plan = 0`
 -- above only to keep the local plan shape deterministic, not because the merge cannot survive it.
+-- Without `distributed_group_by_no_merge` the plan is serialized, and the one shard runs the whole query: nothing cancels it.
 CREATE TABLE threshold_top_k_events_dist AS threshold_top_k_events
     ENGINE = Distributed(test_shard_localhost, currentDatabase(), threshold_top_k_events, k);
 
 SELECT k, uniqExact(u) AS c FROM threshold_top_k_events_dist GROUP BY k ORDER BY c DESC LIMIT 10
     SETTINGS log_comment = '05043_ttkm_dist_serialized', serialize_query_plan = 1,
-        distributed_group_by_no_merge = 2, prefer_localhost_replica = 0 FORMAT Null;
+        distributed_group_by_no_merge = 0, prefer_localhost_replica = 0 FORMAT Null;
 
 SYSTEM FLUSH LOGS query_log;
 
@@ -127,12 +128,14 @@ ORDER BY log_comment;
 
 -- The shard's own query: as in `c_uniq_exact`, the conversion-stage selection serves the lone
 -- `uniqExact`, and the threshold merge yields to it.
+-- The last column: a shard that runs a shipped plan creates no interpreter, so it counts no `SelectQuery`.
 SELECT
     'dist_serialized',
     ProfileEvents['AggregationThresholdTopKMerges'] > 0,
     ProfileEvents['AggregationThresholdTopKMergedGroups'] > 0,
     ProfileEvents['AggregationThresholdTopKPrunedCells'] > 0,
-    ProfileEvents['AggregationBucketTopKConversions'] > 0
+    ProfileEvents['AggregationBucketTopKConversions'] > 0,
+    ProfileEvents['SelectQuery'] > 0
 FROM system.query_log
 -- The shard's own row runs on the connection's database, not on the test one; the test database
 -- is in the rewritten query text instead, and scopes this row to this copy of the test.
