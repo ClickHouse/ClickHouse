@@ -2,12 +2,15 @@
 #include <Interpreters/castColumn.h>
 #include <Functions/CastOverloadResolver.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeQBit.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeVariant.h>
+#include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/NullableUtils.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnDecimal.h>
@@ -55,8 +58,8 @@ static ColumnPtr getDateTime64RoundTripLossMap(
 
     const auto & values = assert_cast<const ColumnDecimal<DateTime64> &>(*source.column).getData();
     const auto & restored_values = assert_cast<const ColumnDecimal<DateTime64> &>(restored_nullable.getNestedColumn()).getData();
-    const auto & not_converted = converted_nullable.getNullMapData();
-    const auto & not_restored = restored_nullable.getNullMapData();
+    const UInt8 * not_converted = converted_nullable.getNullMapRawDataOrZeros();
+    const UInt8 * not_restored = restored_nullable.getNullMapRawDataOrZeros();
     auto result = ColumnUInt8::create(values.size());
     auto & loss_map = result->getData();
     for (size_t row = 0; row < values.size(); ++row)
@@ -88,6 +91,37 @@ static ColumnPtr getDateTime64ToScalarLossMap(
     return {};
 }
 
+/// Marks the values of a `Decimal` or `Time64` column that a cast to the non-composite type `to_type` changes: a `Bool` holds only
+/// zero and one, an integer or a smaller scale drops the low digits; a float and any other type need no check.
+template <typename DecimalType>
+static ColumnPtr getDecimalToScalarLossMap(const ColumnDecimal<DecimalType> & column, const DataTypePtr & to_type)
+{
+    using NativeType = typename DecimalType::NativeType;
+    const UInt32 scale = column.getScale();
+    const auto & values = column.getData();
+
+    if (isBool(to_type) || isSimpleAggregateFunctionOfBool(*to_type))
+    {
+        const NativeType one = DecimalUtils::scaleMultiplier<NativeType>(scale);
+        auto result = ColumnUInt8::create(values.size());
+        auto & loss_map = result->getData();
+        for (size_t row = 0; row < values.size(); ++row)
+            loss_map[row] = values[row].value != 0 && values[row].value != one;
+        return result;
+    }
+
+    const auto to_scale = isInteger(to_type) ? std::optional<UInt32>(0) : tryGetDecimalScale(*to_type);
+    if (!to_scale || *to_scale >= scale)
+        return {};
+
+    const NativeType dropped = DecimalUtils::scaleMultiplier<NativeType>(scale - *to_scale);
+    auto result = ColumnUInt8::create(values.size());
+    auto & loss_map = result->getData();
+    for (size_t row = 0; row < values.size(); ++row)
+        loss_map[row] = values[row].value % dropped != 0;
+    return result;
+}
+
 ColumnPtr getDateTime64CastLossMap(
     const ColumnWithTypeAndName & source, const DataTypePtr & target_type, InternalCastFunctionCache * cache)
 {
@@ -102,7 +136,8 @@ ColumnPtr getDateTime64CastLossMap(
     {
         const auto & nullable = assert_cast<const ColumnNullable &>(*column);
         /// An all-NULL source has no timestamp to check and needs no structural conversion.
-        if (countBytesInFilter(nullable.getNullMapData()) == nullable.size())
+        auto nulls = nullable.tryGetNullMapData();
+        if (nulls && countBytesInFilter(*nulls) == nullable.size())
             return {};
 
         auto loss_map = getDateTime64CastLossMap(
@@ -110,11 +145,14 @@ ColumnPtr getDateTime64CastLossMap(
         if (!loss_map)
             return {};
 
+        /// A column without a null map has no NULLs to exclude.
+        if (!nulls)
+            return loss_map;
+
         auto result = IColumn::mutate(std::move(loss_map));
         auto & values = assert_cast<ColumnUInt8 &>(*result).getData();
-        const auto & nulls = nullable.getNullMapData();
         for (size_t row = 0; row < values.size(); ++row)
-            values[row] &= !nulls[row];
+            values[row] &= !(*nulls)[row];
         return result;
     }
 
@@ -168,7 +206,7 @@ ColumnPtr getDateTime64CastLossMap(
             const auto & target_elements = to_map->getKeyValueTypes();
             for (size_t i = 0; i < 2; ++i)
                 result = mergeNullMaps(std::move(result), getDateTime64CastLossMap(
-                    {elements[i], from_tuple->getElements()[i], source.name}, std::make_shared<DataTypeArray>(target_elements[i]), cache));
+                    {elements[i], from_tuple->getElements()[i], source.name}, make_intrusive<DataTypeArray>(target_elements[i]), cache));
             return result;
         }
         return getDateTime64CastLossMap({column, from_type, source.name}, to_map->getNestedTypeWithUnnamedTuple(), cache);
@@ -202,11 +240,16 @@ ColumnPtr getDateTime64CastLossMap(
 
     if (const auto * from_array = typeid_cast<const DataTypeArray *>(from_type.get()))
     {
+        DataTypePtr to_element_type;
         if (const auto * to_array = typeid_cast<const DataTypeArray *>(to_type.get()))
+            to_element_type = to_array->getNestedType();
+        else if (const auto * to_qbit = typeid_cast<const DataTypeQBit *>(to_type.get()))
+            to_element_type = to_qbit->getElementType();
+        if (to_element_type)
         {
             const auto & array = assert_cast<const ColumnArray &>(*column);
             auto element_loss = getDateTime64CastLossMap(
-                {array.getDataPtr(), from_array->getNestedType(), source.name}, to_array->getNestedType(), cache);
+                {array.getDataPtr(), from_array->getNestedType(), source.name}, to_element_type, cache);
             if (!element_loss)
                 return {};
 
@@ -215,11 +258,26 @@ ColumnPtr getDateTime64CastLossMap(
             auto result = ColumnUInt8::create(array.size(), UInt8(0));
             auto & rows = result->getData();
             for (size_t row = 0; row < rows.size(); ++row)
-                for (size_t element = offsets[row - 1]; element < offsets[row]; ++element)
+                for (size_t element = offsets[static_cast<ssize_t>(row) - 1]; element < offsets[row]; ++element)
                     rows[row] |= values[element];
             return result;
         }
     }
+
+    if (isDecimal(from_type))
+    {
+        ColumnPtr loss_map;
+        callOnBasicType<void, false, false, true, false>(from_type->getTypeId(), [&](const auto & types)
+        {
+            using DecimalType = typename std::decay_t<decltype(types)>::RightType;
+            loss_map = getDecimalToScalarLossMap(assert_cast<const ColumnDecimal<DecimalType> &>(*column), to_type);
+            return true;
+        });
+        return loss_map;
+    }
+
+    if (isTime64(from_type))
+        return getDecimalToScalarLossMap(assert_cast<const ColumnDecimal<Time64> &>(*column), to_type);
 
     if (!typeid_cast<const DataTypeDateTime64 *>(from_type.get()))
         return {};
