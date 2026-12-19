@@ -427,7 +427,7 @@ String getNextIcebergExpireTimestamp(RandomGenerator & rg, FuzzConfig & fc)
 }
 
 std::unordered_map<String, CHSetting> performanceSettings
-    = {{"adaptive_aggregator_combine_arg_min_max", trueOrFalseSetting},
+    = {{"adaptive_aggregator_combine_rows", trueOrFalseSetting},
        {"adaptive_aggregator_disable_thaw", trueOrFalseSetting},
        {"allow_aggregate_partitions_independently", trueOrFalseSetting},
        {"allow_block_nested_loop_join", trueOrFalseSetting},
@@ -1181,6 +1181,8 @@ std::unordered_map<String, CHSetting> serverSettings = {
     {"except_default_mode", setSetting},
     {"exclude_materialize_skip_indexes_on_insert",
      CHSetting([](RandomGenerator & rg, FuzzConfig &) { return settingCombinations(rg, {"i0", "i1", "i2"}); }, {}, false)},
+    {"exclude_materialize_statistics_on_insert",
+     CHSetting([](RandomGenerator & rg, FuzzConfig &) { return settingCombinations(rg, {"c0", "c1", "c2"}); }, {}, false)},
     {"explain_query_plan_default",
      CHSetting(
          [](RandomGenerator & rg, FuzzConfig &)
@@ -1256,6 +1258,7 @@ std::unordered_map<String, CHSetting> serverSettings = {
     {"formatdatetime_parsedatetime_m_is_month_name", trueOrFalseSettingNoOracle},
     {"fsync_metadata", trueOrFalseSettingNoOracle},
     {"function_base58_max_input_size", CHSetting(highRange, {}, false)},
+    {"function_concat_appends_elements_to_arrays_and_tuples", trueOrFalseSettingNoOracle},
     {"function_date_trunc_return_type_behavior", trueOrFalseSettingNoOracle},
     {"function_json_value_return_type_allow_complex", trueOrFalseSettingNoOracle},
     {"function_json_value_return_type_allow_nullable", trueOrFalseSettingNoOracle},
@@ -1882,6 +1885,7 @@ static std::unordered_map<String, CHSetting> serverSettings2 = {
     {"optimize_count_from_files", trueOrFalseSetting},
     {"optimize_dry_run_check_part", trueOrFalseSettingNoOracle},
     {"optimize_extract_common_expressions", trueOrFalseSetting},
+    {"optimize_insert_select_in_order", trueOrFalseSettingNoOracle},
     {"optimize_min_equality_disjunction_chain_length",
      CHSetting(
          [](RandomGenerator & rg, FuzzConfig &) { return std::to_string(rg.randomInt<uint32_t>(0, 10)); }, {"0", "1", "5", "10"}, false)},
@@ -2439,6 +2443,7 @@ static std::unordered_map<String, CHSetting> serverSettings2 = {
     {"use_page_cache_lookahead_for_text_index", trueOrFalseSettingNoOracle},
     {"use_paimon_metadata_files_cache", trueOrFalseSetting},
     {"use_legacy_to_time", trueOrFalseSettingNoOracle},
+    {"use_lz4_library_compression", trueOrFalseSetting},
     {"use_lz4_library_decompression", trueOrFalseSetting},
     {"use_native_gcs", trueOrFalseSettingNoOracle},
     {"use_page_cache_for_disks_without_file_cache", trueOrFalseSetting},
@@ -2612,6 +2617,7 @@ void loadFuzzerServerSettings(const FuzzConfig & fc)
            "merge_tree_min_bytes_per_read_stream",
            "merge_tree_min_bytes_per_task_for_remote_reading",
            "min_bytes_before_external_group_by",
+           "min_bytes_before_external_sort",
            "min_bytes_to_use_direct_io",
            "min_bytes_to_use_mmap_io",
            "min_external_table_block_size_bytes",

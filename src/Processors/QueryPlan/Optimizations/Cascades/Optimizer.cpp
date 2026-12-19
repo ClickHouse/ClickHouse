@@ -12,6 +12,7 @@
 #include <Processors/QueryPlan/Optimizations/Cascades/ImplementationStrategy.h>
 #include <Processors/QueryPlan/CommonSubplanReferenceStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
+#include <Processors/QueryPlan/LimitStep.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/SortingStep.h>
@@ -408,6 +409,22 @@ static QueryPlanStepPtr cloneStepForBestPlan(const GroupExpression & expression)
     return step;
 }
 
+/// Puts a `LimitStep` above the per-node sort of a two-stage top-N when that sort is the root of the plan.
+/// The step makes the limit of each node explicit in the plan, so the part of the plan for a node has the same
+/// `Limit` over `Sorting` form as `ORDER BY ... LIMIT` on one node. It changes no rows and has the estimate of the sort.
+static void addLocalTopNLimitAbovePartialSort(QueryPlan & plan)
+{
+    const auto * sorting_step = typeid_cast<const SortingStep *>(plan.getRootNode()->step.get());
+    if (!sorting_step || !sorting_step->isPartialTopN())
+        return;
+
+    const auto sort_estimation = plan.getRootNode()->cost_estimation;
+    auto limit_step = std::make_unique<LimitStep>(plan.getCurrentHeader(), sorting_step->getLimit(), /*offset_=*/ 0);
+    limit_step->setStepDescription("local top-N");
+    plan.addStep(std::move(limit_step));
+    plan.getRootNode()->cost_estimation = sort_estimation;
+}
+
 QueryPlanPtr CascadesOptimizer::buildBestPlan(GroupId subtree_root_group_id, ExpressionProperties required_properties)
 {
     const auto & cost_config = memo.getContext().cost_config;
@@ -512,6 +529,7 @@ QueryPlanPtr CascadesOptimizer::buildBestPlan(GroupId subtree_root_group_id, Exp
                 .cost = frame.expression->cost->subtree_cost.total(cost_config),
                 .rows = memo.getGroup(frame.group_id)->statistics->estimated_row_count
             };
+        addLocalTopNLimitAbovePartialSort(*result);
         LOG_TEST(getLogger("buildBestPlan"), "Plan for group #{}:\n{}", frame.group_id, dumpQueryPlanShort(*result));
 
         if (frame.on_active_path)
