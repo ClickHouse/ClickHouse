@@ -1,0 +1,20 @@
+-- Identical records with a different order within the tied prediction.
+SELECT round(arrayNormalizedGini([0., 0., 1.], [1, 0, 0]).3, 12);
+SELECT round(arrayNormalizedGini([0., 0., 1.], [0, 1, 0]).3, 12);
+
+-- Equal predictions provide no ranking information.
+SELECT round(arrayNormalizedGini([7, 7, 7], [1, 2, 3]).3, 12);
+
+-- Tied groups at different ranks and non-binary labels, using non-constant arrays.
+SELECT round(arrayNormalizedGini(materialize([2, 1, 2, 1]), materialize([5, 1, 3, 2])).3, 12);
+SELECT round(arrayNormalizedGini(materialize([1, 2, 1, 2]), materialize([2, 3, 1, 5])).3, 12);
+
+-- Large differences in label magnitude should not make the result depend on tie order.
+SELECT arrayNormalizedGini([0., 0., 0., 1.], [1e16, 1., 1., 4.])
+    = arrayNormalizedGini([0., 0., 0., 1.], [1., 1., 1e16, 4.]);
+
+-- The sum of finite labels can remain finite after large positive and negative terms cancel.
+SELECT arrayNormalizedGini([1, 1, 1], [1e16, -1e16, 1.]).3;
+SELECT arrayNormalizedGini([1, 1, 1], [1., -1e16, 1e16]).3;
+SELECT arrayNormalizedGini([1, 1, 1, 1, 1], [1e308, -1e308, 1e308, -1e308, 1e308]).3;
+SELECT arrayNormalizedGini([1, 1, 1, 1, 1], [-1e308, -1e308, 1e308, 1e308, 1e308]).3;

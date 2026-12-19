@@ -13,6 +13,7 @@
 #include <Common/NaNUtils.h>
 
 #include <algorithm>
+#include <cmath>
 #include <numeric>
 #include <pdqsort.h>
 #include <Common/iota.h>
@@ -134,6 +135,22 @@ struct Impl
     }
 
 private:
+    /// Neumaier summation retains small terms when larger terms later cancel.
+    struct CompensatedSum
+    {
+        void add(Float64 value)
+        {
+            const Float64 next = sum + value;
+            correction += std::abs(sum) >= std::abs(value) ? (sum - next) + value : (value - next) + sum;
+            sum = next;
+        }
+
+        Float64 get() const { return sum + correction; }
+
+        Float64 sum = 0;
+        Float64 correction = 0;
+    };
+
     template <typename T1, typename T2>
     static std::tuple<Float64, Float64, Float64> calculateNormalizedGini(
         PaddedSpan<const T1> array1, size_t offset,
@@ -150,27 +167,67 @@ private:
             has_nan_prediction |= isNaN(array1[offset + i]);
 
         Float64 total_sum = std::accumulate(array2.begin(), array2.end(), 0.0);
+        Float64 label_scale = 1;
         Float64 random_gain_cumsum_ratio = 0.5 * static_cast<Float64>(array_size + 1);
 
         Float64 pred_gini = nan;
         if (!has_nan_prediction)
         {
-            auto sort_idx = sortIndexes(array1, offset, array_size);
+            auto sort_idx = sortIndexes(array1, offset, array2, array_size);
+            const auto same_prediction = [&](size_t lhs, size_t rhs) { return array1[offset + lhs] == array1[offset + rhs]; };
 
-            PODArrayWithStackMemory<T2, 1024> sorted_array2(array_size);
-            for (size_t i = 0; i < array_size; ++i)
-                sorted_array2[i] = array2[sort_idx[i]];
-
-            PODArrayWithStackMemory<Float64, 1024> pred_cumsum_ratio(array_size);
-
-            Float64 pred_cumsum = 0;
-            for (size_t i = 0; i < array_size; ++i)
+            bool use_compensated_sum = false;
+            if (std::adjacent_find(sort_idx.begin(), sort_idx.end(), same_prediction) != sort_idx.end())
             {
-                pred_cumsum += static_cast<Float64>(sorted_array2[i]) / total_sum;
-                pred_cumsum_ratio[i] = pred_cumsum;
+                Float64 max_abs_label = 0;
+                for (T2 label : array2)
+                    max_abs_label = std::max(max_abs_label, std::abs(static_cast<Float64>(label)));
+
+                if (std::isfinite(max_abs_label))
+                {
+                    /// Scaling all labels by the same power of two preserves the ratios and leaves room for the sum.
+                    constexpr Float64 scale = 0.5 / MAX_ARRAY_SIZE;
+                    if (max_abs_label > std::numeric_limits<Float64>::max() * scale)
+                        label_scale = scale;
+
+                    /// Use the same summation order for every permutation of the tied labels.
+                    CompensatedSum sum;
+                    for (size_t index : sort_idx)
+                        sum.add(static_cast<Float64>(array2[index]) * label_scale);
+                    total_sum = sum.get();
+                    use_compensated_sum = true;
+                }
             }
 
-            Float64 accumulate_pred_ratio = std::accumulate(pred_cumsum_ratio.begin(), pred_cumsum_ratio.end(), 0.0);
+            Float64 pred_cumsum = 0;
+            Float64 accumulate_pred_ratio = 0;
+            for (size_t begin = 0; begin < array_size;)
+            {
+                size_t end = begin + 1;
+                while (end < array_size && same_prediction(sort_idx[begin], sort_idx[end]))
+                    ++end;
+
+                Float64 group_ratio = 0;
+                if (use_compensated_sum && end - begin > 1)
+                {
+                    CompensatedSum sum;
+                    for (size_t i = begin; i < end; ++i)
+                        sum.add(static_cast<Float64>(array2[sort_idx[i]]) * label_scale);
+                    group_ratio = sum.get() / total_sum;
+                }
+                else
+                {
+                    for (size_t i = begin; i < end; ++i)
+                        group_ratio += (static_cast<Float64>(array2[sort_idx[i]]) * label_scale) / total_sum;
+                }
+
+                /// The average rank of a tie group gives a linear segment of the cumulative gain curve.
+                const auto group_size = static_cast<Float64>(end - begin);
+                accumulate_pred_ratio += group_size * pred_cumsum + (group_size + 1) * 0.5 * group_ratio;
+                pred_cumsum += group_ratio;
+                begin = end;
+            }
+
             pred_gini = (random_gain_cumsum_ratio - accumulate_pred_ratio) / static_cast<Float64>(array_size);
         }
 
@@ -180,7 +237,7 @@ private:
         Float64 ltv_cumsum = 0;
         for (size_t i = 0; i < array_size; ++i)
         {
-            ltv_cumsum += static_cast<Float64>(array2[i]) / total_sum;
+            ltv_cumsum += (static_cast<Float64>(array2[i]) * label_scale) / total_sum;
             ltv_cumsum_ratio[i] = ltv_cumsum;
         }
 
@@ -190,12 +247,18 @@ private:
         return std::make_tuple(pred_gini, gini_labels, pred_gini / gini_labels);
     }
 
-    template <typename T>
-    static PODArrayWithStackMemory<size_t, 1024> sortIndexes(PaddedSpan<const T> array, size_t offset, size_t array_size)
+    template <typename T1, typename T2>
+    static PODArrayWithStackMemory<size_t, 1024> sortIndexes(
+        PaddedSpan<const T1> predictions, size_t offset, const PODArrayWithStackMemory<T2, 1024> & labels, size_t array_size)
     {
         PODArrayWithStackMemory<size_t, 1024> idx(array_size);
         iota(idx.data(), idx.size(), size_t{0});
-        pdqsort(idx.begin(), idx.end(), [&array, offset](size_t i1, size_t i2) { return array[i1 + offset] < array[i2 + offset]; });
+        pdqsort(idx.begin(), idx.end(), [&](size_t lhs, size_t rhs)
+        {
+            if (predictions[offset + lhs] == predictions[offset + rhs])
+                return labels[lhs] < labels[rhs];
+            return predictions[offset + lhs] < predictions[offset + rhs];
+        });
         return idx;
     }
 };
