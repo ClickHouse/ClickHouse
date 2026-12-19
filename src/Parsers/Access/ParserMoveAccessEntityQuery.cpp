@@ -3,6 +3,7 @@
 #include <Parsers/Access/ParserRowPolicyName.h>
 #include <Parsers/Access/ASTRowPolicyName.h>
 #include <Parsers/Access/parseUserName.h>
+#include <Parsers/Access/parseAccessStorageName.h>
 #include <Parsers/CommonParsers.h>
 #include <Parsers/parseIdentifierOrStringLiteral.h>
 #include <base/range.h>

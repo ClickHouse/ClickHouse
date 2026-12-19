@@ -6,6 +6,7 @@
 #include <Parsers/Access/ParserUserNameWithHost.h>
 #include <Parsers/Access/ASTUserNameWithHost.h>
 #include <Parsers/Access/parseUserName.h>
+#include <Parsers/Access/parseAccessStorageName.h>
 #include <Parsers/CommonParsers.h>
 #include <Parsers/parseIdentifierOrStringLiteral.h>
 #include <Parsers/parseDatabaseAndTableName.h>

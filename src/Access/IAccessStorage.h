@@ -371,6 +371,4 @@ std::vector<std::pair<UUID, std::shared_ptr<const EntityClassT>>> IAccessStorage
     return entities;
 }
 
-bool parseAccessStorageName(IParser::Pos & pos, Expected & expected, String & storage_name);
-
 }
