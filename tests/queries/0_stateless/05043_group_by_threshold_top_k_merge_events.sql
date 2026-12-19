@@ -105,12 +105,13 @@ SELECT k, count() AS c FROM threshold_top_k_events GROUP BY k ORDER BY c DESC LI
 -- runs the aggregation derives them from its own plan (a deserialized plan is optimized again in
 -- `executeQuery` before it is turned into a pipeline). The session pins `serialize_query_plan = 0`
 -- above only to keep the local plan shape deterministic, not because the merge cannot survive it.
+-- `distributed_group_by_no_merge = 0` serializes the plan, and the one shard runs the whole query: nothing cancels it.
 CREATE TABLE threshold_top_k_events_dist AS threshold_top_k_events
     ENGINE = Distributed(test_shard_localhost, currentDatabase(), threshold_top_k_events, k);
 
 SELECT k, uniqExact(u) AS c FROM threshold_top_k_events_dist GROUP BY k ORDER BY c DESC LIMIT 10
     SETTINGS log_comment = '05043_ttkm_dist_serialized', serialize_query_plan = 1,
-        distributed_group_by_no_merge = 2, prefer_localhost_replica = 0 FORMAT Null;
+        distributed_group_by_no_merge = 0, prefer_localhost_replica = 0 FORMAT Null;
 
 SYSTEM FLUSH LOGS query_log;
 
