@@ -10,7 +10,7 @@
 #include <Poco/String.h>
 #include <Common/quoteString.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
-#include <Interpreters/InstrumentationManager.h>
+#include <Parsers/InstrumentationTypes.h>
 #include <IO/WriteBuffer.h>
 #include <IO/Operators.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>

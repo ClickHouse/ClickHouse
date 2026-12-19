@@ -12,7 +12,7 @@
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromString.h>
-#include <Interpreters/InstrumentationManager.h>
+#include <Parsers/InstrumentationTypes.h>
 #include <Common/Exception.h>
 #include <Common/ZooKeeper/ZooKeeperPathUtils.h>
 

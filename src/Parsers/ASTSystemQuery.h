@@ -12,7 +12,7 @@ namespace Poco::JSON { class Object; }
 #include "config.h"
 
 #if USE_XRAY
-#include <Interpreters/InstrumentationManager.h>
+#include <Parsers/InstrumentationTypes.h>
 #include <variant>
 #include <Common/VectorWithMemoryTracking.h>
 #endif
