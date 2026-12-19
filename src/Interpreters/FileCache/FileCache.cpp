@@ -105,6 +105,7 @@ namespace FailPoints
     extern const char file_cache_pause_before_do_eviction[];
     extern const char file_cache_simulate_evicting_segment[];
     extern const char file_cache_background_eviction_push_fail[];
+    extern const char file_cache_pause_free_space_keeping_after_size_read[];
     extern const char file_cache_background_eviction_pause_after_push[];
 }
 
@@ -1708,13 +1709,17 @@ std::unique_ptr<EvictionInfo> FileCache::collectFreeSpaceEvictionInfo(
     if (!size_to_evict && !elements_to_evict)
         return nullptr;
 
+    FailPointInjection::pauseFailPoint(FailPoints::file_cache_pause_free_space_keeping_after_size_read);
+
     auto eviction_info = main_priority->collectEvictionInfo(
         size_to_evict, elements_to_evict, /* reservee */nullptr,
         /* is_total_space_cleanup */true, getInternalOrigin(), lock);
 
     chassert(eviction_info);
     chassert(!eviction_info->hasHoldSpace());
-    chassert(eviction_info->requiresEviction());
+    /// Decrements do not take the state lock, so the queues may have been drained since `current_size` was read.
+    if (!eviction_info->requiresEviction())
+        return nullptr;
     return eviction_info;
 }
 
