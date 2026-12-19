@@ -39,7 +39,7 @@ SELECT formatQueryFromJSON($${"type":"SetQuery","changes":[{"name":"a","value":{
 --    resulting Array/Tuple/Map is then rejected by the reader's type-mismatch guard.
 SELECT formatQueryFromJSON($${"type":"SetQuery","changes":[{"name":"a","value":{"field_type":"Array_[Int64","value":"Array_[Int64_1, Int64_2]"}}]}$$); -- { serverError BAD_ARGUMENTS }
 SELECT formatQueryFromJSON($${"type":"SetQuery","changes":[{"name":"a","value":{"field_type":"Tuple_(Int64","value":"Tuple_(Int64_1, UInt64_2)"}}]}$$); -- { serverError BAD_ARGUMENTS }
-SELECT formatQueryFromJSON($${"type":"SetQuery","changes":[{"name":"a","value":{"field_type":"Map_('k', Int64","value":"Map_('k', Int64_2)"}}]}$$); -- { serverError BAD_ARGUMENTS }
+SELECT formatQueryFromJSON($${"type":"SetQuery","changes":[{"name":"a","value":{"field_type":"Map_(Tuple_('k', Int64","value":"Map_(Tuple_('k', Int64_2))"}}]}$$); -- { serverError BAD_ARGUMENTS }
 
 -- 7. Unterminated Array_/Tuple_/Map_ dumps: no closing bracket, so the element scan runs out
 --    of input.
@@ -50,4 +50,14 @@ SELECT formatQueryFromJSON($${"type":"SetQuery","changes":[{"name":"a","value":{
 -- 8. Trailing garbage after the closing bracket must not be silently ignored.
 SELECT formatQueryFromJSON($${"type":"SetQuery","changes":[{"name":"a","value":{"field_type":"Array_[Int64","value":"Array_[Int64_1] x"}}]}$$); -- { serverError CANNOT_RESTORE_FROM_FIELD_DUMP }
 SELECT formatQueryFromJSON($${"type":"SetQuery","changes":[{"name":"a","value":{"field_type":"Tuple_(Int64","value":"Tuple_(Int64_1) x"}}]}$$); -- { serverError CANNOT_RESTORE_FROM_FIELD_DUMP }
-SELECT formatQueryFromJSON($${"type":"SetQuery","changes":[{"name":"a","value":{"field_type":"Map_('k', Int64","value":"Map_('k', Int64_2) x"}}]}$$); -- { serverError CANNOT_RESTORE_FROM_FIELD_DUMP }
+SELECT formatQueryFromJSON($${"type":"SetQuery","changes":[{"name":"a","value":{"field_type":"Map_(Tuple_('k', Int64","value":"Map_(Tuple_('k', Int64_2)) x"}}]}$$); -- { serverError CANNOT_RESTORE_FROM_FIELD_DUMP }
+
+-- 9. A Map element must be a key-value tuple.
+SELECT formatQueryFromJSON($${"type":"SetQuery","changes":[{"name":"a","value":{"field_type":"Map_('k', Int64","value":"Map_('k', Int64_2)"}}]}$$); -- { serverError CANNOT_RESTORE_FROM_FIELD_DUMP }
+
+-- 10. A Map element read from a JSON-native `Map` field must be a key-value tuple as well.
+SELECT formatQueryFromJSON(parseQueryToJSON('SET SQL_a = {''k'':''v''}'));
+SELECT formatQueryFromJSON(replace(parseQueryToJSON('SET SQL_a = {''k'':''v''}'), '"value":[{"field_type":"String","value":"k"},{"field_type":"String","value":"v"}]', '"value":[]')); -- { serverError BAD_ARGUMENTS }
+SELECT formatQueryFromJSON(replace(parseQueryToJSON('SET SQL_a = {''k'':''v''}'), '"value":[{"field_type":"String","value":"k"},{"field_type":"String","value":"v"}]', '"value":[{"field_type":"String","value":"k"}]')); -- { serverError BAD_ARGUMENTS }
+SELECT formatQueryFromJSON(replace(parseQueryToJSON('SET SQL_a = {''k'':''v''}'), '{"field_type":"String","value":"v"}', '{"field_type":"String","value":"v"},{"field_type":"String","value":"w"}')); -- { serverError BAD_ARGUMENTS }
+SELECT formatQueryFromJSON(replace(parseQueryToJSON('SET SQL_a = {''k'':''v''}'), '{"field_type":"Tuple","value":[{"field_type":"String","value":"k"},{"field_type":"String","value":"v"}]}', '{"field_type":"String","value":"k"}')); -- { serverError BAD_ARGUMENTS }
