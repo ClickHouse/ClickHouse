@@ -17,10 +17,9 @@ static bool registered = false;
 [[maybe_unused]] static std::string configurationToString(const DictionaryConfigurationPtr & config)
 {
     const Poco::Util::XMLConfiguration & xml_config = dynamic_cast<const Poco::Util::XMLConfiguration &>(*config);
-    std::ostringstream oss;     // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    oss.exceptions(std::ios::failbit);
-    xml_config.save(oss);
-    return oss.str();
+    std::string result;
+    xml_config.saveToString(result);
+    return result;
 }
 
 TEST(ConvertDictionaryAST, SimpleDictConfiguration)
