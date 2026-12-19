@@ -213,10 +213,8 @@ public:
                 requests_to_schedule.pop_front();
             }
 
-            auto get_status_task = [this, req, thread_group = getCurrentThreadGroup()]() mutable
+            auto get_status_task = [this, req]() mutable
             {
-                ThreadGroupSwitcher switcher(thread_group, get_thread_name());
-
                 try
                 {
                     TStatus status;
@@ -265,7 +263,7 @@ public:
 
             try
             {
-                thread_pool.scheduleOrThrowOnError(std::move(get_status_task));
+                thread_pool.scheduleOrThrowOnError(attachedJob(get_thread_name(), std::move(get_status_task)));
             }
             catch (...)
             {

@@ -1,9 +1,9 @@
--- The merge of the adaptive aggregator converts each of its 256 buckets in units of about 16,384 groups. It
--- squashes the chunks of the units of a bucket into chunks of at least `max_block_size` rows, the last one
--- taking the rows left, so the processor after the merge takes few chunks. Units that each reach
--- `max_block_size` rows are passed on as they are. A result of aggregate states keeps a chunk per unit,
--- because squashing would copy the states one by one. Such a result is a partial one, or the final one of a
--- function like `sumState`.
+-- The merge of the adaptive aggregator converts each of its 256 buckets in units of about 16,384 groups. A
+-- unit converts into chunks of at most `max_block_size` rows, and one more row by which the conversion ends
+-- a chunk, and a merge source joins its chunks until the next one would pass `max_block_size` rows, so the
+-- processor after the merge takes few chunks. A result of aggregate states keeps a chunk per unit, because
+-- squashing would copy the states one by one. Such a result is a partial one, or the final one of a function
+-- like `sumState`.
 --
 -- `blockSize` and `rowNumberInBlock` show the chunks that the aggregation outputs: a chunk is counted at its
 -- first row, where `r = 0`. Every query also checks the rows themselves. The keys are unique, so every bucket
@@ -25,11 +25,10 @@ SET max_bytes_ratio_before_external_group_by = 0;
 SET max_rows_to_group_by = 0;
 
 -- 13,000,000 keys are 50,781 per bucket. With 5 producers a bucket has 4 partitions, and the merge takes it in
--- 4 units of about 12,695 groups. With `max_block_size = 30000` the first three units make a chunk of about
--- 38,085 rows, which reaches the block size, and the fourth unit is left and passed on alone: 2 chunks per
--- bucket, 512 in all.
-SELECT 'a run of units that reaches the block size, and a unit left over';
-SELECT countIf(r = 0), countIf(r = 0 AND b >= 30000), countIf(r = 0 AND b < 30000), count(), sum(c)
+-- 4 units of about 12,695 groups. With `max_block_size = 30000` two units make a chunk of about 25,390 rows,
+-- and a third one would take it past the block size: 2 chunks per bucket, 512 in all, each larger than a unit.
+SELECT 'units joined up to the block size';
+SELECT countIf(r = 0), minIf(b, r = 0) > 15000, maxIf(b, r = 0) <= 30000, count(), sum(c)
 FROM
 (
     SELECT blockSize() AS b, rowNumberInBlock() AS r, c
@@ -38,9 +37,10 @@ FROM
 SETTINGS max_threads = 5, max_block_size = 30000;
 
 -- 9,000,000 keys are 35,156 per bucket. With 2 producers a bucket has 2 partitions, and the merge takes it in
--- 2 units of about 17,578 groups. Both together stay below `max_block_size = 65409`, so the end of the bucket
--- closes their chunk: one chunk per bucket, 256 in all, each larger than the 32,768 groups that two units hold
--- at least. The squashed rows keep their columns aligned: every key comes with its count and its own string.
+-- 2 units of about 17,578 groups. Both together stay below `max_block_size = 65409`, and after the bucket
+-- their chunk holds more than the share of a block of one of the 2 output streams, so it goes out: one chunk
+-- per bucket, 256 in all, each larger than the 32,768 groups that two units hold at least. The squashed rows
+-- keep their columns aligned: every key comes with its count and its own string.
 SELECT 'the units of a bucket below the block size';
 SELECT countIf(r = 0), minIf(b, r = 0) > 32768, count(), sum(c), countIf(toUInt64(s) = k)
 FROM
@@ -50,10 +50,11 @@ FROM
 )
 SETTINGS max_threads = 2, max_block_size = 65409;
 
--- With `max_block_size = 15000` each of the same units reaches the block size alone, so it is passed on as it
--- is: 2 chunks per bucket, 512 in all.
-SELECT 'units that reach the block size alone';
-SELECT countIf(r = 0), minIf(b, r = 0) >= 15000, count(), sum(c)
+-- With `max_block_size = 15000` each of the same units passes the block size, so it converts into a chunk of
+-- 15,000 rows and the one more, and one of about 2,577 rows, which the next unit's first chunk would take past
+-- the block size: 4 chunks per bucket, 1024 in all, half of them a whole block.
+SELECT 'units that pass the block size';
+SELECT countIf(r = 0), countIf(r = 0 AND b >= 15000), maxIf(b, r = 0) <= 15001, count(), sum(c)
 FROM
 (
     SELECT blockSize() AS b, rowNumberInBlock() AS r, c
