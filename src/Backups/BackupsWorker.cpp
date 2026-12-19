@@ -598,7 +598,20 @@ struct BackupsWorker::BackupStarter
         /// process_list_element_holder is used to make an element in ProcessList live while BACKUP is working asynchronously.
         auto process_list_element = backup_context->getProcessListElement();
         if (process_list_element)
+        {
             process_list_element_holder = process_list_element->getProcessListEntry();
+            /// An ON CLUSTER initiator runs no pipelines, and its reservation could block the admission of its own host's query.
+            const bool is_on_cluster_initiator = on_cluster && !is_internal_backup;
+            if (!is_on_cluster_initiator)
+                process_list_element->keepMemoryReservation();
+        }
+    }
+
+    ~BackupStarter()
+    {
+        /// Not left to `~QueryStatus`, which runs with `ProcessList::mutex` locked when this is the last holder.
+        if (process_list_element_holder)
+            process_list_element_holder->getQueryStatus()->stopKeepingMemoryReservation();
     }
 
     std::pair<bool, BackupStatus> addInfo()
@@ -1301,7 +1314,20 @@ struct BackupsWorker::RestoreStarter
         /// process_list_element_holder is used to make an element in ProcessList live while BACKUP is working asynchronously.
         auto process_list_element = restore_context->getProcessListElement();
         if (process_list_element)
+        {
             process_list_element_holder = process_list_element->getProcessListEntry();
+            /// An ON CLUSTER initiator runs no pipelines, and its reservation could block the admission of its own host's query.
+            const bool is_on_cluster_initiator = on_cluster && !is_internal_restore;
+            if (!is_on_cluster_initiator)
+                process_list_element->keepMemoryReservation();
+        }
+    }
+
+    ~RestoreStarter()
+    {
+        /// Not left to `~QueryStatus`, which runs with `ProcessList::mutex` locked when this is the last holder.
+        if (process_list_element_holder)
+            process_list_element_holder->getQueryStatus()->stopKeepingMemoryReservation();
     }
 
     std::pair<bool, BackupStatus> addInfo()
