@@ -3742,13 +3742,31 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
     {
         VectorWithMemoryTracking<size_t> filtered_granules;
         MergeTreeIndexBulkGranulesPtr granules;
-        /// The first data mark of each granule read, the position of its partial disjunction results.
+        /// The first data mark of each range a granule covers, the positions of its partial disjunction results.
+        /// Those of granule `g` start at granule_range_begins[granule_range_begins_offsets[g]].
         VectorWithMemoryTracking<size_t> granule_range_begins;
+        VectorWithMemoryTracking<size_t> granule_range_begins_offsets;
         IMergeTreeIndexCondition::CreateUpdatePartialDisjunctionResultFn create_update_partial_disjunction_result_fn_for_granule;
         if (use_skip_indexes_for_disjunctions)
-            create_update_partial_disjunction_result_fn_for_granule = [&](size_t granule_num)
+            create_update_partial_disjunction_result_fn_for_granule = [&](size_t granule_num) -> KeyCondition::UpdatePartialDisjunctionResultFn
             {
-                return create_update_partial_disjunction_result_fn(granule_range_begins[granule_num]);
+                const size_t first = granule_range_begins_offsets[granule_num];
+                const size_t last = granule_num + 1 < granule_range_begins_offsets.size()
+                    ? granule_range_begins_offsets[granule_num + 1] : granule_range_begins.size();
+                if (last - first == 1)
+                    return create_update_partial_disjunction_result_fn(granule_range_begins[first]);
+
+                VectorWithMemoryTracking<KeyCondition::UpdatePartialDisjunctionResultFn> fns;
+                for (size_t j = first; j < last; ++j)
+                    if (auto fn = create_update_partial_disjunction_result_fn(granule_range_begins[j]))
+                        fns.push_back(std::move(fn));
+                if (fns.empty())
+                    return nullptr;
+                return [writers = std::move(fns)](size_t position, bool element_result, bool is_unknown)
+                {
+                    for (const auto & writer : writers)
+                        writer(position, element_result, is_unknown);
+                };
             };
 
         auto filter_granules = [&]
@@ -3758,6 +3776,12 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
             granules.reset();
         };
 
+        /// A granule shared with the previous range is read only once.
+        auto is_read_for_previous_range = [&](size_t i, size_t index_mark)
+        {
+            return i > 0 && index_mark == index_ranges[i].begin && index_mark + 1 == index_ranges[i - 1].end;
+        };
+
         size_t current_granule_num = 0;
         for (size_t i = 0; i < ranges_size; ++i)
         {
@@ -3765,15 +3789,20 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
 
             for (size_t index_mark = index_range.begin; index_mark < index_range.end; ++index_mark)
             {
-                if (query_status)
-                    query_status->throwIfKilled();
-                reader.read(index_mark, current_granule_num, granules);
+                if (!is_read_for_previous_range(i, index_mark))
+                {
+                    if (query_status)
+                        query_status->throwIfKilled();
+                    /// Evaluate the condition once at least DEFAULT_BLOCK_SIZE values are read, so a killed query stops between batches.
+                    if (granules && granules->numValues() >= DEFAULT_BLOCK_SIZE)
+                        filter_granules();
+                    reader.read(index_mark, current_granule_num, granules);
+                    ++current_granule_num;
+                    if (use_skip_indexes_for_disjunctions)
+                        granule_range_begins_offsets.push_back(granule_range_begins.size());
+                }
                 if (use_skip_indexes_for_disjunctions)
                     granule_range_begins.push_back(std::max(ranges[i].begin, index_mark * skip_index_granularity));
-                ++current_granule_num;
-                /// Evaluate the condition once at least DEFAULT_BLOCK_SIZE values are read, so a killed query stops between batches.
-                if (granules->numValues() >= DEFAULT_BLOCK_SIZE)
-                    filter_granules();
             }
         }
         if (granules)
@@ -3783,14 +3812,22 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
             return {res, read_hints};
 
         auto it = filtered_granules.begin();
-        current_granule_num = 0;
-        for (size_t i = 0; i < ranges_size; ++i)
+        /// The granule of the current mark is num_granules - 1.
+        size_t num_granules = 0;
+        for (size_t i = 0; i < ranges_size && it != filtered_granules.end(); ++i)
         {
             const MarkRange & index_range = index_ranges[i];
 
             for (size_t index_mark = index_range.begin; index_mark < index_range.end; ++index_mark)
             {
-                if (current_granule_num == *it)
+                if (!is_read_for_previous_range(i, index_mark))
+                {
+                    ++num_granules;
+                    if (*it + 1 < num_granules && ++it == filtered_granules.end())
+                        break;
+                }
+
+                if (*it + 1 == num_granules)
                 {
                     MarkRange data_range(
                         std::max(ranges[i].begin, index_mark * skip_index_granularity),
@@ -3800,17 +3837,8 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
                         res.push_back(data_range);
                     else
                         res.back().end = data_range.end;
-
-                    ++it;
-                    if (it == filtered_granules.end())
-                        break;
                 }
-
-                ++current_granule_num;
             }
-
-            if (it == filtered_granules.end())
-                break;
         }
     }
     else
