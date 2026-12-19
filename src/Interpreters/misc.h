@@ -3,6 +3,9 @@
 #include <Common/StringUtils.h>
 #include <Parsers/ASTFunction.h>
 
+#include <optional>
+#include <string_view>
+
 namespace DB
 {
 
@@ -40,6 +43,19 @@ inline bool functionIsDictGet(const std::string & name)
 {
     return startsWith(name, "dictGet") || (name == "dictHas") || (name == "dictIsIn") || startsWith(name, "naiveBayesClassifier");
 }
+
+inline std::optional<size_t> getDictionaryNameArgumentPosition(const std::string & name)
+{
+    if (functionIsDictGet(name))
+        return 0;
+    if (name == "assignCentroid")
+        return 1;
+    return {};
+}
+
+/// Whether a call of `name` in `ast` may resolve to a lambda: `name` is the alias of a lambda, e.g. in `WITH`, a lambda parameter,
+/// or the alias of a short identifier that may resolve to a lambda itself.
+bool mayResolveToLambda(const IAST & ast, std::string_view name);
 
 inline bool checkFunctionIsInOrGlobalInOperator(const ASTFunction & func)
 {

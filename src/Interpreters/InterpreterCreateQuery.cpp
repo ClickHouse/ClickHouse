@@ -3030,6 +3030,9 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     if (create.targets)
         create.targets->setCurrentDatabase(current_database);
 
+    /// Not on `RESTORE`: the restored definition must match the one in the backup.
+    const bool is_new_definition = !isReplayedTableDefinition(mode, create, getContext()) && !is_restore_from_backup;
+
     if (create.select && create.isView())
     {
         /// Query-construction settings (`select` / `filter` / `order` / `sort` / `limit` / `offset` /
@@ -3063,6 +3066,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
                 ? getContext()->getSettingsRef()[Setting::max_expanded_ast_elements].value
                 : 0);
         AddDefaultDatabaseVisitor visitor(getContext(), current_database);
+        visitor.setIsNewDefinition(is_new_definition, create);
         visitor.visit(*create.select);
     }
 
@@ -3075,6 +3079,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     if (create.columns_list)
     {
         AddDefaultDatabaseVisitor visitor(getContext(), current_database);
+        visitor.setIsNewDefinition(is_new_definition, create);
         visitor.visit(*create.columns_list);
     }
 
