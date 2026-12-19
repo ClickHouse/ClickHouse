@@ -3365,7 +3365,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         {
             bool distributed = function->isServerConstant() && scope.context->isDistributed();
             function_cache_key.emplace(function_node_ptr->getTreeHash({ .compare_aliases = false }), distributed);
-            function_base_cache = &functions_cache[*function_cache_key];
+            function_base_cache = &(*functions_cache)[*function_cache_key];
         }
     }
 
