@@ -1,0 +1,12 @@
+version 24.9.1: query accepted
+version 0.0.0: query accepted
+version 0.0.0, secondary query: query accepted
+version 0.0.0, revision 0: query accepted
+client_version_24_9_1	24	9	1	54484
+client_version_zero_initial	1	54484
+client_version_zero_revision_zero	1	54484
+client_version_zero_secondary	1	54484
+client_version_24_9_1	1	0
+client_version_zero_initial	1	0
+client_version_zero_revision_zero	1	0
+client_version_zero_secondary	1	0
