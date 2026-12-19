@@ -30,3 +30,5 @@ done | $CLICKHOUSE_CLIENT --multiquery | awk '
     /^---$/ { if (plan != "") plans[plan] = 1; plan = ""; next }
     /Clauses:/ { plan = plan $0 }
     END { if (plan != "") plans[plan] = 1; print "distinct plans:", length(plans) }'
+
+$CLICKHOUSE_CLIENT -q "DROP TABLE t"
