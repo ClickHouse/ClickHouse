@@ -226,7 +226,7 @@ ClickHouse 提供三种读取开放表格式的方式：表函数、表引擎，
     CREATE TABLE output_iceberg
     (
         url String,
-        cnt UInt64
+        cnt Int64
     )
     ENGINE = IcebergS3('https://your-bucket.s3.amazonaws.com/output/', 'access_key', 'secret_key')
     ```
@@ -234,7 +234,7 @@ ClickHouse 提供三种读取开放表格式的方式：表函数、表引擎，
     写入聚合后的结果：
 
     ```sql
-    SET allow_experimental_insert_into_iceberg = 1;
+    SET allow_insert_into_iceberg = 1;
 
     INSERT INTO output_iceberg
     SELECT
@@ -244,6 +244,10 @@ ClickHouse 提供三种读取开放表格式的方式：表函数、表引擎，
     GROUP BY url
     ORDER BY cnt DESC
     ```
+
+    <Note>
+      在 25.7 至 26.1 版本中，该设置名为 `allow_experimental_insert_into_iceberg`。
+    </Note>
 
     生成的 Iceberg 表可由任何兼容 Iceberg 的 engine 读取。
 
