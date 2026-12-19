@@ -4,6 +4,7 @@
 
 #include <Client/MessageWriteBuffer.h>
 #include <Client/ProgressTable.h>
+#include <Client/QueryResultPreviewDisplay.h>
 #include <Client/Suggest.h>
 #include <IO/CompressionMethod.h>
 #include <IO/Operators.h>
@@ -548,6 +549,7 @@ private:
     void onProgress(const Progress & value);
     void onTimezoneUpdate(const String & tz);
     void onData(Block & block, ASTPtr parsed_query);
+    void onPreviewData(Block & block, const ASTPtr & parsed_query);
     void onLogData(Block & block);
     void onTotals(Block & block, ASTPtr parsed_query);
     void onExtremes(Block & block, ASTPtr parsed_query);
@@ -563,6 +565,10 @@ private:
     void sendDataFromStdin(Block & sample, const ColumnsDescription & columns_description, ASTPtr parsed_query);
     void sendExternalTables(ASTPtr parsed_query);
 
+    /// The name of the output format of the query: of its `FORMAT` clause, of the extension of its
+    /// output file, of the settings or of the options of the client, as `initOutputFormat` uses it.
+    /// It is known before the first block of the result, so the previews of the result can follow it.
+    String getOutputFormatName(const ASTPtr & parsed_query) const;
     void initOutputFormat(const Block & block, ASTPtr parsed_query);
     void initLogsOutputStream();
 
@@ -771,6 +777,7 @@ protected:
     /// Replayed into output_format once it's available.
     Progress pending_progress;
     ProgressTable progress_table;
+    QueryResultPreviewDisplay query_result_preview_display;
     bool need_render_progress = true;
     bool need_render_progress_table = true;
     bool progress_table_toggle_enabled = true;

@@ -1,5 +1,6 @@
 #pragma once
 #include <Processors/QueryPlan/ITransformingStep.h>
+#include <Processors/QueryResultPreview.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Processors/TopKThresholdTracker.h>
 #include <Core/SortDescription.h>
@@ -175,7 +176,8 @@ public:
         bool skip_partial_sort = false,
         TopKThresholdTrackerPtr threshold_tracker = nullptr,
         bool sort_totals = false,
-        bool with_ties = false);
+        bool with_ties = false,
+        const QueryResultPreviewsSettings * query_result_previews_settings = nullptr);
 
     void serializeSettings(QueryPlanSerializationSettings & settings, UInt64 version) const override;
     void serialize(Serialization & ctx) const override;
@@ -231,7 +233,11 @@ private:
         QueryPipelineBuilder & pipeline,
         const Settings & sort_settings,
         const SortDescription & result_sort_desc,
-        UInt64 limit_, TopKThresholdTrackerPtr threshold_tracker, bool sort_totals, bool with_ties);
+        UInt64 limit_,
+        TopKThresholdTrackerPtr threshold_tracker,
+        bool sort_totals,
+        bool with_ties,
+        const QueryResultPreviewsSettings * query_result_previews_settings);
 
     void mergingSorted(
         QueryPipelineBuilder & pipeline,
@@ -248,7 +254,8 @@ private:
         const SortDescription & result_sort_desc,
         UInt64 limit_,
         QueryPipelineProcessorsCollector & collector,
-        bool skip_partial_sort = false);
+        bool skip_partial_sort = false,
+        const QueryResultPreviewsSettings * query_result_previews_settings = nullptr);
 
     Type type;
 

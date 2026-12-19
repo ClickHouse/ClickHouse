@@ -44,6 +44,7 @@ namespace ProfileEvents
     extern const Event ExternalSortCompressedBytes;
     extern const Event ExternalSortUncompressedBytes;
     extern const Event ExternalSortWritePart;
+    extern const Event ExternalSortMerge;
 }
 
 namespace DB
@@ -62,6 +63,9 @@ public:
     }
 
     String getName() const override { return "RemoveVirtualRowTransform"; }
+
+    /// Stateless with respect to preview chunks (see `QueryResultPreview.h`).
+    bool supportsQueryResultPreviews() const override { return true; }
 
     void transform(Chunk & chunk) override
     {
@@ -545,10 +549,28 @@ void SortingStep::mergingSorted(
 }
 
 void SortingStep::mergeSorting(
-    QueryPipelineBuilder & pipeline, const Settings & sort_settings, const SortDescription & result_sort_desc, UInt64 limit_, TopKThresholdTrackerPtr threshold_tracker, bool sort_totals, bool with_ties)
+    QueryPipelineBuilder & pipeline,
+    const Settings & sort_settings,
+    const SortDescription & result_sort_desc,
+    UInt64 limit_,
+    TopKThresholdTrackerPtr threshold_tracker,
+    bool sort_totals,
+    bool with_ties,
+    const QueryResultPreviewsSettings * query_result_previews_settings)
 {
     bool increase_sort_description_compile_attempts = !sort_totals;
     const size_t num_streams = sort_totals ? 1 : pipeline.getNumStreams();
+
+    /// Query result previews (see `QueryResultPreview.h`): only a sorting with a small enough
+    /// limit emits them - its accumulated top-N candidates form a meaningful intermediate result.
+    /// The sorting of the totals stream never does. Emission stays dormant until
+    /// `QueryPipeline::complete` proves the downstream path safe.
+    SortingQueryResultPreviewsPtr query_result_previews;
+    /// With `WITH TIES` the top-N candidates are not the result yet: the ties of the last row still follow.
+    if (!sort_totals && !with_ties && query_result_previews_settings && query_result_previews_settings->enabled && limit_
+        && (!query_result_previews_settings->max_result_rows || limit_ <= query_result_previews_settings->max_result_rows))
+        query_result_previews
+            = std::make_shared<SortingQueryResultPreviews>(*query_result_previews_settings, pipeline.getNumStreams());
 
     TemporaryDataOnDiskScopePtr tmp_data_on_disk = nullptr;
     if (auto data = Context::getGlobalContextInstance()->getSharedTempDataOnDisk())
@@ -599,8 +621,12 @@ void SortingStep::mergeSorting(
                 sort_settings.max_bytes_in_query_before_external_sort,
                 min_bytes_in_block_before_external_sort,
                 tmp_data_on_disk,
-                sort_settings.min_free_disk_space, sort_settings.max_external_merge_fan_in, threshold_tracker,
-                with_ties ? MergeSorter::Mode::WithTies : MergeSorter::Mode::PreserveRows);
+                sort_settings.min_free_disk_space,
+                sort_settings.max_external_merge_fan_in,
+                threshold_tracker,
+                with_ties ? MergeSorter::Mode::WithTies : MergeSorter::Mode::PreserveRows,
+                ProfileEvents::ExternalSortMerge,
+                query_result_previews);
         });
 }
 
@@ -612,7 +638,8 @@ void SortingStep::fullSortStreams(
     const bool skip_partial_sort,
     TopKThresholdTrackerPtr threshold_tracker,
     const bool sort_totals,
-    const bool with_ties)
+    const bool with_ties,
+    const QueryResultPreviewsSettings * query_result_previews_settings)
 {
     const auto sorted_stream_type = sort_totals ? QueryPipelineBuilder::StreamType::Totals : QueryPipelineBuilder::StreamType::Main;
 
@@ -643,7 +670,7 @@ void SortingStep::fullSortStreams(
             });
     }
 
-    mergeSorting(pipeline, sort_settings, result_sort_desc, limit_, threshold_tracker, sort_totals, with_ties);
+    mergeSorting(pipeline, sort_settings, result_sort_desc, limit_, threshold_tracker, sort_totals, with_ties, query_result_previews_settings);
 }
 
 /// With all-constant keys every row ties, so a merge drains its inputs one after another, and a fan-out
@@ -660,16 +687,26 @@ static bool allConstantMergeCanStall(const QueryPipelineBuilder & pipeline, cons
     return false;
 }
 
-void SortingStep::fullSort(QueryPipelineBuilder & pipeline, const SortDescription & result_sort_desc, const UInt64 limit_, QueryPipelineProcessorsCollector & collector, const bool skip_partial_sort)
+void SortingStep::fullSort(
+    QueryPipelineBuilder & pipeline,
+    const SortDescription & result_sort_desc,
+    const UInt64 limit_,
+    QueryPipelineProcessorsCollector & collector,
+    const bool skip_partial_sort,
+    const QueryResultPreviewsSettings * query_result_previews_settings)
 {
     scatterByPartitionIfNeeded(pipeline);
     scatter_stage = collector.detachProcessors(static_cast<size_t>(SortingStage::Scatter));
+
+    /// A partitioned sort produces per-partition orders, not one global order, so no previews.
+    if (!partition_by_description.empty())
+        query_result_previews_settings = nullptr;
 
     /// each stream keeps its ties, so the merge of the streams takes no limit
     const bool with_ties = usesLimitWithTies();
     fullSortStreams(
         pipeline, sort_settings, result_sort_desc, with_ties ? limit_with_ties : limit_, skip_partial_sort, threshold_tracker,
-        /*sort_totals=*/ false, with_ties);
+        /*sort_totals=*/ false, with_ties, query_result_previews_settings);
 
     addPerStreamLimitByIfNeeded(pipeline, result_sort_desc);
 
@@ -714,7 +751,7 @@ void SortingStep::fullSort(QueryPipelineBuilder & pipeline, const SortDescriptio
     }
 }
 
-void SortingStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &)
+void SortingStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & build_settings)
 {
     /// We consider that a caller has more information what type of sorting to apply.
     /// The type depends on constructor used to create sorting step.
@@ -791,7 +828,7 @@ void SortingStep::transformPipeline(QueryPipelineBuilder & pipeline, const Build
         return;
     }
 
-    fullSort(pipeline, result_description, limit, collector);
+    fullSort(pipeline, result_description, limit, collector, /*skip_partial_sort=*/false, &build_settings.query_result_previews);
     if (dataflow_cache_updater)
         pipeline.addSimpleTransform([&](const SharedHeader & header)
                                     { return std::make_shared<RuntimeDataflowStatisticsCollector>(header, dataflow_cache_updater); });

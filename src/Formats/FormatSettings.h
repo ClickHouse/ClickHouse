@@ -628,6 +628,10 @@ struct FormatSettings : FormatSettingsEnums
         /// In characters and lines, for the text.
         UInt64 text_width = 0;
         UInt64 text_height = 0;
+        /// The largest height of the text in lines, whatever `text_height` is; 0 means no limit.
+        /// It is not a setting: the client sets it for a chart that it draws in a part of the terminal
+        /// (a preview of the result below the progress bar).
+        UInt64 max_text_height = 0;
         /// In pixels, for the image.
         UInt64 image_width = 0;
         UInt64 image_height = 0;

@@ -111,6 +111,11 @@ ChartOutputFormat::ChartOutputFormat(WriteBuffer & out_, SharedHeader header_, c
             if (terminal_height > MIN_HEIGHT_UNICODE + 2)
                 height = std::min(height, terminal_height - 2);
         }
+
+        /// The chart has only a part of the terminal. A height that was chosen by the format stays such a height
+        /// (`auto_height`): the chart of a preview is laid out as the chart of the result is.
+        if (chart.max_text_height)
+            height = std::min(height, std::max<size_t>(chart.max_text_height, MIN_HEIGHT_UNICODE));
     }
     else
     {
@@ -359,6 +364,21 @@ A chart is also larger than requested if something has no place in it: the plot 
 and has a place for two labels of the vertical axis), the bars of many series of one value of X
 (a bar is not thinner than half a pixel of an image or one character of a text), or the key of the colors of a heatmap
 with the largest value after it.
+
+## Real-time previews {#real-time-previews}
+
+With the experimental setting `query_result_previews`, the chart is redrawn while the query runs:
+every preview of the result of a long-running aggregation or sorting with a limit is a complete chart of the intermediate result.
+
+- `clickhouse-client` and `clickhouse-local` draw it as text below the progress bar. The axes and the labels have a muted color,
+  the series keep their colors, and the chart of the result replaces it. It is a text that fits the terminal
+  even if the result is an image, for example, if it is written to a file with `INTO OUTFILE`.
+- The Web UI (`/play`) shows it in place of the result, faded, until the chart of the result replaces it.
+- Over the HTTP interface with a [framing format](/interfaces/framing-formats), every `preview` packet is a complete
+  document of the format: an image or a text, which replaces the previous one.
+
+The chart of a preview has the same roles of the columns and the same type as the chart of the result, but its scales
+are chosen by the intermediate values, so they change from one preview to the next.
 
 ## Limits {#limits}
 

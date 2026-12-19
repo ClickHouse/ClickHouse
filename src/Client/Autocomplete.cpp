@@ -465,6 +465,9 @@ bool Autocomplete::fetch(
             case Protocol::Server::Extremes:
             case Protocol::Server::Log:
             case Protocol::Server::ProfileEvents:
+            /// A user profile may enable `query_result_previews`, and the history query is eligible
+            /// for them. Previews are partial results that the final data supersedes: skip them.
+            case Protocol::Server::PreviewData:
                 continue;
 
             case Protocol::Server::Exception:

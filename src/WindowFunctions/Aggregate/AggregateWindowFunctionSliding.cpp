@@ -190,6 +190,7 @@ public:
             const Int64 to = findNextFrameChange(bounds, from, /*account_start=*/ true, /*account_end=*/ true);
             const Int64 frame_start = bounds.frame_start[from];
             const Int64 frame_end = bounds.frame_end[from];
+            Int64 added_rows = 0;
             if (frame_start != covered_start)
             {
                 state.recreate(function);
@@ -200,6 +201,7 @@ public:
                     aggregation.popRowsUntil(function, arguments, frame_start);
                     aggregation.pushRowsUntil(function, arguments, frame_end);
                     state.add(function, arguments, frame_start, aggregation.getCoveredBegin());
+                    added_rows = aggregation.getCoveredBegin() - frame_start;
                     aggregation.mergeTotalStateInto(function, state);
                     covered_end = aggregation.getCoveredEnd();
                 }
@@ -208,10 +210,11 @@ public:
             if (covered_end < frame_end)
             {
                 state.add(function, arguments, covered_end, frame_end);
+                added_rows += frame_end - covered_end;
                 covered_end = frame_end;
             }
 
-            state.insertResultInto(function, result);
+            state.insertResultInto(function, result, frame_end - frame_start, added_rows);
             for (Int64 row = from + 1; row < to; ++row)
                 result.insertRangeFrom(result, result.size() - 1, 1);
             from = to;

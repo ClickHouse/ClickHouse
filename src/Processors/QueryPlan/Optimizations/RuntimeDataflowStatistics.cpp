@@ -1,3 +1,4 @@
+#include <Processors/QueryResultPreview.h>
 #include <Core/ProtocolDefines.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Processors/QueryPlan/Optimizations/RuntimeDataflowStatistics.h>
@@ -301,6 +302,12 @@ RuntimeDataflowStatisticsCacheUpdater::KeyOrderProvider RuntimeDataflowStatistic
 
 void RuntimeDataflowStatisticsCacheUpdater::recordOutputChunk(const Chunk & chunk, const Block & header)
 {
+    /// Query result previews (see `QueryResultPreview.h`) are not part of the result and must not
+    /// be recorded into the dataflow statistics. The check is here and not in the callers, because
+    /// preview-capable transforms (for example, `ExpressionTransform`) call this method directly.
+    if (isQueryResultPreview(chunk))
+        return;
+
     chassert(chunk.getNumColumns() == header.columns());
     const auto & columns = chunk.getColumns();
     ColumnsWithTypeAndName cols;
@@ -444,6 +451,7 @@ RuntimeDataflowStatisticsCollector::RuntimeDataflowStatisticsCollector(
 
 void RuntimeDataflowStatisticsCollector::transform(Chunk & chunk)
 {
+    /// Query result previews are skipped by `recordOutputChunk` itself.
     if (updater)
         updater->recordOutputChunk(chunk, getOutputPort().getHeader());
 }

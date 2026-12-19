@@ -103,6 +103,7 @@
 #include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/QueryPlan.h>
+#include <Processors/QueryResultPreview.h>
 #include <Processors/Transforms/AddingDefaultsTransform.h>
 #include <QueryPipeline/QueryPipeline.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
@@ -680,6 +681,7 @@ ClientBase::ClientBase(
     , std_out(std::make_unique<AutoCanceledWriteBuffer<WriteBufferToStdout>>(out_fd_, stdout_is_broken))
     , progress_indication(in_fd_, err_fd_)
     , progress_table(in_fd_, err_fd_)
+    , query_result_preview_display(in_fd_, err_fd_)
 {
     stdin_is_a_tty = isTerminal(in_fd_);
     stdout_is_a_tty = isTerminal(out_fd_);
@@ -1080,8 +1082,74 @@ void ClientBase::onData(Block & block, ASTPtr parsed_query)
         if (!need_render_progress && select_into_file && !select_into_file_and_stdout)
             error_stream << "\r" << flush;
         std::unique_lock lock(tty_mutex);
-        progress_table.writeTable(*tty_buf, lock, progress_table_toggle_on.load(), progress_table_toggle_enabled, false);
+        if (progress_table.writeTable(*tty_buf, lock, progress_table_toggle_on.load(), progress_table_toggle_enabled, false))
+            query_result_preview_display.markOverpainted();
     }
+}
+
+
+void ClientBase::onPreviewData(Block & block, const ASTPtr & parsed_query)
+{
+    /// Real-time previews of the query result (the `query_result_previews` setting) are rendered
+    /// below the progress bar and fully replace one another; the region is cleared before any real
+    /// output. Non-interactive runs ignore them. The progress table occupies the same band of the
+    /// terminal, so previews stay hidden while it is toggled on.
+    /// Previews precede the result: once the real output has started, a preview is stale and
+    /// rendering it would resurrect rows that the result has already replaced.
+    /// A preview that arrives after the query is cancelled (e.g. while the end of an `INSERT` is
+    /// received) must not reappear after "Cancelling query".
+    if (!is_interactive || !tty_buf || written_first_block || cancelled)
+        return;
+
+    /// While the progress table is toggled on it owns this band of the terminal, so the preview is
+    /// not painted - but its state is still updated, otherwise toggling the table back off would
+    /// repaint a preview from before the toggle, or keep a preview that has since become empty.
+    const bool hidden_by_progress_table = need_render_progress_table && progress_table_toggle_on.load();
+
+    /// An empty preview says the intermediate result is empty at the moment (e.g. `HAVING`
+    /// filtered every row out), and a frame that does not fit the current terminal geometry cannot
+    /// be shown at all. Both replace the previous preview, which has to leave the screen: keeping it
+    /// would resurrect rows that are no longer the current intermediate result.
+    /// Rendering may fail on the values of a preview, e.g. on the memory limit of the query in
+    /// `clickhouse-local`, while the query itself succeeds: then the preview is dropped as one that
+    /// cannot be rendered.
+    bool has_new_preview = false;
+    if (block.rows() != 0)
+    {
+        try
+        {
+            /// A query whose result is going to be drawn as a chart has its previews drawn as charts.
+            const bool as_chart = boost::iequals(getOutputFormatName(parsed_query), "Chart");
+            has_new_preview = query_result_preview_display.setPreview(block, client_context, as_chart);
+        }
+        catch (const Exception & e)
+        {
+            if (!canDropQueryResultPreviewOnError(e, cancelled))
+                throw;
+        }
+    }
+
+    /// Toggling the progress table on does not repaint the terminal by itself, so the previous
+    /// preview stays on the screen until the table is painted over it (which `markOverpainted`
+    /// records). Erase it here if that has not happened yet; once the table owns the band this is
+    /// a no-op, so the table is not wiped out.
+    if (!has_new_preview || hidden_by_progress_table)
+    {
+        std::unique_lock lock(tty_mutex);
+        query_result_preview_display.clearPreviewOutput(*tty_buf, lock);
+    }
+
+    if (has_new_preview)
+    {
+        if (!hidden_by_progress_table)
+        {
+            std::unique_lock lock(tty_mutex);
+            query_result_preview_display.writePreview(*tty_buf, lock);
+        }
+        return;
+    }
+
+    query_result_preview_display.resetPreview();
 }
 
 
@@ -1097,6 +1165,11 @@ void ClientBase::onLogData(Block & block)
     {
         std::unique_lock lock(tty_mutex);
         progress_table.clearTableOutput(*tty_buf, lock);
+    }
+    if (tty_buf)
+    {
+        std::unique_lock lock(tty_mutex);
+        query_result_preview_display.clearPreviewOutput(*tty_buf, lock);
     }
     /// Logs can be unsorted, i.e. if they were combined from multiple servers (in case of distributed queries)
     {
@@ -1219,6 +1292,72 @@ void ClientBase::onProfileInfo(const ProfileInfo & profile_info)
 }
 
 
+String ClientBase::getOutputFormatName(const ASTPtr & parsed_query) const
+{
+    String format_name = default_output_format;
+    bool has_format_clause = false;
+    /// True when the output format was derived from an `INTO OUTFILE` file extension; like an explicit
+    /// format, it must not be overridden by the `default_format` setting fallback below.
+    bool outfile_format_from_extension = false;
+
+    /// The query can specify output format or output file.
+    if (const auto * query_with_output = dynamic_cast<const ASTQueryWithOutput *>(parsed_query.get()))
+    {
+        // We are writing to file, so default format is the same as in non-interactive mode.
+        if (query_with_output->out_file && is_interactive && is_default_format)
+            format_name = "TabSeparated";
+
+        if (query_with_output->format_ast != nullptr)
+        {
+            has_format_clause = true;
+            const auto & id = query_with_output->format_ast->as<ASTIdentifier &>();
+            format_name = id.name();
+
+            const bool ignore_null_for_explain = client_context->getSettingsRef()[Setting::ignore_format_null_for_explain];
+            if (boost::iequals(format_name, "Null") && parsed_query->as<ASTExplainQuery>() && ignore_null_for_explain)
+                format_name = default_output_format;
+        }
+        else if (query_with_output->out_file)
+        {
+            const auto & out_file = query_with_output->out_file->as<ASTLiteral &>().value.safeGet<std::string>();
+            auto format_from_file_name = FormatFactory::instance().tryGetFormatFromFileName(out_file);
+            if (format_from_file_name)
+            {
+                format_name = *format_from_file_name;
+                outfile_format_from_extension = true;
+            }
+        }
+    }
+
+    /// Mirror the server-side output-format precedence (`resolveOutputFormatName`): an explicit
+    /// `output_format` / `format` setting wins over the query `FORMAT` clause, and a
+    /// `default_format` setting is the fallback when the query has neither a `FORMAT` clause nor
+    /// an override. Without this, these settings (set via an in-query `SETTINGS` clause) were
+    /// ignored by the native client, which formatted from its own `default_output_format`.
+    {
+        const auto & format_settings_ref = client_context->getSettingsRef();
+        if (!format_settings_ref[Setting::output_format].value.empty())
+            format_name = format_settings_ref[Setting::output_format];
+        else if (!format_settings_ref[Setting::format].value.empty())
+            format_name = format_settings_ref[Setting::format];
+        /// ... only when the client itself was not given an explicit output format. `--output-format`,
+        /// `--format` and `--vertical` all set `is_default_format = false` (the last via
+        /// `default_output_format = "Vertical"`), and such an explicit choice must win over the
+        /// `default_format` *setting* — e.g. the display default the local client now seeds as a
+        /// setting. Without this guard, `clickhouse-local --vertical` is silently overridden by that
+        /// setting and prints TSV instead of Vertical.
+        else if (is_default_format && !has_format_clause && !outfile_format_from_extension
+            && !format_settings_ref[Setting::default_format].value.empty())
+            format_name = format_settings_ref[Setting::default_format];
+    }
+
+    if (has_vertical_output_suffix)
+        format_name = "Vertical";
+
+    return format_name;
+}
+
+
 void ClientBase::initOutputFormat(const Block & block, ASTPtr parsed_query)
 try
 {
@@ -1284,6 +1423,11 @@ try
                     std::unique_lock lock(tty_mutex);
                     progress_table.clearTableOutput(*tty_buf, lock);
                 }
+                if (tty_buf && (!select_into_file || select_into_file_and_stdout))
+                {
+                    std::unique_lock lock(tty_mutex);
+                    query_result_preview_display.clearPreviewOutput(*tty_buf, lock);
+                }
             }
         );
 
@@ -1291,11 +1435,6 @@ try
 
         select_into_file = false;
         select_into_file_and_stdout = false;
-        String current_format = default_output_format;
-        bool has_format_clause = false;
-        /// True when the output format was derived from an `INTO OUTFILE` file extension; like an explicit
-        /// format, it must not be overridden by the `default_format` setting fallback below.
-        bool outfile_format_from_extension = false;
         String non_empty_appended_file;
         /// The query can specify output format or output file.
         if (const auto * query_with_output = dynamic_cast<const ASTQueryWithOutput *>(parsed_query.get()))
@@ -1303,13 +1442,12 @@ try
             if (query_with_output->out_file && isEmbeeddedClient())
                 throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Out files are disabled when you are running client embedded into server.");
 
-            String out_file;
             if (query_with_output->out_file)
             {
                 select_into_file = true;
 
                 const auto & out_file_node = query_with_output->out_file->as<ASTLiteral &>();
-                out_file = out_file_node.value.safeGet<std::string>();
+                const String out_file = out_file_node.value.safeGet<std::string>();
 
                 std::string compression_method_string;
 
@@ -1362,58 +1500,12 @@ try
                     out_file_buf = std::make_unique<ForkWriteBuffer>(ForkWriteBuffer::WriteBufferPtrs{std::move(out_file_buf),
                         std::make_shared<WriteBufferToStdout>(stdout_fd, stdout_is_broken)});
                 }
-
-                // We are writing to file, so default format is the same as in non-interactive mode.
-                if (is_interactive && is_default_format)
-                    current_format = "TabSeparated";
             }
-            if (query_with_output->format_ast != nullptr)
-            {
-                has_format_clause = true;
-                if (has_vertical_output_suffix)
-                    throw Exception(ErrorCodes::CLIENT_OUTPUT_FORMAT_SPECIFIED, "Output format already specified");
-                const auto & id = query_with_output->format_ast->as<ASTIdentifier &>();
-                current_format = id.name();
-
-                const bool ignore_null_for_explain = client_context->getSettingsRef()[Setting::ignore_format_null_for_explain];
-                if (boost::iequals(current_format, "Null") && parsed_query->as<ASTExplainQuery>() && ignore_null_for_explain)
-                    current_format = default_output_format;
-            }
-            else if (query_with_output->out_file)
-            {
-                auto format_name = FormatFactory::instance().tryGetFormatFromFileName(out_file);
-                if (format_name)
-                {
-                    current_format = *format_name;
-                    outfile_format_from_extension = true;
-                }
-            }
+            if (query_with_output->format_ast != nullptr && has_vertical_output_suffix)
+                throw Exception(ErrorCodes::CLIENT_OUTPUT_FORMAT_SPECIFIED, "Output format already specified");
         }
 
-        /// Mirror the server-side output-format precedence (`resolveOutputFormatName`): an explicit
-        /// `output_format` / `format` setting wins over the query `FORMAT` clause, and a
-        /// `default_format` setting is the fallback when the query has neither a `FORMAT` clause nor
-        /// an override. Without this, these settings (set via an in-query `SETTINGS` clause) were
-        /// ignored by the native client, which formatted from its own `default_output_format`.
-        {
-            const auto & format_settings_ref = client_context->getSettingsRef();
-            if (!format_settings_ref[Setting::output_format].value.empty())
-                current_format = format_settings_ref[Setting::output_format];
-            else if (!format_settings_ref[Setting::format].value.empty())
-                current_format = format_settings_ref[Setting::format];
-            /// ... only when the client itself was not given an explicit output format. `--output-format`,
-            /// `--format` and `--vertical` all set `is_default_format = false` (the last via
-            /// `default_output_format = "Vertical"`), and such an explicit choice must win over the
-            /// `default_format` *setting* — e.g. the display default the local client now seeds as a
-            /// setting. Without this guard, `clickhouse-local --vertical` is silently overridden by that
-            /// setting and prints TSV instead of Vertical.
-            else if (is_default_format && !has_format_clause && !outfile_format_from_extension
-                && !format_settings_ref[Setting::default_format].value.empty())
-                current_format = format_settings_ref[Setting::default_format];
-        }
-
-        if (has_vertical_output_suffix)
-            current_format = "Vertical";
+        const String current_format = getOutputFormatName(parsed_query);
 
         bool logs_into_stdout = server_logs_file == "-";
         bool extras_into_stdout = need_render_progress || logs_into_stdout;
@@ -2423,6 +2515,11 @@ bool ClientBase::receiveAndProcessPacket(ASTPtr parsed_query, bool cancelled_)
                 onData(packet.block, parsed_query);
             return true;
 
+        case Protocol::Server::PreviewData:
+            if (!cancelled_)
+                onPreviewData(packet.block, parsed_query);
+            return true;
+
         case Protocol::Server::Progress:
             onProgress(packet.progress);
             return true;
@@ -2523,6 +2620,11 @@ void ClientBase::onEndOfStream()
     {
         std::unique_lock lock(tty_mutex);
         progress_table.clearTableOutput(*tty_buf, lock);
+    }
+    if (tty_buf)
+    {
+        std::unique_lock lock(tty_mutex);
+        query_result_preview_display.clearPreviewOutput(*tty_buf, lock);
     }
 
     if (output_format)
@@ -2649,11 +2751,28 @@ void ClientBase::onProfileEvents(Block & block)
             std::unique_lock lock(tty_mutex);
             progress_indication.writeProgress(*tty_buf, lock);
         }
-        if (need_render_progress_table && tty_buf && !cancelled)
+        /// The query result preview shares the terminal band below the progress bar with the
+        /// progress table and its toggle hint, and it is painted on top of the hint unless the table
+        /// is toggled on. A preview that is on the screen already covers the hint and needs no
+        /// repaint: erasing the band for the hint and painting the same frame again on every packet
+        /// is seen as flicker, the more so the larger the frame is (a chart is a frame of the
+        /// height of the terminal). It is repainted if something has taken it off the screen: the
+        /// progress table, the output of logs, or a change of the size of the terminal.
+        const bool preview_can_be_shown = tty_buf && !cancelled && !written_first_block
+            && !(need_render_progress_table && progress_table_toggle_on.load());
+        const bool preview_is_on_screen = preview_can_be_shown && query_result_preview_display.isOnScreen();
+
+        if (need_render_progress_table && tty_buf && !cancelled && !preview_is_on_screen)
         {
             bool toggle_enabled = getClientConfiguration().getBool("enable-progress-table-toggle", true);
             std::unique_lock lock(tty_mutex);
-            progress_table.writeTable(*tty_buf, lock, progress_table_toggle_on.load(), toggle_enabled, false);
+            if (progress_table.writeTable(*tty_buf, lock, progress_table_toggle_on.load(), toggle_enabled, false))
+                query_result_preview_display.markOverpainted();
+        }
+        if (preview_can_be_shown && !preview_is_on_screen)
+        {
+            std::unique_lock lock(tty_mutex);
+            query_result_preview_display.writePreview(*tty_buf, lock);
         }
 
         /// Read at the use site: the client config file is loaded after the command line
@@ -2678,6 +2797,11 @@ void ClientBase::onProfileEvents(Block & block)
                 {
                     std::unique_lock lock(tty_mutex);
                     progress_table.clearTableOutput(*tty_buf, lock);
+                }
+                if (tty_buf)
+                {
+                    std::unique_lock lock(tty_mutex);
+                    query_result_preview_display.clearPreviewOutput(*tty_buf, lock);
                 }
                 logs_out_stream->writeProfileEvents(block);
                 logs_out_stream->flush();
@@ -2718,6 +2842,11 @@ void ClientBase::resetOutput()
     {
         /// The terminal may be gone, e.g. a closed session of the client embedded into the server.
         handle_exception();
+    }
+    if (tty_buf)
+    {
+        std::unique_lock lock(tty_mutex);
+        query_result_preview_display.clearPreviewOutput(*tty_buf, lock);
     }
 
     /// Order is important: format, compression, file
@@ -3398,6 +3527,7 @@ void ClientBase::receiveLogsAndProfileEvents(ASTPtr parsed_query)
             || *packet_type == Protocol::Server::ProfileEvents
             || *packet_type == Protocol::Server::TimezoneUpdate
             || *packet_type == Protocol::Server::Data
+            || *packet_type == Protocol::Server::PreviewData
             || *packet_type == Protocol::Server::Totals
             || *packet_type == Protocol::Server::Extremes
             || *packet_type == Protocol::Server::ProfileInfo
@@ -3420,6 +3550,10 @@ bool ClientBase::receiveEndOfQueryForInsert(ASTPtr parsed_query)
         {
             case Protocol::Server::Data:
                 onData(packet.block, parsed_query);
+                break;
+
+            case Protocol::Server::PreviewData:
+                onPreviewData(packet.block, parsed_query);
                 break;
 
             case Protocol::Server::Totals:
@@ -3463,7 +3597,7 @@ bool ClientBase::receiveEndOfQueryForInsert(ASTPtr parsed_query)
 
             default:
                 throw NetException(ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER,
-                    "Unexpected packet from server (expected Exception, EndOfStream, Log, Progress, ProfileEvents, Data, Totals, Extremes or ProfileInfo. Got {})",
+                    "Unexpected packet from server (expected Exception, EndOfStream, Log, Progress, ProfileEvents, Data, PreviewData, Totals, Extremes or ProfileInfo. Got {})",
                     Protocol::Server::toString(packet.type));
         }
     }
@@ -3504,6 +3638,11 @@ void ClientBase::cancelQuery()
     {
         std::unique_lock lock(tty_mutex);
         progress_table.clearTableOutput(*tty_buf, lock);
+    }
+    if (tty_buf)
+    {
+        std::unique_lock lock(tty_mutex);
+        query_result_preview_display.clearPreviewOutput(*tty_buf, lock);
     }
 
     if (is_interactive)
@@ -3576,6 +3715,7 @@ void ClientBase::processParsedSingleQuery(
     written_first_block = false;
     progress_indication.resetProgress();
     progress_table.resetTable();
+    query_result_preview_display.resetPreview();
     profile_events.watch.restart();
 
     {
@@ -3867,6 +4007,11 @@ void ClientBase::processParsedSingleQuery(
         {
             std::unique_lock lock(tty_mutex);
             progress_table.clearTableOutput(*tty_buf, lock);
+        }
+        if (tty_buf)
+        {
+            std::unique_lock lock(tty_mutex);
+            query_result_preview_display.clearPreviewOutput(*tty_buf, lock);
         }
         logs_out_stream->writeProfileEvents(profile_events.last_block);
         logs_out_stream->flush();
@@ -7262,6 +7407,7 @@ Block ClientBase::fetchInternalQueryResult(
             case Protocol::Server::Extremes:
             case Protocol::Server::Log:
             case Protocol::Server::TimezoneUpdate:
+            case Protocol::Server::PreviewData:
             case Protocol::Server::PartUUIDs: continue;
 
             default:

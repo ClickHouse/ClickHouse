@@ -18,6 +18,7 @@
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/Set.h>
 #include <Processors/Chunk.h>
+#include <Processors/QueryResultPreview.h>
 #include <Processors/Formats/IInputFormat.h>
 #include <Storages/MergeTree/MarkRange.h>
 #include <Processors/Merges/Algorithms/ReplacingSortedAlgorithm.h>
@@ -529,6 +530,11 @@ void FilterTransform::removeFilterIfNeed(Columns & columns) const
         columns.erase(columns.begin() + filter_column_position);
 }
 
+bool FilterTransform::supportsQueryResultPreviews() const
+{
+    return !expression || canEvaluateOnQueryResultPreviews(expression->getActionsDAG());
+}
+
 void FilterTransform::applyConstantColumnsAfterFilter(Columns & columns, size_t num_rows) const
 {
     if (constant_columns_after_filter.empty() || num_rows == 0)
@@ -577,9 +583,39 @@ void FilterTransform::onCancel() noexcept
 void FilterTransform::transform(Chunk & chunk)
 {
     auto chunk_rows_before = chunk.getNumRows();
-    doTransform(chunk);
-    if (rows_filtered)
-        *rows_filtered += chunk_rows_before - chunk.getNumRows();
+    const auto preview = chunk.getChunkInfos().get<QueryResultPreviewInfo>();
+    if (!preview)
+    {
+        doTransform(chunk);
+        if (rows_filtered)
+            *rows_filtered += chunk_rows_before - chunk.getNumRows();
+        return;
+    }
+
+    /// A function may throw on the intermediate values of a preview (see `QueryResultPreview.h`).
+    /// Then the preview is dropped: nothing is pushed, not even an empty chunk, which would lose
+    /// the preview marker and reach the main output format as part of the real result.
+    try
+    {
+        doTransform(chunk);
+    }
+    catch (const Exception & e)
+    {
+        onQueryResultPreviewEvaluationError(e, *preview, isCancelled());
+        chunk.clear();
+        dropOutput();
+        return;
+    }
+
+    /// A preview is not a part of the result, so it is not accounted in `rows_filtered` and the
+    /// profile events of the filter (see `doTransform`): the real rows are counted anyway.
+
+    /// A preview replaces the previous one, so a preview that the filter (e.g. `HAVING`) empties
+    /// has to be delivered as well - dropping it would leave the previous, stale rows on the
+    /// screen. `ISimpleTransform` skips a chunk without columns, so give the empty preview the
+    /// columns of the output header; the chunk keeps its `QueryResultPreviewInfo`.
+    if (!chunk.hasColumns())
+        chunk.setColumns(getOutputPort().getHeader().cloneEmptyColumns(), 0);
 }
 
 namespace
@@ -643,6 +679,9 @@ void markRangesInfoPartiallyFiltered(Chunk & chunk)
 
 void FilterTransform::doTransform(Chunk & chunk)
 {
+    /// A query result preview is not a part of the result (see `QueryResultPreview.h`), so it does not
+    /// count in the statistics of the filter.
+    const bool is_query_result_preview = isQueryResultPreview(chunk);
     size_t num_rows_before_filtration = chunk.getNumRows();
     auto columns = chunk.detachColumns();
     DataTypes types;
@@ -676,7 +715,8 @@ void FilterTransform::doTransform(Chunk & chunk)
 
     if (constant_filter_description.always_true || on_totals || isVirtualRow(chunk))
     {
-        incrementProfileEvents(num_rows_before_filtration, columns);
+        if (!is_query_result_preview)
+            incrementProfileEvents(num_rows_before_filtration, columns);
         if (constant_filter_description.always_true && !on_totals && !isVirtualRow(chunk))
             applyConstantColumnsAfterFilter(columns, num_rows_before_filtration);
         removeFilterIfNeed(columns);
@@ -687,7 +727,8 @@ void FilterTransform::doTransform(Chunk & chunk)
     if (constant_filter_description.always_false)
     {
         writeIntoQueryConditionCache(chunk.getChunkInfos().get<MarkRangesInfo>());
-        incrementProfileEvents(0, {});
+        if (!is_query_result_preview)
+            incrementProfileEvents(0, {});
         return;
     }
 
@@ -748,7 +789,8 @@ void FilterTransform::doTransform(Chunk & chunk)
     else
         num_filtered_rows = filter_description->countBytesInFilter();
 
-    incrementProfileEvents(num_filtered_rows, columns);
+    if (!is_query_result_preview)
+        incrementProfileEvents(num_filtered_rows, columns);
 
     /// If the current block is completely filtered out, let's move on to the next one.
     if (num_filtered_rows == 0)
