@@ -429,35 +429,33 @@ static std::optional<ActionsAndName> trySplitSingleAndFilter(ActionsDAG & dag, c
 
 static VectorWithMemoryTracking<ActionsAndName> splitAndChainIntoMultipleFilters(ActionsDAG & dag, const std::string & filter_name, bool reorder)
 {
-    if (dag.hasNonDeterministicOrStatefulFunctions())
+    /// Filtering earlier rows can change both the block size and the representation of its columns.
+    static constexpr std::string_view BLOCK_DEPENDENT_FUNCTIONS[] =
     {
-        if (dag.hasStatefulFunctions())
-            return {};
+        "blockSize", "blockSerializedSize", "dumpColumnStructure", "isConstant",
+        "lowCardinalityKeys", "lowCardinalityIndices",
+    };
+    const std::function<bool(const IFunctionBase &)> unsafe_to_split = [](const IFunctionBase & function)
+    {
+        if (function.isStateful())
+            return true;
 
-        /// Filtering earlier rows changes the block these functions observe.
-        static constexpr std::string_view BLOCK_DEPENDENT_FUNCTIONS[] =
-        {
-            "blockSize", "blockSerializedSize", "dumpColumnStructure",
-            "lowCardinalityKeys", "lowCardinalityIndices",
-        };
-        const std::function<bool(const IFunctionBase &)> depends_on_block = [](const IFunctionBase & function)
-        {
-            if (function.isDeterministicInScopeOfQuery())
-                return false;
+        /// `isDeterministicInScopeOfQuery` would miss `isConstant`, which can observe a `ColumnConst` created by an earlier filter.
+        if (function.isDeterministic())
+            return false;
 
-            /// With an explicit seed, earlier rows advance the same random generator.
-            const auto name = function.getName();
-            return std::ranges::contains(BLOCK_DEPENDENT_FUNCTIONS, name)
-                || (name == "arrayShuffle" && function.getArgumentTypes().size() == 2)
-                || (name == "arrayPartialShuffle" && function.getArgumentTypes().size() == 3);
-        };
-        if (std::ranges::any_of(dag.getNodes(), [&](const ActionsDAG::Node & node)
-        {
-            return (node.type == ActionsDAG::ActionType::FUNCTION && depends_on_block(*node.function_base))
-                || ActionsDAG::hasUnsafeHiddenLambdaBody(node, depends_on_block);
-        }))
-            return {};
-    }
+        /// With an explicit seed, earlier rows advance the same random generator.
+        const auto name = function.getName();
+        return std::ranges::contains(BLOCK_DEPENDENT_FUNCTIONS, name)
+            || (name == "arrayShuffle" && function.getArgumentTypes().size() == 2)
+            || (name == "arrayPartialShuffle" && function.getArgumentTypes().size() == 3);
+    };
+    if (std::ranges::any_of(dag.getNodes(), [&](const ActionsDAG::Node & node)
+    {
+        return (node.type == ActionsDAG::ActionType::FUNCTION && unsafe_to_split(*node.function_base))
+            || ActionsDAG::hasUnsafeHiddenLambdaBody(node, unsafe_to_split);
+    }))
+        return {};
 
     VectorWithMemoryTracking<ActionsAndName> res;
 
