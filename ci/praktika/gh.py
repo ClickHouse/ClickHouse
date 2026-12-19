@@ -1,3 +1,4 @@
+import base64
 import dataclasses
 import html
 import json
@@ -30,7 +31,30 @@ def _elide(text, limit=_GH_DIAGNOSTIC_FIELD_LIMIT):
     return f"{text[:limit]}...(+{len(text) - limit} chars elided)"
 
 
+def _issue_search_query(terms):
+    """Build an ANDed GitHub search query: each multi-part name becomes a phrase of its parts."""
+    parts_list = []
+    for term in terms:
+        parts = [p for p in re.split(r"[^0-9A-Za-z]+", term) if p]
+        if len(parts) == 1:
+            parts_list.append(parts[0])
+        elif parts:
+            parts_list.append('"' + " ".join(parts) + '"')
+    if not parts_list:
+        raise ValueError(f"No searchable word in terms: {terms}")
+    return " ".join(parts_list)
+
+
 class GH:
+    _changed_file_statuses_cache: Dict[str, Dict[str, str]] = {}
+
+    class FileStatus:
+        ADDED = "added"
+        COPIED = "copied"
+        MODIFIED = "modified"
+        REMOVED = "removed"
+        RENAMED = "renamed"
+        RENAMED_FROM = "renamed_from"
 
     @dataclasses.dataclass
     class GHIssue:
@@ -76,8 +100,17 @@ class GH:
         url: str
         context: str
 
+    PUSH_MAX_COMMITS = 50  # bound of the push walk; the merge queue merges at most 5 entries at once
+    COMMIT_FILES_LIMIT = 3000  # GitHub lists at most 3000 files of a commit, over all pages
+
     @classmethod
-    def get_changed_files(cls, strict=False) -> List[str]:
+    def get_changed_file_statuses(cls, strict=False) -> Optional[Dict[str, str]]:
+        """Changed path -> status, fetched once from GitHub file metadata.
+
+        Current file paths keep GitHub's own status values. For renames, the old
+        path is also included as ``renamed_from`` so callers that only consume
+        ``changed_files`` still see both sides of the rename.
+        """
         info = Info()
         res = None
 
@@ -96,14 +129,6 @@ class GH:
         assert repo_name
         print(repo_name)
 
-        # Include both sides of renames: .filename is the destination path and
-        # .previous_filename (REST API only, absent for non-renames) is the
-        # source path. Without the source path a rename out of a watched
-        # directory is invisible to consumers such as job filtering and the
-        # read-only docs guard. Rename sources do not exist in the checkout at
-        # HEAD, same as deleted files, which were always included.
-        jq_both_sides = ".filename, (.previous_filename // empty)"
-
         # In a merge-queue run PR_NUMBER is 0, but the queue entry is built for
         # exactly one PR (parsed from the merge group head ref). Use that PR's
         # paginated files list: the merge group SHA is a merge commit, and the
@@ -116,7 +141,7 @@ class GH:
                 # head ref. Falling back to `repos/{repo}/commits/{sha}` would
                 # reintroduce the 300-entry cap this branch exists to avoid, so a
                 # large PR could silently lose changed test files and turn the
-                # merge-queue flaky check into a false green. Fail closed instead:
+                # merge-queue targeted checks into a false green. Fail closed instead:
                 # a merge-queue run always corresponds to exactly one PR, so a
                 # missing linked PR number is a real fault, not a skip condition.
                 raise RuntimeError(
@@ -125,16 +150,29 @@ class GH:
                     "capped commits API for changed-file detection."
                 )
 
+        before = info.env.PUSH_BEFORE_SHA if info.is_push_event and pr_number <= 0 else ""
         if pr_number > 0:
-            command = (
-                f"gh api repos/{repo_name}/pulls/{pr_number}/files "
-                f"--paginate --jq '.[] | {jq_both_sides}'"
-            )
+            command = f"gh api repos/{repo_name}/pulls/{pr_number}/files --paginate"
+            cache_key = f"pr:{repo_name}:{pr_number}"
         else:
-            command = (
-                f"gh api repos/{repo_name}/commits/{sha} "
-                f"--jq '.files[] | {jq_both_sides}'"
-            )
+            command = f"gh api repos/{repo_name}/commits/{sha}"
+            if before:
+                cache_key = f"commit:{repo_name}:{before}..{sha}"
+            else:
+                cache_key = f"commit:{repo_name}:{sha}"
+
+        if cache_key in cls._changed_file_statuses_cache:
+            return dict(cls._changed_file_statuses_cache[cache_key])
+
+        if before:
+            res = cls._get_push_file_statuses(repo_name, sha, before)
+            if res is None and strict:
+                raise RuntimeError(
+                    f"Failed to get the changed files of the push {before}..{sha}"
+                )
+            if res is not None:
+                cls._changed_file_statuses_cache[cache_key] = dict(res)
+            return res
 
         # The GitHub API call is an idempotent read that occasionally fails with
         # a transient error (rate limiting, a 5xx, or a GraphQL "Something went
@@ -148,18 +186,20 @@ class GH:
         last_err = ""
         last_out = ""
         for attempt in range(attempts):
-            exit_code, changed_files_str, err = Shell.get_res_stdout_stderr(command)
+            exit_code, out, err = Shell.get_res_stdout_stderr(command)
             if exit_code == 0:
-                res = (
-                    list(dict.fromkeys(changed_files_str.split("\n")))
-                    if changed_files_str
-                    else []
-                )
-                break
+                try:
+                    res = cls._parse_changed_file_statuses(
+                        out, is_pull_request=pr_number > 0
+                    )
+                    cls._changed_file_statuses_cache[cache_key] = dict(res)
+                    break
+                except (KeyError, TypeError, json.JSONDecodeError) as ex:
+                    err = f"Failed to parse changed file metadata: {ex}"
 
-            last_exit_code, last_err, last_out = exit_code, err, changed_files_str
+            last_exit_code, last_err, last_out = exit_code, err, out
             print(
-                f"Failed to get changed files, attempt [{attempt + 1}/{attempts}], "
+                f"Failed to get changed file metadata, attempt [{attempt + 1}/{attempts}], "
                 f"exit code [{exit_code}], stderr [{err}]"
             )
             if attempt + 1 < attempts:
@@ -171,7 +211,7 @@ class GH:
             # as a confusing "NoneType is not iterable" in a downstream consumer
             # that read the (never stored) changed files from the KV data.
             message = (
-                f"Failed to retrieve the list of changed files after {attempts} attempts.\n"
+                f"Failed to retrieve changed file metadata after {attempts} attempts.\n"
                 f"  command:   {command}\n"
                 f"  exit code: {last_exit_code}\n"
                 f"  stderr:    {last_err}\n"
@@ -182,6 +222,104 @@ class GH:
                 raise RuntimeError(message)
 
         return res
+
+    @classmethod
+    def _get_push_file_statuses(cls, repo_name, sha, before) -> Optional[Dict[str, str]]:
+        """The changed files of a push are those of every commit it added (the merge queue
+        fast-forwards the branch over several merges at once): walk first parents from `sha`
+        down to `before`, reading all pages of each commit's files. `None` when they cannot
+        all be known, since a partial list would filter out jobs the missing files affect."""
+        if not re.fullmatch(r"[0-9a-f]{40}", before) or not before.strip("0"):
+            # an all-zero `before` is a created branch: all of it is new
+            print(f"WARNING: the push has no previous head [{before}], the changed files are unknown")
+            return None
+        statuses = {}
+        commit = sha
+        for _ in range(cls.PUSH_MAX_COMMITS):
+            output = cls.get_output_with_retries(
+                f"gh api repos/{repo_name}/commits/{commit} --paginate"
+            )
+            try:
+                pages = cls._json_loads_paginated(output)
+                files = [file_obj for page in pages for file_obj in page["files"]]
+                parent = pages[0]["parents"][0]["sha"]
+                commit_statuses = cls._statuses_from_files(files)
+            except (KeyError, IndexError, TypeError, ValueError):
+                break
+            if len(files) >= cls.COMMIT_FILES_LIMIT:
+                break
+            for path, status in commit_statuses.items():
+                statuses.setdefault(path, status)
+            if parent == before:
+                return statuses
+            commit = parent
+        print(f"WARNING: failed to read all files of the push {before}..{sha}, the changed files are unknown")
+        return None
+
+    @classmethod
+    def get_changed_files(cls, strict=False) -> Optional[List[str]]:
+        statuses = cls.get_changed_file_statuses(strict=strict)
+        return cls.changed_files_from_statuses(statuses)
+
+    @classmethod
+    def get_added_files(cls, strict=False) -> Optional[List[str]]:
+        info = Info()
+        if info.pr_number <= 0 and not info.is_merge_queue_event:
+            return []
+
+        statuses = cls.get_changed_file_statuses(strict=strict)
+        return cls.added_files_from_statuses(statuses)
+
+    @staticmethod
+    def changed_files_from_statuses(
+        statuses: Optional[Dict[str, str]]
+    ) -> Optional[List[str]]:
+        if statuses is None:
+            return None
+        return list(statuses)
+
+    @classmethod
+    def added_files_from_statuses(
+        cls, statuses: Optional[Dict[str, str]]
+    ) -> Optional[List[str]]:
+        if statuses is None:
+            return None
+        added_statuses = (
+            cls.FileStatus.ADDED,
+            cls.FileStatus.COPIED,
+            cls.FileStatus.RENAMED,
+        )
+        return [
+            path
+            for path, status in statuses.items()
+            if status in added_statuses
+        ]
+
+    @classmethod
+    def _parse_changed_file_statuses(cls, output, is_pull_request) -> Dict[str, str]:
+        if is_pull_request:
+            files = cls._json_loads_paginated(output)
+        else:
+            files = json.loads(output).get("files", [])
+        return cls._statuses_from_files(files)
+
+    @classmethod
+    def _statuses_from_files(cls, files) -> Dict[str, str]:
+        statuses = {}
+        rename_sources = []
+        for file_obj in files:
+            filename = file_obj["filename"]
+            status = file_obj["status"]
+            statuses[filename] = status
+            previous_filename = file_obj.get("previous_filename")
+            if status == cls.FileStatus.RENAMED and previous_filename:
+                rename_sources.append(previous_filename)
+        # Apply rename sources only where no current path claims them, so a
+        # file that is both a rename source and a real current path (e.g. `a`
+        # renamed to `b` while a new `a` is added) keeps its actual status.
+        for previous_filename in rename_sources:
+            statuses.setdefault(previous_filename, cls.FileStatus.RENAMED_FROM)
+        return statuses
 
     @staticmethod
     def _repo_name_from_git_remote_url(repo_url: str) -> str:
@@ -492,7 +630,7 @@ class GH:
             shutil.rmtree(temp_root, ignore_errors=True)
 
     @classmethod
-    def do_command_with_retries(cls, command, verbose=False):
+    def do_command_with_retries(cls, command, verbose=False, strict=False):
         res = False
         retry_count = 0
         out, err = "", ""
@@ -515,13 +653,19 @@ class GH:
                 time.sleep(delay)
 
         if not res:
-            print(
-                f"ERROR: Failed to execute gh command [{command}] out:[{out}] err:[{err}] after [{retry_count}] attempts"
+            # Field order matters: this message can reach a public report page, so the
+            # fields naming the cause come before the API-controlled output.
+            message = (
+                f"Failed to execute gh command [{command}] "
+                f"after [{retry_count}] attempts err:[{_elide(err)}] out:[{_elide(out)}]"
             )
+            print(f"ERROR: {message}")
+            if strict:
+                raise RuntimeError(message)
         return res
 
     @classmethod
-    def get_output_with_retries(cls, command, verbose=False, strict=False):
+    def get_output_with_retries(cls, command, verbose=False, strict=False, retries=None):
         """Run a read-style ``gh`` command and return its stdout.
 
         Mirrors :meth:`do_command_with_retries` but returns the captured
@@ -536,13 +680,19 @@ class GH:
         ``strict=True`` raises instead, so a caller can report why the
         read failed rather than be handed an empty string that is
         indistinguishable from an empty result.
+
+        ``command`` may be a string or an argv list; a list is joined with
+        ``shlex.join`` (the command runs through the shell).
         """
+        if not isinstance(command, str):
+            command = shlex.join(command)
+        limit = Settings.MAX_RETRIES_GH if retries is None else retries
         retry_count = 0
         # Counted where the subprocess is invoked, so a non-retryable class that breaks out
         # of the loop still reports the attempt it made. retry_count counts retries taken.
         attempts = 0
         out, err, ret_code = "", "", -1
-        while retry_count < Settings.MAX_RETRIES_GH:
+        while retry_count < limit:
             attempts += 1
             ret_code, out, err = Shell.get_res_stdout_stderr(command, verbose=verbose)
             if ret_code == 0:
@@ -570,6 +720,82 @@ class GH:
         if strict:
             raise RuntimeError(message)
         return ""
+
+    @classmethod
+    def api(
+        cls,
+        endpoint,
+        method="GET",
+        fields=None,
+        jq=None,
+        paginate=False,
+        strict=False,
+        retries=None,
+        verbose=False,
+        payload=None,
+    ):
+        """Run a REST ``gh api`` call with retries and return its stdout.
+
+        ``method`` is always passed as ``-X`` so ``fields`` stay query params on a
+        ``GET`` (``gh api`` switches to ``POST`` as soon as a field is present).
+        ``fields`` are sent as ``-f`` string params (no typed or ``@file`` forms).
+        Returns trimmed stdout ("" for a no-body response such as DELETE);
+        ``strict=True`` raises on persistent failure instead of returning "".
+        ``retries=1`` disables retrying, e.g. for a best-effort call whose
+        expected failure (a 404) is not transient. ``payload`` (a dict) is sent
+        as the JSON request body.
+        """
+        argv = ["gh", "api", "-X", method, endpoint]
+        for key, value in (fields or {}).items():
+            argv += ["-f", f"{key}={value}"]
+        if jq:
+            argv += ["--jq", jq]
+        if paginate:
+            argv.append("--paginate")
+        if payload is None:
+            return cls.get_output_with_retries(
+                argv, verbose=verbose, strict=strict, retries=retries
+            )
+        # A JSON body (nested objects, nulls, booleans) cannot be expressed with -f fields.
+        with tempfile.NamedTemporaryFile("w", suffix=".json", encoding="utf-8") as f:
+            json.dump(payload, f)
+            f.flush()
+            return cls.get_output_with_retries(
+                argv + ["--input", f.name], verbose=verbose, strict=strict, retries=retries
+            )
+
+    @classmethod
+    def api_json(cls, endpoint, paginate=False, **kwargs):
+        """``api`` that returns the parsed JSON response (None for an empty body) and
+        raises on persistent failure. With ``paginate``, the pages are joined into one list."""
+        out = cls.api(endpoint, paginate=paginate, strict=True, **kwargs)
+        if not out:
+            return None
+        return cls._json_loads_paginated(out) if paginate else json.loads(out)
+
+    @classmethod
+    def _json_loads_paginated(cls, output):
+        """Parse the output of a ``gh api --paginate`` call into a single list.
+
+        ``gh api --paginate`` prints one JSON document per page, so on a
+        resource with more than one page the output is a concatenation of
+        several documents and ``json.loads`` fails with ``Extra data``. Decode
+        the documents one after another and concatenate them, which also
+        handles the single-page case unchanged.
+        """
+        decoder = json.JSONDecoder()
+        result = []
+        position = 0
+        while position < len(output):
+            if output[position].isspace():
+                position += 1
+                continue
+            page, position = decoder.raw_decode(output, position)
+            if isinstance(page, list):
+                result.extend(page)
+            else:
+                result.append(page)
+        return result
 
     @classmethod
     def _gh_graphql_json(cls, query, variables, verbose=False):
@@ -656,6 +882,92 @@ class GH:
                 break
             thread_cursor = page["pageInfo"]["endCursor"]
         return threads
+
+    @classmethod
+    def search_issues(cls, terms, repos=None, verbose=False):
+        """Search issues, open and closed, matching all terms.
+
+        ANDs the terms and turns each multi-part name into a phrase of its parts, because GitHub
+        search splits names on punctuation and `gh search issues` turns a quoted string into one
+        exact phrase.
+        """
+        query = _issue_search_query(terms)
+        if not repos:
+            repos = [_Environment.get().REPOSITORY]
+        issues = {}
+        for repo in repos:
+            argv = [
+                "gh", "api", "-X", "GET", "search/issues",
+                "-f", f"q={query} repo:{repo} type:issue",
+                "-f", "per_page=100",
+            ]  # fmt: skip
+            output = cls.get_output_with_retries(argv, verbose=verbose, strict=True)
+            result = json.loads(output)
+            # A partial result could omit the issue that tracks the defect.
+            if result["incomplete_results"]:
+                raise RuntimeError(f"Search for [{query}] in [{repo}] timed out with incomplete results")
+            if result["total_count"] > len(result["items"]):
+                raise RuntimeError(
+                    f"Search for [{query}] in [{repo}] matched {result['total_count']} issues, "
+                    f"more than the {len(result['items'])} returned; add a more specific --term"
+                )
+            for item in result["items"]:
+                issues.setdefault(
+                    item["html_url"],
+                    {
+                        "number": item["number"],
+                        "title": item["title"],
+                        "url": item["html_url"],
+                        "state": item["state"],
+                        "state_reason": item.get("state_reason"),
+                        "created_at": item["created_at"],
+                        "author": (item.get("user") or {}).get("login"),
+                        "repo": repo,
+                    },
+                )
+        return list(issues.values())
+
+    @classmethod
+    def list_pr_referencing_issues(cls, pr=None, repo=None, verbose=False):
+        """Return the issues, open and closed, whose body or comments link to a PR.
+
+        Reads the cross-reference events of the PR timeline, which GitHub records when the issue
+        is created, so unlike the search API it also returns issues created seconds ago.
+        """
+        if not repo:
+            repo = _Environment.get().REPOSITORY
+        if not pr:
+            pr = _Environment.get().PR_NUMBER
+        owner, name = repo.split("/", 1)
+
+        query = (
+            "query($owner:String!,$name:String!,$pr:Int!,$after:String){"
+            "repository(owner:$owner,name:$name){"
+            "pullRequest(number:$pr){"
+            "timelineItems(first:100,after:$after,itemTypes:[CROSS_REFERENCED_EVENT]){"
+            "pageInfo{hasNextPage endCursor}"
+            "nodes{... on CrossReferencedEvent{source{__typename "
+            "... on Issue{number title url state stateReason createdAt author{login}}"
+            "}}}}}}}"
+        )
+
+        issues = {}
+        cursor = None
+        while True:
+            variables = {"owner": owner, "name": name, "pr": int(pr)}
+            if cursor is not None:
+                variables["after"] = cursor
+            data = cls._gh_graphql_json(query, variables, verbose=verbose)
+            page = data["data"]["repository"]["pullRequest"]["timelineItems"]
+            for node in page["nodes"]:
+                source = node.get("source") or {}
+                if source.get("__typename") == "Issue":
+                    source.pop("__typename")
+                    issues[source["url"]] = source
+            if not page["pageInfo"]["hasNextPage"]:
+                break
+            cursor = page["pageInfo"]["endCursor"]
+        return list(issues.values())
 
     @classmethod
     def post_pr_line_comment(
@@ -842,37 +1154,42 @@ class GH:
         try:
             if or_update_comment_with_substring:
                 print(f"check comment [{comment_body}] created")
-                safe_substr = shlex.quote(or_update_comment_with_substring)
                 cmd_check_created = (
                     f'gh api -H "Accept: application/vnd.github.v3+json" '
                     f'"/repos/{repo}/issues/{pr}/comments" '
-                    f"--jq '.[] | {{id: .id, body: .body}}' | grep -F {safe_substr}"
+                    f"--jq '.[] | {{id: .id, body: .body}}'"
                 )
+                # No `| grep`: on no match grep exits 1, which get_output_with_retries
+                # treats as a failed gh call and retries 3x with backoff before the
+                # normal create-new-comment path. Fetch the comments and match the
+                # substring in Python so retries cover only real gh failures.
                 output = cls.get_output_with_retries(cmd_check_created)
-                if output:
-                    comment_ids = []
+                comment_ids = []
+                for item in (output or "").split("\n"):
+                    item = item.strip()
+                    if not item:
+                        continue
                     try:
-                        comment_ids = [
-                            json.loads(item.strip())["id"]
-                            for item in output.split("\n")
-                            if item.strip()
-                        ]
+                        comment = json.loads(item)
                     except Exception as ex:
-                        print(f"Failed to retrieve PR comments with [{ex}]")
-                    if comment_ids:
-                        with tempfile.NamedTemporaryFile(
-                            mode="w", delete=False, suffix=".txt", encoding="utf-8"
-                        ) as temp_file:
-                            temp_file.write(comment_body)
-                            temp_file_path = temp_file.name
-                        for id in comment_ids:
-                            cmd = f'gh api \
-                               -X PATCH \
-                                  -H "Accept: application/vnd.github.v3+json" \
-                                     "/repos/{repo}/issues/comments/{id}" \
-                                     -F body=@{temp_file_path}'
-                            print(f"Update existing comments [{id}]")
-                            return cls.do_command_with_retries(cmd)
+                        print(f"Failed to parse PR comment with [{ex}]")
+                        continue
+                    if or_update_comment_with_substring in comment.get("body", ""):
+                        comment_ids.append(comment["id"])
+                if comment_ids:
+                    with tempfile.NamedTemporaryFile(
+                        mode="w", delete=False, suffix=".txt", encoding="utf-8"
+                    ) as temp_file:
+                        temp_file.write(comment_body)
+                        temp_file_path = temp_file.name
+                    for id in comment_ids:
+                        cmd = f'gh api \
+                           -X PATCH \
+                              -H "Accept: application/vnd.github.v3+json" \
+                                 "/repos/{repo}/issues/comments/{id}" \
+                                 -F body=@{temp_file_path}'
+                        print(f"Update existing comments [{id}]")
+                        return cls.do_command_with_retries(cmd)
 
             # default: create a new comment using a temporary file to avoid shell escaping/injection
             with tempfile.NamedTemporaryFile(
@@ -931,7 +1248,7 @@ class GH:
         output = cls.get_output_with_retries(cmd_list, verbose=verbose)
         if output:
             try:
-                for comment in json.loads(output):
+                for comment in cls._json_loads_paginated(output):
                     if TAG_START in comment["body"] and TAG_END in comment["body"]:
                         comment_id = comment["id"]
                         if verbose:
@@ -1002,7 +1319,7 @@ class GH:
             )
             return False
         try:
-            comments = json.loads(output)
+            comments = cls._json_loads_paginated(output)
         except json.JSONDecodeError as e:
             print(
                 f"WARNING: failed to parse gh api response as JSON ({e}); "
@@ -1036,25 +1353,31 @@ class GH:
         for tag, tag_body in comment_tags_and_bodies.items():
             start_tag = TAG_COMMENT_START.format(TAG=tag)
             end_tag = TAG_COMMENT_END.format(TAG=tag)
+            # A body of None reserves the section without touching it: an existing one is
+            # kept as-is, a missing one is created empty. Used to keep a section (e.g.
+            # the AI review) that another job owns, instead of wiping it on each update.
+            if comment_to_update and tag_body is None and start_tag in body and end_tag in body:
+                continue
+            section = "" if tag_body is None else tag_body
             if not comment_to_update:
-                body += f"{start_tag}\n{tag_body}\n{end_tag}\n"
+                body += f"{start_tag}\n{section}\n{end_tag}\n"
             else:
                 if start_tag in body and end_tag in body:
                     rex = re.compile(
                         f"{re.escape(start_tag)}.*{re.escape(end_tag)}", re.DOTALL
                     )
-                    replacement = f"{start_tag}\n{tag_body}\n{end_tag}"
+                    replacement = f"{start_tag}\n{section}\n{end_tag}"
                     body, _ = rex.subn(lambda _: replacement, body)
                     if verbose:
                         print(
-                            f"Updated existing comment [{id_to_update}] tag [{tag}] with [{tag_body}], new [{body}]"
+                            f"Updated existing comment [{id_to_update}] tag [{tag}] with [{section}], new [{body}]"
                         )
                 else:
                     body = body.removesuffix("\n") + "\n"
-                    body += f"{start_tag}\n{tag_body}\n{end_tag}\n"
+                    body += f"{start_tag}\n{section}\n{end_tag}\n"
                     if verbose:
                         print(
-                            f"Appended existing comment [{id_to_update}] tag [{tag}] with [{tag_body}], new [{body}]"
+                            f"Appended existing comment [{id_to_update}] tag [{tag}] with [{section}], new [{body}]"
                         )
 
         # Create temp file for body to avoid shell escaping issues
@@ -1091,10 +1414,10 @@ class GH:
         return res
 
     @classmethod
-    def _submit_team_review_requests(cls, team_slugs, pr, repo):
-        assert team_slugs
+    def _submit_review_requests(cls, reviewers, team_slugs, pr, repo):
+        assert reviewers or team_slugs
 
-        payload = {"reviewers": [], "team_reviewers": team_slugs}
+        payload = {"reviewers": reviewers, "team_reviewers": team_slugs}
         with tempfile.NamedTemporaryFile(
             mode="w", suffix=".json", delete=False, encoding="utf-8"
         ) as temp_file:
@@ -1110,10 +1433,14 @@ class GH:
             )
             if not cls.do_command_with_retries(cmd):
                 raise RuntimeError(
-                    f"Failed to request team reviews for pull request [{pr}]"
+                    f"Failed to request reviews for pull request [{pr}]"
                 )
         finally:
             os.unlink(temp_file_path)
+
+    @classmethod
+    def _submit_team_review_requests(cls, team_slugs, pr, repo):
+        cls._submit_review_requests([], team_slugs, pr, repo)
 
     @classmethod
     def _get_requested_team_reviews(cls, pr, repo):
@@ -1142,6 +1469,65 @@ class GH:
             )
 
         return set(requested_teams)
+
+    @classmethod
+    def _submit_user_review_requests(cls, reviewers, pr, repo):
+        cls._submit_review_requests(reviewers, [], pr, repo)
+
+    @classmethod
+    def _get_requested_user_reviews(cls, pr, repo):
+        cmd = (
+            f'gh api -H "Accept: application/vnd.github.v3+json" '
+            f'"/repos/{repo}/pulls/{pr}/requested_reviewers" '
+            "--jq '[.users[].login]'"
+        )
+        output = cls.get_output_with_retries(cmd)
+        if not output:
+            raise RuntimeError(
+                f"Failed to retrieve user review requests for pull request [{pr}]"
+            )
+
+        try:
+            requested_users = json.loads(output)
+        except json.JSONDecodeError as e:
+            raise RuntimeError(
+                f"Failed to parse user review requests for pull request [{pr}]: {e}"
+            ) from e
+        if not isinstance(requested_users, list) or not all(
+            isinstance(user, str) for user in requested_users
+        ):
+            raise RuntimeError(
+                f"Unexpected user review request response for pull request [{pr}]"
+            )
+
+        return set(requested_users)
+
+    @classmethod
+    def request_user_reviews(cls, reviewers, pr=None, repo=None):
+        requested = set(reviewers)
+        if not requested:
+            return True
+
+        if not repo:
+            repo = _Environment.get().REPOSITORY
+        if not pr:
+            pr = _Environment.get().PR_NUMBER
+
+        users_to_request = sorted(
+            requested - cls._get_requested_user_reviews(pr, repo)
+        )
+        if users_to_request:
+            cls._submit_user_review_requests(users_to_request, pr, repo)
+            missing_users = set(users_to_request) - cls._get_requested_user_reviews(
+                pr, repo
+            )
+            if missing_users:
+                raise RuntimeError(
+                    "Failed to verify user review requests for pull request "
+                    f"[{pr}], missing users [{', '.join(sorted(missing_users))}]"
+                )
+
+        return True
 
     @classmethod
     def request_team_reviews(cls, team_slugs, pr=None, repo=None):
@@ -1211,19 +1597,20 @@ class GH:
         if not pr:
             pr = _Environment.get().PR_NUMBER
 
-        cmd = f"gh pr view {pr} --json title,body,labels --repo {repo}"
+        cmd = f"gh pr view {pr} --json title,body,labels,isDraft --repo {repo}"
         output = Shell.get_output(cmd, verbose=True)
         try:
             pr_data = json.loads(output)
             title = pr_data["title"]
             body = pr_data["body"]
             labels = [label["name"] for label in pr_data["labels"]]
+            is_draft = bool(pr_data["isDraft"])
         except Exception:
             print("ERROR: Failed to get PR data")
             traceback.print_exc()
             Info().store_traceback()
-            return "", "", []
-        return title, body, labels
+            return "", "", [], False
+        return title, body, labels, is_draft
 
     @classmethod
     def get_pr_label_assigner(cls, label, pr=None, repo=None):
@@ -1244,6 +1631,49 @@ class GH:
 
         cmd = f"gh pr diff {pr} --repo {repo}"
         return Shell.get_output(cmd, verbose=True)
+
+    @classmethod
+    def get_change_diff(cls, pr, head_sha="", repo=None) -> Dict[str, str]:
+        """The change of pull request `pr` up to `head_sha`, as GitHub compares it with
+        the base branch. An empty `head_sha` is the current head of the pull request.
+
+        Returns the unified diff as `diff` and the commits it is between: `head_sha`,
+        `base_sha` (the base branch commit of the pull request) and `merge_base_sha`
+        (the commit the diff starts from). Raises if GitHub does not return them.
+        """
+        if not repo:
+            repo = _Environment.get().REPOSITORY
+        metadata = json.loads(
+            cls.get_output_with_retries(f"gh api repos/{repo}/pulls/{pr}", strict=True)
+        )
+        base_sha = metadata["base"]["sha"]
+        head_sha = head_sha or metadata["head"]["sha"]
+        compare = f"gh api repos/{repo}/compare/{base_sha}...{head_sha}"
+        merge_base_sha = cls.get_output_with_retries(
+            f"{compare} --jq .merge_base_commit.sha", strict=True
+        )
+        # A diff can contain terminal escape sequences (e.g. in the reference files of
+        # tests of terminal output), which a recent `gh` refuses to output without
+        # `--allow-escape-sequences`. An older `gh` has no such check and rejects the flag.
+        allow_escape_sequences = ""
+        if Shell.check("gh api --allow-escape-sequences --help > /dev/null 2>&1"):
+            allow_escape_sequences = " --allow-escape-sequences"
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            # Written to a file, so that the diff is not stripped as the output is.
+            diff_path = Path(tmp_dir) / "change.diff"
+            # GitHub generates a large diff in the background for a later request.
+            cls.get_output_with_retries(
+                f"{compare}{allow_escape_sequences} -H 'Accept: application/vnd.github.diff' > {shlex.quote(str(diff_path))}",
+                strict=True,
+                retries=6,
+            )
+            diff = diff_path.read_text(encoding="utf8", errors="replace")
+        return {
+            "head_sha": head_sha,
+            "base_sha": base_sha,
+            "merge_base_sha": merge_base_sha,
+            "diff": diff,
+        }
 
     @classmethod
     def update_pr_body(cls, new_body=None, body_file=None, pr=None, repo=None):
@@ -1272,6 +1702,93 @@ class GH:
                 -f body=\'{escaped_body}\''
 
         return cls.do_command_with_retries(cmd)
+
+    @classmethod
+    def commit_files_to_branch(cls, repo, base_branch, branch, files, message, base_sha=None, gitlinks=None):
+        """Overlay `files` (path -> bytes, or None to delete) and submodule pointers
+        `gitlinks` (path -> commit sha) onto a base commit as a
+        single commit on `branch` (created, or force-moved if it exists) in `repo`, via
+        the Git Data API - no clone. The base is `base_sha` when given, else the tip of
+        `base_branch`. Returns True when the new tree differs from the base (the branch
+        was written), False when every file already matches (no branch)."""
+        if base_sha is None:
+            base_sha = cls.api(f"/repos/{repo}/git/ref/heads/{base_branch}", jq=".object.sha", strict=True)
+        base_tree = cls.api(f"/repos/{repo}/git/commits/{base_sha}", jq=".tree.sha", strict=True)
+        tree = [{"path": path, "mode": "160000", "type": "commit", "sha": sha} for path, sha in (gitlinks or {}).items()]
+        for path, content in files.items():
+            if content is None:  # the Git Data API deletes a path given a null sha
+                tree.append({"path": path, "mode": "100644", "type": "blob", "sha": None})
+                continue
+            blob_sha = cls.api(
+                f"/repos/{repo}/git/blobs",
+                method="POST",
+                payload={"content": base64.b64encode(content).decode(), "encoding": "base64"},
+                jq=".sha",
+                strict=True,
+            )
+            tree.append({"path": path, "mode": "100644", "type": "blob", "sha": blob_sha})
+        new_tree = cls.api(
+            f"/repos/{repo}/git/trees",
+            method="POST",
+            payload={"base_tree": base_tree, "tree": tree},
+            jq=".sha",
+            strict=True,
+        )
+        if new_tree == base_tree:
+            return False
+        tip = cls.api(f"/repos/{repo}/git/ref/heads/{branch}", jq=".object.sha", retries=1)
+        if tip and cls.api(f"/repos/{repo}/git/commits/{tip}", jq=".tree.sha", strict=True) == new_tree:
+            return True
+        commit_sha = cls.api(
+            f"/repos/{repo}/git/commits",
+            method="POST",
+            payload={"message": message, "tree": new_tree, "parents": [base_sha]},
+            jq=".sha",
+            strict=True,
+        )
+        if tip:
+            cls.api(
+                f"/repos/{repo}/git/refs/heads/{branch}",
+                method="PATCH",
+                payload={"sha": commit_sha, "force": True},
+                strict=True,
+            )
+        else:
+            cls.api(
+                f"/repos/{repo}/git/refs",
+                method="POST",
+                payload={"ref": f"refs/heads/{branch}", "sha": commit_sha},
+                strict=True,
+            )
+        return True
+
+    @classmethod
+    def find_open_pr(cls, head, repo=None):
+        """Return {'number','html_url'} of the open PR whose head branch is
+        `head`, or None if there is none."""
+        if not repo:
+            repo = _Environment.get().REPOSITORY
+        owner = repo.split("/")[0]
+        found = cls.api_json(f"/repos/{repo}/pulls", fields={"head": f"{owner}:{head}", "state": "open"})
+        if found:
+            return {"number": found[0]["number"], "html_url": found[0]["html_url"]}
+        return None
+
+    @classmethod
+    def create_pull_request(cls, head, base, title, body, repo=None, draft=False):
+        """Open a PR from `head` into `base`, or return the existing open one from
+        `head`. Returns {'number','html_url'}."""
+        if not repo:
+            repo = _Environment.get().REPOSITORY
+        existing = cls.find_open_pr(head, repo=repo)
+        if existing:
+            return existing
+        pr = cls.api_json(
+            f"/repos/{repo}/pulls",
+            method="POST",
+            payload={"title": title, "head": head, "base": base, "body": body, "draft": bool(draft)},
+        )
+        return {"number": pr["number"], "html_url": pr["html_url"]}
 
     @classmethod
     def post_commit_status(cls, name, status, description, url, sha="", repo=""):
@@ -1323,7 +1840,7 @@ class GH:
             print("ERROR: Failed to fetch commit statuses")
             return None
         try:
-            statuses_list = json.loads(output)
+            statuses_list = cls._json_loads_paginated(output)
         except json.JSONDecodeError as ex:
             print(f"ERROR: Failed to parse commit statuses: {ex}")
             return None
@@ -1670,8 +2187,13 @@ class GH:
                 else:
                     return 2
 
+            # A skipped job that explains itself in a comment is listed too, so
+            # that a job skipped for a transient reason is not silently green.
             subresults = [
-                r for r in result.results if (r.is_completed() and not r.is_ok())
+                r
+                for r in result.results
+                if r.is_completed()
+                and (not r.is_ok() or (r.is_skipped() and r.ext.get("comment")))
             ]
             subresults = sorted(subresults, key=get_status_priority)
 
@@ -1812,6 +2334,42 @@ class GH:
             return body
 
 
+class PR:
+    """A GitHub pull request, to grow into a full PR object as callers need more of it."""
+
+    def __init__(self, number, repo=None):
+        self.number = int(number)
+        self.repo = repo or _Environment.get().REPOSITORY
+        self.url = f"https://github.com/{self.repo}/pull/{self.number}"
+
+    @classmethod
+    def latest_merged(cls, head, repo=None):
+        """The newest merged PR from branch `head` (among its last 100 closed ones), or None."""
+        repo = repo or _Environment.get().REPOSITORY
+        prs = GH.api_json(
+            f"/repos/{repo}/pulls",
+            fields={"head": f"{repo.split('/')[0]}:{head}", "state": "closed",
+                    "sort": "created", "direction": "desc", "per_page": "100"},
+        )
+        return next((cls(pr["number"], repo) for pr in prs if pr["merged_at"]), None)
+
+    def close(self, delete_branch=False, strict=False):
+        """Close the PR, and delete its head branch when `delete_branch`. Returns whether it
+        succeeded; with `strict`, raises instead."""
+        out = GH.api(f"/repos/{self.repo}/pulls/{self.number}", method="PATCH", payload={"state": "closed"}, strict=strict)
+        if not out:
+            return False
+        if not delete_branch:
+            return True
+        head = json.loads(out)["head"]["ref"]
+        return GH.do_command_with_retries(f"gh api -X DELETE /repos/{self.repo}/git/refs/heads/{head}", strict=strict)
+
+    def get_changed_files(self):
+        """File paths the PR changes, as GitHub computes its diff."""
+        files = GH.api_json(f"/repos/{self.repo}/pulls/{self.number}/files", paginate=True)
+        return [f["filename"] for f in files]
+
+
 if __name__ == "__main__":
     import argparse
     import sys
@@ -1946,6 +2504,56 @@ if __name__ == "__main__":
         help="GraphQL node id of the review thread (from list-pr-review-threads)",
     )
 
+    referencing_parser = subparsers.add_parser(
+        "list-pr-referencing-issues",
+        help="List issues, open and closed, that link to a PR (prints JSON to stdout)",
+    )
+    referencing_parser.add_argument("--pr", type=int, default=None, help="PR number")
+    referencing_parser.add_argument(
+        "--repo", default=None, help="Repository in owner/repo format"
+    )
+
+    search_parser = subparsers.add_parser(
+        "search-issues",
+        help="Search open and closed issues for names, ANDed (prints JSON to stdout)",
+    )
+    search_parser.add_argument(
+        "--term",
+        action="append",
+        required=True,
+        dest="terms",
+        help="Name or word to search for, may be repeated; all must match",
+    )
+    search_parser.add_argument(
+        "--repo",
+        action="append",
+        default=None,
+        dest="repos",
+        help="Repository in owner/repo format, may be repeated",
+    )
+
+    issue_parser = subparsers.add_parser(
+        "create-issue",
+        help="Create an issue with the title and body read from files (prints its URL)",
+    )
+    issue_parser.add_argument(
+        "--title-file", required=True, dest="title_file", help="File with the issue title"
+    )
+    issue_parser.add_argument(
+        "--body-file", required=True, dest="body_file", help="File with the Markdown body"
+    )
+    issue_parser.add_argument(
+        "--label", action="append", default=[], dest="labels", help="Label, may be repeated"
+    )
+    issue_parser.add_argument(
+        "--related",
+        default=None,
+        help="URL to add as a `Related:` line unless the body already contains it",
+    )
+    issue_parser.add_argument(
+        "--repo", default=None, help="Repository in owner/repo format"
+    )
+
     args = parser.parse_args()
 
     if args.command == "post-or-update":
@@ -2009,6 +2617,44 @@ if __name__ == "__main__":
     elif args.command == "unresolve-pr-review-thread":
         ok = GH.unresolve_pr_review_thread(args.thread_id)
         sys.exit(0 if ok else 1)
+    elif args.command == "list-pr-referencing-issues":
+        kwargs = {}
+        if args.pr is not None:
+            kwargs["pr"] = args.pr
+        if args.repo is not None:
+            kwargs["repo"] = args.repo
+        print(json.dumps(GH.list_pr_referencing_issues(**kwargs), indent=2))
+        sys.exit(0)
+    elif args.command == "search-issues":
+        try:
+            issues = GH.search_issues(args.terms, args.repos)
+        except RuntimeError as e:
+            print(f"ERROR: {e}")
+            sys.exit(1)
+        print(json.dumps(issues, indent=2))
+        sys.exit(0)
+    elif args.command == "create-issue":
+        with open(args.title_file, "r", encoding="utf-8") as f:
+            title = " ".join(f.read().split())
+        with open(args.body_file, "r", encoding="utf-8") as f:
+            body = f.read()
+        if not title:
+            print(f"ERROR: Empty title in {args.title_file}")
+            sys.exit(1)
+        # Move the link to a line of its own at the end: GitHub does not link a URL in code or a comment.
+        if args.related:
+            related_line = r"^Related: " + re.escape(args.related) + r"[ \t]*$\n?"
+            body = re.sub(related_line, "", body, flags=re.MULTILINE)
+            body = body.rstrip() + f"\n\nRelated: {args.related}\n"
+        # `create_issue` truncates a longer body, which can cut the `Related:` line.
+        if len(body) > 65536:
+            print(f"ERROR: The body is {len(body)} characters long, GitHub allows 65536")
+            sys.exit(1)
+        url = GH.create_issue(
+            title=title, body=body, labels=args.labels, repo=args.repo or "", verbose=True
+        )
+        print(url)
+        sys.exit(0)
     else:
         parser.print_help()
         sys.exit(1)

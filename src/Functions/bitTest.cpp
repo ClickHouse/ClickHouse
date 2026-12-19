@@ -1,6 +1,5 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionBinaryArithmetic.h>
-#include <base/int8_to_string.h>
 #include <base/wide_integer_to_string.h>
 
 
@@ -14,12 +13,31 @@ namespace ErrorCodes
 namespace
 {
 
+/// The exception is thrown outside of `BitTestImpl::apply`, so that `apply` is two instructions and a comparison,
+/// and the compiler inlines it into the loops over the columns. With the exception and the strings of its message
+/// inside, `apply` was a function with a stack protector that the loops called for every row.
+template <typename Value>
+[[noreturn]] NO_INLINE void throwBitPositionOutOfBound(UInt32 max_position, Value value)
+{
+    throw Exception(ErrorCodes::PARAMETER_OUT_OF_BOUND,
+                    "The bit position argument needs to a positive value and less or equal to {} for integer {}",
+                    max_position, value);
+}
+
 template <typename A, typename B>
 struct BitTestImpl
 {
     using ResultType = std::conditional_t<is_big_int_v<B>, NumberTraits::Error, UInt8>;
     static const constexpr bool allow_fixed_string = false;
     static const constexpr bool allow_string_integer = false;
+    /// A constant right argument is frequent, so there is a loop for it: see `NumericKernels`.
+    static constexpr bool has_right_constant_loop = true;
+    /// Documentation-only: the legacy validator stays authoritative, including
+    /// the `IPv4`/`IPv6` casts the DSL can't express yet; see `bitAnd.cpp`.
+    static constexpr auto signature_documentation =
+        /// Float arguments are rejected by the runtime (`valid_on_float_arguments=false`);
+        /// see the matching comment in `bitAnd.cpp`.
+        "(Integer, NativeInteger) -> UInt8";
 
     template <typename Result = ResultType>
     static Result apply(A a [[maybe_unused]], B b [[maybe_unused]])
@@ -35,18 +53,16 @@ struct BitTestImpl
         else
             position_out_of_bounds = b_int > static_cast<BInteger>(max_position);
 
-        if (position_out_of_bounds)
+        if (position_out_of_bounds) [[unlikely]]
         {
-            const auto a_string = [&]
+            /// The value is widened to 64 bits, so that there are few instances of the function and not one for every type.
+            if constexpr (is_big_int_v<AInteger>)
+                throwBitPositionOutOfBound(static_cast<UInt32>(max_position), a_int);
+            else
             {
-                if constexpr (is_big_int_v<A>)
-                    return wide::to_string(a_int);
-                else
-                    return std::to_string(a_int);
-            }();
-            throw Exception(ErrorCodes::PARAMETER_OUT_OF_BOUND,
-                            "The bit position argument needs to a positive value and less or equal to {} for integer {}",
-                            std::to_string(max_position), a_string);
+                using WideValue = std::conditional_t<is_signed_v<AInteger>, Int64, UInt64>;
+                throwBitPositionOutOfBound(static_cast<UInt32>(max_position), static_cast<WideValue>(a_int));
+            }
         }
         return static_cast<Result>((a_int >> b_int) & 1);
     }
