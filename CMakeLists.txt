@@ -599,6 +599,10 @@ elseif (OS_WINDOWS)
     # has no equivalent of the `.gnu_debuglink` arrangement the Linux packages use to carry it in a
     # separate file. A crash therefore symbolizes to module and offset rather than to file and line.
     set (DEBUG_INFO_FLAGS "-g0")
+elseif (ENABLE_FUZZING)
+    # Every fuzzer links its own copy of the debug info, and sanitizer and libFuzzer reports need
+    # only the line tables.
+    set (DEBUG_INFO_FLAGS "-g1")
 endif()
 
 # OMIT_HEAVY_DEBUG_SYMBOLS gives the heavy targets -g1, which comes after the build type's flags. In a build
@@ -1219,10 +1223,9 @@ if (FUZZER)
                 message(STATUS "${target} instrumented with fuzzer")
                 target_link_libraries(${target} PUBLIC ch_contrib::fuzzer)
                 # Every fuzzer statically links the whole of ClickHouse with its own copy of the
-                # ASan-instrumented DWARF: ~5 GiB per binary, more than 80% of it `.debug_*`. Thirty
-                # of them exceed the CI runner disk while linking the last ones, so keep the debug
-                # sections compressed in the linked binary (2.5-3x smaller; the object files are
-                # already `-gz=zlib`, gated by the same option). `llvm-symbolizer`, which ASan and
+                # DWARF (line tables, see `DEBUG_INFO_FLAGS`), so keep the debug sections compressed
+                # in the linked binary (the object files are already `-gz=zlib`, gated by the same
+                # option). `llvm-symbolizer`, which ASan and
                 # libFuzzer use for reports, reads compressed sections transparently; the in-process
                 # `Dwarf` reader skips them, which only costs line numbers in ClickHouse's own traces.
                 # Unlike the compiler, a linker built without zlib does not ignore the option, it fails:
