@@ -608,6 +608,10 @@ MergeTextIndexesTask::MergeTextIndexesTask(
     params = text_index.getParams();
     postings_queue = std::make_unique<PostingsMergeQueue>(*this, segments.size(), params.hasScoring());
 
+    /// Block ids of a coarse index are never remapped: its segments must be built for the resulting part.
+    if (params.coarse_granularity != 0 && merged_part_offsets && !segments.empty())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Text index {} with coarse postings cannot be merged with remapped row ids", index_ptr->index.name);
+
     /// The sum of document lengths of the surviving rows cannot be derived from the source headers and the lossy `.dl` bytes,
     /// so a scoring index is rebuilt in a merge that drops rows (see `MergeTask::needRebuildTextIndexes`).
     if (params.hasScoring() && isMergedPartOffsetsWithDrops(merged_part_offsets))
@@ -674,6 +678,7 @@ MergeTextIndexesTask::MergeTextIndexesTask(
         /// Only the version and codecs are needed here, so skip deserializing the sparse index.
         auto header = TextIndexSerialization::deserializeHeaderPrefix(*stream->getDataBuffer());
         TextIndexSerialization::checkPositionIncrementGap(header, params);
+        TextIndexSerialization::checkCoarseGranularity(header, params);
         source_postings_serializations.emplace_back(PostingListCodecFactory::createPostingListCodec(header.codec_type), header.version, header.scoring);
     }
 }
@@ -1071,6 +1076,14 @@ void MergeTextIndexesTask::PostingsMergeQueue::processWindow(Window window)
 
     size_t num_distinct = out - (buffer.data() + old_size);
 
+    /// Two temporary segments of a coarse index may both hold the block where the first of them ends.
+    if (num_distinct != num_consumed && task.params.coarse_granularity != 0)
+    {
+        buffer.resize(old_size + num_distinct);
+        task.num_duplicate_row_ids += num_consumed - num_distinct;
+        return;
+    }
+
     /// Sources own disjoint row sets, so every consumed row id must have set its own bit.
     if (num_distinct != num_consumed)
     {
@@ -1327,13 +1340,15 @@ TokenPostingsInfo MergeTextIndexesTask::flushPostings(MergeTreeIndexWriterStream
         encoder->append(row_ids, weights, context);
     });
 
-    /// Sources own disjoint row sets, so the merged cardinality must equal the sum of source cardinalities without the dropped row ids.
+    /// Sources own disjoint row sets, so the merged cardinality must equal the sum of source cardinalities without the dropped row ids
+    /// (and without the blocks of a coarse index held by two temporary segments).
     size_t cardinality = encoder ? encoder->cardinality() : token_info.cardinality;
-    if (cardinality + num_dropped_row_ids != total_cardinality)
+    if (cardinality + num_dropped_row_ids + num_duplicate_row_ids != total_cardinality)
     {
         throw Exception(ErrorCodes::INCORRECT_DATA,
-            "Merged posting list has {} row ids and {} row ids of dropped rows while source posting lists have {} in total",
-            cardinality, num_dropped_row_ids, total_cardinality);
+            "Merged posting list has {} row ids, {} row ids of dropped rows and {} duplicate block ids "
+            "while source posting lists have {} in total",
+            cardinality, num_dropped_row_ids, num_duplicate_row_ids, total_cardinality);
     }
 
     if (encoder)
@@ -1460,6 +1475,7 @@ void MergeTextIndexesTask::flushPostingList()
         total_cardinality += source.info.cardinality;
 
     num_dropped_row_ids = 0;
+    num_duplicate_row_ids = 0;
     auto token_info = flushPostings(*postings_stream, total_cardinality);
 
     positions_merge->finish(token_info);
@@ -1642,6 +1658,7 @@ void MergeTextIndexesTask::finalize()
         .positions_codec = params.positions_codec,
         .position_increment_gap = params.position_increment_gap,
         .scoring = params.scoring,
+        .coarse_granularity = params.coarse_granularity,
         .sparse_index = DictionarySparseIndex(std::move(sparse_index_tokens), std::move(sparse_index_offsets)),
         .scoring_stats = std::move(scoring_stats),
     };

@@ -1,0 +1,3 @@
+idx	text(tokenizer = ngrams(3), posting_list_codec = \'pfor\', coarse_granularity = 65536)
+1
+idx	text(tokenizer = ngrams(3), posting_list_codec = \'pfor\', coarse_granularity = 16)

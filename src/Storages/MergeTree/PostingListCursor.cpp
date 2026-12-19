@@ -55,7 +55,7 @@ double computeDensity(const TokenPostingsInfo & info)
         return 0.0;
 
     double span = static_cast<double>(info.ranges.back().end) - static_cast<double>(info.ranges.front().begin) + 1.0;
-    return span > 0.0 ? static_cast<double>(info.cardinality) / span : 0.0;
+    return span > 0.0 ? static_cast<double>(info.getRowsCardinality()) / span : 0.0;
 }
 
 /// Narrow an on-disk UInt64 field to UInt32, throwing CORRUPTED_DATA if the value exceeds
@@ -87,12 +87,16 @@ PostingListCursor::PostingListCursor(
     , postings_cache(postings_cache_)
     , index_id_for_cache(index_id_for_cache_)
     , total_segments(info_.offsets.size())
+    , coarse_shift(info_.coarse_shift)
+    , coarse_mask((UInt32(1) << info_.coarse_shift) - 1)
     , density_val(computeDensity(info_))
 {
 }
 
-PostingListCursor::PostingListCursor(PaddedPODArrayPtr shared_values_)
+PostingListCursor::PostingListCursor(PaddedPODArrayPtr shared_values_, UInt8 coarse_shift_)
     : is_embedded(true)
+    , coarse_shift(coarse_shift_)
+    , coarse_mask((UInt32(1) << coarse_shift_) - 1)
     , shared_values(std::move(shared_values_))
 {
     if (!shared_values || shared_values->empty())
@@ -106,6 +110,7 @@ PostingListCursor::PostingListCursor(PaddedPODArrayPtr shared_values_)
     decoded_count = shared_values->size();
     decoded_values_ptr = shared_values->data();
 
+    /// The same ratio for the blocks of a coarse posting list as for their rows.
     double span = static_cast<double>(shared_values->back()) - static_cast<double>(shared_values->front()) + 1.0;
     density_val = span > 0.0 ? static_cast<double>(decoded_count) / span : 0.0;
 }
@@ -132,7 +137,9 @@ LazyPostingsStats::~LazyPostingsStats()
 
 UInt32 PostingListCursor::cardinality() const
 {
-    return is_embedded ? static_cast<UInt32>(decoded_count) : info->cardinality;
+    if (is_embedded)
+        return static_cast<UInt32>(std::min<size_t>(decoded_count << coarse_shift, std::numeric_limits<UInt32>::max()));
+    return static_cast<UInt32>(std::min<size_t>(info->getRowsCardinality(), std::numeric_limits<UInt32>::max()));
 }
 
 void PostingListCursor::prepareSegment(size_t segment_idx)
@@ -213,7 +220,8 @@ PostingListSegment PostingListCursor::buildPostingSegment(size_t segment_idx)
         ignoreVarUInt(*data_buffer);
     }
 
-    const auto & segment_range = info->ranges[segment_idx];
+    /// The checks below compare stored values: block ids for a coarse posting list.
+    const auto segment_range = info->getStoredRange(segment_idx);
 
     if (segment_range.begin > segment_range.end)
     {
@@ -416,6 +424,7 @@ void PostingListCursor::decodeBlock(size_t block_idx)
 
     decoded_count = count;
     index = 0;
+    row_in_block = 0;
 }
 
 /// Lower bound by galloping search: cheap when the answer is close to `first`, which is the common
@@ -441,6 +450,25 @@ void PostingListCursor::advance(uint32_t target)
     if (!is_valid)
         return;
 
+    if (coarse_shift == 0)
+    {
+        advanceStored(target);
+        return;
+    }
+
+    /// The current row of the current block is already at the target.
+    if (index < decoded_count && value() >= target)
+        return;
+
+    const uint32_t block_target = target >> coarse_shift;
+    advanceStored(block_target);
+
+    if (is_valid)
+        row_in_block = decoded_values_ptr[index] == block_target ? (target & coarse_mask) : 0;
+}
+
+void PostingListCursor::advanceStored(uint32_t target)
+{
     /// The target lies within the decoded block: the common case of a leapfrog over dense posting lists.
     if (index < decoded_count && target <= decoded_values_ptr[decoded_count - 1])
     {
@@ -458,7 +486,7 @@ void PostingListCursor::advance(uint32_t target)
     }
 
     /// Try current segment first.
-    if (current_segment && target <= static_cast<uint32_t>(info->ranges[current_segment_idx].end))
+    if (current_segment && target <= static_cast<uint32_t>(info->getStoredRange(current_segment_idx).end))
     {
         if (advanceImpl(target))
             return;
@@ -468,7 +496,7 @@ void PostingListCursor::advance(uint32_t target)
     size_t start = current_segment ? current_segment_idx + 1 : 0;
     const auto * it = std::lower_bound(
         info->ranges.begin() + start, info->ranges.end(), static_cast<size_t>(target),
-        [](const RowsRange & range, size_t t) { return range.end < t; });
+        [shift = coarse_shift](const RowsRange & range, size_t t) { return (range.end >> shift) < t; });
 
     for (size_t i = static_cast<size_t>(it - info->ranges.begin()); i < total_segments; ++i)
     {
@@ -510,6 +538,14 @@ void PostingListCursor::next()
 {
     if (!is_valid)
         return;
+
+    /// The next row of the current block of a coarse posting list.
+    if (row_in_block != coarse_mask)
+    {
+        ++row_in_block;
+        return;
+    }
+    row_in_block = 0;
 
     if (++index < decoded_count)
         return;
@@ -607,7 +643,10 @@ PostingsApplyWindow PostingListCursor::linearOr(UInt8 * data, size_t row_offset,
     if (is_embedded)
         return linearEmbedded<PadOp::Or>(data, row_offset, num_rows);
 
-    return linearSegments<PadOp::Or>(data, row_offset, num_rows, 0);
+    if (coarse_shift != 0)
+        return linearSegments<PadOp::Or, true>(data, row_offset, num_rows, 0);
+
+    return linearSegments<PadOp::Or, false>(data, row_offset, num_rows, 0);
 }
 
 PostingsApplyWindow PostingListCursor::linearAnd(UInt8 * data, size_t row_offset, size_t num_rows, UInt8 num_applied)
@@ -617,16 +656,26 @@ PostingsApplyWindow PostingListCursor::linearAnd(UInt8 * data, size_t row_offset
     if (is_embedded)
         return linearEmbedded<PadOp::And>(data, row_offset, num_rows);
 
-    return linearSegments<PadOp::And>(data, row_offset, num_rows, num_applied);
+    if (coarse_shift != 0)
+        return linearSegments<PadOp::And, true>(data, row_offset, num_rows, num_applied);
+
+    return linearSegments<PadOp::And, false>(data, row_offset, num_rows, num_applied);
 }
 
-template <PadOp op>
+/// With `coarse`, the segment and block metadata hold block ids, which are converted to rows for the window:
+/// a block of stored values [first, last] covers the rows [first << coarse_shift, ((last + 1) << coarse_shift) - 1].
+template <PadOp op, bool coarse>
 PostingsApplyWindow PostingListCursor::linearSegments(UInt8 * data, size_t row_offset, size_t num_rows, UInt8 num_applied)
 {
     PostingsApplyWindow window;
 
     if (info->ranges.empty() || total_segments == 0)
         return window;
+
+    const UInt8 shift = coarse ? coarse_shift : 0;
+    const size_t window_end = row_offset + num_rows;
+    /// The stored value of the first row of the window.
+    const uint32_t stored_offset = static_cast<uint32_t>(row_offset >> shift);
 
     for (size_t i = current_segment_idx; i < total_segments; ++i)
     {
@@ -636,12 +685,13 @@ PostingsApplyWindow PostingListCursor::linearSegments(UInt8 * data, size_t row_o
         if (row_offset > seg_end)
             continue;
 
-        if (row_offset + num_rows <= seg_begin)
+        if (window_end <= seg_begin)
             break;
 
-        size_t seg_range_span = seg_end - seg_begin + 1;
+        const size_t seg_stored_begin = seg_begin >> shift;
+        const size_t seg_stored_span = (seg_end >> shift) - seg_stored_begin + 1;
         size_t seg_clip_begin = std::max(seg_begin, row_offset);
-        size_t seg_clip_end = std::min(seg_end + 1, row_offset + num_rows);
+        size_t seg_clip_end = std::min(seg_end + 1, window_end);
         chassert(seg_clip_begin < seg_clip_end);
         size_t seg_clip_offset = seg_clip_begin - row_offset;
         size_t seg_clip_count = seg_clip_end - seg_clip_begin;
@@ -661,7 +711,7 @@ PostingsApplyWindow PostingListCursor::linearSegments(UInt8 * data, size_t row_o
         /// Dense segment shortcut.
         /// If every row in the segment range has a posting,
         /// pad the whole clipped range at once instead of decoding blocks.
-        if (current_segment->doc_count == seg_range_span)
+        if (current_segment->doc_count == seg_stored_span)
         {
             ++stats.segments_skipped_dense;
             padDenseRange<op>(data + seg_clip_offset, seg_clip_count);
@@ -674,12 +724,12 @@ PostingsApplyWindow PostingListCursor::linearSegments(UInt8 * data, size_t row_o
         /// decoded block when that block still lies before the window, instead of bisecting the whole segment.
         const auto & block_last_row_ids = current_segment->block_last_row_ids;
         const size_t block_count = current_segment->block_count;
-        const size_t block_begin = (current_block > 0 && block_last_row_ids[current_block - 1] < row_offset) ? current_block : 0;
+        const size_t block_begin = (current_block > 0 && block_last_row_ids[current_block - 1] < stored_offset) ? current_block : 0;
 
         const auto * first_block_it = gallopingLowerBound(
             block_last_row_ids.data() + block_begin,
             block_last_row_ids.data() + block_count,
-            static_cast<uint32_t>(row_offset));
+            stored_offset);
 
         const size_t first_block_idx = static_cast<size_t>(first_block_it - block_last_row_ids.data());
 
@@ -692,15 +742,18 @@ PostingsApplyWindow PostingListCursor::linearSegments(UInt8 * data, size_t row_o
                     "at block {}, computing block_first would overflow", block_idx);
             }
 
-            uint32_t block_first = (block_idx == 0) ? static_cast<uint32_t>(seg_begin) : (block_last_row_ids[block_idx - 1] + 1);
-            uint32_t block_last = block_last_row_ids[block_idx];
-            chassert(block_last >= row_offset);
+            const size_t block_stored_first = (block_idx == 0) ? seg_stored_begin : (block_last_row_ids[block_idx - 1] + 1);
+            const size_t block_stored_last = block_last_row_ids[block_idx];
+            const size_t block_first = block_stored_first << shift;
+            /// The row after the last row of the block.
+            const size_t block_rows_end = (block_stored_last + 1) << shift;
+            chassert(block_rows_end > row_offset);
 
-            if (block_first >= row_offset + num_rows)
+            if (block_first >= window_end)
                 break;
 
-            const size_t block_clip_begin = std::max(static_cast<size_t>(block_first), row_offset);
-            const size_t block_clip_end = std::min(static_cast<size_t>(block_last) + 1, row_offset + num_rows);
+            const size_t block_clip_begin = std::max(block_first, row_offset);
+            const size_t block_clip_end = std::min(block_rows_end, window_end);
             chassert(block_clip_begin < block_clip_end);
             size_t block_clip_offset = block_clip_begin - row_offset;
             size_t block_clip_count = block_clip_end - block_clip_begin;
@@ -712,12 +765,12 @@ PostingsApplyWindow PostingListCursor::linearSegments(UInt8 * data, size_t row_o
                 continue;
             }
 
-            /// Dense block shortcut. A block whose row ids are consecutive covers its whole row range,
+            /// Dense block shortcut. A block whose stored values are consecutive covers its whole row range,
             /// so the clipped range is padded at once instead of decoding the block.
             const bool is_tail_block = block_idx + 1 == block_count && current_segment->tail_size > 0;
             const size_t block_size = is_tail_block ? current_segment->tail_size : IPostingListBlockCodec::BLOCK_SIZE;
 
-            if (static_cast<size_t>(block_last) - block_first + 1 == block_size)
+            if (block_stored_last - block_stored_first + 1 == block_size)
             {
                 ++stats.blocks_skipped_dense;
                 padDenseRange<op>(data + block_clip_offset, block_clip_count);
@@ -729,16 +782,24 @@ PostingsApplyWindow PostingListCursor::linearSegments(UInt8 * data, size_t row_o
             if (block_idx != current_block || decoded_count == 0)
                 decodeBlock(block_idx);
 
-            /// A whole block in the window needs no search for its range.
-            if (index == 0 && block_first >= row_offset && block_clip_end == static_cast<size_t>(block_last) + 1)
+            PostingsApplyWindow written;
+            if constexpr (coarse)
             {
-                padColumn<op>(data, decoded_values_ptr, row_offset, 0, decoded_count);
-                index = decoded_count;
-                window.extend(decoded_values_ptr[0], static_cast<size_t>(block_last) + 1);
-                continue;
+                written = linearDecodedCoarse<op>(data, row_offset, num_rows);
             }
+            else
+            {
+                /// A whole block in the window needs no search for its range.
+                if (index == 0 && block_first >= row_offset && block_clip_end == block_rows_end)
+                {
+                    padColumn<op>(data, decoded_values_ptr, row_offset, 0, decoded_count);
+                    index = decoded_count;
+                    window.extend(decoded_values_ptr[0], block_rows_end);
+                    continue;
+                }
 
-            const PostingsApplyWindow written = linearDecoded<op>(data, row_offset, num_rows);
+                written = linearDecoded<op>(data, row_offset, num_rows);
+            }
 
             /// No doc_ids of this block fall into the window. The block has a doc_id >= row_offset (`block_last`),
             /// so that doc_id is past the window, and so is everything in the following blocks and segments.
@@ -758,8 +819,8 @@ PostingsApplyWindow PostingListCursor::linearEmbedded(UInt8 * data, size_t row_o
     if (decoded_count == 0)
         return {};
 
-    /// Dense shortcut: if every row in the range is in the posting list,
-    /// pad the entire clipped region at once without binary search.
+    /// Dense shortcut: if every stored value in the range is in the posting list,
+    /// pad the entire clipped region of their rows at once without binary search.
     chassert(shared_values != nullptr);
     size_t embedded_begin = static_cast<UInt64>(shared_values->front());
     size_t embedded_end = static_cast<UInt64>(shared_values->back());
@@ -767,8 +828,8 @@ PostingsApplyWindow PostingListCursor::linearEmbedded(UInt8 * data, size_t row_o
 
     if (decoded_count == range_span)
     {
-        size_t clip_begin = std::max(embedded_begin, row_offset);
-        size_t clip_end = std::min(embedded_end + 1, row_offset + num_rows);
+        size_t clip_begin = std::max(embedded_begin << coarse_shift, row_offset);
+        size_t clip_end = std::min((embedded_end + 1) << coarse_shift, row_offset + num_rows);
 
         if (clip_begin < clip_end)
         {
@@ -777,6 +838,9 @@ PostingsApplyWindow PostingListCursor::linearEmbedded(UInt8 * data, size_t row_o
             return {clip_begin, clip_end};
         }
     }
+
+    if (coarse_shift != 0)
+        return linearDecodedCoarse<op>(data, row_offset, num_rows);
 
     return linearDecoded<op>(data, row_offset, num_rows);
 }
@@ -800,6 +864,52 @@ PostingsApplyWindow PostingListCursor::linearDecoded(UInt8 * data, size_t row_of
 
     padColumn<op>(data, decoded_values_ptr, row_offset, begin_idx, end_idx);
     return {decoded_values_ptr[begin_idx], static_cast<size_t>(decoded_values_ptr[end_idx - 1]) + 1};
+}
+
+template <PadOp op>
+PostingsApplyWindow PostingListCursor::linearDecodedCoarse(UInt8 * data, size_t row_offset, size_t num_rows)
+{
+    chassert(index <= decoded_count);
+    row_in_block = 0;
+    const size_t window_end = row_offset + num_rows;
+    const uint32_t first_block = static_cast<uint32_t>(row_offset >> coarse_shift);
+
+    /// Blocks that start before the end of the window, and the first of them that ends after it.
+    const size_t last_block = (window_end - 1) >> coarse_shift;
+    const size_t next_window_block = window_end >> coarse_shift;
+
+    const size_t search_from = (index > 0 && decoded_values_ptr[index - 1] < first_block) ? index : 0;
+    size_t i = static_cast<size_t>(
+        gallopingLowerBound(decoded_values_ptr + search_from, decoded_values_ptr + decoded_count, first_block) - decoded_values_ptr);
+
+    PostingsApplyWindow written;
+    while (i < decoded_count && decoded_values_ptr[i] <= last_block)
+    {
+        /// Adjacent blocks are padded as one range of rows.
+        size_t run_end = i + 1;
+        while (run_end < decoded_count && decoded_values_ptr[run_end] == decoded_values_ptr[run_end - 1] + 1
+            && decoded_values_ptr[run_end] <= last_block)
+            ++run_end;
+
+        const size_t rows_begin = std::max(static_cast<size_t>(decoded_values_ptr[i]) << coarse_shift, row_offset);
+        const size_t rows_end = std::min((static_cast<size_t>(decoded_values_ptr[run_end - 1]) + 1) << coarse_shift, window_end);
+
+        /// The clamps keep the range inside the window unless it is empty. `decodeBlock` checks only the last value of
+        /// a block, so a block id of a corrupted block that is below the window makes it inverted.
+        if (rows_begin >= rows_end)
+        {
+            throw Exception(ErrorCodes::CORRUPTED_DATA,
+                "Corrupted data in lazy posting list cursor: block ids of block {} are not strictly increasing", current_block);
+        }
+
+        padDenseRange<op>(data + (rows_begin - row_offset), rows_end - rows_begin);
+        written.extend(rows_begin, rows_end);
+        i = run_end;
+    }
+
+    /// A block that ends after the window is applied again by the next window.
+    index = (i > 0 && decoded_values_ptr[i - 1] >= next_window_block) ? i - 1 : i;
+    return written;
 }
 
 namespace

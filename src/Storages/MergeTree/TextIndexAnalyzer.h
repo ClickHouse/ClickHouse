@@ -28,13 +28,16 @@ public:
     struct ReadableRows
     {
     public:
-        explicit ReadableRows(std::vector<RowsRange> ranges_);
+        ReadableRows(std::vector<RowsRange> ranges_, UInt8 coarse_shift_);
         [[nodiscard]] std::optional<RowsRange> clipRowsRange(const RowsRange & rows_range) const;
+        /// Clips stored postings: a block of a coarse index is kept if any of its rows is readable.
         PostingList clipPostings(const PostingList & postings);
         [[nodiscard]] size_t getSizeInBytes() const;
 
     private:
         std::vector<RowsRange> ranges;
+        UInt8 coarse_shift = 0;
+        /// The readable stored values: rows, or blocks of rows for a coarse index.
         PostingList ranges_bitmap;
     };
 
@@ -48,8 +51,10 @@ public:
         TokenToPostingsInfosMap tokens;
         /// Row range folded across observed tokens by the query search mode (intersect for `All`, union for `Any`).
         std::optional<RowsRange> rows_range;
-        /// Posting list folded across materialized tokens by the query search mode.
+        /// Posting list folded across materialized tokens by the query search mode. It holds the stored values:
+        /// rows, or ids of blocks of `1 << coarse_shift` rows for a coarse index (see `TokenPostingsInfo::coarse_shift`).
         std::optional<PostingList> postings;
+        UInt8 coarse_shift = 0;
 
         /// Query can never match (e.g. missing token in `All` mode, empty intersection).
         bool is_failed = false;
@@ -71,7 +76,7 @@ public:
         void addPostings(const PostingList & token_postings);
         bool needReadPostings() const { return num_read_postings < tokens.size(); }
 
-        /// Sorted array of `postings`, built once and shared by all readers of the granule.
+        /// Sorted array of the values of `postings`, built once and shared by all readers of the granule.
         /// It is clipped to this query's readable rows, so it must never go to the server-wide postings cache.
         PaddedPODArrayPtr getFlatPostings() const;
 
@@ -80,7 +85,8 @@ public:
         mutable PaddedPODArrayPtr flat_postings;
     };
 
-    explicit TextIndexAnalyzer(const MergeTreeIndexConditionText & condition_text);
+    /// `coarse_shift` is the shift from a row to its block of a coarse index, zero for an exact one.
+    TextIndexAnalyzer(const MergeTreeIndexConditionText & condition_text, UInt8 coarse_shift_);
 
     [[nodiscard]] bool alwaysFalse() const { return always_false; }
     [[nodiscard]] const TokenToPostingsInfosMap & getAllTokenInfos() const { return all_token_infos; }
@@ -142,6 +148,7 @@ private:
     /* Fields built in the constructor from MergeTreeIndexConditionText. */
 
     TextSearchMode global_search_mode;
+    UInt8 coarse_shift = 0;
     /// One builder per parsed query, keyed by the query's stable hash. Node map because `QueryBuilder` is not movable.
     absl::node_hash_map<UInt128, QueryBuilder> query_builders;
     /// Active queries that still depend on a given token.

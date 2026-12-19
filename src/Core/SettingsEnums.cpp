@@ -640,7 +640,8 @@ IMPLEMENT_SETTING_ENUM(
     {{"v0_initial", MergeTreeTextIndexSerializationVersion::V0_Initial},
      {"v1_with_codec", MergeTreeTextIndexSerializationVersion::V1_WithCodec},
      {"v2_with_positions", MergeTreeTextIndexSerializationVersion::V2_WithPositions},
-     {"v3_with_scoring", MergeTreeTextIndexSerializationVersion::V3_WithScoring}})
+     {"v3_with_scoring", MergeTreeTextIndexSerializationVersion::V3_WithScoring},
+     {"v4_with_coarse_postings", MergeTreeTextIndexSerializationVersion::V4_WithCoarsePostings}})
 
 IMPLEMENT_SETTING_ENUM(
     MergeTreePartMinMaxIndexColumns,

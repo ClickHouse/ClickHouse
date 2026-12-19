@@ -22,8 +22,9 @@ namespace ErrorCodes
 }
 
 
-TextIndexAnalyzer::ReadableRows::ReadableRows(std::vector<RowsRange> ranges_)
+TextIndexAnalyzer::ReadableRows::ReadableRows(std::vector<RowsRange> ranges_, UInt8 coarse_shift_)
     : ranges(std::move(ranges_))
+    , coarse_shift(coarse_shift_)
 {
 }
 
@@ -56,10 +57,13 @@ PostingList TextIndexAnalyzer::ReadableRows::clipPostings(const PostingList & po
 {
     if (ranges_bitmap.isEmpty())
     {
-        /// Lazily build the single combined bitmap of readable rows used to clip token postings.
+        /// Lazily build the single combined bitmap of readable stored values used to clip token postings.
         /// `addRangeClosed` stores contiguous ranges as run containers, so this stays compact (O(number of ranges)).
         for (const auto & range : ranges)
-            ranges_bitmap.addRangeClosed(static_cast<UInt32>(range.begin), static_cast<UInt32>(range.end));
+        {
+            const auto stored = range.toStored(coarse_shift);
+            ranges_bitmap.addRangeClosed(static_cast<UInt32>(stored.begin), static_cast<UInt32>(stored.end));
+        }
     }
 
     return postings & ranges_bitmap;
@@ -177,7 +181,8 @@ PaddedPODArrayPtr TextIndexAnalyzer::QueryBuilder::getFlatPostings() const
     return flat_postings;
 }
 
-TextIndexAnalyzer::TextIndexAnalyzer(const MergeTreeIndexConditionText & condition_text)
+TextIndexAnalyzer::TextIndexAnalyzer(const MergeTreeIndexConditionText & condition_text, UInt8 coarse_shift_)
+    : coarse_shift(coarse_shift_)
 {
     global_search_mode = condition_text.getGlobalSearchMode();
     bool all_patterns_have_automata = true;
@@ -187,6 +192,7 @@ TextIndexAnalyzer::TextIndexAnalyzer(const MergeTreeIndexConditionText & conditi
     {
         auto & query_builder = query_builders[hash];
         query_builder.query = query;
+        query_builder.coarse_shift = coarse_shift;
 
         for (const auto & token : query->getTokens())
         {
@@ -347,7 +353,7 @@ void TextIndexAnalyzer::setReadableRows(std::vector<RowsRange> readable_ranges)
     readable_rows.reset();
 
     if (!readable_ranges.empty())
-        readable_rows.emplace(std::move(readable_ranges));
+        readable_rows.emplace(std::move(readable_ranges), coarse_shift);
 }
 
 bool TextIndexAnalyzer::addTokenToPatterns(std::string_view token)
@@ -501,6 +507,11 @@ double TextIndexAnalyzer::estimateQueryCardinality(const QueryBuilder & query_bu
     chassert(!query.getTokens().empty() || !query.getPatterns().empty());
     const double n = static_cast<double>(total_rows);
 
+    /// The rows of the read postings, an upper bound for a coarse index: a block may hold rows without the tokens.
+    const double read_rows = query_builder.postings
+        ? std::min(n, static_cast<double>(query_builder.postings->cardinality()) * static_cast<double>(1ULL << query_builder.coarse_shift))
+        : n;
+
     switch (query.getSearchMode())
     {
         case TextSearchMode::All:
@@ -510,9 +521,7 @@ double TextIndexAnalyzer::estimateQueryCardinality(const QueryBuilder & query_bu
             /// |intersection| ≈ |C_read| * prod(|Ai|/n) over tokens whose postings are still unread.
             /// When no postings have been read yet, treat the read intersection as the universe (n).
             /// In log-space: log = log(|C_read|) + sum(log(|Ai|)) - num_unread * log(n).
-            double log_cardinality = query_builder.postings
-                ? std::log(static_cast<double>(query_builder.postings->cardinality()))
-                : std::log(n);
+            double log_cardinality = std::log(read_rows);
 
             size_t num_unread = 0;
             for (const auto & token : query.getTokens())
@@ -524,7 +533,7 @@ double TextIndexAnalyzer::estimateQueryCardinality(const QueryBuilder & query_bu
                 if (hasReadPostings(token))
                     continue;
 
-                log_cardinality += std::log(static_cast<double>(it->second->cardinality));
+                log_cardinality += std::log(static_cast<double>(it->second->getRowsCardinality()));
                 ++num_unread;
             }
 
@@ -534,9 +543,7 @@ double TextIndexAnalyzer::estimateQueryCardinality(const QueryBuilder & query_bu
         case TextSearchMode::Any:
         {
             /// |union| ≈ n * (1 - (1 - |C_read|/n) * prod(1 - |Ai|/n)) over tokens whose postings are still unread.
-            double not_in_any = query_builder.postings
-                ? 1.0 - static_cast<double>(query_builder.postings->cardinality()) / n
-                : 1.0;
+            double not_in_any = query_builder.postings ? 1.0 - read_rows / n : 1.0;
 
             /// A pattern query declares no tokens, it owns the ones the dictionary scan matched.
             if (query.getTokens().empty())
@@ -546,7 +553,7 @@ double TextIndexAnalyzer::estimateQueryCardinality(const QueryBuilder & query_bu
                     if (hasReadPostings(token))
                         continue;
 
-                    not_in_any *= (1.0 - static_cast<double>(token_info->cardinality) / n);
+                    not_in_any *= (1.0 - static_cast<double>(token_info->getRowsCardinality()) / n);
                 }
 
                 return n * (1.0 - not_in_any);
@@ -563,7 +570,7 @@ double TextIndexAnalyzer::estimateQueryCardinality(const QueryBuilder & query_bu
                 /// all rows, which makes the union saturate at n.
                 double token_cardinality = (it == query_builder.tokens.end())
                     ? n
-                    : static_cast<double>(it->second->cardinality);
+                    : static_cast<double>(it->second->getRowsCardinality());
 
                 not_in_any *= (1.0 - token_cardinality / n);
             }

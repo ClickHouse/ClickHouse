@@ -616,6 +616,7 @@ enum class MergeTreeTextIndexSerializationVersion : uint8_t
     V1_WithCodec = 1,
     V2_WithPositions = 2,
     V3_WithScoring = 3,
+    V4_WithCoarsePostings = 4,
 };
 
 DECLARE_SETTING_ENUM(MergeTreeTextIndexSerializationVersion)

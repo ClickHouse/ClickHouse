@@ -99,6 +99,7 @@ private:
     void readGranule();
     /// Sets per-column flags from the analyzer's verdict.
     void classifyVirtualColumns();
+    /// Fills rows [row_offset, row_offset + num_rows) from stored `postings` clipped to them (to their blocks for a coarse index).
     void fillColumn(IColumn & column, const PostingList & postings, size_t row_offset, size_t num_rows);
     /// Returns the postings folded by the index analysis for the query of the column, if they answer it
     /// completely (no postings of the query are read per mark) and lazy mode is off, and nullptr otherwise.
@@ -174,6 +175,8 @@ private:
     std::vector<bool> is_always_true;
     std::unique_ptr<MergeTreeIndexDeserializationState> deserialization_state;
     std::optional<PostingsSerialization> postings_serialization;
+    /// The stored postings of the granule are ids of blocks of `1 << coarse_shift` rows, see `TokenPostingsInfo::coarse_shift`.
+    UInt8 coarse_shift = 0;
 
     /// Requested in the constructor; enabled per granule in `setIndexGranule` after checking the
     /// sparse-index header and confirming no virtual column carries pattern predicates.
