@@ -8,7 +8,7 @@ PartsRanges AllMergeSelector::select(
     const MergeConstraints & merge_constraints,
     const RangeFilter & range_filter) const
 {
-    chassert(merge_constraints.size() == 1, "Multi Select is not supported for AllMergeSelector");
+    chassert(!merge_constraints.empty());
     const size_t max_total_size_to_merge = merge_constraints[0].max_size_bytes;
     const size_t max_rows_in_part = merge_constraints[0].max_size_rows;
 

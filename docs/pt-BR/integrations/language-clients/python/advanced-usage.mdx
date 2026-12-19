@@ -37,7 +37,7 @@ O método `Client.raw_insert` permite inserts diretos de objetos `bytes` ou gera
 
 | Parâmetro            | Tipo                                 | Padrão      | Descrição                                                                                                                                                                                          |
 | -------------------- | ------------------------------------ | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `table`              | str                                  | Obrigatório | Tabela de destino simples ou qualificada com o banco de dados.                                                                                                                                     |
+| `table`              | str                                  | Obrigatório | SQL da tabela inserido exatamente como escrito, sem aspas. Coloque os identificadores entre aspas conforme necessário e não passe texto não confiável.                                             |
 | `column_names`       | Sequence[str]                        | `None`      | Nomes das colunas para o bloco de insert. Obrigatório quando `fmt` não incluir nomes.                                                                                                              |
 | `insert_block`       | str, bytes, generator, or `BinaryIO` | Obrigatório | Dados a serem usados no insert. Strings são codificadas usando a codificação do cliente. `AsyncClient.raw_insert` recebe um iterável assíncrono, como um gerador assíncrono, em vez de um gerador. |
 | `settings`           | dict                                 | `None`      | Consulte [Argumento `settings`](/pt-BR/integrations/language-clients/python/driver-api#settings-argument-1).                                                                                             |
@@ -45,7 +45,7 @@ O método `Client.raw_insert` permite inserts diretos de objetos `bytes` ou gera
 | `compression`        | str                                  | `None`      | Compressão já aplicada a `insert_block`, como `"gzip"`, `"lz4"` ou `"zstd"`.                                                                                                                       |
 | `transport_settings` | dict                                 | `None`      | Cabeçalhos HTTP adicionados a esta requisição.                                                                                                                                                     |
 
-É responsabilidade de quem chama garantir que o `insert_block` esteja no formato especificado e use o método de compressão especificado. O ClickHouse Connect usa esses inserts brutos para uploads de arquivos e tabelas PyArrow, delegando o parsing ao servidor ClickHouse.
+É responsabilidade do chamador garantir que o `insert_block` esteja no formato especificado e use o método de compressão especificado. O ClickHouse Connect usa esses inserts brutos para uploads de arquivos e tabelas PyArrow, delegando o parsing ao servidor ClickHouse.
 
 Cargas úteis do tipo string e bytes podem ser reenviadas após o fechamento de uma conexão remota. Geradores e arquivos abertos não podem ser reenviados. Consulte [Retentativas de insert e desduplicação](/pt-BR/integrations/language-clients/python/advanced-inserting#insert-retries-and-deduplication).
 
