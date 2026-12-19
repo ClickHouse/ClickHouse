@@ -133,11 +133,14 @@ private:
     /// the same part with cutMoreRangesToRead when the ranges refiner drops a part of the cut.
     bool cutRangesToRead(size_t task_idx, size_t & part_idx, size_t & thread_idx, size_t & need_marks, MarkRanges & ranges_to_get_from_part);
 
-    /// Cuts up to need_marks more marks of the same part, or returns false if the part
-    /// is not on top of the given thread's queue anymore.
-    bool cutMoreRangesToRead(size_t thread_idx, size_t part_idx, size_t need_marks, MarkRanges & ranges_to_get_from_part);
+    /// Cuts up to need_marks more marks of the same part, or returns false if the part is not on top of
+    /// the given thread's queue anymore or its next marks start before `cut_end`, the end of the previous cut.
+    bool cutMoreRangesToRead(size_t thread_idx, size_t part_idx, size_t cut_end, size_t need_marks, MarkRanges & ranges_to_get_from_part);
 
     void cutFromThreadTask(ThreadTask & thread_tasks, size_t thread_idx, size_t need_marks, MarkRanges & ranges_to_get_from_part) TSA_REQUIRES(mutex);
+
+    /// Moves the last half of the victim's queue in read order, or one task if it has less than two, to the thief's empty queue.
+    bool moveEndOfQueue(size_t victim_idx, size_t thief_idx) TSA_REQUIRES(mutex);
 
     LoggerPtr log = getLogger("MergeTreeReadPool");
 };
