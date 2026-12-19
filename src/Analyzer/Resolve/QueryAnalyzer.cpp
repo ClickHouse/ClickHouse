@@ -6627,16 +6627,7 @@ void QueryAnalyzer::initializeTableExpressionData(const TableExpressionNodePtr &
                     alias_column_to_resolve->setExpression(nullptr);
             });
 
-            /// An `ALIAS` expression is stored SQL, read as written: build it with the stored-SQL marker so
-            /// `enable_case_insensitive_identifiers` does not lower it (it is resolved below with the fallback off).
-            auto alias_expression_context = scope.context;
-            if (scope.isCaseInsensitiveIdentifiersEnabled())
-            {
-                auto stored_sql_context = Context::createCopy(scope.context);
-                stored_sql_context->setAllowCompoundTableIdentifierQualification(false);
-                alias_expression_context = std::move(stored_sql_context);
-            }
-            alias_column_to_resolve->setExpression(buildQueryTree(column_default->expression, alias_expression_context));
+            alias_column_to_resolve->setExpression(buildQueryTree(column_default->expression, scope.context));
 
             auto [scope_it, scope_inserted] = node_to_scope_map.try_emplace(alias_column_to_resolve, alias_column_to_resolve, &scope /*parent_scope*/);
             /// The scope exists only if an earlier resolution of this column threw, and holds the state of that attempt.
@@ -8136,7 +8127,8 @@ void QueryAnalyzer::inlineViewSubqueryIfNeeded(QueryTreeNodePtr & join_tree_node
 
     /// Build the query tree from the view's inner query AST.
     ASTPtr view_ast = storage_snapshot->metadata->getSelectQuery().inner_query->clone();
-    auto view_query_tree = buildQueryTree(view_ast, view_context);
+    /// The query of the `view` table function is query text; the body of a stored view is marked in `view_context`.
+    auto view_query_tree = buildQueryTree(view_ast, view_context, IdentifierCaseFolding::Allowed);
     QueryAnalyzer view_analyzer(this->only_analyze);
     view_analyzer.resolve(view_query_tree, {}, view_context);
 
@@ -8237,16 +8229,8 @@ void QueryAnalyzer::inlineViewSubqueryIfNeeded(QueryTreeNodePtr & join_tree_node
         }
 
         /// Resolve the row policy filter expression against result_node's columns.
-        /// A row policy is a stored definition: read it as written, so build it with the stored-SQL marker so
-        /// `enable_case_insensitive_identifiers` does not lower its identifiers (resolved with the fallback off).
-        auto filter_build_context = scope.context;
-        if (scope.isCaseInsensitiveIdentifiersEnabled())
-        {
-            auto stored_sql_context = Context::createCopy(scope.context);
-            stored_sql_context->setAllowCompoundTableIdentifierQualification(false);
-            filter_build_context = std::move(stored_sql_context);
-        }
-        auto filter_node = buildQueryTree(row_policy_filter->expression->clone(), filter_build_context);
+        /// A row policy is a stored definition: read table names in it as written.
+        auto filter_node = buildQueryTree(row_policy_filter->expression->clone(), scope.context);
         QueryAnalyzer filter_analyzer(
             this->only_analyze,
             /*positional_arguments_already_resolved_=*/ false,

@@ -14,3 +14,9 @@ ACCESS_DENIED
 AMBIGUOUS_IDENTIFIER
 -- real name in query_log.tables
 1
+-- SQL function body: a table and a column in mixed case, with a sibling column in lower case
+1	0
+-- SQL function parameters that differ only in case
+12
+-- arguments are query text: resolved in the query ignoring case
+77	1

@@ -12,6 +12,9 @@ DROP TABLE IF EXISTS t_mut;
 DROP TABLE IF EXISTS t_ins;
 DROP TABLE IF EXISTS t_dist;
 DROP TABLE IF EXISTS t_rp;
+DROP TABLE IF EXISTS t_chk;
+DROP TABLE IF EXISTS t_chk_mixed;
+DROP TABLE IF EXISTS t_drop;
 DROP ROW POLICY IF EXISTS t_rp_pol ON t_rp;
 
 SET enable_case_insensitive_identifiers = 1;
@@ -91,6 +94,29 @@ SELECT * FROM cluster('test_shard_localhost', currentDatabase(), t_base) ORDER B
 SELECT id, username FROM t_dist ORDER BY id SETTINGS prefer_localhost_replica = 0 FORMAT TSVWithNames;
 SELECT * FROM t_dist ORDER BY Id SETTINGS prefer_localhost_replica = 0 FORMAT TSVWithNames;
 
+SELECT '-- a CHECK constraint is read as written';
+CREATE TABLE t_chk (id UInt32, Id UInt32, CONSTRAINT c CHECK Id > 10) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_chk VALUES (5, 100);
+-- The constraint is about `Id`, so it says nothing about `id > 10`.
+SELECT count() FROM t_chk WHERE id > 10 SETTINGS convert_query_to_cnf = 1, optimize_using_constraints = 1;
+SELECT count() FROM t_chk WHERE id > 10 SETTINGS convert_query_to_cnf = 1, optimize_using_constraints = 1, enable_case_insensitive_identifiers = 0;
+CREATE TABLE t_chk_mixed (Mixed UInt32, CONSTRAINT c CHECK Mixed > 10) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_chk_mixed VALUES (100);
+SELECT count() FROM t_chk_mixed WHERE Mixed > 10 SETTINGS convert_query_to_cnf = 1, optimize_using_constraints = 1;
+SELECT count() FROM t_chk_mixed WHERE mixed > 10 SETTINGS convert_query_to_cnf = 1, optimize_using_constraints = 1;
+INSERT INTO t_chk_mixed VALUES (1); -- { serverError VIOLATED_CONSTRAINT }
+
+SELECT '-- a column used by an unfinished mutation cannot be dropped';
+CREATE TABLE t_drop (k UInt32, Mixed UInt32, s String) ENGINE = MergeTree ORDER BY k;
+INSERT INTO t_drop VALUES (1, 1, 'a');
+SYSTEM STOP MERGES t_drop;
+ALTER TABLE t_drop UPDATE s = 'x' WHERE Mixed = 1 SETTINGS mutations_sync = 0;
+ALTER TABLE t_drop DROP COLUMN Mixed SETTINGS alter_sync = 0; -- { serverError BAD_ARGUMENTS }
+SYSTEM START MERGES t_drop;
+
+DROP TABLE t_chk;
+DROP TABLE t_chk_mixed;
+DROP TABLE t_drop;
 DROP TABLE t_as;
 DROP VIEW v_ci;
 DROP TABLE mv_ci;

@@ -709,7 +709,10 @@ StoragePtr StorageView::getUnderlyingMergeTreeStorageForParallelReplicas(const C
     QueryTreeNodePtr inner_query_tree;
     try
     {
-        inner_query_tree = buildQueryTree(inner_query_ast->clone(), context);
+        inner_query_tree = buildQueryTree(
+            inner_query_ast->clone(),
+            context,
+            query_is_table_function_argument ? IdentifierCaseFolding::Allowed : IdentifierCaseFolding::Disallowed);
         QueryTreePassManager pass_manager(context);
         /// A stored view body reads table names as written; the query of a table function such as `view` does not.
         addQueryTreePasses(

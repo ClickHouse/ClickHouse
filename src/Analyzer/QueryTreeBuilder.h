@@ -16,7 +16,16 @@ namespace DB
   *
   * For QUERY and UNION nodes contexts are created with respect to specified SETTINGS.
   */
-QueryTreeNodePtr buildQueryTree(ASTPtr query, ContextPtr context);
+/// Whether `enable_case_insensitive_identifiers` applies to the built tree.
+/// Only an entry point that builds text written by the user of the current query asks for it.
+enum class IdentifierCaseFolding : uint8_t
+{
+    Disallowed, /// Identifiers and aliases are read as written.
+    Allowed,    /// They are lower-cased if the setting is active for the context.
+};
+
+QueryTreeNodePtr buildQueryTree(
+    ASTPtr query, ContextPtr context, IdentifierCaseFolding identifier_case_folding = IdentifierCaseFolding::Disallowed);
 
 /// For table function only
 class TableFunctionNode;
