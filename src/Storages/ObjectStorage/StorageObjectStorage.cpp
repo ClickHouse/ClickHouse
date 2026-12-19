@@ -832,7 +832,7 @@ StoragePtr StorageObjectStorage::getStorageForParallelReplicasRead(const Storage
 
 bool StorageObjectStorage::isReadOnReplicaForInitiator(const ContextPtr & context, const SelectQueryInfo & query_info) const
 {
-    if (!has_cluster_variant || is_table_function)
+    if (!has_cluster_variant)
         return false;
 
     const auto & client_info = context->getClientInfo();
@@ -1001,7 +1001,7 @@ void StorageObjectStorage::read(
 
     query_plan.addStep(std::move(read_step));
 
-    if (distributed_processing)
+    if (read_tasks_from_initiator)
         addFilterPushedDownByInitiator(query_plan, local_context);
 }
 
