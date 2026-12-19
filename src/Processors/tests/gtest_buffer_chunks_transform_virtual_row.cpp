@@ -131,3 +131,47 @@ TEST(BufferChunksTransform, NoReadAheadWhileVirtualRowIsBuffered)
     EXPECT_EQ(harness.transform.prepare(), IProcessor::Status::PortFull);
     EXPECT_FALSE(harness.upstream.canPush());
 }
+
+TEST(BufferChunksTransform, ChunkPushedAfterVirtualRowBufferedBehindChunk)
+{
+    Harness harness;
+    ASSERT_EQ(harness.transform.prepare(), IProcessor::Status::NeedData);
+    harness.upstream.push(makeChunk(1));
+    harness.transform.prepare();
+    ASSERT_TRUE(harness.downstream.hasData());
+
+    /// The output is full, so chunk 2 and then the virtual row 3 are buffered.
+    ASSERT_TRUE(harness.upstream.canPush());
+    harness.upstream.push(makeChunk(2));
+    EXPECT_EQ(harness.transform.prepare(), IProcessor::Status::NeedData);
+    ASSERT_FALSE(harness.upstream.hasData());
+    ASSERT_TRUE(harness.upstream.canPush());
+    harness.upstream.push(makeVirtualRow(3));
+    EXPECT_EQ(harness.transform.prepare(), IProcessor::Status::PortFull);
+    ASSERT_FALSE(harness.upstream.canPush());
+
+    /// The upstream saw `canPush` before the transform set its input not needed.
+    harness.upstream.push(makeChunk(4));
+    EXPECT_EQ(harness.transform.prepare(), IProcessor::Status::PortFull);
+    EXPECT_TRUE(harness.upstream.hasData());
+
+    /// Chunk 2 goes out while the virtual row is still buffered behind it.
+    auto chunk = harness.downstream.pull();
+    EXPECT_EQ(chunk.getColumns()[0]->getUInt(0), 1u);
+    EXPECT_EQ(harness.transform.prepare(), IProcessor::Status::PortFull);
+    EXPECT_TRUE(harness.upstream.hasData());
+    ASSERT_TRUE(harness.downstream.hasData());
+    chunk = harness.downstream.pull();
+    EXPECT_EQ(chunk.getColumns()[0]->getUInt(0), 2u);
+
+    harness.transform.prepare();
+    ASSERT_TRUE(harness.downstream.hasData());
+    chunk = harness.downstream.pull();
+    EXPECT_TRUE(isVirtualRow(chunk));
+
+    harness.transform.prepare();
+    ASSERT_TRUE(harness.downstream.hasData());
+    chunk = harness.downstream.pull();
+    EXPECT_EQ(chunk.getColumns()[0]->getUInt(0), 4u);
+    EXPECT_FALSE(harness.upstream.hasData());
+}
