@@ -111,11 +111,56 @@ ${CLICKHOUSE_CLIENT} --user "$author" --query "INSERT INTO $db.src VALUES (1)"
 echo -n 'rows, leaked     '
 ${CLICKHOUSE_CLIENT} --user "$author" --query "SELECT count(), countIf(secret != '') FROM $db.mv_foreign"
 
+echo '-- the query of a view with a TO table is checked against the columns of that table, so it needs SHOW COLUMNS on it'
 ${CLICKHOUSE_CLIENT} --query "
+CREATE TABLE $db.dst (id UInt64) ENGINE = MergeTree ORDER BY id;
+CREATE MATERIALIZED VIEW $db.mv_to TO $db.dst DEFINER = $author SQL SECURITY DEFINER AS SELECT id FROM $db.src;
+GRANT ALTER VIEW MODIFY QUERY ON $db.mv_to TO $author;
+"
+run 'to, absent name ' "ALTER TABLE $db.mv_to MODIFY QUERY SELECT id AS guess FROM $db.src"
+run 'to, present name' "ALTER TABLE $db.mv_to MODIFY QUERY SELECT id FROM $db.src"
+run 'to, on cluster  ' "ALTER TABLE $db.mv_to ON CLUSTER test_shard_localhost MODIFY QUERY SELECT id AS guess FROM $db.src"
+${CLICKHOUSE_CLIENT} --query "GRANT INSERT ON $db.dst TO $author"
+run 'to, insert grant' "ALTER TABLE $db.mv_to MODIFY QUERY SELECT id FROM $db.src"
+
+echo '-- the same holds through an Alias: as the TO table, or as the name the view is altered by'
+${CLICKHOUSE_CLIENT} --query "
+CREATE TABLE $db.hidden (id UInt64) ENGINE = MergeTree ORDER BY id;
+CREATE TABLE $db.hidden_alias ENGINE = Alias('$db', 'hidden');
+CREATE MATERIALIZED VIEW $db.mv_to_alias TO $db.hidden_alias DEFINER = $author SQL SECURITY DEFINER AS SELECT id FROM $db.src;
+GRANT ALTER VIEW MODIFY QUERY ON $db.mv_to_alias TO $author;
+GRANT SHOW COLUMNS ON $db.hidden_alias TO $author;
+CREATE MATERIALIZED VIEW $db.mv_to_hidden TO $db.hidden DEFINER = $author SQL SECURITY DEFINER AS SELECT id FROM $db.src;
+CREATE TABLE $db.mv_alias ENGINE = Alias('$db', 'mv_to_hidden');
+GRANT ALTER VIEW MODIFY QUERY ON $db.mv_alias TO $author;
+"
+# Without ALTER on the view an Alias resolves to, the refusal names that view, never the view's TO table.
+out=$(${CLICKHOUSE_CLIENT} --user "$author" --query "ALTER TABLE $db.mv_alias MODIFY QUERY SELECT id AS guess FROM $db.src" 2>&1)
+names() { echo "$out" | grep -qw -- "$1" && echo yes || echo no; }
+echo "via alias, no ALTER $(echo "$out" | grep -o -m1 -E '\([A-Z_]+\)' | tr -d '()'), names the view: $(names "$db.mv_to_hidden"), names its TO table: $(names "$db.hidden")"
+# An ALTER through an Alias takes the whole ALTER grant on its target, ALTER DATABASE included.
+${CLICKHOUSE_CLIENT} --query "
+GRANT ALTER ON $db.mv_to_hidden TO $author;
+GRANT ALTER DATABASE ON $db.* TO $author;
+"
+run 'to alias        ' "ALTER TABLE $db.mv_to_alias MODIFY QUERY SELECT id AS guess FROM $db.src"
+run 'via alias       ' "ALTER TABLE $db.mv_alias MODIFY QUERY SELECT id AS guess FROM $db.src"
+${CLICKHOUSE_CLIENT} --query "GRANT SHOW COLUMNS ON $db.hidden TO $author"
+run 'to alias, grant ' "ALTER TABLE $db.mv_to_alias MODIFY QUERY SELECT id FROM $db.src"
+run 'via alias, grant' "ALTER TABLE $db.mv_alias MODIFY QUERY SELECT id FROM $db.src"
+
+${CLICKHOUSE_CLIENT} --query "
+DROP TABLE $db.mv_alias SYNC;
+DROP TABLE $db.mv_to_alias SYNC;
+DROP TABLE $db.mv_to_hidden SYNC;
+DROP TABLE $db.hidden_alias SYNC;
+DROP TABLE $db.hidden SYNC;
 DROP TABLE $db.mv_foreign SYNC;
 DROP TABLE $db.mv_none SYNC;
 DROP TABLE $db.mv_migrate SYNC;
 DROP TABLE $db.mv_real SYNC;
+DROP TABLE $db.mv_to SYNC;
+DROP TABLE $db.dst SYNC;
 DROP USER $author, $definer;
 "
 # Dropping its last view also removes a definer named <user>:definer.
