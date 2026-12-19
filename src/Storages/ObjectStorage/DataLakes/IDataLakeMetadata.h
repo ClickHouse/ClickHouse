@@ -90,6 +90,10 @@ public:
     /// Table schema from data lake metadata.
     [[nodiscard]] virtual NamesAndTypesList getTableSchema(ContextPtr local_context) const = 0;
 
+    /// Maps a former name of a top-level column of the current schema, renamed since, to its current name, by the
+    /// identity of the column. A name that is a current column, or that was the name of several columns, is not mapped.
+    [[nodiscard]] virtual NameToNameMap getCurrentNamesOfRenamedColumns(ContextPtr) const { return {}; }
+
     /// Returns the current table state snapshot (snapshot version, schema id, etc.)
     /// Used to pin the exact state for both analysis and execution phases of a query,
     /// preventing logical races when the datalake is updated mid-query.

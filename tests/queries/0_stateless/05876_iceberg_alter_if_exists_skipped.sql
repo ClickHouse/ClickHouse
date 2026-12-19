@@ -13,7 +13,7 @@ FROM system.server_settings WHERE name = 'user_files_path';
 CREATE TABLE t (x Nullable(Int64)) ENGINE = IcebergLocal((SELECT path FROM iceberg_path));
 INSERT INTO t VALUES (1);
 ALTER TABLE t ADD COLUMN y Nullable(String);
--- A second table on the same Iceberg table, its schema is not refreshed by ALTERs of `t`.
+-- A second table on the same Iceberg table. Each ALTER refreshes its schema first, so it sees the ALTERs of `t`.
 CREATE TABLE t2 ENGINE = IcebergLocal((SELECT path FROM iceberg_path));
 
 CREATE TEMPORARY TABLE metadata_files AS
@@ -31,15 +31,15 @@ SELECT * FROM t ORDER BY x;
 SELECT count(DISTINCT _file) - (SELECT c FROM metadata_files)
 FROM file(concat((SELECT path FROM iceberg_path), 'metadata/*.metadata.json'), 'LineAsString');
 
--- A command that the stale schema of `t2` skips still runs when the latest schema needs it.
+-- `t2` checks `IF [NOT] EXISTS` against the latest schema, which `t` has changed since `t2` was created.
 ALTER TABLE t DROP COLUMN y;
 SELECT count(DISTINCT _file) - (SELECT c FROM metadata_files)
 FROM file(concat((SELECT path FROM iceberg_path), 'metadata/*.metadata.json'), 'LineAsString');
 ALTER TABLE t2 ADD COLUMN IF NOT EXISTS y DEFAULT 'a'; -- { serverError BAD_ARGUMENTS }
 ALTER TABLE t2 ADD COLUMN IF NOT EXISTS y Nullable(String);
 ALTER TABLE t ADD COLUMN z Nullable(Int64);
--- `t2` does not see `z` yet, so its `IF NOT EXISTS` is not skipped and fails, as before, on the latest schema.
-ALTER TABLE t2 ADD COLUMN IF NOT EXISTS z Nullable(String); -- { serverError BAD_ARGUMENTS }
+-- `t2` sees `z` added by `t`, so its `IF NOT EXISTS` is skipped, and `IF EXISTS` drops it.
+ALTER TABLE t2 ADD COLUMN IF NOT EXISTS z Nullable(String);
 ALTER TABLE t2 DROP COLUMN IF EXISTS z;
 
 DESCRIBE TABLE t SETTINGS describe_compact_output = 1;
