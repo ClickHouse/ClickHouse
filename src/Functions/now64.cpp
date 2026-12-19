@@ -3,11 +3,13 @@
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunction.h>
 #include <Functions/extractTimeZoneFromFunctionArguments.h>
 #include <Functions/nowSubsecond.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/convertFieldToType.h>
 
 
 namespace DB
@@ -19,6 +21,7 @@ namespace Setting
 
 namespace ErrorCodes
 {
+    extern const int ARGUMENT_OUT_OF_BOUND;
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int TOO_MANY_ARGUMENTS_FOR_FUNCTION;
 }
@@ -119,7 +122,10 @@ public:
                 throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal type {} of 0 argument of function {}. "
                                 "Expected const integer.", argument.type->getName(), getName());
 
-            scale = static_cast<UInt32>(argument.column->get64(0));
+            const auto converted_scale = convertFieldToType((*argument.column)[0], DataTypeUInt32());
+            if (converted_scale.isNull())
+                throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "Precision for function {} must be between 0 and 9.", getName());
+            scale = static_cast<UInt32>(converted_scale.safeGet<UInt64>());
         }
         if (arguments.size() == 2)
             timezone_name = extractTimeZoneNameFromFunctionArguments(arguments, 1, 0, allow_nonconst_timezone_arguments);
