@@ -270,7 +270,7 @@ totals
 (2,2)	Tuple(Nullable(UInt64), UInt64)
 (NULL,3)	Tuple(Nullable(UInt64), UInt64)
 
-(0,3)	Tuple(Nullable(UInt64), UInt64)
+(NULL,3)	Tuple(Nullable(UInt64), UInt64)
 0	UInt64
 1	UInt64
 2	UInt64
