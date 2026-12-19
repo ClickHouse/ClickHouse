@@ -53,12 +53,14 @@ inline uint64_t rotl64 ( uint64_t x, int8_t r )
 // Block read - if your platform needs to do endian-swapping or can only
 // handle aligned reads, do the conversion here
 
-FORCE_INLINE uint32_t getblock32 ( const uint32_t * p, int i )
+FORCE_INLINE uint32_t getblock32 ( const uint8_t * p, size_t i )
 {
+  const uint8_t *c = p + i * 4;
 #if defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
-  return p[i];
+  uint32_t v;
+  memcpy(&v, c, sizeof(v));
+  return v;
 #else
-  const uint8_t *c = (const uint8_t *)&p[i];
   return (uint32_t)c[0] |
 	 (uint32_t)c[1] <<  8 |
 	 (uint32_t)c[2] << 16 |
@@ -66,12 +68,14 @@ FORCE_INLINE uint32_t getblock32 ( const uint32_t * p, int i )
 #endif
 }
 
-FORCE_INLINE uint64_t getblock64 ( const uint64_t * p, int i )
+FORCE_INLINE uint64_t getblock64 ( const uint8_t * p, size_t i )
 {
+  const uint8_t *c = p + i * 8;
 #if defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
-  return p[i];
+  uint64_t v;
+  memcpy(&v, c, sizeof(v));
+  return v;
 #else
-  const uint8_t *c = (const uint8_t *)&p[i];
   return (uint64_t)c[0] |
 	 (uint64_t)c[1] <<  8 |
 	 (uint64_t)c[2] << 16 |
@@ -116,7 +120,7 @@ void MurmurHash3_x86_32 ( const void * key, size_t len,
                           uint32_t seed, void * out )
 {
   const uint8_t * data = (const uint8_t*)key;
-  const int nblocks = len / 4;
+  const size_t nblocks = len / 4;
 
   uint32_t h1 = seed;
 
@@ -126,11 +130,9 @@ void MurmurHash3_x86_32 ( const void * key, size_t len,
   //----------
   // body
 
-  const uint32_t * blocks = (const uint32_t *)(data + nblocks*4);
-
-  for(int i = -nblocks; i; i++)
+  for(size_t i = 0; i < nblocks; i++)
   {
-    uint32_t k1 = getblock32(blocks,i);
+    uint32_t k1 = getblock32(data,i);
 
     k1 *= c1;
     k1 = ROTL32(k1,15);
@@ -144,7 +146,7 @@ void MurmurHash3_x86_32 ( const void * key, size_t len,
   //----------
   // tail
 
-  const uint8_t * tail = (const uint8_t*)(data + nblocks*4);
+  const uint8_t * tail = data + nblocks*4;
 
   uint32_t k1 = 0;
 
@@ -163,7 +165,7 @@ void MurmurHash3_x86_32 ( const void * key, size_t len,
 
   h1 = fmix32(h1);
 
-  *(uint32_t*)out = h1;
+  memcpy(out, &h1, sizeof(h1));
 } 
 
 //-----------------------------------------------------------------------------
@@ -172,7 +174,7 @@ void MurmurHash3_x86_128 ( const void * key, const size_t len,
                            uint32_t seed, void * out )
 {
   const uint8_t * data = (const uint8_t*)key;
-  const int nblocks = len / 16;
+  const size_t nblocks = len / 16;
 
   uint32_t h1 = seed;
   uint32_t h2 = seed;
@@ -187,14 +189,12 @@ void MurmurHash3_x86_128 ( const void * key, const size_t len,
   //----------
   // body
 
-  const uint32_t * blocks = (const uint32_t *)(data + nblocks*16);
-
-  for(int i = -nblocks; i; i++)
+  for(size_t i = 0; i < nblocks; i++)
   {
-    uint32_t k1 = getblock32(blocks,i*4+0);
-    uint32_t k2 = getblock32(blocks,i*4+1);
-    uint32_t k3 = getblock32(blocks,i*4+2);
-    uint32_t k4 = getblock32(blocks,i*4+3);
+    uint32_t k1 = getblock32(data,i*4+0);
+    uint32_t k2 = getblock32(data,i*4+1);
+    uint32_t k3 = getblock32(data,i*4+2);
+    uint32_t k4 = getblock32(data,i*4+3);
 
     k1 *= c1; k1  = ROTL32(k1,15); k1 *= c2; h1 ^= k1;
 
@@ -216,7 +216,7 @@ void MurmurHash3_x86_128 ( const void * key, const size_t len,
   //----------
   // tail
 
-  const uint8_t * tail = (const uint8_t*)(data + nblocks*16);
+  const uint8_t * tail = data + nblocks*16;
 
   uint32_t k1 = 0;
   uint32_t k2 = 0;
@@ -265,10 +265,8 @@ void MurmurHash3_x86_128 ( const void * key, const size_t len,
   h1 += h2; h1 += h3; h1 += h4;
   h2 += h1; h3 += h1; h4 += h1;
 
-  ((uint32_t*)out)[0] = h1;
-  ((uint32_t*)out)[1] = h2;
-  ((uint32_t*)out)[2] = h3;
-  ((uint32_t*)out)[3] = h4;
+  const uint32_t h[4] = {h1, h2, h3, h4};
+  memcpy(out, h, sizeof(h));
 }
 
 //-----------------------------------------------------------------------------
@@ -277,7 +275,7 @@ void MurmurHash3_x64_128 ( const void * key, const size_t len,
                            const uint32_t seed, void * out )
 {
   const uint8_t * data = (const uint8_t*)key;
-  const int nblocks = len / 16;
+  const size_t nblocks = len / 16;
 
   uint64_t h1 = seed;
   uint64_t h2 = seed;
@@ -288,12 +286,10 @@ void MurmurHash3_x64_128 ( const void * key, const size_t len,
   //----------
   // body
 
-  const uint64_t * blocks = (const uint64_t *)(data);
-
-  for(int i = 0; i < nblocks; i++)
+  for(size_t i = 0; i < nblocks; i++)
   {
-    uint64_t k1 = getblock64(blocks,i*2+0);
-    uint64_t k2 = getblock64(blocks,i*2+1);
+    uint64_t k1 = getblock64(data,i*2+0);
+    uint64_t k2 = getblock64(data,i*2+1);
 
     k1 *= c1; k1  = ROTL64(k1,31); k1 *= c2; h1 ^= k1;
 
@@ -307,7 +303,7 @@ void MurmurHash3_x64_128 ( const void * key, const size_t len,
   //----------
   // tail
 
-  const uint8_t * tail = (const uint8_t*)(data + nblocks*16);
+  const uint8_t * tail = data + nblocks*16;
 
   uint64_t k1 = 0;
   uint64_t k2 = 0;
@@ -348,12 +344,11 @@ void MurmurHash3_x64_128 ( const void * key, const size_t len,
   h1 += h2;
   h2 += h1;
 #if defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
-  ((uint64_t*)out)[0] = h1;
-  ((uint64_t*)out)[1] = h2;
+  const uint64_t h[2] = {h1, h2};
 #else
-  ((uint64_t*)out)[0] = h2;
-  ((uint64_t*)out)[1] = h1;
+  const uint64_t h[2] = {h2, h1};
 #endif
+  memcpy(out, h, sizeof(h));
 }
 
 //-----------------------------------------------------------------------------
