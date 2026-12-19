@@ -37,6 +37,12 @@ if (SANITIZE STREQUAL "undefined" OR SANITIZE STREQUAL "address,undefined")
     endif ()
 endif()
 
+if (SANITIZE STREQUAL "type")
+    # Third-party libraries are not checked for strict aliasing, as they are not checked for unsigned integer
+    # overflows. Header-only third-party code is checked as a part of our own translation units.
+    add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-fno-sanitize=type>)
+endif()
+
 set_property(DIRECTORY PROPERTY EXCLUDE_FROM_ALL 1)
 set(WITH_COVERAGE OFF)
 # add_contrib cmake_folder[ base_folder1[, ...base_folderN]]

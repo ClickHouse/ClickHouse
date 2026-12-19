@@ -533,6 +533,10 @@ def checkpoint_collected_results(
 def main():
     args = parse_args()
     test_options = [to.strip() for to in args.options.split(",")]
+    # TypeSanitizer has no hook for default options in the binary, and without a full stack trace
+    # its report shows only the top frame. The server and the clients inherit the environment.
+    if "tysan" in args.options:
+        os.environ["TYSAN_OPTIONS"] = "print_stacktrace=1"
     batch_num, total_batches = 0, 0
     config_installs_args = ""
     is_flaky_check = False

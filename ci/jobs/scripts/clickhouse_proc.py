@@ -658,7 +658,7 @@ class ClickHouseProc:
         # mirroring the limit_source pattern in functional_tests.py::run_tests.
         sanitizer_source = build_type if build_type is not None else Info().job_name
         is_sanitizer = any(
-            san in sanitizer_source for san in ("asan", "tsan", "msan", "ubsan")
+            san in sanitizer_source for san in ("asan", "tsan", "msan", "ubsan", "tysan")
         )
         # Attaching a debugger to an ASan build disables LeakSanitizer, so the
         # capture below is skipped there. Both in-tree ubsan build names contain

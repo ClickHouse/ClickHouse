@@ -16,6 +16,11 @@ if __name__ == "__main__":
 
     job_name = Info().job_name
 
+    # TypeSanitizer has no hook for default options in the binary, and without a full stack trace
+    # its report shows only the top frame.
+    if "tysan" in job_name:
+        os.environ["TYSAN_OPTIONS"] = "print_stacktrace=1"
+
     # Note, LSan does not compatible with debugger
     if "asan" not in job_name:
         # With gdb we will capture stacktrace in case of abnormal termination and timeout.
@@ -33,6 +38,14 @@ if __name__ == "__main__":
         command_launcher=command_launcher,
         gtest_filter=args.gtest_filter,
     )
+
+    # A TypeSanitizer report does not stop the binary, so the tests pass. Count the reports in the log.
+    if "tysan" in job_name and R.files:
+        tysan_reports = int(
+            Shell.get_output(f"grep -c 'ERROR: TypeSanitizer' {R.files[0]} || true").strip() or 0
+        )
+        if tysan_reports:
+            R.set_failed().set_info(f"{tysan_reports} TypeSanitizer reports - see logs")
 
     profraw_files = (
         Shell.get_output("find . -name '*.profraw'", verbose=True).strip().split("\n")

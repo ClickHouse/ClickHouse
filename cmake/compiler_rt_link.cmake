@@ -36,6 +36,10 @@ elseif (SANITIZE STREQUAL "thread")
         "${COMPILER_RT_DIR}/libclang_rt_tsan.a"
         "${COMPILER_RT_DIR}/libclang_rt_tsan_cxx.a"
     )
+elseif (SANITIZE STREQUAL "type")
+    set (SANITIZER_RUNTIMES
+        "${COMPILER_RT_DIR}/libclang_rt_tysan.a"
+    )
 elseif (SANITIZE STREQUAL "undefined" OR ENABLE_CFI_DIAGNOSTICS)
     set (SANITIZER_RUNTIMES
         "${COMPILER_RT_DIR}/libclang_rt_ubsan_standalone.a"

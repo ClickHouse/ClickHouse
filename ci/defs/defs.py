@@ -387,6 +387,7 @@ class BuildTypes(metaclass=MetaClasses.WithIter):
     AMD_ASAN_UBSAN = "amd_asan_ubsan"
     AMD_TSAN = "amd_tsan"
     AMD_MSAN = "amd_msan"
+    AMD_TYSAN = "amd_tysan"
     ARM_RELEASE = "arm_release"
     ARM_RELEASE_PERFORMANCE_REFERENCE = "arm_release_performance_reference"
     ARM_DEBUG = "arm_debug"
@@ -531,6 +532,7 @@ class ArtifactNames:
     CH_AMD_ASAN_UBSAN = "CH_AMD_ASAN_UBSAN"
     CH_AMD_TSAN = "CH_AMD_TSAN"
     CH_AMD_MSAN = "CH_AMD_MSAN"
+    CH_AMD_TYSAN = "CH_AMD_TYSAN"
     CH_AMD_BINARY = "CH_AMD_BINARY"
     CH_ARM_RELEASE = "CH_ARM_RELEASE"
     CH_ARM_RELEASE_PERFORMANCE_REFERENCE = "CH_ARM_RELEASE_PERFORMANCE_REFERENCE"
@@ -566,6 +568,7 @@ class ArtifactNames:
     UNITTEST_ARM_ASAN_UBSAN = "UNITTEST_ARM_ASAN_UBSAN"
     UNITTEST_ARM_TSAN = "UNITTEST_ARM_TSAN"
     UNITTEST_AMD_MSAN = "UNITTEST_AMD_MSAN"
+    UNITTEST_AMD_TYSAN = "UNITTEST_AMD_TYSAN"
     UNITTEST_LLVM_COVERAGE = "UNITTEST_LLVM_COVERAGE"
 
     WYRD_UNITTEST_ARM_DEBUG = "WYRD_UNITTEST_ARM_DEBUG"
@@ -719,6 +722,7 @@ class ArtifactConfigs:
             ArtifactNames.CH_AMD_ASAN_UBSAN,
             ArtifactNames.CH_AMD_TSAN,
             ArtifactNames.CH_AMD_MSAN,
+            ArtifactNames.CH_AMD_TYSAN,
             ArtifactNames.CH_ARM_RELEASE,
             ArtifactNames.CH_ARM_DEBUG,
             ArtifactNames.CH_ARM_ASAN_UBSAN,
@@ -858,6 +862,7 @@ class ArtifactConfigs:
                 ArtifactNames.UNITTEST_ARM_ASAN_UBSAN,
                 ArtifactNames.UNITTEST_ARM_TSAN,
                 ArtifactNames.UNITTEST_AMD_MSAN,
+                ArtifactNames.UNITTEST_AMD_TYSAN,
                 ArtifactNames.UNITTEST_LLVM_COVERAGE,
             ]
         ),

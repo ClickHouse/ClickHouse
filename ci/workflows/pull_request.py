@@ -240,6 +240,12 @@ workflow = Workflow.Config(
         ],
         *JobConfigs.unittest_jobs,
         *[
+            job.set_run_after(BUILD_GATE_JOBS).set_allow_failure()
+            for job in JobConfigs.tysan_build_jobs
+        ],
+        *[job.set_allow_failure() for job in JobConfigs.tysan_unittest_jobs],
+        *[job.set_allow_failure() for job in JobConfigs.tysan_functional_tests_jobs],
+        *[
             job.set_run_after(CORE_BLOCKING_JOB_NAMES)
             for job in JobConfigs.unittest_llvm_coverage_job
         ],
