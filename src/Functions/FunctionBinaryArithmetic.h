@@ -40,6 +40,8 @@
 #include <DataTypes/NumberTraits.h>
 #include <Formats/FormatSettingsEnums.h>
 #include <Functions/DateTimeTransforms.h>
+#include <Functions/DecimalMultiplication.h>
+#include <Functions/DecimalMultiplicationKernels.h>
 #include <Functions/DivisionUtils.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
@@ -1126,7 +1128,13 @@ private:
         if constexpr (can_overflow && check_overflow)
         {
             NativeResultType res;
-            if (Op::template apply<NativeResultType>(a, b, res))
+            if constexpr (is_multiply && is_big_int_v<NativeResultType>)
+            {
+                /// `Op` does not detect the overflow of the multiplication of the integers wider than 64 bits.
+                if (DecimalMultiplication::multiply<NativeResultType, NativeResultType, NativeResultType, true>(a, b, res))
+                    throw Exception(ErrorCodes::DECIMAL_OVERFLOW, "Decimal math overflow");
+            }
+            else if (Op::template apply<NativeResultType>(a, b, res))
                 throw Exception(ErrorCodes::DECIMAL_OVERFLOW, "Decimal math overflow");
             return res;
         }
@@ -3153,8 +3161,16 @@ public:
                                     throw Exception(ErrorCodes::DECIMAL_OVERFLOW, "Overflow during decimal division");
                             }
                         }
-                        ResultDataType result_type = decimalResultType<is_multiply, is_division>(left, right);
-                        type_res = make_intrusive<ResultDataType>(result_type.getPrecision(), result_type.getScale());
+                        if constexpr (is_multiply)
+                        {
+                            /// The product is exact: its type can be wider than both arguments, so it is not `ResultDataType`.
+                            type_res = getDecimalMultiplicationResultType(left, right, decimalMultiplicationExtendsPrecision(context_));
+                        }
+                        else
+                        {
+                            ResultDataType result_type = decimalResultType<is_multiply, is_division>(left, right);
+                            type_res = make_intrusive<ResultDataType>(result_type.getPrecision(), result_type.getScale());
+                        }
                     }
                     else if constexpr (((IsDataTypeDecimal<LeftDataType> && IsFloatingPoint<RightDataType>) ||
                         (IsDataTypeDecimal<RightDataType> && IsFloatingPoint<LeftDataType>)))
@@ -3967,6 +3983,12 @@ template <typename LeftColumnType, typename A, typename B>
             /// Decimal × Float pairs are handled at runtime in `executeImpl2` (converted to Float64 × Float64).
             return {};
         }
+        else if constexpr (is_multiply && IsDataTypeDecimal<LeftDataType> && IsDataTypeDecimal<RightDataType>)
+        {
+            /// The product of two decimals is calculated in `executeImpl2` by `multiplyDecimals`:
+            /// the type of the result depends on the precisions of the arguments, not only on their types.
+            return {};
+        }
         else
         {
             return getNumericPairPlan<LeftDataType, RightDataType>();
@@ -4267,6 +4289,16 @@ template <typename LeftColumnType, typename A, typename B>
                 };
                 return executeImpl2(new_arguments, result_type, input_rows_count, right_nullmap, result_nullmap);
             }
+        }
+
+        /// Special case - the product of two decimals. It is exact: the type of the result is as wide as needed,
+        /// and where it cannot be (a `Decimal512`), an overflow is detected. See `DecimalMultiplication.h`.
+        if constexpr (is_multiply)
+        {
+            if (isDecimal(left_argument.type) && isDecimal(right_argument.type))
+                return multiplyDecimals(
+                    left_argument, right_argument, result_type,
+                    check_decimal_overflow ? DecimalMultiplicationOverflow::Value : DecimalMultiplicationOverflow::Ignore);
         }
 
         const auto * const left_generic = left_argument.type.get();

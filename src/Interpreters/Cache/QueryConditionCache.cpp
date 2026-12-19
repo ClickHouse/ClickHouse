@@ -53,6 +53,7 @@ FORMAT_FACTORY_SETTINGS(DECLARE_FORMAT_EXTERN, INITIALIZE_SETTING_EXTERN)
     extern const SettingsBool functions_h3_default_if_invalid;
     extern const SettingsBool cast_ipv4_ipv6_default_on_conversion_error;
     extern const SettingsBool decimal_check_overflow;
+    extern const SettingsBool decimal_multiplication_extends_precision;
     extern const SettingsBool validate_enum_literals_in_operators;
     extern const SettingsBool use_variant_default_implementation_for_comparisons;
     extern const SettingsDateTimeInputFormat cast_string_to_date_time_mode;
@@ -128,6 +129,8 @@ UInt64 queryConditionCacheSettingsSalt(const Settings & settings)
     /// string literal compared to a `DateTime` / `Enum` / `Decimal` column is parsed and whether an
     /// out-of-range or invalid literal compares or throws.
     hash.update(settings[Setting::decimal_check_overflow].value);
+    /// The type of the product of two decimals, and so whether a product overflows.
+    hash.update(settings[Setting::decimal_multiplication_extends_precision].value);
     hash.update(settings[Setting::validate_enum_literals_in_operators].value);
     hash.update(settings[Setting::use_variant_default_implementation_for_comparisons].value);
     hash.update(static_cast<UInt64>(settings[Setting::cast_string_to_date_time_mode].value));

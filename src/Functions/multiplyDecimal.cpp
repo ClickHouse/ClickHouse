@@ -1,13 +1,9 @@
+#include <Functions/DecimalMultiplication.h>
 #include <Functions/FunctionsDecimalArithmetics.h>
 #include <Functions/FunctionFactory.h>
 
 namespace DB
 {
-
-namespace ErrorCodes
-{
-    extern const int DECIMAL_OVERFLOW;
-}
 
 namespace
 {
@@ -18,44 +14,12 @@ struct MultiplyDecimalsImpl
     static constexpr auto suitable_for_short_circuit = false;
     static constexpr bool valid_on_default_arguments = true;
 
-    /// `ResultDecimal` is `Decimal256`, or `Decimal512` when an argument is a `Decimal512`.
-    template <typename ResultDecimal, typename FirstType, typename SecondType>
-    static ResultDecimal
-    execute(FirstType a, SecondType b, UInt16 scale_a, UInt16 scale_b, UInt16 result_scale)
+    /// It is the multiplication operator with the result brought to the requested scale, the same implementation:
+    /// the product is calculated exactly, and then the excessive digits of the fraction are discarded.
+    /// The type of the result is `Decimal256`, or `Decimal512` when an argument is a `Decimal512`.
+    static ColumnPtr executeOnColumns(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type)
     {
-        using Wide = typename ResultDecimal::NativeType;
-
-        if (a.value == 0 || b.value == 0)
-            return ResultDecimal(0);
-
-        Wide sign_a = a.value < 0 ? -1 : 1;
-        Wide sign_b = b.value < 0 ? -1 : 1;
-
-        VectorWithMemoryTracking<UInt8> a_digits = DecimalOpHelpers::digitsOfMagnitude<Wide>(a.value);
-        VectorWithMemoryTracking<UInt8> b_digits = DecimalOpHelpers::digitsOfMagnitude<Wide>(b.value);
-
-        VectorWithMemoryTracking<UInt8> multiplied = DecimalOpHelpers::multiply(a_digits, b_digits);
-
-        UInt16 product_scale = scale_a + scale_b;
-        while (product_scale < result_scale)
-        {
-            multiplied.push_back(0);
-            ++product_scale;
-        }
-
-        while (product_scale > result_scale&& !multiplied.empty())
-        {
-            multiplied.pop_back();
-            --product_scale;
-        }
-
-        if (multiplied.empty())
-            return ResultDecimal(0);
-
-        if (multiplied.size() > DecimalUtils::max_precision<ResultDecimal>)
-            throw DB::Exception(ErrorCodes::DECIMAL_OVERFLOW, "Numeric overflow: result bigger that {}", TypeName<ResultDecimal>);
-
-        return ResultDecimal(sign_a * sign_b * DecimalOpHelpers::fromDigits<Wide>(multiplied));
+        return multiplyDecimals(arguments[0], arguments[1], result_type, DecimalMultiplicationOverflow::Precision);
     }
 };
 
@@ -64,12 +28,15 @@ struct MultiplyDecimalsImpl
 REGISTER_FUNCTION(MultiplyDecimals)
 {
     FunctionDocumentation::Description description = R"(
-Performs multiplication on two decimals. Result value will be of type [Decimal256](/reference/data-types/decimal), or of type [Decimal512](/reference/data-types/decimal) if one of the arguments is a `Decimal512`.
+Performs multiplication on two decimals and brings the result to the specified scale. Result value will be of type [Decimal256](/reference/data-types/decimal), or of type [Decimal512](/reference/data-types/decimal) if one of the arguments is a `Decimal512`.
 Result scale can be explicitly specified by `result_scale` argument (const Integer in range `[0, 76]`, or `[0, 153]` for a `Decimal512` result). If not specified, the result scale is the max scale of given arguments.
 
+The product is calculated exactly, and then the excessive digits of the fraction are discarded (not rounded). An exception is thrown if the result has more digits than the precision of the result type.
+
 <Note>
-These functions work significantly slower than usual `multiply`.
-In case you don't really need controlled precision and/or need fast computation, consider using [multiply](#multiply)
+The multiplication operator ([multiply](#multiply)) returns the exact product of two decimals, with the scale of the sum of the scales of the arguments,
+and it is the same implementation. Use `multiplyDecimal` when you need the result with another scale:
+`multiplyDecimal(a, b, s)` is the same as `CAST(a * b AS Decimal(76, s))`, and it also works when the exact product does not fit into any `Decimal` type.
 </Note>
     )";
     FunctionDocumentation::Syntax syntax = "multiplyDecimal(a, b[, result_scale])";
@@ -92,24 +59,17 @@ SELECT multiplyDecimal(toDecimal64(-12.647, 3), toDecimal32(2.1239, 4));
 │                                                         -26.8609 │
 └──────────────────────────────────────────────────────────────────┘
         )"},
-        {"No overflow with multiplyDecimal", R"(
+        {"The scale of the result", R"(
 SELECT
     toDecimal64(-12.647987876, 9) AS a,
     toDecimal64(123.967645643, 9) AS b,
-    multiplyDecimal(a, b);
+    a * b,
+    multiplyDecimal(a, b),
+    multiplyDecimal(a, b, 2);
         )", R"(
-┌─────────────a─┬─────────────b─┬─multiplyDecimal(a, b)─┐
-│ -12.647987876 │ 123.967645643 │       -1567.941279108 │
-└───────────────┴───────────────┴───────────────────────┘
-        )"},
-        {"Decimal overflow with regular multiplication", R"(
-SELECT
-    toDecimal64(-12.647987876, 9) AS a,
-    toDecimal64(123.967645643, 9) AS b,
-    a * b;
-        )", R"(
-Received exception:
-Code: 407. DB::Exception: Decimal math overflow. (DECIMAL_OVERFLOW)
+┌─────────────a─┬─────────────b─┬─────────multiply(a, b)─┬─multiplyDecimal(a, b)─┬─multiplyDecimal(a, b, 2)─┐
+│ -12.647987876 │ 123.967645643 │ -1567.941279108159368268 │       -1567.941279108 │                 -1567.94 │
+└───────────────┴───────────────┴──────────────────────────┴───────────────────────┴──────────────────────────┘
         )"}
     };
     FunctionDocumentation::IntroducedIn introduced_in = {22, 12};
