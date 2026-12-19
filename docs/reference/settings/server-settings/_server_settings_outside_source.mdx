@@ -1212,9 +1212,9 @@ Add one `sha256` element per key. Its value is the SHA-256 of the DER-encoded `S
 openssl x509 -in ca.crt -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256 -r | cut -d' ' -f1
 ```
 
-The server and Keeper reload the list without a restart, like the certificates. An invalid entry is an error, and the previous list stays. Established connections and TLS sessions resumed from before the reload are not checked again. A restart ends them.
+The server and Keeper reload the list without a restart, like the certificates. An invalid entry is an error, and the previous list stays. With a TLS connection to ZooKeeper, an entry cannot come from ZooKeeper (`from_zk`): the list has to check that connection before ZooKeeper is read, so the server does not start. Established connections and TLS sessions resumed from before the reload are not checked again. A restart ends them.
 
-`clickhouse-client`, `clickhouse-local` and the other programs that read the `openSSL` section of their configuration also read this list from it. `clickhouse keeper-client` reads it from its `--config-file`, the file it takes the connection from.
+`clickhouse-client`, `clickhouse-local` and the other programs that read the `openSSL` section of their configuration also read this list from it. `clickhouse keeper-client` reads it from its `--config-file`, by default `config.xml`, `config.yaml` or `config.yml` in the current directory.
 
 Neither list applies in these cases:
 

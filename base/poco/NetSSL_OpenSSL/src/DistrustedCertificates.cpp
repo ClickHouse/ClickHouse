@@ -166,10 +166,11 @@ static std::vector<SPKIHash> parseDistrustedPublicKeys(const Poco::Util::Abstrac
 	{
 		const std::string value = Poco::trim(config.getString(prefix + "." + name));
 
-		/// Not substituted yet, e.g. `<sha256 from_zk="..."/>` or `<include from_zk="..."/>`: the server reads `from_zk`
-		/// after its first connection to ZooKeeper, then loads the list itself.
+		/// Not substituted yet, e.g. `<sha256 from_zk="..."/>` or `<include from_zk="..."/>`: ZooKeeper is read over a TLS
+		/// connection that this list has to check, so a key cannot come from there.
 		if (value.empty() && only_if_not_loaded && config.has(prefix + "." + name + "[@from_zk]"))
-			continue;
+			throw SSLException("Configuration error: " + prefix + "." + name + " comes from ZooKeeper (from_zk), which is read "
+				"after the first TLS connection that the list has to check. Write the key into the configuration file");
 
 		if (name != "sha256" && !name.starts_with("sha256["))
 			throw SSLException("Configuration error: unknown element " + prefix + "." + name + ", expected 'sha256'");

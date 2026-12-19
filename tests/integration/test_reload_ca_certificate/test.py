@@ -376,21 +376,28 @@ def test_distrusted_public_keys(started_cluster):
     ],
 )
 def test_distrusted_public_keys_from_zookeeper(started_cluster, element, zookeeper_value):
-    """A `from_zk` entry is not substituted yet when the server first connects to ZooKeeper over TLS: the startup must not reject it."""
+    """A key from ZooKeeper cannot check the TLS connection that reads it: the server refuses to start instead."""
     instance = node_with_secure_zookeeper
-    # The HTTPS port of `node` serves cert1 issued by ca1.
-    query = "SELECT * FROM url('https://node:8443/?query=SELECT%201', 'TSV', 'x UInt8', headers('Connection'='close'))"
-    assert instance.query(query) == "1\n"
-
+    # The embedded Keeper of node1 serves cert1, issued by ca1, so the listed key is the one of that connection.
     zookeeper_node = f"distrusted_key_{element}"
     value = zookeeper_value.format(key=spki_sha256("ca1"))
     instance.query(f"INSERT INTO system.zookeeper (name, path, value) VALUES ('{zookeeper_node}', '/', '{value}')")
     content = f'<clickhouse><openSSL><distrustedPublicKeys><{element} from_zk="/{zookeeper_node}"/></distrustedPublicKeys></openSSL></clickhouse>'
+    message = f"openSSL.distrustedPublicKeys.{element} comes from ZooKeeper"
+
+    def refusals():
+        return int(
+            instance.exec_in_container(
+                ["bash", "-c", f"cat /var/log/clickhouse-server/*.log | grep -c '{message}' || true"]
+            ).strip()
+        )
+
+    before = refusals()
     instance.exec_in_container(["bash", "-c", f"echo '{content}' > {DISTRUSTED_KEYS_CONFIG}"])
     try:
-        instance.restart_clickhouse()
-        error = instance.query_and_get_error(query, settings={"http_max_tries": 1})
-        assert "certificate verify failed" in error, error
+        instance.stop_clickhouse()
+        instance.start_clickhouse(expected_to_fail=True)
+        assert refusals() > before
     finally:
         instance.exec_in_container(["rm", "-f", DISTRUSTED_KEYS_CONFIG])
-        instance.restart_clickhouse()
+        instance.start_clickhouse()
