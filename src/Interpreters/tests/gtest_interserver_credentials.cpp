@@ -29,6 +29,7 @@ void expectConfigError(std::string_view xml)
 }
 }
 
+/// A section with only a user or only a password must be rejected, not turned into a credential with an empty password.
 TEST(InterserverCredentials, UserWithoutPassword)
 {
     expectConfigError(R"(
