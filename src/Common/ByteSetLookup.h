@@ -116,7 +116,6 @@ public:
     }
 
     /// The distance between the bits of adjacent bytes in the result of `matchBlock`.
-    /// NEON has no instruction that gathers a bit per byte like `pmovmskb`, but `shrn` gathers four bits per byte.
     static constexpr size_t MATCH_STRIDE = CH_SIMD_ARM ? 4 : 1;
 
     /// Tests the membership of the `BLOCK_SIZE` bytes at `pos`:
