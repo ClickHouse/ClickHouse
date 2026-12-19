@@ -512,7 +512,7 @@ TEST(DistinctLowCardinalityFilter, RetainsUsefulDictionaryState)
 
 TEST(DistinctLowCardinalityFilter, DoesNotKeepUnrepeatedNonSharedDictionaries)
 {
-    const auto type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
+    const auto type = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
     const size_t num_chunks = 50;
     const size_t num_rows = 100;
     /// Every chunk has a dictionary of its own, `{"", "u<i>", "v<i % 10>"}`: a unique value in the first row and
@@ -595,7 +595,7 @@ TEST(DistinctLowCardinalityFilter, DoesNotKeepUnrepeatedNonSharedDictionaries)
 
 TEST(DistinctLowCardinalityFilter, KeepsRecurringNonSharedDictionaries)
 {
-    const auto type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
+    const auto type = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
     DistinctLowCardinalityFilter filter;
     /// Two separately built dictionaries with equal content: the second one finds the state of the first.
     for (size_t i = 0; i < 2; ++i)
