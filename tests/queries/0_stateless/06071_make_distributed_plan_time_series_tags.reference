@@ -1,0 +1,13 @@
+-- PromQL over a TimeSeries table
+[3]
+-- groups made in scalar subqueries, no table read
+{'__name__':'src_metric','code':'404','region':'eu'}
+{'__name__':'src_metric','code':'404','region':'eu'}
+{'__name__':'src_metric','code':'404','region':'eu'}
+-- a view read by its definer is planned into the outer query
+0
+{'__name__':'m','k':'0'}
+{'__name__':'m','k':'1'}
+{'__name__':'m','k':'2'}
+-- a query without the functions is still distributed
+3

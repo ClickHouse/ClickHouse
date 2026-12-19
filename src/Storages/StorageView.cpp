@@ -392,7 +392,7 @@ void dropInvokerFiltersIfBodyReadsWithStoredCredentials(Context & view_context, 
 /** There are no limits on the maximum size of the result for the view.
   *  Since the result of the view is not the result of the entire query.
   */
-ContextPtr getViewContext(
+ContextMutablePtr getViewContext(
     ContextPtr context, const StorageSnapshotPtr & storage_snapshot, const StorageView * view, const ASTPtr & view_query, bool apply_final)
 {
     auto view_context = storage_snapshot->metadata->getSQLSecurityOverriddenContext(context);
@@ -1070,6 +1070,10 @@ void StorageView::readImpl(
     auto view_context = getViewContext(context, storage_snapshot, this, current_inner_query, query_info.isFinal());
     const bool sealed = (isSealed(metadata, context, view_context) && !isReadByDefiner(metadata, context))
         || isSealedOnlyForExplain(metadata, context);
+    /// An inlined view is planned into the plan of the outer query, so the objects that only the initiator has and that
+    /// the view uses decide for the outer query whether `make_distributed_plan` runs it locally.
+    if (!sealed)
+        view_context->shareDistributedPlanLocalObject(*context);
 
     /// `_table` and `_database` are the columns of the query of these names if it has them, and otherwise the names of the
     /// table and of its database, which are added below (see `converts_query_result_to_columns`).
