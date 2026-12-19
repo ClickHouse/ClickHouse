@@ -1,4 +1,3 @@
-SET enable_analyzer = 1;
 
 SELECT isMergeTreePartCoveredBy('broken_2_3_3_4', 'broken_1_4_5_4');
 

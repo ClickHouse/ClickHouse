@@ -10,7 +10,8 @@
             <snapshot_distance>10</snapshot_distance>
             <reserved_log_items>5</reserved_log_items>
             <operation_timeout_ms>5000</operation_timeout_ms>
-            <session_timeout_ms>10000</session_timeout_ms>
+            <!-- A session from before a restart cannot be resumed, so its ephemeral nodes are removed this long after Keeper starts -->
+            <session_timeout_ms>30000</session_timeout_ms>
             <raft_logs_level>trace</raft_logs_level>
 
             <!-- For instant start in single node configuration -->

@@ -1,7 +1,7 @@
 #include <gtest/gtest.h>
 #include <config.h>
 
-#include <Storages/MergeTree/MergeTreeIndexTextPostingListCursor.h>
+#include <Storages/MergeTree/PostingListCursor.h>
 #include <Storages/MergeTree/MergeTreeIndexText.h>
 #include <Storages/MergeTree/TextIndexCache.h>
 #include <Storages/MergeTree/MergeTreeIndices.h>
@@ -10,7 +10,9 @@
 #include <Storages/MergeTree/MergeTreeIOSettings.h>
 #include <Storages/MergeTree/DataPartStorageOnDiskFull.h>
 #include <Storages/MergeTree/MergeTreeIndexTextPostingListCodec.h>
+#include <Storages/MergeTree/TextIndexPostingsRankCursor.h>
 #include <Columns/ColumnsNumber.h>
+#include <Columns/ColumnString.h>
 #include <DataTypes/Serializations/SerializationNumber.h>
 #include <DataTypes/Serializations/SerializationString.h>
 #include <IO/ReadBufferFromMemory.h>
@@ -31,6 +33,11 @@
 #include <random>
 #include <set>
 #include <vector>
+
+namespace DB::ErrorCodes
+{
+    extern const int CORRUPTED_DATA;
+}
 
 using namespace DB;
 namespace fs = std::filesystem;
@@ -72,7 +79,7 @@ PostingListCursorPtr makeEmbeddedCursor(const TokenPostingsInfo & info)
 {
     auto flat = std::make_shared<PaddedPODArray<UInt32>>(info.cardinality);
     std::copy(info.embedded_postings.begin(), info.embedded_postings.end(), flat->begin());
-    return std::make_shared<PostingListCursor>(FlatPostingsPtr(std::move(flat)));
+    return std::make_shared<PostingListCursor>(PaddedPODArrayPtr(std::move(flat)));
 }
 
 /// Helper: generate a sequence of doc IDs: {start, start+step, start+2*step, ...}
@@ -140,6 +147,39 @@ std::vector<PostingListCursorPtr> resolveTokenCursors(
     return cursors;
 }
 
+/// Helper: convert the cursors to raw pointers.
+std::vector<PostingListCursor *> rawCursors(const std::vector<PostingListCursorPtr> & cursors)
+{
+    std::vector<PostingListCursor *> raw;
+    raw.reserve(cursors.size());
+    for (const auto & cursor : cursors)
+        raw.push_back(cursor.get());
+    return raw;
+}
+
+/// Helper: sort the cursors and perform union, as the reader does.
+void unionSorted(IColumn & column, const std::vector<PostingListCursorPtr> & cursors, size_t column_offset, size_t row_offset, size_t num_rows)
+{
+    auto sorted = rawCursors(cursors);
+    sortCursorsForUnion(sorted);
+    lazyUnionPostingLists(column, sorted, column_offset, row_offset, num_rows);
+}
+
+/// Helper: sort the cursors, resolve the algorithm and perform intersection, as the reader does.
+void intersectSorted(
+    IColumn & column,
+    const std::vector<PostingListCursorPtr> & cursors,
+    size_t column_offset,
+    size_t row_offset,
+    size_t num_rows,
+    TextIndexPostingsIntersectionAlgorithm algorithm)
+{
+    auto sorted = rawCursors(cursors);
+    sortCursorsForIntersection(sorted);
+    LazyPostingsStats stats;
+    lazyIntersectPostingLists(column, sorted, column_offset, row_offset, num_rows, chooseIntersectionAlgorithm(sorted, algorithm), stats);
+}
+
 /// Helper: perform intersection using lazyIntersectPostingLists and return doc IDs.
 std::vector<uint32_t> intersectAndCollect(
     PostingListCursorMap & postings,
@@ -153,7 +193,7 @@ std::vector<uint32_t> intersectAndCollect(
         : TextIndexPostingsIntersectionAlgorithm::Leapfrog;
     auto col = ColumnUInt8::create(num_rows, UInt8(0));
     auto cursors = resolveTokenCursors(postings, tokens);
-    lazyIntersectPostingLists(*col, cursors, 0, row_offset, num_rows, algorithm);
+    intersectSorted(*col, cursors, 0, row_offset, num_rows, algorithm);
     const auto & data = col->getData();
     std::vector<uint32_t> result;
     for (size_t i = 0; i < num_rows; ++i)
@@ -171,7 +211,7 @@ std::vector<uint32_t> unionAndCollect(
 {
     auto col = ColumnUInt8::create(num_rows, UInt8(0));
     auto cursors = resolveTokenCursors(postings, tokens);
-    lazyUnionPostingLists(*col, cursors, 0, row_offset, num_rows);
+    unionSorted(*col, cursors, 0, row_offset, num_rows);
     const auto & data = col->getData();
     std::vector<uint32_t> result;
     for (size_t i = 0; i < num_rows; ++i)
@@ -222,12 +262,22 @@ MultiBlockTestData makeMultiBlockData(
 
     /// Encode each segment using the production codec.
     /// Each block becomes one segment in the .pst stream.
+    /// A segment size large enough to hold all docs in one segment.
+    const auto codec_for_context = PostingListCodecFactory::createPostingListCodec(block_codec_type);
+    const PostingListBuildContext context
+    {
+        *codec_for_context,
+        1 << 20,
+        /*enable_positions=*/false,
+        TextIndexScoringKind::None,
+        nullptr,
+    };
+
     WriteBufferFromOwnString out;
     for (const auto & block_docs : blocks)
     {
-        /// A segment size large enough to hold all docs in one segment.
-        SegmentedPostingListCodec codec(block_codec_type, 1 << 20);
-        codec.append(block_docs);
+        SegmentedPostingListCodec codec(block_codec_type, 1 << 20, TextIndexScoringKind::None);
+        codec.append(block_docs, /*weights=*/{}, context);
         codec.serializeTo(out, info);
     }
 
@@ -283,7 +333,7 @@ PostingListCursorPtr makeMultiBlockCursor(const MultiBlockTestData & data)
     if (!data.cache)
         data.cache = std::make_shared<TextIndexPostingsCache>("SLRU", 1ULL << 30, 0, 0.5);
 
-    return std::make_shared<PostingListCursor>(*data.stream, data.info, data.cache.get());
+    return std::make_shared<PostingListCursor>(*data.stream, data.info, TextIndexScoringKind::None, data.cache.get());
 }
 
 } // anonymous namespace
@@ -476,7 +526,7 @@ TEST(PostingListCursorTest, MultiBlockCursorsOverSameStreamAreIndependent)
     ASSERT_TRUE(cursor1->valid());
     EXPECT_EQ(cursor1->value(), 422u);
 
-    auto cursor2 = std::make_shared<PostingListCursor>(*data.stream, data.info, data.cache.get());
+    auto cursor2 = std::make_shared<PostingListCursor>(*data.stream, data.info, TextIndexScoringKind::None, data.cache.get());
     cursor2->advance(100);
     ASSERT_TRUE(cursor2->valid());
     EXPECT_EQ(cursor2->value(), 100u);
@@ -658,7 +708,7 @@ TEST(PostingListCursorTest, LinearAndFullRange)
     auto cursor = makeEmbeddedCursor(info);
 
     std::vector<UInt8> buf(60, 0);
-    cursor->linearAnd(buf.data(), 0, 60);
+    cursor->linearAnd(buf.data(), 0, 60, 0);
 
     for (auto d : docs)
         EXPECT_EQ(buf[d], 1u) << "Expected buf[" << d << "] == 1";
@@ -673,7 +723,7 @@ TEST(PostingListCursorTest, LinearAndIncrementsExisting)
     auto cursor = makeEmbeddedCursor(info);
 
     std::vector<UInt8> buf(40, 1);
-    cursor->linearAnd(buf.data(), 0, 40);
+    cursor->linearAnd(buf.data(), 0, 40, 1);
 
     EXPECT_EQ(buf[10], 2u);
     EXPECT_EQ(buf[20], 2u);
@@ -684,7 +734,7 @@ TEST(PostingListCursorTest, LinearAndIncrementsExisting)
 
 
 // ===========================================================================================
-// Section 6: Two-cursor intersection (intersectTwo)
+// Section 6: Two-cursor intersection
 // ===========================================================================================
 
 TEST(PostingListCursorTest, IntersectTwoIdentical)
@@ -767,7 +817,7 @@ TEST(PostingListCursorTest, IntersectTwoSingleCommon)
 
 
 // ===========================================================================================
-// Section 7: Three-cursor intersection (intersectThree)
+// Section 7: Three-cursor intersection
 // ===========================================================================================
 
 TEST(PostingListCursorTest, IntersectThreeAllMatch)
@@ -819,7 +869,7 @@ TEST(PostingListCursorTest, IntersectThreeNoCommon)
 
 
 // ===========================================================================================
-// Section 8: Four-cursor intersection (intersectFour)
+// Section 8: Four-cursor intersection
 // ===========================================================================================
 
 TEST(PostingListCursorTest, IntersectFourAllOverlap)
@@ -873,7 +923,7 @@ TEST(PostingListCursorTest, IntersectFourMixedSelectivity)
 
 
 // ===========================================================================================
-// Section 9: Five+ cursor intersection (intersectLeapfrogLinear, n=5..8)
+// Section 9: Five to eight cursor intersection
 // ===========================================================================================
 
 TEST(PostingListCursorTest, IntersectFiveCursors)
@@ -925,10 +975,10 @@ TEST(PostingListCursorTest, IntersectEightCursors)
 
 
 // ===========================================================================================
-// Section 10: Nine+ cursor intersection (intersectLeapfrogHeap)
+// Section 10: Nine+ cursor intersection
 // ===========================================================================================
 
-TEST(PostingListCursorTest, IntersectNineCursorsHeap)
+TEST(PostingListCursorTest, IntersectNineCursors)
 {
     auto docs = generateRange(0, 3, 20); // 0,20,40
     std::vector<TokenPostingsInfo> infos(9);
@@ -1875,7 +1925,7 @@ TEST(PostingListCursorTest, MultiBlockLinearAndFullRange)
     /// linearAnd is designed to be called after linearOr (buffer already non-zero).
     /// Initialize to 1 to simulate prior linearOr pass.
     std::vector<UInt8> buf(700, 1);
-    cursor->linearAnd(buf.data(), 0, 700);
+    cursor->linearAnd(buf.data(), 0, 700, 1);
 
     for (auto d : data.all_docs)
         EXPECT_EQ(buf[d], 2u) << "Expected buf[" << d << "] == 2";
@@ -1893,7 +1943,7 @@ TEST(PostingListCursorTest, MultiBlockLinearAndIncrementsExisting)
     auto cursor = makeMultiBlockCursor(data);
 
     std::vector<UInt8> buf(700, 1);
-    cursor->linearAnd(buf.data(), 0, 700);
+    cursor->linearAnd(buf.data(), 0, 700, 1);
 
     for (auto d : data.all_docs)
         EXPECT_EQ(buf[d], 2u) << "Expected buf[" << d << "] == 2";
@@ -2361,7 +2411,7 @@ TEST(PostingListCursorTest, MultiBlockLinearAndRangeBeforeAllBlocks)
     auto cursor = makeMultiBlockCursor(data);
 
     std::vector<UInt8> buf(100, 1);
-    cursor->linearAnd(buf.data(), 0, 100);
+    cursor->linearAnd(buf.data(), 0, 100, 1);
 
     /// All values should remain 1 (no increments)
     for (size_t i = 0; i < 100; ++i)
@@ -2473,9 +2523,8 @@ TEST(PostingListCursorTest, MultiBlockIntersectFourMultiBlockCursors)
     EXPECT_EQ(result, expected);
 }
 
-TEST(PostingListCursorTest, MultiBlockIntersectFiveMultiBlockLeapfrogLinear)
+TEST(PostingListCursorTest, MultiBlockIntersectFiveMultiBlock)
 {
-    /// 5 cursors → dispatches to intersectLeapfrogLinear.
     /// All share [100..149].
     auto data_a = makeMultiBlockData({generateRange(0, 200)});
     auto data_b = makeMultiBlockData({generateRange(50, 200)});
@@ -2774,7 +2823,7 @@ TEST(PostingListCursorTest, MultiBlockLinearAndPackedBlockSkipAndEarlyReturn)
 
     /// linearAnd expects non-zero buffer (simulating prior linearOr pass).
     std::vector<UInt8> buf(100, 1);
-    cursor->linearAnd(buf.data(), 200, 100); // [200, 300)
+    cursor->linearAnd(buf.data(), 200, 100, 1); // [200, 300)
 
     for (size_t i = 0; i < 100; ++i)
         EXPECT_EQ(buf[i], 2u) << "Expected buf[" << i << "] == 2 (doc " << (200 + i) << ")";
@@ -2986,7 +3035,7 @@ TEST(PostingListCursorTest, ArithmeticZeroDeltaLinearAnd)
 
     /// linearAnd expects non-zero buffer (simulating prior linearOr pass).
     std::vector<UInt8> buf(260, 1);
-    cursor->linearAnd(buf.data(), 0, 260);
+    cursor->linearAnd(buf.data(), 0, 260, 1);
     /// linearAnd increments counters; check that the arithmetic block docs are counted.
     for (uint32_t d = 0; d <= 256; ++d)
         EXPECT_EQ(buf[d], 2u) << "at doc_id " << d;
@@ -3618,14 +3667,10 @@ TEST(PostingListCursorTest, TextIndexHeaderPersistsCodecType)
     auto offsets = ColumnUInt64::create();
     offsets->insertValue(42);
 
-    DictionarySparseIndex sparse_index(tokens->getPtr(), offsets->getPtr());
-
-    TextIndexHeader header
-    {
-        .version = MergeTreeTextIndexSerializationVersion::V1_WithCodec,
-        .codec_type = IPostingListCodec::Type::Bitpacking,
-        .sparse_index = std::move(sparse_index),
-    };
+    TextIndexHeader header;
+    header.version = MergeTreeTextIndexSerializationVersion::V1_WithCodec;
+    header.codec_type = IPostingListCodec::Type::Bitpacking;
+    header.sparse_index = DictionarySparseIndex(tokens->getPtr(), offsets->getPtr());
 
     WriteBufferFromOwnString out;
     TextIndexSerialization::serializeHeader(header, out);
@@ -3672,22 +3717,18 @@ TEST(PostingListCursorTest, TextIndexHeaderWriteInitialVersionOmitsCodec)
     auto offsets = ColumnUInt64::create();
     offsets->insertValue(13);
 
-    TextIndexHeader header_initial
-    {
-        .version = MergeTreeTextIndexSerializationVersion::V0_Initial,
-        .codec_type = IPostingListCodec::Type::None,
-        .sparse_index = DictionarySparseIndex(tokens->getPtr(), offsets->getPtr()),
-    };
+    TextIndexHeader header_initial;
+    header_initial.version = MergeTreeTextIndexSerializationVersion::V0_Initial;
+    header_initial.codec_type = IPostingListCodec::Type::None;
+    header_initial.sparse_index = DictionarySparseIndex(tokens->getPtr(), offsets->getPtr());
 
     WriteBufferFromOwnString out_initial;
     TextIndexSerialization::serializeHeader(header_initial, out_initial);
 
-    TextIndexHeader header_with_codec
-    {
-        .version = MergeTreeTextIndexSerializationVersion::V1_WithCodec,
-        .codec_type = IPostingListCodec::Type::None,
-        .sparse_index = DictionarySparseIndex(tokens->getPtr(), offsets->getPtr()),
-    };
+    TextIndexHeader header_with_codec;
+    header_with_codec.version = MergeTreeTextIndexSerializationVersion::V1_WithCodec;
+    header_with_codec.codec_type = IPostingListCodec::Type::None;
+    header_with_codec.sparse_index = DictionarySparseIndex(tokens->getPtr(), offsets->getPtr());
 
     WriteBufferFromOwnString out_with_codec;
     TextIndexSerialization::serializeHeader(header_with_codec, out_with_codec);
@@ -3701,23 +3742,25 @@ TEST(PostingListCursorTest, TextIndexHeaderWriteInitialVersionOmitsCodec)
         .codec_type = IPostingListCodec::Type::None,
         .has_positions = true,
         .positions_codec = static_cast<UInt8>(TextIndexPositionCodec::Encoding::BlockedPfor),
+        .position_increment_gap = 63,
         .sparse_index = DictionarySparseIndex(tokens->getPtr(), offsets->getPtr()),
+        .scoring_stats = {},
     };
 
     WriteBufferFromOwnString out_with_positions;
     TextIndexSerialization::serializeHeader(header_with_positions, out_with_positions);
 
-    /// A positional `WithPositions` header adds the positions flag and the positions codec byte.
-    EXPECT_EQ(out_with_codec.str().size() + 2, out_with_positions.str().size());
+    /// Positions add the flag, codec and gap bytes and the block size.
+    EXPECT_EQ(
+        out_with_codec.str().size() + 3 + getLengthOfVarUInt(TextIndexBlockedPositionsCodec::BLOCK_SIZE),
+        out_with_positions.str().size());
 
     /// Without positions the codec byte is omitted, so the header costs only the flag. This keeps a
     /// non-positional part the same size as before positions existed.
-    TextIndexHeader header_no_positions
-    {
-        .version = MergeTreeTextIndexSerializationVersion::V2_WithPositions,
-        .codec_type = IPostingListCodec::Type::None,
-        .sparse_index = DictionarySparseIndex(tokens->getPtr(), offsets->getPtr()),
-    };
+    TextIndexHeader header_no_positions;
+    header_no_positions.version = MergeTreeTextIndexSerializationVersion::V2_WithPositions;
+    header_no_positions.codec_type = IPostingListCodec::Type::None;
+    header_no_positions.sparse_index = DictionarySparseIndex(tokens->getPtr(), offsets->getPtr());
 
     WriteBufferFromOwnString out_no_positions;
     TextIndexSerialization::serializeHeader(header_no_positions, out_no_positions);
@@ -3741,6 +3784,66 @@ TEST(PostingListCursorTest, TextIndexHeaderWriteInitialVersionOmitsCodec)
 
     EXPECT_EQ(with_positions_data.version, MergeTreeTextIndexSerializationVersion::V2_WithPositions);
     EXPECT_TRUE(with_positions_data.has_positions);
+    EXPECT_EQ(with_positions_data.positions_codec, static_cast<UInt8>(TextIndexPositionCodec::Encoding::BlockedPfor));
+    EXPECT_EQ(static_cast<UInt64>(with_positions_data.position_increment_gap), 63u);
+    EXPECT_EQ(with_positions_data.positions_block_size, TextIndexBlockedPositionsCodec::BLOCK_SIZE);
+}
+
+TEST(PostingListCursorTest, TextIndexHeaderPersistsTextIndexScoringKind)
+{
+    auto tokens = ColumnString::create();
+    tokens->insert("delta");
+
+    auto offsets = ColumnUInt64::create();
+    offsets->insertValue(5);
+
+    /// `DictionarySparseIndex` is not copyable, so build a fresh header for every case under test.
+    auto make_header = [&](TextIndexScoringKind scoring)
+    {
+        TextIndexHeader header;
+        header.version = MergeTreeTextIndexSerializationVersion::V3_WithScoring;
+        header.scoring = scoring;
+        header.sparse_index = DictionarySparseIndex(tokens->getPtr(), offsets->getPtr());
+        header.scoring_stats.num_docs = 100;
+        header.scoring_stats.sum_doc_length = 4000;
+        return header;
+    };
+
+    WriteBufferFromOwnString out_scoring;
+    TextIndexSerialization::serializeHeader(make_header(TextIndexScoringKind::BM25), out_scoring);
+
+    ReadBufferFromString in_scoring(out_scoring.str());
+    auto scoring_data = TextIndexSerialization::deserializeHeader(in_scoring);
+
+    EXPECT_EQ(scoring_data.version, MergeTreeTextIndexSerializationVersion::V3_WithScoring);
+    EXPECT_EQ(scoring_data.scoring, TextIndexScoringKind::BM25);
+    EXPECT_EQ(scoring_data.scoring_stats.num_docs, 100u);
+    EXPECT_EQ(scoring_data.scoring_stats.sum_doc_length, 4000u);
+    EXPECT_EQ(scoring_data.sparse_index.getToken(0), "delta");
+
+    /// Without scoring the statistics are not written at all, so they read back at their defaults.
+    WriteBufferFromOwnString out_no_scoring;
+    TextIndexSerialization::serializeHeader(make_header(TextIndexScoringKind::None), out_no_scoring);
+
+    EXPECT_LT(out_no_scoring.str().size(), out_scoring.str().size());
+
+    ReadBufferFromString in_no_scoring(out_no_scoring.str());
+    auto no_scoring_data = TextIndexSerialization::deserializeHeader(in_no_scoring);
+
+    EXPECT_EQ(no_scoring_data.version, MergeTreeTextIndexSerializationVersion::V3_WithScoring);
+    EXPECT_EQ(no_scoring_data.scoring, TextIndexScoringKind::None);
+    EXPECT_EQ(no_scoring_data.scoring_stats.num_docs, 0u);
+    EXPECT_EQ(no_scoring_data.scoring_stats.sum_doc_length, 0u);
+    EXPECT_EQ(no_scoring_data.sparse_index.getToken(0), "delta");
+
+    /// An unknown scoring kind is corrupted data. The layout is: version, codec, positions flag, scoring kind.
+    std::string corrupted = out_no_scoring.str();
+    const auto known_prefix = std::string("\x03\x00\x00\x00", 4);
+    ASSERT_EQ(corrupted.substr(0, 4), known_prefix) << "the header layout changed, adjust the test";
+    corrupted[3] = static_cast<char>(static_cast<UInt8>(TextIndexScoringKind::BM25) + 1);
+
+    ReadBufferFromString in_corrupted(corrupted);
+    EXPECT_THROW(TextIndexSerialization::deserializeHeader(in_corrupted), Exception);
 }
 
 // Section: row_offset beyond UInt32::max must throw — doc IDs are 32-bit, and
@@ -3766,7 +3869,7 @@ TEST(PostingListCursorTest, LinearAndRowOffsetAboveUInt32MaxThrows)
 
     std::vector<UInt8> buf(64, 7);
     const size_t huge_offset = static_cast<size_t>(std::numeric_limits<uint32_t>::max()) + 1;
-    EXPECT_THROW(cursor->linearAnd(buf.data(), huge_offset, buf.size()), Exception);
+    EXPECT_THROW(cursor->linearAnd(buf.data(), huge_offset, buf.size(), 7), Exception);
 }
 
 TEST(PostingListCursorTest, LazyUnionRowOffsetAboveUInt32MaxThrows)
@@ -3778,7 +3881,7 @@ TEST(PostingListCursorTest, LazyUnionRowOffsetAboveUInt32MaxThrows)
     const size_t huge_offset = static_cast<size_t>(std::numeric_limits<uint32_t>::max()) + 1;
     auto col = ColumnUInt8::create(64, UInt8(0));
     EXPECT_THROW(
-        lazyUnionPostingLists(*col, cursors, 0, huge_offset, 64),
+        unionSorted(*col, cursors, 0, huge_offset, 64),
         Exception);
 }
 
@@ -3794,7 +3897,7 @@ TEST(PostingListCursorTest, LazyIntersectRowOffsetAboveUInt32MaxThrows)
     {
         auto col = ColumnUInt8::create(64, UInt8(0));
         EXPECT_THROW(
-            lazyIntersectPostingLists(*col, cursors, 0, huge_offset, 64, TextIndexPostingsIntersectionAlgorithm::Leapfrog),
+            intersectSorted(*col, cursors, 0, huge_offset, 64, TextIndexPostingsIntersectionAlgorithm::Leapfrog),
             Exception);
     }
 
@@ -3802,7 +3905,7 @@ TEST(PostingListCursorTest, LazyIntersectRowOffsetAboveUInt32MaxThrows)
     {
         auto col = ColumnUInt8::create(64, UInt8(0));
         EXPECT_THROW(
-            lazyIntersectPostingLists(*col, cursors, 0, huge_offset, 64, TextIndexPostingsIntersectionAlgorithm::BruteForce),
+            intersectSorted(*col, cursors, 0, huge_offset, 64, TextIndexPostingsIntersectionAlgorithm::BruteForce),
             Exception);
     }
 }
@@ -3836,7 +3939,7 @@ TEST(PostingListCursorTest, LinearAndIncrementsRowAtUInt32Max)
 
     /// linearAnd increments; start from 1 to simulate a prior linearOr pass.
     std::vector<UInt8> buf(5, 1);
-    cursor->linearAnd(buf.data(), static_cast<size_t>(m) - 4, 5);
+    cursor->linearAnd(buf.data(), static_cast<size_t>(m) - 4, 5, 1);
 
     EXPECT_EQ(buf[0], 2u);  // m - 4
     EXPECT_EQ(buf[1], 1u);
@@ -3858,7 +3961,7 @@ TEST(PostingListCursorTest, LazyIntersectIncludesRowAtUInt32Max)
     {
         std::vector<PostingListCursorPtr> cursors{makeEmbeddedCursor(info_a), makeEmbeddedCursor(info_b)};
         auto col = ColumnUInt8::create(4, UInt8(0));
-        lazyIntersectPostingLists(*col, cursors, 0, static_cast<size_t>(m) - 3, 4, TextIndexPostingsIntersectionAlgorithm::BruteForce);
+        intersectSorted(*col, cursors, 0, static_cast<size_t>(m) - 3, 4, TextIndexPostingsIntersectionAlgorithm::BruteForce);
         const auto & data = col->getData();
         EXPECT_EQ(data[0], 0u);  // m - 3: only in a
         EXPECT_EQ(data[1], 0u);  // m - 2: only in b
@@ -3871,11 +3974,31 @@ TEST(PostingListCursorTest, LazyIntersectIncludesRowAtUInt32Max)
     {
         std::vector<PostingListCursorPtr> cursors{makeEmbeddedCursor(info_a), makeEmbeddedCursor(info_b)};
         auto col = ColumnUInt8::create(4, UInt8(0));
-        lazyIntersectPostingLists(*col, cursors, 0, static_cast<size_t>(m) - 3, 4, TextIndexPostingsIntersectionAlgorithm::Leapfrog);
+        intersectSorted(*col, cursors, 0, static_cast<size_t>(m) - 3, 4, TextIndexPostingsIntersectionAlgorithm::Leapfrog);
         const auto & data = col->getData();
         EXPECT_EQ(data[0], 0u);
         EXPECT_EQ(data[1], 0u);
         EXPECT_EQ(data[2], 0u);
         EXPECT_EQ(data[3], 1u);
+    }
+}
+
+/// Corrupted token metadata may declare a compressed posting list with no documents and no segments.
+TEST(PostingListCursorTest, RankCursorRejectsEmptyPostingList)
+{
+    MultiBlockTestData data;
+    data.buffer = {0};
+    data.info.header = PostingsSerialization::Flags::IsCompressed | PostingsSerialization::Flags::HasBlockIndex;
+    data.info.cardinality = 0;
+    makeMultiBlockCursor(data);
+
+    try
+    {
+        TextIndexPostingsRankCursor cursor(std::make_shared<PostingListCursor>(*data.stream, data.info, TextIndexScoringKind::None), data.info);
+        FAIL() << "Expected CORRUPTED_DATA";
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_EQ(e.code(), ErrorCodes::CORRUPTED_DATA) << e.message();
     }
 }

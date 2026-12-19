@@ -14,4 +14,4 @@ dummy	UInt8
 performing test: clickhouse-local
 2	3
 performing test: http
-query failed
+1	2

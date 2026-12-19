@@ -152,16 +152,6 @@ UnpackedPartSegments unpackPartName(std::string_view data, bool is_detached)
     return unpacked;
 }
 
-bool isAnyStringType(const IDataType & data_type)
-{
-    return isStringOrFixedString(removeLowCardinality(data_type.getPtr()));
-}
-
-bool isBoolType(const IDataType & data_type)
-{
-    return data_type.getName() == "Bool";
-}
-
 class FunctionMergeTreePartCoverage final : public IFunction
 {
     static MergeTreePartInfo constructCoveringPart(const ColumnPtr & covering_column, size_t row_number, bool is_detached)
@@ -174,33 +164,24 @@ class FunctionMergeTreePartCoverage final : public IFunction
 
 public:
     static constexpr auto name = "isMergeTreePartCoveredBy";
-    String getName() const override { return name; }
+    [[nodiscard]] String getName() const override { return name; }
 
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionMergeTreePartCoverage>(); }
 
-    bool isVariadic() const override { return true; }
-    size_t getNumberOfArguments() const override { return 0; }
-    ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {2}; }
-    bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
-    bool useDefaultImplementationForSparseColumns() const override { return false; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return false; }
+    [[nodiscard]] bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
+    [[nodiscard]] bool useDefaultImplementationForSparseColumns() const override { return false; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return false; }
+    [[nodiscard]] bool isVariadic() const override { return true; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
+    [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {2}; }
 
-    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    [[nodiscard]] String getSignatureString() const override
     {
-        FunctionArgumentDescriptors mandatory_args{
-            {"nested_part", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isAnyStringType), nullptr, "String or FixedString or LowCardinality String"},
-            {"covering_part", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isAnyStringType), nullptr, "String or FixedString or LowCardinality String"}
-        };
-        FunctionArgumentDescriptors optional_args{
-            {"is_detached",
-             static_cast<FunctionArgumentDescriptor::TypeValidator>(&isBoolType), isColumnConst, "const Bool"}
-        };
-        validateFunctionArguments(*this, arguments, mandatory_args, optional_args);
-
-        return std::make_shared<DataTypeUInt8>();
+        return "(StringOrFixedString | LowCardinality(StringOrFixedString), "
+               "StringOrFixedString | LowCardinality(StringOrFixedString), [const Bool]) -> UInt8";
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         auto result_column = ColumnUInt8::create();
         const ColumnPtr & input_column = arguments.front().column;
@@ -221,51 +202,26 @@ class FunctionMergeTreePartInfo final : public IFunction
 {
 public:
     static constexpr auto name = "mergeTreePartInfo";
-    String getName() const override { return name; }
+    [[nodiscard]] String getName() const override { return name; }
 
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionMergeTreePartInfo>(); }
 
-    bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
-    bool useDefaultImplementationForSparseColumns() const override { return false; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return false; }
-    bool isVariadic() const override { return true; }
-    size_t getNumberOfArguments() const override { return 0; }
-    ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1}; }
+    [[nodiscard]] bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
+    [[nodiscard]] bool useDefaultImplementationForSparseColumns() const override { return false; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return false; }
+    [[nodiscard]] bool isVariadic() const override { return true; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
+    [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1}; }
 
-    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    [[nodiscard]] String getSignatureString() const override
     {
-        FunctionArgumentDescriptors mandatory_args{
-            {"part_name", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isAnyStringType), nullptr, "String or FixedString or LowCardinality String"}
-        };
-        FunctionArgumentDescriptors optional_args{
-            {"is_detached", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isBoolType), isColumnConst, "const Bool"}
-        };
-        validateFunctionArguments(*this, arguments, mandatory_args, optional_args);
-
-        DataTypes types = {
-            std::make_shared<DataTypeString>(),
-            std::make_shared<DataTypeString>(),
-            std::make_shared<DataTypeString>(),
-            std::make_shared<DataTypeInt64>(),
-            std::make_shared<DataTypeInt64>(),
-            std::make_shared<DataTypeInt64>(),
-            std::make_shared<DataTypeInt64>(),
-        };
-
-        Names names = {
-            "partition_id",
-            "prefix",
-            "suffix",
-            "min_block",
-            "max_block",
-            "level",
-            "mutation",
-        };
-
-        return std::make_shared<DataTypeTuple>(std::move(types), std::move(names));
+        return
+            "(StringOrFixedString | LowCardinality(StringOrFixedString), [const Bool]) -> "
+            "Tuple(partition_id String, prefix String, suffix String, "
+            "min_block Int64, max_block Int64, level Int64, mutation Int64)";
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         const ColumnPtr & input_column = arguments[0].column;
         const bool is_detached = arguments.size() == 2 && arguments[1].column->getBool(0);
