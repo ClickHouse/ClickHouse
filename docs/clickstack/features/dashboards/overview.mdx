@@ -11,7 +11,7 @@ import Tagging from '/snippets/_clickstack_tagging.mdx';
 
 ClickStack supports visualizing events, with built-in support for charting in ClickStack UI. These charts can be added to dashboards for sharing with other users.
 
-Visualizations can be created from traces, metrics, logs, or any user-defined wide event schemas.
+Visualizations can be created from traces, metrics, logs, or any user-defined wide event schemas. To chart Prometheus metrics with PromQL instead of the query builder or SQL, see [PromQL charts](/clickstack/features/dashboards/promql).
 
 ## Creating visualizations {#creating-visualizations}
 
@@ -383,7 +383,7 @@ With a number tile selected, open **Display Settings** and set **Background char
 
 </div>
 
-Background charts apply to query-builder number tiles. Raw SQL number tiles return a single value with no time dimension to bucket, so the option appears but is disabled for them.
+Background charts apply to query-builder number tiles, and to PromQL number tiles that run a range query. Raw SQL number tiles return a single value with no time dimension to bucket, so the option appears but is disabled for them.
 
 Table tiles can stripe their rows with **Alternate Row Background**, which tints every other row so wide tables are easier to scan. It is off by default.
 
