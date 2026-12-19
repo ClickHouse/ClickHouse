@@ -1958,8 +1958,10 @@ DatabaseCatalog::TablesMarkedAsDropped DatabaseCatalog::getTablesToDrop()
         {
             if (first_async_drop_in_queue == it)
                 ++first_async_drop_in_queue;
-            result.splice(result.end(), tables_marked_dropped, it);
+            /// Advance before `splice`: after it, the iterator of the moved element belongs to `result`.
+            auto to_move = it;
             ++it;
+            result.splice(result.end(), tables_marked_dropped, to_move);
         }
         else
             ++it;
