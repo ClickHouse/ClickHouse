@@ -54,6 +54,11 @@ public:
     explicit PCAPSchemaReader(ReadBuffer & in_);
 
     NamesAndTypesList readSchema() override;
+
+    /// The schema is the fixed list of all the columns the format can produce, not the structure of
+    /// the data: the parser reads only the requested subset of them by name and casts each one to the
+    /// requested type, so the list says nothing about why a capture failed to parse.
+    [[nodiscard]] bool schemaDescribesParsedData() const override { return false; }
 };
 
 }

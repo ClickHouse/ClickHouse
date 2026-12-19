@@ -161,6 +161,18 @@ public:
     {
     }
 
+    /// The parser reads the requested number of cells of each row by position: it fills the cells
+    /// missing from a row with defaults and ignores the cells after the last requested column.
+    [[nodiscard]] bool allowVariableNumberOfColumns() const override { return true; }
+
+    /// A date-formatted cell is a plain number (the Excel serial date), which
+    /// `Excel::ColumnTypeInferrer` infers as `Date32` / `DateTime64`, while `Excel::insertNotNullCell`
+    /// stores the underlying number into a numeric or `Decimal` destination as well.
+    [[nodiscard]] bool readsLogicalDateTimeValuesAsNumbers() const override { return true; }
+
+    /// The serial number goes into any integer or `Decimal` column, including `UInt128` and `Decimal256`.
+    [[nodiscard]] bool readsLogicalDateTimeValuesIntoAnyIntegerOrDecimal() const override { return true; }
+
     NamesAndTypesList readSchema() override
     {
         String data;

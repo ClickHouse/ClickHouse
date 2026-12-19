@@ -1,0 +1,13 @@
+-- JSONEachRow: quoted boolean words are valid for UInt8 / Int8
+explanation missing
+explanation missing
+explanation missing
+1	1
+-- JSONEachRow: and for the other numeric types under input_format_json_read_bools_as_numbers
+explanation missing
+explanation present
+-- JSONEachRow: genuine text is still explained
+explanation present
+-- XLSX: the parser ignores the cells after the requested columns
+explanation missing
+explanation present

@@ -1,0 +1,8 @@
+-- an empty field, the sibling column fails
+explanation missing
+explanation missing
+explanation missing
+-- the successful control
+0	1
+-- a non-numeric text is still explained
+explanation present
