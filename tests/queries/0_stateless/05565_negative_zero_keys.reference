@@ -56,3 +56,18 @@ INTERSECT / EXCEPT
 SQLancer
 1
 1
+Aggregate functions of the keys
+0	-inf	9223372036854775808
+0	-0	-0	-0	-0	-inf
+-inf	-inf	9223372036854775808
+0
+-inf
+-inf
+-inf
+-inf
+-inf
+9223372036854775808
+1	0	-inf
+0	-inf	9223372036854775808
+1
+0

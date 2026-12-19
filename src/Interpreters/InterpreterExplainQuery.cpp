@@ -1442,6 +1442,8 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
             // it (through QueryPlanResourceHolder).
             auto optimization_settings = QueryPlanOptimizationSettings(context);
             optimization_settings.use_skip_indexes_on_data_read_at_execution = getContext()->getSettingsRef()[Setting::use_skip_indexes_on_data_read];
+            /// `explainEstimate` reads the counters that `ReadFromMergeTree` fills when it is built into this pipeline.
+            optimization_settings.make_distributed_plan = false;
             auto builder = plan.buildQueryPipeline(optimization_settings, BuildQueryPipelineSettings(context));
 
             plan.explainEstimate(res_columns);
