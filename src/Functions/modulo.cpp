@@ -222,8 +222,8 @@ private:
         }
     }
 
-    /// Not vectorized: there is no vector instruction for a 64-bit multiplication, and the compiler would emit scalar
-    /// extract/insert sequences that are slower than this loop.
+    /// Not vectorized: x86 SIMD has no high half of a 64-bit product, which the divider needs, so the compiler would emit
+    /// scalar extract/insert sequences that are slower than this loop.
     static void NO_INLINE NO_SANITIZE_UNDEFINED divideRows(
         const A * __restrict src, A divisor, Divider divider, ResultType * __restrict dst, size_t begin, size_t end)
     {
