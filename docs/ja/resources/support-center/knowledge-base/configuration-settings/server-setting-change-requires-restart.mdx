@@ -1,0 +1,82 @@
+---
+title: 'サーバー設定を再起動なしで変更できるかを確認する方法'
+sidebarTitle: 'サーバー設定と再起動'
+slug: /resources/support-center/knowledge-base/configuration-settings/server-setting-change-requires-restart
+description: 'system.server_settings の changeable_without_restart カラムを使用して、サーバー設定の変更が設定の再読み込み時に反映されるのか、それとも再起動が必要なのかを確認します。'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Settings', 'Server Admin', 'System Tables']
+keywords: ['サーバー設定', 'system.server_settings', 'changeable_without_restart', '再起動', '設定の再読み込み', 'SYSTEM RELOAD CONFIG']
+---
+
+[`system.server_settings`](/ja/reference/system-tables/server_settings) テーブルで対象の設定を確認します。`changeable_without_restart` カラムは、新しい値が設定ファイルの再読み込み時に適用されるのか、サーバーの起動時にしか適用されないのかを示します。このカラムはブール型ではなく、4 つの値を持つ `Enum8` 型です。
+
+この記事は、サーバー設定ファイルを自分で編集する自己管理型 ClickHouse を対象としています。
+
+## 設定を確認する {#check-a-setting}
+
+```sql
+SELECT name, changeable_without_restart
+FROM system.server_settings
+WHERE name IN ('max_concurrent_queries', 'mark_cache_size', 'background_schedule_pool_size', 'max_thread_pool_size', 'async_insert_threads')
+ORDER BY name;
+```
+
+```text
+   ┌─name──────────────────────────┬─changeable_without_restart─┐
+1. │ async_insert_threads          │ No                         │
+2. │ background_schedule_pool_size │ IncreaseOnly               │
+3. │ mark_cache_size               │ Yes                        │
+4. │ max_concurrent_queries        │ Yes                        │
+5. │ max_thread_pool_size          │ No                         │
+   └───────────────────────────────┴────────────────────────────┘
+```
+
+各値の意味は次のとおりです。
+
+| 値              | 意味                                                                                                                                                               |
+| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Yes`          | サーバーが設定を再読み込みした時点で新しい値が適用されます。再起動は不要です。                                                                                                                          |
+| `IncreaseOnly` | より大きい値は再読み込み時に適用されます。より小さい値は次回の再起動まで無視されます (サーバーはログに警告を書き込みます)。バージョン 26.12 では、`background_pool_size` や `background_schedule_pool_size` などのバックグラウンドプールのサイズが該当します。 |
+| `DecreaseOnly` | 実行時に値を下げることしかできない設定のために予約されています。バージョン 26.12 では、これを使用する設定はありません。                                                                                                  |
+| `No`           | この設定は起動時に読み込まれます。変更は再起動後に反映されます。                                                                                                                                 |
+
+このカラムは enum であるため、数値ではなく名前で比較してください。`changeable_without_restart != 0` のような条件では、一方向にしか適用されない `IncreaseOnly` と `DecreaseOnly` にも一致してしまいます。
+
+```sql
+SELECT name
+FROM system.server_settings
+WHERE changeable_without_restart = 'Yes'
+ORDER BY name;
+```
+
+[サーバー設定](/ja/reference/settings/server-settings/settings)のリファレンスページでも、各設定について同じ情報が記載されています。
+
+## 変更の適用方法 {#how-a-change-is-applied}
+
+1. メインの設定ファイルと同じ場所にある `config.d` ディレクトリ内のファイルに新しい値を記述します ([設定ファイル](/ja/concepts/features/configuration/server-config/configuration-files)を参照) 。
+2. サーバーは [`config_reload_interval_ms`](/ja/reference/settings/server-settings/settings/other#config_reload_interval_ms) ミリ秒ごと (デフォルトは 2000) に設定ファイルの変更をチェックし、変更があれば再読み込みします。すぐに再読み込みするには、[`SYSTEM RELOAD CONFIG`](/ja/reference/statements/system#reload-config) を実行します。
+3. 設定が `No` の場合、または `IncreaseOnly` の設定で値を下げた場合は、サーバーを再起動します。
+
+## 使用中の値を確認する {#verify-the-value-in-use}
+
+```sql
+SELECT name, value, default, changed, changeable_without_restart
+FROM system.server_settings
+WHERE name = 'max_concurrent_queries';
+```
+
+`changed` は、その設定が設定ファイルで指定されている場合に `1` になります。
+
+実行時に変更可能な設定 (`Yes`、`IncreaseOnly`) では、`value` は実行中のサーバーが実際に使用している値であるため、再読み込み後に値が変わることを確認できます。`No` とされている設定では、`value` は読み込まれた設定から取得されます。そのため、ファイルを編集すると、サーバーは再起動されるまで古い値のまま動作しているにもかかわらず、`value` にはすでに新しい値が表示されることがあります。
+
+## このテーブルの対象外となるもの {#what-the-table-does-not-cover}
+
+* `users.xml` または `users.d` で定義されたユーザーとその設定は、サーバー設定ではありません。これらはサーバーによって実行時に動的に再読み込みされます。
+* `MergeTree` テーブルに対するサーバー全体のデフォルト値 (設定ファイルの `merge_tree` セクション) は一度だけ計算され、サーバープロセスの存続期間中保持されます。デフォルトプロファイルの `compatibility` 設定がこれらの値に及ぼす影響も同様です。これらを変更するには再起動が必要です。再起動せずに特定のテーブルの設定を変更するには、`ALTER TABLE ... MODIFY SETTING` を使用してください。
+
+## 関連ページ {#related-pages}
+
+* [`system.server_settings`](/ja/reference/system-tables/server_settings)
+* [サーバー設定](/ja/reference/settings/server-settings/settings)
+* [設定ファイル](/ja/concepts/features/configuration/server-config/configuration-files)

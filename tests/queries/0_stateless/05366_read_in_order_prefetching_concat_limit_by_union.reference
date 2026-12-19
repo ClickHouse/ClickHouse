@@ -1,3 +1,7 @@
+union_prefetching
+1
+union_prefetching_correctness
+1	200000
 union_no_prefetching
 0	1
 union_correctness

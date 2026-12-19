@@ -3,6 +3,7 @@
 #include <Core/Types.h>
 
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -81,6 +82,11 @@ bool maskURICredentials(String & url);
 /// Returns the masked text, or nothing when there was nothing to mask. Costs a few substring searches otherwise.
 std::optional<String> maskSecretsInText(std::string_view text);
 bool maskSecretsInText(String & text);
+
+/// Hides explicit values in free text, including parts of longer words, without modifying the query's secrets.
+/// Overlapping matches are covered together. A match that starts before the limit is masked before truncation.
+std::optional<String> maskSecretValuesInText(
+    std::string_view text, std::span<const std::string_view> secrets, size_t limit = std::string_view::npos);
 
 /// `maskSecretsInText` without the values of the query: for a text that the formatter already masks, like the logged
 /// query or the output of `EXPLAIN`, where the same value can be shown elsewhere, like as a table name.
