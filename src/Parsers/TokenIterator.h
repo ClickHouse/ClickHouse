@@ -13,6 +13,8 @@
 namespace DB
 {
 
+class ParseMemo;
+
 /** Parser operates on lazy stream of tokens.
   * It could do lookaheads of any depth.
   */
@@ -28,6 +30,7 @@ private:
     Lexer lexer;
     bool skip_insignificant;
     std::function<void(const Token &)> on_token_lexed;
+    ParseMemo * memo = nullptr;
 
 public:
     Tokens(const char * begin, const char * end, size_t max_query_size = 0, bool skip_insignificant_ = true)
@@ -56,6 +59,20 @@ public:
     {
         max_pos = 0;
     }
+
+    /// The index of the rightmost token that was looked at.
+    [[nodiscard]] size_t getMaxPos() const { return max_pos; }
+
+    /// For a parser whose result is remembered: how far it looks is counted from the token that it starts at, and
+    /// what the parsers before it have looked at is put back afterwards (see `ParseMemo`). And for a parser that
+    /// does not read something again, because it remembers how the reading has ended: the tokens that the reading
+    /// has looked at are looked at by this parser as well.
+    void setMaxPos(size_t value) { max_pos = value; }
+
+    /// The results of the parsers of these tokens are remembered there and taken from there (see `ParseMemo`).
+    /// The memo is not owned.
+    void setMemo(ParseMemo * memo_) { memo = memo_; }
+    [[nodiscard]] ParseMemo * getMemo() const { return memo; }
 
     /// Called for every token as it is lexed, insignificant ones included. The parser can only advance over
     /// an input by lexing it, so a caller parsing a long text can observe the progress here, e.g. to check
@@ -105,6 +122,12 @@ public:
 
     /// Rightmost token we had looked.
     ALWAYS_INLINE const Token & max() { return tokens->max(); }
+
+    /// The index of the token in the stream.
+    [[nodiscard]] size_t getIndex() const { return index; }
+    void setIndex(size_t value) { index = value; }
+
+    [[nodiscard]] Tokens & getTokens() { return *tokens; }
 };
 
 

@@ -223,8 +223,15 @@ static ASTPtr buildSelectFromTableFunction(const boost::intrusive_ptr<ASTFunctio
 
 struct FailedSubqueryReadings
 {
-    /// The value of `starts_with_valid_select_or_explain` of each failed reading.
-    UnorderedMapWithMemoryTracking<const char *, bool> starts_with_valid_select_or_explain;
+    struct Reading
+    {
+        /// The value of `starts_with_valid_select_or_explain` of the failed reading.
+        bool starts_with_valid_select_or_explain = false;
+        /// The rightmost token that was looked at by the time the reading has failed (see `Tokens::getMaxPos`).
+        size_t max_pos = 0;
+    };
+
+    UnorderedMapWithMemoryTracking<const char *, Reading> readings;
 };
 
 bool ParserSubquery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
@@ -241,10 +248,14 @@ bool ParserSubquery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     /// failures, the parse time is exponential in the nesting depth of such brackets.
     if (expected.failed_subquery_readings)
     {
-        const auto & failed = expected.failed_subquery_readings->starts_with_valid_select_or_explain;
+        const auto & failed = expected.failed_subquery_readings->readings;
         if (auto it = failed.find(opening_bracket); it != failed.end())
         {
-            starts_with_valid_select_or_explain = it->second;
+            starts_with_valid_select_or_explain = it->second.starts_with_valid_select_or_explain;
+            /// The reading is not tried again, but it is still a look at the tokens that have made it fail:
+            /// the parser depends on them (see `ParseMemo`).
+            Tokens & tokens = pos.getTokens();
+            tokens.setMaxPos(std::max(tokens.getMaxPos(), it->second.max_pos));
             return false;
         }
     }
@@ -254,7 +265,8 @@ bool ParserSubquery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     {
         if (!expected.failed_subquery_readings)
             expected.failed_subquery_readings = std::make_shared<FailedSubqueryReadings>();
-        expected.failed_subquery_readings->starts_with_valid_select_or_explain[opening_bracket] = starts_with_valid_select_or_explain;
+        expected.failed_subquery_readings->readings[opening_bracket] = FailedSubqueryReadings::Reading{
+            .starts_with_valid_select_or_explain = starts_with_valid_select_or_explain, .max_pos = pos.getTokens().getMaxPos()};
     }
     return parsed;
 }
@@ -1200,12 +1212,21 @@ static bool isNullKeyword(std::string_view text)
 
 struct FailedLiteralReadings
 {
+    struct CastOperand
+    {
+        std::optional<TokenIterator> after_literal;
+        /// The rightmost token that was looked at by the time the reading was done (see `Tokens::getMaxPos`).
+        /// A reading that is not done again is still a look at these tokens: the parser depends on them
+        /// (see `ParseMemo`).
+        size_t max_pos = 0;
+    };
+
     /// Opening brackets from which `parseLiteralAsText` reads nothing, mapped to nothing, and those from which it reads a
     /// literal not followed by `::`, mapped to the token after the literal.
-    UnorderedMapWithMemoryTracking<const char *, std::optional<TokenIterator>> cast_operands;
+    UnorderedMapWithMemoryTracking<const char *, CastOperand> cast_operands;
 
-    /// Opening brackets where `ParserCollectionOfLiterals` failed.
-    UnorderedSetWithMemoryTracking<const char *> collections;
+    /// Opening brackets where `ParserCollectionOfLiterals` failed, with the rightmost token that was looked at by then.
+    UnorderedMapWithMemoryTracking<const char *, size_t> collections;
 };
 
 /// A reading that ended this close to its bracket costs less to repeat than to remember.
@@ -1259,7 +1280,8 @@ static bool scanCollectionOfLiteralsAsText(IParser::Pos & pos, LiteralAsText & l
     auto remember = [&](const char * begin, std::optional<TokenIterator> after_literal)
     {
         if (remember_in && pos->begin - begin >= min_remembered_reading_size)
-            getFailedLiteralReadings(*remember_in).cast_operands.emplace(begin, after_literal);
+            getFailedLiteralReadings(*remember_in).cast_operands.emplace(
+                begin, FailedLiteralReadings::CastOperand{.after_literal = after_literal, .max_pos = pos.getTokens().getMaxPos()});
     };
 
     /// The nested bracket closed by the previous token. A scan from it would stop at the current token.
@@ -1604,8 +1626,10 @@ static bool readCollectionOfLiteralsBeforeCast(IParser::Pos & pos, LiteralAsText
     {
         if (auto it = readings->cast_operands.find(pos->begin); it != readings->cast_operands.end())
         {
-            after_literal = it->second;
+            after_literal = it->second.after_literal;
             remembered = true;
+            Tokens & tokens = pos.getTokens();
+            tokens.setMaxPos(std::max(tokens.getMaxPos(), it->second.max_pos));
         }
     }
 
@@ -1632,7 +1656,8 @@ static bool readCollectionOfLiteralsBeforeCast(IParser::Pos & pos, LiteralAsText
 
         after_literal = end;
         if (end->begin - pos->begin >= min_remembered_reading_size)
-            getFailedLiteralReadings(expected).cast_operands.emplace(pos->begin, after_literal);
+            getFailedLiteralReadings(expected).cast_operands.emplace(
+                pos->begin, FailedLiteralReadings::CastOperand{.after_literal = after_literal, .max_pos = pos.getTokens().getMaxPos()});
     }
 
     if (!after_literal)
@@ -2027,8 +2052,16 @@ bool ParserCollectionOfLiterals<Collection>::parseImpl(Pos & pos, ASTPtr & node,
 
     /// A reading from a bracket fails at the same token as a reading from any bracket that holds it, so remember where
     /// it failed: each enclosing expression would try again from its own bracket.
-    if (expected.failed_literal_readings && expected.failed_literal_readings->collections.contains(pos->begin))
-        return false;
+    if (expected.failed_literal_readings)
+    {
+        const auto & failed = expected.failed_literal_readings->collections;
+        if (auto it = failed.find(pos->begin); it != failed.end())
+        {
+            Tokens & tokens = pos.getTokens();
+            tokens.setMaxPos(std::max(tokens.getMaxPos(), it->second));
+            return false;
+        }
+    }
 
     VectorWithMemoryTracking<CollectionOfLiteralsLayer<Collection>> layers;
     layers.emplace_back(pos);
@@ -2039,7 +2072,7 @@ bool ParserCollectionOfLiterals<Collection>::parseImpl(Pos & pos, ASTPtr & node,
         for (auto & layer : layers)
         {
             if (pos->begin - layer.literal_begin->begin >= min_remembered_reading_size)
-                getFailedLiteralReadings(expected).collections.insert(layer.literal_begin->begin);
+                getFailedLiteralReadings(expected).collections.emplace(layer.literal_begin->begin, pos.getTokens().getMaxPos());
         }
         return false;
     };
