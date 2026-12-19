@@ -6,8 +6,16 @@ nested grouped steps	1
 nested split steps	1
 top-k where steps	1
 top-k prewhere steps	1
-startsWith grouped steps	1
-like grouped steps	1
+startsWith split steps	1
+like split steps	1
+startsWith step keeps the block	1
+startsWith before throwing steps	1
+force_enable grouped steps	1
+no read ahead grouped steps	1
+split step with an order sensitive condition steps	1
+cheap condition after it grouped steps	1
+plain column grouped steps	1
+shared lookup steps	1
 like column pattern split steps	1
 like invalid pattern split steps	1
 startsWith lower split steps	1
