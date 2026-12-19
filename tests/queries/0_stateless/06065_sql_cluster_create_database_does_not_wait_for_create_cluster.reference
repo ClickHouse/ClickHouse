@@ -1,0 +1,4 @@
+create database: OK
+create cluster: CLUSTER_ALREADY_EXISTS
+1
+0

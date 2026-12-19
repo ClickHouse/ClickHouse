@@ -81,6 +81,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Server/DistributedQuery/StreamingExchangeProtocol.h>
 #include <Common/NamedCollections/NamedCollectionsFactory.h>
+#include <Common/SQLClusters/SQLClusterFactory.h>
 #include <Common/SQLDefinedHandlers/SQLDefinedHandlersFactory.h>
 #include <Server/ConnectionRegistry.h>
 #include <Server/createServer.h>
@@ -3630,6 +3631,10 @@ try
                 global_context->registerServerPort(server.getPortName(), static_cast<UInt16>(config().getInt(server.getPortName())));
         }
     }
+
+    /// After the embedded Keeper has started: with `cluster_metadata.type` = `keeper`, loading the SQL clusters
+    /// makes requests to Keeper, which may be this server. The tables that use the clusters are loaded later.
+    SQLClusterFactory::instance().loadIfNot();
 
 #if USE_SSL
     /// ACME client is necessary for CertificateReloader to work in case Let's Encrypt is configured,

@@ -11,6 +11,7 @@
 #include <Parsers/ParserDropNamedCollectionQuery.h>
 #include <Parsers/ParserIcebergWarehouseQueries.h>
 #include <Parsers/ParserAlterNamedCollectionQuery.h>
+#include <Parsers/ParserSQLClusterQuery.h>
 #include <Parsers/ParserCreateHandlerQuery.h>
 #include <Parsers/ParserDropHandlerQuery.h>
 #include <Parsers/ParserDropQuery.h>
@@ -120,6 +121,9 @@ bool ParserQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     ParserCreateNamedCollectionQuery create_named_collection_p;
     ParserDropNamedCollectionQuery drop_named_collection_p;
     ParserAlterNamedCollectionQuery alter_named_collection_p;
+    ParserCreateSQLClusterQuery create_sql_cluster_p;
+    ParserAlterSQLClusterQuery alter_sql_cluster_p;
+    ParserDropSQLClusterQuery drop_sql_cluster_p;
     ParserCreateIcebergWarehouseQuery create_iceberg_warehouse_p;
     ParserDropIcebergWarehouseQuery drop_iceberg_warehouse_p;
     ParserCreateHandlerQuery create_handler_p(end);
@@ -148,6 +152,9 @@ bool ParserQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
         || create_named_collection_p.parse(pos, node, expected)
         || drop_named_collection_p.parse(pos, node, expected)
         || alter_named_collection_p.parse(pos, node, expected)
+        || create_sql_cluster_p.parse(pos, node, expected)
+        || alter_sql_cluster_p.parse(pos, node, expected)
+        || drop_sql_cluster_p.parse(pos, node, expected)
         || create_iceberg_warehouse_p.parse(pos, node, expected)
         || drop_iceberg_warehouse_p.parse(pos, node, expected)
         || create_handler_p.parse(pos, node, expected)
