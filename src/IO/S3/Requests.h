@@ -173,7 +173,7 @@ public:
         region_override = region;
     }
 
-    void overrideURI(S3::URI uri) const
+    void overrideURI(S3::URI uri)
     {
         uri_override = std::move(uri);
     }
@@ -214,7 +214,7 @@ public:
 
 protected:
     mutable Aws::String region_override;
-    mutable std::optional<S3::URI> uri_override;
+    std::optional<S3::URI> uri_override;
     mutable ApiMode api_mode{ApiMode::AWS};
     bool is_s3express_bucket = false;
     RequestChecksum::Algorithm upload_checksum_algorithm = RequestChecksum::Algorithm::MD5;

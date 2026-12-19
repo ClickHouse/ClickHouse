@@ -328,6 +328,8 @@ private:
         bool warn_if_unproven, const PutObjectRequest * body_only_put = nullptr) const;
 
     std::optional<S3::URI> getURIForBucket(std::string_view bucket) const;
+    void checkURIForBucket(
+        std::string_view bucket, const S3::URI & uri, const Aws::Endpoint::EndpointParameters & endpoint_params) const;
 
     /// The URI learned for the bucket of `request`, or else the regional endpoint for its region.
     template <typename RequestType>
