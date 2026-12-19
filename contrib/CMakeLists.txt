@@ -198,7 +198,6 @@ if (ENABLE_TESTS)
 endif()
 
 add_contrib (libfuzzer-cmake llvm-project)
-add_contrib (libxml2-cmake libxml2)
 
 add_contrib (aws-cmake
     aws
