@@ -28,13 +28,16 @@ SETTINGS min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0,
                 max_file_segment_size = '1Mi', boundary_alignment = '1Mi',
                 cache_on_write_operations = 1, disk = 'local_disk');
 
+-- `async_insert = 0` is pinned because an asynchronous insert writes the part from the flush task of the
+-- queue, under a query id that is not the id of this INSERT, so the write would not be attributable to it
+-- (the AsyncInsert test configuration turns `async_insert` on in the default profile).
 INSERT INTO t_cache_log_room SELECT number, toString(number) FROM numbers(50000)
 SETTINGS enable_filesystem_cache_on_write_operations = 1, enable_filesystem_cache_log = 1,
-         throw_on_error_from_cache_on_write_operations = 0;
+         throw_on_error_from_cache_on_write_operations = 0, async_insert = 0;
 
 INSERT INTO t_cache_log_full SELECT number, toString(number) FROM numbers(50000)
 SETTINGS enable_filesystem_cache_on_write_operations = 1, enable_filesystem_cache_log = 1,
-         throw_on_error_from_cache_on_write_operations = 0;
+         throw_on_error_from_cache_on_write_operations = 0, async_insert = 0;
 
 SYSTEM FLUSH LOGS filesystem_cache_log, query_log;
 
