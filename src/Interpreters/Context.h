@@ -1356,6 +1356,11 @@ public:
     /// the resolvers, read by the `make_distributed_plan` fallback decision. No-op outside a query.
     void addDistributedPlanLocalObject(DistributedPlanLocalObject::Kind kind, const String & name) const;
     std::shared_ptr<const DistributedPlanLocalObject> getDistributedPlanLocalObject() const;
+    /// For a query context made for a part of the query of `from`.
+    void shareDistributedPlanLocalObject(const Context & from);
+    /// For a part of the query that decides `make_distributed_plan` for itself, e.g. a child of a `Merge` read: a record
+    /// of its own that starts with the entry of the current one.
+    void forkDistributedPlanLocalObject();
 
     /// What the analyses of this query folded its non-deterministic constants to (see `QueryFoldedConstantsCache`).
     /// Null unless automatic parallel replicas consider the query.
