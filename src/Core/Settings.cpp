@@ -12493,7 +12493,7 @@ Possible values:
 - `forced` — The join builds its own filter even if the estimated build keys fit the stream filter. A `hash` or `parallel_hash` join builds it after the first nonempty probe batch, whatever the match rate.
 - `off` — The build streams fill the Bloom filter.
 
-A `hash` or `parallel_hash` join builds the filter from its finished hash table while it probes. It skips the build, also with `forced`, if the filter and the hash buffers of the build can take more than half the spill threshold (see `max_bytes_before_external_join` and `max_bytes_ratio_before_external_join`), or more than `max_bytes_in_join` if the join cannot spill. The filter passes every row until the join publishes it.
+A `hash` or `parallel_hash` join builds the filter from its finished hash table while it probes. The filter passes every row until the join publishes it.
 
 A `grace_hash` join fills its filter while it reads the build side, so the filter also covers the spilled buckets. A `hash` join that spills to `grace_hash` does the same. The join allocates the filter for the estimated build rows at half fill, at most half the spill threshold (see `max_bytes_before_external_join` and `max_bytes_ratio_before_external_join`) but not less than the stream filter. After the build, it shrinks the filter if fewer keys arrived. This allocation can bring the query to its memory limit earlier.
 

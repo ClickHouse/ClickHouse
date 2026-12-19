@@ -28,7 +28,6 @@ namespace ProfileEvents
     extern const Event RuntimeFilterJoinBloomFiltersNotBuiltForTable;
     extern const Event RuntimeFilterJoinBloomFiltersDeclinedByCost;
     extern const Event RuntimeFilterJoinBloomFiltersDeclinedByFillLimit;
-    extern const Event RuntimeFilterJoinBloomFiltersDeclinedByMemory;
     extern const Event RuntimeFilterJoinBloomFilterBuildMicroseconds;
 }
 
@@ -237,11 +236,6 @@ leaveBloomFiltersToJoin(const TableJoin & table_join, const Block & right_keys, 
     return candidates;
 }
 
-size_t joinBloomFilterMaxBytes(size_t spill_threshold, size_t max_bytes_in_join)
-{
-    return spill_threshold ? spill_threshold / 2 : max_bytes_in_join;
-}
-
 void JoinBloomFilterOfKeyColumn::publish(std::span<const Target> targets, JoinBloomFilter::KeyHashing key_hashing)
 {
     const auto bloom_filter = std::make_shared<const SplitBlockBloomFilter>(std::move(*filter));
@@ -262,7 +256,7 @@ void JoinBloomFilterOfKeyColumn::publish(std::span<const Target> targets, JoinBl
 }
 
 std::unique_ptr<HashJoinBloomFilter>
-HashJoinBloomFilter::create(const HashJoinTable & table, std::span<const JoinBloomFilterCandidate> candidates, size_t max_bytes)
+HashJoinBloomFilter::create(const HashJoinTable & table, std::span<const JoinBloomFilterCandidate> candidates)
 {
     auto query_context = CurrentThread::get().tryGetQueryContext();
     if (!query_context)
@@ -281,30 +275,13 @@ HashJoinBloomFilter::create(const HashJoinTable & table, std::span<const JoinBlo
         return {};
     }
 
-    auto join_bloom_filter = std::make_unique<HashJoinBloomFilter>(
+    return std::make_unique<HashJoinBloomFilter>(
         std::move(lookup),
         std::move(targets),
         table,
         candidates.front().descriptor.probe_rows_estimate,
         query_context->getSettingsRef()[Setting::max_threads],
         candidates.front().descriptor.build_without_cost_check);
-    /// `peak_bytes` bounds the filter, the hashes of the rounds and the scratch, see `Memory` in the class comment. A decline here
-    /// is final: the join keeps no object, so it neither samples the probe nor decides again. A filter that cannot be sized is
-    /// left to the cost decision.
-    const size_t tasks = join_bloom_filter->max_chunk_tasks;
-    const size_t peak_bytes = join_bloom_filter->filter_bytes
-        + std::max(16 * tasks * join_bloom_filter->keys / PARTITIONS, getL2CacheSize() + 8 * tasks * join_bloom_filter->chunk_hashes);
-    if (max_bytes && join_bloom_filter->filter_bytes && peak_bytes > max_bytes)
-    {
-        LOG_TRACE(
-            getLogger("HashJoinBloomFilter"),
-            "Not building a Bloom filter: its build takes up to {} bytes, over the limit of {}",
-            peak_bytes,
-            max_bytes);
-        ProfileEvents::increment(ProfileEvents::RuntimeFilterJoinBloomFiltersDeclinedByMemory, join_bloom_filter->targets.size());
-        return {};
-    }
-    return join_bloom_filter;
 }
 
 HashJoinBloomFilter::HashJoinBloomFilter(
