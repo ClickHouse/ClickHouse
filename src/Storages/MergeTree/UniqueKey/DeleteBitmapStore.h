@@ -8,7 +8,7 @@
 #include <Common/Logger.h>
 #include <Common/TransactionID.h>
 
-#include <absl/container/flat_hash_set.h>
+#include <Common/AbslFlatHashSet.h>
 
 #include <memory>
 #include <mutex>
@@ -145,7 +145,7 @@ private:
             return intHashCRC32(link.csn, std::hash<MergeTreePartInfo>{}(link.target));
         }
     };
-    using OutwardLinks = absl::flat_hash_set<BitmapLink, HashBitmapLink>;
+    using OutwardLinks = AbslFlatHashSet<BitmapLink, HashBitmapLink>;
 
     struct ByCsn
     {

@@ -8,9 +8,9 @@
 #include <IO/SharedThreadPools.h>
 #include <Storages/MergeTree/MarkRange.h>
 #include <Storages/MergeTree/PatchParts/RangesInPatchParts.h>
-#include <absl/container/btree_map.h>
-#include <absl/container/flat_hash_map.h>
-#include <absl/container/node_hash_map.h>
+#include <Common/AbslBTreeMap.h>
+#include <Common/AbslFlatHashMap.h>
+#include <Common/AbslNodeHashMap.h>
 
 namespace DB
 {
@@ -37,8 +37,8 @@ struct RangesInPatchParts;
   *  the emplace hint iterator, to make insertion complexity O(1) on average instead of O(log n).
   */
 
-using PatchOffsetsMap = absl::btree_map<UInt64, std::pair<UInt32, UInt32>>;
-using PatchHashMap = absl::node_hash_map<UInt64, PatchOffsetsMap, HashCRC32<UInt64>>;
+using PatchOffsetsMap = AbslBTreeMap<UInt64, std::pair<UInt32, UInt32>>;
+using PatchHashMap = AbslNodeHashMap<UInt64, PatchOffsetsMap, HashCRC32<UInt64>>;
 
 /**  A cache of maps and blocks for applying patch parts in Join mode.
   *  It avoids re-reading the same ranges of patch parts and rebuilding maps multiple times.
@@ -60,7 +60,7 @@ struct PatchJoinCache
     {
         PatchHashMap hash_map;
         std::vector<BlockPtr> blocks;
-        absl::node_hash_map<MarkRange, std::shared_future<void>, MarkRangeHash> ranges_futures;
+        AbslNodeHashMap<MarkRange, std::shared_future<void>, MarkRangeHash> ranges_futures;
 
         UInt64 min_block = std::numeric_limits<UInt64>::max();
         UInt64 max_block = 0;
@@ -96,10 +96,10 @@ private:
     size_t num_buckets;
     mutable std::mutex mutex;
 
-    absl::node_hash_map<String, Entries> cache TSA_GUARDED_BY(mutex);
-    absl::node_hash_map<String, PatchStatsEntryPtr> stats_cache TSA_GUARDED_BY(mutex);
+    AbslNodeHashMap<String, Entries> cache TSA_GUARDED_BY(mutex);
+    AbslNodeHashMap<String, PatchStatsEntryPtr> stats_cache TSA_GUARDED_BY(mutex);
     /// Ranges are filled on initialization and then are read-only and don't require a lock.
-    absl::node_hash_map<String, absl::node_hash_map<MarkRange, size_t, MarkRangeHash>> ranges_to_buckets;
+    AbslNodeHashMap<String, AbslNodeHashMap<MarkRange, size_t, MarkRangeHash>> ranges_to_buckets;
 };
 
 using PatchJoinCachePtr = std::shared_ptr<PatchJoinCache>;
