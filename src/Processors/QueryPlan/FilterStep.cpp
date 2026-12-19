@@ -780,6 +780,9 @@ void FilterStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQ
                 /*update_row_numbers_info_=*/ false, optimize_constant_columns_after_filter);
             if (settings.query_condition_cache_sink)
                 transform->setQueryConditionCacheSink(settings.query_condition_cache_sink);
+            /// An atom that removes rows of a chunk resets the row positions of its `MarkRangesInfo` for the next atoms.
+            if (rows_keep_positions_for_query_condition_cache)
+                transform->setRowsKeepPositionsForQueryConditionCache();
             return transform;
         });
     }
@@ -795,6 +798,8 @@ void FilterStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQ
             /*update_row_numbers_info_=*/ false, optimize_constant_columns_after_filter);
         if (settings.query_condition_cache_sink)
             transform->setQueryConditionCacheSink(settings.query_condition_cache_sink);
+        if (rows_keep_positions_for_query_condition_cache)
+            transform->setRowsKeepPositionsForQueryConditionCache();
         return transform;
     });
 
@@ -911,16 +916,20 @@ void FilterStep::updateOutputHeader()
         return;
 }
 
-void FilterStep::setConditionForQueryConditionCache(UInt64 condition_hash_, const String & condition_)
+void FilterStep::setConditionForQueryConditionCache(UInt64 condition_hash_, const String & condition_, bool rows_keep_positions)
 {
     condition = {condition_hash_, condition_};
     condition_from_plan = false;
+    rows_keep_positions_for_query_condition_cache = rows_keep_positions;
 }
 
 void FilterStep::saltConditionForQueryConditionCache(UInt64 salt)
 {
     if (!condition)
         return;
+
+    /// A TopK read records only the chunks without matches.
+    rows_keep_positions_for_query_condition_cache = false;
 
     /// `size_t` (not `UInt64`) so `boost::hash_combine` binds on every platform, same as in `updateQueryConditionCache`.
     size_t condition_hash = condition->first;

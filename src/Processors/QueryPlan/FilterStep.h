@@ -37,6 +37,7 @@ public:
         , remove_filter_column(other.remove_filter_column)
         , condition(other.condition)
         , condition_from_plan(other.condition_from_plan)
+        , rows_keep_positions_for_query_condition_cache(other.rows_keep_positions_for_query_condition_cache)
         , optimize_constant_columns_after_filter(other.optimize_constant_columns_after_filter)
     {}
 
@@ -51,11 +52,16 @@ public:
     [[nodiscard]] const String & getFilterColumnName() const { return filter_column_name; }
     [[nodiscard]] bool removesFilterColumn() const { return remove_filter_column; }
 
-    void setConditionForQueryConditionCache(UInt64 condition_hash_, const String & condition_);
+    /// `rows_keep_positions`: only steps that keep the rows lie between the read and this filter (see `MarkRangesInfo`).
+    void setConditionForQueryConditionCache(UInt64 condition_hash_, const String & condition_, bool rows_keep_positions = false);
     [[nodiscard]] bool hasConditionForQueryConditionCache() const { return condition.has_value(); }
     /// Forget a previously attached query condition cache key, e.g. when a later optimization pass
     /// discovers that the filter's verdict is no longer reusable across executions.
-    void resetConditionForQueryConditionCache() { condition.reset(); }
+    void resetConditionForQueryConditionCache()
+    {
+        condition.reset();
+        rows_keep_positions_for_query_condition_cache = false;
+    }
     /// Folds a plan-level salt into the already set condition hash (see `updateQueryConditionCache`).
     void saltConditionForQueryConditionCache(UInt64 salt);
 
@@ -172,6 +178,7 @@ private:
     /// The `condition` was read from a serialized plan, and nothing verified that it describes this filter.
     /// Such a key may feed only a per-query sink, never the shared cache (see `transformPipeline`).
     bool condition_from_plan = false;
+    bool rows_keep_positions_for_query_condition_cache = false;
 
     std::optional<bool> optimize_constant_columns_after_filter;
 };
