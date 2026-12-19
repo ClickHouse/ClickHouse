@@ -2311,7 +2311,7 @@ static ColumnPtr NO_SANITIZE_UNDEFINED convertDecimal(ColTo && col_to, ColFrom &
     }
     else
     {
-        auto convert = [&](const auto & from, size_t i)
+        auto convert = [&]([[maybe_unused]] const auto & from, [[maybe_unused]] size_t i)
         {
             if constexpr (IsDataTypeDecimal<FromDataType> && IsDataTypeDecimal<ToDataType>)
                 vec_to[i] = convertDecimals<FromDataType, ToDataType>(from, col_from->getScale(), col_to->getScale());
