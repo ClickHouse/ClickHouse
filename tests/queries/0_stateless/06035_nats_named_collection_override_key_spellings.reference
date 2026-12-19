@@ -1,0 +1,14 @@
+nats_no_credentials, nats_url = '127.0.0.1:1', nats_credential_file = '/etc/passwd'
+cannot be overridden in a query
+nats_no_credentials, nats_url = '127.0.0.1:1', `nats_credential_file[0]` = '/etc/passwd'
+cannot be overridden in a query
+nats_no_credentials, nats_url = '127.0.0.1:1', `nats_credential_file.a` = '/etc/passwd'
+cannot be overridden in a query
+nats_credentials_no_destination, nats_url = '127.0.0.1:1'
+cannot be overridden when credentials come from the server configuration file
+nats_credentials_no_destination, `nats_url[0]` = '127.0.0.1:1'
+cannot be overridden when credentials come from the server configuration file
+nats_credentials_no_destination, `nats_url.a` = '127.0.0.1:1'
+cannot be overridden when credentials come from the server configuration file
+nats_credentials_no_destination, `nats_server_list[0]` = '127.0.0.1:1'
+cannot be overridden when credentials come from the server configuration file
