@@ -16,7 +16,7 @@ for rotation in "100M" "100M,daily"; do
     timeout 60 cat "$dir/server.log" > "$dir/received.txt" &
     reader_pid=$!
 
-    timeout -k 5 30 $CLICKHOUSE_LOCAL --path="$dir/data" --logger.log="$dir/server.log" --logger.level=trace --logger.rotation="$rotation" --query "SELECT 1" < /dev/null 2> /dev/null
+    timeout -k 5 30 $CLICKHOUSE_LOCAL --path="$dir/data" --logger.log="$dir/server.log" --logger.level=trace --query "SELECT 1" -- --logger.rotation="$rotation" < /dev/null 2> /dev/null
     echo "$rotation exit code: $?"
 
     [ -p "$dir/server.log" ] && echo "the log is still a named pipe"
