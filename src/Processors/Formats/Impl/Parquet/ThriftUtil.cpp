@@ -1,7 +1,7 @@
 #include <Processors/Formats/Impl/Parquet/ThriftUtil.h>
 
 #include <Common/Exception.h>
-#include <Common/MemoryTrackerBlockerInThread.h>
+#include <Common/ServerOwnedMemory.h>
 #include <base/defines.h>
 #include <IO/WriteBuffer.h>
 
@@ -10,6 +10,7 @@
 #include <thrift/protocol/TProtocolException.h>
 #include <thrift/transport/TBufferTransports.h>
 
+#include <algorithm>
 #include <array>
 #include <sstream>
 
@@ -571,14 +572,6 @@ template std::string thriftToString<parq::Type::type>(const parq::Type::type &);
 namespace DB::Parquet
 {
 
-/// Kept offset indexes belong to the cache, not to the query that reads or evicts them.
-KeptOffsetIndexes::~KeptOffsetIndexes()
-{
-    MemoryTrackerBlockerInThread not_charged_to_query_or_user;
-    UnorderedMapWithMemoryTracking<UInt64, OffsetIndexPtr>().swap(offset_indexes);
-    UnorderedMapWithMemoryTracking<UInt64, ColumnIndexPtr>().swap(column_indexes);
-}
-
 KeptOffsetIndexes::OffsetIndexPtr KeptOffsetIndexes::get(size_t row_group_idx, size_t column_idx) const
 {
     std::lock_guard lock(mutex);
@@ -593,9 +586,19 @@ KeptOffsetIndexes::ColumnIndexPtr KeptOffsetIndexes::getColumnIndex(size_t row_g
     return it == column_indexes.end() ? nullptr : it->second;
 }
 
+/// Like `map.reserve(map.size() + added)`, but at least doubles the map when it grows: `reserve` rehashes all of it.
+/// The count is odd: libc++ keeps a power of two and takes the low bits of the identity hash, the column of the key.
+template <typename Map>
+static void reserveForMerge(Map & map, size_t added)
+{
+    const size_t size = map.size() + added;
+    if (static_cast<float>(size) > static_cast<float>(map.bucket_count()) * map.max_load_factor())
+        map.reserve(std::max(size, 2 * map.size()) | 1);
+}
+
 bool KeptOffsetIndexes::add(const VectorWithMemoryTracking<Entry> & entries)
 {
-    MemoryTrackerBlockerInThread not_charged_to_query_or_user;
+    ServerOwnedMemoryScope not_charged_to_query_or_user;
     std::lock_guard lock(mutex);
     UnorderedMapWithMemoryTracking<UInt64, OffsetIndexPtr> added_offset_indexes;
     UnorderedMapWithMemoryTracking<UInt64, ColumnIndexPtr> added_column_indexes;
@@ -618,8 +621,8 @@ bool KeptOffsetIndexes::add(const VectorWithMemoryTracking<Entry> & entries)
     if (added_offset_indexes.empty() && added_column_indexes.empty())
         return false;
     /// `reserve` first, so that `merge` does not allocate.
-    offset_indexes.reserve(offset_indexes.size() + added_offset_indexes.size());
-    column_indexes.reserve(column_indexes.size() + added_column_indexes.size());
+    reserveForMerge(offset_indexes, added_offset_indexes.size());
+    reserveForMerge(column_indexes, added_column_indexes.size());
     offset_indexes.merge(added_offset_indexes);
     column_indexes.merge(added_column_indexes);
     offset_index_bytes += added_offset_index_bytes;
