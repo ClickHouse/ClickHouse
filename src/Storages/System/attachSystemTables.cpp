@@ -192,13 +192,13 @@ namespace ErrorCodes
 
 void validateSystemUserQueryLog(ContextPtr context, const IDatabase & system_database)
 {
-    if (!context->getConfigRef().getBool("query_log.enable_user_query_log", true))
+    if (!context->getConfigRefSlow().getBool("query_log.enable_user_query_log", true))
         return;
 
     /// The query log table is always created in the `system` database: `SystemLog::createSystemLog` coerces any
     /// other configured `query_log.database` back to `system`. So the collision with `system.user_query_log`
     /// happens for `query_log.table = user_query_log` regardless of the configured `query_log.database`.
-    if (context->getConfigRef().getString("query_log.table", "query_log") == "user_query_log")
+    if (context->getConfigRefSlow().getString("query_log.table", "query_log") == "user_query_log")
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "The `query_log.table` server setting cannot be set to `user_query_log`: "
             "the query log table is always created in the `system` database, where `system.user_query_log` "
@@ -2216,6 +2216,8 @@ Contains information about parts of [MergeTree](/reference/engines/table-engines
 
 The schema of this table is the same as [system.parts](/reference/system-tables/parts)
 
+Its TTL columns follow the same privilege rules as in `system.parts`.
+
 .see_also
 - [MergeTree family](/reference/engines/table-engines/mergetree-family/mergetree)
 - [system.parts](/reference/system-tables/parts)
@@ -2489,6 +2491,16 @@ Contains a list of all keywords used in ClickHouse parser.
 Contains information about parts of [MergeTree](/reference/engines/table-engines/mergetree-family/mergetree) tables.
 
 Each row describes one data part.
+
+Some TTL columns depend on your privileges on the table:
+
+- `move_ttl_info.expression`, `recompression_ttl_info.expression`, `group_by_ttl_info.expression` and
+  `rows_where_ttl_info.expression` hold empty strings without the `SHOW COLUMNS` privilege, which `DESCRIBE` and
+  `SHOW CREATE TABLE` also require.
+- The `min` and `max` values of these TTL rules, `delete_ttl_info_min` and `delete_ttl_info_max` are zero without
+  the `SELECT` privilege, because they are computed from the table's rows.
+
+Before version 27.1, `SHOW TABLES` was enough.
 
 .examples
 ```sql
@@ -3378,6 +3390,8 @@ Contains information about parameters [graphite_rollup](/reference/settings/serv
     attach<StorageSystemMacros>(context, system_database, "macros", R"DOCS_MD(
 .description
 Contains a list of all macros defined in server configuration.
+
+Every user can read this table, but a user without the `SELECT` grant on it sees only the macros of the server setting [`public_macros`](/reference/settings/server-settings/settings/other#public_macros).
 )DOCS_MD");
     attach<StorageSystemReplicatedFetches>(context, system_database, "replicated_fetches", R"DOCS_MD(
 .description
@@ -4117,12 +4131,12 @@ SELECT code_point, code_point_value, notation FROM system.unicode WHERE code_poi
         attachSystemTablesGatedOnKeeperServer(context, system_database);
 #endif
 
-    if (context->getConfigRef().getInt("allow_experimental_transactions", 0))
+    if (context->getConfigRefSlow().getInt("allow_experimental_transactions", 0))
         attachSystemTablesGatedOnTransactions(context, system_database);
 
     validateSystemUserQueryLog(context, system_database);
 
-    if (context->getConfigRef().getBool("query_log.enable_user_query_log", true))
+    if (context->getConfigRefSlow().getBool("query_log.enable_user_query_log", true))
     {
         attach<StorageSystemUserQueryLog>(context, system_database, "user_query_log",
             R"DOCS_MD(
