@@ -14,6 +14,7 @@
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/MergeTreeDataPartTTLInfo.h>
 #include <Storages/MergeTree/MutateTask.h>
+#include <Storages/MergeTree/AutomaticLowCardinality.h>
 
 #include <Columns/ColumnsNumber.h>
 #include <Columns/ColumnConst.h>
@@ -123,6 +124,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsBool persist_ttl_merge_times;
     extern const MergeTreeSettingsBool compute_exact_num_defaults_for_sparse_columns;
     extern const MergeTreeSettingsFloat ratio_of_defaults_for_sparse_serialization;
+    extern const MergeTreeSettingsUInt64 max_uniq_number_for_low_cardinality;
     extern const MergeTreeSettingsBool ttl_only_drop_parts;
     extern const MergeTreeSettingsBool enable_index_granularity_compression;
     extern const MergeTreeSettingsBool columns_and_secondary_indices_sizes_lazy_calculation;
@@ -1573,7 +1575,8 @@ getColumnsForNewDataPart(
     const MutationCommands & commands_for_removes,
     size_t num_removes_from_commands,
     bool rewrites_all_columns,
-    bool changes_storage_type)
+    bool changes_storage_type,
+    const StorageInMemoryMetadata & metadata)
 {
     MutationCommands all_commands;
     all_commands.insert(all_commands.end(), commands_for_interpreter.begin(), commands_for_interpreter.end());
@@ -1718,6 +1721,14 @@ getColumnsForNewDataPart(
     SerializationInfo::Settings rechoose_settings = settings;
     rechoose_settings.choose_kind = true;
 
+    /// Automatic `LowCardinality` serialization does not depend on sparse serialization, so an info that
+    /// carries the `LowCardinality` kind must be kept even when sparse serialization is disabled -
+    /// otherwise a mutation would silently drop the encoding.
+    auto needs_serialization_info = [&](const IDataType & type)
+    {
+        return !settings.isAlwaysDefault() && settings.canUseSparseSerialization(type);
+    };
+
     SerializationInfoByName new_serialization_infos(settings);
     for (const auto & [name, old_info] : serialization_infos)
     {
@@ -1750,7 +1761,8 @@ getColumnsForNewDataPart(
             if (rewrites_all_columns && storage_column && !storage_column->type->equals(*source_type))
             {
                 const auto & storage_type = storage_column->type;
-                if (settings.isAlwaysDefault() || !settings.canUseSparseSerialization(*storage_type))
+                if (!needs_serialization_info(*storage_type)
+                    && !ISerialization::hasKind(old_info->getKindStack(), ISerialization::Kind::LOW_CARDINALITY))
                     continue;
 
                 auto rebuilt_info = storage_type->createSerializationInfo(settings);
@@ -1768,7 +1780,8 @@ getColumnsForNewDataPart(
         auto old_type = part_columns.getPhysical(name).type;
         auto new_type = updated_header.getByName(new_name).type;
 
-        if (settings.isAlwaysDefault() || !settings.canUseSparseSerialization(*new_type))
+        if (!needs_serialization_info(*new_type)
+            && !ISerialization::hasKind(old_info->getKindStack(), ISerialization::Kind::LOW_CARDINALITY))
             continue;
 
         auto new_info = new_type->createSerializationInfo(settings);
@@ -1827,6 +1840,85 @@ getColumnsForNewDataPart(
                 continue;
 
             new_serialization_infos.emplace(column.name, column.type->createSerializationInfo(settings));
+        }
+    }
+
+    /// Automatic `LowCardinality` serialization: a mutation that rewrites a column chooses the encoding
+    /// anew from the current threshold and the statistics the source part carries, instead of inheriting
+    /// it from the source part, so that enabling the setting and running a rewrite
+    /// (`ALTER TABLE ... REWRITE PARTS`) upgrades legacy parts, lowering the threshold demotes an already
+    /// encoded column, and a column whose rewritten data qualifies for sparse serialization is written as
+    /// sparse. Columns that are only hardlinked are not considered: their data files are carried over byte
+    /// for byte, so the serialization of the source part stays in place.
+    const UInt64 max_uniq_number_for_low_cardinality
+        = (*source_part->storage.getSettings())[MergeTreeSetting::max_uniq_number_for_low_cardinality];
+
+    {
+        NamesAndTypesList rewritten_columns;
+        for (const auto & column : storage_columns)
+        {
+            if (updated_header.has(column.name) && !removed_columns.contains(column.name))
+                rewritten_columns.push_back(column);
+        }
+
+        /// Drop the kind inherited from the source part before choosing: a rewritten column must not keep
+        /// an encoding that the current threshold or the rewritten data no longer justify.
+        removeAutomaticLowCardinalityKind(new_serialization_infos, rewritten_columns);
+
+        if (max_uniq_number_for_low_cardinality != 0)
+        {
+            /// The statistics are those of the source part: a mutation that changes the values of the column
+            /// makes them stale, which can only make the choice suboptimal, never incorrect. They are keyed
+            /// by the column names in the source part, while the rewritten columns have the names after the
+            /// mutation, so a renamed column looks its statistic up under its old name, as the serialization
+            /// infos above do.
+            /// Only the statistics of the candidate columns are loaded, and not those that this mutation rebuilds
+            /// explicitly (`MATERIALIZE STATISTICS`): the rebuild must not depend on reading the statistics it replaces.
+            bool rebuilds_all_statistics = false;
+            NameSet rebuilt_statistics;
+            for (const auto & command : commands_for_interpreter)
+            {
+                if (command.type != MutationCommand::MATERIALIZE_STATISTICS)
+                    continue;
+                if (command.statistics_columns.empty())
+                    rebuilds_all_statistics = true;
+                rebuilt_statistics.insert(command.statistics_columns.begin(), command.statistics_columns.end());
+            }
+
+            const NameSet excluded_columns = getColumnsExcludedFromAutomaticLowCardinality(metadata, source_part->storage);
+            NameSet source_names_to_load;
+            std::vector<std::pair<String, String>> column_to_source_name;
+            for (const auto & column : rewritten_columns)
+            {
+                if (!isStringOrFixedString(column.type) || excluded_columns.contains(column.name)
+                    || rebuilds_all_statistics || rebuilt_statistics.contains(column.name))
+                    continue;
+
+                auto rename_it = renamed_columns_to_from.find(column.name);
+                /// The source part's column of this name was renamed away, so its statistic is not this column's.
+                if (rename_it == renamed_columns_to_from.end() && renamed_columns_from_to.contains(column.name))
+                    continue;
+
+                const String & source_name = rename_it == renamed_columns_to_from.end() ? column.name : rename_it->second;
+                source_names_to_load.insert(source_name);
+                column_to_source_name.emplace_back(column.name, source_name);
+            }
+
+            ColumnsStatistics statistics;
+            if (!source_names_to_load.empty())
+            {
+                auto source_statistics = source_part->loadStatistics(source_names_to_load);
+                for (const auto & [column_name, source_name] : column_to_source_name)
+                {
+                    if (auto stats_it = source_statistics.find(source_name); stats_it != source_statistics.end())
+                        statistics.emplace(column_name, stats_it->second);
+                }
+            }
+
+            auto low_cardinality_candidates = chooseColumnsForAutomaticLowCardinality(
+                rewritten_columns, statistics, max_uniq_number_for_low_cardinality, excluded_columns);
+
+            appendAutomaticLowCardinalityKind(new_serialization_infos, rewritten_columns, low_cardinality_candidates, settings);
         }
     }
 
@@ -4254,7 +4346,8 @@ private:
         ctx->mutating_pipeline.setProgressCallback(ctx->progress_callback);
         /// Is calculated inside MergeProgressCallback.
         ctx->mutating_pipeline.disableProfileEventUpdate();
-        ctx->mutating_executor = std::make_unique<PullingPipelineExecutor>(ctx->mutating_pipeline);
+        /// The part writer builds the automatic `LowCardinality` encoding from either representation.
+        ctx->mutating_executor = std::make_unique<PullingPipelineExecutor>(ctx->mutating_pipeline, /*keep_automatic_low_cardinality_=*/ true);
 
         /// `finalizePart` replaces the checksums of the part with `all_gathered_data`.
         part_merger_writer_task = std::make_unique<PartMergerWriter>(ctx, ctx->all_gathered_data.checksums);
@@ -4683,7 +4776,8 @@ private:
             ctx->mutating_pipeline.setProgressCallback(ctx->progress_callback);
             /// Is calculated inside MergeProgressCallback.
             ctx->mutating_pipeline.disableProfileEventUpdate();
-            ctx->mutating_executor = std::make_unique<PullingPipelineExecutor>(ctx->mutating_pipeline);
+            /// The part writer builds the automatic `LowCardinality` encoding from either representation.
+            ctx->mutating_executor = std::make_unique<PullingPipelineExecutor>(ctx->mutating_pipeline, /*keep_automatic_low_cardinality_=*/ true);
 
             ctx->projections_to_build = std::vector<ProjectionDescriptionRawPtr>{ctx->projections_to_recalc.begin(), ctx->projections_to_recalc.end()};
 
@@ -5850,7 +5944,8 @@ bool MutateTask::prepare()
         : MutationHelpers::getColumnsForNewDataPart(
             ctx->source_part, ctx->updated_header, ctx->storage_columns, ctx->metadata_snapshot->virtuals.getSampleBlock(VirtualsKind::Persistent, VirtualsMaterializationPlace::Reader).getNamesAndTypesList(),
             ctx->source_part->getSerializationInfos(), ctx->for_interpreter, ctx->for_file_renames,
-            ctx->num_for_file_renames_from_commands, rewrites_all_columns, ctx->changes_storage_type);
+            ctx->num_for_file_renames_from_commands, rewrites_all_columns, ctx->changes_storage_type,
+            *ctx->metadata_snapshot);
 
     /// A part cannot be left with no columns: it could not be loaded or read.
     if (new_columns.empty())

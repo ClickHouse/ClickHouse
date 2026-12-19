@@ -33,7 +33,9 @@ namespace ErrorCodes
 
 
 /// The newest revision check that writes through a type cache skip: those of `getSerializationAndColumn` and of the
-/// `DateTime` time zone. A new check there goes into this list.
+/// `DateTime` time zone. A new check there goes into this list, unless the cached path of `write` applies it itself
+/// (as for `DBMS_MIN_REVISION_WITH_AUTOMATIC_LOW_CARDINALITY_SERIALIZATION`, which is newer than the revision the
+/// streaming exchange of distributed plans pins its cached writer to).
 static constexpr UInt64 min_revision_with_type_cache = std::max<UInt64>({
     DBMS_MIN_REVISION_WITH_TIME_ZONE_PARAMETER_IN_DATETIME_DATA_TYPE,
     DBMS_MIN_REVISION_WITH_CUSTOM_SERIALIZATION,
@@ -144,10 +146,20 @@ std::tuple<SerializationPtr, SerializationInfoPtr, ColumnPtr> NativeWriter::getS
                 result_column = recursiveRemoveSparse(result_column);
         }
 
+        /// The peer knows custom serializations, but not the `LOW_CARDINALITY` kind, so every non-native
+        /// LowCardinality column is materialized before the serialization info is computed. It has to be
+        /// done on the column rather than by checking the outer kind stack: the kind can also appear only
+        /// in the infos of nested elements (e.g. a `Tuple(String)` with an encoded element).
+        if (client_revision < DBMS_MIN_REVISION_WITH_AUTOMATIC_LOW_CARDINALITY_SERIALIZATION)
+            result_column = recursiveRemoveNonNativeLowCardinality(result_column);
+
         auto info = column.type->getSerializationInfo(*result_column, getSerializationInfoSettings(client_revision));
         return {column.type->getSerialization(*info), info, result_column};
     }
 
+    /// The client is too old to be told about custom serializations, so every special in-memory
+    /// representation - including a non-native LowCardinality one (automatic LowCardinality
+    /// serialization) - has to be materialized before writing it with the default serialization.
     return {column.type->getDefaultSerialization(), nullptr, removeSpecialRepresentations(column.column)};
 }
 
@@ -303,6 +315,11 @@ size_t NativeWriter::write(const Block & block)
             SerializationInfoPtr info;
             if (cached_type)
             {
+                /// A type cache is allowed below this revision (the streaming exchange pins its writer to
+                /// `DBMS_DISTRIBUTED_PLAN_NATIVE_REVISION`), so the `LOW_CARDINALITY` kind is downgraded here
+                /// as in `getSerializationAndColumn`.
+                if (client_revision < DBMS_MIN_REVISION_WITH_AUTOMATIC_LOW_CARDINALITY_SERIALIZATION)
+                    column.column = recursiveRemoveNonNativeLowCardinality(column.column);
                 info = column.type->getSerializationInfo(*column.column, getSerializationInfoSettings(client_revision));
                 serialization = getCachedSerialization(*cached_type, *info);
             }
