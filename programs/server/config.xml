@@ -1095,6 +1095,11 @@
                  And also (and which is more important), the initial_user will
                  be used as current user for the query.
 
+                 The secret authenticates the queries, but it does not encrypt them
+                 and does not protect them from changes on the network. If the
+                 network between the servers is not trusted, also set
+                 <secure>1</secure> for the replicas.
+
                  Plan-based parallel replicas (parallel_replicas_plan_based) need it for the cluster
                  in cluster_for_parallel_replicas, or for the cluster of a Distributed table or of the
                  cluster table function that they read: the replicas accept the plan fragments of the

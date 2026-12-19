@@ -2853,6 +2853,11 @@ Clusters are configured in the [server configuration file](/concepts/features/co
 
              And also (and which is more important), the initial_user will
              be used as current user for the query.
+
+             The secret authenticates the queries, but it does not encrypt them
+             and does not protect them from changes on the network. If the
+             network between the servers is not trusted, also set
+             <secure>1</secure> for the replicas.
         -->
         <!-- <secret></secret> -->
 
@@ -2907,7 +2912,7 @@ The parameters `host`, `port`, and optionally `user`, `password`, `secure`, `com
 | `port`        | The TCP port for messenger activity (`tcp_port` in the config, usually set to 9000). Not to be confused with `http_port`.                                                                                                                                                                                                                | -            |
 | `user`        | Name of the user for connecting to a remote server. This user must have access to connect to the specified server. Access is configured in the `users.xml` file. For more information, see the section [Access rights](/concepts/features/security/access-rights).                                                                    | `default`    |
 | `password`    | The password for connecting to a remote server (not masked).                                                                                                                                                                                                                                                                             | ''           |
-| `secure`      | Whether to use a secure SSL/TLS connection. Usually also requires specifying the port (the default secure port is `9440`). The server should listen on `<tcp_port_secure>9440</tcp_port_secure>` and be configured with correct certificates.                                                                                            | `false`      |
+| `secure`      | Whether to use a secure SSL/TLS connection. Usually also requires specifying the port (the default secure port is `9440`). The server should listen on `<tcp_port_secure>9440</tcp_port_secure>` and be configured with correct certificates. A cluster `<secret>` does not encrypt the queries and does not protect them from changes on the network, so enable `secure` if the network between the servers is not trusted. | `false`      |
 | `compression` | Use data compression.                                                                                                                                                                                                                                                                                                                    | `true`       |
 | `bind_host`   | The source address to use when connecting to the remote server from this node. IPv4 address only supported. Intended for advanced deployment use cases where setting the source IP address used by ClickHouse distributed queries is needed.                                                                                             | -            |
 

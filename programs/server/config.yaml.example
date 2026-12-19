@@ -574,6 +574,11 @@ remote_servers:
         # And also (and which is more important), the initial_user will
         # be used as current user for the query.
 
+        # The secret authenticates the queries, but it does not encrypt them
+        # and does not protect them from changes on the network. If the
+        # network between the servers is not trusted, also set
+        # secure: 1 for the replicas.
+
         # Right now the protocol is pretty simple and it only takes into account:
         # - cluster name
         # - query
