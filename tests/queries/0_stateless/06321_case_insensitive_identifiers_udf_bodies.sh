@@ -18,7 +18,7 @@ DROP TABLE IF EXISTS MixedT;
 
 SET enable_case_insensitive_identifiers = 1;
 
-SELECT '-- a SQL UDF body with a subquery over a mixed-case table resolves through the fallback (I2)';
+SELECT '-- a SQL UDF body with a subquery over a mixed-case table resolves through the fallback';
 CREATE TABLE MixedT (Id UInt32) ENGINE = Memory;
 INSERT INTO MixedT VALUES (3);
 CREATE FUNCTION ${F_IN} AS (x) -> x IN (SELECT Id FROM MixedT);

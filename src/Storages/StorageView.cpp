@@ -802,12 +802,20 @@ StoragePtr StorageView::getUnderlyingMergeTreeStorageForParallelReplicas(const C
 
     auto inner_query_ast = metadata_snapshot->getSelectQuery().inner_query;
 
+    /// A stored view body reads its names as written; only the query of a table function such as `view` is query text.
+    ContextPtr build_context = context;
+    if (!query_is_table_function_argument)
+    {
+        auto mutable_context = Context::createCopy(context);
+        mutable_context->setIdentifiersReadAsWritten(true);
+        build_context = mutable_context;
+    }
+
     QueryTreeNodePtr inner_query_tree;
     try
     {
-        inner_query_tree = buildQueryTree(inner_query_ast->clone(), context);
-        QueryTreePassManager pass_manager(context);
-        /// A stored view body reads table names as written; the query of a table function such as `view` does not.
+        inner_query_tree = buildQueryTree(inner_query_ast->clone(), build_context);
+        QueryTreePassManager pass_manager(build_context);
         addQueryTreePasses(
             pass_manager,
             /*only_analyze=*/ false,

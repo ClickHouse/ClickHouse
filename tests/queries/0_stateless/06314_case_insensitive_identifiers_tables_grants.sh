@@ -60,8 +60,8 @@ ${CLICKHOUSE_CLIENT} -q "SYSTEM FLUSH LOGS query_log"
 echo "-- real name in query_log.tables"
 ${CLICKHOUSE_CLIENT} -q "SELECT hasAll(tables, ['${mixed_db}.MixedTab']) FROM system.query_log WHERE current_database = currentDatabase() AND query_id = '${query_id}' AND type = 'QueryFinish'"
 
-# The body of a SQL user defined function is text expanded into the query (decision C): lower-cased and resolved
-# through the fallback. Functions are global, hence the names.
+# The body of a SQL user defined function is text expanded into the query: lower-cased and resolved through the
+# fallback. Functions are global, hence the names.
 fn_in="in_mixed_${db}"
 fn_args="two_args_${db}"
 ${CLICKHOUSE_CLIENT} -q "CREATE TABLE ${mixed_db}.Src (Id UInt32, id UInt32, Val UInt32) ENGINE = Memory"

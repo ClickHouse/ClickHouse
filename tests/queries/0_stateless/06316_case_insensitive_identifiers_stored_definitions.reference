@@ -44,7 +44,7 @@ id	username
 1	alice
 Id	UserName
 1	alice
--- a CHECK constraint is read as written
+-- a CHECK constraint used by the optimizer is lower-cased
 1
 0
 1

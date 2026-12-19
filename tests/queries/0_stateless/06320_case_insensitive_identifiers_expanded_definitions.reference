@@ -1,13 +1,13 @@
--- a CHECK constraint used by the optimizer is lower-cased (C2)
+-- a CHECK constraint used by the optimizer is lower-cased
 1
 -- an ALIAS column and a row policy over a mixed-case column, queried in lower case
 10
 5
--- a row policy whose filter has a subquery over a mixed-case table resolves through the fallback (I2)
+-- a row policy whose filter has a subquery over a mixed-case table resolves through the fallback
 5
--- Review Focus 4: a stored DEFAULT is read as written even over a colliding table
+-- a stored DEFAULT is read as written over columns that differ only in case
 11
--- DROP COLUMN under an unfinished mutation still fails (I1)
--- decision D: ALTER stays case-sensitive
--- decision E: a view keeps its output column names as written
+-- DROP COLUMN under an unfinished mutation still fails
+-- ALTER stays case-sensitive
+-- a view keeps its output column names as written
 3

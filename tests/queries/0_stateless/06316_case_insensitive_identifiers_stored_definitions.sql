@@ -95,7 +95,7 @@ SELECT * FROM cluster('test_shard_localhost', currentDatabase(), t_base) ORDER B
 SELECT id, username FROM t_dist ORDER BY id SETTINGS prefer_localhost_replica = 0 FORMAT TSVWithNames;
 SELECT * FROM t_dist ORDER BY Id SETTINGS prefer_localhost_replica = 0 FORMAT TSVWithNames;
 
-SELECT '-- a CHECK constraint is read as written';
+SELECT '-- a CHECK constraint used by the optimizer is lower-cased';
 CREATE TABLE t_chk (id UInt32, Id UInt32, CONSTRAINT c CHECK Id > 10) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO t_chk VALUES (5, 100);
 -- The constraint `Id > 10` is lower-cased to `id > 10` and binds to the exact sibling `id`, so the optimizer drops the
