@@ -2,6 +2,7 @@
 
 #include <base/defines.h>
 #include <base/MemorySanitizer.h>
+#include <base/simd.h>
 #include <base/types.h>
 #include <base/unaligned.h>
 #include <Common/Stopwatch.h>
@@ -12,7 +13,7 @@
 #include <tmmintrin.h>
 #endif
 
-#if defined(__aarch64__) && defined(__ARM_NEON)
+#if CH_SIMD_ARM
 #include <arm_neon.h>
 #endif
 
@@ -193,7 +194,7 @@ template <>
 
     match += masks[offset];
 
-#elif defined(__aarch64__) && defined(__ARM_NEON)
+#elif CH_SIMD_ARM
 
     /// Single `vtbl1_u8` is a native 8-byte D-register operation on ARM — measured 6% faster
     /// than the scalar fallback on Graviton 4 (geo mean 0.940x across test.hits columns).
@@ -433,7 +434,7 @@ template <>
             _mm_load_si128(reinterpret_cast<const __m128i *>(boot_masks<16>.boot[offset]))));
     __msan_unpoison(op, 16);
     match += boot_masks<16>.shift[offset];
-#elif defined(__aarch64__) && defined(__ARM_NEON)
+#elif CH_SIMD_ARM
     /// A non-branchless `vqtbl1q_u8` copyOverlap<16> was previously measured on Graviton 4 to be no
     /// better than the scalar fallback (geo mean 1.0000x on test.hits): the `offset < 16` branch it
     /// still carried was the bottleneck, not the copy. This branchless variant removes that branch, so
@@ -598,7 +599,7 @@ bool NO_INLINE decompressImpl(const char * const source, char * const dest, size
         /// The check is done before forming `match`, so `op - offset` is never computed for a malformed
         /// offset that would point before `output_begin` (which would be out-of-range pointer arithmetic).
         const size_t produced = static_cast<size_t>(op - output_begin);
-        if (unlikely(offset - 1 >= produced))
+        if (unlikely(offset == 0 || offset > produced))
             return false;
 
         UInt8 * match = op - offset;
@@ -626,7 +627,7 @@ bool NO_INLINE decompressImpl(const char * const source, char * const dest, size
           * The worst case when offset = 1 and length = 4
           */
 
-#if defined(__SSSE3__) || (defined(__aarch64__) && defined(__ARM_NEON))
+#if defined(__SSSE3__) || CH_SIMD_ARM
         if constexpr (branchless && copy_amount == 16)
             /// Unconditional branchless overlap copy: clamp the index here (one `cmov`) so that
             /// `copyOverlap<16>` selects the identity shuffle for offset >= 16, dropping the

@@ -47,13 +47,13 @@
 #include <Analyzer/Passes/OptimizeLimitByFunctionKeysPass.h>
 #include <Analyzer/Passes/OptimizeLimitByInjectiveFunctionsPass.h>
 #include <Analyzer/Passes/OptimizeRedundantFunctionsInOrderByPass.h>
-#include <Analyzer/Passes/OptimizeTrivialGroupByLimitPass.h>
 #include <Analyzer/Passes/OrderByLimitByDuplicateEliminationPass.h>
 #include <Analyzer/Passes/OrderByTupleEliminationPass.h>
 #include <Analyzer/Passes/PruneArrayJoinColumnsPass.h>
 #include <Analyzer/Passes/QueryAnalysisPass.h>
 #include <Analyzer/Passes/RegexpFunctionRewritePass.h>
 #include <Analyzer/Passes/RemoveUnusedProjectionColumnsPass.h>
+#include <Analyzer/Passes/RewriteAggregateFunctionOrNullPass.h>
 #include <Analyzer/Passes/RewriteAggregateFunctionWithIfPass.h>
 #include <Analyzer/Passes/RewriteSumFunctionWithSumAndCountPass.h>
 #include <Analyzer/Passes/ShardNumColumnToFunctionPass.h>
@@ -158,7 +158,7 @@ private:
             if (!expected_argument_type->equals(*actual_argument_type))
             {
                 /// Aggregate functions remove low cardinality for their argument types
-                if ((function->isAggregateFunction() || function->isWindowFunction()) &&
+                if ((function->isAggregationCall() || function->isWindowCall()) &&
                     expected_argument_type->equals(*recursiveRemoveLowCardinality(actual_argument_type)))
                     continue;
 
@@ -289,10 +289,15 @@ void addQueryTreePasses(
     bool only_analyze,
     bool positional_arguments_already_resolved,
     StoragePtr replaced_storage,
-    bool view_source_in_subqueries)
+    bool view_source_in_subqueries,
+    bool allow_compound_table_identifier_qualification)
 {
     manager.addPass(std::make_unique<QueryAnalysisPass>(
-        only_analyze, positional_arguments_already_resolved, std::move(replaced_storage), view_source_in_subqueries));
+        only_analyze,
+        positional_arguments_already_resolved,
+        std::move(replaced_storage),
+        view_source_in_subqueries,
+        allow_compound_table_identifier_qualification));
     manager.addPass(std::make_unique<GroupingFunctionsResolvePass>());
     manager.addPass(std::make_unique<AutoFinalOnQueryPass>());
     /// This pass should be run for the secondary queries
@@ -302,6 +307,8 @@ void addQueryTreePasses(
 
     manager.addPass(std::make_unique<DictGetTupleElementPass>());
     manager.addPass(std::make_unique<ConvertEmptyStringComparisonToFunctionPass>());
+    /// Before the passes that match the aggregate functions by name.
+    manager.addPass(std::make_unique<AggregateFunctionIfConstantConditionPass>());
     manager.addPass(std::make_unique<FunctionToSubcolumnsPass>());
 
     manager.addPass(std::make_unique<ConvertLogicalExpressionToCNFPass>());
@@ -366,10 +373,12 @@ void addQueryTreePasses(
     manager.addPass(std::make_unique<LikePerfectAffixRewritePass>());
     manager.addPass(std::make_unique<LogicalExpressionOptimizerPass>());
 
+    /// After the passes that match the plain aggregate functions by name: they keep seeing the `-OrNull` forms,
+    /// and the plain functions that this pass makes are for the projections and statistics in the query plan.
+    manager.addPass(std::make_unique<RewriteAggregateFunctionOrNullPass>());
+
     manager.addPass(std::make_unique<CrossToInnerJoinPass>());
     manager.addPass(std::make_unique<ShardNumColumnToFunctionPass>());
-
-    manager.addPass(std::make_unique<OptimizeTrivialGroupByLimitPass>());
 
     manager.addPass(std::make_unique<InjectRandomOrderIfNoOrderByPass>());
 
