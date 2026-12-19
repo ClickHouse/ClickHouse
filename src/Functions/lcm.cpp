@@ -8,28 +8,6 @@
 #include <boost/integer/common_factor.hpp>
 
 
-namespace abs_impl
-{
-
-template <typename T>
-constexpr T abs(T value) noexcept
-{
-    /// `is_signed_v` from `base/extended_types.h`, not the `std` trait: the latter is `false` for the
-    /// wide integers (`Int128`, `Int256`), so a negative one was returned unchanged and the negative
-    /// quotient below wrapped when converted to the unsigned type, negating the result of `lcm`.
-    if constexpr (is_signed_v<T>)
-    {
-        if (value >= 0 || value == std::numeric_limits<T>::min())
-            return value;
-        return static_cast<T>(-value);
-    }
-    else
-        return value;
-}
-
-}
-
-
 namespace DB
 {
 
@@ -55,8 +33,10 @@ struct LCMImpl : public GCDLCMImpl<A, B, LCMImpl<A, B>, NameLCM>
           * (example: throw an exception or overflow in implementation specific way).
           */
 
-        Unsigned val1 = abs_impl::abs<Int>(a) / boost::integer::gcd(Int(a), Int(b)); // NOLINT(clang-analyzer-core.UndefinedBinaryOperatorResult)
-        Unsigned val2 = abs_impl::abs<Int>(b);
+        using Base = GCDLCMImpl<A, B, LCMImpl<A, B>, NameLCM>;
+        const Unsigned abs_a = Base::absoluteValue(a);
+        const Unsigned val2 = Base::absoluteValue(b);
+        const Unsigned val1 = static_cast<Unsigned>(abs_a / boost::integer::gcd(abs_a, val2)); // NOLINT(clang-analyzer-core.UndefinedBinaryOperatorResult)
 
         /// Overflow in implementation specific way.
         return ResultType(common::mulIgnoreOverflow(val1, val2));
