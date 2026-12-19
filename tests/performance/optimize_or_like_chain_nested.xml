@@ -1,0 +1,5 @@
+<test>
+    <!-- The chains of optimize_or_like_chain_hits.xml written as balanced nested ORs, rewritten like the flat chains -->
+    <query>SELECT count(*) FROM hits_100m_single WHERE (((URL LIKE 'http://bonprix%' OR URL LIKE 'https://produkt%') OR (URL LIKE 'http://auto%' OR URL LIKE 'http://time%')) OR ((URL LIKE 'http://tours%' OR URL LIKE 'http://holo%') OR URL LIKE 'https://random%')) OR (((URL LIKE 'https://cool%' OR URL LIKE 'http://mega%') OR (URL LIKE 'http://krasn%' OR URL LIKE 'http://stroyp%')) OR ((URL LIKE 'http://3dnews%' OR URL LIKE 'http://news%') OR URL LIKE 'http://russia%'))</query>
+    <query>SELECT count(*) FROM hits_100m_single WHERE ((URL LIKE '%bonprix%' OR URL LIKE '%produkt%') OR (URL LIKE '%auto%' OR URL LIKE '%video%')) OR ((URL LIKE '%news%' OR URL LIKE '%forum%') OR (URL LIKE '%sport%' OR URL LIKE '%money%'))</query>
+</test>
