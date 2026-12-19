@@ -38,4 +38,4 @@ do
     $CLICKHOUSE_CLIENT --query "SELECT 'e = m AND e > z', groupArray(e) FROM (SELECT e FROM $t WHERE e = 'm' AND e > 'z' ORDER BY k)"
 done
 
-$CLICKHOUSE_CLIENT --query "DROP USER ${USER_NAME}"
+$CLICKHOUSE_CLIENT --query "DROP TABLE my_t; DROP TABLE pg_t; DROP TABLE src; DROP USER ${USER_NAME}"
