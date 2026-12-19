@@ -26,3 +26,25 @@ M lazy FINAL, single predicate
 32
 M control, lazy FINAL off
 32
+P hasPhrase on the converted column, the destination index has a postprocessor
+32
+P control, the destination
+32
+P plan, the per-element phrase rewrite is in the plan
+1
+Q a preprocessor and a postprocessor, LowCardinality elements
+32
+Q control, the destination
+32
+U hasAnyTokens, the destination index has a postprocessor
+32
+U control, the destination
+32
+V hasAnyTokens, the destination index has a preprocessor
+32
+V control, the destination
+32
+T reversed types, hasPhrase
+32
+T control, the destination
+32

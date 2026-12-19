@@ -11,6 +11,14 @@ DROP TABLE IF EXISTS t04849_lf_dst;
 DROP TABLE IF EXISTS t04849_lf_buf;
 DROP TABLE IF EXISTS t04849_same_dst;
 DROP TABLE IF EXISTS t04849_same_buf;
+DROP TABLE IF EXISTS t04849_pp_dst;
+DROP TABLE IF EXISTS t04849_pp_buf;
+DROP TABLE IF EXISTS t04849_ppl_dst;
+DROP TABLE IF EXISTS t04849_ppl_buf;
+DROP TABLE IF EXISTS t04849_pre_dst;
+DROP TABLE IF EXISTS t04849_pre_buf;
+DROP TABLE IF EXISTS t04849_rpp_dst;
+DROP TABLE IF EXISTS t04849_rpp_buf;
 
 -- Every arm stores 32 matching rows out of 64, so an all-rows or no-rows answer is visible.
 -- Each arm is paired with a control that disables only the consumer under test: the control
@@ -125,6 +133,74 @@ SELECT 'M control, lazy FINAL off';
 SELECT count() FROM t04849_lf_buf FINAL PREWHERE has(str, 'bar')
 SETTINGS query_plan_optimize_lazy_final = 0;
 
+-- The rewrite applies the destination index's preprocessor or postprocessor to the converted column,
+-- so it must read that column, not the destination-typed input of the same name. Even rows hold the
+-- phrase inside one element, odd rows only across two, and only even rows hold `hello`.
+CREATE TABLE t04849_pp_dst (id UInt64, arr Array(Nullable(String)),
+    INDEX idx (arr) TYPE text(tokenizer = splitByNonAlpha, postprocessor = lower(arr)) GRANULARITY 100000000)
+ENGINE = MergeTree ORDER BY id;
+INSERT INTO t04849_pp_dst SELECT number, if(number % 2 = 0, ['Hello ClickHouse Happy', 'world'], ['ClickHouse', 'Happy']) FROM numbers(64);
+CREATE TABLE t04849_pp_buf (id UInt64, arr Array(String))
+    ENGINE = Buffer(currentDatabase(), t04849_pp_dst, 1, 100, 100, 1000, 10000, 1000000, 10000000);
+
+CREATE TABLE t04849_ppl_dst (id UInt64, arr Array(LowCardinality(Nullable(String))),
+    INDEX idx (arr) TYPE text(tokenizer = splitByNonAlpha, preprocessor = upper(arr), postprocessor = lower(arr), support_phrase_search = 1) GRANULARITY 100000000)
+ENGINE = MergeTree ORDER BY id SETTINGS allow_experimental_text_index_phrase_search = 1;
+INSERT INTO t04849_ppl_dst SELECT number, if(number % 2 = 0, ['Hello ClickHouse Happy', 'world'], ['ClickHouse', 'Happy']) FROM numbers(64);
+CREATE TABLE t04849_ppl_buf (id UInt64, arr Array(LowCardinality(String)))
+    ENGINE = Buffer(currentDatabase(), t04849_ppl_dst, 1, 100, 100, 1000, 10000, 1000000, 10000000);
+
+CREATE TABLE t04849_pre_dst (id UInt64, arr Array(Nullable(String)),
+    INDEX idx (arr) TYPE text(tokenizer = splitByNonAlpha, preprocessor = lower(arr)) GRANULARITY 100000000)
+ENGINE = MergeTree ORDER BY id;
+INSERT INTO t04849_pre_dst SELECT number, if(number % 2 = 0, ['Hello ClickHouse Happy', 'world'], ['ClickHouse', 'Happy']) FROM numbers(64);
+CREATE TABLE t04849_pre_buf (id UInt64, arr Array(String))
+    ENGINE = Buffer(currentDatabase(), t04849_pre_dst, 1, 100, 100, 1000, 10000, 1000000, 10000000);
+
+CREATE TABLE t04849_rpp_dst (id UInt64, arr Array(String),
+    INDEX idx (arr) TYPE text(tokenizer = splitByNonAlpha, postprocessor = lower(arr)) GRANULARITY 100000000)
+ENGINE = MergeTree ORDER BY id;
+INSERT INTO t04849_rpp_dst SELECT number, if(number % 2 = 0, ['Hello ClickHouse Happy', 'world'], ['ClickHouse', 'Happy']) FROM numbers(64);
+CREATE TABLE t04849_rpp_buf (id UInt64, arr Array(Nullable(String)))
+    ENGINE = Buffer(currentDatabase(), t04849_rpp_dst, 1, 100, 100, 1000, 10000, 1000000, 10000000);
+
+SELECT 'P hasPhrase on the converted column, the destination index has a postprocessor';
+SELECT count() FROM t04849_pp_buf PREWHERE hasPhrase(arr, 'clickhouse happy');
+
+SELECT 'P control, the destination';
+SELECT count() FROM t04849_pp_dst WHERE hasPhrase(arr, 'clickhouse happy');
+
+SELECT 'P plan, the per-element phrase rewrite is in the plan';
+SELECT count() > 0 FROM
+(
+    EXPLAIN actions = 1
+    SELECT count() FROM t04849_pp_buf PREWHERE hasPhrase(arr, 'clickhouse happy')
+) WHERE explain ILIKE '%__hasPhraseInTokenSequences%';
+
+SELECT 'Q a preprocessor and a postprocessor, LowCardinality elements';
+SELECT count() FROM t04849_ppl_buf PREWHERE hasPhrase(arr, 'clickhouse happy');
+
+SELECT 'Q control, the destination';
+SELECT count() FROM t04849_ppl_dst WHERE hasPhrase(arr, 'clickhouse happy');
+
+SELECT 'U hasAnyTokens, the destination index has a postprocessor';
+SELECT count() FROM t04849_pp_buf PREWHERE hasAnyTokens(arr, 'hello');
+
+SELECT 'U control, the destination';
+SELECT count() FROM t04849_pp_dst WHERE hasAnyTokens(arr, 'hello');
+
+SELECT 'V hasAnyTokens, the destination index has a preprocessor';
+SELECT count() FROM t04849_pre_buf PREWHERE hasAnyTokens(arr, 'hello');
+
+SELECT 'V control, the destination';
+SELECT count() FROM t04849_pre_dst WHERE hasAnyTokens(arr, 'hello');
+
+SELECT 'T reversed types, hasPhrase';
+SELECT count() FROM t04849_rpp_buf PREWHERE hasPhrase(arr, 'clickhouse happy');
+
+SELECT 'T control, the destination';
+SELECT count() FROM t04849_rpp_dst WHERE hasPhrase(arr, 'clickhouse happy');
+
 DROP TABLE t04849_ti_buf;
 DROP TABLE t04849_ti_dst;
 DROP TABLE t04849_rev_buf;
@@ -133,3 +209,11 @@ DROP TABLE t04849_same_buf;
 DROP TABLE t04849_same_dst;
 DROP TABLE t04849_lf_buf;
 DROP TABLE t04849_lf_dst;
+DROP TABLE t04849_pp_buf;
+DROP TABLE t04849_pp_dst;
+DROP TABLE t04849_ppl_buf;
+DROP TABLE t04849_ppl_dst;
+DROP TABLE t04849_pre_buf;
+DROP TABLE t04849_pre_dst;
+DROP TABLE t04849_rpp_buf;
+DROP TABLE t04849_rpp_dst;
