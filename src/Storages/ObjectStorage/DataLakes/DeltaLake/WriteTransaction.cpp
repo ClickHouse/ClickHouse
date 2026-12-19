@@ -171,8 +171,7 @@ const std::unordered_set<String> & WriteTransaction::getTimestampNtzPaths() cons
 
 void WriteTransaction::create(const DB::Names & partition_columns)
 {
-    auto * engine_builder = kernel_helper->createBuilder();
-    engine = DeltaLake::KernelUtils::unwrapResult(::builder_build(engine_builder), "builder_build");
+    engine = DeltaLake::buildEngine(*kernel_helper);
 
     /// The transaction starts from the latest version of the table.
     using KernelSnapshot = DeltaLake::KernelPointerWrapper<::SharedSnapshot, ::free_snapshot>;
@@ -376,8 +375,7 @@ void WriteTransaction::createTable()
     /// The kernel needs the table location's root directory to exist; create it up front. No-op for object stores (S3/Azure).
     kernel_helper->prepareForTableCreation();
 
-    auto * engine_builder = kernel_helper->createBuilder();
-    engine = DeltaLake::KernelUtils::unwrapResult(::builder_build(engine_builder), "builder_build");
+    engine = DeltaLake::buildEngine(*kernel_helper);
 
     DeltaLake::KernelCreateSchemaState schema_state;
     schema_state.schema_list = &table_schema;

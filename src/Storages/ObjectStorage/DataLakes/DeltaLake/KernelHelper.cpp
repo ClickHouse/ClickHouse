@@ -10,16 +10,19 @@
 #include <Access/ContextAccess.h>
 #include <Interpreters/Context.h>
 #include <Common/FailPoint.h>
+#include <Common/getNumberOfCPUCoresToUse.h>
 #include <Common/FullyQualifiedObjectPath.h>
 #include <Common/SipHash.h>
 #include <Common/escapeForFileName.h>
 #include <Common/isValidUTF8.h>
 #include <Common/logger_useful.h>
+#include <base/defines.h>
 
 #include <IO/S3/Client.h>
 
 #include <algorithm>
 #include <filesystem>
+#include <mutex>
 #include <ranges>
 
 #include <boost/algorithm/string/predicate.hpp>
@@ -102,6 +105,45 @@ std::string escapeForKernelUrl(std::string path)
     return path;
 }
 
+/// The task executor of all kernel engines. By default every engine owns a runtime with its own thread,
+/// so a server with thousands of tables would keep thousands of idle threads.
+/// Created on first use; a failed creation is not remembered, so the next engine tries again.
+std::mutex task_executor_mutex;
+::SharedTaskExecutor * task_executor TSA_GUARDED_BY(task_executor_mutex) = nullptr;
+
+/// The blocking pool runs local file I/O and DNS lookups of the object store. Its idle threads exit after
+/// 10 seconds, so the limit bounds only the peak; the default of Tokio is 512.
+constexpr size_t task_executor_max_blocking_threads = 64;
+
+}
+
+::SharedExternEngine * buildEngine(const IKernelHelper & helper)
+{
+    BuilderGuard guard(helper.createBuilder());
+    {
+        std::lock_guard lock(task_executor_mutex);
+        if (!task_executor)
+            task_executor = KernelUtils::unwrapResult(
+                ::get_multithreaded_task_executor(
+                    getNumberOfCPUCoresToUse(), task_executor_max_blocking_threads, &KernelUtils::allocateError),
+                "get_multithreaded_task_executor");
+        /// The builder takes its own reference to the executor, and the engine keeps it.
+        guard.reset(::builder_with_task_executor(guard.release(), task_executor));
+    }
+    /// `builder_build` consumes the builder.
+    return KernelUtils::unwrapResult(::builder_build(guard.release()), "builder_build");
+}
+
+void shutdownKernelTaskExecutor()
+{
+    ::SharedTaskExecutor * executor = nullptr;
+    {
+        std::lock_guard lock(task_executor_mutex);
+        std::swap(executor, task_executor);
+    }
+    /// If no engine is left, this stops the runtime, which must not happen on one of its own threads.
+    if (executor)
+        ::free_task_executor(executor);
 }
 
 std::string IKernelHelper::resolveDataFilePath(const std::string & path, const DB::ContextPtr &) const
