@@ -205,6 +205,17 @@ void ObjectStorageQueueSettings::applyChanges(const SettingsChanges & changes)
     impl->applyChanges(changes);
 }
 
+SettingsChanges ObjectStorageQueueSettings::normalizeChanges(const SettingsChanges & changes)
+{
+    SettingsChanges normalized = changes;
+    for (auto & change : normalized)
+    {
+        if (auto maybe_new_name = adjustSettingName(change.name); maybe_new_name.has_value())
+            change.name = std::string{*maybe_new_name};
+    }
+    return normalized;
+}
+
 void ObjectStorageQueueSettings::loadFromQuery(ASTStorage & storage_def, bool is_attach, const StorageID & storage_id)
 {
     if (storage_def.settings)
@@ -212,16 +223,13 @@ void ObjectStorageQueueSettings::loadFromQuery(ASTStorage & storage_def, bool is
         try
         {
             std::vector<std::string> ignore_settings;
-            auto settings_changes = storage_def.settings->changes;
+            /// We support settings starting with `s3queue_` for compatibility.
+            auto settings_changes = normalizeChanges(storage_def.settings->changes);
 
             std::set<std::string> names;
 
-            /// We support settings starting with s3_ for compatibility.
-            for (auto & change : settings_changes)
+            for (const auto & change : settings_changes)
             {
-                if (auto maybe_new_name = adjustSettingName(change.name); maybe_new_name.has_value())
-                    change.name = std::string{*maybe_new_name};
-
                 if (change.name == "current_shard_num")
                     ignore_settings.push_back(change.name);
                 else if (change.name == "total_shards_num")
