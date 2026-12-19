@@ -342,10 +342,16 @@ jobs:
           fi
 
           # Verify the re-run actually started, so a silent failure is visible.
-          refreshed_runs=$(api_with_retries "repos/$GH_REPO/actions/runs?head_sha=$head_sha&event=pull_request&per_page=100" \
-            --jq '[.workflow_runs[] | select(.name == "PR")]')
-          rerun_started=$(echo "$refreshed_runs" | jq --argjson run_id "$run_id" --argjson run_attempt "$run_attempt" \
-            '[.[] | select(.id == $run_id and (.status != "completed" or .run_attempt > $run_attempt))] | length')
+          # GitHub lists the new attempt a moment after the request, so poll for a minute.
+          rerun_started=0
+          for check in $(seq 12); do
+            [ "$check" -eq 1 ] || sleep 5
+            refreshed_runs=$(api_with_retries "repos/$GH_REPO/actions/runs?head_sha=$head_sha&event=pull_request&per_page=100" \
+              --jq '[.workflow_runs[] | select(.name == "PR")]')
+            rerun_started=$(echo "$refreshed_runs" | jq --argjson run_id "$run_id" --argjson run_attempt "$run_attempt" \
+              '[.[] | select(.id == $run_id and (.status != "completed" or .run_attempt > $run_attempt))] | length')
+            [ "$rerun_started" -eq 0 ] || break
+          done
           if [ "$rerun_started" -eq 0 ]; then
             echo "Failed to verify the re-run of $run_id" >&2
             exit 1
