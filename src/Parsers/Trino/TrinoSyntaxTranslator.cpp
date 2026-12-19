@@ -1,5 +1,6 @@
 #include <Parsers/Trino/TrinoSyntaxTranslator.h>
 
+#include <Common/checkStackSize.h>
 #include <Common/Exception.h>
 #include <Common/StringUtils.h>
 #include <base/defines.h>
@@ -133,7 +134,7 @@ public:
             translateRange(0, tokens.size(), /*type_context=*/ false);
 
         /// The settings that align query semantics with Trino (`join_use_nulls`,
-        /// `use_variant_as_common_type`, `enable_analyzer`) are applied to the query
+        /// `group_by_use_nulls`, `use_variant_as_common_type`) are applied to the query
         /// context instead of the query text, so that they also hold for statements
         /// that carry their own `SETTINGS` clause and for wrappers such as
         /// `INSERT ... SELECT` or `EXPLAIN SELECT`. See `executeQuery.cpp`.
@@ -206,6 +207,8 @@ private:
     /// a byte-preserving string function over such an expression.
     [[nodiscard]] bool isBinaryExpressionAt(size_t idx) const
     {
+        checkStackSize();
+
         while (idx < tokens.size() && tokens[idx].type == TokenType::OpeningRoundBracket)
             ++idx;
         if (idx >= tokens.size() || tokens[idx].type != TokenType::BareWord || !isTypeAt(idx + 1, TokenType::OpeningRoundBracket))
@@ -333,6 +336,9 @@ private:
 
     void translateRange(size_t begin_idx, size_t end_idx, bool type_context)
     {
+        /// Every nested construct is translated through a nested range, and nothing else bounds the nesting of the tokens.
+        checkStackSize();
+
         size_t i = begin_idx;
         while (i < end_idx)
             translateOne(i, end_idx, type_context);
