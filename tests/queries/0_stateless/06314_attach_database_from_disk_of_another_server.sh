@@ -26,6 +26,11 @@ INSERT INTO db.t2 VALUES (10);
 DETACH TABLE db.t2 PERMANENTLY;
 " -- --custom_local_disks_base_directory="${work_dir}/" < /dev/null
 
+# A CREATE with the UUID of the database stored on the disk is refused, like on the server's database disk.
+${CLICKHOUSE_LOCAL} --path "${work_dir}/c" --query "
+CREATE DATABASE db UUID '${DB_UUID}' ENGINE = Atomic SETTINGS disk = ${DB_DISK}
+" -- --custom_local_disks_base_directory="${work_dir}/" < /dev/null 2>&1 | grep -o -m1 'DATABASE_ALREADY_EXISTS'
+
 # The second server attaches the database from the disk.
 ${CLICKHOUSE_LOCAL} --path "${work_dir}/b" --multiquery "
 ATTACH DATABASE db UUID '${DB_UUID}' ENGINE = Atomic SETTINGS disk = ${DB_DISK};
@@ -34,6 +39,9 @@ SELECT sum(x) FROM db.t;
 ATTACH TABLE db.t2;
 SELECT sum(y) FROM db.t2;
 INSERT INTO db.t VALUES (4);
+SELECT sum(x) FROM db.t;
+DETACH DATABASE db;
+ATTACH DATABASE db UUID '${DB_UUID}' ENGINE = Atomic SETTINGS disk = ${DB_DISK};
 SELECT sum(x) FROM db.t;
 " -- --custom_local_disks_base_directory="${work_dir}/" < /dev/null
 

@@ -435,6 +435,19 @@ BlockIO InterpreterCreateQuery::createDatabase(ASTCreateQuery & create)
     DatabasePtr database = DatabaseFactory::instance().get(
         create, pathToGenericString(metadata_path / ""), getContext(), mode, internal, is_metadata_replay, is_restore_from_backup);
 
+    /// The metadata of a database on its own disk is not covered by the check of `default_db_disk` above.
+    if (!create.attach && create.uuid != UUIDHelpers::Nil)
+    {
+        auto db_disk = database->getDisk();
+        if (db_disk != default_db_disk && !db_disk->isReadOnly()
+            && db_disk->existsDirectory(pathToGenericString(metadata_path))
+            && !db_disk->isDirectoryEmpty(pathToGenericString(metadata_path)))
+            throw Exception(
+                ErrorCodes::DATABASE_ALREADY_EXISTS,
+                "Metadata directory {} already exists on disk {} and is not empty. Use ATTACH DATABASE to attach the database stored there",
+                metadata_path.string(), db_disk->getName());
+    }
+
     if (create.uuid != UUIDHelpers::Nil)
         create.setDatabase(TABLE_WITH_UUID_NAME_PLACEHOLDER);
 

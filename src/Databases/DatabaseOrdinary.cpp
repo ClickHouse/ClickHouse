@@ -395,7 +395,7 @@ void DatabaseOrdinary::convertMergeTreeToReplicatedIfNeeded(ASTPtr ast, const Qu
 void DatabaseOrdinary::loadTablesMetadata(ContextPtr local_context, ParsedTablesMetadata & metadata, bool is_startup)
 {
     auto db_disk = getDisk();
-    const bool may_have_foreign_tables = db_disk != getContext()->getDatabaseDisk();
+    const bool may_have_foreign_tables = db_disk->isReadOnly() || db_disk != getContext()->getDatabaseDisk();
 
     size_t prev_tables_count = metadata.parsed_tables.size();
     size_t prev_total_dictionaries = metadata.total_dictionaries;
@@ -423,8 +423,8 @@ void DatabaseOrdinary::loadTablesMetadata(ContextPtr local_context, ParsedTables
                 if (create_query->uuid != UUIDHelpers::Nil)
                 {
                     /// A bit tricky way to distinguish ATTACH DATABASE and server startup (actually it's "force_attach" flag).
-                    /// A database on a disk other than the server's database disk may have tables created by another server,
-                    /// so their UUIDs may be unknown here: add them.
+                    /// A database on a read-only disk or on a disk other than the server's database disk may have
+                    /// tables created by another server, so their UUIDs may be unknown here: add them.
                     if (is_startup || (may_have_foreign_tables && !DatabaseCatalog::instance().hasUUIDMapping(create_query->uuid)))
                     {
                         /// Server is starting up. Lock UUID used by permanently detached table.
