@@ -1354,8 +1354,6 @@ inline void writeText(const IPv6 & x, WriteBuffer & buf) { writeIPv6Text(x, buf)
 
 namespace detail
 {
-/// For the text of a `Decimal` with a native type of at most 64 bits: for every scale k of the type, the inverse of 5^k
-/// modulo 2^N, the largest value divided by 10^k, and 10^k.
 template <typename U>
 struct NarrowDecimalTables
 {
@@ -1371,7 +1369,7 @@ struct NarrowDecimalTables
         {
             power_of_ten[k] = k ? power_of_ten[k - 1] * 10 : 1;
             max_quotient[k] = std::numeric_limits<U>::max() / power_of_ten[k];
-            /// Newton's iteration: an odd number is its own inverse in the lowest three bits, and every step doubles them.
+            /// Newton's iteration: an odd number is its own inverse modulo 8, and every step doubles the correct bits.
             U inverse = five;
             for (size_t i = 0; i < 5; ++i)
                 inverse *= static_cast<U>(U(2) - five * inverse);
@@ -1400,29 +1398,23 @@ inline constexpr NarrowDecimalTables<U> narrow_decimal_tables{};
 
 static_assert(narrow_decimal_tables<UInt32>.valid() && narrow_decimal_tables<UInt64>.valid());
 
-/// The longest text: the sign, the digits, the point and the longest fractional field. The writes of whole chunks below,
-/// which can reach past the end of the text, stay within it.
+/// The sign, the digits, the point and the longest fractional field; it also bounds the chunked writes below.
 template <typename U>
 constexpr size_t max_narrow_decimal_text_length = 1 + max_int_width<U> + 1 + std::numeric_limits<UInt256>::digits10;
 
-/// The fractional digits, at most 9 or 18, are moved this many bytes at a time. The bytes after them are garbage, which
-/// is never counted, and which the next write overwrites.
+/// The fractional digits (at most 9 or 18) are moved as one chunk; the bytes after them are garbage, never counted.
 template <typename U>
 constexpr size_t narrow_decimal_chunk = sizeof(U) <= sizeof(UInt32) ? 16 : 32;
 
-/// `magnitude / 10^scale` if `magnitude` is a multiple of 10^scale, and a value above `max_quotient[scale]` otherwise. A
-/// multiple of 10^scale = 2^scale * 5^scale times the inverse of 5^scale is its quotient shifted left by `scale`, which
-/// the rotation brings back. Any other value has a bit below `scale`, which the rotation puts on top, or a quotient by
-/// 2^scale that is not a multiple of 5^scale, which the product maps above the range of the quotients (Granlund and
-/// Montgomery, "Division by Invariant Integers using Multiplication", 1994). That takes no division.
+/// `magnitude / 10^scale` if `magnitude` is a multiple of 10^scale, and a value above `max_quotient[scale]` otherwise,
+/// without a division (Granlund and Montgomery, "Division by Invariant Integers using Multiplication", 1994).
 template <typename U>
 ALWAYS_INLINE_NO_SANITIZE_UNSIGNED_OVERFLOW inline U narrowDecimalWholePart(U magnitude, UInt32 scale)
 {
     return std::rotr(static_cast<U>(magnitude * narrow_decimal_tables<U>.inverse_of_power_of_five[scale]), static_cast<int>(scale));
 }
 
-/// The number of digits of `value`, which is not zero. 1233 / 4096 is just below log10(2), so the first guess is the
-/// number of digits or one less.
+/// The number of digits of a non-zero `value`; 1233 / 4096 is just below log10(2).
 template <typename U>
 ALWAYS_INLINE inline UInt32 narrowDecimalDigitCount(U value)
 {
@@ -1439,10 +1431,8 @@ ALWAYS_INLINE inline void writeZeroDigits(char * p, size_t count)
         memset(p + 32, '0', count - 32);
 }
 
-/// The text of a `Decimal` with a native type of at most 64 bits, after its sign, from the magnitude of the native
-/// value, at `p`, which has room for `max_narrow_decimal_text_length<U>` bytes. Returns the end of the text. The
-/// magnitude is converted to text once, and the point is put among its digits: splitting it into the whole and the
-/// fractional parts took a division and two conversions, and a stack buffer for the fractional digits.
+/// The text of a `Decimal` of at most 64 bits without its sign, from the magnitude of the native value, at `p`, which has
+/// room for `max_narrow_decimal_text_length<U>` bytes. Returns the end of the text.
 template <typename U>
 ALWAYS_INLINE inline char * writeNarrowDecimalText(U magnitude, UInt32 scale, char * p, bool trailing_zeros,
                                                    bool fixed_fractional_length, UInt32 fractional_length,
@@ -1469,7 +1459,6 @@ ALWAYS_INLINE inline char * writeNarrowDecimalText(U magnitude, UInt32 scale, ch
     char * fraction;
     if (magnitude < narrow_decimal_tables<U>.power_of_ten[scale])
     {
-        /// "0.", the zeros the fractional field starts with, and the digits where they end it.
         memset(p, '0', chunk + 2);
         p[1] = '.';
         fraction = p + 2;
@@ -1477,7 +1466,6 @@ ALWAYS_INLINE inline char * writeNarrowDecimalText(U magnitude, UInt32 scale, ch
     }
     else
     {
-        /// The fractional digits move one byte on, to make room for the point.
         fraction = itoa(magnitude, p) - scale;
         memmove(fraction + 1, fraction, chunk);
         *fraction = '.';
@@ -1496,7 +1484,6 @@ ALWAYS_INLINE inline char * writeNarrowDecimalText(U magnitude, UInt32 scale, ch
     return end;
 }
 
-/// The same through a buffer on the stack, for a `WriteBuffer` with less room left.
 template <typename U>
 void writeNarrowDecimalTextThroughBuffer(U magnitude, UInt32 scale, bool negative, WriteBuffer & ostr, bool trailing_zeros,
                                         bool fixed_fractional_length, UInt32 fractional_length, bool force_decimal_point);
@@ -1573,7 +1560,7 @@ void writeText(Decimal<T> x, UInt32 scale, WriteBuffer & ostr, bool trailing_zer
     if constexpr (sizeof(T) <= sizeof(Int64))
     {
         using U = make_unsigned_t<T>;
-        /// Not `-value`: the minimum has no positive counterpart, and only `U` holds its magnitude.
+        /// The magnitude of the minimum does not fit in `T`.
         const U magnitude = rounded.value < 0 ? static_cast<U>(-(rounded.value + 1)) + 1 : static_cast<U>(rounded.value);
         if (likely(ostr.available() >= detail::max_narrow_decimal_text_length<U>))
         {
