@@ -353,24 +353,24 @@ SELECT cutToFirstSignificantSubdomainCustomRFC('www.foo', 'public_suffix_list');
 
 Добавленный в: v21.1.0
 
-Возвращает часть домена, включающую поддомены верхнего уровня до первого значимого поддомена, не удаляя &#39;www&#39;. Принимает имя пользовательского списка TLD. Это может быть полезно, если вам нужен актуальный список TLD или если у вас есть собственный список.
+Возвращает часть домена, включающую поддомены верхнего уровня до первого значимого поддомена, не удаляя &#39;www&#39;. Принимает имя пользовательского списка TLD. Это может быть полезно, если вам нужен обновлённый список TLD или если у вас есть собственный список.
 
 **Пример конфигурации**
 
-```yaml
+````yaml
 <!-- <top_level_domains_path>/var/lib/clickhouse/top_level_domains/</top_level_domains_path> -->
 <top_level_domains_lists>
     <!-- https://publicsuffix.org/list/public_suffix_list.dat -->
     <public_suffix_list>public_suffix_list.dat</public_suffix_list>
-    <!-- NOTE: path is under top_level_domains_path -->
+    <!-- NOTE: путь указывается относительно top_level_domains_path -->
 </top_level_domains_lists>
-```
+    
 
-**Синтаксис**
+**Syntax**
 
 ```sql
 cutToFirstSignificantSubdomainCustomWithWWW(url, tld_list_name)
-```
+````
 
 **Аргументы**
 
@@ -394,7 +394,7 @@ SELECT cutToFirstSignificantSubdomainCustomWithWWW('www.foo', 'public_suffix_lis
 └──────────────────────────────────────────────────────────────────────────────┘
 ```
 
-## cutToFirstSignificantSubdomainCustomWithWWWRFC {#cutToFirstSignificantSubdomainCustomWithWWWRFC}
+## cutToFirstSignificantSubdomainCustomWithWWWRFC {#cutToFirstSignificantSubdomainRFC}
 
 Добавленный в: v22.10.0
 
@@ -405,20 +405,20 @@ SELECT cutToFirstSignificantSubdomainCustomWithWWW('www.foo', 'public_suffix_lis
 
 **Пример конфигурации**
 
-```xml
-<!-- <top_level_domains_path>/var/lib/clickhouse/top_level_domains/</top_level_domains_path> -->
+````xml
+{/* <top_level_domains_path>/var/lib/clickhouse/top_level_domains/</top_level_domains_path> */}
 <top_level_domains_lists>
-    <!-- https://publicsuffix.org/list/public_suffix_list.dat -->
+    {/* https://publicsuffix.org/list/public_suffix_list.dat */}
     <public_suffix_list>public_suffix_list.dat</public_suffix_list>
-    <!-- NOTE: path is under top_level_domains_path -->
+    {/* NOTE: path is under top_level_domains_path */}
 </top_level_domains_lists>
-```
+    
 
-**Синтаксис**
+**Syntax**
 
 ```sql
 cutToFirstSignificantSubdomainCustomWithWWWRFC(url, tld_list_name)
-```
+````
 
 **Аргументы**
 
@@ -440,7 +440,7 @@ SELECT cutToFirstSignificantSubdomainCustomWithWWWRFC('https://www.subdomain.exa
 example.custom
 ```
 
-## cutToFirstSignificantSubdomainRFC {#cutToFirstSignificantSubdomainRFC}
+## cutToFirstSignificantSubdomainRFC {#cutToFirstSignificantSubdomainWithWWW}
 
 Добавленный в: v22.10.0
 
@@ -476,7 +476,7 @@ SELECT
 └─────────────────────────────────────────────────────────────────────────┴────────────────────────────────────────────────────────────────────────────┘
 ```
 
-## cutToFirstSignificantSubdomainWithWWW {#cutToFirstSignificantSubdomainWithWWW}
+## cutToFirstSignificantSubdomainWithWWW {#cutToFirstSignificantSubdomainWithWWWRFC}
 
 Добавленный в: v20.12.0
 
@@ -515,7 +515,7 @@ SELECT
 └──────────────────────────────────────────────────────────────────────────┴─────────────────────────────────────────────────┴─────────────────────────────────────────────┘
 ```
 
-## cutToFirstSignificantSubdomainWithWWWRFC {#cutToFirstSignificantSubdomainWithWWWRFC}
+## cutToFirstSignificantSubdomainWithWWWRFC {#cutURLParameter}
 
 Добавленный в: v22.10.0
 
@@ -551,7 +551,7 @@ SELECT
 └───────────────────────────────────────────────────────────────────────────────────────┴──────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-## cutURLParameter {#cutURLParameter}
+## cutURLParameter {#cutWWW}
 
 Добавленный в: v1.1.0
 
@@ -590,7 +590,7 @@ SELECT
 └──────────────────────────────┴───────────────────────────┘
 ```
 
-## cutWWW {#cutWWW}
+## cutWWW {#decodeURLComponent}
 
 Добавленный в: v1.1.0
 
@@ -624,7 +624,7 @@ SELECT cutWWW('http://www.example.com/path?query=value#fragment');
 └────────────────────────────────────────────────────────────┘
 ```
 
-## decodeURLComponent {#decodeURLComponent}
+## decodeURLComponent {#decodeURLFormComponent}
 
 Добавленный в: v1.1.0
 
@@ -658,7 +658,7 @@ SELECT decodeURLComponent('http://127.0.0.1:8123/?query=SELECT%201%3B') AS Decod
 └────────────────────────────────────────┘
 ```
 
-## decodeURLFormComponent {#decodeURLFormComponent}
+## decodeURLFormComponent {#domain}
 
 Добавленный в: v1.1.0
 
@@ -694,7 +694,7 @@ SELECT decodeURLFormComponent('http://127.0.0.1:8123/?query=SELECT%201+2%2B3') A
 └───────────────────────────────────────────┘
 ```
 
-## domain {#domain}
+## domain {#domainRFC}
 
 Добавленный в: v1.1.0
 
@@ -730,7 +730,7 @@ SELECT domain('svn+ssh://some.svn-hosting.com:80/repo/trunk');
 └────────────────────────────────────────────────────────┘
 ```
 
-## domainRFC {#domainRFC}
+## domainRFC {#domainWithoutWWW}
 
 Добавленный в: v22.10.0
 
@@ -769,7 +769,7 @@ SELECT
 └───────────────────────────────────────────────────────────────────────────┴──────────────────────────────────────────────────────────────────────────────┘
 ```
 
-## domainWithoutWWW {#domainWithoutWWW}
+## domainWithoutWWW {#domainWithoutWWWRFC}
 
 Добавленный в: v1.1.0
 
@@ -803,7 +803,7 @@ SELECT domainWithoutWWW('http://paul@www.example.com:80/');
 └─────────────────────────────────────────────────────┘
 ```
 
-## domainWithoutWWWRFC {#domainWithoutWWWRFC}
+## domainWithoutWWWRFC {#encodeURLComponent}
 
 Добавленный в: v1.1.0
 
@@ -839,7 +839,7 @@ SELECT
 └─────────────────────────────────────────────────────────────────────────────────────────┴────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-## encodeURLComponent {#encodeURLComponent}
+## encodeURLComponent {#encodeURLFormComponent}
 
 Добавленный в: v22.3.0
 
@@ -873,7 +873,7 @@ SELECT encodeURLComponent('http://127.0.0.1:8123/?query=SELECT 1;') AS EncodedUR
 └──────────────────────────────────────────────────────────┘
 ```
 
-## encodeURLFormComponent {#encodeURLFormComponent}
+## encodeURLFormComponent {#extractURLParameter}
 
 Добавленный в: v22.3.0
 
@@ -909,7 +909,7 @@ SELECT encodeURLFormComponent('http://127.0.0.1:8123/?query=SELECT 1 2+3') AS En
 └───────────────────────────────────────────────────────────┘
 ```
 
-## extractURLParameter {#extractURLParameter}
+## extractURLParameter {#extractURLParameterNames}
 
 Добавленный в: v1.1.0
 
@@ -946,7 +946,7 @@ SELECT extractURLParameter('http://example.com/?param1=value1&param2=value2', 'p
 └──────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-## extractURLParameterNames {#extractURLParameterNames}
+## extractURLParameterNames {#extractURLParameters}
 
 Добавленный в: v1.1.0
 
@@ -981,7 +981,7 @@ SELECT extractURLParameterNames('http://example.com/?param1=value1&param2=value2
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
 
-## extractURLParameters {#extractURLParameters}
+## extractURLParameters {#firstSignificantSubdomain}
 
 Добавленный в: v1.1.0
 
@@ -1016,7 +1016,7 @@ SELECT extractURLParameters('http://example.com/?param1=value1&param2=value2');
 └─────────────────────────────────────────────────────────────────────────┘
 ```
 
-## firstSignificantSubdomain {#firstSignificantSubdomain}
+## firstSignificantSubdomain {#firstSignificantSubdomainCustom}
 
 Добавленный в: v1.1.0
 
@@ -1055,7 +1055,7 @@ SELECT firstSignificantSubdomain('https://news.clickhouse.com/')
 └───────────────────────────────────────────────────────────┘
 ```
 
-## firstSignificantSubdomainCustom {#firstSignificantSubdomainCustom}
+## firstSignificantSubdomainCustom {#firstSignificantSubdomainCustomRFC}
 
 Добавленный в: v21.1.0
 
@@ -1088,7 +1088,7 @@ SELECT firstSignificantSubdomainCustom('https://news.example.com', 'public_suffi
 example
 ```
 
-## firstSignificantSubdomainCustomRFC {#firstSignificantSubdomainCustomRFC}
+## firstSignificantSubdomainCustomRFC {#firstSignificantSubdomainRFC}
 
 Добавленный в: v22.10.0
 
@@ -1121,7 +1121,7 @@ SELECT firstSignificantSubdomainCustomRFC('https://news.example.com', 'public_su
 example
 ```
 
-## firstSignificantSubdomainRFC {#firstSignificantSubdomainRFC}
+## firstSignificantSubdomainRFC {#fragment}
 
 Добавленный в: v22.10.0
 
@@ -1141,7 +1141,7 @@ firstSignificantSubdomainRFC(url)
 
 **Примеры**
 
-## fragment {#fragment}
+## fragment {#netloc}
 
 Добавленный в: v1.1.0
 
@@ -1175,7 +1175,7 @@ SELECT fragment('https://clickhouse.com/docs/get-started/setup/cloud#1-create-a-
 └───────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-## netloc {#netloc}
+## netloc {#path}
 
 Добавленный в: v20.5.0
 
@@ -1209,7 +1209,7 @@ SELECT netloc('http://paul@www.example.com:80/');
 └───────────────────────────────────────────┘
 ```
 
-## path {#path}
+## path {#pathFull}
 
 Добавленный в: v1.1.0
 
@@ -1243,7 +1243,7 @@ SELECT path('https://clickhouse.com/docs/reference/functions/regular-functions/u
 └─────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-## pathFull {#pathFull}
+## pathFull {#port}
 
 Добавленный в: v1.1.0
 
@@ -1277,7 +1277,7 @@ SELECT pathFull('https://clickhouse.com/docs/reference/functions/regular-functio
 └─────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-## port {#port}
+## port {#portRFC}
 
 Добавленный в: v20.5.0
 
@@ -1312,7 +1312,7 @@ SELECT port('https://clickhouse.com:8443/docs'), port('https://clickhouse.com/do
 └──────────────────────────────────────────┴──────────────────────────────────────────┘
 ```
 
-## portRFC {#portRFC}
+## portRFC {#protocol}
 
 Добавленный в: v22.10.0
 
@@ -1348,7 +1348,7 @@ SELECT port('http://user:password@example.com:8080/'), portRFC('http://user:pass
 └────────────────────────────────────────────────┴───────────────────────────────────────────────────┘
 ```
 
-## протокол {#protocol}
+## протокол {#queryString}
 
 Добавленный в: v1.1.0
 
@@ -1386,7 +1386,7 @@ SELECT protocol('https://clickhouse.com/');
 └─────────────────────────────────────┘
 ```
 
-## queryString {#queryString}
+## queryString {#queryStringAndFragment}
 
 Добавленный в: v1.1.0
 
@@ -1420,7 +1420,7 @@ SELECT queryString('https://clickhouse.com/docs?query=value&param=123#section');
 └──────────────────────────────────────────────────────────────────────────┘
 ```
 
-## queryStringAndFragment {#queryStringAndFragment}
+## queryStringAndFragment {#topLevelDomain}
 
 Добавленный в: v1.1.0
 
@@ -1454,85 +1454,7 @@ SELECT queryStringAndFragment('https://clickhouse.com/docs?query=value&param=123
 └─────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-## removeGarbageParametersFromURL {#removeGarbageParametersFromURL}
-
-Добавлено в: v26.12.0
-
-Удаляет параметры URL, значения которых похожи на случайные токены (идентификаторы сеансов, сигнатуры, хеши, JWT) либо начинаются с ключа доступа или токена известного формата.
-
-Значение считается похожим на случайный токен, если выполняются оба условия:
-
-* Оно представляет собой шестнадцатеричную строку длиной не менее 16 цифр или строку base64 длиной не менее 11 символов без дополнения. Значение, состоящее только из шестнадцатеричных цифр, проверяется как шестнадцатеричное. В base64 может использоваться стандартный алфавит или алфавит, безопасный для URL, с дополнением не более чем из двух символов `=`. Значение может быть разделено символом `.` на части длиной не менее 11 символов каждая, как в JWT, причём последняя часть может быть пустой.
-* Гистограмма его символов близка к равномерной: буквы, цифры и прочие символы встречаются в тех же пропорциях, что и в случайной строке, и ни один символ не повторяется заметно чаще, чем в ней.
-
-Значение удаляется независимо от гистограммы и в том случае, если оно начинается с ключа доступа или токена одного из перечисленных ниже форматов: сначала идёт префикс, затем достаточное количество символов из алфавита токена. Что следует за токеном, значения не имеет.
-
-| Поставщик                           | Префиксы                                              |
-| ----------------------------------- | ----------------------------------------------------- |
-| AWS (идентификаторы ключей доступа) | `AKIA`, `ASIA`                                        |
-| OpenAI                              | `sk-`, `sk-proj-`, `sk-svcacct-`, `sk-admin-`         |
-| Anthropic                           | `sk-ant-`                                             |
-| GitHub                              | `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_` |
-| Cloudflare                          | `cfk_`, `cfut_`, `cfat_`, `cfoat_`, `cfast_`          |
-| Google                              | `AIza`                                                |
-| GitLab                              | `glpat-`                                              |
-| Slack                               | `xoxb-`, `xoxp-`                                      |
-| Stripe                              | `sk_live_`, `sk_test_`, `rk_live_`, `rk_test_`        |
-| Hugging Face                        | `hf_`                                                 |
-| npm                                 | `npm_`                                                |
-| PyPI                                | `pypi-AgEIcHlwaS5vcmc`                                |
-
-Также удаляются учётные данные подписанного запроса, то есть значения, оканчивающиеся на `/aws4_request` или `/goog4_request`, как у параметров `X-Amz-Credential` и `X-Goog-Credential` в предварительно подписанных URL. Такое значение состоит из идентификатора ключа доступа или служебной учётной записи, за которым следует область действия подписи.
-
-Перед проверкой значения декодируются из percent-encoding, поэтому `%2B`, `%2F` и `%3D` считаются символами base64. Символ `+` не интерпретируется как пробел.
-
-Параметр удаляется вместе с одним соседним символом `&`. Разделители `?` и `#` сохраняются, как и в `cutURLParameter`.
-
-Параметры без `=` сохраняются.
-
-Короткие значения, сочетающие буквы и цифры, например `BlackFriday2024` или `Mozilla%2F537`, могут выглядеть случайными и тоже быть удалены.
-
-**Синтаксис**
-
-```sql
-removeGarbageParametersFromURL(url)
-```
-
-**Аргументы**
-
-* `url` — URL. [`String`](/ru/reference/data-types/string)
-
-**Возвращаемое значение**
-
-Возвращает URL без параметров, значения которых выглядят случайными. [`String`](/ru/reference/data-types/string)
-
-**Примеры**
-
-**Пример использования**
-
-```sql title=Query
-SELECT removeGarbageParametersFromURL('https://example.com/?sid=d41d8cd98f00b204e9800998ecf8427e&lang=en&ts=1458904227333') AS url;
-```
-
-```response title=Response
-┌─url───────────────────────────────────────────┐
-│ https://example.com/?lang=en&ts=1458904227333 │
-└───────────────────────────────────────────────┘
-```
-
-**Предварительно подписанный URL**
-
-```sql title=Query
-SELECT removeGarbageParametersFromURL('https://bucket.s3.example.com/test.txt?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20130524%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20130524T000000Z&X-Amz-Expires=86400&X-Amz-SignedHeaders=host&X-Amz-Signature=aeeed9bbccd4d02ee5c0109b86d86835f995330da4c265957d157751f604d404') AS url;
-```
-
-```response title=Response
-┌─url──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│ https://bucket.s3.example.com/test.txt?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Date=20130524T000000Z&X-Amz-Expires=86400&X-Amz-SignedHeaders=host │
-└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
-```
-
-## topLevelDomain {#topLevelDomain}
+## topLevelDomain {#topLevelDomainRFC}
 
 Добавленный в: v1.1.0
 
@@ -1577,7 +1499,7 @@ SELECT topLevelDomain('svn+ssh://www.some.svn-hosting.com:80/repo/trunk');
 └────────────────────────────────────────────────────────────────────┘
 ```
 
-## topLevelDomainRFC {#topLevelDomainRFC}
+## topLevelDomainRFC
 
 Добавленный в: v22.10.0
 

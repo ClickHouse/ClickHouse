@@ -2,7 +2,6 @@
 #include <AggregateFunctions/Helpers.h>
 #include <AggregateFunctions/FactoryHelpers.h>
 #include <AggregateFunctions/KeyHolderHelpers.h>
-#include <AggregateFunctions/StoredFixedSizeValues.h>
 #include <Interpreters/Context.h>
 #include <Core/ServerSettings.h>
 
@@ -127,8 +126,7 @@ struct GroupArraySamplerData
     }
 };
 
-/// A particular case is an implementation for numeric types, which stores them as `StoredValueOfWidth` of their width
-/// (see `StoredFixedSizeValues.h`).
+/// A particular case is an implementation for numeric types.
 template <typename T, bool has_sampler>
 struct GroupArrayNumericData;
 
@@ -165,7 +163,7 @@ public:
     explicit GroupArrayNumericImpl(
         const DataTypePtr & data_type_, const Array & parameters_, UInt64 max_elems_, std::optional<UInt64> seed_)
         : IAggregateFunctionDataHelper<GroupArrayNumericData<T, Trait::sampler != Sampler::NONE>, GroupArrayNumericImpl<T, Trait>>(
-            {data_type_}, parameters_, make_intrusive<DataTypeArray>(data_type_))
+            {data_type_}, parameters_, std::make_shared<DataTypeArray>(data_type_))
         , max_elems(max_elems_)
         , seed(seed_)
     {
@@ -199,7 +197,7 @@ public:
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena * arena) const override
     {
-        const T row_value = loadStoredValue<T>(*columns[0], row_num);
+        const auto & row_value = assert_cast<const ColumnVector<T> &>(*columns[0]).getData()[row_num];
         auto & cur_elems = this->data(place);
 
         if constexpr (Trait::sampler == Sampler::NONE)
@@ -394,57 +392,13 @@ public:
         offsets_to.push_back(offsets_to.back() + size);
 
         if (size)
-            memcpy(appendStoredValues<T>(arr_to.getData(), size), value.data(), size * sizeof(T));
-    }
-
-    void insertResultIntoBatch(
-        size_t row_begin, size_t row_end, AggregateDataPtr * places, size_t place_offset, IColumn & to, Arena *) const override
-    {
-        insertResultsInto<true>(row_begin, row_end, places, place_offset, to);
-    }
-
-    void insertResultIntoBatchWithoutDestroying(
-        size_t row_begin, size_t row_end, const AggregateDataPtr * places, size_t place_offset, IColumn & to, Arena *) const override
-    {
-        insertResultsInto<false>(row_begin, row_end, places, place_offset, to);
+        {
+            typename ColumnVector<T>::Container & data_to = assert_cast<ColumnVector<T> &>(arr_to.getData()).getData();
+            data_to.insert(this->data(place).value.begin(), this->data(place).value.end());
+        }
     }
 
     [[nodiscard]] bool allocatesMemoryInArena() const override { return true; }
-
-private:
-    template <bool destroy>
-    void insertResultsInto(size_t row_begin, size_t row_end, const AggregateDataPtr * places, size_t place_offset, IColumn & to) const
-    {
-        ColumnArray & arr_to = assert_cast<ColumnArray &>(to);
-        ColumnArray::Offsets & offsets_to = arr_to.getOffsets();
-        IColumn & values_to = arr_to.getData();
-        size_t num_values = values_to.size();
-
-        size_t i = row_begin;
-        try
-        {
-            offsets_to.reserve(offsets_to.size() + (row_end - row_begin));
-            for (; i < row_end; ++i)
-            {
-                const auto & value = this->data(places[i] + place_offset).value;
-                if (!value.empty())
-                    memcpy(appendStoredValues<T>(values_to, num_values, value.size()), value.data(), value.size() * sizeof(T));
-                num_values += value.size();
-                offsets_to.push_back(num_values);
-                if constexpr (destroy)
-                    this->destroy(places[i] + place_offset);
-            }
-        }
-        catch (...)
-        {
-            if constexpr (destroy)
-            {
-                for (; i < row_end; ++i)
-                    this->destroy(places[i] + place_offset);
-            }
-            throw;
-        }
-    }
 };
 
 
@@ -580,7 +534,7 @@ class GroupArrayGeneralImpl final
 public:
     GroupArrayGeneralImpl(const DataTypePtr & data_type_, const Array & parameters_, UInt64 max_elems_, std::optional<UInt64> seed_)
         : IAggregateFunctionDataHelper<GroupArrayGeneralData<Node, Trait::sampler != Sampler::NONE>, GroupArrayGeneralImpl<Node, Trait>>(
-            {data_type_}, parameters_, make_intrusive<DataTypeArray>(data_type_))
+            {data_type_}, parameters_, std::make_shared<DataTypeArray>(data_type_))
         , data_type(this->argument_types[0])
         , max_elems(max_elems_)
         , seed(seed_)
@@ -813,49 +767,20 @@ public:
 
 
 template <template <typename, typename> class AggregateFunctionTemplate, typename Data, typename ... TArgs>
-IAggregateFunction * createWithStoredValueType(const IDataType & argument_type, TArgs && ... args)
+IAggregateFunction * createWithNumericOrTimeType(const IDataType & argument_type, TArgs && ... args)
 {
-    switch (WhichDataType(argument_type).idx)
-    {
-        case TypeIndex::UInt8:
-        case TypeIndex::Int8:
-        case TypeIndex::Enum8:
-            return new AggregateFunctionTemplate<StoredValueOfWidth<1>, Data>(std::forward<TArgs>(args)...);
-        case TypeIndex::UInt16:
-        case TypeIndex::Int16:
-        case TypeIndex::BFloat16:
-        case TypeIndex::Enum16:
-        case TypeIndex::Date:
-            return new AggregateFunctionTemplate<StoredValueOfWidth<2>, Data>(std::forward<TArgs>(args)...);
-        case TypeIndex::UInt32:
-        case TypeIndex::Int32:
-        case TypeIndex::Float32:
-        case TypeIndex::DateTime:
-        case TypeIndex::IPv4:
-            return new AggregateFunctionTemplate<StoredValueOfWidth<4>, Data>(std::forward<TArgs>(args)...);
-        case TypeIndex::UInt64:
-        case TypeIndex::Int64:
-        case TypeIndex::Float64:
-            return new AggregateFunctionTemplate<StoredValueOfWidth<8>, Data>(std::forward<TArgs>(args)...);
-        case TypeIndex::UInt128:
-        case TypeIndex::Int128:
-            return new AggregateFunctionTemplate<StoredValueOfWidth<16>, Data>(std::forward<TArgs>(args)...);
-        case TypeIndex::UInt256:
-        case TypeIndex::Int256:
-            return new AggregateFunctionTemplate<StoredValueOfWidth<32>, Data>(std::forward<TArgs>(args)...);
-        case TypeIndex::UInt512:
-        case TypeIndex::Int512:
-            return new AggregateFunctionTemplate<StoredValueOfWidth<64>, Data>(std::forward<TArgs>(args)...);
-        default:
-            return nullptr;
-    }
+    WhichDataType which(argument_type);
+    if (which.idx == TypeIndex::Date) return new AggregateFunctionTemplate<UInt16, Data>(std::forward<TArgs>(args)...);
+    if (which.idx == TypeIndex::DateTime) return new AggregateFunctionTemplate<UInt32, Data>(std::forward<TArgs>(args)...);
+    if (which.idx == TypeIndex::IPv4) return new AggregateFunctionTemplate<IPv4, Data>(std::forward<TArgs>(args)...);
+    return createWithNumericType<AggregateFunctionTemplate, Data, TArgs...>(argument_type, std::forward<TArgs>(args)...);
 }
 
 
 template <typename Trait, typename ... TArgs>
 inline AggregateFunctionPtr createAggregateFunctionGroupArrayImpl(const DataTypePtr & argument_type, const Array & parameters, TArgs ... args)
 {
-    if (auto res = createWithStoredValueType<GroupArrayNumericImpl, Trait>(*argument_type, argument_type, parameters, args...))
+    if (auto res = createWithNumericOrTimeType<GroupArrayNumericImpl, Trait>(*argument_type, argument_type, parameters, args...))
         return AggregateFunctionPtr(res);
 
     WhichDataType which(argument_type);

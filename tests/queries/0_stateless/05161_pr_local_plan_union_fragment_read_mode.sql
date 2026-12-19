@@ -1,9 +1,6 @@
 -- Tags: no-parallel, no-fasttest
 -- A fail point armed here fires for every query on the server, so this test must run alone.
 
--- Disable force_primary_key_reverse_order: the test checks `Read type: InOrder`, which becomes `InReverseOrder` with a reversed sorting key
-SET force_primary_key_reverse_order = 0;
-
 -- A fragment can hold more than one coordinated read: `parallel_replicas_allow_view_over_mergetree`
 -- ships the outer query of a view, and a view that expands to `UNION ALL` puts every branch's read in
 -- the one fragment, each answering to the coordinator. A condition from outside the fragment reaches
@@ -42,6 +39,7 @@ SET parallel_replicas_min_number_of_rows_per_replica = 0;
 SET parallel_replicas_plan_based = 0;
 -- What puts both branches' reads in one fragment.
 SET parallel_replicas_allow_view_over_mergetree = 1;
+SET query_plan_optimize_prewhere = 1;
 SET optimize_move_to_prewhere = 1;
 SET optimize_read_in_order = 1;
 

@@ -40,12 +40,6 @@ Currently services are defaulted to one daily backup with a 24 hour retention. B
 
 See ["Review and restore backups"](/products/cloud/guides/backups/review-and-restore-backups) for further details.
 
-### Backups and service deletion {#backups-and-service-deletion}
-
-Backups stored in ClickHouse Cloud-managed storage are associated with their source service. After you delete the service, those backups are no longer available through the normal restore workflow. Your configured backup retention period does not guarantee recovery after service deletion. Don’t rely on these backups to recover a deleted service.
-
-To retain backups independently of a service, [export backups to your own bucket](#byob) before deleting the service, where supported. You manage the lifecycle of the backup objects in your bucket. A complete, accessible backup can be restored to a new compatible ClickHouse Cloud service.
-
 ## Configurable backups {#configurable-backups}
 
 <ScalePlanFeatureBadge feature="Configurable Backups" linking_verb_are="True"/>
@@ -83,14 +77,12 @@ We also share backup / restore commands that allow you to export backups to your
 Any usage where backups are being exported to a
 different region in the same cloud provider will incur [data transfer](/products/cloud/reference/billing/network-data-transfer)
 charges.
-
-Cross-region backups are a backup-and-restore disaster recovery option. For eligible AWS services that need synchronous active-passive replication, see [cross-region replication](/products/cloud/features/infrastructure/cross-region-replication).
 </Info>
 
 <Warning>
 **Services that cannot export backups to your own bucket**
 
-Backups to your own bucket are not available for services created with the **HIPAA** or **PCI** compliance type (regulated services), or for services using [Transparent Data Encryption (TDE)](/products/cloud/guides/security/cmek#transparent-data-encryption-tde).
+Backups to your own bucket are not available for services created with the **HIPAA compliant** or **PCI compliant** region type (regulated services), or for services using [Transparent Data Encryption (TDE)](/products/cloud/guides/security/cmek#transparent-data-encryption-tde).
 
 For regulated services this is a security control of the regulated environment, not a setting: the **Set up external backup** option is disabled in the console and the `BACKUP` privilege is not granted, so `BACKUP ... TO` an external bucket is not permitted either. ClickHouse-managed backups, configurable backup schedules and restores to a new service in the same region remain available. See [HIPAA onboarding](/products/cloud/guides/security/compliance/hipaa-onboarding#backups) and [PCI onboarding](/products/cloud/guides/security/compliance/pci-onboarding#backups).
 </Warning>

@@ -49,9 +49,7 @@ def test_reads_above_soft_limit_do_not_hold_connections(started_cluster):
         instance.query("""
             CREATE TABLE t (key UInt64, a String, b String, c Array(UInt32))
             ENGINE = MergeTree ORDER BY key
-            -- min_bytes_for_full_part_storage = 0: the test counts on one object per `.bin` file, and on
-            -- object storage a small part is in packed storage by default, in a single object.
-            SETTINGS storage_policy = 's3', min_bytes_for_wide_part = 0, auto_statistics_types = '', min_bytes_for_full_part_storage = 0
+            SETTINGS storage_policy = 's3', min_bytes_for_wide_part = 0, auto_statistics_types = ''
             """)
         # Two parts of deterministic, poorly compressible data, so that every `.bin` file spans
         # many buffer fills and both nodes store the same rows.

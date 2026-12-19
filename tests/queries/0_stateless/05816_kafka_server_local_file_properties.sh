@@ -10,9 +10,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# The `kafka.*` keys of a named collection are the properties of librdkafka, which the Kafka engine maps onto
-# the options of its client. Some of these properties refer to the filesystem of the server: the Kafka client reads
-# the file with the privileges of the server, and librdkafka could also create, load or run it.
+# The `kafka.*` keys of a named collection are forwarded to librdkafka. Some librdkafka properties refer to
+# the filesystem of the server: librdkafka reads, creates, loads or runs the file with the privileges of the server.
 # `CREATE NAMED COLLECTION` does not require the privileges to access the files of the server, thus these
 # properties are accepted only from a named collection that is defined in the server configuration file.
 # No broker is needed: `CREATE TABLE` does not connect, and the configuration of a consumer or a producer
@@ -23,14 +22,10 @@ required_keys="kafka_broker_list = '127.0.0.1:1', kafka_topic_list = 'topic', ka
 table_settings="SETTINGS kafka_poll_timeout_ms = 100, kafka_flush_interval_ms = 100"
 all_collections=()
 all_tables=(kafka_table kafka_probe_table kafka_pem_table kafka_config_table kafka_scoped_table kafka_altered_table kafka_altered_null_table)
-db_r1="${CLICKHOUSE_DATABASE}_kafka_r1"
-db_r2="${CLICKHOUSE_DATABASE}_kafka_r2"
 
 function cleanup()
 {
-    # The databases go first: a replica that has not recovered its table yet does not hold the collection,
-    # and without the collection it would fail to recover the table at every start.
-    local queries="DROP DATABASE IF EXISTS ${db_r1} SYNC; DROP DATABASE IF EXISTS ${db_r2} SYNC;"
+    local queries=""
     for name in "${all_tables[@]}"
     do
         queries+=" DROP TABLE IF EXISTS ${name};"
@@ -83,8 +78,7 @@ function alter_collection_of_existing_table()
     run "SELECT count() FROM ${table} SETTINGS stream_like_engine_allow_direct_select = 1"
     run "INSERT INTO ${table} VALUES (1)"
     # A table that is read back from its metadata is checked in the same way as a new table.
-    # Permanently, so that a table an interrupted run leaves detached is not loaded by a later start without its collection.
-    $CLICKHOUSE_CLIENT -q "DETACH TABLE ${table} PERMANENTLY"
+    $CLICKHOUSE_CLIENT -q "DETACH TABLE ${table}"
     run "ATTACH TABLE ${table}"
     # The table is attached again when the collection does not have the property.
     # `ALTER NAMED COLLECTION ... DELETE` is not used: the formatted query cannot be parsed back if the key has a dot.
@@ -95,7 +89,7 @@ function alter_collection_of_existing_table()
 echo '--- File properties are rejected in a collection created by SQL'
 for key in \
     ssl_key_location ssl_certificate_location ssl_ca_location ssl_crl_location ssl_keystore_location \
-    ssl_engine_location ssl_providers https_ca_location \
+    ssl_engine_location ssl_engine_id ssl_providers https_ca_location \
     sasl_kerberos_keytab sasl_kerberos_kinit_cmd \
     sasl_oauthbearer_assertion_file sasl_oauthbearer_assertion_private_key_file sasl_oauthbearer_assertion_jwt_template_file \
     plugin_library_paths offset_store_path
@@ -116,8 +110,8 @@ create_table 'kafka.kafka_topic.offset_store_path' '/etc/passwd'
 create_table 'kafka.kafka_topic.ssl_ca_location' ''
 
 echo '--- A null character in the name of a property'
-# With librdkafka, the name was passed as a C string, thus only the part before the null character was used:
-# without the check, the first key set `ssl.key.location`. Such a name is still refused.
+# librdkafka gets the name as a C string, thus it uses only the part before the null character:
+# without the check, the first key sets `ssl.key.location`.
 create_table 'kafka.ssl_key_location\0suffix' '/etc/passwd'
 create_table 'kafka.consumer.ssl_key_location\0' '/etc/passwd'
 create_table 'kafka.client_rack\0suffix' 'rack'
@@ -183,6 +177,8 @@ rm -rf "$local_path"
 echo '--- A new replica of a Replicated database recovers a stored table, and its consumers are refused'
 replicated_collection="${collection}_replicated"
 all_collections+=("$replicated_collection")
+db_r1="${CLICKHOUSE_DATABASE}_kafka_r1"
+db_r2="${CLICKHOUSE_DATABASE}_kafka_r2"
 zk_path="/test/${CLICKHOUSE_TEST_UNIQUE_NAME}/kafka_replicated"
 run "
     SET distributed_ddl_output_mode = 'none';

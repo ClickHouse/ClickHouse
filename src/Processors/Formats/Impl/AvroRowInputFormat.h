@@ -161,7 +161,6 @@ private:
     NameSet absent_columns;
     /// By column position.
     VectorWithMemoryTracking<std::optional<Field>> absent_column_defaults;
-    DataTypes column_types;
     /// Deserialize/Skip actions for a row
     Action row_action;
     /// Map from name of named Avro type (record, enum, fixed) to SkipFn.
@@ -239,8 +238,6 @@ public:
     AvroSchemaReader(ReadBuffer & in_, bool confluent_, const FormatSettings & format_settings_);
 
     NamesAndTypesList readSchema() override;
-
-    [[nodiscard]] bool needSchemaInferenceHintsApplied() const override { return true; }
 
     /// If `allow_nullable_tuple_type` is false, a union [null, record] is converted to a plain
     /// Tuple instead of Nullable(Tuple). Schema inference passes

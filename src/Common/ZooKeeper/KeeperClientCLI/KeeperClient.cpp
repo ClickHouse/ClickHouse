@@ -1,6 +1,5 @@
 #include <Common/StringUtils.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
-#include <IO/Operators.h>
 #include <Parsers/parseQuery.h>
 #include <Common/ZooKeeper/KeeperClientCLI/KeeperClient.h>
 #include <Common/ZooKeeper/KeeperClientCLI/Commands.h>
@@ -85,22 +84,19 @@ void KeeperClientBase::askConfirmation(const String & prompt, std::function<void
         return;
     }
 
-    cout << prompt << " Continue?\n" << flush;
+    cout << prompt << " Continue?\n";
     waiting_confirmation = true;
     confirmation_callback = callback;
 }
 
-String KeeperClientBase::getAbsolutePath(const String & relative) const
+fs::path KeeperClientBase::getAbsolutePath(const String & relative) const
 {
-    /// A ZooKeeper path, not a filesystem one, so it is joined and normalized as a string.
-    /// `weakly_canonical` - which this used to call - stats every prefix against the local
-    /// filesystem and resolves any symlink it finds there, which for a znode path is both wasted
-    /// work and wrong; and `std::filesystem` on Windows treats `\` as a separator and reads the
-    /// path through the active code page. `lexicallyNormalizeZooKeeperPath` leaves no trailing
-    /// separator, so there is nothing to trim afterwards.
-    if (relative.starts_with('/'))
-        return zkutil::lexicallyNormalizeZooKeeperPath(relative);
-    return zkutil::lexicallyNormalizeZooKeeperPath(zkutil::joinZooKeeperPath(cwd, relative));
+    String result = (cwd / relative).lexically_normal();
+
+    if (result.ends_with('/') && result.size() > 1)
+        result.pop_back();
+
+    return result;
 }
 
 void KeeperClientBase::loadCommands(std::vector<Command> && new_commands)
@@ -152,7 +148,7 @@ void KeeperClientBase::processQueryText(const String & text)
 
             if (!res)
             {
-                cerr << message << "\n" << flush;
+                cerr << message << "\n";
                 return;
             }
 
@@ -164,11 +160,11 @@ void KeeperClientBase::processQueryText(const String & text)
     }
     catch (Coordination::Exception & err)
     {
-        cerr << err.message() << "\n" << flush;
+        cerr << err.message() << "\n";
     }
 }
 
-KeeperClientBase::KeeperClientBase(WriteBuffer & cout_, WriteBuffer & cerr_)
+KeeperClientBase::KeeperClientBase(std::ostream & cout_, std::ostream & cerr_)
     : cout(cout_), cerr(cerr_)
 {
     loadCommands({

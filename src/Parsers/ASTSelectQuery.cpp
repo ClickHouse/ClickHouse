@@ -21,7 +21,6 @@
 #include <span>
 
 #include <base/EnumReflection.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
 
 namespace DB
 {
@@ -391,19 +390,19 @@ void ASTSelectQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & s, Fo
             ostr << s.nl_or_ws << indent_str << " WITH TIES";
         if (limitAfter())
         {
-            ostr << s.nl_or_ws << indent_str << "AFTER ";
+            ostr << s.nl_or_ws << indent_str << " AFTER ";
             formatLimitRangeBoundary(*limitAfter(), ostr, s, state, frame);
             if (limit_after_all)
                 ostr << " ALL";
             if (limitUntil())
             {
-                ostr << s.nl_or_ws << indent_str << "UNTIL ";
+                ostr << s.nl_or_ws << indent_str << " UNTIL ";
                 formatLimitRangeBoundary(*limitUntil(), ostr, s, state, frame);
             }
         }
         else if (limitUntil())
         {
-            ostr << s.nl_or_ws << indent_str << "UNTIL ";
+            ostr << s.nl_or_ws << indent_str << " UNTIL ";
             formatLimitRangeBoundary(*limitUntil(), ostr, s, state, frame);
         }
     }
@@ -645,7 +644,7 @@ void ASTSelectQuery::addTableFunction(const ASTPtr & table_function_ptr)
     table_expression->setOrReplace(table_expression->table_function, table_function_ptr->clone());
     table_expression->reset(table_expression->database_and_table_name);
 
-    if (!table_alias.empty())
+    if (table_alias.empty())
         table_expression->table_function->setAlias(table_alias);
 }
 
@@ -723,7 +722,7 @@ void ASTSelectQuery::normalizeChildrenOrder()
 
     ASTs new_children;
     new_children.reserve(children.size());
-    UnorderedMapWithMemoryTracking<Expression, size_t> new_positions;
+    std::unordered_map<Expression, size_t> new_positions;
 
     for (auto expr : canonical_order)
     {
