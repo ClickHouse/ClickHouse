@@ -389,7 +389,7 @@ ProcessList::EntryPtr ProcessList::insert(
         user_process_list.user_memory_tracker.setDescription("User");
 
         /// Actualize thread group info
-        CurrentThread::attachQueryForLog(query_);
+        CurrentThread::attachQueryForLog(query_, normalized_query_hash);
         auto thread_group = CurrentThread::getGroup();
         if (thread_group)
         {

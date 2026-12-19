@@ -438,6 +438,7 @@ void readJSONString(String & s, ReadBuffer & buf, const JSONFormatSettings & set
 
 void readBackQuotedString(String & s, ReadBuffer & buf);
 bool tryReadBackQuotedString(String & s, ReadBuffer & buf);
+bool tryReadBackQuotedStringWithSQLStyle(String & s, ReadBuffer & buf);
 void readBackQuotedStringWithSQLStyle(String & s, ReadBuffer & buf);
 
 void readStringUntilEOF(String & s, ReadBuffer & buf);

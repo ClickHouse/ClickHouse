@@ -96,7 +96,7 @@ public:
     static void attachInternalProfileEventsQueue(const InternalProfileEventsQueuePtr & queue);
     static InternalProfileEventsQueuePtr getInternalProfileEventsQueue();
 
-    static void attachQueryForLog(const String & query_);
+    static void attachQueryForLog(const String & query_, UInt64 normalized_hash);
     static void attachQuerySecrets(const Strings & secrets);
 
     /// Makes system calls to update ProfileEvents that contain info from rusage and taskstats

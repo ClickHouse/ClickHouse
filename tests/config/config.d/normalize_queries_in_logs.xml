@@ -1,0 +1,3 @@
+<clickhouse>
+    <normalize_queries_in_logs_mode>per_query</normalize_queries_in_logs_mode>
+</clickhouse>

@@ -338,10 +338,10 @@ void ThreadGroup::attachQueryForLog(const String & query_, UInt64 normalized_has
     shared_data.normalized_query_hash = hash;
 }
 
-void ThreadStatus::attachQueryForLog(const String & query_)
+void ThreadStatus::attachQueryForLog(const String & query_, UInt64 normalized_hash)
 {
     local_data.query_for_logs = query_;
-    local_data.normalized_query_hash = normalizedQueryHash(query_, false);
+    local_data.normalized_query_hash = normalized_hash ? normalized_hash : normalizedQueryHash(query_, false);
 
     if (!thread_group)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "No thread group attached to the thread {}", thread_id);
@@ -400,11 +400,11 @@ void CurrentThread::attachQuerySecrets(const Strings & secrets)
     current_thread->attachQuerySecrets(secrets);
 }
 
-void CurrentThread::attachQueryForLog(const String & query_)
+void CurrentThread::attachQueryForLog(const String & query_, UInt64 normalized_hash)
 {
     if (unlikely(!current_thread))
         return;
-    current_thread->attachQueryForLog(query_);
+    current_thread->attachQueryForLog(query_, normalized_hash);
 }
 
 void ThreadStatus::applyGlobalSettings()
