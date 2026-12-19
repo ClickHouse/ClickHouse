@@ -224,6 +224,7 @@ class GSSAcceptorContext;
 struct Settings;
 struct SettingChange;
 class SettingsChanges;
+struct NestedQuerySettings;
 struct SettingsConstraintsAndProfileIDs;
 struct AlterSettingsProfileElements;
 class RemoteHostFilter;
@@ -363,17 +364,6 @@ class SystemAllocatedMemoryHolder;
 using SystemAllocatedMemoryHolderPtr = std::shared_ptr<SystemAllocatedMemoryHolder>;
 
 class QueryMetadataCache;
-class CursorTreeNode;
-using CursorTreeNodePtr = std::shared_ptr<CursorTreeNode>;
-
-/// The cursor that a bounded streaming read of a `MergeTree` table (`STREAM BOUNDED`) advanced to.
-/// It exists only for the incremental refresh of a refreshable materialized view (`APPEND INCREMENTAL`), which
-/// persists it to resume the next refresh. Other streaming queries must not rely on it.
-struct StreamingCursor
-{
-    std::mutex mutex;
-    CursorTreeNodePtr tree;
-};
 using QueryMetadataCachePtr = std::shared_ptr<QueryMetadataCache>;
 using QueryMetadataCacheWeakPtr = std::weak_ptr<QueryMetadataCache>;
 
@@ -886,10 +876,6 @@ protected:
 
     ResetOnCopy<std::shared_ptr<BackupsInMemoryHolder>> backups_in_memory; /// Backups stored in memory (see "BACKUP ... TO Memory()" statement)
 
-    /// Final `STREAM [BOUNDED]` cursor holder (tree + its mutex), shared across `Context::createCopy` so
-    /// parallel reading streams serialize their merges into the one tree.
-    std::shared_ptr<StreamingCursor> streaming_cursor;
-
     QueryExecutionStartedCallback query_execution_started_callback;
 
     /// Use copy constructor or createGlobal() instead
@@ -1370,6 +1356,11 @@ public:
     /// the resolvers, read by the `make_distributed_plan` fallback decision. No-op outside a query.
     void addDistributedPlanLocalObject(DistributedPlanLocalObject::Kind kind, const String & name) const;
     std::shared_ptr<const DistributedPlanLocalObject> getDistributedPlanLocalObject() const;
+    /// For a query context made for a part of the query of `from`.
+    void shareDistributedPlanLocalObject(const Context & from);
+    /// For a part of the query that decides `make_distributed_plan` for itself, e.g. a child of a `Merge` read: a record
+    /// of its own that starts with the entry of the current one.
+    void forkDistributedPlanLocalObject();
 
     /// What the analyses of this query folded its non-deterministic constants to (see `QueryFoldedConstantsCache`).
     /// Null unless automatic parallel replicas consider the query.
@@ -1500,8 +1491,10 @@ public:
     void checkSettingsConstraints(SettingsChanges & changes, SettingSource source);
     void checkSettingsConstraintsForSettingsReset(const std::vector<String> & names, SettingSource source);
     /// Clamping counterpart of `checkSettingsConstraintsForSettingsReset`: reduces `names` to the resets
-    /// allowed by the constraints and returns in `clamped_changes` the assignments replacing the clamped ones.
-    void clampSettingsConstraintsForSettingsReset(std::vector<String> & names, SettingsChanges & clamped_changes, SettingSource source);
+    /// allowed by the constraints and returns in `clamped_changes` the assignments replacing the clamped ones,
+    /// and in `unchanged_names` the allowed resets that keep the current value.
+    void clampSettingsConstraintsForSettingsReset(
+        std::vector<String> & names, SettingsChanges & clamped_changes, std::vector<String> & unchanged_names, SettingSource source);
     /// For the resets of a statement that also changes `profile`: `changes_applied_first` decides their constraints.
     void checkSettingsConstraintsForSettingsReset(const std::vector<String> & names, const SettingsChanges & changes_applied_first, SettingSource source);
     void clampToSettingsConstraints(SettingsChanges & changes, SettingSource source);
@@ -1511,9 +1504,10 @@ public:
     /// execution contexts; an unknown name or an uncastable value throws, as for a top-level clause.
     /// Changes are applied one at a time, each clamped against the settings the preceding ones left, so
     /// that the clause reads last-wins. A change that keeps the value is still applied, so that an explicit
-    /// assignment is not overridden by a `compatibility` in the same clause. Returns the effective changes:
-    /// the ones that survive, with their clamped values.
-    SettingsChanges applyNestedQuerySettingsClamped(const SettingsChanges & changes, const std::vector<String> & default_settings);
+    /// assignment is not overridden by a `compatibility` in the same clause. Returns what took effect:
+    /// the surviving changes with their clamped values (a reset clamped by `MIN` / `MAX` among them, as the
+    /// assignment it became), and the resets the constraints do not refuse.
+    NestedQuerySettings applyNestedQuerySettingsClamped(const SettingsChanges & changes, const std::vector<String> & default_settings);
     void checkMergeTreeSettingsConstraints(const MergeTreeSettings & merge_tree_settings, const SettingsChanges & changes) const;
 
     /// Reset settings to the default in effect for them, which under an active `compatibility` is the value of that version.
@@ -1580,11 +1574,6 @@ public:
 
     std::shared_ptr<BackupsInMemoryHolder> getBackupsInMemory();
     std::shared_ptr<const BackupsInMemoryHolder> getBackupsInMemory() const;
-
-    /// The outer query sets an empty holder before a `STREAM [BOUNDED]` read; the reading sources merge into
-    /// it (under its mutex), and the outer query reads it back.
-    void setStreamingCursor(std::shared_ptr<StreamingCursor> cursor);
-    std::shared_ptr<StreamingCursor> getStreamingCursor() const;
 
     /// I/O formats.
     /// The overloads without FormatSettings exist so that this header does not need its definition.
