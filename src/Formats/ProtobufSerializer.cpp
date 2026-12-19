@@ -1279,12 +1279,20 @@ namespace
             VectorWithMemoryTracking<NumberType> not_found_by_name_values;
             not_found_by_name_values.reserve(enum_data_type->getValues().size());
 
-            /// Find mapping between enum_data_type and protobuf_enum by name (case insensitively),
+            /// Find mapping between enum_data_type and protobuf_enum by name (in the same case first, then case insensitively),
             /// i.e. we add to the mapping
             /// NumberType(enum_data_type) -> "NAME"(enum_data_type) ->
             /// -> "NAME"(protobuf_enum, same name) -> int(protobuf_enum)
             for (const auto & [name, value] : enum_data_type->getValues())
             {
+                if (const auto * enum_value_descriptor = enum_descriptor.FindValueByName(name))
+                    add_to_mapping(value, enum_value_descriptor->number());
+            }
+
+            for (const auto & [name, value] : enum_data_type->getValues())
+            {
+                if (enum_descriptor.FindValueByName(name))
+                    continue;
                 auto it = string_to_protobuf_enum_value_map.find(name);
                 if (it != string_to_protobuf_enum_value_map.end())
                     add_to_mapping(value, it->second);
