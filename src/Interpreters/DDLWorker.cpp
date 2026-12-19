@@ -613,6 +613,8 @@ bool DDLWorker::tryExecuteQuery(DDLTaskBase & task, const ZooKeeperPtr & zookeep
         /// Parallel replicas would send the `SELECT` of `CREATE ... AS SELECT` over the interserver secret, which a replay without a user cannot do.
         if (query_context->getClientInfo().initial_user.empty())
             query_context->setSetting("enable_parallel_replicas", Field{0});
+        if (task.execute_on_single_replica && dynamic_cast<DDLTask *>(&task))
+            query_context->enableDeferredDDLReplicaWait();
 
         /// The initiator refuses such a partition value when the entry does not carry the initiating user, but each host
         /// decides by its own `distributed_ddl_use_initial_user_and_roles` whether to use it. The replicas of a `Replicated`
@@ -660,6 +662,10 @@ bool DDLWorker::tryExecuteQuery(DDLTaskBase & task, const ZooKeeperPtr & zookeep
             if (!txn->isExecuted())
                 txn->commit();
         }
+
+        /// A partition move or a multi-command `ALTER` can submit more work after a replica wait.
+        /// The client receives the deferred error only after the entire statement has been submitted.
+        task.execution_status = query_context->getDDLReplicaWaitStatus();
     }
     catch (const DB::Exception & e)
     {
@@ -702,7 +708,6 @@ bool DDLWorker::tryExecuteQuery(DDLTaskBase & task, const ZooKeeperPtr & zookeep
         return false;
     }
 
-    task.execution_status = ExecutionStatus(0);
     LOG_DEBUG(log, "Executed query: {}", query_to_show_in_logs);
 
     return true;
