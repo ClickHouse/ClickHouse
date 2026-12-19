@@ -14,6 +14,7 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <Databases/DatabasesCommon.h>
 #include <Interpreters/ProcessList.h>
+#include <Interpreters/InsertDependenciesBuilder.h>
 #include <Interpreters/InterpreterInsertQuery.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
@@ -116,6 +117,8 @@ namespace ObjectStorageQueueSetting
     extern const ObjectStorageQueueSettingsUInt32 cleanup_interval_max_ms;
     extern const ObjectStorageQueueSettingsUInt32 cleanup_interval_min_ms;
     extern const ObjectStorageQueueSettingsUInt32 enable_logging_to_queue_log;
+    extern const ObjectStorageQueueSettingsUInt64 input_format_parquet_memory_high_watermark;
+    extern const ObjectStorageQueueSettingsUInt64 input_format_parquet_prefer_block_bytes;
     extern const ObjectStorageQueueSettingsString keeper_path;
     extern const ObjectStorageQueueSettingsObjectStorageQueueMode mode;
     extern const ObjectStorageQueueSettingsObjectStorageQueueBucketingMode bucketing_mode;
@@ -756,7 +759,7 @@ void StorageObjectStorageQueue::rebuildObjectStorageClient(ContextPtr rebuild_co
     /// task keeps using the storage and picks up the new client on its next operation.
     IObjectStorage::ApplyNewSettingsOptions options{.allow_client_change = true, .force_client_rebuild = true};
     object_storage->applyNewSettings(
-        rebuild_context->getConfigRef(), configuration->getTypeName() + ".", rebuild_context, options);
+        rebuild_context->getConfigRefSlow(), configuration->getTypeName() + ".", rebuild_context, options);
 }
 
 void StorageObjectStorageQueue::renameInMemory(const StorageID & new_table_id)
@@ -986,6 +989,11 @@ size_t StorageObjectStorageQueue::getDependencies() const
     return DatabaseCatalog::instance().getReadyDependentViews(getStorageID(), getContext()).size();
 }
 
+bool StorageObjectStorageQueue::isStreamingDisabled() const
+{
+    return getContext()->getS3QueueDisableStreaming();
+}
+
 void StorageObjectStorageQueue::threadFunc(StreamingTask & task, size_t streaming_tasks_index)
 {
     if (shutdown_called)
@@ -1034,7 +1042,7 @@ void StorageObjectStorageQueue::threadFunc(StreamingTask & task, size_t streamin
 
         reschedule_processing_interval_ms = paused_reschedule_period;
     }
-    else if (getContext()->getS3QueueDisableStreaming())
+    else if (isStreamingDisabled())
     {
         static constexpr auto disabled_streaming_reschedule_period = 5000;
 
@@ -1186,10 +1194,6 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
         const auto batch_size_override = max_files_override.get();
         const size_t effective_max_files = batch_size_override.max_files;
 
-        /// FIXME:
-        /// it is possible that MV is dropped just before we start the insert,
-        /// but in this case we would not throw any exception, so
-        /// data will not be inserted anywhere.
         InterpreterInsertQuery interpreter(
             insert,
             queue_context,
@@ -1198,6 +1202,14 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
             /*no_destination=*/ true,
             /*async_insert*/ is_deduplication_v2);
         auto block_io = interpreter.execute();
+
+        /// A chain without views discards the rows, while the batch still commits its files as processed.
+        const auto & insert_dependencies = block_io.pipeline.getResources().insert_dependencies_holders;
+        if (std::ranges::none_of(insert_dependencies, [](const auto & dependencies) { return dependencies && dependencies->isViewsInvolved(); }))
+        {
+            LOG_DEBUG(log, "The dependent views of {} were dropped or detached during the consumption cycle, stopping it", table_id.getNameForLogs());
+            break;
+        }
 
         /// Parse the files with the rights of the table's `SQL SECURITY`; the insert into the views keeps using `queue_context`.
         /// After the insert, which sets the insertion table that the input formats report errors for.
@@ -2244,6 +2256,12 @@ ObjectStorageQueueSettings StorageObjectStorageQueue::getSettings(const ObjectSt
     ObjectStorageQueueSettings settings;
     /// Format settings cannot be altered.
     settings.applyChanges(format_settings_changes);
+    /// `getFormatSettings` caps these by the server memory limit.
+    if (format_settings)
+    {
+        settings[ObjectStorageQueueSetting::input_format_parquet_memory_high_watermark] = format_settings->parquet.memory_high_watermark;
+        settings[ObjectStorageQueueSetting::input_format_parquet_prefer_block_bytes] = format_settings->parquet.prefer_block_bytes;
+    }
     /// If startup() for a table was not called, just use the default queue settings.
     /// The same holds after shutdown(), which drops the metadata handle while `startup_finished` stays set.
     if (!startup_finished && !table_metadata_)
@@ -2482,7 +2500,7 @@ void StorageObjectStorageQueue::waitForPathToBeProcessed(
                 "materialized views and will not consume any files",
                 getStorageID().getNameForLogs());
 
-        if (getContext()->getS3QueueDisableStreaming())
+        if (isStreamingDisabled())
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "Cannot wait for path to be processed: streaming is disabled for {}",
                 getStorageID().getNameForLogs());
