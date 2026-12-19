@@ -5845,7 +5845,9 @@ void Aggregator::createStatesAndFillKeyColumnsWithSingleKey(
     data_variants.without_key = place;
     /// `data_variants` will destroy the states in the destructor until the result columns take them
     data_variants.aggregator = this;
-    data_variants.init(AggregatedDataVariants::Type::without_key);
+    /// Called for every key of in-order aggregation: `init` is too costly there
+    if (data_variants.type != AggregatedDataVariants::Type::without_key)
+        data_variants.init(AggregatedDataVariants::Type::without_key);
 
     fillKeyColumnsWithSingleKey(key_columns, key_row, final_key_columns);
 }
