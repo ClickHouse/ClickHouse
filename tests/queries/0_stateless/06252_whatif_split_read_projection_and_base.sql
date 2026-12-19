@@ -1,0 +1,56 @@
+-- Random settings limits: optimize_use_projections=(1, None)
+
+-- only the second part has the projection, so the optimizer reads it from p_b and the first part from the base table:
+-- EXPLAIN WHATIF reports the baseline of both reads, and it does not estimate a candidate for such a read
+
+DROP TABLE IF EXISTS t2;
+CREATE TABLE t2 (a UInt64, b UInt64, c UInt64) ENGINE = MergeTree ORDER BY a
+SETTINGS index_granularity = 100, index_granularity_bytes = 0, add_minmax_index_for_numeric_columns = 0;
+SYSTEM STOP MERGES t2;
+INSERT INTO t2 SELECT number, number % 100, number FROM numbers(10000);
+ALTER TABLE t2 ADD PROJECTION p_b (SELECT * ORDER BY b);
+INSERT INTO t2 SELECT number, number % 100, number FROM numbers(10000, 10000);
+
+CREATE HYPOTHETICAL INDEX i ON t2 (c) TYPE minmax GRANULARITY 1;
+EXPLAIN WHATIF SELECT * FROM t2 WHERE b = 42;
+DROP HYPOTHETICAL INDEX i ON t2;
+
+CREATE HYPOTHETICAL PROJECTION p_c ON t2 (SELECT * ORDER BY c);
+EXPLAIN WHATIF SELECT * FROM t2 WHERE b = 42;
+
+-- two reads of the table still fail: one read from p_b and one from the base table, and two reads of the base table
+EXPLAIN WHATIF SELECT * FROM t2 WHERE b = 42 AND a >= 10000 UNION ALL SELECT * FROM t2 WHERE a < 100; -- { serverError NOT_IMPLEMENTED }
+EXPLAIN WHATIF SELECT * FROM t2 AS x JOIN t2 AS y ON x.a = y.a WHERE x.a < 100; -- { serverError NOT_IMPLEMENTED }
+
+-- a materialized CTE that the query reads twice gets its plan during optimization, so one read becomes two here too:
+-- the read of t2 from p_b and the read of another table
+DROP TABLE IF EXISTS t3;
+CREATE TABLE t3 (x UInt64) ENGINE = MergeTree ORDER BY x;
+INSERT INTO t3 SELECT number FROM numbers(100);
+SET enable_materialized_cte = 1;
+EXPLAIN WHATIF WITH c AS MATERIALIZED (SELECT x FROM t3) SELECT a FROM t2 WHERE b = 42 AND a >= 10000 UNION ALL SELECT x FROM c UNION ALL SELECT x FROM c; -- { serverError NOT_IMPLEMENTED }
+-- or the read of t2 from p_b and the read of the base table of t2 in the CTE
+EXPLAIN WHATIF WITH c AS MATERIALIZED (SELECT a FROM t2 WHERE a < 100) SELECT a FROM t2 WHERE b = 42 AND a >= 10000 UNION ALL SELECT a FROM c UNION ALL SELECT a FROM c; -- { serverError NOT_IMPLEMENTED }
+-- or both reads are in the CTE, and the query reads nothing else
+EXPLAIN WHATIF WITH c AS MATERIALIZED (SELECT a FROM t2 WHERE b = 42 AND a >= 10000 UNION ALL SELECT a FROM t2 WHERE a < 100) SELECT * FROM c AS x JOIN c AS y ON x.a = y.a; -- { serverError NOT_IMPLEMENTED }
+
+-- a TimeSeries table gets the read of its inner table during optimization too: the read of t2 from p_b and that read
+SET allow_experimental_time_series_table = 1;
+DROP TABLE IF EXISTS ts;
+CREATE TABLE ts ENGINE = TimeSeries;
+INSERT INTO ts (metric_name, tags, samples) VALUES ('42', map(), [(toDateTime64(100, 3), 10.)]);
+EXPLAIN WHATIF SELECT toString(a) FROM t2 WHERE b = 42 AND a >= 10000 UNION ALL SELECT metric_name FROM ts; -- { serverError NOT_IMPLEMENTED }
+-- or both reads are in an `IN` subquery, and the query reads no table outside it
+SET rewrite_in_to_join = 0;
+EXPLAIN WHATIF SELECT 1 WHERE '42' IN (SELECT toString(a) FROM t2 WHERE b = 42 AND a >= 10000 UNION ALL SELECT metric_name FROM ts); -- { serverError NOT_IMPLEMENTED }
+
+-- the `minmax_count` projection removes the read of t3 during optimization, and the reads to estimate become the two reads of t2 in the `IN` subquery
+SET optimize_use_implicit_projections = 1;
+EXPLAIN WHATIF SELECT max(x) FROM t3 HAVING max(x) IN (SELECT a FROM t2 WHERE b = 42 AND a >= 10000 UNION ALL SELECT a FROM t2 WHERE a < 100); -- { serverError NOT_IMPLEMENTED }
+
+-- an `IN` subquery that reads another table does not change the split read of t2
+EXPLAIN WHATIF SELECT * FROM t2 WHERE b = 42 AND b IN (SELECT x FROM t3) AND b IN (SELECT toUInt64(metric_name) FROM ts);
+
+DROP TABLE ts;
+DROP TABLE t3;
+DROP TABLE t2;
