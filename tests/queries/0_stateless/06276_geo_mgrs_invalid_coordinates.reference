@@ -1,0 +1,8 @@
+-- a non-finite longitude or latitude is rejected
+-- a latitude outside the domain [-80, 84] is rejected
+-- a longitude outside the range [-180, 180] is rejected
+-- the endpoints of both documented ranges are inside the domain and encode
+-180	0	1NAA
+0	-80	31CDM
+0	84	31XDP
+180	0	60NZF

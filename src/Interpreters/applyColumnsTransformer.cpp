@@ -117,7 +117,7 @@ void applyColumnsExceptTransformer(const ASTColumnsExceptTransformer & transform
 
         for (auto it = nodes.begin(); it != nodes.end();)
         {
-            if (const auto * id = it->get()->as<ASTIdentifier>())
+            if (const auto * id = (*it)->as<ASTIdentifier>())
             {
                 auto expected_column = expected_columns.find(id->shortName());
                 if (expected_column != expected_columns.end())
@@ -136,7 +136,7 @@ void applyColumnsExceptTransformer(const ASTColumnsExceptTransformer & transform
 
         for (auto it = nodes.begin(); it != nodes.end();)
         {
-            if (auto * id = it->get()->as<ASTIdentifier>())
+            if (auto * id = (*it)->as<ASTIdentifier>())
             {
                 if (RE2::PartialMatch(id->shortName(), *regexp))
                 {
