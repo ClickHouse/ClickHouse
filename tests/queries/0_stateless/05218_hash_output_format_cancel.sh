@@ -1,24 +1,30 @@
 #!/usr/bin/env bash
 # Tags: no-parallel
+# no-parallel: the failpoint is server-wide and fires once, in the first query that reaches it.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# `FORMAT Hash` applied by `clickhouse client` (TCP) is rendered on the client
-# side, so the query must go over HTTP for the server to run the
-# `HashOutputFormat` processor. The failpoint cancels the query in place, the
-# same way `KILL QUERY` does, and the per-row cancellation check in
-# `HashOutputFormat::consume` throws `QUERY_WAS_CANCELLED`.
+# `clickhouse client` applies `FORMAT Hash` on its own side, so the query goes over HTTP,
+# where the server runs the `HashOutputFormat` processor.
+# `max_block_size` equal to the row count clamps `numbers` to one stream, so the whole
+# result arrives as one chunk of 10 rows.
+QUERY="SELECT number, toString(number) FROM numbers(10) FORMAT Hash SETTINGS max_block_size = 10"
+
+# Without the failpoint the query returns the hash.
+${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}" -d "${QUERY}" | grep -c -x -E '[0-9a-f]{32}'
+
+# The failpoint cancels the query at the sixth row of the chunk, the same way `KILL QUERY` does.
+# The cancellation check inside the row loop of `HashOutputFormat::consume` throws at the next row,
+# and its message tells how many rows were hashed. If the whole chunk were hashed first, the executor
+# would report a plain "Query was cancelled" after `consume` returns, so the row count shows that the
+# loop was left in the middle of the chunk.
 ${CLICKHOUSE_CLIENT} --query "SYSTEM ENABLE FAILPOINT hash_output_format_cancel_mid_loop"
 
-# `max_block_size` equal to the row count clamps `numbers` to one stream, so the whole
-# result arrives as one chunk and only the per-row cancellation check can leave the row
-# loop early. Without it the whole chunk would be hashed before the cancellation becomes
-# visible, and the statement would complete instead of failing.
-URL="${CLICKHOUSE_PORT_HTTP_PROTO}://${CLICKHOUSE_HOST}:${CLICKHOUSE_PORT_HTTP}/"
-OUTPUT=$(curl -sS -X POST "$URL" --data "SELECT number, toString(number) FROM numbers(10) FORMAT Hash SETTINGS max_block_size = 10")
-
-echo "$OUTPUT" | grep -q "QUERY_WAS_CANCELLED"
+${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}" -d "${QUERY}" | grep -o -E 'Query was cancelled[^.]*|QUERY_WAS_CANCELLED'
 
 ${CLICKHOUSE_CLIENT} --query "SYSTEM DISABLE FAILPOINT hash_output_format_cancel_mid_loop"
+
+# The failpoint fired once, so the same query completes again.
+${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}" -d "${QUERY}" | grep -c -x -E '[0-9a-f]{32}'

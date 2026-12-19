@@ -45,8 +45,11 @@ void HashOutputFormat::consume(Chunk chunk)
     for (size_t i = 0, rows = chunk.getNumRows(); i < rows; ++i)
     {
         /// Check for cancellation periodically, use throw instead of return.
+        /// The message tells how far the loop got. This is what distinguishes a cancellation noticed here
+        /// from the one that the executor reports by itself after `consume` has hashed the whole chunk
+        /// (a plain "Query was cancelled"), and the test relies on it.
         if (isCancelled())
-            throw Exception(ErrorCodes::QUERY_WAS_CANCELLED, "Query was cancelled");
+            throw Exception(ErrorCodes::QUERY_WAS_CANCELLED, "Query was cancelled after hashing {} of {} rows of a block", i, rows);
 
         if (i == 5)
         {
