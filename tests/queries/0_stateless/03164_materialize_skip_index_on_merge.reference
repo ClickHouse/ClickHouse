@@ -7,7 +7,7 @@ Skip
 Name: idx_b
 Granules: 6/6
 default	tab	idx_a	430
-default	tab	idx_b	78
+default	tab	idx_b	80
 Merge with materialize_skip_indexes_on_merge = 1
 20
 Skip
@@ -28,7 +28,7 @@ Skip
 Name: idx_b
 Granules: 6/6
 default	tab	idx_a	430
-default	tab	idx_b	78
+default	tab	idx_b	80
 Merge after resetting materialize_skip_indexes_on_merge to default
 40
 Skip
@@ -38,4 +38,4 @@ Skip
 Name: idx_b
 Granules: 12/12
 default	tab	idx_a	441
-default	tab	idx_b	127
+default	tab	idx_b	129
