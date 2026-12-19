@@ -2,6 +2,9 @@
 
 #include <Processors/TTL/ITTLAlgorithm.h>
 
+#include <functional>
+#include <optional>
+
 namespace DB
 {
 
@@ -11,6 +14,9 @@ namespace DB
 class TTLColumnAlgorithm final : public ITTLAlgorithm
 {
 public:
+    /// Returns the expression of the default of the column and the name of its result, or a null expression if the column has none.
+    using DefaultExpressionBuilder = std::function<std::pair<ExpressionActionsPtr, String>()>;
+
     TTLColumnAlgorithm(
         const TTLExpressions & ttl_expressions_,
         const TTLDescription & description_,
@@ -18,8 +24,7 @@ public:
         time_t current_time_,
         bool force_,
         const String & column_name_,
-        const ExpressionActionsPtr & default_expression_,
-        const String & default_column_name_,
+        DefaultExpressionBuilder build_default_expression_,
         bool is_compact_part_,
         bool shares_nested_offsets_
     );
@@ -31,9 +36,12 @@ public:
     static ColumnPtr createArraysOfDefaults(const IDataType & type, const IColumn & column_with_sizes);
 
 private:
+    ColumnPtr executeDefaultExpression(const Block & block);
+
     const String column_name;
-    const ExpressionActionsPtr default_expression;
-    const String default_column_name;
+    /// Called on the first expired value, so a default that cannot be built fails only a merge that resets the column.
+    const DefaultExpressionBuilder build_default_expression;
+    std::optional<std::pair<ExpressionActionsPtr, String>> default_expression;
 
     bool is_fully_empty = true;
     bool is_compact_part;
