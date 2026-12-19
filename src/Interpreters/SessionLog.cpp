@@ -166,6 +166,17 @@ ColumnsDescription SessionLogElement::getColumnsDescription()
         {"tls_sni", lc_string_datatype,
             "The server name that the client asked for in the Server Name Indication (SNI) extension of the TLS handshake. "
             "It shows which host name the client used to address the server. Empty if the connection was not secure or the client sent no SNI."},
+        {"tls_version", lc_string_datatype,
+            "The TLS protocol version negotiated on the connection that tried to log in, for example `TLSv1.3`. "
+            "Empty if the connection was not secure or did not come through the native TCP or HTTP interface."},
+        {"tls_cipher", lc_string_datatype,
+            "The TLS cipher suite negotiated on the connection that tried to log in, in the notation of OpenSSL, "
+            "for example `TLS_AES_128_GCM_SHA256` for TLS 1.3 or `ECDHE-RSA-AES128-GCM-SHA256` for TLS 1.2. "
+            "Empty if the connection was not secure or did not come through the native TCP or HTTP interface."},
+        {"tls_group", lc_string_datatype,
+            "The group used for the key exchange of the TLS handshake on the connection that tried to log in, in the notation of OpenSSL, "
+            "for example `X25519MLKEM768` or `secp384r1`. Empty if the connection was not secure, did not come through the native TCP "
+            "or HTTP interface, or used a key exchange without a group, such as the RSA key exchange of TLS 1.2."},
         {"http_host", lc_string_datatype,
             "HTTP header `Host` of the HTTP request that logged in. It shows which host name (and, possibly, port) the client used to address the server. "
             "Empty if the login was not over HTTP."},
@@ -245,6 +256,9 @@ void SessionLogElement::appendToBlock(MutableColumns & columns) const
     }
 
     columns[i++]->insertData(client_info.tls_sni.data(), client_info.tls_sni.length());
+    columns[i++]->insertData(client_info.tls_version.data(), client_info.tls_version.length());
+    columns[i++]->insertData(client_info.tls_cipher.data(), client_info.tls_cipher.length());
+    columns[i++]->insertData(client_info.tls_group.data(), client_info.tls_group.length());
     columns[i++]->insertData(client_info.http_host.data(), client_info.http_host.length());
 }
 
