@@ -1,0 +1,36 @@
+p_subquery	SELECT b, sum(a) WHERE a IN (SELECT number FROM numbers(10) ORDER BY 1 DESC LIMIT 2) GROUP BY 1
+p_tuple	SELECT (a % 2, b), count() GROUP BY 1
+t_alias	SELECT CAST(user_id, \'String\') AS user_id GROUP BY user_id	['CAST(user_id, \'String\')']
+t_alter	SELECT b, sum(a), count() GROUP BY b	['b']
+t_create	SELECT a % 3, b, count() GROUP BY a % 3, b	['modulo(a, 3)','b']
+t_star	SELECT *, count() GROUP BY a, b	['a','b']
+t_alias	SELECT CAST(user_id, \'String\') AS user_id GROUP BY user_id	['CAST(user_id, \'String\')']
+t_alter	SELECT b, sum(a), count() GROUP BY b	['b']
+t_create	SELECT a % 3, b, count() GROUP BY a % 3, b	['modulo(a, 3)','b']
+t_star	SELECT *, count() GROUP BY a, b	['a','b']
+t_alias	2	1
+t_alter	2	1
+t_create	2	1
+t_star	2	1
+0	37	12
+1	29	11
+2	27	10
+0	0	6
+0	1	5
+0	2	2
+1	0	2
+1	1	4
+1	2	4
+2	0	4
+2	1	2
+2	2	4
+0
+1
+2
+3
+4
+5
+6
+0	0	2
+0	1	2
+0	2	1
