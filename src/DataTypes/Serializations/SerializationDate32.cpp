@@ -1,4 +1,5 @@
 #include <Common/SipHash.h>
+#include <Formats/FormatSettings.h>
 #include <DataTypes/Serializations/SerializationDate32.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
@@ -6,6 +7,7 @@
 #include <Columns/ColumnsNumber.h>
 
 #include <Common/assert_cast.h>
+#include <Common/DateLUTImpl.h>
 
 namespace DB
 {
