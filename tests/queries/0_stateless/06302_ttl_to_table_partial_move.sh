@@ -6,7 +6,8 @@
 #   no-shared-merge-tree: the rule is run by `StorageMergeTree` and `StorageReplicatedMergeTree` only.
 
 # A move of `TTL ... TO TABLE` that is stopped by `SYSTEM STOP MOVES` before its commit does not commit. On
-# `ReplicatedMergeTree`, a replica without the executor node does not move.
+# `ReplicatedMergeTree`, a replica without the executor node does not move. A row that has not expired, inserted into a
+# partition after its move was scheduled, stops the move.
 # A move of `TTL ... TO TABLE` that fails after the destination got the rows leaves them in both tables. The rule does
 # not move that partition again, so the destination has one copy, and it keeps moving the other partitions.
 
@@ -38,6 +39,13 @@ function wait_for()
     echo "Timeout waiting for '$1' to return '$2'"
 }
 
+# Waits until the resumed move has returned, before `SYSTEM START MOVES` lets it go on. No move is scheduled while
+# moves are stopped.
+function wait_for_moves_to_finish()
+{
+    wait_for "SELECT value FROM system.metrics WHERE metric = 'BackgroundMovePoolTask'" 0
+}
+
 echo "a move stopped before its commit does not commit (MergeTree)"
 $CLIENT -q "
     CREATE TABLE dst_stop (d Date, x UInt64) ENGINE = MergeTree PARTITION BY d ORDER BY x;
@@ -49,6 +57,9 @@ $CLIENT -q "
     SYSTEM WAIT FAILPOINT mt_move_partition_pause_before_commit PAUSE;
     SYSTEM STOP MOVES src_stop;
     SYSTEM NOTIFY FAILPOINT mt_move_partition_pause_before_commit;
+"
+wait_for_moves_to_finish
+$CLICKHOUSE_CLIENT -q "
     SYSTEM ENABLE FAILPOINT ttl_to_table_pause_before_move;
     SYSTEM START MOVES src_stop;
     SYSTEM WAIT FAILPOINT ttl_to_table_pause_before_move PAUSE;
@@ -101,6 +112,9 @@ $CLICKHOUSE_CLIENT -q "
     SYSTEM STOP MOVES src_stop_r1;
     SYSTEM STOP MOVES src_stop_r2;
     SYSTEM NOTIFY FAILPOINT rmt_move_partition_pause_before_commit;
+"
+wait_for_moves_to_finish
+$CLICKHOUSE_CLIENT -q "
     SYSTEM ENABLE FAILPOINT ttl_to_table_pause_before_move;
     SYSTEM START MOVES src_stop_r1;
     SYSTEM START MOVES src_stop_r2;
@@ -123,6 +137,70 @@ $CLICKHOUSE_CLIENT -q "
     DROP TABLE src_stop_r2 SYNC;
     DROP TABLE dst_stop_r1 SYNC;
     DROP TABLE dst_stop_r2 SYNC;
+"
+
+# 20200101 is scheduled first and gets a row that has not expired while the move waits. 20200102 is moved after it.
+echo "a row that has not expired, inserted after the move was scheduled, stops it (MergeTree)"
+$CLIENT -q "
+    CREATE TABLE dst_late (d Date, ts DateTime, x UInt64) ENGINE = MergeTree PARTITION BY d ORDER BY x;
+    CREATE TABLE src_late (d Date, ts DateTime, x UInt64) ENGINE = MergeTree PARTITION BY d ORDER BY x
+        TTL ts + INTERVAL 1 DAY TO TABLE dst_late;
+    SYSTEM STOP MOVES src_late;
+    INSERT INTO src_late VALUES ('2020-01-01', '2020-01-01 00:00:00', 1), ('2020-01-02', '2020-01-02 00:00:00', 3);
+    SYSTEM ENABLE FAILPOINT ttl_to_table_pause_before_move;
+    SYSTEM START MOVES src_late;
+    SYSTEM WAIT FAILPOINT ttl_to_table_pause_before_move PAUSE;
+    INSERT INTO src_late VALUES ('2020-01-01', now() + INTERVAL 1000 DAY, 2);
+    SYSTEM NOTIFY FAILPOINT ttl_to_table_pause_before_move;
+"
+wait_for "SELECT has(groupArray(x), 3) FROM dst_late" 1
+$CLICKHOUSE_CLIENT -q "
+    SELECT 'src', groupArraySorted(10)(x) FROM src_late;
+    SELECT 'dst', groupArraySorted(10)(x) FROM dst_late;
+    DROP TABLE src_late SYNC;
+    DROP TABLE dst_late SYNC;
+"
+
+echo "a row that has not expired, inserted after the move was scheduled, stops it (ReplicatedMergeTree)"
+# The executor processes its queue before the move goes on, so the move checks the rows, not the queue.
+$CLIENT -q "
+    CREATE TABLE dst_late_r1 (d Date, ts DateTime, x UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/tables/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/ttl_dst_late', 'r1') PARTITION BY d ORDER BY x;
+    CREATE TABLE dst_late_r2 (d Date, ts DateTime, x UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/tables/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/ttl_dst_late', 'r2') PARTITION BY d ORDER BY x;
+    CREATE TABLE src_late_r1 (d Date, ts DateTime, x UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/tables/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/ttl_src_late', 'r1') PARTITION BY d ORDER BY x
+        TTL ts + INTERVAL 1 DAY TO TABLE dst_late_r1;
+    CREATE TABLE src_late_r2 (d Date, ts DateTime, x UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/tables/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/ttl_src_late', 'r2') PARTITION BY d ORDER BY x
+        TTL ts + INTERVAL 1 DAY TO TABLE dst_late_r1;
+    SYSTEM STOP MERGES src_late_r1;
+    SYSTEM STOP MERGES src_late_r2;
+    SYSTEM STOP MOVES src_late_r1;
+    SYSTEM STOP MOVES src_late_r2;
+    INSERT INTO src_late_r1 VALUES ('2020-01-01', '2020-01-01 00:00:00', 1), ('2020-01-02', '2020-01-02 00:00:00', 3);
+    SYSTEM SYNC REPLICA src_late_r2;
+    SYSTEM ENABLE FAILPOINT ttl_to_table_pause_before_move;
+    SYSTEM START MOVES src_late_r1;
+    SYSTEM START MOVES src_late_r2;
+    SYSTEM WAIT FAILPOINT ttl_to_table_pause_before_move PAUSE;
+"
+executor=$($CLICKHOUSE_CLIENT -q "SELECT value FROM system.zookeeper WHERE path = '/clickhouse/tables/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/ttl_src_late' AND name = 'ttl_to_table_executor'")
+other=r1
+[ "$executor" == "r1" ] && other=r2
+$CLIENT -q "
+    INSERT INTO src_late_$executor VALUES ('2020-01-01', now() + INTERVAL 1000 DAY, 2);
+    SYSTEM SYNC REPLICA src_late_$executor;
+    SYSTEM NOTIFY FAILPOINT ttl_to_table_pause_before_move;
+"
+wait_for "SELECT has(groupArray(x), 3) FROM dst_late_r1" 1
+$CLICKHOUSE_CLIENT -q "
+    SYSTEM SYNC REPLICA src_late_$other;
+    SYSTEM SYNC REPLICA dst_late_r2;
+    SELECT 'src of the executor', groupArraySorted(10)(x) FROM src_late_$executor;
+    SELECT 'src of the other replica', groupArraySorted(10)(x) FROM src_late_$other;
+    SELECT 'dst_r1', groupArraySorted(10)(x) FROM dst_late_r1;
+    SELECT 'dst_r2', groupArraySorted(10)(x) FROM dst_late_r2;
+    DROP TABLE src_late_r1 SYNC;
+    DROP TABLE src_late_r2 SYNC;
+    DROP TABLE dst_late_r1 SYNC;
+    DROP TABLE dst_late_r2 SYNC;
 "
 
 echo "MergeTree"

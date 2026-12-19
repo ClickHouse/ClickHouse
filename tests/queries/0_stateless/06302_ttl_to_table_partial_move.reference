@@ -5,6 +5,14 @@ only the executor moves, and a move stopped before its commit does not commit (R
 while the executor waits	0	0
 stopped before commit	2	0	0
 after START MOVES	0	2	2
+a row that has not expired, inserted after the move was scheduled, stops it (MergeTree)
+src	[1,2]
+dst	[3]
+a row that has not expired, inserted after the move was scheduled, stops it (ReplicatedMergeTree)
+src of the executor	[1,2]
+src of the other replica	[1,2]
+dst_r1	[3]
+dst_r2	[3]
 MergeTree
 src	[1]
 dst	[1,2]
