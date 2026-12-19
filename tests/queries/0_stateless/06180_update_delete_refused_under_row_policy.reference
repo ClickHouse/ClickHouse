@@ -1,0 +1,47 @@
+--- the table of the mutation is restricted for the user
+1
+(ACCESS_DENIED)
+(ACCESS_DENIED)
+(ACCESS_DENIED)
+(ACCESS_DENIED)
+--- a subquery reads a table that is restricted for the user
+(ACCESS_DENIED)
+(ACCESS_DENIED)
+(ACCESS_DENIED)
+(ACCESS_DENIED)
+--- a subquery reads the restricted table through something else
+(ACCESS_DENIED)
+(ACCESS_DENIED)
+(ACCESS_DENIED)
+(ACCESS_DENIED)
+(ACCESS_DENIED)
+(ACCESS_DENIED)
+--- on a cluster
+(ACCESS_DENIED)
+(ACCESS_DENIED)
+(ACCESS_DENIED)
+--- nothing has changed
+1	a	visible
+2	b	hidden
+1	one
+2	two
+3	three
+4	four
+--- mutations that do not work with the restricted rows
+from a table
+from a table as a set
+from a view
+from a merge
+from a function
+from an expression
+from a view of a definer with 2 rows
+1	from a view of a definer with 2 rows
+4	four
+--- a lightweight update is executed by the query of the user, so its subqueries read only the rows of the user
+1	one
+3	three
+4	sees [\'visible\']
+--- a user whom no row policy restricts
+1	a	visible
+2	b	changed
+4	changed

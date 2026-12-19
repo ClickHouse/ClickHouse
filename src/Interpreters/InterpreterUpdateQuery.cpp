@@ -164,6 +164,7 @@ BlockIO InterpreterUpdateQuery::execute()
             const auto & captured_update = captured_query_ptr->as<const ASTUpdateQuery &>();
             const auto default_database = captured_update.getDatabase().empty() ? cluster_default_database : captured_update.getDatabase();
             checkNoRowPolicyForSetOperands(captured_query_ptr, default_database, context, throw_if_unresolved);
+            checkNoRowPolicyForMutationOnCluster(captured_query_ptr, default_database, captured_update.getTable(), context, /*check_subqueries=*/ throw_if_unresolved);
         };
         return executeDDLQueryOnCluster(query_ptr, getContext(), params);
     }
@@ -186,6 +187,13 @@ BlockIO InterpreterUpdateQuery::execute()
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Lightweight updates are not supported. {}", supports.error().text);
 
     checkNoRowPolicyForSetOperands(query_ptr, table_id.database_name, getContext());
+    checkNoRowPolicyForMutatedTable(table_id.database_name, table_id.table_name, getContext());
+    /// The subqueries of a lightweight update are executed by this query, with the row policies of the user.
+    /// But the other replicas of a `Replicated` database replay the entry without the user, and their subqueries
+    /// read all rows. So the initiator checks the subqueries in its own run of the entry, which is made as the
+    /// submitting user: the other replicas run only the entries that have succeeded there.
+    if (getContext()->getZooKeeperMetadataTransaction())
+        checkNoRowPolicyForMutationSubqueries(query_ptr, table_id.database_name, getContext());
 
     DatabasePtr database = DatabaseCatalog::instance().getDatabase(table_id.database_name);
     if (database->shouldReplicateQuery(getContext(), query_ptr))

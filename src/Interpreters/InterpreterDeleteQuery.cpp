@@ -111,7 +111,10 @@ BlockIO InterpreterDeleteQuery::execute()
         throw Exception(ErrorCodes::QUERY_IS_PROHIBITED, "Delete queries are prohibited");
 
     if (delete_query.cluster.empty())
+    {
         checkNoRowPolicyForSetOperands(query_ptr, table_id.database_name, getContext());
+        checkNoRowPolicyForMutatedTable(table_id.database_name, table_id.table_name, getContext());
+    }
 
     DatabasePtr database = DatabaseCatalog::instance().getDatabase(table_id.database_name);
     if (database->shouldReplicateQuery(getContext(), query_ptr))
@@ -185,6 +188,7 @@ BlockIO InterpreterDeleteQuery::execute()
         auto validation_context = Context::createCopy(getContext());
         validation_context->setAnalyzingBackgroundExpressions(true);
         MutationsInterpreter(table, metadata_snapshot, mutation_commands, validation_context, mutation_settings).validate();
+        checkNoRowPolicyForValidatedMutation(mutation_commands, table, validation_context);
         getContext()->onQueryExecutionStarted();
         table->mutate(mutation_commands, getContext());
         return {};
@@ -230,6 +234,7 @@ BlockIO InterpreterDeleteQuery::execute()
             params.additional_access_check = [captured_query_ptr = query_ptr, table_id, context = getContext()](const String &, bool throw_if_unresolved)
             {
                 checkNoRowPolicyForSetOperands(captured_query_ptr, table_id.database_name, context, throw_if_unresolved);
+                checkNoRowPolicyForMutationOnCluster(captured_query_ptr, table_id.database_name, table_id.table_name, context, /*check_subqueries=*/ throw_if_unresolved);
             };
             return executeDDLQueryOnCluster(query_ptr, getContext(), params);
         }

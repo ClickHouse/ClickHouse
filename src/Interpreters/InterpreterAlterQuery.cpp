@@ -684,6 +684,7 @@ BlockIO runCommandSegments(CommandSegments & segments, const StoragePtr & table,
                 auto validation_context = Context::createCopy(context);
                 validation_context->setAnalyzingBackgroundExpressions(true);
                 MutationsInterpreter(table, metadata_snapshot, *mutation_commands, validation_context, mutation_settings).validate();
+                checkNoRowPolicyForValidatedMutation(*mutation_commands, table, validation_context);
                 context->onQueryExecutionStarted();
                 table->mutate(*mutation_commands, context);
             }
@@ -856,7 +857,10 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
             {
                 const auto & command = child->as<const ASTAlterCommand &>();
                 if (command.type == ASTAlterCommand::DELETE || command.type == ASTAlterCommand::UPDATE)
+                {
                     checkNoRowPolicyForSetOperands(child, default_database, context, throw_if_unresolved);
+                    checkNoRowPolicyForMutationOnCluster(child, default_database, captured_alter.getTable(), context, /*check_subqueries=*/ throw_if_unresolved);
+                }
             }
 
             /// The hosts run the entry without the user, so the row policy is checked here before the entry is enqueued.
@@ -903,6 +907,7 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
         {
             run_as_submitting_user = true;
             checkNoRowPolicyForSetOperands(child, table_id.database_name, getContext());
+            checkNoRowPolicyForMutatedTable(table_id.database_name, table_id.table_name, getContext());
         }
         else if (command.type == ASTAlterCommand::MODIFY_SETTING && command.settings_changes
             && (DiskFromAST::usesCustomDisk(command.settings_changes->ptr(), getContext())
