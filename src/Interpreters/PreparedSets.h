@@ -233,8 +233,9 @@ public:
     /// it. The following `build` call must skip the cache: a cached set has no values.
     void prepareForDistributedPlan(const ContextPtr & context);
 
-    /// `keep_elements`: the caller needs the values of the set after it is built, see `Set::fillSetElements`.
-    void buildSetInplace(const ContextPtr & context, bool keep_elements = false);
+    /// `keep_elements_within_limits`: if set, the set keeps its elements, up to these limits: the caller needs them after the set is
+    /// built, see `Set::fillSetElements`.
+    void buildSetInplace(const ContextPtr & context, const std::optional<SizeLimits> & keep_elements_within_limits = {});
 
     [[nodiscard]] const QueryTreeNodePtr & getQueryTree() const { return query_tree; }
     QueryTreeNodePtr detachQueryTree() { return std::move(query_tree); }

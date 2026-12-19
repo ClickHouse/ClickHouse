@@ -71,7 +71,11 @@ namespace ErrorCodes
 namespace VirtualColumnUtils
 {
 
-static bool buildSetsForDagImpl(const ActionsDAG & dag, const ContextPtr & context, bool ordered, bool keep_set_elements = false)
+static bool buildSetsForDagImpl(
+    const ActionsDAG & dag,
+    const ContextPtr & context,
+    bool ordered,
+    const std::optional<SizeLimits> & keep_set_elements_within_limits = {})
 {
     bool all_sets_are_ready = true;
 
@@ -90,7 +94,7 @@ static bool buildSetsForDagImpl(const ActionsDAG & dag, const ContextPtr & conte
                         if (ordered)
                             set_from_subquery->buildOrderedSetInplace(context);
                         else
-                            set_from_subquery->buildSetInplace(context, keep_set_elements);
+                            set_from_subquery->buildSetInplace(context, keep_set_elements_within_limits);
                     }
 
                     /// The set can stay unbuilt: an in-place build is a no-op once the subquery plan has been
@@ -106,9 +110,10 @@ static bool buildSetsForDagImpl(const ActionsDAG & dag, const ContextPtr & conte
     return all_sets_are_ready;
 }
 
-bool buildSetsForDAG(const ActionsDAG & dag, const ContextPtr & context, bool keep_set_elements)
+bool buildSetsForDAG(
+    const ActionsDAG & dag, const ContextPtr & context, const std::optional<SizeLimits> & keep_set_elements_within_limits)
 {
-    return buildSetsForDagImpl(dag, context, /* ordered = */ false, keep_set_elements);
+    return buildSetsForDagImpl(dag, context, /* ordered = */ false, keep_set_elements_within_limits);
 }
 
 void buildSetsForDAGExcludingGlobalIn(const ActionsDAG & dag, const ContextPtr & context)
@@ -172,9 +177,10 @@ void buildSetsForDAGKeepingElements(const ActionsDAG & dag, const ContextPtr & c
     buildSetsForDagImpl(dag, context, /* ordered = */ false);
 }
 
-ExpressionActionsPtr buildFilterExpression(ActionsDAG dag, ContextPtr context, bool keep_set_elements)
+ExpressionActionsPtr
+buildFilterExpression(ActionsDAG dag, ContextPtr context, const std::optional<SizeLimits> & keep_set_elements_within_limits)
 {
-    buildSetsForDAG(dag, context, keep_set_elements);
+    buildSetsForDAG(dag, context, keep_set_elements_within_limits);
     return std::make_shared<ExpressionActions>(std::move(dag), ExpressionActionsSettings(context));
 }
 

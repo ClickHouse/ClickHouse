@@ -22,6 +22,10 @@ virtual column
 as big as max_rows_to_transfer
 100
 1
+PREWHERE, bigger than max_rows_to_transfer
+42858
+1
+1
 bigger than max_rows_to_transfer
 100
 1
