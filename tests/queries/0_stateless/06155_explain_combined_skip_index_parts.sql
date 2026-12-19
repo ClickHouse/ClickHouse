@@ -8,7 +8,7 @@ CREATE TABLE combined_skip_index_explain
     INDEX ib b TYPE minmax GRANULARITY 1
 )
 ENGINE = MergeTree PARTITION BY intDiv(k, 64) ORDER BY k
-SETTINGS index_granularity = 8, index_granularity_bytes = 0,
+SETTINGS index_granularity = 8, index_granularity_bytes = '10Mi',
     add_minmax_index_for_numeric_columns = 0, auto_statistics_types = '';
 
 INSERT INTO combined_skip_index_explain SELECT number, number, number FROM numbers(128);
