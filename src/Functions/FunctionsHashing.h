@@ -56,6 +56,7 @@
 
 #if USE_X86_64_MULTITARGET_CODE
 #include <immintrin.h>
+#include <base/simd.h>
 #endif
 
 /// Hash functions are built on wrapping arithmetic: multiplications by large odd constants,
@@ -1165,47 +1166,56 @@ private:
 X86_64_V4_FUNCTION_SPECIFIC_ATTRIBUTE inline size_t
 murmurHash64AShortStrings(const char * chars, const UInt64 * offsets, size_t num_rows, UInt64 seed, UInt64 * hashes)
 {
-    const __m512i eight = _mm512_set1_epi64(8);
     for (size_t i = 0; i + 8 <= num_rows; i += 8)
-        if (_mm512_cmpge_epu64_mask(_mm512_sub_epi64(_mm512_loadu_si512(offsets + i), _mm512_loadu_si512(offsets + i - 1)), eight))
+    {
+        UInt64x8 begins;
+        UInt64x8 ends;
+        SIMD::load(begins, offsets + i - 1);
+        SIMD::load(ends, offsets + i);
+        if (SIMD::any(SIMD::greaterOrEqual(UInt64x8(ends - begins), UInt64x8{} + 8)))
             return 0;
+    }
 
-    const __m512i m = _mm512_set1_epi64(0xc6a4a7935bd1e995ULL);
-    const __m512i seeds = _mm512_set1_epi64(seed);
-    const __m512i one = _mm512_set1_epi64(1);
-    /// Copies the low 16-bit word of each 64-bit lane to its 4 words (`vpshufb` indexes bytes within 128-bit lanes).
-    const __m512i low_word_to_all = _mm512_set_epi64(
-        0x0908090809080908ULL, 0x0100010001000100ULL, 0x0908090809080908ULL, 0x0100010001000100ULL,
-        0x0908090809080908ULL, 0x0100010001000100ULL, 0x0908090809080908ULL, 0x0100010001000100ULL);
-    const __m512i word_steps = _mm512_set1_epi64(0x0003000200010000ULL);
-
+    constexpr UInt64 m = 0xc6a4a7935bd1e995ULL;
     size_t i = 0;
     for (; i + 8 <= num_rows; i += 8)
     {
-        const __m512i begins = _mm512_loadu_si512(offsets + i - 1);
-        const __m512i sizes = _mm512_sub_epi64(_mm512_loadu_si512(offsets + i), begins);
+        UInt64x8 begins;
+        UInt64x8 ends;
+        SIMD::load(begins, offsets + i - 1);
+        SIMD::load(ends, offsets + i);
+        const UInt64x8 sizes = ends - begins;
 
-        __m512i h = _mm512_xor_si512(seeds, _mm512_mullo_epi64(sizes, m));
+        UInt64x8 h = (sizes * m) ^ seed;
 
-        if (const __mmask8 has_tail = _mm512_test_epi64_mask(sizes, sizes))
+        const BoolVectorType<8> has_tail = SIMD::nonZero(sizes);
+        if (SIMD::any(has_tail))
         {
             /// The 8 strings take at most 56 contiguous bytes: load them, zeros after.
             const UInt64 group_begin = offsets[static_cast<ssize_t>(i) - 1];
-            const __m512i bytes = _mm512_maskz_loadu_epi8(_bzhi_u64(~0ULL, offsets[i + 7] - group_begin), chars + group_begin);
+            const UInt64 group_size = offsets[i + 7] - group_begin;
+            const BoolVectorType<64> group_lanes = __builtin_bit_cast(BoolVectorType<64>, (1ULL << group_size) - 1);
+            const UInt8x64 bytes = __builtin_masked_load(group_lanes, reinterpret_cast<const UInt8 *>(chars + group_begin), UInt8x64{});
             /// Lane j takes the 4 words starting at word rel / 2, rel being the offset of string j in `bytes`. With
             /// one byte shifted out for an odd rel, they start with its at most 7 bytes.
-            const __m512i rel = _mm512_sub_epi64(begins, _mm512_set1_epi64(group_begin));
-            const __m512i word_index = _mm512_add_epi16(_mm512_shuffle_epi8(_mm512_srli_epi64(rel, 1), low_word_to_all), word_steps);
-            __m512i tail = _mm512_permutexvar_epi16(word_index, bytes);
-            tail = _mm512_srlv_epi64(tail, _mm512_slli_epi64(_mm512_and_si512(rel, one), 3));
-            tail = _mm512_and_si512(tail, _mm512_sub_epi64(_mm512_sllv_epi64(one, _mm512_slli_epi64(sizes, 3)), one));
-            h = _mm512_mask_mullo_epi64(h, has_tail, _mm512_xor_si512(h, tail), m);
+            const UInt64x8 rel = begins - group_begin;
+            const UInt16x32 rel_words = __builtin_bit_cast(UInt16x32, UInt64x8(rel >> 1));
+            const UInt16x32 word_index = __builtin_shufflevector(rel_words, rel_words,
+                    0, 0, 0, 0, 4, 4, 4, 4, 8, 8, 8, 8, 12, 12, 12, 12, 16, 16, 16, 16, 20, 20, 20, 20, 24, 24, 24, 24, 28, 28, 28, 28)
+                + UInt16x32{0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3};
+            /// An intrinsic, because `__builtin_shufflevector` with data-dependent indices masks them first.
+            UInt64x8 tail = __builtin_bit_cast(UInt64x8,
+                _mm512_permutexvar_epi16(__builtin_bit_cast(__m512i, word_index), __builtin_bit_cast(__m512i, bytes)));
+            tail = (tail >> ((rel & 1) * 8)) & (((UInt64x8{} + 1) << (sizes * 8)) - 1);
+            UInt64x8 tail_lanes;
+            SIMD::maskToLanes(has_tail, tail_lanes);
+            h = (((h ^ tail) * m) & tail_lanes) | (h & ~tail_lanes);
         }
 
-        h = _mm512_xor_si512(h, _mm512_srli_epi64(h, 47));
-        h = _mm512_mullo_epi64(h, m);
-        h = _mm512_xor_si512(h, _mm512_srli_epi64(h, 47));
-        _mm512_storeu_si512(hashes + i, h);
+        h ^= h >> 47;
+        h *= m;
+        h ^= h >> 47;
+        SIMD::store(hashes + i, h);
     }
     return i;
 }
