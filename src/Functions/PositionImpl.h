@@ -28,6 +28,8 @@ struct PositionCaseSensitiveASCII
     /// For searching single substring, that is different each time. This object is created for each row of data. It must have cheap initialization.
     using SearcherInSmallHaystack = CaseSensitiveStringSearcher;
 
+    static constexpr bool is_utf8 = false;
+
     static SearcherInBigHaystack createSearcherInBigHaystack(const char * needle_data, size_t needle_size, size_t haystack_size_hint)
     {
         return SearcherInBigHaystack(needle_data, needle_size, haystack_size_hint);
@@ -61,6 +63,8 @@ struct PositionCaseInsensitiveASCII
     using MultiSearcherInBigHaystack = MultiVolnitskyCaseInsensitive;
     using SearcherInSmallHaystack = ASCIICaseInsensitiveStringSearcher;
 
+    static constexpr bool is_utf8 = false;
+
     static SearcherInBigHaystack createSearcherInBigHaystack(const char * needle_data, size_t needle_size, size_t /*haystack_size_hint*/)
     {
         return SearcherInBigHaystack(reinterpret_cast<const UInt8 *>(needle_data), needle_size);
@@ -91,6 +95,8 @@ struct PositionCaseSensitiveUTF8
     using SearcherInBigHaystack = VolnitskyUTF8;
     using MultiSearcherInBigHaystack = MultiVolnitskyUTF8;
     using SearcherInSmallHaystack = CaseSensitiveStringSearcher;
+
+    static constexpr bool is_utf8 = true;
 
     static SearcherInBigHaystack createSearcherInBigHaystack(const char * needle_data, size_t needle_size, size_t haystack_size_hint)
     {
@@ -137,6 +143,8 @@ struct PositionCaseInsensitiveUTF8
     using SearcherInBigHaystack = VolnitskyCaseInsensitiveUTF8;
     using MultiSearcherInBigHaystack = MultiVolnitskyCaseInsensitiveUTF8;
     using SearcherInSmallHaystack = UTF8CaseInsensitiveStringSearcher; /// TODO Very suboptimal.
+
+    static constexpr bool is_utf8 = true;
 
     static SearcherInBigHaystack createSearcherInBigHaystack(const char * needle_data, size_t needle_size, size_t haystack_size_hint)
     {
@@ -474,7 +482,8 @@ struct PositionImpl
                                 reinterpret_cast<const UInt8 *>(beg),
                                  reinterpret_cast<const UInt8 *>(haystack.data()) + haystack.size())
                     - reinterpret_cast<const UInt8 *>(haystack.data());
-                budget.charge(pos);
+                /// `advancePos` reads a UTF-8 haystack up to `beg`.
+                budget.charge(Impl::is_utf8 ? pos : pos - (beg - haystack.data()));
 
                 if (pos != haystack.size())
                 {

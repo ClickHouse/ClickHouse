@@ -23,3 +23,4 @@ check match 65409 "match(repeat(repeat('a', 1000000), 16), materialize('a[a0-9]+
 check position 1048576 "position(repeat(repeat('a', 1000000), 16), materialize('b'))"
 check position_start 262144 "position(repeat(repeat('a', 1000000), 16), 'b', materialize(1))"
 check position_start_needle 262144 "position('', repeat(repeat('b', 1000000), 16), materialize(1))"
+check position_utf8_start 262144 "positionUTF8(repeat(repeat('a', 1000000), 16), materialize('b'), 16000000)"
