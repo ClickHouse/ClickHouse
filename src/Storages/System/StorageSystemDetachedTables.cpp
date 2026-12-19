@@ -1,7 +1,6 @@
 #include <Storages/System/StorageSystemDetachedTables.h>
 #include <Storages/System/SystemTableSourceRegistry.h>
 
-#include <Access/ContextAccess.h>
 #include <Common/Exception.h>
 #include <Core/NamesAndTypes.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -44,20 +43,15 @@ public:
         SharedHeader header_,
         UInt64 max_block_size_,
         ColumnPtr databases_,
-        ColumnPtr detached_tables_,
+        NameToNameSetMap detached_tables_,
         ContextPtr context_)
         : ISource(std::move(header_))
         , columns_mask(std::move(columns_mask_))
         , max_block_size(max_block_size_)
         , databases(std::move(databases_))
+        , detached_tables(std::move(detached_tables_))
         , context(Context::createCopy(context_))
     {
-        size_t size = detached_tables_->size();
-        detached_tables.reserve(size);
-        for (size_t idx = 0; idx < size; ++idx)
-        {
-            detached_tables.insert(std::string{detached_tables_->getDataAt(idx)});
-        }
     }
 
     String getName() const override { return "DetachedTables"; }
@@ -70,9 +64,6 @@ protected:
 
         MutableColumns result_columns = getPort().getHeader().cloneEmptyColumns();
 
-        const auto access = context->getAccess();
-        const bool need_to_check_access_for_databases = !access->isGranted(AccessType::SHOW_TABLES);
-
         size_t rows_count = 0;
         for (; database_idx < databases->size(); ++database_idx)
         {
@@ -82,8 +73,9 @@ protected:
             if (!database)
                 continue;
 
-            const bool need_to_check_access_for_tables
-                = need_to_check_access_for_databases && !access->isGranted(AccessType::SHOW_TABLES, database_name);
+            const auto database_tables = detached_tables.find(database_name);
+            if (database_tables == detached_tables.end())
+                continue;
 
             if (!detached_tables_it || !detached_tables_it->isValid())
             {
@@ -92,7 +84,7 @@ protected:
                     /// The names that survived `getFilteredTables` are exactly the ones this
                     /// source can emit, so hand them to the database as the enumeration filter.
                     detached_tables_it = database->getDetachedTablesIterator(
-                        context, [this](const String & name) { return detached_tables.contains(name); }, false);
+                        context, [&names = database_tables->second](const String & name) { return names.contains(name); }, false);
                 }
                 catch (const Exception & e)
                 {
@@ -106,10 +98,7 @@ protected:
             {
                 const auto detached_table_name = detached_tables_it->table();
 
-                if (!detached_tables.contains(detached_table_name))
-                    continue;
-
-                if (need_to_check_access_for_tables && !access->isGranted(AccessType::SHOW_TABLES, database_name, detached_table_name))
+                if (!database_tables->second.contains(detached_table_name))
                     continue;
 
                 fillResultColumnsByDetachedTableIterator(result_columns);
@@ -135,7 +124,7 @@ private:
     const std::vector<UInt8> columns_mask;
     const UInt64 max_block_size;
     const ColumnPtr databases;
-    NameSet detached_tables;
+    NameToNameSetMap detached_tables;
     DatabaseDetachedTablesSnapshotIteratorPtr detached_tables_it;
     ContextPtr context;
     bool done = false;
@@ -190,7 +179,7 @@ private:
     size_t max_block_size;
 
     ColumnPtr filtered_databases_column;
-    ColumnPtr filtered_tables_column;
+    NameToNameSetMap filtered_tables;
 };
 
 StorageSystemDetachedTables::StorageSystemDetachedTables(const StorageID & table_id_) : StorageWithCommonVirtualColumns(table_id_)
@@ -263,7 +252,7 @@ void ReadFromSystemDetachedTables::applyFilters(ActionDAGNodes added_filter_node
         predicate = filter_actions_dag->getOutputs().at(0);
 
     filtered_databases_column = detail::getFilteredDatabases(predicate, context);
-    filtered_tables_column = detail::getFilteredTables(
+    filtered_tables = detail::getFilteredTables(
         predicate, filtered_databases_column, context, true, extractTablesFilter(predicate, "table", context));
 }
 
@@ -274,7 +263,7 @@ void ReadFromSystemDetachedTables::initializePipeline(QueryPipelineBuilder & pip
         getOutputHeader(),
         max_block_size,
         std::move(filtered_databases_column),
-        std::move(filtered_tables_column),
+        std::move(filtered_tables),
         context));
     pipeline.init(std::move(pipe));
 }

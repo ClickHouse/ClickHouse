@@ -84,12 +84,19 @@ ColumnPtr getFilteredDatabases(const ActionsDAG::Node * predicate, ContextPtr co
     /// query says about `database` alone, `LIKE` included.
     const auto database_name_filter = extractNameFilter(predicate, "database", context);
 
+    const auto access = context->getAccess();
+    const bool need_to_check_access_for_databases = !access->isGranted(AccessType::SHOW_DATABASES);
+
     for (const auto & database_name : databases | boost::adaptors::map_keys)
     {
         if (database_name == DatabaseCatalog::TEMPORARY_DATABASE)
             continue; /// We don't want to show the internal database for temporary tables in system.tables
 
         if (database_name_filter && !database_name_filter(database_name))
+            continue;
+
+        /// Names the user may not SHOW never reach the query's condition.
+        if (need_to_check_access_for_databases && !access->isGranted(AccessType::SHOW_DATABASES, database_name))
             continue;
 
         column->insert(database_name);
@@ -100,7 +107,7 @@ ColumnPtr getFilteredDatabases(const ActionsDAG::Node * predicate, ContextPtr co
     return block.getByPosition(0).column;
 }
 
-ColumnPtr getFilteredTables(
+NameToNameSetMap getFilteredTables(
     const ActionsDAG::Node * predicate,
     const ColumnPtr & filtered_databases_column,
     ContextPtr context,
@@ -116,6 +123,7 @@ ColumnPtr getFilteredTables(
         ColumnWithTypeAndName(nullptr, make_intrusive<DataTypeUUID>(), "uuid"),
         ColumnWithTypeAndName(nullptr, make_intrusive<DataTypeString>(), "engine")};
 
+    MutableColumnPtr database_column = ColumnString::create();
     MutableColumnPtr table_column = ColumnString::create();
     MutableColumnPtr uuid_column;
     MutableColumnPtr engine_column;
@@ -144,6 +152,7 @@ ColumnPtr getFilteredTables(
             uuid_column = ColumnUUID::create();
     }
 
+    const bool show_tables_granted_globally = context->getAccess()->isGranted(AccessType::SHOW_TABLES);
     for (size_t database_idx = 0; database_idx < filtered_databases_column->size(); ++database_idx)
     {
         const auto database_name = filtered_databases_column->getDataAt(database_idx);
@@ -151,12 +160,15 @@ ColumnPtr getFilteredTables(
         if (!database)
             continue;
 
+        /// Names the user may not SHOW never reach the query's condition.
+        ShowTablesAccess show_tables_access(context, String(database_name), show_tables_granted_globally);
+
         if (is_detached)
         {
             DatabaseDetachedTablesSnapshotIteratorPtr table_it;
             try
             {
-                table_it = database->getDetachedTablesIterator(context, filter_by_table_name, false);
+                table_it = database->getDetachedTablesIterator(context, show_tables_access.narrowFilter(filter_by_table_name), false);
             }
             catch (const Exception & e)
             {
@@ -166,7 +178,11 @@ ColumnPtr getFilteredTables(
             }
             for (; table_it->isValid(); table_it->next())
             {
-                table_column->insert(table_it->table());
+                const String table_name = table_it->table();
+                if (!show_tables_access.isGranted(table_name))
+                    continue;
+                database_column->insertData(database_name.data(), database_name.size());
+                table_column->insert(table_name);
                 if (uuid_column)
                     uuid_column->insert(table_it->uuid());
             }
@@ -176,17 +192,20 @@ ColumnPtr getFilteredTables(
             if (engine_column || uuid_column)
             {
                 auto table_it = database->getTablesIteratorWithHint(context,
-                                                                       /* filter_by_table_name */ {},
+                                                                       show_tables_access.narrowFilter({}),
                                                                        /* skip_not_loaded */ false,
                                                                        tables_filter);
                 for (; table_it->isValid(); table_it->next())
                 {
+                    if (!show_tables_access.isGranted(table_it->name()))
+                        continue;
                     const auto & table = table_it->table();
                     /// A null table means the storage object could not be resolved (concurrent
                     /// drop, or unresolvable DataLakeCatalog metadata). Keep the name with an
                     /// empty engine / Nil uuid rather than dropping the row, so predicates on
                     /// `engine`/`uuid` see it (and it can be filtered out) instead of the table
                     /// silently vanishing from system.tables.
+                    database_column->insertData(database_name.data(), database_name.size());
                     table_column->insert(table_it->name());
                     if (engine_column)
                         engine_column->insert(table ? table->getName() : "");
@@ -197,11 +216,14 @@ ColumnPtr getFilteredTables(
             else
             {
                 auto table_details = database->getLightweightTablesIteratorWithHint(context,
-                                                                      /* filter_by_table_name */ {},
+                                                                      show_tables_access.narrowFilter({}),
                                                                       /* skip_not_loaded */ false,
                                                                       tables_filter);
                 for (const auto & table_detail : table_details)
                 {
+                    if (!show_tables_access.isGranted(table_detail.name))
+                        continue;
+                    database_column->insertData(database_name.data(), database_name.size());
                     table_column->insert(table_detail.name);
                 }
             }
@@ -213,11 +235,43 @@ ColumnPtr getFilteredTables(
         block.insert(ColumnWithTypeAndName(std::move(engine_column), make_intrusive<DataTypeString>(), "engine"));
     if (uuid_column)
         block.insert(ColumnWithTypeAndName(std::move(uuid_column), make_intrusive<DataTypeUUID>(), "uuid"));
+    block.insert(ColumnWithTypeAndName(std::move(database_column), make_intrusive<DataTypeString>(), "database"));
 
     if (dag)
         VirtualColumnUtils::filterBlockWithExpression(VirtualColumnUtils::buildFilterExpression(std::move(*dag), context), block);
 
-    return block.getByPosition(0).column;
+    const auto & filtered_database_column = block.getByName("database").column;
+    const auto & filtered_table_column = block.getByPosition(0).column;
+    NameToNameSetMap result;
+    for (size_t row = 0; row < filtered_table_column->size(); ++row)
+        result[std::string{filtered_database_column->getDataAt(row)}].insert(std::string{filtered_table_column->getDataAt(row)});
+    return result;
+}
+
+ShowTablesAccess::ShowTablesAccess(const ContextPtr & context, const String & database_name_, bool show_tables_granted_globally)
+    : access(context->getAccess())
+    , database_name(database_name_)
+    , all_tables_granted(show_tables_granted_globally || access->isGranted(AccessType::SHOW_TABLES, database_name))
+{
+}
+
+IDatabase::FilterByNameFunction ShowTablesAccess::narrowFilter(IDatabase::FilterByNameFunction filter_by_table_name)
+{
+    if (all_tables_granted)
+        return filter_by_table_name;
+
+    return [this, filter = std::move(filter_by_table_name)](const String & name) { return (!filter || filter(name)) && isGranted(name); };
+}
+
+bool ShowTablesAccess::isGranted(const String & table_name)
+{
+    if (all_tables_granted)
+        return true;
+
+    auto [it, inserted] = granted_by_table.try_emplace(table_name);
+    if (inserted)
+        it->second = access->isGranted(AccessType::SHOW_TABLES, database_name, table_name);
+    return it->second;
 }
 
 }
@@ -338,13 +392,14 @@ public:
         SharedHeader header,
         UInt64 max_block_size_,
         ColumnPtr databases_,
-        ColumnPtr tables_,
+        NameToNameSetMap tables_,
         ContextPtr context_,
         TablesFilter tables_filter_)
         : ISource(std::move(header))
         , columns_mask(std::move(columns_mask_))
         , max_block_size(max_block_size_)
         , databases_cursor(std::move(databases_))
+        , tables(std::move(tables_))
         , context(Context::createCopy(context_))
         , totals_context(Context::createCopy(context_))
         , tables_filter(std::move(tables_filter_))
@@ -355,22 +410,17 @@ public:
         settings[Setting::select_sequential_consistency] = 0;
         totals_context->setSettings(settings);
         totals_context->setTotalsWithoutStorageAccess(true);
-
-        size_t size = tables_->size();
-        tables.reserve(size);
-        for (size_t idx = 0; idx < size; ++idx)
-            tables.insert(std::string{tables_->getDataAt(idx)});
     }
 
     String getName() const override { return "Tables"; }
 
 protected:
-    /// The names that survived `getFilteredTables` are exactly the ones this source can emit, so
+    /// The names of this database that survived `getFilteredTables` are exactly the ones this source can emit, so
     /// hand them to the database as the enumeration filter: a query that pins the table names
     /// down never makes a database resolve, or fetch from a remote catalog, anything else.
-    IDatabase::FilterByNameFunction getFilterByTableName() const
+    static IDatabase::FilterByNameFunction getFilterByTableName(const NameSet & names)
     {
-        return [this](const String & name) { return tables.contains(name); };
+        return [&names](const String & name) { return names.contains(name); };
     }
 
     NameToNameMap getSelectParamters(const StorageMetadataPtr & metadata_snapshot)
@@ -430,10 +480,10 @@ protected:
 
     /// The caller has already verified `SHOW_TABLES` for this database,
     /// so no per-table access check is needed.
-    size_t fillTableNamesOnly(MutableColumns & res_columns)
+    size_t fillTableNamesOnly(MutableColumns & res_columns, const NameSet & database_tables)
     {
         auto table_details = databases_cursor.getDatabase()->getLightweightTablesIteratorWithHint(context,
-                                getFilterByTableName(),
+                                getFilterByTableName(database_tables),
                                 /* skip_not_loaded */ false,
                                 tables_filter);
 
@@ -441,7 +491,7 @@ protected:
 
         for (const auto & table_detail: table_details)
         {
-            if (!tables.contains(table_detail.name))
+            if (!database_tables.contains(table_detail.name))
                 continue;
 
             size_t src_index = 0;
@@ -634,6 +684,12 @@ protected:
             }
 
             const String & database_name = databases_cursor.getDatabaseName();
+            const auto database_tables = tables.find(database_name);
+            if (database_tables == tables.end())
+            {
+                databases_cursor.skipCurrentDatabase();
+                continue;
+            }
             const bool need_to_check_access_for_tables = need_to_check_access_for_databases && !access->isGranted(AccessType::SHOW_TABLES, database_name);
 
             /// This is for queries similar to 'show tables', where only name of the table is needed
@@ -648,7 +704,7 @@ protected:
             /// slow path and must be finished there, not re-emitted whole.
             if ((needs_one_column || needs_two_columns) && !need_to_check_access_for_tables && !databases_cursor.hasTablesIterator())
             {
-                size_t rows_added = fillTableNamesOnly(res_columns);
+                size_t rows_added = fillTableNamesOnly(res_columns, database_tables->second);
                 rows_count += rows_added;
                 databases_cursor.skipCurrentDatabase();
                 continue;
@@ -657,7 +713,7 @@ protected:
             const DatabasePtr & database = databases_cursor.getDatabase();
             if (!databases_cursor.hasTablesIterator())
                 databases_cursor.setTablesIterator(database->getTablesIteratorWithHint(context,
-                        getFilterByTableName(),
+                        getFilterByTableName(database_tables->second),
                         /* skip_not_loaded */ false,
                         tables_filter));
 
@@ -665,10 +721,7 @@ protected:
             for (; rows_count < max_block_size && tables_it.isValid(); tables_it.next())
             {
                 auto table_name = tables_it.name();
-                if (!tables.contains(table_name))
-                    continue;
-
-                if (need_to_check_access_for_tables && !access->isGranted(AccessType::SHOW_TABLES, database_name, table_name))
+                if (!database_tables->second.contains(table_name))
                     continue;
 
                 StoragePtr table = tables_it.table();
@@ -1144,7 +1197,7 @@ private:
     std::vector<UInt8> columns_mask;
     UInt64 max_block_size;
     DatabaseTablesCursor databases_cursor;
-    NameSet tables;
+    NameToNameSetMap tables;
     ContextPtr context;
     ContextMutablePtr totals_context;
     bool done = false;
@@ -1183,7 +1236,7 @@ private:
     size_t max_block_size;
 
     ColumnPtr filtered_databases_column;
-    ColumnPtr filtered_tables_column;
+    NameToNameSetMap filtered_tables;
     TablesFilter tables_filter;
 };
 
@@ -1222,13 +1275,13 @@ void ReadFromSystemTables::applyFilters(ActionDAGNodes added_filter_nodes)
     tables_filter = extractTablesFilter(predicate, "name", context);
 
     filtered_databases_column = detail::getFilteredDatabases(predicate, context);
-    filtered_tables_column = detail::getFilteredTables(predicate, filtered_databases_column, context, false, tables_filter);
+    filtered_tables = detail::getFilteredTables(predicate, filtered_databases_column, context, false, tables_filter);
 }
 
 void ReadFromSystemTables::initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &)
 {
     Pipe pipe(std::make_shared<TablesBlockSource>(
-        std::move(columns_mask), getOutputHeader(), max_block_size, std::move(filtered_databases_column), std::move(filtered_tables_column), context, std::move(tables_filter)));
+        std::move(columns_mask), getOutputHeader(), max_block_size, std::move(filtered_databases_column), std::move(filtered_tables), context, std::move(tables_filter)));
     pipeline.init(std::move(pipe));
 }
 
