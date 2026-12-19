@@ -1197,6 +1197,16 @@ void ColumnsDescription::clearColumnTTLs()
     invalidateGetCache();
 }
 
+void ColumnsDescription::clearSubcolumnCodecs()
+{
+    for (auto it = columns.begin(); it != columns.end(); ++it)
+    {
+        if (!it->subcolumn_codecs.empty())
+            columns.modify(it, [](ColumnDescription & column) { column.subcolumn_codecs.clear(); });
+    }
+    invalidateGetCache();
+}
+
 void ColumnsDescription::resetColumnTTLs()
 {
     std::vector<ColumnDescription> old_columns;

@@ -170,22 +170,17 @@ enum ComputeWidthMode
 };
 
 /// One bit per byte of a block of `block_size` bytes that is not printable ASCII (32 to 126), lowest bit first.
-/// Turning the lanes into bits is endian dependent.
 template <size_t block_size>
 ALWAYS_INLINE UInt32 nonPrintableASCIIMask(const UInt8 * data)
 {
-    using Bytes = UInt8 __attribute__((ext_vector_type(block_size)));
-    using Mask = bool __attribute__((ext_vector_type(block_size)));
-    using Bits = std::conditional_t<block_size == 32, UInt32, UInt16>;
-    static_assert(std::endian::native == std::endian::little);
+    using Bytes = UInt8VectorType<block_size>;
 
     Bytes bytes;
-    memcpy(&bytes, data, block_size);
+    SIMD::load(bytes, data);
     /// A byte is printable iff `bytes - 32` is in [0, 94] (unsigned lanes, so the wraparound is well defined).
-    /// `x >> 7` is set for x >= 128 and `(x + 33) >> 7` for x in [95, 127], so the union is set exactly for x > 94.
-    /// A comparison is not used because its result type would depend on `-faltivec-src-compat` on PowerPC.
+    /// The high bit of `x` is set for x >= 128 and that of `x + 33` for x in [95, 127], so the union is x > 94.
     const Bytes x = bytes - static_cast<UInt8>(32);
-    return __builtin_bit_cast(Bits, __builtin_convertvector((x | (x + static_cast<UInt8>(33))) >> 7, Mask));
+    return SIMD::bitMask<block_size>(SIMD::highBit(Bytes(x | (x + static_cast<UInt8>(33)))));
 }
 
 template <ComputeWidthMode mode>

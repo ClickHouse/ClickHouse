@@ -73,7 +73,7 @@ inline bool compare64(const char * p1, const char * p2)
                     _mm_loadu_si128(reinterpret_cast<const __m128i *>(p2) + 3)))));
 }
 
-#elif defined(__aarch64__) && defined(__ARM_NEON)
+#elif CH_SIMD_ARM
 
 inline bool compare16(const char * p1, const char * p2)
 {
@@ -91,7 +91,7 @@ inline bool compare64(const char * p1, const char * p2)
 
 #endif
 
-#if defined(__SSE2__) || (defined(__aarch64__) && defined(__ARM_NEON))
+#if defined(__SSE2__) || CH_SIMD_ARM
 
 inline bool memequalWide(const char * p1, const char * p2, size_t size)
 {
@@ -184,7 +184,7 @@ constexpr bool operator== (std::string_view lhs, std::string_view rhs)
     if (lhs.empty())
         return true;
 
-#if defined(__SSE2__) || (defined(__aarch64__) && defined(__ARM_NEON))
+#if defined(__SSE2__) || CH_SIMD_ARM
     return memequalWide(lhs.data(), rhs.data(), lhs.size()); /// NOLINT(bugprone-suspicious-stringview-data-usage)
 #else
     return 0 == memcmp(lhs.data(), rhs.data(), lhs.size());
