@@ -3,6 +3,8 @@
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnStringHelpers.h>
+#include <Common/StringWithMemoryTracking.h>
+#include <Common/memcpySmall.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/Serializations/ISerialization.h>
@@ -12,6 +14,7 @@
 #include <Functions/IFunction.h>
 #include <Functions/formatString.h>
 #include <IO/WriteHelpers.h>
+#include <base/arithmeticOverflow.h>
 
 
 namespace DB
@@ -19,6 +22,7 @@ namespace DB
 namespace ErrorCodes
 {
 extern const int ILLEGAL_COLUMN;
+extern const int TOO_LARGE_STRING_SIZE;
 }
 
 namespace
@@ -209,55 +213,35 @@ public:
 
         const auto separator = separator_column->getDataAt(0);
 
-        struct Value
-        {
-            const IColumn * column;
-            SerializationPtr serialization;
-            bool is_constant;
-        };
-
-        VectorWithMemoryTracking<Value> values;
+        const FormatSettings format_settings;
+        VectorWithMemoryTracking<PreparedValue> values;
         values.reserve(arguments.size() - 1);
         bool all_constant = true;
         for (size_t i = 1; i < arguments.size(); ++i)
         {
             const auto & argument = arguments[i];
-            const auto * constant = checkAndGetColumn<ColumnConst>(argument.column.get());
-            const bool is_string = isStringOrFixedString(removeNullable(argument.type));
-            values.push_back({
-                constant ? &constant->getDataColumn() : argument.column.get(),
-                is_string ? nullptr : argument.type->getDefaultSerialization(),
-                constant != nullptr});
-            all_constant &= constant != nullptr;
+            all_constant &= isColumnConst(*argument.column);
+            if (auto value = prepareValue(argument, format_settings))
+                values.push_back(std::move(*value));
         }
 
         const size_t rows_to_write = all_constant ? 1 : input_rows_count;
+        const auto expected_chars = exactOutputSize(values, rows_to_write, separator.size());
         auto strings = ColumnString::create();
-        ColumnStringHelpers::WriteHelper<ColumnString> writer(*strings, rows_to_write);
-        auto & buffer = writer.getWriteBuffer();
-        const FormatSettings format_settings;
-
-        for (size_t row = 0; row < rows_to_write; ++row)
+        if (expected_chars && *expected_chars == 0)
         {
-            bool has_value = false;
-            for (const auto & value : values)
-            {
-                const size_t value_row = value.is_constant ? 0 : row;
-                if (value.column->isNullAt(value_row))
-                    continue;
-
-                if (has_value)
-                    writeString(separator, buffer);
-                has_value = true;
-
-                if (value.serialization)
-                    value.serialization->serializeText(*value.column, value_row, buffer, format_settings);
-                else
-                    writeString(value.column->getDataAt(value_row), buffer);
-            }
-            writer.finishRow();
+            strings->getOffsets().resize_fill(rows_to_write);
         }
-        writer.finalize();
+        else if (expected_chars)
+        {
+            Writer writer(*strings, rows_to_write, *expected_chars);
+            writeRows<true>(writer, values, separator, rows_to_write, format_settings);
+        }
+        else
+        {
+            Writer writer(*strings, rows_to_write);
+            writeRows<false>(writer, values, separator, rows_to_write, format_settings);
+        }
 
         ColumnPtr result = std::move(strings);
         if (result_type->isNullable())
@@ -265,6 +249,212 @@ public:
         if (all_constant)
             result = ColumnConst::create(std::move(result), input_rows_count);
         return result;
+    }
+
+private:
+    struct PreparedValue
+    {
+        enum class Kind : uint8_t
+        {
+            Constant,
+            SerializedConstant,
+            String,
+            FixedString,
+            Generic,
+        };
+
+        Kind kind = Kind::Generic;
+        bool use_generic_null_check = false;
+        ColumnPtr column;
+        SerializationPtr serialization;
+        const NullMap * null_map = nullptr;
+        const ColumnString * string_column = nullptr;
+        const ColumnFixedString * fixed_string_column = nullptr;
+        std::string_view constant_bytes;
+        StringWithMemoryTracking serialized_constant;
+
+        std::string_view getConstantBytes() const
+        {
+            chassert(kind == Kind::Constant || kind == Kind::SerializedConstant);
+            return kind == Kind::Constant ? constant_bytes : std::string_view(serialized_constant);
+        }
+    };
+
+    using Writer = ColumnStringHelpers::WriteHelper<ColumnString>;
+
+    template <bool exact>
+    static void writePaddedBytes(WriteBuffer & buffer, std::string_view bytes)
+    {
+        if constexpr (exact)
+        {
+            if (bytes.size() <= 16)
+            {
+                /// Both character arrays are padded and the exact size accounts for every value.
+                chassert(bytes.size() <= buffer.available());
+                memcpySmallAllowReadWriteOverflow15(buffer.position(), bytes.data(), bytes.size());
+                buffer.position() += bytes.size();
+                return;
+            }
+        }
+        writeString(bytes, buffer);
+    }
+
+    template <bool exact>
+    static void writeRows(
+        Writer & writer,
+        const VectorWithMemoryTracking<PreparedValue> & values,
+        std::string_view separator,
+        size_t rows,
+        const FormatSettings & format_settings)
+    {
+        auto & buffer = writer.getWriteBuffer();
+        for (size_t row = 0; row < rows; ++row)
+        {
+            bool has_value = false;
+            for (const auto & value : values)
+            {
+                if constexpr (!exact)
+                {
+                    if (value.null_map && (*value.null_map)[row])
+                        continue;
+                    if (value.use_generic_null_check && value.column->isNullAt(row))
+                        continue;
+                }
+
+                if (has_value)
+                {
+                    if (separator.size() == 1)
+                        buffer.write(separator.front());
+                    else
+                        writeString(separator, buffer);
+                }
+                has_value = true;
+
+                switch (value.kind)
+                {
+                    case PreparedValue::Kind::Constant:
+                    case PreparedValue::Kind::SerializedConstant:
+                        writeString(value.getConstantBytes(), buffer);
+                        break;
+                    case PreparedValue::Kind::String:
+                        writePaddedBytes<exact>(buffer, value.string_column->getDataAt(row));
+                        break;
+                    case PreparedValue::Kind::FixedString:
+                        writePaddedBytes<exact>(buffer, value.fixed_string_column->getDataAt(row));
+                        break;
+                    case PreparedValue::Kind::Generic:
+                        if constexpr (!exact)
+                        {
+                            if (value.serialization)
+                                value.serialization->serializeText(*value.column, row, buffer, format_settings);
+                            else
+                                writeString(value.column->getDataAt(row), buffer);
+                        }
+                        break;
+                }
+            }
+            writer.finishRow();
+        }
+        writer.finalize();
+    }
+
+    static std::optional<PreparedValue> prepareValue(const ColumnWithTypeAndName & argument, const FormatSettings & format_settings)
+    {
+        PreparedValue value;
+        value.column = argument.column;
+        const auto type = removeNullable(argument.type);
+        if (const auto * constant = checkAndGetColumn<ColumnConst>(argument.column.get()))
+        {
+            if (constant->isNullAt(0))
+                return std::nullopt;
+
+            if (isStringOrFixedString(type))
+            {
+                value.kind = PreparedValue::Kind::Constant;
+                value.constant_bytes = constant->getDataAt(0);
+            }
+            else
+            {
+                value.kind = PreparedValue::Kind::SerializedConstant;
+                WriteBufferFromVector<StringWithMemoryTracking> buffer(value.serialized_constant);
+                argument.type->getDefaultSerialization()->serializeText(constant->getDataColumn(), 0, buffer, format_settings);
+                buffer.finalize();
+            }
+            return value;
+        }
+
+        const IColumn * data = value.column.get();
+        const auto * nullable = checkAndGetColumn<ColumnNullable>(data);
+        if (nullable)
+            data = &nullable->getNestedColumn();
+
+        if (isString(type))
+        {
+            if (const auto * strings = checkAndGetColumn<ColumnString>(data))
+            {
+                value.kind = PreparedValue::Kind::String;
+                value.string_column = strings;
+            }
+        }
+        else if (isFixedString(type))
+        {
+            if (const auto * strings = checkAndGetColumn<ColumnFixedString>(data))
+            {
+                value.kind = PreparedValue::Kind::FixedString;
+                value.fixed_string_column = strings;
+            }
+        }
+        else
+        {
+            value.serialization = argument.type->getDefaultSerialization();
+        }
+
+        if (nullable)
+            value.null_map = &nullable->getNullMapData();
+        value.use_generic_null_check = value.kind == PreparedValue::Kind::Generic && !nullable;
+
+        return value;
+    }
+
+    static std::optional<size_t> exactOutputSize(
+        const VectorWithMemoryTracking<PreparedValue> & values, size_t rows, size_t separator_size)
+    {
+        size_t column_bytes = 0;
+        size_t constant_bytes = 0;
+        for (const auto & value : values)
+        {
+            if (value.null_map || value.kind == PreparedValue::Kind::Generic)
+                return std::nullopt;
+        }
+
+        for (const auto & value : values)
+        {
+            if (value.string_column || value.fixed_string_column)
+            {
+                const size_t size = value.string_column
+                    ? value.string_column->getChars().size()
+                    : value.fixed_string_column->getChars().size();
+                if (common::addOverflow(column_bytes, size, column_bytes))
+                    throw Exception(ErrorCodes::TOO_LARGE_STRING_SIZE, "Too large string column");
+            }
+            else
+            {
+                if (common::addOverflow(constant_bytes, value.getConstantBytes().size(), constant_bytes))
+                    throw Exception(ErrorCodes::TOO_LARGE_STRING_SIZE, "Too large string column");
+            }
+        }
+
+        const size_t separator_count = values.empty() ? 0 : values.size() - 1;
+        size_t separator_bytes;
+        size_t repeated_bytes;
+        size_t total_bytes;
+        if (common::mulOverflow(separator_count, separator_size, separator_bytes)
+            || common::addOverflow(constant_bytes, separator_bytes, repeated_bytes)
+            || common::mulOverflow(rows, repeated_bytes, repeated_bytes)
+            || common::addOverflow(column_bytes, repeated_bytes, total_bytes))
+            throw Exception(ErrorCodes::TOO_LARGE_STRING_SIZE, "Too large string column");
+
+        return total_bytes;
     }
 };
 
