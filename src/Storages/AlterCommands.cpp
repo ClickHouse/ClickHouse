@@ -1782,7 +1782,15 @@ MutationStageDecision AlterCommand::getMutationStageDecision(
             return decision;
 
         decision.lazy_settings = getLazyMetadataConversionSettings(column.type.get(), data_type.get(), context);
-        decision.requires_mutation = decision.lazy_settings.empty();
+        if (!decision.lazy_settings.empty())
+            return decision;
+
+        /// A column that the ALTER leaves ALIAS or EPHEMERAL is not stored, so there is no data to convert.
+        if (default_expression && (default_kind == ColumnDefaultKind::Alias || default_kind == ColumnDefaultKind::Ephemeral)
+            && !column_changed_later)
+            decision.unconverted_type_change = true;
+        else
+            decision.requires_mutation = true;
         return decision;
     }
     return decision;
@@ -1849,6 +1857,11 @@ bool AlterCommand::isDropOrRename() const
         || type == Type::DROP_CONSTRAINT
         || type == Type::DROP_PROJECTION
         || type == Type::RENAME_COLUMN;
+}
+
+bool AlterCommand::isModifyToAlias() const
+{
+    return type == MODIFY_COLUMN && !ignore && default_expression && default_kind == ColumnDefaultKind::Alias && !default_changed_later;
 }
 
 std::optional<MutationCommand> AlterCommand::tryConvertToMutationCommand(StorageInMemoryMetadata & metadata, ContextPtr context, bool share_nested_offsets) const
@@ -2321,6 +2334,38 @@ void AlterCommands::prepare(const StorageInMemoryMetadata & metadata, bool share
         {
             if (ast_to_str(command.order_by) == ast_to_str(metadata.sorting_key.definition_ast))
                 command.ignore = true;
+        }
+    }
+
+    /// Other commands keep the default of the column, see `AlterCommand::apply`.
+    auto changes_default = [](const AlterCommand & command)
+    {
+        if (command.type == AlterCommand::MODIFY_COLUMN)
+            return command.default_expression || command.to_remove == AlterCommand::RemoveProperty::DEFAULT
+                || command.to_remove == AlterCommand::RemoveProperty::MATERIALIZED || command.to_remove == AlterCommand::RemoveProperty::ALIAS;
+        return (command.type == AlterCommand::DROP_COLUMN && !command.clear) || command.type == AlterCommand::RENAME_COLUMN
+            || command.type == AlterCommand::ADD_COLUMN;
+    };
+
+    for (auto it = begin(); it != end(); ++it)
+    {
+        if (it->type != AlterCommand::MODIFY_COLUMN)
+            continue;
+
+        for (auto later = std::next(it); later != end(); ++later)
+        {
+            if (later->ignore || later->column_name.empty() || later->isCommentAlter())
+                continue;
+
+            /// A command on a whole Nested group `n` also changes its member `n.b`.
+            const bool on_nested_group = share_nested_offsets && !columns.has(later->column_name)
+                && it->column_name.starts_with(later->column_name + ".");
+            if (later->column_name != it->column_name && !on_nested_group)
+                continue;
+
+            it->column_changed_later = true;
+            if (changes_default(*later))
+                it->default_changed_later = true;
         }
     }
 
