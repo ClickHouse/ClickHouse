@@ -45,6 +45,7 @@
 
 #include <base/range.h>
 
+#include <algorithm>
 #include <filesystem>
 #include <functional>
 
@@ -320,7 +321,6 @@ void DistributedSink::initWritingJobs(const Block & first_block, size_t start, s
     const Settings & settings = context->getSettingsRef();
     const auto & addresses_with_failovers = cluster->getShardsAddresses();
     const auto & shards_info = cluster->getShardsInfo();
-    size_t num_shards = end - start;
 
     remote_jobs_count = 0;
     local_jobs_count = 0;
@@ -354,14 +354,11 @@ void DistributedSink::initWritingJobs(const Block & first_block, size_t start, s
             shard_jobs.replicas_jobs.emplace_back(shard_index, 0, true, first_block);
             ++local_jobs_count;
         }
-
-        if (num_shards > 1)
-            shard_jobs.shard_current_block_permutation.reserve(first_block.rows());
     }
 }
 
 
-void DistributedSink::waitForJobs()
+void DistributedSink::waitForJobs(size_t scheduled_jobs)
 {
     pool->wait();
 
@@ -380,18 +377,8 @@ void DistributedSink::waitForJobs()
     }
 
     size_t num_finished_jobs = finished_jobs_count;
-    if (random_shard_insert)
-    {
-        if (finished_jobs_count != 1)
-            LOG_WARNING(log, "Expected 1 writing jobs when doing random shard insert, but finished {}", num_finished_jobs);
-    }
-    else
-    {
-        size_t jobs_count = remote_jobs_count + local_jobs_count;
-
-        if (num_finished_jobs < jobs_count)
-            LOG_WARNING(log, "Expected {} writing jobs, but finished only {}", jobs_count, num_finished_jobs);
-    }
+    if (num_finished_jobs != scheduled_jobs)
+        LOG_WARNING(log, "Expected {} writing jobs, but finished {}", scheduled_jobs, num_finished_jobs);
 }
 
 
@@ -625,32 +612,47 @@ void DistributedSink::writeSync(const Block & block)
         start = storage.getRandomShardIndex(shards_info);
         end = start + 1;
     }
+    else if (end - start > 1)
+    {
+        const auto selector = createSelector(block);
 
-    size_t num_shards = end - start;
+        /// If all rows go to one shard, its replicas can use the whole block without permuting the columns.
+        /// Only narrow the range for this block, as later blocks may need other shards.
+        if (!selector.empty() && std::equal(selector.begin() + 1, selector.end(), selector.begin()))
+        {
+            start = selector.front();
+            end = start + 1;
+        }
+        else
+        {
+            for (auto & shard_jobs : per_shard_jobs)
+            {
+                auto & permutation = shard_jobs.shard_current_block_permutation;
+                permutation.clear();
+                if (inserted_blocks == 0)
+                    permutation.reserve(selector.size());
+            }
+
+            for (size_t i = 0; i < selector.size(); ++i)
+                per_shard_jobs[selector[i]].shard_current_block_permutation.push_back(i);
+        }
+    }
 
     span.addAttribute("clickhouse.start_shard", start);
     span.addAttribute("clickhouse.end_shard", end);
     span.addAttribute("db.statement", query_string);
 
-    if (num_shards > 1)
-    {
-        auto current_selector = createSelector(block);
-
-        /// Prepare row numbers for needed shards
-        for (size_t shard_index : collections::range(start, end))
-            per_shard_jobs[shard_index].shard_current_block_permutation.resize(0);
-
-        for (size_t i = 0; i < block.rows(); ++i)
-            per_shard_jobs[current_selector[i]].shard_current_block_permutation.push_back(i);
-    }
-
+    size_t scheduled_jobs = 0;
     try
     {
         /// Run jobs in parallel for each block and wait them
         finished_jobs_count = 0;
         for (size_t shard_index : collections::range(start, end))
             for (JobReplica & job : per_shard_jobs[shard_index].replicas_jobs)
-                pool->scheduleOrThrowOnError(runWritingJob(job, block_to_send, num_shards));
+            {
+                pool->scheduleOrThrowOnError(runWritingJob(job, block_to_send, end - start));
+                ++scheduled_jobs;
+            }
     }
     catch (...)
     {
@@ -660,7 +662,7 @@ void DistributedSink::writeSync(const Block & block)
 
     try
     {
-        waitForJobs();
+        waitForJobs(scheduled_jobs);
     }
     catch (Exception & exception)
     {
