@@ -224,6 +224,7 @@ class AggregateFunctionKolmogorovSmirnov final:
     public IAggregateFunctionDataHelper<KolmogorovSmirnov, AggregateFunctionKolmogorovSmirnov>
 {
 private:
+    SampleIndexReader sample_index;
     using Alternative = typename KolmogorovSmirnov::Alternative;
     Alternative alternative = Alternative::TwoSided;
     String method = "auto";
@@ -231,6 +232,7 @@ private:
 public:
     explicit AggregateFunctionKolmogorovSmirnov(const DataTypes & arguments, const Array & params)
         : IAggregateFunctionDataHelper<KolmogorovSmirnov, AggregateFunctionKolmogorovSmirnov> ({arguments}, params, createResultType())
+        , sample_index(arguments[1])
     {
         if (params.size() > 2)
             throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Aggregate function {} require two parameter or less", getName());
@@ -306,7 +308,7 @@ public:
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena * arena) const override
     {
         Float64 value = columns[0]->getFloat64(row_num);
-        bool is_second = columns[1]->getUInt(row_num);
+        const bool is_second = sample_index.isSecondSample(*columns[1], row_num);
         if (is_second)
             data(place).addY(value, arena);
         else
