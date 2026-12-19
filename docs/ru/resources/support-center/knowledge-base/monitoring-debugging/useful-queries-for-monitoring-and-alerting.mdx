@@ -1,0 +1,228 @@
+---
+title: 'Полезные запросы для мониторинга и оповещений'
+sidebarTitle: 'Запросы для мониторинга и оповещений'
+slug: /resources/support-center/knowledge-base/monitoring-debugging/useful-queries-for-monitoring-and-alerting
+description: 'Запросы к системным таблицам ClickHouse для панелей мониторинга и оповещений: перезапуски, неудачные запросы, ошибки превышения ограничения памяти, использование CPU и ожидание CPU, память, средняя нагрузка (load average), неудачные слияния.'
+doc_type: 'reference'
+date: 2026-12-01
+tags: ['System Tables', 'Server Admin', 'Troubleshooting']
+keywords: ['monitoring', 'alerting', 'system.query_log', 'system.metric_log', 'system.part_log', 'system.asynchronous_metric_log', 'system.text_log']
+---
+
+Эти запросы читают системные таблицы сервера, к которому вы подключены, и охватывают последний час или последние сутки; при необходимости измените интервалы. О том, как охватить все серверы кластера, см. раздел [Выполнение запросов на всех серверах кластера](#run-the-queries-on-all-servers-of-a-cluster). Запросы для анализа таблиц, частей и выполняемых запросов приведены в разделе [Полезные запросы для устранения неполадок](/ru/resources/support-center/knowledge-base/queries-sql/useful-queries-for-troubleshooting).
+
+Используемые здесь таблицы логов (`system.query_log`, `system.metric_log`, `system.part_log`, `system.text_log`, `system.asynchronous_metric_log`) включены в конфигурации сервера по умолчанию. Они отсортированы в первую очередь по `event_date` (`system.asynchronous_metric_log` — по `metric`), поэтому запросы фильтруют данные не только по `event_time`, но и по `event_date`: так сервер читает только свежие данные.
+
+## Время запуска сервера {#server-start-time}
+
+```sql
+SELECT
+    hostName() AS host,
+    now() - uptime() AS started_at,
+    formatReadableTimeDelta(uptime()) AS running_for;
+```
+
+Неожиданно малое время непрерывной работы означает, что сервер был перезапущен. Историю запусков можно найти в журнале сервера — в таблице [`system.text_log`](/ru/reference/system-tables/text_log):
+
+```sql
+SELECT
+    event_time,
+    message
+FROM system.text_log
+WHERE event_date >= today() - 7
+    AND logger_name = 'Application'
+    AND message LIKE 'Starting ClickHouse%'
+ORDER BY event_time DESC
+LIMIT 20;
+```
+
+При запуске сервер записывает `Starting ClickHouse`, а также свою версию, ревизию и идентификатор сборки. Каждая строка соответствует одному запуску сервера, поэтому две строки с близкими по времени записями означают перезапуск. Последние сообщения перед остановкой не являются надёжным маркером: если работа сервера была внезапно прервана, он их не записывает.
+
+## Завершившиеся с ошибкой запросы по типу ошибки {#failed-queries-by-error}
+
+Запрос, завершившийся с ошибкой, записывается в [`system.query_log`](/ru/reference/system-tables/query_log) с типом `ExceptionBeforeStart` или `ExceptionWhileProcessing`:
+
+```sql
+SELECT
+    errorCodeToName(exception_code) AS error,
+    count() AS failed_queries,
+    uniqExact(normalized_query_hash) AS query_patterns
+FROM system.query_log
+WHERE event_date >= yesterday()
+    AND event_time >= now() - INTERVAL 1 HOUR
+    AND type IN ('ExceptionBeforeStart', 'ExceptionWhileProcessing')
+GROUP BY error
+ORDER BY failed_queries DESC
+LIMIT 20;
+```
+
+Пример вывода на тестовом инстансе:
+
+```text
+   ┌─error─────────────────┬─failed_queries─┬─query_patterns─┐
+1. │ MEMORY_LIMIT_EXCEEDED │              3 │              2 │
+2. │ UNKNOWN_IDENTIFIER    │              1 │              1 │
+3. │ UNFINISHED            │              1 │              1 │
+   └───────────────────────┴────────────────┴────────────────┘
+```
+
+`normalized_query_hash` совпадает у запросов, которые различаются только значениями литералов, поэтому `query_patterns` показывает, завершается ли ошибкой раз за разом один и тот же оператор или ошибки возникают во множестве разных. Журнал запросов лучше подходит в качестве источника для оповещений, чем счётчики `system.errors`: они учитывают и исключения, которые сервер обработал внутри себя. Подробнее см. [Почему system.errors показывает ошибки для успешно выполненных запросов?](/ru/resources/support-center/knowledge-base/monitoring-debugging/system-errors-shows-errors-for-successful-queries).
+
+## Запросы, превысившие ограничение памяти {#queries-that-exceeded-the-memory-limit}
+
+Код ошибки 241 соответствует `MEMORY_LIMIT_EXCEEDED`. Следующий запрос группирует такие сбои по часам и шаблонам запросов и возвращает для каждой группы один `query_id`, который можно изучить подробнее:
+
+```sql
+SELECT
+    toStartOfHour(event_time) AS hour,
+    normalized_query_hash,
+    count() AS failed_queries,
+    any(query_id) AS example_query_id,
+    formatReadableSize(max(memory_usage)) AS max_memory_usage
+FROM system.query_log
+WHERE event_date >= yesterday()
+    AND event_time >= now() - INTERVAL 1 DAY
+    AND type IN ('ExceptionBeforeStart', 'ExceptionWhileProcessing')
+    AND exception_code = 241
+GROUP BY
+    hour,
+    normalized_query_hash
+ORDER BY
+    hour DESC,
+    failed_queries DESC
+LIMIT 20;
+```
+
+Чтобы отслеживать другую ошибку, замените `241` на соответствующий код, например `202` для `TOO_MANY_SIMULTANEOUS_QUERIES`. О том, как устранить саму ошибку, см. статью [Превышен лимит памяти при выполнении запроса](/ru/resources/support-center/knowledge-base/performance-optimization/memory-limit-exceeded-for-query).
+
+## Пиковое использование CPU {#peak-cpu-usage}
+
+Таблица [`system.metric_log`](/ru/reference/system-tables/metric_log) хранит для каждого интервала сбора данных величину прироста каждого события профилирования. Интервал задаётся параметром `collect_interval_milliseconds` в разделе [`metric_log`](/ru/reference/settings/server-settings/settings/other#metric_log) конфигурации сервера и по умолчанию равен 1000 (одна секунда). `OSCPUVirtualTimeMicroseconds` — это процессорное время, затраченное сервером, поэтому, разделив его на длительность интервала в микросекундах, можно получить количество ядер CPU, занятых в течение этого интервала:
+
+```sql
+WITH 1000 AS collect_interval_milliseconds
+SELECT
+    toStartOfInterval(event_time, INTERVAL 10 MINUTE) AS interval_start,
+    round(max(ProfileEvent_OSCPUVirtualTimeMicroseconds) / (collect_interval_milliseconds * 1000), 2) AS peak_cpu_cores,
+    round(avg(ProfileEvent_OSCPUVirtualTimeMicroseconds) / (collect_interval_milliseconds * 1000), 2) AS avg_cpu_cores
+FROM system.metric_log
+WHERE event_date >= yesterday()
+    AND event_time >= now() - INTERVAL 1 HOUR
+GROUP BY interval_start
+ORDER BY interval_start;
+```
+
+Сравните `peak_cpu_cores` с количеством ядер, доступных серверу. Если ваш сервер собирает метрики с другим интервалом, измените первую строку запроса: при неверном значении результат будет искажён во столько раз, каково отношение двух интервалов, — например, при интервале в две секунды он окажется завышен вдвое.
+
+## Ожидание CPU {#cpu-wait}
+
+`OSCPUWaitMicroseconds` — это время, в течение которого потоки были готовы к выполнению, но ожидали освобождения ядра CPU. Если в каком-либо интервале сбора потоки сервера суммарно ожидали дольше, чем длится сам интервал (более одной секунды при интервале по умолчанию), значит, у сервера было больше работы, чем ядер:
+
+```sql
+WITH 1000 AS collect_interval_milliseconds
+SELECT
+    event_time,
+    round(ProfileEvent_OSCPUWaitMicroseconds / 1000000, 2) AS wait_seconds
+FROM system.metric_log
+WHERE event_date >= yesterday()
+    AND event_time >= now() - INTERVAL 1 HOUR
+    AND wait_seconds > collect_interval_milliseconds / 1000
+ORDER BY wait_seconds DESC
+LIMIT 10;
+```
+
+## Память, отслеживаемая сервером {#memory-tracked-by-the-server}
+
+```sql
+SELECT
+    toStartOfMinute(event_time) AS minute,
+    formatReadableSize(avg(CurrentMetric_MemoryTracking)) AS avg_memory,
+    formatReadableSize(max(CurrentMetric_MemoryTracking)) AS max_memory
+FROM system.metric_log
+WHERE event_date >= yesterday()
+    AND event_time >= now() - INTERVAL 1 HOUR
+GROUP BY minute
+ORDER BY minute;
+```
+
+`MemoryTracking` — это общий объём памяти, отслеживаемой сервером.
+
+## Используемая память в сравнении с доступной {#memory-used-compared-with-the-memory-available}
+
+[`system.asynchronous_metric_log`](/ru/reference/system-tables/asynchronous_metric_log) хранит историю метрик, которые сервер периодически вычисляет. `MemoryResident` — это физическая память, используемая процессом сервера. `CGroupMemoryTotal` — это ограничение памяти для cgroup (контейнера), в которой работает сервер. Если такого ограничения нет, эта метрика равна нулю или отсутствует, и тогда используется `OSMemoryTotal` — объём памяти хоста:
+
+```sql
+SELECT
+    toStartOfMinute(event_time) AS minute,
+    maxIf(value, metric = 'MemoryResident') AS memory_used,
+    maxIf(value, metric = 'CGroupMemoryTotal') AS cgroup_memory_total,
+    maxIf(value, metric = 'OSMemoryTotal') AS os_memory_total,
+    if(cgroup_memory_total > 0, cgroup_memory_total, os_memory_total) AS memory_total,
+    round(memory_used / memory_total, 2) AS used_ratio
+FROM system.asynchronous_metric_log
+WHERE metric IN ('MemoryResident', 'CGroupMemoryTotal', 'OSMemoryTotal')
+    AND event_date >= yesterday()
+    AND event_time >= now() - INTERVAL 1 HOUR
+GROUP BY minute
+ORDER BY minute;
+```
+
+## Средняя нагрузка {#load-average}
+
+`LoadAverage15` — средняя нагрузка на весь хост за 15 минут; также доступны `LoadAverage1` и `LoadAverage5`:
+
+```sql
+SELECT
+    toStartOfMinute(event_time) AS minute,
+    round(avg(value), 2) AS load_avg,
+    round(max(value), 2) AS load_max
+FROM system.asynchronous_metric_log
+WHERE metric = 'LoadAverage15'
+    AND event_date >= yesterday()
+    AND event_time >= now() - INTERVAL 1 HOUR
+GROUP BY minute
+ORDER BY minute;
+```
+
+## Неудачные слияния и мутации {#failed-merges-and-mutations}
+
+Каждое слияние и каждая мутация части данных фиксируются в [`system.part_log`](/ru/reference/system-tables/part_log). Ненулевое значение `error` — это код исключения, из-за которого операция была прервана:
+
+```sql
+SELECT
+    event_time,
+    database,
+    table,
+    event_type,
+    part_name,
+    errorCodeToName(error) AS error_name,
+    splitByChar('\n', exception)[1] AS exception_first_line
+FROM system.part_log
+WHERE event_date >= yesterday()
+    AND event_time >= now() - INTERVAL 1 DAY
+    AND event_type IN ('MergeParts', 'MutatePart')
+    AND error != 0
+ORDER BY event_time DESC
+LIMIT 20;
+```
+
+Фоновые операции выполняются повторно, поэтому одна и та же причина может породить множество строк. Если мутация раз за разом завершается ошибкой, см. [Как найти самую старую незавершённую мутацию и завершить зависшие мутации](/ru/resources/support-center/knowledge-base/monitoring-debugging/find-oldest-unfinished-mutation).
+
+## Выполнение запросов на всех серверах кластера {#run-the-queries-on-all-servers-of-a-cluster}
+
+У каждого сервера есть собственные системные таблицы. Чтобы выполнить запрос ко всем ним сразу, оберните таблицу в [`clusterAllReplicas`](/ru/reference/functions/table-functions/cluster) и добавьте `hostName()` в результат. В ClickHouse Cloud кластер называется `default`; в самоуправляемом кластере используйте имя из `system.clusters`:
+
+```sql
+SELECT
+    hostName() AS host,
+    errorCodeToName(exception_code) AS error,
+    count() AS failed_queries
+FROM clusterAllReplicas('default', system.query_log)
+WHERE event_date >= yesterday()
+    AND event_time >= now() - INTERVAL 1 HOUR
+    AND type IN ('ExceptionBeforeStart', 'ExceptionWhileProcessing')
+GROUP BY
+    host,
+    error
+ORDER BY failed_queries DESC;
+```
