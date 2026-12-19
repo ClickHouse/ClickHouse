@@ -127,10 +127,19 @@ public:
 
     Token nextToken();
 
+    /// Goes back to a place of the text that is right after a token of the given type, to lex the text from there
+    /// again. The text can have another end by then, if it is changed in the same buffer (see `Tokens::truncate`).
+    void rewind(const char * pos_, const char * end_, TokenType prev_significant_token_type_)
+    {
+        pos = pos_;
+        end = end_;
+        prev_significant_token_type = prev_significant_token_type_;
+    }
+
 private:
     const char * const begin;
     const char * pos;
-    const char * const end;
+    const char * end;
 
     const size_t max_query_size;
 

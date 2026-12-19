@@ -30,6 +30,27 @@ const Token & Tokens::lexUntil(size_t index)
     }
 }
 
+void Tokens::truncate(size_t count, const char * new_end)
+{
+    chassert(count <= data.size());
+    const char * from = count ? data[count - 1].end : text_begin;
+
+    /// What the lexer remembers about the tokens before that place. `Whitespace` is for no token.
+    TokenType prev_significant_token_type = TokenType::Whitespace;
+    for (size_t i = count; i > 0; --i)
+    {
+        if (data[i - 1].isSignificant())
+        {
+            prev_significant_token_type = data[i - 1].type;
+            break;
+        }
+    }
+
+    data.erase(data.begin() + count, data.end());
+    max_pos = 0;
+    lexer.rewind(from, new_end, prev_significant_token_type);
+}
+
 UnmatchedParentheses checkUnmatchedParentheses(TokenIterator begin, const char * statement_end)
 {
     /// We have just two kind of parentheses: () and [].

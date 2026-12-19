@@ -371,6 +371,7 @@ ParserExpressionWithOptionalAlias::ParserExpressionWithOptionalAlias(bool allow_
     : impl(std::make_unique<ParserWithOptionalAlias>(
         is_table_function ? ParserPtr(std::make_unique<ParserTableFunctionExpression>()) : ParserPtr(std::make_unique<ParserExpression>(allow_trailing_commas)),
         allow_alias_without_as_keyword))
+    , memo_parameters((static_cast<UInt64>(allow_alias_without_as_keyword) << 2) | (static_cast<UInt64>(is_table_function) << 1) | static_cast<UInt64>(allow_trailing_commas))
 {
 }
 
@@ -3641,19 +3642,30 @@ std::optional<ExpressionOperatorPrettyInfo> tryGetExpressionOperatorPrettyInfo(s
 struct FailedKeywordReadings
 {
     /// Indexed by `is_table_function` of the start layer, which changes how the keyword's operands are parsed.
-    std::array<UnorderedSetWithMemoryTracking<const char *>, 2> positions;
+    /// For every position, the rightmost token that was looked at by the time the reading has failed
+    /// (see `Tokens::getMaxPos`).
+    std::array<UnorderedMapWithMemoryTracking<const char *, size_t>, 2> positions;
 };
 
-static void addFailedKeywordReading(Expected & expected, bool is_table_function, const char * position)
+static void addFailedKeywordReading(Expected & expected, bool is_table_function, const char * position, const Tokens & tokens)
 {
     if (!expected.failed_keyword_readings)
         expected.failed_keyword_readings = std::make_shared<FailedKeywordReadings>();
-    expected.failed_keyword_readings->positions[is_table_function].insert(position);
+    expected.failed_keyword_readings->positions[is_table_function].emplace(position, tokens.getMaxPos());
 }
 
-static bool hasFailedKeywordReading(const Expected & expected, bool is_table_function, const char * position)
+/// A reading that is not tried again is still a look at the tokens that have made it fail: the parser depends on
+/// them (see `ParseMemo`).
+static bool hasFailedKeywordReading(const Expected & expected, bool is_table_function, const char * position, Tokens & tokens)
 {
-    return expected.failed_keyword_readings && expected.failed_keyword_readings->positions[is_table_function].contains(position);
+    if (!expected.failed_keyword_readings)
+        return false;
+    const auto & positions = expected.failed_keyword_readings->positions[is_table_function];
+    const auto it = positions.find(position);
+    if (it == positions.end())
+        return false;
+    tokens.setMaxPos(std::max(tokens.getMaxPos(), it->second));
+    return true;
 }
 
 bool ParserExpressionImpl::parse(std::unique_ptr<Layer> start, IParser::Pos & pos, ASTPtr & node, Expected & expected)
@@ -3727,7 +3739,7 @@ bool ParserExpressionImpl::parse(std::unique_ptr<Layer> start, IParser::Pos & po
 
         /// A keyword layer reads nothing below itself, so if it failed unfinished it fails wherever this position is reached.
         if (popped_keyword_layer)
-            addFailedKeywordReading(expected, layers.front()->is_table_function, saved_checkpoint.first->begin);
+            addFailedKeywordReading(expected, layers.front()->is_table_function, saved_checkpoint.first->begin, pos.getTokens());
 
         pos = saved_checkpoint.first;
         layers.back()->current_checkpoint = saved_checkpoint.second;
@@ -4054,7 +4066,7 @@ Action ParserExpressionImpl::tryParseOperand(Layers & layers, IParser::Pos & pos
     layers.back()->current_checkpoint = Checkpoint::None;
 
     /// Skipping a failed keyword reading leaves no checkpoint, as trying it again and restoring would.
-    const bool keyword_reading_failed = hasFailedKeywordReading(expected, layers.front()->is_table_function, old_pos->begin);
+    const bool keyword_reading_failed = hasFailedKeywordReading(expected, layers.front()->is_table_function, old_pos->begin, pos.getTokens());
     if (keyword_reading_failed)
         layers.back()->saved_checkpoint.reset();
 

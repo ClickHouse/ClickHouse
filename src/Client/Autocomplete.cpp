@@ -20,6 +20,7 @@
 #include <Parsers/ASTExplainQuery.h>
 #include <Parsers/ASTInsertQuery.h>
 #include <Parsers/Lexer.h>
+#include <Parsers/ParseMemo.h>
 #include <Parsers/ParserQuery.h>
 #include <Parsers/TokenIterator.h>
 #include <Parsers/parseQuery.h>
@@ -79,7 +80,7 @@ constexpr size_t NEXT_TOKEN_PREDICTIONS = 3;
 constexpr double NEXT_TOKEN_MIN_PROBABILITY = 0.02;
 
 /// The model gives more candidates than there are predictions to give, most probable first: the
-/// parser does not read some of them (see `isQueryOrItsBeginning`), and the next ones are given
+/// parser does not read some of them (see `ContinuationsOfText`), and the next ones are given
 /// in their place. The parser is asked about a candidate only until there are enough predictions,
 /// so this is also the most runs of the parser that a keystroke costs.
 constexpr size_t PREDICTION_CANDIDATES = 2 * TYPED_TOKEN_PREDICTIONS;
@@ -219,9 +220,88 @@ const ASTInsertQuery * getInsertWithInlineData(const IAST & parsed_query)
     return insert && insert->data ? insert : nullptr;
 }
 
-/// Whether the parser gets to the end of `text`: the client reads it as queries, one after another,
-/// and the last of them is a query, or the beginning of one, which the parser fails on only at the
-/// end of the text, for the lack of what comes next.
+/// What the parser has found at the end of a query of a text.
+struct EndOfQuery
+{
+    /// Another query follows, from here. Otherwise it is the last query of the text.
+    const char * next_query = nullptr;
+    /// For the last query: whether the parser has got to the end of the text.
+    bool parser_reached_end = false;
+    /// For the last query: the text ends inside the data of an `INSERT`, which the parser does not read.
+    bool inside_insert_data = false;
+};
+
+/// Reads a query of a text the way the client does (see `ClientBase::analyzeMultiQueryText`): the queries are
+/// separated by semicolons, and the data of an `INSERT` goes on to where the client finds its end, also over the
+/// semicolons inside it. The tokens are of the text from the end of the previous query on, and `end` is the end of
+/// the text.
+///
+/// The text is parsed in ClickHouse SQL, which is all that the model learns, with the settings that the queries
+/// of the session are parsed with (see `ClientBase::parseQuery`).
+EndOfQuery readQuery(Tokens & tokens, const char * end, const Settings & settings)
+{
+    IParser::Pos token(
+        tokens,
+        static_cast<uint32_t>(settings[Setting::max_parser_depth]),
+        static_cast<uint32_t>(settings[Setting::max_parser_backtracks]));
+
+    /// The semicolons between the queries. With nothing after them, the text is queries.
+    while (token->type == TokenType::Semicolon)
+        ++token;
+    if (token->isEnd())
+        return {.next_query = nullptr, .parser_reached_end = true, .inside_insert_data = false};
+
+    ParserQuery parser(end, settings[Setting::allow_settings_after_format_in_insert], settings[Setting::implicit_select]);
+    Expected expected;
+    ASTPtr query;
+    if (parser.parse(token, query, expected))
+    {
+        if (const ASTInsertQuery * insert = getInsertWithInlineData(*query))
+        {
+            const char * end_of_data = findEndOfInlineInsertData(*insert, end);
+            if (end_of_data == end)
+                return {.next_query = nullptr, .parser_reached_end = false, .inside_insert_data = true};
+            return {.next_query = end_of_data, .parser_reached_end = false, .inside_insert_data = false};
+        }
+
+        if (token->type == TokenType::Semicolon)
+            return {.next_query = token->begin, .parser_reached_end = false, .inside_insert_data = false};
+    }
+
+    /// The last query of the text: it is complete, or the parser has stopped inside it.
+    return {.next_query = nullptr, .parser_reached_end = tokens.max().isEnd(), .inside_insert_data = false};
+}
+
+#if defined(DEBUG_OR_SANITIZER_BUILD)
+/// What `ContinuationsOfText::isQueryOrItsBeginning` tells, found without the memo: every query of the text is
+/// parsed from its beginning. Nothing if the parser refuses the text with an exception.
+std::optional<bool> isQueryOrItsBeginningWithoutMemo(const String & text, const Settings & settings)
+{
+    const char * pos = text.data();
+    const char * end = text.data() + text.size();
+
+    try
+    {
+        while (true)
+        {
+            Tokens tokens(pos, end);
+            const EndOfQuery end_of_query = readQuery(tokens, end, settings);
+            if (!end_of_query.next_query)
+                return end_of_query.parser_reached_end;
+            pos = end_of_query.next_query;
+        }
+    }
+    catch (const Exception &)
+    {
+        return {};
+    }
+}
+#endif
+
+/// A text with different continuations: the text that is typed, with every token that the model predicts after it.
+/// It tells whether the parser gets to the end of the text with a continuation: the client reads it as queries,
+/// one after another, and the last of them is a query, or the beginning of one, which the parser fails on only at
+/// the end of the text, for the lack of what comes next.
 ///
 /// Otherwise the parser stops at a token of the text, and it does so whatever follows that token,
 /// because it has not looked at anything after it: no continuation of the text is a query. And
@@ -238,65 +318,104 @@ const ASTInsertQuery * getInsertWithInlineData(const IAST & parsed_query)
 /// not record what they expect at the end of the text, so it would reject the beginnings of many
 /// valid queries, inside every expression.
 ///
-/// The text is read the way the client reads it (see `ClientBase::analyzeMultiQueryText`): the
-/// queries are separated by semicolons, and the data of an `INSERT` goes on to where the client
-/// finds its end, also over the semicolons inside it. The parser does not read the data: it is not
-/// SQL, and the model does not learn it (see `Autocomplete::withoutInsertData`). A text that ends
-/// inside the data is rejected, so nothing is predicted there.
+/// The parser does not read the data of an `INSERT`: it is not SQL, and the model does not learn it
+/// (see `Autocomplete::withoutInsertData`). A text that ends inside the data is rejected, so nothing
+/// is predicted there.
 ///
-/// The text is parsed in ClickHouse SQL, which is all that the model learns, with the settings
-/// that the queries of the session are parsed with (see `ClientBase::parseQuery`).
-bool isQueryOrItsBeginning(const String & text, const Settings & settings)
+/// The text is parsed once as it is, and its last query is parsed again with every continuation. The results of
+/// the parsers are remembered the first time and used again (see `ParseMemo`), so only the parsers that have looked
+/// at the end of the text are run for a continuation: in a long query, most of it is not read again.
+class ContinuationsOfText
 {
-    const char * pos = text.data();
-    const char * end = text.data() + text.size();
-
-    try
+public:
+    /// No continuation is longer than `max_continuation_size`.
+    ContinuationsOfText(std::string_view text_, size_t max_continuation_size, const Settings & settings_)
+        : settings(settings_)
+        , text_size(text_.size())
     {
-        while (true)
+        /// The tokens point to the text, so it stays where it is when a continuation is added to it.
+        text.reserve(text_size + max_continuation_size);
+        text = text_;
+
+        const char * pos = text.data();
+        const char * end = text.data() + text.size();
+        try
         {
-            Tokens tokens(pos, end);
-            IParser::Pos token(
-                tokens,
-                static_cast<uint32_t>(settings[Setting::max_parser_depth]),
-                static_cast<uint32_t>(settings[Setting::max_parser_backtracks]));
-
-            /// The semicolons between the queries. With nothing after them, the text is queries.
-            while (token->type == TokenType::Semicolon)
-                ++token;
-            if (token->isEnd())
-                return true;
-
-            ParserQuery parser(end, settings[Setting::allow_settings_after_format_in_insert], settings[Setting::implicit_select]);
-            Expected expected;
-            ASTPtr query;
-            if (parser.parse(token, query, expected))
+            while (true)
             {
-                if (const ASTInsertQuery * insert = getInsertWithInlineData(*query))
+                tokens_of_last_query.emplace(pos, end);
+                const EndOfQuery end_of_query = readQuery(tokens_of_last_query->get(), end, settings);
+                if (!end_of_query.next_query)
                 {
-                    pos = findEndOfInlineInsertData(*insert, end);
-                    if (pos == end)
-                        return false;
-                    continue;
+                    last_query_is_insert_with_data = end_of_query.inside_insert_data;
+                    break;
                 }
-
-                if (token->type == TokenType::Semicolon)
-                {
-                    pos = token->begin;
-                    continue;
-                }
+                pos = end_of_query.next_query;
             }
-
-            /// The last query of the text: it is complete, or the parser has stopped inside it.
-            return tokens.max().isEnd();
+        }
+        catch (const Exception &) // NOLINT(bugprone-empty-catch)
+        {
+            /// The parser refuses the text with an exception: e.g. it is nested too deep. It is known how far it
+            /// has looked by then, so a continuation is checked the same way as after a parser that has stopped.
         }
     }
-    catch (const Exception &)
+
+    [[nodiscard]] bool isQueryOrItsBeginning(std::string_view continuation)
     {
-        /// The parser refuses the text with an exception: e.g. it is nested too deep.
-        return false;
+        chassert(text_size + continuation.size() <= text.capacity());
+        text.resize(text_size);
+        text += continuation;
+
+        const bool res = isQueryOrItsBeginningImpl();
+
+#if defined(DEBUG_OR_SANITIZER_BUILD)
+        /// The memo does not change what the parser tells.
+        if (const auto without_memo = isQueryOrItsBeginningWithoutMemo(text, settings))
+            chassert(res == *without_memo);
+#endif
+        return res;
     }
-}
+
+private:
+    [[nodiscard]] bool isQueryOrItsBeginningImpl()
+    {
+        const char * end = text.data() + text.size();
+        try
+        {
+            /// If the parser has stopped inside the text, at a token that the continuation does not change, or
+            /// has thrown an exception there, it does the same again. It stops at the data of an `INSERT` as well,
+            /// but there the data is looked at after the parser, to find its end: a semicolon can end the rows
+            /// of `VALUES`.
+            if (!tokens_of_last_query->replaceEnd(end) && !last_query_is_insert_with_data)
+                return false;
+
+            EndOfQuery end_of_query = readQuery(tokens_of_last_query->get(), end, settings);
+            while (end_of_query.next_query)
+            {
+                /// The continuation has ended the last query of the text and has begun another one.
+                Tokens tokens(end_of_query.next_query, end);
+                end_of_query = readQuery(tokens, end, settings);
+            }
+            return end_of_query.parser_reached_end;
+        }
+        catch (const Exception &)
+        {
+            /// The parser refuses the text with an exception: e.g. it is nested too deep.
+            return false;
+        }
+    }
+
+    const Settings & settings;
+    String text;
+    const size_t text_size;
+
+    /// The tokens of the last query of the text, where the continuations are, or of the query that the parser
+    /// refuses with an exception.
+    std::optional<TokensWithMemo> tokens_of_last_query;
+
+    /// The text ends inside the data of an `INSERT`.
+    bool last_query_is_insert_with_data = false;
+};
 
 /// The history is unavailable for a reason that needs no message: the model stays empty and still
 /// learns from this session. The model is on by default, so a message here would be printed at
@@ -419,16 +538,19 @@ std::vector<std::string> Autocomplete::predictNextTokens(const String & prefix, 
     /// to it, with it in place of what is typed of it, and the parser has to get to the end. It is
     /// the whole text and not only its last query: the client decides where the queries begin, e.g.
     /// a semicolon inside the data of an `INSERT` does not begin one.
-    const Settings & settings = get_settings();
-    String text(prefix.data(), context_end);
-    const size_t text_size = text.size();
+    size_t max_candidate_size = 0;
+    for (const auto & candidate : candidates)
+        max_candidate_size = std::max(max_candidate_size, candidate.word.size());
+    ContinuationsOfText continuations(std::string_view(prefix.data(), context_end), max_candidate_size + 1, get_settings());
+
+    String continuation;
     auto is_read_by_parser = [&](const AutocompleteModel::Prediction & candidate)
     {
-        text.resize(text_size);
+        continuation.clear();
         if (right_after_token && candidate.after_space)
-            text += ' ';
-        text += candidate.word;
-        return isQueryOrItsBeginning(text, settings);
+            continuation += ' ';
+        continuation += candidate.word;
+        return continuations.isQueryOrItsBeginning(continuation);
     };
 
     std::vector<std::string> result;

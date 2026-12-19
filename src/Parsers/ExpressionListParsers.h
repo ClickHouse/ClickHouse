@@ -197,6 +197,8 @@ public:
 
     [[nodiscard]] MapWithMemoryTracking<String, Documentation> getDocumentation() const override;
 
+    [[nodiscard]] std::optional<UInt64> getMemoParameters() const override { return static_cast<UInt64>(allow_trailing_commas); }
+
 protected:
     [[nodiscard]] const char * getName() const override { return "lambda expression"; }
 
@@ -220,8 +222,11 @@ class ParserExpressionWithOptionalAlias : public IParserBase
 {
 public:
     explicit ParserExpressionWithOptionalAlias(bool allow_alias_without_as_keyword_, bool is_table_function_ = false, bool allow_trailing_commas_ = false);
+
+    [[nodiscard]] std::optional<UInt64> getMemoParameters() const override { return memo_parameters; }
 protected:
     ParserPtr impl;
+    UInt64 memo_parameters;
 
     [[nodiscard]] const char * getName() const override { return "expression with optional alias"; }
 
