@@ -678,6 +678,23 @@ public:
 
     /// With except_ddl_backups_and_restores, BACKUP and RESTORE parts of ON CLUSTER operations run by the DDL worker are not cancelled.
     void killAllQueries(bool except_ddl_backups_and_restores = false);
+
+    struct CancelTopMemoryQueriesResult
+    {
+        size_t cancelled_queries = 0;
+        Int64 estimated_freed_bytes = 0;
+        /// Tracked memory of queries that are already killed/unwinding in `ProcessList`.
+        Int64 already_cancelling_bytes = 0;
+    };
+
+    /// Cancel running queries to shed at least `bytes_to_shed` of tracked memory under server memory pressure.
+    /// Queries using less than `min_query_memory_bytes` and administrative `KILL`/`SYSTEM` queries are spared.
+    /// Candidates are ordered by `priority` descending, `SELECT` before writes/DDL, then `memory_usage` descending.
+    CancelTopMemoryQueriesResult cancelTopMemoryQueries(
+        Int64 bytes_to_shed,
+        Int64 min_query_memory_bytes,
+        Int64 resident_bytes,
+        Int64 effective_limit_bytes);
 };
 
 /// Waiter callbacks of the global `AsyncLoader`, see `AsyncLoader::setWaiterCallbacks`.

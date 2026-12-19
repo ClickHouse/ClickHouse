@@ -13,6 +13,7 @@
 #include <boost/noncopyable.hpp>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <atomic>
 #include <utility>
 
@@ -233,6 +234,17 @@ public:
         for (auto & merge_element : entries)
             merge_element.is_cancelled = true;
     }
+
+    struct CancelledMergeInfo
+    {
+        String table_name;
+        String result_part_name;
+        Int64 memory_usage = 0;
+    };
+
+    /// Cancel only the single largest non-cancelled merge or mutation consuming at least `min_memory_bytes`.
+    /// Used by `MemoryPressureKiller` as an emergency fallback when no cancellable queries remain.
+    std::optional<CancelledMergeInfo> cancelLargest(Int64 min_memory_bytes);
 
     template <typename... Args>
     EntryPtr insert(Args &&... args)

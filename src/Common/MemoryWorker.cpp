@@ -669,6 +669,29 @@ std::shared_ptr<IMemoryReleasableCache> MemoryWorker::getReleasableCache()
     return releasable_cache;
 }
 
+void MemoryWorker::setPressureObserver(PressureObserver observer)
+{
+    std::lock_guard lock(pressure_observer_mutex);
+    pressure_observer = std::move(observer);
+    has_pressure_observer.store(static_cast<bool>(pressure_observer), std::memory_order_release);
+}
+
+void MemoryWorker::clearPressureObserver()
+{
+    std::lock_guard lock(pressure_observer_mutex);
+    has_pressure_observer.store(false, std::memory_order_release);
+    pressure_observer = nullptr;
+}
+
+void MemoryWorker::triggerPurge()
+{
+#if USE_JEMALLOC
+    bool expected = false;
+    if (purge_dirty_pages.compare_exchange_strong(expected, true, std::memory_order_relaxed))
+        purge_dirty_pages_cv.notify_all();
+#endif
+}
+
 MemoryWorker::MemoryUsageSource MemoryWorker::getSource()
 {
     return source;
@@ -1335,6 +1358,18 @@ void MemoryWorker::updateResidentMemoryThread()
                             }
                         }
                     }
+                }
+            }
+
+            if (has_pressure_observer.load(std::memory_order_acquire))
+            {
+                std::lock_guard observer_lock(pressure_observer_mutex);
+                if (pressure_observer)
+                {
+                    pressure_observer(PressureSnapshot{
+                        .resident_bytes = memory_usage.resident,
+                        .hard_limit_bytes = total_memory_tracker.getHardLimit(),
+                    });
                 }
             }
 

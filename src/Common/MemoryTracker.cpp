@@ -79,6 +79,7 @@ namespace DB
     {
         extern const int MEMORY_LIMIT_EXCEEDED;
         extern const int LOGICAL_ERROR;
+        extern const int TIMEOUT_EXCEEDED;
     }
 }
 
@@ -402,6 +403,25 @@ AllocationTrace MemoryTracker::allocImpl(Int64 size, bool enforce_memory_limit, 
         }
 
         return AllocationTrace(_sample_probability);
+    }
+
+    if (unlikely(level == VariableContext::Process))
+    {
+        int cancel_code = cancel_error_code.load(std::memory_order_relaxed);
+        if (unlikely(
+                cancel_code != 0
+                && enforce_memory_limit
+                && memoryTrackerCanThrow(level, false)
+                && !DB::ThreadStatus::QueryCancellationBlocker::isActive()))
+        {
+            /// Prevent recursion. Exception::ctor -> std::string -> new[] -> MemoryTracker::alloc
+            MemoryTrackerBlockerInThread untrack_lock(VariableContext::Global);
+            if (cancel_code == DB::ErrorCodes::TIMEOUT_EXCEEDED)
+                throw DB::Exception(DB::ErrorCodes::TIMEOUT_EXCEEDED, "Query timed out during memory allocation");
+            if (cancel_code == DB::ErrorCodes::MEMORY_LIMIT_EXCEEDED)
+                throw DB::Exception(DB::ErrorCodes::MEMORY_LIMIT_EXCEEDED, "Query was cancelled due to memory limit during memory allocation");
+            throw DB::Exception(cancel_code, "Query was cancelled during memory allocation");
+        }
     }
 
     /** Using memory_order_relaxed means that if allocations are done simultaneously,
@@ -1010,6 +1030,7 @@ void MemoryTracker::resetCounters()
     soft_limit.store(0, std::memory_order_relaxed);
     hard_limit.store(0, std::memory_order_relaxed);
     profiler_limit.store(0, std::memory_order_relaxed);
+    cancel_error_code.store(0, std::memory_order_relaxed);
 }
 
 
