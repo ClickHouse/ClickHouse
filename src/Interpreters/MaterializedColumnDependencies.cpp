@@ -45,16 +45,14 @@ const NamesAndTypesList & MaterializedColumnDependencies::getSourceColumns() con
     /// groups fails with UNKNOWN_IDENTIFIER. The groups are not stored, so they are kept apart from the source columns.
     /// A group with a MATERIALIZED array member is left out: the recalculation would read the group with the old member.
     const auto source_column_names = source_columns->getNameSet();
-    for (const auto & column : Nested::collect(*source_columns))
-    {
-        if (source_column_names.contains(column.name))
-            continue;
+    NameSet groups_with_materialized_member;
+    for (const auto & member : *source_columns)
+        if (materialized_columns.contains(member.name) && isArray(member.type))
+            groups_with_materialized_member.insert(Nested::splitName(member.name).first);
 
-        bool has_materialized_member = std::ranges::any_of(*source_columns, [&](const auto & member)
-            { return materialized_columns.contains(member.name) && isArray(member.type) && Nested::splitName(member.name).first == column.name; });
-        if (!has_materialized_member)
+    for (const auto & column : Nested::collect(*source_columns))
+        if (!source_column_names.contains(column.name) && !groups_with_materialized_member.contains(column.name))
             nested_groups.push_back(column);
-    }
 
     return *source_columns;
 }
