@@ -4,6 +4,7 @@
 #include <utility>
 
 #include <Columns/ColumnArray.h>
+#include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnVector.h>
@@ -20,21 +21,26 @@ namespace DB
 
 /// Writes the result column of a `timeSeries*ToGrid` aggregate function: one row per aggregation state, and each row is
 /// an array with one element per grid point, which is the result for that grid point or NULL if there is no result.
-/// `ResultType` is a number here; the specialization below is for a pair of numbers.
 template <typename ResultType>
 class AggregateFunctionTimeSeriesResultWriter
 {
 public:
-    /// Array(Nullable(ResultType))
+    /// Array(Nullable(ResultType)) for a numeric result.
     static DataTypePtr createResultType()
     {
-        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeNullable>(std::make_shared<DataTypeNumber<ResultType>>()));
+        return createResultType(make_intrusive<DataTypeNumber<ResultType>>());
+    }
+
+    /// Array(Nullable(element_type)) for a result keeping the data type of an argument (e.g. DateTime64 with its scale).
+    static DataTypePtr createResultType(const DataTypePtr & element_type)
+    {
+        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeNullable>(element_type));
     }
 
     AggregateFunctionTimeSeriesResultWriter(IColumn & column, size_t grid_size_)
         : grid_size(grid_size_)
         , offsets(typeid_cast<ColumnArray &>(column).getOffsets())
-        , data(typeid_cast<ColumnVector<ResultType> &>(typeid_cast<ColumnNullable &>(typeid_cast<ColumnArray &>(column).getData()).getNestedColumn()).getData())
+        , data(typeid_cast<ColumnVectorOrDecimal<ResultType> &>(typeid_cast<ColumnNullable &>(typeid_cast<ColumnArray &>(column).getData()).getNestedColumn()).getData())
         , null_map(typeid_cast<ColumnNullable &>(typeid_cast<ColumnArray &>(column).getData()).getNullMapData())
     {
         chassert(data.size() == null_map.size(), "Sizes of nested column and null map of Nullable column are not equal");
@@ -68,7 +74,7 @@ public:
 private:
     const size_t grid_size;
     ColumnArray::Offsets & offsets;
-    typename ColumnVector<ResultType>::Container & data;
+    typename ColumnVectorOrDecimal<ResultType>::Container & data;
     NullMap & null_map;
     size_t row_begin = 0;
 };
@@ -84,9 +90,9 @@ public:
     static DataTypePtr createResultType(const Strings & tuple_element_names)
     {
         DataTypes element_types{
-            std::make_shared<DataTypeNullable>(std::make_shared<DataTypeNumber<T1>>()),
-            std::make_shared<DataTypeNullable>(std::make_shared<DataTypeNumber<T2>>())};
-        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(std::move(element_types), tuple_element_names));
+            make_intrusive<DataTypeNullable>(make_intrusive<DataTypeNumber<T1>>()),
+            make_intrusive<DataTypeNullable>(make_intrusive<DataTypeNumber<T2>>())};
+        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(std::move(element_types), tuple_element_names));
     }
 
     AggregateFunctionTimeSeriesResultWriter(IColumn & column, size_t grid_size_)

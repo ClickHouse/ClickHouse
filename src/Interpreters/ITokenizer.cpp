@@ -15,13 +15,6 @@
 #include <algorithm>
 #include <limits>
 
-#if defined(__SSE2__)
-#  include <emmintrin.h>
-#  if defined(__SSE4_2__)
-#    include <nmmintrin.h>
-#  endif
-#endif
-
 #if USE_ICU
 #  include <unicode/ubrk.h>
 #  include <unicode/utext.h>
@@ -40,10 +33,16 @@ namespace ErrorCodes
 {
     extern const int NOT_IMPLEMENTED;
     extern const int BAD_ARGUMENTS;
+    extern const int INCORRECT_DATA;
 #if USE_ICU
     extern const int LOGICAL_ERROR;
     extern const int TOO_LARGE_STRING_SIZE;
 #endif
+}
+
+String ITokenizer::formatTokenForLogs(std::string_view token) const
+{
+    return doubleQuoteString(token);
 }
 
 bool NgramsTokenizer::nextInString(const char * data, size_t length, size_t & __restrict pos, size_t & __restrict token_start, size_t & __restrict token_length) const
@@ -183,13 +182,9 @@ bool SplitByNonAlphaTokenizer::nextInStringLike(const char * data, size_t length
         }
         else
         {
-            const size_t sz = UTF8::seqLength(static_cast<UInt8>(data[pos]));
-            /// The sequence length is determined by the first character, but we should always check it does not go beyond the buffer length.
-            for (size_t j = 0; j < sz && pos < length; ++j)
-            {
-                token += data[pos];
-                ++pos;
-            }
+            /// One byte at a time, as `separator_chars` splits stored values: an invalid UTF-8 sequence can hold a separator or a wildcard.
+            token += data[pos];
+            ++pos;
             escaped = false;
         }
     }
@@ -201,7 +196,7 @@ namespace
 {
 
 /// Shared implementation of `substringToBloomFilter` for word-boundary tokenizers
-/// (`SplitByNonAlphaTokenizer`, `AsciiCJKTokenizer`).
+/// (`SplitByNonAlphaTokenizer`).
 ///
 /// In order to avoid filter updates with incomplete tokens, the first token is
 /// ignored unless the substring is a prefix, and the last token is ignored unless
@@ -263,6 +258,16 @@ SplitByStringTokenizer::SplitByStringTokenizer(const std::vector<String> & separ
     }
 
     all_separators_single_byte = std::ranges::all_of(separators, [](const auto & separator) { return separator.size() == 1; });
+
+    if (!all_separators_single_byte && std::ranges::all_of(separators, [](const auto & separator) { return separator.size() <= sizeof(UInt64); }))
+    {
+        short_separators.reserve(separators.size());
+        for (const auto & separator : separators)
+            short_separators.push_back({
+                .bytes = unalignedLoadLittleEndian<UInt64>(separator.data(), separator.size()),
+                .mask = maskLowBits<UInt64>(static_cast<unsigned char>(8 * separator.size())),
+                .length = separator.size()});
+    }
 }
 
 bool SplitByStringTokenizer::nextInString(const char * data, size_t length, size_t & pos, size_t & token_start, size_t & token_length) const
@@ -519,9 +524,9 @@ void appendToToken(String & out, UInt8 byte) { out.push_back(static_cast<char>(b
 void appendToToken(PaddedPODArray<UInt8> & out, UInt8 byte) { out.push_back(byte); }
 
 template <typename Out>
-void encodeTokenImpl(std::string_view key, std::string_view value, bool is_rest, Out & out)
+void encodeTokenImpl(std::string_view key, std::string_view value, bool is_duplicate, Out & out)
 {
-    const UInt64 packed = (static_cast<UInt64>(key.size()) << 1) | (is_rest ? 1ULL : 0ULL);
+    const UInt64 packed = (static_cast<UInt64>(key.size()) << 1) | (is_duplicate ? 1ULL : 0ULL);
 
     out.clear();
     out.reserve(key.size() + value.size() + getLengthOfVarUInt(packed));
@@ -537,27 +542,74 @@ void encodeTokenImpl(std::string_view key, std::string_view value, bool is_rest,
 
     char buf[10];
     const size_t num_bytes = writeVarUInt(packed, buf) - buf;
-    for (size_t i = num_bytes; i-- > 0;)
+    for (size_t i = num_bytes; i > 0;)
+    {
+        --i;
         appendToToken(out, static_cast<UInt8>(buf[i]));
+    }
 }
 
 }
 
-void KeyValuePairsTokenizer::encodeToken(std::string_view key, std::string_view value, bool is_rest, String & out)
+void KeyValuePairsTokenizer::encodeToken(std::string_view key, std::string_view value, bool is_duplicate, String & out)
 {
-    encodeTokenImpl(key, value, is_rest, out);
+    encodeTokenImpl(key, value, is_duplicate, out);
 }
 
-void KeyValuePairsTokenizer::encodeToken(std::string_view key, std::string_view value, bool is_rest, PaddedPODArray<UInt8> & out)
+void KeyValuePairsTokenizer::encodeToken(std::string_view key, std::string_view value, bool is_duplicate, PaddedPODArray<UInt8> & out)
 {
-    encodeTokenImpl(key, value, is_rest, out);
+    encodeTokenImpl(key, value, is_duplicate, out);
 }
 
-String KeyValuePairsTokenizer::encodeToken(std::string_view key, std::string_view value, bool is_rest)
+String KeyValuePairsTokenizer::encodeToken(std::string_view key, std::string_view value, bool is_duplicate)
 {
     String out;
-    encodeToken(key, value, is_rest, out);
+    encodeToken(key, value, is_duplicate, out);
     return out;
+}
+
+KeyValuePairsTokenizer::DecodedToken KeyValuePairsTokenizer::decodeToken(std::string_view token)
+{
+    /// The trailer is read backwards: the last byte of the token is the first byte of the varint,
+    /// and every byte of the varint except its last one has the continuation bit set.
+    UInt64 packed = 0;
+    size_t trailer_start = token.size();
+
+    for (size_t shift = 0;; shift += 7)
+    {
+        if (trailer_start == 0 || shift >= 64)
+        {
+            throw Exception(ErrorCodes::INCORRECT_DATA,
+                "Cannot decode a token of the `keyValuePairs` tokenizer: the trailer is malformed (token size: {})", token.size());
+        }
+
+        const UInt8 byte = static_cast<UInt8>(token[--trailer_start]);
+        packed |= static_cast<UInt64>(byte & 0x7F) << shift;
+
+        if (!(byte & 0x80))
+            break;
+    }
+
+    const size_t key_size = packed >> 1;
+    if (key_size > trailer_start)
+    {
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "Cannot decode a token of the `keyValuePairs` tokenizer: the key length {} exceeds the {} bytes before the trailer",
+            key_size, trailer_start);
+    }
+
+    return DecodedToken
+    {
+        .key = token.substr(0, key_size),
+        .value = token.substr(key_size, trailer_start - key_size),
+        .is_duplicate = (packed & 1) != 0,
+    };
+}
+
+String KeyValuePairsTokenizer::formatTokenForLogs(std::string_view token) const
+{
+    const auto decoded = decodeToken(token);
+    return fmt::format("{{{}: {}}}", doubleQuoteString(decoded.key), doubleQuoteString(decoded.value));
 }
 
 bool KeyValuePairsTokenizer::nextInString(const char *, size_t, size_t &, size_t &, size_t &) const
@@ -727,7 +779,8 @@ void forEachTokenToBloomFilter(const ITokenizer & tokenizer, const char * data, 
         });
 }
 
-ColumnPtr tokenizeToArray(const ITokenizer & tokenizer, const IColumn & input, size_t from, size_t rows)
+ColumnPtr tokenizeToArray(
+    const ITokenizer & tokenizer, const IColumn & input, size_t from, size_t rows, PaddedPODArray<UInt64> * element_token_offsets)
 {
     chassert(from + rows <= input.size());
 
@@ -739,7 +792,7 @@ ColumnPtr tokenizeToArray(const ITokenizer & tokenizer, const IColumn & input, s
     if (const auto * col_string = typeid_cast<const ColumnString *>(&input))
     {
         const auto & str_offsets = col_string->getOffsets();
-        tokens_data->getChars().reserve(str_offsets[from + rows - 1] - str_offsets[from - 1]);
+        tokens_data->getChars().reserve(str_offsets[static_cast<ssize_t>(from + rows) - 1] - str_offsets[static_cast<ssize_t>(from) - 1]);
     }
 
     auto tokenize = [&](std::string_view doc)
@@ -755,16 +808,20 @@ ColumnPtr tokenizeToArray(const ITokenizer & tokenizer, const IColumn & input, s
     if (const auto * col_array = typeid_cast<const ColumnArray *>(&input))
     {
         const IColumn & data = col_array->getData();
-        const IColumn::Offsets & src_offsets = col_array->getOffsets();
+        IColumn::OffsetsView src_offsets = col_array->getOffsets();
         const bool data_is_nullable = isColumnNullableOrLowCardinalityNullable(data);
 
         for (size_t i = from; i < from + rows; ++i)
         {
-            for (size_t j = src_offsets[i - 1]; j < src_offsets[i]; ++j)
+            for (size_t j = src_offsets[static_cast<ssize_t>(i) - 1]; j < src_offsets[i]; ++j)
             {
                 if (data_is_nullable && data.isNullAt(j))
                     continue;
+
                 tokenize(data.getDataAt(j));
+
+                if (element_token_offsets)
+                    element_token_offsets->push_back(tokens_data->size());
             }
             tokens_offsets->getData().push_back(tokens_data->size());
         }
@@ -1037,16 +1094,56 @@ bool AsciiCJKTokenizer::nextInStringLike(const char * data, size_t length, size_
     return false;
 }
 
+namespace
+{
+
+/// A colon, a dot or a single quote joins the characters around it into one token of `AsciiCJKTokenizer`,
+/// depending on both of them.
+bool isAsciiCJKConnector(char c)
+{
+    return c == ':' || c == '.' || c == '\'';
+}
+
+/// Same as the word-boundary filtering above: a token of a substring is a token of a value containing the substring
+/// only if both of its boundaries are inside the substring. Additionally, a connector on the edge of the substring
+/// is a boundary only depending on the character outside of it: `.lang.` gives the token `lang`, while the value
+/// `xx.lang.yy` is the single token `xx.lang.yy`. So the token next to such a connector is skipped as well.
+template <typename Callback>
+void asciiCJKSubstringToTokens(
+    const AsciiCJKTokenizer & tokenizer, const char * data, size_t length, bool is_prefix, bool is_suffix, Callback && callback)
+{
+    size_t cur = 0;
+    size_t token_start = 0;
+    size_t token_len = 0;
+
+    while (cur < length && tokenizer.nextInString(data, length, cur, token_start, token_len))
+    {
+        const size_t token_end = token_start + token_len;
+
+        if (!is_prefix && (token_start == 0 || (token_start == 1 && isAsciiCJKConnector(data[0]))))
+            continue;
+
+        if (!is_suffix && (token_end == length || (token_end + 1 == length && isAsciiCJKConnector(data[token_end]))))
+            continue;
+
+        callback(data + token_start, token_len);
+    }
+}
+
+}
+
 void AsciiCJKTokenizer::substringToBloomFilter(
     const char * data, size_t length, BloomFilter & bloom_filter, bool is_prefix, bool is_suffix) const
 {
-    wordBoundarySubstringToBloomFilter(*this, data, length, bloom_filter, is_prefix, is_suffix);
+    asciiCJKSubstringToTokens(*this, data, length, is_prefix, is_suffix,
+        [&](const char * token, size_t token_length) { bloom_filter.add(token, token_length); });
 }
 
 void AsciiCJKTokenizer::substringToTokens(
     const char * data, size_t length, VectorWithMemoryTracking<String> & tokens, bool is_prefix, bool is_suffix) const
 {
-    wordBoundarySubstringToTokens(*this, data, length, tokens, is_prefix, is_suffix);
+    asciiCJKSubstringToTokens(*this, data, length, is_prefix, is_suffix,
+        [&](const char * token, size_t token_length) { tokens.emplace_back(token, token_length); });
 }
 
 #if USE_JIEBA

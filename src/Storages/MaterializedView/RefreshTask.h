@@ -5,11 +5,13 @@
 #include <Storages/MaterializedView/RefreshSettings.h>
 #include <Parsers/ASTRefreshStrategy.h>
 #include <Common/ZooKeeper/IKeeper.h>
+#include <Common/SettingsChanges.h>
 #include <Common/StopToken.h>
 #include <Core/BackgroundSchedulePoolTaskHolder.h>
 #include <Core/UUID.h>
 #include <IO/Progress.h>
 
+#include <map>
 #include <random>
 
 
@@ -27,6 +29,9 @@ class QueryStatus;
 class StorageMaterializedView;
 struct OwnedRefreshTask;
 
+class IDisk;
+using DiskPtr = std::shared_ptr<IDisk>;
+
 class CursorTreeNode;
 using CursorTreeNodePtr = std::shared_ptr<CursorTreeNode>;
 
@@ -39,6 +44,7 @@ enum class RefreshState
     MissingDependencies,
     Running,
     RunningOnAnotherReplica,
+    RefreshNotAllowed,
 };
 
 class RefreshTask : public std::enable_shared_from_this<RefreshTask>
@@ -100,10 +106,9 @@ public:
         /// Used for exponential backoff on errors.
         Int64 attempt_number = 0;
 
-        /// Random number in [-1e9, 1e9], for RANDOMIZE FOR. Re-rolled after every refresh attempt.
-        /// (Why write it to keeper instead of letting each replica toss its own coin? Because then refresh would happen earlier
-        /// on average, on the replica that generated the shortest delay. We could use nonuniform distribution to compensate, but this is easier.)
-        Int64 randomness = 0;
+        /// Not used by this version. Replicas running older versions read it as the shared
+        /// RANDOMIZE FOR offset, so it has to keep carrying a random value.
+        Int64 randomness_obsolete = 0;
 
         /// Whether any replica is executing a refresh right now.
         /// May be inaccurate if the replica that's executing refresh lost zookeeper connection for
@@ -112,7 +117,8 @@ public:
 
         std::chrono::sys_time<std::chrono::nanoseconds> last_success_end_time {};
 
-        /// State of views that this view DEPENDS ON, as of the start of last successful refresh.
+        /// State of views that this view DEPENDS ON, as of the start of last successful refresh,
+        /// or of the last attempt that used up all `refresh_retries`.
         /// Used for triggering dependent refresh: if the last_success_end_time stored here is less than
         /// the dependency's latest last_success_end_time, we should start a refresh.
         AllDependenciesInfo last_success_dependencies;
@@ -124,9 +130,7 @@ public:
         /// Znode version. Not serialized.
         int32_t version = -1;
 
-        void randomize(); // assigns `randomness`
-
-        String toString() const;
+        [[nodiscard]] String toString() const;
         void parse(const String & data, bool running_znode_exists, const LoggerPtr & log_);
     };
 
@@ -144,21 +148,24 @@ public:
     };
 
     /// Never call it manually, public for shared_ptr construction only
-    RefreshTask(StorageMaterializedView * view_, ContextPtr context, const ASTRefreshStrategy & strategy, std::vector<StorageID> initial_dependencies_, bool attach, bool coordinated, bool empty, bool start_paused_, bool is_restore_from_backup);
+    RefreshTask(StorageMaterializedView * view_, ContextPtr context, const ASTRefreshStrategy & strategy, SettingsChanges settings_overrides_, std::vector<StorageID> initial_dependencies_, bool attach, bool coordinated, bool empty, bool start_paused_, bool is_restore_from_backup);
 
     /// If !attach, creates coordination znodes if needed.
     static OwnedRefreshTask create(
         StorageMaterializedView * view,
         ContextMutablePtr context,
         const DB::ASTRefreshStrategy & strategy,
+        SettingsChanges settings_overrides,
         bool attach,
         bool coordinated,
         bool empty,
         bool start_paused,
         bool is_restore_from_backup);
 
-    /// Called at most once.
-    void startup();
+    /// Called at most once. A target that keeps its data only in memory is empty after a restart,
+    /// so the schedule that filled it is not persisted either. `nullopt` if it is not known yet, see
+    /// `StorageMaterializedView::refreshTargetKeepsDataOnlyInMemory`: refreshes then wait until it is.
+    void startup(std::optional<bool> target_keeps_data_only_in_memory);
     void finalizeRestoreFromBackup();
     /// Permanently disable task scheduling and remove this table from RefreshSet.
     /// Ok to call multiple times, including in parallel.
@@ -171,9 +178,14 @@ public:
     /// Call when changing refresh params (ALTER MODIFY REFRESH).
     void checkAlterIsPossible(const DB::ASTRefreshStrategy & new_strategy);
     void alterRefreshParams(const DB::ASTRefreshStrategy & new_strategy);
+    /// Replaces the runtime-only overrides of the refresh settings. With `apply = false` only stores them,
+    /// so that the next `alterRefreshParams` applies them.
+    void setSettingsOverrides(SettingsChanges overrides, bool apply);
 
     Info getInfo() const;
     String getCoordinationPath() const { return coordination.path; }
+    bool isCoordinated() const { return coordination.coordinated; }
+    bool isAppend() const { return refresh_mode != RefreshMode::Replace; }
 
     bool canCreateOrDropOtherTables() const;
 
@@ -188,7 +200,7 @@ public:
     void startReplicated();
     void stopReplicated(const String & reason);
 
-    /// Schedule task immediately
+    /// Schedule task immediately. For a coordinated view, records the request in Keeper first (may throw).
     void run();
     /// Cancel task execution
     void cancel();
@@ -196,7 +208,9 @@ public:
     /// Waits for the currently running refresh attempt to complete, either on this replica
     /// or on another one (if `coordinated`).
     /// If the refresh fails, throws an exception.
-    /// If no refresh is running, completes immediately, throwing an exception if previous refresh failed.
+    /// If no refresh is running or due (a due refresh may be waiting for its `refresh_coordination_jitter_ms` delay),
+    /// completes immediately, throwing an exception if previous refresh failed.
+    /// For a coordinated view, also waits for a refresh requested but not started yet on any replica, and fails on Keeper errors.
     void wait(const ContextPtr & context);
 
     /// Wait for background work (refreshing or scheduling) on this replica to complete.
@@ -239,6 +253,7 @@ private:
         /// │   ├── name2
         /// │   └── name3
         /// ├── ["running"] (ephemeral)
+        /// ├── ["requested-<replica>"] (persistent; the number of pending `SYSTEM REFRESH VIEW`s made on that replica, see `run`)
         /// └── ["paused"]
 
         struct WatchState
@@ -249,6 +264,20 @@ private:
         CoordinationZnode root_znode;
         bool running_znode_exists = false;
         bool paused_znode_exists = false;
+        /// Pending `SYSTEM REFRESH VIEW`s by znode name, ours included; czxid tells a re-created znode apart, see `doScheduling`.
+        struct PendingRequest
+        {
+            Int64 czxid = 0;
+            std::optional<std::chrono::system_clock::time_point> pending_since {};
+        };
+        std::map<String, PendingRequest> pending_requests;
+        /// `wait` needs a read of the znodes that started after it began, i.e. one that makes
+        /// `znode_reads_finished` exceed the `znode_reads_started` it saw. Or a failed pass, to fail instead of hanging.
+        UInt64 znode_reads_started = 0;
+        UInt64 znode_reads_finished = 0;
+        UInt64 scheduling_keeper_errors = 0;
+        /// Bumped by `wait`: the next completed read must have synced with the Keeper leader first, see `readZnodesIfNeeded`.
+        UInt64 syncs_requested = 0;
         std::shared_ptr<WatchState> watches = std::make_shared<WatchState>();
 
         /// Time when we first saw that `root_znode.refresh_running && !running_znode_exists`.
@@ -266,6 +295,9 @@ private:
         /// true so it never silently degrades into an uncoordinated local refresh (which would corrupt
         /// the replicated target table of a non-APPEND view in a Replicated database).
         bool unavailable = false;
+
+        /// ATTACH could not reach Keeper; `doScheduling` creates the missing znodes before its first read.
+        bool znodes_setup_pending = false;
 
         bool read_only = false;
         String path;
@@ -293,7 +325,7 @@ private:
         std::mutex executor_mutex;
         /// If there's a refresh in progress, it can be aborted by setting this flag and cancel()ling
         /// this executor. Refresh task will then reconsider what to do, re-checking `stop_requested`,
-        /// `out_of_schedule_refresh_requested`, etc.
+        /// `pending_requests`, etc.
         std::atomic_bool interrupt_execution {false};
         CompletedPipelineExecutor * executor = nullptr;
         /// Process-list entry of the in-flight refresh query, so interruptExecution() can mark it
@@ -321,8 +353,21 @@ private:
         bool stop_requested = false;
         /// Refreshes are stopped because we got an unexpected error. Can be resumed with SYSTEM START VIEW.
         std::optional<String> unexpected_error;
-        /// An out-of-schedule refresh was requested, e.g. by SYSTEM REFRESH VIEW.
-        bool out_of_schedule_refresh_requested = false;
+        /// The schedule state reached only memory. No refresh until doScheduling saves it.
+        bool local_state_save_pending = false;
+        /// Whether to persist the schedule state is not decided yet, so the persisted state is not
+        /// loaded yet either. No refresh until doScheduling decides it.
+        bool target_durability_pending = false;
+
+        /// This replica's RANDOMIZE FOR offset, and what it was drawn for.
+        /// Redrawn when last_completed_timeslot changes.
+        std::chrono::sys_seconds randomness_drawn_for_timeslot {};
+        Int64 randomness = 0;
+
+        /// When this replica may start a due coordinated refresh (`refresh_coordination_jitter_ms`),
+        /// and the root znode version it was drawn for. Redrawn when the version changes.
+        int32_t jitter_drawn_for_version = -1;
+        std::chrono::steady_clock::time_point jitter_deadline {};
 
         /// Solves this unusual case:
         /// View X: REFRESH EVERY 10 SECOND.
@@ -337,6 +382,21 @@ private:
         std::atomic<Int64> fake_clock {INT64_MIN};
     };
 
+    struct LoadedLocalState
+    {
+        std::optional<CoordinationZnode> znode;
+        /// Unreadable, as opposed to absent: a schedule existed and was lost.
+        bool unusable = false;
+    };
+
+    /// File in which an uncoordinated view persists `coordination.root_znode`; an empty path
+    /// disables persistence. Named after the view UUID, which a rename can grant or change.
+    struct LocalStateLocation
+    {
+        DiskPtr disk;
+        String path;
+    };
+
     std::mutex logger_mutex;
     LoggerPtr current_logger = nullptr;
 
@@ -348,10 +408,12 @@ private:
     mutable std::mutex mutex;
 
     RefreshSchedule refresh_schedule;
+    /// The settings of the refresh strategy, then the runtime-only overrides on top of them.
     RefreshSettings refresh_settings;
+    SettingsChanges definition_settings;
+    SettingsChanges settings_overrides;
     std::vector<StorageID> initial_dependencies;
     const RefreshMode refresh_mode;
-    bool isAppend() const { return refresh_mode != RefreshMode::Replace; }
     bool isIncremental() const { return refresh_mode == RefreshMode::AppendIncremental; }
     /// Start with refreshing paused. Used for the temporary view of CREATE OR REPLACE, which is
     /// resumed after the rename so it cannot refresh the target before the replacement is committed.
@@ -369,6 +431,8 @@ private:
     CoordinationState coordination;
     ExecutionState execution;
     SchedulingState scheduling;
+    LocalStateLocation local_state;
+    bool persist_local_state = false;
 
     RefreshState state = RefreshState::Scheduling;
     /// Notified when wait() needs to wake up: when `state` or `root_znode` changes, and on shutdown.
@@ -394,7 +458,7 @@ private:
     /// It runs whenever anything changes (e.g. znodes change, or refresh completes, or retry timer fires).
     /// It looks at the state of everything and decides what needs to be done.
     /// Public methods just provide inputs for the doScheduling()'s decisions
-    /// (e.g. stop_requested, out_of_schedule_refresh_requested), they don't do anything significant themselves.
+    /// (e.g. stop_requested, pending_requests), they don't do anything significant themselves.
     /// If is_shutdown, both background tasks were stopped, and we only need to write to zookeeper
     /// to reflect that this replica is not running a refresh anymore.
     ///
@@ -429,20 +493,37 @@ private:
     ///    e.g. on SYSTEM REFRESH VIEW.
     std::tuple<std::chrono::system_clock::time_point, bool /*waiting_for_dependencies*/, CoordinationZnode>
     determineNextRefreshTime(std::chrono::system_clock::time_point now, const AllDependenciesInfo & dependencies, const std::unique_lock<std::mutex> & lock);
+    /// Whether the attempt recorded in `znode` used up the last of `refresh_retries`.
+    bool retriesExhausted(const CoordinationZnode & znode) const;
 
     void readZnodesIfNeeded(std::shared_ptr<zkutil::ZooKeeper> zookeeper, std::unique_lock<std::mutex> & lock);
+    LocalStateLocation resolveLocalStateLocation(const StorageID & id, const ContextPtr & context) const;
+    /// Callers must not hold `mutex`. Neither throws.
+    LoadedLocalState loadLocalCoordinationState(const LocalStateLocation & location);
+    /// Starts from what was read from `local_state`: the persisted schedule, or a stopped view if it is unreadable.
+    void applyLoadedLocalState(LoadedLocalState loaded, const std::unique_lock<std::mutex> & lock);
+    bool saveLocalCoordinationState(const ContextPtr & context, const LocalStateLocation & location, const String & data);
+    void retryLocalStateSave(const ContextPtr & context, std::unique_lock<std::mutex> & lock);
     /// Update the root znode and create/remove-if-exists the 'running' znode,
     /// atomically, conditionally on the root znode version number.
     /// If `only_running_znode`, the root znode is not updated, but its version is still checked.
     /// If version number doesn't match, schedules a doScheduling() call
     /// with should_reread_znodes = true, and returns false.
-    /// If coordination is disabled, just update in-memory struct without writing to zookeeper.
-    bool updateCoordinationState(CoordinationZnode root, bool running, std::shared_ptr<zkutil::ZooKeeper> zookeeper, std::unique_lock<std::mutex> & lock, bool only_running_znode = false);
+    /// If coordination is disabled, a non-running transition goes to the view's state file if it has one; a failed write returns false.
+    /// If `request_znode` is given, that "requested-*" znode is removed in the same multi: the started refresh consumes it.
+    bool updateCoordinationState(CoordinationZnode root, bool running, std::shared_ptr<zkutil::ZooKeeper> zookeeper, std::unique_lock<std::mutex> & lock, bool only_running_znode = false, const String & request_znode = {});
 
     /// Enter the permanent, non-resumable "coordination unavailable" state (sets
     /// coordination.unavailable, stops the view, records the reason). Called when a coordinated view
     /// is attached/restored on a Keeper that lacks the feature flags coordination requires.
     void markCoordinationUnavailable();
+
+    /// Creates the coordination znodes of this replica unless its replica znode exists.
+    void createCoordinationZnodesIfNeeded(zkutil::ZooKeeper & zookeeper, const String & root_znode_data, bool is_restore_from_backup) const;
+
+    /// Children of the coordination znode, one per replica with a pending `SYSTEM REFRESH VIEW`, see `run`.
+    static constexpr std::string_view request_znode_prefix = "requested-";
+    String requestZnodeName() const { return String(request_znode_prefix) + coordination.replica_name; }
 
     void setState(RefreshState s, std::unique_lock<std::mutex> & lock);
     void scheduleRefresh(std::lock_guard<std::mutex> & lock);

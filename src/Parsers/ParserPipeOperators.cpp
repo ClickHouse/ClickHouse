@@ -16,10 +16,9 @@
 #include <Parsers/ParserSetQuery.h>
 #include <Parsers/ParserTablesInSelectQuery.h>
 #include <Parsers/ParserUnionQueryElement.h>
-#include <Parsers/StatementFactory.h>
-#include <Parsers/registerStatements.h>
 
 #include <optional>
+#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -165,7 +164,7 @@ boost::intrusive_ptr<ASTSelectQuery> wrapQueryIntoSelect(ASTPtr query, String & 
 }
 
 
-bool parsePipeOperators(IParser::Pos & pos, ASTPtr & query, Expected & expected)
+bool ParserPipeOperators::parseImpl(Pos & pos, ASTPtr & query, Expected & expected)
 {
     ParserKeyword s_where(Keyword::WHERE);
     ParserKeyword s_select(Keyword::SELECT);
@@ -576,14 +575,11 @@ bool parsePipeOperators(IParser::Pos & pos, ASTPtr & query, Expected & expected)
     return true;
 }
 
-}
-
-namespace DB
+MapWithMemoryTracking<String, Documentation> ParserPipeOperators::getDocumentation() const
 {
+    MapWithMemoryTracking<String, Documentation> documentation;
 
-void registerStatementPipeOperators(StatementFactory & factory)
-{
-    factory.registerStatement("PIPE OPERATORS",
+    documentation["PIPE OPERATORS"] =
     {
         .description = R"DOCS_MD(
 Pipe operators allow writing queries as a linear chain of transformations that reads from top to bottom, similar to the [pipe syntax of GoogleSQL](https://research.google/pubs/sql-has-problems-we-can-fix-them-pipe-syntax-in-sql/):
@@ -628,6 +624,8 @@ FROM orders |> WHERE amount > 100;
 ```
 
 Table aliases can be written with or without the `AS` keyword, as in the `FROM` clause of an ordinary `SELECT` query: `FROM orders o WHERE o.amount > 100`. The only exception is an alias written as the bare word `select`: after the tables it starts the explicit `SELECT` clause instead of being treated as an alias. A table named `select` is unaffected and keeps its own alias: `FROM select s WHERE s.id = 1`.
+
+A subquery in parentheses can also start with the `FROM` clause, which makes `(from IN ('a'))` ambiguous: it reads either as the expression `from IN ('a')` over a column named `from`, or as the subquery `SELECT * FROM IN('a')` over a table function named `IN`. The column reading is the older one and wins - parentheses whose contents read as an expression starting with the word `from` followed by an operator are that expression, never a subquery. Write the `SELECT` clause explicitly to get the other reading: `1 IN (SELECT * FROM in)`.
 
 The `SELECT` clause cannot be omitted when the sample offset of the last table could also be read as a query-level `OFFSET`, because in `FROM t SAMPLE 1/10 OFFSET 5` the `OFFSET` belongs to `SAMPLE`, while in `FROM t SAMPLE 1/10 SELECT * OFFSET 5` it is a query-level `OFFSET` - the explicit `SELECT` is required to disambiguate the two. When the query continues with a clause that a query-level `OFFSET` cannot precede, there is no ambiguity and the `SELECT` clause is optional as usual: `FROM t SAMPLE 1/10 OFFSET 5 WHERE x > 0`, `FROM t SAMPLE 1/10 OFFSET 5 JOIN dim USING (id)`.
 
@@ -732,7 +730,7 @@ FROM customers
 
 Since every operator is a new subquery scope, table aliases are visible only inside the same operator (in the `ON` condition). The following operators see the combined columns of the join result, as after `SELECT *`.
 
-The comma spelling of a cross join is supported as well, with the input of the operator as the left side: `FROM customers |> AS c |> , orders`. As with the other joins, the input needs an alias when the `joined_subquery_requires_alias` setting is enabled (it is by default).
+The comma spelling of a cross join is supported as well, with the input of the operator as the left side: `FROM customers |> AS c |> , orders`. As with the other joins, when the `joined_subquery_requires_alias` setting is enabled (it is by default), the input needs an alias only when one of its columns has to be told apart from an equally named column of the joined table by qualifying it: when such a name is referenced without a qualifier inside the same operator (for example, in the `ON` condition), or when the joined table is itself a subquery or table function without an alias. Otherwise the columns of the joined table are the ones that get qualified, as `po.name` in `FROM customers |> , orders AS po`.
 
 As in the `FROM` clause of an ordinary query, a comma (cross) join is not supported right after an `ARRAY JOIN`: a comma after the `ARRAY JOIN` always belongs to its expression list.
 
@@ -766,7 +764,9 @@ FROM table
 )",
         .parent = "SELECT",
         .related = {"SELECT", "FROM", "WHERE", "ORDER BY", "LIMIT"},
-    });
+    };
+
+    return documentation;
 }
 
 }
