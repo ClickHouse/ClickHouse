@@ -1,0 +1,232 @@
+---
+sidebarTitle: 'dlt OSS'
+keywords: ['clickhouse', 'dlt', 'dltHub', 'connect', 'integrate', 'etl', 'data integration']
+description: 'Загрузка данных в ClickHouse с помощью интеграции dlt'
+title: 'Подключение dlt к ClickHouse'
+slug: /integrations/dlt/dlt-oss
+doc_type: 'guide'
+---
+
+import { PartnerBadge } from "/snippets/ru/components/PartnerBadge/PartnerBadge.jsx";
+
+<PartnerBadge />
+
+<a href="https://dlthub.com/docs/intro" target="_blank">dlt</a> — это библиотека с открытым исходным кодом, которую можно подключить к скриптам на Python, чтобы загружать данные из разнообразных и зачастую неупорядоченных источников данных в хорошо структурированные, постоянно обновляемые наборы данных.
+
+## Установка dlt с поддержкой ClickHouse {#install-dlt-with-clickhouse}
+
+### Установка библиотеки `dlt` с зависимостями для ClickHouse {#to-install-the-dlt-library-with-clickhouse-dependencies}
+
+```bash
+pip install "dlt[clickhouse]"
+```
+
+## Руководство по настройке {#setup-guide}
+
+<Steps>
+  <Step title="Инициализация проекта dlt" id="1-initialize-the-dlt-project">
+    Сначала инициализируйте новый проект `dlt`:
+
+    ```bash
+    dlt init chess clickhouse
+    ```
+
+    <Note>
+      Эта команда инициализирует конвейер, в котором источником служит chess, а пунктом назначения — ClickHouse.
+    </Note>
+
+    Приведённая выше команда создаёт несколько файлов и каталогов, включая `.dlt/secrets.toml` и файл зависимостей для ClickHouse. Установить перечисленные в нём зависимости можно так:
+
+    ```bash
+    pip install -r requirements.txt
+    ```
+
+    или с помощью `pip install "dlt[clickhouse]"` — эта команда установит библиотеку `dlt` и зависимости, необходимые для работы с ClickHouse в качестве пункта назначения.
+  </Step>
+
+  <Step title="Настройка базы данных ClickHouse" id="2-setup-clickhouse-database">
+    Чтобы загружать данные в ClickHouse, необходимо создать базу данных ClickHouse. Примерный порядок действий:
+
+    1. Можно использовать существующую базу данных ClickHouse или создать новую.
+
+    2. Чтобы создать новую базу данных, подключитесь к серверу ClickHouse с помощью утилиты командной строки `clickhouse-client` или любого SQL-клиента на ваш выбор.
+
+    3. Выполните следующие SQL-команды, чтобы создать новую базу данных и пользователя, а также выдать необходимые разрешения:
+
+    ```sql
+    CREATE DATABASE IF NOT EXISTS dlt;
+    CREATE USER dlt IDENTIFIED WITH sha256_password BY 'Dlt*12345789234567';
+    GRANT CREATE, ALTER, SELECT, DELETE, DROP, TRUNCATE, OPTIMIZE, SHOW, INSERT, dictGet ON dlt.* TO dlt;
+    GRANT SELECT ON INFORMATION_SCHEMA.COLUMNS TO dlt;
+    GRANT CREATE TEMPORARY TABLE, S3 ON *.* TO dlt;
+    ```
+  </Step>
+
+  <Step title="Добавление учётных данных" id="3-add-credentials">
+    Затем укажите учётные данные ClickHouse в файле `.dlt/secrets.toml`, как показано ниже:
+
+    ```toml
+    [destination.clickhouse.credentials]
+    database = "dlt"                         # Имя созданной вами базы данных
+    username = "dlt"                         # Имя пользователя ClickHouse, обычно по умолчанию "default"
+    password = "Dlt*12345789234567"          # Пароль ClickHouse, если задан
+    host = "localhost"                       # Хост сервера ClickHouse
+    port = 9000                              # Нативный TCP-порт ClickHouse, по умолчанию 9000
+    http_port = 8443                         # HTTP-порт для подключения к HTTP-интерфейсу сервера ClickHouse. По умолчанию 8443.
+    secure = 1                               # Установите 1 при использовании HTTPS, иначе 0.
+
+    [destination.clickhouse]
+    dataset_table_separator = "___"          # Разделитель между именем набора данных и именами таблиц.
+    ```
+
+    <Info>
+      **HTTP&#95;PORT**
+
+      Параметр `http_port` задаёт номер порта для подключения к HTTP-интерфейсу сервера ClickHouse. Это не тот же порт, что порт по умолчанию 9000, который используется нативным протоколом TCP.
+
+      Параметр `http_port` необходимо задать, если вы не используете внешнее промежуточное хранилище (т. е. не задаёте параметр staging в конвейере). Дело в том, что встроенное локальное промежуточное хранилище ClickHouse использует библиотеку <a href="https://github.com/ClickHouse/clickhouse-connect">`clickhouse-connect`</a>, которая взаимодействует с ClickHouse по HTTP.
+
+      Убедитесь, что сервер ClickHouse настроен на приём HTTP-соединений на порту, указанном в `http_port`. Например, если вы задали `http_port = 8443`, ClickHouse должен принимать HTTP-запросы на порту 8443. Если вы используете внешнее промежуточное хранилище, параметр `http_port` можно не указывать, поскольку clickhouse-connect в этом случае не используется.
+    </Info>
+
+    Можно также передать строку подключения к базе данных в том же формате, что и для библиотеки `clickhouse-driver`. Приведённые выше учётные данные в таком виде выглядят так:
+
+    ```toml
+    # разместите это в начале toml-файла, до начала любых секций.
+    destination.clickhouse.credentials="clickhouse://dlt:Dlt*12345789234567@localhost:9000/dlt?secure=1"
+    ```
+  </Step>
+</Steps>
+
+## Режим записи {#write-disposition}
+
+Поддерживаются все [режимы записи](https://dlthub.com/docs/general-usage/incremental-loading#choosing-a-write-disposition).
+
+Режимы записи в библиотеке dlt определяют, как данные записываются в пункт назначения. Существует три типа режимов записи:
+
+**Replace**: в этом режиме данные в пункте назначения заменяются данными из ресурса. Перед загрузкой данных все существующие таблицы удаляются, а схема создаётся заново. Подробнее см. <a href="https://dlthub.com/docs/general-usage/full-loading">здесь</a>.
+
+**Merge**: в этом режиме выполняется слияние данных из ресурса с данными в пункте назначения. Для режима `merge` необходимо указать для ресурса `primary_key`. Подробнее см. <a href="https://dlthub.com/docs/general-usage/incremental-loading">здесь</a>.
+
+**Append**: режим по умолчанию. Данные добавляются в конец существующих данных в пункте назначения, а поле `primary_key` игнорируется.
+
+## Загрузка данных {#data-loading}
+
+Данные загружаются в ClickHouse наиболее эффективным способом в зависимости от источника данных:
+
+* Локальные файлы загружаются напрямую в таблицы ClickHouse с помощью библиотеки `clickhouse-connect` и команды `INSERT`.
+* Для файлов в удалённом хранилище, например `S3`, `Google Cloud Storage` или `Azure Blob Storage`, используются табличные функции ClickHouse, такие как s3, gcs и azureBlobStorage: они считывают файлы и вставляют данные в таблицы.
+
+## Наборы данных {#datasets}
+
+`ClickHouse` не поддерживает несколько наборов данных в одной базе данных, тогда как `dlt` по ряду причин опирается именно на них. Чтобы `ClickHouse` мог работать с `dlt`, к именам таблиц, которые `dlt` создаёт в вашей базе данных `ClickHouse`, добавляется префикс с именем набора данных, отделённый настраиваемым разделителем `dataset_table_separator`. Кроме того, создаётся специальная служебная таблица без данных, по которой `dlt` определяет, какие виртуальные наборы данных уже существуют в пункте назначения `ClickHouse`.
+
+## Поддерживаемые форматы файлов {#supported-file-formats}
+
+* <a href="https://dlthub.com/docs/dlt-ecosystem/file-formats/jsonl">jsonl</a> — предпочтительный формат как для прямой загрузки, так и для загрузки через промежуточное хранилище.
+* <a href="https://dlthub.com/docs/dlt-ecosystem/file-formats/parquet">parquet</a> поддерживается как для прямой загрузки, так и для загрузки через промежуточное хранилище.
+
+Пункт назначения `clickhouse` имеет ряд особенностей по сравнению со стандартными SQL-пунктами назначения:
+
+1. В `ClickHouse` есть экспериментальный тип данных `object`, однако, по нашему опыту, он ведёт себя несколько непредсказуемо, поэтому пункт назначения dlt clickhouse загружает сложные типы данных в текстовый столбец. Если вам нужна эта возможность, напишите в сообщество dlt в Slack, и команда dlt рассмотрит возможность её добавления.
+2. `ClickHouse` не поддерживает тип данных `time`. Значения времени загружаются в столбец типа `text`.
+3. `ClickHouse` не поддерживает тип данных `binary`. Вместо этого двоичные данные загружаются в столбец типа `text`. При загрузке из `jsonl` двоичные данные представляются строкой в кодировке base64, а при загрузке из parquet — преобразуются в `text`.
+4. `ClickHouse` позволяет добавлять столбцы, не допускающие NULL, в уже заполненную таблицу.
+5. При использовании типов данных float или double `ClickHouse` в определённых условиях может давать ошибки округления. Если ошибки округления для вас недопустимы, используйте тип данных decimal. Например, загрузка значения 12.7001 в столбец типа double при формате файлов загрузчика `jsonl` гарантированно приведёт к ошибке округления.
+
+## Поддерживаемые подсказки для столбцов {#supported-column-hints}
+
+ClickHouse поддерживает следующие <a href="https://dlthub.com/docs/general-usage/schema#tables-and-columns">подсказки для столбцов</a>:
+
+* `primary_key` — помечает столбец как часть первичного ключа. Если указать эту подсказку для нескольких столбцов, будет создан составной первичный ключ.
+
+## Движок таблицы {#table-engine}
+
+По умолчанию таблицы в ClickHouse создаются на движке таблицы `ReplicatedMergeTree`. Чтобы задать другой движок таблицы, используйте параметр `table_engine_type` адаптера ClickHouse:
+
+```python
+from dlt.destinations.adapters import clickhouse_adapter
+
+@dlt.resource()
+def my_resource():
+  ...
+
+clickhouse_adapter(my_resource, table_engine_type="merge_tree")
+```
+
+Поддерживаемые значения:
+
+* `merge_tree` — создаёт таблицы на движке `MergeTree`
+* `replicated_merge_tree` (по умолчанию) — создаёт таблицы на движке `ReplicatedMergeTree`
+
+## Поддержка промежуточного хранилища {#staging-support}
+
+ClickHouse поддерживает Amazon S3, Google Cloud Storage и Azure Blob Storage в качестве промежуточных хранилищ для файлов.
+
+`dlt` загружает файлы Parquet или jsonl в промежуточное хранилище, а затем с помощью табличных функций ClickHouse загружает данные напрямую из этих временно буферизованных файлов.
+
+О том, как настроить учётные данные для промежуточных хранилищ, см. документацию по файловой системе:
+
+* <a href="https://dlthub.com/docs/dlt-ecosystem/destinations/filesystem#aws-s3">Amazon S3</a>
+* <a href="https://dlthub.com/docs/dlt-ecosystem/destinations/filesystem#google-storage">Google Cloud Storage</a>
+* <a href="https://dlthub.com/docs/dlt-ecosystem/destinations/filesystem#azure-blob-storage">Azure Blob Storage</a>
+
+Чтобы запустить конвейер с включённым промежуточным хранилищем, выполните:
+
+```python
+pipeline = dlt.pipeline(
+  pipeline_name='chess_pipeline',
+  destination='clickhouse',
+  staging='filesystem',  # add this to activate staging
+  dataset_name='chess_data'
+)
+```
+
+### Использование Google Cloud Storage в качестве промежуточного хранилища {#using-google-cloud-storage-as-a-staging-area}
+
+dlt поддерживает использование Google Cloud Storage (GCS) в качестве промежуточного хранилища при загрузке данных в ClickHouse. Это происходит автоматически с помощью <a href="/ru/reference/functions/table-functions/gcs">табличной функции GCS</a> ClickHouse, которую dlt использует «под капотом».
+
+Табличная функция GCS в ClickHouse поддерживает аутентификацию только с помощью ключей HMAC (Hash-based Message Authentication Code). Для этого в GCS предусмотрен режим совместимости с S3, эмулирующий API Amazon S3. ClickHouse использует эту возможность, чтобы обращаться к бакетам GCS через свою интеграцию с S3.
+
+Чтобы настроить промежуточное хранилище GCS с аутентификацией HMAC в dlt:
+
+1. Создайте ключи HMAC для служебной учётной записи GCS, следуя <a href="https://cloud.google.com/storage/docs/authentication/managing-hmackeys#create">руководству Google Cloud</a>.
+
+2. Укажите ключи HMAC, а также `client_email`, `project_id` и `private_key` служебной учётной записи в настройках пункта назначения ClickHouse вашего проекта dlt в файле `secrets.toml`:
+
+```toml
+[destination.filesystem]
+bucket_url = "gs://dlt-ci"
+
+[destination.filesystem.credentials]
+project_id = "a-cool-project"
+client_email = "my-service-account@a-cool-project.iam.gserviceaccount.com"
+private_key = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkaslkdjflasjnkdcopauihj...wEiEx7y+mx\nNffxQBqVVej2n/D93xY99pM=\n-----END PRIVATE KEY-----\n"
+
+[destination.clickhouse.credentials]
+database = "dlt"
+username = "dlt"
+password = "Dlt*12345789234567"
+host = "localhost"
+port = 9440
+secure = 1
+gcp_access_key_id = "JFJ$$*f2058024835jFffsadf"
+gcp_secret_access_key = "DFJdwslf2hf57)%$02jaflsedjfasoi"
+```
+
+Примечание: помимо ключей HMAC `gcp_access_key_id` и `gcp_secret_access_key`, необходимо указать `client_email`, `project_id` и `private_key` вашей служебной учётной записи в разделе `[destination.filesystem.credentials]`. Это связано с тем, что поддержка промежуточного хранилища GCS реализована как временное обходное решение и пока не оптимизирована.
+
+dlt передаст эти учётные данные в ClickHouse, который выполнит аутентификацию и обеспечит доступ к GCS.
+
+Сейчас ведётся активная работа над тем, чтобы в будущем упростить и улучшить настройку промежуточного хранилища GCS для пункта назначения ClickHouse в dlt. Ход работы над полноценной поддержкой промежуточного хранилища GCS можно отслеживать в следующих задачах на GitHub:
+
+* <a href="https://github.com/dlt-hub/dlt/issues/1272">Обеспечить работу пункта назначения filesystem с GCS в режиме совместимости с S3</a>
+* <a href="https://github.com/dlt-hub/dlt/issues/1181">Поддержка Google Cloud Storage в качестве промежуточного хранилища</a>
+
+## Поддержка dbt {#dbt-support}
+
+Интеграция с <a href="https://dlthub.com/docs/dlt-ecosystem/transformations/dbt/">dbt</a> в целом поддерживается с помощью dbt-clickhouse.
+
+## Синхронизация состояния `dlt` {#syncing-of-dlt-state}
+
+Этот пункт назначения полностью поддерживает <a href="https://dlthub.com/docs/general-usage/state#syncing-state-with-destination">синхронизацию состояния dlt</a>.

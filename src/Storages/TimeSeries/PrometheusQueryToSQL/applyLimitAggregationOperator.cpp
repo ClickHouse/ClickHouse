@@ -1,5 +1,6 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyLimitAggregationOperator.h>
 
+#include <Core/AccurateComparison.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
@@ -31,7 +32,7 @@ namespace
     {
         if (std::isnan(scalar))
             throw Exception(ErrorCodes::CANNOT_EXECUTE_PROMQL_QUERY, "Argument k of aggregation operator must not be NaN");
-        if (scalar > static_cast<ScalarType>(std::numeric_limits<UInt64>::max()))
+        if (accurate::greaterOp(scalar, std::numeric_limits<UInt64>::max()))
             throw Exception(ErrorCodes::CANNOT_EXECUTE_PROMQL_QUERY, "Argument k of aggregation operator is too large: {}", scalar);
         return (scalar < 0) ? 0 : static_cast<UInt64>(scalar);
     }
@@ -186,9 +187,9 @@ SQLQueryPiece applyLimitAggregationOperator(
 
         if (operator_node->by || operator_node->without)
         {
-            bool metric_name_dropped_from_group = vector_arg.metric_name_dropped;
+            MetricNameCount metric_name_count_in_group = vector_arg.metric_name_count;
             ASTPtr by_tags_expr = transformGroupASTForAggregationOperator(
-                operator_node, make_intrusive<ASTIdentifier>(ColumnNames::Group), /*drop_metric_name=*/true, metric_name_dropped_from_group);
+                operator_node, make_intrusive<ASTIdentifier>(ColumnNames::Group), metric_name_count_in_group, /*drop_metric_name=*/ true);
             builder.group_by.push_back(std::move(by_tags_expr));
         }
 

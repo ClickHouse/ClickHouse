@@ -228,7 +228,7 @@ bool TemplateRowInputFormat::parseRowAndPrintDiagnosticInfo(MutableColumns & col
         else
         {
             static const String skipped_column_str = "<SKIPPED COLUMN>";
-            static const DataTypePtr skipped_column_type = std::make_shared<DataTypeNothing>();
+            static const DataTypePtr skipped_column_type = make_intrusive<DataTypeNothing>();
             static const MutableColumnPtr skipped_column = skipped_column_type->createColumn();
             if (!deserializeFieldAndPrintDiagnosticInfo(skipped_column_str, skipped_column_type, *skipped_column, out, i))
                 return false;
