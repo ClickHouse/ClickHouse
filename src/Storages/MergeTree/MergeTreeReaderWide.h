@@ -242,7 +242,8 @@ private:
     void deserializePrefixForAllColumns(size_t num_columns, size_t from_mark);
     void deserializePrefixForAllColumnsWithPrefetch(size_t num_columns, size_t from_mark, Priority priority);
 
-    using StreamCallbackGetter = std::function<ISerialization::StreamCallback(const NameAndTypePair &)>;
+    /// Takes the column and the name its substreams are cached under.
+    using StreamCallbackGetter = std::function<ISerialization::StreamCallback(const NameAndTypePair &, const String &)>;
     void deserializePrefixForAllColumnsImpl(size_t num_columns, size_t from_mark, StreamCallbackGetter prefixes_prefetch_callback_getter);
 
     /// Read up to `max_rows_to_read` rows of the selected columns from the part, appending them to
@@ -300,6 +301,8 @@ private:
         bool read_only_from_part = false;
         /// Read from the part and cacheable: none of the above.
         bool regular = false;
+        /// See `getNameOfSubstreamsCache`. Empty for a skipped column.
+        String substreams_cache_name;
     };
     std::vector<ColumnKind> column_kinds;
     size_t num_regular_columns = 0;
