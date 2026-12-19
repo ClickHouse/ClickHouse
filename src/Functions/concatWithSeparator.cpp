@@ -267,13 +267,13 @@ private:
         bool use_generic_null_check = false;
         ColumnPtr column;
         SerializationPtr serialization;
-        const NullMap * null_map = nullptr;
+        std::optional<NullMapView> null_map;
         const ColumnString * string_column = nullptr;
         const ColumnFixedString * fixed_string_column = nullptr;
         std::string_view constant_bytes;
         StringWithMemoryTracking serialized_constant;
 
-        std::string_view getConstantBytes() const
+        [[nodiscard]] std::string_view getConstantBytes() const
         {
             chassert(kind == Kind::Constant || kind == Kind::SerializedConstant);
             return kind == Kind::Constant ? constant_bytes : std::string_view(serialized_constant);
@@ -410,7 +410,7 @@ private:
         }
 
         if (nullable)
-            value.null_map = &nullable->getNullMapData();
+            value.null_map = nullable->tryGetNullMapData();
         value.use_generic_null_check = value.kind == PreparedValue::Kind::Generic && !nullable;
 
         return value;
@@ -445,9 +445,9 @@ private:
         }
 
         const size_t separator_count = values.empty() ? 0 : values.size() - 1;
-        size_t separator_bytes;
-        size_t repeated_bytes;
-        size_t total_bytes;
+        size_t separator_bytes = 0;
+        size_t repeated_bytes = 0;
+        size_t total_bytes = 0;
         if (common::mulOverflow(separator_count, separator_size, separator_bytes)
             || common::addOverflow(constant_bytes, separator_bytes, repeated_bytes)
             || common::mulOverflow(rows, repeated_bytes, repeated_bytes)
