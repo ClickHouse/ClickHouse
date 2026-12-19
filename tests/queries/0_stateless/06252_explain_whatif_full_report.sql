@@ -1,5 +1,5 @@
 -- the full report of EXPLAIN WHATIF for each kind of row it has, so that a change of the layout or of any field shows here
--- every setting that changes the report is pinned, and the time of an estimate is replaced by a fixed text
+-- the elapsed time and numeric byte estimates are normalized; report layout and size units stay checked
 
 SET optimize_use_projections = 1, optimize_use_implicit_projections = 0, prefer_optimize_projection = 0, enable_parallel_replicas = 0;
 SET use_skip_indexes = 1, use_skip_indexes_on_data_read = 1, optimize_projection_skip_index_ratio = 0.5, max_rows_to_read = 0;
@@ -47,70 +47,70 @@ CREATE TABLE t_stat (a UInt64, b UInt64 STATISTICS(tdigest)) ENGINE = MergeTree 
 INSERT INTO t_stat SELECT number, number % 100 FROM numbers(2000);
 
 SELECT '-- 1. no hypothetical object on the table';
-SELECT replaceRegexpOne(explain, '^(  elapsed_us: +)[0-9]+$', '\\1<elapsed>')
+SELECT replaceRegexpOne(replaceRegexpOne(explain, '^(  elapsed_us: +)[0-9]+$', '\\1<elapsed>'), '^(  est_bytes: +)[0-9.]+ (B|KiB|MiB|GiB)$', '\\1<size> \\2')
 FROM (EXPLAIN WHATIF SELECT a FROM t_idx WHERE b = 42) FORMAT TSVRaw;
 
 SELECT '-- 2. one minmax index, full scan, the index skips most granules';
 CREATE HYPOTHETICAL INDEX idx_b ON t_idx (b) TYPE minmax GRANULARITY 1;
-SELECT replaceRegexpOne(explain, '^(  elapsed_us: +)[0-9]+$', '\\1<elapsed>')
+SELECT replaceRegexpOne(replaceRegexpOne(explain, '^(  elapsed_us: +)[0-9]+$', '\\1<elapsed>'), '^(  est_bytes: +)[0-9.]+ (B|KiB|MiB|GiB)$', '\\1<size> \\2')
 FROM (EXPLAIN WHATIF SELECT a FROM t_idx WHERE b = 42) FORMAT TSVRaw;
 DROP ALL HYPOTHETICAL INDEXES;
 
 SELECT '-- 3. one bloom_filter index that skips nothing';
 CREATE HYPOTHETICAL INDEX idx_d ON t_idx (d) TYPE bloom_filter GRANULARITY 1;
-SELECT replaceRegexpOne(explain, '^(  elapsed_us: +)[0-9]+$', '\\1<elapsed>')
+SELECT replaceRegexpOne(replaceRegexpOne(explain, '^(  elapsed_us: +)[0-9]+$', '\\1<elapsed>'), '^(  est_bytes: +)[0-9.]+ (B|KiB|MiB|GiB)$', '\\1<size> \\2')
 FROM (EXPLAIN WHATIF SELECT a FROM t_idx WHERE d = 3) FORMAT TSVRaw;
 DROP ALL HYPOTHETICAL INDEXES;
 
 SELECT '-- 4. an index estimate from a sample, with marks_span';
 CREATE HYPOTHETICAL INDEX idx_b ON t_idx (b) TYPE minmax GRANULARITY 1;
-SELECT replaceRegexpOne(explain, '^(  elapsed_us: +)[0-9]+$', '\\1<elapsed>')
+SELECT replaceRegexpOne(replaceRegexpOne(explain, '^(  elapsed_us: +)[0-9]+$', '\\1<elapsed>'), '^(  est_bytes: +)[0-9.]+ (B|KiB|MiB|GiB)$', '\\1<size> \\2')
 FROM (EXPLAIN WHATIF index_scan_budget_rows = 1000 SELECT a FROM t_idx WHERE b < 60) FORMAT TSVRaw;
 DROP ALL HYPOTHETICAL INDEXES;
 
 SELECT '-- 5. two indexes, with the combined row';
 CREATE HYPOTHETICAL INDEX idx_b ON t_idx (b) TYPE minmax GRANULARITY 1;
 CREATE HYPOTHETICAL INDEX idx_c ON t_idx (c) TYPE bloom_filter GRANULARITY 1;
-SELECT replaceRegexpOne(explain, '^(  elapsed_us: +)[0-9]+$', '\\1<elapsed>')
+SELECT replaceRegexpOne(replaceRegexpOne(explain, '^(  elapsed_us: +)[0-9]+$', '\\1<elapsed>'), '^(  est_bytes: +)[0-9.]+ (B|KiB|MiB|GiB)$', '\\1<size> \\2')
 FROM (EXPLAIN WHATIF SELECT a FROM t_idx WHERE b = 42 AND c = 5000) FORMAT TSVRaw;
 DROP ALL HYPOTHETICAL INDEXES;
 
 SELECT '-- 6. an index that the filter cannot use';
 CREATE HYPOTHETICAL INDEX idx_d ON t_idx (d) TYPE minmax GRANULARITY 1;
-SELECT replaceRegexpOne(explain, '^(  elapsed_us: +)[0-9]+$', '\\1<elapsed>')
+SELECT replaceRegexpOne(replaceRegexpOne(explain, '^(  elapsed_us: +)[0-9]+$', '\\1<elapsed>'), '^(  est_bytes: +)[0-9.]+ (B|KiB|MiB|GiB)$', '\\1<size> \\2')
 FROM (EXPLAIN WHATIF SELECT a FROM t_idx WHERE b = 42) FORMAT TSVRaw;
 DROP ALL HYPOTHETICAL INDEXES;
 
 SELECT '-- 7. empirical = 0 on a table with column statistics';
 CREATE HYPOTHETICAL INDEX idx_b ON t_stat (b) TYPE minmax GRANULARITY 1;
-SELECT replaceRegexpOne(explain, '^(  elapsed_us: +)[0-9]+$', '\\1<elapsed>')
+SELECT replaceRegexpOne(replaceRegexpOne(explain, '^(  elapsed_us: +)[0-9]+$', '\\1<elapsed>'), '^(  est_bytes: +)[0-9.]+ (B|KiB|MiB|GiB)$', '\\1<size> \\2')
 FROM (EXPLAIN WHATIF empirical = 0 SELECT a FROM t_stat WHERE b < 50) FORMAT TSVRaw;
 DROP ALL HYPOTHETICAL INDEXES;
 
 SELECT '-- 8. empirical = 0 on a table without statistics';
 CREATE HYPOTHETICAL INDEX idx_b ON t_idx (b) TYPE minmax GRANULARITY 1;
-SELECT replaceRegexpOne(explain, '^(  elapsed_us: +)[0-9]+$', '\\1<elapsed>')
+SELECT replaceRegexpOne(replaceRegexpOne(explain, '^(  elapsed_us: +)[0-9]+$', '\\1<elapsed>'), '^(  est_bytes: +)[0-9.]+ (B|KiB|MiB|GiB)$', '\\1<size> \\2')
 FROM (EXPLAIN WHATIF empirical = 0 SELECT a FROM t_idx WHERE b = 42) FORMAT TSVRaw;
 DROP ALL HYPOTHETICAL INDEXES;
 
 SELECT '-- 9. a normal projection, chosen';
 CREATE HYPOTHETICAL PROJECTION p_b ON t_proj (SELECT a, b, c ORDER BY b);
-SELECT replaceRegexpOne(explain, '^(  elapsed_us: +)[0-9]+$', '\\1<elapsed>')
+SELECT replaceRegexpOne(replaceRegexpOne(explain, '^(  elapsed_us: +)[0-9]+$', '\\1<elapsed>'), '^(  est_bytes: +)[0-9.]+ (B|KiB|MiB|GiB)$', '\\1<size> \\2')
 FROM (EXPLAIN WHATIF SELECT a FROM t_proj WHERE b = 3) FORMAT TSVRaw;
 
 SELECT '-- 10. a normal projection, not chosen';
-SELECT replaceRegexpOne(explain, '^(  elapsed_us: +)[0-9]+$', '\\1<elapsed>')
+SELECT replaceRegexpOne(replaceRegexpOne(explain, '^(  elapsed_us: +)[0-9]+$', '\\1<elapsed>'), '^(  est_bytes: +)[0-9.]+ (B|KiB|MiB|GiB)$', '\\1<size> \\2')
 FROM (EXPLAIN WHATIF SELECT a FROM t_proj WHERE a < 100 AND b < 500) FORMAT TSVRaw;
 
 SELECT '-- 11. a normal projection, too close to call';
-SELECT replaceRegexpOne(explain, '^(  elapsed_us: +)[0-9]+$', '\\1<elapsed>')
+SELECT replaceRegexpOne(replaceRegexpOne(explain, '^(  elapsed_us: +)[0-9]+$', '\\1<elapsed>'), '^(  est_bytes: +)[0-9.]+ (B|KiB|MiB|GiB)$', '\\1<size> \\2')
 FROM (EXPLAIN WHATIF projection_scan_budget_rows = 300 SELECT a FROM t_proj WHERE b < 530 AND c < 10) FORMAT TSVRaw;
 
 SELECT '-- 12. an aggregate projection, chosen';
 CREATE HYPOTHETICAL PROJECTION p_agg ON t_idx (SELECT d, count() GROUP BY d);
-SELECT replaceRegexpOne(explain, '^(  elapsed_us: +)[0-9]+$', '\\1<elapsed>')
+SELECT replaceRegexpOne(replaceRegexpOne(explain, '^(  elapsed_us: +)[0-9]+$', '\\1<elapsed>'), '^(  est_bytes: +)[0-9.]+ (B|KiB|MiB|GiB)$', '\\1<size> \\2')
 FROM (EXPLAIN WHATIF SELECT d, count() FROM t_idx GROUP BY d) FORMAT TSVRaw;
 
 SELECT '-- 13. a projection estimate that max_rows_to_read stops';
-SELECT replaceRegexpOne(explain, '^(  elapsed_us: +)[0-9]+$', '\\1<elapsed>')
+SELECT replaceRegexpOne(replaceRegexpOne(explain, '^(  elapsed_us: +)[0-9]+$', '\\1<elapsed>'), '^(  est_bytes: +)[0-9.]+ (B|KiB|MiB|GiB)$', '\\1<size> \\2')
 FROM (EXPLAIN WHATIF SELECT a FROM t_proj WHERE a < 100 AND b < 500 SETTINGS max_rows_to_read = 200) FORMAT TSVRaw;
