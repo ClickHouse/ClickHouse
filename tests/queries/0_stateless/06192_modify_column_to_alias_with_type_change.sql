@@ -4,8 +4,8 @@
 -- When a later command of the same ALTER changes the column again (not only its comment), the data is converted as before.
 -- A MODIFY COLUMN to ALIAS of another type is refused while any mutation is unfinished.
 -- One of the same type is refused while an unfinished mutation reads the column, also through a subcolumn, another ALIAS,
--- a default the part does not store, a MATERIALIZED column or TTL it computes, or a subquery. A stored column that uses it is
--- read as stored. A table-qualified name reads the column, a lambda argument or a tuple element with its name does not.
+-- a default the part does not store, a MATERIALIZED column or TTL it computes, or a subquery or dictionary, also inside such
+-- an expression. A stored column that uses it is read as stored. A table-qualified name reads the column, a lambda argument or a tuple element with its name does not.
 
 SET mutations_sync = 2;
 
@@ -51,6 +51,8 @@ DROP VIEW IF EXISTS v_alias_pending_view;
 DROP TABLE IF EXISTS t_alias_pending_view;
 DROP TABLE IF EXISTS t_alias_pending_update_ttl;
 DROP TABLE IF EXISTS t_alias_pending_update_no_ttl;
+DROP TABLE IF EXISTS t_alias_pending_dict;
+DROP DICTIONARY IF EXISTS d_alias_pending_dict;
 
 CREATE TABLE t_alias_type (a Int32, b Int32) ENGINE = MergeTree ORDER BY a;
 INSERT INTO t_alias_type VALUES (1, 10);
@@ -399,6 +401,32 @@ SYSTEM START MERGES t_alias_pending_update_no_ttl;
 ALTER TABLE t_alias_pending_update_no_ttl DELETE WHERE a = -1;
 SELECT a, b, x, c FROM t_alias_pending_update_no_ttl;
 
+CREATE DICTIONARY d_alias_pending_dict (a UInt64, hit UInt8) PRIMARY KEY a
+SOURCE(CLICKHOUSE(QUERY 'SELECT toUInt64(2) AS a, toUInt8(1) AS hit')) LAYOUT(FLAT()) LIFETIME(0);
+CREATE TABLE t_alias_pending_dict (a UInt64, b Int32, y UInt8) ENGINE = MergeTree ORDER BY a;
+INSERT INTO t_alias_pending_dict VALUES (1, 42, 0), (2, 101, 0), (3, 7, 0);
+ALTER TABLE t_alias_pending_dict
+    ADD COLUMN c UInt8 ALIAS dictHas({CLICKHOUSE_DATABASE:String} || '.d_alias_pending_dict', a),
+    ADD COLUMN m UInt8 MATERIALIZED dictHas({CLICKHOUSE_DATABASE:String} || '.d_alias_pending_dict', a) + y * 0;
+ALTER TABLE t_alias_pending_dict MATERIALIZE COLUMN m;
+SYSTEM STOP MERGES t_alias_pending_dict;
+ALTER TABLE t_alias_pending_dict DELETE WHERE c = 1 SETTINGS mutations_sync = 0;
+ALTER TABLE t_alias_pending_dict MODIFY COLUMN b Int32 ALIAS toInt32(a) + 100; -- { serverError BAD_ARGUMENTS }
+SYSTEM START MERGES t_alias_pending_dict;
+ALTER TABLE t_alias_pending_dict DELETE WHERE a = 0;
+SYSTEM STOP MERGES t_alias_pending_dict;
+ALTER TABLE t_alias_pending_dict MATERIALIZE COLUMN m SETTINGS mutations_sync = 0;
+ALTER TABLE t_alias_pending_dict MODIFY COLUMN b Int32 ALIAS toInt32(a) + 100; -- { serverError BAD_ARGUMENTS }
+SYSTEM START MERGES t_alias_pending_dict;
+ALTER TABLE t_alias_pending_dict DELETE WHERE a = 0;
+SYSTEM STOP MERGES t_alias_pending_dict;
+ALTER TABLE t_alias_pending_dict UPDATE y = 1 WHERE a = 3 SETTINGS mutations_sync = 0, alter_update_mode = 'heavy';
+ALTER TABLE t_alias_pending_dict MODIFY COLUMN b Int32 ALIAS toInt32(a) + 100; -- { serverError BAD_ARGUMENTS }
+SYSTEM START MERGES t_alias_pending_dict;
+ALTER TABLE t_alias_pending_dict DELETE WHERE a = 0;
+ALTER TABLE t_alias_pending_dict MODIFY COLUMN b Int32 ALIAS toInt32(a) + 100;
+SELECT a, b, y, c, m FROM t_alias_pending_dict ORDER BY a;
+
 CREATE TABLE t_alias_projection_lambda (a Int32, b Int32, c Array(Int32) DEFAULT arrayMap(b -> b + a, [1]), PROJECTION p (SELECT a, c ORDER BY c)) ENGINE = MergeTree ORDER BY a;
 INSERT INTO t_alias_projection_lambda (a, b) VALUES (1, 10);
 ALTER TABLE t_alias_projection_lambda MODIFY COLUMN b Int64 ALIAS a + 100;
@@ -453,3 +481,5 @@ DROP VIEW v_alias_pending_view;
 DROP TABLE t_alias_pending_view;
 DROP TABLE t_alias_pending_update_ttl;
 DROP TABLE t_alias_pending_update_no_ttl;
+DROP TABLE t_alias_pending_dict;
+DROP DICTIONARY d_alias_pending_dict;

@@ -8065,7 +8065,8 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                     if (!column.default_desc.expression || dependent_columns.contains(column.name))
                         continue;
 
-                    if (reads_column(collectColumnNames(column.default_desc.expression, old_columns)))
+                    if (readsTable(column.default_desc.expression)
+                        || reads_column(collectColumnNames(column.default_desc.expression, old_columns)))
                     {
                         dependent_columns.insert(column.name);
                         added = true;
@@ -16549,7 +16550,8 @@ void MergeTreeData::checkDropOrRenameCommandDoesntAffectInProgressMutations(
                 if (!column.default_desc.expression || read_names.contains(column.name) || stored_in_every_part.contains(column.name))
                     continue;
 
-                if (reads_any(collectColumnNames(column.default_desc.expression, metadata_snapshot->getColumns())))
+                if (readsTable(column.default_desc.expression)
+                    || reads_any(collectColumnNames(column.default_desc.expression, metadata_snapshot->getColumns())))
                 {
                     read_names.insert(column.name);
                     added = true;
@@ -16628,18 +16630,24 @@ void MergeTreeData::checkDropOrRenameCommandDoesntAffectInProgressMutations(
                     /// an expired column TTL resets to, and the MATERIALIZED columns that use a column it writes.
                     const auto & columns = metadata_snapshot->getColumns();
                     NameSet identifiers;
+                    bool evaluates_table_read = false;
+                    auto add_reads = [&](const ASTPtr & expression)
+                    {
+                        collectColumnNames(expression, columns, identifiers);
+                        evaluates_table_read = evaluates_table_read || readsTable(expression);
+                    };
                     NameSet written_columns;
                     auto add_ttl_reads = [&]
                     {
                         if (const auto & table_ttl = metadata_snapshot->getTableTTLs().definition_ast)
-                            collectColumnNames(table_ttl, columns, identifiers);
+                            add_reads(table_ttl);
                         for (const auto & column : columns)
                         {
                             if (!column.ttl)
                                 continue;
-                            collectColumnNames(column.ttl, columns, identifiers);
+                            add_reads(column.ttl);
                             if (column.default_desc.expression)
-                                collectColumnNames(column.default_desc.expression, columns, identifiers);
+                                add_reads(column.default_desc.expression);
                             written_columns.insert(column.name);
                         }
                     };
@@ -16657,6 +16665,7 @@ void MergeTreeData::checkDropOrRenameCommandDoesntAffectInProgressMutations(
                             if (recalculated_from.empty())
                                 continue;
                             identifiers.insert(recalculated_from.begin(), recalculated_from.end());
+                            evaluates_table_read = evaluates_table_read || readsTable(columns.get(column.name).default_desc.expression);
                             recalculated.insert(column.name);
                         }
                         written_columns.insert(recalculated.begin(), recalculated.end());
@@ -16668,7 +16677,7 @@ void MergeTreeData::checkDropOrRenameCommandDoesntAffectInProgressMutations(
                         const auto * column = columns.tryGet(mutation_command.column_name);
                         if (column && column->default_desc.expression
                             && !(column->default_desc.kind == ColumnDefaultKind::Default && stored_in_every_part.contains(column->name)))
-                            collectColumnNames(column->default_desc.expression, columns, identifiers);
+                            add_reads(column->default_desc.expression);
                     }
                     else if (mutation_command.type == MutationCommand::MATERIALIZE_TTL)
                     {
@@ -16697,7 +16706,7 @@ void MergeTreeData::checkDropOrRenameCommandDoesntAffectInProgressMutations(
                         add_recalculated_reads();
                     }
 
-                    if (reads_any(identifiers))
+                    if (evaluates_table_read || reads_any(identifiers))
                         throw_exception(mutation_name, action, "column", command.column_name);
                 }
             }
