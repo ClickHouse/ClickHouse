@@ -83,6 +83,7 @@ public:
     bool supportsReplication() const override { return getNested()->supportsReplication(); }
     bool isSharedStorage() const override { return getNested()->isSharedStorage(); }
     bool supportsParallelInsert() const override { return getNested()->supportsParallelInsert(); }
+    bool locksTableUntilSinkFinishes() const override { return getNested()->locksTableUntilSinkFinishes(); }
     bool isInsertOrderSensitive() const override { return getNested()->isInsertOrderSensitive(); }
     bool supportsDeduplication() const override { return getNested()->supportsDeduplication(); }
     bool noPushingToViewsOnInserts() const override { return getNested()->noPushingToViewsOnInserts(); }

@@ -335,6 +335,7 @@ StorageObjectStorageQueue::StorageObjectStorageQueue(
     ContextPtr context_,
     bool allow_server_credentials_in_user_queries_,
     std::optional<FormatSettings> format_settings_,
+    SettingsChanges format_settings_changes_,
     ASTStorage * engine_args,
     LoadingStrictnessLevel mode,
     ObjectStorageQueueTableMetadata::Source source,
@@ -375,6 +376,7 @@ StorageObjectStorageQueue::StorageObjectStorageQueue(
     , min_insert_block_size_bytes_for_materialized_views((*queue_settings_)[ObjectStorageQueueSetting::min_insert_block_size_bytes_for_materialized_views])
     , configuration{configuration_}
     , format_settings(format_settings_)
+    , format_settings_changes(std::move(format_settings_changes_))
     , log(getLogger(fmt::format("Storage{}Queue ({})", configuration->getEngineName(), table_id_.getFullTableName())))
     , can_be_moved_between_databases((*queue_settings_)[ObjectStorageQueueSetting::keeper_path].changed)
     , keep_data_in_keeper(keep_data_in_keeper_)
@@ -754,7 +756,7 @@ void StorageObjectStorageQueue::rebuildObjectStorageClient(ContextPtr rebuild_co
     /// task keeps using the storage and picks up the new client on its next operation.
     IObjectStorage::ApplyNewSettingsOptions options{.allow_client_change = true, .force_client_rebuild = true};
     object_storage->applyNewSettings(
-        rebuild_context->getConfigRef(), configuration->getTypeName() + ".", rebuild_context, options);
+        rebuild_context->getConfigRefSlow(), configuration->getTypeName() + ".", rebuild_context, options);
 }
 
 void StorageObjectStorageQueue::renameInMemory(const StorageID & new_table_id)
@@ -984,6 +986,11 @@ size_t StorageObjectStorageQueue::getDependencies() const
     return DatabaseCatalog::instance().getReadyDependentViews(getStorageID(), getContext()).size();
 }
 
+bool StorageObjectStorageQueue::isStreamingDisabled() const
+{
+    return getContext()->getS3QueueDisableStreaming();
+}
+
 void StorageObjectStorageQueue::threadFunc(StreamingTask & task, size_t streaming_tasks_index)
 {
     if (shutdown_called)
@@ -1032,7 +1039,7 @@ void StorageObjectStorageQueue::threadFunc(StreamingTask & task, size_t streamin
 
         reschedule_processing_interval_ms = paused_reschedule_period;
     }
-    else if (getContext()->getS3QueueDisableStreaming())
+    else if (isStreamingDisabled())
     {
         static constexpr auto disabled_streaming_reschedule_period = 5000;
 
@@ -2240,6 +2247,8 @@ ObjectStorageQueueSettings StorageObjectStorageQueue::getSettings(const ObjectSt
     /// (because of the inconvenience of keeping them in sync with ObjectStorageQueueTableMetadata),
     /// so let's reconstruct.
     ObjectStorageQueueSettings settings;
+    /// Format settings cannot be altered.
+    settings.applyChanges(format_settings_changes);
     /// If startup() for a table was not called, just use the default queue settings.
     /// The same holds after shutdown(), which drops the metadata handle while `startup_finished` stays set.
     if (!startup_finished && !table_metadata_)
@@ -2260,6 +2269,7 @@ ObjectStorageQueueSettings StorageObjectStorageQueue::getSettings(const ObjectSt
     settings[ObjectStorageQueueSetting::processing_threads_num] = table_metadata.processing_threads_num;
     settings[ObjectStorageQueueSetting::parallel_inserts] = parallel_inserts.load();
     settings[ObjectStorageQueueSetting::enable_logging_to_queue_log] = enable_logging_to_queue_log;
+    settings[ObjectStorageQueueSetting::use_hive_partitioning] = use_hive_partitioning;
     settings[ObjectStorageQueueSetting::last_processed_path] = table_metadata.last_processed_path;
     settings[ObjectStorageQueueSetting::bucketing_mode] = table_metadata.bucketing_mode;
     settings[ObjectStorageQueueSetting::partitioning_mode] = table_metadata.partitioning_mode;
@@ -2512,7 +2522,7 @@ void StorageObjectStorageQueue::waitForPathToBeProcessed(
                 "materialized views and will not consume any files",
                 getStorageID().getNameForLogs());
 
-        if (getContext()->getS3QueueDisableStreaming())
+        if (isStreamingDisabled())
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "Cannot wait for path to be processed: streaming is disabled for {}",
                 getStorageID().getNameForLogs());
