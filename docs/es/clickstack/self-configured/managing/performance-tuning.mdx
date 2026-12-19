@@ -809,15 +809,13 @@ El servicio detecta el parámetro de configuración a partir de la sentencia `CR
 automáticamente una cláusula WHERE más ligera cuando ambas columnas están habilitadas. No es necesario
 modificar la configuración de la aplicación.
 
-Para activar esta optimización en una tabla de logs o trazas existente:
-
-```sql
-ALTER TABLE otel_logs
-MODIFY SETTING enable_block_number_column = 1, enable_block_offset_column = 1
-```
-
-Los ajustes se aplican a los datos escritos después del `ALTER`. Las partes existentes siguen
-usando la búsqueda anterior por fila hasta que una fusión las reescriba.
+Estos dos ajustes solo pueden establecerse al crear la tabla. No se pueden
+modificar en una tabla existente con `ALTER TABLE ... MODIFY SETTING`: las partes
+existentes conservan las columnas con las que se escribieron, por lo que los pares
+`(_block_number, _block_offset)` que contienen no serían únicos. Para activar
+esta optimización en una tabla de logs o trazas existente, cree una nueva tabla con
+ambos ajustes habilitados y copie en ella los datos con `INSERT ... SELECT`.
+El único cambio permitido en una tabla existente es deshabilitar ambos ajustes a la vez.
 
 ## Optimización 5. Aprovechamiento de las vistas materializadas {#exploiting-materialized-views}
 
