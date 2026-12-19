@@ -37,6 +37,8 @@ struct HypotheticalBinding
     };
 
     std::map<String, Column> columns;
+    /// the `REPLACE` targets that a regexp does not list for their kind, such as `EPHEMERAL`
+    std::map<String, Column> unlisted_targets;
     std::vector<std::pair<ASTPtr, Names>> expansions;
     /// the storage columns of `expansions` as bound
     NameSet expanded_columns;
