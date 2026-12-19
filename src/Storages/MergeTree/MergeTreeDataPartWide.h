@@ -5,6 +5,8 @@
 #include <Storages/MergeTree/StreamWithSizeHint.h>
 
 #include <functional>
+#include <map>
+#include <mutex>
 
 namespace DB
 {
@@ -26,7 +28,8 @@ public:
         const MergeTreePartInfo & info_,
         const MutableDataPartStoragePtr & data_part_storage_,
         const IMergeTreeDataPart * parent_part_,
-        PartDirIntent intent);
+        PartDirIntent intent,
+        bool persist_version_metadata = true);
 
     Strings getPreferredFileOrder() const override;
 
@@ -66,6 +69,14 @@ private:
     void calculateEachColumnSizes(ColumnSizeByName & each_columns_size, ColumnSize & total_size) const override;
 
     std::vector<ColumnSize> calculateSubcolumnSizes(const NamesAndTypesList & subcolumns) const override;
+    bool canCalculateSubcolumnSizeFromMemory(const NameAndTypePair & subcolumn) const override;
+
+    /// The sum of the per-column read sizes.
+    ColumnSize calculateTotalColumnsReadSize() const override;
+
+    /// The read size of one column, cached per column.
+    ColumnSize getColumnReadSize(const NameAndTypePair & column) const;
+    ColumnSize calculateColumnReadSize(const NameAndTypePair & column) const;
 
     void addStreamToColumnSize(const String & stream_name, ColumnSize & size) const;
 
@@ -77,7 +88,11 @@ private:
     void forEachExistingStreamOfColumn(const String & column_name, const std::function<void(const String & stream_name)> & callback) const;
 
     /// The streams a read of the columns touches, by requested name, listed by one reader after it has read the prefixes.
-    std::unordered_map<String, std::vector<StreamWithSizeHint>> getListOfStreamsForColumns(const NamesAndTypesList & columns) const;
+    std::unordered_map<String, std::vector<StreamWithSizeHint>> getListOfStreamsForColumns(
+        const NamesAndTypesList & columns, const ReadSettings & read_settings) const;
+
+    mutable std::mutex columns_read_sizes_mutex;
+    mutable std::map<String, ColumnSize> columns_read_sizes TSA_GUARDED_BY(columns_read_sizes_mutex);
 };
 
 }

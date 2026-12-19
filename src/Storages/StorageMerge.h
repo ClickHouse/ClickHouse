@@ -8,10 +8,14 @@
 #include <Storages/IStorage.h>
 #include <Storages/SelectQueryInfo.h>
 #include <Common/OptimizedRegularExpression.h>
+#include <Databases/IDatabase.h>
 
 
 namespace DB
 {
+
+class FutureSetFromSubquery;
+using FutureSetFromSubqueryPtr = std::shared_ptr<FutureSetFromSubquery>;
 
 struct QueryPlanResourceHolder;
 
@@ -64,6 +68,7 @@ public:
     bool supportsOptimizationToTupleElementSubcolumns() const override;
     bool hasBucketedMapSerialization() const override;
     bool supportsColumnsWithDynamicStructure() const override { return true; }
+    bool supportsQuantizedCodec() const override { return true; }
     bool supportsPrewhere() const override;
     std::optional<NameSet> supportedPrewhereColumns() const override;
     bool supportedPrewhereColumnsIncludeSubcolumns() const override;
@@ -140,9 +145,9 @@ private:
             std::optional<OptimizedRegularExpression> source_table_regexp_,
             std::optional<DBToTableSetMap> source_databases_and_tables_);
 
-        DatabaseTablesIteratorPtr getDatabaseIterator(const String & database_name, ContextPtr context) const;
+        [[nodiscard]] DatabaseTablesIteratorPtr getDatabaseIterator(const String & database_name, ContextPtr context) const;
 
-        DatabaseTablesIterators getDatabaseIterators(ContextPtr context) const;
+        [[nodiscard]] DatabaseTablesIterators getDatabaseIterators(ContextPtr context) const;
     };
 
     DatabaseNameOrRegexp database_name_or_regexp;
@@ -202,7 +207,7 @@ class ReadFromMerge final : public SourceStepWithFilter
 {
 public:
     static constexpr auto name = "ReadFromMerge";
-    String getName() const override { return name; }
+    [[nodiscard]] String getName() const override { return name; }
 
     using StorageWithLockAndName = std::tuple<String, StoragePtr, TableLockHolder, String, StorageMetadataPtr>;
     using StorageListWithLocks = std::list<StorageWithLockAndName>;
@@ -231,10 +236,18 @@ public:
     /// With `allow_shorter_read_key`, a read whose sorting key is shorter than the prefix passes: it refuses the request itself.
     /// Creates the child plans.
     bool canReadInOrder(const InputOrderInfo & order_info_, bool allow_shorter_read_key = false);
-    const InputOrderInfoPtr & getInputOrder() const { return order_info; }
+    [[nodiscard]] const InputOrderInfoPtr & getInputOrder() const { return order_info; }
+
+    /// Makes every table whose plan gives consecutive ranges of one data part (`givesConsecutiveRangesOfOnePart`)
+    /// concatenate its streams. The sorting above then merges one stream of that table. See `useConcatForReadInOrderOfSinglePart`.
+    void concatStreamsOfSinglePartReads(size_t max_bytes_to_prefetch, size_t max_bytes_per_stream)
+    {
+        concat_max_bytes_to_prefetch = max_bytes_to_prefetch;
+        concat_max_bytes_per_stream = max_bytes_per_stream;
+    }
 
     /// Whether the child plans have been created (`filterTablesAndCreateChildrenPlans`).
-    bool hasChildPlans() const { return child_plans.has_value(); }
+    [[nodiscard]] bool hasChildPlans() const { return child_plans.has_value(); }
     /// Drops the child plans, so that they are created again when they are needed next. For a first-pass
     /// optimization which probes the children before the filters are applied to this step (`applyFilters`):
     /// children created then would miss the filter on `_database` and `_table` (`getSelectedTables`), and
@@ -242,8 +255,10 @@ public:
     void resetChildPlans();
 
     void applyFilters(ActionDAGNodes added_filter_nodes) override;
+    void updatePrewhereInfo(const PrewhereInfoPtr & prewhere_info_value) override;
 
     QueryPlanRawPtrs getChildPlans(bool /*for_explain*/) override;
+    QueryPlanRawPtrs getBuiltChildPlans() override;
 
     /// Returns child plans aligned 1:1 with `getSelectedTables()`. Entries for uninitialized
     /// plans are returned as `nullptr` so that callers can pair tables with their plans.
@@ -284,6 +299,10 @@ private:
 
     InputOrderInfoPtr order_info;
 
+    /// See `concatStreamsOfSinglePartReads`. 0 means that the tables do not concatenate their streams.
+    size_t concat_max_bytes_to_prefetch = 0;
+    size_t concat_max_bytes_per_stream = 0;
+
     struct AliasData
     {
         String name;       /// "size" in  "size String Alias formatReadableSize(size_bytes)"
@@ -299,7 +318,9 @@ private:
         Names required_column_names,
         Names & column_names_as_aliases,
         bool & is_smallest_column_requested,
-        Aliases & aliases) const;
+        Aliases & aliases,
+        bool cast_drifted_columns,
+        const NameSet & child_dependency_names) const;
 
     /// An object of this helper class is created
     ///  when processing a Merge table data source (subordinary table)
@@ -315,6 +336,9 @@ private:
         ///  required y in data pipeline
         void extendNames(Names &) const;
 
+        /// The columns of the source table that the row policy reads.
+        [[nodiscard]] Names getRequiredColumnsNames() const;
+
         /// Use storage facilities to filter data
         ///  optimization
         ///  does not guarantee accuracy, but reduces number of rows
@@ -325,7 +349,7 @@ private:
         void addFilterTransform(QueryPlan &, ContextPtr) const;
 
         /// The policy AND-ed with `forwarded`, as the row-level filter of the `storage` read; null if it cannot evaluate it.
-        FilterDAGInfoPtr makeRowLevelFilter(const IStorage & storage, const FilterDAGInfoPtr & forwarded, ContextPtr) const;
+        [[nodiscard]] FilterDAGInfoPtr makeRowLevelFilter(const IStorage & storage, const FilterDAGInfoPtr & forwarded, ContextPtr) const;
 
         void addCreatingSetsStep(QueryPlan &, ContextPtr) const;
 
@@ -334,8 +358,8 @@ private:
         ActionsDAG actions_dag;
         ExpressionActionsPtr filter_actions;
         StorageMetadataPtr storage_metadata_snapshot;
-        /// Owns the policy predicate's IN-subqueries, which stay unbuilt until a set-building step is planted.
-        PreparedSetsPtr prepared_sets;
+        /// The policy predicate's IN-subqueries, which stay unbuilt until a set-building step is planted.
+        std::vector<FutureSetFromSubqueryPtr> subquery_sets;
     };
 
     using RowPolicyDataOpt = std::optional<RowPolicyData>;
@@ -399,11 +423,11 @@ private:
         bool is_smallest_column_requested,
         const Names & column_names_read);
 
-    StorageMerge::StorageListWithLocks getSelectedTables(
+    [[nodiscard]] StorageMerge::StorageListWithLocks getSelectedTables(
         ContextPtr query_context) const;
 
     /// The metadata snapshot of a child table to read with. It may refresh the metadata of a data lake child, which can be slow.
-    StorageMetadataPtr getChildMetadataSnapshot(const StoragePtr & storage, const ContextPtr & query_context) const;
+    [[nodiscard]] StorageMetadataPtr getChildMetadataSnapshot(const StoragePtr & storage, const ContextPtr & query_context) const;
 };
 
 }
