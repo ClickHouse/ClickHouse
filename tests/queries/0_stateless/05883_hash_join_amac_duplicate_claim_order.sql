@@ -16,3 +16,54 @@ INNER ANY JOIN
 (
     SELECT number AS id, number * toUInt64(11400714819323198485) AS k FROM numbers(2097152)
 ) AS r ON l.k = r.k;
+
+-- Joins that set used flags while the flags exceed L2 defer each match until its prefetched flag arrives.
+-- The right keys are not unique, and some left keys have no match. `l.m` and `r.m` tell matched rows from defaults.
+-- Each 1000-row block is one search batch, and several of them end between two rows of one key.
+-- The expected values on the right come from `GROUP BY` over both sides, without a join.
+SET join_use_nulls = 0, max_bytes_before_external_join = 0, max_bytes_ratio_before_external_join = 0;
+SET max_block_size = 1000, min_joined_block_size_rows = 0, min_joined_block_size_bytes = 0;
+
+DROP VIEW IF EXISTS amac_left;
+DROP VIEW IF EXISTS amac_right;
+DROP VIEW IF EXISTS amac_expected;
+
+CREATE VIEW amac_left AS
+SELECT number AS i, if(number < 8195, 31 * intDiv(number, 64) + number % 64 % 31, 3000000 + number) AS id,
+    id * toUInt64(11400714819323198485) AS k, toUInt8(1) AS m
+FROM numbers(8200);
+
+CREATE VIEW amac_right AS
+SELECT number AS v, if(number < 2097152, number, number % 2097152 * 4096) AS id,
+    id * toUInt64(11400714819323198485) AS k, toUInt8(1) AS m
+FROM numbers(2097152 + 512);
+
+CREATE VIEW amac_expected AS
+SELECT id, countIf(s = 0) AS cl, sumIf(x, s = 0) AS sl, minIf(x, s = 0) AS first_l, countIf(s = 1) AS cr, sumIf(x, s = 1) AS sr
+FROM (SELECT id, i AS x, 0 AS s FROM amac_left UNION ALL SELECT id, v AS x, 1 AS s FROM amac_right)
+GROUP BY id;
+
+SELECT 'RIGHT ALL', count(), countIf(l.m = 1 AND l.k != r.k), sum(l.i), sum(r.v),
+    (SELECT (sum(if(cr > 0, cr * greatest(cl, 1), 0)), 0, sum(cr * sl), sum(sr * greatest(cl, 1))) FROM amac_expected)
+FROM amac_left AS l RIGHT ALL JOIN amac_right AS r ON l.k = r.k;
+
+SELECT 'FULL ALL', count(), countIf(l.m = 1 AND r.m = 1 AND l.k != r.k), sum(l.i), sum(r.v),
+    (SELECT (sum(if(cl > 0 AND cr > 0, cl * cr, cl + cr)), 0, sum(sl * greatest(cr, 1)), sum(sr * greatest(cl, 1))) FROM amac_expected)
+FROM amac_left AS l FULL ALL JOIN amac_right AS r ON l.k = r.k;
+
+SELECT 'RIGHT ANTI', count(), countIf(l.m = 1), sum(r.v),
+    (SELECT (sum(if(cl = 0, cr, 0)), 0, sum(if(cl = 0, sr, 0))) FROM amac_expected)
+FROM amac_left AS l RIGHT ANTI JOIN amac_right AS r ON l.k = r.k;
+
+-- A matched right row takes the first left row of its key.
+SELECT 'RIGHT SEMI', count(), countIf(l.i != 64 * intDiv(r.id, 31) + r.id % 31), sum(l.i), sum(r.v),
+    (SELECT (sum(if(cl > 0, cr, 0)), 0, sum(if(cl > 0, cr * first_l, 0)), sum(if(cl > 0, sr, 0))) FROM amac_expected)
+FROM amac_left AS l RIGHT SEMI JOIN amac_right AS r ON l.k = r.k;
+
+SELECT 'RIGHT ANY', count(), countIf(l.m = 1 AND l.i != 64 * intDiv(r.id, 31) + r.id % 31), sum(l.i), sum(r.v),
+    (SELECT (sum(cr), 0, sum(if(cl > 0, cr * first_l, 0)), sum(sr)) FROM amac_expected)
+FROM amac_left AS l RIGHT ANY JOIN amac_right AS r ON l.k = r.k;
+
+DROP VIEW amac_left;
+DROP VIEW amac_right;
+DROP VIEW amac_expected;

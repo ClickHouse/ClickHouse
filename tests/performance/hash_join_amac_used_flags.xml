@@ -1,0 +1,24 @@
+<!-- Both right tables exceed L2, so the probe prefetches the used flag of every match. -->
+<test>
+    <settings>
+        <join_algorithm>hash</join_algorithm>
+        <query_plan_join_swap_table>0</query_plan_join_swap_table>
+        <enable_join_runtime_filters>0</enable_join_runtime_filters>
+        <max_bytes_ratio_before_external_join>0</max_bytes_ratio_before_external_join>
+    </settings>
+
+    <create_query>CREATE TABLE amac_flags_right (k UInt64, v UInt64) ENGINE = Memory</create_query>
+    <create_query>CREATE TABLE amac_flags_right_dup (k UInt64, v UInt64) ENGINE = Memory</create_query>
+
+    <fill_query>INSERT INTO amac_flags_right SELECT bitOr(intHash64(number), 1), number FROM numbers(1000000)</fill_query>
+    <!-- Every 64th key has a second row. -->
+    <fill_query>INSERT INTO amac_flags_right_dup SELECT bitOr(intHash64(if(number &lt; 1000000, number, (number % 1000000) * 64)), 1), number FROM numbers(1015625)</fill_query>
+
+    <!-- Every probe finds its key. -->
+    <query>SELECT count(), sum(r.v) FROM (SELECT bitOr(intHash64(number % 1000000), 1) AS k FROM numbers(40000000)) AS l INNER ANY JOIN amac_flags_right AS r ON l.k = r.k SETTINGS max_threads = 1, hash_join_layout = 'serial'</query>
+    <query>SELECT count(), sum(r.v) FROM (SELECT bitOr(intHash64(number % 1000000), 1) AS k FROM numbers(20000000)) AS l RIGHT JOIN amac_flags_right_dup AS r ON l.k = r.k SETTINGS max_threads = 1, hash_join_layout = 'serial'</query>
+    <query>SELECT count(), sum(r.v) FROM (SELECT bitOr(intHash64(number % 1000000), 1) AS k FROM numbers_mt(200000000)) AS l INNER ANY JOIN amac_flags_right AS r ON l.k = r.k SETTINGS max_threads = 16, hash_join_layout = 'parallel'</query>
+
+    <drop_query>DROP TABLE IF EXISTS amac_flags_right</drop_query>
+    <drop_query>DROP TABLE IF EXISTS amac_flags_right_dup</drop_query>
+</test>
