@@ -199,6 +199,7 @@ public:
     /// The input streams, in their order, are consecutive ranges of one data part, so their concatenation is sorted.
     /// See `useConcatForReadInOrderOfSinglePart`.
     void setInputStreamsAreConsecutiveRanges(bool value) { input_streams_are_consecutive_ranges = value; }
+    bool inputStreamsAreConsecutiveRanges() const { return input_streams_are_consecutive_ranges; }
 
     void updateLimitByHint(
         Names limit_by_columns_,

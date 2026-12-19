@@ -413,9 +413,45 @@ public:
 
     /// Returns `false` if requested reading cannot be performed.
     bool requestReadingInOrder(size_t prefix_size, int direction, size_t read_limit, size_t query_limit = 0);
+
+    /// Returns whether `requestReadingInOrder` with the same `prefix_size` and `direction` would
+    /// succeed, without changing anything.
+    bool canReadInOrder(size_t prefix_size, int direction) const;
+
     /// Whether `requestReadingInOrder` accepts a reverse direction. With `FINAL`, only the engines whose merge
     /// does not depend on the direct order of rows can read in reverse order.
     bool canReadInReverseOrder() const;
+
+    /// Restore the full post-`requestReadingInOrder` state that is not carried by `query_info`.
+    /// `enable_vertical_final`, `query_task_size_limit` and `virtual_row_conversion` are set by
+    /// `requestReadingInOrder`/`setVirtualRowConversions`, and the per-part concatenation by
+    /// `concatStreamsOfEachPart`, not stored in `SelectQueryInfo`; `reader_settings.read_in_order`,
+    /// `requested_num_streams` and `result_sort_description` are *derived* by
+    /// `requestReadingInOrder` and cannot be re-derived by the constructor either.
+    /// When a reading step is reconstructed from
+    /// `getQueryInfo()` (which keeps `input_order_info`, so the step still reads in order) —
+    /// e.g. the lazy-FINAL split in `optimizeLazyFinal`, the local parallel-replica fragment in
+    /// `createLocalParallelReplicasReadingStep`, or an arbitrary optimized subtree cloned through
+    /// `clone` — all of this state must be carried over too. Otherwise the constructor re-derives
+    /// `enable_vertical_final` from settings (which can re-enable vertical FINAL on a cloned
+    /// in-order FINAL read and violate its sorted-output contract), the limit-aware
+    /// single-range task sizing keyed on `query_task_size_limit` (see line with
+    /// `has_soft_limit_below_one_block`) is lost, and the rebuilt step silently loses the
+    /// virtual-row optimization.
+    void copyReadInOrderContractFrom(const ReadFromMergeTree & source);
+
+    /// Called by `useConcatForReadInOrderOfSinglePart` when the sorting above merges the streams of this read, and the steps
+    /// between them compute nothing. Then a read in order of several data parts splits every part into its own streams and
+    /// concatenates them with `WindowedPrefetchingConcatProcessor`, so the merge gets one input per part instead of one per
+    /// stream, and the read-ahead in front of the merge is bounded by the number of parts instead of `max_threads`. Every
+    /// stream in the prefetch window reads ahead up to `max_rows_per_stream` / `max_bytes_per_stream`, the budget the
+    /// sorting gives to a merge input.
+    void concatStreamsOfEachPart(size_t max_rows_per_stream, size_t max_bytes_per_stream)
+    {
+        concat_each_part_max_rows_per_stream = max_rows_per_stream;
+        concat_each_part_max_bytes_per_stream = max_bytes_per_stream;
+    }
+
     /// Whether `requestReadingInOrder` accepts `prefix_size`: it must not exceed the sorting key of this table.
     bool canReadInOrderWithPrefix(size_t prefix_size) const;
     bool setVirtualRowConversions(ActionsDAG virtual_row_conversion_);
@@ -910,6 +946,10 @@ private:
 
     size_t requested_num_streams;
     size_t output_streams_limit = 0;
+
+    /// See `concatStreamsOfEachPart`. 0 bytes means that the streams of a part are not concatenated.
+    size_t concat_each_part_max_rows_per_stream = 0;
+    size_t concat_each_part_max_bytes_per_stream = 0;
 
     /// Used for aggregation optimization (see DB::QueryPlanOptimizations::tryAggregateEachPartitionIndependently).
     bool output_each_partition_through_separate_port = false;

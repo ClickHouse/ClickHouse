@@ -1903,7 +1903,8 @@ InputOrder buildInputOrderInfo(
     return {};
 }
 
-InputOrder buildInputOrderInfo(LimitByStep & limit_by, QueryPlan::Node & node, const QueryPlanOptimizationSettings & optimization_settings)
+InputOrder buildInputOrderInfo(
+    LimitByStep & limit_by, QueryPlan::Node & node, const QueryPlanOptimizationSettings & optimization_settings, size_t query_limit)
 {
     /// Here we allow LimitByStep to drive read-in-order.
     /// Example: SELECT * FROM t LIMIT 1 BY a; -- sorting key: a, b
@@ -1947,8 +1948,13 @@ InputOrder buildInputOrderInfo(LimitByStep & limit_by, QueryPlan::Node & node, c
         if (!canImproveOrderForDistinct(order_info, reading->getInputOrder()))
             return {};
 
+        /// `query_limit` is the enclosing `LIMIT`, if any: it sizes the first in-order task like the
+        /// `SortingStep` path does, instead of a full range per part.
         if (!reading->requestReadingInOrder(
-                order_info.input_order->used_prefix_of_sorting_key_size, order_info.input_order->direction, order_info.input_order->limit))
+                order_info.input_order->used_prefix_of_sorting_key_size,
+                order_info.input_order->direction,
+                order_info.input_order->limit,
+                query_limit))
             return {};
 
         for (auto * join_step : find_reading_ctx.joins_to_keep_in_order)
@@ -1968,7 +1974,7 @@ InputOrder buildInputOrderInfo(LimitByStep & limit_by, QueryPlan::Node & node, c
         if (!canImproveOrderForDistinct(order_info, merge->getInputOrder()))
             return {};
 
-        if (!merge->requestReadingInOrder(order_info.input_order))
+        if (!merge->requestReadingInOrder(order_info.input_order, query_limit))
             return {};
 
         for (auto * join_step : find_reading_ctx.joins_to_keep_in_order)
@@ -2610,8 +2616,9 @@ void optimizeDistinctInOrder(const Stack & stack, QueryPlan::Nodes &, const Quer
         distinct->applyOrder(std::move(order_info.sort_description));
 }
 
-void optimizeLimitByInOrder(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings & optimization_settings)
+void optimizeLimitByInOrder(const Stack & stack, QueryPlan::Nodes &, const QueryPlanOptimizationSettings & optimization_settings)
 {
+    auto & node = *stack.back().node;
     if (node.children.size() != 1)
         return;
 
@@ -2619,7 +2626,23 @@ void optimizeLimitByInOrder(QueryPlan::Node & node, QueryPlan::Nodes &, const Qu
     if (!limit_by)
         return;
 
-    auto order_info = buildInputOrderInfo(*limit_by, *node.children.front(), optimization_settings);
+    /// An enclosing `LIMIT` (as in `LIMIT 3 BY a LIMIT 10`) bounds how much of the in-order read is
+    /// needed, so pass it on as the soft limit that sizes the first read task. Only expressions may
+    /// stand between the two: any other step could change the number of rows.
+    size_t query_limit = 0;
+    for (size_t i = stack.size() - 1; i > 0; --i)
+    {
+        const auto * parent_step = stack[i - 1].node->step.get();
+        if (const auto * limit = typeid_cast<const LimitStep *>(parent_step))
+        {
+            query_limit = limit->getLimitForSorting();
+            break;
+        }
+        if (!typeid_cast<const ExpressionStep *>(parent_step))
+            break;
+    }
+
+    auto order_info = buildInputOrderInfo(*limit_by, *node.children.front(), optimization_settings, query_limit);
     if (!order_info.input_order)
         return;
 
@@ -2691,6 +2714,57 @@ bool givesConsecutiveRangesOfOnePart(const QueryPlan::Node & node)
     return reading && readsConsecutiveRangesOfOnePart(*reading);
 }
 
+/// Whether the actions do no work on every row: renames, constants, and `materialize` (of a constant,
+/// as the header plumbing of a `Merge` table adds).
+static bool computesNothingPerRow(const ActionsDAG & actions)
+{
+    for (const auto & action : actions.getNodes())
+    {
+        if (action.type == ActionsDAG::ActionType::ARRAY_JOIN)
+            return false;
+
+        if (action.type == ActionsDAG::ActionType::FUNCTION
+            && !(action.function_base && action.function_base->getName() == "materialize"))
+            return false;
+    }
+
+    return true;
+}
+
+ReadFromMergeTree * findReadToConcatStreamsOfEachPart(QueryPlan::Node & node)
+{
+    auto * source = &node;
+    while (true)
+    {
+        const auto * step = source->step.get();
+        if (typeid_cast<const CreatingSetsStep *>(step) || typeid_cast<const DelayedCreatingSetsStep *>(step))
+        {
+            source = source->children.front();
+            continue;
+        }
+
+        const auto * expression = typeid_cast<const ExpressionStep *>(step);
+        if (expression && source->children.size() == 1 && computesNothingPerRow(expression->getExpression()))
+        {
+            source = source->children.front();
+            continue;
+        }
+
+        break;
+    }
+
+    auto * reading = typeid_cast<ReadFromMergeTree *>(source->step.get());
+    if (!reading || !reading->getInputOrder())
+        return nullptr;
+
+    /// These reads do not split the parts among the streams, or a coordinator gives them the ranges.
+    if (reading->isQueryWithFinal() || reading->getQueryInfo().isStream() || reading->willOutputEachPartitionThroughSeparatePort()
+        || reading->isParallelReadingFromReplicas() || reading->getDistributedReadBucketCount() > 0)
+        return nullptr;
+
+    return reading;
+}
+
 void useConcatForReadInOrderOfSinglePart(QueryPlan::Node & node)
 {
     /// A union has the flags by the position of the input, so it must not keep the flags of an earlier run of this pass.
@@ -2702,7 +2776,7 @@ void useConcatForReadInOrderOfSinglePart(QueryPlan::Node & node)
     if (!sorting || sorting->getType() == SortingStep::Type::Full || node.children.size() != 1)
         return;
 
-    const auto * child = node.children.front();
+    auto * child = node.children.front();
     sorting->setInputStreamsAreConsecutiveRanges(givesConsecutiveRangesOfOnePart(*child));
 
     /// Below, the sorting merges the streams of several reads. Each read of one part concatenates its streams where
@@ -2716,6 +2790,15 @@ void useConcatForReadInOrderOfSinglePart(QueryPlan::Node & node)
 
     const size_t max_bytes_to_prefetch = sort_settings.read_in_order_max_bytes_to_prefetch;
     const size_t max_bytes_per_stream = sort_settings.max_block_bytes;
+    const size_t max_rows_per_stream = sort_settings.max_block_size;
+
+    /// A read of several parts concatenates the streams of each part itself, below the steps above it, so these steps must
+    /// compute nothing: they get one stream of a part. The read decides at the pipeline whether it has several parts.
+    auto concat_each_part = [&](QueryPlan::Node * input)
+    {
+        if (auto * reading = findReadToConcatStreamsOfEachPart(*input))
+            reading->concatStreamsOfEachPart(max_rows_per_stream, max_bytes_per_stream);
+    };
 
     /// The tables of a `Merge` table are separate plans, so its reading step concatenates their streams itself.
     /// Only steps that compute nothing can be between it and the sorting: they get one stream of a table.
@@ -2729,23 +2812,28 @@ void useConcatForReadInOrderOfSinglePart(QueryPlan::Node & node)
         }
 
         if (auto * merge = typeid_cast<ReadFromMerge *>(input->step.get()))
-            merge->concatStreamsOfSinglePartReads(max_bytes_to_prefetch, max_bytes_per_stream);
+            merge->concatStreamsOfSinglePartReads(max_bytes_to_prefetch, max_bytes_per_stream, max_rows_per_stream);
     };
 
     auto * union_step = typeid_cast<UnionStep *>(child->step.get());
     if (!union_step)
     {
+        if (!sorting->inputStreamsAreConsecutiveRanges())
+            concat_each_part(child);
         concat_in_merge_table(child);
         return;
     }
 
     VectorWithMemoryTracking<bool> inputs_to_concat;
     inputs_to_concat.reserve(child->children.size());
-    for (const auto * branch : child->children)
+    for (auto * branch : child->children)
     {
         inputs_to_concat.push_back(givesConsecutiveRangesOfOnePart(*branch));
         if (!inputs_to_concat.back())
+        {
+            concat_each_part(branch);
             concat_in_merge_table(branch);
+        }
     }
 
     union_step->concatStreamsOfInputs(std::move(inputs_to_concat), max_bytes_to_prefetch, max_bytes_per_stream);

@@ -262,6 +262,13 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FIXED_AND_P
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ADAPTIVE_AGGREGATOR_COMBINE_ROWS = 24;
 /// First global query-plan version that writes version 2 of `Distinct` and `PreDistinct`, adding the limit hint.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_DISTINCT_LIMIT_HINT = 21;
+/// First global query-plan version that writes version 2 of `ReadFromMergeTree`, which appends the
+/// read-in-order soft-limit threshold (`query_task_size_limit`) to the read-in-order contract of a
+/// bucketed read. Without it a worker rebuilds the read with a zero threshold and sizes the first
+/// in-order task as a full range where the coordinator had chosen a single range for an outer `LIMIT`.
+/// It is a change to the step's own bytes, so it takes the plan version of the current release (27.1).
+/// A peer at plan version 23 (the released 26.12) keeps getting step version 1.
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_IN_ORDER_SOFT_LIMIT = 24;
 /// First query-plan serialization version that knows `max_external_merge_fan_in`. Below it, the name is not written,
 /// and the older peer merges all its temporary files at once. Zero, the unlimited fan-in, is not written either,
 /// because it is the default of the reader.

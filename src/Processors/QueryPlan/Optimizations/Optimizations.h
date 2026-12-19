@@ -416,7 +416,7 @@ void optimizeDistinctInOrder(const Stack & stack, QueryPlan::Nodes &, const Quer
 void optimizeLimitForAggregationInOrder(QueryPlan::Node & root);
 /// Execute `ORDER BY rand()` by `ShuffleStep` instead of `SortingStep`.
 void useShuffleForOrderByRand(QueryPlan::Node & node);
-void optimizeLimitByInOrder(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings &);
+void optimizeLimitByInOrder(const Stack & stack, QueryPlan::Nodes &, const QueryPlanOptimizationSettings &);
 void pushLimitByIntoSort(const Stack & stack, bool push_down_limit);
 void optimizeAggregationPerPartition(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings &);
 void optimizeLimitByPerPartition(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings &);
@@ -515,6 +515,10 @@ bool givesConsecutiveRangesOfOnePart(const QueryPlan::Node & node);
 /// but only if the sorting uses buffering, has a prefetch budget, and has no limit and no `LIMIT BY` pre-filter.
 /// For a `Merge` table, the steps between it and the sorting must also compute nothing.
 void useConcatForReadInOrderOfSinglePart(QueryPlan::Node & node);
+
+/// The read in order below `node`, if only steps that compute nothing are between them, so that the read can concatenate the
+/// streams of each of its parts (`ReadFromMergeTree::concatStreamsOfEachPart`) without serializing any per-row work.
+ReadFromMergeTree * findReadToConcatStreamsOfEachPart(QueryPlan::Node & node);
 
 /// Lets an offset based parallel replicas read use several replicas of a shard only if no consumer needs stream order.
 void allowReadingShardsFromSeveralReplicas(QueryPlan::Node & root);

@@ -232,20 +232,24 @@ public:
 
     /// Returns `false` if requested reading cannot be performed.
     bool requestReadingInOrder(InputOrderInfoPtr order_info_, size_t query_limit = 0);
-    /// Whether `requestReadingInOrder` accepts `order_info_`: no child plan runs distributed, and every reading step of every
-    /// child plan has to be a `ReadFromMergeTree` that reads in its direction (see `ReadFromMergeTree::canReadInReverseOrder`)
-    /// and is sorted like its table on the prefix.
-    /// With `allow_shorter_read_key`, a read whose sorting key is shorter than the prefix passes: it refuses the request itself.
-    /// Creates the child plans.
-    bool canReadInOrder(const InputOrderInfo & order_info_, bool allow_shorter_read_key = false);
+
+    /// Returns whether `requestReadingInOrder` accepts `order_info_`, without changing the child readers: no child plan runs
+    /// distributed, and every reading step of every child plan has to be a `ReadFromMergeTree` that can read the prefix in its
+    /// direction (see `ReadFromMergeTree::canReadInOrder`) and is sorted like its table on the prefix, or a nested `Merge` that
+    /// accepts it. Used as a preflight so that the request is all-or-nothing. Creates the child plans.
+    [[nodiscard]] bool canReadInOrder(const InputOrderInfo & order_info_);
+
     [[nodiscard]] const InputOrderInfoPtr & getInputOrder() const { return order_info; }
 
     /// Makes every table whose plan gives consecutive ranges of one data part (`givesConsecutiveRangesOfOnePart`)
-    /// concatenate its streams. The sorting above then merges one stream of that table. See `useConcatForReadInOrderOfSinglePart`.
-    void concatStreamsOfSinglePartReads(size_t max_bytes_to_prefetch, size_t max_bytes_per_stream)
+    /// concatenate its streams. The sorting above then merges one stream of that table. Every other table whose read
+    /// in order is below steps that compute nothing (`findReadToConcatStreamsOfEachPart`) concatenates the streams of
+    /// each of its parts (`ReadFromMergeTree::concatStreamsOfEachPart`). See `useConcatForReadInOrderOfSinglePart`.
+    void concatStreamsOfSinglePartReads(size_t max_bytes_to_prefetch, size_t max_bytes_per_stream, size_t max_rows_per_stream)
     {
         concat_max_bytes_to_prefetch = max_bytes_to_prefetch;
         concat_max_bytes_per_stream = max_bytes_per_stream;
+        concat_max_rows_per_stream = max_rows_per_stream;
     }
 
     /// Whether the child plans have been created (`filterTablesAndCreateChildrenPlans`).
@@ -304,6 +308,7 @@ private:
     /// See `concatStreamsOfSinglePartReads`. 0 means that the tables do not concatenate their streams.
     size_t concat_max_bytes_to_prefetch = 0;
     size_t concat_max_bytes_per_stream = 0;
+    size_t concat_max_rows_per_stream = 0;
 
     struct AliasData
     {
