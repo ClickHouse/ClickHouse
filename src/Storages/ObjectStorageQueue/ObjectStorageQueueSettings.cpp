@@ -3,6 +3,8 @@
 #include <Core/BaseSettings.h>
 #include <Core/BaseSettingsFwdMacrosImpl.h>
 #include <Core/FormatFactorySettings.h>
+#include <Core/Settings.h>
+#include <Core/SettingsSecrets.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTSetQuery.h>
@@ -13,6 +15,8 @@
 #include <Common/CurrentThread.h>
 #include <Common/HiddenSecret.h>
 #include <Common/Exception.h>
+
+#include <algorithm>
 
 namespace DB
 {
@@ -93,68 +97,6 @@ ObjectStorageQueueSettings::ObjectStorageQueueSettings(const ObjectStorageQueueS
 
 ObjectStorageQueueSettings::ObjectStorageQueueSettings(ObjectStorageQueueSettings && settings) noexcept = default;
 
-void ObjectStorageQueueSettings::dumpToSystemEngineSettingsColumns(
-    MutableColumnsAndConstraints & params,
-    const std::string & table_name,
-    const std::string & database_name,
-    const StorageObjectStorageQueue & storage,
-    bool display_secrets) const
-{
-    MutableColumns & res_columns = params.res_columns;
-    auto metadata_snapshot = storage.getInMemoryMetadataPtr(CurrentThread::tryGetQueryContext(), false);
-    auto settings_changes_ast = metadata_snapshot->getSettingsChanges();
-    if (!settings_changes_ast)
-        return;
-
-    /// We cannot use setting.isValueChanged(), because we do not store initial settings in storage.
-    /// Therefore check if the setting was changed via table metadata.
-    const auto & settings_changes = settings_changes_ast->as<ASTSetQuery>()->changes;
-    auto is_changed = [&](const std::string & setting_name) -> bool
-    {
-        return settings_changes.end() != std::find_if(
-            settings_changes.begin(), settings_changes.end(),
-            [&](const SettingChange & change){ return change.name == setting_name; });
-    };
-    auto is_changeable = [&](const std::string & setting_name) -> bool
-    {
-        return StorageObjectStorageQueue::isSettingChangeable(setting_name, (*this)[ObjectStorageQueueSetting::mode]);
-    };
-    /// Hides what `SHOW CREATE TABLE` hides. A secret is hidden whole, as its masker renders SQL.
-    auto render_value = [&](const std::string & setting_name, const Field & value) -> String
-    {
-        if (!display_secrets)
-        {
-            if (auto masked = getSecretArgumentsFinder().renderSecretSetting(setting_name, value); masked && masked->contains(HIDDEN_SECRET))
-                return String(HIDDEN_SECRET);
-        }
-        return convertFieldToString(value);
-    };
-
-    for (const auto & change : impl->all())
-    {
-        size_t i = 0;
-        const auto & name = change.getName();
-        res_columns[i++]->insert(database_name);
-        res_columns[i++]->insert(table_name);
-        res_columns[i++]->insert(name);
-        res_columns[i++]->insert(render_value(name, change.getValue()));
-        res_columns[i++]->insert(change.getTypeName());
-        res_columns[i++]->insert(is_changed(name));
-        res_columns[i++]->insert(change.getDescription());
-        res_columns[i++]->insert(is_changeable(name));
-    }
-}
-
-ObjectStorageQueueSettings::~ObjectStorageQueueSettings() = default;
-
-OBJECT_STORAGE_QUEUE_SETTINGS_SUPPORTED_TYPES(ObjectStorageQueueSettings, IMPLEMENT_SETTING_SUBSCRIPT_OPERATOR)
-
-
-void ObjectStorageQueueSettings::applyChanges(const SettingsChanges & changes)
-{
-    impl->applyChanges(changes);
-}
-
 namespace
 {
 
@@ -181,6 +123,86 @@ std::optional<std::string_view> adjustSettingName(std::string_view name)
     return std::nullopt;
 }
 
+bool isQueueSetting(std::string_view name)
+{
+#define QUEUE_SETTING_NAME(TYPE, NAME, ...) #NAME,
+    static constexpr std::string_view queue_setting_names[] = {OBJECT_STORAGE_QUEUE_RELATED_SETTINGS(QUEUE_SETTING_NAME, QUEUE_SETTING_NAME)};
+#undef QUEUE_SETTING_NAME
+    return std::ranges::contains(queue_setting_names, name);
+}
+
+}
+
+void ObjectStorageQueueSettings::dumpToSystemEngineSettingsColumns(
+    MutableColumnsAndConstraints & params,
+    const std::string & table_name,
+    const std::string & database_name,
+    const StorageObjectStorageQueue & storage,
+    bool display_secrets) const
+{
+    MutableColumns & res_columns = params.res_columns;
+    auto metadata_snapshot = storage.getInMemoryMetadataPtr(CurrentThread::tryGetQueryContext(), false);
+    auto settings_changes_ast = metadata_snapshot->getSettingsChanges();
+    if (!settings_changes_ast)
+        return;
+
+    /// We cannot use setting.isValueChanged(), because we do not store initial settings in storage.
+    /// Therefore check if the setting was changed via table metadata.
+    /// The metadata keeps the names as written in `CREATE TABLE`, which can have the legacy `s3queue_` prefix.
+    const auto & settings_changes = settings_changes_ast->as<ASTSetQuery>()->changes;
+    auto is_changed = [&](const std::string & setting_name) -> bool
+    {
+        return settings_changes.end() != std::find_if(
+            settings_changes.begin(), settings_changes.end(),
+            [&](const SettingChange & change)
+            {
+                return adjustSettingName(change.name).value_or(change.name) == setting_name;
+            });
+    };
+    auto is_changeable = [&](const std::string & setting_name) -> bool
+    {
+        return StorageObjectStorageQueue::isSettingChangeable(setting_name, (*this)[ObjectStorageQueueSetting::mode]);
+    };
+    /// Hides what `SHOW CREATE TABLE` hides. A secret is hidden whole, as its masker renders SQL.
+    /// A format setting is rendered as in `system.settings`.
+    auto render_value = [&](const auto & setting) -> String
+    {
+        const auto & setting_name = setting.getName();
+        const Field value = setting.getValue();
+        if (!display_secrets)
+        {
+            if (auto masked = getSecretArgumentsFinder().renderSecretSetting(setting_name, value); masked && masked->contains(HIDDEN_SECRET))
+                return String(HIDDEN_SECRET);
+        }
+        String rendered = isQueueSetting(setting_name) ? convertFieldToString(value) : setting.getValueString(display_secrets);
+        if (!display_secrets)
+            CoreSettings::maskSettingValue(setting_name, value, rendered);
+        return rendered;
+    };
+
+    for (const auto & change : impl->all())
+    {
+        size_t i = 0;
+        const auto & name = change.getName();
+        res_columns[i++]->insert(database_name);
+        res_columns[i++]->insert(table_name);
+        res_columns[i++]->insert(name);
+        res_columns[i++]->insert(render_value(change));
+        res_columns[i++]->insert(change.getTypeName());
+        res_columns[i++]->insert(is_changed(name));
+        res_columns[i++]->insert(change.getDescription());
+        res_columns[i++]->insert(is_changeable(name));
+    }
+}
+
+ObjectStorageQueueSettings::~ObjectStorageQueueSettings() = default;
+
+OBJECT_STORAGE_QUEUE_SETTINGS_SUPPORTED_TYPES(ObjectStorageQueueSettings, IMPLEMENT_SETTING_SUBSCRIPT_OPERATOR)
+
+
+void ObjectStorageQueueSettings::applyChanges(const SettingsChanges & changes)
+{
+    impl->applyChanges(changes);
 }
 
 void ObjectStorageQueueSettings::loadFromQuery(ASTStorage & storage_def, bool is_attach, const StorageID & storage_id)
@@ -258,5 +280,21 @@ bool ObjectStorageQueueSettings::hasBuiltin(std::string_view name)
     if (auto maybe_new_name = adjustSettingName(name); maybe_new_name.has_value())
         name = *maybe_new_name;
     return ObjectStorageQueueSettingsImpl::hasBuiltin(name);
+}
+
+SettingsChanges ObjectStorageQueueSettings::getFormatSettingsChanges(const Settings & settings)
+{
+    SettingsChanges changes;
+    const ObjectStorageQueueSettingsImpl defaults;
+    for (const auto & setting : defaults.all())
+    {
+        const auto & name = setting.getName();
+        if (isQueueSetting(name))
+            continue;
+        Field value = settings.get(name);
+        if (value != setting.getValue())
+            changes.emplace_back(name, std::move(value));
+    }
+    return changes;
 }
 }

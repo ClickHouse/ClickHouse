@@ -1,4 +1,5 @@
 #include <base/sanitizer_defs.h>
+#include <base/simd.h>
 #include <Common/VectorQuantizer.h>
 
 #include <Common/Exception.h>
@@ -15,6 +16,10 @@
 #include <vector>
 
 #include <fmt/format.h>
+
+#if defined(__aarch64__) && defined(__ARM_FEATURE_DOTPROD)
+#    include <arm_neon.h>
+#endif
 
 namespace DB
 {
@@ -113,7 +118,7 @@ void applyRandomProjection(const std::vector<float> & sign_flips, const T * x, s
     HadamardTransform::HmMasks<float> hm;
     if (kron_m)
         HadamardTransform::buildHmMasks<float>(hm, kron_m);
-#if defined(__aarch64__)
+#if CH_SIMD_ARM
     const bool is_optimized = HadamardTransform::selectKernel() == HadamardTransform::FwhtKernel::Neon;
 #elif defined(__AVX2__)
     const bool is_optimized = HadamardTransform::selectKernel() == HadamardTransform::FwhtKernel::Avx2;
@@ -127,7 +132,7 @@ void applyRandomProjection(const std::vector<float> & sign_flips, const T * x, s
 
         if (kron_m)
         {
-#if defined(__aarch64__)
+#if CH_SIMD_ARM
             if (is_optimized)
                 HadamardTransform::kroneckerNeon(work, kron_blocks, kron_m, hm);
             else
@@ -143,7 +148,7 @@ void applyRandomProjection(const std::vector<float> & sign_flips, const T * x, s
         }
         else
         {
-#if defined(__aarch64__)
+#if CH_SIMD_ARM
             if (is_optimized)
                 HadamardTransform::fwhtNeon(work, working_dim);
             else
@@ -275,7 +280,7 @@ float raBitQNumeratorFromCounts(const RaBitQQuery & q, UInt64 pc, UInt64 weighte
     return 2.0f * sum_set - q.q_total; /// sum_i s_i * q_i
 }
 
-#if defined(__aarch64__) || USE_X86_64_MULTITARGET_CODE
+#if CH_SIMD_ARM || USE_X86_64_MULTITARGET_CODE
 /// `RABITQ_TAIL_MASK + 32 - w + n` is w bytes: w - n zeros, then n bytes 0xFF that keep the last n bytes of a w-byte step.
 alignas(64) constexpr UInt8 RABITQ_TAIL_MASK[64] = {
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -291,16 +296,16 @@ ALWAYS_INLINE float raBitQNumeratorVector(const RaBitQQuery & q, const char * co
     const UInt8 * planes = q.planes.data();
     Words pc_lanes = {};
     Words plane_lanes[RABITQ_QUERY_BITS] = {};
-    auto count_step = [&](size_t pos, Words keep) ALWAYS_INLINE
+    auto count_step = [&](size_t pos, const Words & keep) ALWAYS_INLINE
     {
         Words code_words;
-        std::memcpy(&code_words, code + pos, sizeof(code_words));
+        SIMD::load(code_words, code + pos);
         code_words &= keep;
         pc_lanes += __builtin_elementwise_popcount(code_words);
         for (int j = 0; j < RABITQ_QUERY_BITS; ++j)
         {
             Words plane_words;
-            std::memcpy(&plane_words, planes + static_cast<size_t>(j) * code_bytes + pos, sizeof(plane_words));
+            SIMD::load(plane_words, planes + static_cast<size_t>(j) * code_bytes + pos);
             plane_lanes[j] += __builtin_elementwise_popcount(code_words & plane_words);
         }
     };
@@ -311,7 +316,7 @@ ALWAYS_INLINE float raBitQNumeratorVector(const RaBitQQuery & q, const char * co
     {
         /// The last `sizeof(Words)` bytes, with the bytes already counted masked out: cheaper than scalar loops for the rest.
         Words keep;
-        std::memcpy(&keep, RABITQ_TAIL_MASK + sizeof(RABITQ_TAIL_MASK) / 2 - sizeof(Words) + rest, sizeof(keep));
+        SIMD::load(keep, RABITQ_TAIL_MASK + sizeof(RABITQ_TAIL_MASK) / 2 - sizeof(Words) + rest);
         count_step(code_bytes - sizeof(Words), keep);
     }
     Words weighted_lanes = plane_lanes[0];
@@ -325,7 +330,7 @@ ALWAYS_INLINE float raBitQNumeratorVector(const RaBitQQuery & q, const char * co
 /// AVX-512 VPOPCNTDQ counts the bits of each 32-bit lane of a 32-byte word with one instruction.
 X86_64_ICELAKE_FUNCTION_SPECIFIC_ATTRIBUTE float raBitQNumeratorIcelake(const RaBitQQuery & q, const char * code)
 {
-    return raBitQNumeratorVector<UInt32 __attribute__((ext_vector_type(8)))>(q, code);
+    return raBitQNumeratorVector<UInt32x8>(q, code);
 }
 #endif
 
@@ -333,10 +338,10 @@ X86_64_ICELAKE_FUNCTION_SPECIFIC_ATTRIBUTE float raBitQNumeratorIcelake(const Ra
 /// points at `q.code_bytes` packed sign bits (no trailing factor is read here).
 float raBitQNumerator(const RaBitQQuery & q, const char * code)
 {
-#if defined(__aarch64__)
+#if CH_SIMD_ARM
     /// AArch64 has no scalar popcount instruction, so count 16 bytes at a time in vector registers.
     if (q.code_bytes >= 16)
-        return raBitQNumeratorVector<UInt32 __attribute__((ext_vector_type(4)))>(q, code);
+        return raBitQNumeratorVector<UInt32x4>(q, code);
 #elif USE_X86_64_MULTITARGET_CODE
     if (q.code_bytes >= 32 && isArchSupported(TargetArch::x86_64_icelake))
         return raBitQNumeratorIcelake(q, code);
@@ -371,16 +376,70 @@ float raBitQNumerator(const RaBitQQuery & q, const char * code)
     return raBitQNumeratorFromCounts(q, pc, weighted);
 }
 
-/// 'rabitq' estimator -> cosineDistance.
-float raBitQDistance(const RaBitQQuery & q, const char * code)
+#if defined(__aarch64__) && defined(__ARM_FEATURE_DOTPROD)
+/// The counts of `raBitQNumerator` for the R codes `code + r * stride`, sharing the query plane loads. Requires `q.code_bytes >= 16`.
+template <size_t R>
+void raBitQCountsOfRows(const RaBitQQuery & q, const char * code, size_t stride, UInt64 * pc, UInt64 * weighted)
 {
-    const float numerator = raBitQNumerator(q, code);
+    using Bytes = UInt8x16;
+    using Lanes = UInt32x4;
+    /// The only intrinsic: the vector builtins reach UDOT only with the weight 1 (the popcount of 32-bit lanes).
+    auto weighted_dot = [](const Lanes & acc, const Bytes & counts, uint8_t weight) ALWAYS_INLINE
+    {
+        return __builtin_bit_cast(Lanes, vdotq_u32(
+            __builtin_bit_cast(uint32x4_t, acc), __builtin_bit_cast(uint8x16_t, counts), __builtin_bit_cast(uint8x16_t, Bytes{} + weight)));
+    };
+    const size_t code_bytes = q.code_bytes;
+    const UInt8 * planes = q.planes.data();
+    Lanes pc_lanes[R] = {};
+    Lanes weighted_lanes[R] = {};
+    auto count_step = [&](size_t pos, const Bytes & keep) ALWAYS_INLINE
+    {
+        Bytes plane_words[RABITQ_QUERY_BITS];
+        for (int j = 0; j < RABITQ_QUERY_BITS; ++j)
+            SIMD::load(plane_words[j], planes + static_cast<size_t>(j) * code_bytes + pos);
+        for (size_t r = 0; r < R; ++r)
+        {
+            Bytes code_words;
+            SIMD::load(code_words, code + r * stride + pos);
+            code_words &= keep;
+            pc_lanes[r] += __builtin_elementwise_popcount(__builtin_bit_cast(Lanes, code_words));
+            for (int j = 0; j < RABITQ_QUERY_BITS; ++j)
+                weighted_lanes[r] = weighted_dot(
+                    weighted_lanes[r], __builtin_elementwise_popcount(code_words & plane_words[j]), static_cast<uint8_t>(1u << j));
+        }
+    };
+    const size_t full_bytes = code_bytes / sizeof(Bytes) * sizeof(Bytes);
+    for (size_t b = 0; b < full_bytes; b += sizeof(Bytes))
+        count_step(b, ~Bytes{});
+    if (const size_t rest = code_bytes - full_bytes)
+    {
+        Bytes keep;
+        SIMD::load(keep, RABITQ_TAIL_MASK + sizeof(RABITQ_TAIL_MASK) / 2 - sizeof(Bytes) + rest);
+        count_step(code_bytes - sizeof(Bytes), keep);
+    }
+    for (size_t r = 0; r < R; ++r)
+    {
+        pc[r] = __builtin_reduce_add(pc_lanes[r]);
+        weighted[r] = __builtin_reduce_add(weighted_lanes[r]);
+    }
+}
+#endif
+
+float raBitQDistanceFromNumerator(const RaBitQQuery & q, const char * code, float numerator)
+{
     float inv_factor = NAN;
     std::memcpy(&inv_factor, code + q.code_bytes, sizeof(float));
     /// Clamp the estimated cosine to a valid range; the unbiased RaBitQ estimator can fall outside [-1, 1] for some
     /// vectors, which would otherwise make the public `cosineDistance` estimate negative or exceed 2.
     const float cosine = std::clamp(numerator * q.inv_qnorm * inv_factor, -1.0f, 1.0f);
     return 1.0f - cosine;
+}
+
+/// 'rabitq' estimator -> cosineDistance.
+float raBitQDistance(const RaBitQQuery & q, const char * code)
+{
+    return raBitQDistanceFromNumerator(q, code, raBitQNumerator(q, code));
 }
 
 /// 'turboquant': TurboQuant_mse at 2 bits (https://arxiv.org/abs/2504.19874). Each rotated coordinate, scaled to ~N(0, 1),
@@ -420,10 +479,8 @@ void encodeTurboQuant(const std::vector<float> & projection, const T * x, size_t
     std::memcpy(dst + 2 * code_bytes, &negated_inv_factor, sizeof(float));
 }
 
-float turboQuantDistance(const RaBitQQuery & q, const char * code)
+float turboQuantDistanceFromDots(const RaBitQQuery & q, const char * code, float sign_dot, float low_dot)
 {
-    const float sign_dot = raBitQNumerator(q, code);
-    const float low_dot = raBitQNumerator(q, code + q.code_bytes);
     float negated_inv_factor = NAN;
     std::memcpy(&negated_inv_factor, code + 2 * q.code_bytes, sizeof(float));
     if (!std::signbit(negated_inv_factor))
@@ -434,6 +491,13 @@ float turboQuantDistance(const RaBitQQuery & q, const char * code)
     const float cosine = std::clamp(
         (TURBOQUANT_SIGN_WEIGHT * sign_dot + TURBOQUANT_LOW_WEIGHT * low_dot) * q.inv_qnorm * inv_factor, -1.0f, 1.0f);
     return 1.0f - cosine;
+}
+
+float turboQuantDistance(const RaBitQQuery & q, const char * code)
+{
+    const float sign_dot = raBitQNumerator(q, code);
+    const float low_dot = raBitQNumerator(q, code + q.code_bytes);
+    return turboQuantDistanceFromDots(q, code, sign_dot, low_dot);
 }
 
 
@@ -828,6 +892,29 @@ void prefixDistancesFor(const VectorQuantizer::Query & query, const char * code,
         query.is_l2 ? prefixDistances<R, false, true>(query, code, stride, out) : prefixDistances<R, false, false>(query, code, stride, out);
 }
 
+#if defined(__aarch64__) && defined(__ARM_FEATURE_DOTPROD)
+template <size_t R>
+void popcountDistances(const VectorQuantizer::Query & query, const char * code, size_t stride, float * out)
+{
+    const RaBitQQuery & q = query.rabitq;
+    UInt64 pc[R];
+    UInt64 weighted[R];
+    raBitQCountsOfRows<R>(q, code, stride, pc, weighted);
+    if (query.codec == QuantizationMethod::RaBitQ)
+    {
+        for (size_t r = 0; r < R; ++r)
+            out[r] = raBitQDistanceFromNumerator(q, code + r * stride, raBitQNumeratorFromCounts(q, pc[r], weighted[r]));
+        return;
+    }
+    UInt64 low_pc[R];
+    UInt64 low_weighted[R];
+    raBitQCountsOfRows<R>(q, code + q.code_bytes, stride, low_pc, low_weighted);
+    for (size_t r = 0; r < R; ++r)
+        out[r] = turboQuantDistanceFromDots(q, code + r * stride,
+            raBitQNumeratorFromCounts(q, pc[r], weighted[r]), raBitQNumeratorFromCounts(q, low_pc[r], low_weighted[r]));
+}
+#endif
+
 }
 
 float VectorQuantizer::distance(const Query & query, const char * code)
@@ -872,6 +959,13 @@ void VectorQuantizer::distances(const Query & query, const char * codes, size_t 
             return;
         case QuantizationMethod::RaBitQ:
         case QuantizationMethod::TurboQuant:
+#if defined(__aarch64__) && defined(__ARM_FEATURE_DOTPROD)
+            if (query.rabitq.code_bytes >= 16)
+            {
+                by_steps([&]<size_t R>(const char * code, float * res) { popcountDistances<R>(query, code, stride, res); });
+                return;
+            }
+#endif
             break;
     }
     for (size_t row = 0; row < rows; ++row)

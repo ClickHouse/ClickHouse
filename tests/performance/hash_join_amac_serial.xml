@@ -1,0 +1,49 @@
+<test>
+    <settings>
+        <max_threads>1</max_threads>
+        <hash_join_layout>serial</hash_join_layout>
+        <query_plan_join_swap_table>0</query_plan_join_swap_table>
+        <enable_join_runtime_filters>0</enable_join_runtime_filters>
+        <max_bytes_ratio_before_external_join>0</max_bytes_ratio_before_external_join>
+    </settings>
+
+    <substitutions>
+        <substitution>
+            <name>gap</name>
+            <values>
+                <value>0</value>
+                <value>250</value>
+            </values>
+        </substitution>
+    </substitutions>
+
+    <create_query>CREATE TABLE amac_probe (k UInt64, t UInt8) ENGINE = Memory</create_query>
+    <create_query>CREATE TABLE amac_candidates (k UInt64, t UInt8, v UInt64) ENGINE = Memory</create_query>
+    <create_query>CREATE TABLE amac_sorted (k UInt64, s String) ENGINE = Memory</create_query>
+
+    <fill_query>INSERT INTO amac_probe SELECT intHash64(cityHash64(number) % 4400000), number % 256 FROM numbers(8388608)</fill_query>
+    <fill_query>INSERT INTO amac_candidates SELECT intHash64(number), number % 256, number FROM numbers(4400000)</fill_query>
+    <!-- Give every 1024th key a second candidate, keeping `v` independent of which row `ANY` selects. -->
+    <fill_query>INSERT INTO amac_candidates SELECT intHash64(number), 127, number FROM numbers(4400000) WHERE number % 1024 = 0</fill_query>
+    <!-- Space the sorted keys far enough apart to avoid conversion to a flat array. -->
+    <fill_query>INSERT INTO amac_sorted SELECT number * 1000, rightPad(toString(number), 64, 'x') FROM numbers(1500000) WHERE number % 100 != 99</fill_query>
+
+    <!-- All probes find a key. About 50% or 0.02% pass the filter before `INNER ANY` claims the key.
+         The used flags exceed L2, so prefetching flags for rejected candidates can be costly. -->
+    <query>
+        SELECT l.k, r.v
+        FROM amac_probe AS l INNER ANY JOIN amac_candidates AS r ON l.k = r.k AND l.t > r.t + {gap}
+        FORMAT Null
+    </query>
+    <!-- One miss per 100 probes keeps the partial-match path. In key order the gather can copy consecutive strings together. -->
+    <query>
+        SELECT l.k, r.s
+        FROM (SELECT number * 1000 AS k FROM numbers(1500000)) AS l
+        INNER ANY JOIN amac_sorted AS r ON l.k = r.k
+        FORMAT Null
+    </query>
+
+    <drop_query>DROP TABLE IF EXISTS amac_probe</drop_query>
+    <drop_query>DROP TABLE IF EXISTS amac_candidates</drop_query>
+    <drop_query>DROP TABLE IF EXISTS amac_sorted</drop_query>
+</test>
