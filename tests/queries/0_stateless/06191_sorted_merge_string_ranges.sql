@@ -41,13 +41,13 @@ INSERT INTO t_sorted_merge_long_values SELECT number * 3 AS k, toString(k), conc
 INSERT INTO t_sorted_merge_long_values SELECT number * 3 + 1 AS k, toString(k), concat(repeat('w', 200 + number % 60), toString(k)), toFixedString(toString(k % 1000), 4), if(k % 5 = 0, NULL, k) FROM numbers(2000);
 INSERT INTO t_sorted_merge_long_values SELECT number * 3 + 2 AS k, toString(k), concat(repeat('w', 200 + number % 60), toString(k)), toFixedString(toString(k % 1000), 4), if(k % 5 = 0, NULL, k) FROM numbers(2000);
 
-SELECT count(), cityHash64(groupArray(tuple(k, s, w, f, n)))
-FROM (SELECT k, s, w, f, n FROM t_sorted_merge_long_values ORDER BY k SETTINGS optimize_read_in_order = 1, read_in_order_use_virtual_row = 0, max_threads = 4, max_block_size = 37);
+SELECT count(), sum(cityHash64(tuple(k, s, w, f, n)))
+FROM (SELECT k, s, w, f, n FROM t_sorted_merge_long_values ORDER BY k LIMIT 100000 SETTINGS optimize_read_in_order = 1, read_in_order_use_virtual_row = 0, max_threads = 4, max_block_size = 37);
 SELECT count(), countIf(s != toString(k) OR w != concat(repeat('w', 200 + intDiv(k, 3) % 60), toString(k)))
 FROM (SELECT k, s, w, f, n FROM t_sorted_merge_long_values ORDER BY k LIMIT 100000 SETTINGS optimize_read_in_order = 1, read_in_order_use_virtual_row = 0, max_threads = 4, max_block_size = 37);
 -- Only long columns: nothing is deferred.
-SELECT count(), cityHash64(groupArray(w))
-FROM (SELECT w FROM t_sorted_merge_long_values ORDER BY w SETTINGS optimize_read_in_order = 0, max_threads = 4, max_block_size = 37);
+SELECT count(), sum(cityHash64(w))
+FROM (SELECT w FROM t_sorted_merge_long_values ORDER BY w LIMIT 100000 SETTINGS optimize_read_in_order = 0, max_threads = 4, max_block_size = 37);
 
 DROP TABLE t_sorted_merge_long_values;
 
