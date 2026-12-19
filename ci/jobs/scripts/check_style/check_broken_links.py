@@ -58,7 +58,9 @@ APT_SOURCE_RE = re.compile(r"\bdeb(?:-src)?\s+(?:\[[^\]]*\]\s+)?$")
 BROKEN_STATUSES = {404, 410}
 DEFINITE_ERRORS = {f"HTTP {status}" for status in BROKEN_STATUSES}
 
-URL_RE = re.compile(r"https?://[^\s\"'<>`\\^{}|\[\]]+")
+# Keep the opening brace of an attached replacement field for the template filter.
+# Leave closing braces as delimiters so they can enclose an otherwise concrete URL.
+URL_RE = re.compile(r"https?://[^\s\"'<>`\\^{}|\[\]]+(?:\{(?=[^}\n]*\}))?")
 TEMPLATE_MARKERS = ("$", "*", "%s", "%d", "...", "{", "}")
 TRAILING_PUNCTUATION = ".,;:!?'\""
 RESERVED_SUFFIXES = (

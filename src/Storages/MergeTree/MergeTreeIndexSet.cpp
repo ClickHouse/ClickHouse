@@ -8,7 +8,7 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/IDataType.h>
-#include <DataTypes/TypeTree.h>
+#include <DataTypes/hasNullable.h>
 
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/ExpressionAnalyzer.h>
@@ -35,13 +35,6 @@ namespace ErrorCodes
 
 /// 0b10 -- can be false only
 [[clang::no_destroy]] static const Field FALSE_FIELD(2u);
-
-/// ColumnVariant::getExtremes, which ColumnDynamic delegates to, sets both bounds to Null without
-/// reading the rows, and a Null bound in Range means "unbounded", never "the value NULL".
-static bool hasMeaningfulFieldExtremes(const IDataType & type)
-{
-    return !anyInTypeTree(type, [](const IDataType & subtype) { return isDynamic(subtype) || isVariant(subtype); });
-}
 
 /// The range of the values in rows [begin, end) of an index column that is not LowCardinality.
 static Range getIndexColumnRange(const IDataType & type, const IColumn & column, size_t begin, size_t end)
@@ -451,7 +444,7 @@ static bool tryExecuteCondition(const ExpressionActions & actions, Block & block
     }
 }
 
-bool MergeTreeIndexConditionSet::mayBeTrueOnGranule(MergeTreeIndexGranulePtr idx_granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const
+bool MergeTreeIndexConditionSet::mayBeTrueOnGranule(const MergeTreeIndexGranulePtr & idx_granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const
 {
     if (isUseless())
         return true;
@@ -610,7 +603,7 @@ MergeTreeIndexConditionSet::FilteredGranules MergeTreeIndexConditionSet::getPoss
     if (const auto * col_nullable = checkAndGetColumn<ColumnNullable>(&*column))
     {
         col_uint8 = typeid_cast<const ColumnUInt8 *>(&col_nullable->getNestedColumn());
-        null_map = col_nullable->getNullMapData();
+        null_map = col_nullable->tryGetNullMapData();
         nullable = true;
     }
 
@@ -721,9 +714,8 @@ const ActionsDAG::Node & MergeTreeIndexConditionSet::traverseDAG(const ActionsDA
             /// granules holding `v = 0`, while `WHERE toUInt256(v)` is rejected, so no row-level
             /// filter corresponds to what was skipped.
             const auto & atom_result_type = atom_node_ptr->result_type;
-            const bool is_integer_atom = WhichDataType(atom_result_type).isLowCardinality()
-                ? WhichDataType(removeLowCardinality(atom_result_type)).isInteger()
-                : WhichDataType(removeNullable(atom_result_type)).isInteger();
+            /// `LowCardinality(Nullable(UInt8))` is the type of a comparison of a `LowCardinality(Nullable(...))` column.
+            const bool is_integer_atom = WhichDataType(removeLowCardinalityAndNullable(atom_result_type)).isInteger();
             if (is_integer_atom && atom_result_type->canBeUsedInBooleanContext())
             {
                 auto bit_wrapper_function = FunctionFactory::instance().get("__bitWrapperFunc", context);

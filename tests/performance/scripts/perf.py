@@ -349,7 +349,8 @@ parser.add_argument(
     default=None,
     help="Create the plain MergeTree tables of the test as Iceberg tables of this "
     "kind instead (see iceberg_engine.py). The rewrite formats each CREATE TABLE "
-    "with `clickhouse format` of the last --binary.",
+    "with `clickhouse format` of the last --binary. The setup statements run in "
+    "one thread, so that every server gets the same data files.",
 )
 parser.add_argument(
     "--result-digest",
@@ -1446,13 +1447,18 @@ if not args.use_existing_tables:
             print(f"Temporary tables are not allowed in performance tests: '{q}'", file=sys.stderr)
             sys.exit(1)
 
+    # The settings of the setup statements, on top of the settings of the connection.
+    setup_settings = {}
+    if args.table_engine:
+        # Every server fills its own tables, and gets the same data files only from a fill in one thread.
+        setup_settings.update(iceberg_engine.SETUP_SETTINGS)
+    if coverage:
+        setup_settings["max_execution_time"] = 0
+
     def do_create(connection, index, queries):
         for q, tolerate_on_reference in queries:
             try:
-                if coverage:
-                    connection.execute(q, settings={"max_execution_time": 0})
-                else:
-                    connection.execute(q)
+                connection.execute(q, settings=setup_settings)
                 print(f"create\t{index}\t{connection.last_query.elapsed}\t{tsv_escape(q)}")
             except Exception:
                 # Failures on any server other than the reference (connection 0), or of setup queries without the opt-out, stay fatal.
