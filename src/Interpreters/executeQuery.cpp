@@ -1655,21 +1655,21 @@ static void removeOnClusterFromFuzzedQuery(IAST & ast)
     VectorWithMemoryTracking<IAST *> nodes_to_process{&ast};
     while (!nodes_to_process.empty())
     {
-        auto * node = nodes_to_process.back();
+        IAST & node = *nodes_to_process.back();
         nodes_to_process.pop_back();
 
-        if (auto * on_cluster = dynamic_cast<ASTQueryWithOnCluster *>(node))
-            on_cluster->cluster.clear();
-
         /// EXECUTE AS formats `subquery`, which the fuzzer can leave out of `children` when it replaces that slot.
-        if (auto * execute_as = node->as<ASTExecuteAsQuery>();
-            execute_as && execute_as->subquery && std::ranges::find(node->children, execute_as->subquery) == node->children.end())
+        if (auto * execute_as = node.as<ASTExecuteAsQuery>();
+            execute_as && execute_as->subquery && std::ranges::find(node.children, execute_as->subquery) == node.children.end())
             nodes_to_process.push_back(&execute_as->mutableChild(execute_as->subquery));
 
         /// The fuzzer can put the same node into several places, so a child is copied if it is shared.
-        for (size_t i = 0; i < node->children.size(); ++i)
-            if (node->children[i])
-                nodes_to_process.push_back(&node->mutableChild(i));
+        for (size_t i = 0; i < node.children.size(); ++i)
+            if (node.children[i])
+                nodes_to_process.push_back(&node.mutableChild(i));
+
+        if (auto * on_cluster = dynamic_cast<ASTQueryWithOnCluster *>(&node))
+            on_cluster->cluster.clear();
     }
 }
 
