@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-parallel, no-fasttest, no-replicated-database, no-shared-merge-tree
+# Tags: no-parallel, no-fasttest, no-replicated-database, no-shared-merge-tree, no-random-detach
+# Tag no-random-detach: the `ALTER TABLE t UPDATE` runs in the background (`&`) and must pause at a fail point; it
+#   fails with `TABLE_IS_DROPPED` when the next client reattaches `t`, so `SYSTEM WAIT FAILPOINT ... PAUSE` waits
+#   forever
 # An UPDATE paused after taking its block number, before it is registered, is not skipped by a later mutation or by a merge.
 # Red if v stays 0. no-parallel: global fail points; plain MergeTree only, the replicated paths register differently.
 

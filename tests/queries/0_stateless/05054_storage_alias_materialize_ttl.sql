@@ -1,3 +1,8 @@
+-- Tags: no-random-detach
+-- Tag no-random-detach: `ALTER TABLE mv_ttl MODIFY COMMENT` puts the column TTL of the materialized view into its
+--   in-memory metadata, a reattached view is loaded without it, and `MATERIALIZE TTL` fails with `INCORRECT_QUERY`
+--   (issue #139664)
+
 -- Tests that MATERIALIZE TTL on a storage that is not a MergeTree, but whose metadata carries a
 -- TTL, runs the mutation instead of crashing the server. Two storages qualify: an Alias table,
 -- which returns its target's metadata, and a materialized view declaring a TTL on its own column.

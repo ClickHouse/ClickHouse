@@ -2211,6 +2211,9 @@ class SettingsRandomizer:
         "max_bytes_for_external_set_cache": threshold_generator(
             0.2, 0.2, 0, 128 * 1024 * 1024
         ),
+        # Before every query, `DETACH` and `ATTACH` back each table of the current database with
+        # this probability. Not for the tests with the `no-random-detach` tag.
+        "reattach_tables_before_query_execution_probability": lambda: 0.1,
     }
 
     dependent_settings = {
@@ -2316,6 +2319,9 @@ class SettingsRandomizer:
         for setting, other_setting in SettingsRandomizer.dependent_settings.items():
             random_settings[setting] = random_settings[other_setting]
         SettingsRandomizer.disable_distributed_cache_if_needed(args, tags, random_settings)
+        # The test does not work when its tables are detached and attached back.
+        if tags and "no-random-detach" in tags:
+            del random_settings["reattach_tables_before_query_execution_probability"]
 
         SettingsRandomizer.adjust_settings_for_autopr(args, tags, random_settings)
         return random_settings

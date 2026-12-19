@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Tags: no-parallel, no-fasttest
+# Tags: no-parallel, no-fasttest, no-random-detach
 # - no-parallel: the test toggles the server-global failpoint `merge_task_projection_stage_pause`,
 #   which would pause projection merges of other tests running at the same time.
 # - no-fasttest: relies on failpoints, which are not available in the fast test build.
+# - no-random-detach: reattaching the table cancels the running merge, so `OPTIMIZE ... FINAL` fails with `ABORTED`.
 
 # OPTIMIZE TABLE ... FINAL reserves a background merge/mutate executor slot only after selecting a
 # real merge. This test covers a set of partitions that are already merged with

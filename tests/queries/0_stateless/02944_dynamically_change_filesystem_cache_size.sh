@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-parallel, no-object-storage, no-random-settings, no-flaky-check
+# Tags: no-fasttest, no-parallel, no-object-storage, no-random-settings, no-flaky-check, no-random-detach
 # Tag no-flaky-check -- the queries to system.filesystem_cache and SYSTEM CLEAR FILESYSTEM CACHE are too slow there:
 # they process the caches filled by the other tests of the check, and the test does not fit into the time limit
 # min_bytes_for_full_part_storage = 0: the test counts the cache entries of the separate files of a part,
 # and on object storage a small part is in packed storage by default.
+# no-random-detach: a random `DETACH`/`ATTACH` of `test` reads its part from the `s3_cache_02944_lru` cache disk
+# and changes the filesystem cache contents the test checks exactly
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

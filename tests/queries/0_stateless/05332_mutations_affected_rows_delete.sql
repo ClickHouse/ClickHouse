@@ -1,5 +1,6 @@
--- Tags: no-shared-merge-tree
+-- Tags: no-shared-merge-tree, no-random-detach
 -- Tag no-shared-merge-tree: the affected rows are counted only for `MergeTree` and `ReplicatedMergeTree`.
+-- Tag no-random-detach: the affected rows are kept only in memory, and a reattached table loses them.
 
 -- Tests for `affected_rows` in `system.mutations` for `ALTER TABLE ... DELETE` on `MergeTree`.
 -- A row is attributed to the first mutation (in mutation order) that deletes it, so the counts

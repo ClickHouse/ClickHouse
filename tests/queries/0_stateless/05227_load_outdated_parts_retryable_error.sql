@@ -1,7 +1,8 @@
--- Tags: no-shared-merge-tree, no-parallel, no-fasttest
+-- Tags: no-shared-merge-tree, no-parallel, no-fasttest, no-random-detach
 -- no-shared-merge-tree: SharedMergeTree doesn't load inactive parts to memory after restart
 -- no-parallel: SYSTEM ENABLE FAILPOINT is process-wide, and another copy of this test
 -- toggling the failpoint would change the number of parts loaded in this one.
+-- no-random-detach: a reattach before the first query starts loading the outdated parts again in the background, so they are not counted yet.
 
 DROP TABLE IF EXISTS t_load_outdated_parts;
 

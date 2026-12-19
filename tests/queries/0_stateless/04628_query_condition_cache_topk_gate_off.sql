@@ -1,4 +1,5 @@
--- Tags: long, no-parallel
+-- Tags: long, no-parallel, no-random-detach
+-- no-random-detach: the reattached table starts with an empty query condition cache, so the expected cache hits do not happen.
 -- Tag no-parallel: Messes with internal cache
 -- Tag long: needs ~1M rows for the QCC to populate.
 --

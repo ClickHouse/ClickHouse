@@ -1,3 +1,7 @@
+-- Tags: no-random-detach
+-- Tag no-random-detach: a refresh of the materialized view runs in the background and fails when a table it uses is
+--   detached at that moment
+
 -- A distributed sub-query forwarded to a remote shard must carry a known (non-zero) initiator
 -- version: the receiving server uses it for version-gated compatibility decisions. Queries
 -- initiated from an internally synthesized `INITIAL_QUERY` context (a refreshable materialized

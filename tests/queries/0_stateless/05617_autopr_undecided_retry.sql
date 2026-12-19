@@ -1,3 +1,7 @@
+-- Tags: no-random-detach
+-- Tag no-random-detach: the test counts the executions of a plan since its last build with parallel replicas, and the statistics
+-- of the plan are in memory, so reattaching a table of the query changes which executions build the plan again.
+
 -- Automatic parallel replicas skips building the plan with parallel replicas for a number of executions of a plan whose
 -- last build ended without a decision. After the first such build of a plan, the next execution builds it again at once:
 -- the first execution of a join measures the hash tables that join reordering takes row counts from.

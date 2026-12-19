@@ -1,3 +1,8 @@
+-- Tags: no-random-detach
+-- Tag no-random-detach: the test takes all non-initial `system.query_log` rows with
+--   `log_comment = '05895_in_and_range'` for queries sent to replicas, and the internal `ATTACH TABLE` queries are
+--   logged with the same `log_comment`
+
 -- A subquery whose own SETTINGS set parallel_replicas_allow_in_with_subquery = 0 and that filters by IN (subquery)
 -- is read once, not once per replica. index_granularity = 1 gives every replica marks.
 

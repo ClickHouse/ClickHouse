@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Tags: no-parallel, no-object-storage, no-replicated-database, no-shared-merge-tree, no-fasttest
+# Tags: no-parallel, no-object-storage, no-replicated-database, no-shared-merge-tree, no-fasttest, no-random-detach
 # Tag no-parallel: the failpoint is server-global; a concurrent refresh that hits it rolls back that table's part.
 # Tag no-replicated-database: plain rewritable should not be shared between replicas
+# Tag no-random-detach: the table `reader` sees the parts that `writer` adds to the shared disk only after `SYSTEM
+#   RESTART DISK`, and a reattached `reader` loads them at once
 
 # A failed commit of a part found by the refresh of a read-only table must fail only that refresh:
 # it must not leave the refreshing thread blocked on the table's parts lock.

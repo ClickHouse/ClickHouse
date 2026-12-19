@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-parallel-replicas, long, no-msan
+# Tags: no-parallel-replicas, long, no-msan, no-random-detach
+# Tag no-random-detach: the poll of `system.asynchronous_inserts` from another client detaches `test_04633_kill` while
+#   the background `INSERT` queues its block, so it fails with `UNKNOWN_TABLE` and `KILL QUERY` finds nothing to kill
 # Checks write accounting (query_log, asynchronous_insert_log, X-ClickHouse-Summary, quotas) for
 # INSERT ... SELECT routed through the async insert queue, versus the synchronous route.
 # no-parallel-replicas: cases key off query_id and quota name, a concurrent run could shift them.

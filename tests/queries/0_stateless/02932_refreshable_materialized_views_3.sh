@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: atomic-database, memory-engine
+# Tags: atomic-database, memory-engine, no-random-detach
+# Tag no-random-detach: the refresh of `miss` reads the MergeTree table `plain` in the background, and fails while a query reattaches it
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

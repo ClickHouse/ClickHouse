@@ -1,5 +1,7 @@
--- Tags: no-parallel
+-- Tags: no-parallel, no-random-detach
 -- no-parallel: the read relies on the admission to the columns cache, which `SYSTEM DROP COLUMNS CACHE` resets and the
+-- Tag no-random-detach: the test checks that a read is served from the columns cache, and `DETACH` of the table
+--   destroys its parts, which removes their entries from the columns cache
 -- tests that fill the cache at the same time make probabilistic.
 
 -- Reading a compact part with the columns cache copies its granules into a column that becomes a cache entry. The copy of

@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: no-fasttest, no-random-detach
 # no-fasttest: the MySQL client is not built in the fast test
+# Tag no-random-detach: a `MySQL` table keeps its connection in the pool of the table object and the test expects the
+#   second query on the same connection; a reattached table opens a new connection, so every query is its first
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

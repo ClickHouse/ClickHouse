@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Tags: no-random-detach
+# Tag no-random-detach: the second queries expect hits on query condition cache entries the first ones wrote, and a
+#   reattached table starts with an empty cache
 
 # Tests which time grid step the query condition cache rounds the folded current-time constant of a
 # condition like `WHERE time >= now() - INTERVAL 1 MINUTE` onto (setting

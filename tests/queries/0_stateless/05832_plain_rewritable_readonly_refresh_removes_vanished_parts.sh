@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-object-storage, no-replicated-database, no-shared-merge-tree
+# Tags: no-object-storage, no-replicated-database, no-shared-merge-tree, no-random-detach
 # Tag no-replicated-database: plain rewritable should not be shared between replicas
+# Tag no-random-detach: the test checks that the parts that vanished from the disk are in the `Deleting` state in
+#   `system.parts` after the refresh of a read-only table, and a reattached table does not have these parts at all
 
 # A refresh of a read-only table must drop the parts that the writer removed: their directories are gone,
 # so reading them fails.

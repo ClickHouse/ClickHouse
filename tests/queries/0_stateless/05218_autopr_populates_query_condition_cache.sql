@@ -1,4 +1,5 @@
--- Tags: no-parallel
+-- Tags: no-parallel, no-random-detach
+-- no-random-detach: the reattached table starts with an empty query condition cache, so the expected cache hits do not happen.
 -- Tag no-parallel: Messes with internal cache
 
 -- The granules a filter matched are recorded by tagging the filter step, which

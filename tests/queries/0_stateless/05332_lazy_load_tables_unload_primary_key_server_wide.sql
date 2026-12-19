@@ -1,7 +1,9 @@
--- Tags: no-parallel, no-replicated-database, no-shared-merge-tree
+-- Tags: no-parallel, no-replicated-database, no-shared-merge-tree, no-random-detach
 -- no-parallel: the server-wide `SYSTEM UNLOAD PRIMARY KEY` unloads the primary keys of the tables of the concurrent tests.
 -- no-replicated-database: the database engine is replaced, which drops the `lazy_load_tables` setting.
 -- no-shared-merge-tree: the table engine is replaced.
+-- Tag no-random-detach: the test checks that the tables of a database with `lazy_load_tables` stay `TableProxy`
+--   stand-ins, and `ATTACH TABLE` of the reattachment loads them
 
 -- With `lazy_load_tables` the catalog holds a stand-in for a table until the table is first accessed.
 -- The server-wide `SYSTEM UNLOAD PRIMARY KEY` only inspects tables and must not load them.

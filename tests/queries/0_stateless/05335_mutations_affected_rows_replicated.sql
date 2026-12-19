@@ -1,6 +1,7 @@
--- Tags: zookeeper, no-shared-merge-tree
+-- Tags: zookeeper, no-shared-merge-tree, no-random-detach
 -- Tag zookeeper: the test uses `ReplicatedMergeTree` tables.
 -- Tag no-shared-merge-tree: the affected rows are counted by each replica of `ReplicatedMergeTree` for the parts it mutates itself.
+-- Tag no-random-detach: the affected rows are kept only in memory, and a reattached table loses them.
 
 -- Tests for `affected_rows` in `system.mutations` for `ReplicatedMergeTree`.
 -- Each replica counts the rows of the parts it mutates itself, so both replicas report the same counts.

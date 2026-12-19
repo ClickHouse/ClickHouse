@@ -1,5 +1,7 @@
--- Tags: zookeeper, no-shared-merge-tree
+-- Tags: zookeeper, no-shared-merge-tree, no-random-detach
 -- no-shared-merge-tree: SharedMergeTree replaces the replicated engine and has no replica with fixed granularity
+-- Tag no-random-detach: replica `r2` learns only at `CREATE` that `r1` has fixed granularity and keeps it in memory,
+--   so a reattached `r2` without parts writes adaptive marks: the projection part has 49 marks instead of 10
 -- a replica with fixed granularity makes the table write fixed marks, so the row widths do not change the projection layout
 -- the implicit minmax indices of add_minmax_index_for_numeric_columns would give the projection its own skip indexes,
 -- and `EXPLAIN WHATIF` does not estimate such projections, so the tables opt out

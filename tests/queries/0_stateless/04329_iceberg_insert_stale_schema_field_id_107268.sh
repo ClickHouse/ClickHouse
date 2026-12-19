@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-parallel
+# Tags: no-fasttest, no-parallel, no-random-detach
+# Tag no-random-detach: the `INSERT` needs the cached schema, but a reattached `IcebergLocal` table creates its
+#   metadata anew in the warming `SELECT`, which does not cache the latest version by table UUID: the `INSERT` reads
+#   `v3`, `NO_SUCH_COLUMN_IN_TABLE`
 # - no-fasttest: requires `IcebergLocal` (USE_AVRO build option).
 # - no-parallel: `SYSTEM DROP ICEBERG METADATA CACHE` is used.
 

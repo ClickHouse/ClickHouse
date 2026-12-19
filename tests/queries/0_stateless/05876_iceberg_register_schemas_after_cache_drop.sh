@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-parallel
+# Tags: no-fasttest, no-parallel, no-random-detach
+# Tag no-random-detach: `cached_2` and `dropped_2` must not register the schemas of `metadata.json` again, but the
+#   reattached table has a new schema processor, so `IcebergMetadataJSONSchemaRegistrations` is counted in every
+#   `SELECT`
 # - no-fasttest: requires `IcebergLocal` (USE_AVRO build option).
 # - no-parallel: `SYSTEM DROP ICEBERG METADATA CACHE` is used.
 

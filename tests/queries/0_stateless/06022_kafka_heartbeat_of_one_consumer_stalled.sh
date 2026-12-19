@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-parallel, no-replicated-database
+# Tags: no-fasttest, no-parallel, no-replicated-database, no-random-detach
 # Tag no-fasttest: Kafka is not available in fast tests
 # Tag no-parallel: the test enables a failpoint, and it acts on every Kafka table of the server
 # Tag no-replicated-database: named collections created by SQL are not replicated
+# Tag no-random-detach: `SYSTEM WAIT FAILPOINT ... PAUSE` first detaches the `Kafka` table, and its shutdown waits for
+#   the heartbeat task of the first consumer, already parked at the fail point, until `timeout 120` kills the client
 
 # The consumers of a Kafka table keep their sessions in the consumer group with heartbeats, and a
 # heartbeat waits for the answer of the group coordinator. When the heartbeat of one consumer of

@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-replicated-database
+# Tags: no-fasttest, no-replicated-database, no-random-detach
+# Tag no-random-detach: the test races DROP and DETACH against an INSERT in flight, and a random DETACH/ATTACH of the
+#   table changes how the INSERT ends
 # Tag no-fasttest: Kafka is not available in fast tests
 # Tag no-replicated-database: named collections created by SQL are not replicated
 

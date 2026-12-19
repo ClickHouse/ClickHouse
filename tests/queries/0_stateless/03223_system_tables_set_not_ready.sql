@@ -1,6 +1,8 @@
--- Tags: no-fasttest, no-shared-merge-tree, use-rocksdb
+-- Tags: no-fasttest, no-shared-merge-tree, use-rocksdb, no-random-detach
 -- Tag no-fasttest -- due to EmbeddedRocksDB
 -- Tag no-shared-merge-tree -- due to system.replication_queue
+-- Tag no-random-detach: the row of `dist` in `system.distribution_queue` lives with the directory queue in memory:
+--   `DETACH` flushes the pending file, and `ATTACH` removes the empty shard directory without creating a queue
 
 drop table if exists null;
 drop table if exists dist;

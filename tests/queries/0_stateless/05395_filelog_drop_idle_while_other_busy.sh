@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: no-fasttest, no-random-detach
 # Tag no-fasttest: FileLog requires inotify.
+# Tag no-random-detach: the background writer creates and renames files in the directory of `busy` all the time, and
+#   `ATTACH` of the `FileLog` table fails with `CANNOT_STAT` on a listed file that is already gone, leaving `busy`
+#   detached
 
 # The directories of all `FileLog` tables are watched by one shared thread. A table whose directory changes all the
 # time must not keep that thread from adding and removing the watchers of the other tables: creating and dropping an

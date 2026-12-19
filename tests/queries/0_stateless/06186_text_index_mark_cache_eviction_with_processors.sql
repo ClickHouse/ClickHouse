@@ -1,5 +1,6 @@
--- Tags: no-parallel, no-fasttest
+-- Tags: no-parallel, no-fasttest, no-random-detach
 -- no-parallel, no-fasttest: the index mark cache, its metrics and the fail point are server-global.
+-- no-random-detach: while the fail point is enabled, attaching `tab` back after a reattach fails on its text index, and the table is lost.
 
 -- Dropping a table evicts the marks of its text indexes with a `preprocessor` and a `postprocessor` from the index mark cache.
 

@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-ordinary-database, no-replicated-database
+# Tags: no-ordinary-database, no-replicated-database, no-random-detach
+# Tag no-random-detach: `DROP PARTITION` from another session detaches the table while the transaction of `tx 1` holds
+#   an uncommitted `INSERT` into it, and the `DETACH` waits for that transaction, which ends only after the `ALTER`
+#   returns
 #
 # A non-transactional remover sees every active part, including one whose creating transaction
 # has not committed yet (`creation_csn` is still unset). Stamping such a part with

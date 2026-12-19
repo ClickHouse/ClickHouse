@@ -1,5 +1,7 @@
--- Tags: zookeeper
+-- Tags: zookeeper, no-random-detach
 -- Tag zookeeper: the test creates a Replicated database.
+-- Tag no-random-detach: a refresh runs in the background, and its `EXCHANGE` of the inner table fails with
+--   `TABLE_ALREADY_EXISTS` when the reattachment before the next query has the inner table detached at that moment.
 
 -- A refresh without APPEND re-creates the inner table from its stored definition, subcolumn codecs included.
 -- The refresh does not run with the settings of the session that created the view.

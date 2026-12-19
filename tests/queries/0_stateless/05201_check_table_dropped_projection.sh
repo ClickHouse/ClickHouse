@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Tags: no-random-detach
+# Tag no-random-detach: the test detects the race by `p1` in `system.parts.projections` of a part written after
+#   `DROP PROJECTION`, and a table loaded from disk does not load a projection directory that is not in its metadata
 
 # An `INSERT` keeps the metadata snapshot it took at query start, so the parts it writes after a
 # concurrent `ALTER TABLE ... DROP PROJECTION` commits still materialize the dropped projection, both

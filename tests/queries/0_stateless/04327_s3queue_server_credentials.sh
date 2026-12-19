@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-replicated-database
+# Tags: no-fasttest, no-replicated-database, no-random-detach
 # Tag no-fasttest: exercises the `S3Queue` engine, which is not compiled into the fast-test build.
 # Tag no-replicated-database: named collections are server-global, not database-scoped
+# Tag no-random-detach: the `S3Queue` table is created with `s3_allow_server_credentials_in_user_queries = 1` in its
+#   `CREATE` only; the reattach before the final `SET ...; DROP TABLE` attaches it with the default 0:
+#   `ACCESS_DENIED`, and it stays detached (issue #139676)
 #
 # `S3Queue` must honor the S3 user-credential restriction the same way the `s3` table function and `S3`
 # engine do, including the per-session/profile `s3_allow_server_credentials_in_user_queries` override given

@@ -1,4 +1,6 @@
--- Tags: atomic-database
+-- Tags: atomic-database, no-random-detach
+-- Tag no-random-detach: `SYSTEM WAIT VIEW` detaches `proj_src` while the refresh it waits for reads it as a stream;
+--   the refresh never ends on the shut down table, so the wait for the detached table never ends either
 -- Disable force_primary_key_reverse_order: the reference pins `_block_offset` values, which depend on the physical order of the rows
 SET force_primary_key_reverse_order = 0;
 -- A normal projection does not store `_block_number` and `_block_offset`. Reading them through it must not

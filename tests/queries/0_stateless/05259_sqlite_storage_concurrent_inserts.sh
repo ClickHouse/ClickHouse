@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: no-fasttest, no-random-detach
 # Tag no-fasttest: requires the SQLite library, which is not built in the fast test.
+# Tag no-random-detach: several clients insert into `t_05259` at once, and one of them detaches it under the
+#   others, whose `INSERT` fails with `UNKNOWN_TABLE`.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

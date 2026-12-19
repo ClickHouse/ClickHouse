@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: no-fasttest, no-random-detach
+# Tag no-random-detach: `compare` runs two clients at once in `diff <(...) <(...)`, and one of them detaches
+#   `t_05255_renamed` while the other resolves it, so its `SELECT` fails with `UNKNOWN_TABLE`
 # Random settings limits: input_format_parquet_preserve_order=(0, 0)
 # - no-fasttest: needs S3 (MinIO) and Iceberg (USE_AVRO)
 

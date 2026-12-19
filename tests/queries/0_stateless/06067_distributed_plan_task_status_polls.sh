@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-parallel
+# Tags: no-fasttest, no-parallel, no-random-detach
 # no-fasttest: the test enables failpoints.
 # no-parallel: the failpoints lose the next status reply with an ended or a failing task on the server, fail every status poll,
 # delay the release of failed tasks, and fail the next start of a task.
+# no-random-detach: the queries that run beside a background query reattach its table, so the background query can fail
+# before its status polls are retried (`retried = 0`, `gave_up = 0`), while the test expects the retries.
 #
 # The coordinator polls each worker with one `get_statuses` at a time, from `open_query` to `cleanup_query`. A poll acknowledges
 # the ended tasks of the previous reply, and the worker erases them; the cleanup drops the ended tasks not acknowledged yet, so

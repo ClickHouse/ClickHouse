@@ -1,4 +1,5 @@
--- Tags: long, no-parallel, no-parallel-replicas
+-- Tags: long, no-parallel, no-parallel-replicas, no-random-detach
+-- no-random-detach: the reattached table starts with an empty query condition cache, so the expected cache hits do not happen.
 -- Tag no-parallel: Messes with internal cache
 -- Tag long: does a ~100k-row insert and several full-part TopK scans, matching the
 --   sibling `04320_query_condition_cache_topk_correctness` test.

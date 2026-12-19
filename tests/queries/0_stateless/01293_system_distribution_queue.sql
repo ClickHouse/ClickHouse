@@ -1,4 +1,6 @@
--- Tags: no-parallel
+-- Tags: no-parallel, no-random-detach
+-- Tag no-random-detach: the state of the sends of a `Distributed` table (`SYSTEM STOP DISTRIBUTED SENDS` and the
+--   queue in `system.distribution_queue`) is kept in memory and is lost when the table is reattached
 set prefer_localhost_replica = 1;
 
 drop table if exists null_01293;

@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Tags: race, zookeeper, no-fasttest
+# Tags: race, zookeeper, no-fasttest, no-random-detach
+# Tag no-random-detach: the four background clients detach `t1_05029` or `t2_05029` under each other, so the `ALTER`s
+#   fail with `UNKNOWN_TABLE` or `TABLE_IS_DROPPED`, and the test allows only the retryable `CANNOT_ASSIGN_ALTER`
 
 set -e
 

@@ -1,6 +1,7 @@
--- Tags: no-parallel, no-parallel-replicas
+-- Tags: no-parallel, no-parallel-replicas, no-random-detach
 -- no-parallel: a concurrent test can clear the query condition cache between the first two queries
 -- no-parallel-replicas: index analysis runs on the replicas, the initiator does not see it
+-- no-random-detach: the second query expects hits on query condition cache entries the first one wrote, and a reattached table starts with an empty cache
 
 SET use_skip_indexes = 1;
 SET use_skip_indexes_on_data_read = 0;

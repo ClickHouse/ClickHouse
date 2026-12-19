@@ -1,4 +1,6 @@
--- Tags: atomic-database
+-- Tags: atomic-database, no-random-detach
+-- Tag no-random-detach: a refresh of the materialized view runs in the background and fails with `UNKNOWN_TABLE` when
+--   the table it uses is detached at that moment
 -- Incremental refreshable materialized view: each refresh appends only the rows committed to the source
 -- since the previous refresh. `APPEND INCREMENTAL` makes the refresh inject
 -- `STREAM BOUNDED UNORDERED CURSOR {...}` onto the single source and persist the advanced cursor.

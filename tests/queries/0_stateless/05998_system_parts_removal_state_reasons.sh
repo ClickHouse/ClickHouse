@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-fasttest, no-ordinary-database, no-replicated-database, no-shared-merge-tree, no-parallel-replicas
+# Tags: zookeeper, no-fasttest, no-ordinary-database, no-replicated-database, no-shared-merge-tree, no-parallel-replicas, no-random-detach
 # Tag zookeeper: ReplicatedMergeTree
 # Tag no-fasttest: the zero-copy phase needs the `s3_cache` storage policy
 # Tag no-ordinary-database: transactions need an Atomic database
 # Tag no-replicated-database: the table is created with an explicit replica path
 # Tag no-shared-merge-tree: `need_remove_parts_in_order` requires a replicated, non-shared table
 # Tag no-parallel-replicas: a reading query must hold the parts of the local replica
+# Tag no-random-detach: reattaching the table reloads its outdated parts and drops the holders of the reading query,
+#   so the expected removal-state reasons are not observed
 
 # `system.parts.removal_state`, "The current state of part removal process."
 # (src/Storages/System/StorageSystemParts.cpp), decodes why a cleanup round kept an outdated part.

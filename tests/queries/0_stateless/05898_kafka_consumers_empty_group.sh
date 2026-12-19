@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-replicated-database
+# Tags: no-fasttest, no-replicated-database, no-random-detach
 # Tag no-fasttest: Kafka is not available in fast tests
 # Tag no-replicated-database: the Kafka2 table uses a fixed replica name in Keeper
+# Tag no-random-detach: each poll of `system.kafka_consumers` reattaches the `Kafka` tables and so creates new
+#   consumers, and `last_used` of the new consumer of the table with `kafka_keeper_path` is still zero when the poll
+#   reads it
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

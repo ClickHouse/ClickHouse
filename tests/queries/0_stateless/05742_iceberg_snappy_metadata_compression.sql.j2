@@ -1,5 +1,8 @@
--- Tags: no-fasttest, need-query-parameters
+-- Tags: no-fasttest, need-query-parameters, no-random-detach
 -- Tag no-fasttest: Iceberg needs Avro.
+-- Tag no-random-detach: a table reattached under the settings of `SELECT`, without
+--   `iceberg_metadata_compression_method = 'snappy'` of `CREATE`, cannot resolve the numeric version hint and logs a
+--   warning about listing to stderr
 
 -- Iceberg metadata snappy is always the Hadoop block format. The wire format is not encoded in the
 -- `.snappy.metadata.json` suffix, so metadata written with snappy compression must read back whatever

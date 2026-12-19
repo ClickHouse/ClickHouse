@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Tags: no-random-detach
+# Tag no-random-detach: a refresh of the materialized view runs in the background and fails with `UNKNOWN_TABLE` when
+#   the table it uses is detached at that moment
 # Test that materialized views use the correct database context when calling
 # parameterized views (issue #87082)
 

@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Tags: no-parallel, no-fasttest
+# Tags: no-parallel, no-fasttest, no-random-detach
 # - no-parallel: the test toggles the server-global failpoint `merge_task_projection_stage_pause`,
 #   which would pause projection merges of other tests running at the same time.
 # - no-fasttest: relies on failpoints, which are not available in the fast test build.
+# - no-random-detach: the polling queries can detach the table while the background `OPTIMIZE` looks it up.
 
 # This proves the behavior from issue #46770: OPTIMIZE TABLE ... FINAL on a non-replicated
 # MergeTree table assigns and runs the merges of all partitions concurrently (the old sequential

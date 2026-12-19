@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-replicated-database, no-shared-merge-tree
+# Tags: no-replicated-database, no-shared-merge-tree, no-random-detach
 # no-replicated-database: the test relies on the block numbers and the mutation version of a single, freshly created table.
 # no-shared-merge-tree: the test is about the covering part that plain `MergeTree` writes on `REPLACE PARTITION`.
+# no-random-detach: the test checks the outdated part `1_2_2_0_3`, which a random reattach removes before it is checked
 
 # `REPLACE PARTITION` into a plain `MergeTree` table during an unfinished mutation: an outdated part left by the
 # mutation has a higher mutation version than the remaining active part, and the table must still attach.

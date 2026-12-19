@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-parallel, no-replicated-database, no-fasttest
+# Tags: no-parallel, no-replicated-database, no-fasttest, no-random-detach
+# Tag no-random-detach: the test waits for a failpoint in `POPULATE` and renames the source table from another client,
+#   and with the tables reattached the failpoint is not reached, so `SYSTEM WAIT FAILPOINT` hangs
 # - no-parallel - due to usage of fail points, and `materialized_views_populate_atomically` is on by
 #   default, so a concurrent `CREATE MATERIALIZED VIEW ... POPULATE` of another test would hit them too.
 # - no-replicated-database - both DDL queries would go through the replicated DDL log, which serializes

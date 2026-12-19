@@ -1,5 +1,7 @@
--- Tags: no-replicated-database
+-- Tags: no-replicated-database, no-random-detach
 -- no-replicated-database: hypothetical objects are session-scoped, and the test re-attaches an `Atomic` database.
+-- Tag no-random-detach: the test checks that a table of a database with `lazy_load_tables` is still `TableProxy`, and
+--   a table reattached before a query shows its real engine
 
 -- https://github.com/ClickHouse/ClickHouse/issues/122297
 -- In a database with `lazy_load_tables = 1`, a re-attached table is a `StorageTableProxy`. Hypothetical index and

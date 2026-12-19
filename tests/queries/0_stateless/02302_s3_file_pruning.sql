@@ -1,5 +1,7 @@
--- Tags: no-parallel, no-fasttest
+-- Tags: no-parallel, no-fasttest, no-random-detach
 -- Tag no-fasttest: Depends on S3
+-- Tag no-random-detach: the keys that `s3_create_new_file_on_insert` adds are kept only in the memory of the
+--   `S3` table, and a reattachment forgets them, so the table no longer reads `test_02302.1`.
 
 SET merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability = 0.0;
 

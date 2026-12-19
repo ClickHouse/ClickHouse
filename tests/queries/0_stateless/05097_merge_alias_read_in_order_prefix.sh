@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Tags: no-parallel, no-fasttest
+# Tags: no-parallel, no-fasttest, no-random-detach
 # Tag no-fasttest: a fail point is server-global state, so the test must run alone.
 # Tag no-parallel: this test WAITS on a process-global PAUSEABLE failpoint, so a concurrent
+# Tag no-random-detach: the `SELECT ... FROM m` is paused at the fail point and holds `target` through `a_alias`; the
+#   `DETACH` of `target` before `SYSTEM NOTIFY FAILPOINT` waits for that query, which only this statement resumes
 # instance pausing or resuming the same channel would break the synchronisation.
 
 # A `Merge` read computes one read-in-order prefix from the metadata of the tables it selected and

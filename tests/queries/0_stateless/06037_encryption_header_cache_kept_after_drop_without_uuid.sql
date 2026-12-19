@@ -1,6 +1,8 @@
--- Tags: no-fasttest, no-distributed-cache
+-- Tags: no-fasttest, no-distributed-cache, no-random-detach
 -- no-fasttest: needs MinIO.
 -- no-distributed-cache: reads through the distributed cache take another read path.
+-- Tag no-random-detach: the second `SELECT` expects no `EncryptionHeaderCacheMisses`, and a reattached part reads
+--   files the first `SELECT` never opened, such as the primary index, which a just written part has in memory
 
 -- Dropping a table without a UUID clears the caches keyed by data paths, which the encryption headers are not.
 

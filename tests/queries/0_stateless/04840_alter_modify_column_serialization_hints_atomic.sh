@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-parallel, no-shared-merge-tree, no-replicated-database, no-fasttest
+# Tags: zookeeper, no-parallel, no-shared-merge-tree, no-replicated-database, no-fasttest, no-random-detach
 # no-parallel: waits on a server-wide failpoint pause; a concurrent run would steal it.
 # no-shared-merge-tree, no-replicated-database: process-local failpoint, an extra replica would
 #   apply the ALTER unpaused.
+# no-random-detach: the table is reattached around the `ALTER` parked on the fail point, and the test hangs
+#   until the timeout.
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

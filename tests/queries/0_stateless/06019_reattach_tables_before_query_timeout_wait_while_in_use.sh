@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Tags: no-replicated-database, no-ordinary-database, no-parallel, no-fasttest
+# Tags: no-replicated-database, no-ordinary-database, no-parallel, no-fasttest, no-random-detach
 # Tag no-replicated-database: tables of `Replicated` databases are not reattached.
 # Tag no-ordinary-database: only an `Atomic` database lets a query keep using a detached table.
 # Tags no-parallel, no-fasttest: the failpoint is server-global state.
+# Tag no-random-detach: the test sets `reattach_tables_before_query_execution_probability` itself.
 
 # After the internal `DETACH`, `reattach_tables_before_query_execution_probability` waits until the detached table
 # is no longer in use. If the outer query exceeds `max_execution_time` during this wait while another query still

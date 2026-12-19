@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-parallel
+# Tags: no-fasttest, no-parallel, no-random-detach
 # no-parallel: the failpoints are process-wide, so concurrent copies of this test would release each
 # other's paused queries.
+# no-random-detach: a reattach of the table before query B waits for query A, which is paused on a failpoint
+# until query B reaches its own failpoint, so the test hangs.
 
 # Concurrent readers of one `Hudi` table. The metadata object of a data lake table is shared by the
 # queries that run on it, and `HudiMetadata` filled its file list on first use with no

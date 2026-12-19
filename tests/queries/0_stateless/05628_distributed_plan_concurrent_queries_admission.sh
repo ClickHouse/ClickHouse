@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Tags: no-random-detach
+# Tag no-random-detach: the reattachment of the table waits for the slot-holding read to finish, so the read no longer holds
+#   the slot when the checked queries run, and `KILL QUERY` finds nothing to kill.
 
 # A replica task of a distributed read reads only its bucket, but the `max_concurrent_queries` admission
 # of the read must still count the marks of the whole read against `min_marks_to_honor_max_concurrent_queries`:

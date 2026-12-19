@@ -1,6 +1,9 @@
--- Tags: no-fasttest, no-ordinary-database, no-parallel, no-parallel-replicas
+-- Tags: no-fasttest, no-ordinary-database, no-parallel, no-parallel-replicas, no-random-detach
 -- no-parallel: Vector index cache should not be touched by another test
 -- no-parallel-replicas: EXPLAIN plan stability
+-- Tag no-random-detach: the test expects `VectorSimilarityIndexCacheBytes` > 0 after the search on `tab`, but the
+--   `DETACH` before the next query destroys the parts, which drops their entries from the vector similarity index
+--   cache: `Zero`
 -- Verify that vector similarity index cache is cleared when table with vector index is dropped.
 SET explain_query_plan_default = 'legacy';
 

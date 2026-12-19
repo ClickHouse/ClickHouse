@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-parallel, no-ordinary-database, no-replicated-database
+# Tags: no-fasttest, no-parallel, no-ordinary-database, no-replicated-database, no-random-detach
 # no-fasttest: relies on a failpoint (libfiu).
 # no-parallel, no-ordinary-database, no-replicated-database: uses an explicit fixed UUID and the
 #   global background drop queue, neither of which may be shared with other tests.
+# no-random-detach: a reattach before `DROP TABLE a SYNC` makes it fail, so `SYSTEM WAIT FAILPOINT` never
+#   returns and the failpoint stays enabled, hanging the drops of all following tests.
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

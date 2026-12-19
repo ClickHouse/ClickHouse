@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
-# Tags: no-parallel, no-parallel-replicas
+# Tags: no-parallel, no-parallel-replicas, no-random-detach
 # no-parallel: drops the (instance-wide) query condition cache
 # no-parallel-replicas: the query condition cache is populated per replica
+# Tag no-random-detach: the probing query must hit the query condition cache entry of the priming query, but `ATTACH`
+#   of `tab` before every query clears the cache: `system.query_condition_cache` is empty, no
+#   `QueryConditionCacheHits` (`indexed: 0 0`)
 
 # Tests the index-analysis write path of the query condition cache for conditions involving the
 # current time (issue #115504): with `time` in the primary key, the granules that only hold old rows

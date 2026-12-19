@@ -1,5 +1,7 @@
--- Tags: no-parallel
+-- Tags: no-parallel, no-random-detach
 -- no-parallel: the index mark cache and its metrics are server-global.
+-- Tag no-random-detach: `ATTACH` loads the marks of the parts into the index mark cache (`prewarm_mark_cache`), so it
+--   is not empty after `SYSTEM DROP INDEX MARK CACHE`
 
 -- Dropping a table releases its skip-index marks from the index mark cache, both for an
 -- index packed into skp_idx.packed and for one written as its own files.

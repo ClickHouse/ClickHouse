@@ -1,4 +1,6 @@
--- Tags: log-engine
+-- Tags: log-engine, no-random-detach
+-- Tag no-random-detach: the column-less `Merge` table `qv_merge_02184` has the inherited `Quantized` codec only in
+--   memory, not in its stored definition, so after reattach the `CREATE` queries expecting `ILLEGAL_COLUMN` succeed
 DROP TABLE IF EXISTS mergeTree_02184;
 CREATE TABLE mergeTree_02184 (id UInt64, name String, dt Date) Engine=MergeTree ORDER BY id;
 ALTER TABLE mergeTree_02184 MODIFY COLUMN name String TTL dt + INTERVAL 1 MONTH;

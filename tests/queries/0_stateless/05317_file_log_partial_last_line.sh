@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# Tags: no-random-detach
+# Tag no-random-detach: reattaching the `FileLog` table recreates its reader state, so the incomplete last line
+#   is not reported as `CANNOT_READ_ALL_DATA`
+#
 # A FileLog file whose last line has no newline yet (still being written) must not fail the read:
 # the complete lines are returned, and the last line is returned, from its start, once it is completed.
 

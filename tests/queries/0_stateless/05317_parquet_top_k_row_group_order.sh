@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: no-fasttest, no-random-detach
 # - no-fasttest: writes and reads Parquet files
+# - no-random-detach: two concurrent clients compare results on the same table, so one can reattach it while the other resolves it.
 
 # ORDER BY ... LIMIT over a single Parquet file reads first the row groups whose statistics are the
 # best for the top-K threshold, so the threshold skips the other row groups.

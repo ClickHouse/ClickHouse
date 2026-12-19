@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# Tags: no-object-storage
+# Tags: no-object-storage, no-random-detach
 # Tag no-object-storage: the read profile callback covered here is invoked by ReadBufferFromFileDescriptor,
 # so the part has to be read from a local file; the object storage runs replace the default storage policy
 # and read through buffers that never call it.
+# Tag no-random-detach: the four slow queries read the same table at the same time, and a query does not find
+#   the table while another one has it detached
 #
 # Coverage of MergeTreeReadPool::profileFeedback, the slow-read backoff that lowers the number of threads
 # reading a MergeTree table. Expected behaviour: the descriptions of read_backoff_min_latency_ms,

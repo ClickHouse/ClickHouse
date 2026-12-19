@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-parallel, no-parallel-replicas
+# Tags: no-fasttest, no-parallel, no-parallel-replicas, no-random-detach
 # Tag no-fasttest: needs S3 (MinIO) and Parquet
 # Tag no-parallel: asserts `QueryConditionCacheHits` on the instance-wide query condition cache,
 # which a parallel sibling test can wipe at any moment (see 05243_query_condition_cache_top_k_parquet).
 # Tag no-parallel-replicas: asserts on `ProfileEvents` of the initial query, but with parallel replicas the replicas use the query condition cache
+# Tag no-random-detach: `ATTACH` of a table clears the query condition cache, so the reruns expect hits on
+#   entries that a reattachment removed
 
 # The query condition cache for `ORDER BY ... LIMIT n` (TopK) reads of Parquet files in object storage.
 # The first run records the row groups that hold no row of the result, a rerun of the same query skips

@@ -1,4 +1,5 @@
--- Tags: zookeeper
+-- Tags: zookeeper, no-random-detach
+-- no-random-detach: test checks mutation state
 -- Disable force_primary_key_reverse_order: tests mutations with REPLACE PARTITION, output depends on key direction
 SET force_primary_key_reverse_order = 0;
 

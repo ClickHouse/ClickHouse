@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-ordinary-database, no-replicated-database
+# Tags: no-ordinary-database, no-replicated-database, no-random-detach
+# Tag no-random-detach: `TRUNCATE` from another session detaches the table while a transaction holds an uncommitted
+#   `INSERT` into it, and the `DETACH` waits for that transaction, which the test ends only after `TRUNCATE` returns
 
 # A non-transactional TRUNCATE sees all active parts, including a part whose creating
 # transaction has not committed yet. Such a part must NOT be removed: it belongs to a

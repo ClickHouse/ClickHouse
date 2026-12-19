@@ -1,6 +1,9 @@
--- Tags: no-parallel, no-parallel-replicas
+-- Tags: no-parallel, no-parallel-replicas, no-random-detach
 -- Tag no-parallel: Messes with internal cache
 -- Tag no-parallel-replicas: the query condition cache is populated per replica
+-- Tag no-random-detach: the last check expects an entry in `system.query_condition_cache` written by the query with
+--   the deterministic lambda, but `ATTACH` of `t_qcc_folded_lambda` before the next query clears the whole query
+--   condition cache: `0`
 
 -- A lambda that captures nothing is constant-folded into a `COLUMN` node holding a `ColumnFunction`
 -- carrier, so a non-deterministic call in its body (`randConstant`) is invisible to a walk over the

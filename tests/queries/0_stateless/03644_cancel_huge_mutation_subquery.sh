@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Tags: no-random-detach
+# Tag no-random-detach: the first poll of `system.mutations` from another client detaches the table while the
+#   background `ALTER ... DELETE` resolves it, so it fails with `UNKNOWN_TABLE` and the awaited mutation never appears
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
