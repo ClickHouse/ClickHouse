@@ -1327,6 +1327,82 @@ def test_create_delta_table_in_unity_catalog(started_cluster, use_v2):
 
 
 @pytest.mark.parametrize("use_v2", USE_V2_VALUES)
+def test_create_delta_table_in_unity_catalog_escaped_path(started_cluster, use_v2):
+    """
+    A local table whose directory name contains `%XX`, a non-ASCII byte or `#` must stay readable and writable
+    through the catalog: the catalog returns the registered location, which must resolve back to that directory.
+    """
+    node1 = started_cluster.instances["node1"]
+    test_uuid = str(uuid.uuid4()).replace("-", "_")
+    db_name = f"unity_escaped_{test_uuid}"
+    schema_name = f"escaped_schema_{test_uuid}"
+    tables = {
+        f"percent_{test_uuid}": f"/var/lib/clickhouse/user_files/tmp/{schema_name}/percent_{test_uuid}_%41é",
+        f"hash_{test_uuid}": f"/var/lib/clickhouse/user_files/tmp/{schema_name}/hash_{test_uuid}_x#y",
+    }
+
+    execute_multiple_spark_queries(
+        node1, [f"CREATE SCHEMA IF NOT EXISTS {schema_name}"], retry_on_timeout=True
+    )
+
+    def create_database():
+        node1.query(
+            f"create database {db_name} engine DataLakeCatalog('http://localhost:8080/api/2.1/unity-catalog') "
+            "settings warehouse = 'unity', catalog_type='unity', vended_credentials=false, "
+            f"allow_experimental_delta_kernel_rs=1, use_unity_catalog_v2={use_v2}",
+            settings={"allow_database_unity_catalog": "1"},
+        )
+
+    write_settings = {
+        "allow_database_unity_catalog": 1,
+        "allow_delta_lake_writes": 1,
+        "allow_delta_lake_create_table": 1,
+    }
+    create_database()
+    try:
+        for table_name, location in tables.items():
+            node1.query(
+                f"CREATE TABLE {db_name}.`{schema_name}.{table_name}` (id Int32) ENGINE = DeltaLakeLocal('{location}')",
+                settings=write_settings,
+            )
+            node1.query(
+                f"INSERT INTO {db_name}.`{schema_name}.{table_name}` VALUES (1), (2)",
+                settings=write_settings,
+            )
+            assert (
+                node1.query(
+                    f"SELECT count() FROM {db_name}.`{schema_name}.{table_name}`",
+                    settings=write_settings,
+                ).strip()
+                == "2"
+            )
+            assert (
+                node1.query(
+                    f"SELECT arraySort(groupArray(id)) FROM {db_name}.`{schema_name}.{table_name}`",
+                    settings=write_settings,
+                ).strip()
+                == "[1,2]"
+            )
+
+        # A fresh database handle reads the locations back from Unity.
+        node1.query(f"DROP DATABASE {db_name}", settings=write_settings)
+        create_database()
+        for table_name in tables:
+            assert (
+                node1.query(
+                    f"SELECT count() FROM {db_name}.`{schema_name}.{table_name}`",
+                    settings=write_settings,
+                ).strip()
+                == "2"
+            )
+    finally:
+        node1.query(
+            f"DROP DATABASE IF EXISTS {db_name}",
+            settings={"allow_database_unity_catalog": 1},
+        )
+
+
+@pytest.mark.parametrize("use_v2", USE_V2_VALUES)
 def test_register_existing_delta_table_in_unity_catalog(started_cluster, use_v2):
     """
     Onboarding an *existing* Delta table (a `_delta_log` already on storage but not yet in the catalog) into
