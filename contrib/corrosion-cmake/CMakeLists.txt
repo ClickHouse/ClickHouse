@@ -581,9 +581,15 @@ function(clickhouse_config_crate_env target_name)
     # underscores in the target; the `cc` crate prefers the variant with dashes. The custom wrapper is the name of the
     # script, so that the `cc` crate still recognizes the compiler.
     if (RELATIVE_SOURCE_PATH_LAUNCHER)
+        # The `cc` crate reruns build scripts when `CC_<target>` changes. With RUST_BUILD_CACHE_DIR, the launcher is the
+        # script in the source directory, the same for every build directory, not the program built in it.
+        set(_rust_launcher "${RELATIVE_SOURCE_PATH_LAUNCHER}")
+        if (RUST_BUILD_CACHE_DIR)
+            set(_rust_launcher "${ClickHouse_SOURCE_DIR}/cmake/relative_source_path.sh")
+        endif()
         corrosion_set_env_vars(${target_name}
-            "CC_${Rust_CARGO_TARGET}=${RELATIVE_SOURCE_PATH_LAUNCHER} ${CMAKE_C_COMPILER}"
-            "CXX_${Rust_CARGO_TARGET}=${RELATIVE_SOURCE_PATH_LAUNCHER} ${CMAKE_CXX_COMPILER}"
+            "CC_${Rust_CARGO_TARGET}=${_rust_launcher} ${CMAKE_C_COMPILER}"
+            "CXX_${Rust_CARGO_TARGET}=${_rust_launcher} ${CMAKE_CXX_COMPILER}"
             "CC_KNOWN_WRAPPER_CUSTOM=relative_source_path"
             "CLICKHOUSE_BUILD_DIR=${CMAKE_BINARY_DIR}")
     endif()
