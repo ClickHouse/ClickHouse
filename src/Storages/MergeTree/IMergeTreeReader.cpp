@@ -30,6 +30,7 @@
 #include <Common/SipHash.h>
 #include <Common/typeid_cast.h>
 #include <Interpreters/inplaceBlockConversions.h>
+#include <Interpreters/createSubcolumnsExtractionActions.h>
 #include <Interpreters/getColumnFromBlock.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
@@ -41,6 +42,8 @@ namespace DB
 
 namespace MergeTreeSetting
 {
+    extern const MergeTreeSettingsBool enable_block_number_column;
+    extern const MergeTreeSettingsBool enable_block_offset_column;
     extern const MergeTreeSettingsBool share_nested_offsets;
 }
 
@@ -401,7 +404,7 @@ ColumnsDescription IMergeTreeReader::buildCombinedColumnsForDefaultExpressions()
     return combined_columns;
 }
 
-void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns & res_columns) const
+void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns & res_columns, const NameSet & unconverted_columns) const
 {
     try
     {
@@ -418,8 +421,10 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
         /// Defaults should be executed on full columns to get correct values for subcolumns.
         /// TODO: rewrite with columns interface. It will be possible after changes in ExpressionActions.
 
+        NameSet unconverted_names;
         auto it = original_requested_columns.begin();
-        for (size_t pos = 0; pos < num_columns; ++pos, ++it)
+        auto column_to_read = getColumns().begin();
+        for (size_t pos = 0; pos < num_columns; ++pos, ++it, ++column_to_read)
         {
             if (res_columns[pos])
             {
@@ -428,6 +433,8 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
                     full_requested_columns.emplace_back(it->name, it->type);
 
                 additional_columns.insert({res_columns[pos], it->type, it->name});
+                if (unconverted_columns.contains(column_to_read->getNameInStorage()))
+                    unconverted_names.insert(it->name);
             }
             else
             {
@@ -449,6 +456,66 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
 
         if (dag)
         {
+            /// A default may read a subcolumn of which only the parent column is in the block, see `injectRequiredColumnsRecursively`.
+            Block parents;
+            for (const auto & column : additional_columns)
+                if (column.column && !unconverted_names.contains(column.name))
+                    parents.insert(column);
+            /// With lightweight updates, patch parts are matched by sorting keys that `MergeTreeReadersChain::executeSortingKeyExpressions`
+            /// evaluates before conversions, without extracted subcolumns, so sorting-key defaults get none here either.
+            NameSet key_default_inputs;
+            if ((*storage_settings)[MergeTreeSetting::enable_block_number_column]
+                && (*storage_settings)[MergeTreeSetting::enable_block_offset_column])
+            {
+                /// The sorting-key columns and, transitively, the columns their defaults read: an earlier step may evaluate those.
+                /// A key may name a subcolumn (`e.k`) of a column that is requested whole, and the other way round.
+                NameSet key_columns;
+                Names key_columns_to_visit = storage_snapshot->metadata->getColumnsRequiredForSortingKey();
+                while (!key_columns_to_visit.empty())
+                {
+                    String name = std::move(key_columns_to_visit.back());
+                    key_columns_to_visit.pop_back();
+                    if (!key_columns.insert(name).second)
+                        continue;
+                    if (auto column = combined_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name))
+                        key_columns_to_visit.push_back(column->getNameInStorage());
+                    if (auto column_default = combined_columns.getDefault(name))
+                    {
+                        IdentifierNameSet identifiers;
+                        column_default->expression->collectIdentifierNames(identifiers);
+                        key_columns_to_visit.insert(key_columns_to_visit.end(), identifiers.begin(), identifiers.end());
+                    }
+                }
+                NameSet missing_key_names;
+                NamesAndTypesList missing_key_columns;
+                auto requested = original_requested_columns.begin();
+                for (size_t pos = 0; pos < num_columns; ++pos, ++requested)
+                {
+                    auto name_in_storage = requested->getNameInStorage();
+                    if (!res_columns[pos] && !additional_columns.has(name_in_storage)
+                        && (key_columns.contains(requested->name) || key_columns.contains(name_in_storage))
+                        && missing_key_names.emplace(name_in_storage).second)
+                        missing_key_columns.emplace_back(name_in_storage, requested->getTypeInStorage());
+                }
+                if (!missing_key_columns.empty())
+                {
+                    auto key_dag = DB::evaluateMissingDefaults(
+                        additional_columns, missing_key_columns, combined_columns, context_copy, /*save_unneeded_columns=*/ false);
+                    if (key_dag)
+                        for (const auto & name : key_dag->getRequiredColumnsNames())
+                            key_default_inputs.insert(name);
+                }
+            }
+            Names missing_inputs;
+            for (const auto & name : dag->getRequiredColumnsNames())
+            {
+                const auto * column = additional_columns.findByName(name);
+                if ((!column || !column->column) && !key_default_inputs.contains(name))
+                    missing_inputs.push_back(name);
+            }
+            auto extracting_subcolumns_dag
+                = createSubcolumnsExtractionActions(parents, missing_inputs, context_copy, &combined_columns);
+            dag = ActionsDAG::merge(std::move(extracting_subcolumns_dag), std::move(*dag));
             dag->addMaterializingOutputActions(/*materialize_sparse=*/ false);
             auto actions = std::make_shared<ExpressionActions>(
                 std::move(*dag),
