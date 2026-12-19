@@ -67,8 +67,8 @@ protected:
     /// `intermediate_header`.
     std::vector<std::optional<Field>> constant_key_values; // STYLE_CHECK_ALLOW_STD_CONTAINERS
     std::vector<std::optional<Field>> constant_key_values_by_column; // STYLE_CHECK_ALLOW_STD_CONTAINERS
-    /// Whether the empty-input synthesis enumerates the constant-only grouping levels (the new
-    /// analyzer keeps constant keys; the legacy one drops them into keyless aggregation).
+    /// Whether the empty-input synthesis enumerates the constant-only grouping levels (the
+    /// analyzer keeps constant keys; the legacy analyzer drops them into keyless aggregation).
     bool synthesize_constant_levels = false;
 
     /// The number of GROUP BY keys that the analyzer removed as constants before this step.

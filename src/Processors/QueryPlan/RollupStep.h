@@ -53,7 +53,7 @@ private:
     /// old analyzer sets it, and the plans it builds are not serialized.
     size_t removed_constant_keys = 0;
     /// Whether the empty-input synthesis enumerates the constant-only grouping levels
-    /// (the new analyzer keeps constant keys; the legacy one drops them into keyless sets).
+    /// (the analyzer keeps constant keys; the legacy analyzer drops them into keyless sets).
     bool synthesize_constant_levels = false;
 };
 
