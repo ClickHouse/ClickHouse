@@ -14,6 +14,7 @@
 #include <Parsers/parseQuery.h>
 #include <base/insertAtEnd.h>
 #include <Common/escapeForFileName.h>
+#include <Common/FailPoint.h>
 #include <Common/quoteString.h>
 #include <Common/setThreadName.h>
 #include <Common/threadPoolCallbackRunner.h>
@@ -32,6 +33,12 @@ namespace ErrorCodes
 extern const int BACKUP_ENTRY_NOT_FOUND;
 extern const int CANNOT_RESTORE_TABLE;
 extern const int CANNOT_RESTORE_DATABASE;
+extern const int FAULT_INJECTED;
+}
+
+namespace FailPoints
+{
+extern const char backup_metadata_finder_fail_to_track_task[];
 }
 
 BackupMetadataFinder::BackupMetadataFinder(
@@ -67,7 +74,7 @@ void BackupMetadataFinder::waitFutures(bool throw_if_error)
 
     for (;;)
     {
-        std::vector<std::future<void>> futures_to_wait;
+        ListWithMemoryTracking<std::future<void>> futures_to_wait;
         {
             std::lock_guard lock{mutex};
             std::swap(futures_to_wait, futures);
@@ -114,6 +121,13 @@ void BackupMetadataFinder::schedule(std::function<void()> && task_, ThreadName t
 
     checkIsQueryCancelled();
 
+    /// Allocate the place for the future before scheduling: a task the pool accepted has to be tracked, so that it is waited for.
+    ListWithMemoryTracking<std::future<void>> new_future(1);
+    fiu_do_on(FailPoints::backup_metadata_finder_fail_to_track_task,
+    {
+        throw Exception(ErrorCodes::FAULT_INJECTED, "Failpoint backup_metadata_finder_fail_to_track_task is triggered");
+    });
+
     auto future = scheduleFromThreadPoolUnsafe<void>(
         [this, task = std::move(task_)]() mutable
         {
@@ -126,8 +140,9 @@ void BackupMetadataFinder::schedule(std::function<void()> && task_, ThreadName t
         thread_pool,
         thread_name_);
 
+    new_future.front() = std::move(future);
     std::lock_guard lock{mutex};
-    futures.push_back(std::move(future));
+    futures.splice(futures.end(), new_future);
 }
 
 void BackupMetadataFinder::checkIsQueryCancelled() const
@@ -384,7 +399,7 @@ void BackupMetadataFinder::findTableInBackupImpl(
 }
 
 void BackupMetadataFinder::findDatabaseInBackup(
-    const String & database_name_in_backup, const std::set<DatabaseAndTableName> & except_table_names)
+    const String & database_name_in_backup, const SetWithMemoryTracking<DatabaseAndTableName> & except_table_names)
 {
     schedule(
         [this, database_name_in_backup, except_table_names]() { findDatabaseInBackupImpl(database_name_in_backup, except_table_names); },
@@ -392,7 +407,7 @@ void BackupMetadataFinder::findDatabaseInBackup(
 }
 
 void BackupMetadataFinder::findDatabaseInBackupImpl(
-    const String & database_name_in_backup, const std::set<DatabaseAndTableName> & except_table_names)
+    const String & database_name_in_backup, const SetWithMemoryTracking<DatabaseAndTableName> & except_table_names)
 {
     std::optional<String> metadata_path;
     std::unordered_set<String> table_names_in_backup;
@@ -494,7 +509,7 @@ void BackupMetadataFinder::findDatabaseInBackupImpl(
 }
 
 void BackupMetadataFinder::findEverythingInBackup(
-    const std::set<String> & except_database_names, const std::set<DatabaseAndTableName> & except_table_names)
+    const SetWithMemoryTracking<String> & except_database_names, const SetWithMemoryTracking<DatabaseAndTableName> & except_table_names)
 {
     std::unordered_set<String> database_names_in_backup;
 

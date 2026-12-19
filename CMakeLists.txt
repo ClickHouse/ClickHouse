@@ -62,7 +62,11 @@ include (cmake/utils.cmake)
 macro (export)
 endmacro ()
 
-set(CMAKE_EXPORT_COMPILE_COMMANDS 1) # Write compile_commands.json
+# Write compile_commands.json, unless it is disabled with -DCMAKE_EXPORT_COMPILE_COMMANDS=OFF to generate faster.
+# CMake always defines the variable in the cache, empty if it is not given.
+if ("${CMAKE_EXPORT_COMPILE_COMMANDS}" STREQUAL "")
+    set(CMAKE_EXPORT_COMPILE_COMMANDS 1)
+endif()
 set(CMAKE_LINK_DEPENDS_NO_SHARED 1) # Do not relink all depended targets on .so
 
 # Enable the ability to organize targets into hierarchies of "folders" for capable GUI-based IDEs.
@@ -75,6 +79,8 @@ if (NOT EXISTS "${ClickHouse_SOURCE_DIR}/contrib/sysroot/README.md")
 endif ()
 
 option(ENABLE_CHECK_HEAVY_BUILDS "Don't allow C++ translation units to compile too long or to take too much memory while compiling." OFF)
+# The compiler launchers as a program instead of scripts (sets COMPILER_LAUNCHER_DIR).
+include (cmake/compiler_launcher.cmake)
 if (ENABLE_CHECK_HEAVY_BUILDS)
     enable_heavy_build_check_if_needed()
 endif ()
@@ -366,8 +372,12 @@ if (ENABLE_BUILD_PATH_MAPPING)
     # the source directory through the link `.clickhouse-source` (see the script): the same wherever the build directory is.
     file (REMOVE "${CMAKE_BINARY_DIR}/.clickhouse-source")
     file (CREATE_LINK "${PROJECT_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/.clickhouse-source" SYMBOLIC)
-    set (RELATIVE_SOURCE_PATH_LAUNCHER "${PROJECT_SOURCE_DIR}/cmake/relative_source_path.sh")
-    if (NOT USING_DUMMY_LAUNCHERS AND NOT CMAKE_CXX_COMPILER_LAUNCHER MATCHES "/cmake/relative_source_path.sh")
+    if (COMPILER_LAUNCHER_DIR)
+        set (RELATIVE_SOURCE_PATH_LAUNCHER "${COMPILER_LAUNCHER_DIR}/relative_source_path")
+    else ()
+        set (RELATIVE_SOURCE_PATH_LAUNCHER "${PROJECT_SOURCE_DIR}/cmake/relative_source_path.sh")
+    endif ()
+    if (NOT USING_DUMMY_LAUNCHERS AND NOT CMAKE_CXX_COMPILER_LAUNCHER MATCHES "/relative_source_path(\\.sh)?(;|$)")
         set (CMAKE_CXX_COMPILER_LAUNCHER "${RELATIVE_SOURCE_PATH_LAUNCHER}" ${CMAKE_CXX_COMPILER_LAUNCHER})
         set (CMAKE_C_COMPILER_LAUNCHER "${RELATIVE_SOURCE_PATH_LAUNCHER}" ${CMAKE_C_COMPILER_LAUNCHER})
         # The heavy build check (ENABLE_CHECK_HEAVY_BUILDS, on in CI) is already on and restores the launcher it saved
@@ -565,6 +575,10 @@ elseif (OS_WINDOWS)
     # has no equivalent of the `.gnu_debuglink` arrangement the Linux packages use to carry it in a
     # separate file. A crash therefore symbolizes to module and offset rather than to file and line.
     set (DEBUG_INFO_FLAGS "-g0")
+elseif (ENABLE_FUZZING)
+    # Every fuzzer links its own copy of the debug info, and sanitizer and libFuzzer reports need
+    # only the line tables.
+    set (DEBUG_INFO_FLAGS "-g1")
 endif()
 
 # OMIT_HEAVY_DEBUG_SYMBOLS gives the heavy targets -g1, which comes after the build type's flags. In a build
@@ -658,9 +672,10 @@ set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fstrict-vtable-pointers")
 # Do not remove this after that bug is fixed: our own code reaches `unreachable` too when a place marked unreachable
 # (`__builtin_unreachable`, `std::unreachable`) is reached by mistake, for example after a call that was expected not to
 # return, and stopping there is better than continuing with wrong results.
+# Compile-only: CMAKE_*_FLAGS also reach the link step, where clang warns that `-mllvm` is unused.
+# The C/C++ code of Rust crates gets them in contrib/corrosion-cmake.
 set (TRAP_UNREACHABLE_FLAGS "-mllvm -trap-unreachable -mllvm -no-trap-after-noreturn")
-set (CMAKE_C_FLAGS "${CMAKE_C_FLAGS} ${TRAP_UNREACHABLE_FLAGS}")
-set (CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${TRAP_UNREACHABLE_FLAGS}")
+add_compile_options ("$<$<COMPILE_LANGUAGE:C,CXX>:SHELL:${TRAP_UNREACHABLE_FLAGS}>")
 
 # CFI requires ThinLTO. Validate here, after ENABLE_THINLTO has been resolved by
 # the option() call above. sanitize.cmake is included earlier (before the option()
@@ -779,7 +794,7 @@ if (ENABLE_THINLTO AND NOT ENABLE_TESTS AND NOT SANITIZE)
         else ()
             set (CFI_FLAGS "-fsanitize=cfi -fno-sanitize-recover=cfi -fsanitize-trap=cfi")
         endif ()
-        set (CFI_FLAGS "${CFI_FLAGS} -fsanitize-ignorelist=${PROJECT_SOURCE_DIR}/cmake/cfi-ignorelist.txt")
+        set (CFI_FLAGS "${CFI_FLAGS} -fno-sanitize-ignorelist -fsanitize-ignorelist=${PROJECT_SOURCE_DIR}/cmake/cfi-ignorelist.txt")
         # Encode integer types by size, as `-Zsanitizer-cfi-normalize-integers` does for Rust: the type ids of an
         # indirect call between C or C++ and Rust then match (the Rust code is checked in the same link, see
         # contrib/corrosion-cmake).
@@ -1039,7 +1054,7 @@ endif()
 # Sets dummy launchers to suppress linking. Used for clang-tidy builds.
 enable_dummy_launchers_if_needed()
 
-if (NOT ENABLE_JEMALLOC)
+if (NOT ENABLE_JEMALLOC AND NOT SANITIZE)
     message (WARNING "Non default allocator is disabled. This is not recommended for production builds.")
 endif ()
 
@@ -1192,15 +1207,14 @@ if (FUZZER)
                 message(STATUS "${target} instrumented with fuzzer")
                 target_link_libraries(${target} PUBLIC ch_contrib::fuzzer)
                 # Every fuzzer statically links the whole of ClickHouse with its own copy of the
-                # ASan-instrumented DWARF: ~5 GiB per binary, more than 80% of it `.debug_*`. Thirty
-                # of them exceed the CI runner disk while linking the last ones, so keep the debug
-                # sections compressed in the linked binary (2.5-3x smaller; the object files are
-                # already `-gz=zlib`, gated by the same option). `llvm-symbolizer`, which ASan and
+                # DWARF (line tables, see `DEBUG_INFO_FLAGS`), so keep the debug sections compressed
+                # in the linked binary (the object files are already `-gz=zlib`, gated by the same
+                # option). `llvm-symbolizer`, which ASan and
                 # libFuzzer use for reports, reads compressed sections transparently; the in-process
                 # `Dwarf` reader skips them, which only costs line numbers in ClickHouse's own traces.
                 # Unlike the compiler, a linker built without zlib does not ignore the option, it fails:
                 # configure the fuzzers with -DCOMPRESS_DEBUG_SECTIONS=OFF for such a toolchain.
-                if (LINKER_IS_LLD AND COMPRESS_DEBUG_SECTIONS)
+                if (LINKER_IS_LLD AND COMPRESS_DEBUG_SECTIONS AND NOT STRIP_DEBUG_SYMBOLS_AT_LINK)
                     target_link_options(${target} PRIVATE "-Wl,--compress-debug-sections=zlib")
                 endif ()
                 # Add to fuzzers bundle

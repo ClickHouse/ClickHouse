@@ -20,18 +20,21 @@ using namespace DecimalComparisonHelper;
     M(UInt64) \
     M(UInt128) \
     M(UInt256) \
+    M(UInt512) \
     M(Int8) \
     M(Int16) \
     M(Int32) \
     M(Int64) \
     M(Int128) \
-    M(Int256)
+    M(Int256) \
+    M(Int512)
 
 #define FOR_DECIMAL_TYPES(M) \
     M(Decimal32) \
     M(Decimal64) \
     M(Decimal128) \
     M(Decimal256) \
+    M(Decimal512) \
     M(DateTime64) \
     M(Time64)
 
@@ -239,6 +242,8 @@ ColumnPtr compareDecimalColumns(
             return compareAs<Int128>(kernels.compare_int128, *left.column, left_argument, *right.column, right_argument, check_overflow);
         case 32:
             return compareAs<Int256>(kernels.compare_int256, *left.column, left_argument, *right.column, right_argument, check_overflow);
+        case 64:
+            return compareAs<Int512>(kernels.compare_int512, *left.column, left_argument, *right.column, right_argument, check_overflow);
         default:
             throwWrongColumn();
     }
