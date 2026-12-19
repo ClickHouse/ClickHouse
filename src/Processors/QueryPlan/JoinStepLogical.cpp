@@ -706,11 +706,7 @@ JoinStepLogical::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & un
     std::erase_if(new_actions_after_join, [&](const auto * action) { return !remaining_nodes.contains(action); });
     actions_after_join = std::move(new_actions_after_join);
 
-    for (size_t side = 0; side < 2; ++side)
-        for (const auto & column : to_consume[side])
-            expression_actions.addInput(column.name, column.type, side);
-
-    /// Update source mapping since nodes may have been removed.
+    /// Drop the sources of the removed nodes before a node is added: a new node can get the address of a removed one.
     {
         JoinExpressionActions::NodeToSourceMapping node_sources;
         for (const auto & node : actions_dag.getNodes())
@@ -720,6 +716,10 @@ JoinStepLogical::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & un
         }
         expression_actions.resetNodeSources(std::move(node_sources));
     }
+
+    for (size_t side = 0; side < 2; ++side)
+        for (const auto & column : to_consume[side])
+            expression_actions.addInput(column.name, column.type, side);
 
     RemoveUnusedColumnsResult result;
     result.dropped_output_positions = dropped_positions;
