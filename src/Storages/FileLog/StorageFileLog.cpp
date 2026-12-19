@@ -138,7 +138,8 @@ private:
         if (file_log.file_infos.file_names.empty())
         {
             LOG_WARNING(file_log.log, "There is a idle table named {}, no files need to parse.", getName());
-            return Pipe(std::make_unique<NullSource>(std::make_shared<const Block>(storage_snapshot->getSampleBlockForColumns(column_names))));
+            return Pipe(
+                std::make_unique<NullSource>(std::make_shared<const Block>(storage_snapshot->getSampleBlockForColumns(column_names))));
         }
 
         auto modified_context = configureContext(getContext(), *file_log.filelog_settings);
