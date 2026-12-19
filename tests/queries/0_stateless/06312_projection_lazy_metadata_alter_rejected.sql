@@ -7,6 +7,7 @@ DROP TABLE IF EXISTS t_json;
 DROP TABLE IF EXISTS t_tuple;
 DROP TABLE IF EXISTS t_allowed;
 DROP TABLE IF EXISTS t_default;
+DROP TABLE IF EXISTS t_stored;
 
 SELECT '--- JSON';
 CREATE TABLE t_json (id UInt64, j JSON(a String), PROJECTION p (SELECT id, sum(length(toJSONString(j))) AS s GROUP BY id))
@@ -41,13 +42,26 @@ ALTER TABLE t_default MODIFY COLUMN x Tuple(a String, b UInt8) SETTINGS allow_me
 SELECT groupArray(s) FROM (SELECT sum(h) AS s FROM t_default GROUP BY id ORDER BY id) SETTINGS force_optimize_projection = 1;
 SELECT groupArray(s) FROM (SELECT sum(h) AS s FROM t_default GROUP BY id ORDER BY id) SETTINGS optimize_use_projections = 0;
 
--- A projection that stores the column as is is kept.
+-- A projection that stores the column as is, for a part written before the column: the part takes the default of the new type.
+SELECT '--- stored';
+CREATE TABLE t_stored (id UInt64)
+ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
+INSERT INTO t_stored SELECT number FROM numbers(3);
+ALTER TABLE t_stored ADD COLUMN j JSON(a String);
+ALTER TABLE t_stored ADD PROJECTION p (SELECT id, j ORDER BY id);
+ALTER TABLE t_stored MATERIALIZE PROJECTION p SETTINGS mutations_sync = 2;
+ALTER TABLE t_stored MODIFY COLUMN j JSON(a Nullable(String)) SETTINGS enable_json_lazy_type_hints = 1; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_stored MODIFY COLUMN j JSON(a Nullable(String)) SETTINGS enable_json_lazy_type_hints = 0, mutations_sync = 2;
+SELECT groupArray(toJSONString(j)) FROM (SELECT j FROM t_stored WHERE id >= 0 ORDER BY id) SETTINGS force_optimize_projection = 1, optimize_read_in_order = 0;
+SELECT groupArray(toJSONString(j)) FROM (SELECT j FROM t_stored WHERE id >= 0 ORDER BY id) SETTINGS optimize_use_projections = 0;
+
+-- A projection that does not read the column is kept.
 SELECT '--- allowed';
 CREATE TABLE t_allowed
 (
     id UInt64,
     t Tuple(a String),
-    PROJECTION p_stored (SELECT id, t ORDER BY id)
+    PROJECTION p_other (SELECT id, count() GROUP BY id)
 )
 ENGINE = MergeTree ORDER BY id;
 INSERT INTO t_allowed SELECT number, tuple('x') FROM numbers(3);
@@ -59,3 +73,4 @@ DROP TABLE t_json;
 DROP TABLE t_tuple;
 DROP TABLE t_allowed;
 DROP TABLE t_default;
+DROP TABLE t_stored;

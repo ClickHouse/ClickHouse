@@ -8095,16 +8095,14 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                 /// A column of the projection computed from the changed (sub)column, as `sum(length(toJSONString(j)))` when a type
                 /// hint of `j` changes, keeps the old values. So does a column that the projection reads and that a part computes
                 /// from its default, as `h` of `h UInt64 DEFAULT length(toJSONString(j))` added after the part was written: the part
-                /// computes it with the new type. The table does not know which parts store which columns, so it assumes a part
-                /// that stores none of them but the changed column, like `AlterCommand::getMutationStageDecision`. A projection
-                /// that stores the changed column as is converts it when read, like the table. A full mutation rebuilds the
-                /// projection.
+                /// computes it with the new type. So does even a projection that stores the changed column as is, for a part that
+                /// does not store it: the part takes the default of the new type, as `{"a":null}` of `JSON(a Nullable(String))`,
+                /// and the projection converts the default of the old type, `{"a":""}`. The table does not know which parts store
+                /// which columns, so it assumes a part that stores none, like `AlterCommand::getMutationStageDecision`. A full
+                /// mutation rebuilds the projection.
                 const bool computes_from_changed = !uses_changed
                     && MutationsInterpreter::projectionComputesFromColumn(
-                        projection,
-                        command.column_name,
-                        old_columns_desc,
-                        [&](const String & name) { return name != command.column_name; });
+                        projection, command.column_name, old_columns_desc, [](const String &) { return true; });
 
                 if (!uses_changed && !computes_from_changed)
                     continue;
