@@ -694,8 +694,10 @@ bool SocketImpl::pollImpl(Poco::Timespan& remainingTime, int mode)
 	do
 	{
 		struct timeval tv;
-		tv.tv_sec  = (long) remainingTime.totalSeconds();
-		tv.tv_usec = (long) remainingTime.useconds();
+		/// `totalSeconds()` returns a 32-bit int, which would overflow for large timeouts.
+		const Poco::Timespan::TimeDiff total_usec = remainingTime.totalMicroseconds();
+		tv.tv_sec  = (long) std::min(total_usec / 1000000, static_cast<Poco::Timespan::TimeDiff>(std::numeric_limits<long>::max()));
+		tv.tv_usec = (long) (total_usec % 1000000);
 		Poco::Timestamp start;
 		rc = ::select(int(sockfd) + 1, &fdRead, &fdWrite, &fdExcept, &tv);
 		if (rc < 0 && (errorCode = lastError()) == POCO_EINTR)
@@ -1062,8 +1064,10 @@ void SocketImpl::setOption(int level, int option, const Poco::Timespan& value)
 	setRawOption(level, option, &timeout, sizeof(timeout));
 #else
 	struct timeval tv;
-	tv.tv_sec  = (long) value.totalSeconds();
-	tv.tv_usec = (long) value.useconds();
+	/// `totalSeconds()` returns a 32-bit int, which would overflow for large timeouts.
+	const Poco::Timespan::TimeDiff total_usec = value.totalMicroseconds();
+	tv.tv_sec  = (long) std::min(total_usec / 1000000, static_cast<Poco::Timespan::TimeDiff>(std::numeric_limits<long>::max()));
+	tv.tv_usec = (long) (total_usec % 1000000);
 
 	setRawOption(level, option, &tv, sizeof(tv));
 #endif
