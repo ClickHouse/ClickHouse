@@ -12,16 +12,31 @@ from helpers.mock_servers import start_mock_servers
 
 cluster = ClickHouseCluster(__file__)
 node = cluster.add_instance("node")
+# Allows the default metadata service host; `remote_url_allow_hosts` stops the token request before it is sent.
+default_metadata_node = cluster.add_instance(
+    "default_metadata_node",
+    main_configs=[
+        "configs/remote_url_allow_hosts.xml",
+        "configs/default_metadata_service_host.xml",
+    ],
+)
 # Only `node` (where the mock runs) is allowed, so a token endpoint on any other host must be rejected.
 restricted_node = cluster.add_instance(
     "restricted_node", main_configs=["configs/remote_url_allow_hosts.xml"]
 )
 # Gets a service account key in its server `<s3>` endpoint config at test time.
 server_key_node = cluster.add_instance("server_key_node")
+# The only instance that may ask a Google metadata service for a token: the one that the mock imitates on `node`.
+metadata_node = cluster.add_instance(
+    "metadata_node", main_configs=["configs/biglake_metadata_service_hosts.xml"]
+)
 
 MOCK_PORT = 8939
+# The port of the Google metadata service is not configurable.
+METADATA_PORT = 80
 SA_CLIENT_EMAIL = "tester@example-project.iam.gserviceaccount.com"
 SA_TOKEN = "test-sa-token"
+METADATA_TOKEN = "test-metadata-token"
 PROJECT = "test-project"
 CLOUD_PLATFORM_SCOPE = "https://www.googleapis.com/auth/cloud-platform"
 
@@ -41,7 +56,7 @@ def started_cluster():
         start_mock_servers(
             cluster,
             os.path.dirname(__file__),
-            [("biglake_mock_server.py", "node", MOCK_PORT)],
+            [("biglake_mock_server.py", "node", MOCK_PORT, [str(METADATA_PORT)])],
         )
         yield cluster
     finally:
@@ -175,6 +190,51 @@ def test_service_account_token_renewal():
     mock_ctl("/__reset__")
 
 
+def test_metadata_service_auth():
+    """Without a key and without an ADC triple, the token comes from the Google metadata service, that is, the
+    identity of the server: the creator of the database opts in, and the server config allows the host."""
+    mock_ctl("/__reset__")
+    metadata_node.query("DROP DATABASE IF EXISTS biglake_metadata")
+    metadata_node.query(
+        f"""
+        CREATE DATABASE biglake_metadata
+        ENGINE = DataLakeCatalog('http://node:{MOCK_PORT}/iceberg')
+        SETTINGS catalog_type = 'biglake', warehouse = 'gs://bucket', google_project_id = '{PROJECT}',
+            google_metadata_service = 'node', google_service_account = 'default'
+        """,
+        settings={
+            "allow_database_iceberg": 1,
+            "s3_allow_server_credentials_in_user_queries": 1,
+        },
+    )
+    assert metadata_node.query("SHOW TABLES FROM biglake_metadata") == ""
+
+    stats = json.loads(mock_ctl("/__stats__"))
+
+    # The metadata service got requests only for the token of the service account, with the header that it requires.
+    assert stats["metadata_requests"]
+    for request in stats["metadata_requests"]:
+        assert request == {
+            "path": "/computeMetadata/v1/instance/service-accounts/default/token",
+            "flavor": "Google",
+        }
+    # No token came from the OAuth 2.0 token endpoint.
+    assert stats["assertions"] == []
+
+    # Every catalog request carried the token of the metadata service and the project.
+    requests = stats["catalog_requests"]
+    assert {r["path"] for r in requests} >= {
+        "/iceberg/v1/config",
+        "/iceberg/v1/namespaces",
+    }
+    for request in requests:
+        assert request["authorization"] == f"Bearer {METADATA_TOKEN}"
+        assert request["user_project"] == PROJECT
+
+    metadata_node.query("DROP DATABASE biglake_metadata")
+    mock_ctl("/__reset__")
+
+
 def test_token_endpoint_rejects_assertion():
     node.query("DROP DATABASE IF EXISTS biglake_sa_unknown")
     _, error = create_database(
@@ -186,6 +246,52 @@ def test_token_endpoint_rejects_assertion():
     assert "Failed to obtain GCP access token" in error
     # The reason given by the token endpoint is part of the error.
     assert "unknown service account" in error
+
+
+def test_metadata_service_defaults():
+    """Without a key and without an ADC triple, the token is requested from `metadata.google.internal` for the
+    `default` service account, unless the settings name another host or account."""
+
+    def request_token(name, extra_settings=""):
+        default_metadata_node.query(f"DROP DATABASE IF EXISTS {name}")
+        _, error = default_metadata_node.query_and_get_answer_with_error(
+            f"""
+            CREATE DATABASE {name}
+            ENGINE = DataLakeCatalog('http://node:{MOCK_PORT}/iceberg')
+            SETTINGS catalog_type = 'biglake', warehouse = 'gs://bucket', google_project_id = '{PROJECT}' {extra_settings}
+            """,
+            settings={
+                "allow_database_iceberg": 1,
+                "s3_allow_server_credentials_in_user_queries": 1,
+            },
+        )
+        return error
+
+    error = request_token("biglake_metadata_default")
+    assert "UNACCEPTABLE_URL" in error
+    assert "metadata.google.internal:80" in error
+    assert default_metadata_node.contains_in_log(
+        "Requesting Google Cloud access token from metadata service: "
+        "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token"
+    )
+
+    error = request_token(
+        "biglake_metadata_explicit",
+        ", google_metadata_service = 'metadata.google.internal', google_service_account = 'explicit-account'",
+    )
+    assert "UNACCEPTABLE_URL" in error
+    assert default_metadata_node.contains_in_log(
+        "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/explicit-account/token"
+    )
+
+    error = request_token(
+        "biglake_metadata_other_host", ", google_metadata_service = '169.254.169.254'"
+    )
+    assert "BAD_ARGUMENTS" in error
+    assert (
+        "google_metadata_service host `169.254.169.254` is not in the server-side allow-list"
+        in error
+    )
 
 
 def test_token_endpoint_must_be_allowed():

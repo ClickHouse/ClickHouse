@@ -1004,6 +1004,46 @@ TEST(AccessRights, PartialRevokeWithWildcard)
     ASSERT_EQ(root.toString(), "GRANT SELECT ON *.*, REVOKE SELECT ON internal*.*, GRANT SELECT ON internal_public.*");
 }
 
+TEST(AccessRights, GrantableRightsWithoutRevokedGrantOption)
+{
+    /// `getGrantableRights` is what GRANT CURRENT GRANTS and RESTORE may hand out.
+    AccessRights root;
+    root.grantWithGrantOption(AccessType::SELECT);
+    root.revokeGrantOption(AccessType::SELECT, "db", "secret");
+    ASSERT_TRUE(root.isGranted(AccessType::SELECT, "db", "secret"));
+    ASSERT_FALSE(root.hasGrantOption(AccessType::SELECT, "db", "secret"));
+
+    AccessRights grantable = root.getGrantableRights();
+    ASSERT_FALSE(grantable.isGranted(AccessType::SELECT, "db", "secret"));
+    ASSERT_FALSE(grantable.hasGrantOption(AccessType::SELECT, "db", "secret"));
+    ASSERT_TRUE(grantable.hasGrantOption(AccessType::SELECT, "db", "other"));
+    ASSERT_EQ(grantable.toString(), "GRANT SELECT ON *.* WITH GRANT OPTION, REVOKE SELECT ON db.secret");
+
+    /// GRANT CURRENT GRANTS(SELECT ON *.*)
+    AccessRights rights;
+    rights.grant(AccessType::SELECT);
+    rights.makeIntersection(grantable);
+    ASSERT_FALSE(rights.isGranted(AccessType::SELECT, "db", "secret"));
+    ASSERT_TRUE(rights.isGranted(AccessType::SELECT, "db", "other"));
+
+    root = {};
+    root.grantWildcardWithGrantOption(AccessType::SELECT, "db");
+    root.revokeWildcardGrantOption(AccessType::SELECT, "dbx");
+    grantable = root.getGrantableRights();
+    ASSERT_FALSE(grantable.isGranted(AccessType::SELECT, "dbx1"));
+    ASSERT_TRUE(grantable.hasGrantOption(AccessType::SELECT, "db1"));
+
+    /// A right granted again without the grant option is not grantable either.
+    root = {};
+    root.grantWithGrantOption(AccessType::INSERT);
+    root.revoke(AccessType::INSERT, "db", "t");
+    root.grant(AccessType::INSERT, "db");
+    grantable = root.getGrantableRights();
+    ASSERT_TRUE(root.isGranted(AccessType::INSERT, "db", "t"));
+    ASSERT_FALSE(grantable.isGranted(AccessType::INSERT, "db", "t"));
+    ASSERT_TRUE(grantable.hasGrantOption(AccessType::INSERT, "db", "other"));
+}
+
 TEST(AccessRights, WildcardGrantOptionInteractions)
 {
     AccessRights root;
@@ -1522,4 +1562,41 @@ TEST(AccessRightsElementsSerialization, PreciseAvoidsBackwardCompatibleWidening)
     AccessRightsElements deny_all;
     ASSERT_EQ(deny_all.toStringPrecise(), "USAGE ON *.*");
     ASSERT_NE(deny_all.toStringPrecise(), read_file.toStringPrecise());
+}
+
+TEST(AccessRights, OperationsOnDeepTrees)
+{
+    /// Each column name is a prefix of the next one, so the tree is as deep as the longest name.
+    Strings all_columns;
+    Strings even_columns;
+    for (size_t i = 1; i <= 32; ++i)
+    {
+        all_columns.push_back(String(i, 'a'));
+        if (i % 2 == 0)
+            even_columns.push_back(all_columns.back());
+    }
+
+    AccessRights lhs;
+    lhs.grant(AccessType::SELECT, "db", "tb", all_columns);
+    AccessRights rhs;
+    rhs.grant(AccessType::SELECT, "db", "tb", even_columns);
+    rhs.grant(AccessType::INSERT, "db", "tb", all_columns);
+
+    AccessRights union_rights = lhs;
+    union_rights.makeUnion(rhs);
+    AccessRights intersection = lhs;
+    intersection.makeIntersection(rhs);
+    AccessRights difference = lhs;
+    difference.makeDifference(rhs);
+
+    for (size_t i = 1; i <= 32; ++i)
+    {
+        String column(i, 'a');
+        ASSERT_TRUE(union_rights.isGranted(AccessType::SELECT, "db", "tb", column));
+        ASSERT_TRUE(union_rights.isGranted(AccessType::INSERT, "db", "tb", column));
+        ASSERT_EQ(intersection.isGranted(AccessType::SELECT, "db", "tb", column), i % 2 == 0);
+        ASSERT_FALSE(intersection.isGranted(AccessType::INSERT, "db", "tb", column));
+        ASSERT_EQ(difference.isGranted(AccessType::SELECT, "db", "tb", column), i % 2 == 1);
+        ASSERT_FALSE(difference.isGranted(AccessType::INSERT, "db", "tb", column));
+    }
 }
