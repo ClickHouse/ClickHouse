@@ -444,6 +444,26 @@ static bool tryExecuteCondition(const ExpressionActions & actions, Block & block
     }
 }
 
+/// Whether the condition can be true for a value of `block`.
+static bool mayBeTrueOnValues(const ExpressionActions & actions, const String & output_column_name, Block block)
+{
+    const size_t size = block.rows();
+    if (!tryExecuteCondition(actions, block))
+        return true;
+
+    const auto & column = block.getByName(output_column_name).column;
+    const bool nullable = column->isNullable();
+
+    for (size_t i = 0; i < size; ++i)
+        /// The first part of the condition checks if any of them pass the filter.
+        /// The second part of the conditions checks if column is nullable, in that case there is no need to check null map since filter function possibly handles null values.
+        /// Only in case the column is not nullable, check the null map.
+        if ((column->get64(i) & 1) && (nullable || !column->isNullAt(i)))
+            return true;
+
+    return false;
+}
+
 bool MergeTreeIndexConditionSet::mayBeTrueOnGranule(const MergeTreeIndexGranulePtr & idx_granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const
 {
     if (isUseless())
@@ -458,21 +478,7 @@ bool MergeTreeIndexConditionSet::mayBeTrueOnGranule(const MergeTreeIndexGranuleP
     if (!condition.checkInHyperrectangle(granule.set_hyperrectangle, index_data_types, {}, update_partial_disjunction_result_fn).can_be_true)
         return false;
 
-    Block result = granule.block;
-    if (!tryExecuteCondition(*actions, result))
-        return true;
-
-    const auto & column = result.getByName(actions_output_column_name).column;
-    const bool nullable = column->isNullable();
-
-    for (size_t i = 0; i < size; ++i)
-        /// The first part of the condition checks if any of them pass the filter.
-        /// The second part of the conditions checks if column is nullable, in that case there is no need to check null map since filter function possibly handles null values.
-        /// Only in case the column is not nullable, check the null map.
-        if ((column->get64(i) & 1) && (nullable || !column->isNullAt(i)))
-            return true;
-
-    return false;
+    return mayBeTrueOnValues(*actions, actions_output_column_name, granule.block);
 }
 
 std::string MergeTreeIndexConditionSet::getDescription() const
@@ -515,7 +521,7 @@ MergeTreeIndexConditionSet::FilteredGranules MergeTreeIndexConditionSet::getPoss
     Block block = granules.block;
     size_t block_size = block.rows();
 
-    /// Sorted. Granules dropped by the hyperrectangle check; their values are removed from `block`.
+    /// Sorted. Granules dropped by the hyperrectangle check (their values are removed from `block`) or by their own values.
     VectorWithMemoryTracking<size_t> dropped_granules;
 
     /// Condition is useless (does not allow using the index)
@@ -584,15 +590,37 @@ MergeTreeIndexConditionSet::FilteredGranules MergeTreeIndexConditionSet::getPoss
         }
     }
 
-    /// The granule numbers are the last column, taken by position because an index column can have the same name.
-    const ColumnPtr granule_num_column = block.getByPosition(block.columns() - 1).column;
+    /// The column containing the corresponding granule nums. We will take the granules where the filter is true.
+    /// It is the last column, taken by position because an index column can have the same name.
+    const auto & granule_nums = assert_cast<const ColumnUInt64 &>(*block.getByPosition(block.columns() - 1).column).getData();
 
-    /// Calculate the condition expression on top of every element of every set.
-    if (!tryExecuteCondition(*actions, block))
+    /// Calculate the condition expression on top of every element of every set, on a copy: `execute` consumes its input columns.
+    Block result = block;
+    if (!tryExecuteCondition(*actions, result))
+    {
+        if (!create_update_partial_disjunction_result_fn)
+            return whole_range();
+
+        /// The values of one granule can fail the condition, so every granule is decided on its own values, as per granule.
+        const size_t num_dropped = dropped_granules.size();
+        for (size_t begin = 0; begin < block_size;)
+        {
+            size_t end = begin + 1;
+            while (end < block_size && granule_nums[end] == granule_nums[begin])
+                ++end;
+
+            if (!mayBeTrueOnValues(*actions, actions_output_column_name, block.cloneWithCutColumns(begin, end - begin)))
+                dropped_granules.push_back(granule_nums[begin]);
+
+            begin = end;
+        }
+
+        std::inplace_merge(dropped_granules.begin(), dropped_granules.begin() + num_dropped, dropped_granules.end());
         return whole_range();
+    }
 
     /// This is the UInt8 mask of elements that passed the condition.
-    const auto & column = block.getByName(actions_output_column_name).column->convertToFullColumnIfConst()->convertToFullColumnIfLowCardinality();
+    const auto & column = result.getByName(actions_output_column_name).column->convertToFullColumnIfConst()->convertToFullColumnIfLowCardinality();
     if (column->onlyNull())
         return whole_range();
 
@@ -612,8 +640,6 @@ MergeTreeIndexConditionSet::FilteredGranules MergeTreeIndexConditionSet::getPoss
             "ColumnUInt8 is expected as a Set index condition result");
 
     const auto & filter_result = col_uint8->getData();
-    /// The column containing the corresponding granule nums. We will take the granules where the filter is true.
-    const auto & granule_nums = assert_cast<const ColumnUInt64 &>(*granule_num_column).getData();
 
     /// We will iterate over the range of granules and check if there is at least one elemnent from the sets passing the filter.
     /// But if there are no set elements at all, it means no info, and the granule will also pass.
