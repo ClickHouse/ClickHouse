@@ -15,4 +15,9 @@ struct SelectQueryOptions;
   */
 void collectSets(const QueryTreeNodePtr & node, PlannerContext & planner_context);
 
+/** Whether `collectSets` would register a set built from a subquery for the node: an IN with a subquery,
+  * or with a table that is not a `Set` table. Unlike `collectSets`, it builds no set.
+  */
+bool hasSetsFromSubqueries(const QueryTreeNodePtr & node);
+
 }
