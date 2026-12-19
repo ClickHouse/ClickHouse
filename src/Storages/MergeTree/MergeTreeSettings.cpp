@@ -855,6 +855,21 @@ Use 0 to disable the timeout (parts below the minimum level are postponed indefi
 Default: 300 (force fetch after 5 minutes).
 )", 0, \
         {"26.4", 300, 300, "New setting"}) \
+    DECLARE(Bool, replicated_fetches_point_lookup, true, R"(
+Before a replica that fetches a part reads the list of all parts of a source replica in Keeper, it checks with a
+single request whether the source has the part that the replication queue expects: the fetched part itself, or a
+part covering it that an entry already in the queue is going to produce, such as the result of a merge or a
+mutation. This reduces the Keeper traffic of fetches for tables with many parts. If the source does not have the
+expected part, its list of parts is read only when the expected part strictly covers the fetched one, to find a
+smaller part that is already available. When the queue expects the fetched part itself, the next replica is tried
+without reading the list. When the queue expects no part, for example because the part is being dropped, the list
+is read without the check.
+
+A replica may then fetch a part that is smaller than the largest part available on the source, and merge it or
+fetch the larger part later. Disable to always read the list of parts of the source replica and choose the
+largest part on it that covers the fetched one.
+)", 0, \
+        {"26.12", false, true, "New setting. A fetch checks whether a source replica has the part expected by the replication queue before listing all parts of the replica in Keeper. The previous value (false) always lists the parts, so older `compatibility` modes preserve the previous behavior."}) \
     DECLARE(Bool, fsync_after_insert, false, R"(
 Do fsync for every inserted part, so the data is durable when the `INSERT` query
 is acknowledged. Decreases performance of inserts, especially with wide parts.

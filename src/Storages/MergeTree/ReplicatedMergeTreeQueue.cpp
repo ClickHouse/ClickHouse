@@ -142,6 +142,23 @@ bool ReplicatedMergeTreeQueue::isVirtualPart(const MergeTreeData::DataPartPtr & 
     return !virtual_part_name.empty() && virtual_part_name != data_part->name;
 }
 
+String ReplicatedMergeTreeQueue::getVirtualPartCovering(const String & part_name) const
+{
+    const auto part_info = MergeTreePartInfo::fromPartName(part_name, format_version);
+    String covering_part;
+    {
+        std::shared_lock lock(state_mutex);
+        covering_part = virtual_parts.getContainingPart(part_info);
+    }
+
+    /// A name from the queue must identify a single child of the replica's `parts` node.
+    if (covering_part.empty() || covering_part.contains('/') || covering_part.contains('\0'))
+        return {};
+    if (MergeTreePartInfo::fromPartName(covering_part, format_version).isFakeDropRangePart())
+        return {};
+    return covering_part;
+}
+
 bool ReplicatedMergeTreeQueue::isGoingToBeDropped(const MergeTreePartInfo & part_info, MergeTreePartInfo * out_drop_range_info) const
 {
     std::lock_guard lock(state_mutex);
