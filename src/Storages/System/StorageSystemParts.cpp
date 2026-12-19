@@ -49,7 +49,7 @@ std::string_view getRemovalStateDescription(DB::DataPartRemovalState state)
     case DB::DataPartRemovalState::EMPTY_PART_COVERS_OTHER_PARTS:
         return "Waiting for covered parts to be removed first";
     case DB::DataPartRemovalState::PINNED_BY_DELETE_BITMAP:
-        return "Holds the delete bitmap of another part that is still in the part set";
+        return "Holds the delete bitmap of another part that is still visible to readers";
     case DB::DataPartRemovalState::REMOVE:
         return "Part was selected to be removed";
     case DB::DataPartRemovalState::REMOVE_ROLLED_BACK:
