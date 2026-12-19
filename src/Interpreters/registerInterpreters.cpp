@@ -3,10 +3,7 @@
 namespace DB
 {
 
-void registerInterpreterSelectQuery(InterpreterFactory & factory);
 void registerInterpreterSelectQueryAnalyzer(InterpreterFactory & factory);
-void registerInterpreterSelectWithUnionQuery(InterpreterFactory & factory);
-void registerInterpreterSelectIntersectExceptQuery(InterpreterFactory & factory);
 void registerInterpreterInsertQuery(InterpreterFactory & factory);
 void registerInterpreterCreateQuery(InterpreterFactory & factory);
 void registerInterpreterDropQuery(InterpreterFactory & factory);
@@ -17,6 +14,7 @@ void registerInterpreterShowColumnsQuery(InterpreterFactory & factory);
 void registerInterpreterShowIndexesQuery(InterpreterFactory & factory);
 void registerInterpreterShowSettingQuery(InterpreterFactory & factory);
 void registerInterpreterShowEnginesQuery(InterpreterFactory & factory);
+void registerInterpreterIcebergWarehouseQueries(InterpreterFactory & factory);
 void registerInterpreterShowFunctionsQuery(InterpreterFactory & factory);
 void registerInterpreterUseQuery(InterpreterFactory & factory);
 void registerInterpreterSetQuery(InterpreterFactory & factory);
@@ -74,10 +72,7 @@ void registerInterpreters()
 {
     auto & factory = InterpreterFactory::instance();
 
-    registerInterpreterSelectQuery(factory);
     registerInterpreterSelectQueryAnalyzer(factory);
-    registerInterpreterSelectWithUnionQuery(factory);
-    registerInterpreterSelectIntersectExceptQuery(factory);
     registerInterpreterInsertQuery(factory);
     registerInterpreterCreateQuery(factory);
     registerInterpreterDropQuery(factory);
@@ -88,6 +83,7 @@ void registerInterpreters()
     registerInterpreterShowIndexesQuery(factory);
     registerInterpreterShowSettingQuery(factory);
     registerInterpreterShowEnginesQuery(factory);
+    registerInterpreterIcebergWarehouseQueries(factory);
     registerInterpreterShowFunctionsQuery(factory);
     registerInterpreterUseQuery(factory);
     registerInterpreterSetQuery(factory);

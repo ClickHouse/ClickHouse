@@ -12,14 +12,15 @@
 #include <Core/Field.h>
 #include <Common/FieldVisitorToString.h>
 #include <Common/assert_cast.h>
+#include <Common/tests/gtest_global_context.h>
 #include <gtest/gtest.h>
 
 using namespace DB;
 
 GTEST_TEST(NestedUtils, collect)
 {
-    DataTypePtr uint_type = std::make_shared<DataTypeUInt32>();
-    DataTypePtr array_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt32>());
+    DataTypePtr uint_type = DB::make_intrusive<DataTypeUInt32>();
+    DataTypePtr array_type = DB::make_intrusive<DataTypeArray>(DB::make_intrusive<DataTypeUInt32>());
 
     const NamesAndTypesList source_columns =
     {
@@ -52,21 +53,22 @@ GTEST_TEST(NestedUtils, collect)
     ASSERT_EQ(Nested::collect(source_columns).toString(), columns_with_nested.toString());
 }
 
-/// An EMPTY sample block (no rows, so no nulls) is what schema planning uses, e.g.
-/// `StorageHive::read`, so the type it yields must equal the one a null-carrying data block yields.
-/// The gtest has no global context, so `allow_nullable_tuple_in_extracted_subcolumns` reads as its
-/// default off: a TUPLE element stays plain, a deeper SCALAR leaf is `Nullable`.
+/// Schema planning and data extraction must give a tuple subcolumn the same nullable type,
+/// including when the parent column has no rows. `allow_nullable_tuple_in_extracted_subcolumns` is
+/// read from the global context, so the test needs one; its shipped default is what is asserted.
 GTEST_TEST(NestedUtils, extractSubcolumnFromNullableTuplePreservesTypeOnEmptyBlock)
 {
-    DataTypePtr uint_type = std::make_shared<DataTypeUInt32>();
-    DataTypePtr string_type = std::make_shared<DataTypeString>();
+    getContext();
+
+    DataTypePtr uint_type = DB::make_intrusive<DataTypeUInt32>();
+    DataTypePtr string_type = DB::make_intrusive<DataTypeString>();
 
     /// Nullable(Tuple(a Tuple(x UInt32, y String), b String))
-    DataTypePtr inner_tuple = std::make_shared<DataTypeTuple>(
+    DataTypePtr inner_tuple = DB::make_intrusive<DataTypeTuple>(
         DataTypes{uint_type, string_type}, Strings{"x", "y"});
-    DataTypePtr outer_tuple = std::make_shared<DataTypeTuple>(
+    DataTypePtr outer_tuple = DB::make_intrusive<DataTypeTuple>(
         DataTypes{inner_tuple, string_type}, Strings{"a", "b"});
-    DataTypePtr nullable_tuple = std::make_shared<DataTypeNullable>(outer_tuple);
+    DataTypePtr nullable_tuple = DB::make_intrusive<DataTypeNullable>(outer_tuple);
 
     /// Empty block (0 rows): the schema-planning / sample-block case.
     Block block;
@@ -74,11 +76,10 @@ GTEST_TEST(NestedUtils, extractSubcolumnFromNullableTuplePreservesTypeOnEmptyBlo
 
     NestedColumnExtractHelper extractor(block, /*case_insentive_=*/false);
 
-    /// Extracting the TUPLE element t.a stays plain Tuple(x UInt32, y String) with the setting off,
-    /// NOT nullable leaves.
+    /// The tuple subcolumn inherits its parent's nullability without changing its field types.
     auto col_a = extractor.extractColumn("t.a");
     ASSERT_TRUE(col_a.has_value());
-    ASSERT_EQ(col_a->type->getName(), "Tuple(x UInt32, y String)");
+    ASSERT_EQ(col_a->type->getName(), "Nullable(Tuple(x UInt32, y String))");
 
     /// Directly extracting the deeper SCALAR leaf t.a.x must be Nullable(UInt32), not UInt32.
     auto col_ax = extractor.extractColumn("t.a.x");
@@ -100,14 +101,16 @@ GTEST_TEST(NestedUtils, extractSubcolumnFromNullableTuplePreservesTypeOnEmptyBlo
 /// an empty one gives a type: a null map in the data cannot change the shape of the result.
 GTEST_TEST(NestedUtils, extractSubcolumnFromNullableTupleWithNullRowKeepsPlannedType)
 {
-    DataTypePtr uint_type = std::make_shared<DataTypeUInt32>();
-    DataTypePtr string_type = std::make_shared<DataTypeString>();
+    getContext();
 
-    DataTypePtr inner_tuple = std::make_shared<DataTypeTuple>(
+    DataTypePtr uint_type = DB::make_intrusive<DataTypeUInt32>();
+    DataTypePtr string_type = DB::make_intrusive<DataTypeString>();
+
+    DataTypePtr inner_tuple = DB::make_intrusive<DataTypeTuple>(
         DataTypes{uint_type, string_type}, Strings{"x", "y"});
-    DataTypePtr outer_tuple = std::make_shared<DataTypeTuple>(
+    DataTypePtr outer_tuple = DB::make_intrusive<DataTypeTuple>(
         DataTypes{inner_tuple, string_type}, Strings{"a", "b"});
-    DataTypePtr nullable_tuple = std::make_shared<DataTypeNullable>(outer_tuple);
+    DataTypePtr nullable_tuple = DB::make_intrusive<DataTypeNullable>(outer_tuple);
 
     auto column = nullable_tuple->createColumn();
     column->insert(Tuple{Tuple{UInt64(10), String("aa")}, String("B")});
@@ -121,18 +124,12 @@ GTEST_TEST(NestedUtils, extractSubcolumnFromNullableTupleWithNullRowKeepsPlanned
 
     auto col_a = extractor.extractColumn("t.a");
     ASSERT_TRUE(col_a.has_value());
-    ASSERT_EQ(col_a->type->getName(), "Tuple(x UInt32, y String)");
+    ASSERT_EQ(col_a->type->getName(), "Nullable(Tuple(x UInt32, y String))");
     ASSERT_EQ(col_a->column->size(), 2u);
     Field row0;
-    Field row1;
     col_a->column->get(0, row0);
-    col_a->column->get(1, row1);
     ASSERT_EQ(applyVisitor(FieldVisitorToString(), row0), "(10, 'aa')");
-    /// A `Tuple` cannot represent NULL itself, so what the parent-NULL row carries is decided by the
-    /// subcolumn path, not by this class: compare it with that path instead of pinning a value.
-    Field direct_row1;
-    nullable_tuple->getSubcolumn("a", block.getByName("t").column)->get(1, direct_row1);
-    ASSERT_EQ(applyVisitor(FieldVisitorToString(), row1), applyVisitor(FieldVisitorToString(), direct_row1));
+    ASSERT_TRUE(col_a->column->isNullAt(1));
 
     /// The parent NULL reaches a scalar leaf as a real NULL.
     auto col_ax = extractor.extractColumn("t.a.x");
@@ -142,18 +139,16 @@ GTEST_TEST(NestedUtils, extractSubcolumnFromNullableTupleWithNullRowKeepsPlanned
     ASSERT_TRUE(col_ax->column->isNullAt(1));
 }
 
-/// An element DECLARED `Nullable(Tuple(...))` is genuinely nullable, so its real NULL rows must
-/// survive extraction even with `allow_nullable_tuple_in_extracted_subcolumns` off (its default
-/// here), unlike a wrapping synthesized from an outer struct null map, which the setting governs.
+/// Elements declared as `Nullable(Tuple(...))` retain their NULL rows during extraction.
 GTEST_TEST(NestedUtils, extractGenuinelyNullableTupleDescendantStaysNullable)
 {
-    DataTypePtr uint_type = std::make_shared<DataTypeUInt32>();
+    DataTypePtr uint_type = DB::make_intrusive<DataTypeUInt32>();
 
     /// x Tuple(a Nullable(Tuple(b Nullable(UInt32))))
-    DataTypePtr b_type = std::make_shared<DataTypeNullable>(uint_type);
-    DataTypePtr inner_tuple = std::make_shared<DataTypeTuple>(DataTypes{b_type}, Strings{"b"});
-    DataTypePtr nullable_inner = std::make_shared<DataTypeNullable>(inner_tuple);
-    DataTypePtr outer_tuple = std::make_shared<DataTypeTuple>(DataTypes{nullable_inner}, Strings{"a"});
+    DataTypePtr b_type = DB::make_intrusive<DataTypeNullable>(uint_type);
+    DataTypePtr inner_tuple = DB::make_intrusive<DataTypeTuple>(DataTypes{b_type}, Strings{"b"});
+    DataTypePtr nullable_inner = DB::make_intrusive<DataTypeNullable>(inner_tuple);
+    DataTypePtr outer_tuple = DB::make_intrusive<DataTypeTuple>(DataTypes{nullable_inner}, Strings{"a"});
 
     /// Three rows: (( (10) )), a NULL `a`, (( (30) )).
     auto column = outer_tuple->createColumn();
@@ -181,13 +176,13 @@ GTEST_TEST(NestedUtils, extractGenuinelyNullableTupleDescendantStaysNullable)
 /// reachable only through the case-insensitive fallback.
 GTEST_TEST(NestedUtils, extractGenuinelyNullableTupleDescendantStaysNullableCaseInsensitive)
 {
-    DataTypePtr uint_type = std::make_shared<DataTypeUInt32>();
+    DataTypePtr uint_type = DB::make_intrusive<DataTypeUInt32>();
 
     /// x Tuple(A Nullable(Tuple(b Nullable(UInt32)))): note the mixed-case element name `A`.
-    DataTypePtr b_type = std::make_shared<DataTypeNullable>(uint_type);
-    DataTypePtr inner_tuple = std::make_shared<DataTypeTuple>(DataTypes{b_type}, Strings{"b"});
-    DataTypePtr nullable_inner = std::make_shared<DataTypeNullable>(inner_tuple);
-    DataTypePtr outer_tuple = std::make_shared<DataTypeTuple>(DataTypes{nullable_inner}, Strings{"A"});
+    DataTypePtr b_type = DB::make_intrusive<DataTypeNullable>(uint_type);
+    DataTypePtr inner_tuple = DB::make_intrusive<DataTypeTuple>(DataTypes{b_type}, Strings{"b"});
+    DataTypePtr nullable_inner = DB::make_intrusive<DataTypeNullable>(inner_tuple);
+    DataTypePtr outer_tuple = DB::make_intrusive<DataTypeTuple>(DataTypes{nullable_inner}, Strings{"A"});
 
     auto column = outer_tuple->createColumn();
     column->insert(Tuple{Tuple{UInt64(10)}});
@@ -213,13 +208,13 @@ GTEST_TEST(NestedUtils, extractGenuinelyNullableTupleDescendantStaysNullableCase
 /// declared lowercase `a`.
 GTEST_TEST(NestedUtils, extractGenuinelyNullableTupleDescendantStaysNullableCaseInsensitiveRawSpelling)
 {
-    DataTypePtr uint_type = std::make_shared<DataTypeUInt32>();
+    DataTypePtr uint_type = DB::make_intrusive<DataTypeUInt32>();
 
     /// x Tuple(a Nullable(Tuple(b Nullable(UInt32)))): declared element name is lowercase `a`.
-    DataTypePtr b_type = std::make_shared<DataTypeNullable>(uint_type);
-    DataTypePtr inner_tuple = std::make_shared<DataTypeTuple>(DataTypes{b_type}, Strings{"b"});
-    DataTypePtr nullable_inner = std::make_shared<DataTypeNullable>(inner_tuple);
-    DataTypePtr outer_tuple = std::make_shared<DataTypeTuple>(DataTypes{nullable_inner}, Strings{"a"});
+    DataTypePtr b_type = DB::make_intrusive<DataTypeNullable>(uint_type);
+    DataTypePtr inner_tuple = DB::make_intrusive<DataTypeTuple>(DataTypes{b_type}, Strings{"b"});
+    DataTypePtr nullable_inner = DB::make_intrusive<DataTypeNullable>(inner_tuple);
+    DataTypePtr outer_tuple = DB::make_intrusive<DataTypeTuple>(DataTypes{nullable_inner}, Strings{"a"});
 
     auto column = outer_tuple->createColumn();
     column->insert(Tuple{Tuple{UInt64(10)}});
@@ -245,8 +240,8 @@ GTEST_TEST(NestedUtils, extractGenuinelyNullableTupleDescendantStaysNullableCase
 /// reported on PR #109741.
 GTEST_TEST(NestedUtils, extractSubcolumnFromEmptyNullableTupleDoesNotThrow)
 {
-    DataTypePtr empty_tuple = std::make_shared<DataTypeTuple>(DataTypes{});
-    DataTypePtr nullable_empty_tuple = std::make_shared<DataTypeNullable>(empty_tuple);
+    DataTypePtr empty_tuple = DB::make_intrusive<DataTypeTuple>(DataTypes{});
+    DataTypePtr nullable_empty_tuple = DB::make_intrusive<DataTypeNullable>(empty_tuple);
 
     Block block;
     block.insert({nullable_empty_tuple->createColumn(), nullable_empty_tuple, "t"});
@@ -264,10 +259,10 @@ GTEST_TEST(NestedUtils, extractSubcolumnFromEmptyNullableTupleDoesNotThrow)
 /// `enumerateStreams` walk over these columns casts the part's column to the metadata's class.
 GTEST_TEST(NestedUtils, convertToSubcolumnsPrefersColumnOverSubcolumn)
 {
-    DataTypePtr string_type = std::make_shared<DataTypeString>();
-    DataTypePtr array_of_string = std::make_shared<DataTypeArray>(string_type);
-    DataTypePtr array_of_nullable_string = std::make_shared<DataTypeArray>(std::make_shared<DataTypeNullable>(string_type));
-    DataTypePtr array_of_uint8 = std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt8>());
+    DataTypePtr string_type = DB::make_intrusive<DataTypeString>();
+    DataTypePtr array_of_string = DB::make_intrusive<DataTypeArray>(string_type);
+    DataTypePtr array_of_nullable_string = DB::make_intrusive<DataTypeArray>(DB::make_intrusive<DataTypeNullable>(string_type));
+    DataTypePtr array_of_uint8 = DB::make_intrusive<DataTypeArray>(DB::make_intrusive<DataTypeUInt8>());
 
     /// `b.n` is present in the part as Array(String), while metadata says Array(Nullable(String)).
     const NameAndTypePair plain_member{"b.n", array_of_string};
@@ -301,13 +296,13 @@ GTEST_TEST(NestedUtils, convertToSubcolumnsPrefersColumnOverSubcolumn)
 /// go into its dictionary as `LowCardinality(Nullable(T))`.
 GTEST_TEST(NestedUtils, extractLowCardinalityLeafFromNullableTupleBecomesLowCardinalityNullable)
 {
-    DataTypePtr uint_type = std::make_shared<DataTypeUInt32>();
-    DataTypePtr lc_string = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
+    DataTypePtr uint_type = DB::make_intrusive<DataTypeUInt32>();
+    DataTypePtr lc_string = DB::make_intrusive<DataTypeLowCardinality>(DB::make_intrusive<DataTypeString>());
 
     /// Nullable(Tuple(lc LowCardinality(String), v UInt32))
-    DataTypePtr outer_tuple = std::make_shared<DataTypeTuple>(
+    DataTypePtr outer_tuple = DB::make_intrusive<DataTypeTuple>(
         DataTypes{lc_string, uint_type}, Strings{"lc", "v"});
-    DataTypePtr nullable_tuple = std::make_shared<DataTypeNullable>(outer_tuple);
+    DataTypePtr nullable_tuple = DB::make_intrusive<DataTypeNullable>(outer_tuple);
 
     /// Empty block (0 rows): the schema-planning / sample-block case must plan the same type as a
     /// null-carrying block below.
@@ -352,15 +347,15 @@ GTEST_TEST(NestedUtils, extractLowCardinalityLeafFromNullableTupleBecomesLowCard
 /// its own match; only a spelling that is neither folds onto one of them, in declaration order.
 GTEST_TEST(NestedUtils, extractCaseCollidingElementPairsColumnWithItsOwnDeclaredType)
 {
-    DataTypePtr nullable_uint = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt32>());
-    DataTypePtr uint_type = std::make_shared<DataTypeUInt32>();
+    DataTypePtr nullable_uint = DB::make_intrusive<DataTypeNullable>(DB::make_intrusive<DataTypeUInt32>());
+    DataTypePtr uint_type = DB::make_intrusive<DataTypeUInt32>();
 
     /// Tuple(A Nullable(Tuple(b Nullable(UInt32))), a Tuple(b UInt32)) -- `A` is genuinely nullable,
     /// its lowercase sibling `a` is not.
-    DataTypePtr upper_inner = std::make_shared<DataTypeTuple>(DataTypes{nullable_uint}, Strings{"b"});
-    DataTypePtr upper_elem = std::make_shared<DataTypeNullable>(upper_inner);
-    DataTypePtr lower_elem = std::make_shared<DataTypeTuple>(DataTypes{uint_type}, Strings{"b"});
-    DataTypePtr outer_tuple = std::make_shared<DataTypeTuple>(
+    DataTypePtr upper_inner = DB::make_intrusive<DataTypeTuple>(DataTypes{nullable_uint}, Strings{"b"});
+    DataTypePtr upper_elem = DB::make_intrusive<DataTypeNullable>(upper_inner);
+    DataTypePtr lower_elem = DB::make_intrusive<DataTypeTuple>(DataTypes{uint_type}, Strings{"b"});
+    DataTypePtr outer_tuple = DB::make_intrusive<DataTypeTuple>(
         DataTypes{upper_elem, lower_elem}, Strings{"A", "a"});
 
     auto column = outer_tuple->createColumn();
