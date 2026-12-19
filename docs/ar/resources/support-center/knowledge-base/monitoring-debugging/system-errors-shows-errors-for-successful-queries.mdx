@@ -1,0 +1,143 @@
+---
+title: 'لماذا يعرض system.errors أخطاءً لاستعلامات نجحت؟'
+sidebarTitle: 'يحتسب system.errors أخطاء الاستعلامات الناجحة'
+slug: /resources/support-center/knowledge-base/monitoring-debugging/system-errors-shows-errors-for-successful-queries
+description: 'يحتسب system.errors كل استثناء يثيره الخادم، بما في ذلك الاستثناءات التي يعالجها داخليًا، لذا قد تزداد قيمة العداد رغم نجاح جميع الاستعلامات. استخدم system.query_log للعثور على حالات الفشل الفعلية.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['System Tables', 'Errors and Exceptions', 'Troubleshooting']
+keywords: ['system.errors', 'system.error_log', 'system.query_log', 'CANNOT_PARSE_INPUT_ASSERTION_FAILED', 'false positive', 'exceptions']
+---
+
+يحتوي [`system.errors`](/ar/reference/system-tables/errors) على عداد واحد لكل رمز خطأ، وتزداد قيمة العداد كلما أثار الخادم استثناءً بهذا الرمز. ولا يعرف الجدول ما إذا كان الاستثناء قد أدى لاحقًا إلى فشل استعلام، أم أنه اعتُرض وعولج داخل الخادم. لذا فإن القيمة غير الصفرية للعداد لا تعني بالضرورة أن استعلامًا ما قد فشل. وللعثور على الاستعلامات الفاشلة، استخدم [`system.query_log`](/ar/reference/system-tables/query_log).
+
+## مثال: صف متجاهَل {#example-a-skipped-row}
+
+يتيح الإعداد [`input_format_allow_errors_num`](/ar/reference/settings/formats/input-format#input_format_allow_errors_num) للاستعلام تجاهل الصفوف التي يتعذر تحليلها. يحتوي الصف الثاني أدناه على نص في موضع يُتوقع فيه رقم:
+
+```sql
+SELECT *
+FROM format(CSV, 'id UInt32, name String', '1,first\nabc,second\n3,third\n')
+SETTINGS input_format_allow_errors_num = 1;
+```
+
+```text
+   ┌─id─┬─name──┐
+1. │  1 │ first │
+2. │  3 │ third │
+   └────┴───────┘
+```
+
+ينجح الاستعلام ويُعيد الصفين الصالحين. ومع ذلك، أثار المحلل النحوي استثناءً للصف غير الصالح قبل تجاهله، واحتسبه `system.errors`:
+
+```sql
+SELECT
+    name,
+    code,
+    value,
+    last_error_message
+FROM system.errors
+WHERE name = 'CANNOT_PARSE_INPUT_ASSERTION_FAILED'
+FORMAT Vertical;
+```
+
+```text
+Row 1:
+──────
+name:               CANNOT_PARSE_INPUT_ASSERTION_FAILED
+code:               27
+value:              1
+last_error_message: Cannot parse input: expected ',' before: 'abc,second\n3,third\n'
+```
+
+يحتوي العمود `query_id` في `system.errors` على الاستعلام الذي أثار آخر استثناء من كل نوع. ويُظهر ربطه بـ `system.query_log` أن هذا الاستعلام انتهى دون أي استثناء:
+
+```sql
+SYSTEM FLUSH LOGS;
+
+SELECT
+    e.name AS counted_error,
+    q.type,
+    q.exception_code
+FROM system.errors AS e
+INNER JOIN system.query_log AS q ON q.query_id = e.query_id
+WHERE e.name = 'CANNOT_PARSE_INPUT_ASSERTION_FAILED'
+    AND q.type != 'QueryStart';
+```
+
+```text
+   ┌─counted_error───────────────────────┬─type────────┬─exception_code─┐
+1. │ CANNOT_PARSE_INPUT_ASSERTION_FAILED │ QueryFinish │              0 │
+   └─────────────────────────────────────┴─────────────┴────────────────┘
+```
+
+## مثال: اكتشاف الصيغة {#example-format-detection}
+
+تعمل بعض الميزات بتجربة عملية ما ثم معالجة الإخفاق إن حدث. فعندما لا تحدد صيغة البيانات، [يكتشف ClickHouse الصيغة](/ar/concepts/features/operations/insert/schema-inference#automatic-format-detection) بتجربة الصيغ المرشحة واحدةً تلو الأخرى. وكل محاولة لا تنجح تؤدي إلى إثارة استثناء داخل الخادم:
+
+```sql
+SELECT * FROM format('10,20,30\n40,50,60');
+```
+
+```text
+   ┌─c1─┬─c2─┬─c3─┐
+1. │ 10 │ 20 │ 30 │
+2. │ 40 │ 50 │ 60 │
+   └────┴────┴────┘
+```
+
+```sql
+SELECT
+    name,
+    value
+FROM system.errors
+ORDER BY name;
+```
+
+في مثيل اختبار بدأ تشغيله للتو ولم ينفّذ سوى الاستعلامين الواردين في هذه المقالة، يحتوي الجدول الآن على أربعة رموز خطأ، مع أنه لم يفشل أي استعلام (تختلف القائمة الدقيقة باختلاف الإصدار):
+
+```text
+   ┌─name────────────────────────────────┬─value─┐
+1. │ ATTEMPT_TO_READ_AFTER_EOF           │     1 │
+2. │ CANNOT_PARSE_INPUT_ASSERTION_FAILED │     8 │
+3. │ INCORRECT_DATA                      │     6 │
+4. │ UNKNOWN_TYPE                        │     1 │
+   └─────────────────────────────────────┴───────┘
+```
+
+## مصادر الأخطاء {#where-the-errors-come-from}
+
+تعمل العدادات على مستوى الخادم بأكمله، وهي تراكمية منذ بدء تشغيل الخادم. وتشمل:
+
+* الاستثناءات التي يثيرها الخادم ويعالجها رغم نجاح الاستعلام، كما في الأمثلة أعلاه؛
+* استثناءات عمليات الخلفية، مثل تعديل يفشل ثم تُعاد محاولته، وهي تحدث خارج نطاق أي استعلام؛
+* الاستعلامات الفاشلة لجميع المستخدمين والتطبيقات، بما فيها تلك التي أعاد العميل محاولتها بنجاح؛
+* الاستثناءات المستلمة من خوادم أخرى أثناء الاستعلامات الموزّعة، وتُحتسب في صفوف منفصلة تحمل `remote = 1`.
+
+ويهمّ أيضًا المكان الذي تُحلَّل فيه البيانات، ويتوقف ذلك في حالة `clickhouse-client` على طريقة الإدراج:
+
+* تُرسَل البيانات التي تلي نص الاستعلام (`INSERT ... FORMAT CSV` متبوعًا بالصفوف، أو `INSERT ... VALUES`) إلى الخادم بصيغة نصية عندما يكون الإدراج غير متزامن (`async_insert = 1`، وهو الإعداد الافتراضي منذ ClickHouse 26.2) أو عند تشغيل العميل مع `--inline-insert-data`. وفي هذه الحالة يحلّل الخادم البيانات ويحتسب استثناءات التحليل النحوي، ويُبلغ العميل عن الخطأ بالرسالة `Received exception from server`.
+* أما بيانات الإدراج المتزامن (`async_insert = 0`)، والبيانات التي يقرؤها العميل من الإدخال القياسي أو عبر `FROM INFILE`، فيحلّلها العميل نفسه. ويُبلَغ عن أخطاء التحليل النحوي هذه بالرسالة `Error on processing query`، ولا تصل إلى الخادم إطلاقًا.
+
+أما عبر واجهة HTTP، فيتولى الخادم تحليل البيانات، وتُحتسب استثناءات التحليل النحوي على الخادم.
+
+<Note>
+  قبل ClickHouse 26.8، كان بإمكان استعلام `INSERT ... VALUES` عادي أن يزيد عدادات أخطاء التحليل النحوي مثل `CANNOT_PARSE_INPUT_ASSERTION_FAILED`: فعندما كان المحلل النحوي السريع لتنسيق `Values` يعجز عن قراءة قيمة ما، كانت القيمة تُحلَّل مجددًا بوصفها تعبير SQL، وكانت المحاولة الأولى الفاشلة تُحتسب رغم نجاح الإدراج. وبدءًا من الإصدار 26.8، لم تعد هذه المحاولات تُحتسب.
+</Note>
+
+## كيفية العثور على حالات الفشل الحقيقية {#how-to-find-real-failures}
+
+تُسجَّل الاستعلامات الفاشلة في `system.query_log` بالنوع `ExceptionBeforeStart` أو `ExceptionWhileProcessing`:
+
+```sql
+SELECT
+    errorCodeToName(exception_code) AS error,
+    count() AS failed_queries
+FROM system.query_log
+WHERE type IN ('ExceptionBeforeStart', 'ExceptionWhileProcessing')
+    AND event_time >= now() - INTERVAL 1 HOUR
+GROUP BY error
+ORDER BY failed_queries DESC;
+```
+
+استخدم `system.errors`، وسجلّه في [`system.error_log`](/ar/reference/system-tables/error_log)، مؤشرًا على أن شيئًا ما يحدث على الخادم، ولا تضبط تنبيهًا على عداد إلا إذا كنت متأكدًا من أن رمز الخطأ لا يمكن أن يُثار أثناء التشغيل العادي. وتقدّم الصفحة المرجعية لـ `system.errors` النصيحة نفسها.
