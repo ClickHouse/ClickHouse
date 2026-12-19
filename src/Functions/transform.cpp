@@ -326,15 +326,15 @@ namespace
             auto result = std::make_shared<LowCardinalityResult>();
             const size_t dictionary_size = known_values.dictionary->size();
             if (dictionary_size <= std::numeric_limits<UInt8>::max() + 1)
-                result->index_type = std::make_shared<DataTypeUInt8>();
+                result->index_type = make_intrusive<DataTypeUInt8>();
             else if (dictionary_size <= std::numeric_limits<UInt16>::max() + 1)
-                result->index_type = std::make_shared<DataTypeUInt16>();
+                result->index_type = make_intrusive<DataTypeUInt16>();
             else
-                result->index_type = std::make_shared<DataTypeUInt32>();
+                result->index_type = make_intrusive<DataTypeUInt32>();
 
             auto positions = ColumnUInt64::create();
             positions->getData().assign(known_values.positions.begin(), known_values.positions.end());
-            auto indexes = castColumn({std::move(positions), std::make_shared<DataTypeUInt64>(), ""}, result->index_type);
+            auto indexes = castColumn({std::move(positions), make_intrusive<DataTypeUInt64>(), ""}, result->index_type);
 
             auto index_cache = std::make_shared<TransformCache>();
             index_cache->table_num_to_idx = cache->table_num_to_idx;
@@ -444,7 +444,7 @@ namespace
         }
 
         template <typename T>
-        bool executeNumToString(const PaddedPODArray<T> & pod, IColumn & column_result, const ColumnPtr default_non_const, size_t input_rows_count) const
+        bool executeNumToString(PaddedSpan<const T> pod, IColumn & column_result, const ColumnPtr default_non_const, size_t input_rows_count) const
         {
             auto * out = typeid_cast<ColumnString *>(&column_result);
             if (!out)
@@ -480,11 +480,11 @@ namespace
         template <typename Table, typename In, typename DefData, typename DefOffs>
         void executeNumToStringHelper(
             const Table & table,
-            const PaddedPODArray<In> & pod,
+            PaddedSpan<const In> pod,
             ColumnString::Chars & out_data,
             ColumnString::Offsets & out_offsets,
-            const ColumnString::Chars & to_data,
-            const ColumnString::Offsets & to_offsets,
+            ColumnString::CharsView to_data,
+            ColumnString::OffsetsView to_offsets,
             const DefData & def_data,
             const DefOffs & def_offsets,
             size_t input_rows_count) const
@@ -502,7 +502,7 @@ namespace
                     to = &to_data[start];
                     to_size = to_offsets[idx] - start;
                 }
-                else if constexpr (std::is_same_v<DefData, ColumnString::Chars>)
+                else if constexpr (std::is_same_v<DefData, ColumnString::CharsView>)
                 {
                     const auto start = def_offsets[static_cast<ssize_t>(i) - 1];
                     to = &def_data[start];
@@ -522,7 +522,7 @@ namespace
 
         template <typename T, typename U>
         bool executeNumToNum(
-            const PaddedPODArray<U> & pod, IColumn & column_result, ColumnPtr default_non_const, UInt32 in_scale, size_t input_rows_count) const
+            PaddedSpan<const U> pod, IColumn & column_result, ColumnPtr default_non_const, UInt32 in_scale, size_t input_rows_count) const
         {
             auto * out = typeid_cast<T *>(&column_result);
             if (!out)
@@ -553,9 +553,9 @@ namespace
         template <typename Table, typename In, typename Out, typename Def>
         void executeNumToNumHelper(
             const Table & table,
-            const PaddedPODArray<In> & pod,
+            PaddedSpan<const In> pod,
             PaddedPODArray<Out> & out_pod,
-            const PaddedPODArray<Out> & to_pod,
+            PaddedSpan<const Out> to_pod,
             const Def & def,
             size_t input_rows_count,
             UInt32 out_scale,
@@ -633,8 +633,8 @@ namespace
         }
 
         bool executeStringToString(
-            const ColumnString::Chars & data,
-            const ColumnString::Offsets & offsets,
+            ColumnString::CharsView data,
+            ColumnString::OffsetsView offsets,
             IColumn & column_result,
             const ColumnPtr default_non_const,
             size_t input_rows_count) const
@@ -677,12 +677,12 @@ namespace
         template <typename Table, typename DefData, typename DefOffs>
         void executeStringToStringHelper(
             const Table & table,
-            const ColumnString::Chars & data,
-            const ColumnString::Offsets & offsets,
+            ColumnString::CharsView data,
+            ColumnString::OffsetsView offsets,
             ColumnString::Chars & out_data,
             ColumnString::Offsets & out_offsets,
-            const ColumnString::Chars & to_data,
-            const ColumnString::Offsets & to_offsets,
+            ColumnString::CharsView to_data,
+            ColumnString::OffsetsView to_offsets,
             const DefData & def_data,
             const DefOffs & def_offsets,
             size_t input_rows_count) const
@@ -703,7 +703,7 @@ namespace
                     to = &to_data[start];
                     to_size = to_offsets[idx] - start;
                 }
-                else if constexpr (std::is_same_v<DefData, ColumnString::Chars>)
+                else if constexpr (std::is_same_v<DefData, ColumnString::CharsView>)
                 {
                     const auto start = def_offsets[static_cast<ssize_t>(i) - 1];
                     to = &def_data[start];
@@ -723,8 +723,8 @@ namespace
 
         template <typename T>
         bool executeStringToNum(
-            const ColumnString::Chars & data,
-            const ColumnString::Offsets & offsets,
+            ColumnString::CharsView data,
+            ColumnString::OffsetsView offsets,
             IColumn & column_result,
             const ColumnPtr default_non_const,
             size_t input_rows_count) const
@@ -753,10 +753,10 @@ namespace
         template <typename Table, typename Out, typename Def>
         void executeStringToNumHelper(
             const Table & table,
-            const ColumnString::Chars & data,
-            const ColumnString::Offsets & offsets,
+            ColumnString::CharsView data,
+            ColumnString::OffsetsView offsets,
             PaddedPODArray<Out> & out_pod,
-            const PaddedPODArray<Out> & to_pod,
+            PaddedSpan<const Out> to_pod,
             const Def & def,
             size_t input_rows_count) const
         {
@@ -1050,7 +1050,7 @@ namespace
             auto wrap_in_low_cardinality = [&](DataTypePtr ret)
             {
                 if (isString(ret))
-                    return std::make_shared<DataTypeLowCardinality>(ret)->getPtr();
+                    return make_intrusive<DataTypeLowCardinality>(ret)->getPtr();
                 if (isString(removeNullable(ret)))
                 {
                     /// Require at least one non-NULL string among the constant mapped values and the
@@ -1066,7 +1066,7 @@ namespace
                             array_to_values.begin(), array_to_values.end(), [](const Field & value) { return !value.isNull(); });
                     }
                     if (has_string_value)
-                        return std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()))->getPtr();
+                        return make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()))->getPtr();
                 }
                 return ret;
             };

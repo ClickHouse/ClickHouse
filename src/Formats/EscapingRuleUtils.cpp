@@ -348,13 +348,13 @@ DataTypePtr tryInferDataTypeByEscapingRule(const String & field, const FormatSet
         case FormatSettings::EscapingRule::CSV:
         {
             if (!format_settings.csv.use_best_effort_in_schema_inference)
-                return std::make_shared<DataTypeString>();
+                return make_intrusive<DataTypeString>();
 
             if (field.empty())
                 return nullptr;
 
             if (field == format_settings.csv.null_representation)
-                return makeNullable(std::make_shared<DataTypeNothing>());
+                return makeNullable(make_intrusive<DataTypeNothing>());
 
             if (field == format_settings.bool_false_representation || field == format_settings.bool_true_representation)
                 return DataTypeFactory::instance().get("Bool");
@@ -377,7 +377,7 @@ DataTypePtr tryInferDataTypeByEscapingRule(const String & field, const FormatSet
                 ///  - it's a tuple and try_infer_strings_from_quoted_tuples = 1
                 ///  - it's a Bool type (we don't allow reading bool values from strings)
                 if (!type || (format_settings.csv.try_infer_strings_from_quoted_tuples && isTuple(type)) || (!format_settings.csv.try_infer_numbers_from_strings && isNumber(type)) || isBool(type))
-                    return std::make_shared<DataTypeString>();
+                    return make_intrusive<DataTypeString>();
 
                 return type;
             }
@@ -389,19 +389,19 @@ DataTypePtr tryInferDataTypeByEscapingRule(const String & field, const FormatSet
             if (auto date_type = tryInferDateOrDateTimeFromString(field, format_settings))
                 return date_type;
 
-            return std::make_shared<DataTypeString>();
+            return make_intrusive<DataTypeString>();
         }
         case FormatSettings::EscapingRule::Raw: [[fallthrough]];
         case FormatSettings::EscapingRule::Escaped:
         {
             if (!format_settings.tsv.use_best_effort_in_schema_inference)
-                return std::make_shared<DataTypeString>();
+                return make_intrusive<DataTypeString>();
 
             if (field.empty())
                 return nullptr;
 
             if (field == format_settings.tsv.null_representation)
-                return makeNullable(std::make_shared<DataTypeNothing>());
+                return makeNullable(make_intrusive<DataTypeNothing>());
 
             if (field == format_settings.bool_false_representation || field == format_settings.bool_true_representation)
                 return DataTypeFactory::instance().get("Bool");
@@ -416,10 +416,10 @@ DataTypePtr tryInferDataTypeByEscapingRule(const String & field, const FormatSet
             /// (hive) opts out.
             if (type && field[0] == '0' && field.size() != 1 && !format_settings.allow_number_leading_zeros
                 && isInteger(removeNullable(recursiveRemoveLowCardinality(type))))
-                return std::make_shared<DataTypeString>();
+                return make_intrusive<DataTypeString>();
 
             if (!type)
-                return std::make_shared<DataTypeString>();
+                return make_intrusive<DataTypeString>();
             return type;
         }
         default:
@@ -465,7 +465,7 @@ DataTypePtr getDefaultDataTypeForEscapingRule(FormatSettings::EscapingRule escap
         case FormatSettings::EscapingRule::CSV:
         case FormatSettings::EscapingRule::Escaped:
         case FormatSettings::EscapingRule::Raw:
-            return std::make_shared<DataTypeString>();
+            return make_intrusive<DataTypeString>();
         default:
             return nullptr;
     }
@@ -524,7 +524,7 @@ String getAdditionalFormatInfoByEscapingRule(const FormatSettings & settings, Fo
             result += fmt::format(
                 ", use_best_effort_in_schema_inference={}, bool_true_representation={}, bool_false_representation={},"
                 " null_representation={}, delimiter={}, tuple_delimiter={}, try_infer_numbers_from_strings={}, try_infer_strings_from_quoted_tuples={},"
-                " input_format_try_infer_exponent_floats={}",
+                " input_format_try_infer_exponent_floats={}, allow_single_quotes={}, allow_double_quotes={}, allow_cr_end_of_line={}, trim_whitespaces={}",
                 settings.csv.use_best_effort_in_schema_inference,
                 settings.bool_true_representation,
                 settings.bool_false_representation,
@@ -533,7 +533,13 @@ String getAdditionalFormatInfoByEscapingRule(const FormatSettings & settings, Fo
                 settings.csv.tuple_delimiter,
                 settings.csv.try_infer_numbers_from_strings,
                 settings.csv.try_infer_strings_from_quoted_tuples,
-                settings.try_infer_exponent_floats);
+                settings.try_infer_exponent_floats,
+                /// These decide how a CSV field is read (where it ends, which quotes it may have, whether it is trimmed)
+                /// in every format that uses the CSV escaping rule (CSV, CustomSeparated, Template), so they belong to the shared key.
+                settings.csv.allow_single_quotes,
+                settings.csv.allow_double_quotes,
+                settings.csv.allow_cr_end_of_line,
+                settings.csv.trim_whitespaces);
             break;
         case FormatSettings::EscapingRule::Quoted:
             result += fmt::format(
