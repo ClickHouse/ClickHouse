@@ -7,29 +7,33 @@ SET max_threads = 1, max_block_size = 65536, max_joined_block_size_rows = 0, max
     query_plan_optimize_join_order_limit = 1, query_plan_optimize_join_order_randomize = 0,
     enable_join_runtime_filters = 0, enable_lazy_columns_replication = 1;
 
+-- A Memory table keeps its blocks, so the columns the first join returns over them are shared with the table.
+DROP TABLE IF EXISTS squash_l;
+CREATE TABLE squash_l (a UInt64, s1 String, s2 String, s3 String) ENGINE = Memory;
+INSERT INTO squash_l SELECT number, repeat('x', 50) || toString(number), repeat('y', 50) || toString(number),
+    repeat('z', 50) || toString(number) FROM numbers(262144)
+SETTINGS max_insert_block_size = 65536, min_insert_block_size_rows = 0, min_insert_block_size_bytes = 0, max_insert_threads = 1;
+
 -- The first join keeps 1 left row in 64 and repeats it 8 times: each 65536-row left block gives one 8192-row chunk whose
 -- columns reference the whole block. The input squash of the second join concatenates the 4 chunks.
 
 -- Lazy columns replication alone.
 SELECT count(), sum(length(l.s1) + length(l.s2) + length(l.s3)), sum(cityHash64(l.s1, l.s2, l.s3))
-FROM (SELECT number AS a, repeat('x', 50) || toString(number) AS s1, repeat('y', 50) || toString(number) AS s2,
-             repeat('z', 50) || toString(number) AS s3 FROM numbers(262144)) AS l
+FROM squash_l AS l
 ALL INNER JOIN (SELECT intDiv(number, 8) * 64 AS a FROM numbers(40000)) AS r ON l.a = r.a
 ALL INNER JOIN (SELECT number AS a FROM numbers(262144)) AS t ON l.a = t.a
 SETTINGS query_plan_min_columns_for_join_lazy_indexing = 0, log_comment = 'squash_replication';
 
 -- Lazy indexing alone.
 SELECT count(), sum(length(l.s1) + length(l.s2) + length(l.s3)), sum(cityHash64(l.s1, l.s2, l.s3))
-FROM (SELECT number AS a, repeat('x', 50) || toString(number) AS s1, repeat('y', 50) || toString(number) AS s2,
-             repeat('z', 50) || toString(number) AS s3 FROM numbers(262144)) AS l
+FROM squash_l AS l
 ALL INNER JOIN (SELECT intDiv(number, 8) * 64 AS a FROM numbers(40000)) AS r ON l.a = r.a
 ALL INNER JOIN (SELECT number AS a FROM numbers(262144)) AS t ON l.a = t.a
 SETTINGS query_plan_min_columns_for_join_lazy_indexing = 1, enable_lazy_columns_replication = 0, log_comment = 'squash_indexing';
 
 -- Neither: the first join copies the rows.
 SELECT count(), sum(length(l.s1) + length(l.s2) + length(l.s3)), sum(cityHash64(l.s1, l.s2, l.s3))
-FROM (SELECT number AS a, repeat('x', 50) || toString(number) AS s1, repeat('y', 50) || toString(number) AS s2,
-             repeat('z', 50) || toString(number) AS s3 FROM numbers(262144)) AS l
+FROM squash_l AS l
 ALL INNER JOIN (SELECT intDiv(number, 8) * 64 AS a FROM numbers(40000)) AS r ON l.a = r.a
 ALL INNER JOIN (SELECT number AS a FROM numbers(262144)) AS t ON l.a = t.a
 SETTINGS query_plan_min_columns_for_join_lazy_indexing = 0, enable_lazy_columns_replication = 0, log_comment = 'squash_copy';
@@ -63,8 +67,7 @@ CREATE TABLE squash_dst (s1 String, s2 String, s3 String) ENGINE = MergeTree ORD
 
 -- No join squash (min_joined_block_size_rows = 0): strict insert block limits take 5000-row ranges of the 8192-row chunks.
 INSERT INTO squash_dst SELECT l.s1, l.s2, l.s3
-FROM (SELECT number AS a, repeat('x', 50) || toString(number) AS s1, repeat('y', 50) || toString(number) AS s2,
-             repeat('z', 50) || toString(number) AS s3 FROM numbers(262144)) AS l
+FROM squash_l AS l
 ALL INNER JOIN (SELECT intDiv(number, 8) * 64 AS a FROM numbers(40000)) AS r ON l.a = r.a
 ALL INNER JOIN (SELECT number AS a FROM numbers(262144)) AS t ON l.a = t.a
 SETTINGS query_plan_min_columns_for_join_lazy_indexing = 1, min_joined_block_size_rows = 0, use_strict_insert_block_limits = 1,
@@ -91,20 +94,26 @@ ALL INNER JOIN (SELECT number AS a FROM numbers(8192)) AS t ON l.a = t.a
 SETTINGS max_block_size = 4096, min_joined_block_size_rows = 4096, query_plan_min_columns_for_join_lazy_indexing = 1,
     max_memory_usage = 100000000;
 
--- The first join keeps every fourth row of each 8192-row block, and those rows hold most of the bytes: the squash keeps the whole
--- nested columns, because filtering out the referenced rows and copying them again would cost more.
-SELECT count(), sum(length(l.s)), sum(cityHash64(l.s))
-FROM (SELECT number AS a, repeat('x', if(number % 4 = 0, 3000, 300)) || toString(number) AS s FROM numbers(32768)) AS l
-ALL INNER JOIN (SELECT number AS a FROM numbers(40000) WHERE number % 4 = 0) AS d ON l.a = d.a
-ALL INNER JOIN (SELECT number AS a FROM numbers(32768)) AS t ON l.a = t.a
-SETTINGS max_block_size = 8192, min_joined_block_size_rows = 8192, query_plan_min_columns_for_join_lazy_indexing = 1,
-    log_comment = 'squash_wide';
+-- Arrays of nullable elements in 4-row blocks: the ARRAY JOIN repeats each row 16 times, the first join keeps one row of each
+-- block, so the squash copies one nested row of each chunk. The second query copies the rows in the first join.
+DROP TABLE IF EXISTS squash_arrays;
+CREATE TABLE squash_arrays (a UInt64, s Array(Nullable(UInt8))) ENGINE = Memory;
+INSERT INTO squash_arrays SELECT number, arrayMap(x -> if(x % 3 = 0, NULL, toUInt8(x + number)), range(number % 1000)) FROM numbers(512)
+SETTINGS max_block_size = 4, max_insert_block_size = 4, min_insert_block_size_rows = 0, min_insert_block_size_bytes = 0, max_insert_threads = 1;
 
-SYSTEM FLUSH LOGS query_log, processors_profile_log;
+SELECT count(), sum(length(l.s)), sum(cityHash64(toString(l.s)))
+FROM (SELECT a, s FROM squash_arrays ARRAY JOIN range(16) AS x) AS l
+ALL INNER JOIN (SELECT number AS a FROM numbers(512) WHERE number % 4 = 2) AS r ON l.a = r.a
+ALL INNER JOIN (SELECT number AS a FROM numbers(512)) AS t ON l.a = t.a
+SETTINGS max_block_size = 8192, min_joined_block_size_rows = 64, query_plan_min_columns_for_join_lazy_indexing = 1;
 
--- The input squash of the second join, the only one with 8192 rows: its chunks bring whole blocks, and its output keeps them.
-SELECT count(), sum(input_bytes) >= 28000000, sum(output_bytes) >= 0.9 * sum(input_bytes)
-FROM system.processors_profile_log
-WHERE event_date >= yesterday() AND name = 'SimpleSquashingTransform' AND input_rows = 8192
-    AND query_id = (SELECT argMax(query_id, event_time_microseconds) FROM system.query_log WHERE current_database = currentDatabase()
-        AND log_comment = 'squash_wide' AND type = 'QueryFinish' AND event_date >= yesterday());
+SELECT count(), sum(length(l.s)), sum(cityHash64(toString(l.s)))
+FROM (SELECT a, s FROM squash_arrays ARRAY JOIN range(16) AS x) AS l
+ALL INNER JOIN (SELECT number AS a FROM numbers(512) WHERE number % 4 = 2) AS r ON l.a = r.a
+ALL INNER JOIN (SELECT number AS a FROM numbers(512)) AS t ON l.a = t.a
+SETTINGS max_block_size = 8192, min_joined_block_size_rows = 0, query_plan_min_columns_for_join_lazy_indexing = 0,
+    enable_lazy_columns_replication = 0;
+
+DROP TABLE squash_arrays;
+
+DROP TABLE squash_l;

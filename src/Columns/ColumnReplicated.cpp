@@ -10,8 +10,6 @@
 #include <Common/iota.h>
 #include <Common/typeid_cast.h>
 
-#include <cmath>
-
 namespace ProfileEvents
 {
     extern const Event ReplicatedColumnsRepeatedRowsSkipped;
@@ -372,6 +370,104 @@ void ColumnReplicated::deserializeAndInsertFromArena(ReadBuffer & in, const ICol
     indexes.insertIndex(nested_column->size() - 1);
 }
 
+namespace
+{
+
+/// The rows of a nested column of `nested_rows` rows that `src_indexes` refer to, if they are at most a quarter of its rows.
+std::optional<IColumn::Filter> getReferencedRowsIfFew(const IColumn & src_indexes, size_t nested_rows)
+{
+    IColumn::Filter referenced(nested_rows, 0);
+    size_t referenced_rows = 0;
+    auto mark_referenced = [&]<typename IndexType>(PaddedSpan<const IndexType> data)
+    {
+        for (auto index : data)
+        {
+            referenced_rows += !referenced[index];
+            referenced[index] = 1;
+            if (4 * referenced_rows > nested_rows)
+                return false;
+        }
+        return true;
+    };
+
+    bool few = false;
+    if (const auto * indexes_uint8 = typeid_cast<const ColumnUInt8 *>(&src_indexes))
+        few = mark_referenced(indexes_uint8->getData());
+    else if (const auto * indexes_uint16 = typeid_cast<const ColumnUInt16 *>(&src_indexes))
+        few = mark_referenced(indexes_uint16->getData());
+    else if (const auto * indexes_uint32 = typeid_cast<const ColumnUInt32 *>(&src_indexes))
+        few = mark_referenced(indexes_uint32->getData());
+    else if (const auto * indexes_uint64 = typeid_cast<const ColumnUInt64 *>(&src_indexes))
+        few = mark_referenced(indexes_uint64->getData());
+    else
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected indexes column type {} in ColumnReplicated", src_indexes.getName());
+
+    if (!few)
+        return {};
+    return referenced;
+}
+
+/// Appends the `referenced` rows of `src_nested` to `nested`, by ranges of consecutive rows, and `src_indexes` remapped to them.
+void insertReferencedRows(
+    IColumn & nested, ColumnIndex & indexes, const IColumn & src_nested, const IColumn & src_indexes, const IColumn::Filter & referenced)
+{
+    const size_t nested_rows = referenced.size();
+    const size_t shift = nested.size();
+
+    auto insert = [&]<typename IndexType>(PaddedSpan<const IndexType> src_data)
+    {
+        PaddedPODArray<IndexType> new_index(nested_rows);
+        VectorWithMemoryTracking<IColumn::SourceRange> ranges;
+        size_t next = 0;
+        for (size_t row = 0; row != nested_rows;)
+        {
+            if (!referenced[row])
+            {
+                ++row;
+                continue;
+            }
+            const size_t range_start = row;
+            while (row != nested_rows && referenced[row])
+                new_index[row++] = static_cast<IndexType>(next++);
+            ranges.push_back({.column = &src_nested, .start = range_start, .length = row - range_start});
+        }
+
+        nested.insertRangesFrom({ranges.data(), ranges.size()});
+
+        auto remapped = ColumnVector<IndexType>::create(src_data.size());
+        auto & remapped_data = remapped->getData();
+        for (size_t i = 0; i != src_data.size(); ++i)
+            remapped_data[i] = new_index[src_data[i]];
+        indexes.insertIndexesRangeWithShift(*remapped, 0, remapped_data.size(), shift, shift + next);
+    };
+
+    if (const auto * indexes_uint8 = typeid_cast<const ColumnUInt8 *>(&src_indexes))
+        insert(indexes_uint8->getData());
+    else if (const auto * indexes_uint16 = typeid_cast<const ColumnUInt16 *>(&src_indexes))
+        insert(indexes_uint16->getData());
+    else if (const auto * indexes_uint32 = typeid_cast<const ColumnUInt32 *>(&src_indexes))
+        insert(indexes_uint32->getData());
+    else if (const auto * indexes_uint64 = typeid_cast<const ColumnUInt64 *>(&src_indexes))
+        insert(indexes_uint64->getData());
+    else
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected indexes column type {} in ColumnReplicated", src_indexes.getName());
+}
+
+}
+
+MutableColumnPtr ColumnReplicated::cloneReferencedRowsIfFew() const
+{
+    auto referenced = getReferencedRowsIfFew(*indexes.getIndexes(), nested_column->size());
+    if (!referenced)
+        return nullptr;
+
+    auto res = ColumnReplicated::create(nested_column->cloneEmpty(), indexes.getIndexes()->cloneEmpty());
+    /// One reservation, so that the copy of the rows range by range does not grow the empty column step by step.
+    res->nested_column->prepareForSquashing({getNestedColumn()}, 1);
+    insertReferencedRows(*res->nested_column, res->indexes, *nested_column, *indexes.getIndexes(), *referenced);
+    return res;
+}
+
 #if !defined(DEBUG_OR_SANITIZER_BUILD)
 void ColumnReplicated::insertRangeFrom(const IColumn & src, size_t start, size_t length)
 #else
@@ -403,7 +499,16 @@ void ColumnReplicated::doInsertRangeFrom(const IColumn & src, size_t start, size
         }
 
         /// Optimization for case when we insert the whole column (may happen in squashing).
-        if (whole_column)
+        /// Columns cut from one block share its nested column, so if they refer to few of its rows, only those rows are copied.
+        std::optional<IColumn::Filter> referenced;
+        if (whole_column && src_replicated != this)
+            referenced = getReferencedRowsIfFew(*src_indexes, src_replicated->getNestedColumn()->size());
+
+        if (referenced)
+        {
+            insertReferencedRows(*nested_column, indexes, *src_replicated->getNestedColumn(), *src_indexes, *referenced);
+        }
+        else if (whole_column)
         {
             indexes.insertIndexesRangeWithShift(*src_indexes, src_start, length, nested_column->size(), nested_column->size() + src_replicated->getNestedColumn()->size());
             nested_column->insertRangeFrom(*src_replicated->getNestedColumn(), 0, src_replicated->getNestedColumn()->size());
@@ -1302,68 +1407,6 @@ size_t getReferencedRowsBound(const ColumnReplicated & column)
     return runs;
 }
 
-/// Whether the rows of `nested_columns` the indexes refer to are at most a quarter of the rows and, by a sample of rows, at most
-/// a third of the bytes. A sample, because `byteSizeAt` can take time proportional to the elements of a row.
-bool referencedRowsAreFew(const IColumn & index_column, const Columns & nested_columns)
-{
-    const size_t nested_rows = nested_columns.front()->size();
-    if (nested_rows == 0)
-        return false;
-
-    IColumn::Filter referenced(nested_rows, 0);
-    size_t referenced_rows = 0;
-    auto mark_referenced = [&](const auto & data)
-    {
-        for (auto index : data)
-        {
-            referenced_rows += !referenced[index];
-            referenced[index] = 1;
-            if (4 * referenced_rows > nested_rows)
-                return false;
-        }
-        return true;
-    };
-
-    bool few_rows = false;
-    if (const auto * indexes_uint8 = typeid_cast<const ColumnUInt8 *>(&index_column))
-        few_rows = mark_referenced(indexes_uint8->getData());
-    else if (const auto * indexes_uint16 = typeid_cast<const ColumnUInt16 *>(&index_column))
-        few_rows = mark_referenced(indexes_uint16->getData());
-    else if (const auto * indexes_uint32 = typeid_cast<const ColumnUInt32 *>(&index_column))
-        few_rows = mark_referenced(indexes_uint32->getData());
-    else if (const auto * indexes_uint64 = typeid_cast<const ColumnUInt64 *>(&index_column))
-        few_rows = mark_referenced(indexes_uint64->getData());
-    else
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected indexes column type {} in ColumnReplicated", index_column.getName());
-    if (!few_rows)
-        return false;
-
-    size_t nested_bytes = 0;
-    for (const auto & nested : nested_columns)
-        nested_bytes += nested->byteSize();
-
-    /// The golden ratio sequence spreads the sampled rows, so a period of the referenced rows does not align with them.
-    const size_t num_samples = std::min<size_t>(64, std::max<size_t>(1, nested_rows / 64));
-    size_t sampled_bytes = 0;
-    size_t sampled_referenced_bytes = 0;
-    for (size_t i = 1; i <= num_samples; ++i)
-    {
-        double position = static_cast<double>(i) * 0.6180339887498949;
-        size_t row = static_cast<size_t>((position - std::floor(position)) * static_cast<double>(nested_rows));
-        for (const auto & nested : nested_columns)
-        {
-            size_t bytes = nested->byteSizeAt(row);
-            sampled_bytes += bytes;
-            sampled_referenced_bytes += referenced[row] ? bytes : 0;
-        }
-    }
-
-    /// Sampled rows much smaller or larger than the average row missed or caught a few large rows of unknown share.
-    size_t estimated_bytes = sampled_bytes * nested_rows / num_samples;
-    return nested_bytes <= 2 * estimated_bytes && estimated_bytes <= 2 * nested_bytes
-        && 3 * sampled_referenced_bytes <= sampled_bytes;
-}
-
 }
 
 ColumnPtr convertToFullColumnIfReplicationNotUseful(const ColumnPtr & column, bool with_size_check)
@@ -1380,11 +1423,11 @@ ColumnPtr convertToFullColumnIfReplicationNotUseful(const ColumnPtr & column, bo
     return column;
 }
 
-void compactReplicatedColumns(Columns & columns, bool for_squashing)
+void compactReplicatedColumns(Columns & columns)
 {
     /// Step 1: Materialize columns where replication provides no benefit.
     for (auto & col : columns)
-        col = convertToFullColumnIfReplicationNotUseful(col, /* with_size_check = */ !for_squashing);
+        col = convertToFullColumnIfReplicationNotUseful(col);
 
     /// Step 2: Compact remaining ColumnReplicated columns.
     /// First map shared indexes to the corresponding nested columns and their positions in the original columns.
@@ -1417,9 +1460,6 @@ void compactReplicatedColumns(Columns & columns, bool for_squashing)
     for (const auto & [_, index_to_nested_cols] : index_to_nested_cols_map)
     {
         const auto & [shared_index, nested_columns, positions] = index_to_nested_cols;
-
-        if (for_squashing && !referencedRowsAreFew(*shared_index, nested_columns))
-            continue;
 
         ColumnIndex column_index(shared_index);
         auto result = column_index.buildCompactIndexedColumns(nested_columns);

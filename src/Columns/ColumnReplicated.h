@@ -80,6 +80,8 @@ public:
     TypeIndex getDataType() const override { return nested_column->getDataType(); }
     MutableColumnPtr cloneResized(size_t new_size) const override;
     MutableColumnPtr cloneEmpty() const override;
+    /// A copy with only the rows of the nested column the indexes refer to, if they are at most a quarter of them, else nullptr.
+    MutableColumnPtr cloneReferencedRowsIfFew() const;
     size_t size() const override { return indexes.getIndexes()->size(); }
     bool isDefaultAt(size_t n) const override;
     bool isNullAt(size_t n) const override;
@@ -294,10 +296,7 @@ ColumnPtr convertToFullColumnIfReplicationNotUseful(const ColumnPtr & column, bo
 /// Optimize ColumnReplicated columns memory layout:
 /// 1. Materializes columns where replication provides no benefit.
 /// 2. Compacts remaining ColumnReplicated columns by removing unreferenced nested rows.
-/// For a chunk that is squashed with others: step 1 checks only the type, so all chunks keep one representation, and step 2
-/// compacts only when the referenced rows are at most a quarter of the nested rows and about a third of the nested bytes,
-/// because the squash copies the compacted rows again.
-void compactReplicatedColumns(Columns & columns, bool for_squashing = false);
+void compactReplicatedColumns(Columns & columns);
 /// For a column a merge has finished filling: drops the insertion cache and, when the indexes are
 /// 0, 1, ..., size - 1 (nothing was deduplicated), replaces it with its nested column at no copy cost.
 void finishMergedReplicatedColumn(MutableColumnPtr & column);
