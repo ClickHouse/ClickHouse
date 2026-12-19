@@ -45,6 +45,7 @@
 #include <Processors/Formats/Impl/ParquetMetadataCache.h>
 #include <Processors/QueryPlan/LazilyReadFromObjectStorage.h>
 #include <Processors/Sources/ConstChunkGenerator.h>
+#include <Processors/Sources/SourceFromSingleChunk.h>
 #include <Processors/TopKThresholdTracker.h>
 #include <Processors/Transforms/AddingDefaultsTransform.h>
 #include <Processors/Transforms/ExpressionTransform.h>
@@ -488,6 +489,7 @@ namespace Setting
     extern const SettingsString filesystem_cache_name;
     extern const SettingsUInt64 filesystem_cache_boundary_alignment;
     extern const SettingsBool use_iceberg_partition_pruning;
+    extern const SettingsBool use_iceberg_partition_values_without_reading_files;
     extern const SettingsBool cluster_function_process_archive_on_multiple_nodes;
     extern const SettingsBoolAuto table_engine_read_through_distributed_cache;
     extern const SettingsUInt64 s3_path_filter_limit;
@@ -554,6 +556,133 @@ static bool hasAttachedDeletes(const ObjectInfo & object_info)
     const auto & metadata = *object_info.data_lake_metadata;
     return (metadata.excluded_rows && metadata.excluded_rows->size() > 0) || metadata.selected_rows;
 }
+
+#if USE_AVRO
+static const IcebergDataObjectInfo * getIcebergFileReadableFromManifest(
+    const ObjectInfo & object_info,
+    const ReadFromFormatInfo & read_from_format_info,
+    const FormatFilterInfoPtr & format_filter_info,
+    const NameSet & columns_from_bounds)
+{
+    const auto * iceberg_info = dynamic_cast<const IcebergDataObjectInfo *>(&object_info);
+    if (!iceberg_info || !iceberg_info->info.record_count || *iceberg_info->info.record_count < 0)
+        return nullptr;
+
+    if (hasAttachedDeletes(object_info) || object_info.file_bucket_info || object_info.rows_to_read)
+        return nullptr;
+
+    if (object_info.data_lake_metadata
+        && (object_info.data_lake_metadata->schema_transform || object_info.data_lake_metadata->additional_file_columns))
+        return nullptr;
+
+    if (VirtualColumnUtils::hasRowDependentVirtualColumns(read_from_format_info.requested_virtual_columns)
+        || read_from_format_info.columns_description.hasDefaults())
+        return nullptr;
+
+    NameSet identity_partition_columns;
+    for (const auto & [name, _] : iceberg_info->info.identity_partition_columns)
+        identity_partition_columns.insert(name);
+
+    for (const auto & column : read_from_format_info.format_header)
+        if (!identity_partition_columns.contains(column.name) && !columns_from_bounds.contains(column.name))
+            return nullptr;
+
+    auto reads_only_identity_partition_columns = [&](const ActionsDAG & dag)
+    {
+        for (const auto & required : dag.getRequiredColumns())
+            if (!identity_partition_columns.contains(required.name))
+                return false;
+        return true;
+    };
+
+    if (format_filter_info)
+    {
+        if (format_filter_info->need_row_numbers)
+            return nullptr;
+        if (format_filter_info->row_level_filter && !reads_only_identity_partition_columns(format_filter_info->row_level_filter->actions))
+            return nullptr;
+        if (format_filter_info->prewhere_info && !reads_only_identity_partition_columns(format_filter_info->prewhere_info->prewhere_actions))
+            return nullptr;
+    }
+
+    return iceberg_info;
+}
+
+static std::optional<size_t> getNumRowsOfFileWithOnlyIdentityPartitionColumnsRead(
+    const ObjectInfo & object_info, const ReadFromFormatInfo & read_from_format_info, const FormatFilterInfoPtr & format_filter_info)
+{
+    const auto * iceberg_info = getIcebergFileReadableFromManifest(object_info, read_from_format_info, format_filter_info, {});
+    if (!iceberg_info)
+        return {};
+    return static_cast<size_t>(*iceberg_info->info.record_count);
+}
+
+struct MinMaxFromManifest
+{
+    Names columns;
+    MinMaxCountStatistics statistics;
+};
+
+static std::optional<MinMaxFromManifest> getMinMaxOfFileFromManifest(
+    const ObjectInfo & object_info, const ReadFromFormatInfo & read_from_format_info, const FormatFilterInfoPtr & format_filter_info)
+{
+    if (!format_filter_info || !format_filter_info->min_max_from_data_lake_metadata)
+        return {};
+
+    const auto * iceberg_info = dynamic_cast<const IcebergDataObjectInfo *>(&object_info);
+    if (!iceberg_info)
+        return {};
+
+    NameSet identity_partition_columns;
+    for (const auto & [name, _] : iceberg_info->info.identity_partition_columns)
+        identity_partition_columns.insert(name);
+
+    const auto & columns_constant_in_file = *format_filter_info->min_max_from_data_lake_metadata;
+    MinMaxFromManifest result;
+    NameSet columns_from_bounds;
+    MinMaxCountColumns requested_columns;
+    for (const auto & column : read_from_format_info.format_header)
+    {
+        if (identity_partition_columns.contains(column.name))
+            continue;
+        if (columns_constant_in_file.contains(column.name))
+            return {};
+        result.columns.push_back(column.name);
+        columns_from_bounds.insert(column.name);
+        requested_columns.push_back({.column = {column.name, column.type}, .need_min = true, .need_max = true});
+    }
+
+    if (!getIcebergFileReadableFromManifest(object_info, read_from_format_info, format_filter_info, columns_from_bounds))
+        return {};
+
+    auto statistics = iceberg_info->getMinMaxCountStatisticsFromManifest(requested_columns);
+    if (!statistics)
+        return {};
+    result.statistics = std::move(*statistics);
+    return result;
+}
+
+static Chunk makeChunkFromMinMax(const Block & header, const MinMaxFromManifest & min_max)
+{
+    const size_t num_rows = min_max.statistics.total_rows ? 2 : 0;
+    auto columns = header.cloneEmptyColumns();
+    for (size_t i = 0; i < header.columns(); ++i)
+    {
+        const auto it = std::ranges::find(min_max.columns, header.getByPosition(i).name);
+        if (num_rows && it != min_max.columns.end())
+        {
+            const auto & column_statistics = min_max.statistics.columns[it - min_max.columns.begin()];
+            columns[i]->insert(column_statistics.min);
+            columns[i]->insert(column_statistics.max);
+        }
+        else
+        {
+            columns[i]->insertManyDefaults(num_rows);
+        }
+    }
+    return Chunk(std::move(columns), num_rows);
+}
+#endif
 
 /// The schema transform of a data lake object outputs whole columns, but the query can request subcolumns
 /// (e.g. `struct_col.field`), which are extracted from the columns in storage that the transform outputs. A column
@@ -2426,6 +2555,21 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
 
         row_lineage_columns = getMaterializedRowLineageColumns(*object_info, read_from_format_info, format_name);
 
+        std::optional<size_t> num_rows_from_partition_values;
+#if USE_AVRO
+        std::optional<MinMaxFromManifest> min_max_from_manifest;
+        if (!headers_requested && !initial_schema && row_lineage_columns.empty() && !configuration->getSchemaTransformer(context_, object_info))
+        {
+            min_max_from_manifest = getMinMaxOfFileFromManifest(*object_info, read_from_format_info, format_filter_info);
+            if (!min_max_from_manifest && context_->getSettingsRef()[Setting::use_iceberg_partition_values_without_reading_files])
+                num_rows_from_partition_values
+                    = getNumRowsOfFileWithOnlyIdentityPartitionColumnsRead(*object_info, read_from_format_info, format_filter_info);
+        }
+        const bool read_from_manifest = num_rows_from_partition_values || min_max_from_manifest;
+#else
+        const bool read_from_manifest = false;
+#endif
+
         CompressionMethod compression_method = {};
         auto open_object = [&]
         {
@@ -2459,7 +2603,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
         /// A file that may be read from the caches only is opened after it turns out that it can not.
         const auto & settings = context_->getSettingsRef();
         const auto & object_metadata = object_info->relative_path_with_metadata.metadata;
-        const bool may_read_from_caches_only = Poco::toLower(format_name) == "parquet" && !object_info->isArchive()
+        const bool may_read_from_caches_only = !read_from_manifest && Poco::toLower(format_name) == "parquet" && !object_info->isArchive()
             && chooseCompressionMethod(object_info->getFileName(), configuration->compression_method) == CompressionMethod::None
             && settings[Setting::use_parquet_metadata_cache] && settings[Setting::use_columns_cache]
             && settings[Setting::enable_reads_from_columns_cache] && object_metadata && object_metadata->getContentCacheToken()
@@ -2470,7 +2614,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                      || format_filter_info->need_row_numbers))
             /// The caches do not know the credentials, so a read that `createReadBuffer` may authorize by a `HEAD` opens the object.
             && getCredentialsIdentityForPageCache(*object_storage).has_value();
-        if (!may_read_from_caches_only)
+        if (!may_read_from_caches_only && !read_from_manifest)
             open_object();
 
         Block initial_header = read_from_format_info.format_header;
@@ -2509,6 +2653,13 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
         {
             if (!format_filter_info)
                 return nullptr;
+
+            if (read_from_manifest)
+            {
+                stripped_row_level_filter = format_filter_info->row_level_filter;
+                stripped_prewhere_info = format_filter_info->prewhere_info;
+                return nullptr;
+            }
 
             /// The filters use the current column names: apply them after the schema transform, not to the columns of the file.
             if (reads_file_under_own_names)
@@ -2905,7 +3056,19 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
             open_object();
 
         InputFormatPtr input_format;
-        if (auto object_with_metadata = make_object_with_metadata())
+        if (num_rows_from_partition_values)
+        {
+            builder.init(Pipe(std::make_shared<ConstChunkGenerator>(
+                std::make_shared<const Block>(initial_header), *num_rows_from_partition_values, max_block_size)));
+        }
+#if USE_AVRO
+        else if (min_max_from_manifest)
+        {
+            builder.init(Pipe(std::make_shared<SourceFromSingleChunk>(
+                std::make_shared<const Block>(initial_header), makeChunkFromMinMax(initial_header, *min_max_from_manifest))));
+        }
+#endif
+        else if (auto object_with_metadata = make_object_with_metadata())
         {
             input_format = FormatFactory::instance().getInputWithMetadata(
                 format_name,
@@ -2940,17 +3103,20 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
             need_only_count);
         }
 
-        input_format->setBucketsToRead(object_info->file_bucket_info);
-        input_format->setSerializationHints(read_from_format_info.serialization_hints);
-        /// The header of a file with another schema has the names of that schema.
-        if (!schema_changed)
-            input_format->setMapColumnsReadByOneSide(
-                read_from_format_info.map_columns_read_by_keys, read_from_format_info.map_columns_read_by_values);
+        if (input_format)
+        {
+            input_format->setBucketsToRead(object_info->file_bucket_info);
+            input_format->setSerializationHints(read_from_format_info.serialization_hints);
+            /// The header of a file with another schema has the names of that schema.
+            if (!schema_changed)
+                input_format->setMapColumnsReadByOneSide(
+                    read_from_format_info.map_columns_read_by_keys, read_from_format_info.map_columns_read_by_values);
 
-        if (need_only_count)
-            input_format->needOnlyCount();
+            if (need_only_count)
+                input_format->needOnlyCount();
 
-        builder.init(Pipe(input_format));
+            builder.init(Pipe(input_format));
+        }
 
         if (!identity_partition_columns.empty())
         {
@@ -3030,7 +3196,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
         if (schema_transform)
             input_format->setBytesPerRowAddedAfterReading(bytesPerRowOfMaterializedConstants(*schema_transform));
 
-        if (prefetch_input_format)
+        if (prefetch_input_format && input_format)
             input_format->prefetch();
 
         if (schema_transform.has_value())

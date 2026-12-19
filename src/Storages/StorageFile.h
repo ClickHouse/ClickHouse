@@ -540,8 +540,8 @@ public:
     void setTopKFilter(std::shared_ptr<const FormatTopKFilterInfo> info_) override { top_k_filter = std::move(info_); }
     bool supportsTopKStatisticsOnlyFilter() const override { return true; }
 
-    bool supportsMinMaxFromStatistics() const override;
-    void setMinMaxFromStatistics() override { read_min_max_from_statistics = true; }
+    bool supportsMinMaxFromStatistics(const NameSet & columns_constant_in_file) const override;
+    void setMinMaxFromStatistics(const NameSet &) override { read_min_max_from_statistics = true; }
 
     bool canSkipDataByFilterOn(const ColumnWithTypeAndName & column) const override;
 

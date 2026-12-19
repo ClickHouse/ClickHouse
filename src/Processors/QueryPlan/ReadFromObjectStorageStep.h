@@ -55,6 +55,8 @@ public:
     bool supportsTopKDynamicFilter(const ColumnWithTypeAndName & sort_column) const override;
     void setTopKFilter(std::shared_ptr<const FormatTopKFilterInfo> info_) override { top_k_filter = std::move(info_); }
     bool supportsTopKStatisticsOnlyFilter() const override { return true; }
+    bool supportsMinMaxFromStatistics(const NameSet &) const override;
+    void setMinMaxFromStatistics(const NameSet & columns_constant_in_file) override { min_max_columns_constant_in_file = columns_constant_in_file; }
     bool isSelectedForTopKFilterOptimization() const { return top_k_filter != nullptr; }
     /// A filter above the read whose contents the key does not cover (a join runtime filter) changes the
     /// threshold of the TopN filter, so the read must neither consult nor write the TopK cache entries.
@@ -137,6 +139,7 @@ private:
     const size_t max_num_streams;
     const bool distributed_processing;
     std::shared_ptr<const FormatTopKFilterInfo> top_k_filter;
+    std::optional<NameSet> min_max_columns_constant_in_file;
     bool allow_top_k_query_condition_cache = true;
     /// The table's answer, from its own format settings: `format_settings` may be changed for the data lake reader.
     bool parallelize_output_after_reading = true;

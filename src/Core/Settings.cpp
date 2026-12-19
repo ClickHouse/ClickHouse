@@ -6491,7 +6491,7 @@ Possible values:
 - 1 — Optimization enabled.
 )", 0) \
     DECLARE(Bool, optimize_min_max_from_files, true, R"(
-Enables or disables computing `min` and `max` of columns from the statistics stored in data files instead of reading the data, for queries whose only aggregate functions are `min` and `max` of table columns, without `GROUP BY` and without filters. It applies to the table function/engine `file` with the `Parquet` and `Vortex` formats (not to files inside archives), for integer (up to 64 bits), date, date-time and decimal columns: in `Parquet` if the column chunk statistics are present in every row group, in `Vortex` if the file statistics record the exact minimum and maximum.
+Enables or disables computing `min` and `max` of columns from the statistics stored in data files instead of reading the data, for queries whose only aggregate functions are `min` and `max` of table columns, without `GROUP BY` and without filters (except for `Iceberg`, see below). It applies to the table function/engine `file` with the `Parquet` and `Vortex` formats (not to files inside archives), for integer (up to 64 bits), date, date-time and decimal columns: in `Parquet` if the column chunk statistics are present in every row group, in `Vortex` if the file statistics record the exact minimum and maximum. It also applies to `Iceberg` tables if [optimize_trivial_min_max_query](#optimize_trivial_min_max_query) is enabled, for `Int32`, `Int64`, `Date32` and `DateTime64` columns, with the bounds of the data files in the manifest files; there the query may also group and filter by identity partition columns, e.g. `SELECT p, max(x) FROM t WHERE p > 1 GROUP BY p` for a table partitioned by `p`. A data file with delete files or written with another schema is read.
 
 Possible values:
 
@@ -10582,6 +10582,10 @@ Use Iceberg partition pruning for Iceberg tables
 )", 0, \
         {"25.6", false, true, "Enable Iceberg partition pruning by default."}, \
         {"25.1", false, false, "New setting for Iceberg partition pruning."}) \
+    DECLARE(Bool, use_iceberg_partition_values_without_reading_files, true, R"(
+Do not read an Iceberg data file when the query needs only its identity partition columns, e.g. `SELECT p, count() FROM t GROUP BY p` or `SELECT count() FROM t WHERE p = 1` for a table partitioned by `p`. The values of these columns and the number of rows of the file are taken from the manifest file. Applies only to data files without delete files, written with the current schema.
+)", 0, \
+        {"27.1", false, true, "New setting to answer queries that need only identity partition columns of Iceberg tables from the manifest files."}) \
     DECLARE(Bool, use_iceberg_manifest_list_partition_pruning, true, R"(
 Skip whole Iceberg manifest files whose partition summaries in the manifest list cannot match the query filter, without reading them. Requires [use_iceberg_partition_pruning](#use_iceberg_partition_pruning) to be enabled and only helps when a manifest file holds few distinct partition values, which is what `rewriteManifests` clustered by the partition columns produces.
 )", 0, \

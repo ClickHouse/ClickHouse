@@ -811,6 +811,8 @@ ObjectInfoPtr IcebergIterator::next(size_t)
                 persistent_components.path_resolver.resolve(manifest_file_entry->parsed_entry->file_path_key),
                 table_state_snapshot->schema_id,
                 Iceberg::getIdentityPartitionColumnValues(*manifest_file_entry, *persistent_components.schema_processor));
+        object_info->setManifestEntryForStatistics(
+            manifest_file_entry, persistent_components.schema_processor, data_snapshot ? data_snapshot->name_mapping : nullptr);
         const auto & data_file_path = object_info->info.data_object_file_path_key;
         const size_t suitable_position_deletes
             = defineDeletesSpan(manifest_file_entry, position_deletes_files, /* is_equality_delete */ false, logger).size();

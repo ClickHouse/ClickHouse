@@ -282,6 +282,8 @@ struct FormatFilterInfo
     /// Output columns are consumed only by `min` / `max`: the format may return any rows with the same per-column min and max.
     bool min_max_from_statistics = false;
 
+    std::optional<NameSet> min_max_from_data_lake_metadata;
+
     /// Whether the exact bounds that statistics record for a column of this type are its `min` and `max`: the types of numbers
     /// in their usual order. Not floats, as statistics skip `nan`, strings, whose bounds may be truncated, or `Bool`, whose
     /// statistics may hold numbers above 1.
