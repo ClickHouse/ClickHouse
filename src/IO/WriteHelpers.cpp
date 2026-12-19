@@ -395,6 +395,26 @@ template void writeFloatTextThroughStackBuffer(Float64 x, WriteBuffer & buf, boo
 template void writeFloatTextThroughStackBuffer(Float32 x, WriteBuffer & buf, bool force_decimal_point);
 template void writeFloatTextThroughStackBuffer(BFloat16 x, WriteBuffer & buf, bool force_decimal_point);
 
+template <typename U>
+void writeNarrowDecimalTextThroughBuffer(U magnitude, UInt32 scale, bool negative, WriteBuffer & ostr, bool trailing_zeros,
+                                        bool fixed_fractional_length, UInt32 fractional_length, bool force_decimal_point)
+{
+    char buf[max_narrow_decimal_text_length<U>];
+    char * p = buf;
+    *p = '-';
+    p += negative;
+    char * end = writeNarrowDecimalText(magnitude, scale, p, trailing_zeros, fixed_fractional_length, fractional_length,
+                                        force_decimal_point);
+    ostr.write(buf, end - buf);
+}
+
+template void writeNarrowDecimalTextThroughBuffer(UInt32 magnitude, UInt32 scale, bool negative, WriteBuffer & ostr,
+                                                  bool trailing_zeros, bool fixed_fractional_length, UInt32 fractional_length,
+                                                  bool force_decimal_point);
+template void writeNarrowDecimalTextThroughBuffer(UInt64 magnitude, UInt32 scale, bool negative, WriteBuffer & ostr,
+                                                  bool trailing_zeros, bool fixed_fractional_length, UInt32 fractional_length,
+                                                  bool force_decimal_point);
+
 }
 
 namespace

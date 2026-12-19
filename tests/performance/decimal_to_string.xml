@@ -19,6 +19,11 @@
     <query>SELECT count() FROM zeros(20000000) WHERE NOT ignore(toString(reinterpret(rand(), 'Decimal32(9)'))) SETTINGS max_threads = 1</query>
     <query>SELECT count() FROM zeros(20000000) WHERE NOT ignore(toString(reinterpret(rand64(), 'Decimal64(6)'))) SETTINGS max_threads = 1</query>
     <query>SELECT count() FROM zeros(20000000) WHERE NOT ignore(toString(reinterpret(rand64(), 'Decimal64(18)'))) SETTINGS max_threads = 1</query>
+    <!-- `Decimal32` and `Decimal64`: whole numbers, prices, values below 1 -->
+    <query>SELECT count() FROM zeros(20000000) WHERE NOT ignore(toString(reinterpret(toInt64(rand() % 10000000 * 100), 'Decimal64(2)'))) SETTINGS max_threads = 1</query>
+    <query>SELECT count() FROM zeros(20000000) WHERE NOT ignore(toString(reinterpret(toInt32(rand() % 1000000 * 100), 'Decimal32(2)'))) SETTINGS max_threads = 1</query>
+    <query>SELECT count() FROM zeros(20000000) WHERE NOT ignore(toString(reinterpret(toInt64(rand() % 10000000), 'Decimal64(2)'))) SETTINGS max_threads = 1</query>
+    <query>SELECT count() FROM zeros(20000000) WHERE NOT ignore(toString(reinterpret(toInt64(rand() % 1000000), 'Decimal64(6)'))) SETTINGS max_threads = 1</query>
 
     <!-- Wide scales, where the old implementation needed one big-integer division per digit.
          The row counts fall off sharply here, and deliberately so: the harness runs every query
