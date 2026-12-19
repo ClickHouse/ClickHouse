@@ -85,6 +85,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int ACCESS_DENIED;
     extern const int CANNOT_COMPILE_REGEXP;
+    extern const int CANNOT_DETECT_FORMAT;
 }
 
 namespace FailPoints
@@ -239,7 +240,25 @@ StorageObjectStorage::StorageObjectStorage(
     const bool creating_new_storage = !is_table_function && !is_datalake_query && mode == LoadingStrictnessLevel::CREATE
         && (!columns_in_table_or_function_definition.empty() || columnless_catalog_create);
 
-    const bool need_resolve_columns_or_format = columns_in_table_or_function_definition.empty() || (configuration->format == "auto");
+    /// Detecting the format and listing the sample path need a request, so a stored definition with a header forbidden now
+    /// loads without them, and its reads and writes fail with the header error.
+    bool headers_forbidden = false;
+    if (configuration->is_replayed_definition || configuration->arguments_from_stored_definition)
+    {
+        try
+        {
+            configuration->checkHeaders(context, *object_storage);
+        }
+        catch (const Exception &)
+        {
+            tryLogCurrentException(log, "A header of the stored definition is forbidden", LogsLevel::warning);
+            headers_forbidden = true;
+        }
+    }
+    format_unresolved = headers_forbidden && configuration->format == "auto" && !columns_in_table_or_function_definition.empty();
+
+    const bool need_resolve_columns_or_format
+        = !format_unresolved && (columns_in_table_or_function_definition.empty() || (configuration->format == "auto"));
     const bool need_resolve_sample_path = context->getSettingsRef()[Setting::use_hive_partitioning]
         && !configuration->partition_strategy
         && !configuration->isDataLakeConfiguration();
@@ -324,7 +343,8 @@ StorageObjectStorage::StorageObjectStorage(
 
     /// Resolving the sample path requires listing the object storage. Defer it to the first use
     /// of the table, so that CREATE, ATTACH and server startup do not depend on the endpoint.
-    hive_partitioning_sample_path_deferred = !is_table_function && need_resolve_sample_path && !need_resolve_columns_or_format;
+    hive_partitioning_sample_path_deferred
+        = (!is_table_function || headers_forbidden) && need_resolve_sample_path && !need_resolve_columns_or_format;
 
     if (updated_configuration && sample_path.empty() && need_resolve_sample_path
         && !hive_partitioning_sample_path_deferred && !configuration->partition_strategy)
@@ -369,7 +389,8 @@ StorageObjectStorage::StorageObjectStorage(
     hive_partitioning_columns.set(std::make_unique<const HivePartitioningColumns>(
         HivePartitioningColumns{std::move(hive_partition_columns), std::move(file_columns)}));
 
-    bool format_supports_prewhere = FormatFactory::instance().checkIfFormatSupportsPrewhere(configuration->format, context, format_settings);
+    bool format_supports_prewhere
+        = !format_unresolved && FormatFactory::instance().checkIfFormatSupportsPrewhere(configuration->format, context, format_settings);
 
     /// TODO: Known problems with datalake prewhere:
     ///  * If the iceberg table went through schema evolution, columns read from file may need to
@@ -464,6 +485,8 @@ String StorageObjectStorage::getName() const
 
 bool StorageObjectStorage::prefersLargeBlocks() const
 {
+    if (format_unresolved)
+        return false;
     return FormatFactory::instance().checkIfOutputFormatPrefersLargeBlocks(configuration->format);
 }
 
@@ -489,6 +512,8 @@ size_t StorageObjectStorage::getMaxReadStreams(size_t num_streams, ContextPtr)
 
 bool StorageObjectStorage::supportsSubsetOfColumns(const ContextPtr & context) const
 {
+    if (format_unresolved)
+        return false;
     return FormatFactory::instance().checkIfFormatSupportsSubsetOfColumns(configuration->format, context, format_settings);
 }
 
@@ -665,6 +690,17 @@ void StorageObjectStorage::resolveHivePartitioningSamplePathIfDeferred(const Con
     setInMemoryMetadata(new_metadata);
 
     hive_partitioning_sample_path_resolved = true;
+}
+
+void StorageObjectStorage::checkHeadersAndFormat(const ContextPtr & context) const
+{
+    configuration->checkHeaders(context, *object_storage);
+
+    if (format_unresolved)
+        throw Exception(
+            ErrorCodes::CANNOT_DETECT_FORMAT,
+            "The format of table {} was not detected when it was loaded, because a header was forbidden. Attach the table again",
+            storage_id.getNameForLogs());
 }
 
 void StorageObjectStorage::updateExternalDynamicMetadataIfExists(ContextPtr query_context)
@@ -935,6 +971,8 @@ void StorageObjectStorage::read(
         configuration->update(object_storage, local_context);
     }
 
+    /// After `update`, which can replace the client with one built from the current endpoint settings.
+    checkHeadersAndFormat(local_context);
 
     if (configuration->partition_strategy && configuration->partition_strategy_type != PartitionStrategyFactory::StrategyType::HIVE)
     {
@@ -1057,6 +1095,8 @@ SinkToStoragePtr StorageObjectStorage::write(
     {
         configuration->update(object_storage, local_context);
     }
+
+    checkHeadersAndFormat(local_context);
 
     return createSink(
         configuration, object_storage, storage_id, format_settings, catalog, metadata_snapshot, local_context,
