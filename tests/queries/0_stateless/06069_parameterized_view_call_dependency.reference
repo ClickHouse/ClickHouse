@@ -2,8 +2,8 @@ refreshable materialized view
 refused
 materialized view with a join
 refused
-view with the name quoted as one identifier
-refused
+dictionary over a view whose own name has a dot
+created
 dictionary
 1	0
 refused

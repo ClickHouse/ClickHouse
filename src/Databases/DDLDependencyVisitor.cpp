@@ -274,10 +274,11 @@ namespace
         }
 
         /// Like in the analyzer, a call which is not a registered table function is a call of a parameterized view, `db.view(...)`.
+        /// A name quoted as one identifier, `` `a.b`(...) ``, can also be a view `a.b` of the current database, so it is not recorded.
         void visitParameterizedViewCall(const IAST & table_function)
         {
             const auto * function = table_function.as<ASTFunction>();
-            if (!function || TableFunctionFactory::instance().isTableFunctionName(function->name))
+            if (!function || !function->isCompoundName() || TableFunctionFactory::instance().isTableFunctionName(function->name))
                 return;
 
             Identifier identifier{function->name};

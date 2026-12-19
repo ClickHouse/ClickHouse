@@ -7,6 +7,7 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # A call of a parameterized view `db.pv(...)` is a dependency of the object which reads it.
 
 db1="${CLICKHOUSE_DATABASE}_1"
+db2="${CLICKHOUSE_DATABASE}_2"
 backup_name="${CLICKHOUSE_DATABASE}_backup"
 
 function create_view()
@@ -29,6 +30,7 @@ function drop_view()
 
 $CLICKHOUSE_CLIENT -q "
     DROP DATABASE IF EXISTS ${db1};
+    DROP DATABASE IF EXISTS ${db2};
     CREATE DATABASE ${db1};
     CREATE TABLE ${db1}.dim (x UInt64, p UInt8) ENGINE = MergeTree ORDER BY x;
     INSERT INTO ${db1}.dim VALUES (1, 1), (2, 1), (3, 2);
@@ -48,11 +50,18 @@ drop_view "SETTINGS check_referential_table_dependencies = 1"
 $CLICKHOUSE_CLIENT -q "DROP TABLE ${db1}.mv"
 create_view
 
-echo "view with the name quoted as one identifier"
-$CLICKHOUSE_CLIENT -q "CREATE VIEW ${db1}.v_legacy AS SELECT x FROM \`${db1}.pv\`(p = 1)"
-drop_view "SETTINGS check_referential_table_dependencies = 1"
-$CLICKHOUSE_CLIENT -q "DROP TABLE ${db1}.v_legacy"
-create_view
+echo "dictionary over a view whose own name has a dot"
+$CLICKHOUSE_CLIENT -q "
+    CREATE DATABASE ${db2};
+    CREATE VIEW ${db1}.\`${db2}.pv\` AS SELECT {p:UInt64} AS x;
+    CREATE DICTIONARY ${db1}.d_dot (x UInt64) PRIMARY KEY x SOURCE(CLICKHOUSE(QUERY 'SELECT x FROM \`${db2}.pv\`(p = 1)')) LAYOUT(FLAT()) LIFETIME(0);
+    CREATE DICTIONARY ${db2}.pv (x UInt64) PRIMARY KEY x SOURCE(CLICKHOUSE(QUERY 'SELECT x FROM ${db1}.d_dot')) LAYOUT(FLAT()) LIFETIME(0);
+    SELECT 'created';
+    DROP DICTIONARY ${db2}.pv;
+    DROP DICTIONARY ${db1}.d_dot;
+    DROP TABLE ${db1}.\`${db2}.pv\`;
+    DROP DATABASE ${db2};
+"
 
 echo "dictionary"
 $CLICKHOUSE_CLIENT -q "CREATE DICTIONARY ${db1}.d (x UInt64) PRIMARY KEY x SOURCE(CLICKHOUSE(QUERY 'SELECT x FROM ${db1}.pv(p = 1)')) LAYOUT(FLAT()) LIFETIME(0)"
