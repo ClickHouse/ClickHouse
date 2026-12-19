@@ -1,4 +1,5 @@
 #include <Storages/System/StorageSystemCurrentRoles.h>
+#include <Storages/System/SystemTableSourceRegistry.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Columns/ColumnString.h>
@@ -16,9 +17,9 @@ ColumnsDescription StorageSystemCurrentRoles::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"role_name", std::make_shared<DataTypeString>(), "Role name."},
-        {"with_admin_option", std::make_shared<DataTypeUInt8>(), "1 if the role has ADMIN OPTION privilege."},
-        {"is_default", std::make_shared<DataTypeUInt8>(), "1 if role is set to be a default."},
+        {"role_name", make_intrusive<DataTypeString>(), "Role name."},
+        {"with_admin_option", make_intrusive<DataTypeUInt8>(), "1 if the role has ADMIN OPTION privilege."},
+        {"is_default", make_intrusive<DataTypeUInt8>(), "1 if role is set to be a default."},
     };
 }
 
@@ -52,3 +53,6 @@ void StorageSystemCurrentRoles::fillData(MutableColumns & res_columns, ContextPt
 }
 
 }
+
+/// Register the source file of this system table for `system.documentation`.
+namespace DB { REGISTER_SYSTEM_TABLE_SOURCE(StorageSystemCurrentRoles) }

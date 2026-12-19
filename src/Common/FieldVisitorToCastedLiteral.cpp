@@ -1,4 +1,5 @@
 #include <Common/FieldVisitorToCastedLiteral.h>
+#include <Common/checkStackSize.h>
 
 #include <Common/FieldVisitorToString.h>
 #include <IO/Operators.h>
@@ -47,10 +48,16 @@ String FieldVisitorToCastedLiteral::operator() (const Float64 & x) const
     /// FieldVisitorToString should emit a decimal point or exponent for finite Float64,
     /// it's important here because the trailing decimal point keeps the SQL parser from re-parsing
     /// the literal as an integer.
-    chassert(!std::isfinite(x) || out.find('.') != String::npos || out.find('e') != String::npos || out.find('E') != String::npos);
+    chassert(!std::isfinite(x) || out.contains('.') || out.contains('e') || out.contains('E'));
     if (!skip_unambiguous_cast)
         out += "::Float64";
     return out;
+}
+
+String FieldVisitorToCastedLiteral::operator() (const NumberLiteral & x) const
+{
+    /// The raw literal text re-parses to a NumberLiteral again, so no cast suffix is needed.
+    return FieldVisitorToString()(x);
 }
 
 String FieldVisitorToCastedLiteral::operator() (const String & x) const
@@ -79,6 +86,11 @@ String FieldVisitorToCastedLiteral::operator() (const UInt256 & x) const
     return FieldVisitorToString()(x) + "::UInt256";
 }
 
+String FieldVisitorToCastedLiteral::operator() (const UInt512 & x) const
+{
+    return FieldVisitorToString()(x) + "::UInt512";
+}
+
 String FieldVisitorToCastedLiteral::operator() (const Int128 & x) const
 {
     return FieldVisitorToString()(x) + "::Int128";
@@ -87,6 +99,11 @@ String FieldVisitorToCastedLiteral::operator() (const Int128 & x) const
 String FieldVisitorToCastedLiteral::operator() (const Int256 & x) const
 {
     return FieldVisitorToString()(x) + "::Int256";
+}
+
+String FieldVisitorToCastedLiteral::operator() (const Int512 & x) const
+{
+    return FieldVisitorToString()(x) + "::Int512";
 }
 
 String FieldVisitorToCastedLiteral::operator() (const UUID & x) const
@@ -124,6 +141,11 @@ String FieldVisitorToCastedLiteral::operator() (const DecimalField<Decimal256> &
     return FieldVisitorToString()(x) + "::Decimal256(" + std::to_string(x.getScale()) + ")";
 }
 
+String FieldVisitorToCastedLiteral::operator() (const DecimalField<Decimal512> & x) const
+{
+    return FieldVisitorToString()(x) + "::Decimal512(" + std::to_string(x.getScale()) + ")";
+}
+
 String FieldVisitorToCastedLiteral::operator() (const Decimal32 & x, UInt32 scale) const
 {
     return FieldVisitorToString()(x, scale) + "::Decimal32(" + std::to_string(scale) + ")";
@@ -144,8 +166,14 @@ String FieldVisitorToCastedLiteral::operator() (const Decimal256 & x, UInt32 sca
     return FieldVisitorToString()(x, scale) + "::Decimal256(" + std::to_string(scale) + ")";
 }
 
+String FieldVisitorToCastedLiteral::operator() (const Decimal512 & x, UInt32 scale) const
+{
+    return FieldVisitorToString()(x, scale) + "::Decimal512(" + std::to_string(scale) + ")";
+}
+
 String FieldVisitorToCastedLiteral::operator() (const Array & x) const
 {
+    checkStackSize();
     WriteBufferFromOwnString wb;
     wb << '[';
     for (Array::const_iterator it = x.begin(); it != x.end(); ++it)
@@ -160,6 +188,7 @@ String FieldVisitorToCastedLiteral::operator() (const Array & x) const
 
 String FieldVisitorToCastedLiteral::operator() (const Tuple & x) const
 {
+    checkStackSize();
     WriteBufferFromOwnString wb;
 
     /// Single-element tuples need the explicit tuple() form, otherwise they'd
@@ -181,6 +210,7 @@ String FieldVisitorToCastedLiteral::operator() (const Tuple & x) const
 
 String FieldVisitorToCastedLiteral::operator() (const Map & x) const
 {
+    checkStackSize();
     WriteBufferFromOwnString wb;
     wb << '[';
     for (auto it = x.begin(); it != x.end(); ++it)
@@ -195,6 +225,7 @@ String FieldVisitorToCastedLiteral::operator() (const Map & x) const
 
 String FieldVisitorToCastedLiteral::operator() (const Object & x) const
 {
+    checkStackSize();
     return FieldVisitorToString()(x);
 }
 

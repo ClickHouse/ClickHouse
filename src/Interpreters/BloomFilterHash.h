@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Common/HashTable/Hash.h>
+#include <Common/Exception.h>
 #include <Columns/IColumn.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
@@ -9,6 +10,7 @@
 #include <Columns/ColumnsNumber.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnFixedString.h>
+#include <Columns/ColumnLowCardinality.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -86,6 +88,8 @@ struct BloomFilterHash
             return build_hash_column(getNumberTypeHash<UInt128, UInt256>(field));
         if (which.isUInt256())
             return build_hash_column(getNumberTypeHash<UInt256, UInt256>(field));
+        if (which.isUInt512())
+            return build_hash_column(getNumberTypeHash<UInt512, UInt512>(field));
         if (which.isInt8())
             return build_hash_column(getNumberTypeHash<Int64, Int8>(field));
         if (which.isInt16())
@@ -98,6 +102,8 @@ struct BloomFilterHash
             return build_hash_column(getNumberTypeHash<Int128, Int128>(field));
         if (which.isInt256())
             return build_hash_column(getNumberTypeHash<Int256, Int256>(field));
+        if (which.isInt512())
+            return build_hash_column(getNumberTypeHash<Int512, Int512>(field));
         if (which.isEnum8())
             return build_hash_column(getNumberTypeHash<Int64, Int8>(field));
         if (which.isEnum16())
@@ -128,28 +134,40 @@ struct BloomFilterHash
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unexpected type {} of bloom filter index.", data_type->getName());
     }
 
+    /// Shared by [hashWithColumn] and [hashWithColumnDistinct] so they treat arrays
+    /// identically. For an Array column, rewrites the per-row [pos, limit) into the
+    /// flattened element range its rows span, and rejects Array(Nullable(...)). Only one
+    /// array level is unwrapped because the bloom filter forbids nested arrays. Returns a
+    /// non-null column when the slice is all empty arrays: the single sentinel hash 0 that
+    /// the caller should return directly.
+    static ColumnPtr unwrapArraySlice(const DataTypePtr & data_type, const ColumnPtr & column, size_t & pos, size_t & limit)
+    {
+        if (!WhichDataType(data_type).isArray())
+            return nullptr;
+
+        const auto & array_col = typeid_cast<const ColumnArray &>(*column);
+        if (checkAndGetColumn<ColumnNullable>(&array_col.getData()))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unexpected type {} of bloom filter index.", data_type->getName());
+
+        /// Offsets are a prefix sum, so row r's elements are [offsets[static_cast<ssize_t>(r) - 1], offsets[r]).
+        /// offsets[-1] reads as 0 (PaddedPODArray left padding), giving the correct start
+        /// for pos == 0.
+        const auto & offsets = array_col.getOffsets();
+        limit = offsets[static_cast<ssize_t>(pos + limit) - 1] - offsets[static_cast<ssize_t>(pos) - 1];
+        pos = offsets[static_cast<ssize_t>(pos) - 1];
+
+        if (limit != 0)
+            return nullptr;
+
+        auto sentinel = ColumnUInt64::create(1);
+        sentinel->getData()[0] = 0;
+        return sentinel;
+    }
+
     static ColumnPtr hashWithColumn(const DataTypePtr & data_type, const ColumnPtr & column, size_t pos, size_t limit)
     {
-        WhichDataType which(data_type);
-        if (which.isArray())
-        {
-            const auto * array_col = typeid_cast<const ColumnArray *>(column.get());
-
-            if (checkAndGetColumn<ColumnNullable>(&array_col->getData()))
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unexpected type {} of bloom filter index.", data_type->getName());
-
-            const auto & offsets = array_col->getOffsets();
-            limit = offsets[pos + limit - 1] - offsets[pos - 1];    /// PaddedPODArray allows access on index -1.
-            pos = offsets[pos - 1];
-
-            if (limit == 0)
-            {
-                auto index_column = ColumnUInt64::create(1);
-                ColumnUInt64::Container & index_column_vec = index_column->getData();
-                index_column_vec[0] = 0;
-                return index_column;
-            }
-        }
+        if (ColumnPtr empty_slice = unwrapArraySlice(data_type, column, pos, limit))
+            return empty_slice;
 
         const ColumnPtr actual_col = BloomFilter::getPrimitiveColumn(column);
         const DataTypePtr actual_type = BloomFilter::getPrimitiveType(data_type);
@@ -157,6 +175,67 @@ struct BloomFilterHash
         auto index_column = ColumnUInt64::create(limit);
         ColumnUInt64::Container & index_column_vec = index_column->getData();
         getAnyTypeHash<true>(actual_type.get(), actual_col.get(), index_column_vec, pos);
+        return index_column;
+    }
+
+    /// Like [hashWithColumn], but for a LowCardinality column returns only the distinct
+    /// hashes for the slice. A bloom filter only cares about the distinct set of hashes,
+    /// so the resulting filter is byte-identical. Other columns fall back to
+    /// [hashWithColumn].
+    static ColumnPtr hashWithColumnDistinct(
+        const DataTypePtr & data_type, const ColumnPtr & column, size_t pos, size_t limit)
+    {
+        const auto * low_cardinality_col = findLowCardinalityColumn(column);
+        if (!low_cardinality_col)
+            return hashWithColumn(data_type, column, pos, limit);
+
+        if (ColumnPtr empty_slice = unwrapArraySlice(data_type, column, pos, limit))
+            return empty_slice;
+
+        const DataTypePtr actual_type = BloomFilter::getPrimitiveType(data_type);
+        return hashLowCardinalityColumnDistinct(actual_type.get(), *low_cardinality_col, pos, limit);
+    }
+
+    /// Must unwrap the same wrapping types as [BloomFilter::getPrimitiveColumn], or the LC
+    /// fast path and the fallback would disagree on what counts as LowCardinality.
+    static const ColumnLowCardinality * findLowCardinalityColumn(const ColumnPtr & column)
+    {
+        const IColumn * current = column.get();
+        while (current)
+        {
+            if (const auto * array_col = typeid_cast<const ColumnArray *>(current))
+                current = &array_col->getData();
+            else if (const auto * nullable_col = typeid_cast<const ColumnNullable *>(current))
+                current = &nullable_col->getNestedColumn();
+            else if (const auto * low_cardinality_col = typeid_cast<const ColumnLowCardinality *>(current))
+                return low_cardinality_col;
+            else
+                return nullptr;
+        }
+        return nullptr;
+    }
+
+    /// Hash only the distinct dictionary entries the slice uses, rather than every row.
+    ///
+    /// Hashes the not-nullable nested column, which is what [actual_type] describes (it
+    /// has Nullable stripped). This matches [hashWithColumn]: a null row hashes whatever
+    /// value sits in its dictionary slot.
+    static ColumnPtr hashLowCardinalityColumnDistinct(
+        const IDataType * actual_type,
+        const ColumnLowCardinality & low_cardinality_col,
+        size_t pos,
+        size_t limit)
+    {
+        const PaddedPODArray<UInt64> distinct = low_cardinality_col.getDistinctIndexes(pos, limit);
+
+        auto positions = ColumnUInt64::create();
+        positions->getData().assign(distinct.begin(), distinct.end());
+
+        const IColumn & dictionary = *low_cardinality_col.getDictionary().getNestedNotNullableColumn();
+        const ColumnPtr distinct_values = dictionary.index(*positions, 0);
+
+        auto index_column = ColumnUInt64::create(distinct_values->size());
+        getAnyTypeHash<true>(actual_type, distinct_values.get(), index_column->getData(), 0);
         return index_column;
     }
 
@@ -171,12 +250,14 @@ struct BloomFilterHash
         else if (which.isUInt64()) getNumberTypeHash<UInt64, is_first>(column, vec, pos);
         else if (which.isUInt128()) getNumberTypeHash<UInt128, is_first>(column, vec, pos);
         else if (which.isUInt256()) getNumberTypeHash<UInt256, is_first>(column, vec, pos);
+        else if (which.isUInt512()) getNumberTypeHash<UInt512, is_first>(column, vec, pos);
         else if (which.isInt8()) getNumberTypeHash<Int8, is_first>(column, vec, pos);
         else if (which.isInt16()) getNumberTypeHash<Int16, is_first>(column, vec, pos);
         else if (which.isInt32()) getNumberTypeHash<Int32, is_first>(column, vec, pos);
         else if (which.isInt64()) getNumberTypeHash<Int64, is_first>(column, vec, pos);
         else if (which.isInt128()) getNumberTypeHash<Int128, is_first>(column, vec, pos);
         else if (which.isInt256()) getNumberTypeHash<Int256, is_first>(column, vec, pos);
+        else if (which.isInt512()) getNumberTypeHash<Int512, is_first>(column, vec, pos);
         else if (which.isEnum8()) getNumberTypeHash<Int8, is_first>(column, vec, pos);
         else if (which.isEnum16()) getNumberTypeHash<Int16, is_first>(column, vec, pos);
         else if (which.isDate()) getNumberTypeHash<UInt16, is_first>(column, vec, pos);
@@ -201,7 +282,7 @@ struct BloomFilterHash
         if (unlikely(!index_column))
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column type was passed to the bloom filter index.");
 
-        const typename ColumnDecimal<Type>::Container & vec_from = index_column->getData();
+        typename ColumnDecimal<Type>::ContainerView vec_from = index_column->getData();
 
         for (size_t index = 0, size = vec.size(); index < size; ++index)
         {
@@ -222,7 +303,7 @@ struct BloomFilterHash
         if (unlikely(!index_column))
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column {} was passed to the bloom filter index", column->getName());
 
-        const typename ColumnVector<Type>::Container & vec_from = index_column->getData();
+        typename ColumnVector<Type>::ContainerView vec_from = index_column->getData();
 
         /// Because we're missing the precision of float in the Field.h
         /// to be consistent, we need to convert Float32 to Float64 processing, also see: BloomFilterHash::hashWithField
@@ -257,12 +338,12 @@ struct BloomFilterHash
     {
         if (const auto * index_column = typeid_cast<const ColumnString *>(column))
         {
-            const ColumnString::Chars & data = index_column->getChars();
-            const ColumnString::Offsets & offsets = index_column->getOffsets();
+            ColumnString::CharsView data = index_column->getChars();
+            ColumnString::OffsetsView offsets = index_column->getOffsets();
 
             for (size_t index = 0, size = vec.size(); index < size; ++index)
             {
-                ColumnString::Offset current_offset = offsets[index + pos - 1];
+                ColumnString::Offset current_offset = offsets[static_cast<ssize_t>(index + pos) - 1];
                 size_t length = offsets[index + pos] - current_offset;
                 UInt64 city_hash = CityHash_v1_0_2::CityHash64(
                     reinterpret_cast<const char *>(&data[current_offset]), length);

@@ -12,12 +12,13 @@ public:
     using Bucket = size_t;
 
     explicit ObjectStorageQueueUnorderedFileMetadata(
-        const std::filesystem::path & zk_path,
+        const std::string & zk_path,
         const std::string & path_,
         FileStatusPtr file_status_,
         size_t max_loading_retries_,
         std::atomic<size_t> & metadata_ref_count_,
         bool use_persistent_processing_nodes_,
+        const std::atomic<size_t> & processing_state_cache_ttl_seconds_,
         const std::string & zookeeper_name_,
         LoggerPtr log_);
 
@@ -26,7 +27,7 @@ public:
     /// Return vector of indexes of filtered paths.
     static void filterOutProcessedAndFailed(
         std::vector<std::string> & paths,
-        const std::filesystem::path & zk_path_,
+        const std::string & zk_path_,
         const std::string & zookeeper_name_,
         LoggerPtr log_);
 
