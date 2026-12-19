@@ -1,12 +1,17 @@
 #include <base/pathToString.h>
+#include <algorithm>
+#include <array>
 #include <memory>
+#include <string_view>
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnsDateTime.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/ColumnsHashing/Hash128ManyRows.h>
 #include <Common/assert_cast.h>
 #include <Core/Settings.h>
 #include <Core/UUID.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeDate.h>
 #include <DataTypes/DataTypeDateTime.h>
 #include <Disks/createVolume.h>
@@ -62,6 +67,7 @@ namespace ProfileEvents
 {
     extern const Event MergeTreeDataWriterBlocks;
     extern const Event MergeTreeDataWriterBlocksAlreadySorted;
+    extern const Event MergeTreeDataWriterAggregatingBlocksWithUniqueKeys;
     extern const Event MergeTreeDataWriterRows;
     extern const Event MergeTreeDataWriterUncompressedBytes;
     extern const Event MergeTreeDataWriterCompressedBytes;
@@ -635,6 +641,35 @@ BlocksWithPartition MergeTreeDataWriter::splitBlockIntoParts(
     return result;
 }
 
+/// Only these supported SimpleAggregateFunction functions return a single input value unchanged.
+static bool hasOnlySingleRowIdentitySimpleAggregates(const Block & block)
+{
+    static constexpr std::array<std::string_view, 11> identity_functions = {
+        "any",
+        "any_respect_nulls",
+        "anyLast",
+        "anyLast_respect_nulls",
+        "min",
+        "max",
+        "sum",
+        "sumWithOverflow",
+        "groupBitAnd",
+        "groupBitOr",
+        "groupBitXor",
+    };
+
+    for (const auto & column : block)
+    {
+        const auto * simple = typeid_cast<const DataTypeCustomSimpleAggregateFunction *>(column.type->getCustomName());
+        if (!simple)
+            continue;
+
+        if (!std::ranges::contains(identity_functions, simple->getFunctionName()))
+            return false;
+    }
+    return true;
+}
+
 Block MergeTreeDataWriter::mergeBlock(
     Block && block,
     const StorageMetadataPtr & metadata_snapshot,
@@ -974,12 +1009,32 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
     if (optimize_on_insert)
     {
         ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::MergeTreeDataWriterMergingBlocksMicroseconds);
-        block = mergeBlock(std::move(block), metadata_snapshot, sort_description, perm_ptr, data.merging_params);
+        /// Nested SimpleAggregateFunction leaves still need the merge when tuple elements aggregate.
+        if (block.rows() > 0
+            && data.merging_params.mode == MergeTreeData::MergingParams::Aggregating
+            && !data.merging_params.allow_tuple_element_aggregation
+            && hasOnlySingleRowIdentitySimpleAggregates(block)
+            && hasUniqueSortingKey(block, sort_description, perm_ptr))
+        {
+            if (perm_ptr)
+            {
+                Columns block_columns = block.getColumns();
+                transformColumnsWithSharedIndex(block_columns, [&](const ColumnPtr & col) { return col->permute(*perm_ptr, perm_ptr->size()); });
+                block.setColumns(block_columns);
+                perm_ptr = nullptr;
+            }
 
-        /// The merge may drop rows, so the min/max index of the part is computed again from the merged rows.
-        /// Otherwise it may hold values of no stored row, and it is used to answer queries such as `max` of a column.
-        minmax_idx = std::make_shared<IMergeTreeDataPart::MinMaxIndex>();
-        minmax_idx->update(block, minmax_columns, metadata_snapshot->getColumns());
+            ProfileEvents::increment(ProfileEvents::MergeTreeDataWriterAggregatingBlocksWithUniqueKeys);
+        }
+        else
+        {
+            block = mergeBlock(std::move(block), metadata_snapshot, sort_description, perm_ptr, data.merging_params);
+
+            /// The merge may drop rows, so the min/max index of the part is computed again from the merged rows.
+            /// Otherwise it may hold values of no stored row, and it is used to answer queries such as `max` of a column.
+            minmax_idx = std::make_shared<IMergeTreeDataPart::MinMaxIndex>();
+            minmax_idx->update(block, minmax_columns, metadata_snapshot->getColumns());
+        }
     }
 
     if (expr_after_merge)
