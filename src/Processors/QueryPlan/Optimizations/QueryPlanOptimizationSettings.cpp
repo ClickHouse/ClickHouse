@@ -575,8 +575,11 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(ContextPtr from)
     /// A foreign shard scope is declined later, in `ClusterProxy::canUseParallelReplicasOnInitiator`,
     /// so it has to be declined here as well: otherwise the optimizations that only run for a local read
     /// are skipped for a read that ends up being local anyway. The check is last because it resolves a cluster.
+    /// The time series tags are checked for the whole query here: a read of a `SQL SECURITY DEFINER` view has the
+    /// query context of the view body, which does not see the tags collector of the outer query.
     enable_parallel_replicas = from->canUseParallelReplicasOnInitiator()
         && from->getSettingsRef()[Setting::parallel_replicas_plan_based]
+        && !ClusterProxy::queryUsesTimeSeriesTags(from)
         && !ClusterProxy::hasForeignShardScope(from);
 }
 }
