@@ -8,8 +8,11 @@
 #include <base/range.h>
 #include <boost/smart_ptr/make_shared.hpp>
 #include <boost/range/algorithm/fill.hpp>
+#include <algorithm>
+#include <functional>
 #include <limits>
 #include <optional>
+#include <vector>
 
 
 namespace DB
@@ -242,6 +245,27 @@ struct EnabledQuota::Impl
         for (auto quota_type : collections::range(QuotaType::MAX))
             checkExceeded(user_name, intervals, quota_type, current_time);
         checkExceededProfileEvents(user_name, intervals, current_time);
+    }
+
+    static void used(
+        const String & user_name,
+        const Intervals & intervals,
+        std::initializer_list<std::pair<QuotaType, QuotaValue>> usages,
+        std::chrono::system_clock::time_point current_time,
+        bool check_exceeded)
+    {
+        /// Account every counter first and check for overflow only afterwards: the usages of one call
+        /// describe the same chunk of work (e.g. `WRITTEN_ROWS` and `WRITTEN_BYTES` of one inserted
+        /// block), so if the first counter throws before the rest are added, the other counters
+        /// underreport the attempted usage and stop being independent of each other.
+        for (const auto & usage : usages)
+            used(user_name, intervals, usage.first, usage.second, current_time, /* check_exceeded = */ false);
+
+        if (check_exceeded)
+        {
+            for (const auto & usage : usages)
+                checkExceeded(user_name, intervals, usage.first, current_time);
+        }
     }
 
     static std::chrono::system_clock::duration randomDuration(std::chrono::seconds max)
@@ -526,21 +550,8 @@ void EnabledQuota::usedForQuery(UInt64 normalized_query_hash, std::initializer_l
     for (const auto & quota : *loaded)
     {
         auto target = resolveTargetIntervals(*quota, normalized_query_hash);
-        if (!target)
-            continue;
-
-        /// Account every counter first and check for overflow only afterwards: the usages of one call
-        /// describe the same chunk of work (e.g. `WRITTEN_ROWS` and `WRITTEN_BYTES` of one inserted
-        /// block), so if the first counter throws before the rest are added, the other counters
-        /// underreport the attempted usage and stop being independent of each other.
-        for (const auto & usage : usages)
-            Impl::used(getUserName(), *target, usage.first, usage.second, current_time, /* check_exceeded = */ false);
-
-        if (check_exceeded)
-        {
-            for (const auto & usage : usages)
-                Impl::checkExceeded(getUserName(), *target, usage.first, current_time);
-        }
+        if (target)
+            Impl::used(getUserName(), *target, usages, current_time, check_exceeded);
     }
 }
 
@@ -644,6 +655,72 @@ bool EnabledQuota::isKeyedByNormalizedQueryHash() const
             return true;
     }
     return false;
+}
+
+
+namespace
+{
+
+using BucketPtr = EnabledQuota::Buckets::value_type;
+
+/// Orders the buckets by address (see `EnabledQuota::getBucketsForQuery`).
+bool bucketLess(const BucketPtr & lhs, const BucketPtr & rhs)
+{
+    return std::less<>{}(lhs.get(), rhs.get());
+}
+
+}
+
+
+EnabledQuota::Buckets EnabledQuota::getBucketsForQuery(UInt64 normalized_query_hash) const
+{
+    Buckets buckets;
+    if (empty)
+        return buckets;
+    auto loaded = quotas.load();
+    buckets.reserve(loaded->size());
+    for (const auto & quota : *loaded)
+    {
+        if (auto target = resolveTargetIntervals(*quota, normalized_query_hash))
+            buckets.push_back(std::move(target));
+    }
+    std::sort(buckets.begin(), buckets.end(), bucketLess);
+    /// Two quotas never share a bucket, but keep the buckets unique regardless, so that none is charged twice.
+    buckets.erase(std::unique(buckets.begin(), buckets.end(), [](const auto & lhs, const auto & rhs) { return lhs.get() == rhs.get(); }), buckets.end());
+    return buckets;
+}
+
+
+void EnabledQuota::intersectBuckets(Buckets & buckets, const Buckets & other)
+{
+    std::erase_if(buckets, [&](const auto & bucket) { return !std::binary_search(other.begin(), other.end(), bucket, bucketLess); });
+}
+
+
+void EnabledQuota::usedInBuckets(const Buckets & buckets, std::initializer_list<std::pair<QuotaType, QuotaValue>> usages, bool check_exceeded) const
+{
+    auto current_time = std::chrono::system_clock::now();
+    for (const auto & bucket : buckets)
+        Impl::used(getUserName(), *bucket, usages, current_time, check_exceeded);
+}
+
+
+void EnabledQuota::usedForQueryOutsideBuckets(
+    UInt64 normalized_query_hash,
+    const Buckets & excluded_buckets,
+    std::initializer_list<std::pair<QuotaType, QuotaValue>> usages,
+    bool check_exceeded) const
+{
+    if (empty)
+        return;
+    auto loaded = quotas.load();
+    auto current_time = std::chrono::system_clock::now();
+    for (const auto & quota : *loaded)
+    {
+        auto target = resolveTargetIntervals(*quota, normalized_query_hash);
+        if (target && !std::binary_search(excluded_buckets.begin(), excluded_buckets.end(), target, bucketLess))
+            Impl::used(getUserName(), *target, usages, current_time, check_exceeded);
+    }
 }
 
 

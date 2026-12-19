@@ -1,0 +1,10 @@
+exhausted read_rows
+batch 1, rows:	2
+batch 2, rows:	2
+batch 3, rows:	2
+a	50
+b	50
+remote source of a view
+rows:	2	22
+a	1
+b	1

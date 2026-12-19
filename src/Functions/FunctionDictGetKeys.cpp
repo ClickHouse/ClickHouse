@@ -477,7 +477,7 @@ private:
         pipeline.setConcurrencyControl(settings[Setting::use_concurrency_control]);
         pipeline.setProcessListElement(helper.context->getProcessListElement());
         pipeline.setProgressCallback(helper.context->getProgressCallback());
-        pipeline.setQuota(helper.context->getQuota());
+        pipeline.setQuota(helper.context->getQuota(), helper.context->isQuotaAccountedByCaller());
         /// Carry the query hash so this dictionary scan's `read_rows`/`read_bytes` are accounted to the
         /// query's own bucket under a `KEYED BY normalized_query_hash` quota, not the shared hash-0 one.
         pipeline.setNormalizedQueryHash(helper.context->getNormalizedQueryHash());

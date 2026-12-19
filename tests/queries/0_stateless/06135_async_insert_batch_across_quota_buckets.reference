@@ -1,0 +1,17 @@
+parts: 1
+rows:	8	36
+by forwarded address: the last octet, written_rows, written_bytes
+1	6	48
+2	2	16
+3	0	0
+by quota key: the key, written_rows, written_bytes
+a	3	24
+b	5	40
+c	0	0
+by normalized query hash: written_rows, written_bytes
+3	24
+5	40
+by quota key: the key, InsertedRows, AsyncInsertFlush, FailedAsyncInsertQuery
+a	3	0	0
+b	5	1	0
+c	0	0	1

@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <future>
 #include <string>
 #include <vector>
@@ -6,9 +7,13 @@
 #include <Access/Common/AccessFlags.h>
 #include <Access/Common/AccessRightsElement.h>
 #include <Access/ContextAccess.h>
+#include <Access/Common/SQLSecurityDefs.h>
 #include <Access/EnabledQuota.h>
 #include <Access/User.h>
 #include <Columns/IColumn.h>
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/SetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/maskURIPassword.h>
 #include <Common/ServerOwnedMemory.h>
 #include <Common/MemoryTrackerUtils.h>
@@ -35,8 +40,12 @@
 #include <Interpreters/executeQuery.h>
 #include <Interpreters/InsertDeduplication.h>
 #include <Interpreters/StorageID.h>
+#include <Interpreters/misc.h>
 #include <Parsers/ASTInsertQuery.h>
+#include <Parsers/ASTFunction.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/queryNormalization.h>
 #include <Processors/Executors/CompletedPipelineExecutor.h>
 #include <Processors/Executors/StreamingFormatExecutor.h>
@@ -46,6 +55,10 @@
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipeline.h>
 #include <Storages/IStorage.h>
+#include <Storages/StorageAlias.h>
+#include <Storages/StorageBuffer.h>
+#include <Storages/StorageMaterializedView.h>
+#include <Storages/StorageView.h>
 #include <Common/CurrentThread.h>
 #include <Common/QueryScope.h>
 #include <Common/DateLUT.h>
@@ -92,6 +105,7 @@ namespace FailPoints
 
 namespace Setting
 {
+    extern const SettingsBool wait_for_async_insert;
     extern const SettingsUInt64 allow_experimental_parallel_reading_from_replicas;
     extern const SettingsDouble async_insert_busy_timeout_decrease_rate;
     extern const SettingsDouble async_insert_busy_timeout_increase_rate;
@@ -128,6 +142,7 @@ namespace ErrorCodes
     extern const int MEMORY_LIMIT_EXCEEDED;
     extern const int INVALID_SETTING_VALUE;
     extern const int NOT_IMPLEMENTED;
+    extern const int QUOTA_EXCEEDED;
     extern const int USER_EXPIRED;
     extern const int UNSUPPORTED_PARAMETER;
 }
@@ -150,13 +165,10 @@ AsynchronousInsertQueue::InsertQuery::InsertQuery(
     const String & current_user_,
     const String & initial_user_,
     const String & authenticated_user_,
-    const String & quota_key_,
     const Settings & settings_,
     AsynchronousInsertQueueDataKind data_kind_,
-    const String & quota_client_address_,
-    const String & quota_forwarded_address_,
-    std::optional<UInt64> quota_normalized_query_hash_,
-    const String & auth_initial_address_)
+    const String & auth_initial_address_,
+    const std::optional<QuotaClientIdentity> & kept_client_identity_)
     : query(query_->clone())
     , query_str_with_secrets(query->formatWithSecretsOneLine())
     , user_id(user_id_)
@@ -167,10 +179,7 @@ AsynchronousInsertQueue::InsertQuery::InsertQuery(
     , current_user(current_user_)
     , initial_user(initial_user_)
     , authenticated_user(authenticated_user_)
-    , quota_key(quota_key_)
-    , quota_client_address(quota_client_address_)
-    , quota_forwarded_address(quota_forwarded_address_)
-    , quota_normalized_query_hash(quota_normalized_query_hash_)
+    , kept_client_identity(kept_client_identity_)
     , auth_initial_address(auth_initial_address_)
     , settings(std::make_unique<Settings>(settings_))
     , data_kind(data_kind_)
@@ -213,20 +222,28 @@ AsynchronousInsertQueue::InsertQuery::InsertQuery(
 
     /// Length-prefix each field: update(String) streams only bytes and the queue is keyed
     /// by hash alone, so otherwise "a"/"a"/"aaa" and "aa"/"aa"/"a" would collide.
-    for (const String & identity_field : {current_user, initial_user, authenticated_user, quota_key, quota_client_address, quota_forwarded_address})
+    for (const String & identity_field : {current_user, initial_user, authenticated_user})
     {
         siphash.update(identity_field.size());
         siphash.update(identity_field);
     }
 
-    /// Unset (the common case) contributes nothing, so it does not change the hash of existing keys.
-    if (quota_normalized_query_hash)
-        siphash.update(*quota_normalized_query_hash);
-
     if (!auth_initial_address.empty())
     {
         siphash.update(auth_initial_address.size());
         siphash.update(auth_initial_address);
+    }
+
+    /// Hashed with a leading marker, so that it never collides with `auth_initial_address`, which is also optional.
+    if (kept_client_identity)
+    {
+        siphash.update(UInt8(1));
+        for (const String & identity_field : {kept_client_identity->quota_key, kept_client_identity->client_address, kept_client_identity->forwarded_for})
+        {
+            siphash.update(identity_field.size());
+            siphash.update(identity_field);
+        }
+        siphash.update(kept_client_identity->normalized_query_hash);
     }
 
     setting_changes = settings->changes();
@@ -259,11 +276,8 @@ AsynchronousInsertQueue::InsertQuery::InsertQuery(const InsertQuery & other)
     current_user = other.current_user;
     initial_user = other.initial_user;
     authenticated_user = other.authenticated_user;
-    quota_key = other.quota_key;
-    quota_client_address = other.quota_client_address;
-    quota_forwarded_address = other.quota_forwarded_address;
-    quota_normalized_query_hash = other.quota_normalized_query_hash;
     auth_initial_address = other.auth_initial_address;
+    kept_client_identity = other.kept_client_identity;
     settings = std::make_unique<Settings>(*other.settings);
     data_kind = other.data_kind;
     hash = other.hash;
@@ -285,11 +299,8 @@ AsynchronousInsertQueue::InsertQuery::operator=(const InsertQuery & other)
         current_user = other.current_user;
         initial_user = other.initial_user;
         authenticated_user = other.authenticated_user;
-        quota_key = other.quota_key;
-        quota_client_address = other.quota_client_address;
-        quota_forwarded_address = other.quota_forwarded_address;
-        quota_normalized_query_hash = other.quota_normalized_query_hash;
         auth_initial_address = other.auth_initial_address;
+        kept_client_identity = other.kept_client_identity;
         settings = std::make_unique<Settings>(*other.settings);
         data_kind = other.data_kind;
         hash = other.hash;
@@ -399,6 +410,27 @@ void AsynchronousInsertQueue::InsertData::Entry::countFailure()
         return;
 
     ProfileEvents::increment(ProfileEvents::FailedAsyncInsertQuery, 1);
+}
+
+bool AsynchronousInsertQueue::InsertData::Entry::hasQuota() const
+{
+    return quota && !quota->isEmpty();
+}
+
+void AsynchronousInsertQueue::InsertData::Entry::checkQuota(bool check_read) const
+{
+    quota->checkExceededForQuery(client_identity.normalized_query_hash, QuotaType::WRITTEN_ROWS);
+    quota->checkExceededForQuery(client_identity.normalized_query_hash, QuotaType::WRITTEN_BYTES);
+    if (check_read)
+    {
+        quota->checkExceededForQuery(client_identity.normalized_query_hash, QuotaType::READ_ROWS);
+        quota->checkExceededForQuery(client_identity.normalized_query_hash, QuotaType::READ_BYTES);
+    }
+}
+
+void AsynchronousInsertQueue::InsertData::Entry::chargeQuota(size_t rows, size_t bytes) const
+{
+    quota->usedForQuery(client_identity.normalized_query_hash, {{QuotaType::WRITTEN_ROWS, rows}, {QuotaType::WRITTEN_BYTES, bytes}});
 }
 
 AsynchronousInsertQueue::QueueShardFlushTimeHistory::TimePoints
@@ -577,7 +609,283 @@ void AsynchronousInsertQueue::scheduleDataProcessingJob(
     }
 }
 
-void AsynchronousInsertQueue::preprocessInsertQuery(const ASTPtr & query, const ContextPtr & query_context)
+namespace
+{
+
+/// Whether `storage` charges a quota of its own by the identity of the inserting client (its quota key, its address,
+/// the addresses it was forwarded for, the normalized hash of its query): a remote storage (e.g. `Distributed` or the
+/// `remote` table function) sends the quota key and the forwarded addresses to the remote servers, which charge their
+/// own quotas by them, `Buffer` saves them with the buffered rows to restore them when they are flushed to its
+/// destination later, and a materialized view with `SQL SECURITY DEFINER` charges what it does to the quota of its
+/// definer, in the bucket selected by the identity of the client.
+bool storageUsesClientIdentity(const IStorage & storage, const ContextPtr & context)
+{
+    if (storage.isRemote() || dynamic_cast<const StorageBuffer *>(&storage))
+        return true;
+    if (dynamic_cast<const StorageMaterializedView *>(&storage))
+    {
+        const auto metadata = storage.getInMemoryMetadataPtr(context, false);
+        return metadata->sql_security_type == SQLSecurityType::DEFINER;
+    }
+    return false;
+}
+
+/// Whether `name` is a table function that can read from remote servers, which charge their own quotas by the quota key
+/// and the forwarded addresses of the client: the remote table functions, and `merge` and `loop`, which read the tables
+/// they select by their arguments (e.g. a regular expression), so they are assumed to reach a remote table.
+bool tableFunctionMayReadFromRemote(const String & name)
+{
+    return name == "remote" || name == "remoteSecure" || name == "cluster" || name == "clusterAllReplicas"
+        || name.ends_with("Cluster") || name == "merge" || name == "loop";
+}
+
+/// Whether reading `storage` reads from remote servers: a remote storage, or a view, a materialized view or an `Alias`
+/// whose query or target reads from one.
+bool readUsesClientIdentity(const StoragePtr & storage, const ContextPtr & context, SetWithMemoryTracking<String> & visited);
+
+/// Whether `query` (e.g. the query of a materialized view, with its subqueries, including scalar ones) reads from remote
+/// servers. Tables without a database are resolved in `default_database`.
+bool queryReadsUsingClientIdentity(
+    const IAST & query, const String & default_database, const ContextPtr & context, SetWithMemoryTracking<String> & visited)
+{
+    /// Resolves the table named by `identifier` (if there is one) and checks whether reading it reads from remote servers.
+    auto named_table_reads_using_client_identity = [&](const ASTIdentifier & identifier)
+    {
+        StorageID table_id = StorageID::createEmpty();
+        if (const auto * table_identifier = identifier.as<ASTTableIdentifier>())
+            table_id = table_identifier->getTableId();
+        else if (identifier.name_parts.size() == 1)
+            table_id = StorageID("", identifier.name_parts[0]);
+        else if (identifier.name_parts.size() == 2)
+            table_id = StorageID(identifier.name_parts[0], identifier.name_parts[1]);
+        else
+            return false;
+        if (table_id.database_name.empty())
+            table_id.database_name = default_database;
+        auto table = DatabaseCatalog::instance().tryGetTable(table_id, context);
+        return table && readUsesClientIdentity(table, context, visited);
+    };
+
+    if (const auto * table_expression = query.as<ASTTableExpression>())
+    {
+        if (const auto * function = table_expression->table_function ? table_expression->table_function->as<ASTFunction>() : nullptr)
+        {
+            if (tableFunctionMayReadFromRemote(function->name))
+                return true;
+        }
+    }
+    /// A table anywhere in the query: in a table expression (`FROM`, `JOIN`), or the right operand of `IN` when the
+    /// default database was added to it.
+    else if (const auto * table_identifier = query.as<ASTTableIdentifier>())
+    {
+        if (named_table_reads_using_client_identity(*table_identifier))
+            return true;
+    }
+    /// The right operand of `IN` that names a table (`x IN t`, `x IN db.t`) is a plain identifier.
+    else if (const auto * function = query.as<ASTFunction>())
+    {
+        if (functionIsInOrGlobalInOperator(function->name) && function->arguments && function->arguments->children.size() == 2)
+        {
+            if (const auto * identifier = function->arguments->children[1]->as<ASTIdentifier>())
+            {
+                if (named_table_reads_using_client_identity(*identifier))
+                    return true;
+            }
+        }
+    }
+
+    for (const auto & child : query.children)
+    {
+        if (child && queryReadsUsingClientIdentity(*child, default_database, context, visited))
+            return true;
+    }
+    return false;
+}
+
+bool readUsesClientIdentity(const StoragePtr & storage, const ContextPtr & context, SetWithMemoryTracking<String> & visited)
+{
+    if (!storage || !visited.insert(storage->getStorageID().getFullTableName()).second)
+        return false;
+
+    if (storage->isRemote())
+        return true;
+
+    if (const auto * materialized_view = dynamic_cast<const StorageMaterializedView *>(storage.get()))
+        return readUsesClientIdentity(materialized_view->tryGetTargetTable(), context, visited);
+    if (const auto * alias = dynamic_cast<const StorageAlias *>(storage.get()))
+        return readUsesClientIdentity(alias->tryGetTargetTable(), context, visited);
+
+    if (dynamic_cast<const StorageView *>(storage.get()))
+    {
+        const auto metadata = storage->getInMemoryMetadataPtr(context, false);
+        if (metadata->hasSelectQuery() && metadata->getSelectQuery().select_query
+            && queryReadsUsingClientIdentity(
+                *metadata->getSelectQuery().select_query, storage->getStorageID().getDatabaseName(), context, visited))
+            return true;
+    }
+    return false;
+}
+
+/// Whether the query of the materialized view `view`, which runs when its source is inserted into, reads from remote servers.
+bool viewQueryUsesClientIdentity(const IStorage & view, const ContextPtr & context)
+{
+    const auto metadata = view.getInMemoryMetadataPtr(context, false);
+    if (!metadata->hasSelectQuery() || !metadata->getSelectQuery().select_query)
+        return false;
+    SetWithMemoryTracking<String> visited;
+    return queryReadsUsingClientIdentity(*metadata->getSelectQuery().select_query, view.getStorageID().getDatabaseName(), context, visited);
+}
+
+/// Whether an insert into `table` reaches a storage that uses the client identity (see `storageUsesClientIdentity`):
+/// the table itself, the target of a materialized view or of an `Alias` it is, or a materialized view that depends on
+/// any of them, or a storage written by it, directly or through other views; or whether such a materialized view reads
+/// from a remote storage (e.g. `remote` in a scalar subquery).
+bool insertUsesClientIdentity(const StoragePtr & table, const ContextPtr & context)
+{
+    SetWithMemoryTracking<String> visited;
+    VectorWithMemoryTracking<StoragePtr> to_visit{table};
+    visited.insert(table->getStorageID().getFullTableName());
+
+    auto add = [&](const StoragePtr & storage)
+    {
+        if (storage && visited.insert(storage->getStorageID().getFullTableName()).second)
+            to_visit.push_back(storage);
+    };
+
+    while (!to_visit.empty())
+    {
+        const StoragePtr storage = std::move(to_visit.back());
+        to_visit.pop_back();
+
+        if (storageUsesClientIdentity(*storage, context))
+            return true;
+
+        /// An insert into a materialized view or an `Alias` writes to its target.
+        if (const auto * materialized_view = dynamic_cast<const StorageMaterializedView *>(storage.get()))
+            add(materialized_view->tryGetTargetTable());
+        else if (const auto * alias = dynamic_cast<const StorageAlias *>(storage.get()))
+            add(alias->tryGetTargetTable());
+
+        /// An insert into a table also writes through the materialized views that depend on it, which run their queries.
+        for (const auto & view_id : DatabaseCatalog::instance().getDependentViews(storage->getStorageID()))
+        {
+            if (visited.contains(view_id.getFullTableName()))
+                continue;
+            auto view = DatabaseCatalog::instance().tryGetTable(view_id, context);
+            if (view && viewQueryUsesClientIdentity(*view, context))
+                return true;
+            add(view);
+        }
+    }
+    return false;
+}
+
+/// Whether `query`, the query of a materialized view whose source is `source`, reads anything but the inserted block:
+/// a table function (e.g. `numbers`), a table other than the source, or a table named by the right operand of `IN`,
+/// in the query itself or in its subqueries (including scalar ones). Tables without a database are resolved in
+/// `default_database`.
+bool viewQueryReadsTables(const IAST & query, const StorageID & source, const String & default_database)
+{
+    if (const auto * table_expression = query.as<ASTTableExpression>())
+    {
+        if (table_expression->table_function)
+            return true;
+        if (table_expression->subquery)
+            return viewQueryReadsTables(*table_expression->subquery, source, default_database);
+        if (const auto * identifier = table_expression->database_and_table_name
+                ? table_expression->database_and_table_name->as<ASTTableIdentifier>() : nullptr)
+        {
+            auto table_id = identifier->getTableId();
+            if (table_id.database_name.empty())
+                table_id.database_name = default_database;
+            return table_id.database_name != source.database_name || table_id.table_name != source.table_name;
+        }
+        return table_expression->database_and_table_name != nullptr;
+    }
+    /// A table identifier outside a table expression, e.g. the right operand of `IN` with the default database added.
+    if (query.as<ASTTableIdentifier>())
+        return true;
+    if (const auto * function = query.as<ASTFunction>())
+    {
+        /// The right operand of `IN` that names a table (`x IN t`, `x IN db.t`) is a plain identifier.
+        if (functionIsInOrGlobalInOperator(function->name) && function->arguments && function->arguments->children.size() == 2
+            && function->arguments->children[1]->as<ASTIdentifier>())
+            return true;
+        /// `dictGetKeys` scans the dictionary with a pipeline whose reads are charged to the quota.
+        if (function->name == "dictGetKeys")
+            return true;
+        /// A user-defined SQL function reads whatever its body reads.
+        if (auto definition = UserDefinedSQLFunctionFactory::instance().tryGet(function->name))
+        {
+            if (viewQueryReadsTables(*definition, source, default_database))
+                return true;
+        }
+    }
+
+    for (const auto & child : query.children)
+    {
+        if (child && viewQueryReadsTables(*child, source, default_database))
+            return true;
+    }
+    return false;
+}
+
+/// Whether an insert into `table` runs materialized views that read tables in the context of the user who inserts, with
+/// the quota of that user: views that depend on the table itself, on the target of a materialized view or of an `Alias`
+/// it is, or on a table written by such a view, directly or through other views. A view with `SQL SECURITY DEFINER` or
+/// `NONE` runs in a context of its own (and so do the views it pushes to), without that quota. A view whose query reads
+/// only the inserted block (e.g. `SELECT x FROM src`) reads nothing charged to a quota.
+bool insertRunsViews(const StoragePtr & table, const ContextPtr & context)
+{
+    SetWithMemoryTracking<String> visited;
+    VectorWithMemoryTracking<StoragePtr> to_visit{table};
+    visited.insert(table->getStorageID().getFullTableName());
+
+    auto add = [&](const StoragePtr & storage)
+    {
+        if (storage && visited.insert(storage->getStorageID().getFullTableName()).second)
+            to_visit.push_back(storage);
+    };
+
+    while (!to_visit.empty())
+    {
+        const StoragePtr storage = std::move(to_visit.back());
+        to_visit.pop_back();
+
+        /// An insert into a materialized view or an `Alias` writes to its target.
+        if (const auto * materialized_view = dynamic_cast<const StorageMaterializedView *>(storage.get()))
+            add(materialized_view->tryGetTargetTable());
+        else if (const auto * alias = dynamic_cast<const StorageAlias *>(storage.get()))
+            add(alias->tryGetTargetTable());
+
+        for (const auto & view_id : DatabaseCatalog::instance().getDependentViews(storage->getStorageID()))
+        {
+            if (visited.contains(view_id.getFullTableName()))
+                continue;
+            /// A view that is not found (e.g. dropped concurrently) is not run.
+            auto view = DatabaseCatalog::instance().tryGetTable(view_id, context);
+            if (!view)
+                continue;
+            const auto view_metadata = view->getInMemoryMetadataPtr(context, false);
+            const auto sql_security_type = view_metadata->sql_security_type;
+            if (sql_security_type == SQLSecurityType::DEFINER || sql_security_type == SQLSecurityType::NONE)
+                continue;
+            if (view_metadata->hasSelectQuery() && view_metadata->getSelectQuery().select_query
+                && viewQueryReadsTables(
+                    *view_metadata->getSelectQuery().select_query,
+                    view_metadata->getSelectQuery().select_table_id,
+                    view_id.getDatabaseName()))
+                return true;
+            /// The view writes to its target, whose views run in the same context.
+            add(view);
+        }
+    }
+    return false;
+}
+
+}
+
+bool AsynchronousInsertQueue::preprocessInsertQuery(const ASTPtr & query, const ContextPtr & query_context)
 {
     auto & insert_query = query->as<ASTInsertQuery &>();
     insert_query.async_insert_flush = true;
@@ -654,6 +962,8 @@ void AsynchronousInsertQueue::preprocessInsertQuery(const ASTPtr & query, const 
     insert_query.columns = make_intrusive<ASTExpressionList>();
     for (const auto & column : sample_block)
         insert_query.columns->children.push_back(make_intrusive<ASTIdentifier>(column.name));
+
+    return insertUsesClientIdentity(table, query_context);
 }
 
 AsynchronousInsertQueue::PushResult
@@ -670,7 +980,7 @@ AsynchronousInsertQueue::pushQueryWithInlinedData(ASTPtr query, ContextPtr query
                 insert_query->tail.reset();
         }
     }
-    preprocessInsertQuery(query, query_context);
+    const bool keeps_client_identity = preprocessInsertQuery(query, query_context);
 
     /// The data outlives this query once queued, so it is charged to a tracker of its own from the start.
     auto queued_data_tracker = tryCreateMemoryTrackerUnderCurrentQuery(VariableContext::Process);
@@ -729,7 +1039,7 @@ AsynchronousInsertQueue::pushQueryWithInlinedData(ASTPtr query, ContextPtr query
         }
     }
 
-    return pushDataChunk(std::move(query), std::move(bytes), std::move(query_context), std::move(queued_data_tracker));
+    return pushDataChunk(std::move(query), std::move(bytes), std::move(query_context), keeps_client_identity, std::move(queued_data_tracker));
 }
 
 AsynchronousInsertQueue::PushResult AsynchronousInsertQueue::pushQueryWithBlock(
@@ -751,9 +1061,9 @@ AsynchronousInsertQueue::PushResult AsynchronousInsertQueue::pushQueryWithBlock(
                 elem.name, elem.column->dumpStructure());
 
     query = query->clone();
-    preprocessInsertQuery(query, query_context);
+    const bool keeps_client_identity = preprocessInsertQuery(query, query_context);
     return pushDataChunk(
-        std::move(query), std::move(block), std::move(query_context), std::move(queued_data_tracker), std::move(on_success));
+        std::move(query), std::move(block), std::move(query_context), keeps_client_identity, std::move(queued_data_tracker), std::move(on_success));
 }
 
 std::vector<std::string> AsynchronousInsertQueue::getInsertQueryIds(InsertData & data)
@@ -768,6 +1078,7 @@ AsynchronousInsertQueue::PushResult AsynchronousInsertQueue::pushDataChunk(
     ASTPtr query,
     DataChunk && chunk,
     ContextPtr query_context,
+    bool keeps_client_identity,
     std::unique_ptr<MemoryTracker> queued_data_tracker,
     std::function<void()> on_success)
 {
@@ -814,25 +1125,18 @@ AsynchronousInsertQueue::PushResult AsynchronousInsertQueue::pushDataChunk(
         entry->query_parameters = query_context->getQueryParameters();
     }
 
-    const auto & client_info = query_context->getClientInfo();
+    /// The quota the query was checked against on submission is the one its data is charged to on flush. The flush
+    /// runs in a context of its own, without a quota, and with the client identity only of what its entries have in
+    /// common, so the quota object and the identity of the client (which selects its bucket) are kept.
+    entry->quota = query_context->getQuota();
+    entry->client_waits = query_context->getSettingsRef()[Setting::wait_for_async_insert];
 
-    /// The flush runs in a context of its own, which only has the client address restored if a quota needs it.
-    String quota_client_address;
-    String quota_forwarded_address;
-    /// The flush computes the normalized hash of its own (rewritten) statement, which differs from the hash of the
-    /// submitted `INSERT` the quotas keyed by `normalized_query_hash` were checked against, so it is kept as well.
-    std::optional<UInt64> quota_normalized_query_hash;
-    if (auto quota = query_context->getQuota())
-    {
-        if (quota->isKeyedByClientAddress())
-        {
-            if (client_info.current_address)
-                quota_client_address = client_info.current_address->host().toString();
-            quota_forwarded_address = client_info.getLastForwardedForHost();
-        }
-        if (quota->isKeyedByNormalizedQueryHash())
-            quota_normalized_query_hash = query_context->getNormalizedQueryHash();
-    }
+    const auto & client_info = query_context->getClientInfo();
+    entry->client_identity.quota_key = client_info.quota_key;
+    if (client_info.current_address)
+        entry->client_identity.client_address = client_info.current_address->host().toString();
+    entry->client_identity.forwarded_for = client_info.forwarded_for;
+    entry->client_identity.normalized_query_hash = query_context->getNormalizedQueryHash();
 
     /// Kept for a user restricted to specific hosts, whose initial address a remote shard checks during the INSERT.
     String auth_initial_address;
@@ -850,13 +1154,10 @@ AsynchronousInsertQueue::PushResult AsynchronousInsertQueue::pushDataChunk(
         client_info.current_user,
         client_info.initial_user,
         client_info.authenticated_user,
-        client_info.quota_key,
         settings,
         data_kind,
-        quota_client_address,
-        quota_forwarded_address,
-        quota_normalized_query_hash,
-        auth_initial_address};
+        auth_initial_address,
+        keeps_client_identity ? std::optional<QuotaClientIdentity>(entry->client_identity) : std::nullopt};
     InsertDataPtr data_to_process;
     std::future<ResultProgress> progress_future;
 
@@ -1377,6 +1678,51 @@ try
 
     const auto & insert_query = assert_cast<const ASTInsertQuery &>(*key.query);
 
+    /// Whether an insert keeps the client identity is decided when it is queued (see `InsertQuery::kept_client_identity`),
+    /// but a storage that uses it (e.g. a materialized view with `SQL SECURITY DEFINER`) can be created before the batch
+    /// is flushed. Then the entries of clients with different identities are flushed separately, each with its own
+    /// identity, as if they were queued after the storage was created.
+    if (!key.kept_client_identity && insert_query.table_id && data->entries.size() > 1)
+    {
+        const QuotaClientIdentity & first_identity = data->entries.front()->client_identity;
+        const bool identities_differ = std::ranges::any_of(
+            data->entries, [&](const auto & entry) { return !(entry->client_identity == first_identity); });
+
+        if (identities_differ)
+        {
+            auto table = DatabaseCatalog::instance().tryGetTable(insert_query.table_id, global_context);
+            if (table && insertUsesClientIdentity(table, global_context))
+            {
+                LOG_DEBUG(log, "Flushing the asynchronous inserts of clients with different identities separately, "
+                    "because the insert now reaches a storage that uses the client identity");
+
+                /// The entries that are moved to a group are accounted (`PendingAsyncInsert`) and finished by the flush
+                /// of the group; the ones left in `data` on an exception, by this call.
+                while (!data->entries.empty())
+                {
+                    InsertQuery group_key(key);
+                    group_key.kept_client_identity = data->entries.front()->client_identity;
+                    auto group = std::make_unique<InsertData>(data->timeout_ms);
+
+                    for (auto it = data->entries.begin(); it != data->entries.end();)
+                    {
+                        auto next = std::next(it);
+                        if ((*it)->client_identity == *group_key.kept_client_identity)
+                        {
+                            group->size_in_bytes += (*it)->chunk.byteSize();
+                            group->entries.splice(group->entries.end(), data->entries, it);
+                        }
+                        it = next;
+                    }
+                    data->size_in_bytes -= std::min(data->size_in_bytes, group->size_in_bytes);
+
+                    processData(group_key, std::move(group), global_context, current_query_thread_group, queue_shard_flush_time_history);
+                }
+                return;
+            }
+        }
+    }
+
     bool internal = true;
     bool async_insert = true;
 
@@ -1450,13 +1796,28 @@ try
     insert_context->setCurrentUserName(key.current_user);
     insert_context->setInitialUserName(key.initial_user);
     insert_context->setAuthenticatedUserName(key.authenticated_user);
-    /// Restore the quota key so `KEYED BY client_key` quotas bill the originating bucket.
-    insert_context->setQuotaClientKey(key.quota_key);
-    /// Restore the client address so `KEYED BY ip_address` / `forwarded_ip_address` quotas bill the originating bucket.
-    if (!key.quota_client_address.empty())
-        insert_context->setCurrentAddress(Poco::Net::SocketAddress(key.quota_client_address, 0));
-    if (!key.quota_forwarded_address.empty())
-        insert_context->setForwardedFor(key.quota_forwarded_address);
+    /// The flush has no client of its own: its entries were submitted by clients with different addresses and
+    /// quota keys, which select different buckets of a keyed quota. So neither is restored, the context has no
+    /// quota, and every entry is charged to the quota of the query that submitted it instead: the rows and bytes
+    /// while the entries are processed (see `InsertData::Entry::chargeQuota`), the rest in `chargeFlushToQuotas`.
+    insert_context->setQuotaAccountedByCaller();
+    /// What the entries have in common of the identity of their clients is still restored for the storages that charge
+    /// a quota of their own by it (the remote servers the flush writes to, a `Buffer`, a materialized view that runs
+    /// as its definer): all of it for an insert that reaches such a storage, whose entries all have the same identity
+    /// (see `InsertQuery::kept_client_identity`, and above for such a storage created after the entries were queued),
+    /// and what happens to be the same for any other insert. The normalized query hash is restored below.
+    const QuotaClientIdentity * common_client_identity = data->entries.empty() ? nullptr : &data->entries.front()->client_identity;
+    auto all_entries_have = [&](auto field)
+    {
+        return common_client_identity
+            && std::ranges::all_of(data->entries, [&](const auto & entry) { return entry->client_identity.*field == common_client_identity->*field; });
+    };
+    if (all_entries_have(&QuotaClientIdentity::quota_key))
+        insert_context->setQuotaClientKey(common_client_identity->quota_key);
+    if (all_entries_have(&QuotaClientIdentity::client_address) && !common_client_identity->client_address.empty())
+        insert_context->setCurrentAddress(Poco::Net::SocketAddress(common_client_identity->client_address, 0));
+    if (all_entries_have(&QuotaClientIdentity::forwarded_for) && !common_client_identity->forwarded_for.empty())
+        insert_context->setForwardedFor(common_client_identity->forwarded_for);
     if (!key.auth_initial_address.empty())
         insert_context->setInitialAddress(Poco::Net::SocketAddress(key.auth_initial_address, 0));
 
@@ -1499,14 +1860,17 @@ try
     String query_for_logging = serializeQuery(*key.query, insert_context->getSettingsRef()[Setting::log_queries_cut_to_length]);
     UInt64 normalized_query_hash = normalizedQueryHash(query_for_logging, false);
 
-    /// Make the hash available to the parts of the insert that account `NORMALIZED_QUERY_HASH` quotas
-    /// but do not otherwise have it: the `WRITTEN_ROWS`/`WRITTEN_BYTES` pre-check in `InterpreterInsertQuery`
-    /// and the `CountingTransform` built from this context. The normal query path does this in `executeQuery`,
-    /// but async insert flushes build the interpreter directly, so without this every async insert
-    /// pattern would charge `WRITTEN_ROWS`/`WRITTEN_BYTES` to hash `0` and share a single bucket.
-    /// For quotas keyed by `normalized_query_hash`, the hash of the submitted `INSERT`s is used instead, so that the flush
-    /// is charged to the bucket they were checked against (see `chargesQuotaProfileEvents` for the quotas over profile events).
-    insert_context->setNormalizedQueryHash(key.quota_normalized_query_hash.value_or(normalized_query_hash));
+    /// Make the hash available to the parts of the insert that account `NORMALIZED_QUERY_HASH` quotas but do not
+    /// otherwise have it: the `CountingTransform`s of the materialized views that run as their definer, whose
+    /// quota is charged with what the views write. The normal query path does this in `executeQuery`, but async
+    /// insert flushes build the interpreter directly, so without this every async insert pattern would charge
+    /// such a quota to hash `0` and share a single bucket. If all the entries were submitted by queries with the
+    /// same hash (as those of an insert that reaches such a view are, see `InsertQuery::kept_client_identity`),
+    /// it is their hash, as for a synchronous insert, otherwise the hash of the flush. The quotas of the submitted
+    /// `INSERT`s are charged by the hashes of those queries (see `InsertData::Entry::client_identity`).
+    insert_context->setNormalizedQueryHash(all_entries_have(&QuotaClientIdentity::normalized_query_hash)
+        ? common_client_identity->normalized_query_hash
+        : normalized_query_hash);
 
     /// We add it to the process list so
     /// a) it appears in system.processes
@@ -1521,6 +1885,49 @@ try
         internal);
 
     auto query_status = process_list_entry->getQueryStatus();
+
+    /// What the flush reads (e.g. the scalar subqueries of the materialized views that run as the user who inserts) is
+    /// charged to the quotas of the queries that submitted the inserts. The buckets that all the entries are charged to,
+    /// as the bucket of a quota that the clients do not differ by the key of, are charged with it directly and are checked
+    /// against their limits, as for a synchronous insert. The other buckets get their shares in `chargeFlushToQuotas`.
+    /// The buckets are compared rather than the quota objects: those of two clients can differ by what the quota is not
+    /// keyed by (e.g. the client key or the address under a quota keyed by the user name), and a client can be governed
+    /// by several quotas, of which only some are shared with the others.
+    auto shared_buckets = std::make_shared<EnabledQuota::Buckets>();
+    std::shared_ptr<const EnabledQuota> quota_of_shared_buckets;
+    {
+        const EnabledQuota * previous_quota = nullptr;
+        UInt64 previous_normalized_query_hash = 0;
+        for (const auto & entry : data->entries)
+        {
+            if (!entry->hasQuota())
+            {
+                shared_buckets->clear();
+                break;
+            }
+            if (!quota_of_shared_buckets)
+            {
+                quota_of_shared_buckets = entry->quota;
+                *shared_buckets = entry->quota->getBucketsForQuery(entry->client_identity.normalized_query_hash);
+            }
+            else if (entry->quota.get() != previous_quota || entry->client_identity.normalized_query_hash != previous_normalized_query_hash)
+            {
+                EnabledQuota::intersectBuckets(*shared_buckets, entry->quota->getBucketsForQuery(entry->client_identity.normalized_query_hash));
+            }
+            if (shared_buckets->empty())
+                break;
+            previous_quota = entry->quota.get();
+            previous_normalized_query_hash = entry->client_identity.normalized_query_hash;
+        }
+        if (!shared_buckets->empty())
+        {
+            query_status->setChargeReadOfCaller([quota = quota_of_shared_buckets, buckets = shared_buckets](UInt64 rows, UInt64 bytes)
+            {
+                quota->usedInBuckets(*buckets, {{QuotaType::READ_ROWS, rows}, {QuotaType::READ_BYTES, bytes}});
+            });
+        }
+    }
+
     insert_context->setProcessListElement(std::move(query_status));
 
     String query_database;
@@ -1544,7 +1951,7 @@ try
 
     /// Per-entry write stats, populated during parsing/preprocessing,
     /// used later to communicate results back to waiting clients.
-    std::unordered_map<InsertData::Entry *, ResultProgress> per_entry_progress_results;
+    PerEntryProgress per_entry_progress_results;
 
     auto add_entry_to_asynchronous_insert_log = [&, query_by_format = NameToNameMap{}](
         const InsertData::EntryPtr & entry,
@@ -1647,6 +2054,15 @@ try
         /// so count their failure now, before the snapshot of the profile events charged to the quotas.
         countFailureOfUnfinishedEntries(*data);
         logExceptionBeforeStart(query_for_logging, normalized_query_hash, insert_context, key.query, query_span, start_watch.elapsedMilliseconds(), internal, /*log_as_internal=*/ internal);
+        /// A failure to charge the quotas must not replace the exception of the flush, which is reported to the clients.
+        try
+        {
+            chargeFlushToQuotas(*data, per_entry_progress_results, insert_context->getProcessListElementSafe(), *shared_buckets, /*failed_before_start=*/ true);
+        }
+        catch (...)
+        {
+            tryLogCurrentException(log, fmt::format("Cannot charge the quotas for the failed asynchronous insert query id {}", insert_query_id));
+        }
 
         if (async_insert_log)
         {
@@ -1659,6 +2075,10 @@ try
         }
         throw;
     }
+
+    /// Whether `chargeFlushToQuotas` was already called for this flush, so that a failure after it does not charge
+    /// the quotas a second time.
+    bool flush_charged_to_quotas = false;
 
     auto finish_entries = [&](QueryPipeline && pileline_, size_t num_rows, size_t num_bytes)
     {
@@ -1682,6 +2102,21 @@ try
         LOG_DEBUG(log, "Asynchronous insert query logQueryFinish query_kind '{}', 'query_id {}'", query_log_elem.query_kind, query_log_elem.client_info.current_query_id);
         logQueryFinish(query_log_elem, insert_context, key.query, std::move(pileline_), /*pulling_pipeline=*/false, query_span, QueryResultCacheUsage::None, internal, /*log_as_internal=*/ internal);
 
+        /// After `logQueryFinish`, which finalizes the profile events of the flush, and before the waiting clients
+        /// are notified, so that a client sees its quota charged as soon as its insert returns.
+        /// The rows are already written at this point, so a failure to charge the quotas (e.g. `MEMORY_LIMIT_EXCEEDED`)
+        /// must not be reported to the clients as a failure of their inserts: they would retry and duplicate the data.
+        /// It is logged instead, and the quotas are not charged again in the `catch` block below.
+        flush_charged_to_quotas = true;
+        try
+        {
+            chargeFlushToQuotas(*data, per_entry_progress_results, insert_context->getProcessListElementSafe(), *shared_buckets, /*failed_before_start=*/ false);
+        }
+        catch (...)
+        {
+            tryLogCurrentException(log, fmt::format("Cannot charge the quotas for the flushed asynchronous insert query id {}", insert_query_id));
+        }
+
         /// Finish entries (and notify waiting clients) after logging,
         /// so that SYSTEM FLUSH LOGS issued right after the async insert
         /// is guaranteed to include the QueryFinish entry.
@@ -1700,6 +2135,12 @@ try
     {
         Chunk chunk;
         auto header = pipeline.getSharedHeader();
+
+        if (insert_query.table_id)
+        {
+            if (auto table = DatabaseCatalog::instance().tryGetTable(insert_query.table_id, global_context))
+                data->insert_runs_views = insertRunsViews(table, global_context);
+        }
 
         if (key.data_kind == AsynchronousInsertQueueDataKind::Parsed)
             chunk = processEntriesWithParsing(key, data, *header, insert_context, log, add_entry_to_asynchronous_insert_log);
@@ -1734,6 +2175,18 @@ try
         countFailureOfUnfinishedEntries(*data);
         bool log_error = true;
         logQueryException(query_log_elem, insert_context, start_watch, key.query, query_span, internal, /*log_as_internal=*/ internal, log_error);
+        if (!flush_charged_to_quotas)
+        {
+            /// See above: the exception of the flush is reported to the clients, and not a failure to charge the quotas.
+            try
+            {
+                chargeFlushToQuotas(*data, per_entry_progress_results, insert_context->getProcessListElementSafe(), *shared_buckets, /*failed_before_start=*/ false);
+            }
+            catch (...)
+            {
+                tryLogCurrentException(log, fmt::format("Cannot charge the quotas for the failed asynchronous insert query id {}", insert_query_id));
+            }
+        }
         if (!log_elements.empty())
         {
             auto exception = getCurrentExceptionMessage(false);
@@ -1817,11 +2270,49 @@ Chunk AsynchronousInsertQueue::processEntriesWithParsing(
             throw Exception(ErrorCodes::LOGICAL_ERROR,
                 "Expected entry with data kind Parsed. Got: {}", entry->chunk.getDataKind());
 
+        size_t num_bytes = bytes->size();
+        const bool has_quota = entry->hasQuota();
+
+        if (has_quota)
+        {
+            /// A quota exhausted by the previous inserts rejects the entry before any work is done for it.
+            try
+            {
+                entry->checkQuota(data->insert_runs_views);
+            }
+            catch (const Exception & e)
+            {
+                if (e.code() != ErrorCodes::QUOTA_EXCEEDED)
+                    throw;
+                rejectEntryByQuota(entry, num_bytes, logger, add_to_async_insert_log);
+                continue;
+            }
+        }
+
         auto buffer = std::make_unique<ReadBufferFromString>(*bytes);
         executor.setQueryParameters(entry->query_parameters);
 
-        size_t num_bytes = bytes->size();
+        size_t result_bytes_before = has_quota ? executor.getResultBytes() : 0;
         size_t num_rows = executor.execute(*buffer, num_bytes);
+
+        if (has_quota && num_rows)
+        {
+            /// The rows are charged before they are written, like a synchronous insert charges a block when it enters
+            /// the pipeline. The bytes are the size of the parsed columns, which is what a synchronous insert charges.
+            try
+            {
+                entry->chargeQuota(num_rows, executor.getResultBytes() - result_bytes_before);
+            }
+            catch (const Exception & e)
+            {
+                if (e.code() != ErrorCodes::QUOTA_EXCEEDED)
+                    throw;
+                /// Only this entry is not written: the entries of the other clients are not affected by its quota.
+                executor.rollbackLastExecute();
+                rejectEntryByQuota(entry, num_bytes, logger, add_to_async_insert_log);
+                continue;
+            }
+        }
 
         total_rows += num_rows;
 
@@ -1867,6 +2358,24 @@ Chunk AsynchronousInsertQueue::processPreprocessedEntries(
             continue;
         }
 
+        const bool has_quota = entry->hasQuota();
+
+        if (has_quota)
+        {
+            /// A quota exhausted by the previous inserts rejects the entry before any work is done for it.
+            try
+            {
+                entry->checkQuota(data->insert_runs_views);
+            }
+            catch (const Exception & e)
+            {
+                if (e.code() != ErrorCodes::QUOTA_EXCEEDED)
+                    throw;
+                rejectEntryByQuota(entry, block->bytes(), logger, add_to_async_insert_log);
+                continue;
+            }
+        }
+
         try
         {
             if (!isCompatibleHeader(block_to_insert, header))
@@ -1882,6 +2391,24 @@ Chunk AsynchronousInsertQueue::processPreprocessedEntries(
             entry->finish(std::current_exception());
             entry->resetChunk();
             continue;
+        }
+
+        if (has_quota)
+        {
+            /// The rows are charged before they are written, like a synchronous insert charges a block when it enters
+            /// the pipeline, and before they are appended to the result, so there is nothing to roll back.
+            try
+            {
+                entry->chargeQuota(block_to_insert.rows(), block_to_insert.bytes());
+            }
+            catch (const Exception & e)
+            {
+                if (e.code() != ErrorCodes::QUOTA_EXCEEDED)
+                    throw;
+                /// Only this entry is not written: the entries of the other clients are not affected by its quota.
+                rejectEntryByQuota(entry, block->bytes(), logger, add_to_async_insert_log);
+                continue;
+            }
         }
 
         auto columns = block_to_insert.getColumns();
@@ -1909,6 +2436,181 @@ void AsynchronousInsertQueue::countFailureOfUnfinishedEntries(const InsertData &
     {
         if (!entry->isFinished())
             entry->countFailure();
+    }
+}
+
+template <typename LogFunc>
+void AsynchronousInsertQueue::rejectEntryByQuota(
+    const InsertData::EntryPtr & entry, size_t num_bytes, LoggerPtr logger, LogFunc && add_to_async_insert_log)
+{
+    const auto exception_message = getCurrentExceptionMessage(/*with_stacktrace=*/ false);
+    LOG_ERROR(logger, "The quota does not allow insert query id {}. {}", entry->query_id, exception_message);
+    /// Logged as `FlushError` with a real `flush_time`, via the `is_flush_error` path in `add_to_async_insert_log`.
+    add_to_async_insert_log(entry, exception_message, /*num_rows=*/ 0, num_bytes, /*is_flush_error=*/ true);
+    entry->finish(std::current_exception());
+}
+
+void AsynchronousInsertQueue::chargeFlushToQuotas(
+    const InsertData & data,
+    const PerEntryProgress & per_entry_progress,
+    const QueryStatusPtr & process_list_elem,
+    const EnabledQuota::Buckets & shared_buckets,
+    bool failed_before_start)
+{
+    /// Like the predefined `errors` counter of a query that failed before it started: the flush has failed for every
+    /// query whose insert it carried. `check_exceeded == false`: there is nothing left to reject.
+    if (failed_before_start)
+    {
+        for (const auto & entry : data.entries)
+        {
+            /// A client that waits for the flush (`wait_for_async_insert = 1`) gets its exception, and its query
+            /// counts the error itself.
+            if (entry->hasQuota() && !entry->client_waits)
+                entry->quota->usedForQuery(entry->client_identity.normalized_query_hash, QuotaType::ERRORS, 1, /* check_exceeded = */ false);
+        }
+    }
+
+    if (!process_list_elem)
+        return;
+
+    /// The entries charged together: the ones with the same quota object and, as far as it selects the bucket, with
+    /// the same normalized query hash. Several of them can still belong to one bucket of a quota (the quota objects
+    /// of the clients of a quota that is not keyed by the address differ by the address), so what they are charged
+    /// with adds up exactly to what the flush produced, whichever way the entries are grouped.
+    struct Share
+    {
+        std::shared_ptr<const EnabledQuota> quota;
+        UInt64 normalized_query_hash = 0;
+        UInt64 entries = 0;
+        UInt64 rows = 0;
+        UInt64 failed_entries = 0;
+    };
+
+    /// Most often no entry has a quota, and then nothing is allocated.
+    VectorWithMemoryTracking<Share> shares;
+    MapWithMemoryTracking<std::pair<const EnabledQuota *, UInt64>, size_t> share_index;
+    UInt64 total_entries = 0;
+    UInt64 total_rows = 0;
+    bool has_profile_event_limits = false;
+
+    for (const auto & entry : data.entries)
+    {
+        UInt64 rows = 0;
+        if (auto it = per_entry_progress.find(entry.get()); it != per_entry_progress.end())
+            rows = it->second.rows;
+
+        ++total_entries;
+        total_rows += rows;
+
+        const bool entry_has_profile_event_limits = entry->quota && entry->quota->hasProfileEventLimits();
+        if (!entry->hasQuota() && !entry_has_profile_event_limits)
+            continue;
+        has_profile_event_limits |= entry_has_profile_event_limits;
+
+        /// The hash only matters to the quotas keyed by it, so the others have one share for all the hashes.
+        UInt64 normalized_query_hash = entry->quota->isKeyedByNormalizedQueryHash() ? entry->client_identity.normalized_query_hash : 0;
+        auto [it, inserted] = share_index.try_emplace({entry->quota.get(), normalized_query_hash}, shares.size());
+        if (inserted)
+            shares.push_back(Share{.quota = entry->quota, .normalized_query_hash = normalized_query_hash});
+
+        auto & share = shares[it->second];
+        ++share.entries;
+        share.rows += rows;
+        if (entry->isFailureCounted())
+            ++share.failed_entries;
+    }
+
+    if (shares.empty())
+        return;
+
+    /// What the flush did, it did for all its entries at once, so it is shared in proportion to the rows the entries
+    /// have in the flush, or to the number of the entries if the flush has no rows:
+    /// - the rows and bytes written by the materialized views that run as the user who inserts (the views that run
+    ///   as their definer charge the quota of the definer);
+    /// - the rows and bytes read by them, e.g. by their scalar subqueries, except to `shared_buckets`, which are charged
+    ///   with them directly (see `QueryStatus::setChargeReadOfCaller`);
+    /// - the profile events of the flush, and what the remote servers did for an insert into a `Distributed` table.
+    const UInt64 views_rows = process_list_elem->getWrittenRowsAccountedByCaller();
+    const UInt64 views_bytes = process_list_elem->getWrittenBytesAccountedByCaller();
+    const UInt64 read_rows = process_list_elem->getReadRowsAccountedByCaller();
+    const UInt64 read_bytes = process_list_elem->getReadBytesAccountedByCaller();
+
+    VectorWithMemoryTracking<std::pair<ProfileEvents::Event, ProfileEvents::Count>> flush_events;
+    if (has_profile_event_limits)
+    {
+        auto counters = process_list_elem->getInfo(false, /* get_profile_events= */ true).profile_counters;
+        auto remote_counters = process_list_elem->getRemoteProfileEvents();
+
+        for (auto event = ProfileEvents::Event(0); event < ProfileEvents::end(); ++event)
+        {
+            ProfileEvents::Count value = 0;
+            if (counters)
+                value += (*counters)[event];
+            if (remote_counters)
+                value += (*remote_counters)[event];
+            if (value)
+                flush_events.emplace_back(event, value);
+        }
+    }
+
+    if (!views_rows && !views_bytes && !read_rows && !read_bytes && flush_events.empty())
+        return;
+
+    const bool share_by_rows = total_rows != 0;
+    const UInt64 total_weight = share_by_rows ? total_rows : total_entries;
+    auto weight_of = [&](const Share & share) { return share_by_rows ? share.rows : share.entries; };
+
+    /// The shares are cut off one after another, each one rounded up to what the shares before it left, so they add
+    /// up to the whole (the entries with no quota take the rest). The largest go first, so an event that cannot be
+    /// divided, like the `AsyncInsertFlush` of the flush itself, is charged to the query with the most rows.
+    std::stable_sort(shares.begin(), shares.end(), [&](const Share & lhs, const Share & rhs) { return weight_of(lhs) > weight_of(rhs); });
+
+    UInt64 weight_of_previous_shares = 0;
+    for (const auto & share : shares)
+    {
+        const UInt64 weight_before = weight_of_previous_shares;
+        const UInt64 weight_after = weight_before + weight_of(share);
+        weight_of_previous_shares = weight_after;
+
+        auto share_of = [&](UInt64 value)
+        {
+            auto part_up_to = [&](UInt64 weight) { return static_cast<UInt64>((static_cast<UInt128>(value) * weight + total_weight - 1) / total_weight); };
+            return part_up_to(weight_after) - part_up_to(weight_before);
+        };
+
+        /// `check_exceeded == false` here and below: the flush has already done its work. A quota exhausted by it
+        /// rejects the following inserts of its bucket (see `InsertData::Entry::checkQuota`).
+        const UInt64 views_rows_of_share = share_of(views_rows);
+        const UInt64 views_bytes_of_share = share_of(views_bytes);
+        if (views_rows_of_share || views_bytes_of_share)
+            share.quota->usedForQuery(
+                share.normalized_query_hash,
+                {{QuotaType::WRITTEN_ROWS, views_rows_of_share}, {QuotaType::WRITTEN_BYTES, views_bytes_of_share}},
+                /* check_exceeded = */ false);
+
+        const UInt64 read_rows_of_share = share_of(read_rows);
+        const UInt64 read_bytes_of_share = share_of(read_bytes);
+        if (read_rows_of_share || read_bytes_of_share)
+            share.quota->usedForQueryOutsideBuckets(
+                share.normalized_query_hash,
+                shared_buckets,
+                {{QuotaType::READ_ROWS, read_rows_of_share}, {QuotaType::READ_BYTES, read_bytes_of_share}},
+                /* check_exceeded = */ false);
+
+        if (flush_events.empty() || !share.quota->hasProfileEventLimits())
+            continue;
+
+        ProfileEvents::Counters share_counters(VariableContext::Process, /* parent = */ nullptr);
+        for (const auto & [event, value] : flush_events)
+        {
+            /// A failed entry is a failure of the query that submitted it, and not of the others.
+            const ProfileEvents::Count value_of_share = event == ProfileEvents::FailedAsyncInsertQuery ? share.failed_entries : share_of(value);
+            if (value_of_share)
+                share_counters.incrementNoTrace(event, value_of_share);
+        }
+
+        auto share_snapshot = share_counters.getPartiallyAtomicSnapshot();
+        share.quota->usedProfileEvents(share.normalized_query_hash, {&share_snapshot}, /* check_exceeded = */ false);
     }
 }
 

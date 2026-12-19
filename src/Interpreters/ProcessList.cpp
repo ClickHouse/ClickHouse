@@ -586,6 +586,15 @@ ProcessListEntry::~ProcessListEntry()
 }
 
 
+void QueryStatus::addReadAccountedByCaller(UInt64 rows, UInt64 bytes)
+{
+    read_rows_accounted_by_caller.fetch_add(rows, std::memory_order_relaxed);
+    read_bytes_accounted_by_caller.fetch_add(bytes, std::memory_order_relaxed);
+
+    if (charge_read_of_caller)
+        charge_read_of_caller(rows, bytes);
+}
+
 QueryStatus::QueryStatus(
     ContextPtr context_,
     const String & query_,

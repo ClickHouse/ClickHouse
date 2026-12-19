@@ -1907,7 +1907,7 @@ BlockIO InterpreterInsertQuery::execute()
     if (reads_select || query.returning)
     {
         if ((reads_select && !select_ignores_quota) || (query.returning && !returning_ignores_quota))
-            res.pipeline.setQuota(context->getQuota());
+            res.pipeline.setQuota(context->getQuota(), context->isQuotaAccountedByCaller());
         res.pipeline.setNormalizedQueryHash(context->getNormalizedQueryHash());
     }
 

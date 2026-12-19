@@ -414,7 +414,7 @@ String buildProjectionPart(
     QueryPipeline pipeline(std::move(pipe));
     pipeline.setProcessListElement(context->getProcessListElement());
     pipeline.setProgressCallback(context->getProgressCallback());
-    pipeline.setQuota(context->getQuota());
+    pipeline.setQuota(context->getQuota(), context->isQuotaAccountedByCaller());
     /// count against the query's quota
     pipeline.setNormalizedQueryHash(context->getNormalizedQueryHash());
     PullingPipelineExecutor executor(pipeline);

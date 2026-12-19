@@ -1616,7 +1616,7 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
                 }
 
                 if (quota)
-                    pipeline.setQuota(quota);
+                    pipeline.setQuota(quota, /* quota_accounted_by_caller_ = */ false);
 
                 pipeline.complete(std::make_shared<EmptySink>(pipeline.getSharedHeader()));
 

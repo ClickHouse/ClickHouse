@@ -333,7 +333,7 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
                 auto pipeline_builder = std::move(*query_plan.buildQueryPipeline(optimization_settings, build_pipeline_settings));
 
                 io.pipeline = QueryPipelineBuilder::getPipeline(std::move(pipeline_builder));
-                io.pipeline.setQuota(subquery_context->getQuota());
+                io.pipeline.setQuota(subquery_context->getQuota(), subquery_context->isQuotaAccountedByCaller());
                 io.pipeline.setNormalizedQueryHash(subquery_context->getNormalizedQueryHash());
             }
 

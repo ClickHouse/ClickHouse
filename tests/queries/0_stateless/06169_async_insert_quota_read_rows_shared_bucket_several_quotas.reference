@@ -1,0 +1,5 @@
+the scalar subquery of the view exceeds the limit of 10 rows to read of the bucket of both clients in every flush
+rows:	0
+read_rows:	1
+read_rows of the client keys:	a	1
+read_rows of the client keys:	b	1

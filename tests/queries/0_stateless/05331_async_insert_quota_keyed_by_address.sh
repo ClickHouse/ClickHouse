@@ -97,7 +97,7 @@ for _ in {1..20}; do
     [ "$(${CLICKHOUSE_CLIENT} -q "SELECT count() FROM system.asynchronous_insert_log WHERE $LOG_FILTER")" = 4 ] && break
     sleep 0.5
 done
-# Clients of a quota that is not keyed by address still share a flush; the others get one each.
+# The clients of a quota keyed by the address share a flush as well, and each of them is still charged to its own bucket.
 ${CLICKHOUSE_CLIENT} -q "
     SELECT substring(query_id, length('$D') + 2, 1) AS user, uniqExact(flush_query_id)
     FROM system.asynchronous_insert_log WHERE $LOG_FILTER
