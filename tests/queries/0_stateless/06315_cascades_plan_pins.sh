@@ -150,3 +150,5 @@ SHUFFLE_INPUT=$(awk -v short="$SHUFFLE_INPUT" '{ label = $1; sub(/\..*/, "", lab
 error_of "$PLAN" "\"$SHUFFLE_INPUT\": 1"
 # The pins of another plan are not applied to this one: the report has no `pins:` line.
 echo "other plan: $(error_of "P1.0000" "\"$LABEL\": \"Shuffle HashJoin\"" | wc -l) lines"
+
+$CLICKHOUSE_CLIENT -q "DROP TABLE pins_fact; DROP TABLE pins_fact2; DROP TABLE pins_dim; DROP TABLE pins_fact_copy;"
