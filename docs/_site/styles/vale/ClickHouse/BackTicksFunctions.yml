@@ -1192,6 +1192,8 @@ tokens:
   -'toString'
   -'emptyArrayDateTime'
   -'indexOfAssumeSorted'
+  -'lowerBoundAssumeSorted'
+  -'upperBoundAssumeSorted'
   -'xor'
   -'arrayEnumerateUniqRanked'
   -'or'
