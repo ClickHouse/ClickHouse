@@ -635,6 +635,56 @@ DataTypePtr widenIntegerElements(const DataTypePtr & type, WideIntegerCarrier ca
     return which.isUInt256() ? nullptr : make_intrusive<DataTypeUInt256>();
 }
 
+/// The hint of a composite constant may be wrapped, e.g. `Nullable(Tuple(Enum8(...)))` from `toNullable(tuple(...))`.
+/// Look through the wrappers so that the element hints are still found.
+const IDataType * unwrapNullableAndLowCardinalityHint(const IDataType * hint)
+{
+    while (hint)
+    {
+        if (const auto * nullable_hint = typeid_cast<const DataTypeNullable *>(hint))
+            hint = nullable_hint->getNestedType().get();
+        else if (const auto * low_cardinality_hint = typeid_cast<const DataTypeLowCardinality *>(hint))
+            hint = low_cardinality_hint->getDictionaryType().get();
+        else
+            break;
+    }
+    return hint;
+}
+
+bool hasEnum(const IDataType * type)
+{
+    type = unwrapNullableAndLowCardinalityHint(type);
+    if (!type)
+        return false;
+    if (WhichDataType(*type).isEnum())
+        return true;
+    if (const auto * array_type = typeid_cast<const DataTypeArray *>(type))
+        return hasEnum(array_type->getNestedType().get());
+    if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(type))
+    {
+        for (const auto & element : tuple_type->getElements())
+            if (hasEnum(element.get()))
+                return true;
+        return false;
+    }
+    if (const auto * map_type = typeid_cast<const DataTypeMap *>(type))
+        return hasEnum(map_type->getKeyType().get()) || hasEnum(map_type->getValueType().get());
+    return false;
+}
+
+/// An `Enum` element is stored as its number, so it needs its type to be converted by name (to a `String`, for example).
+/// Other elements are converted without a hint.
+const IDataType * elementHint(const DataTypePtr & element_type)
+{
+    return hasEnum(element_type.get()) ? element_type.get() : nullptr;
+}
+
+/// A composite hint with an `Enum` inside may equal the target while its elements still need normalizing (`UInt8` to `Bool`).
+bool hintNeedsNoConversion(const IDataType * from_type_hint, const IDataType & type)
+{
+    return from_type_hint && from_type_hint->equals(type) && (WhichDataType(*from_type_hint).isEnum() || !hasEnum(from_type_hint));
+}
+
 Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const IDataType * from_type_hint, const FormatSettings & format_settings, bool strict, bool convert_inexact_floats)
 {
     /// A non-Null constant of `Nullable(T)` / `LowCardinality(T)` is a plain value of `T`, and the caller only unwraps
@@ -657,7 +707,7 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             from_type_hint = unwrapped_hint;
     }
 
-    if (from_type_hint && from_type_hint->equals(type))
+    if (hintNeedsNoConversion(from_type_hint, type))
     {
         return src;
     }
@@ -1249,11 +1299,13 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             size_t src_arr_size = src_arr.size();
 
             const auto & element_type = *(type_array->getNestedType());
+            const auto * from_type_array = typeid_cast<const DataTypeArray *>(unwrapNullableAndLowCardinalityHint(from_type_hint));
+            const IDataType * element_hint = from_type_array ? elementHint(from_type_array->getNestedType()) : nullptr;
             bool have_unconvertible_element = false;
             Array res(src_arr_size);
             for (size_t i = 0; i < src_arr_size; ++i)
             {
-                res[i] = convertFieldToType(src_arr[i], element_type, nullptr, format_settings, strict, convert_inexact_floats);
+                res[i] = convertFieldToType(src_arr[i], element_type, element_hint, format_settings, strict, convert_inexact_floats);
                 /// Strict: a value that is not representable is not a NULL element.
                 if (res[i].isNull() && (!canContainNull(element_type) || (strict && !src_arr[i].isNull())))
                 {
@@ -1281,12 +1333,17 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
                     dst_tuple_size,
                     src_tuple_size);
 
+            const auto * from_type_tuple = typeid_cast<const DataTypeTuple *>(unwrapNullableAndLowCardinalityHint(from_type_hint));
+            if (from_type_tuple && from_type_tuple->getElements().size() != src_tuple_size)
+                from_type_tuple = nullptr;
+
             Tuple res(dst_tuple_size);
             bool have_unconvertible_element = false;
             for (size_t i = 0; i < dst_tuple_size; ++i)
             {
                 const auto & element_type = *(type_tuple->getElements()[i]);
-                res[i] = convertFieldToType(src_tuple[i], element_type, nullptr, format_settings, strict, convert_inexact_floats);
+                const IDataType * element_hint = from_type_tuple ? elementHint(from_type_tuple->getElements()[i]) : nullptr;
+                res[i] = convertFieldToType(src_tuple[i], element_type, element_hint, format_settings, strict, convert_inexact_floats);
                 if (res[i].isNull() && (!canContainNull(element_type) || (strict && !src_tuple[i].isNull())))
                 {
                     /*
@@ -1462,6 +1519,10 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             const auto & key_type = *type_map->getKeyType();
             const auto & value_type = *type_map->getValueType();
 
+            const auto * from_type_map = typeid_cast<const DataTypeMap *>(unwrapNullableAndLowCardinalityHint(from_type_hint));
+            const IDataType * key_hint = from_type_map ? elementHint(from_type_map->getKeyType()) : nullptr;
+            const IDataType * value_hint = from_type_map ? elementHint(from_type_map->getValueType()) : nullptr;
+
             const auto & map = src.safeGet<Map>();
             size_t map_size = map.size();
 
@@ -1478,12 +1539,12 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
 
                 Tuple updated_entry(2);
 
-                updated_entry[0] = convertFieldToType(key, key_type, nullptr, format_settings, strict, convert_inexact_floats);
+                updated_entry[0] = convertFieldToType(key, key_type, key_hint, format_settings, strict, convert_inexact_floats);
 
                 if (updated_entry[0].isNull() && (!canContainNull(key_type) || (strict && !key.isNull())))
                     have_unconvertible_element = true;
 
-                updated_entry[1] = convertFieldToType(value, value_type, nullptr, format_settings, strict, convert_inexact_floats);
+                updated_entry[1] = convertFieldToType(value, value_type, value_hint, format_settings, strict, convert_inexact_floats);
                 if (updated_entry[1].isNull() && (!canContainNull(value_type) || (strict && !value.isNull())))
                     have_unconvertible_element = true;
 
@@ -1751,7 +1812,7 @@ Field convertFieldToType(const Field & from_value, const IDataType & to_type, co
     if (from_value.isNull())
         return from_value;
 
-    if (from_type_hint && from_type_hint->equals(to_type))
+    if (hintNeedsNoConversion(from_type_hint, to_type))
         return from_value;
 
     if (const auto * low_cardinality_type = typeid_cast<const DataTypeLowCardinality *>(&to_type))
@@ -1764,7 +1825,7 @@ Field convertFieldToType(const Field & from_value, const IDataType & to_type, co
         if (WhichDataType(nested_type).isNothing())
             return {};
 
-        if (from_type_hint && from_type_hint->equals(nested_type))
+        if (hintNeedsNoConversion(from_type_hint, nested_type))
             return from_value;
         return convertFieldToTypeImpl(from_value, nested_type, from_type_hint, format_settings, strict, convert_inexact_floats);
     }
