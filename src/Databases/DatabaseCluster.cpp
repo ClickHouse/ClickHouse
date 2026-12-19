@@ -4,6 +4,7 @@
 #include <Databases/DatabaseFactory.h>
 #include <Interpreters/Cluster.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/getClusterName.h>
 #include <Parsers/ASTCreateQuery.h>
@@ -216,6 +217,10 @@ void registerDatabaseCluster(DatabaseFactory & factory)
         /// server from starting.
         if (!is_metadata_replay)
             args.context->getCluster(args.context->getMacros()->expand(cluster_name));
+
+        /// The same holds for the database of temporary tables, see `DatabaseRemote::tryGetLocalDatabase`.
+        if (!is_metadata_replay)
+            DatabaseCatalog::assertNotTemporaryDatabase(remote_database);
 
         auto database = std::make_shared<DatabaseCluster>(
             args.context,

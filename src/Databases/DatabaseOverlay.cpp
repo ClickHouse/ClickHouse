@@ -662,6 +662,12 @@ namespace
 /// A missing source contributes no tables. An `Overlay` source is rejected, because it could form a cycle.
 DatabasePtr tryGetOverlaySource(const String & name)
 {
+    /// The database of temporary tables holds the temporary tables of all sessions, and everyone is granted
+    /// to see them (see `ContextAccess`), so it is never a source. It is refused when the database is created,
+    /// and a database that already has it as a source gets no tables from it.
+    if (name == DatabaseCatalog::TEMPORARY_DATABASE)
+        return nullptr;
+
     auto database = DatabaseCatalog::instance().tryGetDatabase(name);
     if (typeid_cast<const DatabaseOverlayReadOnly *>(database.get()))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "An Overlay database cannot use another Overlay database {} as a source", backQuoteIfNeed(name));
@@ -847,6 +853,7 @@ void registerDatabaseOverlay(DatabaseFactory & factory)
                 /// `DatabaseCatalog::tryGetDatabase` does not accept an empty name.
                 if (source.empty())
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Engine `Overlay` requires a non-empty source database name");
+                DatabaseCatalog::assertNotTemporaryDatabase(source);
                 if (!tryGetOverlaySource(source))
                     throw Exception(ErrorCodes::UNKNOWN_DATABASE, "Database {} doesn't exist", backQuoteIfNeed(source));
             }
