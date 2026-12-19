@@ -194,6 +194,9 @@ private:
 
     [[nodiscard]] bool isDeterministicExpressionOverSortingKey(const RPNBuilderTreeNode & node, const ContextPtr & context) const;
 
+    /// Whether moving the condition before the `FINAL` merge does not change its result
+    [[nodiscard]] bool canBeEvaluatedBeforeFinal(const RPNBuilderTreeNode & node, const ContextPtr & context) const;
+
     /// Whether the condition is a substring search on a String column that can be used as
     /// a string value filter during the scan when `apply_string_filters_during_scan` is enabled
     /// (see `extractStringValueFilters`). Such a condition is worth moving to PREWHERE even when
