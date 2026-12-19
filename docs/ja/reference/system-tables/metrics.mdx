@@ -50,6 +50,14 @@ Aggregator スレッドプール内のスレッド数。
 
 Aggregator スレッドプール内でキューに入っている、または実行中のジョブ数。
 
+### AICallResultCacheBytes {#aicallresultcachebytes}
+
+AI 呼び出し結果キャッシュの合計サイズ (バイト単位)
+
+### AICallResultCacheCells {#aicallresultcachecells}
+
+AI 呼び出し結果キャッシュ内のエントリの総数
+
 ### AIRequestThreads {#airequestthreads}
 
 AI リクエスト用スレッドプール内のスレッド数。
@@ -1130,10 +1138,6 @@ I/O ライターのスレッドプールでキューに入っている、また�
 
 パーティションが割り当てられているアクティブなKafkaコンシューマーの数。
 
-### KafkaLibrdkafkaThreads {#kafkalibrdkafkathreads}
-
-稼働中の librdkafka スレッド数
-
 ### Kafkaプロデューサー {#kafkaproducers}
 
 作成済みのアクティブなKafkaプロデューサー数
@@ -2082,6 +2086,18 @@ StartupSystemTables スレッドプール内のスレッドの数。
 
 StartupSystemTables のスレッドプール内でキューに入っている、または実行中のjobの数。
 
+### StatelessWorkerDiscoveryClientThreads {#statelessworkerdiscoveryclientthreads}
+
+stateless worker discovery サービスへリースリクエストを送信するpool内のスレッド数。
+
+### StatelessWorkerDiscoveryClientThreadsActive {#statelessworkerdiscoveryclientthreadsactive}
+
+stateless worker discovery サービスへリースリクエストを送信する pool 内で、リクエストを実行中のスレッドの数。
+
+### StatelessWorkerDiscoveryClientThreadsScheduled {#statelessworkerdiscoveryclientthreadsscheduled}
+
+stateless worker discovery サービスへのリースリクエストのうち、キューで待機中または実行中のものの数。
+
 ### StatelessWorkerDiscoveryDyingWorkers {#statelessworkerdiscoverydyingworkers}
 
 ステートレスワーカー discovery サービスが追跡している、追い出されて削除待ちの状態にあるステートレスワーカーの数。
@@ -2105,6 +2121,18 @@ StartupSystemTables のスレッドプール内でキューに入っている、
 ### StatelessWorkerInUse {#statelessworkerinuse}
 
 実行中のクエリが現在使用しているステートレスワーカーの数。
+
+### StatelessWorkerProbeThreads {#statelessworkerprobethreads}
+
+新たにリースされたステートレスワーカーが接続可能かどうかを確認するpool内のスレッド数。
+
+### StatelessWorkerProbeThreadsActive {#statelessworkerprobethreadsactive}
+
+新たにリースされたステートレスワーカーが接続可能かどうかをチェックする pool 内で、チェックを実行中のスレッド数。
+
+### StatelessWorkerProbeThreadsScheduled {#statelessworkerprobethreadsscheduled}
+
+新たにリースされたステートレスワーカーに対する到達性チェックのうち、キュー内で待機中または実行中のものの数。
 
 ### StatelessWorkerServerActiveTasks {#statelessworkerserveractivetasks}
 
@@ -2293,6 +2321,10 @@ TCPベースのリスナーのスレッドプール内で、キューに入っ�
 ### TemporaryFilesForAggregation {#temporaryfilesforaggregation}
 
 外部集約時に作成される一時ファイル数
+
+### TemporaryFilesForBackupPacks {#temporaryfilesforbackuppacks}
+
+RESTORE によってダウンロードされた、packed バックアップのパックオブジェクトを格納する一時ファイルの数
 
 ### TemporaryFilesForDistinct {#temporaryfilesfordistinct}
 

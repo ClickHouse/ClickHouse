@@ -18,7 +18,7 @@ using namespace DB;
 
 TEST(MergeTreeSetIndex, checkInRangeOne)
 {
-    DataTypes types = {std::make_shared<const DataTypeInt64>()};
+    DataTypes types = {DB::make_intrusive<DataTypeInt64>()};
 
     auto mut = types[0]->createColumn();
     mut->insert(1);
@@ -66,7 +66,7 @@ TEST(MergeTreeSetIndex, checkInRangeOne)
 
 TEST(MergeTreeSetIndex, checkInRangeTuple)
 {
-    DataTypes types = {std::make_shared<const DataTypeUInt64>(), std::make_shared<const DataTypeString>()};
+    DataTypes types = {DB::make_intrusive<DataTypeUInt64>(), DB::make_intrusive<DataTypeString>()};
 
     Columns columns;
     {
@@ -128,7 +128,7 @@ namespace
 template <typename T>
 void checkSingleIntegerColumn()
 {
-    DataTypes types = {std::make_shared<DataTypeNumber<T>>()};
+    DataTypes types = {DB::make_intrusive<DataTypeNumber<T>>()};
     for (const std::vector<Int64> & values : {std::vector<Int64>{}, std::vector<Int64>{1}, std::vector<Int64>{1, 5, 5, 7}})
     {
         auto column = types[0]->createColumn();
@@ -283,7 +283,7 @@ TEST(MergeTreeSetIndex, SingleIntegerColumnBounds)
 
 TEST(MergeTreeSetIndex, GenericPathBoundsKeyColumns)
 {
-    auto int64 = std::make_shared<DataTypeInt64>();
+    auto int64 = DB::make_intrusive<DataTypeInt64>();
     DataTypes types = {int64, int64};
     Columns columns;
     for (size_t i = 0; i < 2; ++i)
@@ -318,9 +318,9 @@ TEST(MergeTreeSetIndex, GenericPathBoundsKeyColumns)
 /// All ranges are checked by one index, so that its range buffers are reused, also between a bound and an infinity.
 TEST(MergeTreeSetIndex, GenericPathBoundsTupleKey)
 {
-    auto int64 = std::make_shared<DataTypeInt64>();
-    DataTypePtr tuple_type = std::make_shared<DataTypeTuple>(DataTypes{int64, int64});
-    DataTypePtr nullable_tuple_type = std::make_shared<DataTypeNullable>(tuple_type);
+    auto int64 = DB::make_intrusive<DataTypeInt64>();
+    DataTypePtr tuple_type = DB::make_intrusive<DataTypeTuple>(DataTypes{int64, int64});
+    DataTypePtr nullable_tuple_type = DB::make_intrusive<DataTypeNullable>(tuple_type);
 
     std::vector<std::pair<Int64, Int64>> points;
     for (Int64 first = -1; first <= 4; ++first)
