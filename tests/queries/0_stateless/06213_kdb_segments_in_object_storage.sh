@@ -136,6 +136,9 @@ $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
         SELECT toDate32('2024-02-01') AS date, toLowCardinality('S0') AS sym, 1 AS id, 1.0 AS price, 'x' AS note; -- { serverError NOT_IMPLEMENTED }
     INSERT INTO FUNCTION kdb('$DIR/mixed', 'trade') PARTITION BY date
         SELECT toDate32('2024-01-05') AS date, toLowCardinality('S0') AS sym, 1 AS id, 1.0 AS price, 'x' AS note; -- { serverError NOT_IMPLEMENTED }
+    -- A table that the database does not have is not created either: nothing could write it.
+    CREATE TABLE never_written (x Int64) ENGINE = KDB('$DIR/hdb', 'nothing'); -- { serverError NOT_IMPLEMENTED }
+    CREATE TABLE never_written (x Int64) AS kdb('$DIR/hdb', 'nothing'); -- { serverError NOT_IMPLEMENTED }
     SELECT count() FROM trade;
 "
 
