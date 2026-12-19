@@ -322,6 +322,10 @@ Block NativeReader::read()
         rows = index_block_it->num_rows;
     }
 
+    if (match_columns_by_position && !header.empty() && columns != header.columns())
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "Native block has {} columns, but {} columns are expected", columns, header.columns());
+
     if (columns == 0 && header.empty() && rows != 0)
     {
         /// The rows of such a block carry no values at all - it is what a shard sends for a query whose
@@ -424,10 +428,10 @@ Block NativeReader::read()
         std::optional<size_t> header_position;
         if (!header.empty())
         {
-            if (header.has(column.name))
+            header_position = match_columns_by_position ? std::optional<size_t>(i) : header.findPositionByName(column.name);
+            if (header_position)
             {
-                auto & header_column = header.getByName(column.name);
-                header_position = header.getPositionByName(column.name);
+                const auto & header_column = header.getByPosition(*header_position);
 
                 /// A NULL that the target column cannot hold takes the default like a row of the defaults mask: the conversion
                 /// below would mark it as missing at its position in the column, which lacks the rows already in the mask.
@@ -495,7 +499,7 @@ Block NativeReader::read()
 
     /// A block without rows is brought to the header as well: otherwise it would go on with the columns written
     /// in the data instead of the columns of the header. A block with neither rows nor columns marks the end of the data.
-    if (!header.empty() && (rows || columns))
+    if (!header.empty() && (rows || columns) && !match_columns_by_position)
     {
         /// Allow to skip columns. We will fill them with default values later.
         Block tmp_res;

@@ -247,6 +247,7 @@ DataPacket readDataPacketBody(ReadBuffer & body, const Block & header, const Str
         compressed_buf.refuseGatedCodecs();
         NativeReader reader(compressed_buf, header, DBMS_DISTRIBUTED_PLAN_NATIVE_REVISION, /*format_settings_=*/ std::nullopt,
             /*block_missing_values_=*/ nullptr, type_cache);
+        reader.setMatchColumnsByPosition(true);
         Block block = reader.read();
         ProfileEvents::increment(ProfileEvents::StreamingExchangeDeserializeMicroseconds, watch.elapsedMicroseconds());
         packet.chunk = Chunk(block.getColumns(), num_rows);

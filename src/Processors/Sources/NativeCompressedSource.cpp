@@ -26,6 +26,7 @@ Chunk NativeCompressedSource::generate()
         {
             compressed_buf = std::make_unique<CompressedReadBuffer>(*in);
             reader = std::make_unique<NativeReader>(*compressed_buf, output.getHeader(), DBMS_DISTRIBUTED_PLAN_NATIVE_REVISION);
+            reader->setMatchColumnsByPosition(true);
         }
 
         /// Each block is prefixed with a per-block flag, and a chunk_num when it carries aggregation
