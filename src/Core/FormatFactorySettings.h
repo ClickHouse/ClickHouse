@@ -1684,7 +1684,6 @@ Print a readable number tip on the right side of the table if the block consists
 )", 0, \
         {"24.2", 0, 1'000'000, "Print a readable number tip on the right side of the table if the block consists of a single number which exceeds this value (except 0)"}) \
     DECLARE(Bool, output_format_pretty_highlight_trailing_spaces, true, R"(
-If enabled and if output is a terminal, highlight trailing spaces with a gray color and underline.
 )", 0, \
         {"25.1", false, true, "A new setting."}) \
     DECLARE(Bool, output_format_pretty_display_control_characters, true, R"(
@@ -1702,6 +1701,11 @@ There are three exceptions:
 Since version 26.12, `ESC` (except in an SGR sequence), the C1 controls and the bytes that are not valid UTF-8 are replaced as well. Before, they were printed as is.
 )", 0, \
         {"26.10", false, true, "New setting to display non-printable control characters as Unicode \"Control Pictures\" in the `Vertical` and `Pretty*` output formats."}) \
+    DECLARE(Bool, output_format_pretty_highlight_json, true, R"(
+If enabled and if output is a terminal, highlight JSON syntax (keys, string values, and punctuation) with color, in the `Pretty` and `Vertical` output formats.
+Applies to columns of the `JSON` data type.
+)", 0, \
+        {"26.12", false, true, "New setting to highlight JSON syntax in the `Pretty` and `Vertical` output formats."}) \
     DECLARE(Bool, output_format_pretty_multiline_fields, true, R"(
 If enabled, Pretty formats will render multi-line fields inside table cell, so the table's outline will be preserved.
 If not, they will be rendered as is, potentially deforming the table (one upside of keeping it off is that copy-pasting multi-line values will be easier).

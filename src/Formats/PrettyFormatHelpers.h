@@ -21,6 +21,9 @@ String highlightDigitGroups(String source);
 /// Highlights and underscores trailing spaces using ANSI escape sequences.
 String highlightTrailingSpaces(String source);
 
+/// Highlights JSON syntax (keys, string values, punctuation) using ANSI escape sequences.
+String highlightJSON(String source);
+  
 /// Makes the controls in `source` visible (see `sanitizeTerminalOutput`): the C0 controls and DEL
 /// become their Unicode "Control Pictures", the C1 controls and the bytes that are not UTF-8 become
 /// U+FFFD. `TAB`, the line feed (a multi-line value is read and copy-pasted across lines) and a
