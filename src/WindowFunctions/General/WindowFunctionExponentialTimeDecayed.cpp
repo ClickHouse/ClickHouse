@@ -86,6 +86,15 @@ Float64 laterTime(Float64 time, Float64 other, Float64 decay_length)
     return std::isfinite(other) && (other - time) / decay_length > 0 ? other : time;
 }
 
+/// `decay` is exp() of a time difference, a positive number even when it rounds to 0 or to infinity.
+Float64 applyDecay(Float64 value, Float64 decay)
+{
+    const Float64 product = value * decay;
+    if (!std::isnan(product)) [[likely]]
+        return product;
+    return std::isnan(value) || std::isnan(decay) ? product : value;
+}
+
 class WindowFunctionExponentialTimeDecayedSum final : public IGeneralWindowFunction
 {
 public:
@@ -121,15 +130,15 @@ public:
                 if (framesOverlap(state.covered_start, state.covered_end, start, end))
                 {
                     for (Int64 row = state.covered_start; row < start; ++row)
-                        sum -= std::exp((argumentAt(arguments, ARGUMENT_TIME, row) - back_time) / decay_length) * argumentAt(arguments, ARGUMENT_VALUE, row);
-                    sum += std::exp((state.previous_time - back_time) / decay_length) * state.previous_sum;
+                        sum -= applyDecay(argumentAt(arguments, ARGUMENT_VALUE, row), std::exp((argumentAt(arguments, ARGUMENT_TIME, row) - back_time) / decay_length));
+                    sum += applyDecay(state.previous_sum, std::exp((state.previous_time - back_time) / decay_length));
                     for (Int64 row = state.covered_end; row < end; ++row)
-                        sum += std::exp((argumentAt(arguments, ARGUMENT_TIME, row) - back_time) / decay_length) * argumentAt(arguments, ARGUMENT_VALUE, row);
+                        sum += applyDecay(argumentAt(arguments, ARGUMENT_VALUE, row), std::exp((argumentAt(arguments, ARGUMENT_TIME, row) - back_time) / decay_length));
                 }
                 else
                 {
                     for (Int64 row = start; row < end; ++row)
-                        sum += std::exp((argumentAt(arguments, ARGUMENT_TIME, row) - back_time) / decay_length) * argumentAt(arguments, ARGUMENT_VALUE, row);
+                        sum += applyDecay(argumentAt(arguments, ARGUMENT_VALUE, row), std::exp((argumentAt(arguments, ARGUMENT_TIME, row) - back_time) / decay_length));
                 }
                 state.previous_sum = sum;
                 state.previous_time = back_time;
@@ -177,7 +186,7 @@ public:
                     const Float64 value = argumentAt(arguments, ARGUMENT_VALUE, row);
                     const Float64 time = argumentAt(arguments, ARGUMENT_TIME, row);
                     if (value > max || time > back_time || max < 0)
-                        max = std::max(std::exp((time - back_time) / decay_length) * value, max);
+                        max = std::max(applyDecay(value, std::exp((time - back_time) / decay_length)), max);
                 }
             }
             data.push_back(max);
@@ -327,18 +336,17 @@ public:
                     for (Int64 row = state.covered_start; row < start; ++row)
                     {
                         const Float64 decay = std::exp((argumentAt(arguments, ARGUMENT_TIME, row) - back_time) / decay_length);
-                        sum -= decay * argumentAt(arguments, ARGUMENT_VALUE, row);
+                        sum -= applyDecay(argumentAt(arguments, ARGUMENT_VALUE, row), decay);
                         count -= decay;
                     }
                     const Float64 decay = std::exp((state.previous_time - reference) / decay_length);
-                    /// Totals relative to a later time than the last row can rescale by infinity: a zero sum stays zero.
-                    if (state.previous_sum != 0 || state.previous_time == argumentAt(arguments, ARGUMENT_TIME, state.covered_end - 1))
-                        sum += decay * state.previous_sum;
+                    /// Totals relative to a later time than the last row can rescale by infinity: `applyDecay` keeps a zero sum zero.
+                    sum += applyDecay(state.previous_sum, decay);
                     count += decay * state.previous_count;
                     for (Int64 row = state.covered_end; row < end; ++row)
                     {
                         const Float64 row_decay = std::exp((argumentAt(arguments, ARGUMENT_TIME, row) - reference) / decay_length);
-                        sum += row_decay * argumentAt(arguments, ARGUMENT_VALUE, row);
+                        sum += applyDecay(argumentAt(arguments, ARGUMENT_VALUE, row), row_decay);
                         count += row_decay;
                     }
                 }
@@ -348,7 +356,7 @@ public:
                     for (Int64 row = start; row < end; ++row)
                     {
                         const Float64 decay = std::exp((argumentAt(arguments, ARGUMENT_TIME, row) - back_time) / decay_length);
-                        sum += decay * argumentAt(arguments, ARGUMENT_VALUE, row);
+                        sum += applyDecay(argumentAt(arguments, ARGUMENT_VALUE, row), decay);
                         count += decay;
                     }
                     if (!std::isfinite(sum) || !std::isfinite(count))
