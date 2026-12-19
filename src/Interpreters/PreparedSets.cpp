@@ -9,7 +9,6 @@
 #include <Interpreters/castColumn.h>
 #include <Interpreters/InterpreterSelectWithUnionQuery.h>
 #include <Interpreters/PreparedSets.h>
-#include <Interpreters/ProcessorsProfileLog.h>
 #include <Interpreters/Set.h>
 #include <Interpreters/Context.h>
 #include <Processors/Executors/PushingPipelineExecutor.h>
@@ -445,7 +444,7 @@ void FutureSetFromSubquery::prepareForDistributedPlan(const ContextPtr & context
         convertSetSourceForDistributedPlan(*source, context);
 }
 
-void FutureSetFromSubquery::buildSetInplace(const ContextPtr & context)
+void FutureSetFromSubquery::buildSetInplace(const ContextPtr & context, const std::optional<SizeLimits> & keep_elements_within_limits)
 {
     if (external_table_set)
         external_table_set->buildSetInplace(context);
@@ -462,6 +461,13 @@ void FutureSetFromSubquery::buildSetInplace(const ContextPtr & context)
     if (settings[Setting::make_distributed_plan])
     {
         prepareForDistributedPlan(context);
+        prepared_sets_cache = nullptr;
+    }
+    else if (keep_elements_within_limits && !set_and_key->set->isCreated() && !set_and_key->set->hasExplicitSetElements())
+    {
+        /// A cached set has no elements. Unlike `prepareForDistributedPlan`, spilling stays allowed: a spilled set drops its
+        /// elements, and the caller has to do without them.
+        set_and_key->set->fillSetElements(*keep_elements_within_limits);
         prepared_sets_cache = nullptr;
     }
 
@@ -596,8 +602,7 @@ SetPtr FutureSetFromSubquery::buildOrderedSetInplace(const ContextPtr & context)
     }
 
     /// Run the cloned subquery as a distributed plan; `source` itself stays untouched. The
-    /// fallback below runs locally: a plan that cannot be cloned (e.g. it reads from an
-    /// already-created `Pipe`) cannot be serialized for a worker either.
+    /// destructive fallback below converts `source` before it consumes it.
     if (plan && context->getSettingsRef()[Setting::make_distributed_plan])
         convertSetSourceForDistributedPlan(*plan, context);
 
@@ -665,6 +670,10 @@ SetPtr FutureSetFromSubquery::buildOrderedSetInplace(const ContextPtr & context)
         /// `CreatingSetStep` to the canonical `set_and_key` (as this code always did). On a silent failure
         /// `source` is gone, so the deferred build cannot rebuild — exactly the previous behavior; the set
         /// is never reused with partial rows, because the deferred build throws "Not-ready Set" instead.
+        ///
+        /// Without the conversion the initiator alone would read all the data of the subquery.
+        if (settings[Setting::make_distributed_plan])
+            convertSetSourceForDistributedPlan(*source, context);
         plan = build(network_transfer_limits, prepared_sets_cache, /*recoverable_build=*/false);
         if (!plan)
             return nullptr;
@@ -722,8 +731,6 @@ SetPtr FutureSetFromSubquery::buildOrderedSetInplace(const ContextPtr & context)
             throw Exception(ErrorCodes::QUERY_WAS_CANCELLED, "Query was cancelled while building an ordered set for subquery");
         if (!built_set.isCreated())
             return false;
-
-        logProcessorProfile(context, pipeline);
 
         /// Finalize write in query cache to save subquery result (no-op if no cache writers exist in the pipeline)
         pipeline.finalizeWriteInQueryResultCache();

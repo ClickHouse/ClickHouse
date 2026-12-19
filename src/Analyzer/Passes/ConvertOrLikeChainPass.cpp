@@ -20,6 +20,7 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 
 #include <Functions/FunctionFactory.h>
+#include <Functions/Regexps.h>
 #include <Functions/checkHyperscanRegexp.h>
 #include <Functions/indexHint.h>
 #include <Functions/logical.h>
@@ -249,8 +250,7 @@ struct PatternInfo
     /// original path, which uses the same engine as the original `match()` and preserves behavior.
     /// Regexps generated from LIKE/ILIKE patterns are produced by `likePatternToRegexp` from a
     /// restricted grammar (literals, `.`, `.*`, escaped metacharacters, optional `(?i)`) that
-    /// Vectorscan always accepts, so they stay eligible for `multiMatchAny` (subject only to the
-    /// `allRegexpsValidUTF8` byte check).
+    /// Vectorscan parses, so they stay eligible for `multiMatchAny`, subject to `allRegexpsValidUTF8` and `compilesWithVectorscan`.
     [[nodiscard]] bool hasRawRegexp() const
     {
         for (const auto & p : patterns)
@@ -285,12 +285,27 @@ struct PatternInfo
                 return false;
         return true;
     }
+
+    /// Vectorscan rejects some regexps that RE2 accepts (over 16000 bytes, a long run of `.`), whatever `max_hyperscan_regexp_length` is.
+    [[nodiscard]] bool compilesWithVectorscan() const
+    {
+#if USE_VECTORSCAN
+        VectorWithMemoryTracking<std::string_view> regexps;
+        regexps.reserve(patterns.size());
+        for (const auto & p : patterns)
+            regexps.emplace_back(p.regexp);
+        return MultiRegexps::getOrSet</*save_indices*/ false, /*with_edit_distance*/ false>(regexps, std::nullopt)->tryGet() != nullptr;
+#else
+        return false;
+#endif
+    }
 };
 
 class ConvertOrLikeChainVisitor : public InDepthQueryTreeVisitorWithContext<ConvertOrLikeChainVisitor>
 {
 public:
     using Base = InDepthQueryTreeVisitorWithContext<ConvertOrLikeChainVisitor>;
+    static constexpr bool collects_group_by_key_readers = true;
     using Base::Base;
 
     explicit ConvertOrLikeChainVisitor(FunctionOverloadResolverPtr or_function_resolver_,
@@ -341,6 +356,9 @@ public:
         if (!function_node || function_node->getFunctionName() != "or")
             return;
 
+        if (readsGroupByKey(node))
+            return;
+
         /// A node shared by several references is reached once per reference.
         if (processed_nodes.contains(function_node))
             return;
@@ -351,13 +369,13 @@ public:
         {
             QueryTreeNodes branches;
             collectFlattenedLogicalArguments(*function_node, "or", branches);
-            if (tryAddRewrite(node, branches, /*groups_nested_tree=*/ true))
+            if (tryAddRewrite(node, branches))
                 return;
         }
-        tryAddRewrite(node, function_node->getArguments().getNodes(), /*groups_nested_tree=*/ false);
+        tryAddRewrite(node, function_node->getArguments().getNodes());
     }
 
-    bool tryAddRewrite(const QueryTreeNodePtr & node, const QueryTreeNodes & arguments, bool groups_nested_tree)
+    bool tryAddRewrite(const QueryTreeNodePtr & node, const QueryTreeNodes & arguments)
     {
         /// One slot per argument of the OR, in order; a rewritten group's function takes its first branch's slot.
         std::vector<QueryTreeNodes> slots;
@@ -371,7 +389,7 @@ public:
             bool keep_originals = false;  /// Force keeping originals (e.g. a pattern failed to convert)
         };
         std::vector<PerKeyData> per_key_data;
-        QueryTreeNodePtrWithHashMap<size_t> key_to_index;
+        QueryTreeNodePtrWithLocalHashMap<size_t> key_to_index;
         size_t num_pattern_branches = 0;
 
         for (const auto & argument : arguments)
@@ -525,12 +543,6 @@ public:
             /// is preserved instead of failing eagerly during optimization.
             const bool eligible = enough_patterns && !key_data.keep_originals;
 
-            /// Vectorscan's caseless mode matches the Kelvin sign as `k`, where `ilike` may not, and Vectorscan rejects
-            /// a pattern longer than 16000 bytes whatever `max_hyperscan_regexp_length` is.
-            static constexpr size_t vectorscan_max_pattern_length = 16000;
-            const bool keeps_off_vectorscan = groups_nested_tree
-                && (info.needsCaseInsensitive() || !info.fitsHyperscanLimits(vectorscan_max_pattern_length, 0));
-
             if (eligible && can_use_multi_search)
             {
                 /// Use `multiSearchAny` or `multiSearchAnyCaseInsensitiveUTF8` for pure substring patterns.
@@ -543,11 +555,14 @@ public:
                 auto resolver = FunctionFactory::instance().get(func_name, context);
                 match_function->resolveAsFunction(resolver);
             }
-            else if (eligible && !can_use_multi_search && !keeps_off_vectorscan && allow_hyperscan && haystack_is_string
+            /// Vectorscan's caseless mode folds U+212A KELVIN SIGN to `k` and U+017F LONG S to `s`,
+            /// which `ilike` does only for some pattern shapes.
+            else if (eligible && !can_use_multi_search && !info.needsCaseInsensitive() && allow_hyperscan && haystack_is_string
                 && info.fitsHyperscanLimits(max_hyperscan_regexp_length, max_hyperscan_regexp_total_length)
                 && !info.hasRawRegexp() && info.allRegexpsValidUTF8() && info.allRegexpsHaveNoEmbeddedNul()
                 && info.allRegexpsHaveNoEndAnchor()
-                && !(reject_expensive_hyperscan_regexps && info.hasExpensiveRegexp()))
+                && !(reject_expensive_hyperscan_regexps && info.hasExpensiveRegexp())
+                && info.compilesWithVectorscan())
             {
                 /// Use `multiMatchAny` for non-substring patterns; it evaluates all regexps in a single
                 /// Vectorscan pass instead of a short-circuit chain of `match`/`LIKE` calls.
@@ -578,8 +593,8 @@ public:
             if (!match_function)
             {
                 /// We reach here when the group is below the per-target threshold, or no fast path
-                /// applies: a `FixedString`/`Enum` haystack, Hyperscan disabled/unavailable, a raw
-                /// `match()` regexp, a non-UTF-8 pattern, an embedded NUL, an end anchor, an over-limit or
+                /// applies: a `FixedString`/`Enum` haystack, an `ILIKE` pattern, Hyperscan disabled/unavailable,
+                /// a raw `match()` regexp, a non-UTF-8 pattern, an embedded NUL, an end anchor, an over-limit or
                 /// expensive regexp, or a pattern that failed to convert. We do not fall back to a combined
                 /// `match` alternation (it regresses — see the comment above), so we keep the original
                 /// `OR LIKE` branches: always executable and result-preserving.

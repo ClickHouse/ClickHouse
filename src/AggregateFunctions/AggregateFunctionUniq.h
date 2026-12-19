@@ -796,7 +796,7 @@ private:
 
 public:
     explicit AggregateFunctionUniq(const DataTypes & argument_types_)
-        : IAggregateFunctionDataHelper<Data, AggregateFunctionUniq<T, ColumnType, Data>>(argument_types_, {}, std::make_shared<DataTypeUInt64>())
+        : IAggregateFunctionDataHelper<Data, AggregateFunctionUniq<T, ColumnType, Data>>(argument_types_, {}, make_intrusive<DataTypeUInt64>())
     {
     }
 
@@ -820,7 +820,7 @@ public:
     [[nodiscard]] DataTypePtr getStateType() const override
     {
         if constexpr (is_uniques_hash_set)
-            return std::make_shared<DataTypeAggregateFunction>(this->shared_from_this(), this->argument_types, this->parameters, 1);
+            return make_intrusive<DataTypeAggregateFunction>(this->shared_from_this(), this->argument_types, this->parameters, 1);
         else
             return IAggregateFunction::getStateType();
     }
@@ -955,7 +955,10 @@ public:
 
     [[nodiscard]] bool isAbleToParallelizeMerge() const override { return is_able_to_parallelize_merge; }
     [[nodiscard]] bool canOptimizeEqualKeysRanges() const override { return !is_able_to_parallelize_merge; }
-    [[nodiscard]] bool ignoresRepeatedValues() const override { return true; }
+    [[nodiscard]] AggregateFunctionRowSelection getRowSelection() const override
+    {
+        return {.kind = AggregateFunctionRowSelection::Kind::DistinctRows};
+    }
 
     bool isLargeMergePair(ConstAggregateDataPtr __restrict place, ConstAggregateDataPtr __restrict rhs) const override
     {
@@ -1113,7 +1116,7 @@ private:
 
 public:
     explicit AggregateFunctionUniqVariadic(const DataTypes & arguments)
-        : IAggregateFunctionDataHelper<Data, AggregateFunctionUniqVariadic<Data>>(arguments, {}, std::make_shared<DataTypeUInt64>())
+        : IAggregateFunctionDataHelper<Data, AggregateFunctionUniqVariadic<Data>>(arguments, {}, make_intrusive<DataTypeUInt64>())
     {
         if (argument_is_tuple)
             num_args = typeid_cast<const DataTypeTuple &>(*arguments[0]).getElements().size();
@@ -1142,7 +1145,7 @@ public:
     [[nodiscard]] DataTypePtr getStateType() const override
     {
         if constexpr (is_uniques_hash_set)
-            return std::make_shared<DataTypeAggregateFunction>(this->shared_from_this(), this->argument_types, this->parameters, 1);
+            return make_intrusive<DataTypeAggregateFunction>(this->shared_from_this(), this->argument_types, this->parameters, 1);
         else
             return IAggregateFunction::getStateType();
     }
@@ -1251,7 +1254,10 @@ public:
         return 0;
     }
     [[nodiscard]] bool canOptimizeEqualKeysRanges() const override { return !is_able_to_parallelize_merge; }
-    [[nodiscard]] bool ignoresRepeatedValues() const override { return true; }
+    [[nodiscard]] AggregateFunctionRowSelection getRowSelection() const override
+    {
+        return {.kind = AggregateFunctionRowSelection::Kind::DistinctRows};
+    }
 
     [[nodiscard]] bool isParallelizeMergePrepareNeeded() const override { return is_parallelize_merge_prepare_needed; }
 

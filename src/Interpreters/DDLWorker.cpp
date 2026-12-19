@@ -1,4 +1,5 @@
 
+#include <Access/Common/AccessRightsElement.h>
 #include <Common/CurrentThread.h>
 #include <Common/QueryScope.h>
 #include <Core/ServerSettings.h>
@@ -12,6 +13,8 @@
 #include <Interpreters/Cluster.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DDLWorker.h>
+#include <Interpreters/executeDDLQueryOnCluster.h>
+#include <Interpreters/getNamedCollectionsOfQuery.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ZooKeeperLog.h>
 #include <Interpreters/executeQuery.h>
@@ -25,7 +28,11 @@
 #include <Parsers/ASTQueryWithTableAndOutput.h>
 #include <Parsers/ASTUpdateQuery.h>
 #include <Parsers/ParserQuery.h>
+#include <Storages/AlterCommands.h>
 #include <Storages/IStorage.h>
+#include <Storages/PartitionCommands.h>
+#include <Storages/StorageMaterializedView.h>
+#include <Storages/StorageProxy.h>
 
 #include <Poco/Timestamp.h>
 #include <Common/OpenTelemetryTraceContext.h>
@@ -605,6 +612,19 @@ bool DDLWorker::tryExecuteQuery(DDLTaskBase & task, const ZooKeeperPtr & zookeep
     try
     {
         auto query_context = task.makeQueryContext(context, zookeeper);
+        /// Without the user, the query has the rights on named collections that its initiator required, see `executeDDLQueryOnCluster`.
+        query_context->setReplayNamedCollectionRights(getNamedCollectionsOfQuery(task.query).getRights());
+        /// Parallel replicas would send the `SELECT` of `CREATE ... AS SELECT` over the interserver secret, which a replay without a user cannot do.
+        if (query_context->getClientInfo().initial_user.empty())
+            query_context->setSetting("enable_parallel_replicas", Field{0});
+
+        /// The initiator refuses such a partition value when the entry does not carry the initiating user, but each host
+        /// decides by its own `distributed_ddl_use_initial_user_and_roles` whether to use it. The replicas of a `Replicated`
+        /// database execute only the entries that succeeded on the replica they were submitted to.
+        if (task.query && !query_context->getUserID() && !query_context->getClientInfo().is_replicated_database_internal)
+        {
+            rejectPartitionValuesWithoutInitiatorUser(*task.query);
+        }
 
         chassert(!query_context->getCurrentTransaction());
         if (query_context->getSettingsRef()[Setting::implicit_transaction])
@@ -908,6 +928,20 @@ bool DDLWorker::taskShouldBeExecutedOnLeader(const ASTPtr & ast_ddl, const Stora
             alter->isCommentAlter() ||
             alter->isSettingsOrCommentAlter())
             return false;
+
+        /// A materialized view hands the mutations of an `ALTER` to its inner table, so for an `ALTER` made of mutations
+        /// only, the inner table's replication decides where it runs.
+        auto is_mutation = [](const ASTPtr & child)
+        {
+            const auto * command = child->as<ASTAlterCommand>();
+            return command->type != ASTAlterCommand::EXECUTE_COMMAND && !AlterCommand::parse(command) && !PartitionCommand::parse(command);
+        };
+        if (auto view = castStorage<StorageMaterializedView>(storage, DeferredTable::Load); view && view->hasInnerTable()
+            && alter->command_list && std::ranges::all_of(alter->command_list->children, is_mutation))
+        {
+            auto target = view->tryGetTargetTable();
+            return target && target->supportsReplication();
+        }
     }
 
     return storage->supportsReplication();
