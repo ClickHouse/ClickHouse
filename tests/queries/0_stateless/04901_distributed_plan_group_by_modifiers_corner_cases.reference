@@ -9,6 +9,8 @@ k1	LowCardinality(Nullable(String))	166167
 k2	LowCardinality(Nullable(String))	166500
 \N	LowCardinality(Nullable(String))	499500
 -- empty input
+	0	0
+	0	0
 -- cube over three keys
 k0	0	0	1
 k0	0	1	1

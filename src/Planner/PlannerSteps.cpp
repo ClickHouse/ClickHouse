@@ -1239,16 +1239,33 @@ void addCubeOrRollupStepIfNeeded(QueryPlan & query_plan,
         settings,
         true /*aggregate_descriptions_remove_arguments*/);
 
+    /// The modifier keeps its constant GROUP BY keys while the equivalent GROUPING SETS query
+    /// drops the removable ones when aggregate functions exist, which leaves the grouping levels
+    /// made only of those keys without keys. `analyzeAggregation` records those keys with their
+    /// values (a repeated key is one aggregation key), and `RollupTransform` / `CubeTransform`
+    /// synthesize those levels over an empty input from them.
+    ///
+    /// With every key dropped the equivalent query aggregates without keys, and the
+    /// constant-keys suppression applies to it (see `getAggregatorParams`). The modifier keeps
+    /// its keys, so gate its empty-input synthesis -- which checks the same flag -- the same way.
+    auto constant_key_values = aggregation_analysis_result.constant_key_values;
+    if (!aggregation_analysis_result.aggregation_keys.empty()
+        && constant_key_values.size() == aggregation_analysis_result.aggregation_keys.size()
+        && settings[Setting::empty_result_for_aggregation_by_constant_keys_on_empty_set])
+        aggregator_params.empty_result_for_aggregation_by_empty_set = true;
+
     if (query_node.isGroupByWithRollup())
     {
         auto rollup_step = std::make_unique<RollupStep>(
-            query_plan.getCurrentHeader(), std::move(aggregator_params), true /*final*/, settings[Setting::group_by_use_nulls]);
+            query_plan.getCurrentHeader(), std::move(aggregator_params), true /*final*/, settings[Setting::group_by_use_nulls],
+            std::move(constant_key_values), /*removed_constant_keys=*/0);
         query_plan.addStep(std::move(rollup_step));
     }
     else if (query_node.isGroupByWithCube())
     {
         auto cube_step = std::make_unique<CubeStep>(
-            query_plan.getCurrentHeader(), std::move(aggregator_params), true /*final*/, settings[Setting::group_by_use_nulls]);
+            query_plan.getCurrentHeader(), std::move(aggregator_params), true /*final*/, settings[Setting::group_by_use_nulls],
+            std::move(constant_key_values), /*removed_constant_keys=*/0);
         query_plan.addStep(std::move(cube_step));
     }
 }

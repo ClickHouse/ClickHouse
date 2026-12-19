@@ -77,6 +77,8 @@ struct ExpressionAnalyzerData
     NamesAndTypesLists aggregation_keys_list;
     ColumnNumbersList aggregation_keys_indexes_list;
     bool has_const_aggregation_keys = false;
+    /// The number of GROUP BY keys removed as constants by `analyzeAggregation`.
+    size_t removed_constant_aggregation_keys = 0;
     AggregateDescriptions aggregate_descriptions;
 
     bool has_global_subqueries = false;
@@ -333,6 +335,7 @@ public:
 
     [[nodiscard]] const NamesAndTypesList & aggregationKeys() const { return aggregation_keys; }
     [[nodiscard]] bool hasConstAggregationKeys() const { return has_const_aggregation_keys; }
+    [[nodiscard]] size_t removedConstantAggregationKeys() const { return removed_constant_aggregation_keys; }
     [[nodiscard]] const NamesAndTypesLists & aggregationKeysList() const { return aggregation_keys_list; }
     [[nodiscard]] const AggregateDescriptions & aggregates() const { return aggregate_descriptions; }
 
