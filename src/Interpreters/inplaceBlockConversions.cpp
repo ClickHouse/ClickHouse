@@ -24,6 +24,7 @@
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnMap.h>
 #include <Columns/ColumnNullable.h>
+#include <Columns/ColumnsNumber.h>
 #include <Columns/ColumnObject.h>
 #include <Columns/ColumnQBit.h>
 #include <Columns/ColumnReplicated.h>
@@ -43,15 +44,18 @@
 #include <DataTypes/NestedUtils.h>
 #include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/StorageDummy.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/checkStackSize.h>
 #include <Common/quoteString.h>
 
 #include <Planner/CollectTableExpressionData.h>
 #include <Planner/Utils.h>
 #include <Planner/PlannerActionsVisitor.h>
+#include <Analyzer/Identifier.h>
 #include <Analyzer/QueryTreeBuilder.h>
 #include <Analyzer/Resolve/QueryAnalyzer.h>
 #include <Analyzer/TableNode.h>
@@ -780,6 +784,101 @@ std::optional<ActionsDAG> evaluateMissingDefaults(
 
     ASTPtr expr_list = defaultRequiredExpressions(header, required_columns, columns, null_as_default);
     return createExpressionsAnalyzer(header, expr_list, save_unneeded_columns, context);
+}
+
+static bool usesFunctionNotBuiltIn(const IAST & ast, const ContextPtr & context)
+{
+    if (const auto * function = ast.as<ASTFunction>(); function && !isASTLambdaFunction(*function))
+    {
+        if (!FunctionFactory::instance().hasNameOrAlias(function->name) || UserDefinedSQLFunctionFactory::instance().has(function->name))
+            return true;
+        /// A higher-order function takes a SQL UDF by its bare name as the first of at least two arguments: `arrayMap(f, arr)`.
+        if (function->arguments && function->arguments->children.size() >= 2)
+        {
+            const auto * identifier = function->arguments->children[0]->as<ASTIdentifier>();
+            if (identifier && !identifier->compound() && UserDefinedSQLFunctionFactory::instance().has(identifier->name()))
+            {
+                auto resolver = FunctionFactory::instance().tryGet(function->name, context);
+                if (resolver && resolver->isHigherOrderFunction())
+                    return true;
+            }
+        }
+    }
+    return std::ranges::any_of(ast.children, [&](const ASTPtr & child) { return usesFunctionNotBuiltIn(*child, context); });
+}
+
+static bool isPhysical(const ColumnDescription & column)
+{
+    return column.default_desc.kind != ColumnDefaultKind::Alias && column.default_desc.kind != ColumnDefaultKind::Ephemeral;
+}
+
+ColumnsReadByDefaults::ColumnsReadByDefaults(const ColumnsDescription & columns_)
+    : columns(columns_)
+{
+    for (const auto & column : columns)
+        columns_by_first_part[Identifier(column.name).at(0)].push_back(&column);
+}
+
+void ColumnsReadByDefaults::addColumnsReadByDefault(Block & header, const String & column_name, const ContextPtr & context) const
+{
+    auto add = [&](const ColumnDescription & column)
+    {
+        if (column.name != column_name && !header.has(column.name))
+            header.insert({column.type->createColumn(), column.type, column.name});
+    };
+
+    VectorWithMemoryTracking<const IAST *> expressions;
+    if (const auto & expression = columns.get(column_name).default_desc.expression)
+        expressions.push_back(expression.get());
+    UnorderedSetWithMemoryTracking<String> expanded_columns{column_name};
+    UnorderedSetWithMemoryTracking<String> name_parts;
+
+    while (!expressions.empty())
+    {
+        const IAST & expression = *expressions.back();
+        expressions.pop_back();
+
+        IdentifierNameSet identifiers;
+        expression.collectIdentifierNames(identifiers);
+        UnorderedSetWithMemoryTracking<String> parts;
+        for (const auto & identifier : identifiers)
+            for (const auto & part : Identifier(identifier).getParts())
+                parts.insert(part);
+        name_parts.insert(parts.begin(), parts.end());
+
+        /// A SQL UDF is inlined only by the analyzer here, and its body can read columns no identifier names.
+        if (usesFunctionNotBuiltIn(expression, context))
+        {
+            for (const auto & column : columns)
+                if (isPhysical(column))
+                    add(column);
+            break;
+        }
+
+        for (const auto & part : parts)
+        {
+            auto it = columns_by_first_part.find(part);
+            if (it == columns_by_first_part.end())
+                continue;
+
+            for (const auto * column : it->second)
+            {
+                if (isPhysical(*column))
+                    add(*column);
+                else if (column->default_desc.expression && expanded_columns.insert(column->name).second)
+                    expressions.push_back(column->default_desc.expression.get());
+            }
+        }
+    }
+
+    /// The analyzer needs a non-empty block; the placeholder must bind no identifier.
+    if (!header.columns())
+    {
+        String placeholder = "_dummy";
+        while (columns.has(placeholder) || name_parts.contains(placeholder))
+            placeholder = "_" + placeholder;
+        header.insert({ColumnUInt8::create(), make_intrusive<DataTypeUInt8>(), placeholder});
+    }
 }
 
 /// Checks that a type-directed `enumerateStreams` walk over `column` cannot meet a column class
