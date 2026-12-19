@@ -13,7 +13,7 @@ TEMP = "/tmp"
 LLVM_VERSION = "23"
 
 # The compiler and the linker are built from ClickHouse's fork of LLVM: the release branch of LLVM
-# with the fixes that are not in a release of LLVM, in the branch `ClickHouse/toolchain-23.x`:
+# with the changes that are not in a release of LLVM, in the branch `ClickHouse/toolchain-23.x`:
 # - the crash of the `MergeFunctions` pass with `-mergefunc-use-aliases`
 #   (https://github.com/ClickHouse/ClickHouse/issues/137457);
 # - the wrong result of `MemoryDependenceAnalysis` for a load with `!invariant.group`: with
@@ -22,12 +22,15 @@ LLVM_VERSION = "23"
 #   (https://github.com/llvm/llvm-project/issues/247718);
 # - the false report of MemorySanitizer for `ptrtoaddr`: LLVM 23.1 checks the shadow of its operand
 #   instead of propagating it, so it reported the copy of an empty `std::optional`
-#   (https://github.com/ClickHouse/ClickHouse/issues/138230).
+#   (https://github.com/ClickHouse/ClickHouse/issues/138230);
+# - the options `--lto-native-objects-out` and `--lto-native-objects-in` of lld, with which the
+#   second link of `clickhouse` takes the native objects of LTO from the first one
+#   (`utils/startup-symbol-order/link.py`, https://github.com/ClickHouse/ClickHouse/issues/142276).
 #
 # The commit is pinned instead of taking the tip of the branch: this job is cached by the digest
 # of this file, so the toolchain is rebuilt when `LLVM_COMMIT` changes, and only then.
 LLVM_REPO = "https://github.com/ClickHouse/llvm-project.git"
-LLVM_COMMIT = "f1a4b044e4925ff61f5532c274426604b2fa1869"
+LLVM_COMMIT = "031abec98deefb77f2265a1aeb38216f6602c10a"
 LLVM_SOURCE_DIR = f"{TEMP}/llvm-project"
 NINJA_SOURCE_DIR = f"{TEMP}/ninja-src"
 NINJA_BUILD_DIR = f"{TEMP}/ninja-build"
