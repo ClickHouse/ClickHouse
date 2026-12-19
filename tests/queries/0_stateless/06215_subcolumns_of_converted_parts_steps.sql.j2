@@ -1,0 +1,133 @@
+-- Tags: long
+-- long: many statements, over the time limit of the flaky check under sanitizers.
+
+-- Subcolumns of parts with another type of the column, read by a reader chain with steps before `PREWHERE` (a pending
+-- on-fly mutation, followed by a patch part of a newer version) and by the default expression of a missing column.
+-- Compared with the same reads of a table whose parts were rewritten.
+
+SET enable_analyzer = 1, optimize_functions_to_subcolumns = 1, mutations_sync = 0, alter_sync = 0;
+SET enable_lightweight_update = 1, apply_mutations_on_fly = 1;
+SET allow_experimental_nullable_tuple_type = 1;
+
+{% set cases = [
+    ('c1', 'LowCardinality(String)', 'String', ["'a'", "'bb'", "''"], ['length(@)'], 'length(@) = 2', "'zzz'", 0),
+    ('c2', 'Nullable(String)', "String DEFAULT 'abc'", ['NULL', "'bb'", "''"], ['@', 'length(@)'], 'length(@) = 3', "'zzzz'", 0),
+    ('d1', 'Tuple(a UInt32)', 'Tuple(a String)', ['tuple(7)', 'tuple(77)', 'tuple(0)'], ['length(@.a)'], 'length(@.a) = 2', "tuple('zzz')", 0),
+    ('n3', 'UInt32', 'Nullable(UInt32)', ['0', '77', '5'], ['@.null'], '@.null = 0', 'NULL', 0),
+    ('c4', 'JSON', 'JSON(a Array(UInt32), n Nullable(UInt32), m Map(String, UInt32))',
+        ["'{\"a\": [1, 2, 3], \"m\": {\"k1\": 1}, \"k\": 5}'", "'{\"a\": [4], \"n\": 5}'", "'{}'"],
+        ['@.a.size0', '@.n.null', '@.m', '@.k'], '@.a.size0 = 3', "'{\"a\": [9, 9], \"n\": 1}'", 1),
+    ('n17', 'JSON', 'JSON(n Nullable(UInt32), a UInt32)', ["'{\"a\": 7}'", "'{\"n\": 5, \"a\": \"8\"}'", "'{}'"],
+        ['@.n', '@.n.null', '@.a'], '@.n.null = 0', "'{\"n\": 6}'", 1),
+] %}
+
+{% macro q(label, name, before, after, select, prewhere) -%}
+SELECT '{{ label }} {{ name }}', a, if(b = a, 'OK', concat('DIFF ', b))
+FROM (SELECT toString(groupArray(tuple(*))) AS b FROM (SELECT {{ select }} FROM {{ before }} {% if prewhere %}PREWHERE {{ prewhere }} {% endif %}ORDER BY id)),
+     (SELECT toString(groupArray(tuple(*))) AS a FROM (SELECT {{ select }} FROM {{ after }} {% if prewhere %}PREWHERE {{ prewhere }} {% endif %}ORDER BY id));
+{% endmacro %}
+
+{% macro queries(label, c, before, after) -%}
+{% set x = 'x_' ~ c[0] %}
+{% for e in c[4] %}{{ q(label ~ ' ' ~ c[0], 'e' ~ loop.index0, before, after, 'id, ' ~ e.replace('@', x) ~ ' AS v', '') }}{% endfor %}
+{{ q(label ~ ' ' ~ c[0], 'pw', before, after, 'id', c[5].replace('@', x)) }}
+{% for e in c[4] %}{{ q(label ~ ' ' ~ c[0], 'pwx' ~ loop.index0, before, after, 'id, ' ~ e.replace('@', x) ~ ' AS v', 'length(toString(' ~ x ~ ')) >= 0') }}{% endfor %}
+{{ q(label ~ ' ' ~ c[0], 'pwsub', before, after, 'id, toString(' ~ x ~ ') AS v', c[5].replace('@', x)) }}
+{%- endmacro %}
+
+{% set kinds = [('w', "min_bytes_for_wide_part = 0"), ('c', "min_bytes_for_wide_part = '100G', min_rows_for_wide_part = 1000000000")] %}
+
+{% for kind, kind_settings in kinds %}
+{% for c in cases %}
+{% for variant in ['onfly', 'onfly_patch'] %}
+{% set x = 'x_' ~ c[0] %}
+{% for side in ['before', 'after'] %}
+DROP TABLE IF EXISTS t_{{ side }};
+CREATE TABLE t_{{ side }} (id UInt8, k UInt8 DEFAULT 0, {{ x }} {{ c[1] }}) ENGINE = MergeTree ORDER BY id
+SETTINGS {{ kind_settings }}, enable_block_number_column = 1, enable_block_offset_column = 1;
+{% if side == 'before' %}SYSTEM STOP MERGES t_{{ side }};{% endif %}
+INSERT INTO t_{{ side }} (id, {{ x }}) VALUES (1, {{ c[3][0] }}), (2, {{ c[3][1] }}), (3, {{ c[3][2] }});
+ALTER TABLE t_{{ side }} MODIFY COLUMN {{ x }} {{ c[2] }} SETTINGS mutations_sync = {{ 2 if side == 'after' else 0 }}, alter_sync = {{ 2 if side == 'after' else 0 }}, enable_json_lazy_type_hints = {{ c[7] }};
+ALTER TABLE t_{{ side }} UPDATE k = 1 WHERE {{ c[5].replace('@', x) }} SETTINGS mutations_sync = {{ 2 if side == 'after' else 0 }};
+{% if variant == 'onfly_patch' %}UPDATE t_{{ side }} SET {{ x }} = {{ c[6] }} WHERE id = 2;{% endif %}
+{% if side == 'after' %}OPTIMIZE TABLE t_{{ side }} FINAL;{% endif %}
+{% endfor %}
+{% set label = kind ~ ' ' ~ variant %}
+{{ queries(label, c, 't_before', 't_after') }}
+{{ q(label ~ ' ' ~ c[0], 'k', 't_before', 't_after', 'id, k', '') }}
+{% endfor %}
+{% endfor %}
+{% endfor %}
+
+-- A missing column whose default reads a subcolumn that is extracted from its source, with a pending `MODIFY COLUMN`:
+-- (name, type, values, definition of `c`, new type, `c` added before the `MODIFY`, the subcolumn, a value of `c`).
+{% set default_cases = [
+    ('dm', 'Map(String, UInt8)', ["{'k': 5}", "{}", "{'j': 1}"], 'UInt16 DEFAULT t.key_k', 'Map(String, UInt16)', 1, 't.key_k', '5'),
+    ('dn', 'Nullable(Tuple(a String))', ['NULL', "tuple('bb')", "tuple('')"], 'String DEFAULT t.a', "Tuple(a String) DEFAULT tuple('x')", 0, 't.a', "'x'"),
+    ('dt', 'Tuple(p UInt64)', ['tuple(1)', 'tuple(2)', 'tuple(3)'], 'UInt64 DEFAULT t.r + 10', 'Tuple(p UInt64, r UInt64)', 0, 't.r', '10'),
+] %}
+
+{% for kind, kind_settings in kinds %}
+{% for c in default_cases %}
+{% for side in ['before', 'after'] %}
+DROP TABLE IF EXISTS t_{{ side }};
+CREATE TABLE t_{{ side }} (id UInt8, t {{ c[1] }}) ENGINE = MergeTree ORDER BY id SETTINGS {{ kind_settings }};
+{% if side == 'before' %}SYSTEM STOP MERGES t_{{ side }};{% endif %}
+INSERT INTO t_{{ side }} VALUES (1, {{ c[2][0] }}), (2, {{ c[2][1] }}), (3, {{ c[2][2] }});
+{% if c[5] %}ALTER TABLE t_{{ side }} ADD COLUMN c {{ c[3] }};{% endif %}
+ALTER TABLE t_{{ side }} MODIFY COLUMN t {{ c[4] }} SETTINGS mutations_sync = {{ 2 if side == 'after' else 0 }}, alter_sync = {{ 2 if side == 'after' else 0 }};
+{% if not c[5] %}ALTER TABLE t_{{ side }} ADD COLUMN c {{ c[3] }};{% endif %}
+{% if side == 'after' %}OPTIMIZE TABLE t_{{ side }} FINAL;{% endif %}
+{% endfor %}
+{% set label = kind ~ ' defaults ' ~ c[0] %}
+{{ q(label, 'c', 't_before', 't_after', 'id, c', '') }}
+{{ q(label, 'csub', 't_before', 't_after', 'id, c, ' ~ c[6], '') }}
+{{ q(label, 'pw', 't_before', 't_after', 'id', 'c = ' ~ c[7]) }}
+SYSTEM START MERGES t_before;
+OPTIMIZE TABLE t_before FINAL;
+{{ q(label, 'merged', 't_before', 't_after', 'id, c', '') }}
+{% endfor %}
+{% endfor %}
+
+-- A subcolumn extracted from its source in a part with a patch part, where the sorting key has a missing column.
+SET force_primary_key_reverse_order = 0;
+{% for kind, kind_settings in kinds %}
+{% for side in ['before', 'after'] %}
+DROP TABLE IF EXISTS t_{{ side }};
+CREATE TABLE t_{{ side }} (id UInt64, tp Tuple(p UInt64), v String) ENGINE = MergeTree ORDER BY id
+SETTINGS {{ kind_settings }}, enable_block_number_column = 1, enable_block_offset_column = 1, patch_parts_version = 'v2';
+{% if side == 'before' %}SYSTEM STOP MERGES t_{{ side }};{% endif %}
+INSERT INTO t_{{ side }} VALUES (1, tuple(4), 'foo'), (2, tuple(5), 'baz');
+ALTER TABLE t_{{ side }} MODIFY COLUMN tp Tuple(p UInt64, r UInt64) SETTINGS allow_metadata_only_named_tuple_alter = 1;
+ALTER TABLE t_{{ side }} ADD COLUMN e UInt64, MODIFY ORDER BY (id, e);
+ALTER TABLE t_{{ side }} MODIFY COLUMN e UInt64 DEFAULT 10;
+UPDATE t_{{ side }} SET v = 'bar' WHERE id = 1;
+{% if side == 'after' %}OPTIMIZE TABLE t_{{ side }} FINAL;{% endif %}
+{% endfor %}
+{% set label = kind ~ ' key' %}
+{{ q(label, 'r', 't_before', 't_after', 'id, tp.r, e, v', '') }}
+{{ q(label, 'tp', 't_before', 't_after', 'id, tp, e, v', '') }}
+{{ q(label, 'pw', 't_before', 't_after', 'id, v', 'tp.r = 0') }}
+{% endfor %}
+
+-- A subcolumn of a column that the part does not have, with a patch part written before the `MODIFY COLUMN`.
+{% for kind, kind_settings in kinds %}
+{% for side in ['before', 'after'] %}
+DROP TABLE IF EXISTS t_{{ side }};
+CREATE TABLE t_{{ side }} (id UInt64, k UInt8 DEFAULT 0) ENGINE = MergeTree ORDER BY id
+SETTINGS {{ kind_settings }}, enable_block_number_column = 1, enable_block_offset_column = 1;
+{% if side == 'before' %}SYSTEM STOP MERGES t_{{ side }};{% endif %}
+INSERT INTO t_{{ side }} VALUES (1, 0), (2, 0);
+ALTER TABLE t_{{ side }} ADD COLUMN x Nullable(Tuple(a UInt32)) SETTINGS mutations_sync = {{ 2 if side == 'after' else 0 }}, alter_sync = {{ 2 if side == 'after' else 0 }};
+UPDATE t_{{ side }} SET x = tuple(2) WHERE id = 1;
+ALTER TABLE t_{{ side }} MODIFY COLUMN x Tuple(a String) DEFAULT tuple('1') SETTINGS mutations_sync = {{ 2 if side == 'after' else 0 }}, alter_sync = {{ 2 if side == 'after' else 0 }};
+{% if side == 'after' %}OPTIMIZE TABLE t_{{ side }} FINAL;{% endif %}
+{% endfor %}
+{% set label = kind ~ ' absent' %}
+{{ q(label, 'a', 't_before', 't_after', 'id, x.a', '') }}
+{{ q(label, 'xa', 't_before', 't_after', 'id, x, x.a', '') }}
+{{ q(label, 'pw', 't_before', 't_after', 'id', "x.a = '2'") }}
+{% endfor %}
+
+DROP TABLE t_before;
+DROP TABLE t_after;

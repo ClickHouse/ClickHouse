@@ -32,7 +32,8 @@ public:
         MergeTreeReaderSettings settings_,
         ValueSizeMap avg_value_size_hints_,
         const ReadBufferFromFileBase::ProfileCallback & profile_callback_,
-        clockid_t clock_type_);
+        clockid_t clock_type_,
+        SubcolumnSourcesPtr subcolumn_sources_ = nullptr);
 
     bool canReadIncompleteGranules() const final { return false; }
 

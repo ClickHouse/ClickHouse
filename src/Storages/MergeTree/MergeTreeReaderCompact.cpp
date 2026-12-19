@@ -4,7 +4,6 @@
 #include <Storages/MergeTree/DeserializationPrefixesCache.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <DataTypes/Serializations/getSubcolumnsDeserializationOrder.h>
-#include <DataTypes/Serializations/SerializationQuantizedVector.h>
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/Serializations/SerializationArray.h>
 #include <Interpreters/Context.h>
@@ -46,7 +45,8 @@ MergeTreeReaderCompact::MergeTreeReaderCompact(
     MergeTreeReaderSettings settings_,
     ValueSizeMap avg_value_size_hints_,
     const ReadBufferFromFileBase::ProfileCallback & profile_callback_,
-    clockid_t clock_type_)
+    clockid_t clock_type_,
+    SubcolumnSourcesPtr subcolumn_sources_)
     : IMergeTreeReader(
         data_part_info_for_read_,
         columns_,
@@ -58,7 +58,8 @@ MergeTreeReaderCompact::MergeTreeReaderCompact(
         mark_cache_,
         mark_ranges_,
         settings_,
-        avg_value_size_hints_)
+        avg_value_size_hints_,
+        std::move(subcolumn_sources_))
     , columns_substreams(data_part_info_for_read_->getColumnsSubstreams())
     , marks_loader(std::make_shared<MergeTreeMarksLoader>(
         data_part_info_for_read_,
@@ -98,27 +99,10 @@ void MergeTreeReaderCompact::fillColumnPositions()
         if (position.has_value() && (isColumnDroppedByPendingMutation(i) || isSystemColumnInvalidated(i)))
             position.reset();
 
-        if (position.has_value() && column_to_read.isSubcolumn())
-        {
-            auto name_in_storage = column_to_read.getNameInStorage();
-            auto subcolumn_name = column_to_read.getSubcolumnName();
-            auto storage_column_from_part = part_columns.getColumn(GetColumnsOptions::All, name_in_storage);
-
-            /// The `Quantize` codec's custom serialization exposes companion `quantized`/`pq_codebook` subcolumns that
-            /// the part's plain columns list cannot represent - they round-trip to the bare type name and are lost, so
-            /// the subcolumn would be treated as missing and recomputed/defaulted after a reload. Decide presence from
-            /// the requested column's storage type in that case. Restricted to that specific serialization so it does
-            /// not change presence decisions for ordinary subcolumns (e.g. of sparse columns).
-            const auto * custom = column_to_read.getTypeInStorage()->getCustomSerialization();
-            const bool is_quantize = custom && typeidEquals(typeid(*custom), typeid(SerializationQuantizedVector));
-            /// For a Quantize column the part's serialization is the re-wrapped one that lost the companion
-            /// subcolumns, so the presence is decided from the storage type and its own custom serialization.
-            const bool has_subcolumn = is_quantize
-                ? column_to_read.getTypeInStorage()->hasSubcolumn(subcolumn_name)
-                : hasSubcolumnInPart(name_in_storage, *storage_column_from_part.type, subcolumn_name);
-            if (!has_subcolumn)
-                position.reset();
-        }
+        /// A subcolumn extracted from its source is not read from the part, nor its offsets for a missing `Nested` column.
+        const bool extracted_from_source = isExtractedFromSource(i);
+        if (extracted_from_source)
+            position.reset();
 
         column_positions[i] = std::move(position);
 
@@ -129,7 +113,7 @@ void MergeTreeReaderCompact::fillColumnPositions()
 
         /// If array of Nested column is missing in part,
         /// we have to read its offsets if they exist.
-        if (!column_positions[i])
+        if (!column_positions[i] && !extracted_from_source)
             findPositionForMissedNested(i);
 
         if (column_positions[i] && !column_cacheable[i])
