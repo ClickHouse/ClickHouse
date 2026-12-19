@@ -24,12 +24,12 @@ INSERT INTO c_06314 VALUES (3, 'c');
 INSERT INTO d_06314 VALUES (4);
 INSERT INTO e_06314 VALUES (5, 'e');
 
--- The children with the dictionary run locally, the children before and after them are distributed.
+-- The children with the dictionary run locally, and only the one child before or after them is distributed.
 SELECT countIf(explain LIKE '%Exchange%') FROM (EXPLAIN SELECT d FROM merge(currentDatabase(), '^b_06314$') SETTINGS make_distributed_plan = 1);
-SELECT countIf(explain LIKE '%Exchange%') > 0 FROM (EXPLAIN SELECT d FROM merge(currentDatabase(), '^[ab]_06314$') SETTINGS make_distributed_plan = 1);
-SELECT countIf(explain LIKE '%Exchange%') > 0 FROM (EXPLAIN SELECT d FROM merge(currentDatabase(), '^[bc]_06314$') SETTINGS make_distributed_plan = 1);
+SELECT countIf(explain LIKE '%Exchange%') FROM (EXPLAIN SELECT d FROM merge(currentDatabase(), '^[ab]_06314$') SETTINGS make_distributed_plan = 1);
+SELECT countIf(explain LIKE '%Exchange%') FROM (EXPLAIN SELECT d FROM merge(currentDatabase(), '^[bc]_06314$') SETTINGS make_distributed_plan = 1);
 SELECT countIf(explain LIKE '%Exchange%') FROM (EXPLAIN SELECT d FROM merge(currentDatabase(), '^d_06314$') SETTINGS make_distributed_plan = 1);
-SELECT countIf(explain LIKE '%Exchange%') > 0 FROM (EXPLAIN SELECT d FROM merge(currentDatabase(), '^[de]_06314$') SETTINGS make_distributed_plan = 1);
+SELECT countIf(explain LIKE '%Exchange%') FROM (EXPLAIN SELECT d FROM merge(currentDatabase(), '^[de]_06314$') SETTINGS make_distributed_plan = 1);
 SELECT d FROM merge(currentDatabase(), '^[a-e]_06314$') ORDER BY d SETTINGS make_distributed_plan = 1;
 
 DROP TABLE a_06314;
