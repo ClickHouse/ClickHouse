@@ -11,6 +11,7 @@
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/TableFunctionNode.h>
 #include <Interpreters/Context.h>
+#include <Parsers/ASTFunction.h>
 #include <Parsers/ASTSetQuery.h>
 
 #include <TableFunctions/TableFunctionFactory.h>
@@ -313,6 +314,15 @@ void TableFunctionObjectStorage<Definition, Configuration, is_data_lake>::parseA
         }
     }
     parseArgumentsImpl(args, context);
+}
+
+template <typename Definition, typename Configuration, bool is_data_lake>
+void TableFunctionObjectStorage<Definition, Configuration, is_data_lake>::evaluateArgumentsOfTableDefinition(
+    ASTFunction & ast_function, const ContextPtr & context) const
+{
+    /// `parseArguments` evaluates the arguments in a copy, so it leaves the expressions in the definition.
+    if (ast_function.arguments)
+        evaluateConstantArgumentsWithNames(ast_function.arguments->children, context, {"headers", "extra_credentials"});
 }
 
 template <typename Definition, typename Configuration, bool is_data_lake>

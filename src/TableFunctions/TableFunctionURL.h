@@ -106,6 +106,7 @@ protected:
     static void checkCallerGrantAppliesOnWorkers(const ContextPtr & context, const String & cluster_name);
 
     void parseArguments(const ASTPtr & ast, ContextPtr context) override;
+    void evaluateArgumentsOfTableDefinition(ASTFunction & ast_function, const ContextPtr & context) const override;
     void parseArgumentsImpl(ASTs & args, const ContextPtr & context) override;
 
     StoragePtr executeImpl(const ASTPtr & ast_function, ContextPtr context, const std::string & table_name, ColumnsDescription cached_columns, bool is_insert_query) const override;
