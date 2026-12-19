@@ -1,5 +1,7 @@
 #pragma once
 
+#if defined(OS_LINUX)
+
 #include <Client/ClientBase.h>
 #include <Client/LocalConnection.h>
 
@@ -17,11 +19,14 @@ namespace DB
 class ClientEmbedded final : public ClientBase
 {
 public:
-    ClientEmbedded(
+    explicit ClientEmbedded(
         std::unique_ptr<Session> && session_,
         int in_fd_,
         int out_fd_,
-        int err_fd_);
+        int err_fd_,
+        std::istream & input_stream_,
+        std::ostream & output_stream_,
+        std::ostream & error_stream_);
 
     [[ nodiscard ]] int run(const NameToNameMap & envVars, const String & first_query);
 
@@ -48,7 +53,6 @@ protected:
                         const std::vector<Arguments> &) override {}
     void processConfig() override {}
     bool isEmbeeddedClient() const override;
-    void resetClientContextAfterQuery(const Settings & settings_before_query) override;
 
 private:
     void cleanup();
@@ -60,3 +64,5 @@ private:
 };
 
 }
+
+#endif

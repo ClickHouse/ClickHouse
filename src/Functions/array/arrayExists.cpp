@@ -22,7 +22,7 @@ ColumnPtr ArrayExistsImpl::execute(const ColumnArray & array, ColumnPtr mapped)
 
         if (column_filter_const->getValue<UInt8>())
         {
-            IColumn::OffsetsView offsets = array.getOffsets();
+            const IColumn::Offsets & offsets = array.getOffsets();
             auto out_column = ColumnUInt8::create(offsets.size());
             ColumnUInt8::Container & out_exists = out_column->getData();
 
@@ -38,8 +38,8 @@ ColumnPtr ArrayExistsImpl::execute(const ColumnArray & array, ColumnPtr mapped)
         return DataTypeUInt8().createColumnConst(array.size(), 0u);
     }
 
-    IColumn::FilterView filter = column_filter->getData();
-    IColumn::OffsetsView offsets = array.getOffsets();
+    const IColumn::Filter & filter = column_filter->getData();
+    const IColumn::Offsets & offsets = array.getOffsets();
     auto out_column = ColumnUInt8::create(offsets.size());
     ColumnUInt8::Container & out_exists = out_column->getData();
 
