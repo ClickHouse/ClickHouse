@@ -256,6 +256,12 @@ static bool setCanBeShippedAsValues(const FutureSetFromSubquery & future_set, co
         && (!transfer_limits.max_bytes || num_bytes <= transfer_limits.max_bytes);
 }
 
+static String formatSetForLogging(const FutureSetFromSubquery & future_set, const ActionsDAG::Node & node)
+{
+    const auto ast = future_set.getSourceAST();
+    return ast ? ast->formatForLogging(/*max_length=*/ 1000) : node.result_name;
+}
+
 /// True if the DAG references an `IN`/`NOT IN` subquery set which cannot be shipped. A set that is already built with
 /// its values is shipped as them, see `setCanBeShippedAsValues`. Any other set is shipped as its subquery plan, and every
 /// replica rebuilds the set from it, so it is unshippable in three cases:
@@ -296,11 +302,10 @@ static bool dagReferencesUnshippableSubquerySet(
         const auto * subquery_plan = from_subquery->getQueryPlanForShipping();
         if (!subquery_plan)
         {
-            const auto ast = from_subquery->getSourceAST();
             LOG_DEBUG(
                 getLogger("ApplyParallelReplicas"),
                 "Not distributing the read: IN-subquery set {} can be shipped neither as its values nor as its plan",
-                ast ? ast->formatForLogging(/*max_length=*/ 1000) : node.result_name);
+                formatSetForLogging(*from_subquery, node));
             return true;
         }
 
@@ -343,7 +348,14 @@ static bool dagReferencesUnshippableSubquerySet(
             return true;
 
         /// The fragment is serialized when its read starts, and by then the plan was consumed to build the set here.
-        from_subquery->keepQueryPlanForShipping();
+        if (!from_subquery->keepQueryPlanForShipping())
+        {
+            LOG_DEBUG(
+                getLogger("ApplyParallelReplicas"),
+                "Not distributing the read: the plan of IN-subquery set {} cannot be copied for shipping",
+                formatSetForLogging(*from_subquery, node));
+            return true;
+        }
     }
     return false;
 }
