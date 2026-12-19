@@ -581,6 +581,9 @@ xargs < "$STYLE_TMPDIR/all_excluded" rg -Hn '#[[:space:]]*include[[:space:]]*[<"
 # 23: Casts to a storage engine whose table can be deferred behind `StorageTableProxy` must use `castStorage`.
 (cd "$ROOT_PATH" && python3 ci/jobs/scripts/check_style/check_storage_casts.py) > "$O.23" 2>&1 &
 
+# 24: `src/Parsers` includes only what a parser may depend on. Today's violations are listed in the script.
+(cd "$ROOT_PATH" && python3 ci/jobs/scripts/check_style/check_parser_includes.py) > "$O.24" 2>&1 &
+
 # Wait for all parallel checks to complete, then output results in order
 
 wait
