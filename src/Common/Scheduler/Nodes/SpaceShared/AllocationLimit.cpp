@@ -16,10 +16,11 @@ namespace ErrorCodes
 }
 
 AllocationLimit::AllocationLimit(EventQueue & event_queue_, const SchedulerNodeInfo & info_, ResourceCost max_allocated_,
-    ResourceCost soft_limit_, bool evict_)
+    ResourceCost soft_limit_, bool evict_, ResourceCost admission_limit_)
     : ISpaceSharedNode(event_queue_, info_)
     , max_allocated(max_allocated_)
     , soft_limit(soft_limit_)
+    , admission_limit(admission_limit_)
     , evict(evict_)
 {}
 
@@ -61,6 +62,22 @@ ResourceCost AllocationLimit::getSoftLimit() const
     return soft_limit;
 }
 
+void AllocationLimit::updateAdmissionLimit(ResourceCost new_admission_limit)
+{
+    admission_limit = new_admission_limit;
+    if (!child)
+        return;
+    child->updateAdmissionQueueing(childAdmissionQueueing());
+    // A blocked new allocation may be admitted now, or the current one may have to wait
+    if (setIncrease(child->increase, true) && parent)
+        propagate(Update().setIncrease(increase));
+}
+
+ResourceCost AllocationLimit::getAdmissionLimit() const
+{
+    return admission_limit;
+}
+
 std::string_view AllocationLimit::getTypeName() const { return "allocation_limit"; }
 
 void AllocationLimit::attachChild(const std::shared_ptr<ISchedulerNode> & child_)
@@ -72,6 +89,7 @@ void AllocationLimit::attachChild(const std::shared_ptr<ISchedulerNode> & child_
         .setAttached(child.get())
         .setIncrease(child->increase)
         .setDecrease(child->decrease));
+    child->updateAdmissionQueueing(childAdmissionQueueing());
 }
 
 void AllocationLimit::removeChild(ISchedulerNode * child_)
@@ -84,6 +102,7 @@ void AllocationLimit::removeChild(ISchedulerNode * child_)
         .setDecrease(nullptr));
     child->setParentNode(nullptr);
     child->updateMinMaxAllocated(std::numeric_limits<ResourceCost>::max());
+    child->updateAdmissionQueueing(false);
     child.reset();
 }
 
@@ -275,7 +294,14 @@ bool AllocationLimit::setIncrease(IncreaseRequest * new_increase, bool reapply_c
     IncreaseRequest * old_increase = increase;
     if (new_increase)
     {
-        if (allocated + new_increase->size > max_allocated)
+        if (new_increase->kind == IncreaseRequest::Kind::Pending && allocated > admission_limit
+            && !new_increase->allocation.exempt_from_admission_threshold
+            && getEqualOrHigherPrecedenceAllocated(*new_increase) > admission_limit)
+        {
+            // A new allocation waits until the resource it may not evict drops to the admission threshold
+            increase = nullptr;
+        }
+        else if (allocated + new_increase->size > max_allocated)
         {
             // Limit would be violated, so we have to reclaim resource (unless eviction is disabled).
             // Do not select a victim while a decrease is pending below: `allocated` still contains
@@ -301,6 +327,23 @@ bool AllocationLimit::setIncrease(IncreaseRequest * new_increase, bool reapply_c
     return increase != old_increase;
 }
 
+ResourceCost AllocationLimit::getEqualOrHigherPrecedenceAllocated(const IncreaseRequest & request) const
+{
+    // Evicting requires this limit to be enforced, otherwise nothing can be taken from anyone
+    if (!evict || max_allocated == default_max_allocated)
+        return allocated;
+    // Every node aggregates its subtree, so one walk up from the queue subtracts what may be evicted
+    ResourceCost lower = 0;
+    for (const ISpaceSharedNode * node = &request.allocation.queue; node != this;)
+    {
+        chassert(node->parent);
+        const auto & parent_node = static_cast<const ISpaceSharedNode &>(*node->parent);
+        lower = parent_node.getLowerPrecedenceAllocated(*node, lower);
+        node = &parent_node;
+    }
+    return allocated - lower;
+}
+
 bool AllocationLimit::setDecrease(DecreaseRequest * new_decrease)
 {
     if (decrease == new_decrease)
@@ -314,6 +357,13 @@ void AllocationLimit::updateMinMaxAllocated(ResourceCost new_value)
     min_max_allocated = new_value;
     if (child)
         child->updateMinMaxAllocated(std::min(min_max_allocated, max_allocated));
+}
+
+void AllocationLimit::updateAdmissionQueueing(bool new_value)
+{
+    admission_queueing = new_value;
+    if (child)
+        child->updateAdmissionQueueing(childAdmissionQueueing());
 }
 
 }

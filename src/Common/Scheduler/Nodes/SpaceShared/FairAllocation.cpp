@@ -2,6 +2,8 @@
 #include <Common/Scheduler/Debug.h>
 #include <Common/Exception.h>
 
+#include <algorithm>
+
 namespace DB
 {
 
@@ -38,6 +40,7 @@ void FairAllocation::attachChild(const std::shared_ptr<ISchedulerNode> & child_b
         .setAttached(child.get())
         .setIncrease(child->increase)
         .setDecrease(child->decrease));
+    child->updateAdmissionQueueing(admission_queueing);
 }
 
 void FairAllocation::removeChild(ISchedulerNode * child_base)
@@ -52,6 +55,7 @@ void FairAllocation::removeChild(ISchedulerNode * child_base)
         child->setUsageKey(-1, 0); // do not leave garbage
         child->setParentNode(nullptr);
         child->updateMinMaxAllocated(std::numeric_limits<ResourceCost>::max());
+        child->updateAdmissionQueueing(false);
         children.erase(iter);
     }
 }
@@ -79,9 +83,13 @@ ResourceAllocation * FairAllocation::selectAllocationToKill(IncreaseRequest & ki
     //    - we are above the least common ancestor of killer and victim.
     //    - propagate down, decision will be taken lower in the tree.
 
-    if (running_children.empty())
+    // A child that holds nothing frees nothing: skip it unless the killer is inside it.
+    // The set is ordered by usage, including a pending increase, so such a child may be the last.
+    auto it = std::find_if(running_children.rbegin(), running_children.rend(),
+        [&](const ISpaceSharedNode & child) { return child.allocated > 0 || child.increase == &killer; });
+    if (it == running_children.rend())
         return nullptr;
-    ISpaceSharedNode & victim_child = *running_children.rbegin();
+    ISpaceSharedNode & victim_child = *it;
 
     // Case 2b. Different children pending allocation never kill each other to avoid thrashing.
     // Keep it simple for now. Otherwise, allocations from different children may keep killing each other.
@@ -296,6 +304,13 @@ void FairAllocation::updateMinMaxAllocated(ResourceCost new_value)
     min_max_allocated = new_value;
     for (auto & [name, child] : children)
         child->updateMinMaxAllocated(min_max_allocated);
+}
+
+void FairAllocation::updateAdmissionQueueing(bool new_value)
+{
+    admission_queueing = new_value;
+    for (auto & [name, child] : children)
+        child->updateAdmissionQueueing(admission_queueing);
 }
 
 }

@@ -2,6 +2,8 @@
 #include <Common/Scheduler/Debug.h>
 #include <Common/Exception.h>
 
+#include <algorithm>
+
 namespace DB
 {
 
@@ -37,6 +39,7 @@ void PrecedenceAllocation::attachChild(const std::shared_ptr<ISchedulerNode> & c
         .setAttached(child.get())
         .setIncrease(child->increase)
         .setDecrease(child->decrease));
+    child->updateAdmissionQueueing(admission_queueing);
 }
 
 void PrecedenceAllocation::removeChild(ISchedulerNode * child_base)
@@ -50,6 +53,7 @@ void PrecedenceAllocation::removeChild(ISchedulerNode * child_base)
             .setDecrease(nullptr));
         child->setParentNode(nullptr);
         child->updateMinMaxAllocated(std::numeric_limits<ResourceCost>::max());
+        child->updateAdmissionQueueing(false);
         children.erase(iter);
     }
 }
@@ -79,9 +83,13 @@ ResourceAllocation * PrecedenceAllocation::selectAllocationToKill(IncreaseReques
     //      In either case it must never evict a strictly higher-precedence child.
     // 3. Killer is part of the victim child:
     //    - we are above the least common ancestor; propagate down, the decision is taken lower.
-    if (running_children.empty())
+    // A child that holds nothing frees nothing: skip it unless it is the killer's branch
+    ISpaceSharedNode * killer_child = &killer == increase ? increase_child : nullptr;
+    auto it = std::find_if(running_children.rbegin(), running_children.rend(),
+        [&](const ISpaceSharedNode & child) { return child.allocated > 0 || &child == killer_child; });
+    if (it == running_children.rend())
         return nullptr;
-    ISpaceSharedNode & victim_child = *running_children.rbegin();
+    ISpaceSharedNode & victim_child = *it;
 
     // Case 2: `&killer == increase` means the killer increase propagated through this node, so
     // `increase_child` is the killer's branch (the scheduler processes only the top of the
@@ -177,9 +185,26 @@ bool PrecedenceAllocation::setIncrease(ISpaceSharedNode & from_child, IncreaseRe
     else if (new_increase && !detach_child)
         increasing_children.insert(from_child);
 
-    // Update current increase request
+    return selectIncrease();
+}
+
+bool PrecedenceAllocation::selectIncrease()
+{
     IncreaseRequest * old_increase = increase;
     increase_child = increasing_children.empty() ? nullptr : &*increasing_children.begin();
+    if (admission_queueing)
+    {
+        // The admission threshold may hold back a new allocation without evicting anyone, so it must not
+        // hide the growth of a running allocation in another branch. FairAllocation already serves those first.
+        for (auto & child : increasing_children)
+        {
+            if (child.increase->kind != IncreaseRequest::Kind::Pending)
+            {
+                increase_child = &child;
+                break;
+            }
+        }
+    }
     increase = increase_child ? increase_child->increase : nullptr;
     return old_increase != increase;
 }
@@ -225,6 +250,24 @@ void PrecedenceAllocation::updateMinMaxAllocated(ResourceCost new_value)
     min_max_allocated = new_value;
     for (auto & [_, child] : children)
         child->updateMinMaxAllocated(min_max_allocated);
+}
+
+ResourceCost PrecedenceAllocation::getLowerPrecedenceAllocated(const ISpaceSharedNode & from_child, ResourceCost below) const
+{
+    // The lowest precedence is the tail of the set
+    ResourceCost result = below;
+    for (auto it = running_children.rbegin(); it != running_children.rend() && from_child.info.precedence < it->info.precedence; ++it)
+        result += it->allocated;
+    return result;
+}
+
+void PrecedenceAllocation::updateAdmissionQueueing(bool new_value)
+{
+    admission_queueing = new_value;
+    for (auto & [_, child] : children)
+        child->updateAdmissionQueueing(admission_queueing);
+    if (selectIncrease() && parent)
+        propagate(Update().setIncrease(increase));
 }
 
 }

@@ -41,6 +41,7 @@ public:
     void approveDecrease() override;
     void propagateUpdate(ISpaceSharedNode & from_child, Update && update) override;
     void updateMinMaxAllocated(ResourceCost new_value) override;
+    void updateAdmissionQueueing(bool new_value) override;
 
 private:
     /// Passes the child's increase request through if the bucket is not in debt, otherwise blocks it.

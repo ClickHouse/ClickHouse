@@ -66,6 +66,7 @@ void AllocationRateLimit::attachChild(const std::shared_ptr<ISchedulerNode> & ch
         .setAttached(child.get())
         .setIncrease(child->increase)
         .setDecrease(child->decrease));
+    child->updateAdmissionQueueing(admission_queueing);
 }
 
 void AllocationRateLimit::removeChild(ISchedulerNode * child_)
@@ -78,6 +79,7 @@ void AllocationRateLimit::removeChild(ISchedulerNode * child_)
         .setDecrease(nullptr));
     child->setParentNode(nullptr);
     child->updateMinMaxAllocated(std::numeric_limits<ResourceCost>::max());
+    child->updateAdmissionQueueing(false);
     child.reset();
 }
 
@@ -156,6 +158,13 @@ void AllocationRateLimit::updateMinMaxAllocated(ResourceCost new_value)
     min_max_allocated = new_value;
     if (child)
         child->updateMinMaxAllocated(min_max_allocated);
+}
+
+void AllocationRateLimit::updateAdmissionQueueing(bool new_value)
+{
+    admission_queueing = new_value;
+    if (child)
+        child->updateAdmissionQueueing(admission_queueing);
 }
 
 bool AllocationRateLimit::setIncrease(IncreaseRequest * new_increase)
