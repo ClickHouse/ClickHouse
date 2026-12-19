@@ -35,8 +35,6 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool enable_early_constant_folding;
-    extern const SettingsBool group_by_use_nulls;
-    extern const SettingsBool join_use_nulls;
     extern const SettingsBool optimize_map_alias_pushdown;
     extern const SettingsShortCircuitFunctionEvaluation short_circuit_function_evaluation;
 }
@@ -148,7 +146,7 @@ QueryTreeNodePtr makeConstBoolLike(
             is_deterministic);
     }
 
-    return buildCastFunction(std::move(res), target_type, context, true);
+    return buildCastFunction(res, target_type, context, true);
 }
 
 QueryTreeNodePtr makeMapDefaultConstant(
@@ -361,7 +359,7 @@ QueryTreeNodePtr castResultIfNeeded(
 {
     if (!expr || !target_type || expr->getResultType()->equals(*target_type))
         return expr;
-    return tryFoldResolvedFunction(buildCastFunction(std::move(expr), target_type, context, true), fold_cfg);
+    return tryFoldResolvedFunction(buildCastFunction(expr, target_type, context, true), fold_cfg);
 }
 
 QueryTreeNodePtr convertConstKeyToTargetType(
@@ -390,7 +388,7 @@ QueryTreeNodePtr convertConstKeyToTargetType(
     {
         QueryTreeNodePtr scalar = std::make_shared<ConstantNode>(std::move(converted), target_unwrapped);
         if (!target_key_type->equals(*target_unwrapped))
-            scalar = buildCastFunction(std::move(scalar), target_key_type, context, true);
+            scalar = buildCastFunction(scalar, target_key_type, context, true);
         return preserveNonDeterminismIfConstant(std::move(scalar), key_const->isDeterministic(), key_expr);
     }
 
@@ -665,7 +663,7 @@ QueryTreeNodePtr substituteAndFoldExpr(
                     const String rebuilt_name = (kept_args.size() == 3) ? "if" : "multiIf";
                     QueryTreeNodePtr rebuilt = createResolvedFunction(context, rebuilt_name, std::move(kept_args));
                     return preserveNonDeterminismIfConstant(
-                        castResultIfNeeded(tryFoldResolvedFunction(std::move(rebuilt), fold_cfg), orig_result_type, context, fold_cfg),
+                        castResultIfNeeded(tryFoldResolvedFunction(rebuilt, fold_cfg), orig_result_type, context, fold_cfg),
                         all_conds_det,
                         non_det_src);
                 }
@@ -688,7 +686,7 @@ QueryTreeNodePtr substituteAndFoldExpr(
                 const String rebuilt_name = (kept_args.size() == 3) ? "if" : "multiIf";
                 QueryTreeNodePtr rebuilt = createResolvedFunction(context, rebuilt_name, std::move(kept_args));
                 return preserveNonDeterminismIfConstant(
-                    castResultIfNeeded(tryFoldResolvedFunction(std::move(rebuilt), fold_cfg), orig_result_type, context, fold_cfg),
+                    castResultIfNeeded(tryFoldResolvedFunction(rebuilt, fold_cfg), orig_result_type, context, fold_cfg),
                     all_conds_det,
                     non_det_src);
             }
@@ -824,7 +822,7 @@ QueryTreeNodePtr buildBaseMapAccess(
     const String fn_name = (kind == MapAccessKind::ArrayElement) ? "arrayElement" : "mapContainsKey";
     QueryTreeNodePtr res = createResolvedFunction(ctx.query_context, fn_name, {map_expr->clone(), std::move(key_arg)});
     if (map_expr->getNodeType() == QueryTreeNodeType::CONSTANT)
-        res = tryFoldResolvedFunction(std::move(res), ctx.fold_cfg);
+        res = tryFoldResolvedFunction(res, ctx.fold_cfg);
     return res;
 }
 
@@ -843,11 +841,9 @@ QueryTreeNodePtr tryPushMapAccess(
     if (!map_key_type || !value_type)
         return nullptr;
 
+    /// A map with `Nullable(Nothing)` values can still contain keys.
     if (isNothingOrNullableNothing(map_key_type) || isNothingOrNullableNothing(value_type))
-    {
-        ctx.applied_rule = true;
-        return (kind == MapAccessKind::ContainsKey) ? makeConstUInt8(false) : nullptr;
-    }
+        return nullptr;
 
     /// Rule 1: Nested ALIAS ColumnNode on the same TableNode.
     if (const auto * col_node = map_expr->as<ColumnNode>())
@@ -927,7 +923,7 @@ QueryTreeNodePtr tryPushMapAccess(
                 ? eq_nodes[0]
                 : createResolvedFunction(ctx.query_context, "or", std::move(eq_nodes));
             return convertConditionToNonNullableUInt8(
-                localFoldOnly(std::move(result), ctx.query_context, ctx.fold_cfg),
+                localFoldOnly(result, ctx.query_context, ctx.fold_cfg),
                 ctx.query_context,
                 ctx.fold_cfg);
         }
@@ -946,7 +942,7 @@ QueryTreeNodePtr tryPushMapAccess(
 
         const String cond_fn = (multi_if_args.size() == 3) ? "if" : "multiIf";
         QueryTreeNodePtr result = createResolvedFunction(ctx.query_context, cond_fn, std::move(multi_if_args));
-        return localFoldOnly(std::move(result), ctx.query_context, ctx.fold_cfg);
+        return localFoldOnly(result, ctx.query_context, ctx.fold_cfg);
     }
 
     /// Rule 3: `mapFilter((k, v) -> pred, inner_map)`
@@ -1321,8 +1317,6 @@ public:
     using Base = InDepthQueryTreeVisitorWithContext<AliasPushdownPrecheckVisitor>;
     using Base::Base;
 
-    UnorderedSetWithMemoryTracking<const TableNode *> skip_tables;
-    UnorderedSetWithMemoryTracking<const QueryNode *> skip_query_nodes;
     UnorderedSetWithMemoryTracking<TableColKey, TableColKeyHash> forbidden_cols;
 
     static bool needChildVisit(QueryTreeNodePtr & parent, QueryTreeNodePtr &)
@@ -1334,45 +1328,13 @@ public:
     {
         if (const auto * qn = node->as<QueryNode>())
         {
-            join_depth_stack.push_back(0);
-            if (getSettings()[Setting::group_by_use_nulls]
-                && (qn->isGroupByWithRollup() || qn->isGroupByWithCube() || qn->isGroupByWithGroupingSets()))
-                skip_query_nodes.insert(qn);
-
             for (const auto & gb_node : qn->getGroupBy().getNodes())
                 collectGroupByColumnRefs(gb_node, nullptr, forbidden_cols);
 
             for (const auto & corr_node : qn->getCorrelatedColumns().getNodes())
                 collectAllTableColumnRefs(corr_node, forbidden_cols);
         }
-        else if (node->getNodeType() == QueryTreeNodeType::JOIN)
-        {
-            if (!join_depth_stack.empty())
-                ++join_depth_stack.back();
-        }
-        else if (const auto * tn = node->as<TableNode>())
-        {
-            if (getSettings()[Setting::join_use_nulls] && !join_depth_stack.empty() && join_depth_stack.back() > 0)
-                skip_tables.insert(tn);
-        }
     }
-
-    void leaveImpl(QueryTreeNodePtr & node)
-    {
-        if (node->getNodeType() == QueryTreeNodeType::JOIN)
-        {
-            if (!join_depth_stack.empty() && join_depth_stack.back() > 0)
-                --join_depth_stack.back();
-        }
-        else if (node->getNodeType() == QueryTreeNodeType::QUERY)
-        {
-            if (!join_depth_stack.empty())
-                join_depth_stack.pop_back();
-        }
-    }
-
-private:
-    VectorWithMemoryTracking<size_t> join_depth_stack;
 };
 
 class AliasMapPushdownVisitor : public InDepthQueryTreeVisitorWithContext<AliasMapPushdownVisitor>
@@ -1408,7 +1370,7 @@ public:
         if (!settings[Setting::optimize_map_alias_pushdown])
             return;
 
-        if (!query_node_stack.empty() && precheck.skip_query_nodes.contains(query_node_stack.back()))
+        if (query_node_stack.empty())
             return;
 
         auto * fn = node->as<FunctionNode>();
@@ -1434,7 +1396,11 @@ public:
 
         auto column_source = alias_col->getColumnSourceOrNull();
         const auto * table_node = column_source ? column_source->as<TableNode>() : nullptr;
-        if (!table_node || table_node->getStorage()->isRemote() || precheck.skip_tables.contains(table_node))
+        /// A constant lookup is only constant for rows of its source table. Joins and
+        /// subtotal rows can supply defaults or NULLs even when the lookup itself folds.
+        const auto & query = *query_node_stack.back();
+        if (!table_node || query.getJoinTreeNode().get() != table_node || table_node->getStorage()->isRemote()
+            || query.isGroupByWithRollup() || query.isGroupByWithCube() || query.isGroupByWithGroupingSets() || query.isGroupByWithTotals())
             return;
 
         if (isNullableOrLowCardinalityNullable(alias_col->getResultType()) || fn->isConvertedToNullable())

@@ -95,9 +95,7 @@ void ColumnNode::updateTreeHashImpl(HashState & hash_state, CompareOptions /*com
 
     column.type->updateHash(hash_state);
 
-    const bool has_pushdown_metadata = pushdown_metadata != nullptr;
-    hash_state.update(has_pushdown_metadata);
-    if (has_pushdown_metadata)
+    if (pushdown_metadata)
     {
         hash_state.update(pushdown_metadata->access_check_column_name.size());
         hash_state.update(pushdown_metadata->access_check_column_name);

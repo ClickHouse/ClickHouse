@@ -9,7 +9,8 @@ DROP DICTIONARY IF EXISTS d_denied_key_policy;
 DROP TABLE IF EXISTS t_denied_key_policy;
 
 CREATE TABLE t_denied_key_policy (user String, blocked Array(String)) ENGINE = MergeTree ORDER BY user;
-INSERT INTO t_denied_key_policy VALUES (currentUser(), ['ssn']);
+-- Evaluate `currentUser` on the server. The client can parse `VALUES` without a user context.
+INSERT INTO t_denied_key_policy SELECT currentUser(), ['ssn'];
 
 CREATE DICTIONARY d_denied_key_policy (user String, blocked Array(String))
 PRIMARY KEY user
@@ -50,7 +51,7 @@ SELECT count() FROM t_denied_key WHERE attrs_dict['service'] = 'svc1' SETTINGS o
 
 SELECT '--- after the policy allows the key, it is read again';
 TRUNCATE TABLE t_denied_key_policy;
-INSERT INTO t_denied_key_policy VALUES (currentUser(), []);
+INSERT INTO t_denied_key_policy SELECT currentUser(), [];
 SYSTEM RELOAD DICTIONARY d_denied_key_policy;
 SELECT count() FROM t_denied_key WHERE attrs_dict['ssn'] = '1';
 SELECT count() FROM t_denied_key WHERE attrs_static['ssn'] = '1' SETTINGS max_rows_to_read = 1;
