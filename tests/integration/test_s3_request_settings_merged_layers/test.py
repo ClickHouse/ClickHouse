@@ -86,6 +86,25 @@ def write_and_merge_on_disk(table):
     node.query(f"DROP TABLE {table} SYNC")
 
 
+def insert_uses_multipart_upload_on_disk(table):
+    node.query(f"DROP TABLE IF EXISTS {table} SYNC")
+    node.query(
+        f"CREATE TABLE {table} (x UInt64) ENGINE = MergeTree ORDER BY tuple() SETTINGS disk = 'merged_s3'"
+    )
+    query_id = str(uuid.uuid4())
+    # About 1 MiB of data that does not compress.
+    node.query(
+        f"INSERT INTO {table} SELECT rand64() FROM numbers(131072)", query_id=query_id
+    )
+    node.query("SYSTEM FLUSH LOGS")
+    uploads = node.query(
+        f"SELECT ProfileEvents['S3CreateMultipartUpload'] FROM system.query_log "
+        f"WHERE query_id = '{query_id}' AND type = 'QueryFinish'"
+    ).strip()
+    node.query(f"DROP TABLE {table} SYNC")
+    return int(uploads) > 0
+
+
 S1_CONFIG = f"<min_upload_part_size>{5 * MIB}</min_upload_part_size>" + endpoint(
     "s1", "s1", f"<max_upload_part_size>{8 * MIB}</max_upload_part_size>"
 )
@@ -127,7 +146,11 @@ def test_disk_section_makes_endpoint_section_valid(started_cluster):
 def test_disk_reload_with_contradicting_endpoint_section_keeps_disk_settings(
     started_cluster,
 ):
-    disk = f"<s3_max_upload_part_size>{32 * MIB}</s3_max_upload_part_size>"
+    # The small single part size of the disk shows which request settings it uses.
+    disk = (
+        f"<s3_max_upload_part_size>{32 * MIB}</s3_max_upload_part_size>"
+        "<s3_max_single_part_upload_size>10000</s3_max_single_part_upload_size>"
+    )
     contradicting = endpoint(
         "d", "merged_disk", f"<min_upload_part_size>{64 * MIB}</min_upload_part_size>"
     )
@@ -152,6 +175,7 @@ def test_disk_reload_with_contradicting_endpoint_section_keeps_disk_settings(
     )
     # The disk keeps the settings it was created with.
     write_and_merge_on_disk("t_s3")
+    assert insert_uses_multipart_upload_on_disk("t_s3_parts")
 
     # Fixing the endpoint section is picked up by the next reload.
     configure(
@@ -170,6 +194,7 @@ def test_disk_reload_with_contradicting_endpoint_section_keeps_disk_settings(
     configure(disk=disk, s3=contradicting, restart=False)
     node.wait_for_log_line(f"{reload_config()}.*{not_applied}")
     write_and_merge_on_disk("t_s3")
+    assert insert_uses_multipart_upload_on_disk("t_s3_parts")
 
 
 def test_disk_reload_with_invalid_request_settings_applies_new_credentials(
@@ -311,15 +336,13 @@ def test_background_write_checks_endpoint_settings(started_cluster):
         s3=endpoint(
             "bg",
             "bg",
-            "<upload_part_size_multiply_parts_count_threshold>0</upload_part_size_multiply_parts_count_threshold>",
+            "<max_part_number>0</max_part_number>",
         ),
         restart=False,
     )
     node.query("SYSTEM RELOAD CONFIG")
     node.query("INSERT INTO t_buf VALUES ('x')")
-    node.wait_for_log_line(
-        "backgroundFlush.*upload_part_size_multiply_parts_count_threshold cannot be zero"
-    )
+    node.wait_for_log_line("backgroundFlush.*max_part_number cannot be zero")
     assert node.query("SELECT 1").strip() == "1"
 
     node.query("DROP TABLE t_buf SYNC")
