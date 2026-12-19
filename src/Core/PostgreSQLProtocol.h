@@ -20,6 +20,7 @@
 #include <Parsers/Lexer.h>
 #include <Parsers/ParserPreparedStatement.h>
 #include <Poco/RandomStream.h>
+#include <Poco/SHA1Engine.h>
 #include <Access/Credentials.h>
 #include <algorithm>
 #include <array>
@@ -1722,39 +1723,6 @@ public:
     }
 };
 
-/// The position after the first occurrence of `pattern` (an attribute name with `=`, such as `r=`) in a SCRAM message
-/// of the client. Throws if there is none.
-inline size_t findScramAttributePosition(const String & key, const String & pattern)
-{
-    size_t pos = key.size();
-    for (size_t i = 0; i + 1 < key.size(); ++i)
-    {
-        if (key.substr(i, 2) == pattern)
-        {
-            pos = i + 2;
-            break;
-        }
-    }
-    if (pos == key.size())
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Client response should contain nonce");
-
-    return pos;
-}
-
-/// The value of the attribute `pattern` in a SCRAM message of the client: the bytes up to the next comma.
-inline String parseScramAttribute(const String & key, const String & pattern)
-{
-    String result;
-    auto pos = findScramAttributePosition(key, pattern);
-
-    while (pos < key.size() && key[pos] != ',')
-    {
-        result.push_back(key[pos]);
-        ++pos;
-    }
-    return result;
-}
-
 class ScrambleSHA256Auth : public AuthenticationMethod
 {
     /// Both SASL messages of the SCRAM exchange are sent with the `PasswordMessage` type byte.
@@ -1898,24 +1866,54 @@ class ScrambleSHA256Auth : public AuthenticationMethod
         return result;
     }
 
+    static size_t findPatternPosition(const String & key, const String & pattern)
+    {
+        size_t pos = key.size();
+        for (size_t i = 0; i + 1 < key.size(); ++i)
+        {
+            if (key.substr(i, 2) == pattern)
+            {
+                pos = i + 2;
+                break;
+            }
+        }
+        if (pos == key.size())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Client response should contain nonce");
+
+        return pos;
+    }
+
+    static String parseResponse(const String & key, const String & pattern)
+    {
+        String result;
+        auto pos = findPatternPosition(key, pattern);
+
+        while (pos < key.size() && key[pos] != ',')
+        {
+            result.push_back(key[pos]);
+            ++pos;
+        }
+        return result;
+    }
+
     static String parseClientNonce(const String & key)
     {
-        return parseScramAttribute(key, "r=");
+        return parseResponse(key, "r=");
     }
 
     static String parseProof(const String & key)
     {
-        return parseScramAttribute(key, "p=");
+        return parseResponse(key, "p=");
     }
 
     static String parseUsername(const String & key)
     {
-        return parseScramAttribute(key, "n=");
+        return parseResponse(key, "n=");
     }
 
     static size_t findProofPosition(const String & key)
     {
-        return findScramAttributePosition(key, "p=");
+        return findPatternPosition(key, "p=");
     }
 
 public:

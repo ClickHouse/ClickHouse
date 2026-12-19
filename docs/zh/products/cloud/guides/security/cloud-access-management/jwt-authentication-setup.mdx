@@ -2,9 +2,9 @@
 sidebarTitle: 'JWT 身份验证设置'
 slug: /cloud/security/jwt-authentication-setup
 title: 'JWT 身份验证设置'
-description: '介绍如何在控制台中为 ClickHouse Cloud 服务配置 JWT（JWKS）身份验证提供商，或在服务器配置中为 ClickHouse Private 集群进行相应配置'
+description: '如何通过控制台为 ClickHouse Cloud 服务配置服务级 JWT（JWKS）身份验证提供商'
 doc_type: 'guide'
-keywords: ['ClickHouse Cloud', 'ClickHouse Private', 'JWT', 'JWKS', '身份验证', '身份提供商', 'RS256']
+keywords: ['ClickHouse Cloud', 'JWT', 'JWKS', '身份验证', '身份提供商', 'RS256']
 ---
 
 import { EnterprisePlanFeatureBadge } from "/snippets/zh/components/EnterprisePlanFeatureBadge/EnterprisePlanFeatureBadge.jsx";
@@ -13,155 +13,101 @@ import { VersionBadge } from "/snippets/zh/components/VersionBadge/VersionBadge.
 
 <VersionBadge minVersion="26.4" />
 
-您可以使用 JSON Web Token (JWT) 代替数据库密码，对 ClickHouse 连接进行身份验证。由您的身份提供商签发短期有效的标记，ClickHouse 则根据 JSON Web Key Set (JWKS) 文档中的公钥逐一校验每个标记，该文档的 URL 由您自行配置。
+<EnterprisePlanFeatureBadge feature="通过自定义身份提供商进行 JWT 身份验证" />
 
-本指南适用于 ClickHouse Cloud 和 ClickHouse Private。选择 **Cloud** 或 **Private**，即可查看适用于您部署方式的步骤。有关 JWT 的结构、必需声明、角色声明和授权声明以及临时用户的详细信息，请参阅 [JWT 身份验证](/zh/concepts/features/security/external-authenticators/jwt)参考文档。
+<Tip>
+  本指南介绍如何在 Cloud 控制台中配置 JWKS 提供商。若要了解如何生成 JWT 及其结构，包括必需的声明、角色和授权声明，以及临时用户的工作方式，请参阅 [JWT 身份验证](/zh/concepts/features/security/external-authenticators/jwt)参考文档。
+</Tip>
+
+ClickHouse Cloud 支持使用 JSON Web Token (JWT) 对服务连接进行身份验证，并根据您自己的 JSON Web Key Set (JWKS) 端点验证这些 JWT。您无需管理数据库凭据；身份提供商会签发短期有效的标记，ClickHouse 则会使用您配置的 JWKS URL 中发布的公钥对其进行验证。
+
+您可以在 ClickHouse Cloud 控制台的 **设置 → 安全** 中，按服务自行配置这些 JWKS 提供商。
 
 <Tip>
   **使用 Microsoft Entra ID？**
 
-  请参阅[使用 Microsoft Entra ID 进行 JWT 身份验证](/zh/products/cloud/guides/security/cloud-access-management/jwt-authentication-entra-id)。该指南介绍了 Entra ID 的设置、ClickHouse 配置，以及如何将 Entra ID 应用角色映射到 ClickHouse 角色。
+  请参阅[使用 Microsoft Entra ID 进行 JWT 身份验证](/zh/products/cloud/guides/security/cloud-access-management/jwt-authentication-entra-id)，了解 Entra ID 的配置方法、需要填写的提供商配置值，以及如何将 Entra ID 应用角色映射到 ClickHouse 角色。
 </Tip>
+
+<div id="before-you-begin">
+  ## 开始前准备
+</div>
+
+要为服务配置 JWT 提供商，您需要：
+
+* 一个使用 **Enterprise** 套餐的组织。
+* 一个运行 **ClickHouse 26.4 或更高版本**的服务。
+* 一个拥有该服务 `control-plane:service:manage` 权限的角色 (例如 **Admin** 或 **Service admin**) 。没有此权限的成员只能以只读方式查看此部分。
+* 一个可从公网访问的 **HTTPS** JWKS URL，并且该 URL 至少发布一个 **RSA** 密钥 (`RS256`)，或者对于 26.8 或更高版本的服务，发布一个 **EC** 密钥 (`ES256`、`ES384`、`ES512`) 。
+
+<Note>
+  基于 JWKS 的提供商接受 **RSA** 密钥，以及从 26.8 版本起接受 P-256、P-384 和 P-521 曲线上的 **EC** 密钥。JWKS 文档可以包含其他类型的密钥，但必须至少包含一个可用的密钥。
+</Note>
 
 ## 工作原理 {#how-it-works}
 
-您的身份提供商或应用程序会创建 JWT，并使用其**私钥**对其签名。该标记必须采用 ClickHouse 所要求的[标记格式](/zh/concepts/features/security/external-authenticators/jwt#token-claims)。随后，ClickHouse 会使用您的 JWKS URL 中的**公**钥校验该标记：
+客户端 (您的身份提供商或应用程序) 生成 JWT，并使用其**私钥**对其签名。标记必须符合预期的[标记格式](/zh/concepts/features/security/external-authenticators/jwt#token-claims)。随后，ClickHouse 会使用您 JWKS URL 上发布的**公钥**验证该标记：
 
-1. ClickHouse 读取标记的 `kid` (密钥 ID) 头部，并在 JWKS 文档中查找具有该 ID 的密钥。
-2. ClickHouse 使用该密钥校验标记签名，然后将 `iss` (签发方) 和 `aud` (受众) 声明与您配置的值进行比对。
-3. 如果所有检查均通过，连接将以临时用户身份运行。标记中的 `clickhouse:grants` 和 `clickhouse:roles` 声明决定该用户的访问权限。临时用户获得的特权永远不会超过权限上限。在 ClickHouse Cloud 中，权限上限为 `default` 用户。在 ClickHouse Private 中，您可以通过 `permission_limit` 进行设置。详情请参阅[访问权限](/zh/concepts/features/security/external-authenticators/jwt#access-rights)。
+1. ClickHouse 读取标记 `kid` (密钥 ID) 请求头，并从您的 JWKS 文档中选择匹配的密钥。
+2. 它使用该公钥验证标记签名，并根据您的提供商配置检查 `iss` (签发方) 和 `aud` (受众) 声明。
+3. 验证成功后，连接将以临时用户身份运行；其访问权限来自标记中的 `clickhouse:grants` 和 `clickhouse:roles` 声明，并受权限上限 (`default` 用户) 约束。详见[访问权限](/zh/concepts/features/security/external-authenticators/jwt#access-rights)。
 
-<View title="Cloud">
-  <EnterprisePlanFeatureBadge feature="使用自定义身份提供商的 JWT 身份验证" />
+添加或更新提供商时，ClickHouse 会验证并拉取 JWKS URL，因此会预先拒绝配置错误或无法访问的 URL。
 
-  在 ClickHouse Cloud 中，您可以在 Cloud 控制台的 **设置 → 安全** 中按服务自行配置 JWKS 提供程序。
+<div id="add-a-jwt-provider">
+  ## 添加 JWT 提供商
+</div>
 
-  ## 开始之前 {#before-you-begin}
+<Steps>
+  <Step title="打开服务安全设置" id="open-security-settings">
+    进入您的服务，打开**设置**，然后滚动到**安全**部分。找到 **JWT 身份验证**卡片。
 
-  要为服务配置 JWT 提供程序，您需要：
+    <div className="ch-image-lg">
 
-  * 一个使用 **Enterprise** 套餐的组织。
-  * 一个运行 **ClickHouse 26.4 或更高版本**的服务。
-  * 一个在该服务上具有 `control-plane:service:manage` 权限的角色 (例如 **管理员** 或 **Service admin**) 。不具备该权限的成员只能以只读方式查看此部分。
-  * 一个可公开访问的 **HTTPS** JWKS URL，且其发布至少一个 **RSA** 密钥 (`RS256`) ；对于 26.8 或更高版本的服务，也可以是 **EC** 密钥 (`ES256`、`ES384`、`ES512`) 。
+    <Frame>
 
-  <Note>
-    基于 JWKS 的提供程序接受 **RSA** 密钥；从 26.8 版本起，还接受 P-256、P-384 和 P-521 曲线上的 **EC** 密钥。JWKS 文档中可以包含其他类型的密钥，但必须至少包含一个可用的密钥。
-  </Note>
+    ![服务安全设置中的 JWT 身份验证部分](/images/cloud/security/jwt/jwt-section.png)
 
-  ## 添加 JWT 提供程序 {#add-a-jwt-provider}
+    </Frame>
 
-  <Steps>
-    <Step title="打开服务安全设置" id="open-security-settings">
-      进入您的服务，打开**设置**，然后滚动到**安全**部分。找到 **JWT 身份验证**卡片。
+    </div>
+  </Step>
 
-      <div className="ch-image-lg">
-        <Frame>
-          ![服务安全设置中的 JWT 身份验证部分](/images/cloud/security/jwt/jwt-section.png)
-        </Frame>
-      </div>
-    </Step>
+  <Step title="打开提供商弹出面板" id="open-flyout">
+    选择**设置 JWT 提供商** (如果已有提供商，则选择**管理 JWT 提供商**) 。随即会打开弹出面板，其中显示可填写的新提供商表单。
+  </Step>
 
-    <Step title="打开提供程序弹出面板" id="open-flyout">
-      选择**设置 JWT 提供程序** (如果已有提供程序，则选择**管理 JWT 提供程序**) 。随即会打开弹出面板，其中显示可填写的新提供程序表单。
-    </Step>
+  <Step title="填写提供商详细信息" id="fill-provider-details">
+    填写提供商表单，然后选择**保存**。
 
-    <Step title="填写提供程序详细信息" id="fill-provider-details">
-      填写提供程序表单，然后选择**保存**。
+    | 字段            | 描述                                                                           |
+    | ------------- | ---------------------------------------------------------------------------- |
+    | **名称**        | 此服务中该提供商的唯一名称。创建后无法更改。                                                       |
+    | **签发方**       | 传入标记中预期的 `iss` 声明。                                                           |
+    | **受众**        | 传入标记中预期的 `aud` 声明。                                                           |
+    | **JWKS URL**  | 用于发布验证标记签名所需公钥的公开 HTTPS URL。                                                 |
+    | **角色声明** (可选) | 用于从标记中读取 ClickHouse 角色的声明。留空以使用默认声明名称 `clickhouse:roles`。标记中指定的角色必须已存在于该服务中。 |
+  </Step>
 
-      | 字段            | 描述                                                                           |
-      | ------------- | ---------------------------------------------------------------------------- |
-      | **名称**        | 此服务中该提供程序的唯一名称。创建后无法更改。                                                      |
-      | **签发方**       | 传入标记中预期的 `iss` 声明。                                                           |
-      | **受众**        | 传入标记中预期的 `aud` 声明。                                                           |
-      | **JWKS URL**  | 用于发布验证标记签名所需公钥的公开 HTTPS URL。                                                 |
-      | **角色声明** (可选) | 用于从标记中读取 ClickHouse 角色的声明。留空以使用默认声明名称 `clickhouse:roles`。标记中指定的角色必须已存在于该服务中。 |
+  <Step title="按需添加更多提供商" id="add-more-providers">
+    使用**添加另一个提供商**配置更多提供商。每个服务最多可配置五个 JWT 提供商。
+  </Step>
+</Steps>
 
-      在您添加或更新提供程序时，ClickHouse 会校验并获取 JWKS URL，因此配置错误或无法访问的 URL 会被直接拒绝。
-    </Step>
+<Warning>
+  删除 JWT 提供商后，将立即不再接受为其签发的标记；任何仍使用这些标记进行身份验证的工作负载都将停止运行。
+</Warning>
 
-    <Step title="按需添加更多提供程序" id="add-more-providers">
-      使用**添加另一个提供程序**配置更多提供程序。每个服务最多可配置五个 JWT 提供程序。
-    </Step>
-  </Steps>
+<div id="limits">
+  ## 限制
+</div>
 
-  <Warning>
-    删除 JWT 提供程序后，将立即不再接受为其签发的标记；任何仍使用这些标记进行身份验证的工作负载都将停止运行。
-  </Warning>
-
-  ## 限制 {#limits}
-
-  * 每个服务最多可配置**五个** JWT 提供程序。
-  * JWKS 提供程序接受 **RSA** 密钥 (`RS256`) ；从 26.8 版本起，还接受 **EC** 密钥 (`ES256`、`ES384`、`ES512`) 。
-  * JWKS URL 必须是公开的 HTTPS 端点。私网、内部或链路本地地址将被拒绝。
-</View>
-
-<View title="Private">
-  在 ClickHouse Private 上，JWT 身份验证需要在集群的服务器配置中进行配置，可通过 `ClickHouseCluster` 资源或 Helm 配置值完成。
-
-  ## 开始之前 {#before-you-begin}
-
-  要为集群配置 JWT 身份验证，您需要：
-
-  * 一个运行 **ClickHouse 26.4 或更高版本**的 ClickHouse Private 集群。
-  * 修改集群服务器配置的权限，即可以修改 `ClickHouseCluster` 资源或 Helm release 的配置值。
-  * 一个集群可访问的 **HTTPS** JWKS URL，且其中至少发布了一个 **RSA** 密钥 (`RS256`) ；对于 26.8 或更高版本的集群，也可以是 **EC** 密钥 (`ES256`、`ES384`、`ES512`) 。
-
-  ## 配置 JWT 身份验证器 {#configure-jwt-authenticator}
-
-  在集群服务器配置的 `user_directories` 中添加一个 `jwt` 条目。该条目包含以下设置：
-
-  | 设置项                        | 描述                                                                                    |
-  | -------------------------- | ------------------------------------------------------------------------------------- |
-  | `aud`                      | 每个标记的 `aud` 声明必须具有的值。                                                                 |
-  | `iss`                      | 每个标记的 `iss` 声明必须具有的值。                                                                 |
-  | `jwks.url`                 | JWKS 文档的 HTTPS URL。ClickHouse 使用该文档中的公钥校验标记签名。                                        |
-  | `jwks.update_interval_ms`  | ClickHouse 重新拉取密钥的时间间隔，单位为毫秒。示例中使用 `300000` (5 分钟) 。                                  |
-  | `permission_limit.user`    | 一个用户，其特权即 JWT 用户的权限上限，例如 `default`。本指南将其称为 `permission_limit` 用户。                     |
-  | `remap_claims.roles` (可选)  | 包含 ClickHouse 角色名称的标记声明。如未设置，ClickHouse 将使用 `clickhouse:roles` 声明。标记中的每个角色都必须已存在于集群上。 |
-
-  <Tabs>
-    <Tab title="ClickHouseCluster 资源" id="clickhousecluster-resource">
-      将配置放在 `ClickHouseCluster` 资源的 `spec.extraConfig.server` 下：
-
-      ```yaml
-      spec:
-        extraConfig:
-          server:
-            user_directories:
-              jwt:
-                aud: "<AUDIENCE>"
-                iss: "<ISSUER>"
-                jwks:
-                  url: "<JWKS_URL>"
-                  update_interval_ms: 300000
-                permission_limit:
-                  user: default
-      ```
-    </Tab>
-
-    <Tab title="Helm 配置值" id="helm-values">
-      将配置放在 Helm release 配置值的 `server.config` 下：
-
-      ```yaml
-      server:
-        config:
-          user_directories:
-            jwt:
-              aud: "<AUDIENCE>"
-              iss: "<ISSUER>"
-              jwks:
-                url: "<JWKS_URL>"
-                update_interval_ms: 300000
-              permission_limit:
-                user: default
-      ```
-    </Tab>
-  </Tabs>
-</View>
+* 每个服务最多可配置 **五个** JWT 提供商。
+* JWKS 提供商接受 **RSA** 密钥 (`RS256`) ，并从 26.8 版本起接受 **EC** 密钥 (`ES256`、`ES384`、`ES512`) 。
+* JWKS URL 必须是公网 HTTPS 端点。私网、内部或链路本地地址均会被拒绝。
 
 <div id="related">
-  ## 相关内容 {#related}
+  ## 相关内容
 </div>
 
 * [JWT 身份验证](/zh/concepts/features/security/external-authenticators/jwt) — 标记声明、临时用户和客户端使用。

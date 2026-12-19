@@ -25,10 +25,10 @@ ColumnsDescription StorageSystemNamedCollections::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"name", make_intrusive<DataTypeString>(), "Name of the collection."},
-        {"collection", make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), make_intrusive<DataTypeString>()), "Collection internals."},
-        {"source", make_intrusive<DataTypeString>(), "Named collection source."},
-        {"create_query", make_intrusive<DataTypeString>(), "Named collection create query."},
+        {"name", std::make_shared<DataTypeString>(), "Name of the collection."},
+        {"collection", std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>()), "Collection internals."},
+        {"source", std::make_shared<DataTypeString>(), "Named collection source."},
+        {"create_query", std::make_shared<DataTypeString>(), "Named collection create query."},
     };
 }
 
@@ -41,9 +41,14 @@ void StorageSystemNamedCollections::fillData(MutableColumns & res_columns, Conte
 {
     const auto & access = context->getAccess();
 
-    auto collections = NamedCollectionFactory::instance().getAllVisible(context);
+    NamedCollectionFactory::instance().loadIfNot();
+
+    auto collections = NamedCollectionFactory::instance().getAll();
     for (const auto & [name, collection] : collections)
     {
+        if (!access->isGranted(AccessType::SHOW_NAMED_COLLECTIONS, name))
+            continue;
+
         res_columns[0]->insert(name);
 
         auto * column_map = typeid_cast<ColumnMap *>(res_columns[1].get());

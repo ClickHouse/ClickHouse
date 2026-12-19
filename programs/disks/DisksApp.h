@@ -1,6 +1,5 @@
 #pragma once
 
-#include <iostream> /// The commands of this program write to `std::cout`.
 #include <unordered_map>
 #include <vector>
 #include <Client/LineReader.h>
@@ -11,7 +10,6 @@
 #include <boost/program_options/options_description.hpp>
 #include <boost/program_options/variables_map.hpp>
 #include <Poco/SplitterChannel.h>
-#include <Poco/Thread.h>
 #include <Poco/Util/Application.h>
 
 #include <boost/program_options/positional_options.hpp>
@@ -65,7 +63,7 @@ private:
     std::vector<String> getEmptyCompletion(String command_name) const;
 
     void runInteractive();
-    void runInteractiveLineReader();
+    void runInteractiveReplxx();
     void runInteractiveTestMode();
 
     String getDefaultConfigFileName();

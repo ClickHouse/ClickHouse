@@ -35,14 +35,14 @@ void InternalTextLogsQueue::pushOrDrop(MutableColumns && columns)
 Block InternalTextLogsQueue::getSampleBlock()
 {
     return Block {
-        {make_intrusive<DataTypeDateTime>(), "event_time"},
-        {make_intrusive<DataTypeUInt32>(),   "event_time_microseconds"},
-        {make_intrusive<DataTypeString>(),   "host_name"},
-        {make_intrusive<DataTypeString>(),   "query_id"},
-        {make_intrusive<DataTypeUInt64>(),   "thread_id"},
-        {make_intrusive<DataTypeInt8>(),     "priority"},
-        {make_intrusive<DataTypeString>(),   "source"},
-        {make_intrusive<DataTypeString>(),   "text"}
+        {std::make_shared<DataTypeDateTime>(), "event_time"},
+        {std::make_shared<DataTypeUInt32>(),   "event_time_microseconds"},
+        {std::make_shared<DataTypeString>(),   "host_name"},
+        {std::make_shared<DataTypeString>(),   "query_id"},
+        {std::make_shared<DataTypeUInt64>(),   "thread_id"},
+        {std::make_shared<DataTypeInt8>(),     "priority"},
+        {std::make_shared<DataTypeString>(),   "source"},
+        {std::make_shared<DataTypeString>(),   "text"}
     };
 }
 

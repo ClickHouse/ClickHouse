@@ -61,13 +61,13 @@ public:
     /// `1 + 2 * N` and a call like `timeSeriesTagsToGroup([])` is valid.
     [[nodiscard]] String getSignatureString() const override
     {
-        return "(Array(Tuple(String, String)) | Map(String, String) | Nothing,"
+        return "(Array(Tuple(String, String)) | Nothing,"
                " [T1 : MaybeNullable(StringOrFixedString | IsNothing),"
                " V1 : MaybeNullable(StringOrFixedString | IsNothing)], ...) -> UInt64";
     }
 
     /// The declarative signature above is documentation-only — the `tags_array` matcher is
-    /// narrower than the helper's accepted shapes (`FixedString`-element / `Nullable` /
+    /// narrower than the helper's accepted shapes (`Map` / `FixedString`-element / `Nullable` /
     /// `LowCardinality` wrappers), which the DSL cannot yet express. The `ColumnsWithTypeAndName`
     /// override below is authoritative (it runs the helper). Route the types-only path to it too,
     /// so the base `IFunction::getReturnTypeImpl(DataTypes)` fallback never applies the
@@ -84,7 +84,7 @@ public:
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         checkArgumentTypes(arguments);
-        return make_intrusive<DataTypeUInt64>();
+        return std::make_shared<DataTypeUInt64>();
     }
 
     static void checkArgumentTypes(const ColumnsWithTypeAndName & arguments)
@@ -135,7 +135,7 @@ See also function [timeSeriesGroupToTags()](/reference/functions/regular-functio
     )";
     FunctionDocumentation::Syntax syntax = "timeSeriesTagsToGroup(tags_array, tag_name_1, tag_value_1, tag_name2, tag_value2, ...)";
     FunctionDocumentation::Arguments arguments = {
-        {"tags_array", "Array of pairs (tag_name, tag_value) or a map of tag names to tag values.", {"Array(Tuple(String, String))", "Map(String, String)", "NULL"}},
+        {"tags_array", "Array of pairs (tag_name, tag_value).", {"Array(Tuple(String, String))", "NULL"}},
         {"tag_name_i", "The name of a tag.", {"String", "FixedString"}},
         {"tag_value_i", "The value of a tag.", {"String", "FixedString", "Nullable(String)"}}
     };
@@ -154,9 +154,9 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
        timeSeriesGroupToTags(group2)
         )",
         R"(
-┌─group1─┬─group2─┬─empty_group─┬─same_group2─┬─throwIf(notEquals(same_group2, group2))─┬─timeSeriesGroupToTags(group2)─┐
-│      1 │      2 │           0 │           2 │                                       0 │ {'__name__':'http_failures'}  │
-└────────┴────────┴─────────────┴─────────────┴─────────────────────────────────────────┴───────────────────────────────┘
+┌─group1─┬─group2─┬─empty_group─┬─same_group2─┬─throwIf(notEquals(same_group2, group2))─┬─timeSeriesGroupToTags(group2)──┐
+│      1 │      2 │           0 │           2 │                                       0 │ [('__name__','http_failures')] │
+└────────┴────────┴─────────────┴─────────────┴─────────────────────────────────────────┴────────────────────────────────┘
         )"
     }
     };

@@ -269,10 +269,6 @@ struct IsUniquesHashSet<UniquesHashSet<Hash>> : std::true_type
 {
 };
 
-/// The sets that implement `intersect`: `UniquesHashSet`, `UniqExactSet` and `ThetaSketchData`, but not HyperLogLog.
-template <typename Set>
-concept IntersectableSet = requires(Set & lhs, const Set & rhs) { lhs.intersect(rhs); };
-
 /** Hash function for uniq.
   */
 template <typename T, typename ColumnType>
@@ -796,7 +792,7 @@ private:
 
 public:
     explicit AggregateFunctionUniq(const DataTypes & argument_types_)
-        : IAggregateFunctionDataHelper<Data, AggregateFunctionUniq<T, ColumnType, Data>>(argument_types_, {}, make_intrusive<DataTypeUInt64>())
+        : IAggregateFunctionDataHelper<Data, AggregateFunctionUniq<T, ColumnType, Data>>(argument_types_, {}, std::make_shared<DataTypeUInt64>())
     {
     }
 
@@ -820,7 +816,7 @@ public:
     [[nodiscard]] DataTypePtr getStateType() const override
     {
         if constexpr (is_uniques_hash_set)
-            return make_intrusive<DataTypeAggregateFunction>(this->shared_from_this(), this->argument_types, this->parameters, 1);
+            return std::make_shared<DataTypeAggregateFunction>(this->shared_from_this(), this->argument_types, this->parameters, 1);
         else
             return IAggregateFunction::getStateType();
     }
@@ -939,26 +935,9 @@ public:
         this->data(place).set.merge(this->data(rhs).set);
     }
 
-    [[nodiscard]] bool canIntersect() const override { return detail::IntersectableSet<typename Data::Set>; }
-
-    bool intersect(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const override
-    {
-        if constexpr (detail::IntersectableSet<typename Data::Set>)
-        {
-            auto & set = this->data(place).set;
-            set.intersect(this->data(rhs).set);
-            return set.size() > 0;
-        }
-        else
-            return IAggregateFunction::intersect(place, rhs, arena);
-    }
-
     [[nodiscard]] bool isAbleToParallelizeMerge() const override { return is_able_to_parallelize_merge; }
     [[nodiscard]] bool canOptimizeEqualKeysRanges() const override { return !is_able_to_parallelize_merge; }
-    [[nodiscard]] AggregateFunctionRowSelection getRowSelection() const override
-    {
-        return {.kind = AggregateFunctionRowSelection::Kind::DistinctRows};
-    }
+    [[nodiscard]] bool ignoresRepeatedValues() const override { return true; }
 
     bool isLargeMergePair(ConstAggregateDataPtr __restrict place, ConstAggregateDataPtr __restrict rhs) const override
     {
@@ -1116,7 +1095,7 @@ private:
 
 public:
     explicit AggregateFunctionUniqVariadic(const DataTypes & arguments)
-        : IAggregateFunctionDataHelper<Data, AggregateFunctionUniqVariadic<Data>>(arguments, {}, make_intrusive<DataTypeUInt64>())
+        : IAggregateFunctionDataHelper<Data, AggregateFunctionUniqVariadic<Data>>(arguments, {}, std::make_shared<DataTypeUInt64>())
     {
         if (argument_is_tuple)
             num_args = typeid_cast<const DataTypeTuple &>(*arguments[0]).getElements().size();
@@ -1145,7 +1124,7 @@ public:
     [[nodiscard]] DataTypePtr getStateType() const override
     {
         if constexpr (is_uniques_hash_set)
-            return make_intrusive<DataTypeAggregateFunction>(this->shared_from_this(), this->argument_types, this->parameters, 1);
+            return std::make_shared<DataTypeAggregateFunction>(this->shared_from_this(), this->argument_types, this->parameters, 1);
         else
             return IAggregateFunction::getStateType();
     }
@@ -1232,20 +1211,6 @@ public:
         this->data(place).set.merge(this->data(rhs).set);
     }
 
-    [[nodiscard]] bool canIntersect() const override { return detail::IntersectableSet<typename Data::Set>; }
-
-    bool intersect(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const override
-    {
-        if constexpr (detail::IntersectableSet<typename Data::Set>)
-        {
-            auto & set = this->data(place).set;
-            set.intersect(this->data(rhs).set);
-            return set.size() > 0;
-        }
-        else
-            return IAggregateFunction::intersect(place, rhs, arena);
-    }
-
     [[nodiscard]] bool isAbleToParallelizeMerge() const override { return is_able_to_parallelize_merge; }
     [[nodiscard]] size_t getEstimatedMergeWork(ConstAggregateDataPtr place) const override
     {
@@ -1254,10 +1219,7 @@ public:
         return 0;
     }
     [[nodiscard]] bool canOptimizeEqualKeysRanges() const override { return !is_able_to_parallelize_merge; }
-    [[nodiscard]] AggregateFunctionRowSelection getRowSelection() const override
-    {
-        return {.kind = AggregateFunctionRowSelection::Kind::DistinctRows};
-    }
+    [[nodiscard]] bool ignoresRepeatedValues() const override { return true; }
 
     [[nodiscard]] bool isParallelizeMergePrepareNeeded() const override { return is_parallelize_merge_prepare_needed; }
 
