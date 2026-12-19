@@ -4,6 +4,7 @@
 # Insert, update, delete, optimize, drop partition and expire_snapshots commits write the statistics of their snapshot.
 # A union commit replaces the parent's statistics entry and keeps its file: in `counts` lines, keeping the parent entry
 # makes the entry count grow with the snapshot count.
+# An insert whose statistics file fails to write commits without statistics, keeping the parent's entry and file.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -97,3 +98,9 @@ metadata=$(find "${WORK_DIR}/t_insert/metadata/" -name '*.metadata.json' | sort 
 echo "statistics entries: $(local_query "SELECT length(JSONExtractArrayRaw(json, 'statistics')) FROM file('${metadata}', 'JSONAsString')")"
 echo "statistics files: $(find "${WORK_DIR}/t_insert/metadata/" -name '*.stats' | wc -l)"
 stats t_insert "${NAMES}"
+
+echo "a failed write of the statistics file keeps the parent's entry and file, and the insert commits"
+run t_failed_write "INSERT INTO t_failed_write $(values 0 1000);"
+run t_failed_write "SYSTEM ENABLE FAILPOINT iceberg_writes_lose_statistics_write_response; INSERT INTO t_failed_write $(values 1000 1000);"
+stats t_failed_write "${NAMES}"
+counts t_failed_write
