@@ -66,7 +66,18 @@ public:
 
     LoadTaskPtr startupDatabaseAsync(AsyncLoader & async_loader, LoadJobSet startup_after, LoadingStrictnessLevel mode) override;
 
+    void waitTablesStarted(ContextPtr local_context, const DatabaseOnDisk::FilterByNameFunction & filter_by_table_name, bool no_throw) const override;
     DatabaseTablesIteratorPtr getTablesIterator(ContextPtr local_context, const DatabaseOnDisk::FilterByNameFunction & filter_by_table_name, bool skip_not_loaded) const override;
+    DatabaseTablesIteratorPtr getTablesIteratorWithHint(
+        ContextPtr local_context,
+        const DatabaseOnDisk::FilterByNameFunction & filter_by_table_name,
+        bool skip_not_loaded,
+        const TablesFilter & tables_filter) const override;
+    std::vector<LightWeightTableDetails> getLightweightTablesIteratorWithHint(
+        ContextPtr local_context,
+        const DatabaseOnDisk::FilterByNameFunction & filter_by_table_name,
+        bool skip_not_loaded,
+        const TablesFilter & tables_filter) const override;
     DatabaseDetachedTablesSnapshotIteratorPtr getDetachedTablesIterator(
         ContextPtr local_context, const DatabaseOnDisk::FilterByNameFunction & filter_by_table_name, bool skip_not_loaded) const override;
 
@@ -166,6 +177,9 @@ protected:
     std::unordered_map<String, ASTPtr> lazy_replicated_create_queries TSA_GUARDED_BY(mutex);
 
 private:
+    /// The tables matching the filter whose startup failed or was canceled, with that error.
+    [[nodiscard]] std::vector<std::pair<String, String>> getTablesFailedToStart(const FilterByNameFunction & filter_by_table_name) const;
+
     bool shouldLazyLoad(const ASTCreateQuery & query, const QualifiedTableName & name, LoadingStrictnessLevel mode) const;
     void loadTableLazy(
         ContextMutablePtr local_context,

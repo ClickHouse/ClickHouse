@@ -410,7 +410,12 @@ Strings DatabaseRemote::fetchTablesList(ContextPtr local_context, const String *
                     NameSet local_names;
                     std::vector<LightWeightTableDetails> local_tables;
                     if (wait_for_local_tables)
-                        local_tables = local_database->getLightweightTablesIterator(query_context);
+                    {
+                        /// As `system.tables` answers on the other replicas: a table that failed to load is listed, not rethrown.
+                        local_database->waitTablesStarted(query_context, {}, /* no_throw */ true);
+                        local_tables = local_database->getLightweightTablesIteratorWithHint(
+                            query_context, /* filter_by_table_name */ {}, /* skip_not_loaded */ true, /* tables_filter */ {});
+                    }
                     else
                     {
                         /// Name hints can run inside the load job of a table, so do not wait for tables to load here.

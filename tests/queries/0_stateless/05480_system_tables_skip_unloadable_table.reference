@@ -1,0 +1,124 @@
+Unexpected value of MergeTreeObjectSharedDataSerializationVersion: 'from_a_newer_version'
+ASYNC_LOAD_WAIT_FAILED
+ASYNC_LOAD_WAIT_FAILED
+ASYNC_LOAD_WAIT_FAILED
+ASYNC_LOAD_WAIT_FAILED
+ASYNC_LOAD_WAIT_FAILED
+2
+failed		\N	\N	1
+lazy	TableProxy	\N	\N	0
+FAILED
+alias	Alias
+alias_merge	Alias
+broken	
+broken_families	
+good	MergeTree
+merge	Merge
+mv	
+rmv	
+slow	Set
+source	
+good
+alias
+alias_merge
+broken
+broken_families
+good
+merge
+mv
+rmv
+slow
+source
+broken_in_default
+good_in_default
+1
+good	1
+alias_merge	x
+good	x
+merge	x
+slow	x
+alias_merge	x	0
+ts	[]
+overlay	broken	Alias
+overlay	broken_families	
+overlay	only_c	Alias
+overlay	source	
+overlay	broken
+overlay	broken_families
+overlay	only_c
+overlay	source
+overlay	only_c	y	String
+parts_columns	1
+projection_parts	0
+mutations	0
+replicas	0
+replication_queue	0
+projections	0
+data_skipping_indices	0
+constraints	0
+distribution_queue	0
+part_moves_between_shards	0
+graphite_retentions	0
+completions	1
+FAILED	1
+1
+10
+alias	Alias	\N	1	0
+alias_merge	Alias	\N	1	0
+broken		\N	1	1
+broken_families		\N	1	1
+good	MergeTree	1	0	0
+merge	Merge	\N	1	0
+mv		\N	1	1
+rmv		\N	1	1
+slow	Set	1000000	0	0
+source		\N	1	1
+root_cause	broken
+root_cause	broken_families
+root_cause	mv
+root_cause	rmv
+root_cause	source
+no_stack_trace	0
+no_engine	broken
+no_engine	broken_families
+no_engine	mv
+no_engine	rmv
+no_engine	source
+no_uuid	broken
+no_uuid	broken_families
+no_uuid	mv
+no_uuid	rmv
+no_uuid	source
+by_name	broken	\N
+default	broken_in_default		1
+default	good_in_default	MergeTree	0
+ordinary	.inner.metricfamilies.ts	ReplacingMergeTree	ts
+ordinary	.inner.mv	MergeTree	
+ordinary	.inner.recentsamples.ts	AggregatingMergeTree	ts
+ordinary	.inner.samples.ts		
+ordinary	.inner.tags.ts	ReplacingMergeTree	ts
+ordinary	mv		
+ordinary	src		
+ordinary	ts	TimeSeries	
+remote	alias	
+remote	alias_merge	Distributed
+remote	broken	
+remote	broken_families	
+remote	good	Distributed
+remote	merge	Distributed
+remote	mv	
+remote	rmv	
+remote	slow	Distributed
+remote	source	
+alias
+alias_merge
+broken
+broken_families
+good
+merge
+mv
+rmv
+slow
+source
+restricted	broken		
+restricted	mv		

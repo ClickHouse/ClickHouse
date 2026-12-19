@@ -64,6 +64,10 @@ public:
     void createTableRestoredFromBackup(const ASTPtr & create_table_query, ContextMutablePtr local_context, std::shared_ptr<IRestoreCoordination> restore_coordination, UInt64 timeout_ms) override;
 
     DatabaseTablesIteratorPtr getTablesIterator(ContextPtr context, const FilterByNameFunction & filter_by_table_name, bool skip_not_loaded) const override;
+    DatabaseTablesIteratorPtr getTablesIteratorWithHint(
+        ContextPtr context, const FilterByNameFunction & filter_by_table_name, bool skip_not_loaded, const TablesFilter & tables_filter) const override;
+    std::vector<LightWeightTableDetails> getLightweightTablesIteratorWithHint(
+        ContextPtr context, const FilterByNameFunction & filter_by_table_name, bool skip_not_loaded, const TablesFilter & tables_filter) const override;
 
     VectorWithMemoryTracking<String> getAllTableNames(ContextPtr context) const override;
 
@@ -102,6 +106,7 @@ public:
         LoadJobSet startup_after,
         LoadingStrictnessLevel mode) override;
     void waitTableStarted(const String & name) const override;
+    void waitTablesStarted(ContextPtr context, const FilterByNameFunction & filter_by_table_name, bool no_throw) const override;
     void waitDatabaseStarted() const override;
     void stopLoading() override;
     void checkMetadataFilenameAvailability(const String & table_name) const override;
@@ -128,6 +133,7 @@ public:
 
     bool isTableExist(const String & table_name, ContextPtr context) const override;
     StoragePtr tryGetTable(const String & table_name, ContextPtr context) const override;
+    void waitTablesStarted(ContextPtr context, const FilterByNameFunction & filter_by_table_name, bool no_throw) const override;
     DatabaseTablesIteratorPtr getTablesIterator(ContextPtr context, const FilterByNameFunction & filter_by_table_name, bool skip_not_loaded) const override;
     DatabaseTablesIteratorPtr getTablesIteratorWithHint(
         ContextPtr context, const FilterByNameFunction & filter_by_table_name, bool skip_not_loaded, const TablesFilter & tables_filter) const override;
@@ -152,6 +158,14 @@ protected:
 private:
     /// The name of the first source database that has the table visible to the caller, or an empty string.
     String findSourceDatabase(const String & table_name, ContextPtr context) const;
+
+    /// A table that failed to load or start up is listed only with `keep_failed`.
+    DatabaseTablesIteratorPtr getTablesIteratorImpl(
+        ContextPtr context,
+        const FilterByNameFunction & filter_by_table_name,
+        bool skip_not_loaded,
+        const TablesFilter & tables_filter,
+        bool keep_failed) const;
 
     const Strings source_databases;
 };

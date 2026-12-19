@@ -28,6 +28,11 @@ extern const SettingsBool use_iceberg_metadata_files_cache;
 extern const SettingsBool database_datalake_require_metadata_access;
 }
 
+namespace ErrorCodes
+{
+extern const int ASYNC_LOAD_WAIT_FAILED;
+}
+
 ColumnsDescription StorageSystemIcebergMetadataLogEntries::getColumnsDescription()
 {
     return ColumnsDescription{
@@ -187,6 +192,10 @@ void StorageSystemIcebergMetadataLogEntries::fillData(
         }
         catch (...)
         {
+            /// A table that failed to load or start up.
+            if (getCurrentExceptionCode() == ErrorCodes::ASYNC_LOAD_WAIT_FAILED)
+                continue;
+
             if (rethrow_table_exception)
                 throw;
 

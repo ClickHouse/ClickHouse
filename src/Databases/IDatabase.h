@@ -117,6 +117,9 @@ public:
 
     [[nodiscard]] virtual UUID uuid() const { return UUIDHelpers::Nil; }
 
+    /// For an entry without a storage object: the error of a table that failed to load or start up.
+    [[nodiscard]] virtual String loadingError() const { return {}; }
+
     [[nodiscard]] const String & databaseName() const { chassert(!database_name.empty()); return database_name; }
 
 protected:
@@ -354,6 +357,16 @@ public:
     /// Wait for all tables to be loaded and started up. If `skip_not_loaded` is true, then not yet loaded or not yet started up (at the moment of iterator creation) tables are excluded.
     virtual DatabaseTablesIteratorPtr getTablesIterator(ContextPtr context, const FilterByNameFunction & filter_by_table_name = {}, bool skip_not_loaded = false) const = 0; /// NOLINT
 
+    /// Waits for the tables matching the filter to be started up. With `no_throw`, a load or startup failure is not rethrown.
+    virtual void waitTablesStarted(ContextPtr /*context*/, const FilterByNameFunction & /*filter_by_table_name*/, bool /*no_throw*/) const {}
+
+    /// Like `getTablesIterator`, but skips a table that failed to load or start up instead of throwing. For reporting, e.g. system tables.
+    DatabaseTablesIteratorPtr getTablesIteratorSkippingFailed(ContextPtr context, const FilterByNameFunction & filter_by_table_name = {}) const
+    {
+        waitTablesStarted(context, filter_by_table_name, /* no_throw */ true);
+        return getTablesIterator(context, filter_by_table_name, /* skip_not_loaded */ true);
+    }
+
     /// Maps a table obtained from `getTablesIterator` to the storage a user-facing read must go
     /// through. For almost every database this is the very same storage, and the default
     /// implementation returns it unchanged.
@@ -373,6 +386,8 @@ public:
     /// Implementations that can push it down to an external catalog (e.g. DataLake) or look a
     /// table up by name (e.g. DatabaseWithOwnTablesBase) override this; the default only
     /// narrows the enumeration to the names the query can ask for.
+    /// Unlike `getTablesIterator`, with `skip_not_loaded` it also lists a table that failed to load or start up,
+    /// as an entry without a storage object (see `IDatabaseTablesIterator::loadingError`).
     virtual DatabaseTablesIteratorPtr getTablesIteratorWithHint(
         ContextPtr context,
         const FilterByNameFunction & filter_by_table_name,
@@ -399,6 +414,7 @@ public:
 
     /// Lightweight tables iterator with a TablesFilter hint. Default only narrows the
     /// enumeration to the names the query can ask for.
+    /// Like `getTablesIteratorWithHint`, with `skip_not_loaded` it also lists a table that failed to load or start up.
     virtual std::vector<LightWeightTableDetails> getLightweightTablesIteratorWithHint(
         ContextPtr context,
         const FilterByNameFunction & filter_by_table_name,
