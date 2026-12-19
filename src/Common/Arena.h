@@ -10,6 +10,7 @@
 #include <Common/memcpySmall.h>
 #include <base/getPageSize.h>
 #include <base/arithmeticOverflow.h>
+#include <base/MemorySanitizer.h>
 
 #if __has_include(<sanitizer/asan_interface.h>) && defined(ADDRESS_SANITIZER)
 #   include <sanitizer/asan_interface.h>
@@ -377,6 +378,29 @@ public:
         char * res = alignedAlloc(size, alignment);
         memcpy(res, data, size);
         return res;
+    }
+
+    /// Invalidates all allocations and resets `used_bytes` to zero.
+    /// Keeps `head` if its size does not exceed the initial `MemoryChunk` size, and frees larger chunks.
+    void clear()
+    {
+        head.prev.reset();
+
+        const size_t max_kept_size = roundUpToPageSize(std::max<size_t>(initial_size, 1), page_size);
+        if (!head.empty() && head.size() <= max_kept_size)
+        {
+            head.pos = head.begin;
+            ASAN_POISON_MEMORY_REGION(head.begin, head.size());
+            __msan_poison(head.begin, head.size());
+            allocated_bytes = head.size();
+        }
+        else
+        {
+            head = MemoryChunk();
+            allocated_bytes = 0;
+        }
+
+        used_bytes = 0;
     }
 
     /// Size of all MemoryChunks in bytes.
