@@ -1,0 +1,19 @@
+2024-02-29	1
+2024-03-01	1
+2024-02-29	1
+2024-03-01	1
+1
+The INSERT sets the time zone	1
+202403	2
+A folded time zone	202403	2
+A folded time zone, a range	2
+A folded time zone, DISTINCT	[202403]
+202404	1
+2024-03-01	2
+2024-03-04 00:00:00
+2024-03-04 00:00:00
+2024-03-04
+2024-03-04
+{"CAST(t, \'Date\')":"2024-03-01"}	1
+{"CAST(t, \'Date\')":"2024-03-01"}	1
+{"CAST(t, \'DATE\')":"2024-03-01"}	1

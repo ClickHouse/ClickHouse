@@ -722,7 +722,8 @@ void applyActionsToSortDescription(
 std::optional<UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, const ActionsDAG::Node *>> resolveMatchedInputs(
     const MatchedTrees::Matches & matches,
     const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> & allowed_inputs,
-    const ActionsDAG::NodeRawConstPtrs & nodes)
+    const ActionsDAG::NodeRawConstPtrs & nodes,
+    const UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, const ActionsDAG::Node *> * substitutions)
 {
     struct Frame
     {
@@ -758,6 +759,14 @@ std::optional<UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, const Act
                         stack.pop();
                         continue;
                     }
+                }
+
+                /// The caller computes the node another way, so its children are not needed.
+                if (substitutions && substitutions->contains(frame.node))
+                {
+                    visited.insert(frame.node);
+                    stack.pop();
+                    continue;
                 }
             }
 

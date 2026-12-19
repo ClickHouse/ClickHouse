@@ -3,6 +3,7 @@
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
+#include <Processors/QueryPlan/Optimizations/projectionDayKeys.h>
 #include <Processors/QueryPlan/Optimizations/projectionsCommon.h>
 #include <Storages/MergeTree/WhatIf/HypotheticalProjection.h>
 #include <Columns/ColumnConst.h>
@@ -27,6 +28,7 @@
 #include <Processors/Sources/NullSource.h>
 
 #include <AggregateFunctions/AggregateFunctionCount.h>
+#include <Analyzer/ConstantNode.h>
 #include <Analyzer/JoinNode.h>
 #include <Analyzer/QueryNode.h>
 
@@ -62,6 +64,7 @@ namespace Setting
 {
     extern const SettingsBool force_optimize_projection;
     extern const SettingsMaxThreads max_threads;
+    extern const SettingsBool optimize_use_projection_day_keys;
     extern const SettingsBool prefer_optimize_projection;
     extern const SettingsString preferred_optimize_projection_name;
     extern const SettingsBool use_statistics_for_min_max_aggregation;
@@ -296,11 +299,26 @@ struct AggregateProjectionInfo
     /// the keys under the names of the columns of the projection part, they are not outputs of before_aggregation
     ActionsDAG::NodeRawConstPtrs keys;
     AggregateDescriptions aggregates;
+    /// Whether a key has a constant that the analysis folded from an expression, such as a time zone argument
+    /// `if(cond, 'America/New_York', 'UTC')`. The expression can give another value in the `INSERT` that computed the part.
+    bool keys_have_folded_constants = false;
 
     /// A context copy from interpreter which was used for analysis.
     /// Just in case it is used by some function.
     ContextPtr context;
 };
+
+static bool hasFoldedConstant(const IQueryTreeNode & node)
+{
+    if (const auto * constant = node.as<ConstantNode>())
+        return constant->hasSourceExpression();
+
+    for (const auto & child : node.getChildren())
+        if (child && hasFoldedConstant(*child))
+            return true;
+
+    return false;
+}
 
 /// Get required info from aggregate projection.
 /// Ideally, this should be pre-calculated and stored inside ProjectionDescription.
@@ -316,6 +334,7 @@ static AggregateProjectionInfo getAggregatingProjectionInfo(
     info.context = projection_planner.getContext();
     info.before_aggregation = projection_planner.buildBeforeAggregationActions(info.keys);
     info.aggregates = projection_planner.getAggregates();
+    info.keys_have_folded_constants = hasFoldedConstant(projection_planner.getQueryTree()->as<QueryNode &>().getGroupBy());
 
     /// Add part/partition virtual columns to projection aggregation keys.
     /// We can do it because projection is stored for every part separately.
@@ -489,7 +508,8 @@ static std::optional<ActionsDAG> analyzeAggregateProjection(
     const DAGIndex & query_index,
     const Names & keys,
     const AggregateDescriptions & aggregates,
-    size_t max_set_size_for_match)
+    size_t max_set_size_for_match,
+    const ContextPtr & query_context)
 {
     auto proj_index = buildDAGIndex(*info.before_aggregation);
 
@@ -539,16 +559,26 @@ static std::optional<ActionsDAG> analyzeAggregateProjection(
         if (!VirtualColumnUtils::isDeterministicInScopeOfQuery(node))
             return {};
 
+    /// A function of a calendar day, such as `CAST(t AS Date)` or `toStartOfMonth(t)`, does not have to be a function of
+    /// the keys as it is written: a key that is the day of `t`, such as `toStartOfDay(t)`, is enough to compute it.
+    FunctionsOfDayFromKeys functions_of_day;
+    /// The day keys are computed with the settings of the `INSERT`: a folded constant in a key, such as its time zone argument,
+    /// could have another value there, and the analysis cannot tell it from a literal by the actions.
+    if (query_context->getSettingsRef()[Setting::optimize_use_projection_day_keys] && !info.keys_have_folded_constants)
+        functions_of_day = computeFunctionsOfDayFromKeys(*query.dag, matches, info.keys, query_context);
+
     /// Here we want to match query keys with projection keys.
     /// Query key can be any expression depending on projection keys.
-    auto new_inputs = resolveMatchedInputs(matches, proj_key_nodes, query_key_nodes);
+    auto new_inputs = resolveMatchedInputs(matches, proj_key_nodes, query_key_nodes, &functions_of_day.substitutions);
     if (!new_inputs)
         return {};
 
     for (auto & [_, proj_key_node] : *new_inputs)
         proj_key_node = proj_key_outputs.at(proj_key_node);
 
-    auto proj_dag = ActionsDAG::foldActionsByProjection(*new_inputs, query_key_nodes);
+    new_inputs->insert(functions_of_day.inputs.begin(), functions_of_day.inputs.end());
+
+    auto proj_dag = ActionsDAG::foldActionsByProjection(*new_inputs, query_key_nodes, functions_of_day.substitutions);
     appendAggregateFunctions(proj_dag, aggregates, *matched_aggregates);
     return proj_dag;
 }
@@ -867,7 +897,7 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
     {
         const auto * projection = &*(metadata->minmax_count_projection);
         auto info = getAggregatingProjectionInfo(*projection, *metadata, context, key_virtual_columns);
-        if (auto proj_dag = analyzeAggregateProjection(info, dag, query_index, keys, aggregates, max_set_size_for_match))
+        if (auto proj_dag = analyzeAggregateProjection(info, dag, query_index, keys, aggregates, max_set_size_for_match, context))
         {
             AggregateProjectionCandidate candidate{.info = std::move(info), .dag = std::move(*proj_dag)};
             candidate.has_filter = (dag.filter_node != nullptr);
@@ -931,7 +961,7 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
                 dag.filter_node = buildResidualFilterNode(original_filter, projection->where_clause_ast, *dag.dag);
 
             auto info = getAggregatingProjectionInfo(*projection, *metadata, context, key_virtual_columns);
-            if (auto proj_dag = analyzeAggregateProjection(info, dag, query_index, keys, aggregates, max_set_size_for_match))
+            if (auto proj_dag = analyzeAggregateProjection(info, dag, query_index, keys, aggregates, max_set_size_for_match, context))
             {
                 AggregateProjectionCandidate candidate{.info = std::move(info), .dag = std::move(*proj_dag)};
                 candidate.projection = projection;
@@ -1015,7 +1045,7 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
             dag.filter_node = buildResidualFilterNode(original_filter, projection->where_clause_ast, *dag.dag);
 
         auto info = getAggregatingProjectionInfo(*projection, *metadata, context, key_virtual_columns);
-        if (auto proj_dag = analyzeAggregateProjection(info, dag, query_index, keys, aggregates, max_set_size_for_match))
+        if (auto proj_dag = analyzeAggregateProjection(info, dag, query_index, keys, aggregates, max_set_size_for_match, context))
         {
             AggregateProjectionCandidate candidate{.info = std::move(info), .dag = std::move(*proj_dag)};
             candidate.projection = projection;
