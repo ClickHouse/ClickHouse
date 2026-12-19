@@ -491,7 +491,7 @@ void StatementGenerator::generateNextCreateFunction(RandomGenerator & rg, Create
     /// REPLACE FUNCTION syntax is not yet supported
     cf->set_create_opt(replace ? CreateReplaceOption::CreateOrReplace : CreateReplaceOption::Create);
     next.name = replace ? rg.pickRandomly(this->functions) : rg.nextIdentifier("f", this->function_counter++, fc.allow_nasty_identifiers);
-    next.nargs = std::min(this->fc.max_width - this->width, rg.randomInt<uint32_t>(1, fc.max_columns));
+    next.nargs = std::min(this->remainingWidth(), rg.randomInt<uint32_t>(1, fc.max_columns));
     next.is_deterministic = rg.nextBool();
     /// If this function is later called by an oracle, then don't call it
     this->allow_not_deterministic = !next.is_deterministic;
@@ -1631,7 +1631,9 @@ void StatementGenerator::generateInsertToTable(
 
 void StatementGenerator::generateNextInsert(RandomGenerator & rg, const bool in_parallel, Insert * ins)
 {
-    const SQLTable & t = rg.pickRandomly(filterCollection<SQLTable>(attached_tables));
+    /// A few times pick any table, to keep the failing paths covered
+    const bool insertable = rg.nextMediumNumber() > 5 && collectionHas<SQLTable>(insertable_tables);
+    const SQLTable & t = rg.pickRandomly(filterCollection<SQLTable>(insertable ? insertable_tables : attached_tables));
 
     generateInsertToTable(rg, t, in_parallel, std::nullopt, ins);
     if (ins->tof().has_tfunc() && rg.nextSmallNumber() < 4)
@@ -1699,9 +1701,10 @@ void StatementGenerator::generateUptDelWhere(RandomGenerator & rg, const SQLTabl
 }
 
 void StatementGenerator::generateUpdateSets(
-    RandomGenerator & rg, const SQLTable & t, UpdateSet * first, std::function<UpdateSet *()> add_next)
+    RandomGenerator & rg, const SQLTable & t, UpdateSet * first, std::function<UpdateSet *()> add_next, const bool keep_count)
 {
-    flatTableColumnPath(flat_tuple | flat_nested, t.cols, [](const SQLColumn &) { return true; });
+    flatTableColumnPath(
+        flat_tuple | flat_nested, t.cols, [&](const SQLColumn & c) { return !keep_count || c.special == ColumnSpecial::NONE; });
     if (this->entries.empty())
     {
         first->mutable_col()->mutable_col()->set_column("c0");
@@ -1779,10 +1782,10 @@ void StatementGenerator::maybeSinglePartition(RandomGenerator & rg, const SQLTab
     }
 }
 
-void StatementGenerator::generateNextUpdate(RandomGenerator & rg, const SQLTable & t, Update * upt)
+void StatementGenerator::generateNextUpdate(RandomGenerator & rg, const SQLTable & t, Update * upt, const bool keep_count)
 {
     maybeSinglePartition(rg, t, upt);
-    generateUpdateSets(rg, t, upt->mutable_update(), [&]() { return upt->add_other_updates(); });
+    generateUpdateSets(rg, t, upt->mutable_update(), [&]() { return upt->add_other_updates(); }, keep_count);
     generateUptDelWhere(rg, t, upt->mutable_where()->mutable_expr()->mutable_expr());
 }
 
@@ -1793,7 +1796,7 @@ void StatementGenerator::generateNextDelete(RandomGenerator & rg, const SQLTable
 }
 
 template <typename T>
-void StatementGenerator::generateNextUpdateOrDeleteOnTable(RandomGenerator & rg, const SQLTable & t, T * st)
+void StatementGenerator::generateNextUpdateOrDeleteOnTable(RandomGenerator & rg, const SQLTable & t, T * st, const bool keep_count)
 {
     t.setName(st->mutable_est(), false);
     setClusterClause(rg, t.getCluster(), st->mutable_cluster());
@@ -1803,7 +1806,7 @@ void StatementGenerator::generateNextUpdateOrDeleteOnTable(RandomGenerator & rg,
     }
     else
     {
-        generateNextUpdate(rg, t, st->mutable_upt());
+        generateNextUpdate(rg, t, st->mutable_upt(), keep_count);
     }
     if (rg.nextSmallNumber() < 3)
     {
@@ -2700,12 +2703,11 @@ std::optional<String> StatementGenerator::pickAttachOrDetachObject(RandomGenerat
 
 void StatementGenerator::generateAttach(RandomGenerator & rg, Attach * att)
 {
-    const std::optional<String> cluster = pickAttachOrDetachObject(rg, true, att);
+    /// Sometimes target an attached object, `IF NOT EXISTS` makes it a no-op
+    const bool pick_attached = SQLMask[static_cast<size_t>(SQLOp::Detach)] && rg.nextSmallNumber() < 2;
+    const std::optional<String> cluster = pickAttachOrDetachObject(rg, !pick_attached, att);
 
-    if (rg.nextSmallNumber() < 2)
-    {
-        att->set_uuid(rg.nextUUID());
-    }
+    att->set_if_not_exists(pick_attached || rg.nextSmallNumber() < 3);
     setClusterClause(rg, cluster, att->mutable_cluster());
     /* Not generating AS REPLICATED because it's not well supported
     if (att->sobject() != SQLObject::DATABASE && rg.nextSmallNumber() < 3)
@@ -2723,6 +2725,7 @@ void StatementGenerator::generateDetach(RandomGenerator & rg, Detach * det)
     setClusterClause(rg, pickAttachOrDetachObject(rg, false, det), det->mutable_cluster());
     det->set_permanently(det->sobject() != SQLObject::DATABASE && rg.nextSmallNumber() < 4);
     det->set_sync(rg.nextSmallNumber() < 4);
+    det->set_if_exists(rg.nextSmallNumber() < 3);
     if (rg.nextMediumNumber() < 6)
     {
         generateSettingValues(rg, formatSettings, det->mutable_setting_values());
@@ -2925,7 +2928,17 @@ void StatementGenerator::generateNextSystemStatement(RandomGenerator & rg, const
         {3, [&] { sc->set_drop_index_uncompressed_cache(true); }},
         {3, [&] { sc->set_drop_mmap_cache(true); }},
         {3, [&] { sc->set_drop_page_cache(true); }},
-        {3, [&] { sc->set_drop_schema_cache(true); }},
+        {3,
+         [&]
+         {
+             sc->set_drop_schema_cache(true);
+             if (rg.nextBool())
+             {
+                 std::uniform_int_distribution<uint32_t> storage_range(1, static_cast<uint32_t>(SystemCommand::SchemaCacheStorage_MAX));
+
+                 sc->set_schema_cache_storage(static_cast<SystemCommand_SchemaCacheStorage>(storage_range(rg.generator)));
+             }
+         }},
         {3, [&] { sc->set_drop_s3_client_cache(true); }},
         {3, [&] { sc->set_flush_async_insert_queue(true); }},
         {3, [&] { sc->set_sync_filesystem_cache(true); }},
@@ -3046,6 +3059,7 @@ void StatementGenerator::generateNextSystemStatement(RandomGenerator & rg, const
         {3, [&] { sc->set_drop_paimon_metadata_cache(true); }},
         {3, [&] { sc->set_drop_point_in_polygon_cache(true); }},
         {3, [&] { sc->set_drop_avro_schema_cache(true); }},
+        {3, [&] { sc->set_drop_ai_call_result_cache(true); }},
         {3 * static_cast<uint32_t>(!fc.disks.empty()), [&] { sc->set_drop_disk_metadata_cache(rg.pickRandomly(fc.disks).name); }},
         {3 * static_cast<uint32_t>(supports_cloud_features || fc.has_distributed_cache),
          [&]
@@ -3597,10 +3611,30 @@ void StatementGenerator::generateNextKill(RandomGenerator & rg, Kill * kil)
     BinaryExpr * bexpr = kil->mutable_where()->mutable_expr()->mutable_expr()->mutable_comp_expr()->mutable_binary_expr();
 
     bexpr->set_op(BinaryOperator::BINOP_EQ);
-    bexpr->mutable_lhs()->mutable_comp_expr()->mutable_expr_stc()->mutable_col()->mutable_path()->mutable_col()->set_column("mutation_id");
-    bexpr->mutable_rhs()->mutable_lit_val()->set_string_lit(fc.getRandomMutation(rg.nextInFullRange()));
+    if (rg.nextSmallNumber() < 4)
+    {
+        /// Roll back every running transaction, the session's own too, or look up an unknown one
+        const bool running = rg.nextBool();
 
-    kil->set_command(Kill_KillEnum_MUTATION);
+        bexpr->mutable_lhs()->mutable_comp_expr()->mutable_expr_stc()->mutable_col()->mutable_path()->mutable_col()->set_column(
+            running ? "state" : "tid_hash");
+        if (running)
+        {
+            bexpr->mutable_rhs()->mutable_lit_val()->set_string_lit("RUNNING");
+        }
+        else
+        {
+            bexpr->mutable_rhs()->mutable_lit_val()->mutable_int_lit()->set_uint_lit(rg.nextRandomUInt64());
+        }
+        kil->set_command(Kill_KillEnum_TRANSACTION);
+    }
+    else
+    {
+        bexpr->mutable_lhs()->mutable_comp_expr()->mutable_expr_stc()->mutable_col()->mutable_path()->mutable_col()->set_column(
+            "mutation_id");
+        bexpr->mutable_rhs()->mutable_lit_val()->set_string_lit(fc.getRandomMutation(rg.nextInFullRange()));
+        kil->set_command(Kill_KillEnum_MUTATION);
+    }
     if (rg.nextSmallNumber() < 3)
     {
         std::uniform_int_distribution<uint32_t> opt_range(1, static_cast<uint32_t>(Kill::KillOption_MAX));
@@ -4063,6 +4097,11 @@ void StatementGenerator::attachOrDetachObject(const String & tkey, const DetachS
 
         if constexpr (std::is_same_v<T, std::shared_ptr<SQLDatabase>>)
         {
+            if (status == DetachStatus::ATTACHED && obj->isAttached())
+            {
+                /// A no-op `ATTACH DATABASE IF NOT EXISTS`, it must not reattach the tables detached inside
+                return;
+            }
             obj->attached = status;
             for (auto & [_, table] : this->tables)
             {
