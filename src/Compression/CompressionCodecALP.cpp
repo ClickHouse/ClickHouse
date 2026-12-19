@@ -6,11 +6,13 @@
 #include <DataTypes/IDataType.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/IAST.h>
-#include <base/unaligned.h>
+#include <base/arithmeticOverflow.h>
 #include <base/sanitizer_defs.h>
+#include <base/unaligned.h>
+#include <Common/CacheLine.h>
 #include <Common/SipHash.h>
 #include <Common/StringUtils.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/TargetSpecific.h>
 
 #include <algorithm>
 #include <array>
@@ -134,10 +136,10 @@ class CompressionCodecALP final : public ICompressionCodec
 public:
     enum class Variant : UInt8
     {
-        DEFAULT = 0, // No explicit argument, behaves as AUTO.
-        AUTO = 1, // Selects STD or RD per compress block based on the estimated compressed size.
-        STD = 2, // Standard ALP variant with decimal-based integerization.
-        RD = 3 // Real Doubles ALP variant with bit-split and dictionary encoding of the high bits.
+        DEFAULT = 0, /// No explicit argument, behaves as AUTO.
+        AUTO = 1, /// Selects STD or RD per compress block based on the estimated compressed size.
+        STD = 2, /// Standard ALP variant with decimal-based integerization.
+        RD = 3 /// Real Doubles ALP variant with bit-split and dictionary encoding of the high bits.
     };
 
     explicit CompressionCodecALP(UInt8 float_width_, Variant variant_);
@@ -201,7 +203,7 @@ constexpr UInt8 ALP_RD_CUTTING_LIMIT = 16;
  * Limit the dictionary size to 8 entries (3 bits to encode the dictionary index).
  */
 constexpr UInt8 ALP_RD_MAX_DICT_BITS = 3;
-constexpr UInt8 ALP_RD_MAX_DICT_SIZE = (1 << ALP_RD_MAX_DICT_BITS); // 8
+constexpr UInt8 ALP_RD_MAX_DICT_SIZE = (1 << ALP_RD_MAX_DICT_BITS); /// 8
 
 /**
  * ALP RD header size in bytes: left bit-width (1) + dictionary size (1)
@@ -277,10 +279,14 @@ struct ALPFloatUtils
 
     static constexpr Float64 ROUND_MAGIC = (1ull << 51) + (1ull << 52);
 
+    /// For |x| < 2^51: `round(x) = bits(x + ROUND_MAGIC) - bits(ROUND_MAGIC)`, as doubles in [2^52, 2^53] are spaced by 1.
+    /// Avoids the `Float64` -> `Int64` conversion, which has no SIMD form before AVX-512.
+    static constexpr Float64 FAST_ENCODE_LIMIT = 1ull << 51;
+
     /// d = round(v * 10^e * 10^-f)
     static ALWAYS_INLINE Int64 encodeValue(Float32 value, UInt8 exponent, UInt8 fraction)
     {
-        return encodeValue(static_cast<Float64>(value), exponent, fraction); // the promotion is exact
+        return encodeValue(static_cast<Float64>(value), exponent, fraction); /// the promotion is exact
     }
 
     static Int64 encodeValue(Float64 value, UInt8 exponent, UInt8 fraction)
@@ -327,6 +333,25 @@ struct ALPUtils
      */
     static UInt8 calcRdRightBits(const UInt8 left_bits) { return static_cast<UInt8>(sizeof(T) * 8 - left_bits); }
 
+    /// Writes the positions of the set flags of a block, returns their count.
+    /// Exceptions are rare, so 8 flags without any are skipped at once.
+    static UInt32 collectExceptionIndices(const UInt8 * is_exception, UInt16 * exception_indices)
+    {
+        UInt32 count = 0;
+        for (UInt32 group = 0; group < ALP_BLOCK_MAX_FLOAT_COUNT; group += sizeof(UInt64))
+        {
+            if (unalignedLoad<UInt64>(is_exception + group) == 0)
+                continue;
+
+            for (UInt32 i = group; i < group + sizeof(UInt64); ++i)
+            {
+                exception_indices[count] = static_cast<UInt16>(i);
+                count += is_exception[i];
+            }
+        }
+        return count;
+    }
+
     /**
      * Write an unencoded block to the destination buffer.
      * Returns the pointer to the end of the written block.
@@ -342,19 +367,54 @@ struct ALPUtils
 
     /**
      * Decompress an unencoded block from the source buffer to the destination buffer.
-     * Updates the source and destination pointers to the end of the read and written data, respectively.
-     * Throws an exception if the source or destination buffers do not have enough space for the unencoded block.
+     * Returns the end of the block in the source buffer. Throws an exception if the source buffer does not have the whole block.
      */
-    static void
-    decompressUnencodedBlock(const char *& source, const char * source_end, char *& dest, const char * dest_end, const UInt16 float_count)
+    static const char * decompressUnencodedBlock(const char * source, const char * source_end, char * dest, const UInt16 float_count)
     {
         const size_t block_size = float_count * sizeof(T);
-        if (unlikely(source + block_size > source_end || dest + block_size > dest_end))
+        if (unlikely(source + block_size > source_end))
             throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress ALP-encoded data, incomplete uncompressed block");
 
         memcpy(dest, source, block_size);
-        source += block_size;
-        dest += block_size;
+        return source + block_size;
+    }
+
+    /// Writes the exceptions of a block as (index, value) pairs. Returns the end of the output.
+    static char * writeExceptions(const char * source, const UInt16 * exception_indices, const UInt32 exception_count, char * dest)
+    {
+        for (UInt32 i = 0; i < exception_count; ++i)
+        {
+            const UInt16 index = exception_indices[i];
+            unalignedStoreLittleEndian<UInt16>(dest, index);
+            unalignedStoreLittleEndian<T>(dest + sizeof(UInt16), unalignedLoadLittleEndian<T>(source + index * sizeof(T)));
+            dest += sizeof(UInt16) + sizeof(T);
+        }
+
+        return dest;
+    }
+
+    /// Reads the exceptions of a block and writes them over the decoded values at `dest`. Returns the end of the exceptions.
+    static const char *
+    readExceptions(const char * source, const UInt16 exception_count, char * dest, const UInt16 float_count, std::string_view codec_name)
+    {
+        for (UInt16 i = 0; i < exception_count; ++i)
+        {
+            const UInt16 exception_index = unalignedLoadLittleEndian<UInt16>(source);
+            const T exception_value = unalignedLoadLittleEndian<T>(source + sizeof(UInt16));
+            source += sizeof(UInt16) + sizeof(T);
+
+            if (unlikely(exception_index >= float_count))
+                throw Exception(
+                    ErrorCodes::CANNOT_DECOMPRESS,
+                    "Cannot decompress {}-encoded data, invalid exception index, index: {}, float count: {}",
+                    codec_name,
+                    exception_index,
+                    float_count);
+
+            unalignedStoreLittleEndian<T>(dest + exception_index * sizeof(T), exception_value);
+        }
+
+        return source;
     }
 };
 
@@ -362,73 +422,10 @@ template <FLOAT T>
 class ALPCodecEncoder
 {
 public:
-    ALPCodecEncoder() = default; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
+    /// Not `= default`: `ALPCodecEncoder<T>()` would then zero the block buffers for every chunk
+    ALPCodecEncoder() { } /// NOLINT(modernize-use-equals-default,hicpp-use-equals-default)
 
-    UInt32 encode(const char * source, const UInt32 source_size, char * dest)
-    {
-        if (source_size % sizeof(T) != 0)
-            throw Exception(
-                ErrorCodes::CANNOT_COMPRESS, "Cannot compress with ALP codec, data size {} is not aligned to {}", source_size, sizeof(T));
-
-        const UInt32 float_count = source_size / sizeof(T);
-
-        estimateParamCandidates(source, float_count, false);
-
-        return encodeBlocks(source, float_count, dest);
-    }
-
-    bool tryEncodeWithAuto(const char * source, const UInt32 source_size, char * dest, UInt32 & encoded_size)
-    {
-        if (source_size % sizeof(T) != 0)
-            throw Exception(
-                ErrorCodes::CANNOT_COMPRESS, "Cannot compress with ALP codec, data size {} is not aligned to {}", source_size, sizeof(T));
-
-        const UInt32 float_count = source_size / sizeof(T);
-
-        if (!estimateParamCandidates(source, float_count, true))
-            return false;
-
-        encoded_size = encodeBlocks(source, float_count, dest);
-
-        return true;
-    }
-
-private:
-    struct EncodingParams
-    {
-        UInt8 exponent;
-        UInt8 fraction;
-    };
-
-    struct EncodingException
-    {
-        UInt16 index;
-        T value;
-    };
-
-    struct BlockState
-    {
-        EncodingParams params;
-
-        alignas(ALP_BUFFER_ALIGNMENT) Int64 encoded_floats[ALP_BLOCK_MAX_FLOAT_COUNT];
-        UInt32 encoded_float_count;
-
-        alignas(ALP_BUFFER_ALIGNMENT) UInt64 bitpacked[ALP_BLOCK_MAX_FLOAT_COUNT];
-        UInt32 bitpacked_bytes;
-
-        UInt8 bits;
-        Int64 frame_of_reference;
-
-        EncodingException exceptions[ALP_BLOCK_MAX_FLOAT_COUNT];
-        UInt32 exceptions_count;
-    };
-
-    VectorWithMemoryTracking<EncodingParams> param_candidates;
-    /// `BlockState` contains tens of KiB of buffers (`encoded_floats`, `bitpacked`, `exceptions`) that
-    /// are overwritten by `encodeBlockToState` before being read. Default-initialization here would
-    /// zero them on every chunk on the compression hot path; skip it deliberately.
-    BlockState block; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
-
+    /// Encodes the blocks with the candidates of `estimateParamCandidates`. Returns the size of the output.
     UInt32 encodeBlocks(const char * source, UInt32 float_count, char * dest)
     {
         const char * dest_start = dest;
@@ -446,124 +443,157 @@ private:
         return static_cast<UInt32>(dest - dest_start);
     }
 
+private:
+    using Unsigned = ALPFloatTraits<T>::Unsigned;
+
+    struct EncodingParams
+    {
+        UInt8 exponent;
+        UInt8 fraction;
+
+        bool operator==(const EncodingParams &) const = default;
+    };
+
+    /// Range of the encoded values that are not exceptions (`min > max` if there a and the number of exceptions
+    struct EncodedRange
+    {
+        Int64 min;
+        Int64 max;
+        UInt32 exception_count;
+    };
+
+    struct BlockState
+    {
+        EncodingParams params;
+
+        alignas(ALP_BUFFER_ALIGNMENT) Int64 encoded_floats[ALP_BLOCK_MAX_FLOAT_COUNT];
+
+        UInt8 bits;
+        Int64 frame_of_reference;
+        UInt32 bitpacked_bytes;
+
+        UInt8 is_exception[ALP_BLOCK_MAX_FLOAT_COUNT];
+        UInt16 exception_indices[ALP_BLOCK_MAX_FLOAT_COUNT];
+        UInt32 exceptions_count;
+    };
+
+    std::array<EncodingParams, ALP_PARAMS_ESTIMATION_CANDIDATES> param_candidates;
+    UInt32 param_candidate_count = 0;
+    /// `BlockState` contains tens of KiB of buffers (`encoded_floats`, `exception_indices`) that
+    /// are overwritten by `encodeBlockToState` before being read. Default-initialization here would
+    /// zero them on every chunk on the compression hot path; skip it deliberately.
+    BlockState block; /// NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
+
     char * encodeBlock(const char * source, const UInt16 float_count, char * dest)
     {
-        encodeBlockToState(source, float_count);
+#if USE_X86_64_MULTITARGET_CODE
+        if (isArchSupported(TargetArch::x86_64_v4))
+            encodeBlockToState_x86_64_v4(source, float_count);
+        else
+#endif
+            encodeBlockToState(source, float_count);
 
-        // Check if encoding yields size reduction
+        /// Check if encoding yields size reduction
         const size_t total_encoded_size
             = ALP_BLOCK_HEADER_SIZE + block.bitpacked_bytes + block.exceptions_count * (sizeof(UInt16) + sizeof(T));
         const size_t total_unencoded_size = ALP_UNENCODED_BLOCK_HEADER_SIZE + float_count * sizeof(T);
-        if (total_encoded_size >= total_unencoded_size) // No compression gain
+        if (total_encoded_size >= total_unencoded_size) /// No compression gain
         {
-            *dest++ = ALP_UNENCODED_BLOCK_EXPONENT; // Unencoded block marker
+            *dest++ = ALP_UNENCODED_BLOCK_EXPONENT; /// Unencoded block marker
             return ALPUtils<T>::writeUnencoded(source, float_count, dest);
         }
 
-        // Exponent and Fraction Indices
+        /// Exponent and Fraction Indices
         *dest++ = block.params.exponent;
         *dest++ = block.params.fraction;
 
-        // Exception Count
+        /// Exception Count
         unalignedStoreLittleEndian<UInt16>(dest, static_cast<UInt16>(block.exceptions_count));
         dest += sizeof(UInt16);
 
-        // Encoding Bit-Width
+        /// Encoding Bit-Width
         *dest++ = block.bits;
 
-        // Frame of Reference Value
+        /// Frame of Reference Value
         unalignedStoreLittleEndian<Int64>(dest, block.frame_of_reference);
         dest += sizeof(Int64);
 
-        // Write Encoded Values
-        memcpy(dest, block.bitpacked, block.bitpacked_bytes);
+        /// Write Encoded Values, bit-packed straight into the output
+        Compression::FFOR::bitPack<ALP_BLOCK_MAX_FLOAT_COUNT>(
+            reinterpret_cast<const UInt64 *>(block.encoded_floats), reinterpret_cast<UInt64 *>(dest), block.bits, block.frame_of_reference);
         dest += block.bitpacked_bytes;
 
-        // Write Exceptions
-        for (UInt32 i = 0; i < block.exceptions_count; ++i)
-        {
-            const EncodingException & exception = block.exceptions[i];
-            unalignedStoreLittleEndian<UInt16>(dest, exception.index);
-            unalignedStoreLittleEndian<T>(dest + sizeof(UInt16), exception.value);
-            dest += sizeof(UInt16) + sizeof(T);
-        }
-
-        return dest;
+        return ALPUtils<T>::writeExceptions(source, block.exception_indices, block.exceptions_count, dest);
     }
 
-    const char * encodeBlockToState(const char * source, const UInt16 float_count)
+    void encodeBlockToState(const char * source, const UInt16 float_count)
     {
         block.params = selectBlockParams(source, float_count);
 
-        block.encoded_float_count = 0;
-        block.exceptions_count = 0;
-
-        Int64 min = std::numeric_limits<Int64>::max();
-        Int64 max = std::numeric_limits<Int64>::min();
-
-        for (UInt16 i = 0; i < float_count; ++i, source += sizeof(T))
+        /// A block out of the range of `tryEncodeValuesFast` is usually out of it from the start, so a few values are tried first
+        const UInt16 probe_count = std::min<UInt16>(float_count, 32);
+        if (!tryEncodeValuesFast(source, probe_count, block.params, block.encoded_floats, block.is_exception)
+            || !tryEncodeValuesFast(source, float_count, block.params, block.encoded_floats, block.is_exception))
         {
-            const T value = unalignedLoadLittleEndian<T>(source);
-            const Int64 value_enc = ALPFloatUtils::encodeValue(value, block.params.exponent, block.params.fraction);
-            const T value_dec = ALPFloatUtils::decodeValue<T>(value_enc, block.params.exponent, block.params.fraction);
-
-            block.encoded_floats[block.encoded_float_count++] = value_enc;
-
-            if (likely(value == value_dec))
+            for (UInt16 i = 0; i < float_count; ++i, source += sizeof(T))
             {
-                min = std::min(value_enc, min);
-                max = std::max(value_enc, max);
+                const T value = unalignedLoadLittleEndian<T>(source);
+                const Int64 value_enc = ALPFloatUtils::encodeValue(value, block.params.exponent, block.params.fraction);
+                const T value_dec = ALPFloatUtils::decodeValue<T>(value_enc, block.params.exponent, block.params.fraction);
+
+                block.encoded_floats[i] = value_enc;
+                block.is_exception[i] = value != value_dec;
             }
-            else
-                block.exceptions[block.exceptions_count++] = {i, value};
         }
 
-        block.frame_of_reference = min;
-        block.bits = calculateEncodeBits(min, max);
+        const EncodedRange range = findMinMax(block.encoded_floats, block.is_exception, float_count);
+
+        block.frame_of_reference = range.min;
+        block.bits = calculateEncodeBits(range.min, range.max);
         block.bitpacked_bytes = Compression::FFOR::calculateBitpackedBytes<ALP_BLOCK_MAX_FLOAT_COUNT>(block.bits);
 
-        // Fill exceptions positions with frame_of_reference value, it becomes zero after FOR encoding
+        std::fill(block.is_exception + float_count, block.is_exception + ALP_BLOCK_MAX_FLOAT_COUNT, 0);
+        block.exceptions_count = ALPUtils<T>::collectExceptionIndices(block.is_exception, block.exception_indices);
+
+        /// Fill exceptions positions with frame_of_reference value, it becomes zero after FOR encoding
         for (UInt32 i = 0; i < block.exceptions_count; ++i)
-            block.encoded_floats[block.exceptions[i].index] = block.frame_of_reference;
+            block.encoded_floats[block.exception_indices[i]] = block.frame_of_reference;
 
-        // Fill remaining positions with min value (if any), FFOR always encodes 1024 values even if block is partial
-        std::fill(
-            block.encoded_floats + block.encoded_float_count, block.encoded_floats + ALP_BLOCK_MAX_FLOAT_COUNT, block.frame_of_reference);
-
-        bitPackEncodedFloats();
-
-        return source;
+        /// Fill remaining positions with min value (if any), FFOR always encodes 1024 values even if block is partial
+        std::fill(block.encoded_floats + float_count, block.encoded_floats + ALP_BLOCK_MAX_FLOAT_COUNT, block.frame_of_reference);
     }
 
-    void bitPackEncodedFloats()
+#if USE_X86_64_MULTITARGET_CODE
+    /// `Float64` <-> `Int64` conversions don't vectorise on AVX2, so the block encoding is also compiled for AVX-512.
+    X86_64_V4_FUNCTION_SPECIFIC_ATTRIBUTE void encodeBlockToState_x86_64_v4(const char * source, const UInt16 float_count)
     {
-        const UInt64 * __restrict in = reinterpret_cast<const UInt64 *>(block.encoded_floats);
-        UInt64 * __restrict out = block.bitpacked;
-
-        Compression::FFOR::bitPack<ALP_BLOCK_MAX_FLOAT_COUNT>(in, out, block.bits, block.frame_of_reference);
+        [[clang::always_inline]] encodeBlockToState(source, float_count);
     }
+#endif
 
     EncodingParams selectBlockParams(const char * source, const UInt32 float_count)
     {
-        chassert(param_candidates.size() > 0);
-        if (param_candidates.size() == 1)
+        chassert(param_candidate_count > 0);
+        if (param_candidate_count == 1)
             return param_candidates[0];
 
-        // Sample up to ALP_PARAMS_ESTIMATION_SAMPLE_FLOATS values from the block for local parameter estimation.
-        // Evenly select sample values across the block and copy them into a temporary buffer for evaluation.
+        /// Sample up to ALP_PARAMS_ESTIMATION_SAMPLE_FLOATS values from the block for local parameter estimation.
+        /// Evenly select sample values across the block and copy them into a temporary buffer for evaluation.
         T sample[ALP_PARAMS_ESTIMATION_SAMPLE_FLOATS];
         const UInt32 sample_count = std::min<UInt32>(float_count, ALP_PARAMS_ESTIMATION_SAMPLE_FLOATS);
         const UInt32 sample_step = std::max(float_count / sample_count, 1u);
         for (UInt32 i = 0; i < sample_count; ++i)
             sample[i] = unalignedLoadLittleEndian<T>(&source[i * sample_step * sizeof(T)]);
+        const Float64 sample_max_magnitude = maxMagnitude(sample, sample_count);
 
         EncodingParams best_params = {0, 0};
         size_t best_size = std::numeric_limits<size_t>::max();
         bool is_prev_worse = false;
 
-        for (const auto & params : param_candidates)
+        for (UInt32 i = 0; i < param_candidate_count; ++i)
         {
-            const size_t estimated_size = estimateEncodedSize(sample, sample_count, params);
+            const EncodingParams params = param_candidates[i];
+            const size_t estimated_size = estimateEncodedSize(sample, sample_count, sample_max_magnitude, params);
             if (estimated_size < best_size)
             {
                 best_size = estimated_size;
@@ -575,7 +605,7 @@ private:
             else
             {
                 if (is_prev_worse)
-                    break; // Early stop if two consecutive candidates are worse
+                    break; /// Early stop if two consecutive candidates are worse
                 is_prev_worse = true;
             }
         }
@@ -583,17 +613,22 @@ private:
         return best_params;
     }
 
-    bool estimateParamCandidates(const char * source, const UInt32 float_count, bool is_auto_mode)
+public:
+    /// Selects the (exponent, fraction) candidates for `encodeBlocks` from samples of the data.
+    /// Returns false if `STD` is estimated to need too many bits per value: `AUTO` leaves such data to `RD`.
+    bool estimateParamCandidates(const char * source, const UInt32 float_count)
     {
         struct Estimation
         {
             EncodingParams params;
             UInt32 occurred_times;
         };
-        UnorderedMapWithMemoryTracking<UInt16, Estimation> estimations_map;
+        /// At most one per sample
+        std::array<Estimation, ALP_PARAMS_ESTIMATION_SAMPLES> estimations{};
+        UInt32 estimation_count = 0;
 
-        // Take ALP_PARAMS_ESTIMATION_SAMPLES samples from the entire column for global parameter estimation.
-        // Evenly select sample positions across the column.
+        /// Take ALP_PARAMS_ESTIMATION_SAMPLES samples from the entire column for global parameter estimation.
+        /// Evenly select sample positions across the column.
         const UInt32 sample_step = float_count > ALP_PARAMS_ESTIMATION_SAMPLES * ALP_PARAMS_ESTIMATION_SAMPLE_FLOATS
             ? (float_count - ALP_PARAMS_ESTIMATION_SAMPLE_FLOATS) / (ALP_PARAMS_ESTIMATION_SAMPLES - 1)
             : ALP_PARAMS_ESTIMATION_SAMPLE_FLOATS;
@@ -601,8 +636,9 @@ private:
         T sample[ALP_PARAMS_ESTIMATION_SAMPLE_FLOATS];
 
         size_t best_size = std::numeric_limits<size_t>::max();
+        EncodingParams previous_best_params = {0, 0};
 
-        // For each sample, brute-force over all valid (exponent, fraction) pairs to find the best parameters for that sample.
+        /// For each sample, brute-force over all valid (exponent, fraction) pairs to find the best parameters for that sample.
         for (UInt32 i = 0; i < ALP_PARAMS_ESTIMATION_SAMPLES; ++i)
         {
             const UInt32 sample_start_index = i * sample_step;
@@ -613,17 +649,29 @@ private:
             const UInt32 sample_float_count = std::min<UInt32>(ALP_PARAMS_ESTIMATION_SAMPLE_FLOATS, float_count - sample_start_index);
 
             for (UInt32 j = 0; j < sample_float_count; ++j, sample_pos += sizeof(T))
-                sample[j] = unalignedLoadLittleEndian<T>(sample_pos);
+            {
+                /// Arithmetic on denormals is slow. `Float32` denormal promoted to `Float64` is normal.
+                /// For `Float64`, replace them with NaN. Both are exceptions with any parameters, so the estimate is the same.
+                const T value = unalignedLoadLittleEndian<T>(sample_pos);
+                const bool is_denormal = !ALPFloatTraits<T>::IS_FLOAT32 && value != 0 && std::fabs(value) < std::numeric_limits<T>::min();
+                sample[j] = is_denormal ? std::numeric_limits<T>::quiet_NaN() : value;
+            }
+            const Float64 sample_max_magnitude = maxMagnitude(sample, sample_float_count);
 
             Estimation best_estimation = {{0, 0}, 0};
             size_t sample_best_size = std::numeric_limits<size_t>::max();
+
+            /// Start from the best pair of the previous sample. `+ 1` keeps an earlier pair of the same size eligible.
+            if (best_size <= ALPFloatTraits<T>::RD_SIZE_THRESHOLD_LIMIT)
+                sample_best_size = estimateEncodedSize(sample, sample_float_count, sample_max_magnitude, previous_best_params) + 1;
 
             for (UInt8 exponent = 0; exponent < ALPFloatTraits<T>::EXPONENT_COUNT; ++exponent)
             {
                 for (UInt8 fraction = 0; fraction <= exponent; ++fraction)
                 {
                     const Estimation estimation{{exponent, fraction}, 1};
-                    const size_t estimated_size = estimateEncodedSize(sample, sample_float_count, estimation.params);
+                    const size_t estimated_size
+                        = estimateEncodedSize(sample, sample_float_count, sample_max_magnitude, estimation.params, sample_best_size);
 
                     if (estimated_size < sample_best_size)
                     {
@@ -633,25 +681,22 @@ private:
                 }
             }
 
+            chassert(best_estimation.occurred_times == 1);
+            previous_best_params = best_estimation.params;
+
             /// Scale partial tail samples s.t. comparison against RD_SIZE_THRESHOLD_LIMIT below does not favour STD because the sample was short.
             best_size = std::min(best_size, sample_best_size * ALP_PARAMS_ESTIMATION_SAMPLE_FLOATS / sample_float_count);
 
-            const UInt16 key = static_cast<UInt16>((best_estimation.params.exponent << 8) | best_estimation.params.fraction);
-            auto it = estimations_map.find(key);
-            if (it != estimations_map.end())
-                ++(it->second.occurred_times);
+            const auto estimations_end = estimations.begin() + estimation_count;
+            const auto it = std::find_if(
+                estimations.begin(), estimations_end, [&](const Estimation & e) { return e.params == best_estimation.params; });
+            if (it != estimations_end)
+                ++it->occurred_times;
             else
-                estimations_map[key] = best_estimation;
+                estimations[estimation_count++] = best_estimation;
         }
 
-        if (is_auto_mode && best_size > ALPFloatTraits<T>::RD_SIZE_THRESHOLD_LIMIT)
-            return false;
-
-        // Sort estimations by occurred times desc, exponent asc, fraction asc
-        std::array<Estimation, ALP_PARAMS_ESTIMATION_SAMPLES> estimations{};
-        UInt32 estimation_count = 0;
-        for (const auto & [_, estimation] : estimations_map)
-            estimations[estimation_count++] = estimation;
+        /// Sort estimations by occurred times desc, exponent asc, fraction asc
         std::sort(
             estimations.begin(),
             estimations.begin() + estimation_count,
@@ -666,19 +711,107 @@ private:
                 return a.occurred_times > b.occurred_times;
             });
 
-        // Keep top ALP_PARAMS_ESTIMATION_CANDIDATES candidates
-        param_candidates.clear();
-        estimation_count = std::min(estimation_count, ALP_PARAMS_ESTIMATION_CANDIDATES);
-        for (UInt32 i = 0; i < estimation_count; ++i)
-            param_candidates.push_back(estimations[i].params);
+        /// Keep top ALP_PARAMS_ESTIMATION_CANDIDATES candidates
+        param_candidate_count = std::min(estimation_count, ALP_PARAMS_ESTIMATION_CANDIDATES);
+        for (UInt32 i = 0; i < param_candidate_count; ++i)
+            param_candidates[i] = estimations[i].params;
 
-        return true;
+        return best_size <= ALPFloatTraits<T>::RD_SIZE_THRESHOLD_LIMIT;
+    }
+
+private:
+    /// NaN is skipped
+    static Float64 maxMagnitude(const T * const source, const UInt32 float_count)
+    {
+        Float64 max_magnitude = 0;
+        for (UInt32 i = 0; i < float_count; ++i)
+            max_magnitude = std::max(max_magnitude, std::fabs(static_cast<Float64>(source[i])));
+        return max_magnitude;
+    }
+
+    /// Encodes the values without `Float64` <-> `Int64` conversions; a value that changes when decoded back is an exception.
+    /// Returns false if |v * 10^e * 10^-f| >= 2^51 for some value as the result is not exact then, see `FAST_ENCODE_LIMIT`.
+    template <typename Flag>
+    static ALWAYS_INLINE bool
+    tryEncodeValuesFast(const char * source, const UInt32 float_count, const EncodingParams & params, Int64 * encoded, Flag * is_exception)
+    {
+        const Float64 encode_exponent = ALPFloatUtils::EXPONENTS[params.exponent];
+        const Float64 encode_fraction = ALPFloatUtils::FRACTIONS[params.fraction];
+        const Float64 decode_exponent = ALPFloatUtils::EXPONENTS[params.fraction];
+        const Float64 decode_fraction = ALPFloatUtils::FRACTIONS[params.exponent];
+
+        bool is_out_of_range = false;
+        for (UInt32 i = 0; i < float_count; ++i, source += sizeof(T))
+        {
+            const T value = unalignedLoadLittleEndian<T>(source);
+            const Float64 scaled = static_cast<Float64>(value) * encode_exponent * encode_fraction;
+            const Float64 shifted = scaled + ALPFloatUtils::ROUND_MAGIC;
+            const T value_dec = static_cast<T>((shifted - ALPFloatUtils::ROUND_MAGIC) * decode_exponent * decode_fraction);
+
+            /// The subtraction can overflow for a value out of the range
+            encoded[i] = common::subIgnoreOverflow(std::bit_cast<Int64>(shifted), std::bit_cast<Int64>(ALPFloatUtils::ROUND_MAGIC));
+
+            /// NaN decodes to NaN and -0.0 to +0.0: both are exceptions, so the values are compared both ways
+            is_exception[i] = (value != value_dec) | (std::bit_cast<Unsigned>(value) != std::bit_cast<Unsigned>(value_dec));
+
+            /// False for NaN, which is an exception with any encoding
+            is_out_of_range |= std::abs(scaled) >= ALPFloatUtils::FAST_ENCODE_LIMIT;
+        }
+
+        return !is_out_of_range;
+    }
+
+    template <typename Flag>
+    static ALWAYS_INLINE EncodedRange findMinMax(const Int64 * encoded, const Flag * is_exception, const UInt32 float_count)
+    {
+        /// An exception is replaced with the identity of min/max, so that the loop has no branches
+        Int64 min = std::numeric_limits<Int64>::max();
+        Int64 max = std::numeric_limits<Int64>::min();
+        UInt32 exception_count = 0;
+        for (UInt32 i = 0; i < float_count; ++i)
+        {
+            min = std::min(min, is_exception[i] ? std::numeric_limits<Int64>::max() : encoded[i]);
+            max = std::max(max, is_exception[i] ? std::numeric_limits<Int64>::min() : encoded[i]);
+            exception_count += is_exception[i] != 0;
+        }
+
+        return {min, max, exception_count};
     }
 
     /**
-     * Estimate the encoded size in bits for a given set of parameters on a sample.
+     * The same range as `findEncodedRangeImpl`, without `Float64` <-> `Int64` conversions and branches.
+     * Exact only if |v * 10^e * 10^-f| < 2^51 for every value that is not NaN.
      */
-    static size_t estimateEncodedSize(const T * const source, const UInt32 float_count, const EncodingParams & params)
+    static EncodedRange findEncodedRangeFast(const T * const source, const UInt32 float_count, const EncodingParams & params)
+    {
+        chassert(float_count <= ALP_PARAMS_ESTIMATION_SAMPLE_FLOATS);
+
+        Int64 encoded[ALP_PARAMS_ESTIMATION_SAMPLE_FLOATS];
+        Int64 is_exception[ALP_PARAMS_ESTIMATION_SAMPLE_FLOATS];
+        [[maybe_unused]] const bool is_exact
+            = tryEncodeValuesFast(reinterpret_cast<const char *>(source), float_count, params, encoded, is_exception);
+        chassert(is_exact);
+
+        return findMinMax(encoded, is_exception, float_count);
+    }
+
+    static ALWAYS_INLINE EncodedRange
+    findEncodedRange(const T * const source, const UInt32 float_count, const Float64 max_magnitude, const EncodingParams & params)
+    {
+#if USE_X86_64_MULTITARGET_CODE
+        /// Faster than the bit trick below and exact for any values
+        if (isArchSupported(TargetArch::x86_64_v4))
+            return findEncodedRangeImpl_x86_64_v4(source, float_count, params);
+#endif
+
+        const Float64 max_scaled = max_magnitude * ALPFloatUtils::EXPONENTS[params.exponent] * ALPFloatUtils::FRACTIONS[params.fraction];
+        if (max_scaled < ALPFloatUtils::FAST_ENCODE_LIMIT)
+            return findEncodedRangeFast(source, float_count, params);
+
+        return findEncodedRangeImpl(source, float_count, params);
+    }
+
+    static EncodedRange findEncodedRangeImpl(const T * const source, const UInt32 float_count, const EncodingParams & params)
     {
         Int64 min = std::numeric_limits<Int64>::max();
         Int64 max = std::numeric_limits<Int64>::min();
@@ -699,18 +832,60 @@ private:
                 ++exception_count;
         }
 
-        const UInt8 bits = calculateEncodeBits(min, max);
-        const size_t total_size = float_count * bits + exception_count * ((sizeof(UInt16) + sizeof(T)) * 8);
-        return total_size;
+        return {min, max, exception_count};
+    }
+
+#if USE_X86_64_MULTITARGET_CODE
+    /// `Float64` <-> `Int64` conversions don't vectorise on AVX2, so the loop is also compiled for AVX-512.
+    X86_64_V4_FUNCTION_SPECIFIC_ATTRIBUTE static EncodedRange
+    findEncodedRangeImpl_x86_64_v4(const T * const source, const UInt32 float_count, const EncodingParams & params)
+    {
+        [[clang::always_inline]] return findEncodedRangeImpl(source, float_count, params);
+    }
+#endif
+
+    /**
+     * Estimate the encoded size in bits for a given set of parameters on a sample.
+     * Returns `size_limit` if half of the sample shows that the size cannot be smaller: the range and the exceptions only grow.
+     */
+    static ALWAYS_INLINE size_t estimateEncodedSize(
+        const T * const source,
+        const UInt32 float_count,
+        const Float64 max_magnitude,
+        const EncodingParams & params,
+        const size_t size_limit = std::numeric_limits<size_t>::max())
+    {
+        static constexpr size_t EXCEPTION_BITS = (sizeof(UInt16) + sizeof(T)) * 8;
+
+        /// Half of the sample is looked at first if that many exceptions are enough to reject the pair
+        const UInt32 half_count = float_count / 2;
+        const UInt32 head_count = size_limit <= half_count * EXCEPTION_BITS ? half_count : float_count;
+
+        EncodedRange range = findEncodedRange(source, head_count, max_magnitude, params);
+
+        if (head_count < float_count)
+        {
+            /// No bits until a value encodes, not the 64 bits of `calculateEncodeBits`
+            const UInt8 bits_lower_bound = range.min <= range.max ? calculateEncodeBits(range.min, range.max) : 0;
+            if (float_count * bits_lower_bound + range.exception_count * EXCEPTION_BITS >= size_limit)
+                return size_limit;
+
+            const EncodedRange tail = findEncodedRange(source + head_count, float_count - head_count, max_magnitude, params);
+            range.min = std::min(range.min, tail.min);
+            range.max = std::max(range.max, tail.max);
+            range.exception_count += tail.exception_count;
+        }
+
+        return float_count * calculateEncodeBits(range.min, range.max) + range.exception_count * EXCEPTION_BITS;
     }
 
     NO_SANITIZE_UNSIGNED_OVERFLOW
     static UInt8 calculateEncodeBits(const Int64 min_value, const Int64 max_value)
     {
         if (unlikely(min_value > max_value))
-            return sizeof(Int64) * 8; // Edge case when no values are encoded or overflow happened.
+            return sizeof(Int64) * 8; /// Edge case when no values are encoded or overflow happened.
 
-        // Cast to UInt64 to correctly handle the full Int64 range and potential overflow when values are close to the limits.
+        /// Cast to UInt64 to correctly handle the full Int64 range and potential overflow when values are close to the limits.
         const UInt64 diff = static_cast<UInt64>(max_value) - static_cast<UInt64>(min_value);
 
         const UInt8 bits = ALPUtils<T>::calculateBitWidth(diff);
@@ -722,7 +897,7 @@ template <FLOAT T>
 class ALPCodecDecoder
 {
 public:
-    explicit ALPCodecDecoder() = default;
+    ALPCodecDecoder() { } /// NOLINT(modernize-use-equals-default,hicpp-use-equals-default)
 
     UInt32 decode(const char * source, UInt32 source_size, char * dest, UInt32 uncompressed_size)
     {
@@ -737,7 +912,8 @@ public:
         {
             const UInt16 block_float_count
                 = static_cast<UInt16>(std::min<size_t>(ALP_BLOCK_MAX_FLOAT_COUNT, (dest_end - dest) / sizeof(T)));
-            decodeBlock(source, source_end, dest, dest_end, block_float_count);
+            source = decodeBlock(source, source_end, dest, block_float_count);
+            dest += block_float_count * sizeof(T);
         }
 
         if (source != source_end || dest != dest_end)
@@ -750,23 +926,20 @@ private:
     struct BlockState
     {
         alignas(ALP_BUFFER_ALIGNMENT) Int64 encoded[ALP_BLOCK_MAX_FLOAT_COUNT];
-        alignas(ALP_BUFFER_ALIGNMENT) UInt64 bitpacked[ALP_BLOCK_MAX_FLOAT_COUNT];
     };
 
     BlockState block;
 
-    void decodeBlock(const char *& source, const char * source_end, char *& dest, const char * dest_end, const UInt16 float_count)
+    /// Returns the end of the block in `source`
+    const char * decodeBlock(const char * source, const char * source_end, char * dest, const UInt16 float_count)
     {
         if (unlikely(source + ALP_UNENCODED_BLOCK_HEADER_SIZE > source_end))
             throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress ALP-encoded data, incomplete block header");
 
-        // Read exponent byte and check for unencoded block marker
+        /// Read exponent byte and check for unencoded block marker
         const UInt8 exponent = static_cast<UInt8>(*source++);
         if (exponent == ALP_UNENCODED_BLOCK_EXPONENT)
-        {
-            ALPUtils<T>::decompressUnencodedBlock(source, source_end, dest, dest_end, float_count);
-            return;
-        }
+            return ALPUtils<T>::decompressUnencodedBlock(source, source_end, dest, float_count);
         if (unlikely(exponent >= ALPFloatTraits<T>::EXPONENT_COUNT))
             throw Exception(
                 ErrorCodes::CANNOT_DECOMPRESS,
@@ -777,7 +950,7 @@ private:
         if (unlikely(source + (ALP_BLOCK_HEADER_SIZE - ALP_UNENCODED_BLOCK_HEADER_SIZE) > source_end))
             throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress ALP-encoded data, incomplete block header (encoded)");
 
-        // Read fraction
+        /// Read fraction
         const UInt8 fraction = static_cast<UInt8>(*source++);
         if (unlikely(fraction >= ALPFloatTraits<T>::EXPONENT_COUNT))
             throw Exception(
@@ -786,11 +959,11 @@ private:
                 static_cast<UInt32>(fraction),
                 static_cast<UInt32>(ALPFloatTraits<T>::EXPONENT_COUNT - 1));
 
-        // Read exception count
+        /// Read exception count
         const UInt16 exception_count = unalignedLoadLittleEndian<UInt16>(source);
         source += sizeof(UInt16);
 
-        // Read bits
+        /// Read bits
         const UInt8 bits = static_cast<UInt8>(*source++);
         if (unlikely(bits > sizeof(UInt64) * 8))
             throw Exception(
@@ -801,11 +974,11 @@ private:
 
         const UInt32 bitpacked_size = Compression::FFOR::calculateBitpackedBytes<ALP_BLOCK_MAX_FLOAT_COUNT>(bits);
 
-        // Read frame of reference
+        /// Read frame of reference
         const Int64 frame_of_reference = unalignedLoadLittleEndian<Int64>(source);
         source += sizeof(Int64);
 
-        // Validate block payload size
+        /// Validate block payload size
         const size_t total_encoded_size = bitpacked_size + exception_count * (sizeof(UInt16) + sizeof(T));
         if (unlikely(source + total_encoded_size > source_end))
             throw Exception(
@@ -815,69 +988,50 @@ private:
                 static_cast<UInt32>(bits),
                 static_cast<UInt32>(exception_count));
 
-        // Read bit-packed values into temporary buffer and decode
-        memcpy(block.bitpacked, source, bitpacked_size);
+        /// FFOR reads the payload in 128-byte jumps, so request its cache lines up front to fetch cold ones in parallel.
+        for (size_t offset = 0; offset < bitpacked_size; offset += CH_CACHE_LINE_SIZE)
+            __builtin_prefetch(source + offset);
+
+        /// Unpack the bit-packed values straight from the stream
+        Compression::FFOR::bitUnpack<ALP_BLOCK_MAX_FLOAT_COUNT>(
+            reinterpret_cast<const UInt64 *>(source), reinterpret_cast<UInt64 *>(block.encoded), bits, frame_of_reference);
         source += bitpacked_size;
-        bitUnpackEncodedFloats(bits, frame_of_reference);
 
-        // Write decoded values to output buffer
-        char * dest_start = dest;
-        for (UInt16 i = 0; i < float_count; ++i, dest += sizeof(T))
-        {
-            const T decoded_value = ALPFloatUtils::decodeValue<T>(block.encoded[i], exponent, fraction);
-            unalignedStoreLittleEndian<T>(dest, decoded_value);
-        }
+        /// Write decoded values to output buffer
+#if USE_X86_64_MULTITARGET_CODE
+        if (isArchSupported(TargetArch::x86_64_v4))
+            decodeValues_x86_64_v4(block.encoded, exponent, fraction, float_count, dest);
+        else
+#endif
+            decodeValues(block.encoded, exponent, fraction, float_count, dest);
 
-        // Write exceptions into corresponding positions in output buffer
-        for (UInt16 i = 0; i < exception_count; ++i)
-        {
-            const UInt16 exception_index = unalignedLoadLittleEndian<UInt16>(source);
-            const T exception_value = unalignedLoadLittleEndian<T>(source + sizeof(UInt16));
-            source += sizeof(UInt16) + sizeof(T);
-
-            if (unlikely(exception_index >= float_count))
-                throw Exception(
-                    ErrorCodes::CANNOT_DECOMPRESS,
-                    "Cannot decompress ALP-encoded data, invalid exception index, index: {}, float count: {}",
-                    exception_index,
-                    float_count);
-
-            const UInt32 dest_offset = exception_index * sizeof(T);
-            unalignedStoreLittleEndian<T>(dest_start + dest_offset, exception_value);
-        }
+        return ALPUtils<T>::readExceptions(source, exception_count, dest, float_count, "ALP");
     }
 
-    void bitUnpackEncodedFloats(const UInt8 bits, const Int64 frame_of_reference)
+    static void decodeValues(const Int64 * __restrict encoded, UInt8 exponent, UInt8 fraction, UInt16 float_count, char * __restrict dest)
     {
-        const UInt64 * __restrict in = block.bitpacked;
-        UInt64 * __restrict out = reinterpret_cast<UInt64 *>(block.encoded);
-
-        Compression::FFOR::bitUnpack<ALP_BLOCK_MAX_FLOAT_COUNT>(in, out, bits, frame_of_reference);
+        for (size_t i = 0; i < float_count; ++i, dest += sizeof(T))
+            unalignedStoreLittleEndian<T>(dest, ALPFloatUtils::decodeValue<T>(encoded[i], exponent, fraction));
     }
+
+#if USE_X86_64_MULTITARGET_CODE
+    /// `Int64` -> `Float64` conversion doesn't vectorise on AVX2, so the loop is also compiled for AVX-512.
+    X86_64_V4_FUNCTION_SPECIFIC_ATTRIBUTE static void
+    decodeValues_x86_64_v4(const Int64 * encoded, UInt8 exponent, UInt8 fraction, UInt16 float_count, char * dest)
+    {
+        [[clang::always_inline]] decodeValues(encoded, exponent, fraction, float_count, dest);
+    }
+#endif
 };
 
 template <FLOAT T>
 class ALPRDCodecEncoder
 {
 public:
-    ALPRDCodecEncoder()
+    ALPRDCodecEncoder() { block.exceptions_count = 0; }
+
+    UInt32 encode(const char * source, UInt32 float_count, char * dest)
     {
-        dict_params.map.reserve(ALP_RD_MAX_DICT_SIZE);
-        dict_params.values.reserve(ALP_RD_MAX_DICT_SIZE);
-        block.exceptions.reserve(ALP_BLOCK_MAX_FLOAT_COUNT);
-    }
-
-    UInt32 encode(const char * source, const UInt32 source_size, char * dest)
-    {
-        if (source_size % sizeof(T) != 0)
-            throw Exception(
-                ErrorCodes::CANNOT_COMPRESS,
-                "Cannot compress with ALP(RD) codec, data size {} is not aligned to {}",
-                source_size,
-                sizeof(T));
-
-        UInt32 float_count = source_size / sizeof(T);
-
         const char * dest_start = dest;
 
         estimateDictParams(source, float_count);
@@ -903,34 +1057,26 @@ private:
     struct DictParamsCandidate
     {
         UInt8 left_bits{};
-        VectorWithMemoryTracking<std::pair<UInt16, UInt16>> left_part_freq; // frequency desc, left part value asc
+        UInt8 dict_size{};
+        std::pair<UInt16, UInt16> left_part_freq[ALP_PARAMS_ESTIMATION_SAMPLE_FLOATS]{}; /// frequency desc, left part value asc
         double estimated_size{};
     };
 
     struct DictParams
     {
         UInt8 left_bits{};
-        UnorderedMapWithMemoryTracking<UInt16, UInt8> map; // left part value → dictionary index
-        VectorWithMemoryTracking<UInt16> values; // left part value for each dictionary index, sorted by frequency desc
-    };
-
-    struct EncodingException
-    {
-        UInt16 index;
-        T value;
+        UInt8 dict_size{};
+        UInt16 left_parts[ALP_RD_MAX_DICT_SIZE]{}; /// left part value for each dictionary index, sorted by frequency desc
     };
 
     struct BlockState
     {
-        alignas(ALP_BUFFER_ALIGNMENT) UInt16 encoded_left[ALP_BLOCK_MAX_FLOAT_COUNT]{};
-        alignas(ALP_BUFFER_ALIGNMENT) UInt16 bitpacked_left[ALP_BLOCK_MAX_FLOAT_COUNT]{};
-        UInt16 bitpacked_left_bytes{};
+        alignas(ALP_BUFFER_ALIGNMENT) UInt16 encoded_left[ALP_BLOCK_MAX_FLOAT_COUNT];
+        alignas(ALP_BUFFER_ALIGNMENT) Unsigned encoded_right[ALP_BLOCK_MAX_FLOAT_COUNT];
 
-        alignas(ALP_BUFFER_ALIGNMENT) Unsigned encoded_right[ALP_BLOCK_MAX_FLOAT_COUNT]{};
-        alignas(ALP_BUFFER_ALIGNMENT) Unsigned bitpacked_right[ALP_BLOCK_MAX_FLOAT_COUNT]{};
-        UInt16 bitpacked_right_bytes{};
-
-        VectorWithMemoryTracking<EncodingException> exceptions;
+        UInt8 is_exception[ALP_BLOCK_MAX_FLOAT_COUNT];
+        UInt16 exception_indices[ALP_BLOCK_MAX_FLOAT_COUNT];
+        UInt32 exceptions_count;
     };
 
     DictParams dict_params;
@@ -938,16 +1084,16 @@ private:
 
     char * encodeDictParams(char * dest)
     {
-        // Left Bit-Width
+        /// Left Bit-Width
         *dest++ = dict_params.left_bits;
 
-        // Dictionary Size
-        *dest++ = static_cast<UInt8>(dict_params.values.size());
+        /// Dictionary Size
+        *dest++ = dict_params.dict_size;
 
-        // Write Dictionary Values
-        for (const UInt16 left_part : dict_params.values)
+        /// Write Dictionary Values
+        for (UInt8 i = 0; i < dict_params.dict_size; ++i)
         {
-            unalignedStoreLittleEndian<UInt16>(dest, left_part);
+            unalignedStoreLittleEndian<UInt16>(dest, dict_params.left_parts[i]);
             dest += sizeof(UInt16);
         }
 
@@ -958,46 +1104,38 @@ private:
     {
         encodeBlockToState(source, float_count);
 
-        const UInt8 dict_size = static_cast<UInt8>(dict_params.values.size());
-        const UInt16 exception_count = static_cast<UInt16>(block.exceptions.size());
+        const UInt16 exception_count = static_cast<UInt16>(block.exceptions_count);
+        const UInt8 dict_bits = ALPUtils<T>::calcRdDictBits(dict_params.dict_size);
+        const UInt8 right_bits = ALPUtils<T>::calcRdRightBits(dict_params.left_bits);
+        const UInt16 bitpacked_left_bytes = Compression::FFOR::calculateBitpackedBytes(dict_bits);
+        const UInt16 bitpacked_right_bytes = Compression::FFOR::calculateBitpackedBytes(right_bits);
 
-        // Check if encoding yields size reduction
-        const size_t total_encoded_size = ALP_RD_BLOCK_HEADER_SIZE
-            + Compression::FFOR::calculateBitpackedBytes(ALPUtils<T>::calcRdDictBits(dict_size)) // Left part bit-packed indices
-            + Compression::FFOR::calculateBitpackedBytes(ALPUtils<T>::calcRdRightBits(dict_params.left_bits)) // Right part
-            + exception_count * (sizeof(UInt16) + sizeof(T)); // Exceptions
+        /// Check if encoding yields size reduction
+        const size_t total_encoded_size = ALP_RD_BLOCK_HEADER_SIZE + bitpacked_left_bytes + bitpacked_right_bytes
+            + exception_count * (sizeof(UInt16) + sizeof(T)); /// Exceptions
         const size_t total_unencoded_size = ALP_RD_UNENCODED_BLOCK_HEADER_SIZE + float_count * sizeof(T);
-        if (total_encoded_size >= total_unencoded_size) // No compression gain
+        if (total_encoded_size >= total_unencoded_size) /// No compression gain
         {
-            // Unencoded block marker
+            /// Unencoded block marker
             unalignedStoreLittleEndian<UInt16>(dest, ALP_RD_UNENCODED_BLOCK_MARKER);
             dest += sizeof(UInt16);
 
             return ALPUtils<T>::writeUnencoded(source, float_count, dest);
         }
 
-        // Exception Count
+        /// Exception Count
         unalignedStoreLittleEndian<UInt16>(dest, exception_count);
         dest += sizeof(UInt16);
 
-        // Write Left Part Bit-Packed Indices
-        memcpy(dest, block.bitpacked_left, block.bitpacked_left_bytes);
-        dest += block.bitpacked_left_bytes;
+        /// Write Left Part Bit-Packed Indices, bit-packed straight into the output
+        Compression::FFOR::bitPack(block.encoded_left, reinterpret_cast<UInt16 *>(dest), dict_bits, 0);
+        dest += bitpacked_left_bytes;
 
-        // Write Right Part Bit-Packed Values
-        memcpy(dest, block.bitpacked_right, block.bitpacked_right_bytes);
-        dest += block.bitpacked_right_bytes;
+        /// Write Right Part Bit-Packed Values
+        Compression::FFOR::bitPack(block.encoded_right, reinterpret_cast<Unsigned *>(dest), right_bits, 0);
+        dest += bitpacked_right_bytes;
 
-        // Write Exceptions
-        for (UInt16 i = 0; i < exception_count; ++i)
-        {
-            const EncodingException & exception = block.exceptions[i];
-            unalignedStoreLittleEndian<UInt16>(dest, exception.index);
-            unalignedStoreLittleEndian<T>(dest + sizeof(UInt16), exception.value);
-            dest += sizeof(UInt16) + sizeof(T);
-        }
-
-        return dest;
+        return ALPUtils<T>::writeExceptions(source, block.exception_indices, exception_count, dest);
     }
 
     void encodeBlockToState(const char * source, const UInt16 float_count)
@@ -1005,45 +1143,59 @@ private:
         UInt8 right_bits = ALPUtils<T>::calcRdRightBits(dict_params.left_bits);
         Unsigned right_part_mask = (static_cast<Unsigned>(1) << right_bits) - 1;
 
-        block.exceptions.clear();
         for (UInt16 i = 0; i < float_count; ++i, source += sizeof(T))
         {
-            const Unsigned value = unalignedLoadLittleEndian<Unsigned>(source); // reinterpret float bits as unsigned integer
-
-            const UInt16 left_part = static_cast<UInt16>(value >> right_bits);
-            const auto dict_it = dict_params.map.find(left_part);
-            if (dict_it != dict_params.map.end())
-                block.encoded_left[i] = dict_it->second;
-            else
-            {
-                block.encoded_left[i] = 0;
-                block.exceptions.emplace_back(i, std::bit_cast<T>(value));
-            }
-
-            block.encoded_right[i] = static_cast<Unsigned>(value & right_part_mask); // right part is what remains after removing the left
+            const Unsigned value = unalignedLoadLittleEndian<Unsigned>(source); /// reinterpret float bits as unsigned integer
+            block.encoded_left[i] = static_cast<UInt16>(value >> right_bits);
+            block.encoded_right[i] = static_cast<Unsigned>(value & right_part_mask); /// right part is what remains after removing the left
         }
 
-        // Fill remaining positions with zeros (if any), FFOR always encodes 1024 values even if block is partial
+        /// A smaller dictionary needs fewer compares per value
+        if (dict_params.dict_size <= 2)
+            replaceLeftPartsWithIndices<2>(float_count);
+        else if (dict_params.dict_size <= 4)
+            replaceLeftPartsWithIndices<4>(float_count);
+        else
+            replaceLeftPartsWithIndices<ALP_RD_MAX_DICT_SIZE>(float_count);
+
+        /// Fill remaining positions with zeros (if any), FFOR always encodes 1024 values even if block is partial
         std::fill(block.encoded_left + float_count, block.encoded_left + ALP_BLOCK_MAX_FLOAT_COUNT, 0);
         std::fill(block.encoded_right + float_count, block.encoded_right + ALP_BLOCK_MAX_FLOAT_COUNT, 0);
+        std::fill(block.is_exception + float_count, block.is_exception + ALP_BLOCK_MAX_FLOAT_COUNT, 0);
 
-        auto dict_bits = ALPUtils<T>::calcRdDictBits(static_cast<UInt8>(dict_params.values.size()));
-        block.bitpacked_left_bytes = Compression::FFOR::calculateBitpackedBytes(dict_bits);
-        Compression::FFOR::bitPack(block.encoded_left, block.bitpacked_left, dict_bits, 0);
+        block.exceptions_count = ALPUtils<T>::collectExceptionIndices(block.is_exception, block.exception_indices);
+    }
 
-        block.bitpacked_right_bytes = Compression::FFOR::calculateBitpackedBytes(right_bits);
-        Compression::FFOR::bitPack(block.encoded_right, block.bitpacked_right, right_bits, 0);
+    /// Replace every left part with the lowest matching dictionary index. No match: index 0 and an exception.
+    template <Int32 dict_size_limit>
+    ALWAYS_INLINE void replaceLeftPartsWithIndices(const UInt16 float_count)
+    {
+        for (UInt16 i = 0; i < float_count; ++i)
+        {
+            const UInt16 left_part = block.encoded_left[i];
+            UInt16 dict_index = 0;
+            bool found = false;
+            for (Int32 d = dict_size_limit - 1; d >= 0; --d)
+            {
+                const bool matches = left_part == dict_params.left_parts[d];
+                dict_index = matches ? static_cast<UInt16>(d) : dict_index;
+                found |= matches;
+            }
+            block.encoded_left[i] = dict_index;
+            block.is_exception[i] = !found;
+        }
     }
 
     void estimateDictParams(const char * source, const UInt32 float_count)
     {
-        // Sample up to ALP_PARAMS_ESTIMATION_SAMPLE_FLOATS values from the block for local parameter estimation.
-        // Evenly select sample values across the block and copy them into a temporary buffer for evaluation.
-        T sample[ALP_PARAMS_ESTIMATION_SAMPLE_FLOATS];
+        /// Sample up to ALP_PARAMS_ESTIMATION_SAMPLE_FLOATS values from the block for local parameter estimation.
+        /// Evenly select sample values across the block and sort them: equal left parts are then adjacent for every left_bits.
+        Unsigned sample[ALP_PARAMS_ESTIMATION_SAMPLE_FLOATS];
         const UInt32 sample_count = std::min<UInt32>(float_count, ALP_PARAMS_ESTIMATION_SAMPLE_FLOATS);
         const UInt32 sample_step = std::max<UInt32>(float_count / sample_count, 1u);
         for (UInt32 i = 0; i < sample_count; ++i)
-            sample[i] = unalignedLoadLittleEndian<T>(&source[i * sample_step * sizeof(T)]);
+            sample[i] = unalignedLoadLittleEndian<Unsigned>(&source[i * sample_step * sizeof(T)]);
+        std::sort(sample, sample + sample_count);
 
         DictParamsCandidate best_params{.left_bits = 0, .left_part_freq = {}, .estimated_size = std::numeric_limits<double>::max()};
         bool is_prev_worse = false;
@@ -1061,58 +1213,53 @@ private:
             else
             {
                 if (is_prev_worse)
-                    break; // Early stop if two consecutive candidates are worse
+                    break; /// Early stop if two consecutive candidates are worse
                 is_prev_worse = true;
             }
         }
 
         dict_params.left_bits = best_params.left_bits;
+        dict_params.dict_size = best_params.dict_size;
 
-        dict_params.map.clear();
-        dict_params.values.clear();
-        for (size_t i = 0; i < best_params.left_part_freq.size(); ++i)
-        {
-            const UInt16 left_part = best_params.left_part_freq[i].second;
-            dict_params.values.push_back(left_part);
-            dict_params.map[left_part] = static_cast<UInt8>(i);
-        }
+        /// The lookup compares with all entries, so the unused ones repeat entry 0
+        for (UInt8 i = 0; i < ALP_RD_MAX_DICT_SIZE; ++i)
+            dict_params.left_parts[i] = best_params.left_part_freq[i < dict_params.dict_size ? i : 0].second;
     }
 
-    static DictParamsCandidate estimateDictParamsCandidate(const T * const source, const UInt32 float_count, const UInt8 left_bits)
+    static DictParamsCandidate
+    estimateDictParamsCandidate(const Unsigned * const sorted_sample, const UInt32 float_count, const UInt8 left_bits)
     {
         DictParamsCandidate params{.left_bits = left_bits, .left_part_freq = {}, .estimated_size = std::numeric_limits<double>::max()};
         UInt8 right_bits = ALPUtils<T>::calcRdRightBits(left_bits);
 
-        // Count frequency of left part values
-        UnorderedMapWithMemoryTracking<UInt16, UInt16> left_part_freq(float_count); // left part value → occurrence count
-        for (UInt32 i = 0; i < float_count; ++i)
+        /// Count frequency of left part values: equal ones are adjacent
+        UInt8 distinct_count = 0;
+        for (UInt32 i = 0; i < float_count;)
         {
-            Unsigned value = std::bit_cast<Unsigned>(source[i]);
-            UInt16 left_part = static_cast<UInt16>(value >> right_bits);
-            ++left_part_freq[left_part];
+            UInt16 left_part = static_cast<UInt16>(sorted_sample[i] >> right_bits);
+            UInt16 frequency = 0;
+            for (; i < float_count && static_cast<UInt16>(sorted_sample[i] >> right_bits) == left_part; ++i)
+                ++frequency;
+            params.left_part_freq[distinct_count++] = {frequency, left_part};
         }
 
-        // Sort left part values by frequency desc, left part value asc
-        params.left_part_freq.reserve(left_part_freq.size());
-        for (auto & [f, s] : left_part_freq)
-            params.left_part_freq.emplace_back(s, f);
+        /// Sort left part values by frequency desc, left part value asc
         std::sort(
-            params.left_part_freq.begin(),
-            params.left_part_freq.end(),
+            params.left_part_freq,
+            params.left_part_freq + distinct_count,
             [](const auto & a, const auto & b) { return a.first != b.first ? a.first > b.first : a.second < b.second; });
 
-        // Number of values that cannot be encoded with the current left_bits and would become exceptions
+        /// Number of values that cannot be encoded with the current left_bits and would become exceptions
         UInt16 exceptions_count = 0;
-        for (UInt8 i = ALP_RD_MAX_DICT_SIZE; i < static_cast<UInt8>(params.left_part_freq.size()); ++i)
+        for (UInt8 i = ALP_RD_MAX_DICT_SIZE; i < distinct_count; ++i)
             exceptions_count += params.left_part_freq[i].first;
 
-        // Trim dictionary to max size and calculate estimated encoding size
-        if (params.left_part_freq.size() > ALP_RD_MAX_DICT_SIZE)
-            params.left_part_freq.resize(ALP_RD_MAX_DICT_SIZE);
+        /// Trim dictionary to max size and calculate estimated encoding size
+        params.dict_size = std::min(distinct_count, ALP_RD_MAX_DICT_SIZE);
 
-        const UInt8 dict_bits = ALPUtils<T>::calcRdDictBits(static_cast<UInt8>(params.left_part_freq.size()));
+        const UInt8 dict_bits = ALPUtils<T>::calcRdDictBits(params.dict_size);
 
-        // Estimated size is calculated as the sum of: left part bit-width, right part bit-width, and average exception size in bits per float
+        /// Estimated size is calculated as the sum of: left part bit-width, right part bit-width, and average exception size in bits per float
         params.estimated_size = static_cast<double>(dict_bits) + static_cast<double>(right_bits)
             + static_cast<double>(exceptions_count * (sizeof(UInt16) + sizeof(T)) * 8) / static_cast<double>(float_count);
 
@@ -1124,7 +1271,7 @@ template <FLOAT T>
 class ALPRDCodecDecoder
 {
 public:
-    explicit ALPRDCodecDecoder() { dict_params.values.reserve(ALP_RD_MAX_DICT_SIZE); }
+    ALPRDCodecDecoder() { } /// NOLINT(modernize-use-equals-default,hicpp-use-equals-default)
 
     UInt32 decode(const char * source, UInt32 source_size, char * dest, UInt32 uncompressed_size)
     {
@@ -1135,13 +1282,14 @@ public:
         const char * dest_start = dest;
         const char * dest_end = dest + uncompressed_size;
 
-        decodeDictParams(source, source_end);
+        source = decodeDictParams(source, source_end);
 
         while (dest < dest_end)
         {
             const UInt16 block_float_count
                 = static_cast<UInt16>(std::min<size_t>(ALP_BLOCK_MAX_FLOAT_COUNT, (dest_end - dest) / sizeof(T)));
-            decodeBlock(source, source_end, dest, dest_end, block_float_count);
+            source = decodeBlock(source, source_end, dest, block_float_count);
+            dest += block_float_count * sizeof(T);
         }
 
         if (source != source_end || dest != dest_end)
@@ -1156,27 +1304,26 @@ private:
     struct DictParams
     {
         UInt8 left_bits{};
-        VectorWithMemoryTracking<UInt16> values;
+        UInt8 dict_size{};
+        UInt16 left_parts[ALP_RD_MAX_DICT_SIZE]{};
     };
 
     struct BlockState
     {
-        alignas(ALP_BUFFER_ALIGNMENT) UInt16 encoded_left[ALP_BLOCK_MAX_FLOAT_COUNT]{};
-        alignas(ALP_BUFFER_ALIGNMENT) UInt16 bitpacked_left[ALP_BLOCK_MAX_FLOAT_COUNT]{};
-
-        alignas(ALP_BUFFER_ALIGNMENT) Unsigned encoded_right[ALP_BLOCK_MAX_FLOAT_COUNT]{};
-        alignas(ALP_BUFFER_ALIGNMENT) Unsigned bitpacked_right[ALP_BLOCK_MAX_FLOAT_COUNT]{};
+        alignas(ALP_BUFFER_ALIGNMENT) UInt16 encoded_left[ALP_BLOCK_MAX_FLOAT_COUNT];
+        alignas(ALP_BUFFER_ALIGNMENT) Unsigned encoded_right[ALP_BLOCK_MAX_FLOAT_COUNT];
     };
 
     DictParams dict_params;
     BlockState block;
 
-    void decodeDictParams(const char *& source, const char * source_end)
+    /// Returns the end of the dictionary in `source`
+    const char * decodeDictParams(const char * source, const char * source_end)
     {
         if (unlikely(source + ALP_RD_HEADER_MIN_SIZE > source_end))
             throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress ALP(RD)-encoded data, incomplete RD header");
 
-        // Read left bit-width
+        /// Read left bit-width
         dict_params.left_bits = static_cast<UInt8>(*source++);
         if (unlikely(dict_params.left_bits == 0 || dict_params.left_bits > ALP_RD_CUTTING_LIMIT))
             throw Exception(
@@ -1186,7 +1333,7 @@ private:
                 1,
                 static_cast<UInt32>(ALP_RD_CUTTING_LIMIT));
 
-        // Read dictionary size
+        /// Read dictionary size
         const UInt8 dict_size = static_cast<UInt8>(*source++);
         if (unlikely(dict_size == 0))
             throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress ALP(RD)-encoded data, invalid dictionary size: 0");
@@ -1197,7 +1344,7 @@ private:
                 static_cast<UInt32>(dict_size),
                 static_cast<UInt32>(ALP_RD_MAX_DICT_SIZE));
 
-        // Validate dictionary values size
+        /// Validate dictionary values size
         if (unlikely(source + dict_size * sizeof(UInt16) > source_end))
             throw Exception(
                 ErrorCodes::CANNOT_DECOMPRESS,
@@ -1205,10 +1352,10 @@ private:
                 source_end - source,
                 dict_size * sizeof(UInt16));
 
-        // Read dictionary values
+        /// Read dictionary values
         const UInt32 dict_value_limit = 1 << dict_params.left_bits;
 
-        dict_params.values.clear();
+        dict_params.dict_size = dict_size;
         for (UInt16 i = 0; i < dict_size; ++i)
         {
             const UInt16 dict_entry = unalignedLoadLittleEndian<UInt16>(source);
@@ -1221,37 +1368,56 @@ private:
 
             source += sizeof(UInt16);
 
-            dict_params.values.push_back(dict_entry);
+            dict_params.left_parts[i] = dict_entry;
+        }
+
+        /// The lookup in `decodeBlock` reads all entries, so the unused ones repeat entry 0
+        std::fill(dict_params.left_parts + dict_size, std::end(dict_params.left_parts), dict_params.left_parts[0]);
+
+        return source;
+    }
+
+    template <UInt8 dict_size_limit>
+    ALWAYS_INLINE void replaceIndicesWithLeftParts(const UInt16 float_count)
+    {
+#if defined(__aarch64__) && !defined(DEBUG_OR_SANITIZER_BUILD)
+#pragma clang loop vectorize(enable)
+#endif
+        for (UInt16 i = 0; i < float_count; ++i)
+        {
+            const UInt16 dict_index = block.encoded_left[i];
+            UInt16 left_part = dict_params.left_parts[0];
+            for (UInt8 d = 1; d < dict_size_limit; ++d)
+                left_part = dict_index == d ? dict_params.left_parts[d] : left_part;
+            block.encoded_left[i] = left_part;
         }
     }
 
-    void decodeBlock(const char *& source, const char * source_end, char *& dest, const char * dest_end, const UInt16 float_count)
+    /// Returns the end of the block in `source`
+    const char * decodeBlock(const char * source, const char * source_end, char * dest, const UInt16 float_count)
     {
         if (unlikely(source + ALP_RD_UNENCODED_BLOCK_HEADER_SIZE > source_end))
             throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress ALP(RD)-encoded data, incomplete block header");
 
-        // Read exception count
+        /// Read exception count
         const UInt16 exception_count = unalignedLoadLittleEndian<UInt16>(source);
         source += sizeof(UInt16);
 
         if (exception_count == ALP_RD_UNENCODED_BLOCK_MARKER)
-        {
-            ALPUtils<T>::decompressUnencodedBlock(source, source_end, dest, dest_end, float_count);
-            return;
-        }
+            return ALPUtils<T>::decompressUnencodedBlock(source, source_end, dest, float_count);
 
-        // Calculate additional parameters based on header values
-        UInt8 dict_size = static_cast<UInt8>(dict_params.values.size());
+        /// Calculate additional parameters based on header values
+        const UInt8 dict_size = dict_params.dict_size;
         UInt8 dict_bits = ALPUtils<T>::calcRdDictBits(dict_size);
         UInt8 right_bits = ALPUtils<T>::calcRdRightBits(dict_params.left_bits);
 
         UInt16 bitpacked_left_bytes = Compression::FFOR::calculateBitpackedBytes<ALP_BLOCK_MAX_FLOAT_COUNT>(dict_bits);
         UInt16 bitpacked_right_bytes = Compression::FFOR::calculateBitpackedBytes<ALP_BLOCK_MAX_FLOAT_COUNT>(right_bits);
 
-        // Validate block payload size
-        const size_t total_encoded_size = bitpacked_left_bytes // Left part bit-packed indices
-            + bitpacked_right_bytes // Right part bit-packed values
-            + exception_count * (sizeof(UInt16) + sizeof(T)); // Exceptions
+        /// Validate block payload size
+        const size_t total_encoded_size = bitpacked_left_bytes /// Left part bit-packed indices
+            + bitpacked_right_bytes /// Right part bit-packed values
+            + exception_count * (sizeof(UInt16) + sizeof(T)); /// Exceptions
         if (unlikely(source + total_encoded_size > source_end))
             throw Exception(
                 ErrorCodes::CANNOT_DECOMPRESS,
@@ -1262,54 +1428,68 @@ private:
                 static_cast<UInt32>(dict_size),
                 static_cast<UInt32>(exception_count));
 
-        // Read left part bit-packed indices into temporary buffer and decode
-        memcpy(block.bitpacked_left, source, bitpacked_left_bytes);
+        /// Unpack left part indices straight from the stream
+        Compression::FFOR::bitUnpack(reinterpret_cast<const UInt16 *>(source), block.encoded_left, dict_bits, 0);
         source += bitpacked_left_bytes;
-        Compression::FFOR::bitUnpack(block.bitpacked_left, block.encoded_left, dict_bits, 0);
 
-        // Read right part bit-packed values into temporary buffer and decode
-        memcpy(block.bitpacked_right, source, bitpacked_right_bytes);
+        /// Unpack right part values straight from the stream
+        Compression::FFOR::bitUnpack(reinterpret_cast<const Unsigned *>(source), block.encoded_right, right_bits, 0);
         source += bitpacked_right_bytes;
-        Compression::FFOR::bitUnpack(block.bitpacked_right, block.encoded_right, right_bits, 0);
 
-        // Write decoded values to output buffer
-        char * dest_start = dest;
-        for (UInt16 i = 0; i < float_count; ++i, dest += sizeof(T))
+        /// If any dictionary index is invalid, the maximum one is. Checking it up front keeps the loops below branch-free.
+        UInt16 max_dict_index = 0;
+        for (UInt16 i = 0; i < float_count; ++i)
+            max_dict_index = std::max(max_dict_index, block.encoded_left[i]);
+        if (unlikely(max_dict_index >= dict_size))
+            throw Exception(
+                ErrorCodes::CANNOT_DECOMPRESS,
+                "Cannot decompress ALP(RD)-encoded data, invalid dictionary index: {}, dict size: {}",
+                max_dict_index,
+                static_cast<UInt16>(dict_size));
+
+        /// A smaller dictionary needs fewer compares per value
+        if (dict_size <= 2)
+            replaceIndicesWithLeftParts<2>(float_count);
+        else if (dict_size <= 4)
+            replaceIndicesWithLeftParts<4>(float_count);
+        else
+            replaceIndicesWithLeftParts<ALP_RD_MAX_DICT_SIZE>(float_count);
+
+        /// Write decoded values to output buffer
+        for (UInt16 i = 0; i < float_count; ++i)
         {
-            const UInt16 dict_index = block.encoded_left[i];
-            if (unlikely(dict_index >= dict_size))
-                throw Exception(
-                    ErrorCodes::CANNOT_DECOMPRESS,
-                    "Cannot decompress ALP(RD)-encoded data, invalid dictionary index: {}, dict size: {}",
-                    dict_index,
-                    static_cast<UInt16>(dict_size));
-
-            const UInt16 left_part = dict_params.values[dict_index];
-            const Unsigned right_part = block.encoded_right[i];
-            const Unsigned decoded_value = (static_cast<Unsigned>(left_part) << right_bits) | right_part;
-
-            unalignedStoreLittleEndian<Unsigned>(dest, decoded_value);
+            const Unsigned decoded_value = (static_cast<Unsigned>(block.encoded_left[i]) << right_bits) | block.encoded_right[i];
+            unalignedStoreLittleEndian<Unsigned>(dest + i * sizeof(T), decoded_value);
         }
 
-        // Write exceptions into corresponding positions in output buffer
-        for (UInt16 i = 0; i < exception_count; ++i)
-        {
-            const UInt16 exception_index = unalignedLoadLittleEndian<UInt16>(source);
-            const T exception_value = unalignedLoadLittleEndian<T>(source + sizeof(UInt16));
-            source += sizeof(UInt16) + sizeof(T);
-
-            if (unlikely(exception_index >= float_count))
-                throw Exception(
-                    ErrorCodes::CANNOT_DECOMPRESS,
-                    "Cannot decompress ALP(RD)-encoded data, invalid exception index, index: {}, float count: {}",
-                    exception_index,
-                    float_count);
-
-            const UInt32 dest_offset = exception_index * sizeof(T);
-            unalignedStoreLittleEndian<T>(dest_start + dest_offset, exception_value);
-        }
+        return ALPUtils<T>::readExceptions(source, exception_count, dest, float_count, "ALP(RD)");
     }
 };
+
+template <FLOAT T>
+UInt32 compressDataForType(CompressionCodecALP::Variant variant, const char * source, UInt32 source_size, char * dest, bool & is_rd)
+{
+    using Variant = CompressionCodecALP::Variant;
+
+    if (source_size % sizeof(T) != 0)
+        throw Exception(
+            ErrorCodes::CANNOT_COMPRESS, "Cannot compress with ALP codec, data size {} is not aligned to {}", source_size, sizeof(T));
+
+    const UInt32 float_count = source_size / sizeof(T);
+
+    if (variant == Variant::STD || variant == Variant::DEFAULT || variant == Variant::AUTO)
+    {
+        ALPCodecEncoder<T> encoder;
+        /// `AUTO` leaves the data to `RD` if `STD` is estimated to need too many bits per value
+        if (encoder.estimateParamCandidates(source, float_count) || variant == Variant::STD)
+            return encoder.encodeBlocks(source, float_count, dest);
+    }
+    else if (variant != Variant::RD)
+        throw Exception(ErrorCodes::CANNOT_COMPRESS, "Cannot compress with codec ALP, unsupported variant {}", variant);
+
+    is_rd = true;
+    return ALPRDCodecEncoder<T>().encode(source, float_count, dest);
+}
 
 }
 
@@ -1339,10 +1519,7 @@ ASTPtr CompressionCodecALP::getCodecDescription() const
     return makeCodecDescription("ALP", arguments);
 }
 
-uint8_t CompressionCodecALP::getMethodByte() const
-{
-    return static_cast<uint8_t>(CompressionMethodByte::ALP);
-}
+uint8_t CompressionCodecALP::getMethodByte() const { return static_cast<uint8_t>(CompressionMethodByte::ALP); }
 
 void CompressionCodecALP::updateHash(SipHash & hash) const
 {
@@ -1350,14 +1527,11 @@ void CompressionCodecALP::updateHash(SipHash & hash) const
     hash.update(float_width);
 }
 
-String CompressionCodecALP::getDescription() const
-{
-    return "Adaptive Lossless floating-Point; suitable for time series data.";
-}
+String CompressionCodecALP::getDescription() const { return "Adaptive Lossless floating-Point; suitable for time series data."; }
 
 UInt32 CompressionCodecALP::getMaxCompressedDataSize(UInt32 uncompressed_size) const
 {
-    // Maximum possible encoding size = uncompressed data + codec header + number of blocks * block header
+    /// Maximum possible encoding size = uncompressed data + codec header + number of blocks * block header
     const UInt32 num_blocks = uncompressed_size / float_width / ALP_BLOCK_MAX_FLOAT_COUNT + 1;
     return uncompressed_size + ALP_CODEC_HEADER_SIZE + ALP_RD_HEADER_TOTAL_MAX_SIZE
         + num_blocks * std::max(ALP_BLOCK_HEADER_SIZE, ALP_RD_BLOCK_HEADER_SIZE);
@@ -1368,7 +1542,7 @@ UInt32 CompressionCodecALP::doCompressData(const char * source, UInt32 source_si
     if (unlikely(source_size == 0))
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot compress with ALP codec, source size is 0");
 
-    // Write ALP header
+    /// Write ALP header
     char * meta_byte = dest;
     *dest++ = ALP_CODEC_VERSION;
     *dest++ = float_width;
@@ -1376,48 +1550,18 @@ UInt32 CompressionCodecALP::doCompressData(const char * source, UInt32 source_si
     dest += sizeof(UInt16);
 
     UInt32 dest_size = 0;
-    bool is_rd = variant == Variant::RD;
+    bool is_rd = false;
 
     if (float_width == sizeof(Float32))
-    {
-        if (variant == Variant::DEFAULT || variant == Variant::AUTO)
-        {
-            if (const bool encoded = ALPCodecEncoder<Float32>().tryEncodeWithAuto(source, source_size, dest, dest_size); !encoded)
-            {
-                dest_size = ALPRDCodecEncoder<Float32>().encode(source, source_size, dest);
-                is_rd = true;
-            }
-        }
-        else if (variant == Variant::STD)
-            dest_size = ALPCodecEncoder<Float32>().encode(source, source_size, dest);
-        else if (variant == Variant::RD)
-            dest_size = ALPRDCodecEncoder<Float32>().encode(source, source_size, dest);
-        else
-            throw Exception(ErrorCodes::CANNOT_COMPRESS, "Cannot compress with codec ALP, unsupported variant {}", variant);
-    }
+        dest_size = compressDataForType<Float32>(variant, source, source_size, dest, is_rd);
     else if (float_width == sizeof(Float64))
-    {
-        if (variant == Variant::DEFAULT || variant == Variant::AUTO)
-        {
-            if (const bool encoded = ALPCodecEncoder<Float64>().tryEncodeWithAuto(source, source_size, dest, dest_size); !encoded)
-            {
-                dest_size = ALPRDCodecEncoder<Float64>().encode(source, source_size, dest);
-                is_rd = true;
-            }
-        }
-        else if (variant == Variant::STD)
-            dest_size = ALPCodecEncoder<Float64>().encode(source, source_size, dest);
-        else if (variant == Variant::RD)
-            dest_size = ALPRDCodecEncoder<Float64>().encode(source, source_size, dest);
-        else
-            throw Exception(ErrorCodes::CANNOT_COMPRESS, "Cannot compress with codec ALP, unsupported variant {}", variant);
-    }
+        dest_size = compressDataForType<Float64>(variant, source, source_size, dest, is_rd);
     else
         throw Exception(
             ErrorCodes::CANNOT_COMPRESS, "Cannot compress with codec ALP, unsupported float width {}", static_cast<size_t>(float_width));
 
     if (is_rd)
-        *meta_byte |= 1 << 4; // Set variant bit to indicate RD variant
+        *meta_byte |= 1 << 4; /// Set variant bit to indicate RD variant
 
     return dest_size + ALP_CODEC_HEADER_SIZE;
 }
@@ -1438,7 +1582,7 @@ UInt32 CompressionCodecALP::doDecompressData(const char * source, UInt32 source_
             "Cannot decompress ALP-encoded data, unsupported codec version {}",
             static_cast<UInt32>(codec_version));
 
-    if (meta_byte & 0xE0) // Check reserved bits (bits 5, 6, 7)
+    if (meta_byte & 0xE0) /// Check reserved bits (bits 5, 6, 7)
         throw Exception(
             ErrorCodes::CANNOT_DECOMPRESS,
             "Cannot decompress ALP-encoded data, invalid meta byte with reserved bits set: {}",
@@ -1484,10 +1628,7 @@ UInt32 CompressionCodecALP::doDecompressData(const char * source, UInt32 source_
 namespace
 {
 
-bool isApplicableToType(const IDataType & column_type)
-{
-    return WhichDataType(column_type).isNativeFloat();
-}
+bool isApplicableToType(const IDataType & column_type) { return WhichDataType(column_type).isNativeFloat(); }
 
 }
 
@@ -1521,9 +1662,6 @@ void registerCodecALP(CompressionCodecFactory & factory)
             if (!variant_ident)
                 throw Exception(ErrorCodes::ILLEGAL_SYNTAX_FOR_CODEC_TYPE, "ALP codec variant must be an identifier: AUTO, STD or RD");
 
-            /// The variant is a keyword and is matched case-insensitively, like the codec name itself. A codec-valued
-            /// setting such as `default_compression_codec = 'ALP(std)'` used to be upper-cased before parsing, so every
-            /// spelling was accepted there; keep accepting them now that the setting is parsed as written.
             const String variant_str = variant_ident->shortName();
             if (equalsCaseInsensitive(variant_str, "AUTO"))
                 variant = CompressionCodecALP::Variant::AUTO;
