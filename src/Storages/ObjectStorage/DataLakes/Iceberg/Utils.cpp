@@ -136,7 +136,7 @@ namespace DB::Setting
 
 /// Hard to imagine a hint file larger than 10 MB
 static constexpr size_t MAX_HINT_FILE_SIZE = 10 * 1024 * 1024;
-static constexpr auto MAX_TRANSACTION_RETRIES = 1000;
+static constexpr auto MAX_VERSION_HINT_RETRIES = 1000;
 
 static constexpr size_t MAX_LIST_RETRIES = 5;
 
@@ -483,7 +483,7 @@ bool tryWriteVersionHintFile(
     /// Once any writer has created `version-hint.text`, every subsequent writer must keep it in
     /// sync, otherwise readers with `iceberg_use_version_hint = 1` observe stale data when a
     /// writer that does not have the setting enabled advances the table.
-    for (size_t attempt = 0; attempt < MAX_TRANSACTION_RETRIES; ++attempt)
+    for (size_t attempt = 0; attempt < MAX_VERSION_HINT_RETRIES; ++attempt)
     {
         StoredObject object_info(storage_version_hint_path);
         std::string version_hint_value;
@@ -616,13 +616,43 @@ void removeRejectedMetadataFile(
 
 bool hasSnapshot(const Poco::JSON::Object::Ptr & metadata, Int64 snapshot_id)
 {
+    return !findSnapshot(metadata, snapshot_id).isNull();
+}
+
+Poco::JSON::Object::Ptr findSnapshot(const Poco::JSON::Object::Ptr & metadata, Int64 snapshot_id)
+{
     if (!metadata->has(f_snapshots))
-        return false;
+        return nullptr;
     auto snapshots = metadata->getArray(f_snapshots);
     for (UInt32 i = 0; i < snapshots->size(); ++i)
         if (snapshots->getObject(i)->getValue<Int64>(f_metadata_snapshot_id) == snapshot_id)
-            return true;
-    return false;
+            return snapshots->getObject(i);
+    return nullptr;
+}
+
+Poco::JSON::Array::Ptr findSchemaFields(const Poco::JSON::Object::Ptr & metadata, Int64 schema_id)
+{
+    const auto schemas = metadata->getArray(f_schemas);
+    for (unsigned i = 0; schemas && i < schemas->size(); ++i)
+        if (const auto schema = schemas->getObject(i); schema->getValue<Int64>(f_schema_id) == schema_id)
+            return schema->getArray(f_fields);
+    return nullptr;
+}
+
+bool hasCurrentType(const Poco::JSON::Object::Ptr & metadata, Int32 field_id, Int64 schema_id)
+{
+    if (!metadata->has(f_current_schema_id))
+        return false;
+    const auto field_type = [&](Int64 id) -> std::optional<String>
+    {
+        const auto fields = findSchemaFields(metadata, id);
+        for (unsigned i = 0; fields && i < fields->size(); ++i)
+            if (const auto field = fields->getObject(i); field->getValue<Int32>(f_id) == field_id)
+                return field->get(f_type).toString();
+        return {};
+    };
+    const auto type = field_type(schema_id);
+    return type && type == field_type(metadata->getValue<Int64>(f_current_schema_id));
 }
 
 bool commitMetadataFile(

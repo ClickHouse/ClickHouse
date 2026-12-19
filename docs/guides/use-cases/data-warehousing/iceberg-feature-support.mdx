@@ -157,7 +157,7 @@ In this table, **Write** shows whether ClickHouse can create columns of the type
 | Null and NaN counts | v1 | ✅ | ✅ | |
 | `value_counts` | v1 | ✅ | ❌ | |
 | `split_offsets` | v1 | ✅ | ✅ | Used to split data files between readers without reading Parquet footers. |
-| Table statistics: NDV from Puffin theta sketches | v2 | ✅ | ⚠️ | Read with `use_iceberg_table_statistics_ndv = 1` together with `use_datalake_metadata_statistics = 1`. Writing is experimental (`iceberg_write_table_statistics_ndv`, since 26.12). |
+| Table statistics: NDV from Puffin theta sketches | v2 | ✅ | ⚠️ | Read with `use_iceberg_table_statistics_ndv = 1` together with `use_datalake_metadata_statistics = 1`. Writing is experimental (`iceberg_write_table_statistics_ndv`, since 26.12). `ALTER TABLE ... MATERIALIZE STATISTICS ALL` (or a list of columns) computes only the NDV (theta) sketches of the current snapshot, without creating a snapshot (min/max and NULL counts already come from the manifests' per-file metrics); after appends it reads only the data files added since the last run of the command. |
 | Puffin Bloom filters | v2 | ❌ | ❌ | Bloom filters inside Parquet data files are used and written. |
 | Partition statistics files | v2 | ❌ | ❌ | |
 | Statistics for the query optimizer | v1 | ✅ | — | Row counts, distinct values, bounds and null fractions from manifests are used for join reordering with `use_datalake_metadata_statistics = 1` (since 26.11). |

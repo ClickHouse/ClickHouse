@@ -33,11 +33,13 @@
 #include <Processors/Formats/Impl/Puffin/PuffinCommon.h>
 #include <Processors/Transforms/FilterTransform.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
+#include <Storages/ObjectStorage/StorageObjectStorage.h>
 #include <Storages/ObjectStorage/StorageObjectStorageConfiguration.h>
 #include <fmt/format.h>
 #include <Poco/JSON/Array.h>
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Stringifier.h>
+#include <Common/assert_cast.h>
 #include <Common/Exception.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -89,6 +91,7 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Compaction.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestFilesPruning.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestListPruning.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/MaterializeStatisticsExecutor.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/MetadataGenerator.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Mutations.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/PositionDeleteTransform.h>
@@ -896,6 +899,23 @@ void IcebergMetadata::mutate(
             "To allow its usage, enable setting allow_insert_into_iceberg");
     }
 
+    if (commands.front().type == MutationCommand::MATERIALIZE_STATISTICS)
+    {
+        Iceberg::MaterializeStatisticsExecutor executor(
+            commands.front(),
+            *this,
+            assert_cast<const StorageObjectStorage &>(*storage_ptr),
+            context,
+            object_storage,
+            persistent_components,
+            *data_lake_settings,
+            write_format,
+            format_settings,
+            catalog);
+        executor.run();
+        return;
+    }
+
     /// The per-data-file Parquet validation now lives inside `DB::Iceberg::mutate`'s
     /// retry loop, bound to the metadata version actually being mutated. That closes
     /// the TOCTOU gap a pre-check here would leave for concurrent writers committing
@@ -1086,10 +1106,13 @@ void IcebergMetadata::checkMutationIsPossible(const MutationCommands & commands)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Iceberg does not support multiple mutation commands in a single ALTER");
 
     for (const auto & command : commands)
-        if (command.type != MutationCommand::DELETE && command.type != MutationCommand::UPDATE)
-            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Iceberg supports only DELETE and UPDATE mutations");
+        if (command.type != MutationCommand::DELETE && command.type != MutationCommand::UPDATE
+            && command.type != MutationCommand::MATERIALIZE_STATISTICS)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Iceberg supports only DELETE, UPDATE and MATERIALIZE STATISTICS mutations");
 
-    Iceberg::validateMutationWriteFormat(write_format);
+    /// `MATERIALIZE STATISTICS` writes no data files.
+    if (commands.front().type != MutationCommand::MATERIALIZE_STATISTICS)
+        Iceberg::validateMutationWriteFormat(write_format);
 }
 
 void IcebergMetadata::checkAlterIsPossible(const AlterCommands & commands)

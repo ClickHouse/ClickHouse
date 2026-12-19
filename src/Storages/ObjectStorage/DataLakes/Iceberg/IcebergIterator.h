@@ -48,7 +48,8 @@ public:
         IDataLakeMetadata::FileProgressCallback callback_,
         Iceberg::TableStateSnapshotPtr table_snapshot_,
         Iceberg::IcebergDataSnapshotPtr data_snapshot_,
-        Iceberg::PersistentTableComponents persistent_components);
+        Iceberg::PersistentTableComponents persistent_components,
+        std::optional<Int64> added_after_sequence_number_ = {});
 
     ObjectInfoPtr next(size_t) override;
 
@@ -83,6 +84,8 @@ private:
     /// One pruner per partition spec and schema identity across this iterator's manifest walk.
     std::shared_ptr<Iceberg::SharedManifestFilesPruners> shared_file_pruners;
     IDataLakeMetadata::FileProgressCallback callback;
+    /// Skips the data files whose file sequence number is at most this.
+    const std::optional<Int64> added_after_sequence_number;
 
     /// Data manifests left after the manifest list is pruned, and the live files and all entries of the first one.
     size_t data_manifests_count = 0;

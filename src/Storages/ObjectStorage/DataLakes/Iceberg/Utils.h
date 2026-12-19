@@ -99,6 +99,15 @@ void removeRejectedMetadataFile(
 /// Whether `metadata` has the snapshot `snapshot_id`.
 bool hasSnapshot(const Poco::JSON::Object::Ptr & metadata, Int64 snapshot_id);
 
+/// The snapshot `snapshot_id` of `metadata`, null if there is none.
+Poco::JSON::Object::Ptr findSnapshot(const Poco::JSON::Object::Ptr & metadata, Int64 snapshot_id);
+
+/// The fields of schema `schema_id` of `metadata`, null if there is none.
+Poco::JSON::Array::Ptr findSchemaFields(const Poco::JSON::Object::Ptr & metadata, Int64 schema_id);
+
+/// Whether the top-level field `field_id` is in schema `schema_id` of `metadata` with the same type as in the current schema.
+bool hasCurrentType(const Poco::JSON::Object::Ptr & metadata, Int32 field_id, Int64 schema_id);
+
 /// The fail points of `commitMetadataFile`, so that every writer that uses it has its own. Null means none.
 struct MetadataCommitFailPoints
 {

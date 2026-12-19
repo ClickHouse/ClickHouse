@@ -143,8 +143,6 @@ namespace FailPoints
     extern const char iceberg_writes_lose_metadata_commit_request[];
 }
 
-static constexpr auto MAX_TRANSACTION_RETRIES = 100;
-
 // NOLINTBEGIN(clang-analyzer-core.uninitialized.UndefReturn)
 // Clang analyzer wrongly thinks the avro GenericDatum value can be uninitialized.
 

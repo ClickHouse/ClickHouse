@@ -1667,6 +1667,9 @@ void MutationsInterpreter::prepare(bool dry_run)
             /// with a session opt-in failed forever and wedged the table's mutation queue.
 
             mutation_kind.set(MutationKind::MUTATE_INDEX_STATISTICS_PROJECTION);
+            /// A data lake keeps statistics outside of the column declarations; its `checkMutationIsPossible` checks the command.
+            if (source.getStorage()->isDataLake())
+                continue;
             /// if we execute `ALTER TABLE ... MATERIALIZE STATISTICS ALL`, we materalize all the statistics in this table.
             if (command.statistics_columns.empty())
             {
