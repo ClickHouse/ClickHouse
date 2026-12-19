@@ -24,6 +24,7 @@ class WriteBuffer;
 
 class AvroSerializerTraits;
 class ConfluentSchemaRegistry;
+/// `out` never counts a byte the encoder has not written, even when encoding throws in the middle of a row.
 class OutputStreamWriteBufferAdapter : public avro::OutputStream
 {
 public:
@@ -31,13 +32,15 @@ public:
 
     bool next(uint8_t ** data, size_t * len) override;
 
-    void backup(size_t len) override { out.position() -= len; }
+    void backup(size_t len) override;
 
-    [[nodiscard]] uint64_t byteCount() const override { return out.count(); }
-    void flush() override {}
+    [[nodiscard]] uint64_t byteCount() const override { return out.count() + reserved; }
+    void flush() override;
 
 private:
     WriteBuffer & out;
+    /// Size of the span handed out by the last `next` that `out` does not count yet.
+    size_t reserved = 0;
 };
 
 
