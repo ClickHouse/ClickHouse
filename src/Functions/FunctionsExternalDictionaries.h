@@ -1212,8 +1212,9 @@ private:
             2. If column is already nullable we merge column null map with null map that we get from dict has.
           */
 
-        /// The column, not the type: a constant `NULL` key can have a concrete type such as `Nullable(UInt64)`.
-        if (arguments[2].column->onlyNull())
+        /// `dictGet` expects a nullable result for `Nullable` keys. A constant `NULL` of type
+        /// `Dynamic` or `Variant` also satisfies `onlyNull`, but does not make the result nullable.
+        if (arguments[2].type->isNullable() && arguments[2].column->onlyNull())
             return dictionary_get_func_impl.executeImpl(arguments, result_type, input_rows_count);
 
         auto dict_has_arguments = filterAttributeNameArgumentForDictHas(arguments);
