@@ -1,5 +1,8 @@
 #include <Interpreters/checkQueryFunctionsAccess.h>
 
+#include <Columns/ColumnConst.h>
+#include <DataTypes/DataTypeNothing.h>
+#include <DataTypes/FieldToDataType.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
@@ -13,6 +16,7 @@
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIndexDeclaration.h>
+#include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTProjectionDeclaration.h>
 #include <Parsers/ASTTTLElement.h>
 #include <Parsers/ASTTableOverrides.h>
@@ -26,6 +30,25 @@ namespace
 {
 
 void checkExpression(const IAST * ast, const ContextPtr & context);
+
+/// Make the arguments for `checkArgumentsAccessOnBuild`, which checks the privileges that depend on them,
+/// e.g. the name of a macro of `getMacro` or of a dictionary of `dictGet`: a constant column for a literal,
+/// no column and type `Nothing` for another argument, which the checks treat as a value not known yet.
+ColumnsWithTypeAndName getArgumentsForAccessCheck(const IAST & arguments)
+{
+    ColumnsWithTypeAndName result;
+    for (const auto & argument : arguments.children)
+    {
+        if (const auto * literal = argument->as<ASTLiteral>())
+        {
+            auto type = applyVisitor(FieldToDataType(), literal->value);
+            result.emplace_back(type->createColumnConst(1, literal->value), type, "");
+        }
+        else
+            result.emplace_back(ColumnPtr{}, make_intrusive<DataTypeNothing>(), "");
+    }
+    return result;
+}
 
 /// Check the body of the SQL UDF `name`, with the UDFs it calls expanded.
 void checkSQLFunctionBody(const String & name, const ContextPtr & context)
@@ -58,7 +81,11 @@ void checkExpression(const IAST * ast, const ContextPtr & context)
     if (function_name)
     {
         if (auto resolver = FunctionFactory::instance().tryGet(*function_name, context))
+        {
             resolver->checkAccessOnBuild();
+            if (const auto * function = ast->as<ASTFunction>(); function && function->arguments)
+                resolver->checkArgumentsAccessOnBuild(getArgumentsForAccessCheck(*function->arguments));
+        }
     }
 
     for (const auto & child : ast->children)

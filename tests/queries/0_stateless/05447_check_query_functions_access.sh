@@ -55,12 +55,15 @@ run "Text index preprocessor" "CREATE TABLE $db.t (s String, INDEX i s TYPE text
 run "Distributed sharding key" "CREATE TABLE $db.t (s String) ENGINE = Distributed(test_shard_localhost, $db, dst, cityHash64(demangle(s)))"
 run "Materialized view inner table" "CREATE MATERIALIZED VIEW $db.mv ENGINE = MergeTree ORDER BY demangle(s) AS SELECT s FROM $db.dst"
 run "AS src" "CREATE TABLE $db.t AS $db.src"
-# `getMacro` requires `SELECT` on `system.macros`. Constant folding must not expose the macro value in an error.
-run "Constant folding" "CREATE TABLE $db.t (x UInt8) ENGINE = MergeTree ORDER BY toUInt64(getMacro('replica'))"
+# A macro not in `public_macros` requires `SELECT` on `system.macros`. Constant folding must not expose the macro value in an error.
+run "Constant folding" "CREATE TABLE $db.t (x UInt8) ENGINE = MergeTree ORDER BY toUInt64(getMacro('test'))"
+run "Constant folding ON CLUSTER" "CREATE TABLE $db.t ON CLUSTER test_shard_localhost (x UInt8) ENGINE = MergeTree ORDER BY toUInt64(getMacro('test'))"
 run "ON CLUSTER" "CREATE TABLE $db.t ON CLUSTER test_shard_localhost (s String) ENGINE = MergeTree ORDER BY demangle(s)"
 run "ALTER ON CLUSTER ADD INDEX" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost ADD INDEX i demangle(s) TYPE minmax"
 run "ALTER ON CLUSTER MODIFY TTL" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost MODIFY TTL d + toIntervalDay(length(demangle(s)))"
 run "ALTER ON CLUSTER ADD COLUMN" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost ADD COLUMN x String DEFAULT demangle(s)"
+# The privileges that depend on the arguments are checked too: `dictGet` on the dictionary it names.
+run "ALTER ON CLUSTER ADD COLUMN with dictGet" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost ADD COLUMN y UInt64 DEFAULT dictGet('$db.dict', 'value', toUInt64(length(s)))"
 run "ALTER ON CLUSTER ADD PROJECTION INDEX" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost ADD PROJECTION p INDEX demangle(s) TYPE basic()"
 # The function of `APPLY(f)` is not a node of the tree.
 run "ALTER ON CLUSTER ADD PROJECTION with APPLY" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost ADD PROJECTION p (SELECT * APPLY(demangle) ORDER BY s)"
