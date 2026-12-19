@@ -695,15 +695,18 @@ struct MatchImpl
     /// Match a single haystack against a single needle pattern.
     /// Shared by `vectorVector`, `vectorFixedVector` and `constantVector` (the cases where the needle is non-constant)
     /// so that their per-row logic stays in sync. `required_substr` is reused scratch storage owned by the caller.
+    /// `scanned` receives the number of haystack bytes the row read; a search by RE2 counts as the whole haystack.
     static UInt8 matchOneRow(
         const char * haystack_data,
         size_t haystack_length,
         std::string_view needle,
         Regexps::LocalCacheTable & cache,
-        String & required_substr)
+        String & required_substr,
+        size_t & scanned)
     {
         const auto * const haystack_begin = reinterpret_cast<const UInt8 *>(haystack_data);
         const auto * const haystack_end = haystack_begin + haystack_length;
+        scanned = 0;
 
         /// Shortcut for the silly but practical case that the pattern matches everything/nothing independently of the haystack:
         /// - 'foo' [not] [i]like '%' / '%%' / any run of '%'
@@ -720,6 +723,7 @@ struct MatchImpl
 
             Searcher searcher(required_substr.data(), required_substr.size(), haystack_length);
             const auto * match = searcher.search(haystack_begin, haystack_length);
+            scanned = match - haystack_begin;
             return negate ^ (match != haystack_end);
         }
 
@@ -734,6 +738,7 @@ struct MatchImpl
             if (!regexp.getRE2()) /// An empty regexp. Always matches.
                 return !negate;
 
+            scanned = haystack_length;
             const bool match = regexp.getRE2()->Match(
                 {haystack_data, haystack_length}, 0, haystack_length, re2::RE2::UNANCHORED, nullptr, 0);
             return negate ^ match;
@@ -741,6 +746,7 @@ struct MatchImpl
 
         Searcher searcher(required_substr.data(), required_substr.size(), haystack_length);
         const auto * match = searcher.search(haystack_begin, haystack_length);
+        scanned = match - haystack_begin;
 
         if (match == haystack_end)
             return negate; /// no match
@@ -753,6 +759,7 @@ struct MatchImpl
 
         const size_t start_pos = required_substring_is_prefix ? (match - haystack_begin) : 0;
         const size_t end_pos = haystack_length;
+        scanned = haystack_length;
         const bool match2 = regexp.getRE2()->Match(
             {haystack_data, haystack_length}, start_pos, end_pos, re2::RE2::UNANCHORED, nullptr, 0);
         return negate ^ match2;
@@ -780,6 +787,7 @@ struct MatchImpl
             return;
 
         String required_substr;
+        size_t scanned = 0;
 
         size_t prev_haystack_offset = 0;
         size_t prev_needle_offset = 0;
@@ -795,7 +803,7 @@ struct MatchImpl
                 reinterpret_cast<const char *>(&needle_data[prev_needle_offset]),
                 needle_offset[i] - prev_needle_offset);
 
-            res[i] = matchOneRow(cur_haystack_data, cur_haystack_length, needle, cache, required_substr);
+            res[i] = matchOneRow(cur_haystack_data, cur_haystack_length, needle, cache, required_substr, scanned);
 
             prev_haystack_offset = haystack_offsets[i];
             prev_needle_offset = needle_offset[i];
@@ -824,6 +832,7 @@ struct MatchImpl
             return;
 
         String required_substr;
+        size_t scanned = 0;
 
         size_t prev_haystack_offset = 0;
         size_t prev_needle_offset = 0;
@@ -839,7 +848,7 @@ struct MatchImpl
                 reinterpret_cast<const char *>(&needle_data[prev_needle_offset]),
                 needle_offset[i] - prev_needle_offset);
 
-            res[i] = matchOneRow(cur_haystack_data, cur_haystack_length, needle, cache, required_substr);
+            res[i] = matchOneRow(cur_haystack_data, cur_haystack_length, needle, cache, required_substr, scanned);
 
             prev_haystack_offset += N;
             prev_needle_offset = needle_offset[i];
@@ -870,6 +879,7 @@ struct MatchImpl
         const size_t haystack_length = haystack.size();
 
         String required_substr;
+        size_t scanned = 0;
 
         size_t prev_needle_offset = 0;
 
@@ -877,13 +887,12 @@ struct MatchImpl
 
         for (size_t i = 0; i < input_rows_count; ++i)
         {
-            budget.charge(haystack_length);
-
             const std::string_view needle(
                 reinterpret_cast<const char *>(&needle_data[prev_needle_offset]),
                 needle_offsets[i] - prev_needle_offset);
 
-            res[i] = matchOneRow(haystack_data, haystack_length, needle, cache, required_substr);
+            res[i] = matchOneRow(haystack_data, haystack_length, needle, cache, required_substr, scanned);
+            budget.charge(scanned);
 
             prev_needle_offset = needle_offsets[i];
         }
