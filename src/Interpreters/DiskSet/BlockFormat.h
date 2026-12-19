@@ -163,11 +163,13 @@ template <typename Key>
 class DiskSetBlockFormat<Key>::Decoder
 {
 public:
-    /// Reads the header of the block that `in` holds, after which `in` holds the body of the block.
+    /// Reads the header of the block that `in` holds, after which `in` holds the body of the block. Throws
+    /// `CORRUPTED_DATA` if its layout, its number of keys or the size of its payload is out of range.
     static DiskSetBlockHeader readHeader(ReadBuffer & in);
 
     /// Decodes the body of a block with `header` from `in`. `first_key` is the smallest key of the block.
-    /// Returns its keys, which stay valid until the next call.
+    /// Returns its keys, which stay valid until the next call. Throws `CORRUPTED_DATA` if the payload of packed
+    /// gaps does not hold exactly the offsets of the keys.
     std::span<const Key> decode(const DiskSetBlockHeader & header, ReadBuffer & in, const Key & first_key);
 
 private:
@@ -178,7 +180,7 @@ private:
     PODArray<Key> keys;
 
     /// These hold the payload of the block of packed gaps being decoded and the offsets of its keys. A fixed
-    /// buffer can hold the payload, because the encoder keeps every payload within `block_bytes`.
+    /// buffer can hold the payload, because `readHeader` rejects a larger payload.
     std::array<uint8_t, block_bytes> payload{};
     PODArray<Offset> offsets;
 };
