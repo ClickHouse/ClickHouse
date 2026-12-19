@@ -23,6 +23,10 @@ bad = cluster.add_instance(
     main_configs=["configs/bad_script.xml"],
     stay_alive=True,
 )
+no_user = cluster.add_instance(
+    "no_user",
+    main_configs=["configs/current_user_script.xml"],
+)
 
 # Values of the StartupScriptsExecutionState metric.
 STATE_SUCCESS = 1
@@ -132,3 +136,22 @@ def test_reload_config_does_not_rerun_startup_scripts(start_cluster):
     assert get_execution_state(node) == STATE_SUCCESS
     node.query("SYSTEM RELOAD CONFIG")
     assert get_execution_state(node) == STATE_SUCCESS
+
+
+def test_current_user_without_user(start_cluster):
+    # A script without `<user>` runs with no current user: `CURRENT_USER` fails the script, not the server.
+    assert get_execution_state(no_user) == STATE_FAILURE
+    assert (
+        int(
+            no_user.query(
+                """
+                SELECT value
+                FROM system.dimensional_metrics
+                WHERE 1
+                    AND metric = 'startup_scripts_failure_reason'
+                    AND labels['error_name'] = 'BAD_ARGUMENTS'
+                """
+            ).strip()
+        )
+        == 1
+    )

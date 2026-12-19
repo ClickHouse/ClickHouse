@@ -112,7 +112,8 @@ void RolesOrUsersSet::init(const ASTRolesOrUsersSet & ast, const AccessControl *
 
     if (ast.current_user && !all)
     {
-        chassert(current_user_id);
+        if (!current_user_id)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "CURRENT_USER requires a user in the current context");
         ids.insert(*current_user_id);
     }
 
@@ -125,7 +126,8 @@ void RolesOrUsersSet::init(const ASTRolesOrUsersSet & ast, const AccessControl *
 
     if (ast.except_current_user)
     {
-        chassert(current_user_id);
+        if (!current_user_id)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "CURRENT_USER requires a user in the current context");
         except_ids.insert(*current_user_id);
     }
 
