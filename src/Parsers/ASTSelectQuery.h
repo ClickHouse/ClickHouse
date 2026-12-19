@@ -2,6 +2,7 @@
 
 #include <Parsers/IAST.h>
 #include <Core/Names.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
 namespace Poco::JSON { class Object; }
 
@@ -200,7 +201,7 @@ public:
     }
 
 private:
-    std::unordered_map<Expression, size_t> positions;
+    UnorderedMapWithMemoryTracking<Expression, size_t> positions;
 
     ASTPtr & getExpression(Expression expr);
 };
