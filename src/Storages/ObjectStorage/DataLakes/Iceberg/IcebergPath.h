@@ -3,6 +3,7 @@
 #include <base/types.h>
 #include <fmt/format.h>
 
+#include <functional>
 #include <optional>
 #include <string_view>
 #include <vector>
@@ -60,8 +61,9 @@ private:
 
 /// The URI scheme to write for a ClickHouse object storage backend. A local disk is spelled
 /// `file`: `local` is ClickHouse's storage type token, not a filesystem URI scheme, and no
-/// Iceberg implementation resolves it. Every other backend keeps its token, which an external
-/// reader resolves only for `s3`.
+/// Iceberg implementation resolves it. The native GCS backend is spelled `gs`, the scheme of
+/// Google Cloud Storage URIs that Iceberg implementations resolve, rather than its `gcs` token.
+/// Every other backend keeps its token, which an external reader resolves only for `s3`.
 String toIcebergURIScheme(const String & storage_type_name);
 
 /// Build a `<scheme>://<authority><path>` URI for an Iceberg metadata document.
@@ -76,7 +78,15 @@ struct BlobStorageDescription
 {
     String type_name;
     String namespace_name;
+    /// A path in another namespace (bucket) of the same storage is passed through as is, for an
+    /// object storage that addresses fully qualified paths itself.
     bool allow_foreign_namespaces;
+    /// A path in another namespace (bucket) of the same storage is rejected: the object storage can
+    /// only address its own namespace, and stripping the namespace from the path would read an
+    /// object with the same key in the wrong bucket.
+    bool reject_foreign_namespaces = false;
+    /// Checks the source grant for each resolved path, see `StorageObjectStorageConfiguration::setSourceAccessCheck`.
+    std::function<void(const String & path, bool is_uri)> check_access = {};
 
     static BlobStorageDescription fromConfiguration(const DB::StorageObjectStorageConfiguration & configuration);
 
@@ -132,6 +142,9 @@ public:
     /// Convert a metadata path to an actual storage path for I/O operations.
     /// Throws `BAD_ARGUMENTS` for a path that names no file of the configured storage.
     [[nodiscard]] String resolve(const IcebergPathFromMetadata & metadata_path) const;
+
+    /// Throws `ACCESS_DENIED` if the source grant of the query does not allow the file at the storage path.
+    void checkAccess(const String & storage_path) const;
 
     /// A key for the storage object that `resolve(metadata_path)` addresses, the same for paths the storage treats alike.
     [[nodiscard]] String storageIdentity(const IcebergPathFromMetadata & metadata_path) const;
