@@ -242,7 +242,9 @@ StorageKafka::StorageKafka(
         consumers[i] = createKafkaConsumer(i);
 
     /// Must be the last statement: a joinable `ThreadFromGlobalPool` aborts if the constructor throws after it.
-    cleanup_thread = std::make_unique<ThreadFromGlobalPool>([this]()
+    cleanup_thread = std::make_unique<ThreadFromGlobalPool>(
+        ThreadFromGlobalPoolScheduleMode::FailIfNoWorker,
+        [this]()
     {
         DB::setThreadName(ThreadName::KAFKA_CLEANUP);
         cleanConsumersByTTL();
