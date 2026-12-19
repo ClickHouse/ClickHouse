@@ -33,6 +33,7 @@
 #include <Poco/JSON/JSON.h>
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Stringifier.h>
+#include <algorithm>
 #include <cstring>
 #include <base/FnTraits.h>
 #include <base/range.h>
@@ -196,8 +197,8 @@ namespace
         const String & user_name)
     {
         static const std::unordered_set<std::string_view> auth_type_keys = {
-            "no_password", "password", "password_sha256_hex", "password_scram_sha256_hex",
-            "password_double_sha1_hex", "password_bcrypt_hash", "ldap", "kerberos", "ssl_certificates",
+            "no_password", "password", "password_sha256_hex", "password_sha256_salt", "password_scram_sha256_hex",
+            "password_scram_sha256_salt", "password_double_sha1_hex", "password_bcrypt_hash", "ldap", "kerberos", "ssl_certificates",
             "ssh_keys", "http_authentication"
         };
         Poco::Util::AbstractConfiguration::Keys user_keys;
@@ -226,6 +227,38 @@ namespace
         return auth_data;
     }
 
+    /// The salt of `password_sha256_hex` is used as the string written in the config, so whitespace around it,
+    /// e.g. from an XML formatter, would become a part of the salt and no password would match.
+    String getSHA256Salt(const Poco::Util::AbstractConfiguration & config, const String & salt_path, const String & user_name)
+    {
+        String salt = config.getString(salt_path);
+        if (!salt.empty() && (isWhitespaceASCII(salt.front()) || isWhitespaceASCII(salt.back())))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "'password_sha256_salt' for user {} in path {} must not have leading or trailing whitespace.",
+                user_name, salt_path);
+        return salt;
+    }
+
+    /// The salt of `password_scram_sha256_hex` is decoded from base64 at each login and sent as is to PostgreSQL clients,
+    /// so a value which is not base64 with padding would only show up as a failed login.
+    String getScramSHA256Salt(const Poco::Util::AbstractConfiguration & config, const String & salt_path, const String & user_name)
+    {
+        String salt = config.getString(salt_path);
+
+        size_t padding = 0;
+        while (padding < 2 && padding < salt.size() && salt[salt.size() - 1 - padding] == '=')
+            ++padding;
+
+        const bool is_base64 = salt.size() % 4 == 0
+            && std::all_of(salt.begin(), salt.end() - padding, [](char c) { return isAlphaNumericASCII(c) || c == '+' || c == '/'; });
+
+        if (!is_base64)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "'password_scram_sha256_salt' for user {} in path {} must be a base64 string with padding and without whitespace.",
+                user_name, salt_path);
+        return salt;
+    }
+
     AuthenticationData parseUserAuthMethod(
         const Poco::Util::AbstractConfiguration & config,
         const String & user_name,
@@ -242,8 +275,15 @@ namespace
         const auto password_sha256_hex_config = auth_method_path + ".password_sha256_hex";
         bool has_password_sha256_hex = config.has(password_sha256_hex_config);
 
+        /// A salt is not an authentication type by itself: it belongs to the hash element of the same type.
+        const auto password_sha256_salt_config = auth_method_path + ".password_sha256_salt";
+        bool has_password_sha256_salt = config.has(password_sha256_salt_config);
+
         const auto scram_password_config = auth_method_path + ".password_scram_sha256_hex";
         bool has_scram_password_sha256_hex = config.has(scram_password_config);
+
+        const auto scram_password_salt_config = auth_method_path + ".password_scram_sha256_salt";
+        bool has_scram_password_sha256_salt = config.has(scram_password_salt_config);
 
         const auto password_double_sha1_hex_config = auth_method_path + ".password_double_sha1_hex";
         bool has_password_double_sha1_hex = config.has(password_double_sha1_hex_config);
@@ -281,6 +321,16 @@ namespace
                 "'ldap', 'kerberos', 'ssl_certificates', 'ssh_keys', 'http_authentication') must be specified for user {} in path {}.",
                 user_name, auth_method_path);
 
+        if (has_password_sha256_salt && !has_password_sha256_hex)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "'password_sha256_salt' can be specified only together with 'password_sha256_hex' for user {} in path {}.",
+                user_name, auth_method_path);
+
+        if (has_scram_password_sha256_salt && !has_scram_password_sha256_hex)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "'password_scram_sha256_salt' can be specified only together with 'password_scram_sha256_hex' for user {} in path {}.",
+                user_name, auth_method_path);
+
         AuthenticationData auth_data;
 
         if (has_no_password && otp_secret)
@@ -300,11 +350,19 @@ namespace
         {
             const auto password = config.getString(password_sha256_hex_config);
             auth_data = createPasswordAuthData(AuthenticationType::SHA256_PASSWORD, password, otp_secret, validate, true);
+            /// Same value as `SALT` in `CREATE USER ... IDENTIFIED WITH sha256_hash BY ... SALT ...`:
+            /// the hash is `SHA256(password || salt)`, with the salt appended as the string written here.
+            if (has_password_sha256_salt)
+                auth_data.setSalt(getSHA256Salt(config, password_sha256_salt_config, user_name));
         }
         else if (has_scram_password_sha256_hex)
         {
             const auto password = config.getString(scram_password_config);
             auth_data = createPasswordAuthData(AuthenticationType::SCRAM_SHA256_PASSWORD, password, otp_secret, validate, true);
+            /// Same value as `SALT` in `CREATE USER ... IDENTIFIED WITH scram_sha256_hash BY ... SALT ...`:
+            /// the salt is base64-encoded, and the hash is PBKDF2-HMAC-SHA256 over the decoded salt with 4096 iterations.
+            if (has_scram_password_sha256_salt)
+                auth_data.setSalt(getScramSHA256Salt(config, scram_password_salt_config, user_name));
         }
         else if (has_password_double_sha1_hex)
         {
