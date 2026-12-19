@@ -116,6 +116,9 @@ struct SelectQueryOptions
         out.is_local_shard_plan = false;
         out.is_local_plan_for_distributed_query = false;
         out.is_secondary_query_root = false;
+        /// `ignore_rename_columns` is about the header of the table read that `resolveStorages` rebuilds, not of the plans
+        /// nested in it: a subquery (e.g. the `IN` of a row policy) must keep the column identifiers its own actions expect.
+        out.ignore_rename_columns = false;
         ++out.subquery_depth;
         out.is_subquery = true;
         return out;
