@@ -1,16 +1,24 @@
 #include "config.h"
 
-#if USE_ICU
+#if USE_SIMDUTF || USE_ICU
+#include <Columns/ColumnString.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionStringToString.h>
-#include <unicode/rep.h>
-#include <unicode/unistr.h>
+#include <Common/ByteVectors.h>
+#include <Common/isValidUTF8.h>
+
+#include <bit>
+#include <cstring>
+
+#if USE_SIMDUTF
+#include <simdutf.h>
+#endif
+
+#if USE_ICU
 #include <unicode/unorm2.h>
 #include <unicode/ustring.h>
 #include <unicode/utypes.h>
-#include <Common/logger_useful.h>
-#include <Columns/ColumnString.h>
-#include <Parsers/IAST_fwd.h>
+#endif
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdisabled-macro-expansion"
@@ -22,24 +30,104 @@ namespace ErrorCodes
 {
     extern const int ILLEGAL_COLUMN;
     extern const int CANNOT_NORMALIZE_STRING;
+    extern const int LOGICAL_ERROR;
 }
 
 namespace
 {
 
-// Expansion factors are specified for UTF-32, since icu uses UTF-32 for normalization
-// Maximum expansion factors for different normalization forms
-// https://unicode.org/faq/normalization.html#12
+#if USE_SIMDUTF
+
+/// Walks the zero bytes of a buffer in order.
+class ZeroByteCursor
+{
+public:
+    ZeroByteCursor(const UInt8 * data_, size_t size_) : data(data_), size(size_) { }
+
+    /// The position of the next zero byte, or `size` when none is left.
+    size_t next()
+    {
+        while (zeros == 0)
+        {
+            if (pos + vector_bytes > size)
+            {
+                for (; pos < size; ++pos)
+                    if (data[pos] == 0)
+                        return pos++;
+                return size;
+            }
+
+            base = pos;
+            UInt8VectorType<vector_bytes> v;
+            SIMD::load(v, data + pos);
+            zeros = SIMD::bitMask<vector_bytes>(SIMD::isZero(v));
+            pos += vector_bytes;
+        }
+
+        const size_t result = base + static_cast<size_t>(std::countr_zero(zeros));
+        zeros &= zeros - 1;
+        return result;
+    }
+
+private:
+    static constexpr size_t vector_bytes = ByteVectors::default_vector_bytes;
+
+    const UInt8 * data;
+    size_t size;
+    size_t pos = 0;
+    size_t base = 0;
+    UInt64 zeros = 0;
+};
+
+/// Writes the end of every row of a normalized column to `res_offsets`.
+///
+/// Normalization preserves zero bytes one for one and in order, for the same reason that it cannot cross
+/// them, so the n-th zero byte of the output is the image of the n-th zero byte of the input. Row i ends
+/// just after the output zero which matches the input zero at `offsets[i] - 1`, the terminator of row i.
+/// A zero byte inside a value is matched and passed over by the same rule, so it needs no separate path.
+void offsetsFromZeroBytes(
+    const UInt8 * data,
+    ColumnString::OffsetsView offsets,
+    size_t rows,
+    const UInt8 * res_data,
+    size_t res_size,
+    ColumnString::Offset * res_offsets)
+{
+    const size_t total_size = offsets[rows - 1];
+    ZeroByteCursor input(data, total_size);
+    ZeroByteCursor output(res_data, res_size);
+
+    size_t row = 0;
+    for (size_t in_zero = input.next(); in_zero < total_size; in_zero = input.next())
+    {
+        const size_t out_zero = output.next();
+        if (out_zero >= res_size)
+            throw Exception(
+                ErrorCodes::LOGICAL_ERROR, "Normalizing a column produced fewer zero bytes than the column holds");
+
+        if (in_zero == offsets[row] - 1)
+        {
+            res_offsets[row] = out_zero + 1;
+            if (++row == rows)
+                return;
+        }
+    }
+
+    throw Exception(ErrorCodes::LOGICAL_ERROR, "Normalizing a column lost the end of one of its rows");
+}
 
 struct NormalizeNFCImpl
 {
     static constexpr auto name = "normalizeUTF8NFC";
 
-    static constexpr auto expansionFactor = 3;
-
-    static const UNormalizer2 *getNormalizer(UErrorCode *err)
+    static bool check(const char * from, size_t from_size, size_t * to_size_bound)
     {
-        return unorm2_getNFCInstance(err);
+        return simdutf::normalize_utf8_to_nfc_check(from, from_size, to_size_bound);
+    }
+
+    static size_t normalize(const char * from, size_t from_size, char * to)
+    {
+        return simdutf::normalize_utf8_to_nfc(from, from_size, to);
     }
 };
 
@@ -47,11 +135,14 @@ struct NormalizeNFDImpl
 {
     static constexpr auto name = "normalizeUTF8NFD";
 
-    static constexpr auto expansionFactor = 4;
-
-    static const UNormalizer2 *getNormalizer(UErrorCode *err)
+    static bool check(const char * from, size_t from_size, size_t * to_size_bound)
     {
-        return unorm2_getNFDInstance(err);
+        return simdutf::normalize_utf8_to_nfd_check(from, from_size, to_size_bound);
+    }
+
+    static size_t normalize(const char * from, size_t from_size, char * to)
+    {
+        return simdutf::normalize_utf8_to_nfd(from, from_size, to);
     }
 };
 
@@ -59,43 +150,109 @@ struct NormalizeNFKCImpl
 {
     static constexpr auto name = "normalizeUTF8NFKC";
 
-    static constexpr auto expansionFactor = 18;
-
-    static const UNormalizer2 *getNormalizer(UErrorCode *err)
+    static bool check(const char * from, size_t from_size, size_t * to_size_bound)
     {
-        return unorm2_getNFKCInstance(err);
+        return simdutf::normalize_utf8_to_nfkc_check(from, from_size, to_size_bound);
+    }
+
+    static size_t normalize(const char * from, size_t from_size, char * to)
+    {
+        return simdutf::normalize_utf8_to_nfkc(from, from_size, to);
     }
 };
-
 
 struct NormalizeNFKDImpl
 {
     static constexpr auto name = "normalizeUTF8NFKD";
 
-    static constexpr auto expansionFactor = 18;
-
-    static const UNormalizer2 *getNormalizer(UErrorCode *err)
+    static bool check(const char * from, size_t from_size, size_t * to_size_bound)
     {
-        return unorm2_getNFKDInstance(err);
+        return simdutf::normalize_utf8_to_nfkd_check(from, from_size, to_size_bound);
+    }
+
+    static size_t normalize(const char * from, size_t from_size, char * to)
+    {
+        return simdutf::normalize_utf8_to_nfkd(from, from_size, to);
     }
 };
+
+template <typename Form>
+struct NormalizeUTF8Impl
+{
+    static void vector(
+        ColumnString::CharsView data,
+        ColumnString::OffsetsView offsets,
+        ColumnString::Chars & res_data,
+        ColumnString::Offsets & res_offsets,
+        size_t input_rows_count)
+    {
+        res_offsets.resize(input_rows_count);
+
+        if (input_rows_count == 0)
+            return;
+
+        const size_t total_size = offsets[input_rows_count - 1];
+
+        if (!UTF8::isValidUTF8(data.data(), total_size))
+            throw Exception(ErrorCodes::CANNOT_NORMALIZE_STRING, "Cannot normalize a string which is not valid UTF-8");
+
+        /// Copy if there is no work to do.
+        /// Form::check also gives an upper bound for the size of the output buffer in case our quick check
+        /// fails.
+        size_t whole_column_size_bound = 0;
+        if (Form::check(reinterpret_cast<const char *>(data.data()), total_size, &whole_column_size_bound))
+        {
+            res_data.resize(total_size);
+            memcpy(res_data.data(), data.data(), total_size);
+            memcpy(res_offsets.data(), offsets.data(), input_rows_count * sizeof(ColumnString::Offset));
+            return;
+        }
+
+        /// Normalize the entire column's data. Note that each row is separated by a NUL byte. It is
+        /// important to note that the correctness of this depends on two facts:
+        /// 1. Normalization is closed under concatenation when concatenating around a stable code point
+        ///    (NUL is stable).
+        /// 2. We can recover new row offsets from old offsets (i.e. the set of row-terminating NUL
+        ///    bytes input maps 1:1 to the set in the output without changing order). The positions of
+        ///    the row-terminating NUL bytes are certainly subject to change, but we can recover the new
+        ///    positions later. Normalization preserves both of these properties.
+        res_data.resize(whole_column_size_bound);
+        const size_t written = Form::normalize(
+            reinterpret_cast<const char *>(data.data()), total_size, reinterpret_cast<char *>(res_data.data()));
+        res_data.resize(written);
+
+        /// Here is where we recover the positions of the output row-terminating NUL bytes.
+        offsetsFromZeroBytes(data.data(), offsets, input_rows_count, res_data.data(), written, res_offsets.data());
+    }
+
+    [[noreturn]] static void vectorFixed(ColumnString::CharsView, size_t, ColumnString::Chars &, size_t)
+    {
+        throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Cannot apply function {} to fixed string.", Form::name);
+    }
+};
+
+using FunctionNormalizeUTF8NFC = FunctionStringToString<NormalizeUTF8Impl<NormalizeNFCImpl>, NormalizeNFCImpl>;
+using FunctionNormalizeUTF8NFD = FunctionStringToString<NormalizeUTF8Impl<NormalizeNFDImpl>, NormalizeNFDImpl>;
+using FunctionNormalizeUTF8NFKC = FunctionStringToString<NormalizeUTF8Impl<NormalizeNFKCImpl>, NormalizeNFKCImpl>;
+using FunctionNormalizeUTF8NFKD = FunctionStringToString<NormalizeUTF8Impl<NormalizeNFKDImpl>, NormalizeNFKDImpl>;
+
+#endif
+
+#if USE_ICU
 
 struct NormalizeNFKCCasefoldImpl
 {
     static constexpr auto name = "normalizeUTF8NFKCCasefold";
-
-    static constexpr auto expansionFactor = 18;
-
-    static const UNormalizer2 *getNormalizer(UErrorCode *err)
-    {
-        return unorm2_getNFKCCasefoldInstance(err);
-    }
 };
 
-template<typename NormalizeImpl>
-struct NormalizeUTF8Impl
+struct NormalizeUTF8NFKCCasefoldImpl
 {
-    static void vector(ColumnString::CharsView data,
+    /// The maximum expansion factor of `NFKC_Casefold`, in UTF-32 code points, as ICU normalizes UTF-16.
+    /// https://unicode.org/faq/normalization.html#12
+    static constexpr auto expansion_factor = 18;
+
+    static void vector(
+        ColumnString::CharsView data,
         ColumnString::OffsetsView offsets,
         ColumnString::Chars & res_data,
         ColumnString::Offsets & res_offsets,
@@ -103,7 +260,7 @@ struct NormalizeUTF8Impl
     {
         UErrorCode err = U_ZERO_ERROR;
 
-        const UNormalizer2 *normalizer = NormalizeImpl::getNormalizer(&err);
+        const UNormalizer2 * normalizer = unorm2_getNFKCCasefoldInstance(&err);
         if (U_FAILURE(err))
             throw Exception(ErrorCodes::CANNOT_NORMALIZE_STRING, "Normalization failed (getNormalizer): {}", u_errorName(err));
 
@@ -134,7 +291,7 @@ struct NormalizeUTF8Impl
                 if (U_FAILURE(err))
                     throw Exception(ErrorCodes::CANNOT_NORMALIZE_STRING, "Normalization failed (strFromUTF8): {}", u_errorName(err));
 
-                to_uchars.resize(from_code_points * NormalizeImpl::expansionFactor);
+                to_uchars.resize(from_code_points * expansion_factor);
 
                 int32_t to_code_points = unorm2_normalize(
                     normalizer,
@@ -175,19 +332,22 @@ struct NormalizeUTF8Impl
 
     [[noreturn]] static void vectorFixed(ColumnString::CharsView, size_t, ColumnString::Chars &, size_t)
     {
-        throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Cannot apply function normalizeUTF8 to fixed string.");
+        throw Exception(
+            ErrorCodes::ILLEGAL_COLUMN, "Cannot apply function {} to fixed string.", NormalizeNFKCCasefoldImpl::name);
     }
 };
 
-using FunctionNormalizeUTF8NFC = FunctionStringToString<NormalizeUTF8Impl<NormalizeNFCImpl>, NormalizeNFCImpl>;
-using FunctionNormalizeUTF8NFD = FunctionStringToString<NormalizeUTF8Impl<NormalizeNFDImpl>, NormalizeNFDImpl>;
-using FunctionNormalizeUTF8NFKC = FunctionStringToString<NormalizeUTF8Impl<NormalizeNFKCImpl>, NormalizeNFKCImpl>;
-using FunctionNormalizeUTF8NFKD = FunctionStringToString<NormalizeUTF8Impl<NormalizeNFKDImpl>, NormalizeNFKDImpl>;
-using FunctionNormalizeUTF8NFKCCasefold = FunctionStringToString<NormalizeUTF8Impl<NormalizeNFKCCasefoldImpl>, NormalizeNFKCCasefoldImpl>;
+using FunctionNormalizeUTF8NFKCCasefold = FunctionStringToString<NormalizeUTF8NFKCCasefoldImpl, NormalizeNFKCCasefoldImpl>;
+
+#endif
+
 }
 
 REGISTER_FUNCTION(NormalizeUTF8)
 {
+    FunctionDocumentation::Category category = FunctionDocumentation::Category::String;
+
+#if USE_SIMDUTF
     FunctionDocumentation::Description description_nfc = R"(
 Normalizes a UTF-8 string according to the [NFC normalization form](https://en.wikipedia.org/wiki/Unicode_equivalence#Normal_forms).
 )";
@@ -214,7 +374,6 @@ length(nfc_normalized);
     }
     };
     FunctionDocumentation::IntroducedIn introduced_in = {21, 11};
-    FunctionDocumentation::Category category = FunctionDocumentation::Category::String;
     FunctionDocumentation documentation_nfc = {description_nfc, syntax_nfc, arguments_nfc, {}, returned_value_nfc, examples_nfc, introduced_in, category};
 
     FunctionDocumentation::Description description_nfd = R"(
@@ -294,6 +453,9 @@ SELECT
     };
     FunctionDocumentation documentation_nfkd = {description_nfkd, syntax_nfkd, arguments_nfkd, {}, returned_value_nfkd, examples_nfkd, introduced_in, category};
 
+#endif
+
+#if USE_ICU
     FunctionDocumentation::Description description_nfkc_cf = R"(
 Normalizes a UTF-8 string according to the [NFKC_Casefold normalization form](https://unicode.org/reports/tr44/#NFKC_Casefold), which applies NFKC normalization and then case folding.
 This is useful for case-insensitive matching of identifiers.
@@ -321,11 +483,17 @@ SELECT
     FunctionDocumentation::IntroducedIn introduced_in_nfkc_cf = {26, 3};
     FunctionDocumentation documentation_nfkc_cf = {description_nfkc_cf, syntax_nfkc_cf, arguments_nfkc_cf, {}, returned_value_nfkc_cf, examples_nfkc_cf, introduced_in_nfkc_cf, category};
 
+#endif
+
+#if USE_SIMDUTF
     factory.registerFunction<FunctionNormalizeUTF8NFC>(documentation_nfc);
     factory.registerFunction<FunctionNormalizeUTF8NFD>(documentation_nfd);
     factory.registerFunction<FunctionNormalizeUTF8NFKC>(documentation_nfkc);
     factory.registerFunction<FunctionNormalizeUTF8NFKD>(documentation_nfkd);
+#endif
+#if USE_ICU
     factory.registerFunction<FunctionNormalizeUTF8NFKCCasefold>(documentation_nfkc_cf);
+#endif
 }
 
 }
