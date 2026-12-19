@@ -47,4 +47,5 @@ ${CLICKHOUSE_CLIENT} --allow_deprecated_database_ordinary=1 -q "CREATE TABLE alr
 ${CLICKHOUSE_CLIENT} --allow_deprecated_database_ordinary=1 -q "DETACH TABLE already_exists_1;"
 echo "$(${CLICKHOUSE_CLIENT} --allow_deprecated_database_ordinary=1 --server_logs_file=/dev/null --query="ATTACH TABLE already_exists_1 AS REPLICATED" 2>&1)" \
   | grep -c 'There already is an active replica with this replica path'
-${CLICKHOUSE_CLIENT} --allow_deprecated_database_ordinary=1 -q "ATTACH TABLE already_exists_1 AS NOT REPLICATED;"
+${CLICKHOUSE_CLIENT} --allow_deprecated_database_ordinary=1 -q "ATTACH TABLE already_exists_1;"
+${CLICKHOUSE_CLIENT} --allow_deprecated_database_ordinary=1 -q "SELECT engine FROM system.tables WHERE database = currentDatabase() AND name = 'already_exists_1';"
