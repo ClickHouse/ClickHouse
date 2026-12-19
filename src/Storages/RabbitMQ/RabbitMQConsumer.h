@@ -54,6 +54,9 @@ public:
     /// or nullptr if there are no messages to process.
     ReadBufferPtr consume();
 
+    /// The message `consume` returned last is not consumed or acknowledged: the next `consume` returns it again.
+    void putBackCurrentMessage();
+
     /// Whether the connection or the channel failed, so `updateChannel` is needed to read and commit messages.
     bool needChannelUpdate() const { return state != State::OK; }
 
@@ -131,6 +134,7 @@ private:
     /// (e.g. direct `SELECT`s without `rabbitmq_commit_on_select`) left unacknowledged, as with the previous client.
     /// Otherwise a full prefetch window of such messages would stop the deliveries for good.
     UInt64 last_consumed_delivery_tag = 0;
+    UInt64 last_consumed_delivery_tag_before_current = 0;
 };
 
 }

@@ -113,8 +113,18 @@ Chunk FileLogSource::generate()
     };
     std::map<String, SkippedRecords> skipped_records;
 
+    bool read_record_again = false;
     auto on_error = [&](const MutableColumns & result_columns, const ColumnCheckpoints & checkpoints, Exception & e)
     {
+        /// A memory limit is a state of the server, not of this record: the record is read again by the next block.
+        if (handle_error_mode != StreamingHandleErrorMode::DEFAULT && total_rows != 0 && isMemoryAllocationError(e))
+        {
+            for (size_t i = 0; i < result_columns.size(); ++i)
+                result_columns[i]->rollback(*checkpoints[i]);
+            read_record_again = true;
+            return 0;
+        }
+
         if (handle_error_mode == StreamingHandleErrorMode::STREAM)
         {
             exception_message = e.message();
@@ -154,6 +164,13 @@ Chunk FileLogSource::generate()
         size_t new_rows = 0;
         if (auto buf = consumer->consume())
             new_rows = executor.execute(*buf);
+
+        if (read_record_again)
+        {
+            consumer->readAgainFromLastRecord();
+            LOG_DEBUG(storage.getLog(), "Memory limit exceeded while reading a record after {} rows, the block ends before it", total_rows);
+            break;
+        }
 
         if (new_rows)
         {
