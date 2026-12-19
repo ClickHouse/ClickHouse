@@ -9058,6 +9058,23 @@ When the subquery input is shared through an in-memory buffer (see `correlated_s
 Use in-memory buffer for correlated subquery input to avoid its repeated evaluation.
 )", 0, \
         {"26.1", false, true, "Use in-memory buffer for input of correlated subqueries by default."}) \
+    DECLARE(Bool, correlated_subqueries_rewrite_to_window_functions, true, R"(
+Compute a correlated scalar subquery that counts or sums the preceding rows of the same group as a window function.
+
+The subquery must read the same `MergeTree` table as the enclosing query. Its condition must be equalities on the same columns and one comparison on one more column. The enclosing query must read only that table and must have no other `WHERE` conditions. The rewrite applies to `count()` with `<`, `>`, `<=` or `>=`, and to `sum(column)` with `<=` or `>=`.
+
+It applies only when the sorting key of the table starts with the columns of the equalities, so the window function only sorts the rows of each group, and not with parallel replicas.
+
+Examples:
+
+- `SELECT k, v FROM t AS o WHERE (SELECT count() FROM t AS i WHERE i.k = o.k AND i.v > o.v) < 3` computes the subquery as `count() OVER (PARTITION BY k ORDER BY v DESC GROUPS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)`.
+- `SELECT k, id, (SELECT sum(v) FROM t AS i WHERE i.k = o.k AND i.id <= o.id) FROM t AS o` computes the subquery as `sum(v) OVER (PARTITION BY k ORDER BY id)`.
+
+The window reads the table once. Without the rewrite, the query joins every pair of rows of a group.
+
+Since version 26.12.
+)", 0, \
+        {"26.12", false, true, "New setting."}) \
     DECLARE(Bool, optimize_qbit_distance_function_reads, true, R"(
 Replace distance functions on `QBit` data type with equivalent ones that only read the columns necessary for the calculation from the storage.
 )", 0, \
