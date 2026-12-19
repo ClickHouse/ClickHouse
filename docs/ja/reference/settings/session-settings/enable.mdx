@@ -26,17 +26,6 @@ import { PrivatePreviewBadge } from "/snippets/ja/components/PrivatePreviewBadge
 
 外部集約の設定 (`max_bytes_before_external_group_by`、`max_bytes_ratio_before_external_group_by`) も考慮されます。しきい値を超えると、スレッドはステージングされたレコードをディスクに書き込んでメモリを解放し、マージ時にそれらをバケット単位で読み戻します。まだ固定されていないテーブルは、保持するメモリ量が一定に達した時点で通常の外部集約と同様にディスクへ書き込まれます。固定済みのテーブルは、`uniqExact` や `groupArray` などの集約状態が十分に大きくなった時点でディスクへ書き込まれます。その後、スレッドは新しいテーブルへの書き込みを開始します。
 
-## enable_adaptive_memory_spill_scheduler {#enable_adaptive_memory_spill_scheduler}
-
-<ExperimentalBadge />
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.2"},{"label": "0"},{"label": "新しい設定。メモリ内のデータを外部ストレージへアダプティブにスピルできるようにします。"}]}]} />
-
-クエリがメモリ逼迫状態になった際に、対象となる集約、ソート、`DISTINCT`、ハッシュ結合の各プロセッサのデータを外部ストレージへアダプティブにスピルします。
-サポートされているハッシュ結合は、`grace_hash` と、アダプティブな `hash` / `parallel_hash` の経路です。
-
 ## enable_add_distinct_to_in_subqueries {#enable_add_distinct_to_in_subqueries}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
@@ -79,11 +68,13 @@ import { PrivatePreviewBadge } from "/snippets/ja/components/PrivatePreviewBadge
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.5"},{"label": "0"},{"label": "新しい設定"}]}, {"id": "row-2","items": [{"label": "26.11"},{"label": "0"},{"label": "設定 `allow_experimental_cleanup_old_data_files_compaction` の別名を追加しました。"}]}]} />
 
-Iceberg のコンパクション時に古いデータファイルをクリーンアップできるようにします。
+バックグラウンドコンパクションによって Iceberg テーブルの古いデータファイルをクリーンアップできるようにします。
 
-クリーンアップでは、コンパクションの後に `iceberg_compaction_data_cleanup` が実行されます。これにより、コンパクションによって不要になったスナップショットが `expire_snapshots` と同じ
-方法で失効します。つまり、それらのスナップショットをテーブルのメタデータから削除し、他のどのスナップショットからも参照されていないファイルを削除します。フォーマットバージョン 1 のテーブル、
-またはトランザクション対応のカタログで管理されているテーブルでは、ファイルのみが削除され、スナップショットはメタデータに残ります。
+テーブルのバックグラウンドタスクは、新しいスナップショットに置き換えられてから `iceberg_compaction_data_cleanup` を超える時間が経過したスナップショットを失効させます。
+ただし、ブランチやタグが参照するものは除きます。`expire_snapshots` と同じ方法で、それらのスナップショットをテーブルのメタデータから削除し、
+他のどのスナップショットからも参照されていないファイルを削除します。また、置き換えられてから同じ期間を超える時間が経過したメタデータファイルも、メタデータログから除去して削除します。
+ただし、トランザクション対応のカタログがテーブルのメタデータを書き込む場合、メタデータファイルは削除しません。いずれかのレプリカでクエリが読み取り中のスナップショットは、
+後続の実行まで保持されます。フォーマットバージョン 1 のテーブルでは何も行いません。
 
 ## enable_database_hms_catalog {#enable_database_hms_catalog}
 
@@ -133,7 +124,7 @@ Iceberg のコンパクション時に古いデータファイルをクリーン
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "実験的な Elasticsearch インテグレーション（`Elasticsearch` テーブルエンジンおよび `elasticsearch` テーブル関数）の利用可否を制御する新しい設定。"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "実験的な Elasticsearch インテグレーション（`Elasticsearch` テーブルエンジンおよび `elasticsearch` テーブル関数）の利用可否を制御する新しい設定。"}]}, {"id": "row-2","items": [{"label": "26.10"},{"label": "0"},{"label": "実験的な Elasticsearch インテグレーション（`Elasticsearch` テーブルエンジンおよび `elasticsearch` テーブル関数）の利用可否を制御する新しい設定。"}]}]} />
 
 実験的な Elasticsearch インテグレーション (`Elasticsearch` テーブルエンジンおよび `elasticsearch` テーブル関数) を有効化します。
 
@@ -180,6 +171,15 @@ Iceberg のコンパクション時に古いデータファイルをクリーン
 | `toStartOfMinute`         | `DateTime` を返します<br />*注: 1970～2149 の範囲外の値では正しい結果が得られません*      | `Date`/`DateTime` 型の入力では `DateTime` を返します<br />`Date32`/`DateTime64` 型の入力では `DateTime64` を返します                       |
 | `timeSlot`                | 戻り値は `DateTime`<br />*注: 1970〜2149 の範囲外の値では正しい結果が得られません*       | `Date`/`DateTime` 型の入力に対しては `DateTime` を返します<br />`Date32`/`DateTime64` 型の入力に対しては `DateTime64` を返します                 |
 
+## enable_fixed_and_packed_string_keys_in_aggregation {#enable_fixed_and_packed_string_keys_in_aggregation}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "1"},{"label": "合計 16 バイトまでの固定幅キーと、NULL 非許容の `String` キー 1 つを持つ `GROUP BY` に専用のハッシュテーブルを使用する新しい設定です。無効の場合は、シリアル化メソッドが使用されます。"}]}]} />
+
+合計 16 バイトまでの固定幅キーと、NULL 非許容の `String` キー 1 つを持つ `GROUP BY` に専用のハッシュテーブルを使用します。これらのキーはいずれも `LowCardinality` でも構いません。空文字列を含むキーは固定幅の値のみで保存され、固定幅キーのみの場合と同程度に小さいセルに格納されます。それ以外のキーは、固定幅の値と文字列へのパックされた参照として保存されます。この参照には、11 バイトまでの文字列 (固定幅の値が 4 バイト以下の場合は 15 バイトまで) をインラインで保持できます。集約関数を含まない `GROUP BY` では、集約状態用の領域を確保せずにキーのみを保存するため、メモリ使用量を抑えられます。
+無効の場合は、シリアル化メソッドが使用されます。
+
 ## enable_full_text_index {#enable_full_text_index}
 
 **別名**: `allow_experimental_full_text_index`
@@ -209,7 +209,7 @@ true に設定すると、テキスト索引を使用できます。
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "0"},{"label": "設定 `allow_experimental_funnel_functions` の別名を追加しました。"}]}]} />
 
-ファネル分析用の関数を有効にします。
+ファネル分析に使用する実験的な集約関数 `sequenceNextNode` を有効にします。無効の場合、`sequenceNextNode` を使用すると例外がスローされます。
 
 ## enable_gdeflate_codec {#enable_gdeflate_codec}
 
@@ -235,7 +235,7 @@ WITH ステートメントを UNION クエリおよびすべてのサブクエ�
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "1"},{"label": "新しい設定: `GROUP BY key [ORDER BY key] LIMIT n` は top-K ヒープの境界を `MergeTree` の読み取りステップにパブリッシュし、読み取りステップはその境界に基づいて行をフィルタし、グラニュールをスキップします。`compatibility` が 26.10 未満の場合は無効になります。"}]}]} />
 
-[enable&#95;group&#95;by&#95;top&#95;k&#95;optimization](/ja/reference/settings/session-settings/enable#enable_group_by_top_k_optimization) の補助設定です。ランク付けに使われる最初の `GROUP BY` キーが `MergeTree` テーブルから読み取られるカラムである場合、集約処理は top-K ヒープが `LIMIT` 個のキーを保持した時点で、そのヒープの境界を読み取りステップにパブリッシュします。読み取りステップは、他のカラムを読み取る前に (`PREWHERE`) キーが境界外にある行を除外し、さらにそのカラムの主キーまたは `minmax` スキップ索引を使用して、境界外にあるグラニュールをまるごとスキップします。
+[enable&#95;group&#95;by&#95;top&#95;k&#95;optimization](/ja/reference/settings/session-settings/enable#enable_group_by_top_k_optimization) の補助設定です。ランク付けに使われる最初の `GROUP BY` キーが `MergeTree` テーブルから読み取られるカラムである場合、集約処理は top-K ヒープが `LIMIT` 個のキーを保持した時点で、そのヒープの境界を読み取りステップにパブリッシュします。読み取りステップは、他のカラムを読み取る前に (`PREWHERE`) キーが境界外にある行を除外し、さらにそのカラムの主キーまたは `minmax` スキップ索引を使用して、境界外にあるグラニュールをまるごとスキップします。カラムを `Parquet` ファイルから読み取る場合 (`file`、`s3`、`azureBlobStorage`、`hdfs`、およびデータレイクのテーブル関数とエンジン) 、リーダー自体が該当する行を除外し、統計情報に基づいて境界外にある行グループをまるごとスキップします。
 
 これは `GROUP BY key ORDER BY key LIMIT n` に加え、`ORDER BY` を伴わない `GROUP BY key LIMIT n` (任意の `n` 個のグループを返せばよいクエリ) にも適用されます。
 
@@ -451,7 +451,39 @@ _time:1h error | stats by (host) count()
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
-集約に対するメモリ制約付きのマージ戦略を有効にします。
+分散クエリおよび並列レプリカを使用するクエリにおいて、部分的な集約結果をマージする際のメモリ制約付き戦略を有効にします。
+
+リモートサーバーでの集約が `GROUP BY` キーの順序で実行される場合 (`optimize_aggregation_in_order` を参照) 、リモートサーバーはこれらのキーでソート済みの部分結果を送信し、イニシエーターはそれらを順序通りにマージします。これにより、イニシエーターが一度にメモリ上に保持する集約状態はごく一部に抑えられます。
+
+## enable_minlz_codec {#enable_minlz_codec}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "実験的な `MinLZ` 圧縮コーデックを有効にする新しい設定。"}]}]} />
+
+`MinLZ` 圧縮コーデックを有効にします。
+
+## enable_misa77_codec {#enable_misa77_codec}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "実験的な `MISA77` 圧縮コーデックを有効にするための新しい設定。"}]}]} />
+
+`MISA77` 圧縮コーデックを有効にします。
+
+## enable_mssql {#enable_mssql}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "新しい設定。"}]}]} />
+
+Microsoft SQL Server と連携するための `MSSQL` テーブルエンジンおよび `mssql` テーブル関数を有効にします。
 
 ## enable_multiple_prewhere_read_steps {#enable_multiple_prewhere_read_steps}
 
@@ -491,6 +523,16 @@ AND で結合された複数の条件がある場合、より多くの条件を 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "設定 `allow_experimental_object_storage_queue_hive_partitioning` の別名を追加しました。"}]}, {"id": "row-2","items": [{"label": "26.1"},{"label": "0"},{"label": "新しい設定"}]}]} />
 
 `S3Queue`/`AzureQueue` エンジンで Hive パーティション化を使用できるようにします。
+
+## enable_oracle {#enable_oracle}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "新しい設定。"}]}]} />
+
+Oracle Database と連携するための `Oracle` テーブルエンジンおよび `oracle` テーブル関数を有効化します。
 
 ## enable_order_by_all {#enable_order_by_all}
 
@@ -549,7 +591,7 @@ SELECT * FROM TAB ORDER BY ALL SETTINGS enable_order_by_all = 0;
 
 ハッシュテーブルが小さくなるため、結合が `max_bytes_in_join` および `max_bytes_before_external_join` の上限に達するまでの余裕が大きくなります。
 
-この設定は、`FixedString` キーや `LowCardinality(Nullable(String))` キー、`Join` エンジンを使用するテーブル、および `joinGet` には適用されません。`LowCardinality(String)` キーによる結合では、代わりにキーの辞書が使用される場合があります。また、右側の推定行数が `min_rows_for_packed_string_keys_in_hash_join` 未満の結合も対象外です。
+この設定は、`FixedString` キーや `LowCardinality(Nullable(String))` キー、`Join` エンジンを使用するテーブル、および `joinGet` には適用されません。`LowCardinality(String)` キーによる結合では、代わりにキーの辞書が使用される場合があります。ハッシュテーブルが CPU の L2 キャッシュに収まる場合は、元のキーがそのまま保持されます。また、左側のすべてのキーをハッシュする必要があり、かつ右側の行数が `min_rows_for_packed_string_keys_in_hash_join` 未満の場合も同様です。`min_rows_for_packed_string_keys_in_hash_join` が 0 の場合、ハッシュテーブルが L2 キャッシュに収まる結合も含め、すべての結合でキーがパックされます。
 
 ## enable_paimon_storage_engine {#enable_paimon_storage_engine}
 
@@ -615,6 +657,19 @@ polyglot SQL トランスパイラーを有効にします。30 種類以上の�
 
 SQL の代替となるクエリ言語 PRQL を有効化します。
 
+## enable_pulsar {#enable_pulsar}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "新しい実験的な `Pulsar` テーブルエンジンの利用可否を制御する新しい設定。"}]}]} />
+
+`Pulsar` テーブルエンジンを使用したテーブルの作成を許可します。設定可能な値:
+
+* 0 — `Pulsar` テーブルエンジンを無効にします。
+* 1 — `Pulsar` テーブルエンジンを有効にします。
+
 ## enable_quantized_codec {#enable_quantized_codec}
 
 <ExperimentalBadge />
@@ -663,9 +718,23 @@ SQL の代替となるクエリ言語 PRQL を有効化します。
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "新しい設定。26.10 では、`parallel_hash` 結合のハッシュテーブルは、大きくなると Robin Hood モードを使用していました。これによりメモリを節約できますが、大規模な結合が遅くなる場合があります。"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "新しい設定。26.10.15 より前の 26.10 を除き、結合のハッシュテーブルでデフォルトで Robin Hood モードを使用していたリリースはありません。"}]}]} />
 
-ハッシュテーブルを複数のパーツに分割するハッシュ結合 (`hash_join_layout` を参照) において、集約のハッシュテーブルと同様に、ハッシュテーブルが大きくなった時点で Robin Hood モードへ切り替えることを許可します。これにより、キー数が約 8 百万を超える右テーブルでは、ハッシュテーブルのメモリ使用量が最大で半分になります。ただし、キーによっては結合のルックアップが遅くなる場合があります。
+ハッシュテーブルを複数のパーツに分割するハッシュ結合 (`hash_join_layout` を参照) において、集約のハッシュテーブルと同様に、ハッシュテーブルが大きくなった時点で Robin Hood モードへ切り替えるようにします。これにより、キー数が約 8 百万を超える右テーブルでは、ハッシュテーブルのメモリ使用量が最大で半分になります。ただし、キーによっては結合のルックアップが遅くなる場合があります。
+
+この設定を有効にすると、`enable_robin_hood_hash_under_memory_pressure` は効果がなくなります。そのため、右テーブルがそれより小さい結合では、Robin Hood モードを使用しない場合と同様に、ディスクへスピルするか失敗します。
+
+## enable_robin_hood_hash_under_memory_pressure {#enable_robin_hood_hash_under_memory_pressure}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "新しい設定。ハッシュ結合は、ハッシュテーブルを拡張するとディスクへのスピルが発生する場合、またはメモリ制限を超える場合に、ハッシュテーブルを Robin Hood モードに切り替えます。スピルしきい値に達した時点で、ハッシュテーブルをこのモードで再構築し、使用メモリを半分にします。"}]}]} />
+
+本来であればディスクにスピルするか `MEMORY_LIMIT_EXCEEDED` で失敗するハッシュ結合を、メモリ内で処理したまま同じ結果を返せるようにします。この設定は、ハッシュテーブルをパーツに分割するハッシュ結合に適用されます (`hash_join_layout` を参照) 。このとき、結合はパーツを Robin Hood モードに切り替えます。このモードのパーツは、同じメモリ量で最大約 1.8 倍のキーを保持できますが、ルックアップが遅くなる場合があります。
+
+パーツを拡張すると結合がディスクにスピルする場合 (`max_bytes_before_external_join` および `max_bytes_ratio_before_external_join` を参照) 、またはクエリのメモリ制限 (`max_memory_usage`、あるいはユーザーまたはサーバーの制限) を超える場合、パーツは拡張せずに Robin Hood モードに切り替わります。それでも結合がスピルしきい値に達した場合は、それでメモリ内に収まるのであれば、まずパーツを Robin Hood モードで再構築して使用メモリを半分にします。再構築されなかったパーツは、次に拡張されるタイミングで切り替わります。
+
+`enable_robin_hood_hash_for_joins` が有効な場合、この設定は効果を持ちません。両方の設定が無効な場合、パーツが Robin Hood モードに切り替わることはありません。
 
 ## enable_s3_requests_logging {#enable_s3_requests_logging}
 
@@ -699,6 +768,10 @@ true に設定すると、スカラーサブクエリで大きなスカラー値
 
 有効にすると、1 つのクエリ内のすべてのサブクエリで、各テーブルについて同じ StorageSnapshot が共有されます。
 これにより、同じテーブルに複数回アクセスする場合でも、クエリ全体を通して一貫したデータビューが保証されます。
+
+この設定は `MergeTree`ファミリーのテーブルにのみ適用されます。
+`Iceberg` などの他のエンジンのテーブルでは、スナップショットは共有されません。
+そのようなテーブルを複数回読み取るクエリでは、読み取りのたびに異なるデータが見える可能性があります。
 
 これは、データパーツの内部整合性が重要となるクエリで必要です。例:
 
@@ -761,6 +834,76 @@ WHERE (_part, _part_offset) IN (
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "0"},{"label": "`allow_experimental_codecs` を使用せずに、実験的な `SZ3` 圧縮コーデックを個別に有効にするための新しい設定。"}]}]} />
 
 `SZ3` 圧縮コーデックを有効にします。
+
+## enable_t64_codec_mask_variants {#enable_t64_codec_mask_variants}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "`T64` 圧縮コーデックの実験的なバリアントである `byte_mask` および `bit_mask` を有効にするための新しい設定。"}]}]} />
+
+`T64` 圧縮コーデックの実験的なバリアントである `byte_mask` および `bit_mask` を使用できるようにします。
+
+## enable_table_namespaces {#enable_table_namespaces}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "ドット区切りのテーブル識別子を名前空間を考慮して解決するための新しい実験的設定"}]}]} />
+
+ドット区切りのテーブル識別子を、名前空間を考慮して解決できるようにします。
+
+この設定が有効な場合、テーブル式内の `db.ns.table` のようなドット区切りのテーブルパスは、データベース `db` のテーブル `ns.table` を指し、
+引用符で囲まれた名前 ``db.`ns.table` `` と同じ意味になります。この設定が無効な場合、このようなテーブル式から読み取るクエリは
+`INVALID_IDENTIFIER` で拒否されるため、引用符で囲まれた名前を使用する必要があります。このチェックは、
+記述されたとおりのテーブル式に対してアナライザが行います。ターゲットテーブルを直接指定する文 (`INSERT`、
+`CREATE`、`DROP`、`ALTER`、`DESCRIBE` など) は、設定に関係なくこのパスを受け付けます。
+`SHOW ... WHERE` やミューテーションのように、サーバーが解析前に書き換える文でも、このパスが受け付けられる場合があります。
+保存済みの定義 (ビューや materialized view のクエリ、制約、SQL関数) は、解析されるたびに、その時点で有効な設定に基づいてクエリと同様にチェックされます。
+ここでいう設定とは、ビューを読み取るユーザー、テーブルに挿入するユーザー、または関数を呼び出すユーザーの設定です。テーブルの `TTL` はサーバー設定で解析され、また更新可能な
+materialized view のリフレッシュには、それを作成した session の設定は使用されません。そのため、これらにはセッション設定が
+適用されません。定義をこれらの設定に依存させないようにするには、引用符で囲まれた名前を使用するか、定義内のクエリに
+`SETTINGS enable_table_namespaces = 1` を追加してください。ただし、この句は
+`readonly = 1` のユーザーに対しては無視されます。引用符で囲まれた名前であれば、すべてのユーザーで機能します。定義は引用符で囲まれた名前で保存されるため、
+保存されたテキストから読み込まれた後 (再起動後や `ATTACH` 後) は、その定義のテーブル式内のパスにこの設定は
+不要になります。
+この設定が有効な場合、アナライザはさらに次の処理を行います。
+
+* テーブル式内の 2 部構成の名前 `a.b` を、データベース `a` のテーブル `b` として解決します。さらに、現在のデータベースがテーブル名前空間をサポートしており (データレイクカタログ) 、かつ `a` が
+  `system` でない場合は、現在のデータベースのテーブル `a.b` としても解決します。両方が存在し、ユーザーが両方にアクセスできる場合は `AMBIGUOUS_IDENTIFIER` エラーになります。
+  ユーザーがどちらか一方にしかアクセスできない場合は、アクセスできる方が使用されます。データベース `a` は存在している必要があります。
+  存在しない場合は、テーブル `a.b` が存在していてもクエリは `UNKNOWN_DATABASE` エラーになります。
+  現在のデータベースを基準とするこの解釈は、定義内に保存された SQL (ビューおよび materialized view の
+  ボディ、行ポリシーの条件、ミューテーション、カラムの `DEFAULT` / `MATERIALIZED` / `ALIAS` 式、
+  同一サーバー上で実行される `ClickHouse` Dictionary ソースのクエリ、SQL関数の関数本体、`Executable` または `ExecutablePool` テーブルの入力
+  クエリ、`CREATE TABLE ... AS f(...)` でテーブルを作成する際およびそのテーブルを読み取る際の
+  テーブル関数のクエリ引数) には適用されず、これらにおける `a.b` は常に
+  データベース `a` のテーブル `b` を指します。
+  ただし、そうした SQL から呼び出されるテーブル関数 `view`、`viewIfPermitted`、`eval`、`obfuscate`、
+  `explain`、`executable` のクエリ引数は例外です。また、エンジンが保存済みの名前で読み取るテーブルにも
+  適用されません。具体的には、`Merge` テーブルまたは `merge` テーブル関数の対象テーブル、`loop` テーブル関数が名前で読み取るテーブル、
+  そして `Distributed`テーブルまたは `remote` / `cluster` テーブル関数が、イニシエーター自身が
+  計画する分片 (`prefer_localhost_replica` 使用時のローカルレプリカ、またはシリアル化されたクエリプランを受け取る分片) から
+  読み取るテーブルです。クエリをテキストとして受け取る分片は、自身の現在のデータベースを基準にクエリを解釈します。
+  こうしたテーブルに適用される `additional_table_filters` のフィルタも、書かれたとおりに解釈されます。`loop` の場合は、
+  `additional_result_filter` のフィルタも同様です。こうしたテーブルを対象とする `Buffer` テーブル
+  (たとえば `Distributed`テーブルを対象とするもの) は、まだ保持している行を、呼び出し元のクエリから生成された
+  クエリによって読み取ります。このクエリ内のテーブル名も書かれたとおりに解釈されます。
+  クラスターテーブル関数 (`s3Cluster`、`fileCluster`、`urlCluster` など) は、呼び出し元のクエリから生成されたクエリを基に
+  ヘッダーを算出します。このクエリ内のテーブル名も書かれたとおりに解釈されます。
+  フィルタがプッシュダウンされた状態で分片に送信される `GLOBAL IN` サブクエリの一時テーブルは、呼び出し元のクエリから生成されたクエリを基に
+  構造を決定します。このクエリ内のテーブル名も書かれたとおりに解釈されます。
+  `parallel_distributed_insert_select` により、`Distributed`テーブル (またはテーブルを指定した
+  `remote` / `cluster`) から `Distributed`テーブルへの `INSERT ... SELECT` が分片上で実行される場合、分片のテーブルは
+  書き換えられたクエリによって読み取られます。ローカルレプリカ上 (`prefer_localhost_replica` 使用時) では、
+  このクエリのテーブル名 (サブクエリ内のものを含む) も書かれたとおりに解釈されます。
+  呼び出し元クエリのうち SQL関数の関数本体の内部で解決される部分も、書かれたとおりに解釈されます。
+  具体的には、引数として渡されたラムダ、関数本体が呼び出す `WITH` ラムダ、および関数本体またはそうしたラムダが参照する CTE です。
+  このような CTE は、同じクエリ内でそれ以降に使用される場合も書かれたとおりに解釈されます。
+* カラム修飾子がこのようなテーブル名の複数の部分にまたがることを許可します。これにより、`ns.table.column` および
+  `db.ns.table.column` はテーブル `ns.table` のカラムを参照します。
 
 ## enable_time_series_aggregate_functions {#enable_time_series_aggregate_functions}
 
@@ -848,6 +991,16 @@ MergeTree ファミリーのエンジンで `UNIQUE KEY` 句を使用したテ�
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "24.6"},{"label": "1"},{"label": "バグ修正後、再びデフォルトで vertical final を有効化"}]}, {"id": "row-2","items": [{"label": "24.1"},{"label": "1"},{"label": "デフォルトで vertical final を使用"}]}]} />
 
 有効にすると、FINAL 時の重複した行は、行をマージする代わりに削除済みとしてマークし、後でフィルタリングして除外します
+
+## enable_wallaby_codec {#enable_wallaby_codec}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "新しい設定。`allow_experimental_codecs` を使わずに、実験的な `Wallaby` 圧縮コーデックを個別に有効化できるようにします。"}]}]} />
+
+実験的な `Wallaby` 圧縮コーデックの使用を許可します。
 
 ## enable_writes_to_columns_cache {#enable_writes_to_columns_cache}
 

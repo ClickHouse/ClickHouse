@@ -69,7 +69,7 @@ const std::string & deviceArchitecture()
             || cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, device) != cudaSuccess
             || cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, device) != cudaSuccess)
         {
-            cudaGetLastError();
+            GPU::clearDeviceError();
             throw Exception(ErrorCodes::CANNOT_COMPILE_CODE, "Cannot tell the compute capability of the CUDA device");
         }
         return "sm_" + std::to_string(major) + std::to_string(minor);

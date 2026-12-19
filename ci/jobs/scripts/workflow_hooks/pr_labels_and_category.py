@@ -108,6 +108,11 @@ class Labels:
     # Gates the PromQL compliance dedicated job + PR comment (see promql_compliance_job.py).
     COMP_PROMQL = "comp-promql"
 
+    # Enables the daybreak cyber-access program for the AI `Code Review` so it can reach
+    # memory-safety findings instead of being stopped as a cybersecurity risk. Never
+    # honored in the public `ClickHouse/ClickHouse` (see codex_review_job.py).
+    CYBERSECURITY_REVIEW = "cybersecurity-review"
+
     # automatic backport for critical bug fixes
     AUTO_BACKPORT = {"pr-critical-bugfix"}
 
@@ -267,13 +272,15 @@ def submodule_changed(changed_files, submodule_paths) -> bool:
 # the repository, so this hook, which runs with the CI bot's rights, adds the labels
 # and the human owner. The owner answers reviewers; the agent never does.
 # Keyed by the GitHub login of the agent account; `branch_prefix` tells the agents
-# that share one account apart. The coverage agent only adds stateless tests, so its
-# pull requests run the LLVM coverage jobs and the flaky checks (`ci-llvm-coverage`).
+# that share one account apart. The pull requests of the coverage agent run the full
+# CI (`ci-force-all`): with `ci-llvm-coverage` only the coverage shards run the
+# `DBReplicated`, `ParallelReplicas` and `AsyncInsert` configurations, and a test
+# that fails there does not fail the shard.
 AGENT_PRS = {
     "clickgapai": [
         {
             "branch_prefix": "covgap/",  # the coverage agent
-            "labels": [Labels.CI_LLVM_COVERAGE, Labels.CAN_BE_TESTED],
+            "labels": [Labels.CI_FORCE_ALL, Labels.CAN_BE_TESTED],
             "assignees": ["alexbakharew"],
         },
     ],
@@ -355,16 +362,6 @@ def check_labels(category, info):
         info.add_pr_label(label)
     for label in pr_labels_to_remove:
         info.remove_pr_label(label)
-
-    if Labels.CI_FORCE_ALL in pr_labels_to_add:
-        # The `review_threads.py` pre-hook runs earlier and has already recorded
-        # the live `ci-force-all` state, which `ci/praktika/native_jobs.py`
-        # prefers over `info.pr_labels`. Update it, so that the label added
-        # here bypasses the filters, changed-file filtering and the cache
-        # lookup in this very run, consistently with `should_skip_job`.
-        from ci.jobs.scripts.workflow_hooks.review_threads import KV_FORCE_ALL
-
-        info.store_kv_data(KV_FORCE_ALL, True)
 
 
 BOT_AUTHORS = {"dependabot[bot]"}
