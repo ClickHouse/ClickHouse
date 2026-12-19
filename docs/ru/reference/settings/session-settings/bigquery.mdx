@@ -21,7 +21,7 @@ import { VersionHistory } from "/snippets/ru/components/VersionHistory/VersionHi
 
 При чтении из BigQuery через Storage Read API (`bigquery_use_storage_read_api`) условия предложения `WHERE`, которые BigQuery вычисляет так же, как ClickHouse, передаются в BigQuery в качестве ограничения строк (row restriction) сеанса чтения. В результате BigQuery возвращает только строки, удовлетворяющие этим условиям, и пропускает партиции и кластеризованные блоки, в которых таких строк нет.
 
-К таким условиям относятся сравнения столбца с константой (`=`, `!=`, `<`, `<=`, `>`, `>=`, `IN`, `NOT IN`, `IS NULL`, `IS NOT NULL`) для столбцов типов `INT64`, `FLOAT64`, `BOOL`, `STRING` (без collation), `DATE`, `DATETIME`, `TIMESTAMP`, `NUMERIC` и `BIGNUMERIC`, объединённые с помощью `AND`, `OR` и `NOT`. Всё условие по-прежнему целиком вычисляется в ClickHouse, поэтому если какое-то условие не передано в BigQuery, это лишь приводит к чтению большего числа строк. Ограничение строк для запроса можно посмотреть с помощью `EXPLAIN actions = 1`.
+К таким условиям относятся сравнения столбца с константой (`=`, `!=`, `<`, `<=`, `>`, `>=`, `IN`, `NOT IN`, `IS NULL`, `IS NOT NULL`) для столбцов типов `INT64`, `FLOAT64`, `BOOL`, `STRING` (без collation), `DATE`, `DATETIME` (объявленных в часовом поясе с фиксированным смещением, например `UTC`), `TIMESTAMP`, `NUMERIC` и `BIGNUMERIC`, объединённые с помощью `AND`, `OR` и `NOT`. Всё условие по-прежнему целиком вычисляется в ClickHouse, поэтому если какое-то условие не передано в BigQuery, это лишь приводит к чтению большего числа строк. Ограничение строк для запроса можно посмотреть с помощью `EXPLAIN actions = 1`.
 
 ## bigquery_use_storage_read_api {#bigquery_use_storage_read_api}
 

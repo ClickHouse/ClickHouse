@@ -1,10 +1,11 @@
 #pragma once
 
-#include <map>
 #include <optional>
 #include <Parsers/IAST.h>
 #include <Parsers/ASTQueryWithOnCluster.h>
 #include <Access/Common/QuotaDefs.h>
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -48,12 +49,12 @@ public:
     {
         std::optional<QuotaValue> max[static_cast<size_t>(QuotaType::MAX)];
         /// Limits over arbitrary profile events, keyed by the event name.
-        std::map<String, QuotaValue> profile_events_max;
+        MapWithMemoryTracking<String, QuotaValue> profile_events_max;
         bool drop = false;
         std::chrono::seconds duration = std::chrono::seconds::zero();
         bool randomize_interval = false;
     };
-    std::vector<Limits> all_limits;
+    VectorWithMemoryTracking<Limits> all_limits;
 
     boost::intrusive_ptr<ASTRolesOrUsersSet> roles;
 

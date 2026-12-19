@@ -57,6 +57,9 @@ using FormatParserSharedResourcesPtr = std::shared_ptr<FormatParserSharedResourc
 struct FormatFilterInfo;
 using FormatFilterInfoPtr = std::shared_ptr<FormatFilterInfo>;
 
+class FormatEncodingRunner;
+using FormatEncodingRunnerPtr = std::shared_ptr<FormatEncodingRunner>;
+
 struct FileBucketInfo;
 using FileBucketInfoPtr = std::shared_ptr<FileBucketInfo>;
 
@@ -157,6 +160,14 @@ private:
         const FormatSettings & settings,
         FormatFilterInfoPtr format_filter_info)>;
 
+    /// For the formats that encode in several threads.
+    using OutputCreatorWithEncodingRunner = std::function<OutputFormatPtr(
+        WriteBuffer & buf,
+        const Block & sample,
+        const FormatSettings & settings,
+        FormatFilterInfoPtr format_filter_info,
+        FormatEncodingRunnerPtr encoding_runner)>;
+
     /// Some input formats can have non trivial readPrefix() and readSuffix(),
     /// so in some cases there is no possibility to use parallel parsing.
     /// The checker should return true if parallel parsing should be disabled.
@@ -196,6 +207,10 @@ private:
 
     using PrewhereSupportChecker = std::function<bool(const FormatSettings & settings)>;
 
+    /// The number of rows read from the same data can depend on the column names and types of the read
+    /// (e.g. a header row is detected by matching the names, a binary row is read with the types).
+    using NumRowsDependOnColumnNamesChecker = std::function<bool(const FormatSettings & settings)>;
+
     struct Creators
     {
         String name;
@@ -205,6 +220,7 @@ private:
         RandomAccessInputCreator random_access_input_creator;
         RandomAccessInputCreatorWithMetadata random_access_input_creator_with_metadata;
         OutputCreator output_creator;
+        OutputCreatorWithEncodingRunner output_creator_with_encoding_runner;
         FileSegmentationEngineCreator file_segmentation_engine_creator;
         SchemaReaderCreator schema_reader_creator;
         ExternalSchemaReaderCreator external_schema_reader_creator;
@@ -212,10 +228,6 @@ private:
         bool supports_reset_parser{false};
         bool prefers_large_blocks{false};
         bool is_tty_friendly{true}; /// If false, client will ask before output in the terminal.
-        /// If true, the format honors `FormatSettings::sanitize_data_for_terminal`: with it, nothing of
-        /// the data reaches the output as a control of a terminal, only the escape sequences of the
-        /// format itself do.
-        bool sanitizes_data_for_terminal{false};
         /// If true, the output can contain arbitrary bytes that are not guaranteed to be valid UTF-8 text
         /// (raw passthrough formats such as `RawBLOB`, `TSVRaw`, `LineAsString`). Such output cannot be
         /// embedded into a text framing format (see `IFramingFormat::requiresTextPayload`), even though the
@@ -229,6 +241,7 @@ private:
         AdditionalInfoForSchemaCacheGetter additional_info_for_schema_cache_getter;
         SubsetOfColumnsSupportChecker subset_of_columns_support_checker;
         PrewhereSupportChecker prewhere_support_checker;
+        NumRowsDependOnColumnNamesChecker num_rows_depend_on_column_names_checker;
         Documentation documentation;
     };
 
@@ -363,6 +376,7 @@ public:
     void registerRandomAccessInputFormat(const String & name, RandomAccessInputCreator input_creator, bool supports_reset_parser = false);
     void registerRandomAccessInputFormatWithMetadata(const String & name, RandomAccessInputCreatorWithMetadata input_creator_with_metadata);
     void registerOutputFormat(const String & name, OutputCreator output_creator);
+    void registerOutputFormatWithEncodingRunner(const String & name, OutputCreatorWithEncodingRunner output_creator);
 
     /// Attach embedded documentation to a format by its name.
     void setDocumentation(const String & name, Documentation documentation);
@@ -395,7 +409,6 @@ public:
     void markOutputFormatSupportsParallelFormatting(const String & name);
     void markOutputFormatPrefersLargeBlocks(const String & name);
     void markOutputFormatNotTTYFriendly(const String & name);
-    void markOutputFormatSanitizesDataForTerminal(const String & name);
     void markOutputFormatMayProduceRawBytes(const String & name);
     void registerOutputFormatMayProduceRawBytesChecker(const String & name, MayProduceRawBytesChecker checker);
 
@@ -409,12 +422,14 @@ public:
     void registerPrewhereSupportChecker(const String & name, PrewhereSupportChecker prewhere_support_checker);
     [[nodiscard]] bool checkIfFormatSupportsPrewhere(const String & name, const ContextPtr & context, const std::optional<FormatSettings> & format_settings_ = std::nullopt) const;
 
+    void registerNumRowsDependOnColumnNamesChecker(const String & name, NumRowsDependOnColumnNamesChecker checker);
+    [[nodiscard]] bool checkIfFormatNumRowsDependOnColumnNames(const String & name, const ContextPtr & context, const std::optional<FormatSettings> & format_settings_ = std::nullopt) const;
+
     [[nodiscard]] bool checkIfFormatHasSchemaReader(const String & name) const;
     [[nodiscard]] bool checkIfFormatHasExternalSchemaReader(const String & name) const;
     [[nodiscard]] bool checkIfFormatHasAnySchemaReader(const String & name) const;
     [[nodiscard]] bool checkIfOutputFormatPrefersLargeBlocks(const String & name) const;
     [[nodiscard]] bool checkIfOutputFormatIsTTYFriendly(const String & name) const;
-    [[nodiscard]] bool checkIfOutputFormatSanitizesDataForTerminal(const String & name) const;
     [[nodiscard]] bool checkIfOutputFormatMayProduceRawBytes(const String & name, const FormatSettings & settings, const Block & header) const;
     /// Whether reading `name` will seek instead of consuming the input from the start. A
     /// random-access format reads its footer at the tail first, but only while it is allowed to

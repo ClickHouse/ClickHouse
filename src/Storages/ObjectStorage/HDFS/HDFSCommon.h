@@ -27,6 +27,18 @@ struct HDFSKerberosParameters
     bool need_kinit = false;
 };
 
+/// How a client checks the addresses of the datanodes, which the namenode returns, with `remote_url_allow_hosts`.
+/// See `HDFS::DatanodeHostFilter`.
+enum class HDFSDatanodeCheck : uint8_t
+{
+    /// A table, a table function, a database: every datanode is checked.
+    Always,
+    /// A disk that was created with SQL: the datanodes are checked while the list allows the endpoint of the disk.
+    WhileEndpointIsAllowed,
+    /// A disk of the server configuration, whose endpoint is not checked with the list: the datanodes are not checked either.
+    Never,
+};
+
 /// The parameters of a client of HDFS, as `createHDFSClient` reads them from the configuration.
 /// Reading them does not connect anywhere, does not run `kinit` and does not read the cache of the Kerberos tickets,
 /// so a disk can read them when it is created, while its configuration is available, and create the client at the first use.
@@ -34,13 +46,19 @@ struct HDFSClientParameters
 {
     String host;
     UInt16 port = 0;
+    /// The host and the port of the URI as it was given, where the namenode `default` is not replaced:
+    /// `remote_url_allow_hosts` is asked about them when a table or a disk with this URI is created.
+    String uri_host;
+    UInt16 uri_port = 0;
+    HDFSDatanodeCheck datanode_check = HDFSDatanodeCheck::Always;
     /// The user of the URI, or of `dfs.default.uri`.
     String user;
     HDFS::Configuration configuration;
     HDFSKerberosParameters kerberos;
 };
 
-HDFSClientParameters loadHDFSClientParameters(const String & uri_str, const Poco::Util::AbstractConfiguration & config);
+HDFSClientParameters loadHDFSClientParameters(
+    const String & uri_str, const Poco::Util::AbstractConfiguration & config, HDFSDatanodeCheck datanode_check = HDFSDatanodeCheck::Always);
 
 /// Runs `kinit` if it is needed, and creates the client. The client connects to the namenode at the first request.
 HDFS::ClientPtr createHDFSClient(const HDFSClientParameters & parameters);

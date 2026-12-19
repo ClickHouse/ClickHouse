@@ -137,6 +137,8 @@ private:
     /// See `SelectQueryOptions::is_secondary_query_root`, applies to `query.select`.
     const bool is_secondary_query_root;
     bool select_query_sorted = false;
+    bool select_ignores_quota = false;
+    bool returning_ignores_quota = false;
     bool skip_target_insert_access_check = false;
 
     size_t max_threads = 0;
