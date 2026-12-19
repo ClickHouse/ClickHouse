@@ -56,6 +56,9 @@ public:
     /// Which of `columns` are Delta `timestamp` (adjusted to UTC) rather than `timestamp_ntz` (no time
     /// zone), a distinction `getTableSchema` collapses.
     DB::NameSet getUtcAdjustedTimestampColumns(const DB::Names & columns) const;
+
+    std::optional<String> getDomainMetadata(const String & domain) const;
+    bool supportsDomainMetadata() const;
     /// Get read schema derived from data files.
     /// (In most cases it would be the same as table schema).
     const DB::NamesAndTypesList & getReadSchema() const;

@@ -4,6 +4,7 @@
 #if USE_DELTA_KERNEL_RS
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelHelper.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelPointerWrapper.h>
+#include <Storages/ObjectStorage/DataLakes/DeltaLake/TableStatisticsNdv.h>
 #include <unordered_set>
 #include "delta_kernel_ffi.hpp"
 
@@ -38,6 +39,9 @@ public:
     /// Commit written files to DeltaLake.
     void commit(const std::vector<CommitFile> & files);
 
+    void setStatisticsWriter(std::unique_ptr<TableStatisticsNdvWriter> statistics_writer_);
+    TableStatisticsNdvWriter * getStatisticsWriter() const { return statistics_writer.get(); }
+
     /// Validate if schema is consistent with the write schema of the transaction.
     void validateSchema(const DB::Block & header) const;
 
@@ -66,8 +70,10 @@ private:
     KernelWriteContext unpartitioned_write_context;
     DB::NamesAndTypesList write_schema;
     std::unordered_set<String> write_timestamp_ntz_paths;
+    std::unique_ptr<TableStatisticsNdvWriter> statistics_writer;
 
     void assertTransactionCreated() const;
+    void commitImpl(const std::vector<CommitFile> & files, const std::optional<String> & statistics_configuration);
 };
 
 using WriteTransactionPtr = std::shared_ptr<WriteTransaction>;
