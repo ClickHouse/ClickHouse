@@ -383,6 +383,7 @@ static IMergeTreeDataPart::Checksums checkDataPart(
             /// against checksums.txt.
             ISerialization::EnumerateStreamsSettings settings;
             settings.enumerate_dynamic_streams = false;
+            const auto stream_file_name_settings = data_part->getStreamFileNameSettings();
             for (const auto & column : columns_list)
             {
                 auto serialization = get_serialization(column);
@@ -393,8 +394,8 @@ static IMergeTreeDataPart::Checksums checkDataPart(
                         return;
 
                     auto stream_name = lookup_in_listing
-                        ? IMergeTreeDataPart::getStreamNameForColumn(column, substream_path, ".bin", files_in_listing, data_part->storage.getSettings())
-                        : IMergeTreeDataPart::getStreamNameForColumn(column, substream_path, ".bin", data_part_storage, data_part->storage.getSettings());
+                        ? IMergeTreeDataPart::getStreamNameForColumn(column, substream_path, ".bin", files_in_listing, stream_file_name_settings)
+                        : IMergeTreeDataPart::getStreamNameForColumn(column, substream_path, ".bin", data_part_storage, stream_file_name_settings);
 
                     if (!stream_name)
                         throw Exception(ErrorCodes::NO_FILE_IN_DATA_PART,

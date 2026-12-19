@@ -418,7 +418,7 @@ bool SerializationArray::deserializeOffsetsBinaryBulk(
     ISerialization::DeserializeBinaryBulkSettings & settings,
     ISerialization::SubstreamsCache * cache)
 {
-    if (auto cached_column_with_num_read_rows = getColumnWithNumReadRowsFromSubstreamsCache(cache, settings.path))
+    if (auto cached_column_with_num_read_rows = getColumnWithNumReadRowsFromSubstreamsCache(cache, settings))
     {
         auto [cached_column, num_read_rows] = *cached_column_with_num_read_rows;
         insertArraySizesToOffsets(offsets_column, cached_column, cached_column->size() - num_read_rows, cached_column->size());
@@ -453,7 +453,7 @@ bool SerializationArray::deserializeOffsetsBinaryBulk(
 
         /// Add array sizes read from current range into the cache.
         if (cache)
-            addColumnWithNumReadRowsToSubstreamsCache(cache, settings.path, arrayOffsetsToSizes(offsets_column), offsets_column.size() - prev_size);
+            addColumnWithNumReadRowsToSubstreamsCache(cache, settings, arrayOffsetsToSizes(offsets_column), offsets_column.size() - prev_size);
 
         return true;
     }

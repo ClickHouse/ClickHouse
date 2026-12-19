@@ -1,5 +1,6 @@
 #pragma once
 #include <Compression/ICompressionCodec.h>
+#include <DataTypes/Serializations/SerializationStreamFileNameSettings.h>
 #include <Interpreters/Context_fwd.h>
 #include <Storages/MergeTree/RangesInDataPart.h>
 #include <Storages/MergeTree/ColumnsSubstreams.h>
@@ -93,8 +94,6 @@ public:
 
     [[nodiscard]] virtual const ColumnsDescription & getColumnsDescription() const = 0;
 
-    [[nodiscard]] virtual const ColumnsDescription & getColumnsDescriptionWithCollectedNested() const = 0;
-
     [[nodiscard]] virtual const ColumnsSubstreams & getColumnsSubstreams() const = 0;
 
     [[nodiscard]] virtual std::optional<size_t> getColumnPosition(const String & column_name) const = 0;
@@ -161,6 +160,8 @@ public:
     [[nodiscard]] virtual SerializationPtr tryGetSubcolumnSerialization(const String & /*column_name*/, const String & /*subcolumn_name*/) const { return nullptr; }
 
     [[nodiscard]] virtual const SerializationInfoByName & getSerializationInfos() const = 0;
+
+    [[nodiscard]] SerializationStreamFileNameSettings getStreamFileNameSettings() const;
 
     [[nodiscard]] virtual String getTableName() const = 0;
 

@@ -228,7 +228,6 @@
 #include <unordered_set>
 #include <filesystem>
 
-#include <boost/container_hash/hash.hpp>
 #include <fmt/format.h>
 #include <Poco/JSON/JSONException.h>
 #include <Poco/Net/NetException.h>
@@ -438,6 +437,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsMergeTreeStringSerializationVersion string_serialization_version;
     extern const MergeTreeSettingsMergeTreeNullableSerializationVersion nullable_serialization_version;
     extern const MergeTreeSettingsMergeTreeMapSerializationVersion map_serialization_version;
+    extern const MergeTreeSettingsMergeTreeSubstreamNamingVersion substream_naming_version;
     extern const MergeTreeSettingsMergeTreeMapSerializationVersion map_serialization_version_for_zero_level_parts;
     extern const MergeTreeSettingsMergeTreeObjectSerializationVersion object_serialization_version;
     extern const MergeTreeSettingsMergeTreeObjectSharedDataSerializationVersion object_shared_data_serialization_version;
@@ -15081,6 +15081,7 @@ std::optional<StreamFileNameCollision> findStreamFileNameCollision(
     const MergeTreeSettings & settings,
     MergeTreeMapSerializationVersion map_serialization_version,
     MergeTreeObjectSharedDataSerializationVersion object_shared_data_serialization_version,
+    MergeTreeSubstreamNamingVersion substream_naming_version,
     MergeTreeDataPartType data_part_type)
 {
     SerializationInfo::Settings serialization_settings
@@ -15093,7 +15094,11 @@ std::optional<StreamFileNameCollision> findStreamFileNameCollision(
         settings[MergeTreeSetting::nullable_serialization_version],
         map_serialization_version,
         settings[MergeTreeSetting::propagate_types_serialization_versions_to_nested_types],
+        substream_naming_version,
     };
+
+    ISerialization::StreamFileNameSettings stream_file_name_settings(settings);
+    stream_file_name_settings.substream_naming_version = substream_naming_version;
 
     ISerialization::EnumerateStreamsSettings enumerate_settings;
     enumerate_settings.object_serialization_version = settings[MergeTreeSetting::object_serialization_version];
@@ -15105,21 +15110,43 @@ std::optional<StreamFileNameCollision> findStreamFileNameCollision(
     /// Dynamic streams stay enumerated (the default), so the typed paths and the typed shared data of JSON take part in
     /// the check.
 
-    std::unordered_map<String, std::pair<String, NameAndTypePair>> stream_name_to_column;
+    struct StreamOfColumn
+    {
+        String full_stream_name;
+        /// The flattened Nested group whose shared array sizes this stream is, empty for any other stream.
+        String nested_group;
+    };
+
+    std::unordered_map<String, std::pair<StreamOfColumn, NameAndTypePair>> stream_name_to_column;
 
     for (const auto & column : columns_list)
     {
-        std::unordered_map<String, String> column_streams;
+        std::unordered_map<String, StreamOfColumn> column_streams;
         std::optional<StreamFileNameCollision> collision;
+
+        /// The members of a flattened Nested group, as `Nested::collect` gathers them, write their array sizes into one
+        /// file of the group on purpose. Every column whose name has the group's prefix writes its array sizes there,
+        /// so the file is shared only among members: any other stream in it is a collision.
+        String nested_group;
+        if (settings[MergeTreeSetting::share_nested_offsets] && isArray(column.type) && !isNested(column.type))
+        {
+            auto [group, member] = Nested::splitName(column.getNameInStorage());
+            if (!member.empty())
+                nested_group = std::move(group);
+        }
+
+        /// The shared array sizes are the only stream whose name escapes the column's own prefix.
+        auto column_prefix = escapeForFileName(column.getNameInStorage());
 
         auto callback = [&](const auto & substream_path)
         {
-            auto full_stream_name = ISerialization::getFileNameForStream(column, substream_path, ISerialization::StreamFileNameSettings(settings));
+            auto full_stream_name = ISerialization::getFileNameForStream(column, substream_path, stream_file_name_settings);
+            String stream_group = full_stream_name.starts_with(column_prefix) ? "" : nested_group;
             String stream_name = replaceFileNameToHashIfNeeded(full_stream_name, settings, nullptr);
-            auto [it, inserted] = column_streams.emplace(stream_name, full_stream_name);
+            auto [it, inserted] = column_streams.emplace(stream_name, StreamOfColumn{full_stream_name, std::move(stream_group)});
             /// Keep the first one: which later collision gets reported would depend on the enumeration order.
             if (!inserted && !collision)
-                collision = StreamFileNameCollision{stream_name, full_stream_name, it->second, column, {}};
+                collision = StreamFileNameCollision{stream_name, full_stream_name, it->second.full_stream_name, column, {}};
         };
 
         /// With a column the streams are enumerated as a writer chooses them.
@@ -15130,14 +15157,17 @@ std::optional<StreamFileNameCollision> findStreamFileNameCollision(
         if (collision)
             return collision;
 
-        for (const auto & [stream_name, full_stream_name] : column_streams)
+        for (const auto & [stream_name, stream] : column_streams)
         {
-            auto [it, inserted] = stream_name_to_column.emplace(stream_name, std::pair{full_stream_name, column});
-            if (!inserted)
-            {
-                const auto & [other_full_stream_name, other_column] = it->second;
-                return StreamFileNameCollision{stream_name, full_stream_name, other_full_stream_name, column, other_column};
-            }
+            auto [it, inserted] = stream_name_to_column.emplace(stream_name, std::pair{stream, column});
+            if (inserted)
+                continue;
+
+            const auto & [other_stream, other_column] = it->second;
+            if (!stream.nested_group.empty() && stream.nested_group == other_stream.nested_group)
+                continue;
+
+            return StreamFileNameCollision{stream_name, stream.full_stream_name, other_stream.full_stream_name, column, other_column};
         }
     }
 
@@ -15148,22 +15178,14 @@ std::optional<StreamFileNameCollision> findStreamFileNameCollision(
 
 void MergeTreeData::checkColumnFilenamesForCollision(const ColumnsDescription & columns, const MergeTreeSettings & settings, bool throw_on_error) const
 {
+    /// Physical columns, because that is what the writer renders stream names from.
     auto columns_list = columns.getAllPhysical();
     if (settings[MergeTreeSetting::share_nested_offsets])
     {
-        auto physical_columns = std::move(columns_list);
-        columns_list = Nested::collect(physical_columns);
-
-        /// `Nested::collect` drops a non-flattened Nested whose name prefix is a flattened Nested group, but its streams are still written.
-        auto collected_names = columns_list.getNameSet();
-        for (const auto & column : physical_columns)
-            if (isNested(column.type) && !collected_names.contains(column.name))
-                columns_list.push_back(column);
-
         /// The members of a flattened Nested read their array sizes as the group's `size0`, so no member can have that name.
         /// A column of type `Nested` has no shared offsets: its own `size0` is resolved like any other name.
-        auto physical_names = physical_columns.getNameSet();
-        for (const auto & column : columns_list)
+        auto physical_names = columns_list.getNameSet();
+        for (const auto & column : Nested::collect(columns_list))
         {
             if (!isNested(column.type) || physical_names.contains(column.name))
                 continue;
@@ -15194,18 +15216,29 @@ void MergeTreeData::checkColumnFilenamesForCollision(const ColumnsDescription & 
     std::set<MergeTreeObjectSharedDataSerializationVersion> shared_data_versions{
         settings[MergeTreeSetting::object_shared_data_serialization_version],
         settings[MergeTreeSetting::object_shared_data_serialization_version_for_small_parts]};
+    /// A part keeps its naming scheme until it is merged, mutations included, so the schema applies to the parts of
+    /// every scheme the active parts have.
+    std::set<MergeTreeSubstreamNamingVersion> naming_versions{settings[MergeTreeSetting::substream_naming_version]};
+    for (const auto & part : getDataPartsVectorForInternalUsage())
+        naming_versions.insert(part->getSerializationInfos().getSettings().substream_naming_version);
 
     /// Some types have different streams in Wide and Compact parts.
     std::vector<MergeTreeDataPartType> part_types{MergeTreeDataPartType::Wide, MergeTreeDataPartType::Compact};
 
     std::optional<StreamFileNameCollision> collision;
-    for (auto map_version : map_versions)
+    MergeTreeSubstreamNamingVersion collision_naming_version{};
+    for (auto naming_version : naming_versions)
     {
-        for (auto shared_data_version : shared_data_versions)
+        for (auto map_version : map_versions)
         {
-            for (auto part_type : part_types)
+            for (auto shared_data_version : shared_data_versions)
             {
-                collision = findStreamFileNameCollision(columns_list, settings, map_version, shared_data_version, part_type);
+                for (auto part_type : part_types)
+                {
+                    collision = findStreamFileNameCollision(columns_list, settings, map_version, shared_data_version, naming_version, part_type);
+                    if (collision)
+                        break;
+                }
                 if (collision)
                     break;
             }
@@ -15213,7 +15246,10 @@ void MergeTreeData::checkColumnFilenamesForCollision(const ColumnsDescription & 
                 break;
         }
         if (collision)
+        {
+            collision_naming_version = naming_version;
             break;
+        }
     }
 
     if (!collision)
@@ -15237,6 +15273,12 @@ void MergeTreeData::checkColumnFilenamesForCollision(const ColumnsDescription & 
               " (see setting 'replace_long_file_name_to_hash')"
             : ". It may be a collision between a filename for one stream and a hash of filename for another stream"
               " (see setting 'replace_long_file_name_to_hash')";
+
+    if (collision_naming_version != settings[MergeTreeSetting::substream_naming_version])
+        message += fmt::format(
+            ". The collision is in the naming scheme '{}' of existing parts (setting 'substream_naming_version'), which they keep "
+            "until they are merged",
+            SettingFieldMergeTreeSubstreamNamingVersionTraits::toString(collision_naming_version));
 
     if (throw_on_error)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "{}", message);
@@ -17099,6 +17141,7 @@ SerializationInfoByName MergeTreeData::buildSerializationHints(const ColumnsDesc
         (*getSettings())[MergeTreeSetting::nullable_serialization_version],
         (*getSettings())[MergeTreeSetting::map_serialization_version],
         (*getSettings())[MergeTreeSetting::propagate_types_serialization_versions_to_nested_types],
+        (*getSettings())[MergeTreeSetting::substream_naming_version],
     };
 
     SerializationInfoByName hints(storage_columns.getAllPhysical(), settings);
@@ -17491,6 +17534,7 @@ std::pair<MergeTreeData::MutableDataPartPtr, scope_guard> MergeTreeData::createE
         (*settings)[MergeTreeSetting::nullable_serialization_version],
         (*settings)[MergeTreeSetting::map_serialization_version],
         (*settings)[MergeTreeSetting::propagate_types_serialization_versions_to_nested_types],
+        (*settings)[MergeTreeSetting::substream_naming_version],
     };
 
     new_data_part->setColumns(columns, SerializationInfoByName{info_settings}, metadata_snapshot->getMetadataVersion());
@@ -17737,19 +17781,13 @@ bool MergeTreeData::sortingKeyChanged(const KeyDescription & old_sorting_key, co
 
 size_t MergeTreeData::SharedPartColumnsCacheKeyHash::operator()(const SharedPartColumnsCacheKey & key) const noexcept
 {
-    size_t hash = std::hash<std::string_view>{}(key.interning_key.get());
-    boost::hash_combine(hash, key.collect_nested);
-    return hash;
+    return std::hash<std::string_view>{}(key.interning_key.get());
 }
 
 SharedPartColumnsHolder MergeTreeData::getSharedPartColumnsForColumns(const NamesAndTypesList & columns) const
 {
-    /// The value of `share_nested_offsets` is part of the key defensively: the setting is
-    /// read-only (see `isReadonlySetting` and `isSMTReadonlySetting`) because the read path
-    /// resolves the stream file names from its live value, so it never changes on a live table;
-    /// the key just guarantees that a bundle can never be shared across different values of it.
     String interning_key = SharedPartColumns::describeColumns(columns);
-    const SharedPartColumnsCacheKey key{std::cref(interning_key), (*getSettings())[MergeTreeSetting::share_nested_offsets]};
+    const SharedPartColumnsCacheKey key{std::cref(interning_key)};
 
     /// After the first part of each schema every lookup is a hit that does not modify the map,
     /// so a shared lock keeps concurrent part loads parallel (copying the shared_ptr only
@@ -17774,25 +17812,13 @@ SharedPartColumnsHolder MergeTreeData::getSharedPartColumnsForColumns(const Name
     /// Building under the lock makes concurrent loads of parts with the same columns wait and then
     /// reuse the finished bundle (build-exactly-once). The build is pure CPU on already-loaded
     /// inputs and the cache is per-table, so only same-table loads can wait here.
-    auto original = std::make_shared<const ColumnsDescription>(columns);
-    std::shared_ptr<const ColumnsDescription> with_collected_nested;
-    if (key.collect_nested)
-    {
-        auto collected = std::make_shared<const ColumnsDescription>(Nested::collect(columns));
-        /// Keep a distinct object only when `Nested::collect` produced a distinct list.
-        if (!(*collected == *original))
-            with_collected_nested = std::move(collected);
-    }
-
     auto shared_part_columns = std::make_shared<const SharedPartColumns>(
         columns,
-        original,
-        with_collected_nested ? std::move(with_collected_nested) : original,
-        key.collect_nested,
+        std::make_shared<const ColumnsDescription>(columns),
         std::move(interning_key));
 
     shared_part_columns_cache.emplace(
-        SharedPartColumnsCacheKey{std::cref(shared_part_columns->interning_key), key.collect_nested}, shared_part_columns);
+        SharedPartColumnsCacheKey{std::cref(shared_part_columns->interning_key)}, shared_part_columns);
     shared_part_columns_metric_handle.add(1);
     return SharedPartColumnsHolder(*this, shared_part_columns);
 }
@@ -17810,7 +17836,7 @@ void MergeTreeData::releaseSharedPartColumns(SharedPartColumnsPtr shared_part_co
     {
         std::lock_guard lock(shared_part_columns_cache_mutex);
         auto it = shared_part_columns_cache.find(
-            SharedPartColumnsCacheKey{std::cref(shared_part_columns->interning_key), shared_part_columns->collect_nested});
+            SharedPartColumnsCacheKey{std::cref(shared_part_columns->interning_key)});
         chassert(it != shared_part_columns_cache.end() && it->second == shared_part_columns);
 
         /// Drop the caller's reference under the exclusive lock: every reference drop happens here,

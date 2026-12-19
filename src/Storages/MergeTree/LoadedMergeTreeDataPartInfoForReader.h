@@ -56,8 +56,6 @@ public:
 
     [[nodiscard]] const ColumnsDescription & getColumnsDescription() const override { return data_part->getColumnsDescription(); }
 
-    [[nodiscard]] const ColumnsDescription & getColumnsDescriptionWithCollectedNested() const override { return data_part->getColumnsDescriptionWithCollectedNested(); }
-
     [[nodiscard]] const ColumnsSubstreams & getColumnsSubstreams() const override { return data_part->getColumnsSubstreams(); }
 
     [[nodiscard]] std::optional<size_t> getColumnPosition(const String & column_name) const override { return data_part->getColumnPosition(column_name); }

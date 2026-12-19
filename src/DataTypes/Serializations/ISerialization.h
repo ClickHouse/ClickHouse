@@ -3,6 +3,7 @@
 #include <base/defines.h>
 #include <Columns/IColumn_fwd.h>
 #include <DataTypes/DataTypePtr_fwd.h>
+#include <DataTypes/Serializations/SerializationStreamFileNameSettings.h>
 #include <DataTypes/Serializations/SerializationSubstream.h>
 #include <Core/MergeTreeSerializationEnums.h>
 #include <Core/Types.h>
@@ -378,6 +379,13 @@ public:
         InputStreamGetter getter;
         SubstreamPath path;
 
+        /// Column this read belongs to; with `path` it forms the substreams cache key. Left empty for
+        /// caches local to a single deserialization, which have nothing to keep apart.
+        String name_in_storage;
+        /// Must match the table setting: it decides whether the columns of a flattened Nested group
+        /// resolve to one shared offsets stream, and therefore to one cache entry.
+        bool share_nested_offsets = true;
+
         /// True if continue reading from previous positions in file. False if made fseek to the start of new granule.
         bool continuous_reading = true;
 
@@ -624,14 +632,7 @@ public:
 
     virtual void serializeTextMarkdown(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const;
 
-    struct StreamFileNameSettings
-    {
-        StreamFileNameSettings() = default;
-        explicit StreamFileNameSettings(const MergeTreeSettings & merge_tree_settings);
-
-        bool escape_variant_substreams = true;
-        bool share_nested_offsets = true;
-    };
+    using StreamFileNameSettings = SerializationStreamFileNameSettings;
 
     static String getFileNameForStream(const NameAndTypePair & column, const SubstreamPath & path, const StreamFileNameSettings & settings);
     static String getFileNameForStream(const String & name_in_storage, const SubstreamPath & path, const StreamFileNameSettings & settings);
@@ -657,16 +658,24 @@ public:
     /// Rejects a stale `(path, true)` call, which would otherwise silently bind `true` to `prefix_len`.
     static String getSubcolumnNameForStream(const SubstreamPath & path, bool) = delete;
 
-    /// Key of a stream in SubstreamsCache and SubstreamsDeserializeStatesCache.
-    static String getSubstreamsCacheKeyForStream(const SubstreamPath & path);
+    /// Key of a stream in SubstreamsCache and SubstreamsDeserializeStatesCache: the full stream file
+    /// name, so that one cache can serve the whole read. Streams of different columns cannot collide,
+    /// while a flattened Nested group deliberately meets on the offsets stream it shares.
+    static String getSubstreamsCacheKeyForStream(const String & name_in_storage, const SubstreamPath & path, bool share_nested_offsets);
 
-    static void addColumnWithNumReadRowsToSubstreamsCache(SubstreamsCache * cache, const SubstreamPath & path, ColumnPtr column, size_t num_read_rows);
-    static std::optional<std::pair<ColumnPtr, size_t>> getColumnWithNumReadRowsFromSubstreamsCache(SubstreamsCache * cache, const SubstreamPath & path);
-    static void addElementToSubstreamsCache(SubstreamsCache * cache, const SubstreamPath & path, std::unique_ptr<ISubstreamsCacheElement> && element);
-    static ISubstreamsCacheElement * getElementFromSubstreamsCache(SubstreamsCache * cache, const SubstreamPath & path);
+    /// `settings` supplies the column the key is built from; the overloads without an explicit path use
+    /// `settings.path`, the others are for the few callers that cache a path they built themselves.
+    static void addColumnWithNumReadRowsToSubstreamsCache(SubstreamsCache * cache, const DeserializeBinaryBulkSettings & settings, ColumnPtr column, size_t num_read_rows);
+    static std::optional<std::pair<ColumnPtr, size_t>> getColumnWithNumReadRowsFromSubstreamsCache(SubstreamsCache * cache, const DeserializeBinaryBulkSettings & settings);
+    static void addElementToSubstreamsCache(SubstreamsCache * cache, const DeserializeBinaryBulkSettings & settings, std::unique_ptr<ISubstreamsCacheElement> && element);
+    static void addElementToSubstreamsCache(SubstreamsCache * cache, const DeserializeBinaryBulkSettings & settings, const SubstreamPath & path, std::unique_ptr<ISubstreamsCacheElement> && element);
+    static ISubstreamsCacheElement * getElementFromSubstreamsCache(SubstreamsCache * cache, const DeserializeBinaryBulkSettings & settings);
+    static ISubstreamsCacheElement * getElementFromSubstreamsCache(SubstreamsCache * cache, const DeserializeBinaryBulkSettings & settings, const SubstreamPath & path);
 
-    static void addToSubstreamsDeserializeStatesCache(SubstreamsDeserializeStatesCache * cache, const SubstreamPath & path, DeserializeBinaryBulkStatePtr state);
-    static DeserializeBinaryBulkStatePtr getFromSubstreamsDeserializeStatesCache(SubstreamsDeserializeStatesCache * cache, const SubstreamPath & path);
+    static void addToSubstreamsDeserializeStatesCache(SubstreamsDeserializeStatesCache * cache, const DeserializeBinaryBulkSettings & settings, DeserializeBinaryBulkStatePtr state);
+    static void addToSubstreamsDeserializeStatesCache(SubstreamsDeserializeStatesCache * cache, const DeserializeBinaryBulkSettings & settings, const SubstreamPath & path, DeserializeBinaryBulkStatePtr state);
+    static DeserializeBinaryBulkStatePtr getFromSubstreamsDeserializeStatesCache(SubstreamsDeserializeStatesCache * cache, const DeserializeBinaryBulkSettings & settings);
+    static DeserializeBinaryBulkStatePtr getFromSubstreamsDeserializeStatesCache(SubstreamsDeserializeStatesCache * cache, const DeserializeBinaryBulkSettings & settings, const SubstreamPath & path);
 
     static bool isSpecialCompressionAllowed(const SubstreamPath & path);
 

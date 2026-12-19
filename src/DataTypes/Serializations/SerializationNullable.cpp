@@ -76,8 +76,9 @@ void SerializationNullable::enumerateStreams(
     }
 
     settings.path.push_back(Substream::NullableElements);
-    if (type_nullable && type_nullable->getNestedType()->canBeInsideNullable())
-        settings.path.back().creator = std::make_shared<NullableSubcolumnCreator>(column_null_map);
+    /// Attached unconditionally: the creator decides what to wrap the extracted subcolumn in, so
+    /// allowing a new type inside `Nullable` cannot silently leave its subcolumns without one.
+    settings.path.back().creator = std::make_shared<NullableSubcolumnCreator>(column_null_map);
     settings.path.back().data = data;
 
     auto next_data = SubstreamData(nested)
@@ -207,7 +208,7 @@ void SerializationNullable::deserializeBinaryBulkWithMultipleStreams(
                 SerializationNumber<UInt8>::create()->deserializeBinaryBulk(col.getNullMapColumn(), *stream, limit, 0);
                 size_t n = col.getNullMapColumn().size() - prev_size;
                 addColumnWithNumReadRowsToSubstreamsCache(
-                    cache, settings.path, col.getNullMapColumn().getPtr(), n);
+                    cache, settings, col.getNullMapColumn().getPtr(), n);
             }
         }
         else
@@ -221,7 +222,7 @@ void SerializationNullable::deserializeBinaryBulkWithMultipleStreams(
             else if (auto * stream = settings.getter(settings.path))
             {
                 SerializationNumber<UInt8>::create()->deserializeBinaryBulk(*null_map, *stream, limit, 0);
-                addColumnWithNumReadRowsToSubstreamsCache(cache, settings.path, null_map->getPtr(), null_map->size());
+                addColumnWithNumReadRowsToSubstreamsCache(cache, settings, null_map->getPtr(), null_map->size());
             }
 
             if (memoryIsZero(null_map->getData().data(), 0, null_map->size()))

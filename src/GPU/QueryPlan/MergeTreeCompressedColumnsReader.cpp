@@ -61,7 +61,7 @@ std::unique_ptr<MergeTreeReaderStream> openStream(
     chassert(part.getType() == MergeTreeDataPartType::Wide);
 
     const auto stream_name = IMergeTreeDataPart::getStreamNameForColumn(
-        column, substream_path, ".bin", part.checksums, part.storage.getSettings());
+        column, substream_path, ".bin", part.checksums, part.getStreamFileNameSettings());
     if (!stream_name)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Part {} has no file for a stream of column {}", part.name, column.name);
 
@@ -143,7 +143,7 @@ std::shared_ptr<MergeTreeReaderStream> openCompactStream(
 /// The decompressed bytes of the file of the values of `column` in a wide `part`.
 size_t valuesBytesOf(const IMergeTreeDataPart & part, const NameAndTypePair & column)
 {
-    const auto stream_name = IMergeTreeDataPart::getStreamNameForColumn(column, {}, ".bin", part.checksums, part.storage.getSettings());
+    const auto stream_name = IMergeTreeDataPart::getStreamNameForColumn(column, {}, ".bin", part.checksums, part.getStreamFileNameSettings());
     if (!stream_name)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Part {} has no file for a stream of column {}", part.name, column.name);
     return part.checksums.files.at(*stream_name + ".bin").uncompressed_size;

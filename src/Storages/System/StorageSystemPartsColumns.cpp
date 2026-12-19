@@ -217,7 +217,7 @@ void StorageSystemPartsColumns::processPart(
     if (columns_mask[0])
         partition_str = part->partition.serializeToString(state.partition_key_samples.get(*part));
 
-    const auto data_settings = info.data->getSettings();
+    const auto stream_file_name_settings = part->getStreamFileNameSettings();
 
     size_t column_position = 0;
     for (const auto & column : part->getColumns())
@@ -445,13 +445,12 @@ void StorageSystemPartsColumns::processPart(
             }
             else
             {
-                ISerialization::StreamFileNameSettings stream_file_name_settings(*data_settings);
                 serialization->enumerateStreams([&](const auto & subpath)
                 {
                     if (substreams)
                         substreams.insertString(ISerialization::getFileNameForStream(column.name, subpath, stream_file_name_settings));
                     if (filenames)
-                        filenames.insertString(IMergeTreeDataPart::getStreamNameForColumn(column.name, subpath, ".bin", part->checksums, data_settings).value_or(""));
+                        filenames.insertString(IMergeTreeDataPart::getStreamNameForColumn(column.name, subpath, ".bin", part->checksums, stream_file_name_settings).value_or(""));
                 });
             }
 

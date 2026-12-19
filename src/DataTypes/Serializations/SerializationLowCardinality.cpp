@@ -342,7 +342,7 @@ void SerializationLowCardinality::deserializeBinaryBulkStatePrefix(
     const auto dictionary_keys_path = settings.path;
     settings.path.pop_back();
 
-    if (auto cached_state = getFromSubstreamsDeserializeStatesCache(cache, dictionary_keys_path))
+    if (auto cached_state = getFromSubstreamsDeserializeStatesCache(cache, settings, dictionary_keys_path))
     {
         state = std::move(cached_state);
         return;
@@ -414,7 +414,7 @@ void SerializationLowCardinality::deserializeBinaryBulkStatePrefix(
 
     /// All readers of this stream must share the state: only one of them decodes each range, the others take it
     /// from the substreams cache.
-    addToSubstreamsDeserializeStatesCache(cache, dictionary_keys_path, new_state);
+    addToSubstreamsDeserializeStatesCache(cache, settings, dictionary_keys_path, new_state);
     state = std::move(new_state);
 }
 
@@ -809,7 +809,7 @@ void SerializationLowCardinality::deserializeBinaryBulkWithMultipleStreams(
     }
 
     size_t num_read_rows = column.size() - prev_size;
-    addColumnWithNumReadRowsToSubstreamsCache(cache, settings.path, column.getPtr(), num_read_rows);
+    addColumnWithNumReadRowsToSubstreamsCache(cache, settings, column.getPtr(), num_read_rows);
 }
 
 void SerializationLowCardinality::serializeBinary(const Field & field, WriteBuffer & ostr, const FormatSettings & settings) const

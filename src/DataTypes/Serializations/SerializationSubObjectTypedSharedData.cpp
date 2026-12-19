@@ -84,7 +84,7 @@ bool SerializationSubObjectTypedSharedData::supportsPooling() const
 void SerializationSubObjectTypedSharedData::enumerateStreams(
     EnumerateStreamsSettings & settings, const StreamCallback & callback, const SubstreamData & data) const
 {
-    /// The caller has pushed ObjectData and ObjectTypedSharedData.
+    /// The caller has pushed ObjectTypedSharedData.
     const auto * deserialize_state = data.deserialize_state ? checkAndGetState<DeserializeBinaryBulkStateSubObjectTypedSharedData>(data.deserialize_state) : nullptr;
 
     /// Without a reader's state the layout of the part is not known, only the header.
@@ -158,7 +158,7 @@ void SerializationSubObjectTypedSharedData::deserializeBinaryBulkStatePrefix(
     if (settings.data_part_type == MergeTreeDataPartType::Unknown)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Sub-object {} of the typed shared data of Object is read outside a data part", paths_prefix);
 
-    /// The caller has pushed ObjectData and ObjectTypedSharedData. The structure state of the column is shared with its
+    /// The caller has pushed ObjectTypedSharedData. The structure state of the column is shared with its
     /// other readers.
     auto structure_state = SerializationObjectTypedSharedData::deserializeStructureStatePrefix(settings, cache, num_paths);
     if (!structure_state)
@@ -223,7 +223,7 @@ void SerializationSubObjectTypedSharedData::deserializeBinaryBulkWithMultipleStr
         return;
     }
 
-    /// The caller has pushed ObjectData and ObjectTypedSharedData. The first reader of a call decodes every requested
+    /// The caller has pushed ObjectTypedSharedData. The first reader of a call decodes every requested
     /// path, so either every path is in the cache or none is.
     if (SerializationObjectTypedSharedData::insertPathFromCache(own_column(0), paths.front().name, settings, cache))
     {

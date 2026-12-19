@@ -1,0 +1,19 @@
+mutation of one column
+1	[11,12]	[3]
+2	[4]	[5,6]
+a	['a','a.size0']
+b	['b','b.size0']
+mutation of all columns
+1	[11,12]	[3]
+a	['a','a.size0']
+b	['b','b.size0']
+structure that collides under the scheme of an active part
+merge moves the part to the scheme of the table
+1	[11,12]	[3]
+3	[7]	[8]
+a	['a.arr_elems','a.size']
+b	['b.arr_elems','b.size']
+the structure fits once no part of the old scheme is active
+1	((0),0)
+3	((0),0)
+4	((11),12)

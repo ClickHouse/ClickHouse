@@ -93,12 +93,8 @@ size_t SerializationObjectTypedSharedDataPath::allocatedBytes() const
 void SerializationObjectTypedSharedDataPath::enumerateStreams(
     EnumerateStreamsSettings & settings, const StreamCallback & callback, const SubstreamData & data) const
 {
-    settings.path.push_back(Substream::ObjectData);
     settings.path.push_back(Substream::ObjectTypedSharedData);
-    SCOPE_EXIT({
-        settings.path.pop_back();
-        settings.path.pop_back();
-    });
+    SCOPE_EXIT(settings.path.pop_back());
 
     const auto * deserialize_state = data.deserialize_state ? checkAndGetState<DeserializeBinaryBulkStateObjectTypedSharedDataPath>(data.deserialize_state) : nullptr;
 
@@ -170,12 +166,8 @@ void SerializationObjectTypedSharedDataPath::deserializeBinaryBulkStatePrefix(
     if (settings.data_part_type == MergeTreeDataPartType::Unknown)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Shared typed path {} of Object is read outside a data part", path.name);
 
-    settings.path.push_back(Substream::ObjectData);
     settings.path.push_back(Substream::ObjectTypedSharedData);
-    SCOPE_EXIT({
-        settings.path.pop_back();
-        settings.path.pop_back();
-    });
+    SCOPE_EXIT({ settings.path.pop_back(); });
 
     auto structure_state = SerializationObjectTypedSharedData::deserializeStructureStatePrefix(settings, cache, num_paths);
     if (!structure_state)
@@ -215,12 +207,8 @@ void SerializationObjectTypedSharedDataPath::deserializeBinaryBulkWithMultipleSt
     if (!state)
         return;
 
-    settings.path.push_back(Substream::ObjectData);
     settings.path.push_back(Substream::ObjectTypedSharedData);
-    SCOPE_EXIT({
-        settings.path.pop_back();
-        settings.path.pop_back();
-    });
+    SCOPE_EXIT({ settings.path.pop_back(); });
 
     auto * path_state = checkAndGetState<DeserializeBinaryBulkStateObjectTypedSharedDataPath>(state);
     auto * structure = checkAndGetState<SerializationObjectTypedSharedData::DeserializeBinaryBulkStateObjectTypedSharedDataStructure>(path_state->structure_state);
@@ -246,13 +234,13 @@ void SerializationObjectTypedSharedDataPath::deserializeBinaryBulkWithMultipleSt
 
     /// The subcolumn comes out of the path's column of the call, decoded by this reader if no other did.
     settings.path.push_back(SerializationObjectTypedSharedData::getPathElement(path.name));
-    auto cached = getColumnWithNumReadRowsFromSubstreamsCache(cache, settings.path);
+    auto cached = getColumnWithNumReadRowsFromSubstreamsCache(cache, settings);
     settings.path.pop_back();
     if (!cached)
     {
         SerializationObjectTypedSharedData::deserializeRequestedPaths(limit, settings, *structure, cache, [](size_t) -> IColumn * { return nullptr; });
         settings.path.push_back(SerializationObjectTypedSharedData::getPathElement(path.name));
-        cached = getColumnWithNumReadRowsFromSubstreamsCache(cache, settings.path);
+        cached = getColumnWithNumReadRowsFromSubstreamsCache(cache, settings);
         settings.path.pop_back();
         if (!cached)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Path {} of the typed shared data of Object is not in the substreams cache", path.name);
