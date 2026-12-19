@@ -4,6 +4,7 @@ import socket
 import ssl
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -49,8 +50,30 @@ cluster = ClickHouseCluster(__file__)
 server = cluster.add_instance(
     "server",
     base_config_dir="configs",
-    main_configs=["configs/server.crt", "configs/server.key"],
+    main_configs=[
+        "configs/server.crt",
+        "configs/server.key",
+        "configs/client_ca.crt",
+        "configs/client.crt",
+        "configs/client.key",
+    ],
 )
+# `openSSL.server` keeps its key and certificate in one `privateKeyFile`, without `certificateFile`.
+server_combined_pem = cluster.add_instance(
+    "server_combined_pem",
+    base_config_dir="configs",
+    main_configs=[
+        "configs/server_combined.pem",
+        "configs/openssl_combined_pem.xml",
+        "configs/client_ca.crt",
+        "configs/client.crt",
+        "configs/client.key",
+        "configs/server_ca.crt",
+        "configs/server.crt",
+    ],
+)
+
+CONFIG_DIR = "/etc/clickhouse-server/config.d"
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -62,7 +85,7 @@ def setup_nodes():
         cluster.shutdown()
 
 
-def execute_query_https(host, port, query, version=None):
+def execute_query_https(host, port, query, version=None, client_certificate=False):
     url = f"https://{host}:{port}/?query={urllib.parse.quote(query)}"
 
     ctx = ssl.create_default_context()
@@ -71,6 +94,10 @@ def execute_query_https(host, port, query, version=None):
     if version:
         ctx.minimum_version = version
         ctx.maximum_version = version
+    if client_certificate:
+        ctx.load_cert_chain(
+            f"{SCRIPT_DIR}/configs/client.crt", f"{SCRIPT_DIR}/configs/client.key"
+        )
 
     request = urllib.request.Request(url)
     response = urllib.request.urlopen(request, context=ctx).read()
@@ -526,6 +553,7 @@ def test_protocol_metrics():
     expected = [
         "HTTPSecureThreads",  # <https>: tls over http
         "HTTPThreads",  # <http>
+        "PostgreSQLThreads",  # <postgres_verify_strict>
         "TCPSecureThreads",  # <tcp_secure>: tls over tcp
         "TCPThreads",  # <tcp>
         "TCPWithProxyThreads",  # <tcp_proxy>: proxy1 over tcp
@@ -581,3 +609,149 @@ def test_protocol_metrics_sum_listeners_of_one_protocol():
         server.query("KILL QUERY WHERE query LIKE 'SELECT sleepEachRow(1)%' SYNC")
         for request in requests:
             request.get_answer_and_error()
+
+
+def postgres_tls_handshake(port, client_certificate, instance=server):
+    """Request TLS on the PostgreSQL protocol and report whether the handshake completed."""
+    certificate = (
+        f"-cert {CONFIG_DIR}/client.crt -key {CONFIG_DIR}/client.key"
+        if client_certificate
+        else ""
+    )
+    result = instance.exec_in_container(
+        [
+            "bash",
+            "-c",
+            f"openssl s_client -starttls postgres -connect 127.0.0.1:{port} -tls1_2 "
+            f"-brief {certificate} </dev/null 2>&1 || true",
+        ]
+    )
+    return "CONNECTION ESTABLISHED" in result
+
+
+def test_layer_without_key_pair_verifies_clients():
+    """A `tls` layer and a `postgres` module without their own key pair serve the certificate of
+    `openSSL.server` (`verificationMode` `none`), but verify clients as they are configured themselves.
+    """
+    log_anchor = max(1, server.count_log_lines())
+    with pytest.raises((urllib.error.URLError, ssl.SSLError, ConnectionError)):
+        execute_query_https(server.ip_address, 8460, "SELECT 1")
+    server.wait_for_log_line(
+        "peer did not return a certificate", look_behind_lines=f"+{log_anchor}"
+    )
+
+    assert (
+        execute_query_https(
+            server.ip_address, 8460, "SELECT 1", client_certificate=True
+        )
+        == "1\n"
+    )
+
+    # The other settings come from `openSSL.server`, which disables TLS 1.3.
+    assert execute_query_https_unsupported(
+        server.ip_address, 8460, "SELECT 1", version=ssl.TLSVersion.TLSv1_3
+    )
+
+    assert not postgres_tls_handshake(5460, client_certificate=False)
+    assert postgres_tls_handshake(5460, client_certificate=True)
+
+
+def test_layer_without_key_pair_combined_pem_https():
+    """A `tls` layer without its own key pair verifies clients when `openSSL.server` keeps its key and
+    certificate in one `privateKeyFile`.
+    """
+    log_anchor = max(1, server_combined_pem.count_log_lines())
+    with pytest.raises((urllib.error.URLError, ssl.SSLError, ConnectionError)):
+        execute_query_https(server_combined_pem.ip_address, 8460, "SELECT 1")
+    server_combined_pem.wait_for_log_line(
+        "peer did not return a certificate", look_behind_lines=f"+{log_anchor}"
+    )
+
+    assert (
+        execute_query_https(
+            server_combined_pem.ip_address, 8460, "SELECT 1", client_certificate=True
+        )
+        == "1\n"
+    )
+
+
+def test_layer_without_key_pair_combined_pem_postgres():
+    """The same for a `postgres` module."""
+    assert not postgres_tls_handshake(
+        5460, client_certificate=False, instance=server_combined_pem
+    )
+    assert postgres_tls_handshake(
+        5460, client_certificate=True, instance=server_combined_pem
+    )
+
+
+def https_accepts_client_certificate(instance, port):
+    try:
+        return (
+            execute_query_https(
+                instance.ip_address, port, "SELECT 1", client_certificate=True
+            )
+            == "1\n"
+        )
+    except (urllib.error.URLError, ssl.SSLError, ConnectionError):
+        return False
+
+
+def replace_server_ca(source):
+    server_combined_pem.exec_in_container(
+        [
+            "bash",
+            "-c",
+            f"cp {CONFIG_DIR}/{source} {CONFIG_DIR}/server_ca.crt.tmp && "
+            f"mv {CONFIG_DIR}/server_ca.crt.tmp {CONFIG_DIR}/server_ca.crt",
+        ]
+    )
+    server_combined_pem.query("SYSTEM RELOAD CONFIG")
+
+
+def test_layer_without_key_pair_combined_pem_follows_ca_rotation():
+    """A layer without its own key pair and `caConfig`, with the combined `privateKeyFile` of
+    `openSSL.server`, trusts the CA certificates of `openSSL.server` and follows their reload.
+    """
+    with pytest.raises((urllib.error.URLError, ssl.SSLError, ConnectionError)):
+        execute_query_https(server_combined_pem.ip_address, 8462, "SELECT 1")
+    assert https_accepts_client_certificate(server_combined_pem, 8462)
+    assert not postgres_tls_handshake(
+        5462, client_certificate=False, instance=server_combined_pem
+    )
+    assert postgres_tls_handshake(
+        5462, client_certificate=True, instance=server_combined_pem
+    )
+
+    try:
+        # The CA that issued the client certificate is no longer trusted.
+        replace_server_ca("server.crt")
+
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            if not https_accepts_client_certificate(
+                server_combined_pem, 8462
+            ) and not postgres_tls_handshake(
+                5462, client_certificate=True, instance=server_combined_pem
+            ):
+                break
+            time.sleep(0.5)
+        assert not https_accepts_client_certificate(server_combined_pem, 8462)
+        assert not postgres_tls_handshake(
+            5462, client_certificate=True, instance=server_combined_pem
+        )
+    finally:
+        replace_server_ca("client_ca.crt")
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            if https_accepts_client_certificate(
+                server_combined_pem, 8462
+            ) and postgres_tls_handshake(
+                5462, client_certificate=True, instance=server_combined_pem
+            ):
+                break
+            time.sleep(0.5)
+    assert https_accepts_client_certificate(server_combined_pem, 8462)
+    assert postgres_tls_handshake(
+        5462, client_certificate=True, instance=server_combined_pem
+    )

@@ -291,3 +291,9 @@ to be specified as follows:
 A TLS layer can also set `cipherList` and `cipherSuites`, but they only take effect when the layer
 has its own `privateKeyFile` (and `certificateFile`, if the certificate is in a separate file). A
 non-empty `cipherSuites` in a layer without them is a startup error.
+
+Since version 27.1, a `tls` layer or a `postgres` module without its own key pair can still set how it
+verifies clients: `verificationMode`, `verificationDepth`, `extendedVerification` and `caConfig`
+(`loadDefaultCAFile` applies together with `caConfig`). It then serves the certificate of `openSSL.server`.
+Each of these keys that the layer does not set, and its other settings except the session cache (`cacheSessions`), come from `openSSL.server`.
+Before 27.1 these keys were ignored in such a layer.
