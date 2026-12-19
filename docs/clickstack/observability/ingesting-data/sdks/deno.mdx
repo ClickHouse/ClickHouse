@@ -11,6 +11,8 @@ import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
 
 import { ClickStackIntegrates } from '/snippets/components/ClickStackIntegrates/ClickStackIntegrates.jsx'
 
+import ManagedTelemetryCredentials from '/snippets/clickstack/_managed_telemetry_credentials.mdx';
+
 Use Deno's built-in OpenTelemetry support to send logs, metrics, and traces to ClickHouse Observability. You do not need the ClickStack Node.js SDK or the legacy Deno logging package.
 
 <ClickStackIntegrates signals={['logs', 'metrics', 'traces']} />
@@ -32,7 +34,9 @@ Add the permissions your application needs. Replace any example destinations or 
 
 <BetaBadge label="Beta offering" />
 
-Open **Team Settings → Data → Managed Telemetry** in your service and copy the **OTLP HTTP endpoint** and **API key**. Use the complete HTTPS endpoint, including its port:
+<ManagedTelemetryCredentials />
+
+Use the complete HTTPS endpoint, including its port:
 
 ```shell
 export OTEL_EXPORTER_OTLP_ENDPOINT='https://YOUR_OTEL_ENDPOINT:4318'

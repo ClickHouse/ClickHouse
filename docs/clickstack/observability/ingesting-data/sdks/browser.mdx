@@ -11,6 +11,8 @@ import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
 
 import { ClickStackIntegrates } from '/snippets/components/ClickStackIntegrates/ClickStackIntegrates.jsx'
 
+import ManagedTelemetryCredentials from '/snippets/clickstack/_managed_telemetry_credentials.mdx';
+
 The ClickStack browser SDK builds on OpenTelemetry to collect browser requests, errors, and session replay. Use it to investigate frontend events alongside your backend telemetry in ClickHouse Observability.
 
 <ClickStackIntegrates signals={['logs', 'traces']} />
@@ -32,7 +34,9 @@ The package uses ES modules. npm installs its OpenTelemetry peer dependencies au
 
 <BetaBadge label="Beta offering" />
 
-Open **Team Settings → Data → Managed Telemetry** in your service and copy the **OTLP HTTP endpoint** and **API key**. Use the complete HTTPS endpoint, including its port, without a signal path such as `/v1/traces`.
+<ManagedTelemetryCredentials />
+
+Use the complete HTTPS endpoint, including its port, without a signal path such as `/v1/traces`.
 
 Initialize the SDK in your application's entry module:
 

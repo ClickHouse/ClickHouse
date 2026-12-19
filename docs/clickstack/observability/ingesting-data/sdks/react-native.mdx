@@ -11,6 +11,8 @@ import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
 
 import { ClickStackIntegrates } from '/snippets/components/ClickStackIntegrates/ClickStackIntegrates.jsx'
 
+import ManagedTelemetryCredentials from '/snippets/clickstack/_managed_telemetry_credentials.mdx';
+
 Use OpenTelemetry to send traces from your React Native application's JavaScript layer to ClickHouse Observability.
 
 <ClickStackIntegrates signals={['traces']} />
@@ -30,7 +32,9 @@ Replace the demo's local exporter configuration with the destination below. Use 
 
 <BetaBadge label="Beta offering" />
 
-Open **Team Settings → Data → Managed Telemetry** in your service and copy the **OTLP HTTP endpoint** and **API key**. Keep the complete HTTPS endpoint, including its port, and append `/v1/traces`:
+<ManagedTelemetryCredentials />
+
+Keep the complete HTTPS endpoint, including its port, and append `/v1/traces`:
 
 ```javascript
 import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http';

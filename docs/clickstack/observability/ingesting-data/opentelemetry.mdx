@@ -10,6 +10,8 @@ sidebarTitle: 'OpenTelemetry'
 
 import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
 
+import ManagedTelemetryCredentials from '/snippets/clickstack/_managed_telemetry_credentials.mdx';
+
 
 <Tabs>
 <Tab title="Fully managed">
@@ -20,19 +22,9 @@ Send logs, metrics, and traces to ClickHouse Observability using OpenTelemetry S
 
 ## Get your connection details {#sending-otel-data}
 
-Open your service and navigate to **Team Settings → Data → Managed Telemetry**. Copy the **OTLP HTTP endpoint** and **API key**. The **Env vars** and **Collector config** tabs provide configuration for your service.
+<ManagedTelemetryCredentials />
 
-<div className="ch-image-lg">
-
-<Frame>
-
-![Managed Telemetry showing the masked OTLP HTTP endpoint and API key](/images/clickstack/getting-started/observability-managed-telemetry.png)
-
-</Frame>
-
-</div>
-
-Use the full HTTPS endpoint, including the port shown in Managed Telemetry. For a base OTLP HTTP endpoint, omit signal paths such as `/v1/logs`, `/v1/traces`, and `/v1/metrics`; the exporters append these paths.
+Use the full HTTPS endpoint, including its port. For a base OTLP HTTP endpoint, omit signal paths such as `/v1/logs`, `/v1/traces`, and `/v1/metrics`; the exporters append these paths.
 
 ## Send directly from an application {#sending-data-to-collector-managed}
 
@@ -45,7 +37,7 @@ export OTEL_EXPORTER_OTLP_ENDPOINT='https://YOUR_OTEL_ENDPOINT:4318'
 export OTEL_EXPORTER_OTLP_HEADERS='authorization=Bearer%20YOUR_API_KEY'
 ```
 
-Replace the endpoint with the exact value from Managed Telemetry and `YOUR_API_KEY` with your service's API key. The `%20` encodes the space between `Bearer` and the key in the header environment variable.
+The `%20` encodes the space between `Bearer` and the key in the header environment variable.
 
 Environment-variable support varies by SDK. If your SDK requires configuration in code, supply the same HTTPS endpoint, OTLP HTTP protocol, and an `authorization` header with the value `Bearer YOUR_API_KEY`. See the [OpenTelemetry exporter configuration reference](https://opentelemetry.io/docs/languages/sdk-configuration/otlp-exporter/) for language support and signal-specific overrides.
 
@@ -62,7 +54,7 @@ export OTEL_EXPORTER_OTLP_ENDPOINT='https://YOUR_OTEL_ENDPOINT:4318'
 export OTEL_EXPORTER_OTLP_API_KEY='YOUR_API_KEY'
 ```
 
-Replace both placeholders with the values from Managed Telemetry. Add this exporter to your collector configuration:
+Add this exporter to your collector configuration:
 
 ```yaml
 exporters:

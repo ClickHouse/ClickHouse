@@ -12,6 +12,8 @@ import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
 
 import { ExperimentalBadge } from "/snippets/components/ExperimentalBadge/ExperimentalBadge.jsx";
 
+import ManagedTelemetryCredentials from '/snippets/clickstack/_managed_telemetry_credentials.mdx';
+
 <ExperimentalBadge/>
 
 Send logs, traces, and metrics from your existing Datadog agents to ClickHouse Observability. Your applications can keep their Datadog SDKs. Choose a managed endpoint or configure a Datadog receiver in your own collector, then use the same Agent configuration steps below.
@@ -29,17 +31,7 @@ Send logs, traces, and metrics from your existing Datadog agents to ClickHouse O
 
 <BetaBadge label="Beta offering" />
 
-Open your service and navigate to **Team Settings → Data → Managed Telemetry**. Copy the **OTLP HTTP endpoint** and **API key**.
-
-<div className="ch-image-lg">
-
-<Frame>
-
-![Managed Telemetry showing the masked OTLP HTTP endpoint and API key](/images/clickstack/getting-started/observability-managed-telemetry.png)
-
-</Frame>
-
-</div>
+<ManagedTelemetryCredentials />
 
 The Datadog endpoint uses the same hostname with port `8126`. No additional collector is required. Use these values in the Agent configuration below:
 
