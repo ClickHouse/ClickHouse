@@ -78,9 +78,10 @@
     <query>SELECT sum(length(toString(u))) FROM div256</query>
     <query>SELECT sum(length(toString(i))) FROM div256</query>
 
-    <!-- `divideDecimal` and `multiplyDecimal` convert their operands to decimal digits one at a
-         time, which is a division by 10 per digit, so they are as expensive per row as formatting
-         and read a small part of the table for the same reason. -->
+    <!-- `divideDecimal` converts its operands to decimal digits one at a time, which is a division
+         by 10 per digit, so it is as expensive per row as formatting and reads a small part of the
+         table for the same reason. `multiplyDecimal` multiplies the integers and divides the product
+         by a power of ten: see `decimal_multiplication.xml`. -->
     <query>SELECT sum(divideDecimal(d40, toDecimal256(7, 1), 40)) FROM (SELECT d40 FROM div256 LIMIT 50000)</query>
     <query>SELECT sum(multiplyDecimal(d40, toDecimal256(7, 1), 40)) FROM (SELECT d40 FROM div256 LIMIT 50000)</query>
 

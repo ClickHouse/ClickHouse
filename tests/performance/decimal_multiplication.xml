@@ -1,0 +1,87 @@
+<test>
+    <!-- The multiplication of decimals. The product is exact: its type is wide enough for every product
+         (`Decimal64 * Decimal64` is `Decimal(36, S)`, stored in 128 bits), so there is no check for overflow.
+         Where the result is not wider than the arguments (declared precisions, a decimal with an integer),
+         the overflow is checked. The values of the wide types are small numbers most of the time, and such
+         values take a short path, so both small and large values are measured.
+         `multiplyDecimal` is the same multiplication with the result brought to another scale. -->
+    <settings>
+        <max_memory_usage>15G</max_memory_usage>
+    </settings>
+
+    <create_query>
+        CREATE TABLE decimal_multiplication_narrow
+        (
+            a32 Decimal(9, 2), b32 Decimal(9, 3),
+            a64 Decimal(18, 2), b64 Decimal(18, 6),
+            p12 Decimal(12, 2), p6 Decimal(6, 4)
+        ) ENGINE = Memory
+    </create_query>
+    <create_query>
+        CREATE TABLE decimal_multiplication_wide
+        (
+            c64 Decimal(18, 2),
+            a128 Decimal(38, 4), b128 Decimal(38, 10),
+            w128 Decimal(38, 18), v128 Decimal(38, 18),
+            a256 Decimal(76, 10), b256 Decimal(76, 18),
+            w256 Decimal(76, 18)
+        ) ENGINE = Memory
+    </create_query>
+
+    <!-- The values of the narrow columns are such that the products also fit into the type of the widest argument. -->
+    <fill_query>
+        INSERT INTO decimal_multiplication_narrow SELECT
+            CAST(number % 30011 AS Decimal(9, 2)) / 100, CAST(number % 30013 AS Decimal(9, 3)) / 1000,
+            toDecimal64(number % 20000003, 2), toDecimal64(number % 997, 6),
+            CAST(number % 1000003 AS Decimal(12, 2)), CAST(number % 89 AS Decimal(6, 4))
+        FROM numbers_mt(50000000) SETTINGS max_threads = 8
+    </fill_query>
+    <!-- `a128`, `b128`, `a256` and `b256` have values that fit into 64 bits. The values of `w128`, `v128` and `w256`
+         need more than 64 bits, as the amounts with 18 digits after the point do. -->
+    <fill_query>
+        INSERT INTO decimal_multiplication_wide SELECT
+            toDecimal64(number % 20000003, 2),
+            toDecimal128(number % 1000000007, 4), toDecimal128(number % 1000003, 10),
+            toDecimal128(number % 1000000007 + 20, 18), toDecimal128(number % 1000003 + 20, 18),
+            toDecimal256(number % 1000000007, 10), toDecimal256(number % 997, 18),
+            toDecimal256(number % 1000000007 + 20, 18)
+        FROM numbers_mt(10000000) SETTINGS max_threads = 8
+    </fill_query>
+
+    <drop_query>DROP TABLE IF EXISTS decimal_multiplication_narrow</drop_query>
+    <drop_query>DROP TABLE IF EXISTS decimal_multiplication_wide</drop_query>
+
+    <!-- The result is twice as wide as the arguments, no check. -->
+    <query>SELECT count() FROM decimal_multiplication_narrow WHERE NOT ignore(a32 * b32)</query>
+    <query>SELECT count() FROM decimal_multiplication_narrow WHERE NOT ignore(a64 * b64)</query>
+    <query>SELECT count() FROM decimal_multiplication_narrow WHERE NOT ignore(a64 * b32)</query>
+    <query>SELECT count() FROM decimal_multiplication_narrow WHERE NOT ignore(a64 * toDecimal64(1.075, 3))</query>
+    <query>SELECT sum(a32 * b32) FROM decimal_multiplication_narrow</query>
+    <query>SELECT sum(a64 * b64) FROM decimal_multiplication_narrow</query>
+
+    <!-- The declared precisions keep the result in 64 bits, with a check. -->
+    <query>SELECT count() FROM decimal_multiplication_narrow WHERE NOT ignore(p12 * p6)</query>
+
+    <!-- A decimal with an integer: the type of the decimal, with a check. -->
+    <query>SELECT count() FROM decimal_multiplication_narrow WHERE NOT ignore(a64 * 3)</query>
+    <query>SELECT count() FROM decimal_multiplication_wide WHERE NOT ignore(a128 * 3)</query>
+    <query>SELECT count() FROM decimal_multiplication_wide WHERE NOT ignore(w128 * 3)</query>
+    <query>SELECT count() FROM decimal_multiplication_wide WHERE NOT ignore(a256 * 3)</query>
+
+    <!-- Wide types with small values. -->
+    <query>SELECT count() FROM decimal_multiplication_wide WHERE NOT ignore(a128 * b128)</query>
+    <query>SELECT count() FROM decimal_multiplication_wide WHERE NOT ignore(a128 * c64)</query>
+    <query>SELECT count() FROM decimal_multiplication_wide WHERE NOT ignore(a256 * b256)</query>
+
+    <!-- Wide types with values of more than 64 bits. -->
+    <query>SELECT count() FROM decimal_multiplication_wide WHERE NOT ignore(w128 * v128)</query>
+    <query>SELECT count() FROM decimal_multiplication_wide WHERE NOT ignore(w128 * c64)</query>
+    <query>SELECT count() FROM decimal_multiplication_wide WHERE NOT ignore(w256 * w256)</query>
+    <query>SELECT sum(w128 * v128) FROM decimal_multiplication_wide</query>
+
+    <!-- The result brought to another scale. -->
+    <query>SELECT count() FROM decimal_multiplication_narrow WHERE NOT ignore(multiplyDecimal(a64, b64))</query>
+    <query>SELECT count() FROM decimal_multiplication_wide WHERE NOT ignore(multiplyDecimal(w128, v128))</query>
+    <query>SELECT count() FROM decimal_multiplication_wide WHERE NOT ignore(multiplyDecimal(a256, b256, 4))</query>
+    <query>SELECT count() FROM decimal_multiplication_wide WHERE NOT ignore(multiplyDecimal(w256, w256, 30))</query>
+</test>

@@ -893,8 +893,10 @@ llvm::Value * compileBinaryOperation(
 
 /**
  * Binary operations with Decimals (either Decimal OP Decimal or Decimal Op Float) need to scale the args correctly.
- *  - + (plus), - (minus), * (multiply), least and greatest operations scale one of the args (which scale factor is not 1).
+ *  - + (plus), - (minus), least and greatest operations scale one of the args (which scale factor is not 1).
  *    The resulting scale is either left or the right scale.
+ *  - * (multiply) does not scale the args. It is here only for a Decimal with an integer: the product of two Decimals
+ *    is calculated by `multiplyDecimals`.
  *  - / (divide) operation scales the first argument.
  *    The resulting scale is the first one's.
  */
@@ -976,27 +978,6 @@ private:
                 return;
             }
         }
-        else if constexpr (is_multiply)
-        {
-            if (scale_a != 1)
-            {
-                for (size_t i = 0; i < size; ++i)
-                    c[i] = applyScaled<true, false>(
-                        castToNative(unwrap<op_case, OpCase::LeftConstant>(a, i)),
-                        castToNative(unwrap<op_case, OpCase::RightConstant>(b, i)),
-                        scale_a);
-                return;
-            }
-            if (scale_b != 1)
-            {
-                for (size_t i = 0; i < size; ++i)
-                    c[i] = applyScaled<false, false>(
-                        castToNative(unwrap<op_case, OpCase::LeftConstant>(a, i)),
-                        castToNative(unwrap<op_case, OpCase::RightConstant>(b, i)),
-                        scale_b);
-                return;
-            }
-        }
         else if constexpr (is_division && is_decimal_b)
         {
             processWithRightNullmapImpl<op_case>(a, b, c, size, right_nullmap, [&scale_a](const auto & left, const auto & right)
@@ -1009,7 +990,7 @@ private:
 
         processWithRightNullmapImpl<op_case>(
             a, b, c, size, right_nullmap,
-            [](const auto & left, const auto & right)
+            [](const auto & left, const auto & right) ALWAYS_INLINE
             {
                 return apply(castToNative(left), castToNative(right));
             });
@@ -1123,7 +1104,9 @@ private:
     }
 
     /// there's implicit type conversion here
-    static NativeResultType apply(NativeResultType a, NativeResultType b)
+    /// It is called for every row, and the check of the multiplication of wide integers makes it too large
+    /// for the compiler to inline it into the loops by itself.
+    static ALWAYS_INLINE NativeResultType apply(NativeResultType a, NativeResultType b)
     {
         if constexpr (can_overflow && check_overflow)
         {
@@ -1131,7 +1114,10 @@ private:
             if constexpr (is_multiply && is_big_int_v<NativeResultType>)
             {
                 /// `Op` does not detect the overflow of the multiplication of the integers wider than 64 bits.
-                if (DecimalMultiplication::multiply<NativeResultType, NativeResultType, NativeResultType, true>(a, b, res))
+                /// The values that are wide indeed are multiplied by a function that is not inlined, so that
+                /// this one stays small enough to be inlined into the loops.
+                if (DecimalMultiplication::multiply<
+                        NativeResultType, NativeResultType, NativeResultType, true, /* inline_wide_values = */ false>(a, b, res))
                     throw Exception(ErrorCodes::DECIMAL_OVERFLOW, "Decimal math overflow");
             }
             else if (Op::template apply<NativeResultType>(a, b, res))
@@ -1142,13 +1128,13 @@ private:
             return Op::template apply<NativeResultType>(a, b);
     }
 
-    template <bool scale_left, bool may_check_overflow = true>
+    template <bool scale_left>
     static NO_SANITIZE_UNDEFINED NativeResultType applyScaled(NativeResultType a, NativeResultType b, NativeResultType scale)
     {
-        static_assert(is_plus_minus_compare || is_multiply);
+        static_assert(is_plus_minus_compare);
         NativeResultType res;
 
-        if constexpr (check_overflow && may_check_overflow)
+        if constexpr (check_overflow)
         {
             bool overflow = false;
 

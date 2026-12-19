@@ -862,7 +862,7 @@ Modern CPUs have no arithmetic on 256-bit and 512-bit integers, so the operation
 
 ## Operations and Result Type {#operations-and-result-type}
 
-Binary operations on Decimal result in wider result type (with any order of arguments).
+Addition, subtraction and division of Decimals result in the wider of the types of the arguments (with any order of arguments).
 
 - `Decimal64(S1) <op> Decimal32(S2) -> Decimal64(S)`
 - `Decimal128(S1) <op> Decimal32(S2) -> Decimal128(S)`
@@ -873,8 +873,27 @@ Binary operations on Decimal result in wider result type (with any order of argu
 Rules for scale:
 
 - add, subtract: S = max(S1, S2).
-- multiply: S = S1 + S2.
 - divide: S = S1.
+
+Multiplication of Decimals is exact. The precision of the result is the sum of the precisions of the arguments, and the scale is the sum of the scales, so every product fits into the result type:
+
+- `Decimal(P1, S1) * Decimal(P2, S2) -> Decimal(P1 + P2, S1 + S2)`
+
+The result can be wider than both arguments: `Decimal64(S1) * Decimal64(S2)` is `Decimal(36, S1 + S2)`, which is stored in 128 bits, because `Decimal64` has the precision of 18. With lesser declared precisions the result stays narrow: `Decimal(12, 2) * Decimal(6, 4)` is `Decimal(18, 6)`, which is stored in 64 bits. The precision of the result is limited by 153, the maximum for Decimal, so only a product with Decimal512 can overflow.
+
+```sql
+SELECT toDecimal64(12.5, 2) AS a, toDecimal64(1.075, 6) AS b, a * b AS c, toTypeName(c)
+```
+
+```text
+┌────a─┬─────b─┬───────c─┬─toTypeName(c)──┐
+│ 12.5 │ 1.075 │ 13.4375 │ Decimal(36, 8) │
+└──────┴───────┴─────────┴────────────────┘
+```
+
+To get the product in a narrower type or with another scale, convert it explicitly, for example `CAST(a * b AS Decimal(18, 4))`, or use the function [multiplyDecimal](/reference/functions/regular-functions/arithmetic-functions#multiplyDecimal). The excessive digits of the fraction are discarded.
+
+Before version 27.1, the product had the wider of the types of the arguments with the scale `S1 + S2`, and it often did not fit there: `Decimal64(9) * Decimal64(9)` was `Decimal(18, 18)`, which holds only numbers below ten. The setting [decimal_multiplication_extends_precision](/reference/settings/session-settings#decimal_multiplication_extends_precision) can be disabled to return this result type.
 
 For similar operations between Decimal and integers, the result is Decimal of the same size as an argument.
 
@@ -887,7 +906,7 @@ Some functions on Decimal return result as Float64 (for example, var or stddev).
 During calculations on Decimal, integer overflows might happen. Excessive digits in a fraction are discarded (not rounded). Excessive digits in integer part will lead to an exception.
 
 <Warning>
-For Decimal128, Decimal256 and Decimal512, the overflow is not checked in multiplication and division, and in the multiplication that brings the operands of an addition or a subtraction to a common scale: an incorrect result is returned, and no exception is thrown. The addition and the subtraction of operands of the same scale are checked.
+For Decimal128, Decimal256 and Decimal512, the overflow is not checked in division, and in the multiplication that brings the operands of an addition or a subtraction to a common scale: an incorrect result is returned, and no exception is thrown. The multiplication, and the addition and the subtraction of operands of the same scale are checked.
 </Warning>
 
 ```sql
@@ -905,7 +924,9 @@ SELECT toDecimal32(4.2, 8) AS x, x * x
 ```
 
 ```text
-DB::Exception: Scale is out of bounds.
+┌───x─┬─multiply(x, x)─┐
+│ 4.2 │          17.64 │
+└─────┴────────────────┘
 ```
 
 ```sql

@@ -1,5 +1,7 @@
 -- The 512-bit types must not change what the operations on narrower types return:
 -- a 512-bit result appears only when an argument is 512-bit, or where there was an error before.
+-- The exception is the product of two decimals: it is exact, so it is wider than its arguments
+-- (see `06314_decimal_multiplication_result_type`). Here it is checked with the type of the result as it was.
 
 SELECT '-- arithmetic on 256-bit integers';
 SELECT
@@ -27,9 +29,10 @@ SELECT
     toTypeName(multiplyDecimal(toDecimal256('1', 10), toDecimal256('1', 20))) AS multiply_decimal,
     toTypeName(divideDecimal(toDecimal64('1', 10), toDecimal32('1', 2), 30)) AS divide_decimal,
     toTypeName(round(toDecimal256('1.5', 10), 2)) AS round
-FORMAT Vertical;
--- The scale of a product of two 256-bit decimals is still limited by 76 digits.
-SELECT toDecimal256('1', 40) * toDecimal256('1', 40); -- { serverError ARGUMENT_OUT_OF_BOUND }
+FORMAT Vertical
+SETTINGS decimal_multiplication_extends_precision = 0;
+-- The scale of such a product of two 256-bit decimals is still limited by 76 digits.
+SELECT toDecimal256('1', 40) * toDecimal256('1', 40) SETTINGS decimal_multiplication_extends_precision = 0; -- { serverError ARGUMENT_OUT_OF_BOUND }
 SELECT multiplyDecimal(toDecimal256('1', 10), toDecimal256('1', 20), 77); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 SELECT multiplyDecimal(toDecimal256(repeat('9', 40), 0), toDecimal256(repeat('9', 40), 0)); -- { serverError DECIMAL_OVERFLOW }
 

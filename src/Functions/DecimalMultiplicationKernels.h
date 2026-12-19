@@ -6,6 +6,7 @@
 #include <base/types.h>
 #include <base/unaligned.h>
 
+#include <algorithm>
 #include <bit>
 #include <cstring>
 #include <type_traits>
@@ -54,17 +55,6 @@ template <typename T>
 ALWAYS_INLINE inline void setLimb(T & x, size_t i, Limb limb)
 {
     x.items[T::_impl::little(static_cast<unsigned>(i))] = limb;
-}
-
-/// Whether a signed integer of `size` limbs is a sign-extended limb.
-template <size_t size>
-ALWAYS_INLINE inline bool fitsIntoLimb(const Limb * x)
-{
-    const Limb extension = static_cast<Limb>(static_cast<SignedLimb>(x[0]) >> (limb_bits - 1));
-    bool res = true;
-    for (size_t i = 1; i < size; ++i)
-        res &= x[i] == extension;
-    return res;
 }
 
 /// The absolute value of a signed integer of `size` limbs, as an unsigned integer of the same number of limbs
@@ -141,7 +131,8 @@ ALWAYS_INLINE inline bool magnitudeOverflows(const Limb * magnitude, size_t size
 
 /// Writes the number of the given magnitude and sign as a signed integer of `result_size` limbs
 /// (its lower limbs, if it does not fit).
-ALWAYS_INLINE_NO_SANITIZE_UNSIGNED_OVERFLOW inline void fromMagnitude(const Limb * magnitude, size_t size, bool negative, Limb * result, size_t result_size)
+ALWAYS_INLINE_NO_SANITIZE_UNSIGNED_OVERFLOW inline void fromMagnitude(
+    const Limb * magnitude, size_t size, bool negative, Limb * result, size_t result_size)
 {
     const Limb mask = negative ? ~Limb(0) : 0;
     Limb carry = negative;
@@ -197,13 +188,98 @@ ALWAYS_INLINE_NO_SANITIZE_UNSIGNED_OVERFLOW inline void multiplySigned(const Lim
     }
 }
 
+namespace impl
+{
+
+/// Writes a signed integer of `size` limbs as the type `R` of at least two limbs, extending the sign
+/// or cutting the upper limbs. Returns whether the limbs that are cut off are not the extension of the sign:
+/// then the integer does not fit into `R`.
+template <typename R>
+ALWAYS_INLINE inline bool storeSigned(const Limb * x, size_t size, R & result)
+{
+    static constexpr size_t result_size = limbs_of<R>;
+
+    const Limb extension = static_cast<Limb>(static_cast<SignedLimb>(x[std::min(size, result_size) - 1]) >> (limb_bits - 1));
+    for (size_t i = 0; i < result_size; ++i)
+        setLimb(result, i, i < size ? x[i] : extension);
+
+    bool overflow = false;
+    for (size_t i = result_size; i < size; ++i)
+        overflow |= x[i] != extension;
+    return overflow;
+}
+
+/// The product of the values that are not narrow, see `multiply`.
+template <typename A, typename B, typename R, bool check_overflow>
+ALWAYS_INLINE_NO_SANITIZE_UNSIGNED_OVERFLOW inline bool multiplyWideValues(const Limb * a, const Limb * b, R & result)
+{
+    static constexpr size_t a_size = limbs_of<A>;
+    static constexpr size_t b_size = limbs_of<B>;
+    static constexpr size_t result_size = limbs_of<R>;
+    static constexpr bool can_overflow = sizeof(A) + sizeof(B) > sizeof(R);
+
+    if constexpr (a_size <= 2 && b_size <= 2)
+    {
+        Limb product[a_size + b_size];
+        multiplySigned<a_size, b_size>(a, b, product);
+        const bool overflow = storeSigned(product, a_size + b_size, result);
+        return can_overflow && check_overflow && overflow;
+    }
+    else
+    {
+        /// The wide values are rarely full, and the time of the multiplication is proportional to the product
+        /// of the numbers of the limbs. The numbers of the significant limbs are those of the absolute values.
+        Limb a_magnitude[a_size];
+        Limb b_magnitude[b_size];
+        const bool negative = toMagnitude(a, a_size, a_magnitude) != toMagnitude(b, b_size, b_magnitude);
+
+        const size_t a_significant = std::max<size_t>(1, significantLimbs(a_magnitude, a_size));
+        const size_t b_significant = std::max<size_t>(1, significantLimbs(b_magnitude, b_size));
+
+        Limb product[a_size + b_size];
+        multiplyMagnitudes(a_magnitude, a_significant, b_magnitude, b_significant, product);
+        const size_t product_size = a_significant + b_significant;
+
+        Limb result_limbs[result_size];
+        fromMagnitude(product, product_size, negative, result_limbs, result_size);
+        for (size_t i = 0; i < result_size; ++i)
+            setLimb(result, i, result_limbs[i]);
+
+        if constexpr (can_overflow && check_overflow)
+            return magnitudeOverflows(product, product_size, negative, result_size);
+        else
+            return false;
+    }
+}
+
+/// The operands are passed by value: with pointers to the limbs, the caller would keep the limbs in memory for every call
+/// of `multiply`, the ones that end in a short way included.
+template <typename A, typename B, typename R, bool check_overflow>
+NO_INLINE bool multiplyWideValuesOutOfLine(A a, B b, R & result)
+{
+    Limb a_limbs[limbs_of<A>];
+    Limb b_limbs[limbs_of<B>];
+    for (size_t i = 0; i < limbs_of<A>; ++i)
+        a_limbs[i] = getLimb(a, i);
+    for (size_t i = 0; i < limbs_of<B>; ++i)
+        b_limbs[i] = getLimb(b, i);
+
+    return multiplyWideValues<A, B, R, check_overflow>(a_limbs, b_limbs, result);
+}
+
+}
+
 /** `result = a * b` for signed integers of the types `A`, `B` and `R`: `Int32`, `Int64`, `Int128`, `Int256`, `Int512`,
   * where `R` is not narrower than `A` and `B`.
   * Returns true if the product does not fit into `R`: it is possible only if `R` is narrower than the sum of the widths
   * of `A` and `B`. Then the result is the product modulo two to the power of the width of `R`.
   * If not `check_overflow`, the overflow is not detected, and false is returned.
+  *
+  * The values of decimals are small numbers most of the time, whatever the width of the type is, so the wide types
+  * have short ways for the values that fit into one and two limbs. If not `inline_wide_values`, the rest is a call
+  * of a function: it is for the callers that inline this function in many places and for which such values are rare.
   */
-template <typename A, typename B, typename R, bool check_overflow>
+template <typename A, typename B, typename R, bool check_overflow, bool inline_wide_values = true>
 ALWAYS_INLINE_NO_SANITIZE_UNSIGNED_OVERFLOW inline bool multiply(const A & a, const B & b, R & result)
 {
     static_assert(sizeof(A) <= sizeof(R) && sizeof(B) <= sizeof(R));
@@ -248,11 +324,14 @@ ALWAYS_INLINE_NO_SANITIZE_UNSIGNED_OVERFLOW inline bool multiply(const A & a, co
         for (size_t i = 0; i < b_size; ++i)
             b_limbs[i] = getLimb(b, i);
 
-        /// The values of the decimals are small numbers most of the time, whatever the width of the type is.
+        const bool a_is_limb = fitsIntoLimbs<a_size, 1>(a_limbs);
+        const bool b_is_limb = fitsIntoLimbs<b_size, 1>(b_limbs);
+
         /// The product of two signed limbs fits into two limbs, so it fits into any result here.
-        if (likely(fitsIntoLimb<a_size>(a_limbs) && fitsIntoLimb<b_size>(b_limbs)))
+        if (likely(a_is_limb && b_is_limb))
         {
-            const __int128 product = static_cast<__int128>(static_cast<SignedLimb>(a_limbs[0])) * static_cast<SignedLimb>(b_limbs[0]);
+            const __int128 product
+                = static_cast<__int128>(static_cast<SignedLimb>(a_limbs[0])) * static_cast<SignedLimb>(b_limbs[0]);
             const Limb high = static_cast<Limb>(static_cast<DoubleLimb>(product) >> limb_bits);
             setLimb(result, 0, static_cast<Limb>(product));
             setLimb(result, 1, high);
@@ -262,73 +341,56 @@ ALWAYS_INLINE_NO_SANITIZE_UNSIGNED_OVERFLOW inline bool multiply(const A & a, co
             return false;
         }
 
-        static constexpr size_t a_half = std::min<size_t>(a_size, 2);
-        static constexpr size_t b_half = std::min<size_t>(b_size, 2);
-
-        /// The same for the values of two limbs in wider types.
-        if constexpr (a_size > 2 || b_size > 2)
+        if constexpr (a_size <= 2 && b_size <= 2)
         {
+            if constexpr (a_size == 2 && b_size == 2)
+            {
+                /// A value of two limbs and a value of one limb: what a decimal multiplied by an integer is.
+                if (a_is_limb || b_is_limb)
+                {
+                    Limb product[3];
+                    multiplySigned<2, 1>(b_is_limb ? a_limbs : b_limbs, b_is_limb ? b_limbs : a_limbs, product);
+                    const bool overflow = impl::storeSigned(product, 3, result);
+                    return can_overflow && check_overflow && overflow;
+                }
+
+                if constexpr (!inline_wide_values)
+                    return impl::multiplyWideValuesOutOfLine<A, B, R, check_overflow>(a, b, result);
+            }
+
+            /// The product of two limbs by one is short, it is always here.
+            return impl::multiplyWideValues<A, B, R, check_overflow>(a_limbs, b_limbs, result);
+        }
+        else
+        {
+            static constexpr size_t a_half = std::min<size_t>(a_size, 2);
+            static constexpr size_t b_half = std::min<size_t>(b_size, 2);
+
+            /// The values of two limbs in the wider types. Their product fits into four limbs, so into any result here.
             const bool a_is_narrow = fitsIntoLimbs<a_size, a_half>(a_limbs);
             const bool b_is_narrow = fitsIntoLimbs<b_size, b_half>(b_limbs);
             if (likely(a_is_narrow && b_is_narrow))
             {
                 Limb product[a_half + b_half];
                 multiplySigned<a_half, b_half>(a_limbs, b_limbs, product);
-
-                const Limb extension = static_cast<Limb>(static_cast<SignedLimb>(product[a_half + b_half - 1]) >> (limb_bits - 1));
-                for (size_t i = 0; i < result_size; ++i)
-                    setLimb(result, i, i < a_half + b_half ? product[i] : extension);
+                impl::storeSigned(product, a_half + b_half, result);
                 return false;
             }
 
-            /// The wide values are rarely full, and the time of the multiplication is proportional to the product
-            /// of the numbers of the limbs. The numbers of the significant limbs are those of the absolute values.
-            Limb a_magnitude[a_size];
-            Limb b_magnitude[b_size];
-            const bool negative = toMagnitude(a_limbs, a_size, a_magnitude) != toMagnitude(b_limbs, b_size, b_magnitude);
-
-            const size_t a_significant = std::max<size_t>(1, significantLimbs(a_magnitude, a_size));
-            const size_t b_significant = std::max<size_t>(1, significantLimbs(b_magnitude, b_size));
-
-            Limb product[a_size + b_size];
-            multiplyMagnitudes(a_magnitude, a_significant, b_magnitude, b_significant, product);
-            const size_t product_size = a_significant + b_significant;
-
-            Limb result_limbs[result_size];
-            fromMagnitude(product, product_size, negative, result_limbs, result_size);
-            for (size_t i = 0; i < result_size; ++i)
-                setLimb(result, i, result_limbs[i]);
-
-            if constexpr (can_overflow && check_overflow)
-                return magnitudeOverflows(product, product_size, negative, result_size);
+            if constexpr (inline_wide_values)
+                return impl::multiplyWideValues<A, B, R, check_overflow>(a_limbs, b_limbs, result);
             else
-                return false;
-        }
-        else
-        {
-            Limb product[a_size + b_size];
-            multiplySigned<a_size, b_size>(a_limbs, b_limbs, product);
-
-            const Limb extension = static_cast<Limb>(
-                static_cast<SignedLimb>(product[std::min(a_size + b_size, result_size) - 1]) >> (limb_bits - 1));
-            for (size_t i = 0; i < result_size; ++i)
-                setLimb(result, i, i < a_size + b_size ? product[i] : extension);
-
-            /// The product fits if the limbs that are cut off are the extension of the sign.
-            bool overflow = false;
-            if constexpr (can_overflow && check_overflow)
-                for (size_t i = result_size; i < a_size + b_size; ++i)
-                    overflow |= product[i] != extension;
-            return overflow;
+                return impl::multiplyWideValuesOutOfLine<A, B, R, check_overflow>(a, b, result);
         }
     }
 }
 
+/// The loops have this type, so that they are chosen at run time by the types of the columns.
+using Loop = bool (*)(const char * a, const char * b, char * result, size_t size);
+
 /** The loop over arrays of the types `A`, `B` and `R`. If `b_is_constant`, `b` points to a single value.
   * Returns true if some of the products do not fit into `R`, see `multiply`: then the rest of the result is not specified.
   */
-using Loop = bool (*)(const char * a, const char * b, char * result, size_t size);
-
 template <typename A, typename B, typename R, bool check_overflow, bool b_is_constant>
 bool loop(const char * a, const char * b, char * result, size_t size)
 {
@@ -395,7 +457,8 @@ public:
     /// If `max_digits` is not zero, a result of more decimal digits is an overflow as well.
     ScaledMultiplication(size_t a_size_, size_t b_size_, size_t result_size_, Int32 scale_shift, UInt32 max_digits);
 
-    /// Returns true if the result does not fit: then the value of the result is not specified.
+    /// Returns true if the result does not fit: then it is cut to the width of the result,
+    /// as the result of `multiply` above is.
     bool multiply(const char * a, const char * b, char * result) const;
 
     /// The largest power of ten that fits into a limb. Its highest bit is set, so it is a normalized divisor.
