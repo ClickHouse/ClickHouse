@@ -5,6 +5,7 @@
 #include <Parsers/ASTFromJSON.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTQueryParameter.h>
 #include <Parsers/ASTQueryWithOutput.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTToJSON.h>
@@ -790,23 +791,33 @@ TEST(TreeHashCompleteness, ExplicitUuidIsSignificant)
     EXPECT_NE(hashOf(one), hashOf(none));
 }
 
-TEST(TreeHashCompleteness, PreferAliasToColumnNameIsSignificant)
+TEST(TreeHashCompleteness, WithAliasFlagsAndParametrisedAliasAreSignificant)
 {
-    /// `prefer_alias_to_column_name` is a flag of `ASTWithAlias`, not a child.
     auto plain = make_intrusive<ASTIdentifier>("x");
     auto prefer_alias = make_intrusive<ASTIdentifier>("x");
     prefer_alias->setPreferAliasToColumnName(true);
     EXPECT_NE(plain->getTreeHash(/*ignore_aliases=*/ false), prefer_alias->getTreeHash(/*ignore_aliases=*/ false));
+
+    auto first_parameter = make_intrusive<ASTIdentifier>("x");
+    first_parameter->parametrised_alias = make_intrusive<ASTQueryParameter>("first", "Identifier");
+    auto second_parameter = make_intrusive<ASTIdentifier>("x");
+    second_parameter->parametrised_alias = make_intrusive<ASTQueryParameter>("second", "Identifier");
+    EXPECT_NE(first_parameter->getTreeHash(/*ignore_aliases=*/ false), second_parameter->getTreeHash(/*ignore_aliases=*/ false));
+    EXPECT_NE(plain->getTreeHash(/*ignore_aliases=*/ false), first_parameter->getTreeHash(/*ignore_aliases=*/ false));
 }
 
-TEST(TreeHashCompleteness, PreferAliasToColumnNameIsIgnoredWithAliases)
+TEST(TreeHashCompleteness, WithAliasFlagsAndParametrisedAliasAreIgnoredWithAliases)
 {
     /// The alias-insensitive hash is used to deduplicate identical expressions and subqueries,
     /// so the alias state must not make otherwise identical nodes differ.
     auto plain = make_intrusive<ASTIdentifier>("x");
     auto prefer_alias = make_intrusive<ASTIdentifier>("x");
     prefer_alias->setPreferAliasToColumnName(true);
+    auto parametrised = make_intrusive<ASTIdentifier>("x");
+    parametrised->parametrised_alias = make_intrusive<ASTQueryParameter>("first", "Identifier");
+
     EXPECT_EQ(plain->getTreeHash(/*ignore_aliases=*/ true), prefer_alias->getTreeHash(/*ignore_aliases=*/ true));
+    EXPECT_EQ(plain->getTreeHash(/*ignore_aliases=*/ true), parametrised->getTreeHash(/*ignore_aliases=*/ true));
 }
 
 TEST(TreeHashCompleteness, JSONRejectsConflictingAliases)
@@ -869,6 +880,14 @@ TEST(TreeHashCompleteness, NormalizedDistinctUnionJSONRoundTripKeepsModes)
     const auto * restored_union = restored->as<ASTSelectWithUnionQuery>();
     ASSERT_TRUE(restored_union);
     EXPECT_TRUE(restored_union->hasNonDefaultUnionMode());
+}
+
+TEST(TreeHashCompleteness, IdentifierComponentBoundariesAreSignificant)
+{
+    /// Both identifiers have the same `full_name` `db.inner.t`, but refer to different tables.
+    EXPECT_NE(hashOf("SELECT x FROM db.`inner.t`"), hashOf("SELECT x FROM `db.inner`.t"));
+    EXPECT_NE(hashOf("SELECT `a.b`"), hashOf("SELECT a.b"));
+    EXPECT_EQ(hashOf("SELECT db.`inner.t`"), hashOf("SELECT db.`inner.t`"));
 }
 
 TEST(TreeHashCompleteness, AlterOnLocalGroupIsSignificant)
