@@ -4,6 +4,8 @@
 #include <Processors/QueryPlan/Optimizations/RelationStatistics.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 
+#include <functional>
+
 namespace DB::QueryPlanOptimizations
 {
 
@@ -26,5 +28,11 @@ struct RelationStatsOptions
 /// Estimate the number of rows and per-column statistics of the relation produced by the subtree
 /// rooted at `node`, keyed by the subtree's output column names.
 RelationStats estimateReadRowsCount(QueryPlan::Node & node, RelationStatsOptions options = {});
+
+/// Whether an output column of the subtree rooted at a node holds the same value in every row: a constant, a deterministic
+/// stateless function of constants, or a column passing one through unchanged. Not exhaustive.
+/// Copies of the lookup share one cache, so the plan must not change while it is used.
+using ConstantColumnLookup = std::function<bool(const QueryPlan::Node & node, const String & column_name)>;
+ConstantColumnLookup makeConstantColumnLookup();
 
 }
