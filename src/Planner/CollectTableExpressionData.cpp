@@ -291,7 +291,7 @@ private:
 class CollectPrewhereTableExpressionVisitor : public ConstInDepthQueryTreeVisitor<CollectPrewhereTableExpressionVisitor>
 {
 public:
-    CollectPrewhereTableExpressionVisitor(const QueryTreeNodePtr & query_node_, const ColumnNodePtrWithHashSet & correlated_columns_set_)
+    CollectPrewhereTableExpressionVisitor(const QueryTreeNodePtr & query_node_, const ColumnNodePtrWithLocalHashSet & correlated_columns_set_)
         : query_node(query_node_)
         , correlated_columns_set(correlated_columns_set_)
     {}
@@ -377,7 +377,7 @@ public:
 
 private:
     QueryTreeNodePtr query_node;
-    const ColumnNodePtrWithHashSet & correlated_columns_set;
+    const ColumnNodePtrWithLocalHashSet & correlated_columns_set;
     QueryTreeNodePtr table_expression;
     StorageSnapshotPtr table_storage_snapshot;
     std::optional<NameSet> table_supported_prewhere_columns;

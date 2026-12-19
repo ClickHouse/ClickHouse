@@ -118,7 +118,7 @@ public:
     ActionNodeNameHelper(QueryTreeNodeToName & node_to_name_,
         const PlannerContext & planner_context_,
         bool use_column_identifier_as_action_node_name_,
-        const ColumnNodePtrWithHashSet * correlated_columns_set_ = nullptr)
+        const ColumnNodePtrWithLocalHashSet * correlated_columns_set_ = nullptr)
         : node_to_name(node_to_name_)
         , planner_context(planner_context_)
         , use_column_identifier_as_action_node_name(use_column_identifier_as_action_node_name_)
@@ -551,7 +551,7 @@ private:
     std::unordered_map<QueryTreeNodePtr, std::string> & node_to_name;
     const PlannerContext & planner_context;
     bool use_column_identifier_as_action_node_name = true;
-    const ColumnNodePtrWithHashSet * correlated_columns_set = nullptr;
+    const ColumnNodePtrWithLocalHashSet * correlated_columns_set = nullptr;
 };
 
 class ActionsScopeNode
