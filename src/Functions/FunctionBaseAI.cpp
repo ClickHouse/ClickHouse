@@ -806,11 +806,7 @@ ColumnPtr FunctionBaseAI::executeImpl(const ColumnsWithTypeAndName & arguments, 
         const bool has_response_format = static_cast<bool>(response_format);
         request_prefix.update(has_response_format);
         if (has_response_format)
-        {
-            std::ostringstream format_stream; /// STYLE_CHECK_ALLOW_STD_STRING_STREAM
-            response_format->stringify(format_stream);
-            hashString(request_prefix, format_stream.str());
-        }
+            hashString(request_prefix, response_format->stringify());
     }
 
     auto result_col = removeNullable(result_type)->createColumn();
