@@ -1,0 +1,146 @@
+---
+title: 'لماذا تستهلك عملية INSERT صغيرة في جدول كثير الأعمدة هذا القدر الكبير من الذاكرة؟'
+sidebarTitle: 'ارتفاع استخدام الذاكرة في عمليات الإدراج الصغيرة'
+slug: /resources/support-center/knowledge-base/troubleshooting/insert-high-memory-many-partitions-wide-table
+description: 'تحجز عملية INSERT التي تكتب أجزاء بيانات بتنسيق Wide نحو 2 MiB من مخازن الكتابة المؤقتة لكل دفق عمود في كل جزء بيانات مفتوح، أيًّا كان عدد الصفوف. تعرّف على كيفية العثور على عمليات الإدراج هذه وتقليل استهلاكها للذاكرة.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Troubleshooting', 'Performance and Optimizations', 'Data Ingestion']
+keywords: ['INSERT memory usage', 'wide parts', 'write buffers', 'many columns', 'partitions', 'min_bytes_for_wide_part', 'adaptive write buffer']
+---
+
+عندما يكتب ClickHouse جزء بيانات بصيغة `Wide`، فإنه يحجز مخزنَي كتابة مؤقتين بحجم 1 MiB لكل دفق عمود في جزء البيانات قبل كتابة الصف الأول. ففي جدول يضم مئات الأعمدة، يصل ذلك إلى مئات الميغابايتات لكل جزء بيانات، مهما قلّ عدد الصفوف التي تُدرجها. أما عملية `INSERT` التي تنتمي صفوفها إلى عدة تقسيمات، أو التي تعمل بعدة خيوط تنفيذ للإدراج، فتحتفظ بمخازن عدة أجزاء بيانات في آنٍ واحد.
+
+## إعادة إنتاج السلوك {#reproduce-the-behaviour}
+
+تنشئ الأوامر التالية جدولًا يضم 102 عمود ومقسّمًا حسب اليوم، ثم تُدرج 5000 صف موزعة على 10 تقسيمات. ويجعل الإعداد `min_bytes_for_wide_part = 0` كل جزء بيانات من النوع `Wide` أيًّا كان حجمه. أما التعبير `$(seq ...)` فيوسّعه الـ shell إلى قائمة الأعمدة المئة.
+
+```bash
+clickhouse-client --query "
+    CREATE TABLE metrics (day Date, id UInt64, $(seq -f 'm%g Float64' -s ', ' 1 100))
+    ENGINE = MergeTree
+    PARTITION BY day
+    ORDER BY id
+    SETTINGS min_bytes_for_wide_part = 0"
+
+clickhouse-client --query "
+    INSERT INTO metrics
+    SELECT toDate('2026-01-01') + number % 10, number, $(seq -f 'number + %g' -s ', ' 1 100)
+    FROM numbers(5000)"
+```
+
+يعرض [`system.query_log`](/ar/reference/system-tables/query_log) تكلفة عملية الإدراج:
+
+```sql
+SYSTEM FLUSH LOGS;
+
+SELECT
+    written_rows,
+    formatReadableSize(written_bytes) AS written,
+    formatReadableSize(memory_usage) AS memory,
+    ProfileEvents['InsertedWideParts'] AS wide_parts,
+    ProfileEvents['InsertedCompactParts'] AS compact_parts
+FROM system.query_log
+WHERE event_date >= today() - 1
+    AND type = 'QueryFinish'
+    AND query_kind = 'Insert'
+    AND has(tables, 'default.metrics')
+ORDER BY event_time_microseconds;
+```
+
+```text
+   ┌─written_rows─┬─written──┬─memory─────┬─wide_parts─┬─compact_parts─┐
+1. │         5000 │ 3.86 MiB │ 448.88 MiB │         10 │             0 │
+   └──────────────┴──────────┴────────────┴────────────┴───────────────┘
+```
+
+كتبت عملية الإدراج أقل من 4 MiB من البيانات، واستهلكت نحو 450 MiB من الذاكرة. وتتفاوت أرقام الذاكرة الواردة في هذه المقالة بمقدار بضعة MiB من تشغيل إلى آخر.
+
+## أين تذهب الذاكرة {#where-the-memory-goes}
+
+* **ذاكرتان مؤقتتان لكل دفق.** يخزّن جزء البيانات من النوع `Wide` كل عمود في ملفاته الخاصة. ولكل منها، تخصّص آلية الكتابة ذاكرة مؤقتة للملف وذاكرة مؤقتة للضغط، حجم كل منهما [`max_compress_block_size`](/ar/reference/settings/session-settings/max#max_compress_block_size) بايت (1 MiB افتراضيًا). وبالتالي، يحجز جزء بيانات يحتوي على 102 عمود بسيط ما يزيد قليلًا على 200 MiB.
+* **عدة أدفاق لكل عمود.** يُكتب العمود من النوع `Nullable` أو `Array` أو `LowCardinality` أو `String` على شكل دفقين، بينما يُكتب `Map(String, Float64)` على شكل أربعة أدفاق. وفي اختبار كُتب فيه جزء بيانات واحد يضم 50 عمودًا من النوع نفسه، استهلكت أعمدة `Float64` مقدار 110 MiB، وأعمدة `Nullable(Float64)` أو `String` مقدار 213 MiB، وأعمدة `Map(String, Float64)` مقدار 421 MiB.
+* **جزء بيانات واحد لكل تقسيم.** يقسّم ClickHouse الكتلة المُدرَجة وفقًا لمفتاح التقسيم ويكتب جزء بيانات لكل تقسيم. ولا يكتمل جزء البيانات السابق نهائيًا إلا بعد كتابة الجزء التالي، لذا يظل جزءان مفتوحين في الوقت نفسه، وهو ما يفسّر قيمة 449 MiB المذكورة أعلاه. أما على الأقراص المحلية، فلا يزداد الاستهلاك أكثر من ذلك مع زيادة عدد التقسيمات.
+* **أجزاء مفتوحة أكثر على التخزين الكائني.** على الأقراص التي تدعم الكتابة المتوازية (S3 وAzure Blob Storage)، يؤخّر ClickHouse الإكمال النهائي لأجزاء البيانات لكي يحمّل ملفاتها بالتوازي. ويُبقي الأجزاء مفتوحة إلى أن يبلغ مجموع أدفاقها [`max_insert_delayed_streams_for_parallel_write`](/ar/reference/settings/session-settings/max-insert#max_insert_delayed_streams_for_parallel_write) دفقًا (100 افتراضيًا على هذه الأقراص)، وهذا مهم للجداول التي يقل عدد أعمدتها عن ذلك. ويعمل هذا الإعداد أيضًا على القرص المحلي إذا ضبطته صراحةً: فبقيمة `100000`، أبقت عملية إدراج في 6 تقسيمات من هذا الجدول أجزاء البيانات الستة كلها مفتوحة واستهلكت 1.26 GiB.
+* **خيوط تنفيذ الإدراج.** يكتب كل دفق إدراج متوازٍ أجزاء البيانات الخاصة به. فقد استهلكت عملية `INSERT ... SELECT` لـ 400000 صف في تقسيمين من هذا الجدول مقدار 484 MiB مع `max_insert_threads = 1`، و958 MiB مع خيطَي تنفيذ للإدراج.
+
+لا يؤثر عدد الصفوف في ذلك: فقد استهلكت عملية إدراج 10 صفوف في التقسيمات العشرة نفسها مقدار 436 MiB.
+
+## كيفية العثور على عمليات الإدراج هذه {#how-to-find-such-inserts}
+
+ابحث عن استعلامات `INSERT` ذات استخدام الذاكرة المرتفع التي أنشأت أجزاء بيانات من النوع `Wide`:
+
+```sql
+SELECT
+    event_time,
+    query_id,
+    written_rows,
+    formatReadableSize(memory_usage) AS memory,
+    ProfileEvents['InsertedWideParts'] AS wide_parts,
+    ProfileEvents['InsertedCompactParts'] AS compact_parts
+FROM system.query_log
+WHERE event_date >= today() - 1
+    AND type = 'QueryFinish'
+    AND query_kind = 'Insert'
+    AND memory_usage > 100000000
+ORDER BY memory_usage DESC
+LIMIT 10;
+```
+
+ثم تحقّق من عدد الأعمدة في الجدول، ومن عدد أجزاء البيانات والتقسيمات التي تُنشئها عمليات الإدراج، وذلك في [`system.part_log`](/ar/reference/system-tables/part_log):
+
+```sql
+SELECT count() AS columns
+FROM system.columns
+WHERE database = 'default' AND table = 'metrics';
+```
+
+```text
+   ┌─columns─┐
+1. │     102 │
+   └─────────┘
+```
+
+```sql
+SELECT
+    part_type,
+    count() AS parts,
+    uniqExact(partition_id) AS partitions,
+    sum(rows) AS rows
+FROM system.part_log
+WHERE event_date >= today() - 1
+    AND event_type = 'NewPart'
+    AND database = 'default'
+    AND table = 'metrics'
+GROUP BY part_type;
+```
+
+```text
+   ┌─part_type─┬─parts─┬─partitions─┬─rows─┐
+1. │ Wide      │    10 │         10 │ 5000 │
+   └───────────┴───────┴────────────┴──────┘
+```
+
+## كيفية تقليل استهلاك الذاكرة {#how-to-reduce-the-memory}
+
+**استخدم ذاكرات الكتابة المؤقتة التكيفية.** في الذاكرات المؤقتة التكيفية، يبدأ كل دفق بذاكرة مؤقتة حجمها [`adaptive_write_buffer_initial_size`](/ar/reference/settings/merge-tree-settings/other#adaptive_write_buffer_initial_size) بايتات (16 KiB افتراضيًا)، ثم يزداد حجمها مع وصول البيانات. وتُستخدم هذه الذاكرات عندما يحتوي الجزء على [`min_columns_to_activate_adaptive_write_buffer`](/ar/reference/settings/merge-tree-settings/min#min_columns_to_activate_adaptive_write_buffer) دفقًا على الأقل (500 افتراضيًا؛ وهذا الإعداد متاح بدءًا من الإصدار 26.1). خفّض العتبة للجدول:
+
+```sql
+ALTER TABLE metrics MODIFY SETTING min_columns_to_activate_adaptive_write_buffer = 50;
+```
+
+تستخدم عملية الإدراج نفسها الآن نحو 38 MiB، وما زالت تكتب 10 أجزاء بيانات من نوع `Wide`. ومنذ الإصدار 26.11، تُفعَّل الذاكرات المؤقتة التكيفية تلقائيًا أيضًا عندما تبلغ الذاكرات المؤقتة لجزء بيانات واحد 1/32 على الأقل من الحد الأقصى للذاكرة في الخادم ([`max_memory_ratio_to_activate_adaptive_write_buffer`](/ar/reference/settings/merge-tree-settings/max#max_memory_ratio_to_activate_adaptive_write_buffer)).
+
+**اجعل أجزاء البيانات الصغيرة من نوع `Compact`.** يخزّن جزء البيانات من نوع `Compact` جميع الأعمدة في ملف واحد، ولذلك لا تحجز أداة الكتابة الخاصة به ذاكرات مؤقتة كبيرة لكل عمود. ومع القيمة الافتراضية للإعداد [`min_bytes_for_wide_part`](/ar/reference/settings/merge-tree-settings/min-bytes#min_bytes_for_wide_part) البالغة 10 MiB، يكون جزء البيانات الجديد من نوع `Compact` إذا كان حجمه غير المضغوط أقل من هذه العتبة. وإذا كان الجدول يتجاوز هذا الإعداد، كما هو الحال في جدول المثال، فأزل هذا التجاوز:
+
+```sql
+ALTER TABLE metrics RESET SETTING min_bytes_for_wide_part;
+```
+
+تكتب عملية الإدراج نفسها حينئذٍ 10 أجزاء بيانات من النوع `Compact` وتستهلك نحو 30 MiB. أما القيمة الافتراضية فلا تنفع مع عمليات الإدراج الأكبر: فقد كُتب 40000 صف (31 MiB) موزعة على تقسيمين في جدول بالإعدادات الافتراضية على هيئة جزأين من النوع `Wide`، واستهلكت 512 MiB. راجع [فهم أنواع أجزاء البيانات وتنسيقات التخزين](/ar/resources/support-center/knowledge-base/data-management/understanding-part-types-and-storage-formats) للاطلاع على المقايضات بين الصيغ.
+
+**أدرج البيانات في عدد أقل من التقسيمات في كل مرة.** استهلك إدراج الصفوف نفسها في تقسيم واحد من جدول المثال 225 MiB، أي النصف. جمّع الصفوف حسب مفتاح التقسيم على جانب العميل، أو اختر مفتاح تقسيم أقل تفصيلًا. كما تؤدي الكتابة إلى تقسيمات كثيرة إلى إنشاء أجزاء صغيرة كثيرة؛ ويرفض الإعداد [`max_partitions_per_insert_block`](/ar/reference/settings/session-settings/max-partitions#max_partitions_per_insert_block) (قيمته الافتراضية 100) عمليات الإدراج التي تطال عددًا من التقسيمات يتجاوز هذه القيمة، ويُظهر الخطأ `TOO_MANY_PARTS`.
+
+**قيّد التوازي في عملية الكتابة.** اضبط [`max_insert_threads`](/ar/reference/settings/session-settings/max-insert#max_insert_threads) على `1` لعمليات الإدراج في الجداول العريضة جدًا. أما على التخزين الكائني، فيحدّ `max_insert_delayed_streams_for_parallel_write` من عدد الأدفاق التي تبقى مفتوحة: إذ تضحّي القيمة الأقل بالتوازي في التحميل مقابل توفير الذاكرة.
+
+أما الذاكرة التي تستهلكها الصفوف نفسها في `INSERT ... SELECT`، فراجع [كيفية تقليل استخدام الذاكرة في `INSERT INTO ... SELECT`](/ar/resources/support-center/knowledge-base/troubleshooting/memory-limit-exceeded-insert-select).

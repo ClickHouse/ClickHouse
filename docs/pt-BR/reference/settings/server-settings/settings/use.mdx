@@ -12,64 +12,36 @@ import SettingsInfoBlock from "/snippets/pt-BR/components/SettingsInfoBlock/Sett
 
 Essas configurações configuram o servidor ClickHouse e são geradas automaticamente a partir do código-fonte do ClickHouse.
 
-<div id="use_minimalistic_part_header_in_zookeeper">
-  ## use_minimalistic_part_header_in_zookeeper
-</div>
+## use_minimalistic_part_header_in_zookeeper {#use_minimalistic_part_header_in_zookeeper}
 
-Método de armazenamento dos cabeçalhos das partes de dados no ZooKeeper. Essa configuração se aplica apenas à família [`MergeTree`](/pt-BR/reference/engines/table-engines/mergetree-family/index). Ela pode ser especificada:
+Configuração obsoleta, sem efeito. As tabelas [replicadas](/pt-BR/reference/engines/table-engines/mergetree-family/replication) sempre armazenam o cabeçalho de uma parte de dados de forma compacta em um único `znode`. Os cabeçalhos de partes gravados por versões mais antigas, com `znodes` filhos `columns` e `checksums` separados, continuam sendo lidos.
 
-**Globalmente na seção [merge&#95;tree](/pt-BR/reference/settings/server-settings/settings/merge#merge_tree) do arquivo `config.xml`**
-
-O ClickHouse usa essa configuração para todas as tabelas no servidor. Você pode alterá-la a qualquer momento. As tabelas existentes mudam de comportamento quando a configuração é alterada.
-
-**Para cada tabela**
-
-Ao criar uma tabela, especifique a [configuração do motor](/pt-BR/reference/engines/table-engines/mergetree-family/mergetree#table_engine-mergetree-creating-a-table) correspondente. O comportamento de uma tabela existente com essa configuração não muda, mesmo que a configuração global seja alterada.
-
-**Valores possíveis**
-
-* `0` — A funcionalidade está desativada.
-* `1` — A funcionalidade está ativada.
-
-Se [`use_minimalistic_part_header_in_zookeeper = 1`](/pt-BR/reference/settings/server-settings/settings/use#use_minimalistic_part_header_in_zookeeper), então as tabelas [replicadas](/pt-BR/reference/engines/table-engines/mergetree-family/replication) armazenam os cabeçalhos das partes de dados de forma compacta usando um único `znode`. Se a tabela contiver muitas colunas, esse método de armazenamento reduz significativamente o volume de dados armazenados no ZooKeeper.
-
-<Note>
-  Após aplicar `use_minimalistic_part_header_in_zookeeper = 1`, você não pode fazer downgrade do servidor ClickHouse para uma versão que não ofereça suporte a essa configuração. Tenha cuidado ao fazer upgrade do ClickHouse nos servidores de um cluster. Não faça upgrade de todos os servidores de uma só vez. É mais seguro testar novas versões do ClickHouse em um ambiente de teste ou em apenas alguns servidores do cluster.
-
-  Os cabeçalhos das partes de dados já armazenados com essa configuração não podem ser restaurados para a representação anterior (não compacta).
-</Note>
-
-<div id="use_separate_cache_arena">
-  ## use_separate_cache_arena
-</div>
+## use_separate_cache_arena {#use_separate_cache_arena}
 
 <SettingsInfoBlock type="Bool" default_value="1" changeable_without_restart="Não" />
 
 Ativa uma arena dedicada no jemalloc para alocações de cache (mark cache, cache não comprimido, page cache).
 Isola os dados do cache das alocações do processamento de consultas, reduzindo a fragmentação da memória.
 
-<div id="use_shared_merge_tree_log_pipeline">
-  ## use_shared_merge_tree_log_pipeline
-</div>
+## use_shared_merge_tree_log_pipeline {#use_shared_merge_tree_log_pipeline}
 
 <SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />
 
-Disponível apenas no ClickHouse Cloud. Quando habilitado, as tabelas `system.*_log` passam a usar `SharedMergeTree` por meio de um pipeline baseado em S3.
-Para cada log `<log>`, os seguintes objetos são criados automaticamente na inicialização:
+Disponível apenas no ClickHouse Cloud. Quando habilitada, os logs do sistema são gravados por meio de um pipeline `SharedMergeTree`
+e o banco de dados `system` passa a ser um Banco de dados Shared, de modo que todas as réplicas veem as mesmas tabelas de logs.
 
-* `system.<log>_s3` — uma tabela com suporte a `S3` que é o destino de flush `direct`; cada
-  chamada a `SYSTEM FLUSH LOGS` grava aqui um novo arquivo particionado.
-* `system.<log>_s3queue` — uma tabela `S3Queue` (modo ordered) que coleta arquivos de
-  `<log>_s3` e transmite linhas adiante. Cada nó processa apenas seus próprios arquivos por meio de
-  particionamento baseado em `partition_regex`.
-* `system.<log>_mv` — uma `MATERIALIZED VIEW` que encaminha linhas de `<log>_s3queue` para
-  a tabela final `SharedMergeTree`.
-* `system.<log>` — a tabela final `SharedMergeTree`, onde as linhas se acumulam e são consultadas.
+Cada flush de um log grava um arquivo `Native` com a função de tabela `s3` (ou `azureBlobStorage`) na pasta da
+geração do log, que é o hash de suas colunas e chaves. Para cada geração, o pipeline mantém a fila `system._<log>_s3queue_<hash>`,
+que lê essa pasta, a visão materializada `system._<log>_mv_<hash>` e a tabela `SharedMergeTree` `system.<log>_<hash>`.
+`system.all_<log>` é uma tabela `Merge` sobre as gerações com as linhas de todas as réplicas, e `system.<log>` é uma visão dela
+com as linhas da réplica consultada. Um novo schema cria uma nova geração; configurações, TTL e índices
+vêm das chaves `smt_settings`, `smt_ttl` e `smt_indices` da configuração do log e são alterados in-place.
+Os objetos são criados no primeiro flush de um log ou na inicialização, com `prepare_system_log_tables_on_startup`.
+A sorting key de uma tabela é a chave do log precedida de `hostname`, para que as linhas de uma réplica sejam lidas pela chave.
+As chaves `smt_order_by` e `smt_partition_by` da configuração do log substituem as chaves da tabela.
 
-Em caso de alteração de schema ou de configurações, a tabela afetada é renomeada para `<log>_0`, `<log>_1`, etc.
-e recriada, em linha com o comportamento existente de rotação de `SystemLog`.
-
-Exige que `<shared_log_pipeline><endpoint>` esteja definido na configuração do servidor.
+O banco de dados local `system` é renomeado para `system_local` enquanto a configuração estiver habilitada. Requer `shared_database_catalog`
+e `<shared_log_pipeline><endpoint>` na configuração do servidor.
 Veja também: `shared_log_pipeline.enable_sync_flush`, `shared_log_pipeline.flush_timeout_seconds`.
 
 {/*AUTOGENERATED_END*/}

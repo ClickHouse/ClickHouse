@@ -22,6 +22,7 @@
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
 #include <Common/ThreadPool_fwd.h>
+#include <Common/ThreadStatus.h>
 #include <Common/ZooKeeper/KeeperException.h>
 #include <Common/ZooKeeper/Types.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
@@ -50,6 +51,7 @@ namespace FailPoints
 {
     extern const char transaction_force_unknown_state_after_commit[];
     extern const char smt_force_txn_rollback_invalidation[];
+    extern const char transaction_hold_unknown_state[];
 }
 
 static void tryWriteEventToSystemLog(LoggerPtr log, ContextPtr context,
@@ -76,7 +78,7 @@ catch (...)
 TransactionManager::TransactionManager()
     : global_context(Context::getGlobalContextInstance())
     , log(getLogger("TransactionManager"))
-    , zookeeper_path(global_context->getConfigRef().getString("transaction_log.zookeeper_path", "/clickhouse/txn"))
+    , zookeeper_path(global_context->getConfigRefSlow().getString("transaction_log.zookeeper_path", "/clickhouse/txn"))
     , zookeeper_path_replicas(zookeeper_path + "/replicas")
     , zookeeper_path_invalid_tids(zookeeper_path + "/invalid_tids")
     , my_replica_id(ServerUUID::get())
@@ -84,11 +86,11 @@ TransactionManager::TransactionManager()
           zookeeper_path_replicas,
           zookeeper_path_invalid_tids,
           my_replica_id,
-          global_context->getConfigRef().getInt64("transaction_log.dead_replica_threshold_ms", 30'000),
+          global_context->getConfigRefSlow().getInt64("transaction_log.dead_replica_threshold_ms", 30'000),
           log)
     , txn_log(zookeeper_path, session, stop_flag, log)
-    , fault_probability_before_commit(global_context->getConfigRef().getDouble("transaction_log.fault_probability_before_commit", 0))
-    , fault_probability_after_commit(global_context->getConfigRef().getDouble("transaction_log.fault_probability_after_commit", 0))
+    , fault_probability_before_commit(global_context->getConfigRefSlow().getDouble("transaction_log.fault_probability_before_commit", 0))
+    , fault_probability_after_commit(global_context->getConfigRefSlow().getDouble("transaction_log.fault_probability_after_commit", 0))
 {
     auto component_guard = Coordination::setCurrentComponent("TransactionManager::TransactionManager");
 
@@ -378,6 +380,9 @@ void TransactionManager::runUpdatingThread()
 
 void TransactionManager::tryFinalizeUnknownStateTransactions()
 {
+    /// Test-only: keeps the undetermined state observable; returning, not pausing, leaves `loadEntries` running.
+    fiu_do_on(FailPoints::transaction_hold_unknown_state, { return; });
+
     /// We just recovered connection to [Zoo]Keeper.
     /// Check if transactions in unknown state were actually committed or not and finalize or rollback them.
     UnknownStateList list;
@@ -598,6 +603,7 @@ CSN TransactionManager::finalizeCommittedTransaction(MergeTreeTransaction * txn,
 {
     LockMemoryExceptionInThread memory_tracker_lock(VariableContext::Global);
     auto blocker = CannotAllocateThreadFaultInjector::blockFaultInjections();
+    ThreadStatus::QueryCancellationBlocker cancellation_blocker;
     chassert(!allocated_csn == txn->isReadOnly());
     if (allocated_csn)
     {
@@ -635,6 +641,7 @@ void TransactionManager::rollbackTransaction(const MergeTreeTransactionPtr & txn
 {
     auto component_guard = Coordination::setCurrentComponent("TransactionManager::rollbackTransaction");
     LockMemoryExceptionInThread memory_tracker_lock(VariableContext::Global);
+    ThreadStatus::QueryCancellationBlocker cancellation_blocker;
     /// During unwinding from a destructor, the in-flight exception is not handled yet, so its code is unknown.
     LOG_TRACE(log, "Rolling back transaction {}{}", txn->tid,
               !std::uncaught_exceptions() ? ""

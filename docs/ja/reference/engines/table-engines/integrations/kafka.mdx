@@ -19,7 +19,7 @@ import { ExperimentalBadge } from "/snippets/ja/components/ExperimentalBadge/Exp
 * 耐障害性のあるストレージを構成する。
 * 利用可能になったストリームを処理する。
 
-## テーブルの作成
+## テーブルの作成 {#creating-a-table}
 
 ```sql
 CREATE TABLE [IF NOT EXISTS] [db.]table_name [ON CLUSTER cluster]
@@ -56,15 +56,18 @@ SETTINGS
     [kafka_compression_codec = '',]
     [kafka_compression_level = -1,]
     [kafka_partition_shard_num = '',]
-    [kafka_shard_count = 0];
+    [kafka_shard_count = 0]
+[DEFINER = user SQL SECURITY DEFINER];
 ```
 
 パラメータ:
 
 * `kafka_broker_list` — ブローカーをカンマ区切りで指定したリスト (例: `localhost:9092`) 。
 * `kafka_topic_list` — Kafkaトピックのリスト。
-* `kafka_group_name` — Kafkaコンシューマーのグループ。読み取りオフセットは各グループごとに個別に追跡されます。クラスター内でメッセージが重複しないようにするには、すべてで同じグループ名を使用してください。
+* `kafka_group_name` — Kafkaコンシューマーのグループ。読み取りオフセットは各グループごとに個別に追跡されます。クラスター内でメッセージが重複しないようにするには、すべてで同じグループ名を使用してください。マクロ展開 (例: `'consumers_{replica}'`) に対応しており、各レプリカが独自のコンシューマグループを使用してすべてのメッセージを読み取るように構成できます。
 * `kafka_format` — メッセージのフォーマット。`JSONEachRow` など、SQL の `FORMAT` 関数と同じ記法を使用します。詳細は [フォーマット](/ja/reference/formats/index) セクションを参照してください。
+
+`kafka_broker_list`、`kafka_topic_list`、`kafka_group_name`、`kafka_client_id`、`kafka_schema` の値はマクロ展開に対応しています。`{database}` と `{table}` はそのテーブルのデータベース名とテーブル名に置換され、`{shard}` や `{replica}` などのその他のマクロはサーバーの `macros` 設定から取得されます。
 
 パラメータ:
 
@@ -88,8 +91,8 @@ SETTINGS
 * `kafka_handle_error_mode` — Kafka エンジンでのエラー処理方法。設定可能な値: default (メッセージの解析に失敗した場合に例外がスローされます) 、stream (例外メッセージと生のメッセージが仮想カラム `_error` と `_raw_message` に保存されます) 、dead&#95;letter&#95;queue (エラー関連のデータが system.dead&#95;letter&#95;queue に保存されます) 。
 * `kafka_commit_on_select` —  SELECTクエリが実行されたときにメッセージをコミットします。デフォルト: `false`。
 * `kafka_consumer_acquire_timeout_ms` — `Kafka2` テーブル (Keeper ベースのオフセットストレージを使用) に対して直接 `SELECT` クエリを実行する際に、Kafka コンシューマーを取得するまでのタイムアウト時間 (ミリ秒) 。同じテーブルに対して複数の直接 `SELECT` クエリが同時実行される場合、各クエリはコンシューマーが利用可能になるまで待機する必要があります。このタイムアウトは、クエリがそれぞれ異なるコンシューマーのサブセットを保持している場合にデッドロックを防ぎます。デフォルト: `30000`。
-* `kafka_max_rows_per_message` — 行ベースのフォーマットで、1つの Kafka メッセージに書き込める行の最大数です。デフォルト: `1`。
-* `kafka_autodetect_client_rack` — 最も近い Kafka レプリカを優先するため、`librdkafka` の `client.rack` パラメータを自動的に設定します。
+* `kafka_max_rows_per_message` — 行ベースの形式で 1 つの Kafka メッセージに書き込まれる行の最大数。デフォルト: `1`。
+* `kafka_autodetect_client_rack` — 最も近い Kafka レプリカを優先するため、Kafka クライアントの `client.rack` プロパティを自動的に設定します。
   サポートされるソース:
   AWS IMDSv2 のアベイラビリティーゾーン ID には `AWS_ZONE_ID` (例: `euc1-az1`) ;
   AWS IMDSv2 のアベイラビリティーゾーン名には `AWS_ZONE_NAME` (例: `eu-central-1a`) ;
@@ -99,11 +102,124 @@ SETTINGS
   デフォルト: 空文字列 (無効) 。
   ヒント: 環境によってアベイラビリティーゾーンのフォーマットは異なります。Amazon MSK は通常ゾーン ID を使用するため、`AWS_ZONE_ID` を優先してください。Confluent Cloud は通常ゾーン名を使用するため、`AWS_ZONE_NAME` を優先してください。不明な場合は、`AWS_ZONE_NAME_THEN_GCP_ZONE` を使用するか、クラスターの `broker.rack` の値を確認してください。
   注: Kafka broker では、`broker.rack` と `replica.selector.class=org.apache.kafka.common.replica.RackAwareReplicaSelector` を設定する必要があります。
-* `kafka_compression_codec` — メッセージの生成に使用される圧縮コーデック。対応: 空文字列、`none`、`gzip`、`snappy`、`lz4`、`zstd`。空文字列の場合、この圧縮コーデックはテーブルでは設定されないため、設定ファイルの値、または `librdkafka` のデフォルト値が使用されます。デフォルト: 空文字列。
-* `kafka_compression_level` — `kafka&#95;compression&#95;codec` で選択したアルゴリズムの圧縮レベルパラメーターです。値を大きくすると、CPU 使用量は増えますが、圧縮率は向上します。使用できる範囲はアルゴリズムによって異なります: `gzip` は `[0-9]`; `lz4` は `[0-12]`; `snappy` は `0` のみ; `zstd` は `[0-12]`; `-1` = コーデック依存のデフォルト圧縮レベル。デフォルト: `-1`。
-* `kafka_map_virtual_columns_on_write` — 有効にすると、テーブルスキーマ内で `_key`、`_timestamp`、`_headers.name`、`_headers.value` という特別な名前を持つカラムが、`INSERT` 時に対応する Kafka メッセージのメタデータにマッピングされ、メッセージのペイロードから除外されます。[カラムを Kafka メッセージのメタデータにマッピングする](#mapping-columns-to-kafka-message-metadata)を参照してください。デフォルト: `false`。
-* `kafka_partition_shard_num` — 静的なパーティションと分片のアフィニティにおける現在の分片番号です。1 から `kafka_shard_count` までの範囲で指定する必要があります。パーティションは、`partition_id % kafka_shard_count == kafka_partition_shard_num - 1` の式によって割り当てられます。マクロ展開をサポートします (例: `'{shard}'`) 。`kafka_shard_count` とともに使用する必要があります。StorageKafka2 でのみサポートされます (`kafka_keeper_path` と `kafka_replica_name` が必要です) 。デフォルト: `''` (無効) 。
-* `kafka_shard_count` — 消費に参加する分片の総数です。`kafka_partition_shard_num` とともに使用して、パーティションを静的に割り当てます。`kafka_partition_shard_num` とともに使用する必要があります。StorageKafka2 でのみサポートされます。デフォルト: `0` (無効) 。
+* `kafka_compression_codec` — メッセージの生成に使用する圧縮コーデック。サポート済み: 空文字列、`none`、`gzip`、`snappy`、`lz4`、`zstd`。空文字列の場合、圧縮コーデックはテーブルでは設定されず、設定ファイルの値が使用されます。設定ファイルにも指定がない場合、メッセージは圧縮されません。デフォルト: 空文字列。
+* `kafka_compression_level` — kafka&#95;compression&#95;codec で選択したアルゴリズムの圧縮レベルパラメータ。値を大きくすると、CPU 使用量が増える代わりに圧縮率が向上します。使用可能な範囲はアルゴリズムによって異なります: `gzip` は `[0-9]`、`lz4` は `[0-12]`、`snappy` は `0` のみ、`zstd` は `[0-12]`、`-1` はコーデックごとのデフォルトの圧縮レベルです。デフォルト: `-1`。
+* `kafka_map_virtual_columns_on_write` — 有効にすると、テーブルスキーマ内の特別な名前 `_key`、`_timestamp`、`_headers.name`、`_headers.value` を持つカラムは、`INSERT` 時に対応する Kafka メッセージのメタデータにマッピングされ、メッセージの payload からは除外されます。[カラムを Kafka メッセージのメタデータにマッピングする](#mapping-columns-to-kafka-message-metadata) を参照してください。デフォルト: `false`。
+* `kafka_partition_shard_num` — パーティションと分片の静的な対応付けにおける現在の分片番号。1 以上 `kafka_shard_count` 以下である必要があります。パーティションは `partition_id % kafka_shard_count == kafka_partition_shard_num - 1` という式で割り当てられます。マクロ展開をサポートします (例: `'{shard}'`) 。`kafka_shard_count` と併用する必要があります。StorageKafka2 でのみサポートされます (`kafka_keeper_path` と `kafka_replica_name` が必要) 。デフォルト: `''` (無効) 。
+* `kafka_shard_count` — データ利用に参加する分片の総数。`kafka_partition_shard_num` と組み合わせてパーティションを静的に割り当てるために使用します。`kafka_partition_shard_num` と併用する必要があります。StorageKafka2 でのみサポートされます。デフォルト: `0` (無効) 。
+
+## SQLセキュリティ {#sql-security}
+
+[`format_schema_source`](/ja/reference/settings/formats/format-schema#format_schema_source) が `query` に設定されている場合、`Protobuf` や `CapnProto` などのフォーマットのスキーマはクエリから取得されます。
+このクエリは特定のユーザーの権限で実行されますが、materialized view にメッセージをプッシュするバックグラウンドのコンシューマーには、対応するユーザーが存在しません。
+`DEFINER` で、このクエリを実行するユーザーを指定します。
+
+```sql
+CREATE TABLE queue (id Int64, name String)
+ENGINE = Kafka
+SETTINGS kafka_broker_list = 'localhost:9092',
+         kafka_topic_list = 'topic',
+         kafka_group_name = 'group',
+         kafka_format = 'ProtobufSingle',
+         format_schema_source = 'query',
+         format_schema = 'SELECT schema FROM db.schemas WHERE name = ''Message''',
+         format_schema_message_name = 'Message'
+DEFINER = alice SQL SECURITY DEFINER;
+```
+
+* definer として実行されるのは、バックグラウンドのコンシューマーによるスキーマクエリのみです。このテーブルを読み取る materialized view や、このテーブルへの `INSERT` は従来どおりに実行されます。
+* `INSERT` や直接の `SELECT` など、ユーザーが実行するクエリでは、スキーマクエリはそのユーザーとして実行されます。
+* definer には、スキーマクエリが読み取る対象に対する `SELECT` 権限が必要です。別のユーザーを指定するには `SET DEFINER` 権限が必要です。
+* スキーマクエリ内のテーブルはデータベース名で修飾してください。データベース名が指定されていないテーブルは、コンシューマーがサーバーのデフォルトデータベースから検索します。
+* 既存のテーブルに definer を設定するには、`ALTER TABLE queue MODIFY SQL SECURITY DEFINER DEFINER = alice` を使用します。`MODIFY SQL SECURITY INVOKER` を使用すると解除されます。
+* `format_schema` は `kafka_schema` より優先され、テーブル定義内の値は名前付きコレクションの値より優先されます。
+* スキーマを名前付きコレクションから取得し、かつコンシューマーの `format_schema_source` が `query` の場合、definer は拒否されます。コンシューマーはこの値を、テーブル、その名前付きコレクション、またはサーバーの `system_profile`(デフォルトは `default_profile`)から取得します。スキーマをコレクションに移した場合、テーブルが再度読み込まれた時点から definer は使用されなくなります。
+* `SQL SECURITY NONE` はサポートされていません。
+
+## 名前付きコレクションを使用した TLS と SASL {#kafka-tls-sasl-named-collections}
+
+Kafka テーブルエンジンは、[Kafka クライアントのプロパティ](#configuration)のうち一部のみを、テーブルレベルの `kafka_*` パラメータ (例: `kafka_security_protocol`、`kafka_sasl_mechanism`、`kafka_sasl_username`、`kafka_sasl_password`) として公開しています。**TLS 証明書のパス、秘密鍵、および秘密鍵のパスワードはテーブル設定ではありません**。これらは Kafka クライアントのプロパティとして設定してください。
+
+`ENGINE = Kafka(named_collection)` の場合:
+
+* 名前付きコレクション内のトップレベルの `kafka_*` キーは、Kafka テーブルエンジンの設定 (ブローカー、トピック、フォーマット、および上記のプロトコル/SASL 設定) として扱われます。
+* `CREATE NAMED COLLECTION` で `kafka.` プレフィックスを付けたキー、または XML で `<kafka>` の下にネストしたキーは、Kafka クライアントのプロパティとして扱われます。キー名のアンダースコアはドットに変換されます (例: `kafka.ssl_ca_location` → `ssl.ca.location`、または `<kafka>` の下の `<ssl_ca_location>` → `ssl.ca.location`) 。
+
+名前付きコレクションを使用する場合、**`config.xml` 内のサーバー全体の `<kafka>` ブロックはマージされません**。各コレクションには、テーブルに必要な拡張プロパティ (TLS ファイルのほか、空でないテーブルの `SETTINGS` で設定していない場合は `security.protocol` も含む) をすべて含める必要があります。
+
+`CREATE NAMED COLLECTION` で作成した名前付きコレクションでは、[許可リスト](https://github.com/ClickHouse/ClickHouse/blob/master/src/Storages/Kafka/KafkaConfigLoader.cpp)に含まれるプロパティのみを指定できます。許可リストには、ClickHouseサーバーのリソースを使用する次のプロパティを除き、Kafka クライアントのすべてのプロパティが含まれています:
+
+* ファイル、ライブラリ、コマンドのパス。例: `ssl.ca.location`、`sasl.kerberos.keytab`、`sasl.oauthbearer.assertion.file`、`plugin.library.paths`。
+* オフセットを保存するローカルファイルを選択する `offset.store.method`。
+* サーバーのクラウドインスタンスのトークンをブローカーに送信する `sasl.oauthbearer.metadata.authentication.type`。
+* `internal.termination.signal` および `log.queue`。
+
+これらのプロパティのいずれかを含むコレクションをテーブルで使用すると、ClickHouse は `BAD_ARGUMENTS` を返します。これらを使用するには、サーバー設定ファイルでコレクションを定義してください。この制限は、テーブル作成後に `ALTER NAMED COLLECTION` で追加したプロパティにも適用されます。
+
+SQL で作成した名前付きコレクションの `sasl.oauthbearer.token.endpoint.url` のホストは、ブローカーと同様に [remote&#95;url&#95;allow&#95;hosts](/ja/reference/settings/server-settings/settings/remote#remote_url_allow_hosts) で許可されている必要があります。
+
+SQL で作成した名前付きコレクションでは、`ssl.key.pem`、`ssl.certificate.pem`、`ssl.ca.pem`、`https.ca.pem`、`sasl.oauthbearer.assertion.private.key.pem` に、ファイルのパスではなくファイルの内容を指定してください。なお、`ssl.ca.location` および `https.ca.location` の値 `probe` はパスではないため、指定可能です。
+
+クライアント証明書を使用する `SASL_SSL` の一般的な構成は次のとおりです。証明書、秘密鍵、および `ssl.key.password` は名前付きコレクションに保存し、`kafka_broker_list`、`kafka_topic_list`、`kafka_group_name`、`kafka_format`、および必要に応じて `kafka_sasl_username` / `kafka_sasl_password` をテーブルの `SETTINGS` 句で設定します。`kafka.security_protocol` と `kafka_security_protocol` はいずれも `security.protocol` を設定しますが、空でないテーブル設定が優先されます。コレクションにそのプロパティがすでに保存されている場合、テーブル設定は名前付きコレクションのオーバーライドとして扱われます。この場合、そのコレクションに対する `SHOW NAMED COLLECTIONS SECRETS` 権限が必要であり、キーが `NOT OVERRIDABLE` であれば `Override not allowed` エラーで失敗します。`kafka_sasl_mechanism`、`kafka_sasl_username`、`kafka_sasl_password` についても同様です。
+
+証明書と秘密鍵を PEMフォーマットで格納した、SQL で作成した名前付きコレクションの例:
+
+```sql
+CREATE NAMED COLLECTION kafka_mtls AS
+    kafka.security_protocol = 'SASL_SSL',
+    kafka.sasl_mechanism = 'PLAIN',
+    kafka.ssl_ca_pem = '-----BEGIN CERTIFICATE-----
+...
+-----END CERTIFICATE-----',
+    kafka.ssl_certificate_pem = '-----BEGIN CERTIFICATE-----
+...
+-----END CERTIFICATE-----',
+    kafka.ssl_key_pem = '-----BEGIN ENCRYPTED PRIVATE KEY-----
+...
+-----END ENCRYPTED PRIVATE KEY-----',
+    kafka.ssl_key_password = 'secret';
+
+CREATE TABLE queue (
+    id UInt64,
+    payload String
+) ENGINE = Kafka(kafka_mtls)
+SETTINGS
+    kafka_broker_list = 'broker:9092',
+    kafka_topic_list = 'topic',
+    kafka_group_name = 'group',
+    kafka_format = 'JSONEachRow',
+    kafka_sasl_username = 'user',
+    kafka_sasl_password = 'password';
+```
+
+同じ拡張設定を XML で定義した名前付きコレクションで指定する例です。この場合は代わりにファイルを参照できます (ファイルは、そのテーブルのコンシューマーを実行するすべての ClickHouseサーバー上に存在している必要があります) :
+
+```xml
+<clickhouse>
+    <named_collections>
+        <kafka_mtls>
+            <kafka>
+                <security_protocol>SASL_SSL</security_protocol>
+                <sasl_mechanism>PLAIN</sasl_mechanism>
+                <ssl_ca_location>/etc/clickhouse/certs/ca.pem</ssl_ca_location>
+                <ssl_certificate_location>/etc/clickhouse/certs/client.pem</ssl_certificate_location>
+                <ssl_key_location>/etc/clickhouse/certs/client.key</ssl_key_location>
+                <ssl_key_password>secret</ssl_key_password>
+            </kafka>
+        </kafka_mtls>
+    </named_collections>
+</clickhouse>
+```
+
+TLS 関連のすべてのプロパティ、および名前付きコレクションを使用しない場合のサーバー全体のデフォルト設定については、後述の[設定](#configuration)を参照してください。
+
+## OAUTHBEARER/OIDC 認証 {#oauthbearer-oidc-authentication}
+
+`OAUTHBEARER` 認証は、[Kafka クライアントのプロパティ](#configuration)で設定します。OIDC クライアントクレデンシャルフローを利用するには、`sasl.oauthbearer.method`、`sasl.oauthbearer.client.id`、`sasl.oauthbearer.client.secret`、`sasl.oauthbearer.token.endpoint.url`、`sasl.oauthbearer.scope` を設定してください。
+
+これらのプロパティを ClickHouse の XML で定義する場合は、ピリオドをアンダースコアに置き換えてください。たとえば、`sasl.oauthbearer.client.id` には `<sasl_oauthbearer_client_id>` を使用します。
+
+`ENGINE = Kafka(named_collection)` の場合、Kafka クライアントのプロパティ (OIDC を含む) には、[名前付きコレクションでの TLS と SASL](#kafka-tls-sasl-named-collections) で説明したものと同じ `kafka.` / `<kafka>` ネームスペースを使用します。名前付きコレクションを使用する場合、サーバー全体の `<kafka>` 設定はマージされません。そのため、各コレクションに必要な OIDC プロパティをすべて含める必要があります。完全な例については、[Kafka の名前付きコレクション](/ja/concepts/features/configuration/server-config/named-collections#oauthbearer-oidc-authentication)を参照してください。
 
 例:
 
@@ -152,7 +268,7 @@ CREATE TABLE queue3 (
   Kafka テーブルエンジンは、[デフォルト値](/ja/reference/statements/create/table#default_values)を持つカラムをサポートしていません。デフォルト値を持つカラムが必要な場合は、materialized view レベルで追加できます (以下を参照) 。
 </Info>
 
-## 説明
+## 説明 {#description}
 
 配信済みメッセージは自動的に追跡されるため、グループ内の各メッセージは一度だけカウントされます。データを二重に取得したい場合は、別のグループ名でテーブルのコピーを作成してください。
 
@@ -162,14 +278,14 @@ CREATE TABLE queue3 (
 
 メッセージの読み取りに `SELECT` はあまり適していません (デバッグ用途を除く) 。各メッセージは一度しか読み取れないためです。より実用的なのは、materialized view を使ってリアルタイムのストリームを作成することです。これを行うには、次のようにします。
 
-1. エンジンを使用して Kafka コンシューマを作成し、それをデータストリームとして扱います。
+1. エンジンを使用して Kafka コンシューマーを作成し、それをデータストリームとして扱います。
 2. 必要な構造を持つテーブルを作成します。
 3. エンジンからデータを変換し、あらかじめ作成したテーブルに格納する materialized view を作成します。
 
 `MATERIALIZED VIEW` がエンジンに接続されると、バックグラウンドでデータの収集を開始します。これにより、Kafka から継続的にメッセージを受信し、`SELECT` を使って必要なフォーマットに変換できます。
 1 つの Kafka テーブルには、必要な数だけ materialized view を持たせることができます。これらは Kafka テーブルから直接データを読み取るのではなく、新しいレコードを (ブロック単位で) 受け取ります。これにより、異なる粒度の複数のテーブル (グループ化あり - aggregation あり、グループ化なし) に書き込むことができます。
 
-接続パラメーターの保存に [named collections](/ja/concepts/features/configuration/server-config/named-collections) を使用する例:
+接続パラメータの保存に [名前付きコレクション](/ja/concepts/features/configuration/server-config/named-collections) を使用する例:
 
 ```sql
   CREATE NAMED COLLECTION kafka_creds AS
@@ -201,6 +317,24 @@ CREATE TABLE queue3 (
 
 パフォーマンスを向上させるため、受信したメッセージは [max&#95;insert&#95;block&#95;size](/ja/reference/settings/session-settings/max-insert#max_insert_block_size) のサイズでブロックにまとめられます。[stream&#95;flush&#95;interval&#95;ms](/ja/reference/settings/session-settings/stream#stream_flush_interval_ms) ミリ秒以内にブロックが形成されない場合は、ブロックが完全でなくても、データはテーブルにフラッシュされます。
 
+消費されたデータを materialized view に書き込む頻度は、以下のテーブル設定で制御します。
+
+* `kafka_max_block_size` — ブロックの行数がこの値に達した時点で flush されます。デフォルト: `max_insert_block_size` を `kafka_num_consumers` で割った値。
+* `kafka_flush_interval_ms` — ブロックが満杯でなくても、この時間が経過すると flush されます。デフォルト: [stream&#95;flush&#95;interval&#95;ms](/ja/reference/settings/session-settings/stream#stream_flush_interval_ms) (7500 ms)。メッセージが生成されてからターゲットテーブルで参照できるようになるまでの遅延を短縮するには、この値を小さくしてください。
+* `kafka_consumer_reschedule_ms` — 新しいメッセージがない場合に、エンジンが次のポーリングまで待機する時間です。デフォルト: `500` ms。
+
+これらは Kafka テーブルの設定であり、テーブルの `SETTINGS` 句で指定します。サーバー設定ファイルの `<kafka>` セクションでは指定できません。このセクションに記述したキーはすべて Kafka クライアントのプロパティとして扱われるため ([設定](#configuration) を参照)、たとえばここに記述した `<flush_interval_ms>` は ClickHouse の設定としては扱われません。
+
+```sql
+CREATE TABLE queue (timestamp UInt64, level String, message String)
+ENGINE = Kafka
+SETTINGS kafka_broker_list = 'localhost:9092',
+         kafka_topic_list = 'topic',
+         kafka_group_name = 'group1',
+         kafka_format = 'JSONEachRow',
+         kafka_flush_interval_ms = 1000;
+```
+
 トピック データの受信を停止するか、変換ロジックを変更するには、materialized view をデタッチします:
 
 ```sql
@@ -210,7 +344,7 @@ ATTACH TABLE consumer;
 
 `ALTER` を使用してターゲットテーブルを変更する場合は、ターゲットテーブルとビューのデータの不整合を避けるため、materialized view を無効にすることを推奨します。
 
-## 設定
+## 設定 {#configuration}
 
 GraphiteMergeTree と同様に、Kafka エンジンでは ClickHouse の設定ファイルを使って拡張設定を行えます。使用できる設定キーは 2 種類あり、グローバル (`<kafka>` 配下) とトピックレベル (`<kafka><kafka_topic>` 配下) です。最初にグローバル設定が適用され、その後、トピックレベルの設定が存在する場合はそれが適用されます。
 
@@ -254,9 +388,19 @@ GraphiteMergeTree と同様に、Kafka エンジンでは ClickHouse の設定�
 </kafka>
 ```
 
-利用可能な設定オプションの一覧については、[librdkafka の設定リファレンス](https://github.com/edenhill/librdkafka/blob/master/CONFIGURATION.md)を参照してください。ClickHouse の設定では、ドットの代わりにアンダースコア (`_`) を使用してください。たとえば、`check.crcs=true` は `<check_crcs>true</check_crcs>` となります。
+ClickHouse は Kafka クライアントの独自実装を使用しています。その設定オプションは、ClickHouse が以前使用していたライブラリである librdkafka の[設定プロパティ](https://github.com/confluentinc/librdkafka/blob/master/CONFIGURATION.md)と同じ名前と意味を持つため、既存の構成はそのまま動作します。ClickHouse の設定では、ドットの代わりにアンダースコア (`_`) を使用してください。たとえば、`check.crcs=true` は `<check_crcs>true</check_crcs>` となります。
 
-### AWS MSK IAM 認証
+各プロパティは次のいずれかに該当します。
+
+* サポート済み。接続 (TLS および SASL を含む)、コンシューマグループ、取得、およびプロデュースに関するプロパティです。
+* 受け付けるが使用しない。このようなプロパティは、このクライアントには存在しない librdkafka の内部メカニズムを調整するものです。たとえば、キューやソケット (`queued.min.messages`、`socket.keepalive.enable`)、デバッグコンテキスト (`debug`) などが該当します。値はチェックされ、このようなプロパティの名前はサーバーログに書き込まれます。
+* 例外を発生させて拒否する。このようなプロパティは、クライアントが対応していない機能を要求するものです。トランザクションと冪等プロデューサー (`transactional.id`、`enable.idempotence`)、`cooperative-sticky` 割り当て戦略、`consumer` グループプロトコル、キーストア (`ssl.keystore.location`)、暗号スイートの選択 (`ssl.cipher.suites`)、および `oidc` 以外の `OAUTHBEARER` メソッドが該当します。不明なプロパティや無効な値も同様に拒否されます。
+
+Kafka テーブルへの `INSERT` は、ブローカーに接続できない場合でもすぐには失敗しません。メッセージは `message.timeout.ms` (デフォルトでは 5 分) の間ブローカーを待機し、ブローカーが認識していないトピックの場合は `topic.metadata.propagation.max.ms` (デフォルトでは 30 秒) の間待機します。プロデューサーはメッセージのキューを保持しません。`INSERT` がメッセージをプロデュースする速度にブローカーの受け取りが追いつかない場合、`INSERT` は待機します。そのため、`queue.buffering.max.messages` と `queue.buffering.max.kbytes` は受け付けられますが、使用されません。
+
+このクライアントは Kafka 0.11 以降のブローカーで動作します。正規表現に一致するトピックへのサブスクリプションはサポートされていません。
+
+### AWS MSK IAM 認証 {#kafka-aws-msk-iam}
 
 <Note>
   AWS MSK IAM 認証を利用するには、ClickHouse が AWS S3 サポートを有効にしてビルドされている必要があります。
@@ -290,7 +434,7 @@ AWS リージョンは、パターンマッチングを使用してブローカ�
 
 **AWS 認証情報:**
 
-認証情報は、`~/.aws/credentials` と `~/.aws/config` (AWS プロファイルファイル) が存在する場合、常にそこから読み込まれます。さらに、EC2 インスタンスプロファイル、環境変数 (`AWS_ACCESS_KEY_ID` など) 、ECS タスクロール、その他の自動的な認証情報ソースも有効にするには、サーバー設定に次を追加します:
+デフォルトでは、サーバーは `AWS_MSK_IAM` 用の AWS 認証情報を一切解決しないため、認証は `AWS credentials are empty or expired` というエラーで失敗します。サーバーが実行環境由来の AWS アイデンティティで認証できるようにするには、サーバー設定に次を追加します:
 
 ```xml
 <kafka>
@@ -298,7 +442,15 @@ AWS リージョンは、パターンマッチングを使用してブローカ�
 </kafka>
 ```
 
+実行環境由来の認証情報ソースは、環境変数 (`AWS_ACCESS_KEY_ID` など) 、EC2 インスタンスプロファイル (IMDS) 、サービスアカウント用 IAMロール (IRSA) 、ECS タスクロール、SSO、および `~/.aws/credentials` と `~/.aws/config` のプロファイルファイルです。
+
 この設定を構成できるのは、サーバー管理者のみです。デフォルト: `false`。
+
+<Warning>
+  この設定は安全ではありません。有効にすると、`KAFKA` ソースの権限と `CREATE TABLE` 権限を持つすべてのユーザーが、テーブル設定で `AWS_MSK_IAM` メカニズム、ブローカーリスト、AWS リージョンを指定できるようになります。サーバーは自身の AWS アイデンティティで `kafka-cluster:Connect` トークンに署名し、そのトークンをユーザーが指定したブローカーに送信します。このトークンには AWS アクセスキー ID と STS セッショントークン全体が含まれるため、受信したホストはこれを再利用し、サーバーになりすましてそのリージョン内の MSK クラスターにアクセスできてしまいます。
+
+  この設定を有効化するのは、Kafka テーブルを作成できるすべてのユーザーにサーバーの AWS アイデンティティを委ねても問題ない場合に限ってください。また、Kafka テーブルの接続先ホストは [remote&#95;url&#95;allow&#95;hosts](/ja/reference/settings/server-settings/settings/remote#remote_url_allow_hosts) で制限してください。この設定はデフォルトでは空 (すべてのホストを許可) です。
+</Warning>
 
 **PrivateLink とカスタム DNS:**
 
@@ -364,7 +516,7 @@ SETTINGS
 }
 ```
 
-### Kerberos サポート
+### Kerberos サポート {#kafka-kerberos-support}
 
 Kerberos 対応の Kafka を扱うには、値に `sasl_plaintext` を指定した `security_protocol` 子要素を追加します。Kerberos のチケット授与チケットが OS の機能によって取得され、キャッシュされていれば十分です。
 ClickHouse は、keytab ファイルを使用して Kerberos 認証情報を保持できます。`sasl_kerberos_service_name`、`sasl_kerberos_keytab`、`sasl_kerberos_principal` の各子要素も指定できます。
@@ -380,7 +532,7 @@ ClickHouse は、keytab ファイルを使用して Kerberos 認証情報を保�
 </kafka>
 ```
 
-## 仮想カラム
+## 仮想カラム {#virtual-columns}
 
 * `_topic` — Kafkaトピック。データ型: `LowCardinality(String)`.
 * `_key` — メッセージのキー。データ型: `String`.
@@ -398,7 +550,7 @@ ClickHouse は、keytab ファイルを使用して Kerberos 認証情報を保�
 
 注: 仮想カラム `_raw_message` と `_error` に値が入るのは、パース中に例外が発生した場合のみです。メッセージが正常にパースされた場合、これらは常に空です。
 
-## Kafka メッセージのメタデータへのカラムのマッピング
+## Kafka メッセージのメタデータへのカラムのマッピング {#mapping-columns-to-kafka-message-metadata}
 
 `INSERT INTO` でメッセージを生成するとき、Kafka エンジンは、テーブルにそれらのカラムが存在する場合、常に `_key` という名前のカラム (型は `String`) を Kafka メッセージキーとして、`_timestamp` という名前のカラム (型は `DateTime`) を Kafka メッセージの timestamp として使用します。デフォルトでは、これらのカラムは生成されるメッセージの payload にも、ほかのカラムとあわせて含まれます。
 
@@ -435,7 +587,7 @@ INSERT INTO kafka_out VALUES
 
 生成された Kafka メッセージには、ペイロード `{"event_json":"{\"a\":1}"}`、キー `session-42`、現在のタイムスタンプ、および 2 つのヘッダー `source=api` と `trace_id=abc-123` が含まれます。
 
-## データフォーマットのサポート
+## データフォーマットのサポート {#data-formats-support}
 
 Kafka エンジンは、ClickHouse でサポートされているすべての[フォーマット](/ja/reference/formats/index)に対応しています。
 1 つの Kafka メッセージに含まれる行数は、そのフォーマットが行ベースかブロックベースかによって異なります。
@@ -443,7 +595,7 @@ Kafka エンジンは、ClickHouse でサポートされているすべての[�
 * 行ベースのフォーマットでは、1 つの Kafka メッセージに含める行数を `kafka_max_rows_per_message` の設定で制御できます。
 * ブロックベースのフォーマットでは、ブロックをさらに小さな部分に分割することはできませんが、1 つのブロックに含まれる行数は一般設定の [max&#95;block&#95;size](/ja/reference/settings/session-settings/max#max_block_size) で制御できます。
 
-## ClickHouse Keeper にコミット済みオフセットを保存するエンジン
+## ClickHouse Keeper にコミット済みオフセットを保存するエンジン {#engine-to-store-committed-offsets-in-clickhouse-keeper}
 
 <ExperimentalBadge />
 
@@ -454,7 +606,7 @@ Kafka エンジンは、ClickHouse でサポートされているすべての[�
 
 これらの設定は、両方を指定するか、どちらも指定しないようにする必要があります。両方を指定すると、新しい実験的な Kafka エンジンが使用されます。この新しいエンジンは、コミット済みオフセットを Kafka に保存することに依存せず、ClickHouse Keeper に保存します。引き続き Kafka へのオフセットのコミットは試みますが、それらのオフセットに依存するのはテーブルの作成時だけです。それ以外の状況 (テーブルの再起動時や、何らかの error からの復旧後など) では、ClickHouse Keeper に保存されたオフセットが、メッセージ消費を継続するためのオフセットとして使用されます。コミット済みオフセットに加えて、直前のバッチで何件のメッセージを消費したかも保存されるため、insert が失敗した場合でも同じ件数のメッセージが消費され、必要に応じて重複排除を行えます。
 
-### 静的なパーティションと分片の対応付け
+### 静的なパーティションと分片の対応付け {#static-partition-to-shard-affinity}
 
 `StorageKafka2` を使用する場合、`kafka_partition_shard_num` と `kafka_shard_count` を指定することで、静的なパーティションと分片の対応付けを任意で有効にできます。これにより、複数の ClickHouse インスタンス (分片) が同じ Kafka トピックから消費でき、各分片は次の式に基づいて決定論的に決まるパーティションのサブセットのみを処理します。
 
@@ -503,7 +655,7 @@ kafka_replica_name = '{replica}'
 SETTINGS allow_kafka_offsets_storage_in_keeper=1;
 ```
 
-### 既知の制限事項
+### 既知の制限事項 {#known-limitations}
 
 この新しいエンジンは実験的機能のため、まだ本番環境での利用には適していません。実装には、いくつか既知の制限があります。
 
@@ -511,7 +663,7 @@ SETTINGS allow_kafka_offsets_storage_in_keeper=1;
 * 再現可能な読み取りを実現するには、1 つのスレッドで複数のパーティションからメッセージを消費することはできません。一方で、Kafka コンシューマーを維持するには、定期的にポーリングする必要があります。これら 2 つの要件があるため、複数のコンシューマーを作成できるのは `kafka_thread_per_consumer` が有効な場合のみにしています。そうでない場合、コンシューマーを定期的にポーリングしながら問題を避けるのが複雑になりすぎるためです。
 * パーティションアフィニティを使用する場合、すべての分片で同じ `kafka_shard_count` を使用する必要があります。そうしないと、一部のパーティションが複数の分片で消費されたり、消費されないままになったりする可能性があります。
 
-## データ耐久性
+## データ耐久性 {#data-durability}
 
 `Kafka` エンジンは、挿入されたデータがディスクに書き込まれる前に OS page cache が破棄されると、すでに消費済みの行をエラーもなく失うことがあります。バッチが依存先の materialized view に送られた後、消費オフセットがコミットされ (ブローカー、または `kafka_keeper_path` が設定されている場合は ClickHouse Keeper に) 、コンシューマーはそれらのメッセージ以降から再開できるようになります。一方で、挿入された行が耐久性を持つのは対象のパーツが fsync された後であり、これはデフォルトでは同期的に行われません (`fsync_after_insert = 0`) 。オフセットがコミットされた後、対象パーツが fsync される前に page cache が失われると、コンシューマーは再起動時にそれらのメッセージ以降から再開するため、行はエラーも出ないまま失われ、単に `count()` が小さくなるだけとなります。単なるプロセスの kill ではこの問題は表面化しません。カーネルが page cache を保持し、最終的に書き戻すためです。表面化するのは page cache が失われた場合で、デバイスレベルの電源喪失や、ホストまたはカーネルの異常なリセットがその例です。
 
