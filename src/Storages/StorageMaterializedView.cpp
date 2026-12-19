@@ -228,8 +228,8 @@ namespace
                 "Incremental refresh source table {} has engine {}, which does not support streaming",
                 source->getStorageID().getNameForLogs(), source->getName());
 
-        /// The refresh resumes from the cursor that the read reports through `Context::getStreamingCursor`, and only
-        /// a `MergeTree` read reports it. A source of another engine that supports STREAM (e.g. a queue) would be
+        /// The refresh resumes from the cursor that the read gives in the snapshot of the query, and only
+        /// a `MergeTree` read gives it. A source of another engine that supports STREAM (e.g. a queue) would be
         /// read from the beginning on every refresh, appending the same rows again.
         const auto * merge_tree = castStorage<MergeTreeData>(source, DeferredTable::Load).get();
         if (!merge_tree)
@@ -304,6 +304,21 @@ StorageMaterializedView::StorageMaterializedView(
         throw Exception(ErrorCodes::INCORRECT_QUERY,
                         "You must specify where to save results of a MaterializedView query: "
                         "either ENGINE or an existing table in a TO clause");
+
+    /// The `TO` table enforces its own constraints, indices and projections, so the ones of the view would be ignored.
+    if (!has_inner_table && query.columns_list && !isReplayedTableDefinition(mode, query, local_context))
+    {
+        auto check_absent = [&](const ASTExpressionList * list, std::string_view clause)
+        {
+            if (list && !list->children.empty())
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "{} is not supported in the column list of a materialized view with TO, define it in the table {}",
+                    clause, to_table_id.getNameForLogs());
+        };
+        check_absent(query.columns_list->constraints, "CONSTRAINT");
+        check_absent(query.columns_list->indices, "INDEX");
+        check_absent(query.columns_list->projections, "PROJECTION");
+    }
 
     if (to_table_engine && to_table_engine->primary_key)
         storage_metadata.primary_key = KeyDescription::getKeyFromAST(to_table_engine->primary_key->ptr(),
@@ -488,22 +503,22 @@ StorageMaterializedView::StorageMaterializedView(
         new_columns_list->set(new_columns_list->columns, query.columns_list->columns->ptr());
         if (query.columns_list->codec_declarations)
             new_columns_list->set(new_columns_list->codec_declarations, query.columns_list->codec_declarations->ptr());
+        if (query.columns_list->constraints)
+            new_columns_list->set(new_columns_list->constraints, query.columns_list->constraints->ptr());
+        /// A new definition passes indices and projections to every engine, so `StorageFactory` rejects them where unsupported.
+        /// A replayed one (a replica of a `Replicated` database) drops them as older servers did, so it cannot fail there.
+        const bool is_replayed_definition = isReplayedTableDefinition(mode, query, local_context);
+        if (query.columns_list->indices && (storage_features.supports_skipping_indices || !is_replayed_definition))
+            new_columns_list->set(new_columns_list->indices, query.columns_list->indices->ptr());
         if (storage_features.supports_skipping_indices)
         {
-            if (query.columns_list->indices)
-                new_columns_list->set(new_columns_list->indices, query.columns_list->indices->ptr());
-            if (query.columns_list->constraints)
-                new_columns_list->set(new_columns_list->constraints, query.columns_list->constraints->ptr());
             if (query.columns_list->primary_key)
                 new_columns_list->set(new_columns_list->primary_key, query.columns_list->primary_key->ptr());
             if (query.columns_list->primary_key_from_columns)
                 new_columns_list->set(new_columns_list->primary_key_from_columns, query.columns_list->primary_key_from_columns->ptr());
         }
-        if (storage_features.supports_projections)
-        {
-            if (query.columns_list->projections)
-                new_columns_list->set(new_columns_list->projections, query.columns_list->projections->ptr());
-        }
+        if (query.columns_list->projections && (storage_features.supports_projections || !is_replayed_definition))
+            new_columns_list->set(new_columns_list->projections, query.columns_list->projections->ptr());
 
         manual_create_query->set(manual_create_query->columns_list, new_columns_list);
 
@@ -887,6 +902,7 @@ StorageMaterializedView::prepareRefresh(RefreshMode mode, ContextMutablePtr refr
         refresh_context->setSetting("enable_parallel_replicas", Field(UInt64{0}));
         refresh_context->setSetting("parallel_replicas_for_non_replicated_merge_tree", Field(UInt64{0}));
         refresh_context->setSetting("allow_insert_into_iceberg", Field(UInt64{1}));
+        refresh_context->setSetting("iceberg_insert_snapshot_interval_minutes", Field(Float64{0}));
     }
 
     if (!append)

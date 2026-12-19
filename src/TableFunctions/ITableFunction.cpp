@@ -8,8 +8,10 @@
 #include <Access/Common/AccessFlags.h>
 #include <Common/ProfileEvents.h>
 #include <Common/StringUtils.h>
+#include <Core/Settings.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Poco/URI.h>
 
 #include <algorithm>
@@ -156,6 +158,18 @@ StoragePtr ITableFunction::execute(const ASTPtr & ast_function, ContextPtr conte
     }
 
     return storage;
+}
+
+ContextPtr ITableFunction::getContextToEvaluateArguments(const ContextPtr & context) const
+{
+    if (!creates_table)
+        return context;
+
+    const auto & server_settings = context->getGlobalContext()->getSettingsRef();
+    auto arguments_context = createContextForStoredDefinition(context);
+    if (context->getSettingsRef() != server_settings)
+        arguments_context->setSettings(server_settings);
+    return arguments_context;
 }
 
 String ITableFunction::normalizeURIForAccessCheck(const String & uri)
