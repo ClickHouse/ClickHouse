@@ -56,6 +56,9 @@ void ConnectionFactory::parseHostsFromConfig(const Poco::Util::AbstractConfigura
         if (config.has(key + ".use_compression"))
             connection_info.use_compression = config.getBool(key + ".use_compression");
 
+        if (config.has(key + ".pipelined_requests"))
+            connection_info.pipelined_requests = config.getBool(key + ".pipelined_requests");
+
         if (config.has(key + ".use_xid_64"))
             connection_info.use_xid_64 = config.getBool(key + ".use_xid_64");
     };
@@ -101,6 +104,7 @@ std::shared_ptr<Coordination::ZooKeeper> ConnectionFactory::getConnection(const 
     args.connection_timeout_ms = connection_info.connection_timeout_ms;
     args.operation_timeout_ms = connection_info.operation_timeout_ms;
     args.use_compression = connection_info.use_compression;
+    args.pipelined_requests = connection_info.pipelined_requests;
     args.use_xid_64 = connection_info.use_xid_64;
     args.pass_opentelemetry_tracing_context = enable_tracing;
     return std::make_shared<Coordination::ZooKeeper>(nodes, args, nullptr, nullptr);
