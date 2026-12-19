@@ -326,7 +326,7 @@ def test_inner_engines():
 # set `index_granularity` of the samples and tags inner tables.
 def test_index_granularity():
     # The default value of `samples_index_granularity` is 256, the default value of `samples_index_granularity_bytes` is 262144,
-    # the default value of `tags_index_granularity` is 8192.
+    # the default value of `tags_index_granularity` is 1024 (8192 for tables of version 16 or earlier).
     node.query("CREATE TABLE prometheus ENGINE=TimeSeries")
     check()
 
@@ -336,6 +336,17 @@ def test_index_granularity():
     )
     assert "index_granularity = 256" in samples_engine
     assert "index_granularity_bytes = 262144" in samples_engine
+    assert "index_granularity = 1024" in node.query(
+        "SELECT engine_full FROM system.tables WHERE database = currentDatabase() "
+        "AND name = (SELECT _table FROM timeSeriesTags(prometheus) LIMIT 1)"
+    )
+
+    drop_prometheus_table()
+
+    # A table of version 16 keeps the earlier default of `tags_index_granularity`.
+    node.query("CREATE TABLE prometheus ENGINE=TimeSeries SETTINGS version = 16")
+    check()
+
     assert "index_granularity = 8192" in node.query(
         "SELECT engine_full FROM system.tables WHERE database = currentDatabase() "
         "AND name = (SELECT _table FROM timeSeriesTags(prometheus) LIMIT 1)"

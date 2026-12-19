@@ -35,7 +35,10 @@
 #include <Parsers/makeASTForLogicalFunction.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <Storages/ColumnsDescription.h>
+#include <Storages/MergeTree/MergeTreeData.h>
+#include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/SelectQueryInfo.h>
+#include <Storages/StorageProxy.h>
 #include <Storages/StorageTimeSeries.h>
 #include <Storages/TimeSeries/TimeSeriesColumnNames.h>
 #include <DataTypes/TimeSeries/TimeSeriesHistogramsColumns.h>
@@ -82,6 +85,11 @@ namespace TimeSeriesSetting
 namespace Setting
 {
     extern const SettingsBool time_series_prefer_recent_samples_table;
+}
+
+namespace MergeTreeSetting
+{
+    extern const MergeTreeSettingsUInt64 index_granularity;
 }
 
 namespace
@@ -232,6 +240,20 @@ TableTimeRange getTimeRangeToFilterIDs(
 UInt64 getTagsBucketStepSeconds(const TimeSeriesSettings & settings)
 {
     return settings.hasBucketedTags() ? settings[TimeSeriesSetting::tags_bucket_step_seconds].value : 0;
+}
+
+/// `merge_tree_min_read_task_size` of the tags lookup of a selector: the number of granules of the "tags" table holding 8192 rows,
+/// so that a lookup reading many small granules doesn't run in a stream per granule.
+UInt64 getMinReadTaskSizeForTagsLookup(const StoragePtr & tags_table)
+{
+    static constexpr UInt64 min_rows_per_task = 8192;
+    const auto merge_tree = castStorage<MergeTreeData>(tags_table, DeferredTable::Load);
+    if (!merge_tree)
+        return 1;
+    const UInt64 index_granularity = (*merge_tree->getSettings())[MergeTreeSetting::index_granularity];
+    if ((index_granularity == 0) || (index_granularity >= min_rows_per_task))
+        return 1;
+    return (min_rows_per_task + index_granularity - 1) / index_granularity;
 }
 
 }
@@ -1404,7 +1426,8 @@ void StorageTimeSeriesSelector::readImpl(
     const TableTimeRange time_range_to_filter_ids = getTimeRangeToFilterIDs(table_time_range, time_ranges_table_id, *time_series_settings);
 
     auto samples_table_metadata = time_series_storage->getTargetTable(samples_table_kind, context)->getInMemoryMetadataPtr(context, false);
-    auto tags_table_metadata = time_series_storage->getTargetTable(ViewTarget::Tags, context)->getInMemoryMetadataPtr(context, false);
+    const auto tags_table = time_series_storage->getTargetTable(ViewTarget::Tags, context);
+    auto tags_table_metadata = tags_table->getInMemoryMetadataPtr(context, false);
 
     auto modified_context = Context::createCopy(context);
     /// The generated query names resolved tables: they are read as written.
@@ -1459,6 +1482,7 @@ void StorageTimeSeriesSelector::readImpl(
         time_ranges_table_id, metric_id_ranges, config.table_timestamp_type);
 
     /// `timeSeriesStoreTags` runs in the streams reading the tags table unless the time ranges table is joined.
+    /// A task reads at least 8192 rows of the tags table (see `getMinReadTaskSizeForTagsLookup`).
     if (!context->getSettingsRef().isChanged("merge_tree_min_read_task_size"))
     {
         const auto & tags_select_with_union = typeid_cast<const ASTSelectWithUnionQuery &>(*select_query_from_tags_table);
@@ -1467,7 +1491,7 @@ void StorageTimeSeriesSelector::readImpl(
         {
             auto settings = make_intrusive<ASTSetQuery>();
             settings->is_standalone = false;
-            settings->changes.emplace_back("merge_tree_min_read_task_size", Field{UInt64{1}});
+            settings->changes.emplace_back("merge_tree_min_read_task_size", Field{getMinReadTaskSizeForTagsLookup(tags_table)});
             tags_select.setExpression(ASTSelectQuery::Expression::SETTINGS, std::move(settings));
         }
     }

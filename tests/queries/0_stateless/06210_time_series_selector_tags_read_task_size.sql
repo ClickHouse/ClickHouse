@@ -43,6 +43,52 @@ WHERE t.event_date >= yesterday() AND t.logger_name = 'StorageTimeSeriesSelector
 ORDER BY q.log_comment
 SETTINGS max_rows_to_read = 0; -- system.text_log can be really big
 
+-- A task reads at least 8192 rows of the tags table: `merge_tree_min_read_task_size` is 8192 divided by the granularity of the
+-- tags table, rounded up, and 1 for a granularity of at least 8192.
+DROP TABLE IF EXISTS ts_g8192;
+DROP TABLE IF EXISTS ts_g1024;
+DROP TABLE IF EXISTS ts_g3000;
+DROP TABLE IF EXISTS ts_g16384;
+
+CREATE TABLE ts_g8192 ENGINE = TimeSeries SETTINGS tags_index_granularity = 8192;
+CREATE TABLE ts_g1024 ENGINE = TimeSeries SETTINGS tags_index_granularity = 1024;
+CREATE TABLE ts_g3000 ENGINE = TimeSeries SETTINGS tags_index_granularity = 3000;
+CREATE TABLE ts_g16384 ENGINE = TimeSeries SETTINGS tags_index_granularity = 16384;
+
+INSERT INTO ts_g8192 (metric_name, tags, samples) VALUES ('foo', map('env', 'prod'), [(toDateTime64(100, 3), 1)]);
+INSERT INTO ts_g1024 (metric_name, tags, samples) VALUES ('foo', map('env', 'prod'), [(toDateTime64(100, 3), 1)]);
+INSERT INTO ts_g3000 (metric_name, tags, samples) VALUES ('foo', map('env', 'prod'), [(toDateTime64(100, 3), 1)]);
+INSERT INTO ts_g16384 (metric_name, tags, samples) VALUES ('foo', map('env', 'prod'), [(toDateTime64(100, 3), 1)]);
+
+SELECT count() FROM timeSeriesSelector(ts_g8192, 'foo', 0, 1000, 'timestamp_and_value')
+SETTINGS log_comment = '06210g_8192';
+
+SELECT count() FROM timeSeriesSelector(ts_g1024, 'foo', 0, 1000, 'timestamp_and_value')
+SETTINGS log_comment = '06210g_1024';
+
+SELECT count() FROM timeSeriesSelector(ts_g3000, 'foo', 0, 1000, 'timestamp_and_value')
+SETTINGS log_comment = '06210g_3000';
+
+SELECT count() FROM timeSeriesSelector(ts_g16384, 'foo', 0, 1000, 'timestamp_and_value')
+SETTINGS log_comment = '06210g_16384';
+
+SYSTEM FLUSH LOGS query_log, text_log;
+SELECT q.log_comment, extract(t.message, 'merge_tree_min_read_task_size = (\\d+)') AS min_read_task_size
+FROM system.text_log AS t
+INNER JOIN
+(
+    SELECT query_id, log_comment FROM system.query_log
+    WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish'
+        AND (startsWith(log_comment, '06210g_') OR log_comment = '06210_latest')
+) AS q USING (query_id)
+WHERE t.event_date >= yesterday() AND t.logger_name = 'StorageTimeSeriesSelector' AND startsWith(t.message, 'Will execute query:')
+ORDER BY q.log_comment
+SETTINGS max_rows_to_read = 0; -- system.text_log can be really big
+
 DROP TABLE ts;
 DROP TABLE ts12;
 DROP TABLE ts12_nr;
+DROP TABLE ts_g8192;
+DROP TABLE ts_g1024;
+DROP TABLE ts_g3000;
+DROP TABLE ts_g16384;
