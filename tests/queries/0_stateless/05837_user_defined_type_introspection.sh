@@ -33,8 +33,7 @@ ${CLICKHOUSE_LOCAL} --path "${local_dir}" --multiquery <<'SQL'
     CREATE TABLE before_replace (x InspectCase) ENGINE = Memory;
 SQL
 
-# Old catalogs stored an escaped identifier as the filename. On a case-sensitive
-# filesystem, a hard link also exercises enumeration of a legacy case alias.
+# Exercise enumeration of escaped filenames and case aliases on both kinds of filesystem.
 metadata_dir="${local_dir}/user_defined_types"
 printf '%s\n' 'CREATE TYPE `Legacy$Inspect` AS UInt64' > "${metadata_dir}/Legacy%24Inspect.sql"
 if [[ ! -e "${metadata_dir}/legacy%24inspect.sql" ]]; then

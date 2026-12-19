@@ -18,12 +18,13 @@ namespace Setting
 BlockIO InterpreterCreateTypeQuery::execute()
 {
     const auto & query = query_ptr->as<const ASTCreateTypeQuery &>();
-    auto current_context = getContext();
+    const auto current_context = getContext();
     current_context->checkAccess(AccessType::CREATE_TYPE);
     if (query.or_replace)
         current_context->checkAccess(AccessType::DROP_TYPE);
 
-    current_context->getUserDefinedTypeCatalog().create(query, current_context, current_context->getSettingsRef()[Setting::fsync_metadata]);
+    const bool fsync_metadata = current_context->getSettingsRef()[Setting::fsync_metadata];
+    current_context->getUserDefinedTypeCatalog().create(query, current_context, fsync_metadata);
     return {};
 }
 

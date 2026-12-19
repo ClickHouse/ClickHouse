@@ -22,7 +22,8 @@ void ASTCreateTypeQuery::updateTreeHashImpl(SipHash & hash_state, bool ignore_al
     hash_state.update(base_type);
 }
 
-void ASTCreateTypeQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const
+void ASTCreateTypeQuery::formatImpl(
+    WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const
 {
     ostr << "CREATE " << (or_replace ? "OR REPLACE " : "") << "TYPE " << backQuoteIfNeed(name)
          << " AS " << backQuoteIfNeed(base_type);

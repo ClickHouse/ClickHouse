@@ -74,7 +74,8 @@ ASTPtr bindCheck(const IAST & check, const String & column_name, const ContextPt
     if (const auto * identifier = check.as<ASTIdentifier>())
     {
         if (!identifier->isShort() || identifier->isParam() || !equalsCaseInsensitive(identifier->name(), "VALUE"))
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Only the unqualified identifier VALUE is allowed in user-defined type CHECK expressions");
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS, "Only the unqualified identifier VALUE is allowed in user-defined type CHECK expressions");
         return make_intrusive<ASTIdentifier>(column_name);
     }
 
@@ -85,7 +86,8 @@ ASTPtr bindCheck(const IAST & check, const String & column_name, const ContextPt
     const auto * arguments = function && function->arguments ? function->arguments->as<ASTExpressionList>() : nullptr;
     if (!arguments || function->parameters || function->isWindowFunction() || function->isCompoundName()
         || function->getKind() != ASTFunction::Kind::ORDINARY_FUNCTION || function->getNullsAction() != NullsAction::EMPTY)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Only literals, VALUE and supported scalar calls are allowed in user-defined type CHECK expressions");
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS, "Only literals, VALUE and supported scalar calls are allowed in user-defined type CHECK expressions");
 
     const auto & factory = FunctionFactory::instance();
     const auto name = factory.getCanonicalNameIfAny(factory.getAliasToOrName(function->name));

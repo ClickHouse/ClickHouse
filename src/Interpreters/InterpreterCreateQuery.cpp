@@ -325,7 +325,8 @@ VectorWithMemoryTracking<String> expandUserDefinedColumnTypes(ASTCreateQuery & c
             continue;
 
         if (column.default_specifier == ColumnDefaultSpecifier::Alias || column.default_specifier == ColumnDefaultSpecifier::Ephemeral)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "A user-defined type with CHECK requires a physical column: {}", backQuote(column.name));
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS, "A user-defined type with CHECK requires a physical column: {}", backQuote(column.name));
 
         auto & columns = *create.columns_list;
         if (!columns.constraints)

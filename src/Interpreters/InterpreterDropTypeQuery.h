@@ -8,7 +8,11 @@ namespace DB
 class InterpreterDropTypeQuery : public IInterpreter, WithContext
 {
 public:
-    InterpreterDropTypeQuery(const ASTPtr & query_ptr_, ContextPtr context_) : WithContext(context_), query_ptr(query_ptr_) {}
+    InterpreterDropTypeQuery(const ASTPtr & query_ptr_, ContextPtr context_)
+        : WithContext(context_)
+        , query_ptr(query_ptr_)
+    {
+    }
 
     BlockIO execute() override;
 

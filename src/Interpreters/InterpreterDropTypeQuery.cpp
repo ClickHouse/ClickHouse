@@ -18,9 +18,10 @@ namespace Setting
 BlockIO InterpreterDropTypeQuery::execute()
 {
     const auto & query = query_ptr->as<const ASTDropTypeQuery &>();
-    auto current_context = getContext();
+    const auto current_context = getContext();
     current_context->checkAccess(AccessType::DROP_TYPE);
-    current_context->getUserDefinedTypeCatalog().drop(query.name, query.if_exists, current_context->getSettingsRef()[Setting::fsync_metadata]);
+    const bool fsync_metadata = current_context->getSettingsRef()[Setting::fsync_metadata];
+    current_context->getUserDefinedTypeCatalog().drop(query.name, query.if_exists, fsync_metadata);
     return {};
 }
 

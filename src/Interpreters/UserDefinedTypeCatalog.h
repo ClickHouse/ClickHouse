@@ -27,9 +27,12 @@ public:
     [[nodiscard]] ASTPtr tryGetDefinition(const String & name) const;
 
     /// Visit one snapshot of the requested names, or the whole catalog for a null filter.
+    /// The visitor gets the total SQL size as a reservation hint, or zero when it is unknown.
     /// Legacy files require a live directory check. The visitor must not re-enter the catalog.
     void forEachDefinition(
-        const NameSet * names, const ContextPtr & context, const std::function<void(const ASTCreateTypeQuery &)> & visit) const;
+        const NameSet * names,
+        const ContextPtr & context,
+        const std::function<void(const ASTCreateTypeQuery &, size_t)> & visit) const;
 
 private:
     const std::filesystem::path directory;

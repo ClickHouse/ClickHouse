@@ -7,6 +7,8 @@
 #include <string_view>
 #include <utility>
 
+#include <lz4.h>
+
 #include <Common/Exception.h>
 #include <Common/SharedLockGuard.h>
 #include <Common/SipHash.h>
@@ -18,8 +20,10 @@
 #include <Common/escapeForFileName.h>
 #include <Common/filesystemHelpers.h>
 #include <Common/quoteString.h>
+#include <Core/Defines.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <Disks/LocalDirectorySyncGuard.h>
+#include <IO/BufferWithOwnMemory.h>
 #include <IO/ReadBufferFromFile.h>
 #include <IO/WriteBufferFromFile.h>
 #include <IO/WriteHelpers.h>
@@ -68,7 +72,8 @@ bool canUseAsColumnType(const String & name)
     const char * begin = declaration.data();
     String parse_error;
     ParserColumnDeclaration parser{true, true};
-    auto ast = tryParseQuery(parser, begin, declaration.data() + declaration.size(), parse_error, false, "column declaration", false, 0, 0, 0, true);
+    auto ast = tryParseQuery(
+        parser, begin, declaration.data() + declaration.size(), parse_error, false, "column declaration", false, 0, 0, 0, true);
     auto type = ast ? ast->as<ASTColumnDeclaration &>().getType() : nullptr;
     const auto * data_type = type ? type->as<ASTDataType>() : nullptr;
     return data_type && data_type->name == name;
@@ -119,12 +124,23 @@ bool isHashedDefinitionStem(std::string_view stem)
 
 StringWithMemoryTracking readStatement(const fs::path & path)
 {
-    /// Most definitions fit in one page. Grow the snapshot only for bytes actually read.
+    /// Most definitions fit in one page. Only ask for a size hint after reading a full page.
     std::array<char, 4096> buffer;
     ReadBufferFromFile in(path.string(), buffer.size(), -1, buffer.data());
     StringWithMemoryTracking statement;
+    std::optional<size_t> file_size;
     while (in.next())
     {
+        if (statement.empty() && in.available() == buffer.size())
+            file_size = in.tryGetFileSize();
+
+        /// Avoid doubling the allocation for the last few bytes. Limit speculative allocation
+        /// for a large or sparse file and always read to EOF, even if the size changes.
+        constexpr size_t max_extra_reserve = 32 * DBMS_DEFAULT_BUFFER_SIZE;
+        if (file_size && *file_size > statement.capacity() && statement.size() + in.available() > statement.capacity()
+            && (*file_size <= DBMS_DEFAULT_BUFFER_SIZE
+                || (statement.size() >= DBMS_DEFAULT_BUFFER_SIZE && *file_size - statement.size() <= max_extra_reserve)))
+            statement.reserve(*file_size);
         statement.append(in.position(), in.available());
         in.position() = in.buffer().end();
     }
@@ -174,6 +190,59 @@ DefinitionFile findDefinition(const fs::path & directory, const String & name)
         throwDefinitionNameMismatch(path, stored_name);
     return {path, std::move(ast)};
 }
+
+struct Statement
+{
+    String file_name;
+    StringWithMemoryTracking sql;
+    const String * requested_name = nullptr;
+    size_t uncompressed_size = 0;
+
+    StringWithMemoryTracking consume()
+    {
+        if (!uncompressed_size)
+            return std::move(sql);
+        StringWithMemoryTracking result;
+        result.resize_and_overwrite(uncompressed_size, [&](char * dest, size_t size) noexcept
+        {
+            const int bytes = LZ4_decompress_safe(sql.data(), dest, static_cast<int>(sql.size()), static_cast<int>(size));
+            return bytes > 0 ? static_cast<size_t>(bytes) : 0;
+        });
+        if (result.size() != uncompressed_size)
+            throw Exception(ErrorCodes::CORRUPTED_DATA, "Cannot decompress a type definition in the catalog snapshot");
+        sql = StringWithMemoryTracking{};
+        return result;
+    }
+};
+
+struct Snapshot
+{
+    VectorWithMemoryTracking<Statement> files;
+    size_t sql_bytes = 0;
+
+    void add(const fs::path & path, const String * requested_name = nullptr)
+    {
+        auto sql = readStatement(path);
+        auto & file = files.emplace_back(path.filename().string(), StringWithMemoryTracking{}, requested_name);
+        /// A single large definition is consumed directly. When several must
+        /// coexist, retain a compressed copy only if it saves at least 75%.
+        constexpr size_t min_size_to_compress = 64 << 10;
+        const bool compact = sql_bytes >= DBMS_DEFAULT_BUFFER_SIZE && sql.size() >= min_size_to_compress && sql.size() <= LZ4_MAX_INPUT_SIZE;
+        sql_bytes += sql.size();
+        if (compact)
+        {
+            Memory<> buffer(std::min<size_t>(sql.size() / 4, DBMS_DEFAULT_BUFFER_SIZE));
+            const int size = LZ4_compress_default(sql.data(), buffer.data(), static_cast<int>(sql.size()), static_cast<int>(buffer.size()));
+            if (size > 0)
+            {
+                file.uncompressed_size = sql.size();
+                file.sql.assign(buffer.data(), static_cast<size_t>(size));
+                return;
+            }
+        }
+        file.sql = std::move(sql);
+    }
+};
 
 void syncCatalogAfterChange(LocalDirectorySyncGuard & directory_sync, const String & name, const char * current_state)
 {
@@ -279,14 +348,16 @@ ASTPtr UserDefinedTypeCatalog::tryGetDefinition(const String & name) const
 }
 
 void UserDefinedTypeCatalog::forEachDefinition(
-    const NameSet * names, const ContextPtr & context, const std::function<void(const ASTCreateTypeQuery &)> & visit) const
+    const NameSet * names,
+    const ContextPtr & context,
+    const std::function<void(const ASTCreateTypeQuery &, size_t)> & visit) const
 {
     if (names && names->empty())
         return;
     if (names && names->size() == 1)
     {
         if (auto ast = tryGetDefinition(*names->begin()))
-            visit(ast->as<const ASTCreateTypeQuery &>());
+            visit(ast->as<const ASTCreateTypeQuery &>(), 0);
         return;
     }
 
@@ -296,13 +367,7 @@ void UserDefinedTypeCatalog::forEachDefinition(
     const auto need_stop = [&] { return status && visited++ % 32 == 0 && !status->checkTimeLimit(); };
 
     /// Keep file contents because a writer can replace or drop a file once we release the lock.
-    struct Statement
-    {
-        String file_name;
-        StringWithMemoryTracking sql;
-        const String * requested_name = nullptr;
-    };
-    VectorWithMemoryTracking<Statement> snapshot;
+    Snapshot snapshot;
 
     {
         SharedLockGuard lock(mutex);
@@ -315,15 +380,14 @@ void UserDefinedTypeCatalog::forEachDefinition(
             {
                 if (need_stop())
                     return;
-                auto file_name = hashedDefinitionFileName(name);
-                const auto path = directory / file_name;
+                const auto path = directory / hashedDefinitionFileName(name);
                 if (fs::exists(path))
-                    snapshot.push_back({std::move(file_name), readStatement(path), &name});
+                    snapshot.add(path, &name);
                 else if (auto file = findLegacyDefinition(directory, name, path); file.query)
                 {
                     const auto & query = file.query->as<const ASTCreateTypeQuery &>();
                     validateBaseType(query);
-                    visit(query);
+                    visit(query, 0);
                 }
             }
         }
@@ -341,7 +405,7 @@ void UserDefinedTypeCatalog::forEachDefinition(
                 const auto stem = path.stem().string();
                 if (isHashedDefinitionStem(stem))
                 {
-                    snapshot.push_back({path.filename().string(), readStatement(path)});
+                    snapshot.add(path);
                     continue;
                 }
 
@@ -356,24 +420,24 @@ void UserDefinedTypeCatalog::forEachDefinition(
                 if (fs::exists(directory / hashedDefinitionFileName(query.name)) || !listed_legacy_names.insert(query.name).second)
                     continue;
                 validateBaseType(query);
-                visit(query);
+                visit(query, 0);
             }
         }
     }
 
     visited = 0;
-    for (auto & file : snapshot)
+    for (auto & file : snapshot.files)
     {
         if (need_stop())
             return;
         const auto path = directory / file.file_name;
         /// Release the SQL before the visitor formats the result.
-        const auto ast = parseDefinition(path, std::exchange(file.sql, {}));
+        const auto ast = parseDefinition(path, file.consume());
         const auto & query = ast->as<const ASTCreateTypeQuery &>();
         if (file.requested_name ? query.name != *file.requested_name : file.file_name != hashedDefinitionFileName(query.name))
             throwDefinitionNameMismatch(path, query.name);
         validateBaseType(query);
-        visit(query);
+        visit(query, snapshot.sql_bytes);
     }
 }
 
