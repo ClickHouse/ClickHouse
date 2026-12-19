@@ -34,6 +34,12 @@ HAVING if(sum(a) != 0, intDiv(100, sum(a)) > 0, 1) ORDER BY k;
 SELECT 'SELECT -> ORDER BY';
 SELECT k, if(a != 0, intDiv(100, a), 0) FROM t_sc_shared ORDER BY if(a > 1, intDiv(100, a), 1), k;
 
+SELECT 'Lambda';
+SELECT arrayExists(x -> x IN (SELECT number FROM numbers(3)), [k]) AS f, a FROM t_sc_shared WHERE f AND a > 1 ORDER BY ALL
+SETTINGS optimize_move_to_prewhere = 0, query_plan_merge_filters = 0;
+SELECT arrayMap(x -> x IN (SELECT number FROM numbers(2)), [k, 1]) FROM t_sc_shared WHERE arrayExists(x -> x IN (SELECT number FROM numbers(2)), [k]) ORDER BY ALL
+SETTINGS optimize_move_to_prewhere = 0;
+
 SELECT 'LEFT JOIN';
 CREATE TABLE t_sc_shared_l (k UInt64, a UInt64, payload String) ENGINE = MergeTree ORDER BY k;
 CREATE TABLE t_sc_shared_r (k UInt64, b UInt64) ENGINE = MergeTree ORDER BY k;

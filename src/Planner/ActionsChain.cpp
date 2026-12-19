@@ -226,7 +226,8 @@ void ActionsChainStep::initialize()
 
         for (const auto & node : actions->dag.getNodes())
         {
-            if (lazy_executed_nodes.contains(&node))
+            /// A lambda column cannot be a column of a step header, so the next step builds its own lambda.
+            if (lazy_executed_nodes.contains(&node) || WhichDataType(node.result_type).isFunction())
                 continue;
 
             if (!available_output_columns_names.insert(node.result_name).second)

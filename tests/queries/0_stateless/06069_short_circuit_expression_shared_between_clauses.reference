@@ -18,6 +18,9 @@ HAVING -> SELECT
 SELECT -> ORDER BY
 1	0
 2	20
+Lambda
+1	5
+[1,1]
 LEFT JOIN
 1	hello	0
 2	world	16
