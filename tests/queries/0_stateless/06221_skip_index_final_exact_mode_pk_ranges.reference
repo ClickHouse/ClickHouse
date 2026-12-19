@@ -1,0 +1,6 @@
+no final mark	2
+no final mark, no skip index	2
+primary key gap	0
+primary key gap, no skip index	0
+one primary key range	1
+one primary key range, no skip index	1

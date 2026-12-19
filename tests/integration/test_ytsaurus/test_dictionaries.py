@@ -68,6 +68,46 @@ def test_yt_dictionary_id(started_cluster, dynamic_table, layout):
 
 
 @pytest.mark.parametrize(
+    ("setting", "expected_error"),
+    [("input_row_limit", "excessive input"), ("output_row_limit", "excessive output")],
+)
+def test_yt_dictionary_select_row_limits(started_cluster, setting, expected_error):
+    yt = YTsaurusCLI(started_cluster, instance, yt_uri_helper.host, yt_uri_helper.port)
+    name = f"yt_dict_{setting}"
+    path = f"//tmp/{name}"
+    yt.create_table(
+        path,
+        '{"id":1,"value":10}',
+        dynamic=True,
+        sorted_columns=("id",),
+        schema={"id": "uint64", "value": "int32"},
+    )
+    try:
+        instance.query(f"""
+            CREATE DICTIONARY {name}(id UInt64, value Int32) PRIMARY KEY id
+            SOURCE(YTSAURUS(
+                http_proxy_urls '{yt_uri_helper.uri}' cypress_path '{path}'
+                oauth_token '{yt_uri_helper.token}' {setting} '2'
+            ))
+            LAYOUT(HASHED()) LIFETIME(0)
+        """)
+        contents = f"SELECT id, value FROM dictionary('{name}') ORDER BY id"
+        assert instance.query(contents) == "1\t10\n"
+
+        yt.write_table(
+            path,
+            '{"id":1,"value":11}{"id":2,"value":20}{"id":3,"value":30}',
+            dynamic=True,
+        )
+        error = instance.query_and_get_error(f"SYSTEM RELOAD DICTIONARY {name}")
+        assert expected_error in error
+        assert instance.query(contents) == "1\t10\n"
+    finally:
+        instance.query(f"DROP DICTIONARY IF EXISTS {name}")
+        yt.remove_table(path)
+
+
+@pytest.mark.parametrize(
     "dynamic_table, layout",
     [
         (True, "COMPLEX_KEY_HASHED"),

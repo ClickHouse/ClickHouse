@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Interpreters/InterserverCredentials.h>
 #include <Common/ActionBlocker.h>
 #include <Common/Exception.h>
 #include <Common/SharedMutex.h>
@@ -21,7 +22,6 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int DUPLICATE_INTERSERVER_IO_ENDPOINT;
-    extern const int NO_SUCH_INTERSERVER_IO_ENDPOINT;
 }
 
 class HTMLForm;
@@ -36,14 +36,16 @@ class InterserverIOEndpoint
 {
 public:
     virtual std::string getId(const std::string & path) const = 0;
-    virtual void processQuery(const HTMLForm & params, ReadBufferPtr body, WriteBuffer & out, HTTPServerResponse & response) = 0;
+    /// Called for every request before `processQuery`. Throws `REQUIRED_PASSWORD` to reject the request.
+    /// Returns the authenticated principal, which is empty for the interserver Basic credentials.
+    virtual String authenticate(const HTTPServerRequest & request, const InterserverCredentials * server_credentials) const
+    {
+        InterserverCredentials::checkBasicAuthentication(request, server_credentials);
+        return {};
+    }
 
-    /// Whether this endpoint authenticates a per-request `Bearer` credential (default false).
-    virtual bool acceptsBearerAuth() const { return false; }
-
-    /// Per-endpoint authentication for a deferred `Bearer` credential, run before `processQuery`.
-    /// The default rejects `Bearer`; endpoints that accept it override. Throw to reject.
-    virtual void authenticate(const HTTPServerRequest & request) const;
+    /// `principal` is the result of `authenticate`.
+    virtual void processQuery(const String & principal, const HTMLForm & params, ReadBufferPtr body, WriteBuffer & out, HTTPServerResponse & response) = 0;
 
     virtual ~InterserverIOEndpoint() = default;
 
@@ -73,17 +75,6 @@ public:
     {
         std::lock_guard lock(mutex);
         return endpoint_map.erase(name);
-    }
-
-    InterserverIOEndpointPtr getEndpoint(const String & name) const
-    try
-    {
-        std::lock_guard lock(mutex);
-        return endpoint_map.at(name);
-    }
-    catch (...)
-    {
-        throw Exception(ErrorCodes::NO_SUCH_INTERSERVER_IO_ENDPOINT, "No interserver IO endpoint named {}", name);
     }
 
     /// Non-throwing `getEndpoint`: returns nullptr if no endpoint is registered under `name`.
