@@ -25,8 +25,8 @@ ${CLICKHOUSE_CLIENT} --ast_fuzzer_any_query 0 -m -q "
 SET ignore_drop_queries_probability = 0;
 CREATE NAMED COLLECTION ${NC}_hdfs AS url = 'hdfs://localhost:12222/a.tsv', format = 'TSV', structure = 'x UInt32';
 CREATE NAMED COLLECTION ${NC}_s3 AS url = 'http://localhost:11111/test/a.tsv', format = 'TSV', structure = 'x UInt32';
-CREATE TABLE t_hdfs AS hdfs(${NC}_hdfs);
-CREATE TABLE t_s3 AS s3(${NC}_s3, format = 'CSV');
+CREATE TABLE t_hdfs (x UInt32) AS hdfs(${NC}_hdfs);
+CREATE TABLE t_s3 (x UInt32) AS s3(${NC}_s3, format = 'CSV');
 DROP NAMED COLLECTION ${NC}_hdfs; -- { serverError NAMED_COLLECTION_IS_USED }
 DROP NAMED COLLECTION ${NC}_s3; -- { serverError NAMED_COLLECTION_IS_USED }
 DETACH TABLE t_hdfs;
@@ -41,7 +41,7 @@ DROP NAMED COLLECTION ${NC}_s3;
 echo "-- loaded by another process"
 ${CLICKHOUSE_LOCAL} --path "${data_dir}" -q "
 CREATE NAMED COLLECTION nc AS url = 'hdfs://localhost:12222/a.tsv', format = 'TSV', structure = 'x UInt32';
-CREATE TABLE t AS hdfs(nc);
+CREATE TABLE t (x UInt32) AS hdfs(nc);
 "
 ${CLICKHOUSE_LOCAL} --path "${data_dir}" -q "DROP NAMED COLLECTION nc" 2>&1 | grep -o -m1 'NAMED_COLLECTION_IS_USED'
 ${CLICKHOUSE_LOCAL} --path "${data_dir}" -q "DROP TABLE t; DROP NAMED COLLECTION nc; SELECT count() FROM system.named_collections WHERE name = 'nc'"

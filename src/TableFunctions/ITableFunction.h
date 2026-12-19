@@ -241,6 +241,9 @@ protected:
     /// `ENGINE = engine_name(arguments)` for `getTableEngineDefinition`.
     static boost::intrusive_ptr<ASTStorage> makeTableEngineDefinition(const String & engine_name, ASTs arguments);
 
+    /// Removes the `name = value` argument, e.g. the `structure` that a table engine does not take.
+    static void removeNamedArgument(ASTs & arguments, std::string_view name);
+
     /// Set only for `INSERT INTO FUNCTION ... PARTITION BY`. Each partition's destination then comes from the data,
     /// so it needs its own write access check.
     ASTPtr partition_by;

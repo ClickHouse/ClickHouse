@@ -437,6 +437,8 @@ public:
     String format = "auto";
     String compression_method = "auto";
     String structure = "auto";
+    std::optional<size_t> structure_argument_position;
+    bool engine_needs_compression_method_in_place_of_structure = false;
     PartitionStrategyFactory::StrategyType partition_strategy_type = PartitionStrategyFactory::StrategyType::NONE;
     /// Tracks whether `partition_strategy` was explicitly provided in the engine arguments or a named collection.
     bool partition_strategy_was_set = false;
@@ -490,6 +492,8 @@ public:
     /// collection. `initialize` materializes it back into the engine args so that the persisted
     /// DDL does not depend on the setting at attach time.
     String url_overridden_by_base_setting;
+    /// `s3_base` resolved a relative URL.
+    bool url_resolved_by_base_setting = false;
 
     std::optional<String> source_disk_name;
 

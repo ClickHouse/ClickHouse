@@ -583,7 +583,10 @@ void AzureStorageParsedArguments::fromAST(ASTs & engine_args, ContextPtr context
         else
         {
             if (with_structure)
+            {
                 structure = fourth_arg;
+                structure_argument_position = 3;
+            }
             else
                 throw Exception(
                     ErrorCodes::BAD_ARGUMENTS,
@@ -624,6 +627,7 @@ void AzureStorageParsedArguments::fromAST(ASTs & engine_args, ContextPtr context
                 if (with_structure)
                 {
                     structure = sixth_arg;
+                    structure_argument_position = 5;
                 }
                 else
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown partition strategy {}", sixth_arg);
@@ -641,7 +645,10 @@ void AzureStorageParsedArguments::fromAST(ASTs & engine_args, ContextPtr context
             else
             {
                 if (with_structure)
+                {
                     structure = sixth_arg;
+                    structure_argument_position = 5;
+                }
                 else
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown format {}", sixth_arg);
             }
@@ -672,6 +679,7 @@ void AzureStorageParsedArguments::fromAST(ASTs & engine_args, ContextPtr context
                 if (with_structure)
                 {
                     structure = seventh_arg.value();
+                    structure_argument_position = 6;
                 }
                 else
                 {
@@ -727,6 +735,7 @@ void AzureStorageParsedArguments::fromAST(ASTs & engine_args, ContextPtr context
             partition_columns_in_data_file = checkAndGetLiteralArgument<bool>(engine_args[6], "partition_columns_in_data_file");
             partition_columns_in_data_file_was_set = true;
             structure = checkAndGetLiteralArgument<String>(engine_args[7], "structure");
+            structure_argument_position = 7;
         }
         else
         {
@@ -750,6 +759,7 @@ void AzureStorageParsedArguments::fromAST(ASTs & engine_args, ContextPtr context
                 if (with_structure)
                 {
                     structure = eighth_arg;
+                    structure_argument_position = 7;
                 }
                 else
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown partition strategy {}", eighth_arg);
@@ -782,6 +792,7 @@ void AzureStorageParsedArguments::fromAST(ASTs & engine_args, ContextPtr context
             if (with_structure)
             {
                 structure = nineth_arg.value();
+                structure_argument_position = 8;
             }
             else
             {
@@ -817,6 +828,7 @@ void AzureStorageParsedArguments::fromAST(ASTs & engine_args, ContextPtr context
         partition_columns_in_data_file = checkAndGetLiteralArgument<bool>(engine_args[8], "partition_columns_in_data_file");
         partition_columns_in_data_file_was_set = true;
         structure = checkAndGetLiteralArgument<String>(engine_args[9], "structure");
+        structure_argument_position = 9;
     }
 
     if (auto it = key_value_args.find("partition_strategy"); it != key_value_args.end())

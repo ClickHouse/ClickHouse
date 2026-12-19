@@ -19,6 +19,7 @@
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSetQuery.h>
+#include <Parsers/IAST_erase.h>
 #include <Poco/URI.h>
 
 #include <algorithm>
@@ -473,6 +474,23 @@ void ITableFunction::evaluateConstantArgumentsWithNames(ASTs & arguments, const 
 
         evaluateConstantArgument(argument, context);
     }
+}
+
+void ITableFunction::removeNamedArgument(ASTs & arguments, std::string_view name)
+{
+    std::erase_if(arguments, [&](const ASTPtr & argument)
+    {
+        const auto * key_and_value = tryGetKeyAndValue(argument);
+        if (!key_and_value)
+            return false;
+
+        const auto & key = (*key_and_value)[0];
+        if (const auto * literal = key->as<ASTLiteral>())
+            return literal->value.getType() == Field::Types::String && literal->value.safeGet<String>() == name;
+
+        const auto identifier = tryGetIdentifierName(key);
+        return identifier && *identifier == name;
+    });
 }
 
 }
