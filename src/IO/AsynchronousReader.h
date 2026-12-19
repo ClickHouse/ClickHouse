@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Core/Types.h>
+#include <atomic>
 #include <optional>
 #include <memory>
 #include <future>
@@ -40,6 +41,8 @@ public:
     {
         explicit LocalFileDescriptor(int fd_) : fd(fd_) {}
         int fd;
+        /// Shared by requests on the same open file. A page cache miss does not disable the probe.
+        std::atomic<bool> pread_nowait_unsupported{false};
     };
 
     /// Read from file descriptor at specified offset up to size bytes into buf.

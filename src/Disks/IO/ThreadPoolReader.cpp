@@ -59,7 +59,8 @@ std::future<IAsynchronousReader::Result> ThreadPoolReader::submit(Request reques
     /// If size is zero, then read() cannot be distinguished from EOF
     chassert(request.size);
 
-    int fd = assert_cast<const LocalFileDescriptor &>(*request.descriptor).fd;
+    auto & descriptor = assert_cast<LocalFileDescriptor &>(*request.descriptor);
+    int fd = descriptor.fd;
 
 #if defined(OS_LINUX)
     /// Check if data is already in page cache with preadv2 syscall.
@@ -72,7 +73,7 @@ std::future<IAsynchronousReader::Result> ThreadPoolReader::submit(Request reques
     /// The O_DIRECT check comes first: the support check runs a raw `preadv2` probe on the first
     /// call, and a kill-on-deny `seccomp` profile must not see the probe for a read that never
     /// looks at the page cache.
-    if (!request.direct_io && preadNoWaitUnavailableReason().empty())
+    if (!request.direct_io && !descriptor.pread_nowait_unsupported.load(std::memory_order_relaxed) && preadNoWaitUnavailableReason().empty())
     {
         /// It reports real time spent including the time spent while thread was preempted doing nothing.
         /// And it is Ok for the purpose of this watch (it is used to lower the number of threads to read from tables).
@@ -114,7 +115,8 @@ std::future<IAsynchronousReader::Result> ThreadPoolReader::submit(Request reques
                     /// by a `seccomp` profile. It shouldn't happen, because the system call is probed
                     /// beforehand, but a particular filesystem can still reject the flag
                     /// (`tmpfs` answers `EOPNOTSUPP`, for example).
-                    /// Hand the read off to the thread pool, which reads it with `pread`.
+                    /// Hand this and subsequent reads of this file to the pool without repeating the failed probe.
+                    descriptor.pread_nowait_unsupported.store(true, std::memory_order_relaxed);
                     break;
                 }
                 if (errno == EAGAIN)
