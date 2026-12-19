@@ -1,8 +1,6 @@
 #include <cstddef>
 #include <Columns/IColumn.h>
 #include <Columns/ColumnConst.h>
-#include <Columns/ColumnSparse.h>
-#include <Columns/ColumnReplicated.h>
 
 #include <Common/checkStackSize.h>
 #include <Common/Exception.h>
@@ -12,6 +10,7 @@
 #include <IO/WriteHelpers.h>
 
 #include <DataTypes/IDataType.h>
+#include <DataTypes/subcolumnResolution.h>
 #include <DataTypes/DataTypeCustom.h>
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/Serializations/SerializationSparse.h>
@@ -27,7 +26,6 @@ namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
     extern const int DATA_TYPE_CANNOT_BE_PROMOTED;
-    extern const int ILLEGAL_COLUMN;
     extern const int NOT_IMPLEMENTED;
 }
 
@@ -35,11 +33,56 @@ IDataType::IDataType() = default;
 
 IDataType::~IDataType() = default;
 
+void intrusive_ptr_add_ref(const IDataType * p) noexcept
+{
+    p->ref_counter.fetch_add(1, std::memory_order_relaxed);
+}
+
+void intrusive_ptr_release(const IDataType * p) noexcept
+{
+    if (p->ref_counter.fetch_sub(1, std::memory_order_acq_rel) == 1)
+        delete p;
+}
+
 String IDataType::getName() const
 {
     if (custom_name)
         return custom_name->getName();
     return doGetName();
+}
+
+const DataTypePtr & IDataType::getChild(size_t index) const
+{
+    /// Reached only for a type without children, which never has a valid index.
+    throw Exception(ErrorCodes::LOGICAL_ERROR,
+        "Data type {} has {} children, but child {} was requested", getName(), getNumberOfChildren(), index);
+}
+
+DataTypes IDataType::getChildren() const
+{
+    const size_t num_children = getNumberOfChildren();
+    DataTypes children;
+    children.reserve(num_children);
+    for (size_t i = 0; i < num_children; ++i)
+        children.push_back(getChild(i));
+    return children;
+}
+
+DataTypePtr IDataType::cloneWithChildren(const DataTypes & new_children) const
+{
+    const size_t num_children = getNumberOfChildren();
+    if (new_children.size() != num_children)
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "Data type {} has {} children, but {} were given to cloneWithChildren",
+            getName(), num_children, new_children.size());
+
+    return doCloneWithChildren(new_children);
+}
+
+DataTypePtr IDataType::doCloneWithChildren(const DataTypes &) const
+{
+    /// Reached only for a type without children, which `cloneWithChildren` has already checked.
+    return getPtr();
 }
 
 String IDataType::getPrettyName(size_t indent) const
@@ -88,22 +131,14 @@ MutableColumnPtr IDataType::createUninitializedColumnWithSize(size_t size) const
 
 MutableColumnPtr IDataType::createColumn(const ISerialization & serialization) const
 {
-    auto kind_stack = serialization.getKindStack();
-    auto column = createColumn();
-    for (auto kind : kind_stack)
-    {
-        if (kind == ISerialization::Kind::SPARSE)
-            column = ColumnSparse::create(std::move(column));
-        else if (kind == ISerialization::Kind::REPLICATED)
-            column = ColumnReplicated::create(std::move(column), ColumnUInt8::create());
-    }
-
-    return column;
+    return serialization.createColumnForDeserialization(*this);
 }
 
 MutableColumnConstPtr IDataType::createColumnConst(size_t size, const Field & field) const
 {
     auto column = createColumn();
+    /// The first push_back into an empty PODArray allocates 4 KiB; a constant needs one row.
+    column->reserve(1);
     column->insert(field);
     return ColumnConst::create(std::move(column), size);
 }
@@ -124,120 +159,29 @@ size_t IDataType::getSizeOfValueInMemory() const
     throw Exception(ErrorCodes::LOGICAL_ERROR, "Value of type {} in memory is not of fixed size.", getName());
 }
 
-void IDataType::forEachSubcolumn(
-    const SubcolumnCallback & callback,
-    const SubstreamData & data)
+void IDataType::forEachSubcolumn(const SubcolumnCallback & callback, const SubstreamData & data, size_t initial_array_level)
 {
-    ISerialization::StreamCallback callback_with_data = [&](const auto & subpath)
-    {
-        for (size_t i = 0; i < subpath.size(); ++i)
-        {
-            size_t prefix_len = i + 1;
-            if (!subpath[i].visited && ISerialization::hasSubcolumnForPath(subpath, prefix_len))
-            {
-                auto name = ISerialization::getSubcolumnNameForStream(subpath, prefix_len);
-                auto subdata = ISerialization::createFromPath(subpath, prefix_len);
-                auto path_copy = subpath;
-                path_copy.resize(prefix_len);
-                callback(path_copy, name, subdata);
-            }
-            subpath[i].visited = true;
-        }
-    };
-
-    ISerialization::EnumerateStreamsSettings settings;
-    settings.position_independent_encoding = false;
-    settings.enumerate_virtual_streams = true;
-    data.serialization->enumerateStreams(settings, callback_with_data, data);
+    SubcolumnResolution::forEachSubcolumn(data, callback, initial_array_level);
 }
 
-std::unique_ptr<IDataType::SubstreamData> IDataType::getSubcolumnData(
+std::unique_ptr<IDataType::SubcolumnInfo> IDataType::getSubcolumnInfo(
     std::string_view subcolumn_name,
     const SubstreamData & data,
     size_t initial_array_level,
-    bool throw_if_null)
+    bool throw_if_null,
+    bool allow_dynamic_subcolumns)
 {
-    std::unique_ptr<IDataType::SubstreamData> res;
-    /// Track whether res was set by an exact name match, so that exact matches
-    /// always take priority over prefix (dynamic subcolumn) matches.
-    /// This matters when e.g. JSON has typed paths "a" (Array(JSON)) and "a.b" (Int64):
-    /// without this, the prefix match on "a" would fire first (sorted order) and
-    /// the exact match on "a.b" would be skipped because res is already set.
-    bool res_from_exact_match = false;
-
-    ISerialization::StreamCallback callback_with_data = [&](const auto & subpath)
-    {
-        for (size_t i = 0; i < subpath.size(); ++i)
-        {
-            size_t prefix_len = i + 1;
-            if (!subpath[i].visited && ISerialization::hasSubcolumnForPath(subpath, prefix_len))
-            {
-                auto name = ISerialization::getSubcolumnNameForStream(subpath, prefix_len, false, initial_array_level);
-                /// Create data from path only if it's requested subcolumn.
-                /// Use the first exact match to be consistent with ColumnsDescription::addSubcolumns
-                /// which also keeps the first subcolumn when there are name collisions
-                /// (e.g. "null" can match both Nullable's null-map and a Tuple element named "null").
-                /// Exact matches always take priority over prefix matches regardless of iteration order.
-                if (name == subcolumn_name && !res_from_exact_match)
-                {
-                    res = std::make_unique<SubstreamData>(ISerialization::createFromPath(subpath, prefix_len));
-                    res_from_exact_match = true;
-                }
-                /// Check if this subcolumn is a prefix of requested subcolumn and it can create dynamic subcolumns.
-                /// Only use prefix matches when no exact match has been found.
-                else if (!res_from_exact_match && subcolumn_name.starts_with(name + ".") && subpath[i].data.type && subpath[i].data.type->hasDynamicSubcolumnsData())
-                {
-                    auto dynamic_subcolumn_name = subcolumn_name.substr(name.size() + 1);
-                    auto dynamic_subcolumn_data = subpath[i].data.type->getDynamicSubcolumnData(
-                        dynamic_subcolumn_name,
-                        subpath[i].data,
-                        initial_array_level + ISerialization::getArrayLevel(subpath, prefix_len),
-                        false);
-                    if (dynamic_subcolumn_data)
-                    {
-                        /// Create requested subcolumn using dynamic subcolumn data.
-                        auto tmp_subpath = subpath;
-                        if (tmp_subpath[i].creator)
-                        {
-                            dynamic_subcolumn_data->type = tmp_subpath[i].creator->create(dynamic_subcolumn_data->type);
-                            dynamic_subcolumn_data->column = tmp_subpath[i].creator->create(dynamic_subcolumn_data->column);
-                            dynamic_subcolumn_data->serialization = tmp_subpath[i].creator->create(dynamic_subcolumn_data->serialization, dynamic_subcolumn_data->type);
-                        }
-
-                        tmp_subpath[i].data = *dynamic_subcolumn_data;
-                        res = std::make_unique<SubstreamData>(ISerialization::createFromPath(tmp_subpath, prefix_len));
-                    }
-                }
-            }
-            subpath[i].visited = true;
-        }
-    };
-
-    ISerialization::EnumerateStreamsSettings settings;
-    settings.position_independent_encoding = false;
-    /// Don't enumerate dynamic subcolumns, they are handled separately.
-    settings.enumerate_dynamic_streams = false;
-    settings.enumerate_virtual_streams = true;
-    settings.array_level = initial_array_level;
-    data.serialization->enumerateStreams(settings, callback_with_data, data);
-
-    if (!res && data.type->hasDynamicSubcolumnsData())
-        return data.type->getDynamicSubcolumnData(subcolumn_name, data, settings.array_level, throw_if_null);
-
-    if (!res && throw_if_null)
-        throw Exception(ErrorCodes::ILLEGAL_COLUMN, "There is no subcolumn {} in type {}", subcolumn_name, data.type->getName());
-
-    return res;
+    return SubcolumnResolution::findSubcolumn(subcolumn_name, data, initial_array_level, throw_if_null, allow_dynamic_subcolumns);
 }
 
-std::unique_ptr<IDataType::SubstreamData> IDataType::getDynamicSubcolumnData(
+std::unique_ptr<IDataType::SubcolumnInfo> IDataType::getDynamicSubcolumnInfo(
     std::string_view /*subcolumn_name*/,
     const SubstreamData & /*data*/,
     size_t /*initial_array_level*/,
     bool throw_if_null) const
 {
     if (throw_if_null)
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method getDynamicSubcolumnData is not implemented for type {}", getName());
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method getDynamicSubcolumnInfo is not implemented for type {}", getName());
     return nullptr;
 }
 
@@ -263,34 +207,68 @@ bool IDataType::hasDynamicSubcolumns() const
 
 DataTypePtr IDataType::tryGetSubcolumnType(std::string_view subcolumn_name) const
 {
-    auto data = SubstreamData(getDefaultSerialization()).withType(getPtr());
-    auto subcolumn_data = getSubcolumnData(subcolumn_name, data, {}, false);
-    return subcolumn_data ? subcolumn_data->type : nullptr;
+    return tryGetSubcolumnType(subcolumn_name, getDefaultSerialization());
+}
+
+DataTypePtr IDataType::tryGetSubcolumnType(std::string_view subcolumn_name, const SerializationPtr & serialization) const
+{
+    auto data = SubstreamData(serialization).withType(getPtr());
+    auto subcolumn_data = getSubcolumnInfo(subcolumn_name, data, {}, false);
+    return subcolumn_data ? subcolumn_data->data.type : nullptr;
 }
 
 DataTypePtr IDataType::getSubcolumnType(std::string_view subcolumn_name) const
 {
     auto data = SubstreamData(getDefaultSerialization()).withType(getPtr());
-    return getSubcolumnData(subcolumn_name, data, {}, true)->type;
+    return getSubcolumnInfo(subcolumn_name, data, {}, true)->data.type;
+}
+
+std::optional<IDataType::SubcolumnInfo> IDataType::tryGetSubcolumnInfo(std::string_view subcolumn_name) const
+{
+    return tryGetSubcolumnInfo(subcolumn_name, getDefaultSerialization());
+}
+
+std::optional<IDataType::SubcolumnInfo> IDataType::tryGetSubcolumnInfo(std::string_view subcolumn_name, const SerializationPtr & serialization) const
+{
+    auto data = SubstreamData(serialization).withType(getPtr());
+    auto info = getSubcolumnInfo(subcolumn_name, data, {}, false);
+    if (!info)
+        return {};
+    return std::move(*info);
 }
 
 ColumnPtr IDataType::tryGetSubcolumn(std::string_view subcolumn_name, const ColumnPtr & column) const
 {
+    if (const auto * column_const = checkAndGetColumn<ColumnConst>(column.get()))
+    {
+        auto subcolumn = tryGetSubcolumn(subcolumn_name, column_const->getDataColumnPtr());
+        if (!subcolumn)
+            return nullptr;
+        return ColumnConst::create(subcolumn, column_const->size());
+    }
+
     auto data = SubstreamData(getSerialization(*getSerializationInfo(*column))).withType(getPtr()).withColumn(column);
-    auto subcolumn_data = getSubcolumnData(subcolumn_name, data, {}, false);
-    return subcolumn_data ? subcolumn_data->column : nullptr;
+    auto subcolumn_data = getSubcolumnInfo(subcolumn_name, data, {}, false);
+    return subcolumn_data ? subcolumn_data->data.column : nullptr;
 }
 
-ColumnPtr IDataType::getSubcolumn(std::string_view subcolumn_name, const ColumnPtr & column) const
+ColumnPtr IDataType::getSubcolumn(std::string_view subcolumn_name, const ColumnPtr & column, size_t initial_array_level) const
 {
+    if (const auto * column_const = checkAndGetColumn<ColumnConst>(column.get()))
+        return ColumnConst::create(getSubcolumn(subcolumn_name, column_const->getDataColumnPtr(), initial_array_level), column_const->size());
+
     auto data = SubstreamData(getSerialization(*getSerializationInfo(*column))).withType(getPtr()).withColumn(column);
-    return getSubcolumnData(subcolumn_name, data, {}, true)->column;
+    auto subcolumn = getSubcolumnInfo(subcolumn_name, data, initial_array_level, true)->data.column;
+    if (!subcolumn)
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Subcolumn {} of type {} cannot be extracted from a column in memory", subcolumn_name, getName());
+    return subcolumn;
 }
 
-SerializationPtr IDataType::getSubcolumnSerialization(std::string_view subcolumn_name, const SerializationPtr & serialization) const
+SerializationPtr IDataType::getSubcolumnSerialization(
+    std::string_view subcolumn_name, const SerializationPtr & serialization, size_t initial_array_level) const
 {
     auto data = SubstreamData(serialization).withType(getPtr());
-    return getSubcolumnData(subcolumn_name, data, {}, true)->serialization;
+    return getSubcolumnInfo(subcolumn_name, data, initial_array_level, true)->data.serialization;
 }
 
 Names IDataType::getSubcolumnNames() const
@@ -299,7 +277,7 @@ Names IDataType::getSubcolumnNames() const
     forEachSubcolumn([&](const auto &, const auto & name, const auto &)
     {
         res.push_back(name);
-    }, SubstreamData(getDefaultSerialization()));
+    }, SubstreamData(getDefaultSerialization()).withType(getPtr()));
     return res;
 }
 
@@ -310,6 +288,12 @@ void IDataType::insertDefaultInto(IColumn & column) const
 
 void IDataType::insertManyDefaultsInto(IColumn & column, size_t n) const
 {
+    if (isDefaultInsertTrivial())
+    {
+        column.insertManyDefaults(n);
+        return;
+    }
+
     column.reserve(column.size() + n);
     for (size_t i = 0; i < n; ++i)
         insertDefaultInto(column);
@@ -332,13 +316,15 @@ MutableSerializationInfoPtr IDataType::createSerializationInfo(const Serializati
 
 SerializationInfoPtr IDataType::getSerializationInfo(const IColumn & column) const
 {
-    if (const auto * column_const = checkAndGetColumn<ColumnConst>(&column))
-        return getSerializationInfo(column_const->getDataColumn());
+    return getSerializationInfo(column, SerializationInfoSettings::enableAllSupportedSerializations());
+}
 
-    /// Enable all supported serialization features when deriving info from an existing column. Since the column
-    /// reflects the actual in-memory state, the serialization info must accept any variant that the column may contain.
-    return std::make_shared<SerializationInfo>(
-        ISerialization::getKindStack(column), SerializationInfoSettings::enableAllSupportedSerializations());
+SerializationInfoPtr IDataType::getSerializationInfo(const IColumn & column, const SerializationInfoSettings & settings) const
+{
+    if (const auto * column_const = checkAndGetColumn<ColumnConst>(&column))
+        return getSerializationInfo(column_const->getDataColumn(), settings);
+
+    return std::make_shared<SerializationInfo>(ISerialization::getKindStack(column), settings);
 }
 
 SerializationPtr IDataType::getDefaultSerialization() const
@@ -353,6 +339,9 @@ SerializationPtr IDataType::getDefaultSerialization() const
 
 SerializationPtr IDataType::wrapSerializationBasedOnKindStack(SerializationPtr serialization, const ISerialization::KindStack & kind_stack, const SerializationInfoSettings & settings) const
 {
+    /// The loop below builds a wrapper for each kind. A stack with a wrong order or a repeat gives wrappers that no reader can unwrap.
+    ISerialization::checkKindStack(kind_stack, ISerialization::KindSet::all());
+
     for (auto kind : kind_stack)
     {
         if (settings.canUseSparseSerialization(*this) && kind == ISerialization::Kind::SPARSE)
@@ -433,6 +422,7 @@ bool isUInt32(TYPE data_type) { return WhichDataType(data_type).isUInt32(); } \
 bool isUInt64(TYPE data_type) { return WhichDataType(data_type).isUInt64(); } \
 bool isUInt128(TYPE data_type) { return WhichDataType(data_type).isUInt128(); } \
 bool isUInt256(TYPE data_type) { return WhichDataType(data_type).isUInt256(); } \
+bool isUInt512(TYPE data_type) { return WhichDataType(data_type).isUInt512(); } \
 bool isNativeUInt(TYPE data_type) { return WhichDataType(data_type).isNativeUInt(); } \
 bool isUInt(TYPE data_type) { return WhichDataType(data_type).isUInt(); } \
 \
@@ -442,6 +432,7 @@ bool isInt32(TYPE data_type) { return WhichDataType(data_type).isInt32(); } \
 bool isInt64(TYPE data_type) { return WhichDataType(data_type).isInt64(); } \
 bool isInt128(TYPE data_type) { return WhichDataType(data_type).isInt128(); } \
 bool isInt256(TYPE data_type) { return WhichDataType(data_type).isInt256(); } \
+bool isInt512(TYPE data_type) { return WhichDataType(data_type).isInt512(); } \
 bool isNativeInt(TYPE data_type) { return WhichDataType(data_type).isNativeInt(); } \
 bool isInt(TYPE data_type) { return WhichDataType(data_type).isInt(); } \
 \
@@ -469,6 +460,7 @@ bool isDateTime(TYPE data_type) { return WhichDataType(data_type).isDateTime(); 
 bool isTime(TYPE data_type) { return WhichDataType(data_type).isTime(); } \
 bool isDateTime64(TYPE data_type) { return WhichDataType(data_type).isDateTime64(); } \
 bool isTime64(TYPE data_type) { return WhichDataType(data_type).isTime64(); } \
+bool isTimeOrTime64(TYPE data_type) { return WhichDataType(data_type).isTimeOrTime64(); } \
 bool isDateTimeOrDateTime64(TYPE data_type) { return WhichDataType(data_type).isDateTimeOrDateTime64(); } \
 bool isDateOrDate32OrDateTimeOrDateTime64(TYPE data_type) { return WhichDataType(data_type).isDateOrDate32OrDateTimeOrDateTime64(); } \
 bool isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64(TYPE data_type) { return WhichDataType(data_type).isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64(); } \

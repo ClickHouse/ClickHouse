@@ -13,6 +13,7 @@
 
 
 #include "Poco/Environment_UNIX.h"
+#include <base/clickhouseGetEnv.h>
 #include "Poco/Exception.h"
 #include "Poco/Buffer.h"
 #include <cstring>
@@ -32,15 +33,14 @@
 namespace Poco {
 
 
-EnvironmentImpl::StringMap EnvironmentImpl::_map;
-FastMutex EnvironmentImpl::_mutex;
+[[clang::no_destroy]] FastMutex EnvironmentImpl::_mutex;
 
 
 std::string EnvironmentImpl::getImpl(const std::string& name)
 {
 	FastMutex::ScopedLock lock(_mutex);
 
-	const char* val = getenv(name.c_str());
+	const char* val = clickhouseGetEnv(name.c_str());
 	if (val)
 		return std::string(val);
 	else
@@ -52,7 +52,7 @@ bool EnvironmentImpl::hasImpl(const std::string& name)
 {
 	FastMutex::ScopedLock lock(_mutex);
 
-	return getenv(name.c_str()) != 0;
+	return clickhouseGetEnv(name.c_str()) != 0;
 }
 
 
@@ -60,11 +60,7 @@ void EnvironmentImpl::setImpl(const std::string& name, const std::string& value)
 {
 	FastMutex::ScopedLock lock(_mutex);
 
-	std::string var = name;
-	var.append("=");
-	var.append(value);
-	std::swap(_map[name], var);
-	if (putenv((char*) _map[name].c_str()))
+	if (setenv(name.c_str(), value.c_str(), 1))
 	{
 		std::string msg = "cannot set environment variable: ";
 		msg.append(name);
@@ -299,6 +295,10 @@ namespace Poco {
 void EnvironmentImpl::nodeIdImpl(NodeId& id)
 {
 	std::memset(&id, 0, sizeof(id));
+#if defined(__EMSCRIPTEN__)
+	// No networking and no ARP in a WebAssembly sandbox; leave the node id zeroed.
+	return;
+#else
 	char name[MAXHOSTNAMELEN];
 	if (gethostname(name, sizeof(name)))
 		return;
@@ -318,6 +318,7 @@ void EnvironmentImpl::nodeIdImpl(NodeId& id)
 	close(s);
 	if (rc < 0) return;
 	std::memcpy(&id, ar.arp_ha.sa_data, sizeof(id));
+#endif
 }
 
 

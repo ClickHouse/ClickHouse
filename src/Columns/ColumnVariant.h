@@ -61,6 +61,7 @@ class ColumnVariant final : public COWHelper<IColumnHelper<ColumnVariant>, Colum
 public:
     using Discriminator = UInt8;
     using Discriminators = PaddedPODArray<Discriminator>;
+    using DiscriminatorsView = PaddedSpan<const Discriminator>;
     using ColumnDiscriminators = ColumnVector<Discriminator>;
     using ColumnOffsets = ColumnVector<Offset>;
 
@@ -171,7 +172,7 @@ public:
 
     size_t size() const override
     {
-        return offsets->size();
+        return getOffsets().size();
     }
 
     Field operator[](size_t n) const override;
@@ -180,7 +181,9 @@ public:
 
     bool isDefaultAt(size_t n) const override;
     bool isNullAt(size_t n) const override;
+    bool hasOnlyTypeDefaults() const override;
     std::string_view getDataAt(size_t n) const override;
+    bool supportsGetDataAt() const override { return false; }
 
     void insertData(const char * pos, size_t length) override;
     void insert(const Field & x) override;
@@ -215,10 +218,29 @@ public:
     void insertDefault() override;
     void insertManyDefaults(size_t length) override;
 
+    /// Insert a default value (NULL) if the column has exactly `expected_size` rows.
+    void ALWAYS_INLINE insertDefaultIfSizeIs(size_t expected_size)
+    {
+        auto & offsets_data = getOffsets();
+        if (offsets_data.size() != expected_size)
+            return;
+
+        auto & local_discriminators_data = getLocalDiscriminators();
+        local_discriminators_data.push_back(NULL_DISCRIMINATOR);
+        try
+        {
+            offsets_data.emplace_back();
+        }
+        catch (...)
+        {
+            local_discriminators_data.pop_back();
+            throw;
+        }
+    }
+
     void popBack(size_t n) override;
     std::string_view serializeValueIntoArena(size_t n, Arena & arena, char const *& begin, const IColumn::SerializationSettings * settings) const override;
     void deserializeAndInsertFromArena(ReadBuffer & in, const IColumn::SerializationSettings * settings) override;
-    void skipSerializedInArena(ReadBuffer & in) const override;
     char * serializeValueIntoMemory(size_t n, char * memory, const IColumn::SerializationSettings * settings) const override;
     std::optional<size_t> getSerializedValueSize(size_t n, const IColumn::SerializationSettings * settings) const override;
 
@@ -226,15 +248,15 @@ public:
     void updateHashWithValueRange(size_t begin, size_t end, SipHash & hash) const override;
     void computeHashInto(size_t row_begin, size_t row_end, UInt32 * hash_out, bool initial) const override;
     void updateHashFast(SipHash & hash) const override;
-    ColumnPtr filter(const Filter & filt, ssize_t result_size_hint) const override;
-    void filter(const Filter & filt) override;
-    void expand(const Filter & mask, bool inverted) override;
-    ColumnPtr permute(const Permutation & perm, size_t limit) const override;
+    ColumnPtr filter(FilterView filt, ssize_t result_size_hint) const override;
+    void filter(FilterView filt) override;
+    void expand(FilterView mask, bool inverted) override;
+    ColumnPtr permute(PermutationView perm, size_t limit) const override;
     ColumnPtr index(const IColumn & indexes, size_t limit) const override;
     template <typename Type>
-    ColumnPtr indexImpl(const PaddedPODArray<Type> & indexes, size_t limit) const;
-    ColumnPtr replicate(const Offsets & replicate_offsets) const override;
-    VectorWithMemoryTracking<MutableColumnPtr> scatter(size_t num_columns, const Selector & selector) const override;
+    ColumnPtr indexImpl(PaddedSpan<const Type> indexes, size_t limit) const;
+    ColumnPtr replicate(OffsetsView replicate_offsets) const override;
+    VectorWithMemoryTracking<MutableColumnPtr> scatter(size_t num_columns, SelectorView selector) const override;
 #if !defined(DEBUG_OR_SANITIZER_BUILD)
     int compareAt(size_t n, size_t m, const IColumn & rhs, int nan_direction_hint) const override;
 #else
@@ -262,14 +284,10 @@ public:
     void rollback(const ColumnCheckpoint & checkpoint) override;
     void forEachMutableSubcolumn(MutableColumnCallback callback) override;
     void forEachMutableSubcolumnRecursively(RecursiveMutableColumnCallback callback) override;
+    ColumnPlanes getPlanes() const override;
     void forEachSubcolumn(ColumnCallback callback) const override;
     void forEachSubcolumnRecursively(RecursiveColumnCallback callback) const override;
 
-    /// Variant columns pair variant sub-columns with DataTypeVariant's sorted type list.
-    /// The default convertToFullIfNeeded recurses into sub-columns and strips LowCardinality
-    /// from variant columns, but cannot update the corresponding DataTypeVariant, creating
-    /// column/type position mismatches. Override to skip recursion.
-    [[nodiscard]] IColumn::Ptr convertToFullIfNeeded() const override { return getPtr(); }
     bool structureEquals(const IColumn & rhs) const override;
     ColumnPtr compress(bool force_compression) const override;
     double getRatioOfDefaultRows(double sample_ratio) const override;
@@ -297,7 +315,7 @@ public:
     const ColumnPtr & getLocalDiscriminatorsPtr() const { return local_discriminators; }
     ColumnPtr & getLocalDiscriminatorsPtr() { return local_discriminators; }
 
-    const Discriminators & ALWAYS_INLINE getLocalDiscriminators() const { return assert_cast<const ColumnDiscriminators &>(*local_discriminators).getData(); }
+    DiscriminatorsView ALWAYS_INLINE getLocalDiscriminators() const { return assert_cast<const ColumnDiscriminators &>(*local_discriminators).getData(); }
     Discriminators & ALWAYS_INLINE getLocalDiscriminators() { return assert_cast<ColumnDiscriminators &>(*local_discriminators).getData(); }
 
     const IColumn & getOffsetsColumn() const { return *offsets; }
@@ -306,7 +324,7 @@ public:
     const ColumnPtr & getOffsetsPtr() const { return offsets; }
     ColumnPtr & getOffsetsPtr() { return offsets; }
 
-    const Offsets & ALWAYS_INLINE getOffsets() const { return assert_cast<const ColumnOffsets &>(*offsets).getData(); }
+    OffsetsView ALWAYS_INLINE getOffsets() const { return assert_cast<const ColumnOffsets &>(*offsets).getData(); }
     Offsets & ALWAYS_INLINE getOffsets() { return assert_cast<ColumnOffsets &>(*offsets).getData(); }
 
     size_t getNumVariants() const { return variants.size(); }
@@ -344,10 +362,10 @@ public:
     /// Apply null map to a Variant column.
     /// Replace corresponding discriminators with NULL_DISCRIMINATOR
     /// and filter out rows in variants if needed.
-    void applyNullMap(const ColumnVector<UInt8>::Container & null_map);
+    void applyNullMap(ColumnVector<UInt8>::ContainerView null_map);
     /// When `offset` is given, `null_map` covers the suffix `[offset, size())`: the affected range must end
     /// at the last row. Otherwise `null_map` must cover the whole column.
-    void applyNegatedNullMap(const ColumnVector<UInt8>::Container & null_map, size_t offset = 0);
+    void applyNegatedNullMap(ColumnVector<UInt8>::ContainerView null_map, size_t offset = 0);
 
     /// Create a null map column from the discriminators: 1 for NULL_DISCRIMINATOR rows, 0 otherwise.
     ColumnPtr createNullMap() const;
@@ -365,7 +383,7 @@ public:
     bool hasStatistics() const override;
     void takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<ColumnPtr> & source_columns) override;
 
-    void validateState() const;
+    void validateState(bool allow_logical_error = true) const;
 
 private:
     void insertFromImpl(const IColumn & src_, size_t n, const VectorWithMemoryTracking<ColumnVariant::Discriminator> * global_discriminators_mapping);
@@ -378,7 +396,7 @@ private:
     /// When `offset` is given, `null_map` covers the suffix `[offset, size())` (the range must end at the
     /// last row); otherwise it must cover the whole column.
     template <bool inverted>
-    void applyNullMapImpl(const ColumnVector<UInt8>::Container & null_map, size_t offset = 0);
+    void applyNullMapImpl(ColumnVector<UInt8>::ContainerView null_map, size_t offset = 0);
 
     WrappedPtr local_discriminators;
     WrappedPtr offsets;

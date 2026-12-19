@@ -9,6 +9,7 @@ namespace BuzzHouse
 
 enum class DumpOracleStrategy
 {
+    DO_NOTHING = 0,
     REINSERT_TABLE = 1,
     OPTIMIZE = 2,
     REATTACH = 3,
@@ -21,7 +22,8 @@ enum class DumpOracleStrategy
     REPLACE_PARTITION = 10,
     ALTER_COLUMN = 11,
     ALTER_TABLE = 12,
-    TRUNCATE_COUNT = 13
+    TRUNCATE_COUNT = 13,
+    MUTATION_BURST = 14
 };
 
 enum class OracleCombination
@@ -43,7 +45,7 @@ struct MatchHandler
 class QueryOracle
 {
 private:
-    static const std::vector<std::vector<OutFormat>> oracleFormats;
+    static const DB::Strings oracleFormats;
     FuzzConfig & fc;
     const std::filesystem::path qcfile;
     const std::filesystem::path qsfile;
@@ -51,8 +53,8 @@ private:
 
     MD5Impl md5_hash1;
     MD5Impl md5_hash2;
-    Poco::DigestEngine::Digest first_digest;
-    Poco::DigestEngine::Digest second_digest;
+    DB::MD5Hasher::Digest first_digest{};
+    DB::MD5Hasher::Digest second_digest{};
     PerformanceResult res1;
     PerformanceResult res2;
 
@@ -70,8 +72,19 @@ private:
     std::unordered_set<String> found_tables;
     DB::Strings nsettings;
 
+    /// Generator state guards for the oracles, nested to get the `StatementGenerator` friendship
+    class OracleGenerationScope;
+    class NoAggregatesScope;
+
+    static void finishSettings(SettingValues * svs);
+    static void generateTruePredicate(RandomGenerator & rg, StatementGenerator & gen, Expr * expr);
+    static void addOrderedTableDumpColumns(
+        RandomGenerator & rg, StatementGenerator & gen, const std::unordered_map<String, SQLColumn> & cols, SelectStatementCore * ssc);
+    /// Sets the format and the truncated `qcfile` output, removing any previous file
+    void setOracleOutFile(TopSelect * ts, const String & format) const;
     void iterateQuery(google::protobuf::Message & message, const std::vector<MatchHandler> & rules);
     void insertOnTableOrCluster(RandomGenerator & rg, StatementGenerator & gen, const SQLTable & t, bool peer, TableOrFunction * tof) const;
+    void selectFromTableOrMerge(RandomGenerator & rg, StatementGenerator & gen, const SQLTable & t, TableOrFunction * tof) const;
     void generateExportQuery(RandomGenerator & rg, StatementGenerator & gen, bool test_content, const SQLTable & t, SQLQuery & sq2);
     void
     generateImportQuery(RandomGenerator & rg, StatementGenerator & gen, const SQLTable & t, const SQLQuery & sq2, SQLQuery & sq4) const;

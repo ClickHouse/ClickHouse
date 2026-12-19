@@ -1,6 +1,5 @@
 #include <Formats/PNGTerminalOutput.h>
-
-#if USE_LIBPNG && USE_BASE64
+#include <base/clickhouseGetEnv.h>
 
 #include <algorithm>
 #include <array>
@@ -9,11 +8,11 @@
 #include <string>
 #include <vector>
 
-#include <libbase64.h>
 
 #include <IO/Base64WriteBuffer.h>
 #include <IO/WriteBuffer.h>
 #include <IO/WriteHelpers.h>
+#include <Common/Base64Codec.h>
 #include <Common/Exception.h>
 #include <Common/StringUtils.h>
 #include <Common/StringWithMemoryTracking.h>
@@ -29,7 +28,7 @@ namespace ErrorCodes
 
 namespace
 {
-    /// libpng-encoded payloads are sent to the terminal in base64; Kitty requires chunks of at most 4096 bytes.
+    /// The encoded PNG is sent to the terminal in base64; Kitty requires chunks of at most 4096 bytes.
     constexpr size_t KITTY_CHUNK_SIZE = 4096;
 
     /// Number of levels per color channel in the fixed Sixel palette (6 levels -> 6*6*6 = 216 colors).
@@ -40,13 +39,13 @@ namespace
 
     bool envEquals(const char * name, const char * value)
     {
-        const char * actual = std::getenv(name); // NOLINT(concurrency-mt-unsafe): terminal detection happens once at output time.
+        const char * actual = clickhouseGetEnv(name);
         return actual != nullptr && 0 == std::strcmp(actual, value);
     }
 
     bool envIsSet(const char * name)
     {
-        return std::getenv(name) != nullptr; // NOLINT(concurrency-mt-unsafe): terminal detection happens once at output time.
+        return clickhouseGetEnv(name) != nullptr;
     }
 
     bool detectITerm()
@@ -67,7 +66,7 @@ namespace
     {
         /// There is no reliable environment-only way to detect Sixel support, so this is best-effort
         /// for a few terminals that are known to support it and advertise themselves via `TERM`.
-        const char * term = std::getenv("TERM"); // NOLINT(concurrency-mt-unsafe): terminal detection happens once at output time.
+        const char * term = clickhouseGetEnv("TERM");
         if (term == nullptr)
             return false;
         std::string_view t(term);
@@ -152,8 +151,7 @@ void writeImageKitty(WriteBuffer & out, std::string_view png)
     /// of KITTY_CHUNK_SIZE / 4 * 3 input bytes encodes to exactly KITTY_CHUNK_SIZE base64 bytes. Every block but
     /// the last is a multiple of 3 bytes, so each is encoded independently with no carry between chunks.
     static constexpr size_t INPUT_CHUNK_SIZE = KITTY_CHUNK_SIZE / 4 * 3;
-    /// A full input block encodes to exactly KITTY_CHUNK_SIZE base64 bytes; the extra bytes are slack that
-    /// libbase64 asks callers to leave past the 4/3 output size.
+    /// A full input block encodes to exactly KITTY_CHUNK_SIZE base64 bytes; the extra bytes are slack.
     char encoded[KITTY_CHUNK_SIZE + 16];
     size_t offset = 0;
     bool first = true;
@@ -170,8 +168,7 @@ void writeImageKitty(WriteBuffer & out, std::string_view png)
         writeChar(last ? '0' : '1', out);
         writeChar(';', out);
 
-        size_t encoded_size = 0;
-        base64_encode(png.data() + offset, len, encoded, &encoded_size, 0);
+        const size_t encoded_size = Base64::encode(png.data() + offset, len, encoded, Base64::Variant::Normal);
         out.write(encoded, encoded_size);
 
         writeCString("\033\\", out);
@@ -312,5 +309,3 @@ void writeImageSixel(WriteBuffer & out, const UInt8 * pixels, size_t width, size
 }
 
 }
-
-#endif

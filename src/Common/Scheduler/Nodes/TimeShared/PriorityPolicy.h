@@ -38,11 +38,7 @@ class PriorityPolicy final : public ITimeSharedNode
     };
 
 public:
-    explicit PriorityPolicy(EventQueue & event_queue_, const Poco::Util::AbstractConfiguration & config = emptyConfig(), const String & config_prefix = {})
-        : ITimeSharedNode(event_queue_, config, config_prefix)
-    {}
-
-    explicit PriorityPolicy(EventQueue & event_queue_, const SchedulerNodeInfo & node_info)
+    explicit PriorityPolicy(EventQueue & event_queue_, const SchedulerNodeInfo & node_info = {})
         : ITimeSharedNode(event_queue_, node_info)
     {}
 
@@ -55,25 +51,16 @@ public:
 
     std::string_view getTypeName() const override { return "priority"; }
 
-    bool equals(ISchedulerNode * other) override
-    {
-        if (!ISchedulerNode::equals(other))
-            return false;
-        if (auto * _ = dynamic_cast<PriorityPolicy *>(other))
-            return true;
-        return false;
-    }
-
     void attachChild(const SchedulerNodePtr & child_base) override
     {
         TimeSharedNodePtr child = std::static_pointer_cast<ITimeSharedNode>(child_base);
 
         // Take ownership
         chassert(child->parent == nullptr);
-        if (auto [it, inserted] = children.emplace(child->basename, child); !inserted)
+        if (auto [it, inserted] = children.emplace(child.get(), child); !inserted)
             throw Exception(
                 ErrorCodes::INVALID_SCHEDULER_NODE,
-                "Can't add another child with the same path: {}",
+                "Can't add the same scheduler node twice: {}",
                 it->second->getPath());
 
         // Attach
@@ -86,7 +73,7 @@ public:
 
     void removeChild(ISchedulerNode * child) override
     {
-        if (auto iter = children.find(child->basename); iter != children.end())
+        if (auto iter = children.find(child); iter != children.end())
         {
             SchedulerNodePtr removed = iter->second;
 
@@ -98,6 +85,8 @@ public:
                     items.erase(i);
                     // Element was removed from inside of heap -- heap must be rebuilt
                     std::make_heap(items.begin(), items.end());
+                    if (items.empty())
+                        flushThroughputOnDeactivation();
                     break;
                 }
             }
@@ -112,8 +101,11 @@ public:
 
     ISchedulerNode * getChild(const String & child_name) override
     {
-        if (auto iter = children.find(child_name); iter != children.end())
-            return iter->second.get();
+        for (const auto & [node, _] : children)
+        {
+            if (node->basename == child_name)
+                return node;
+        }
         return nullptr;
     }
 
@@ -123,7 +115,10 @@ public:
         while (true)
         {
             if (items.empty())
+            {
+                flushThroughputOnDeactivation();
                 return {nullptr, false};
+            }
 
             // Capture child info before potentially removing from heap
             ITimeSharedNode * front_child = items.front().child;
@@ -138,14 +133,14 @@ public:
                 std::pop_heap(items.begin(), items.end());
                 items.pop_back();
                 if (items.empty())
-                    busy_periods++;
+                    incrementCounter(busy_periods);
             }
 
             if (request)
             {
                 SCHED_DBG("{} -- dequeue(child={}, cost={}, priority={})",
                     getPath(), front_child->basename, request->cost, front_priority.value);
-                incrementDequeued(request->cost);
+                incrementDequeued(request->cost, isActive());
                 return {request, isActive()};
             }
         }
@@ -175,7 +170,8 @@ private:
     std::vector<Item> items;
 
     /// All children with ownership
-    std::unordered_map<String, TimeSharedNodePtr> children; // basename -> child
+    /// Keyed by node, not by name: a workload may have the same name as an internal node next to it (e.g. `p1_fair`)
+    std::unordered_map<ISchedulerNode *, TimeSharedNodePtr> children;
 };
 
 }
