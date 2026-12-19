@@ -20,7 +20,7 @@ namespace Setting
     extern const SettingsUInt64 adaptive_aggregator_freeze_threshold;
     extern const SettingsUInt64 adaptive_aggregator_freeze_threshold_bytes;
     extern const SettingsBool adaptive_aggregator_disable_thaw;
-    extern const SettingsBool adaptive_aggregator_combine_arg_min_max;
+    extern const SettingsBool adaptive_aggregator_combine_rows;
     extern const SettingsBool aggregate_functions_skip_nan;
     extern const SettingsBool collect_hash_table_stats_during_aggregation;
     extern const SettingsBool compile_aggregate_expressions;
@@ -153,7 +153,7 @@ Aggregator::Params getAggregatorParams(const ContextPtr & query_context, const N
         settings[Setting::adaptive_aggregator_freeze_threshold],
         settings[Setting::adaptive_aggregator_freeze_threshold_bytes],
         settings[Setting::adaptive_aggregator_disable_thaw],
-        settings[Setting::adaptive_aggregator_combine_arg_min_max],
+        settings[Setting::adaptive_aggregator_combine_rows],
         settings[Setting::use_aggregation_memory_tracker]);
 }
 
