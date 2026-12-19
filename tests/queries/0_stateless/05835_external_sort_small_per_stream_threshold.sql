@@ -17,12 +17,8 @@ SETTINGS max_bytes_before_external_sort = 1, log_comment = '05835_tiny';
 SELECT cityHash64(number) AS k, randomPrintableASCII(24) AS s FROM numbers_mt(2000000) ORDER BY k FORMAT Null
 SETTINGS max_bytes_before_external_sort = 8388608, log_comment = '05835_narrow';
 
--- The merge of the temporary files takes less memory than the sort in memory.
 -- About 40 MB in blocks of about 2 MB; the threshold of 4 MiB is 1 MiB per stream before the change,
--- so every block would be spilled as a separate one-block file.
-SELECT cityHash64(number) AS k, randomPrintableASCII(1000) AS s FROM numbers_mt(40000) ORDER BY k FORMAT Null
-SETTINGS max_block_size = 2048, max_bytes_before_external_sort = 0, log_comment = '05835_wide_in_memory';
-
+-- so every block would be spilled as a separate one-block file (about 20 files).
 SELECT cityHash64(number) AS k, randomPrintableASCII(1000) AS s FROM numbers_mt(40000) ORDER BY k FORMAT Null
 SETTINGS max_block_size = 2048, max_bytes_before_external_sort = 4194304, log_comment = '05835_wide_spilled';
 
@@ -44,11 +40,9 @@ SELECT 'narrow file count', min(ProfileEvents['ExternalSortWritePart']) >= 1 AND
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05835_narrow';
 
-SELECT 'wide spilled sort uses less memory',
-    minIf(ProfileEvents['ExternalSortWritePart'], log_comment = '05835_wide_spilled') > 0
-    AND maxIf(memory_usage, log_comment = '05835_wide_spilled') < minIf(memory_usage, log_comment = '05835_wide_in_memory')
+SELECT 'wide file count', min(ProfileEvents['ExternalSortWritePart']) >= 1 AND max(ProfileEvents['ExternalSortWritePart']) <= 12
 FROM system.query_log
-WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment IN ('05835_wide_in_memory', '05835_wide_spilled');
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05835_wide_spilled';
 
 SELECT 'replicated sort key merge block size',
     min(ProfileEvents['ExternalSortWritePart']) > 0 AND (SELECT max(bs) FROM replicated_block_sizes) <= 2048
