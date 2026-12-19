@@ -268,9 +268,15 @@ MemorySourceDefaults::analyzeDefault(const String & column_name, const ContextPt
     /// The inputs that `evaluateMissingDefaults` follows.
     RequiredSourceColumnsVisitor::Data required_columns;
     RequiredSourceColumnsVisitor(required_columns).visit(column_default->expression);
+    const auto options = GetColumnsOptions(GetColumnsOptions::AllPhysical).withSubcolumns();
     for (const auto & name : required_columns.requiredColumns())
-        if (columns.hasDefault(name))
-            dependencies.columns_with_default.push_back(name);
+    {
+        /// A subcolumn (`t.a`) is evaluated from the default of its column.
+        const auto column = storage_snapshot->tryGetColumn(options, name);
+        String name_in_storage = column ? column->getNameInStorage() : name;
+        if (columns.hasDefault(name_in_storage))
+            dependencies.columns_with_default.push_back(std::move(name_in_storage));
+    }
 
     return dependencies;
 }
