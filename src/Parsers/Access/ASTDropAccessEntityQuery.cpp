@@ -1,7 +1,7 @@
 #include <Parsers/Access/ASTDropAccessEntityQuery.h>
 #include <Parsers/Access/ASTRowPolicyName.h>
 #include <Parsers/Access/ASTUserNameWithHost.h>
-#include <Access/MaskingPolicy.h>
+#include <Access/Common/MaskingPolicyDefs.h>
 #include <Common/quoteString.h>
 #include <IO/Operators.h>
 

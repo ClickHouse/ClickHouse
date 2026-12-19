@@ -1,6 +1,5 @@
 #include <Common/StringUtils.h>
 #include <IO/ReadHelpers.h>
-#include <Access/IAccessStorage.h>
 #include <Parsers/ASTIdentifier_fwd.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/Access/ASTCreateQuotaQuery.h>

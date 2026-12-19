@@ -1,4 +1,3 @@
-#include <Access/IAccessStorage.h>
 #include <Parsers/Access/ParserMoveAccessEntityQuery.h>
 #include <Parsers/Access/ASTMoveAccessEntityQuery.h>
 #include <Parsers/Access/ParserRowPolicyName.h>

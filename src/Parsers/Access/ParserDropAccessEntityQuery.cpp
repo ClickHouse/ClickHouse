@@ -1,5 +1,4 @@
-#include <Access/IAccessStorage.h>
-#include <Access/MaskingPolicy.h>
+#include <Access/Common/MaskingPolicyDefs.h>
 #include <Parsers/Access/ParserDropAccessEntityQuery.h>
 #include <Parsers/Access/ASTDropAccessEntityQuery.h>
 #include <Parsers/Access/ParserRowPolicyName.h>

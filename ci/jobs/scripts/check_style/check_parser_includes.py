@@ -53,17 +53,7 @@ ALLOWED = (
 # or move the plain declaration it needs (an enum, a plain struct) to where the parser may see it.
 # Groups are separated by an empty line so that two changes removing different groups do not conflict.
 EXCEPTIONS = {
-    ("src/Parsers/Access/ParserCreateMaskingPolicyQuery.cpp", "Access/IAccessStorage.h"),
-    ("src/Parsers/Access/ParserCreateQuotaQuery.cpp", "Access/IAccessStorage.h"),
-    ("src/Parsers/Access/ParserCreateRoleQuery.cpp", "Access/IAccessStorage.h"),
-    ("src/Parsers/Access/ParserCreateRowPolicyQuery.cpp", "Access/IAccessStorage.h"),
-    ("src/Parsers/Access/ParserCreateSettingsProfileQuery.cpp", "Access/IAccessStorage.h"),
-    ("src/Parsers/Access/ParserCreateUserQuery.cpp", "Access/IAccessStorage.h"),
-    ("src/Parsers/Access/ParserDropAccessEntityQuery.cpp", "Access/IAccessStorage.h"),
-    ("src/Parsers/Access/ParserMoveAccessEntityQuery.cpp", "Access/IAccessStorage.h"),
 
-    ("src/Parsers/Access/ASTDropAccessEntityQuery.cpp", "Access/MaskingPolicy.h"),
-    ("src/Parsers/Access/ParserDropAccessEntityQuery.cpp", "Access/MaskingPolicy.h"),
 
     ("src/Parsers/Kusto/KQLFunctions.cpp", "AggregateFunctions/AggregateFunctionFactory.h"),
 

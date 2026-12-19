@@ -10,7 +10,6 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTAssignment.h>
 #include <Parsers/CommonParsers.h>
-#include <Access/IAccessStorage.h>
 #include <Common/MapWithMemoryTracking.h>
 
 #include <limits>
