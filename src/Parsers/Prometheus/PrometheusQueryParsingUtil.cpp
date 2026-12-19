@@ -478,16 +478,27 @@ namespace
 
             ReadBufferFromString buf(str);
 
+            /// Reading into `T` would allow only `max_precision<T> - scale` integer digits, e.g. 9 for DateTime64(9).
+            Decimal128 value;
             UInt32 target_scale = scale;
-            if (!tryReadDecimalText(buf, result, DecimalUtils::max_precision<T>, target_scale))
+            if (!tryReadDecimalText(buf, value, DecimalUtils::max_precision<Decimal128>, target_scale))
             {
                 setErrorMessage(error_message, "Cannot parse {} {}", getTypeName<T>(), quoteString(str));
                 setErrorPos(error_pos, 0);
                 return false;
             }
 
-            /// tryReadDecimalText() has already checked for overflow.
-            result *= DecimalUtils::scaleMultiplier<Decimal64>(target_scale);
+            /// tryReadDecimalText() has already checked that the scaled value fits Decimal128.
+            value *= DecimalUtils::scaleMultiplier<Decimal128>(target_scale);
+
+            if (value.value < std::numeric_limits<typename T::NativeType>::min() || value.value > std::numeric_limits<typename T::NativeType>::max())
+            {
+                setErrorMessage(error_message, "Cannot parse {} {}: Overflow, the number is too big", getTypeName<T>(), quoteString(input));
+                setErrorPos(error_pos, 0);
+                return false;
+            }
+
+            result.value = static_cast<typename T::NativeType>(value.value);
         }
         else
         {
