@@ -19,6 +19,8 @@
 
 
 #include <cstdlib>
+#include <string>
+#include <vector>
 #include <openssl/ssl.h>
 #include "Poco/AutoPtr.h"
 #include "Poco/Net/NetSSL.h"
@@ -47,14 +49,14 @@ namespace Net
 
         enum Usage
         {
-            CLIENT_USE, /// Context is used by a client.
-            SERVER_USE, /// Context is used by a server.
-            TLSV1_CLIENT_USE, /// Context is used by a client requiring TLSv1.
-            TLSV1_SERVER_USE, /// Context is used by a server requiring TLSv1.
-            TLSV1_1_CLIENT_USE, /// Context is used by a client requiring TLSv1.1 (OpenSSL 1.0.0 or newer).
-            TLSV1_1_SERVER_USE, /// Context is used by a server requiring TLSv1.1 (OpenSSL 1.0.0 or newer).
-            TLSV1_2_CLIENT_USE, /// Context is used by a client requiring TLSv1.2 (OpenSSL 1.0.1 or newer).
-            TLSV1_2_SERVER_USE /// Context is used by a server requiring TLSv1.2 (OpenSSL 1.0.1 or newer).
+            CLIENT_USE, /// Context is used by a client. The minimum protocol version is TLSv1.2.
+            SERVER_USE, /// Context is used by a server. The minimum protocol version is TLSv1.2.
+            TLSV1_CLIENT_USE, /// Context is used by a client requiring TLSv1 or newer.
+            TLSV1_SERVER_USE, /// Context is used by a server requiring TLSv1 or newer.
+            TLSV1_1_CLIENT_USE, /// Context is used by a client requiring TLSv1.1 or newer.
+            TLSV1_1_SERVER_USE, /// Context is used by a server requiring TLSv1.1 or newer.
+            TLSV1_2_CLIENT_USE, /// Context is used by a client requiring TLSv1.2 or newer.
+            TLSV1_2_SERVER_USE /// Context is used by a server requiring TLSv1.2 or newer.
         };
 
         enum VerificationMode
@@ -339,6 +341,10 @@ namespace Net
         /// preferences.
 
         const CAPaths & getCAPaths();
+
+        static std::vector<std::string> defaultCAProbeLocations();
+        /// The well-known trust store locations that are probed, in order, when the
+        /// OpenSSL default file and directory are missing or contain no certificates.
 
     private:
         void init(const Params & params);

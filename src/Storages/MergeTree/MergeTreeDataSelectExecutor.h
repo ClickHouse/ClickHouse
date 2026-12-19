@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QueryPipeline/SizeLimits.h>
 #include <Storages/MergeTree/ConditionTemplate.h>
 #include <Storages/MergeTree/MergeTreeReadTask.h>
 #include <Storages/SelectQueryInfo.h>
@@ -143,6 +144,7 @@ public:
     static std::pair<MarkRanges, RangesInDataPartReadHints> filterMarksUsingIndex(
         MergeTreeIndexPtr index_helper,
         MergeTreeIndexConditionPtr condition,
+        const IndexReadTask * index_read_task,
         const KeyCondition * key_condition_rpn_template,
         const MergeTreeDataPartInfoForReaderPtr & part_info,
         const MarkRanges & ranges,
@@ -153,6 +155,7 @@ public:
         VectorSimilarityIndexCache * vector_similarity_index_cache,
         bool use_skip_indexes_for_disjunctions,
         PartialDisjunctionResult & partial_disjunction_result,
+        const QueryStatusPtr & query_status,
         LoggerPtr log);
 
     static MergeTreeIndexBulkGranulesMinMaxPtr getMinMaxIndexGranules(
@@ -246,12 +249,15 @@ public:
     /// If possible, filter using expression on virtual columns.
     /// Example: SELECT count() FROM table WHERE _part = 'part_name'
     /// If expression found, return a set with allowed part names (std::nullopt otherwise).
+    /// `keep_set_elements_within_limits`: a set from a subquery in the predicate keeps its elements, see
+    /// `VirtualColumnUtils::buildSetsForDAG`.
     static std::optional<std::unordered_set<String>> filterPartsByVirtualColumns(
         const StorageMetadataPtr & metadata_snapshot,
         const MergeTreeData & data,
         const RangesInDataParts & parts,
         const ActionsDAG::Node * predicate,
-        ContextPtr context);
+        ContextPtr context,
+        const std::optional<SizeLimits> & keep_set_elements_within_limits = {});
 
     /// Loading statistics costs a few reads per data part, so they pay off only for a read of at least
     /// `min_marks_per_part` marks for each part whose statistics are not in memory yet.
@@ -299,7 +305,8 @@ public:
     /// Parts whose statistics are in memory are always pruned. Loading statistics costs a few reads per part,
     /// so the other parts are not pruned if `key_condition` leaves fewer than `min_marks_per_part_to_load_statistics`
     /// marks to read in them per part (see `getMinMarksToLoadStatistics` and `hasFewerMarksToReadThan`).
-    /// If `deferred_parts` is not nullptr, the parts left unpruned for that reason are written to it.
+    /// If `deferred_parts` is not nullptr, the parts left unpruned for that reason are written to it,
+    /// and the columns whose statistics pruning them would load to `deferred_statistics_columns`.
     static RangesInDataParts filterPartsByStatistics(
         const RangesInDataParts & parts,
         const StorageMetadataPtr & metadata_snapshot,
@@ -310,7 +317,8 @@ public:
         const ContextPtr & context,
         LoggerPtr log,
         ReadFromMergeTree::IndexStats & index_stats,
-        RangesInDataParts * deferred_parts = nullptr);
+        RangesInDataParts * deferred_parts = nullptr,
+        NameSet * deferred_statistics_columns = nullptr);
 
     struct IndexAnalysisContext
     {
@@ -319,6 +327,7 @@ public:
         const SelectQueryInfo & query_info;
         const ContextPtr & context;
         const ReadFromMergeTree::Indexes & indexes;
+        const IndexReadTasks & index_read_tasks;
         const std::optional<TopKFilterInfo> & top_k_filter_info;
         const MergeTreeReaderSettings & reader_settings;
         LoggerPtr log;
@@ -385,6 +394,8 @@ public:
         bool stop_at_first_match = false;
 
         const UsefulSkipIndexes & skip_indexes;
+        /// The read tasks of the indexes whose virtual columns the query reads, by index name.
+        const IndexReadTasks & index_read_tasks;
         const ConditionTemplate<KeyCondition> * key_condition_rpn_template = nullptr;
         /// The result of `useSkipIndexesForDisjunctions`.
         bool use_skip_indexes_for_disjunctions = false;
@@ -393,6 +404,7 @@ public:
         MarkCache * mark_cache = nullptr;
         UncompressedCache * uncompressed_cache = nullptr;
         VectorSimilarityIndexCache * vector_similarity_index_cache = nullptr;
+        QueryStatusPtr query_status;
     };
 
     /// References into the caller's per-part state.

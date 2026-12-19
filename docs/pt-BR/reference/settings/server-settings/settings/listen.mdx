@@ -12,20 +12,20 @@ import SettingsInfoBlock from "/snippets/pt-BR/components/SettingsInfoBlock/Sett
 
 Essas configurações definem o servidor do ClickHouse e são geradas automaticamente a partir do código-fonte do ClickHouse.
 
-<div id="listen_backlog">
-  ## listen_backlog
-</div>
+## listen_backlog {#listen_backlog}
 
 <SettingsInfoBlock type="UInt32" default_value="4096" changeable_without_restart="No" />
 
 Backlog (tamanho da fila de conexões pendentes) do socket de escuta. O valor padrão de `<4096>` é o mesmo que o do Linux 5.4+).
+
+Também limita as conexões aceitas por cada listener que aguardam uma das threads de conexão definidas por `max_connections`: quando esse número de conexões estiver aguardando, o listener passa a recusar novas conexões.
 
 Normalmente, esse valor não precisa ser alterado, porque:
 
 * O valor padrão é grande o suficiente,
 * Para aceitar conexões de clientes, o servidor tem uma thread separada.
 
-Portanto, mesmo que você tenha `<TcpExtListenOverflows>` (de `<nstat>`) diferente de zero e esse contador aumente no servidor ClickHouse, isso não significa que esse valor precise ser aumentado, porque:
+Portanto, mesmo que você tenha `<TcpExtListenOverflows>` (de `<nstat>`) diferente de zero e esse contador aumente no Servidor do ClickHouse, isso não significa que esse valor precise ser aumentado, porque:
 
 * Normalmente, se `<4096>` não for suficiente, isso indica algum problema interno de scaling do ClickHouse, então é melhor relatar um issue.
 * Isso não significa que o servidor conseguirá lidar com mais conexões depois (e, mesmo que conseguisse, nesse momento os clientes podem já ter ido embora ou sido desconectados).
@@ -36,9 +36,7 @@ Portanto, mesmo que você tenha `<TcpExtListenOverflows>` (de `<nstat>`) diferen
 <listen_backlog>4096</listen_backlog>
 ```
 
-<div id="listen_host">
-  ## listen_host
-</div>
+## listen_host {#listen_host}
 
 Restrição aos hosts de onde as solicitações podem vir. Se você quiser que o servidor responda em todos eles, especifique `::`.
 
@@ -49,9 +47,7 @@ Exemplos:
 <listen_host>127.0.0.1</listen_host>
 ```
 
-<div id="listen_reuse_port">
-  ## listen_reuse_port
-</div>
+## listen_reuse_port {#listen_reuse_port}
 
 <SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />
 
@@ -63,9 +59,7 @@ Permite que vários servidores escutem no mesmo endereço:porta. As solicitaçõ
 <listen_reuse_port>0</listen_reuse_port>
 ```
 
-<div id="listen_try">
-  ## listen_try
-</div>
+## listen_try {#listen_try}
 
 <SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />
 
