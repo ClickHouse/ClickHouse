@@ -92,6 +92,8 @@ struct TestHostState {
     condvar: Condvar,
     stop: AtomicBool,
     panicked: AtomicBool,
+    /// The tasks the workers ran.
+    tasks_run: AtomicUsize,
 }
 
 unsafe extern "C" fn test_notify(context: *mut c_void, _queue: FFI_VortexTaskQueue) {
@@ -111,6 +113,7 @@ impl TestHost {
             condvar: Condvar::new(),
             stop: AtomicBool::new(false),
             panicked: AtomicBool::new(false),
+            tasks_run: AtomicUsize::new(0),
         });
         let context = Arc::as_ptr(&state) as *mut c_void;
         let runtime = unsafe { vortex_ffi_runtime_new(context, Some(test_notify)) };
@@ -137,6 +140,9 @@ impl TestHost {
                             continue;
                         }
                         if cpu > 0 || io > 0 {
+                            state
+                                .tasks_run
+                                .fetch_add((cpu + io) as usize, Ordering::Relaxed);
                             continue;
                         }
                         let ready = state.mutex.lock().unwrap_or_else(|e| e.into_inner());
@@ -158,6 +164,10 @@ impl TestHost {
 
     fn runtime(&self) -> *const FFI_VortexRuntime {
         self.runtime
+    }
+
+    fn tasks_run(&self) -> usize {
+        self.state.tasks_run.load(Ordering::Relaxed)
     }
 
     /// Brings the workers down, so that scans and readers can be freed with nothing running.
@@ -318,6 +328,8 @@ struct TestBatch {
 struct TestConsumer {
     schema: Mutex<Option<SchemaRef>>,
     chunks: Mutex<Vec<(u64, TestBatch)>>,
+    /// The rows of the file of each delivered split, by split index.
+    split_rows: Mutex<Vec<(u64, std::ops::Range<u64>)>>,
     finished: Mutex<Option<Option<String>>>,
     condvar: Condvar,
     /// Rejects this one split.
@@ -342,6 +354,7 @@ impl TestConsumer {
         Arc::new(Self {
             schema: Mutex::new(None),
             chunks: Mutex::new(Vec::new()),
+            split_rows: Mutex::new(Vec::new()),
             finished: Mutex::new(None),
             condvar: Condvar::new(),
             fail_on_split,
@@ -410,6 +423,8 @@ unsafe extern "C" fn test_on_chunk(
     context: *mut c_void,
     split: *mut FFI_VortexSplit,
     split_index: u64,
+    row_begin: u64,
+    row_end: u64,
 ) -> i32 {
     let split = unsafe { split.as_mut() };
     let consumer = unsafe { &*(context as *const TestConsumer) };
@@ -441,6 +456,11 @@ unsafe extern "C" fn test_on_chunk(
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .push((split_index, batch));
+    consumer
+        .split_rows
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push((split_index, row_begin..row_end));
     0
 }
 
@@ -514,6 +534,9 @@ fn scan_options() -> FFI_VortexScanOptions {
         max_splits_in_flight: 0,
         // The tests below assert on the split sequence, so they ask for the empty ones too.
         report_empty_splits: true,
+        bucket_rows: 0,
+        buckets: ptr::null(),
+        num_buckets: 0,
     }
 }
 
@@ -548,15 +571,26 @@ unsafe fn open_reader(
 }
 
 unsafe fn write_file(batches: Vec<RecordBatch>) -> Vec<u8> {
+    unsafe { write_file_with_options(ptr::null(), batches, ptr::null()) }
+}
+
+/// Writes on `runtime`, or on a runtime of the writer's own if it is null.
+unsafe fn write_file_with_options(
+    runtime: *const FFI_VortexRuntime,
+    batches: Vec<RecordBatch>,
+    options: *const FFI_VortexWriterOptions,
+) -> Vec<u8> {
     let mut file = Vec::<u8>::new();
     let mut error: *mut c_char = std::ptr::null_mut();
     unsafe {
         let mut ffi_schema =
             FFI_ArrowSchema::try_from(batches[0].schema().as_ref()).expect("schema");
         let writer = vortex_ffi_writer_create(
+            runtime,
             &mut file as *mut Vec<u8> as *mut c_void,
             write_to_vec,
             &mut ffi_schema,
+            options,
             &mut error,
         );
         std::mem::forget(ffi_schema);
@@ -779,6 +813,116 @@ fn ffi_roundtrip() {
         assert!(reader.is_null());
         assert!(!error.is_null());
         vortex_ffi_free_string(error);
+    }
+}
+
+#[test]
+fn ffi_writer_compact() {
+    use arrow_array::Float64Array;
+    let values: Vec<f64> = (0..20000).map(|i| (i as f64 * 0.37).sin() * 1e6).collect();
+    let batch = RecordBatch::try_from_iter(vec![(
+        "f",
+        Arc::new(Float64Array::from(values.clone())) as arrow_array::ArrayRef,
+    )])
+    .unwrap();
+    let write = |compression| unsafe {
+        write_file_with_options(
+            ptr::null(),
+            vec![batch.clone()],
+            &FFI_VortexWriterOptions {
+                compression,
+                ..Default::default()
+            },
+        )
+    };
+    let (default, compact) = (
+        write(FFI_VortexCompression::Default),
+        write(FFI_VortexCompression::Compact),
+    );
+    assert!(
+        compact.len() < default.len(),
+        "compact: {} bytes, default: {} bytes",
+        compact.len(),
+        default.len()
+    );
+
+    let mut file = TestFile::new(compact);
+    let host = TestHost::new(2);
+    unsafe {
+        let reader = open_reader(host.runtime(), &mut file, &reader_options(1, None));
+        let consumer = run_scan(reader, &scan_options(), None, true);
+        vortex_ffi_reader_free(reader);
+        let mut chunks = consumer.chunks.lock().unwrap();
+        chunks.sort_by_key(|(offset, _)| *offset);
+        let data: Vec<u8> = chunks
+            .iter()
+            .flat_map(|(_, batch)| batch.columns[0].data.iter().copied())
+            .collect();
+        assert_eq!(
+            data,
+            values
+                .iter()
+                .flat_map(|v| v.to_ne_bytes())
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+/// A writer on a runtime that other threads run as well writes the same bytes as a writer that
+/// does all of the work on the calling thread, and the other threads do take part.
+#[test]
+fn ffi_writer_threads_write_identical_files() {
+    use arrow_array::Float64Array;
+    // Several chunks of numbers and strings, so that there are compression tasks to share.
+    let batches: Vec<RecordBatch> = (0..8)
+        .map(|batch| {
+            let rows = 0..20_000i64;
+            let ids: Vec<i64> = rows
+                .clone()
+                .map(|i| batch * 20_000 + i * 7 % 1000)
+                .collect();
+            let names: Vec<String> = rows.clone().map(|i| format!("name {}", i % 377)).collect();
+            let values: Vec<f64> = rows.map(|i| (i as f64 * 0.37).sin() * 1e6).collect();
+            RecordBatch::try_from_iter(vec![
+                (
+                    "id",
+                    Arc::new(Int64Array::from(ids)) as arrow_array::ArrayRef,
+                ),
+                (
+                    "name",
+                    Arc::new(StringArray::from(names)) as arrow_array::ArrayRef,
+                ),
+                (
+                    "value",
+                    Arc::new(Float64Array::from(values)) as arrow_array::ArrayRef,
+                ),
+            ])
+            .unwrap()
+        })
+        .collect();
+    for compact in [false, true] {
+        let options = FFI_VortexWriterOptions {
+            compression: if compact {
+                FFI_VortexCompression::Compact
+            } else {
+                FFI_VortexCompression::Default
+            },
+            ..Default::default()
+        };
+        let alone = unsafe { write_file_with_options(ptr::null(), batches.clone(), &options) };
+        let host = TestHost::new(4);
+        let shared = unsafe { write_file_with_options(host.runtime(), batches.clone(), &options) };
+        assert!(
+            host.tasks_run() > 0,
+            "compact: {compact}, the workers ran no tasks"
+        );
+        assert!(!host.state.panicked.load(Ordering::Relaxed));
+        assert!(
+            alone == shared,
+            "compact: {compact}, {} bytes alone and {} bytes with workers",
+            alone.len(),
+            shared.len()
+        );
     }
 }
 
@@ -1191,6 +1335,148 @@ fn ffi_scan_on_host_threads() {
     }
 }
 
+/// The row indices of the delivered splits, sorted, after checking that each split has only rows
+/// of the range it was delivered with, and that the range is inside one of `buckets`.
+fn check_split_rows(consumer: &TestConsumer, bucket_rows: u64, buckets: &[u64]) -> Vec<u64> {
+    let split_rows: std::collections::HashMap<u64, std::ops::Range<u64>> = consumer
+        .split_rows
+        .lock()
+        .expect("lock")
+        .iter()
+        .cloned()
+        .collect();
+    let mut rows = Vec::new();
+    for (split_index, batch) in consumer.chunks.lock().expect("lock").iter() {
+        let range = &split_rows[split_index];
+        assert!(range.start < range.end, "split {split_index}: {range:?}");
+        for bucket in range.start / bucket_rows..=(range.end - 1) / bucket_rows {
+            assert!(buckets.contains(&bucket), "split {split_index}: {range:?}");
+        }
+        for row in batch.columns[0].integers() {
+            assert!(
+                range.contains(&(row as u64)),
+                "row {row} of split {split_index}: {range:?}"
+            );
+            rows.push(row as u64);
+        }
+    }
+    rows.sort_unstable();
+    rows
+}
+
+/// A scan with buckets reads the buckets it is given, every row of them once, and delivers each
+/// split with the rows it covers - also when the buckets do not follow the chunks of the file.
+#[test]
+fn ffi_scan_buckets() {
+    let batches: Vec<RecordBatch> = (0..64)
+        .map(|batch| {
+            let ids: Vec<i64> = (0..10_000).map(|i| batch * 10_000 + i).collect();
+            let names: Vec<Option<&str>> = ids.iter().map(|_| Some("x")).collect();
+            test_batch(ids, names)
+        })
+        .collect();
+    let total_rows = 640_000u64;
+    let bucket_rows = 50_000u64;
+    let all_buckets: Vec<u64> = (0..13).collect();
+    let mut file = TestFile::new(unsafe { write_file(batches) });
+
+    let host = TestHost::new(4);
+    unsafe {
+        let reader = open_reader(host.runtime(), &mut file, &reader_options(4, None));
+        let id = CString::new("id").expect("valid name");
+        let columns = [id.as_ptr()];
+        let mut options = scan_options();
+        options.columns = columns.as_ptr();
+        options.num_columns = 1;
+        options.row_index_column = true;
+        options.bucket_rows = bucket_rows;
+
+        let consumer = run_scan(reader, &options, None, true);
+        assert_eq!(consumer.wait(), None);
+        let rows = check_split_rows(&consumer, bucket_rows, &all_buckets);
+        assert_eq!(rows, (0..total_rows).collect::<Vec<_>>());
+
+        // The runs of buckets cut the splits at their ends.
+        let buckets = [1u64, 2, 5, 12];
+        options.buckets = buckets.as_ptr();
+        options.num_buckets = buckets.len() as u64;
+        let consumer = run_scan(reader, &options, None, true);
+        assert_eq!(consumer.wait(), None);
+        let rows = check_split_rows(&consumer, bucket_rows, &buckets);
+        let expected: Vec<u64> = buckets
+            .iter()
+            .flat_map(|bucket| {
+                bucket * bucket_rows..std::cmp::min((bucket + 1) * bucket_rows, total_rows)
+            })
+            .collect();
+        assert_eq!(rows, expected);
+        // The split indices stay consecutive over the runs of buckets.
+        let indices = consumer.split_indices();
+        assert!(indices
+            .iter()
+            .enumerate()
+            .all(|(i, index)| *index == i as u64));
+
+        // Only the splits with rows of the filter deliver rows.
+        options.buckets = ptr::null();
+        options.num_buckets = 0;
+        let column = vortex_ffi_expr_column(id.as_ptr(), std::ptr::null_mut());
+        let literal = vortex_ffi_expr_literal_int(
+            FFI_VortexPrimitiveType::I64,
+            120_000,
+            std::ptr::null_mut(),
+        );
+        let filter = vortex_ffi_expr_compare(
+            FFI_VortexComparisonOperator::Lt,
+            column,
+            literal,
+            std::ptr::null_mut(),
+        );
+        options.filter = filter;
+        options.report_empty_splits = false;
+        let consumer = run_scan(reader, &options, None, true);
+        assert_eq!(consumer.wait(), None);
+        let rows = check_split_rows(&consumer, bucket_rows, &all_buckets);
+        assert_eq!(rows, (0..120_000).collect::<Vec<_>>());
+        let first_rows: Vec<u64> = consumer
+            .split_rows
+            .lock()
+            .expect("lock")
+            .iter()
+            .map(|(_, range)| range.start)
+            .collect();
+        assert!(first_rows.iter().all(|&row| row < 120_000));
+        vortex_ffi_expr_free(filter);
+        vortex_ffi_expr_free(literal);
+        vortex_ffi_expr_free(column);
+        options.filter = std::ptr::null();
+
+        // Wrong buckets, and buckets with a row range, fail to create the scan.
+        let consumer = TestConsumer::new(None);
+        let callbacks = consumer.scan_callbacks();
+        for buckets in [&[2u64, 1][..], &[1, 1][..], &[13][..]] {
+            options.buckets = buckets.as_ptr();
+            options.num_buckets = buckets.len() as u64;
+            let mut error: *mut c_char = std::ptr::null_mut();
+            let scan = vortex_ffi_scan_create(reader, &options, &callbacks, &mut error);
+            assert!(scan.is_null());
+            assert!(!error.is_null());
+            vortex_ffi_free_string(error);
+        }
+        options.buckets = ptr::null();
+        options.num_buckets = 0;
+        options.row_range_begin = 10;
+        options.row_range_end = 20;
+        let mut error: *mut c_char = std::ptr::null_mut();
+        let scan = vortex_ffi_scan_create(reader, &options, &callbacks, &mut error);
+        assert!(scan.is_null());
+        assert!(!error.is_null());
+        vortex_ffi_free_string(error);
+
+        vortex_ffi_reader_free(reader);
+    }
+}
+
 /// A cancelled scan stops without announcing an end.
 #[test]
 fn ffi_scan_cancel() {
@@ -1374,9 +1660,11 @@ fn ffi_spawns_no_threads() {
             test_batch(ids, names)
         })
         .collect();
-    let mut file = TestFile::new(unsafe { write_file(batches) });
     {
         let host = TestHost::new(2);
+        let mut file = TestFile::new(unsafe {
+            write_file_with_options(host.runtime(), batches, ptr::null())
+        });
         unsafe {
             let reader = open_reader(
                 host.runtime(),
