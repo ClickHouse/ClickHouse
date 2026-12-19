@@ -95,6 +95,7 @@ MergingAggregatedTransform::MergingAggregatedTransform(
                 params.min_hit_rate_to_use_consecutive_keys_optimization,
                 params.enable_packed_string_keys,
                 params.enable_fixed_and_packed_string_keys);
+            set_params.enable_nullable_fixed_and_packed_string_keys = params.enable_nullable_fixed_and_packed_string_keys;
 
             auto transform_params = std::make_shared<AggregatingTransformParams>(std::make_shared<const Block>(reordering.updateHeader(in_header)), std::move(set_params), final);
 

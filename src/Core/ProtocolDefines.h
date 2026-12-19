@@ -30,7 +30,10 @@ static constexpr auto DBMS_MIN_REVISION_WITH_SERVER_LOGS = 54406;
 /// 54500: the `String` values inside the keys of the serialized methods have no zero byte at the end.
 /// A peer below this revision serializes them with the byte unless its `serialize_string_in_memory_with_zero_byte`
 /// setting is off, and the hash of the serialized key numbers the two-level buckets.
-static constexpr auto DBMS_MIN_REVISION_WITH_CURRENT_AGGREGATION_VARIANT_SELECTION_METHOD = 54500;
+/// 54512: these methods also take nullable keys. A peer below this revision uses
+/// `nullable_prealloc_serialized` for them. A serialized plan is fenced by its setting
+/// `enable_nullable_fixed_and_packed_string_keys_in_aggregation` instead.
+static constexpr auto DBMS_MIN_REVISION_WITH_CURRENT_AGGREGATION_VARIANT_SELECTION_METHOD = 54512;
 static constexpr auto DBMS_MIN_REVISION_WITH_COLUMN_DEFAULTS_METADATA = 54410;
 
 static constexpr auto DBMS_MIN_REVISION_WITH_LOW_CARDINALITY_TYPE = 54405;
@@ -188,6 +191,8 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 /// Version 24 is the version of release 27.1. It renames the `adaptive_aggregator_combine_arg_min_max` plan setting to
 /// `adaptive_aggregator_combine_rows`, written only towards a peer at this version or above. The old name is an alias
 /// of the new one, so a worker at this version takes the value that an initiator of release 26.12 sends.
+/// Version 24 adds the `IMPORTANT` plan setting `enable_nullable_fixed_and_packed_string_keys_in_aggregation`. A peer
+/// that does not know it rejects a plan that carries it.
 ///
 /// Rules for this version:
 /// - Bump it once in every release, on master right after the previous release is cut: 27.1 is 24, the next release 25.
@@ -260,6 +265,9 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FIXED_AND_P
 /// First query-plan serialization version that knows the `adaptive_aggregator_combine_rows` plan setting
 /// name. Gates writing it in `AggregatingStep::serializeSettings`.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ADAPTIVE_AGGREGATOR_COMBINE_ROWS = 24;
+/// First query-plan serialization version that knows the
+/// `enable_nullable_fixed_and_packed_string_keys_in_aggregation` name.
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_NULLABLE_FIXED_AND_PACKED_STRING_KEYS_SETTING = 24;
 /// First global query-plan version that writes version 2 of `Distinct` and `PreDistinct`, adding the limit hint.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_DISTINCT_LIMIT_HINT = 21;
 /// First query-plan serialization version that knows `max_external_merge_fan_in`. Below it, the name is not written,
@@ -456,7 +464,7 @@ static constexpr auto DBMS_MIN_REVISION_WITH_INTERSERVER_SECRET_V3 = 54503;
 /// NOTE: DBMS_TCP_PROTOCOL_VERSION has nothing common with VERSION_REVISION,
 /// later is just a number for server version (one number instead of commit SHA)
 /// for simplicity (sometimes it may be more convenient in some use cases).
-static constexpr auto DBMS_TCP_PROTOCOL_VERSION = 54503;
+static constexpr auto DBMS_TCP_PROTOCOL_VERSION = 54512;
 
 /// The `Native` revision of exchange data, its temporary files and runtime filter sets in a distributed plan. Fixed, so a bump of
 /// `DBMS_TCP_PROTOCOL_VERSION` does not change them. Before raising it, see the rules above
