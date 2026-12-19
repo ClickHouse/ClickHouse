@@ -1877,6 +1877,8 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
                 current_streams);
 
             child.plan.addInterpreterContext(modified_context);
+            if (row_policy_data_opt)
+                child.plan.addInterpreterContext(row_policy_data_opt->getContext());
 
             /// Bucket numbers depend on the aggregation key types, and the merging step merges the children's buckets as they are.
             if (child.plan.isInitialized() && common_processed_stage == QueryProcessingStage::WithMergeableState && query_info.need_aggregate)
@@ -2747,7 +2749,8 @@ bool occursOutsideLambdaArguments(const ASTPtr & ast, const String & name, const
 ReadFromMerge::RowPolicyData::RowPolicyData(RowPolicyFilterPtr row_policy_filter_ptr,
     StorageMetadataPtr storage_metadata,
     ContextPtr local_context)
-    : storage_metadata_snapshot(std::move(storage_metadata))
+    : policy_context(makeContextForRowPolicyFilter(local_context))
+    , storage_metadata_snapshot(std::move(storage_metadata))
 {
     auto storage_columns = storage_metadata_snapshot->getColumns();
     auto needed_columns = storage_columns.getAll();
@@ -2793,7 +2796,7 @@ ReadFromMerge::RowPolicyData::RowPolicyData(RowPolicyFilterPtr row_policy_filter
     /// the step that builds them, and until then an unbuilt set is what lets the index analysis of
     /// `addStorageFilter` build it as an ordered set and prune granules.
     actions_dag = analyzeExpressionToActionsDAG(
-        expr, needed_columns, local_context, /* add_aliases */ false, /* project_result */ true, /* build_subquery_sets */ false, &subquery_sets);
+        expr, needed_columns, policy_context, /* add_aliases */ false, /* project_result */ true, /* build_subquery_sets */ false, &subquery_sets);
 
     /// The filter column is dropped from the stream after filtering, so it must be a dedicated
     /// column that does not coincide with a data column. Wrap the policy predicate in a

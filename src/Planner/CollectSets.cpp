@@ -3,6 +3,7 @@
 
 #include <Storages/StorageSet.h>
 #include <Storages/StorageProxy.h>
+#include <Storages/getEffectiveRowPolicyFilter.h>
 #if CLICKHOUSE_CLOUD
 #include <Storages/StorageSharedSetJoin.h>
 #endif
@@ -159,8 +160,13 @@ public:
             }
 
             auto subquery_to_execute = in_second_argument;
-            if (in_second_argument->as<TableNode>())
-                subquery_to_execute = buildSubqueryToReadColumnsFromTableExpression(static_pointer_cast<TableNode>(subquery_to_execute), planner_context.getQueryContext());
+            if (const auto * table_node = in_second_argument->as<TableNode>())
+            {
+                ContextPtr read_context = planner_context.getQueryContext();
+                if (table_node->areExternalTablesIsolated() && !read_context->areExternalTablesIsolated())
+                    read_context = makeContextForRowPolicyFilter(read_context);
+                subquery_to_execute = buildSubqueryToReadColumnsFromTableExpression(static_pointer_cast<TableNode>(subquery_to_execute), read_context);
+            }
 
             auto ast = in_second_argument->toAST({ .set_subquery_cte_name = false });
             auto subquery_set = sets.addFromSubquery(set_key, std::move(ast), std::move(subquery_to_execute), settings);

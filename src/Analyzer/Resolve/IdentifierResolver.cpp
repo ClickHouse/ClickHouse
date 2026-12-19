@@ -482,6 +482,8 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
     auto result = std::make_shared<TableNode>(std::move(storage), storage_id, std::move(storage_lock), std::move(storage_snapshot));
     if (is_temporary_table)
         result->setTemporaryTableName(table_name);
+    if (context->areExternalTablesIsolated())
+        result->setExternalTablesIsolated();
 
     return result;
 }

@@ -60,6 +60,7 @@ void TableFunctionNode::resolve(TableFunctionPtr table_function_value, StoragePt
     /// (see `QueryAnalyzer::resolveTableFunction`), and it cannot be the coordinated read itself.
     parallel_replicas_read_id = table_function ? table_function->getParallelReplicasReadID() : std::nullopt;
     unresolved_arguments_indexes = std::move(unresolved_arguments_indexes_);
+    external_tables_isolated = context->areExternalTablesIsolated();
 
     const auto metadata_snapshot = storage->getInMemoryMetadataPtr(context, false);
     storage_snapshot = storage->getStorageSnapshot(metadata_snapshot, context);
@@ -137,6 +138,9 @@ bool TableFunctionNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions) 
     if (settings_changes != rhs_typed.settings_changes)
         return false;
 
+    if (external_tables_isolated != rhs_typed.external_tables_isolated)
+        return false;
+
     return table_expression_modifiers == rhs_typed.table_expression_modifiers;
 }
 
@@ -169,6 +173,10 @@ void TableFunctionNode::updateTreeHashImpl(HashState & state, CompareOptions) co
         state.update(value_dump.size());
         state.update(value_dump);
     }
+
+    /// Other hashes stay as an older server computes them.
+    if (external_tables_isolated)
+        state.update(external_tables_isolated);
 }
 
 QueryTreeNodePtr TableFunctionNode::cloneImpl() const
@@ -183,6 +191,7 @@ QueryTreeNodePtr TableFunctionNode::cloneImpl() const
     result->settings_changes = settings_changes;
     result->unresolved_arguments_indexes = unresolved_arguments_indexes;
     result->is_compound_name = is_compound_name;
+    result->external_tables_isolated = external_tables_isolated;
 
     return result;
 }
