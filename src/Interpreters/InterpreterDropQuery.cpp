@@ -1,4 +1,5 @@
 #include <Databases/DatabaseAtomic.h>
+#include <Databases/DatabaseOverlay.h>
 #include <base/scope_guard.h>
 #include <Databases/IDatabase.h>
 #include <Databases/TablesDependencyGraph.h>
@@ -428,7 +429,8 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
             DatabaseCatalog::instance().checkTableCanBeRemovedOrRenamed(table_id, check_ref_deps, check_loading_deps, is_drop_or_detach_database);
             StorageMaterializedView::checkTableIsNotIncrementalRefreshSource(table_id, context_, is_drop_or_detach_database);
 
-            /// In `Atomic` (and `Replicated`) databases, `dropTable` only detaches the table and moves
+            /// In `Atomic` (and `Replicated`, including when wrapped by `DatabaseOverlay` in
+            /// `clickhouse-local`) databases, `dropTable` only detaches the table and moves
             /// its metadata file while deferring `table->drop()` until our `table` handle is released.
             /// Deferring `flushAndShutdown(true)` until after `dropTable` ensures that if the metadata
             /// move fails, the still-attached table (e.g. a `ReplicatedMergeTree` replica) is not left
@@ -439,7 +441,10 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
             if (const auto lazy_proxy = std::dynamic_pointer_cast<StorageTableProxy>(table))
                 table_to_classify = lazy_proxy->tryGetNested();
             const auto * mv_storage = typeid_cast<const StorageMaterializedView *>(table_to_classify.get());
-            const bool shutdown_after_drop = dynamic_cast<const DatabaseAtomic *>(database.get()) != nullptr
+            DatabasePtr drop_database = database;
+            while (const auto * overlay = typeid_cast<const DatabaseOverlay *>(drop_database.get()))
+                drop_database = overlay->tryGetDatabaseForTable(table_id.table_name, context_);
+            const bool shutdown_after_drop = dynamic_cast<const DatabaseAtomic *>(drop_database.get()) != nullptr
                 && (!mv_storage || !mv_storage->isRefreshable());
 
             context_->onQueryExecutionStarted();
