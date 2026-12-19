@@ -239,12 +239,12 @@ public:
         data->updateHashFast(hash);
     }
 
-    ColumnPtr filter(const Filter & filt, ssize_t result_size_hint) const override;
-    void filter(const Filter & filt) override;
-    void expand(const Filter & mask, bool inverted) override;
+    ColumnPtr filter(FilterView filt, ssize_t result_size_hint) const override;
+    void filter(FilterView filt) override;
+    void expand(FilterView mask, bool inverted) override;
 
-    ColumnPtr replicate(const Offsets & offsets) const override;
-    ColumnPtr permute(const Permutation & perm, size_t limit) const override;
+    ColumnPtr replicate(OffsetsView offsets) const override;
+    ColumnPtr permute(PermutationView perm, size_t limit) const override;
     ColumnPtr index(const IColumn & indexes, size_t limit) const override;
     void getPermutation(PermutationSortDirection direction, PermutationSortStability stability,
                         size_t limit, int nan_direction_hint, Permutation & res) const override;
@@ -287,7 +287,7 @@ public:
 
     bool hasEqualValues() const override { return true; }
 
-    VectorWithMemoryTracking<MutableColumnPtr> scatter(size_t num_columns, const Selector & selector) const override;
+    VectorWithMemoryTracking<MutableColumnPtr> scatter(size_t num_columns, SelectorView selector) const override;
 
     void gather(ColumnGathererStream &) override;
 
