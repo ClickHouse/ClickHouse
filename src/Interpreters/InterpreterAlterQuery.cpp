@@ -30,7 +30,6 @@
 #include <Interpreters/MutationsNonDeterministicHelpers.h>
 #include <Interpreters/QueryLog.h>
 #include <Interpreters/QueryMetadataCache.h>
-#include <Interpreters/checkProjectionRowPolicies.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTAssignment.h>
@@ -767,8 +766,6 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
                 /// The hosts would validate an added `CHECK` constraint with full access, revealing whether
                 /// a table the user cannot see exists and is a `Set` table, so it is validated here as the user.
                 checkAddedConstraintPermissions(captured_alter, default_database, context);
-
-                rejectProjectionChangesWithoutInitiatorUser(captured_alter, default_database, context);
             }
         };
         return executeDDLQueryOnCluster(query_ptr, getContext(), params);
