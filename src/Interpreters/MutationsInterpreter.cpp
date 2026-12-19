@@ -2443,7 +2443,7 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
         /// Remember the boundary between filters and other expressions in all_asts.
         const size_t num_filters = stage.filters.size();
 
-        stage.new_actions_chain = std::make_unique<ActionsChain>();
+        stage.new_actions_chain = std::make_unique<ActionsChain>(ExpressionActionsSettings(context));
         auto & actions_chain = *stage.new_actions_chain;
 
         /// 4. Build filter step (combine all filter expressions with AND).
