@@ -6,7 +6,7 @@
 #include <Common/SipHash.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
-#include <Interpreters/IdentifierSemantic.h>
+#include <Parsers/IdentifierSemanticImpl.h>
 #include <Interpreters/StorageID.h>
 #include <Parsers/ExpressionElementParsers.h>
 #include <IO/Operators.h>

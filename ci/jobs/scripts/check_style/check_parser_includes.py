@@ -95,7 +95,6 @@ EXCEPTIONS = {
 
     ("src/Parsers/Access/ASTUserNameWithHost.cpp", "Interpreters/Context_fwd.h"),
 
-    ("src/Parsers/ASTIdentifier.cpp", "Interpreters/IdentifierSemantic.h"),
 
     ("src/Parsers/FieldFromAST.cpp", "Interpreters/InDepthNodeVisitor.h"),
     ("src/Parsers/InsertQuerySettingsPushDownVisitor.h", "Interpreters/InDepthNodeVisitor.h"),
