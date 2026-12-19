@@ -6,7 +6,18 @@ title: 'Cluster'
 doc_type: 'reference'
 ---
 
+import { ExperimentalBadge } from "/snippets/components/ExperimentalBadge/ExperimentalBadge.jsx";
+
+<ExperimentalBadge/>
+
 The `Cluster` database engine provides real-time access to the tables of a database on a cluster from the server configuration. It is the named-cluster counterpart of the [`Remote`](/reference/engines/database-engines/remote) database engine, exactly as the [`cluster`](/reference/functions/table-functions/cluster) table function relates to the [`remote`](/reference/functions/table-functions/remote) table function.
+
+<Note>
+This database engine is experimental. To use it, set `enable_database_cluster` to 1 in your configuration files or by using the `SET` command:
+```sql
+SET enable_database_cluster=1
+```
+</Note>
 
 The list of tables and their structure are fetched from the cluster on demand, so the database always reflects its current state. Each table is exposed as a [`Distributed`](/reference/engines/table-engines/special/distributed) storage over the named cluster, which forwards `SELECT` and `INSERT` queries to it.
 
@@ -49,6 +60,7 @@ No equivalent re-executable definition exists for a `Cluster` proxy table, so `S
 Create a `Cluster` database that points to the `default` database of the cluster `test_shard_localhost` from the server configuration and use it:
 
 ```sql
+SET enable_database_cluster = 1;
 CREATE DATABASE cluster_db
 ENGINE = Cluster('test_shard_localhost', 'default');
 ```
