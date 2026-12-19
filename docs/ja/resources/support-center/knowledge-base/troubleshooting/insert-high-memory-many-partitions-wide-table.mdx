@@ -1,0 +1,146 @@
+---
+title: '多数のカラムを持つテーブルへの小さな INSERT が大量のメモリを消費するのはなぜですか？'
+sidebarTitle: '小さな挿入処理でのメモリ使用量の増大'
+slug: /resources/support-center/knowledge-base/troubleshooting/insert-high-memory-many-partitions-wide-table
+description: 'wide パーツを書き込む INSERT は、行数にかかわらず、開いているすべてのパーツのカラムストリームごとに約 2 MiB の書き込みバッファを確保します。このような INSERT を特定し、メモリ使用量を削減する方法を説明します。'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Troubleshooting', 'Performance and Optimizations', 'Data Ingestion']
+keywords: ['INSERT memory usage', 'wide parts', 'write buffers', 'many columns', 'partitions', 'min_bytes_for_wide_part', 'adaptive write buffer']
+---
+
+ClickHouse は `Wide` フォーマットでデータパーツを書き込む際、最初の行を書き込む前に、パーツのカラムストリームごとに 1 MiB の書き込みバッファを 2 つずつ確保します。そのため、数百のカラムを持つテーブルでは、挿入する行がどれほど少なくても、パーツあたり数百メガバイトのメモリが必要になります。行が複数のパーティションにまたがる `INSERT` や、複数の挿入スレッドで実行される `INSERT` では、複数のパーツのバッファが同時に保持されます。
+
+## 動作を再現する {#reproduce-the-behaviour}
+
+以下のコマンドでは、日単位でパーティション分割された102カラムのテーブルを作成し、10個のパーティションにまたがる5000行を挿入します。設定 `min_bytes_for_wide_part = 0` により、すべてのパーツがサイズに関係なく `Wide` になります。`$(seq ...)` はシェルによって100個のカラムのリストに展開されます。
+
+```bash
+clickhouse-client --query "
+    CREATE TABLE metrics (day Date, id UInt64, $(seq -f 'm%g Float64' -s ', ' 1 100))
+    ENGINE = MergeTree
+    PARTITION BY day
+    ORDER BY id
+    SETTINGS min_bytes_for_wide_part = 0"
+
+clickhouse-client --query "
+    INSERT INTO metrics
+    SELECT toDate('2026-01-01') + number % 10, number, $(seq -f 'number + %g' -s ', ' 1 100)
+    FROM numbers(5000)"
+```
+
+[`system.query_log`](/ja/reference/system-tables/query_log) を見ると、この挿入にかかったコストを確認できます：
+
+```sql
+SYSTEM FLUSH LOGS;
+
+SELECT
+    written_rows,
+    formatReadableSize(written_bytes) AS written,
+    formatReadableSize(memory_usage) AS memory,
+    ProfileEvents['InsertedWideParts'] AS wide_parts,
+    ProfileEvents['InsertedCompactParts'] AS compact_parts
+FROM system.query_log
+WHERE event_date >= today() - 1
+    AND type = 'QueryFinish'
+    AND query_kind = 'Insert'
+    AND has(tables, 'default.metrics')
+ORDER BY event_time_microseconds;
+```
+
+```text
+   ┌─written_rows─┬─written──┬─memory─────┬─wide_parts─┬─compact_parts─┐
+1. │         5000 │ 3.86 MiB │ 448.88 MiB │         10 │             0 │
+   └──────────────┴──────────┴────────────┴────────────┴───────────────┘
+```
+
+この挿入で書き込まれたデータは 4 MiB 未満で、メモリ使用量は約 450 MiB でした。なお、本記事に記載のメモリ使用量は、実行のたびに数 MiB 程度変動します。
+
+## メモリの使用内訳 {#where-the-memory-goes}
+
+* **ストリームごとに 2 つのバッファ。** `Wide` パーツでは、各カラムがそれぞれ専用のファイルに格納されます。ライターはカラムごとに、ファイルバッファと圧縮バッファをそれぞれ [`max_compress_block_size`](/ja/reference/settings/session-settings/max#max_compress_block_size) バイト (デフォルトでは 1 MiB) ずつ割り当てます。そのため、102 個の単純なカラムを持つパーツでは、200 MiB を少し超えるメモリが確保されます。
+* **カラムごとに複数のストリーム。** `Nullable`、`Array`、`LowCardinality`、`String` 型のカラムは 2 つのストリームとして、`Map(String, Float64)` は 4 つのストリームとして書き込まれます。同じ型のカラムを 50 個持つパーツを 1 つ書き込むテストでは、使用量は `Float64` カラムで 110 MiB、`Nullable(Float64)` または `String` カラムで 213 MiB、`Map(String, Float64)` カラムで 421 MiB でした。
+* **パーティションごとに 1 つのパーツ。** ClickHouse は挿入されるブロックをパーティションキーで分割し、パーティションごとにパーツを書き込みます。前のパーツは次のパーツの書き込みが終わってから完了するため、2 つのパーツが同時に開かれた状態になります。これが上記の 449 MiB の理由です。ローカルディスクでは、パーティション数が増えてもこれ以上は増加しません。
+* **オブジェクトストレージではより多くのパーツが開かれる。** 並列書き込みをサポートするディスク (S3、Azure Blob Storage) では、ClickHouse はファイルを並列にアップロードするために、パーツの完了を遅らせます。パーツは、ストリーム数の合計が [`max_insert_delayed_streams_for_parallel_write`](/ja/reference/settings/session-settings/max-insert#max_insert_delayed_streams_for_parallel_write) (このようなディスクではデフォルトで 100) に達するまで開いたままになるため、カラム数がこの値より少ないテーブルでは影響が出ます。この設定は明示的に指定すればローカルディスクでも有効です。値を `100000` にした場合、このテーブルの 6 つのパーティションへの挿入では 6 つのパーツすべてが開いたままとなり、1.26 GiB を使用しました。
+* **挿入スレッド。** 並列に動作する各挿入ストリームは、それぞれ独自のパーツを書き込みます。このテーブルの 2 つのパーティションに 400000 行を `INSERT ... SELECT` した場合、使用量は `max_insert_threads = 1` では 484 MiB、挿入スレッドが 2 つでは 958 MiB でした。
+
+行数は関係ありません。同じ 10 個のパーティションに 10 行だけを挿入した場合でも、436 MiB を使用しました。
+
+## このような挿入処理を特定する方法 {#how-to-find-such-inserts}
+
+メモリ使用量が多く、`Wide` パーツを作成した `INSERT` クエリを探します。
+
+```sql
+SELECT
+    event_time,
+    query_id,
+    written_rows,
+    formatReadableSize(memory_usage) AS memory,
+    ProfileEvents['InsertedWideParts'] AS wide_parts,
+    ProfileEvents['InsertedCompactParts'] AS compact_parts
+FROM system.query_log
+WHERE event_date >= today() - 1
+    AND type = 'QueryFinish'
+    AND query_kind = 'Insert'
+    AND memory_usage > 100000000
+ORDER BY memory_usage DESC
+LIMIT 10;
+```
+
+次に、テーブルのカラム数と、挿入処理で作成されるパーツおよびパーティションの数を [`system.part_log`](/ja/reference/system-tables/part_log) で確認します。
+
+```sql
+SELECT count() AS columns
+FROM system.columns
+WHERE database = 'default' AND table = 'metrics';
+```
+
+```text
+   ┌─columns─┐
+1. │     102 │
+   └─────────┘
+```
+
+```sql
+SELECT
+    part_type,
+    count() AS parts,
+    uniqExact(partition_id) AS partitions,
+    sum(rows) AS rows
+FROM system.part_log
+WHERE event_date >= today() - 1
+    AND event_type = 'NewPart'
+    AND database = 'default'
+    AND table = 'metrics'
+GROUP BY part_type;
+```
+
+```text
+   ┌─part_type─┬─parts─┬─partitions─┬─rows─┐
+1. │ Wide      │    10 │         10 │ 5000 │
+   └───────────┴───────┴────────────┴──────┘
+```
+
+## メモリを削減する方法 {#how-to-reduce-the-memory}
+
+**アダプティブ書き込みバッファを使用する。** アダプティブバッファでは、ストリームは [`adaptive_write_buffer_initial_size`](/ja/reference/settings/merge-tree-settings/other#adaptive_write_buffer_initial_size) バイト (デフォルトは 16 KiB) のバッファで開始し、データの到着に応じて拡張されます。アダプティブバッファが使用されるのは、データパートのストリーム数が [`min_columns_to_activate_adaptive_write_buffer`](/ja/reference/settings/merge-tree-settings/min#min_columns_to_activate_adaptive_write_buffer) 以上の場合です (デフォルトは 500。この設定はバージョン 26.1 以降で利用できます) 。テーブルに対してこのしきい値を引き下げます：
+
+```sql
+ALTER TABLE metrics MODIFY SETTING min_columns_to_activate_adaptive_write_buffer = 50;
+```
+
+同じ挿入でもメモリ使用量は約 38 MiB に抑えられ、書き込まれる `Wide` パーツは引き続き 10 個です。バージョン 26.11 以降では、1 つのパーツのバッファがサーバーのメモリ制限の 1/32 以上を占める場合にも、アダプティブバッファが自動的に有効になります ([`max_memory_ratio_to_activate_adaptive_write_buffer`](/ja/reference/settings/merge-tree-settings/max#max_memory_ratio_to_activate_adaptive_write_buffer)) 。
+
+**小さなデータパーツは `Compact` にする。** `Compact` パーツはすべてのカラムを 1 つのファイルに格納するため、そのライターはカラムごとに大きなバッファを確保しません。[`min_bytes_for_wide_part`](/ja/reference/settings/merge-tree-settings/min-bytes#min_bytes_for_wide_part) がデフォルト値の 10 MiB であれば、非圧縮サイズがこのしきい値を下回る新しいパーツは `Compact` になります。例のテーブルのようにテーブル側でこの設定をオーバーライドしている場合は、そのオーバーライドを削除します。
+
+```sql
+ALTER TABLE metrics RESET SETTING min_bytes_for_wide_part;
+```
+
+同じ挿入では、10 個の `Compact` パーツが書き込まれ、使用メモリは約 30 MiB になります。ただし、大きな挿入ではデフォルト設定のままでは効果がありません。デフォルト設定のテーブルで 2 つのパーティションに 40000 行 (31 MiB) を挿入したところ、2 つの `Wide` パーツとして書き込まれ、512 MiB を使用しました。各フォーマットのトレードオフについては、[パーツの種類とストレージ形式について](/ja/resources/support-center/knowledge-base/data-management/understanding-part-types-and-storage-formats) を参照してください。
+
+**一度に挿入するパーティションの数を減らす。** 例のテーブルで同じ行を 1 つのパーティションに挿入した場合、使用メモリは 225 MiB と半分になりました。クライアント側で行をパーティションキーごとにグループ化するか、より粒度の粗いパーティションキーを選択してください。多数のパーティションへの書き込みでは、小さなデータパーツも大量に生成されます。設定 [`max_partitions_per_insert_block`](/ja/reference/settings/session-settings/max-partitions#max_partitions_per_insert_block) (デフォルトは 100) を超える数のパーティションにまたがる挿入は、エラー `TOO_MANY_PARTS` で拒否されます。
+
+**書き込みの並列度を制限する。** 非常に列数の多いテーブルへの挿入では、[`max_insert_threads`](/ja/reference/settings/session-settings/max-insert#max_insert_threads) を `1` に設定してください。オブジェクトストレージでは、`max_insert_delayed_streams_for_parallel_write` によって同時に開いておくストリームの数を制限できます。値を小さくすると、アップロードの並列度は下がる代わりにメモリを節約できます。
+
+`INSERT ... SELECT` で行データ自体が使用するメモリについては、[`INSERT INTO ... SELECT` のメモリ使用量を削減する方法](/ja/resources/support-center/knowledge-base/troubleshooting/memory-limit-exceeded-insert-select) を参照してください。

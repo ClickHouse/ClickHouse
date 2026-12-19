@@ -1,0 +1,4 @@
+readonly SET ROLE: READONLY
+readonly SET ROLE, readonly_restricts_set_role=0: allowed
+ambiguous name: BAD_ARGUMENTS
+ambiguous name, throw_on_ambiguous_user_or_role_names=0: allowed
