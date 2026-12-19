@@ -23,4 +23,5 @@ endif ()
 # Not used in packages
 if (ENABLE_UTILS)
     add_subdirectory (memcpy-bench)
+    add_subdirectory (query-analyzer)
 endif ()
