@@ -52,6 +52,11 @@ ipnet        = { git = "https://github.com/ClickHouse/ipnet", branch = "ClickHou
 # Builds only the `rlib`. Cargo builds every crate type of a dependency, and the unused shared library fails to link in
 # cross builds, see https://github.com/rust-lang/cargo/issues/11232
 crc-fast     = { git = "https://github.com/ClickHouse/crc-fast-rust", branch = "ClickHouse/1.10.0" }
+# The 0.9.21 release with the fix of a data race, https://github.com/crossbeam-rs/crossbeam/pull/1363, not released yet.
+# `crossbeam-utils` is the path dependency of `crossbeam-epoch` in the fork, and the vendor directory has one source per
+# version of a crate.
+crossbeam-epoch = { git = "https://github.com/ClickHouse/crossbeam", branch = "ClickHouse/crossbeam-epoch-0.9.21" }
+crossbeam-utils = { git = "https://github.com/ClickHouse/crossbeam", branch = "ClickHouse/crossbeam-epoch-0.9.21" }
 
 # Debug builds use Cargo's default `dev` profile (`opt-level = 0`); keep the DWARF parser and its
 # parsing dependencies at `opt-level = 2` so Debug stateless tests (`02896`, `03641`) do not time out.
