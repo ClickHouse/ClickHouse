@@ -11,13 +11,17 @@
 #include <Storages/MergeTree/KeyCondition.h>
 #include <Storages/MergeTree/RPNBuilder.h>
 #include <Common/Exception.h>
+#include <Formats/ColumnNameMaps.h>
 #include <Common/ProfileEvents.h>
 #include <Common/logger_useful.h>
 
-#include <arrow/type.h>
 #include <fmt/ranges.h>
 
-#include <unordered_set>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
+
+#include <boost/algorithm/string/case_conv.hpp>
 
 #include <vortex_ffi.h>
 
@@ -25,6 +29,7 @@ namespace ProfileEvents
 {
 extern const Event VortexFilterPushdownConjunctsPushed;
 extern const Event VortexFilterPushdownConjunctsDropped;
+extern const Event VortexTopKFilterPushdown;
 }
 
 namespace DB
@@ -51,7 +56,7 @@ namespace
 /// the full WHERE afterwards.
 VortexExpressionPtr buildFilter(
     const Block & header,
-    const arrow::Schema & file_schema,
+    const ArrowIPC::ArrowSchema & file_schema,
     const FormatFilterInfo & filter_info,
     const FormatSettings & format_settings,
     VortexScanPlan & plan)
@@ -65,8 +70,8 @@ VortexExpressionPtr buildFilter(
         return nullptr;
 
     /// The top-level conjuncts, in their original order.
-    std::vector<const ActionsDAG::Node *> conjuncts;
-    std::vector<const ActionsDAG::Node *> stack{inverted.predicate};
+    VectorWithMemoryTracking<const ActionsDAG::Node *> conjuncts;
+    VectorWithMemoryTracking<const ActionsDAG::Node *> stack{inverted.predicate};
     while (!stack.empty())
     {
         const auto * node = stack.back();
@@ -84,7 +89,7 @@ VortexExpressionPtr buildFilter(
     /// With a per-file column mapper (data lake schema evolution) the header and the file use the
     /// names of the schema the file was written under, while the filter uses the current names.
     /// Both mappers know the field ids, which is how a current name finds the file's one.
-    std::optional<std::unordered_map<String, String>> file_column_names;
+    std::optional<ColumnNameMap> file_column_names;
     if (filter_info.current_schema_column_mapper && filter_info.column_mapper)
     {
         file_column_names.emplace();
@@ -108,7 +113,7 @@ VortexExpressionPtr buildFilter(
             continue;
         ++plan.filter_conjuncts_pushed;
         if (filter)
-            filter = VortexExpressionPtr(vortex_ffi_expr_and(filter.get(), expression.get()));
+            filter = buildVortexExpression(vortex_ffi_expr_and, filter.get(), expression.get());
         else
             filter = std::move(expression);
     }
@@ -120,7 +125,7 @@ VortexExpressionPtr buildFilter(
 
 VortexScanPlan planVortexScan(
     const Block & header,
-    const arrow::Schema & file_schema,
+    const ArrowIPC::ArrowSchema & file_schema,
     const FormatFilterInfo * filter_info,
     const FormatSettings & format_settings,
     const LoggerPtr & log)
@@ -130,13 +135,29 @@ VortexScanPlan planVortexScan(
     /// Request the header's columns that the file actually has; the rest are filled with default
     /// values, and if none is left there is no scan at all, only a row count.
     ///
-    /// A header entry can also name a subcolumn, `name.sub`, which `ArrowColumnToCHColumn` can only
+    /// A header entry can also name a subcolumn, `name.sub`, which `ArrowIPC::buildChunk` can only
     /// extract once the whole field `name` has been read - hence the second name per column.
-    std::unordered_set<std::string> added_column_names;
+    /// With case-insensitive matching all fields equal to the name up to case are read, `ArrowIPC::buildChunk` picks one.
+    const bool case_insensitive = format_settings.arrow.case_insensitive_column_matching;
+    auto normalize = [&](std::string name)
+    {
+        if (case_insensitive)
+            boost::to_lower(name);
+        return name;
+    };
+    UnorderedMapWithMemoryTracking<std::string, VectorWithMemoryTracking<std::string>> fields_by_name;
+    for (const auto & field : file_schema.fields)
+        fields_by_name[normalize(field.name)].push_back(field.name);
+
+    UnorderedSetWithMemoryTracking<std::string> added_column_names;
     auto add_column_name = [&](const std::string & name)
     {
-        if (file_schema.GetFieldByName(name) && added_column_names.emplace(name).second)
-            plan.column_names.push_back(name);
+        auto it = fields_by_name.find(normalize(name));
+        if (it == fields_by_name.end())
+            return;
+        for (const auto & field_name : it->second)
+            if (added_column_names.emplace(field_name).second)
+                plan.column_names.push_back(field_name);
     };
     for (const auto & column : header)
     {
@@ -147,12 +168,25 @@ VortexScanPlan planVortexScan(
     if (filter_info)
         plan.rows_to_read = filter_info->rows_to_read.get();
 
-    if (!plan.column_names.empty() && format_settings.vortex.filter_push_down && filter_info && filter_info->hasFilter())
+    const bool push_down = !plan.column_names.empty() && format_settings.vortex.filter_push_down && filter_info;
+    if (push_down && filter_info->filter_actions_dag)
     {
         plan.filter = buildFilter(header, file_schema, *filter_info, format_settings, plan);
         ProfileEvents::increment(ProfileEvents::VortexFilterPushdownConjunctsPushed, plan.filter_conjuncts_pushed);
         ProfileEvents::increment(
             ProfileEvents::VortexFilterPushdownConjunctsDropped, plan.filter_conjuncts_total - plan.filter_conjuncts_pushed);
+    }
+
+    if (push_down && filter_info->top_k_filter)
+    {
+        /// The threshold is a value of the sort column's type, no string is parsed.
+        VortexExpressionConverter converter(header, file_schema, format_settings, format_settings);
+        if (auto threshold = converter.tryConvertTopKThreshold(*filter_info->top_k_filter))
+        {
+            ProfileEvents::increment(ProfileEvents::VortexTopKFilterPushdown);
+            plan.filter = plan.filter ? buildVortexExpression(vortex_ffi_expr_and, plan.filter.get(), threshold.get()) : std::move(threshold);
+            plan.has_top_k_threshold = true;
+        }
     }
 
     LOG_TEST(

@@ -33,9 +33,9 @@ ENGINE = HDFS(URI, format)
 
 ### PARTITION BY {#partition-by}
 
-`PARTITION BY` — اختياري. في معظم الحالات، لن تحتاج إلى مفتاح تقسيم، وحتى إذا احتجت إليه، فلن تحتاج عادةً إلى مفتاح تقسيم أكثر تفصيلاً من التقسيم الشهري. لا يؤدي التقسيم إلى تسريع الاستعلامات (على عكس تعبير ORDER BY). ويجب ألا تستخدم تقسيمًا مفرط التفصيل إطلاقًا. لا تقسّم بياناتك حسب معرّفات العملاء أو أسمائهم (واجعل بدلًا من ذلك معرّف العميل أو اسمه هو العمود الأول في تعبير ORDER BY).
+`PARTITION BY` — اختياري. في معظم الحالات، لن تحتاج إلى مفتاح تقسيم، وحتى إذا احتجت إليه، فلن تحتاج عادةً إلى مفتاح تقسيم أكثر تفصيلاً من التقسيم الشهري. التقسيم في الأساس أسلوب لإدارة البيانات، إذ يُكتب كل قسم في ملفات منفصلة. ومع استراتيجية التقسيم `hive`، يقتصر الاستعلام الذي يطبّق عامل تصفية على عمود تقسيم على قراءة ملفات الأقسام المطابقة فقط. ويجب ألا تستخدم تقسيمًا مفرط التفصيل إطلاقًا. لا تقسّم بياناتك حسب معرّفات العملاء أو أسمائهم.
 
-للتقسيم حسب الشهر، استخدم التعبير `toYYYYMM(date_column)`، حيث إن `date_column` عمود يحتوي على تاريخ من النوع [Date](/ar/reference/data-types/date). تكون أسماء الأقسام هنا بالتنسيق `"YYYYMM"`.
+مع استراتيجية التقسيم `hive`، وهي الاستراتيجية الافتراضية التي يحددها `file_like_engine_default_partition_strategy`، يجب أن يتكوّن مفتاح التقسيم من أعمدة الجدول، مثل `PARTITION BY (year, month)`. أما التعبيرات مثل `toYYYYMM(date_column)` فتتطلب الاستراتيجية `wildcard`، مع تضمين `{_partition_id}` في المسار. ويمكن الكتابة في الجداول التي تستخدم الاستراتيجية `wildcard`، لكن لا يمكن القراءة منها.
 
 **مثال:**
 
@@ -51,7 +51,7 @@ CREATE TABLE hdfs_engine_table (name String, value UInt32) ENGINE=HDFS('hdfs://h
 INSERT INTO hdfs_engine_table VALUES ('one', 1), ('two', 2), ('three', 3)
 ```
 
-**3.** نفِّذ استعلامًا على البيانات:
+**3.** نفِّذ استعلامًا على البيانات:
 
 ```sql
 SELECT * FROM hdfs_engine_table LIMIT 2
@@ -99,8 +99,6 @@ SELECT * FROM hdfs_engine_table LIMIT 2
    * &#39;hdfs://hdfs1:9000/another&#95;dir/some&#95;file&#95;3&#39;
 
 2. توجد عدة طرق لإنشاء جدول يتكوّن من الملفات الستة جميعًا:
-
-{/* */}
 
 ```sql
 CREATE TABLE table_with_range (name String, value UInt32) ENGINE = HDFS('hdfs://hdfs1:9000/{some,another}_dir/some_file_{1..3}', 'TSV')
@@ -150,81 +148,96 @@ CREATE TABLE big_table (name String, value UInt32) ENGINE = HDFS('hdfs://hdfs1:9
 
 ### خيارات الإعداد {#configuration-options}
 
-#### المعلمات التي يدعمها libhdfs3 {#supported-by-libhdfs3}
+#### المعلمات المدعومة {#supported-by-libhdfs3}
 
-| **المعلمة**                                                             | **القيمة الافتراضية**             |
-| ----------------------------------------------------------------------- | --------------------------------- |
-| rpc&#95;client&#95;connect&#95;tcpnodelay                               | true                              |
-| dfs&#95;client&#95;read&#95;shortcircuit                                | true                              |
-| output&#95;replace-datanode-on-failure                                  | true                              |
-| input&#95;notretry-another-node                                         | false                             |
-| input&#95;localread&#95;mappedfile                                      | true                              |
-| dfs&#95;client&#95;use&#95;legacy&#95;blockreader&#95;local             | false                             |
-| rpc&#95;client&#95;ping&#95;interval                                    | 10  * 1000                        |
-| rpc&#95;client&#95;connect&#95;timeout                                  | 600 * 1000                        |
-| rpc&#95;client&#95;read&#95;timeout                                     | 3600 * 1000                       |
-| rpc&#95;client&#95;write&#95;timeout                                    | 3600 * 1000                       |
-| rpc&#95;client&#95;socket&#95;linger&#95;timeout                        | -1                                |
-| rpc&#95;client&#95;connect&#95;retry                                    | 10                                |
-| rpc&#95;client&#95;timeout                                              | 3600 * 1000                       |
-| dfs&#95;default&#95;replica                                             | 3                                 |
-| input&#95;connect&#95;timeout                                           | 600 * 1000                        |
-| input&#95;read&#95;timeout                                              | 3600 * 1000                       |
-| input&#95;write&#95;timeout                                             | 3600 * 1000                       |
-| input&#95;localread&#95;default&#95;buffersize                          | 1 * 1024 * 1024                   |
-| dfs&#95;prefetchsize                                                    | 10                                |
-| input&#95;read&#95;getblockinfo&#95;retry                               | 3                                 |
-| input&#95;localread&#95;blockinfo&#95;cachesize                         | 1000                              |
-| input&#95;read&#95;max&#95;retry                                        | 60                                |
-| output&#95;default&#95;chunksize                                        | 512                               |
-| output&#95;default&#95;packetsize                                       | 64 * 1024                         |
-| output&#95;default&#95;write&#95;retry                                  | 10                                |
-| output&#95;connect&#95;timeout                                          | 600 * 1000                        |
-| output&#95;read&#95;timeout                                             | 3600 * 1000                       |
-| output&#95;write&#95;timeout                                            | 3600 * 1000                       |
-| output&#95;close&#95;timeout                                            | 3600 * 1000                       |
-| output&#95;packetpool&#95;size                                          | 1024                              |
-| output&#95;heartbeat&#95;interval                                       | 10 * 1000                         |
-| dfs&#95;client&#95;failover&#95;max&#95;attempts                        | 15                                |
-| dfs&#95;client&#95;read&#95;shortcircuit&#95;streams&#95;cache&#95;size | 256                               |
-| dfs&#95;client&#95;socketcache&#95;expiryMsec                           | 3000                              |
-| dfs&#95;client&#95;socketcache&#95;capacity                             | 16                                |
-| dfs&#95;default&#95;blocksize                                           | 64 * 1024 * 1024                  |
-| dfs&#95;default&#95;uri                                                 | &quot;hdfs://localhost:9000&quot; |
-| hadoop&#95;security&#95;authentication                                  | &quot;simple&quot;                |
-| hadoop&#95;security&#95;kerberos&#95;ticket&#95;cache&#95;path          | &quot;&quot;                      |
-| dfs&#95;client&#95;log&#95;severity                                     | &quot;INFO&quot;                  |
-| dfs&#95;domain&#95;socket&#95;path                                      | &quot;&quot;                      |
+أسماء المعلمات وقيمها الافتراضية هي نفسها المستخدمة في libhdfs3، وهي مكتبة عميل HDFS التي كان ClickHouse يستخدمها سابقًا.
+تُحدَّد قيم المهل الزمنية بالمللي ثانية.
 
-قد يوضّح [مرجع إعدادات HDFS](https://hawq.apache.org/docs/userguide/2.3.0.0-incubating/reference/HDFSConfigurationParameterReference.html) بعض هذه المعلمات.
+| **المعلمة**                                                    | **القيمة الافتراضية**             |
+| -------------------------------------------------------------- | --------------------------------- |
+| rpc&#95;client&#95;connect&#95;tcpnodelay                      | true                              |
+| rpc&#95;client&#95;connect&#95;timeout                         | 600 * 1000                        |
+| rpc&#95;client&#95;read&#95;timeout                            | 3600 * 1000                       |
+| rpc&#95;client&#95;write&#95;timeout                           | 3600 * 1000                       |
+| rpc&#95;client&#95;timeout                                     | 3600 * 1000                       |
+| rpc&#95;client&#95;socket&#95;linger&#95;timeout               | -1                                |
+| rpc&#95;client&#95;connect&#95;retry                           | 10                                |
+| rpc&#95;client&#95;max&#95;idle                                | 10 * 1000                         |
+| dfs&#95;client&#95;failover&#95;max&#95;attempts               | 15                                |
+| dfs&#95;default&#95;replica                                    | 3                                 |
+| dfs&#95;default&#95;blocksize                                  | 64 * 1024 * 1024                  |
+| dfs&#95;prefetchsize                                           | 10                                |
+| dfs&#95;client&#95;use&#95;datanode&#95;hostname               | false                             |
+| dfs&#95;client&#95;read&#95;shortcircuit                       | true                              |
+| dfs&#95;domain&#95;socket&#95;path                             | &quot;&quot;                      |
+| dfs&#95;client&#95;use&#95;legacy&#95;blockreader&#95;local    | false                             |
+| input&#95;connect&#95;timeout                                  | 60 * 1000                         |
+| input&#95;read&#95;timeout                                     | 60 * 1000                         |
+| input&#95;write&#95;timeout                                    | 60 * 1000                         |
+| input&#95;read&#95;getblockinfo&#95;retry                      | 3                                 |
+| input&#95;read&#95;max&#95;retry                               | 60                                |
+| input&#95;notretry-another-node                                | false                             |
+| output&#95;default&#95;chunksize                               | 512                               |
+| output&#95;default&#95;packetsize                              | 64 * 1024                         |
+| output&#95;default&#95;write&#95;retry                         | 10                                |
+| output&#95;replace-datanode-on-failure                         | true                              |
+| output&#95;connect&#95;timeout                                 | 600 * 1000                        |
+| output&#95;read&#95;timeout                                    | 3600 * 1000                       |
+| output&#95;write&#95;timeout                                   | 3600 * 1000                       |
+| output&#95;close&#95;timeout                                   | 3600 * 1000                       |
+| output&#95;heartbeat&#95;interval                              | 10 * 1000                         |
+| dfs&#95;default&#95;uri                                        | &quot;hdfs://localhost:9000&quot; |
+| hadoop&#95;security&#95;authentication                         | &quot;simple&quot;                |
+| hadoop&#95;security&#95;kerberos&#95;ticket&#95;cache&#95;path | &quot;&quot;                      |
+
+تُقبَل معلمات libhdfs3 الخاصة بضبط ذاكرات التخزين المؤقت الداخلية ومجمّعات الخيوط والتسجيل، لكنها تُتجاهَل:
+`input_localread_mappedfile`, `input_localread_default_buffersize`, `input_localread_blockinfo_cachesize`,
+`rpc_client_ping_interval`, `output_packetpool_size`, `dfs_client_read_shortcircuit_streams_cache_size`,
+`dfs_client_socketcache_expiryMsec`, `dfs_client_socketcache_capacity`, `dfs_client_read_striped_thread-pool_size`,
+`dfs_client_log_severity`.
+
+قد تجد في [مرجع إعدادات HDFS](https://hawq.apache.org/docs/userguide/2.3.0.0-incubating/reference/HDFSConfigurationParameterReference.html) شرحًا لبعض هذه المعلمات.
 
 #### إضافات ClickHouse {#clickhouse-extras}
 
-| **معلمة**                       | **القيمة الافتراضية** |
-| --------------------------------- | --------------------- |
-| hadoop&#95;kerberos&#95;keytab    | &quot;&quot;          |
-| hadoop&#95;kerberos&#95;principal | &quot;&quot;          |
-| libhdfs3&#95;conf                 | &quot;&quot;          |
+| **معلمة**                                          | **القيمة الافتراضية** |
+| -------------------------------------------------- | --------------------- |
+| hadoop&#95;kerberos&#95;keytab                     | &quot;&quot;          |
+| hadoop&#95;kerberos&#95;principal                  | &quot;&quot;          |
+| libhdfs3&#95;conf                                  | &quot;&quot;          |
+| dfs&#95;namenode&#95;kerberos&#95;principal        | &quot;&quot;          |
+| dfs&#95;datanode&#95;kerberos&#95;principal        | &quot;&quot;          |
+| ipc&#95;client&#95;fallback-to-simple-auth-allowed | false                 |
 
 ### القيود {#limitations}
 
 * لا يمكن أن يكون `hadoop_security_kerberos_ticket_cache_path` و `libhdfs3_conf` إلا على المستوى العام، وليس على مستوى المستخدم
+* الاتصالات مُصادَق عليها، لكنها غير موقّعة وغير مشفّرة: يجب أن تكون قيمة حماية RPC (`hadoop.rpc.protection`) هي `authentication`،
+  ونقل البيانات بين ClickHouse وعُقد البيانات (datanodes) غير محمي بواسطة SASL (يجب عدم تعيين `dfs.data.transfer.protection`).
+* الملفات المرمّزة بالمحو (erasure-coded) مدعومة مع المرمِّزين `RS` و `XOR`. وتستمر كتابة الملف المرمّز بالمحو حتى عند فشل وحدات لا يتجاوز عددها عدد وحدات التكافؤ
+  في مجموعة الكتل.
+* أقراص HDFS ذات نوع البيانات الوصفية `plain` غير مدعومة.
 
 ## دعم Kerberos {#kerberos-support}
 
 إذا كانت قيمة المعلَمة `hadoop_security_authentication` هي `kerberos`، فسيجري ClickHouse المصادقة عبر Kerberos.
 يمكن العثور على المعلَمات [هنا](#clickhouse-extras)، وقد يكون `hadoop_security_kerberos_ticket_cache_path` مفيدًا.
-لاحظ أنه بسبب قيود libhdfs3، لا يُدعَم سوى الأسلوب القديم،
-كما أن اتصالات datanode غير مؤمّنة بواسطة SASL (ويُعد `HADOOP_SECURE_DN_USER` مؤشرًا موثوقًا على هذا
-النهج الأمني). استخدم `tests/integration/test_storage_kerberized_hdfs/hdfs_configs/bootstrap.sh` كمرجع.
+لا تُدعَم سوى المصادقة، إذ إن اتصالات عقدة البيانات غير مؤمّنة بواسطة SASL (ويُعد `HADOOP_SECURE_DN_USER` مؤشرًا موثوقًا على هذا
+النهج الأمني).
 
-إذا جرى تحديد `hadoop_kerberos_keytab` أو `hadoop_kerberos_principal` أو `hadoop_security_kerberos_ticket_cache_path`، فستُستخدم مصادقة Kerberos. وفي هذه الحالة، يكون كلٌّ من `hadoop_kerberos_keytab` و`hadoop_kerberos_principal` إلزاميًا.
+إذا جرى تحديد `hadoop_kerberos_keytab` و`hadoop_kerberos_principal`، فسيحصل ClickHouse على تذكرة Kerberos باستخدام `kinit` ويجدّدها. ولا يحدّد هذان الإعدادان آلية المصادقة، إذ يجب لذلك أن تكون قيمة `hadoop_security_authentication` هي `kerberos`.
+
+كما هو الحال في Hadoop، يجب تهيئة كيانات Kerberos الأمنية الخاصة بالخوادم: `dfs_namenode_kerberos_principal`، و`dfs_datanode_kerberos_principal`
+للاستدعاءات الموجّهة إلى عُقد البيانات المُصادَق عليها عبر Kerberos بدلًا من رمز وصول الكتل، على سبيل المثال `hdfs/_HOST@EXAMPLE.COM`،
+حيث يُستبدَل `_HOST` بالاسم القياسي للخادم. وتُقرأ هذه القيم أيضًا من `libhdfs3_conf`، لذا فهي موجودة في أي نسخة من ملف `hdfs-site.xml` الخاص بالعنقود.
+يُرفَض الاتصال بأي خادم غير مؤمَّن، ما لم تكن قيمة `ipc_client_fallback-to-simple-auth-allowed` هي `true`.
 
 ## دعم الإتاحة العالية لـ HDFS Namenode {#namenode-ha}
 
-يدعم libhdfs3 الإتاحة العالية لـ Namenode في HDFS.
+يدعم ClickHouse الإتاحة العالية لـ Namenode في HDFS: إذ يُرسَل الطلب إلى الـ namenode التالي ضمن خدمة الأسماء (nameservice) إذا كان الـ namenode في حالة الاستعداد الاحتياطي (standby) أو تعذّر الوصول إليه،
+بحد أقصى `dfs_client_failover_max_attempts` مرة.
 
-* انسخ `hdfs-site.xml` من إحدى عقد HDFS إلى `/etc/clickhouse-server/`.
+* انسخ `hdfs-site.xml` من إحدى عقد HDFS إلى `/etc/clickhouse-server/`. يقرأ ClickHouse منه القيمتين `dfs.ha.namenodes.<nameservice>` و`dfs.namenode.rpc-address.<nameservice>.<namenode>`.
 * أضف المقطع التالي إلى ملف إعداد ClickHouse:
 
 ```xml
@@ -241,7 +254,7 @@ CREATE TABLE big_table (name String, value UInt32) ENGINE = HDFS('hdfs://hdfs1:9
 * `_file` — اسم الملف. النوع: `LowCardinality(String)`.
 * `_size` — حجم الملف بالبايت. النوع: `Nullable(UInt64)`. إذا كان الحجم غير معروف، تكون القيمة `NULL`.
 * `_time` — وقت آخر تعديل للملف. النوع: `Nullable(DateTime)`. إذا كان الوقت غير معروف، تكون القيمة `NULL`.
-* `_etag` — علامة ETag للملف. النوع: `LowCardinality(String)`. لا يوفّر HDFS علامة ETag أصلية، لذا تُولَّد القيمة من وقت تعديل الملف وحجمه بالتنسيق `<mtime_seconds>_<size>`. ولأن `libhdfs3` لا يوفّر وقت التعديل إلا بدقة ثانية واحدة، فإن إعادة كتابة الملف خلال الثانية نفسها مع الحفاظ على الحجم نفسه تؤدي إلى القيمة نفسها؛ لذلك لا تُستخدم علامة ETag المُولَّدة هذه كمفتاح لذاكرة التخزين المؤقت للمحتوى.
+* `_etag` — علامة ETag للملف. النوع: `LowCardinality(String)`. لا يوفّر HDFS علامة ETag أصلية، لذا تُولَّد القيمة من وقت تعديل الملف وحجمه بالتنسيق `<mtime_seconds>_<size>`. ولأن وقت التعديل يُستخدم بدقة ثانية واحدة، فإن إعادة كتابة الملف خلال الثانية نفسها مع الحفاظ على الحجم نفسه تؤدي إلى القيمة نفسها؛ لذلك لا تُستخدم علامة ETag المُولَّدة هذه كمفتاح لذاكرة التخزين المؤقت للمحتوى.
 
 ## إعدادات التخزين {#storage-settings}
 

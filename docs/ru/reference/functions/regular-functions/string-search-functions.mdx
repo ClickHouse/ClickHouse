@@ -172,7 +172,7 @@ countSubstringsCaseInsensitive(haystack, needle[, start_pos])
 
 * `haystack` — Строка, в которой выполняется поиск. [`String`](/ru/reference/data-types/string) или [`Enum`](/ru/reference/data-types/enum)
 * `needle` — Искомая подстрока. [`String`](/ru/reference/data-types/string)
-* `start_pos` — Необязательно. Позиция (с отсчётом от 1) в `haystack`, с которой начинается поиск. [`UInt*`](/ru/reference/data-types/int-uint)
+* `start_pos` — Необязательно. Позиция (с индексацией от 1) в `haystack`, с которой начинается поиск. [`UInt*`](/ru/reference/data-types/int-uint)
 
 **Возвращаемое значение**
 
@@ -358,7 +358,7 @@ SELECT extractAll('test@example.com, user@domain.org', '([a-zA-Z0-9]+)@')
 
 Добавленный в: v20.5.0
 
-Сопоставляет все группы в строке с помощью указанного регулярного выражения и возвращает массив массивов, где каждый массив содержит все совпадения одной и той же группы захвата, упорядоченные по номеру группы.
+Сопоставляет все группы в строке с помощью указанного регулярного выражения и возвращает массив массивов, где каждый массив содержит все совпадения одной и той же захватывающей группы, упорядоченные по номеру группы.
 
 **Синтаксис**
 
@@ -369,11 +369,11 @@ extractAllGroupsHorizontal(s, regexp)
 **Аргументы**
 
 * `s` — Входная строка, из которой выполняется извлечение. [`String`](/ru/reference/data-types/string) или [`FixedString`](/ru/reference/data-types/fixedstring)
-* `regexp` — Регулярное выражение для поиска совпадений. [`const String`](/ru/reference/data-types/string) или [`const FixedString`](/ru/reference/data-types/fixedstring)
+* `regexp` — Регулярное выражение для поиска совпадений. Должно содержать от 1 до 127 захватывающих групп. [`const String`](/ru/reference/data-types/string) или [`const FixedString`](/ru/reference/data-types/fixedstring)
 
 **Возвращаемое значение**
 
-Возвращает массив массивов, где каждый внутренний массив содержит все подстроки, захваченные одной группой захвата во всех совпадениях. Первый внутренний массив содержит все захваченные подстроки из группы 1, второй — из группы 2 и т. д. Если совпадения не найдены, возвращается пустой массив. [`Array(Array(String))`](/ru/reference/data-types/array)
+Возвращает массив массивов, где каждый внутренний массив содержит все подстроки, захваченные одной захватывающей группой во всех совпадениях. Первый внутренний массив содержит все захваченные подстроки из группы 1, второй — из группы 2 и т. д. Если совпадения не найдены, возвращается пустой массив. [`Array(Array(String))`](/ru/reference/data-types/array)
 
 **Примеры**
 
@@ -396,7 +396,7 @@ SELECT extractAllGroupsHorizontal(s, '< ([\\w\\-]+): ([^\\r\\n]+)');
 
 Добавленный в: v20.5.0
 
-Извлекает группы захвата из первой подстроки, соответствующей регулярному выражению. Чтобы извлечь группы из всех совпадений, используйте [`extractAllGroupsHorizontal`](#extractAllGroupsHorizontal) или [`extractAllGroupsVertical`](/ru/reference/functions/regular-functions/splitting-merging-functions#extractAllGroupsVertical).
+Извлекает захватывающие группы из первой подстроки, соответствующей регулярному выражению. Чтобы извлечь группы из всех совпадений, используйте [`extractAllGroupsHorizontal`](#extractAllGroupsHorizontal) или [`extractAllGroupsVertical`](/ru/reference/functions/regular-functions/splitting-merging-functions#extractAllGroupsVertical).
 
 **Синтаксис**
 
@@ -407,11 +407,11 @@ extractGroups(s, regexp)
 **Аргументы**
 
 * `s` — Входная строка, из которой выполняется извлечение. [`String`](/ru/reference/data-types/string) или [`FixedString`](/ru/reference/data-types/fixedstring)
-* `regexp` — Регулярное выражение. Должно содержать как минимум одну группу захвата. Константа. [`const String`](/ru/reference/data-types/string) или [`const FixedString`](/ru/reference/data-types/fixedstring)
+* `regexp` — Регулярное выражение. Должно содержать от 1 до 127 захватывающих групп. Константа. [`const String`](/ru/reference/data-types/string) или [`const FixedString`](/ru/reference/data-types/fixedstring)
 
 **Возвращаемое значение**
 
-Если регулярное выражение найдено, возвращается массив, содержащий группы захвата (`1`–`N`, где `N` — число групп захвата в `regexp`) из первого совпадения. Если совпадений нет, возвращается пустой массив. [`Array(String)`](/ru/reference/data-types/array)
+Если регулярное выражение найдено, возвращается массив, содержащий захватывающие группы (`1`–`N`, где `N` — число захватывающих групп в `regexp`) из первого совпадения. Если совпадений нет, возвращается пустой массив. [`Array(String)`](/ru/reference/data-types/array)
 
 **Примеры**
 
@@ -428,6 +428,68 @@ SELECT extractGroups(s, '< ([\\w\\-]+): ([^\\r\\n]+)');
 
 ```response title=Response
 ['Server','nginx']
+```
+
+## fullMatch {#fullMatch}
+
+Добавленный в: v26.11.0
+
+Проверяет, соответствует ли указанная строка заданному шаблону регулярного выражения целиком.
+
+В отличие от [`match`](#match), которая ищет совпадение в любом месте строки, эта функция
+возвращает `1`, только если шаблон соответствует всей строке, как если бы он был привязан
+к обоим концам якорями `^` и `$`. Это аналог `RE2::FullMatch` из библиотеки RE2,
+`re.fullmatch` в Python и `regexp_full_match` в DuckDB.
+
+Эта функция использует библиотеку регулярных выражений RE2. Поддерживаемый синтаксис см. в [re2](https://github.com/google/re2/wiki/Syntax).
+
+Сопоставление выполняется в предположении UTF-8; например, `¥` внутри занимает два байта, но при сопоставлении считается одной кодовой точкой.
+Регулярное выражение не должно содержать null-байты.
+Если haystack или шаблон регулярного выражения не являются корректным UTF-8, поведение не определено.
+
+В отличие от поведения re2 по умолчанию, `.` соответствует символам перевода строки. Чтобы отключить это, добавьте в начало шаблона `(?-s)`.
+
+**Синтаксис**
+
+```sql
+fullMatch(haystack, pattern)
+```
+
+**Псевдонимы**: `regexp_full_match`
+
+**Аргументы**
+
+* `haystack` — Строка, в которой ищется шаблон. [`String`](/ru/reference/data-types/string)
+* `pattern` — Шаблон регулярного выражения. Может быть константой или поступать из столбца. [`String`](/ru/reference/data-types/string)
+
+**Возвращаемое значение**
+
+Возвращает `1`, если шаблон совпадает со всей строкой, иначе — `0`. [`UInt8`](/ru/reference/data-types/int-uint)
+
+**Примеры**
+
+**Сопоставление всей строки**
+
+```sql title=Query
+SELECT fullMatch('abcde', 'a.*e'), fullMatch('abcde', 'b.*d'), match('abcde', 'b.*d')
+```
+
+```response title=Response
+┌─fullMatch('abcde', 'a.*e')─┬─fullMatch('abcde', 'b.*d')─┬─match('abcde', 'b.*d')─┐
+│                          1 │                          0 │                      1 │
+└────────────────────────────┴────────────────────────────┴────────────────────────┘
+```
+
+**Шаблон регулярного выражения с альтернацией на верхнем уровне**
+
+```sql title=Query
+SELECT fullMatch('gold-1', 'zzz|gold.*'), fullMatch('app-gold-1', 'zzz|gold.*')
+```
+
+```response title=Response
+┌─fullMatch('gold-1', 'zzz|gold.*')─┬─fullMatch('app-gold-1', 'zzz|gold.*')─┐
+│                                 1 │                                     0 │
+└───────────────────────────────────┴───────────────────────────────────────┘
 ```
 
 ## hasAllTokens {#hasAllTokens}
@@ -452,12 +514,11 @@ SELECT extractGroups(s, '< ([\\w\\-]+): ([^\\r\\n]+)');
   Если для текстового индекса настроено выражение [постпроцессор](/ru/reference/engines/table-engines/mergetree-family/textindexes#postprocessor-argument-optional), постпроцессор применяется к токенам `needle` и токенам `input` (то есть к обоим после токенизации).
 
 Повторяющиеся токены игнорируются.
-Например, needles = [&#39;ClickHouse&#39;, &#39;ClickHouse&#39;] обрабатывается так же, как [&#39;ClickHouse&#39;].
+Например, искомые шаблоны = [&#39;ClickHouse&#39;, &#39;ClickHouse&#39;] обрабатывается так же, как [&#39;ClickHouse&#39;].
 
 <Note>
   Когда текстовый индекс определяет [предобработчик](/ru/reference/engines/table-engines/mergetree-family/textindexes#creating-a-text-index) (например, `lowerUTF8`), `hasAllTokens` применяет его к `input` и, если `needles` имеет тип [String](/ru/reference/data-types/string), к `needles` перед токенизацией. Когда `needles` имеет тип [Array(String)](/ru/reference/data-types/array), его элементы передаются как есть, и предобработчик к ним не применяется.
-  Предобработчик применяется только при использовании текстового индекса, поэтому результаты могут различаться между запросами, использующими текстовый индекс, и запросами, которые его не используют (например, `SETTINGS use_skip_indexes = 0`).
-  Эта несогласованность допускается для повышения удобства полнотекстового поиска.
+  Предобработчик является частью определения индекса, поэтому он применяется везде, где вычисляется функция: в фильтре `WHERE`/`PREWHERE`, в списке `SELECT` — и независимо от того, читается ли индекс (например, при `SETTINGS use_skip_indexes = 0`).
 </Note>
 
 **Синтаксис**
@@ -476,7 +537,7 @@ hasAllTokens(input, needles[, tokenizer])
 
 **Возвращаемое значение**
 
-Возвращает 1, если все искомые элементы совпадают. 0 в противном случае. [`UInt8`](/ru/reference/data-types/int-uint)
+Возвращает 1, если все искомые шаблоны совпадают. 0 в противном случае. [`UInt8`](/ru/reference/data-types/int-uint)
 
 **Примеры**
 
@@ -698,8 +759,7 @@ SELECT count() FROM log WHERE hasAllTokens(mapValues(attributes), ['192.0.0.1', 
 
 <Note>
   Если для текстового индекса определён [предобработчик](/ru/reference/engines/table-engines/mergetree-family/textindexes#creating-a-text-index) (например, `lowerUTF8`), `hasAnyTokens` применяет его к `input` и, если `needles` имеет тип [String](/ru/reference/data-types/string), к `needles` перед токенизацией. Если `needles` имеет тип [Array(String)](/ru/reference/data-types/array), его элементы передаются как есть, и предобработчик к ним не применяется.
-  Предобработчик применяется только при использовании текстового индекса, поэтому результаты могут различаться между запросами, использующими текстовый индекс, и запросами, которые его не используют (например, `SETTINGS use_skip_indexes = 0`).
-  Такая несогласованность допускается для повышения удобства полнотекстового поиска.
+  Предобработчик является частью определения индекса, поэтому он применяется везде, где вычисляется функция: в фильтре `WHERE`/`PREWHERE`, в списке `SELECT` — и независимо от того, читается ли индекс (например, при `SETTINGS use_skip_indexes = 0`).
 </Note>
 
 **Синтаксис**
@@ -746,7 +806,7 @@ SELECT count() FROM doc WHERE hasAnyTokens(msg, 'a\\d()');
 └─────────┘
 ```
 
-**Укажите в массиве искомые строки, которые будут искаться КАК ЕСТЬ (без токенизации)**
+**Укажите в массиве искомые шаблоны, которые нужно искать КАК ЕСТЬ (без токенизации)**
 
 ```sql title=Query
 DROP TABLE IF EXISTS doc;
@@ -770,7 +830,7 @@ SELECT count() FROM doc WHERE hasAnyTokens(msg, ['a', 'd']);
 └─────────┘
 ```
 
-**Сгенерируйте needle с помощью функции `tokens`**
+**Сгенерируйте искомые шаблоны с помощью функции `tokens`**
 
 ```sql title=Query
 DROP TABLE IF EXISTS doc;
@@ -917,14 +977,13 @@ SELECT count() FROM log WHERE hasAnyTokens(mapValues(attributes), ['192.0.0.1', 
 Если для столбца не определен текстовый индекс, вместо него используется токенизатор `splitByNonAlpha` — если только токенизатор не передан как необязательный третий аргумент.
 Аргумент токенизатора должен иметь одно из следующих значений: `splitByNonAlpha`, `splitByString`, `splitByRegexp`, `array`, `ngrams`, `asciiCJK` или `icu`.
 
-Если `input` имеет тип [Array(String)](/ru/reference/data-types/array), его элементы токенизируются, как и любые другие входные данные, а полученные токены образуют единую последовательность для каждой строки, поэтому фраза может охватывать два элемента. При использовании токенизатора `array` каждый элемент считается одним токеном — это позволяет выполнять поиск по столбцу уже токенизированных значений.
+Если `input` имеет тип [Array(String)](/ru/reference/data-types/array), его элементы токенизируются, как и любые другие входные данные, а фраза должна целиком находиться в пределах одного элемента. При использовании токенизатора `array` каждый элемент считается одним токеном, поэтому совпадение возможно только для фразы из одного токена, равного элементу.
 Если `phrase` имеет тип [Array(String)](/ru/reference/data-types/array), его элементы задают искомые токены в указанном порядке
 с учетом повторений. Пустые элементы фразы игнорируются, поскольку ни один токенизатор не создает пустых токенов.
 
 <Note>
   Когда текстовый индекс определяет [предобработчик](/ru/reference/engines/table-engines/mergetree-family/textindexes#creating-a-text-index) (например, `lowerUTF8`), `hasPhrase` применяет его к `input` и `phrase` перед токенизацией.
-  Предобработчик применяется только при использовании текстового индекса, поэтому результаты могут различаться между запросами, использующими текстовый индекс, и запросами, которые его не используют (например, `SETTINGS use_skip_indexes = 0`).
-  Эта несогласованность допускается для повышения удобства полнотекстового поиска.
+  Предобработчик является частью определения индекса, поэтому он применяется везде, где вычисляется функция: в фильтре `WHERE`/`PREWHERE`, в списке `SELECT`, — и независимо от того, читается ли индекс (например, `SETTINGS use_skip_indexes = 0`).
 </Note>
 
 В отличие от [`hasToken`](#hasToken), [`hasAnyTokens`](#hasAnyTokens) и [`hasAllTokens`](#hasAllTokens), `hasPhrase` требует, чтобы токены шли в том же порядке
@@ -975,28 +1034,28 @@ SELECT hasPhrase('the quick brown fox jumps', 'quick fox')
 └─────────────────────────────────────────────────────┘
 ```
 
-**Последовательность токенов в виде массивов**
+**С токенизатором `array` каждый элемент считается одним токеном**
 
 ```sql title=Query
-SELECT hasPhrase(['the', 'quick', 'brown', 'fox'], ['quick', 'brown'])
+SELECT hasPhrase(['quick brown', 'fox'], 'quick brown', 'array')
 ```
 
 ```response title=Response
-┌─hasPhrase(['the', 'quick', 'brown', 'fox'], ['quick', 'brown'])─┐
-│                                                               1 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**Фраза, охватывающая два элемента**
-
-```sql title=Query
-SELECT hasPhrase(['the quick', 'brown fox'], ['quick', 'brown'])
-```
-
-```response title=Response
-┌─hasPhrase(['the quick', 'brown fox'], ['quick', 'brown'])─┐
+┌─hasPhrase(['quick brown', 'fox'], 'quick brown', 'array')─┐
 │                                                         1 │
 └───────────────────────────────────────────────────────────┘
+```
+
+**Фраза не охватывает два элемента**
+
+```sql title=Query
+SELECT hasPhrase(['the quick', 'brown fox'], 'quick brown')
+```
+
+```response title=Response
+┌─hasPhrase(['the quick', 'brown fox'], 'quick brown')─┐
+│                                                    0 │
+└──────────────────────────────────────────────────────┘
 ```
 
 ## hasSubsequence {#hasSubsequence}
@@ -1537,7 +1596,7 @@ SELECT locate('ca', 'abcabc')
 
 В отличие от поведения re2 по умолчанию, `.` соответствует символам перевода строки. Чтобы отключить это, добавьте в начало шаблона `(?-s)`.
 
-Шаблон не привязан к началу и концу строки. Чтобы сопоставить строку целиком, явно добавьте якоря `^` и `$`.
+Шаблон не привязан к началу и концу строки. Чтобы сопоставить строку целиком, явно добавьте якоря `^` и `$` или используйте функцию [`fullMatch`](#fullMatch).
 
 Если вам нужно просто искать подстроки, вместо этой функции можно использовать [`like`](#like) или [`position`](#position) — они работают значительно быстрее.
 
@@ -1549,7 +1608,7 @@ SELECT locate('ca', 'abcabc')
 match(haystack, pattern)
 ```
 
-**Псевдонимы**: `REGEXP_MATCHES`
+**Псевдонимы**: `REGEXP_MATCHES`, `REGEXP_LIKE`
 
 **Аргументы**
 
