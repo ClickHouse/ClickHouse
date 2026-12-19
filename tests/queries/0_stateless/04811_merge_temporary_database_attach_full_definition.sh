@@ -15,7 +15,7 @@ UUID=$($CLICKHOUSE_CLIENT -q "SELECT generateUUIDv4()")
 $CLICKHOUSE_LOCAL -q "CREATE DATABASE d ENGINE = Atomic; ATTACH TABLE d.t_merge_tmp_attach_full UUID '${UUID}' (dummy UInt8) ENGINE = Merge('_temporary_and_external_tables', '^_tmp_');" 2>&1 | grep -m 1 -o -F 'DATABASE_ACCESS_DENIED'
 
 # A short ATTACH (stored metadata) of a legitimate definition still works.
-$CLICKHOUSE_CLIENT --database_replicated_allow_explicit_uuid 1 -q "CREATE TABLE t_merge_tmp_attach_full UUID '${UUID}' (dummy UInt8) ENGINE = Merge('system', '^one$');"
+$CLICKHOUSE_CLIENT -q "CREATE TABLE t_merge_tmp_attach_full (dummy UInt8) ENGINE = Merge('system', '^one$');"
 $CLICKHOUSE_CLIENT -q "SELECT * FROM t_merge_tmp_attach_full;"
 $CLICKHOUSE_CLIENT -q "DETACH TABLE t_merge_tmp_attach_full;"
 $CLICKHOUSE_CLIENT -q "ATTACH TABLE t_merge_tmp_attach_full;"
