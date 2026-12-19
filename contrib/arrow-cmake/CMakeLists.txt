@@ -83,8 +83,11 @@ foreach (file parquet_types.h parquet_types.tcc parquet_types.cpp)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${source}")
     file(READ "${source}" content)
     string(REPLACE "  enum type {" "  enum type : int32_t {" content "${content}")
-    # The only Arrow header included by the generated code. It does nothing outside Windows.
-    string(REPLACE "#include \"parquet/windows_compatibility.h\"\n" "" content "${content}")
+    # The only Arrow header included by the generated code. It does nothing outside Windows. On Windows, it removes
+    # the macros of the Windows headers that clash with the names of the format, and only one of them is a name in
+    # `parquet.thrift`: `OPTIONAL`, an empty annotation of parameters and an enumerator of `FieldRepetitionType`.
+    # The Thrift headers above this line include the Windows headers, so the macro is removed here.
+    string(REPLACE "#include \"parquet/windows_compatibility.h\"\n" "#ifdef OPTIONAL\n#  undef OPTIONAL\n#endif\n" content "${content}")
     set(output "${PARQUET_FORMAT_INCLUDE_DIR}/generated/${file}")
     set(previous_content "")
     if (EXISTS "${output}")

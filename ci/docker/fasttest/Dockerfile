@@ -120,7 +120,8 @@ RUN ARCH=$(uname -m) && \
     rustup target add x86_64-unknown-linux-musl && \
     rustup target add aarch64-unknown-linux-musl && \
     rustup target add riscv64gc-unknown-linux-gnu && \
-    rustup target add s390x-unknown-linux-gnu
+    rustup target add s390x-unknown-linux-gnu && \
+    rustup target add x86_64-pc-windows-gnullvm
 
 # Note, libmpfr6 is also a requirement for gdb
 COPY --from=cctools /opt/gdb /opt/gdb
