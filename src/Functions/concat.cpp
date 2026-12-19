@@ -16,6 +16,7 @@
 #include <Functions/GatherUtils/Sinks.h>
 #include <Functions/GatherUtils/Sources.h>
 #include <Functions/IFunction.h>
+#include <Functions/extractTimeZoneFromFunctionArguments.h>
 #include <Functions/formatString.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <IO/WriteHelpers.h>
@@ -61,6 +62,13 @@ public:
     [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
 
     [[nodiscard]] bool isInjective(const ColumnsWithTypeAndName &) const override { return injective; }
+
+    /// The arguments that are not strings are written with their default serializations: the text of a point in time
+    /// depends on its time zone.
+    [[nodiscard]] FunctionStability getStability(const ColumnsWithTypeAndName & arguments) const override
+    {
+        return getStabilityOfTextOfArguments(arguments);
+    }
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
@@ -299,6 +307,22 @@ public:
         /// the one toString makes: it depends on the argument type, because rendering a date-time in a
         /// time zone that has a UTC offset transition maps two distinct instants onto one string.
         return arguments.size() == 1 && to_string->isInjective(arguments);
+    }
+
+    /// The stability of the function that `buildImpl` chooses for the arguments.
+    FunctionStability getStability(const ColumnsWithTypeAndName & arguments) const override
+    {
+        if (arguments.empty())
+            return to_string->getStability({}) | getStabilityOfTextOfArguments({});
+        if (arguments.size() == 1)
+            return to_string->getStability(arguments);
+        if (std::ranges::all_of(arguments, [](const auto & elem) { return isArray(elem.type); }))
+            return array_concat->getStability(arguments);
+        if (std::ranges::all_of(arguments, [](const auto & elem) { return isMap(elem.type); }))
+            return map_concat->getStability(arguments);
+        if (std::ranges::all_of(arguments, [](const auto & elem) { return isTuple(elem.type); }))
+            return tuple_concat->getStability(arguments);
+        return getStabilityOfTextOfArguments(arguments);
     }
 
     FunctionBasePtr buildImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & return_type) const override

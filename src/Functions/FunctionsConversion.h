@@ -4134,6 +4134,24 @@ inline bool renderingCollapsesDistinctValues(const DataTypePtr & type, const For
     return collapses;
 }
 
+/// What a conversion function produces, to tell if a time zone takes part in the conversion. See `getStabilityOfConversionFunction`.
+template <typename ToDataType, typename Name>
+constexpr ConversionTarget getConversionTarget()
+{
+    if constexpr (std::is_same_v<Name, NameToUnixTimestamp>)
+        return ConversionTarget::UnixTimestamp;
+    else if constexpr (std::is_same_v<ToDataType, DataTypeDateTime> || std::is_same_v<ToDataType, DataTypeDateTime64>)
+        return ConversionTarget::DateTime;
+    else if constexpr (std::is_same_v<ToDataType, DataTypeDate> || std::is_same_v<ToDataType, DataTypeDate32>)
+        return ConversionTarget::Date;
+    else if constexpr (std::is_same_v<ToDataType, DataTypeTime> || std::is_same_v<ToDataType, DataTypeTime64>)
+        return ConversionTarget::Time;
+    else if constexpr (std::is_same_v<ToDataType, DataTypeString> || std::is_same_v<ToDataType, DataTypeFixedString>)
+        return ConversionTarget::Text;
+    else
+        return ConversionTarget::Other;
+}
+
 template <typename ToDataType, typename Name, typename MonotonicityImpl>
 class FunctionConvert : public IFunction
 {
@@ -4191,6 +4209,11 @@ public:
         }
         else
             return false;
+    }
+
+    [[nodiscard]] FunctionStability getStability(const ColumnsWithTypeAndName & arguments) const override
+    {
+        return getStabilityOfConversionFunction(arguments, getConversionTarget<ToDataType, Name>(), /* uses_cast_settings */ true);
     }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & arguments) const override
     {
@@ -4813,6 +4836,14 @@ public:
     [[nodiscard]] bool canBeExecutedOnDefaultArguments() const override { return false; }
 
     [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1}; }
+
+    [[nodiscard]] FunctionStability getStability(const ColumnsWithTypeAndName & arguments) const override
+    {
+        /// A function with the basic parsing mode, such as `toDateTimeOrNull`, parses a point in time with
+        /// `cast_string_to_date_time_mode`, like `CAST` (see `parse`). The best effort modes are a part of the function.
+        constexpr bool uses_cast_settings = parsing_mode == ConvertFromStringParsingMode::Basic && has_best_effort_parsing_modes<ToDataType>;
+        return getStabilityOfConversionFunction(arguments, getConversionTarget<ToDataType, Name>(), uses_cast_settings);
+    }
 
     /// Documentation-only — same opt-in mechanism as `FunctionConvert`:
     /// the `Name` may expose a `signature` constant. The override below
@@ -6400,6 +6431,13 @@ public:
     }
 
     bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+
+    FunctionStability getStability(const ColumnsWithTypeAndName & arguments) const override
+    {
+        if (arguments.empty())
+            return getStabilityOfConversion(argument_types.front(), return_type);
+        return getStabilityOfConversion(arguments.front(), return_type);
+    }
 
     bool hasInformationAboutMonotonicity() const override
     {

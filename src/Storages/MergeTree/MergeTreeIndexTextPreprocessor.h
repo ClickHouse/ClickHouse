@@ -31,6 +31,11 @@ public:
     /// The preprocessor expression over an input column `col_name` of type `col_type`, to merge into a larger DAG.
     [[nodiscard]] ActionsDAG getActionsDAGForColumn(const String & col_name, const DataTypePtr & col_type) const;
 
+    /// The preprocessor expression `expression_ast` as it is applied to the ready index column, which it reads
+    /// from the identifier `getIndexColumnPlaceholderName`: for an `Array` index it is applied to each element with `arrayMap`.
+    [[nodiscard]] static ASTPtr getExpressionASTForIndexColumn(const ASTPtr & expression_ast, const IndexDescription & index_description);
+    [[nodiscard]] static String getIndexColumnPlaceholderName();
+
     [[nodiscard]] bool isASCIILowerOrUpper() const { return is_ascii_lower_or_upper; }
 
     /// Copy of the index expression; for an `Array` index the analysis that builds `original_actions` rewrites it in place.

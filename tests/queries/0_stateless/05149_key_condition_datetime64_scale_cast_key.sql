@@ -1,3 +1,6 @@
+-- The keys below convert to or from a text, which depends on the settings of a query.
+SET allow_unstable_functions_in_keys = 1;
+
 -- A `DateTime64` constant of a scale other than the column's must not change which parts and
 -- granules the index analysis selects: the key space of `d::String` holds the digits of the column's
 -- scale, so a constant rendered at its own scale misses it.

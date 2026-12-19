@@ -48,6 +48,7 @@
 #include <Functions/IsOperation.h>
 #include <Functions/castTypeToEither.h>
 #include <Functions/convertArgumentsFor512BitKernels.h>
+#include <Functions/extractTimeZoneFromFunctionArguments.h>
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/castColumn.h>
 #include <base/TypeList.h>
@@ -1265,6 +1266,10 @@ class FunctionBinaryArithmetic : public IFunction, WithContext
     /// pin the context when the element types hit one of those cases). Null when neither operand is an
     /// array.
     FunctionPtr array_element_function;
+
+    /// Whether the function adds a `Time` or a `Time64` to a `Date` or a `Date32`, which turns the date into the midnight
+    /// in the default time zone (see `executeDateAndTimeAddition`). Set when the function is built for concrete arguments.
+    bool is_date_and_time_addition = false;
 
     static bool isTimeAndDateTimeOperation(const DataTypePtr & left, const DataTypePtr & right)
     {
@@ -2636,6 +2641,7 @@ public:
             prepared_merge_intervals_function = getFunctionForMergeIntervalsArithmetic(type0, type1, context_);
             prepared_tuple_function = getFunctionForTupleArithmetic(type0, type1, context_);
             prepared_tuple_and_number_function = getFunctionForTupleAndNumberArithmetic(type0, type1, context_);
+            is_date_and_time_addition = isDateAndTimeAddition(type0, type1);
 
             /// Array operands are handled element-wise by re-evaluating the operation on the element
             /// types (see executeArraysImpl/executeArrayWithNumericImpl). Build that sub-function here so
@@ -2667,6 +2673,60 @@ public:
         /// divideOrNull, intDivOrNull, moduloOrNull or positiveModuloOrNull, because it will return
         /// null when the divisor is zero, and it is conflict with the default implementation.
         return !division_by_nullable && !is_division_or_null;
+    }
+
+    /// `t + INTERVAL 1 DAY` is `addDays(t, 1)`, whose result can depend on a time zone.
+    [[nodiscard]] FunctionStability getStability(const ColumnsWithTypeAndName & arguments) const override
+    {
+        if (is_date_and_time_addition)
+            return FunctionStability::DependsOnDefaultTimeZone;
+
+        /// The elements of arrays are calculated by another function, which is built for the types of the elements.
+        if (array_element_function)
+        {
+            ColumnsWithTypeAndName element_arguments;
+            for (const auto & argument : arguments)
+            {
+                if (const auto * array_type = typeid_cast<const DataTypeArray *>(argument.type.get()))
+                    element_arguments.push_back({nullptr, array_type->getNestedType(), argument.name});
+                else
+                    element_arguments.push_back(argument);
+            }
+            return array_element_function->getStability(element_arguments);
+        }
+
+        /// The elements of tuples are calculated by another function, such as `tuplePlus`, which builds a function
+        /// for each pair of the elements.
+        if (prepared_tuple_function)
+            return prepared_tuple_function->getStability(arguments);
+
+        if (prepared_tuple_and_number_function)
+        {
+            /// The number is the second argument of the function, see `executeTupleNumberOperator`.
+            ColumnsWithTypeAndName new_arguments = arguments;
+            if (new_arguments.size() == 2 && isNumber(new_arguments[0].type))
+                std::swap(new_arguments[0], new_arguments[1]);
+            return prepared_tuple_and_number_function->getStability(new_arguments);
+        }
+
+        if (!prepared_interval_function && !prepared_date_tuple_of_intervals_function)
+            return FunctionStability::Stable;
+
+        if (arguments.size() != 2)
+            return FunctionStability::DependsOnDefaultTimeZone;
+
+        /// The date or the time is the first argument of the function that adds an interval.
+        ColumnsWithTypeAndName new_arguments = arguments;
+        const auto second_type = removeLowCardinalityAndNullable(new_arguments[1].type);
+        if (isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64(second_type) || isString(second_type))
+            std::swap(new_arguments[0], new_arguments[1]);
+
+        if (prepared_interval_function)
+            return prepared_interval_function->getStability(new_arguments);
+
+        /// The function for a tuple of intervals asks the functions built for each of its intervals, such as
+        /// `plus` of a `Date` and an `IntervalDay`, which is stable. The tuple is its second argument.
+        return prepared_date_tuple_of_intervals_function->getStability(new_arguments);
     }
 
     [[nodiscard]] FunctionOverloadResolverPtr recreateOverloadResolver() const override;
@@ -5237,6 +5297,16 @@ public:
     String getName() const override { return name; }
     size_t getNumberOfArguments() const override { return 2; }
     bool isVariadic() const override { return false; }
+
+    /// The function built for the types of the arguments knows its stability. The resolver answers only for unknown
+    /// arguments (empty `arguments`), where `plus` and `minus` can add an interval to a point in time, which depends on
+    /// the time zone. Functions such as `tuplePlus` ask it so for the elements of tuples they cannot see.
+    FunctionStability getStability(const ColumnsWithTypeAndName & arguments) const override
+    {
+        if (arguments.empty() && (IsOperation<Op>::plus || IsOperation<Op>::minus))
+            return FunctionStability::DependsOnDefaultTimeZone;
+        return FunctionStability::Stable;
+    }
 
     /// Per-Op opt-in to declarative signatures:
     /// - `Op<UInt8, UInt8>::signature` (authoritative): the DSL is used for

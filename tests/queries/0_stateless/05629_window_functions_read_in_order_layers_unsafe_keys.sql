@@ -49,6 +49,8 @@ DROP TABLE t_window_layers_unordered_suffix;
 -- A function of the key that depends on a setting: the table stores month names, the query computes minutes.
 -- The window is not read in order by the key, which is another calculation.
 DROP TABLE IF EXISTS t_window_layers_function_settings;
+-- The key depends on a setting on purpose, see `allow_unstable_functions_in_keys`.
+SET allow_unstable_functions_in_keys = 1;
 SET formatdatetime_parsedatetime_m_is_month_name = 1;
 CREATE TABLE t_window_layers_function_settings (dt DateTime('UTC'), b UInt32) ENGINE = MergeTree
 ORDER BY (formatDateTime(dt, '%M'), b) SETTINGS index_granularity = 100;

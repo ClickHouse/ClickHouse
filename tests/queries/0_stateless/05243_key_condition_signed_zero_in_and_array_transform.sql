@@ -1,3 +1,6 @@
+-- The keys below convert to or from a text, which depends on the settings of a query.
+SET allow_unstable_functions_in_keys = 1;
+
 -- `IN` pushes the set through the same key transform as `=`, and like `=` it matches `-0.0` with `0.0`:
 -- `-0.0 IN (0.0)` is 1. The transformed set `{'0'}` would miss the row `'-0'`, so the index does not answer it
 -- when the transform tells the zeros apart; the results with and without the index must agree.
