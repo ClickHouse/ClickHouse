@@ -135,6 +135,8 @@ bool MessageReader::readNextMessage(Message & out, Int64 expected_metadata_lengt
     if (out.body_length < 0)
         throw Exception(ErrorCodes::INCORRECT_DATA, "Negative Arrow IPC message body length {}", out.body_length);
 
+    out.metadata_length = framing + metadata_length;
+
     return true;
 }
 
