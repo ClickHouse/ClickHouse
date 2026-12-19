@@ -79,6 +79,15 @@ private:
         return Impl::always_returns_float64 ? make_intrusive<DataTypeFloat64>() : nullptr;
     }
 
+    /// Impls whose kernel reads `src` after it has already written `dst` cannot run in place.
+    static constexpr bool impl_reads_src_after_writing_dst = []
+    {
+        if constexpr (requires { Impl::reads_src_after_writing_dst; })
+            return Impl::reads_src_after_writing_dst;
+        else
+            return false;
+    }();
+
     template <typename T, typename ReturnType>
     static void executeInIterations(const T * src_data, ReturnType * dst_data, size_t size)
     {
@@ -179,10 +188,21 @@ private:
         auto & dst_data = dst->getData();
         dst_data.resize(input_rows_count);
 
-        for (size_t i = 0; i < input_rows_count; ++i)
-            dst_data[i] = DecimalUtils::convertTo<ReturnType>(src_data[i], scale);
+        if constexpr (impl_reads_src_after_writing_dst)
+        {
+            PODArray<ReturnType> converted(input_rows_count);
+            for (size_t i = 0; i < input_rows_count; ++i)
+                converted[i] = DecimalUtils::convertTo<ReturnType>(src_data[i], scale);
 
-        executeInIterations(dst_data.data(), dst_data.data(), input_rows_count);
+            executeInIterations(converted.data(), dst_data.data(), input_rows_count);
+        }
+        else
+        {
+            for (size_t i = 0; i < input_rows_count; ++i)
+                dst_data[i] = DecimalUtils::convertTo<ReturnType>(src_data[i], scale);
+
+            executeInIterations(dst_data.data(), dst_data.data(), input_rows_count);
+        }
 
         return dst;
     }
@@ -199,29 +219,39 @@ private:
         auto dst = ColumnVector<Float64>::create(input_rows_count);
         auto & dst_data = dst->getData();
 
+        /// The arguments are converted into the result, unless the kernel reads its arguments after writing the
+        /// result, see `ReadsSrcAfterWritingDst`: then they need a buffer of their own, as for `Decimal` arguments.
+        PODArray<Float64> converted;
+        Float64 * args = dst_data.data();
+        if constexpr (impl_reads_src_after_writing_dst)
+        {
+            converted.resize(input_rows_count);
+            args = converted.data();
+        }
+
         if (const auto * col_uint = checkAndGetColumn<ColumnVector<UInt512>>(&column))
         {
             const auto & src_data = col_uint->getData();
             for (size_t i = 0; i < input_rows_count; ++i)
-                dst_data[i] = static_cast<Float64>(src_data[i]);
+                args[i] = static_cast<Float64>(src_data[i]);
         }
         else if (const auto * col_int = checkAndGetColumn<ColumnVector<Int512>>(&column))
         {
             const auto & src_data = col_int->getData();
             for (size_t i = 0; i < input_rows_count; ++i)
-                dst_data[i] = static_cast<Float64>(src_data[i]);
+                args[i] = static_cast<Float64>(src_data[i]);
         }
         else if (const auto * col_decimal = checkAndGetColumn<ColumnDecimal<Decimal512>>(&column))
         {
             const auto & src_data = col_decimal->getData();
             UInt32 scale = col_decimal->getScale();
             for (size_t i = 0; i < input_rows_count; ++i)
-                dst_data[i] = DecimalUtils::convertTo<Float64>(src_data[i], scale);
+                args[i] = DecimalUtils::convertTo<Float64>(src_data[i], scale);
         }
         else
             return nullptr;
 
-        executeInIterations(dst_data.data(), dst_data.data(), input_rows_count);
+        executeInIterations(args, dst_data.data(), input_rows_count);
         return dst;
     }
 
@@ -280,6 +310,47 @@ struct UnaryFunctionVectorized
     static void execute(const T * src, Float64 * dst)
     {
         *dst = Function(static_cast<Float64>(*src));
+    }
+};
+
+
+/// Whole-column vectorized unary math impl over a `void (const double *, size_t, double *)` kernel.
+/// Always returns Float64, matching the historical behavior of these functions.
+/// `ReadsSrcAfterWritingDst` must be set for kernels that re-read `src` after writing `dst`
+/// (e.g. the `libm` fallback in `FastTrig`); it makes the callers keep the source in a buffer
+/// separate from the destination instead of running the kernel in place.
+template <typename Name, void (*Kernel)(const double *, size_t, double *), bool ReadsSrcAfterWritingDst = false>
+struct VectorizedFloat64Impl
+{
+    static constexpr auto name = Name::name;
+    static constexpr auto rows_per_iteration = 0;
+    static constexpr bool always_returns_float64 = true;
+    static constexpr bool reads_src_after_writing_dst = ReadsSrcAfterWritingDst;
+
+    /// No `__restrict`: in-place-capable kernels are called with `src == dst` on the Decimal path.
+    template <typename T>
+    static void execute(const T * src, size_t size, Float64 * dst)
+    {
+        if constexpr (std::is_same_v<T, Float64>)
+        {
+            Kernel(src, size, dst);
+        }
+        else if constexpr (ReadsSrcAfterWritingDst)
+        {
+            /// Integer inputs already arrive as Float64, so this only runs for Float32/BFloat16 columns.
+            /// The kernel re-reads `src` after writing `dst`, so the promoted values must live in a
+            /// buffer separate from `dst`.
+            PODArray<Float64> promoted(size);
+            for (size_t i = 0; i < size; ++i)
+                promoted[i] = static_cast<Float64>(src[i]);
+            Kernel(promoted.data(), size, dst);
+        }
+        else
+        {
+            for (size_t i = 0; i < size; ++i)
+                dst[i] = static_cast<Float64>(src[i]);
+            Kernel(dst, size, dst);
+        }
     }
 };
 
