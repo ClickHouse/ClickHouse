@@ -1,6 +1,9 @@
 #include <DataTypes/Utils.h>
+#include <Columns/IColumn.h>
 #include <Core/DecimalFunctions.h>
+#include <Core/callOnTypeIndex.h>
 #include <DataTypes/DataTypesDecimal.h>
+#include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -390,6 +393,20 @@ bool conversionPreservesOrder(const IDataType & from, const IDataType & to)
         return conversionPreservesOrder(*from_array->getNestedType(), *to_array->getNestedType());
 
     return false;
+}
+
+DataTypePtr tryGetNumberTypeOfColumn(const IDataType & type)
+{
+    DataTypePtr number_type;
+    callOnBasicType<void, /*_int=*/true, /*_float=*/true, /*_decimal=*/false, /*_datetime=*/false>(
+        type.createColumn()->getDataType(),
+        [&](const auto & types)
+        {
+            number_type = make_intrusive<DataTypeNumber<typename std::decay_t<decltype(types)>::RightType>>();
+            return true;
+        });
+
+    return number_type;
 }
 
 }
