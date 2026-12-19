@@ -16,7 +16,7 @@ cleanup()
         ok, sub, adm, adm2, pf, p_last, p_last2, p_folded, p_folded_ok, p_from, p_correlated, p_dead, p_null_in,
         p_udf_later, p_udf_ho, p_udf_compose, p_lambda_ok, p_table_function, p_lambda_call, p_lambda_param, p_virtual,
         p_future, p_future_alias ON ${CLICKHOUSE_DATABASE}.customers"
-    ${CLICKHOUSE_CLIENT} --query "DROP ROW POLICY IF EXISTS p_hidden ON ${CLICKHOUSE_DATABASE}.hidden"
+    ${CLICKHOUSE_CLIENT} --query "DROP ROW POLICY IF EXISTS p_hidden, p_hidden_const ON ${CLICKHOUSE_DATABASE}.hidden"
     ${CLICKHOUSE_CLIENT} --query "DROP ROW POLICY IF EXISTS p_rebind, p_rebind2, p_tuple, p_meta ON ${CLICKHOUSE_DATABASE}.events"
     ${CLICKHOUSE_CLIENT} --query "DROP ROW POLICY IF EXISTS p_mirror, p_unresolved ON ${CLICKHOUSE_DATABASE}.mirror"
     ${CLICKHOUSE_CLIENT} --query "DROP ROW POLICY IF EXISTS p_nested ON ${CLICKHOUSE_DATABASE}.nested_t"
@@ -152,6 +152,8 @@ echo "-- a table whose columns the author cannot see"
 ${CLICKHOUSE_CLIENT} --query "CREATE TABLE hidden (id UInt64, api_token String) ENGINE = MergeTree ORDER BY id"
 run "${user}" "CREATE ROW POLICY p_hidden ON hidden USING api_tokn = 'x'"
 stored p_hidden
+run "${user}" "CREATE ROW POLICY p_hidden_const ON hidden USING 1 = 1"
+stored p_hidden_const
 
 echo "-- repeated USING clauses: the policy keeps the last"
 run "${user}" "CREATE ROW POLICY p_last ON customers USING startsWith(api_token, 'tok-A'), USING name = 'alice' TO ${user}"

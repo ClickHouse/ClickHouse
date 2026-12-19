@@ -230,6 +230,9 @@ namespace
                 return;
             }
 
+            if (names.names.empty())
+                return;
+
             auto metadata = storage->getInMemoryMetadataPtr(context, false);
             auto snapshot = storage->getStorageSnapshot(metadata, context);
             IdentifierResolver::checkAccessToTableMetadata(storage, storage->getStorageID(), snapshot, context);
