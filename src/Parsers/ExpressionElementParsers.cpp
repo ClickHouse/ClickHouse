@@ -1771,7 +1771,26 @@ bool ParserNumber::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
             if (std::isnan(float_value))
                 float_value = std::numeric_limits<Float64>::quiet_NaN();
 
-            res = float_value;
+            const std::string_view text(it, static_cast<size_t>(end - it));
+            if (expected.preserve_partition_number_literals && pos->type == TokenType::Number
+                && !text.starts_with("0x") && !text.starts_with("0X"))
+            {
+                const bool integer_spelling = text.find_first_of(".eE") == std::string_view::npos;
+                String spelling = negative ? "-" : "";
+                if (integer_spelling)
+                {
+                    /// An integer reaching this branch would be Float64 in a normal expression.
+                    /// Drop leading zeros before adding the point so it fits the same parser limit.
+                    const auto first_digit = text.find_first_not_of('0');
+                    spelling += first_digit == std::string_view::npos ? std::string_view("0") : text.substr(first_digit);
+                    spelling += '.';
+                }
+                else
+                    spelling += text;
+                res = NumberLiteral(std::move(spelling));
+            }
+            else
+                res = float_value;
 
             auto literal = make_intrusive<ASTLiteral>(res);
             ++pos;
