@@ -6,10 +6,12 @@ title: '名前付きコレクション'
 doc_type: 'reference'
 ---
 
-名前付きコレクションは、外部ソースとのインテグレーションを設定するためのキー・バリューのペアの集合を保存する仕組みです。名前付きコレクションは、Dictionary、テーブル、テーブル関数、オブジェクトストレージで使用できます。
+名前付きコレクションは、外部ソースとのインテグレーションを設定するためのキー・バリューのペアの集合を保存する仕組みです。名前付きコレクションは、辞書、テーブル、テーブル関数、オブジェクトストレージで使用できます。
 
 <Note>
-  DDL で作成された名前付きコレクションは、一部の ClickHouse Cloud サービスで有効にできます。利用可能かどうかはサポートにお問い合わせください。ClickHouse Cloud では、ユーザーがサーバー設定ファイルを変更できないため、設定ファイルで定義した名前付きコレクションは利用できません。
+  DDL で作成された名前付きコレクションは、ClickHouse Cloud ではプライベートプレビュー段階です。ご利用のサービスで有効にするには、サポートにお問い合わせください。ClickHouse Cloud では、ユーザーがサーバー設定ファイルを変更できないため、設定ファイルで定義した名前付きコレクションは利用できません。
+
+  ClickHouse Cloud のバックアップは現時点では名前付きコレクションに対応していないため、名前付きコレクションを使用するテーブルや辞書の復元は失敗します。バックアップを復元する必要がある場合の対処方法については、[Cloud の互換性](/ja/products/cloud/guides/cloud-compatibility#named-collections)を参照してください。
 </Note>
 
 名前付きコレクションは DDL または設定ファイルで設定でき、ClickHouse の起動時に適用されます。これにより、オブジェクトの作成が簡単になるほか、管理者アクセス権のないユーザーに認証情報を見せずに済みます。
@@ -24,7 +26,7 @@ GRANT SHOW NAMED COLLECTIONS SECRETS ON my_collection TO my_user;
 
 このチェックに必要なのは権限のみであり、シークレットの表示を制御する設定には依存しません。`allow_named_collection_override_by_default` 設定は廃止されており、何の効果もありません。
 
-Dictionary ソースにも同じルールが適用されます。権限は、Dictionary の作成時、アタッチ時、またはリストア時にチェックされます。Dictionary のロード時には、`NOT OVERRIDABLE` が指定されたキーに対してのみ制限が適用されます。
+辞書ソースにも同じルールが適用されます。権限は、辞書の作成時、アタッチ時、または復元済みになった時にチェックされます。辞書の読み込み時には、`NOT OVERRIDABLE` が指定されたキーに対してのみ制限が適用されます。
 
 ## system database に 名前付きコレクション を格納する {#storing-named-collections-in-the-system-database}
 
@@ -76,7 +78,7 @@ DDL で 名前付きコレクション を管理するには、ユーザーに `
 名前付きコレクションの保存先を設定するには、`type` を指定する必要があります。指定できる値は `local` または `keeper`/`zookeeper` です。暗号化ストレージの場合は、
 `local_encrypted` または `keeper_encrypted`/`zookeeper_encrypted` を使用できます。
 
-ZooKeeper/Keeper を使用する場合は、設定ファイルの
+ZooKeeper/Keeper を使用する場合は、configuration file の
 `named_collections_storage` セクションに `path` (名前付きコレクションの保存先となる ZooKeeper/Keeper 内のパス) も設定する必要があります。次の例では、暗号化と ZooKeeper/Keeper を使用しています。
 
 ```xml
@@ -93,7 +95,36 @@ ZooKeeper/Keeper を使用する場合は、設定ファイルの
 
 省略可能な設定パラメータ `update_timeout_ms` のデフォルト値は `5000` です。
 
-有効なストレージタイプは、`system.server_settings` および `getServerSetting` で確認できます。
+#### キーのローテーション {#named-collections-key-rotation}
+
+複数のキーを設定でき、それぞれに `id` 属性を指定します。新しいエントリの暗号化に使用するキーは `current_key_id` で選択します (代わりに `current_key_hex` を使うと、値でキーを選択できます) 。設定済みのすべてのキーが
+復号に使用されます。実行中のサーバーはキーの変更を反映せず、
+`SYSTEM RELOAD CONFIG` を実行しても反映されないため、再起動が必要です。既存のコレクションは
+古いキーで引き続き読み取ることができ、次に書き込まれる際に現在のキーで再暗号化されます。この書き込みは
+`ALTER NAMED COLLECTION`、`CREATE OR REPLACE NAMED COLLECTION`、またはバックアップからの復元によって行われます。コレクションの暗号化に使用されたキーを持たないサーバーは、
+そのキーのフィンガープリントを含むエラーを報告し、読み込み時にそのコレクションをスキップします。このコレクションは、
+そのキーを設定してサーバーを再起動するか、そのキーを持つサーバーがコレクションを書き換えると、再び読み込まれるようになります。古いキーを
+設定から削除するのは、そのキーで暗号化されたすべてのコレクションが書き換えられた後にしてください。
+
+```xml
+<clickhouse>
+  <named_collections_storage>
+    <type>local_encrypted</type>
+    <key_hex id="0">bebec0cabebec0cabebec0cabebec0ca</key_hex>
+    <key_hex id="1">00112233445566778899aabbccddeeff</key_hex>
+    <current_key_id>1</current_key_id>
+  </named_collections_storage>
+</clickhouse>
+```
+
+`local_encrypted` ストレージのキーをローテーションするには、新しいキーを追加し、上記の
+例と同様にそれを現在のキーに設定してから、サーバーを再起動します。`keeper_encrypted` または
+`zookeeper_encrypted` ストレージを共有するサーバーでは、いずれかのサーバーが新しいキーで書き込みを行う前に、すべてのサーバーが新しいキーを認識している必要があります。新しいキーを現在のキーとして
+再起動したサーバーが書き込んだエントリは、まだ再起動していないサーバーでは復号できないためです。
+キーのローテーションは 2 段階で行います。まず、古いキーを現在のキーとしたまま新しいキーを追加し、
+すべてのサーバーを再起動します。次に、新しいキーを現在のキーに設定し、もう一度すべてのサーバーを再起動します。
+
+有効なストレージの種別は、`system.server_settings` および `getServerSetting` で確認できます。
 
 ```sql
 SELECT value, getServerSetting('named_collections_storage_type')
@@ -101,7 +132,7 @@ FROM system.server_settings
 WHERE name = 'named_collections_storage.type';
 ```
 
-保存タイプを変更するには server の再起動が必要です。`SYSTEM RELOAD CONFIG` ではアクティブな backend は変更されません。
+ストレージの種類を変更するにはサーバーの再起動が必要です。`SYSTEM RELOAD CONFIG` を実行しても、現在有効なバックエンドは切り替わりません。
 
 ## 設定ファイルに named collections を保存する {#storing-named-collections-in-configuration-files}
 
@@ -493,15 +524,19 @@ SELECT * FROM remote(remote1, database = default, table = test);
 └───┴───┘
 ```
 
-### ソースが ClickHouse の Dictionary での 名前付きコレクション の使用例 {#example-of-using-named-collections-with-a-dictionary-with-source-clickhouse}
+### ソースが ClickHouse の 辞書 での 名前付きコレクション の使用例 {#example-of-using-named-collections-with-a-dictionary-with-source-clickhouse}
+
+<Note title="ClickHouse Cloud">
+  ClickHouse テーブルから読み取る 辞書 を作成する場合は、`SOURCE` 句に専用ユーザーのユーザー名とパスワードを指定してください。このユーザーには、ソーステーブルに対する `SELECT` アクセス許可が必要です。詳しくは [ClickHouse 辞書 ソースの例](/ja/reference/statements/create/dictionary/sources/clickhouse)を参照してください。
+</Note>
 
 ```sql
 CREATE NAMED COLLECTION remote_dict AS
 host = 'localhost',
 port = 9000,
 database = 'default',
-user = 'default',
-password = '';
+user = 'dict_reader',
+password = 'dict_reader_password';
 
 CREATE DICTIONARY dict(a Int64, b String)
 PRIMARY KEY a
@@ -547,9 +582,54 @@ kafka_max_block_size = '1048576';
 </clickhouse>
 ```
 
+### TLS とクライアント証明書 {#kafka-mtls-named-collection}
+
+TLS証明書、秘密鍵、および `ssl.key.password` は [Kafka クライアントのプロパティ](/ja/reference/engines/table-engines/integrations/kafka#kafka-tls-sasl-named-collections) であり、Kafka テーブルエンジンの `kafka_*` 設定ではありません。名前付きコレクションでは、DDL の場合は `kafka.` プレフィックスを付けて (例: `kafka.ssl_ca_pem`)、XML の場合は `<kafka>` の下に (例: `<ssl_ca_location>`) 設定します。`ENGINE = Kafka(collection)` でコレクションを使用する場合、サーバー全体の `<kafka>` 設定はマージされません。
+
+SQL で作成した名前付きコレクションでは、ファイルのパスなど ClickHouseサーバーのリソースを使用するプロパティを除き、Kafka クライアントのすべてのプロパティを指定できます。TLS の場合は、証明書または秘密鍵の内容を `ssl.ca.pem`、`ssl.certificate.pem`、または `ssl.key.pem` に指定します。ファイルパスや、許可リストに含まれないその他のプロパティを使用するには、サーバー設定ファイルでコレクションを定義してください。詳しくは [名前付きコレクションによる TLS と SASL](/ja/reference/engines/table-engines/integrations/kafka#kafka-tls-sasl-named-collections) を参照してください。
+
+DDL を使用した例:
+
+```sql
+CREATE NAMED COLLECTION kafka_mtls AS
+    kafka.security_protocol = 'SASL_SSL',
+    kafka.sasl_mechanism = 'PLAIN',
+    kafka.ssl_ca_pem = '-----BEGIN CERTIFICATE-----
+...
+-----END CERTIFICATE-----',
+    kafka.ssl_certificate_pem = '-----BEGIN CERTIFICATE-----
+...
+-----END CERTIFICATE-----',
+    kafka.ssl_key_pem = '-----BEGIN ENCRYPTED PRIVATE KEY-----
+...
+-----END ENCRYPTED PRIVATE KEY-----',
+    kafka.ssl_key_password = 'secret';
+```
+
+サーバー上のファイルを参照できる XML を使用した例：
+
+```xml
+<clickhouse>
+    <named_collections>
+        <kafka_mtls>
+            <kafka>
+                <security_protocol>SASL_SSL</security_protocol>
+                <sasl_mechanism>PLAIN</sasl_mechanism>
+                <ssl_ca_location>/etc/clickhouse/certs/ca.pem</ssl_ca_location>
+                <ssl_certificate_location>/etc/clickhouse/certs/client.pem</ssl_certificate_location>
+                <ssl_key_location>/etc/clickhouse/certs/client.key</ssl_key_location>
+                <ssl_key_password>secret</ssl_key_password>
+            </kafka>
+        </kafka_mtls>
+    </named_collections>
+</clickhouse>
+```
+
+テーブルごとに異なる値を使用する場合は、`kafka_broker_list`、`kafka_topic_list`、`kafka_group_name`、`kafka_format`、`kafka_sasl_username`、`kafka_sasl_password` をテーブルの `SETTINGS` で指定してください。`CREATE TABLE` の完全な例については、[名前付きコレクションを使用した TLS と SASL](/ja/reference/engines/table-engines/integrations/kafka#kafka-tls-sasl-named-collections) を参照してください。
+
 ### OAUTHBEARER/OIDC 認証 {#oauthbearer-oidc-authentication}
 
-`OAUTHBEARER` のオプションは `librdkafka` の拡張設定であるため、各名前付きコレクション内の `<kafka>` の下にネストして指定する必要があります。トップレベルの `kafka_*` キーは、Kafka テーブルエンジンの設定に使用されます。ClickHouse は、ネストされた XML 要素名に含まれるアンダースコアをピリオドに変換したうえで `librdkafka` に渡します。
+`OAUTHBEARER` のオプションは Kafka クライアントのプロパティであるため、各名前付きコレクション内の `<kafka>` の下にネストして指定する必要があります。トップレベルの `kafka_*` キーは、Kafka テーブルエンジンの設定に使用されます。ClickHouse は、ネストされた XML 要素名に含まれるアンダースコアをピリオドに変換します。
 
 次の例では、Azure Event Hubs のネームスペース向けに OAuth クライアント認証情報を設定します。
 
@@ -565,7 +645,7 @@ kafka_max_block_size = '1048576';
             <kafka_security_protocol>sasl_ssl</kafka_security_protocol>
             <kafka_sasl_mechanism>OAUTHBEARER</kafka_sasl_mechanism>
 
-            <!-- Extended librdkafka settings -->
+            <!-- Properties of the Kafka client -->
             <kafka>
                 <sasl_oauthbearer_method>oidc</sasl_oauthbearer_method>
                 <sasl_oauthbearer_client_id from_env="EVENTHUB_CLIENT_ID"/>
