@@ -1,17 +1,12 @@
-#include "config.h"
-
 #include <base/pathToString.h>
-#include <base/sort.h>
 #include <filesystem>
 #include <Formats/FormatSchemaInfo.h>
-#include <Formats/ProtobufSchemas.h>
-
-#include <fcntl.h>
 
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnString.h>
 #include <Core/Block.h>
 #include <Disks/IO/WriteBufferFromTemporaryFile.h>
+#include <Formats/FormatSchemaCache.h>
 #include <Formats/FormatSettings.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/Context.h>
@@ -21,30 +16,23 @@
 #include <Parsers/ParserSelectQuery.h>
 #include <Parsers/parseQuery.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
-#include <boost/algorithm/hex.hpp>
 #include <Common/CurrentThread.h>
+#include <Common/FailPoint.h>
 #include <Common/ThreadStatus.h>
 #include <Common/Exception.h>
-#include <Common/Logger.h>
-#include <Common/OpenSSLHelpers.h>
-#include <Common/SipHash.h>
 #include <Common/StringUtils.h>
 #include <Common/filesystemHelpers.h>
-#include <Common/getRandomASCIIString.h>
-#include <Common/logger_useful.h>
-#include <Common/ListWithMemoryTracking.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Common/UnorderedSetWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
-
-#include <mutex>
-
 namespace DB
 {
 namespace ErrorCodes
 {
     extern const int ACCESS_DENIED;
     extern const int BAD_ARGUMENTS;
+}
+
+namespace FailPoints
+{
+    extern const char format_schema_cache_pause_after_lookup[];
 }
 
 
@@ -58,151 +46,6 @@ namespace
             return "capnp";
         return "";
     }
-
-    bool isTemporarySchemaFile(const fs::path & path)
-    {
-        return path.extension() == ".tmp";
-    }
-
-    /// The files of the schema cache directories. Every distinct schema given in `format_schema` with
-    /// `format_schema_source` = 'string' or 'query' is stored in its own file, so the number of files is
-    /// bounded: the least recently used files are deleted when there are more than `max_entries` of them.
-    class CachedSchemaFiles
-    {
-    public:
-        static CachedSchemaFiles & instance()
-        {
-            static CachedSchemaFiles files;
-            return files;
-        }
-
-        void setMaxEntries(size_t max_entries_)
-        {
-            std::lock_guard lock(mutex);
-            max_entries = max_entries_;
-            evictIfNeeded();
-        }
-
-        /// Marks the file as the most recently used one, and deletes the least recently used files beyond the limit.
-        /// Has to be called before the file is stored or read: a file is deleted only after `max_entries` other
-        /// files were used after it.
-        void use(const fs::path & file_path)
-        {
-            std::lock_guard lock(mutex);
-
-            /// The files left by a previous run of the server count as well, the oldest first.
-            auto directory = pathToGenericString(file_path.parent_path());
-            if (!loaded_directories.contains(directory))
-            {
-                loadDirectory(directory);
-                loaded_directories.insert(directory);
-            }
-
-            auto path = pathToGenericString(file_path);
-            if (auto it = positions.find(path); it != positions.end())
-            {
-                lru.splice(lru.begin(), lru, it->second);
-                return;
-            }
-
-            lru.push_front(path);
-            try
-            {
-                positions.emplace(path, lru.begin());
-            }
-            catch (...)
-            {
-                lru.pop_front();
-                throw;
-            }
-            evictIfNeeded();
-        }
-
-        /// Deletes all files of the cache directory, returns their number.
-        size_t clear(const fs::path & directory)
-        {
-            std::lock_guard lock(mutex);
-            lru.clear();
-            positions.clear();
-
-            size_t count = 0;
-            if (fs::exists(directory))
-            {
-                for (const auto & entry : fs::directory_iterator(directory))
-                {
-                    if (entry.is_regular_file())
-                    {
-                        fs::remove(entry.path());
-                        ++count;
-                    }
-                }
-            }
-            return count;
-        }
-
-    private:
-        void loadDirectory(const String & directory)
-        {
-            if (!fs::exists(pathFromString(directory)))
-                return;
-
-            VectorWithMemoryTracking<std::pair<fs::file_time_type, String>> files;
-            for (const auto & entry : fs::directory_iterator(pathFromString(directory)))
-            {
-                if (entry.is_regular_file() && !isTemporarySchemaFile(entry.path()))
-                    files.emplace_back(entry.last_write_time(), pathToGenericString(entry.path()));
-            }
-            ::sort(files.begin(), files.end());
-
-            for (auto & [_, path] : files)
-            {
-                lru.push_front(path);
-                try
-                {
-                    positions.emplace(std::move(path), lru.begin());
-                }
-                catch (...)
-                {
-                    lru.pop_front();
-                    throw;
-                }
-            }
-            evictIfNeeded();
-        }
-
-        void evictIfNeeded()
-        {
-            /// The file is deleted under the lock, so that it cannot be stored again by a query that has just used it.
-            while (max_entries && lru.size() > max_entries)
-            {
-                const auto & path = lru.back();
-                fs::remove(pathFromString(path));
-                positions.erase(path);
-                lru.pop_back();
-            }
-        }
-
-        /// Paths from the most to the least recently used.
-        ListWithMemoryTracking<String> lru;
-        UnorderedMapWithMemoryTracking<String, ListWithMemoryTracking<String>::iterator> positions;
-        UnorderedSetWithMemoryTracking<String> loaded_directories;
-        size_t max_entries = FormatSchemaInfo::DEFAULT_CACHE_MAX_ENTRIES;
-        std::mutex mutex;
-    };
-}
-
-
-void FormatSchemaInfo::setCacheMaxEntries(size_t max_entries)
-{
-    CachedSchemaFiles::instance().setMaxEntries(max_entries);
-#if USE_PROTOBUF
-    ProtobufSchemas::instance().setMaxEntries(max_entries);
-#endif
-}
-
-size_t FormatSchemaInfo::clearCachedFiles(const String & format_schema_path)
-{
-    return CachedSchemaFiles::instance().clear(pathFromString(format_schema_path) / CACHE_DIR_NAME);
 }
 
 
@@ -218,7 +61,6 @@ FormatSchemaInfo::FormatSchemaInfo(
     ContextPtr definer_context_)
     : message_name(format_schema_message_name)
     , generated(generated_)
-    , log(getLogger("FormatSchemaInfo"))
 {
     if (format_schema_source.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "The format_schema_source setting should be set");
@@ -246,13 +88,13 @@ FormatSchemaInfo::FormatSchemaInfo(
 
     if (format_schema_source == FormatSettings::FORMAT_SCHEMA_SOURCE_STRING)
     {
-        handleSchemaContent(format_schema, format, is_server, default_schema_directory());
+        handleSchemaContent(format_schema, format, default_schema_directory());
         return;
     }
 
     if (format_schema_source == FormatSettings::FORMAT_SCHEMA_SOURCE_QUERY)
     {
-        handleSchemaSourceQuery(format_schema, format, is_server, default_schema_directory(), definer_context_);
+        handleSchemaSourceQuery(format_schema, format, default_schema_directory(), definer_context_);
         return;
     }
 
@@ -338,28 +180,20 @@ void FormatSchemaInfo::verifySchemaFileName(const String & format_schema, bool r
     }
 }
 
-void FormatSchemaInfo::handleSchemaContent(const String & content, const String & format, bool is_server, const String & format_schema_path)
+void FormatSchemaInfo::handleSchemaContent(String content, const String & format, const String & format_schema_path)
 {
-    String default_file_extension = getFormatSchemaDefaultFileExtension(format);
-    auto file_name = generateSchemaFileName(content, default_file_extension);
-    auto cached_file_path = pathFromString(CACHE_DIR_NAME) / pathFromString(file_name);
-    auto file_path = pathFromString(format_schema_path) / cached_file_path;
-    CachedSchemaFiles::instance().use(file_path);
-    if (fs::exists(file_path))
-    {
-        LOG_DEBUG(log, "Cached file exists '{}', skip storing schema file", file_path.string());
-    }
-    else
-    {
-        storeSchemaOnDisk(/*file_path=*/file_path, /*content=*/content);
-    }
-    processSchemaFile(cached_file_path, default_file_extension, is_server, format_schema_path);
+    /// The file is read from memory, never from disk. Its name is only the base of its relative imports,
+    /// which resolve from the cache directory.
+    String extension = getFormatSchemaDefaultFileExtension(format);
+    String file_name = extension.empty() ? "schema" : "schema." + extension;
+    schema_path = pathToGenericString(pathFromString(FormatSchemaCache::DIRECTORY_NAME) / file_name);
+    schema_directory = format_schema_path;
+    schema_content = std::move(content);
 }
 
 void FormatSchemaInfo::handleSchemaSourceQuery(
     const String & format_schema,
     const String & format,
-    bool is_server,
     const String & format_schema_path,
     const ContextPtr & definer_context)
 {
@@ -385,23 +219,10 @@ void FormatSchemaInfo::handleSchemaSourceQuery(
             "engine consumers, and when INSERT data is parsed on the client side. A table of a streaming engine, "
             "such as `Kafka` or `S3Queue`, can name the user for its consumer with `DEFINER = ... SQL SECURITY DEFINER`");
 
-    String default_file_extension = getFormatSchemaDefaultFileExtension(format);
-    /// The query is access-checked only when it is actually executed, so an entry cached for one user
-    /// must not be served to another one.
-    auto file_name = generateSchemaFileName(format_schema, default_file_extension, toString(*user_id));
-    auto cached_file_path = pathFromString(CACHE_DIR_NAME) / pathFromString(file_name);
-    auto file_path = pathFromString(format_schema_path) / cached_file_path;
-    CachedSchemaFiles::instance().use(file_path);
-    if (fs::exists(file_path))
-    {
-        LOG_DEBUG(log, "Cached file exists '{}' for query '{}', skip querying schema", file_path.string(), format_schema);
-    }
-    else
-    {
-        auto content = querySchema(format_schema, query_context);
-        storeSchemaOnDisk(/*file_path=*/file_path, /*content=*/content);
-    }
-    processSchemaFile(cached_file_path, default_file_extension, is_server, format_schema_path);
+    auto content = query_context->getFormatSchemaCache()->getQueryResult(
+        format_schema, *user_id, [&] { return querySchema(format_schema, query_context); });
+    FailPointInjection::pauseFailPoint(FailPoints::format_schema_cache_pause_after_lookup);
+    handleSchemaContent(std::move(content), format, format_schema_path);
 }
 
 String FormatSchemaInfo::querySchema(const String & query, const ContextPtr & current_query_context)
@@ -454,49 +275,6 @@ String FormatSchemaInfo::querySchema(const String & query, const ContextPtr & cu
     return *result;
 }
 
-void FormatSchemaInfo::storeSchemaOnDisk(const fs::path & file_path, const String & content)
-{
-    if (!file_path.has_filename() || file_path.filename().empty())
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid file path {}", file_path.string());
-
-    if (fs::exists(file_path))
-    {
-        LOG_DEBUG(log, "Cache file {} existed, skip storing", file_path.string());
-        return;
-    }
-
-    LOG_INFO(log, "Storing schema to {}", file_path.string());
-    auto dir_path = file_path.parent_path();
-    if (!fs::exists(dir_path))
-    {
-        fs::create_directory(dir_path);
-    }
-
-    /// The final file name is a hash of the schema source, so every writer of one schema targets
-    /// the same path; a shared temporary name would let them overwrite and delete each other's files.
-    auto temp_path = file_path;
-    temp_path += "." + getRandomASCIIString(8) + ".tmp";
-
-    try
-    {
-        WriteBufferFromFile out(pathToGenericString(temp_path), content.size(), O_WRONLY | O_CREAT | O_EXCL);
-        writeString(content, out);
-        out.next();
-        out.sync();
-        out.close();
-
-        /// `rename` replaces the target atomically, so a concurrent writer of the same schema cannot make it fail.
-        fs::rename(temp_path, file_path);
-    }
-    catch (...)
-    {
-        fs::remove(temp_path);
-        tryLogCurrentException("FormatSchemaInfo", "Unable to store schema file " + file_path.string() + " on disk");
-        if (!fs::exists(file_path))
-            throw;
-    }
-}
-
 void FormatSchemaInfo::processSchemaFile(
     fs::path path, const String & default_file_extension, bool is_server, const String & format_schema_path)
 {
@@ -535,31 +313,6 @@ void FormatSchemaInfo::processSchemaFile(
         schema_path = pathToGenericString(path);
         schema_directory = format_schema_path;
     }
-}
-
-String FormatSchemaInfo::generateSchemaFileName(const String & hashing_content, const String & file_extention, const String & key_salt)
-{
-    const String salted_content = key_salt + hashing_content;
-#if USE_SSL
-    String content_hash_hex;
-    auto hash = encodeSHA256(salted_content);
-    content_hash_hex.resize(hash.size() * 2);
-    boost::algorithm::hex(hash.begin(), hash.end(), content_hash_hex.data());
-#else
-    String content_hash_hex = getHexUIntLowercase(sipHash64(salted_content));
-#endif
-
-    static constexpr size_t CONTENT_SAMPLE_MAX_LEN = 32;
-    size_t content_sample_len = std::min(CONTENT_SAMPLE_MAX_LEN, hashing_content.size());
-
-    String content_sample;
-    content_sample.resize(content_sample_len * 2);
-    boost::algorithm::hex(hashing_content.begin(), hashing_content.begin() + content_sample_len, content_sample.data());
-
-    if (file_extention.empty())
-        return fmt::format("{}-{}", content_sample, content_hash_hex);
-    else
-        return fmt::format("{}-{}.{}", content_sample, content_hash_hex, file_extention);
 }
 
 template <typename SchemaGenerator>

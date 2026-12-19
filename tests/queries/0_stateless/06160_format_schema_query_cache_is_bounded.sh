@@ -6,7 +6,7 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CURDIR"/../shell_config.sh
 
-# Every distinct schema given with `format_schema_source` = 'string' is stored in its own file in the
+# The result of every distinct schema query of `format_schema_source` = 'query' is stored in its own file in the
 # `__cache__` directory, and the number of these files is bounded by `format_schema_cache_max_entries`.
 
 WORKDIR="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}"
@@ -22,12 +22,12 @@ echo 'leftover' > "$WORKDIR/__cache__/leftover.proto.tmp"
 
 QUERIES=""
 for i in $(seq 1 20); do
-    QUERIES+="SELECT $i AS x FORMAT Protobuf SETTINGS format_schema_source = 'string', format_schema = 'syntax = \"proto3\"; message M$i { int64 x = 1; }', format_schema_message_name = 'M$i';"
-    QUERIES+="SELECT $i AS x FORMAT CapnProto SETTINGS format_schema_source = 'string', format_schema = '@0x844f048b15c12dab; struct M$i { x @0 :Int64; }', format_schema_message_name = 'M$i';"
+    QUERIES+="SELECT $i AS x FORMAT Protobuf SETTINGS format_schema_source = 'query', format_schema = 'SELECT ''syntax = \"proto3\"; message M$i { int64 x = 1; }''', format_schema_message_name = 'M$i';"
+    QUERIES+="SELECT $i AS x FORMAT CapnProto SETTINGS format_schema_source = 'query', format_schema = 'SELECT ''@0x844f048b15c12dab; struct M$i { x @0 :Int64; }''', format_schema_message_name = 'M$i';"
 done
-# The first schemas were deleted, and are stored again.
-QUERIES+="SELECT 1 AS x FORMAT Protobuf SETTINGS format_schema_source = 'string', format_schema = 'syntax = \"proto3\"; message M1 { int64 x = 1; }', format_schema_message_name = 'M1';"
-QUERIES+="SELECT 1 AS x FORMAT CapnProto SETTINGS format_schema_source = 'string', format_schema = '@0x844f048b15c12dab; struct M1 { x @0 :Int64; }', format_schema_message_name = 'M1';"
+# The first results were deleted, and are stored again.
+QUERIES+="SELECT 1 AS x FORMAT Protobuf SETTINGS format_schema_source = 'query', format_schema = 'SELECT ''syntax = \"proto3\"; message M1 { int64 x = 1; }''', format_schema_message_name = 'M1';"
+QUERIES+="SELECT 1 AS x FORMAT CapnProto SETTINGS format_schema_source = 'query', format_schema = 'SELECT ''@0x844f048b15c12dab; struct M1 { x @0 :Int64; }''', format_schema_message_name = 'M1';"
 
 # The cache directory of clickhouse-local is relative to the working directory.
 (cd "$WORKDIR" && ${CLICKHOUSE_LOCAL} --logger.console=0 --multiquery "$QUERIES" -- --format_schema_cache_max_entries=5 > output.bin)

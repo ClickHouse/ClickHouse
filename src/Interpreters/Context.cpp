@@ -54,6 +54,7 @@
 #include <Core/Settings.h>
 #include <Formats/FormatEncodingRunner.h>
 #include <Formats/FormatFactory.h>
+#include <Formats/FormatSchemaCache.h>
 #include <Databases/DatabaseReplicatedSettings.h>
 #include <Databases/IDatabase.h>
 #include <Interpreters/Context_fwd.h>
@@ -455,6 +456,7 @@ namespace MergeTreeSetting
 
 namespace ServerSetting
 {
+    extern const ServerSettingsUInt64 format_schema_cache_max_entries;
     extern const ServerSettingsUInt64 max_remote_read_connections;
     extern const ServerSettingsUInt64 background_buffer_flush_schedule_pool_size;
     extern const ServerSettingsUInt64 background_common_pool_size;
@@ -934,6 +936,8 @@ struct ContextSharedPart : boost::noncopyable
     double max_os_cpu_wait_time_ratio_to_drop_connection = 30.0;
 
     String format_schema_path;                              /// Path to a directory that contains schema files used by input formats.
+    mutable OnceFlag format_schema_cache_initialized;
+    std::shared_ptr<FormatSchemaCache> format_schema_cache;
     String google_protos_path; /// Path to a directory that contains the proto files for the well-known Protobuf types.
     mutable OnceFlag action_locks_manager_initialized;
     ActionLocksManagerPtr action_locks_manager;             /// Set of storages' action lockers
@@ -9642,6 +9646,15 @@ String Context::getFormatSchemaPath() const
 void Context::setFormatSchemaPath(const String & path)
 {
     shared->format_schema_path = path;
+}
+
+std::shared_ptr<FormatSchemaCache> Context::getFormatSchemaCache() const
+{
+    callOnce(shared->format_schema_cache_initialized, [&] {
+        shared->format_schema_cache = std::make_shared<FormatSchemaCache>(
+            shared->format_schema_path, shared->server_settings[ServerSetting::format_schema_cache_max_entries]);
+    });
+    return shared->format_schema_cache;
 }
 
 String Context::getGoogleProtosPath() const

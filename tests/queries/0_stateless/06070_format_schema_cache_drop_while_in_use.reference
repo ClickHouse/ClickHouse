@@ -1,0 +1,6 @@
+string: query with an import succeeded: 1
+string: cached files: 0
+query: cached files while the query runs: 1
+query: cached files after a clear during the query: 0
+query: query that looked up the old schema succeeded: 1
+query: query after the clear uses the new schema: 1

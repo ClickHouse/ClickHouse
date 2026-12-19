@@ -217,6 +217,7 @@ class Block;
 struct ScalarEntry;
 class ActionLocksManager;
 using ActionLocksManagerPtr = std::shared_ptr<ActionLocksManager>;
+class FormatSchemaCache;
 class ShellCommand;
 class ICompressionCodec;
 class AccessControl;
@@ -2336,6 +2337,7 @@ public:
     /// Base path for format schemas
     String getFormatSchemaPath() const;
     void setFormatSchemaPath(const String & path);
+    std::shared_ptr<FormatSchemaCache> getFormatSchemaCache() const;
 
     /// Path to the folder containing the proto files for the well-known Protobuf types
     String getGoogleProtosPath() const;
