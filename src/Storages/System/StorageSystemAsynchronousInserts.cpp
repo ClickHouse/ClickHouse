@@ -1,5 +1,4 @@
 #include <Storages/System/StorageSystemAsynchronousInserts.h>
-#include <Storages/System/SystemTableSourceRegistry.h>
 #include <Processors/Sources/SourceFromSingleChunk.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeArray.h>
@@ -21,14 +20,14 @@ ColumnsDescription StorageSystemAsynchronousInserts::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"query", make_intrusive<DataTypeString>(), "Query text."},
-        {"database", make_intrusive<DataTypeString>(), "Database name."},
-        {"table", make_intrusive<DataTypeString>(), "Table name."},
-        {"format", make_intrusive<DataTypeString>(), "Format name."},
-        {"first_update", make_intrusive<DataTypeDateTime64>(TIME_SCALE), "First insert time with microseconds resolution."},
-        {"total_bytes", make_intrusive<DataTypeUInt64>(), "Total number of bytes waiting in the queue."},
-        {"entries.query_id", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "Array of query ids of the inserts waiting in the queue."},
-        {"entries.bytes", make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>()), "Array of bytes of each insert query waiting in the queue."},
+        {"query", std::make_shared<DataTypeString>(), "Query text."},
+        {"database", std::make_shared<DataTypeString>(), "Database name."},
+        {"table", std::make_shared<DataTypeString>(), "Table name."},
+        {"format", std::make_shared<DataTypeString>(), "Format name."},
+        {"first_update", std::make_shared<DataTypeDateTime64>(TIME_SCALE), "First insert time with microseconds resolution."},
+        {"total_bytes", std::make_shared<DataTypeUInt64>(), "Total number of bytes waiting in the queue."},
+        {"entries.query_id", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "Array of query ids of the inserts waiting in the queue."},
+        {"entries.bytes", std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>()), "Array of bytes of each insert query waiting in the queue."},
     };
 }
 
@@ -100,6 +99,3 @@ void StorageSystemAsynchronousInserts::fillData(MutableColumns & res_columns, Co
 }
 
 }
-
-/// Register the source file of this system table for `system.documentation`.
-namespace DB { REGISTER_SYSTEM_TABLE_SOURCE(StorageSystemAsynchronousInserts) }
