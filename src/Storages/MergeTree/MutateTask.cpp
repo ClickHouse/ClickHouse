@@ -182,20 +182,6 @@ struct SingletonRowMaskUpdate
     size_t predicate_ast_size = 0;
 };
 
-static bool containsAliasedExpression(const ASTPtr & ast)
-{
-    if (!ast->tryGetAlias().empty())
-        return true;
-
-    for (const auto & child : ast->children)
-    {
-        if (containsAliasedExpression(child))
-            return true;
-    }
-
-    return false;
-}
-
 /// The targeted singleton `IN` source is `SELECT toUInt128(arrayJoin(['id']))`.
 /// Accept only that exact one-column, one-expression `SELECT` shape. In
 /// particular, a `FROM`, `WHERE`, `LIMIT`, `UNION`, or different cast is not folded.

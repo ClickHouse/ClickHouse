@@ -54,6 +54,9 @@ IsStorageTouched isStorageTouchedByMutations(
     std::function<void()> on_exception
 );
 
+/// Whether the expression or any of its children has an alias.
+bool containsAliasedExpression(const ASTPtr & ast);
+
 /// Counts the rows deleted by each command, for a part whose rows are all deleted. A row is counted for the first command
 /// that deletes it. Returns nothing if the rows cannot be counted: a condition is nondeterministic, or the count fails
 /// (the exception is logged). A cancellation and a logical error are still thrown.
@@ -320,6 +323,8 @@ private:
         Stage & operator=(Stage &&) noexcept;
 
         ASTs filters;
+        /// The stage keeps the rows that satisfy any of its filters: the rows returned by `return_mutated_rows`.
+        bool filters_combined_with_or = false;
         std::unordered_map<String, ASTPtr> column_to_updated;
 
         /// Contains columns that are changed by this stage, columns changed by

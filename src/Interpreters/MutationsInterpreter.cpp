@@ -73,7 +73,6 @@
 #include <Planner/CollectTableExpressionData.h>
 #include <Planner/Utils.h>
 #include <Interpreters/Context.h>
-#include <Parsers/makeASTForLogicalFunction.h>
 #include <Common/logger_useful.h>
 #include <Common/SetWithMemoryTracking.h>
 #include <Common/quoteString.h>
@@ -223,8 +222,36 @@ ASTPtr prepareQueryAffectedAST(const std::vector<MutationCommand> & commands, co
     return select;
 }
 
+bool containsAliasedExpression(const ASTPtr & ast)
+{
+    if (!ast->tryGetAlias().empty())
+        return true;
+
+    for (const auto & child : ast->children)
+    {
+        if (containsAliasedExpression(child))
+            return true;
+    }
+
+    return false;
+}
+
 namespace
 {
+
+/// The query for the affected rows reads the conditions of all commands in one scope, where an alias of one command
+/// hides a column for another one.
+bool canCombineConditions(const std::vector<MutationCommand> & commands)
+{
+    if (commands.size() <= 1)
+        return true;
+
+    return std::ranges::none_of(commands, [](const MutationCommand & command)
+    {
+        auto alter = command.ast();
+        return alter && alter->predicate && containsAliasedExpression(alter->predicate);
+    });
+}
 
 /// Builds the expression that counts the rows deleted by each command: a map from the 1-based index of a command to the
 /// number of rows it deletes. A row is counted for the first command that deletes it, and a row already deleted by a
@@ -473,6 +500,27 @@ IsStorageTouched isStorageTouchedByMutations(
 
     if (all_commands_can_be_skipped)
         return no_rows;
+
+    if (!canCombineConditions(commands))
+    {
+        for (const auto & command : commands)
+        {
+            /// The part has no deleted mask here, so the command changes no row.
+            if (command.type == MutationCommand::APPLY_DELETED_MASK)
+                continue;
+
+            auto command_query_tree = prepareQueryAffectedQueryTree({command}, storage_from_part, context);
+            const Block block = executeQueryAffected(command_query_tree, context, check_operation_is_not_cancelled, on_exception);
+            if (block.rows() && (*block.getByName("count()").column)[0].safeGet<UInt64>() != 0)
+            {
+                /// The number of rows matched by any of the commands is unknown.
+                ProfileEvents::increment(ProfileEvents::MutationAffectedRowsUpperBound, source_part->rows_count);
+                return some_rows;
+            }
+        }
+
+        return no_rows;
+    }
 
     auto select_query_tree = prepareQueryAffectedQueryTree(commands, storage_from_part, context);
     const Block block = executeQueryAffected(select_query_tree, context, check_operation_is_not_cancelled, on_exception);
@@ -1399,14 +1447,10 @@ void MutationsInterpreter::prepare(bool dry_run)
 
         condition_checked_by_prefilter = all_filters.size() == 1;
 
-        ASTPtr filter;
-        if (all_filters.size() > 1)
-            filter = makeASTForLogicalOr(std::move(all_filters));
-        else
-            filter = std::move(all_filters.front());
-
         auto & stage = stages.emplace_back(context);
-        stage.filters.push_back(std::move(filter));
+        for (auto & filter : all_filters)
+            stage.filters.push_back(std::move(filter));
+        stage.filters_combined_with_or = true;
     }
 
     const auto index_mode = source.getMergeTreeData()
@@ -2373,7 +2417,6 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
 
         /// 1. Build query tree from AST expression list and resolve against storage.
         auto execution_context = Context::createCopy(context);
-        auto expression = buildQueryTree(all_asts, execution_context);
         /// Use the real storage so that virtual columns (e.g. `_part`) are available,
         /// but pass an empty TableLockHolder to avoid calling lockForShare —
         /// the mutation background thread already holds a write lock on the storage.
@@ -2381,7 +2424,36 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
             source.getStorage(), TableLockHolder{}, storage_snapshot);
 
         QueryAnalyzer query_analyzer(/*only_analyze=*/!execute_scalar_subqueries);
-        query_analyzer.resolve(expression, table_node, execution_context);
+
+        /// Each command is resolved in a scope of its own, so an alias of one command does not hide a column for another one.
+        /// Without aliases the scopes do not change the result, and the stage is resolved in one scope.
+        QueryTreeNodePtr expression = std::make_shared<ListNode>();
+        auto & expression_list_nodes = expression->as<ListNode &>().getNodes();
+        auto resolve_scope = [&](size_t begin, size_t end)
+        {
+            if (begin == end)
+                return;
+
+            auto scope_asts = make_intrusive<ASTExpressionList>();
+            scope_asts->children.assign(all_asts->children.begin() + begin, all_asts->children.begin() + end);
+            auto scope_node = buildQueryTree(scope_asts, execution_context);
+            query_analyzer.resolve(scope_node, table_node, execution_context);
+            for (auto & node : scope_node->as<ListNode &>().getNodes())
+                expression_list_nodes.push_back(std::move(node));
+        };
+
+        if (std::ranges::any_of(all_asts->children, [](const ASTPtr & ast) { return containsAliasedExpression(ast); }))
+        {
+            for (size_t filter_index = 0; filter_index < stage.filters.size(); ++filter_index)
+                resolve_scope(filter_index, filter_index + 1);
+            const size_t updates_end = stage.filters.size() + stage.column_to_updated.size() + (counted_update_condition ? 1 : 0);
+            resolve_scope(stage.filters.size(), updates_end);
+            resolve_scope(updates_end, all_asts->children.size());
+        }
+        else
+        {
+            resolve_scope(0, all_asts->children.size());
+        }
         createUniqueAliasesIfNecessary(expression, execution_context);
 
         /// 2. Set up PlannerContext, collect source columns and sets.
@@ -2446,7 +2518,7 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
         stage.new_actions_chain = std::make_unique<ActionsChain>();
         auto & actions_chain = *stage.new_actions_chain;
 
-        /// 4. Build filter step (combine all filter expressions with AND).
+        /// 4. Build filter step (combine all filter expressions with AND, or with OR if `filters_combined_with_or`).
         if (!stage.filters.empty())
         {
             /// The resolved `expression` is a LIST node whose children
@@ -2484,13 +2556,14 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
             }
             else
             {
-                /// Combine already-resolved filter nodes with AND in the query tree.
-                auto and_node = std::make_shared<FunctionNode>("and");
-                auto & and_arguments = and_node->getArguments().getNodes();
+                /// Combine already-resolved filter nodes in the query tree.
+                const String combining_function = stage.filters_combined_with_or ? "or" : "and";
+                auto combined_node = std::make_shared<FunctionNode>(combining_function);
+                auto & combined_arguments = combined_node->getArguments().getNodes();
                 for (size_t fi = 0; fi < num_filters; ++fi)
-                    and_arguments.push_back(expression->getChildren()[fi]);
-                resolveOrdinaryFunctionNodeByName(*and_node, "and", execution_context);
-                filter_node = std::move(and_node);
+                    combined_arguments.push_back(expression->getChildren()[fi]);
+                resolveOrdinaryFunctionNodeByName(*combined_node, combining_function, execution_context);
+                filter_node = std::move(combined_node);
             }
 
             auto filter_actions = std::make_shared<ActionsAndProjectInputsFlag>();
@@ -2939,7 +3012,7 @@ void MutationsInterpreter::Source::read(
             else
             {
                 auto coalesced_predicates = make_intrusive<ASTFunction>();
-                coalesced_predicates->name = "and";
+                coalesced_predicates->name = first_stage.filters_combined_with_or ? "or" : "and";
                 coalesced_predicates->arguments = make_intrusive<ASTExpressionList>();
                 coalesced_predicates->children.push_back(coalesced_predicates->arguments);
                 coalesced_predicates->arguments->children = first_stage.filters;
@@ -3280,7 +3353,15 @@ void MutationsInterpreter::validate()
 {
     validateNonDeterministicMutationsForStorage(source.getStorage(), commands, context);
 
-    prepareQueryAffectedQueryTree(commands, source.getStorage(), context);
+    if (canCombineConditions(commands))
+    {
+        prepareQueryAffectedQueryTree(commands, source.getStorage(), context);
+    }
+    else
+    {
+        for (const auto & command : commands)
+            prepareQueryAffectedQueryTree({command}, source.getStorage(), context);
+    }
 
     QueryPlan plan;
 
