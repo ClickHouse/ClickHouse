@@ -85,6 +85,14 @@ String prepareAndGetProtobufTypeName(WriteBuffer & buf, const DataTypePtr & data
 void writeProtobufField(WriteBuffer & buf, const DataTypePtr & data_type, const String & column_name, size_t & field_index, size_t indent)
 {
     auto field_type_name = prepareAndGetProtobufTypeName(buf, data_type, column_name, indent);
+    /// Preserve explicit defaults for nullable scalars. Apply the label only to fields,
+    /// never to the element type of a repeated field or the value type of a map.
+    if (isNullableOrLowCardinalityNullable(data_type))
+    {
+        const auto nested_type = removeLowCardinalityAndNullable(data_type);
+        if (protobuf_simple_type_names.contains(nested_type->getTypeId()) || isEnum(nested_type))
+            field_type_name = "optional " + field_type_name;
+    }
     writeFieldDefinition(buf, field_type_name, column_name, field_index, indent);
 }
 
