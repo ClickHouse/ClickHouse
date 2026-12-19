@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 #include <unordered_map>
+#include <Core/Names.h>
 
 namespace DB
 {
@@ -87,6 +88,11 @@ public:
     /// If some column exists in both left and right we keep only substreams from the left.
     /// Shared per-column entries of the inputs are reused, not copied.
     static ColumnsSubstreams merge(const ColumnsSubstreams & left, const ColumnsSubstreams & right, const std::vector<String> & columns_order);
+
+    /// Drop the substream entries whose names are in @substreams_to_remove. Used by the
+    /// subfield-pruning flow to keep `columns_substreams.txt` consistent with the set of
+    /// actually written stream files after `removeEmptyColumnsFromPart` pruned some leaves.
+    void removeSubstreams(const NameSet & substreams_to_remove);
 
     /// Compares only the ordered lists of substreams (the rest of the state is derived from them).
     bool operator==(const ColumnsSubstreams & other) const;
