@@ -83,7 +83,7 @@ function consistency_table_sync_non_existent_replica() {
     echo "Error correctly detected for non-existent replica"
 }
 
-TIMEOUT=30
+TIMEOUT=10
 
 consistency_table_sync_non_existent_replica
 insert_thread 2> /dev/null &

@@ -38,11 +38,11 @@ ColumnPtr createSingleCountStateColumn(const AggregateFunctionPtr & count_functi
 
 /// Simply count number of not-NULL values.
 class AggregateFunctionCountNotNullUnary final
-    : public IAggregateFunctionDataHelper<AggregateFunctionCountData, AggregateFunctionCountNotNullUnary>
+    : public IAggregateFunctionDataHelperWithLookupTable8<AggregateFunctionCountData, AggregateFunctionCountNotNullUnary>
 {
 public:
     AggregateFunctionCountNotNullUnary(const DataTypePtr & argument, const Array & params)
-        : IAggregateFunctionDataHelper<AggregateFunctionCountData, AggregateFunctionCountNotNullUnary>({argument}, params, createResultType())
+        : IAggregateFunctionDataHelperWithLookupTable8<AggregateFunctionCountData, AggregateFunctionCountNotNullUnary>({argument}, params, createResultType())
     {
         if (!argument->isNullable())
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Not Nullable data type passed to AggregateFunctionCountNotNullUnary");
@@ -52,7 +52,7 @@ public:
 
     static DataTypePtr createResultType()
     {
-        return std::make_shared<DataTypeUInt64>();
+        return make_intrusive<DataTypeUInt64>();
     }
 
     bool allocatesMemoryInArena() const override { return false; }
@@ -71,15 +71,19 @@ public:
         ssize_t if_argument_pos) const override
     {
         const auto & nc = assert_cast<const ColumnNullable &>(*columns[0]);
+        auto null_map = nc.tryGetNullMapData();
         if (if_argument_pos >= 0)
         {
             const auto & flags = assert_cast<const ColumnUInt8 &>(*columns[if_argument_pos]).getData();
-            data(place).count += countBytesInFilterWithNull(flags, nc.getNullMapData().data(), row_begin, row_end);
+            if (null_map)
+                data(place).count += countBytesInFilterWithNull(flags, null_map->data(), row_begin, row_end);
+            else
+                data(place).count += countBytesInFilter(flags.data(), row_begin, row_end);
         }
         else
         {
             size_t rows = row_end - row_begin;
-            data(place).count += rows - countBytesInFilter(nc.getNullMapData().data(), row_begin, row_end);
+            data(place).count += rows - (null_map ? countBytesInFilter(null_map->data(), row_begin, row_end) : 0);
         }
     }
 
@@ -92,7 +96,7 @@ public:
     {
         /// Return normalized state type: count()
         AggregateFunctionProperties properties;
-        return std::make_shared<DataTypeAggregateFunction>(
+        return make_intrusive<DataTypeAggregateFunction>(
             AggregateFunctionFactory::instance().get(getName(), NullsAction::EMPTY, {}, {}, properties), DataTypes{}, Array{});
     }
 
@@ -101,6 +105,12 @@ public:
         /// The merged count is the modular `UInt64` sum of the partial counts (see `getMergedValueBound`), e.g. for a
         /// state multiplied by a large number with repeated merges.
         data(place).count = common::addIgnoreOverflow(data(place).count, data(rhs).count);
+    }
+
+    /// `count` is the number of non-NULL rows; the state is that of `count()`.
+    void setSumAndCount(AggregateDataPtr __restrict place, const Field & /*sum*/, UInt64 count) const override
+    {
+        AggregateFunctionCount::set(place, count);
     }
 
     void serialize(ConstAggregateDataPtr __restrict place, WriteBuffer & buf, std::optional<size_t> /* version */) const override

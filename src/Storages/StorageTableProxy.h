@@ -120,18 +120,17 @@ public:
     /// Startup is deferred until first access via `getNested`.
     void startup() override { }
 
+    /// Not under `nested_mutex`: these can wait for work, such as `QueryRunner` jobs, that needs this proxy.
     void shutdown(bool is_drop) override
     {
-        std::lock_guard lock{nested_mutex};
-        if (nested)
-            nested->shutdown(is_drop);
+        if (auto nested_storage = tryGetNested())
+            nested_storage->shutdown(is_drop);
     }
 
     void flushAndPrepareForShutdown() override
     {
-        std::lock_guard lock{nested_mutex};
-        if (nested)
-            nested->flushAndPrepareForShutdown();
+        if (auto nested_storage = tryGetNested())
+            nested_storage->flushAndPrepareForShutdown();
     }
 
     void drop() override
@@ -194,6 +193,18 @@ public:
         return storage->write(query, nested_metadata, context, async_insert);
     }
 
+    StorageWriteSessionPtr beginWrite(
+        const ASTPtr & query,
+        const StorageMetadataPtr & /*metadata_snapshot*/,
+        ContextPtr context,
+        bool async_insert) override
+    {
+        /// The same metadata as in `write`.
+        auto storage = getNested();
+        auto nested_metadata = storage->getInMemoryMetadataPtr(context, false);
+        return storage->beginWrite(query, nested_metadata, context, async_insert);
+    }
+
     void renameInMemory(const StorageID & new_table_id) override
     {
         std::lock_guard lock{nested_mutex};
@@ -225,6 +236,15 @@ public:
         std::lock_guard lock{nested_mutex};
         if (nested)
             return nested->totalRows(query_context);
+        return std::nullopt;
+    }
+
+    std::optional<MinMaxCountStatistics>
+    getMinMaxCountStatistics(const MinMaxCountColumns & columns, const StorageSnapshotPtr &, ContextPtr query_context) const override
+    {
+        std::lock_guard lock{nested_mutex};
+        if (nested)
+            return nested->getMinMaxCountStatistics(columns, nullptr, query_context);
         return std::nullopt;
     }
 

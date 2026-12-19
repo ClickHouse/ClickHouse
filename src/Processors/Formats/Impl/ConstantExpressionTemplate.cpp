@@ -17,6 +17,7 @@
 #include <Functions/FunctionFactory.h>
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Interpreters/PreparedSets.h>
 #include <Interpreters/ReplaceQueryParameterVisitor.h>
 #include <Interpreters/TreeRewriter.h>
 #include <Interpreters/Context.h>
@@ -24,6 +25,7 @@
 #include <Interpreters/castColumn.h>
 #include <IO/Operators.h>
 #include <IO/ReadHelpers.h>
+#include <DataTypes/Serializations/ISerialization.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -176,12 +178,12 @@ static void fillLiteralInfo(DataTypes & nested_types, LiteralInfo & info)
         /// Promote integers to 64 bit types
         if (type_info.isNativeUInt())
         {
-            nested_type = std::make_shared<DataTypeUInt64>();
+            nested_type = make_intrusive<DataTypeUInt64>();
             field_type = Field::Types::UInt64;
         }
         else if (type_info.isNativeInt())
         {
-            nested_type = std::make_shared<DataTypeInt64>();
+            nested_type = make_intrusive<DataTypeInt64>();
             field_type = Field::Types::Int64;
         }
         else if (type_info.isFloat64())
@@ -207,7 +209,7 @@ static void fillLiteralInfo(DataTypes & nested_types, LiteralInfo & info)
         else if (type_info.isUInt8())
         {
             /// Could be Bool - treat as UInt64 for templating
-            nested_type = std::make_shared<DataTypeUInt64>();
+            nested_type = make_intrusive<DataTypeUInt64>();
             field_type = Field::Types::UInt64;
         }
         else
@@ -215,7 +217,7 @@ static void fillLiteralInfo(DataTypes & nested_types, LiteralInfo & info)
                             nested_type->getName());
 
         if (is_nullable)
-            nested_type = std::make_shared<DataTypeNullable>(nested_type);
+            nested_type = make_intrusive<DataTypeNullable>(nested_type);
 
         info.special_parser.nested_types.emplace_back(field_type, is_nullable);
     }
@@ -354,20 +356,20 @@ private:
 
         /// Do not use 8, 16 and 32 bit types, so template will match all integers
         if (field_type == Field::Types::UInt64)
-            info.type = std::make_shared<DataTypeUInt64>();
+            info.type = make_intrusive<DataTypeUInt64>();
         else if (field_type == Field::Types::Int64)
-            info.type = std::make_shared<DataTypeInt64>();
+            info.type = make_intrusive<DataTypeInt64>();
         else if (field_type == Field::Types::Float64)
-            info.type = std::make_shared<DataTypeFloat64>();
+            info.type = make_intrusive<DataTypeFloat64>();
         else if (field_type == Field::Types::String)
-            info.type = std::make_shared<DataTypeString>();
+            info.type = make_intrusive<DataTypeString>();
         else if (field_type == Field::Types::Array)
         {
             info.special_parser.is_array = true;
             info.type = applyVisitor(FieldToDataType(), info.literal->value);
             DataTypes nested_types = { assert_cast<const DataTypeArray &>(*info.type).getNestedType() };
             fillLiteralInfo(nested_types, info);
-            info.type = std::make_shared<DataTypeArray>(nested_types[0]);
+            info.type = make_intrusive<DataTypeArray>(nested_types[0]);
         }
         else if (field_type == Field::Types::Tuple)
         {
@@ -375,7 +377,7 @@ private:
             info.type = applyVisitor(FieldToDataType(), info.literal->value);
             auto nested_types = assert_cast<const DataTypeTuple &>(*info.type).getElements();
             fillLiteralInfo(nested_types, info);
-            info.type = std::make_shared<DataTypeTuple>(nested_types);
+            info.type = make_intrusive<DataTypeTuple>(nested_types);
         }
         else if (field_type == Field::Types::Map)
         {
@@ -384,7 +386,7 @@ private:
             info.type = applyVisitor(FieldToDataType(), info.literal->value);
             auto nested_types = assert_cast<const DataTypeMap &>(*info.type).getKeyValueTypes();
             fillLiteralInfo(nested_types, info);
-            info.type = std::make_shared<DataTypeMap>(nested_types);
+            info.type = make_intrusive<DataTypeMap>(nested_types);
         }
         else
             throw Exception(ErrorCodes::LOGICAL_ERROR,
@@ -451,10 +453,16 @@ ConstantExpressionTemplate::TemplateStructure::TemplateStructure(LiteralsInfo & 
 
     auto syntax_result = TreeRewriter(context).analyze(expression, literals.getNamesAndTypesList());
     result_column_name = expression->getColumnName();
-    actions_on_literals = ExpressionAnalyzer(expression, syntax_result, context).getActions(false);
+    ExpressionAnalyzer analyzer(expression, syntax_result, context);
+    actions_on_literals = analyzer.getActions(false);
     if (actions_on_literals->hasArrayJoin())
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
                         "Array joins are not allowed in constant expressions for IN, VALUES, LIMIT and similar sections.");
+
+    /// `evaluateAll` executes the actions directly, so the sets of `IN` subqueries are never built.
+    if (analyzer.getPreparedSets()->hasSubqueries())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                        "Subqueries are not allowed in constant expressions for IN, VALUES, LIMIT and similar sections.");
 
 }
 
@@ -527,15 +535,18 @@ ConstantExpressionTemplate::Cache::getFromCacheOrConstruct(const DataTypePtr & r
     visitor.visit(expression, result_column_type->isNullable() || null_as_default);
     ReplaceQueryParameterVisitor param_visitor(context->getQueryParameters());
     param_visitor.visit(expression);
+    const bool insert_default_for_null = null_as_default && !canContainNull(*result_column_type);
 
-    UInt64 template_hash = TemplateStructure::getTemplateHash(expression, visitor.replaced_literals, result_column_type, null_as_default, salt);
+    UInt64 template_hash = TemplateStructure::getTemplateHash(expression, visitor.replaced_literals, result_column_type, insert_default_for_null, salt);
     auto iter = cache.find(template_hash);
     if (iter == cache.end())
     {
         if (max_size <= cache.size())
             cache.clear();
-        res = std::make_shared<TemplateStructure>(visitor.replaced_literals, expression_begin, expression_end,
-                                                  expression, *result_column_type, null_as_default, context);
+        auto new_structure = std::make_shared<TemplateStructure>(visitor.replaced_literals, expression_begin, expression_end,
+                                                                 expression, *result_column_type, insert_default_for_null, context);
+        new_structure->hash = template_hash;
+        res = std::move(new_structure);
         cache.insert({template_hash, res});
         if (found_in_cache)
             *found_in_cache = false;
@@ -551,13 +562,20 @@ ConstantExpressionTemplate::Cache::getFromCacheOrConstruct(const DataTypePtr & r
     return res;
 }
 
+bool ConstantExpressionTemplate::Cache::contains(const ConstantExpressionTemplate & expression_template) const
+{
+    auto it = cache.find(expression_template.structure->hash);
+    return it != cache.end() && it->second == expression_template.structure;
+}
+
 bool ConstantExpressionTemplate::parseExpression(
-    ReadBuffer & istr, const TokenIterator & token_iterator, const FormatSettings & format_settings, const Settings & settings)
+    ReadBuffer & istr, const TokenIterator & token_iterator, const FormatSettings & format_settings, const Settings & settings,
+    bool match_fresh_deduction)
 {
     size_t cur_column = 0;
     try
     {
-        if (tryParseExpression(istr, token_iterator, format_settings, cur_column, settings))
+        if (tryParseExpression(istr, token_iterator, format_settings, cur_column, settings, match_fresh_deduction))
         {
             ++rows_count;
             return true;
@@ -584,8 +602,33 @@ bool ConstantExpressionTemplate::tryParseExpression(
     const TokenIterator & token_iterator,
     const FormatSettings & format_settings,
     size_t & cur_column,
-    const Settings & settings)
+    const Settings & settings,
+    bool match_fresh_deduction)
 {
+    /// A fresh deduction types a collection by its elements, which are checked only for numeric non-nullable ones.
+    if (match_fresh_deduction
+        && std::ranges::any_of(structure->special_parser, [](const SpecialParserType & parser)
+        {
+            bool is_collection = parser.is_array || parser.is_tuple || parser.is_map;
+            return (is_collection && parser.useDefaultParser())
+                || std::ranges::any_of(parser.nested_types, [](const auto & nested) { return nested.second; });
+        }))
+        return false;
+
+    /// A fresh deduction reads the row with `Lexer`, so a token must be a whole lexed token, not a part of a comment or a word.
+    TokenIterator lexed = token_iterator;
+    auto check_token = [&](const String & token)
+    {
+        if (match_fresh_deduction)
+        {
+            while (lexed.isValid() && lexed->begin < istr.position())
+                ++lexed;
+            if (lexed->begin != istr.position() || lexed->size() != token.size())
+                return false;
+        }
+        return checkString(token, istr);
+    };
+
     size_t cur_token = 0;
     size_t num_columns = structure->literals.columns();
     while (cur_column < num_columns)
@@ -595,15 +638,19 @@ bool ConstantExpressionTemplate::tryParseExpression(
         {
             /// TODO skip comments
             skipWhitespaceIfAny(istr);
-            if (!checkString(structure->tokens[cur_token++], istr))
+            if (!check_token(structure->tokens[cur_token++]))
                 return false;
         }
         skipWhitespaceIfAny(istr);
 
+        /// A fresh deduction keeps `NULL` as a token.
+        if (match_fresh_deduction && istr.available() >= 4 && 0 == strncasecmp(istr.position(), "NULL", 4))
+            return false;
+
         const DataTypePtr & type = structure->literals.getByPosition(cur_column).type;
         if (format_settings.values.accurate_types_of_literals && !structure->special_parser[cur_column].useDefaultParser())
         {
-            if (!parseLiteralAndAssertType(istr, token_iterator, type.get(), cur_column, settings))
+            if (!parseLiteralAndAssertType(istr, token_iterator, type.get(), cur_column, settings, match_fresh_deduction, lexed))
                 return false;
         }
         else
@@ -614,7 +661,7 @@ bool ConstantExpressionTemplate::tryParseExpression(
     while (cur_token < structure->tokens.size())
     {
         skipWhitespaceIfAny(istr);
-        if (!checkString(structure->tokens[cur_token++], istr))
+        if (!check_token(structure->tokens[cur_token++]))
             return false;
     }
 
@@ -623,7 +670,8 @@ bool ConstantExpressionTemplate::tryParseExpression(
 
 NO_SANITIZE_UNSIGNED_OVERFLOW
 bool ConstantExpressionTemplate::parseLiteralAndAssertType(
-    ReadBuffer & istr, const TokenIterator & token_iterator, const IDataType * complex_type, size_t column_idx, const Settings & settings)
+    ReadBuffer & istr, const TokenIterator & token_iterator, const IDataType * complex_type, size_t column_idx, const Settings & settings,
+    bool match_fresh_deduction, TokenIterator & lexed)
 {
     using Type = Field::Types::Which;
 
@@ -716,6 +764,7 @@ bool ConstantExpressionTemplate::parseLiteralAndAssertType(
         bool negative = *istr.position() == '-';
         if (negative || *istr.position() == '+')
             ++istr.position();
+        const char * number_begin = istr.position();
 
         static constexpr size_t MAX_LENGTH_OF_NUMBER = 319;
         char buf[MAX_LENGTH_OF_NUMBER + 1];
@@ -740,7 +789,8 @@ bool ConstantExpressionTemplate::parseLiteralAndAssertType(
         if (pos_integer == pos_double && errno != ERANGE && (!negative || uint_value <= (1ULL << 63)))
         {
             istr.position() += pos_integer - buf;
-            if (negative && type_info.main_type == Type::Int64)
+            /// `ParserNumber` reads `-0` as UInt64.
+            if (negative && type_info.main_type == Type::Int64 && (uint_value != 0 || !match_fresh_deduction))
                 number = static_cast<Int64>(-uint_value);
             else if (type_info.main_type == Type::UInt64 && (!negative || uint_value == 0))
                 number = uint_value;
@@ -754,6 +804,15 @@ bool ConstantExpressionTemplate::parseLiteralAndAssertType(
         }
         else
             return false;
+
+        /// `ParserNumber` reads one token after the sign.
+        if (match_fresh_deduction)
+        {
+            while (lexed.isValid() && lexed->begin < number_begin)
+                ++lexed;
+            if (lexed->end != istr.position())
+                return false;
+        }
     }
 
     columns[column_idx]->insert(number);
@@ -765,7 +824,7 @@ ColumnPtr ConstantExpressionTemplate::evaluateAll(BlockMissingValues & nulls, si
     Block evaluated = structure->literals.cloneWithColumns(std::move(columns));
     columns = structure->literals.cloneEmptyColumns();
     if (!structure->literals.columns())
-        evaluated.insert({ColumnConst::create(ColumnUInt8::create(1, static_cast<UInt8>(0)), rows_count), std::make_shared<DataTypeUInt8>(), "_dummy"});
+        evaluated.insert({ColumnConst::create(ColumnUInt8::create(1, static_cast<UInt8>(0)), rows_count), make_intrusive<DataTypeUInt8>(), "_dummy"});
     structure->actions_on_literals->execute(evaluated);
 
     if (evaluated.empty() || evaluated.rows() != rows_count)
