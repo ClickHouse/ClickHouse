@@ -312,10 +312,21 @@ inline std::string_view getURLHost(const char * data, size_t size)
         if (special.contains(*pos))
         {
             if (is_terminator(*pos))
+            {
+                /// A password in the userinfo is not supported: `user:password@host` gives an empty result.
+                if (*pos == ':')
+                {
+                    const char * delim = find_first_symbols<'@', '/', '?', '#'>(pos + 1, end);
+                    if (delim != end && *delim == '@')
+                        return {};
+                }
                 break;
+            }
             if (*pos != '@')
                 return {};
+            /// myemail@gmail.com: a dot in the userinfo does not count.
             start_of_host = pos + 1;
+            has_dot = false;
         }
         has_dot |= *pos == '.';
     }
