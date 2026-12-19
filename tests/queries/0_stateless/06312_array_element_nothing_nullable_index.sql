@@ -10,6 +10,7 @@ SELECT a[toNullable(y)] FROM (SELECT materialize([]) AS a) ARRAY JOIN [1, 2] AS 
 SELECT a[i] FROM (SELECT materialize([]) AS a, toNullable(materialize(1)) AS i) ARRAY JOIN [1, 2] AS y SETTINGS enable_lazy_columns_replication = 1;
 SELECT CAST(map(), 'Map(String, Nothing)')[toNullable('a')];
 SELECT arrayElementOrNull([], 1), [][[toNullable(1), 2]], arrayElementOrNull([], [1]);
+SELECT arrayResize(materialize([]), number + 1)[toNullable(1)], arrayResize(materialize([]), number + 1)[[toNullable(1), toNullable(3)]] FROM numbers(2);
 -- Repro 2 of the issue: the distributed plan ships the constant, to in-process tasks and to the workers.
 SELECT if(arraySort(x -> x, [])[toNullable(1)], throwIf(1), 2)
 SETTINGS short_circuit_function_evaluation = 'enable', make_distributed_plan = 1, distributed_plan_fallback_to_local_execution = 0, distributed_plan_execute_locally = 1;

@@ -2647,11 +2647,10 @@ ColumnPtr FunctionArrayElement<mode>::executeWithArrayIndex(
     bool result_is_nullable = result_element_type->isNullable();
 
     /// An out-of-range index yields the default value of the element type, which is `NULL` only when
-    /// the element type is nullable on its own -- in `arrayElementOrNull` mode, for a nullable
-    /// source element type, or for `Nullable(Nothing)`, which holds only `NULL`. A nullable *index*
-    /// element type must not turn an out-of-range index into `NULL`, exactly like the scalar form:
-    /// `[10, 20, 30][toNullable(5)]` is `0`, not `NULL`.
-    bool out_of_bounds_is_null = result_is_nullable && (is_null_mode || nullable_data != nullptr || result_element_type->onlyNull());
+    /// the element type is nullable on its own -- in `arrayElementOrNull` mode or for a nullable
+    /// source element type. A nullable *index* element type must not turn an out-of-range index into
+    /// `NULL`, exactly like the scalar form: `[10, 20, 30][toNullable(5)]` is `0`, not `NULL`.
+    bool out_of_bounds_is_null = result_is_nullable && (is_null_mode || nullable_data != nullptr);
 
     size_t total_indices = input_rows_count ? index_offsets[static_cast<ssize_t>(input_rows_count) - 1] : 0;
 
@@ -2659,6 +2658,11 @@ ColumnPtr FunctionArrayElement<mode>::executeWithArrayIndex(
     auto result_offsets_col = ColumnArray::ColumnOffsets::create();
     auto & result_offsets = result_offsets_col->getData();
     result_offsets.assign(index_offsets.begin(), index_offsets.begin() + input_rows_count);
+    /// `Nullable(Nothing)` holds only NULL.
+    if (nullable_index && result_element_type->onlyNull())
+        return ColumnArray::create(
+            result_element_type->createColumnConstWithDefaultValue(total_indices)->convertToFullColumnIfConst(),
+            std::move(result_offsets_col));
 
     /// Index resolution: converts 1-based/negative index to 0-based offset within the row's array slice.
     /// Returns array_size (sentinel) for out-of-bounds.
