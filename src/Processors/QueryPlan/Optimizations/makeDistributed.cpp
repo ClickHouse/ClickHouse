@@ -477,7 +477,7 @@ getReasonPlanCannotBeDistributed(QueryPlan::Node & root, const QueryPlanOptimiza
     if (const auto * lease = getCurrentCPUSlot(); lease && !lease->isParkingEnabled())
         return PreformattedMessage::create(
             "make_distributed_plan does not support a query planned on a thread that holds a CPU slot it cannot park "
-            "(`cpu_slot_parking` is disabled, or MASTER THREAD and WORKER THREAD are not one resource): "
+            "(`cpu_slot_parking` is disabled): "
             "the tasks of the plan would wait for that slot");
 
     /// One walk over the main tree, stopping at the first reason. The order of the checks inside
