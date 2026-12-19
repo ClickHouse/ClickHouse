@@ -65,6 +65,9 @@ public:
     /// Returns all query_id owning locks (both read and write) right now.
     /// !! This function are for debugging and logging purposes only, DO NOT use them for synchronization!
     std::unordered_map<String, size_t> getOwnerQueryIds() const;
+
+    /// Returns true if the lock is in the read phase and `query_id` is one of its owners.
+    bool isLockedForReadBy(const String & query_id) const;
     String getOwnerQueryIdsDescription() const;
 
 private:

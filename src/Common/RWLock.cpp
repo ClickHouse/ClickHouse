@@ -410,6 +410,14 @@ std::unordered_map<String, size_t> RWLockImpl::getOwnerQueryIds() const
 }
 
 
+bool RWLockImpl::isLockedForReadBy(const String & query_id) const
+{
+    std::lock_guard lock{internal_state_mtx};
+    /// In the write phase the only owner is the writer.
+    return wrlock_owner == writers_queue.end() && owner_queries.contains(query_id);
+}
+
+
 String RWLockImpl::getOwnerQueryIdsDescription() const
 {
     /// Formats the copy made by `getOwnerQueryIds`, so `internal_state_mtx` is not held here.
