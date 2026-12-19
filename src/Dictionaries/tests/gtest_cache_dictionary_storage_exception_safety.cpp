@@ -1,6 +1,7 @@
 #include <Columns/IColumn.h>
 #include <Common/CurrentMemoryTracker.h>
 #include <Common/CurrentThread.h>
+#include <Common/Config/ConfigHelper.h>
 #include <Common/Exception.h>
 #include <Common/FieldVisitorToString.h>
 #include <Common/HashTable/Hash.h>
@@ -17,7 +18,6 @@
 #include <gtest/gtest.h>
 
 #include <numeric>
-#include <sstream>
 
 namespace DB::ErrorCodes
 {
@@ -41,8 +41,7 @@ DictionaryStructure makeStructure(bool complex_key, const std::vector<std::pair<
     for (const auto & [name, type] : attributes)
         xml += fmt::format("<attribute><name>{}</name><type>{}</type><null_value></null_value></attribute>", name, type);
     xml += "</structure></dictionary></dictionaries>";
-    std::istringstream stream(xml); // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    Poco::AutoPtr<Poco::Util::XMLConfiguration> config(new Poco::Util::XMLConfiguration(stream));
+    Poco::AutoPtr<Poco::Util::XMLConfiguration> config = ConfigHelper::createFromXMLString(xml);
     return DictionaryStructure(*config, "dictionary");
 }
 
