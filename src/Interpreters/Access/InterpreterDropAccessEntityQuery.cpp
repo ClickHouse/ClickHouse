@@ -45,6 +45,12 @@ BlockIO InterpreterDropAccessEntityQuery::execute()
     /// Must be done before replication: a DDL worker resolves a bare table name in its own current database.
     query.replaceEmptyDatabase(getContext()->getCurrentDatabase());
 
+    if (query.type == AccessEntityType::ROLE || query.type == AccessEntityType::SETTINGS_PROFILE)
+    {
+        /// Before `ON CLUSTER`: the hosts run the query without the user.
+        getContext()->checkSettingsConstraintsForRemoval(query.type, query.names->toStrings(), query.storage_name);
+    }
+
     if (!query.cluster.empty())
         return executeDDLQueryOnCluster(updated_query_ptr, getContext());
 
