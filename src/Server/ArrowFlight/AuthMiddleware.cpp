@@ -230,6 +230,7 @@ ArrowFlight::Status AuthMiddlewareFactory::startCall(grpc::ServerContext & conte
     std::string username;
     std::string password;
     std::string token;
+    UUID user_id;
     auto session = std::make_shared<Session>(server.context(), ClientInfo::Interface::ARROW_FLIGHT);
 
     bool auth = false;
@@ -279,6 +280,7 @@ ArrowFlight::Status AuthMiddlewareFactory::startCall(grpc::ServerContext & conte
         }
 
         session->authenticate(username, password, getClientAddress(context));
+        user_id = session->getUserID().value();
     }
     catch (DB::Exception & e)
     {
@@ -320,7 +322,7 @@ ArrowFlight::Status AuthMiddlewareFactory::startCall(grpc::ServerContext & conte
             ? std::chrono::steady_clock::duration{0}
             : parseSessionTimeout(server.context()->getConfigRefSlow(), session_timeout);
 
-        middleware = std::make_unique<AuthMiddleware>(session, token, username, calls_data, session_id, session_close == "1" && server.config().getBool("enable_arrow_close_session", true), parsed_session_timeout);
+        middleware = std::make_unique<AuthMiddleware>(session, token, username, user_id, calls_data, session_id, session_close == "1" && server.config().getBool("enable_arrow_close_session", true), parsed_session_timeout);
     }
     catch (DB::Exception & e)
     {

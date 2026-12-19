@@ -184,6 +184,7 @@ On the first call, the query starts executing. The response includes:
 - A `FlightDescriptor` for the next poll (if more results are expected).
 
 Subsequent calls with the returned descriptor retrieve additional blocks. When no more data is available, the response contains no next descriptor.
+Only the user who started the query can use the returned descriptors.
 
 <Note>
 The current implementation blocks until a data block is available rather than returning immediately with no data.
@@ -208,6 +209,8 @@ Retrieves data for a given ticket. Accepts either:
 
 - A ticket returned by `GetFlightInfo` or `PollFlightInfo`.
 - A raw SQL query string as the ticket value.
+
+A ticket returned by `GetFlightInfo` or `PollFlightInfo` can be used only by the user it was returned to, from any connection or session.
 
 ```python
 # Using a ticket from GetFlightInfo

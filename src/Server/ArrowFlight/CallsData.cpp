@@ -34,7 +34,7 @@ CallsData::CallsData(std::optional<Duration> tickets_lifetime_, std::optional<Du
 {
 }
 
-std::shared_ptr<const TicketInfo> CallsData::createTicket(std::shared_ptr<const ArrowIPC::EncodedStream> table)
+std::shared_ptr<const TicketInfo> CallsData::createTicket(std::shared_ptr<const ArrowIPC::EncodedStream> table, const UUID & user_id)
 {
     String ticket = generateTicketName();
     LOG_DEBUG(log, "Creating ticket {}", ticket);
@@ -43,6 +43,7 @@ std::shared_ptr<const TicketInfo> CallsData::createTicket(std::shared_ptr<const 
     info->ticket = ticket;
     info->expiration_time = expiration_time;
     info->table = std::move(table);
+    info->user_id = user_id;
     std::lock_guard lock{mutex};
     bool inserted = tickets.try_emplace(ticket, info).second;  /// NOLINT(clang-analyzer-deadcode.DeadStores)
     chassert(inserted); /// Flight tickets are unique.
@@ -55,11 +56,11 @@ std::shared_ptr<const TicketInfo> CallsData::createTicket(std::shared_ptr<const 
     return info;
 }
 
-Result<std::shared_ptr<const TicketInfo>> CallsData::getTicketInfo(const String & ticket) const
+Result<std::shared_ptr<const TicketInfo>> CallsData::getTicketInfo(const String & ticket, const UUID & user_id) const
 {
     std::lock_guard lock{mutex};
     auto it = tickets.find(ticket);
-    if (it == tickets.end())
+    if (it == tickets.end() || it->second->user_id != user_id)
         return Status::KeyError("Ticket ", quoteString(ticket), " not found");
     return it->second;
 }
@@ -151,7 +152,7 @@ void CallsData::eraseFlightDescriptorMapEntry(const String & flight_descriptor)
 }
 
 std::shared_ptr<const PollDescriptorInfo>
-CallsData::createPollDescriptorImpl(std::unique_ptr<PollSession> poll_session, std::shared_ptr<const PollDescriptorInfo> previous_info, std::optional<arrow::flight::protocol::FlightDescriptor> flight_descriptor, std::optional<String> query_id)
+CallsData::createPollDescriptorImpl(std::unique_ptr<PollSession> poll_session, std::shared_ptr<const PollDescriptorInfo> previous_info, const UUID & user_id, std::optional<arrow::flight::protocol::FlightDescriptor> flight_descriptor, std::optional<String> query_id)
 {
     String poll_descriptor;
     std::lock_guard lock{mutex};
@@ -181,6 +182,7 @@ CallsData::createPollDescriptorImpl(std::unique_ptr<PollSession> poll_session, s
     info->schema = poll_session->getSchema();
     info->previous_info = previous_info;
     info->query_id = *query_id;
+    info->user_id = user_id;
     if (previous_info)
         info->original_flight_descriptor = previous_info->original_flight_descriptor;
     else
@@ -203,20 +205,20 @@ CallsData::createPollDescriptorImpl(std::unique_ptr<PollSession> poll_session, s
 std::shared_ptr<const PollDescriptorInfo>
 CallsData::createPollDescriptor(std::unique_ptr<PollSession> poll_session, std::shared_ptr<const PollDescriptorInfo> previous_info)
 {
-    return createPollDescriptorImpl(std::move(poll_session), previous_info);
+    return createPollDescriptorImpl(std::move(poll_session), previous_info, previous_info->user_id);
 }
 
 std::shared_ptr<const PollDescriptorInfo>
-CallsData::createPollDescriptor(std::unique_ptr<PollSession> poll_session, const arrow::flight::protocol::FlightDescriptor & flight_descriptor, const String & query_id)
+CallsData::createPollDescriptor(std::unique_ptr<PollSession> poll_session, const arrow::flight::protocol::FlightDescriptor & flight_descriptor, const String & query_id, const UUID & user_id)
 {
-    return createPollDescriptorImpl(std::move(poll_session), nullptr, flight_descriptor, query_id);
+    return createPollDescriptorImpl(std::move(poll_session), nullptr, user_id, flight_descriptor, query_id);
 }
 
-Result<std::shared_ptr<const PollDescriptorInfo>> CallsData::getPollDescriptorInfo(const String & poll_descriptor) const
+Result<std::shared_ptr<const PollDescriptorInfo>> CallsData::getPollDescriptorInfo(const String & poll_descriptor, const UUID & user_id) const
 {
     std::lock_guard lock{mutex};
     auto it = poll_descriptors.find(poll_descriptor);
-    if (it == poll_descriptors.end())
+    if (it == poll_descriptors.end() || it->second->user_id != user_id)
         return Status::KeyError("Poll descriptor ", quoteString(poll_descriptor), " not found");
     return it->second;
 }
@@ -246,14 +248,14 @@ PollDescriptorWithExpirationTime CallsData::getPollDescriptorWithExpirationTime(
     return *it->second;
 }
 
-Status CallsData::extendPollDescriptorExpirationTime(const String & poll_descriptor)
+Status CallsData::extendPollDescriptorExpirationTime(const String & poll_descriptor, const UUID & user_id)
 {
     if (!poll_descriptors_lifetime)
         return Status::OK();
     auto current_time = now();
     std::lock_guard lock{mutex};
     auto it = poll_descriptors.find(poll_descriptor);
-    if (it == poll_descriptors.end())
+    if (it == poll_descriptors.end() || it->second->user_id != user_id)
         return Status::KeyError("Poll descriptor ", quoteString(poll_descriptor), " not found");
     auto info = it->second;
     auto old_expiration_time = info->expiration_time;
@@ -267,14 +269,14 @@ Status CallsData::extendPollDescriptorExpirationTime(const String & poll_descrip
     return Status::OK();
 }
 
-Result<std::unique_ptr<PollSession>> CallsData::startEvaluation(const String & poll_descriptor)
+Result<std::unique_ptr<PollSession>> CallsData::startEvaluation(const String & poll_descriptor, const UUID & user_id)
 {
     Result<std::unique_ptr<PollSession>> res;
     std::unique_lock lock{mutex};
     evaluation_ended.wait(lock, [&]() TSA_REQUIRES(mutex)
     {
         auto it = poll_descriptors.find(poll_descriptor);
-        if (it == poll_descriptors.end())
+        if (it == poll_descriptors.end() || it->second->user_id != user_id)
         {
             res = Status::KeyError("Poll descriptor ", quoteString(poll_descriptor), " not found");
             return true;

@@ -6,6 +6,7 @@
 
 #include <Server/ArrowFlight/PollSession.h>
 
+#include <Core/UUID.h>
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
 
@@ -84,6 +85,8 @@ struct PollDescriptorWithExpirationTime
 struct TicketInfo : public TicketWithExpirationTime
 {
     std::shared_ptr<const ArrowIPC::EncodedStream> table;
+    /// Only this user can use the ticket.
+    UUID user_id;
 };
 
 /// Information about a poll descriptor.
@@ -99,6 +102,8 @@ struct PollDescriptorInfo : public PollDescriptorWithExpirationTime
 
     arrow::flight::protocol::FlightDescriptor original_flight_descriptor;
     std::string query_id;
+    /// Only this user can use the poll descriptor.
+    UUID user_id;
 
     /// The following fields can be set only if `evaluated == true`:
 
@@ -154,9 +159,10 @@ public:
     CallsData(std::optional<Duration> tickets_lifetime_, std::optional<Duration> poll_descriptors_lifetime_, std::optional<Duration> prepared_statements_lifetime_, bool use_session_timeout_for_ps_lifetime_, size_t max_prepared_statements_per_user_, LoggerPtr log_);
 
     /// Creates a flight ticket which allows to download a specified block.
-    std::shared_ptr<const TicketInfo> createTicket(std::shared_ptr<const ArrowIPC::EncodedStream> table);
+    std::shared_ptr<const TicketInfo> createTicket(std::shared_ptr<const ArrowIPC::EncodedStream> table, const UUID & user_id);
 
-    [[nodiscard]] Result<std::shared_ptr<const TicketInfo>> getTicketInfo(const String & ticket) const;
+    /// A ticket of another user is reported as not found.
+    [[nodiscard]] Result<std::shared_ptr<const TicketInfo>> getTicketInfo(const String & ticket, const UUID & user_id) const;
 
     /// Finds the expiration time for a specified ticket.
     /// If the ticket is not found it means it was expired and removed from the map.
@@ -174,9 +180,10 @@ public:
     createPollDescriptor(std::unique_ptr<PollSession> poll_session, std::shared_ptr<const PollDescriptorInfo> previous_info);
 
     std::shared_ptr<const PollDescriptorInfo>
-    createPollDescriptor(std::unique_ptr<PollSession> poll_session, const arrow::flight::protocol::FlightDescriptor & flight_descriptor, const String & query_id);
+    createPollDescriptor(std::unique_ptr<PollSession> poll_session, const arrow::flight::protocol::FlightDescriptor & flight_descriptor, const String & query_id, const UUID & user_id);
 
-    [[nodiscard]] Result<std::shared_ptr<const PollDescriptorInfo>> getPollDescriptorInfo(const String & poll_descriptor) const;
+    /// A poll descriptor of another user is reported as not found.
+    [[nodiscard]] Result<std::shared_ptr<const PollDescriptorInfo>> getPollDescriptorInfo(const String & poll_descriptor, const UUID & user_id) const;
 
     /// Finds query id for a specified flight descriptor.
     std::optional<String> getQueryIdByFlightDescriptor(const String & flight_descriptor) const;
@@ -185,10 +192,12 @@ public:
     PollDescriptorWithExpirationTime getPollDescriptorWithExpirationTime(const String & poll_descriptor) const;
 
     /// Extends the expiration time of a poll descriptor.
-    [[nodiscard]] Status extendPollDescriptorExpirationTime(const String & poll_descriptor);
+    /// A poll descriptor of another user is reported as not found.
+    [[nodiscard]] Status extendPollDescriptorExpirationTime(const String & poll_descriptor, const UUID & user_id);
 
     /// Starts evaluation (i.e. getting a block of data) for a specified poll descriptor.
-    [[nodiscard]] Result<std::unique_ptr<PollSession>> startEvaluation(const String & poll_descriptor);
+    /// A poll descriptor of another user is reported as not found.
+    [[nodiscard]] Result<std::unique_ptr<PollSession>> startEvaluation(const String & poll_descriptor, const UUID & user_id);
 
     /// Ends evaluation for a specified poll descriptor.
     void endEvaluation(const String & poll_descriptor, const std::optional<String> & ticket, UInt64 rows, UInt64 bytes, bool last);
@@ -263,7 +272,7 @@ private:
     std::optional<String> getQueryIdByFlightDescriptorLocked(const String & flight_descriptor) const TSA_REQUIRES(mutex);
 
     std::shared_ptr<const PollDescriptorInfo>
-    createPollDescriptorImpl(std::unique_ptr<PollSession> poll_session, std::shared_ptr<const PollDescriptorInfo> previous_info, std::optional<arrow::flight::protocol::FlightDescriptor> flight_descriptor = std::nullopt, std::optional<String> query_id = std::nullopt);
+    createPollDescriptorImpl(std::unique_ptr<PollSession> poll_session, std::shared_ptr<const PollDescriptorInfo> previous_info, const UUID & user_id, std::optional<arrow::flight::protocol::FlightDescriptor> flight_descriptor = std::nullopt, std::optional<String> query_id = std::nullopt);
 
     static Timestamp now();
 
