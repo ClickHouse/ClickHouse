@@ -193,6 +193,7 @@ When a feature is active, its fields **must** be present on the wire. The protoc
 | GROUP_CONCAT_EMPTY_STRING | 54501 | Block (Column) | Unlimited `groupConcat` with a non-empty delimiter uses state version `1`. The length prefix distinguishes no rows (`00`) from one empty string (`80 00`), without a trailing field. |
 | QUERY_PLAN_SERIALIZATION_RANGE | 54502 | ServerHello, Addendum | Both sides send the whole range of the query-plan serialization versions that they can write and read, and the set of the plan formats. ServerHello appends `VarUInt query_plan_serialization_min_version` and `VarUInt query_plan_serialization_formats` at its tail, after `cluster_function_protocol_version` (the maximum version is field 13). Addendum appends `VarUInt query_plan_serialization_min_version`, `VarUInt query_plan_serialization_max_version` and `VarUInt query_plan_serialization_formats` after `parallel_replicas_protocol_version`. The formats are a bitmap: bit N is the plan format with the identifier N, and only bit `0` (`Binary`) is defined. The writer of a plan chooses the highest version in both ranges and a format in both sets, or fails with `NOT_IMPLEMENTED` (code `48`) if there is none. Below this revision a peer sends only its maximum version (the server) or nothing (the client): its minimum version counts as the minimum of the writer, and its formats as `Binary` only. External clients send their range and formats too; a client that never sends a `QueryPlan` packet can send `0`, `0`, `0`. |
 | INTERSERVER_SECRET_V3 | 54503 | ClientHello, Query | Since version 27.1. Each field of the inter-server `auth_hash` is prefixed with its size in decimal and `:`, and `current_roles` is always a field (empty when the list is absent). The `salt` of the initiator starts with `hash_v3:`. A server rejects that salt from a client that declares a lower version, so the versions cannot be lowered on the way to fall back to the previous digest. Below this version both sides compute the previous digest. See [Inter-server authentication](#inter-server-authentication). |
+| INTERSERVER_VIEW_DEFINER | 54504 | Query | A cluster-secret TLS connection carries the view definer separately from the initial user. |
 
 ## Packet envelope {#packet-envelope}
 
@@ -596,6 +597,7 @@ Client → Server.
 | 2 | client_info    | ClientInfo  | universal    | CLIENT_INFO (v54032)                     | See [ClientInfo](#clientinfo) |
 | 3 | settings       | Setting[]   | universal    | always                                   | See [Setting](#setting). **Always present** (terminated by an empty key); only the per-setting *encoding* is version-gated — see the encoding note in [Setting](#setting). A client must not omit this field for negotiated versions below `54429`, where it has to be empty. |
 | 3a | external_roles | String     | universal    | INTERSERVER_EXTERNALLY_GRANTED_ROLES (v54472) | Serialized list of externally-granted role names. Empty list = byte `0x00` (VarUInt 0) wrapped in a String envelope (`[VarUInt 1][0x00]` on the wire). External clients always send empty. |
+| 3b | view_definer | String | inter-server | INTERSERVER_VIEW_DEFINER (v54504) | Present on all cluster-secret connections. Empty for ordinary queries. A nonempty value requires end-to-end TLS. |
 | 4 | auth_hash      | String      | inter-server | INTERSERVER_SECRET (v54441)              | Inter-server authentication hash, **not** the raw cluster secret. See [Inter-server authentication](#inter-server-authentication) below. External clients send an empty string. |
 | 5 | stage          | VarUInt     | universal    | always                                   | Query processing stage. `0` = FetchColumns, `1` = WithMergeableState, `2` = Complete, `3` = WithMergeableStateAfterAggregation, `4` = WithMergeableStateAfterAggregationAndLimit, `7` = QueryPlan. Values `3`/`4` appear in distributed queries; `7` accompanies a serialized query plan. External clients normally send `2`. |
 | 6 | compression    | VarUInt     | universal    | always                                   | 0 = disabled, 1 = enabled |
@@ -679,6 +681,18 @@ The Query field 4 (`auth_hash`) is **not** the shared cluster secret on the wire
 4. **Verify.** The server reads field 4 with a 32-byte cap and recomputes the digest using its own copy of the cluster secret; the connection is rejected if the digests differ.
 
    Since version 27.1, the server also rejects a `ClientHello` whose `salt` starts with `hash_v3:` but whose protocol version is below v54503. Such a client computes the v54503 digest, so its version was lowered on the way.
+
+For a nonempty `view_definer`, field 4 instead contains HMAC-SHA256 keyed by the cluster secret.
+The message contains the following values in order:
+
+1. The String `ClickHouse interserver view definer`, 32 raw TLS exporter bytes (label `EXPORTER-ClickHouse-view-definer`, no context), and the salt as a String.
+2. The nonce as a little-endian UInt64.
+3. The SHA-256 digest of the query text as a 32-byte String.
+4. The query ID, initial user, initial address, view definer, and serialized external roles, each encoded as a String.
+5. The current roles, encoded as a UInt8 presence flag followed by the role-name list when present.
+
+The shard authenticates the initial user at the original client address. It applies the definer's privileges to the view body.
+The initiator verifies the shard certificate chain and host name. It rejects delegation over plain TCP and to a shard below revision 54504.
 
 External (non-inter-server) clients never enter this mode and always send an empty `auth_hash`.
 
