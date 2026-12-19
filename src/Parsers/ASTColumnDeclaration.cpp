@@ -168,7 +168,7 @@ void ASTColumnDeclaration::updateTreeHashImpl(SipHash & hash_state, bool ignore_
 
 void ASTColumnDeclaration::formatImpl(WriteBuffer & ostr, const FormatSettings & format_settings, FormatState & state, FormatStateStacked frame) const
 {
-    const String name = getName();
+    const String column_name = getName();
     if (auto name_id = getNameIdentifier(); name_id && name_id->as<ASTIdentifier>()->isParam())
     {
         /// A query parameter in the name position (e.g. `{name:Identifier}`) has an empty
@@ -177,7 +177,7 @@ void ASTColumnDeclaration::formatImpl(WriteBuffer & ostr, const FormatSettings &
         name_id->format(ostr, format_settings, state, frame);
     }
     else
-        format_settings.writeIdentifier(ostr, name, /*ambiguous=*/true);
+        format_settings.writeIdentifier(ostr, column_name, /*ambiguous=*/true);
 
     if (auto type = getType())
     {
@@ -299,11 +299,11 @@ void ASTColumnDeclaration::readJSON(const Poco::JSON::Object & json)
     }
     else
     {
-        String name = r.getString("name");
-        if (name.empty())
+        String column_name = r.getString("name");
+        if (column_name.empty())
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "`ColumnDeclaration` 'name' must not be empty during AST JSON deserialization");
-        setName(name);
+        setName(column_name);
     }
 
     String spec = r.getString("default_specifier");
