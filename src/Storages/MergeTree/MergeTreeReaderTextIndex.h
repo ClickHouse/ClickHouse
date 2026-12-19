@@ -65,6 +65,13 @@ public:
     void updateAllMarkRanges(const MarkRanges & ranges) override;
     void updateReadRequestMap(MarkRangesPtr request_map) override;
 
+    /// The columns cache is used by the reader of the columns only.
+    void finishColumnsCacheWrites() override
+    {
+        if (fallback_reader)
+            fallback_reader->finishColumnsCacheWrites();
+    }
+
     /// Sets a pre-computed granule from the skip index reader (Path 2: use_skip_indexes_on_data_read = 1).
     /// Looks up its own index name in the map. A read task also calls it for a reader that it took over from
     /// the previous task: the granule that the reader already holds leaves the state of the reader as it is.

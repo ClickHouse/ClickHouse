@@ -159,6 +159,17 @@ public:
             cache_policy->set(keys[i], mapped[i]);
     }
 
+    /// `getMany` that does not touch the priorities of the entries and does not count hits and misses: for a
+    /// caller that looks at the entries to decide whether to use them, and calls `getMany` if it does.
+    std::vector<MappedPtr> getManyWithoutAccess(const std::vector<Key> & keys) const
+    {
+        std::vector<MappedPtr> values(keys.size());
+        std::lock_guard lock(mutex);
+        for (size_t i = 0; i < keys.size(); ++i)
+            values[i] = cache_policy->getWithoutAccess(keys[i]);
+        return values;
+    }
+
     /// Which of the keys are in the cache, under one lock. Does not touch the priorities.
     std::vector<bool> containsMany(const std::vector<Key> & keys) const
     {
@@ -173,6 +184,20 @@ public:
     {
         std::lock_guard lock(mutex);
         return cache_policy->contains(key);
+    }
+
+    /// If the key is in the cache, calls func(value) with the value stored for it under the mutex of the cache,
+    /// so that the entry cannot be evicted or replaced meanwhile, and returns true. Like `contains`, does not
+    /// change the priority of the entry.
+    template <typename Func>
+    bool doIfContains(const Key & key, Func && func) const
+    {
+        std::lock_guard lock(mutex);
+        const auto value = cache_policy->getWithoutAccess(key);
+        if (!value)
+            return false;
+        func(value);
+        return true;
     }
 
     void set(const Key & key, const MappedPtr & mapped)
@@ -193,6 +218,28 @@ public:
         if (!cache_policy->contains(key))
             return false;
         on_resident();
+        return true;
+    }
+
+    /// `setAndContains` for a value that the caller has made out of the one it has seen in the cache for the key,
+    /// `expected` (null if it has seen none). If the cache holds another value for the key by now - another caller
+    /// has stored its own in between - nothing is stored and `replaced` is set, so that the caller can make its
+    /// value out of the new one: of two concurrent updates of the value of a key neither is lost. A value that was
+    /// evicted in between does not count, `mapped` has what it had. `on_resident` gets the value that `mapped`
+    /// has replaced: `expected`, or null if it was evicted in between.
+    template <typename OnResident>
+    bool setUnlessReplacedAndContains(const Key & key, const MappedPtr & expected, const MappedPtr & mapped, bool & replaced, OnResident && on_resident)
+    {
+        [[maybe_unused]] auto server_owned_scope = serverOwnedScope();
+        std::lock_guard lock(mutex);
+        const auto current = cache_policy->get(key);
+        replaced = current && current != expected;
+        if (replaced)
+            return false;
+        cache_policy->set(key, mapped);
+        if (!cache_policy->contains(key))
+            return false;
+        on_resident(current);
         return true;
     }
 
@@ -280,12 +327,21 @@ public:
 
     void clear()
     {
+        clearAndThen([] {});
+    }
+
+    /// Like `clear`, and calls func() under the mutex of the cache right after, so that nothing is inserted
+    /// in between. The cache policy removes the entries without calling `onEntryRemoval`.
+    template <typename Func>
+    void clearAndThen(Func && func)
+    {
         [[maybe_unused]] auto server_owned_scope = serverOwnedScope();
         std::lock_guard lock(mutex);
         insert_tokens.clear();
         hits = 0;
         misses = 0;
         cache_policy->clear();
+        func();
     }
 
     void remove(const Key & key)
@@ -365,6 +421,13 @@ public:
     {
         std::lock_guard lock(mutex);
         return cache_policy->maxSizeInBytes();
+    }
+
+    /// See `ICachePolicy::maxSizeOfEntry`.
+    size_t maxSizeOfEntry(const Key & key) const
+    {
+        std::lock_guard lock(mutex);
+        return cache_policy->maxSizeOfEntry(key);
     }
 
     size_t maxCount() const
