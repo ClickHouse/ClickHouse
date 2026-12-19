@@ -12,9 +12,15 @@
 #include <Parsers/ParserCreateQuery.h>
 #include <Parsers/parseQuery.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
+#include <Common/ProfileEvents.h>
 #include <Common/quoteString.h>
 #include <Storages/IStorage.h>
 #include <Core/UUID.h>
+
+namespace ProfileEvents
+{
+    extern const Event DatabaseTablesEnumerated;
+}
 
 namespace DB
 {
@@ -218,6 +224,27 @@ void DatabaseMemory::alterTable(ContextPtr local_context, const StorageID & tabl
     }
 
     DatabaseCatalog::instance().updateDependencies(table_id, ref_dependencies.dependencies, loading_dependencies, ref_dependencies.mv_from_dependency ? TableNamesSet{ref_dependencies.mv_from_dependency->getQualifiedName()} : TableNamesSet{});
+}
+
+DatabaseTablesIteratorPtr DatabaseMemory::getTablesIterator(
+    ContextPtr local_context, const FilterByNameFunction & filter_by_table_name, bool skip_not_loaded) const
+{
+    /// The database for temporary tables holds the temporary tables of every session, under generated names.
+    /// A context enumerates only the temporary tables it can name, the same scope as name resolution and as
+    /// `getTablesForBackup`: the grants on this database are given to everyone (see `ContextAccess`), so this
+    /// enumeration is what keeps one session from seeing the tables of another. The global context is the
+    /// server itself, not a session, and enumerates all of them.
+    if (getDatabaseName() != DatabaseCatalog::TEMPORARY_DATABASE || !local_context || local_context->isGlobalContext())
+        return DatabaseWithOwnTablesBase::getTablesIterator(local_context, filter_by_table_name, skip_not_loaded);
+
+    Tables own_tables;
+    for (const auto & [global_name, storage] : local_context->getExternalTablesByGlobalName())
+    {
+        if (!filter_by_table_name || filter_by_table_name(global_name))
+            own_tables.emplace(global_name, storage);
+    }
+    ProfileEvents::increment(ProfileEvents::DatabaseTablesEnumerated, own_tables.size());
+    return std::make_unique<DatabaseTablesSnapshotIterator>(std::move(own_tables), getDatabaseName());
 }
 
 std::vector<std::pair<ASTPtr, StoragePtr>> DatabaseMemory::getTablesForBackup(const FilterByNameFunction & filter, const ContextPtr & local_context) const

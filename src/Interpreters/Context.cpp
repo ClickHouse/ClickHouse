@@ -3244,25 +3244,38 @@ std::optional<Block> Context::tryGetSpecialScalar(const String & name) const
 
 Tables Context::getExternalTables() const
 {
+    return getExternalTablesImpl(/* by_global_name */ false);
+}
+
+Tables Context::getExternalTablesByGlobalName() const
+{
+    /// The global context is the server itself, not a query or a session: it can name no temporary table.
+    if (isGlobalContext())
+        return {};
+    return getExternalTablesImpl(/* by_global_name */ true);
+}
+
+Tables Context::getExternalTablesImpl(bool by_global_name) const
+{
     if (isGlobalContext())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Global context cannot have external tables");
 
     SharedLockGuard lock(mutex);
 
     Tables res;
-    for (const auto & table : external_tables_mapping)
-        res[table.first] = table.second->getTable();
+    for (const auto & [name, holder] : external_tables_mapping)
+        res[by_global_name ? holder->getGlobalTableID().table_name : name] = holder->getTable();
 
     auto query_context_ptr = query_context.lock();
     auto session_context_ptr = session_context.lock();
     if (query_context_ptr && query_context_ptr.get() != this)
     {
-        Tables buf = query_context_ptr->getExternalTables();
+        Tables buf = query_context_ptr->getExternalTablesImpl(by_global_name);
         res.insert(buf.begin(), buf.end());
     }
     else if (session_context_ptr && session_context_ptr.get() != this)
     {
-        Tables buf = session_context_ptr->getExternalTables();
+        Tables buf = session_context_ptr->getExternalTablesImpl(by_global_name);
         res.insert(buf.begin(), buf.end());
     }
     return res;

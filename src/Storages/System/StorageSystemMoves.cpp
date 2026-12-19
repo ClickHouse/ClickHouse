@@ -7,6 +7,7 @@
 #include <Storages/MergeTree/MovesList.h>
 #include <Storages/System/StorageSystemMoves.h>
 #include <Access/ContextAccess.h>
+#include <Interpreters/DatabaseCatalog.h>
 
 
 namespace DB
@@ -32,10 +33,15 @@ void StorageSystemMoves::fillData(MutableColumns & res_columns, ContextPtr conte
 {
     const auto access = context->getAccess();
     const bool check_access_for_tables = !access->isGranted(AccessType::SHOW_TABLES);
+    /// The grants on the database for temporary tables are given to everyone, see `Context::getExternalTablesByGlobalName`.
+    const auto own_temporary_tables = context->getExternalTablesByGlobalName();
 
     for (const auto & move : context->getMovesList().get())
     {
         if (check_access_for_tables && !access->isGranted(AccessType::SHOW_TABLES, move.database, move.table))
+            continue;
+
+        if (move.database == DatabaseCatalog::TEMPORARY_DATABASE && !own_temporary_tables.contains(move.table))
             continue;
 
         size_t i = 0;

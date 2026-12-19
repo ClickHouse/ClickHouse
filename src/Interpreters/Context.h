@@ -915,6 +915,9 @@ private:
     Context();
     Context(const Context &);
 
+    /// Shared by `getExternalTables` and `getExternalTablesByGlobalName`.
+    Tables getExternalTablesImpl(bool by_global_name) const;
+
 #if USE_NURAFT
     void setKeeperDispatcher(std::shared_ptr<KeeperDispatcher> dispatcher) const;
 #endif
@@ -1259,6 +1262,17 @@ public:
     StorageID resolveStorageIDImpl(StorageID storage_id, StorageNamespace where, std::optional<Exception> * exception) const;
 
     Tables getExternalTables() const;
+
+    /// The temporary tables this context can name (its own, its query's and its session's: the scope of
+    /// `resolveStorageID` with `ResolveExternal`), keyed by their global name `_tmp_<uuid>` in the database
+    /// for temporary tables, where `getExternalTables` keys them by the name a query uses.
+    ///
+    /// That database holds the temporary tables of every session, and `ContextAccess` grants every table-level
+    /// privilege on it to everyone, because name resolution already scopes it to the session. Code that reaches
+    /// a table of that database without name resolution (an enumeration of the database, a process list,
+    /// a UUID lookup) must restrict the tables of that database to this set. Empty for the global context.
+    Tables getExternalTablesByGlobalName() const;
+
     void addExternalTable(const String & table_name, TemporaryTableHolder && temporary_table);
     void updateExternalTable(const String & table_name, TemporaryTableHolder && temporary_table);
     void addOrUpdateExternalTable(const String & table_name, TemporaryTableHolder && temporary_table);

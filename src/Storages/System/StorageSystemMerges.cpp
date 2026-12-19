@@ -9,6 +9,7 @@
 #include <Storages/MergeTree/MergeList.h>
 #include <Storages/System/StorageSystemMerges.h>
 #include <Access/ContextAccess.h>
+#include <Interpreters/DatabaseCatalog.h>
 
 
 namespace DB
@@ -81,10 +82,15 @@ void StorageSystemMerges::fillData(MutableColumns & res_columns, ContextPtr cont
 {
     const auto access = context->getAccess();
     const bool check_access_for_tables = !access->isGranted(AccessType::SHOW_TABLES);
+    /// The grants on the database for temporary tables are given to everyone, see `Context::getExternalTablesByGlobalName`.
+    const auto own_temporary_tables = context->getExternalTablesByGlobalName();
 
     for (const auto & merge : context->getMergeList().get())
     {
         if (check_access_for_tables && !access->isGranted(AccessType::SHOW_TABLES, merge.database, merge.table))
+            continue;
+
+        if (merge.database == DatabaseCatalog::TEMPORARY_DATABASE && !own_temporary_tables.contains(merge.table))
             continue;
 
         size_t i = 0;
