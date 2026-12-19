@@ -83,3 +83,12 @@ $CLIENT -q "DROP TABLE ${ORD}.ts_v3_renamed"
 $CLIENT -q "DROP TABLE ${ORD}.ts_latest_renamed"
 $CLIENT -q "SELECT count() FROM system.tables WHERE database = '${ORD}'"
 $CLIENT -q "DROP DATABASE ${ORD} SYNC"
+
+echo '--- a table of version 0 is printed with its version and the METRICS keyword, so SHOW CREATE TABLE creates the same table ---'
+$CLIENT -q "CREATE TABLE ts_v0 ENGINE = TimeSeries SETTINGS version = 0"
+create_query=$($CLIENT --format TSVRaw -q "SHOW CREATE TABLE ts_v0")
+grep -o "METRIC FAMILIES\|METRICS INNER COLUMNS\|version = [0-9]*" <<< "$create_query"
+$CLIENT -q "${create_query/"CREATE TABLE ${CLICKHOUSE_DATABASE}.ts_v0"/"CREATE TABLE ${CLICKHOUSE_DATABASE}.ts_v0_copy"}"
+$CLIENT -q "SELECT name FROM system.columns WHERE database = currentDatabase() AND table = 'ts_v0_copy' AND name IN ('time_series', 'samples')"
+$CLIENT -q "DROP TABLE ts_v0_copy"
+$CLIENT -q "DROP TABLE ts_v0"

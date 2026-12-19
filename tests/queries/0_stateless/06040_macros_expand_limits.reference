@@ -1,0 +1,19 @@
+-- a chain of macros deeper than 10 substitutions is rejected
+SYNTAX_ERROR
+-- a chain that ends inside the limit is accepted
+NO_ZOOKEEPER
+-- a substitution result longer than 65536 bytes is rejected
+SYNTAX_ERROR
+-- the same length without a macro left to expand is accepted
+NO_ZOOKEEPER
+-- {server_uuid} is not initialized outside a server application
+BAD_ARGUMENTS
+-- {uuid} kept inside another macro is rejected even when the UUID is given explicitly
+SYNTAX_ERROR
+-- an explicit <database> macro replaces the built-in meaning of {database}
+NO_ELEMENTS_IN_CONFIG
+-- without such a macro the built-in {database} and {table} expand and the path is accepted
+NO_ZOOKEEPER
+-- the built-in {database} and {table} are not supported in a cluster name
+NO_ELEMENTS_IN_CONFIG
+NO_ELEMENTS_IN_CONFIG
