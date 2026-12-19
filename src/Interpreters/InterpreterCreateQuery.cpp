@@ -1,5 +1,6 @@
 #include <array>
 #include <base/pathToString.h>
+#include <base/scope_guard.h>
 #include <memory>
 
 #include <filesystem>
@@ -7,6 +8,7 @@
 
 #include <Access/AccessControl.h>
 #include <Access/ContextAccess.h>
+#include <Access/DefinerDependencies.h>
 #include <Access/EnabledRowPolicies.h>
 #include <Access/User.h>
 #include <Disks/DiskFromAST.h>
@@ -2778,6 +2780,15 @@ void releaseQueryStorageSnapshots(const ContextPtr & context)
     }
 }
 
+/// The definer of an object that does not register it: one that is not `SQL SECURITY DEFINER`, or one without a UUID.
+std::optional<String> getUntrackedDefiner(const ASTCreateQuery & create, bool has_uuid = true)
+{
+    const auto * sql_security = create.sql_security ? create.sql_security->as<ASTSQLSecurity>() : nullptr;
+    if (!sql_security || !sql_security->definer || (sql_security->type == SQLSecurityType::DEFINER && has_uuid))
+        return {};
+    return sql_security->definer->toString();
+}
+
 }
 
 LoadingStrictnessLevel InterpreterCreateQuery::getTableLoadingStrictnessLevel(const ASTCreateQuery & create) const
@@ -2820,6 +2831,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
 
     bool is_secondary_query = getContext()->getZooKeeperMetadataTransaction() && !getContext()->getZooKeeperMetadataTransaction()->isInitialQuery();
     auto mode = getTableLoadingStrictnessLevel(create);
+    DefinerHolds definer_holds;
 
     /// A replayed definition stays loadable with the setting off.
     if (isFreshDefinition(mode))
@@ -2846,7 +2858,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         /// engine is already known.
         if (StreamingSQLSecurity::parsesBackgroundDataAsDefiner(create))
             StreamingSQLSecurity::throwIfEmptySecurityType(sql_security, create.storage->engine->name);
-        processSQLSecurityOption(getContext(), sql_security, create.is_materialized_view, mode);
+        processSQLSecurityOption(getContext(), sql_security, definer_holds, create.is_materialized_view, mode);
         sql_security_processed = true;
     }
 
@@ -3095,7 +3107,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
             auto sql_security = make_intrusive<ASTSQLSecurity>();
             sql_security->type = default_security;
             sql_security->is_definer_current_user = default_security == SQLSecurityType::DEFINER;
-            processSQLSecurityOption(getContext(), *sql_security, /*is_materialized_view=*/ false, mode);
+            processSQLSecurityOption(getContext(), *sql_security, definer_holds, /*is_materialized_view=*/ false, mode);
             create.set(create.sql_security, sql_security);
         }
     }
@@ -3225,6 +3237,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         auto guard = DatabaseCatalog::instance().getDDLGuard(create.getDatabase(), create.getTable(), database.get());
         assertOrSetUUID(create, database);
         guard->releaseTableLock();
+        definer_holds.keep();
         return database->tryEnqueueReplicatedDDL(
             query_ptr,
             getContext(),
@@ -3238,6 +3251,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     if (!create.cluster.empty())
     {
         chassert(!ddl_guard);
+        definer_holds.keep();
         return executeQueryOnCluster(create);
     }
 
@@ -3517,7 +3531,10 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
         };
         auto temporary_table = TemporaryTableHolder(getContext(), creator, query_ptr);
 
+        const auto untracked_definer = getUntrackedDefiner(create);
         getContext()->getSessionContext()->addExternalTable(temporary_table_name, std::move(temporary_table));
+        if (untracked_definer)
+            DefinerDependencies::instance().addUntrackedDependency(*untracked_definer);
         return true;
     }
 
@@ -3691,6 +3708,25 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
     bool only_replicated_engine_allowed = isOnlyReplicatedEngineAllowed(mode, database, getContext());
 
     StoragePtr res;
+    /// Computed before the table is stored, so that nothing can fail between storing it and keeping the clone it names.
+    const bool has_uuid = create.uuid != UUIDHelpers::Nil;
+    const auto untracked_definer = creates_temporary_replace_table ? std::nullopt : getUntrackedDefiner(create, has_uuid);
+
+    /// Until it is attached, a new storage that fails leaves no object behind, so the dependency on its definer is removed.
+    /// An attached one keeps the clone that it names.
+    scope_guard cancel_definer_dependency;
+    if (isFreshDefinition(mode) || !expectsExistingState(mode))
+        cancel_definer_dependency = scope_guard([&res, &untracked_definer]
+        {
+            const UUID uuid = res ? res->getStorageID().uuid : UUIDHelpers::Nil;
+            if (uuid == UUIDHelpers::Nil)
+                return;
+            if (DatabaseCatalog::instance().tryGetByUUID(uuid).second != res)
+                DefinerDependencies::instance().cancelDependency(uuid);
+            else if (untracked_definer)
+                DefinerDependencies::instance().addUntrackedDependency(*untracked_definer);
+        });
+
     /// NOTE: CREATE query may be rewritten by Storage creator or table function
     if (create.as_table_function)
     {
@@ -3816,7 +3852,13 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
     if (has_explicit_uuid && !create.attach_short_syntax && !internal && !getContext()->isDDLOrOnClusterInternal())
         getContext()->clearCaches();
 
+    /// Without a UUID, a table that fails to be stored cannot be told from a stored one, so the clone is kept before.
+    if (untracked_definer && !has_uuid)
+        DefinerDependencies::instance().addUntrackedDependency(*untracked_definer);
     database->createTable(getContext(), create.getTable(), res, query_ptr);
+    cancel_definer_dependency.release();
+    if (untracked_definer && has_uuid)
+        DefinerDependencies::instance().addUntrackedDependency(*untracked_definer);
 
     /// Move table data to the proper place. Wo do not move data earlier to avoid situations
     /// when data directory moved, but table has not been created due to some error.
@@ -4107,6 +4149,7 @@ BlockIO InterpreterCreateQuery::doCreateOrReplaceTable(ASTCreateQuery & create,
                 StorageID{create.getDatabase(), create.getTable()}.getFullTableName());
     };
 
+    const auto untracked_definer = getUntrackedDefiner(create);
     bool created = false;
     bool renamed = false;
     try
@@ -4115,6 +4158,7 @@ BlockIO InterpreterCreateQuery::doCreateOrReplaceTable(ASTCreateQuery & create,
         DDLGuardPtr ddl_guard;
         InterpreterCreateQuery create_interpreter(query_ptr, create_context);
         create_interpreter.setInternal(internal);
+        create_interpreter.creates_temporary_replace_table = true;
         [[maybe_unused]] bool done = create_interpreter.doCreateTable(create, properties, ddl_guard, mode);
         ddl_guard.reset();
         chassert(done);
@@ -4250,6 +4294,8 @@ BlockIO InterpreterCreateQuery::doCreateOrReplaceTable(ASTCreateQuery & create,
             throw;
         }
         renamed = true;
+        if (untracked_definer)
+            DefinerDependencies::instance().addUntrackedDependency(*untracked_definer);
 
         if (!is_plain_create && !interpreter_rename.renamedInsteadOfExchange())
         {
@@ -5168,7 +5214,8 @@ AccessRightsElements InterpreterCreateQuery::getSQLSecurityAccess(const ASTCreat
     return required_access;
 }
 
-void InterpreterCreateQuery::processSQLSecurityOption(ContextMutablePtr context_, ASTSQLSecurity & sql_security, bool is_materialized_view, LoadingStrictnessLevel mode)
+void InterpreterCreateQuery::processSQLSecurityOption(
+    ContextMutablePtr context_, ASTSQLSecurity & sql_security, DefinerHolds & definer_holds, bool is_materialized_view, LoadingStrictnessLevel mode)
 {
     /// If no SQL security is specified, apply default from default_*_view_sql_security setting.
     if (!sql_security.type)
@@ -5212,6 +5259,7 @@ void InterpreterCreateQuery::processSQLSecurityOption(ContextMutablePtr context_
     if (sql_security.definer)
     {
         auto definer_name = sql_security.definer->toString();
+        definer_holds.hold(definer_name);
         if (definer_name != current_user_name)
             context_->checkAccess(AccessType::SET_DEFINER, definer_name);
 
@@ -5228,6 +5276,9 @@ void InterpreterCreateQuery::processSQLSecurityOption(ContextMutablePtr context_
                 new_user->setName(definer_name);
                 new_user->authentication_methods.clear();
                 new_user->authentication_methods.emplace_back(AuthenticationType::NO_AUTHENTICATION);
+                definer_holds.hold(definer_name);
+                if (!access_control.find<User>(definer_name))
+                    definer_holds.created(definer_name);
                 access_control.insertOrReplace(new_user);
             }
         }

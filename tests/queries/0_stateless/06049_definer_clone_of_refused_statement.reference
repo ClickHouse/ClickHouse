@@ -1,0 +1,6 @@
+-- failed statements
+[]
+-- a partly applied ALTER keeps the clone its view refers to
+1	1
+1
+1	1

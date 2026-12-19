@@ -22,6 +22,7 @@ class ASTExpressionList;
 class ASTStorage;
 class IDatabase;
 class DDLGuard;
+class DefinerHolds;
 using DatabasePtr = std::shared_ptr<IDatabase>;
 using DDLGuardPtr = std::unique_ptr<DDLGuard>;
 
@@ -138,7 +139,8 @@ public:
     static AccessRightsElements getSQLSecurityAccess(const ASTCreateQuery & create, const ContextPtr & context_, bool created_without_user = false);
 
     /// Check access right, validate definer statement and replace `CURRENT USER` with actual name.
-    static void processSQLSecurityOption(ContextMutablePtr context_, ASTSQLSecurity & sql_security, bool is_materialized_view = false, LoadingStrictnessLevel mode = LoadingStrictnessLevel::CREATE);
+    static void processSQLSecurityOption(ContextMutablePtr context_, ASTSQLSecurity & sql_security, DefinerHolds & definer_holds,
+        bool is_materialized_view = false, LoadingStrictnessLevel mode = LoadingStrictnessLevel::CREATE);
 
     /// Remove transaction metadata files (txn_version.txt and txn_version.txt.tmp) from all parts for a table.
     /// Both routes converting a table to a replicated engine call it: `ATTACH TABLE ... AS REPLICATED` and the
@@ -274,6 +276,8 @@ private:
     bool need_ddl_guard = true;
     bool is_restore_from_backup = false;
     bool sql_security_processed = false;
+    /// `doCreateOrReplaceTable` renames the table into place and keeps the definer clone that it names then.
+    bool creates_temporary_replace_table = false;
     bool is_metadata_replay = false;
     bool is_system_log_table = false;
 
