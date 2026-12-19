@@ -36,3 +36,31 @@ $CLICKHOUSE_CLIENT -q "
       AND type = 'QueryFinish'
     ORDER BY log_comment
 "
+
+# The queries this server sent to `127.0.0.2` for each case: at least one, and all of them carry the
+# version that the initiator forwarded.
+$CLICKHOUSE_CLIENT -q "
+    WITH splitByChar('.', version()) AS server_version
+    SELECT
+        log_comment,
+        count() > 0,
+        countIf(
+            (client_version_major, client_version_minor, client_version_patch, client_revision)
+            != if(log_comment = 'client_version_24_9_1',
+                  (24, 9, 1, 54484),
+                  (toUInt32(server_version[1]), toUInt32(server_version[2]), toUInt32(server_version[3]), 54484)))
+    FROM system.query_log
+    WHERE initial_query_id IN (
+            SELECT initial_query_id
+            FROM system.query_log
+            WHERE current_database = currentDatabase()
+              AND log_comment IN ('client_version_24_9_1', 'client_version_zero_initial', 'client_version_zero_secondary', 'client_version_zero_revision_zero')
+              AND query_kind = 'Insert'
+              AND type = 'QueryFinish')
+      AND log_comment IN ('client_version_24_9_1', 'client_version_zero_initial', 'client_version_zero_secondary', 'client_version_zero_revision_zero')
+      AND is_initial_query = 0
+      AND query_kind != 'Insert'
+      AND type = 'QueryFinish'
+    GROUP BY log_comment
+    ORDER BY log_comment
+"
