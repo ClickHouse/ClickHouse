@@ -101,20 +101,20 @@ private:
 /// Workers: a worker leaves only between tasks, unless its task throws and stops the build. It holds `keep_alive` while it runs
 /// tasks and drops it under the mutex when it finds none, so the worker that completes the build frees the buffers before it
 /// publishes. After a stop, a worker still in a task keeps the buffers until the task returns, and the filter stays allocated
-/// until this object is destroyed. `table` outlives this object, which owns the filter and outlives every `onProbedBlock`; only
-/// `publish` takes the filter, once the build is complete.
+/// until this object is destroyed. Only `publish` takes the filter, once the build is complete.
 class HashJoinBloomFilter
 {
     using Target = JoinBloomFilterOfKeyColumn::Target;
 
 public:
     /// Call after the build. Returns null without a query context, if the streams left no filter to the join, or if `table` is
-    /// direct-addressed.
-    /// `table` must outlive the object and stay unchanged.
+    /// direct-addressed. `table` must stay unchanged and outlive the object, which reads it during the probe. `HashJoin`
+    /// ensures both: `runPostBuildPhase` calls `create` after the last change to the maps and before the probe starts, and the
+    /// join, which outlives its probe, keeps the object in a member declared after `data`, which holds `table`. Before a spill
+    /// frees the maps, `SpillingHashJoin` moves the candidates to `GraceHashJoin`, whose in-memory joins get none.
     static std::unique_ptr<HashJoinBloomFilter>
     create(const HashJoinTable & table, std::span<const JoinBloomFilterCandidate> candidates);
 
-    /// `table` must outlive the object and stay unchanged.
     HashJoinBloomFilter(
         RuntimeFilterLookupPtr lookup_,
         VectorWithMemoryTracking<Target> targets_,
