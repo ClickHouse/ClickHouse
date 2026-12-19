@@ -307,7 +307,7 @@ struct PostingsSerialization
     /// Reads the `segment_idx`-th segment of the posting list described by `info` and checks it against the metadata:
     /// a segment cannot hold more row ids than the token or than its row range, and it starts and ends at the range bounds.
     /// The weights stored for scoring, if any, are skipped.
-    /// The postings of a coarse index (`info.coarse_shift != 0`) are expanded to all rows of their blocks.
+    /// The postings of a coarse index (`info.coarse_shift != 0`) stay ids of blocks of rows.
     PostingListPtr deserializeToBitmap(ReadBuffer & istr, const TokenPostingsInfo & info, size_t segment_idx);
 
     /// The same, but appends the row ids to `row_ids`. If `weights` is not null, one exact weight
@@ -342,6 +342,9 @@ struct RowsRange
     [[nodiscard]] bool intersects(const RowsRange & other) const;
     [[nodiscard]] std::optional<RowsRange> intersectWith(const RowsRange & other) const;
     [[nodiscard]] RowsRange unionWith(const RowsRange & other) const;
+
+    /// The range of the stored postings that hold these rows: blocks of `1 << coarse_shift` rows for a coarse index.
+    [[nodiscard]] RowsRange toStored(UInt8 coarse_shift) const { return RowsRange(begin >> coarse_shift, end >> coarse_shift); }
 };
 
 /// Stores information about posting list for a token.
@@ -351,8 +354,8 @@ struct TokenPostingsInfo
     /// The number of stored postings: rows, or blocks of rows for a coarse index.
     UInt32 cardinality = 0;
     /// Shift from a row to its block of a coarse index, zero for an exact one. Not zero only after
-    /// `TextIndexSerialization::deserializeTokenInfo` with a shift: `ranges` are then rows, `cardinality`
-    /// and `embedded_postings` stay blocks.
+    /// `TextIndexSerialization::deserializeTokenInfo` with a shift: `ranges` are then rows, while `cardinality`,
+    /// `embedded_postings` and the posting lists read for the token stay blocks.
     UInt8 coarse_shift = 0;
 
     /// The majority of tokens have only one block,
@@ -379,7 +382,7 @@ struct TokenPostingsInfo
     /// The stored range of the `idx`-th segment: `ranges[idx]` converted back to blocks for a coarse index.
     [[nodiscard]] RowsRange getStoredRange(size_t idx) const
     {
-        return RowsRange(ranges[idx].begin >> coarse_shift, ranges[idx].end >> coarse_shift);
+        return ranges[idx].toStored(coarse_shift);
     }
     [[nodiscard]] size_t bytesAllocated() const;
 };
@@ -558,6 +561,7 @@ public:
     [[nodiscard]] MergeTreeTextIndexSerializationVersion getSerializationVersion() const { return serialization_version; }
     [[nodiscard]] UInt8 getPositionsCodec() const { return positions_codec; }
     [[nodiscard]] TextIndexScoringKind getScoringKind() const { return scoring; }
+    [[nodiscard]] UInt8 getCoarseShift() const { return coarse_shift; }
 
     static PostingListPtr readPostingsBlock(
         MergeTreeIndexReaderStream & stream,

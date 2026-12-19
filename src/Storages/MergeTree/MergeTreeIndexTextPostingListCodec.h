@@ -208,8 +208,7 @@ public:
     ///
     /// `max_cardinality` bounds the sizes claimed by the segment header (see `readSegmentData`).
     /// With scoring the weights after the Index Section are not read.
-    /// A non-zero `coarse_shift` expands every decoded block id into its `1 << coarse_shift` rows.
-    void decode(ReadBuffer & in, UInt64 max_cardinality, PostingList & postings, PaddedPODArray<char> & buffer, UInt8 coarse_shift);
+    void decode(ReadBuffer & in, UInt64 max_cardinality, PostingList & postings, PaddedPODArray<char> & buffer);
 
     /// The same, but appends the decoded row ids to the plain array,
     /// decoding blocks directly into the array without a roaring bitmap.
@@ -259,10 +258,6 @@ private:
 
     /// Decodes one block's weights and appends the exact weight for each row to `weights`.
     void decodeWeights(std::span<const std::byte> & in, size_t count, PaddedPODArray<UInt32> & weights);
-
-    /// Decodes the blocks of the segment one by one into `block_values` and passes each to `callback`.
-    template <typename Callback>
-    void forEachDecodedBlock(SegmentData & segment_data, Callback && callback);
 
     /// Number of row ids per segment.
     size_t segment_size = 0;
@@ -337,9 +332,7 @@ public:
     /// Creates a SegmentedPostingListEncoder whose block payloads are produced by this codec's block codec (see `getType`).
     [[nodiscard]] std::unique_ptr<IPostingListEncoder> createEncoder(size_t segment_size, TextIndexScoringKind scoring) const override;
 
-    void decode(
-        ReadBuffer & in, UInt64 max_cardinality, PostingList & postings, TextIndexScoringKind scoring,
-        PaddedPODArray<char> & buffer, UInt8 coarse_shift) const override;
+    void decode(ReadBuffer & in, UInt64 max_cardinality, PostingList & postings, TextIndexScoringKind scoring, PaddedPODArray<char> & buffer) const override;
     void decode(ReadBuffer & in, UInt64 max_cardinality, PaddedPODArray<UInt32> & row_ids, TextIndexScoringKind scoring, PaddedPODArray<char> & buffer) const override;
     void decodeWithWeights(ReadBuffer & in, UInt64 max_cardinality, PaddedPODArray<UInt32> & row_ids, PaddedPODArray<UInt32> & weights, TextIndexScoringKind scoring, PaddedPODArray<char> & buffer) const override;
 };
@@ -399,9 +392,7 @@ public:
     PostingListCodecNone() : IPostingListCodec(Type::None) {}
 
     [[nodiscard]] std::unique_ptr<IPostingListEncoder> createEncoder(size_t segment_size, TextIndexScoringKind scoring) const override;
-    void decode(
-        ReadBuffer & in, UInt64 max_cardinality, PostingList & postings, TextIndexScoringKind scoring,
-        PaddedPODArray<char> & buffer, UInt8 coarse_shift) const override;
+    void decode(ReadBuffer & in, UInt64 max_cardinality, PostingList & postings, TextIndexScoringKind scoring, PaddedPODArray<char> & buffer) const override;
     void decode(ReadBuffer & in, UInt64 max_cardinality, PaddedPODArray<UInt32> & row_ids, TextIndexScoringKind scoring, PaddedPODArray<char> & buffer) const override;
     void decodeWithWeights(ReadBuffer & in, UInt64 max_cardinality, PaddedPODArray<UInt32> & row_ids, PaddedPODArray<UInt32> & weights, TextIndexScoringKind scoring, PaddedPODArray<char> & buffer) const override;
 };

@@ -104,7 +104,8 @@ public:
 
     /// Fully-materialized posting list over a pre-flattened, shared, immutable sorted array (analyzer-folded
     /// or already-decoded postings). Cardinality, density and the row-id range derive from the array itself.
-    explicit PostingListCursor(PaddedPODArrayPtr shared_values_);
+    /// A non-zero `coarse_shift_` means the array holds ids of blocks of `1 << coarse_shift_` rows.
+    explicit PostingListCursor(PaddedPODArrayPtr shared_values_, UInt8 coarse_shift_ = 0);
 
     /// Sets bits in `data` for all doc_ids in [row_offset, row_offset + num_rows).
     /// Returns the range of rows for which bytes were set.
@@ -172,7 +173,7 @@ private:
     /// Decode the packed block at `block_idx` into `decoded_values`.
     void decodeBlock(size_t block_idx);
 
-    /// Linear scan over an embedded (fully materialized) posting list.
+    /// Linear scan over an embedded (fully materialized) posting list, of rows or of blocks of rows.
     /// Returns the range of rows written.
     template <PadOp op>
     PostingsApplyWindow linearEmbedded(UInt8 * data, size_t row_offset, size_t num_rows);

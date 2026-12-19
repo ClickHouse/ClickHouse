@@ -84,11 +84,7 @@ public:
     /// `scoring` is the scoring kind of the weights stored in the posting list (`None` if it stores no weights),
     /// which determines their codec (see `createWeightsCodec`). The weights are not read.
     /// `buffer` is a caller-owned scratch buffer, reused across calls.
-    /// A non-zero `coarse_shift` means the stored values are ids of blocks of `1 << coarse_shift` rows:
-    /// every block is expanded into its rows, and `max_cardinality` counts blocks.
-    virtual void decode(
-        ReadBuffer & in, UInt64 max_cardinality, PostingList & postings, TextIndexScoringKind scoring,
-        PaddedPODArray<char> & buffer, UInt8 coarse_shift) const = 0;
+    virtual void decode(ReadBuffer & in, UInt64 max_cardinality, PostingList & postings, TextIndexScoringKind scoring, PaddedPODArray<char> & buffer) const = 0;
 
     /// The same, but appends the decoded row ids to a plain array.
     virtual void decode(ReadBuffer & in, UInt64 max_cardinality, PaddedPODArray<UInt32> & row_ids, TextIndexScoringKind scoring, PaddedPODArray<char> & buffer) const = 0;
@@ -100,10 +96,6 @@ public:
 private:
     Type type{};
 };
-
-/// Adds all rows of the sorted blocks of `1 << coarse_shift` rows with ids `block_ids` to `postings`.
-/// Throws `CORRUPTED_DATA` if a block does not fit into the `UInt32` row range.
-void addCoarseBlocks(PostingList & postings, std::span<const UInt32> block_ids, UInt8 coarse_shift);
 
 inline constexpr bool isValidPostingListCodecType(UInt64 value)
 {

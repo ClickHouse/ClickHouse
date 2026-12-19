@@ -130,7 +130,7 @@ static constexpr UInt64 DEFAULT_POSITION_INCREMENT_GAP = 63;
 /// Keeps the gap a one-byte VarUInt and bounds the growth of positions.
 static constexpr UInt64 MAX_POSITION_INCREMENT_GAP = 127;
 
-/// A coarse block never crosses a container of a Roaring bitmap (2^16 rows), see `SortedRowIdsBitmapBuilder`.
+/// Bounds of the argument `coarse_granularity`.
 static constexpr UInt64 MIN_COARSE_GRANULARITY = 2;
 static constexpr UInt64 MAX_COARSE_GRANULARITY = 65536;
 
@@ -362,9 +362,10 @@ static UInt64 getMaxSegmentCardinality(const TokenPostingsInfo & info, size_t se
 
 /// The row range of a segment is written as its first and its last row id, so a decoded segment must start and end at them.
 /// The order of the row ids inside the segment is verified only for raw postings (see `checkRawRowIdsOrder`).
+/// The values are blocks for a coarse index, so is the range.
 static void checkSegmentRowRange(const TokenPostingsInfo & info, size_t segment_idx, UInt64 cardinality, UInt64 first_row_id, UInt64 last_row_id)
 {
-    const auto & range = info.ranges[segment_idx];
+    const auto range = info.getStoredRange(segment_idx);
 
     if (cardinality == 0 || first_row_id != range.begin || last_row_id != range.end)
     {
@@ -455,16 +456,11 @@ PostingListPtr PostingsSerialization::deserializeToBitmap(ReadBuffer & istr, con
     {
         raw_postings_buffer.clear();
         deserializeRawPostings(istr, info.header, info.cardinality, raw_postings_buffer, nullptr);
-
-        if (info.coarse_shift == 0)
-            postings->addMany(raw_postings_buffer.size(), raw_postings_buffer.data());
-        else
-            addCoarseBlocks(*postings, {raw_postings_buffer.data(), raw_postings_buffer.size()}, info.coarse_shift);
+        postings->addMany(raw_postings_buffer.size(), raw_postings_buffer.data());
     }
     else
     {
-        resolveCodec(info.header).decode(
-            istr, getMaxSegmentCardinality(info, segment_idx), *postings, postings_scoring, raw_data_buffer, info.coarse_shift);
+        resolveCodec(info.header).decode(istr, getMaxSegmentCardinality(info, segment_idx), *postings, postings_scoring, raw_data_buffer);
     }
 
     checkSegmentRowRange(info, segment_idx, postings->cardinality(), postings->minimum(), postings->maximum());
@@ -952,7 +948,7 @@ void MergeTreeIndexGranuleText::deserializeBinaryWithMultipleStreams(MergeTreeIn
         index_id_for_caches = makeIndexIdForCaches(state.part_info, state.index);
 
     is_empty = false;
-    analyzer = std::make_unique<TextIndexAnalyzer>(condition_text);
+    analyzer = std::make_unique<TextIndexAnalyzer>(condition_text, params.coarseShift());
 
     /// Push the row ranges still readable after the analysis of the primary key and prior skip indexes into the analyzer.
     /// When they cover the whole part, there is nothing to clip the postings to.
@@ -3543,7 +3539,7 @@ void textIndexValidator(const IndexDescription & index, bool is_stored_definitio
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Text index argument '{}' must be a power of two between {} and {}, but got {}",
                 ARGUMENT_COARSE_GRANULARITY, MIN_COARSE_GRANULARITY, MAX_COARSE_GRANULARITY, *coarse_granularity);
 
-        /// A coarse posting is a block of rows: its rows are expanded only by the codecs with packed blocks.
+        /// The default lazy apply mode of the posting lists needs the block index of the codecs with packed blocks.
         if (posting_list_codec->getType() == IPostingListCodec::Type::None)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Text index argument '{}' requires a posting list codec other than 'none'",
                 ARGUMENT_COARSE_GRANULARITY);

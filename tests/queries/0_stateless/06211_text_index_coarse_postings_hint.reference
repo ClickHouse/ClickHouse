@@ -8,6 +8,7 @@ exact array index removes the predicate of has	0
 no hint, no direct read	0
 coarse index has no count from the index	0
 exact index has count from the index	1
+coarse index skips granules like the exact one	1	1
 results
 25	99575
 25	99575

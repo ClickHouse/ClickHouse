@@ -18,6 +18,7 @@ configs=(
 )
 
 # 'needle' is in every 1013th row, 'cluster' in 101 consecutive rows, 'unique' in 3 rows.
+# The ranges of the primary key clip the postings to blocks that hold rows outside of them.
 queries=(
     "hasAnyTokens(s, 'needle')"
     "hasAllTokens(s, 'needle cluster')"
@@ -28,6 +29,9 @@ queries=(
     "NOT hasAnyTokens(s, 'needle')"
     "hasAnyTokens(s, 'needle') OR hasAllTokens(s, 'unique')"
     "hasAllTokens(s, 'row17') AND NOT hasAnyTokens(s, 'unique')"
+    "id BETWEEN 3000 AND 21000 AND hasAnyTokens(s, 'needle')"
+    "id BETWEEN 15200 AND 15230 AND hasAllTokens(s, 'cluster')"
+    "id BETWEEN 1000 AND 29000 AND hasAnyTokens(s, 'unique cluster')"
 )
 
 variants=(

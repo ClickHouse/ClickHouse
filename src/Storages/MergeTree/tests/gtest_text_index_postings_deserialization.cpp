@@ -47,7 +47,7 @@ PostingList decodePostings(const String & encoded)
     ReadBufferFromString in(encoded);
     PostingList postings;
     PaddedPODArray<char> buffer;
-    codec.decode(in, std::numeric_limits<UInt64>::max(), postings, TextIndexScoringKind::None, buffer, /*coarse_shift=*/ 0);
+    codec.decode(in, std::numeric_limits<UInt64>::max(), postings, TextIndexScoringKind::None, buffer);
     return postings;
 }
 
@@ -136,9 +136,9 @@ PostingList decodeSegment(IPostingListCodec::Type type, const String & encoded)
     PostingList postings;
     PaddedPODArray<char> buffer;
     if (type == IPostingListCodec::Type::PFor)
-        PostingListCodecPFor{}.decode(in, std::numeric_limits<UInt64>::max(), postings, TextIndexScoringKind::None, buffer, /*coarse_shift=*/ 0);
+        PostingListCodecPFor{}.decode(in, std::numeric_limits<UInt64>::max(), postings, TextIndexScoringKind::None, buffer);
     else
-        PostingListCodecBitpacking{}.decode(in, std::numeric_limits<UInt64>::max(), postings, TextIndexScoringKind::None, buffer, /*coarse_shift=*/ 0);
+        PostingListCodecBitpacking{}.decode(in, std::numeric_limits<UInt64>::max(), postings, TextIndexScoringKind::None, buffer);
     return postings;
 }
 

@@ -84,6 +84,23 @@ SELECT 'exact index has count from the index', count()
 FROM (EXPLAIN SELECT count() FROM tab_exact WHERE hasToken(s, 'rare'))
 WHERE explain LIKE '%ReadFromTextIndexCount%';
 
+-- A block of 64 rows lies in one granule of 256 rows, so the coarse index skips the same granules as the exact one.
+-- 'rare' is in 25 rows, more than 256 rows apart.
+SELECT 'coarse index skips granules like the exact one', coarse = exact, has(coarse, 'Granules: 25/32')
+FROM
+(
+    SELECT groupArray(trim(explain)) AS coarse
+    FROM (EXPLAIN indexes = 1 SELECT sum(id) FROM tab_coarse WHERE hasToken(s, 'rare')
+        SETTINGS use_skip_indexes_on_data_read = 0, query_plan_direct_read_from_text_index = 0)
+    WHERE explain LIKE '%Granules:%'
+) AS c,
+(
+    SELECT groupArray(trim(explain)) AS exact
+    FROM (EXPLAIN indexes = 1 SELECT sum(id) FROM tab_exact WHERE hasToken(s, 'rare')
+        SETTINGS use_skip_indexes_on_data_read = 0, query_plan_direct_read_from_text_index = 0)
+    WHERE explain LIKE '%Granules:%'
+) AS e;
+
 SELECT 'results';
 SELECT count(), sum(id) FROM tab_coarse WHERE hasToken(s, 'rare');
 SELECT count(), sum(id) FROM tab_exact WHERE hasToken(s, 'rare');

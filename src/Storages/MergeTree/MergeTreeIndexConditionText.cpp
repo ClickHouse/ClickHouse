@@ -624,11 +624,13 @@ bool queryMayBeTrueInRange(
 
     if (search_mode == TextSearchMode::All || !query_builder.needReadPostings())
     {
-        /// An allocation-free check that the folded posting list has a value in the closed range of rows.
+        /// An allocation-free check that the folded posting list has a value in the closed range of rows,
+        /// or in the blocks that hold them for a coarse index.
+        const auto stored_range = current_range->toStored(query_builder.coarse_shift);
         return roaring::api::roaring_bitmap_intersect_with_range(
             &query_builder.postings->roaring,
-            current_range->begin,
-            static_cast<UInt64>(current_range->end) + 1);
+            stored_range.begin,
+            static_cast<UInt64>(stored_range.end) + 1);
     }
 
     return true;

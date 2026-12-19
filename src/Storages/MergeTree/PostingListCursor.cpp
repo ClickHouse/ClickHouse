@@ -93,8 +93,10 @@ PostingListCursor::PostingListCursor(
 {
 }
 
-PostingListCursor::PostingListCursor(PaddedPODArrayPtr shared_values_)
+PostingListCursor::PostingListCursor(PaddedPODArrayPtr shared_values_, UInt8 coarse_shift_)
     : is_embedded(true)
+    , coarse_shift(coarse_shift_)
+    , coarse_mask((UInt32(1) << coarse_shift_) - 1)
     , shared_values(std::move(shared_values_))
 {
     if (!shared_values || shared_values->empty())
@@ -108,6 +110,7 @@ PostingListCursor::PostingListCursor(PaddedPODArrayPtr shared_values_)
     decoded_count = shared_values->size();
     decoded_values_ptr = shared_values->data();
 
+    /// The same ratio for the blocks of a coarse posting list as for their rows.
     double span = static_cast<double>(shared_values->back()) - static_cast<double>(shared_values->front()) + 1.0;
     density_val = span > 0.0 ? static_cast<double>(decoded_count) / span : 0.0;
 }
@@ -135,7 +138,7 @@ LazyPostingsStats::~LazyPostingsStats()
 UInt32 PostingListCursor::cardinality() const
 {
     if (is_embedded)
-        return static_cast<UInt32>(decoded_count);
+        return static_cast<UInt32>(std::min<size_t>(decoded_count << coarse_shift, std::numeric_limits<UInt32>::max()));
     return static_cast<UInt32>(std::min<size_t>(info->getRowsCardinality(), std::numeric_limits<UInt32>::max()));
 }
 
@@ -816,8 +819,8 @@ PostingsApplyWindow PostingListCursor::linearEmbedded(UInt8 * data, size_t row_o
     if (decoded_count == 0)
         return {};
 
-    /// Dense shortcut: if every row in the range is in the posting list,
-    /// pad the entire clipped region at once without binary search.
+    /// Dense shortcut: if every stored value in the range is in the posting list,
+    /// pad the entire clipped region of their rows at once without binary search.
     chassert(shared_values != nullptr);
     size_t embedded_begin = static_cast<UInt64>(shared_values->front());
     size_t embedded_end = static_cast<UInt64>(shared_values->back());
@@ -825,8 +828,8 @@ PostingsApplyWindow PostingListCursor::linearEmbedded(UInt8 * data, size_t row_o
 
     if (decoded_count == range_span)
     {
-        size_t clip_begin = std::max(embedded_begin, row_offset);
-        size_t clip_end = std::min(embedded_end + 1, row_offset + num_rows);
+        size_t clip_begin = std::max(embedded_begin << coarse_shift, row_offset);
+        size_t clip_end = std::min((embedded_end + 1) << coarse_shift, row_offset + num_rows);
 
         if (clip_begin < clip_end)
         {
@@ -835,6 +838,9 @@ PostingsApplyWindow PostingListCursor::linearEmbedded(UInt8 * data, size_t row_o
             return {clip_begin, clip_end};
         }
     }
+
+    if (coarse_shift != 0)
+        return linearDecodedCoarse<op>(data, row_offset, num_rows);
 
     return linearDecoded<op>(data, row_offset, num_rows);
 }

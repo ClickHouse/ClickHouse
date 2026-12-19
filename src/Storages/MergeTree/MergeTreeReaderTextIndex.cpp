@@ -19,6 +19,7 @@
 #include <Core/Settings.h>
 
 #include <algorithm>
+#include <cstring>
 #include <optional>
 
 namespace ProfileEvents
@@ -131,6 +132,7 @@ void MergeTreeReaderTextIndex::setIndexGranule(MergeTreeIndexGranulePtr index_gr
         && !condition_text->hasSearchPatterns();
 
     postings_serialization = PostingsSerialization(std::move(postings_codec), granule->getSerializationVersion(), granule->getScoringKind());
+    coarse_shift = granule->getCoarseShift();
 }
 
 void MergeTreeReaderTextIndex::initializeFallbackReader()
@@ -708,7 +710,10 @@ std::vector<PostingList> MergeTreeReaderTextIndex::buildPostingsForMark(size_t m
             continue;
 
         if (range_posting.isEmpty())
-            range_posting.addRangeClosed(static_cast<UInt32>(effective_range->begin), static_cast<UInt32>(effective_range->end));
+        {
+            const auto stored_range = effective_range->toStored(coarse_shift);
+            range_posting.addRangeClosed(static_cast<UInt32>(stored_range.begin), static_cast<UInt32>(stored_range.end));
+        }
 
         /// Phrase queries are resolved from positional data (.pos) in applyPostingsPhrase,
         /// not from per-mark posting lists.
@@ -848,6 +853,20 @@ void MergeTreeReaderTextIndex::fillColumn(IColumn & column, const PostingList & 
     indices_buffer.resize(cardinality);
     postings.toUint32Array(indices_buffer.data());
 
+    if (coarse_shift != 0)
+    {
+        /// Every block holds a row of the window, the rows of the first and the last block are clipped to it.
+        const size_t window_end = row_offset + num_rows;
+        for (size_t i = 0; i < cardinality; ++i)
+        {
+            const size_t rows_begin = std::max(static_cast<size_t>(indices_buffer[i]) << coarse_shift, row_offset);
+            const size_t rows_end = std::min((static_cast<size_t>(indices_buffer[i]) + 1) << coarse_shift, window_end);
+            chassert(rows_begin < rows_end);
+            memset(column_data.data() + old_size + (rows_begin - row_offset), 1, rows_end - rows_begin);
+        }
+        return;
+    }
+
     for (size_t i = 0; i < cardinality; ++i)
     {
         size_t relative_row_number = indices_buffer[i] - row_offset;
@@ -886,8 +905,9 @@ void MergeTreeReaderTextIndex::fillColumnFromPostings(IColumn & column, const Po
     if (row_offset > std::numeric_limits<UInt32>::max())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Text index posting lists do not support row offset larger than UINT32_MAX, got {}", row_offset);
 
+    const auto stored_range = RowsRange(row_offset, std::min<size_t>(row_offset + num_rows - 1, std::numeric_limits<UInt32>::max())).toStored(coarse_shift);
     PostingList range;
-    range.addRangeClosed(static_cast<UInt32>(row_offset), static_cast<UInt32>(std::min<size_t>(row_offset + num_rows - 1, std::numeric_limits<UInt32>::max())));
+    range.addRangeClosed(static_cast<UInt32>(stored_range.begin), static_cast<UInt32>(stored_range.end));
     fillColumn(column, postings & range, row_offset, num_rows);
 }
 
@@ -925,7 +945,7 @@ MergeTreeReaderTextIndex::ResolvedSearch MergeTreeReaderTextIndex::resolveSearch
     if (query_builder.postings && !query_builder.postings->isEmpty())
     {
         /// Build a cursor over the sorted array of postings, shared by all readers of the granule.
-        auto cursor = std::make_shared<PostingListCursor>(query_builder.getFlatPostings());
+        auto cursor = std::make_shared<PostingListCursor>(query_builder.getFlatPostings(), query_builder.coarse_shift);
         resolved.cursors.emplace_back(cursor.get());
         lazy_cursors.emplace_back(std::move(cursor));
     }

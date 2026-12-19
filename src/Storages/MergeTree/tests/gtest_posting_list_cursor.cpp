@@ -30,6 +30,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <numeric>
 #include <random>
 #include <set>
 #include <vector>
@@ -4065,6 +4066,58 @@ MultiBlockTestData makeCoarseMultiBlockData(
 
 const std::vector<UInt8> coarse_shifts_to_test = {1, 3, 4, 7, 10};
 
+/// The cursor of the reader over the block ids folded by the analyzer.
+PostingListCursorPtr makeCoarseSharedArrayCursor(const std::vector<uint32_t> & block_ids, UInt8 coarse_shift)
+{
+    auto flat = std::make_shared<PaddedPODArray<UInt32>>();
+    flat->insert(block_ids.begin(), block_ids.end());
+    return std::make_shared<PostingListCursor>(PaddedPODArrayPtr(std::move(flat)), coarse_shift);
+}
+
+/// Advances the cursor to increasing targets, mixed with `next` steps as in a leapfrog, and checks it against `expected` rows.
+void checkCoarseAdvanceMatchesLowerBound(PostingListCursorPtr cursor, const std::vector<uint32_t> & expected, UInt8 shift, std::mt19937 & rng)
+{
+    const uint32_t max_target = expected.back() + 100;
+    std::uniform_int_distribution<uint32_t> step(1, 3u << shift);
+    uint32_t target = 0;
+    while (cursor->valid() && target < max_target)
+    {
+        cursor->advance(target);
+        auto it = std::lower_bound(expected.begin(), expected.end(), target);
+        if (it == expected.end())
+        {
+            EXPECT_FALSE(cursor->valid());
+            break;
+        }
+
+        ASSERT_TRUE(cursor->valid());
+        ASSERT_EQ(cursor->value(), *it) << "shift " << int(shift) << " target " << target;
+
+        if (step(rng) % 2 == 0)
+        {
+            cursor->next();
+            ++it;
+            ASSERT_EQ(cursor->valid(), it != expected.end());
+            if (it != expected.end())
+                ASSERT_EQ(cursor->value(), *it);
+        }
+
+        target = std::max(target, cursor->valid() ? cursor->value() : target) + step(rng);
+    }
+}
+
+/// The rows the cursor sets by `linearOr` over consecutive windows of `window` rows.
+std::vector<uint32_t> linearOrConsecutiveWindows(PostingListCursorPtr cursor, size_t total_rows, size_t window)
+{
+    std::vector<uint32_t> result;
+    for (size_t offset = 0; offset < total_rows; offset += window)
+    {
+        auto rows = linearOrToDocIds(cursor, offset, window);
+        result.insert(result.end(), rows.begin(), rows.end());
+    }
+    return result;
+}
+
 }
 
 TEST(PostingListCursorTest, CoarseIterationAndCardinality)
@@ -4088,37 +4141,7 @@ TEST(PostingListCursorTest, CoarseAdvanceMatchesLowerBound)
     {
         auto block_ids = generateCoarseBlocks(rng, 900, 50);
         auto data = makeCoarseMultiBlockData(splitIntoSegments(block_ids, {256, 300}), shift);
-        const auto & expected = data.all_docs;
-        const uint32_t max_target = expected.back() + 100;
-
-        /// Increasing targets, mixed with `next` steps, as in a leapfrog.
-        auto cursor = makeMultiBlockCursor(data);
-        std::uniform_int_distribution<uint32_t> step(1, 3u << shift);
-        uint32_t target = 0;
-        while (cursor->valid() && target < max_target)
-        {
-            cursor->advance(target);
-            auto it = std::lower_bound(expected.begin(), expected.end(), target);
-            if (it == expected.end())
-            {
-                EXPECT_FALSE(cursor->valid());
-                break;
-            }
-
-            ASSERT_TRUE(cursor->valid());
-            ASSERT_EQ(cursor->value(), *it) << "shift " << int(shift) << " target " << target;
-
-            if (step(rng) % 2 == 0)
-            {
-                cursor->next();
-                ++it;
-                ASSERT_EQ(cursor->valid(), it != expected.end());
-                if (it != expected.end())
-                    ASSERT_EQ(cursor->value(), *it);
-            }
-
-            target = std::max(target, cursor->valid() ? cursor->value() : target) + step(rng);
-        }
+        checkCoarseAdvanceMatchesLowerBound(makeMultiBlockCursor(data), data.all_docs, shift, rng);
     }
 }
 
@@ -4134,21 +4157,50 @@ TEST(PostingListCursorTest, CoarseLinearOrConsecutiveWindows)
             const size_t total_rows = data.all_docs.back() + 1000;
 
             for (const size_t window : {size_t(1), size_t(7), size_t(100), size_t(1000), size_t(8192)})
-            {
-                auto cursor = makeMultiBlockCursor(data);
-                std::vector<uint32_t> result;
-                for (size_t offset = 0; offset < total_rows; offset += window)
-                {
-                    auto rows = linearOrToDocIds(cursor, offset, window);
-                    result.insert(result.end(), rows.begin(), rows.end());
-                }
-                EXPECT_EQ(result, data.all_docs) << "shift " << int(shift) << " window " << window;
-            }
+                EXPECT_EQ(linearOrConsecutiveWindows(makeMultiBlockCursor(data), total_rows, window), data.all_docs)
+                    << "shift " << int(shift) << " window " << window;
         }
     }
 }
 
-TEST(PostingListCursorTest, CoarseIntersectAndUnionWithExact)
+TEST(PostingListCursorTest, CoarseSharedArrayIterationAndAdvance)
+{
+    std::mt19937 rng(17);
+    for (const UInt8 shift : coarse_shifts_to_test)
+    {
+        const auto block_ids = generateCoarseBlocks(rng, 700, 30);
+        const auto rows = expandCoarseBlocks(block_ids, shift);
+
+        auto cursor = makeCoarseSharedArrayCursor(block_ids, shift);
+        EXPECT_EQ(cursor->cardinality(), rows.size()) << "shift " << int(shift);
+        EXPECT_EQ(drainCursor(cursor), rows) << "shift " << int(shift);
+
+        checkCoarseAdvanceMatchesLowerBound(makeCoarseSharedArrayCursor(block_ids, shift), rows, shift, rng);
+    }
+}
+
+TEST(PostingListCursorTest, CoarseSharedArrayLinearOrConsecutiveWindows)
+{
+    std::mt19937 rng(31);
+    for (const UInt8 shift : coarse_shifts_to_test)
+    {
+        /// Sparse blocks, and consecutive blocks for the dense shortcut.
+        std::vector<uint32_t> dense_block_ids(100);
+        std::iota(dense_block_ids.begin(), dense_block_ids.end(), 50);
+
+        for (const auto & block_ids : {generateCoarseBlocks(rng, 1000, 40), dense_block_ids})
+        {
+            const auto rows = expandCoarseBlocks(block_ids, shift);
+            const size_t total_rows = rows.back() + 1000;
+
+            for (const size_t window : {size_t(1), size_t(7), size_t(100), size_t(1000), size_t(8192)})
+                EXPECT_EQ(linearOrConsecutiveWindows(makeCoarseSharedArrayCursor(block_ids, shift), total_rows, window), rows)
+                    << "shift " << int(shift) << " window " << window;
+        }
+    }
+}
+
+TEST(PostingListCursorTest, CoarseIntersectAndUnionWithSharedArray)
 {
     std::mt19937 rng(99);
     for (const UInt8 shift : coarse_shifts_to_test)
@@ -4156,26 +4208,24 @@ TEST(PostingListCursorTest, CoarseIntersectAndUnionWithExact)
         auto coarse_a = makeCoarseMultiBlockData(splitIntoSegments(generateCoarseBlocks(rng, 600, 10), {200}), shift);
         auto coarse_b = makeCoarseMultiBlockData(splitIntoSegments(generateCoarseBlocks(rng, 500, 12), {128, 128}), shift);
 
-        /// An exact list over the same row range, e.g. the flat postings of the analyzer.
-        const uint32_t max_row = std::max(coarse_a.all_docs.back(), coarse_b.all_docs.back());
-        std::vector<uint32_t> exact_rows;
-        for (uint32_t row = 0; row <= max_row; row += 1 + rng() % 5)
-            exact_rows.push_back(row);
-        auto exact = makeMultiBlockData(splitIntoSegments(exact_rows, {1000, 3000}));
+        /// The block ids folded by the analyzer, e.g. of the tokens with single-segment posting lists.
+        const auto folded_block_ids = generateCoarseBlocks(rng, 400, 3);
+        const auto folded_rows = expandCoarseBlocks(folded_block_ids, shift);
 
         std::vector<uint32_t> expected_intersection;
         std::ranges::set_intersection(coarse_a.all_docs, coarse_b.all_docs, std::back_inserter(expected_intersection));
         std::vector<uint32_t> expected_all;
-        std::ranges::set_intersection(expected_intersection, exact.all_docs, std::back_inserter(expected_all));
+        std::ranges::set_intersection(expected_intersection, folded_rows, std::back_inserter(expected_all));
         std::vector<uint32_t> expected_union;
-        std::ranges::set_union(coarse_a.all_docs, exact.all_docs, std::back_inserter(expected_union));
+        std::ranges::set_union(coarse_a.all_docs, folded_rows, std::back_inserter(expected_union));
 
-        const size_t total_rows = max_row + 100;
+        const size_t total_rows = std::max({coarse_a.all_docs.back(), coarse_b.all_docs.back(), folded_rows.back()}) + 100;
         for (const size_t window : {size_t(100), size_t(8192), total_rows})
         {
             for (const auto algorithm : {TextIndexPostingsIntersectionAlgorithm::BruteForce, TextIndexPostingsIntersectionAlgorithm::Leapfrog})
             {
-                std::vector<PostingListCursorPtr> cursors{makeMultiBlockCursor(coarse_a), makeMultiBlockCursor(coarse_b), makeMultiBlockCursor(exact)};
+                std::vector<PostingListCursorPtr> cursors{
+                    makeMultiBlockCursor(coarse_a), makeMultiBlockCursor(coarse_b), makeCoarseSharedArrayCursor(folded_block_ids, shift)};
                 std::vector<uint32_t> result;
                 for (size_t offset = 0; offset < total_rows; offset += window)
                 {
@@ -4189,7 +4239,7 @@ TEST(PostingListCursorTest, CoarseIntersectAndUnionWithExact)
                 EXPECT_EQ(result, expected_all) << "shift " << int(shift) << " window " << window << " algorithm " << static_cast<int>(algorithm);
             }
 
-            std::vector<PostingListCursorPtr> cursors{makeMultiBlockCursor(coarse_a), makeMultiBlockCursor(exact)};
+            std::vector<PostingListCursorPtr> cursors{makeMultiBlockCursor(coarse_a), makeCoarseSharedArrayCursor(folded_block_ids, shift)};
             std::vector<uint32_t> result;
             for (size_t offset = 0; offset < total_rows; offset += window)
             {
@@ -4205,63 +4255,42 @@ TEST(PostingListCursorTest, CoarseIntersectAndUnionWithExact)
     }
 }
 
-TEST(PostingListCursorTest, CoarseSegmentDecodeToBitmap)
+/// The analyzer folds the postings of a coarse index as block ids: a segment is read without expanding them into rows.
+TEST(PostingListCursorTest, CoarseSegmentDeserializesToBlockIds)
 {
     std::mt19937 rng(5);
-    for (const UInt8 shift : {UInt8(1), UInt8(3), UInt8(4), UInt8(7), UInt8(12), UInt8(16)})
+    for (const UInt8 shift : {UInt8(1), UInt8(4), UInt8(7), UInt8(16)})
     {
-        auto block_ids = generateCoarseBlocks(rng, shift == 16 ? 200 : 1000, 9);
+        const auto segments = splitIntoSegments(generateCoarseBlocks(rng, 1000, 9), {300, 400});
         for (const auto type : {IPostingListCodec::Type::PFor, IPostingListCodec::Type::Bitpacking})
         {
-            const auto codec_for_context = PostingListCodecFactory::createPostingListCodec(type);
-            const PostingListBuildContext context{*codec_for_context, 1 << 20, /*enable_positions=*/false, TextIndexScoringKind::None, nullptr};
-            SegmentedPostingListCodec encoder(type, 1 << 20, TextIndexScoringKind::None);
-            encoder.append(block_ids, /*weights=*/{}, context);
-            TokenPostingsInfo info;
-            WriteBufferFromOwnString out;
-            encoder.serializeTo(out, info);
+            auto data = makeCoarseMultiBlockData(segments, shift, type);
+            PostingsSerialization serialization(
+                PostingListCodecFactory::createPostingListCodec(type), MergeTreeTextIndexSerializationVersion::V4_WithCoarsePostings, TextIndexScoringKind::None);
 
-            ReadBufferFromString in(out.str());
-            PostingList postings;
-            PaddedPODArray<char> buffer;
-            SegmentedPostingListCodec decoder(TextIndexScoringKind::None);
-            decoder.decode(in, block_ids.size(), postings, buffer, shift);
+            for (size_t i = 0; i < segments.size(); ++i)
+            {
+                const size_t offset = data.info.offsets[i];
+                ReadBufferFromMemory in(data.buffer.data() + offset, data.buffer.size() - offset);
+                auto postings = serialization.deserializeToBitmap(in, data.info, i);
 
-            const auto expected = expandCoarseBlocks(block_ids, shift);
-            ASSERT_EQ(postings.cardinality(), expected.size()) << "shift " << int(shift);
-            std::vector<uint32_t> decoded(postings.cardinality());
-            postings.toUint32Array(decoded.data());
-            EXPECT_EQ(decoded, expected) << "shift " << int(shift);
-        }
-    }
-}
+                std::vector<uint32_t> decoded(postings->cardinality());
+                postings->toUint32Array(decoded.data());
+                EXPECT_EQ(decoded, segments[i]) << "shift " << int(shift) << " segment " << i;
+            }
 
-TEST(PostingListCursorTest, CoarseSegmentDecodeRejectsBlockBeyondRowRange)
-{
-    for (const UInt8 shift : {UInt8(3), UInt8(4)})
-    {
-        /// The last block would hold rows past `UInt32` max.
-        const std::vector<uint32_t> block_ids = {1, 2, (std::numeric_limits<uint32_t>::max() >> shift) + 1};
-        const auto codec_for_context = PostingListCodecFactory::createPostingListCodec(IPostingListCodec::Type::PFor);
-        const PostingListBuildContext context{*codec_for_context, 1 << 20, /*enable_positions=*/false, TextIndexScoringKind::None, nullptr};
-        SegmentedPostingListCodec encoder(IPostingListCodec::Type::PFor, 1 << 20, TextIndexScoringKind::None);
-        encoder.append(block_ids, /*weights=*/{}, context);
-        TokenPostingsInfo info;
-        WriteBufferFromOwnString out;
-        encoder.serializeTo(out, info);
-
-        ReadBufferFromString in(out.str());
-        PostingList postings;
-        PaddedPODArray<char> buffer;
-        SegmentedPostingListCodec decoder(TextIndexScoringKind::None);
-        try
-        {
-            decoder.decode(in, block_ids.size(), postings, buffer, shift);
-            FAIL() << "Expected CORRUPTED_DATA";
-        }
-        catch (const Exception & e)
-        {
-            EXPECT_EQ(e.code(), ErrorCodes::CORRUPTED_DATA) << e.message();
+            /// A segment that ends one block before its range is rejected.
+            data.info.ranges[0].end += size_t(1) << shift;
+            ReadBufferFromMemory in(data.buffer.data(), data.buffer.size());
+            try
+            {
+                serialization.deserializeToBitmap(in, data.info, 0);
+                FAIL() << "Expected CORRUPTED_DATA";
+            }
+            catch (const Exception & e)
+            {
+                EXPECT_EQ(e.code(), ErrorCodes::CORRUPTED_DATA) << e.message();
+            }
         }
     }
 }
