@@ -3677,7 +3677,7 @@ def main():
                 message = f"Performance tests were not run: test selection unavailable: {error}"
                 info.add_workflow_warning(message)
                 skipped = Result(
-                    name="Performance test selection",
+                    name=info.job_name,
                     status=Result.Status.SKIPPED,
                     info=message,
                 )
@@ -3692,7 +3692,7 @@ def main():
                     json.dumps(getattr(error, "selection_diagnostics", {}), indent=2) + "\n"
                 )
                 Result(
-                    name="Performance test selection",
+                    name=info.job_name,
                     status=Result.Status.ERROR,
                     info=f"{error}\n{traceback.format_exc()}",
                     files=[str(selection_path)],
@@ -3709,7 +3709,7 @@ def main():
         selection_path.parent.mkdir(parents=True, exist_ok=True)
         selection_path.write_text(json.dumps(selection, indent=2) + "\n")
         selection_result = Result(
-            name="Performance test selection",
+            name="Performance test selection" if test_files else info.job_name,
             status=Result.Status.OK,
             info=f"{selection['mode']}: {len(test_files)} tests on this shard",
             files=[str(selection_path)],
