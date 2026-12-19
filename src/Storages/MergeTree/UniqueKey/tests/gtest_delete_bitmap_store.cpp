@@ -27,6 +27,7 @@
 
 #include <filesystem>
 #include <memory>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -60,7 +61,7 @@ struct TableFixture
 
         StorageInMemoryMetadata metadata;
         ColumnsDescription columns;
-        columns.add(ColumnDescription("id", std::make_shared<DataTypeUInt64>()));
+        columns.add(ColumnDescription("id", DB::make_intrusive<DataTypeUInt64>()));
         metadata.setColumns(columns);
 
         auto order_by_ast = with_unique_key
@@ -77,7 +78,7 @@ struct TableFixture
         auto partition_key = metadata.partition_key.expression_list_ast->clone();
         metadata.minmax_count_projection.emplace(ProjectionDescription::getMinMaxCountProjection(
             columns, partition_key, metadata.getColumnsRequiredForPartitionKey(),
-            metadata.primary_key, &metadata.partition_key, context));
+            metadata.primary_key, metadata.sorting_key, &metadata.partition_key, context));
 
         /// Per instance, not shared: `addPart` writes real files under this path.
         const auto unique_id
@@ -115,7 +116,7 @@ struct TableFixture
             id_column->insertValue(first_id + i);
 
         auto block = std::make_shared<Block>(Block{
-            ColumnWithTypeAndName(std::move(id_column), std::make_shared<DataTypeUInt64>(), "id")});
+            ColumnWithTypeAndName(std::move(id_column), DB::make_intrusive<DataTypeUInt64>(), "id")});
         BlockWithPartition block_with_partition(std::move(block), Row{});
 
         /// Bound to a named lvalue: converting an rvalue handle to `StorageMetadataPtr` is deleted.
@@ -440,6 +441,52 @@ TEST(DeleteBitmapStoreTest, AVersionLandingBelowACachedUnionIsStillRead)
     /// The one the stale entry would drop.
     EXPECT_TRUE(all->contains(5));
     EXPECT_EQ(all->cardinality(), 4u);
+}
+
+TEST(DeleteBitmapStoreTest, AReadReadsOnlyTheVersionsAboveTheLongestCachedUnion)
+{
+    TableFixture tbl;
+    auto cache = std::make_shared<DeleteBitmapCache>(
+        "SLRU", CurrentMetrics::end(), CurrentMetrics::end(), /*max_size_in_bytes=*/ 64 << 20,
+        /*size_ratio=*/ 0.5);
+    DeleteBitmapStore store{*tbl.table, cache};
+
+    const auto target = tbl.addPart("all_1_1_0", /*first_id=*/ 0, /*rows=*/ 2000);
+    const auto target_name = target->info.getPartNameV1();
+
+    std::vector<std::pair<UInt64, DataPartPtr>> holders;
+    auto hold = [&](UInt64 version)
+    {
+        const auto holder = tbl.addPart(fmt::format("all_{0}_{0}_0", version * 10), /*first_id=*/ 100 * version, /*rows=*/ 1);
+        writeCarried(partStorage(*holder), version, target_name, bitmapWithRow(version));
+        store.loadPart(holder->info, holder->getDataPartStorage());
+        holders.emplace_back(version, holder);
+    };
+
+    hold(3);
+    hold(7);
+    /// Caches the union of 3 and 7, then the union of 3, 7 and 9.
+    ASSERT_EQ(store.readBitmap(target->info, UNBOUNDED_CSN).first->cardinality(), 2u);
+    hold(9);
+    ASSERT_EQ(store.readBitmap(target->info, UNBOUNDED_CSN).first->cardinality(), 3u);
+
+    hold(12);
+    hold(15);
+
+    /// Rewrite the cached versions on disk to kill other rows: a read that re-reads them returns those rows.
+    /// Starting from the shorter cached union would re-read 9.
+    for (const auto & [version, holder] : std::span(holders).first(3))
+    {
+        const DeleteBitmapFileOps::BitmapFile file{version, target_name};
+        partStorage(*holder).removeFile(file.fileName());
+        writeCarried(partStorage(*holder), version, target_name, bitmapWithRow(1000 + version));
+    }
+
+    const auto [all, newest] = store.readBitmap(target->info, UNBOUNDED_CSN);
+    EXPECT_EQ(newest, 15u);
+    for (const UInt64 row : {3, 7, 9, 12, 15})
+        EXPECT_TRUE(all->contains(row)) << row;
+    EXPECT_EQ(all->cardinality(), 5u);
 }
 
 TEST(DeleteBitmapStoreTest, AReadBelowEveryVersionSeesNoKills)
