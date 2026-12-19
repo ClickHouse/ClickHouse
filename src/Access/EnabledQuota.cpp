@@ -3,10 +3,12 @@
 #include <Common/Exception.h>
 #include <Common/quoteString.h>
 #include <Common/thread_local_rng.h>
+#include <base/arithmeticOverflow.h>
 #include <base/chrono_io.h>
 #include <base/range.h>
 #include <boost/smart_ptr/make_shared.hpp>
 #include <boost/range/algorithm/fill.hpp>
+#include <limits>
 #include <optional>
 
 
@@ -21,6 +23,20 @@ namespace ErrorCodes
 
 struct EnabledQuota::Impl
 {
+    /// Part of the usage is reported by remote servers and can be arbitrarily large, so counters saturate instead of wrapping.
+    static QuotaValue addSaturating(std::atomic<QuotaValue> & counter, QuotaValue value)
+    {
+        QuotaValue old_value = counter.load();
+        QuotaValue new_value = 0;
+        do
+        {
+            if (common::addOverflow(old_value, value, new_value))
+                new_value = std::numeric_limits<QuotaValue>::max();
+        }
+        while (!counter.compare_exchange_weak(old_value, new_value));
+        return new_value;
+    }
+
     [[noreturn]] static void throwQuotaExceed(
         const String & user_name,
         const String & quota_name,
@@ -81,8 +97,8 @@ struct EnabledQuota::Impl
             {
                 QuotaValue value = 0;
                 for (const auto * snapshot : counters)
-                    if (snapshot)
-                        value += (*snapshot)[limit.event];
+                    if (snapshot && common::addOverflow(value, (*snapshot)[limit.event], value))
+                        value = std::numeric_limits<QuotaValue>::max();
                 if (!value)
                     continue;
 
@@ -94,7 +110,7 @@ struct EnabledQuota::Impl
                     interval_checked = true;
                 }
 
-                QuotaValue used = (limit.used += value);
+                QuotaValue used = addSaturating(limit.used, value);
                 QuotaValue max = limit.max;
                 if (check_exceeded && max && (used > max) && !exceeded)
                     exceeded = {&interval, limit.event, used, max, end_of_interval};
@@ -147,7 +163,7 @@ struct EnabledQuota::Impl
             /// the ended interval and would be lost when an overflow finally triggers the reset.
             auto end_of_interval = interval.getEndOfInterval(current_time);
 
-            QuotaValue used = (interval.used[quota_type_i] += value);
+            QuotaValue used = addSaturating(interval.used[quota_type_i], value);
             QuotaValue max = interval.max[quota_type_i];
             if (!max)
                 continue;
