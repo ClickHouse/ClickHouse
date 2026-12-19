@@ -61,11 +61,7 @@ void deserializeNumberText(T & x, ReadBuffer & istr, const FormatSettings & sett
             readFloatImpreciseForCompatibility(x, istr);
 
         if (reject_overflow && !isFinite(x) && !isNaN(x))
-        {
-            if (settings.narrow_float_overflow)
-                *settings.narrow_float_overflow = true;
             throw Exception(ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE, "Number is too big to place in {}", TypeName<T>);
-        }
     }
     else
         readText(x, istr);
@@ -82,11 +78,7 @@ bool tryDeserializeNumberText(T & x, ReadBuffer & istr, const FormatSettings & s
 
         const bool parsed = settings.precise_float_parsing ? tryReadFloatTextPrecise(x, istr) : tryReadFloatImpreciseForCompatibility(x, istr);
         if (parsed && reject_overflow && !isFinite(x) && !isNaN(x))
-        {
-            if (settings.narrow_float_overflow)
-                *settings.narrow_float_overflow = true;
             return false;
-        }
         return parsed;
     }
     else

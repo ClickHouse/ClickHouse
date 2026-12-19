@@ -8,7 +8,6 @@
 #include <Core/AccurateComparison.h>
 #include <Common/StringUtils.h>
 #include <Common/checkStackSize.h>
-#include <Common/NaNUtils.h>
 #if USE_SIMDJSON
 #include <Common/JSONParsers/SimdJSONParser.h>
 #endif
@@ -361,31 +360,6 @@ bool jsonElementToStringValue(const typename JSONParser::Element & element, Writ
     return false;
 }
 
-/// Whether a finite JSON number became infinity in a Float32 or BFloat16 node. The node reports it through
-/// `insert_settings.narrow_float_overflow`, so a composite alternative holding the node is rejected as a whole.
-template <typename JSONParser, typename NumberType>
-bool isNarrowFloatOverflow(
-    NumberType value, const typename JSONParser::Element & element, const JSONExtractInsertSettings & insert_settings, const FormatSettings & format_settings)
-{
-    if constexpr (is_floating_point<NumberType> && sizeof(NumberType) < sizeof(Float64))
-    {
-        if (!insert_settings.narrow_float_overflow || isFinite(value) || isNaN(value))
-            return false;
-
-        Float64 wide_value{};
-        String ignored_error;
-        if (!tryGetNumericValueFromJSONElement<JSONParser, Float64>(
-                wide_value, element, /*convert_bool_to_number=*/ true, insert_settings.allow_type_conversion, insert_settings.no_int_truncation_from_double, format_settings.precise_float_parsing, ignored_error)
-            || !std::isfinite(wide_value))
-            return false;
-
-        *insert_settings.narrow_float_overflow = true;
-        return true;
-    }
-    else
-        return false;
-}
-
 template <typename JSONParser, typename NumberType>
 class NumericNode : public JSONExtractTreeNode<JSONParser>
 {
@@ -426,9 +400,6 @@ public:
                 error = fmt::format("cannot read {} value from JSON element: {}", TypeName<NumberType>, jsonElementToStringForError<JSONParser>(element, format_settings));
             return false;
         }
-
-        if (isNarrowFloatOverflow<JSONParser, NumberType>(value, element, insert_settings, format_settings))
-            return false;
 
         if (is_bool_type)
             value = static_cast<bool>(value);
@@ -486,9 +457,6 @@ public:
                 error = fmt::format("cannot read {} value from JSON element: {}", TypeName<NumberType>, jsonElementToStringForError<JSONParser>(element, format_settings));
             return false;
         }
-
-        if (isNarrowFloatOverflow<JSONParser, NumberType>(value, element, insert_settings, format_settings))
-            return false;
 
         if (this->is_bool_type)
             value = static_cast<bool>(value);
@@ -1803,13 +1771,6 @@ public:
                 }
             }
 
-            if (insert_settings.reject_partial_tuples && it != array.end())
-            {
-                set_size(old_size);
-                error = fmt::format("cannot read Tuple of size {} from a longer JSON array", nested.size());
-                return false;
-            }
-
             set_size_after_success(old_size + static_cast<size_t>(were_valid_elements));
             return were_valid_elements;
         }
@@ -1839,13 +1800,6 @@ public:
                         return false;
                     }
                 }
-
-                if (insert_settings.reject_partial_tuples && it != object.end())
-                {
-                    set_size(old_size);
-                    error = fmt::format("cannot read Tuple of size {} from a larger JSON object", nested.size());
-                    return false;
-                }
             }
             else
             {
@@ -1871,13 +1825,7 @@ public:
                     {
                         auto it = name_to_index_map.find(key);
                         if (it == name_to_index_map.end())
-                        {
-                            if (!insert_settings.reject_partial_tuples)
-                                continue;
-                            set_size(old_size);
-                            error = fmt::format("cannot read Tuple from a JSON object with the key \"{}\" that is not in the Tuple", key);
-                            return false;
-                        }
+                            continue;
                         index = it->second;
                     }
                     expected_index = index + 1;
@@ -2007,9 +1955,6 @@ public:
             return true;
         }
 
-        bool narrow_float_overflow = false;
-        bool any_narrow_float_overflow = false;
-
         /// First pass: try variants without truncating fractional JSON numbers to integer types
         /// or converting numbers to `Bool`.
         /// This ensures that for `Variant(IntT, FloatT)` the float member claims a fractional
@@ -2026,69 +1971,31 @@ public:
             /// not be replaced with a default inside an `Array`, `Tuple`, `Map` or `JSON`.
             strict_settings.insert_default_on_invalid_elements_in_complex_types = false;
             strict_settings.skip_invalid_typed_paths = false;
-            strict_settings.narrow_float_overflow = &narrow_float_overflow;
             for (size_t i : order)
             {
                 auto & variant = column_variant.getVariantByGlobalDiscriminator(i);
-                size_t prev_size = variant.size();
-                narrow_float_overflow = false;
-                /// After an overflow, a shorter tuple member must not drop the values that the overflowing member had.
-                strict_settings.reject_partial_tuples = insert_settings.reject_partial_tuples || any_narrow_float_overflow;
                 if (variant_nodes[i]->insertResultToColumn(variant, element, strict_settings, format_settings, error))
                 {
-                    if (narrow_float_overflow)
-                    {
-                        any_narrow_float_overflow = true;
-                        variant.popBack(variant.size() - prev_size);
-                        continue;
-                    }
-
                     column_variant.getLocalDiscriminators().push_back(column_variant.localDiscriminatorByGlobal(static_cast<ColumnVariant::Discriminator>(i)));
                     column_variant.getOffsets().push_back(variant.size() - 1);
                     return true;
                 }
-
-                if (narrow_float_overflow)
-                    any_narrow_float_overflow = true;
             }
         }
 
         /// Fallback: legacy lenient pass. Reached when the strict pass found no match,
         /// e.g. a `Variant(IntT)` with a fractional JSON number — the integer member
         /// then accepts the value with truncation, preserving backward compatibility.
-        auto lenient_settings = insert_settings;
-        lenient_settings.narrow_float_overflow = &narrow_float_overflow;
         for (size_t i : order)
         {
             auto & variant = column_variant.getVariantByGlobalDiscriminator(i);
-            size_t prev_size = variant.size();
-            narrow_float_overflow = false;
-            lenient_settings.reject_partial_tuples = insert_settings.reject_partial_tuples || any_narrow_float_overflow;
-            /// After an overflow, a member must not replace a value it cannot read with a default, as in `-42` read as `UInt8`.
-            lenient_settings.insert_default_on_invalid_elements_in_complex_types
-                = insert_settings.insert_default_on_invalid_elements_in_complex_types && !any_narrow_float_overflow;
-            lenient_settings.skip_invalid_typed_paths = insert_settings.skip_invalid_typed_paths && !any_narrow_float_overflow;
-            if (variant_nodes[i]->insertResultToColumn(variant, element, lenient_settings, format_settings, error))
+            if (variant_nodes[i]->insertResultToColumn(variant, element, insert_settings, format_settings, error))
             {
-                if (narrow_float_overflow)
-                {
-                    any_narrow_float_overflow = true;
-                    variant.popBack(variant.size() - prev_size);
-                    continue;
-                }
-
                 column_variant.getLocalDiscriminators().push_back(column_variant.localDiscriminatorByGlobal(static_cast<ColumnVariant::Discriminator>(i)));
                 column_variant.getOffsets().push_back(variant.size() - 1);
                 return true;
             }
-
-            if (narrow_float_overflow)
-                any_narrow_float_overflow = true;
         }
-
-        /// Let an enclosing `Variant` alternative holding this node be rejected too.
-        if (any_narrow_float_overflow && insert_settings.narrow_float_overflow)
-            *insert_settings.narrow_float_overflow = true;
 
         error = fmt::format("cannot read Variant value from JSON element: {}", jsonElementToStringForError<JSONParser>(element, format_settings));
         return false;

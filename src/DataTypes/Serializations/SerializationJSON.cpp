@@ -292,20 +292,10 @@ void SerializationJSON<Parser>::deserializeObject(IColumn & column, std::string_
     String error;
     JSONExtractInsertSettings insert_settings;
     insert_settings.escape_dots_in_json_keys = settings.json.json_type_escape_dots_in_keys;
-    const bool after_narrow_float_overflow = settings.narrow_float_overflow && *settings.narrow_float_overflow;
-    insert_settings.skip_invalid_typed_paths = settings.json.type_json_skip_invalid_typed_paths && !after_narrow_float_overflow;
-    insert_settings.reject_partial_tuples = after_narrow_float_overflow;
+    insert_settings.skip_invalid_typed_paths = settings.json.type_json_skip_invalid_typed_paths;
     insert_settings.use_partial_match_to_skip_paths_by_regexp = settings.json.type_json_use_partial_match_to_skip_paths_by_regexp;
-    bool narrow_float_overflow = false;
-    if (settings.reject_narrow_float_overflow)
-        insert_settings.narrow_float_overflow = &narrow_float_overflow;
-    const bool inserted = json_extract_tree->insertResultToColumn(column, document, insert_settings, settings, error);
-    if (narrow_float_overflow && settings.narrow_float_overflow)
-        *settings.narrow_float_overflow = true;
-    if (!inserted)
+    if (!json_extract_tree->insertResultToColumn(column, document, insert_settings, settings, error))
         throw Exception(ErrorCodes::INCORRECT_DATA, "Cannot insert data into JSON column: {}", error);
-    if (narrow_float_overflow)
-        throw Exception(ErrorCodes::INCORRECT_DATA, "Cannot insert data into JSON column: a finite number overflows Float32 or BFloat16");
 }
 
 template <typename Parser>

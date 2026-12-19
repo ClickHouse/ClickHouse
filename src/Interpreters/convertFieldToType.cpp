@@ -619,21 +619,6 @@ DataTypePtr widenIntegerElements(const DataTypePtr & type, WideIntegerCarrier ca
     return which.isUInt256() ? nullptr : make_intrusive<DataTypeUInt256>();
 }
 
-namespace
-{
-/// A finite value that does not fit a `Float32` or `BFloat16` element is not a NULL element of a `Variant` alternative.
-/// Throw, so that a `Nullable` composite that holds the element (like `Nullable(Tuple(Float32, UInt64))`) does not
-/// turn into NULL and lose its other values: the `Variant` conversion rejects the whole alternative.
-void throwIfNarrowFloatOverflow(const Field & src, const Field & res, const IDataType & type, const FormatSettings & format_settings)
-{
-    if (!format_settings.reject_narrow_float_overflow || src.isNull() || !res.isNull())
-        return;
-    const WhichDataType which(removeLowCardinalityAndNullable(type.getPtr()));
-    if (which.isFloat32() || which.isBFloat16())
-        throw Exception(ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE, "Value {} is out of range of type {}", src.dump(), type.getName());
-}
-}
-
 Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const IDataType * from_type_hint, const FormatSettings & format_settings, bool strict, bool convert_inexact_floats)
 {
     /// A non-Null constant of `Nullable(T)` / `LowCardinality(T)` is a plain value of `T`, and the caller only unwraps
@@ -1227,7 +1212,6 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             for (size_t i = 0; i < src_arr_size; ++i)
             {
                 res[i] = convertFieldToType(src_arr[i], element_type, nullptr, format_settings, strict, convert_inexact_floats);
-                throwIfNarrowFloatOverflow(src_arr[i], res[i], element_type, format_settings);
                 /// Strict: a value that is not representable is not a NULL element.
                 if (res[i].isNull() && (!canContainNull(element_type) || (strict && !src_arr[i].isNull())))
                 {
@@ -1261,7 +1245,6 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             {
                 const auto & element_type = *(type_tuple->getElements()[i]);
                 res[i] = convertFieldToType(src_tuple[i], element_type, nullptr, format_settings, strict, convert_inexact_floats);
-                throwIfNarrowFloatOverflow(src_tuple[i], res[i], element_type, format_settings);
                 if (res[i].isNull() && (!canContainNull(element_type) || (strict && !src_tuple[i].isNull())))
                 {
                     /*
@@ -1454,13 +1437,11 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
                 Tuple updated_entry(2);
 
                 updated_entry[0] = convertFieldToType(key, key_type, nullptr, format_settings, strict, convert_inexact_floats);
-                throwIfNarrowFloatOverflow(key, updated_entry[0], key_type, format_settings);
 
                 if (updated_entry[0].isNull() && (!canContainNull(key_type) || (strict && !key.isNull())))
                     have_unconvertible_element = true;
 
                 updated_entry[1] = convertFieldToType(value, value_type, nullptr, format_settings, strict, convert_inexact_floats);
-                throwIfNarrowFloatOverflow(value, updated_entry[1], value_type, format_settings);
                 if (updated_entry[1].isNull() && (!canContainNull(value_type) || (strict && !value.isNull())))
                     have_unconvertible_element = true;
 
@@ -1500,9 +1481,6 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
         /// A `Float32` or `BFloat16` alternative must not turn a finite number parsed from a string into infinity.
         FormatSettings variant_format_settings = format_settings;
         variant_format_settings.reject_narrow_float_overflow = true;
-        bool narrow_float_overflow = false;
-        if (!variant_format_settings.narrow_float_overflow)
-            variant_format_settings.narrow_float_overflow = &narrow_float_overflow;
 
         /// Note: the exact-alternative preference below applies only to fields that fall through to
         /// the conversion loop. A field accepted by the two fast paths above keeps `ColumnVariant`'s
