@@ -17,6 +17,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/AccurateComparison.h>
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -1169,6 +1170,15 @@ static AddComparisonFilterResult addComparisonFilter(
 using IndexedNode = std::pair<size_t, QueryTreeNodePtr>;
 using IndexedNodes = std::vector<IndexedNode>;
 
+/// A `Bool` may hold a byte other than 0 or 1 (e.g. from `reinterpret`), which a comparison uses as is, while
+/// building the set normalizes it, so the two can match different rows. `SimpleAggregateFunction(f, Bool)` is
+/// normalized as well.
+static bool hasBoolInTypeTree(const DataTypePtr & type)
+{
+    return anyInTypeTree(
+        *type, [](const IDataType & nested) { return nested.getName() == "Bool" || isSimpleAggregateFunctionOfBool(nested); });
+}
+
 /// Convert surviving notEquals chains to NOT IN when the chain is long enough.
 /// Output is appended to `output` with original indices for deterministic sorting.
 static void convertNotEqualsChainToNotIn(
@@ -1190,6 +1200,13 @@ static void convertNotEqualsChainToNotIn(
         /// `notIn` rejects arguments with a dynamic structure outright, and resolving the function is
         /// what would throw, so this must be checked before building it.
         if (expression.node->getResultType()->hasDynamicStructure())
+        {
+            std::move(not_equals_entries.begin(), not_equals_entries.end(), std::back_inserter(output));
+            continue;
+        }
+
+        /// Also covers a `Bool` inside a `Tuple`, `Array` and so on.
+        if (hasBoolInTypeTree(expression.node->getResultType()))
         {
             std::move(not_equals_entries.begin(), not_equals_entries.end(), std::back_inserter(output));
             continue;
@@ -1232,6 +1249,10 @@ static void convertNotEqualsChainToNotIn(
             /// The set converts each element to the expression's type, while the comparison it
             /// replaces is evaluated in the wider of the two: a lossy conversion makes them disagree.
             if (!tryConvertToColumnType(literal, expr_type, context))
+                all_constants_convert_losslessly = false;
+
+            /// A `Bool` constant compared with a non-`Bool` expression is normalized in the set too.
+            if (hasBoolInTypeTree(literal->getResultType()))
                 all_constants_convert_losslessly = false;
         }
 
@@ -3012,6 +3033,13 @@ private:
                 continue;
             }
 
+            /// Also covers a `Bool` inside a `Tuple`, `Array` and so on.
+            if (hasBoolInTypeTree(expression.node->getResultType()))
+            {
+                std::move(equals_functions.begin(), equals_functions.end(), std::back_inserter(or_operands));
+                continue;
+            }
+
             /// `transform_null_in` renames the `in` family during resolution, which every pass runs after.
             const auto in_function_name
                 = getInFunctionNameForPassCreatedNode("in", expression.node->getResultType(), getContext());
@@ -3058,6 +3086,10 @@ private:
                 /// replaces is evaluated in the wider of the two: a lossy conversion makes them disagree.
                 /// A NULL constant is excluded above, so it never reaches this check.
                 if (!tryConvertToColumnType(literal, expr_type, getContext()))
+                    all_constants_convert_losslessly = false;
+
+                /// A `Bool` constant compared with a non-`Bool` expression is normalized in the set too.
+                if (hasBoolInTypeTree(literal->getResultType()))
                     all_constants_convert_losslessly = false;
 
                 if (anyInTypeTree(*literal->getResultType(), loses_type_in_field))
