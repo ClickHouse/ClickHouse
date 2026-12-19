@@ -332,7 +332,6 @@ def test_too_many_parts(started_cluster):
         instance2, "test_table", postgres_database=pg_manager2.get_default_database()
     )
 
-    # assert "200" == instance.query("SELECT count FROM test_database.test_table").strip()
     pg_manager2.drop_materialized_db()
 
 
@@ -1086,6 +1085,49 @@ def test_partial_table(started_cluster):
 
     pg_manager.execute(f"insert into {table} (key, x, z) values (3,3,'c');")
     pg_manager.execute(f"insert into {table} (key, x, z) values (4,4,'d');")
+
+    check_tables_are_synchronized(
+        instance,
+        table,
+        postgres_database=pg_manager.get_default_database(),
+        columns=["key", "z"],
+    )
+
+
+def test_partial_table_with_generated_column(started_cluster):
+    table = "test_partial_table_with_generated_column"
+
+    pg_manager.create_postgres_table(
+        table,
+        "",
+        f"""CREATE TABLE {table} (
+             key integer PRIMARY KEY,
+             x integer DEFAULT 1,
+             y integer DEFAULT 2,
+             z integer GENERATED ALWAYS AS (key * 2) STORED);
+         """,
+    )
+    pg_manager.execute(f"insert into {table} (key) values (1);")
+    pg_manager.execute(f"insert into {table} (key) values (2);")
+
+    pg_manager.create_materialized_db(
+        ip=started_cluster.postgres_ip,
+        port=started_cluster.postgres_port,
+        settings=[
+            f"materialized_postgresql_tables_list = '{table}(key, z)'",
+            "materialized_postgresql_backoff_min_ms = 100",
+            "materialized_postgresql_backoff_max_ms = 100",
+        ],
+    )
+    check_tables_are_synchronized(
+        instance,
+        table,
+        postgres_database=pg_manager.get_default_database(),
+        columns=["key", "z"],
+    )
+
+    pg_manager.execute(f"insert into {table} (key) values (3);")
+    pg_manager.execute(f"insert into {table} (key) values (4);")
 
     check_tables_are_synchronized(
         instance,
@@ -3742,8 +3784,8 @@ def test_table_engine_unsupported_structure_error(started_cluster):
             "PostgreSQL array has unsupported number of dimensions: 101",
         ),
         "mpg_unsupported_numeric": (
-            "(key integer PRIMARY KEY, a numeric(100, 2))",
-            "Precision 100 and scale 2 are too big and not supported",
+            "(key integer PRIMARY KEY, a numeric(200, 2))",
+            "Precision 200 and scale 2 are too big and not supported",
         ),
         "mpg_empty_like_array": (
             "(LIKE mpg_like_source INCLUDING ALL)",

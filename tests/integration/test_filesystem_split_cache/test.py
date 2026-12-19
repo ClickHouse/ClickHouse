@@ -148,8 +148,10 @@ def test_split_cache_system_files_no_eviction(started_cluster, storage_policy):
         )
         ENGINE = MergeTree
         PRIMARY KEY key
+        -- min_bytes_for_full_part_storage = 0: the test tells the system files of a part from its data files
+        -- in the cache, and on object storage a small part is in packed storage by default, in a single object.
         SETTINGS storage_policy = '{storage_policy}',
-        min_bytes_for_wide_part = 0
+        min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0
         """
     )
 
@@ -254,9 +256,11 @@ def test_split_cache_mark_files_in_system_segment(started_cluster):
         )
         ENGINE = MergeTree
         PRIMARY KEY key
+        -- min_bytes_for_full_part_storage = 0: the test looks for the mark files of a part in the cache, and on
+        -- object storage a small part is in packed storage by default, in a single object.
         SETTINGS
             storage_policy = '{filesystem_cache_name}',
-            min_bytes_for_wide_part = 0
+            min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0
         """
     )
 
