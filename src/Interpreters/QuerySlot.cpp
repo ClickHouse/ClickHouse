@@ -27,7 +27,8 @@ namespace ErrorCodes
 }
 
 QuerySlot::QuerySlot(ResourceLink link_, std::chrono::steady_clock::time_point admission_deadline_, const String & id_)
-    : ResourceAllocation(*link_.allocation_queue, id_)
+    : IAcquiredSlot(0)
+    , ResourceAllocation(*link_.allocation_queue, id_)
 {
     chassert(link_.allocation_queue);
 
