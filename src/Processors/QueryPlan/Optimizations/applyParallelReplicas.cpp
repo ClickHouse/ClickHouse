@@ -300,7 +300,7 @@ static bool dagReferencesUnshippableSubquerySet(
             const auto ast = from_subquery->getSourceAST();
             LOG_DEBUG(
                 getLogger("ApplyParallelReplicas"),
-                "Not distributing the read: IN-subquery set {} was built without its values, and its plan was consumed",
+                "Not distributing the read: IN-subquery set {} can be shipped neither as its values nor as its plan",
                 ast ? ast->formatForLogging(/*max_length=*/ 1000) : node.result_name);
             return true;
         }
