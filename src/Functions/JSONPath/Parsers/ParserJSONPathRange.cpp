@@ -63,7 +63,10 @@ bool ParserJSONPathRange::parseImpl(Pos & pos, ASTPtr & node, Expected & expecte
             {
                 return false;
             }
-            const UInt64 end = number_ptr->as<ASTLiteral>()->value.safeGet<UInt64>();
+            const Field & end_value = number_ptr->as<ASTLiteral>()->value;
+            if (end_value.getType() == Field::Types::Int64 && end_value.safeGet<Int64>() < 0)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "JSONPath array range end {} is negative", end_value.safeGet<Int64>());
+            const UInt64 end = end_value.safeGet<UInt64>();
             if (range_indices.first >= end)
             {
                 throw Exception(

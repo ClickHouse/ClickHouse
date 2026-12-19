@@ -8,3 +8,4 @@ SELECT JSON_QUERY('[10,20,30]', '$[1 to 18446744073709551615]'), JSON_QUERY('[10
 SELECT JSON_QUERY(arr, '$[1 to 4294967297]'), JSON_VALUE(arr, '$[4294967296]') FROM values('arr String', ('[]'), ('[1]'), ('[1,2]'), ('[1,2,3,4,5]'));
 SELECT JSON_QUERY('[10,20,30]', '$[1 to 0]'); -- { serverError BAD_ARGUMENTS }
 SELECT JSON_QUERY('[10,20,30]', '$[2 to 2]'); -- { serverError BAD_ARGUMENTS }
+SELECT JSON_QUERY('[10,20,30]', '$[0 to -1]'); -- { serverError BAD_ARGUMENTS }
