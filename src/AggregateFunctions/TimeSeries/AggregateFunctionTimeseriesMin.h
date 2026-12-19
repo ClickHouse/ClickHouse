@@ -47,6 +47,9 @@ struct AggregateFunctionTimeseriesMinTraits
     /// the latest timestamp wins, like in Prometheus. The order is total, so `merge` is commutative and associative.
     struct Summary
     {
+        /// The sliding sum adds up a window of at most this many summaries again when it changes, and keeps a larger one in two stacks.
+        static constexpr size_t MAX_SUMMARIES_TO_RECOMPUTE = 1;
+
         TimestampType timestamp{};
         ValueType value{};
         bool has_value = false;
@@ -92,10 +95,6 @@ struct AggregateFunctionTimeseriesMinTraits
     struct Aggregator
     {
         AggregateFunctionTimeseriesSlidingSum<Summary> sliding_sum;
-        explicit Aggregator(size_t stack_size)
-            : sliding_sum(stack_size)
-        {
-        }
 
         void add(const Bucket & bucket, GridScaleTimestampType bucket_end_timestamp)
         {
@@ -116,7 +115,7 @@ struct AggregateFunctionTimeseriesMinTraits
 
         std::optional<ResultType> getResult(GridScaleTimestampType /*grid_timestamp*/) const
         {
-            const Summary combined = sliding_sum.getCurrentSum();
+            const Summary & combined = sliding_sum.getCurrentSum();
             if (combined.empty())
                 return std::nullopt;
             if constexpr (return_timestamp)
@@ -127,11 +126,6 @@ struct AggregateFunctionTimeseriesMinTraits
     };
 
     static constexpr UInt16 FORMAT_VERSION = 3;
-
-    /// Two-stacks thresholds, measured by the `timeseries_to_grid_two_stack_vs_recompute` example:
-    /// two-stacks first wins at 4 buckets per window and is 2x faster from 18.
-    static constexpr size_t AVG_POPULATED_BPW_TO_ENABLE_TWO_STACKS = 4;
-    static constexpr size_t BPW_TO_FORCE_TWO_STACKS = 18;
 };
 
 
@@ -150,9 +144,9 @@ public:
     using Base = AggregateFunctionTimeseriesBase<AggregateFunctionTimeseriesMin, Traits>;
     using Base::Base;
 
-    Aggregator createAggregator(size_t stack_size_for_two_stacks) const
+    Aggregator createAggregator() const
     {
-        return Aggregator{stack_size_for_two_stacks};
+        return Aggregator{};
     }
 };
 
