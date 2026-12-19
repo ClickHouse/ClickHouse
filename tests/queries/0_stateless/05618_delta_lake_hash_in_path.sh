@@ -19,15 +19,20 @@ AZURE="DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby
 rm -rf "$DIR"
 mkdir -p "$DIR"
 
-# `one` is the neighbour, `two` is the table a query names.
+# `one` is the neighbour, `two` is the table a query names. Each starts as an empty table with a v0 `_delta_log`
+# of only protocol and metaData, because ClickHouse cannot initialize a Delta transaction log itself.
+for table in one two; do
+    mkdir -p "$DIR/$table/_delta_log"
+    cat > "$DIR/$table/_delta_log/00000000000000000000.json" <<EOF
+{"protocol":{"minReaderVersion":1,"minWriterVersion":2}}
+{"metaData":{"id":"$PREFIX-$table","format":{"provider":"parquet","options":{}},"schemaString":"{\\"type\\":\\"struct\\",\\"fields\\":[{\\"name\\":\\"id\\",\\"type\\":\\"integer\\",\\"nullable\\":true,\\"metadata\\":{}},{\\"name\\":\\"s\\",\\"type\\":\\"string\\",\\"nullable\\":true,\\"metadata\\":{}}]}","partitionColumns":[],"configuration":{},"createdTime":1700000000000}}
+EOF
+done
+
 $CLICKHOUSE_CLIENT -m -q "
-SET allow_delta_lake_writes = 1, allow_delta_lake_create_table = 1;
-CREATE TABLE t_one (id Int32, s String) ENGINE = DeltaLakeLocal('$DIR/one', Parquet);
-INSERT INTO t_one VALUES (1, 'sibling');
-CREATE TABLE t_two (id Int32, s String) ENGINE = DeltaLakeLocal('$DIR/two', Parquet);
-INSERT INTO t_two VALUES (2, 'intended'), (3, 'intended');
-DROP TABLE t_one;
-DROP TABLE t_two;
+SET allow_delta_lake_writes = 1;
+INSERT INTO FUNCTION deltaLakeLocal('$DIR/one') VALUES (1, 'sibling');
+INSERT INTO FUNCTION deltaLakeLocal('$DIR/two') VALUES (2, 'intended'), (3, 'intended');
 "
 
 # Print the statements copying template $1 to the S3 key $2 (URL-encoded) or to the Azure blob path $2.

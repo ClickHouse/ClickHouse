@@ -26,7 +26,6 @@
 namespace DB::ErrorCodes
 {
     extern const int AZURE_OBJECT_CHANGED_DURING_READ;
-    extern const int UNEXPECTED_END_OF_FILE;
 }
 
 namespace
@@ -40,7 +39,7 @@ public:
     {
     }
 
-    [[nodiscard]] int64_t Length() const override { return reported_length; }
+    int64_t Length() const override { return reported_length; }
 
     void Rewind() override { position = 0; }
 
@@ -126,71 +125,6 @@ std::unique_ptr<DB::ReadBufferFromAzureBlobStorage> makeBuffer(size_t claimed_si
         /* max_single_download_retries */ 1);
 }
 
-}
-
-TEST(AzureReadBigAt, DoesNotTrustResponseLength)
-{
-    constexpr size_t requested = 16;
-
-    /// The response advertises and serves 32 bytes while only 16 are requested.
-    auto buffer = makeBuffer(/* claimed_size */ 32, /* served_size */ 32);
-
-    /// The documented handshake: supportsReadAt is the required setup call before readBigAt.
-    ASSERT_TRUE(buffer->supportsReadAt());
-
-    struct Storage
-    {
-        std::array<char, requested> payload{};
-        std::array<char, requested> canary{};
-    } storage;
-
-    std::fill(storage.canary.begin(), storage.canary.end(), '\xCD');
-
-    const size_t bytes_read = buffer->readBigAt(storage.payload.data(), requested, /* range_begin */ 0, {});
-
-    ASSERT_EQ(bytes_read, requested);
-    for (size_t i = 0; i < requested; ++i)
-        ASSERT_EQ(static_cast<uint8_t>(storage.payload[i]), static_cast<uint8_t>(i));
-    for (char byte : storage.canary)
-        ASSERT_EQ(byte, '\xCD');
-}
-
-TEST(AzureReadBigAt, ReturnsAccumulatedCountOnTruncatedResponse)
-{
-    constexpr size_t requested = 16;
-    constexpr size_t served = 8;
-
-    /// The response advertises `requested` bytes but its body ends after `served`.
-    auto buffer = makeBuffer(/* claimed_size */ requested, /* served_size */ served);
-
-    ASSERT_TRUE(buffer->supportsReadAt());
-
-    struct Storage
-    {
-        std::array<char, requested> payload{};
-        std::array<char, requested> canary{};
-    } storage;
-
-    std::fill(storage.payload.begin(), storage.payload.end(), '\xCD');
-    std::fill(storage.canary.begin(), storage.canary.end(), '\xCD');
-
-    /// max_single_download_retries == 1, so the short read is not retried: readBigAt must return
-    /// the accumulated byte count, not the requested size.
-    const size_t bytes_read = buffer->readBigAt(storage.payload.data(), requested, /* range_begin */ 0, {});
-
-    ASSERT_EQ(bytes_read, served);
-    for (size_t i = 0; i < served; ++i)
-        ASSERT_EQ(static_cast<uint8_t>(storage.payload[i]), static_cast<uint8_t>(i));
-    /// The unread tail must be left untouched instead of silently trusted as read.
-    for (size_t i = served; i < requested; ++i)
-        ASSERT_EQ(storage.payload[i], '\xCD');
-    for (char byte : storage.canary)
-        ASSERT_EQ(byte, '\xCD');
-}
-
-namespace
-{
-
 /// Reads a blob sequentially from an endpoint that answers every ranged request with `response_size`
 /// bytes counting up from zero, with the right bound set to `read_until_position` and a
 /// `buffer_size`-byte reading buffer.
@@ -262,22 +196,6 @@ TEST(AzureReadUntilPosition, ExactRangeResponse)
     assertCountsUpFromZero(data);
 }
 
-/// An endpoint that returns less than the requested range must not make the reader report bytes it
-/// never received, and the read must not end silently at the end of the short response either: the
-/// right bound is taken as the length of the data, so a read that cannot reach it fails.
-TEST(AzureReadUntilPosition, ShortRangeResponse)
-{
-    try
-    {
-        readWithRightBound(/* response_size */ 40, /* read_until_position */ 100, /* buffer_size */ 64);
-        FAIL() << "a read that ended before the right bound succeeded";
-    }
-    catch (const DB::Exception & e)
-    {
-        ASSERT_EQ(e.code(), DB::ErrorCodes::UNEXPECTED_END_OF_FILE) << e.message();
-    }
-}
-
 namespace
 {
 
@@ -299,16 +217,13 @@ public:
 
     /// How many blob downloads the reader has issued, so that a test can assert that a bound
     /// that allows no bytes at all does not go to the endpoint in the first place.
-    [[nodiscard]] size_t getDownloadCount() const { return downloads; }
+    size_t getDownloadCount() const { return downloads; }
 
     /// How many `GetProperties` (`HEAD`) requests the reader has issued.
-    [[nodiscard]] size_t getPropertiesCount() const { return properties_requests; }
+    size_t getPropertiesCount() const { return properties_requests; }
 
     /// The `If-Match` condition of the last download, or empty if it had none.
-    [[nodiscard]] const std::string & getLastIfMatch() const { return last_if_match; }
-
-    /// The `versionid` query parameter of each request, empty for a request without it.
-    [[nodiscard]] const std::vector<std::string> & getVersionIds() const { return version_ids; }
+    const std::string & getLastIfMatch() const { return last_if_match; }
 
     std::unique_ptr<Azure::Core::Http::RawResponse> Send(
         Azure::Core::Http::Request & request, const Azure::Core::Context &) override
@@ -316,11 +231,6 @@ public:
         const bool is_download = request.GetMethod() == Azure::Core::Http::HttpMethod::Get;
         if (request.GetMethod() == Azure::Core::Http::HttpMethod::Head)
             ++properties_requests;
-
-        const auto query_parameters = request.GetUrl().GetQueryParameters();
-        const auto version_id_it = query_parameters.find("versionid");
-        version_ids.push_back(version_id_it == query_parameters.end() ? "" : version_id_it->second);
-
         if (is_download)
         {
             ++downloads;
@@ -375,7 +285,7 @@ public:
 private:
     /// `bytes=<begin>-<end>`, where `<end>` is inclusive and can be absent. Returns the
     /// half-open range.
-    [[nodiscard]] std::pair<size_t, size_t> parseRange(const Azure::Core::Http::Request & request) const
+    std::pair<size_t, size_t> parseRange(const Azure::Core::Http::Request & request) const
     {
         const auto headers = request.GetHeaders();
         auto it = headers.find("x-ms-range");
@@ -402,7 +312,6 @@ private:
     size_t downloads = 0;
     size_t properties_requests = 0;
     std::string last_if_match;
-    std::vector<std::string> version_ids;
 };
 
 std::unique_ptr<DB::ReadBufferFromAzureBlobStorage> makeCountingBuffer(size_t extra_bytes, size_t buffer_size)
@@ -619,6 +528,7 @@ std::unique_ptr<DB::AzureObjectStorage> makeObjectStorage(size_t claimed_size, s
 
     return std::make_unique<DB::AzureObjectStorage>(
         "azure",
+        connection_params.auth_method,
         std::move(container_client),
         std::make_unique<DB::AzureBlobStorage::RequestSettings>(),
         connection_params,
@@ -705,8 +615,7 @@ namespace
 
 /// An `AzureObjectStorage` whose every request is answered by `CountingRangeTransport`, so that the
 /// blob has a generation (`etag`) and the endpoint either honours `If-Match` or ignores it.
-std::unique_ptr<DB::AzureObjectStorage> makeCountingObjectStorage(
-    std::shared_ptr<CountingRangeTransport> transport, const std::string & blob_version_id = {})
+std::unique_ptr<DB::AzureObjectStorage> makeCountingObjectStorage(std::shared_ptr<CountingRangeTransport> transport)
 {
     DB::AzureBlobStorage::ConnectionParams connection_params;
     connection_params.endpoint.container_name = "container";
@@ -719,13 +628,13 @@ std::unique_ptr<DB::AzureObjectStorage> makeCountingObjectStorage(
 
     return std::make_unique<DB::AzureObjectStorage>(
         "azure",
+        connection_params.auth_method,
         std::move(container_client),
         std::make_unique<DB::AzureBlobStorage::RequestSettings>(),
         connection_params,
         /* object_namespace */ "container",
         /* description */ "azure",
-        /* common_key_prefix */ "",
-        blob_version_id);
+        /* common_key_prefix */ "");
 }
 
 constexpr auto listed_etag = "\"0x8DA000000000000\"";
@@ -929,46 +838,6 @@ TEST(AzureReadObject, UnknownObjectSizeIsAskedFromTheEndpoint)
     ASSERT_EQ(transport->getPropertiesCount(), static_cast<size_t>(1));
 }
 
-/// With a version of the blob selected, the properties and the download are requested for that
-/// version: the size of the current version does not bound the read of another one, and the
-/// current version of a deleted blob does not exist at all.
-TEST(AzureReadObject, ReadsTheSelectedVersion)
-{
-    auto transport = std::make_shared<CountingRangeTransport>(/* extra_bytes */ 0);
-    auto object_storage = makeCountingObjectStorage(transport, "version-1");
-
-    object_storage->getObjectMetadata("blob", /* with_tags */ false);
-
-    DB::StoredObject object("blob", /* local_path */ "", /* bytes_size */ 100);
-    auto buffer = object_storage->readObject(object, DB::ReadSettings{});
-    std::string data;
-    ASSERT_NO_THROW(DB::readStringUntilEOF(data, *buffer));
-    ASSERT_EQ(data.size(), static_cast<size_t>(100));
-
-    ASSERT_EQ(transport->getPropertiesCount(), static_cast<size_t>(1));
-    ASSERT_GE(transport->getDownloadCount(), static_cast<size_t>(1));
-    for (const auto & version_id : transport->getVersionIds())
-        ASSERT_EQ(version_id, "version-1");
-}
-
-/// Without a selected version no request names one.
-TEST(AzureReadObject, ReadsTheCurrentVersionByDefault)
-{
-    auto transport = std::make_shared<CountingRangeTransport>(/* extra_bytes */ 0);
-    auto object_storage = makeCountingObjectStorage(transport);
-
-    object_storage->getObjectMetadata("blob", /* with_tags */ false);
-
-    DB::StoredObject object("blob", /* local_path */ "", /* bytes_size */ 100);
-    auto buffer = object_storage->readObject(object, DB::ReadSettings{});
-    std::string data;
-    ASSERT_NO_THROW(DB::readStringUntilEOF(data, *buffer));
-
-    ASSERT_FALSE(transport->getVersionIds().empty());
-    for (const auto & version_id : transport->getVersionIds())
-        ASSERT_EQ(version_id, "");
-}
-
 TEST(AzureQuotedETag, Spellings)
 {
     ASSERT_EQ(DB::ReadBufferFromAzureBlobStorage::quotedETag(""), "");
@@ -1000,13 +869,77 @@ TEST(AzureReadBigAt, RejectsReplacedBlobThroughIfMatch)
         /* read_until_position */ std::nullopt,
         /* blob_storage_log */ nullptr,
         /* container_for_logging */ "",
-        listed_etag);
+        listed_etag,
+        /* file_size */ 1000);
+
+    /// The size is already known, so this does not issue a properties request.
+    ASSERT_EQ(buffer.getFileSize(), static_cast<size_t>(1000));
 
     std::array<char, 64> out{};
     assertRejectsReplacedBlob([&] { buffer.readBigAt(out.data(), out.size(), /* range_begin */ 100, nullptr); });
 
     /// A replaced blob stays replaced, so the rejection is not retried.
     ASSERT_EQ(transport->getDownloadCount(), static_cast<size_t>(1));
+}
+
+TEST(AzureReadBigAt, DoesNotTrustResponseLength)
+{
+    constexpr size_t requested = 16;
+
+    /// The response advertises and serves 32 bytes while only 16 are requested.
+    auto buffer = makeBuffer(/* claimed_size */ 32, /* served_size */ 32);
+
+    /// The documented handshake: supportsReadAt is the required setup call before readBigAt.
+    ASSERT_TRUE(buffer->supportsReadAt());
+
+    struct Storage
+    {
+        std::array<char, requested> payload{};
+        std::array<char, requested> canary{};
+    } storage;
+
+    std::fill(storage.canary.begin(), storage.canary.end(), '\xCD');
+
+    const size_t bytes_read = buffer->readBigAt(storage.payload.data(), requested, /* range_begin */ 0, {});
+
+    ASSERT_EQ(bytes_read, requested);
+    for (size_t i = 0; i < requested; ++i)
+        ASSERT_EQ(static_cast<uint8_t>(storage.payload[i]), static_cast<uint8_t>(i));
+    for (char byte : storage.canary)
+        ASSERT_EQ(byte, '\xCD');
+}
+
+TEST(AzureReadBigAt, ReturnsAccumulatedCountOnTruncatedResponse)
+{
+    constexpr size_t requested = 16;
+    constexpr size_t served = 8;
+
+    /// The response advertises `requested` bytes but its body ends after `served`.
+    auto buffer = makeBuffer(/* claimed_size */ requested, /* served_size */ served);
+
+    ASSERT_TRUE(buffer->supportsReadAt());
+
+    struct Storage
+    {
+        std::array<char, requested> payload{};
+        std::array<char, requested> canary{};
+    } storage;
+
+    std::fill(storage.payload.begin(), storage.payload.end(), '\xCD');
+    std::fill(storage.canary.begin(), storage.canary.end(), '\xCD');
+
+    /// max_single_download_retries == 1, so the short read is not retried: readBigAt must return
+    /// the accumulated byte count, not the requested size.
+    const size_t bytes_read = buffer->readBigAt(storage.payload.data(), requested, /* range_begin */ 0, {});
+
+    ASSERT_EQ(bytes_read, served);
+    for (size_t i = 0; i < served; ++i)
+        ASSERT_EQ(static_cast<uint8_t>(storage.payload[i]), static_cast<uint8_t>(i));
+    /// The unread tail must be left untouched instead of silently trusted as read.
+    for (size_t i = served; i < requested; ++i)
+        ASSERT_EQ(storage.payload[i], '\xCD');
+    for (char byte : storage.canary)
+        ASSERT_EQ(byte, '\xCD');
 }
 
 #endif

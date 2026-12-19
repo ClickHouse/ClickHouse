@@ -3,8 +3,8 @@
 
 The heuristic C++ style checks (tabs, trailing whitespace, indentation, spacing)
 must not apply to the verbatim Markdown documentation embedded into the format
-source files as `R"DOCS_MD( ... )DOCS_MD"` raw-string literals: that
-text legitimately contains literal tabs (`TabSeparated`/`TSV` examples), result
+source files as `R"DOCS_MD( ... )DOCS_MD"` raw-string literals: that text
+legitimately contains literal tabs (`TabSeparated`/`TSV` examples), result
 tables indented by one to three spaces (`Pretty` formats), trailing whitespace
 inherited from the Markdown pages, and so on.
 
@@ -35,25 +35,19 @@ def embedded_doc_lines(path):
         with open(path, "r", encoding="utf-8", errors="replace") as fh:
             in_raw = False
             for lineno, line in enumerate(fh, start=1):
-                if in_raw:
-                    exempt.add(lineno)
-                # A line may open and close raw strings several times, e.g. when a value is
-                # spliced into the documentation: `...)DOCS_MD" + version + R"DOCS_MD(...`.
-                pos = 0
-                while True:
-                    if not in_raw:
-                        idx = line.find(OPEN, pos)
-                        if idx == -1:
-                            break
+                if not in_raw:
+                    idx = line.find(OPEN)
+                    if idx != -1:
                         exempt.add(lineno)
-                        in_raw = True
-                        pos = idx + len(OPEN)
-                    else:
-                        idx = line.find(CLOSE, pos)
-                        if idx == -1:
-                            break
+                        # may also close on the same line
+                        if CLOSE in line[idx + len(OPEN):]:
+                            pass  # single-line raw string, stays closed
+                        else:
+                            in_raw = True
+                else:
+                    exempt.add(lineno)
+                    if CLOSE in line:
                         in_raw = False
-                        pos = idx + len(CLOSE)
     except OSError:
         pass
     _cache[path] = exempt

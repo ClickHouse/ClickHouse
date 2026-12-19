@@ -18,17 +18,19 @@ INSERT INTO dims VALUES (1, 'a');
 CREATE VIEW agg_view AS SELECT key AS k, sum(val) AS total FROM facts GROUP BY key;
 
 SET explain_query_plan_default = 'legacy';
+SET allow_experimental_analyzer = 1;
 SET make_distributed_plan = 1;
 SET enable_cascades_optimizer = 1;
 SET distributed_plan_execute_locally = 1;
 SET enable_parallel_replicas = 0;
+SET automatic_parallel_replicas_mode = 0;
 SET enable_join_runtime_filters = 0;
 SET max_rows_to_group_by = 0;
 SET query_plan_optimize_join_order_randomize = 0;
 
 -- Simulate a 20 node cluster and weight the cost model towards parallelism.
 SET param__internal_cascades_cluster_node_count = 20;
-SET param__internal_cascades_cost_config = '{"work_weight":1,"exchange_fixed_overhead":3000,"network_weight":1,"sequential_weight":32,"row_cost":1,"hash_table_build_factor":2,"filter_column_read_weight":0,"task_start_overhead":0}';
+SET param__internal_cascades_cost_config = '{"work_weight":1,"exchange_fixed_overhead":3000,"network_weight":1,"sequential_weight":32}';
 -- `column_bytes` pins the widths derived from the sentinel rows' parts; without it the join's
 -- build-side choice sits on a cost near-tie that flips with the part format (wide vs compact).
 SET param__internal_join_table_stat_hints = '{
@@ -39,7 +41,7 @@ SET param__internal_join_table_stat_hints = '{
 EXPLAIN SELECT d.name, total FROM dims AS d, agg_view WHERE d.key = k ORDER BY d.name;
 
 -- The distributed plan returns the same result as a single-node plan.
-SELECT d.name, total FROM dims AS d, agg_view WHERE d.key = k ORDER BY d.name SETTINGS distributed_plan_fallback_to_local_execution = 0;
+SELECT d.name, total FROM dims AS d, agg_view WHERE d.key = k ORDER BY d.name;
 
 DROP VIEW agg_view;
 DROP TABLE facts;

@@ -11,12 +11,11 @@
 #include <Common/Scheduler/IWorkloadNode.h>
 #include <Common/Scheduler/Nodes/SpaceShared/AllocationLimit.h>
 #include <Common/Scheduler/Nodes/SpaceShared/AllocationQueue.h>
-#include <Common/Scheduler/Nodes/SpaceShared/AllocationRateLimit.h>
 #include <Common/Scheduler/Nodes/SpaceShared/FairAllocation.h>
 #include <Common/Scheduler/Nodes/SpaceShared/PrecedenceAllocation.h>
 #include <Common/Scheduler/Nodes/TimeShared/FairPolicy.h>
+#include <Common/Scheduler/Nodes/TimeShared/FifoQueue.h>
 #include <Common/Scheduler/Nodes/TimeShared/PriorityPolicy.h>
-#include <Common/Scheduler/Nodes/TimeShared/RequestQueue.h>
 #include <Common/Scheduler/Nodes/TimeShared/SemaphoreConstraint.h>
 #include <Common/Scheduler/Nodes/TimeShared/ThrottlerConstraint.h>
 #include <Common/Scheduler/WorkloadSettings.h>
@@ -42,50 +41,30 @@ struct WorkloadNodeTraits<ITimeSharedNode>
 {
     using NodePtr = TimeSharedNodePtr;
 
-    // The `scheduler` setting reorders requests by per-query identity, which is only meaningful for
-    // `IOByte` and `CPUNanosecond` leaves; any other time-shared leaf always runs `fifo` regardless
-    // of the workload `scheduler` setting.
-    static SchedulerAlgorithm schedulerFor(const WorkloadSettings & settings_, CostUnit unit)
-    {
-        if (unit == CostUnit::IOByte || unit == CostUnit::CPUNanosecond)
-            return parseSchedulerAlgorithm(settings_.scheduler);
-        return SchedulerAlgorithm::Fifo;
-    }
-
     static NodePtr makeQueue(IWorkloadNode * workload, EventQueue & event_queue_, const WorkloadSettings & settings_, CostUnit unit)
     {
-        // The time-shared leaf is always a `RequestQueue`; the workload `scheduler` setting selects
-        // the scheduling algorithm it runs (default `fifo` reproduces the historical behaviour).
-        NodePtr result = std::make_shared<RequestQueue>(
+        NodePtr result = std::make_shared<FifoQueue>(
             event_queue_,
             SchedulerNodeInfo{},
-            schedulerFor(settings_, unit),
-            unit,
             settings_.getQueueLimit(unit));
-        result->basename = "queue";
+        result->basename = "fifo";
         result->workload = workload;
         return result;
     }
 
     static ResourceLink getLink(const NodePtr & node)
     {
-        // Expose the queue through the `ISchedulerQueue` interface (independent of the algorithm).
-        return ResourceLink{.queue = &static_cast<ISchedulerQueue &>(*node)};
+        return ResourceLink{.queue = &static_cast<FifoQueue &>(*node)};
     }
 
     static void updateQueue(const NodePtr & node, const WorkloadSettings & settings_, CostUnit unit)
     {
-        // In-place update: the leaf node stays; its queue limit is updated and, if the `scheduler`
-        // setting changed, `setScheduler` swaps the algorithm and migrates pending requests. No
-        // hierarchy rebuild, `ResourceLink` unchanged.
-        auto & queue = static_cast<RequestQueue &>(*node);
-        queue.updateQueueLimit(settings_.getQueueLimit(unit));
-        queue.setScheduler(schedulerFor(settings_, unit));
+        static_cast<FifoQueue &>(*node).updateQueueLimit(settings_.getQueueLimit(unit));
     }
 
     static void purgeQueue(const NodePtr & node)
     {
-        static_cast<ISchedulerQueue &>(*node).purgeQueue();
+        static_cast<FifoQueue &>(*node).purgeQueue();
     }
 
     static NodePtr makeFairPolicy(IWorkloadNode * workload, EventQueue & event_queue_, Priority priority)
@@ -160,7 +139,7 @@ struct WorkloadNodeTraits<ITimeSharedNode>
 
     static constexpr bool addRawPointerThrottler = false; // ThrottlerConstraint does not call `request->addConstraint()`
     static constexpr bool addRawPointerSemaphore = true; // SemaphoreConstraint may be stored as a raw pointer in ResourceRequest
-    static constexpr bool addRawPointerQueue = true; // ResourceLink holds raw pointer to the leaf queue - so we need to enforce destruction order here
+    static constexpr bool addRawPointerQueue = true; // ResourceLink holds raw pointer to FifoQueue - so we need to enforce destruction order here
 };
 
 template <>
@@ -226,9 +205,7 @@ struct WorkloadNodeTraits<ISpaceSharedNode>
         NodePtr result = std::make_shared<AllocationLimit>(
             event_queue_,
             SchedulerNodeInfo{},
-            settings_.getAllocationLimit(unit),
-            settings_.getSoftAllocationLimit(unit),
-            isEvictable(unit));
+            settings_.getAllocationLimit(unit));
         result->basename = "limit";
         result->workload = workload;
         return result;
@@ -237,34 +214,25 @@ struct WorkloadNodeTraits<ISpaceSharedNode>
     static void updateSemaphore(const NodePtr & node, const WorkloadSettings & settings_, CostUnit unit)
     {
         static_cast<AllocationLimit &>(*node).updateLimit(settings_.getAllocationLimit(unit));
-        static_cast<AllocationLimit &>(*node).updateSoftLimit(settings_.getSoftAllocationLimit(unit));
     }
 
-    static bool hasThrottler(const WorkloadSettings & settings_, CostUnit unit)
+    static bool hasThrottler(const WorkloadSettings &, CostUnit)
     {
-        return settings_.hasThrottler(unit);
+        return false;
     }
 
-    static NodePtr makeThrottler(IWorkloadNode * workload, EventQueue & event_queue_, const WorkloadSettings & settings_, CostUnit unit)
+    static NodePtr makeThrottler(IWorkloadNode *, EventQueue &, const WorkloadSettings &, CostUnit)
     {
-        NodePtr result = std::make_shared<AllocationRateLimit>(
-            event_queue_,
-            SchedulerNodeInfo{},
-            settings_.getThrottlerMaxSpeed(unit),
-            settings_.getThrottlerMaxBurst(unit));
-        result->basename = "rate_limit";
-        result->workload = workload;
-        return result;
+        chassert(false);
+        return {};
     }
 
-    static void updateThrottler(const NodePtr & node, const WorkloadSettings & settings_, CostUnit unit)
+    static void updateThrottler(const NodePtr &, const WorkloadSettings &, CostUnit)
     {
-        static_cast<AllocationRateLimit &>(*node).updateConstraints(
-            settings_.getThrottlerMaxSpeed(unit),
-            settings_.getThrottlerMaxBurst(unit));
+        chassert(false);
     }
 
-    static constexpr bool addRawPointerThrottler = false; // AllocationRateLimit is never stored as a raw pointer in requests or allocations
+    static constexpr bool addRawPointerThrottler = false; // There is no throttler for space-shared resources
     static constexpr bool addRawPointerSemaphore = false; // AllocationLimit is never stored as a raw pointer in requests or allocations
     static constexpr bool addRawPointerQueue = true; // ResourceLink holds raw pointer to AllocationQueue - so we need to enforce destruction order here
 };
@@ -309,7 +277,7 @@ protected:
         NodePtr root; /// FairPolicy node is used if multiple children with the same priority are attached
         std::unordered_map<String, SelfPtr> children; // basename -> child
 
-        [[nodiscard]] bool empty() const { return children.empty(); }
+        bool empty() const { return children.empty(); }
 
         NodePtr getRoot()
         {
@@ -381,7 +349,7 @@ protected:
         std::unordered_map<Priority::Value, FairnessBranch> branches; /// Branches for different priority values
 
         // Returns true iff there are no workload children attached
-        [[nodiscard]] bool empty() const { return branches.empty(); }
+        bool empty() const { return branches.empty(); }
 
         NodePtr getRoot()
         {
@@ -472,7 +440,7 @@ protected:
     /// Handles degenerate case of zero children (a fifo queue) or delegate to `ChildrenBranch`.
     struct QueueOrChildrenBranch
     {
-        NodePtr queue; /// RequestQueue or AllocationQueue node is used if there are no children
+        NodePtr queue; /// FifoQueue or AllocationQueue node is used if there are no children
         bool queue_dropped = false; /// `queue` has been purged by `purgeDroppedQueue`
         ChildrenBranch branch; /// Used if there is at least one child
         WorkloadSettings settings;
@@ -719,27 +687,27 @@ public:
     /// Sharing-mode specific implementation of scheduling settings propagation
     virtual void propagateUpdateSchedulingSettings() = 0;
 
-    [[nodiscard]] CostUnit getCostUnit() const final
+    CostUnit getCostUnit() const final
     {
         return impl.unit;
     }
 
-    [[nodiscard]] const String & getWorkload() const final
+    const String & getWorkload() const final
     {
         return this->basename;
     }
 
-    [[nodiscard]] const String & getResource() const final
+    const String & getResource() const final
     {
         return impl.resource;
     }
 
-    [[nodiscard]] const WorkloadSettings & getSettings() const final
+    const WorkloadSettings & getSettings() const final
     {
         return impl.settings;
     }
 
-    [[nodiscard]] ResourceLink getLink() const final
+    ResourceLink getLink() const final
     {
         if (impl.branch.queue)
             return Traits::getLink(impl.branch.queue);
@@ -776,7 +744,7 @@ public:
         impl.branch.purgeDroppedQueue();
     }
 
-    [[nodiscard]] bool hasWorkloadChildren() const final
+    bool hasWorkloadChildren() const final
     {
         return impl.branch.queue == nullptr;
     }
@@ -800,7 +768,7 @@ public:
     }
 
 protected: // Hide all the ISchedulerNode interface methods as an implementation details
-    [[nodiscard]] std::string_view getTypeName() const override { return "workload"; }
+    std::string_view getTypeName() const override { return "workload"; }
 
     ConstraintsBranch impl;
 };
@@ -861,15 +829,13 @@ private:
         // Deactivate if necessary
         child_active = child_now_active;
         if (!child_active)
-            incrementCounter(this->busy_periods);
+            this->busy_periods++;
 
         if (request)
         {
             SCHED_DBG("{} -- dequeue(cost={})", this->getPath(), request->cost);
-            incrementDequeued(request->cost, child_active);
+            incrementDequeued(request->cost);
         }
-        else if (!child_active)
-            flushThroughputOnDeactivation();
 
         return {request, child_active};
     }
@@ -991,13 +957,6 @@ private:
     {
         chassert(child);
         return child->selectAllocationToKill(killer, limit, details);
-    }
-
-    ResourceAllocation * selectAllocationToSpill(ResourceCost at_least, String & details) override
-    {
-        chassert(child);
-        // Single-child passthrough: the child returns nullptr if nothing in its subtree is reclaimable.
-        return child->selectAllocationToSpill(at_least, details);
     }
 
     void propagateUpdateSchedulingSettings() override
