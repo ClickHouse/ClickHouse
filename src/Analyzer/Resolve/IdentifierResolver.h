@@ -3,6 +3,7 @@
 #include <Analyzer/IQueryTreeNode.h>
 #include <Analyzer/Resolve/IdentifierLookup.h>
 
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/Joins.h>
 
 #include <Interpreters/Context_fwd.h>
@@ -139,8 +140,7 @@ public:
     /// `replaced_storage` is the view source that the caller swaps into the query tree after the analysis.
     /// Checks access to the table metadata.
     /// `allow_compound_table_identifier_qualification` is the scope's value; the context can forbid it as well.
-    /// `allow_case_insensitive_fallback` enables a case-insensitive catalog scan when the exact lookup misses
-    /// (`enable_case_insensitive_identifiers`); the caller has already combined the setting and the gates.
+    /// `allow_case_insensitive_fallback`: a table not found as written is looked up ignoring case (`enable_case_insensitive_identifiers`).
     static std::shared_ptr<TableNode> tryResolveTableIdentifier(
         const Identifier & table_identifier,
         const ContextPtr & context,
@@ -204,7 +204,7 @@ public:
         const IdentifierResolveScope & scope);
 
     QueryTreeNodePtr tryResolveIdentifierFromCompoundExpression(
-        const Identifier & expression_identifier,
+        const IdentifierLookup & identifier_lookup,
         size_t identifier_bind_size,
         const QueryTreeNodePtr & compound_expression,
         String compound_expression_source,
@@ -238,13 +238,10 @@ private:
         const ContextPtr & context,
         const StoragePtr & replaced_storage);
 
-    /// Case-insensitive fallback for a one- or two-part table identifier whose exact lookup missed
-    /// (`enable_case_insensitive_identifiers`). Resolves the real database and table names ignoring case and
-    /// resolves by the real name, so `StorageID`, access checks and the UUID path stay as in the exact lookup.
-    /// Throws `AMBIGUOUS_IDENTIFIER` when several visible tables differ only in case. Returns an empty pointer
-    /// when nothing matches.
+    /// The only visible table whose name is equal ignoring case; `database_names`, if not empty, are the real names of its database.
     static std::shared_ptr<TableNode> tryResolveTableIdentifierCaseInsensitive(
         const Identifier & table_identifier,
+        VectorWithMemoryTracking<String> database_names,
         const ContextPtr & context,
         const StoragePtr & replaced_storage);
 

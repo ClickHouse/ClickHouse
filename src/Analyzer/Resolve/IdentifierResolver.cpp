@@ -330,21 +330,18 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
             table_identifier.getFullName());
 
     std::shared_ptr<TableNode> result;
+    /// Real names of the database, if it is not found as written.
+    VectorWithMemoryTracking<String> database_names;
     if (!table_identifier.isCompound())
     {
         result = tryResolveTableIdentifier("", table_identifier[0], context, replaced_storage);
     }
     else if (!allow_table_namespaces)
     {
-        /// Resolving a non-existent database throws `UNKNOWN_DATABASE` in its UUID lookup, which would preempt
-        /// the case-insensitive fallback. Skip the exact lookup only when a case variant of the database exists
-        /// for the fallback to find; when the database matches nothing at all, run the exact lookup so the same
-        /// `UNKNOWN_DATABASE` (with its hint) is reported as with the setting off. The extra catalog lookup is
-        /// confined to the setting-on path and, for an existing database (exact hit), is a single cheap probe.
-        const bool use_fallback_for_database = allow_case_insensitive_fallback
-            && !DatabaseCatalog::instance().isDatabaseExist(table_identifier[0])
-            && !DatabaseCatalog::instance().getDatabaseNamesCaseInsensitive(table_identifier[0]).empty();
-        if (!use_fallback_for_database)
+        /// The lookup as written throws `UNKNOWN_DATABASE` for a database that exists only in another case.
+        if (allow_case_insensitive_fallback && !DatabaseCatalog::instance().isDatabaseExist(table_identifier[0]))
+            database_names = DatabaseCatalog::instance().getDatabaseNamesCaseInsensitive(table_identifier[0]);
+        if (database_names.empty())
             result = tryResolveTableIdentifier(table_identifier[0], table_identifier[1], context, replaced_storage);
     }
     else
@@ -380,9 +377,9 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
         result = current_database_result ? std::move(current_database_result) : std::move(specified_database_result);
     }
 
-    /// The exact lookup missed: try a case-insensitive catalog scan. Table namespace paths keep the exact lookup.
+    /// Table paths (`enable_table_namespaces`) are looked up only as written.
     if (!result && allow_case_insensitive_fallback && !allow_table_namespaces)
-        result = tryResolveTableIdentifierCaseInsensitive(table_identifier, context, replaced_storage);
+        result = tryResolveTableIdentifierCaseInsensitive(table_identifier, std::move(database_names), context, replaced_storage);
 
     /// The standard check reports the table-level requirement without naming any column.
     if (result && !isTableMetadataVisible(*result, context))
@@ -392,6 +389,7 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
 
 std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifierCaseInsensitive(
     const Identifier & table_identifier,
+    VectorWithMemoryTracking<String> database_names,
     const ContextPtr & context,
     const StoragePtr & replaced_storage)
 {
@@ -424,12 +422,9 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifierCaseInse
         const String & database_part = table_identifier[0];
         const String & table_part = table_identifier[1];
 
-        /// Real database names: the exact name when it exists, otherwise every name equal ignoring case.
-        VectorWithMemoryTracking<String> database_names;
-        if (catalog.isDatabaseExist(database_part))
+        /// The database exists as written.
+        if (database_names.empty())
             database_names.push_back(database_part);
-        else
-            database_names = catalog.getDatabaseNamesCaseInsensitive(database_part);
 
         for (const auto & database_name : database_names)
             for (const auto & name : catalog.getTableNamesCaseInsensitive(database_name, table_part, context))
@@ -730,13 +725,15 @@ std::pair<String, String> IdentifierResolver::tryGetTableNameHint(const Identifi
 
 /// Resolve identifier from compound expression
 /// If identifier cannot be resolved throw exception or return nullptr if can_be_not_found is true
-QueryTreeNodePtr IdentifierResolver::tryResolveIdentifierFromCompoundExpression(const Identifier & expression_identifier,
+QueryTreeNodePtr IdentifierResolver::tryResolveIdentifierFromCompoundExpression(const IdentifierLookup & identifier_lookup,
     size_t identifier_bind_size,
     const QueryTreeNodePtr & compound_expression,
     String compound_expression_source,
     IdentifierResolveScope & scope,
     bool can_be_not_found)
 {
+    const auto & expression_identifier = identifier_lookup.identifier;
+
     Identifier compound_expression_identifier;
     for (size_t i = 0; i < identifier_bind_size; ++i)
         compound_expression_identifier.push_back(expression_identifier[i]);
@@ -745,28 +742,33 @@ QueryTreeNodePtr IdentifierResolver::tryResolveIdentifierFromCompoundExpression(
     nested_path.popFirst(identifier_bind_size);
 
     auto expression_type = compound_expression->getResultType();
+    String nested_path_name(nested_path.getFullName());
 
-    if (!expression_type->hasSubcolumn(nested_path.getFullName()))
+    if (scope.isCaseInsensitiveIdentifiersEnabled())
     {
-        if (can_be_not_found)
-            return {};
-
-        /// A static subcolumn of a compound alias / expression argument whose path differs only in case,
-        /// see `enable_case_insensitive_identifiers`. Storage-column subcolumns are handled by the fallback in
-        /// `resolveExpressionNode`. Table function arguments are not lower-cased, so their paths match as written.
-        if (scope.isCaseInsensitiveIdentifiersEnabled())
+        if (auto dynamic_path = CaseInsensitiveResolution::respellDynamicSubcolumnPath(identifier_lookup, identifier_bind_size, expression_type))
         {
-            auto nested_paths = CaseInsensitiveResolution::collectSubcolumnCandidates(expression_type, nested_path.getFullName());
-            if (nested_paths.size() == 1)
-                return wrapExpressionNodeInSubcolumn(compound_expression, nested_paths.front(), scope.context);
-
+            nested_path_name = std::move(*dynamic_path);
+        }
+        else if (!expression_type->hasSubcolumn(nested_path_name))
+        {
+            auto nested_paths = CaseInsensitiveResolution::collectSubcolumnCandidates(expression_type, nested_path_name);
             if (nested_paths.size() > 1)
             {
                 for (auto & path : nested_paths)
                     path = compound_expression_identifier.getFullName() + "." + path;
                 CaseInsensitiveResolution::throwAmbiguousIdentifier(expression_identifier.getFullName(), std::move(nested_paths), scope);
             }
+
+            if (!nested_paths.empty())
+                nested_path_name = std::move(nested_paths.front());
         }
+    }
+
+    if (!expression_type->hasSubcolumn(nested_path_name))
+    {
+        if (can_be_not_found)
+            return {};
 
         std::unordered_set<Identifier> valid_identifiers;
         TypoCorrection::collectCompoundExpressionValidIdentifiers(
@@ -796,7 +798,7 @@ QueryTreeNodePtr IdentifierResolver::tryResolveIdentifierFromCompoundExpression(
             scope.scope_node->formatASTForErrorMessage());
     }
 
-    return wrapExpressionNodeInSubcolumn(compound_expression, std::string(nested_path.getFullName()), scope.context);
+    return wrapExpressionNodeInSubcolumn(compound_expression, nested_path_name, scope.context);
 }
 
 /** Resolve identifier from expression arguments.
@@ -844,7 +846,7 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromExpressionAr
 
     if (!resolve_full_identifier && identifier_lookup.identifier.isCompound() && identifier_lookup.isExpressionLookup())
     {
-        if (auto resolved_identifier = tryResolveIdentifierFromCompoundExpression(identifier_lookup.identifier, 1 /*identifier_bind_size*/, it->second, {}, scope))
+        if (auto resolved_identifier = tryResolveIdentifierFromCompoundExpression(identifier_lookup, 1 /*identifier_bind_size*/, it->second, {}, scope))
             return { .resolved_identifier = resolved_identifier, .resolve_place = IdentifierResolvePlace::EXPRESSION_ARGUMENTS };
         return {};
     }
@@ -1106,23 +1108,30 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromStorage(
         */
 
     QueryTreeNodePtr result_expression;
+    std::optional<CaseInsensitiveResolution::DynamicSubcolumn> dynamic_subcolumn;
 
     const auto & identifier_full_name = identifier_without_column_qualifier.getFullName();
 
-    if (auto column_node = table_expression_data.tryGetColumnNode(identifier_full_name))
+    /// A dynamic path is read as the query spells it, and the identifier is lower-cased.
+    if (identifier_without_column_qualifier.isCompound() && scope.isCaseInsensitiveIdentifiersEnabled())
+        dynamic_subcolumn = CaseInsensitiveResolution::tryGetDynamicSubcolumn(
+            identifier_lookup, identifier_column_qualifier_parts, table_expression_data);
+    const auto & subcolumn_full_name = dynamic_subcolumn ? dynamic_subcolumn->name : identifier_full_name;
+
+    if (auto column_node = table_expression_data.tryGetColumnNode(subcolumn_full_name))
     {
         result_expression = std::move(column_node);
     }
     /// Check if it's a subcolumn
     else
     {
-        if (auto subcolumn_info = table_expression_data.tryGetSubcolumnInfo(identifier_full_name))
+        if (auto subcolumn_info = table_expression_data.tryGetSubcolumnInfo(subcolumn_full_name))
         {
             /// Don't read subcolumn of aliases directly, only using getSubcolumn,
             /// because aliases don't have real subcolumns, they should be extracted
             /// after alias expression evaluation.
             if (table_expression_data.supports_subcolumns && !subcolumn_info->column_node->hasExpression())
-                result_expression = std::make_shared<ColumnNode>(NameAndTypePair{identifier_full_name, subcolumn_info->subcolumn_type}, subcolumn_info->column_node->getColumnSource());
+                result_expression = std::make_shared<ColumnNode>(NameAndTypePair{subcolumn_full_name, subcolumn_info->subcolumn_type}, subcolumn_info->column_node->getColumnSource());
             else
                 result_expression = wrapExpressionNodeInSubcolumn(subcolumn_info->column_node, String(subcolumn_info->subcolumn_name), scope.context);
         }
@@ -1178,6 +1187,17 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromStorage(
     }
 
     auto qualified_identifier_full_name = qualified_identifier.getFullName();
+
+    /// An identifier of the query names the result as the query spells it: lower-cased and with its qualifier, apart from a dynamic path.
+    if (identifier_lookup.spelling_corrected && CaseInsensitiveResolution::tryGetWrittenParts(identifier_lookup))
+        qualified_identifier_full_name = toLowerCopyASCII(identifier.getFullName());
+    if (dynamic_subcolumn)
+    {
+        size_t path_size = dynamic_subcolumn->dynamic_path_size;
+        qualified_identifier_full_name.replace(
+            qualified_identifier_full_name.size() - path_size, path_size, dynamic_subcolumn->name, dynamic_subcolumn->name.size() - path_size, path_size);
+    }
+
     node_to_projection_name.emplace(result_expression, std::move(qualified_identifier_full_name));
     // std::cerr << "resolved from storage : " << qualified_identifier.getFullName() << " as " << result_expression->dumpTree() << std::endl;
 
@@ -2964,7 +2984,7 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromArrayJoin(co
 
         /// Resolve subcolumns. Example : SELECT x.y.z FROM tab ARRAY JOIN arr AS x
         auto compound_expr = tryResolveIdentifierFromCompoundExpression(
-            identifier_lookup.identifier,
+            identifier_lookup,
             identifier_lookup.identifier.getPartsSize() - identifier_view.getPartsSize() /*identifier_bind_size*/,
             array_join_column,
             {} /* compound_expression_source */,

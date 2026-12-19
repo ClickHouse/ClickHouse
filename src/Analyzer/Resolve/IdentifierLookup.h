@@ -54,6 +54,9 @@ struct IdentifierLookup
     /// Participates in comparison and hashing because it changes the outcome of a lookup.
     bool allow_ambiguous_join_tree_identifier = false;
 
+    /// The identifier is a real name found ignoring case (`enable_case_insensitive_identifiers`); the query spells it lower-cased.
+    bool spelling_corrected = false;
+
     [[nodiscard]] bool isExpressionLookup() const
     {
         return lookup_context == IdentifierLookupContext::EXPRESSION;

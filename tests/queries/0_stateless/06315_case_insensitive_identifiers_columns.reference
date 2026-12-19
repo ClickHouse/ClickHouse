@@ -23,10 +23,11 @@ point.x	point.y
 -- expression alias in another case
 2	3	4
 6
--- JSON path keeps no case (lowered, no fallback)
-lower	lower	lower
-\N	\N	Dynamic
-7
+-- JSON path is read as written
+upper	lower	\N
+7	\N	UInt32
+j.Abc	getSubcolumn(j, \'Abc\')
+7	7
 -- tuple elements
 20	20
 3	4

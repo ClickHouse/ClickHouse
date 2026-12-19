@@ -6,16 +6,21 @@
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/TableNode.h>
 
+#include <Analyzer/Resolve/IdentifierLookup.h>
 #include <Analyzer/Resolve/IdentifierResolveScope.h>
 #include <Analyzer/Resolve/IdentifierResolver.h>
 #include <Analyzer/Resolve/TableExpressionData.h>
 
 #include <Common/Exception.h>
 #include <Common/StringUtils.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeArray.h>
 #include <DataTypes/IDataType.h>
+#include <DataTypes/NestedUtils.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/MaterializedCTE.h>
+#include <Parsers/ASTIdentifier.h>
 
 #include <fmt/ranges.h>
 
@@ -58,8 +63,7 @@ String joinParts(const Parts & parts, size_t begin, size_t end)
     return result;
 }
 
-/// Appends `canonical` cut at the byte offsets of `parts[begin, end)`.
-/// `canonical` is equal to these parts joined with dots ignoring ASCII case, so the lengths are the same.
+/// Appends `canonical`, equal to `parts[begin, end)` joined with dots ignoring case, cut at the same offsets.
 void appendRespelledParts(Parts & result, const Parts & parts, size_t begin, size_t end, std::string_view canonical)
 {
     size_t offset = 0;
@@ -70,15 +74,25 @@ void appendRespelledParts(Parts & result, const Parts & parts, size_t begin, siz
     }
 }
 
-/// Spellings of the subcolumn path `parts[begin, ...)` of `type`: as written if it is a subcolumn or the type
-/// is unknown, otherwise the static subcolumns equal to it ignoring case (none if there is no such subcolumn).
-std::vector<Parts> respellSubcolumnPath(const DataTypePtr & type, const Parts & parts, size_t begin)
+/// Spellings of the subcolumn path `parts[begin, ...)` of `type`: a dynamic path as the query spells it, a static one as written or ignoring case.
+VectorWithMemoryTracking<Parts> respellSubcolumnPath(const DataTypePtr & type, const Parts & parts, const Strings * written_parts, size_t begin)
 {
-    std::vector<Parts> result;
+    VectorWithMemoryTracking<Parts> result;
 
     if (type && begin < parts.size())
     {
         auto path = joinParts(parts, begin, parts.size());
+
+        if (written_parts)
+        {
+            auto written_path = joinParts(*written_parts, begin, parts.size());
+            if (auto dynamic_path = CaseInsensitiveResolution::respellDynamicSubcolumnPath(type, path, written_path))
+            {
+                appendRespelledParts(result.emplace_back(), parts, begin, parts.size(), *dynamic_path);
+                return result;
+            }
+        }
+
         if (!type->hasSubcolumn(path))
         {
             for (const auto & subcolumn_name : CaseInsensitiveResolution::collectSubcolumnCandidates(type, path))
@@ -91,10 +105,10 @@ std::vector<Parts> respellSubcolumnPath(const DataTypePtr & type, const Parts & 
     return result;
 }
 
-/// Candidates where `parts[begin, ...)` is a column of the table expression, with `qualifier` put before it.
-/// The column is the longest prefix by parts that matches some column names.
+/// Candidates where the longest prefix of `parts[begin, ...)` that names columns is a column, with `qualifier` before it.
 void collectColumnCandidates(
     const Parts & parts,
+    const Strings * written_parts,
     size_t begin,
     const Parts & qualifier,
     const AnalysisTableExpressionData & table_expression_data,
@@ -102,13 +116,15 @@ void collectColumnCandidates(
 {
     for (size_t end = parts.size(); end > begin; --end)
     {
-        auto columns = table_expression_data.getColumnsIgnoringCase(joinParts(parts, begin, end));
-        if (columns.empty())
-            continue;
-
-        for (const auto & column : columns)
+        bool found = false;
+        for (const auto & column : table_expression_data.getColumnsIgnoringCase(joinParts(parts, begin, end)))
         {
-            for (auto & nested_path : respellSubcolumnPath(column.type, parts, end))
+            /// A subcolumn is found from its column.
+            if (table_expression_data.subcolumn_names.contains(column.name))
+                continue;
+
+            found = true;
+            for (auto & nested_path : respellSubcolumnPath(column.type, parts, written_parts, end))
             {
                 Parts candidate = qualifier;
                 appendRespelledParts(candidate, parts, begin, end, column.name);
@@ -117,12 +133,32 @@ void collectColumnCandidates(
             }
         }
 
+        if (found)
+            return;
+    }
+
+    /// The prefix of the columns of a `Nested` (`n` for `n.a`, `n.b`), see `tryResolveIdentifierAsNestedPrefix`.
+    if (begin + 1 != parts.size())
         return;
+
+    for (const auto & column : table_expression_data.column_names_and_types)
+    {
+        if (!typeid_cast<const DataTypeArray *>(column.type.get()) || table_expression_data.subcolumn_names.contains(column.name))
+            continue;
+
+        Identifier column_identifier(column.name);
+        if (column_identifier.getPartsSize() < 2 || !equalsCaseInsensitive(column_identifier[0], parts[begin]))
+            continue;
+
+        Parts candidate = qualifier;
+        candidate.push_back(column_identifier[0]);
+        candidates.emplace_back(std::move(candidate));
     }
 }
 
 void collectQualifiedColumnCandidates(
     const Parts & parts,
+    const Strings * written_parts,
     size_t qualifier_parts,
     std::string_view qualifier_name,
     const AnalysisTableExpressionData & table_expression_data,
@@ -133,30 +169,30 @@ void collectQualifiedColumnCandidates(
 
     Parts qualifier;
     appendRespelledParts(qualifier, parts, 0, qualifier_parts, qualifier_name);
-    collectColumnCandidates(parts, qualifier_parts, qualifier, table_expression_data, candidates);
+    collectColumnCandidates(parts, written_parts, qualifier_parts, qualifier, table_expression_data, candidates);
 }
 
-void collectTableExpressionCandidatesWithQualifiers(
+/// Candidates for a column of the table expression, as written or behind its alias, table name or database and table name.
+void collectTableExpressionColumnCandidates(
     const Parts & parts,
+    const Strings * written_parts,
     const TableExpressionNodePtr & table_expression_node,
     const AnalysisTableExpressionData & table_expression_data,
     bool allow_table_paths,
     Identifiers & candidates)
 {
-    collectColumnCandidates(parts, 0, {}, table_expression_data, candidates);
+    collectColumnCandidates(parts, written_parts, 0, {}, table_expression_data, candidates);
 
     if (parts.size() < 2)
         return;
 
     size_t candidates_before_qualifiers = candidates.size();
 
-    /// Aliases and CTE names are already lower-cased on both sides (the builder), so they match exactly and are not
-    /// a source of case-insensitive candidates; they are checked only to stay in step with the exact qualifier logic.
     if (table_expression_node->hasAlias())
-        collectQualifiedColumnCandidates(parts, 1, table_expression_node->getAlias(), table_expression_data, candidates);
+        collectQualifiedColumnCandidates(parts, written_parts, 1, table_expression_node->getAlias(), table_expression_data, candidates);
 
     if (const auto * table_node = table_expression_node->as<TableNode>(); table_node && table_node->isMaterializedCTE())
-        collectQualifiedColumnCandidates(parts, 1, table_node->getMaterializedCTE()->cte_name, table_expression_data, candidates);
+        collectQualifiedColumnCandidates(parts, written_parts, 1, table_node->getMaterializedCTE()->cte_name, table_expression_data, candidates);
 
     /// The alias and the table name qualify the same columns, so one of them is enough.
     if (candidates.size() != candidates_before_qualifiers)
@@ -170,15 +206,33 @@ void collectTableExpressionCandidatesWithQualifiers(
     /// A table path (`ns.t`) takes several parts, see `numberOfPartsMatchingTableName`.
     size_t max_table_name_parts = allow_table_paths ? parts.size() - 1 : 1;
     for (size_t table_name_parts = 1; table_name_parts <= max_table_name_parts; ++table_name_parts)
-        collectQualifiedColumnCandidates(parts, table_name_parts, table_name, table_expression_data, candidates);
+        collectQualifiedColumnCandidates(parts, written_parts, table_name_parts, table_name, table_expression_data, candidates);
 
-    /// The database name is matched ignoring case too (the written qualifier was lower-cased).
     if (database_name.empty() || !equalsCaseInsensitive(parts[0], database_name))
         return;
 
     auto database_and_table_name = database_name + "." + table_name;
     for (size_t table_name_parts = 1; table_name_parts <= max_table_name_parts; ++table_name_parts)
-        collectQualifiedColumnCandidates(parts, 1 + table_name_parts, database_and_table_name, table_expression_data, candidates);
+        collectQualifiedColumnCandidates(parts, written_parts, 1 + table_name_parts, database_and_table_name, table_expression_data, candidates);
+}
+
+/// Candidates for the name of the table expression: its table name, or database and table name.
+void collectTableExpressionNameCandidates(
+    const Identifier & identifier,
+    const AnalysisTableExpressionData & table_expression_data,
+    Identifiers & candidates)
+{
+    const auto & table_name = table_expression_data.table_name;
+    const auto & database_name = table_expression_data.database_name;
+    if (table_name.empty())
+        return;
+
+    /// Table paths (`enable_table_namespaces`) are matched only as written.
+    const auto & parts = identifier.getParts();
+    if (parts.size() == 1 && equalsCaseInsensitive(parts[0], table_name))
+        candidates.emplace_back(Parts{table_name});
+    else if (parts.size() == 2 && equalsCaseInsensitive(parts[0], database_name) && equalsCaseInsensitive(parts[1], table_name))
+        candidates.emplace_back(Parts{database_name, table_name});
 }
 
 /// Collects the leaf table expressions of a subtree of the join tree.
@@ -215,57 +269,35 @@ void collectJoinTreeTableExpressions(const QueryTreeNodePtr & join_tree_node, Qu
     }
 }
 
-void finalizeCandidates(const Identifier & identifier, Identifiers & candidates)
-{
-    std::erase(candidates, identifier);
-    std::ranges::sort(candidates, {}, &Identifier::getFullName);
-    auto duplicates = std::ranges::unique(candidates);
-    candidates.erase(duplicates.begin(), duplicates.end());
 }
 
-}
-
-Identifiers CaseInsensitiveResolution::collectScopeCandidates(const Identifier & identifier, const IdentifierResolveScope & scope)
+Identifiers CaseInsensitiveResolution::collectJoinTreeCandidates(const IdentifierLookup & identifier_lookup, const IdentifierResolveScope & scope)
 {
-    const auto & parts = identifier.getParts();
-    if (parts.empty())
+    if (scope.expression_join_tree_node)
+        return collectJoinTreeCandidates(identifier_lookup, scope.expression_join_tree_node, scope);
+
+    const auto * query_scope_node = scope.scope_node->as<QueryNode>();
+    if (!query_scope_node || !query_scope_node->getJoinTreeNode())
         return {};
 
-    for (const auto * current_scope = &scope; current_scope; current_scope = current_scope->parent_scope)
-    {
-        Identifiers candidates;
-
-        bool allow_table_paths = current_scope->context->getSettingsRef()[Setting::enable_table_namespaces];
-        for (const auto & [table_expression_node, table_expression_data] : current_scope->table_expression_node_to_data)
-        {
-            if (IdentifierResolver::isTableExpressionHiddenBySemiAntiJoin(table_expression_node.get(), *current_scope))
-                continue;
-
-            collectTableExpressionCandidatesWithQualifiers(
-                parts, table_expression_node, table_expression_data, allow_table_paths, candidates);
-        }
-
-        finalizeCandidates(identifier, candidates);
-        if (!candidates.empty())
-            return candidates;
-    }
-
-    return {};
+    return collectJoinTreeCandidates(identifier_lookup, query_scope_node->getJoinTreeNode(), scope);
 }
 
 Identifiers CaseInsensitiveResolution::collectJoinTreeCandidates(
-    const Identifier & identifier,
+    const IdentifierLookup & identifier_lookup,
     const QueryTreeNodePtr & join_tree_node,
     const IdentifierResolveScope & scope)
 {
+    const auto & identifier = identifier_lookup.identifier;
     const auto & parts = identifier.getParts();
-    if (parts.empty())
+    if (parts.empty() || identifier_lookup.isFunctionLookup())
         return {};
 
     Identifiers candidates;
     QueryTreeNodes table_expressions;
     collectJoinTreeTableExpressions(join_tree_node, table_expressions);
 
+    const auto * written_parts = tryGetWrittenParts(identifier_lookup);
     bool allow_table_paths = scope.context->getSettingsRef()[Setting::enable_table_namespaces];
     for (const auto & table_expression : table_expressions)
     {
@@ -273,101 +305,31 @@ Identifiers CaseInsensitiveResolution::collectJoinTreeCandidates(
         if (!table_expression_node)
             continue;
 
+        /// Not initialized yet, or being resolved: the lookup as written does not see it either.
         auto table_expression_data_it = scope.table_expression_node_to_data.find(table_expression_node);
-        if (table_expression_data_it == scope.table_expression_node_to_data.end())
+        if (table_expression_data_it == scope.table_expression_node_to_data.end()
+            || scope.table_expressions_in_resolve_process.contains(table_expression.get()))
             continue;
 
         if (IdentifierResolver::isTableExpressionHiddenBySemiAntiJoin(table_expression.get(), scope))
             continue;
 
-        collectTableExpressionCandidatesWithQualifiers(
-            parts, table_expression_node, table_expression_data_it->second, allow_table_paths, candidates);
+        if (identifier_lookup.isTableExpressionLookup())
+            collectTableExpressionNameCandidates(identifier, table_expression_data_it->second, candidates);
+        else
+            collectTableExpressionColumnCandidates(
+                parts, written_parts, table_expression_node, table_expression_data_it->second, allow_table_paths, candidates);
     }
 
-    finalizeCandidates(identifier, candidates);
+    std::erase(candidates, identifier);
+    std::ranges::sort(candidates, {}, &Identifier::getFullName);
+    auto duplicates = std::ranges::unique(candidates);
+    candidates.erase(duplicates.begin(), duplicates.end());
     return candidates;
 }
 
-Identifiers CaseInsensitiveResolution::collectTableExpressionNameCandidates(
-    const Identifier & identifier,
-    const IdentifierResolveScope & scope,
-    bool check_cte,
-    bool check_join_tree)
-{
-    auto full_name = identifier.getFullName();
-    bool check_aliases = true;
-
-    for (const auto * current_scope = &scope; current_scope; current_scope = current_scope->parent_scope)
-    {
-        Identifiers candidates;
-        auto add_candidate = [&](std::string_view name)
-        {
-            if (equalsCaseInsensitive(full_name, name))
-                candidates.emplace_back(String(name));
-        };
-
-        /// CTE names and aliases are already lower-cased on both sides, so they match exactly; checking them here
-        /// keeps the lookup order in step with the exact resolution. Only the real table name of a join-tree table
-        /// expression can differ from the (lower-cased) qualifier in case.
-        if (check_cte)
-        {
-            for (const auto & [cte_name, _] : current_scope->cte_name_to_query_node)
-                add_candidate(cte_name);
-        }
-
-        if (check_aliases)
-        {
-            for (const auto & [alias_name, _] : current_scope->aliases.alias_name_to_table_expression_node)
-                add_candidate(alias_name);
-        }
-
-        if (check_join_tree)
-        {
-            for (const auto & [table_expression_node, table_expression_data] : current_scope->table_expression_node_to_data)
-            {
-                if (IdentifierResolver::isTableExpressionHiddenBySemiAntiJoin(table_expression_node.get(), *current_scope))
-                    continue;
-
-                size_t candidates_before = candidates.size();
-
-                if (table_expression_node->hasAlias())
-                    add_candidate(table_expression_node->getAlias());
-
-                if (const auto * table_node = table_expression_node->as<TableNode>(); table_node && table_node->isMaterializedCTE())
-                    add_candidate(table_node->getMaterializedCTE()->cte_name);
-
-                /// The alias and the table name refer to the same table, so one of them is enough.
-                const auto & table_name = table_expression_data.table_name;
-                const auto & database_name = table_expression_data.database_name;
-                if (table_name.empty() || candidates.size() != candidates_before)
-                    continue;
-
-                add_candidate(table_name);
-
-                /// The database name is matched ignoring case too (the written qualifier was lower-cased).
-                if (!database_name.empty() && equalsCaseInsensitive(full_name.substr(0, database_name.size() + 1), database_name + "."))
-                    add_candidate(database_name + "." + table_name);
-            }
-        }
-
-        finalizeCandidates(identifier, candidates);
-        if (!candidates.empty())
-            return candidates;
-
-        /// From a parent of a query scope a table identifier is resolved only as a CTE,
-        /// see `QueryAnalyzer::tryResolveIdentifierInParentScopes`.
-        if (current_scope->scope_node && current_scope->scope_node->getNodeType() == QueryTreeNodeType::QUERY)
-        {
-            check_aliases = false;
-            check_join_tree = false;
-        }
-    }
-
-    return {};
-}
-
-std::optional<Identifier> CaseInsensitiveResolution::getUniqueCandidate(
-    const Identifier & identifier,
+std::optional<IdentifierLookup> CaseInsensitiveResolution::tryCorrectLookup(
+    const IdentifierLookup & identifier_lookup,
     const Identifiers & candidates,
     const IdentifierResolveScope & scope)
 {
@@ -379,10 +341,13 @@ std::optional<Identifier> CaseInsensitiveResolution::getUniqueCandidate(
         Names spellings;
         for (const auto & candidate : candidates)
             spellings.push_back(candidate.getFullName());
-        throwAmbiguousIdentifier(identifier.getFullName(), std::move(spellings), scope);
+        throwAmbiguousIdentifier(identifier_lookup.identifier.getFullName(), std::move(spellings), scope);
     }
 
-    return candidates.front();
+    auto corrected_lookup = identifier_lookup;
+    corrected_lookup.identifier = candidates.front();
+    corrected_lookup.spelling_corrected = true;
+    return corrected_lookup;
 }
 
 Names CaseInsensitiveResolution::collectSubcolumnCandidates(const DataTypePtr & type, std::string_view subcolumn_path)
@@ -412,6 +377,134 @@ void CaseInsensitiveResolution::throwAmbiguousIdentifier(
         name,
         fmt::join(spellings, ", "),
         scope.scope_node->formatASTForErrorMessage());
+}
+
+const Strings * CaseInsensitiveResolution::tryGetWrittenParts(const IdentifierLookup & identifier_lookup)
+{
+    if (!identifier_lookup.original_ast_node)
+        return nullptr;
+
+    const auto * ast_identifier = identifier_lookup.original_ast_node->as<ASTIdentifier>();
+    if (!ast_identifier)
+        return nullptr;
+
+    /// The lookup can be for another identifier than the node it comes from.
+    const auto & written_parts = ast_identifier->name_parts;
+    const auto & parts = identifier_lookup.identifier.getParts();
+    if (written_parts.size() != parts.size())
+        return nullptr;
+
+    for (size_t i = 0; i < parts.size(); ++i)
+        if (!equalsCaseInsensitive(written_parts[i], parts[i]))
+            return nullptr;
+
+    return &written_parts;
+}
+
+String CaseInsensitiveResolution::getWrittenName(const IdentifierLookup & identifier_lookup)
+{
+    if (const auto * written_parts = tryGetWrittenParts(identifier_lookup))
+        return joinParts(*written_parts, 0, written_parts->size());
+    return identifier_lookup.identifier.getFullName();
+}
+
+std::optional<String> CaseInsensitiveResolution::respellDynamicSubcolumnPath(
+    const DataTypePtr & type, std::string_view path, std::string_view written_path, size_t * dynamic_path_size)
+{
+    if (!type->hasDynamicSubcolumns() || path.size() != written_path.size())
+        return {};
+
+    size_t unused_size = 0;
+    if (!dynamic_path_size)
+        dynamic_path_size = &unused_size;
+
+    auto has_dynamic_paths = [](DataTypePtr data_type)
+    {
+        while (const auto * array_type = typeid_cast<const DataTypeArray *>(data_type.get()))
+            data_type = array_type->getNestedType();
+        WhichDataType which(data_type);
+        return which.isObject() || which.isDynamic();
+    };
+
+    if (has_dynamic_paths(type))
+    {
+        *dynamic_path_size = written_path.size();
+        return String(written_path);
+    }
+
+    /// The shortest static prefix wins: everything after it is a dynamic path.
+    for (size_t prefix_size = path.find('.'); prefix_size != std::string_view::npos; prefix_size = path.find('.', prefix_size + 1))
+    {
+        String prefix(path.substr(0, prefix_size));
+        auto prefix_type = type->tryGetSubcolumnType(prefix);
+        if (!prefix_type)
+        {
+            auto prefixes = collectSubcolumnCandidates(type, prefix);
+            if (prefixes.size() != 1)
+                continue;
+            prefix = std::move(prefixes.front());
+            prefix_type = type->tryGetSubcolumnType(prefix);
+        }
+
+        if (prefix_type && has_dynamic_paths(prefix_type))
+        {
+            *dynamic_path_size = written_path.size() - prefix_size - 1;
+            return prefix + String(written_path.substr(prefix_size));
+        }
+    }
+
+    return {};
+}
+
+bool CaseInsensitiveResolution::isSpelledDifferently(const IdentifierLookup & identifier_lookup)
+{
+    const auto * written_parts = tryGetWrittenParts(identifier_lookup);
+    return written_parts && *written_parts != identifier_lookup.identifier.getParts();
+}
+
+std::optional<String> CaseInsensitiveResolution::respellDynamicSubcolumnPath(
+    const IdentifierLookup & identifier_lookup, size_t bind_parts, const DataTypePtr & type)
+{
+    const auto * written_parts = tryGetWrittenParts(identifier_lookup);
+    if (!written_parts || bind_parts >= written_parts->size())
+        return {};
+
+    const auto & parts = identifier_lookup.identifier.getParts();
+    return respellDynamicSubcolumnPath(type, joinParts(parts, bind_parts, parts.size()), joinParts(*written_parts, bind_parts, parts.size()));
+}
+
+std::optional<CaseInsensitiveResolution::DynamicSubcolumn> CaseInsensitiveResolution::tryGetDynamicSubcolumn(
+    const IdentifierLookup & identifier_lookup,
+    size_t qualifier_parts,
+    const AnalysisTableExpressionData & table_expression_data)
+{
+    const auto * written_parts = tryGetWrittenParts(identifier_lookup);
+    if (!written_parts)
+        return {};
+
+    const auto & parts = identifier_lookup.identifier.getParts();
+    auto name = joinParts(parts, qualifier_parts, parts.size());
+    auto written_name = joinParts(*written_parts, qualifier_parts, parts.size());
+
+    const auto & column_node_map = table_expression_data.getColumnNodeMap();
+    for (auto [column_name, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(name))
+    {
+        auto column_node_it = column_node_map.find(column_name);
+        if (column_node_it == column_node_map.end())
+            continue;
+
+        size_t dynamic_path_size = 0;
+        const auto & column_type = column_node_it->second->getResultType();
+        auto written_subcolumn_name = std::string_view(written_name).substr(column_name.size() + 1);
+        if (auto path = respellDynamicSubcolumnPath(column_type, subcolumn_name, written_subcolumn_name, &dynamic_path_size))
+            return DynamicSubcolumn{.name = String(column_name) + "." + *path, .dynamic_path_size = dynamic_path_size};
+
+        /// This is the column that the lookup of the subcolumn takes.
+        if (column_type->tryGetSubcolumnType(subcolumn_name))
+            return {};
+    }
+
+    return {};
 }
 
 }

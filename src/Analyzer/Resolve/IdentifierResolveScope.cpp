@@ -71,11 +71,10 @@ IdentifierResolveScope::IdentifierResolveScope(QueryTreeNodePtr scope_node_, Ide
 
 bool IdentifierResolveScope::isCaseInsensitiveIdentifiersEnabled() const
 {
-    /// Stored SQL is analyzed again by other users and in the background, where the setting may be off.
-    /// A secondary (shard / parallel-replica) query is read as written, see `isCaseInsensitiveIdentifiersSettingActive`.
-    return allow_compound_table_identifier_qualification
-        && context->isCompoundTableIdentifierQualificationAllowed()
-        && isCaseInsensitiveIdentifiersSettingActive(context);
+    /// Off for stored SQL, which is analyzed again by other users and in the background, and for a secondary query.
+    return isCaseInsensitiveIdentifiersSettingActive(context)
+        && allow_compound_table_identifier_qualification
+        && context->isCompoundTableIdentifierQualificationAllowed();
 }
 
 [[maybe_unused]] const IdentifierResolveScope * IdentifierResolveScope::getNearestQueryScope() const
@@ -211,6 +210,10 @@ bool IdentifierResolveScope::canCacheIdentifier(
     if (lookup.isTableExpressionLookup())
         return false;
 
+    /// A dynamic path is read as the query spells it, and the key of the cache is lower-cased.
+    if (lookup.identifier.isCompound() && isCaseInsensitiveIdentifiersEnabled() && CaseInsensitiveResolution::isSpelledDifferently(lookup))
+        return false;
+
     /// Cannot use cache when the resolve context differs from the default — a cached
     /// result from a permissive lookup must not be reused in a stricter context that
     /// disables CTE, database catalog, niladic function, or other resolution paths.
@@ -280,6 +283,11 @@ void IdentifierResolveScope::tryCacheIdentifier(
     const IdentifierResolveContext & resolve_context)
 {
     if (!canCacheIdentifier(lookup, resolve_context))
+        return;
+
+    /// The name of a niladic function is taken as the query spells it, and the key of the cache is lower-cased.
+    if (result.resolve_place == IdentifierResolvePlace::NILADIC_FUNCTION
+        && isCaseInsensitiveIdentifiersEnabled() && CaseInsensitiveResolution::isSpelledDifferently(lookup))
         return;
 
     /// Don't cache a result whose subtree contains a `nullable_group_by_keys` node.

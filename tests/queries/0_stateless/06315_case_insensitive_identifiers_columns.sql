@@ -107,12 +107,11 @@ SELECT '-- expression alias in another case';
 SELECT ID + 1 AS next, next + 1 AS a, NEXT + 2 AS b FROM t_ci;
 WITH 5 AS five SELECT five + Id AS c FROM t_ci;
 
-SELECT '-- JSON path keeps no case (lowered, no fallback)';
+SELECT '-- JSON path is read as written';
 SELECT j.Key, j.key, j.KEY FROM t_ci;
--- A typed JSON path is lowered too: `j.Abc` reads the absent lower-case path `abc` and returns NULL, not the typed element.
+-- A typed path too: `j.Abc` is the typed element, `j.abc` is another (absent) path.
 SELECT j.Abc, j.abc, toTypeName(j.Abc) FROM t_ci_json;
--- To read a path with upper-case letters while the setting is on, pass it as a string to getSubcolumn.
-SELECT getSubcolumn(j, 'Abc') FROM t_ci_json;
+SELECT J.Abc, getSubcolumn(j, 'Abc') FROM t_ci_json FORMAT TSVWithNames;
 
 SELECT '-- tuple elements';
 SELECT tup.Aa, tup.aa FROM t_ci;

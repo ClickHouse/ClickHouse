@@ -2,6 +2,7 @@
 
 #include <Analyzer/IQueryTreeNode.h>
 #include <Analyzer/Identifier.h>
+#include <Analyzer/Resolve/IdentifierLookup.h>
 #include <Common/StringUtils.h>
 #include <Core/Names.h>
 #include <DataTypes/DataTypePtr_fwd.h>
@@ -15,50 +16,30 @@ namespace DB
 {
 
 struct IdentifierResolveScope;
+struct AnalysisTableExpressionData;
 
-/// The `enable_case_insensitive_identifiers` feature as both the builder and the resolver gate it: the setting is
-/// on AND the query is not a secondary query. A secondary query (a shard or parallel-replica leg of a distributed
-/// query) is read as written, because the initiator has already resolved and lower-cased the names; lower-casing
-/// again on the shard would make its result names disagree with what the initiator expects. The setting bool is
-/// checked first, so with the setting off this is a single bool read and nothing else changes.
+/// `enable_case_insensitive_identifiers` is on and the query is not a secondary one, whose names the initiator has resolved.
 bool isCaseInsensitiveIdentifiersSettingActive(const ContextPtr & context);
 
-/// Spelling correction for the setting `enable_case_insensitive_identifiers`. Used only after exact resolution failed.
-/// Every identifier reaching the resolver is already ASCII-lower-cased (the builder), so these helpers compare a
-/// lower-case lookup name against the real, stored names of columns, subcolumns and table / database qualifiers, and
-/// return the real spelling to resolve with. Query-internal names (aliases, CTE names, windows, lambda arguments) are
-/// lower-cased on both sides and resolve exactly, so they are not considered here.
+/// With `enable_case_insensitive_identifiers` identifiers are lower-cased: finds the real names equal to one that is not found as written.
 struct CaseInsensitiveResolution
 {
-    /// Spellings of `identifier` that name a column of the nearest scope that has any (walking parent scopes for
-    /// correlated columns), comparing names ignoring ASCII case. Sorted, unique, without `identifier` itself. The
-    /// parts after the matched column are kept as written unless they match a static subcolumn of its type ignoring
-    /// case. A `USING` column replaces the columns it is made of.
-    static Identifiers collectScopeCandidates(const Identifier & identifier, const IdentifierResolveScope & scope);
+    /// Real spellings of the identifier in the join tree of `scope` (columns with subcolumns, or tables for a table lookup), without itself.
+    static Identifiers collectJoinTreeCandidates(const IdentifierLookup & identifier_lookup, const IdentifierResolveScope & scope);
 
-    /// The same for the columns of one subtree of the join tree, for example a side of JOIN (`USING`).
+    /// The same for one subtree of the join tree, for example a side of JOIN.
     static Identifiers collectJoinTreeCandidates(
-        const Identifier & identifier,
+        const IdentifierLookup & identifier_lookup,
         const QueryTreeNodePtr & join_tree_node,
         const IdentifierResolveScope & scope);
 
-    /// Spellings of `identifier` that name a table expression of the nearest scope that has any: a CTE, an alias or a
-    /// table of the join tree. Names from the database catalog are not considered (that fallback lives in
-    /// `IdentifierResolver::tryResolveTableIdentifierCaseInsensitive`).
-    static Identifiers collectTableExpressionNameCandidates(
-        const Identifier & identifier,
-        const IdentifierResolveScope & scope,
-        bool check_cte,
-        bool check_join_tree);
-
-    /// The only candidate, if there is one. Throws `AMBIGUOUS_IDENTIFIER` if there are several.
-    static std::optional<Identifier> getUniqueCandidate(
-        const Identifier & identifier,
+    /// The lookup for the only candidate, if there is one. Throws `AMBIGUOUS_IDENTIFIER` if there are several.
+    static std::optional<IdentifierLookup> tryCorrectLookup(
+        const IdentifierLookup & identifier_lookup,
         const Identifiers & candidates,
         const IdentifierResolveScope & scope);
 
-    /// The only name of `names` equal to `name` ignoring ASCII case, if there is one.
-    /// Throws `AMBIGUOUS_IDENTIFIER` if there are several distinct names.
+    /// The only name of `names` equal to `name` ignoring ASCII case; throws `AMBIGUOUS_IDENTIFIER` for several distinct ones.
     template <typename Range, typename Projection = std::identity>
     static std::optional<String> findUniqueNameIgnoringCase(
         std::string_view name,
@@ -83,6 +64,37 @@ struct CaseInsensitiveResolution
 
     /// Static subcolumn names of `type` equal to `subcolumn_path` ignoring ASCII case. Sorted, unique.
     static Names collectSubcolumnCandidates(const DataTypePtr & type, std::string_view subcolumn_path);
+
+    /// The parts of the identifier as the query spells them, if the lookup knows the identifier of the query.
+    static const Strings * tryGetWrittenParts(const IdentifierLookup & identifier_lookup);
+
+    /// The identifier of the lookup as the query spells it: a function name is looked up as written.
+    static String getWrittenName(const IdentifierLookup & identifier_lookup);
+
+    /// The query spells the identifier in another case than the lookup, so the result can depend on that spelling.
+    static bool isSpelledDifferently(const IdentifierLookup & identifier_lookup);
+
+    /// If a prefix of `path` (found as written or ignoring case) has dynamic paths in `type`: the path with the rest taken from `written_path`.
+    static std::optional<String> respellDynamicSubcolumnPath(
+        const DataTypePtr & type, std::string_view path, std::string_view written_path, size_t * dynamic_path_size = nullptr);
+
+    /// The same for the path of the lookup after its first `bind_parts` parts.
+    static std::optional<String> respellDynamicSubcolumnPath(
+        const IdentifierLookup & identifier_lookup, size_t bind_parts, const DataTypePtr & type);
+
+    struct DynamicSubcolumn
+    {
+        /// The column with its subcolumn, where the dynamic path is as the query spells it.
+        String name;
+        /// The size of that dynamic path at the end of `name`.
+        size_t dynamic_path_size = 0;
+    };
+
+    /// The subcolumn with a dynamic path that the lookup names after its first `qualifier_parts` parts, if it names one.
+    static std::optional<DynamicSubcolumn> tryGetDynamicSubcolumn(
+        const IdentifierLookup & identifier_lookup,
+        size_t qualifier_parts,
+        const AnalysisTableExpressionData & table_expression_data);
 
     [[noreturn]] static void throwAmbiguousIdentifier(
         std::string_view name,

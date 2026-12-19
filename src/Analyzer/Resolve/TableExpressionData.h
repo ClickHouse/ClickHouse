@@ -3,6 +3,8 @@
 #include <IO/Operators.h>
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/Identifier.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <DataTypes/NestedUtils.h>
 
 namespace DB
@@ -82,8 +84,7 @@ struct AnalysisTableExpressionData
     /// it inline (used for subquery / union projection lists, which are typically small).
     ColumnNameToColumnNodeMap & emplaceColumnNodeMap() const;
 
-    /// Columns from `column_names_and_types` whose names equal `column_name` ignoring ASCII case.
-    /// For the `enable_case_insensitive_identifiers` fallback; the lowercase index is built on first use.
+    /// Columns whose names are equal to `column_name` ignoring ASCII case; builds the lower-case index on first use.
     NamesAndTypes getColumnsIgnoringCase(std::string_view column_name) const;
 
     bool hasFullIdentifierName(IdentifierView identifier_view) const
@@ -168,7 +169,7 @@ struct AnalysisTableExpressionData
 private:
     mutable std::optional<ColumnNameToColumnNodeMap> column_name_to_column_node;
     /// ASCII-lowercased column name to positions in `column_names_and_types`. Built on first `getColumnsIgnoringCase`.
-    mutable std::optional<std::unordered_map<std::string, std::vector<size_t>>> lowercase_column_name_to_positions;
+    mutable std::optional<UnorderedMapWithMemoryTracking<std::string, VectorWithMemoryTracking<size_t>>> lowercase_column_name_to_positions;
     ColumnNodeMapPopulator populate_column_node_map;
     AliasColumnResolver resolve_alias_column;
     /// Names of ALIAS columns, which were not requested from this object yet.
