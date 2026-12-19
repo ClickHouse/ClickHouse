@@ -8,6 +8,7 @@
 #include <Columns/ColumnTuple.h>
 #include <Common/ProfileEvents.h>
 #include <Common/logger_useful.h>
+#include <Common/quoteString.h>
 #include <Common/saturatedDuration.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeArray.h>
@@ -38,6 +39,7 @@
 namespace ProfileEvents
 {
     extern const Event PrometheusRemoteWriteDroppedExemplars;
+    extern const Event PrometheusRemoteWriteSkippedSeries;
 }
 
 namespace DB
@@ -76,6 +78,38 @@ std::string_view metricTypeToString(prometheus::MetricMetadata::MetricType metri
         default: break;
     }
     return "";
+}
+
+/// Formats labels like Prometheus does, for example {job="a", instance="b"}.
+String formatLabels(const google::protobuf::RepeatedPtrField<prometheus::Label> & labels)
+{
+    String res = "{";
+    for (const auto & label : labels)
+    {
+        if (res.size() > 1)
+            res += ", ";
+        res += label.name() + "=" + doubleQuoteString(label.value());
+    }
+    return res + "}";
+}
+
+/// Returns false for labels `TimeSeriesSink` would reject: an empty name, or one name with two values.
+bool hasValidLabels(
+    const google::protobuf::RepeatedPtrField<prometheus::Label> & labels,
+    std::vector<std::pair<std::string_view, std::string_view>> & sorted_labels)
+{
+    sorted_labels.clear();
+    for (const auto & label : labels)
+    {
+        if (label.name().empty())
+            return false;
+        if (!label.value().empty())
+            sorted_labels.emplace_back(label.name(), label.value());
+    }
+    std::sort(sorted_labels.begin(), sorted_labels.end());
+    sorted_labels.erase(std::unique(sorted_labels.begin(), sorted_labels.end()), sorted_labels.end());
+    return std::adjacent_find(sorted_labels.begin(), sorted_labels.end(), [](const auto & left, const auto & right)
+        { return left.first == right.first; }) == sorted_labels.end();
 }
 
 Block makeTimeSeriesBlock(
@@ -242,14 +276,33 @@ Block makeBlock(
 /// nothing to read. That is a series with histograms only when the table stores no histograms (a version before
 /// `TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS`, see `dropPrometheusHistograms`), or a series sent without any sample.
 std::vector<const prometheus::TimeSeries *> selectTimeSeriesToWrite(
-    const google::protobuf::RepeatedPtrField<prometheus::TimeSeries> & time_series, bool store_histograms)
+    const google::protobuf::RepeatedPtrField<prometheus::TimeSeries> & time_series,
+    bool store_histograms,
+    size_t & num_skipped_series,
+    String & first_skipped_labels)
 {
     std::vector<const prometheus::TimeSeries *> selected;
     selected.reserve(time_series.size());
+    std::vector<std::pair<std::string_view, std::string_view>> sorted_labels;
     for (const auto & element : time_series)
     {
-        if (element.samples_size() || (store_histograms && element.histograms_size()))
-            selected.push_back(&element);
+        if (!element.samples_size() && !(store_histograms && element.histograms_size()))
+            continue;
+
+        const auto & labels = element.labels();
+        const bool has_metric_name = std::any_of(labels.begin(), labels.end(), [](const auto & label)
+            { return label.name() == TimeSeriesTagNames::MetricName && !label.value().empty(); });
+
+        /// Like Prometheus, a series without a metric name or with invalid labels is skipped.
+        /// It gets no row, so dependent materialized views do not see it either.
+        if (!has_metric_name || !hasValidLabels(labels, sorted_labels))
+        {
+            if (!num_skipped_series)
+                first_skipped_labels = formatLabels(labels);
+            ++num_skipped_series;
+            continue;
+        }
+        selected.push_back(&element);
     }
     return selected;
 }
@@ -355,7 +408,9 @@ void PrometheusRemoteWriteProtocol::write(
     if (!store_histograms)
         dropPrometheusHistograms(time_series, *time_series_storage);
 
-    const auto selected_time_series = selectTimeSeriesToWrite(time_series, store_histograms);
+    size_t num_skipped_series = 0;
+    String first_skipped_labels;
+    const auto selected_time_series = selectTimeSeriesToWrite(time_series, store_histograms, num_skipped_series, first_skipped_labels);
     auto block = makeBlock(selected_time_series, metrics_metadata, *metadata, samples_column_name);
     if (store_histograms)
         appendBlock(block, makePrometheusHistogramsBlock(selected_time_series, metrics_metadata.size(), *metadata));
@@ -371,6 +426,18 @@ void PrometheusRemoteWriteProtocol::write(
         if (num_exemplars)
             ProfileEvents::increment(ProfileEvents::PrometheusRemoteWriteDroppedExemplars, num_exemplars);
     });
+
+    if (num_skipped_series)
+    {
+        ProfileEvents::increment(ProfileEvents::PrometheusRemoteWriteSkippedSeries, num_skipped_series);
+        LOG_WARNING(
+            log,
+            "{}: Skipped {} time series without a `{}` label or with invalid labels, the first one has labels {}",
+            storage_id.getNameForLogs(),
+            num_skipped_series,
+            TimeSeriesTagNames::MetricName,
+            first_skipped_labels);
+    }
 
     LOG_TRACE(
         log,
