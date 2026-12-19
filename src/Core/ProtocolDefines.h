@@ -223,6 +223,9 @@ static constexpr auto DBMS_QUERY_PLAN_SERIALIZATION_VERSION = 24;
 /// from such a peer is not deserialized. Raise it only when the releases that write a lower version are end of life,
 /// so a worker reads the plans of every supported initiator.
 static constexpr auto DBMS_MIN_SUPPORTED_QUERY_PLAN_SERIALIZATION_VERSION = 21;
+/// Release 26.8 (from 26.8.16) writes the execution limits at version 10, which later releases use for
+/// another layout, so a 26.8 peer and a peer of another release share the plan layout only up to 9.
+static constexpr auto DBMS_MAX_QUERY_PLAN_SERIALIZATION_VERSION_BETWEEN_26_8_AND_LATER = 9;
 /// The plan formats that this binary can write and read, as a bitmap: bit N is the format with the identifier N
 /// (`QueryPlanSerializationFormat`). The format is the encoding of the plan container: the header of the plan, the
 /// tree of the steps, the framing of a step and of its settings, the sets. What the steps and the settings are, and the
