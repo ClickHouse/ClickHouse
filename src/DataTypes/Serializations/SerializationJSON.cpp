@@ -1,4 +1,6 @@
 #include <Common/SipHash.h>
+#include <Common/StringUtils.h>
+#include <Common/Hex.h>
 #include <Formats/FormatSettings.h>
 #include <DataTypes/Serializations/SerializationJSON.h>
 #include <IO/WriteHelpers.h>
@@ -111,6 +113,71 @@ void writeJSONKey(std::string_view key, WriteBuffer & ostr, const FormatSettings
         writeJSONString(unescapeDotInJSONKey(String(key)), ostr, settings);
     else
         writeJSONString(key, ostr, settings);
+}
+
+/// Copies `object` to `result`, writing each escape sequence that JSON does not allow in a string as an escaped backslash
+/// followed by the same characters, so that the parser keeps the sequence as text: `\q` becomes `\\q`, and an unpaired
+/// UTF-16 surrogate such as `\udf1e` becomes `\\udf1e`. Returns false if `object` has no such sequence.
+bool escapeBadEscapeSequences(std::string_view object, String & result)
+{
+    auto is_unicode_escape = [&](size_t pos)
+    {
+        return pos + 6 <= object.size() && object[pos] == '\\' && object[pos + 1] == 'u' && isHexDigit(object[pos + 2])
+            && isHexDigit(object[pos + 3]) && isHexDigit(object[pos + 4]) && isHexDigit(object[pos + 5]);
+    };
+
+    result.clear();
+    result.reserve(object.size() + 16);
+    bool has_bad_escape_sequence = false;
+    bool in_string = false;
+    size_t pos = 0;
+    while (pos < object.size())
+    {
+        const char c = object[pos];
+        if (!in_string || c != '\\')
+        {
+            /// An escaped quote is consumed with its backslash below, so every quote seen here opens or closes a string.
+            if (c == '"')
+                in_string = !in_string;
+            result += c;
+            ++pos;
+            continue;
+        }
+
+        /// The length of the valid escape sequence at `pos`, or 0 if it is not valid.
+        size_t length = 0;
+        if (pos + 1 < object.size() && std::string_view("\"\\/bfnrt").contains(object[pos + 1]))
+        {
+            length = 2;
+        }
+        else if (is_unicode_escape(pos))
+        {
+            const UInt16 code_point = unhex4(&object[pos + 2]);
+            if (code_point < 0xD800 || code_point > 0xDFFF)
+            {
+                length = 6;
+            }
+            else if (code_point <= 0xDBFF && is_unicode_escape(pos + 6))
+            {
+                const UInt16 low_surrogate = unhex4(&object[pos + 8]);
+                if (low_surrogate >= 0xDC00 && low_surrogate <= 0xDFFF)
+                    length = 12;
+            }
+        }
+
+        if (length)
+        {
+            result.append(object.substr(pos, length));
+            pos += length;
+        }
+        else
+        {
+            result += "\\\\";
+            ++pos;
+            has_bad_escape_sequence = true;
+        }
+    }
+    return has_bad_escape_sequence;
 }
 
 }
@@ -286,7 +353,13 @@ void SerializationJSON<Parser>::deserializeObject(IColumn & column, std::string_
 {
     typename Parser::Element document;
     auto parser = parsers_pool.get([] { return new Parser; });
-    if (!parser->parse(object, document))
+    /// With `input_format_json_throw_on_bad_escape_sequence = 0`, an object that does not parse is parsed again with its bad
+    /// escape sequences kept as text, as the setting describes. An object that parses takes only the first parse.
+    String object_with_bad_escape_sequences_as_text;
+    if (!parser->parse(object, document)
+        && (settings.json.throw_on_bad_escape_sequence
+            || !escapeBadEscapeSequences(object, object_with_bad_escape_sequences_as_text)
+            || !parser->parse(object_with_bad_escape_sequences_as_text, document)))
         throw Exception(ErrorCodes::INCORRECT_DATA, "Cannot parse JSON object here: {}{}", object.substr(0, std::min(object.size(), 1000uz)), object.size() > 1000 ? "... (JSON object is too long to display as a whole)" : "");
 
     String error;
