@@ -62,6 +62,8 @@ Iceberg 테이블에서 &#39;OPTIMIZE&#39;를 명시적으로 사용할 수 있�
 
 각 세그먼트에서 SELECT 쿼리 실행 시 최대 `max_parallel_replicas`개의 레플리카를 사용합니다. 읽기는 병렬로 수행되며 동적으로 조정됩니다. 0 - 비활성화, 1 - 활성화, 실패 시 조용히 비활성화, 2 - 활성화, 실패 시 예외를 발생시킴
 
+[parallel&#95;replicas&#95;plan&#95;based](/ko/reference/settings/session-settings/parallel-replicas#parallel_replicas_plan_based)를 사용하면 레플리카는 [cluster&#95;for&#95;parallel&#95;replicas](/ko/reference/settings/session-settings/cluster#cluster_for_parallel_replicas)에 지정된 클러스터의 모든 서버에 동일한 `secret`이 설정되어 있거나, 레플리카에서 서버 설정 `process_query_plan_packet`이 활성화되어 있을 때만 initiator의 계획 프래그먼트를 수락합니다. 그렇지 않으면 병렬 레플리카를 사용하는 쿼리가 실패합니다. 명명된 클러스터를 대상으로 하는 `Distributed` 테이블이나 `cluster`, `remote` 테이블 함수를 사용할 때는 해당 클러스터의 레플리카가 사용되며, `secret`도 해당 클러스터에 설정되어 있어야 합니다.
+
 ## allow_experimental_shuffle_query {#allow_experimental_shuffle_query}
 
 <ExperimentalBadge />

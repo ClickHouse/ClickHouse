@@ -44,10 +44,10 @@ template <is_decimal T>
 DataTypePtr DataTypeDecimal<T>::promoteNumericType() const
 {
     if (sizeof(T) <= sizeof(Decimal128))
-        return std::make_shared<DataTypeDecimal<Decimal128>>(DataTypeDecimal<Decimal128>::maxPrecision(), this->scale);
+        return make_intrusive<DataTypeDecimal<Decimal128>>(static_cast<UInt32>(DataTypeDecimal<Decimal128>::maxPrecision()), this->scale);
     if (sizeof(T) <= sizeof(Decimal256))
-        return std::make_shared<DataTypeDecimal<Decimal256>>(DataTypeDecimal<Decimal256>::maxPrecision(), this->scale);
-    return std::make_shared<DataTypeDecimal<Decimal512>>(DataTypeDecimal<Decimal512>::maxPrecision(), this->scale);
+        return make_intrusive<DataTypeDecimal<Decimal256>>(static_cast<UInt32>(DataTypeDecimal<Decimal256>::maxPrecision()), this->scale);
+    return make_intrusive<DataTypeDecimal<Decimal512>>(static_cast<UInt32>(DataTypeDecimal<Decimal512>::maxPrecision()), this->scale);
 }
 
 template <is_decimal T>
@@ -252,8 +252,8 @@ NO_SANITIZE_UNDEFINED void convertDecimalsBatch(
 
     if (scale_to > scale_from)
     {
-        const MaxNativeType multiplier = DecimalUtils::scaleMultiplier<MaxNativeType>(scale_to - scale_from);
-        const DecimalScaleBounds<MaxNativeType> bounds(multiplier);
+        const DecimalScaleBounds<MaxNativeType> bounds = DecimalScaleBounds<MaxNativeType>::ofScale(scale_to - scale_from);
+        const MaxNativeType multiplier = bounds.multiplier;
         for (size_t i = 0; i < size; ++i)
         {
             MaxNativeType converted_value;
@@ -506,6 +506,22 @@ FOR_EACH_ARITHMETIC_TYPE(INVOKE);
 #undef INVOKE
 #undef DISPATCH
 
+template <typename ToDataType>
+void convertFromDecimal128OfWideScaleBatch(
+    const Decimal128 * __restrict from,
+    typename ToDataType::FieldType * __restrict to,
+    size_t size,
+    UInt32 scale)
+{
+    for (size_t i = 0; i < size; ++i)
+        [[clang::always_inline]] DecimalUtils::convertToImpl<typename ToDataType::FieldType, Decimal128, void, true>(from[i], scale, to[i]);
+}
+
+#define DISPATCH(TO_DATA_TYPE) \
+    template void convertFromDecimal128OfWideScaleBatch<TO_DATA_TYPE>(const Decimal128 * __restrict, typename TO_DATA_TYPE::FieldType * __restrict, size_t, UInt32);
+FOR_EACH_INTEGER_DATA_TYPE(DISPATCH)
+#undef DISPATCH
+
 
 template <typename FromDataType, typename ToDataType, typename ReturnType>
 requires (is_arithmetic_v<typename FromDataType::FieldType> && IsDataTypeDecimal<ToDataType>)
@@ -745,7 +761,7 @@ FOR_EACH_DECIMAL_TYPE(INVOKE);
 template <typename T>
 DataTypePtr createDecimalMaxPrecision(UInt64 scale)
 {
-    return std::make_shared<DataTypeDecimal<T>>(DecimalUtils::max_precision<T>, scale);
+    return make_intrusive<DataTypeDecimal<T>>(static_cast<UInt32>(DecimalUtils::max_precision<T>), static_cast<UInt32>(scale));
 }
 
 template DataTypePtr createDecimalMaxPrecision<Decimal32>(UInt64 scale);

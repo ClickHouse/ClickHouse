@@ -20,6 +20,8 @@
 // inside.
 #include <AggregateFunctions/AggregateFunctionGroupBitmapData.h>
 
+#include <optional>
+
 
 namespace DB
 {
@@ -147,9 +149,9 @@ private:
         // input data
         const ColumnArray * array = typeid_cast<const ColumnArray *>(arguments[0].column.get());
         const ColumnPtr & mapped = array->getDataPtr();
-        const ColumnArray::Offsets & offsets = array->getOffsets();
+        ColumnArray::OffsetsView offsets = array->getOffsets();
         const ColumnVector<T> & column = checkAndGetColumn<ColumnVector<T>>(*mapped);
-        const typename ColumnVector<T>::Container & input_data = column.getData();
+        typename ColumnVector<T>::ContainerView input_data = column.getData();
 
         // output data
         Array params_row;
@@ -316,16 +318,16 @@ private:
         const IColumn * column_ptrs[3];
         bool is_column_const[3];
         const ColumnAggregateFunction * col_agg_func = nullptr;
-        const PaddedPODArray<AggregateDataPtr> * container0 = nullptr;
-        const PaddedPODArray<UInt64> * container1 = nullptr;
-        const PaddedPODArray<UInt64> * container2 = nullptr;
+        std::optional<PaddedSpan<const AggregateDataPtr>> container0;
+        std::optional<PaddedSpan<const UInt64>> container1;
+        std::optional<PaddedSpan<const UInt64>> container2;
 
         ColumnPtr column_holder[2];
         for (size_t i = 0; i < 3; ++i)
         {
             if (i > 0)
             {
-                column_holder[i - 1] = castColumn(arguments[i], std::make_shared<DataTypeUInt64>());
+                column_holder[i - 1] = castColumn(arguments[i], make_intrusive<DataTypeUInt64>());
                 column_ptrs[i] = column_holder[i-1].get();
             }
             else
@@ -340,15 +342,15 @@ private:
         else
             col_agg_func = &typeid_cast<const ColumnAggregateFunction &>(*column_ptrs[0]);
 
-        container0 = &col_agg_func->getData();
+        container0 = col_agg_func->getData();
         if (is_column_const[1])
-            container1 = &typeid_cast<const ColumnUInt64 &>(typeid_cast<const ColumnConst &>(*column_ptrs[1]).getDataColumn()).getData();
+            container1 = typeid_cast<const ColumnUInt64 &>(typeid_cast<const ColumnConst &>(*column_ptrs[1]).getDataColumn()).getData();
         else
-            container1 = &typeid_cast<const ColumnUInt64 &>(*column_ptrs[1]).getData();
+            container1 = typeid_cast<const ColumnUInt64 &>(*column_ptrs[1]).getData();
         if (is_column_const[2])
-            container2 = &typeid_cast<const ColumnUInt64 &>(typeid_cast<const ColumnConst &>(*column_ptrs[2]).getDataColumn()).getData();
+            container2 = typeid_cast<const ColumnUInt64 &>(typeid_cast<const ColumnConst &>(*column_ptrs[2]).getDataColumn()).getData();
         else
-            container2 = &typeid_cast<const ColumnUInt64 &>(*column_ptrs[2]).getData();
+            container2 = typeid_cast<const ColumnUInt64 &>(*column_ptrs[2]).getData();
 
         auto col_to = ColumnAggregateFunction::create(col_agg_func->getAggregateFunction());
         col_to->reserve(input_rows_count);
@@ -475,7 +477,7 @@ private:
         const IColumn * column_ptrs[3];
         bool is_column_const[3];
         const ColumnAggregateFunction * col_agg_func = nullptr;
-        const PaddedPODArray<AggregateDataPtr> * container0 = nullptr;
+        std::optional<PaddedSpan<const AggregateDataPtr>> container0;
 
         const ColumnArray * array1 = nullptr;
         const ColumnArray * array2 = nullptr;
@@ -485,7 +487,7 @@ private:
         {
             if (i > 0)
             {
-                auto array_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>());
+                auto array_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>());
                 column_holder[i - 1] = castColumn(arguments[i], array_type);
                 column_ptrs[i] = column_holder[i-1].get();
             }
@@ -504,23 +506,23 @@ private:
         {
             col_agg_func = &typeid_cast<const ColumnAggregateFunction &>(*column_ptrs[0]);
         }
-        container0 = &col_agg_func->getData();
+        container0 = col_agg_func->getData();
 
         if (is_column_const[1])
             array1 = &typeid_cast<const ColumnArray &>(*typeid_cast<const ColumnConst &>(*column_ptrs[1]).getDataColumnPtr());
         else
             array1 = &typeid_cast<const ColumnArray &>(*column_ptrs[1]);
 
-        const ColumnArray::Offsets & from_offsets = array1->getOffsets();
-        const ColumnVector<UInt64>::Container & from_container = typeid_cast<const ColumnVector<UInt64> &>(array1->getData()).getData();
+        ColumnArray::OffsetsView from_offsets = array1->getOffsets();
+        ColumnVector<UInt64>::ContainerView from_container = typeid_cast<const ColumnVector<UInt64> &>(array1->getData()).getData();
 
         if (is_column_const[2])
             array2 = &typeid_cast<const ColumnArray &>(*typeid_cast<const ColumnConst &>(*column_ptrs[2]).getDataColumnPtr());
         else
             array2 = &typeid_cast<const ColumnArray &>(*column_ptrs[2]);
 
-        const ColumnArray::Offsets & to_offsets = array2->getOffsets();
-        const ColumnVector<UInt64>::Container & to_container = typeid_cast<const ColumnVector<UInt64> &>(array2->getData()).getData();
+        ColumnArray::OffsetsView to_offsets = array2->getOffsets();
+        ColumnVector<UInt64>::ContainerView to_container = typeid_cast<const ColumnVector<UInt64> &>(array2->getData()).getData();
         auto col_to = ColumnAggregateFunction::create(col_agg_func->getAggregateFunction());
         col_to->reserve(input_rows_count);
 
@@ -798,26 +800,26 @@ private:
         const IColumn * column_ptrs[2];
         bool is_column_const[2];
 
-        const PaddedPODArray<AggregateDataPtr> * container0 = nullptr;
-        const PaddedPODArray<UInt64> * container1 = nullptr;
+        std::optional<PaddedSpan<const AggregateDataPtr>> container0;
+        std::optional<PaddedSpan<const UInt64>> container1;
 
         column_ptrs[0] = arguments[0].column.get();
         is_column_const[0] = isColumnConst(*column_ptrs[0]);
 
         if (is_column_const[0])
-            container0 = &typeid_cast<const ColumnAggregateFunction &>(typeid_cast<const ColumnConst &>(*column_ptrs[0]).getDataColumn()).getData();
+            container0 = typeid_cast<const ColumnAggregateFunction &>(typeid_cast<const ColumnConst &>(*column_ptrs[0]).getDataColumn()).getData();
         else
-            container0 = &typeid_cast<const ColumnAggregateFunction &>(*column_ptrs[0]).getData();
+            container0 = typeid_cast<const ColumnAggregateFunction &>(*column_ptrs[0]).getData();
 
         // we can always cast the second column to ColumnUInt64
-        auto uint64_column = castColumn(arguments[1], std::make_shared<DataTypeUInt64>());
+        auto uint64_column = castColumn(arguments[1], make_intrusive<DataTypeUInt64>());
         column_ptrs[1] = uint64_column.get();
         is_column_const[1] = isColumnConst(*column_ptrs[1]);
 
         if (is_column_const[1])
-            container1 = &typeid_cast<const ColumnUInt64 &>(typeid_cast<const ColumnConst &>(*column_ptrs[1]).getDataColumn()).getData();
+            container1 = typeid_cast<const ColumnUInt64 &>(typeid_cast<const ColumnConst &>(*column_ptrs[1]).getDataColumn()).getData();
         else
-            container1 = &typeid_cast<const ColumnUInt64 &>(*column_ptrs[1]).getData();
+            container1 = typeid_cast<const ColumnUInt64 &>(*column_ptrs[1]).getData();
 
         if (is_column_const[0])
         {
@@ -921,8 +923,8 @@ private:
             }
         }
 
-        const PaddedPODArray<AggregateDataPtr> & container0 = column_ptrs[0]->getData();
-        const PaddedPODArray<AggregateDataPtr> & container1 = column_ptrs[1]->getData();
+        PaddedSpan<const AggregateDataPtr> container0 = column_ptrs[0]->getData();
+        PaddedSpan<const AggregateDataPtr> container1 = column_ptrs[1]->getData();
 
         for (size_t i = 0; i < input_rows_count; ++i)
         {
@@ -1050,8 +1052,8 @@ private:
 
         col_to->reserve(input_rows_count);
 
-        const PaddedPODArray<AggregateDataPtr> & container0 = column_ptrs[0]->getData();
-        const PaddedPODArray<AggregateDataPtr> & container1 = column_ptrs[1]->getData();
+        PaddedSpan<const AggregateDataPtr> container0 = column_ptrs[0]->getData();
+        PaddedSpan<const AggregateDataPtr> container1 = column_ptrs[1]->getData();
 
         for (size_t i = 0; i < input_rows_count; ++i)
         {
