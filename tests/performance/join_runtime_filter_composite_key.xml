@@ -1,0 +1,53 @@
+<test>
+    <settings>
+        <max_bytes_ratio_before_external_join>0</max_bytes_ratio_before_external_join>
+    </settings>
+
+    <!--
+        A JOIN on two keys of 1000 values each. The right side has every value of each key, so the runtime filters
+        of the single keys pass every row of the left side, and only the filter on the tuple of the keys rejects rows.
+    -->
+    <create_query>CREATE TABLE fact_unsorted (k1 UInt32, k2 UInt32, v UInt64, s String) ENGINE = MergeTree ORDER BY tuple()</create_query>
+    <create_query>CREATE TABLE fact_sorted (k1 UInt32, k2 UInt32, v UInt64, s String) ENGINE = MergeTree ORDER BY (k1, k2)</create_query>
+    <!-- 0.1% of the pairs: the filter is an exact set, which also prunes granules by the primary key. -->
+    <create_query>CREATE TABLE dim_few_pairs (k1 UInt32, k2 UInt32, name String) ENGINE = MergeTree ORDER BY tuple()</create_query>
+    <!-- 10% of the pairs: the filter is a Bloom filter. -->
+    <create_query>CREATE TABLE dim_many_pairs (k1 UInt32, k2 UInt32, name String) ENGINE = MergeTree ORDER BY tuple()</create_query>
+    <!-- 75% of the pairs: the filter passes most of the rows and is switched off. -->
+    <create_query>CREATE TABLE dim_most_pairs (k1 UInt32, k2 UInt32) ENGINE = MergeTree ORDER BY tuple()</create_query>
+
+    <fill_query>INSERT INTO fact_unsorted SELECT cityHash64(number) % 1000, cityHash64(number, 1) % 1000, number, toString(number) FROM numbers(50000000)</fill_query>
+    <fill_query>INSERT INTO fact_sorted SELECT * FROM fact_unsorted</fill_query>
+    <fill_query>OPTIMIZE TABLE fact_sorted FINAL</fill_query>
+    <fill_query>INSERT INTO dim_few_pairs SELECT number, (number * 7 + 1) % 1000, toString(number) FROM numbers(1000)</fill_query>
+    <fill_query>INSERT INTO dim_many_pairs SELECT number % 1000, (intDiv(number, 1000) * 7 + number) % 1000, toString(number) FROM numbers(100000)</fill_query>
+    <fill_query>INSERT INTO dim_most_pairs SELECT number % 1000, intDiv(number, 1000) FROM numbers(1000000) WHERE number % 2 = 0 OR intDiv(number, 1000) % 2 = 0</fill_query>
+
+    <substitutions>
+        <substitution>
+            <name>fact</name>
+            <values>
+                <value>fact_unsorted</value>
+                <value>fact_sorted</value>
+            </values>
+        </substitution>
+        <substitution>
+            <name>dim</name>
+            <values>
+                <value>dim_few_pairs</value>
+                <value>dim_many_pairs</value>
+                <value>dim_most_pairs</value>
+            </values>
+        </substitution>
+    </substitutions>
+
+    <query>SELECT count(), sum(v), sum(length(s)) FROM {fact} AS f INNER JOIN {dim} AS d ON f.k1 = d.k1 AND f.k2 = d.k2</query>
+    <!-- Only the keys are read, so the filters are not in PREWHERE. -->
+    <query>SELECT count() FROM {fact} AS f INNER JOIN dim_few_pairs AS d ON f.k1 = d.k1 AND f.k2 = d.k2</query>
+
+    <drop_query>DROP TABLE IF EXISTS fact_unsorted</drop_query>
+    <drop_query>DROP TABLE IF EXISTS fact_sorted</drop_query>
+    <drop_query>DROP TABLE IF EXISTS dim_few_pairs</drop_query>
+    <drop_query>DROP TABLE IF EXISTS dim_many_pairs</drop_query>
+    <drop_query>DROP TABLE IF EXISTS dim_most_pairs</drop_query>
+</test>

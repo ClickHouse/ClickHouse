@@ -3,6 +3,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <bit>
+#include <cmath>
 #include <limits>
 #include <mutex>
 #include <optional>
@@ -11,9 +12,12 @@
 #include <utility>
 #include <vector>
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/replaceNegativeZeros.h>
 #include <Columns/ColumnSet.h>
+#include <Columns/ColumnString.h>
+#include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsCommon.h>
 #include <Columns/IColumn.h>
 #include <Core/ProtocolDefines.h>
@@ -21,6 +25,7 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeSet.h>
+#include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/TypeTree.h>
@@ -48,6 +53,7 @@
 #include <base/unaligned.h>
 
 #include <city.h>
+#include <xxhash.h>
 
 namespace ProfileEvents
 {
@@ -58,6 +64,7 @@ namespace ProfileEvents
     extern const Event RuntimeFilterRowsPassed;
     extern const Event RuntimeFilterRowsSkipped;
     extern const Event RuntimeFilterBloomFilterBuildsSkipped;
+    extern const Event RuntimeFilterBloomFilterBuildsStopped;
     extern const Event RuntimeFilterDenseBitsetsBuilt;
 }
 
@@ -221,6 +228,25 @@ static void mergeBloomFilters(BloomFilter & destination, const BloomFilter & sou
 
 static constexpr UInt64 BLOOM_FILTER_SEED = 42;
 static constexpr size_t HASH_BATCH_SIZE = 1024;
+
+/// A check of `RuntimeBloomFilterSaturation` reads the whole Bloom filter, which takes about as long as the inserts
+/// of one key per this many bytes of the filter. So the filter takes at least that many keys between two checks,
+/// and no less than a batch of hashes.
+static constexpr size_t BLOOM_FILTER_BYTES_PER_ROW_BETWEEN_SATURATION_CHECKS = 32;
+/// The filter takes at most this many times more keys between two checks: the bits of the other filters are known
+/// only as of their last checks, and the keys they take since then are not. So the checks of a filter that never
+/// gets saturated, such as one of a build side that repeats a few keys, add about 1/16 to the time of its inserts.
+static constexpr size_t MAX_SLOWDOWN_OF_SATURATION_CHECKS = 16;
+/// A block is inserted in parts only if it has more rows left after the check that is due than this share of the
+/// rows between two checks: a short tail of a block is not worth a part of its own.
+static constexpr size_t MAX_SHARE_OF_ROWS_PAST_SATURATION_CHECK = 4;
+/// Keeps the number of rows until the next check in the range of `size_t`.
+static constexpr Float64 MAX_ROWS_UNTIL_SATURATION_CHECK = 1e18;
+
+static size_t minRowsBetweenSaturationChecks(UInt64 bloom_filter_bytes)
+{
+    return std::max<size_t>(HASH_BATCH_SIZE, bloom_filter_bytes / BLOOM_FILTER_BYTES_PER_ROW_BETWEEN_SATURATION_CHECKS);
+}
 
 bool detail::RuntimeFilterIndexAnalysis::supportsDataType(const DataTypePtr & data_type)
 {
@@ -390,17 +416,30 @@ struct SingleHashPolicy
     }
 };
 
+/// A hash that reads only some bytes of a long value: it asks for these bytes of the values a few rows ahead.
+template <typename HashPolicy>
+concept HashPolicyWithPrefetch = requires(const char * data, size_t size) { HashPolicy::prefetch(data, size); };
+
+/// Hashes the rows of the column from `first_row` on, at most `max_rows` of them, and calls `process_batch` with the
+/// hashes of every batch of rows, their number and the number of the first row of the batch in the column.
 template <typename HashPolicy, typename ProcessBatch>
-void forEachColumnHashBatch(const IColumn & original_column, UInt64 seed, ProcessBatch && process_batch, size_t first_row = 0)
+void forEachColumnHashBatch(
+    const IColumn & original_column,
+    UInt64 seed,
+    ProcessBatch && process_batch,
+    size_t first_row = 0,
+    size_t max_rows = std::numeric_limits<size_t>::max())
 {
     /// The join matches `-0.` and `0.` as equal keys, so the Bloom filter has to hash them identically,
     /// both when inserting and when probing.
     const ColumnPtr normalized_column = replaceNegativeZeros(original_column);
     const IColumn & column = normalized_column ? *normalized_column : original_column;
 
-    const size_t row_count = column.size();
-    if (row_count <= first_row)
+    if (column.size() <= first_row || max_rows == 0)
         return;
+
+    /// The row after the last one to hash.
+    const size_t row_count = first_row + std::min(max_rows, column.size() - first_row);
 
     VectorWithMemoryTracking<typename HashPolicy::Hash> hashes(std::min(HASH_BATCH_SIZE, row_count - first_row));
 
@@ -423,18 +462,329 @@ void forEachColumnHashBatch(const IColumn & original_column, UInt64 seed, Proces
         return;
     }
 
+    size_t rows_to_prefetch_ahead = 0;
+    if constexpr (HashPolicyWithPrefetch<HashPolicy>)
+    {
+        if (HashPolicy::isWorthPrefetching(column.byteSize(), column.size()))
+            rows_to_prefetch_ahead = HashPolicy::ROWS_TO_PREFETCH_AHEAD;
+    }
+
     size_t start_row = first_row;
     while (start_row < row_count)
     {
         const size_t batch_size = std::min(hashes.size(), row_count - start_row);
         for (size_t index = 0; index < batch_size; ++index)
         {
+            if constexpr (HashPolicyWithPrefetch<HashPolicy>)
+            {
+                const size_t row_ahead = start_row + index + rows_to_prefetch_ahead;
+                if (rows_to_prefetch_ahead && row_ahead < row_count)
+                {
+                    const auto value_ahead = column.getDataAt(row_ahead);
+                    HashPolicy::prefetch(value_ahead.data(), value_ahead.size());
+                }
+            }
+
             const auto value = column.getDataAt(start_row + index);
             hashes[index] = HashPolicy::hash(value.data(), value.size(), seed);
         }
         process_batch(hashes.data(), batch_size, start_row);
         start_row += batch_size;
     }
+}
+
+/// Whether the Bloom filter can hash the keys of the type by their elements, see `toBloomFilterKeys`: a tuple of
+/// elements that have a hash of their own, possibly `Nullable`.
+bool isTupleHashedByElements(const DataTypePtr & data_type)
+{
+    const auto * tuple_type = typeid_cast<const DataTypeTuple *>(data_type.get());
+    if (!tuple_type || tuple_type->getElements().empty())
+        return false;
+
+    return std::ranges::all_of(tuple_type->getElements(), [](const DataTypePtr & element_type)
+    {
+        return removeNullable(removeLowCardinality(element_type))->isValueUnambiguouslyRepresentedInContiguousMemoryRegion();
+    });
+}
+
+/// The hash of a NULL element of a tuple key. It has to be the same for every NULL: the value under a NULL is arbitrary,
+/// and the join matches a NULL inside a tuple to another NULL at the same position.
+constexpr UInt64 NULL_TUPLE_ELEMENT_HASH = 0x9E3779B97F4A7C15ULL;
+
+/// The hash of an element of a tuple key, see `hashTupleKeys`.
+///
+/// A long element is hashed by its size, its first bytes and its last bytes instead of all its bytes. Equal elements
+/// still get equal hashes, so the filter never rejects a row that has a match; elements that differ only in the middle
+/// get the same hash, which can only make the filter pass more rows. The filter on the tuple is built in addition to
+/// the filters on the single keys, which do hash every byte, so without this a JOIN on a long `String` and another
+/// key would read every long value twice on each side.
+struct TupleElementHashPolicy
+{
+    using Hash = UInt64;
+
+    /// Longer elements are not hashed in full.
+    static constexpr size_t MAX_BYTES_HASHED_IN_FULL = 256;
+    /// What is hashed of them. A column of long values does not stay in the processor cache, so the time of the hash
+    /// is the time to load these bytes. The last bytes of a value and the first bytes of the next one are side by
+    /// side and take two or three cache lines.
+    static constexpr size_t BYTES_HASHED_AT_EACH_END = 64;
+
+    static Hash hash(const char * data, size_t size, UInt64 seed)
+    {
+        if (size <= MAX_BYTES_HASHED_IN_FULL)
+            return SingleHashPolicy::hash(data, size, seed);
+
+/// With `XXH_INLINE_ALL` (from `contrib/xxHash`) every `XXH` function is marked as unused, so any actual use triggers
+/// this warning.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wused-but-marked-unused"
+        /// `XXH3` takes a few nanoseconds for an input of this size, several times less than `CityHash64`.
+        const UInt64 first_bytes_hash = XXH_INLINE_XXH3_64bits_withSeed(data, BYTES_HASHED_AT_EACH_END, seed);
+        /// The size is the seed of the second hash.
+        const UInt64 last_bytes_hash
+            = XXH_INLINE_XXH3_64bits_withSeed(data + size - BYTES_HASHED_AT_EACH_END, BYTES_HASHED_AT_EACH_END, size);
+#pragma clang diagnostic pop
+        return CityHash_v1_0_2::Hash128to64(CityHash_v1_0_2::uint128(first_bytes_hash, last_bytes_hash));
+    }
+
+    static void hashFixedSize(const char * raw_data, size_t value_size, size_t row_count, UInt64 seed, Hash * out_hashes)
+    {
+        if (value_size <= MAX_BYTES_HASHED_IN_FULL)
+        {
+            SingleHashPolicy::hashFixedSize(raw_data, value_size, row_count, seed, out_hashes);
+            return;
+        }
+
+        for (size_t row = 0; row < row_count; ++row)
+            out_hashes[row] = hash(raw_data + row * value_size, value_size, seed);
+    }
+
+    /// The bytes that are hashed of long values of variable size are apart from each other by the sizes of the values,
+    /// so the processor does not load them ahead by itself. Without the prefetch, the hash waits for the memory on
+    /// every value.
+    static constexpr size_t ROWS_TO_PREFETCH_AHEAD = 8;
+    static constexpr size_t CACHE_LINE_SIZE = 64;
+
+    static bool isWorthPrefetching(size_t column_bytes, size_t column_rows)
+    {
+        return column_rows && column_bytes / column_rows > MAX_BYTES_HASHED_IN_FULL;
+    }
+
+    static void prefetch(const char * data, size_t size)
+    {
+        if (size <= MAX_BYTES_HASHED_IN_FULL)
+            return;
+
+        const char * last_bytes = data + size - BYTES_HASHED_AT_EACH_END;
+        for (size_t offset = 0; offset < BYTES_HASHED_AT_EACH_END; offset += CACHE_LINE_SIZE)
+        {
+            __builtin_prefetch(data + offset);
+            __builtin_prefetch(last_bytes + offset);
+        }
+        __builtin_prefetch(data + BYTES_HASHED_AT_EACH_END - 1);
+        __builtin_prefetch(last_bytes + BYTES_HASHED_AT_EACH_END - 1);
+    }
+};
+
+/// The rows of an element of a tuple key: the rows of `column` from `first_row` on. The column is full, and no value
+/// of it has to be replaced before it is hashed (see `replaceNegativeZeros`).
+struct TupleElementRows
+{
+    ColumnPtr column;
+    size_t first_row = 0;
+};
+
+using TupleElementsRows = VectorWithMemoryTracking<TupleElementRows>;
+
+/// Whether the values of the column are hashed where they are: strings and numbers other than floating point ones,
+/// possibly `Nullable`, in a full column.
+bool isTupleElementHashedInPlace(const IColumn & column)
+{
+    const IColumn * values = &column;
+    if (const auto * nullable = typeid_cast<const ColumnNullable *>(values))
+        values = &nullable->getNestedColumn();
+
+    if (typeid_cast<const ColumnString *>(values))
+        return true;
+
+    return !isColumnConst(*values) && values->isFixedAndContiguous() && !WhichDataType(values->getDataType()).isFloat();
+}
+
+/// `rows` rows of an element of a tuple key from `first_row` on. A column that cannot be hashed where it is, is
+/// converted, but only these rows of it: a filter that takes a block in parts must not convert the whole block
+/// for every part.
+TupleElementRows toTupleElementRows(const ColumnPtr & element, size_t first_row, size_t rows)
+{
+    if (isTupleElementHashedInPlace(*element))
+        return {element, first_row};
+
+    const ColumnPtr part = first_row == 0 && rows == element->size() ? element : element->cut(first_row, rows);
+    /// The join matches `-0.` and `0.` as equal keys.
+    return {replaceNegativeZeros(part->convertToFullIfWrapped()->convertToFullColumnIfLowCardinality()), 0};
+}
+
+/// The keys of a tuple whose elements all have a fixed size, as one fixed-size value per tuple: the elements side by
+/// side. Equal tuples give equal values, and different tuples different ones. Returns nullptr if an element has no
+/// fixed size, or if the values would be long. What is returned depends only on the type of the tuple: the elements
+/// are full columns. The values are of `rows` tuples.
+ColumnPtr tryPackTupleKeys(const TupleElementsRows & elements, size_t rows)
+{
+    size_t packed_size = 0;
+    for (const auto & element : elements)
+    {
+        if (!element.column->isFixedAndContiguous() || element.column->sizeOfValueIfFixed() == 0)
+            return nullptr;
+        packed_size += element.column->sizeOfValueIfFixed();
+    }
+
+    /// Long values (of `FixedString` elements) are not copied and hashed as a whole, see `TupleElementHashPolicy`.
+    if (packed_size > TupleElementHashPolicy::MAX_BYTES_HASHED_IN_FULL)
+        return nullptr;
+
+    /// Up to 8 bytes make a number, which is hashed as an integer; more bytes make a fixed string.
+    const bool is_number = packed_size <= sizeof(UInt64);
+    const size_t row_size = is_number ? sizeof(UInt64) : packed_size;
+
+    MutableColumnPtr packed;
+    char * packed_data = nullptr;
+    if (is_number)
+    {
+        auto numbers = ColumnUInt64::create(rows, 0);
+        packed_data = reinterpret_cast<char *>(numbers->getData().data());
+        packed = std::move(numbers);
+    }
+    else
+    {
+        auto strings = ColumnFixedString::create(packed_size);
+        strings->getChars().resize(rows * packed_size);
+        packed_data = reinterpret_cast<char *>(strings->getChars().data());
+        packed = std::move(strings);
+    }
+
+    size_t offset = 0;
+    for (const auto & element : elements)
+    {
+        const size_t value_size = element.column->sizeOfValueIfFixed();
+        const char * values = element.column->getRawData().data() + element.first_row * value_size;
+        char * destination = packed_data + offset;
+
+        const auto copy_values = [&]<typename T>()
+        {
+            for (size_t row = 0; row < rows; ++row)
+                unalignedStore<T>(destination + row * row_size, unalignedLoad<T>(values + row * sizeof(T)));
+        };
+
+        switch (value_size)
+        {
+            case 1: copy_values.template operator()<UInt8>(); break;
+            case 2: copy_values.template operator()<UInt16>(); break;
+            case 4: copy_values.template operator()<UInt32>(); break;
+            case 8: copy_values.template operator()<UInt64>(); break;
+            case 16: copy_values.template operator()<UInt128>(); break;
+            default:
+                for (size_t row = 0; row < rows; ++row)
+                    memcpy(destination + row * row_size, values + row * value_size, value_size);
+        }
+
+        offset += value_size;
+    }
+
+    return packed;
+}
+
+/// The keys of a tuple with an element of variable size or a `Nullable` one, as one 64-bit value per tuple: the hashes
+/// of the elements, combined in the order of the elements. Equal tuples give equal values. The values are of `rows`
+/// tuples.
+ColumnPtr hashTupleKeys(const TupleElementsRows & elements, size_t rows)
+{
+    auto combined_hashes = ColumnUInt64::create(rows, 0);
+    auto & combined = combined_hashes->getData();
+
+    for (const auto & element : elements)
+    {
+        const auto * nullable_element = typeid_cast<const ColumnNullable *>(element.column.get());
+        std::optional<NullMapView> null_map;
+        if (nullable_element)
+            null_map = nullable_element->getNullMapData();
+        const IColumn & element_keys = nullable_element ? nullable_element->getNestedColumn() : *element.column;
+
+        forEachColumnHashBatch<TupleElementHashPolicy>(
+            element_keys,
+            BLOOM_FILTER_SEED,
+            [&](const UInt64 * hashes, size_t count, size_t start_row)
+            {
+                for (size_t index = 0; index < count; ++index)
+                {
+                    const size_t row = start_row + index;
+                    const UInt64 element_hash = null_map && (*null_map)[row] ? NULL_TUPLE_ELEMENT_HASH : hashes[index];
+                    UInt64 & tuple_hash = combined[row - element.first_row];
+                    tuple_hash = CityHash_v1_0_2::Hash128to64(CityHash_v1_0_2::uint128(tuple_hash, element_hash));
+                }
+            },
+            element.first_row,
+            rows);
+    }
+
+    return combined_hashes;
+}
+
+/// The rows of a column that the Bloom filter hashes for the keys.
+struct BloomFilterKeys
+{
+    ColumnPtr column;
+    size_t first_row = 0;
+    size_t rows = 0;
+};
+
+/// What the Bloom filter hashes for the keys of the rows of `values` from `first_row` on, at most `max_rows` of them:
+/// these rows of the keys themselves, or, as a tuple key has no contiguous representation, a column with one
+/// fixed-size value per tuple, which is calculated only for these rows. Both sides of the join get the same values
+/// for equal tuples: the elements are full columns, so the values depend on the type of the tuple and on its
+/// elements only.
+BloomFilterKeys toBloomFilterKeys(const ColumnPtr & values, size_t first_row = 0, size_t max_rows = std::numeric_limits<size_t>::max())
+{
+    const size_t rows = values->size() > first_row ? std::min(max_rows, values->size() - first_row) : 0;
+
+    if (values->getDataType() != TypeIndex::Tuple)
+        return {values, first_row, rows};
+
+    if (rows == 0)
+        return {ColumnUInt64::create(), 0, 0};
+
+    /// A tuple inside a wrapper, such as a constant one: only its rows are converted, as in `toTupleElementRows`.
+    ColumnPtr tuple_holder = values;
+    if (!typeid_cast<const ColumnTuple *>(values.get()))
+    {
+        const ColumnPtr part = first_row == 0 && rows == values->size() ? values : values->cut(first_row, rows);
+        tuple_holder = part->convertToFullIfWrapped();
+        first_row = 0;
+    }
+    const auto & tuple = assert_cast<const ColumnTuple &>(*tuple_holder);
+
+    TupleElementsRows elements;
+    elements.reserve(tuple.tupleSize());
+    for (const auto & element : tuple.getColumns())
+        elements.push_back(toTupleElementRows(element, first_row, rows));
+
+    if (ColumnPtr packed = tryPackTupleKeys(elements, rows))
+        return {packed, 0, rows};
+    return {hashTupleKeys(elements, rows), 0, rows};
+}
+
+/// Whether the set of a filter can take the elements of a tuple key as its keys, instead of the tuple as one key.
+/// The set then packs fixed-size elements into one fixed-size key instead of hashing every tuple with `SipHash`,
+/// and has the same members: a NULL element is a value of the key either way. The types that the set handles
+/// specially as a key stay inside the tuple.
+bool canUseTupleElementsAsSetKeys(const DataTypePtr & data_type)
+{
+    const auto * tuple_type = typeid_cast<const DataTypeTuple *>(data_type.get());
+    if (!tuple_type || tuple_type->getElements().empty())
+        return false;
+
+    return !anyInTypeTree(*data_type, [](const IDataType & nested)
+    {
+        return isNothing(nested) || isObject(nested) || isVariant(nested) || isDynamic(nested);
+    });
 }
 
 using DenseBitsetKeyDataTypes = TypeList<DataTypeUInt8, DataTypeUInt16, DataTypeInt8, DataTypeInt16>;
@@ -483,11 +833,21 @@ ExactSetRuntimeFilter<negate>::ExactSetRuntimeFilter(
     : filter_column_target_type(filter_column_target_type_)
     , argument_can_have_nulls(hasTypeThatCanContainNulls(filter_column_target_type_))
     , drop_null_keys(canDropNullKeys(filter_column_target_type_))
+    , unpack_tuple(!negate && canUseTupleElementsAsSetKeys(filter_column_target_type_))
     , bytes_limit(bytes_limit_)
     , exact_values_limit(exact_values_limit_)
     , lookup_state(Many{std::make_shared<Set>(SizeLimits{}, -1, argument_can_have_nulls && !drop_null_keys)})
 {
-    ColumnsWithTypeAndName set_header = {ColumnWithTypeAndName(setTypeComparingBytes(filter_column_target_type_), String())};
+    ColumnsWithTypeAndName set_header;
+    if (unpack_tuple)
+    {
+        for (const auto & element_type : assert_cast<const DataTypeTuple &>(*filter_column_target_type_).getElements())
+            set_header.emplace_back(setTypeComparingBytes(element_type), String());
+    }
+    else
+    {
+        set_header.emplace_back(setTypeComparingBytes(filter_column_target_type_), String());
+    }
     getExactValues().setHeader(set_header);
     getExactValues().fillSetElements(); /// Save the values, not just hashes.
 }
@@ -511,9 +871,43 @@ const Set & ExactSetRuntimeFilter<negate>::getExactValues() const
 }
 
 template <bool negate>
-ColumnPtr ExactSetRuntimeFilter<negate>::toFilterColumnType(const ColumnPtr & set_elements) const
+ColumnPtr ExactSetRuntimeFilter<negate>::fromSetElements(const Columns & set_elements) const
 {
-    return drop_null_keys ? makeNullable(set_elements) : set_elements;
+    if (unpack_tuple)
+        return ColumnTuple::create(set_elements);
+    return drop_null_keys ? makeNullable(set_elements.front()) : set_elements.front();
+}
+
+template <bool negate>
+Columns ExactSetRuntimeFilter<negate>::toSetKeys(const ColumnPtr & values) const
+{
+    if (!unpack_tuple)
+        return {values};
+
+    const ColumnPtr full_values = values->convertToFullIfWrapped();
+    return assert_cast<const ColumnTuple &>(*full_values).getColumnsCopy();
+}
+
+template <bool negate>
+ColumnsWithTypeAndName ExactSetRuntimeFilter<negate>::toSetKeys(const ColumnWithTypeAndName & values) const
+{
+    if (!unpack_tuple)
+        return {values};
+
+    const Columns elements = toSetKeys(values.column);
+    const auto & element_types = assert_cast<const DataTypeTuple &>(*values.type).getElements();
+    if (elements.size() != element_types.size())
+        throw Exception(
+            ErrorCodes::LOGICAL_ERROR,
+            "Runtime filter got a tuple key of {} elements with type {}",
+            elements.size(),
+            values.type->getName());
+
+    ColumnsWithTypeAndName keys;
+    keys.reserve(elements.size());
+    for (size_t i = 0; i < elements.size(); ++i)
+        keys.emplace_back(elements[i], element_types[i], String());
+    return keys;
 }
 
 template <bool negate>
@@ -526,12 +920,55 @@ size_t ExactSetRuntimeFilter<negate>::insert(ColumnPtr values)
         return 0;
 
     auto & set = getExactValues();
-    size_t rows_taken = 0;
+
+    /// The keys as the set stores them, as full columns: the set makes these conversions otherwise, and the bytes
+    /// of a `LowCardinality` column would count its whole dictionary, which may have more keys than the block.
+    Columns keys = toSetKeys(values);
+    for (auto & key : keys)
+        key = recursiveRemoveLowCardinality(key->convertToFullIfWrapped());
+
     /// A full positive set is dropped, while `NOT IN` filters by every key it took.
-    set.insertFromColumns({values}, negate ? std::numeric_limits<size_t>::max() : exact_values_limit, rows_taken);
-    const size_t set_bytes = bound_key_bytes ? set.getSetElementsBytes() : set.getTotalByteCount();
-    is_full = set.getTotalRowCount() > exact_values_limit || set_bytes > bytes_limit;
+    size_t max_keys = negate ? std::numeric_limits<size_t>::max() : exact_values_limit;
+
+    if constexpr (!negate)
+    {
+        /// The bytes of the set are known only after a block is inserted, so a block of long keys could put up to
+        /// `exact_values_limit` of them into the set before the set is found to be full, and a full set is dropped:
+        /// all these keys would be hashed and copied in vain. So the set takes no more keys of a block than the
+        /// bytes it has left can hold, by the average size of a key in the block.
+        const size_t rows = values->size();
+        size_t block_bytes = 0;
+        for (const auto & key : keys)
+            block_bytes += key->byteSize();
+
+        const size_t set_bytes = getSetBytes();
+        const size_t bytes_left = bytes_limit > set_bytes ? bytes_limit - set_bytes : 0;
+        if (rows && block_bytes > bytes_left)
+        {
+            const size_t average_key_bytes = std::max<size_t>(1, block_bytes / rows);
+            max_keys = std::min<size_t>(max_keys, set.getTotalRowCount() + bytes_left / average_key_bytes);
+        }
+    }
+
+    size_t rows_taken = 0;
+    set.insertFromColumns(keys, max_keys, rows_taken);
+    is_full = set.getTotalRowCount() > std::min<size_t>(max_keys, exact_values_limit) || getSetBytes() > bytes_limit;
     return rows_taken;
+}
+
+template <bool negate>
+size_t ExactSetRuntimeFilter<negate>::getSetBytes() const
+{
+    const auto & set = getExactValues();
+    if (bound_key_bytes)
+        return set.getSetElementsBytes();
+
+    /// The hash table of a set with a key per element of a tuple can hold the hashes of the keys instead of the keys.
+    /// Long keys take no room in such a table, but they do in the elements that the set keeps.
+    if (unpack_tuple)
+        return std::max(set.getTotalByteCount(), set.getSetElementsBytes());
+
+    return set.getTotalByteCount();
 }
 
 template <bool negate>
@@ -547,14 +984,15 @@ void ExactSetRuntimeFilter<negate>::finishInsert()
     /// If the set is empty just return a constant false column.
     if (set.getTotalRowCount() == 0)
     {
-        lookup_state = Empty{toFilterColumnType(set.getSetElements().front())};
+        lookup_state = Empty{fromSetElements(set.getSetElements())};
         return;
     }
 
     /// If only one element is in the set then use `equals` instead of set lookup.
     /// If the argument is `Nullable`, use `Set` because it can handle `NULL` values.
     /// If `equals` can disagree with the hash table, use `Set`: this filter must not reject a row the join matches.
-    if (set.getTotalRowCount() == 1 && !argument_can_have_nulls
+    /// If the set has one key per element of a tuple, use `Set` as well: it compares the packed elements at once.
+    if (set.getTotalRowCount() == 1 && !unpack_tuple && !argument_can_have_nulls
         && !equalsCanDisagreeWithHashTable(*filter_column_target_type))
     {
         lookup_state = Single{set.getSetElements().front()};
@@ -605,7 +1043,7 @@ ColumnPtr ExactSetRuntimeFilter<negate>::find(const ColumnWithTypeAndName & valu
                 if (!many.exact_values)
                     throw Exception(ErrorCodes::LOGICAL_ERROR, "Runtime filter exact values are not available");
 
-                return many.exact_values->execute({values}, negate);
+                return many.exact_values->execute(toSetKeys(values), negate);
             },
         },
         lookup_state);
@@ -624,7 +1062,7 @@ ColumnPtr ExactSetRuntimeFilter<negate>::getValuesColumn() const
                     throw Exception(ErrorCodes::LOGICAL_ERROR, "Runtime filter exact values are not available");
 
                 many.exact_values->finishInsert();
-                return toFilterColumnType(many.exact_values->getSetElements().front());
+                return fromSetElements(many.exact_values->getSetElements());
             },
         },
         lookup_state);
@@ -651,6 +1089,12 @@ template <bool negate>
 void ExactSetRuntimeFilter<negate>::mergeFrom(const ExactSetRuntimeFilter & source)
 {
     insert(source.getValuesColumn());
+
+    /// A full set did not take all the keys it was given, so the merged set did not either. The keys that the source
+    /// took do not make this set full by themselves: a positive set stops in the middle of a block by the bytes it has
+    /// left for the keys of that block, see `insert`, so it can be full with few short keys.
+    if (source.is_full)
+        is_full = true;
 }
 
 template <bool negate>
@@ -698,7 +1142,9 @@ bool ApproximateSetRuntimeFilter::isDataTypeSupported(const DataTypePtr & data_t
     /// dictionary column; for LowCardinality(Nullable(...)) that is ColumnNullable::getDataAt(), which throws on a NULL.
     /// Strip LowCardinality and test the inner type so LC(Nullable(...)) falls back to the exact (NULL-safe) Set path,
     /// exactly like a plain Nullable(...) key already does.
-    return removeLowCardinality(data_type)->isValueUnambiguouslyRepresentedInContiguousMemoryRegion();
+    /// A tuple, which is the key of a filter on several join keys, is hashed by its elements.
+    return removeLowCardinality(data_type)->isValueUnambiguouslyRepresentedInContiguousMemoryRegion()
+        || isTupleHashedByElements(data_type);
 }
 
 ApproximateSetRuntimeFilter::ApproximateSetRuntimeFilter(UInt64 bytes_limit_, UInt64 bloom_filter_hash_functions_, Layout layout)
@@ -709,31 +1155,34 @@ ApproximateSetRuntimeFilter::ApproximateSetRuntimeFilter(UInt64 bytes_limit_, UI
 {
 }
 
-void ApproximateSetRuntimeFilter::insert(ColumnPtr values, size_t first_row)
+void ApproximateSetRuntimeFilter::insert(ColumnPtr values, size_t first_row, size_t max_rows)
 {
-    insertIntoBloomFilter(values, first_row);
+    insertIntoBloomFilter(values, first_row, max_rows);
 }
 
-void ApproximateSetRuntimeFilter::insertIntoBloomFilter(const ColumnPtr & values, size_t first_row)
+void ApproximateSetRuntimeFilter::insertIntoBloomFilter(const ColumnPtr & values, size_t first_row, size_t max_rows)
 {
+    const BloomFilterKeys keys = toBloomFilterKeys(values, first_row, max_rows);
     std::visit(
         Overloaded{
             [&](SplitBlockBloomFilter & filter)
             {
                 forEachColumnHashBatch<SingleHashPolicy>(
-                    *values,
+                    *keys.column,
                     BLOOM_FILTER_SEED,
                     [&](const UInt64 * hashes, size_t count, size_t /* start_row */) { filter.insertHashes(hashes, count); },
-                    first_row);
+                    keys.first_row,
+                    keys.rows);
             },
             [&](BloomFilter & filter)
             {
                 forEachColumnHashBatch<HashPairPolicy>(
-                    *values,
+                    *keys.column,
                     filter.getSeed(),
                     [&](const BloomFilterHashPair * hash_pairs, size_t count, size_t /* start_row */)
                     { filter.addHashPairs(hash_pairs, count); },
-                    first_row);
+                    keys.first_row,
+                    keys.rows);
             },
         },
         bloom_filter);
@@ -745,6 +1194,8 @@ ColumnPtr ApproximateSetRuntimeFilter::find(const ColumnWithTypeAndName & values
     auto & dst_data = dst->getData();
     dst_data.resize(values.column->size());
 
+    const ColumnPtr keys = toBloomFilterKeys(values.column).column;
+
     /// The probe counts the matches while filling the mask; report that count through
     /// `rows_passed` so the caller does not rescan the mask to collect stats.
     size_t found_count = 0;
@@ -753,7 +1204,7 @@ ColumnPtr ApproximateSetRuntimeFilter::find(const ColumnWithTypeAndName & values
             [&](const SplitBlockBloomFilter & filter)
             {
                 forEachColumnHashBatch<SingleHashPolicy>(
-                    *values.column,
+                    *keys,
                     BLOOM_FILTER_SEED,
                     [&](const UInt64 * hashes, size_t count, size_t start_row)
                     { found_count += filter.findHashes(hashes, count, dst_data.data() + start_row); });
@@ -761,7 +1212,7 @@ ColumnPtr ApproximateSetRuntimeFilter::find(const ColumnWithTypeAndName & values
             [&](const BloomFilter & filter)
             {
                 forEachColumnHashBatch<HashPairPolicy>(
-                    *values.column,
+                    *keys,
                     filter.getSeed(),
                     [&](const BloomFilterHashPair * hash_pairs, size_t count, size_t start_row)
                     { found_count += filter.findHashPairs(hash_pairs, count, dst_data.data() + start_row); });
@@ -787,11 +1238,7 @@ void ApproximateSetRuntimeFilter::mergeFrom(const ApproximateSetRuntimeFilter & 
         source.bloom_filter);
 }
 
-struct BloomFilterBitCounts
-{
-    size_t set_bit_count{0};
-    size_t total_bit_count{0};
-};
+using BloomFilterBitCounts = ApproximateSetRuntimeFilter::BitCounts;
 
 static BloomFilterBitCounts countBloomFilterBits(const BloomFilter & bloom_filter)
 {
@@ -817,12 +1264,15 @@ static BloomFilterBitCounts countBloomFilterBits(const std::variant<SplitBlockBl
     return std::visit([](const auto & filter) { return countBloomFilterBits(filter); }, bloom_filter);
 }
 
+ApproximateSetRuntimeFilter::BitCounts ApproximateSetRuntimeFilter::countBits() const
+{
+    return countBloomFilterBits(bloom_filter);
+}
+
 bool ApproximateSetRuntimeFilter::isWorthUsing(Float64 max_ratio_of_set_bits_in_bloom_filter) const
 {
-    const auto [set_bits, total_bits] = countBloomFilterBits(bloom_filter);
-
     /// If too many bits are set then it is likely that the filter will not filter out much.
-    return static_cast<double>(set_bits) <= max_ratio_of_set_bits_in_bloom_filter * static_cast<double>(total_bits);
+    return !countBits().exceed(max_ratio_of_set_bits_in_bloom_filter);
 }
 
 RuntimeFilterDescription ApproximateSetRuntimeFilter::describe() const
@@ -960,6 +1410,59 @@ RuntimeFilterDescription DenseBitsetRuntimeFilter::describe() const
     return description;
 }
 
+RuntimeBloomFilterSaturation::RuntimeBloomFilterSaturation(size_t filters_)
+    : filters(std::max<size_t>(1, filters_))
+{
+}
+
+std::optional<size_t> RuntimeBloomFilterSaturation::add(
+    const ApproximateSetRuntimeFilter & partial, Float64 max_ratio_of_set_bits, UInt64 bits_set_per_key, size_t rows_since_last_add)
+{
+    std::lock_guard lock(mutex);
+    if (reached.load(std::memory_order_relaxed))
+        return std::nullopt;
+
+    if (bits)
+        bits->mergeFrom(partial);
+    else
+        bits.emplace(partial);
+
+    /// The same condition as in `ApproximateSetRuntimeFilter::isWorthUsing`: the merged filter has all these bits, so
+    /// `AdaptiveSetRuntimeFilter::checkApproximateFilterWorthiness` would drop it as well.
+    const auto counts = bits->countBits();
+    if (counts.exceed(max_ratio_of_set_bits))
+    {
+        /// Nothing is added from now on.
+        bits.reset();
+        reached.store(true, std::memory_order_relaxed);
+        ProfileEvents::increment(ProfileEvents::RuntimeFilterBloomFilterBuildsStopped);
+        return std::nullopt;
+    }
+
+    if (max_ratio_of_set_bits >= 1 || counts.total_bits == 0 || bits_set_per_key == 0)
+        return std::numeric_limits<size_t>::max();
+
+    /// A filter of `m` bits where every key sets `k` of them has the share `r` of its bits set by about
+    /// `-m / k * ln(1 - r)` different keys.
+    const auto keys_by_ratio_of_set_bits = [&](Float64 ratio)
+    {
+        return -static_cast<Float64>(counts.total_bits) / static_cast<Float64>(bits_set_per_key) * std::log1p(-ratio);
+    };
+
+    const Float64 keys_before = keys;
+    keys = keys_by_ratio_of_set_bits(static_cast<Float64>(counts.set_bits) / static_cast<Float64>(counts.total_bits));
+    const Float64 keys_until_reached = std::max(0.0, keys_by_ratio_of_set_bits(max_ratio_of_set_bits) - keys);
+
+    /// The keys that the bits got from `partial` now are the keys of its `rows_since_last_add` rows that neither it
+    /// nor another filter had added before. The keys that it had when it left the exact set are among them the first
+    /// time, so they may be more than the rows.
+    const Float64 new_keys = std::max(1.0, keys - keys_before);
+    const Float64 rows_per_new_key = std::max(1.0, static_cast<Float64>(rows_since_last_add) / new_keys);
+
+    return static_cast<size_t>(
+        std::min(MAX_ROWS_UNTIL_SATURATION_CHECK, keys_until_reached / static_cast<Float64>(filters) * rows_per_new_key));
+}
+
 bool AdaptiveSetRuntimeFilter::isDataTypeSupported(const DataTypePtr & data_type)
 {
     return ApproximateSetRuntimeFilter::isDataTypeSupported(data_type);
@@ -989,13 +1492,96 @@ void AdaptiveSetRuntimeFilter::boundExactSetByKeyBytes()
         exact_filter->boundKeyBytes();
 }
 
+void AdaptiveSetRuntimeFilter::boundBloomFilterBuild(RuntimeBloomFilterSaturationPtr saturation)
+{
+    bloom_filter_growth_allowed = false;
+    bloom_filter_saturation = std::move(saturation);
+    rows_between_saturation_checks = minRowsBetweenSaturationChecks(bloom_filter_bytes);
+    rows_since_saturation_check = 0;
+}
+
 void AdaptiveSetRuntimeFilter::insert(ColumnPtr values)
 {
     if (state_serialized)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Trying to insert into runtime filter after its state was serialized");
 
     key_range.insert(*values);
-    insert(std::move(values), filter);
+    if (bloom_filter_saturation)
+        insertUntilBloomFilterSaturated(values);
+    else
+        insert(std::move(values), filter);
+}
+
+void AdaptiveSetRuntimeFilter::insertUntilBloomFilterSaturated(const ColumnPtr & values)
+{
+    const size_t min_rows_between_saturation_checks = minRowsBetweenSaturationChecks(bloom_filter_bytes);
+    const size_t max_rows_between_saturation_checks = min_rows_between_saturation_checks * MAX_SLOWDOWN_OF_SATURATION_CHECKS;
+
+    const size_t rows = values->size();
+    size_t first_row = 0;
+
+    /// The exact set takes the keys of a whole block, and stops by itself when it is full. The Bloom filter that
+    /// replaces it gets the rest of the rows below, by the rule of the checks.
+    if (auto * exact_filter = std::get_if<ExactFilter>(&filter); exact_filter && !bloom_filter_saturation->isReached())
+    {
+        /// A full exact set here means that the switch from it threw, see `insert`.
+        if (!exact_filter->isFull())
+            first_row = exact_filter->insert(values);
+        if (exact_filter->isFull())
+            switchFromExactFilter(filter);
+    }
+
+    while (first_row < rows)
+    {
+        if (std::holds_alternative<KeySetDropped>(filter))
+            return;
+
+        /// The filters of the other streams are saturated already, and this one is going to be merged with them.
+        if (bloom_filter_saturation->isReached())
+        {
+            dropKeySet(filter, RuntimeFilterDisabledReason::BloomFilterSaturated);
+            return;
+        }
+
+        /// It is exact, and its size does not depend on the keys.
+        if (auto * bitset_filter = std::get_if<DenseBitsetRuntimeFilter>(&filter))
+        {
+            bitset_filter->insert(values, first_row);
+            return;
+        }
+
+        auto & approximate_filter = std::get<ApproximateSetRuntimeFilter>(filter);
+
+        /// The check is due after `rows_until_check` rows. The rest of a block is taken at once if it does not go
+        /// far beyond that, and otherwise only the rows until the check are: a block of millions of rows, such as
+        /// one of a `Memory` table, must not be hashed to the end before the first check. The rows of a part are
+        /// hashed where they are: a copy of them would cost more than the hashes when the keys are long.
+        const size_t rows_until_check = rows_between_saturation_checks - rows_since_saturation_check;
+        const size_t max_rows_past_check
+            = std::max(min_rows_between_saturation_checks, rows_between_saturation_checks / MAX_SHARE_OF_ROWS_PAST_SATURATION_CHECK);
+        size_t part_rows = rows - first_row;
+        if (part_rows > rows_until_check + max_rows_past_check)
+            part_rows = rows_until_check;
+
+        approximate_filter.insert(values, first_row, part_rows);
+        first_row += part_rows;
+
+        rows_since_saturation_check += part_rows;
+        if (rows_since_saturation_check < rows_between_saturation_checks)
+            continue;
+
+        const auto rows_until_next_check = bloom_filter_saturation->add(
+            approximate_filter, maxRatioOfSetBits(), bitsSetPerKey(), rows_since_saturation_check);
+        if (!rows_until_next_check)
+        {
+            dropKeySet(filter, RuntimeFilterDisabledReason::BloomFilterSaturated);
+            return;
+        }
+
+        rows_between_saturation_checks
+            = std::clamp(*rows_until_next_check, min_rows_between_saturation_checks, max_rows_between_saturation_checks);
+        rows_since_saturation_check = 0;
+    }
 }
 
 void AdaptiveSetRuntimeFilter::insert(ColumnPtr values, Filter & filter_)
@@ -1179,8 +1765,9 @@ ApproximateSetRuntimeFilter * AdaptiveSetRuntimeFilter::switchToApproximateFilte
 
     if (distinct_keys_hint)
     {
-        grown_bloom_filter_bytes = growRuntimeBloomFilterBytesFromStats(
-            *distinct_keys_hint, bits_set_per_key, bloom_filter_bytes, max_ratio_of_set_bits);
+        if (bloom_filter_growth_allowed)
+            grown_bloom_filter_bytes = growRuntimeBloomFilterBytesFromStats(
+                *distinct_keys_hint, bits_set_per_key, bloom_filter_bytes, max_ratio_of_set_bits);
 
         /// The filter size is capped, so a build side with more distinct keys would produce a Bloom filter
         /// that `checkApproximateFilterWorthiness` discards. Predict that fill rate before constructing it.
@@ -1668,6 +2255,12 @@ const ActionsDAG::Node * RuntimeFilterIndexAnalysisDescriptor::tryGetKeyColumn()
     return node->type == ActionsDAG::ActionType::INPUT ? node : nullptr;
 }
 
+bool RuntimeFilterIndexAnalysisDescriptor::isTupleOfKeys() const
+{
+    const auto & node = getKeyNode();
+    return node.type == ActionsDAG::ActionType::FUNCTION && node.function_base && node.function_base->getName() == "tuple";
+}
+
 bool RuntimeFilterIndexAnalysisDescriptor::isGlobalRowIndex() const
 {
     return isRuntimeFilterGlobalRowIndex(*withoutCast(&getKeyNode()));
@@ -1720,10 +2313,27 @@ static const ActionsDAG::Node * convertRuntimeFilterToKeyConditionDAG(
 
     if (exact_values)
     {
-        ColumnWithTypeAndName set_values(
-            exact_values, setTypeComparingBytes(key_casted.result_type), "__runtime_filter_in_values_" + key_name);
+        const String set_values_name = "__runtime_filter_in_values_" + key_name;
+        ColumnsWithTypeAndName set_values;
+        /// The tuple of several key columns is checked as `(key1, key2, ...) IN (tuples)`: the set gets one column per
+        /// element, so that the primary key condition compares each key column with its element of the tuples.
+        /// A NULL element is a value of the tuple, as it is for the filter.
+        const bool is_tuple_of_keys = descriptor.isTupleOfKeys();
+        if (is_tuple_of_keys)
+        {
+            const ColumnPtr full_values = exact_values->convertToFullIfWrapped();
+            const auto & elements = assert_cast<const ColumnTuple &>(*full_values).getColumns();
+            const auto & element_types = assert_cast<const DataTypeTuple &>(*key_casted.result_type).getElements();
+            chassert(elements.size() == element_types.size());
+            for (size_t i = 0; i < elements.size(); ++i)
+                set_values.emplace_back(elements[i], setTypeComparingBytes(element_types[i]), fmt::format("{}_{}", set_values_name, i + 1));
+        }
+        else
+        {
+            set_values.emplace_back(exact_values, setTypeComparingBytes(key_casted.result_type), set_values_name);
+        }
         auto future_set = std::make_shared<FutureSetFromTuple>(
-            CityHash_v1_0_2::uint128{}, ASTPtr{}, ColumnsWithTypeAndName{set_values}, false, SizeLimits{});
+            CityHash_v1_0_2::uint128{}, ASTPtr{}, std::move(set_values), /*transform_null_in=*/is_tuple_of_keys, SizeLimits{});
         auto set_column = ColumnConst::create(ColumnSet::create(1, std::move(future_set)), 0);
         const auto & set_node
             = dag.addColumn(std::move(set_column), make_intrusive<DataTypeSet>(), "__runtime_filter_in_set_" + key_name);

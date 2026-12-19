@@ -85,6 +85,11 @@ private:
         /// Can condition be moved to prewhere?
         bool viable = false;
 
+        /// A join runtime filter that involves all queried columns. PREWHERE would have to read everything for it,
+        /// so it is not `viable` on its own. But once the conditions moved to PREWHERE read all of its columns,
+        /// moving it reads nothing more, and then no part of the filter is left for a separate step after the read.
+        bool viable_once_its_columns_are_read = false;
+
         /// Does the condition contain a function that reports `isExpensive`?
         /// Such a condition is moved to PREWHERE after all other conditions.
         bool expensive = false;
@@ -199,6 +204,11 @@ private:
     /// (see `extractStringValueFilters`). Such a condition is worth moving to PREWHERE even when
     /// it involves all queried columns: the reader then skips copying the non-matching values.
     [[nodiscard]] bool isConditionSuitableForStringValueFilter(const RPNBuilderTreeNode & node, const WhereOptimizerContext & where_optimizer_context) const;
+
+    /// A condition involving all queried columns gains nothing from PREWHERE, which would read every column before it,
+    /// unless it can be used as a string filter during the scan: then the reader skips copying the non-matching values,
+    /// or `__topKFilter` reads its only column in PREWHERE anyway, where the query condition cache records each emptied granule.
+    [[nodiscard]] bool isWorthMovingOnItsOwn(const RPNBuilderTreeNode & node, const NameSet & columns, const WhereOptimizerContext & where_optimizer_context) const;
 
     [[nodiscard]] bool isSortingKey(const String & column_name) const;
 

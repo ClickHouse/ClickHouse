@@ -1,0 +1,13 @@
+-- index analysis
+300	13499850
+300	13499850
+-- index analysis, Nullable primary key
+159	7121030
+159	7121030
+14468	642583229
+14468	642583229
+-- granules dropped
+index_nullable_and	1
+index_nullable_tuple	1
+index_off	0
+index_on	1

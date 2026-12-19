@@ -1107,59 +1107,103 @@ VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor> findAppliedRuntim
         /// of the physical column - looking through it reports the physical name).
         /// A key under nested casts, e.g. `_CAST(CAST(k, 'UInt8'), 'UInt64')`, is not reported: the pruning
         /// predicate applies only one cast, so the inner cast would be lost.
-        const auto * key_arg = node->children[1];
-        size_t casts = 0;
-        const ActionsDAG::Node * cast = nullptr;
-        while (!key_arg->children.empty())
-        {
-            if (key_arg->type == ActionsDAG::ActionType::ALIAS)
-                key_arg = key_arg->children.front();
-            else if (key_arg->type == ActionsDAG::ActionType::FUNCTION && key_arg->function_base
-                     && (key_arg->function_base->getName() == "CAST" || key_arg->function_base->getName() == "_CAST"))
-            {
-                ++casts;
-                cast = key_arg;
-                key_arg = key_arg->children.front();
-            }
-            else
-                break;
-        }
-
-        /// Only bare key columns are reported. This intentionally excludes the `tuple(key1, key2, ...)`
-        /// argument built for multi-key LEFT ANTI joins: that filter has NOT IN semantics, so a positive
-        /// IN-set / range predicate derived from it would prune exactly the granules the join must keep.
-        /// (Multi-key non-ANTI joins are unaffected: they build one per-column filter per key, and each
-        /// is reported here. Single-key ANTI filters reported here stay fail-open at read time:
-        /// the negating filter exposes neither recorded key values nor a key range.)
-        if (casts > 1)
-            continue;
+        ///
+        /// Only bare key columns are reported, alone or as the elements of a `tuple(key1, key2, ...)` argument, which
+        /// is the key of the filter on all the keys of a multi-key join. The tuple of a multi-key LEFT ANTI join
+        /// is reported too, as is its single-key filter: they have NOT IN semantics, so a positive IN-set / range
+        /// predicate derived from them would prune exactly the granules the join must keep, but they stay fail-open
+        /// at read time: the negating filter exposes neither recorded key values nor a key range.
 
         /// the key as an expression over the columns of the read
         ActionsDAG key_dag;
-        const ActionsDAG::Node * key = nullptr;
 
-        /// The global row index of the read, `_part_starting_offset + _part_offset` in either order, is reported
-        /// as a global row index key: it is not a column, but granules can be skipped easily using that.
-        if (isRuntimeFilterGlobalRowIndex(*key_arg))
+        /// The input of `key_dag` for a column of the read: the elements of a tuple may read the same column.
+        auto add_input = [&](const ActionsDAG::Node & input) -> const ActionsDAG::Node *
         {
-            /// the reader finds this key by its name, so the arguments are always in this order (both are UInt64)
-            const auto & type = key_arg->children.front()->result_type;
-            const auto & part_offset = key_dag.addInput("_part_offset", type);
-            const auto & part_starting_offset = key_dag.addInput("_part_starting_offset", type);
-            key = &key_dag.addFunction(
-                key_arg->function_base, {&part_offset, &part_starting_offset}, String(runtime_filter_global_row_index_node_name));
+            for (const auto * existing : key_dag.getInputs())
+                if (existing->result_name == input.result_name && existing->result_type->equals(*input.result_type))
+                    return existing;
+            return &key_dag.addInput(input.result_name, input.result_type);
+        };
+
+        /// Adds a key column with at most one cast above it to `key_dag`; nullptr if the argument is something else.
+        auto add_key_column = [&](const ActionsDAG::Node * key_arg, bool allow_global_row_index) -> const ActionsDAG::Node *
+        {
+            size_t casts = 0;
+            const ActionsDAG::Node * cast = nullptr;
+            while (!key_arg->children.empty())
+            {
+                if (key_arg->type == ActionsDAG::ActionType::ALIAS)
+                    key_arg = key_arg->children.front();
+                else if (key_arg->type == ActionsDAG::ActionType::FUNCTION && key_arg->function_base
+                         && (key_arg->function_base->getName() == "CAST" || key_arg->function_base->getName() == "_CAST"))
+                {
+                    ++casts;
+                    cast = key_arg;
+                    key_arg = key_arg->children.front();
+                }
+                else
+                    break;
+            }
+
+            if (casts > 1)
+                return nullptr;
+
+            const ActionsDAG::Node * key = nullptr;
+
+            /// The global row index of the read, `_part_starting_offset + _part_offset` in either order, is reported
+            /// as a global row index key: it is not a column, but granules can be skipped easily using that.
+            if (allow_global_row_index && isRuntimeFilterGlobalRowIndex(*key_arg))
+            {
+                /// the reader finds this key by its name, so the arguments are always in this order (both are UInt64)
+                const auto & type = key_arg->children.front()->result_type;
+                const auto & part_offset = key_dag.addInput("_part_offset", type);
+                const auto & part_starting_offset = key_dag.addInput("_part_starting_offset", type);
+                key = &key_dag.addFunction(
+                    key_arg->function_base, {&part_offset, &part_starting_offset}, String(runtime_filter_global_row_index_node_name));
+            }
+            else if (key_arg->type == ActionsDAG::ActionType::INPUT)
+                key = add_input(*key_arg);
+            else
+                return nullptr;
+
+            if (cast)
+            {
+                const auto & type_name = *cast->children.back();
+                key = &key_dag.addFunction(
+                    cast->function_base, {key, &key_dag.addColumn(type_name.column, type_name.result_type, type_name.result_name)}, {});
+            }
+            return key;
+        };
+
+        const auto * key_arg = node->children[1];
+        while (key_arg->type == ActionsDAG::ActionType::ALIAS)
+            key_arg = key_arg->children.front();
+
+        const ActionsDAG::Node * key = nullptr;
+        if (key_arg->type == ActionsDAG::ActionType::FUNCTION && key_arg->function_base
+            && key_arg->function_base->getName() == "tuple" && !key_arg->children.empty())
+        {
+            ActionsDAG::NodeRawConstPtrs elements;
+            elements.reserve(key_arg->children.size());
+            for (const auto * element_arg : key_arg->children)
+            {
+                const auto * element = add_key_column(element_arg, /*allow_global_row_index=*/false);
+                if (!element)
+                    break;
+                elements.push_back(element);
+            }
+            if (elements.size() == key_arg->children.size())
+                key = &key_dag.addFunction(key_arg->function_base, std::move(elements), {});
         }
-        else if (key_arg->type == ActionsDAG::ActionType::INPUT)
-            key = &key_dag.addInput(key_arg->result_name, key_arg->result_type);
         else
+        {
+            key = add_key_column(key_arg, /*allow_global_row_index=*/true);
+        }
+
+        if (!key)
             continue;
 
-        if (cast)
-        {
-            const auto & type_name = *cast->children.back();
-            key = &key_dag.addFunction(
-                cast->function_base, {key, &key_dag.addColumn(type_name.column, type_name.result_type, type_name.result_name)}, {});
-        }
         key_dag.getOutputs().push_back(key);
         res.emplace_back(std::move(filter_id), std::move(key_dag));
     }

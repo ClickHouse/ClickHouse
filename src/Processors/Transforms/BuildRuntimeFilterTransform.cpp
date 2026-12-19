@@ -23,7 +23,8 @@ BuildRuntimeFilterTransform::BuildRuntimeFilterTransform(
     String filter_key_,
     size_t filters_to_merge_,
     const RuntimeFilterBuildOptions & build_options_,
-    ContextPtr query_context_)
+    ContextPtr query_context_,
+    RuntimeBloomFilterSaturationPtr bloom_filter_saturation_)
     : ISimpleTransform(header_, header_, true)
     , filter_column_name(filter_column_name_)
     , filter_column_position(header_->getPositionByName(filter_column_name))
@@ -44,14 +45,14 @@ BuildRuntimeFilterTransform::BuildRuntimeFilterTransform(
     {
         if (AdaptiveSetRuntimeFilter::isDataTypeSupported(filter_column_target_type))
         {
-            built_filter = std::make_unique<RuntimeFilter>(
-                filters_to_merge_,
-                runtime_filter_config,
-                RuntimeFilter::Adaptive(
-                    filter_column_target_type,
-                    geometry,
-                    build_options_.distinct_keys_hint,
-                    build_options_.distinct_keys_hint_matches_filter_key));
+            RuntimeFilter::Adaptive adaptive_filter(
+                filter_column_target_type,
+                geometry,
+                build_options_.distinct_keys_hint,
+                build_options_.distinct_keys_hint_matches_filter_key);
+            if (build_options_.bound_bloom_filter_build)
+                adaptive_filter.boundBloomFilterBuild(std::move(bloom_filter_saturation_));
+            built_filter = std::make_unique<RuntimeFilter>(filters_to_merge_, runtime_filter_config, std::move(adaptive_filter));
         }
         else
         {
