@@ -1,0 +1,73 @@
+materialized view with populate: is a temporary table of the session
+0
+query of a table function: is a temporary table of the session
+0
+view: is a temporary table of the session
+0
+create table as select: is a temporary table of the session
+0
+common table expression outside a table function: is a temporary table of the session
+0
+table of the database: OK
+7
+common table expression: OK
+5
+common table expression in a scalar subquery of a table function: OK
+5
+database that is not replicated: OK
+1
+materialized view on cluster: is a temporary table of the session
+0
+view on cluster of a table of the database: OK
+7
+join table of the session: is a temporary table of the session
+0
+query in the table argument of joinGet: is a temporary table of the session
+0
+computed name in joinGet: is a temporary table of the session
+0
+alias in joinGet: is a temporary table of the session
+0
+tuple element in joinGet: is a temporary table of the session
+0
+alias named like a temporary table in joinGet: OK
+7
+qualified table of joinGet: OK
+7
+computed name in joinGet without a join table of the session: OK
+7
+materialized column of create table as select: is a temporary table of the session
+0
+materialized column of a populated view: is a temporary table of the session
+0
+constraint of create table as select: is a temporary table of the session
+0
+common table expression in a constraint: is a temporary table of the session
+0
+materialized column over a table of the database: OK
+1	7
+materialized column of a table that is not filled: OK
+1
+default over a table of the database of a table that is not filled: OK
+1	7
+empty table as select: OK
+1
+0
+argument of a table function: is a temporary table of the session
+0
+join table of the session in the argument of a table function: is a temporary table of the session
+0
+join table of the session in a table function of the query: is a temporary table of the session
+0
+argument of a table function on cluster: is a temporary table of the session
+0
+argument of a table function over a table of the database: OK
+7
+argument of a table function in a database that is not replicated: OK
+1
+common table expression in the argument of a table function: OK
+5
+common table expression in the query of a table function on cluster: OK
+5
+common table expression outside a table function in the argument of a table function: is a temporary table of the session
+0

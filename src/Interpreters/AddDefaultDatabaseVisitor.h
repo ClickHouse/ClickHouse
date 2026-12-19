@@ -137,6 +137,28 @@ public:
             substituteDatabaseInTableFunctions(*child);
     }
 
+    struct TemporaryTablesOfQuery
+    {
+        std::set<String> names;
+        bool join_get_with_computed_table = false;
+    };
+
+    /// The temporary tables of the session that the select query, the column list and the table function of a `CREATE` read. Qualifies the other
+    /// names in them, so pass copies. The names of common table expressions are tables only in the column list: `CREATE` qualifies them there.
+    TemporaryTablesOfQuery collectTemporaryTables(ASTPtr & select, ASTPtr & columns, ASTPtr & table_function)
+    {
+        collect_temporary_tables = true;
+        with_names_hide_tables = true;
+        if (select)
+            visit(select);
+        if (table_function)
+            visit(table_function);
+        with_names_hide_tables = false;
+        if (columns)
+            visit(columns);
+        return {std::move(temporary_tables), join_get_with_computed_table};
+    }
+
 private:
 
     ContextPtr context;
@@ -168,6 +190,12 @@ private:
 
     bool only_replace_current_database_function = false;
     bool only_replace_in_join = false;
+
+    /// The temporary tables left unqualified go to `temporary_tables`; with `with_names_hide_tables`, each name of a `WITH` clause hides a table.
+    bool collect_temporary_tables = false;
+    bool with_names_hide_tables = false;
+    mutable std::set<String> temporary_tables;
+    mutable bool join_get_with_computed_table = false;
 
     void visit(ASTSelectWithUnionQuery & select, ASTPtr &) const
     {
@@ -233,7 +261,7 @@ private:
                 const bool is_recursive = select.recursive_with && getRecursiveBodyBranches(with_element->subquery);
                 with_aliases[with_element->name].push_back(
                 {
-                    .hides_table = select.recursive_with,
+                    .hides_table = select.recursive_with || with_names_hide_tables,
                     .is_recursive = is_recursive,
                     .is_keyed = is_recursive && with_element->key_columns,
                 });
@@ -432,7 +460,17 @@ private:
 
         /// A table function can be an argument of another table function, e.g. `remote('127.0.0.1', merge('tables_regexp'))`.
         for (auto & argument : arguments)
+        {
+            /// The common table expressions of the enclosing queries are not visible in the query of `view(...)`, unlike in a scalar subquery.
+            if (collect_temporary_tables && argument->as<ASTSelectWithUnionQuery>())
+            {
+                auto enclosing_with_aliases = std::move(with_aliases);
+                with_aliases.clear();
+                visit(argument);
+                with_aliases = std::move(enclosing_with_aliases);
+            }
             visitTableFunction(*argument);
+        }
     }
 
     /// Whether the function is `currentDatabase` or one of its aliases (`DATABASE`, `SCHEMA`, `current_database`),
@@ -475,12 +513,16 @@ private:
         /// resolvable name to qualify here.
         if (identifier.isParam())
             return;
-        /// There is temporary table with such name, should not be rewritten.
-        if (external_tables.contains(identifier.shortName()))
-            return;
         /// This is a common table expression of an enclosing select query.
         if (isWithAlias(identifier.name()))
             return;
+        /// There is temporary table with such name, should not be rewritten.
+        if (external_tables.contains(identifier.shortName()))
+        {
+            if (collect_temporary_tables)
+                temporary_tables.insert(identifier.shortName());
+            return;
+        }
 
         auto qualified_identifier = make_intrusive<ASTTableIdentifier>(database_name, identifier.name());
         if (!identifier.alias.empty())
@@ -492,6 +534,7 @@ private:
     {
         bool is_operator_in = functionIsInOrGlobalInOperator(function.name);
         bool is_dict_get = functionIsDictGet(function.name);
+        bool is_join_get = functionIsJoinGet(function.name);
 
         for (auto & child : function.children)
         {
@@ -548,6 +591,31 @@ private:
                         /// Rewrite the table name or descend into subselect.
                         if (!tryVisit<ASTTableIdentifier>(child->children[i]))
                             visit(child->children[i]);
+                    }
+                    else if (collect_temporary_tables && is_join_get && i == 0)
+                    {
+                        /// The table of `joinGet` is resolved like a table name, a temporary table first.
+                        String join_name;
+                        /// Anything but a literal is first resolved as an expression (an alias, a tuple element), so it may name any temporary `Join` table.
+                        bool computed_name = true;
+                        if (const auto * literal = child->children[i]->as<ASTLiteral>())
+                        {
+                            computed_name = false;
+                            if (literal->value.getType() == Field::Types::String)
+                            {
+                                auto qualified_name = QualifiedTableName::parseFromString(literal->value.safeGet<String>());
+                                if (qualified_name.database.empty())
+                                    join_name = qualified_name.table;
+                            }
+                        }
+                        else if (const auto * identifier = child->children[i]->as<ASTIdentifier>();
+                                 identifier && !identifier->compound() && !expression_aliases.contains(identifier->name()))
+                            join_name = identifier->name();
+                        if (external_tables.contains(join_name))
+                            temporary_tables.insert(join_name);
+                        else if (computed_name)
+                            join_get_with_computed_table = true;
+                        visit(child->children[i]);
                     }
                     else
                     {
