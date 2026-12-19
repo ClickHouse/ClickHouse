@@ -156,6 +156,15 @@ void DDLLogEntry::setSettingsIfRequired(ContextPtr context)
         settings->removeSetting(name);
 }
 
+void DDLLogEntry::setInitiatorUserIfRequired(ContextPtr context)
+{
+    if (!context->getServerSettings()[ServerSetting::distributed_ddl_use_initial_user_and_roles] || !context->getUserID())
+        return;
+
+    initiator_user = context->getUserName();
+    initiator_user_roles = context->getAccessControl().tryReadNames(context->getCurrentRoles());
+}
+
 String DDLLogEntry::toString() const
 {
     WriteBufferFromOwnString wb;

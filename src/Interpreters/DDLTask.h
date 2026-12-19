@@ -100,6 +100,7 @@ struct DDLLogEntry
     Strings initiator_user_roles;
 
     void setSettingsIfRequired(ContextPtr context);
+    void setInitiatorUserIfRequired(ContextPtr context);
     [[nodiscard]] String toString() const;
     void parse(const String & data);
     void assertVersion() const;
