@@ -109,6 +109,20 @@ size_t JSONColumnsBlockInputFormatBase::readColumn(
     return column.size();
 }
 
+size_t JSONColumnsBlockInputFormatBase::skipAndCountColumnValues()
+{
+    size_t num_values = 0;
+    if (!reader->checkColumnEnd())
+    {
+        do
+        {
+            skipJSONField(*in, "skip_field", format_settings.json);
+            ++num_values;
+        } while (!reader->checkColumnEndOrSkipFieldDelimiter());
+    }
+    return num_values;
+}
+
 void JSONColumnsBlockInputFormatBase::setReadBuffer(ReadBuffer & in_)
 {
     reader->setReadBuffer(in_);
@@ -135,15 +149,7 @@ Chunk JSONColumnsBlockInputFormatBase::read()
     {
         /// Count rows in first column and skip the rest columns.
         reader->readColumnStart();
-        size_t num_rows = 0;
-        if (!reader->checkColumnEnd())
-        {
-            do
-            {
-                skipJSONField(*in, "skip_field", format_settings.json);
-                ++num_rows;
-            } while (!reader->checkColumnEndOrSkipFieldDelimiter());
-        }
+        size_t num_rows = skipAndCountColumnValues();
 
         while (!reader->checkChunkEndOrSkipColumnDelimiter())
         {
@@ -172,7 +178,10 @@ Chunk JSONColumnsBlockInputFormatBase::read()
                 if (!format_settings.skip_unknown_fields)
                     throw Exception(ErrorCodes::INCORRECT_DATA, "Unknown column found in input data: {}", *column_name);
 
-                reader->skipColumn();
+                if (rows == -1)
+                    rows = skipAndCountColumnValues();
+                else
+                    reader->skipColumn();
                 continue;
             }
             column_index = idx;
