@@ -55,13 +55,13 @@ ALTER TABLE t_stored MODIFY COLUMN j JSON(a Nullable(String)) SETTINGS enable_js
 SELECT groupArray(toJSONString(j)) FROM (SELECT j FROM t_stored WHERE id >= 0 ORDER BY id) SETTINGS force_optimize_projection = 1, optimize_read_in_order = 0;
 SELECT groupArray(toJSONString(j)) FROM (SELECT j FROM t_stored WHERE id >= 0 ORDER BY id) SETTINGS optimize_use_projections = 0;
 
--- A projection that does not read the column is kept.
+-- A projection that stores the column as is, when every part stores the column, is kept.
 SELECT '--- allowed';
 CREATE TABLE t_allowed
 (
     id UInt64,
     t Tuple(a String),
-    PROJECTION p_other (SELECT id, count() GROUP BY id)
+    PROJECTION p_stored (SELECT id, t ORDER BY id)
 )
 ENGINE = MergeTree ORDER BY id;
 INSERT INTO t_allowed SELECT number, tuple('x') FROM numbers(3);
