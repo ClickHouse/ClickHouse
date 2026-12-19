@@ -98,8 +98,6 @@
 #include <base/scope_guard.h>
 #include <base/types.h>
 
-#include <unordered_map>
-
 namespace DB
 {
 
@@ -1241,35 +1239,18 @@ void addCubeOrRollupStepIfNeeded(QueryPlan & query_plan,
         settings,
         true /*aggregate_descriptions_remove_arguments*/);
 
-    /// The modifier keeps its constant GROUP BY keys (see `analyzeAggregation`), while the
-    /// equivalent GROUPING SETS query drops the removable ones when aggregate functions exist,
-    /// which leaves the grouping levels made only of those keys without keys: over an empty
-    /// input such a level reports a row, unless no key is left and the constant-keys
-    /// suppression is on. Record the values of the dropped keys, so that `RollupTransform` /
-    /// `CubeTransform` can synthesize those levels. The aggregation key names align with the
-    /// GROUP BY nodes unless a key expression got folded or deduplicated during the analysis,
-    /// which changes the count; then nothing is recorded and only the grand total is
-    /// synthesized.
-    const auto & group_by_nodes = query_node.getGroupBy().getNodes();
-    const auto & aggregation_keys = aggregation_analysis_result.aggregation_keys;
-    const bool check_constants_for_group_by_key
-        = query_context->getClientInfo().query_kind == ClientInfo::QueryKind::SECONDARY_QUERY || query_context->isDistributed();
-    std::unordered_map<String, Field> constant_key_values;
-    if (!group_by_nodes.empty() && group_by_nodes.size() == aggregation_keys.size())
-    {
-        for (size_t group_by_key_index = 0; group_by_key_index < group_by_nodes.size(); ++group_by_key_index)
-        {
-            const auto * constant_key = group_by_nodes[group_by_key_index]->as<ConstantNode>();
-            if (constant_key && !aggregator_params.aggregates.empty()
-                && (!check_constants_for_group_by_key || canRemoveConstantFromGroupByKey(*constant_key)))
-                constant_key_values.emplace(aggregation_keys[group_by_key_index], constant_key->getValue());
-        }
-    }
-
+    /// The modifier keeps its constant GROUP BY keys while the equivalent GROUPING SETS query
+    /// drops the removable ones when aggregate functions exist, which leaves the grouping levels
+    /// made only of those keys without keys. `analyzeAggregation` records those keys with their
+    /// values (a repeated key is one aggregation key), and `RollupTransform` / `CubeTransform`
+    /// synthesize those levels over an empty input from them.
+    ///
     /// With every key dropped the equivalent query aggregates without keys, and the
     /// constant-keys suppression applies to it (see `getAggregatorParams`). The modifier keeps
     /// its keys, so gate its empty-input synthesis -- which checks the same flag -- the same way.
-    if (!group_by_nodes.empty() && constant_key_values.size() == group_by_nodes.size()
+    auto constant_key_values = aggregation_analysis_result.constant_key_values;
+    if (!aggregation_analysis_result.aggregation_keys.empty()
+        && constant_key_values.size() == aggregation_analysis_result.aggregation_keys.size()
         && settings[Setting::empty_result_for_aggregation_by_constant_keys_on_empty_set])
         aggregator_params.empty_result_for_aggregation_by_empty_set = true;
 

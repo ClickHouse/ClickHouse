@@ -195,6 +195,76 @@ SELECT grouping('k'), grouping('j'), count() FROM numbers(0) GROUP BY CUBE('k', 
 SETTINGS group_by_use_nulls = 1, empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
 ;
 
+-- A repeated key is one aggregation key: `ROLLUP('k', 'k')` has the levels of `ROLLUP('k')`, on
+-- a non-empty input as well. Over an empty input it reports what `ROLLUP('k')` reports, in
+-- particular nothing under the constant-keys suppression, like its GROUPING SETS equivalent.
+SELECT grouping('k'), count() FROM numbers(2) GROUP BY ROLLUP('k', 'k') ORDER BY ALL;
+SELECT count() FROM
+(
+    SELECT count() FROM numbers(0) GROUP BY ROLLUP('k', 'k')
+    SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 1
+);
+SELECT count() FROM
+(
+    SELECT count() FROM numbers(0) GROUP BY CUBE('k', 'k')
+    SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 1
+);
+SELECT count() FROM
+(
+    SELECT count() FROM numbers(0) GROUP BY GROUPING SETS (('k', 'k'), ('k'), ())
+    SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 1
+);
+SELECT grouping('k'), count() FROM numbers(0) GROUP BY ROLLUP('k', 'k') ORDER BY ALL
+SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 1
+;
+SELECT grouping('k'), count() FROM numbers(0) GROUP BY CUBE('k', 'k') ORDER BY ALL
+SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 1
+;
+SELECT grouping('k'), count() FROM numbers(0) GROUP BY ROLLUP('k', 'k') ORDER BY ALL
+SETTINGS group_by_use_nulls = 1, empty_result_for_aggregation_by_constant_keys_on_empty_set = 1
+;
+SELECT grouping('k'), count() FROM numbers(0) GROUP BY CUBE('k', 'k') ORDER BY ALL
+SETTINGS group_by_use_nulls = 1, empty_result_for_aggregation_by_constant_keys_on_empty_set = 1
+;
+
+-- With the suppression off the constant-only level and the grand total are reported, as for the
+-- key list without the repetition. (The explicit GROUPING SETS query lists the constant-only set
+-- twice, see https://github.com/ClickHouse/ClickHouse/issues/139296.)
+SELECT grouping('k'), count() FROM numbers(0) GROUP BY ROLLUP('k', 'k') ORDER BY ALL
+SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 0
+;
+SELECT grouping('k'), count() FROM numbers(0) GROUP BY ROLLUP('k') ORDER BY ALL
+SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 0
+;
+SELECT grouping('k'), count() FROM numbers(0) GROUP BY CUBE('k', 'k') ORDER BY ALL
+SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 0
+;
+SELECT grouping('k'), count() FROM numbers(0) GROUP BY CUBE('k') ORDER BY ALL
+SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 0
+;
+SELECT grouping('k'), count() FROM numbers(0) GROUP BY ROLLUP('k', 'k') ORDER BY ALL
+SETTINGS group_by_use_nulls = 1, empty_result_for_aggregation_by_constant_keys_on_empty_set = 0
+;
+SELECT grouping('k'), count() FROM numbers(0) GROUP BY CUBE('k', 'k') ORDER BY ALL
+SETTINGS group_by_use_nulls = 1, empty_result_for_aggregation_by_constant_keys_on_empty_set = 0
+;
+
+-- A repeated key among other keys leaves the levels of the distinct key list: its constant-only
+-- levels are reported at both values of the suppression setting, the other levels aggregate
+-- over no rows.
+SELECT grouping('k'), grouping('j'), count() FROM numbers(0) GROUP BY ROLLUP('k', 'j', 'k') ORDER BY ALL
+SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 0
+;
+SELECT grouping('k'), grouping('j'), count() FROM numbers(0) GROUP BY CUBE('k', 'j', 'k') ORDER BY ALL
+SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 0
+;
+SELECT grouping('k'), grouping(number), count() FROM numbers(0) GROUP BY ROLLUP('k', 'k', number) ORDER BY ALL
+SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 1
+;
+SELECT grouping('k'), grouping(number), count() FROM numbers(0) GROUP BY CUBE('k', number, 'k') ORDER BY ALL
+SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 0
+;
+
 -- A mixed key list reports its constant-only levels at both values of the suppression setting:
 -- the GROUPING SETS equivalent drops the constant key from its sets as well, and the levels
 -- that keep the column key aggregate over no rows.

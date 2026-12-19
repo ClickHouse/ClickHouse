@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Core/ColumnsWithTypeAndName.h>
+#include <Core/Field.h>
 
 #include <Analyzer/IQueryTreeNode.h>
 
@@ -11,6 +12,8 @@
 #include <Planner/PlannerCorrelatedSubqueries.h>
 #include <Planner/PlannerQueryProcessingInfo.h>
 #include <Planner/PlannerWindowFunctions.h>
+
+#include <unordered_map>
 
 namespace DB
 {
@@ -39,6 +42,10 @@ struct AggregationAnalysisResult
     AggregateDescriptions aggregate_descriptions;
     GroupingSetsParamsList grouping_sets_parameters_list;
     bool group_by_with_constant_keys = false;
+    /// The constant GROUP BY keys that `ROLLUP` and `CUBE` keep although the equivalent GROUPING
+    /// SETS query drops them when aggregate functions exist, with their values. The grouping
+    /// levels made only of those keys aggregate without keys; a repeated key is listed once.
+    std::unordered_map<String, Field> constant_key_values; // STYLE_CHECK_ALLOW_STD_CONTAINERS
 };
 
 struct WindowAnalysisResult
@@ -213,12 +220,6 @@ private:
     LimitByAnalysisResult limit_by_analysis_result;
     LimitRangeAnalysisResult limit_range_analysis_result;
 };
-
-class ConstantNode;
-
-/// Whether a constant GROUP BY key may be dropped from a query that is sent to other servers:
-/// its value must not depend on the server (unlike `hostName()`).
-bool canRemoveConstantFromGroupByKey(const ConstantNode & root);
 
 /// Build expression analysis result for query tree, join tree input columns and planner context.
 /// `source_constants` (see `JoinTreeQueryPlan::source_constants`) are constant columns the chain
