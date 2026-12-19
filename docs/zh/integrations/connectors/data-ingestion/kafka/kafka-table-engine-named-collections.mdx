@@ -93,7 +93,7 @@ doc_type: 'guide'
 
 1. 请调整 Kafka 地址及相关配置，使其与您的 Kafka 集群设置相匹配。
 2. `<kafka>` 前面的部分包含 ClickHouse Kafka 引擎参数。有关完整参数列表，请参阅 [Kafka 引擎参数 ](/zh/reference/engines/table-engines/integrations/kafka)。
-3. `<kafka>` 内的部分包含扩展的 Kafka 配置选项。更多选项请参阅 [librdkafka 配置](https://github.com/confluentinc/librdkafka/blob/master/CONFIGURATION.md)。
+3. `<kafka>` 内的部分包含扩展的 Kafka 配置选项。更多选项请参阅 [Kafka 客户端配置](/zh/reference/engines/table-engines/integrations/kafka#configuration)。
 4. 本示例使用 `SASL_SSL` 安全协议和 `PLAIN` 机制。请根据您的 Kafka 集群配置调整这些设置。
 
 ## 创建表和数据库 {#creating-tables-and-databases}
