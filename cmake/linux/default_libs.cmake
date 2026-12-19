@@ -10,8 +10,10 @@ include (cmake/compiler_rt_link.cmake)
 # (`memcpy`/`memmove`/`memset`/`memcmp`/`bcmp`/`memmem`). Disabling it on
 # x86_64/aarch64 reverts all of them to the system libc, including `memcpy` —
 # which then carries a versioned glibc symbol again (no portability shim).
+# On s390x it supplies only the math functions; the memory functions are always
+# taken from the system libc there (see contrib/libllvmlibc-cmake).
 option (ENABLE_LLVM_LIBC_MATH "Use math and memory functions from llvm-libc instead of glibc" ON)
-if (NOT (ARCH_AMD64 OR ARCH_AARCH64))
+if (NOT (ARCH_AMD64 OR ARCH_AARCH64 OR ARCH_S390X))
     set(ENABLE_LLVM_LIBC_MATH OFF)
 endif()
 
@@ -75,6 +77,10 @@ elseif (USE_MUSL)
     set (CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,-z,pack-relative-relocs")
 else ()
     set (DEFAULT_LIBS "${DEFAULT_LIBS} -lc -lm -lrt -lpthread -ldl")
+    if (USE_BTI)
+        # The startup objects of the sysroot lack the BTI property, see base/glibc-compatibility/crt/aarch64/crt1.c.
+        set (CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -nostartfiles ${CMAKE_BINARY_DIR}/base/glibc-compatibility/crt1.o")
+    endif ()
 endif ()
 
 # The GPU island is built against the system libstdc++, so a binary carrying it needs that library.
@@ -93,17 +99,23 @@ set(CMAKE_C_STANDARD_LIBRARIES ${DEFAULT_LIBS})
 add_library(Threads::Threads INTERFACE IMPORTED)
 if (USE_MUSL)
     # Sanitizer builds link the copy of musl with the intercepted functions
-    # renamed to __real_* (see contrib/compiler-rt-cmake). Standalone UBSan is
-    # the one sanitizer without libc interceptors (no REAL() bindings), so it
-    # links the plain musl; contrib/compiler-rt-cmake does not produce
-    # musl_intercepted for it. Any future sanitizer mode intentionally falls
-    # into the musl_intercepted branch: if compiler-rt does not build the
-    # archive for it, the configure fails loudly instead of silently linking
-    # a libc whose functions the runtime expects to intercept.
+    # renamed to __real_* (see contrib/compiler-rt-cmake). Standalone UBSan
+    # (also linked by ENABLE_CFI_DIAGNOSTICS) links the plain musl instead: it
+    # intercepts only sigaction and signal, and the renamed copy cannot be made
+    # from the LTO bitcode musl is compiled to with ENABLE_CFI. Any future
+    # sanitizer mode intentionally falls into the musl_intercepted branch: if
+    # compiler-rt does not build the archive for it, the configure fails loudly
+    # instead of silently linking a libc whose functions the runtime expects to
+    # intercept.
     if (SANITIZE AND NOT SANITIZE STREQUAL "undefined")
         set (MUSL_LIBC_TARGET musl_intercepted)
     else ()
         set (MUSL_LIBC_TARGET musl)
+    endif ()
+    if (SANITIZE STREQUAL "undefined" OR ENABLE_CFI_DIAGNOSTICS)
+        # Bind the UBSan runtime's REAL(sigaction) and REAL(signal) to musl's own definitions. `bsd_signal`, not
+        # `signal`: the runtime defines a weak `signal` itself, which a reference to `signal` would bind to.
+        set (CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--defsym=__real_sigaction=__sigaction -Wl,--defsym=__real_signal=bsd_signal")
     endif ()
     # musl provides pthread in libc.
     set_target_properties(Threads::Threads PROPERTIES INTERFACE_LINK_LIBRARIES ${MUSL_LIBC_TARGET})
@@ -125,5 +137,20 @@ if (NOT OS_ANDROID)
         add_subdirectory(base/glibc-compatibility)
         enable_dummy_launchers_if_needed()
     endif ()
+    # Built for real in a clang-tidy build too: the code generators that it links (protoc, flatc,
+    # grpc_cpp_plugin) reference the traps through libc++.
+    disable_dummy_launchers_if_needed()
     add_subdirectory(base/harmful)
+    enable_dummy_launchers_if_needed()
+    if (USE_MUSL)
+        # Our musl does not have the functions that base/harmful traps, so the traps are their only
+        # definitions and every executable gets them. All of them are loaded ahead of the objects and
+        # archives (linker flags precede them on the link line) instead of on demand: a sanitizer
+        # runtime defines the names it intercepts as weak symbols, and the linker does not load an
+        # archive member to replace a weak definition, so a call would reach the interceptor and its
+        # null REAL() pointer instead of the trap.
+        set (HARMFUL_LIBRARY "${CMAKE_BINARY_DIR}/base/harmful/libharmful.a")
+        target_link_libraries(global-libs INTERFACE harmful)
+        set (CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--whole-archive ${HARMFUL_LIBRARY} -Wl,--no-whole-archive")
+    endif ()
 endif ()

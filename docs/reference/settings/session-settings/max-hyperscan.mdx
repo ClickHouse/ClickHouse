@@ -18,6 +18,8 @@ These settings are available in [system.settings](/reference/system-tables/setti
 
 Defines the maximum length for each regular expression in the [hyperscan multi-match functions](/reference/functions/regular-functions/string-search-functions#multiMatchAny).
 
+The limit also applies to the patterns of a `regexp_tree` dictionary that are compiled with Vectorscan (see `regexp_dict_allow_hyperscan`), with the settings of the dictionary loading context, which include the `SETTINGS` clause of the dictionary.
+
 Possible values:
 
 - Positive integer.
@@ -60,6 +62,8 @@ Exception: Regexp length too large.
 <SettingsInfoBlock type="UInt64" default_value="0" />
 
 Sets the maximum length total of all regular expressions in each [hyperscan multi-match function](/reference/functions/regular-functions/string-search-functions#multiMatchAny).
+
+The limit also applies to the patterns of a `regexp_tree` dictionary that are compiled with Vectorscan (see `regexp_dict_allow_hyperscan`), with the settings of the dictionary loading context, which include the `SETTINGS` clause of the dictionary.
 
 Possible values:
 
