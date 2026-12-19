@@ -1,6 +1,7 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/geometryConverters.h>
 
+#include <Common/Geometry/ConvexHull.h>
 
 #include <algorithm>
 #include <array>
@@ -20,24 +21,8 @@ namespace ErrorCodes
 namespace
 {
 
-/// `boost::geometry::convex_hull` takes only the exterior rings of polygons into account,
-/// but it checks for emptiness with `boost::geometry::is_empty`, which also looks at the interior rings.
-/// For a polygon with an empty exterior ring and a non-empty interior ring it reads uninitialized points.
-/// Returns true if there are no points for the convex hull to be built from.
-template <typename Geometry>
-bool hasNoPointsForConvexHull(const Geometry & geometry)
-{
-    if constexpr (std::is_same_v<boost::geometry::tag_t<Geometry>, boost::geometry::polygon_tag>)
-        return geometry.outer().empty();
-    else if constexpr (std::is_same_v<boost::geometry::tag_t<Geometry>, boost::geometry::multi_polygon_tag>)
-        return std::ranges::all_of(geometry, [](const auto & polygon) { return polygon.outer().empty(); });
-    else
-        return boost::geometry::is_empty(geometry);
-}
-
 /// Multiplies the x and the y coordinates by powers of two, which is exact unless a result is subnormal.
-template <typename Point, typename Geometry>
-void scaleByPowersOfTwo(Geometry & geometry, int x_exponent, int y_exponent)
+void scaleByPowersOfTwo(std::span<Geo::Point> points, int x_exponent, int y_exponent)
 {
     /// A multiplication by a power of two rounds the same as `std::ldexp`, and it is much faster.
     auto is_normal_exponent = [](int exponent) { return exponent >= -1022 && exponent <= 1023; };
@@ -45,16 +30,12 @@ void scaleByPowersOfTwo(Geometry & geometry, int x_exponent, int y_exponent)
     {
         const Float64 x_factor = std::ldexp(1.0, x_exponent);
         const Float64 y_factor = std::ldexp(1.0, y_exponent);
-        boost::geometry::for_each_point(geometry, [x_factor, y_factor](Point & point)
-        {
-            point = Point(boost::geometry::get<0>(point) * x_factor, boost::geometry::get<1>(point) * y_factor);
-        });
+        for (Geo::Point & point : points)
+            point = Geo::Point(point.x * x_factor, point.y * y_factor);
         return;
     }
-    boost::geometry::for_each_point(geometry, [x_exponent, y_exponent](Point & point)
-    {
-        point = Point(std::ldexp(boost::geometry::get<0>(point), x_exponent), std::ldexp(boost::geometry::get<1>(point), y_exponent));
-    });
+    for (Geo::Point & point : points)
+        point = Geo::Point(std::ldexp(point.x, x_exponent), std::ldexp(point.y, y_exponent));
 }
 
 int exponentOf(Float64 value)
@@ -127,11 +108,11 @@ private:
 /// The rotating calipers of `convexHullToMinimumRotatedRectangle`, on a clockwise convex ring.
 /// With `Float64`, the largest absolute value of a coordinate must be around 2^400.
 /// `max_coordinate` is the largest absolute value of a corner that stays finite when the ring is scaled back.
-template <typename Point, typename Number, typename Ring>
-void replaceWithMinimumRotatedRectangle(Ring & points, Float64 max_coordinate)
+template <typename Number>
+void replaceWithMinimumRotatedRectangle(Geo::Ring & points, Float64 max_coordinate)
 {
-    using boost::geometry::get;
-    auto equals = [](const Point & a, const Point & b) { return get<0>(a) == get<0>(b) && get<1>(a) == get<1>(b); };
+    using Point = Geo::Point;
+    auto equals = [](const Point & a, const Point & b) { return a.x == b.x && a.y == b.y; };
 
     /// The vertices without repetitions and without the closing point.
     points.erase(std::unique(points.begin(), points.end(), equals), points.end());
@@ -153,8 +134,8 @@ void replaceWithMinimumRotatedRectangle(Ring & points, Float64 max_coordinate)
 
     const size_t n = points.size();
     auto next = [n](size_t i) { return i + 1 == n ? 0 : i + 1; };
-    auto x = [&](size_t i) { return Number(get<0>(points[i])); };
-    auto y = [&](size_t i) { return Number(get<1>(points[i])); };
+    auto x = [&](size_t i) { return Number(points[i].x); };
+    auto y = [&](size_t i) { return Number(points[i].y); };
 
     /// Brings back the values multiplied by an edge scaled to 2^600, see below. It is exact unless a result is subnormal.
     constexpr bool scale_edges = std::is_same_v<Number, Float64>;
@@ -224,23 +205,23 @@ void replaceWithMinimumRotatedRectangle(Ring & points, Float64 max_coordinate)
             auto corner = [&](size_t along_vertex, Number a, size_t across_vertex, Number c)
             {
                 if (ey == zero)
-                    return Point(get<0>(points[along_vertex]), get<1>(points[across_vertex]));
+                    return Point(points[along_vertex].x, points[across_vertex].y);
                 if (ex == zero)
-                    return Point(get<0>(points[across_vertex]), get<1>(points[along_vertex]));
+                    return Point(points[across_vertex].x, points[along_vertex].y);
                 return Point(Float64(x(i) + (a * ex - c * ey) * down), Float64(y(i) + (a * ey + c * ex) * down));
             };
-            /// Clockwise, as the rings made by `boost::geometry::convex_hull`.
+            /// Clockwise, as the rings of convex hulls.
             corners = {corner(left, min_along, i, zero), corner(left, min_along, top, height),
                 corner(right, max_along, top, height), corner(right, max_along, i, zero)};
             corners_are_finite = std::ranges::all_of(corners, [&](const Point & p)
             {
-                return std::abs(get<0>(p)) <= max_coordinate && std::abs(get<1>(p)) <= max_coordinate;
+                return std::abs(p.x) <= max_coordinate && std::abs(p.y) <= max_coordinate;
             });
         }
     }
 
-    /// Start from the leftmost corner, as `boost::geometry::convex_hull` does.
-    std::rotate(corners.begin(), std::ranges::min_element(corners, {}, [](const Point & p) { return std::pair(get<0>(p), get<1>(p)); }), corners.end());
+    /// Start from the leftmost corner, as a convex hull does.
+    std::rotate(corners.begin(), std::ranges::min_element(corners, {}, [](const Point & p) { return std::pair(p.x, p.y); }), corners.end());
     points.assign(corners.begin(), corners.end());
     points.push_back(corners.front());
 }
@@ -251,42 +232,41 @@ void replaceWithMinimumRotatedRectangle(Ring & points, Float64 max_coordinate)
 /// It works in place on the ring of the polygon, which is memory tracked, without allocating anything else.
 /// The complexity is linear in the number of vertices: none of the three vertices passes the current edge,
 /// so each goes around the polygon at most twice, even with rounding errors.
-template <typename Point>
-void convexHullToMinimumRotatedRectangle(Polygon<Point> & polygon)
+void convexHullToMinimumRotatedRectangle(Geo::Ring & ring)
 {
     /// Bring the largest coordinate to 2^400 and back, which changes no rounding. Then no product of the calipers overflows,
     /// and the area of a rectangle that is not flat does not underflow, even if one axis is much smaller than the other.
     Float64 max_abs = 0;
     Float64 min_abs = std::numeric_limits<Float64>::infinity(); /// The smallest nonzero absolute value.
-    boost::geometry::for_each_point(polygon, [&](const Point & point)
+    for (const Geo::Point & point : ring)
     {
-        for (const Float64 value : {std::abs(boost::geometry::get<0>(point)), std::abs(boost::geometry::get<1>(point))})
+        for (const Float64 value : {std::abs(point.x), std::abs(point.y)})
         {
             max_abs = std::max(max_abs, value);
             if (value != 0)
                 min_abs = std::min(min_abs, value);
         }
-    });
+    }
     const int scale = max_abs == 0 ? 0 : exponentOf(max_abs) - 400;
 
     /// Scaling down would round the coordinates that become subnormal, so then it computes with separate exponents.
     if (scale > 0 && exponentOf(min_abs) - scale < -1022)
     {
-        replaceWithMinimumRotatedRectangle<Point, FloatWithExponent>(polygon.outer(), std::numeric_limits<Float64>::max());
+        replaceWithMinimumRotatedRectangle<FloatWithExponent>(ring, std::numeric_limits<Float64>::max());
         return;
     }
 
     if (scale != 0)
-        scaleByPowersOfTwo<Point>(polygon, -scale, -scale);
+        scaleByPowersOfTwo(ring, -scale, -scale);
 
-    replaceWithMinimumRotatedRectangle<Point, Float64>(polygon.outer(), std::ldexp(std::numeric_limits<Float64>::max(), -scale));
+    replaceWithMinimumRotatedRectangle<Float64>(ring, std::ldexp(std::numeric_limits<Float64>::max(), -scale));
 
     if (scale != 0)
-        scaleByPowersOfTwo<Point>(polygon, scale, scale);
+        scaleByPowersOfTwo(ring, scale, scale);
 }
 
 /// `polygonConvexHullCartesian`, or `polygonMinimumRotatedRectangleCartesian` if `minimum_rotated_rectangle` is true.
-template <typename Point, bool minimum_rotated_rectangle>
+template <bool minimum_rotated_rectangle>
 class FunctionPolygonConvexHull final : public IFunction
 {
 public:
@@ -299,110 +279,122 @@ public:
         return std::make_shared<FunctionPolygonConvexHull>();
     }
 
-    String getName() const override
+    [[nodiscard]] String getName() const override
     {
         return name;
     }
 
-    bool isVariadic() const override
+    [[nodiscard]] bool isVariadic() const override
     {
         return false;
     }
 
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    size_t getNumberOfArguments() const override
+    [[nodiscard]] size_t getNumberOfArguments() const override
     {
         return 1;
     }
 
-    String getSignatureString() const override
+    [[nodiscard]] String getSignatureString() const override
     {
         return "(Any) -> Polygon";
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t input_rows_count) const override
     {
-        PolygonSerializer<Point> serializer;
+        PolygonSerializer serializer;
 
-        callOnGeometryDataType<Point>(arguments[0].type, [&] (const auto & type)
+        const GeometryKind kind = getGeometryKind(arguments[0].type);
+        if (kind == GeometryKind::Point)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The argument of function {} must not be a Point", getName());
+
+        ColumnGeometries geometries(arguments[0].column, kind, RingCorrection::None, input_rows_count);
+
+        /// Reused between rows to keep their memory.
+        Geo::Ring result;
+        Geo::Vector<Geo::Point> scaled_points;
+        Geo::Vector<Geo::Part> scaled_parts;
+
+        for (size_t i = 0; i < input_rows_count; ++i)
         {
-            using TypeConverter = std::decay_t<decltype(type)>;
-            using Converter = typename TypeConverter::Type;
+            Geo::GeometryView geometry = geometries.get(i);
 
-            if constexpr (std::is_same_v<Converter, ColumnToPointsConverter<Point>>)
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "The argument of function {} must not be a Point", getName());
-            else
+            /// The side of a point is decided exactly from the products of differences of x and y coordinates,
+            /// unless they overflow or underflow. Multiplying the x and the y coordinates by positive factors keeps
+            /// the convex hull the same, so then each of them is scaled by a power of two, see `hullScales`.
+            Float64 max_x = 0;
+            Float64 max_y = 0;
+            Float64 min_x = std::numeric_limits<Float64>::infinity(); /// The smallest nonzero absolute values.
+            Float64 min_y = std::numeric_limits<Float64>::infinity();
+            size_t point_count = 0;
+            for (const Geo::Part & part : geometry.parts)
             {
-                auto geometries = Converter::convert(arguments[0].column->convertToFullColumnIfConst());
-
-                /// Reused between rows to keep the memory of its ring.
-                Polygon<Point> result;
-
-                for (size_t i = 0; i < input_rows_count; ++i)
+                point_count += part.size;
+                for (const Geo::Point & point : part.points())
                 {
-                    /// Boost decides the side of a point exactly from the products of differences of x and y coordinates,
-                    /// unless they overflow or underflow. Multiplying the x and the y coordinates by positive factors keeps
-                    /// the convex hull the same, so then each of them is scaled by a power of two, see `hullScales`.
-                    Float64 max_x = 0;
-                    Float64 max_y = 0;
-                    Float64 min_x = std::numeric_limits<Float64>::infinity(); /// The smallest nonzero absolute values.
-                    Float64 min_y = std::numeric_limits<Float64>::infinity();
-                    boost::geometry::for_each_point(geometries[i], [&](const Point & point)
-                    {
-                        const Float64 abs_x = std::abs(boost::geometry::get<0>(point));
-                        const Float64 abs_y = std::abs(boost::geometry::get<1>(point));
-                        max_x = std::max(max_x, abs_x);
-                        max_y = std::max(max_y, abs_y);
-                        if (abs_x != 0)
-                            min_x = std::min(min_x, abs_x);
-                        if (abs_y != 0)
-                            min_y = std::min(min_y, abs_y);
-                    });
-                    /// A nonzero difference of coordinates is at least 2^-52 of the smaller of them, or of the nonzero one.
-                    /// A difference of coordinates near the largest `Float64` overflows by itself.
-                    const bool scaled = exponentOf(max_x) + exponentOf(max_y) > 1000 || exponentOf(min_x) + exponentOf(min_y) < -800
-                        || std::max(exponentOf(max_x), exponentOf(max_y)) > 1020;
-                    const auto [x_scale, y_scale] = scaled ? hullScales(min_x, max_x, min_y, max_y) : std::pair(0, 0);
-                    if (scaled)
-                        scaleByPowersOfTwo<Point>(geometries[i], x_scale, y_scale);
-
-                    result.clear();
-                    if (!hasNoPointsForConvexHull(geometries[i]))
-                        boost::geometry::convex_hull(geometries[i], result);
-
-                    if (scaled)
-                        scaleByPowersOfTwo<Point>(result, -x_scale, -y_scale);
-                    if constexpr (minimum_rotated_rectangle)
-                        convexHullToMinimumRotatedRectangle(result);
-
-                    serializer.add(result);
+                    const Float64 abs_x = std::abs(point.x);
+                    const Float64 abs_y = std::abs(point.y);
+                    max_x = std::max(max_x, abs_x);
+                    max_y = std::max(max_y, abs_y);
+                    if (abs_x != 0)
+                        min_x = std::min(min_x, abs_x);
+                    if (abs_y != 0)
+                        min_y = std::min(min_y, abs_y);
                 }
             }
+            /// A nonzero difference of coordinates is at least 2^-52 of the smaller of them, or of the nonzero one.
+            /// A difference of coordinates near the largest `Float64` overflows by itself.
+            const bool scaled = exponentOf(max_x) + exponentOf(max_y) > 1000 || exponentOf(min_x) + exponentOf(min_y) < -800
+                || std::max(exponentOf(max_x), exponentOf(max_y)) > 1020;
+            const auto [x_scale, y_scale] = scaled ? hullScales(min_x, max_x, min_y, max_y) : std::pair(0, 0);
+            if (scaled)
+            {
+                /// A scaled copy of the geometry.
+                scaled_points.clear();
+                scaled_points.reserve(point_count);
+                scaled_parts.clear();
+                scaled_parts.reserve(geometry.parts.size());
+                for (const Geo::Part & part : geometry.parts)
+                {
+                    scaled_parts.push_back(Geo::Part{scaled_points.data() + scaled_points.size(), part.size, part.starts_polygon});
+                    scaled_points.insert(scaled_points.end(), part.data, part.data + part.size);
+                }
+                scaleByPowersOfTwo(scaled_points, x_scale, y_scale);
+                geometry.parts = std::span<const Geo::Part>(scaled_parts.data(), scaled_parts.size());
+            }
+
+            Geo::convexHull(geometry, result);
+
+            if (scaled)
+                scaleByPowersOfTwo(result, -x_scale, -y_scale);
+            if constexpr (minimum_rotated_rectangle)
+                convexHullToMinimumRotatedRectangle(result);
+
+            serializer.add(result);
         }
-        );
 
         return serializer.finalize();
     }
 
-    bool useDefaultImplementationForConstants() const override
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override
     {
         return true;
     }
 };
 
 template <>
-const char * FunctionPolygonConvexHull<CartesianPoint, false>::name = "polygonConvexHullCartesian";
+const char * FunctionPolygonConvexHull<false>::name = "polygonConvexHullCartesian";
 
 template <>
-const char * FunctionPolygonConvexHull<CartesianPoint, true>::name = "polygonMinimumRotatedRectangleCartesian";
+const char * FunctionPolygonConvexHull<true>::name = "polygonMinimumRotatedRectangleCartesian";
 
 }
 
 REGISTER_FUNCTION(PolygonConvexHull)
 {
     FunctionDocumentation::Description description = R"(
-Calculates a convex hull. [Reference](https://www.boost.org/doc/libs/1_61_0/libs/geometry/doc/html/geometry/reference/algorithms/convex_hull.html)
+Calculates a convex hull: the smallest convex polygon that contains all the points of the geometry.
 
 Coordinates are in Cartesian coordinate system.
     )";
@@ -427,7 +419,7 @@ POLYGON((0 0,0 5,5 5,5 0,0 0))
     FunctionDocumentation::Category category = FunctionDocumentation::Category::GeoPolygon;
     FunctionDocumentation function_documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 
-    factory.registerFunction<FunctionPolygonConvexHull<CartesianPoint, false>>(function_documentation);
+    factory.registerFunction<FunctionPolygonConvexHull<false>>(function_documentation);
 
     {
         FunctionDocumentation::Description rectangle_description = R"(
@@ -460,7 +452,7 @@ SELECT polygonMinimumRotatedRectangleCartesian([(0., 0.), (4., 3.), (2., 3.), (-
         FunctionDocumentation rectangle_documentation = {
             rectangle_description, rectangle_syntax, rectangle_arguments, {}, rectangle_returned_value, rectangle_examples, rectangle_introduced_in, category};
 
-        factory.registerFunction<FunctionPolygonConvexHull<CartesianPoint, true>>(rectangle_documentation);
+        factory.registerFunction<FunctionPolygonConvexHull<true>>(rectangle_documentation);
     }
 }
 

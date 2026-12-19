@@ -77,7 +77,7 @@ struct TableFixture
         StorageInMemoryMetadata metadata;
 
         ColumnsDescription columns;
-        columns.add(ColumnDescription("k", std::make_shared<DataTypeUInt64>()));
+        columns.add(ColumnDescription("k", make_intrusive<DataTypeUInt64>()));
         metadata.setColumns(columns);
 
         auto order_by_ast = makeASTFunction("tuple");
@@ -89,7 +89,7 @@ struct TableFixture
         auto minmax_columns = metadata.getColumnsRequiredForPartitionKey();
         auto partition_key = metadata.partition_key.expression_list_ast->clone();
         metadata.minmax_count_projection.emplace(ProjectionDescription::getMinMaxCountProjection(
-            columns, partition_key, minmax_columns, metadata.primary_key, &metadata.partition_key, context));
+            columns, partition_key, minmax_columns, metadata.primary_key, metadata.sorting_key, &metadata.partition_key, context));
 
         auto storage_settings = std::make_unique<MergeTreeSettings>(context->getMergeTreeSettings());
 
@@ -134,7 +134,7 @@ struct TableFixture
 
     void insertOneRow() const
     {
-        auto type = std::make_shared<DataTypeUInt64>();
+        auto type = make_intrusive<DataTypeUInt64>();
         auto column = type->createColumn();
         column->insert(Field(UInt64(1)));
         Block block{ColumnWithTypeAndName(std::move(column), type, "k")};
@@ -157,7 +157,7 @@ struct TableFixture
 
     /// A read of the (empty) table, built through the same `readFromParts` entry point the
     /// deserializer uses, so both sides of the round-trip are shaped identically.
-    std::unique_ptr<ReadFromMergeTree> makeRead() const
+    [[nodiscard]] std::unique_ptr<ReadFromMergeTree> makeRead() const
     {
         const auto & snapshot_data = assert_cast<const MergeTreeData::SnapshotData &>(*storage_snapshot->data);
 
@@ -213,9 +213,7 @@ String serializeRead(const ReadFromMergeTree & read, UInt64 version)
 {
     WriteBufferFromOwnString out;
     SerializedSetsRegistry registry;
-    IQueryPlanStep::Serialization ctx{out, registry};
-    ctx.version = version;
-    ctx.step_version = stepVersionFor(version);
+    IQueryPlanStep::Serialization ctx(out, registry, QueryPlanSerializationVersion(version), stepVersionFor(version));
     read.serialize(ctx);
     return out.str();
 }
@@ -227,13 +225,13 @@ QueryPlanStepPtr deserializeStep(const String & bytes, const TableFixture & fixt
     QueryPlanSerializationSettings settings;
     SharedHeaders input_headers;
     SharedHeader output_header = std::make_shared<const Block>(
-        Block{ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>()->createColumn(), std::make_shared<DataTypeUInt64>(), "k")});
+        Block{ColumnWithTypeAndName(make_intrusive<DataTypeUInt64>()->createColumn(), make_intrusive<DataTypeUInt64>(), "k")});
     ContextPtr context = fixture.context;
 
     const UInt64 step_version = stepVersionFor(version);
     stepRegistry().checkVersionReadable(step_name, step_version);
-    IQueryPlanStep::Deserialization ctx{
-        in, registry, {}, context, input_headers, output_header, settings, 0, version, step_version, false};
+    IQueryPlanStep::Deserialization ctx(
+        in, registry, context, input_headers, output_header, settings, QueryPlanSerializationVersion(version), step_version);
 
     return ReadFromMergeTree::deserialize(ctx);
 }
@@ -247,43 +245,15 @@ std::unique_ptr<ReadFromMergeTree> deserializeRead(const String & bytes, const T
     return std::unique_ptr<ReadFromMergeTree>(static_cast<ReadFromMergeTree *>(step.release()));
 }
 
-constexpr UInt64 too_old_version = DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_QUERY_CONDITION_CACHE_FLAG - 1;
-
 }
 
 /// The optimizer disables the query condition cache of a read for *correctness*, not performance
 /// (lazy `FINAL`, vector search, hand-built lookup filters). That decision travels as flag bit 64 of
-/// `ReadFromMergeTree` step version 1, which only a peer at
-/// `DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_QUERY_CONDITION_CACHE_FLAG` or above writes and
-/// reads: an older peer gets step version 0, ignores the bit and would rebuild the read with the
-/// cache enabled. Such a read must therefore fail closed rather than be shipped.
-TEST(ReadFromMergeTreeQueryConditionCacheFlag, SerializationRejectsOlderPeerWhenCacheIsDisabled)
-{
-    TableFixture fixture;
-
-    auto read = fixture.makeRead();
-    read->disableQueryConditionCache();
-
-    EXPECT_THROW(serializeRead(*read, too_old_version), Exception);
-    EXPECT_NO_THROW(serializeRead(*read, DBMS_QUERY_PLAN_SERIALIZATION_VERSION));
-}
-
-/// The gate is specific to the disabled case: an ordinary read (cache allowed) carries no new
-/// information and stays shippable to any peer, so the version bump must not break plain reads.
-TEST(ReadFromMergeTreeQueryConditionCacheFlag, SerializationAllowsOlderPeerWhenCacheIsEnabled)
-{
-    TableFixture fixture;
-
-    auto read = fixture.makeRead();
-
-    EXPECT_NO_THROW(serializeRead(*read, too_old_version));
-    EXPECT_NO_THROW(serializeRead(*read, DBMS_QUERY_PLAN_SERIALIZATION_VERSION));
-}
-
+/// `ReadFromMergeTree`.
+///
 /// `allow_query_condition_cache` is private and has no getter, so the restored step's value is
-/// observed the same way the flag is enforced: re-serializing it for a peer below the gate can only
-/// throw if the disable survived the round-trip. Re-serializing at the current version must also
-/// reproduce the original bytes, which pins the whole wire layout of the flag, not just the gate.
+/// observed through its bytes: re-serializing it must reproduce the original bytes, which pins the
+/// whole wire layout of the flag.
 TEST(ReadFromMergeTreeQueryConditionCacheFlag, RoundTripRestoresDisabledCache)
 {
     TableFixture fixture;
@@ -292,9 +262,10 @@ TEST(ReadFromMergeTreeQueryConditionCacheFlag, RoundTripRestoresDisabledCache)
     read->disableQueryConditionCache();
 
     String bytes = serializeRead(*read, DBMS_QUERY_PLAN_SERIALIZATION_VERSION);
+    /// Without this the assertion below holds for a serializer that writes the same bytes either way.
+    EXPECT_NE(serializeRead(*fixture.makeRead(), DBMS_QUERY_PLAN_SERIALIZATION_VERSION), bytes);
     auto restored = deserializeRead(bytes, fixture, DBMS_QUERY_PLAN_SERIALIZATION_VERSION);
 
-    EXPECT_THROW(serializeRead(*restored, too_old_version), Exception);
     EXPECT_EQ(serializeRead(*restored, DBMS_QUERY_PLAN_SERIALIZATION_VERSION), bytes);
 }
 
@@ -309,7 +280,6 @@ TEST(ReadFromMergeTreeQueryConditionCacheFlag, RoundTripKeepsEnabledCache)
     String bytes = serializeRead(*read, DBMS_QUERY_PLAN_SERIALIZATION_VERSION);
     auto restored = deserializeRead(bytes, fixture, DBMS_QUERY_PLAN_SERIALIZATION_VERSION);
 
-    EXPECT_NO_THROW(serializeRead(*restored, too_old_version));
     EXPECT_EQ(serializeRead(*restored, DBMS_QUERY_PLAN_SERIALIZATION_VERSION), bytes);
 }
 

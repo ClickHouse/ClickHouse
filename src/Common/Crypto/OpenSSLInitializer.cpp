@@ -1,4 +1,5 @@
 #include <Common/Crypto/OpenSSLInitializer.h>
+#include <base/clickhouseGetEnv.h>
 
 #include "config.h"
 
@@ -7,6 +8,8 @@
 
 #if USE_SSL
 #    include <openssl/crypto.h>
+#    include <openssl/err.h>
+#    include <openssl/evp.h>
 #    include <openssl/provider.h>
 #    include <openssl/ssl.h>
 #endif
@@ -54,7 +57,7 @@ void OpenSSLInitializer::initialize()
         ///
         /// 'legacy' provider may be disabled in system config,
         /// but we're compiling it statically in the binary, so it must be loadable in any case.
-        const char * env_openssl_conf = getenv("OPENSSL_CONF"); // NOLINT(concurrency-mt-unsafe)
+        const char * env_openssl_conf = clickhouseGetEnv("OPENSSL_CONF");
         if (env_openssl_conf)
         {
             openssl_flags |= OPENSSL_INIT_LOAD_CONFIG;
@@ -119,6 +122,26 @@ bool OpenSSLInitializer::isFIPSEnabled() const
 {
 #if USE_SSL
     return EVP_default_properties_is_fips_enabled(nullptr);
+#else
+    return false;
+#endif
+}
+
+bool OpenSSLInitializer::isMD5Available() const
+{
+#if USE_SSL
+    static const bool available = []
+    {
+        EVP_MD * md5 = EVP_MD_fetch(nullptr, "MD5", nullptr);
+        if (!md5)
+        {
+            ERR_clear_error();
+            return false;
+        }
+        EVP_MD_free(md5);
+        return true;
+    }();
+    return available;
 #else
     return false;
 #endif
