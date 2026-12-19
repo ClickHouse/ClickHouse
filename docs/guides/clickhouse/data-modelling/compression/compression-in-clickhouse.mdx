@@ -136,6 +136,13 @@ ALTER TABLE posts_v4
 INSERT INTO posts_v4 SELECT * FROM posts_v3;
 ```
 
+Adaptive codec selection runs during merges, not on inserts. Merge both tables before measuring, so that every block has been through a merge:
+
+```sql
+OPTIMIZE TABLE posts_v3 FINAL;
+OPTIMIZE TABLE posts_v4 FINAL;
+```
+
 The sizes of these columns in both tables:
 
 ```sql
