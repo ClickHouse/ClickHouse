@@ -7876,6 +7876,12 @@ Possible values:
 
 - Positive integer >= 0.
 )", 0) \
+    DECLARE(Seconds, query_cache_herd_wait_timeout, 300, R"(
+Maximum time in seconds to wait for another execution of the same top-level `SELECT` to populate the [query cache](/concepts/features/performance/caches/query-cache).
+A query that reaches this timeout executes independently. The timeout includes retries after failed executions and is capped at one year.
+Set to `0` to disable waiting. Queries with a minimum run count or duration for caching do not wait.
+)", 0, \
+        {"27.1", 0, 300, "Wait for concurrent identical queries to populate the query cache."}) \
     DECLARE(Milliseconds, query_cache_min_query_duration, 0, R"(
 Minimum duration in milliseconds a query needs to run for its result to be stored in the [query cache](/concepts/features/performance/caches/query-cache).
 

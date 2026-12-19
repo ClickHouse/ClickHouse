@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Common/CacheBase.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 #include <Core/ResultColumnOrigin.h>
 #include <Interpreters/Cache/QueryResultCacheUsage.h>
@@ -214,6 +215,34 @@ public:
     size_t sizeInBytes() const;
     size_t count() const;
 
+    /// The executor owns this token until pipeline completion. Waiters only hold its completion state.
+    class InsertToken
+    {
+    public:
+        InsertToken() = default;
+        InsertToken(const InsertToken &) = delete;
+        InsertToken & operator=(const InsertToken &) = delete;
+        ~InsertToken()
+        {
+            finish(false);
+        }
+
+        void finish(bool success) noexcept;
+
+    private:
+        friend class QueryResultCache;
+        struct State;
+        std::shared_ptr<QueryResultCache> cache;
+        UInt128 id{};
+        std::shared_ptr<State> state;
+    };
+
+    /// Return true to repeat the cache lookup after a concurrent insert or after acquiring ownership.
+    /// On a second miss only the owner holds a token. Other callers execute independently.
+    bool waitForInsert(
+        const Key & key, const ASTPtr & ast, const ContextPtr & context, const QueryResultCacheOnDiskPtr & on_disk_cache,
+        std::shared_ptr<InsertToken> & owner);
+
     /// Record new execution of query represented by key. Returns number of executions so far.
     size_t recordQueryRun(const Key & key);
 
@@ -228,6 +257,8 @@ private:
     /// query --> query execution count
     using TimesExecuted = std::unordered_map<Key, size_t, KeyHasher>;
     TimesExecuted times_executed TSA_GUARDED_BY(mutex);
+
+    UnorderedMapWithMemoryTracking<UInt128, std::shared_ptr<InsertToken::State>> pending_inserts TSA_GUARDED_BY(mutex);
 
     /// Cache configuration
     size_t max_entry_size_in_bytes TSA_GUARDED_BY(mutex) = 0;
