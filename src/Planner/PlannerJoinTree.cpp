@@ -950,19 +950,22 @@ bool applyTrivialMinMaxIfPossible(
     return true;
 }
 
-/** Check the SELECT privilege for the columns that the planner resolved "away": `indexHint` arguments and ALIAS
-  * columns inlined into PREWHERE. Checked separately from the selected columns on purpose: a trivial query such as
+/** Check the SELECT privilege for the columns that the planner resolved "away": `indexHint` arguments, ALIAS columns inlined into PREWHERE
+  * and subcolumns read through `getSubcolumn`. Checked separately from the selected columns on purpose: a trivial query such as
   * `SELECT count() FROM t` passes with a grant on any one column, while these names are always required.
   */
 void checkAccessRightsForColumnsResolvedAway(
-    const TableNode & table_node, const TableExpressionData & table_expression_data, const ContextPtr & query_context)
+    const StoragePtr & storage,
+    const StorageID & storage_id,
+    const StorageSnapshotPtr & storage_snapshot,
+    const TableExpressionData & table_expression_data,
+    const ContextPtr & query_context)
 {
     const auto & column_names = table_expression_data.getAccessCheckedColumnsNames();
     if (column_names.empty())
         return;
 
-    checkAccessRights(
-        table_node.getStorage(), table_node.getStorageID(), table_node.getStorageSnapshot(), column_names, query_context);
+    checkAccessRights(storage, storage_id, storage_snapshot, column_names, query_context);
 }
 
 void prepareBuildQueryPlanForTableExpression(const QueryTreeNodePtr & table_expression, const SelectQueryOptions & select_query_options, PlannerContextPtr & planner_context)
@@ -988,7 +991,8 @@ void prepareBuildQueryPlanForTableExpression(const QueryTreeNodePtr & table_expr
         columns_names_allowed_to_select = checkAccessRights(
             table_node->getStorage(), table_node->getStorageID(), table_node->getStorageSnapshot(), column_names_with_aliases, query_context);
 
-        checkAccessRightsForColumnsResolvedAway(*table_node, table_expression_data, query_context);
+        checkAccessRightsForColumnsResolvedAway(
+            table_node->getStorage(), table_node->getStorageID(), table_node->getStorageSnapshot(), table_expression_data, query_context);
     }
     else if (table_function_node)
     {
@@ -1002,6 +1006,9 @@ void prepareBuildQueryPlanForTableExpression(const QueryTreeNodePtr & table_expr
             const auto & column_names_with_aliases = table_expression_data.getSelectedColumnsNames();
             columns_names_allowed_to_select = checkAccessRights(
                 storage, table_function_node->getStorageID(), table_function_node->getStorageSnapshot(), column_names_with_aliases, query_context);
+
+            checkAccessRightsForColumnsResolvedAway(
+                storage, table_function_node->getStorageID(), table_function_node->getStorageSnapshot(), table_expression_data, query_context);
         }
     }
     else if ((query_node || union_node) && select_query_options.check_subquery_table_access)

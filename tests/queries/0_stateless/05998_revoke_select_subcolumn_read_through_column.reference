@@ -1,0 +1,8 @@
+GRANT table, REVOKE(p.a.secret) t_mergetree: p+ p.a+ p.a.secret- p.a.visible+ getSubcolumn- alias- filter- correlated- outer_join- prewhere-
+GRANT(k, p), REVOKE(p.a.secret) t_mergetree: p+ p.a+ p.a.secret+ p.a.visible+ getSubcolumn+ alias+ filter+ correlated+ outer_join+ prewhere+
+GRANT table, REVOKE(p.a.secret) t_stripelog: p+ p.a+ p.a.secret- p.a.visible+ getSubcolumn- alias- filter- correlated- outer_join-
+GRANT(k, p), REVOKE(p.a.secret) t_stripelog: p+ p.a+ p.a.secret+ p.a.visible+ getSubcolumn+ alias+ filter+ correlated+ outer_join+
+GRANT table, REVOKE(p.a.secret) t_join: p+ p.a+ p.a.secret- p.a.visible+ getSubcolumn- alias- filter- correlated-
+GRANT(k, p), REVOKE(p.a.secret) t_join: p+ p.a+ p.a.secret+ p.a.visible+ getSubcolumn+ alias+ filter+ correlated+
+GRANT table, REVOKE(p.a.secret) t_pv: p+ p.a.secret- getSubcolumn-
+GRANT(p), REVOKE(p.a.secret) t_pv: p+ p.a.secret+ getSubcolumn+

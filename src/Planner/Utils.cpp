@@ -700,8 +700,51 @@ NameSet collectReferencedColumnNames(const QueryTreeNodePtr & node, const QueryT
             const auto * column_node = current->as<ColumnNode>();
             if (column_node && column_node->getColumnSourceOrNull().get() == table_expression.get())
                 column_names.insert(column_node->getColumnName());
+            if (auto read = tryGetSubcolumnReadThroughColumn(current); read && read->column_source.get() == table_expression.get())
+                column_names.insert(read->subcolumn_name);
         });
     return column_names;
+}
+
+std::optional<SubcolumnReadThroughColumn> tryGetSubcolumnReadThroughColumn(const QueryTreeNodePtr & node)
+{
+    const auto * function_node = node->as<FunctionNode>();
+    if (!function_node || function_node->getFunctionName() != "getSubcolumn")
+        return {};
+
+    const auto & arguments = function_node->getArguments().getNodes();
+    if (arguments.size() != 2)
+        return {};
+
+    const auto * column_node = arguments[0]->as<ColumnNode>();
+    const auto * subcolumn_constant = arguments[1]->as<ConstantNode>();
+    if (!column_node || column_node->hasExpression() || !subcolumn_constant
+        || subcolumn_constant->getValue().getType() != Field::Types::String)
+        return {};
+
+    auto column_source = column_node->getColumnSourceOrNull();
+    if (!column_source)
+        return {};
+
+    StorageSnapshotPtr storage_snapshot;
+    if (const auto * table_node = column_source->as<TableNode>())
+        storage_snapshot = table_node->getStorageSnapshot();
+    else if (const auto * table_function_node = column_source->as<TableFunctionNode>())
+        storage_snapshot = table_function_node->getStorageSnapshot();
+    if (!storage_snapshot)
+        return {};
+
+    const auto & columns = storage_snapshot->metadata->getColumns();
+    const auto & column_name = column_node->getColumnName();
+    if (!columns.tryGet(column_name))
+        return {};
+
+    String subcolumn_name = column_name + "." + subcolumn_constant->getValue().safeGet<String>();
+    auto subcolumn = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, subcolumn_name);
+    if (!subcolumn || !subcolumn->isSubcolumn() || subcolumn->getNameInStorage() != column_name)
+        return {};
+
+    return SubcolumnReadThroughColumn{std::move(column_source), std::move(subcolumn_name)};
 }
 
 static void checkAccessRightsForFilter(const QueryTreeNodePtr & filter_query_tree,

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <optional>
+
 #include <Core/Block_fwd.h>
 #include <Core/SortDescription.h>
 
@@ -95,9 +97,18 @@ QueryTreeNodePtr replaceTableExpressionsWithDummyTables(
 
 SelectQueryInfo buildSelectQueryInfo(const QueryTreeNodePtr & query_tree, const PlannerContextPtr & planner_context);
 
-/// Names of `table_expression` columns referenced from `node`, with ALIAS columns under their own name:
-/// their expressions are not entered, because a grant on the alias name is sufficient to use it.
+/// Names of `table_expression` columns referenced from `node`, and of their subcolumns read through `getSubcolumn`, with
+/// ALIAS columns under their own name: their expressions are not entered, because a grant on the alias name is sufficient.
 NameSet collectReferencedColumnNames(const QueryTreeNodePtr & node, const QueryTreeNodePtr & table_expression);
+
+/// `getSubcolumn(column, 'name')` over a column of a table or table function reads its subcolumn `column.name`
+/// (identifier resolution reads a subcolumn this way when the storage cannot read it). Returns its source and that name.
+struct SubcolumnReadThroughColumn
+{
+    QueryTreeNodePtr column_source;
+    String subcolumn_name;
+};
+std::optional<SubcolumnReadThroughColumn> tryGetSubcolumnReadThroughColumn(const QueryTreeNodePtr & node);
 
 /// Names of the columns and subcolumns of a table that the current user can read with `SELECT`, for a trivial query like
 /// `SELECT count() FROM table`, which is allowed if at least one of them is readable. Besides the columns, it includes
