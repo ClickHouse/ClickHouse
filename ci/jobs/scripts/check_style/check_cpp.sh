@@ -328,6 +328,8 @@ std_cerr_cout_excludes=(
     src/Common/HashTable/HashTable.h
     # SensitiveDataMasker::printStats()
     src/Common/SensitiveDataMasker.cpp
+    # StreamStatistics::print()
+    src/Compression/LZ4_decompress_faster.cpp
     # ContextSharedPart with subsequent std::terminate()
     src/Interpreters/Context.cpp
     # IProcessor::dump()

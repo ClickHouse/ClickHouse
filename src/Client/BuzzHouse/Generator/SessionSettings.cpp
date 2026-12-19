@@ -2442,7 +2442,6 @@ static std::unordered_map<String, CHSetting> serverSettings2 = {
     {"use_page_cache_lookahead_for_text_index", trueOrFalseSettingNoOracle},
     {"use_paimon_metadata_files_cache", trueOrFalseSetting},
     {"use_legacy_to_time", trueOrFalseSettingNoOracle},
-    {"use_lz4_library_compression", trueOrFalseSetting},
     {"use_lz4_library_decompression", trueOrFalseSetting},
     {"use_native_gcs", trueOrFalseSettingNoOracle},
     {"use_page_cache_for_disks_without_file_cache", trueOrFalseSetting},
