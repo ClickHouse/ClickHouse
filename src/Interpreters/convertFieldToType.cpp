@@ -1322,7 +1322,7 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
                 const auto elem_type = elem.getType();
                 if (elem_type != Field::Types::Int64 && elem_type != Field::Types::UInt64 && elem_type != Field::Types::Int128
                     && elem_type != Field::Types::UInt128 && elem_type != Field::Types::Int256 && elem_type != Field::Types::UInt256
-                    && elem_type != Field::Types::Float64)
+                    && elem_type != Field::Types::Int512 && elem_type != Field::Types::UInt512 && elem_type != Field::Types::Float64)
                     throw Exception(
                         ErrorCodes::TYPE_MISMATCH,
                         "QBit can only be constructed from numeric values, got {}",
@@ -1372,9 +1372,19 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
                             case Field::Types::UInt128: convert_integer.template operator()<UInt128>(); break;
                             case Field::Types::Int128: convert_integer.template operator()<Int128>(); break;
                             case Field::Types::UInt256: convert_integer.template operator()<UInt256>(); break;
-                            default: convert_integer.template operator()<Int256>(); break;
+                            case Field::Types::Int256: convert_integer.template operator()<Int256>(); break;
+                            case Field::Types::UInt512: convert_integer.template operator()<UInt512>(); break;
+                            default: convert_integer.template operator()<Int512>(); break;
                         }
 
+                        /// `VALUES` and the `values` table function store the result and would turn a Null into the
+                        /// column default, so an out-of-range element throws there instead of returning Null.
+                        if (!converted && convert_inexact_floats && !strict)
+                            throw Exception(
+                                ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE,
+                                "Value {} is out of range of the {} element of QBit",
+                                applyVisitor(FieldVisitorToString(), elem),
+                                type_qbit->getElementType()->getName());
                         if (!converted)
                             return false;
                     }
