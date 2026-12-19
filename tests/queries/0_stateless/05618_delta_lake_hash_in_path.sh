@@ -5,6 +5,7 @@
 
 # A Delta Lake table whose path contains `#` must be read from and committed to its own `_delta_log`, not to the log
 # of the table at the part of the path before the `#`. Every table below is a byte copy of one of two template tables.
+# The same holds for a literal `%XX` and, in a local path, a `\`. The deletion vector tables copy `table-with-dv-small`.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -75,5 +76,43 @@ DROP TABLE t_insert;
 "
 check "deltaLake('$S3/x/%23t/', 'test', 'testtest')"
 check "deltaLake('$S3/x/', 'test', 'testtest')"
+
+cp -r "$CUR_DIR/data_delta_lake/kernel_data/table-with-dv-small" "$DIR/dv"
+$CLICKHOUSE_CLIENT -m -q "
+$(copy_s3 one p/bA)
+$(copy_s3 two p/b%2541)
+$(copy_s3 dv 'p/a%20b')
+$(copy_s3 dv 'p/%23dv')
+"
+
+cp -r "$DIR/one" "$DIR/bA"
+cp -r "$DIR/two" "$DIR/b%41"
+mkdir -p "$DIR/e" && cp -r "$DIR/one" "$DIR/e/f"
+cp -r "$DIR/two" "$DIR/e\\f"
+
+echo '-- s3 percent'
+check "deltaLake('$S3/p/b%2541/', 'test', 'testtest')"
+
+echo '-- s3 deletion vectors'
+$CLICKHOUSE_CLIENT -q "SELECT arraySort(groupArray(value)) FROM deltaLake('$S3/p/a%20b/', 'test', 'testtest')"
+$CLICKHOUSE_CLIENT -q "SELECT arraySort(groupArray(value)) FROM deltaLake('$S3/p/%23dv/', 'test', 'testtest')"
+
+echo '-- local percent, backslash'
+check "deltaLakeLocal('$DIR/b%41')"
+check "deltaLakeLocal('$DIR/e\\\\f')"
+
+echo '-- insert percent'
+$CLICKHOUSE_CLIENT -m -q "
+CREATE TABLE t_insert_percent ENGINE = DeltaLake('$S3/p/b%2541/', 'test', 'testtest');
+INSERT INTO t_insert_percent SETTINGS allow_delta_lake_writes = 1 VALUES (4, 'inserted');
+DROP TABLE t_insert_percent;
+"
+check "deltaLake('$S3/p/b%2541/', 'test', 'testtest')"
+check "deltaLake('$S3/p/bA/', 'test', 'testtest')"
+
+cp -r "$DIR/one" "$DIR/ab"
+cp -r "$DIR/two" "$DIR/a"$'\t'"b"
+echo '-- local tab'
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM deltaLakeLocal('$DIR/a\\tb')" 2>&1 | grep -o -m1 'DELTA_KERNEL_ERROR'
 
 rm -rf "$DIR"
