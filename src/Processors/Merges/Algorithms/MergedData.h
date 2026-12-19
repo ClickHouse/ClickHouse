@@ -114,7 +114,6 @@ private:
     /// A column with more bytes per row than this inserts the rows of `insertRowsDeferred` at once, see `initialize`.
     static constexpr size_t max_deferred_bytes_per_row = 192;
 
-    /// The columns that `insertRowsDeferred` inserts at once, and the columns it defers.
     VectorWithMemoryTracking<size_t> immediate_columns;
     VectorWithMemoryTracking<size_t> deferred_columns;
 

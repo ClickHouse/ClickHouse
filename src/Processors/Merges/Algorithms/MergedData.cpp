@@ -76,8 +76,6 @@ void MergedData::initialize(const Block & header, const IMergingAlgorithm::Input
             columns[i]->takeOrCalculateStatisticsFrom(source_columns[i]);
     }
 
-    /// A column with more than `max_deferred_bytes_per_row` bytes per row in the first chunks of the inputs is inserted
-    /// as each row is merged, the other columns are deferred to `flushRows`.
     immediate_columns.clear();
     deferred_columns.clear();
     for (size_t i = 0; i != columns.size(); ++i)
@@ -162,7 +160,6 @@ void MergedData::insertRow(const ColumnRawPtrs & raw_columns, size_t row, size_t
 
 void MergedData::insertRowsDeferred(const ColumnRawPtrs & raw_columns, size_t start_index, size_t length, size_t block_size)
 {
-    /// Keep this small: it is inlined into the merge loops.
     if (insert_rows_at_once)
     {
         insertRowsDeferredSlow(raw_columns, start_index, length, block_size);
