@@ -1,7 +1,7 @@
 -- The 512-bit types must not change what the operations on narrower types return:
 -- a 512-bit result appears only when an argument is 512-bit, or where there was an error before.
 -- The exception is the product of two decimals: it is exact, so it is wider than its arguments
--- (see `06314_decimal_multiplication_result_type`). Here it is checked with the type of the result as it was.
+-- (see `06318_decimal_multiplication_result_type`). Here it is checked with the type of the result as it was.
 
 SELECT '-- arithmetic on 256-bit integers';
 SELECT
