@@ -604,6 +604,8 @@ public:
 
         /// A failed table lookup goes to the outer handler, which keeps its HTTP status (e.g. 404 for an unknown table).
         StoragePtr table;
+        /// Decode once for both table lookup and suffix-based endpoint dispatch.
+        /// Decoding also handles percent-encoded label names in /label/<name>/values.
         const String uri_path = Poco::URI(uri).getPath();
         if (!uri_path.ends_with("/format_query") && !uri_path.ends_with("/features"))
             table = DatabaseCatalog::instance().getTable(getTimeSeriesTableID(), context);
@@ -620,10 +622,6 @@ public:
             if (hasParamValue("partial_response", true))
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The 'partial_response=true' parameter is not supported");
 
-            /// Dispatch by the trailing path segment only (e.g. "/query_range", "/query"), so the same
-            /// endpoint works both bare ("/api/v1/query") and behind a configured prefix ("/prefix/api/v1/query").
-            /// Use the decoded path without the query string (matching APIv1Impl::getImpl) so a
-            /// percent-encoded label name in ".../label/<name>/values" is read correctly.
             setResponseCompression(request, response);
 
             if (uri_path.ends_with("/format_query"))
