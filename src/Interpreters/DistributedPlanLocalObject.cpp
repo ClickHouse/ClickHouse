@@ -29,6 +29,7 @@ std::string_view DistributedPlanLocalObject::kindName(Kind kind)
         case Kind::JoinTable: return "Join table";
         case Kind::EmbeddedDictionaries: return "the embedded dictionaries";
         case Kind::AIFunction: return "AI function";
+        case Kind::UserDefinedFunction: return "user defined function";
     }
 }
 
