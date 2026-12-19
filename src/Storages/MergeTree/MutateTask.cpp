@@ -1006,7 +1006,7 @@ static void splitAndModifyMutationCommands(
                 stored_by_command.insert(assigned.begin(), assigned.end());
                 for (const auto & name : assigned)
                     if (is_ordinary(name))
-                        updated_ordinary_columns[name] = MutationsInterpreter::getColumnsReadByDefault(table_columns, {name}, part_stores);
+                        updated_ordinary_columns[name] = MutationsInterpreter::getColumnsReadByDefault(table_columns, {name}, part_stores, context);
                 break;
             }
             case MutationCommand::Type::MATERIALIZE_COLUMN:
@@ -1021,7 +1021,7 @@ static void splitAndModifyMutationCommands(
                     stored_by_command.insert(name);
                     for (auto & [column, inputs] : updated_ordinary_columns)
                         if (inputs.contains(name))
-                            inputs = MutationsInterpreter::getColumnsReadByDefault(table_columns, {column}, part_stores);
+                            inputs = MutationsInterpreter::getColumnsReadByDefault(table_columns, {column}, part_stores, context);
                 }
                 else if (!is_ordinary(name))
                 {

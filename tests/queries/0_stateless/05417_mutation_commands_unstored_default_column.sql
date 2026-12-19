@@ -317,6 +317,39 @@ ALTER TABLE t_alias_prefix UPDATE `t.p` = 100 WHERE id = 1, UPDATE y = b WHERE 1
 SELECT 'alias_prefix', id, `t.p`, y FROM t_alias_prefix ORDER BY id;
 DROP TABLE t_alias_prefix;
 
+-- In the expression of an alias, a name of another alias refers to that alias, and the name of the alias itself to the column.
+DROP TABLE IF EXISTS t_alias_recursive;
+CREATE TABLE t_alias_recursive (id Int64, x Int64, z Int64) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_alias_recursive SELECT number, number, number FROM numbers(3);
+ALTER TABLE t_alias_recursive ADD COLUMN a Int64 DEFAULT (z + 1 AS x) + (x + 1 AS z);
+ALTER TABLE t_alias_recursive UPDATE z = 100 WHERE id = 1, DELETE WHERE a IN (6, 8);
+SELECT 'alias_recursive', id, z, a FROM t_alias_recursive ORDER BY id;
+DROP TABLE t_alias_recursive;
+
+-- In a lambda, an alias `t` of the lambda hides the column `t.p`.
+DROP TABLE IF EXISTS t_alias_prefix_in_lambda;
+CREATE TABLE t_alias_prefix_in_lambda (id Int64, x Int64, arr Array(Int64), `t.p` Int64) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_alias_prefix_in_lambda SELECT number, number, [number], number FROM numbers(3);
+ALTER TABLE t_alias_prefix_in_lambda ADD COLUMN a Int64
+    DEFAULT arrayMap(v -> tupleElement((CAST(tuple(x), 'Tuple(p Int64)') AS t), 1) + t.p + v, arr)[1];
+ALTER TABLE t_alias_prefix_in_lambda UPDATE a = -1 WHERE id = 1, UPDATE `t.p` = 100 WHERE 1, MATERIALIZE COLUMN a;
+SELECT 'alias_prefix_in_lambda', id, `t.p`, a FROM t_alias_prefix_in_lambda ORDER BY id;
+DROP TABLE t_alias_prefix_in_lambda;
+
+-- A DEFAULT with an alias that reads a dropped table does not fail a mutation that does not read the column.
+DROP TABLE IF EXISTS t_dropped_input;
+DROP TABLE IF EXISTS t_dropped_set;
+CREATE TABLE t_dropped_set (k Int64) ENGINE = MergeTree ORDER BY k;
+CREATE TABLE t_dropped_input (id Int64, x Int64, y Int64) ENGINE = MergeTree ORDER BY id
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
+INSERT INTO t_dropped_input SELECT number, number, 0 FROM numbers(3);
+ALTER TABLE t_dropped_input ADD COLUMN a UInt8 DEFAULT (x AS v) IN t_dropped_set;
+ALTER TABLE t_dropped_input ADD COLUMN b Int64 DEFAULT x * 10;
+DROP TABLE t_dropped_set SETTINGS check_table_dependencies = 0;
+ALTER TABLE t_dropped_input UPDATE x = 100 WHERE id = 1, UPDATE y = b WHERE 1;
+SELECT 'dropped_input', id, x, y FROM t_dropped_input ORDER BY id;
+DROP TABLE t_dropped_input;
+
 -- MATERIALIZE COLUMN after an UPDATE of the column that matches no row and an UPDATE of an input recomputes the column.
 DROP TABLE IF EXISTS t_no_match;
 CREATE TABLE t_no_match (id Int64, x Int64) ENGINE = MergeTree ORDER BY id;

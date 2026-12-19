@@ -106,6 +106,14 @@ alias_self	2	2	100	121
 alias_prefix	0	0	1
 alias_prefix	1	100	102
 alias_prefix	2	2	5
+alias_recursive	0	0	4
+alias_recursive	1	100	105
+alias_prefix_in_lambda	0	100	0
+alias_prefix_in_lambda	1	100	-1
+alias_prefix_in_lambda	2	100	6
+dropped_input	0	0	0
+dropped_input	1	100	1000
+dropped_input	2	2	20
 no_match	0	0	0
 no_match	1	1	10
 no_match	2	2	20

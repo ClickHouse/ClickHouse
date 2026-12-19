@@ -19,6 +19,7 @@
 #include <Interpreters/inplaceBlockConversions.h>
 #include <Interpreters/MutationsNonDeterministicHelpers.h>
 #include <Interpreters/misc.h>
+#include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Interpreters/NormalizeSelectWithUnionQueryVisitor.h>
 #include <Interpreters/SelectIntersectExceptQueryVisitor.h>
 #include <Storages/MergeTree/MergeTreeData.h>
@@ -26,6 +27,7 @@
 #include <Storages/MergeTree/StorageFromMergeTreeDataPart.h>
 #include <Storages/StorageMergeTree.h>
 #include <Storages/StorageSet.h>
+#include <Storages/StorageDummy.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 #include <Storages/MergeTree/PatchParts/PatchPartInfo.h>
 #include <Processors/Transforms/FilterTransform.h>
@@ -47,7 +49,6 @@
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
-#include <Parsers/ASTSubquery.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <IO/WriteHelpers.h>
@@ -81,7 +82,6 @@
 #include <Parsers/makeASTForLogicalFunction.h>
 #include <Common/logger_useful.h>
 #include <Common/SetWithMemoryTracking.h>
-#include <Common/checkStackSize.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/quoteString.h>
@@ -132,6 +132,10 @@ namespace ErrorCodes
     extern const int ILLEGAL_STATISTICS;
     extern const int INCORRECT_QUERY;
     extern const int UNKNOWN_TABLE;
+    extern const int UNKNOWN_DATABASE;
+    extern const int UNKNOWN_IDENTIFIER;
+    extern const int UNKNOWN_FUNCTION;
+    extern const int ILLEGAL_TYPE_OF_ARGUMENT;
 }
 
 void checkNoRowPolicyForSetOperands(
@@ -1070,128 +1074,122 @@ static std::optional<std::vector<ASTPtr>> getExpressionsOfUpdatedNestedSubcolumn
 namespace
 {
 
-/// The names an expression binds: the parameters of a lambda and the aliases in its body, or the aliases outside of all lambdas.
-struct NameScope
+/// Whether a name in `ast` can refer to something that is no column: an alias or a lambda parameter.
+bool hasAliasOrLambda(const IAST & ast)
 {
-    NameSet parameters;
-    NameSet aliases;
-    /// The aliases of the expressions that contain the current node: there their names do not refer to them.
-    VectorWithMemoryTracking<String> aliases_in_resolve;
-};
-
-bool isLambda(const IAST & ast)
-{
-    const auto * function = ast.as<ASTFunction>();
-    return function && function->name == "lambda";
+    if (!ast.tryGetAlias().empty())
+        return true;
+    if (const auto * function = ast.as<ASTFunction>(); function && function->name == "lambda")
+        return true;
+    return std::ranges::any_of(ast.children, [](const auto & child) { return hasAliasOrLambda(*child); });
 }
 
-/// The aliases in `ast` that are not in the body of a lambda or in a subquery.
-void collectAliasesOutsideOfLambdas(const ASTPtr & ast, NameSet & aliases)
+/// Finds the columns that default expressions read. An expression with aliases or lambdas is resolved by the analyzer against
+/// the table, as ALTER DROP COLUMN finds the columns a default depends on, so the names are bound as when it is evaluated.
+class DefaultExpressionInputs
 {
-    if (auto alias = ast->tryGetAlias(); !alias.empty())
-        aliases.insert(alias);
-
-    if (isLambda(*ast) || ast->as<ASTSubquery>())
-        return;
-
-    for (const auto & child : ast->children)
-        collectAliasesOutsideOfLambdas(child, aliases);
-}
-
-/// Replaces by NULL the identifiers that refer to a lambda parameter or to an alias, and removes the aliases, so that
-/// RequiredSourceColumnsVisitor returns the columns. As in the analyzer, a name is looked up in the lambdas around it,
-/// then in the aliases outside of the lambdas, and then in the columns. A compound name `v.a` is also found by `v`,
-/// but a column `v.a` is not hidden by an alias `v`. Inside the expression of an alias, its name does not refer to it.
-void removeIdentifiersOfNonColumns(ASTPtr & ast, const ColumnsDescription & columns, VectorWithMemoryTracking<NameScope> & scopes)
-{
-    checkStackSize();
-
-    String alias = ast->tryGetAlias();
-    if (!alias.empty())
+public:
+    DefaultExpressionInputs(const ColumnsDescription & columns_, const ContextPtr & context_)
+        : columns(columns_)
+        , query_context(context_)
     {
-        ast->setAlias("");
-        scopes.back().aliases_in_resolve.push_back(alias);
     }
 
-    if (const auto * identifier = ast->as<ASTIdentifier>())
+    /// The columns the default expression of `column_name` reads directly, named as by getColumnsReadByDefault.
+    Names get(const String & column_name) const
     {
-        bool is_compound_column = identifier->compound() && columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, identifier->name());
-        auto refers_to = [&](const NameScope & scope, const String & name, bool by_first_part)
+        auto column_default = columns.getDefault(column_name);
+        if (!column_default || !column_default->expression)
+            return {};
+
+        /// The names the part reader looks up to compute the default.
+        auto ast = column_default->expression->clone();
+        Aliases aliases;
+        MarkTableIdentifiersVisitor::Data identifiers_data{aliases};
+        MarkTableIdentifiersVisitor(identifiers_data).visit(ast);
+        RequiredSourceColumnsVisitor::Data required_columns;
+        RequiredSourceColumnsVisitor(required_columns).visit(ast);
+        const NameSet required = required_columns.requiredColumns();
+
+        Names reads;
+        if (!hasAliasOrLambda(*column_default->expression))
         {
-            return scope.parameters.contains(name)
-                || (scope.aliases.contains(name) && !(by_first_part && is_compound_column)
-                    && std::ranges::find(scope.aliases_in_resolve, name) == scope.aliases_in_resolve.end());
-        };
-        if (std::ranges::any_of(scopes, [&](const NameScope & scope)
+            for (const auto & name : required)
+                addColumnRead(name, reads);
+            return reads;
+        }
+
+        if (!table)
+        {
+            context = Context::createCopy(query_context);
+            context->setAllowCompoundTableIdentifierQualification(false);
+            markContextForStoredDefinition(context);
+            enableAllExperimentalSettings(context);
+            table = std::make_shared<TableNode>(std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, columns), context);
+        }
+
+        auto planner_context = std::make_shared<PlannerContext>(
+            context, std::make_shared<GlobalPlannerContext>(nullptr, nullptr, nullptr, FiltersForTableExpressionMap{}), SelectQueryOptions{});
+        try
+        {
+            auto expression = buildQueryTree(column_default->expression->clone(), context);
+            QueryAnalyzer analyzer(/*only_analyze=*/ true);
+            analyzer.resolve(expression, table, context);
+            collectSetsAndSourceColumns(expression, planner_context);
+        }
+        catch (const Exception & e)
+        {
+            /// A table, database, dictionary or function the expression reads was dropped, so the default cannot be computed.
+            if (e.code() != ErrorCodes::UNKNOWN_IDENTIFIER && e.code() != ErrorCodes::UNKNOWN_TABLE && e.code() != ErrorCodes::UNKNOWN_DATABASE
+                && e.code() != ErrorCodes::UNKNOWN_FUNCTION && e.code() != ErrorCodes::BAD_ARGUMENTS
+                && e.code() != ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT)
+                throw;
+            for (const auto & name : required)
+                addColumnRead(name, reads);
+            return reads;
+        }
+
+        if (const auto * table_expression = planner_context->getTableExpressionDataOrNull(table))
+        {
+            for (const auto & read : table_expression->getSelectedColumnsNames())
             {
-                return refers_to(scope, identifier->name(), false)
-                    || (identifier->compound() && refers_to(scope, identifier->name_parts.front(), true));
-            }))
-            ast = make_intrusive<ASTLiteral>(Field());
-    }
-    else if (isLambda(*ast))
-    {
-        auto & function = ast->as<ASTFunction &>();
-        NameScope scope;
-        for (auto & name : RequiredSourceColumnsMatcher::extractNamesFromLambda(function))
-            scope.parameters.insert(std::move(name));
-        auto & body = function.arguments->children[1];
-        collectAliasesOutsideOfLambdas(body, scope.aliases);
-        scopes.push_back(std::move(scope));
-        removeIdentifiersOfNonColumns(body, columns, scopes);
-        scopes.pop_back();
-    }
-    else if (!ast->as<ASTSubquery>())
-    {
-        for (auto & child : ast->children)
-            removeIdentifiersOfNonColumns(child, columns, scopes);
+                reads.push_back(read);
+                if (auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, read); column && column->isSubcolumn())
+                    reads.push_back(column->getNameInStorage());
+            }
+        }
+
+        /// The reader cannot compute a default where it finds a name that is no column or subcolumn, such as a flattened
+        /// `Nested` column `n`.
+        for (const auto & name : required)
+            if (!columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name))
+                reads.push_back(name);
+
+        return reads;
     }
 
-    if (!alias.empty())
-        scopes.back().aliases_in_resolve.pop_back();
-}
-
-}
-
-/// The columns the default expression of `column_name` reads directly, named as by getColumnsReadByDefault.
-static Names getColumnsReadByDefaultExpression(const ColumnsDescription & columns, const String & column_name)
-{
-    auto column_default = columns.getDefault(column_name);
-    if (!column_default || !column_default->expression)
-        return {};
-
-    RequiredSourceColumnsVisitor::Data required_columns;
-    auto expression = column_default->expression->clone();
-    /// A dictionary or table name (`dictGet(db.dict, ...)`, `x IN t`) is not a column.
-    Aliases aliases;
-    MarkTableIdentifiersVisitor::Data identifiers_data{aliases};
-    MarkTableIdentifiersVisitor(identifiers_data).visit(expression);
-    VectorWithMemoryTracking<NameScope> scopes(1);
-    collectAliasesOutsideOfLambdas(expression, scopes.front().aliases);
-    removeIdentifiersOfNonColumns(expression, columns, scopes);
-    RequiredSourceColumnsVisitor(required_columns).visit(expression);
-
-    Names reads;
-    for (const auto & required : required_columns.requiredColumns())
+private:
+    /// Adds a name of a column, a subcolumn or a flattened `Nested` column that an expression without aliases reads.
+    void addColumnRead(const String & name, Names & reads) const
     {
-        reads.push_back(required);
-        if (auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, required))
+        reads.push_back(name);
+        if (auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name))
         {
             if (column->isSubcolumn())
                 reads.push_back(column->getNameInStorage());
         }
-        else if (columns.hasNested(required))
+        else if (columns.hasNested(name))
         {
             /// A flattened `Nested` column `n` is built from the columns `n.*`.
             for (const auto & element : columns)
-                if (element.name.starts_with(required + "."))
+                if (element.name.starts_with(name + "."))
                     reads.push_back(element.name);
         }
         else
         {
             /// An ALIAS column registers no subcolumns, so `p.q` reads the column `p` whose type has the subcolumn `q`.
-            String prefix = Nested::splitName(required).first;
-            for (const auto & [name_in_storage, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(required))
+            String prefix = Nested::splitName(name).first;
+            for (const auto & [name_in_storage, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(name))
             {
                 const auto * description = columns.tryGet(String(name_in_storage));
                 if (description && description->type->tryGetSubcolumnType(subcolumn_name))
@@ -1203,14 +1201,22 @@ static Names getColumnsReadByDefaultExpression(const ColumnsDescription & column
             reads.push_back(std::move(prefix));
         }
     }
-    return reads;
+
+    const ColumnsDescription & columns;
+    ContextPtr query_context;
+    mutable ContextMutablePtr context;
+    mutable std::shared_ptr<TableNode> table;
+};
+
 }
 
 NameSet MutationsInterpreter::getColumnsReadByDefault(
     const ColumnsDescription & columns,
     const Names & column_names,
-    const std::function<bool(const String &)> & is_stored)
+    const std::function<bool(const String &)> & is_stored,
+    const ContextPtr & context)
 {
+    DefaultExpressionInputs inputs(columns, context);
     NameSet result;
     NameSet visited(column_names.begin(), column_names.end());
     VectorWithMemoryTracking<String> to_visit(column_names.begin(), column_names.end());
@@ -1218,7 +1224,7 @@ NameSet MutationsInterpreter::getColumnsReadByDefault(
     {
         String name = std::move(to_visit.back());
         to_visit.pop_back();
-        for (auto & read : getColumnsReadByDefaultExpression(columns, name))
+        for (auto & read : inputs.get(name))
         {
             result.insert(read);
             if (visited.insert(read).second && !is_stored(read))
@@ -2386,6 +2392,7 @@ void MutationsInterpreter::prepare(bool dry_run)
             /// A name -> the columns whose default expression reads it directly, for the expressions that
             /// getColumnsReadByDefault looks into for `unstored_defaults`.
             UnorderedMapWithMemoryTracking<String, Names> readers;
+            DefaultExpressionInputs inputs(columns_desc, context);
             NameSet analysed;
             VectorWithMemoryTracking<String> to_visit(unstored_defaults.begin(), unstored_defaults.end());
             while (!to_visit.empty())
@@ -2394,7 +2401,7 @@ void MutationsInterpreter::prepare(bool dry_run)
                 to_visit.pop_back();
                 if (!analysed.insert(name).second)
                     continue;
-                for (const auto & read : getColumnsReadByDefaultExpression(columns_desc, name))
+                for (const auto & read : inputs.get(name))
                 {
                     readers[read].push_back(name);
                     if (!analysed.contains(read) && !is_stored(read))
@@ -2795,7 +2802,7 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
                 NameSet default_input_subcolumn_names;
                 NameSet computed_parents;
                 NamesAndTypesList computed_parent_subcolumns;
-                for (const auto & name : getColumnsReadByDefault(default_columns, columns_to_compute.getNames(), in_header))
+                for (const auto & name : getColumnsReadByDefault(default_columns, columns_to_compute.getNames(), in_header, defaults_context))
                 {
                     auto subcolumn = storage_snapshot->tryGetColumn(col_options, name);
                     /// An ALIAS column registers no subcolumns, so a subcolumn of one is found by the type of the column.
@@ -2867,7 +2874,7 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
                 /// in the same expression list, so such a column is computed first, after the dotted columns it reads.
                 auto in_block = [&](const String & name) { return header.has(name); };
                 NameSet dotted;
-                for (const auto & name : getColumnsReadByDefault(default_columns, columns_to_compute.getNames(), in_block))
+                for (const auto & name : getColumnsReadByDefault(default_columns, columns_to_compute.getNames(), in_block, defaults_context))
                     if (name.contains('.') && table_columns.has(name) && !header.has(name))
                         dotted.insert(name);
                 while (!dotted.empty())
@@ -2877,7 +2884,7 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
                     {
                         if (!dotted.contains(column.name))
                             continue;
-                        auto reads = getColumnsReadByDefault(default_columns, {column.name}, in_block);
+                        auto reads = getColumnsReadByDefault(default_columns, {column.name}, in_block, defaults_context);
                         if (std::ranges::any_of(reads, [&](const auto & read) { return read != column.name && dotted.contains(read); }))
                             continue;
                         ready_names.insert(column.name);
