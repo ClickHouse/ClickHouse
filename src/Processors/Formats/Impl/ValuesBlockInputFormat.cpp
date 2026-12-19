@@ -427,8 +427,8 @@ namespace
             size_t dst_tuple_size = type_tuple.getElements().size();
 
             if (src_tuple_size != dst_tuple_size)
-                throw Exception(ErrorCodes::TYPE_MISMATCH, "Bad size of tuple. Expected size: {}, actual size: {}.",
-                    src_tuple_size, dst_tuple_size);
+                throw Exception(
+                    ErrorCodes::TYPE_MISMATCH, "Bad size of tuple. Expected size: {}, actual size: {}.", dst_tuple_size, src_tuple_size);
 
             for (size_t i = 0; i < src_tuple_size; ++i)
             {
