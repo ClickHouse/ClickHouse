@@ -287,7 +287,7 @@ namespace
             return std::move(*literal);
 
         WriteBufferFromOwnString text;
-        column.type->getDefaultSerialization()->serializeText(*column.column, 0, text, FormatSettings{});
+        column.type->getDefaultSerialization()->serializeText(*column.column, 0, text, getDefaultFormatSettings());
         const String & value = text.str();
 
         using ArrowIPC::TypeKind;
@@ -1593,10 +1593,13 @@ Status ArrowFlightServer::doAction(const AuthMiddleware & auth, const protocol::
         protocol::CancelFlightInfoResult result;
         result.set_status(protocol::CANCEL_STATUS_NOT_CANCELLABLE);
 
-        if (!query_id.empty())
+        /// The queries of the session are registered under the session context's user, whose name another user can reuse.
+        const auto user_id = session->sessionOrGlobalContext()->getUserID();
+        auto & process_list = server.context()->getProcessList();
+        const auto own_query = (!query_id.empty() && user_id) ? process_list.tryGetOwnRunningQuery(query_id, *user_id) : std::nullopt;
+        if (own_query)
         {
-            auto & process_list = server.context()->getProcessList();
-            auto cancel_result = process_list.sendCancelToQuery(query_id, auth.getUsername());
+            auto cancel_result = process_list.sendCancelToQuery(query_id, own_query->user, *user_id);
             if (cancel_result == CancellationCode::CancelSent)
             {
                 result.set_status(protocol::CANCEL_STATUS_CANCELLED);
@@ -1662,13 +1665,15 @@ Status ArrowFlightServer::doAction(const AuthMiddleware & auth, const protocol::
                     /// No value means "reset to default" (SET setting = DEFAULT).
                     session_context->checkSettingsConstraintsForSettingsReset({setting}, SettingSource::QUERY);
                     session_context->resetSettingsToDefaultValue({setting});
+                    session_context->reportObsoleteSettingsReset({setting});
                 }
                 else
                 {
                     auto string_value = to_string_value(value);
                     SettingChange change{setting, Field{string_value}};
                     session_context->checkSettingsConstraints(change, SettingSource::QUERY);
-                    session_context->setSetting(setting, string_value);
+                    /// `applySettingChange` also reports a change of an obsolete setting.
+                    session_context->applySettingChange(change);
                 }
             }
             catch (DB::Exception & e)
