@@ -1,0 +1,31 @@
+--- The files of the table
+a
+a#
+a##
+x
+--- Many threads read the lists
+20000	60000	1000	20000	20000	20000
+20000	60000	1000	20000	20000	20000
+20000	60000	1000	20000	20000	20000
+--- The rows that are inserted later have other symbols
+23000	65000	3001	22001	22000	20000
+23000	65000	3001	22001	22000	20000
+0	['0','k','0']
+19999	['999','k','19999']
+20000	['new20000','20000']
+21999	['more21999','k','21999']
+22000	[]
+--- A file that is not a list of symbols
+x	Nullable(Int64)
+a	Array(String)
+23000	264488500
+is not a list of kdb+ symbols
+--- A file that does not have the symbols of the rows
+x	Nullable(Int64)
+a	Array(String)
+23000	264488500
+refers to the symbol 1, which the file
+--- No file
+x	Nullable(Int64)
+a	Array(String)
+23000	264488500

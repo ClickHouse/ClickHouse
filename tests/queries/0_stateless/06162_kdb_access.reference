@@ -1,0 +1,43 @@
+--- The setting
+1	a
+2	b
+1	a
+2	b
+--- The path
+1	a
+2	b
+1	a
+2	b
+Nothing is written outside
+--- clickhouse-local uses any path
+0	0
+1	1
+2	2
+0	0
+1	1
+2	2
+--- No grants on the source
+necessary to have the grant READ ON FILE
+necessary to have the grant READ ON FILE
+necessary to have the grant WRITE ON FILE
+necessary to have the grant TABLE ENGINE ON KDB
+necessary to have the grant TABLE ENGINE ON KDB
+The table is not created
+--- READ
+2
+x
+necessary to have the grant WRITE ON FILE
+necessary to have the grant TABLE ENGINE ON KDB
+necessary to have the grant TABLE ENGINE ON KDB
+The table is not created
+--- WRITE
+necessary to have the grant READ ON FILE
+necessary to have the grant READ ON FILE
+ok
+necessary to have the grant TABLE ENGINE ON KDB
+necessary to have the grant TABLE ENGINE ON KDB
+The table is created
+--- A table that exists needs only the grants on the table
+2
+ok
+3

@@ -1,0 +1,122 @@
+--- The rows of a block are written in the order of the key, the nulls first
+sym, x
+	1	
+a	-1	
+a	5	
+b	\N	
+b	2	first b 2
+b	2	second b 2
+--- Rows are appended only after the last row of the table
+	1	
+a	-1	
+a	5	
+b	\N	
+b	2	first b 2
+b	2	second b 2
+b	2	third b 2
+c	\N	
+c	\N	the same as the last row
+c	-5	
+--- The key is a list of columns of symbols, numbers, dates and times, without the column of the partitions
+0
+1
+--- A table of 200000 rows: five symbols, 40000 times in each
+200000	5	2024-01-02 09:30:00.000000000	2024-01-02 09:30:39.999000000
+--- The rows of one symbol
+40000	3999980000
+--- A second of one symbol
+1000	2024-01-02 09:30:10.000000000	2024-01-02 09:30:10.999000000
+--- The last second of every symbol
+5000
+--- No rows: the search stops at 8192 rows, and these are read
+0
+0
+0
+--- The first column of the key has the attribute s# in the files, so the table function finds the rows as well
+40000	3999980000
+--- The attribute stays when rows are appended in the order, and the new rows are found
+40000	3999980000
+EEE	2	-1
+--- The same rows are found with and without the order of the rows, by several threads
+sym = 'BBB'
+40000	3999940000	7827985279406752216
+40000	3999940000	7827985279406752216
+sym > 'BBB' AND time < '2024-01-02 09:30:05.5'
+16501	226883248	10775243703532088820
+16501	226883248	10775243703532088820
+sym IN ('AAA', 'EEE') AND time >= '2024-01-02 09:30:30'
+20001	3499989999	9619448670058188598
+20001	3499989999	9619448670058188598
+sym = 'AAA' OR time = '2024-01-02 09:30:20.123'
+40004	4000302470	17966746588896037948
+40004	4000302470	17966746588896037948
+NOT (sym = 'AAA' OR sym >= 'CCC')
+40000	3999940000	7827985279406752216
+40000	3999940000	7827985279406752216
+sym != 'CCC' AND toSecond(time) = 7
+4000	149998000	9865336759445277111
+4000	149998000	9865336759445277111
+sym LIKE 'D%' AND size % 1000 = 3
+200	19900600	16552873442245140905
+200	19900600	16552873442245140905
+time BETWEEN '2024-01-02 09:30:12.345' AND '2024-01-02 09:30:12.444'
+500	30987250	17730888614445486980
+500	30987250	17730888614445486980
+sym < 'BBB' AND toStartOfSecond(time) = '2024-01-02 09:30:01'
+1000	7497500	8982237238766052106
+1000	7497500	8982237238766052106
+sym = '' OR sym IS NULL
+0	0	0
+0	0	0
+(sym, time) > ('DDD', '2024-01-02 09:30:39.9')
+40101	4019835544	15245222759390496120
+40101	4019835544	15245222759390496120
+size < 100
+102	4947	5745438374580139483
+102	4947	5745438374580139483
+--- Nulls in the key: they are the first rows
+30000	449985000
+1	100005
+10000	349995000
+30010	451984945
+11	330055
+--- The same files in a table where the nulls are zeros: they are not where the zeros are in the order
+30001	450085000
+30001	450085000
+1	100005
+70000	4549965000
+70000	4549965000
+--- Nulls in the second column of the key: they are the first rows of every value of the first one
+5000	712497500
+1	152000
+10	1020000
+--- The nulls of the second column that are read as zeros are found
+0	5001	12509500
+0	5001	12509500
+3	5001	312569500
+3	5001	312569500
+6	5001	612629500
+6	5001	612629500
+7	5001	712649500
+7	5001	712649500
+9	5001	912689500
+9	5001	912689500
+50010	4625995000
+10042	1029699000
+10042	1029699000
+--- A partitioned table: the rows of every partition are in the order of the key
+2024-01-02	100000	5
+2024-01-03	100000	5
+2024-01-04	100000	5
+20000	374991250
+3000	19689562.5
+2024-01-02	100001
+2024-01-03	100000
+2024-01-04	100000
+2024-01-05	1
+--- A compressed table: the attribute stays when rows are appended in the order
+1000	30000	30999
+1	in the order
+90002
+--- A key of numbers: its column has the attribute as well
+1	77777

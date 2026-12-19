@@ -1,0 +1,18 @@
+--- Two segments
+8	28
+partitions: 4
+--- The same line twice
+lists the segment db/first more than once
+INCORRECT_DATA
+--- With a slash and a dot
+lists the segment db/./first more than once
+INCORRECT_DATA
+--- As a full path
+lists the segment db/first more than once
+INCORRECT_DATA
+--- Through a symbolic link
+lists the segment db/link more than once
+INCORRECT_DATA
+--- An INSERT does not write there either
+--- The list of two segments again
+8	28

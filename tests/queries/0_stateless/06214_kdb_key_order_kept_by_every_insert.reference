@@ -1,0 +1,55 @@
+--- A row with the value of the last row, appended without the key
+tied/a: attribute 1
+1
+1
+1
+tied/a: attribute 0
+--- Rows with equal values among the new rows, appended without the key
+1
+1
+equal/a: attribute 0
+--- Rows with greater values, appended without the key: the order of the key cannot be broken, and the attribute stays
+1
+1
+greater/a: attribute 1
+--- Rows with equal values, appended with the key: they are in the order of the key, and the attribute stays
+0	10
+0	20
+1	5
+2	1
+2	2
+2	3
+1
+greater/a: attribute 1
+--- A table without the key is as the table function
+1
+1
+greater/a: attribute 0
+--- Symbols
+names/s: attribute 1
+names/s: attribute 1
+1
+1
+names/s: attribute 0
+--- The rows of a block are sorted by the values that the files get
+-9223372036854775807	10
+-9223372036854775807	20
+-9223372036854775807	30
+1
+1
+4	40
+\N	10
+\N	20
+\N	30
+-inf	7
+1	5
+1
+\N	10
+\N	20
+\N	30
+x	5
+1
+0	10
+0	20
+0	30
+1	5

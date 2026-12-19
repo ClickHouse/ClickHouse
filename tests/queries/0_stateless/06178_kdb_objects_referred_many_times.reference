@@ -1,0 +1,29 @@
+--- Rows that are one empty vector
+x	Array(Nullable(Int64))					
+3000	3000
+--- Rows that are one vector
+x	Array(Nullable(Int64))					
+[1,2,3]	3000
+[4,5]	1
+3001
+[1,2,3]	3000
+[4,5]	1
+[10,20]	1
+--- Rows that are one string
+x	String					
+abc	2001
+x	1
+--- Items of a list that are one empty vector
+x	Array(Array(Nullable(Int64)))					
+2	[3001]	[3000]	[[7,8]]
+--- Rows that are one list
+x	Array(Array(Nullable(Int64)))					
+[[1,2],[3]]	500
+--- Items of a list that are one list
+x	Array(Array(Array(Nullable(Int64))))					
+100	[100]	10000	[1]
+100
+--- A row that is larger than the memory
+x	Array(Array(Array(Array(Array(Array(Array(Array(Array(Array(Array(Array(Array(Array(Array(Array(Array(Nullable(Int64))))))))))))))))))					
+x	Array(Array(Array(Array(Array(Array(Array(Array(Array(Array(Array(Array(Array(Array(Array(Array(Array(Nullable(Int64))))))))))))))))))					
+--- A list that refers to itself

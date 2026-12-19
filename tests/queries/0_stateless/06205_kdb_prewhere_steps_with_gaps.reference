@@ -1,0 +1,17 @@
+--- Two steps
+[4]
+[4]
+[2,4]
+--- The second step is not calculated for the rows that the first one did not leave
+[2,4]
+--- A row policy, and then the steps
+[0,2,4]
+[2,4]
+[2,4]
+[0,4]
+--- Many rows: few of them are left by every step, in blocks of several sizes
+k = 0 AND m < 500 AND id % 7 = 4: 2428 rows
+k = 1 AND m % 97 = 3 AND s LIKE '%7': 43 rows
+k != 2 AND id % 1000 = 999 AND m > 10: 74 rows
+m = 5 AND k = 0: 41 rows
+k = 0 AND m = 999 AND id > 50000: 16 rows

@@ -1,0 +1,17 @@
+--- The first column: every query loads it to tell the number of the rows
+--- Not the first column: the queries that do not read it are done
+3
+0
+1
+2
+1
+--- A query that reads it loads all of it, also for one row that PREWHERE leaves
+--- The table function loads it to find the type of the column
+--- A column that fits into the memory
+3
+10	0
+20	1
+30	2
+20
+1
+2
