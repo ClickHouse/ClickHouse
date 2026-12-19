@@ -170,6 +170,7 @@
                 "clickstack/observability/ingesting-data/overview",
                 "clickstack/observability/ingesting-data/opentelemetry",
                 "clickstack/observability/ingesting-data/vector",
+                "clickstack/observability/ingesting-data/telegraf",
                 {
                   "group": "Integrations",
                   "pages": [
