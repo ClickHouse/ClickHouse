@@ -5641,7 +5641,7 @@ void MergeTreeData::removePartsFinally(const MergeTreeData::DataPartsVector & pa
 
     /// The parts are out of the set now, so nothing can resolve them and nothing will consult what
     /// the unique-key bitmap store still has indexed under their names. Outside the lock above:
-    /// the reclaim takes a parts lock for each part.
+    /// the reclaim takes a shared parts lock.
     dropUniqueKeyBitmaps(parts);
 
     LOG_DEBUG(log, "Removing {} parts from memory: Parts: [{}]", parts.size(), fmt::join(parts, ", "));
@@ -6122,18 +6122,17 @@ void MergeTreeData::dropUniqueKeyBitmaps(const DataPartsVector & parts)
     if (parts.empty() || !unique_key_txn_manager)
         return;
 
-    /// A lock per part: one held over a whole removal pass keeps every commit waiting behind it.
-    for (const auto & part : parts)
-        dropUniqueKeyBitmaps(part, readLockParts());
+    dropUniqueKeyBitmaps(parts, readLockParts());
 }
 
-void MergeTreeData::dropUniqueKeyBitmaps(const DataPartPtr & part, const DataPartsAnyLock & lock)
+void MergeTreeData::dropUniqueKeyBitmaps(const DataPartsVector & parts, const DataPartsAnyLock & lock)
 {
     if (!unique_key_txn_manager)
         return;
 
-    uniqueKeyTxnManager().deleteBitmapStore().dropPart(*part, lock);
-    LOG_TRACE(log, "Dropped the delete bitmaps of part {}", part->name);
+    uniqueKeyTxnManager().deleteBitmapStore().dropParts(parts, lock);
+    for (const auto & part : parts)
+        LOG_TRACE(log, "Dropped the delete bitmaps of part {}", part->name);
 }
 
 size_t MergeTreeData::clearEmptyParts()
@@ -9847,7 +9846,7 @@ void MergeTreeData::forcefullyMovePartToDetachedAndRemoveFromMemory(const MergeT
     data_parts_indexes.erase(it_part);
 
     /// This path skips `removePartsFinally`, so it owes the reclaim itself.
-    dropUniqueKeyBitmaps(part, lock);
+    dropUniqueKeyBitmaps({part}, lock);
 }
 
 bool MergeTreeData::tryRemovePartImmediately(DataPartPtr && part)
