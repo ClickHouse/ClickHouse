@@ -651,7 +651,6 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
             if (restore_settings.create_table != RestoreTableCreationMode::kMustExist)
             {
                 required_access.append_range(StorageFactory::instance().getCreateAccess(create));
-                /// `MergeTree` engines are never replaced by `Null`, so the rule is authorized whatever the setting.
                 if (create.storage && create.storage->ttl_table)
                 {
                     required_access.append_range(getTTLToTableAccess(*create.storage->ttl_table, create.getDatabase(), create.getTable()));

@@ -10634,9 +10634,8 @@ std::unique_ptr<ReplicatedMergeTreeLogEntryData> StorageReplicatedMergeTree::rep
 
 bool StorageReplicatedMergeTree::canMovePartitionsToTableByTTL(const TTLDescription & rule)
 {
-    /// `movePartitionToTable` does not stop two replicas that move the same partition at once from copying it twice,
-    /// so the replica that holds the ephemeral node runs the rule. It keeps the node until `shutdown`: a partition that
-    /// it does not move again after a failed move is not moved by another replica either.
+    /// `movePartitionToTable` can copy a partition twice when two replicas move it at once, so only the holder of the
+    /// ephemeral node runs the rule. It keeps the node until `shutdown`, so no other replica moves a partition it blocked.
     if (!is_leader || is_readonly || shutdown_called || partial_shutdown_called)
         return false;
 
@@ -10676,7 +10675,6 @@ void StorageReplicatedMergeTree::releaseTTLToTableExecutor()
 
 bool StorageReplicatedMergeTree::isPartitionReadyForTTLToTable(const DataPartsVector & parts) const
 {
-    /// No queue entry is going to add, replace or drop parts of the partition.
     return !queue.hasEntriesForPartition(parts.front()->info.getPartitionId());
 }
 
@@ -10794,7 +10792,7 @@ void StorageReplicatedMergeTree::movePartitionToTableImpl(
             src_patch_parts = src_data.getPatchPartsVectorForPartition(partition_id, parts_lock);
         }
 
-        /// Rows may have been inserted into the partition since the move was scheduled. Nothing is changed yet.
+        /// Rows may have been inserted into the partition since the move was scheduled.
         if (ttl_move && !areAllRowsExpiredForTTLToTable(src_all_parts, *metadata_snapshot, time(nullptr)))
             return;
 

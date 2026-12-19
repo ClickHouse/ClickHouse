@@ -2637,7 +2637,6 @@ private:
     virtual bool isReadonlyCommitInFlight() const { return false; }
 
 protected:
-    /// A partition move of the `TTL ... TO TABLE` rule, see `scheduleMovePartitionToTableByTTL`.
     struct TTLMoveToTable
     {
         /// Set while the destination may have the rows of the partition that the source still has.
@@ -2645,7 +2644,6 @@ protected:
         bool moved = false;
     };
 
-    /// The engines that run the `TTL ... TO TABLE` rule override these.
     virtual bool supportsTTLToTable() const { return false; }
     /// Whether the rule may move partitions of this table now.
     virtual bool canMovePartitionsToTableByTTL(const TTLDescription & /*rule*/) { return true; }
@@ -2656,7 +2654,6 @@ protected:
     virtual void movePartitionToTableByTTL(
         const StoragePtr & /*dest_table*/, const ASTPtr & /*partition*/, ContextPtr /*context*/, TTLMoveToTable & /*ttl_move*/) {}
 
-    /// Whether `metadata` has a `TO TABLE` rule that moves into `dest_table`.
     static bool isTTLToTableDestination(const StorageInMemoryMetadata & metadata, const StorageID & dest_table);
     /// Whether the non-empty parts of `parts` have rows and all of them have expired for the `TO TABLE` rule of `metadata`.
     static bool areAllRowsExpiredForTTLToTable(const DataPartsVector & parts, const StorageInMemoryMetadata & metadata, time_t now);

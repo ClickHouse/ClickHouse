@@ -881,7 +881,6 @@ void StorageMergeTree::alter(
                 checkTTLExpressions(new_metadata, old_metadata);
 
                 /// The moves job runs the `TTL ... TO TABLE` rule. Started before the commit, because starting it can throw.
-                /// As in `startBackgroundMovesIfNeeded`, nothing stays started after `shutdown`.
                 if (new_metadata.table_ttl.getTTLToTable() && background_workers_enabled && !shutdown_called.load())
                 {
                     moves_started_for_ttl_to_table = background_moves_assignee.start();
@@ -4720,7 +4719,6 @@ void StorageMergeTree::movePartitionToTableImpl(
     const auto & settings = local_context->getSettingsRef();
     auto lock1 = lockForShare(local_context->getCurrentQueryId(), settings[Setting::lock_acquire_timeout]);
     auto lock2 = dest_table->lockForShare(local_context->getCurrentQueryId(), settings[Setting::lock_acquire_timeout]);
-    /// A move by TTL does not cancel the merges of the other partitions.
     auto merges_blocker = ttl_move ? stopMergesAndWaitForPartition(getPartitionIDFromQuery(partition, local_context)) : stopMergesAndWait();
 
     /// Lock both mutexes in a deadlock-free order to prevent potential deadlock

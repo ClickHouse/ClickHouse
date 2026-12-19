@@ -106,7 +106,6 @@ namespace
             }
         }
 
-        /// The destinations of `TTL ... TO TABLE`.
         if (create.storage && create.storage->ttl_table)
         {
             for (const auto & child : create.storage->ttl_table->children)

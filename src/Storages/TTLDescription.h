@@ -219,11 +219,9 @@ struct TTLTableDescription
     const TTLDescription * getTTLToTable() const;
 };
 
-/// Whether a list of TTL elements has a `TO TABLE` rule.
 bool hasTTLToTable(const IAST & ttl_list);
 
-/// Qualifies the destination of each `TO TABLE` rule of a list of TTL elements that has no database, so that
-/// the definition writes into the table it named when it was defined, whatever the current database is later.
+/// Sets `database` on each `TO TABLE` destination that has none, so the rule keeps the table it named when defined.
 void qualifyTTLToTableDestinations(IAST & ttl_list, const String & database);
 
 /// The grants to define the `TO TABLE` rules of a list of TTL elements on `database.table`: those of

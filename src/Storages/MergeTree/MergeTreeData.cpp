@@ -557,7 +557,6 @@ namespace FailPoints
     /// Pauses `setPropertiesAndResetSerializationHints` between the metadata publish and the hints swap,
     /// while `parts_lock` is held.
     extern const char mt_alter_pause_after_metadata_publish[];
-    /// Pauses a scheduled move of `TTL ... TO TABLE` before it resolves the destination.
     extern const char ttl_to_table_pause_before_move[];
     extern const char ttl_to_table_pause_when_not_allowed[];
 }
@@ -16205,7 +16204,6 @@ bool MergeTreeData::moveExpiredPartitionToTable(const String & partition_id, con
     catch (...)
     {
         {
-            /// 1, 2, 4, ... seconds, at most 10 minutes.
             std::lock_guard lock(ttl_move_to_table_mutex);
             const auto backoff = std::chrono::seconds(std::min<size_t>(600, size_t{1} << std::min<size_t>(ttl_move_to_table_failures, 10)));
             ++ttl_move_to_table_failures;
