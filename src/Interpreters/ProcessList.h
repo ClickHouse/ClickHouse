@@ -163,6 +163,11 @@ protected:
     /// even if the query itself is exempt (e.g. `SELECT (SELECT sum(x) FROM t)` reads only `system.one` on its own).
     std::atomic<bool> executed_non_exempt_scalar_subquery = false;
 
+    /// Whether a scalar subquery of this query returned a partial result because reading was cancelled
+    /// (soft cancellation, `partial_result_on_first_cancel`). The query result then embeds a partial
+    /// scalar value, so it must not be stored in the query result cache.
+    std::atomic<bool> scalar_subquery_returned_partial_result = false;
+
     /// Used to externally check for the query time limits
     /// They are saved in the constructor to limit the overhead of each call to checkTimeLimit()
     ExecutionSpeedLimits limits;
@@ -324,6 +329,10 @@ public:
     /// See `executed_non_exempt_scalar_subquery`.
     void markNonExemptScalarSubqueryExecuted() { executed_non_exempt_scalar_subquery.store(true, std::memory_order_relaxed); }
     bool hasExecutedNonExemptScalarSubquery() const { return executed_non_exempt_scalar_subquery.load(std::memory_order_relaxed); }
+
+    /// See `scalar_subquery_returned_partial_result`.
+    void markScalarSubqueryReturnedPartialResult() { scalar_subquery_returned_partial_result.store(true, std::memory_order_relaxed); }
+    bool hasScalarSubqueryReturnedPartialResult() const { return scalar_subquery_returned_partial_result.load(std::memory_order_relaxed); }
 
     void throwProperExceptionIfNeeded(const UInt64 & max_execution_time_us, const UInt64 & elapsed_ns);
 

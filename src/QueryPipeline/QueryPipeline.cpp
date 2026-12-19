@@ -13,6 +13,7 @@
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/Cache/QueryResultCache.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/ProcessList.h>
 #include <Processors/DelayedPortsProcessor.h>
 #include <Processors/Formats/IOutputFormat.h>
 #include <Processors/IProcessor.h>
@@ -902,12 +903,22 @@ void QueryPipeline::writeResultIntoQueryResultCache(std::shared_ptr<QueryResultC
 
 void QueryPipeline::finalizeWriteInQueryResultCache()
 {
+    /// If a scalar subquery of this query returned a partial result (soft cancellation), the query result
+    /// embeds a partial scalar value even though this pipeline itself finished normally. Such a result
+    /// must not be stored in the query result cache, neither under the outer query key nor under the key
+    /// of a cached subquery in this pipeline.
+    const bool scalar_partial = process_list_element && process_list_element->hasScalarSubqueryReturnedPartialResult();
+
     /// QueryPipeline can contain multiple StreamInQueryResultCacheTransforms,
     /// and all StreamInQueryResultCacheTransforms can point to different QueryResultCacheWriter objects if subqueries are cached.
     /// We should call finalize() on all of them.
     for (auto & processor : *processors)
         if (auto * stream_processor = dynamic_cast<StreamInQueryResultCacheTransform *>(&*processor); stream_processor)
+        {
+            if (scalar_partial)
+                stream_processor->markResultIncomplete();
             stream_processor->finalizeWriteInQueryResultCache();
+        }
 }
 
 void QueryPipeline::readFromQueryResultCache(
