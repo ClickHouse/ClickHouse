@@ -36,10 +36,12 @@
 #include <DataTypes/TypeTree.h>
 
 #include <Interpreters/Context.h>
+#include <Processors/Executors/CompletedPipelineExecutor.h>
 #include <Processors/ISource.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/Sinks/SinkToStorage.h>
 #include <Processors/Sources/NullSource.h>
+#include <QueryPipeline/QueryPipeline.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 
 #include <Backups/BackupPathUtils.h>
@@ -69,6 +71,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsSeconds lock_acquire_timeout;
+    extern const SettingsNonZeroUInt64 max_block_size;
     extern const SettingsUInt64 max_compress_block_size;
     extern const SettingsSeconds max_execution_time;
 }
@@ -102,6 +105,8 @@ class LogSource final : public ISource
     }
 
 public:
+    using FileOpener = std::function<std::unique_ptr<ReadBufferFromFileBase>(const String & data_file_path, const ReadSettings & settings)>;
+
     LogSource(
         NamesAndTypesList physical_columns_,
         NamesAndTypesList virtual_columns_,
@@ -111,7 +116,8 @@ public:
         const std::vector<size_t> & offsets_,
         const std::vector<size_t> & file_sizes_,
         bool limited_by_file_sizes_,
-        ReadSettings read_settings_)
+        ReadSettings read_settings_,
+        FileOpener open_file_ = {})
         : ISource(std::make_shared<const Block>(getHeader(physical_columns_, virtual_columns_)))
         , physical_columns(std::move(physical_columns_))
         , virtual_columns(std::move(virtual_columns_))
@@ -122,6 +128,7 @@ public:
         , file_sizes(file_sizes_)
         , limited_by_file_sizes(limited_by_file_sizes_)
         , read_settings(std::move(read_settings_))
+        , open_file(std::move(open_file_))
     {
     }
 
@@ -150,12 +157,24 @@ private:
     const std::vector<size_t> file_sizes;
     const bool limited_by_file_sizes;
     const ReadSettings read_settings;
+    const FileOpener open_file;
 
     struct Stream
     {
-        Stream(const DiskPtr & disk, const String & data_path, size_t offset, size_t file_size, bool limited_by_file_size, ReadSettings read_settings_)
+        Stream(
+            const DiskPtr & disk,
+            const String & data_path,
+            const FileOpener & file_opener,
+            size_t offset,
+            size_t file_size,
+            bool limited_by_file_size,
+            ReadSettings read_settings_)
         {
-            plain = disk->readFile(data_path, read_settings_.adjustBufferSize(file_size));
+            auto settings = read_settings_.adjustBufferSize(file_size);
+            if (file_opener)
+                plain = file_opener(data_path, settings);
+            else
+                plain = disk->readFile(data_path, settings);
 
             /// Limit reads to the file size that was snapshotted under the read lock.
             /// The file may have grown since (due to concurrent inserts after lock release),
@@ -262,6 +281,8 @@ void LogSource::fillPhysicalColumns(Columns & result_columns, size_t max_rows_to
     }
 
     /// Second, read the data of all physical columns/subcolumns.
+    const NameAndTypePair * first_column = nullptr;
+    size_t first_column_rows = 0;
     for (const auto & name_type : physical_columns)
     {
         MutableColumnPtr column;
@@ -276,6 +297,21 @@ void LogSource::fillPhysicalColumns(Columns & result_columns, size_t max_rows_to
             e.addMessage("while reading column " + name_type.name + " at " + fullPath(storage->disk, storage->table_path));
             throw;
         }
+
+        if (!first_column)
+        {
+            first_column = &name_type;
+            first_column_rows = column->size();
+        }
+        else if (column->size() != first_column_rows)
+            throw Exception(
+                ErrorCodes::INCORRECT_DATA,
+                "Columns '{}' and '{}' in {} have different numbers of rows: {} and {}. The data is likely damaged",
+                first_column->name,
+                name_type.name,
+                storage->getStorageID().getFullTableName(),
+                first_column_rows,
+                column->size());
 
         if (!column->empty())
             result_columns.emplace_back(std::move(column));
@@ -311,7 +347,7 @@ void LogSource::readPrefix(const NameAndTypePair & name_and_type, ISerialization
         size_t offset = 0;
         size_t file_size = file_sizes[data_file.index];
 
-        auto it = streams.try_emplace(data_file_name, storage->disk, data_file.path, offset, file_size, limited_by_file_sizes, read_settings).first;
+        auto it = streams.try_emplace(data_file_name, storage->disk, data_file.path, open_file, offset, file_size, limited_by_file_sizes, read_settings).first;
         return &it->second.compressed.value();
     };
 
@@ -340,7 +376,7 @@ void LogSource::readData(const NameAndTypePair & name_and_type, MutableColumnPtr
         size_t offset = offsets[data_file.index];
         size_t file_size = file_sizes[data_file.index];
 
-        auto it = streams.try_emplace(data_file_name, storage->disk, data_file.path, offset, file_size, limited_by_file_sizes, read_settings).first;
+        auto it = streams.try_emplace(data_file_name, storage->disk, data_file.path, open_file, offset, file_size, limited_by_file_sizes, read_settings).first;
         return &it->second.compressed.value();
     };
 
@@ -1343,90 +1379,63 @@ void StorageLog::restoreDataFromBackup(RestorerFromBackup & restorer, const Stri
 
     auto lock_timeout = getLockTimeout(restorer.getContext());
     restorer.addDataRestoreTask(
-        [storage = std::static_pointer_cast<StorageLog>(shared_from_this()), backup, data_path_in_backup, lock_timeout]
-        { storage->restoreDataImpl(backup, data_path_in_backup, lock_timeout); });
+        [storage = std::static_pointer_cast<StorageLog>(shared_from_this()), backup, data_path_in_backup, lock_timeout, context = restorer.getContext()]
+        { storage->restoreDataImpl(backup, data_path_in_backup, lock_timeout, context); });
 }
 
-void StorageLog::restoreDataImpl(const BackupPtr & backup, const String & data_path_in_backup, std::chrono::seconds lock_timeout)
+void StorageLog::restoreDataImpl(const BackupPtr & backup, const String & data_path_in_backup, std::chrono::seconds lock_timeout, const ContextPtr & restore_context)
 {
     auto component_guard = Coordination::setCurrentComponent("StorageLog::restoreDataImpl");
+
+    /// An entry encrypted by its source disk can be decrypted only by copying it to an encrypted disk.
+    TemporaryFileOnDisk temp_dir_owner(disk, "tmp/");
+    fs::path temp_dir = temp_dir_owner.getRelativePath();
+    disk->createDirectories(pathToGenericString(temp_dir));
+
+    std::vector<size_t> file_sizes(num_data_files, 0);
+    for (const auto & data_file : data_files)
+    {
+        String file_path_in_backup = joinBackupPath(data_path_in_backup, fileName(data_file.path));
+        if (!backup->fileExists(file_path_in_backup))
+            throw Exception(ErrorCodes::CANNOT_RESTORE_TABLE, "File {} in backup is required to restore table", file_path_in_backup);
+        String temp_file_path = pathToGenericString(temp_dir / fileName(data_file.path));
+        backup->copyFileToDisk(file_path_in_backup, disk, temp_file_path, WriteMode::Rewrite, /* sync= */ false);
+        file_sizes[data_file.index] = disk->getFileSize(temp_file_path);
+    }
+
+    auto metadata_handle = getInMemoryMetadataPtr(getContext(), false);
+    StorageMetadataPtr metadata_snapshot = metadata_handle;
+    auto storage_snapshot = getStorageSnapshot(metadata_snapshot, getContext());
+    auto physical_columns = Nested::convertToSubcolumns(storage_snapshot->getColumnsByNames(
+        GetColumnsOptions(GetColumnsOptions::All).withSubcolumns(), metadata_snapshot->getSampleBlock().getNames()));
+
+    auto read_settings = restore_context->getReadSettings();
+    read_settings.enable_filesystem_cache = false;
+    read_settings.read_through_distributed_cache = false;
+
+    auto source = std::make_shared<LogSource>(
+        physical_columns,
+        NamesAndTypesList{},
+        restore_context->getSettingsRef()[Setting::max_block_size],
+        std::static_pointer_cast<const StorageLog>(shared_from_this()),
+        std::numeric_limits<size_t>::max(),
+        std::vector<size_t>(num_data_files, 0),
+        file_sizes,
+        /* limited_by_file_sizes = */ true,
+        read_settings,
+        [table_disk = disk, temp_dir](const String & data_file_path, const ReadSettings & settings)
+        { return table_disk->readFile(pathToGenericString(temp_dir / fileName(data_file_path)), settings); });
+
     WriteLock lock{rwlock, lock_timeout};
     if (!lock)
         throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Lock timeout exceeded");
 
-    /// Load the marks if not loaded yet. We have to do that now because we're going to update these marks.
-    loadMarks(lock);
+    auto sink = std::make_shared<LogSink>(*this, metadata_snapshot, std::move(lock));
 
-    /// If there were no files, save zero file sizes to be able to rollback in case of error.
-    saveFileSizes(lock);
-
-    try
-    {
-
-        /// Append data files.
-        for (const auto & data_file : data_files)
-        {
-            String file_path_in_backup = joinBackupPath(data_path_in_backup, fileName(data_file.path));
-            if (!backup->fileExists(file_path_in_backup))
-                throw Exception(ErrorCodes::CANNOT_RESTORE_TABLE, "File {} in backup is required to restore table", file_path_in_backup);
-
-            backup->copyFileToDisk(file_path_in_backup, disk, data_file.path, WriteMode::Append, /* sync= */ false);
-        }
-
-        if (use_marks_file)
-        {
-            /// Append marks.
-            size_t num_extra_marks = 0;
-            String file_path_in_backup = joinBackupPath(data_path_in_backup, fileName(marks_file_path));
-            if (!backup->fileExists(file_path_in_backup))
-                throw Exception(ErrorCodes::CANNOT_RESTORE_TABLE, "File {} in backup is required to restore table", file_path_in_backup);
-
-            size_t file_size = backup->getFileSize(file_path_in_backup);
-            if (file_size % (num_data_files * sizeof(Mark)) != 0)
-                throw Exception(ErrorCodes::SIZES_OF_MARKS_FILES_ARE_INCONSISTENT, "Size of marks file is inconsistent");
-
-            num_extra_marks = file_size / (num_data_files * sizeof(Mark));
-
-            size_t num_marks = data_files[0].marks.size();
-            for (auto & data_file : data_files)
-                data_file.marks.reserve(num_marks + num_extra_marks);
-
-            std::vector<size_t> old_data_sizes;
-            std::vector<size_t> old_num_rows;
-            old_data_sizes.resize(num_data_files);
-            old_num_rows.resize(num_data_files);
-            for (size_t i = 0; i != num_data_files; ++i)
-            {
-                old_data_sizes[i] = file_checker.getFileSize(data_files[i].path);
-                old_num_rows[i] = num_marks ? data_files[i].marks[num_marks - 1].rows : 0;
-            }
-
-            auto marks_rb = backup->readFile(file_path_in_backup);
-
-            for (size_t i = 0; i != num_extra_marks; ++i)
-            {
-                for (size_t j = 0; j != num_data_files; ++j)
-                {
-                    Mark mark{};
-                    mark.read(*marks_rb);
-                    mark.rows += old_num_rows[j];     /// Adjust the number of rows.
-                    mark.offset += old_data_sizes[j]; /// Adjust the offset.
-                    data_files[j].marks.push_back(mark);
-                }
-            }
-        }
-
-        /// Finish writing.
-        saveMarksAndFileSizes(lock);
-        updateTotalRows(lock);
-    }
-    catch (...)
-    {
-        /// Rollback partial writes.
-        file_checker.repair();
-        removeUnsavedMarks(lock);
-        throw;
-    }
+    QueryPipeline pipeline(std::move(source));
+    pipeline.complete(std::move(sink));
+    CompletedPipelineExecutor executor(pipeline);
+    executor.execute();
 }
 
 ReadFromStorageLogStep::ReadFromStorageLogStep(
