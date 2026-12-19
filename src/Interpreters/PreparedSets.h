@@ -333,6 +333,11 @@ public:
     [[nodiscard]] FutureSetFromStoragePtr findStorage(const Hash & key) const;
     [[nodiscard]] FutureSetFromSubqueryPtr findSubquery(const Hash & key) const;
 
+    /// After this, `findSubquery` returns the set of the subquery with `key` for `alias` as well.
+    /// It is for a subquery that gives the name to a set and is not the one the set is built from:
+    /// see `RemoveUnusedProjectionColumnsPass::removeDeferred`.
+    void addSubqueryAlias(const Hash & alias, const Hash & key);
+
     using Subqueries = std::vector<FutureSetFromSubqueryPtr>;
     [[nodiscard]] Subqueries getSubqueries() const;
     [[nodiscard]] bool hasSubqueries() const { return !sets_from_subqueries.empty(); }
@@ -345,6 +350,7 @@ private:
     SetsFromTuple sets_from_tuple;
     SetsFromStorage sets_from_storage;
     SetsFromSubqueries sets_from_subqueries;
+    UnorderedMapWithMemoryTracking<Hash, Hash, Hashing> subquery_aliases;
 };
 
 using PreparedSetsPtr = std::shared_ptr<PreparedSets>;

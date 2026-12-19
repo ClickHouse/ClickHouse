@@ -52,6 +52,7 @@
 #include <Analyzer/Passes/PruneArrayJoinColumnsPass.h>
 #include <Analyzer/Passes/QueryAnalysisPass.h>
 #include <Analyzer/Passes/RegexpFunctionRewritePass.h>
+#include <Analyzer/Passes/RemoveRedundantConversionsPass.h>
 #include <Analyzer/Passes/RemoveUnusedProjectionColumnsPass.h>
 #include <Analyzer/Passes/RewriteAggregateFunctionOrNullPass.h>
 #include <Analyzer/Passes/RewriteAggregateFunctionWithIfPass.h>
@@ -211,7 +212,8 @@ void QueryTreePassManager::runOnlyResolve(QueryTreeNodePtr & query_tree_node)
     // 1. QueryAnalysisPass
     // 2. GroupingFunctionsResolvePass
     // 3. AutoFinalOnQueryPass
-    // 4. RemoveUnusedProjectionColumnsPass
+    // 4. RemoveUnusedProjectionColumnsPass (if the passes are added with `header_must_not_change`,
+    //    otherwise it can change the name of a set that is built from a subquery)
     run(query_tree_node, resolve_passes_count);
 }
 
@@ -290,7 +292,8 @@ void addQueryTreePasses(
     bool positional_arguments_already_resolved,
     StoragePtr replaced_storage,
     bool view_source_in_subqueries,
-    bool allow_compound_table_identifier_qualification)
+    bool allow_compound_table_identifier_qualification,
+    bool header_must_not_change)
 {
     manager.addPass(std::make_unique<QueryAnalysisPass>(
         only_analyze,
@@ -302,10 +305,12 @@ void addQueryTreePasses(
     manager.addPass(std::make_unique<AutoFinalOnQueryPass>());
     /// This pass should be run for the secondary queries
     /// to ensure that the only required columns are read from VIEWs on the shards.
-    manager.addPass(std::make_unique<RemoveUnusedProjectionColumnsPass>());
+    manager.addPass(std::make_unique<RemoveUnusedProjectionColumnsPass>(header_must_not_change));
     manager.addPass(std::make_unique<PruneArrayJoinColumnsPass>());
 
     manager.addPass(std::make_unique<DictGetTupleElementPass>());
+    /// Before the passes that need the value itself, such as a column for `FunctionToSubcolumnsPass`.
+    manager.addPass(std::make_unique<RemoveRedundantConversionsPass>());
     manager.addPass(std::make_unique<ConvertEmptyStringComparisonToFunctionPass>());
     /// Before the passes that match the aggregate functions by name.
     manager.addPass(std::make_unique<AggregateFunctionIfConstantConditionPass>());

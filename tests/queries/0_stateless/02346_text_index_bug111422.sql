@@ -2,6 +2,11 @@
 
 SET enable_full_text_index = 1;
 
+-- The analyzer turns `x IN (y)` with one element that is not a constant into `ifNull(x = y, 0)`.
+-- The queries below need this `ifNull`: with it the filter does not use the `mapValues` index,
+-- and without it the comparison is answered by both indexes.
+SET optimize_redundant_conversions = 0;
+
 SET query_plan_optimize_lazy_materialization = 1;
 SET query_plan_max_limit_for_lazy_materialization = 100000;
 SET query_plan_direct_read_from_text_index = 1;

@@ -1,0 +1,54 @@
+The values, the names and the types are the same
+toString(s)	ifNull(s, \'x\')	ifNull(toString(s), \'\')	toString(ls)	toTypeName(toString(ls))	toString(ns)	ifNull(n, 0)	ifNull(equals(n, 5), 0)
+String	String	String	LowCardinality(String)	String	Nullable(String)	UInt64	UInt8
+0	0	0	0	LowCardinality(String)	\N	0	0
+1	1	1	1	LowCardinality(String)	1	1	0
+toString(s)	ifNull(s, \'x\')	ifNull(toString(s), \'\')	toString(ls)	toTypeName(toString(ls))	toString(ns)	ifNull(n, 0)	ifNull(equals(n, 5), 0)
+String	String	String	LowCardinality(String)	String	Nullable(String)	UInt64	UInt8
+0	0	0	0	LowCardinality(String)	\N	0	0
+1	1	1	1	LowCardinality(String)	1	1	0
+The conversions are removed
+0	0
+The primary key is used
+10
+20
+The conversions that do something remain
+3	4
+0	1	\N		0	0
+1	0	1	1	1	1
+In the keys of GROUP BY
+0	10
+1	10
+1	10
+1	10
+0	10
+1	10
+0	0	10
+1	1	10
+0	10
+1	10
+A key that is not a constant has the default value in the row of totals
+0	1
+
+	10
+a	100
+
+	100
+A conversion of a constant column of a subquery
+a	a	100
+
+		100
+On several shards
+0	20
+1	20
+The keys of ROLLUP and GROUPING SETS remain different expressions
+	0	1
+	1	1
+0		1
+1		1
+0	1
+1	1
+\N	2
+1
+The setting disables it
+1	1

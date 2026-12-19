@@ -2,6 +2,9 @@
 -- no-random-settings, no-random-merge-tree-settings: EXPLAIN output may differ
 
 SET explain_query_plan_default = 'legacy';
+-- The columns are not Nullable, so `ifNull` around a condition does nothing and would be removed
+-- before the analysis of indexes, which the test is about.
+SET optimize_redundant_conversions = 0;
 
 -- { echo }
 

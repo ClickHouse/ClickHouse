@@ -233,6 +233,19 @@ ASTPtr LogsQLParser::columnExpr(const String & field_name) const
     return make_intrusive<ASTIdentifier>(columnName(field_name));
 }
 
+ASTPtr LogsQLParser::columnTypeMatches(ASTPtr column, const String & type_name_regexp)
+{
+    return makeASTFunction("match", makeASTFunction("toTypeName", std::move(column)), make_intrusive<ASTLiteral>(Field(type_name_regexp)));
+}
+
+ASTPtr LogsQLParser::chooseByColumnType(ASTPtr column, const String & type_name_regexp, const String & result_type_name, ASTPtr typed, ASTPtr generic)
+{
+    return makeASTFunction("if",
+        columnTypeMatches(std::move(column), type_name_regexp),
+        makeASTFunction("CAST", std::move(typed), make_intrusive<ASTLiteral>(Field(result_type_name))),
+        std::move(generic));
+}
+
 ASTPtr LogsQLParser::numericValueExpr(const String & field_name) const
 {
     /// In VictoriaLogs every field value is a string, and the numeric stats functions
@@ -240,13 +253,38 @@ ASTPtr LogsQLParser::numericValueExpr(const String & field_name) const
     /// it, skipping the values that are not numbers. The value is a `Float64`, like in
     /// VictoriaLogs, where the stats are computed in `float64`; a numeric column is therefore
     /// summed with `Float64` precision, not exactly.
-    return makeASTFunction("accurateCastOrNull", columnExpr(field_name), make_intrusive<ASTLiteral>(Field(String("Float64"))));
+    auto make_parsed = [&]
+    {
+        return makeASTFunction("accurateCastOrNull", columnExpr(field_name), make_intrusive<ASTLiteral>(Field(String("Float64"))));
+    };
+
+    /// For a value that is not a string, `accurateCastOrNull` is NULL also when the value is a number without
+    /// an exact `Float64`: a large integer of a `LowCardinality`, `Dynamic` or `Variant` column, or of a column
+    /// wider than 64 bits. It is a number in LogsQL nevertheless, so its text is parsed then, to the nearest `Float64`.
+    ASTPtr generic = makeASTFunction("ifNull",
+        make_parsed(),
+        makeASTFunction("toFloat64OrNull", makeASTFunction("toString", columnExpr(field_name))));
+
+    /// The text of a `String` column is the column itself, so there is nothing else to parse.
+    generic = chooseByColumnType(columnExpr(field_name), R"(^(LowCardinality\()?(Nullable\()?String\)?\)?$)", "Nullable(Float64)",
+        make_parsed(), std::move(generic));
+
+    /// Every value of an integer or a floating point column is a number, so there is nothing to parse
+    /// and nothing to skip: the value is converted like its text would be parsed, to the nearest `Float64`.
+    /// The type remains `Nullable`, so that an aggregate function over no values is NULL in both cases.
+    ASTPtr typed = makeASTFunction("toFloat64", columnExpr(field_name));
+
+    return chooseByColumnType(columnExpr(field_name), "^(Nullable\\()?(U?Int(8|16|32|64)|Float(32|64))\\)?$", "Nullable(Float64)",
+        std::move(typed), std::move(generic));
 }
 
 ASTPtr LogsQLParser::stringValueExpr(const String & field_name) const
 {
     /// LogsQL fields are strings. Convert typed ClickHouse columns before applying text
     /// operations, and map a missing Nullable value to the empty LogsQL field value.
+    /// Both conversions do nothing for a `String` column, and `RemoveRedundantConversionsPass` removes them.
+    /// What remains is the column itself, so a filter on it is visible to the analysis of indexes,
+    /// and the checks for emptiness read only the sizes of the strings.
     return makeASTFunction("ifNull", makeASTFunction("toString", columnExpr(field_name)), make_intrusive<ASTLiteral>(Field(String(""))));
 }
 
@@ -1681,6 +1719,30 @@ ASTPtr LogsQLParser::makeNumericComparison(const String & field_name, const Stri
         result = makeASTFunction("if",
             makeASTFunction("isNotNull", decimal->clone()),
             std::move(decimal_comparison),
+            std::move(result));
+    }
+
+    /// A value that is not a number is not matched, and the comparison is 0 for it, not NULL:
+    /// the negation of the filter matches such a value, as it does in VictoriaLogs.
+    auto make_not_null = [](ASTPtr condition)
+    {
+        return makeASTFunction("ifNull", std::move(condition), make_intrusive<ASTLiteral>(Field(static_cast<UInt64>(0))));
+    };
+    result = make_not_null(std::move(result));
+
+    /// For an integer column and an integral literal, all of the above is the comparison of the column
+    /// with the literal: every value is a number, and its decimal text is the integer itself.
+    /// The plain comparison is the one that the primary key and the other indexes can use,
+    /// and it does not convert every value to text and to `Decimal256`.
+    /// Both arguments of `if` are `UInt8`, so `IfConstantConditionPass` replaces `if` by the chosen one, and
+    /// `RemoveRedundantConversionsPass` removes `ifNull` around the comparison of a column that is not `Nullable`.
+    /// For a column of another type the comparison can be invalid, which the analyzer allows in an argument
+    /// of `if` that is not chosen.
+    if (literal_value.getType() == Field::Types::Int64 || literal_value.getType() == Field::Types::UInt64)
+    {
+        result = makeASTFunction("if",
+            columnTypeMatches(columnExpr(field_name), "^(Nullable\\()?U?Int(8|16|32|64)\\)?$"),
+            make_not_null(makeASTFunction(function_name, columnExpr(field_name), literal->clone())),
             std::move(result));
     }
 

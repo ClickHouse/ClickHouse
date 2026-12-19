@@ -14,7 +14,14 @@
 #include <Analyzer/HashUtils.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/Resolve/QueryAnalyzer.h>
+#include <Analyzer/TableNode.h>
+#include <Analyzer/UnionNode.h>
 #include <Analyzer/Utils.h>
+
+#include <Common/SetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
+
+#include <Storages/IStorage.h>
 
 namespace DB
 {
@@ -73,6 +80,132 @@ std::optional<bool> tryGetConstantCondition(const ConstantNode & constant_node)
     }
 }
 
+/// A column of a table expression: the table expression and the name of the column.
+using ColumnsOfTableExpressions = SetWithMemoryTracking<std::pair<const IQueryTreeNode *, String>>;
+
+/** Calls `visit_column` for every column that the expression reads, and for the columns that `visit_column` adds
+  * to `nodes`. Returns false as soon as `visit_column` does.
+  * A subquery inside the expression is not entered: what it reads from the outside are its correlated columns.
+  */
+template <typename VisitColumn>
+bool visitColumnsOfExpression(const QueryTreeNodePtr & expression, VisitColumn && visit_column)
+{
+    VectorWithMemoryTracking<QueryTreeNodePtr> nodes{expression};
+    while (!nodes.empty())
+    {
+        auto node = std::move(nodes.back());
+        nodes.pop_back();
+
+        const auto * query_node = node->as<QueryNode>();
+        const auto * union_node = node->as<UnionNode>();
+        if (query_node || union_node)
+        {
+            const auto & correlated_columns = query_node ? query_node->getCorrelatedColumns() : union_node->getCorrelatedColumns();
+            for (const auto & correlated_column : correlated_columns)
+                nodes.push_back(correlated_column);
+            continue;
+        }
+
+        if (const auto * column_node = node->as<ColumnNode>())
+        {
+            auto source = column_node->getColumnSourceOrNull();
+            if (source && !visit_column(*source, column_node->getColumnName(), nodes))
+                return false;
+        }
+
+        for (const auto & child : node->getChildren())
+            if (child)
+                nodes.push_back(child);
+    }
+    return true;
+}
+
+/// Adds the expressions of the columns of the subquery that have the name. Returns false if there are none.
+bool addProjectionExpressions(const QueryNode & subquery, const String & column_name, VectorWithMemoryTracking<QueryTreeNodePtr> & nodes)
+{
+    const auto & projection_columns = subquery.getProjectionColumns();
+    const auto & projection_nodes = subquery.getProjection().getNodes();
+
+    bool found = false;
+    for (size_t i = 0; i < projection_columns.size() && i < projection_nodes.size(); ++i)
+    {
+        if (projection_columns[i].name == column_name)
+        {
+            nodes.push_back(projection_nodes[i]);
+            found = true;
+        }
+    }
+    return found;
+}
+
+/** Whether the query is the same without `dropped_node`, an argument with aggregate functions, as with it,
+  * while `chosen_node` remains.
+  *
+  * A column that only the dropped argument reads is not used anymore, and then it is not calculated at all:
+  * `RemoveUnusedProjectionColumnsPass` removes it from a subquery when the query is analyzed again, which is
+  * on a shard and inside a view, and a table is asked for fewer columns, which changes the query of a view,
+  * of a `Merge` table and of a `Distributed` table. It is what happens to a query that is written without the argument,
+  * but it is not always the same result: a query without its last aggregate function treats the constant keys of
+  * GROUP BY in another way, see https://github.com/ClickHouse/ClickHouse/issues/141194.
+  *
+  * So every column that the dropped argument reads must be one that
+  * - the chosen argument reads as well, also through the columns of subqueries: such a column remains used;
+  * - or is an expression without aggregate functions of a subquery, over the columns of these kinds;
+  * - or is a column of a `MergeTree` table, which returns the same rows whatever columns it is asked for.
+  */
+bool isSameQueryWithoutArgument(const QueryTreeNodePtr & dropped_node, const QueryTreeNodePtr & chosen_node)
+{
+    ColumnsOfTableExpressions retained_columns;
+    visitColumnsOfExpression(chosen_node,
+        [&](const IQueryTreeNode & source, const String & column_name, VectorWithMemoryTracking<QueryTreeNodePtr> & nodes)
+        {
+            if (retained_columns.emplace(&source, column_name).second)
+            {
+                if (const auto * subquery = source.as<QueryNode>())
+                    addProjectionExpressions(*subquery, column_name, nodes);
+            }
+            return true;
+        });
+
+    ColumnsOfTableExpressions checked_columns;
+    return visitColumnsOfExpression(dropped_node,
+        [&](const IQueryTreeNode & source, const String & column_name, VectorWithMemoryTracking<QueryTreeNodePtr> & nodes)
+        {
+            if (retained_columns.contains({&source, column_name}) || !checked_columns.emplace(&source, column_name).second)
+                return true;
+
+            switch (source.getNodeType())
+            {
+                case QueryTreeNodeType::QUERY:
+                {
+                    const auto first_expression = nodes.size();
+                    if (!addProjectionExpressions(source.as<QueryNode &>(), column_name, nodes))
+                        return false;
+
+                    for (size_t i = first_expression; i < nodes.size(); ++i)
+                        if (hasAggregateFunctionNodes(nodes[i]))
+                            return false;
+                    return true;
+                }
+                case QueryTreeNodeType::TABLE:
+                {
+                    return source.as<TableNode &>().getStorage()->isMergeTree();
+                }
+                case QueryTreeNodeType::LAMBDA:
+                case QueryTreeNodeType::LAMBDA_ARGS:
+                {
+                    /// An argument of a lambda function.
+                    return true;
+                }
+                default:
+                {
+                    /// Among others, a column of a union, which has more ways to change when a column is removed.
+                    return false;
+                }
+            }
+        });
+}
+
 class IfConstantConditionVisitor : public InDepthQueryTreeVisitorWithContext<IfConstantConditionVisitor>
 {
 public:
@@ -118,9 +251,24 @@ public:
         QueryTreeNodePtr argument_node = arguments[condition_boolean_value ? 1 : 2];
         const auto & dropped_node = arguments[condition_boolean_value ? 2 : 1];
 
-        /// Aggregate functions and `arrayJoin` decide the number of rows, so a branch with them must not be dropped.
-        if (!isQueryOrUnionNode(dropped_node) && (hasAggregateFunctionNodes(dropped_node) || hasFunctionNode(dropped_node, "arrayJoin")))
-            return;
+        /// Aggregate functions and `arrayJoin` decide the number of rows. A branch with `arrayJoin` must not be dropped,
+        /// and a branch with aggregate functions only if the query calculates aggregate functions without it,
+        /// which is if the chosen branch has them as well:
+        ///
+        /// SELECT if(toTypeName(x) = 'UInt8', toFloat64(sum(x)), sum(toFloat64(x))) FROM test_table;
+        ///
+        /// Here only one of the two aggregate functions is calculated. And the columns that only the dropped branch
+        /// reads must be the ones that change nothing when they are not calculated: see `isSameQueryWithoutArgument`.
+        if (!isQueryOrUnionNode(dropped_node))
+        {
+            if (hasFunctionNode(dropped_node, "arrayJoin"))
+                return;
+
+            if (hasAggregateFunctionNodes(dropped_node)
+                && (isQueryOrUnionNode(argument_node) || !hasAggregateFunctionNodes(argument_node)
+                    || !isSameQueryWithoutArgument(dropped_node, argument_node)))
+                return;
+        }
 
         /// `equals` does not tell `Bool` from `UInt8`: `if(0, x, b)` is `UInt8` for `x UInt8, b Bool`.
         if (isSameType(*node->getResultType(), *argument_node->getResultType()))

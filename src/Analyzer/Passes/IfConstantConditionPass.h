@@ -9,7 +9,9 @@ class QueryNode;
 
 /** Convert `if` with constant condition or `multiIf` with single constant condition into true condition argument value
   * or false condition argument value.
-  * Not done when the other argument contains an aggregate function or `arrayJoin`.
+  * Not done when the other argument contains `arrayJoin`, or contains an aggregate function while the chosen argument
+  * does not, or while the other argument is the only reader of a column whose calculation can change the result
+  * of a subquery or of a view, such as their last aggregate function.
   *
   * Example: SELECT if(1, true_value, false_value);
   * Result: SELECT true_value;

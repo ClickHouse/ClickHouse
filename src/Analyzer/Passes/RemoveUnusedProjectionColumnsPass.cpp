@@ -12,6 +12,9 @@
 
 #include <Analyzer/traverseQueryTree.h>
 
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
+
 namespace DB
 {
 
@@ -94,19 +97,58 @@ void updateUsedProjectionIndexes(const QueryTreeNodePtr & query_or_union_node, s
     }
 }
 
+void setIsRemovalOfUnusedColumnsDeferred(IQueryTreeNode & query_or_union_node, bool value)
+{
+    if (auto * query_node = query_or_union_node.as<QueryNode>())
+        query_node->setIsRemovalOfUnusedColumnsDeferred(value);
+    else
+        query_or_union_node.as<UnionNode &>().setIsRemovalOfUnusedColumnsDeferred(value);
+}
+
+}
+
+QueryTreeNodePtr RemoveUnusedProjectionColumnsPass::removeDeferred(const QueryTreeNodePtr & query_or_union_node, ContextPtr context)
+{
+    const auto * query_node = query_or_union_node->as<QueryNode>();
+    const auto * union_node = query_or_union_node->as<UnionNode>();
+
+    const bool is_deferred = query_node
+        ? query_node->isRemovalOfUnusedColumnsDeferred()
+        : (union_node && union_node->isRemovalOfUnusedColumnsDeferred());
+
+    if (!is_deferred)
+        return query_or_union_node;
+
+    auto result = query_or_union_node->clone();
+    setIsRemovalOfUnusedColumnsDeferred(*result, false);
+
+    RemoveUnusedProjectionColumnsPass().run(result, std::move(context));
+    return result;
 }
 
 void RemoveUnusedProjectionColumnsPass::run(QueryTreeNodePtr & query_tree_node, ContextPtr /*context*/)
 {
-    QueryTreeNodes nodes_to_visit = { query_tree_node };
+    struct NodeToVisit
+    {
+        QueryTreeNodePtr node;
+        /// The outermost query, or one of the queries of the outermost union.
+        bool is_outermost = false;
+    };
+
+    VectorWithMemoryTracking<NodeToVisit> nodes_to_visit;
+    nodes_to_visit.push_back({.node = query_tree_node, .is_outermost = true});
 
     while (!nodes_to_visit.empty())
     {
-        auto node_to_visit = std::move(nodes_to_visit.back());
+        auto [node_to_visit, is_outermost] = std::move(nodes_to_visit.back());
         nodes_to_visit.pop_back();
 
         std::unordered_set<QueryTreeNodePtr> subqueries_nodes_to_visit;
         std::unordered_map<QueryTreeNodePtr, std::unordered_set<std::string>> node_to_used_columns;
+
+        /// The subqueries of `IN` that stay as they are, with everything inside: see the comment in the header.
+        const bool defer_subqueries_of_in = header_must_not_change && is_outermost;
+        UnorderedSetWithMemoryTracking<const IQueryTreeNode *> deferred_subqueries;
 
         /// Initialize map with query and union nodes in the FROM clause
         if (auto * query_node = node_to_visit->as<QueryNode>())
@@ -118,14 +160,30 @@ void RemoveUnusedProjectionColumnsPass::run(QueryTreeNodePtr & query_tree_node, 
 
         /// Collect information about what columns are used in the query.
         traverseQueryTree(node_to_visit,
-            [&subqueries_nodes_to_visit, &node_to_used_columns](
+            [&subqueries_nodes_to_visit, &node_to_used_columns, &deferred_subqueries, defer_subqueries_of_in](
                 const QueryTreeNodePtr & /*parent*/,
                 const QueryTreeNodePtr & child
             )
             {
+                if (defer_subqueries_of_in)
+                {
+                    /// The function is visited before its arguments.
+                    const auto * function_node = child->as<FunctionNode>();
+                    if (function_node && isNameOfInFunction(function_node->getFunctionName()))
+                    {
+                        const auto & arguments = function_node->getArguments().getNodes();
+                        if (arguments.size() == 2 && isQueryOrUnionNode(arguments[1]))
+                        {
+                            setIsRemovalOfUnusedColumnsDeferred(*arguments[1], true);
+                            deferred_subqueries.insert(arguments[1].get());
+                        }
+                    }
+                }
+
                 if (isQueryOrUnionNode(child))
                 {
-                    subqueries_nodes_to_visit.insert(child);
+                    if (!deferred_subqueries.contains(child.get()))
+                        subqueries_nodes_to_visit.insert(child);
 
                     auto * query_node = child->as<QueryNode>();
                     auto * union_node = child->as<UnionNode>();
@@ -191,8 +249,11 @@ void RemoveUnusedProjectionColumnsPass::run(QueryTreeNodePtr & query_tree_node, 
                 query_node->removeUnusedProjectionColumns(used_projection_indexes);
         }
 
+        /// The queries of the outermost union give the names to its columns as well.
+        const bool subqueries_are_outermost = is_outermost && node_to_visit->as<UnionNode>() != nullptr;
+
         for (const auto & subquery_node_to_visit : subqueries_nodes_to_visit)
-            nodes_to_visit.push_back(subquery_node_to_visit);
+            nodes_to_visit.push_back({.node = subquery_node_to_visit, .is_outermost = subqueries_are_outermost});
     }
 }
 

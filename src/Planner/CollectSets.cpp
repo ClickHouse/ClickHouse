@@ -10,6 +10,7 @@
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
+#include <Analyzer/Passes/RemoveUnusedProjectionColumnsPass.h>
 #include <Analyzer/SetUtils.h>
 #include <Analyzer/TableNode.h>
 #include <Analyzer/Utils.h>
@@ -160,7 +161,36 @@ public:
 
             auto subquery_to_execute = in_second_argument;
             if (in_second_argument->as<TableNode>())
+            {
                 subquery_to_execute = buildSubqueryToReadColumnsFromTableExpression(static_pointer_cast<TableNode>(subquery_to_execute), planner_context.getQueryContext());
+            }
+            else
+            {
+                subquery_to_execute = RemoveUnusedProjectionColumnsPass::removeDeferred(in_second_argument, planner_context.getQueryContext());
+
+                /** A subquery whose unused columns are still in the query tree gives the name to the set,
+                  * and the set is the one of the subquery without these columns: it is found by both hashes.
+                  * So the subqueries that differ only in the unused columns have one set.
+                  */
+                if (subquery_to_execute != in_second_argument)
+                {
+                    auto executed_set_key = subquery_to_execute->getTreeHash({.ignore_cte = true});
+                    if (executed_set_key != set_key)
+                    {
+                        auto subquery_set = sets.findSubquery(executed_set_key);
+                        if (!subquery_set)
+                        {
+                            auto executed_ast = subquery_to_execute->toAST({ .set_subquery_cte_name = false });
+                            subquery_set = sets.addFromSubquery(executed_set_key, std::move(executed_ast), std::move(subquery_to_execute), settings);
+                        }
+
+                        sets.addSubqueryAlias(set_key, executed_set_key);
+                        if (external_table_expected)
+                            subquery_set->markExternalTableExpected();
+                        return;
+                    }
+                }
+            }
 
             auto ast = in_second_argument->toAST({ .set_subquery_cte_name = false });
             auto subquery_set = sets.addFromSubquery(set_key, std::move(ast), std::move(subquery_to_execute), settings);
