@@ -10,6 +10,12 @@ f_r.number	f_r.number
 0	0
 f_a	f_a
 [2]	[2]
+f_a	f_a
+1	1
+f_a.1	f_a.2	f_a.1	f_a.2
+1	2	1	2
+f_a	a	f_a
+z	1	z
 f_a	(f_a)
 1	('UInt8')
 (a_number)	(b_number)

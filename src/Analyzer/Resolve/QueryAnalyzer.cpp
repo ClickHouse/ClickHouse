@@ -8939,12 +8939,12 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
 
     /// A prefixed name is a projection alias when its node is the projection node under that name.
     std::vector<char> is_projection_column(apply_prefixed_names.size());
+    std::unordered_map<std::string_view, QueryTreeNodes> projection_name_to_nodes;
     if (!apply_prefixed_names.empty())
     {
-        std::unordered_map<std::string_view, std::vector<const IQueryTreeNode *>> projection_name_to_nodes;
         const auto & projection_nodes = query_node_typed.getProjection().getNodes();
         for (size_t i = 0; i < projection_nodes.size() && i < projection_columns.size(); ++i)
-            projection_name_to_nodes[projection_columns[i].name].push_back(projection_nodes[i].get());
+            projection_name_to_nodes[projection_columns[i].name].push_back(projection_nodes[i]);
 
         for (size_t i = 0; i < apply_prefixed_names.size(); ++i)
         {
@@ -8953,8 +8953,8 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
             if (it == projection_name_to_nodes.end())
                 continue;
 
-            for (const auto * projection_node : it->second)
-                if (projection_node == prefixed.node.get())
+            for (const auto & projection_node : it->second)
+                if (projection_node == prefixed.node)
                     is_projection_column[i] = true;
 
             if (is_projection_column[i])
@@ -9079,7 +9079,18 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
         return rhs_constant && rhs_constant->getSourceExpression() && is_equal_without_root_alias(rhs_constant->getSourceExpression(), lhs);
     };
 
-    std::unordered_map<std::string_view, QueryTreeNodePtr> projection_prefixed_name_to_node;
+    auto check_same_expression = [&](const QueryTreeNodePtr & lhs, const QueryTreeNodePtr & rhs, const std::string & name)
+    {
+        if (!is_same_expression(lhs, rhs))
+            throw Exception(ErrorCodes::MULTIPLE_EXPRESSIONS_FOR_ALIAS,
+                "Multiple expressions {} and {} for alias {}. In scope {}",
+                rhs->formatASTForErrorMessage(),
+                lhs->formatASTForErrorMessage(),
+                name,
+                scope.scope_node->formatASTForErrorMessage());
+    };
+
+    std::unordered_set<std::string_view> checked_projection_names;
     for (size_t i = 0; i < apply_prefixed_names.size(); ++i)
     {
         const auto & prefixed = apply_prefixed_names[i];
@@ -9095,29 +9106,23 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
             continue;
         }
 
-        QueryTreeNodePtr original_node;
         if (has_explicit_alias)
         {
             /// An explicit alias definition is an unresolved clone (see QueryExpressionsAliasVisitor).
-            original_node = expression_alias_it != scope.aliases.alias_name_to_expression_node.end()
+            auto original_node = expression_alias_it != scope.aliases.alias_name_to_expression_node.end()
                 ? expression_alias_it->second
                 : lambda_alias_it->second;
             resolveExpressionNode(original_node, scope, true /*allow_lambda_expression*/, true /*allow_table_expression*/);
+            check_same_expression(original_node, prefixed.node, prefixed.name);
         }
-        else if (auto [it, inserted] = projection_prefixed_name_to_node.emplace(prefixed.name, prefixed.node); !inserted)
-            original_node = it->second;
-        else
+
+        if (!checked_projection_names.insert(prefixed.name).second)
             continue;
 
-        if (is_same_expression(original_node, prefixed.node))
-            continue;
-
-        throw Exception(ErrorCodes::MULTIPLE_EXPRESSIONS_FOR_ALIAS,
-            "Multiple expressions {} and {} for alias {}. In scope {}",
-            prefixed.node->formatASTForErrorMessage(),
-            original_node->formatASTForErrorMessage(),
-            prefixed.name,
-            scope.scope_node->formatASTForErrorMessage());
+        /// All result columns of this name must be the same expression, whatever gave them the name.
+        const auto & same_name_nodes = projection_name_to_nodes.at(prefixed.name);
+        for (size_t j = 1; j < same_name_nodes.size(); ++j)
+            check_same_expression(same_name_nodes.front(), same_name_nodes[j], prefixed.name);
     }
 
     const bool was_group_by_all = query_node_typed.isGroupByAll();
