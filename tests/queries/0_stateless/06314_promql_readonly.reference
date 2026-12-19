@@ -1,0 +1,14 @@
+--- default
+prometheusQuery	{'__name__':'up','job':'a'}	2
+prometheusQueryRange	{'__name__':'up','job':'a'}	[(100,1),(110,2)]
+timeSeriesSelector	2
+promql dialect
+{'__name__':'up','job':'a'}	2
+--- reader
+prometheusQuery	{'__name__':'up','job':'a'}	2
+prometheusQueryRange	{'__name__':'up','job':'a'}	[(100,1),(110,2)]
+timeSeriesSelector	2
+promql dialect
+{'__name__':'up','job':'a'}	2
+--- writer
+ACCESS_DENIED
