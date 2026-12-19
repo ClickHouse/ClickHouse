@@ -144,7 +144,7 @@ static void testEmptyDestinationPreservesFloatingPointCanonicalization(MutableCo
     auto indexes = ColumnUInt8::create();
     indexes->getData().assign({1, 2, 3});
     auto source = ColumnLowCardinality::create(std::move(dictionary), std::move(indexes), /*is_shared=*/true);
-    auto destination = make_intrusive<DataTypeLowCardinality>(nested_type)->createColumn();
+    auto destination = DB::make_intrusive<DataTypeLowCardinality>(nested_type)->createColumn();
 
     destination->insertRangeFrom(*source, 0, source->size());
 
@@ -170,7 +170,7 @@ TEST(ColumnLowCardinality, EmptyDestinationPreservesFloatingPointCanonicalizatio
     float64_key_data.push_back(std::bit_cast<Float64>(UInt64{0x7ff8000000000001ULL}));
     float64_key_data.push_back(std::bit_cast<Float64>(UInt64{0x7ff8000000000002ULL}));
     testEmptyDestinationPreservesFloatingPointCanonicalization(
-        std::move(float64_keys), make_intrusive<DataTypeFloat64>());
+        std::move(float64_keys), DB::make_intrusive<DataTypeFloat64>());
 
     auto bfloat16_keys = ColumnBFloat16::create();
     auto & bfloat16_key_data = bfloat16_keys->getData();
@@ -179,7 +179,7 @@ TEST(ColumnLowCardinality, EmptyDestinationPreservesFloatingPointCanonicalizatio
     bfloat16_key_data.push_back(BFloat16::fromBits(0x7fc1));
     bfloat16_key_data.push_back(BFloat16::fromBits(0x7fc2));
     testEmptyDestinationPreservesFloatingPointCanonicalization(
-        std::move(bfloat16_keys), make_intrusive<DataTypeBFloat16>());
+        std::move(bfloat16_keys), DB::make_intrusive<DataTypeBFloat16>());
 }
 
 static void testSharedFloatingPointDictionaryUsesValueComparisons(const ColumnPtr & dictionary)
@@ -287,7 +287,7 @@ TEST(ColumnLowCardinality, SharedNullableFloatingPointDictionaryCardinality)
     key_data.push_back(std::bit_cast<Float64>(UInt64{0x7ff8000000000001ULL}));
     key_data.push_back(std::bit_cast<Float64>(UInt64{0x7ff8000000000002ULL}));
 
-    auto nested_type = makeNullable(make_intrusive<DataTypeFloat64>());
+    auto nested_type = makeNullable(DB::make_intrusive<DataTypeFloat64>());
     ColumnPtr dictionary = DataTypeLowCardinality::createColumnUnique(*nested_type, std::move(keys));
     auto indexes = ColumnUInt8::create();
     indexes->getData().assign({0, 1, 2, 3, 4});
