@@ -234,6 +234,9 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
     new_context->setJoinAnalyzeMode(context->getJoinAnalyzeMode());
     new_context->setIsAutomaticParallelReplicasProbe(context->isAutomaticParallelReplicasProbe());
     new_context->setIsExplain(context->isExplain());
+    /// Provenance, not invoker identity: the body still reads without the received query plan's filters.
+    if (context->isReadFromReceivedQueryPlan())
+        new_context->setReadFromReceivedQueryPlan();
 
     if (context->getCurrentTransaction())
         new_context->setCurrentTransaction(context->getCurrentTransaction());
