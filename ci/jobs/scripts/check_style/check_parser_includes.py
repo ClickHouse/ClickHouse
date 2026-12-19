@@ -113,7 +113,6 @@ EXCEPTIONS = {
     ("src/Parsers/MySQL/ASTAlterQuery.cpp", "Interpreters/StorageID.h"),
     ("src/Parsers/MySQL/ASTCreateQuery.cpp", "Interpreters/StorageID.h"),
 
-    ("src/Parsers/ASTWindowDefinition.h", "Interpreters/WindowDescription.h"),
 
 
 

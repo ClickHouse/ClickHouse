@@ -766,15 +766,15 @@ static bool tryParseFrameDefinition(ASTWindowDefinition * node, IParser::Pos & p
     node->frame_is_default = false;
     if (keyword_rows.ignore(pos, expected))
     {
-        node->frame_type = WindowFrame::FrameType::ROWS;
+        node->frame_type = WindowFrameType::ROWS;
     }
     else if (keyword_groups.ignore(pos, expected))
     {
-        node->frame_type = WindowFrame::FrameType::GROUPS;
+        node->frame_type = WindowFrameType::GROUPS;
     }
     else if (keyword_range.ignore(pos, expected))
     {
-        node->frame_type = WindowFrame::FrameType::RANGE;
+        node->frame_type = WindowFrameType::RANGE;
     }
     else
     {
@@ -798,20 +798,20 @@ static bool tryParseFrameDefinition(ASTWindowDefinition * node, IParser::Pos & p
 
     if (keyword_current_row.ignore(pos, expected))
     {
-        node->frame_begin_type = WindowFrame::BoundaryType::Current;
+        node->frame_begin_type = WindowFrameBoundaryType::Current;
     }
     else
     {
         ParserExpression parser_expression;
         if (keyword_unbounded.ignore(pos, expected))
         {
-            node->frame_begin_type = WindowFrame::BoundaryType::Unbounded;
+            node->frame_begin_type = WindowFrameBoundaryType::Unbounded;
         }
         else if (parser_expression.parse(pos, node->frame_begin_offset, expected))
         {
             node->children.push_back(node->frame_begin_offset);
             // We will evaluate the expression for offset expression later.
-            node->frame_begin_type = WindowFrame::BoundaryType::Offset;
+            node->frame_begin_type = WindowFrameBoundaryType::Offset;
         }
         else
         {
@@ -825,7 +825,7 @@ static bool tryParseFrameDefinition(ASTWindowDefinition * node, IParser::Pos & p
         else if (keyword_following.ignore(pos, expected))
         {
             node->frame_begin_preceding = false;
-            if (node->frame_begin_type == WindowFrame::BoundaryType::Unbounded)
+            if (node->frame_begin_type == WindowFrameBoundaryType::Unbounded)
             {
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
                     "Frame start cannot be UNBOUNDED FOLLOWING");
@@ -846,20 +846,20 @@ static bool tryParseFrameDefinition(ASTWindowDefinition * node, IParser::Pos & p
 
         if (keyword_current_row.ignore(pos, expected))
         {
-            node->frame_end_type = WindowFrame::BoundaryType::Current;
+            node->frame_end_type = WindowFrameBoundaryType::Current;
         }
         else
         {
             ParserExpression parser_expression;
             if (keyword_unbounded.ignore(pos, expected))
             {
-                node->frame_end_type = WindowFrame::BoundaryType::Unbounded;
+                node->frame_end_type = WindowFrameBoundaryType::Unbounded;
             }
             else if (parser_expression.parse(pos, node->frame_end_offset, expected))
             {
                 node->children.push_back(node->frame_end_offset);
                 // We will evaluate the expression for offset expression later.
-                node->frame_end_type = WindowFrame::BoundaryType::Offset;
+                node->frame_end_type = WindowFrameBoundaryType::Offset;
             }
             else
             {
@@ -869,7 +869,7 @@ static bool tryParseFrameDefinition(ASTWindowDefinition * node, IParser::Pos & p
             if (keyword_preceding.ignore(pos, expected))
             {
                 node->frame_end_preceding = true;
-                if (node->frame_end_type == WindowFrame::BoundaryType::Unbounded)
+                if (node->frame_end_type == WindowFrameBoundaryType::Unbounded)
                 {
                     throw Exception(ErrorCodes::BAD_ARGUMENTS,
                         "Frame end cannot be UNBOUNDED PRECEDING");
