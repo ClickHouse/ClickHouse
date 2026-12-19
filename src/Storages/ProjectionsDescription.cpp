@@ -2,6 +2,7 @@
 
 #include <Columns/ColumnConst.h>
 #include <Common/iota.h>
+#include <Common/quoteString.h>
 #include <Core/Defines.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -261,6 +262,10 @@ ProjectionDescription::getProjectionFromAST(const ASTPtr & definition_ast, const
     /// so a '/' in it would address files outside of the part and outside of the data directory.
     if (projection_definition->name.contains('/'))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Projection name ({}) cannot contain '/'", projection_definition->name);
+
+    /// The local disk passes paths to C APIs, which truncate them at the first NUL, so `..\0` would act as `..`.
+    if (projection_definition->name.contains('\0'))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Projection name {} cannot contain a NUL byte", backQuote(projection_definition->name));
 
     ProjectionDescription result;
     result.definition_ast = projection_definition->clone();
