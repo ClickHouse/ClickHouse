@@ -93,6 +93,11 @@ std::string joinPathUnderPrefix(const std::string & prefix, const std::string & 
 /// written. Returns `std::nullopt` when `path` is not under `prefix`, so no key could produce it.
 std::optional<std::string> relativizePathUnderPrefix(const std::string & prefix, const std::string & path);
 
+struct FullyQualifiedObjectPath;
+/// The URI of an object in another bucket for the source access check, as the S3 object storage reads it, see `S3ObjectStorage::splitBucketAndKey`.
+/// The check decodes the path of the URI, so the key is encoded.
+std::string getURIForAccessCheck(const FullyQualifiedObjectPath & qualified);
+
 std::string formatObjectPath(
     const StorageObjectStorageConfiguration & configuration, const std::string & path, bool include_connection_info);
 /// `joinPathUnderPrefix` is not injective under a non-empty prefix: a key with a leading separator

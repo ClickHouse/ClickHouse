@@ -480,7 +480,7 @@ void ReadFromObjectStorageStep::createIterator()
         configuration, configuration->getQuerySettings(context), object_storage, iterator_metadata, distributed_processing,
         context, predicate, filter_actions_dag.get(), virtual_columns, info.hive_partition_columns_to_read_from_file_path, nullptr, context->getFileProgressCallback(),
         /*ignore_archive_globs=*/ false, /*skip_object_metadata=*/ false, /*with_tags=*/ info.requested_virtual_columns.contains("_tags"),
-        format_settings);
+        format_settings, read_task_access_check);
 
     /// The sources of this step report the totals of the scan once the iterator knows them (see
     /// `StorageObjectStorageSource::addScanTotalsFromIterator`). An iterator that cannot tell them ahead

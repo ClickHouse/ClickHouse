@@ -16,6 +16,7 @@
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
 #include <Storages/ObjectStorage/Utils.h>
 #include <Common/FullyQualifiedObjectPath.h>
+#include <Poco/URI.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Interpreters/evaluateConstantExpression.h>
@@ -198,6 +199,13 @@ std::optional<std::string> relativizePathUnderPrefix(const std::string & prefix,
         return path.substr(prefix.size() + 1);
 
     return std::nullopt;
+}
+
+std::string getURIForAccessCheck(const FullyQualifiedObjectPath & qualified)
+{
+    String encoded_key;
+    Poco::URI::encode(qualified.key, "", encoded_key);
+    return fmt::format("{}://{}/{}", qualified.scheme, qualified.object_namespace, encoded_key);
 }
 
 std::string formatObjectPath(
