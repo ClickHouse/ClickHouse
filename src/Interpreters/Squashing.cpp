@@ -336,9 +336,8 @@ Chunk Squashing::squash(ChunksWithOffsetsAndLengths && input_data)
         }
 
         /// Replicated columns of different chunks can share one large nested column.
-        /// No size check: it decides per chunk, and chunks that differ in representation are all materialized below.
         if (input_data.size() > 1)
-            compactReplicatedColumns(columns, /* with_size_check = */ false);
+            compactReplicatedColumns(columns, /* for_squashing = */ true);
 
         for (auto & column : columns)
             mutable_columns.push_back(IColumn::mutate(std::move(column)));
@@ -359,7 +358,7 @@ Chunk Squashing::squash(ChunksWithOffsetsAndLengths && input_data)
         Columns columns = data.chunk.detachColumns();
         /// A ranged insert of a replicated column copies only the rows it takes.
         if (whole_chunk)
-            compactReplicatedColumns(columns, /* with_size_check = */ false);
+            compactReplicatedColumns(columns, /* for_squashing = */ true);
         for (size_t col_ind = 0; col_ind != num_columns; ++col_ind)
         {
             /// Need to check if there are any sparse columns in subcolumns,

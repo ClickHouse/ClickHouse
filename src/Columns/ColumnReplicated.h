@@ -292,9 +292,11 @@ void transformColumnsWithSharedIndex(
 /// - index size <= nested data size, when size check is enabled.
 ColumnPtr convertToFullColumnIfReplicationNotUseful(const ColumnPtr & column, bool with_size_check = true);
 /// Optimize ColumnReplicated columns memory layout:
-/// 1. Materializes columns where replication provides no benefit (`convertToFullColumnIfReplicationNotUseful`).
+/// 1. Materializes columns where replication provides no benefit.
 /// 2. Compacts remaining ColumnReplicated columns by removing unreferenced nested rows.
-void compactReplicatedColumns(Columns & columns, bool with_size_check = true);
+/// For a chunk that is squashed with others: step 1 checks only the type, so all chunks keep one representation, and step 2
+/// compacts only when the referenced rows take at most half of the nested bytes, because the squash copies the compacted rows again.
+void compactReplicatedColumns(Columns & columns, bool for_squashing = false);
 /// For a column a merge has finished filling: drops the insertion cache and, when the indexes are
 /// 0, 1, ..., size - 1 (nothing was deduplicated), replaces it with its nested column at no copy cost.
 void finishMergedReplicatedColumn(MutableColumnPtr & column);

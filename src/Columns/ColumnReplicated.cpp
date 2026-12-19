@@ -1300,6 +1300,25 @@ size_t getReferencedRowsBound(const ColumnReplicated & column)
     return runs;
 }
 
+/// Whether the rows of `nested_columns` the indexes refer to, each row counted once, take at most `max_bytes`.
+bool referencedRowsFitIn(const ColumnIndex & indexes, const Columns & nested_columns, size_t max_bytes)
+{
+    IColumn::Filter referenced(nested_columns.front()->size(), 0);
+    size_t bytes = 0;
+    for (size_t row = 0; row != indexes.size(); ++row)
+    {
+        size_t index = indexes.getIndexAt(row);
+        if (referenced[index])
+            continue;
+        referenced[index] = 1;
+        for (const auto & nested : nested_columns)
+            bytes += nested->byteSizeAt(index);
+        if (bytes > max_bytes)
+            return false;
+    }
+    return true;
+}
+
 }
 
 ColumnPtr convertToFullColumnIfReplicationNotUseful(const ColumnPtr & column, bool with_size_check)
@@ -1316,11 +1335,11 @@ ColumnPtr convertToFullColumnIfReplicationNotUseful(const ColumnPtr & column, bo
     return column;
 }
 
-void compactReplicatedColumns(Columns & columns, bool with_size_check)
+void compactReplicatedColumns(Columns & columns, bool for_squashing)
 {
     /// Step 1: Materialize columns where replication provides no benefit.
     for (auto & col : columns)
-        col = convertToFullColumnIfReplicationNotUseful(col, with_size_check);
+        col = convertToFullColumnIfReplicationNotUseful(col, /* with_size_check = */ !for_squashing);
 
     /// Step 2: Compact remaining ColumnReplicated columns.
     /// First map shared indexes to the corresponding nested columns and their positions in the original columns.
@@ -1355,6 +1374,15 @@ void compactReplicatedColumns(Columns & columns, bool with_size_check)
         const auto & [shared_index, nested_columns, positions] = index_to_nested_cols;
 
         ColumnIndex column_index(shared_index);
+        if (for_squashing)
+        {
+            size_t nested_bytes = 0;
+            for (const auto & nested : nested_columns)
+                nested_bytes += nested->byteSize();
+            if (!referencedRowsFitIn(column_index, nested_columns, nested_bytes / 2))
+                continue;
+        }
+
         auto result = column_index.buildCompactIndexedColumns(nested_columns);
         if (result.compact_indexes.get() != shared_index.get())
         {
