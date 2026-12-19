@@ -69,6 +69,9 @@ public:
     /// Unknown for a prepared pipe: its rows are not materialized until it is read.
     std::optional<UInt64> totalRows(ContextPtr) const override;
 
+    /// The physical columns its data does not hold: the data may be narrower than the description.
+    NameSet getUnreadableColumns(const ContextPtr & query_context) const override;
+
     /// Whether the step reads the prepared pipe of a `StorageValues`. Its data exists only for the query that reads it,
     /// as the block of `StorageValues` read through `ReadFromStorageStep`.
     static bool isPreparedPipeReadStep(const IQueryPlanStep & step);
@@ -93,6 +96,7 @@ private:
     bool prepared_pipe_was_taken = false;
     bool prepared_pipe_read_allowed = true;
     bool prepared_pipe_is_insert = false;
+    NameSet unreadable_columns;
 };
 
 }

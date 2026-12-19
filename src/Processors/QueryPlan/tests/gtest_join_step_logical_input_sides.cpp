@@ -70,9 +70,8 @@ protected:
     {
         WriteBufferFromOwnString out;
         SerializedSetsRegistry sets;
-        IQueryPlanStep::Serialization ctx{out, sets};
-        ctx.version = plan_version;
-        ctx.step_version = registry.versionToWrite("Join", plan_version);
+        IQueryPlanStep::Serialization ctx(
+            out, sets, QueryPlanSerializationVersion(plan_version), registry.versionToWrite("Join", plan_version));
         step.serialize(ctx);
         return out.str();
     }
@@ -83,9 +82,9 @@ protected:
         ReadBufferFromString in(bytes);
         QueryPlanSerializationSettings settings;
         DeserializedSetsRegistry sets;
-        IQueryPlanStep::Deserialization ctx{
-            in, sets, {}, getContext().context, input_headers, original.getOutputHeader(), settings,
-            /*max_type_complexity=*/ 0, plan_version, registry.versionToWrite("Join", plan_version), /*skipping=*/ false};
+        IQueryPlanStep::Deserialization ctx(
+            in, sets, getContext().context, input_headers, original.getOutputHeader(), settings,
+            QueryPlanSerializationVersion(plan_version), registry.versionToWrite("Join", plan_version));
         auto step = registry.createStep("Join", ctx);
         EXPECT_TRUE(in.eof());
         return std::unique_ptr<JoinStepLogical>(static_cast<JoinStepLogical *>(step.release()));

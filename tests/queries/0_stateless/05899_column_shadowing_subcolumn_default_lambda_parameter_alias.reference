@@ -1,0 +1,4 @@
+-- the column `p` is supplied
+-- the column `p` is omitted
+1	[7]	2
+2	[7]	2

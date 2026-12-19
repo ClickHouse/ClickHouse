@@ -1,0 +1,29 @@
+--- the user has no grants on the tables used in the sharding key
+(ACCESS_DENIED)
+(ACCESS_DENIED)
+(ACCESS_DENIED)
+0
+0
+--- the definition of another user is not checked again on INSERT
+OK
+1
+--- the user has the grants
+OK
+OK
+(ACCESS_DENIED)
+OK
+2
+2
+--- a name without a database means the object that the table will use
+a temporary table with the same name:
+OK
+(ACCESS_DENIED)
+a table with the same name in the current database:
+(ACCESS_DENIED)
+0
+a table with the same name in the default database of the user:
+(ACCESS_DENIED)
+0
+the grant on the table that is used:
+OK
+1
