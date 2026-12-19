@@ -20,10 +20,21 @@ void MarkdownRowOutputFormat::writePrefix()
     writeCString("| ", out);
     for (size_t i = 0; i < columns; ++i)
     {
+        const auto & name = header.safeGetByPosition(i).name;
         if (format_settings.markdown.escape_special_characters)
-            writeMarkdownEscapedString(header.safeGetByPosition(i).name, out);
+        {
+            /// Keep the control characters escaped as before, so a newline in a name does not break the header row.
+            for (const char & c : name)
+            {
+                std::string_view ch(&c, 1);
+                if (c == '\b' || c == '\f' || c == '\n' || c == '\r' || c == '\t' || c == '\0')
+                    writeEscapedString(ch, out);
+                else
+                    writeMarkdownEscapedString(ch, out);
+            }
+        }
         else
-            writeEscapedString(header.safeGetByPosition(i).name, out);
+            writeEscapedString(name, out);
         if (i == (columns - 1))
             writeCString(" |", out);
         else
