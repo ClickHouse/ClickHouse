@@ -1119,6 +1119,13 @@ void registerStorageFileLog(StorageFactory & factory)
             .parses_background_data_as_definer = true,
             .source_access_type = AccessTypeObjects::Source::FILE,
             .has_builtin_setting_fn = FileLogSettings::hasBuiltin,
+            /// The engine applies the format settings a table states, but always disables the header detection
+            /// (`configureContext`).
+            .enumerate_engine_settings_fn = enumerateStreamingEngineDefaults<FileLogSettings>,
+            /// A table that does not state these takes the server's `max_insert_block_size`, `max_block_size` and
+            /// `stream_poll_timeout_ms`.
+            .is_inherited_setting_fn = [](std::string_view name)
+            { return name == "max_block_size" || name == "poll_max_batch_size" || name == "poll_timeout_ms"; },
         },
         Documentation{
             .description = R"DOCS_MD(

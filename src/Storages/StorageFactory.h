@@ -7,6 +7,7 @@
 #include <Parsers/IAST_fwd.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/IStorage_fwd.h>
+#include <Storages/SettingDescription.h>
 #include <Storages/registerStorages.h>
 #include <Access/Common/AccessType.h>
 #include <unordered_map>
@@ -42,6 +43,22 @@ public:
     /// Used to validate if table settings belong to the engine or the query before the start of the query interpretation
     using HasBuiltinSettingFn = bool(std::string_view);
 
+    /// Describes the settings of an engine for `system.engine_settings`, with `changes` applied as a table's `SETTINGS`
+    /// clause would be; `system.engine_settings` passes none.
+    using EnumerateEngineSettingsFn = SettingDescriptions(ContextPtr, const SettingsChanges & changes);
+
+    /// Whether a table of the engine takes a setting from elsewhere (the query context, the server configuration)
+    /// when its definition does not state it, which `system.engine_settings` shows as `inherited`. The format settings
+    /// always are, see `isInheritedSetting`; this names the others.
+    using IsInheritedSettingFn = bool(std::string_view);
+
+    /// The settings a table's engine arguments give, for an engine whose creator takes settings from them: the
+    /// changes the stored arguments make, which apply before the `SETTINGS` clause.
+    using SettingsFromEngineArgumentsFn = SettingsChanges(const ASTs & engine_args);
+    /// Normalizes the stored definition of an existing table as the engine's creator does when the table is attached, for an
+    /// engine that converts definitions of older versions then, so that `system.table_settings` reads the settings the table
+    /// uses. It reads nothing outside the definition.
+    using NormalizeStoredDefinitionFn = void(ASTCreateQuery & create, const ContextPtr & context);
     /// The grants needed by settings that make a table send its data to another place, e.g. the move destination of a queue.
     /// Returns nothing if `changes` set no such place. It reads only the changes, so the table need not exist on this host.
     /// If `own_engine`, also the grants for settings that modify the source files, e.g. `after_processing` of a queue.
@@ -110,6 +127,10 @@ public:
         bool named_collection_argument = false;
 
         HasBuiltinSettingFn * has_builtin_setting_fn = nullptr;
+        EnumerateEngineSettingsFn * enumerate_engine_settings_fn = nullptr;
+        IsInheritedSettingFn * is_inherited_setting_fn = nullptr;
+        SettingsFromEngineArgumentsFn * settings_from_engine_arguments_fn = nullptr;
+        NormalizeStoredDefinitionFn * normalize_stored_definition_fn = nullptr;
         GetExportAccessFn * get_export_access_fn = nullptr;
         GetCreateAccessFn * get_create_access_fn = nullptr;
 
@@ -165,12 +186,20 @@ public:
         .source_access_type = std::nullopt,
         .named_collection_argument = false,
         .has_builtin_setting_fn = nullptr,
+        .enumerate_engine_settings_fn = nullptr,
+        .is_inherited_setting_fn = nullptr,
+        .settings_from_engine_arguments_fn = nullptr,
+        .normalize_stored_definition_fn = nullptr,
         .get_export_access_fn = nullptr,
         .get_create_access_fn = nullptr,
         .stores_data_on_disk = false,
         .supports_temporary = false,
         .supports_quantized_codec = false,
     }, Documentation documentation = {});
+
+    /// Whether a table of the engine takes the setting from elsewhere when its definition does not state it: a format
+    /// setting, which every engine accepting one takes from the query or server settings, or one the engine names.
+    static bool isInheritedSetting(const StorageFeatures & features, std::string_view name);
 
     [[nodiscard]] const Storages & getAllStorages() const
     {

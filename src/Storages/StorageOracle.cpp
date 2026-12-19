@@ -1253,6 +1253,7 @@ void registerStorageOracle(StorageFactory & factory)
         .source_access_type = AccessTypeObjects::Source::ORACLE,
         .named_collection_argument = true,
         .has_builtin_setting_fn = OracleSettings::hasBuiltin,
+        .enumerate_engine_settings_fn = enumerateCompiledDefaults<OracleSettings>,
     },
     Documentation{
         .description = R"DOCS_MD(

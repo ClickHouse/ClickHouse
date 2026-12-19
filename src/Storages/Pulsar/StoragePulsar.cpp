@@ -1004,6 +1004,36 @@ bool StoragePulsar::streamToViews(UInt64 cycle_epoch)
     return some_stream_is_stalled;
 }
 
+
+/// The settings of a `Pulsar` table with `changes` applied, with the values of the format settings the engine sets itself
+/// (`StoragePulsar::addSettings`): it skips unknown fields unless the table states otherwise, and always disables the
+/// parser's own error allowance, whatever the table states: `PulsarSource` counts the broken messages of a block against
+/// `pulsar_skip_broken_messages`.
+static SettingDescriptions enumeratePulsarSettings(ContextPtr context, const SettingsChanges & changes)
+{
+    auto settings = enumerateStreamingEngineDefaults<PulsarSettings>(context, changes);
+    for (auto & setting : settings)
+    {
+        if (setting.name == "input_format_skip_unknown_fields")
+        {
+            if (changes.tryGet(setting.name))
+                continue;
+            setting.value = "1";
+        }
+        else if (setting.name == "input_format_allow_errors_num" || setting.name == "input_format_allow_errors_ratio")
+        {
+            setting.value = "0";
+            setting.readonly = true;
+            setting.comment += " A `Pulsar` table uses `pulsar_skip_broken_messages` instead.";
+        }
+        else
+            continue;
+        setting.changed = true;
+        setting.set_by_engine = true;
+    }
+    return settings;
+}
+
 namespace
 {
 
@@ -1308,6 +1338,15 @@ void registerStoragePulsar(StorageFactory & factory)
             .source_access_type = AccessTypeObjects::Source::PULSAR,
             .named_collection_argument = true,
             .has_builtin_setting_fn = PulsarSettings::hasBuiltin,
+            .enumerate_engine_settings_fn = enumeratePulsarSettings,
+            /// A table that does not state them takes the server's `max_insert_block_size`, `max_block_size`,
+            /// `stream_poll_timeout_ms` and `stream_flush_interval_ms`.
+            .is_inherited_setting_fn = [](std::string_view name)
+            {
+                static constexpr std::string_view names[] = {
+                    "pulsar_max_block_size", "pulsar_poll_max_batch_size", "pulsar_poll_timeout_ms", "pulsar_flush_interval_ms"};
+                return std::ranges::find(names, name) != std::end(names);
+            },
         },
         Documentation{
             .description = R"DOCS_MD(
