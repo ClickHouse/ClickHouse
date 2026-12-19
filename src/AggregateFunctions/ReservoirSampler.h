@@ -318,8 +318,12 @@ public:
             const T * src = b.samples.data();
             if (share < 0.5)
             {
-                /// `b`'s sample goes to slots drawn with replacement.
-                forRandomSlots(genDraws(share, sample_count), sample_count, counter, [dst, src](size_t i) { dst[i] = src[i]; });
+                /// `b`'s sample goes to one slot of every tile of a random tiling, or, when few slots take it, to slots drawn
+                /// with replacement, which is cheaper then.
+                if (share * 6 > 1)
+                    takeOnePerTile(total / static_cast<double>(b.total_values), counter, src);
+                else
+                    forRandomSlots(genDraws(share, sample_count), sample_count, counter, [dst, src](size_t i) { dst[i] = src[i]; });
                 return;
             }
 
@@ -473,6 +477,44 @@ private:
         }
         for (UInt64 h = nextHash(counter); j < draws; ++j, h >>= bits)
             visit(slot(h & mask));
+    }
+
+    /// Takes `src[i]` at one slot `i`, uniform over its tile, of every tile of a random tiling of the slots into tiles of `f`
+    /// slots on average (`2 <= f <= sample_count`). The tiling looks the same from every slot, so each one takes it with
+    /// probability `1 / f`.
+    void takeOnePerTile(double f, UInt64 & counter, const T * src)
+    {
+        T * dst = samples.data();
+        /// Tiles start at `(phase + j * step) >> 16` for every integer `j`, with `phase` uniform in `[0, step)`.
+        const UInt64 step = static_cast<UInt64>(f * 0x1p16);
+        UInt64 acc = static_cast<UInt64>(static_cast<double>(nextHash(counter) >> 11) * 0x1p-53 * static_cast<double>(step));
+        size_t start = acc >> 16;
+        /// The tile that ends at `start` begins before slot 0.
+        const Int64 before = (static_cast<Int64>(acc) - static_cast<Int64>(step)) >> 16;
+        const UInt64 before_length = static_cast<UInt64>(static_cast<Int64>(start) - before);
+        if (const Int64 i = before + static_cast<Int64>(((nextHash(counter) & 0xFF) * before_length) >> 8); i >= 0)
+            dst[i] = src[i];
+
+        auto tile = [&](UInt64 byte)
+        {
+            acc += step;
+            const size_t end = acc >> 16;
+            const size_t i = start + ((byte * (end - start)) >> 8);
+            start = end;
+            return i;
+        };
+        while (((acc + 8 * step) >> 16) <= sample_count)
+        {
+            const UInt64 r = nextHash(counter);
+            for (size_t shift = 0; shift < 64; shift += 8)
+            {
+                const size_t i = tile((r >> shift) & 0xFF);
+                dst[i] = src[i];
+            }
+        }
+        for (UInt64 r = nextHash(counter); start < sample_count; r >>= 8)
+            if (const size_t i = tile(r & 0xFF); i < sample_count)
+                dst[i] = src[i];
     }
 
     /// Takes `src[i]` at every slot whose bit is set, with the bits of slots `64 * block ...` from `bits_of_block(block)`.

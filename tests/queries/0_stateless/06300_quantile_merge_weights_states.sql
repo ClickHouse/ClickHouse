@@ -48,6 +48,11 @@ SELECT quantilesMerge(0.2, 0.4)(s)
 FROM (SELECT quantilesStateIf(0.2, 0.4)(0, number < 10000) AS s0, quantilesStateIf(0.2, 0.4)(1, number >= 10000) AS s1 FROM numbers(30000))
 ARRAY JOIN [s1, s0] AS s
 SETTINGS max_threads = 1;
+-- A full state merged into one 1.5 times larger: 40% of the values are 0.
+SELECT quantilesMerge(0.35, 0.45)(s)
+FROM (SELECT quantilesStateIf(0.35, 0.45)(0, number < 10000) AS s0, quantilesStateIf(0.35, 0.45)(1, number >= 10000) AS s1 FROM numbers(25000))
+ARRAY JOIN [s1, s0] AS s
+SETTINGS max_threads = 1;
 -- A full state merged with one 512 times larger, in both orders: the 16 or so samples of the smaller one survive.
 SELECT quantilesMerge(0.9997)(s)
 FROM (SELECT quantilesStateIf(0.9997)(1, number < 10000) AS s1, quantilesStateIf(0.9997)(0, number >= 10000) AS s0 FROM numbers(5130000))
