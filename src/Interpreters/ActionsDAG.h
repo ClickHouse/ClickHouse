@@ -647,6 +647,8 @@ public:
       * @param cross_type_equivalent_columns - the equivalent columns whose replacement is a cast of the opposite side's
       * key rather than a rename of an equal-typed column.
       * @param null_rejecting_equivalent_columns - equivalent columns that are never null in a matched row
+      * @param left_stream_null_rejected_columns - input columns of the left stream in which a NULL never reaches the output of the join.
+      * @param right_stream_null_rejected_columns - input columns of the right stream in which a NULL never reaches the output of the join.
       * @param equivalent_expression_nodes - a JOIN key can be an expression that this DAG computes again, so no input
       * has its name. The map key is a node of this DAG that computes such a JOIN key. The map value is the name
       * that the JOIN key has in the two maps above, which go by name.
@@ -666,10 +668,15 @@ public:
         const UnorderedMapWithMemoryTracking<std::string, ColumnWithTypeAndName> & equivalent_right_stream_column_to_left_stream_column,
         const NameSet & cross_type_equivalent_columns,
         const NameSet & null_rejecting_equivalent_columns,
+        const NameSet & left_stream_null_rejected_columns,
+        const NameSet & right_stream_null_rejected_columns,
         const UnorderedMapWithMemoryTracking<const Node *, String> & equivalent_expression_nodes,
         bool keep_runtime_filters_out_of_left_stream,
         bool keep_runtime_filters_out_of_right_stream,
         bool filter_is_always_false);
+
+    /// A condition pushed below a join also runs on null keys that match nothing, so check the key before an atom that can throw.
+    static void skipNullKeysBeforeThrowingAtoms(ActionsDAG & filter, const NameSet & keys);
 
     /** Build filter dag from multiple filter dags.
       *

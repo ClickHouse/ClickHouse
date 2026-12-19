@@ -4172,8 +4172,7 @@ std::optional<ActionsDAG::ActionsForFilterPushDown> ActionsDAG::splitActionsForF
     return actions;
 }
 
-/// a condition copied across a join also runs on null keys that match nothing, so check the key before an atom that can throw
-static void skipNullKeysBeforeThrowingAtoms(ActionsDAG & filter, const NameSet & keys)
+void ActionsDAG::skipNullKeysBeforeThrowingAtoms(ActionsDAG & filter, const NameSet & keys)
 {
     if (keys.empty())
         return;
@@ -4228,6 +4227,8 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
     const UnorderedMapWithMemoryTracking<std::string, ColumnWithTypeAndName> & equivalent_right_stream_column_to_left_stream_column,
     const NameSet & cross_type_equivalent_columns,
     const NameSet & null_rejecting_equivalent_columns,
+    const NameSet & left_stream_null_rejected_columns,
+    const NameSet & right_stream_null_rejected_columns,
     const UnorderedMapWithMemoryTracking<const Node *, String> & equivalent_expression_nodes,
     bool keep_runtime_filters_out_of_left_stream,
     bool keep_runtime_filters_out_of_right_stream,
@@ -4423,10 +4424,11 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
         size_t filter_pos,
         const Block & stream_header,
         const UnorderedMapWithMemoryTracking<std::string, ColumnWithTypeAndName> & columns_to_replace,
-        const UnorderedMapWithMemoryTracking<const Node *, const Node *> & cloned_nodes_mapping)
+        const UnorderedMapWithMemoryTracking<const Node *, const Node *> & cloned_nodes_mapping,
+        const NameSet & stream_null_rejected_columns)
     {
         std::unordered_map<const ActionsDAG::Node *, ColumnWithTypeAndName> input_nodes_to_replace;
-        /// replacements that are never null in a matched row
+        /// columns that are never null in a row the join outputs
         NameSet null_rejecting_keys;
 
         auto replace = [&](const ActionsDAG::Node * node, const auto & replacement)
@@ -4493,6 +4495,7 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
             true /* single_output_condition_node */);
         chassert(updated_filter.getOutputs().size() == 1);
 
+        null_rejecting_keys.insert(stream_null_rejected_columns.begin(), stream_null_rejected_columns.end());
         skipNullKeysBeforeThrowingAtoms(updated_filter, null_rejecting_keys);
 
         /** If result filter to left or right stream has column that is one of the stream inputs, we need distinguish filter column from
@@ -4555,14 +4558,16 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
             left_stream_filter_to_push_down->filter_pos,
             left_stream_header,
             equivalent_right_stream_column_to_left_stream_column,
-            left_stream_cloned_nodes_mapping);
+            left_stream_cloned_nodes_mapping,
+            left_stream_null_rejected_columns);
 
     if (right_stream_filter_to_push_down)
         right_stream_filter_to_push_down->dag = replace_equivalent_columns_in_filter(right_stream_filter_to_push_down->dag,
             right_stream_filter_to_push_down->filter_pos,
             right_stream_header,
             equivalent_left_stream_column_to_right_stream_column,
-            right_stream_cloned_nodes_mapping);
+            right_stream_cloned_nodes_mapping,
+            right_stream_null_rejected_columns);
 
     /*
      * We should check the presence of a split filter column name in stream columns to avoid removing the required column.
