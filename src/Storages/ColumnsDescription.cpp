@@ -1199,6 +1199,26 @@ ColumnsDescription ColumnsDescription::cloneNamesTypesAndDefaults() const
     return res;
 }
 
+void ColumnsDescription::clearColumnTTLs()
+{
+    /// Deliberately not through `ColumnsDescription::modify`: that also rebuilds the column's
+    /// subcolumns, which `add` does not register for an ALIAS column.
+    for (auto it = columns.begin(); it != columns.end(); ++it)
+        if (it->ttl)
+            columns.modify(it, [](ColumnDescription & column) { column.ttl.reset(); });
+    invalidateGetCache();
+}
+
+void ColumnsDescription::clearSubcolumnCodecs()
+{
+    for (auto it = columns.begin(); it != columns.end(); ++it)
+    {
+        if (!it->subcolumn_codecs.empty())
+            columns.modify(it, [](ColumnDescription & column) { column.subcolumn_codecs.clear(); });
+    }
+    invalidateGetCache();
+}
+
 void ColumnsDescription::resetColumnTTLs()
 {
     std::vector<ColumnDescription> old_columns;
